@@ -8,7 +8,7 @@ import polars as pl
 from rdkit import Chem, RDLogger
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
-from casmi.data.massbank import canonical_adducts
+from casmi.core.data.massbank import canonical_adducts
 
 ROOT = Path(__file__).resolve().parents[4]
 PARQUET = ROOT / "data/raw/enveda180_zenodo/enveda-180-filtered.parquet"

@@ -10,10 +10,10 @@ import torch
 from test_joint_forward_pairformer_v33 import _make_joint_model
 from test_joint_forward_pairformer_v33 import toy_world as toy_world
 
-from casmi.v33 import async_pack
-from casmi.v33.async_pack import AsyncJointBatchPrefetcher, prepack_joint_batch_host
-from casmi.v33.frozen_grid import FrozenGrid, FrozenReader
-from casmi.v33.joint_forward_pairformer import joint_v33_loss
+from casmi.models.v33 import async_pack
+from casmi.models.v33.async_pack import AsyncJointBatchPrefetcher, prepack_joint_batch_host
+from casmi.models.v33.frozen_grid import FrozenGrid, FrozenReader
+from casmi.models.v33.joint_forward_pairformer import joint_v33_loss
 
 
 @pytest.fixture

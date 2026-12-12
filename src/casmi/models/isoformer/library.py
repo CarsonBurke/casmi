@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.chem import ELEMENT_MASSES, ELEMENTS
+from casmi.core.chem import ELEMENT_MASSES, ELEMENTS
 
 PEAK_FIELDS = (
     "query_sqrt_i", "direct_sqrt_i", "direct_residual", "shifted_sqrt_i",

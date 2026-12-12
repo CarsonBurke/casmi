@@ -6,10 +6,10 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.chem import TEST_ADDUCTS
-from casmi.eval.coverage import library_coverage
-from casmi.eval.library import c1_mirrors
-from casmi.spectra import SpectrumStore
+from casmi.core.chem import TEST_ADDUCTS
+from casmi.core.eval.coverage import library_coverage
+from casmi.core.eval.library import c1_mirrors
+from casmi.core.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
 CORPUS = ROOT / "data/corpus"

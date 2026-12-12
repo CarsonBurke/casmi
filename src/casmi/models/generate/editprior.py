@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 from rdkit import Chem, RDLogger
 
-from casmi.generate.edits import _GROUP, EDITS, Edit, attach, detach, redox
+from casmi.models.generate.edits import _GROUP, EDITS, Edit, attach, detach, redox
 
 ROOT = Path(__file__).resolve().parents[4]
 RADII = (1, 2)
@@ -370,7 +370,7 @@ def corpus(structures: Path, exclude: set[str], queries: Path | None = None, wor
             .filter(~pl.col("ik14").is_in(pl.Series(sorted(exclude), dtype=pl.String).implode()))
             .unique("ik14", keep="first").sort("ik14").collect())
     if queries is not None:
-        from casmi.eval.candidates import metric_keys
+        from casmi.core.eval.candidates import metric_keys
         q = pl.read_parquet(queries, columns=["key", "smiles"])
         all_smiles = pl.concat([nat["smiles"], q["smiles"]]).drop_nulls().unique()
         hashes = pl.DataFrame({"smiles": all_smiles,
@@ -412,8 +412,8 @@ def main() -> None:
     s.add_argument("--prior", type=Path, default=ROOT / "data/models/editprior")
     s.add_argument("--candidates", type=Path, required=True, help="(qid, ik14) of the candidates to score")
     s.add_argument("--pool", type=Path, default=None, help="merged pool for its retained NP edit provenance")
-    s.add_argument("--generated", type=Path, default=None, help="`casmi.generate.pipeline` products")
-    s.add_argument("--guided", type=Path, default=None, help="`casmi.generate.guided` products")
+    s.add_argument("--generated", type=Path, default=None, help="`casmi.models.generate.pipeline` products")
+    s.add_argument("--guided", type=Path, default=None, help="`casmi.models.generate.guided` products")
     s.add_argument("--structures", type=Path, default=ROOT / "data/db/structures.parquet")
     s.add_argument("--out", type=Path, required=True)
     for p in (b, s):

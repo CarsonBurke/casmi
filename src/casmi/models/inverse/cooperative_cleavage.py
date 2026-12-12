@@ -4,7 +4,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from casmi.inverse import (
+from casmi.models.inverse import (
     conditional_cleavage,
     path_fast,
     path_kernels,

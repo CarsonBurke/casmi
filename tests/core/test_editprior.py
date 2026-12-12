@@ -2,7 +2,7 @@ import numpy as np
 import polars as pl
 from rdkit import Chem
 
-from casmi.generate.editprior import (
+from casmi.models.generate.editprior import (
     EDIT_INDEX,
     atom_environments,
     corpus,
@@ -11,7 +11,7 @@ from casmi.generate.editprior import (
     flat_smiles,
     site_products,
 )
-from casmi.generate.edits import EDITS, apply_edit
+from casmi.models.generate.edits import EDITS, apply_edit
 
 
 def test_site_products_match_generator_for_every_edit():
@@ -55,7 +55,7 @@ def test_missing_invalid_and_unregenerated_routes_remain_null():
 
 
 def test_all_metric_equivalent_truths_removed_from_corpus(tmp_path):
-    from casmi.chem import metric_key
+    from casmi.core.chem import metric_key
     keto, enol, unrelated = "CC(=O)CC", "CC(O)=CC", "CCCO"
     assert metric_key(keto) == metric_key(enol)
     nat = pl.DataFrame({"ik14": [Chem.MolToInchiKey(Chem.MolFromSmiles(s))[:14] for s in (keto, enol, unrelated)],
@@ -68,7 +68,7 @@ def test_all_metric_equivalent_truths_removed_from_corpus(tmp_path):
 
 
 def test_ranker_clears_only_np_seeded_prior_with_np_annotations():
-    from casmi.rank import NP_DB, as_non_np
+    from casmi.pipeline.rank import NP_DB, as_non_np
     table = pl.DataFrame({"is_true": [True, False], "edit_prec_np": [1., 2.], "site_prec_np": [3., 4.],
                           "edit_prec_g": [5., 6.], "site_prec_g": [7., 8.]})
     cleared = as_non_np(table)
@@ -87,7 +87,7 @@ def test_empty_and_missing_provenance_score_tables():
 
 
 def test_metric_equivalent_charged_tautomer_cannot_escape_formula_gate(tmp_path):
-    from casmi.chem import metric_key
+    from casmi.core.chem import metric_key
     acid, charged_enol = "CC(=O)O", "C=C(O)[O-]"
     assert metric_key(acid) == metric_key(charged_enol)
     truth_key = Chem.MolToInchiKey(Chem.MolFromSmiles(acid))[:14]
@@ -102,7 +102,7 @@ def test_metric_equivalent_charged_tautomer_cannot_escape_formula_gate(tmp_path)
 def test_named_np_scores_read_and_clear_through_generation_flag():
     from test_rank import _synthetic
 
-    from casmi.rank import as_non_np, features, np_features
+    from casmi.pipeline.rank import as_non_np, features, np_features
     table, _ = _synthetic(n_q=1, n_c=2)
     table = table.with_columns(generated=pl.lit(True), **{"edit.edit_prec_np": pl.lit(-2.), "edit.site_prec_np": pl.lit(-3.)})
     assert "edit.edit_prec_np" in features(table)[1]
@@ -112,7 +112,7 @@ def test_named_np_scores_read_and_clear_through_generation_flag():
 
 
 def test_isotope_variants_cannot_escape_identity_composition(tmp_path):
-    from casmi.chem import metric_key
+    from casmi.core.chem import metric_key
     base = "CCO"
     variants = ["[2H]OCC", "[13CH3]CO", "[CH3:8]CO"]
     for s in variants:
@@ -125,7 +125,7 @@ def test_isotope_variants_cannot_escape_identity_composition(tmp_path):
 
 
 def test_tautomer_plus_metal_disconnection_cannot_escape_leaveout(tmp_path):
-    from casmi.chem import metric_key
+    from casmi.core.chem import metric_key
     truth, alias = "[Na+].CC(=O)[O-]", "[Na]OC(O)=C"
     assert metric_key(truth) == metric_key(alias)
     truth_standard = Chem.MolToInchiKey(Chem.MolFromSmiles(truth))[:14]

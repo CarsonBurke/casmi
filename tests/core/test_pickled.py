@@ -3,9 +3,9 @@ import pytest
 from rdkit import Chem, RDLogger
 from structure_cases import SMILES
 
-from casmi.inverse.fingerprint import fingerprint_mol
-from casmi.structure import pickled
-from casmi.structure.graph import drawn_graph
+from casmi.models.inverse.fingerprint import fingerprint_mol
+from casmi.core.structure import pickled
+from casmi.core.structure.graph import drawn_graph
 
 RDLogger.DisableLog("rdApp.*")
 

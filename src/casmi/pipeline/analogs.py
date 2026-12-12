@@ -20,13 +20,13 @@ import polars as pl
 from ms_entropy import clean_spectrum
 from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySearchCore
 
-from casmi.cache import FingerprintCache, locked
-from casmi.chem import keys_sharing, morgan_cache, morgan_fingerprints, pack_morgan, tanimoto
-from casmi.data.library import reference_store, reference_structures
-from casmi.eval.library import eval_library
-from casmi.queries import read_queries
-from casmi.receipt import file_digest, write
-from casmi.spectra import SpectrumStore
+from casmi.core.cache import FingerprintCache, locked
+from casmi.core.chem import keys_sharing, morgan_cache, morgan_fingerprints, pack_morgan, tanimoto
+from casmi.core.data.library import reference_store, reference_structures
+from casmi.core.eval.library import eval_library
+from casmi.core.queries import read_queries
+from casmi.core.receipt import file_digest, write
+from casmi.core.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
 MODES = ("positive", "negative")

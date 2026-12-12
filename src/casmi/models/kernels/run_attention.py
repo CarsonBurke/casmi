@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import torch
 
-from casmi.molstore import MAX_FRAGMENTS
+from casmi.core.molstore import MAX_FRAGMENTS
 
 _QUERY_TILE = 64
 

@@ -5,7 +5,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.isoformer.library import (
+from casmi.models.isoformer.library import (
     DONOR_FEATURES,
     PAIR_FEATURES,
     PEAK_FEATURES,
@@ -13,8 +13,8 @@ from casmi.isoformer.library import (
     LibraryEvidence,
     LibraryReadoutOut,
 )
-from casmi.isoformer.library_data import LibrarySidecar, _lookup
-from casmi.isoformer.model import ReLU2, _neg_mask
+from casmi.models.isoformer.library_data import LibrarySidecar, _lookup
+from casmi.models.isoformer.model import ReLU2, _neg_mask
 
 
 class FormulaDonorDiffRefiner(nn.Module):

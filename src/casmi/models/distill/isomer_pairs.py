@@ -12,23 +12,23 @@ import numpy as np
 import polars as pl
 from rdkit import Chem, RDLogger
 
-from casmi.aligned.pack import WriterPack
-from casmi.cache import FingerprintCache
-from casmi.chem import ELEMENT_INDEX, ELEMENTS, parse_formula
-from casmi.compile_cache import grant
-from casmi.denovo.tokens import Vocab, stereo_free, token_element, tokenize
-from casmi.e2s.kpack import PackedStore
-from casmi.inverse.catalogue import _morgan_chunk
-from casmi.isoformer.querynet import pack_morgan
-from casmi.plddt.mcs_data import compute_mcs_atom_mask, mol_from_packed
-from casmi.specuni.expanded_data import (
+from casmi.models.aligned.pack import WriterPack
+from casmi.core.cache import FingerprintCache
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS, parse_formula
+from casmi.core.compile_cache import grant
+from casmi.models.denovo.tokens import Vocab, stereo_free, token_element, tokenize
+from casmi.models.e2s.kpack import PackedStore
+from casmi.models.inverse.catalogue import _morgan_chunk
+from casmi.models.isoformer.querynet import pack_morgan
+from casmi.models.plddt.mcs_data import compute_mcs_atom_mask, mol_from_packed
+from casmi.models.specuni.expanded_data import (
     DEFAULT_TANIMOTO_HARD_DIR,
     _hash_keys_array,
     _mine_topk_tanimoto_same_formula,
 )
-from casmi.specworld.data import check_unsealed
-from casmi.treecross.bienc import _build_strict_v4_blocked
-from casmi.writer.specgen import DEFAULT_ANALOG_STORE, DEFAULT_WPACK, build_v4_clean_wpack_filter
+from casmi.models.specworld.data import check_unsealed
+from casmi.models.treecross.bienc import _build_strict_v4_blocked
+from casmi.models.writer.specgen import DEFAULT_ANALOG_STORE, DEFAULT_WPACK, build_v4_clean_wpack_filter
 
 RDLogger.DisableLog("rdApp.*")
 

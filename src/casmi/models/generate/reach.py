@@ -17,7 +17,7 @@ import pyarrow.ipc  # noqa: F401
 from numba import njit, prange
 from rdkit import Chem, RDLogger
 
-from casmi.e2s.isomers import (
+from casmi.models.e2s.isomers import (
     COCONUT,
     KEPT,
     LOTUS,
@@ -26,10 +26,10 @@ from casmi.e2s.isomers import (
     _save_array,
     split_identity,
 )
-from casmi.e2s.slices import DECOY_PPM, DECOYS, decoy_groups
-from casmi.generate.cuts import couple, standardise
-from casmi.generate.exchange import normal
-from casmi.generate.products import (
+from casmi.models.e2s.slices import DECOY_PPM, DECOYS, decoy_groups
+from casmi.models.generate.cuts import couple, standardise
+from casmi.models.generate.exchange import normal
+from casmi.models.generate.products import (
     BUDGET,
     EXCHANGES,
     Generator,
@@ -45,10 +45,10 @@ from casmi.generate.products import (
     skeleton_digest,
     smiles_hash,
 )
-from casmi.holdout import STRUCTURES, held_out_keys
-from casmi.receipt import file_digest
-from casmi.structure.certify import certificates
-from casmi.usage import Scope, Workers, process
+from casmi.core.holdout import STRUCTURES, held_out_keys
+from casmi.core.receipt import file_digest
+from casmi.core.structure.certify import certificates
+from casmi.core.usage import Scope, Workers, process
 
 RDLogger.DisableLog("rdApp.*")
 ROOT = Path(__file__).resolve().parents[4]
@@ -1053,7 +1053,7 @@ def stored_seeds(path: Path, smiles: list[str]) -> dict[str, Seed]:
 def _serve_init(database, tables: Path, budget: tuple[int, ...], identities: Path | None = None) -> None:  # noqa: ANN001
     RDLogger.DisableLog("rdApp.*")
     if isinstance(database, Path):
-        from casmi.e2s.pack import Pack
+        from casmi.models.e2s.pack import Pack
 
         database = Pack(database)
     _S.update(database=database, rows=ServedRows(database, identities), generator=Generator.load(tables), budget=budget)
@@ -1088,7 +1088,7 @@ def serve(database, queries: list[Query], tables: Path = TABLES, workers: int = 
     init = (database, tables, budget, identities)
     parts, abandoned, failed = [], 0, 0
     if workers:
-        from casmi.e2s.pack import Pack
+        from casmi.models.e2s.pack import Pack
 
         if isinstance(database, Pack):
             raise ValueError("workers open a pack themselves: give its path")

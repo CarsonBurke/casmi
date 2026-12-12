@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.inverse import conditional_innovation as ci
-from casmi.inverse.conditional_innovation_price import price
+from casmi.models.inverse import conditional_innovation as ci
+from casmi.models.inverse.conditional_innovation_price import price
 
 
 def values(width=11):

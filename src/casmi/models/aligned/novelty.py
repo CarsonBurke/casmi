@@ -9,9 +9,9 @@ import numpy as np
 import polars as pl
 from numba import njit, prange, set_num_threads
 
-from casmi import usage
-from casmi.aligned.pack import OUT as PACK
-from casmi.aligned.pack import PRIOR, STRUCTURES
+from casmi.core import usage
+from casmi.models.aligned.pack import OUT as PACK
+from casmi.models.aligned.pack import PRIOR, STRUCTURES
 
 OUT = PACK.parent / "novelty.parquet"
 
@@ -54,7 +54,7 @@ def nearest(queries: np.ndarray, rows: np.ndarray, usable: np.ndarray) -> np.nda
 
 
 def main() -> None:
-    from casmi.chem import morgan_fingerprints
+    from casmi.core.chem import morgan_fingerprints
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=OUT)

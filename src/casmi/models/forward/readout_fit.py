@@ -6,8 +6,8 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.forward.likelihood import scatter_lse
-from casmi.forward.readout import KEYS, PeakCache, Readout, peak_features
+from casmi.models.forward.likelihood import scatter_lse
+from casmi.models.forward.readout import KEYS, PeakCache, Readout, peak_features
 
 
 @dataclass(frozen=True)

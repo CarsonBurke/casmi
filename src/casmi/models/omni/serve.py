@@ -11,8 +11,8 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi import compile_cache
-from casmi.omni import evaluate as ev
+from casmi.core import compile_cache
+from casmi.models.omni import evaluate as ev
 
 FWD_V2_PACKING = {"max_peaks": 128, "intensity_power": 0.5, "high_res_only": True}
 NAME = "omni"
@@ -53,7 +53,7 @@ class Pool:
     GRAPH_CHUNK = 1 << 14
 
     def __init__(self, path: Path):
-        from casmi.e2s.kpack import PackedStore, rows_id, source_of
+        from casmi.models.e2s.kpack import PackedStore, rows_id, source_of
 
         path = Path(path)
         self.path, self.stamp = path, Pool.stamp_of(path)
@@ -79,8 +79,8 @@ class Pool:
                      (Path(path, f).stat() for f in ("table.parquet", "build.json", "packed/packed.json")))
 
     def rows(self, t: pl.DataFrame, mols, rows: np.ndarray) -> tuple[np.ndarray, str]:
-        from casmi.cache import random_access, read_ahead
-        from casmi.e2s.kpack import GatheredStore, is_source, same_graphs
+        from casmi.core.cache import random_access, read_ahead
+        from casmi.models.e2s.kpack import GatheredStore, is_source, same_graphs
 
         j = t.select(pl.col("qid").cast(pl.Int64), "ik14", "row").join(self.keys, on=ev.KEYS, how="left",
                                                                        maintain_order="left")
@@ -123,9 +123,9 @@ class OmniServer:
                  workers: int = compile_cache.SERVE_WORKERS, device: torch.device | None = None, log=None,
                  table: bool = True):
         workers = compile_cache.pool_size(workers, most=compile_cache.SERVE_WORKERS)
-        from casmi.omni import shapes as oshapes
-        from casmi.omni import train as otrain
-        from casmi.spectra import SpectrumStore
+        from casmi.models.omni import shapes as oshapes
+        from casmi.models.omni import train as otrain
+        from casmi.core.spectra import SpectrumStore
 
         self.spectra = SpectrumStore(store)
         self.adducts = check_vocabulary(ckpt, self.spectra)
@@ -160,8 +160,8 @@ class OmniServer:
         return held
 
     def records(self, p: ev.Prepared, pool: Path | None) -> tuple:
-        from casmi.e2s.graphtable import THREADS, molstore_window, pinned_bytes
-        from casmi.e2s.kpack import GatheredStore
+        from casmi.models.e2s.graphtable import THREADS, molstore_window, pinned_bytes
+        from casmi.models.e2s.kpack import GatheredStore
 
         refused = None
         if pool is not None:
@@ -185,7 +185,7 @@ class OmniServer:
         return store, pinned, served, refused, None
 
     def count_graph(self, shape):
-        from casmi.e2s.gpumatch import EdgeCount
+        from casmi.models.e2s.gpumatch import EdgeCount
 
         if self.counter is None or self.counter.shape != shape:
             self.counter = None
@@ -194,11 +194,11 @@ class OmniServer:
 
     def score(self, table: pl.DataFrame, queries: pl.DataFrame, work: Path, pool: Path | None = None, *,
               counted_pack: Path | None = None) -> pl.DataFrame:
-        from casmi.e2s.ktrain import count_universe, keys_of
-        from casmi.molstore import mol_cache
-        from casmi.omni import data as odata
-        from casmi.omni import shapes as oshapes
-        from casmi.omni import train as otrain
+        from casmi.models.e2s.ktrain import count_universe, keys_of
+        from casmi.core.molstore import mol_cache
+        from casmi.models.omni import data as odata
+        from casmi.models.omni import shapes as oshapes
+        from casmi.models.omni import train as otrain
 
         s0 = time.monotonic()
         seconds = {}
@@ -283,8 +283,8 @@ class OmniServer:
 
 def retain_counted_pack(out: Path, prepared: ev.Prepared, edges: Path, raw: np.ndarray,
                         count: dict, adducts: tuple[str, ...], generation: str | None) -> None:
-    from casmi.cache import generation_of
-    from casmi.receipt import file_digest
+    from casmi.core.cache import generation_of
+    from casmi.core.receipt import file_digest
 
     root = prepared.mols.root
     if root is None or generation is None or generation_of(root) != generation:
@@ -304,7 +304,7 @@ def retain_counted_pack(out: Path, prepared: ev.Prepared, edges: Path, raw: np.n
 
 def serve(table: Path, queries: Path, store: Path, ckpt: Path, work: Path, out: Path, amp: torch.dtype,
           workers: int, shapes: Path | None = None, pool: Path | None = None, counted_pack: Path | None = None) -> dict:
-    from casmi.spectra import SpectrumStore
+    from casmi.core.spectra import SpectrumStore
 
     t0 = time.monotonic()
     spectra = SpectrumStore(store)
@@ -336,7 +336,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=compile_cache.SERVE_WORKERS,
                     help="processes featurising the records: at most the CPU grant, and "
                          f"{compile_cache.SERVE_WORKERS} without the lead's approval (CASMI_LEAD_APPROVED)")
-    ap.add_argument("--shapes", type=Path, help="the shape family file (`casmi.omni.shapes`; default the cache's)")
+    ap.add_argument("--shapes", type=Path, help="the shape family file (`casmi.models.omni.shapes`; default the cache's)")
     ap.add_argument("--pool", type=Path, help="a built table (`evaluate.pack`'s) holding the call's records: read "
                                               "in place where it is exactly the call's, else the cache's (`Pool`)")
     ap.add_argument("--counted-pack", type=Path, help="retain the one-shot Omni pack and edge counts for IsoFormer")

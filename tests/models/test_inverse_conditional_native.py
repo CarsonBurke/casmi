@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import conditional_native as c
+from casmi.models.inverse import conditional_native as c
 
 
 def menu():

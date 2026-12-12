@@ -5,11 +5,11 @@ import math
 import numpy as np
 import torch
 
-from casmi.batchbuf import TORCH_DTYPES
-from casmi.chem import ELECTRON
-from casmi.cuda_graph import GraphedStep, StaticBatch, compiled
-from casmi.e2s.kpack import SIZE_BITS, size_class
-from casmi.forward.data import (
+from casmi.nn.batchbuf import TORCH_DTYPES
+from casmi.core.chem import ELECTRON
+from casmi.nn.cuda_graph import GraphedStep, StaticBatch, compiled
+from casmi.models.e2s.kpack import SIZE_BITS, size_class
+from casmi.models.forward.data import (
     I_C,
     I_H,
     I_N,
@@ -37,7 +37,7 @@ from casmi.forward.data import (
     SPD_MASKED,
     SPD_SELF,
 )
-from casmi.molstore import MAX_K, N_ATOM_FEAT
+from casmi.core.molstore import MAX_K, N_ATOM_FEAT
 
 
 def columns(device, dtype=torch.float64) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -142,7 +142,7 @@ def _put(
         and all(isinstance(val, torch.Tensor) or (len(trail) == 0 and isinstance(val, int)) for _, val in puts)
     )
     if can_triton:
-        from casmi.kernels.scatter_unique import scatter_unique_into
+        from casmi.models.kernels.scatter_unique import scatter_unique_into
 
         out = torch.full((n, *trail), fill, dtype=dtype, device=dev)
         for index, values in puts:

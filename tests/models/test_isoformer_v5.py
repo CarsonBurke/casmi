@@ -5,7 +5,7 @@ import math
 import pytest
 import torch
 
-from casmi.isoformer.intensity import (
+from casmi.models.isoformer.intensity import (
     IntensityPhysics,
     _ctx_fractional_rank,
     _leave_one_out_max,
@@ -13,10 +13,10 @@ from casmi.isoformer.intensity import (
     compute_peak_physics_features,
     compute_scan_distribution_stats,
 )
-from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryDonorReadout, LibraryEvidence
-from casmi.isoformer.loss import intensity_aux_loss, library_aux_loss
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig
-from casmi.omni.readout import responsibilities
+from casmi.models.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryDonorReadout, LibraryEvidence
+from casmi.models.isoformer.loss import intensity_aux_loss, library_aux_loss
+from casmi.models.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.models.omni.readout import responsibilities
 from tests.models.test_isoformer import _randomize_zero_inits, _tiny_cfg, _toy_inputs
 
 
@@ -230,7 +230,7 @@ def test_library_direct_logit_s1_no_self_key_leak_and_post_dropout_aux_masking()
 
 
 def test_stage3_v5_legacy_receipt_omits_disabled_flags():
-    from casmi.isoformer import train_s3
+    from casmi.models.isoformer import train_s3
 
     c0 = train_s3.Stage3TrainConfig()
     opt0 = train_s3._stage3_optimizer_config(c0)
@@ -257,7 +257,7 @@ def test_stage3_v5_legacy_receipt_omits_disabled_flags():
 
 
 def test_stage3_soft_ll_attenuation_unstarves_close_isomers_without_waking_wrong_formula():
-    from casmi.isoformer.loss import stage3_bag_loss
+    from casmi.models.isoformer.loss import stage3_bag_loss
 
     ll = torch.tensor([[0.0, -4.0, -40.0]])
     r0 = torch.zeros((1, 3), requires_grad=True)

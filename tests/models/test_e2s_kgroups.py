@@ -10,11 +10,11 @@ import polars as pl
 import pytest
 from rdkit import Chem
 
-from casmi.cache import CSRCache
-from casmi.data.splits import CLASS_MIX
-from casmi.e2s import kgroups
-from casmi.e2s.kdraw import drawings, scaffold_split
-from casmi.e2s.kgroups import (
+from casmi.core.cache import CSRCache
+from casmi.core.data.splits import CLASS_MIX
+from casmi.models.e2s import kgroups
+from casmi.models.e2s.kdraw import drawings, scaffold_split
+from casmi.models.e2s.kgroups import (
     CAND_SCHEMA,
     DB_DRAWN,
     NEAREST,
@@ -33,12 +33,12 @@ from casmi.e2s.kgroups import (
     select,
     tier_streams,
 )
-from casmi.e2s.ksel import SelConfig, draw_held
-from casmi.generate.products import digests, product_graph, seed_of, skeleton_digest
-from casmi.generate.reach import ROW_SCHEMA, ROWS, SEED_SCHEMA, VERSION, seed_graphs
-from casmi.structure.certify import certificates
-from casmi.structure.digests import skeletons
-from casmi.structure.skeleton import SKELETON
+from casmi.models.e2s.ksel import SelConfig, draw_held
+from casmi.models.generate.products import digests, product_graph, seed_of, skeleton_digest
+from casmi.models.generate.reach import ROW_SCHEMA, ROWS, SEED_SCHEMA, VERSION, seed_graphs
+from casmi.core.structure.certify import certificates
+from casmi.core.structure.digests import skeletons
+from casmi.core.structure.skeleton import SKELETON
 
 
 def _length_chunk(smiles: list[str]) -> tuple[dict, dict]:
@@ -46,8 +46,8 @@ def _length_chunk(smiles: list[str]) -> tuple[dict, dict]:
 
 
 def test_records_extend_the_shared_cache(tmp_path, monkeypatch):
-    from casmi.molstore import GraphRecordCache, MolStore, process_smiles
-    from casmi.structure.graph import DrawnCache
+    from casmi.core.molstore import GraphRecordCache, MolStore, process_smiles
+    from casmi.core.structure.graph import DrawnCache
 
     drawn = DrawnCache(tmp_path / "drawn")
     cache = GraphRecordCache(tmp_path / "mols", drawn)
@@ -353,6 +353,6 @@ def test_reach_refuses_other_inputs(reach_dir):
 
 
 def test_worker_modules_import_no_torch():
-    code = "import sys, casmi.e2s.kgroups, casmi.e2s.kdraw; print('torch' in sys.modules)"
+    code = "import sys, casmi.models.e2s.kgroups, casmi.models.e2s.kdraw; print('torch' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"

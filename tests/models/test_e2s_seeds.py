@@ -5,9 +5,9 @@ import shutil
 import polars as pl
 import pytest
 
-from casmi.data.domains import DOMAINS
-from casmi.e2s import seeds
-from casmi.spectra import LIBS, SpectrumStore, build_spectrum_store
+from casmi.core.data.domains import DOMAINS
+from casmi.models.e2s import seeds
+from casmi.core.spectra import LIBS, SpectrumStore, build_spectrum_store
 
 SMILES = {0: "COC(=O)/C=C/c1ccc(O)cc1", 1: "CCCCCCCCCCCCCCCC(=O)O", 2: "CCOC(=O)/C=C/c1ccc(O)cc1"}
 FRAGMENTS = [91.054, 119.049, 147.044]

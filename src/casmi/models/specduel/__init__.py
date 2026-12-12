@@ -1,4 +1,4 @@
-from casmi.specduel.model import (
+from casmi.models.specduel.model import (
     ChemAdapter,
     ComparativeArbitrator,
     ForwardEvidenceExtractor,
@@ -6,7 +6,7 @@ from casmi.specduel.model import (
     SpecDuelConfig,
     specduel_loss,
 )
-from casmi.specduel.wl import (
+from casmi.models.specduel.wl import (
     N_WL_FEATURES,
     WL_RADII,
     compute_wl_hashes,

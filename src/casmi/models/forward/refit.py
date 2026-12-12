@@ -18,14 +18,14 @@ from types import SimpleNamespace
 import numpy as np
 import polars as pl
 
-from casmi import _moved, receipt, usage
-from casmi.cache import locked
-from casmi.config import apply_overrides
-from casmi.data import held_panels, mirrors
-from casmi.holdout import key_digest, split_binding
-from casmi.molstore import COLUMNS, GROUPS
-from casmi.spectra import AdductVocab, SpectrumStore
-from casmi.training import eligible_spectra
+from casmi.core import receipt, usage
+from casmi.core.cache import locked
+from casmi.core.config import apply_overrides
+from casmi.core.data import held_panels, mirrors
+from casmi.core.holdout import key_digest, split_binding
+from casmi.core.molstore import COLUMNS, GROUPS
+from casmi.core.spectra import AdductVocab, SpectrumStore
+from casmi.nn.training import eligible_spectra
 
 OUTER_LEASE_SECONDS = 900
 SESSION_MINUTES = 11.5
@@ -267,11 +267,11 @@ class PreparedFit:
 
 
 def trainer_source() -> dict:
-    from casmi.forward import train as trainer
+    from casmi.models.forward import train as trainer
 
-    names = ("casmi.forward.train", "casmi.forward.model", "casmi.forward.data", "casmi.forward.graph",
-             "casmi.training", "casmi.cuda_graph", "casmi.checkpoint", "casmi.optim",
-             "casmi.kernels.frag_mlp", "casmi.kernels.frag_pool")
+    names = ("casmi.models.forward.train", "casmi.models.forward.model", "casmi.models.forward.data", "casmi.models.forward.graph",
+             "casmi.nn.training", "casmi.nn.cuda_graph", "casmi.nn.checkpoint", "casmi.nn.optim",
+             "casmi.models.kernels.frag_mlp", "casmi.models.kernels.frag_pool")
     return {"modules": {name: receipt.file_digest(Path(importlib.import_module(name).__file__))["sha256"] for name in names},
             "trainer": receipt.file_digest(Path(trainer.__file__)),
             "runtime": receipt.versions(("numpy", "polars", "torch", "triton"))}
@@ -279,10 +279,10 @@ def trainer_source() -> dict:
 
 def resident_source() -> dict:
     root = Path(__file__).resolve().parents[2]
-    files = ("forward/resident.py", "forward/resident_data.py", "e2s/gpumatch.py", "e2s/kpack.py", "batchbuf.py",
-             "molstore.py", "spectra.py", "../../scripts/bench/refit_forward_resident_profile.py")
-    return {name: receipt.file_digest(root / name if name.startswith("..") else _moved.package_file(name, root))
-            for name in files}
+    files = ("models/forward/resident.py", "models/forward/resident_data.py", "models/e2s/gpumatch.py",
+             "models/e2s/kpack.py", "nn/batchbuf.py", "core/molstore.py", "core/spectra.py",
+             "../../scripts/bench/refit_forward_resident_profile.py")
+    return {name: receipt.file_digest(root / name) for name in files}
 
 
 def require_resident_admission(fit: Path, resident: Path) -> dict:
@@ -319,7 +319,7 @@ def yield_signal():
 
 
 def run_slice(directory: Path, run: Path, number: int, resident: Path | None = None) -> int:
-    from casmi.forward import train as trainer
+    from casmi.models.forward import train as trainer
 
     with yield_signal() as requested, locked(run / ".forward-refit.lock"):
         with usage.Scope(whole=True) as scope:
@@ -336,7 +336,7 @@ def run_slice(directory: Path, run: Path, number: int, resident: Path | None = N
             fit.require_whole_source()
             inputs = None
             if resident is not None:
-                from casmi.forward.resident_data import ResidentInputs
+                from casmi.models.forward.resident_data import ResidentInputs
 
                 inputs = ResidentInputs.open(resident, directory)
                 fit.binding.update(resident_binding(directory, resident))
@@ -393,7 +393,7 @@ def lease_command(directory: Path, run: Path, number: int, priority: int, reside
         "--idempotency-key", f"guarded-forward-v2-{ident}",
         *[arg for name, value in environment.items() for arg in ("--env", f"{name}={value}")], "--",
         "systemd-run", "--user", "--scope", "--quiet", "--property=MemoryMax=4G", "--property=MemorySwapMax=0", interpreter,
-        str(repo / "scripts/bench/run_priority.py"), "10", interpreter, "-m", "casmi.forward.refit", "run",
+        str(repo / "scripts/bench/run_priority.py"), "10", interpreter, "-m", "casmi.models.forward.refit", "run",
         "--slice", str(number), "--prepared", str(directory), "--run", str(run),
     ]
     if resident is not None:

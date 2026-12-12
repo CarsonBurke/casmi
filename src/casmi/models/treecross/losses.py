@@ -6,8 +6,8 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 
-from casmi.inverse.annotate import A_MATCHED
-from casmi.treecross.model import TreeCrossOut
+from casmi.models.inverse.annotate import A_MATCHED
+from casmi.models.treecross.model import TreeCrossOut
 
 
 class SymmetricBiQueue:

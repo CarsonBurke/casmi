@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from casmi.e2s.isomers import COCONUT, LOTUS, ROOT, STORE, IsomerStore, _save_array
+from casmi.models.e2s.isomers import COCONUT, LOTUS, ROOT, STORE, IsomerStore, _save_array
 
 DECOYS, DECOY_PPM = 4, 10.0
 NP_ROWS = 64

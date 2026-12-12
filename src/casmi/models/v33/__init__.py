@@ -1,4 +1,4 @@
-from casmi.v33.bilateral_packer import (
+from casmi.models.v33.bilateral_packer import (
     ATTRIB_CHANNEL_NAMES,
     ATTRIB_DIM,
     COMMON_TEMPLATE_EDIT_OFFSETS_DA,
@@ -17,7 +17,7 @@ from casmi.v33.bilateral_packer import (
     collate_v33_bags,
     pack_templates,
 )
-from casmi.v33.bilateral_pairformer import (
+from casmi.models.v33.bilateral_pairformer import (
     BAG_UNEXP_DIM,
     CAND_SUMMARY_DIM,
     CONTEXT_MODES,
@@ -53,7 +53,7 @@ from casmi.v33.bilateral_pairformer import (
     sanitize_context_features,
     swap_v33_same_precursor_batch,
 )
-from casmi.v33.joint_forward_pairformer import (
+from casmi.models.v33.joint_forward_pairformer import (
     ForwardL2SPAnchor,
     JointBagSpec,
     JointForwardPairformerConfig,
@@ -73,7 +73,7 @@ from casmi.v33.joint_forward_pairformer import (
     select_k_grad_indices,
 )
 
-from casmi.v33.forward_scoring import (
+from casmi.models.v33.forward_scoring import (
     SKETCH_FULL_DIM,
     ReflibV10SketchStore,
     compute_mol_atom_sketch_basis_numba,

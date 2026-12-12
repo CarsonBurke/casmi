@@ -7,7 +7,7 @@ from functools import lru_cache
 
 from rdkit import Chem
 
-from casmi.chem import _TAUTOMER, hill, parse_formula
+from casmi.core.chem import _TAUTOMER, hill, parse_formula
 
 HYDROGEN = "[H]*"
 

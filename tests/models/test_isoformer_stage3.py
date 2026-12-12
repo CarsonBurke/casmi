@@ -3,11 +3,11 @@ import polars as pl
 import pytest
 import torch
 
-from casmi.isoformer import stage3_data
-from casmi.isoformer.loss import isoformer_loss
-from casmi.isoformer.stage3 import _inner_split, _present_lists, _signed_units, _structures
-from casmi.omni import data as odata
-from casmi.omni.contracts import Units
+from casmi.models.isoformer import stage3_data
+from casmi.models.isoformer.loss import isoformer_loss
+from casmi.models.isoformer.stage3 import _inner_split, _present_lists, _signed_units, _structures
+from casmi.models.omni import data as odata
+from casmi.models.omni.contracts import Units
 
 
 def _roster():
@@ -68,7 +68,7 @@ def test_native_stage3_packing_is_stable_when_inputs_arrive_in_different_orders(
     a = stage3_data.build_stage3_pack("test", bags, rows, None, None, None, seed=11, n_ev_channels=0)
     b = stage3_data.build_stage3_pack("test", bags.reverse(), rows.reverse(), None, None, None,
                                     seed=11, n_ev_channels=0)
-    from casmi.isoformer.train_s3 import _s3_geometry
+    from casmi.models.isoformer.train_s3 import _s3_geometry
 
     assert a.cell_ev.shape[-1] == 0
     assert _s3_geometry(a) == _s3_geometry(b)

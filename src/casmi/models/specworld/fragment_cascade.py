@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.chem import ELEMENTS
+from casmi.core.chem import ELEMENTS
 
 
 def _read(tokens, index):

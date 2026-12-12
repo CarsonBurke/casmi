@@ -8,13 +8,13 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.cache import write_part
-from casmi.chem import morgan_fingerprints, tanimoto
-from casmi.eval.candidates import DB, label_truth, metric_keys
-from casmi.eval.pool import generated_structures
-from casmi.generate.pipeline import EDIT_CACHE, generate
-from casmi.inverse.data import build_fp_store
-from casmi.molgraph import graph_cache
+from casmi.core.cache import write_part
+from casmi.core.chem import morgan_fingerprints, tanimoto
+from casmi.core.eval.candidates import DB, label_truth, metric_keys
+from casmi.core.eval.pool import generated_structures
+from casmi.models.generate.pipeline import EDIT_CACHE, generate
+from casmi.models.inverse.data import build_fp_store
+from casmi.core.molgraph import graph_cache
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "data/decoys/generated"

@@ -7,7 +7,7 @@ from rdkit import Chem
 from rdkit.Chem.rdFingerprintGenerator import GetMorganGenerator
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.chem import MORGAN_BITS, MORGAN_RADIUS, metric_key_mol
+from casmi.core.chem import MORGAN_BITS, MORGAN_RADIUS, metric_key_mol
 
 _MORGAN = GetMorganGenerator(radius=MORGAN_RADIUS, fpSize=MORGAN_BITS)
 

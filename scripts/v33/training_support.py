@@ -6,7 +6,7 @@ from pathlib import Path
 import polars as pl
 import torch
 
-from casmi.eval.replay import require
+from casmi.core.eval.replay import require
 from scripts.v33.blind_split import _sha
 
 

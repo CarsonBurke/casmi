@@ -16,23 +16,23 @@ import torch
 from rdkit import rdBase
 from torch.utils.data import DataLoader
 
-from casmi import _moved, receipt
-from casmi.config import apply_overrides
-from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
-from casmi.device import amp_dtype
-from casmi.forward.data import BatchShape, Collator, item_costs
-from casmi.forward.rag import shape_from
-from casmi.forward.score import candidate_store, load_model
-from casmi.forward.train import TrainConfig, fit_batch_shape, make_collator
-from casmi.forward.transfer import (
+from casmi.core import receipt
+from casmi.core.config import apply_overrides
+from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static
+from casmi.core.device import amp_dtype
+from casmi.models.forward.data import BatchShape, Collator, item_costs
+from casmi.models.forward.rag import shape_from
+from casmi.models.forward.score import candidate_store, load_model
+from casmi.models.forward.train import TrainConfig, fit_batch_shape, make_collator
+from casmi.models.forward.transfer import (
     PackedPeaks,
     PeakExport,
     gate_free_density,
     peak_descriptors,
     peak_positions,
 )
-from casmi.molstore import MolStore
-from casmi.spectra import SpectrumStore
+from casmi.core.molstore import MolStore
+from casmi.core.spectra import SpectrumStore
 
 KEYS = ["qid", "ik14"]
 PUBLIC = (
@@ -101,30 +101,30 @@ def validate_inputs(cands: pl.DataFrame, query_spectra: dict[int, list[int]], sp
 def _source_hashes() -> dict[str, str]:
     root = Path(__file__).resolve().parents[2]
     names = (
-        "forward/predict.py",
-        "forward/score.py",
-        "forward/transfer.py",
-        "forward/model.py",
-        "forward/data.py",
-        "forward/train.py",
-        "forward/local.py",
-        "forward/reductions.py",
-        "forward/fragset.py",
-        "forward/pooling.py",
-        "fragments.py",
-        "data/domains.py",
-        "device.py",
-        "cuda_graph.py",
-        "batchbuf.py",
-        "transformer.py",
-        "molstore.py",
-        "cache.py",
-        "molgraph.py",
-        "chem.py",
-        "config.py",
-        "spectra.py",
+        "models/forward/predict.py",
+        "models/forward/score.py",
+        "models/forward/transfer.py",
+        "models/forward/model.py",
+        "models/forward/data.py",
+        "models/forward/train.py",
+        "models/forward/local.py",
+        "models/forward/reductions.py",
+        "models/forward/fragset.py",
+        "models/forward/pooling.py",
+        "core/fragments.py",
+        "core/data/domains.py",
+        "core/device.py",
+        "nn/cuda_graph.py",
+        "nn/batchbuf.py",
+        "nn/transformer.py",
+        "core/molstore.py",
+        "core/cache.py",
+        "core/molgraph.py",
+        "core/chem.py",
+        "core/config.py",
+        "core/spectra.py",
     )
-    return {name: _file_hash(_moved.package_file(name, root)) for name in names}
+    return {name: _file_hash(root / name) for name in names}
 
 
 def _spectrum_hash(spectra, ids: list[int]) -> str:

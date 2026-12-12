@@ -8,8 +8,8 @@ import lightgbm as lgb
 import numpy as np
 import polars as pl
 
-from casmi import receipt
-from casmi.stage2_v5.features import (
+from casmi.core import receipt
+from casmi.pipeline.stage2_v5.features import (
     ARMS,
     GRAPH_PREFIX,
     FeatureSpec,
@@ -20,7 +20,7 @@ from casmi.stage2_v5.features import (
 )
 
 if TYPE_CHECKING:
-    from casmi.isoformer.fp_sidecar import FpSidecar
+    from casmi.models.isoformer.fp_sidecar import FpSidecar
 
 STAGE2_FORMAT = "casmi-stage2-v52-serving-v1"
 REGISTRY_FORMAT = "casmi-active-v7-engines-v1"
@@ -48,8 +48,8 @@ def validate_kaggle_safe_spec(spec: FeatureSpec) -> None:
 
 
 def _validate_feature_extension(spec: FeatureSpec, extension: str) -> None:
-    from casmi.stage2_v5 import clean_writer_features
-    from casmi.stage2_v5.union_features import FEATURE_VERSION, UNION_FEATURE_NAMES, UNION_MONOTONE
+    from casmi.pipeline.stage2_v5 import clean_writer_features
+    from casmi.pipeline.stage2_v5.union_features import FEATURE_VERSION, UNION_FEATURE_NAMES, UNION_MONOTONE
 
     suffixes = {
         FEATURE_VERSION: (UNION_FEATURE_NAMES, UNION_MONOTONE),
@@ -155,7 +155,7 @@ class Stage2V5Ranker:
         if self.uses_graph:
             if fp_sidecar is None:
                 raise ValueError("Stage2 structural consensus requires a packed fingerprint sidecar")
-            from casmi.stage2_v5.consensus_panel import attach_consensus
+            from casmi.pipeline.stage2_v5.consensus_panel import attach_consensus
 
             r_sorted = attach_consensus(
                 r_sorted, sidecar=fp_sidecar, swap_clean=self.spec.swap_clean, mask_writer=mask_writer,
@@ -172,8 +172,8 @@ class Stage2V5Ranker:
             cache=cache,
         )
         if self.feature_extension is not None:
-            from casmi.stage2_v5 import clean_writer_features
-            from casmi.stage2_v5.union_features import augment_features
+            from casmi.pipeline.stage2_v5 import clean_writer_features
+            from casmi.pipeline.stage2_v5.union_features import augment_features
 
             transform = (
                 clean_writer_features.clean_features

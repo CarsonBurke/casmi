@@ -12,13 +12,13 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.aligned.analog_store import (
+from casmi.models.aligned.analog_store import (
     calc_carrier_cos,
     fill_decoy_absent,
     fill_peak_analog,
 )
-from casmi.aligned.wdata import Bucket
-from casmi.aligned.writer import (
+from casmi.models.aligned.wdata import Bucket
+from casmi.models.aligned.writer import (
     ABSENT,
     N_ELEMENTS,
     MassFeatures,
@@ -28,11 +28,11 @@ from casmi.aligned.writer import (
     context_len,
     evidence_fields,
 )
-from casmi.batchbuf import layout as buf_layout
-from casmi.batchbuf import views as buf_views
-from casmi.chem import ELEMENT_MASSES
-from casmi.denovo.tokens import Vocab
-from casmi.writer.specgen import SpecGenWriter, V4CleanBatches
+from casmi.nn.batchbuf import layout as buf_layout
+from casmi.nn.batchbuf import views as buf_views
+from casmi.core.chem import ELEMENT_MASSES
+from casmi.models.denovo.tokens import Vocab
+from casmi.models.writer.specgen import SpecGenWriter, V4CleanBatches
 
 DEFAULT_SPECGEN_V2_BEST = Path("data/tmp/specgen_v2_20261201/train/best.pt")
 DEFAULT_SPECEMBED_V2_CKPT = Path("runs/analogs/specembed_ann_v2/best.pt")

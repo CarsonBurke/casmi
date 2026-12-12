@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.optim import Muon, polar_express
+from casmi.nn.optim import Muon, polar_express
 
 cuda = pytest.mark.gpu
 
@@ -112,7 +112,7 @@ def test_row_blocks_step_as_separate_matrices(normuon, stacked):
         Muon([torch.nn.Parameter(torch.zeros(10, 4, device="cuda"))], blocks=3, stacked=stacked)
 
 
-@pytest.mark.parametrize("module", ["casmi.optim", "casmi.training"])
+@pytest.mark.parametrize("module", ["casmi.nn.optim", "casmi.nn.training"])
 def test_import_compiles_nothing(monkeypatch, module):
     import importlib
     import importlib.util
@@ -184,7 +184,7 @@ def test_stacked_muon_survives_backward_and_zero_grad_and_refuses_replaced_grads
 
 @cuda
 def test_fused_ema_is_bitwise_the_eager_one():
-    from casmi.training import EMA
+    from casmi.nn.training import EMA
 
     torch.manual_seed(0)
     params = [torch.nn.Parameter(torch.randn(*s, device="cuda")) for s in [(512, 512), (1000,), (64, 3, 7), (1,)]]
@@ -216,7 +216,7 @@ def test_fused_ema_is_bitwise_the_eager_one():
 def test_stacked_optimisers_in_a_captured_train_step_are_bitwise_the_gathering_ones():
     from types import SimpleNamespace
 
-    from casmi.training import EMA, make_optimizers
+    from casmi.nn.training import EMA, make_optimizers
 
     cfg = SimpleNamespace(optimizer="normuon", muon_lr=0.02, muon_wd=0.05, lr=1e-3, weight_decay=0.01)
 
@@ -277,7 +277,7 @@ def test_stacked_optimisers_in_a_captured_train_step_are_bitwise_the_gathering_o
 
 @cuda
 def test_autotuned_normuon_is_the_exact_one_to_rounding():
-    import casmi.optim as O
+    import casmi.nn.optim as O
 
     torch.manual_seed(0)
     p0, g = torch.randn(8, 64, 128, device="cuda") * 0.02, torch.randn(8, 64, 128, device="cuda") * 1e-3

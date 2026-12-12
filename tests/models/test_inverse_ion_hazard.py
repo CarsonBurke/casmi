@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from casmi.inverse import cleavage, ion_hazard
-from casmi.inverse.cleavage_pack import Batch
+from casmi.models.inverse import cleavage, ion_hazard
+from casmi.models.inverse.cleavage_pack import Batch
 
 
 def inputs():

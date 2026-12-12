@@ -7,13 +7,13 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.inverse.model import FP_DIM, InverseConfig, InverseModel, fingerprint_matrix, hidden_matrices
-from casmi.inverse.regularization import (
+from casmi.models.inverse.model import FP_DIM, InverseConfig, InverseModel, fingerprint_matrix, hidden_matrices
+from casmi.models.inverse.regularization import (
     fingerprint_encoder,
     make_inverse_optimizers,
     override_fingerprint_decay,
 )
-from casmi.inverse.train import InverseTrainConfig, canonical_objective_config, validate_objective_config
+from casmi.models.inverse.train import InverseTrainConfig, canonical_objective_config, validate_objective_config
 
 
 def test_zero_sparse_dropout_is_exact_legacy_math_and_does_not_consume_rng():
@@ -113,7 +113,7 @@ def test_default_factory_delegates_legacy_groups_and_keeps_raw_table_out_of_muon
         seen.append((m, h, c))
         return sentinel
 
-    monkeypatch.setattr("casmi.inverse.regularization.make_optimizers", legacy_factory)
+    monkeypatch.setattr("casmi.models.inverse.regularization.make_optimizers", legacy_factory)
     rng = torch.get_rng_state()
     assert make_inverse_optimizers(model, cfg) is sentinel
     assert seen[0][0] is model and seen[0][2] is cfg
@@ -170,9 +170,9 @@ def test_invalid_fingerprint_recipe_is_rejected_before_neural_execution(name, va
 )
 @pytest.mark.parametrize("graph_tower", [False, True])
 def test_compiled_bf16_train_eval_and_captured_sparse_dropout_with_fp_adamw(graph_tower):
-    from casmi.cuda_graph import StaticBatch
-    from casmi.inverse.data import InverseShape
-    from casmi.training import make_optimizers, set_lr_scale
+    from casmi.nn.cuda_graph import StaticBatch
+    from casmi.models.inverse.data import InverseShape
+    from casmi.nn.training import make_optimizers, set_lr_scale
 
     assert torch.cuda.is_available()
     shape = InverseShape(
@@ -194,8 +194,8 @@ def test_compiled_bf16_train_eval_and_captured_sparse_dropout_with_fp_adamw(grap
     views["fp_val"][: 9 * 96] = 3
     views["fp_row"][: 9 * 96] = np.repeat(np.arange(9), 96)
     if graph_tower:
-        from casmi.inverse.data import pack_first_fit
-        from casmi.molgraph import GraphStore, encode, pack_graphs, reset_graphs
+        from casmi.models.inverse.data import pack_first_fit
+        from casmi.core.molgraph import GraphStore, encode, pack_graphs, reset_graphs
 
         records = [encode(s) for s in ["CO", "CC", "CN", "CCO", "CCC", "CCN", "CCCO", "CCCC", "CCCN"]]
         graphs = GraphStore(
@@ -302,7 +302,7 @@ def test_compiled_bf16_train_eval_and_captured_sparse_dropout_with_fp_adamw(grap
 
 
 def test_ema_selection_epochs_schedule_and_guards():
-    from casmi.inverse.train import evaluation_steps
+    from casmi.models.inverse.train import evaluation_steps
 
     assert evaluation_steps(InverseTrainConfig(epochs=7.0), 10, 70) == [10, 20, 30, 40, 50, 60, 70]
     staged = InverseTrainConfig(epochs=7.0, ema_selection_epochs=[5, 7])
@@ -325,7 +325,7 @@ def test_ema_selection_epochs_schedule_and_guards():
 def test_mixed_channel_selection_does_not_depend_on_the_retrieval_scale(monkeypatch):
     from types import SimpleNamespace
 
-    from casmi.inverse.train import DECOY, OWNER, IsomerEval
+    from casmi.models.inverse.train import DECOY, OWNER, IsomerEval
 
     ev = object.__new__(IsomerEval)
     ev.prefix, ev.mols = "", SimpleNamespace(enabled_sources={OWNER, DECOY})
@@ -350,8 +350,8 @@ def test_mixed_channel_selection_does_not_depend_on_the_retrieval_scale(monkeypa
 def test_validation_reports_each_librarys_mrr_and_fit_ranks_same_formula_alone(monkeypatch):
     from types import SimpleNamespace
 
-    from casmi.inverse.train import DECOY, FOREIGN, OWNER, IsomerEval
-    from casmi.spectra import LIBS
+    from casmi.models.inverse.train import DECOY, FOREIGN, OWNER, IsomerEval
+    from casmi.core.spectra import LIBS
 
     ev = object.__new__(IsomerEval)
     ev.prefix, ev.mols = "", SimpleNamespace(enabled_sources={OWNER, DECOY, FOREIGN})
@@ -371,7 +371,7 @@ def test_validation_reports_each_librarys_mrr_and_fit_ranks_same_formula_alone(m
 
 
 def test_unclipped_runs_validate_and_older_runs_resume_clipped():
-    from casmi.inverse.train import canonical_objective_config
+    from casmi.models.inverse.train import canonical_objective_config
 
     validate_objective_config(InverseTrainConfig(max_grad_norm=float("inf")))
     recorded = asdict(InverseTrainConfig())
@@ -381,8 +381,8 @@ def test_unclipped_runs_validate_and_older_runs_resume_clipped():
 
 
 def test_gradient_norms_of_the_spectrum_encoders_children_and_layers_add_up():
-    from casmi.inverse.model import InverseModel
-    from casmi.training import GradNorms
+    from casmi.models.inverse.model import InverseModel
+    from casmi.nn.training import GradNorms
 
     torch.manual_seed(0)
     model = InverseModel(InverseConfig(d_model=32, n_layers=2, n_heads=4, d_embed=16, mol_hidden=64, n_adducts=3))
@@ -402,9 +402,9 @@ def test_gradient_norms_of_the_spectrum_encoders_children_and_layers_add_up():
 
 
 def test_muon_parity_splits_fused_projections_and_doubles_c_proj_against_c_fc():
-    from casmi.inverse.model import CrossAttention
-    from casmi.optim import Muon
-    from casmi.transformer import TransformerBlock
+    from casmi.models.inverse.model import CrossAttention
+    from casmi.nn.optim import Muon
+    from casmi.nn.transformer import TransformerBlock
 
     model = InverseModel(InverseConfig(d_model=32, n_layers=1, n_heads=4, d_embed=16, mol_hidden=64, n_adducts=3,
                                        mol_tower="graph", cross_layers=1))
@@ -427,7 +427,7 @@ def test_muon_parity_splits_fused_projections_and_doubles_c_proj_against_c_fc():
 def test_a_stalled_run_dumps_every_threads_stack_and_progress_holds_it_off(monkeypatch, capfd):
     import time
 
-    from casmi.inverse.train import STALL_DUMP, progress, watching_stalls
+    from casmi.models.inverse.train import STALL_DUMP, progress, watching_stalls
 
     monkeypatch.setenv(STALL_DUMP, "0.1")
     with watching_stalls():
@@ -449,7 +449,7 @@ def test_a_stalled_run_dumps_every_threads_stack_and_progress_holds_it_off(monke
 def test_the_cull_reference_curve_takes_the_better_of_raw_and_ema_at_each_step(tmp_path):
     import json
 
-    from casmi.inverse.train import reference_curve
+    from casmi.models.inverse.train import reference_curve
 
     rows = [{"step": 10, "metrics": {"ema_val_mix_mrr": 0.7}},
             {"step": 20, "metrics": {"val_mix_mrr": 0.75, "ema_val_mix_mrr": 0.72}},

@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.inverse import atom_fields, atom_ion, atom_links
+from casmi.models.inverse import atom_fields, atom_ion, atom_links
 
 
 class Coordinates(NamedTuple):

@@ -270,7 +270,7 @@ def _cited_and_linked(roots: list[Path]) -> tuple[set[str], set[str]]:
                 cited.update(p for p in data_paths(f.read_text(errors="ignore")) if _kept_by(p, own))
 
     for root in roots:
-        for f in [root / "AGENTS.md", root / "src/casmi/core/cited.txt", *root.glob("results/*.md")]:
+        for f in [root / "AGENTS.md", *root.glob("results/*.md")]:
             cite(f, None)
     for alias in (DATA / "cache").glob("*/*"):
         with contextlib.suppress(OSError, RuntimeError):
@@ -643,10 +643,10 @@ def gc(targets: list[str | Path], do: bool = False, refs: References | None = No
 _CURRENT = """
 import importlib, json
 out, errors = [], []
-for module, expr in [("casmi.molstore", "mol_cache().root.name"), ("casmi.structure.graph", "graph_cache().root.name"),
-                     ("casmi.generate.pipeline", "EDIT_CACHE.name"), ("casmi.generate.couple", "HYDROLYSIS_CACHE.name"),
-                     ("casmi.generate.couple", "SITES_CACHE.name"), ("casmi.generate.couple", "COUPLE_CACHE.name"),
-                     ("casmi.generate.repair", "ISOMER_CACHE.name"), ("casmi.studies.observe", "annotation_cache_name()")]:
+for module, expr in [("casmi.core.molstore", "mol_cache().root.name"), ("casmi.core.structure.graph", "graph_cache().root.name"),
+                     ("casmi.models.generate.pipeline", "EDIT_CACHE.name"), ("casmi.models.generate.couple", "HYDROLYSIS_CACHE.name"),
+                     ("casmi.models.generate.couple", "SITES_CACHE.name"), ("casmi.models.generate.couple", "COUPLE_CACHE.name"),
+                     ("casmi.models.generate.repair", "ISOMER_CACHE.name")]:
     try:
         out.append(eval(expr, vars(importlib.import_module(module))))
     except Exception as e:
@@ -849,7 +849,7 @@ def report(json_path: Path | None = None, dupe_roots: list[Path] | None = None, 
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="python -m casmi.disk")
+    parser = argparse.ArgumentParser(prog="python -m casmi.core.disk")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("clone", help="copy a file or tree sharing its extents (fails where the filesystem can't)")
     p.add_argument("src", type=Path)

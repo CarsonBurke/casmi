@@ -18,7 +18,7 @@ _root = None
 def native_blocks(score, cands, queries, spectra, config, max_peaks):
     import torch
 
-    from casmi.inverse.data import cross_top, spectrum_peaks
+    from casmi.models.inverse.data import cross_top, spectrum_peaks
 
     q = queries.select("qid", "spectra").explode("spectra").with_row_index("row")
     ids = q["spectra"].to_numpy()
@@ -42,8 +42,8 @@ def native_blocks(score, cands, queries, spectra, config, max_peaks):
 
 
 def init_worker(root: Path, header: dict):
-    from casmi.cache import random_access, read_ahead
-    from casmi.inverse import score
+    from casmi.core.cache import random_access, read_ahead
+    from casmi.models.inverse import score
 
     global _dataset, _root
     _root = root
@@ -92,7 +92,7 @@ def save_block(item: dict, path: Path) -> dict:
 
 
 def write_block(i: int) -> dict:
-    from casmi import usage
+    from casmi.core import usage
 
     if _dataset is None:
         raise ValueError("the packed block worker opened a different cache generation")
@@ -107,7 +107,7 @@ def write_block(i: int) -> dict:
 
 
 def write_blocks(out: Path, blocks, limit: int, workers: int, generations: dict) -> dict:
-    from casmi import usage
+    from casmi.core import usage
 
     header = {"rows": len(blocks.order), "block_rows": limit, "cross_peaks": blocks.cross_peaks,
               "fragment_cuts": blocks.fragment_cuts, "n_formulas": blocks.n_formulas, "generations": generations}

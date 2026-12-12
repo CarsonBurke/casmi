@@ -11,12 +11,12 @@ import numpy as np
 import torch
 import triton
 
-from casmi.config import apply_overrides
-from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
-from casmi.forward.data import Collator
-from casmi.forward.graph import TrainStep
-from casmi.forward.model import ForwardModel
-from casmi.forward.train import (
+from casmi.core.config import apply_overrides
+from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
+from casmi.models.forward.data import Collator
+from casmi.models.forward.graph import TrainStep
+from casmi.models.forward.model import ForwardModel
+from casmi.models.forward.train import (
     ROOT,
     MoleculeBatchSampler,
     TrainConfig,
@@ -24,9 +24,9 @@ from casmi.forward.train import (
     hidden_matrices,
     make_loader,
 )
-from casmi.molstore import MolStore
-from casmi.spectra import SpectrumStore
-from casmi.training import EMA, eligible_spectra, ema_decay, group_by_mol, make_optimizers, set_lr_scale
+from casmi.core.molstore import MolStore
+from casmi.core.spectra import SpectrumStore
+from casmi.nn.training import EMA, eligible_spectra, ema_decay, group_by_mol, make_optimizers, set_lr_scale
 
 
 def file_stat(path: Path) -> dict[str, int]:
@@ -153,7 +153,7 @@ def main():
         "evidence_scope": "compute feasibility only; real training batches, fresh disposable weights",
     }
     if args.ranking_manifest:
-        from casmi.forward.ranking import RankingEvaluator
+        from casmi.models.forward.ranking import RankingEvaluator
 
         validation = None
         torch.cuda.reset_peak_memory_stats()

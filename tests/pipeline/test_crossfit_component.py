@@ -4,7 +4,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.crossfit import component
+from casmi.pipeline.crossfit import component
 
 
 def world():

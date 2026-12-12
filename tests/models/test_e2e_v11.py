@@ -5,13 +5,13 @@ import math
 import pytest
 import torch
 
-from casmi.data.domains import DOMAINS
-from casmi.forward.kinetics import INVALID, N_ENERGIES, R_DIM, Acquisition
-from casmi.forward.model import ForwardConfig
-from casmi.isoformer.loss import s3_r_iso_perm_loss
-from casmi.isoformer.model import IsoFormerConfig, _dead_scan_veto_mask, _soft_grass_bag_w
-from casmi.omni.model import OmniConfig, OmniModel
-from casmi.omni.query import Query
+from casmi.core.data.domains import DOMAINS
+from casmi.models.forward.kinetics import INVALID, N_ENERGIES, R_DIM, Acquisition
+from casmi.models.forward.model import ForwardConfig
+from casmi.models.isoformer.loss import s3_r_iso_perm_loss
+from casmi.models.isoformer.model import IsoFormerConfig, _dead_scan_veto_mask, _soft_grass_bag_w
+from casmi.models.omni.model import OmniConfig, OmniModel
+from casmi.models.omni.query import Query
 
 ADDUCTS = ("[M+H]+", "[M+Na]+", "[M-H]-")
 

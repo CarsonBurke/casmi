@@ -9,8 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
-from casmi.e2s.kpack import PackedStore, ranges
-from casmi.e2s.ktrain import KCollator, StepBatches, nll_instances, rank_instances
+from casmi.models.e2s.kpack import PackedStore, ranges
+from casmi.models.e2s.ktrain import KCollator, StepBatches, nll_instances, rank_instances
 
 
 def access_order(n: int, *seqs: np.ndarray) -> np.ndarray:
@@ -83,7 +83,7 @@ def ktrain_reads(plan, g, reader) -> dict[str, tuple[np.ndarray, np.ndarray]]:
 def _ktrain_inputs(groups: Path, arm: str = "full", plan: bool = True, reader: bool = True):
     import torch
 
-    from casmi.e2s.ktrain import CostTables, Groups, KConfig, PackedSpectra, Reader, build_plan, held_groups
+    from casmi.models.e2s.ktrain import CostTables, Groups, KConfig, PackedSpectra, Reader, build_plan, held_groups
 
     cfg = KConfig(arm=arm, groups=str(groups))
     g = Groups.load(held_groups(Path(cfg.sel), groups), groups)
@@ -222,8 +222,8 @@ def mapped_by(path: Path) -> list[int]:
 def _read_pass(reader, workers: int) -> dict:
     from torch.utils.data import DataLoader
 
-    from casmi.e2s.kpack import RaggedCollator
-    from casmi.e2s.ktrain import ReadBatches
+    from casmi.models.e2s.kpack import RaggedCollator
+    from casmi.models.e2s.ktrain import ReadBatches
 
     t0, c0, n = time.monotonic(), _counters(), 0
     for rs in reader.sets.values():
@@ -332,7 +332,7 @@ def bench(groups: Path, n: int = 150, workers: int = 4, repeats: int = 2, load_c
           leave_gb: float = 20.0) -> dict:
     import torch
 
-    from casmi.e2s.ktrain import KConfig, Reader
+    from casmi.models.e2s.ktrain import KConfig, Reader
 
     dirs = [groups / "packed", groups / "spectra"]
     for d in dirs:

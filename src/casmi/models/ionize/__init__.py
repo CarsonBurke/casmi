@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from casmi.ionize.features import N_PHYSCHEM, WL_DIM, extract_physchem_and_wl, graph_from_smiles
-from casmi.ionize.model import IonizeBayesConfig, IonizeBayesNet
-from casmi.ionize.score import BagObservation, extract_bag_observation, score_bag
+from casmi.models.ionize.features import N_PHYSCHEM, WL_DIM, extract_physchem_and_wl, graph_from_smiles
+from casmi.models.ionize.model import IonizeBayesConfig, IonizeBayesNet
+from casmi.models.ionize.score import BagObservation, extract_bag_observation, score_bag
 
 __all__ = [
     "BagObservation",

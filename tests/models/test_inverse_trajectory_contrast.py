@@ -3,9 +3,9 @@ import pytest
 import torch
 from test_inverse_observable_products import _args
 
-from casmi.inverse import trajectory_contrast as model
-from casmi.inverse import trajectory_contrast_classes as classes
-from casmi.inverse import trajectory_shift, trajectory_site
+from casmi.models.inverse import trajectory_contrast as model
+from casmi.models.inverse import trajectory_contrast_classes as classes
+from casmi.models.inverse import trajectory_shift, trajectory_site
 
 
 def test_different_and_identical_claims_are_distinct():

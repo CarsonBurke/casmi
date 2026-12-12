@@ -10,8 +10,8 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELECTRON, adduct_carrier, parse_adduct
-from casmi.forward.data import H_SHIFTS, I_H, I_O, M_H, M_H2O, N_LOSS
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELECTRON, adduct_carrier, parse_adduct
+from casmi.models.forward.data import H_SHIFTS, I_H, I_O, M_H, M_H2O, N_LOSS
 
 
 @dataclass(frozen=True)

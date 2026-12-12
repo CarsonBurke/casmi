@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import functools
 import hashlib
-import inspect
 import json
 import math
 import struct
@@ -13,9 +11,9 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 
-from casmi import fragments
-from casmi import molstore as ms
-from casmi.cache import CSRCache, locked, write_durable
+from casmi.core import fragments
+from casmi.core import molstore as ms
+from casmi.core.cache import CSRCache, locked, write_durable
 
 _FIELDS = sorted(
     (

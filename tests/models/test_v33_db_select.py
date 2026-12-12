@@ -2,14 +2,14 @@ import numpy as np
 import pytest
 from test_v33_masked_catalogue import REMOVED, N, _catalogue
 
-from casmi.retrieval.precursor_hypotheses import (
+from casmi.models.retrieval.precursor_hypotheses import (
     CuratedPriors,
     PrecursorHypothesis,
     curated_window,
     retrieve_alt_hypothesis_rows,
     window_key_hints,
 )
-from casmi.v32.retrieval import CuratedCatalogue
+from casmi.models.v32.retrieval import CuratedCatalogue
 
 
 def _scalar_lookup(priors, iks, flags, rows):

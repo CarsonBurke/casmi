@@ -7,9 +7,9 @@ from typing import Any
 
 import numpy as np
 
-from casmi.chem import parse_adduct
-from casmi.physics.precursor_iso_ppm import log_p_ppm_bag
-from casmi.retrieval.spec2fp_window import (
+from casmi.core.chem import parse_adduct
+from casmi.models.physics.precursor_iso_ppm import log_p_ppm_bag
+from casmi.models.retrieval.spec2fp_window import (
     STAGE1_MONOTONE_WEIGHTS,
     QuerySpec2FPEncoding,
     Spec2FPv4WindowScorer,
@@ -600,7 +600,7 @@ def retrieve_alt_hypothesis_rows(
             seen_rows.add(r_abs)
 
     if versioned and out:
-        from casmi.retrieval.a1_context import populate
+        from casmi.models.retrieval.a1_context import populate
 
         populate(out, wholedb)
     return out

@@ -2,7 +2,7 @@ import pytest
 import torch
 import torch.utils._triton
 
-from casmi.inverse.rel_pool import pool, reference
+from casmi.models.inverse.rel_pool import pool, reference
 
 
 def _tiny(dtype=torch.float32):

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import charge_tree as op
+from casmi.models.inverse import charge_tree as op
 
 
 def words(pairs):

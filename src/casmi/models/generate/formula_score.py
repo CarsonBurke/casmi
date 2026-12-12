@@ -5,7 +5,7 @@ from functools import cache
 import numpy as np
 from numba import njit, prange
 
-from casmi.chem import (
+from casmi.core.chem import (
     ELECTRON,
     ELEMENT_INDEX,
     ELEMENT_MASSES,
@@ -13,9 +13,9 @@ from casmi.chem import (
     formula_vector,
     parse_adduct,
 )
-from casmi.generate.formula_loss import LOSS_COUNTS, LOSS_MASS, loss_evidence
-from casmi.inverse.annotate import I_H, M_H, RDBE_WEIGHT
-from casmi.omni.lattice import _heavy, _tables
+from casmi.models.generate.formula_loss import LOSS_COUNTS, LOSS_MASS, loss_evidence
+from casmi.models.inverse.annotate import I_H, M_H, RDBE_WEIGHT
+from casmi.models.omni.lattice import _heavy, _tables
 
 VALENCE = (2 * RDBE_WEIGHT).astype(np.int64)
 VALENCE[ELEMENT_INDEX["P"]] = 3

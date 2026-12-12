@@ -1,4 +1,4 @@
-from casmi.distill.store import (
+from casmi.models.distill.store import (
     ADDUCTS_DUAL,
     CE_GRID_EV,
     DEFAULT_DISTILL_DIR,

@@ -1,6 +1,6 @@
 import torch
 
-from casmi.inverse.ion_precision import Competition, reweight
+from casmi.models.inverse.ion_precision import Competition, reweight
 
 
 def test_woodbury_and_gradient():

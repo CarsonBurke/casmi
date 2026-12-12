@@ -8,11 +8,11 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.compile_cache import grant
-from casmi.eval.replay import require, roster
-from casmi.eval.transfer import checked
-from casmi.oof_folds import _build_ik14_ht, _lookup_ik14_ht
-from casmi.usage import process
+from casmi.core.compile_cache import grant
+from casmi.core.eval.replay import require, roster
+from casmi.core.eval.transfer import checked
+from casmi.core.oof_folds import _build_ik14_ht, _lookup_ik14_ht
+from casmi.core.usage import process
 
 PANEL = "6acb7db99139e5f9200b355815ad34049c2a2025f18db1eb78febda11d14e6c6"
 DATASET = Path("data/tmp/v33_joint_stage_20261211/dataset")
@@ -114,8 +114,8 @@ def curated(path: Path):
 
 
 def index_masks(panel, dataset, db, lib):
-    from casmi.e2s.isomers import IsomerStore
-    from casmi.structure.digests import skeletons
+    from casmi.models.e2s.isomers import IsomerStore
+    from casmi.core.structure.digests import skeletons
 
     store = IsomerStore(db, unmasked=True)
     masked = panel.filter(pl.col("masked_c3"))
@@ -175,8 +175,8 @@ def raw_inputs(panel, data_root: Path, dest: Path):
 
 
 def reference_rows(panel, data, path, lib, blocked_mols):
-    from casmi.v32.input import load_test_bags
-    from casmi.v32.retrieval import bag_to_reflib_scans
+    from casmi.models.v32.input import load_test_bags
+    from casmi.models.v32.retrieval import bag_to_reflib_scans
 
     raw = load_test_bags(path)
     require([q.molecule_id for q in raw] == panel["id"].to_list(), "changed raw roster")
@@ -199,7 +199,7 @@ def reference_rows(panel, data, path, lib, blocked_mols):
 
 
 def prepare(data: Path, dataset: Path, out: Path):
-    from casmi.retrieval.reflib_v2 import Reflib
+    from casmi.models.retrieval.reflib_v2 import Reflib
     from scripts.kaggle.run_v33_serve import catalogue_input_hashes, slate_file_sha256
 
     panel = population(data)

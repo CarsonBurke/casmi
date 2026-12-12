@@ -11,29 +11,29 @@ import polars as pl
 import torch
 from numba import njit, prange
 
-from casmi.chem import parse_adduct
-from casmi.isoformer.c1_bag_graph import (
+from casmi.core.chem import parse_adduct
+from casmi.models.isoformer.c1_bag_graph import (
     C1BagGraphConfig,
     C1BagGraphMatcher,
     score_candidate_pairs_bag_graph,
 )
-from casmi.isoformer.c1_matcher import (
+from casmi.models.isoformer.c1_matcher import (
     DEFAULT_M_MAX,
     C1MatcherConfig,
     C1NeuralMatcher,
     score_candidate_pairs_neural,
 )
-from casmi.isoformer.c1_peakformer import (
+from casmi.models.isoformer.c1_peakformer import (
     C1PeakFormer,
     C1PeakFormerConfig,
     score_candidate_pairs_peakformer,
 )
-from casmi.isoformer.c1_sidecar import C1CandidateStore
-from casmi.isoformer.library_copy import quarantine_donors
-from casmi.isoformer.library_live import expand_exclusions_via_structures
-from casmi.spectra import LIB_ALIASES, SpectrumStore
-from casmi.specworld.data import check_unsealed
-from casmi.v8_unify import assert_no_forbidden_features
+from casmi.models.isoformer.c1_sidecar import C1CandidateStore
+from casmi.models.isoformer.library_copy import quarantine_donors
+from casmi.models.isoformer.library_live import expand_exclusions_via_structures
+from casmi.core.spectra import LIB_ALIASES, SpectrumStore
+from casmi.models.specworld.data import check_unsealed
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
 
 
 def _is_bag_graph_cfg(cfg_dict: dict) -> bool:
@@ -119,7 +119,7 @@ def _open_mol_store_for_c1(
             p_dir = p_raw / "packed"
         if p_dir is None:
             return None, None, None
-        from casmi.e2s.kpack import PackedStore
+        from casmi.models.e2s.kpack import PackedStore
 
         ps = PackedStore(p_dir)
         status_arr = np.asarray(ps.status, dtype=np.int8)
@@ -135,7 +135,7 @@ def _open_mol_store_for_c1(
         return ps, None, key_to_row
     if use_mol_cache_fallback:
         try:
-            from casmi.molstore import MolStore, mol_cache
+            from casmi.core.molstore import MolStore, mol_cache
 
             mc = mol_cache()
             return MolStore(mc), mc, None
@@ -897,7 +897,7 @@ def inject_specembed_c1_candidates(
     else:
         if specembed_ckpt is None:
             raise ValueError("inject_specembed_c1_candidates requires either query_embeddings or specembed_ckpt")
-        from casmi.analogs_embed import (
+        from casmi.models.analogs_embed import (
             encode_query_bags_specembed,
             load_specembed_checkpoint,
             validate_specembed_index_compatibility,
@@ -1386,7 +1386,7 @@ def filter_h2_alias_closure(
     *,
     workers: int = 1,
 ) -> tuple[pl.DataFrame, set[str], set[int], dict[str, int]]:
-    from casmi.specuni.expanded_data import canonical_metric_keys_for_smiles
+    from casmi.models.specuni.expanded_data import canonical_metric_keys_for_smiles
 
     if open_structs.height != len(h2_drop):
         raise RuntimeError(f"structures height {open_structs.height} != h2_drop len {len(h2_drop)}")
@@ -1483,7 +1483,7 @@ def build_same_precursor_derangement(
     precursor_da: float = 0.05,
     truth_keys: Mapping[int, str] | None = None,
 ) -> tuple[pl.DataFrame, dict[str, int]]:
-    from casmi.isoformer.c1_matcher import build_adduct_carrier_table
+    from casmi.models.isoformer.c1_matcher import build_adduct_carrier_table
 
     car_tbl, pol_tbl = build_adduct_carrier_table(qstore.adducts.names)
     ad_all = np.asarray(qstore.adduct_id, dtype=np.int64)

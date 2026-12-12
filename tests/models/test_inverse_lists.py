@@ -10,11 +10,11 @@ import torch.nn.functional as F
 from inverse_toys import SMILES, ToyMolecules, ToySpectra, fp_store
 from test_inverse import JOINT, TOY, plant_fragment_ions, slot_formulas
 
-from casmi.data.domains import DOMAIN_INDEX
-from casmi.inverse.data import FingerprintStore, InverseShape, MolBatch, collate_spectra
-from casmi.inverse.model import InverseConfig, InverseModel
-from casmi.molgraph import GraphStore, encode
-from casmi.spectra import LIB_INDEX, MAX_CE_VALUES
+from casmi.core.data.domains import DOMAIN_INDEX
+from casmi.models.inverse.data import FingerprintStore, InverseShape, MolBatch, collate_spectra
+from casmi.models.inverse.model import InverseConfig, InverseModel
+from casmi.core.molgraph import GraphStore, encode
+from casmi.core.spectra import LIB_INDEX, MAX_CE_VALUES
 
 
 @pytest.fixture(scope="module")
@@ -56,7 +56,7 @@ def test_shared_lists_score_each_pair_as_the_training_layout(store, graphs):
 
 
 def test_list_loss_matches_brute_force():
-    from casmi.inverse.lists import list_loss
+    from casmi.models.inverse.lists import list_loss
 
     torch.manual_seed(0)
     S, C, M = 4, 3, 7
@@ -91,8 +91,8 @@ def test_list_loss_matches_brute_force():
 
 
 def test_list_batches_hold_group_structures_then_distinct_rivals():
-    from casmi.inverse.lists import GENERATED, OWNER, ListBatches, Rivals
-    from casmi.inverse.train import InverseTrainConfig
+    from casmi.models.inverse.lists import GENERATED, OWNER, ListBatches, Rivals
+    from casmi.models.inverse.train import InverseTrainConfig
 
     mols = ToyMolecules()
     groups = {m: np.array([2 * m, 2 * m + 1]) for m in range(12)}
@@ -130,8 +130,8 @@ def test_list_batches_hold_group_structures_then_distinct_rivals():
 def test_anchor_weights_balance_novelty_bins(tmp_path):
     import polars as pl
 
-    from casmi.inverse.lists import anchor_weights
-    from casmi.inverse.train import InverseTrainConfig
+    from casmi.models.inverse.lists import anchor_weights
+    from casmi.models.inverse.train import InverseTrainConfig
 
     pl.DataFrame({"mol_id": np.arange(10), "maxsim_train": [0.9] * 8 + [0.3, 0.5]}).write_parquet(tmp_path / "n.parquet")
     cfg = InverseTrainConfig(novelty="n.parquet", novelty_balance=1.0)
@@ -142,8 +142,8 @@ def test_anchor_weights_balance_novelty_bins(tmp_path):
 
 
 def test_shared_evaluation_units_score_every_candidate_of_every_spectrum(store, tmp_path):
-    from casmi.inverse.collate import HostCollator
-    from casmi.inverse.train import DECOY, OWNER, IsomerEval
+    from casmi.models.inverse.collate import HostCollator
+    from casmi.models.inverse.train import DECOY, OWNER, IsomerEval
 
     class Mols(ToyMolecules):
         def fp_lengths(self, src, rows):
@@ -224,7 +224,7 @@ def test_domain_dropout_and_serving_domain():
 
 
 def test_run_from_a_whole_model_records_its_weaker_exclusions(tmp_path):
-    from casmi.holdout import initialised_binding
+    from casmi.core.holdout import initialised_binding
 
     run = {"splits": {"a": "1"}, "held_out": "h", "queries": "q", "negatives": "manifest", "selected_on": None}
     masks = {"split_binding": run | {"negatives": ""}, "config": {"splits": "data/splits"}}
@@ -241,8 +241,8 @@ def test_run_from_a_whole_model_records_its_weaker_exclusions(tmp_path):
 
 
 def test_run_under_a_containing_manifest_records_the_initialisers_exclusions(tmp_path):
-    from casmi.holdout import initialised_binding
-    from casmi.receipt import file_digest
+    from casmi.core.holdout import initialised_binding
+    from casmi.core.receipt import file_digest
 
     def record(path, value):
         np.save(path, value) if isinstance(value, np.ndarray) else path.write_bytes(value)
@@ -278,7 +278,7 @@ def test_run_under_a_containing_manifest_records_the_initialisers_exclusions(tmp
 
 
 def test_v3_mined8x_recipe_parses_and_old_configs_canonicalise():
-    from casmi.inverse.train import OBJECTIVE_DEFAULTS, InverseTrainConfig, canonical_objective_config
+    from casmi.models.inverse.train import OBJECTIVE_DEFAULTS, InverseTrainConfig, canonical_objective_config
 
     cfg = InverseTrainConfig(mined=8, mined_retrieval=False)
     recorded = {k: v for k, v in asdict(cfg).items() if k not in OBJECTIVE_DEFAULTS or k in ("mined", "mined_retrieval")}
@@ -289,7 +289,7 @@ def test_v3_mined8x_recipe_parses_and_old_configs_canonicalise():
 
 
 def test_list_recipes_need_a_manifest_and_never_select_on_evaluation_queries():
-    from casmi.inverse.train import InverseTrainConfig, validate_objective_config
+    from casmi.models.inverse.train import InverseTrainConfig, validate_objective_config
 
     lists = dict(objective="lists", batch_mols=256, list_groups=64, group_spectra=4,
                  model=InverseConfig(mol_tower="graph"))
@@ -301,14 +301,14 @@ def test_list_recipes_need_a_manifest_and_never_select_on_evaluation_queries():
 
 
 def test_every_training_run_needs_a_manifest():
-    from casmi.inverse import train
+    from casmi.models.inverse import train
 
     with pytest.raises(ValueError, match="negative-exclusion manifest"):
         train.main(["--set", "objective=contrastive"])
 
 
 def test_rival_rounds_belong_to_their_attempt(tmp_path):
-    from casmi.inverse.lists import GENERATED, Rivals
+    from casmi.models.inverse.lists import GENERATED, Rivals
 
     lo = np.arange(3)
     for step in (0, 1500):
@@ -321,8 +321,8 @@ def test_rival_rounds_belong_to_their_attempt(tmp_path):
 
 @pytest.mark.gpu
 def test_mined_rivals_are_trainable_distinct_and_best_first(store, graphs):
-    from casmi.inverse.lists import ListBatches, Rivals, _MiningBlocks, mine_rivals
-    from casmi.inverse.train import InverseTrainConfig, MoleculeData
+    from casmi.models.inverse.lists import ListBatches, Rivals, _MiningBlocks, mine_rivals
+    from casmi.models.inverse.train import InverseTrainConfig, MoleculeData
 
     valid = np.array([0, 1, 2, 3, 4, 6])
 

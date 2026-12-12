@@ -12,14 +12,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 from numba import njit, prange
 
-from casmi.chem import (
+from casmi.core.chem import (
     ADDUCT_KINDS,
     MONOISOTOPIC,
     PROTON,
     adduct_kind,
     parse_formula,
 )
-from casmi.isoformer.c1_matcher import (
+from casmi.models.isoformer.c1_matcher import (
     _PMA,
     PAIR_CTX_DIM,
     ZERO_MATCH_FLOOR,
@@ -27,13 +27,13 @@ from casmi.isoformer.c1_matcher import (
     extract_scan_pair_features,
     scalar_ce_from_store,
 )
-from casmi.isoformer.c1_peakformer import (
+from casmi.models.isoformer.c1_peakformer import (
     _BiCrossAttnLayer,
     _SDPASelfAttnBlock,
     compute_pair_carrier_deltas,
 )
-from casmi.spectra import SpectrumStore
-from casmi.specuni.denoise import (
+from casmi.core.spectra import SpectrumStore
+from casmi.models.specuni.denoise import (
     ABOVE_PMZ_DA,
     DEFECT_NEG_INTERCEPT,
     DEFECT_NEG_SLOPE,
@@ -2579,7 +2579,7 @@ def score_candidate_pairs_bag_graph(
         eff_g = exclude_keys
         eff_pq = per_qid_exclude_keys
         if ref_structures is not None:
-            from casmi.isoformer.library_live import expand_exclusions_via_structures
+            from casmi.models.isoformer.library_live import expand_exclusions_via_structures
 
             exp_g, exp_pq, _, _ = expand_exclusions_via_structures(
                 ref_structures,

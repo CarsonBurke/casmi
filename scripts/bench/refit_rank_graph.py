@@ -8,12 +8,12 @@ import polars as pl
 from numba import get_num_threads, njit, prange, set_num_threads
 from rdkit import Chem
 
-from casmi.chem import ELEMENT_INDEX
-from casmi.molstore import N_ATOM_FEAT
-from casmi.structure.certify import digest, skeleton_certificate
-from casmi.structure.digests import ATOMIC_NUMBER, DigestStore, _code_digest
-from casmi.structure.graph import HeapStrings, drawn_graph, graph_cache
-from casmi.structure.skeleton import check_skeleton, skeleton_digest
+from casmi.core.chem import ELEMENT_INDEX
+from casmi.core.molstore import N_ATOM_FEAT
+from casmi.core.structure.certify import digest, skeleton_certificate
+from casmi.core.structure.digests import ATOMIC_NUMBER, DigestStore, _code_digest
+from casmi.core.structure.graph import HeapStrings, drawn_graph, graph_cache
+from casmi.core.structure.skeleton import check_skeleton, skeleton_digest
 
 HYDROGEN = ELEMENT_INDEX["H"]
 
@@ -270,7 +270,7 @@ def merge_hashes(order, hashes, index_hash, index_check, index_rows):
 
 
 def find_drawings(graphs, names: pl.Series) -> pl.DataFrame:
-    from casmi.cache import KeyIndex, key_hashes
+    from casmi.core.cache import KeyIndex, key_hashes
 
     if len(names) == 0:
         return pl.DataFrame(schema=graphs.INDEX_SCHEMA)
@@ -314,7 +314,7 @@ def stored_keys(path: Path, graphs, found: pl.DataFrame) -> pl.DataFrame:
 
 def legacy_filters(cache: Path, missing: pl.DataFrame, targets: np.ndarray, workers: int,
                    key_topologies: np.ndarray | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
-    from casmi.molgraph import graph_cache as legacy_cache
+    from casmi.core.molgraph import graph_cache as legacy_cache
 
     legacy = legacy_cache(cache)
     found = find_drawings(legacy, missing["smiles"]).join(missing, on="smiles", validate="1:1").sort("row")

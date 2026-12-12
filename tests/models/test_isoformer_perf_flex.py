@@ -2,7 +2,7 @@ import pytest
 import torch
 from torch.nn.attention.flex_attention import flex_attention
 
-from casmi.isoformer.model import _compiled_flex_atom_masked
+from casmi.models.isoformer.model import _compiled_flex_atom_masked
 
 
 @torch.compile(dynamic=True)

@@ -11,27 +11,27 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi import compile_cache
-from casmi.analogs import analog_features, build_index, search_analogs
-from casmi.data import curated
-from casmi.data.library import reference_store, reference_structures
-from casmi.eval.candidates import (
+from casmi.core import compile_cache
+from casmi.pipeline.analogs import analog_features, build_index, search_analogs
+from casmi.core.data import curated
+from casmi.core.data.library import reference_store, reference_structures
+from casmi.core.eval.candidates import (
     build_candidates,
     dedupe_tautomers,
     drawing_variants,
     library_structures,
     query_masses,
 )
-from casmi.eval.extend import extend
-from casmi.eval.library import library_features
-from casmi.eval.pool import merge_generated, merge_guided
-from casmi.eval.report import prior_score
-from casmi.exclusions import Exclusions
-from casmi.generate.pipeline import generate
-from casmi.metric import MAX_RANK
-from casmi.queries import read_queries
-from casmi.rank import above_shortlist, aligned, named_scores, predict, shortlist
-from casmi.spectra import SpectrumStore
+from casmi.core.eval.extend import extend
+from casmi.core.eval.library import library_features
+from casmi.core.eval.pool import merge_generated, merge_guided
+from casmi.core.eval.report import prior_score
+from casmi.core.exclusions import Exclusions
+from casmi.models.generate.pipeline import generate
+from casmi.core.metric import MAX_RANK
+from casmi.core.queries import read_queries
+from casmi.pipeline.rank import above_shortlist, aligned, named_scores, predict, shortlist
+from casmi.core.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
 FALLBACK = "CCO"
@@ -67,7 +67,7 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
                     exclusions: Exclusions | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
     import torch
 
-    from casmi.inverse.score import load_inverse, score_candidates
+    from casmi.models.inverse.score import load_inverse, score_candidates
 
     device = torch.device("cuda")
     invs = []
@@ -134,7 +134,7 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFr
     done("ranked")
     if guided_ranker is None:
         return ranked
-    from casmi.generate.guided import guided, reference_smiles
+    from casmi.models.generate.guided import guided, reference_smiles
 
     refs = reference_smiles(ranked.lazy(), ranked.lazy(), guided_refs, "score")
     pool_masses = pool.group_by("qid").agg(pl.col("query_mass").first()).sort("qid")
@@ -168,8 +168,8 @@ def stage2_model(backend: str, ranker: Path, forward: Path, readout: Path | None
         if not forward.exists() and (readout is not None or envprior is not None):
             raise ValueError("Stage-2 evidence assets require a forward checkpoint")
         return None
-    from casmi.analogs import FEATURES as ANALOG_COLUMNS
-    from casmi.poe import FLAGS, KINDS, LOG_COUNTS, PLAIN, load_ranker
+    from casmi.pipeline.analogs import FEATURES as ANALOG_COLUMNS
+    from casmi.pipeline.poe import FLAGS, KINDS, LOG_COUNTS, PLAIN, load_ranker
 
     model = load_ranker(ranker)
     if not forward.is_file():
@@ -190,7 +190,7 @@ def stage2_model(backend: str, ranker: Path, forward: Path, readout: Path | None
     if required & ENV_COLUMNS and envprior is None:
         raise ValueError("PoE artifact requires --envprior; missing evidence cannot be substituted")
     if required & CURATED_COLUMNS:
-        from casmi.poe import file_hash
+        from casmi.pipeline.poe import file_hash
 
         if not curated.TABLE.is_file():
             raise ValueError(f"PoE artifact requires the curated membership table: {curated.TABLE}")
@@ -218,7 +218,7 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
            workers: int, *, backend: str = "lightgbm", readout: Path | None = None,
            envprior: Path | None = None, work: Path | None = None, poe_ranker=None,
            exclusions: Exclusions | None = None, prior_shift=None) -> pl.DataFrame:
-    from casmi.forward.score import forward_scores
+    from casmi.models.forward.score import forward_scores
 
     if top < MAX_RANK or workers < 1:
         raise ValueError(f"Stage 2 requires top >= {MAX_RANK} and workers >= 1")
@@ -259,7 +259,7 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
         if exclusions is not None:
             sub = exclusions.without_absent(sub, wanted, workers)
     if envprior is not None:
-        from casmi.envprior import EnvCounts, env_scores
+        from casmi.models.envprior import EnvCounts, env_scores
 
         sub = join_stage2_evidence(sub, env_scores(sub.select("qid", "ik14", "smiles"),
                                                   EnvCounts.load(envprior), workers))
@@ -267,8 +267,8 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
     if readout is not None:
         if work is None:
             raise ValueError("a work directory is required for forward peak/readout evidence")
-        from casmi.forward.predict import forward_scores_with_peaks
-        from casmi.forward.readout import readout_scores
+        from casmi.models.forward.predict import forward_scores_with_peaks
+        from casmi.models.forward.readout import readout_scores
 
         peaks = work / "forward_peaks"
         fwd = forward_scores_with_peaks(forward, sub.select("qid", "ik14", "smiles"), spectra,
@@ -338,14 +338,14 @@ def write_submission(answers: pl.DataFrame, queries: pl.DataFrame, sample: Path,
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["ranker", "prior", "np-prior", "np-last"], required=True)
-    ap.add_argument("--test", type=Path, default=ROOT / "data/test", help="output of casmi.data.test_set")
+    ap.add_argument("--test", type=Path, default=ROOT / "data/test", help="output of casmi.core.data.test_set")
     ap.add_argument("--sample", type=Path, default=ROOT / "data/raw/competition/sample_submission.csv")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--ppm", type=float, default=10.0)
     ap.add_argument("--gate-library", type=float, default=None)
     ap.add_argument("--workers", type=int, default=None,
                     help="worker processes; default CASMI_THREADS (cpujob's --threads), else the job's CPU grant "
-                         "(casmi.compile_cache.grant: mlq's --cpus, else the CPUs the process may run on)")
+                         "(casmi.core.compile_cache.grant: mlq's --cpus, else the CPUs the process may run on)")
     ap.add_argument("--inverse", nargs="+", default=None,
                     help="inverse checkpoints as path (primary) or name=path (an ensemble's further models); "
                          "default: data/models/inverse.pt and every data/models/inverse_<name>.pt")
@@ -364,10 +364,10 @@ def main() -> None:
     ap.add_argument("--readout", type=Path, default=None, help="five-head forward peak-readout checkpoint")
     ap.add_argument("--envprior", type=Path, default=None, help="allowed-structure environment counts")
     ap.add_argument("--prior-shift", type=Path, default=None,
-                    help="casmi.prior_shift artifact: adapt Stage 2 to the served queries' estimated candidate prior")
+                    help="casmi.pipeline.prior_shift artifact: adapt Stage 2 to the served queries' estimated candidate prior")
     ap.add_argument("--top", type=int, default=500, help="stage-2 shortlist size per query (as trained)")
     ap.add_argument("--writer", type=Path, default=None,
-                    help="a writer run directory (`casmi.aligned.wtrain`): reorder each formula group of the shortlist by "
+                    help="a writer run directory (`casmi.models.aligned.wtrain`): reorder each formula group of the shortlist by "
                          "the served score fused with the writer's likelihood")
     ap.add_argument("--writer-weight", type=float, default=None,
                     help="the writer's weight in that fusion (z-scores within a formula group); required with --writer")
@@ -376,7 +376,7 @@ def main() -> None:
     companion.add_argument("--no-drawing-variants", action="store_true", help="replay the primary catalogue only")
     ap.add_argument("--work", type=Path, default=ROOT / "data/test/work", help="intermediate files")
     ap.add_argument("--exclusions", type=Path, default=None,
-                    help="held-out rehearsal only: what each query must not see (casmi.exclusions)")
+                    help="held-out rehearsal only: what each query must not see (casmi.core.exclusions)")
     ap.add_argument("--formula-rescue", action="store_true",
                     help="enable FormulaHead +-20ppm Stage-1 window rescue for top-K high-prob missing formulas")
     ap.add_argument("--formula-rescue-writer", type=Path, default=None,
@@ -399,14 +399,14 @@ def main() -> None:
     if args.prior_shift is not None:
         if args.mode != "ranker" or not args.forward.exists():
             ap.error("--prior-shift adapts Stage 2: it needs --mode ranker and a forward model")
-        from casmi.prior_shift import PriorShift
+        from casmi.pipeline.prior_shift import PriorShift
 
         prior_shift = PriorShift.load(args.prior_shift)
     if args.mode == "ranker":
         inverse = inverse_models(args.inverse)
         poe_ranker = stage2_model(args.stage2_backend, args.ranker_s2, args.forward,
                                   args.readout, args.envprior, inverse_names=inverse)
-        from casmi.cuda_graph import use_expandable_segments
+        from casmi.nn.cuda_graph import use_expandable_segments
 
         use_expandable_segments()
     queries = read_queries(args.test / "queries.parquet")
@@ -419,7 +419,7 @@ def main() -> None:
     if args.formula_rescue:
         if args.formula_rescue_writer is None or args.formula_rescue_index is None:
             ap.error("--formula-rescue requires --formula-rescue-writer and --formula-rescue-index")
-        from casmi.v8_unify.formula_recall import rescue_candidates_with_formula_head
+        from casmi.pipeline.v8_unify.formula_recall import rescue_candidates_with_formula_head
 
         cands, resc_rep = rescue_candidates_with_formula_head(
             cands,
@@ -449,7 +449,7 @@ def main() -> None:
                            work=args.work / "stage2", poe_ranker=poe_ranker, exclusions=exclusions,
                            prior_shift=prior_shift)
             if args.writer is not None:
-                from casmi.aligned.serve import writer_fused
+                from casmi.models.aligned.serve import writer_fused
 
                 cands, _ = writer_fused(cands, queries, qstore, args.writer, args.writer_weight, args.top,
                                         args.work / "writer", min(args.workers, 8))

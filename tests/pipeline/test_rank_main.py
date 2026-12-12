@@ -6,8 +6,8 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
-from casmi import rank
-from casmi.eval.report import true_ranks
+from casmi.pipeline import rank
+from casmi.core.eval.report import true_ranks
 
 N_Q, N_C, TOP, FOLDS = 120, 20, 8, 3
 
@@ -40,7 +40,7 @@ def inputs(tmp_path, monkeypatch):
 
 
 def _run(monkeypatch, *args) -> None:
-    monkeypatch.setattr(sys, "argv", ["casmi.rank", "--folds", str(FOLDS), "--rounds", "30", *map(str, args)])
+    monkeypatch.setattr(sys, "argv", ["casmi.pipeline.rank", "--folds", str(FOLDS), "--rounds", "30", *map(str, args)])
     rank.main()
 
 
@@ -117,7 +117,7 @@ def test_rerank_keeps_the_stage1_split(inputs, tmp_path, monkeypatch):
 
 
 def test_model_only_resumes_exact_folds_and_later_scores_without_refit(inputs, tmp_path, monkeypatch):
-    from casmi.ranker_artifact import load_boosters
+    from casmi.pipeline.ranker_artifact import load_boosters
 
     models, out = tmp_path / "model_only", tmp_path / "resumed.parquet"
     base = ["--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
@@ -147,7 +147,7 @@ def test_model_only_resumes_exact_folds_and_later_scores_without_refit(inputs, t
 
 
 def test_failed_oof_keeps_complete_inference_weights(inputs, tmp_path, monkeypatch):
-    from casmi.ranker_artifact import load_boosters
+    from casmi.pipeline.ranker_artifact import load_boosters
 
     models, out = tmp_path / "saved_before_scoring", tmp_path / "never_written.parquet"
 
@@ -177,7 +177,7 @@ def test_report_failure_keeps_ranked_output_and_receipt(inputs, tmp_path, monkey
 
 
 def test_partial_fit_retry_trains_only_uncommitted_fold(inputs, tmp_path, monkeypatch):
-    from casmi.ranker_artifact import RankerArtifact, load_boosters
+    from casmi.pipeline.ranker_artifact import RankerArtifact, load_boosters
 
     models = tmp_path / "partial"
     args = ["--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
@@ -210,7 +210,7 @@ def test_partial_fit_retry_trains_only_uncommitted_fold(inputs, tmp_path, monkey
 
 
 def test_train_folds_spreads_one_fit_over_invocations(inputs, tmp_path, monkeypatch):
-    from casmi.ranker_artifact import load_boosters
+    from casmi.pipeline.ranker_artifact import load_boosters
 
     split_dir, whole_dir = tmp_path / "split", tmp_path / "whole"
     base = ["--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"], "--no-report"]
@@ -275,7 +275,7 @@ def test_factorized_constraints_place_shared_and_shape(shape, in_spectral, in_pr
 
 
 def test_factorize_fits_each_tree_on_one_block(inputs, tmp_path, monkeypatch):
-    from casmi.ranker_artifact import load_boosters
+    from casmi.pipeline.ranker_artifact import load_boosters
 
     pool = pl.read_parquet(inputs["pool"])
     pool.with_columns(pl.col("pc_literature") + 6 * pl.col("is_true").cast(pl.Int64)).write_parquet(inputs["pool"])

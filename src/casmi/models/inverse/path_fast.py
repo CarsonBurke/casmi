@@ -4,8 +4,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from casmi.inverse import cleavage, ion_hazard, path_reader
-from casmi.inverse.path_ops import gather, pair_sum, pool
+from casmi.models.inverse import cleavage, ion_hazard, path_reader
+from casmi.models.inverse.path_ops import gather, pair_sum, pool
 
 
 def pair_integral(rate: Tensor, candidate: Tensor, group: Tensor, groups: int, positions: int) -> Tensor:

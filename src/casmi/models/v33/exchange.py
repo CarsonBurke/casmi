@@ -11,9 +11,9 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from casmi.e2s.kpack import PackedSpectra
-from casmi.molstore import MolStore
-from casmi.v33.joint_forward_pairformer import JointBagSpec, JointForwardPairformerV33
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.core.molstore import MolStore
+from casmi.models.v33.joint_forward_pairformer import JointBagSpec, JointForwardPairformerV33
 
 
 @dataclass(frozen=True, slots=True)

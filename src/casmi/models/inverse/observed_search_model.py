@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
-from casmi.inverse.observed_search_lattice import FEATURES
+from casmi.models.inverse.observed_search_lattice import FEATURES
 
 ARMS = ("composition", "products", "joint")
 PRIOR = (

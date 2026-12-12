@@ -7,16 +7,16 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.chem import parse_adduct
-from casmi.isoformer.c1_matcher import (
+from casmi.core.chem import parse_adduct
+from casmi.models.isoformer.c1_matcher import (
     DEFAULT_M_MAX,
     C1MatcherConfig,
     C1NeuralMatcher,
     score_candidate_pairs_neural,
 )
-from casmi.isoformer.library import C1_FEATURES, LibraryEvidence
-from casmi.isoformer.library_data import _lookup
-from casmi.spectra import LIB_ALIASES, SpectrumStore
+from casmi.models.isoformer.library import C1_FEATURES, LibraryEvidence
+from casmi.models.isoformer.library_data import _lookup
+from casmi.core.spectra import LIB_ALIASES, SpectrumStore
 
 
 class C1CandidateStore:
@@ -161,7 +161,7 @@ def load_c1_matcher(ckpt_path: Path, device: torch.device) -> torch.nn.Module:
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg_d = ck["cfg"]
     if "p_max" in cfg_d:
-        from casmi.isoformer.c1_peakformer import C1PeakFormer, C1PeakFormerConfig
+        from casmi.models.isoformer.c1_peakformer import C1PeakFormer, C1PeakFormerConfig
 
         model: torch.nn.Module = C1PeakFormer(C1PeakFormerConfig(**cfg_d)).to(device)
     else:
@@ -425,7 +425,7 @@ def score_and_cache_c1_pairs(
     if isinstance(matcher, C1NeuralMatcher):
         df = score_candidate_pairs_neural(pairs, qstore, rstore, matcher, device, m_max=m_max)
     else:
-        from casmi.isoformer.c1_peakformer import C1PeakFormer, score_candidate_pairs_peakformer
+        from casmi.models.isoformer.c1_peakformer import C1PeakFormer, score_candidate_pairs_peakformer
 
         if not isinstance(matcher, C1PeakFormer):
             raise TypeError(f"Unsupported C1 matcher type: {type(matcher)!r}")

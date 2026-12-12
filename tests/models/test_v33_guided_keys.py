@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 import pytest
 from rdkit import Chem
 
-from casmi.v32 import c3
+from casmi.models.v32 import c3
 
 
 def _key(mol, seen=()):

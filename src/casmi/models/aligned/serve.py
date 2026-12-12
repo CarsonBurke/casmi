@@ -12,10 +12,10 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.fusion import GROUP, fused, z
-from casmi.metric import MAX_RANK
-from casmi.queries import read_queries
-from casmi.spectra import SpectrumStore
+from casmi.pipeline.fusion import GROUP, fused, z
+from casmi.core.metric import MAX_RANK
+from casmi.core.queries import read_queries
+from casmi.core.spectra import SpectrumStore
 
 KEYS = ["qid", "ik14"]
 RANKING = (*KEYS, "smiles", "formula", "score")
@@ -55,7 +55,7 @@ class Served:
     pool: object = field(default=None, repr=False, compare=False)
 
     def reader(self, prior: bool, fp32: bool = False):
-        from casmi.aligned.score import ListReader
+        from casmi.models.aligned.score import ListReader
 
         key = (prior, fp32)
         if key not in self.readers:
@@ -68,9 +68,9 @@ class Served:
 
     @classmethod
     def load(cls, run: Path, queries: pl.DataFrame, spectra: SpectrumStore) -> Served:
-        from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
-        from casmi.aligned.score import _cuda
-        from casmi.denovo.tokens import Vocab
+        from casmi.models.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
+        from casmi.models.aligned.score import _cuda
+        from casmi.models.denovo.tokens import Vocab
 
         model, state, device = _cuda(Path(run))
         vocab = Vocab(tuple(state["vocab"]))
@@ -83,9 +83,9 @@ def likelihoods(served: Served, rows: pl.DataFrame, work: Path, workers: int, sp
                 prior: bool = False) -> tuple[pl.DataFrame, dict]:
     import torch
 
-    from casmi import usage
-    from casmi.aligned.score import Candidates, plan, write_candidates
-    from casmi.inverse.annotate import formula_counts
+    from casmi.core import usage
+    from casmi.models.aligned.score import Candidates, plan, write_candidates
+    from casmi.models.inverse.annotate import formula_counts
 
     start = time.monotonic()
     t = rows.select(*KEYS, "smiles", "formula")
@@ -127,8 +127,8 @@ def top_formulas(ranked: pl.DataFrame) -> pl.DataFrame:
 def _keyed(task: tuple) -> tuple[int, list[tuple[str, str, float, int]], int, int, int, dict]:
     from rdkit import Chem
 
-    from casmi import usage
-    from casmi.aligned.reach import structures
+    from casmi.core import usage
+    from casmi.models.aligned.reach import structures
 
     qid, ids, scores, done, formula = task
     ordered, spelled, valid = structures(ids, scores, done, formula)
@@ -143,10 +143,10 @@ def _keyed(task: tuple) -> tuple[int, list[tuple[str, str, float, int]], int, in
 def written(served: Served, formulas: pl.DataFrame, draws: int, work: Path, workers: int) -> tuple[pl.DataFrame, dict]:
     import torch
 
-    from casmi import usage
-    from casmi.aligned.reach import Decoder, _init
-    from casmi.aligned.wdata import hypothesis_rows
-    from casmi.inverse.annotate import formula_counts
+    from casmi.core import usage
+    from casmi.models.aligned.reach import Decoder, _init
+    from casmi.models.aligned.wdata import hypothesis_rows
+    from casmi.models.inverse.annotate import formula_counts
 
     start = time.monotonic()
     schema = {"qid": formulas.schema["qid"], "ik14": pl.String, "smiles": pl.String, "formula": pl.String, "sampled": pl.Float64,
@@ -326,7 +326,7 @@ def keyed(smiles: list[str], key: Callable[[str], str | None], workers: int, chu
 def skeleton_text(smiles: str) -> str | None:
     from rdkit import Chem
 
-    from casmi.structure.skeleton import skeleton_of
+    from casmi.core.structure.skeleton import skeleton_of
 
     mol = Chem.MolFromSmiles(smiles)
     return None if mol is None else str(skeleton_of(mol))
@@ -334,7 +334,7 @@ def skeleton_text(smiles: str) -> str | None:
 
 def distinct_rows(raw: pl.DataFrame, workers: int, *,
                   skeleton: Callable[[str], str | None] = skeleton_text) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
-    from casmi.eval.candidates import metric_keys
+    from casmi.core.eval.candidates import metric_keys
 
     tic = time.monotonic()
     t = raw.join(keyed(raw["smiles"].drop_nulls().unique().to_list(), skeleton, workers).rename({"key": "skeleton"}),
@@ -355,7 +355,7 @@ def distinct_rows(raw: pl.DataFrame, workers: int, *,
 
 
 def slot_filled(out: pl.DataFrame, raw: pl.DataFrame, weights: Path, workers: int = 1) -> tuple[pl.DataFrame, dict]:
-    from casmi.absent.slotfill import Weights, serve
+    from casmi.models.absent.slotfill import Weights, serve
 
     w = Weights.load(weights)
     if any(n.startswith("f0") for n in w.names) and raw["f0"].null_count() == raw.height:
@@ -373,7 +373,7 @@ def slot_filled(out: pl.DataFrame, raw: pl.DataFrame, weights: Path, workers: in
 def answered(ranked: pl.DataFrame, rows: pl.DataFrame, workers: int) -> pl.DataFrame:
     best_rows = (ranked.sort("qid", "score", "ik14", descending=[False, True, False]).group_by("qid", maintain_order=True)
                  .head(4 * MAX_RANK).select(*KEYS, "smiles"))
-    from casmi.chem import scorer_key
+    from casmi.core.chem import scorer_key
 
     keys = keyed(pl.concat([best_rows["smiles"], rows["smiles"]]).drop_nulls().to_list(), scorer_key, workers)
     own = (best_rows.join(keys, on="smiles", how="left", maintain_order="left").drop_nulls("key")
@@ -421,7 +421,7 @@ def served_f0(weights: Path, rows: pl.DataFrame, queries: pl.DataFrame, spectra:
               workers: int) -> tuple[pl.DataFrame, dict]:
     import torch
 
-    from casmi.one import fserve
+    from casmi.models.one import fserve
 
     torch.cuda.empty_cache()
     tic = time.monotonic()
@@ -522,8 +522,8 @@ def main() -> None:
     ap.add_argument("--insert", type=int, default=50, help="interleave: written structures considered per query")
     ap.add_argument("--bias", type=float, default=BIAS, help="interleave: added to a written structure's score")
     ap.add_argument("--aprime", type=Path, help="slot_fill: the independent writer's run directory (its best.pt)")
-    ap.add_argument("--slot-fill", type=Path, help="slot_fill: the scorer's weights (`casmi.absent.place --fit`)")
-    ap.add_argument("--f0", type=Path, help="slot_fill: F0's weights (`casmi.one.fserve export`), if the slot fill reads F0")
+    ap.add_argument("--slot-fill", type=Path, help="slot_fill: the scorer's weights (`casmi.models.absent.place --fit`)")
+    ap.add_argument("--f0", type=Path, help="slot_fill: F0's weights (`casmi.models.one.fserve export`), if the slot fill reads F0")
     ap.add_argument("--work", type=Path, required=True, help="intermediate files and report.json")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", type=Path, required=True, help="the answers' table: qid, ik14, smiles, score")

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.inverse.embed import Pending, RowWriter
+from casmi.models.inverse.embed import Pending, RowWriter
 
 
 class Failing(Pending):

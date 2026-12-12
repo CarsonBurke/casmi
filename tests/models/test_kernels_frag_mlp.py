@@ -2,8 +2,8 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from casmi.kernels.frag_mlp import _activation, _table_sum, fragment_mlp
-from casmi.kernels.gather import gather
+from casmi.models.kernels.frag_mlp import _activation, _table_sum, fragment_mlp
+from casmi.models.kernels.gather import gather
 
 pytestmark = pytest.mark.gpu
 

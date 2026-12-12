@@ -2,7 +2,7 @@ import pytest
 import torch
 import torch.utils._triton
 
-from casmi.inverse import cleavage_environment as env
+from casmi.models.inverse import cleavage_environment as env
 
 
 def fixture():

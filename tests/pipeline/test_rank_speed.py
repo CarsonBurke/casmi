@@ -3,8 +3,8 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.eval.report import prior_score, query_weights, reciprocal_ranks, true_ranks, truth_popularity
-from casmi.rank import (
+from casmi.core.eval.report import prior_score, query_weights, reciprocal_ranks, true_ranks, truth_popularity
+from casmi.pipeline.rank import (
     CATEGORICAL,
     NON_NP_QID,
     PARAMS,
@@ -195,7 +195,7 @@ def test_contenders_keep_the_metrics():
 
 
 def test_cached_datasets_train_the_same_boosters(tmp_path):
-    from casmi.rank import fit_boosters
+    from casmi.pipeline.rank import fit_boosters
 
     cands, queries = _pool()
     cache = tmp_path / "sets"
@@ -213,7 +213,7 @@ def test_cached_datasets_train_the_same_boosters(tmp_path):
 
 
 def test_predict_ladder_matches_separate_predictions():
-    from casmi.rank import fit_boosters, predict_ladder
+    from casmi.pipeline.rank import fit_boosters, predict_ladder
 
     cands, queries = _pool()
     (b, *_) = fit_boosters(cands, queries, folds=3, rounds=30, max_neg=None)
@@ -228,7 +228,7 @@ def test_predict_ladder_matches_separate_predictions():
 
 
 def test_device_params():
-    from casmi.rank import device_params
+    from casmi.pipeline.rank import device_params
 
     assert device_params(PARAMS, "cpu") is PARAMS
     assert device_params(PARAMS, "cuda")["device_type"] == "cuda"
@@ -240,7 +240,7 @@ def test_device_params():
 
 @pytest.mark.gpu
 def test_gpu_scoring_equals_lightgbms(tmp_path):
-    from casmi import rank
+    from casmi.pipeline import rank
 
     cands, queries = _pool()
     boosters = rank.fit_boosters(cands, queries, folds=3, rounds=30, max_neg=None, non_np_share=0.3)
@@ -255,7 +255,7 @@ def test_gpu_scoring_equals_lightgbms(tmp_path):
 
 
 def test_scoring_refuses_an_unknown_device():
-    from casmi import rank
+    from casmi.pipeline import rank
 
     cands, queries = _pool(n_q=20)
     boosters = rank.fit_boosters(cands, queries, folds=2, rounds=2, max_neg=None)

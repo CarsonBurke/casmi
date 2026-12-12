@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from casmi import chem
-from casmi.inverse import local_transduction as law
-from casmi.inverse import observed_search as search
+from casmi.core import chem
+from casmi.models.inverse import local_transduction as law
+from casmi.models.inverse import observed_search as search
 
 DELTA, INDEX = np.unique(law.DELTA, return_inverse=True, axis=0)
 RULES = tuple(law.ALL[INDEX.ravel() == i] for i in range(len(DELTA)))

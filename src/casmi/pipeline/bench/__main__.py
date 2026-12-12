@@ -10,9 +10,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi import receipt, usage
-from casmi.bench import Bench, Query, peak_strata
-from casmi.metric import grouped_rr
+from casmi.core import receipt, usage
+from casmi.pipeline.bench import Bench, Query, peak_strata
+from casmi.core.metric import grouped_rr
 
 Scorer = Callable[[Query], np.ndarray]
 

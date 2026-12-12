@@ -2,7 +2,7 @@ import lightgbm as lgb
 import numpy as np
 import pytest
 
-from casmi import forest
+from casmi.pipeline import forest
 
 
 @pytest.fixture(scope="module")

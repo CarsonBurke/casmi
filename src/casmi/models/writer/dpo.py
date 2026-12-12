@@ -10,13 +10,13 @@ import torch
 from numba import njit, prange
 from torch.nn import functional as F
 
-from casmi.aligned import writer
-from casmi.aligned.analog_store import AnalogStore
-from casmi.aligned.pack import WriterPack
-from casmi.chem import ELEMENT_INDEX
-from casmi.denovo.smiles_grammar import _AROMATIC_CAP, _BONDS, _ORDINARY_CAP
-from casmi.denovo.tokens import HEAVY
-from casmi.writer.constrained import FormulaConstrainedGrammar, _constrained_tables
+from casmi.models.aligned import writer
+from casmi.models.aligned.analog_store import AnalogStore
+from casmi.models.aligned.pack import WriterPack
+from casmi.core.chem import ELEMENT_INDEX
+from casmi.models.denovo.smiles_grammar import _AROMATIC_CAP, _BONDS, _ORDINARY_CAP
+from casmi.models.denovo.tokens import HEAVY
+from casmi.models.writer.constrained import FormulaConstrainedGrammar, _constrained_tables
 
 DECODER_DPO_PREFIXES: tuple[str, ...] = (
     "token.",

@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import completion_branch as branch
-from casmi.inverse import completion_placement as old
-from casmi.structure.pickled import ELEMENT_OF
+from casmi.models.inverse import completion_branch as branch
+from casmi.models.inverse import completion_placement as old
+from casmi.core.structure.pickled import ELEMENT_OF
 
 
 def test_operator_and_parent_sharing_is_exact():

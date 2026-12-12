@@ -10,13 +10,13 @@ import polars as pl
 import pytest
 from rdkit import Chem
 
-from casmi import molstore
-from casmi.cache import CSRCache
-from casmi.e2s.kpack import GROUP_OF, append_store, gather_into, layout_of, pack_store
-from casmi.forward.score import candidate_store
-from casmi.fragments import fragment, mol_graph
-from casmi.molgraph import HEADER, encode
-from casmi.molstore import (
+from casmi.core import molstore
+from casmi.core.cache import CSRCache
+from casmi.models.e2s.kpack import GROUP_OF, append_store, gather_into, layout_of, pack_store
+from casmi.models.forward.score import candidate_store
+from casmi.core.fragments import fragment, mol_graph
+from casmi.core.molgraph import HEADER, encode
+from casmi.core.molstore import (
     COLUMNS,
     COMPUTED,
     GROUPS,
@@ -36,7 +36,7 @@ from casmi.molstore import (
     stored_groups,
     unique_formulas,
 )
-from casmi.structure.graph import DrawnCache
+from casmi.core.structure.graph import DrawnCache
 from scripts.maint import compact_molstore as compact
 
 SMILES = [
@@ -152,7 +152,7 @@ def test_record_from_graph_is_process_smiles():
 
 
 def test_graph_filled_cache_records_match_built_store(tmp_path):
-    from casmi.molstore import GraphRecordCache
+    from casmi.core.molstore import GraphRecordCache
 
     build_store(GRAPH_SMILES, tmp_path / "ref", workers=2)
     ref = MolStore(tmp_path / "ref")
@@ -170,9 +170,9 @@ def test_graph_filled_cache_records_match_built_store(tmp_path):
 
 
 def test_featurise_packs_the_records_the_shared_store_would_without_touching_it(tmp_path):
-    from casmi.e2s.kpack import append_records, pack_store
-    from casmi.molstore import GraphRecordCache
-    from casmi.structure.featurise import records
+    from casmi.models.e2s.kpack import append_records, pack_store
+    from casmi.core.molstore import GraphRecordCache
+    from casmi.core.structure.featurise import records
 
     build_store(GRAPH_SMILES, tmp_path / "ref", workers=2)
     ref = MolStore(tmp_path / "ref")
@@ -261,7 +261,7 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
     append_store(tmp_path / "grown", store, order[2:], block=600, threads=3, log=tally.append)
     assert tally[0]["records"] == len(order) - 2 and tally[0]["bytes"] > 0
     _same_files(tmp_path / "want", tmp_path / "grown")
-    from casmi.e2s.kpack import source_of
+    from casmi.models.e2s.kpack import source_of
 
     assert source_of(tmp_path / "grown")[2].tolist() == order
 
@@ -293,7 +293,7 @@ def test_a_computed_store_appends_graph_columns_and_packs_as_the_full_store(comp
 def test_a_window_of_a_store_is_its_rows_byte_for_byte(compacted, ref, piece, computed):
     import pickle
 
-    from casmi.e2s.graphtable import molstore_window, pinned_bytes, window_bytes
+    from casmi.models.e2s.graphtable import molstore_window, pinned_bytes, window_bytes
 
     root, smiles = compacted
     store = MolStore(CSRCache(root / "store", None, STORED_GROUPS)) if computed else ref
@@ -327,7 +327,7 @@ def test_a_window_of_a_store_is_its_rows_byte_for_byte(compacted, ref, piece, co
 
 
 def test_a_csr_window_copies_rows_in_pieces_of_bytes():
-    from casmi.e2s.graphtable import csr_window, pieces
+    from casmi.models.e2s.graphtable import csr_window, pieces
 
     rng = np.random.default_rng(0)
     lengths = rng.integers(0, 9, 500)
@@ -476,7 +476,7 @@ def test_append_store_computes_at_most_the_grant_at_once(compacted, tmp_path, mo
     import threading
     import time
 
-    from casmi.e2s import kpack
+    from casmi.models.e2s import kpack
 
     root, smiles = compacted
     store = MolStore(CSRCache(root / "store", None, STORED_GROUPS))
@@ -503,7 +503,7 @@ def test_append_store_computes_at_most_the_grant_at_once(compacted, tmp_path, mo
 def _same_files(want: Path, got: Path) -> None:
     import json
 
-    from casmi.e2s.kpack import SOURCE_ROWS
+    from casmi.models.e2s.kpack import SOURCE_ROWS
 
     for f in sorted(want.iterdir()):
         if f.name == "packed.json":

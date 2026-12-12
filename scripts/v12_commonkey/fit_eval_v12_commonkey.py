@@ -16,16 +16,16 @@ import numpy as np  # noqa: E402
 import polars as pl  # noqa: E402
 from sklearn.metrics import roc_auc_score  # noqa: E402
 
-from casmi.absent import slotfill  # noqa: E402
-from casmi.specworld.data import check_unsealed  # noqa: E402
-from casmi.usage import Scope  # noqa: E402
-from casmi.v8_unify.board_gate import (  # noqa: E402
+from casmi.models.absent import slotfill  # noqa: E402
+from casmi.models.specworld.data import check_unsealed  # noqa: E402
+from casmi.core.usage import Scope  # noqa: E402
+from casmi.pipeline.v8_unify.board_gate import (  # noqa: E402
     BoardGateConfig,
     compute_bmg_scalar,
     evaluate_board_matched_gate,
     load_w1_protocol_meta,
 )
-from casmi.v8_unify.common_key import (  # noqa: E402
+from casmi.pipeline.v8_unify.common_key import (  # noqa: E402
     CommonKeyBundle,
     CommonKeyPosteriorModel,
     ConformalNoveltyModel,
@@ -33,7 +33,7 @@ from casmi.v8_unify.common_key import (  # noqa: E402
     dedupe_to_common_keys,
     score_common_key_bundle,
 )
-from casmi.v8_unify.decision import (  # noqa: E402
+from casmi.pipeline.v8_unify.decision import (  # noqa: E402
     Arm1WithinFormulaModel,
     Arm2CrossChannelInterleave,
     PurePhysicsModel,
@@ -42,7 +42,7 @@ from casmi.v8_unify.decision import (  # noqa: E402
     make_family_folds,
     score_bundle,
 )
-from casmi.v8_unify.replay import (  # noqa: E402
+from casmi.pipeline.v8_unify.replay import (  # noqa: E402
     SLOT_WEIGHTS_REL,
     EnginePlugin,
     apply_plugins,

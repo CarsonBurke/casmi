@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.inverse import acquisition, isomer, pair_objective
+from casmi.models.inverse import acquisition, isomer, pair_objective
 
 
 def test_each_rival_can_be_excluded_by_a_different_half():

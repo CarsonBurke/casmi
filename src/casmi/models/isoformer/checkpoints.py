@@ -3,8 +3,8 @@ from pathlib import Path
 
 import torch
 
-from casmi import receipt
-from casmi.isoformer import backbone
+from casmi.core import receipt
+from casmi.models.isoformer import backbone
 
 RETRACTED_STAGE2 = frozenset({
     "36ce108fb9a32924543163682c7a593eb512014ac9be71bcfb70f9fa4f7418b1",

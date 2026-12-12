@@ -13,12 +13,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from numba import njit, prange
 
-from casmi.data import corpus, enveda180, gnps, hmdb, massbank, massspecgym, mirrors, mona
-from casmi.data.library import ADDED, RECEIPT, STORE, STRUCTURES
-from casmi.eval.library import MIRROR_SIM
-from casmi.receipt import file_digest
-from casmi.spectra import CORPUS, LIBRARY, SpectrumStore, build_spectrum_store
-from casmi.spectral import entropy_similarity
+from casmi.core.data import corpus, enveda180, gnps, hmdb, massbank, massspecgym, mirrors, mona
+from casmi.core.data.library import ADDED, RECEIPT, STORE, STRUCTURES
+from casmi.core.eval.library import MIRROR_SIM
+from casmi.core.receipt import file_digest
+from casmi.core.spectra import CORPUS, LIBRARY, SpectrumStore, build_spectrum_store
+from casmi.core.spectral import entropy_similarity
 
 PRECURSOR_PPM = 20.0
 PRECURSOR_DA = 0.5
@@ -349,7 +349,7 @@ def main() -> None:
     ap.add_argument("--massspecgym", type=Path, nargs="?", const=massspecgym.TSV,
                     help="also add MassSpecGym v1.5 MIT-licensed high-res MS/MS spectra")
     ap.add_argument("--gnps", type=Path, nargs="?", const=gnps.RAW,
-                    help="also add GNPS's admitted libraries (`casmi.data.gnps`; after HMDB): a directory of downloads")
+                    help="also add GNPS's admitted libraries (`casmi.core.data.gnps`; after HMDB): a directory of downloads")
     ap.add_argument("--gnps-libraries", nargs="*", default=None,
                     help="only these of the GNPS downloads (directory names; default every admitted one)")
     ap.add_argument("--out", type=Path, default=LIBRARY)

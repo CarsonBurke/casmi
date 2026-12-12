@@ -9,8 +9,8 @@ import numpy as np
 import polars as pl
 from rdkit import Chem, RDLogger
 
-from casmi.chem import parse_adduct
-from casmi.data.domains import instrument_domain
+from casmi.core.chem import parse_adduct
+from casmi.core.data.domains import instrument_domain
 
 ROOT = Path(__file__).resolve().parents[4]
 RAW = ROOT / "data/raw/massbank"

@@ -6,7 +6,7 @@ import numpy as np
 import polars as pl
 from numba import njit, prange
 
-from casmi.crossfit import FOLDS, OUT, ROOT
+from casmi.pipeline.crossfit import FOLDS, OUT, ROOT
 
 CORPUS = ROOT / "data/corpus/structures.parquet"
 ANCHOR_FP = ROOT / "data/e2s/isomers/anchors/fp.npy"
@@ -171,9 +171,9 @@ def aliases(corpus: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
 
 
 def relations(workers: int = 4) -> dict:
-    from casmi.chem import morgan_fingerprints
-    from casmi.receipt import file_digest
-    from casmi.structure.digests import skeletons
+    from casmi.core.chem import morgan_fingerprints
+    from casmi.core.receipt import file_digest
+    from casmi.core.structure.digests import skeletons
 
     path = OUT / "relations.npz"
     binding = json.dumps({"corpus": file_digest(CORPUS), "tanimoto": TANIMOTO, "version": 2})
@@ -215,7 +215,7 @@ def build(workers: int = 4, seeds: int = 4) -> tuple[pl.DataFrame, dict]:
     family = components(n, np.concatenate([e[0] for e in label]), np.concatenate([e[1] for e in label]))
     ids, inverse, size = np.unique(family, return_inverse=True, return_counts=True)
     m = len(ids)
-    from casmi.cache import CACHE, ValueStore
+    from casmi.core.cache import CACHE, ValueStore
 
     judged = corpus["libs"].list.eval(pl.element().str.starts_with("enveda")).list.any().fill_null(False).to_numpy()
     judged = judged.astype(bool)

@@ -5,10 +5,10 @@ import pytest
 import torch
 from test_forward import ToySpectra, _shape
 
-from casmi.chem import ELEMENTS
-from casmi.forward.data import ITEMS, BatchOverflow, BatchShape, MoleculeSource
-from casmi.forward.model import ForwardConfig, ForwardModel
-from casmi.forward.rag import (
+from casmi.core.chem import ELEMENTS
+from casmi.models.forward.data import ITEMS, BatchOverflow, BatchShape, MoleculeSource
+from casmi.models.forward.model import ForwardConfig, ForwardModel
+from casmi.models.forward.rag import (
     CHANNELS,
     N_LEVELS,
     RagForwardModel,
@@ -19,7 +19,7 @@ from casmi.forward.rag import (
     shape_from,
     transfer,
 )
-from casmi.forward.reference import (
+from casmi.models.forward.reference import (
     WL_RADIUS,
     Neighbours,
     annotate_pool,
@@ -28,7 +28,7 @@ from casmi.forward.reference import (
     molecule_formula,
     molecule_hashes,
 )
-from casmi.molstore import MolStore, build_store
+from casmi.core.molstore import MolStore, build_store
 
 SMILES = [
     "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
@@ -230,7 +230,7 @@ def test_shape_from_round_trips():
 
 
 def test_initialises_from_its_base_model(tmp_path):
-    from casmi.forward.train import TrainConfig, initialise
+    from casmi.models.forward.train import TrainConfig, initialise
 
     recipe = _cfg()
     torch.manual_seed(0)
@@ -252,7 +252,7 @@ def test_initialises_from_its_base_model(tmp_path):
 def test_exclude_listed_drops_references_listed_with_the_candidate():
     import polars as pl
 
-    from casmi.forward.rag_eval import exclude_listed
+    from casmi.models.forward.rag_eval import exclude_listed
 
     keys = pl.DataFrame({"mol_id": np.arange(6), "metric_key": [f"K{i}" for i in range(6)]})
     nb = Neighbours(np.array([[1, 2, 3], [1, 4, -1]], np.int32), np.array([[.9, .8, .7], [.6, .5, 0]], np.float32),

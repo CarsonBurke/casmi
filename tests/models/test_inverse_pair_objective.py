@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from casmi.inverse import isomer, pair_objective
+from casmi.models.inverse import isomer, pair_objective
 
 
 def reference(scores, groups, live):

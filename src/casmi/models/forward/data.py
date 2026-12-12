@@ -7,10 +7,10 @@ import numpy as np
 import torch
 from numba import njit
 
-from casmi.batchbuf import Layout, layout, views
-from casmi.chem import ELECTRON, ELEMENT_INDEX, ELEMENTS, MONOISOTOPIC
-from casmi.molstore import MAX_K, N_ATOM_FEAT, N_BOND_FEAT, MolStore
-from casmi.spectra import MAX_CE_VALUES, SpectrumStore
+from casmi.nn.batchbuf import Layout, layout, views
+from casmi.core.chem import ELECTRON, ELEMENT_INDEX, ELEMENTS, MONOISOTOPIC
+from casmi.core.molstore import MAX_K, N_ATOM_FEAT, N_BOND_FEAT, MolStore
+from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
 
 H_SHIFTS = np.arange(-3, 4)
 N_H = len(H_SHIFTS)
@@ -552,7 +552,7 @@ class Collator:
         self._scans: dict[int, _PreparedScan] = {}
         ad = spectra.adducts
         self.carrier_h = np.zeros(len(ad), np.int64)
-        from casmi.chem import adduct_carrier
+        from casmi.core.chem import adduct_carrier
 
         for i, n in enumerate(ad.names):
             _, carrier = adduct_carrier(n)
@@ -755,7 +755,7 @@ class Collator:
         v["e_item"][n_edges:] = R_dummy * ITEMS
         v["e_mz"][n_edges:] = 100.0
         if isinstance(shape, SegmentBatchShape):
-            from casmi.forward.reductions import ValidatedSegments
+            from casmi.models.forward.reductions import ValidatedSegments
             segments = ValidatedSegments.build(v["pair_row"], shape.item_rows)
             v["pair_segment_order"][:] = segments.order
             v["pair_segment_lengths"][:] = segments.lengths

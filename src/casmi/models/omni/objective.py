@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import torch
 
-from casmi.forward.likelihood import scatter_lse
-from casmi.omni.contracts import Edits, Scores, Units
+from casmi.models.forward.likelihood import scatter_lse
+from casmi.models.omni.contracts import Edits, Scores, Units
 
 
 def _lse(x: torch.Tensor, mask: torch.Tensor, dim: int) -> torch.Tensor:

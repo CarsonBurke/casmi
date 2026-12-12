@@ -8,7 +8,7 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from casmi.tb import flat_tag, is_events, rewrite
+from casmi.nn.tb import flat_tag, is_events, rewrite
 
 NEW, VERIFIED = "tb.new", "VERIFIED"
 
@@ -43,10 +43,10 @@ def fingerprint(tb: Path) -> list:
 
 def board(run: Path):
     if json.loads((run / "config.json").read_text()).get("ladder") is not None:
-        from casmi.omni.train import OmniBoard
+        from casmi.models.omni.train import OmniBoard
 
         return OmniBoard
-    from casmi.e2s.ktrain import Board
+    from casmi.models.e2s.ktrain import Board
 
     return Board
 
@@ -87,7 +87,7 @@ def _stage(tb: Path) -> dict:
     dropped = sorted(t for t in old if flat_tag(t) not in got)
     missing = [t for t in dropped if flat_tag(t) is not None]
     if rebuilt:
-        from casmi.e2s.ktrain import READ_RESTATED, READ_TAGS
+        from casmi.models.e2s.ktrain import READ_RESTATED, READ_TAGS
 
         restated = tuple(f"read/{path}/" for path in READ_RESTATED)
         missing = [t for t in missing if t.removeprefix("read/") not in READ_TAGS and not f"{t}/".startswith(restated)]

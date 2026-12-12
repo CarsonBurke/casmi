@@ -7,10 +7,10 @@ from itertools import islice
 
 import numpy as np
 
-from casmi.analog_evidence import PEAK_FIELDS, peak_evidence, shift_usable
-from casmi.chem import ELEMENT_MASSES, parse_adduct
-from casmi.generate.delta import DIRECT, ZERO, H, bridges, graph_counts, planned, subtract, tailor
-from casmi.generate.switch import (
+from casmi.pipeline.analog_evidence import PEAK_FIELDS, peak_evidence, shift_usable
+from casmi.core.chem import ELEMENT_MASSES, parse_adduct
+from casmi.models.generate.delta import DIRECT, ZERO, H, bridges, graph_counts, planned, subtract, tailor
+from casmi.models.generate.switch import (
     FP_WORDS,
     Graph,
     apply_switch,

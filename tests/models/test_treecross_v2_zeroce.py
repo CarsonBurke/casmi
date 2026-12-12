@@ -4,10 +4,10 @@ import numpy as np
 import torch
 from test_treecross import _synthetic_batch, _tiny_cfg
 
-from casmi.specuni.denoise import DenoiseConfig, denoise_scan
-from casmi.treecross.losses import compute_treecross_loss
-from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, load_warm_start
-from casmi.treecross.tta import (
+from casmi.models.specuni.denoise import DenoiseConfig, denoise_scan
+from casmi.models.treecross.losses import compute_treecross_loss
+from casmi.models.treecross.model import TreeCrossConfig, TreeCrossFormer, load_warm_start
+from casmi.models.treecross.tta import (
     TreeCrossViewSpec,
     _transform_ce_tensor,
     encode_treecross_molecules,

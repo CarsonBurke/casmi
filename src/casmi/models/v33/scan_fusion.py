@@ -9,10 +9,10 @@ import torch
 from scipy.optimize import nnls
 from torch import nn
 
-from casmi.retrieval.reflib_v2 import FRAG_MARGIN, TOL_DA, TOL_PPM
+from casmi.models.retrieval.reflib_v2 import FRAG_MARGIN, TOL_DA, TOL_PPM
 
 if TYPE_CHECKING:
-    from casmi.e2s.kpack import PackedSpectra
+    from casmi.models.e2s.kpack import PackedSpectra
 
 
 def _bin_ids(mz: np.ndarray) -> np.ndarray:

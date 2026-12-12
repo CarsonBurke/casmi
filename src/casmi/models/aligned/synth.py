@@ -12,10 +12,10 @@ import polars as pl
 import torch
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
-from casmi import usage
-from casmi.chem import ELECTRON, ELEMENT_INDEX, ELEMENT_MASSES, adduct_carrier, parse_adduct
-from casmi.data.domains import DOMAIN_INDEX
-from casmi.forward.data import (
+from casmi.core import usage
+from casmi.core.chem import ELECTRON, ELEMENT_INDEX, ELEMENT_MASSES, adduct_carrier, parse_adduct
+from casmi.core.data.domains import DOMAIN_INDEX
+from casmi.models.forward.data import (
     COSTS,
     H_SHIFTS,
     ITEMS,
@@ -28,8 +28,8 @@ from casmi.forward.data import (
     Collator,
     MoleculeSource,
 )
-from casmi.molstore import MAX_FRAGMENTS, MolRecord, MolStore, record_from_graph
-from casmi.spectra import LIB_INDEX, LIBS, AdductVocab, SpectrumStore
+from casmi.core.molstore import MAX_FRAGMENTS, MolRecord, MolStore, record_from_graph
+from casmi.core.spectra import LIB_INDEX, LIBS, AdductVocab, SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "data/aligned/synth2"
@@ -186,7 +186,7 @@ def record_cost(record: MolRecord, n_spec: int) -> np.ndarray:
 
 
 def graph_formula(atoms: np.ndarray) -> np.ndarray:
-    from casmi.structure.graph import HS
+    from casmi.core.structure.graph import HS
 
     counts = np.bincount(atoms[:, 0], minlength=len(ELEMENT_MASSES)).astype(np.int64)
     counts[I_H] += int(atoms[:, HS].astype(np.int64).sum())
@@ -195,7 +195,7 @@ def graph_formula(atoms: np.ndarray) -> np.ndarray:
 
 def graph_record(atoms: np.ndarray, bonds: np.ndarray, bond_feat: np.ndarray, formula: np.ndarray
                  ) -> tuple[MolRecord | None, int]:
-    from casmi.structure.graph import HS, clipped
+    from casmi.core.structure.graph import HS, clipped
 
     if not len(atoms):
         return None, NO_GRAPH
@@ -216,8 +216,8 @@ class GraphRecords:
         return self.__dict__ | {"_cols": None}
 
     def __call__(self, units: np.ndarray) -> list[tuple[MolRecord | None, int]]:
-        from casmi.cache import CSRCache
-        from casmi.structure.graph import GROUPS
+        from casmi.core.cache import CSRCache
+        from casmi.core.structure.graph import GROUPS
 
         if self._cols is None:
             self._cols = CSRCache(self.root, None, GROUPS).columns()
@@ -275,7 +275,7 @@ class PackedRecords(IterableDataset):
         return out
 
     def _emit(self, pending: list[tuple[int, MolRecord, int]], failed: list):
-        from casmi.forward.train import collate_fitting
+        from casmi.models.forward.train import collate_fitting
 
         units = [(MoleculeSource(RecordStore(rec), 0), list(range(int(self.spec_lo[u]), int(self.spec_lo[u] + self.spec_n[u]))),
                   state) for u, rec, state in pending]
@@ -321,7 +321,7 @@ class PackedRecords(IterableDataset):
 
 
 def fit_shape(source, spec_n: np.ndarray, cfg, pair_budget: int, sample: int = 2048) -> BatchShape:
-    from casmi.forward.train import fit_batch_shape
+    from casmi.models.forward.train import fit_batch_shape
 
     units = np.unique(np.linspace(0, len(spec_n) - 1, min(sample, len(spec_n))).astype(np.int64))
     costs = [record_cost(rec, int(spec_n[u])) for u, (rec, _) in zip(units.tolist(), source(units), strict=True)
@@ -341,8 +341,8 @@ class Simulation:
     WORK = ("molecules", "graph_tokens", "fragments", "fragment_attention_cells", "ion_pairs", "item_rows")
 
     def __init__(self, model, cfg, dataset: PackedRecords, adducts: AdductVocab, workers: int, top_items: int, k: int):
-        from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
-        from casmi.device import amp_dtype
+        from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static
+        from casmi.core.device import amp_dtype
 
         self.device = next(model.parameters()).device
         self.dataset, self.workers, self.top_items, self.k = dataset, workers, top_items, k
@@ -387,8 +387,8 @@ class Simulation:
 
 
 def load(ckpt: Path):
-    from casmi.cuda_graph import use_expandable_segments
-    from casmi.forward.score import load_model
+    from casmi.nn.cuda_graph import use_expandable_segments
+    from casmi.models.forward.score import load_model
 
     use_expandable_segments()
     model, cfg = load_model(ckpt, torch.device("cuda"))
@@ -397,7 +397,7 @@ def load(ckpt: Path):
 
 
 def prior_graph_rows(pack: Path, rows: np.ndarray | None = None) -> np.ndarray:
-    from casmi.aligned.pack import prior_keys
+    from casmi.models.aligned.pack import prior_keys
 
     keys = prior_keys(pack)
     prior = (keys if rows is None else keys.gather(rows)).to_frame()
@@ -568,8 +568,8 @@ def build(args) -> None:
 
         sim = None
         if len(todo) and args.minutes > 0:
-            from casmi.forward.train import make_collator
-            from casmi.structure.graph import graph_cache
+            from casmi.models.forward.train import make_collator
+            from casmi.core.structure.graph import graph_cache
 
             model, cfg = load(args.ckpt)
             source = GraphRecords(graph_cache().root, graph_row[rows[todo]], formula, rows[todo])
@@ -670,9 +670,9 @@ def coverage(peak_mz: np.ndarray, peak_w: np.ndarray, annotated: np.ndarray, off
 
 
 def measured_annotations(spectra: SpectrumStore, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    from casmi.aligned.annotate import ALTS, annotate_spectra
-    from casmi.aligned.pack import PEAKS, STRUCTURES, top_peaks
-    from casmi.inverse.annotate import N_ELEMENTS, formula_counts, ion_deltas
+    from casmi.models.aligned.annotate import ALTS, annotate_spectra
+    from casmi.models.aligned.pack import PEAKS, STRUCTURES, top_peaks
+    from casmi.models.inverse.annotate import N_ELEMENTS, formula_counts, ion_deltas
 
     st = pl.read_parquet(STRUCTURES, columns=["mol_id", "formula"])
     by_mol = np.zeros((int(st["mol_id"].max()) + 1, N_ELEMENTS), np.int16)
@@ -689,8 +689,8 @@ def measured_annotations(spectra: SpectrumStore, ids: np.ndarray) -> tuple[np.nd
     return mz, w, fit > 0, off
 
 def real(args) -> None:
-    from casmi.eval.library import _pair_sims
-    from casmi.forward.train import make_collator
+    from casmi.core.eval.library import _pair_sims
+    from casmi.models.forward.train import make_collator
 
     start = time.monotonic()
     with usage.Scope() as scope:

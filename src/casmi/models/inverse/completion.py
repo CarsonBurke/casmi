@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.structure.certify import BOND_LABELS, csr_of
-from casmi.structure.pickled import M32, ONE, U32, _combine, _u32
+from casmi.core.structure.certify import BOND_LABELS, csr_of
+from casmi.core.structure.pickled import M32, ONE, U32, _combine, _u32
 
 RING = 1 << 18
 PORT = 1 << 20

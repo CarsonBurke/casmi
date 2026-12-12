@@ -10,16 +10,16 @@ from torch import nn
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
-from casmi.forward.model import ForwardConfig
-from casmi.forward.model import MoleculeEncoder as GraphEncoder
-from casmi.inverse.annotate import A_MATCHED, N_ELEMENTS, RDBE_WEIGHT
-from casmi.inverse.fingerprint import FP_DIM
-from casmi.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.inverse.model import N_ANN_FEATURES, Fourier, annotation_features
-from casmi.isoformer.library import LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
-from casmi.isoformer.model import CandComparativeBlock, MassRoPE, PeakAttnBlock, ReLU2, _neg_mask
-from casmi.molgraph import graph_pairs
-from casmi.treecross.rag import FormulaDonorDiffRefiner
+from casmi.models.forward.model import ForwardConfig
+from casmi.models.forward.model import MoleculeEncoder as GraphEncoder
+from casmi.models.inverse.annotate import A_MATCHED, N_ELEMENTS, RDBE_WEIGHT
+from casmi.models.inverse.fingerprint import FP_DIM
+from casmi.models.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
+from casmi.models.inverse.model import N_ANN_FEATURES, Fourier, annotation_features
+from casmi.models.isoformer.library import LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
+from casmi.models.isoformer.model import CandComparativeBlock, MassRoPE, PeakAttnBlock, ReLU2, _neg_mask
+from casmi.core.molgraph import graph_pairs
+from casmi.models.treecross.rag import FormulaDonorDiffRefiner
 
 _KEY_ELEM_IDX = (0, 1, 2, 3, 4, 5)
 _HAL_ELEM_IDX = (6, 7, 8, 9)
@@ -812,7 +812,7 @@ class FragTreePairBias(nn.Module):
 
     def forward(self, frag_mask: torch.Tensor, n_atoms: torch.Tensor) -> torch.Tensor:
         if frag_mask.device.type == "cuda":
-            from casmi.device import amp_dtype
+            from casmi.core.device import amp_dtype
 
             dt = amp_dtype(frag_mask.device) or torch.float32
             m_bf = frag_mask.to(dt)

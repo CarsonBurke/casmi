@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.inverse import charge_flux, charge_reader, path_kernels, trajectory_site
+from casmi.models.inverse import charge_flux, charge_reader, path_kernels, trajectory_site
 
 
 def opposite(x):

@@ -7,9 +7,9 @@ import pytest
 import torch
 from rdkit import Chem
 
-from casmi.forward.data import N_BOND_CODES
-from casmi.inverse.model import InverseConfig
-from casmi.inverse.pretrain import (
+from casmi.models.forward.data import N_BOND_CODES
+from casmi.models.inverse.model import InverseConfig
+from casmi.models.inverse.pretrain import (
     BOND_REVEALING,
     PretrainConfig,
     SIGReg,
@@ -19,8 +19,8 @@ from casmi.inverse.pretrain import (
     effective_rank,
     pretrain_pool,
 )
-from casmi.molgraph import GraphStore, encode, graph_pairs
-from casmi.molstore import N_ATOM_FEAT
+from casmi.core.molgraph import GraphStore, encode, graph_pairs
+from casmi.core.molstore import N_ATOM_FEAT
 
 SMILES = ["CCO", "c1ccccc1O", "CC(C)Cc1ccc(cc1)C(C)C(=O)O", "C1CC2CCC1C2", "[Na+].[Cl-]", "CCN.CC(=O)O",
           "not a smiles", "C" * 70 + "O"]
@@ -129,7 +129,7 @@ def test_context_hides_the_types_of_bonds_touching_masked_atoms(graphs):
 
 
 def test_hidden_features_take_the_unknown_vectors():
-    from casmi.forward.model import embed_sum
+    from casmi.models.forward.model import embed_sum
 
     torch.manual_seed(0)
     tables = [torch.nn.Embedding(n, 4) for n in (3, 5)]
@@ -141,7 +141,7 @@ def test_hidden_features_take_the_unknown_vectors():
 
 
 def test_the_stream_runs_epoch_after_epoch():
-    from casmi.inverse.pretrain import PretrainBatches
+    from casmi.models.inverse.pretrain import PretrainBatches
 
     cfg = PretrainConfig(batch_mols=4, val_batches=2)
     ds, val = PretrainBatches(np.arange(30), cfg, train=True), PretrainBatches(np.arange(30), cfg, train=False)

@@ -5,11 +5,11 @@ import pytest
 import torch
 from rdkit import Chem
 
-from casmi.generate.switch import from_smiles, switches, units
-from casmi.plddt.mcs_data import assign_mass_matched_shuffles, compute_mcs_atom_mask
-from casmi.plddt.model import AtomPLDDTConfig, AtomPLDDTHead
-from casmi.plddt.search import score_switches_plddt_refined
-from casmi.plddt.train import compute_plddt_loss, top_k_wrong_hit_rate, within_molecule_auroc
+from casmi.models.generate.switch import from_smiles, switches, units
+from casmi.models.plddt.mcs_data import assign_mass_matched_shuffles, compute_mcs_atom_mask
+from casmi.models.plddt.model import AtomPLDDTConfig, AtomPLDDTHead
+from casmi.models.plddt.search import score_switches_plddt_refined
+from casmi.models.plddt.train import compute_plddt_loss, top_k_wrong_hit_rate, within_molecule_auroc
 
 
 def test_compute_mcs_atom_mask_regioisomer() -> None:

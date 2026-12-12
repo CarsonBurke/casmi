@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.inverse import observed_search_lattice as base
+from casmi.models.inverse import observed_search_lattice as base
 
 CONTEXT = ("common", "polarity", "mass", "peaks", "replicates", "quality")
 BASIS = ("rounded", "center", "wide_pair", "direction")

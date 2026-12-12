@@ -1,9 +1,9 @@
 import numpy as np
 from numba import njit
 
-from casmi.inverse import local_parent as parent
-from casmi.inverse import local_transduction as transducer
-from casmi.structure.pickled import ATOMIC_NUMBERS
+from casmi.models.inverse import local_parent as parent
+from casmi.models.inverse import local_transduction as transducer
+from casmi.core.structure.pickled import ATOMIC_NUMBERS
 
 CODES = np.asarray(ATOMIC_NUMBERS, np.int64)
 OFF = np.r_[0, np.cumsum(list(map(len, parent.RULES)))]

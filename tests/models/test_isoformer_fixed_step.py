@@ -7,10 +7,10 @@ import pytest
 import torch
 from torch import nn
 
-from casmi import receipt
-from casmi.isoformer import train, train_s3
-from casmi.isoformer.checkpoints import load_checkpoint
-from casmi.isoformer.model import IsoFormerConfig
+from casmi.core import receipt
+from casmi.models.isoformer import train, train_s3
+from casmi.models.isoformer.checkpoints import load_checkpoint
+from casmi.models.isoformer.model import IsoFormerConfig
 
 
 def test_initial_parity_compares_live_candidates_and_rejects_a_real_shift():
@@ -200,7 +200,7 @@ def test_stage3_receipt_binds_fast_counted_fit():
 
 
 def test_counted_native_extents_preserve_graph_indices_and_transport():
-    from casmi.omni.contracts import OmniShape
+    from casmi.models.omni.contracts import OmniShape
 
     shape = OmniShape(rows=32, row_len=256, chunks=256, chunk_len=16, mols=64, atoms=8192,
                       bonds=64, formulas=512, frags=512, codes=128, uspectra=1, upeaks=1,

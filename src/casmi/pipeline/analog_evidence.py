@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-from casmi.analogs import TOL_DA
-from casmi.chem import parse_adduct
+from casmi.pipeline.analogs import TOL_DA
+from casmi.core.chem import parse_adduct
 
 PEAK_FIELDS = ("mz", "neutral_loss", "intensity", "direct_intensity", "direct_error",
                "shifted_intensity", "shifted_error")

@@ -3,8 +3,8 @@ from __future__ import annotations
 import torch
 from test_forward import _shape, setup  # noqa: F401  (module fixture)
 
-from casmi.forward.data import ITEMS, Collator, MoleculeSource
-from casmi.forward.local import LocalConfig, LocalForwardModel
+from casmi.models.forward.data import ITEMS, Collator, MoleculeSource
+from casmi.models.forward.local import LocalConfig, LocalForwardModel
 
 
 def _batch(store, spectra, items, shape, pair_codes=False):

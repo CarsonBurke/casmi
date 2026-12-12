@@ -6,7 +6,7 @@ import sys
 import polars as pl
 import pytest
 
-from casmi.receipt import (
+from casmi.core.receipt import (
     BOOT_ID,
     IDENTITY_REBIND,
     differences,
@@ -81,7 +81,7 @@ def test_receipt_binds_content_config_and_tables(tmp_path):
 
 def test_receipt_binds_the_running_script(tmp_path):
     script = tmp_path / "drive.py"
-    script.write_text("import json\nfrom casmi.receipt import receipt\nprint(json.dumps(receipt({}, {})['source']))\n")
+    script.write_text("import json\nfrom casmi.core.receipt import receipt\nprint(json.dumps(receipt({}, {})['source']))\n")
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
     for run, key in (([script], "drive.py"), (["-m", "drive"], "drive")):
         source = json.loads(subprocess.run([sys.executable, *run], capture_output=True, text=True, check=True,
@@ -90,7 +90,7 @@ def test_receipt_binds_the_running_script(tmp_path):
 
 
 def test_frame_digest_needs_a_fixed_byte_form():
-    from casmi.receipt import frame_digest
+    from casmi.core.receipt import frame_digest
 
     a = pl.DataFrame({"qid": [0, 1], "fold": [0, 1]})
     assert frame_digest(a) == frame_digest(a.clone()) != frame_digest(a.with_columns(fold=pl.lit(0)))

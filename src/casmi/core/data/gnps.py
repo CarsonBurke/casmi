@@ -6,9 +6,9 @@ from pathlib import Path
 
 import polars as pl
 
-from casmi.cache import CACHE, cached_values
-from casmi.data.hmdb import NIST_ORIGIN, VENDOR
-from casmi.data.massbank import NCE_REFERENCE_MZ, canonical_adducts
+from casmi.core.cache import CACHE, cached_values
+from casmi.core.data.hmdb import NIST_ORIGIN, VENDOR
+from casmi.core.data.massbank import NCE_REFERENCE_MZ, canonical_adducts
 
 ROOT = Path(__file__).resolve().parents[4]
 RAW = ROOT / "data/raw/gnps2"
@@ -171,7 +171,7 @@ def _read(path: Path, adduct_spellings: list[str]) -> pl.DataFrame:
 
 
 def read_release(paths: list[Path] | None = None, adduct_spellings: list[str] = (), workers: int = 8) -> pl.DataFrame:
-    from casmi.generate import pipeline
+    from casmi.models.generate import pipeline
 
     frames = [_read(path, adduct_spellings) for path in sorted(paths if paths is not None else library_files())]
     if not frames:

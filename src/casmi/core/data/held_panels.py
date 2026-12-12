@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.spectra import CORPUS, ROOT
+from casmi.core.spectra import CORPUS, ROOT
 
 BENCH = ROOT / "data/bench"
 SCAFFOLDS = (ROOT / "data/tmp/e2s_20261109/scaffolds_487733202f37cf89.parquet",

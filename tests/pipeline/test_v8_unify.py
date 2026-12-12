@@ -6,9 +6,9 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.absent import slotfill
-from casmi.v8_unify import assert_no_forbidden_features
-from casmi.v8_unify.decision import (
+from casmi.models.absent import slotfill
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
+from casmi.pipeline.v8_unify.decision import (
     Arm1WithinFormulaModel,
     Arm2CrossChannelInterleave,
     PurePhysicsModel,
@@ -19,8 +19,8 @@ from casmi.v8_unify.decision import (
     save_artifact,
     score_bundle,
 )
-from casmi.v8_unify.plugins import build_plugin_manifest
-from casmi.v8_unify.replay import (
+from casmi.pipeline.v8_unify.plugins import build_plugin_manifest
+from casmi.pipeline.v8_unify.replay import (
     EnginePlugin,
     apply_plugins,
     eval_issued_rr,

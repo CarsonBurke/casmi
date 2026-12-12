@@ -4,8 +4,8 @@ from pathlib import Path
 
 import numpy as np
 
-from casmi.cache import CACHE, CSRCache, FingerprintCache
-from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
+from casmi.core.cache import CACHE, CSRCache, FingerprintCache
+from casmi.core.molstore import N_ATOM_FEAT, N_BOND_FEAT
 
 MAX_ATOMS = 128
 HEADER = 3
@@ -14,7 +14,7 @@ EMPTY = np.zeros(HEADER, np.uint8)
 
 
 def record_from_drawn(atoms: np.ndarray, bonds: np.ndarray, feats: np.ndarray) -> np.ndarray:
-    from casmi.structure.graph import clipped
+    from casmi.core.structure.graph import clipped
 
     n, m = len(atoms), len(bonds)
     if n == 0:
@@ -26,7 +26,7 @@ def record_from_drawn(atoms: np.ndarray, bonds: np.ndarray, feats: np.ndarray) -
 def encode(smiles: str) -> np.ndarray:
     from rdkit import Chem, RDLogger
 
-    from casmi.structure.graph import drawn_graph
+    from casmi.core.structure.graph import drawn_graph
 
     RDLogger.DisableLog("rdApp.*")
     return record_from_drawn(*drawn_graph(Chem.MolFromSmiles(smiles)))
@@ -38,13 +38,13 @@ class GraphCache(FingerprintCache):
         self.drawn = drawn
 
     def rows(self, smiles, workers: int = 20, chunk: int | None = None, commit_rows: int = 1 << 20) -> np.ndarray:
-        from casmi.structure import featurise
+        from casmi.core.structure import featurise
 
         return featurise.store_rows(self, "molgraph", smiles, workers, chunk, commit_rows)
 
 
 def graph_cache(cache_root: Path | None = None) -> GraphCache:
-    from casmi.structure.graph import graph_cache as drawn_cache
+    from casmi.core.structure.graph import graph_cache as drawn_cache
 
     root = CACHE if cache_root is None else cache_root / CACHE.name
     drawn = drawn_cache() if cache_root is None else drawn_cache(cache_root)

@@ -7,7 +7,7 @@ import numpy as np
 import polars as pl
 from numba import njit, prange
 
-from casmi.chem import morgan_fingerprints
+from casmi.core.chem import morgan_fingerprints
 
 ROOT = Path(__file__).resolve().parents[4]
 BIN_EDGES = (0.4, 0.6, 0.8)

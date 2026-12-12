@@ -10,19 +10,19 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-import casmi.holdout
-from casmi.aligned.pack import ROLE_TRAIN, WriterPack
-from casmi.aligned.wdata import Batches, focus_shares, query_buckets
-from casmi.aligned.writer import ABSENT, Writer, WriterConfig, config_of
-from casmi.denovo.tokens import Vocab
-from casmi.inverse.annotate import A_MATCHED
-from casmi.specuni.denoise import DenoiseConfig
-from casmi.treecross.model import (
+import casmi.core.holdout
+from casmi.models.aligned.pack import ROLE_TRAIN, WriterPack
+from casmi.models.aligned.wdata import Batches, focus_shares, query_buckets
+from casmi.models.aligned.writer import ABSENT, Writer, WriterConfig, config_of
+from casmi.models.denovo.tokens import Vocab
+from casmi.models.inverse.annotate import A_MATCHED
+from casmi.models.specuni.denoise import DenoiseConfig
+from casmi.models.treecross.model import (
     MultiScanBagEncoder,
     _apply_dead_scan_veto,
     _apply_soft_grass_and_energy,
 )
-from casmi.writer.dpo import assert_zero_exposure, collect_v4_forbidden_keys
+from casmi.models.writer.dpo import assert_zero_exposure, collect_v4_forbidden_keys
 
 DEFAULT_SPECUNI_V7 = Path("runs/specuni/v7_arch_rag6ep/ema_stage2b.pt")
 DEFAULT_SPECUNI_DATA10X = Path("runs/specuni/data10x_v1_c1rag/ema_stage2b.pt")
@@ -52,7 +52,7 @@ def collect_specgen_forbidden_keys(
         sources["h1_panel"] = h1_keys
 
     try:
-        ho = casmi.holdout.held_out_keys()
+        ho = casmi.core.holdout.held_out_keys()
         if ho:
             sources["casmi_holdout"] = {str(k) for k in ho if k}
     except Exception:
@@ -459,7 +459,7 @@ def build_v4_clean_wpack_filter(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     import pyarrow.parquet as pq
 
-    from casmi.treecross.bienc import _build_strict_v4_blocked
+    from casmi.models.treecross.bienc import _build_strict_v4_blocked
 
     blocked_keys, blocked_owners, cs_spec_mask, v4_copy_scans, blk_receipt = _build_strict_v4_blocked(data_root)
     forb_sources = collect_specgen_forbidden_keys(data_root, pack, an_store_dir)
@@ -636,7 +636,7 @@ def compute_specgen_v2_loss(
             targets.reshape(-1),
             ignore_index=pad_id,
         )
-    from casmi.writer.dpo import compute_grammar_valid_masks, grammar_smoothed_nll_loss
+    from casmi.models.writer.dpo import compute_grammar_valid_masks, grammar_smoothed_nll_loss
 
     assert tokens is not None and formula is not None and vocab is not None
     valid_mask = compute_grammar_valid_masks(tokens, formula, vocab)

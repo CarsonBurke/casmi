@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 from rdkit import Chem
 
-from casmi.generate.edits import apply_edit
-from casmi.v32 import c3
+from casmi.models.generate.edits import apply_edit
+from casmi.models.v32 import c3
 
 
 def _oracle(seed, cache=None):

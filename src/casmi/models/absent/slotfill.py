@@ -14,7 +14,7 @@ RAW = {"qid": pl.Int64, "release": pl.Float64, "written": pl.Boolean, "member": 
 
 
 def _tied_keys(raw: pl.DataFrame, tied: pl.Expr, workers: int) -> pl.Series:
-    from casmi.eval.candidates import metric_keys
+    from casmi.core.eval.candidates import metric_keys
 
     keys = raw["ik14"]
     ties = raw.select(tied.fill_null(False)).to_series()
@@ -150,7 +150,7 @@ def serve(raw: pl.DataFrame, w: Weights, *, metric_ties: bool = False, workers: 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("raw", type=Path, help="one row per released row: the `RAW` columns")
-    ap.add_argument("weights", type=Path, help="`casmi.absent.place fit`'s weights.json")
+    ap.add_argument("weights", type=Path, help="`casmi.models.absent.place fit`'s weights.json")
     ap.add_argument("out", type=Path, help="the input in release order with slot_fill (higher first) and m")
     args = ap.parse_args()
     serve(pl.read_parquet(args.raw), Weights.load(args.weights)).write_parquet(args.out)

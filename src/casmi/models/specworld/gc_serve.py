@@ -19,23 +19,23 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
-from casmi import compile_cache
-from casmi.analogs_embed import (
+from casmi.core import compile_cache
+from casmi.models.analogs_embed import (
     encode_query_bags_specembed,
     load_specembed_checkpoint,
     validate_specembed_index_compatibility,
 )
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS, metric_key, parse_formula
-from casmi.spectra import SpectrumStore
-from casmi.specworld.bond_frontier import _ATOMIC_TO_ELEM_IDX, BondFrontierState, kekulize_drawn_bonds
-from casmi.specworld.data import check_unsealed
-from casmi.specworld.discrete_generator import GraphCompletionConfig, GraphCompletionDecoder
-from casmi.specworld.graph_completion_data import (
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS, metric_key, parse_formula
+from casmi.core.spectra import SpectrumStore
+from casmi.models.specworld.bond_frontier import _ATOMIC_TO_ELEM_IDX, BondFrontierState, kekulize_drawn_bonds
+from casmi.models.specworld.data import check_unsealed
+from casmi.models.specworld.discrete_generator import GraphCompletionConfig, GraphCompletionDecoder
+from casmi.models.specworld.graph_completion_data import (
     _build_store_adduct_lut,
     _build_store_pol_lut,
     pack_scans_for_completion,
 )
-from casmi.v8_unify.replay import resolve_metric_keys
+from casmi.pipeline.v8_unify.replay import resolve_metric_keys
 
 RDLogger.DisableLog("rdApp.*")
 _MASS_BY_EIDX = np.asarray(ELEMENT_MASSES, dtype=np.float64)

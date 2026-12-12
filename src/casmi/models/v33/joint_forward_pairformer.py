@@ -15,8 +15,8 @@ import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.utils.checkpoint import checkpoint as rematerialize
 
-from casmi.e2s import gpumatch
-from casmi.e2s.kpack import (
+from casmi.models.e2s import gpumatch
+from casmi.models.e2s.kpack import (
     CODE_GROUP,
     TRANSFORMED,
     PackedSpectra,
@@ -28,11 +28,11 @@ from casmi.e2s.kpack import (
     first_unique,
     gather_into,
 )
-from casmi.forward.cascade import CascadeContext, _can_flex_cascade
-from casmi.forward.data import ITEMS_V8
-from casmi.forward.likelihood import measurement_log_density
-from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP
-from casmi.forward.physics_v5 import (
+from casmi.models.forward.cascade import CascadeContext, _can_flex_cascade
+from casmi.models.forward.data import ITEMS_V8
+from casmi.models.forward.likelihood import measurement_log_density
+from casmi.models.forward.model import INDEX_FIELDS, LOGIT_CAP
+from casmi.models.forward.physics_v5 import (
     ForwardPhysicsV5,
     _SafeDim0LSEWithRowBias,
     apply_count_noise_weights,
@@ -43,12 +43,12 @@ from casmi.forward.physics_v5 import (
     segment_lse_2d,
     spec_denoise_keep_mask,
 )
-from casmi.kernels.gather import gather, segment_pool
-from casmi.kernels.match_lik import _compact_op
-from casmi.molstore import GROUPS, MAX_K, MolStore
-from casmi.optim import Muon, _muon_update, _normuon_update
-from casmi.retrieval.a1_context import check_context
-from casmi.v33.bilateral_packer import (
+from casmi.models.kernels.gather import gather, segment_pool
+from casmi.models.kernels.match_lik import _compact_op
+from casmi.core.molstore import GROUPS, MAX_K, MolStore
+from casmi.nn.optim import Muon, _muon_update, _normuon_update
+from casmi.models.retrieval.a1_context import check_context
+from casmi.models.v33.bilateral_packer import (
     ATTRIB_DIM,
     DEFAULT_MAX_ABSENT_PEAKS,
     DEFAULT_MAX_OBS_PEAKS,
@@ -61,7 +61,7 @@ from casmi.v33.bilateral_packer import (
     _has_match_within_tol,
     _normalize_scan_intensities,
 )
-from casmi.v33.bilateral_pairformer import (
+from casmi.models.v33.bilateral_pairformer import (
     BilateralPairformerConfig,
     BilateralPairformerV33,
     V33OptimizerBundle,
@@ -73,18 +73,18 @@ from casmi.v33.bilateral_pairformer import (
     compute_truth_occupancy_bce,
     partition_v33_parameters,
 )
-from casmi.v33.cleavage import (
+from casmi.models.v33.cleavage import (
     CleavageExchange,
     CleavageInput,
     CleavageQueries,
     oriented_cut_codes,
 )
-from casmi.v33.grad_budget import GradBudget
-from casmi.v33.instance_packing import instance_indices, prepare_instance_buffer
-from casmi.v33.ion_index import IonIndex, bin_sparse_ions, peak_edges
-from casmi.v33.sampled_grid import SampledGrid
-from casmi.v33.static_batch import candidate_labels, judge_inputs
-from casmi.v33.weak_ions import (
+from casmi.models.v33.grad_budget import GradBudget
+from casmi.models.v33.instance_packing import instance_indices, prepare_instance_buffer
+from casmi.models.v33.ion_index import IonIndex, bin_sparse_ions, peak_edges
+from casmi.models.v33.sampled_grid import SampledGrid
+from casmi.models.v33.static_batch import candidate_labels, judge_inputs
+from casmi.models.v33.weak_ions import (
     AbsenceContext,
     PositiveBins,
     positive_ion_bins,
@@ -192,7 +192,7 @@ class JointForwardPairformerConfig:
         if self.cleavage_mode not in ("off", "aligned", "independent"):
             raise ValueError(f"Unknown cleavage_mode: {self.cleavage_mode!r}")
         if self.observations is not None:
-            from casmi.v33.observations import PROFILE
+            from casmi.models.v33.observations import PROFILE
 
             if self.observations != PROFILE:
                 raise ValueError("Unknown observation profile")
@@ -227,7 +227,7 @@ class JointForwardPairformerConfig:
             raise ValueError(f"max_scans_per_bag must be >= 1, got {self.max_scans_per_bag}")
         if self.l2sp_gnn_mult < 0.0:
             raise ValueError(f"l2sp_gnn_mult must be >= 0, got {self.l2sp_gnn_mult}")
-        from casmi.v33.precursor_policy import check_physics
+        from casmi.models.v33.precursor_policy import check_physics
 
         check_context(self.a1_context)
         check_physics(self.precursor_physics)
@@ -708,7 +708,7 @@ def _identical_combine_energies_and_observe(
     log_f_eff, sigma_det = model.obs.floor_params(f_obs, domain_id)
     if use_cnt_floor:
         assert is_count is not None and spec_bpi is not None
-        from casmi.forward.physics_v5 import COUNT_DETECT_FLOOR_COUNTS
+        from casmi.models.forward.physics_v5 import COUNT_DETECT_FLOOR_COUNTS
 
         bpi_safe = torch.where(
             is_count,
@@ -743,7 +743,7 @@ class MolGroupSizeCache:
         self._extra: dict[int, tuple[int, int, int, int, int]] = {}
         if not bool(getattr(ms, "_random", False)) and hasattr(ms, "_record_columns"):
             try:
-                from casmi.cache import random_access
+                from casmi.core.cache import random_access
 
                 for col, _ in ms._record_columns():
                     random_access(col)
@@ -2668,7 +2668,7 @@ class JointForwardPairformerV33(nn.Module):
             self.frag_post_proj = None
 
         if jc.w_outside:
-            from casmi.v33.outside import OutsideHead
+            from casmi.models.v33.outside import OutsideHead
 
             if pairformer_cfg.context_mode == "context_in_trunk":
                 raise ValueError("Outside supervision requires a prior-free physical representation")
@@ -2810,7 +2810,7 @@ class JointForwardPairformerV33(nn.Module):
         d_fp = int(jc.frag_post_dim)
         moment_dim = self.forward_model.cfg.d_pair + 1 if d_fp else 0
         use_cleavage = jc.cleavage_mode != "off"
-        from casmi.v33.async_pack import (
+        from casmi.models.v33.async_pack import (
             materialize_host_batch_to_device,
             pack_subset_from_host_batch,
             prepare_joint_inputs,
@@ -2826,7 +2826,7 @@ class JointForwardPairformerV33(nn.Module):
         eff_bags = inputs.eff_bags
         fresh = None
         if jc.observations:
-            from casmi.v33.observations import candidate_inputs
+            from casmi.models.v33.observations import candidate_inputs
 
             fresh = [candidate_inputs(bag) for bag in eff_bags]
             if len({bag.producer for bag in eff_bags}) != 1:
@@ -3529,7 +3529,7 @@ def joint_v33_loss(
     )
 
     if w_outside:
-        from casmi.v33.outside import outside_loss
+        from casmi.models.v33.outside import outside_loss
 
         missing = outside_loss(outputs["outside_logit"], outputs["target"], outputs["cand_valid"])
         loss = loss + float(w_outside) * missing
@@ -3940,7 +3940,7 @@ class ValidationPrefetch:
     wait_s: float = 0.0
 
     def __post_init__(self) -> None:
-        from casmi.compile_cache import grant
+        from casmi.core.compile_cache import grant
 
         if self.workers < 1 or self.depth < 1:
             raise ValueError("Validation prefetch requires positive workers and depth")
@@ -3961,7 +3961,7 @@ def _validation_batches(
             yield start, bags[start : start + step], None
         return
 
-    from casmi.v33.async_pack import AsyncJointBatchPrefetcher
+    from casmi.models.v33.async_pack import AsyncJointBatchPrefetcher
 
     batches = [bags[start : start + step] for start in starts]
     with AsyncJointBatchPrefetcher(
@@ -4369,7 +4369,7 @@ def evaluate_joint_v33_cleared_prior(
         ),
     }
     if outside is not None and n:
-        from casmi.v33.outside import outside_metrics
+        from casmi.models.v33.outside import outside_metrics
 
         report["outside"] = outside_metrics(outside, tgt)
         if full_scores_out is not None:

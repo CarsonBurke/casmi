@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.specuni.model import SpecUni, SpecUniOut
+from casmi.models.specuni.model import SpecUni, SpecUniOut
 
 
 class SpecUniLossOut(NamedTuple):

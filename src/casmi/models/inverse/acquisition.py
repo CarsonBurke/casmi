@@ -6,7 +6,7 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
-from casmi.inverse import isomer, pair_objective, refit
+from casmi.models.inverse import isomer, pair_objective, refit
 
 View = tuple[Tensor, Tensor]
 

@@ -5,7 +5,7 @@ import math
 import numpy as np
 from numba import njit, prange
 
-from casmi.inverse.analog_memory import PEAKS, ref
+from casmi.models.inverse.analog_memory import PEAKS, ref
 
 NAMES = (
     "anchor_power",

@@ -1,6 +1,6 @@
 import numpy as np
 
-from casmi import metric
+from casmi.core import metric
 
 
 def prefix(indexed, novel, depth=25):

@@ -6,13 +6,13 @@ from typing import NamedTuple
 import torch
 from torch import nn
 
-from casmi.e2s.gpumatch import RaggedModel, expand
-from casmi.e2s.ktrain import MATCH_INFO, prior_optimizers
-from casmi.forward.kinetics import FLOORS, adduct_tables
-from casmi.forward.model import INDEX_FIELDS, NOISE_GATES, ForwardConfig, ForwardModel, build_forward
-from casmi.forward.train import hidden_matrices
-from casmi.omni import objective
-from casmi.omni.contracts import (
+from casmi.models.e2s.gpumatch import RaggedModel, expand
+from casmi.models.e2s.ktrain import MATCH_INFO, prior_optimizers
+from casmi.models.forward.kinetics import FLOORS, adduct_tables
+from casmi.models.forward.model import INDEX_FIELDS, NOISE_GATES, ForwardConfig, ForwardModel, build_forward
+from casmi.models.forward.train import hidden_matrices
+from casmi.models.omni import objective
+from casmi.models.omni.contracts import (
     SPECTRUM_INDEX,
     OmniOut,
     OmniShape,
@@ -23,16 +23,16 @@ from casmi.omni.contracts import (
     structure_index,
     units,
 )
-from casmi.omni.edit import EditHead
-from casmi.omni.emission import Emission, PairHead
-from casmi.omni.intensity import IntensityHead
-from casmi.omni.inverse import Inverse
-from casmi.omni.pathways import FragmentEnergyPathways, FragmentPathways
-from casmi.omni.prior import Prior, ScalarPrior
-from casmi.omni.query import DOMAIN_UNKNOWN, Query
-from casmi.omni.readout import Readout
-from casmi.omni.structure import FragmentEncoder, Structure
-from casmi.training import make_optimizers
+from casmi.models.omni.edit import EditHead
+from casmi.models.omni.emission import Emission, PairHead
+from casmi.models.omni.intensity import IntensityHead
+from casmi.models.omni.inverse import Inverse
+from casmi.models.omni.pathways import FragmentEnergyPathways, FragmentPathways
+from casmi.models.omni.prior import Prior, ScalarPrior
+from casmi.models.omni.query import DOMAIN_UNKNOWN, Query
+from casmi.models.omni.readout import Readout
+from casmi.models.omni.structure import FragmentEncoder, Structure
+from casmi.nn.training import make_optimizers
 
 EMISSIONS = ("pair", "kinetics")
 MATCHINGS = ("list", "donor")

@@ -3,7 +3,7 @@ import pytest
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.generate.switch import (
+from casmi.models.generate.switch import (
     FP_WORDS,
     Graph,
     apply_switch,
@@ -107,7 +107,7 @@ def test_expand_matches_the_reference_switches(smiles):
 
 
 def test_every_drawing_of_a_stereo_truth_is_on_its_skeleton_and_matched_by_key():
-    from casmi.chem import TruthMatch
+    from casmi.core.chem import TruthMatch
 
     def sk(smiles):
         g = from_smiles(smiles)

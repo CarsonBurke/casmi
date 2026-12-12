@@ -1,11 +1,11 @@
-from casmi.specuni.config import SpecUniConfig
-from casmi.specuni.ionize_head import (
+from casmi.models.specuni.config import SpecUniConfig
+from casmi.models.specuni.ionize_head import (
     N_BAG_ION_FEATURES,
     IonizeSubHead,
     extract_bag_ion_features,
     score_ionize_bag_torch,
 )
-from casmi.specuni.model import SpecUni, SpecUniOut
+from casmi.models.specuni.model import SpecUni, SpecUniOut
 
 __all__ = [
     "IonizeSubHead",

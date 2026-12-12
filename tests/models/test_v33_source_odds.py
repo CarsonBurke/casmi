@@ -3,14 +3,14 @@ from dataclasses import asdict
 import pytest
 import torch
 
-from casmi.v33 import (
+from casmi.models.v33 import (
     PEAK_STATIC_DIM,
     BilateralPairformerConfig,
     BilateralPairformerV33,
     bilateral_listwise_loss,
 )
-from casmi.v33.outside import OutsideHead
-from casmi.v33.source_odds import SourceOdds
+from casmi.models.v33.outside import OutsideHead
+from casmi.models.v33.source_odds import SourceOdds
 
 
 def _config(**changes):

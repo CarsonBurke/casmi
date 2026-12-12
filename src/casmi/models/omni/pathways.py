@@ -4,9 +4,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.forward.kinetics import ADDUCT_CLASSES, INVALID, SpectrumTerms, adduct_tables
-from casmi.kernels.gather import gather, segment_pool
-from casmi.omni.contracts import OmniShape, QueryOut, StructureOut
+from casmi.models.forward.kinetics import ADDUCT_CLASSES, INVALID, SpectrumTerms, adduct_tables
+from casmi.models.kernels.gather import gather, segment_pool
+from casmi.models.omni.contracts import OmniShape, QueryOut, StructureOut
 
 
 def _log_weight(h: torch.Tensor, film: torch.Tensor, value: torch.Tensor) -> torch.Tensor:

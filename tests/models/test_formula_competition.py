@@ -1,6 +1,6 @@
 import numpy as np
 
-from casmi.generate.formula_competition import WIDTH, competition
+from casmi.models.generate.formula_competition import WIDTH, competition
 
 
 def test_peaks_penalize_missing_support_and_attribute_only_unique_wins():

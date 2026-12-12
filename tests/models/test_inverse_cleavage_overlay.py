@@ -5,7 +5,7 @@ import pytest
 import torch
 import torch.utils._triton
 
-from casmi.inverse import cleavage_overlay as s
+from casmi.models.inverse import cleavage_overlay as s
 
 
 def sample():
@@ -124,7 +124,7 @@ def test_portable_recovery_from_authenticated_tile(tmp_path, monkeypatch):
 
     import pyarrow as pa
 
-    from casmi.inverse import observed_sites as codec
+    from casmi.models.inverse import observed_sites as codec
 
     monkeypatch.setattr(codec, "PHYSICAL", 1)
     monkeypatch.setattr(codec, "TILE", 1)

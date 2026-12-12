@@ -5,8 +5,8 @@ from typing import NamedTuple
 
 import torch
 
-from casmi.kernels.gather import gather, segment_pool
-from casmi.kernels.item_presence import item_presence
+from casmi.models.kernels.gather import gather, segment_pool
+from casmi.models.kernels.item_presence import item_presence
 
 
 class PeakMass(NamedTuple):

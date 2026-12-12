@@ -3,7 +3,7 @@ from __future__ import annotations
 
 def check_physics(precursor_physics: str | None, *, disabled: bool = False) -> None:
     if precursor_physics is not None:
-        from casmi.retrieval.precursor_hypotheses import OBSERVED_ION_POLICY
+        from casmi.models.retrieval.precursor_hypotheses import OBSERVED_ION_POLICY
 
         if precursor_physics != OBSERVED_ION_POLICY or disabled:
             raise ValueError("Invalid or disabled alternative precursor physics policy")

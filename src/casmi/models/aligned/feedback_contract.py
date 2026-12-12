@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from casmi import receipt
+from casmi.core import receipt
 
 WRITER_FORMAT = "c3-writer-release-v1"
 PREFERENCE_FORMAT = "c3-preference-pack-v1"

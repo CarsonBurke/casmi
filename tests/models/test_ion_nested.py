@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import torch
 
-from casmi.inverse import ion_nested as nested
+from casmi.models.inverse import ion_nested as nested
 
 
 def test_reveal():

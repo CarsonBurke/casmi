@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.batchring import BatchRing
+from casmi.nn.batchring import BatchRing
 
 CPU = torch.device("cpu")
 

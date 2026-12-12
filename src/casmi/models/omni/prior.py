@@ -14,8 +14,8 @@ import pyarrow.parquet as pq
 import torch
 from torch import nn
 
-from casmi.e2s.ktrain import Prior
-from casmi.omni.contracts import PRIOR_CLASSES
+from casmi.models.e2s.ktrain import Prior
+from casmi.models.omni.contracts import PRIOR_CLASSES
 
 __all__ = ["DecisionRule", "Prior", "ScalarPrior", "molecule_classes"]
 
@@ -231,5 +231,5 @@ class DecisionRule(nn.Module):
 
 if __name__ == "__main__":
     if sys.argv[1:] != ["index"]:
-        raise SystemExit("usage: python -m casmi.omni.prior index")
+        raise SystemExit("usage: python -m casmi.models.omni.prior index")
     print(json.dumps(build_class_index()))

@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from casmi.inverse import poly_oracle
-from casmi.inverse.poly_transfer_oracle import enumerate_components, polynomial
+from casmi.models.inverse import poly_oracle
+from casmi.models.inverse.poly_transfer_oracle import enumerate_components, polynomial
 
 ORACLES = (enumerate_components, polynomial)
 

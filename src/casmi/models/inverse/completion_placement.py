@@ -1,9 +1,9 @@
 import numpy as np
 from numba import njit
 
-from casmi.inverse import completion
-from casmi.inverse import local_transduction as local
-from casmi.structure import certify
+from casmi.models.inverse import completion
+from casmi.models.inverse import local_transduction as local
+from casmi.core.structure import certify
 
 EXCHANGE = -1
 CHEMISTRY = 24

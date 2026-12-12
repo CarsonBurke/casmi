@@ -10,8 +10,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.chem import ELEMENTS
-from casmi.specworld.bond_frontier import (
+from casmi.core.chem import ELEMENTS
+from casmi.models.specworld.bond_frontier import (
     _ATOMIC_TO_ELEM_IDX,
     _H_MASS,
     _MASS_BY_Z,
@@ -28,8 +28,8 @@ from casmi.specworld.bond_frontier import (
     try_core_rewrite_batch,
     try_reversible_edits_batch,
 )
-from casmi.specworld.contracts import SpecAnalogState
-from casmi.specworld.generator import _ATOMIC
+from casmi.models.specworld.contracts import SpecAnalogState
+from casmi.models.specworld.generator import _ATOMIC
 
 MASK_BOND = 4
 MASK_CHARGE = 5

@@ -4,8 +4,8 @@ import pytest
 from rdkit import Chem
 from structure_cases import SMILES
 
-from casmi.molstore import atom_features, bond_features
-from casmi.structure.graph import CHARGE, HS, clipped, drawn_graph
+from casmi.core.molstore import atom_features, bond_features
+from casmi.core.structure.graph import CHARGE, HS, clipped, drawn_graph
 
 
 @pytest.mark.parametrize("smiles", [*SMILES, "[NH4+].[Cl-]", "C" * 70 + "O", "[O-][N+](=O)C", "[SiH4]"])
@@ -39,13 +39,13 @@ GRAPH_SMILES = ["CCO", "c1ccccc1O", "C[N+](=O)[O-]", "[NH4+]", "[O-][S+2]([O-])C
 
 
 def _encoded(smiles: list[str]) -> tuple[np.ndarray, np.ndarray]:
-    from casmi.molgraph import encode
+    from casmi.core.molgraph import encode
     parts = [encode(s) for s in smiles]
     return np.concatenate(parts), np.r_[0, np.cumsum([len(p) for p in parts])]
 
 
 def test_molgraph_record_is_drawn_graph_or_defers():
-    from casmi.structure.graph import _molgraph_record
+    from casmi.core.structure.graph import _molgraph_record
     data, off = _encoded(GRAPH_SMILES)
     deferred = []
     for row, smiles in enumerate(GRAPH_SMILES):
@@ -60,7 +60,7 @@ def test_molgraph_record_is_drawn_graph_or_defers():
 
 
 def test_heap_strings_read_as_strings_and_series():
-    from casmi.structure.graph import HeapStrings
+    from casmi.core.structure.graph import HeapStrings
     heap = np.frombuffer("".join(GRAPH_SMILES).encode(), np.uint8)
     off = np.r_[0, np.cumsum([len(s) for s in GRAPH_SMILES])].astype(np.int64)
     strings = HeapStrings(heap, off)
@@ -76,7 +76,7 @@ def _graph_task(task: tuple[int, list[str]]) -> tuple[dict, dict]:
 
 
 def test_extend_appends_in_order_and_matches_rows(tmp_path):
-    from casmi.structure.graph import GROUPS, DrawnCache
+    from casmi.core.structure.graph import GROUPS, DrawnCache
     ordered = DrawnCache(tmp_path / "ordered")
     smiles = GRAPH_SMILES[::-1]
     rows = ordered.extend(smiles, _graph_task, [(0, smiles[:3]), (3, smiles[3:6]), (6, smiles[6:])], chunk=3, workers=2)
@@ -96,8 +96,8 @@ def test_extend_appends_in_order_and_matches_rows(tmp_path):
 
 
 def test_inverse_cache_reuses_drawn_records_in_legacy_order(tmp_path):
-    from casmi.molgraph import GraphCache, encode
-    from casmi.structure.graph import DrawnCache
+    from casmi.core.molgraph import GraphCache, encode
+    from casmi.core.structure.graph import DrawnCache
 
     drawn = DrawnCache(tmp_path / "drawn")
     current = GraphCache(tmp_path / "current", drawn)
@@ -118,10 +118,10 @@ def test_inverse_cache_reuses_drawn_records_in_legacy_order(tmp_path):
 
 
 def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path, monkeypatch):
-    from casmi.molgraph import GraphCache, encode
-    from casmi.molstore import GROUPS as FORWARD_GROUPS
-    from casmi.molstore import GraphRecordCache, MolStore, process_smiles
-    from casmi.structure.graph import DrawnCache
+    from casmi.core.molgraph import GraphCache, encode
+    from casmi.core.molstore import GROUPS as FORWARD_GROUPS
+    from casmi.core.molstore import GraphRecordCache, MolStore, process_smiles
+    from casmi.core.structure.graph import DrawnCache
 
     asset = DrawnCache(tmp_path / "asset")
     asset.rows(pl.Series(["CCO"]), workers=1)
@@ -134,7 +134,7 @@ def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path, monkeypatch):
             target.symlink_to(src)
     drawn = DrawnCache(mount)
     legacy = GraphCache(tmp_path / "writable", drawn)
-    from casmi.structure import featurise
+    from casmi.core.structure import featurise
 
     parsed, real = [], featurise.Chem.MolFromSmiles
     monkeypatch.setattr(featurise.Chem, "MolFromSmiles", lambda s: parsed.append(s) or real(s))

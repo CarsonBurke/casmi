@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 import torch
 
-from casmi.inverse import score
+from casmi.models.inverse import score
 
 
 class FakeCache:
@@ -90,7 +90,7 @@ def test_context_rejects_bad_candidate_indices(monkeypatch, rows):
 def test_cuda_context_matches_pair_sink_and_preserves_previous_chunks(monkeypatch):
     from test_inverse import JOINT, TOY, ToySpectra
 
-    from casmi.inverse.model import InverseConfig, InverseModel
+    from casmi.models.inverse.model import InverseConfig, InverseModel
 
     torch.manual_seed(13)
     model = InverseModel(InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=0)).cuda().eval()
@@ -153,7 +153,7 @@ def test_precomputed_rows_bypass_population_lookup_and_validate_boundaries(monke
 def toy_blocks(monkeypatch, alternatives=0, **chunks):
     from test_inverse import JOINT, TOY, ToySpectra, plant_fragment_ions
 
-    from casmi.inverse.model import InverseConfig
+    from casmi.models.inverse.model import InverseConfig
 
     model = SimpleNamespace(cfg=InverseConfig(**TOY, **JOINT, fragment_cuts=2, fragment_alternatives=alternatives),
                             cross=object())
@@ -175,9 +175,9 @@ def toy_blocks(monkeypatch, alternatives=0, **chunks):
 
 @pytest.mark.parametrize("alternatives", [0, 9])
 def test_forked_part_collation_matches_whole_block_matching(monkeypatch, alternatives):
-    from casmi.inverse.atom_masks import pack_atom_masks
-    from casmi.inverse.fragments import alternatives as match_alternatives
-    from casmi.inverse.fragments import match_fragments, molecule_fragments
+    from casmi.models.inverse.atom_masks import pack_atom_masks
+    from casmi.models.inverse.fragments import alternatives as match_alternatives
+    from casmi.models.inverse.fragments import match_fragments, molecule_fragments
 
     model, spectra, cands, queries = toy_blocks(monkeypatch, alternatives)
     with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=3) as context:
@@ -258,8 +258,8 @@ def test_domain_scoring_reduces_to_columns_only():
 def test_domains_match_one_pass_per_domain_and_restore_conditioning(monkeypatch):
     from test_inverse import JOINT, TOY, ToySpectra
 
-    from casmi.data.domains import DOMAIN_INDEX
-    from casmi.inverse.model import InverseConfig, InverseModel
+    from casmi.core.data.domains import DOMAIN_INDEX
+    from casmi.models.inverse.model import InverseConfig, InverseModel
 
     torch.manual_seed(13)
     model = InverseModel(InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=0)).cuda().eval()
@@ -295,8 +295,8 @@ def test_domains_match_one_pass_per_domain_and_restore_conditioning(monkeypatch)
 def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch):
     from test_inverse import JOINT, TOY
 
-    from casmi import cuda_graph
-    from casmi.inverse.model import InverseConfig, InverseModel
+    from casmi.nn import cuda_graph
+    from casmi.models.inverse.model import InverseConfig, InverseModel
 
     _, spectra, cands, queries = toy_blocks(monkeypatch)
     torch.manual_seed(13)
@@ -335,7 +335,7 @@ def test_scoring_runs_a_block_mix_within_its_declared_compile_budget(monkeypatch
 def eager_scoring(monkeypatch):
     from test_inverse import JOINT, TOY
 
-    from casmi.inverse.model import InverseConfig, InverseModel
+    from casmi.models.inverse.model import InverseConfig, InverseModel
 
     _, spectra, cands, queries = toy_blocks(monkeypatch)
     torch.manual_seed(13)
@@ -367,7 +367,7 @@ def assert_same_scores(a, b):
 
 
 def test_a_table_scored_window_by_window_scores_as_one_window(monkeypatch):
-    from casmi.batchring import BatchRing
+    from casmi.nn.batchring import BatchRing
 
     cands, run = eager_scoring(monkeypatch)
     want = run(2)
@@ -387,7 +387,7 @@ def test_a_table_scored_window_by_window_scores_as_one_window(monkeypatch):
 def test_parts_claimed_out_of_order_score_bitwise_as_one_worker(monkeypatch):
     import time
 
-    from casmi.batchring import BatchRing
+    from casmi.nn.batchring import BatchRing
 
     cands, run = eager_scoring(monkeypatch)
     monkeypatch.setattr(score, "cpu_grant", lambda: 3)
@@ -437,7 +437,7 @@ def test_two_threads_scoring_at_once_each_score_as_one_alone(monkeypatch):
 
 
 def test_cpu_scoring_autocast_never_asks_cuda_for_bf16(monkeypatch):
-    from casmi.device import cuda_autocast
+    from casmi.core.device import cuda_autocast
 
     def refuse(*_args, **_kwargs):
         raise AssertionError("a CPU scorer asked CUDA for bf16 support")
@@ -517,7 +517,7 @@ def test_parts_packed_from_the_window_table_are_the_parts_packed_from_the_caches
 
 
 def test_a_ring_forks_holding_its_own_window_s_plans_alone(monkeypatch):
-    from casmi.batchring import BatchRing
+    from casmi.nn.batchring import BatchRing
 
     cands, run = eager_scoring(monkeypatch)
     monkeypatch.setattr(score, "WINDOW_BLOCKS", 1)
@@ -538,8 +538,8 @@ def test_a_ring_forks_holding_its_own_window_s_plans_alone(monkeypatch):
 
 
 def test_a_table_of_bit_fingerprints_holds_no_values():
-    from casmi.inverse.data import FingerprintStore
-    from casmi.molgraph import GraphStore
+    from casmi.models.inverse.data import FingerprintStore
+    from casmi.core.molgraph import GraphStore
 
     rng = np.random.default_rng(5)
     off = np.r_[0, np.cumsum(rng.integers(0, 6, 30))].astype(np.int64)
@@ -650,7 +650,7 @@ def test_scores_from_the_window_tables_are_the_scores_from_the_caches(monkeypatc
 
 
 def test_csr_bytes_are_the_bytes_of_the_window():
-    from casmi.e2s.graphtable import csr_bytes, csr_window
+    from casmi.models.e2s.graphtable import csr_bytes, csr_window
 
     rng = np.random.default_rng(3)
     off = np.r_[0, np.cumsum(rng.integers(0, 5, 40))].astype(np.int64)

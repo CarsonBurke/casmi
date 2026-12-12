@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.optim import Muon
-from casmi.v33 import (
+from casmi.nn.optim import Muon
+from casmi.models.v33 import (
     ATTRIB_DIM,
     DEFAULT_SKETCH_DIM,
     BilateralPackConfig,
@@ -919,7 +919,7 @@ def test_ema_unwraps_orig_mod_and_normuon_survives_sketch_toggle() -> None:
 
 
 def test_collate_mixed_templates_separate_obs_abs_caps_no_gen_negatives_and_sort() -> None:
-    from casmi.v33 import compute_v33_same_precursor_swap_gate, pack_templates
+    from casmi.models.v33 import compute_v33_same_precursor_swap_gate, pack_templates
 
     t_lo = TemplateSpectrum(mz=np.array([100.0]), intensity=np.array([1.0], dtype=np.float32), precursor_mz=300.0, sim=0.2)
     t_hi = TemplateSpectrum(mz=np.array([200.0]), intensity=np.array([1.0], dtype=np.float32), precursor_mz=300.0, sim=0.95)
@@ -963,8 +963,8 @@ def test_collate_mixed_templates_separate_obs_abs_caps_no_gen_negatives_and_sort
 
 
 def test_fix3_occupancy_head_no_p_pred_cap_and_truth_only_bce() -> None:
-    from casmi.v33.bilateral_packer import PEAK_STATIC_DIM
-    from casmi.v33.bilateral_pairformer import PeakDetectionHead, compute_truth_occupancy_bce
+    from casmi.models.v33.bilateral_packer import PEAK_STATIC_DIM
+    from casmi.models.v33.bilateral_pairformer import PeakDetectionHead, compute_truth_occupancy_bce
 
     head = PeakDetectionHead(n_instruments=8, d_instrument=4, hidden=16)
     with torch.no_grad():
@@ -1019,7 +1019,7 @@ def test_fix3_occupancy_head_no_p_pred_cap_and_truth_only_bce() -> None:
 
 
 def test_fix4_template_match_bias_per_scan_dpmz() -> None:
-    from casmi.v33.bilateral_pairformer import TemplateMatchBias
+    from casmi.models.v33.bilateral_pairformer import TemplateMatchBias
 
     tmb = TemplateMatchBias(n_heads=2, tol_da=0.015, ppm_tol=20.0)
     with torch.no_grad():

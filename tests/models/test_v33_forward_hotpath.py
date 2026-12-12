@@ -5,7 +5,7 @@ import pytest
 import test_joint_forward_pairformer_v33 as fixture
 import torch
 
-from casmi.v33 import joint_forward_pairformer as joint
+from casmi.models.v33 import joint_forward_pairformer as joint
 
 toy_world = fixture.toy_world
 

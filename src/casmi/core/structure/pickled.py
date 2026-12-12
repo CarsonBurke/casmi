@@ -7,11 +7,11 @@ import rdkit
 from numba import njit
 from rdkit import Chem
 
-from casmi.chem import ELEMENTS
-from casmi.inverse.fingerprint import EMPTY as EMPTY_FP
-from casmi.inverse.fingerprint import FP_MORGAN, FP_MORGAN_RADIUS, FP_PAIR, FP_TORSION, fingerprint_mol
-from casmi.molstore import _HYB, N_ATOM_FEAT, N_BOND_FEAT
-from casmi.structure.graph import _BOND, EMPTY, MAX_ATOMS, drawn_graph
+from casmi.core.chem import ELEMENTS
+from casmi.models.inverse.fingerprint import EMPTY as EMPTY_FP
+from casmi.models.inverse.fingerprint import FP_MORGAN, FP_MORGAN_RADIUS, FP_PAIR, FP_TORSION, fingerprint_mol
+from casmi.core.molstore import _HYB, N_ATOM_FEAT, N_BOND_FEAT
+from casmi.core.structure.graph import _BOND, EMPTY, MAX_ATOMS, drawn_graph
 
 OK, FALLBACK = 0, 1
 RDKIT_VERSION = "2026.03.3"

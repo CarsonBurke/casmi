@@ -3,8 +3,8 @@ import pytest
 import torch
 from test_joint_forward_pairformer_v33 import toy_world as toy_world
 
-from casmi.v33.instance_packing import instance_indices, prepare_instance_buffer
-from casmi.v33.joint_forward_pairformer import get_mol_group_size_cache
+from casmi.models.v33.instance_packing import instance_indices, prepare_instance_buffer
+from casmi.models.v33.joint_forward_pairformer import get_mol_group_size_cache
 
 
 @pytest.mark.parametrize("rows, scans", [([], []), ([0, 1], [0]), ([[0]], [[0]])])

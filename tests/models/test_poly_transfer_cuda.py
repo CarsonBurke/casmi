@@ -2,7 +2,7 @@ import pytest
 import torch
 import torch.utils._triton  # noqa: F401 -- shared GPU fixture clears its probe cache
 
-from casmi.inverse import poly_transfer, poly_transfer_oracle
+from casmi.models.inverse import poly_transfer, poly_transfer_oracle
 
 pytestmark = pytest.mark.gpu
 

@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from casmi.v35.bridge import _VALENCE, Bridge, _choices, _drawing, _key, bridge
+from casmi.models.v35.bridge import _VALENCE, Bridge, _choices, _drawing, _key, bridge
 
 
 class Cut(NamedTuple):

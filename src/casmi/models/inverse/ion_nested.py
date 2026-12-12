@@ -2,7 +2,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.inverse import atom_ion as core
+from casmi.models.inverse import atom_ion as core
 
 
 def visible(context):

@@ -146,10 +146,10 @@ def build_primary(con: duckdb.DuckDBPyConnection, raw: Path, coconut: Path, out:
 
 
 def main() -> None:
-    from casmi import usage
-    from casmi.cache import locked
-    from casmi.compile_cache import grant
-    from casmi.data.catalogue_variants import FILENAME, build
+    from casmi.core import usage
+    from casmi.core.cache import locked
+    from casmi.core.compile_cache import grant
+    from casmi.core.data.catalogue_variants import FILENAME, build
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--threads", type=int, default=min(8, grant()))

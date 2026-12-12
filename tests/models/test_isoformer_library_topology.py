@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.isoformer.library_topology import marginal_site_fractions
+from casmi.models.isoformer.library_topology import marginal_site_fractions
 
 
 def test_native_words_and_global_node_are_aligned():
@@ -32,7 +32,7 @@ def test_empty_donor_axis_is_neutral():
 
 
 def _evidence(batch: int, candidates: int, peaks: int):
-    from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
+    from casmi.models.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
 
     width = 4
     peak = torch.zeros((batch, peaks, width, PEAK_FEATURES))
@@ -53,7 +53,7 @@ def _evidence(batch: int, candidates: int, peaks: int):
     pair_ok = core[..., 0] != 0
     key = torch.zeros_like(pair_ok)
     delta = torch.zeros_like(peak[..., 0])
-    from casmi.chem import ELEMENT_MASSES
+    from casmi.core.chem import ELEMENT_MASSES
 
     delta[:, 1:3, 0] = float(ELEMENT_MASSES[0])
     return LibraryEvidence(
@@ -66,7 +66,7 @@ def _evidence(batch: int, candidates: int, peaks: int):
 
 
 def test_topology_readout_gates_carriers_formula_and_identity():
-    from casmi.isoformer.library_topology import LibraryTopologyReadout
+    from casmi.models.isoformer.library_topology import LibraryTopologyReadout
 
     rd = LibraryTopologyReadout()
     ev = _evidence(1, 4, 4)
@@ -95,7 +95,7 @@ def test_topology_readout_gates_carriers_formula_and_identity():
 def test_native_e2e_topology_preserves_absent_logit_and_score_accounting():
     from dataclasses import replace
 
-    from casmi.isoformer.model import IsoFormer
+    from casmi.models.isoformer.model import IsoFormer
     from tests.models.test_isoformer import _tiny_cfg, _toy_inputs
 
     cfg = replace(_tiny_cfg(comparative=True), use_absent_head=True, use_fit_summary=True, library_analog=True,
@@ -124,7 +124,7 @@ def test_native_e2e_topology_preserves_absent_logit_and_score_accounting():
 
 
 def test_sparse_topology_matches_prefix_readout_at_physical_tail_slot():
-    from casmi.isoformer.library_topology import LibraryTopologyReadout
+    from casmi.models.isoformer.library_topology import LibraryTopologyReadout
 
     rd = LibraryTopologyReadout()
     ev = _evidence(1, 2, 4)

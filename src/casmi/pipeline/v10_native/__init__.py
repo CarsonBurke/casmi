@@ -1,9 +1,9 @@
-from casmi.v10_native.formula_v11 import (
+from casmi.pipeline.v10_native.formula_v11 import (
     FormulaHeadV11Config,
     build_rescued_slate_from_fh,
     run_v11_formula_head_and_rescue,
 )
-from casmi.v10_native.meta_v11 import (
+from casmi.pipeline.v10_native.meta_v11 import (
     V11_DEFAULT_B4_CONFIG,
     V11_DEFAULT_PL_META_5M_CONFIG,
     V11_DEFAULT_PL_META_6M_CONFIG,
@@ -18,7 +18,7 @@ from casmi.v10_native.meta_v11 import (
     fuse_v11_hybrid_consensus,
     fuse_v11_linear_consensus,
 )
-from casmi.v10_native.serve import (
+from casmi.pipeline.v10_native.serve import (
     DEFAULT_SPECUNI_CKPTS,
     DEFAULT_TCV2_CKPT,
     LEGACY_FORBIDDEN_SCORE_COLS,
@@ -32,7 +32,7 @@ from casmi.v10_native.serve import (
     select_v10_native_slate,
     serve_v10_native,
 )
-from casmi.v10_native.specgen_serve import (
+from casmi.pipeline.v10_native.specgen_serve import (
     DEFAULT_SPECGEN_V4_CKPT,
     DEFAULT_SPECGEN_V4_DONOR_STORE,
     BlindFormulaPlanConfig,

@@ -20,12 +20,12 @@ from numba import njit
 from numba.core import cgutils, types
 from numba.extending import intrinsic
 
-from casmi import disk, fragpart
-from casmi.batchbuf import layout, views
-from casmi.cache import pread_into, random_access, read_ahead, release_random
-from casmi.chem import ELEMENTS
-from casmi.compile_cache import grant
-from casmi.forward.data import (
+from casmi.core import disk, fragpart
+from casmi.nn.batchbuf import layout, views
+from casmi.core.cache import pread_into, random_access, read_ahead, release_random
+from casmi.core.chem import ELEMENTS
+from casmi.core.compile_cache import grant
+from casmi.models.forward.data import (
     MATCH_ABS,
     MATCH_PPM,
     N_BOND_CODES,
@@ -36,8 +36,8 @@ from casmi.forward.data import (
     peak_features,
     shortest_paths,
 )
-from casmi.molstore import COLUMNS, COMPUTED, GROUPS, MAX_K, N_ATOM_FEAT, N_BOND_FEAT, MolStore
-from casmi.spectra import MAX_CE_VALUES
+from casmi.core.molstore import COLUMNS, COMPUTED, GROUPS, MAX_K, N_ATOM_FEAT, N_BOND_FEAT, MolStore
+from casmi.core.spectra import MAX_CE_VALUES
 
 CODE_GROUP = "code_off"
 
@@ -230,7 +230,7 @@ SOURCE_ROWS = "source_rows.npy"
 
 
 def _source_meta(root: Path) -> dict:
-    from casmi.cache import generation_of
+    from casmi.core.cache import generation_of
 
     return {"source": str(Path(root).resolve()), "source_generation": generation_of(root)}
 
@@ -247,7 +247,7 @@ def source_of(path: Path) -> tuple[Path, str | None, np.ndarray] | None:
 
 
 def is_source(held: tuple | None, store: MolStore) -> bool:
-    from casmi.cache import generation_of
+    from casmi.core.cache import generation_of
 
     root = getattr(store, "root", None)
     return (held is not None and root is not None and held[0] == Path(root).resolve()
@@ -1083,7 +1083,7 @@ class PackedSpectra:
 
     @staticmethod
     def _conditions(spectra, keep: np.ndarray) -> dict[str, np.ndarray]:
-        from casmi.chem import adduct_carrier
+        from casmi.core.chem import adduct_carrier
 
         ad = spectra.adducts
         carrier_h = np.zeros(len(ad.names), np.int64)

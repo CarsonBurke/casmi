@@ -50,7 +50,7 @@ def binding(provenance, *, training, disable_alt_hyps, scan_selection, precursor
         type(disable_alt_hyps) is bool and scan_selection in (None, "coverage-v1"),
         "unknown acquisition recipe",
     )
-    from casmi.v33.precursor_policy import check_physics
+    from casmi.models.v33.precursor_policy import check_physics
 
     check_physics(precursor_physics, disabled=disable_alt_hyps)
     if training or "catalogue_exclusions_sha256" in provenance:
@@ -108,7 +108,7 @@ def verify_fit(binding, *, selection):
         and type(binding.get("disable_alt_hyps")) is bool,
         "unverified training observations",
     )
-    from casmi.v33.precursor_policy import check_physics
+    from casmi.models.v33.precursor_policy import check_physics
 
     check_physics(binding.get("precursor_physics"), disabled=binding["disable_alt_hyps"])
 
@@ -233,7 +233,7 @@ def _fingerprint(bag):
 
 
 def seal(bag, proof):
-    from casmi.v33.joint_forward_pairformer import ObservedBagSpec
+    from casmi.models.v33.joint_forward_pairformer import ObservedBagSpec
 
     _require(
         bag.target == -1 and bag.fold_id == -1 and proof["profile"] == PROFILE, "expected anonymous raw bag"

@@ -3,7 +3,7 @@ from dataclasses import asdict
 import pytest
 import torch
 
-from casmi.forward.model import ForwardConfig, ForwardModel
+from casmi.models.forward.model import ForwardConfig, ForwardModel
 
 
 def small(**extra):

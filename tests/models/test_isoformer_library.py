@@ -3,7 +3,7 @@ import math
 import pytest
 import torch
 
-from casmi.isoformer.library import (
+from casmi.models.isoformer.library import (
     DONOR_FEATURES,
     PAIR_FEATURES,
     PEAK_FEATURES,

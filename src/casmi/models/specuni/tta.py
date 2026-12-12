@@ -7,17 +7,17 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 
-from casmi.e2s.gpumatch import expand, segments
-from casmi.forward.kinetics import peak_features as gpu_peak_features
-from casmi.isoformer.library_data import LibraryEvidence
-from casmi.specuni.data import (
+from casmi.models.e2s.gpumatch import expand, segments
+from casmi.models.forward.kinetics import peak_features as gpu_peak_features
+from casmi.models.isoformer.library_data import LibraryEvidence
+from casmi.models.specuni.data import (
     SharedChunkContext,
     build_gpu_mol_graph_aux,
     build_head2_frags_from_head1,
     build_spec_bag_tensors_gpu,
     compute_wl_for_unified_batch,
 )
-from casmi.specuni.model import SpecUni
+from casmi.models.specuni.model import SpecUni
 
 
 @dataclass(frozen=True)
@@ -323,7 +323,7 @@ def run_specuni_tta_from_raw(
     )
 
     if nl_static_feat is None and (model.spec.nl_bias is not None or model.cross_nl_bias is not None):
-        from casmi.treecross.model import NeutralLossPairBias
+        from casmi.models.treecross.model import NeutralLossPairBias
 
         nl_static_feat = NeutralLossPairBias.compute_static_features(
             spec_batch["mz"], spec_batch["pmz"], spec_batch["peak_valid"]

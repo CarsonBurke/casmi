@@ -6,8 +6,8 @@ import numpy as np
 import torch
 from numba import njit
 
-from casmi.chem import ELEMENTS
-from casmi.molstore import MAX_K, N_BOND_FEAT
+from casmi.core.chem import ELEMENTS
+from casmi.core.molstore import MAX_K, N_BOND_FEAT
 
 PARENT_WIDTH = 4
 CUT_EDGE_WIDTH = 2 + N_BOND_FEAT

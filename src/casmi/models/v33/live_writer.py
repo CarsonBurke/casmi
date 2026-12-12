@@ -14,19 +14,19 @@ from typing import Any
 import numpy as np
 import torch
 
-from casmi.aligned.analog_retrieval import N_BINS, pack_queries, query_batch
-from casmi.aligned.analog_store import N_CARRIERS, adduct_carrier_table
-from casmi.aligned.pack import Acquired
-from casmi.aligned.synth import adduct_lines
-from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows
-from casmi.aligned.writer import (
+from casmi.models.aligned.analog_retrieval import N_BINS, pack_queries, query_batch
+from casmi.models.aligned.analog_store import N_CARRIERS, adduct_carrier_table
+from casmi.models.aligned.pack import Acquired
+from casmi.models.aligned.synth import adduct_lines
+from casmi.models.aligned.wdata import fill_analog_slots, hypothesis_rows
+from casmi.models.aligned.writer import (
     FORMULA_COUNT_CAP,
     Writer,
     WriterConfig,
     context_len,
     evidence_fields,
 )
-from casmi.chem import (
+from casmi.core.chem import (
     ELEMENT_MASSES,
     ELEMENTS,
     formula_vector,
@@ -35,11 +35,11 @@ from casmi.chem import (
     parse_adduct,
     parse_formula,
 )
-from casmi.denovo.fast_decode import GuidedDecodeWorkspace
-from casmi.denovo.tokens import SPECIALS, TOKEN, Vocab
-from casmi.device import cuda_autocast, inference_autocast_dtype
-from casmi.spectra import MAX_CE_VALUES, AdductVocab
-from casmi.structure.drawing import mol_morgan, product_smiles
+from casmi.models.denovo.fast_decode import GuidedDecodeWorkspace
+from casmi.models.denovo.tokens import SPECIALS, TOKEN, Vocab
+from casmi.core.device import cuda_autocast, inference_autocast_dtype
+from casmi.core.spectra import MAX_CE_VALUES, AdductVocab
+from casmi.core.structure.drawing import mol_morgan, product_smiles
 
 _FORMAT = "writer-v5-live-single-query-v1"
 _CUSTODY = {

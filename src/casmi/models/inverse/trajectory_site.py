@@ -7,7 +7,7 @@ import triton
 import triton.language as tl
 from torch import Tensor, nn
 
-from casmi.inverse import path_primary, yield_reader
+from casmi.models.inverse import path_primary, yield_reader
 
 ARMS = ("geodesic",)
 WIDTH = 16

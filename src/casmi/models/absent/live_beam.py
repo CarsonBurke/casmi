@@ -8,11 +8,11 @@ from math import isfinite
 
 import numpy as np
 
-from casmi.absent.evolve import MAX_ATOMS, Parent, _unpack, propose
-from casmi.chem import metric_keys
-from casmi.generate.delta import DIRECT, ZERO, H, counts, graph_counts, subtract
-from casmi.generate.edit_beam import Neighbour, neighbours
-from casmi.generate.switch import FP_WORDS, Graph, fingerprint, to_smiles
+from casmi.models.absent.evolve import MAX_ATOMS, Parent, _unpack, propose
+from casmi.core.chem import metric_keys
+from casmi.models.generate.delta import DIRECT, ZERO, H, counts, graph_counts, subtract
+from casmi.models.generate.edit_beam import Neighbour, neighbours
+from casmi.models.generate.switch import FP_WORDS, Graph, fingerprint, to_smiles
 
 _MAX_FOUNDERS = 20
 _GUIDES = 8

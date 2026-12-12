@@ -6,7 +6,7 @@ import numpy as np
 from numba import njit
 from rdkit import Chem
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS
 
 H = -1
 MAX_ORDER = 3

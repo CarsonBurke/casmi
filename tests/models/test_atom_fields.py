@@ -1,6 +1,6 @@
 import torch
 
-from casmi.inverse.atom_fields import lookup
+from casmi.models.inverse.atom_fields import lookup
 
 
 def test_offset_and_collisions():

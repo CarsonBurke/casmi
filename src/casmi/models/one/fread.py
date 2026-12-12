@@ -14,8 +14,8 @@ import polars as pl
 import torch
 from numba import njit
 
-from casmi.cuda_graph import compiled as compile_fn
-from casmi.one import fdata
+from casmi.nn.cuda_graph import compiled as compile_fn
+from casmi.models.one import fdata
 
 ROOT = Path(__file__).resolve().parents[4]
 SPECIALS = ("<bos>", "<eos>", "<pad>")
@@ -40,7 +40,7 @@ def spellings(cands: Path) -> pl.DataFrame:
 def drawing_smiles(smiles: list[str]) -> list[str | None]:
     from rdkit import Chem
 
-    from casmi.chem import canonical_drawing
+    from casmi.core.chem import canonical_drawing
 
     out = []
     for x in smiles:
@@ -53,7 +53,7 @@ def drawing_smiles(smiles: list[str]) -> list[str | None]:
 
 
 def respell(sp: pl.DataFrame, table: pl.DataFrame) -> pl.DataFrame:
-    from casmi.e2s.isomers import IsomerStore
+    from casmi.models.e2s.isomers import IsomerStore
 
     miss = sp.filter(pl.col("smiles").is_null()).select("ik14").join(
         table.filter(pl.col("row") >= 0).unique("ik14", keep="first", maintain_order=True).select("ik14", "row"), on="ik14")
@@ -68,7 +68,7 @@ def respell(sp: pl.DataFrame, table: pl.DataFrame) -> pl.DataFrame:
 
 
 def graph_supported(cols: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
-    from casmi.structure.graph import CHARGE, HS, OK
+    from casmi.core.structure.graph import CHARGE, HS, OK
 
     off = np.asarray(cols["atom_off"])
     n = off[rows + 1] - off[rows]
@@ -95,8 +95,8 @@ class GraphRecords:
 
     def _rec(self, i: int):
         if i != self._i:
-            from casmi.molstore import record_from_graph
-            from casmi.structure.graph import HS, clipped
+            from casmi.core.molstore import record_from_graph
+            from casmi.core.structure.graph import HS, clipped
 
             c = self.cols
             a = np.asarray(c["atom"][c["atom_off"][i]:c["atom_off"][i + 1]])
@@ -166,17 +166,17 @@ class RegisteredRecords:
 
 
 def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int, only: Path | None = None) -> None:
-    from casmi import usage
-    from casmi.e2s.kgroups import FWD_V2
-    from casmi.e2s.kpack import PackedSpectra
-    from casmi.forward.score import load_model
-    from casmi.spectra import SpectrumStore
-    from casmi.structure.graph import graph_cache
+    from casmi.core import usage
+    from casmi.models.e2s.kgroups import FWD_V2
+    from casmi.models.e2s.kpack import PackedSpectra
+    from casmi.models.forward.score import load_model
+    from casmi.core.spectra import SpectrumStore
+    from casmi.core.structure.graph import graph_cache
 
     start = time.monotonic()
     out.mkdir(parents=True, exist_ok=True)
     with usage.Scope() as scope:
-        from casmi.one.ftrain import HOLDOUT_V3
+        from casmi.models.one.ftrain import HOLDOUT_V3
 
         build = json.loads((cands / "build.json").read_text())
         if build["lists"] in ("holdout", "proposals"):
@@ -251,8 +251,8 @@ class Stream(torch.utils.data.IterableDataset):
         self.cursor = None
 
     def __iter__(self):
-        from casmi.one.fread_runtime import SortedRecords, assigned_jobs, instance_arrays
-        from casmi.structure.graph import graph_cache
+        from casmi.models.one.fread_runtime import SortedRecords, assigned_jobs, instance_arrays
+        from casmi.core.structure.graph import graph_cache
 
         self.sections = Counter()
 
@@ -272,7 +272,7 @@ class Stream(torch.utils.data.IterableDataset):
         with np.load(self.out / "instances.npz") as archive:
             registered = archive["mol_row"] if "mol_row" in archive.files else None
         if self.molstore_rows or fragment_rows.is_file():
-            from casmi.molstore import MolStore, mol_cache
+            from casmi.core.molstore import MolStore, mol_cache
 
             mols = MolStore(mol_cache())
             recs = SortedRecords(mols)
@@ -286,12 +286,12 @@ class Stream(torch.utils.data.IterableDataset):
         else:
             recs = GraphRecords(graph_cache().columns())
             if registered is not None:
-                from casmi.molstore import MolStore, mol_cache
+                from casmi.core.molstore import MolStore, mol_cache
 
                 recs = RegisteredRecords(MolStore(mol_cache()), dict(zip(
                     rows.tolist(), registered.tolist(), strict=True)))
 
-        from casmi.e2s.kpack import PackedSpectra
+        from casmi.models.e2s.kpack import PackedSpectra
 
         sp = fdata.Spectra(PackedSpectra.load(self.out / "spectra"))
         features = np.asarray(sp.packed.feat) if mols is not None else None
@@ -348,10 +348,10 @@ class Stream(torch.utils.data.IterableDataset):
 
 
 def load(run: Path, device) -> tuple[torch.nn.Module, dict]:
-    from casmi.one.forward import ForwardConfig
-    from casmi.one.ftrain import FModel, restore
-    from casmi.one.trunk import TrunkConfig
-    from casmi.training import ema_weights
+    from casmi.models.one.forward import ForwardConfig
+    from casmi.models.one.ftrain import FModel, restore
+    from casmi.models.one.trunk import TrunkConfig
+    from casmi.nn.training import ema_weights
 
     saved = torch.load(run / "last.pt", map_location="cpu", weights_only=False)
     recipe = restore(saved)
@@ -379,7 +379,7 @@ def frozen_cache_dir() -> Path:
 
 
 def fp32_wire_reader(model: torch.nn.Module, device: torch.device):
-    from casmi.device import require_fp32_matmul
+    from casmi.core.device import require_fp32_matmul
 
     def read(bucket, batch):
         require_fp32_matmul(device)
@@ -453,10 +453,10 @@ def score_batches(batches, n, device, *, graphs=None, plain=None, sample_every=3
 
 @torch.no_grad()
 def _read(run, out, shard, shards, workers, wire, *, package_root=None):
-    from casmi import usage
-    from casmi.f0_runtime import F0_SHA256, F0_STEP, load_ema
-    from casmi.one.fread_runtime import batch_loader, instance_arrays, raw_functions, wire_graphs
-    from casmi.structure.graph import graph_cache
+    from casmi.core import usage
+    from casmi.models.f0_runtime import F0_SHA256, F0_STEP, load_ema
+    from casmi.models.one.fread_runtime import batch_loader, instance_arrays, raw_functions, wire_graphs
+    from casmi.core.structure.graph import graph_cache
 
     start = time.monotonic()
     checkpoint = run / "last.pt"
@@ -468,7 +468,7 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
             package_root = None
         elif package_root is None:
             package_root = cache / "aoti"
-    from casmi.one.ftrain import read_fn, to_device
+    from casmi.models.one.ftrain import read_fn, to_device
 
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")

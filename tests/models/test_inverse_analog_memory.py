@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi.inverse import analog_memory as am
-from casmi.retrieval import reflib_v2 as ref
+from casmi.models.inverse import analog_memory as am
+from casmi.models.retrieval import reflib_v2 as ref
 
 
 def bags(rows):

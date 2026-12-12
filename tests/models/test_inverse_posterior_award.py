@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.inverse.posterior_award import award_loss, posterior_loss
+from casmi.models.inverse.posterior_award import award_loss, posterior_loss
 
 
 def oracle(p, y, tau, cutoff, valid, *, jacobian=False):

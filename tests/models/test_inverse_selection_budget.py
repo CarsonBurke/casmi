@@ -3,7 +3,7 @@ import pytest
 from scipy.integrate import quad
 from scipy.special import ndtr
 
-from casmi.inverse import selection_budget as budget
+from casmi.models.inverse import selection_budget as budget
 
 
 def test_rank_credit_integral_bounds_known_gaussian():

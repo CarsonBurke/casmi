@@ -24,10 +24,10 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
 import numpy as np
 import torch
 
-from casmi.e2s.kpack import PackedSpectra
-from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
-from casmi.molstore import Heavy3CutMolStore, MolStore, mol_cache
-from casmi.oof_folds import (
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.models.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
+from casmi.core.molstore import Heavy3CutMolStore, MolStore, mol_cache
+from casmi.core.oof_folds import (
     load_eval_panel_exclusions,
     norm_ik14_bytes,
     normalize_eval_panel_paths,
@@ -35,13 +35,13 @@ from casmi.oof_folds import (
     resolve_ik14_to_skel,
     verify_zero_overlap,
 )
-from casmi.v33.async_pack import (
+from casmi.models.v33.async_pack import (
     AsyncJointBatchPrefetcher,
     budgeted_slices,
     build_budgeted_batches,
     candidate_scan_work,
 )
-from casmi.v33.bilateral_packer import (
+from casmi.models.v33.bilateral_packer import (
     DEFAULT_MAX_ABSENT_PEAKS,
     DEFAULT_MAX_OBS_PEAKS,
     DEFAULT_MAX_TMPL_PEAKS,
@@ -49,16 +49,16 @@ from casmi.v33.bilateral_packer import (
     DEFAULT_SKETCH_DIM,
     TemplateSpectrum,
 )
-from casmi.v33.bilateral_pairformer import (
+from casmi.models.v33.bilateral_pairformer import (
     CONTEXT_MODES,
     BilateralPairformerConfig,
     ModelEMA,
     V33OptimizerBundle,
     compute_lr_scale,
 )
-from casmi.v33.exchange import ExchangeEpoch, ExchangePool
-from casmi.v33.forward_scoring import _extract_excluded_folds_from_cfg
-from casmi.v33.joint_forward_pairformer import (
+from casmi.models.v33.exchange import ExchangeEpoch, ExchangePool
+from casmi.models.v33.forward_scoring import _extract_excluded_folds_from_cfg
+from casmi.models.v33.joint_forward_pairformer import (
     ForwardL2SPAnchor,
     JointBagSpec,
     JointForwardPairformerConfig,
@@ -72,7 +72,7 @@ from casmi.v33.joint_forward_pairformer import (
     joint_v33_loss,
     prewarm_mol_group_sizes,
 )
-from casmi.v33.validation_gates import check_all_validation_gates  # noqa: E402
+from casmi.models.v33.validation_gates import check_all_validation_gates  # noqa: E402
 from scripts.v33.verify_blind_split import verify_arm_a_split
 
 
@@ -100,7 +100,7 @@ def _load_joint_start(model: JointForwardPairformerV33, checkpoint: Mapping[str,
     if (cfg or {}).get("a1_context") != model.joint_cfg.a1_context:
         raise ValueError("Initializer A1 context differs from training")
     if model.joint_cfg.observations:
-        from casmi.v33.observations import checkpoint as observation_checkpoint
+        from casmi.models.v33.observations import checkpoint as observation_checkpoint
 
         if not cfg or observation_checkpoint(checkpoint) is None:
             raise ValueError("Fresh warm starts require the same measurement policy")
@@ -806,7 +806,7 @@ class _BagGradientWindow:
 
 
 def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairformerConfig, JointForwardPairformerConfig]:
-    from casmi.v33.observations import PROFILE
+    from casmi.models.v33.observations import PROFILE
 
     prior_cols = tuple(int(t.strip()) for t in str(args.prior_clear_cols).split(",") if t.strip())
     pf_cfg = BilateralPairformerConfig(
@@ -1505,7 +1505,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     reuse_dir = os.environ.get("CASMI_FROZEN_GRID_DIR")
     frozen_reader = None
     if reuse_dir:
-        from casmi.v33.frozen_grid import FrozenGrid
+        from casmi.models.v33.frozen_grid import FrozenGrid
 
         if not args.validate_final_only or not j_cfg.freeze_forward:
             raise ValueError("Frozen grid reuse requires a frozen Forward and final-only validation")

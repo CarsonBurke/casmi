@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.inverse.model import CrossHead, InverseConfig
+from casmi.models.inverse.model import CrossHead, InverseConfig
 
 
 def _reference(head, x, x_valid, kv, kv_valid):

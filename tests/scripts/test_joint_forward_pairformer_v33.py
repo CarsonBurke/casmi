@@ -14,10 +14,10 @@ import pytest
 import torch
 from test_forward import ToySpectra
 
-from casmi.e2s.kpack import PackedSpectra
-from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
-from casmi.molstore import MolStore, build_store
-from casmi.v33 import (
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.models.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
+from casmi.core.molstore import MolStore, build_store
+from casmi.models.v33 import (
     BilateralPairformerConfig,
     ForwardL2SPAnchor,
     JointBagSpec,
@@ -35,7 +35,7 @@ from casmi.v33 import (
     score_bag_candidates_differentiable,
     select_k_grad_indices,
 )
-from casmi.v33.joint_forward_pairformer import (
+from casmi.models.v33.joint_forward_pairformer import (
     bitwise_value_replace_checked,
     truncate_bag_candidates_unbiased,
 )
@@ -789,7 +789,7 @@ def test_finding1_owner_ik14_skeleton_and_forward_ckpt_disjointness(toy_world, t
 
 def test_finding2_score_and_pack_fail_closed_template_exclusions(tmp_path: Path) -> None:
     import polars as pl
-    from casmi.forward.serve_scorer import ServeScanRecord
+    from casmi.models.forward.serve_scorer import ServeScanRecord
 
     class _DummyReflib:
         def eval_exclusions(self, *args, **kwargs):
@@ -863,7 +863,7 @@ def test_finding2_score_and_pack_fail_closed_template_exclusions(tmp_path: Path)
         n_spectra = 0
 
     orig_store_cls = score_packer.ReflibV10SketchStore
-    import casmi.retrieval.reflib_v2 as reflib_mod
+    import casmi.models.retrieval.reflib_v2 as reflib_mod
 
     orig_reflib_cls = reflib_mod.Reflib
     try:
@@ -1138,7 +1138,7 @@ def test_finding5_vacuous_audits_fail_closed_and_require_pretrain_truths(toy_wor
     assert summ_blk["history"][0]["gates_passed"] is False
     assert not (out_blk / "best.pt").exists(), "best.pt MUST NOT be written when validation gates fail/vacuous!"
     assert (out_blk / "last.pt").exists()
-    from casmi.v33.validation_gates import checkpoint_gate_failures
+    from casmi.models.v33.validation_gates import checkpoint_gate_failures
 
     last = torch.load(out_blk / "last.pt", weights_only=False, map_location="cpu")
     assert checkpoint_gate_failures(last) == summ_blk["history"][0]["failed_gates"]
@@ -1268,7 +1268,7 @@ def test_load_forward_checkpoint_nested_v10_schema_and_sibling_config(toy_world,
 
 
 def test_shuffle_template_correspondence_changes_output_at_fixed_sim(toy_world) -> None:
-    from casmi.v33.bilateral_packer import TemplateSpectrum
+    from casmi.models.v33.bilateral_packer import TemplateSpectrum
 
     ms = toy_world["ms"]
     spectra = toy_world["packed"]
@@ -1315,7 +1315,7 @@ def test_shuffle_template_correspondence_changes_output_at_fixed_sim(toy_world) 
 
 
 def test_audit_hybrid_vs_full_gradient_parity_exact_and_subsampled(toy_world) -> None:
-    from casmi.v33.joint_forward_pairformer import audit_hybrid_vs_full_gradient_parity
+    from casmi.models.v33.joint_forward_pairformer import audit_hybrid_vs_full_gradient_parity
 
     ms = toy_world["ms"]
     spectra = toy_world["packed"]
@@ -1409,7 +1409,7 @@ def test_fix1_bitwise_bf16_guard_is_scale_aware() -> None:
 
 
 def test_fix2_channel_conditioned_h_post_and_cuts_synthetic_99_1() -> None:
-    from casmi.v33.joint_forward_pairformer import (
+    from casmi.models.v33.joint_forward_pairformer import (
         _build_row_pair_csr,
         _compute_channel_conditioned_row_col_states,
     )
@@ -1460,7 +1460,7 @@ def test_fix2_channel_conditioned_h_post_and_cuts_synthetic_99_1() -> None:
 
 
 def test_fix2_item_probability_recovery_matches_forward_exact(toy_world) -> None:
-    from casmi.forward.physics_v5 import segment_lse_2d
+    from casmi.models.forward.physics_v5 import segment_lse_2d
 
     ms, packed, bags = toy_world["ms"], toy_world["packed"], toy_world["bags"]
     model = _make_joint_model(len(toy_world["adducts"]), k_total=6, k_grad=3, frag_post_dim=16)
@@ -1539,8 +1539,8 @@ def test_fix4_joint_model_scan_order_invariance_with_21_98da_shift(toy_world) ->
 
 
 def test_fix5b_fast_gather_byte_for_byte_identical_to_gather_into(toy_world) -> None:
-    from casmi.e2s.kpack import GROUP_OF, RaggedShape, gather_into, gather_views
-    from casmi.v33.joint_forward_pairformer import (
+    from casmi.models.e2s.kpack import GROUP_OF, RaggedShape, gather_into, gather_views
+    from casmi.models.v33.joint_forward_pairformer import (
         MolGroupSizeCache,
         _fast_gather_into_with_sizes,
     )

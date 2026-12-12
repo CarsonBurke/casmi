@@ -3,18 +3,18 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from casmi.chem import parse_adduct
-from casmi.physics.precursor_iso_ppm import log_p_ppm, student_t_logpdf
-from casmi.retrieval.precursor_hypotheses import (
+from casmi.core.chem import parse_adduct
+from casmi.models.physics.precursor_iso_ppm import log_p_ppm, student_t_logpdf
+from casmi.models.retrieval.precursor_hypotheses import (
     ISO_C13_SHIFT,
     OBSERVED_ION_POLICY,
     PrecursorHypConfig,
     generate_precursor_hypotheses,
 )
-from casmi.v32.c3 import compute_bag_iso_ppm_scores
-from casmi.v32.input import CleanQueryBag, CleanScan
-from casmi.v32.retrieval import CuratedCatalogue, WholeDBRetriever
-from casmi.v33.precursor_policy import check_precursor_policy
+from casmi.models.v32.c3 import compute_bag_iso_ppm_scores
+from casmi.models.v32.input import CleanQueryBag, CleanScan
+from casmi.models.v32.retrieval import CuratedCatalogue, WholeDBRetriever
+from casmi.models.v33.precursor_policy import check_precursor_policy
 
 ION = PrecursorHypConfig(precursor_physics=OBSERVED_ION_POLICY)
 

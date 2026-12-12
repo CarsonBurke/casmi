@@ -1,6 +1,6 @@
 import torch
 
-from casmi.inverse import detector_mark as m
+from casmi.models.inverse import detector_mark as m
 
 
 def test_fractional_assignment():

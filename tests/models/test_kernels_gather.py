@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.kernels.gather import gather, injective_gather, segment_pool, segment_sum
+from casmi.models.kernels.gather import gather, injective_gather, segment_pool, segment_sum
 
 
 def _case(device, dtype, m=5000, rows=300, f=200, seed=0):

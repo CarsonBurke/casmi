@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 if TYPE_CHECKING:
-    from casmi.e2s.kpack import PackedSpectra
+    from casmi.models.e2s.kpack import PackedSpectra
 
 
 def _hash_value(h: Any, value: Any) -> None:
@@ -170,7 +170,7 @@ def trace_model(model, bags, uids, output):
         cfg = model.joint_cfg
         ctx, phys = kw.get("ctx_feat"), kw["cand_phys_feat"]
         if getattr(cfg, "observations", None):
-            from casmi.v33.observations import candidate_inputs
+            from casmi.models.v33.observations import candidate_inputs
 
             inverse, context = candidate_inputs(bags[index - 1])
             if (

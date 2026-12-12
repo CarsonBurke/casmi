@@ -1,6 +1,6 @@
 import polars as pl
 
-from casmi.data.corpus import identities
+from casmi.core.data.corpus import identities
 
 
 def test_representative_does_not_follow_row_order():

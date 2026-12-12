@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
-    from casmi.spectra import SpectrumStore
+    from casmi.core.spectra import SpectrumStore
 
 MAX_CANDIDATES = 128
 SHARED_SCAFFOLD = 1
@@ -17,7 +17,7 @@ EDIT_MEASURED = 8
 
 def pair_features(fingerprints: np.ndarray, scaffolds: Sequence[str | None],
                   edit_distances: Mapping[tuple[int, int], int] | None = None) -> tuple[np.ndarray, np.ndarray]:
-    from casmi.chem import tanimoto
+    from casmi.core.chem import tanimoto
 
     n = len(scaffolds)
     if fingerprints.shape != (n, 32) or fingerprints.dtype != np.uint64 or n > MAX_CANDIDATES:

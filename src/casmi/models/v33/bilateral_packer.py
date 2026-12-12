@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from casmi.forward.serve_scorer import POST_ATTR_CHANNELS
+from casmi.models.forward.serve_scorer import POST_ATTR_CHANNELS
 
 ATTRIB_CHANNEL_NAMES: tuple[str, ...] = POST_ATTR_CHANNELS
 ATTRIB_DIM: int = len(ATTRIB_CHANNEL_NAMES)

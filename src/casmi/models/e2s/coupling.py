@@ -18,10 +18,10 @@ from numba import njit
 from rdkit import RDLogger
 from scipy.optimize import linear_sum_assignment
 
-from casmi.cache import write_part
-from casmi.chem import ELEMENT_INDEX
-from casmi.e2s import graphs
-from casmi.e2s.graphs import N_BOND_TYPES, MolTensors
+from casmi.core.cache import write_part
+from casmi.core.chem import ELEMENT_INDEX
+from casmi.models.e2s import graphs
+from casmi.models.e2s.graphs import N_BOND_TYPES, MolTensors
 
 BUDGET = 0.02
 WL_ROUNDS = 4

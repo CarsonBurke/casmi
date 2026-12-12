@@ -2,7 +2,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.data.lineage import competition_lineage
+from casmi.core.data.lineage import competition_lineage
 
 
 def tables():

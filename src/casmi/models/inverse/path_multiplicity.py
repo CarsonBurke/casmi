@@ -9,7 +9,7 @@ import triton.language as tl
 from torch import Tensor
 from torch.autograd.function import once_differentiable
 
-from casmi.inverse import path_counts
+from casmi.models.inverse import path_counts
 
 
 @triton.jit

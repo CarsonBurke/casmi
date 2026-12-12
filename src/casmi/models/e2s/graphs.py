@@ -8,9 +8,9 @@ import polars as pl
 from numba import njit
 from rdkit import Chem
 
-from casmi.cache import CACHE, CSRCache
-from casmi.chem import ELEMENT_INDEX, ELEMENTS, metric_key
-from casmi.molstore import bond_features
+from casmi.core.cache import CACHE, CSRCache
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS, metric_key
+from casmi.core.molstore import bond_features
 
 MAX_ATOMS = 96
 BOND_TYPES = ("none", "single", "double", "triple", "aromatic")

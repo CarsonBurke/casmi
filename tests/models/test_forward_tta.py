@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.chem import ELEMENTS
-from casmi.data.domains import DOMAIN_INDEX
-from casmi.forward.data import ITEMS, N_BOND_CODES, N_PEAK_FEATURES, SPD_MASKED, SPD_SELF
-from casmi.forward.model import ForwardConfig, ForwardModel
-from casmi.forward.tta import (
+from casmi.core.chem import ELEMENTS
+from casmi.core.data.domains import DOMAIN_INDEX
+from casmi.models.forward.data import ITEMS, N_BOND_CODES, N_PEAK_FEATURES, SPD_MASKED, SPD_SELF
+from casmi.models.forward.model import ForwardConfig, ForwardModel
+from casmi.models.forward.tta import (
     decode_condition,
     encode_trunk,
     evaluate_edges,
@@ -24,7 +24,7 @@ from casmi.forward.tta import (
     score_bag_unified_tta,
     stepped_ce_superposition,
 )
-from casmi.spectra import MAX_CE_VALUES
+from casmi.core.spectra import MAX_CE_VALUES
 
 
 def _make_toy_model(*, frag_layers: int = 2, noise_gate: str = "peak") -> ForwardModel:

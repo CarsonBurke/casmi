@@ -5,16 +5,16 @@ import pytest
 import torch
 from test_isoformer_library_topology import _evidence
 
-from casmi.isoformer.library_route_plan import (
+from casmi.models.isoformer.library_route_plan import (
     _pack_formula_routes,
     assert_route_layout,
     stage_native_routes,
     staged_site_features,
 )
-from casmi.isoformer.library_routes import NativeRouteIndex
-from casmi.isoformer.library_topology import JointSiteContext, LibraryTopologyReadout
-from casmi.omni.contracts import EdgeTable
-from casmi.omni.readout import responsibilities
+from casmi.models.isoformer.library_routes import NativeRouteIndex
+from casmi.models.isoformer.library_topology import JointSiteContext, LibraryTopologyReadout
+from casmi.models.omni.contracts import EdgeTable
+from casmi.models.omni.readout import responsibilities
 
 
 def _fixture():

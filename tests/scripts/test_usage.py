@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from casmi.usage import GIB, Scope, Workers, cgroup, process
+from casmi.core.usage import GIB, Scope, Workers, cgroup, process
 
 HELD = 300 * 2**20
 BUSY = 0.3
@@ -106,14 +106,14 @@ def test_rss_wrapper_measures_the_scope_systemd_run_makes(tmp_path):
 def test_process_peak_is_the_childs_own_after_exec():
     held = np.ones(HELD // 8)
     held[::512] += 1.0
-    code = "import json; from casmi.usage import process; print(json.dumps(process()))"
+    code = "import json; from casmi.core.usage import process; print(json.dumps(process()))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     del held
     assert json.loads(out)["peak_rss_gb"] < HELD / GIB / 2
 
 
 def test_an_mlq_attempts_own_scope_is_dedicated_beside_a_sibling(tmp_path, monkeypatch):
-    from casmi.usage import dedicated
+    from casmi.core.usage import dedicated
     scope = tmp_path / "mlq-77-19157-bee3b5e5.scope"
     scope.mkdir()
     (scope / "cgroup.stat").write_text("nr_descendants 0\nnr_dying_descendants 0\n")

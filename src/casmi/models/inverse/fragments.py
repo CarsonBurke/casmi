@@ -4,11 +4,11 @@ import numpy as np
 from numba import njit, types
 from numba.typed import List
 
-from casmi.chem import ELEMENT_MASSES, MONOISOTOPIC
-from casmi.fragments import enumerate_fragments
-from casmi.inverse.annotate import TOL_ABS, TOL_PPM
-from casmi.molgraph import HEADER
-from casmi.molstore import N_ATOM_FEAT
+from casmi.core.chem import ELEMENT_MASSES, MONOISOTOPIC
+from casmi.core.fragments import enumerate_fragments
+from casmi.models.inverse.annotate import TOL_ABS, TOL_PPM
+from casmi.core.molgraph import HEADER
+from casmi.core.molstore import N_ATOM_FEAT
 
 MAX_DH = 2
 N_DH = 2 * MAX_DH + 1

@@ -5,7 +5,7 @@ import contextlib
 import numpy as np
 from numba import njit, prange
 
-from casmi.chem import (
+from casmi.core.chem import (
     ELECTRON,
     ELEMENT_INDEX,
     ELEMENT_MASSES,

@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from casmi.cuda_graph import compiled
+from casmi.nn.cuda_graph import compiled
 
 INDEX_BYTES = 32
 FOLD = -0x61C8864680B583EB

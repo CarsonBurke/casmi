@@ -10,17 +10,17 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.cache import CSRCache
-from casmi.data.splits import CLASS_MIX
-from casmi.e2s.isomers import STORE, IsomerStore, split_identity
-from casmi.e2s.kdraw import drawings, scaffold_split
-from casmi.e2s.slices import INDEX, SliceIndex, prefix
-from casmi.generate.reach import ROWS, VERSION
-from casmi.holdout import STRUCTURES, held_out_keys
-from casmi.molstore import GROUPS, MolStore, _record_columns, mol_cache
-from casmi.receipt import file_digest
-from casmi.spectra import SpectrumStore
-from casmi.structure.digests import skeletons
+from casmi.core.cache import CSRCache
+from casmi.core.data.splits import CLASS_MIX
+from casmi.models.e2s.isomers import STORE, IsomerStore, split_identity
+from casmi.models.e2s.kdraw import drawings, scaffold_split
+from casmi.models.e2s.slices import INDEX, SliceIndex, prefix
+from casmi.models.generate.reach import ROWS, VERSION
+from casmi.core.holdout import STRUCTURES, held_out_keys
+from casmi.core.molstore import GROUPS, MolStore, _record_columns, mol_cache
+from casmi.core.receipt import file_digest
+from casmi.core.spectra import SpectrumStore
+from casmi.core.structure.digests import skeletons
 
 ROOT = Path(__file__).resolve().parents[4]
 SPLITS = ROOT / "data/splits"
@@ -51,7 +51,7 @@ def a3_keys() -> tuple[np.ndarray, np.ndarray]:
 
 
 def training_spectra(spectra: SpectrumStore, fwd_cfg) -> dict[int, np.ndarray]:
-    from casmi.training import eligible_spectra, group_by_mol
+    from casmi.nn.training import eligible_spectra, group_by_mol
 
     corpus = MolStore(ROOT / fwd_cfg.molstore)
     keys = pl.read_parquet(STRUCTURES, columns=["key"])["key"].to_numpy()
@@ -91,8 +91,8 @@ def _canonical(smiles: str) -> bool:
 
 
 def recover_smiles(out: Path, sample: int = 5000, workers: int = 8, seed: int = 0, log=print) -> tuple[pl.DataFrame, dict]:
-    from casmi.e2s.kpack import source_rows
-    from casmi.eval.candidates import metric_keys
+    from casmi.models.e2s.kpack import source_rows
+    from casmi.core.eval.candidates import metric_keys
 
     packed = MolStore(out / "packed")
     cache = mol_cache()
@@ -363,7 +363,7 @@ class Candidates:
 
 
 def profile(out: Path, cfg: GroupConfig, smiles: pl.Series, stages: dict[str, float], counts: dict) -> None:
-    from casmi.e2s.kpack import pack_store
+    from casmi.models.e2s.kpack import pack_store
 
     cached = mol_cache().found(smiles)
     missing = smiles.filter(~smiles.is_in(cached["smiles"].implode()))
@@ -405,8 +405,8 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH, reach_version: i
 
     import torch
 
-    from casmi.e2s.kpack import PackedSpectra, pack_store
-    from casmi.forward.score import load_model
+    from casmi.models.e2s.kpack import PackedSpectra, pack_store
+    from casmi.models.forward.score import load_model
 
     rng = np.random.default_rng(cfg.seed)
     spectra = SpectrumStore()
@@ -627,7 +627,7 @@ def main() -> None:
             ap.add_argument(f"--{f.replace('_', '-')}", type=type(v), default=v)
     args = ap.parse_args()
     if args.recover_smiles:
-        from casmi.usage import Scope, process
+        from casmi.core.usage import Scope, process
 
         with Scope() as scope:
             smiles, report = recover_smiles(args.out, workers=args.workers)

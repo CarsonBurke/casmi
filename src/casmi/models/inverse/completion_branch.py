@@ -1,8 +1,8 @@
 import numpy as np
 from numba import njit
 
-from casmi.inverse import convergent_products as native
-from casmi.inverse import local_parent as law
+from casmi.models.inverse import convergent_products as native
+from casmi.models.inverse import local_parent as law
 
 N_RULE = len(law.INDEX)
 N_SHIFT = len(law.RULES)

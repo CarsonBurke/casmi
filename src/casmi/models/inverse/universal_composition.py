@@ -7,9 +7,9 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit
 
-from casmi import chem
-from casmi.inverse import novel_routes as law
-from casmi.inverse.observed_search_lattice import VALENCE
+from casmi.core import chem
+from casmi.models.inverse import novel_routes as law
+from casmi.models.inverse.observed_search_lattice import VALENCE
 
 MASS = chem.ELEMENT_MASSES
 C = MASS[0]

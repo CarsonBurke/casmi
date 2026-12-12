@@ -7,11 +7,11 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.chem import ELEMENTS
-from casmi.data.domains import DOMAINS
-from casmi.forward.data import ITEMS
-from casmi.forward.fragset import atom_counts
-from casmi.forward.model import (
+from casmi.core.chem import ELEMENTS
+from casmi.core.data.domains import DOMAINS
+from casmi.models.forward.data import ITEMS
+from casmi.models.forward.fragset import atom_counts
+from casmi.models.forward.model import (
     ATOM_VOCAB,
     INDEX_FIELDS,
     LOGIT_CAP,

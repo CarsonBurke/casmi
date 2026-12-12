@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from casmi.training import take
+from casmi.nn.training import take
 
 
 def test_a_step_log_zeroed_after_reading_still_logs_its_sums_on_cpu():

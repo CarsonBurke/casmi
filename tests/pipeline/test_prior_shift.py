@@ -4,7 +4,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.prior_shift import (
+from casmi.pipeline.prior_shift import (
     Patterns,
     PriorShift,
     cross_fit,
@@ -214,7 +214,7 @@ def test_cross_fit_scores_each_fold_by_a_calibration_fitted_without_it():
 
 
 def test_release_fit_stores_the_cross_fitted_source_mass(tmp_path, monkeypatch):
-    from casmi import prior_shift
+    from casmi.pipeline import prior_shift
 
     rng = np.random.default_rng(6)
     cands = candidates(rng, 300, n_cands=10)
@@ -242,7 +242,7 @@ def test_release_fit_stores_the_cross_fitted_source_mass(tmp_path, monkeypatch):
 
 
 def test_target_mass_stays_finite_for_a_runaway_tilt():
-    from casmi.prior_shift import Calibration
+    from casmi.pipeline.prior_shift import Calibration
 
     cal = Calibration(PATTERNS, 1.0, np.zeros(PATTERNS.dims), 0.0, np.full(PATTERNS.count, 0.9 / PATTERNS.count), 0.1)
     mass = np.zeros((50, PATTERNS.count))

@@ -4,8 +4,8 @@ import pytest
 import torch
 import torch.utils._triton
 
-from casmi.inverse import cleavage_features as f
-from casmi.inverse.cleavage_pack import Batch
+from casmi.models.inverse import cleavage_features as f
+from casmi.models.inverse.cleavage_pack import Batch
 
 
 def fixture():

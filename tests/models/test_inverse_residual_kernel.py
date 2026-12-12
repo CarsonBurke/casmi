@@ -2,7 +2,7 @@ import pytest
 import torch
 import torch.utils._triton
 
-from casmi.inverse.residual_kernel import VOCAB, moments, moments_reference, sum_sites, sum_sites_reference
+from casmi.models.inverse.residual_kernel import VOCAB, moments, moments_reference, sum_sites, sum_sites_reference
 
 
 def _tiny():

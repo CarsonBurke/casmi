@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.autocull import AutoCullHook, MetricSpec
-from casmi.forward.train import (
+from casmi.nn.autocull import AutoCullHook, MetricSpec
+from casmi.models.forward.train import (
     Progress,
     after_update,
     evaluates,
@@ -171,8 +171,8 @@ def test_status_after_an_update(batches, evaluated, culled, session_due, expecte
 
 
 def test_last_checkpoint_holds_everything_a_session_resumes_from(monkeypatch):
-    from casmi.forward.data import BatchShape
-    from casmi.forward.train import TrainConfig
+    from casmi.models.forward.data import BatchShape
+    from casmi.models.forward.train import TrainConfig
 
     monkeypatch.setattr(torch.cuda, "get_rng_state", torch.get_rng_state)
     model = torch.nn.Linear(2, 2)

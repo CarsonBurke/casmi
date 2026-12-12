@@ -9,15 +9,15 @@ import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint as rematerialize
 
-from casmi.chem import ELEMENT_MASSES
-from casmi.e2s.gpumatch import expand
-from casmi.forward.kinetics import adduct_tables
-from casmi.forward.model import INDEX_FIELDS
-from casmi.forward.peak_mass import truth_peak_mass_loss
-from casmi.isoformer.library_routes import NativeRouteIndex
-from casmi.molstore import MAX_K
-from casmi.omni import evaluate as oeval
-from casmi.omni.contracts import (
+from casmi.core.chem import ELEMENT_MASSES
+from casmi.models.e2s.gpumatch import expand
+from casmi.models.forward.kinetics import adduct_tables
+from casmi.models.forward.model import INDEX_FIELDS
+from casmi.models.forward.peak_mass import truth_peak_mass_loss
+from casmi.models.isoformer.library_routes import NativeRouteIndex
+from casmi.core.molstore import MAX_K
+from casmi.models.omni import evaluate as oeval
+from casmi.models.omni.contracts import (
     SPECTRUM_INDEX,
     EdgeTable,
     OmniShape,
@@ -25,11 +25,11 @@ from casmi.omni.contracts import (
     lattice_index,
     structure_index,
 )
-from casmi.omni.contracts import (
+from casmi.models.omni.contracts import (
     units as native_units,
 )
-from casmi.omni.model import OmniModel
-from casmi.omni.pathways import FragmentEnergyPathways
+from casmi.models.omni.model import OmniModel
+from casmi.models.omni.pathways import FragmentEnergyPathways
 
 ROW_CONTEXT_FORMAT = 1
 

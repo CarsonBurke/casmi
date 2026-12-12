@@ -16,9 +16,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from casmi.cuda_graph import GraphedForward, StaticBatch
-from casmi.cuda_graph import compiled as compile_fn
-from casmi.one import fdata
+from casmi.nn.cuda_graph import GraphedForward, StaticBatch
+from casmi.nn.cuda_graph import compiled as compile_fn
+from casmi.models.one import fdata
 
 EXACT_READ_ATOMS = (24, 40)
 
@@ -79,7 +79,7 @@ def batch_loader(stream, workers, *, optimized, pin_memory=True, coalesce=False)
     if workers:
         context = mp.get_context("forkserver")
         if optimized:
-            context.set_forkserver_preload(["torch", "numba", "polars", "casmi.molstore", "casmi.one.fdata"])
+            context.set_forkserver_preload(["torch", "numba", "polars", "casmi.core.molstore", "casmi.models.one.fdata"])
             stream.cursor = context.Value("q", 0)
             if workers > 1 and stream.jobs:
                 stream.jobs = SharedJobs(stream.jobs)
@@ -162,7 +162,7 @@ def wire_graphs(functions, device, *, shapes=fdata.SHAPES):
 
 
 def raw_package_path(root, shape, cond_dim, device):
-    from casmi.f0_runtime import package_path
+    from casmi.models.f0_runtime import package_path
 
     binding = package_path(root, shape, cond_dim, device=device)
     if shape.atoms in EXACT_READ_ATOMS:
@@ -207,7 +207,7 @@ def build_raw_package(path, model, shape, device):
 
 @torch.no_grad()
 def build_exact_package(path, model, shape, device):
-    from casmi.one.ftrain import read_fn
+    from casmi.models.one.ftrain import read_fn
 
     wire = fdata.wire_of(shape)
     batch = fdata.on_device(wire.views(torch.zeros(wire.nbytes, dtype=torch.uint8, device=device)))
@@ -242,7 +242,7 @@ def shared_model(model, *, requires_grad):
 
 
 def raw_functions(model, buckets, device, package_root=None):
-    from casmi.one import ftrain
+    from casmi.models.one import ftrain
 
     functions, packaged = {}, {}
     package_model = None
@@ -281,7 +281,7 @@ def raw_functions(model, buckets, device, package_root=None):
 
 
 def lookup_functions(model, buckets, paths, slot, cond, noise, *, aot=False, lookup_padding=0):
-    from casmi import f0_runtime
+    from casmi.models import f0_runtime
 
     functions = {}
     legacy = buckets - paths.keys()

@@ -8,9 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-from casmi.cache import ROOT, locked
-from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, RaggedShape, canonical, size_class
-from casmi.omni.contracts import OmniShape
+from casmi.core.cache import ROOT, locked
+from casmi.models.e2s.kpack import READ_SNAPPED, SIZE_BITS, RaggedShape, canonical, size_class
+from casmi.models.omni.contracts import OmniShape
 
 VERSION = 1
 DIR = Path(os.environ.get("CASMI_CACHE_ROOT") or ROOT / "data/cache") / "omni_shapes"
@@ -68,7 +68,7 @@ class ShapeFamily:
         return replace(self, chunks=(*self.chunks[:-1], top_c), rows=(*self.rows[:-1], top_r))
 
     def rebucket(self, chunks: np.ndarray, rows: np.ndarray, k: int) -> ShapeFamily:
-        from casmi.e2s.ktrain import bucket_caps
+        from casmi.models.e2s.ktrain import bucket_caps
 
         c = np.r_[np.asarray(chunks, np.int64), np.asarray(self.chunks, np.int64)]
         r = np.r_[np.asarray(rows, np.int64), np.asarray(self.rows, np.int64)]

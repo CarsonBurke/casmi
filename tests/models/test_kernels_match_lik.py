@@ -6,7 +6,7 @@ import triton as tr
 import triton.language as tl
 from torch.library import triton_op, wrap_triton
 
-from casmi.e2s.gpumatch import (
+from casmi.models.e2s.gpumatch import (
     COL_ALL,
     COL_CARRIER,
     COL_EITHER,
@@ -16,9 +16,9 @@ from casmi.e2s.gpumatch import (
     item_table,
     match,
 )
-from casmi.forward.data import ITEMS
-from casmi.forward.likelihood import mixture_likelihood
-from casmi.kernels.match_lik import (
+from casmi.models.forward.data import ITEMS
+from casmi.models.forward.likelihood import mixture_likelihood
+from casmi.models.kernels.match_lik import (
     N_ITEMS,
     TOL_ABS,
     TOL_PPM,
@@ -27,7 +27,7 @@ from casmi.kernels.match_lik import (
     _valid,
     match_likelihood,
 )
-from casmi.kernels.match_lik import (
+from casmi.models.kernels.match_lik import (
     _compact_op as compact_candidate,
 )
 
@@ -522,8 +522,8 @@ def test_compact_bitwise(hits, edges):
 
 @pytest.mark.parametrize("hits", [1, 4, 5, 32])
 def test_compact_adversarial(hits):
-    from casmi.chem import ELECTRON
-    from casmi.forward.data import M_H, M_H2O, MATCH_ABS, MATCH_PPM
+    from casmi.core.chem import ELECTRON
+    from casmi.models.forward.data import M_H, M_H2O, MATCH_ABS, MATCH_PPM
 
     _compact_op = compact_candidate
 
@@ -590,8 +590,8 @@ def test_compact_adversarial(hits):
 
 
 def test_compact_inverse_rounding_certificate():
-    from casmi.chem import ELECTRON
-    from casmi.forward.data import M_H, M_H2O, MATCH_ABS, MATCH_PPM
+    from casmi.core.chem import ELECTRON
+    from casmi.models.forward.data import M_H, M_H2O, MATCH_ABS, MATCH_PPM
 
     spectrum, S, peak = 4097, 4099, 500.0
     stride = spectrum * 16384.0

@@ -9,9 +9,9 @@ import polars as pl
 from rdkit import Chem, RDLogger
 from rdkit.Chem import rdMolDescriptors
 
-from casmi.cache import CACHE, cached_values
-from casmi.chem import MetricKeys
-from casmi.data.held_panels import (
+from casmi.core.cache import CACHE, cached_values
+from casmi.core.chem import MetricKeys
+from casmi.core.data.held_panels import (
     BENCH,
     CLEAN_SERIES,
     PANELS,
@@ -21,8 +21,8 @@ from casmi.data.held_panels import (
     Exclusion,
     exclusion,
 )
-from casmi.eval.candidates import _hill, metric_keys
-from casmi.receipt import file_digest
+from casmi.core.eval.candidates import _hill, metric_keys
+from casmi.core.receipt import file_digest
 
 KEYS = ("qid", "ik14")
 DRAWINGS = (*KEYS, "smiles")
@@ -313,8 +313,8 @@ def donor_queries(queries: pl.DataFrame, meta: pl.DataFrame, held: Exclusion,
 
 
 def freeze(data: Path, out: Path, previous: Path | None = None) -> dict:
-    from casmi.queries import read_queries
-    from casmi.rank import fold_table, folds_of, read_fold_map
+    from casmi.core.queries import read_queries
+    from casmi.pipeline.rank import fold_table, folds_of, read_fold_map
 
     paths = guard_paths(data)
     paths["historical_queries"] = data / "splits/queries.parquet"

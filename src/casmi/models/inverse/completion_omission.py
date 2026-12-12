@@ -2,7 +2,7 @@ import numpy as np
 from numba import njit
 from scipy.special import logit
 
-from casmi.structure import certify, pickled
+from casmi.core.structure import certify, pickled
 
 NAMES = (
     "donors",

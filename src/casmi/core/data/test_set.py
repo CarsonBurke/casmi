@@ -8,10 +8,10 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from casmi.chem import parse_adduct
-from casmi.data.corpus import ABOVE_PRECURSOR, MAX_PEAKS, _clean_peaks
-from casmi.data.domains import instrument_domain
-from casmi.spectra import CORPUS, build_spectrum_store
+from casmi.core.chem import parse_adduct
+from casmi.core.data.corpus import ABOVE_PRECURSOR, MAX_PEAKS, _clean_peaks
+from casmi.core.data.domains import instrument_domain
+from casmi.core.spectra import CORPUS, build_spectrum_store
 
 ROOT = Path(__file__).resolve().parents[4]
 PROXY_LIB = "enveda-np-examples"

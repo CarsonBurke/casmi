@@ -16,8 +16,8 @@ TREE = Path(__file__).resolve().parents[2]
 if not __package__:
     sys.path[:0] = [str(TREE), str(TREE / "src")]
 
-from casmi.eval.replay import require  # noqa: E402
-from casmi.usage import Scope, process  # noqa: E402
+from casmi.core.eval.replay import require  # noqa: E402
+from casmi.core.usage import Scope, process  # noqa: E402
 from scripts.v33 import training_slates as train  # noqa: E402
 
 PLAN = "aaa18c64b1e0dbd3c739c22eea7fa38763ba823e95fc2a54d041ac4769f756c5"
@@ -69,8 +69,8 @@ def sample(measurements, n):
 
 
 def prepare() -> dict:
-    from casmi.v32.input import bag_to_serve_scans, load_test_bags
-    from casmi.v33.serve_pipeline import ServeSpectraPacker
+    from casmi.models.v32.input import bag_to_serve_scans, load_test_bags
+    from casmi.models.v33.serve_pipeline import ServeSpectraPacker
 
     _inputs()
     queries = load_test_bags(ROOT / "inputs/test.parquet")
@@ -229,7 +229,7 @@ def _check(dest, ids, plan, report, receipt):
 def _measure(dest, plan, design):
     import torch
 
-    from casmi.molstore import mol_cache
+    from casmi.core.molstore import mol_cache
     from scripts.kaggle import run_v33_gate2_replay as gate
 
     ids = profile_inputs(ROOT / "inputs", dest, design["positions"])

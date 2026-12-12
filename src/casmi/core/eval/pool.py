@@ -5,7 +5,7 @@ from pathlib import Path
 
 import polars as pl
 
-from casmi.queries import read_queries
+from casmi.core.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -48,7 +48,7 @@ def merge_generated(cands: pl.DataFrame, gen: pl.DataFrame, truth: pl.DataFrame 
                                                        "n_routes"))
     )
     if truth is not None:
-        from casmi.eval.candidates import label_truth
+        from casmi.core.eval.candidates import label_truth
 
         new = out.filter(pl.col("_new"))
         hit = new.filter(label_truth(new, truth, workers)).select("qid", "ik14", pl.lit(True).alias("_hit"))
@@ -87,7 +87,7 @@ def merge_guided(pool: pl.DataFrame, guided: pl.DataFrame, truth: pl.DataFrame |
                                                        *(["pc_sids"] if "pc_sids" in pool.columns else [])))
     )
     if truth is not None:
-        from casmi.eval.candidates import label_truth
+        from casmi.core.eval.candidates import label_truth
 
         new = out.filter(pl.col("_new"))
         hit = new.filter(label_truth(new, truth, workers)).select("qid", "ik14", pl.lit(True).alias("_hit"))
@@ -97,7 +97,7 @@ def merge_guided(pool: pl.DataFrame, guided: pl.DataFrame, truth: pl.DataFrame |
 
 
 def dedupe_tautomers(cands: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
-    from casmi.eval.candidates import metric_keys
+    from casmi.core.eval.candidates import metric_keys
 
     keys = metric_keys(cands["smiles"].unique().to_list(), workers)
     c = cands.join(keys, on="smiles", how="left").with_columns(pl.coalesce("key", "ik14").alias("key"))
@@ -116,7 +116,7 @@ def main() -> None:
     ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
     ap.add_argument("--out", type=Path, default=ROOT / "data/eval/pool.parquet")
     ap.add_argument("--guided", type=Path, default=None,
-                    help="`casmi.generate.guided` products, added to the pool given as --candidates")
+                    help="`casmi.models.generate.guided` products, added to the pool given as --candidates")
     ap.add_argument("--new-rows", type=Path, default=None, help="with --guided: write the pool's new rows here")
     ap.add_argument("--workers", type=int, default=20)
     args = ap.parse_args()

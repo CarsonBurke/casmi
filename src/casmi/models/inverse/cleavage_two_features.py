@@ -8,8 +8,8 @@ import triton.language as tl
 from torch import Tensor
 from triton.language.extra.cuda import libdevice
 
-from casmi.inverse import cleavage_features as single
-from casmi.inverse.cleavage_two_pack import Batch
+from casmi.models.inverse import cleavage_features as single
+from casmi.models.inverse.cleavage_two_pack import Batch
 
 ROOT_FIELDS = single.SIDE_FIELDS[:16]
 SIDE_FIELDS = single.SIDE_FIELDS[16:]

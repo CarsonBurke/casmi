@@ -4,10 +4,10 @@ from functools import lru_cache
 import numpy as np
 from numba import njit
 
-from casmi import chem
-from casmi.e2s import isomers
-from casmi.inverse import local_parent as law
-from casmi.inverse import observed_search as search
+from casmi.core import chem
+from casmi.models.e2s import isomers
+from casmi.models.inverse import local_parent as law
+from casmi.models.inverse import observed_search as search
 
 DELTA = law.DELTA
 MULTIPLIER = isomers._MIX

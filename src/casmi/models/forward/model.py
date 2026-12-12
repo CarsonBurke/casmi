@@ -7,9 +7,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.chem import ELEMENTS
-from casmi.data.domains import DOMAINS
-from casmi.forward.cascade import (
+from casmi.core.chem import ELEMENTS
+from casmi.core.data.domains import DOMAINS
+from casmi.models.forward.cascade import (
     ION_MODES,
     CascadeContext,
     FragmentCascadeBlock,
@@ -17,7 +17,7 @@ from casmi.forward.cascade import (
     _build_byte_table,
     adduct_ion_modes,
 )
-from casmi.forward.data import (
+from casmi.models.forward.data import (
     ITEMS,
     MAX_SPD,
     N_BOND_CODES,
@@ -26,15 +26,15 @@ from casmi.forward.data import (
     SPD_MASKED,
     SPD_SELF,
 )
-from casmi.forward.fragset import FragmentContext, FragmentSetBlock, atom_counts, runs
-from casmi.forward.likelihood import mixture_likelihood, scatter_lse  # noqa: F401  (re-exported)
-from casmi.forward.pooling import fragment_attention
-from casmi.forward.reductions import check_pair_lse_backend, dense_segment_lse, require_segment_inference
-from casmi.kernels.frag_mlp import fragment_mlp
-from casmi.kernels.frag_pool import fragment_pool
-from casmi.kernels.gather import gather, segment_pool
-from casmi.spectra import LIBS, MAX_CE_VALUES
-from casmi.transformer import AttnRes, TransformerBlock
+from casmi.models.forward.fragset import FragmentContext, FragmentSetBlock, atom_counts, runs
+from casmi.models.forward.likelihood import mixture_likelihood, scatter_lse  # noqa: F401  (re-exported)
+from casmi.models.forward.pooling import fragment_attention
+from casmi.models.forward.reductions import check_pair_lse_backend, dense_segment_lse, require_segment_inference
+from casmi.models.kernels.frag_mlp import fragment_mlp
+from casmi.models.kernels.frag_pool import fragment_pool
+from casmi.models.kernels.gather import gather, segment_pool
+from casmi.core.spectra import LIBS, MAX_CE_VALUES
+from casmi.nn.transformer import AttnRes, TransformerBlock
 
 ATOM_VOCAB = (len(ELEMENTS), 7, 5, 5, 2, 4, 10, 5, 7)
 
@@ -605,7 +605,7 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         build_forward(cfg, self, self, molecule_encoder=self.molecule_encoder, condition_encoder=self.condition_encoder)
         self.residual = None
         if cfg.rearrangement_terms:
-            from casmi.forward.rearrangement import RearrangementHead
+            from casmi.models.forward.rearrangement import RearrangementHead
 
             with torch.random.fork_rng(devices=[]):
                 self.residual = RearrangementHead(cfg.d_model, cfg.rearrangement_terms)

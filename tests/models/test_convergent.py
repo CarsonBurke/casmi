@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import convergent as c
+from casmi.models.inverse import convergent as c
 
 
 def test_distinct_parent_selection_includes_ties_ignores_unknown():

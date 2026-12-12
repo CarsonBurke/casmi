@@ -10,13 +10,13 @@ from pathlib import Path
 import numpy as np
 from rdkit import Chem, RDLogger
 
-from casmi.cache import Appender, CSRCache, _imap_tasks
-from casmi.compile_cache import grant
-from casmi.graph_records import record_from_drawn
-from casmi.molstore import STORED_GROUPS, _empty_record, record_from_graph
-from casmi.molstore import _columns as record_columns
-from casmi.structure import pickled
-from casmi.structure.graph import EMPTY, HS, _columns, clipped
+from casmi.core.cache import Appender, CSRCache, _imap_tasks
+from casmi.core.compile_cache import grant
+from casmi.core.graph_records import record_from_drawn
+from casmi.core.molstore import STORED_GROUPS, _empty_record, record_from_graph
+from casmi.core.molstore import _columns as record_columns
+from casmi.core.structure import pickled
+from casmi.core.structure.graph import EMPTY, HS, _columns, clipped
 
 STORES = ("drawn", "fp", "molgraph", "molstore")
 BIT = {"drawn": 1, "fp": 2, "molgraph": 4, "molstore": 8}
@@ -30,10 +30,10 @@ COMMIT = 1 << 17
 
 
 def caches(stores: Iterable[str] = STORES) -> dict[str, CSRCache]:
-    from casmi.graph_records import graph_cache as molgraph_cache
-    from casmi.inverse.fingerprint import fp_cache
-    from casmi.molstore import mol_cache
-    from casmi.structure.graph import graph_cache as drawn_cache
+    from casmi.core.graph_records import graph_cache as molgraph_cache
+    from casmi.models.inverse.fingerprint import fp_cache
+    from casmi.core.molstore import mol_cache
+    from casmi.core.structure.graph import graph_cache as drawn_cache
 
     make = {"drawn": drawn_cache, "fp": fp_cache, "molgraph": molgraph_cache, "molstore": mol_cache}
     stores = list(stores)
@@ -64,7 +64,7 @@ _DRAWN: dict[str, dict[str, np.ndarray]] = {}
 def _drawn_columns(root: str, upto: int) -> dict[str, np.ndarray]:
     cols = _DRAWN.get(root)
     if cols is None or len(cols["status"]) <= upto:
-        from casmi.structure.graph import GROUPS
+        from casmi.core.structure.graph import GROUPS
 
         cols = _DRAWN[root] = CSRCache(Path(root), None, GROUPS).columns()
     return cols
@@ -118,7 +118,7 @@ def _make(smiles: Sequence[str], need: np.ndarray, drawn_rows: np.ndarray | None
     if BIT["molstore"] & np.bitwise_or.reduce(need, initial=0):
         out["molstore"] = record_columns(mol_recs) if full else record_columns(mol_recs, mol_hs, STORED_GROUPS)
     if (cat >= 0).any():
-        from casmi.inverse import catalogue as kaggle
+        from casmi.models.inverse import catalogue as kaggle
 
         for name in ("fp", "molgraph"):
             if name in out and copied & BIT[name]:
@@ -136,7 +136,7 @@ def _task(task: tuple) -> dict[str, Columns]:
 
 
 def molstore_full(store: CSRCache) -> bool:
-    from casmi.molstore import GraphRecordCache
+    from casmi.core.molstore import GraphRecordCache
 
     assert isinstance(store, GraphRecordCache), f"a molstore is a GraphRecordCache, not {type(store).__name__}"
     return not store.computed
@@ -223,7 +223,7 @@ def _catalogue(targets: dict[str, CSRCache], todo: list[str]) -> tuple[np.ndarra
     source = os.environ.get("CASMI_INVERSE_CATALOGUE")
     if not source or not todo:
         return None
-    from casmi.inverse import catalogue
+    from casmi.models.inverse import catalogue
 
     bits = sum(BIT[n] for n in ("fp", "molgraph") if n in targets and targets[n].root.name in catalogue.KINDS)
     return (catalogue.rows_of(Path(source), todo), bits) if bits else None
@@ -237,7 +237,7 @@ def store_rows(cache: CSRCache, name: str, smiles, workers: int, chunk: int | No
 def records(smiles: Sequence[str], drawn: CSRCache | None = None, workers: int = 4, chunk: int = 256) -> Iterator[Columns]:
     import polars as pl
 
-    from casmi.structure.graph import graph_cache
+    from casmi.core.structure.graph import graph_cache
 
     drawn = graph_cache() if drawn is None else drawn
     smiles = list(smiles)

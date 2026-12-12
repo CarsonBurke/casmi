@@ -11,11 +11,11 @@ import torch
 from numba import njit
 from tqdm import tqdm
 
-from casmi.batchbuf import Fields, Layout, layout, views
-from casmi.cache import FingerprintCache
-from casmi.inverse.annotate import N_ANN, N_ELEMENTS, annotate_spectrum, ion_deltas
-from casmi.inverse.atom_masks import ATOM_MASK_BYTES, pack_atom_masks
-from casmi.inverse.fingerprint import (  # noqa: F401
+from casmi.nn.batchbuf import Fields, Layout, layout, views
+from casmi.core.cache import FingerprintCache
+from casmi.models.inverse.annotate import N_ANN, N_ELEMENTS, annotate_spectrum, ion_deltas
+from casmi.models.inverse.atom_masks import ATOM_MASK_BYTES, pack_atom_masks
+from casmi.models.inverse.fingerprint import (  # noqa: F401
     FP_MORGAN,
     FP_MORGAN_RADIUS,
     FP_PAIR,
@@ -24,15 +24,15 @@ from casmi.inverse.fingerprint import (  # noqa: F401
     fingerprint,
     fp_cache,
 )
-from casmi.inverse.fragments import (
+from casmi.models.inverse.fragments import (
     N_FRAGMENT_STATS,
     alternatives,
     match_fragments,
     molecule_fragments,
 )
-from casmi.inverse.model import TOWER_TOKENS
-from casmi.molgraph import MAX_ATOMS, GraphStore, graph_fields, pack_graphs, reset_graphs
-from casmi.spectra import SpectrumStore
+from casmi.models.inverse.model import TOWER_TOKENS
+from casmi.core.molgraph import MAX_ATOMS, GraphStore, graph_fields, pack_graphs, reset_graphs
+from casmi.core.spectra import SpectrumStore
 
 
 def key_hash(key: str) -> int:

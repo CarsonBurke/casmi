@@ -13,15 +13,15 @@ import numpy as np
 from numba import njit
 import torch
 
-from casmi import receipt, usage
-from casmi.cuda_graph import GraphedForward, StaticBatch, use_expandable_segments
-from casmi.e2s.gpumatch import SCALE, _search, columns, expand
-from casmi.forward import train as native
-from casmi.forward.data import ELECTRON, MATCH_ABS, MATCH_PPM, M_H, M_H2O, BatchShape
-from casmi.forward.graph import TrainStep
-from casmi.forward.refit import PreparedFit, apply_overrides, resident_source, trainer_source
-from casmi.forward.resident import ResidentCollator, ResidentLoader
-from casmi.forward.resident_data import ResidentInputs
+from casmi.core import receipt, usage
+from casmi.nn.cuda_graph import GraphedForward, StaticBatch, use_expandable_segments
+from casmi.models.e2s.gpumatch import SCALE, _search, columns, expand
+from casmi.models.forward import train as native
+from casmi.models.forward.data import ELECTRON, MATCH_ABS, MATCH_PPM, M_H, M_H2O, BatchShape
+from casmi.models.forward.graph import TrainStep
+from casmi.models.forward.refit import PreparedFit, apply_overrides, resident_source, trainer_source
+from casmi.models.forward.resident import ResidentCollator, ResidentLoader
+from casmi.models.forward.resident_data import ResidentInputs
 
 
 def source(fit_dir: Path):

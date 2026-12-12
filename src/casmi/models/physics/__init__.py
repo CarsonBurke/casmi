@@ -1,4 +1,4 @@
-from casmi.physics.precursor_iso_ppm import (
+from casmi.models.physics.precursor_iso_ppm import (
     DM_BR81,
     DM_C13,
     DM_C13_2,

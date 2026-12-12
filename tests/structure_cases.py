@@ -10,6 +10,6 @@ SMILES = [
 
 
 def drawn_chunk(smiles: list[str]):
-    from casmi.structure import featurise
+    from casmi.core.structure import featurise
 
     return featurise.features(smiles, ["drawn"])["drawn"]

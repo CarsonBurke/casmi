@@ -8,7 +8,7 @@ import polars as pl
 import torch
 from torch import nn
 
-from casmi.cuda_graph import compiled
+from casmi.nn.cuda_graph import compiled
 
 KEYS = ["qid", "ik14"]
 N_DESCRIPTORS = 4

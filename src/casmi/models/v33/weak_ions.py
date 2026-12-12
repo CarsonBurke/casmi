@@ -8,12 +8,12 @@ from typing import Any
 import numpy as np
 import torch
 
-from casmi.v33.bilateral_packer import (
+from casmi.models.v33.bilateral_packer import (
     PEAK_STATIC_DIM,
     _exact_perm_invariant_disagreement,
     _has_match_within_tol,
 )
-from casmi.v33.ion_index import IonIndex
+from casmi.models.v33.ion_index import IonIndex
 
 LANES_PER_TILE = 262_144
 CELLS_PER_TILE = 131_072

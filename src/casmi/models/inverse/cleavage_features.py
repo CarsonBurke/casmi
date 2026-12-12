@@ -6,7 +6,7 @@ import triton.language as tl
 from torch import Tensor
 from triton.language.extra.cuda import libdevice
 
-from casmi.inverse.cleavage_pack import Batch
+from casmi.models.inverse.cleavage_pack import Batch
 
 SIDE_FIELDS = (
     "root_C",

@@ -8,14 +8,14 @@ import duckdb
 import numpy as np
 import polars as pl
 
-from casmi import chem
-from casmi.cache import CACHE
-from casmi.chem import parse_adduct, parse_formula
-from casmi.data.catalogue_variants import FILENAME, DrawingVariants
-from casmi.data.library import reference_structures
-from casmi.exclusions import Exclusions
-from casmi.queries import read_queries
-from casmi.structure.digests import skeletons
+from casmi.core import chem
+from casmi.core.cache import CACHE
+from casmi.core.chem import parse_adduct, parse_formula
+from casmi.core.data.catalogue_variants import FILENAME, DrawingVariants
+from casmi.core.data.library import reference_structures
+from casmi.core.exclusions import Exclusions
+from casmi.core.queries import read_queries
+from casmi.core.structure.digests import skeletons
 
 ROOT = Path(__file__).resolve().parents[4]
 DB = ROOT / "data/db/structures.parquet"

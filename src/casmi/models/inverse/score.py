@@ -18,21 +18,21 @@ import polars as pl
 import torch
 from tqdm import tqdm
 
-from casmi.batchbuf import layout, views
-from casmi.batchring import TIMELINE, BatchRing, primed
-from casmi.cuda_graph import (
+from casmi.nn.batchbuf import layout, views
+from casmi.nn.batchring import TIMELINE, BatchRing, primed
+from casmi.nn.cuda_graph import (
     GraphedForward,
     StaticBatch,
     compile_static,
     use_blocking_sync,
     use_expandable_segments,
 )
-from casmi.data.domains import DOMAINS
-from casmi.device import amp_dtype, cuda_autocast
-from casmi.e2s import graphtable
-from casmi.inverse.annotate import N_ANN, annotate_keys, formula_counts, ion_deltas
-from casmi.inverse.atom_masks import ATOM_MASK_BYTES
-from casmi.inverse.data import (
+from casmi.core.data.domains import DOMAINS
+from casmi.core.device import amp_dtype, cuda_autocast
+from casmi.models.e2s import graphtable
+from casmi.models.inverse.annotate import N_ANN, annotate_keys, formula_counts, ion_deltas
+from casmi.models.inverse.atom_masks import ATOM_MASK_BYTES
+from casmi.models.inverse.data import (
     FingerprintStore,
     InverseShape,
     MolBatch,
@@ -43,7 +43,7 @@ from casmi.inverse.data import (
     pack_spectra,
     spectrum_peaks,
 )
-from casmi.inverse.fragments import (
+from casmi.models.inverse.fragments import (
     N_FRAGMENT_STATS,
     fragment_windows,
     match_alternatives,
@@ -51,11 +51,11 @@ from casmi.inverse.fragments import (
     match_fragments,
     molecule_fragments,
 )
-from casmi.inverse.model import TOWER_TOKENS, InverseConfig, InverseModel, fragment_atoms
-from casmi.molgraph import GraphStore, graph_cache
-from casmi.queries import read_queries
-from casmi.spectra import SpectrumStore
-from casmi.structure import featurise
+from casmi.models.inverse.model import TOWER_TOKENS, InverseConfig, InverseModel, fragment_atoms
+from casmi.core.molgraph import GraphStore, graph_cache
+from casmi.core.queries import read_queries
+from casmi.core.spectra import SpectrumStore
+from casmi.core.structure import featurise
 
 ROOT = Path(__file__).resolve().parents[4]
 

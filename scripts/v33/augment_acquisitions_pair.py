@@ -6,8 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-from casmi.eval.replay import require
-from casmi.usage import process
+from casmi.core.eval.replay import require
+from casmi.core.usage import process
 from scripts.v33 import augment_acquisitions as acq
 from scripts.v33 import augment_acquisitions_materialize as material
 from scripts.v33 import augment_acquisitions_plan as plan
@@ -34,8 +34,8 @@ def selection(source):
 
 
 def _additional(panel, picked, library, existing):
-    from casmi.v32.input import load_test_bags
-    from casmi.v32.retrieval import bag_to_reflib_scans
+    from casmi.models.v32.input import load_test_bags
+    from casmi.models.v32.retrieval import bag_to_reflib_scans
 
     queries = load_test_bags(acq.ROOT / "test.parquet")
     hidden = np.zeros(library.n_spec, dtype=bool)
@@ -98,7 +98,7 @@ def _write_arm(folder, test, refs, arm):
 def build():
     from numba import set_num_threads
 
-    from casmi.retrieval.reflib_v2 import Reflib
+    from casmi.models.retrieval.reflib_v2 import Reflib
     from scripts.kaggle.run_v33_serve import catalogue_input_hashes
 
     set_num_threads(1)

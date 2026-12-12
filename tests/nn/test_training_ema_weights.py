@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch import nn
 
-from casmi.training import ema_weights
+from casmi.nn.training import ema_weights
 
 
 class Old(nn.Module):
@@ -56,7 +56,7 @@ def test_a_list_that_does_not_fit_the_parameters_is_refused():
 
 
 def test_a_resume_refuses_a_checkpoint_registered_in_another_order():
-    from casmi.training import require_saved_order
+    from casmi.nn.training import require_saved_order
 
     old = Old()
     saved, _ = checkpoint(old)

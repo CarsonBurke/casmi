@@ -10,13 +10,13 @@ import polars as pl
 import pyarrow.parquet as pq
 from numba import njit, prange
 
-from casmi import receipt, usage
-from casmi.cache import locked, write_part
-from casmi.data.held_panels import CLEAN_SERIES, exclusion
-from casmi.e2s.isomers import KEPT, IsomerStore, _vector, describe_many
-from casmi.eval.candidates import query_masses
-from casmi.fingerprint_bits import _popcount
-from casmi.roster import (
+from casmi.core import receipt, usage
+from casmi.core.cache import locked, write_part
+from casmi.core.data.held_panels import CLEAN_SERIES, exclusion
+from casmi.models.e2s.isomers import KEPT, IsomerStore, _vector, describe_many
+from casmi.core.eval.candidates import query_masses
+from casmi.core.fingerprint_bits import _popcount
+from casmi.pipeline.roster import (
     C2_PRIOR,
     C3_ABSENT,
     EMBARGO,
@@ -83,7 +83,7 @@ def _lists(frame: pl.DataFrame, column: str) -> pl.DataFrame:
 
 
 def eval_removed(meta: pl.DataFrame, legacy_mols: np.ndarray) -> tuple[np.ndarray, dict]:
-    from casmi.data.mirrors import Mirrors
+    from casmi.core.data.mirrors import Mirrors
 
     legacy = np.isin(meta["mol_id"].to_numpy(), legacy_mols)
     c1 = np.zeros(meta.height, bool)
@@ -129,7 +129,7 @@ def eval_bags() -> pl.DataFrame:
 
 
 def test_bags(out: Path, owners: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    from casmi.data.test_set import convert
+    from casmi.core.data.test_set import convert
 
     convert(TEST, out / "test")
     q = pl.read_parquet(out / "test/queries.parquet")
@@ -143,8 +143,8 @@ def test_bags(out: Path, owners: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFra
 
 
 def test_copies(out: Path) -> pl.DataFrame:
-    from casmi.data.mirrors import LIBRARY_STORE, is_copy, pairs_with
-    from casmi.spectra import SpectrumStore
+    from casmi.core.data.mirrors import LIBRARY_STORE, is_copy, pairs_with
+    from casmi.core.spectra import SpectrumStore
 
     lib, t = SpectrumStore(LIBRARY_STORE), SpectrumStore(out / "test/spectra_store")
     pairs = pairs_with(lib, np.asarray(t.mz, np.float64), np.asarray(t.intensity, np.float32), t.peak_off,
@@ -168,7 +168,7 @@ def _per_bag(bags: pl.DataFrame, meta: pl.DataFrame, agg: list[pl.Expr]) -> pl.D
 
 def library_presence(q: pl.DataFrame, served: dict[str, np.ndarray], copies: pl.DataFrame
                      ) -> tuple[np.ndarray, np.ndarray]:
-    from casmi.data.mirrors import LIBRARY_STORE, Mirrors
+    from casmi.core.data.mirrors import LIBRARY_STORE, Mirrors
 
     group = Mirrors.open().group
     lib = pl.read_parquet(LIBRARY_STORE / "meta.parquet", columns=["mol_id"]).with_row_index("lib_row").with_columns(
@@ -280,7 +280,7 @@ def build_queries(out: Path) -> tuple[pl.DataFrame, dict]:
     cls = pl.Series(np.where(is_eval, cls.fill_null("").to_numpy(),
                              np.where((q["pop"] == "train").to_numpy(), "", derived))).replace("", None)
 
-    from casmi.e2s.ktrain import GROUPS, held_groups
+    from casmi.models.e2s.ktrain import GROUPS, held_groups
 
     members = pl.read_parquet(GROUPS / "members.parquet", columns=["mol_id", "group"]).rename({"group": "kgroup"})
     s2 = held_groups()
@@ -430,7 +430,7 @@ def build_roles(q: pl.DataFrame, served: dict[str, np.ndarray], workers: int) ->
     corpus = mid < len(anchors.own)
     rows[corpus] = anchors.own[mid[corpus]]
     if (~corpus).any():
-        from casmi.data.library import reference_structures
+        from casmi.core.data.library import reference_structures
 
         added = reference_structures(["mol_id", "smiles"]).filter(pl.col("mol_id").is_in(mid[~corpus]))
         added = pl.DataFrame({"mol_id": mid[~corpus]}).join(added, on="mol_id", how="left", maintain_order="left")
@@ -456,8 +456,8 @@ def build_roles(q: pl.DataFrame, served: dict[str, np.ndarray], workers: int) ->
 def build_library(q: pl.DataFrame, workers: int) -> tuple[pl.DataFrame, dict]:
     import duckdb
 
-    from casmi.data.library import reference_structures
-    from casmi.structure.digests import sids
+    from casmi.core.data.library import reference_structures
+    from casmi.core.structure.digests import sids
 
     lib = reference_structures(["mol_id", "key", "smiles", "formula", "mass", "train_ik14s"])
     keys = lib.select("mol_id", "train_ik14s").explode("train_ik14s").drop_nulls()
@@ -551,9 +551,9 @@ def build_edits(out: Path, workers: int) -> dict:
     import duckdb
     from numpy.lib.format import open_memmap
 
-    from casmi.cache import cached_values
-    from casmi.generate.edits import EDITS
-    from casmi.generate.pipeline import EDIT_CACHE, IDENTITY_CACHE, _identities, _products
+    from casmi.core.cache import cached_values
+    from casmi.models.generate.edits import EDITS
+    from casmi.models.generate.pipeline import EDIT_CACHE, IDENTITY_CACHE, _identities, _products
 
     d = out / "edits"
     d.mkdir(parents=True, exist_ok=True)
@@ -703,8 +703,8 @@ def build_edits(out: Path, workers: int) -> dict:
 
 
 def c3_exclusions(out: Path, seeds: pl.DataFrame, workers: int) -> int:
-    from casmi.generate.edits import EDITS
-    from casmi.generate.pipeline import c3_seed_exclusions
+    from casmi.models.generate.edits import EDITS
+    from casmi.models.generate.pipeline import c3_seed_exclusions
 
     q = pl.read_parquet(out / "queries.parquet", columns=["qid", "pop", "cls", "mol_id", "mass"]).filter(
         (pl.col("pop") == "eval") & (pl.col("cls") == "C3"))
@@ -725,15 +725,15 @@ def c3_exclusions(out: Path, seeds: pl.DataFrame, workers: int) -> int:
 
 
 def _key_ids(keys: pl.Series) -> np.ndarray:
-    from casmi.aligned.pack import key_ids
+    from casmi.models.aligned.pack import key_ids
 
     return key_ids(keys.filter(keys.str.len_bytes() == 14))
 
 
 def c2_exposure(q: pl.DataFrame, out: Path) -> pl.DataFrame:
-    from casmi.aligned.pack import key_ids
-    from casmi.chem import morgan_fingerprints
-    from casmi.data.mirrors import Mirrors
+    from casmi.models.aligned.pack import key_ids
+    from casmi.core.chem import morgan_fingerprints
+    from casmi.core.data.mirrors import Mirrors
 
     mols = pl.read_parquet(WPACK / "molecules.parquet", columns=["mol_id", "key", "train"])
     spectra = pl.read_parquet(WPACK / "spectra.parquet", columns=["spec_id", "mol", "role"])
@@ -854,9 +854,9 @@ def write_sources(q: pl.DataFrame, out: Path) -> list[tuple[str, pl.DataFrame, d
 
 
 def build_writes(out: Path, workers: int) -> dict:
-    from casmi.aligned.pack import key_ids
-    from casmi.e2s.isomers import metric_keys_of
-    from casmi.structure.digests import sids
+    from casmi.models.aligned.pack import key_ids
+    from casmi.models.e2s.isomers import metric_keys_of
+    from casmi.core.structure.digests import sids
 
     q = pl.read_parquet(out / "queries.parquet")
     store = IsomerStore.open(unmasked=True)
@@ -965,9 +965,9 @@ def same_formula_pairs(r, qids) -> pl.DataFrame:
 def build_truths(out: Path, workers: int) -> dict:
     import duckdb
 
-    from casmi.e2s.isomers import metric_keys_of
-    from casmi.roster import Roster
-    from casmi.structure.digests import skeletons
+    from casmi.models.e2s.isomers import metric_keys_of
+    from casmi.pipeline.roster import Roster
+    from casmi.core.structure.digests import skeletons
 
     r = Roster(out)
     if "edits/route_off.npy" not in r.manifest["outputs"]:
@@ -1150,7 +1150,7 @@ def panel_writes(r) -> tuple[dict[int, pl.DataFrame], dict[str, dict]]:
 
 
 def _truth_metric_keys(q: pl.DataFrame, workers: int) -> dict[int, str]:
-    from casmi.e2s.isomers import metric_keys_of
+    from casmi.models.e2s.isomers import metric_keys_of
 
     owners = pl.read_parquet(OWNERS, columns=["mol_id", "smiles"])
     t = q.select("qid", "mol_id", "key").join(owners, on="mol_id", how="left", maintain_order="left")
@@ -1163,7 +1163,7 @@ def _truth_metric_keys(q: pl.DataFrame, workers: int) -> dict[int, str]:
 def build_provenance(out: Path, workers: int) -> dict:
     import contextlib
 
-    from casmi.roster import Roster
+    from casmi.pipeline.roster import Roster
 
     r = Roster(out)
     published = (out / "stages/edits.json").is_file() and "edits/route_off.npy" in r.manifest["outputs"]

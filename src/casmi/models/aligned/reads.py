@@ -6,9 +6,9 @@ from pathlib import Path
 
 import polars as pl
 
-from casmi.aligned.novelty import OUT as NOVELTY
-from casmi.aligned.pack import OUT as PACK
-from casmi.aligned.reach import KS
+from casmi.models.aligned.novelty import OUT as NOVELTY
+from casmi.models.aligned.pack import OUT as PACK
+from casmi.models.aligned.reach import KS
 
 POOL = PACK.parent / "w1pool.parquet"
 FLAGS = PACK.parents[1] / "eval_v2g/pool.parquet"
@@ -16,8 +16,8 @@ BANDS = (0.0, 0.6, 0.7, 0.85, 1.01)
 
 
 def pool(out: Path) -> None:
-    from casmi.e2s.evaluate import SERVED, SPLIT_QUERIES
-    from casmi.queries import read_queries
+    from casmi.models.e2s.evaluate import SERVED, SPLIT_QUERIES
+    from casmi.core.queries import read_queries
 
     made = pl.col("generated") | pl.col("guided")
     order = dict(method="ordinal", descending=True)
@@ -53,7 +53,7 @@ def reach_tables(rows: pl.DataFrame, w1: pl.DataFrame, novelty: pl.DataFrame) ->
 
 
 def board(tb: Path, tables: dict[str, pl.DataFrame], step: int, formula_only: bool) -> None:
-    from casmi.tb import SummaryWriter
+    from casmi.nn.tb import SummaryWriter
 
     arm = "reach_formula_only" if formula_only else "reach"
     writer = SummaryWriter(tb)

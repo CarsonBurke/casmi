@@ -14,11 +14,11 @@ from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from tqdm import tqdm
 
-from casmi.cache import CACHE, cached_values
-from casmi.eval.candidates import BUCKET, eval_masses, metric_keys, window_buckets
-from casmi.generate import edits
-from casmi.generate.edits import EDITS, apply_edit
-from casmi.queries import read_queries
+from casmi.core.cache import CACHE, cached_values
+from casmi.core.eval.candidates import BUCKET, eval_masses, metric_keys, window_buckets
+from casmi.models.generate import edits
+from casmi.models.generate.edits import EDITS, apply_edit
+from casmi.core.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[4]
 DB = ROOT / "data/db/structures.parquet"

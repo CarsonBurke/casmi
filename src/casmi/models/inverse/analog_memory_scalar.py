@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from casmi.inverse import conditional_innovation_price as physical
-from casmi.inverse import conditional_native
-from casmi.inverse.analog_memory_presence import Classes, _sum
-from casmi.inverse.analog_memory_writer import corroboration
+from casmi.models.inverse import conditional_innovation_price as physical
+from casmi.models.inverse import conditional_native
+from casmi.models.inverse.analog_memory_presence import Classes, _sum
+from casmi.models.inverse.analog_memory_writer import corroboration
 
 
 class Posterior:

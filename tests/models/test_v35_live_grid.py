@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.v34.physical_grid import PhysicalGrid
-from casmi.v34.serving import blocks
-from casmi.v35.choice import ARMS
-from casmi.v35.grid import means, project
+from casmi.models.v34.physical_grid import PhysicalGrid
+from casmi.models.v34.serving import blocks
+from casmi.models.v35.choice import ARMS
+from casmi.models.v35.grid import means, project
 
 
 def _fixture(groups=([9, 2, 5], [], [8, 1]), lengths=(0, 1, 0, 3, 3, 48, 1, 1, 7, 3)):

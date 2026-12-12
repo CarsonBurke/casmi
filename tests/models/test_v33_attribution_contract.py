@@ -1,7 +1,7 @@
 import numpy as np
 
-from casmi.forward.serve_scorer import POST_ATTR_CHANNELS
-from casmi.v33 import ATTRIB_CHANNEL_NAMES, ATTRIB_DIM, ScanPeaks, build_bilateral_peak_grid
+from casmi.models.forward.serve_scorer import POST_ATTR_CHANNELS
+from casmi.models.v33 import ATTRIB_CHANNEL_NAMES, ATTRIB_DIM, ScanPeaks, build_bilateral_peak_grid
 
 
 def test_packer_attribution_contract():

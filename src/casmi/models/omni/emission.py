@@ -6,13 +6,13 @@ from dataclasses import replace
 import torch
 from torch import nn
 
-from casmi.data.domains import DOMAINS
-from casmi.e2s.gpumatch import SCALE
-from casmi.e2s.ktrain import FusedPairHead
-from casmi.forward.data import I_H, I_O
-from casmi.forward.kinetics import Acquisition, SpectrumTerms, peak_features
-from casmi.forward.kinetics import Emission as KineticEmission
-from casmi.forward.model import (
+from casmi.core.data.domains import DOMAINS
+from casmi.models.e2s.gpumatch import SCALE
+from casmi.models.e2s.ktrain import FusedPairHead
+from casmi.models.forward.data import I_H, I_O
+from casmi.models.forward.kinetics import Acquisition, SpectrumTerms, peak_features
+from casmi.models.forward.kinetics import Emission as KineticEmission
+from casmi.models.forward.model import (
     NOISE_GATE_BOUND,
     NOISE_GATES,
     ConditionEncoder,
@@ -20,8 +20,8 @@ from casmi.forward.model import (
     PeakNoise,
     cap_stats,
 )
-from casmi.kernels.gather import gather, segment_pool
-from casmi.omni.contracts import (
+from casmi.models.kernels.gather import gather, segment_pool
+from casmi.models.omni.contracts import (
     EdgeTable,
     EmissionOut,
     ItemPrice,
@@ -30,7 +30,7 @@ from casmi.omni.contracts import (
     StructureOut,
     lattice_index,
 )
-from casmi.omni.pathways import FragmentEnergyPathways
+from casmi.models.omni.pathways import FragmentEnergyPathways
 
 
 class PairHead(FusedPairHead, nn.Module):

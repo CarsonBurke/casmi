@@ -10,11 +10,11 @@ import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
-from casmi import receipt
-from casmi.cache import CACHE, cached_values
-from casmi.chem import MetricKeys
-from casmi.data.corpus import _INFO, INFO_CACHE, _structure_infos
-from casmi.data.structure_db import ALLOWED, MAX_MASS, MIN_MASS
+from casmi.core import receipt
+from casmi.core.cache import CACHE, cached_values
+from casmi.core.chem import MetricKeys
+from casmi.core.data.corpus import _INFO, INFO_CACHE, _structure_infos
+from casmi.core.data.structure_db import ALLOWED, MAX_MASS, MIN_MASS
 
 FILENAME = "drawing_variants.parquet"
 FORMAT = "casmi-catalogue-drawing-variants-v2"

@@ -9,7 +9,7 @@ import numpy as np
 from numba import njit
 
 import casmi
-from casmi.cache import file_arrays
+from casmi.core.cache import file_arrays
 
 ROOT = Path(casmi.__file__).resolve().parents[2]
 LIBRARY_STORE = ROOT / "data/library/spectra_store"
@@ -183,7 +183,7 @@ def copies_of(store, rows: np.ndarray, n_min: int = N_MIN) -> np.ndarray:
 
 
 def _compute(store: Path) -> dict[str, np.ndarray]:
-    from casmi.spectra import SpectrumStore
+    from casmi.core.spectra import SpectrumStore
 
     s = SpectrumStore(store)
     pairs = annotate(candidate_pairs(s.mz, s.intensity, s.peak_off), s.peak_off, s.precursor_mz,

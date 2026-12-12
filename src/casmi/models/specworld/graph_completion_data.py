@@ -10,17 +10,17 @@ import numpy as np
 import torch
 from numba import njit
 
-from casmi.chem import ELEMENTS
-from casmi.distill.store import CHANNEL_ADDUCT, CHANNEL_CE, PROTON_MASS, DistillStore
-from casmi.spectra import SpectrumStore
-from casmi.specworld.bond_frontier import (
+from casmi.core.chem import ELEMENTS
+from casmi.models.distill.store import CHANNEL_ADDUCT, CHANNEL_CE, PROTON_MASS, DistillStore
+from casmi.core.spectra import SpectrumStore
+from casmi.models.specworld.bond_frontier import (
     _H_MASS,
     _MASS_BY_Z,
     CERTIFIED_VALENCE_TABLE,
     ORGANIC_MAX_VALENCE_TABLE,
     compute_observed_partial_features,
 )
-from casmi.specworld.discrete_generator import MASK_CHARGE, encode_adduct_id
+from casmi.models.specworld.discrete_generator import MASK_CHARGE, encode_adduct_id
 
 ATOM_BUCKETS: tuple[tuple[int, int, int, int], ...] = (
     (2, 20, 20, 64),

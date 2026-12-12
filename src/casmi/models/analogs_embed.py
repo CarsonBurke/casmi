@@ -15,9 +15,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from casmi.chem import parse_adduct
-from casmi.spectra import SpectrumStore
-from casmi.specuni.denoise import DenoiseConfig, denoise_scan
+from casmi.core.chem import parse_adduct
+from casmi.core.spectra import SpectrumStore
+from casmi.models.specuni.denoise import DenoiseConfig, denoise_scan
 
 DENOISE_ABC = DenoiseConfig.from_mode("ABC")
 MAX_ADDUCT_ID = 63

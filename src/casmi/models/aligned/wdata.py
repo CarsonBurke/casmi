@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from numba import njit
 
-from casmi.aligned.analog_store import (
+from casmi.models.aligned.analog_store import (
     AnalogStore,
     SynthAnalogStore,
     build_single_synth_cc,
@@ -18,15 +18,15 @@ from casmi.aligned.analog_store import (
     fill_decoy_absent,
     fill_peak_analog,
 )
-from casmi.aligned.annotate import ERR_UNIT, annotate_top, annotate_top_iso
-from casmi.aligned.holdout import bound_store
-from casmi.aligned.pack import PEAKS_LOSSLESS, ROLE_TRAIN, WriterPack
-from casmi.aligned.parent_context import MEASURED, SLOTS, ParentFit
-from casmi.aligned.retriever_fit import PURPOSE as PMI_FIT_PURPOSE
-from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig, c_feat_dim, context_len
-from casmi.batchbuf import layout, views
-from casmi.chem import ELEMENT_MASSES
-from casmi.inverse.annotate import TOL_PPM
+from casmi.models.aligned.annotate import ERR_UNIT, annotate_top, annotate_top_iso
+from casmi.models.aligned.holdout import bound_store
+from casmi.models.aligned.pack import PEAKS_LOSSLESS, ROLE_TRAIN, WriterPack
+from casmi.models.aligned.parent_context import MEASURED, SLOTS, ParentFit
+from casmi.models.aligned.retriever_fit import PURPOSE as PMI_FIT_PURPOSE
+from casmi.models.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig, c_feat_dim, context_len
+from casmi.nn.batchbuf import layout, views
+from casmi.core.chem import ELEMENT_MASSES
+from casmi.models.inverse.annotate import TOL_PPM
 
 
 @dataclass(frozen=True)
@@ -491,7 +491,7 @@ class SynthStore:
 
 class Templates:
     def __init__(self, pack: WriterPack, lines: np.ndarray, energies: int = 1, public: bool = False):
-        from casmi.chem import ELEMENT_MASSES
+        from casmi.core.chem import ELEMENT_MASSES
 
         self.public = public
         train_rows = np.flatnonzero((np.asarray(pack.s_role) & ROLE_TRAIN) > 0)
@@ -1216,7 +1216,7 @@ class Batches(torch.utils.data.IterableDataset):
                 sb_dig = self.synth_an.meta.get("synth_build_digest")
                 sb_path = self.synth / "build.json"
                 if sb_dig and sb_path.exists():
-                    from casmi import receipt
+                    from casmi.core import receipt
                     if sb_dig != receipt.file_digest(sb_path):
                         raise ValueError(
                             f"synth_analog {self.synth_analog} was not built from synth store {self.synth}!"
@@ -1599,7 +1599,7 @@ class Lists(torch.utils.data.IterableDataset):
             bound_store(holdout, synth)
 
     def __iter__(self):
-        from casmi.aligned.pack import FormulaIndex
+        from casmi.models.aligned.pack import FormulaIndex
 
         info = torch.utils.data.get_worker_info()
         rng = np.random.default_rng([self.seed, 1, self.start, 0 if info is None else info.id])

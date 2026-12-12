@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.v33 import inference, pass1, serve_pipeline
+from casmi.models.v33 import inference, pass1, serve_pipeline
 
 
 def test_drawings_stay_aligned_during_filtering_and_precursor_checks():

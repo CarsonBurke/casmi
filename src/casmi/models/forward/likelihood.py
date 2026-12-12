@@ -5,7 +5,7 @@ import math
 import torch
 import torch.nn.functional as F
 
-from casmi.forward.data import ITEMS
+from casmi.models.forward.data import ITEMS
 
 
 def scatter_lse(src: torch.Tensor, index: torch.Tensor, size: int) -> torch.Tensor:
@@ -44,7 +44,7 @@ def mixture_likelihood(batch: dict[str, torch.Tensor], row_logits: torch.Tensor,
     spec_lse = torch.where(cut_valid, spec_lse, torch.zeros_like(spec_lse))
     log_item = row_logits - spec_lse[row_spec, None]
     if residual is not None:
-        from casmi.forward.rearrangement import mix
+        from casmi.models.forward.rearrangement import mix
 
         log_item, residual_item = mix(log_item, row_spec, residual[0], batch["res_valid"], residual[1], cut_valid)
     if per_peak:

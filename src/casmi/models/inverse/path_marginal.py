@@ -38,7 +38,7 @@ def activity(mass: Tensor, integral: Tensor, weight: Tensor, scans: Tensor) -> T
 
 
 def corrections(net, primary, peaks, environment, second) -> Tensor:
-    from casmi.inverse import path_reader
+    from casmi.models.inverse import path_reader
 
     if callable(getattr(net, "rates", None)):
         raise ValueError("pass the reader's own intensities to activity")

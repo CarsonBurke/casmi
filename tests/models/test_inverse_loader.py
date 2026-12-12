@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import numpy as np
 import polars as pl
 
-import casmi.inverse.train as train
-from casmi.inverse.data import FingerprintStore
+import casmi.models.inverse.train as train
+from casmi.models.inverse.data import FingerprintStore
 
 
 def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
@@ -59,7 +59,7 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
         first.epoch = second.epoch = epoch
         for left, right in zip(first.plan(0), second.plan(0), strict=True):
             np.testing.assert_array_equal(left, right)
-    import casmi.inverse.provenance as provenance
+    import casmi.models.inverse.provenance as provenance
     requested = []
     def masks(root, manifest, held_out, sizes, tables):
         requested.append(set(sizes))

@@ -6,8 +6,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from casmi.inverse import cleavage, ion_hazard, path_fast, path_kernels, path_reader, yield_reader
-from casmi.inverse.path_primary import pool, read
+from casmi.models.inverse import cleavage, ion_hazard, path_fast, path_kernels, path_reader, yield_reader
+from casmi.models.inverse.path_primary import pool, read
 
 ARMS = ("global_pool", "topology", "sharp", "smooth")
 WIDTH = 8

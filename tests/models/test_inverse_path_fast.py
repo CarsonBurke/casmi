@@ -2,7 +2,7 @@ import pytest
 import torch
 from test_inverse_path_reader import fixture
 
-from casmi.inverse import path_fast, path_ops, path_reader
+from casmi.models.inverse import path_fast, path_ops, path_reader
 
 
 @pytest.mark.parametrize("arm", path_reader.ARMS)

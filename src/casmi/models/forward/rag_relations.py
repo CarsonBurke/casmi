@@ -5,12 +5,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from casmi.chem import ELEMENTS
-from casmi.forward.data import I_H, I_O, ITEMS, BatchShape, Collator
-from casmi.forward.rag import Assignment, ReferenceContext
-from casmi.forward.reference import MAPPED_RADIUS, formula_keys, molecule_formula, molecule_hashes
-from casmi.molstore import MolStore
-from casmi.spectra import SpectrumStore
+from casmi.core.chem import ELEMENTS
+from casmi.models.forward.data import I_H, I_O, ITEMS, BatchShape, Collator
+from casmi.models.forward.rag import Assignment, ReferenceContext
+from casmi.models.forward.reference import MAPPED_RADIUS, formula_keys, molecule_formula, molecule_hashes
+from casmi.core.molstore import MolStore
+from casmi.core.spectra import SpectrumStore
 
 H = ELEMENTS.index("H")
 MAX_SUBSET_SITES = 4

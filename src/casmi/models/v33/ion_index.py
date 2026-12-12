@@ -5,9 +5,9 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from casmi.chem import ELECTRON
-from casmi.e2s import gpumatch
-from casmi.forward.data import ITEMS_V8, ITEMS_V10, LANE64_NL_MASS_DELTA, M_H
+from casmi.core.chem import ELECTRON
+from casmi.models.e2s import gpumatch
+from casmi.models.forward.data import ITEMS_V8, ITEMS_V10, LANE64_NL_MASS_DELTA, M_H
 
 _STRIDE = 1.0e5
 

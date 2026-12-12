@@ -5,9 +5,9 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.cache import FingerprintCache
-from casmi.chem import _morgan_bits_chunk, morgan_fingerprints, tanimoto
-from casmi.generate import guided, morgan_rows, pipeline
+from casmi.core.cache import FingerprintCache
+from casmi.core.chem import _morgan_bits_chunk, morgan_fingerprints, tanimoto
+from casmi.models.generate import guided, morgan_rows, pipeline
 
 
 def test_indexed_guided_seeds_preserve_database_windows_and_order(tmp_path, monkeypatch):

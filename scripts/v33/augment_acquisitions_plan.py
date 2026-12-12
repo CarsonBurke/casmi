@@ -8,11 +8,11 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.chem import formula_mass, parse_formula
-from casmi.eval.replay import require
-from casmi.retrieval.reflib_v2 import Reflib, Scan, is_query_copy_mask, prepare
-from casmi.usage import process
-from casmi.v32.input import sanitize_scan
+from casmi.core.chem import formula_mass, parse_formula
+from casmi.core.eval.replay import require
+from casmi.models.retrieval.reflib_v2 import Reflib, Scan, is_query_copy_mask, prepare
+from casmi.core.usage import process
+from casmi.models.v32.input import sanitize_scan
 from scripts.v33 import augment_acquisitions as acq
 from scripts.v33 import training_slates as train
 

@@ -11,8 +11,8 @@ import polars as pl
 from rdkit import Chem, RDLogger
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
-from casmi.cache import FingerprintCache
-from casmi.compile_cache import grant
+from casmi.core.cache import FingerprintCache
+from casmi.core.compile_cache import grant
 
 _ROOT = Path(__file__).resolve().parents[2]
 

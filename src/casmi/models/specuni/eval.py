@@ -12,13 +12,13 @@ import polars as pl
 import torch
 from scipy.stats import spearmanr
 
-from casmi.e2s.kpack import PackedSpectra, PackedStore
-from casmi.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
-from casmi.isoformer.library_data import LibrarySidecar, move_library
-from casmi.specuni.config import SpecUniConfig
-from casmi.specuni.data import ROOT, prepare_shared_chunk_gpu, run_unified_step_from_raw
-from casmi.specuni.model import SpecUni, compute_bag_regime_id
-from casmi.specuni.train import _build_adduct_map, _enable_cuda_fast_math, _maybe_compile_model, _move_to_dev
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore
+from casmi.models.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
+from casmi.models.isoformer.library_data import LibrarySidecar, move_library
+from casmi.models.specuni.config import SpecUniConfig
+from casmi.models.specuni.data import ROOT, prepare_shared_chunk_gpu, run_unified_step_from_raw
+from casmi.models.specuni.model import SpecUni, compute_bag_regime_id
+from casmi.models.specuni.train import _build_adduct_map, _enable_cuda_fast_math, _maybe_compile_model, _move_to_dev
 
 
 def mrr25_per_query(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str) -> pl.DataFrame:
@@ -390,10 +390,10 @@ def score_specuni_panel(
 ) -> pl.DataFrame:
     from concurrent.futures import ThreadPoolExecutor
 
-    from casmi.specuni.data import FastBagPacker
-    from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
-    from casmi.specuni.tta import run_specuni_tta_from_raw
-    from casmi.treecross.rag import assemble_sidecar_for_treecross
+    from casmi.models.specuni.data import FastBagPacker
+    from casmi.models.specuni.denoise import DenoiseConfig, denoise_packed_spectra
+    from casmi.models.specuni.tta import run_specuni_tta_from_raw
+    from casmi.models.treecross.rag import assemble_sidecar_for_treecross
 
     model.eval()
     has_rag_cap = (model.lib_readout is not None) or bool(model.cfg.use_in_context_library)
@@ -502,7 +502,7 @@ def score_specuni_panel(
                 b_ids = np.asarray([b["id"] for b in chunk], dtype=np.int64)
                 lib_cpu = attach_c1_features(lib_cpu, c1_store.assemble(b_ids, meta_cpu["cand_row_global"]))
             if eff_c1_gate:
-                from casmi.specuni.train import _apply_c1_gate_exact_eligible
+                from casmi.models.specuni.train import _apply_c1_gate_exact_eligible
 
                 lib_cpu = _apply_c1_gate_exact_eligible(lib_cpu)
             lib_ev = move_library(lib_cpu, device)
@@ -759,10 +759,10 @@ def score_specuni_panel_multi(
 ) -> list[pl.DataFrame]:
     from concurrent.futures import ThreadPoolExecutor
 
-    from casmi.specuni.data import FastBagPacker
-    from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
-    from casmi.specuni.tta import run_specuni_tta_from_raw
-    from casmi.treecross.rag import assemble_sidecar_for_treecross
+    from casmi.models.specuni.data import FastBagPacker
+    from casmi.models.specuni.denoise import DenoiseConfig, denoise_packed_spectra
+    from casmi.models.specuni.tta import run_specuni_tta_from_raw
+    from casmi.models.treecross.rag import assemble_sidecar_for_treecross
 
     n_models = len(models)
     if n_models == 0:
@@ -1294,10 +1294,10 @@ def _eval_rag_swapguard(
     perm_sidecar_dir: Path | None = None,
     perm_c1_store: C1CandidateStore | None = None,
 ) -> dict:
-    from casmi.specuni.data import FastBagPacker
-    from casmi.specuni.denoise import DenoiseConfig
-    from casmi.specuni.train import _apply_c1_gate_exact_eligible
-    from casmi.treecross.rag import assemble_sidecar_for_treecross
+    from casmi.models.specuni.data import FastBagPacker
+    from casmi.models.specuni.denoise import DenoiseConfig
+    from casmi.models.specuni.train import _apply_c1_gate_exact_eligible
+    from casmi.models.treecross.rag import assemble_sidecar_for_treecross
 
     if perm_sidecar_dir is None:
         raise ValueError(

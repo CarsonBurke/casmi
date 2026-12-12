@@ -78,8 +78,6 @@ def frame_digest(frame: pl.DataFrame) -> str:
 
 
 def source_digests() -> dict[str, str]:
-    from casmi import _moved
-
     out = {}
     for name, module in sorted(sys.modules.items()):
         path = getattr(module, "__file__", None)
@@ -87,7 +85,7 @@ def source_digests() -> dict[str, str]:
             continue
         if name == "__main__":
             spec = getattr(module, "__spec__", None)
-            name = _moved.canonical(spec.name) if spec is not None else Path(path).name
+            name = spec.name if spec is not None else Path(path).name
         elif getattr(module, "__name__", name) != name:
             continue
         if name == "casmi" or name.startswith("casmi.") or module is sys.modules.get("__main__"):
@@ -109,10 +107,6 @@ def receipt(inputs: Mapping[str, Path | Iterable[Path]], config: Mapping[str, An
 
 
 def differences(stored: Mapping[str, Any], current: Mapping[str, Any], prefix: str = "") -> list[str]:
-    from casmi import _moved
-
-    stored = {_moved.canonical(k) if isinstance(k, str) else k: v for k, v in stored.items()}
-    current = {_moved.canonical(k) if isinstance(k, str) else k: v for k, v in current.items()}
     out = []
     for key in sorted(set(stored) | set(current)):
         a, b = stored.get(key), current.get(key)

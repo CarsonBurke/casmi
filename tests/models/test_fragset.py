@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.forward.fragset import (
+from casmi.models.forward.fragset import (
     BLOCK,
     RELATIONS,
     FragmentContext,
@@ -11,7 +11,7 @@ from casmi.forward.fragset import (
     run_block_mask,
     runs,
 )
-from casmi.molstore import MAX_FRAGMENTS
+from casmi.core.molstore import MAX_FRAGMENTS
 
 needs_cuda = pytest.mark.gpu
 

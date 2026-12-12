@@ -7,9 +7,9 @@ from types import SimpleNamespace
 import numpy as np
 from numba import njit
 
-from casmi.e2s import isomers
-from casmi.inverse import observed_acquisition as signed
-from casmi.inverse import universal_composition as lattice
+from casmi.models.e2s import isomers
+from casmi.models.inverse import observed_acquisition as signed
+from casmi.models.inverse import universal_composition as lattice
 
 DEPTH = 128
 ARMS = ("mass", "signed", "chemical")

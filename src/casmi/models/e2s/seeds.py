@@ -6,10 +6,10 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.analogs import _published, build_index, search_analogs
-from casmi.data.library import reference_store, reference_structures
-from casmi.e2s.isomers import ROOT
-from casmi.spectra import SpectrumStore
+from casmi.pipeline.analogs import _published, build_index, search_analogs
+from casmi.core.data.library import reference_store, reference_structures
+from casmi.models.e2s.isomers import ROOT
+from casmi.core.spectra import SpectrumStore
 
 SEEDS = ROOT / "data/e2s/seeds"
 STRUCTURES = "structures.parquet"

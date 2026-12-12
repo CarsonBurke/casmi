@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import convergent_support as support
+from casmi.models.inverse import convergent_support as support
 
 
 def test_votes_and_overlapping_equivalence():

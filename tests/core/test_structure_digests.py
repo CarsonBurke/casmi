@@ -7,10 +7,10 @@ from rdkit import Chem
 from rdkit.Chem import Descriptors
 from structure_cases import SMILES, drawn_chunk
 
-from casmi.chem import ELEMENT_INDEX
-from casmi.e2s.graphs import tensors
-from casmi.generate.products import digests, skeleton_of
-from casmi.structure.digests import (
+from casmi.core.chem import ELEMENT_INDEX
+from casmi.models.e2s.graphs import tensors
+from casmi.models.generate.products import digests, skeleton_of
+from casmi.core.structure.digests import (
     ATOMIC_NUMBER,
     DUPLICATE,
     IDENTITY_REFUSED,
@@ -24,8 +24,8 @@ from casmi.structure.digests import (
     row_digests,
     structure_digests,
 )
-from casmi.structure.graph import DrawnCache
-from casmi.structure.skeleton import SKELETON
+from casmi.core.structure.graph import DrawnCache
+from casmi.core.structure.skeleton import SKELETON
 
 EXPLICIT_H = ["[H]/N=C/C", "[H]/N=C(/C)C", "C/N=N/[H]", "[H]/N=C/c1ccccc1", "[H]C([H])([H])O", "[H]/C(C)=C(/[H])C", "[H]N1C=CC=C1", "C[C@H](N)C(=O)O", "[H]OC(=O)C"]
 REFUSED = {"C1CCC(CC1)C(C2CCCCC2)(C3=CC=CC=C3)C(C4CCCCC4)(C5CCCCC5)C6=CC=CC=C6": SKELETON_REFUSED,
@@ -66,8 +66,8 @@ METAL_DRAWINGS = [("CC(=O)O[Na]", "CC(=O)[O-].[Na+]"), ("CC(=O)O[K]", "CC(=O)[O-
 
 @pytest.mark.parametrize("bonded,salt", METAL_DRAWINGS)
 def test_skeleton_cuts_metal_bonds(bonded, salt):
-    from casmi.chem import metric_key
-    from casmi.structure.skeleton import skeleton_digest
+    from casmi.core.chem import metric_key
+    from casmi.core.structure.skeleton import skeleton_digest
 
     assert metric_key(bonded) == metric_key(salt) is not None
     kernel = [int(_kernel(*_pack_form(s))[0]) for s in (bonded, salt)]
@@ -76,8 +76,8 @@ def test_skeleton_cuts_metal_bonds(bonded, salt):
 
 
 def test_skeleton_of_metal_free_graph_is_certificate_v1():
-    from casmi.structure.certify import SKELETON_BOND, SKELETON_RADIX, certificate, csr_of, digest
-    from casmi.structure.skeleton import skeleton_digest
+    from casmi.core.structure.certify import SKELETON_BOND, SKELETON_RADIX, certificate, csr_of, digest
+    from casmi.core.structure.skeleton import skeleton_digest
 
     for smiles in SMILES[:20]:
         mol = Chem.RemoveHs(Chem.MolFromSmiles(smiles))
@@ -90,8 +90,8 @@ def test_skeleton_of_metal_free_graph_is_certificate_v1():
 
 
 def test_a_digest_store_of_v1_is_refused_though_v1_stores_read_as_v2(tmp_path):
-    from casmi.structure.digests import DigestStore
-    from casmi.structure.skeleton import SAME_AS
+    from casmi.core.structure.digests import DigestStore
+    from casmi.core.structure.skeleton import SAME_AS
 
     assert "certificate-v1" in SAME_AS
     for tag, ok in (("certificate-v1", False), (SKELETON, True)):
@@ -165,8 +165,8 @@ def test_structure_digests_route_copy_and_match_products():
 
 
 def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
-    from casmi.structure import graph
-    from casmi.structure.digests import DigestStore, sids, skeletons
+    from casmi.core.structure import graph
+    from casmi.core.structure.digests import DigestStore, sids, skeletons
 
     graphs = DrawnCache(tmp_path / "graphs")
     monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
@@ -198,8 +198,8 @@ def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
 
 
 def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(tmp_path, monkeypatch):
-    from casmi.structure import graph
-    from casmi.structure.digests import DigestStore, sids
+    from casmi.core.structure import graph
+    from casmi.core.structure.digests import DigestStore, sids
 
     graphs = DrawnCache(tmp_path / "graphs")
     monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
@@ -216,7 +216,7 @@ def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(t
     assert rows.tolist() == list(range(3, 10))
     assert sids([backlog[1]], workers=1).tolist() == [4] and len(store) == 5
     assert store.extend(upto=7, chunk=2, workers=1) == 2 and len(store) == 7
-    from casmi.structure import digests
+    from casmi.core.structure import digests
 
     monkeypatch.setattr(digests, "PART", 1)
     assert store.extend(chunk=2, workers=2) == 3 and len(store) == 10
@@ -230,9 +230,9 @@ def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(t
 
 
 def test_skeletons_read_only_compute_what_the_stores_lack_and_add_nothing(tmp_path, monkeypatch):
-    from casmi.structure import graph
-    from casmi.structure.digests import DigestStore, skeletons
-    from casmi.structure.skeleton import skeleton_digest
+    from casmi.core.structure import graph
+    from casmi.core.structure.digests import DigestStore, skeletons
+    from casmi.core.structure.skeleton import skeleton_digest
 
     graphs = DrawnCache(tmp_path / "graphs")
     monkeypatch.setattr(graph, "graph_cache", lambda: graphs)

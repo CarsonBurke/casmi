@@ -13,9 +13,9 @@ import torch
 import torch.nn.functional as F
 from scipy.stats import spearmanr
 
-from casmi import receipt, usage
-from casmi.ionize.features import PackedGraphs, collate_graphs_numba
-from casmi.ionize.model import (
+from casmi.core import receipt, usage
+from casmi.models.ionize.features import PackedGraphs, collate_graphs_numba
+from casmi.models.ionize.model import (
     ADDUCT_POLARITY,
     CONT_CHANNELS,
     IonizeBayesConfig,

@@ -3,7 +3,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from casmi.inverse import conditional_innovation
+from casmi.models.inverse import conditional_innovation
 
 ARMS = ("full", "restricted", "enriched")
 

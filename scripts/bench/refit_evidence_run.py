@@ -11,8 +11,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from casmi import receipt
-from casmi.cache import locked
+from casmi.core import receipt
+from casmi.core.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
 
 ROOT = Path(__file__).resolve().parents[2]

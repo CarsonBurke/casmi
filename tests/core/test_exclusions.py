@@ -1,10 +1,10 @@
 import polars as pl
 import pytest
 
-from casmi.chem import metric_key
-from casmi.eval import candidates
-from casmi.eval.pool import merge_generated
-from casmi.exclusions import SCHEMA, Exclusions
+from casmi.core.chem import metric_key
+from casmi.core.eval import candidates
+from casmi.core.eval.pool import merge_generated
+from casmi.core.exclusions import SCHEMA, Exclusions
 
 QUERIES = pl.DataFrame({"qid": [0, 1], "molecule_id": ["m0", "m1"]}, schema={"qid": pl.UInt32, "molecule_id": pl.String})
 ACETONE, ENOL, PROPANAL = "CC(=O)C", "C=C(O)C", "CCC=O"

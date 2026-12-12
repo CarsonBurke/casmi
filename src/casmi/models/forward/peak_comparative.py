@@ -1034,7 +1034,7 @@ def _resolve_graph_cache() -> Any | None:
     if os.environ.get("CASMI_CACHE_ROOT"):
         return None
     try:
-        from casmi.structure.graph import graph_cache
+        from casmi.core.structure.graph import graph_cache
 
         gc = graph_cache()
         if gc.root.exists() and len(gc) > 0:
@@ -1149,7 +1149,7 @@ def _featurize_smiles_csr(
     from rdkit import Chem, RDLogger
 
     from casmi.molencoder.model import ATOM_FEAT_DIMS
-    from casmi.structure.graph import drawn_graph
+    from casmi.core.structure.graph import drawn_graph
 
     RDLogger.DisableLog("rdApp.*")
     n = len(unique_smiles)

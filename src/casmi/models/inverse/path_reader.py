@@ -6,8 +6,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from casmi.inverse import cleavage, ion_hazard
-from casmi.inverse.cleavage_two_pack import Batch
+from casmi.models.inverse import cleavage, ion_hazard
+from casmi.models.inverse.cleavage_two_pack import Batch
 
 ARMS = ("independent", "coupled")
 DIM = 16

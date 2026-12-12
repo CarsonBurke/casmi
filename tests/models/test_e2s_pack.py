@@ -6,12 +6,12 @@ from rdkit import Chem
 from structure_cases import drawn_chunk
 from test_e2s_isomers import built  # noqa: F401  (the isomer store fixture)
 
-from casmi.e2s import isomers
-from casmi.e2s.isomers import IsomerStore
-from casmi.e2s.pack import Pack, assemble, build_graphs
-from casmi.generate.products import digests
-from casmi.structure import digests as structure_digests
-from casmi.structure.graph import graph_cache
+from casmi.models.e2s import isomers
+from casmi.models.e2s.isomers import IsomerStore
+from casmi.models.e2s.pack import Pack, assemble, build_graphs
+from casmi.models.generate.products import digests
+from casmi.core.structure import digests as structure_digests
+from casmi.core.structure.graph import graph_cache
 
 
 @pytest.fixture

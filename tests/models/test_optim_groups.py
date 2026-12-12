@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-from casmi.inverse.model import InverseConfig, InverseModel, hidden_matrices, io_matrices
-from casmi.inverse.train import InverseTrainConfig, validate_objective_config
-from casmi.training import lr_at, make_optimizers
+from casmi.models.inverse.model import InverseConfig, InverseModel, hidden_matrices, io_matrices
+from casmi.models.inverse.train import InverseTrainConfig, validate_objective_config
+from casmi.nn.training import lr_at, make_optimizers
 
 SMALL = dict(d_model=32, n_layers=2, n_heads=4, ffn_mult=2, d_embed=16, mol_hidden=64)
 

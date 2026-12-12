@@ -7,16 +7,16 @@ from typing import Any
 import numpy as np
 import torch
 
-from casmi.e2s.kpack import PackedSpectra
-from casmi.forward.physics_v5 import ForwardPhysicsV5
-from casmi.molstore import MolStore
-from casmi.retrieval.precursor_hypotheses import PrecursorHypConfig
-from casmi.v32.c3 import compute_bag_iso_ppm_scores
-from casmi.v32.input import CleanQueryBag
-from casmi.v33.inference import BisectOnOOM
-from casmi.v33.joint_forward_pairformer import pack_mol_scan_instances, score_bag_candidates_differentiable
-from casmi.v33.pass1_io import visit_pass1_chunks
-from casmi.v33.precursor_policy import is_alternative
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.models.forward.physics_v5 import ForwardPhysicsV5
+from casmi.core.molstore import MolStore
+from casmi.models.retrieval.precursor_hypotheses import PrecursorHypConfig
+from casmi.models.v32.c3 import compute_bag_iso_ppm_scores
+from casmi.models.v32.input import CleanQueryBag
+from casmi.models.v33.inference import BisectOnOOM
+from casmi.models.v33.joint_forward_pairformer import pack_mol_scan_instances, score_bag_candidates_differentiable
+from casmi.models.v33.pass1_io import visit_pass1_chunks
+from casmi.models.v33.precursor_policy import is_alternative
 
 _MISSING_LL = -100.0
 

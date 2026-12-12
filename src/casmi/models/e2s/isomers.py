@@ -21,8 +21,8 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi import chem
-from casmi.chem import (
+from casmi.core import chem
+from casmi.core.chem import (
     ELEMENT_INDEX,
     ELEMENT_MASSES,
     ELEMENTS,
@@ -33,14 +33,14 @@ from casmi.chem import (
     metric_key,
     parse_formula,
 )
-from casmi.eval.candidates import label_truth
-from casmi.fingerprint_bits import _bits, _similarity
-from casmi.fingerprint_bits import _popcount as _popcount
-from casmi.holdout import IDENTITY, split_binding
-from casmi.queries import read_queries
-from casmi.receipt import differences, file_digest
-from casmi.structure.digests import skeletons
-from casmi.structure.skeleton import SKELETON, check_skeleton, skeleton_of
+from casmi.core.eval.candidates import label_truth
+from casmi.core.fingerprint_bits import _bits, _similarity
+from casmi.core.fingerprint_bits import _popcount as _popcount
+from casmi.core.holdout import IDENTITY, split_binding
+from casmi.core.queries import read_queries
+from casmi.core.receipt import differences, file_digest
+from casmi.core.structure.digests import skeletons
+from casmi.core.structure.skeleton import SKELETON, check_skeleton, skeleton_of
 
 ROOT = Path(__file__).resolve().parents[4]
 DB = ROOT / "data/db/structures.parquet"

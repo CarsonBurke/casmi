@@ -8,13 +8,13 @@ from test_enveda180 import release, row
 from test_hmdb import mona, sdf, write_zip, xml
 from test_massbank import OPEN, catalog, msp
 
-from casmi import chem
-from casmi.analogs import build_index, search_analogs
-from casmi.data import corpus, enveda180, hmdb, library, library_build
-from casmi.data.massbank import read_release
-from casmi.eval.library import c1_mirrors, eval_library, library_features
-from casmi.exclusions import SCHEMA, Exclusions
-from casmi.spectra import LIB_ALIASES, LIB_INDEX, LIBS, SpectrumStore, build_spectrum_store
+from casmi.core import chem
+from casmi.pipeline.analogs import build_index, search_analogs
+from casmi.core.data import corpus, enveda180, hmdb, library, library_build
+from casmi.core.data.massbank import read_release
+from casmi.core.eval.library import c1_mirrors, eval_library, library_features
+from casmi.core.exclusions import SCHEMA, Exclusions
+from casmi.core.spectra import LIB_ALIASES, LIB_INDEX, LIBS, SpectrumStore, build_spectrum_store
 
 METHYL, ETHYL, PALMITIC = "COC(=O)/C=C/c1ccc(O)cc1", "CCOC(=O)/C=C/c1ccc(O)cc1", "CCCCCCCCCCCCCCCC(=O)O"
 FRAGMENTS = [91.054, 119.049, 147.044]

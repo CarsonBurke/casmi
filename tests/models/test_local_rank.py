@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy.special import logsumexp
 
-from casmi.inverse import local_rank as rule
+from casmi.models.inverse import local_rank as rule
 
 
 def test_source_odds_and_empty_roles():

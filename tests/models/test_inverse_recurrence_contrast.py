@@ -4,8 +4,8 @@ import pytest
 import torch
 from test_inverse_observable_products import _args
 
-from casmi.inverse import recurrence_contrast as model
-from casmi.inverse import scan_marks
+from casmi.models.inverse import recurrence_contrast as model
+from casmi.models.inverse import scan_marks
 
 
 def records():

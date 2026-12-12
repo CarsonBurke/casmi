@@ -8,16 +8,16 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from casmi.forward import cascade as cascade_mod
-from casmi.forward.cascade import _packed_dag_sdpa
-from casmi.forward.physics_v5 import (
+from casmi.models.forward import cascade as cascade_mod
+from casmi.models.forward.cascade import _packed_dag_sdpa
+from casmi.models.forward.physics_v5 import (
     ForwardPhysicsV5,
     PhysicsV5Config,
     spec_denoise_keep_mask,
 )
-from casmi.forward.train import hidden_matrices
-from casmi.specuni.denoise import DenoiseConfig, scan_keep_mask
-from casmi.v8_unify.serve_engines import (
+from casmi.models.forward.train import hidden_matrices
+from casmi.models.specuni.denoise import DenoiseConfig, scan_keep_mask
+from casmi.pipeline.v8_unify.serve_engines import (
     _eb_ppm_aggregate_bag,
     _V5PackedModule,
     is_forward_v5_checkpoint,
@@ -197,7 +197,7 @@ def test_v5_packed_module_parity_and_ppm_tta_permutation_invariance(tmp_path):
     model = ForwardPhysicsV5(cfg).eval()
     batch, matching = _synthetic_batch()
 
-    from casmi.e2s.gpumatch import match as cpu_match
+    from casmi.models.e2s.gpumatch import match as cpu_match
 
     fields, _ = cpu_match(batch | matching, 64, 4)
     inputs = dict(batch) | {

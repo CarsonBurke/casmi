@@ -6,8 +6,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from casmi.fragments import MAX_ATOMS
-from casmi.kernels.gather import segment_pool
+from casmi.core.fragments import MAX_ATOMS
+from casmi.models.kernels.gather import segment_pool
 
 
 def oriented_cut_codes(indexed: Mapping[str, torch.Tensor]) -> torch.Tensor:

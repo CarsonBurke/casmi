@@ -4,7 +4,7 @@ import torch
 from test_inverse_charge_tree import words
 from test_inverse_observable_products import _args
 
-from casmi.inverse import charge_flux, charge_reader, charge_tree, conditional_innovation, trajectory_site
+from casmi.models.inverse import charge_flux, charge_reader, charge_tree, conditional_innovation, trajectory_site
 
 
 def measurement():

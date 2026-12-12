@@ -6,16 +6,16 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.chem import ELEMENTS
-from casmi.forward.data import N_CARRIER, N_H, N_LOSS
-from casmi.kernels.gather import gather, segment_amax, segment_pool
-from casmi.molstore import MAX_K
-from casmi.omni.contracts import EdgeTable
-from casmi.omni.readout import Responsibilities
+from casmi.core.chem import ELEMENTS
+from casmi.models.forward.data import N_CARRIER, N_H, N_LOSS
+from casmi.models.kernels.gather import gather, segment_amax, segment_pool
+from casmi.core.molstore import MAX_K
+from casmi.models.omni.contracts import EdgeTable
+from casmi.models.omni.readout import Responsibilities
 
 if TYPE_CHECKING:
-    from casmi.isoformer.backbone import BackboneOut
-    from casmi.isoformer.model import PeakBag
+    from casmi.models.isoformer.backbone import BackboneOut
+    from casmi.models.isoformer.model import PeakBag
 
 SCAN_FEATURES = 8
 POSTERIOR_FEATURES = 4

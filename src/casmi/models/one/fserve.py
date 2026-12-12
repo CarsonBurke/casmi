@@ -11,18 +11,18 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.cuda_graph import compiled as compile_fn
-from casmi.one import fdata, fread
+from casmi.nn.cuda_graph import compiled as compile_fn
+from casmi.models.one import fdata, fread
 
 MAX_PEAKS, POWER = 128, 0.5
 KEYS = ["qid", "ik14"]
 
 
 def load(path: Path, device: torch.device) -> tuple[torch.nn.Module, int]:
-    from casmi.one.forward import ForwardConfig
-    from casmi.one.ftrain import FModel
-    from casmi.one.trunk import TrunkConfig
-    from casmi.training import ema_weights
+    from casmi.models.one.forward import ForwardConfig
+    from casmi.models.one.ftrain import FModel
+    from casmi.models.one.trunk import TrunkConfig
+    from casmi.nn.training import ema_weights
 
     saved = torch.load(path, mmap=True, map_location="cpu", weights_only=True)
     model = FModel(TrunkConfig(**saved["recipe"]["model"]), ForwardConfig(**saved["recipe"]["forward"]))
@@ -44,10 +44,10 @@ def export(run: Path, out: Path) -> dict:
 
 
 def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, workers: int) -> tuple[pl.DataFrame, dict]:
-    from casmi.e2s.kgroups import records
-    from casmi.e2s.kpack import PackedSpectra
-    from casmi.molstore import MolStore, mol_cache
-    from casmi.one.ftrain import supported
+    from casmi.models.e2s.kgroups import records
+    from casmi.models.e2s.kpack import PackedSpectra
+    from casmi.core.molstore import MolStore, mol_cache
+    from casmi.models.one.ftrain import supported
 
     tic = time.monotonic()
     work.mkdir(parents=True, exist_ok=True)
@@ -80,10 +80,10 @@ def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, work
 
 @torch.no_grad()
 def read(work: Path, model: torch.nn.Module, device: torch.device, workers: int) -> tuple[np.ndarray, dict]:
-    from casmi.device import amp_dtype
-    from casmi.molstore import MolStore, mol_cache
-    from casmi.one.fread_runtime import batch_loader, instance_arrays, raw_functions, wire_graphs
-    from casmi.one.ftrain import read_fn, to_device
+    from casmi.core.device import amp_dtype
+    from casmi.core.molstore import MolStore, mol_cache
+    from casmi.models.one.fread_runtime import batch_loader, instance_arrays, raw_functions, wire_graphs
+    from casmi.models.one.ftrain import read_fn, to_device
 
     tic = time.monotonic()
     torch.set_float32_matmul_precision("high")

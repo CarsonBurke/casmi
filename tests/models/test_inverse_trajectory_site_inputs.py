@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi.inverse import trajectory_site_inputs as op
+from casmi.models.inverse import trajectory_site_inputs as op
 
 
 def example():

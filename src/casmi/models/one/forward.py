@@ -7,9 +7,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.denovo.model import count_features
-from casmi.forward.data import ITEMS, N_PEAK_FEATURES
-from casmi.spectra import LIB_INDEX, LIBS
+from casmi.models.denovo.model import count_features
+from casmi.models.forward.data import ITEMS, N_PEAK_FEATURES
+from casmi.core.spectra import LIB_INDEX, LIBS
 
 N_ELEMENTS = 16
 N_LIBS = len(LIBS)

@@ -13,8 +13,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from casmi.chem import ELECTRON, formula_mass, parse_formula
-from casmi.v32.input import CleanQueryBag, load_test_bags
+from casmi.core.chem import ELECTRON, formula_mass, parse_formula
+from casmi.models.v32.input import CleanQueryBag, load_test_bags
 
 RECEIPT_SHA256 = "bc7e722b36bea61ad8dd2b40dcf9bfd04816b0324f89cfc1764ecb4f08fb0998"
 TEST_SHA256 = "5dc3249ff6d79ea3a84676e20cbc040b19e3ec06a0ed3c131ca6382b32d55d92"
@@ -43,7 +43,7 @@ def _checked(path: Path, sha: str) -> Path:
 
 
 def _bag_hash(bags: Sequence[CleanQueryBag]) -> bytes:
-    from casmi.v33.serve_pipeline import _hash_value
+    from casmi.models.v33.serve_pipeline import _hash_value
 
     h = hashlib.sha256()
     _hash_value(h, tuple(bags))

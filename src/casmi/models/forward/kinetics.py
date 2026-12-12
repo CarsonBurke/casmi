@@ -8,9 +8,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS, adduct_carrier, parse_adduct
-from casmi.data.domains import DOMAINS
-from casmi.e2s.gpumatch import (
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS, adduct_carrier, parse_adduct
+from casmi.core.data.domains import DOMAINS
+from casmi.models.e2s.gpumatch import (
     COL_ALL,
     COL_CARRIER,
     COL_EITHER,
@@ -20,17 +20,17 @@ from casmi.e2s.gpumatch import (
     item_mz,
     item_table,
 )
-from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
-from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
-from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, cap_stats, merge_cap
-from casmi.forward.peak_mass import bright_absence, retained_peak_mass
-from casmi.forward.physics_v5 import _inv_softplus, grass_safe_weights, safe_row_lse, segment_lse_1d
-from casmi.kernels import kinetic_rows
-from casmi.kernels.gather import gather, segment_amax, segment_pool
-from casmi.kernels.item_presence import item_presence
-from casmi.kernels.kinetic_rows import FLOOR, kinetic_row_logits
-from casmi.kernels.match_lik import match_likelihood
-from casmi.spectra import MAX_CE_VALUES
+from casmi.models.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
+from casmi.models.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
+from casmi.models.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, cap_stats, merge_cap
+from casmi.models.forward.peak_mass import bright_absence, retained_peak_mass
+from casmi.models.forward.physics_v5 import _inv_softplus, grass_safe_weights, safe_row_lse, segment_lse_1d
+from casmi.models.kernels import kinetic_rows
+from casmi.models.kernels.gather import gather, segment_amax, segment_pool
+from casmi.models.kernels.item_presence import item_presence
+from casmi.models.kernels.kinetic_rows import FLOOR, kinetic_row_logits
+from casmi.models.kernels.match_lik import match_likelihood
+from casmi.core.spectra import MAX_CE_VALUES
 
 ADDUCT_CLASSES = ("protonated", "metal", "solvent", "deprotonated", "anion")
 METALS = frozenset({"Li", "Na", "K", "Rb", "Cs"})

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from rdkit import Chem
 
-from casmi.fragments import cut_labels, enumerate_fragments, mol_graph
+from casmi.core.fragments import cut_labels, enumerate_fragments, mol_graph
 
 SMILES = ["CCOC(=O)CN", "c1ccccc1CO", "C1CCC2CCCCC2C1", "C1CCC12CCCC2", "C1CC2CCC1C2", "OC1C2CC3CC1CC(C2)C3",
           "CC(=O)[O-].[Na+]", "c1ccc2[nH]ccc2c1"]

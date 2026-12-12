@@ -76,7 +76,7 @@ class Exclusions:
     def absent_rows(self, rows: pl.DataFrame, workers: int) -> pl.Series:
         if self.absent.is_empty() or rows.is_empty():
             return pl.Series("absent", [False] * rows.height, pl.Boolean)
-        from casmi.eval.candidates import label_truth
+        from casmi.core.eval.candidates import label_truth
 
         truth = self.absent.select(pl.col("qid").cast(rows.schema["qid"]), pl.col("key").alias("true_key"),
                                    pl.col("formula").alias("true_formula"), pl.col("smiles").alias("true_smiles"))

@@ -4,8 +4,8 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.inverse.ranking import ShortlistEval
-from casmi.spectra import LIB_INDEX
+from casmi.models.inverse.ranking import ShortlistEval
+from casmi.core.spectra import LIB_INDEX
 
 
 def test_acquisitions_average_joint_before_query_macro(monkeypatch):

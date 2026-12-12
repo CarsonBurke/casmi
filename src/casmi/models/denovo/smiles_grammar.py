@@ -4,7 +4,7 @@ import numpy as np
 import torch
 from rdkit import Chem
 
-from casmi.denovo.tokens import Vocab, token_element
+from casmi.models.denovo.tokens import Vocab, token_element
 
 _ORDINARY_CAP = 12
 _AROMATIC_CAP = 8

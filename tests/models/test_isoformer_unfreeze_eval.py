@@ -4,19 +4,19 @@ import polars as pl
 import pytest
 import torch
 
-from casmi.forward.model import ForwardConfig
-from casmi.isoformer.backbone import backbone_trainable_parameters
-from casmi.isoformer.eval import (
+from casmi.models.forward.model import ForwardConfig
+from casmi.models.isoformer.backbone import backbone_trainable_parameters
+from casmi.models.isoformer.eval import (
     _build_full_ctx_selection,
     _select_fixed_context,
     load_isoformer,
     load_scoring_models,
 )
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig
-from casmi.isoformer.serve import _scoring_models
-from casmi.omni.model import OmniConfig, OmniModel
-from casmi.omni.train import _omni_record
-from casmi.receipt import file_digest
+from casmi.models.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.models.isoformer.serve import _scoring_models
+from casmi.models.omni.model import OmniConfig, OmniModel
+from casmi.models.omni.train import _omni_record
+from casmi.core.receipt import file_digest
 
 CPU = torch.device("cpu")
 
@@ -167,7 +167,7 @@ def test_joint_checkpoint_rejects_invalid_overlay(tmp_path, weights, defect):
 
 
 def test_native_physics_overlay_restores_the_added_head_from_exact_v4(tmp_path, weights):
-    from casmi.isoformer.backbone import attach_energy_pathways
+    from casmi.models.isoformer.backbone import attach_energy_pathways
 
     omni, base, payload = weights
     original = {name: p.detach().clone() for name, p in omni.named_parameters()}

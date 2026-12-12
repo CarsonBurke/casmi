@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import selection_work as work
+from casmi.models.inverse import selection_work as work
 
 
 def test_best_relief_per_unit_credit():

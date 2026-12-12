@@ -2,7 +2,7 @@ from itertools import product
 
 import torch
 
-from casmi.inverse import poly_oracle
+from casmi.models.inverse import poly_oracle
 
 
 def _rows(phase, charge, keep, parent, exchange, hydrogen):

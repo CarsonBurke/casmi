@@ -6,10 +6,10 @@ import pytest
 import torch
 from torch import nn
 
-from casmi.forward import train as forward_train
-from casmi.holdout import ROOT, binding_changes, held_out_keys, key_digest, require_kept_from, split_binding
-from casmi.inverse import pretrain
-from casmi.inverse.train import InverseTrainConfig, init_graph_tower, kept_from, trained_negatives
+from casmi.models.forward import train as forward_train
+from casmi.core.holdout import ROOT, binding_changes, held_out_keys, key_digest, require_kept_from, split_binding
+from casmi.models.inverse import pretrain
+from casmi.models.inverse.train import InverseTrainConfig, init_graph_tower, kept_from, trained_negatives
 
 
 def write_split(path, held_out=(1, 3), queries=("KEYB", "KEYD", "KEYE")):

@@ -6,11 +6,11 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 import numpy as np
 import torch
 
-from casmi.chem import ELEMENTS
-from casmi.e2s.gpumatch import segments
-from casmi.e2s.ktrain import KShape
-from casmi.forward.data import ITEMS
-from casmi.forward.kinetics import (  # noqa: F401
+from casmi.core.chem import ELEMENTS
+from casmi.models.e2s.gpumatch import segments
+from casmi.models.e2s.ktrain import KShape
+from casmi.models.forward.data import ITEMS
+from casmi.models.forward.kinetics import (  # noqa: F401
     ADDUCT_CLASSES,
     CLASS_OUT,
     N_ENERGIES,
@@ -18,10 +18,10 @@ from casmi.forward.kinetics import (  # noqa: F401
     RHO_KNOTS,
     ROW_TERMS,
 )
-from casmi.forward.peak_mass import PeakMass
+from casmi.models.forward.peak_mass import PeakMass
 
 if TYPE_CHECKING:
-    from casmi.omni.readout import ListInputs
+    from casmi.models.omni.readout import ListInputs
 
 PEAK_POWER = 0.5
 DROP_BITS = {"domain": 2, "adduct": 4}

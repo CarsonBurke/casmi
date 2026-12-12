@@ -5,9 +5,9 @@ from functools import lru_cache
 import numpy as np
 from numba import njit
 
-from casmi import chem
-from casmi.inverse import observed_search as search
-from casmi.physics import precursor_iso_ppm as iso
+from casmi.core import chem
+from casmi.models.inverse import observed_search as search
+from casmi.models.physics import precursor_iso_ppm as iso
 
 MASSES = chem.ELEMENT_MASSES
 ELECTRON = chem.ELECTRON

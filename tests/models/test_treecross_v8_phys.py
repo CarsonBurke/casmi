@@ -3,9 +3,9 @@ from dataclasses import replace
 import torch
 from test_treecross import _synthetic_batch, _tiny_cfg
 
-from casmi.inverse.annotate import A_MATCHED
-from casmi.treecross.losses import compute_treecross_loss
-from casmi.treecross.model import (
+from casmi.models.inverse.annotate import A_MATCHED
+from casmi.models.treecross.losses import compute_treecross_loss
+from casmi.models.treecross.model import (
     TreeCrossConfig,
     TreeCrossFormer,
     _apply_dead_scan_veto,

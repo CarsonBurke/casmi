@@ -8,9 +8,9 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from casmi.inverse.annotate import N_ELEMENTS
-from casmi.inverse.data import InverseShape
-from casmi.inverse.objectives import (
+from casmi.models.inverse.annotate import N_ELEMENTS
+from casmi.models.inverse.data import InverseShape
+from casmi.models.inverse.objectives import (
     SIGReg,
     adjusted_logits,
     negative_probability_mass,
@@ -18,7 +18,7 @@ from casmi.inverse.objectives import (
     singular_participation,
     supervised_contrastive_loss,
 )
-from casmi.inverse.train import (
+from casmi.models.inverse.train import (
     OBJECTIVE_DEFAULTS,
     InverseTrainConfig,
     canonical_objective_config,
@@ -315,10 +315,10 @@ def test_invalid_objective_config_fails_before_any_neural_execution(name, value)
 def test_cuda_raw_api_and_actual_graph_sigreg_rng_replay(graph_tower):
     from functools import partial
 
-    from casmi.cuda_graph import StaticBatch
-    from casmi.inverse.model import InverseConfig, InverseModel, hidden_matrices
-    from casmi.inverse.train import ContrastiveStep, InverseTrainConfig
-    from casmi.training import make_optimizers, set_lr_scale
+    from casmi.nn.cuda_graph import StaticBatch
+    from casmi.models.inverse.model import InverseConfig, InverseModel, hidden_matrices
+    from casmi.models.inverse.train import ContrastiveStep, InverseTrainConfig
+    from casmi.nn.training import make_optimizers, set_lr_scale
 
     assert torch.cuda.is_available()
     shape = InverseShape(
@@ -352,8 +352,8 @@ def test_cuda_raw_api_and_actual_graph_sigreg_rng_replay(graph_tower):
     v["fp_val"][:9] = 1
     v["fp_row"][:9] = np.arange(9)
     if graph_tower:
-        from casmi.inverse.data import pack_first_fit
-        from casmi.molgraph import GraphStore, encode, pack_graphs, reset_graphs
+        from casmi.models.inverse.data import pack_first_fit
+        from casmi.core.molgraph import GraphStore, encode, pack_graphs, reset_graphs
 
         records = [
             encode(smiles) for smiles in ["CO", "CC", "CN", "CCO", "CCC", "CCN", "CCCO", "CCCC", "CCCN"]

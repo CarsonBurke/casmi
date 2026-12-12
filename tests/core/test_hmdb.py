@@ -6,8 +6,8 @@ import pytest
 from rdkit import Chem
 from test_massbank import OPEN, catalog, msp, record
 
-from casmi.data import hmdb
-from casmi.data.massbank import read_release
+from casmi.core.data import hmdb
+from casmi.core.data.massbank import read_release
 
 METHYL = "COC(=O)/C=C/c1ccc(O)cc1"
 ETHYL = "CCOC(=O)/C=C/c1ccc(O)cc1"

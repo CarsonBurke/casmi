@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-from casmi.data import switch_decoys as sd
-from casmi.generate.switch import expand, fingerprint, from_smiles, wl_hash
+from casmi.core.data import switch_decoys as sd
+from casmi.models.generate.switch import expand, fingerprint, from_smiles, wl_hash
 
 SMILES = "CC(=O)OCC1=CC=CC=C1"
 
@@ -60,7 +60,7 @@ def test_select_drops_the_owner_key_and_duplicates_and_caps_each_owner():
 
 
 def test_owner_bits_one_row_per_key_ascending():
-    from casmi.inverse.data import key_hash
+    from casmi.models.inverse.data import key_hash
 
     own = pl.DataFrame({"mol_id": [3, 5, 9], "key": ["A", "B", "A"]})
     packed = np.array([[9], [5], [3]], np.uint8)
@@ -74,9 +74,9 @@ def test_run_excludes_the_truths_neighbourhoods_and_candidates_end_to_end(tmp_pa
     import argparse
     from types import SimpleNamespace
 
-    import casmi.inverse.data
-    import casmi.molgraph
-    from casmi.chem import metric_keys
+    import casmi.models.inverse.data
+    import casmi.core.molgraph
+    from casmi.core.chem import metric_keys
 
     owner, truth = SMILES, "CCOC(=O)CC1=CC=CC=C1"
     neighbours = sd.neighbour_smiles([truth])
@@ -89,8 +89,8 @@ def test_run_excludes_the_truths_neighbourhoods_and_candidates_end_to_end(tmp_pa
     pl.DataFrame({"mol_id": [2]}).write_parquet(tmp_path / "truths.parquet")
     pl.DataFrame({"smiles": [cand]}).write_parquet(tmp_path / "cands.parquet")
     monkeypatch.setattr(sd, "STRUCTURES", tmp_path / "corpus.parquet")
-    monkeypatch.setattr(casmi.inverse.data, "build_fp_store", lambda *a, **k: None)
-    monkeypatch.setattr(casmi.molgraph, "graph_cache", lambda: SimpleNamespace(rows=lambda *a, **k: None))
+    monkeypatch.setattr(casmi.models.inverse.data, "build_fp_store", lambda *a, **k: None)
+    monkeypatch.setattr(casmi.core.molgraph, "graph_cache", lambda: SimpleNamespace(rows=lambda *a, **k: None))
     args = argparse.Namespace(owners=tmp_path / "owners.parquet", exclude_neighbours=tmp_path / "truths.parquet",
                               exclude_rows=tmp_path / "cands.parquet", out=tmp_path / "switch1",
                               bits=tmp_path / "bits.npz", per_mol=40, workers=1, seed=0)
@@ -104,7 +104,7 @@ def test_run_excludes_the_truths_neighbourhoods_and_candidates_end_to_end(tmp_pa
     assert not got & banned
     assert out["key"].drop_nulls().is_in(list(got)).all()
     bits = np.load(tmp_path / "bits.npz")
-    from casmi.inverse.data import key_hash
+    from casmi.models.inverse.data import key_hash
     assert bits["hash"].tolist() == [key_hash(keys[0])] and bits["packed"].shape == (1, 256)
 
 

@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.fingerprint_bits import _bits, _popcount
-from casmi.inverse.fingerprint import FP_MORGAN
+from casmi.core.fingerprint_bits import _bits, _popcount
+from casmi.models.inverse.fingerprint import FP_MORGAN
 
 TOP_NEIGHBORS = 5
 

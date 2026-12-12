@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi import chem
-from casmi.inverse import observed_search_lattice as lattice
+from casmi.core import chem
+from casmi.models.inverse import observed_search_lattice as lattice
 
 
 def run(formulas, name, mz, precursor, intensity=None):

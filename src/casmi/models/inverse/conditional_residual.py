@@ -6,7 +6,7 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
-from casmi.inverse import residual_kernel
+from casmi.models.inverse import residual_kernel
 
 CHANNELS = ("count", "uniform", "common", "rare", "prevalence", "local", "regional", "global")
 STATIC = 5

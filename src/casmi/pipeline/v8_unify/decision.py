@@ -10,9 +10,9 @@ import numpy as np
 import polars as pl
 from scipy.optimize import minimize
 
-from casmi.absent import slotfill
-from casmi.v8_unify import assert_no_forbidden_features
-from casmi.v8_unify.replay import within_formula_reorder_slots
+from casmi.models.absent import slotfill
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
+from casmi.pipeline.v8_unify.replay import within_formula_reorder_slots
 
 CORE_PHYSICS_COLS: tuple[str, ...] = (
     "e2e_score",
@@ -3217,7 +3217,7 @@ def load_bundle(path: Path) -> UnifiedBundle:
     disp_raw = raw.get("displacement_policy")
     disp_cfg = None
     if isinstance(disp_raw, dict):
-        from casmi.v8_unify.displacement import Top25DisplacementConfig
+        from casmi.pipeline.v8_unify.displacement import Top25DisplacementConfig
 
         disp_cfg = Top25DisplacementConfig.from_dict(disp_raw)
     return UnifiedBundle(
@@ -3640,7 +3640,7 @@ def prepare_slot_fill_with_scored_slate(
     strict_required_engines: bool = True,
     context: str = "v11-unify-serve",
 ) -> tuple[pl.DataFrame, dict[str, str], str, int, int]:
-    from casmi.v8_unify.replay import resolve_metric_keys
+    from casmi.pipeline.v8_unify.replay import resolve_metric_keys
 
     assert_no_forbidden_features(full_slots.columns, context=f"{context}-slots")
     assert_no_forbidden_features(scored_slate.columns, context=f"{context}-slate")
@@ -3709,9 +3709,9 @@ def prepare_slot_fill_with_scored_slate(
     if can_use_mk:
         import hashlib
 
-        from casmi import compile_cache
-        from casmi.structure.composition import composition_rings
-        from casmi.structure.digests import skeletons
+        from casmi.core import compile_cache
+        from casmi.core.structure.composition import composition_rings
+        from casmi.core.structure.digests import skeletons
 
         slate_qids = sorted(int(q) for q in slate["qid"].unique().to_list()) if not slate.is_empty() else []
         use_skeleton_gate = "smiles" in slate.columns
@@ -3921,7 +3921,7 @@ def score_v11_unify_on_slot_fill(
     use_e2e_p_absent: bool | None = None,
     strict_required_engines: bool = True,
 ) -> tuple[pl.DataFrame, np.ndarray, dict]:
-    from casmi.v8_unify.replay import issue_top25_from_scores
+    from casmi.pipeline.v8_unify.replay import issue_top25_from_scores
 
     assert_no_forbidden_features(full_slots.columns, context="v11-unify-serve-slots")
     assert_no_forbidden_features(scored_slate.columns, context="v11-unify-serve-slate")

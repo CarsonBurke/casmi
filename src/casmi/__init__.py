@@ -3,11 +3,7 @@ import sys
 import warnings
 from pathlib import Path
 
-from casmi import _moved
-
-_moved.install()
-
-from casmi import compile_cache, numba_cache  # noqa: E402
+from casmi.core import compile_cache, numba_cache
 
 
 def _check_tree() -> None:

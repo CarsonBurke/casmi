@@ -13,8 +13,8 @@ import torch.nn.functional as F
 from torch.nn.attention.flex_attention import flex_attention as _flex_attention
 from torch.utils.checkpoint import checkpoint as _grad_checkpoint
 
-from casmi.optim import Muon, _muon_update, _normuon_update
-from casmi.v33.bilateral_packer import (
+from casmi.nn.optim import Muon, _muon_update, _normuon_update
+from casmi.models.v33.bilateral_packer import (
     ATTRIB_DIM,
     DEFAULT_MAX_ABSENT_PEAKS,
     DEFAULT_MAX_OBS_PEAKS,
@@ -22,8 +22,8 @@ from casmi.v33.bilateral_packer import (
     PEAK_STATIC_DIM,
     TMPL_PEAK_FEAT_DIM,
 )
-from casmi.v33.cleavage import CleavageExchange, CleavageInput
-from casmi.v33.source_odds import CalibratedSource, SourceOdds
+from casmi.models.v33.cleavage import CleavageExchange, CleavageInput
+from casmi.models.v33.source_odds import CalibratedSource, SourceOdds
 
 EXACT_DELTA_M_SPACINGS: tuple[float, ...] = (
     0.000000,
@@ -2355,7 +2355,7 @@ def _eval_ranking_metrics(
     same_formula: np.ndarray,
     target: np.ndarray,
 ) -> dict[str, float]:
-    from casmi.metric import grouped_rr, place
+    from casmi.core.metric import grouped_rr, place
 
     n, width = scores.shape
     if not n or not width:

@@ -7,14 +7,14 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.aligned.annotate import ALTS
-from casmi.aligned.writer import ABSENT, ENERGY_BANDS, MassFeatures
-from casmi.chem import ELEMENT_MASSES, ELEMENTS
-from casmi.denovo.model import count_features
-from casmi.inverse.annotate import MAX_MATCHES
-from casmi.one.graphs import BOND_MASK, N_BOND, NODE_CLASSES
-from casmi.spectra import MAX_CE_VALUES
-from casmi.transformer import ReLU2, TransformerBlock
+from casmi.models.aligned.annotate import ALTS
+from casmi.models.aligned.writer import ABSENT, ENERGY_BANDS, MassFeatures
+from casmi.core.chem import ELEMENT_MASSES, ELEMENTS
+from casmi.models.denovo.model import count_features
+from casmi.models.inverse.annotate import MAX_MATCHES
+from casmi.models.one.graphs import BOND_MASK, N_BOND, NODE_CLASSES
+from casmi.core.spectra import MAX_CE_VALUES
+from casmi.nn.transformer import ReLU2, TransformerBlock
 
 N_ELEMENTS = len(ELEMENTS)
 SELF_PAIR = BOND_MASK + 1

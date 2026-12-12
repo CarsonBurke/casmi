@@ -14,21 +14,21 @@ import torch
 from sklearn.metrics import roc_auc_score
 from torch.utils.data import DataLoader
 
-from casmi import receipt
-from casmi.batchbuf import views
-from casmi.checkpoint import save_atomic
-from casmi.compile_cache import grant
-from casmi.cuda_graph import use_expandable_segments
-from casmi.device import require_fp32_matmul
-from casmi.e2s.ktrain import CostTables
-from casmi.isoformer.backbone import BACKBONE_MODES, extract_backbone, load_frozen_omni
-from casmi.isoformer.checkpoints import (
+from casmi.core import receipt
+from casmi.nn.batchbuf import views
+from casmi.nn.checkpoint import save_atomic
+from casmi.core.compile_cache import grant
+from casmi.nn.cuda_graph import use_expandable_segments
+from casmi.core.device import require_fp32_matmul
+from casmi.models.e2s.ktrain import CostTables
+from casmi.models.isoformer.backbone import BACKBONE_MODES, extract_backbone, load_frozen_omni
+from casmi.models.isoformer.checkpoints import (
     checkpoint_digest,
     load_checkpoint,
     require_frozen_backbone,
     row_context_metadata,
 )
-from casmi.isoformer.data import (
+from casmi.models.isoformer.data import (
     KSEL,
     ROOT,
     PrecomputedBagCPU,
@@ -37,9 +37,9 @@ from casmi.isoformer.data import (
     load_kmine2_splits,
     transfer_precomputed,
 )
-from casmi.isoformer.intensity import truth_instance_mask
-from casmi.isoformer.library_data import LibrarySidecar
-from casmi.isoformer.loss import (
+from casmi.models.isoformer.intensity import truth_instance_mask
+from casmi.models.isoformer.library_data import LibrarySidecar
+from casmi.models.isoformer.loss import (
     contrastive_s2_loss,
     intensity_aux_loss,
     isoformer_loss,
@@ -48,16 +48,16 @@ from casmi.isoformer.loss import (
     s3_r_iso_perm_loss,
     stage3_bag_loss,
 )
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
-from casmi.isoformer.stage3 import stage3_binding
-from casmi.isoformer.stage3_data import (
+from casmi.models.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
+from casmi.models.isoformer.stage3 import stage3_binding
+from casmi.models.isoformer.stage3_data import (
     Stage3BagDataset,
     Stage3MetaBatch,
     Stage3Pack,
     load_stage3_splits,
     transfer_s3_meta,
 )
-from casmi.isoformer.train import (
+from casmi.models.isoformer.train import (
     TrainConfig,
     UnitBatchDataset,
     _backbone_payload,
@@ -74,11 +74,11 @@ from casmi.isoformer.train import (
     _verified_backbone_digest,
     evaluate_val,
 )
-from casmi.omni.contracts import OmniShape
-from casmi.omni.contracts import units as native_units
-from casmi.omni.data import unit_instances
-from casmi.omni.model import mask_ce_by_query
-from casmi.training import EMA, GraphedUpdate, anchored_l2, device_lrs, ema_decay, lr_at, require_saved_order
+from casmi.models.omni.contracts import OmniShape
+from casmi.models.omni.contracts import units as native_units
+from casmi.models.omni.data import unit_instances
+from casmi.models.omni.model import mask_ce_by_query
+from casmi.nn.training import EMA, GraphedUpdate, anchored_l2, device_lrs, ema_decay, lr_at, require_saved_order
 
 
 @dataclass
@@ -693,7 +693,7 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
     stage_inputs = staged["inputs"]
     fit, development = _s3_geometry(train), _s3_geometry(val)
     if "backbone_checkpoint" in stage_inputs:
-        from casmi.spectra import CORPUS
+        from casmi.core.spectra import CORPUS
 
         raw = CORPUS / "spectra_store" if raw_spectra_store is None else raw_spectra_store
         if (stage_inputs["backbone_checkpoint"]["sha256"] != sha
@@ -1163,7 +1163,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
     carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
     fp_sidecar = None
     if cfg.fp_sidecar:
-        from casmi.isoformer.fp_sidecar import FpSidecar
+        from casmi.models.isoformer.fp_sidecar import FpSidecar
 
         fp_sidecar = FpSidecar(Path(cfg.fp_sidecar))
 
@@ -1609,7 +1609,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--intensity-physics", action="store_true",
                         help="enable continuous MS2 peak-intensity residuals, full-spectrum distribution matching & competitor readout")
         sp.add_argument("--conserved-peak-mass", action="store_true",
-                        help="use exact isotope-item conserved projected peak mass & JSD (`casmi.forward.peak_mass`)")
+                        help="use exact isotope-item conserved projected peak mass & JSD (`casmi.models.forward.peak_mass`)")
         sp.add_argument("--int-aux-weight", type=float, default=0.0,
                         help="auxiliary pure-spectral CE (+ S2 donor-centred gauge) on s_int (requires --intensity-physics)")
         sp.add_argument("--gen-loss-weight", type=float, default=0.0,

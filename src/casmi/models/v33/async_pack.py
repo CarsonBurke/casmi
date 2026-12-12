@@ -11,20 +11,20 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
-from casmi.cache import random_access
-from casmi.cache import read_ahead as read_ahead_rows
-from casmi.compile_cache import grant
-from casmi.e2s.kpack import (
+from casmi.core.cache import random_access
+from casmi.core.cache import read_ahead as read_ahead_rows
+from casmi.core.compile_cache import grant
+from casmi.models.e2s.kpack import (
     CODE_GROUP,
     GROUP_OF,
     PackedSpectra,
     _copy_rows,
 )
-from casmi.molstore import COLUMNS, MolStore
-from casmi.v33.bilateral_packer import pack_templates
-from casmi.v33.bilateral_pairformer import BilateralPairformerConfig
-from casmi.v33.instance_packing import InstanceBuffer, instance_indices, prepare_instance_buffer
-from casmi.v33.joint_forward_pairformer import (
+from casmi.core.molstore import COLUMNS, MolStore
+from casmi.models.v33.bilateral_packer import pack_templates
+from casmi.models.v33.bilateral_pairformer import BilateralPairformerConfig
+from casmi.models.v33.instance_packing import InstanceBuffer, instance_indices, prepare_instance_buffer
+from casmi.models.v33.joint_forward_pairformer import (
     JointBagSpec,
     JointForwardPairformerConfig,
     MolGroupSizeCache,
@@ -35,7 +35,7 @@ from casmi.v33.joint_forward_pairformer import (
 )
 
 if TYPE_CHECKING:
-    from casmi.v33.frozen_grid import FrozenHit, FrozenReader
+    from casmi.models.v33.frozen_grid import FrozenHit, FrozenReader
 
 _CACHE_LOCK_GUARD = threading.Lock()
 

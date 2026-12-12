@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.isoformer.library_peaks import Ion, align_reference
+from casmi.models.isoformer.library_peaks import Ion, align_reference
 
 
 def test_alignment_keeps_native_local_indices_and_measured_shift():

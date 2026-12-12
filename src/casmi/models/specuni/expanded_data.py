@@ -9,9 +9,9 @@ import numpy as np
 import pyarrow.parquet as pq
 from numba import njit, prange
 
-from casmi.data.domains import DOMAINS
-from casmi.e2s.kpack import PackedSpectra
-from casmi.specuni.data import DOMAIN_REBALANCE_WEIGHTS, ROOT
+from casmi.core.data.domains import DOMAINS
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.models.specuni.data import DOMAIN_REBALANCE_WEIGHTS, ROOT
 
 TANIMOTO_HARD_K = 24
 DEFAULT_TANIMOTO_HARD_DIR = Path("data/cache/specuni_tanimoto_hard_v4_k24")
@@ -169,10 +169,10 @@ def build_tanimoto_hard_index(
     import pyarrow as pa
     import pyarrow.compute as pc
 
-    from casmi.cache import FingerprintCache
-    from casmi.inverse.catalogue import _morgan_chunk
-    from casmi.isoformer.querynet import pack_morgan
-    from casmi.treecross.bienc import _build_strict_v4_blocked
+    from casmi.core.cache import FingerprintCache
+    from casmi.models.inverse.catalogue import _morgan_chunk
+    from casmi.models.isoformer.querynet import pack_morgan
+    from casmi.models.treecross.bienc import _build_strict_v4_blocked
 
     t0 = time.monotonic()
     root = Path(root)
@@ -564,9 +564,9 @@ class V4ExpandedBagSource:
         import pyarrow as pa
         import pyarrow.compute as pc
 
-        from casmi.chem import formula_mass as chem_formula_mass
-        from casmi.chem import parse_formula as chem_parse_formula
-        from casmi.treecross.bienc import _build_strict_v4_blocked
+        from casmi.core.chem import formula_mass as chem_formula_mass
+        from casmi.core.chem import parse_formula as chem_parse_formula
+        from casmi.models.treecross.bienc import _build_strict_v4_blocked
 
         t0 = time.monotonic()
         root = Path(root)
@@ -1121,7 +1121,7 @@ def _v4_blocked_closure_sha256(blocked_keys: frozenset[str] | set[str]) -> str:
 
 
 def load_verified_h2_library_embargo_mask(root: Path = ROOT) -> tuple[np.ndarray, dict]:
-    from casmi.specworld.data import check_unsealed
+    from casmi.models.specworld.data import check_unsealed
 
     data = Path(root) / "data"
     st_path = check_unsealed(data / "library_open_v2/structures.parquet")
@@ -1198,7 +1198,7 @@ def expand_h2_alias_closure(
 def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
     import polars as pl
 
-    from casmi.specworld.data import check_unsealed
+    from casmi.models.specworld.data import check_unsealed
 
     h2_drop, base_rec = load_verified_h2_library_embargo_mask(root)
     st_path = check_unsealed(Path(root) / "data/library_open_v2/structures.parquet")
@@ -1222,9 +1222,9 @@ def load_h2_embargo_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
 def load_v4_h2_blocked_keys(root: Path = ROOT) -> tuple[frozenset[str], dict]:
     import polars as pl
 
-    from casmi.specworld.data import check_unsealed
-    from casmi.treecross.bienc import _build_strict_v4_blocked
-    from casmi.v8_unify.replay import load_h1_panel, load_np500_panel
+    from casmi.models.specworld.data import check_unsealed
+    from casmi.models.treecross.bienc import _build_strict_v4_blocked
+    from casmi.pipeline.v8_unify.replay import load_h1_panel, load_np500_panel
 
     root = Path(root)
     data = root / "data"
@@ -1274,7 +1274,7 @@ LIBOPEN2_DOMAIN_WEIGHTS: dict[str, float] = {
 
 
 def canonical_metric_keys_for_smiles(smiles: list[str], *, workers: int = 1) -> list[str]:
-    from casmi.chem import metric_keys as _cached_metric_keys
+    from casmi.core.chem import metric_keys as _cached_metric_keys
 
     if not smiles:
         return []
@@ -1322,9 +1322,9 @@ def build_libopen2_tanimoto_hard_index(
 ) -> dict:
     import polars as pl
 
-    from casmi.chem import morgan_cache, pack_morgan
-    from casmi.molstore import MolStore, mol_cache
-    from casmi.specworld.data import check_unsealed
+    from casmi.core.chem import morgan_cache, pack_morgan
+    from casmi.core.molstore import MolStore, mol_cache
+    from casmi.models.specworld.data import check_unsealed
 
     t0 = time.monotonic()
     root = Path(root)
@@ -1737,9 +1737,9 @@ class LibOpen2RecipBagSource:
     ) -> LibOpen2RecipBagSource:
         import polars as pl
 
-        from casmi.e2s.kpack import GatheredStore
-        from casmi.molstore import MolStore, mol_cache
-        from casmi.specworld.data import check_unsealed
+        from casmi.models.e2s.kpack import GatheredStore
+        from casmi.core.molstore import MolStore, mol_cache
+        from casmi.models.specworld.data import check_unsealed
 
         t0 = time.monotonic()
         root = Path(root)
@@ -1918,8 +1918,8 @@ class LibOpen2RecipBagSource:
         db_mc_rows = km_p["mc_row"].to_numpy().astype(np.int64)
         db_fids = _intern_formulas(km_p["formula"].to_list())
         db_nh = mc_atoms[db_mc_rows].astype(np.int32)
-        from casmi.chem import formula_mass as chem_formula_mass
-        from casmi.chem import parse_formula as chem_parse_formula
+        from casmi.core.chem import formula_mass as chem_formula_mass
+        from casmi.core.chem import parse_formula as chem_parse_formula
 
         f_mass_lut = np.zeros(len(all_forms), dtype=np.float64)
         f_mass_lut[own_fids] = own_mass

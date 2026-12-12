@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from casmi.inverse import analog_memory_placement as m
+from casmi.models.inverse import analog_memory_placement as m
 
 
 def run(loss):

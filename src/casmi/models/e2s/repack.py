@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.e2s.kpack import PackedSpectra
-from casmi.spectra import CORPUS, SpectrumStore
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.core.spectra import CORPUS, SpectrumStore
 
 DERIVED = ("spectra", "edges*.npz", "count.json", "scores", "report*.json", "panelread*.json", "same_formula*.json",
            "repack.json")

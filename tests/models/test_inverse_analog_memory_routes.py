@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi.chem import ELEMENT_MASSES, parse_adduct
-from casmi.inverse import analog_memory_routes as model
+from casmi.core.chem import ELEMENT_MASSES, parse_adduct
+from casmi.models.inverse import analog_memory_routes as model
 
 
 def fixture():

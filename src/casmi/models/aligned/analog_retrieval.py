@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit, prange
 
-from casmi.aligned.analog_store import N_CARRIERS, TOL_DA_MIN, TOL_PPM
+from casmi.models.aligned.analog_store import N_CARRIERS, TOL_DA_MIN, TOL_PPM
 
 BIN_DA = 0.01
 N_BINS = 200000

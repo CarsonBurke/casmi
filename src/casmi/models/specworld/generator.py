@@ -11,8 +11,8 @@ from rdkit.Chem import rdMolDescriptors
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.chem import ELEMENTS, metric_key_mol, parse_formula
-from casmi.specworld.contracts import EditProposal, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
+from casmi.core.chem import ELEMENTS, metric_key_mol, parse_formula
+from casmi.models.specworld.contracts import EditProposal, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
 
 _PERIODIC = Chem.GetPeriodicTable()
 _ATOMIC = tuple(_PERIODIC.GetAtomicNumber(symbol) for symbol in ELEMENTS)

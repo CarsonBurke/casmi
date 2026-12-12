@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from casmi.inverse import selection_density
+from casmi.models.inverse import selection_density
 
 RECEIPT = "07c4f1b87d7230947a6c9b58c1771675ac908f388038ef59e13a1bd7bd783f43"
 TABLE = "2170819e070762e8f75ecf2fe386e1a5a63ba082425774d3752b2776ff96c35a"

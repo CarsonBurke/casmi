@@ -6,8 +6,8 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit, prange
 
-from casmi.inverse import analog_memory_anchors as measured
-from casmi.inverse import local_transduction as law
+from casmi.models.inverse import analog_memory_anchors as measured
+from casmi.models.inverse import local_transduction as law
 
 NAMES = ("coverage", "coverage_max", "site", "site_max", "reversed", "specific", "count")
 PEAKS = measured.PEAKS

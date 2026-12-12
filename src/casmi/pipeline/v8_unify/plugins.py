@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from casmi.v8_unify.replay import EnginePlugin
+from casmi.pipeline.v8_unify.replay import EnginePlugin
 
 
 def _as_paths(val: Path | Sequence[Path]) -> tuple[Path, ...]:

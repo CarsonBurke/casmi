@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from scipy.special import logsumexp
 
-from casmi.inverse.analog_memory_writer import Writer, corroboration
+from casmi.models.inverse.analog_memory_writer import Writer, corroboration
 
 
 def writer(gain=None, alias=None, represented=None):

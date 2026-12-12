@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from casmi import ranker_artifact as artifact
+from casmi.pipeline import ranker_artifact as artifact
 
 
 class Booster:

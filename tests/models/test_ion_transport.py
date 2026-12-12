@@ -1,6 +1,6 @@
 import torch
 
-from casmi.inverse.ion_transport import ReactionGraph, Transport, decision, propagate
+from casmi.models.inverse.ion_transport import ReactionGraph, Transport, decision, propagate
 
 
 def test_translation_and_multihead():

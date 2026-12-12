@@ -6,8 +6,8 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.isoformer.c1_matcher import C1MatcherConfig, C1NeuralMatcher
-from casmi.isoformer.querynet import (
+from casmi.models.isoformer.c1_matcher import C1MatcherConfig, C1NeuralMatcher
+from casmi.models.isoformer.querynet import (
     CHEMICAL_TRANSFORMS,
     TRANSFORM_MASSES,
     TRANSFORM_NAMES,

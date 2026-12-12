@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import torch
 
-from casmi.isoformer.backbone import BackboneOut
-from casmi.kernels.gather import segment_pool
-from casmi.omni.contracts import EdgeTable
-from casmi.omni.readout import Responsibilities
+from casmi.models.isoformer.backbone import BackboneOut
+from casmi.models.kernels.gather import segment_pool
+from casmi.models.omni.contracts import EdgeTable
+from casmi.models.omni.readout import Responsibilities
 
 try:
     import triton

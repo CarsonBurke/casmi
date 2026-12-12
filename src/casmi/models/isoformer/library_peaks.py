@@ -5,9 +5,9 @@ from dataclasses import dataclass
 import numpy as np
 from numba import njit
 
-from casmi.analog_ctx.alignment import align_peaks
-from casmi.analogs import TOL_DA
-from casmi.isoformer.library import N_ALIGNMENTS, PEAK_FEATURES
+from casmi.models.analog_ctx.alignment import align_peaks
+from casmi.pipeline.analogs import TOL_DA
+from casmi.models.isoformer.library import N_ALIGNMENTS, PEAK_FEATURES
 
 
 @njit(cache=True, nogil=True)

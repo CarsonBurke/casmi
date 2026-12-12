@@ -10,16 +10,16 @@ import polars as pl
 import torch
 from test_e2s_kpack import packed, setup  # noqa: F401
 
-from casmi.e2s.kpack import PackedSpectra
-from casmi.forward.model import ForwardConfig
-from casmi.isoformer import eval as iso_eval
-from casmi.isoformer.checkpoints import ROW_CONTEXT_FORMAT
-from casmi.isoformer.eval import _transfer_scores, score_bags, score_suite, score_table
-from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig
-from casmi.omni.model import OmniConfig, OmniModel
-from casmi.omni.train import _omni_record
-from casmi.receipt import file_digest
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.models.forward.model import ForwardConfig
+from casmi.models.isoformer import eval as iso_eval
+from casmi.models.isoformer.checkpoints import ROW_CONTEXT_FORMAT
+from casmi.models.isoformer.eval import _transfer_scores, score_bags, score_suite, score_table
+from casmi.models.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
+from casmi.models.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.models.omni.model import OmniConfig, OmniModel
+from casmi.models.omni.train import _omni_record
+from casmi.core.receipt import file_digest
 
 
 def _build_tiny_eval_fixture(tmp_path: Path, packed):  # noqa: F811
@@ -130,7 +130,7 @@ def test_transfer_scores_matches_separate_transfers():
 def test_score_bags_also_norag_max_units_and_suite_parity(tmp_path, monkeypatch, packed):  # noqa: F811
     ckpt, bags_dir, table_dir, lib_dir, loaded_table = _build_tiny_eval_fixture(tmp_path, packed)
     monkeypatch.setattr(iso_eval.oeval, "load_table", lambda *_a, **_kw: loaded_table)
-    from casmi.isoformer import library_data
+    from casmi.models.isoformer import library_data
 
     monkeypatch.setattr(library_data.LibrarySidecar, "open", classmethod(lambda cls, *_a, **_kw: SimpleNamespace()))
 

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.inverse import scan_context as ctx
+from casmi.models.inverse import scan_context as ctx
 
 
 def _call(arrays, ids, *, parent=500.0, mode=1, ce=None, power=None, scans=None, pool=None):

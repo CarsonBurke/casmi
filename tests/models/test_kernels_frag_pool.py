@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.kernels.frag_pool import fragment_pool as packed_pool
-from casmi.kernels.frag_pool import fragment_pool_reference as packed_reference
+from casmi.models.kernels.frag_pool import fragment_pool as packed_pool
+from casmi.models.kernels.frag_pool import fragment_pool_reference as packed_reference
 
 pytestmark = pytest.mark.gpu
 

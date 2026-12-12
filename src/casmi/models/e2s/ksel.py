@@ -9,12 +9,12 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.e2s.isomers import STORE, IsomerStore
-from casmi.e2s.kgroups import FWD_V2, records
-from casmi.holdout import STRUCTURES
-from casmi.molstore import MolStore, mol_cache
-from casmi.receipt import file_digest
-from casmi.spectra import SpectrumStore
+from casmi.models.e2s.isomers import STORE, IsomerStore
+from casmi.models.e2s.kgroups import FWD_V2, records
+from casmi.core.holdout import STRUCTURES
+from casmi.core.molstore import MolStore, mol_cache
+from casmi.core.receipt import file_digest
+from casmi.core.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
 GAP = ROOT / "data/tmp/e2s_20261109/s0/gap"
@@ -108,8 +108,8 @@ def window_rows(store: IsomerStore, queries: pl.DataFrame, cfg: SelConfig, rng: 
 def build(out: Path, cfg: SelConfig) -> None:
     import torch
 
-    from casmi.e2s.kpack import PackedSpectra, pack_store
-    from casmi.forward.score import load_model
+    from casmi.models.e2s.kpack import PackedSpectra, pack_store
+    from casmi.models.forward.score import load_model
 
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731

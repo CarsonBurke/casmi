@@ -19,7 +19,7 @@ for root in (TREE, TREE / "src"):
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
 
-from casmi.metric import grouped_rr  # noqa: E402
+from casmi.core.metric import grouped_rr  # noqa: E402
 from scripts.v33.blind_split import (  # noqa: E402
     BAGS,
     FORWARD,
@@ -388,8 +388,8 @@ def _paired_forward(bags, models, ms, spectra, stream) -> np.ndarray:
 
 
 def _predict(bags, models) -> np.ndarray:
-    from casmi.molstore import Heavy3CutMolStore, mol_cache
-    from casmi.v33.async_pack import AsyncJointBatchPrefetcher, build_budgeted_batches
+    from casmi.core.molstore import Heavy3CutMolStore, mol_cache
+    from casmi.models.v33.async_pack import AsyncJointBatchPrefetcher, build_budgeted_batches
     from scripts.v33.eval_joint_v33_panel import load_packed_spectra
 
     ms = Heavy3CutMolStore(mol_cache())

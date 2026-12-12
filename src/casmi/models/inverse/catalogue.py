@@ -11,10 +11,10 @@ import numpy as np
 import rdkit
 from numba import njit
 
-from casmi.cache import KEY_ARRAYS, ROOT, KeyedStore, KeyIndex
+from casmi.core.cache import KEY_ARRAYS, ROOT, KeyedStore, KeyIndex
 
 MANIFEST = "casmi-inverse-catalogue.json"
-FORMAT = "casmi.inverse-catalogue.v1"
+FORMAT = "casmi.models.inverse-catalogue.v1"
 ENV = "CASMI_INVERSE_CATALOGUE"
 PIN = "CASMI_INVERSE_CATALOGUE_SHA256"
 FP = "fp_morgan3-4096_ap2048_tt1024"

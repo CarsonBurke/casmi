@@ -6,33 +6,33 @@ from typing import Any
 
 import numpy as np
 
-from casmi.c3.analog_delta_m import AnalogSeed, generate_analog_delta_m_candidates
-from casmi.c3.brics_synthon import (
+from casmi.models.c3.analog_delta_m import AnalogSeed, generate_analog_delta_m_candidates
+from casmi.models.c3.brics_synthon import (
     AnalogSeed as BricsAnalogSeed,
 )
-from casmi.c3.brics_synthon import (
+from casmi.models.c3.brics_synthon import (
     BRICSSynthonIndex,
     assemble_brics_synthons,
 )
-from casmi.c3gen.beam_2step import BeamSeed, Spec2FPv4FastScorer, generate_beam_2step_candidates
-from casmi.chem import formula_mass, metric_key, parse_formula, tautomer_enumerator
-from casmi.generate.edits import _GROUP, _PATTERNS, EDITS, Group, _sanitized, _terminal_group_atoms, attach
-from casmi.physics.precursor_iso_ppm import (
+from casmi.models.c3gen.beam_2step import BeamSeed, Spec2FPv4FastScorer, generate_beam_2step_candidates
+from casmi.core.chem import formula_mass, metric_key, parse_formula, tautomer_enumerator
+from casmi.models.generate.edits import _GROUP, _PATTERNS, EDITS, Group, _sanitized, _terminal_group_atoms, attach
+from casmi.models.physics.precursor_iso_ppm import (
     IsotopeLikelihoodConfig,
     formula_to_elem11,
     log_p_iso_batch,
     log_p_ppm_bag,
 )
-from casmi.retrieval.precursor_hypotheses import (
+from casmi.models.retrieval.precursor_hypotheses import (
     ISOTOPE_SHIFT_HYP_TYPES,
     OBSERVED_ION_POLICY,
     PrecursorHypConfig,
     observed_ion_log_ppm,
 )
-from casmi.retrieval.spec2fp_window import QuerySpec2FPEncoding, Spec2FPv4WindowScorer
-from casmi.structure.drawing import drawing_morgan, product_smiles
-from casmi.v32.input import CachedMetricKeys, CleanQueryBag
-from casmi.v32.retrieval import (
+from casmi.models.retrieval.spec2fp_window import QuerySpec2FPEncoding, Spec2FPv4WindowScorer
+from casmi.core.structure.drawing import drawing_morgan, product_smiles
+from casmi.models.v32.input import CachedMetricKeys, CleanQueryBag
+from casmi.models.v32.retrieval import (
     pack_fp2048,
     query_tanimoto_guided_op_mass_seeds_for_retriever,
     recalibrate_mass,

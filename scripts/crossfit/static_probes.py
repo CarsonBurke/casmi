@@ -5,8 +5,8 @@ import json
 import numpy as np
 import polars as pl
 
-from casmi.crossfit import OUT, judge, lists, roster
-from casmi.metric import expected_rr
+from casmi.pipeline.crossfit import OUT, judge, lists, roster
+from casmi.core.metric import expected_rr
 
 PUBLIC = {"prior": 0.121, "np_first": 0.173, "np_last": 0.010}
 SAMPLE = 4000

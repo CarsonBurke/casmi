@@ -3,9 +3,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi.inverse.provenance import file_digest
-from casmi.inverse.store import _cached_molecule_chunks
-from casmi.inverse.train import (
+from casmi.models.inverse.provenance import file_digest
+from casmi.models.inverse.store import _cached_molecule_chunks
+from casmi.models.inverse.train import (
     DECOY, GENERATED, HARD, OWNER, ContrastiveBatches, InverseTrainConfig,
     canonical_objective_config, load_negative_plan,
 )

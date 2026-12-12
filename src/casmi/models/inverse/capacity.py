@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from torch import nn
 
-from casmi.inverse import refit, tower
+from casmi.models.inverse import refit, tower
 
 RECURRENT_WIDTH = refit.WIDTH + 4096
 SPECTRAL = 2048

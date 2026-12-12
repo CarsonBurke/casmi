@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.v35.bridge import EndpointHead, bond_nll, bridge, hide_bond, product_log_probs
+from casmi.models.v35.bridge import EndpointHead, bond_nll, bridge, hide_bond, product_log_probs
 
 
 def _alcohol(n, site):

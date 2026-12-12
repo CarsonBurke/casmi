@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from casmi.inverse import crossfit_mass, rival_gradient
+from casmi.models.inverse import crossfit_mass, rival_gradient
 
 
 class Drawings:

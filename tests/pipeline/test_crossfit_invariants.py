@@ -4,7 +4,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.crossfit import FOLDS, OUT, catalogue, folds, roster
+from casmi.pipeline.crossfit import FOLDS, OUT, catalogue, folds, roster
 
 pytestmark = [pytest.mark.slow("reads the 274k-molecule relations and the 90M-row store"), pytest.mark.skipif(not (OUT / "roster.parquet").exists(), reason="crossfit artefacts not built")]
 
@@ -49,7 +49,7 @@ def test_no_held_out_truth_key_in_fit(table):
 
 
 def test_absent_roster_disjoint_from_catalogue_under_metric_key():
-    from casmi.e2s.isomers import IsomerStore
+    from casmi.models.e2s.isomers import IsomerStore
 
     t = roster.load()
     absent = t.filter("absent").unique("mol_id")
@@ -67,7 +67,7 @@ def test_absent_roster_disjoint_from_catalogue_under_metric_key():
 
 
 def test_present_truth_rows_carry_the_truth_key():
-    from casmi.e2s.isomers import IsomerStore
+    from casmi.models.e2s.isomers import IsomerStore
 
     t = roster.load().filter(~pl.col("absent")).unique("mol_id").sample(300, seed=1)
     cat, store = catalogue.Catalogue(), IsomerStore(unmasked=True)
@@ -80,7 +80,7 @@ def test_present_truth_rows_carry_the_truth_key():
 
 @pytest.fixture(scope="module")
 def source():
-    from casmi.crossfit import lists
+    from casmi.pipeline.crossfit import lists
 
     table = roster.load()
     return lists.Lists(lists.instrument_ppm(table, np.arange(table.height)), table)
@@ -110,7 +110,7 @@ def test_lists_show_the_truth_only_when_catalogued_and_never_when_withheld(sourc
 def test_fit_and_watch_bags_hold_no_held_fold_molecule(source, table):
     import importlib.util
 
-    from casmi.crossfit import ROOT
+    from casmi.pipeline.crossfit import ROOT
 
     spec = importlib.util.spec_from_file_location("train_scorer", ROOT / "scripts/crossfit/train_scorer.py")
     module = importlib.util.module_from_spec(spec)

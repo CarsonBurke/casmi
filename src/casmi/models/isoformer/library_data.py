@@ -7,10 +7,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from casmi import receipt
-from casmi.e2s.kpack import rows_id
-from casmi.isoformer.data import PrecomputedBagCPU
-from casmi.isoformer.library import (
+from casmi.core import receipt
+from casmi.models.e2s.kpack import rows_id
+from casmi.models.isoformer.data import PrecomputedBagCPU
+from casmi.models.isoformer.library import (
     DONOR_FEATURES,
     MAX_LIBRARY_DONORS,
     MAX_PEAK_DONORS,

@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 import torch
 
-from casmi.forward.predict import (
+from casmi.models.forward.predict import (
     PUBLIC,
     _file_hash,
     _query_arrays,
@@ -20,7 +20,7 @@ from casmi.forward.predict import (
     acquisition_plan,
     validate_inputs,
 )
-from casmi.forward.transfer import gate_free_density, peak_positions
+from casmi.models.forward.transfer import gate_free_density, peak_positions
 
 
 def candidates():
@@ -189,7 +189,7 @@ def test_source_binding_covers_pooling_fragment_chemistry_and_condition_indices(
 
 
 def toy_store(tmp_path):
-    from casmi.spectra import MAX_CE_VALUES, SpectrumStore
+    from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
 
     store_path = tmp_path / "spectra"
     store_path.mkdir()
@@ -216,9 +216,9 @@ def toy_store(tmp_path):
 
 
 def toy_config(architecture="graph", pair_budget=1024):
-    from casmi.forward.local import LocalConfig
-    from casmi.forward.model import ForwardConfig
-    from casmi.forward.train import TrainConfig
+    from casmi.models.forward.local import LocalConfig
+    from casmi.models.forward.model import ForwardConfig
+    from casmi.models.forward.train import TrainConfig
 
     return TrainConfig(
         architecture=architecture,
@@ -239,7 +239,7 @@ def roster(n=24):
 
 
 def test_lease_slices_partition_the_parts_in_order():
-    from casmi.forward.predict import lease_parts
+    from casmi.models.forward.predict import lease_parts
 
     for parts in (0, 1, 2, 7, 768, 1178):
         for n in (1, 2, 3, 5):
@@ -253,8 +253,8 @@ def test_lease_slices_partition_the_parts_in_order():
 
 @pytest.mark.parametrize("shuffle_seed", [None, 0])
 def test_leased_live_collation_covers_every_acquisition_once(tmp_path, shuffle_seed):
-    from casmi.forward.predict import host_inputs
-    from casmi.forward.score import candidate_store
+    from casmi.models.forward.predict import host_inputs
+    from casmi.models.forward.score import candidate_store
 
     spectra, cfg = toy_store(tmp_path), toy_config(pair_budget=256)
     cands = roster()
@@ -294,13 +294,13 @@ def test_leased_live_collation_covers_every_acquisition_once(tmp_path, shuffle_s
 def test_queued_current_main_scalar_and_direct_density_parity(tmp_path, architecture):
     from dataclasses import asdict
 
-    from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
-    from casmi.device import amp_dtype
-    from casmi.forward.data import BatchShape, item_costs
-    from casmi.forward.predict import _ScoreAndPeaks, forward_scores_with_peaks
-    from casmi.forward.score import candidate_store, forward_scores, load_model
-    from casmi.forward.train import build_model, make_collator
-    from casmi.forward.transfer import PackedPeaks
+    from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static
+    from casmi.core.device import amp_dtype
+    from casmi.models.forward.data import BatchShape, item_costs
+    from casmi.models.forward.predict import _ScoreAndPeaks, forward_scores_with_peaks
+    from casmi.models.forward.score import candidate_store, forward_scores, load_model
+    from casmi.models.forward.train import build_model, make_collator
+    from casmi.models.forward.transfer import PackedPeaks
 
     assert torch.cuda.is_available()
     spectra, cfg = toy_store(tmp_path), toy_config(architecture)
@@ -400,9 +400,9 @@ def test_queued_current_main_scalar_and_direct_density_parity(tmp_path, architec
 def test_queued_shuffled_leased_export_equals_the_plain_one(tmp_path, monkeypatch):
     from dataclasses import asdict
 
-    from casmi.forward import predict
-    from casmi.forward.predict import forward_scores_with_peaks
-    from casmi.forward.train import build_model
+    from casmi.models.forward import predict
+    from casmi.models.forward.predict import forward_scores_with_peaks
+    from casmi.models.forward.train import build_model
 
     spectra, cfg = toy_store(tmp_path), toy_config(pair_budget=256)
     checkpoint = tmp_path / "model.pt"
@@ -487,8 +487,8 @@ def test_queued_packed_slices_export_equals_the_plain_one(tmp_path):
 
     from polars.testing import assert_frame_equal
 
-    from casmi.forward.predict import candidate_store, forward_scores_with_peaks
-    from casmi.forward.train import build_model
+    from casmi.models.forward.predict import candidate_store, forward_scores_with_peaks
+    from casmi.models.forward.train import build_model
     from scripts.bench.refit_forward_scores import stage_native
 
     spectra, cfg = toy_store(tmp_path), toy_config(pair_budget=256)

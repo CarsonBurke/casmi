@@ -8,9 +8,9 @@ import pytest
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.generate import reach
-from casmi.generate.exchange import normal
-from casmi.generate.products import (
+from casmi.models.generate import reach
+from casmi.models.generate.exchange import normal
+from casmi.models.generate.products import (
     Generator,
     SeedGraphs,
     cuts,

@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.e2s import ktrain
-from casmi.e2s.kpack import (
+from casmi.models.e2s import ktrain
+from casmi.models.e2s.kpack import (
     SIZE_BITS,
     PackedSpectra,
     PackedStore,
@@ -24,7 +24,7 @@ from casmi.e2s.kpack import (
     size_class,
     within,
 )
-from casmi.e2s.ktrain import (
+from casmi.models.e2s.ktrain import (
     CostTables,
     Groups,
     KCollator,
@@ -38,9 +38,9 @@ from casmi.e2s.ktrain import (
     pick,
     stream_caps,
 )
-from casmi.forward.data import BatchOverflow
-from casmi.omni.contracts import DROP_BITS, OmniShape
-from casmi.omni.lattice import Lattice, pair_seeds
+from casmi.models.forward.data import BatchOverflow
+from casmi.models.omni.contracts import DROP_BITS, OmniShape
+from casmi.models.omni.lattice import Lattice, pair_seeds
 
 TRUTH, NEAREST = 0, 1
 MINED = 255
@@ -1228,8 +1228,8 @@ class QueryReadCollator:
 
 
 def store_peak_counts(spectra: PackedSpectra, store: Path | None = None) -> np.ndarray:
-    from casmi.data.corpus import MAX_PEAKS
-    from casmi.spectra import CORPUS
+    from casmi.core.data.corpus import MAX_PEAKS
+    from casmi.core.spectra import CORPUS
 
     store = CORPUS / "spectra_store" if store is None else store
     n = np.diff(np.load(store / "peak_off.npy")).astype(np.int32)

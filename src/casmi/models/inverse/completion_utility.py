@@ -2,7 +2,7 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit
 
-from casmi import metric
+from casmi.core import metric
 
 
 def steps(own, correct, rivals):

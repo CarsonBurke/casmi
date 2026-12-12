@@ -32,7 +32,7 @@ def peak_descriptors(mz, intensity, precursor_mz, tol_ppm, tol_abs):
 
 
 def gate_free_density(out, batch, model):
-    from casmi.forward.likelihood import scatter_lse
+    from casmi.models.forward.likelihood import scatter_lse
     peak_spec = batch['peak_spec'].long()
     e_peak = batch['e_peak'].long()
     e_spec = peak_spec[e_peak]
@@ -63,7 +63,7 @@ class PeakExport(nn.Module):
 
 class PackedPeaks(IterableDataset):
     def __init__(self, store, collator, units, costs, bases, spectrum_positions, completed_parts=(), completed_groups=()):
-        from casmi.forward.data import pack_greedy
+        from casmi.models.forward.data import pack_greedy
         self.store, self.collator = store, collator
         ends = pack_greedy(costs, collator.shape.limits())
         self.parts = [(units[a:b], bases[a:b], spectrum_positions[a:b])
@@ -72,8 +72,8 @@ class PackedPeaks(IterableDataset):
         self.completed_groups = set(completed_groups)
 
     def __iter__(self):
-        from casmi.forward.data import MoleculeSource
-        from casmi.forward.train import collate_fitting
+        from casmi.models.forward.data import MoleculeSource
+        from casmi.models.forward.train import collate_fitting
         worker = get_worker_info()
         for i, (units, bases, spectrum_positions) in enumerate(self.parts):
             if worker is not None and i % worker.num_workers != worker.id:
@@ -128,11 +128,11 @@ def verify_candidate_cache(path):
 
 
 def prepared_plan(args, cfg):
-    from casmi.forward.data import item_costs
-    from casmi.forward.train import fit_batch_shape, make_collator
-    from casmi.molstore import MolStore
-    from casmi.queries import read_queries
-    from casmi.spectra import SpectrumStore
+    from casmi.models.forward.data import item_costs
+    from casmi.models.forward.train import fit_batch_shape, make_collator
+    from casmi.core.molstore import MolStore
+    from casmi.core.queries import read_queries
+    from casmi.core.spectra import SpectrumStore
     candidates = pl.read_parquet(args.candidates).select('qid', 'ik14', 'smiles').sort('qid', 'ik14')
     if candidates.select('qid', 'ik14').unique().height != candidates.height:
         raise ValueError('duplicate candidate keys')
@@ -194,9 +194,9 @@ def export(args):
     coordinator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(coordinator)
     coordinator.verify_worker(args.manifest, 'fcp_source', Path(__file__))
-    from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
-    from casmi.device import amp_dtype
-    from casmi.forward.score import load_model
+    from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
+    from casmi.core.device import amp_dtype
+    from casmi.models.forward.score import load_model
     final_out = args.out
     verify_candidate_cache(args.molstore)
     expected_inputs = {str(p): file_hash(p) for p in

@@ -7,8 +7,8 @@ from functools import lru_cache
 from rdkit import Chem
 from rdkit.Chem import rdMolDescriptors
 
-from casmi.chem import metric_key, parse_formula
-from casmi.denovo.tokens import stereo_free
+from casmi.core.chem import metric_key, parse_formula
+from casmi.models.denovo.tokens import stereo_free
 
 
 @dataclass

@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 from numba import njit, prange
 
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES
-from casmi.inverse.annotate import I_H, M_H, MAX_MATCHES, RDBE_WEIGHT, TOL_ABS, TOL_PPM
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES
+from casmi.models.inverse.annotate import I_H, M_H, MAX_MATCHES, RDBE_WEIGHT, TOL_ABS, TOL_PPM
 
 ALTS = 4
 ERR_UNIT = 1e-7

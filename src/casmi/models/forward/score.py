@@ -8,19 +8,19 @@ import polars as pl
 import torch
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
-from casmi.config import apply_overrides
-from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
-from casmi.device import amp_dtype
-from casmi.forward.data import (
+from casmi.core.config import apply_overrides
+from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
+from casmi.core.device import amp_dtype
+from casmi.models.forward.data import (
     Collator,
     MoleculeSource,
     SegmentBatchShape,
     item_costs,
     pack_greedy,
 )
-from casmi.forward.local import LocalConfig, LocalForwardModel
-from casmi.forward.model import ForwardConfig, ForwardModel
-from casmi.forward.reductions import (
+from casmi.models.forward.local import LocalConfig, LocalForwardModel
+from casmi.models.forward.model import ForwardConfig, ForwardModel
+from casmi.models.forward.reductions import (
     PAIR_LSE_BACKENDS,
     check_pair_lse_backend,
     configure_strict_numerics,
@@ -30,10 +30,10 @@ from casmi.forward.reductions import (
     strict_numerics_admitted,
     validate_segment_fields,
 )
-from casmi.forward.train import TrainConfig, build_model, collate_fitting, fit_batch_shape, make_collator
-from casmi.molstore import MolStore, mol_cache
-from casmi.queries import read_queries
-from casmi.spectra import SpectrumStore
+from casmi.models.forward.train import TrainConfig, build_model, collate_fitting, fit_batch_shape, make_collator
+from casmi.core.molstore import MolStore, mol_cache
+from casmi.core.queries import read_queries
+from casmi.core.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -110,7 +110,7 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
     if backend != "scatter":
         shape = SegmentBatchShape(**vars(shape))
     if train_cfg.architecture == "rag":
-        from casmi.forward.rag import make_rag_collator
+        from casmi.models.forward.rag import make_rag_collator
         collator = make_rag_collator(spectra, shape, train_cfg.rag, neighbours, max_peaks=train_cfg.max_peaks,
                                      intensity_power=train_cfg.intensity_power)
     else:

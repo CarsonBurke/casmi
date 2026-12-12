@@ -5,8 +5,8 @@ from functools import lru_cache
 
 import numpy as np
 
-from casmi.chem import ELEMENT_INDEX, parse_adduct
-from casmi.physics import precursor_iso_ppm as isotope
+from casmi.core.chem import ELEMENT_INDEX, parse_adduct
+from casmi.models.physics import precursor_iso_ppm as isotope
 
 ALIASES = np.array(
     [[32661968, 32662086], [32662088, 32662240], [37652557, 37652610], [37652676, 37653091]], dtype=np.int64

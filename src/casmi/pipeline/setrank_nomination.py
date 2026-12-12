@@ -5,7 +5,7 @@ from operator import index
 
 import polars as pl
 
-from casmi.setrank_features import MAX_CANDIDATES
+from casmi.pipeline.setrank_features import MAX_CANDIDATES
 
 KEY = ("qid", "mkey")
 RRF_OFFSET = 60

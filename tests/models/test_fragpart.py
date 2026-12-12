@@ -7,8 +7,8 @@ import pytest
 import torch
 from test_forward import SMILES, ToySpectra, _shape
 
-from casmi import fragpart
-from casmi.e2s.kpack import (
+from casmi.core import fragpart
+from casmi.models.e2s.kpack import (
     CountCollator,
     CountShape,
     PackedSpectra,
@@ -22,13 +22,13 @@ from casmi.e2s.kpack import (
     permute_store,
     roll_back,
 )
-from casmi.forward.data import Collator, MoleculeSource
-from casmi.molstore import MAX_K, MolStore, build_store, process_smiles
+from casmi.models.forward.data import Collator, MoleculeSource
+from casmi.core.molstore import MAX_K, MolStore, build_store, process_smiles
 
 WIDE = ["C" * 66 + "O",
         "OCC1OC(OC2C(O)C(O)C(CO)OC2OC2C(O)C(O)C(CO)OC2OC2C(O)C(O)C(CO)OC2OC2C(O)C(O)C(CO)OC2OC2C(O)C(O)C(CO)OC2O)"
         "C(O)C(O)C1O"]
-PRODUCER = fragpart.Producer("casmi.molstore.process_smiles", "test", "enumeration", MAX_K)
+PRODUCER = fragpart.Producer("casmi.core.molstore.process_smiles", "test", "enumeration", MAX_K)
 
 
 def dense(rng: np.random.Generator, m: int = 40, k: int = MAX_K) -> tuple[dict, np.ndarray]:
@@ -280,7 +280,7 @@ def test_compact_batches_are_the_full_stores_byte_for_byte(stores):
 
 
 def test_a_compact_stores_row_bytes_are_what_it_holds(stores):
-    from casmi.e2s.kio import row_bytes
+    from casmi.models.e2s.kio import row_bytes
 
     full, compact, _, _ = stores
     a, b = row_bytes(full), row_bytes(compact)

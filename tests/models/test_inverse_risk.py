@@ -4,7 +4,7 @@ import math
 import pytest
 import torch
 
-from casmi.inverse import isomer, pair_objective, risk
+from casmi.models.inverse import isomer, pair_objective, risk
 
 
 def gradients(x, y, g, live, ng, lw, *, fn=risk.expanded):

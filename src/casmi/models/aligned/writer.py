@@ -8,13 +8,13 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.aligned.annotate import ALTS, ISO_KINDS
-from casmi.chem import ELEMENT_MASSES, ELEMENTS
-from casmi.denovo.model import DecodeCache, DecoderBlock, cached_cross_attention, count_features
-from casmi.denovo.tokens import HEAVY, Vocab
-from casmi.inverse.annotate import MAX_MATCHES
-from casmi.spectra import MAX_CE_VALUES
-from casmi.transformer import ReLU2, TransformerBlock
+from casmi.models.aligned.annotate import ALTS, ISO_KINDS
+from casmi.core.chem import ELEMENT_MASSES, ELEMENTS
+from casmi.models.denovo.model import DecodeCache, DecoderBlock, cached_cross_attention, count_features
+from casmi.models.denovo.tokens import HEAVY, Vocab
+from casmi.models.inverse.annotate import MAX_MATCHES
+from casmi.core.spectra import MAX_CE_VALUES
+from casmi.nn.transformer import ReLU2, TransformerBlock
 
 N_ELEMENTS = len(ELEMENTS)
 HEAVY_COLUMNS = tuple(ELEMENTS.index(e) for e in HEAVY)

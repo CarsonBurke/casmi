@@ -3,7 +3,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
-from casmi.inverse import cooperative_cleavage
+from casmi.models.inverse import cooperative_cleavage
 
 ARMS = ("angular", "half", "scalar", "conditional")
 

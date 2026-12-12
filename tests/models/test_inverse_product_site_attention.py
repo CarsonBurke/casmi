@@ -3,8 +3,8 @@ import torch
 from test_inverse_charge_flux import fixture
 from test_inverse_charge_reader import measurement
 
-from casmi.inverse import charge_flux, conditional_innovation
-from casmi.inverse import product_site_attention as attention
+from casmi.models.inverse import charge_flux, conditional_innovation
+from casmi.models.inverse import product_site_attention as attention
 
 
 def test_full_reader_controls_and_differentiation():

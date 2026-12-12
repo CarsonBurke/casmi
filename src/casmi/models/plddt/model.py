@@ -8,14 +8,14 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.e2s.gpumatch import expand, segments
-from casmi.forward.kinetics import peak_features as gpu_peak_features
-from casmi.specuni.data import (
+from casmi.models.e2s.gpumatch import expand, segments
+from casmi.models.forward.kinetics import peak_features as gpu_peak_features
+from casmi.models.specuni.data import (
     build_gpu_mol_graph_aux,
     build_spec_bag_tensors_gpu,
     compute_wl_for_unified_batch,
 )
-from casmi.specuni.model import SpecUni
+from casmi.models.specuni.model import SpecUni
 
 N_ATOM_EV = 20
 N_PEAK_CAND_FEAT = 4

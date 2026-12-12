@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from casmi.v34.response import Response, ResponseReader
+from casmi.models.v34.response import Response, ResponseReader
 
 MAX_PEAKS = 48
 OBS_CHANNELS = (

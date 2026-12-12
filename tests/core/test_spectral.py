@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.spectral import entropy_similarity
+from casmi.core.spectral import entropy_similarity
 
 
 def test_identical_and_disjoint():

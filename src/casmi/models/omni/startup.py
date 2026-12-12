@@ -21,13 +21,12 @@ import pyarrow as pa
 import torch
 from torch.utils.data import IterableDataset, get_worker_info
 
-from casmi import receipt
-from casmi._moved import module_file
-from casmi.cache import ROOT, locked
-from casmi.e2s import ktrain
-from casmi.omni import data as odata
-from casmi.omni.contracts import OmniShape
-from casmi.spectra import CORPUS
+from casmi.core import receipt
+from casmi.core.cache import ROOT, locked
+from casmi.models.e2s import ktrain
+from casmi.models.omni import data as odata
+from casmi.models.omni.contracts import OmniShape
+from casmi.core.spectra import CORPUS
 
 PLANS = Path(os.environ.get("CASMI_CACHE_ROOT") or ROOT / "data/cache") / "omni-plans"
 
@@ -52,13 +51,17 @@ def file_tree(path: Path) -> list[Path]:
 
 
 PACKAGE = Path(__file__).resolve().parents[2]
-SEEDS = ("casmi.omni.data", "casmi.omni.startup", "casmi.omni.acquire")
-GLUE = ("casmi.omni.train:OConfig", "casmi.omni.train:inputs", "casmi.omni.train:training_lists",
-        "casmi.omni.train:training_collates", "casmi.omni.train:prepare_startup")
+SEEDS = ("casmi.models.omni.data", "casmi.models.omni.startup", "casmi.models.omni.acquire")
+GLUE = ("casmi.models.omni.train:OConfig", "casmi.models.omni.train:inputs", "casmi.models.omni.train:training_lists",
+        "casmi.models.omni.train:training_collates", "casmi.models.omni.train:prepare_startup")
 
 
 def _module_file(name: str) -> Path | None:
-    return module_file(name, PACKAGE.parent)
+    base = PACKAGE.parent.joinpath(*name.split("."))
+    for path in (base / "__init__.py", base.with_suffix(".py")):
+        if path.is_file():
+            return path
+    return None
 
 
 def _imports(name: str, file: Path) -> set[str]:
@@ -128,7 +131,7 @@ def binding(cfg, setting_files: bool = True) -> dict:
         if cfg.acquire_target:
             paths.append(Path(cfg.acquire_target.partition(":")[0]))
     if names := getattr(cfg, "exclude", ""):
-        from casmi.data import held_panels
+        from casmi.core.data import held_panels
 
         paths += [held_panels.CORPUS / "spectra_store/meta.parquet", held_panels.CORPUS / "structures.parquet"]
         for name in filter(None, names.split(",")):

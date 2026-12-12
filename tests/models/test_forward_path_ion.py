@@ -1,7 +1,7 @@
 import torch
 
-from casmi.forward.path_ion import PathIonEmission, slate_peak_context
-from casmi.forward.readout import peak_features
+from casmi.models.forward.path_ion import PathIonEmission, slate_peak_context
+from casmi.models.forward.readout import peak_features
 
 
 def test_path_ion_emission_conserves_mass_and_ignores_invalid_links():

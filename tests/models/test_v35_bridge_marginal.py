@@ -5,8 +5,8 @@ from math import log
 import pytest
 import torch
 
-from casmi.v35.bridge import bridge
-from casmi.v35.bridge_marginal import _single_bridges, all_cuts, bind, menu_loss, open_logp, pack
+from casmi.models.v35.bridge import bridge
+from casmi.models.v35.bridge_marginal import _single_bridges, all_cuts, bind, menu_loss, open_logp, pack
 
 CHAIN = ([6] * 4, [(0, 1, 1), (1, 2, 1), (2, 3, 1)])
 STAR = ([6] * 4, [(0, 1, 1), (0, 2, 1), (0, 3, 1)])

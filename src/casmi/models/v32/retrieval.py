@@ -17,16 +17,16 @@ try:
 except Exception:  # pragma: no cover - optional fallback when numba is absent
     _numba_njit = None
 
-from casmi.c3.analog_delta_m import BIOSYNTHETIC_OPS
-from casmi.chem import parse_adduct
-from casmi.physics.precursor_iso_ppm import estimate_ppm_offset, log_p_ppm_bag
-from casmi.physics.sirius_formula_dp import (
+from casmi.models.c3.analog_delta_m import BIOSYNTHETIC_OPS
+from casmi.core.chem import parse_adduct
+from casmi.models.physics.precursor_iso_ppm import estimate_ppm_offset, log_p_ppm_bag
+from casmi.models.physics.sirius_formula_dp import (
     FormulaPosteriorConfig,
     SiriusDPConfig,
     score_candidate_formulas,
 )
-from casmi.retrieval import a1_context as a1
-from casmi.retrieval.precursor_hypotheses import (
+from casmi.models.retrieval import a1_context as a1
+from casmi.models.retrieval.precursor_hypotheses import (
     OBSERVED_ION_POLICY,
     CuratedPriors,
     PrecursorHypConfig,
@@ -36,13 +36,13 @@ from casmi.retrieval.precursor_hypotheses import (
     tag_declared_candidate,
     window_key_hints,
 )
-from casmi.retrieval.spec2fp_window import (
+from casmi.models.retrieval.spec2fp_window import (
     QuerySpec2FPEncoding,
     Spec2FPv4WindowScorer,
     stage1_window_select,
 )
-from casmi.structure.drawing import drawing_morgan
-from casmi.v32.input import CachedMetricKeys, CleanQueryBag, elem16_to_hill
+from casmi.core.structure.drawing import drawing_morgan
+from casmi.models.v32.input import CachedMetricKeys, CleanQueryBag, elem16_to_hill
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +200,7 @@ def query_tanimoto_guided_op_mass_seeds_for_retriever(
     excl_set: set[str] = {str(x).strip()[:14] for x in (exclude_mks or ()) if x and str(x).strip()}
     lazy_mk_fn = mk_fn
     if excl_set and lazy_mk_fn is None:
-        from casmi.chem import metric_key as _chem_mk
+        from casmi.core.chem import metric_key as _chem_mk
 
         lazy_mk_fn = _chem_mk
 
@@ -377,7 +377,7 @@ class _DuckScan:
 
 def bag_to_reflib_scans(bag: CleanQueryBag) -> list[Any]:
     try:
-        from casmi.retrieval.reflib_v2 import Scan as _ScanCls
+        from casmi.models.retrieval.reflib_v2 import Scan as _ScanCls
     except Exception:
         _ScanCls = _DuckScan  # type: ignore[assignment]
     out: list[Any] = []

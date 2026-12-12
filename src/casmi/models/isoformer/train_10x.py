@@ -11,23 +11,23 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, IterableDataset
 
-from casmi import receipt
-from casmi.batchbuf import views
-from casmi.cache import release_random
-from casmi.checkpoint import save_atomic
-from casmi.compile_cache import grant
-from casmi.cuda_graph import use_expandable_segments
-from casmi.device import require_fp32_matmul
-from casmi.e2s.kpack import PackedSpectra, PackedStore, RaggedCollator, canonical, first_fit, first_unique
-from casmi.forward.train import hidden_matrices
-from casmi.isoformer.backbone import (
+from casmi.core import receipt
+from casmi.nn.batchbuf import views
+from casmi.core.cache import release_random
+from casmi.nn.checkpoint import save_atomic
+from casmi.core.compile_cache import grant
+from casmi.nn.cuda_graph import use_expandable_segments
+from casmi.core.device import require_fp32_matmul
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore, RaggedCollator, canonical, first_fit, first_unique
+from casmi.models.forward.train import hidden_matrices
+from casmi.models.isoformer.backbone import (
     backbone_trainable_parameters,
     configure_unfreeze,
     extract_backbone,
     load_frozen_omni,
 )
-from casmi.isoformer.checkpoints import load_checkpoint, row_context_metadata
-from casmi.isoformer.data import (
+from casmi.models.isoformer.checkpoints import load_checkpoint, row_context_metadata
+from casmi.models.isoformer.data import (
     ROOT,
     PrecomputedBagCPU,
     adduct_carrier_array,
@@ -36,11 +36,11 @@ from casmi.isoformer.data import (
     precompute_peak_bag_cpu,
     transfer_precomputed,
 )
-from casmi.isoformer.fp_sidecar import FpCacheSidecar
-from casmi.isoformer.intensity import truth_instance_mask
-from casmi.isoformer.library_data import LibrarySidecar, project_library
-from casmi.isoformer.library_route_plan import stage_native_routes
-from casmi.isoformer.loss import (
+from casmi.models.isoformer.fp_sidecar import FpCacheSidecar
+from casmi.models.isoformer.intensity import truth_instance_mask
+from casmi.models.isoformer.library_data import LibrarySidecar, project_library
+from casmi.models.isoformer.library_route_plan import stage_native_routes
+from casmi.models.isoformer.loss import (
     contrastive_s2_loss,
     intensity_aux_loss,
     isoformer_loss,
@@ -49,15 +49,15 @@ from casmi.isoformer.loss import (
     s3_r_iso_perm_loss,
     stage3_bag_loss,
 )
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig
-from casmi.isoformer.stage3_data import Stage3MetaBatch, Stage3Pack, transfer_s3_meta
-from casmi.isoformer.train import _backbone_payload, _FitParts, _l2_sp, _update
-from casmi.omni import data as odata
-from casmi.omni.contracts import OmniShape
-from casmi.omni.model import mask_ce_by_query
-from casmi.specuni.denoise import DenoiseConfig
-from casmi.specuni.expanded_data import V4ExpandedBagSource, _build_group_csr
-from casmi.training import EMA, lr_at, make_optimizers
+from casmi.models.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.models.isoformer.stage3_data import Stage3MetaBatch, Stage3Pack, transfer_s3_meta
+from casmi.models.isoformer.train import _backbone_payload, _FitParts, _l2_sp, _update
+from casmi.models.omni import data as odata
+from casmi.models.omni.contracts import OmniShape
+from casmi.models.omni.model import mask_ce_by_query
+from casmi.models.specuni.denoise import DenoiseConfig
+from casmi.models.specuni.expanded_data import V4ExpandedBagSource, _build_group_csr
+from casmi.nn.training import EMA, lr_at, make_optimizers
 
 DEFAULT_BASE_BACKBONE = "runs/omni/omni-np/v5-cascade/ema_5176.pt"
 DEFAULT_BASE_BACKBONE_SHA = "12f3d221af959ad0e904056f213ea2ddd0523d6e5497c43f47c70ae78e310337"
@@ -1092,7 +1092,7 @@ def run_train_10x(cfg: Train10xConfig, *, profile_steps: int = 0) -> None:
     s3_edges_path = s3_dir / "edges.npz"
     s3_inst_edges = None
     if s3_edges_path.is_file():
-        from casmi.e2s.ktrain import CostTables
+        from casmi.models.e2s.ktrain import CostTables
 
         costs = CostTables(store, spectra, s3_edges_path)
         s3_inst_edges = costs.instance_edges(s3_tr_pack.rs.i_mol, s3_tr_pack.rs.i_spec)

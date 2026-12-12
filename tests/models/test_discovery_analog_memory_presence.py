@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 from scipy.special import logsumexp
 
-from casmi.inverse import analog_memory_presence as m
-from casmi.inverse import novel_competition as legacy
+from casmi.models.inverse import analog_memory_presence as m
+from casmi.models.inverse import novel_competition as legacy
 
 
 def setup(duplicates=False):

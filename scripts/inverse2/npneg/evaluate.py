@@ -75,8 +75,8 @@ def panel_rows(panel: str, roster: Path, columns: tuple[str, ...]) -> pl.DataFra
 
 
 def map_rows(out: Path) -> None:
-    from casmi.compile_cache import grant
-    from casmi.inverse import score as inverse
+    from casmi.core.compile_cache import grant
+    from casmi.models.inverse import score as inverse
 
     maps = out / "maps"
     maps.mkdir(parents=True, exist_ok=True)
@@ -114,8 +114,8 @@ def mapped_rows(locator: Path, roster: Path, rows: int, fps, graphs, generation:
 
 
 def pack_molecules(out: Path, mapped: list[np.ndarray], fps, graphs, workers: int) -> None:
-    from casmi.e2s.graphtable import csr_window
-    from casmi.inverse.score import TABLE_PIECE, MoleculeTable
+    from casmi.models.e2s.graphtable import csr_window
+    from casmi.models.inverse.score import TABLE_PIECE, MoleculeTable
 
     def allocate(name, shape, dtype):
         return np.lib.format.open_memmap(out / f"{name}.npy", mode="w+", dtype=dtype, shape=shape)
@@ -141,10 +141,10 @@ def pack_manifest(root: Path, sources: dict[str, Path]) -> dict:
 
 
 def pack_rows(out: Path) -> None:
-    from casmi.cache import locked, release_random
-    from casmi.compile_cache import grant
-    from casmi.inverse import score as inverse
-    from casmi.queries import read_queries
+    from casmi.core.cache import locked, release_random
+    from casmi.core.compile_cache import grant
+    from casmi.models.inverse import score as inverse
+    from casmi.core.queries import read_queries
 
     root = out / "packed"
     root.mkdir(parents=True, exist_ok=True)
@@ -185,7 +185,7 @@ def pack_rows(out: Path) -> None:
 
 
 def read_molecules(root: Path):
-    from casmi.inverse.score import FingerprintStore, GraphStore
+    from casmi.models.inverse.score import FingerprintStore, GraphStore
 
     def array(name):
         return np.load(root / f"{name}.npy", mmap_mode="r", allow_pickle=False)
@@ -203,11 +203,11 @@ def pair_recipe(model, config: dict) -> dict | None:
 
 
 def pair_inputs(pack: Path, spectra: Path, recipe: dict) -> dict:
-    from casmi import chem, fragments, graph_records, molstore
-    from casmi import spectra as spectrum_module
-    from casmi.inverse import annotate, data
-    from casmi.inverse import fragments as inverse_fragments
-    from casmi.inverse import score as inverse
+    from casmi.core import chem, fragments, graph_records, molstore
+    from casmi.core import spectra as spectrum_module
+    from casmi.models.inverse import annotate, data
+    from casmi.models.inverse import fragments as inverse_fragments
+    from casmi.models.inverse import score as inverse
 
     sources = (chem, fragments, graph_records, molstore, spectrum_module, annotate, data, inverse_fragments, inverse)
     names = ("adducts.txt", "meta.parquet", "peak_off.npy", "mz.npy", "intensity.npy")
@@ -224,7 +224,7 @@ def pair_path(out: Path, panel: str, inputs: dict) -> Path:
 
 class PairTape:
     def __init__(self, path: Path, inputs: dict):
-        from casmi.inverse.score import JointBlocks
+        from casmi.models.inverse.score import JointBlocks
 
         manifest = json.loads((path / "manifest.json").read_text())
         arrays = (*JointBlocks.PLAN_ARRAYS, "spec_ids")
@@ -242,7 +242,7 @@ class PairTape:
         self.parts = {(block, lo): (hi, begin, end) for block, lo, hi, begin, end in parts.tolist()}
 
     def prepare(self, mapped, recipe: dict, workers: int, device):
-        from casmi.inverse.score import JointBlocks
+        from casmi.models.inverse.score import JointBlocks
 
         blocks = JointBlocks.from_pair_tape(mapped, self.plan, self.n_formulas, recipe, self.fill)
         return SimpleNamespace(blocks=blocks, spec_ids=self.plan["spec_ids"], items=blocks.uploads(workers, device))
@@ -257,7 +257,7 @@ class PairTape:
 
 
 def pair_parts(blocks, index: int):
-    from casmi.inverse.score import PAIRS
+    from casmi.models.inverse.score import PAIRS
 
     plan = blocks._plan(index)
     for part in blocks._parts(index, plan):
@@ -271,9 +271,9 @@ def pair_parts(blocks, index: int):
 def write_pair_tape(path: Path, blocks, spec_ids: np.ndarray, inputs: dict, workers: int) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    from casmi.cache import locked
-    from casmi.inverse.fragments import N_FRAGMENT_STATS
-    from casmi.inverse.store import _PartWriter
+    from casmi.core.cache import locked
+    from casmi.models.inverse.fragments import N_FRAGMENT_STATS
+    from casmi.models.inverse.store import _PartWriter
 
     path.parent.mkdir(parents=True, exist_ok=True)
     with locked(path.with_suffix(".lock")):
@@ -305,9 +305,9 @@ def write_pair_tape(path: Path, blocks, spec_ids: np.ndarray, inputs: dict, work
 def pack_pairs(out: Path, checkpoint: Path, only: str | None) -> None:
     import torch
 
-    from casmi.compile_cache import grant
-    from casmi.inverse import score as inverse
-    from casmi.spectra import SpectrumStore
+    from casmi.core.compile_cache import grant
+    from casmi.models.inverse import score as inverse
+    from casmi.core.spectra import SpectrumStore
 
     cfg = torch.load(checkpoint, map_location="cpu", weights_only=False)["config"]
     recipe = pair_recipe(inverse.InverseConfig(**cfg["model"]), cfg)
@@ -337,9 +337,9 @@ def pack_pairs(out: Path, checkpoint: Path, only: str | None) -> None:
 def score(out: Path, name: str, checkpoint: Path) -> None:
     import torch
 
-    from casmi.compile_cache import grant
-    from casmi.inverse import score as inverse
-    from casmi.spectra import SpectrumStore
+    from casmi.core.compile_cache import grant
+    from casmi.models.inverse import score as inverse
+    from casmi.core.spectra import SpectrumStore
 
     target = out / name
     target.mkdir(parents=True, exist_ok=True)
@@ -455,7 +455,7 @@ def fit(out: Path, name: str) -> None:
 
 
 def attach_rr(queries: pl.DataFrame, rows: pl.DataFrame, scores: dict[str, np.ndarray]) -> pl.DataFrame:
-    from casmi.metric import grouped_rr
+    from casmi.core.metric import grouped_rr
 
     qid = rows["qid"].to_numpy()
     if not len(qid) or not rows["qid"].is_sorted():
@@ -481,9 +481,9 @@ def score_columns(name: str, table: pl.DataFrame) -> dict[str, np.ndarray]:
 
 
 def np500_report(out: Path) -> tuple[pl.DataFrame, dict]:
-    from casmi.bench.__main__ import paired_intervals
-    from casmi.compile_cache import grant
-    from casmi.eval.candidates import metric_keys
+    from casmi.pipeline.bench.__main__ import paired_intervals
+    from casmi.core.compile_cache import grant
+    from casmi.core.eval.candidates import metric_keys
 
     rows = np500_rows((*KEY, "smiles", "isomer_row", "is_true"))
     queries = pl.read_parquet(NP500 / "query_list.parquet", columns=["qid", "key", "stratum"])
@@ -529,7 +529,7 @@ def np500_report(out: Path) -> tuple[pl.DataFrame, dict]:
 
 
 def w1_report(out: Path) -> tuple[pl.DataFrame, dict]:
-    from casmi.fusion import fused
+    from casmi.pipeline.fusion import fused
 
     lab = ranker_lab()
     archive = json.loads((S1 / "s1stage2/scores/s1-p.json").read_text())

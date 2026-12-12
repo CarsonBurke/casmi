@@ -8,7 +8,7 @@ from unittest.mock import ANY
 
 import pytest
 
-from casmi import disk
+from casmi.core import disk
 
 OLD = time.time() - 3 * 86400
 

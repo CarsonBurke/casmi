@@ -2,7 +2,7 @@ import pytest
 import torch
 import torch.utils._triton  # noqa: F401 -- shared GPU fixture clears its probe cache
 
-from casmi.inverse import poly_cuda, poly_oracle
+from casmi.models.inverse import poly_cuda, poly_oracle
 
 pytestmark = pytest.mark.gpu
 
@@ -41,7 +41,7 @@ def test_complex_forest(length, nf):
 
 @pytest.mark.parametrize("length,nf", [(6, 3), (24, 128), (64, 2050), (128, 34)])
 def test_register_stack(length, nf):
-    from casmi.inverse import poly_stack
+    from casmi.models.inverse import poly_stack
 
     parent = torch.full((3, length), -1, dtype=torch.int32)
     parent[0, :5] = 5

@@ -7,13 +7,13 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from casmi.data.domains import DOMAIN_INDEX
-from casmi.e2s.gpumatch import match as cpu_match
-from casmi.forward.likelihood import mixture_likelihood
-from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, NOISE_GATE_BOUND, ForwardModel, scatter_lse
-from casmi.forward.reductions import dense_segment_lse
-from casmi.kernels.match_lik import _compact_op, _edge_op
-from casmi.spectra import MAX_CE_VALUES
+from casmi.core.data.domains import DOMAIN_INDEX
+from casmi.models.e2s.gpumatch import match as cpu_match
+from casmi.models.forward.likelihood import mixture_likelihood
+from casmi.models.forward.model import INDEX_FIELDS, LOGIT_CAP, NOISE_GATE_BOUND, ForwardModel, scatter_lse
+from casmi.models.forward.reductions import dense_segment_lse
+from casmi.models.kernels.match_lik import _compact_op, _edge_op
+from casmi.core.spectra import MAX_CE_VALUES
 
 TTA_DOMAINS: tuple[str, ...] = ("timstof", "qtof", "orbitrap")
 TTA_DOMAIN_IDS: tuple[int, ...] = tuple(DOMAIN_INDEX[d] for d in TTA_DOMAINS)

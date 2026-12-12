@@ -16,7 +16,7 @@ import numpy as np
 from rdkit import Chem, RDLogger
 from rdkit.Chem import BRICS, rdFingerprintGenerator
 
-from casmi.chem import metric_key_mol
+from casmi.core.chem import metric_key_mol
 
 RDLogger.DisableLog("rdApp.*")
 _MORGAN2_2048_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)

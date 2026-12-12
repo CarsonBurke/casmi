@@ -9,11 +9,11 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.e2s.kpack import PackedSpectra
-from casmi.eval.replay import require
-from casmi.v32.input import bag_to_serve_scans, load_test_bags
-from casmi.v33.scan_fusion import scan_evidence, select_scans
-from casmi.v33.serve_pipeline import ServeSpectraPacker
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.core.eval.replay import require
+from casmi.models.v32.input import bag_to_serve_scans, load_test_bags
+from casmi.models.v33.scan_fusion import scan_evidence, select_scans
+from casmi.models.v33.serve_pipeline import ServeSpectraPacker
 from scripts.v33 import training_slates as train
 
 POLICY = "coverage-v1"

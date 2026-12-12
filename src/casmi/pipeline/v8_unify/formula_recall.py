@@ -9,12 +9,12 @@ import polars as pl
 import torch
 import torch.nn.functional as F
 
-from casmi.aligned.pack import FormulaIndex
-from casmi.aligned.wdata import hypothesis_rows
-from casmi.aligned.writer import FORMULA_COUNT_CAP, N_ELEMENTS, c_feat_dim, context_len, evidence_fields
-from casmi.chem import ELEMENT_MASSES, ELEMENTS, hill
-from casmi.device import cuda_autocast, inference_autocast_dtype
-from casmi.v8_unify.release_contract import validate_formula_index_dir
+from casmi.models.aligned.pack import FormulaIndex
+from casmi.models.aligned.wdata import hypothesis_rows
+from casmi.models.aligned.writer import FORMULA_COUNT_CAP, N_ELEMENTS, c_feat_dim, context_len, evidence_fields
+from casmi.core.chem import ELEMENT_MASSES, ELEMENTS, hill
+from casmi.core.device import cuda_autocast, inference_autocast_dtype
+from casmi.pipeline.v8_unify.release_contract import validate_formula_index_dir
 
 
 @dataclass(frozen=True)
@@ -441,11 +441,11 @@ def rescue_candidates_with_formula_head(
     import time
     from pathlib import Path
 
-    from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
-    from casmi.aligned.serve import query_rows
-    from casmi.aligned.writer import Writer, config_of
-    from casmi.denovo.tokens import Vocab
-    from casmi.eval.candidates import build_candidates
+    from casmi.models.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
+    from casmi.models.aligned.serve import query_rows
+    from casmi.models.aligned.writer import Writer, config_of
+    from casmi.models.denovo.tokens import Vocab
+    from casmi.core.eval.candidates import build_candidates
 
     t0 = time.monotonic()
     dev = device if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")

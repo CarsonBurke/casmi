@@ -8,11 +8,11 @@ import pytest
 import torch
 from test_forward import _shape, setup  # noqa: F401 -- shared molecule/collator fixture
 
-from casmi.forward.data import ITEMS, N_PEAK_FEATURES, PEAK_FEATURES, Collator, MoleculeSource, peak_features
-from casmi.forward.likelihood import mixture_likelihood
-from casmi.forward.model import PEAK_NOISE_INIT, ForwardConfig, ForwardModel
-from casmi.forward.train import TrainConfig, initialise
-from casmi.forward.transfer import gate_free_density
+from casmi.models.forward.data import ITEMS, N_PEAK_FEATURES, PEAK_FEATURES, Collator, MoleculeSource, peak_features
+from casmi.models.forward.likelihood import mixture_likelihood
+from casmi.models.forward.model import PEAK_NOISE_INIT, ForwardConfig, ForwardModel
+from casmi.models.forward.train import TrainConfig, initialise
+from casmi.models.forward.transfer import gate_free_density
 
 CFG = ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=3, noise_dim=16)
 
@@ -123,7 +123,7 @@ def test_initialise_replaces_the_gate(setup, tmp_path, monkeypatch):  # noqa: F8
     cfg = TrainConfig(model=CFG)
     ckpt = tmp_path / "base.pt"
     torch.save({"model": base.state_dict(), "config": {"model": vars(CFG), "architecture": "graph"}}, ckpt)
-    monkeypatch.setattr("casmi.forward.train.require_kept_from", lambda *a, **k: None)
+    monkeypatch.setattr("casmi.models.forward.train.require_kept_from", lambda *a, **k: None)
     regated = TrainConfig(model=replace(CFG, noise_gate="peak"))
     model = ForwardModel(regated.model)
     fresh = {k: v.clone() for k, v in model.state_dict().items() if k.startswith("peak_noise.")}

@@ -10,16 +10,16 @@ import numpy as np
 from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator, rdMolDescriptors
 
-from casmi.c3.analog_delta_m import BIOSYNTHETIC_OPS, BiosyntheticOp, _apply_signed_op
-from casmi.c3.brics_synthon import (
+from casmi.models.c3.analog_delta_m import BIOSYNTHETIC_OPS, BiosyntheticOp, _apply_signed_op
+from casmi.models.c3.brics_synthon import (
     AnalogSeed as BricsAnalogSeed,
 )
-from casmi.c3.brics_synthon import (
+from casmi.models.c3.brics_synthon import (
     BRICSSynthonIndex,
     assemble_brics_synthons,
 )
-from casmi.chem import formula_mass, metric_key_mol, parse_formula
-from casmi.structure.drawing import product_smiles
+from casmi.core.chem import formula_mass, metric_key_mol, parse_formula
+from casmi.core.structure.drawing import product_smiles
 
 RDLogger.DisableLog("rdApp.*")
 

@@ -9,10 +9,10 @@ import torch
 from numba import njit
 from torch import nn
 
-from casmi.aligned.annotate import ALTS, annotate_top_iso
-from casmi.aligned.pack import WriterPack
-from casmi.aligned.wdata import fill_query
-from casmi.aligned.writer import (
+from casmi.models.aligned.annotate import ALTS, annotate_top_iso
+from casmi.models.aligned.pack import WriterPack
+from casmi.models.aligned.wdata import fill_query
+from casmi.models.aligned.writer import (
     ABSENT,
     N_ELEMENTS,
     WriterConfig,
@@ -21,12 +21,12 @@ from casmi.aligned.writer import (
     context_len,
     evidence_fields,
 )
-from casmi.batchbuf import layout as buf_layout
-from casmi.batchbuf import views as buf_views
-from casmi.denovo.tokens import Vocab
-from casmi.distill.isomer_pairs import DistillPairsStore, RealPairsStore
-from casmi.distill.store import PROTON_MASS, DistillStore
-from casmi.writer.specgen_v4 import SpecGenWriterV4
+from casmi.nn.batchbuf import layout as buf_layout
+from casmi.nn.batchbuf import views as buf_views
+from casmi.models.denovo.tokens import Vocab
+from casmi.models.distill.isomer_pairs import DistillPairsStore, RealPairsStore
+from casmi.models.distill.store import PROTON_MASS, DistillStore
+from casmi.models.writer.specgen_v4 import SpecGenWriterV4
 
 ADDUCT_ID_POS = 6
 ADDUCT_ID_NEG = 19

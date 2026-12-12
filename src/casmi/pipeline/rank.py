@@ -15,9 +15,9 @@ import lightgbm as lgb
 import numpy as np
 import polars as pl
 
-from casmi import forest
-from casmi.data.splits import CLASS_MIX
-from casmi.eval.report import (
+from casmi.pipeline import forest
+from casmi.core.data.splits import CLASS_MIX
+from casmi.core.eval.report import (
     NON_NP_SHARE,
     TRAIN_POOLS,
     bootstrap,
@@ -27,11 +27,11 @@ from casmi.eval.report import (
     report,
     truth_popularity,
 )
-from casmi.generate.editprior import EDIT_SCORES
-from casmi.metric import MAX_RANK, place_expr
-from casmi.queries import read_queries
-from casmi.ranker_artifact import RankerArtifact, load_boosters
-from casmi.receipt import receipt, write
+from casmi.models.generate.editprior import EDIT_SCORES
+from casmi.core.metric import MAX_RANK, place_expr
+from casmi.core.queries import read_queries
+from casmi.pipeline.ranker_artifact import RankerArtifact, load_boosters
+from casmi.core.receipt import receipt, write
 
 ROOT = Path(__file__).resolve().parents[3]
 KEYS = ["qid", "ik14"]
@@ -295,7 +295,7 @@ def stage2_shortlist(pool: Path, rerank: Path, top: int) -> tuple[pl.DataFrame, 
 
 
 def with_pool_keys(cands: pl.DataFrame, pool: Path, rows: np.ndarray, at: np.ndarray | None = None) -> pl.DataFrame:
-    from casmi.eval.candidates import metric_keys
+    from casmi.core.eval.candidates import metric_keys
 
     at = rows if at is None else at[rows]
     if "mkey" in pl.read_parquet_schema(pool):
@@ -701,7 +701,7 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
             np.savez(stage / f"{name}-rows.npz", label=label[rows],
                      qid=qids[rows].astype(np.int64) + q_offset, weight=weights[qi[rows]], fold=source_folds)
         del x, aug_x, feature
-        from casmi.receipt import file_digest
+        from casmi.core.receipt import file_digest
 
         write(stage / "manifest.json", {"contract": file_digest(artifact.path / "contract.json"),
                                          "rounds": rounds, "params": fold_params,
@@ -774,7 +774,7 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
 
 
 def fit_sampled(samples: Path, artifact: RankerArtifact) -> None:
-    from casmi.receipt import file_digest
+    from casmi.core.receipt import file_digest
 
     spec = json.loads((samples / "manifest.json").read_text())
     if spec["contract"] != file_digest(artifact.path / "contract.json"):

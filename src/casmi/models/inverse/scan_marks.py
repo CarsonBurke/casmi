@@ -3,7 +3,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
-from casmi.inverse import cross_formula, ion_hazard, path_kernels
+from casmi.models.inverse import cross_formula, ion_hazard, path_kernels
 
 ARMS = ("quality", "assignments", "complete", "marginal", "joint_activity")
 

@@ -4,8 +4,8 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.e2s.ksel import SelConfig, draw_held
-from casmi.e2s.ktrain import held_groups
+from casmi.models.e2s.ksel import SelConfig, draw_held
+from casmi.models.e2s.ktrain import held_groups
 
 
 def _lists(d, groups) -> None:

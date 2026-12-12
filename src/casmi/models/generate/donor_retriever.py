@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from casmi.generate.modular_np import (
+from casmi.models.generate.modular_np import (
     PROTON,
     QueryScan,
     _merge_query_scans,

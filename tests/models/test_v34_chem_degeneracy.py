@@ -1,10 +1,10 @@
 import numpy as np
 import torch
 
-from casmi.e2s.kpack import _pair_codes
-from casmi.forward.data import N_BOND_CODES, NO_BOND, SPD_GLOBAL_IN, SPD_GLOBAL_OUT, SPD_SELF
-from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
-from casmi.molstore import process_smiles
+from casmi.models.e2s.kpack import _pair_codes
+from casmi.models.forward.data import N_BOND_CODES, NO_BOND, SPD_GLOBAL_IN, SPD_GLOBAL_OUT, SPD_SELF
+from casmi.models.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
+from casmi.core.molstore import process_smiles
 
 
 def _cage(smiles, walks):

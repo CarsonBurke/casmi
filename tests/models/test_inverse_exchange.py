@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from casmi.inverse import exchange, isomer, pair_objective
+from casmi.models.inverse import exchange, isomer, pair_objective
 
 
 def reference(logits, bits, groups, live, prior):

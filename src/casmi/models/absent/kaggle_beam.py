@@ -13,15 +13,15 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import polars as pl
 
-from casmi import receipt
-from casmi.absent.evolve import Parent, prepare_parents
-from casmi.absent.live_beam import BeamPolicy, BeamRequest, nominate_batch
-from casmi.aligned.serve import top_formulas
-from casmi.analogs import _clean
-from casmi.chem import metric_keys
-from casmi.compile_cache import pool_size
-from casmi.data.library import STORE_FILES
-from casmi.spectra import SpectrumStore
+from casmi.core import receipt
+from casmi.models.absent.evolve import Parent, prepare_parents
+from casmi.models.absent.live_beam import BeamPolicy, BeamRequest, nominate_batch
+from casmi.models.aligned.serve import top_formulas
+from casmi.pipeline.analogs import _clean
+from casmi.core.chem import metric_keys
+from casmi.core.compile_cache import pool_size
+from casmi.core.data.library import STORE_FILES
+from casmi.core.spectra import SpectrumStore
 
 KEYS = ("qid", "ik14")
 LANE_LIMITS = {"db_spec2fp": 8, "db_w1_historical": 8, "spectral": 4}
@@ -29,8 +29,8 @@ POLICY = BeamPolicy(threshold=0.0, complete_open=False)
 ROW = {"qid": pl.Int64, "ik14": pl.String, "rank": pl.UInt32, "row": pl.Int64, "key": pl.String,
        "smiles": pl.String, "formula": pl.String, "generated": pl.Boolean}
 WAVE = 16
-INPUT_FORMAT = "casmi.c3.kaggle-beam-input.v1"
-LIVE_FORMAT = "casmi.c3.served-only-shadow.v1"
+INPUT_FORMAT = "casmi.models.c3.kaggle-beam-input.v1"
+LIVE_FORMAT = "casmi.models.c3.served-only-shadow.v1"
 FOUNDER_COLUMNS = ("qid", "source", "rank", "mkey", "smiles")
 
 
@@ -195,7 +195,7 @@ def input_binding(sources: dict[str, Path], spectra: Path) -> dict:
 
 
 def counted_generation(pack: Path) -> dict:
-    from casmi.omni.startup import file_identity
+    from casmi.models.omni.startup import file_identity
 
     return {name: file_identity(pack / name) for name in ("table.parquet", "queries.parquet", "row_refs.npy", "build.json")}
 
@@ -298,7 +298,7 @@ def main() -> None:
     )
     if _store_stamp(a.spectra) != actual["spectra"]:
         raise ValueError("the physical spectrum store changed during nomination")
-    binding = receipt.receipt({}, {"format": "casmi.c3.kaggle-shadow.v1", "budget_pct": a.budget_pct, "wave": WAVE,
+    binding = receipt.receipt({}, {"format": "casmi.models.c3.kaggle-shadow.v1", "budget_pct": a.budget_pct, "wave": WAVE,
                                    "served_only": a.served_only})
     binding["inputs"]["manifest"] = digest
     a.out.parent.mkdir(parents=True, exist_ok=True)

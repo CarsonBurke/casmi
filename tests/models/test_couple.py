@@ -2,15 +2,15 @@ import numpy as np
 import polars as pl
 import pytest
 
-import casmi.generate.couple as cp
-from casmi.chem import metric_key
+import casmi.models.generate.couple as cp
+from casmi.core.chem import metric_key
 
 
 @pytest.fixture
 def private_caches(monkeypatch, tmp_path):
     for name in ("HYDROLYSIS_CACHE", "SITES_CACHE", "COUPLE_CACHE", "PART_CACHE"):
         monkeypatch.setattr(cp, name, tmp_path / name)
-    from casmi.generate import pipeline
+    from casmi.models.generate import pipeline
     monkeypatch.setattr(pipeline, "IDENTITY_CACHE", tmp_path / "identities")
 
 

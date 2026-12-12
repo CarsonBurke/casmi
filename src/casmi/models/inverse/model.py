@@ -8,16 +8,16 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.data.domains import DOMAIN_INDEX, DOMAINS
-from casmi.forward.model import ForwardConfig
-from casmi.forward.model import MoleculeEncoder as GraphEncoder
-from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ELEMENTS
-from casmi.inverse.atom_masks import unpack_atom_masks
-from casmi.inverse.fingerprint import FP_DIM
-from casmi.inverse.fragments import MAX_CUTS, N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.molgraph import MAX_ATOMS, graph_pairs
-from casmi.spectra import LIB_INDEX, LIBS
-from casmi.transformer import TransformerBlock
+from casmi.core.data.domains import DOMAIN_INDEX, DOMAINS
+from casmi.models.forward.model import ForwardConfig
+from casmi.models.forward.model import MoleculeEncoder as GraphEncoder
+from casmi.models.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ELEMENTS
+from casmi.models.inverse.atom_masks import unpack_atom_masks
+from casmi.models.inverse.fingerprint import FP_DIM
+from casmi.models.inverse.fragments import MAX_CUTS, N_FRAGMENT_CODES, N_FRAGMENT_STATS
+from casmi.core.molgraph import MAX_ATOMS, graph_pairs
+from casmi.core.spectra import LIB_INDEX, LIBS
+from casmi.nn.transformer import TransformerBlock
 
 
 @dataclass

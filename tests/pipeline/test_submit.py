@@ -3,7 +3,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from casmi.submit import FALLBACK, inverse_models, write_submission
+from casmi.pipeline.submit import FALLBACK, inverse_models, write_submission
 
 
 def tables(tmp_path):

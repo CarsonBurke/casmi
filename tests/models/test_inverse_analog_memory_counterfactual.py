@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi.inverse import analog_memory_counterfactual as evidence
+from casmi.models.inverse import analog_memory_counterfactual as evidence
 
 
 def change(op, u, v):

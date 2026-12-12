@@ -4,8 +4,8 @@ from pathlib import Path
 
 import polars as pl
 
-from casmi.data.massbank import canonical_adducts
-from casmi.data.mona import NIST_RE, PROPRIETARY_RE
+from casmi.core.data.massbank import canonical_adducts
+from casmi.core.data.mona import NIST_RE, PROPRIETARY_RE
 
 ROOT = Path(__file__).resolve().parents[4]
 RAW = ROOT / "data/raw/massspecgym"

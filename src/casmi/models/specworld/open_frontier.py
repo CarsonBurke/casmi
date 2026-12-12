@@ -7,8 +7,8 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit
 
-from casmi.specworld.bond_frontier import CERTIFIED_VALENCE_DICT
-from casmi.structure.certify import atom_label, certificate, csr
+from casmi.models.specworld.bond_frontier import CERTIFIED_VALENCE_DICT
+from casmi.core.structure.certify import atom_label, certificate, csr
 
 Edges = tuple[tuple[int, int, int], ...]
 

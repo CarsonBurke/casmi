@@ -21,29 +21,29 @@ if _REPO_ROOT not in sys.path:
 import numpy as np  # noqa: E402
 import polars as pl  # noqa: E402
 
-from casmi import compile_cache, receipt, usage  # noqa: E402
-from casmi.absent import slotfill  # noqa: E402
-from casmi.specworld.data import check_unsealed  # noqa: E402
-from casmi.v8_unify import assert_no_forbidden_features  # noqa: E402
-from casmi.v8_unify.decision import (  # noqa: E402
+from casmi.core import compile_cache, receipt, usage  # noqa: E402
+from casmi.models.absent import slotfill  # noqa: E402
+from casmi.models.specworld.data import check_unsealed  # noqa: E402
+from casmi.pipeline.v8_unify import assert_no_forbidden_features  # noqa: E402
+from casmi.pipeline.v8_unify.decision import (  # noqa: E402
     UnifiedBundle,
     load_bundle,
     score_bundle,
     validate_required_physics_engines,
 )
-from casmi.v8_unify.displacement import (  # noqa: E402
+from casmi.pipeline.v8_unify.displacement import (  # noqa: E402
     Top25DisplacementConfig,
     apply_top25_displacement_policy,
     compute_clean_c3_gate_features,
     predict_clean_c3_gate,
 )
-from casmi.v8_unify.pass2_clean import (  # noqa: E402
+from casmi.pipeline.v8_unify.pass2_clean import (  # noqa: E402
     anchor_pass2_pure_physics,
     load_ce_posteriors,
     merge_ce_posteriors,
     save_ce_posteriors,
 )
-from casmi.v8_unify.release_contract import (  # noqa: E402
+from casmi.pipeline.v8_unify.release_contract import (  # noqa: E402
     parse_exclude_keys_global_file,
     parse_per_qid_exclude_keys_file,
     resolve_pinned_c1_corpus_name,
@@ -52,15 +52,15 @@ from casmi.v8_unify.release_contract import (  # noqa: E402
     resolve_pinned_c1_corpus_structures_sha256,
     validate_c1_corpus_dir,
 )
-from casmi.v8_unify.replay import (  # noqa: E402
+from casmi.pipeline.v8_unify.replay import (  # noqa: E402
     KEYS,
     EnginePlugin,
     _attach_served_formula_and_s2,
     apply_plugins,
     issue_top25_from_scores,
 )
-from casmi.v8_unify.serve_c1_matcher import score_c1_matcher_live  # noqa: E402
-from casmi.v8_unify.serve_engines import (  # noqa: E402
+from casmi.pipeline.v8_unify.serve_c1_matcher import score_c1_matcher_live  # noqa: E402
+from casmi.pipeline.v8_unify.serve_engines import (  # noqa: E402
     chunk_e2e_slate,
     merge_chunked_e2e_scores,
     score_forward_tta_live,
@@ -70,8 +70,8 @@ from casmi.v8_unify.serve_engines import (  # noqa: E402
     select_top64_union,
     upgrade_live_library_to_v3,
 )
-from casmi.v8_unify.serve_pass2_v14 import LivePass2Artifacts, run_live_pass2_v14  # noqa: E402
-from casmi.v8_unify.serve_specuni import score_specuni_live  # noqa: E402
+from casmi.pipeline.v8_unify.serve_pass2_v14 import LivePass2Artifacts, run_live_pass2_v14  # noqa: E402
+from casmi.pipeline.v8_unify.serve_specuni import score_specuni_live  # noqa: E402
 
 
 def load_exclude_keys_global(path: Path | None) -> set[str] | None:
@@ -113,11 +113,11 @@ def _deserialize_pass2_artifacts(data: Mapping[str, object]) -> LivePass2Artifac
 def _run_pass2_worker_from_spec(spec_path: Path) -> None:
     import torch
 
-    import casmi.device as _p2_prec
-    import casmi.forward.cascade as _p2_fc
-    from casmi.isoformer.kaggle_serve import configure_fp16 as _p2_cfg_fp16
-    from casmi.queries import read_queries as _read_p2_queries
-    from casmi.spectra import SpectrumStore as _P2SpectrumStore
+    import casmi.core.device as _p2_prec
+    import casmi.models.forward.cascade as _p2_fc
+    from casmi.models.isoformer.kaggle_serve import configure_fp16 as _p2_cfg_fp16
+    from casmi.core.queries import read_queries as _read_p2_queries
+    from casmi.core.spectra import SpectrumStore as _P2SpectrumStore
 
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     force_fp16 = bool(spec.get("force_fp16", True))
@@ -356,13 +356,13 @@ def _run_live_engines(
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
 
-    import casmi.device as precision
-    import casmi.forward.cascade as fwd_cascade
+    import casmi.core.device as precision
+    import casmi.models.forward.cascade as fwd_cascade
 
     if not torch.cuda.is_available():
         raise RuntimeError("Live v8-release engine scoring requires CUDA")
     if force_fp16:
-        from casmi.isoformer.kaggle_serve import configure_fp16
+        from casmi.models.isoformer.kaggle_serve import configure_fp16
 
         configure_fp16()
         precision.amp_dtype = lambda _device=None: torch.float16
@@ -373,12 +373,12 @@ def _run_live_engines(
         if hasattr(fwd_cascade, "_can_flex_dag"):
             fwd_cascade._can_flex_dag = lambda _dev: False
 
-    from casmi.isoformer.fp_sidecar import build_fp_sidecar
-    from casmi.isoformer.kaggle_serve import configure_fp16
-    from casmi.isoformer.library_data import LibrarySidecar
-    from casmi.isoformer.library_live import build_live_library, hybrid_binding
-    from casmi.isoformer.serve import score_packed
-    from casmi.spectra import SpectrumStore
+    from casmi.models.isoformer.fp_sidecar import build_fp_sidecar
+    from casmi.models.isoformer.kaggle_serve import configure_fp16
+    from casmi.models.isoformer.library_data import LibrarySidecar
+    from casmi.models.isoformer.library_live import build_live_library, hybrid_binding
+    from casmi.models.isoformer.serve import score_packed
+    from casmi.core.spectra import SpectrumStore
 
     if force_fp16:
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -409,7 +409,7 @@ def _run_live_engines(
         pl.col("qid").cast(pl.Int64)
     ).filter(pl.col("qid").is_in(sel_qids)).sort("qid")
     if full_queries_path is not None and check_unsealed(full_queries_path).is_file():
-        from casmi.queries import read_queries
+        from casmi.core.queries import read_queries
 
         fwd_queries = (
             read_queries(check_unsealed(full_queries_path))
@@ -654,7 +654,7 @@ def _run_live_engines(
                     c1_df_live = pl.read_parquet(pc1)
                     rep_c1 = {"reused": True, "rows_scored": c1_df_live.height}
                 else:
-                    from casmi.v8_unify.replay import resolve_metric_keys as _res_c1_mk
+                    from casmi.pipeline.v8_unify.replay import resolve_metric_keys as _res_c1_mk
 
                     c1_slots_in = slots
                     c1_mat_in = mat_cands
@@ -1455,8 +1455,8 @@ def run_v8_on_v7fix(
         ):
             import torch
 
-            from casmi.queries import read_queries as _read_c1_queries
-            from casmi.spectra import SpectrumStore as _C1SpectrumStore
+            from casmi.core.queries import read_queries as _read_c1_queries
+            from casmi.core.spectra import SpectrumStore as _C1SpectrumStore
 
             c1_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
             c1_qdf = _read_c1_queries(check_unsealed(queries_path)).select(
@@ -1496,7 +1496,7 @@ def run_v8_on_v7fix(
         if qids_filter is not None:
             active_qids = sorted(int(q) for q in qids_filter)
         elif queries_path is not None and check_unsealed(queries_path).is_file():
-            from casmi.queries import read_queries as _read_act_q
+            from casmi.core.queries import read_queries as _read_act_q
 
             active_qids = sorted(
                 int(q) for q in _read_act_q(check_unsealed(queries_path))["qid"].cast(pl.Int64).unique().to_list()
@@ -1551,11 +1551,11 @@ def run_v8_on_v7fix(
             ):
                 import torch
 
-                import casmi.device as _p2_prec
-                import casmi.forward.cascade as _p2_fc
-                from casmi.isoformer.kaggle_serve import configure_fp16 as _p2_cfg_fp16
-                from casmi.queries import read_queries as _read_p2_queries
-                from casmi.spectra import SpectrumStore as _P2SpectrumStore
+                import casmi.core.device as _p2_prec
+                import casmi.models.forward.cascade as _p2_fc
+                from casmi.models.isoformer.kaggle_serve import configure_fp16 as _p2_cfg_fp16
+                from casmi.core.queries import read_queries as _read_p2_queries
+                from casmi.core.spectra import SpectrumStore as _P2SpectrumStore
 
                 qdb_global = compute_clean_c3_gate_features(
                     slots,
@@ -1838,8 +1838,8 @@ def run_v8_on_v7fix(
 
         sub_p = None
         if queries_path is not None and sample_path is not None:
-            from casmi.queries import read_queries
-            from casmi.submit import write_submission
+            from casmi.core.queries import read_queries
+            from casmi.pipeline.submit import write_submission
 
             sub_p = out_dir / "submission.csv"
             q_df = read_queries(check_unsealed(queries_path)).with_columns(pl.col("qid").cast(pl.Int64))

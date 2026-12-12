@@ -20,29 +20,29 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.c3.analog_delta_m import AnalogSeed
-from casmi.c3.brics_synthon import BRICSSynthonIndex
-from casmi.chem import adduct_carrier, parse_adduct
-from casmi.e2s.kpack import PackedSpectra
-from casmi.forward.peak_comparative import compute_spec2fp_bit_agreement
-from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
-from casmi.forward.serve_scorer import (
+from casmi.models.c3.analog_delta_m import AnalogSeed
+from casmi.models.c3.brics_synthon import BRICSSynthonIndex
+from casmi.core.chem import adduct_carrier, parse_adduct
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.models.forward.peak_comparative import compute_spec2fp_bit_agreement
+from casmi.models.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
+from casmi.models.forward.serve_scorer import (
     ServeScanRecord,
     _map_domain_name,
     normalize_adduct_alias,
 )
-from casmi.molstore import Heavy3CutMolStore, MolStore, mol_cache
-from casmi.physics.precursor_iso_ppm import measure_bag_precursor_isotopes
-from casmi.retrieval.precursor_hypotheses import (
+from casmi.core.molstore import Heavy3CutMolStore, MolStore, mol_cache
+from casmi.models.physics.precursor_iso_ppm import measure_bag_precursor_isotopes
+from casmi.models.retrieval.precursor_hypotheses import (
     PrecursorHypConfig,
     generate_precursor_hypotheses,
     tag_declared_candidate,
 )
-from casmi.retrieval.reflib_v2 import Reflib, search_references
-from casmi.retrieval.spec2fp_window import QuerySpec2FPEncoding, Spec2FPv4WindowScorer
-from casmi.spectra import MAX_CE_VALUES, AdductVocab
-from casmi.structure import featurise
-from casmi.v32.c3 import (
+from casmi.models.retrieval.reflib_v2 import Reflib, search_references
+from casmi.models.retrieval.spec2fp_window import QuerySpec2FPEncoding, Spec2FPv4WindowScorer
+from casmi.core.spectra import MAX_CE_VALUES, AdductVocab
+from casmi.core.structure import featurise
+from casmi.models.v32.c3 import (
     DEFAULT_GUIDED_MAX_CANDIDATES,
     DEFAULT_GUIDED_PPM_TOL,
     DEFAULT_GUIDED_TOP_K_PER_DELTA,
@@ -52,14 +52,14 @@ from casmi.v32.c3 import (
     run_pass2_c3_for_bag,
     select_isorefine_blind_seeds,
 )
-from casmi.v32.input import (
+from casmi.models.v32.input import (
     CleanQueryBag,
     bag_iso_scans,
     bag_to_serve_scans,
     cached_metric_key_fn,
     guarantee_unique_top_k,
 )
-from casmi.v32.retrieval import (
+from casmi.models.v32.retrieval import (
     DEFAULT_SPEC2FP_BRICS_DM_DA,
     DEFAULT_SPEC2FP_BRICS_K,
     DEFAULT_SPEC2FP_OP_K,
@@ -72,23 +72,23 @@ from casmi.v32.retrieval import (
     pack_fp2048,
     recalibrate_mass,
 )
-from casmi.v33.bilateral_packer import DEFAULT_N_TEMPLATES, DEFAULT_SKETCH_DIM, TemplateSpectrum
-from casmi.v33.bilateral_pairformer import BilateralPairformerConfig
-from casmi.v33.forward_scoring import ReflibV10SketchStore, retrieve_top_templates_pure_sim
-from casmi.v33.inference import BisectOnOOM
-from casmi.v33.isorefine_policy import IsoRefineReplay
-from casmi.v33.joint_forward_pairformer import (
+from casmi.models.v33.bilateral_packer import DEFAULT_N_TEMPLATES, DEFAULT_SKETCH_DIM, TemplateSpectrum
+from casmi.models.v33.bilateral_pairformer import BilateralPairformerConfig
+from casmi.models.v33.forward_scoring import ReflibV10SketchStore, retrieve_top_templates_pure_sim
+from casmi.models.v33.inference import BisectOnOOM
+from casmi.models.v33.isorefine_policy import IsoRefineReplay
+from casmi.models.v33.joint_forward_pairformer import (
     JointBagSpec,
     JointForwardPairformerConfig,
     JointForwardPairformerV33,
 )
-from casmi.v33.pass1 import Pass1Drawings, Pass1Scores, pass1_seed_scores, score_pass1_forward_v10
-from casmi.v33.precursor_policy import check_physics, is_alternative
-from casmi.v33.rule4_trace import Rule4Trace, _hash_packed_scans, _hash_value, trace_model
-from casmi.v33.validation_gates import checkpoint_gate_failures
+from casmi.models.v33.pass1 import Pass1Drawings, Pass1Scores, pass1_seed_scores, score_pass1_forward_v10
+from casmi.models.v33.precursor_policy import check_physics, is_alternative
+from casmi.models.v33.rule4_trace import Rule4Trace, _hash_packed_scans, _hash_value, trace_model
+from casmi.models.v33.validation_gates import checkpoint_gate_failures
 
 if TYPE_CHECKING:
-    from casmi.v33.writer_union import WriterOffers
+    from casmi.models.v33.writer_union import WriterOffers
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +215,7 @@ def load_joint_v33_checkpoint(
     ordered = j_dict.get("matched_k_grad_replay", False) or j_dict.get("ordered_grid_reductions", False)
     j_dict["fast_eval_kernels"] = bool(fast_eval_kernels) and not ordered
     j_cfg = JointForwardPairformerConfig(**j_dict)
-    from casmi.v33.observations import checkpoint as observation_checkpoint
+    from casmi.models.v33.observations import checkpoint as observation_checkpoint
 
     observed = observation_checkpoint(ck)
     if (
@@ -712,7 +712,7 @@ class ServeSpectraPacker:
                 kept=np.ones(n, dtype=np.bool_),
             )
         if self.scan_selection is not None:
-            from casmi.v33.scan_fusion import select_packed_scans
+            from casmi.models.v33.scan_fusion import select_packed_scans
 
             return select_packed_scans(packed, bag_sids, bag_raw_mzs, bag_inst_ids, cap=cap_s)
         return packed, bag_sids, bag_raw_mzs, bag_inst_ids
@@ -1627,7 +1627,7 @@ def run_v33_serving(
     mk_fn = cached_metric_key_fn(cache_root=training_cache)
     n_writer_added = 0
     if writer_offers is not None:
-        from casmi.v33.writer_union import WriterOffers
+        from casmi.models.v33.writer_union import WriterOffers
 
         if type(writer_offers) is not WriterOffers or reflib_exclude_fn is None or not strict_no_failsafe:
             raise ValueError("Writer offers require a strict globally masked replay")
@@ -1678,7 +1678,7 @@ def run_v33_serving(
     if getattr(joint_model.joint_cfg, "observations", None) and observation_binding is None:
         raise ValueError("Missing fresh serving inputs")
     if observation_binding is not None:
-        from casmi.v33 import observations
+        from casmi.models.v33 import observations
 
         training_export = assembly_only and slate_capture.training_cache is not None
         expected = observations.binding(

@@ -6,8 +6,8 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit, prange
 
-from casmi.inverse.analog_memory import KEEP, PEAKS, ref
-from casmi.inverse.analog_memory_support import _count
+from casmi.models.inverse.analog_memory import KEEP, PEAKS, ref
+from casmi.models.inverse.analog_memory_support import _count
 
 NAMES = (
     "memory_inventory",

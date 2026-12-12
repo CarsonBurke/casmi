@@ -12,11 +12,11 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.eval.replay import require
-from casmi.oof_folds import OOF_SPLIT_MODE
-from casmi.retrieval.a1_context import A1_CONTEXT, check_context
-from casmi.usage import process
-from casmi.v33.precursor_policy import check_physics, check_precursor_policy
+from casmi.core.eval.replay import require
+from casmi.core.oof_folds import OOF_SPLIT_MODE
+from casmi.models.retrieval.a1_context import A1_CONTEXT, check_context
+from casmi.core.usage import process
+from casmi.models.v33.precursor_policy import check_physics, check_precursor_policy
 from scripts.v33.blind_split import FORWARD, SLATES, _sha
 from scripts.v33.confirm_pair import ROOT as SPLIT_ROOT
 from scripts.v33.dev_bias_aliases import _positive_sets
@@ -186,8 +186,8 @@ def _observed(panel: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
 
 
 def _reference_rows(panel, raw_path, library, blocked):
-    from casmi.v32.input import load_test_bags
-    from casmi.v32.retrieval import bag_to_reflib_scans
+    from casmi.models.v32.input import load_test_bags
+    from casmi.models.v32.retrieval import bag_to_reflib_scans
 
     bags = load_test_bags(raw_path)
     require([q.molecule_id for q in bags] == panel["id"].to_list(), "different serving roster")
@@ -207,7 +207,7 @@ def _reference_rows(panel, raw_path, library, blocked):
 
 
 def _seed(path: Path) -> None:
-    from casmi.v33.serve_pipeline import build_joint_v33_from_forward_ckpt
+    from casmi.models.v33.serve_pipeline import build_joint_v33_from_forward_ckpt
 
     model, adducts, _ = build_joint_v33_from_forward_ckpt(FORWARD, device="cpu", min_k_total=640)
     torch.save(
@@ -274,7 +274,7 @@ def _policies(plan: dict) -> dict:
 def prepare(
     root: Path, *, scan_selection: str | None = None, disable_alt_hyps: bool = False, precursor_physics: str | None = None,
 ) -> dict:
-    from casmi.retrieval.reflib_v2 import Reflib
+    from casmi.models.retrieval.reflib_v2 import Reflib
     from scripts.kaggle.run_v33_serve import catalogue_input_hashes
 
     inputs = _inputs(root, scan_selection, disable_alt_hyps, precursor_physics)
@@ -328,7 +328,7 @@ def _cli(
     disable_alt_hyps: bool = False, precursor_physics: str | None = None,
     a1_context: str | None = None, fresh_observations: bool = False,
 ) -> list[str]:
-    from casmi.cache import CACHE
+    from casmi.core.cache import CACHE
     from scripts.kaggle.run_v33_gate2_replay import _resolve_templates_store, _v33_cli_args
 
     check_context(a1_context)
@@ -368,7 +368,7 @@ def _check_requested_context(receipt: dict, a1_context: str | None, fresh_observ
         "exported context differs from requested training inputs",
     )
     if fresh_observations:
-        from casmi.v33.observations import verify_export
+        from casmi.models.v33.observations import verify_export
 
         verify_export(receipt)
 
@@ -400,16 +400,16 @@ def _plan(root: Path, split: dict, source: pl.DataFrame, spec: Path) -> dict:
 
 
 def _binding() -> dict:
-    from casmi.molstore import Heavy3CutMolStore, mol_cache
-    from casmi.v33.serve_pipeline import training_cache_binding
+    from casmi.core.molstore import Heavy3CutMolStore, mol_cache
+    from casmi.models.v33.serve_pipeline import training_cache_binding
 
     return training_cache_binding(Heavy3CutMolStore(mol_cache(), persistent=True))
 
 
 def verify(root: Path) -> dict:
-    from casmi.retrieval.spec2fp_window import load_spec2fp_v4_checkpoint
-    from casmi.v32.input import bag_to_serve_scans
-    from casmi.v33.serve_pipeline import ServeSpectraPacker, build_joint_v33_from_forward_ckpt
+    from casmi.models.retrieval.spec2fp_window import load_spec2fp_v4_checkpoint
+    from casmi.models.v32.input import bag_to_serve_scans
+    from casmi.models.v33.serve_pipeline import ServeSpectraPacker, build_joint_v33_from_forward_ckpt
     from scripts.kaggle import run_v33_serve as runner
 
     split = _split()
@@ -641,8 +641,8 @@ def _pack(
     scan_libraries: dict[str, list[str]] | None = None,
     quarantine: Quarantine | None = None,
 ) -> dict:
-    from casmi.e2s.kpack import PackedSpectra
-    from casmi.molstore import mol_cache
+    from casmi.models.e2s.kpack import PackedSpectra
+    from casmi.core.molstore import mol_cache
     from scripts.kaggle.score_v33_slates import _check_shard, _verified_empty_support
     from scripts.v33.eval_joint_v33_panel import list_bag_shards, load_bags_and_meta, validate_panel_bags
 
@@ -692,7 +692,7 @@ def _pack(
         if disabled:
             manifest["disable_alt_hyps"] = True
     if "observations" in receipt:
-        from casmi.v33.observations import verify_export
+        from casmi.models.v33.observations import verify_export
 
         manifest["observations"] = verify_export(receipt)
     if selection is not None:

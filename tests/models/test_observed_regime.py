@@ -3,9 +3,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi import chem
-from casmi.inverse import observed_regime as score
-from casmi.inverse import observed_search as bank
+from casmi.core import chem
+from casmi.models.inverse import observed_regime as score
+from casmi.models.inverse import observed_search as bank
 
 
 def fixture():

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 from rdkit import Chem
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS, parse_formula
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS, parse_formula
 
 TOKEN = re.compile(r"(\[[^\]]+\]|Br|Cl|%\d{2}|[A-Za-z]|\d|[=#\-+\\/():.~@*$])")
 PAD, BOS, EOS = "<pad>", "<bos>", "<eos>"

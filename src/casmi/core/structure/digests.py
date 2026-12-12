@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import contextlib
-import hashlib
-import inspect
 import json
 import multiprocessing as mp
 import os
@@ -19,10 +16,9 @@ import polars as pl
 from numba import njit, prange
 from rdkit import Chem, RDLogger
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS
-from casmi.structure import certify, inchi
-from casmi.structure.certify import BOND_LABELS, certificate, csr_of, digest, skeleton_certificate
-from casmi.structure.skeleton import SKELETON, elementgraph_hash, skeleton_digest, skeleton_of
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS
+from casmi.core.structure.certify import BOND_LABELS, certificate, csr_of, digest, skeleton_certificate
+from casmi.core.structure.skeleton import SKELETON, elementgraph_hash, skeleton_digest, skeleton_of
 
 ATOMIC_NUMBER = np.array([Chem.GetPeriodicTable().GetAtomicNumber(e) for e in ELEMENTS], np.int64)
 H = ELEMENT_INDEX["H"]
@@ -117,7 +113,7 @@ def batch_digests(element: np.ndarray, hydrogens: np.ndarray, charge: np.ndarray
 
 
 def graph_digests(columns: dict[str, np.ndarray], rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    from casmi.structure.graph import CHARGE, HS
+    from casmi.core.structure.graph import CHARGE, HS
 
     atom = columns["atom"]
     return batch_digests(atom[:, 0], atom[:, HS], atom[:, CHARGE], columns["atom_off"], columns["bond"],
@@ -132,13 +128,13 @@ def _refused_skeleton(mol: Chem.Mol) -> int:
 
 
 def _refused_identity(mol: Chem.Mol) -> int:
-    from casmi.generate.products import _smiles_digest
+    from casmi.models.generate.products import _smiles_digest
 
     return _smiles_digest(Chem.MolToSmiles(mol))
 
 
 def rdkit_digests(smiles: str, refused: int = 0) -> tuple[int, int]:
-    from casmi.generate.products import graph_arrays
+    from casmi.models.generate.products import graph_arrays
 
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
@@ -181,7 +177,7 @@ class DigestStore:
 
     def __init__(self, root: Path | None = None):
         if root is None:
-            from casmi.structure.graph import graph_cache
+            from casmi.core.structure.graph import graph_cache
 
             root = graph_cache().root / f"digests_{_code_digest()}"
         self.root = Path(root)
@@ -216,7 +212,7 @@ class DigestStore:
                              f"{SKELETON!r}: carry it over with scripts/cpufast/skeleton_v2.py or rebuild it")
 
     def _append(self, arrays: dict[str, np.ndarray], report: dict, **meta) -> None:
-        from casmi.cache import _fsync_dir
+        from casmi.core.cache import _fsync_dir
 
         self.root.mkdir(parents=True, exist_ok=True)
         n, old = len(arrays["route"]), self.meta
@@ -234,8 +230,8 @@ class DigestStore:
         _fsync_dir(self.root)
 
     def extend(self, upto: int | None = None, chunk: int = 1 << 18, workers: int = 8) -> int:
-        from casmi.cache import locked
-        from casmi.structure.graph import graph_cache
+        from casmi.core.cache import locked
+        from casmi.core.structure.graph import graph_cache
 
         graphs = graph_cache()
         with locked(self.root / "lock"):
@@ -285,7 +281,7 @@ def _radicals(smiles: list[str]) -> np.ndarray:
 
 def structure_digests(cols: dict[str, np.ndarray], first: int, rep: np.ndarray, radical: np.ndarray,
                       heap: np.ndarray, off: np.ndarray, chunk: int = 1 << 22) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
-    from casmi.structure.graph import NONE
+    from casmi.core.structure.graph import NONE
 
     n = len(rep)
     skeleton, identity, route = np.zeros(n, np.uint64), np.zeros(n, np.uint64), np.zeros(n, np.uint8)
@@ -334,10 +330,10 @@ def structure_digests(cols: dict[str, np.ndarray], first: int, rep: np.ndarray, 
 
 
 def build() -> dict:
-    from casmi.cache import locked
-    from casmi.e2s.isomers import RADICAL as STORE_RADICAL
-    from casmi.e2s.isomers import STORE
-    from casmi.structure.graph import graph_cache
+    from casmi.core.cache import locked
+    from casmi.core.structure.graph import graph_cache
+    from casmi.models.e2s.isomers import RADICAL as STORE_RADICAL
+    from casmi.models.e2s.isomers import STORE
 
     RDLogger.DisableLog("rdApp.*")
     wall, cpu = time.time(), time.process_time()
@@ -365,7 +361,7 @@ def build() -> dict:
 
 
 def sids(smiles: list[str], workers: int = 8) -> np.ndarray:
-    from casmi.structure.graph import graph_cache
+    from casmi.core.structure.graph import graph_cache
 
     rows = graph_cache().rows(pl.Series(smiles, dtype=pl.String), workers)
     store = DigestStore()
@@ -383,7 +379,7 @@ def skeletons(smiles: list[str], workers: int = 8, *, extend: bool = True) -> np
         store = DigestStore()
         store.check()
         return np.asarray(store.skeleton[rows], np.uint64)
-    from casmi.structure.graph import graph_cache
+    from casmi.core.structure.graph import graph_cache
 
     store = DigestStore()
     out, have = np.zeros(len(smiles), np.uint64), np.zeros(len(smiles), bool)
@@ -425,7 +421,7 @@ def main() -> None:
     if args.stage == "build":
         print(json.dumps(build(), indent=1), flush=True)
     else:
-        from casmi import usage
+        from casmi.core import usage
 
         with usage.Scope() as scope:
             store = DigestStore()

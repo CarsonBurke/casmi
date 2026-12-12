@@ -3,10 +3,10 @@ import polars as pl
 import pytest
 from rdkit import Chem
 
-from casmi.analogs import FEATURES, AnalogIndex, analog_features, build_index, index_ready, search_analogs
-from casmi.chem import MetricKeys, metric_key, morgan_fingerprints, tanimoto
-from casmi.data.domains import DOMAINS
-from casmi.spectra import LIBS, SpectrumStore, build_spectrum_store
+from casmi.pipeline.analogs import FEATURES, AnalogIndex, analog_features, build_index, index_ready, search_analogs
+from casmi.core.chem import MetricKeys, metric_key, morgan_fingerprints, tanimoto
+from casmi.core.data.domains import DOMAINS
+from casmi.core.spectra import LIBS, SpectrumStore, build_spectrum_store
 
 SMILES = {0: "COC(=O)/C=C/c1ccc(O)cc1", 1: "CCCCCCCCCCCCCCCC(=O)O", 2: "CCOC(=O)/C=C/c1ccc(O)cc1"}
 
@@ -152,7 +152,7 @@ def test_morgan_fingerprints_are_rdkit_bit_vectors():
     from rdkit import Chem
     from rdkit.Chem import rdFingerprintGenerator
 
-    from casmi.chem import MORGAN_BITS, MORGAN_RADIUS
+    from casmi.core.chem import MORGAN_BITS, MORGAN_RADIUS
 
     gen = rdFingerprintGenerator.GetMorganGenerator(radius=MORGAN_RADIUS, fpSize=MORGAN_BITS)
     smiles = list(SMILES.values())
@@ -161,7 +161,7 @@ def test_morgan_fingerprints_are_rdkit_bit_vectors():
 
 
 def test_mask_digest_includes_mask_length():
-    from casmi.analogs import mask_digest
+    from casmi.pipeline.analogs import mask_digest
 
     assert mask_digest(np.array([True])) != mask_digest(np.array([True, False]))
 
@@ -170,7 +170,7 @@ def test_index_requires_content_and_producer_receipt(store, tmp_path, monkeypatc
     import os
     import shutil
 
-    import casmi.analogs as module
+    import casmi.pipeline.analogs as module
 
     source, _ = store
     shutil.copytree(source.path, tmp_path / "store")
@@ -214,7 +214,7 @@ def test_rebuild_excludes_removed_polarity_and_preserves_old_generation(store, t
 
 
 def test_failed_build_keeps_published_generation(store, tmp_path, monkeypatch):
-    import casmi.analogs as module
+    import casmi.pipeline.analogs as module
 
     s, _ = store
     target = tmp_path / "index"
@@ -285,7 +285,7 @@ def test_withheld_spectra_search_as_an_index_built_without_them(store, tmp_path)
 
 
 def test_library_matching_skips_each_querys_withheld_spectra(store):
-    from casmi.eval.library import library_features
+    from casmi.core.eval.library import library_features
 
     s, _ = store
     cands = pl.DataFrame({"qid": [0, 1], "ik14": ["A", "A"], "lib_mol_id": [0, 0]}, schema_overrides={"qid": pl.UInt32})
@@ -299,7 +299,7 @@ def test_library_matching_skips_each_querys_withheld_spectra(store):
 
 
 def test_own_keys_keys_every_row_that_could_share_its_querys_analog_key():
-    from casmi.analogs import own_keys
+    from casmi.pipeline.analogs import own_keys
 
     a_qid = pl.Series([0, 1])
     a_smiles = pl.Series(["CC(=O)O", "O=c1cc[nH]cc1"])

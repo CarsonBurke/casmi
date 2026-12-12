@@ -16,9 +16,7 @@ LAYOUT = "keyed-v1"
 
 
 def _module_file(name: str) -> Path | None:
-    from casmi import _moved
-
-    parts = _moved.canonical(name).split(".")
+    parts = name.split(".")
     if parts[0] != "casmi":
         return None
     base = SRC.joinpath(*parts)

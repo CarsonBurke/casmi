@@ -15,30 +15,30 @@ from torch import nn
 F0_STEP = 4737
 F0_SHA256 = "ade3f2e6a8b3c2e3d7491496bea0b04353027cc58c554c66e313a7c55a7dfb35"
 MODEL_MODULES = (
-    "casmi.aligned.annotate",
-    "casmi.aligned.writer",
-    "casmi.batchbuf",
-    "casmi.chem",
-    "casmi.denovo.model",
-    "casmi.denovo.tokens",
-    "casmi.forward.data",
-    "casmi.inverse.annotate",
-    "casmi.molstore",
-    "casmi.one.fdata",
-    "casmi.one.forward",
-    "casmi.one.ftrain",
-    "casmi.one.graphs",
-    "casmi.one.trunk",
-    "casmi.spectra",
-    "casmi.transformer",
+    "casmi.models.aligned.annotate",
+    "casmi.models.aligned.writer",
+    "casmi.nn.batchbuf",
+    "casmi.core.chem",
+    "casmi.models.denovo.model",
+    "casmi.models.denovo.tokens",
+    "casmi.models.forward.data",
+    "casmi.models.inverse.annotate",
+    "casmi.core.molstore",
+    "casmi.models.one.fdata",
+    "casmi.models.one.forward",
+    "casmi.models.one.ftrain",
+    "casmi.models.one.graphs",
+    "casmi.models.one.trunk",
+    "casmi.core.spectra",
+    "casmi.nn.transformer",
 )
 
 
 def load_ema(run, device):
-    from casmi.one.forward import ForwardConfig
-    from casmi.one.ftrain import FModel
-    from casmi.one.trunk import TrunkConfig
-    from casmi.training import ema_weights
+    from casmi.models.one.forward import ForwardConfig
+    from casmi.models.one.ftrain import FModel
+    from casmi.models.one.trunk import TrunkConfig
+    from casmi.nn.training import ema_weights
 
     saved = torch.load(run / "last.pt", mmap=True, map_location="cpu", weights_only=True)
     if saved["step"] != F0_STEP:
@@ -60,7 +60,7 @@ class Core(nn.Module):
         self.model = model
 
     def forward(self, wire, cond, noise, state):
-        from casmi.one import fdata
+        from casmi.models.one import fdata
 
         batch = fdata.on_device(wire)
         batch["lib"], batch["peak_feat"] = cond, noise
@@ -84,7 +84,7 @@ def input_fields(wire):
 def package_path(root, shape, cond_dim, *, device):
     import triton
 
-    wire = importlib.import_module("casmi.one.fdata").wire_of(shape)
+    wire = importlib.import_module("casmi.models.one.fdata").wire_of(shape)
     sources = [Path(__file__), *(Path(importlib.import_module(k).__file__) for k in MODEL_MODULES)]
     properties = torch.cuda.get_device_properties(device)
     metadata = (
@@ -109,7 +109,7 @@ def package_path(root, shape, cond_dim, *, device):
 def build_package(path, model, shape, cond_dim, device):
     from torch._inductor import aoti_compile_and_package
 
-    from casmi.one import fdata
+    from casmi.models.one import fdata
 
     state = core_state(model)
     wire = fdata.wire_of(shape)
@@ -155,7 +155,7 @@ def lookup_forward(model):
 
 @torch.no_grad()
 def build_dynamo(path, model, shape, slot, cond, noise, device):
-    from casmi.one import fdata
+    from casmi.models.one import fdata
 
     wire = fdata.wire_of(shape)
     buf = torch.zeros(wire.nbytes, dtype=torch.uint8, device=device)
@@ -172,7 +172,7 @@ def build_dynamo(path, model, shape, slot, cond, noise, device):
 
 
 def load_dynamo(path, model, slot, cond, noise):
-    from casmi.one import fdata
+    from casmi.models.one import fdata
 
     with path.open("rb") as package:
         compiled = torch.compiler.load_compiled_function(package, f_globals=globals(), external_data={"model": model})

@@ -1,4 +1,4 @@
-from casmi.retrieval.spec2fp_window import (
+from casmi.models.retrieval.spec2fp_window import (
     DEFAULT_SPEC2FP_V4_CKPT,
     QuerySpec2FPEncoding,
     Spec2FPv4Retriever,

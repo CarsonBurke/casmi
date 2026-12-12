@@ -4,10 +4,10 @@ import gzip
 import polars as pl
 import pytest
 
-from casmi.cache import CACHE
-from casmi.chem import metric_key
-from casmi.data.catalogue_variants import DrawingVariants, cache_directory, publish
-from casmi.data.structure_db import main
+from casmi.core.cache import CACHE
+from casmi.core.chem import metric_key
+from casmi.core.data.catalogue_variants import DrawingVariants, cache_directory, publish
+from casmi.core.data.structure_db import main
 
 CROSSED = "NNPPMTNAJDCUHE"
 UNINDEXED = "IIDLHOAMUUXMFA"

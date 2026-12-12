@@ -4,7 +4,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from casmi.inverse import cleavage, path_primary, scan_marks
+from casmi.models.inverse import cleavage, path_primary, scan_marks
 
 ARMS = ("factor", "raw", "internal", "posterior", "rich")
 

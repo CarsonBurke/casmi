@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from casmi.inverse import ion_hazard
-from casmi.inverse import predictive_ion as m
+from casmi.models.inverse import ion_hazard
+from casmi.models.inverse import predictive_ion as m
 
 
 @pytest.mark.parametrize("sign", [-1, 1])

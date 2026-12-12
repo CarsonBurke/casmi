@@ -11,12 +11,12 @@ import polars as pl
 import torch
 from torch import nn
 
-from casmi.checkpoint import save_atomic
-from casmi.cuda_graph import compiled as compile_fn
-from casmi.one import fdata
-from casmi.one.forward import Forward, ForwardConfig
-from casmi.one.trunk import Graph, Trunk, TrunkConfig
-from casmi.training import EMA, lr_at, make_optimizers, require_saved_order, set_lr_scale
+from casmi.nn.checkpoint import save_atomic
+from casmi.nn.cuda_graph import compiled as compile_fn
+from casmi.models.one import fdata
+from casmi.models.one.forward import Forward, ForwardConfig
+from casmi.models.one.trunk import Graph, Trunk, TrunkConfig
+from casmi.nn.training import EMA, lr_at, make_optimizers, require_saved_order, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[4]
 GROUPS = ROOT / "data/e2s/kgroups"
@@ -105,7 +105,7 @@ def supported(store, rows: np.ndarray) -> np.ndarray:
 
 
 def check_holdout(recipe: Recipe) -> None:
-    from casmi.receipt import file_digest
+    from casmi.core.receipt import file_digest
 
     got = file_digest(ROOT / recipe.holdout)["sha256"]
     assert got == recipe.holdout_sha256, f"hold-out {recipe.holdout}: sha256 {got}, the recipe binds {recipe.holdout_sha256}"
@@ -128,7 +128,7 @@ def lib_drops(recipe: Recipe, n: int, count: int) -> np.ndarray:
 
 
 def seen_libraries(recipe: Recipe) -> np.ndarray:
-    from casmi.one.forward import N_LIBS, UNKNOWN_LIB
+    from casmi.models.one.forward import N_LIBS, UNKNOWN_LIB
 
     s = TrainStream(recipe)
     s._prepare()
@@ -152,8 +152,8 @@ class TrainStream(torch.utils.data.IterableDataset):
         return {"recipe": self.recipe, "start": self.start, "_ready": False}
 
     def _prepare(self) -> None:
-        from casmi.e2s.kpack import PackedSpectra, PackedStore
-        from casmi.e2s.ktrain import Groups, held_groups
+        from casmi.models.e2s.kpack import PackedSpectra, PackedStore
+        from casmi.models.e2s.ktrain import Groups, held_groups
 
         leak = json.loads((GROUPS / "build.json").read_text())["leak"]
         assert leak["a3_key"] == 0 and leak["held_out_key"] == 0 and leak["member_identity"] == 0, leak
@@ -187,7 +187,7 @@ class TrainStream(torch.utils.data.IterableDataset):
         self.spectra.read_ahead(np.concatenate(specs))
 
     def batch(self, n: int) -> dict[str, np.ndarray]:
-        from casmi.one.forward import UNKNOWN_LIB
+        from casmi.models.one.forward import UNKNOWN_LIB
 
         k, members, specs = self.plan(n)
         sh = self.shapes[k]
@@ -235,7 +235,7 @@ class ReadSet:
 
 
 def read_set(name: str, store_dir: Path, rows: np.ndarray, specs: np.ndarray) -> ReadSet:
-    from casmi.e2s.kpack import PackedStore
+    from casmi.models.e2s.kpack import PackedStore
 
     key = np.unique((np.asarray(rows, np.int64) << 32) | np.asarray(specs, np.int64))
     rows, specs = key >> 32, key & 0xFFFFFFFF
@@ -259,7 +259,7 @@ class ReadStream(torch.utils.data.IterableDataset):
         self.sets = sets
 
     def __iter__(self):
-        from casmi.e2s.kpack import PackedSpectra, PackedStore
+        from casmi.models.e2s.kpack import PackedSpectra, PackedStore
 
         info = torch.utils.data.get_worker_info()
         w, workers = (0, 1) if info is None else (info.id, info.num_workers)
@@ -299,7 +299,7 @@ class ReadStream(torch.utils.data.IterableDataset):
 
 class Reads:
     def __init__(self, workers: int, holdout: Path):
-        from casmi.e2s.ktrain import Groups, group_terms, held_groups, s1_tables, s1_terms
+        from casmi.models.e2s.ktrain import Groups, group_terms, held_groups, s1_tables, s1_terms
 
         self.workers = workers
         g = Groups.load(held_groups(SEL, GROUPS), GROUPS)
@@ -323,8 +323,8 @@ class Reads:
                      "kg": read_set("kg", GROUPS / "packed", kg["row"].to_numpy(), kg["spectrum"].to_numpy())}
         from dataclasses import replace
 
-        from casmi.data.test_set import PROXY_LIB
-        from casmi.spectra import LIB_INDEX
+        from casmi.core.data.test_set import PROXY_LIB
+        from casmi.core.spectra import LIB_INDEX
 
         self.sets["s1_test_lib"] = replace(self.sets["s1"], name="s1_test_lib", lib=LIB_INDEX[PROXY_LIB])
         base = np.load(BASE / "index.npz")
@@ -396,7 +396,7 @@ class Reads:
 
 
 def summarise(reads: Reads, raw: dict, base: dict, baselines: dict) -> dict:
-    from casmi.e2s.kread import S1, group_reads, margins, paired, paired_sel, s2_reads, split
+    from casmi.models.e2s.kread import S1, group_reads, margins, paired, paired_sel, s2_reads, split
 
     index = reads.index
     s = S1(index, raw)
@@ -514,7 +514,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
         require_saved_order(model, params, saved["model"])
         for o, s in zip(opts, saved["opts"], strict=True):
             o.load_state_dict(s)
-        from casmi.training import device_lrs
+        from casmi.nn.training import device_lrs
 
         device_lrs(opts)
         ema.load_state_dict(saved["ema"])

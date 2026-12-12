@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from rdkit import Chem, RDLogger
 from rdkit.Chem import rdMolDescriptors
 
-from casmi.chem import (
+from casmi.core.chem import (
     MONOISOTOPIC,
     formula_mass,
     metric_key_mol,

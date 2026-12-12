@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.inverse import cleavage_pack, cleavage_two_pack, path_counts, path_multiplicity
+from casmi.models.inverse import cleavage_pack, cleavage_two_pack, path_counts, path_multiplicity
 
 
 def _rows(*n):

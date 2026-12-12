@@ -6,7 +6,7 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit, prange
 
-from casmi.retrieval import reflib_v2 as ref
+from casmi.models.retrieval import reflib_v2 as ref
 
 PRE = 32
 KEEP = 8

@@ -37,8 +37,8 @@ def _make_synthetic_runs(device: torch.device, lengths: tuple[int, ...], *, seed
 @pytest.mark.parametrize("exact_dag", [False, True, "hybrid"])
 @pytest.mark.parametrize("head_dim", [16, 32, 64, 128])
 def test_triton_dag_run_attention_matches_packed_sdpa(exact_dag, head_dim):
-    from casmi.forward.cascade import CascadeContext, _packed_dag_sdpa, _packed_run_sdpa
-    from casmi.kernels.dag_run_attention import (
+    from casmi.models.forward.cascade import CascadeContext, _packed_dag_sdpa, _packed_run_sdpa
+    from casmi.models.kernels.dag_run_attention import (
         build_run_tile_plan,
         query_tile_for_head_dim,
         triton_dag_run_attention,
@@ -88,7 +88,7 @@ def test_triton_dag_run_attention_matches_packed_sdpa(exact_dag, head_dim):
 
 @pytest.mark.gpu
 def test_triton_dag_run_attention_empty_and_single():
-    from casmi.kernels.dag_run_attention import (
+    from casmi.models.kernels.dag_run_attention import (
         build_run_tile_plan,
         query_tile_for_head_dim,
         triton_dag_run_attention,
@@ -123,7 +123,7 @@ def test_triton_dag_run_attention_empty_and_single():
 
 @pytest.mark.gpu
 def test_triton_dag_run_attention_zero_copy_transposed_views():
-    from casmi.kernels.dag_run_attention import (
+    from casmi.models.kernels.dag_run_attention import (
         build_run_tile_plan,
         query_tile_for_head_dim,
         triton_dag_run_attention,
@@ -156,7 +156,7 @@ def test_triton_dag_run_attention_zero_copy_transposed_views():
 
 @pytest.mark.gpu
 def test_scatter_unique_into_deterministic_parity():
-    from casmi.kernels.scatter_unique import scatter_unique_into
+    from casmi.models.kernels.scatter_unique import scatter_unique_into
 
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (7, 5):
         pytest.skip("requires CUDA SM75+")

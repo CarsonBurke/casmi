@@ -8,9 +8,9 @@ import polars as pl
 from rdkit import Chem, RDLogger
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
-from casmi.e2s.isomers import _batches, _pool_map
-from casmi.generate.cuts import couple
-from casmi.generate.products import SeedGraphs, seed_of
+from casmi.models.e2s.isomers import _batches, _pool_map
+from casmi.models.generate.cuts import couple
+from casmi.models.generate.products import SeedGraphs, seed_of
 
 
 def _scaffolds(smiles: list[str]) -> list[str]:

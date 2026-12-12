@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from casmi.inverse import isomer, refit
+from casmi.models.inverse import isomer, refit
 
 
 def make(arm):

@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.crossfit import lists
+from casmi.pipeline.crossfit import lists
 
 PPM_DEGREE = 6
 

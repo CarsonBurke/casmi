@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.e2s.isomers import COCONUT, LITERATURE, LOTUS
+from casmi.models.e2s.isomers import COCONUT, LITERATURE, LOTUS
 
 NP = COCONUT | LOTUS
 POLICIES = ("tilt", "size", "paper", "natural", "formula", "replace")

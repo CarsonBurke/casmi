@@ -5,11 +5,11 @@ from math import prod
 import numpy as np
 import torch
 
-from casmi.batchbuf import TORCH_DTYPES
-from casmi.e2s.gpumatch import expand, match, segments
-from casmi.e2s.kpack import CODE_GROUP, RaggedShape
-from casmi.forward.data import BatchOverflow, BatchShape, pack_rows
-from casmi.molstore import GROUPS
+from casmi.nn.batchbuf import TORCH_DTYPES
+from casmi.models.e2s.gpumatch import expand, match, segments
+from casmi.models.e2s.kpack import CODE_GROUP, RaggedShape
+from casmi.models.forward.data import BatchOverflow, BatchShape, pack_rows
+from casmi.core.molstore import GROUPS
 
 RECORDS = tuple((offset, tuple(cols)) for offset, cols in GROUPS.items() if offset is not None) + ((CODE_GROUP, ("code",)),)
 CAPACITY = ("atoms", "bonds", "frags", "formulas", "codes")
@@ -174,8 +174,8 @@ class ResidentLoader:
         return {"buf": self.collator.flatten(fields), "n_spectra": n_spectra}
 
     def __iter__(self):
-        from casmi.forward.data import MoleculeSource
-        from casmi.forward.train import collate_fitting
+        from casmi.models.forward.data import MoleculeSource
+        from casmi.models.forward.train import collate_fitting
 
         batches = self.sampler.batches()
         for i in range(self.sampler.skip, len(batches)):

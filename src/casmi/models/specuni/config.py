@@ -4,8 +4,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from casmi.forward.physics_v5 import PhysicsV5Config
-from casmi.treecross.model import TreeCrossConfig
+from casmi.models.forward.physics_v5 import PhysicsV5Config
+from casmi.models.treecross.model import TreeCrossConfig
 
 
 @dataclass

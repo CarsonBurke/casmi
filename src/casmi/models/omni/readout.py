@@ -7,11 +7,11 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.forward.data import ITEMS
-from casmi.forward.model import NOISE_GATE_BOUND
-from casmi.kernels.gather import _BLOCK as _SEGMENT_BLOCK
-from casmi.kernels.gather import gather, segment_pool
-from casmi.omni.contracts import EdgeTable, EmissionOut, OmniShape, QueryOut, StructureOut, Units
+from casmi.models.forward.data import ITEMS
+from casmi.models.forward.model import NOISE_GATE_BOUND
+from casmi.models.kernels.gather import _BLOCK as _SEGMENT_BLOCK
+from casmi.models.kernels.gather import gather, segment_pool
+from casmi.models.omni.contracts import EdgeTable, EmissionOut, OmniShape, QueryOut, StructureOut, Units
 
 ISO_ORDERS = 3
 EDGE_SCALARS = 6

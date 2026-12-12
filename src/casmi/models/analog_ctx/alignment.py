@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 from numba import njit
 
-from casmi.analogs import TOL_DA
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES
+from casmi.pipeline.analogs import TOL_DA
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES
 
 FRAGMENT_TOL_DA = 0.01
 H_MASS = ELEMENT_MASSES[ELEMENT_INDEX["H"]]

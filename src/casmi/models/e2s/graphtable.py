@@ -5,9 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from casmi.cache import random_access, read_ahead
-from casmi.e2s.kpack import _copy_rows
-from casmi.molstore import MolStore
+from casmi.core.cache import random_access, read_ahead
+from casmi.models.e2s.kpack import _copy_rows
+from casmi.core.molstore import MolStore
 
 WINDOW = 262_144
 PIECE_BYTES = 32 << 20

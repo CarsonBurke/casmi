@@ -10,8 +10,8 @@ import polars as pl
 import torch
 from numba import njit, prange
 
-from casmi.cache import FingerprintCache
-from casmi.chem import (
+from casmi.core.cache import FingerprintCache
+from casmi.core.chem import (
     ELEMENT_INDEX,
     ELEMENTS,
     _morgan_bits_chunk,
@@ -20,7 +20,7 @@ from casmi.chem import (
     pack_morgan,
     parse_formula,
 )
-from casmi.isoformer.c1_matcher import (
+from casmi.models.isoformer.c1_matcher import (
     DEFAULT_M_MAX,
     DEFAULT_T_MAX,
     PAIR_CTX_DIM,
@@ -35,8 +35,8 @@ from casmi.isoformer.c1_matcher import (
     pre_rank_score,
     scalar_ce_from_store,
 )
-from casmi.spectra import SpectrumStore
-from casmi.spectral import entropy_similarity
+from casmi.core.spectra import SpectrumStore
+from casmi.core.spectral import entropy_similarity
 
 CHEMICAL_TRANSFORMS: tuple[tuple[str, str], ...] = (
     ("H2", "H2"),

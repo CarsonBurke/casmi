@@ -11,7 +11,7 @@ pytestmark = pytest.mark.gpu
 
 
 def _spectra(path, peak_counts):
-    from casmi.spectra import MAX_CE_VALUES, SpectrumStore
+    from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
 
     path.mkdir()
     rng = np.random.default_rng(0)
@@ -31,11 +31,11 @@ def _spectra(path, peak_counts):
 
 
 def test_forward_scores_meet_one_shape_whatever_the_molecule_and_spectrum_lengths(tmp_path):
-    from casmi import cuda_graph
-    from casmi.forward.local import LocalConfig
-    from casmi.forward.model import ForwardConfig
-    from casmi.forward.score import forward_scores
-    from casmi.forward.train import TrainConfig, build_model
+    from casmi.nn import cuda_graph
+    from casmi.models.forward.local import LocalConfig
+    from casmi.models.forward.model import ForwardConfig
+    from casmi.models.forward.score import forward_scores
+    from casmi.models.forward.train import TrainConfig, build_model
 
     assert torch._dynamo.config.fail_on_recompile_limit_hit and cuda_graph.FAIL_PAST_LIMIT
     spectra = _spectra(tmp_path / "spectra", list(range(1, 11)))

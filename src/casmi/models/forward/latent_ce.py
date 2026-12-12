@@ -9,7 +9,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.data.domains import DOMAINS
+from casmi.core.data.domains import DOMAINS
 
 CE_GRID_DEFAULT: tuple[float, ...] = (10.0, 20.0, 30.0, 40.0, 55.0, 75.0)
 CE_GRID_COMPACT: tuple[float, ...] = (15.0, 30.0, 45.0, 65.0)

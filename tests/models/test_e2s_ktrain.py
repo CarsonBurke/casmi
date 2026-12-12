@@ -8,10 +8,10 @@ import pytest
 import torch
 from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
 
-from casmi.e2s import kread
-from casmi.e2s.gpumatch import RaggedModel, count_edges
-from casmi.e2s.kpack import COSTS, INST_COSTS, Costs, PackedSpectra, RaggedCollator, RaggedShape, first_unique
-from casmi.e2s.ktrain import (
+from casmi.models.e2s import kread
+from casmi.models.e2s.gpumatch import RaggedModel, count_edges
+from casmi.models.e2s.kpack import COSTS, INST_COSTS, Costs, PackedSpectra, RaggedCollator, RaggedShape, first_unique
+from casmi.models.e2s.ktrain import (
     TOTALS,
     CostTables,
     Groups,
@@ -27,7 +27,7 @@ from casmi.e2s.ktrain import (
     pack_items,
     rank_instances,
 )
-from casmi.forward.model import ForwardConfig, ForwardModel
+from casmi.models.forward.model import ForwardConfig, ForwardModel
 
 C = 4
 
@@ -264,7 +264,7 @@ def test_s1_ranks_with_ties_rival_sets_and_window_scaling():
     own = [np.array([5.0, 6, 5, 1, 9]), np.array([3.0, 1, 2, 4, 0])]
     index, raw = s1_case(own, [], kinds)
     s1 = kread.S1(index, raw)
-    from casmi.metric import expected_rr
+    from casmi.core.metric import expected_rr
 
     assert s1.own("all")["rr"][0] == pytest.approx(expected_rr(np.array([1]), np.array([1]))[0])
     assert s1.own("generated")["top1"][0] == pytest.approx(0.5)
@@ -296,7 +296,7 @@ def test_swap_leaves_the_donor_structure_out():
 
 
 def test_s1_held_marks_queries_by_their_corpus_structure_or_listed_truth_key(tmp_path):
-    from casmi.data.held_panels import Exclusion
+    from casmi.core.data.held_panels import Exclusion
 
     pl.DataFrame({"qid": pl.Series([30, 10, 20, 40], dtype=pl.UInt32), "mol_id": [3, 1, 2, 4]}
                  ).write_parquet(tmp_path / "queries.parquet")
@@ -477,7 +477,7 @@ def test_step_batches_come_out_in_step_order_from_any_start():
 
     from torch.utils.data import DataLoader
 
-    from casmi.e2s.ktrain import StepBatches
+    from casmi.models.e2s.ktrain import StepBatches
 
     class Stub:
         def __init__(self, b):
@@ -539,7 +539,7 @@ class ZeroedCollator(KCollator):
 def test_step_batches_read_ahead_yields_the_same_batches_byte_for_byte(step_plan, workers):
     from torch.utils.data import DataLoader
 
-    from casmi.e2s.ktrain import StepBatches
+    from casmi.models.e2s.ktrain import StepBatches
 
     store, ps, g, shape, plan, _ = step_plan
 
@@ -555,7 +555,7 @@ def test_step_batches_read_ahead_yields_the_same_batches_byte_for_byte(step_plan
 
 
 def test_step_batches_read_ahead_announces_each_step_just_before_collating_it(step_plan, monkeypatch):
-    from casmi.e2s.ktrain import StepBatches
+    from casmi.models.e2s.ktrain import StepBatches
 
     store, ps, g, shape, plan, mols = step_plan
     log = []
@@ -588,7 +588,7 @@ def test_step_batches_read_ahead_announces_each_step_just_before_collating_it(st
 def test_bucket_caps_is_the_optimal_partition():
     import itertools
 
-    from casmi.e2s.ktrain import bucket_caps
+    from casmi.models.e2s.ktrain import bucket_caps
 
     rng = np.random.default_rng(0)
     for _ in range(40):
@@ -603,7 +603,7 @@ def test_bucket_caps_is_the_optimal_partition():
 
 
 def test_read_set_packs_by_row_then_spectrum_and_indexes_positions(toy):
-    from casmi.e2s.ktrain import ReadSet, keys_of
+    from casmi.models.e2s.ktrain import ReadSet, keys_of
 
     store, ps, _, _ = toy
     rows, spec = np.array([3, 0, 1, 0, 2, 1, 3, 0]), np.array([0, 4, 2, 1, 5, 3, 6, 4])
@@ -616,8 +616,8 @@ def test_read_set_packs_by_row_then_spectrum_and_indexes_positions(toy):
 def test_layout_need_is_what_the_collator_lays_out(toy):
     from dataclasses import replace
 
-    from casmi.e2s.kpack import BatchOverflow
-    from casmi.e2s.ktrain import _combined_layout
+    from casmi.models.e2s.kpack import BatchOverflow
+    from casmi.models.e2s.ktrain import _combined_layout
 
     store, ps, _, _ = toy
     i_mol, i_spec = np.array([2, 0, 1, 0, 5, 3]), np.array([6, 0, 3, 1, 4, 2])
@@ -667,9 +667,9 @@ def test_groups_drop_s2_truth_keys_from_training_lists(tmp_path):
 def test_list_keys_are_computed_once_per_version_of_the_smiles(tmp_path, monkeypatch):
     import os
 
-    from casmi import cache
-    from casmi.e2s import isomers
-    from casmi.e2s.ktrain import list_keys
+    from casmi.core import cache
+    from casmi.models.e2s import isomers
+    from casmi.models.e2s.ktrain import list_keys
 
     monkeypatch.setattr(cache, "CACHE", tmp_path / "cache")
     calls = []
@@ -689,8 +689,8 @@ def test_list_keys_are_computed_once_per_version_of_the_smiles(tmp_path, monkeyp
 
 
 def test_groups_exclude_held_panel_scans_and_structures_from_training_only(tmp_path, monkeypatch):
-    from casmi.data.held_panels import Exclusion
-    from casmi.e2s import ktrain
+    from casmi.core.data.held_panels import Exclusion
+    from casmi.models.e2s import ktrain
 
     write_kgroups(tmp_path, [(2, 3, "", 105, 6, True), (2, 3, "Y7", 106, 7, False)])
     monkeypatch.setattr(ktrain, "list_keys", lambda groups: pl.DataFrame(
@@ -711,7 +711,7 @@ def test_groups_exclude_held_panel_scans_and_structures_from_training_only(tmp_p
 
 
 def test_donors_skip_the_truths_structure_and_match_adduct_and_energy():
-    from casmi.e2s.ksel import donors_of
+    from casmi.models.e2s.ksel import donors_of
 
     adduct = np.array([0, 1, 0, 0, 1, 0, 0])
     ce = np.array([[20.0], [20], [40], [10], [20], [35], [np.nan]])
@@ -749,7 +749,7 @@ def test_board_replays_follows_and_rebuilds_on_truncation(tmp_path):
 
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
-    from casmi.e2s.ktrain import Board
+    from casmi.models.e2s.ktrain import Board
 
     def rec(step):
         return json.dumps({"step": step, "nll": 1.0 / step, "ms_per_step": 50.0}) + "\n"
@@ -779,7 +779,7 @@ def test_board_replays_follows_and_rebuilds_on_truncation(tmp_path):
 
 
 def test_next_alpha_follows_the_current_gap():
-    from casmi.e2s.ktrain import next_alpha
+    from casmi.models.e2s.ktrain import next_alpha
 
     g = lambda excess, se=0.0: {"excess": excess, "se": se}  # noqa: E731
     assert next_alpha(0, g(0.02, 0.01), 3, 0.03) == 1
@@ -801,7 +801,7 @@ def gpu_net(n_adducts: int, prior: bool = True, frag_layers: int = 0) -> KNet:
 @pytest.mark.gpu
 @pytest.mark.parametrize("frag_layers", [0, 1])
 def test_compiled_graphed_reads_equal_eager(toy, frag_layers):
-    from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
+    from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static
 
     store, ps, _, n_adducts = toy
     net = gpu_net(n_adducts, frag_layers=frag_layers).eval()
@@ -830,9 +830,9 @@ def test_compiled_graphed_reads_equal_eager(toy, frag_layers):
 
 @pytest.mark.gpu
 def test_captured_kstep_follows_uncaptured_steps(toy):
-    from casmi.cuda_graph import StaticBatch, compile_static
-    from casmi.forward.train import TrainConfig
-    from casmi.training import EMA, make_optimizers
+    from casmi.nn.cuda_graph import StaticBatch, compile_static
+    from casmi.models.forward.train import TrainConfig
+    from casmi.nn.training import EMA, make_optimizers
 
     store, ps, g, n_adducts = toy
     shape, nll, rank, _ = rank_case(toy)
@@ -870,9 +870,9 @@ def test_captured_kstep_follows_uncaptured_steps(toy):
 
 @pytest.mark.gpu
 def test_prior_trains_in_phase_a_and_is_frozen_in_phase_b(toy):
-    from casmi.cuda_graph import StaticBatch, compile_static
-    from casmi.forward.train import TrainConfig
-    from casmi.training import EMA
+    from casmi.nn.cuda_graph import StaticBatch, compile_static
+    from casmi.models.forward.train import TrainConfig
+    from casmi.nn.training import EMA
 
     store, ps, g, n_adducts = toy
     shape, nll, rank, _ = rank_case(toy)
@@ -915,7 +915,7 @@ S1_QUERIES = [
 def kdirs(setup, tmp_path_factory):  # noqa: F811
     from test_e2s_kpack import ORDER
 
-    from casmi.e2s.kpack import pack_store
+    from casmi.models.e2s.kpack import pack_store
 
     store, spectra = setup
     assert tuple(ORDER) == TOY_MOL
@@ -958,7 +958,7 @@ def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
 
     monkeypatch.setattr(torch._inductor.config, "deterministic", True)
 
-    from casmi.e2s.ktrain import KConfig, next_alpha, prepare, train
+    from casmi.models.e2s.ktrain import KConfig, next_alpha, prepare, train
 
     root, groups, sel, fwd = kdirs
     base = dict(steps=41, phase_b=0.25, workers=2, spectra_per_mol=2, nll_pairs=8_000, rank_pairs=20_000,

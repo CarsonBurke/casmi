@@ -14,11 +14,11 @@ import torch
 import torch.nn.functional as F
 from scipy.stats import spearmanr
 
-from casmi.cache import release_random
-from casmi.checkpoint import save_atomic
-from casmi.e2s.kpack import PackedSpectra, PackedStore
-from casmi.ionize.features import PackedGraphs
-from casmi.ionize.model import (
+from casmi.core.cache import release_random
+from casmi.nn.checkpoint import save_atomic
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore
+from casmi.models.ionize.features import PackedGraphs
+from casmi.models.ionize.model import (
     ADDUCT_POLARITY,
     SLICE_ALPHA,
     SLICE_CE_BPI,
@@ -29,10 +29,10 @@ from casmi.ionize.model import (
     eval_step_curve_torch,
     student_t_log_prob,
 )
-from casmi.ionize.train import _adduct_ce_term_torch, _load_csr, _within_formula_pair_nll
-from casmi.isoformer.library_data import LibrarySidecar, move_library
-from casmi.specuni.config import SpecUniConfig
-from casmi.specuni.data import (
+from casmi.models.ionize.train import _adduct_ce_term_torch, _load_csr, _within_formula_pair_nll
+from casmi.models.isoformer.library_data import LibrarySidecar, move_library
+from casmi.models.specuni.config import SpecUniConfig
+from casmi.models.specuni.data import (
     DOMAIN_REBALANCE_WEIGHTS,
     ROOT,
     FastBagPacker,
@@ -43,13 +43,13 @@ from casmi.specuni.data import (
     run_unified_step_from_raw,
     sample_weighted_epoch_order,
 )
-from casmi.specuni.losses import (
+from casmi.models.specuni.losses import (
     build_l2sp_anchors,
     build_specuni_param_groups,
     compute_l2sp,
     compute_specuni_loss,
 )
-from casmi.specuni.model import SpecUni
+from casmi.models.specuni.model import SpecUni
 
 V5_RUN_DIR = ROOT / "runs/forward/v5-physics-v3"
 V5_CKPT = V5_RUN_DIR / "ema_fixed.pt"
@@ -696,7 +696,7 @@ def _maybe_compile_model(model: SpecUni, enable: bool) -> None:
         return
     torch._dynamo.config.recompile_limit = max(getattr(torch._dynamo.config, "recompile_limit", 8), 32)
     try:
-        from casmi.treecross.train import _patch_inductor_sdpa_bias_constraint
+        from casmi.models.treecross.train import _patch_inductor_sdpa_bias_constraint
 
         _patch_inductor_sdpa_bias_constraint()
     except Exception:
@@ -1431,7 +1431,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
     spectra = PackedSpectra.load(KMINE2_SPECTRA)
     adduct_map = _build_adduct_map(spectra, cfg.adducts)
     train_s_max = min(cfg.s_max, args.train_s_max)
-    from casmi.specuni.expanded_data import load_v4_h2_blocked_keys
+    from casmi.models.specuni.expanded_data import load_v4_h2_blocked_keys
 
     v4_veto_ids = _load_v4_fit_veto_ids(ROOT)
     v4_h2_blocked_all, v4_h2_rec = load_v4_h2_blocked_keys(ROOT)
@@ -1444,7 +1444,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
             flush=True,
         )
     else:
-        from casmi.specuni.expanded_data import load_h2_embargo_keys
+        from casmi.models.specuni.expanded_data import load_h2_embargo_keys
 
         h2_only_k, _ = load_h2_embargo_keys(ROOT)
         active_blocked_keys = frozenset(v4_h2_blocked_all - h2_only_k)
@@ -1512,7 +1512,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
         save_atomic({"config": asdict(cfg), "step": step_now, "model": raw_e}, out_dir / (f"ema_step{step_now}.pt" if not final else "ema_stage2a.pt"))
 
     _maybe_compile_model(model, enable=args.compile)
-    from casmi.specuni.denoise import DenoiseConfig
+    from casmi.models.specuni.denoise import DenoiseConfig
 
     denoise_cfg = DenoiseConfig.from_mode(getattr(cfg, "denoise_mode", "raw"))
     print(f"[stage2a] SpecDenoise mode={denoise_cfg.name} (enabled={denoise_cfg.enabled})", flush=True)
@@ -1529,7 +1529,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
     expanded_th = bool(getattr(args, "expanded_tanimoto_hard", False))
     expanded_th_frac = float(getattr(args, "expanded_tanimoto_hard_frac", 0.50))
     if bool(getattr(args, "expanded_v4_data", False)) and expanded_frac > 0.0:
-        from casmi.specuni.expanded_data import V4ExpandedBagSource
+        from casmi.models.specuni.expanded_data import V4ExpandedBagSource
 
         expanded_source = V4ExpandedBagSource.load(
             root=ROOT,
@@ -1574,7 +1574,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
     libopen2_th_frac = float(getattr(args, "libopen2_tanimoto_hard_frac", 0.55))
     recip_weight = float(getattr(args, "recip_weight", 0.0))
     if bool(getattr(args, "libopen2_recip_data", False)) and libopen2_frac > 0.0:
-        from casmi.specuni.expanded_data import LibOpen2RecipBagSource
+        from casmi.models.specuni.expanded_data import LibOpen2RecipBagSource
 
         libopen2_source = LibOpen2RecipBagSource.load(
             root=ROOT,
@@ -1740,7 +1740,7 @@ def run_stage2a(args: argparse.Namespace) -> None:
         gc.collect()
         if device.type == "cuda":
             torch.cuda.empty_cache()
-        from casmi.specuni.eval import main as eval_main
+        from casmi.models.specuni.eval import main as eval_main
 
         print(f"[stage2a] launching in-process eval ({eval_mode}) on {final_ckpt} -> {eval_dir}", flush=True)
         eval_main(["--ckpt", str(final_ckpt), "--out-dir", str(eval_dir), "--mode", eval_mode, "--batch-queries", str(eval_bq)])
@@ -1806,7 +1806,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
     )
     ema = copy.deepcopy(model).eval()
 
-    from casmi.specuni.expanded_data import load_h2_embargo_keys, load_v4_h2_blocked_keys
+    from casmi.models.specuni.expanded_data import load_h2_embargo_keys, load_v4_h2_blocked_keys
 
     v4_veto_ids_2b = _load_v4_fit_veto_ids(ROOT)
     v4_h2_blk_2b, v4_h2_rec_2b = load_v4_h2_blocked_keys(ROOT)
@@ -1950,7 +1950,7 @@ def run_stage2b(args: argparse.Namespace) -> None:
         from collections import deque
         from concurrent.futures import ThreadPoolExecutor
 
-        from casmi.specuni.denoise import DenoiseConfig
+        from casmi.models.specuni.denoise import DenoiseConfig
 
         denoise_cfg_2b = DenoiseConfig.from_mode(getattr(cfg, "denoise_mode", "raw"))
         print(f"[stage2b] SpecDenoise mode={denoise_cfg_2b.name} (enabled={denoise_cfg_2b.enabled})", flush=True)
@@ -2129,10 +2129,10 @@ def run_stage2b(args: argparse.Namespace) -> None:
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    from casmi.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
-    from casmi.isoformer.library import LibraryEvidence
-    from casmi.specuni.losses import listwise_present_loss, r_cross_swapguard_loss
-    from casmi.treecross.rag import assemble_sidecar_for_treecross
+    from casmi.models.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
+    from casmi.models.isoformer.library import LibraryEvidence
+    from casmi.models.specuni.losses import listwise_present_loss, r_cross_swapguard_loss
+    from casmi.models.treecross.rag import assemble_sidecar_for_treecross
 
     c1_store: C1CandidateStore | None = None
     c1_path = getattr(args, "c1_scores_path", None)

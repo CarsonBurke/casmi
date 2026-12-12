@@ -1,6 +1,6 @@
 import pytest
 
-from casmi.inverse.provenance import file_digest, file_stat, verify_data_inputs
+from casmi.models.inverse.provenance import file_digest, file_stat, verify_data_inputs
 
 
 def frozen(path, prefix=False):
@@ -68,7 +68,7 @@ def exclusion_fixture(tmp_path):
 def test_negative_masks_bound_to_owner_ids_and_table_bytes(tmp_path):
     import numpy as np
 
-    from casmi.inverse.provenance import negative_exclusion_masks
+    from casmi.models.inverse.provenance import negative_exclusion_masks
     path = exclusion_fixture(tmp_path)
     masks = negative_exclusion_masks(tmp_path, path, np.array([2, 7]), {'decoys': 3})
     assert masks['decoys'].tolist() == [False, True, False]
@@ -84,7 +84,7 @@ def test_selection_masks_are_separate_and_optional(tmp_path):
 
     import numpy as np
 
-    from casmi.inverse.provenance import file_digest, negative_masks_and_selection
+    from casmi.models.inverse.provenance import file_digest, negative_masks_and_selection
     path = exclusion_fixture(tmp_path)
     training, selection = negative_masks_and_selection(tmp_path, path, np.array([2, 7]), {'decoys': 3})
     assert training['decoys'].tolist() == [False, True, False] and selection == {}
@@ -105,7 +105,7 @@ def test_negative_masks_reject_nonboolean_masks(tmp_path):
 
     import numpy as np
 
-    from casmi.inverse.provenance import negative_exclusion_masks
+    from casmi.models.inverse.provenance import negative_exclusion_masks
     path = exclusion_fixture(tmp_path)
     mask = tmp_path / 'mask.npy'
     np.save(mask, np.array([0, 1, 0], dtype=np.int32))
@@ -117,7 +117,7 @@ def test_negative_masks_reject_nonboolean_masks(tmp_path):
 
 
 def test_snapshot_inputs_get_logical_paths_across_data_symlink(tmp_path):
-    from casmi.inverse.provenance import input_identifier
+    from casmi.models.inverse.provenance import input_identifier
     root = tmp_path / 'snapshot'
     root.mkdir()
     physical = tmp_path / 'real_data'
@@ -134,7 +134,7 @@ def test_snapshot_inputs_get_logical_paths_across_data_symlink(tmp_path):
 def test_checkpoint_storage_gate_covers_both_arms_temporary_common_and_reserve(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from casmi.inverse.provenance import checkpoint_storage_gate
+    from casmi.models.inverse.provenance import checkpoint_storage_gate
     root = tmp_path
     target = root / 'runs/inverse'
     target.mkdir(parents=True)

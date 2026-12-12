@@ -26,10 +26,10 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from casmi import compile_cache  # noqa: E402
-from casmi.chem import adduct_carrier, parse_adduct  # noqa: E402
-from casmi.cuda_graph import use_expandable_segments  # noqa: E402
-from casmi.forward.data import (  # noqa: E402
+from casmi.core import compile_cache  # noqa: E402
+from casmi.core.chem import adduct_carrier, parse_adduct  # noqa: E402
+from casmi.nn.cuda_graph import use_expandable_segments  # noqa: E402
+from casmi.models.forward.data import (  # noqa: E402
     I_C,
     I_H,
     I_N,
@@ -42,15 +42,15 @@ from casmi.forward.data import (  # noqa: E402
     item_table,
     item_table_v10,
 )
-from casmi.forward.serve_scorer import (  # noqa: E402
+from casmi.models.forward.serve_scorer import (  # noqa: E402
     ServeScanRecord,
     load_native_forward_v5,
     normalize_adduct_alias,
 )
-from casmi.molstore import Heavy3CutMolStore, MolStore, mol_cache  # noqa: E402
-from casmi.oof_folds import oof_folds_for_skel_and_ik14, resolve_ik14_to_skel  # noqa: E402
-from casmi.structure import featurise  # noqa: E402
-from casmi.v33.forward_scoring import (  # noqa: E402
+from casmi.core.molstore import Heavy3CutMolStore, MolStore, mol_cache  # noqa: E402
+from casmi.core.oof_folds import oof_folds_for_skel_and_ik14, resolve_ik14_to_skel  # noqa: E402
+from casmi.core.structure import featurise  # noqa: E402
+from casmi.models.v33.forward_scoring import (  # noqa: E402
     SKETCH_FULL_DIM,
     compute_mol_atom_sketch_basis_numba,
     compute_peak_q_unif_sketches_numba,

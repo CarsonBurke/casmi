@@ -8,14 +8,14 @@ import pytest
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi import chem
-from casmi.chem import ELEMENT_INDEX, metric_key, morgan_fingerprints, tanimoto
-from casmi.e2s import isomers
-from casmi.e2s.isomers import IsomerStore, describe
-from casmi.holdout import split_binding
-from casmi.structure import graph as structure_graph
-from casmi.structure.digests import skeletons
-from casmi.structure.skeleton import SKELETON, skeleton_digest
+from casmi.core import chem
+from casmi.core.chem import ELEMENT_INDEX, metric_key, morgan_fingerprints, tanimoto
+from casmi.models.e2s import isomers
+from casmi.models.e2s.isomers import IsomerStore, describe
+from casmi.core.holdout import split_binding
+from casmi.core.structure import graph as structure_graph
+from casmi.core.structure.digests import skeletons
+from casmi.core.structure.skeleton import SKELETON, skeleton_digest
 
 DECANOLS = sorted({Chem.CanonSmiles(s) for s in (
     [f"{'C' * a}O{'C' * (10 - a)}" for a in range(1, 6)]

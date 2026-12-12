@@ -12,10 +12,10 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from casmi import receipt, usage
-from casmi.bench import INCUMBENTS, RELEASE, VERSION, require_release
-from casmi.cache import locked
-from casmi.structure.graph import graph_cache
+from casmi.core import receipt, usage
+from casmi.pipeline.bench import INCUMBENTS, RELEASE, VERSION, require_release
+from casmi.core.cache import locked
+from casmi.core.structure.graph import graph_cache
 
 LISTS = Path("eval_lists/v1")
 ASTRA = Path("tmp/toys_20261119/astra")

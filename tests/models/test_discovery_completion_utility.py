@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import completion_utility as utility
+from casmi.models.inverse import completion_utility as utility
 
 
 def test_one_more_rival_at_boundary_costs_the_entire_last_prize():

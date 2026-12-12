@@ -3,8 +3,8 @@ import torch
 import torch.utils._triton
 from test_inverse_path_reader import fixture
 
-from casmi.inverse import path_primary as primary
-from casmi.inverse import path_reader
+from casmi.models.inverse import path_primary as primary
+from casmi.models.inverse import path_reader
 
 
 def _occupancy(device):

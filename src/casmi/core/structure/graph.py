@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
-import hashlib
-import inspect
 import json
 import time
 from pathlib import Path
@@ -13,9 +10,9 @@ import polars as pl
 import pyarrow as pa
 from rdkit import Chem, RDLogger
 
-from casmi.cache import CACHE, CSRCache
-from casmi.chem import ELEMENT_INDEX, ELEMENTS
-from casmi.molstore import _HYB, N_ATOM_FEAT, N_BOND_FEAT, _without_docstrings
+from casmi.core.cache import CACHE, CSRCache
+from casmi.core.chem import ELEMENT_INDEX
+from casmi.core.molstore import _HYB, N_ATOM_FEAT, N_BOND_FEAT
 
 MAX_ATOMS = 128
 HS, CHARGE = 2, 3
@@ -80,7 +77,7 @@ class DrawnCache(CSRCache):
         super().__init__(root, None, GROUPS)
 
     def rows(self, smiles: pl.Series, workers: int = 20, chunk: int | None = None, commit_rows: int = 1 << 20) -> np.ndarray:
-        from casmi.structure import featurise
+        from casmi.core.structure import featurise
 
         return featurise.store_rows(self, "drawn", smiles, workers, chunk, commit_rows)
 
@@ -128,7 +125,7 @@ def _molgraph_record(data: np.ndarray, off: np.ndarray, row: int) -> tuple[np.nd
 def _database_chunk(task: tuple[str, str, int, int, np.ndarray]) -> tuple[dict, dict]:
     store, molgraph, lo, hi, molgraph_rows = task
     if not _WORKER:
-        from casmi.molgraph import graph_cache as molgraph_cache
+        from casmi.core.molgraph import graph_cache as molgraph_cache
         RDLogger.DisableLog("rdApp.*")
         _WORKER["smiles"] = HeapStrings(np.load(Path(store) / "smiles_heap.npy", mmap_mode="r"),
                                         np.load(Path(store) / "smiles_off.npy", mmap_mode="r"))
@@ -163,8 +160,8 @@ def _molgraph_rows(smiles: HeapStrings, molgraph: CSRCache) -> np.ndarray:
 
 
 def build(workers: int, chunk: int = 1 << 13, verify: int = 100_000) -> dict:
-    from casmi.e2s.isomers import STORE
-    from casmi.molgraph import graph_cache as molgraph_cache
+    from casmi.core.molgraph import graph_cache as molgraph_cache
+    from casmi.models.e2s.isomers import STORE
 
     start = time.time()
     cache, molgraph = graph_cache(), molgraph_cache()

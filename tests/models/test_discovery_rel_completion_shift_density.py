@@ -1,6 +1,6 @@
 import numpy as np
 
-from casmi.inverse import completion_shift_density as density
+from casmi.models.inverse import completion_shift_density as density
 
 
 def test_opportunity_excludes_self_and_symmetric_repetition():

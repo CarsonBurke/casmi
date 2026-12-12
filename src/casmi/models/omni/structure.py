@@ -5,18 +5,18 @@ import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint as rematerialize
 
-from casmi.chem import ELEMENT_MASSES, ELEMENTS
-from casmi.forward.cascade import CascadeContext, FragmentCascadeBlock, _build_byte_table
-from casmi.forward.model import (
+from casmi.core.chem import ELEMENT_MASSES, ELEMENTS
+from casmi.models.forward.cascade import CascadeContext, FragmentCascadeBlock, _build_byte_table
+from casmi.models.forward.model import (
     ForwardConfig,
     FragmentEncoding,
     FragmentSetBlock,
     MoleculeEncoder,
     PairHeading,
 )
-from casmi.kernels.gather import gather, segment_pool
-from casmi.omni.contracts import ADDUCT_CLASSES, CLASS_OUT, ROW_TERMS, OmniShape, StructureOut
-from casmi.omni.lattice_norm import CONSTANTS, ExactLatticeNorm, constants, lattice_box
+from casmi.models.kernels.gather import gather, segment_pool
+from casmi.models.omni.contracts import ADDUCT_CLASSES, CLASS_OUT, ROW_TERMS, OmniShape, StructureOut
+from casmi.models.omni.lattice_norm import CONSTANTS, ExactLatticeNorm, constants, lattice_box
 
 
 class FragmentEncoder(FragmentEncoding, nn.Module):

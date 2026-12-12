@@ -12,10 +12,10 @@ if not __package__:
     tree = Path(__file__).resolve().parents[2]
     sys.path[:0] = [str(tree), str(tree / "src")]
 
-from casmi.chem import parse_adduct
-from casmi.eval.replay import require
-from casmi.retrieval.a1_context import A1_CONTEXT
-from casmi.usage import process
+from casmi.core.chem import parse_adduct
+from casmi.core.eval.replay import require
+from casmi.models.retrieval.a1_context import A1_CONTEXT
+from casmi.core.usage import process
 from scripts.v33 import training_slates as train
 from scripts.v33.blind_split import EPOCH, _forward_population
 from scripts.v33.profile_training_export import PLAN, TOTAL
@@ -324,7 +324,7 @@ def verify_fit(path: Path, table: dict) -> dict:
 
         check_ledger(table, reach)
     if "precursor_physics" in table or "precursor_physics" in reach.columns:
-        from casmi.v33.precursor_policy import check_physics
+        from casmi.models.v33.precursor_policy import check_physics
 
         physics = table.get("precursor_physics")
         check_physics(physics, disabled=table.get("disable_alt_hyps", False))

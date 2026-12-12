@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import selection_capture as active
+from casmi.models.inverse import selection_capture as active
 
 
 def test_register_census():

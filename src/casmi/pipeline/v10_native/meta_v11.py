@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.v8_unify import assert_no_forbidden_features
-from casmi.v10_native.serve import _log_softmax_per_group, _sigmoid, _z_col
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
+from casmi.pipeline.v10_native.serve import _log_softmax_per_group, _sigmoid, _z_col
 
 V11_FLAGSHIP_SPECUNI_5M_CKPTS: tuple[str, ...] = (
     "runs/specuni/v26_physics_sev2_pf3/ema_stage2b.pt",

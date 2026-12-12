@@ -6,21 +6,21 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from casmi.data.domains import DOMAINS
-from casmi.e2s.gpumatch import expand, segments
-from casmi.e2s.kpack import PackedSpectra, PackedStore
-from casmi.inverse.annotate import A_MATCHED, N_ANN
-from casmi.inverse.data import pack_first_fit
-from casmi.ionize.features import N_PHYSCHEM, PackedGraphs, _extract_single_physchem
-from casmi.molstore import N_ATOM_FEAT
-from casmi.specduel.model import _seg_sum
-from casmi.specduel.wl import (
+from casmi.core.data.domains import DOMAINS
+from casmi.models.e2s.gpumatch import expand, segments
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore
+from casmi.models.inverse.annotate import A_MATCHED, N_ANN
+from casmi.models.inverse.data import pack_first_fit
+from casmi.models.ionize.features import N_PHYSCHEM, PackedGraphs, _extract_single_physchem
+from casmi.core.molstore import N_ATOM_FEAT
+from casmi.models.specduel.model import _seg_sum
+from casmi.models.specduel.wl import (
     compute_wl_hashes,
     project_fragment_uniqueness,
     within_set_uniqueness,
 )
-from casmi.spectra import MAX_CE_VALUES
-from casmi.specuni.ionize_head import N_BAG_ION_FEATURES
+from casmi.core.spectra import MAX_CE_VALUES
+from casmi.models.specuni.ionize_head import N_BAG_ION_FEATURES
 
 _HERE = Path(__file__).resolve().parents[4]
 ROOT = (
@@ -548,7 +548,7 @@ def build_spec_bag_tensors_gpu(
     s_pol = torch.where(bag_s_valid, (raw["s_charge"][sp_safe] > 0).long() + 1, 0)
     s_ce = torch.where(bag_s_valid[:, :, None], raw["s_ce"][sp_safe].float(), float("nan"))
 
-    from casmi.specuni.model import compute_scan_obs_stats
+    from casmi.models.specuni.model import compute_scan_obs_stats
 
     up_spec, _, up_valid, _ = segments(s_peaks, int(shape.upeaks))
     u_bpi_rel = None
@@ -649,9 +649,9 @@ class FastBagPacker:
     ):
         from functools import partial
 
-        from casmi.cache import random_access
-        from casmi.e2s.kpack import GatheredStore, _copy_same
-        from casmi.molstore import GROUPS
+        from casmi.core.cache import random_access
+        from casmi.models.e2s.kpack import GatheredStore, _copy_same
+        from casmi.core.molstore import GROUPS
 
         self.store = store
         self.spectra = spectra
@@ -692,7 +692,7 @@ class FastBagPacker:
         self._pf = 0 if self.denoise_cfg is not None else (14 if spectra.feat is not None else 0)
 
     def _denoise_batch_spectra(self, specs_u: np.ndarray) -> tuple[PackedSpectra, np.ndarray]:
-        from casmi.specuni.denoise import denoise_scan
+        from casmi.models.specuni.denoise import denoise_scan
 
         sp = self.spectra
         off = sp.off
@@ -760,7 +760,7 @@ class FastBagPacker:
     ) -> tuple[dict[str, torch.Tensor], object, dict[str, torch.Tensor]]:
         from dataclasses import replace
 
-        from casmi.e2s.kpack import COSTS, Costs, RaggedCollator, RaggedShape, first_unique
+        from casmi.models.e2s.kpack import COSTS, Costs, RaggedCollator, RaggedShape, first_unique
 
         B_r = len(bags)
         perm_bags = make_perm_bags(bags, b_p=perm_b) if (perm_b > 0 and B_r >= 2) else []
@@ -904,7 +904,7 @@ class FastBagPacker:
         buf = col(im_arr, is_arr_pack)["buf"]
         self._pack_count += 1
         if self._large_store and (self._pack_count % 32 == 0):
-            from casmi.cache import release_random
+            from casmi.core.cache import release_random
 
             release_random()
         raw_cpu = shape.views(buf)
@@ -1018,7 +1018,7 @@ class FastBagPacker:
             **{f"sb_{k}": v for k, v in spec_batch_cpu.items()},
         }
         if self.library_sidecar is not None:
-            from casmi.treecross.rag import assemble_sidecar_for_treecross
+            from casmi.models.treecross.rag import assemble_sidecar_for_treecross
 
             bag_ids_r = np.asarray([int(b.get("bag_id", -1)) for b in bags], dtype=np.int64)
             lib_r = assemble_sidecar_for_treecross(
@@ -1049,7 +1049,7 @@ class FastBagPacker:
 
 
 def assemble_perm_library_evidence(lib_r, b_p: int):
-    from casmi.isoformer.library import LibraryEvidence
+    from casmi.models.isoformer.library import LibraryEvidence
 
     b_r = int(lib_r.peak.shape[0])
     if b_p <= 0 or b_r < 2:
@@ -1246,7 +1246,7 @@ def _apply_intensity_warp_gpu(
     sb_out["w"] = torch.where(p_ok, w_norm[g_idx], torch.zeros_like(sb_out["w"]))
 
     if "s_prec_iso" in sb_out:
-        from casmi.specuni.model import compute_scan_obs_stats
+        from casmi.models.specuni.model import compute_scan_obs_stats
 
         _, u_prec_iso = compute_scan_obs_stats(
             raw_out["p_mz"],
@@ -1380,8 +1380,8 @@ def prepare_shared_chunk_gpu(
     need_nl_static: bool = True,
     overflow_stats: dict[str, int] | None = None,
 ) -> SharedChunkContext:
-    from casmi.forward.kinetics import peak_features as gpu_peak_features
-    from casmi.kernels.match_lik import compact_match_exact
+    from casmi.models.forward.kinetics import peak_features as gpu_peak_features
+    from casmi.models.kernels.match_lik import compact_match_exact
 
     dev = raw["n"].device
     batch, physical = expand(raw, shape)
@@ -1491,7 +1491,7 @@ def prepare_shared_chunk_gpu(
 
     mol_spd_arom = None
     if need_mol_spd_arom:
-        from casmi.specuni.model import compute_mol_spd_and_arom
+        from casmi.models.specuni.model import compute_mol_spd_and_arom
 
         n_mols = int(shape.mols)
         a_ar = torch.arange(a_max, device=dev)[None, :]
@@ -1500,7 +1500,7 @@ def prepare_shared_chunk_gpu(
 
     nl_static_feat = None
     if need_nl_static:
-        from casmi.treecross.model import NeutralLossPairBias
+        from casmi.models.treecross.model import NeutralLossPairBias
 
         nl_static_feat = NeutralLossPairBias.compute_static_features(
             spec_batch["mz"], spec_batch["pmz"], spec_batch["peak_valid"]
@@ -1547,8 +1547,8 @@ def run_unified_step_from_raw(
     shared_ctx: SharedChunkContext | None = None,
     overflow_stats: dict[str, int] | None = None,
 ):
-    from casmi.forward.kinetics import peak_features as gpu_peak_features
-    from casmi.specuni.model import SpecUniOut
+    from casmi.models.forward.kinetics import peak_features as gpu_peak_features
+    from casmi.models.specuni.model import SpecUniOut
 
     dev = raw["n"].device
     cand_mol = meta["cand_mol"]
@@ -1772,7 +1772,7 @@ def run_unified_step_from_raw(
         )
 
     if library is None and "lib_peak" in meta:
-        from casmi.isoformer.library import LibraryEvidence
+        from casmi.models.isoformer.library import LibraryEvidence
 
         library = LibraryEvidence(
             peak=meta["lib_peak"],

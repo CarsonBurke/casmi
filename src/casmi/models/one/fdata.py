@@ -7,9 +7,9 @@ import numpy as np
 import torch
 from numba import njit
 
-from casmi.batchbuf import TORCH_DTYPES, layout, views
-from casmi.chem import ELECTRON, ELEMENT_INDEX
-from casmi.forward.data import (
+from casmi.nn.batchbuf import TORCH_DTYPES, layout, views
+from casmi.core.chem import ELECTRON, ELEMENT_INDEX
+from casmi.models.forward.data import (
     ITEMS,
     M_H,
     M_H2O,

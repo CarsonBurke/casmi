@@ -3,9 +3,9 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from casmi.v34.physical_grid import MAX_PEAKS
-from casmi.v34.serving import Block, restore
-from casmi.v35.choice import ARMS
+from casmi.models.v34.physical_grid import MAX_PEAKS
+from casmi.models.v34.serving import Block, restore
+from casmi.models.v35.choice import ARMS
 
 
 def _array(value, shape):

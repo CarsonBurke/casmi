@@ -6,10 +6,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numba import njit
 
-from casmi.data.mirrors import ICOS, PROCESSED_MIN_PEAKS, TOL, subset_copy
+from casmi.core.data.mirrors import ICOS, PROCESSED_MIN_PEAKS, TOL, subset_copy
 
 if TYPE_CHECKING:
-    from casmi.spectra import SpectrumStore
+    from casmi.core.spectra import SpectrumStore
 
 
 def _rows(rows: Sequence[int] | np.ndarray, size: int) -> np.ndarray:

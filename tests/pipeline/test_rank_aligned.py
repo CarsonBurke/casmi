@@ -1,7 +1,7 @@
 import numpy as np
 import polars as pl
 
-from casmi import rank
+from casmi.pipeline import rank
 
 
 def _join(cands, scores):

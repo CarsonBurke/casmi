@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from casmi.inverse import universal_rank as rank
+from casmi.models.inverse import universal_rank as rank
 
 
 def convention(x, vocab):

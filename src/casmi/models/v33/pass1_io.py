@@ -5,10 +5,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from casmi.cache import random_access, read_ahead
-from casmi.compile_cache import grant
-from casmi.molstore import MolStore
-from casmi.v33.joint_forward_pairformer import fragment_chunks
+from casmi.core.cache import random_access, read_ahead
+from casmi.core.compile_cache import grant
+from casmi.core.molstore import MolStore
+from casmi.models.v33.joint_forward_pairformer import fragment_chunks
 
 
 def _offsets(ms: MolStore, rows: np.ndarray) -> None:

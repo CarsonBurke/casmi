@@ -1,10 +1,10 @@
 import torch
 from torch import nn
 
-from casmi import chem
-from casmi.inverse import poly_emitter as base
-from casmi.inverse import poly_transfer
-from casmi.inverse.poly_emitter import BINS, MODES, SIZE
+from casmi.core import chem
+from casmi.models.inverse import poly_emitter as base
+from casmi.models.inverse import poly_transfer
+from casmi.models.inverse.poly_emitter import BINS, MODES, SIZE
 
 
 class Emitter(base.Emitter):

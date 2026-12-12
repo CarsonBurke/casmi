@@ -12,9 +12,9 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi import chem
-from casmi.cache import CACHE, cached_values
-from casmi.chem import ELEMENTS, MONOISOTOPIC, formula_vector, parse_formula
+from casmi.core import chem
+from casmi.core.cache import CACHE, cached_values
+from casmi.core.chem import ELEMENTS, MONOISOTOPIC, formula_vector, parse_formula
 
 RDLogger.DisableLog("rdApp.*")
 ROOT = Path(__file__).resolve().parents[4]
@@ -522,7 +522,7 @@ class Joiner:
 
 
 def products(index: PartsIndex, pairs: pl.DataFrame, workers: int) -> pl.DataFrame:
-    from casmi.generate import pipeline
+    from casmi.models.generate import pipeline
 
     u = index.units.join(index.parts.select("part", "smiles"), on="part").select("unit", "smiles", "site", "role")
     t = (pairs.join(u.rename({"unit": "e_unit", "smiles": "e_smiles", "site": "e_site", "role": "e_role"}), on="e_unit")

@@ -6,12 +6,12 @@ from collections import OrderedDict
 import torch
 import torch.nn.functional as F
 
-from casmi.cuda_graph import compiled
-from casmi.denovo.model import DecodeCache, Generator
-from casmi.denovo.smiles_grammar import SmilesGrammar
-from casmi.denovo.tokens import Vocab
-from casmi.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
-from casmi.writer.constrained import FormulaConstrainedGrammar
+from casmi.nn.cuda_graph import compiled
+from casmi.models.denovo.model import DecodeCache, Generator
+from casmi.models.denovo.smiles_grammar import SmilesGrammar
+from casmi.models.denovo.tokens import Vocab
+from casmi.core.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
+from casmi.models.writer.constrained import FormulaConstrainedGrammar
 
 
 class DecodeWorkspace:

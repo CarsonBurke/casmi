@@ -1,6 +1,6 @@
 import torch
 
-from casmi.inverse.atom_triangle import Routes, joint_mass
+from casmi.models.inverse.atom_triangle import Routes, joint_mass
 
 
 def test_distinct_relations_same_marginals():

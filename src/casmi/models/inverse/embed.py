@@ -15,14 +15,14 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.batchring import BatchRing
-from casmi.chem import morgan_fingerprints
-from casmi.device import amp_dtype
-from casmi.e2s.isomers import IsomerStore
-from casmi.inverse.catalogue import FORMAT, FP, GRAPH, KINDS, MANIFEST, restore_order, shard_columns, spans
-from casmi.inverse.data import FingerprintStore, fp_cache
-from casmi.inverse.novelty import max_tanimoto
-from casmi.inverse.score import (
+from casmi.nn.batchring import BatchRing
+from casmi.core.chem import morgan_fingerprints
+from casmi.core.device import amp_dtype
+from casmi.models.e2s.isomers import IsomerStore
+from casmi.models.inverse.catalogue import FORMAT, FP, GRAPH, KINDS, MANIFEST, restore_order, shard_columns, spans
+from casmi.models.inverse.data import FingerprintStore, fp_cache
+from casmi.models.inverse.novelty import max_tanimoto
+from casmi.models.inverse.score import (
     TOWER_SHAPE,
     chunk_plan,
     collate_chunk,
@@ -30,11 +30,11 @@ from casmi.inverse.score import (
     joint_functions,
     load_inverse,
 )
-from casmi.molgraph import GraphStore, graph_cache
-from casmi.roster import Roster
-from casmi.spectra import SpectrumStore
-from casmi.structure import featurise
-from casmi.usage import Scope
+from casmi.core.molgraph import GraphStore, graph_cache
+from casmi.pipeline.roster import Roster
+from casmi.core.spectra import SpectrumStore
+from casmi.core.structure import featurise
+from casmi.core.usage import Scope
 
 ROOT = Path(__file__).resolve().parents[4]
 EXPORT = ROOT / "data/kaggle/casmi-inverse-catalogue-v1"

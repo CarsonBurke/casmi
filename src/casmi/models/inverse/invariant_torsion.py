@@ -8,12 +8,12 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
-from casmi.chem import ELEMENT_INDEX
-from casmi.structure import graph, pickled
+from casmi.core.chem import ELEMENT_INDEX
+from casmi.core.structure import graph, pickled
 
 V1_CHANNELS = ("morgan2-2048", "morgan3-4096", "atompair-2048", "torsion-1024")
 CHANNELS = (*V1_CHANNELS[:-1], "torsion-1024-cycle-min-v2")
-SCHEMA = "casmi.inverse.refit.cycle-min.v2"
+SCHEMA = "casmi.models.inverse.refit.cycle-min.v2"
 WIDTH = 1152
 PREFIX = 1024
 STORE = "graph_drawn_a9_b3_387346d8e26b"

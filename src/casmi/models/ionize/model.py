@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from casmi.ionize.features import N_PHYSCHEM, WL_DIM
+from casmi.models.ionize.features import N_PHYSCHEM, WL_DIM
 
 ADDUCT_NAMES = (
     "[M+H]+",

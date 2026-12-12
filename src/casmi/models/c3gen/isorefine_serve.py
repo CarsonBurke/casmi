@@ -11,15 +11,15 @@ import numpy as np
 import torch
 from rdkit import Chem, RDLogger
 
-from casmi.aligned.pack import PEAKS, Acquired, adduct_deltas
-from casmi.aligned.wdata import hypothesis_rows
-from casmi.aligned.writer import N_ELEMENTS, evidence_fields
-from casmi.chem import ELEMENT_INDEX, formula_mass, metric_key, parse_formula
-from casmi.denovo.fast_decode import GuidedDecodeWorkspace
-from casmi.denovo.tokens import stereo_free
-from casmi.spectra import AdductVocab
-from casmi.writer.isorefine import IsoRefineWriter, fill_isorefine_context_chunk
-from casmi.writer.specgen import SpecUniTrunkWrapper
+from casmi.models.aligned.pack import PEAKS, Acquired, adduct_deltas
+from casmi.models.aligned.wdata import hypothesis_rows
+from casmi.models.aligned.writer import N_ELEMENTS, evidence_fields
+from casmi.core.chem import ELEMENT_INDEX, formula_mass, metric_key, parse_formula
+from casmi.models.denovo.fast_decode import GuidedDecodeWorkspace
+from casmi.models.denovo.tokens import stereo_free
+from casmi.core.spectra import AdductVocab
+from casmi.models.writer.isorefine import IsoRefineWriter, fill_isorefine_context_chunk
+from casmi.models.writer.specgen import SpecUniTrunkWrapper
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -275,7 +275,7 @@ class IsoRefineServeRunner:
         device: torch.device | str = "cuda",
         amp_dtype: torch.dtype | None = None,
     ) -> IsoRefineServeRunner:
-        from casmi.treecross.model import MultiScanBagEncoder
+        from casmi.models.treecross.model import MultiScanBagEncoder
 
         orig_init = MultiScanBagEncoder.__init__
         if not getattr(orig_init, "_isorefine_patched", False):

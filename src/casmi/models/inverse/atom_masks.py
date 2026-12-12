@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from casmi.molgraph import MAX_ATOMS
+from casmi.core.molgraph import MAX_ATOMS
 
 ATOM_MASK_BYTES = MAX_ATOMS // 8
 

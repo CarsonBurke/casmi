@@ -18,13 +18,13 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.aligned.analog_store import N_CARRIERS, carrier_of_adduct
-from casmi.chem import ELEMENTS, MONOISOTOPIC, MetricKeys, formula_mass, hill, metric_key, parse_formula
+from casmi.models.aligned.analog_store import N_CARRIERS, carrier_of_adduct
+from casmi.core.chem import ELEMENTS, MONOISOTOPIC, MetricKeys, formula_mass, hill, metric_key, parse_formula
 
 RDLogger.DisableLog("rdApp.*")
 
 if TYPE_CHECKING:
-    from casmi.generate.donor_retriever import DonorEmbeddingBank
+    from casmi.models.generate.donor_retriever import DonorEmbeddingBank
 
 _POS_CARRIER_SLOTS: tuple[int, ...] = tuple(
     sorted({carrier_of_adduct("[M+H]+"), carrier_of_adduct("[M+Na]+"), carrier_of_adduct("[M+K]+")})
@@ -1098,7 +1098,7 @@ def load_v4_embargo_keys(data_dir: Path | str = Path("data")) -> set[str]:
 
     if (data_root / "data/corpus").is_dir():
         try:
-            from casmi.treecross.bienc import _build_strict_v4_blocked
+            from casmi.models.treecross.bienc import _build_strict_v4_blocked
 
             strict_bk, _, _, _, _ = _build_strict_v4_blocked(data_root)
             embargo.update(str(k)[:14] for k in strict_bk if k)
@@ -1106,9 +1106,9 @@ def load_v4_embargo_keys(data_dir: Path | str = Path("data")) -> set[str]:
             pass
 
     try:
-        import casmi.holdout
+        import casmi.core.holdout
 
-        ho = casmi.holdout.held_out_keys()
+        ho = casmi.core.holdout.held_out_keys()
         if ho:
             embargo.update(str(k)[:14] for k in ho if k)
     except Exception:
@@ -1760,7 +1760,7 @@ class ModularNPIndex:
             global_exclude_keys=excl,
         )
         if donor_bank_dir is not None:
-            from casmi.generate.donor_retriever import DonorEmbeddingBank
+            from casmi.models.generate.donor_retriever import DonorEmbeddingBank
 
             idx.donor_bank = DonorEmbeddingBank.load(Path(donor_bank_dir))
         return idx

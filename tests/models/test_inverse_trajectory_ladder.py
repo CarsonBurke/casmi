@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-from casmi.inverse import cleavage
-from casmi.inverse import trajectory_ladder as model
-from casmi.inverse.cleavage_pack import Batch
+from casmi.models.inverse import cleavage
+from casmi.models.inverse import trajectory_ladder as model
+from casmi.models.inverse.cleavage_pack import Batch
 
 
 def _batch():

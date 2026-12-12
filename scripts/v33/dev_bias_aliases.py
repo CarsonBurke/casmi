@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 import polars as pl
 
-from casmi.usage import process
+from casmi.core.usage import process
 from scripts.v33.blind_split import FORWARD, SLATES, Owner, _bags, _forward_population, _require
 from scripts.v33.confirm_pair import COVERAGE, ROOT, _verified_split
 from scripts.v33.verify_blind_split import ARM_A_SHA256, TRAIN, TRUTHS, _check_hash
 
 if TYPE_CHECKING:
-    from casmi.v33.joint_forward_pairformer import JointBagSpec
+    from casmi.models.v33.joint_forward_pairformer import JointBagSpec
 
 
 def _positive_sets(split: dict) -> tuple[set[str], set[str]]:

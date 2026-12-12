@@ -16,17 +16,17 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi import compile_cache
-from casmi.e2s.kpack import PackedSpectra, PackedStore
-from casmi.isoformer.c1_sidecar import C1CandidateStore
-from casmi.isoformer.library_data import LibrarySidecar
-from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
-from casmi.specuni.eval import build_panel_bags_meta, score_specuni_panel, score_specuni_panel_multi
-from casmi.specuni.train import _enable_cuda_fast_math, _maybe_compile_model
-from casmi.specworld.data import check_unsealed
-from casmi.v8_unify import assert_no_forbidden_features
-from casmi.v8_unify.replay import issue_top25_from_scores, resolve_metric_keys
-from casmi.v8_unify.serve_specuni import (
+from casmi.core import compile_cache
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore
+from casmi.models.isoformer.c1_sidecar import C1CandidateStore
+from casmi.models.isoformer.library_data import LibrarySidecar
+from casmi.models.specuni.denoise import DenoiseConfig, denoise_packed_spectra
+from casmi.models.specuni.eval import build_panel_bags_meta, score_specuni_panel, score_specuni_panel_multi
+from casmi.models.specuni.train import _enable_cuda_fast_math, _maybe_compile_model
+from casmi.models.specworld.data import check_unsealed
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
+from casmi.pipeline.v8_unify.replay import issue_top25_from_scores, resolve_metric_keys
+from casmi.pipeline.v8_unify.serve_specuni import (
     _merge_heavy_chunk_scores,
     _split_heavy_bags_by_frags,
     _z_per_group,
@@ -338,7 +338,7 @@ def _surrogate_singleton_key(smiles: str) -> str:
 def _validate_singleton_smiles(smiles: list[str], workers: int) -> set[str]:
     if not smiles:
         return set()
-    from casmi.chem import _validate_smiles_inchikey_chunk
+    from casmi.core.chem import _validate_smiles_inchikey_chunk
 
     eff_w = max(1, min(workers, compile_cache.pool_size(workers)))
     if eff_w <= 1 or len(smiles) < 256:
@@ -365,8 +365,8 @@ def _dedup_raw_by_skeleton_gate(
     if df.is_empty():
         return df.with_columns(pl.lit("", dtype=pl.String).alias("metric_key")), km
 
-    from casmi.chem import MetricKeys, skeletons
-    from casmi.structure.composition import composition_rings
+    from casmi.core.chem import MetricKeys, skeletons
+    from casmi.core.structure.composition import composition_rings
 
     uniq_all = df["smiles"].drop_nulls().unique()
     unmapped = [s for s in uniq_all.to_list() if s not in km]
@@ -445,7 +445,7 @@ def _resolve_selected_keys_for_c1(
     if c1_ref_structures is None:
         km = resolve_metric_keys(surr_smiles, km, workers=workers)
     else:
-        from casmi.chem import keys_sharing
+        from casmi.core.chem import keys_sharing
 
         ref_key_col = "key" if "key" in c1_ref_structures.columns else "metric_key"
         if "smiles" in c1_ref_structures.columns and ref_key_col in c1_ref_structures.columns:
@@ -473,7 +473,7 @@ def _resolve_selected_keys_for_c1(
             if rem_smiles and "smiles" not in c1_ref_structures.columns:
                 km = resolve_metric_keys(rem_smiles, km, workers=workers)
             elif rem_smiles and "smiles" in c1_ref_structures.columns:
-                from casmi.structure.composition import composition_rings
+                from casmi.core.structure.composition import composition_rings
 
                 c_sel, r_sel = composition_rings(pl.Series("smiles", rem_smiles, dtype=pl.String))
                 loose_rem = [s for s, cv in zip(rem_smiles, c_sel.tolist(), strict=True) if int(cv) == 0]
@@ -765,9 +765,9 @@ def pack_v10_native_candidates(
     workers: int = 4,
     log=None,
 ) -> tuple[pl.DataFrame, dict]:
-    from casmi.e2s.kgroups import records
-    from casmi.e2s.kpack import pack_store
-    from casmi.molstore import MolStore, mol_cache
+    from casmi.models.e2s.kgroups import records
+    from casmi.models.e2s.kpack import pack_store
+    from casmi.core.molstore import MolStore, mol_cache
 
     t0 = time.monotonic()
     uniq_smiles = list(dict.fromkeys(slate["smiles"].to_list()))
@@ -1085,7 +1085,7 @@ def _compute_panel_cache_digests(
 
 
 def _peek_specuni_info(ckpt_path: Path) -> tuple[tuple[str, int, int, tuple[str, ...]], bool]:
-    from casmi.specuni.config import SpecUniConfig
+    from casmi.models.specuni.config import SpecUniConfig
 
     p = check_unsealed(Path(ckpt_path))
     ck = torch.load(p, map_location="cpu", mmap=True, weights_only=False)
@@ -1838,7 +1838,7 @@ def fuse_v10_or_v11_consensus(
     if mode not in ("v11_b4", "v11_hybrid50"):
         raise ValueError(f"Unsupported consensus_mode: {mode!r} (expected 'v10_linear', 'v11_b4', or 'v11_hybrid50')")
 
-    from casmi.v10_native.meta_v11 import V11_DEFAULT_B4_CONFIG, fuse_v11_hybrid_consensus
+    from casmi.pipeline.v10_native.meta_v11 import V11_DEFAULT_B4_CONFIG, fuse_v11_hybrid_consensus
 
     if mode == "v11_hybrid50" and v11_pl_config is None:
         raise ValueError("consensus_mode='v11_hybrid50' requires v11_pl_config (path to Plackett-Luce JSON calibrator)")
@@ -1908,8 +1908,8 @@ def score_v10_native_orthogonal_physics(
             out["phys_fwd45_ll"] = empty.copy()
         return out, {"wall_s": 0.0, "peak_vram_gib": 0.0, "rows_total": 0, "engines": {}}
 
-    import casmi.device as precision
-    import casmi.forward.cascade as fwd_cascade
+    import casmi.core.device as precision
+    import casmi.models.forward.cascade as fwd_cascade
 
     if force_fp16 and device.type == "cuda":
         precision.amp_dtype = lambda _device=None: torch.float16
@@ -1930,8 +1930,8 @@ def score_v10_native_orthogonal_physics(
         and q_sub.height > 0
         and int(q_sub["spectra"].list.len().max() or 0) > int(ortho_cfg.max_scans)
     ):
-        from casmi.spectra import SpectrumStore
-        from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack
+        from casmi.core.spectra import SpectrumStore
+        from casmi.pipeline.v8_unify.serve_engines import cap_query_spectra_for_pack
 
         q_sub_eff = cap_query_spectra_for_pack(
             q_sub, SpectrumStore(check_unsealed(query_store_dir)), max_scans=int(ortho_cfg.max_scans)
@@ -1946,8 +1946,8 @@ def score_v10_native_orthogonal_physics(
         fp_sha = ""
         fp_wall_s = 0.0
         if need_e2e or need_tc or need_tcv2:
-            from casmi import receipt
-            from casmi.isoformer.fp_sidecar import build_fp_sidecar
+            from casmi.core import receipt
+            from casmi.models.isoformer.fp_sidecar import build_fp_sidecar
 
             t_fp = time.monotonic()
             fp_dir = otmp_p / "fp_sidecar"
@@ -1974,15 +1974,15 @@ def score_v10_native_orthogonal_physics(
             bb_p = check_unsealed(ortho_ckpts.e2e_backbone_ckpt)
             bb_sha = ortho_ckpts.e2e_backbone_sha
             if not bb_sha:
-                from casmi import receipt
+                from casmi.core import receipt
 
                 bb_sha = receipt.file_digest(bb_p)["sha256"]
 
-            from casmi.e2s.ktrain import keys_of
-            from casmi.isoformer.kaggle_serve import configure_fp16
-            from casmi.isoformer.serve import score_packed
-            from casmi.omni import evaluate as omni
-            from casmi.v8_unify.serve_engines import chunk_e2e_slate, merge_chunked_e2e_scores
+            from casmi.models.e2s.ktrain import keys_of
+            from casmi.models.isoformer.kaggle_serve import configure_fp16
+            from casmi.models.isoformer.serve import score_packed
+            from casmi.models.omni import evaluate as omni
+            from casmi.pipeline.v8_unify.serve_engines import chunk_e2e_slate, merge_chunked_e2e_scores
 
             t_e2e0 = time.monotonic()
             prev_fp32_prec = torch.get_float32_matmul_precision()
@@ -2150,11 +2150,11 @@ def score_v10_native_orthogonal_physics(
         if need_tc:
             if ortho_ckpts.tc_ckpt is None:
                 raise ValueError("TreeCross-TTA enabled (w_tc > 0) but tc_ckpt not provided")
-            from casmi.v8_unify.serve_engines import score_treecross_tta_live
+            from casmi.pipeline.v8_unify.serve_engines import score_treecross_tta_live
 
             tc_lib_sidecar = None
             if bool(ortho_cfg.tc_use_rag) and lib_opts and lib_opts.get("library_sidecar") is not None:
-                from casmi.isoformer.library_data import LibrarySidecar
+                from casmi.models.isoformer.library_data import LibrarySidecar
 
                 tc_lib_sidecar = LibrarySidecar.open(
                     check_unsealed(Path(lib_opts["library_sidecar"])),
@@ -2201,7 +2201,7 @@ def score_v10_native_orthogonal_physics(
         if need_tcv2:
             if ortho_ckpts.tcv2_ckpt is None:
                 raise ValueError("TreeCross-v2 enabled (w_tcv2 > 0) but tcv2_ckpt not provided")
-            from casmi.v8_unify.serve_engines import score_treecross_tta_live
+            from casmi.pipeline.v8_unify.serve_engines import score_treecross_tta_live
 
             tcv2_norag, _, _, rep_tcv2 = score_treecross_tta_live(
                 check_unsealed(ortho_ckpts.tcv2_ckpt),
@@ -2233,8 +2233,8 @@ def score_v10_native_orthogonal_physics(
                 raise ValueError("Forward engine enabled (w_fwd40 > 0) but fwd40_ckpt not provided")
             if query_store_dir is None:
                 raise ValueError("Forward engine requires query_store_dir (SpectrumStore)")
-            from casmi.spectra import SpectrumStore
-            from casmi.v8_unify.serve_engines import (
+            from casmi.core.spectra import SpectrumStore
+            from casmi.pipeline.v8_unify.serve_engines import (
                 is_forward_v5_state,
                 score_forward_tta_live,
                 score_forward_v5_tta_live,
@@ -2314,8 +2314,8 @@ def score_v10_native_orthogonal_physics(
                 raise ValueError("Forward-v4.5 enabled (w_fwd45 > 0) but fwd45_ckpt not provided")
             if query_store_dir is None:
                 raise ValueError("Forward-v4.5 requires query_store_dir (SpectrumStore)")
-            from casmi.spectra import SpectrumStore
-            from casmi.v8_unify.serve_engines import score_forward_tta_live
+            from casmi.core.spectra import SpectrumStore
+            from casmi.pipeline.v8_unify.serve_engines import score_forward_tta_live
 
             q_store_45 = SpectrumStore(check_unsealed(query_store_dir))
             q_to_sp45 = {int(q): [int(s) for s in sp] for q, sp in q_sub_eff.select("qid", "spectra").iter_rows()}
@@ -2676,7 +2676,7 @@ def allocate_v10_native_slots(
 def _is_supported_formula(text: str | None) -> bool:
     if not text:
         return False
-    from casmi.chem import ELEMENTS, parse_formula
+    from casmi.core.chem import ELEMENTS, parse_formula
 
     try:
         counts = parse_formula(str(text))
@@ -2689,7 +2689,7 @@ def _is_supported_formula(text: str | None) -> bool:
 
 
 def _filter_valid_live_candidates(mat_slate: pl.DataFrame, *, workers: int = 4) -> tuple[pl.DataFrame, dict[str, int]]:
-    from casmi.chem import morgan_cache
+    from casmi.core.chem import morgan_cache
 
     if mat_slate.is_empty():
         return mat_slate, {"dropped_bad_formula": 0, "dropped_bad_morgan": 0}
@@ -2720,8 +2720,8 @@ def _filter_readable_pack_queries(
     kept = np.load(check_unsealed(spectra_dir) / "kept.npy").astype(bool, copy=False)
     valid_scan_mask = kept.copy()
     if query_store_dir is not None:
-        from casmi.omni.evaluate import readable_spectra
-        from casmi.spectra import SpectrumStore
+        from casmi.models.omni.evaluate import readable_spectra
+        from casmi.core.spectra import SpectrumStore
 
         q_store = SpectrumStore(check_unsealed(query_store_dir))
         n_peaks = np.diff(q_store.peak_off)
@@ -2911,7 +2911,7 @@ def _write_empty_v10_outputs(
     return summary
 
 
-UNION_RAG_CACHE_FORMAT = "casmi.v10_native.union_rag_cache.v1"
+UNION_RAG_CACHE_FORMAT = "casmi.pipeline.v10_native.union_rag_cache.v1"
 
 
 def _sha256_canonical_json(payload: object) -> str:
@@ -3094,9 +3094,9 @@ def _union_rag_cache_binding(
     out_top: int = 32,
     use_fp16: bool = True,
 ) -> dict[str, object]:
-    from casmi import receipt
-    from casmi.data.library import STORE_FILES
-    from casmi.omni.startup import file_identity
+    from casmi.core import receipt
+    from casmi.core.data.library import STORE_FILES
+    from casmi.models.omni.startup import file_identity
 
     q_dir = Path(query_store_dir).resolve()
     se_ck = Path(specembed_ckpt).resolve()
@@ -3273,9 +3273,9 @@ def serve_v10_native(
             raise ValueError("orthogonal_physics.enabled=True requires ortho_ckpts or ortho_package_v7")
 
     if force_fp16 and device.type == "cuda":
-        import casmi.device as precision
-        import casmi.forward.cascade as fwd_cascade
-        from casmi.isoformer.kaggle_serve import configure_fp16
+        import casmi.core.device as precision
+        import casmi.models.forward.cascade as fwd_cascade
+        from casmi.models.isoformer.kaggle_serve import configure_fp16
 
         configure_fp16()
         precision.amp_dtype = lambda _device=None: torch.float16
@@ -3334,8 +3334,8 @@ def serve_v10_native(
         and specembed_ckpt is not None
         and specembed_index_dir is not None
     ):
-        from casmi.spectra import SpectrumStore
-        from casmi.v8_unify.serve_c1_matcher import inject_specembed_c1_candidates
+        from casmi.core.spectra import SpectrumStore
+        from casmi.pipeline.v8_unify.serve_c1_matcher import inject_specembed_c1_candidates
 
         _se_qstore = SpectrumStore(check_unsealed(query_store_dir))
         _se_rstruct = pl.read_parquet(check_unsealed(_c1_se_root) / "structures.parquet")
@@ -3424,8 +3424,8 @@ def serve_v10_native(
             and q_sub.height > 0
             and int(q_sub["spectra"].list.len().max() or 0) > int(cfg.orthogonal_physics.max_scans)
         ):
-            from casmi.spectra import SpectrumStore
-            from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack
+            from casmi.core.spectra import SpectrumStore
+            from casmi.pipeline.v8_unify.serve_engines import cap_query_spectra_for_pack
 
             q_sub = cap_query_spectra_for_pack(
                 q_sub, SpectrumStore(check_unsealed(query_store_dir)), max_scans=int(cfg.orthogonal_physics.max_scans)
@@ -3460,8 +3460,8 @@ def serve_v10_native(
         if query_store_dir is not None and c1_root is not None and (
             (active_c1 is None and c1_ckpt is not None) or bool(extra_c1_passes)
         ):
-            from casmi.spectra import SpectrumStore
-            from casmi.v8_unify.serve_c1_matcher import build_live_c1_pairs, build_live_c1_store
+            from casmi.core.spectra import SpectrumStore
+            from casmi.pipeline.v8_unify.serve_c1_matcher import build_live_c1_pairs, build_live_c1_store
 
             q_store = SpectrumStore(check_unsealed(query_store_dir))
             r_root = check_unsealed(c1_root)
@@ -3539,10 +3539,10 @@ def serve_v10_native(
 
         if want_live_lib:
             t_lib = time.monotonic()
-            from casmi import receipt
-            from casmi.e2s.kpack import rows_id as _kpack_rows_id
-            from casmi.isoformer.library_live import build_live_library, hybrid_binding
-            from casmi.v8_unify.serve_engines import upgrade_live_library_to_v3
+            from casmi.core import receipt
+            from casmi.models.e2s.kpack import rows_id as _kpack_rows_id
+            from casmi.models.isoformer.library_live import build_live_library, hybrid_binding
+            from casmi.pipeline.v8_unify.serve_engines import upgrade_live_library_to_v3
 
             (mat_dir / "spectra").symlink_to(check_unsealed(spectra_dir).resolve())
             (mat_dir / "build.json").write_text(
@@ -3594,8 +3594,8 @@ def serve_v10_native(
                     union_rag_s = float(union_rag_tel["wall_s"])
                     reused_union_rag = True
                 if not reused_union_rag:
-                    from casmi.analogs_embed import build_union_rag_hits
-                    from casmi.spectra import SpectrumStore
+                    from casmi.models.analogs_embed import build_union_rag_hits
+                    from casmi.core.spectra import SpectrumStore
 
                     q_store_rag = SpectrumStore(check_unsealed(query_store_dir))
                     h_hits, union_rag_tel = build_union_rag_hits(
@@ -3682,7 +3682,7 @@ def serve_v10_native(
             )
             lib_wall_s = round(time.monotonic() - t_lib, 2)
         elif cfg.orthogonal_physics.enabled:
-            from casmi.e2s.kpack import rows_id as _kpack_rows_id
+            from casmi.models.e2s.kpack import rows_id as _kpack_rows_id
 
             if not (mat_dir / "spectra").exists():
                 (mat_dir / "spectra").symlink_to(check_unsealed(spectra_dir).resolve())
@@ -3806,7 +3806,7 @@ def serve_v10_native(
                             "per_model": patched_pm,
                         }
             if extra_c1_passes and c1_shared_ctx is not None:
-                from casmi.v8_unify.serve_c1_matcher import build_live_c1_store
+                from casmi.pipeline.v8_unify.serve_c1_matcher import build_live_c1_store
 
                 q_store, r_store, r_struct, shared_pairs, shared_pair_stats = c1_shared_ctx
                 for tag, alt_c1_ckpt, alt_ckpts in extra_c1_passes:
@@ -3895,7 +3895,7 @@ def serve_v10_native(
 
     ana_c2_tel: dict | None = None
     if hybrid_hits is not None and (flash_reference_root is not None or reference_root is not None):
-        from casmi.analogs_c2 import load_flash_c2_donors, score_c2_tanimoto
+        from casmi.pipeline.analogs_c2 import load_flash_c2_donors, score_c2_tanimoto
 
         fl_ref_root = check_unsealed(flash_reference_root if flash_reference_root is not None else reference_root)
         if pass2_anchored_new_only and not mat_slate.is_empty():
@@ -3955,8 +3955,8 @@ def serve_v10_native(
         )
 
     if query_store_dir is not None and not mat_slate.is_empty():
-        from casmi.spectra import SpectrumStore
-        from casmi.v8_unify.decision import REGIME_ACQ_COLS, extract_query_acquisition_features
+        from casmi.core.spectra import SpectrumStore
+        from casmi.pipeline.v8_unify.decision import REGIME_ACQ_COLS, extract_query_acquisition_features
 
         acq_df = extract_query_acquisition_features(q_sub, SpectrumStore(check_unsealed(query_store_dir)))
         drop_acq = [c for c in REGIME_ACQ_COLS if c in mat_slate.columns]
@@ -4010,7 +4010,7 @@ def serve_v10_native(
 
     trunk_series: list[pl.Series] = []
     if pm_local is not None and len(ckpt_paths) >= 2:
-        from casmi.v8_unify.decision import compute_specuni_basin_std_from_ckpts
+        from casmi.pipeline.v8_unify.decision import compute_specuni_basin_std_from_ckpts
 
         per_nr_list = [pm_local[str(Path(ckpt_p))]["norag"] for ckpt_p in ckpt_paths]
         for m_i, nr_arr in enumerate(per_nr_list):

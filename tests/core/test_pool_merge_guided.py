@@ -3,9 +3,9 @@ import sys
 import polars as pl
 import pytest
 
-from casmi.chem import metric_key
-from casmi.eval import pool as pool_mod
-from casmi.eval.pool import merge_guided
+from casmi.core.chem import metric_key
+from casmi.core.eval import pool as pool_mod
+from casmi.core.eval.pool import merge_guided
 
 POOL = pl.DataFrame({
     "qid": pl.Series([0, 0, 1], dtype=pl.UInt32), "ik14": ["A", "B", "D"],

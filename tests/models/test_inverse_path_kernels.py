@@ -2,7 +2,7 @@ import pytest
 import torch
 import torch.utils._triton
 
-from casmi.inverse import path_kernels, path_ops
+from casmi.models.inverse import path_kernels, path_ops
 
 
 def _run(ops, rows, edge, values, weight, direction, seeds):

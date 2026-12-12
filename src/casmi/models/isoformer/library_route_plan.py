@@ -6,15 +6,15 @@ import numpy as np
 import torch
 from numba import njit
 
-from casmi.chem import ELEMENT_MASSES
-from casmi.isoformer.library_topology import aligned_site_weights
-from casmi.kernels.gather import segment_pool
-from casmi.omni.contracts import units
+from casmi.core.chem import ELEMENT_MASSES
+from casmi.models.isoformer.library_topology import aligned_site_weights
+from casmi.models.kernels.gather import segment_pool
+from casmi.models.omni.contracts import units
 
 if TYPE_CHECKING:
-    from casmi.isoformer.data import PrecomputedBagCPU
-    from casmi.isoformer.library import LibraryEvidence
-    from casmi.omni.contracts import OmniShape
+    from casmi.models.isoformer.data import PrecomputedBagCPU
+    from casmi.models.isoformer.library import LibraryEvidence
+    from casmi.models.omni.contracts import OmniShape
 
 _ELEMENT_MASS = torch.tensor(ELEMENT_MASSES, dtype=torch.float32)
 
@@ -270,7 +270,7 @@ def staged_site_features(
         return pi.new_zeros((bags, candidates, 4))
     p = pi.float() if live_pi else pi.detach().float()
     if p.is_cuda:
-        from casmi.isoformer.route_kernel import contract_routes
+        from casmi.models.isoformer.route_kernel import contract_routes
         summed = contract_routes(dead, table_row, p, plan.peak, plan.start, plan.end, plan.formula, plan.fraction)
     else:
         summed = _contract_cpu(dead, table_row, p, plan)

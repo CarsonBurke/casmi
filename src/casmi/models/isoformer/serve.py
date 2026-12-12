@@ -14,14 +14,14 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi import compile_cache, receipt, usage
-from casmi.batchbuf import views
-from casmi.cache import release_random
-from casmi.cuda_graph import GraphedForward, StaticBatch, use_expandable_segments
-from casmi.device import cuda_autocast, require_fp32_matmul
-from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
-from casmi.e2s.ktrain import CostTables
-from casmi.isoformer.backbone import (
+from casmi.core import compile_cache, receipt, usage
+from casmi.nn.batchbuf import views
+from casmi.core.cache import release_random
+from casmi.nn.cuda_graph import GraphedForward, StaticBatch, use_expandable_segments
+from casmi.core.device import cuda_autocast, require_fp32_matmul
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore, rows_id
+from casmi.models.e2s.ktrain import CostTables
+from casmi.models.isoformer.backbone import (
     BackboneOut,
     carrier_product_metadata,
     extract_backbone,
@@ -29,8 +29,8 @@ from casmi.isoformer.backbone import (
     native_fragment_routes,
     peak_evidence_offset,
 )
-from casmi.isoformer.checkpoints import checkpoint_digest
-from casmi.isoformer.data import (
+from casmi.models.isoformer.checkpoints import checkpoint_digest
+from casmi.models.isoformer.data import (
     PrecomputedBagCPU,
     adduct_carrier_array,
     build_peak_bag,
@@ -38,24 +38,24 @@ from casmi.isoformer.data import (
     precompute_peak_bag_cpu,
     transfer_precomputed,
 )
-from casmi.isoformer.eval import (
+from casmi.models.isoformer.eval import (
     _pack_read_batches,
     bag_absent_probabilities,
     load_isoformer,
     load_scoring_models,
 )
-from casmi.isoformer.library import LibraryEvidence
-from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
-from casmi.isoformer.library_route_plan import stage_native_routes
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig, IsoFormerOut
-from casmi.omni import data as odata
-from casmi.omni import evaluate as oeval
-from casmi.omni.contracts import OmniOut, OmniShape, cell_sum
-from casmi.omni.model import OmniModel
-from casmi.omni.readout import list_post, list_stats
+from casmi.models.isoformer.library import LibraryEvidence
+from casmi.models.isoformer.library_data import LibrarySidecar, move_library, project_library
+from casmi.models.isoformer.library_route_plan import stage_native_routes
+from casmi.models.isoformer.model import IsoFormer, IsoFormerConfig, IsoFormerOut
+from casmi.models.omni import data as odata
+from casmi.models.omni import evaluate as oeval
+from casmi.models.omni.contracts import OmniOut, OmniShape, cell_sum
+from casmi.models.omni.model import OmniModel
+from casmi.models.omni.readout import list_post, list_stats
 
 if TYPE_CHECKING:
-    from casmi.isoformer.fp_sidecar import FpSidecar
+    from casmi.models.isoformer.fp_sidecar import FpSidecar
 
 KEY = ("qid", "ik14")
 SCORE_NAMES = ("score", "ll_weighted", "r_iso", "w_ll")
@@ -355,8 +355,8 @@ def _scoring_models(ckpt: Path, device: torch.device, backbone: Path | None, bac
 
 def _bound_fingerprints(sidecar: Path, sha: str, packed: Path, records: int,
                         selected: np.ndarray) -> tuple[FpSidecar, dict]:
-    from casmi.inverse.fingerprint import FP_DIM
-    from casmi.isoformer.fp_sidecar import FpSidecar
+    from casmi.models.inverse.fingerprint import FP_DIM
+    from casmi.models.isoformer.fp_sidecar import FpSidecar
 
     manifest_path = sidecar / "manifest.json"
     witness = receipt.file_digest(manifest_path)
@@ -402,7 +402,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  max_candidates: int = DEFAULT_MAX_CANDIDATES,
                  also_norag: bool = False,
                  tta_mode: str | None = None) -> dict:
-    from casmi.isoformer.tta import E2E_TTA_MODES
+    from casmi.models.isoformer.tta import E2E_TTA_MODES
 
     if tta_mode is not None and tta_mode not in E2E_TTA_MODES:
         raise ValueError(f"unknown tta_mode={tta_mode!r}; expected None or one of {E2E_TTA_MODES}")
@@ -597,7 +597,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             with cuda_autocast(dev, torch.float16):
                 begin.record()
                 if tta_mode is not None:
-                    from casmi.isoformer.tta import score_e2e_tta_prod_v1
+                    from casmi.models.isoformer.tta import score_e2e_tta_prod_v1
 
                     midpoint.record()
                     cfid = gpu_meta.formula if gpu_meta is not None else None

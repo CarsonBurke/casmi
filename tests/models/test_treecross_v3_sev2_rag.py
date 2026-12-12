@@ -3,21 +3,21 @@ from dataclasses import replace
 import torch
 from test_treecross_v2_zeroce import _batch, _v2_cfg
 
-from casmi.isoformer.library import (
+from casmi.models.isoformer.library import (
     C1_FEATURES,
     DONOR_FEATURES,
     PAIR_FEATURES,
     PEAK_FEATURES,
     LibraryEvidence,
 )
-from casmi.treecross.model import (
+from casmi.models.treecross.model import (
     TreeCrossConfig,
     TreeCrossFormer,
     _apply_dead_scan_veto,
     _apply_soft_grass_and_energy,
     load_warm_start,
 )
-from casmi.treecross.rag import (
+from casmi.models.treecross.rag import (
     apply_rag_head,
     compute_analog_zero_mean_loss,
     compute_rag_aux_loss,
@@ -288,7 +288,7 @@ def test_zero_ce_invariance_and_rag_gradients():
 
 
 def test_orthogonal_physics_config_tc_use_rag_backward_compat():
-    from casmi.v10_native.serve import OrthogonalPhysicsConfig
+    from casmi.pipeline.v10_native.serve import OrthogonalPhysicsConfig
 
     cfg_default = OrthogonalPhysicsConfig()
     assert cfg_default.tc_use_rag is False

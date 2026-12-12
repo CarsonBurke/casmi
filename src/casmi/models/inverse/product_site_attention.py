@@ -3,7 +3,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from casmi.inverse import charge_flux, charge_reader, conditional_innovation, path_kernels, trajectory_site
+from casmi.models.inverse import charge_flux, charge_reader, conditional_innovation, path_kernels, trajectory_site
 
 ARMS = ("marginal", "routed")
 CONTROLS = ("fixed", "unbound", "uniform")

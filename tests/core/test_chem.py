@@ -2,7 +2,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.chem import adduct_carrier, parse_adduct, parse_formula
+from casmi.core.chem import adduct_carrier, parse_adduct, parse_formula
 
 
 @pytest.mark.parametrize(
@@ -39,7 +39,7 @@ SMILES = ["CC(=O)C", "CC(C)=O", "OC1=CC=CC=N1", "O=c1cccc[nH]1", "C[C@H](N)C(=O)
 
 
 def test_metric_keys_equal_metric_key_computed_or_read(tmp_path, monkeypatch):
-    from casmi import chem
+    from casmi.core import chem
 
     query = [*SMILES, None, SMILES[0], SMILES[3]]
     want = np.array([(chem.metric_key(s) or "") if s is not None else "" for s in query], "S14")
@@ -64,13 +64,13 @@ SHARING = ["OC1=CC=CC=N1", "O=c1cccc[nH]1", "Oc1ccccn1", "Oc1ccncc1", "O=c1cc[nH
 
 
 def _full(smiles):
-    from casmi.chem import metric_key
+    from casmi.core.chem import metric_key
 
     return [(metric_key(s) or "").encode() if s is not None else b"" for s in smiles]
 
 
 def test_keys_sharing_compares_with_targets_as_every_key_does():
-    from casmi import chem
+    from casmi.core import chem
 
     full = _full(SHARING)
     for targets in (["Oc1ccccn1", "CC(N)C(=O)O"], ["CC(=O)[O-].[K+]", "CC(=O)[O-].[Na+]", "C=C(C)O"], SHARING):
@@ -88,7 +88,7 @@ def test_keys_sharing_compares_with_targets_as_every_key_does():
 
 
 def test_keys_sharing_reads_stored_keys_and_keys_only_what_can_match(monkeypatch):
-    from casmi import chem
+    from casmi.core import chem
 
     chem.metric_keys(["NCCC(=O)O"])
     asked = []
@@ -101,7 +101,7 @@ def test_keys_sharing_reads_stored_keys_and_keys_only_what_can_match(monkeypatch
 
 
 def test_keys_sharing_draws_skeletons_only_where_the_text_can_match(monkeypatch):
-    from casmi import chem
+    from casmi.core import chem
 
     drawn = []
     real = chem.Skeletons.column
@@ -112,7 +112,7 @@ def test_keys_sharing_draws_skeletons_only_where_the_text_can_match(monkeypatch)
 
 
 def test_a_ring_closure_across_a_dot_is_a_bond():
-    from casmi import chem
+    from casmi.core import chem
 
     assert chem.metric_key("C1.C1") == chem.metric_key("CC")
     assert chem.keys_sharing(["C1.C1", "C.C"], ["CC"]).tolist() == [_full(["CC"])[0], b""]
@@ -120,7 +120,7 @@ def test_a_ring_closure_across_a_dot_is_a_bond():
 
 
 def test_key_duplicates_deduplicates_as_every_key_does():
-    from casmi import chem
+    from casmi.core import chem
 
     full = _full(SHARING)
     for groups in (np.zeros(len(SHARING), int), np.arange(len(SHARING)) % 3):
@@ -132,7 +132,7 @@ def test_key_duplicates_deduplicates_as_every_key_does():
 
 
 def test_a_drawing_is_of_the_structure_whatever_its_spelling():
-    from casmi.chem import drawing_smiles, structure_smiles
+    from casmi.core.chem import drawing_smiles, structure_smiles
 
     assert structure_smiles("OCC") == structure_smiles("C(O)C") == "CCO"
     assert drawing_smiles("Oc1ccccn1") == drawing_smiles("n1c(O)cccc1") == "O=c1cccc[nH]1"
@@ -143,7 +143,7 @@ def test_a_drawing_is_of_the_structure_whatever_its_spelling():
 
 
 def test_canonical_drawings_equal_drawing_smiles_computed_or_read_and_draw_a_structure_once(tmp_path, monkeypatch):
-    from casmi import chem
+    from casmi.core import chem
 
     query = [*SMILES, None, "C(C)(C)=O", "n1c(O)cccc1", SMILES[0]]
     want = [chem.drawing_smiles(s, 256) for s in query]
@@ -166,7 +166,7 @@ def test_canonical_drawings_equal_drawing_smiles_computed_or_read_and_draw_a_str
 
 
 def test_a_cache_adds_rows_of_an_offsets_group_and_skips_those_held(tmp_path):
-    from casmi.cache import CSRCache
+    from casmi.core.cache import CSRCache
 
     store = CSRCache(tmp_path / "c", None, {"off": {"v": (np.dtype(np.uint8), ())}})
     assert store.add(["a", "b"], {"v": np.array([1, 2, 3], np.uint8)}, {"off": np.array([1, 2])}) == 2
@@ -178,7 +178,7 @@ def test_a_cache_adds_rows_of_an_offsets_group_and_skips_those_held(tmp_path):
 
 
 def test_a_truth_is_matched_by_metric_key_whatever_its_stereo_or_tautomer():
-    from casmi.chem import TruthMatch
+    from casmi.core.chem import TruthMatch
 
     stereo = TruthMatch("C[C@H](N)C(=O)O")
     assert stereo("CC(N)C(=O)O") and stereo("C[C@@H](N)C(=O)O") and stereo("OC(=O)[C@@H](C)N")
@@ -189,7 +189,7 @@ def test_a_truth_is_matched_by_metric_key_whatever_its_stereo_or_tautomer():
 
 
 def test_adduct_kind_classifies_test_adducts():
-    from casmi.chem import TEST_ADDUCTS, adduct_kind
+    from casmi.core.chem import TEST_ADDUCTS, adduct_kind
 
     kinds = {a: adduct_kind(a) for a in TEST_ADDUCTS}
     assert kinds == {
@@ -203,7 +203,7 @@ def test_adduct_kind_classifies_test_adducts():
 def test_adduct_mix_shares_per_query():
     import polars as pl
 
-    from casmi.chem import ADDUCT_MIX, adduct_mix
+    from casmi.core.chem import ADDUCT_MIX, adduct_mix
 
     scans = pl.DataFrame({"qid": [0, 0, 0, 0, 1], "adduct": ["[M+H]+", "[M+Na]+", "[M-H]-", None, "[M+Cl]-"]})
     mix = adduct_mix(scans)

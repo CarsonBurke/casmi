@@ -1,12 +1,12 @@
 import pytest
 import torch
 
-from casmi import receipt
-from casmi.isoformer import backbone
-from casmi.isoformer.checkpoints import load_checkpoint, row_context_metadata
-from casmi.isoformer.eval import load_isoformer
-from casmi.isoformer.train import TrainConfig, run_train
-from casmi.isoformer.train_s3 import Stage3TrainConfig, _build_stage3_model, run_train_s3
+from casmi.core import receipt
+from casmi.models.isoformer import backbone
+from casmi.models.isoformer.checkpoints import load_checkpoint, row_context_metadata
+from casmi.models.isoformer.eval import load_isoformer
+from casmi.models.isoformer.train import TrainConfig, run_train
+from casmi.models.isoformer.train_s3 import Stage3TrainConfig, _build_stage3_model, run_train_s3
 
 
 def test_archived_alias_is_rejected_by_scoring_warm_start_and_resume(tmp_path):

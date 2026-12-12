@@ -5,8 +5,8 @@ import json
 import numpy as np
 import polars as pl
 
-from casmi.chem import TEST_ADDUCTS, parse_adduct
-from casmi.crossfit import OUT, ROOT, folds
+from casmi.core.chem import TEST_ADDUCTS, parse_adduct
+from casmi.pipeline.crossfit import OUT, ROOT, folds
 
 TEST_SPECTRA_COUNTS = {1: 55, 2: 97, 3: 99, 4: 106, 5: 24, 6: 14, 7: 5}
 WINDOW_PPM = 10.0
@@ -23,7 +23,7 @@ def _mix(x: pl.Expr, salt: int) -> pl.Expr:
 
 
 def build() -> pl.DataFrame:
-    from casmi.cache import CACHE, ValueStore
+    from casmi.core.cache import CACHE, ValueStore
 
     corpus = pl.read_parquet(ROOT / "data/corpus/structures.parquet").sort("mol_id")
     np_score = ValueStore(CACHE / "np_score_rdkit", {"np_score": pl.Float64}).get(corpus["smiles"])
@@ -33,7 +33,7 @@ def build() -> pl.DataFrame:
         status=pl.Series(np.load(anchors / "status.npy")),
         group=pl.Series(np.load(anchors / "group.npy")),
     )
-    from casmi.crossfit.catalogue import Catalogue
+    from casmi.pipeline.crossfit.catalogue import Catalogue
 
     cat = Catalogue()
     ext = cat.ext_row_of(corpus["key"].to_list())

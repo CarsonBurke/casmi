@@ -10,8 +10,8 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from casmi.spectra import SpectrumStore
-from casmi.specworld.data import check_unsealed
+from casmi.core.spectra import SpectrumStore
+from casmi.models.specworld.data import check_unsealed
 
 DEFAULT_DISTILL_DIR = Path("data/cache/distill_coconut_lotus_fwd5_v4clean")
 ADDUCTS_DUAL: tuple[str, str] = ("[M+H]+", "[M-H]-")

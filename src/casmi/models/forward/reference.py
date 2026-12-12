@@ -12,11 +12,11 @@ import polars as pl
 import torch
 from numba import njit
 
-from casmi import chem
-from casmi.chem import ELEMENTS, MORGAN_BITS, morgan_fingerprints
-from casmi.forward.data import I_H, I_O, ITEMS, BatchShape, Collator
-from casmi.molstore import MolStore
-from casmi.spectra import SpectrumStore
+from casmi.core import chem
+from casmi.core.chem import ELEMENTS, MORGAN_BITS, morgan_fingerprints
+from casmi.models.forward.data import I_H, I_O, ITEMS, BatchShape, Collator
+from casmi.core.molstore import MolStore
+from casmi.core.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
 FORMULA_MULT = (np.random.default_rng(0x5EEDF0E7).integers(0, 1 << 63, len(ELEMENTS), dtype=np.uint64) << np.uint64(1)) | np.uint64(1)
@@ -163,7 +163,7 @@ def _annotate_chunk(args):
 
 
 def reference_spectra(spectra: SpectrumStore, store: MolStore, splits: Path, cfg) -> np.ndarray:
-    from casmi.training import eligible_spectra
+    from casmi.nn.training import eligible_spectra
 
     mask = eligible_spectra(spectra, store, cfg)
     mask[np.isin(spectra.mol_id, np.load(splits / "train_excluded_mols.npy"))] = False
@@ -271,7 +271,7 @@ def metric_keys(smiles: list[str], workers: int) -> list[str | None]:
 
 
 def main() -> None:
-    from casmi.forward.train import TrainConfig
+    from casmi.models.forward.train import TrainConfig
 
     ap = argparse.ArgumentParser()
     ap.add_argument("step", choices=["pool", "neighbours"])

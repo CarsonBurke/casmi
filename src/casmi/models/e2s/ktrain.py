@@ -17,9 +17,9 @@ from numba import njit
 from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
-from casmi.cache import release_random
-from casmi.checkpoint import save_atomic
-from casmi.cuda_graph import (
+from casmi.core.cache import release_random
+from casmi.nn.checkpoint import save_atomic
+from casmi.nn.cuda_graph import (
     GraphedForward,
     GraphedStep,
     StaticBatch,
@@ -27,9 +27,9 @@ from casmi.cuda_graph import (
     use_blocking_sync,
     use_expandable_segments,
 )
-from casmi.data.held_panels import SERIES, Exclusion, exclusion
-from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
-from casmi.e2s.kpack import (
+from casmi.core.data.held_panels import SERIES, Exclusion, exclusion
+from casmi.models.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
+from casmi.models.e2s.kpack import (
     COSTS,
     INST_COSTS,
     READ_SNAPPED,
@@ -50,7 +50,7 @@ from casmi.e2s.kpack import (
     size_class,
     within,
 )
-from casmi.forward.model import (
+from casmi.models.forward.model import (
     INDEX_FIELDS,
     LOGIT_CAP,
     ForwardConfig,
@@ -59,11 +59,11 @@ from casmi.forward.model import (
     recorded_model,
     scatter_lse,
 )
-from casmi.forward.train import hidden_matrices
-from casmi.kernels.match_lik import match_likelihood
-from casmi.kernels.pair_lse import pair_lse
-from casmi.tb import SummaryWriter
-from casmi.training import (
+from casmi.models.forward.train import hidden_matrices
+from casmi.models.kernels.match_lik import match_likelihood
+from casmi.models.kernels.pair_lse import pair_lse
+from casmi.nn.tb import SummaryWriter
+from casmi.nn.training import (
     EMA,
     Waited,
     device_lrs,
@@ -169,8 +169,8 @@ class KConfig:
 
 
 def list_keys(groups: Path = GROUPS) -> pl.DataFrame:
-    from casmi.cache import CACHE, file_arrays
-    from casmi.e2s.isomers import metric_keys_of
+    from casmi.core.cache import CACHE, file_arrays
+    from casmi.models.e2s.isomers import metric_keys_of
 
     def compute() -> dict[str, np.ndarray]:
         s = pl.read_parquet(groups / "smiles.parquet")
@@ -1204,7 +1204,7 @@ def _unlimited(budget: int) -> np.ndarray:
 
 class CountBatches:
     def __init__(self, i_mol, i_spec, ends, collate, workers: int, device: torch.device):
-        from casmi.batchring import BatchRing
+        from casmi.nn.batchring import BatchRing
 
         self.i_mol, self.i_spec, self.ends, self.collate = i_mol, i_spec, ends, collate
         self.starts = np.r_[0, ends[:-1]].astype(np.int64)
@@ -1272,7 +1272,7 @@ def kgroups_universe(g: Groups, reader: Reader, cfg: KConfig) -> np.ndarray:
 
 
 def prepare(cfg: KConfig) -> None:
-    from casmi.forward.score import load_model
+    from casmi.models.forward.score import load_model
 
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
@@ -1300,7 +1300,7 @@ def prepare(cfg: KConfig) -> None:
     np.savez(base / "index.npz", **index)
     raw, glob = reader()
     np.savez(base / "read.npz", **raw)
-    from casmi.e2s import kread
+    from casmi.models.e2s import kread
 
     res["base"] = kread.summarise(index, raw, raw, cfg.lambdas, glob=glob, tol=cfg.nll_tol)
     res["hits"] = hits
@@ -1422,8 +1422,8 @@ def truncate_jsonl(path: Path, upto: int) -> None:
 
 
 def train(cfg: KConfig) -> None:
-    from casmi.e2s import kread
-    from casmi.forward.score import load_model
+    from casmi.models.e2s import kread
+    from casmi.models.forward.score import load_model
 
     t_start = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t_start:7.0f}s] {m}", flush=True)  # noqa: E731

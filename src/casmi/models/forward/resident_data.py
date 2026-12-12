@@ -8,11 +8,11 @@ from pathlib import Path
 
 import numpy as np
 
-from casmi import receipt, usage
-from casmi.e2s.kpack import CODE_GROUP, PackedSpectra, PackedStore, pack_store
-from casmi.forward.refit import PreparedFit
-from casmi.molstore import COLUMNS, GROUPS, MolStore
-from casmi.spectra import SpectrumStore
+from casmi.core import receipt, usage
+from casmi.models.e2s.kpack import CODE_GROUP, PackedSpectra, PackedStore, pack_store
+from casmi.models.forward.refit import PreparedFit
+from casmi.core.molstore import COLUMNS, GROUPS, MolStore
+from casmi.core.spectra import SpectrumStore
 
 
 class SpectrumRows:

@@ -19,32 +19,32 @@ from scipy.stats import spearmanr
 from torch import nn
 from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
-from casmi.cache import release_random
-from casmi.checkpoint import save_atomic
-from casmi.e2s.gpumatch import expand, segments
-from casmi.e2s.kpack import PackedSpectra, PackedStore
-from casmi.forward.data import ITEMS
-from casmi.forward.kinetics import peak_features as gpu_peak_features
-from casmi.forward.model import INDEX_FIELDS
-from casmi.forward.physics_v5 import (
+from casmi.core.cache import release_random
+from casmi.nn.checkpoint import save_atomic
+from casmi.models.e2s.gpumatch import expand, segments
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore
+from casmi.models.forward.data import ITEMS
+from casmi.models.forward.kinetics import peak_features as gpu_peak_features
+from casmi.models.forward.model import INDEX_FIELDS
+from casmi.models.forward.physics_v5 import (
     ForwardPhysicsV5,
     PhysicsV5Config,
     grass_safe_weights,
     segment_lse_2d,
 )
-from casmi.kernels.gather import gather
-from casmi.kernels.match_lik import _compact_op, _edge_op, match_likelihood
-from casmi.specduel.model import _seg_sum
-from casmi.specuni.config import SpecUniConfig
-from casmi.specuni.data import (
+from casmi.models.kernels.gather import gather
+from casmi.models.kernels.match_lik import _compact_op, _edge_op, match_likelihood
+from casmi.models.specduel.model import _seg_sum
+from casmi.models.specuni.config import SpecUniConfig
+from casmi.models.specuni.data import (
     ROOT,
     FastBagPacker,
     compute_domain_bag_weights,
 )
-from casmi.specuni.eval import mrr25_denom, mrr25_per_query, paired_family_bootstrap
-from casmi.specuni.losses import _L2SPAnchors, compute_l2sp
-from casmi.specuni.model import LatentCEEstimator, compute_scan_obs_stats
-from casmi.specuni.train import (
+from casmi.models.specuni.eval import mrr25_denom, mrr25_per_query, paired_family_bootstrap
+from casmi.models.specuni.losses import _L2SPAnchors, compute_l2sp
+from casmi.models.specuni.model import LatentCEEstimator, compute_scan_obs_stats
+from casmi.models.specuni.train import (
     KMINE2_PACKED,
     KMINE2_SPECTRA,
     S3_STRICT_DIR,

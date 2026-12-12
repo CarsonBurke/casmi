@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi.inverse import analog_memory_sites as sites
+from casmi.models.inverse import analog_memory_sites as sites
 
 
 def allocate(choices, loss=0):

@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
-from casmi import disk
+from casmi.core import disk
 
 FORMAT = 1
 WIDE_ATOMS = 64

@@ -7,11 +7,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from casmi import receipt
-from casmi.e2s.gpumatch import SCALE, expand, match, segments
-from casmi.forward.data import MATCH_ABS, MATCH_PPM, BatchShape
-from casmi.forward.refit import signed
-from casmi.forward.resident import ResidentCollator, _upload
+from casmi.core import receipt
+from casmi.models.e2s.gpumatch import SCALE, expand, match, segments
+from casmi.models.forward.data import MATCH_ABS, MATCH_PPM, BatchShape
+from casmi.models.forward.refit import signed
+from casmi.models.forward.resident import ResidentCollator, _upload
 
 
 @dataclass(frozen=True)

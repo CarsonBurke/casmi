@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from scipy.special import expit, logit
 
-from casmi.inverse import completion_omission as om
+from casmi.models.inverse import completion_omission as om
 
 
 def test_marginal_odds_are_integrated_on_class_mass():

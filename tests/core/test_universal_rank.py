@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from casmi import chem
-from casmi.inverse import universal_rank as u
+from casmi.core import chem
+from casmi.models.inverse import universal_rank as u
 
 
 def context():

@@ -9,18 +9,18 @@ import torch
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.absent.error_map_edit import (
+from casmi.models.absent.error_map_edit import (
     EditProposal,
     _fast_ik14,
     _pack_smiles_to_store,
     propose_edits_for_query,
 )
-from casmi.e2s.kpack import PackedSpectra
-from casmi.generate.switch import Graph, apply_switch, from_smiles, switches, to_smiles, units, wl_hash
-from casmi.plddt.model import AtomPLDDTConfig, AtomPLDDTHead, extract_frozen_specuni_features
-from casmi.specuni.data import FastBagPacker
-from casmi.specuni.model import SpecUni
-from casmi.specuni.train import _build_adduct_map, _move_to_dev
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.models.generate.switch import Graph, apply_switch, from_smiles, switches, to_smiles, units, wl_hash
+from casmi.models.plddt.model import AtomPLDDTConfig, AtomPLDDTHead, extract_frozen_specuni_features
+from casmi.models.specuni.data import FastBagPacker
+from casmi.models.specuni.model import SpecUni
+from casmi.models.specuni.train import _build_adduct_map, _move_to_dev
 
 
 def load_plddt_head(ckpt_path: Path, device: torch.device) -> tuple[AtomPLDDTHead, dict]:

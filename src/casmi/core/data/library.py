@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.spectra import LIBRARY, SpectrumStore
+from casmi.core.spectra import LIBRARY, SpectrumStore
 
 PANEL_GNPS_FRESH = LIBRARY.parent / "splits/panel_gnps_fresh.parquet"
 
@@ -26,7 +26,7 @@ def reference_structures(columns: list[str] | None = None, root: Path = LIBRARY)
 
 def panel_withheld(panel: Path | pl.DataFrame, spectra: SpectrumStore | None, root: Path = LIBRARY, n_min: int = 1
                    ) -> tuple[np.ndarray, np.ndarray]:
-    from casmi.data.mirrors import copies_in, copies_of
+    from casmi.core.data.mirrors import copies_in, copies_of
 
     if not isinstance(panel, pl.DataFrame):
         panel = pl.read_parquet(panel)

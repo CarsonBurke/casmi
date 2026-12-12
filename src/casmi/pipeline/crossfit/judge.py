@@ -5,7 +5,7 @@ from collections.abc import Mapping
 import numpy as np
 import polars as pl
 
-from casmi.metric import expected_rr
+from casmi.core.metric import expected_rr
 
 CELLS = ("present|np|timstof", "present|other|timstof", "absent|np|timstof", "absent|other|timstof")
 

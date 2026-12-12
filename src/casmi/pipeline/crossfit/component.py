@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 
-from casmi.crossfit import folds, judge, roster
-from casmi.metric import MAX_RANK
+from casmi.pipeline.crossfit import folds, judge, roster
+from casmi.core.metric import MAX_RANK
 
 ROLES = ("retrieval", "generation", "forward", "inverse", "ranking", "end_to_end")
 EXPOSURE = ("trained", "relative", "unseen")

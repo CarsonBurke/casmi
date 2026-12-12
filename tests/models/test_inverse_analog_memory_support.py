@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import analog_memory_support as support
+from casmi.models.inverse import analog_memory_support as support
 
 
 def test_every_group_and_control_on_known_drawing():

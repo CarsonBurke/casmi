@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-from casmi.data.splits import CLASS_MIX
-from casmi.metric import MAX_RANK, expected_rr, key_counts
+from casmi.core.data.splits import CLASS_MIX
+from casmi.core.metric import MAX_RANK, expected_rr, key_counts
 
 HEADLINE_POOLS = {"np": 0.5, "pub": 0.5}
 NON_NP_SHARE = 0.22
@@ -89,7 +89,7 @@ def tie_counts(cands: pl.DataFrame, score: str | pl.Expr, workers: int = 8) -> p
     def keys_of(rows: np.ndarray) -> list[str | None]:
         k = t["k"].gather(rows)
         if column == "smiles":
-            from casmi.eval.candidates import metric_keys
+            from casmi.core.eval.candidates import metric_keys
 
             k = k.to_frame("smiles").join(metric_keys(k.drop_nulls().unique().to_list(), workers), on="smiles",
                                           how="left", maintain_order="left")["key"]

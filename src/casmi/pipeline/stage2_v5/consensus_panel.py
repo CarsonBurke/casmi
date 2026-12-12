@@ -5,9 +5,9 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 
-from casmi.isoformer.fp_sidecar import FpSidecar
-from casmi.stage2_v5.consensus import consensus_names, panel_consensus
-from casmi.stage2_v5.features import GRAPH_PREFIX, MASK_PREFIX, _col_f64, _standardize
+from casmi.models.isoformer.fp_sidecar import FpSidecar
+from casmi.pipeline.stage2_v5.consensus import consensus_names, panel_consensus
+from casmi.pipeline.stage2_v5.features import GRAPH_PREFIX, MASK_PREFIX, _col_f64, _standardize
 
 ENGINES = ("e2e", "forward", "treecross", "writer")
 GRAPH_COLUMNS = tuple(GRAPH_PREFIX + name.removeprefix("cons_") for name in consensus_names(ENGINES))

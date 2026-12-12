@@ -1,4 +1,4 @@
-from casmi.c3.analog_delta_m import (
+from casmi.models.c3.analog_delta_m import (
     BIOSYNTHETIC_OPS,
     BIOSYNTHETIC_OP_NAMES,
     AnalogDeltaMCandidate,

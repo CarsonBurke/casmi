@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.inverse import cleavage_pack, cleavage_two_pack, ion_hazard, path_reader
+from casmi.models.inverse import cleavage_pack, cleavage_two_pack, ion_hazard, path_reader
 
 
 def fixture():

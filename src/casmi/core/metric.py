@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 import numpy as np
 import polars as pl
 
-from casmi.chem import metric_key
+from casmi.core.chem import metric_key
 
 MAX_RANK = 25
 TIE_RTOL = 1e-5

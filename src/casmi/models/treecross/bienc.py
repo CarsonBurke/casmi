@@ -17,14 +17,14 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils.data import DataLoader, IterableDataset
 
-from casmi.cache import release_random
-from casmi.data.held_panels import CLEAN_SERIES
-from casmi.data.held_panels import exclusion as held_panel_exclusion
-from casmi.forward.model import ForwardConfig
-from casmi.forward.model import MoleculeEncoder as GraphEncoder
-from casmi.inverse.data import FingerprintStore, fp_cache, pack_first_fit
-from casmi.inverse.store import MoleculePart, SpectrumPart, _NpyStream
-from casmi.molgraph import (
+from casmi.core.cache import release_random
+from casmi.core.data.held_panels import CLEAN_SERIES
+from casmi.core.data.held_panels import exclusion as held_panel_exclusion
+from casmi.models.forward.model import ForwardConfig
+from casmi.models.forward.model import MoleculeEncoder as GraphEncoder
+from casmi.models.inverse.data import FingerprintStore, fp_cache, pack_first_fit
+from casmi.models.inverse.store import MoleculePart, SpectrumPart, _NpyStream
+from casmi.core.molgraph import (
     GraphStore,
     graph_cache,
     graph_fields,
@@ -32,10 +32,10 @@ from casmi.molgraph import (
     pack_graphs,
     reset_graphs,
 )
-from casmi.optim import Muon
-from casmi.spectra import MAX_CE_VALUES, SpectrumStore
-from casmi.training import EMA, device_lrs, set_lr_scale
-from casmi.treecross.data import (
+from casmi.nn.optim import Muon
+from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
+from casmi.nn.training import EMA, device_lrs, set_lr_scale
+from casmi.models.treecross.data import (
     DEFAULT_MOLS0,
     DEFAULT_S1P_EXCL,
     DEFAULT_SPECTRA_PART,
@@ -44,8 +44,8 @@ from casmi.treecross.data import (
     _str_hashes,
     build_blocked_keys,
 )
-from casmi.treecross.model import MultiScanBagEncoder, NormalizedFpEncoder, TreeCrossConfig
-from casmi.usage import Scope
+from casmi.models.treecross.model import MultiScanBagEncoder, NormalizedFpEncoder, TreeCrossConfig
+from casmi.core.usage import Scope
 
 ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_V4_BLOCKED_KEYS = ROOT / "data/tmp/omni_np_v4_20261125/corpus/blocked-keys.parquet"

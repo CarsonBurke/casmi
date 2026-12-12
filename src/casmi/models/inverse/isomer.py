@@ -4,7 +4,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from casmi.inverse import refit
+from casmi.models.inverse import refit
 
 ARMS = ("catalogue", "contrast")
 CHANNELS = (2048, 4096, 2048, 1024)

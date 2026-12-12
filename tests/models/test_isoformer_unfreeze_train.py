@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 import torch
 
-from casmi import receipt
-from casmi.isoformer import train
-from casmi.isoformer.train import (
+from casmi.core import receipt
+from casmi.models.isoformer import train
+from casmi.models.isoformer.train import (
     TrainConfig,
     _backbone_norms,
     _backbone_payload,
@@ -16,7 +16,7 @@ from casmi.isoformer.train import (
     _update,
     _verified_backbone_digest,
 )
-from casmi.training import EMA, set_lr_scale
+from casmi.nn.training import EMA, set_lr_scale
 
 
 def test_backbone_anchor_is_an_immutable_squared_weight_distance():

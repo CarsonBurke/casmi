@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.v35.relational import exchange
+from casmi.models.v35.relational import exchange
 
 
 def _walks(a, b, v, valid, live, weights, paired):

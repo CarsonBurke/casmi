@@ -11,7 +11,7 @@ import numpy as np
 import polars as pl
 from numba import njit
 
-from casmi import usage
+from casmi.core import usage
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "data/one/graphs"
@@ -99,7 +99,7 @@ def _supported(atom, atom_off, status, rows, n_max, out):
 
 class GraphSource:
     def __init__(self, cache=None):
-        from casmi.e2s.graphs import graph_cache
+        from casmi.models.e2s.graphs import graph_cache
 
         self.cache = cache if cache is not None else graph_cache()
         self.cols = {name: np.asarray(a) for name, a in self.cache.columns().items()}
@@ -144,7 +144,7 @@ class PackGraphs:
 
 
 def _decode(task: tuple[str, int, int, str]) -> tuple[list[str], dict]:
-    from casmi.aligned.pack import WriterPack
+    from casmi.models.aligned.pack import WriterPack
 
     kind, lo, hi, path = task
     pack = WriterPack(Path(path))
@@ -161,8 +161,8 @@ def build(pack_path: Path, out: Path, workers: int) -> None:
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
 
-    from casmi.aligned.pack import WriterPack
-    from casmi.e2s.graphs import STATUS, Graphs
+    from casmi.models.aligned.pack import WriterPack
+    from casmi.models.e2s.graphs import STATUS, Graphs
 
     start = time.monotonic()
     out.mkdir(parents=True, exist_ok=True)

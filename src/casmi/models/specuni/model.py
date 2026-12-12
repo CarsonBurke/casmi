@@ -10,33 +10,33 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
-from casmi.e2s.gpumatch import columns, item_mz
-from casmi.forward.data import ITEMS, N_PEAK_FEATURES
-from casmi.forward.model import INDEX_FIELDS, multi_hot
-from casmi.forward.physics_v5 import (
+from casmi.models.e2s.gpumatch import columns, item_mz
+from casmi.models.forward.data import ITEMS, N_PEAK_FEATURES
+from casmi.models.forward.model import INDEX_FIELDS, multi_hot
+from casmi.models.forward.physics_v5 import (
     ForwardPhysicsV5,
     grass_safe_weights,
     segment_lse_2d,
 )
-from casmi.inverse.annotate import A_MATCHED
-from casmi.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.inverse.model import N_ANN_FEATURES, Fourier, annotation_features
-from casmi.isoformer.library import (
+from casmi.models.inverse.annotate import A_MATCHED
+from casmi.models.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
+from casmi.models.inverse.model import N_ANN_FEATURES, Fourier, annotation_features
+from casmi.models.isoformer.library import (
     LibraryAnalogFusion,
     LibraryDonorReadout,
     LibraryEvidence,
     LibraryReadoutOut,
 )
-from casmi.isoformer.model import MassRoPE, _neg_mask
-from casmi.kernels.frag_pool import fragment_pool
-from casmi.kernels.gather import gather
-from casmi.kernels.match_lik import (
+from casmi.models.isoformer.model import MassRoPE, _neg_mask
+from casmi.models.kernels.frag_pool import fragment_pool
+from casmi.models.kernels.gather import gather
+from casmi.models.kernels.match_lik import (
     compact_match,
     compact_match_exact,
     match_likelihood,
     precomputed_match_edges,
 )
-from casmi.specduel.model import (
+from casmi.models.specduel.model import (
     CandidateAxisBlock,
     _gather_nd,
     _masked_max_k,
@@ -46,11 +46,11 @@ from casmi.specduel.model import (
     _seg_sum,
     build_comparative_absent_tensor,
 )
-from casmi.specduel.wl import N_WL_FEATURES, WL_RADII
-from casmi.spectra import MAX_CE_VALUES
-from casmi.specuni.config import SpecUniConfig
-from casmi.specuni.ionize_head import N_BAG_ION_FEATURES, IonizeSubHead, score_ionize_bag_torch
-from casmi.treecross.model import (
+from casmi.models.specduel.wl import N_WL_FEATURES, WL_RADII
+from casmi.core.spectra import MAX_CE_VALUES
+from casmi.models.specuni.config import SpecUniConfig
+from casmi.models.specuni.ionize_head import N_BAG_ION_FEATURES, IonizeSubHead, score_ionize_bag_torch
+from casmi.models.treecross.model import (
     _NEUTRAL_LOSS_MASSES,
     N_BUDGET_FEATURES,
     N_CLEAVED_FEATURES,
@@ -67,7 +67,7 @@ from casmi.treecross.model import (
     _apply_soft_grass_and_energy,
     _formula_group_mask,
 )
-from casmi.treecross.rag import FormulaDonorDiffRefiner
+from casmi.models.treecross.rag import FormulaDonorDiffRefiner
 
 
 class MolTrunkOut(NamedTuple):

@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi.inverse import conditional_native
-from casmi.inverse import conditional_reliability as law
+from casmi.models.inverse import conditional_native
+from casmi.models.inverse import conditional_reliability as law
 
 
 def inputs():

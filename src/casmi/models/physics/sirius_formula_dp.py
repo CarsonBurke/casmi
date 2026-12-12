@@ -7,8 +7,8 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.special import log_ndtr
 
-from casmi.chem import ELECTRON, MONOISOTOPIC, Adduct, formula_mass, parse_adduct, parse_formula
-from casmi.physics.precursor_iso_ppm import (
+from casmi.core.chem import ELECTRON, MONOISOTOPIC, Adduct, formula_mass, parse_adduct, parse_formula
+from casmi.models.physics.precursor_iso_ppm import (
     ELEM11_NAMES,
     IsotopeLikelihoodConfig,
     PrecursorIsotopeObs,

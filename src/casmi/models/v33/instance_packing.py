@@ -6,9 +6,9 @@ from typing import Any
 import numpy as np
 import torch
 
-from casmi.e2s import gpumatch
-from casmi.e2s.kpack import PackedSpectra, RaggedShape, _copy_rows, first_fit, first_unique, gather_views
-from casmi.forward.kinetics import peak_features as gpu_peak_features
+from casmi.models.e2s import gpumatch
+from casmi.models.e2s.kpack import PackedSpectra, RaggedShape, _copy_rows, first_fit, first_unique, gather_views
+from casmi.models.forward.kinetics import peak_features as gpu_peak_features
 
 
 def instance_indices(

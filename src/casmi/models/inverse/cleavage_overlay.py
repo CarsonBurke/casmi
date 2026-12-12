@@ -8,7 +8,7 @@ import triton
 import triton.language as tl
 from numba import njit
 
-from casmi.inverse import cleavage_environment
+from casmi.models.inverse import cleavage_environment
 
 
 def require(ok, why):

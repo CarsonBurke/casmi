@@ -4,9 +4,9 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from casmi.forward.data import N_BOND_CODES, N_SPD_CODES
-from casmi.forward.model import ATOM_VOCAB, ForwardConfig, MoleculeEncoder
-from casmi.transformer import AttnRes, TransformerBlock, depth_entropy
+from casmi.models.forward.data import N_BOND_CODES, N_SPD_CODES
+from casmi.models.forward.model import ATOM_VOCAB, ForwardConfig, MoleculeEncoder
+from casmi.nn.transformer import AttnRes, TransformerBlock, depth_entropy
 
 B, N, D, H, LAYERS = 3, 7, 32, 4, 3
 
@@ -140,7 +140,7 @@ def test_a_sum_residual_encoder_loads_into_an_attention_residual_one_unchanged()
 def test_a_record_older_than_attn_res_compares_equal_to_its_config_today():
     from dataclasses import asdict
 
-    from casmi.forward.model import recorded_model
+    from casmi.models.forward.model import recorded_model
 
     rec = asdict(ForwardConfig())
     del rec["attn_res"]

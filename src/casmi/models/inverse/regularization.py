@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import torch
 
-from casmi.inverse.model import CrossAttention, GraphTower, InverseModel, MoleculeEncoder, hidden_matrices
-from casmi.training import make_optimizers
-from casmi.transformer import TransformerBlock
+from casmi.models.inverse.model import CrossAttention, GraphTower, InverseModel, MoleculeEncoder, hidden_matrices
+from casmi.nn.training import make_optimizers
+from casmi.nn.transformer import TransformerBlock
 
 
 def fingerprint_encoder(model: InverseModel) -> MoleculeEncoder:
@@ -33,7 +33,7 @@ def override_fingerprint_decay(
 
 
 def muon_parity(model: torch.nn.Module) -> tuple[dict[int, float], dict[int, int]]:
-    shape_scale = lambda w: max(1.0, w.shape[0] / w.shape[1]) ** 0.5  # noqa: E731  (casmi.optim.Muon's)
+    shape_scale = lambda w: max(1.0, w.shape[0] / w.shape[1]) ** 0.5  # noqa: E731  (casmi.nn.optim.Muon's)
     lr_scale, blocks = {}, {}
     for m in model.modules():
         if isinstance(m, TransformerBlock):

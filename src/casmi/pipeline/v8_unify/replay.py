@@ -8,10 +8,10 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi import fusion
-from casmi.absent import slotfill
-from casmi.specworld.data import check_unsealed
-from casmi.v8_unify import assert_no_forbidden_features
+from casmi.pipeline import fusion
+from casmi.models.absent import slotfill
+from casmi.models.specworld.data import check_unsealed
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
 
 KEYS = ("qid", "ik14")
 COMP_REL = Path("tmp/kaggle_v8_composition_20261128")
@@ -59,13 +59,13 @@ def resolve_metric_keys(
     if not missing:
         return out
     try:
-        from casmi.eval.candidates import metric_keys as cached_metric_keys
+        from casmi.core.eval.candidates import metric_keys as cached_metric_keys
 
         table = cached_metric_keys(missing, workers)
         for sm, key in table.select("smiles", "key").iter_rows():
             out[sm] = key or ""
     except Exception:
-        from casmi.chem import metric_key as _metric_key_single
+        from casmi.core.chem import metric_key as _metric_key_single
 
         for sm in missing:
             out[sm] = _metric_key_single(sm) or ""

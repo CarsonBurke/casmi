@@ -6,10 +6,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from casmi.v33.bilateral_packer import PEAK_STATIC_DIM, TMPL_PEAK_FEAT_DIM
+from casmi.models.v33.bilateral_packer import PEAK_STATIC_DIM, TMPL_PEAK_FEAT_DIM
 
 if TYPE_CHECKING:
-    from casmi.v33.async_pack import JointBatchInputs
+    from casmi.models.v33.async_pack import JointBatchInputs
 
 
 class _HostFields:

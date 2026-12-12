@@ -12,16 +12,16 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi import usage
-from casmi.aligned.holdout import NOVEL_Z, digest, queries
-from casmi.aligned.pack import OUT as PACK
-from casmi.aligned.pack import STRUCTURES, WriterPack
-from casmi.aligned.wdata import evidence_rows
-from casmi.aligned.writer import Writer, config_of, evidence_fields
-from casmi.cuda_graph import compiled
-from casmi.denovo.fast_decode import DecodeWorkspace
-from casmi.denovo.tokens import Vocab
-from casmi.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
+from casmi.core import usage
+from casmi.models.aligned.holdout import NOVEL_Z, digest, queries
+from casmi.models.aligned.pack import OUT as PACK
+from casmi.models.aligned.pack import STRUCTURES, WriterPack
+from casmi.models.aligned.wdata import evidence_rows
+from casmi.models.aligned.writer import Writer, config_of, evidence_fields
+from casmi.nn.cuda_graph import compiled
+from casmi.models.denovo.fast_decode import DecodeWorkspace
+from casmi.models.denovo.tokens import Vocab
+from casmi.core.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
 
 KS = (1, 10, 128, 1000)
 KEEP = 256
@@ -35,8 +35,8 @@ def _init(tokens: tuple[str, ...]) -> None:
 
 
 def structures(ids: np.ndarray, scores: np.ndarray, done: np.ndarray, formula: str) -> tuple[list[tuple[float, str]], int, int]:
-    from casmi.chem import parse_formula
-    from casmi.denovo.chemistry import _canonical_formula
+    from casmi.core.chem import parse_formula
+    from casmi.models.denovo.chemistry import _canonical_formula
 
     expected = tuple(sorted(parse_formula(formula).items()))
     spelled: dict[bytes, float] = {}
@@ -55,8 +55,8 @@ def structures(ids: np.ndarray, scores: np.ndarray, done: np.ndarray, formula: s
 
 
 def rank_truth(task: tuple) -> dict:
-    from casmi.chem import metric_key
-    from casmi.structure.skeleton import skeleton_digest
+    from casmi.core.chem import metric_key
+    from casmi.core.structure.skeleton import skeleton_digest
 
     qid, ids, scores, done, formula, truth, key = task
     ordered, spelled, valid = structures(ids, scores, done, formula)
@@ -156,7 +156,7 @@ def run(args: argparse.Namespace) -> None:
         q.select(pl.col("mol_id").cast(pl.UInt32)), on="mol_id", how="right", maintain_order="right")
     spectra = [np.asarray(x, np.int64)[: config.spectra] for x in q["spectra"].to_list()]
     read = np.array([args.formula_only or len(s) > 0 for s in spectra])
-    from casmi.inverse.annotate import formula_counts
+    from casmi.models.inverse.annotate import formula_counts
 
     formula = formula_counts(truths["formula"].to_list())
     assert bool((formula.sum(1) > 0).all()), "a query formula outside the elements"
@@ -226,7 +226,7 @@ def run(args: argparse.Namespace) -> None:
     (args.out / "report.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
     if args.set == "eval" and not args.limit:
-        from casmi.aligned.reads import board, tables
+        from casmi.models.aligned.reads import board, tables
 
         board(args.run / "tb", tables(args.out), state["step"], args.formula_only)
 
@@ -235,7 +235,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", type=Path, required=True)
     ap.add_argument("--set", choices=("eval", "s1", "holdout"), required=True)
-    ap.add_argument("--holdout", type=Path, default=None, help="--set holdout: the hold-out file (default casmi.aligned.holdout.NOVEL_Z)")
+    ap.add_argument("--holdout", type=Path, default=None, help="--set holdout: the hold-out file (default casmi.models.aligned.holdout.NOVEL_Z)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--pack", type=Path, default=PACK)
     ap.add_argument("--formula-only", action="store_true")

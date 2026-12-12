@@ -5,12 +5,12 @@ import numpy as np
 import polars as pl
 import pytest
 
-import casmi.bench as bench
-from casmi import receipt
-from casmi.bench import Bench, build
-from casmi.bench.__main__ import paired_intervals, query_rr, summarize
-from casmi.bench.build import take_rows
-from casmi.bench.membership import classify
+import casmi.pipeline.bench as bench
+from casmi.core import receipt
+from casmi.pipeline.bench import Bench, build
+from casmi.pipeline.bench.__main__ import paired_intervals, query_rr, summarize
+from casmi.pipeline.bench.build import take_rows
+from casmi.pipeline.bench.membership import classify
 
 
 def test_project_raw_rows_in_source_order(tmp_path: Path):
@@ -71,7 +71,7 @@ def test_bootstrap_preserves_all_stratum_sizes_and_pairing():
 
 
 def test_projected_rr_preserves_ties_empty_queries_and_unscored_truth():
-    from casmi.bench.__main__ import projected_rr
+    from casmi.pipeline.bench.__main__ import projected_rr
 
     rr, scored = projected_rr(
         np.array([0, 1, 1, 2, 3]), np.array([0, 2, 2, 4]),

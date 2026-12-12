@@ -28,7 +28,7 @@ def _init(excluded: np.ndarray) -> None:
 
 
 def graph_hashes(smiles: list[str], neighbours: bool) -> np.ndarray:
-    from casmi.generate.switch import expand, from_smiles, wl_hash
+    from casmi.models.generate.switch import expand, from_smiles, wl_hash
 
     out = []
     for s in smiles:
@@ -49,7 +49,7 @@ def among(x: np.ndarray, sorted_set: np.ndarray) -> np.ndarray:
 
 
 def owner_products(mol_id: int, smiles: str, take: int, seed: int, excluded: np.ndarray):
-    from casmi.generate.switch import (
+    from casmi.models.generate.switch import (
         Graph,
         apply_switch,
         expand,
@@ -111,7 +111,7 @@ def pooled(fn, parts: list, workers: int, excluded: np.ndarray, *args) -> list:
 
 
 def neighbour_smiles(smiles: list[str]) -> list[str]:
-    from casmi.generate.switch import Graph, apply_switch, expand, from_smiles, to_smiles
+    from casmi.models.generate.switch import Graph, apply_switch, expand, from_smiles, to_smiles
 
     out = []
     for s in smiles:
@@ -150,7 +150,7 @@ def select(products: pl.DataFrame, own: pl.DataFrame, keys: np.ndarray, duplicat
 
 
 def owner_bits(ids: np.ndarray, packed: np.ndarray, own: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    from casmi.inverse.data import key_hash
+    from casmi.models.inverse.data import key_hash
 
     key = dict(zip(own["mol_id"].to_list(), own["key"].to_list(), strict=True))
     order = np.argsort(ids, kind="stable")
@@ -160,7 +160,7 @@ def owner_bits(ids: np.ndarray, packed: np.ndarray, own: pl.DataFrame) -> tuple[
 
 
 def run(args: argparse.Namespace) -> dict:
-    from casmi.chem import key_duplicates, keys_sharing
+    from casmi.core.chem import key_duplicates, keys_sharing
 
     t0 = time.monotonic()
 
@@ -211,8 +211,8 @@ def run(args: argparse.Namespace) -> dict:
     stats.write_parquet(args.out.with_name(args.out.name + "_owners.parquet"))
     hashes, bit_rows = owner_bits(bit_ids, packed, own)
     np.savez(args.bits, hash=hashes, packed=bit_rows)
-    from casmi.inverse.data import build_fp_store
-    from casmi.molgraph import graph_cache
+    from casmi.models.inverse.data import build_fp_store
+    from casmi.core.molgraph import graph_cache
 
     build_fp_store(out["smiles"].to_list(), args.out.with_name(args.out.name + "_fp"), args.workers)
     graph_cache().rows(out["smiles"], workers=args.workers)

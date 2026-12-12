@@ -7,14 +7,14 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from casmi.batchbuf import TORCH_DTYPES
-from casmi.cuda_graph import compiled
-from casmi.e2s.gpumatch import SCALE
-from casmi.e2s.kpack import CODE_GROUP, PackedSpectra, gather_into, layout_of
-from casmi.forward.data import BatchOverflow, BatchShape, pack_greedy
-from casmi.forward.resident import RECORDS, ResidentCollator, ResidentSpectra, expand_native, ragged_shape
-from casmi.forward.resident_data import SpectrumRows
-from casmi.molstore import GROUPS, MolStore
+from casmi.nn.batchbuf import TORCH_DTYPES
+from casmi.nn.cuda_graph import compiled
+from casmi.models.e2s.gpumatch import SCALE
+from casmi.models.e2s.kpack import CODE_GROUP, PackedSpectra, gather_into, layout_of
+from casmi.models.forward.data import BatchOverflow, BatchShape, pack_greedy
+from casmi.models.forward.resident import RECORDS, ResidentCollator, ResidentSpectra, expand_native, ragged_shape
+from casmi.models.forward.resident_data import SpectrumRows
+from casmi.core.molstore import GROUPS, MolStore
 
 _RECORD_BYTES = tuple((group, sum(np.dtype(dtype).itemsize * prod(dims) for dtype, dims in cols.values()))
                       for group, cols in GROUPS.items() if group is not None)

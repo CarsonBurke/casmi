@@ -5,16 +5,16 @@ import pytest
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcExactMolWt, CalcMolFormula
 
-from casmi.c3.analog_delta_m import _sanitize_to_smiles
-from casmi.c3gen import beam_2step as beam
-from casmi.chem import _morgan_chunk, metric_key, metric_key_mol
-from casmi.molstore import process_smiles
-from casmi.structure.drawing import product_smiles
-from casmi.v32 import c3
-from casmi.v32.input import guarantee_unique_top_k
-from casmi.v32.retrieval import pack_fp2048
-from casmi.v33.live_writer import _describe
-from casmi.v33.serve_pipeline import _cand_fp_u8_for_bag
+from casmi.models.c3.analog_delta_m import _sanitize_to_smiles
+from casmi.models.c3gen import beam_2step as beam
+from casmi.core.chem import _morgan_chunk, metric_key, metric_key_mol
+from casmi.core.molstore import process_smiles
+from casmi.core.structure.drawing import product_smiles
+from casmi.models.v32 import c3
+from casmi.models.v32.input import guarantee_unique_top_k
+from casmi.models.v32.retrieval import pack_fp2048
+from casmi.models.v33.live_writer import _describe
+from casmi.models.v33.serve_pipeline import _cand_fp_u8_for_bag
 
 _CASES = (
     (

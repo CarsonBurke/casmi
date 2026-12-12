@@ -10,10 +10,9 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi import _moved
-from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
-from casmi.forward.data import N_PEAK_FEATURES
-from casmi.forward.rag import shape_from
+from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static
+from casmi.models.forward.data import N_PEAK_FEATURES
+from casmi.models.forward.rag import shape_from
 
 ROOT = Path(__file__).resolve().parents[4]
 CELLS = ("npC2", "npC3", "pubC2", "pubC3")
@@ -162,8 +161,8 @@ class RankingEvaluator:
 def main() -> None:
     import argparse
 
-    from casmi.cuda_graph import use_expandable_segments
-    from casmi.forward.score import load_model
+    from casmi.nn.cuda_graph import use_expandable_segments
+    from casmi.models.forward.score import load_model
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", type=Path, required=True)
@@ -193,10 +192,11 @@ def main() -> None:
         "selection_history_sha256": sha256(history_path) if history_path.exists() else None,
         "protocol_audit_source_hashes": {name: entry["sha256"] for name, entry in evaluator.manifest["inputs"].items()
                                          if entry["path"].endswith(".py")},
-        "source_hashes": {f"src/casmi/{name}": sha256(_moved.package_file(name, ROOT / "src/casmi"))
+        "source_hashes": {f"src/casmi/{name}": sha256(ROOT / "src/casmi" / name)
                           for name in (
-                              "forward/model.py", "forward/local.py", "forward/pooling.py", "forward/ranking.py", "forward/train.py",
-                              "forward/data.py", "forward/graph.py", "forward/score.py", "cuda_graph.py", "chem.py")},
+                              "models/forward/model.py", "models/forward/local.py", "models/forward/pooling.py",
+                              "models/forward/ranking.py", "models/forward/train.py", "models/forward/data.py",
+                              "models/forward/graph.py", "models/forward/score.py", "nn/cuda_graph.py", "core/chem.py")},
     }
     metrics["checkpoint_sha256"] = sha256(resolve(args.ckpt))
     metrics["protocol_sha256"] = sha256(resolve(args.manifest))

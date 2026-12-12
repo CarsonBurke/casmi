@@ -2,7 +2,7 @@ import test_joint_forward_pairformer_v33 as joint_fixture
 import torch
 from torch import nn
 
-from casmi.v33.joint_forward_pairformer import (
+from casmi.models.v33.joint_forward_pairformer import (
     _build_row_pair_csr,
     _compute_channel_conditioned_row_col_states,
     _fragment_slot_moments,

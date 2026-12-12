@@ -2,7 +2,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from casmi.inverse import capacity, isomer, pair_objective, refit, tower
+from casmi.models.inverse import capacity, isomer, pair_objective, refit, tower
 
 
 @pytest.mark.parametrize(

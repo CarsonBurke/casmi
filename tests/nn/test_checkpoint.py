@@ -6,8 +6,8 @@ from functools import partial
 import pytest
 import torch
 
-from casmi.checkpoint import Checkpointer, save_atomic, to_cpu
-from casmi.forward.train import publish_run_state
+from casmi.nn.checkpoint import Checkpointer, save_atomic, to_cpu
+from casmi.models.forward.train import publish_run_state
 
 
 def test_writes_snapshot_the_state_at_the_call_in_order(tmp_path):
@@ -28,7 +28,7 @@ def test_writes_snapshot_the_state_at_the_call_in_order(tmp_path):
 
 def test_saves_when_due_or_forced(tmp_path, monkeypatch):
     clock = [0.0]
-    monkeypatch.setattr("casmi.checkpoint.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("casmi.nn.checkpoint.time.monotonic", lambda: clock[0])
     step = [0]
     ckpt = Checkpointer(tmp_path / "last.pt", lambda: {"step": step[0]}, minutes=5)
     assert not ckpt.maybe_save()
@@ -45,7 +45,7 @@ def test_saves_when_due_or_forced(tmp_path, monkeypatch):
 
 
 def test_then_runs_only_after_its_write_is_in_place(tmp_path, monkeypatch):
-    import casmi.checkpoint as checkpoint
+    import casmi.nn.checkpoint as checkpoint
 
     release = threading.Event()
     write = checkpoint.save_atomic
@@ -66,7 +66,7 @@ def test_then_runs_only_after_its_write_is_in_place(tmp_path, monkeypatch):
 
 
 def test_the_run_state_names_only_a_durable_checkpoint(tmp_path, monkeypatch):
-    import casmi.checkpoint as checkpoint
+    import casmi.nn.checkpoint as checkpoint
 
     release = threading.Event()
     write = checkpoint.save_atomic
@@ -82,7 +82,7 @@ def test_the_run_state_names_only_a_durable_checkpoint(tmp_path, monkeypatch):
 
 
 def test_a_new_write_waits_for_the_previous(tmp_path, monkeypatch):
-    import casmi.checkpoint as checkpoint
+    import casmi.nn.checkpoint as checkpoint
 
     release, started = threading.Event(), threading.Event()
     write = checkpoint.save_atomic

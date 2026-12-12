@@ -12,7 +12,7 @@ import polars as pl
 import torch
 import torch.nn.functional as F
 
-from casmi.crossfit import ROOT, folds, judge, lists, pack, roster, scorer
+from casmi.pipeline.crossfit import ROOT, folds, judge, lists, pack, roster, scorer
 
 RUNS = ROOT / "runs/crossfit"
 SEED = 20261212

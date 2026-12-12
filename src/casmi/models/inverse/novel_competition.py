@@ -1,7 +1,7 @@
 import numpy as np
 from scipy.special import logsumexp
 
-from casmi.inverse.completion_hazard import distinct
+from casmi.models.inverse.completion_hazard import distinct
 
 
 def unique_prices(scores, alias):

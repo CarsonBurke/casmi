@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.v35.relational import ARMS, Relation
+from casmi.models.v35.relational import ARMS, Relation
 
 
 def grid():

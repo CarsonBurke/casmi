@@ -14,12 +14,12 @@ import numpy as np
 import polars as pl
 from numba import njit, set_num_threads
 
-import casmi.holdout
-from casmi import usage
-from casmi.aligned.annotate import ALTS, annotate_spectra
-from casmi.chem import KEY, keys_sharing
-from casmi.inverse.annotate import N_ELEMENTS, formula_counts, ion_deltas
-from casmi.spectra import SpectrumStore
+import casmi.core.holdout
+from casmi.core import usage
+from casmi.models.aligned.annotate import ALTS, annotate_spectra
+from casmi.core.chem import KEY, keys_sharing
+from casmi.models.inverse.annotate import N_ELEMENTS, formula_counts, ion_deltas
+from casmi.core.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "data/aligned/wpack2"
@@ -57,8 +57,8 @@ def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarr
 def _spell(task: tuple) -> tuple[int, list[np.ndarray], bool, dict]:
     from rdkit import Chem
 
-    from casmi.chem import drawing_smiles, neutral_drawings
-    from casmi.denovo.tokens import random_smiles, stereo_free
+    from casmi.core.chem import drawing_smiles, neutral_drawings
+    from casmi.models.denovo.tokens import random_smiles, stereo_free
 
     mol_id, smiles, draws, *drawn = task
     given = Chem.MolFromSmiles(smiles) if smiles else None
@@ -96,19 +96,19 @@ _MAX_TAUTOMERS = None
 
 def _init_spell(tokens: tuple[str, ...], drawing: bool = False, max_tautomers: int | None = None) -> None:
     global _VOCAB, _DRAWING, _MAX_TAUTOMERS
-    from casmi.denovo.tokens import Vocab
+    from casmi.models.denovo.tokens import Vocab
 
     _VOCAB, _DRAWING, _MAX_TAUTOMERS = Vocab(tokens), drawing, max_tautomers
 
 
 def vocab():
-    from casmi.denovo.tokens import Vocab
+    from casmi.models.denovo.tokens import Vocab
 
     return Vocab(tuple(json.loads((PRIOR / "vocab.json").read_text())["tokens"]))
 
 
 def held_out_keys() -> np.ndarray:
-    return casmi.holdout.held_out_keys(SPLITS)
+    return casmi.core.holdout.held_out_keys(SPLITS)
 
 
 def select(spectra: SpectrumStore, structures: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
@@ -358,7 +358,7 @@ def key_ids(keys: pl.Series) -> np.ndarray:
 
 
 def write_index(out: Path, prior_keys: pl.Series) -> dict:
-    from casmi.chem import ELEMENT_MASSES
+    from casmi.core.chem import ELEMENT_MASSES
 
     formula = np.load(out / "prior_formula.npy")
     assert len(prior_keys) == len(formula), "a key per prior row"
@@ -416,7 +416,7 @@ class WriterPack:
         self.molecules = pl.read_parquet(self.path / "molecules.parquet")
         self.queries = pl.read_parquet(self.path / "queries.parquet")
         self.build = json.loads((self.path / "build.json").read_text())
-        from casmi.denovo.tokens import Vocab
+        from casmi.models.denovo.tokens import Vocab
 
         self.vocab = Vocab(tuple(json.loads((self.path / "vocab.json").read_text())["tokens"]))
         rows = len(self.prior_off) - 1
@@ -424,7 +424,7 @@ class WriterPack:
         guard_path = self.path / "fit_guard.json"
         self.holdout = None
         if guard_path.exists():
-            from casmi.receipt import file_digest
+            from casmi.core.receipt import file_digest
 
             if holdout is not None:
                 raise ValueError("a prepared writer fit already has a guard")
@@ -444,7 +444,7 @@ class WriterPack:
             self._hold_out(Path(holdout))
 
     def _hold_out(self, path: Path) -> None:
-        from casmi.aligned.holdout import Holdout
+        from casmi.models.aligned.holdout import Holdout
 
         h = Holdout.read(path)
         held = np.isin(key_ids(self.molecules["key"]), h.structures)

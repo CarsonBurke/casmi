@@ -10,26 +10,26 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.spectra import SpectrumStore
-from casmi.specworld.data import check_unsealed
-from casmi.specworld.gc_serve import (
+from casmi.core.spectra import SpectrumStore
+from casmi.models.specworld.data import check_unsealed
+from casmi.models.specworld.gc_serve import (
     GraphCompletionServeConfig,
     generate_graph_completion_v2_live,
     retrieve_specembed_cross_donors_live,
 )
-from casmi.v8_unify.displacement import (
+from casmi.pipeline.v8_unify.displacement import (
     SRC_GC_V2,
     SRC_PASS2_C3,
     Top25DisplacementConfig,
     compute_clean_c3_gate_features,
     predict_clean_c3_gate,
 )
-from casmi.v8_unify.pass2_clean import (
+from casmi.pipeline.v8_unify.pass2_clean import (
     anchor_pass2_pure_physics,
     score_pass2_pure_physics_live,
     score_specuni_norag_smiles_live,
 )
-from casmi.v8_unify.replay import resolve_metric_keys
+from casmi.pipeline.v8_unify.replay import resolve_metric_keys
 
 
 @dataclass(frozen=True)
@@ -119,11 +119,11 @@ def _score_blind_fh_for_gated(
             "Live Pass-2 requires either --fh-precomputed-parquet or (--fh-writer-ckpt and --fh-index-dir)"
         )
 
-    from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
-    from casmi.aligned.serve import query_rows
-    from casmi.aligned.writer import Writer, config_of
-    from casmi.denovo.tokens import Vocab
-    from casmi.v8_unify.formula_recall import load_formula_index, score_formula_head_blind
+    from casmi.models.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
+    from casmi.models.aligned.serve import query_rows
+    from casmi.models.aligned.writer import Writer, config_of
+    from casmi.models.denovo.tokens import Vocab
+    from casmi.pipeline.v8_unify.formula_recall import load_formula_index, score_formula_head_blind
 
     state = torch.load(check_unsealed(artifacts.fh_writer_ckpt), map_location="cpu", weights_only=False)
     w_cfg = config_of(state["config"])
@@ -293,8 +293,8 @@ def run_live_pass2_v14(
 
     want_ir_sg = (artifacts.isorefine_v2_ckpt is not None) or (artifacts.specgen_v4_ckpt is not None)
     if want_ir_sg:
-        from casmi.analogs_embed import encode_query_bags_specembed, load_specembed_checkpoint
-        from casmi.v10_native.specgen_serve import (
+        from casmi.models.analogs_embed import encode_query_bags_specembed, load_specembed_checkpoint
+        from casmi.pipeline.v10_native.specgen_serve import (
             BlindFormulaPlanConfig,
             IsoRefineServeConfig,
             SpecGenServeConfig,
@@ -307,7 +307,7 @@ def run_live_pass2_v14(
             load_specgen_v4_bundle,
             plan_blind_formula_targets,
         )
-        from casmi.writer.specgen_v4 import SpecEmbedDonorStore
+        from casmi.models.writer.specgen_v4 import SpecEmbedDonorStore
 
         targets, plan_stats = plan_blind_formula_targets(gated_qids, fh_df, cfg=BlindFormulaPlanConfig(split_mode="iso"))
         gen_tel["plan"] = plan_stats
@@ -428,9 +428,9 @@ def run_live_pass2_v14(
             torch.cuda.empty_cache()
 
     if artifacts.modular_np_ckpt is not None:
-        from casmi.generate.donor_retriever import DonorEmbeddingBank, load_donor_retriever
-        from casmi.generate.modular_np import ModularNPIndex
-        from casmi.v10_native.specgen_serve import ModularNPServeConfig, assemble_modular_np_v2_blind
+        from casmi.models.generate.donor_retriever import DonorEmbeddingBank, load_donor_retriever
+        from casmi.models.generate.modular_np import ModularNPIndex
+        from casmi.pipeline.v10_native.specgen_serve import ModularNPServeConfig, assemble_modular_np_v2_blind
 
         if artifacts.modular_np_bank is None or artifacts.data_root is None:
             raise ValueError("Live Modular NP v2 requires --modular-np-bank and --data-root")
@@ -472,7 +472,7 @@ def run_live_pass2_v14(
         torch.cuda.empty_cache()
 
     if w3_parts:
-        from casmi.v10_native.specgen_serve import union_pass2_written_candidates
+        from casmi.pipeline.v10_native.specgen_serve import union_pass2_written_candidates
 
         p2_3way, u3_stats = union_pass2_written_candidates(
             w3_parts,

@@ -9,10 +9,10 @@ import numpy as np
 import polars as pl
 from scipy.optimize import minimize
 
-from casmi.absent import slotfill
-from casmi.v8_unify import assert_no_forbidden_features
-from casmi.v8_unify.board_gate import DEFAULT_BOARD_CFG, BoardGateConfig, compute_board_w1_weights
-from casmi.v8_unify.decision import (
+from casmi.models.absent import slotfill
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
+from casmi.pipeline.v8_unify.board_gate import DEFAULT_BOARD_CFG, BoardGateConfig, compute_board_w1_weights
+from casmi.pipeline.v8_unify.decision import (
     REGIME_ACQ_COLS,
     Arm1WithinFormulaModel,
     PurePhysicsModel,
@@ -26,7 +26,7 @@ from casmi.v8_unify.decision import (
     validate_required_physics_engines,
     z_within_group,
 )
-from casmi.v8_unify.replay import issue_top25_from_scores, resolve_metric_keys
+from casmi.pipeline.v8_unify.replay import issue_top25_from_scores, resolve_metric_keys
 
 DEFAULT_CONFORMAL_SIGNALS: tuple[tuple[str, float], ...] = (
     ("best_su_norag", -1.0),

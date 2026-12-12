@@ -1,10 +1,10 @@
-"""A frozen release's `casmi.submit` with a writer's stage between its ranking and its answers.
+"""A frozen release's `casmi.pipeline.submit` with a writer's stage between its ranking and its answers.
 
     PYTHONPATH=FROZEN/src python w1.py --release WRITER --source WRITER_SRC --test DIR --work DIR [--keep DIR] \
         -- --mode ranker --sample SAMPLE.csv --out submission.csv
 
 The frozen release (W1: the source its overlay dataset carries) is run as it was scored, with one seam: the ranking
-it hands to `top_answers` goes through `casmi.aligned.serve` first, and the answers are taken from the table that
+it hands to `top_answers` goes through `casmi.models.aligned.serve` first, and the answers are taken from the table that
 stage returns (the ranking with its shortlist fused within formula, or what the release's policy makes of it and of
 the writer's own structures). The stage runs as its own process from the writer release's source (a writable copy,
 `--source`), since the two source trees are different versions of one package, with the arguments the release's
@@ -17,7 +17,7 @@ and what the writer wrote (`written.parquet`).
 
 A stage that raises, or reads under `MIN_READ` of the queries, is replaced by the frozen release's ranking: the
 answers are that ranking's, and the stage's failure is logged and noted in the run's ledger (`CASMI_LEDGER`, the
-kernel's; `casmi.submit.LEDGER`). The kernel keeps the run's submission, and on a probe that asks for it marks the
+kernel's; `casmi.pipeline.submit.LEDGER`). The kernel keeps the run's submission, and on a probe that asks for it marks the
 score with the stage that raised; a commit run with a fallback fails, so a release whose writer fails on the visible
 test never reaches the board as the writer's.
 
@@ -56,9 +56,9 @@ from pathlib import Path
 import polars as pl
 
 C3_PARENT = "CASMI_C3_PARENT"
-LEDGER = "CASMI_LEDGER"  # the kernel's ledger of the run's levels and fallbacks (`casmi.submit.LEDGER`'s format)
+LEDGER = "CASMI_LEDGER"  # the kernel's ledger of the run's levels and fallbacks (`casmi.pipeline.submit.LEDGER`'s format)
 KEYS = ["qid", "ik14"]
-FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")  # provenance a slot-fill stage reads (casmi.aligned.serve)
+FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")  # provenance a slot-fill stage reads (casmi.models.aligned.serve)
 MIN_READ = 0.5  # of the queries; the visible test and the evaluation's are read in full
 KEPT = 500
 SHARDS = "CASMI_WRITER_SHARDS"  # the writer stage's processes, its queries split among them; default one per GPU
@@ -90,7 +90,7 @@ PLACEHOLDERS = ("[He]", "[Ne]", "[Ar]", "[Kr]", "[Xe]", "[Rn]", "[H][H]", "N#N",
 
 
 def stage_arguments(release: Path) -> list[str]:
-    """`casmi.aligned.serve`'s arguments of a writer release: its checkpoint and its header's `arguments`."""
+    """`casmi.models.aligned.serve`'s arguments of a writer release: its checkpoint and its header's `arguments`."""
     header = json.loads((release / "casmi-writer.json").read_text())
     return ["--run", str(release / "run"), *(x for k, v in header["arguments"].items() for x in (f"--{k}", str(v)))]
 
@@ -125,11 +125,11 @@ def relay(stream, prefix: str) -> None:
 
 
 def serve_all(parts: list[tuple[Path, Path]], args: argparse.Namespace) -> None:
-    """`casmi.aligned.serve` of each (ranked, work) of `parts` as its own process, all at once, on its own device
+    """`casmi.models.aligned.serve` of each (ranked, work) of `parts` as its own process, all at once, on its own device
     (`devices`), the workers split among them; their lines are relayed prefixed with the part. Any part that fails
     stops the rest and raises."""
     compiler = args.release / "compile_cache.py"
-    serve = [compiler, args.release] if compiler.is_file() else ["-m", "casmi.aligned.serve"]
+    serve = [compiler, args.release] if compiler.is_file() else ["-m", "casmi.models.aligned.serve"]
     env = {**os.environ, "PYTHONPATH": str(args.source)}
     workers = max(1, args.workers // len(parts))
     procs, relays = [], []
@@ -281,7 +281,7 @@ def identified(chosen: pl.DataFrame, table: pl.DataFrame) -> pl.DataFrame:
 
 def floored(test: Path, floor: float) -> pl.Series:
     """The qids of the converted test set `test` whose every scan has its weakest peak at `floor` of its base peak or
-    above (`casmi.queries.read_queries`'s qid: the queries table's row index unless it carries its own)."""
+    above (`casmi.core.queries.read_queries`'s qid: the queries table's row index unless it carries its own)."""
     import numpy as np
 
     store = test / "spectra_store"
@@ -369,12 +369,12 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 8))
     ap.add_argument("--keep", type=Path, help="leave the frozen release's own submission and the stage's tables here")
     ap.add_argument("--probe", choices=sorted(PROBES), help="cut the answers into a leaderboard probe (`PROBES`)")
-    ap.add_argument("submit", nargs=argparse.REMAINDER, help="-- and the frozen `casmi.submit`'s arguments")
+    ap.add_argument("submit", nargs=argparse.REMAINDER, help="-- and the frozen `casmi.pipeline.submit`'s arguments")
     args = ap.parse_args()
     if args.submit[:1] != ["--"] or "--test" in args.submit:
         ap.error("the frozen release's arguments follow `--`, and its --test is this command's")
 
-    from casmi import submit
+    from casmi.pipeline import submit
 
     probe = args.probe
     answers, write = submit.top_answers, submit.write_submission
@@ -385,7 +385,7 @@ def main() -> None:
             plain.append(answers(cands, score, workers))
         writer_ready = False
         try:
-            faults = os.environ.get("CASMI_FAULT", "").split(",")  # `casmi.submit.FAULT`'s injection, for the writer
+            faults = os.environ.get("CASMI_FAULT", "").split(",")  # `casmi.pipeline.submit.FAULT`'s injection, for the writer
             if "kill-writer" in faults:
                 os.kill(os.getpid(), 9)
             if "writer" in faults:

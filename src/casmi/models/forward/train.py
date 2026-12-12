@@ -16,12 +16,12 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from casmi.autocull import AutoCullHook, MetricSpec
-from casmi.checkpoint import Checkpointer, save_atomic, to_cpu
-from casmi.config import parse_config
-from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, compiled, use_expandable_segments
-from casmi.data.domains import DOMAIN_INDEX
-from casmi.forward.data import (
+from casmi.nn.autocull import AutoCullHook, MetricSpec
+from casmi.nn.checkpoint import Checkpointer, save_atomic, to_cpu
+from casmi.core.config import parse_config
+from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static, compiled, use_expandable_segments
+from casmi.core.data.domains import DOMAIN_INDEX
+from casmi.models.forward.data import (
     N_PEAK_FEATURES,
     BatchOverflow,
     BatchShape,
@@ -30,16 +30,16 @@ from casmi.forward.data import (
     item_costs,
     pack_greedy,
 )
-from casmi.forward.graph import TrainStep
-from casmi.forward.local import LocalConfig, LocalForwardModel
-from casmi.forward.model import NOISE_GATES, ForwardConfig, ForwardModel
-from casmi.forward.rag import RagForwardModel, RagSettings, RefBatchShape, make_rag_collator, shape_from
-from casmi.forward.reference import Neighbours
-from casmi.holdout import STRUCTURES, binding_changes, require_kept_from, split_binding
-from casmi.molstore import MolStore
-from casmi.spectra import LIB_INDEX, SpectrumStore
-from casmi.tb import SummaryWriter
-from casmi.training import (
+from casmi.models.forward.graph import TrainStep
+from casmi.models.forward.local import LocalConfig, LocalForwardModel
+from casmi.models.forward.model import NOISE_GATES, ForwardConfig, ForwardModel
+from casmi.models.forward.rag import RagForwardModel, RagSettings, RefBatchShape, make_rag_collator, shape_from
+from casmi.models.forward.reference import Neighbours
+from casmi.core.holdout import STRUCTURES, binding_changes, require_kept_from, split_binding
+from casmi.core.molstore import MolStore
+from casmi.core.spectra import LIB_INDEX, SpectrumStore
+from casmi.nn.tb import SummaryWriter
+from casmi.nn.training import (
     EMA,
     device_lrs,
     eligible_spectra,
@@ -51,7 +51,7 @@ from casmi.training import (
 )
 
 if TYPE_CHECKING:
-    from casmi.forward.refit import PreparedFit
+    from casmi.models.forward.refit import PreparedFit
 
 ROOT = Path(__file__).resolve().parents[4]
 AUTOCULL_EXIT = 3
@@ -507,7 +507,7 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
         train_loader = make_loader(sampler, store, collator, cfg.workers)
         val_loader = ReplayLoader(make_loader(val_sampler, store, collator, cfg.workers))
     else:
-        from casmi.forward.resident import ResidentCollator, ResidentLoader
+        from casmi.models.forward.resident import ResidentCollator, ResidentLoader
 
         if record_io is not None:
             record_io("before_upload", state["step"] if state is not None else 0)
@@ -515,7 +515,7 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
             resident = ResidentCollator(resident_inputs.store, resident_inputs.spectra, shape, device,
                                         window_capacity=resident_window_capacity)
         else:
-            from casmi.forward.residual_resident import ResidualResident
+            from casmi.models.forward.residual_resident import ResidualResident
 
             resident = ResidualResident(resident_inputs.store, resident_inputs.spectra, shape, device, residual_geometry,
                                         window_capacity=resident_window_capacity)
@@ -612,7 +612,7 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
 
     ranking = None
     if cfg.ranking_manifest:
-        from casmi.forward.ranking import RankingEvaluator
+        from casmi.models.forward.ranking import RankingEvaluator
         with preserve_rng():
             ranking = RankingEvaluator(ROOT / cfg.ranking_manifest, cfg, spectra=spectra, device=device)
 

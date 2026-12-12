@@ -5,8 +5,8 @@ import torch
 from test_joint_forward_pairformer_v33 import _make_joint_model
 from test_joint_forward_pairformer_v33 import toy_world as toy_world
 
-from casmi.v33.bilateral_pairformer import _loo_same_formula_max
-from casmi.v33.joint_forward_pairformer import (
+from casmi.models.v33.bilateral_pairformer import _loo_same_formula_max
+from casmi.models.v33.joint_forward_pairformer import (
     JointForwardPairformerConfig,
     _sample_k_grad_rows,
     joint_v33_loss,

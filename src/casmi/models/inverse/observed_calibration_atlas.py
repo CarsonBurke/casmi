@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 from numba import njit
 
-from casmi import chem
-from casmi.inverse import observed_search_lattice as lattice
+from casmi.core import chem
+from casmi.models.inverse import observed_search_lattice as lattice
 
 SUPPORT = 4
 SIGMA_DA = 0.00020

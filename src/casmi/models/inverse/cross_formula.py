@@ -4,7 +4,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from casmi.inverse import path_marginal, yield_reader
+from casmi.models.inverse import path_marginal, yield_reader
 
 ARMS = ("restricted", "blind", "cross", "outside", "separated")
 

@@ -3,10 +3,10 @@ from dataclasses import replace
 import torch
 from test_isoformer import _randomize_zero_inits, _tiny_cfg, _toy_inputs
 
-from casmi.chem import ELEMENTS
-from casmi.isoformer.carrier_product import peer_contrast, product_posterior, retention_correction
-from casmi.isoformer.model import IsoFormer
-from casmi.omni.contracts import EdgeTable
+from casmi.core.chem import ELEMENTS
+from casmi.models.isoformer.carrier_product import peer_contrast, product_posterior, retention_correction
+from casmi.models.isoformer.model import IsoFormer
+from casmi.models.omni.contracts import EdgeTable
 
 
 def test_retention_odds_and_noise_normalized_product_posterior():

@@ -3,7 +3,7 @@ import json
 import polars as pl
 import pytest
 
-from casmi.data.massbank import (
+from casmi.core.data.massbank import (
     LIB,
     admissibility,
     canonical_adducts,

@@ -10,7 +10,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from numba import njit, prange
 
-from casmi.isoformer.c1_matcher import (
+from casmi.models.isoformer.c1_matcher import (
     _PMA,
     DEFAULT_M_MAX,
     PAIR_CTX_DIM,
@@ -19,8 +19,8 @@ from casmi.isoformer.c1_matcher import (
     extract_scan_pair_features,
     pre_rank_score,
 )
-from casmi.spectra import SpectrumStore
-from casmi.specuni.denoise import (
+from casmi.core.spectra import SpectrumStore
+from casmi.models.specuni.denoise import (
     ABOVE_PMZ_DA,
     DEFECT_NEG_INTERCEPT,
     DEFECT_NEG_SLOPE,

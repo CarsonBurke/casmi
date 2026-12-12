@@ -13,11 +13,11 @@ import numpy as np
 import rdkit
 from numpy.lib.format import open_memmap
 
-from casmi.chem import ELEMENTS, hill
-from casmi.e2s.graphs import MAX_ATOMS, READING, STATUS, _graph_chunk, check_reading
-from casmi.e2s.isomers import N_ELEMENTS, ROOT, STORE, IsomerStore, formula_keys
-from casmi.structure.digests import DigestStore, _code_digest
-from casmi.structure.skeleton import check_skeleton
+from casmi.core.chem import ELEMENTS, hill
+from casmi.models.e2s.graphs import MAX_ATOMS, READING, STATUS, _graph_chunk, check_reading
+from casmi.models.e2s.isomers import N_ELEMENTS, ROOT, STORE, IsomerStore, formula_keys
+from casmi.core.structure.digests import DigestStore, _code_digest
+from casmi.core.structure.skeleton import check_skeleton
 
 PACK = ROOT / "data/e2s/pack"
 CHUNK = 1 << 13
@@ -218,7 +218,7 @@ def assemble(store_path: Path, out: Path, copy: bool) -> None:
                 and np.array_equal(bond[bond_off[r]:bond_off[r + 1]], fixed["bond"][off[1][i]:off[1][i + 1]]))
         if not same:
             raise RuntimeError(f"store row {r}: the pack's graph is not the one computed now; rebuild its chunk")
-    meta = {"format": "casmi.e2s.pack.v1", "store": str(store.path.resolve()), "build": store.meta["build"],
+    meta = {"format": "casmi.models.e2s.pack.v1", "store": str(store.path.resolve()), "build": store.meta["build"],
             "rows": n, "groups": store.meta["groups"], "identities": store.meta["identities"],
             "skeleton": store.skeleton_definition, "identity": place_identity(store, out), "rdkit": rdkit.__version__, "max_atoms": MAX_ATOMS,
             "graph": READING, "graph_digest": _digest(fixed["status"], var["atom_off"], var["bond_off"], fixed["atom"], fixed["bond"]),
@@ -236,7 +236,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--store", type=Path, default=STORE)
     ap.add_argument("--out", type=Path, default=PACK)
     ap.add_argument("--workers", type=int, default=6)
-    ap.add_argument("--test", type=Path, help="graphs: only the chunks of this test set's windows (`casmi.data.test_set`)")
+    ap.add_argument("--test", type=Path, help="graphs: only the chunks of this test set's windows (`casmi.core.data.test_set`)")
     ap.add_argument("--ppm", type=float, default=10.0, help="graphs --test: the precursor window")
     ap.add_argument("--first", type=float, nargs=2, metavar=("LO", "HI"), help="graphs: build this mass band (Da) first")
     ap.add_argument("--limit", type=int, default=0, help="graphs: at most this many chunks (a timing sample)")
@@ -248,9 +248,9 @@ def main(argv: list[str] | None = None) -> None:
     store = IsomerStore.open(args.store, unmasked=True)
     chunks = np.arange(-(-len(store) // CHUNK))
     if args.test is not None:
-        from casmi.eval.candidates import query_masses
-        from casmi.queries import read_queries
-        from casmi.spectra import SpectrumStore
+        from casmi.core.eval.candidates import query_masses
+        from casmi.core.queries import read_queries
+        from casmi.core.spectra import SpectrumStore
 
         meta = SpectrumStore(args.test / "spectra_store").meta.select("adduct", "precursor_mz")
         masses = query_masses(read_queries(args.test / "queries.parquet"), meta)["query_mass"].to_numpy()

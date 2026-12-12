@@ -24,20 +24,20 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from casmi import compile_cache  # noqa: E402
-from casmi.cuda_graph import use_expandable_segments  # noqa: E402
-from casmi.data.domains import DOMAIN_INDEX  # noqa: E402
-from casmi.metric import expected_rr  # noqa: E402
-from casmi.forward.serve_scorer import (  # noqa: E402
+from casmi.core import compile_cache  # noqa: E402
+from casmi.nn.cuda_graph import use_expandable_segments  # noqa: E402
+from casmi.core.data.domains import DOMAIN_INDEX  # noqa: E402
+from casmi.core.metric import expected_rr  # noqa: E402
+from casmi.models.forward.serve_scorer import (  # noqa: E402
     ServeScanRecord,
     load_native_forward_v5,
     score_bags_forward_v5,
 )
-from casmi.molstore import Heavy3CutMolStore, mol_cache  # noqa: E402
-from casmi.queries import read_queries  # noqa: E402
-from casmi.spectra import SpectrumStore  # noqa: E402
-from casmi.structure import featurise  # noqa: E402
-from casmi.v33.forward_scoring import verify_oof_ckpt_excluded_folds  # noqa: E402
+from casmi.core.molstore import Heavy3CutMolStore, mol_cache  # noqa: E402
+from casmi.core.queries import read_queries  # noqa: E402
+from casmi.core.spectra import SpectrumStore  # noqa: E402
+from casmi.core.structure import featurise  # noqa: E402
+from casmi.models.v33.forward_scoring import verify_oof_ckpt_excluded_folds  # noqa: E402
 
 DATA = _DATA_ROOT / "data"
 DEFAULT_SLATE_ROOT = DATA / "tmp/v32_full_slates_20261211"

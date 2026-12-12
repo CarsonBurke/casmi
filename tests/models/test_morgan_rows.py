@@ -1,7 +1,7 @@
 import numpy as np
 
-from casmi.chem import MORGAN_BITS, pack_morgan
-from casmi.generate import morgan_rows as mr
+from casmi.core.chem import MORGAN_BITS, pack_morgan
+from casmi.models.generate import morgan_rows as mr
 
 
 def test_round_trip_matches_pack_morgan():

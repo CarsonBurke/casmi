@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from casmi.e2s.kpack import (
+from casmi.models.e2s.kpack import (
     Costs,
     CountCollator,
     CountShape,
@@ -19,7 +19,7 @@ from casmi.e2s.kpack import (
     first_unique,
     pack_instances,
 )
-from casmi.omni.train import OConfig
+from casmi.models.omni.train import OConfig
 
 
 def payload(col, i_mol: np.ndarray, i_spec: np.ndarray) -> int:
@@ -74,9 +74,9 @@ def passes(shapes: dict, collators: dict, i_mol, i_spec, ends, want, workers: in
     import torch
     from torch.utils.data import DataLoader
 
-    from casmi.cuda_graph import use_expandable_segments
-    from casmi.e2s import ktrain
-    from casmi.omni.train import isotope_counter
+    from casmi.nn.cuda_graph import use_expandable_segments
+    from casmi.models.e2s import ktrain
+    from casmi.models.omni.train import isotope_counter
 
     use_expandable_segments()
     iso = isotope_counter(torch.device("cuda"))

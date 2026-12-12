@@ -12,8 +12,8 @@ import numpy as np
 import polars as pl
 from numba import njit, prange, set_num_threads
 
-from casmi import usage
-from casmi.aligned.pack import PRIOR, ROLE_TRAIN, STRUCTURES, key_ids
+from casmi.core import usage
+from casmi.models.aligned.pack import PRIOR, ROLE_TRAIN, STRUCTURES, key_ids
 
 ROOT = Path(__file__).resolve().parents[4]
 HOLDOUTS = ROOT / "data/aligned/holdouts"
@@ -180,9 +180,9 @@ def spectral_matches(held: np.ndarray, train: np.ndarray, off: np.ndarray, mz: n
 
 
 def skeleton_matches(rows: pl.DataFrame, targets: pl.DataFrame, workers: int, heavy: bool = False) -> pl.DataFrame:
-    from casmi.chem import ELEMENT_INDEX
-    from casmi.inverse.annotate import formula_counts
-    from casmi.structure.digests import skeletons
+    from casmi.core.chem import ELEMENT_INDEX
+    from casmi.models.inverse.annotate import formula_counts
+    from casmi.core.structure.digests import skeletons
 
     def counts(formulas: list[str]) -> np.ndarray:
         c = np.ascontiguousarray(formula_counts(formulas))
@@ -231,7 +231,7 @@ def hold_out(s: pl.DataFrame, pack, corpus: pl.DataFrame, prior: pl.DataFrame, p
     twins.append(mols[s_mol[match[hit]]].select("mol_id", "key", of=mols["key"].gather(s_mol[held_spec[hit]]), why=pl.lit("spectrum")))
     twins = pl.concat(twins).unique("key", keep="first", maintain_order=True).sort("key")
     twins = twins.join(mols.select("mol_id", "smiles", "formula"), on="mol_id", how="left", maintain_order="left")
-    from casmi.structure.digests import skeletons
+    from casmi.core.structure.digests import skeletons
 
     twins = twins.with_columns(skel=pl.Series(skeletons(twins["smiles"].to_list(), workers, extend=False), dtype=pl.UInt64))
     log(f"twins: {by_skel['i'].n_unique()} pack molecules of a structure's formula and skeleton; {int(hit.sum())} held-out "
@@ -287,10 +287,10 @@ def hold_out(s: pl.DataFrame, pack, corpus: pl.DataFrame, prior: pl.DataFrame, p
 def build(column: str, out: Path, pack_path: Path, workers: int) -> None:
     from rdkit import Chem
 
-    from casmi.aligned.pack import WriterPack
-    from casmi.e2s.isomers import IsomerStore
-    from casmi.inverse.annotate import formula_counts
-    from casmi.structure.digests import skeletons
+    from casmi.models.aligned.pack import WriterPack
+    from casmi.models.e2s.isomers import IsomerStore
+    from casmi.models.inverse.annotate import formula_counts
+    from casmi.core.structure.digests import skeletons
 
     start = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - start:6.0f} s] {m}", flush=True)  # noqa: E731
@@ -368,7 +368,7 @@ def queries(pack, holdout: Path) -> pl.DataFrame:
 
 
 def bucket_ranks(table: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
-    from casmi.metric import expected_rr, place_expr
+    from casmi.core.metric import expected_rr, place_expr
 
     t = table.select("qid", "is_true", "member").with_columns(score=scores["score"])
     truth = t.filter("is_true").group_by("qid").agg(truth=pl.col("score").first())
@@ -407,7 +407,7 @@ def read_rows(runs: list[Path], holdout: Path, pack, table: pl.DataFrame | None 
     sha = digest(holdout)
     q = queries(pack, holdout)
     if table is None:
-        from casmi.aligned.score import CANDS
+        from casmi.models.aligned.score import CANDS
 
         built = json.loads((CANDS["holdout"] / "build.json").read_text())["lists_sha256"]
         assert built == sha, "the hold-out candidates were built from another hold-out"
@@ -462,7 +462,7 @@ def paired(rows: pl.DataFrame, keys: list[str]) -> pl.DataFrame:
 
 
 def read(runs: list[Path], holdout: Path, out: Path | None, pack_path: Path) -> None:
-    from casmi.aligned.pack import WriterPack
+    from casmi.models.aligned.pack import WriterPack
 
     rows = read_rows(runs, holdout, WriterPack(pack_path))
     if out:
@@ -496,11 +496,11 @@ def main() -> None:
     ap.add_argument("runs", nargs="*", type=Path, help="read: runs whose holdout_reach/ and holdout_bucket/ are read; the first is A")
     ap.add_argument("--column", default="hold_z", help="build: the set of novel-eval's real_holdout.parquet")
     ap.add_argument("--holdout", "--out", dest="holdout", type=Path, default=NOVEL_Z)
-    ap.add_argument("--pack", type=Path, default=None, help="the pack the writer trains on (default casmi.aligned.pack.OUT)")
+    ap.add_argument("--pack", type=Path, default=None, help="the pack the writer trains on (default casmi.models.aligned.pack.OUT)")
     ap.add_argument("--rows", type=Path, help="read: also write the per-query rows here")
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
-    from casmi.aligned.pack import OUT
+    from casmi.models.aligned.pack import OUT
 
     if args.stage == "build":
         build(args.column, args.holdout, args.pack or OUT, min(args.workers, 4))

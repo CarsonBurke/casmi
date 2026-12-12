@@ -8,16 +8,16 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from casmi.e2s.gpumatch import match as cpu_match
-from casmi.forward.latent_ce import (
+from casmi.models.e2s.gpumatch import match as cpu_match
+from casmi.models.forward.latent_ce import (
     CE_GRID_COMPACT,
     AnchoredLatentCEConfig,
     extract_features_numba,
     infer_anchored_latent_ce_bag,
     infer_query_shared_ce_bag,
 )
-from casmi.forward.physics_v5 import ForwardPhysicsV5
-from casmi.v8_unify.serve_engines import _V5PackedModule
+from casmi.models.forward.physics_v5 import ForwardPhysicsV5
+from casmi.pipeline.v8_unify.serve_engines import _V5PackedModule
 
 
 def _load_v5_helpers():

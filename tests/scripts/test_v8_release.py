@@ -12,20 +12,20 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.absent import slotfill
-from casmi.v8_unify.decision import (
+from casmi.models.absent import slotfill
+from casmi.pipeline.v8_unify.decision import (
     Arm1WithinFormulaModel,
     Arm2CrossChannelInterleave,
     PurePhysicsModel,
     load_bundle,
     score_bundle,
 )
-from casmi.v8_unify.plugins import build_plugin_manifest
-from casmi.v8_unify.replay import (
+from casmi.pipeline.v8_unify.plugins import build_plugin_manifest
+from casmi.pipeline.v8_unify.replay import (
     SLOT_WEIGHTS_REL,
     issue_top25_from_scores,
 )
-from casmi.v8_unify.serve_engines import (
+from casmi.pipeline.v8_unify.serve_engines import (
     cap_query_spectra_for_pack,
     chunk_e2e_slate,
     merge_chunked_e2e_scores,
@@ -129,7 +129,7 @@ def _synthetic_fixture(tmp_path: Path):
 
 def test_serve_v8_on_v7fix_synthetic_bit_exact_and_zero_nan(tmp_path: Path):
     slots_p, ranked_p, flags_p, plug_p, bundle_p = _synthetic_fixture(tmp_path)
-    from casmi.v8_unify.replay import EnginePlugin, apply_plugins
+    from casmi.pipeline.v8_unify.replay import EnginePlugin, apply_plugins
     from scripts.v8_release.serve_v8_on_v7fix import prepare_v7fix_slots
 
     plug = EnginePlugin(
@@ -228,7 +228,7 @@ def test_plugin_manifest_supports_all_tta_and_v5(tmp_path: Path):
 
 
 def test_centered_tta_upgrade_zero_partial_bias_and_full_coverage_equivalence():
-    from casmi.v8_unify.decision import add_bilat_forward_column
+    from casmi.pipeline.v8_unify.decision import add_bilat_forward_column
 
     df_part = pl.DataFrame({
         "qid": [1] * 6,
@@ -256,7 +256,7 @@ def test_centered_tta_upgrade_zero_partial_bias_and_full_coverage_equivalence():
 
 def test_margin_gated_ionize_permutation_invariance(tmp_path: Path):
     slots_p, ranked_p, flags_p, plug_p, bundle_p = _synthetic_fixture(tmp_path)
-    from casmi.v8_unify.replay import EnginePlugin, apply_plugins
+    from casmi.pipeline.v8_unify.replay import EnginePlugin, apply_plugins
     from scripts.v8_release.serve_v8_on_v7fix import prepare_v7fix_slots
 
     plug = EnginePlugin(
@@ -283,8 +283,8 @@ def test_margin_gated_ionize_permutation_invariance(tmp_path: Path):
 
 def test_serve_submission_csv_contract_and_qid_dtype_safety(tmp_path: Path):
     slots_p, ranked_p, flags_p, plug_p, bundle_p = _synthetic_fixture(tmp_path)
-    from casmi.chem import metric_key
-    from casmi.v8_unify.replay import EnginePlugin
+    from casmi.core.chem import metric_key
+    from casmi.pipeline.v8_unify.replay import EnginePlugin
 
     q_p = tmp_path / "queries.parquet"
     pl.DataFrame({

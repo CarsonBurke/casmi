@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 from numba import njit
 
-from casmi.e2s.isomers import IsomerStore
+from casmi.models.e2s.isomers import IsomerStore
 
 ROOT = Path(__file__).resolve().parents[4]
 ROSTER = ROOT / "data/roster/v2"
@@ -255,7 +255,7 @@ class Roster:
 
     @cached_property
     def _edits(self) -> SimpleNamespace:
-        from casmi.generate.edits import EDITS
+        from casmi.models.generate.edits import EDITS
 
         d = self.path / "edits"
         arrays = {k: np.load(d / f"{k}.npy", mmap_mode="r") for k in (

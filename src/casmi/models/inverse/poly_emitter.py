@@ -5,8 +5,8 @@ import numpy as np
 import torch
 from torch import nn
 
-from casmi import chem
-from casmi.inverse import atom_fields, atom_ion, atom_links, poly_cuda, poly_stack
+from casmi.core import chem
+from casmi.models.inverse import atom_fields, atom_ion, atom_links, poly_cuda, poly_stack
 
 SIZE = 2048
 BINS = SIZE // 2 + 1

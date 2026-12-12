@@ -11,14 +11,14 @@ import numpy as np
 import polars as pl
 from numba import njit
 
-from casmi.cache import cached_values
-from casmi.chem import MORGAN_BITS, MORGAN_RADIUS, morgan_cache, pack_morgan
-from casmi.eval.candidates import BUCKET, window_buckets
-from casmi.fingerprint_bits import _bits, _popcount
-from casmi.generate import pipeline
-from casmi.generate.edits import EDITS
-from casmi.generate.pipeline import _identities, _products, c3_seed_exclusions
-from casmi.queries import read_queries
+from casmi.core.cache import cached_values
+from casmi.core.chem import MORGAN_BITS, MORGAN_RADIUS, morgan_cache, pack_morgan
+from casmi.core.eval.candidates import BUCKET, window_buckets
+from casmi.core.fingerprint_bits import _bits, _popcount
+from casmi.models.generate import pipeline
+from casmi.models.generate.edits import EDITS
+from casmi.models.generate.pipeline import _identities, _products, c3_seed_exclusions
+from casmi.core.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[4]
 ISOMERS = ROOT / "data/e2s/isomers"
@@ -88,7 +88,7 @@ def catalogue_fingerprints(path: Path, compact: Path | None = None) -> DenseRows
                     raise ValueError(f"invalid database row map at {path}")
                 return DenseRows(fp, rows)
     if compact is not None:
-        from casmi.generate.morgan_rows import open_store
+        from casmi.models.generate.morgan_rows import open_store
 
         store = open_store(compact)
         if store is not None:

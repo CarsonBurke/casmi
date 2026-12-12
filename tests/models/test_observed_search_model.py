@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.inverse import observed_search_model as model
+from casmi.models.inverse import observed_search_model as model
 
 
 def tiny():

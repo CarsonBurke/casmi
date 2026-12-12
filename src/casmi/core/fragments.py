@@ -6,7 +6,7 @@ import numpy as np
 from numba import njit
 from rdkit import Chem
 
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
 
 MAX_ATOMS = 128
 H_INDEX = ELEMENT_INDEX["H"]

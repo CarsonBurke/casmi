@@ -6,11 +6,11 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate_spectrum, ion_deltas
-from casmi.inverse.data import InverseShape, cross_top, empty_batch, pack_first_fit
-from casmi.inverse.store import ANN_BYTES, MoleculePart, SpectrumPart
-from casmi.molgraph import BONDS_PER_TOKEN, HEADER, MAX_ATOMS
-from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
+from casmi.models.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate_spectrum, ion_deltas
+from casmi.models.inverse.data import InverseShape, cross_top, empty_batch, pack_first_fit
+from casmi.models.inverse.store import ANN_BYTES, MoleculePart, SpectrumPart
+from casmi.core.molgraph import BONDS_PER_TOKEN, HEADER, MAX_ATOMS
+from casmi.core.molstore import N_ATOM_FEAT, N_BOND_FEAT
 
 F_ELEMENT, F_HS = 0, 2
 UPLOAD_CHUNK = 1 << 27
@@ -105,7 +105,7 @@ class MoleculeStore:
             self.f_off = np.r_[np.concatenate(f_off), f].astype(np.int64)
             self.f_hi_off = np.concatenate(f_hi_off).astype(np.int64)
         if on_host:
-            from casmi.cache import random_access
+            from casmi.core.cache import random_access
 
             for k, v in dev.items():
                 assert all(a.dtype == v[0].dtype and a.shape[1:] == v[0].shape[1:] for a in v), f"parts of one {k}"
@@ -182,7 +182,7 @@ class MoleculeStore:
     def read_ahead(self, src: np.ndarray, rows: np.ndarray, graphs: bool = True, fragments: bool = True) -> None:
         if not self.on_host:
             return
-        from casmi.cache import read_ahead
+        from casmi.core.cache import read_ahead
 
         src, rows = np.asarray(src, np.int64), np.asarray(rows, np.int64)
         uid = np.full(len(src), -1, np.int64)
@@ -220,7 +220,7 @@ class SpectrumSide:
         self.prec_base = self.n_peaks
         self.zero = self.n_peaks + len(part.spec)
         if on_host:
-            from casmi.cache import random_access
+            from casmi.core.cache import random_access
 
             for a in (part.mz, part.inten, part.ann, part.ann_prec):
                 random_access(a)
@@ -232,7 +232,7 @@ class SpectrumSide:
     def read_ahead(self, spec_ids) -> None:
         if not self.on_host:
             return
-        from casmi.cache import read_ahead
+        from casmi.core.cache import read_ahead
 
         p = self.row[np.asarray(spec_ids, np.int64)]
         p = p[p >= 0]
@@ -344,8 +344,8 @@ class DeviceCollator:
         self.k = 0
         self.upload = _Upload(device) if self.stream is not None else None
         self.fallback_cache: dict = {}
-        from casmi.chem import ELEMENT_MASSES
-        from casmi.kernels.fragment_match import log1p_table
+        from casmi.core.chem import ELEMENT_MASSES
+        from casmi.models.kernels.fragment_match import log1p_table
 
         self.element_mass = torch.from_numpy(ELEMENT_MASSES).to(device)
         self.log1p = log1p_table(device)
@@ -637,7 +637,7 @@ class DeviceCollator:
                 stream.wait_event(self.free[slot])
             d = self.upload.send(plan.items, stream) if stream is not None else _send_cpu(plan.items)
             if self.k % RELEASE_EVERY == 0 and (self.side.on_host or (self.mols is not None and self.mols.on_host)):
-                from casmi.cache import release_random
+                from casmi.core.cache import release_random
 
                 release_random()
             out = self.ring[slot]
@@ -673,7 +673,7 @@ class DeviceCollator:
     def _fallback(self, spec_ids, p, ks, formulas, q_peak, deltas, key):
         if key is not None and key in self.fallback_cache:
             return self.fallback_cache[key]
-        from casmi.inverse.store import _ann_compact
+        from casmi.models.inverse.store import _ann_compact
 
         side, sh = self.side, self.shape
         C, Lq = sh.slots_per_spectrum, 1 + sh.cross_peaks
@@ -784,8 +784,8 @@ class DeviceCollator:
         del sh
 
     def _fragments(self, v, d, store, nm: int, n_frags: int, n_atoms: int, n_pairs: int) -> None:
-        from casmi.inverse.fragments import M_H
-        from casmi.kernels.fragment_match import fragment_masses, match_fragments
+        from casmi.models.inverse.fragments import M_H
+        from casmi.models.kernels.fragment_match import fragment_masses, match_fragments
 
         if not n_frags or not n_pairs:
             return
@@ -829,7 +829,7 @@ class HostCollator:
         self.shape, self.spectra, self.mols = shape, spectra, mols
 
     def sizes(self, spec_ids: np.ndarray, drop: np.ndarray | None = None) -> np.ndarray:
-        from casmi.inverse.data import spectrum_sizes
+        from casmi.models.inverse.data import spectrum_sizes
 
         return spectrum_sizes(self.spectra, np.asarray(spec_ids, np.int64), self.shape.peaks, drop)
 

@@ -5,9 +5,9 @@ import torch.nn.functional as F
 from torch import nn
 from torch.nn.attention.flex_attention import BlockMask, flex_attention
 
-from casmi.cuda_graph import compiled
-from casmi.molstore import MAX_FRAGMENTS
-from casmi.transformer import ReLU2
+from casmi.nn.cuda_graph import compiled
+from casmi.core.molstore import MAX_FRAGMENTS
+from casmi.nn.transformer import ReLU2
 
 BLOCK = 128
 _flex = compiled(flex_attention, variants=16, fullgraph=True)

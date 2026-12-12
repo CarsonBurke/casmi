@@ -10,9 +10,9 @@ import numpy as np
 import pytest
 from rdkit import Chem
 
-from casmi.inverse import invariant_torsion as tt
-from casmi.inverse.fingerprint import fingerprint_mol
-from casmi.structure import graph
+from casmi.models.inverse import invariant_torsion as tt
+from casmi.models.inverse.fingerprint import fingerprint_mol
+from casmi.core.structure import graph
 
 
 def legacy(mol):

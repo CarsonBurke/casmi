@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from casmi.compile_cache import grant
+from casmi.core.compile_cache import grant
 
 SCORES = ("raw", "conditional", "shared")
 BLOCK_LIMIT = 16_384

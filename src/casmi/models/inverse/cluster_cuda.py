@@ -5,7 +5,7 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
-from casmi.inverse import poly_cuda
+from casmi.models.inverse import poly_cuda
 
 SOURCE = Path(__file__).with_suffix(".cu")
 

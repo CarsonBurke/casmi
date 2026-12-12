@@ -10,9 +10,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi import receipt
-from casmi.analogs import _clean
-from casmi.chem import (
+from casmi.core import receipt
+from casmi.pipeline.analogs import _clean
+from casmi.core.chem import (
     formula_vector,
     keys_sharing,
     morgan_cache,
@@ -21,12 +21,12 @@ from casmi.chem import (
     parse_formula,
     tanimoto,
 )
-from casmi.data.library import STORE_FILES
-from casmi.e2s.kpack import PackedSpectra, rows_id
-from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
-from casmi.isoformer.library_data import SPECTRA_INPUTS, LibrarySidecar
-from casmi.isoformer.library_peaks import Ion, align_prepared_reference, prepare_reference, reference_cosines
-from casmi.spectra import SpectrumStore
+from casmi.core.data.library import STORE_FILES
+from casmi.models.e2s.kpack import PackedSpectra, rows_id
+from casmi.models.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
+from casmi.models.isoformer.library_data import SPECTRA_INPUTS, LibrarySidecar
+from casmi.models.isoformer.library_peaks import Ion, align_prepared_reference, prepare_reference, reference_cosines
+from casmi.core.spectra import SpectrumStore
 
 MAX_DONORS = 4
 MAX_DONOR_WIDTH = 25
@@ -317,7 +317,7 @@ def _physical_digest(store: SpectrumStore, rows: np.ndarray) -> dict:
 
 
 def _require_live_query_peaks(packed: PackedSpectra, raw: SpectrumStore, scans: np.ndarray) -> None:
-    from casmi.omni.serve import FWD_V2_PACKING
+    from casmi.models.omni.serve import FWD_V2_PACKING
 
     _check_spectra(packed, raw, scans)
     for scan in scans:
@@ -343,8 +343,8 @@ def pack_live_library(
     donor_width: int = MAX_DONORS,
     peak_width: int | None = None,
 ) -> dict[str, Path | str]:
-    from casmi.isoformer.serve import KEY, MAX_CANDIDATES, select_slate
-    from casmi.omni.startup import file_identity
+    from casmi.models.isoformer.serve import KEY, MAX_CANDIDATES, select_slate
+    from casmi.models.omni.startup import file_identity
 
     peak_width = _peak_width(donor_width, peak_width)
     output.parent.mkdir(parents=True, exist_ok=True)

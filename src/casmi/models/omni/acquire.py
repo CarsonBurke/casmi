@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
-from casmi.omni.contracts import PEAK_POWER
+from casmi.models.omni.contracts import PEAK_POWER
 
 GRID = 10.0 ** np.linspace(-6.0, 0.0, 25)
 CHUNK = 1 << 15
@@ -24,8 +24,8 @@ def _segments(off: np.ndarray, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray,
 
 
 def build(spectra: Path, out: Path, store: Path | None = None, chunk: int = CHUNK, log=print) -> dict:
-    from casmi.e2s.kpack import PackedSpectra
-    from casmi.spectra import CORPUS
+    from casmi.models.e2s.kpack import PackedSpectra
+    from casmi.core.spectra import CORPUS
 
     t0 = time.monotonic()
     store = CORPUS / "spectra_store" if store is None else store
@@ -277,7 +277,7 @@ class Acquire:
 
     @classmethod
     def load(cls, curves: Path, source: Path, target: str | None = None, **kw) -> Acquire:
-        from casmi.e2s.kpack import PackedSpectra
+        from casmi.models.e2s.kpack import PackedSpectra
 
         info = json.loads((curves / "acquire.json").read_text())
         assert Path(info["source"]) == source.resolve(), f"{curves} holds the curves of {info['source']}"
@@ -291,7 +291,7 @@ class Acquire:
         return cls(Prior.matched(record[key] if key else record, curve, kept, **kw), curve)
 
     def __call__(self, v: dict, slot_spec: np.ndarray, step: int, has_raw: bool) -> None:
-        from casmi.data.corpus import MAX_PEAKS
+        from casmi.core.data.corpus import MAX_PEAKS
 
         if step < 0:
             raise ValueError("an augmented batch is drawn for its step")

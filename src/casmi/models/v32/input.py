@@ -14,15 +14,15 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from casmi.bayesian.batch_bp import clean_spectrum_for_modcos
-from casmi.cache import CACHE, KeyIndex
-from casmi.chem import MetricKeys, metric_key, parse_adduct
-from casmi.forward.serve_scorer import (
+from casmi.models.bayesian.batch_bp import clean_spectrum_for_modcos
+from casmi.core.cache import CACHE, KeyIndex
+from casmi.core.chem import MetricKeys, metric_key, parse_adduct
+from casmi.models.forward.serve_scorer import (
     ServeScanRecord,
     normalize_adduct_alias,
     try_normalize_adduct_alias,
 )
-from casmi.structure.drawing import drawing_morgan
+from casmi.core.structure.drawing import drawing_morgan
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +157,7 @@ def _training_key_tail(
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    from casmi.cache import key_hashes
+    from casmi.core.cache import key_hashes
 
     last = root / "index" / parts[-1]
     with pq.ParquetFile(last) as file:

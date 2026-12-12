@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.v34.response import ResponseReader, paired_loss
+from casmi.models.v34.response import ResponseReader, paired_loss
 
 
 @pytest.fixture

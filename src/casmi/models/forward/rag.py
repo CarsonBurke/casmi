@@ -9,8 +9,8 @@ import torch
 from numba import njit
 from torch import nn
 
-from casmi.forward.data import ITEMS, BatchOverflow, BatchShape, Collator, MoleculeSource, Placement
-from casmi.forward.model import (
+from casmi.models.forward.data import ITEMS, BatchOverflow, BatchShape, Collator, MoleculeSource, Placement
+from casmi.models.forward.model import (
     INDEX_FIELDS,
     LOGIT_CAP,
     ForwardConfig,
@@ -18,7 +18,7 @@ from casmi.forward.model import (
     mixture_likelihood,
     scatter_lse,
 )
-from casmi.forward.reference import (
+from casmi.models.forward.reference import (
     MAPPED_RADIUS,
     Neighbours,
     Pool,
@@ -28,8 +28,8 @@ from casmi.forward.reference import (
     molecule_formula,
     molecule_hashes,
 )
-from casmi.molstore import MolStore
-from casmi.spectra import LIB_INDEX, LIBS, SpectrumStore
+from casmi.core.molstore import MolStore
+from casmi.core.spectra import LIB_INDEX, LIBS, SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
 CHANNELS = 2

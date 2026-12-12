@@ -7,9 +7,9 @@ import triton as tr
 import triton.language as tl
 from torch.library import triton_op, wrap_triton
 
-from casmi.chem import ELECTRON
-from casmi.e2s.gpumatch import match
-from casmi.forward.data import (
+from casmi.core.chem import ELECTRON
+from casmi.models.e2s.gpumatch import match
+from casmi.models.forward.data import (
     ITEMS,
     ITEMS_V8,
     ITEMS_V10,
@@ -23,7 +23,7 @@ from casmi.forward.data import (
     MATCH_ABS,
     MATCH_PPM,
 )
-from casmi.forward.likelihood import mixture_likelihood
+from casmi.models.forward.likelihood import mixture_likelihood
 
 N_ITEMS = tl.constexpr(ITEMS)
 ITEM_TILE = tl.constexpr(64)
@@ -411,7 +411,7 @@ def _packed_match_fallback(
     *,
     n_items: int = ITEMS,
 ) -> tuple[tuple, int, int, int, int]:
-    from casmi.e2s.gpumatch import _search
+    from casmi.models.e2s.gpumatch import _search
 
     _, _, lo, hi, _, _, peak_real = _search(batch, MATCH_PPM, MATCH_ABS, n_items=n_items)
     total_win = int(torch.where(peak_real[:, None], (hi - lo).T, 0).sum().item())

@@ -3,11 +3,11 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
-from casmi.chem import metric_key
-from casmi.eval.pool import merge_generated
-from casmi.eval.report import reciprocal_ranks, report, true_ranks
-from casmi.metric import MAX_RANK
-from casmi.rank import above_stage1, as_non_np, features, fit_oof, named_scores, shortlist, shortlist_view
+from casmi.core.chem import metric_key
+from casmi.core.eval.pool import merge_generated
+from casmi.core.eval.report import reciprocal_ranks, report, true_ranks
+from casmi.core.metric import MAX_RANK
+from casmi.pipeline.rank import above_stage1, as_non_np, features, fit_oof, named_scores, shortlist, shortlist_view
 
 
 def _synthetic(n_q: int = 300, n_c: int = 40, seed: int = 0) -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -89,7 +89,7 @@ def test_merge_generated_marks_and_adds():
 
 
 def test_saved_boosters_predict_like_the_folds(tmp_path):
-    from casmi.rank import predict, query_folds, save_boosters
+    from casmi.pipeline.rank import predict, query_folds, save_boosters
 
     cands, queries = _synthetic(n_q=120)
     oof, _, boosters = fit_oof(cands, queries, folds=3, rounds=20, max_neg=None)
@@ -185,7 +185,7 @@ def test_shortlist_view_scores_as_the_whole_table():
 
 
 def test_fold_map_splits_by_identity():
-    from casmi.rank import fold_table, folds_of, query_folds
+    from casmi.pipeline.rank import fold_table, folds_of, query_folds
 
     qids = np.arange(100, dtype=np.uint32)
     full = fold_table(qids, 5)
@@ -204,7 +204,7 @@ def test_fold_map_splits_by_identity():
 
 
 def test_fit_oof_follows_the_fold_map():
-    from casmi.rank import fold_table
+    from casmi.pipeline.rank import fold_table
 
     cands, queries = _synthetic(n_q=60, n_c=10)
     split = fold_table(np.arange(60, dtype=np.uint32), 3)
@@ -219,7 +219,7 @@ def test_fit_oof_follows_the_fold_map():
 
 
 def test_ranked_folds_read_the_table_or_its_queries(tmp_path):
-    from casmi.rank import fold_table, ranked_folds
+    from casmi.pipeline.rank import fold_table, ranked_folds
 
     qids = np.repeat(np.arange(10, dtype=np.uint32), 3)
     plain = tmp_path / "plain.parquet"
@@ -234,7 +234,7 @@ def test_ranked_folds_read_the_table_or_its_queries(tmp_path):
 
 
 def test_contenders_keep_a_rival_tied_just_below_the_truth():
-    from casmi.rank import contenders
+    from casmi.pipeline.rank import contenders
 
     cands = pl.DataFrame({"qid": [0, 0, 0], "is_true": [True, False, False], "s": [1000.0, 999.995, 999.0]})
     assert contenders(cands, ["s"])["s"].to_list() == [1000.0, 999.995]

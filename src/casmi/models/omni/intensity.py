@@ -5,10 +5,10 @@ from typing import NamedTuple
 import torch
 from torch import nn
 
-from casmi.forward.data import ITEMS
-from casmi.forward.kinetics import ISOTOPE_ORDERS
-from casmi.kernels.gather import gather, segment_amax, segment_pool
-from casmi.omni.contracts import EdgeTable
+from casmi.models.forward.data import ITEMS
+from casmi.models.forward.kinetics import ISOTOPE_ORDERS
+from casmi.models.kernels.gather import gather, segment_amax, segment_pool
+from casmi.models.omni.contracts import EdgeTable
 
 UNIFORM_MIX = 0.05
 CONDITION_RANK = 4

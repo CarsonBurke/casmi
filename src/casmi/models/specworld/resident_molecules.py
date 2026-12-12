@@ -12,14 +12,14 @@ import triton
 import triton.language as tl
 from torch.library import triton_op, wrap_triton
 
-from casmi import fragpart, receipt
-from casmi.cache import locked
-from casmi.e2s.kpack import GROUP_OF, rows_id
-from casmi.forward.reference import wl_hashes
-from casmi.molstore import GROUPS, MAX_K
-from casmi.specworld.contracts import MolBatch
-from casmi.specworld.fragment_geometry import PARENT_WIDTH, read_fragments
-from casmi.specworld.training import PackedRows
+from casmi.core import fragpart, receipt
+from casmi.core.cache import locked
+from casmi.models.e2s.kpack import GROUP_OF, rows_id
+from casmi.models.forward.reference import wl_hashes
+from casmi.core.molstore import GROUPS, MAX_K
+from casmi.models.specworld.contracts import MolBatch
+from casmi.models.specworld.fragment_geometry import PARENT_WIDTH, read_fragments
+from casmi.models.specworld.training import PackedRows
 
 NATIVE_GROUPS = {
     "atom_off": ("atom_feat",),

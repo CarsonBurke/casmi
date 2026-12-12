@@ -16,17 +16,17 @@ import polars as pl
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from casmi import receipt, usage
-from casmi.batchbuf import views
-from casmi.cache import release_random
-from casmi.checkpoint import save_atomic
-from casmi.compile_cache import grant
-from casmi.cuda_graph import use_expandable_segments
-from casmi.device import require_fp32_matmul
-from casmi.forward.train import hidden_matrices
-from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
-from casmi.isoformer.checkpoints import load_checkpoint, row_context_metadata
-from casmi.isoformer.data import (
+from casmi.core import receipt, usage
+from casmi.nn.batchbuf import views
+from casmi.core.cache import release_random
+from casmi.nn.checkpoint import save_atomic
+from casmi.core.compile_cache import grant
+from casmi.nn.cuda_graph import use_expandable_segments
+from casmi.core.device import require_fp32_matmul
+from casmi.models.forward.train import hidden_matrices
+from casmi.models.isoformer.backbone import extract_backbone, load_frozen_omni
+from casmi.models.isoformer.checkpoints import load_checkpoint, row_context_metadata
+from casmi.models.isoformer.data import (
     KMINE2,
     KSEL,
     ROOT,
@@ -38,12 +38,12 @@ from casmi.isoformer.data import (
     precompute_peak_bag_cpu,
     transfer_precomputed,
 )
-from casmi.isoformer.loss import isoformer_loss
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig
-from casmi.omni import data as odata
-from casmi.omni.contracts import OmniShape
-from casmi.omni.model import OmniModel
-from casmi.training import (
+from casmi.models.isoformer.loss import isoformer_loss
+from casmi.models.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.models.omni import data as odata
+from casmi.models.omni.contracts import OmniShape
+from casmi.models.omni.model import OmniModel
+from casmi.nn.training import (
     EMA,
     GraphedUpdate,
     Waited,
@@ -158,7 +158,7 @@ class TrainConfig:
 def load_splits(cfg: TrainConfig):
     options = {"n_val_groups": cfg.n_val_groups, "seed": cfg.seed}
     if cfg.strict_pack:
-        from casmi.isoformer.stage3 import load_stage3_splits
+        from casmi.models.isoformer.stage3 import load_stage3_splits
 
         return load_stage3_splits(
             Path(cfg.strict_pack), edges_path=Path(cfg.edges_path),
@@ -208,7 +208,7 @@ def _resolved_plan_path(path: str) -> str:
 def _plan_binding(cfg: TrainConfig) -> dict:
     binding = {k: getattr(cfg, k) for k in ("max_units", "rank_pairs", "seed", "rebalance", "n_val_groups")}
     if cfg.strict_pack:
-        from casmi.isoformer.stage3 import stage3_binding
+        from casmi.models.isoformer.stage3 import stage3_binding
 
         binding["strict_inputs"] = stage3_binding(
             Path(cfg.strict_pack), Path(cfg.edges_path),
@@ -240,7 +240,7 @@ def _load_or_pack_plan(splits, cfg: TrainConfig, *, require_cached: bool = False
 
     pack = pack_unit_batches
     if cfg.strict_pack:
-        from casmi.isoformer.stage3 import pack_stage3_batches
+        from casmi.models.isoformer.stage3 import pack_stage3_batches
 
         pack = pack_stage3_batches
     val_pack = pack(
@@ -583,7 +583,7 @@ def _verified_backbone_digest(cfg: TrainConfig, path: Path | None = None) -> str
 def _select_backbone(cfg: TrainConfig, backbone: OmniModel):
     selected = {}
     if cfg.unfreeze_backbone_mode != "none":
-        from casmi.isoformer.backbone import configure_unfreeze
+        from casmi.models.isoformer.backbone import configure_unfreeze
 
         selected = dict(configure_unfreeze(backbone, cfg.unfreeze_backbone_mode, checkpoint=cfg.backbone_grad_checkpoint))
         if not selected:

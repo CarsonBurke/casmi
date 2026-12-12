@@ -5,7 +5,7 @@ import pytest
 import torch
 import torch.utils._triton
 
-from casmi.inverse.cleavage_pack import Batch, Store
+from casmi.models.inverse.cleavage_pack import Batch, Store
 
 
 def _fixture():

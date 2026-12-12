@@ -7,8 +7,8 @@ import triton
 import triton.language as tl
 from torch import Tensor
 
-from casmi.inverse import charge_tree
-from casmi.inverse.trajectory_site_pack import _location
+from casmi.models.inverse import charge_tree
+from casmi.models.inverse.trajectory_site_pack import _location
 
 HEADS = 4
 

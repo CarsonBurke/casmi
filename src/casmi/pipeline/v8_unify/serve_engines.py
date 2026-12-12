@@ -10,12 +10,12 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES
-from casmi.cuda_graph import StaticBatch
-from casmi.data.domains import DOMAIN_INDEX
-from casmi.e2s.gpumatch import item_table
-from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, scatter_lse
-from casmi.forward.tta import (
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES
+from casmi.nn.cuda_graph import StaticBatch
+from casmi.core.data.domains import DOMAIN_INDEX
+from casmi.models.e2s.gpumatch import item_table
+from casmi.models.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, scatter_lse
+from casmi.models.forward.tta import (
     DELTA_PPM_GRID,
     NAN_CE_GRID,
     TTA_DOMAIN_IDS,
@@ -27,8 +27,8 @@ from casmi.forward.tta import (
     score_bag_unified_tta,
     single_ce_tensor,
 )
-from casmi.kernels.match_lik import _edge_op
-from casmi.v8_unify import assert_no_forbidden_features
+from casmi.models.kernels.match_lik import _edge_op
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
 
 DOM_TO_TTA: dict[int, int] = {
     DOMAIN_INDEX["timstof"]: 0,
@@ -224,7 +224,7 @@ def cap_query_spectra_for_pack(
 
 
 def _write_live_topology_companion(sidecar_dir: Path) -> str:
-    from casmi import receipt
+    from casmi.core import receipt
 
     base_manifest = sidecar_dir / "manifest.json"
     base_sha = receipt.file_digest(base_manifest)["sha256"]
@@ -261,8 +261,8 @@ def _write_live_topology_companion(sidecar_dir: Path) -> str:
 def upgrade_live_library_to_v3(sidecar_dir: Path, inputs_dir: Path, workers: int) -> tuple[str, str]:
     import json
 
-    from casmi import receipt
-    from casmi.chem import keys_sharing
+    from casmi.core import receipt
+    from casmi.core.chem import keys_sharing
 
     manifest_path = sidecar_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
@@ -819,12 +819,12 @@ def score_forward_tta_live(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, dict]:
     from concurrent.futures import ThreadPoolExecutor
 
-    from casmi.batchbuf import views
-    from casmi.config import apply_overrides
-    from casmi.device import cuda_autocast
-    from casmi.forward.data import item_costs
-    from casmi.forward.score import PackedItems, candidate_store
-    from casmi.forward.train import TrainConfig, build_model, fit_batch_shape, make_collator
+    from casmi.nn.batchbuf import views
+    from casmi.core.config import apply_overrides
+    from casmi.core.device import cuda_autocast
+    from casmi.models.forward.data import item_costs
+    from casmi.models.forward.score import PackedItems, candidate_store
+    from casmi.models.forward.train import TrainConfig, build_model, fit_batch_shape, make_collator
 
     t0 = time.monotonic()
     if cands_df.is_empty():
@@ -857,7 +857,7 @@ def score_forward_tta_live(
     model = model.to(device).eval()
     load_s = time.monotonic() - t0
 
-    from casmi import compile_cache
+    from casmi.core import compile_cache
 
     workers = compile_cache.pool_size(workers)
     t_cs = time.monotonic()
@@ -920,7 +920,7 @@ def score_forward_tta_live(
             return (all_o, has_n, has_s)
 
         units.sort(key=_unit_regime)
-        from casmi.forward.cascade import _can_flex_cascade, supports_triton_run_attn
+        from casmi.models.forward.cascade import _can_flex_cascade, supports_triton_run_attn
 
         needs_dag_clamp = bool(train_cfg.model.frag_cascade_dag) or (train_cfg.model.frag_cascade_modes > 0)
         head_dim_fwd = train_cfg.model.d_pair // max(1, train_cfg.model.frag_heads)
@@ -1087,8 +1087,8 @@ def score_treecross_tta_live(
     tta_enabled: bool = True,
     c1_store=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
-    from casmi.treecross.eval import score_panel
-    from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
+    from casmi.models.treecross.eval import score_panel
+    from casmi.models.treecross.model import TreeCrossConfig, TreeCrossFormer
 
     t0 = time.monotonic()
     if cands_df.is_empty():
@@ -1259,11 +1259,11 @@ class _V5PackedModule(torch.nn.Module):
             with_ppm_tta = self.default_with_ppm_tta
         if latent_ce_grid is _UNSET:
             latent_ce_grid = self.default_latent_ce_grid
-        from casmi.forward.data import ITEMS
-        from casmi.forward.likelihood import mixture_likelihood
-        from casmi.forward.model import INDEX_FIELDS
-        from casmi.forward.physics_v5 import grass_safe_weights, segment_lse_2d, spec_denoise_keep_mask
-        from casmi.kernels.match_lik import _edge_op
+        from casmi.models.forward.data import ITEMS
+        from casmi.models.forward.likelihood import mixture_likelihood
+        from casmi.models.forward.model import INDEX_FIELDS
+        from casmi.models.forward.physics_v5 import grass_safe_weights, segment_lse_2d, spec_denoise_keep_mask
+        from casmi.models.kernels.match_lik import _edge_op
 
         indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in inputs.items()}
         dev = indexed["row_spec"].device
@@ -1523,15 +1523,15 @@ def _run_forward_v5_live_core(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     from concurrent.futures import ThreadPoolExecutor
 
-    from casmi import compile_cache
-    from casmi.batchbuf import views
-    from casmi.config import apply_overrides
-    from casmi.device import cuda_autocast
-    from casmi.forward.data import item_costs
-    from casmi.forward.latent_ce import AnchoredLatentCEConfig, infer_anchored_latent_ce_bag
-    from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
-    from casmi.forward.score import PackedItems, candidate_store
-    from casmi.forward.train import TrainConfig, fit_batch_shape, make_collator
+    from casmi.core import compile_cache
+    from casmi.nn.batchbuf import views
+    from casmi.core.config import apply_overrides
+    from casmi.core.device import cuda_autocast
+    from casmi.models.forward.data import item_costs
+    from casmi.models.forward.latent_ce import AnchoredLatentCEConfig, infer_anchored_latent_ce_bag
+    from casmi.models.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
+    from casmi.models.forward.score import PackedItems, candidate_store
+    from casmi.models.forward.train import TrainConfig, fit_batch_shape, make_collator
 
     if with_latent_ce and with_ppm_tta:
         raise ValueError("with_latent_ce and with_ppm_tta are mutually exclusive")
@@ -1584,7 +1584,7 @@ def _run_forward_v5_live_core(
             for i, (m, specs) in enumerate(items)
             for j in range(0, len(specs), R)
         ]
-        from casmi.forward.cascade import _can_flex_cascade, supports_triton_run_attn
+        from casmi.models.forward.cascade import _can_flex_cascade, supports_triton_run_attn
 
         needs_dag_clamp = bool(mcfg.frag_cascade_dag)
         head_dim_v5 = mcfg.d_pair // max(1, mcfg.frag_heads)
@@ -1614,8 +1614,8 @@ def _run_forward_v5_live_core(
             default_latent_ce_grid=lce_cfg.ce_grid if lce_cfg is not None else None,
         ).eval()
         if device.type == "cuda":
-            from casmi.cuda_graph import compiled as cg_compiled
-            from casmi.forward.cascade import _can_flex_cascade
+            from casmi.nn.cuda_graph import compiled as cg_compiled
+            from casmi.models.forward.cascade import _can_flex_cascade
 
             if _can_flex_cascade(device):
                 v5_fn = cg_compiled(v5_mod, variants=4, dynamic=False)

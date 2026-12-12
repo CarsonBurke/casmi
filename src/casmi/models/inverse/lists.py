@@ -8,13 +8,13 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset, IterableDataset, get_worker_info
 
-from casmi.cuda_graph import compiled
-from casmi.device import cuda_autocast
-from casmi.input_digest import plan_key
-from casmi.inverse.data import InverseShape, MolBatch, pack_first_fit, pack_spectra, spectrum_sizes
-from casmi.inverse.novelty import novelty_bin
-from casmi.inverse.train import DECOY, GENERATED, HARD, MINED, OWNER, InverseTrainConfig, MoleculeData
-from casmi.spectra import MAX_CE_VALUES, SpectrumStore
+from casmi.nn.cuda_graph import compiled
+from casmi.core.device import cuda_autocast
+from casmi.nn.input_digest import plan_key
+from casmi.models.inverse.data import InverseShape, MolBatch, pack_first_fit, pack_spectra, spectrum_sizes
+from casmi.models.inverse.novelty import novelty_bin
+from casmi.models.inverse.train import DECOY, GENERATED, HARD, MINED, OWNER, InverseTrainConfig, MoleculeData
+from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
 
 ANCE, GENERATOR, DATABASE = 0, 1, 2
 MINE_POOL = {GENERATED: 32, MINED: 16, HARD: 8, DECOY: 16, OWNER: 16}
@@ -329,7 +329,7 @@ def _as_built(item: dict) -> dict:
 
 @torch.no_grad()
 def mine_rivals(model, ds: ListBatches, cfg: InverseTrainConfig, device, step: int, workers: int) -> Rivals:
-    from casmi.inverse.score import GRAPH_ROW_LEN, GRAPH_ROWS, MOL_CHUNK, MOL_ENTRIES
+    from casmi.models.inverse.score import GRAPH_ROW_LEN, GRAPH_ROWS, MOL_CHUNK, MOL_ENTRIES
 
     was_training = model.training
     model.eval()

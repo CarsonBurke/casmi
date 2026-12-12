@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.cache import CSRCache, _fsync_dir, _imap_tasks, locked, write_durable
-from casmi.molstore import (
+from casmi.core.cache import CSRCache, _fsync_dir, _imap_tasks, locked, write_durable
+from casmi.core.molstore import (
     COLUMNS,
     COMPUTED,
     GROUPS,

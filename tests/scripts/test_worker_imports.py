@@ -4,9 +4,9 @@ import sys
 
 import pytest
 
-from casmi import chem, graph_records, molgraph
-from casmi.cache import FingerprintCache
-from casmi.inverse import data, fingerprint
+from casmi.core import chem, graph_records, molgraph
+from casmi.core.cache import FingerprintCache
+from casmi.models.inverse import data, fingerprint
 
 TASKS = {"fp": (data._fp_chunk, {}), "morgan": (chem._morgan_bits_chunk, {"val_dtype": None})}
 
@@ -14,7 +14,7 @@ TASKS = {"fp": (data._fp_chunk, {}), "morgan": (chem._morgan_bits_chunk, {"val_d
 @pytest.mark.parametrize("name", [*TASKS, "featurise"])
 def test_worker_task_imports_no_torch(name, tmp_path):
     if name == "featurise":
-        from casmi.structure import featurise
+        from casmi.core.structure import featurise
 
         task = featurise._task
     else:

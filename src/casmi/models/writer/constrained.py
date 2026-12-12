@@ -6,8 +6,8 @@ import numpy as np
 import torch
 from rdkit import Chem
 
-from casmi.denovo.smiles_grammar import _AROMATIC_CAP, _BONDS, _ORDINARY_CAP, _atom_table
-from casmi.denovo.tokens import HEAVY, HEAVY_INDEX, Vocab, token_element
+from casmi.models.denovo.smiles_grammar import _AROMATIC_CAP, _BONDS, _ORDINARY_CAP, _atom_table
+from casmi.models.denovo.tokens import HEAVY, HEAVY_INDEX, Vocab, token_element
 
 
 @lru_cache(maxsize=4)

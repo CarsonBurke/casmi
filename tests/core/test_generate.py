@@ -1,8 +1,8 @@
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.chem import formula_mass, parse_formula
-from casmi.generate.edits import EDITS, apply_edit
+from casmi.core.chem import formula_mass, parse_formula
+from casmi.models.generate.edits import EDITS, apply_edit
 
 QUERCITRIN = "C[C@H]1[C@@H]([C@H]([C@H]([C@@H](O1)OC2=C(OC3=CC(=CC(=C3C2=O)O)O)C4=CC(=C(C=C4)O)O)O)O)O"
 QUERCETIN = "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
@@ -36,8 +36,8 @@ def test_c3_seed_exclusions_drop_truth_records_and_derivatives():
     import numpy as np
     import polars as pl
 
-    from casmi.chem import metric_key
-    from casmi.generate.pipeline import c3_seed_exclusions
+    from casmi.core.chem import metric_key
+    from casmi.models.generate.pipeline import c3_seed_exclusions
 
     edit = {e.name: i for i, e in enumerate(EDITS)}
     truth = "Oc1ccc(/C=C/C(=O)O)cc1"
@@ -61,7 +61,7 @@ def test_c3_seed_exclusions_drop_truth_records_and_derivatives():
 def test_rank_products_same_formula_first_then_similarity():
     import numpy as np
 
-    from casmi.data.generated import rank_products
+    from casmi.core.data.generated import rank_products
 
     mol_id = np.array([7, 3, 7, 7, 3, 7])
     same = np.array([False, True, True, True, True, False])
@@ -73,7 +73,7 @@ def test_rank_products_same_formula_first_then_similarity():
 def test_distinct_drops_own_key_and_tautomers_before_the_cap():
     import polars as pl
 
-    from casmi.data.generated import distinct
+    from casmi.core.data.generated import distinct
 
     products = pl.DataFrame({
         "mol_id": [1, 1, 1, 1, 1, 0, 0],
@@ -89,8 +89,8 @@ def test_distinct_drops_own_key_and_tautomers_before_the_cap():
 def test_keep_keys_deeper_only_where_tautomers_fill_the_head():
     import polars as pl
 
-    from casmi.chem import metric_key
-    from casmi.data.generated import keep
+    from casmi.core.chem import metric_key
+    from casmi.core.data.generated import keep
 
     enol, ketone = "C=C(O)CC", "CC(=O)CC"
     assert metric_key(enol) == metric_key(ketone)
@@ -109,8 +109,8 @@ def test_keep_keys_deeper_only_where_tautomers_fill_the_head():
 def test_far_products_sample_the_formulas_other_products_once_a_key():
     import polars as pl
 
-    from casmi.chem import metric_key
-    from casmi.data.generated import COLUMNS, far_products, keep
+    from casmi.core.chem import metric_key
+    from casmi.core.data.generated import COLUMNS, far_products, keep
 
     enol, ketone = "C=C(O)CC", "CC(=O)CC"
     isomers = [enol, ketone, "CCCC=O", "CC(C)C=O", "C=CCCO", "C=CC(C)O", "OC1CCC1"]
@@ -133,9 +133,9 @@ def test_guided_seeds_are_the_window_structures_most_like_the_references(monkeyp
     import polars as pl
     from rdkit.Chem.Descriptors import ExactMolWt
 
-    import casmi.generate.guided as guided
-    import casmi.generate.pipeline as pipeline
-    from casmi.chem import metric_key
+    import casmi.models.generate.guided as guided
+    import casmi.models.generate.pipeline as pipeline
+    from casmi.core.chem import metric_key
 
     ferulic, isoferulic, phthalate = "COc1cc(/C=C/C(=O)O)ccc1O", "COc1ccc(/C=C/C(=O)O)cc1O", "COC(=O)c1ccccc1C(=O)OC"
     db = pl.DataFrame({"ik14": ["FER", "ISO", "PHT"], "smiles": [ferulic, isoferulic, phthalate], "pc_literature": [1.0, 1.0, 50.0]})
@@ -160,8 +160,8 @@ def test_guided_seeds_are_the_window_structures_most_like_the_references(monkeyp
 
 
 def _isomer_keys(smiles):
-    from casmi.chem import metric_key
-    from casmi.generate.isomers import isomers
+    from casmi.core.chem import metric_key
+    from casmi.models.generate.isomers import isomers
 
     keys = {}
     for p, op, _ in isomers(smiles):
@@ -170,7 +170,7 @@ def _isomer_keys(smiles):
 
 
 def test_isomers_keep_the_formula():
-    from casmi.generate.isomers import isomers
+    from casmi.models.generate.isomers import isomers
 
     for seed in (QUERCITRIN, "C=C(C)N(C(=O)CSc1nc2ccccc2c(=O)[nH]1)c1ccccc1", "O=C1CCC(=O)N(O)CCCCCN1",
                  "C[N+](C)(C)CCC(=O)[O-]", "CS(=O)(=O)CCC[C@H](N)C(=O)O"):
@@ -182,7 +182,7 @@ def test_isomers_keep_the_formula():
 
 
 def test_isomers_reach_the_common_isomerisations():
-    from casmi.chem import metric_key
+    from casmi.core.chem import metric_key
 
     cases = {
         ("Cc1ccccc1Cl", "Cc1ccc(Cl)cc1"): "move:any|move:methyl",
@@ -200,7 +200,7 @@ def test_isomers_reach_the_common_isomerisations():
 
 
 def test_isomers_move_no_metal_or_charged_end():
-    from casmi.generate.isomers import isomers
+    from casmi.models.generate.isomers import isomers
 
     for seed in ("CC(=O)O[Cu]OC(C)=O", "C[N+](C)(C)CC(=O)[O-]"):
         for p, op, _ in isomers(seed):
@@ -209,7 +209,7 @@ def test_isomers_move_no_metal_or_charged_end():
 
 
 def test_isomers_make_no_heteroatom_bonds_or_hypervalent_donors():
-    from casmi.generate.isomers import isomers
+    from casmi.models.generate.isomers import isomers
 
     for p, _, _ in isomers("COc1ccc(Cl)cc1N"):
         m = Chem.MolFromSmiles(p)

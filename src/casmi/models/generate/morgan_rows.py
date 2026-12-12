@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
-from casmi.cache import pread_into
-from casmi.chem import MORGAN_BITS, MORGAN_RADIUS
+from casmi.core.cache import pread_into
+from casmi.core.chem import MORGAN_BITS, MORGAN_RADIUS
 
 FORMAT = "morgan-rows-v1"
 FINGERPRINT = f"morgan{MORGAN_RADIUS}-{MORGAN_BITS} bits"
@@ -175,7 +175,7 @@ def open_store(path: Path) -> MorganRows | None:
 def build(out: Path, db: Path, iso: Path, chunk: int = 1 << 17) -> dict:
     import pyarrow.parquet as pq
 
-    from casmi.chem import _morgan_bits_chunk
+    from casmi.core.chem import _morgan_bits_chunk
 
     iso_meta = json.loads((iso / "meta.json").read_text())
     fp = np.load(iso / "fp.npy", mmap_mode="r")
@@ -242,7 +242,7 @@ def build(out: Path, db: Path, iso: Path, chunk: int = 1 << 17) -> dict:
 def verify(path: Path, db: Path, sample: int) -> dict:
     import pyarrow.parquet as pq
 
-    from casmi.chem import _morgan_chunk
+    from casmi.core.chem import _morgan_chunk
 
     store = MorganRows(path)
     pf = pq.ParquetFile(db)

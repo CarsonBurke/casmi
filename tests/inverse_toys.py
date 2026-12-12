@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from casmi.inverse.data import FingerprintStore, build_fp_store
-from casmi.spectra import MAX_CE_VALUES
+from casmi.models.inverse.data import FingerprintStore, build_fp_store
+from casmi.core.spectra import MAX_CE_VALUES
 
 SMILES = ["CCO", "c1ccccc1O", "CC(=O)O", "CCN", "O=C(O)c1ccccc1", "not a smiles", "CCCCCC"]
 

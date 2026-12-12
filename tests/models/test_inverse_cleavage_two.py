@@ -5,9 +5,9 @@ import pytest
 import torch
 import torch.utils._triton
 
-from casmi.inverse import cleavage_pack as k1
-from casmi.inverse import cleavage_two_features as features
-from casmi.inverse import cleavage_two_pack as k2
+from casmi.models.inverse import cleavage_pack as k1
+from casmi.models.inverse import cleavage_two_features as features
+from casmi.models.inverse import cleavage_two_pack as k2
 
 
 def _row(n, q=0, ring=False, u=0, v=1):

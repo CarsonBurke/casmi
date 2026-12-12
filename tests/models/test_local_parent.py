@@ -3,9 +3,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi import chem
-from casmi.inverse import local_parent as parent
-from casmi.inverse import observed_search as search
+from casmi.core import chem
+from casmi.models.inverse import local_parent as parent
+from casmi.models.inverse import observed_search as search
 
 
 def formula(word):

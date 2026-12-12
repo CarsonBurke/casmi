@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.inverse import cluster_oracle, cluster_program
+from casmi.models.inverse import cluster_oracle, cluster_program
 
 
 @pytest.mark.parametrize(

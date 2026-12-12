@@ -6,7 +6,7 @@ import numpy as np
 import polars as pl
 from numba import njit, prange
 
-from casmi.crossfit import OUT, roster
+from casmi.pipeline.crossfit import OUT, roster
 
 PEAKS = 96
 DIR = OUT / "pack"
@@ -27,8 +27,8 @@ def _top(mz_all, it_all, off, scans, mz, inten, count):
 
 
 def build() -> dict:
-    from casmi.chem import parse_adduct
-    from casmi.spectra import SpectrumStore
+    from casmi.core.chem import parse_adduct
+    from casmi.core.spectra import SpectrumStore
 
     table = roster.load()
     scans = np.unique(table["all_scans"].explode().to_numpy()).astype(np.int64)

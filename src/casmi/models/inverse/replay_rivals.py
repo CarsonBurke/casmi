@@ -7,7 +7,7 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
-from casmi.inverse import acquisition, isomer, pair_objective, refit
+from casmi.models.inverse import acquisition, isomer, pair_objective, refit
 
 DRAWS = 32
 PASSES = 24

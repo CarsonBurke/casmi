@@ -3,14 +3,14 @@ from __future__ import annotations
 import pytest
 import torch
 
-from casmi.inverse.annotate import A_MATCHED, N_ANN
-from casmi.inverse.fingerprint import FP_DIM
-from casmi.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.molgraph import BONDS_PER_TOKEN
-from casmi.molstore import N_ATOM_FEAT
-from casmi.spectra import MAX_CE_VALUES
-from casmi.treecross.losses import SymmetricBiQueue, compute_treecross_loss
-from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, TreeCrossOut
+from casmi.models.inverse.annotate import A_MATCHED, N_ANN
+from casmi.models.inverse.fingerprint import FP_DIM
+from casmi.models.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
+from casmi.core.molgraph import BONDS_PER_TOKEN
+from casmi.core.molstore import N_ATOM_FEAT
+from casmi.core.spectra import MAX_CE_VALUES
+from casmi.models.treecross.losses import SymmetricBiQueue, compute_treecross_loss
+from casmi.models.treecross.model import TreeCrossConfig, TreeCrossFormer, TreeCrossOut
 
 
 def _synthetic_batch(
@@ -450,7 +450,7 @@ def test_treecross_v5_unbiased_antiprior_and_xform_margin():
 def test_treecross_v6_single_owner_clean_antiprior_mass_weights_and_unmuted_scale():
     import numpy as np
 
-    from casmi.treecross.data import _mass_balanced_weights
+    from casmi.models.treecross.data import _mass_balanced_weights
 
     masses = np.array([250.0, 350.0, 450.0, 500.0, 600.0, 700.0, 800.0])
     raw_w = np.array([1.0, 3.0, 1.0, 1.0, 1.0, 2.0, 2.0])
@@ -552,9 +552,9 @@ def test_treecross_v6_single_owner_clean_antiprior_mass_weights_and_unmuted_scal
 def test_treecross_v6b_library_rag_adapter_zero_init_and_aux_loss():
     import numpy as np
 
-    from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
-    from casmi.isoformer.library_data import LibrarySidecar
-    from casmi.treecross.rag import assemble_sidecar_for_treecross, compute_rag_aux_loss
+    from casmi.models.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
+    from casmi.models.isoformer.library_data import LibrarySidecar
+    from casmi.models.treecross.rag import assemble_sidecar_for_treecross, compute_rag_aux_loss
 
     torch.manual_seed(29)
     cfg = _tiny_cfg()
@@ -609,7 +609,7 @@ def test_treecross_v6b_library_rag_adapter_zero_init_and_aux_loss():
     assert out_norag.lib_out is None and out_rag.lib_out is not None
     assert torch.allclose(out_norag.score, out_rag.score, atol=1e-6)
 
-    from casmi.treecross.rag import apply_rag_head, multi_truth_list_ce
+    from casmi.models.treecross.rag import apply_rag_head, multi_truth_list_ce
 
     with torch.no_grad():
         for p in model.lib_readout.parameters():
@@ -649,7 +649,7 @@ def test_treecross_v6b_library_rag_adapter_zero_init_and_aux_loss():
 
 
 def test_treecross_v7_ssmax_p2a_hit_bias_perm_scale_norm_and_ce_nan():
-    from casmi.treecross.model import _qk_ssmax_scale
+    from casmi.models.treecross.model import _qk_ssmax_scale
 
     log_s = torch.zeros(4)
     alpha_extreme = torch.full((4,), 10.0)
@@ -712,8 +712,8 @@ def test_treecross_v7_ssmax_p2a_hit_bias_perm_scale_norm_and_ce_nan():
 
 @pytest.mark.slow(reason="Muon inductor compile on CPU")
 def test_treecross_optimizer_and_ema_step():
-    from casmi.training import EMA, set_lr_scale
-    from casmi.treecross.train import TreeCrossTrainConfig, _build_optimizers
+    from casmi.nn.training import EMA, set_lr_scale
+    from casmi.models.treecross.train import TreeCrossTrainConfig, _build_optimizers
 
     torch.manual_seed(3)
     model = TreeCrossFormer(_tiny_cfg())
@@ -740,7 +740,7 @@ def test_treecross_optimizer_and_ema_step():
 def test_dualpol_bridge_view_split_f_invariance_and_grad_flow():
     import numpy as np
 
-    from casmi.treecross.data import _split_disjoint_views
+    from casmi.models.treecross.data import _split_disjoint_views
 
     rng = np.random.default_rng(42)
     sp_dom = np.array([0, 0, 1, 1, 2, 2], dtype=np.int16)

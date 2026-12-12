@@ -3,18 +3,18 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from casmi.e2s.kpack import PackedSpectra
-from casmi.isoformer.data import (
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.models.isoformer.data import (
     PrecomputedBagCPU,
     denoise_packed_spectra_with_raw_peaks,
     denoise_subset_spectra,
 )
-from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
-from casmi.isoformer.library_data import LibrarySidecar
-from casmi.isoformer.model import IsoFormerConfig
-from casmi.isoformer.train_10x import _ladder, filter_v4_source_by_fp_coverage
-from casmi.specuni.denoise import DenoiseConfig
-from casmi.specuni.expanded_data import V4ExpandedBagSource
+from casmi.models.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
+from casmi.models.isoformer.library_data import LibrarySidecar
+from casmi.models.isoformer.model import IsoFormerConfig
+from casmi.models.isoformer.train_10x import _ladder, filter_v4_source_by_fp_coverage
+from casmi.models.specuni.denoise import DenoiseConfig
+from casmi.models.specuni.expanded_data import V4ExpandedBagSource
 
 
 def _tiny_spectra() -> tuple[PackedSpectra, np.ndarray]:

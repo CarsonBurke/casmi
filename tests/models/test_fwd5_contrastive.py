@@ -5,8 +5,8 @@ from pathlib import Path
 
 import torch
 
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
-from casmi.forward.contrastive_v5 import (
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
+from casmi.models.forward.contrastive_v5 import (
     ForwardContrastiveConfig,
     ForwardContrastiveOut,
     ForwardContrastiveV5,
@@ -17,11 +17,11 @@ from casmi.forward.contrastive_v5 import (
     peak_level_contrastive_loss,
     same_formula_listwise_loss,
 )
-from casmi.forward.data import ITEMS, N_PEAK_FEATURES
-from casmi.forward.physics_v5 import PhysicsV5Config, grass_safe_weights
-from casmi.kernels.match_lik import match_likelihood
-from casmi.spectra import MAX_CE_VALUES
-from casmi.specuni import SpecUni, SpecUniConfig
+from casmi.models.forward.data import ITEMS, N_PEAK_FEATURES
+from casmi.models.forward.physics_v5 import PhysicsV5Config, grass_safe_weights
+from casmi.models.kernels.match_lik import match_likelihood
+from casmi.core.spectra import MAX_CE_VALUES
+from casmi.models.specuni import SpecUni, SpecUniConfig
 
 
 def _tiny_v5_cfg() -> PhysicsV5Config:
@@ -292,7 +292,7 @@ def _run_synthetic_forward(model: ForwardContrastiveV5, batch, physical, meta) -
 
     ce_hat = ce_true_eff = ce_has_true = None
     if model.latent_ce_est is not None:
-        from casmi.specuni.model import compute_scan_obs_stats
+        from casmi.models.specuni.model import compute_scan_obs_stats
 
         ps_inst = indexed["peak_spec"]
         pv_inst = (ps_inst >= 0) & (ps_inst < S) & batch["spec_valid"][ps_inst.clamp(0, S - 1)] & (batch["peak_w"] > 0)

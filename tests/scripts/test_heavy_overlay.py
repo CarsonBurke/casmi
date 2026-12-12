@@ -9,9 +9,9 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from casmi import molstore as ms
-from casmi.cache import CSRCache
-from casmi.heavy_overlay import _OVERFLOW_GROUPS
+from casmi.core import molstore as ms
+from casmi.core.cache import CSRCache
+from casmi.core.heavy_overlay import _OVERFLOW_GROUPS
 
 _HEAVY = "CC(C)" * 10 + "O"
 _SECOND = "OC(C)" * 9 + "N"

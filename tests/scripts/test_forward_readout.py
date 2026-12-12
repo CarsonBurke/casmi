@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 import torch
 
-from casmi.forward.readout import (
+from casmi.models.forward.readout import (
     PeakCache,
     inference_precision,
     load_readouts,

@@ -15,7 +15,7 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.oof_folds import OOF_SPLIT_MODE, oof_folds_for_skel_and_ik14, resolve_ik14_to_skel
+from casmi.core.oof_folds import OOF_SPLIT_MODE, oof_folds_for_skel_and_ik14, resolve_ik14_to_skel
 
 BAGS = Path("data/tmp/v33_joint_bags_20261211")
 SLATES = Path("data/tmp/pretrain_slates_20261211")

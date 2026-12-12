@@ -1,7 +1,7 @@
 import torch
 
-from casmi.inverse.atom_quadrature import Peaks
-from casmi.inverse.ion_prism import Decoder, coordinates
+from casmi.models.inverse.atom_quadrature import Peaks
+from casmi.models.inverse.ion_prism import Decoder, coordinates
 
 
 def grids(precursor=5):

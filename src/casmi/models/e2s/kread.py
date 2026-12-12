@@ -9,8 +9,8 @@ import numpy as np
 import polars as pl
 from scipy.stats import rankdata
 
-from casmi.data.held_panels import Exclusion
-from casmi.metric import expected_rr, place
+from casmi.core.data.held_panels import Exclusion
+from casmi.core.metric import expected_rr, place
 
 RIVALS = {"all": (1, 2), "generated": (2,), "slice": (1,), "multi": (1, 2, 3)}
 SWAP_RIVALS = ("all", "generated", "slice")
@@ -394,8 +394,8 @@ def main() -> None:
     ap.add_argument("--sel", type=Path, help="--held-free: ksel's directory (default: the repository's)")
     args = ap.parse_args()
     if args.held_free:
-        from casmi.data.held_panels import SERIES, exclusion
-        from casmi.spectra import ROOT
+        from casmi.core.data.held_panels import SERIES, exclusion
+        from casmi.core.spectra import ROOT
 
         lambdas = json.loads((args.run / "config.json").read_text())["lambdas"]
         held = s1_held(exclusion((SERIES,)), args.sel or ROOT / "data/e2s/ksel")

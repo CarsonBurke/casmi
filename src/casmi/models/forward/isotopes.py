@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from casmi.chem import ELEMENTS, MONOISOTOPIC
+from casmi.core.chem import ELEMENTS, MONOISOTOPIC
 
 NUCLIDES: dict[str, tuple[tuple[float, float], ...]] = {
     "C": ((12.0, 0.9893), (13.00335483507, 0.0107)),

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import local_contacts as c
+from casmi.models.inverse import local_contacts as c
 
 
 def test_digest_contacts_survive_low_bit_collision_and_role_veto():

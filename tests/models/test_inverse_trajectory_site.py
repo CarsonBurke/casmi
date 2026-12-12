@@ -7,8 +7,8 @@ import torch.utils._triton
 from test_inverse_path_reader import fixture
 from test_inverse_trajectory_site_inputs import example
 
-from casmi.inverse import trajectory_site as model
-from casmi.inverse import trajectory_site_inputs, trajectory_site_pack, yield_reader
+from casmi.models.inverse import trajectory_site as model
+from casmi.models.inverse import trajectory_site_inputs, trajectory_site_pack, yield_reader
 
 
 def graph_oracle(edges, slots, n):

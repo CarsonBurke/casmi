@@ -8,13 +8,13 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.analogs_embed import (
+from casmi.models.analogs_embed import (
     encode_query_bags_specembed,
     load_specembed_checkpoint,
     search_specembed_ann,
 )
-from casmi.chem import morgan_cache, pack_morgan, tanimoto
-from casmi.spectra import SpectrumStore
+from casmi.core.chem import morgan_cache, pack_morgan, tanimoto
+from casmi.core.spectra import SpectrumStore
 
 
 def retrieve_specembed_c2_donors(

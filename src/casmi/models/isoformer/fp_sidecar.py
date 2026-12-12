@@ -11,8 +11,8 @@ import numpy as np
 import polars as pl
 from numba import njit
 
-from casmi import receipt
-from casmi.inverse.fingerprint import FP_DIM, fp_cache
+from casmi.core import receipt
+from casmi.models.inverse.fingerprint import FP_DIM, fp_cache
 
 FORMAT = "isoformer-fp-sidecar-v1"
 

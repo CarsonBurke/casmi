@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.aligned.analog_retrieval import N_BINS
-from casmi.chem import (
+from casmi.models.aligned.analog_retrieval import N_BINS
+from casmi.core.chem import (
     ELEMENT_MASSES,
     PROTON,
     _morgan_chunk,
@@ -20,7 +20,7 @@ from casmi.chem import (
     metric_key,
     parse_formula,
 )
-from casmi.v33 import live_writer as w
+from casmi.models.v33 import live_writer as w
 
 
 def _formula(text):
@@ -139,9 +139,9 @@ def bundle(tmp_path):
 
 
 def test_real_cpu_issue_without_repository_scripts(bundle, monkeypatch):
-    import casmi.v33
+    import casmi.models.v33
 
-    monkeypatch.delattr(casmi.v33, "live_writer")
+    monkeypatch.delattr(casmi.models.v33, "live_writer")
     monkeypatch.delitem(sys.modules, w.__name__)
     for name in ("scripts", "scripts.aligned", "scripts.aligned.build_analog_store_v4_clean"):
         monkeypatch.setitem(sys.modules, name, None)

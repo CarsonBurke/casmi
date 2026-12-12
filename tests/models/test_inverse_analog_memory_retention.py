@@ -1,6 +1,6 @@
 import numpy as np
 
-from casmi.inverse import analog_memory_retention as rel
+from casmi.models.inverse import analog_memory_retention as rel
 
 
 def test_distinct_types_repeated_one_peak_and_unresolved_carrier():

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi.inverse import selection_production as serving
+from casmi.models.inverse import selection_production as serving
 
 
 def miniature(root, monkeypatch):

@@ -4,7 +4,7 @@ import time
 
 import torch
 
-from casmi.forward.pooling import fragment_attention
+from casmi.models.forward.pooling import fragment_attention
 
 
 def control(q, k, v, base, member):

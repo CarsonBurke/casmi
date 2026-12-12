@@ -9,8 +9,8 @@ import pytest
 import torch
 from test_forward import _shape, setup  # noqa: F401  (module fixture)
 
-from casmi.e2s import kpack
-from casmi.e2s.gpumatch import (
+from casmi.models.e2s import kpack
+from casmi.models.e2s.gpumatch import (
     MATCHED,
     EdgeCount,
     RaggedModel,
@@ -22,7 +22,7 @@ from casmi.e2s.gpumatch import (
     match,
     peak_edges,
 )
-from casmi.e2s.kpack import (
+from casmi.models.e2s.kpack import (
     COSTS,
     Costs,
     CountCollator,
@@ -49,7 +49,7 @@ from casmi.e2s.kpack import (
     source_rows,
     within,
 )
-from casmi.forward.data import (
+from casmi.models.forward.data import (
     MATCH_ABS,
     MATCH_PPM,
     N_PEAK_FEATURES,
@@ -59,10 +59,10 @@ from casmi.forward.data import (
     MoleculeSource,
     item_costs,
 )
-from casmi.forward.model import ForwardConfig, ForwardModel
-from casmi.forward.resident import ResidentCollator
-from casmi.forward.resident_serve import _graph_page, resident_batches
-from casmi.molstore import MolStore
+from casmi.models.forward.model import ForwardConfig, ForwardModel
+from casmi.models.forward.resident import ResidentCollator
+from casmi.models.forward.resident_serve import _graph_page, resident_batches
+from casmi.core.molstore import MolStore
 
 ORDER = (2, 0, 1, 0, 2, 1)
 
@@ -258,7 +258,7 @@ def test_resident_gather_preserves_native_repeated_molecule_slots(setup, tmp_pat
 def test_live_resident_pages_reuse_scans_and_preserve_native_batch_order(setup, device, monkeypatch):  # noqa: F811
     store, spectra = setup
     if device == "cpu":
-        monkeypatch.setattr("casmi.forward.resident_serve.compiled", lambda fn, **kwargs: fn)
+        monkeypatch.setattr("casmi.models.forward.resident_serve.compiled", lambda fn, **kwargs: fn)
     items = [(1, [3, 5]), (0, [5, 6]), (1, [6, 3])]
     shape = replace(_shape(store, spectra, items, slack=3), mols=1, peak_feats=N_PEAK_FEATURES)
     costs = item_costs(store, np.diff(spectra.peak_off), items, 64)
@@ -289,7 +289,7 @@ def test_live_resident_pages_reuse_scans_and_preserve_native_batch_order(setup, 
 
 
 def test_packed_match_includes_wide_windows_and_checks_raw_capacity():
-    from casmi.e2s.gpumatch import columns, item_mz, match
+    from casmi.models.e2s.gpumatch import columns, item_mz, match
     from scripts.bench.refit_forward_resident_profile import _raw_windows
 
     mass = torch.tensor([100.] * 7 + [0.], dtype=torch.float64)
@@ -447,8 +447,8 @@ def test_wider_match_windows_match_the_same_edges_in_the_same_order(packed):
 def test_canonical_shapes_are_size_classes_at_or_above_the_fitted():
     from dataclasses import fields, replace
 
-    from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, canonical
-    from casmi.e2s.ktrain import KShape
+    from casmi.models.e2s.kpack import READ_SNAPPED, SIZE_BITS, canonical
+    from casmi.models.e2s.ktrain import KShape
 
     rng = np.random.default_rng(0)
     for _ in range(50):
@@ -591,7 +591,7 @@ def test_fp16_serving_matches_float32(packed):
 
 @pytest.mark.gpu
 def test_compiled_graphed_step_equals_eager(packed):
-    from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
+    from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static
 
     store, spectra = packed
     model = model_and_cfg(spectra, "cuda")
@@ -612,8 +612,8 @@ def test_compiled_graphed_step_equals_eager(packed):
 
 
 def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_they_are(packed, tmp_path, monkeypatch):
-    import casmi.molstore as molstore
-    from casmi.molstore import GROUPS
+    import casmi.core.molstore as molstore
+    from casmi.core.molstore import GROUPS
 
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64, features=True)
@@ -657,8 +657,8 @@ def test_append_store_equals_packing_everything_at_once(packed, tmp_path, gather
 
 
 def chunks_of(store, rows: list[int], per: int) -> list[tuple[dict, dict]]:
-    from casmi.molstore import COLUMNS
-    from casmi.molstore import GROUPS as MOL_GROUPS
+    from casmi.core.molstore import COLUMNS
+    from casmi.core.molstore import GROUPS as MOL_GROUPS
 
     group = {name: g for g, cols in MOL_GROUPS.items() for name in cols}
     out = []
@@ -735,9 +735,9 @@ def test_permute_store_equals_packing_the_permuted_records(packed, tmp_path, cut
 def test_a_packed_store_says_which_cache_row_each_of_its_rows_was_copied_from(setup, tmp_path):  # noqa: F811
     import polars as pl
 
-    from casmi import molstore
-    from casmi.cache import CSRCache
-    from casmi.e2s.kpack import SOURCE_ROWS, source_of
+    from casmi.core import molstore
+    from casmi.core.cache import CSRCache
+    from casmi.models.e2s.kpack import SOURCE_ROWS, source_of
 
     smiles = ["CC(=O)Oc1ccccc1C(=O)O", "C[C@H](N)C(=O)O", "OCC1OC(O)C(O)C(O)C1O", "c1ccc2ccccc2c1"]
     CSRCache(tmp_path / "cache", molstore._record_columns, molstore.GROUPS).rows(pl.Series(smiles), workers=1,
@@ -762,7 +762,7 @@ def test_a_packed_store_says_which_cache_row_each_of_its_rows_was_copied_from(se
     pack_store([(cache, 1)], tmp_path / "r")
     append_records(tmp_path / "r", iter(chunks_of(cache, [2], 1)))
     assert source_of(tmp_path / "r") is None
-    from casmi.e2s.kpack import name_source
+    from casmi.models.e2s.kpack import name_source
 
     with pytest.raises(ValueError, match="not the named rows"):
         name_source(tmp_path / "r", cache, np.array([1, 3]))
@@ -789,7 +789,7 @@ def test_written_pack_is_the_built_pack(setup, tmp_path, features):  # noqa: F81
 
 
 def test_repack_rewrites_the_spectra_under_the_new_cap_and_links_the_rest(setup, tmp_path, monkeypatch):  # noqa: F811
-    from casmi.e2s import repack as rp
+    from casmi.models.e2s import repack as rp
 
     _, spectra = setup
     monkeypatch.setattr(rp, "SpectrumStore", lambda path: spectra)
@@ -818,7 +818,7 @@ def test_past_cap_reads_what_a_narrower_pack_drops_per_query():
 
     import polars as pl
 
-    from casmi.e2s.repack import past_cap
+    from casmi.models.e2s.repack import past_cap
 
     pack = SimpleNamespace(off=np.array([0, 5, 7, 10]), w=np.array([1, 5, 2, 4, 3, 1, 1, 2, 2, 2], np.float32))
     t = past_cap(pack, pl.DataFrame({"qid": [0, 1, 2], "spectra": [[0, 1], [1], [2, 1]]}), cap=3)
@@ -833,8 +833,8 @@ def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(t
 
     import polars as pl
 
-    from casmi import molstore
-    from casmi.cache import CSRCache
+    from casmi.core import molstore
+    from casmi.core.cache import CSRCache
     from scripts.maint import compact_molstore as compact
 
     smiles = sorted(["O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12", "CC(=O)Oc1ccccc1C(=O)O", "C[C@H](N)C(=O)O",

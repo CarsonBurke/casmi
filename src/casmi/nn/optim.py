@@ -4,7 +4,7 @@ import functools
 
 import torch
 
-from casmi.cuda_graph import compiled
+from casmi.nn.cuda_graph import compiled
 
 NEWTON_SCHULZ = ((3.4445, -4.7750, 2.0315),) * 5
 POLAR_EXPRESS = (

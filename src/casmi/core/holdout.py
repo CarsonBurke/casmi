@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from casmi.receipt import differences, file_digest
+from casmi.core.receipt import differences, file_digest
 
 ROOT = Path(__file__).resolve().parents[3]
 STRUCTURES = ROOT / "data/corpus/structures.parquet"
@@ -100,7 +100,7 @@ def initialised_binding(ckpt: Path, state: Mapping[str, Any], run: Mapping[str, 
     if seen == "" and run["negatives"]:
         effective["negatives"] = ""
     elif seen and run["negatives"] and seen != run["negatives"] and exclusions is not None:
-        from casmi.inverse.provenance import exclusion_shortfall
+        from casmi.models.inverse.provenance import exclusion_shortfall
 
         located = state["config"].get("negative_exclusions")
         if not located or not resolve(located).is_file() or file_digest(resolve(located))["sha256"] != seen:

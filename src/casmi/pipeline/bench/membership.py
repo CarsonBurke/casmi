@@ -7,8 +7,8 @@ from tempfile import TemporaryDirectory
 
 import polars as pl
 
-from casmi import receipt, usage
-from casmi.cache import locked
+from casmi.core import receipt, usage
+from casmi.core.cache import locked
 
 BENCH = Path("bench/v3")
 MEMBERSHIP = BENCH / "np-membership-v1"
@@ -74,7 +74,7 @@ def read(data: Path, queries: pl.DataFrame) -> tuple[pl.Series, dict]:
     out = data / MEMBERSHIP
     binding = out / "binding.json"
     if not binding.exists():
-        raise ValueError(f"missing bench membership release, build with python -m casmi.bench.membership {data}")
+        raise ValueError(f"missing bench membership release, build with python -m casmi.pipeline.bench.membership {data}")
     saved = json.loads(binding.read_text())
     if receipt.file_digest(data / BENCH / "binding.json") != saved["inputs"][str(BENCH / "binding.json")]:
         raise ValueError("NP membership is bound to another historical bench")

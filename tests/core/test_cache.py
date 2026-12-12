@@ -6,9 +6,9 @@ import numpy as np
 import polars as pl
 import pytest
 
-import casmi.cache
-from casmi.cache import KEY_ARRAYS, CSRCache, FingerprintCache, KeyIndex, cached_values, merge_sorted, missing
-from casmi.inverse.data import FingerprintStore, _fp_chunk, build_fp_store
+import casmi.core.cache
+from casmi.core.cache import KEY_ARRAYS, CSRCache, FingerprintCache, KeyIndex, cached_values, merge_sorted, missing
+from casmi.models.inverse.data import FingerprintStore, _fp_chunk, build_fp_store
 
 SMILES = ["CCO", "c1ccccc1O", "CC(=O)O", "CCN", "O=C(O)c1ccccc1", "not a smiles", "CCCCCC"]
 
@@ -35,7 +35,7 @@ def test_tasks_complete_in_any_order_and_yield_in_order_within_the_window():
     slow = _Slow()
     with ThreadPool(3) as pool:
         out = []
-        for r in casmi.cache._imap_tasks(slow, list(range(200)), 3, "cache", pool=pool):
+        for r in casmi.core.cache._imap_tasks(slow, list(range(200)), 3, "cache", pool=pool):
             out.append(r)
             with slow.lock:
                 slow.yielded += 1
@@ -47,11 +47,11 @@ def test_a_held_pool_serves_the_next_call_after_a_consumer_leaves():
     from multiprocessing.pool import ThreadPool
 
     with ThreadPool(2) as pool:
-        first = casmi.cache._imap_tasks(int, list(map(str, range(100))), 2, "cache", pool=pool)
+        first = casmi.core.cache._imap_tasks(int, list(map(str, range(100))), 2, "cache", pool=pool)
         assert next(first) == 0
         first.close()
         got = []
-        second = threading.Thread(target=lambda: got.extend(casmi.cache._imap_tasks(int, ["7", "8"], 2, "c", pool=pool)),
+        second = threading.Thread(target=lambda: got.extend(casmi.core.cache._imap_tasks(int, ["7", "8"], 2, "c", pool=pool)),
                                   daemon=True)
         second.start()
         second.join(timeout=10)
@@ -80,15 +80,15 @@ def test_missing_is_the_sorted_anti_join_and_nothing_when_all_are_found():
 
 
 def test_a_value_store_keeps_the_first_commit_of_a_key(tmp_path):
-    store = casmi.cache.ValueStore(tmp_path / "s", {"n": pl.Int64})
+    store = casmi.core.cache.ValueStore(tmp_path / "s", {"n": pl.Int64})
     assert store.put(["CCO", "CCN"], pl.DataFrame({"n": [3, 3]})) == 2
     assert store.put(["CCO", "CC"], pl.DataFrame({"n": [-1, 2]})) == 1
     assert sorted(store.get(pl.Series(["CCO", "CC", "absent"])).rows()) == [("CC", 2), ("CCO", 3)]
 
 
 def test_value_store_lookups_span_parts_through_the_key_index(tmp_path, monkeypatch):
-    monkeypatch.setattr(casmi.cache.ValueStore, "COMMIT_ROWS", 7)
-    monkeypatch.setattr(casmi.cache.ValueStore, "BATCH_BYTES", 40)
+    monkeypatch.setattr(casmi.core.cache.ValueStore, "COMMIT_ROWS", 7)
+    monkeypatch.setattr(casmi.core.cache.ValueStore, "BATCH_BYTES", 40)
     schema = {"products": pl.List(pl.String), "sites": pl.List(pl.Int32), "mass": pl.Float64}
     keys = [f"k{i}" for i in range(20)]
     vals = pl.DataFrame({"products": [[f"p{i}", "q"] if i % 3 else [] for i in range(20)],
@@ -96,8 +96,8 @@ def test_value_store_lookups_span_parts_through_the_key_index(tmp_path, monkeypa
                          "mass": [None if i % 5 == 0 else i / 7 for i in range(20)]}, schema=schema)
     vals = pl.concat([vals[:4], vals[4:9], vals[9:]], rechunk=False)
     for tail in (1 << 21, 1):
-        monkeypatch.setattr(casmi.cache.ValueStore, "KEY_TAIL", tail)
-        store = casmi.cache.ValueStore(tmp_path / f"t{tail}", schema)
+        monkeypatch.setattr(casmi.core.cache.ValueStore, "KEY_TAIL", tail)
+        store = casmi.core.cache.ValueStore(tmp_path / f"t{tail}", schema)
         store.put(keys[:11], vals[:11])
         store.put(keys[11:], vals[11:])
         assert (tmp_path / f"t{tail}" / "keys").exists() == (tail == 1)
@@ -108,41 +108,41 @@ def test_value_store_lookups_span_parts_through_the_key_index(tmp_path, monkeypa
 
 
 def test_a_value_store_imports_the_old_layout_and_later_old_parts(tmp_path, monkeypatch):
-    monkeypatch.setattr(casmi.cache.ValueStore, "COMMIT_ROWS", 3)
+    monkeypatch.setattr(casmi.core.cache.ValueStore, "COMMIT_ROWS", 3)
     path = tmp_path / "lengths"
     path.mkdir()
-    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCO", "CCN"], "n": [3, 3]}), path / f"{1:020d}.parquet")
-    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCO"], "n": [-1]}), path / f"{2:020d}.parquet")
-    casmi.cache.write_part(pl.DataFrame({"smiles": ["C"], "n": [1]}), path / f"{2:019d}5.parquet")
+    casmi.core.cache.write_part(pl.DataFrame({"smiles": ["CCO", "CCN"], "n": [3, 3]}), path / f"{1:020d}.parquet")
+    casmi.core.cache.write_part(pl.DataFrame({"smiles": ["CCO"], "n": [-1]}), path / f"{2:020d}.parquet")
+    casmi.core.cache.write_part(pl.DataFrame({"smiles": ["C"], "n": [1]}), path / f"{2:019d}5.parquet")
     got = cached_values(path, ["CCO", "CCN", "CC"], _lengths, {"n": pl.Int64}, workers=1)
     assert sorted(got.rows()) == [("CC", 2), ("CCN", 3), ("CCO", 3)]
     assert sorted(p.name for p in (path / "values").iterdir())[:2] == [f"{0:012d}.arrow", f"{3:012d}.arrow"]
-    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCCC"], "n": [-4]}), path / f"{3:020d}.parquet")
+    casmi.core.cache.write_part(pl.DataFrame({"smiles": ["CCCC"], "n": [-4]}), path / f"{3:020d}.parquet")
     assert cached_values(path, ["CCCC"], _lengths, {"n": pl.Int64}, workers=1).rows() == [("CCCC", -4)]
     assert len(json.loads((path / "legacy.json").read_text())) == 4
 
 
 def test_a_legacy_import_conforms_streams_and_survives_a_torn_manifest(tmp_path, monkeypatch):
-    monkeypatch.setattr(casmi.cache.ValueStore, "COMMIT_ROWS", 2)
+    monkeypatch.setattr(casmi.core.cache.ValueStore, "COMMIT_ROWS", 2)
     path = tmp_path / "lengths"
     path.mkdir()
-    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCO", "CCN", "C", "CC", "CCC"], "n": [3, 3, 1, 2, 3]},
+    casmi.core.cache.write_part(pl.DataFrame({"smiles": ["CCO", "CCN", "C", "CC", "CCC"], "n": [3, 3, 1, 2, 3]},
                                         schema={"smiles": pl.String, "n": pl.Int32}), path / f"{1:020d}.parquet")
-    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCCC"], "n": [4], "extra": ["x"]}), path / f"{2:020d}.parquet")
-    store = casmi.cache.ValueStore(path, {"n": pl.Int64})
+    casmi.core.cache.write_part(pl.DataFrame({"smiles": ["CCCC"], "n": [4], "extra": ["x"]}), path / f"{2:020d}.parquet")
+    store = casmi.core.cache.ValueStore(path, {"n": pl.Int64})
     want = {"CCO": 3, "CCN": 3, "C": 1, "CC": 2, "CCC": 3, "CCCC": 4}
     assert dict(store.get(pl.Series(list(want))).rows()) == want
     assert len(list((path / "values").iterdir())) == 3
     (path / "legacy.json").write_text("")
     assert dict(store.get(pl.Series(list(want))).rows()) == want and len(store) == 12
-    monkeypatch.setattr(casmi.cache.ValueStore, "KEY_TAIL", 4)
+    monkeypatch.setattr(casmi.core.cache.ValueStore, "KEY_TAIL", 4)
     assert not (path / "keys").exists()
     assert dict(store.get(pl.Series(["CCCC"])).rows()) == {"CCCC": 4} and (path / "keys").exists()
 
 
 def test_a_value_store_refuses_no_values_and_null_keys(tmp_path):
     with pytest.raises(ValueError, match="value column"):
-        casmi.cache.ValueStore(tmp_path / "s", {})
+        casmi.core.cache.ValueStore(tmp_path / "s", {})
     with pytest.raises(ValueError, match="null key"):
         cached_values(tmp_path / "s", ["CC", None], _lengths, {"n": pl.Int64}, workers=1)
 
@@ -154,7 +154,7 @@ def _doubled(tasks: list[str]) -> list[tuple[str]]:
 def test_a_value_column_may_be_named_smiles(tmp_path):
     path = tmp_path / "couple"
     path.mkdir()
-    casmi.cache.write_part(pl.DataFrame({"task": ["a"], "smiles": ["old"]}), path / f"{1:020d}.parquet")
+    casmi.core.cache.write_part(pl.DataFrame({"task": ["a"], "smiles": ["old"]}), path / f"{1:020d}.parquet")
     got = cached_values(path, ["a", "b", "b"], _doubled, {"smiles": pl.String}, workers=1, key="task")
     assert got.columns == ["task", "smiles"] and sorted(got.rows()) == [("a", "old"), ("b", "bb")]
     assert sorted(cached_values(path, ["b", "c"], _doubled, {"smiles": pl.String}, workers=1, key="task").rows()) == [
@@ -246,14 +246,14 @@ def test_found_reads_the_key_index_and_its_tail(tmp_path):
 
 
 def test_keys_sharing_a_primary_hash_are_told_apart_by_the_check(tmp_path, monkeypatch):
-    real = casmi.cache.key_hashes
+    real = casmi.core.cache.key_hashes
 
     def colliding(keys):
         q = real(keys).copy()
         q[:, 0] = 7
         return q
 
-    monkeypatch.setattr(casmi.cache, "key_hashes", colliding)
+    monkeypatch.setattr(casmi.core.cache, "key_hashes", colliding)
     cache = _Lengths(tmp_path)
     cache.rows(pl.Series(WORDS[:6]), workers=1, chunk=2, commit_rows=2)
     assert KeyIndex(tmp_path).open(cache.generation())[0] == 6
@@ -327,19 +327,19 @@ def test_release_random_unmaps_read_only_random_maps_and_keeps_their_data(tmp_pa
     np.save(src, want)
     np.save(rw, want)
     store, private = np.load(src, mmap_mode="r"), np.load(rw, mmap_mode="c")
-    casmi.cache.random_access(store)
+    casmi.core.cache.random_access(store)
     private[:] = -1
     view = private[:]
     view.flags.writeable = False
-    casmi.cache.random_access(view)
+    casmi.core.cache.random_access(view)
     assert int(store.sum()) == int(want.sum()) and _resident_kib(src) >= 8 << 10
-    casmi.cache.release_random()
+    casmi.core.cache.release_random()
     assert _resident_kib(src) < 64 and _resident_kib(rw) >= 8 << 10
     assert np.array_equal(store, want) and (private == -1).all()
 
 
 def test_a_plain_append_keeps_no_smiles_alive(tmp_path, monkeypatch):
-    from casmi import cache as cache_mod
+    from casmi.core import cache as cache_mod
 
     held = []
     close = cache_mod.Appender.close

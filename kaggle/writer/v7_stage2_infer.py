@@ -26,20 +26,20 @@ from types import SimpleNamespace
 import numpy as np
 import polars as pl
 
-from casmi import receipt, usage
+from casmi.core import receipt, usage
 
 
 def _materialize_nominees_safe(source: Path, output: Path, nominees: pl.DataFrame, workers: int, drawings: pl.DataFrame) -> None:
     """Use production `materialize_nominees` when `CASMI_CACHE_ROOT` owns `source`, else read-only witness pack."""
     import hashlib
 
-    from casmi import compile_cache
-    from casmi.cache import generation_of
-    from casmi.e2s.kpack import pack_store
-    from casmi.e2s.ktrain import keys_of
-    from casmi.isoformer.kaggle_serve import KEYS, materialize_nominees
-    from casmi.molstore import MolStore, mol_cache
-    from casmi.omni.evaluate import count_basis
+    from casmi.core import compile_cache
+    from casmi.core.cache import generation_of
+    from casmi.models.e2s.kpack import pack_store
+    from casmi.models.e2s.ktrain import keys_of
+    from casmi.models.isoformer.kaggle_serve import KEYS, materialize_nominees
+    from casmi.core.molstore import MolStore, mol_cache
+    from casmi.models.omni.evaluate import count_basis
 
     build = json.loads((source / "build.json").read_text())
     witness = build["graph_cache"]
@@ -101,7 +101,7 @@ def _materialize_nominees_safe(source: Path, output: Path, nominees: pl.DataFram
 def _upgrade_live_library_to_v3(sidecar_dir: Path, inputs_dir: Path, workers: int) -> tuple[str, str]:
     """Upgrade a live v2 `LibrarySidecar` into signed `iso-rag-sidecar-v3` (`flash_entropy` + `same_metric_key`)
     and write its bound `iso-rag-topology-v2` companion, returning `(v3_manifest_sha, topology_manifest_sha)`."""
-    from casmi.chem import keys_sharing
+    from casmi.core.chem import keys_sharing
 
     manifest_path = sidecar_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
@@ -206,15 +206,15 @@ def _score_forward_live(
     """Run live Forward scoring with a shared scan cache and one packed transfer per batch."""
     import torch
 
-    import casmi.forward.cascade as fwd_cascade
-    from casmi.batchbuf import views
-    from casmi.config import apply_overrides
-    from casmi.cuda_graph import compile_static
-    from casmi.device import cuda_autocast
-    from casmi.forward.data import item_costs
-    from casmi.forward.model import ForwardConfig
-    from casmi.forward.score import PackedItems, candidate_store
-    from casmi.forward.train import TrainConfig, build_model, fit_batch_shape, make_collator
+    import casmi.models.forward.cascade as fwd_cascade
+    from casmi.nn.batchbuf import views
+    from casmi.core.config import apply_overrides
+    from casmi.nn.cuda_graph import compile_static
+    from casmi.core.device import cuda_autocast
+    from casmi.models.forward.data import item_costs
+    from casmi.models.forward.model import ForwardConfig
+    from casmi.models.forward.score import PackedItems, candidate_store
+    from casmi.models.forward.train import TrainConfig, build_model, fit_batch_shape, make_collator
 
     t0 = time.monotonic()
     torch.cuda.reset_peak_memory_stats(device)
@@ -267,7 +267,7 @@ def _score_forward_live(
         costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
         shape = fit_batch_shape(costs, train_cfg, min(train_cfg.pair_budget, 250_000))
         if resident_forward:
-            from casmi.forward.resident_serve import resident_batches
+            from casmi.models.forward.resident_serve import resident_batches
 
             if train_cfg.architecture != "graph":
                 raise ValueError("resident Forward serving requires the graph checkpoint architecture")
@@ -357,8 +357,8 @@ def _score_treecross_live(
     """Run live `TreeCross-v7b-rag` scoring (backbone + full-bag RAG) under T4-FP16 or BF16."""
     import torch
 
-    from casmi.treecross.eval import score_panel
-    from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
+    from casmi.models.treecross.eval import score_panel
+    from casmi.models.treecross.model import TreeCrossConfig, TreeCrossFormer
 
     t0 = time.monotonic()
     torch.cuda.reset_peak_memory_stats(device)
@@ -420,9 +420,9 @@ def _score_writers_db_live(
     """Run live `writer_v5` (prior=True, float64 adduct_line) & `writer_v4` (prior=False) DB scoring."""
     import torch
 
-    from casmi.aligned.score import Candidates, ListReader, plan, write_candidates
-    from casmi.aligned.writer import Writer, config_of
-    from casmi.denovo.tokens import Vocab
+    from casmi.models.aligned.score import Candidates, ListReader, plan, write_candidates
+    from casmi.models.aligned.writer import Writer, config_of
+    from casmi.models.denovo.tokens import Vocab
 
     if __package__:
         from .c3_analog import META, AnalogBank, acquired_bags
@@ -627,7 +627,7 @@ def run_stage2_v7(
     """Run all 4 Stage-2 neural engines + `Stage2V5Ranker` strictly from `bundle` under T4-FP16 or BF16."""
     import torch
 
-    import casmi.device as precision
+    import casmi.core.device as precision
 
     if not torch.cuda.is_available():
         raise RuntimeError("active-v7 full Stage-2 inference requires CUDA")
@@ -637,20 +637,20 @@ def run_stage2_v7(
         torch.backends.cuda.enable_flash_sdp(False)
         torch.backends.cuda.enable_cudnn_sdp(False)
 
-    import casmi.forward.cascade as fwd_cascade
+    import casmi.models.forward.cascade as fwd_cascade
 
     if force_fp16:
         fwd_cascade._can_flex_cascade = lambda _dev: False
         if hasattr(fwd_cascade, "_can_flex_dag"):
             fwd_cascade._can_flex_dag = lambda _dev: False
 
-    from casmi.isoformer.fp_sidecar import FpSidecar, build_fp_sidecar
-    from casmi.isoformer.kaggle_serve import configure_fp16
-    from casmi.isoformer.library_data import LibrarySidecar
-    from casmi.isoformer.library_live import build_live_library, hybrid_binding
-    from casmi.isoformer.serve import MAX_CANDIDATES, score_packed
-    from casmi.spectra import SpectrumStore
-    from casmi.stage2_v5.serve import Stage2V5Ranker, verify_engine_registry
+    from casmi.models.isoformer.fp_sidecar import FpSidecar, build_fp_sidecar
+    from casmi.models.isoformer.kaggle_serve import configure_fp16
+    from casmi.models.isoformer.library_data import LibrarySidecar
+    from casmi.models.isoformer.library_live import build_live_library, hybrid_binding
+    from casmi.models.isoformer.serve import MAX_CANDIDATES, score_packed
+    from casmi.core.spectra import SpectrumStore
+    from casmi.pipeline.stage2_v5.serve import Stage2V5Ranker, verify_engine_registry
 
     if not 1 <= k_limit <= MAX_CANDIDATES:
         raise ValueError(f"k_limit must be between 1 and {MAX_CANDIDATES}")

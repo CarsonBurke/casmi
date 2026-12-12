@@ -6,7 +6,7 @@ import json
 import numpy as np
 import polars as pl
 
-from casmi.crossfit import ROOT, judge, roster
+from casmi.pipeline.crossfit import ROOT, judge, roster
 
 RUNS = ROOT / "runs/crossfit"
 ARMS = ("likelihood", "train_mix", "np78", "np50")

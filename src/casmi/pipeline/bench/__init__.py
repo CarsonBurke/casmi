@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 import polars as pl
 
-from casmi.receipt import file_digest
-from casmi.structure.graph import graph_cache
+from casmi.core.receipt import file_digest
+from casmi.core.structure.graph import graph_cache
 
 if TYPE_CHECKING:
-    from casmi.molgraph import GraphStore
+    from casmi.core.molgraph import GraphStore
 
 INCUMBENTS = ("stage1", "stage2", "q", "stage2_q", "release")
 VERSION = 2
@@ -65,7 +65,7 @@ class Bench:
             raise ValueError("NP membership requires the signed historical query metadata")
         self.queries = pl.read_parquet(query_file)
         if historical_v3:
-            from casmi.bench.membership import read
+            from casmi.pipeline.bench.membership import read
 
             members, self.np_membership = read(data, self.queries)
             self.queries = self.queries.with_columns(members)
@@ -104,8 +104,8 @@ class Bench:
         return store.columns()
 
     def legacy_graphs(self) -> GraphStore:
-        from casmi.molgraph import GraphStore
-        from casmi.molgraph import graph_cache as inverse_graph_cache
+        from casmi.core.molgraph import GraphStore
+        from casmi.core.molgraph import graph_cache as inverse_graph_cache
 
         store = inverse_graph_cache(self.data / "cache")
         generation = self.manifest.get("molgraph_generation")
@@ -135,7 +135,7 @@ class Bench:
         return keep
 
     def cleaned_peaks(self) -> np.ndarray:
-        from casmi.analogs import _clean
+        from casmi.pipeline.analogs import _clean
 
         counts = np.array([
             len(_clean(self.mz[a:b], self.intensity[a:b], precursor))

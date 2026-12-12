@@ -4,8 +4,8 @@ import numpy as np
 import torch
 from numba import njit
 
-from casmi.cache import FingerprintCache
-from casmi.forward.data import (
+from casmi.core.cache import FingerprintCache
+from casmi.models.forward.data import (
     MAX_SPD,
     N_BOND_CODES,
     NO_BOND,
@@ -14,7 +14,7 @@ from casmi.forward.data import (
     SPD_MASKED,
     SPD_SELF,
 )
-from casmi.graph_records import (  # noqa: F401  (re-exported: the record layout and its cache)
+from casmi.core.graph_records import (  # noqa: F401  (re-exported: the record layout and its cache)
     BONDS_PER_TOKEN,
     EMPTY,
     HEADER,
@@ -24,7 +24,7 @@ from casmi.graph_records import (  # noqa: F401  (re-exported: the record layout
     graph_cache,
     record_from_drawn,
 )
-from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
+from casmi.core.molstore import N_ATOM_FEAT, N_BOND_FEAT
 
 
 class GraphStore:

@@ -5,8 +5,8 @@ import pytest
 import torch
 from test_forward import _collate, setup  # noqa: F401 -- shared molecule/collator fixture
 
-from casmi.forward.model import INDEX_FIELDS, ForwardConfig, ForwardModel
-from casmi.forward.pooling import fragment_attention
+from casmi.models.forward.model import INDEX_FIELDS, ForwardConfig, ForwardModel
+from casmi.models.forward.pooling import fragment_attention
 
 pytestmark = pytest.mark.gpu
 

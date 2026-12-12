@@ -126,7 +126,7 @@ def main() -> None:
                 "--env", f"PYTHONPATH={snapshot / 'src'}",
                 "--env", "POLARS_MAX_THREADS=4", "--env", "OMP_NUM_THREADS=4",
                 "--env", "PYTHONDONTWRITEBYTECODE=1",
-                "--", python, "-m", "casmi.forward.train", "--config", arm["config"],
+                "--", python, "-m", "casmi.models.forward.train", "--config", arm["config"],
             ]
             response = subprocess.run(command, check=True, text=True, capture_output=True)
             submitted = job_id(json.loads(response.stdout))

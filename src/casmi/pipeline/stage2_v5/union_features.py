@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 import polars as pl
 
-from casmi.stage2_v5.features import FeatureSpec
+from casmi.pipeline.stage2_v5.features import FeatureSpec
 
 FEATURE_VERSION = "incumbent-plus-native-v1"
 NATIVE_NUMERIC = ("physics_v5", "substructure_ll", "substructure_rank", "formula_logp", "formula_rank")

@@ -4,8 +4,8 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from casmi.inverse import cleavage
-from casmi.inverse.cleavage_pack import Batch
+from casmi.models.inverse import cleavage
+from casmi.models.inverse.cleavage_pack import Batch
 
 ARMS = ("direct", "ladder")
 DIM = 32

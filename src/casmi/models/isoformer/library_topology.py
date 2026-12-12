@@ -5,12 +5,12 @@ from typing import NamedTuple
 import torch
 from torch import nn
 
-from casmi.chem import ELEMENT_MASSES
-from casmi.isoformer.library import LibraryEvidence
-from casmi.isoformer.library_peaks import TOL_DA
-from casmi.isoformer.library_routes import NativeRouteIndex, joint_fragment_events
-from casmi.omni.contracts import EdgeTable
-from casmi.omni.readout import Responsibilities
+from casmi.core.chem import ELEMENT_MASSES
+from casmi.models.isoformer.library import LibraryEvidence
+from casmi.models.isoformer.library_peaks import TOL_DA
+from casmi.models.isoformer.library_routes import NativeRouteIndex, joint_fragment_events
+from casmi.models.omni.contracts import EdgeTable
+from casmi.models.omni.readout import Responsibilities
 
 
 class SiteFractions(NamedTuple):

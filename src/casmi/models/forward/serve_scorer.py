@@ -16,10 +16,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from casmi.chem import ELEMENT_MASSES, adduct_carrier, parse_adduct
-from casmi.data.domains import DOMAIN_INDEX
-from casmi.e2s.gpumatch import expand, match as cpu_match, segments
-from casmi.e2s.kpack import (
+from casmi.core.chem import ELEMENT_MASSES, adduct_carrier, parse_adduct
+from casmi.core.data.domains import DOMAIN_INDEX
+from casmi.models.e2s.gpumatch import expand, match as cpu_match, segments
+from casmi.models.e2s.kpack import (
     SIZE_BITS,
     BatchOverflow,
     PackedSpectra,
@@ -31,11 +31,11 @@ from casmi.e2s.kpack import (
     gather_views,
     size_class,
 )
-from casmi.forward.data import ITEMS, ITEMS_V8
-from casmi.forward.kinetics import peak_features as gpu_peak_features
-from casmi.forward.likelihood import measurement_log_density, mixture_likelihood, scatter_lse
-from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP
-from casmi.forward.physics_v5 import (
+from casmi.models.forward.data import ITEMS, ITEMS_V8
+from casmi.models.forward.kinetics import peak_features as gpu_peak_features
+from casmi.models.forward.likelihood import measurement_log_density, mixture_likelihood, scatter_lse
+from casmi.models.forward.model import INDEX_FIELDS, LOGIT_CAP
+from casmi.models.forward.physics_v5 import (
     ForwardPhysicsV5,
     PhysicsV5Config,
     apply_count_noise_weights,
@@ -46,10 +46,10 @@ from casmi.forward.physics_v5 import (
     segment_lse_2d,
     spec_denoise_keep_mask,
 )
-from casmi.forward.tta import TTA_DOMAIN_IDS, infer_query_shared_em
-from casmi.kernels.match_lik import _compact_op, _edge_op
-from casmi.molstore import Heavy3CutMolStore, MolStore, build_store
-from casmi.spectra import MAX_CE_VALUES, AdductVocab
+from casmi.models.forward.tta import TTA_DOMAIN_IDS, infer_query_shared_em
+from casmi.models.kernels.match_lik import _compact_op, _edge_op
+from casmi.core.molstore import Heavy3CutMolStore, MolStore, build_store
+from casmi.core.spectra import MAX_CE_VALUES, AdductVocab
 
 
 @dataclass(frozen=True)
@@ -1675,7 +1675,7 @@ def score_bags_forward_v5(
                 setattr(model, "_serve_compiled_3dom", compiled_cache)
             cached_pair = compiled_cache.get(cache_key)
             if cached_pair is None:
-                from casmi.cuda_graph import compiled as cg_compiled
+                from casmi.nn.cuda_graph import compiled as cg_compiled
 
                 trunk_mod = _ServeTrunkMod(model, return_frag_tokens=return_frag_tokens).to(device).eval()
                 energy_mod = _ServeEnergyMod(model).eval()

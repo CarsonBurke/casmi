@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from casmi.structure.certify import BOND_LABELS, certificate, csr
+from casmi.core.structure.certify import BOND_LABELS, certificate, csr
 
 _VALENCE = {6: 4, 7: 3, 8: 2}
 _FIRST = {6: 0, 7: 4, 8: 7}

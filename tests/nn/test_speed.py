@@ -5,9 +5,9 @@ import os
 import numpy as np
 import polars as pl
 
-from casmi.cache import file_arrays, page_spans, read_ahead
-from casmi.molstore import MolStore, mol_cache
-from casmi.training import Waited
+from casmi.core.cache import file_arrays, page_spans, read_ahead
+from casmi.core.molstore import MolStore, mol_cache
+from casmi.nn.training import Waited
 
 SMILES = ["CCO", "c1ccccc1O", "CC(=O)O", "CCN", "O=C(O)c1ccccc1", "not a smiles", "CCCCCC", "CC(C)Cc1ccc(cc1)C(C)C(=O)O"]
 
@@ -83,7 +83,7 @@ def test_store_read_ahead_leaves_the_records_as_they_are():
 
 
 def test_waited_sums_the_time_spent_waiting_for_items(monkeypatch):
-    import casmi.training as training
+    import casmi.nn.training as training
 
     clock = iter(range(100))
     monkeypatch.setattr(training.time, "perf_counter", lambda: 10.0 * next(clock))

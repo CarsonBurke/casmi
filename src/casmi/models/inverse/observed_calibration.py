@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.inverse import observed_calibration_atlas as source
-from casmi.inverse import observed_search_lattice as base
+from casmi.models.inverse import observed_calibration_atlas as source
+from casmi.models.inverse import observed_search_lattice as base
 
 GUARD = sum(1 << (13 * k + 12) for k in range(4))
 STEP = 128

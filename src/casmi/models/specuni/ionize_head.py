@@ -7,7 +7,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.ionize.model import (
+from casmi.models.ionize.model import (
     N_CONT,
     N_PRESENCE,
     PARAM_DIM,
@@ -17,7 +17,7 @@ from casmi.ionize.model import (
     eval_step_curve_torch,
     student_t_log_prob,
 )
-from casmi.ionize.score import BagObservation
+from casmi.models.ionize.score import BagObservation
 
 N_BAG_ION_FEATURES = 16
 

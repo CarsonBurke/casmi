@@ -4,7 +4,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.roster import GUARD, LEGACY, MEASURED, Sampler, window_masses, windows
+from casmi.pipeline.roster import GUARD, LEGACY, MEASURED, Sampler, window_masses, windows
 
 
 def test_windows_include_both_ends_and_empty_for_nan():
@@ -32,8 +32,8 @@ def test_window_masses_replace_flagged_bags_deterministically_per_epoch():
 
 
 def test_prior_mask_matches_key_ids():
-    from casmi.aligned.pack import key_ids
-    from casmi.roster.build import _prior_mask
+    from casmi.models.aligned.pack import key_ids
+    from casmi.pipeline.roster.build import _prior_mask
 
     keys = pl.Series(["AAAAAAAAAAAAAA", "BQJCRHHNABKAKU", "ZZZZZZZZZZZZZZ"])
     prior = np.sort(key_ids(keys[[0, 2]]))
@@ -83,7 +83,7 @@ def test_sampler_rejects_unknown_scope():
 
 
 def test_catalogue_in_library_follows_the_bag_not_the_row():
-    from casmi.roster import LIBRARY, LIBRARY_PANEL, LIBRARY_TRAIN, Roster
+    from casmi.pipeline.roster import LIBRARY, LIBRARY_PANEL, LIBRARY_TRAIN, Roster
 
     roles = np.zeros(10, np.uint16)
     roles[[0, 1]] = LIBRARY | LIBRARY_TRAIN
@@ -107,7 +107,7 @@ def test_catalogue_in_library_follows_the_bag_not_the_row():
 
 
 def test_default_negatives_allow_held_structures_but_not_the_embargo():
-    from casmi.roster import C3_ABSENT, EMBARGO, HELD_EXCLUDE, TRAIN_EXCLUDE
+    from casmi.pipeline.roster import C3_ABSENT, EMBARGO, HELD_EXCLUDE, TRAIN_EXCLUDE
 
     assert TRAIN_EXCLUDE & (GUARD | LEGACY) == 0
     assert TRAIN_EXCLUDE & EMBARGO and TRAIN_EXCLUDE & C3_ABSENT
@@ -115,7 +115,7 @@ def test_default_negatives_allow_held_structures_but_not_the_embargo():
 
 
 def test_seed_ranges_match_served_find_seeds_tolerance():
-    from casmi.roster import seed_ranges
+    from casmi.pipeline.roster import seed_ranges
 
     seeds = np.array([90.0, 99.9988, 99.999, 100.0, 100.0011, 100.0012, 110.0])
     lo, hi = seed_ranges(seeds, np.array([114.0, np.nan]), 14.0)
@@ -124,9 +124,9 @@ def test_seed_ranges_match_served_find_seeds_tolerance():
 
 
 def test_edit_routes_read_the_seed_csr_and_drop_c3_seeds(tmp_path):
-    from casmi.generate.edits import EDITS
-    from casmi.roster import C3_ABSENT, Roster
-    from casmi.roster.build import _heap
+    from casmi.models.generate.edits import EDITS
+    from casmi.pipeline.roster import C3_ABSENT, Roster
+    from casmi.pipeline.roster.build import _heap
 
     n_e = len(EDITS)
     e0 = 0
@@ -187,9 +187,9 @@ def test_edit_routes_read_the_seed_csr_and_drop_c3_seeds(tmp_path):
 def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    import casmi.roster.build as build
-    from casmi.generate.edits import EDITS, apply_edit
-    from casmi.roster import Roster
+    import casmi.pipeline.roster.build as build
+    from casmi.models.generate.edits import EDITS, apply_edit
+    from casmi.pipeline.roster import Roster
 
     smiles = ["CCO", "c1ccccc1O", "CC(=O)O"]
     from rdkit.Chem import MolFromSmiles
@@ -203,8 +203,8 @@ def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
         "seed").with_columns(seed_row=pl.lit(-1, pl.Int64))
     monkeypatch.setattr(build, "edit_seeds", lambda: seeds)
     monkeypatch.setattr(build, "EDIT_SLICE", 1)
-    monkeypatch.setattr("casmi.generate.pipeline.EDIT_CACHE", tmp_path / "cache/edits")
-    monkeypatch.setattr("casmi.generate.pipeline.IDENTITY_CACHE", tmp_path / "cache/identities")
+    monkeypatch.setattr("casmi.models.generate.pipeline.EDIT_CACHE", tmp_path / "cache/edits")
+    monkeypatch.setattr("casmi.models.generate.pipeline.IDENTITY_CACHE", tmp_path / "cache/identities")
     monkeypatch.setattr(build, "c3_exclusions", lambda out, s, w: pl.DataFrame(
         {"qid": [], "seed": []}, schema={"qid": pl.Int64, "seed": pl.UInt32}).write_parquet(
         out / "edits/c3_excluded.parquet") or 0)
@@ -253,8 +253,8 @@ def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
 
 
 def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatch):
-    from casmi.roster import LIBRARY_PANEL, Roster
-    from casmi.roster.build import ORIGIN_CATALOGUE, ORIGIN_EDIT, ORIGIN_LIBRARY, ORIGIN_WRITE, bag_provenance
+    from casmi.pipeline.roster import LIBRARY_PANEL, Roster
+    from casmi.pipeline.roster.build import ORIGIN_CATALOGUE, ORIGIN_EDIT, ORIGIN_LIBRARY, ORIGIN_WRITE, bag_provenance
 
     roles = np.zeros(10, np.uint16)
     roles[5] = LIBRARY_PANEL
@@ -288,7 +288,7 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
                            "group": pl.Series([1, 1, 1, -1, -1], dtype=pl.Int32), "is_truth": [False] * 5,
                            "generator": ["w@abc"] * 5})
     std = {"c1ccccc1": "UHOVQNZJYSORNB", "OCC-best": "LIBONLYAAAAAAA"}
-    monkeypatch.setattr("casmi.roster.build._ik14", lambda smiles: [std.get(s) for s in smiles])
+    monkeypatch.setattr("casmi.pipeline.roster.build._ik14", lambda smiles: [std.get(s) for s in smiles])
     p = bag_provenance(r, 0, library, writes, generated, "deadbeef0000")
     got = {(row["cat_row"], row["ik14"] or row["smiles"]): row for row in p.iter_rows(named=True)}
     assert len(p) == 8, got.keys()
@@ -321,8 +321,8 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
 def test_panel_writes_keep_only_guard_clean_bags_of_the_panels(tmp_path):
     import json
 
-    from casmi.roster import Roster
-    from casmi.roster.build import panel_writes
+    from casmi.pipeline.roster import Roster
+    from casmi.pipeline.roster.build import panel_writes
 
     d = tmp_path / "writes/c2"
     d.mkdir(parents=True)

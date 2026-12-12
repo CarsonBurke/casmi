@@ -6,13 +6,13 @@ from dataclasses import replace
 import pytest
 import torch
 
-from casmi.forward.train import hidden_matrices
-from casmi.isoformer.backbone import BackboneOut
-from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
-from casmi.isoformer.loss import isoformer_loss, offdiag_gauge
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig, PeakBag
-from casmi.omni.contracts import EdgeTable, Units
-from casmi.training import EMA, ema_decay, lr_at, make_optimizers, set_lr_scale
+from casmi.models.forward.train import hidden_matrices
+from casmi.models.isoformer.backbone import BackboneOut
+from casmi.models.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
+from casmi.models.isoformer.loss import isoformer_loss, offdiag_gauge
+from casmi.models.isoformer.model import IsoFormer, IsoFormerConfig, PeakBag
+from casmi.models.omni.contracts import EdgeTable, Units
+from casmi.nn.training import EMA, ema_decay, lr_at, make_optimizers, set_lr_scale
 
 
 def _toy_inputs(
@@ -227,7 +227,7 @@ def test_library_donor_readout_stage2_warmstart_parity_and_effect():
 
 
 def test_score_table_rejects_unpermuted_proposal_on_perm_table(tmp_path):
-    from casmi.isoformer.eval import score_table
+    from casmi.models.isoformer.eval import score_table
 
     with pytest.raises(ValueError, match="non-permuted proposal"):
         score_table(
@@ -420,7 +420,7 @@ def test_loss_gauge_and_prior_cancellation():
     assert math.isclose(l_base.total.item(), l_zero.total.item(), rel_tol=1e-7)
     assert math.isclose(l_tg.total.item() - l_base.total.item(), 0.25 * 9.0, rel_tol=1e-5)
 
-    from casmi.isoformer.train_s3 import Stage3TrainConfig
+    from casmi.models.isoformer.train_s3 import Stage3TrainConfig
 
     s3_cfg = Stage3TrainConfig(r_only_weight=0.5, truth_gauge_weight=0.25)
     assert s3_cfg.r_only_weight == 0.5
@@ -527,7 +527,7 @@ def test_full_ctx_selection_exact_coverage():
     import numpy as np
     import polars as pl
 
-    from casmi.isoformer.eval import _build_full_ctx_selection
+    from casmi.models.isoformer.eval import _build_full_ctx_selection
 
     q0 = pl.DataFrame({
         "orig_idx": np.arange(102, dtype=np.uint32),
@@ -567,7 +567,7 @@ def _toy_stage2_inputs(
     d_row: int = 16,
     seed: int = 5,
 ) -> tuple[BackboneOut, PeakBag]:
-    from casmi.inverse.annotate import N_ANN, N_ELEMENTS
+    from casmi.models.inverse.annotate import N_ANN, N_ELEMENTS
 
     bb, bag = _toy_inputs(B_q=B_q, K=K, P=P, S_bag=S_bag, S_all=S_all, M=M, d_mol=d_mol, d_row=d_row, seed=seed)
     g = torch.Generator().manual_seed(seed + 100)
@@ -738,8 +738,8 @@ def test_stage2_equivariance_and_tail_decoy_immunity():
 def test_graph_adapter_bias_parity_and_l2sp():
     from types import SimpleNamespace
 
-    from casmi.forward.data import N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
-    from casmi.isoformer.model import GraphAdapter
+    from casmi.models.forward.data import N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
+    from casmi.models.isoformer.model import GraphAdapter
 
     g = torch.Generator().manual_seed(13)
     ga = GraphAdapter(d_mol=32, heads=4, layers=2, ffn_mult=4, dropout=0.0)
@@ -806,8 +806,8 @@ def test_adduct_carrier_array_is_1d_scalar_mass():
 
     import numpy as np
 
-    from casmi.inverse.annotate import ion_deltas
-    from casmi.isoformer.data import adduct_carrier_array
+    from casmi.models.inverse.annotate import ion_deltas
+    from casmi.models.isoformer.data import adduct_carrier_array
 
     fake_bb = SimpleNamespace(cfg=SimpleNamespace(adducts=("[M+H]+", "[M+Na]+", "[M-H]-", "[M+NH4]+")))
     arr = adduct_carrier_array(fake_bb)
@@ -821,7 +821,7 @@ def test_adduct_carrier_array_is_1d_scalar_mass():
 
 
 def test_stage2_fp16_no_overflow_and_sm75_fallback():
-    from casmi.isoformer.model import _can_flex, _neg_mask
+    from casmi.models.isoformer.model import _can_flex, _neg_mask
 
     assert _neg_mask(torch.float16) == -1e4
     assert _neg_mask(torch.bfloat16) == -1e9
@@ -857,8 +857,8 @@ def test_stage2_fp16_no_overflow_and_sm75_fallback():
 def test_stage3_warmstart_parity_invariances_and_loss():
     from dataclasses import replace as dc_replace
 
-    from casmi.isoformer.loss import stage3_bag_loss
-    from casmi.isoformer.model import p_absent_from_scores
+    from casmi.models.isoformer.loss import stage3_bag_loss
+    from casmi.models.isoformer.model import p_absent_from_scores
 
     bb, bag = _toy_stage2_inputs(B_q=3, K=10, P=8)
     g = torch.Generator().manual_seed(77)
@@ -946,7 +946,7 @@ def test_stage3_warmstart_parity_invariances_and_loss():
 def test_stage3_audit_ev_channels_blocks_degenerate_lib():
     import polars as pl
 
-    from casmi.isoformer.stage3_data import audit_ev_channels
+    from casmi.models.isoformer.stage3_data import audit_ev_channels
 
     df = pl.DataFrame({
         "is_true": [True] * 10 + [False] * 100,
@@ -961,7 +961,7 @@ def test_stage3_audit_ev_channels_blocks_degenerate_lib():
 
 
 def test_row_context_ignores_zero_padded_formula_mol():
-    from casmi.isoformer.model import RowContextBlock
+    from casmi.models.isoformer.model import RowContextBlock
 
     torch.manual_seed(123)
     M, F_live, F_pad, d = 6, 18, 200, 32
@@ -1003,7 +1003,7 @@ def test_row_context_ignores_zero_padded_formula_mol():
 def test_kaggle_union_ranks_all_readers_by_distinct_metric_keys():
     import polars as pl
 
-    from casmi.isoformer.kaggle_serve import READERS, slate
+    from casmi.models.isoformer.kaggle_serve import READERS, slate
 
     names = list("abcdefg")
     metric = ["A" * 14, "A" * 14, "C" * 14, "D" * 14, "E" * 14, "F" * 14, "G" * 14]
@@ -1022,8 +1022,8 @@ def test_kaggle_union_canonicalizes_only_drawings_within_a_shared_skeleton(monke
     import numpy as np
     import polars as pl
 
-    from casmi import chem
-    from casmi.isoformer.kaggle_serve import READERS, slate
+    from casmi.core import chem
+    from casmi.models.isoformer.kaggle_serve import READERS, slate
 
     rows = pl.DataFrame({"qid": [1, 1, 1, 1], "ik14": list("abcd"), "smiles": ["A", "B", "C", "D"],
                          **{channel: [4., 3., 2., 1.] for channel in READERS}})
@@ -1044,7 +1044,7 @@ def test_kaggle_union_canonicalizes_only_drawings_within_a_shared_skeleton(monke
 def test_gpumatch_to_isoformer_mol_swap_equivariance():
     from types import SimpleNamespace
 
-    from casmi.e2s.gpumatch import _rows as gpumatch_rows
+    from casmi.models.e2s.gpumatch import _rows as gpumatch_rows
 
     torch.manual_seed(7)
     U, S, R, Q = 64, 4, 32, 16
@@ -1096,7 +1096,7 @@ def test_gpumatch_to_isoformer_mol_swap_equivariance():
     assert int(x0["formula_valid"].sum().item()) == 7
     assert (x0["formula_mol"][7:] == 0).all()
 
-    from casmi.isoformer.model import RowContextBlock
+    from casmi.models.isoformer.model import RowContextBlock
 
     rc = RowContextBlock(d_row, heads=4, n_slots=4, dropout=0.0).eval()
     _randomize_zero_inits(rc)
@@ -1110,8 +1110,8 @@ def test_gpumatch_to_isoformer_mol_swap_equivariance():
 def test_shuffle_unit_stream_candidates_preserves_truth():
     import numpy as np
 
-    from casmi.isoformer.train import shuffle_unit_stream_candidates
-    from casmi.omni.data import UnitStream
+    from casmi.models.isoformer.train import shuffle_unit_stream_candidates
+    from casmi.models.omni.data import UnitStream
 
     n_u, K_m, C = 8, 2, 16
     group = np.arange(n_u, dtype=np.int64)
@@ -1139,7 +1139,7 @@ def test_h1_report_counts_fully_and_partly_unscored_truths_as_misses(tmp_path, c
 
     import polars as pl
 
-    from casmi.isoformer.eval import report_h1
+    from casmi.models.isoformer.eval import report_h1
 
     candidates = pl.DataFrame({
         "bag_id": [0, 0, 1, 1], "qid": [1, 1, 2, 2],
@@ -1167,7 +1167,7 @@ def test_h1_report_counts_fully_and_partly_unscored_truths_as_misses(tmp_path, c
 
 
 def test_r_only_weight_gauge_invariance_and_gradient_under_saturated_ll():
-    from casmi.isoformer.loss import stage3_bag_loss
+    from casmi.models.isoformer.loss import stage3_bag_loss
 
     U, K, C = 2, 3, 6
     g = torch.Generator().manual_seed(13)
@@ -1232,7 +1232,7 @@ def test_r_only_weight_gauge_invariance_and_gradient_under_saturated_ll():
 def test_unit_batch_dataset_accepts_shuffle_cands():
     import inspect
 
-    from casmi.isoformer.train import UnitBatchDataset
+    from casmi.models.isoformer.train import UnitBatchDataset
 
     sig = inspect.signature(UnitBatchDataset.__init__)
     assert "shuffle_cands" in sig.parameters

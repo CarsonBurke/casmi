@@ -8,7 +8,7 @@ from numba import njit, prange
 from rdkit import Chem, rdBase
 from rdkit.Chem import rdMolDescriptors
 
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS, metric_key_mol, parse_formula
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS, metric_key_mol, parse_formula
 
 _PERIODIC = Chem.GetPeriodicTable()
 _ATOMIC = tuple(_PERIODIC.GetAtomicNumber(symbol) for symbol in ELEMENTS)

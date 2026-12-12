@@ -4,7 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
-from casmi.inverse import cleavage_features, trajectory_site
+from casmi.models.inverse import cleavage_features, trajectory_site
 
 
 @triton.jit

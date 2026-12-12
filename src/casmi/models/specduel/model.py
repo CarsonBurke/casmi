@@ -7,14 +7,14 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.e2s.gpumatch import columns, expand, item_mz, segments
-from casmi.forward.data import ITEMS, N_PEAK_FEATURES
-from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardModel, scatter_lse
-from casmi.kernels.gather import gather as safe_gather
-from casmi.kernels.gather import segment_pool as safe_segment_pool
-from casmi.kernels.match_lik import match_likelihood
-from casmi.spectra import MAX_CE_VALUES
-from casmi.specduel.wl import (
+from casmi.models.e2s.gpumatch import columns, expand, item_mz, segments
+from casmi.models.forward.data import ITEMS, N_PEAK_FEATURES
+from casmi.models.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardModel, scatter_lse
+from casmi.models.kernels.gather import gather as safe_gather
+from casmi.models.kernels.gather import segment_pool as safe_segment_pool
+from casmi.models.kernels.match_lik import match_likelihood
+from casmi.core.spectra import MAX_CE_VALUES
+from casmi.models.specduel.wl import (
     N_WL_FEATURES,
     compute_wl_hashes,
     project_fragment_uniqueness,

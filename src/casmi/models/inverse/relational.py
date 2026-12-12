@@ -6,7 +6,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from casmi.inverse import rel_pool
+from casmi.models.inverse import rel_pool
 
 VOCAB = 16384
 CHANNELS = 16

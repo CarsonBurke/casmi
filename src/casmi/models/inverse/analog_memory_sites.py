@@ -5,9 +5,9 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit, prange
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS
-from casmi.inverse.analog_memory import KEEP, PEAKS, ref
-from casmi.inverse.analog_memory_local import Graphs, _agreement, _pairs
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS
+from casmi.models.inverse.analog_memory import KEEP, PEAKS, ref
+from casmi.models.inverse.analog_memory_local import Graphs, _agreement, _pairs
 
 ATOMS = 128
 H = ELEMENT_INDEX["H"]

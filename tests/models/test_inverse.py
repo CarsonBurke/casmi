@@ -10,9 +10,9 @@ import torch.nn.functional as F
 from inverse_toys import SMILES, ToySpectra, fp_store
 from rdkit import Chem
 
-from casmi.chem import ELEMENTS, MONOISOTOPIC, PROTON, formula_vector, parse_formula
-from casmi.forward.data import N_BOND_CODES, NO_BOND, SPD_GLOBAL_IN, SPD_GLOBAL_OUT, SPD_MASKED, SPD_SELF
-from casmi.inverse.annotate import (
+from casmi.core.chem import ELEMENTS, MONOISOTOPIC, PROTON, formula_vector, parse_formula
+from casmi.models.forward.data import N_BOND_CODES, NO_BOND, SPD_GLOBAL_IN, SPD_GLOBAL_OUT, SPD_MASKED, SPD_SELF
+from casmi.models.inverse.annotate import (
     A_ERR,
     A_KIND,
     A_MATCHED,
@@ -22,7 +22,7 @@ from casmi.inverse.annotate import (
     annotate,
     ion_deltas,
 )
-from casmi.inverse.data import (
+from casmi.models.inverse.data import (
     FingerprintRows,
     FingerprintStore,
     InverseShape,
@@ -34,16 +34,16 @@ from casmi.inverse.data import (
     spectrum_peaks,
     spectrum_sizes,
 )
-from casmi.inverse.model import (
+from casmi.models.inverse.model import (
     FP_DIM,
     InverseConfig,
     InverseModel,
     fingerprint_matrix,
     hidden_matrices,
 )
-from casmi.molgraph import GraphStore, encode, graph_pairs, pack_graphs, reset_graphs
-from casmi.spectra import LIB_INDEX, MAX_CE_VALUES
-from casmi.transformer import TransformerBlock
+from casmi.core.molgraph import GraphStore, encode, graph_pairs, pack_graphs, reset_graphs
+from casmi.core.spectra import LIB_INDEX, MAX_CE_VALUES
+from casmi.nn.transformer import TransformerBlock
 
 SMILES_FORMULAS = np.stack([formula_vector(parse_formula(f)) for f in
                             ("C2H6O", "C6H6O", "C2H4O2", "C2H7N", "C7H6O2", "C", "C6H14")])
@@ -267,9 +267,9 @@ def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0
                           ("normuon", True, 2, 0), ("normuon", True, 2, 32)])
 def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimizer, joint, fragment_cuts,
                                           fragment_alternatives):
-    from casmi.cuda_graph import GraphedForward, StaticBatch
-    from casmi.inverse.train import ContrastiveStep, InverseTrainConfig, contrastive_loss, stats_names
-    from casmi.training import EMA, make_optimizers, set_lr_scale
+    from casmi.nn.cuda_graph import GraphedForward, StaticBatch
+    from casmi.models.inverse.train import ContrastiveStep, InverseTrainConfig, contrastive_loss, stats_names
+    from casmi.nn.training import EMA, make_optimizers, set_lr_scale
 
     shape, bufs = _toy_batches(store, graphs, joint, 3, np.random.default_rng(2), fragment_cuts, fragment_alternatives)
     model_cfg = InverseConfig(**TOY, dropout=0.0, **(JOINT if joint else {}), fragment_cuts=fragment_cuts,
@@ -308,9 +308,9 @@ def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimiz
 
 @pytest.mark.gpu
 def test_dropout_masks_change_between_replays(store, deterministic):
-    from casmi.cuda_graph import StaticBatch
-    from casmi.inverse.train import ContrastiveStep, InverseTrainConfig, contrastive_loss
-    from casmi.training import make_optimizers, set_lr_scale
+    from casmi.nn.cuda_graph import StaticBatch
+    from casmi.models.inverse.train import ContrastiveStep, InverseTrainConfig, contrastive_loss
+    from casmi.nn.training import make_optimizers, set_lr_scale
 
     spectra = ToySpectra(3, np.random.default_rng(1))
     shape = InverseShape(spectra=3, rows=2, row_len=40, peaks=32, mols=7, entries=2048, ce_values=MAX_CE_VALUES)
@@ -428,7 +428,7 @@ def test_annotation_equals_brute_force():
 
 
 def test_joint_loss_layout():
-    from casmi.inverse.train import contrastive_loss
+    from casmi.models.inverse.train import contrastive_loss
 
     torch.manual_seed(0)
     B, C = 3, 4
@@ -500,11 +500,11 @@ def test_peak_dropout_keeps_the_base_peak_and_matches_capacity_sizes():
 def test_joint_scoring_matches_the_training_forward(graphs, monkeypatch, fragment_cuts):
     import polars as pl
 
-    import casmi.inverse.score as score
-    from casmi.inverse.annotate import formula_counts
-    from casmi.inverse.data import fp_cache
-    from casmi.inverse.score import score_candidates
-    from casmi.molgraph import graph_cache
+    import casmi.models.inverse.score as score
+    from casmi.models.inverse.annotate import formula_counts
+    from casmi.models.inverse.data import fp_cache
+    from casmi.models.inverse.score import score_candidates
+    from casmi.core.molgraph import graph_cache
 
     torch.manual_seed(0)
     model = InverseModel(InverseConfig(**TOY, dropout=0.0, zero_init=False, **JOINT, fragment_cuts=fragment_cuts)).cuda().eval()
@@ -543,7 +543,7 @@ def test_joint_scoring_matches_the_training_forward(graphs, monkeypatch, fragmen
 
 
 def test_batched_annotation_equals_per_spectrum():
-    from casmi.inverse.annotate import annotate_keys, annotate_spectrum, formula_counts
+    from casmi.models.inverse.annotate import annotate_keys, annotate_spectrum, formula_counts
 
     rng = np.random.default_rng(4)
     formulas = formula_counts(["C5H9NO2S", "C7H6O2", "C2H6O", "C10H16N5O13P3"])
@@ -566,7 +566,7 @@ def test_batched_annotation_equals_per_spectrum():
 
 
 def test_cross_annotations_follow_each_slot_formula(store):
-    from casmi.inverse.annotate import KIND_PRECURSOR, annotate_spectrum
+    from casmi.models.inverse.annotate import KIND_PRECURSOR, annotate_spectrum
 
     spectra = ToySpectra(1, np.random.default_rng(3))
     spectra.adduct_id[:] = 0
@@ -580,7 +580,7 @@ def test_cross_annotations_follow_each_slot_formula(store):
     q = int(v["x_len"][0])
     for c, r in enumerate(rows):
         m, i = spectrum_peaks(spectra, 0, 32)
-        from casmi.inverse.data import cross_top
+        from casmi.models.inverse.data import cross_top
 
         want = np.zeros((q, N_ANN), np.int16)
         annotate_spectrum(SMILES_FORMULAS[r].astype(np.int64), float(spectra.precursor_mz[0]), m[cross_top(i, 8)],
@@ -593,7 +593,7 @@ def test_cross_annotations_follow_each_slot_formula(store):
 
 
 def test_foreign_windows_sample_other_formulas_within_the_window():
-    from casmi.data.foreign import sample_windows
+    from casmi.core.data.foreign import sample_windows
 
     rng = np.random.default_rng(0)
     mono = np.sort(rng.uniform(100, 101, 20000))
@@ -607,7 +607,7 @@ def test_foreign_windows_sample_other_formulas_within_the_window():
 
 
 def test_batches_put_hard_decoys_first_and_downsample_e180():
-    from casmi.inverse.train import DECOY, HARD, OWNER, ContrastiveBatches, InverseTrainConfig
+    from casmi.models.inverse.train import DECOY, HARD, OWNER, ContrastiveBatches, InverseTrainConfig
 
     hashes = [np.arange(6), 1000 * np.repeat(np.arange(6), 20) + np.tile(np.arange(20), 6), np.zeros(0, np.int64),
               1000 * np.repeat(np.arange(6), 10) + np.tile(np.r_[0:3, 500:507], 6)]
@@ -633,7 +633,7 @@ def test_batches_put_hard_decoys_first_and_downsample_e180():
 
 
 def test_matched_negatives_share_formula_and_acquisition_domain():
-    from casmi.inverse.train import DECOY, OWNER, ContrastiveBatches, InverseTrainConfig, MatchedPools
+    from casmi.models.inverse.train import DECOY, OWNER, ContrastiveBatches, InverseTrainConfig, MatchedPools
 
     formula = np.repeat(np.array([[6, 12], [7, 14]], np.int16), 4, 0)
     groups = {m: np.array([2 * m, 2 * m + 1]) for m in range(8)}
@@ -670,8 +670,8 @@ def _graph_store(smiles: list[str]) -> GraphStore:
 
 
 def test_fragments_equal_the_reference_enumeration():
-    from casmi.fragments import fragment, mol_graph
-    from casmi.inverse.fragments import molecule_fragments
+    from casmi.core.fragments import fragment, mol_graph
+    from casmi.models.inverse.fragments import molecule_fragments
 
     store = _graph_store(FRAGMENT_SMILES)
     for cuts in (1, 2):
@@ -686,8 +686,8 @@ def test_fragments_equal_the_reference_enumeration():
 
 
 def test_fragment_matches_equal_brute_force():
-    from casmi.inverse.annotate import TOL_ABS, TOL_PPM
-    from casmi.inverse.fragments import (
+    from casmi.models.inverse.annotate import TOL_ABS, TOL_PPM
+    from casmi.models.inverse.fragments import (
         MAX_DH,
         N_FRAGMENT_STATS,
         fragment_code,
@@ -737,9 +737,9 @@ def test_fragment_matches_equal_brute_force():
 
 
 def test_fragment_atoms_expand_the_masks():
-    from casmi.inverse.data import _scatter_fragment_atoms
-    from casmi.inverse.fragments import unpack_atoms
-    from casmi.inverse.model import fragment_atoms
+    from casmi.models.inverse.data import _scatter_fragment_atoms
+    from casmi.models.inverse.fragments import unpack_atoms
+    from casmi.models.inverse.model import fragment_atoms
 
     rng = np.random.default_rng(1)
     words = rng.integers(0, 2**63, (5, 7, 2), dtype=np.uint64) | (rng.integers(0, 2, (5, 7, 2), dtype=np.uint64) << np.uint64(63))
@@ -756,7 +756,7 @@ def test_fragment_atoms_expand_the_masks():
 
 
 def plant_fragment_ions(spectra, s: int, smiles: str, k: int, rng) -> None:
-    from casmi.inverse.fragments import molecule_fragments
+    from casmi.models.inverse.fragments import molecule_fragments
 
     off, masses, cuts, _ = molecule_fragments(*_graph_store([smiles]).gather(np.array([0])), 1)
     spectra.adduct_id[s] = 0
@@ -768,8 +768,8 @@ def plant_fragment_ions(spectra, s: int, smiles: str, k: int, rng) -> None:
 
 
 def test_collated_fragment_evidence_is_each_slot_molecules(store, graphs):
-    from casmi.inverse.data import cross_top
-    from casmi.inverse.fragments import match_fragments, molecule_fragments, unpack_atoms
+    from casmi.models.inverse.data import cross_top
+    from casmi.models.inverse.fragments import match_fragments, molecule_fragments, unpack_atoms
 
     rng = np.random.default_rng(2)
     spectra = ToySpectra(2, rng)
@@ -799,7 +799,7 @@ def test_collated_fragment_evidence_is_each_slot_molecules(store, graphs):
 
 
 def test_batches_draw_switch_decoys_into_decoy_slots_and_only_when_configured():
-    from casmi.inverse.train import DECOY, HARD, OWNER, SWITCH, ContrastiveBatches, InverseTrainConfig
+    from casmi.models.inverse.train import DECOY, HARD, OWNER, SWITCH, ContrastiveBatches, InverseTrainConfig
 
     n = 4
     empty = np.zeros(0, np.int64)
@@ -841,8 +841,8 @@ def test_batches_draw_switch_decoys_into_decoy_slots_and_only_when_configured():
 def test_table_arrays_hash_a_keyless_row_by_its_smiles(tmp_path, monkeypatch):
     import polars as pl
 
-    from casmi.inverse import train
-    from casmi.inverse.data import key_hash
+    from casmi.models.inverse import train
+    from casmi.models.inverse.data import key_hash
 
     pl.DataFrame({"key": ["K1", None], "formula": ["C6H6", "C6H6"], "smiles": ["c1ccccc1", "C1=CC=CCC1"]}).write_parquet(
         tmp_path / "t.parquet")
@@ -853,7 +853,7 @@ def test_table_arrays_hash_a_keyless_row_by_its_smiles(tmp_path, monkeypatch):
 
 
 def test_bit_head_reads_each_spectrum_structures_bits_and_starts_at_the_prior():
-    from casmi.inverse.objectives import BitHead
+    from casmi.models.inverse.objectives import BitHead
 
     rng = np.random.default_rng(0)
     bits = rng.random((5, 64)) < np.linspace(0.05, 0.9, 64)
@@ -881,8 +881,8 @@ def test_bit_head_reads_each_spectrum_structures_bits_and_starts_at_the_prior():
 
 
 def test_with_bit_head_adds_the_weighted_head_loss_on_counted_spectra():
-    from casmi.inverse.objectives import BitHead
-    from casmi.inverse.train import with_bit_head
+    from casmi.models.inverse.objectives import BitHead
+    from casmi.models.inverse.train import with_bit_head
 
     B, C = 3, 4
     out = {"spec": torch.randn(B, 8), "mol": torch.randn(B * C + 1, 8)}

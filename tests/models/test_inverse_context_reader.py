@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from casmi.inverse import context_reader as model
-from casmi.inverse.cleavage_pack import Batch
+from casmi.models.inverse import context_reader as model
+from casmi.models.inverse.cleavage_pack import Batch
 
 
 def example():

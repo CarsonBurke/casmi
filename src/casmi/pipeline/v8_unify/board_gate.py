@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.specworld.data import check_unsealed
-from casmi.v8_unify.replay import SWAPGUARD_PERM_CAP, SWAPGUARD_RHO_CAP, paired_family_bootstrap
+from casmi.models.specworld.data import check_unsealed
+from casmi.pipeline.v8_unify.replay import SWAPGUARD_PERM_CAP, SWAPGUARD_RHO_CAP, paired_family_bootstrap
 
 PROTOCOL_CELLS_REL = Path("tmp/kaggle_v8_20261128/protocol_panel/w1_protocol_cells.parquet")
 

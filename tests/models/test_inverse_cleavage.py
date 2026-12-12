@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from casmi.inverse import cleavage
-from casmi.inverse.cleavage_pack import Batch
+from casmi.models.inverse import cleavage
+from casmi.models.inverse.cleavage_pack import Batch
 
 
 def example():

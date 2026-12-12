@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.generate.edits import EDITS, _terminal_group_atoms, apply_edit
+from casmi.models.generate.edits import EDITS, _terminal_group_atoms, apply_edit
 
 MAX_GROUP = 64
 RING_REACH = 3

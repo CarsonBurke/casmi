@@ -4,9 +4,9 @@ from typing import NamedTuple
 
 import numpy as np
 
-from casmi.chem import ELEMENT_MASSES, parse_adduct
-from casmi.inverse import local_transduction as grammar
-from casmi.inverse import observed_search as search
+from casmi.core.chem import ELEMENT_MASSES, parse_adduct
+from casmi.models.inverse import local_transduction as grammar
+from casmi.models.inverse import observed_search as search
 
 
 class Moves(NamedTuple):

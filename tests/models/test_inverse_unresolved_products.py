@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from casmi.inverse import ion_hazard
-from casmi.inverse import unresolved_products as u
+from casmi.models.inverse import ion_hazard
+from casmi.models.inverse import unresolved_products as u
 
 
 def example():

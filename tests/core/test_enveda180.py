@@ -6,10 +6,10 @@ from rdkit import Chem
 from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.chem import parse_adduct
-from casmi.data.domains import instrument_domain
-from casmi.data.enveda180 import INSTRUMENT, LIB, LICENSE, formula_adduct, normalized_smiles, read_release
-from casmi.data.massbank import ion_mode_consistent
+from casmi.core.chem import parse_adduct
+from casmi.core.data.domains import instrument_domain
+from casmi.core.data.enveda180 import INSTRUMENT, LIB, LICENSE, formula_adduct, normalized_smiles, read_release
+from casmi.core.data.massbank import ion_mode_consistent
 
 SULFOXIDE, AMIDE = "C[S@](=O)C1=CC=CC=C1", "CC(=O)NC1=CC=CC=C1"
 PEAKS = ((65.039, 10544.0), (77.0386, 900559.0), (109.0107, 195974.0))

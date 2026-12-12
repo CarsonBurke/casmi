@@ -20,10 +20,10 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.autocull import AutoCullHook, CullDecision, MetricSpec
-from casmi.checkpoint import Checkpointer, save_atomic
-from casmi.config import parse_config
-from casmi.cuda_graph import (
+from casmi.nn.autocull import AutoCullHook, CullDecision, MetricSpec
+from casmi.nn.checkpoint import Checkpointer, save_atomic
+from casmi.core.config import parse_config
+from casmi.nn.cuda_graph import (
     GraphedForward,
     GraphedStep,
     StaticBatch,
@@ -32,8 +32,8 @@ from casmi.cuda_graph import (
     use_blocking_sync,
     use_expandable_segments,
 )
-from casmi.forward.likelihood import scatter_lse
-from casmi.holdout import (
+from casmi.models.forward.likelihood import scatter_lse
+from casmi.core.holdout import (
     STRUCTURES,
     binding_changes,
     initialised_binding,
@@ -41,10 +41,10 @@ from casmi.holdout import (
     resolve,
     split_binding,
 )
-from casmi.input_digest import InputDigest, plan_key
-from casmi.inverse.annotate import N_ELEMENTS, formula_counts
-from casmi.inverse.collate import DeviceCollator, HostCollator, MoleculeStore, SpectrumSide
-from casmi.inverse.data import (
+from casmi.nn.input_digest import InputDigest, plan_key
+from casmi.models.inverse.annotate import N_ELEMENTS, formula_counts
+from casmi.models.inverse.collate import DeviceCollator, HostCollator, MoleculeStore, SpectrumSide
+from casmi.models.inverse.data import (
     FingerprintRows,
     FingerprintStore,
     InverseShape,
@@ -52,14 +52,14 @@ from casmi.inverse.data import (
     key_hash,
     pack_first_fit,
 )
-from casmi.inverse.model import FP_DIM, GraphTower, InverseConfig, InverseModel, SpectrumEncoder
-from casmi.inverse.objectives import SUPERVISED_STATS, BitHead, SIGReg, supervised_contrastive_loss
-from casmi.inverse.regularization import make_inverse_optimizers
-from casmi.molgraph import GraphStore, graph_cache
-from casmi.receipt import differences, file_digest
-from casmi.spectra import LIB_INDEX, LIBS, MAX_CE_VALUES, SpectrumStore
-from casmi.tb import SummaryWriter
-from casmi.training import (
+from casmi.models.inverse.model import FP_DIM, GraphTower, InverseConfig, InverseModel, SpectrumEncoder
+from casmi.models.inverse.objectives import SUPERVISED_STATS, BitHead, SIGReg, supervised_contrastive_loss
+from casmi.models.inverse.regularization import make_inverse_optimizers
+from casmi.core.molgraph import GraphStore, graph_cache
+from casmi.core.receipt import differences, file_digest
+from casmi.core.spectra import LIB_INDEX, LIBS, MAX_CE_VALUES, SpectrumStore
+from casmi.nn.tb import SummaryWriter
+from casmi.nn.training import (
     EMA,
     SCHEDULES,
     GradNorms,
@@ -301,8 +301,8 @@ def owner_ranges(mol_id: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def table_arrays(table: Path, cache) -> dict[str, np.ndarray]:
-    from casmi.cache import file_arrays
-    from casmi.inverse.annotate import ELEMENTS
+    from casmi.core.cache import file_arrays
+    from casmi.models.inverse.annotate import ELEMENTS
 
     def compute() -> dict[str, np.ndarray]:
         t = pl.read_parquet(table, columns=["key", "formula", "smiles"])
@@ -372,7 +372,7 @@ class MoleculeData:
         self.decoy_ok, self.foreign_ok, self.hard_ok = self.ok[DECOY], self.ok[FOREIGN], self.ok[HARD]
         self.selection_ok = list(self.usable)
         if negative_exclusions:
-            from casmi.inverse.provenance import negative_masks_and_selection
+            from casmi.models.inverse.provenance import negative_masks_and_selection
             names = {source: name for source, name in EXCLUSION_NAMES.items() if source in enabled}
             masks, selection = negative_masks_and_selection(
                 ROOT, Path(negative_exclusions), held_out,
@@ -804,7 +804,7 @@ def populations(cfg: InverseTrainConfig, spectra: SpectrumStore, *,
                 enabled_sources: tuple[int, ...] | None = None) -> tuple[MoleculeData, Populations]:
     splits = ROOT / cfg.splits
     if cfg.negative_exclusions:
-        from casmi.inverse.provenance import verify_corrected_splits
+        from casmi.models.inverse.provenance import verify_corrected_splits
         verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), splits)
     held_out = np.load(splits / "train_excluded_mols.npy")
     mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph", negative_exclusions=cfg.negative_exclusions,
@@ -831,7 +831,7 @@ def populations(cfg: InverseTrainConfig, spectra: SpectrumStore, *,
 def load_negative_plan(cfg: InverseTrainConfig, mols: MoleculeData,
                        groups: dict[int, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     path = ROOT / cfg.negative_plan
-    from casmi.inverse.provenance import file_digest as sha256
+    from casmi.models.inverse.provenance import file_digest as sha256
 
     if sha256(path) != cfg.negative_plan_sha256:
         raise ValueError(f"negative plan changed: {path}")
@@ -870,7 +870,7 @@ def load_negative_plan(cfg: InverseTrainConfig, mols: MoleculeData,
 def store_parts(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeData, pop: Populations,
                 build: bool = False, workers: int = 4,
                 negative_plan: tuple[np.ndarray, np.ndarray] | None = None):
-    from casmi.inverse.store import MoleculePart, SpectrumPart, SpectrumRecipe
+    from casmi.models.inverse.store import MoleculePart, SpectrumPart, SpectrumRecipe
 
     recipe = SpectrumRecipe.of(cfg)
     structures = ROOT / TABLES[OWNER]
@@ -1381,7 +1381,7 @@ def main(argv: list[str] | None = None) -> None:
     negative_plan = load_negative_plan(cfg, mols, groups) if cfg.negative_plan else None
     side, store = batch_stores(cfg, spectra, mols, pop, device, negative_plan)
     if lists:
-        from casmi.inverse import lists as list_objective
+        from casmi.models.inverse import lists as list_objective
         mol_ids = np.array(sorted(groups))
         weights = list_objective.anchor_weights(mol_ids, cfg, pop.e180_only, ROOT)
         ds = list_objective.ListBatches(groups, mols, spectra, cfg, cfg.seed, weights)
@@ -1396,7 +1396,7 @@ def main(argv: list[str] | None = None) -> None:
           f"({where(cfg.molecules_on_host)}), spectra {side.nbytes() / 2**30:.2f} GiB ({where(cfg.spectra_on_host)})",
           flush=True)
     if cfg.ranking_manifest:
-        from casmi.inverse.ranking import ShortlistEval
+        from casmi.models.inverse.ranking import ShortlistEval
         isomer_eval = ShortlistEval(Path(cfg.ranking_manifest), spectra, shape, cfg.workers)
     else:
         isomer_eval = IsomerEval(val, spectra.mol_id, mols, collator, cfg.val_spectra_per_mol, lib_id=spectra.lib_id,
@@ -1586,7 +1586,7 @@ def main(argv: list[str] | None = None) -> None:
         best = value
         save_atomic(candidate(kind, value, weights, selected_metrics), run / "best.pt")
         if selected_scores is not None:
-            from casmi.forward.ranking import query_ranks
+            from casmi.models.forward.ranking import query_ranks
             scores = isomer_eval.candidates.with_columns(pl.Series("joint_mean", selected_scores))
             ranks = query_ranks(isomer_eval.queries, isomer_eval.candidates, selected_scores)
             for name, frame in (("best_scores.parquet", scores), ("best_ranks.parquet", ranks)):

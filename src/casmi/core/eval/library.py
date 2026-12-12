@@ -6,10 +6,10 @@ import numpy as np
 import polars as pl
 from numba import njit, prange
 
-from casmi.data.library import reference_store
-from casmi.queries import read_queries
-from casmi.spectra import SpectrumStore
-from casmi.spectral import entropy_similarity
+from casmi.core.data.library import reference_store
+from casmi.core.queries import read_queries
+from casmi.core.spectra import SpectrumStore
+from casmi.core.spectral import entropy_similarity
 
 ROOT = Path(__file__).resolve().parents[4]
 

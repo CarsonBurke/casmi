@@ -7,10 +7,10 @@ from typing import NamedTuple
 
 import numpy as np
 
-from casmi import receipt
-from casmi.aligned.feedback_contract import require_digest
-from casmi.aligned.pack import ROLE_TRAIN, WriterPack
-from casmi.aligned.writer import N_ELEMENTS
+from casmi.core import receipt
+from casmi.models.aligned.feedback_contract import require_digest
+from casmi.models.aligned.pack import ROLE_TRAIN, WriterPack
+from casmi.models.aligned.writer import N_ELEMENTS
 
 ARMS = ("measured", "db", "mixed")
 FIT = 1

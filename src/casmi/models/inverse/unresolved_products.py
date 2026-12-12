@@ -6,7 +6,7 @@ from typing import NamedTuple
 import torch
 from torch import Tensor, nn
 
-from casmi.inverse import conditional_innovation, ion_hazard
+from casmi.models.inverse import conditional_innovation, ion_hazard
 
 ARMS = ("formula", "owner")
 

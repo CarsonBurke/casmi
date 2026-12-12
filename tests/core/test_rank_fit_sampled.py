@@ -3,9 +3,9 @@ import json
 import lightgbm as lgb
 import numpy as np
 
-from casmi import rank
-from casmi.ranker_artifact import RankerArtifact
-from casmi.receipt import file_digest
+from casmi.pipeline import rank
+from casmi.pipeline.ranker_artifact import RankerArtifact
+from casmi.core.receipt import file_digest
 
 
 def test_concurrent_sampled_folds_equal_sequential_fits(tmp_path):

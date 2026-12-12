@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.omni.contracts import QueryOut, Units
+from casmi.models.omni.contracts import QueryOut, Units
 
 
 class Inverse(nn.Module):

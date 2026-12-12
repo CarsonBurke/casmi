@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi.inverse import composition_condition as code
+from casmi.models.inverse import composition_condition as code
 
 
 def test_exact_changes_under_mixed_charges_and_absent_owners():

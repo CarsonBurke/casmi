@@ -6,9 +6,9 @@ import torch
 from test_joint_forward_pairformer_v33 import _make_joint_model
 from test_joint_forward_pairformer_v33 import toy_world as toy_world
 
-from casmi.v33 import inference, pass1
-from casmi.v33 import pass1_io as io
-from casmi.v33 import serve_pipeline as serve
+from casmi.models.v33 import inference, pass1
+from casmi.models.v33 import pass1_io as io
+from casmi.models.v33 import serve_pipeline as serve
 
 LIMITS = dict(max_slots=160_000, max_pairs=320_000, max_instances=2, sparse_reads=True)
 

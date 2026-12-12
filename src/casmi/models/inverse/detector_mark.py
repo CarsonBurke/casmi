@@ -1,7 +1,7 @@
 import torch
 from torch import nn
 
-from casmi.inverse import poly_hydrogen
+from casmi.models.inverse import poly_hydrogen
 
 LEVELS = 4
 ADDUCTS = 24

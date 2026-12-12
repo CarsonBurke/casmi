@@ -5,10 +5,10 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.chem import metric_key
-from casmi.generate import products as products_module
-from casmi.generate.exchange import normal
-from casmi.generate.products import (
+from casmi.core.chem import metric_key
+from casmi.models.generate import products as products_module
+from casmi.models.generate.exchange import normal
+from casmi.models.generate.products import (
     EXCHANGES,
     Generator,
     Order,
@@ -23,8 +23,8 @@ from casmi.generate.products import (
     skeleton_digest,
     skeleton_of,
 )
-from casmi.generate.reach import seed_graphs
-from casmi.structure.certify import certificate, csr
+from casmi.models.generate.reach import seed_graphs
+from casmi.core.structure.certify import certificate, csr
 
 VOCAB = {"CH3O": [("*OC", 2, 900)], "HO": [("*O", 1, 1000)], "CH3": [("*C", 1, 800)], "Cl": [("*Cl", 1, 50)]}
 RATES = Rates(["*O", "[H]*", "*Cl"], ["*OC", "*C", "*O"], np.array([.3, .01, .2], np.float32))

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from casmi import compile_cache as cc
+from casmi.core import compile_cache as cc
 
 
 def put(base: Path, rel: str, size: int, age_h: float) -> Path:
@@ -210,7 +210,7 @@ def test_the_audit_hook_stays_quiet_through_interpreter_shutdown():
     import subprocess
     import sys
 
-    code = ("import os\nimport casmi.compile_cache as m\nclass D:\n    def __del__(self, _ls=os.listdir):\n"
+    code = ("import os\nimport casmi.core.compile_cache as m\nclass D:\n    def __del__(self, _ls=os.listdir):\n"
             "        _ls('/')\nm._zz_keep = D()\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stderr == ""

@@ -6,14 +6,14 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.data.domains import DOMAIN_INDEX
-from casmi.e2s.kpack import canonical
-from casmi.forward.model import ForwardConfig
-from casmi.inverse.annotate import A_MATCHED, N_ANN
-from casmi.isoformer.backbone import extract_backbone
-from casmi.isoformer.data import PrecomputedBagCPU, build_peak_bag
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig
-from casmi.isoformer.tta import (
+from casmi.core.data.domains import DOMAIN_INDEX
+from casmi.models.e2s.kpack import canonical
+from casmi.models.forward.model import ForwardConfig
+from casmi.models.inverse.annotate import A_MATCHED, N_ANN
+from casmi.models.isoformer.backbone import extract_backbone
+from casmi.models.isoformer.data import PrecomputedBagCPU, build_peak_bag
+from casmi.models.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.models.isoformer.tta import (
     E2EViewSpec,
     capture_stock_anchor,
     compute_dead_scan_mask,
@@ -28,9 +28,9 @@ from casmi.isoformer.tta import (
     transform_grass_peaks,
     z_standardize_bag,
 )
-from casmi.omni.contracts import OmniShape
-from casmi.omni.model import OmniConfig, OmniModel
-from casmi.spectra import MAX_CE_VALUES
+from casmi.models.omni.contracts import OmniShape
+from casmi.models.omni.model import OmniConfig, OmniModel
+from casmi.core.spectra import MAX_CE_VALUES
 
 
 def _make_tiny_e2e_fixture(seed: int = 0):
@@ -127,7 +127,7 @@ def _make_tiny_e2e_fixture(seed: int = 0):
         )
     )
     layout, total_bytes = sh.layout()
-    from casmi.batchbuf import views
+    from casmi.nn.batchbuf import views
 
     buf = torch.zeros(total_bytes, dtype=torch.uint8)
     v = views(buf, layout)
@@ -221,7 +221,7 @@ def _make_tiny_e2e_fixture(seed: int = 0):
             v["i_nll"][idx] = 1
             idx += 1
 
-    from casmi.isoformer.data import precompute_peak_bag_cpu
+    from casmi.models.isoformer.data import precompute_peak_bag_cpu
 
     pre = precompute_peak_bag_cpu(buf, sh, p_max=icfg.p_max, s_max=icfg.s_max, compute_ann=False, layout=layout)
     return net, model, buf, v, sh, pre
@@ -278,8 +278,8 @@ def test_candidate_permutation_invariance_end_to_end():
     hits = 16
     perm = [2, 0, 3, 1]
 
-    from casmi.batchbuf import views
-    from casmi.isoformer.data import precompute_peak_bag_cpu
+    from casmi.nn.batchbuf import views
+    from casmi.models.isoformer.data import precompute_peak_bag_cpu
 
     buf_p = buf.clone()
     layout = sh.layout()[0]
@@ -417,8 +417,8 @@ def test_ll_only_view_parity_and_invariance():
     assert torch.allclose(s_ll0, out_stock.score, atol=1e-5, rtol=1e-5)
 
     perm = [3, 1, 0, 2]
-    from casmi.batchbuf import views as bviews
-    from casmi.isoformer.data import precompute_peak_bag_cpu
+    from casmi.nn.batchbuf import views as bviews
+    from casmi.models.isoformer.data import precompute_peak_bag_cpu
 
     buf_p = buf.clone()
     layout = sh.layout()[0]
@@ -459,8 +459,8 @@ def test_score_e2e_tta_prod_v1_parity_and_invariance():
     assert torch.allclose(out_off.score, out_ref.score, atol=1e-5, rtol=1e-5)
 
     perm = [1, 3, 0, 2]
-    from casmi.batchbuf import views as bviews
-    from casmi.isoformer.data import precompute_peak_bag_cpu
+    from casmi.nn.batchbuf import views as bviews
+    from casmi.models.isoformer.data import precompute_peak_bag_cpu
 
     buf_p = buf.clone()
     layout = sh.layout()[0]
@@ -490,7 +490,7 @@ def test_score_e2e_tta_prod_v1_parity_and_invariance():
 
 
 def test_e2e_tta_zero_recompute_and_need_table_false_exact_parity(monkeypatch):
-    import casmi.isoformer.tta as iso_tta
+    import casmi.models.isoformer.tta as iso_tta
 
     net, model, _buf, v, sh, pre = _make_tiny_e2e_fixture(seed=41)
     hits = 16

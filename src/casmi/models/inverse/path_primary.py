@@ -6,7 +6,7 @@ import triton
 import triton.language as tl
 from torch import Tensor
 
-from casmi.inverse import cleavage, path_fused, path_kernels
+from casmi.models.inverse import cleavage, path_fused, path_kernels
 
 
 @triton.jit

@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.inverse import conditional_residual as m
+from casmi.models.inverse import conditional_residual as m
 
 
 def test_binary_contexts_and_ion_multiplicity():

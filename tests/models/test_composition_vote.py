@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import composition_vote as vote
+from casmi.models.inverse import composition_vote as vote
 
 
 def sample():

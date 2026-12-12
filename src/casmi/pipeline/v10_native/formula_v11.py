@@ -9,15 +9,15 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.specworld.data import check_unsealed
-from casmi.v8_unify import assert_no_forbidden_features
-from casmi.v8_unify.formula_recall import (
+from casmi.models.specworld.data import check_unsealed
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
+from casmi.pipeline.v8_unify.formula_recall import (
     attach_formula_head_scores,
     load_formula_index,
     score_formula_head_blind,
     select_window_rescue_formulas,
 )
-from casmi.v8_unify.replay import resolve_metric_keys
+from casmi.pipeline.v8_unify.replay import resolve_metric_keys
 
 
 @dataclass(frozen=True)
@@ -78,7 +78,7 @@ def _fill_missing_formulas_by_smiles(slate: pl.DataFrame, *, workers: int = 1) -
         import multiprocessing as mp
         from concurrent.futures import ProcessPoolExecutor
 
-        from casmi import compile_cache
+        from casmi.core import compile_cache
 
         eff_w = max(1, min(int(workers), compile_cache.pool_size(int(workers))))
         step = max(128, -(-len(sm_list) // (4 * eff_w)))
@@ -162,7 +162,7 @@ def _upgrade_colliding_tilde_keys(
     )
     if surr_existing.is_empty():
         return work_slate
-    from casmi.chem import keys_sharing
+    from casmi.core.chem import keys_sharing
 
     shared = keys_sharing(
         surr_existing["smiles"].to_list(),
@@ -302,8 +302,8 @@ def build_rescued_slate_from_fh(
         and queries_df is not None
         and query_store is not None
     ):
-        import casmi.device as precision
-        import casmi.inverse.score as inv_score_mod
+        import casmi.core.device as precision
+        import casmi.models.inverse.score as inv_score_mod
 
         t_inv = time.monotonic()
         inv_dev = device if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -508,12 +508,12 @@ def run_v11_formula_head_and_rescue(
     force_fp16: bool = True,
     include_no_slate_queries: bool = False,
 ) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, str], dict]:
-    import casmi.device as precision
-    from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
-    from casmi.aligned.serve import query_rows
-    from casmi.aligned.writer import Writer, config_of
-    from casmi.denovo.tokens import Vocab
-    from casmi.spectra import SpectrumStore
+    import casmi.core.device as precision
+    from casmi.models.aligned.pack import PEAKS, PEAKS_LOSSLESS, Acquired
+    from casmi.models.aligned.serve import query_rows
+    from casmi.models.aligned.writer import Writer, config_of
+    from casmi.models.denovo.tokens import Vocab
+    from casmi.core.spectra import SpectrumStore
 
     t0 = time.monotonic()
     qstore = SpectrumStore(check_unsealed(query_store_dir))

@@ -9,9 +9,9 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.molstore import MolStore
-from casmi.optim import Muon
-from casmi.spectra import SpectrumStore
+from casmi.core.molstore import MolStore
+from casmi.nn.optim import Muon
+from casmi.core.spectra import SpectrumStore
 
 OPTIMIZERS = ("muon", "normuon")
 
@@ -207,7 +207,7 @@ def _ema_update(params: list[torch.Tensor], avg: list[torch.Tensor], weight: tor
 
 
 def _ema_update_fused():
-    from casmi.cuda_graph import compiled
+    from casmi.nn.cuda_graph import compiled
 
     return compiled(_ema_update, variants=1, fullgraph=True, options={"emulate_precision_casts": True})
 
@@ -331,7 +331,7 @@ class GraphedUpdate:
             if active and active == self._pattern:
                 norm = self._replay(active)
             elif active and self._pattern is None:
-                from casmi.cuda_graph import eager
+                from casmi.nn.cuda_graph import eager
 
                 self._warmup_stream = torch.cuda.Stream(device=self.params[0].device)
 
@@ -352,7 +352,7 @@ class GraphedUpdate:
     def _replay(self, active: tuple[int, ...]) -> torch.Tensor:
         grads = [self.params[i].grad for i in active]
         if self._graph is None:
-            from casmi.cuda_graph import capture
+            from casmi.nn.cuda_graph import capture
 
             self._grads = [torch.empty_like(g) for g in grads]
             torch._foreach_copy_(self._grads, grads)

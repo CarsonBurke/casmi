@@ -1,8 +1,8 @@
 import numpy as np
 from scipy.special import logsumexp
 
-from casmi import metric
-from casmi.inverse import completion_raw_prefix
+from casmi.core import metric
+from casmi.models.inverse import completion_raw_prefix
 
 PRIORS = np.array([446 / 18038, 0.15], np.float64)
 LOGIT = np.log(PRIORS / (1.0 - PRIORS))

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from casmi.e2s.kpack import PackedSpectra
+from casmi.models.e2s.kpack import PackedSpectra
 
 RINGING_MIN_DA: float = 0.05
 RINGING_MAX_DA: float = 0.55

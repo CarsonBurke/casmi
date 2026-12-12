@@ -3,8 +3,8 @@ from itertools import product
 import pytest
 import torch
 
-from casmi.inverse import poly_transfer_oracle
-from casmi.inverse.cluster_oracle import polynomial
+from casmi.models.inverse import poly_transfer_oracle
+from casmi.models.inverse.cluster_oracle import polynomial
 
 
 def example(n, edges):

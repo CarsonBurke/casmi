@@ -9,10 +9,10 @@ import numpy as np
 import polars as pl
 from scipy.optimize import minimize
 
-from casmi.v8_unify import assert_no_forbidden_features
-from casmi.v8_unify.board_gate import BoardGateConfig, compute_board_w1_weights
-from casmi.v8_unify.pass2_clean import P2_PHYS_Z_PREFIX, shared_engine_physics_margin
-from casmi.v8_unify.replay import resolve_metric_keys
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
+from casmi.pipeline.v8_unify.board_gate import BoardGateConfig, compute_board_w1_weights
+from casmi.pipeline.v8_unify.pass2_clean import P2_PHYS_Z_PREFIX, shared_engine_physics_margin
+from casmi.pipeline.v8_unify.replay import resolve_metric_keys
 
 DEFAULT_C3_GATE_FEATURES: tuple[str, ...] = (
     "mem_ent",

@@ -7,8 +7,8 @@ import triton
 import triton.language as tl
 from torch.library import triton_op, wrap_triton
 
-from casmi.forward.data import MATCH_ABS, MATCH_PPM
-from casmi.kernels.match_lik import gaussian_log_density
+from casmi.models.forward.data import MATCH_ABS, MATCH_PPM
+from casmi.models.kernels.match_lik import gaussian_log_density
 
 SCAN_STRIDE = 65_536
 SIGMA_ABS = 0.0008

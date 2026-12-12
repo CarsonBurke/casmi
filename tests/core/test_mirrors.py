@@ -1,7 +1,7 @@
 import numpy as np
 import polars as pl
 
-from casmi.data.mirrors import Mirrors, annotate, candidate_pairs, copies_of, groups, is_copy, pairs_with
+from casmi.core.data.mirrors import Mirrors, annotate, candidate_pairs, copies_of, groups, is_copy, pairs_with
 
 
 def csr(spectra):

@@ -7,8 +7,8 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem import rdMolHash
 
-from casmi.structure.certify import digest, skeleton_certificate
-from casmi.structure.inchi import METAL
+from casmi.core.structure.certify import digest, skeleton_certificate
+from casmi.core.structure.inchi import METAL
 
 SKELETON = "certificate-v2"
 SAME_AS = frozenset({SKELETON, "certificate-v1"})

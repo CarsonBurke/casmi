@@ -8,8 +8,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from casmi.queries import read_queries
-from casmi.receipt import write
+from casmi.core.queries import read_queries
+from casmi.core.receipt import write
 
 LAUNCH = Path(__file__).with_name("incumbent_run.sh")
 PHASES = (

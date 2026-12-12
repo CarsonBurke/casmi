@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.inverse.fragments import (
+from casmi.models.inverse.fragments import (
     M_H,
     MAX_DH,
     alternatives,
@@ -11,7 +11,7 @@ from casmi.inverse.fragments import (
     match_fragment_windows,
     match_fragments,
 )
-from casmi.inverse.model import CrossHead, InverseConfig
+from casmi.models.inverse.model import CrossHead, InverseConfig
 
 
 def fixture():
@@ -101,11 +101,11 @@ def test_missing_fragment_graph_and_unknown_ion_are_empty():
 def test_collation_packs_each_molecule_slot_and_padding():
     from test_inverse import SMILES, ToySpectra, plant_fragment_ions, slot_formulas
 
-    from casmi.inverse.atom_masks import unpack_atom_masks
-    from casmi.inverse.data import InverseShape, MolBatch, collate_fingerprints
-    from casmi.inverse.fingerprint import fingerprint
-    from casmi.molgraph import GraphStore, encode
-    from casmi.spectra import MAX_CE_VALUES
+    from casmi.models.inverse.atom_masks import unpack_atom_masks
+    from casmi.models.inverse.data import InverseShape, MolBatch, collate_fingerprints
+    from casmi.models.inverse.fingerprint import fingerprint
+    from casmi.core.molgraph import GraphStore, encode
+    from casmi.core.spectra import MAX_CE_VALUES
 
     rng = np.random.default_rng(2)
     spectra = ToySpectra(1, rng)
@@ -227,12 +227,12 @@ def test_alternative_scoring_matches_training_and_state_sink(monkeypatch, captur
     import polars as pl
     from test_inverse import JOINT, SMILES, TOY, ToySpectra, plant_fragment_ions
 
-    import casmi.inverse.score as scoring
-    from casmi.inverse.annotate import formula_counts
-    from casmi.inverse.data import FingerprintStore, InverseShape, MolBatch, fp_cache
-    from casmi.inverse.model import InverseModel
-    from casmi.molgraph import GraphStore, graph_cache
-    from casmi.spectra import MAX_CE_VALUES
+    import casmi.models.inverse.score as scoring
+    from casmi.models.inverse.annotate import formula_counts
+    from casmi.models.inverse.data import FingerprintStore, InverseShape, MolBatch, fp_cache
+    from casmi.models.inverse.model import InverseModel
+    from casmi.core.molgraph import GraphStore, graph_cache
+    from casmi.core.spectra import MAX_CE_VALUES
 
     torch.manual_seed(11)
     cfg = InverseConfig(**TOY, **JOINT, dropout=0., zero_init=False, fragment_cuts=2, fragment_alternatives=32)

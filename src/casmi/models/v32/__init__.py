@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from casmi.v32.input import (
+from casmi.models.v32.input import (
     CURATED_FALLBACK_SMILES,
     CleanQueryBag,
     CleanScan,

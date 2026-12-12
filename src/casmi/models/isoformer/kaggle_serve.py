@@ -12,10 +12,10 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.cuda_graph import use_expandable_segments
-from casmi.isoformer.checkpoints import checkpoint_digest
-from casmi.receipt import file_digest, write
-from casmi.setrank_nomination import nominate
+from casmi.nn.cuda_graph import use_expandable_segments
+from casmi.models.isoformer.checkpoints import checkpoint_digest
+from casmi.core.receipt import file_digest, write
+from casmi.pipeline.setrank_nomination import nominate
 
 KEYS = ("qid", "ik14")
 READERS = ("omni_total", "joint_mean", "anb_wmean", "lib_sim_max", "fwd_ll")
@@ -28,7 +28,7 @@ def configure_fp16() -> None:
 
 
 def slate(proposals: pl.DataFrame, packed: pl.DataFrame, workers: int, *, limit: int = 128) -> pl.DataFrame:
-    from casmi.chem import metric_keys, skeletons
+    from casmi.core.chem import metric_keys, skeletons
 
     if proposals.select(KEYS).is_duplicated().any() or packed.select(KEYS).is_duplicated().any():
         raise ValueError("the proposal roster and Omni pack must have unique row keys")
@@ -59,12 +59,12 @@ def slate(proposals: pl.DataFrame, packed: pl.DataFrame, workers: int, *, limit:
 
 def materialize_nominees(source: Path, output: Path, nominees: pl.DataFrame, workers: int, *,
                          drawings: pl.DataFrame | None = None) -> None:
-    from casmi import compile_cache
-    from casmi.cache import generation_of
-    from casmi.e2s.kpack import pack_store
-    from casmi.e2s.ktrain import keys_of
-    from casmi.molstore import MolStore, mol_cache
-    from casmi.omni.evaluate import count_basis
+    from casmi.core import compile_cache
+    from casmi.core.cache import generation_of
+    from casmi.models.e2s.kpack import pack_store
+    from casmi.models.e2s.ktrain import keys_of
+    from casmi.core.molstore import MolStore, mol_cache
+    from casmi.models.omni.evaluate import count_basis
 
     build = json.loads((source / "build.json").read_text())
     witness = build["graph_cache"]
@@ -141,23 +141,23 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, 
         hybrid_hits: Path | None = None, hybrid_queries: Path | None = None,
         hybrid_manifest: Path | None = None, counted_query_store: Path | None = None,
         beam_inputs: Path | None = None, beam_incumbent: Path | None = None) -> dict:
-    from casmi.isoformer.serve import score_packed
+    from casmi.models.isoformer.serve import score_packed
 
     metadata = json.loads((release / "omni.json").read_text())
     iso = metadata["isoformer"]
-    if (iso["format"] != "casmi.isoformer.shared.v1" or iso["precision"] != "fp16"
+    if (iso["format"] != "casmi.models.isoformer.shared.v1" or iso["precision"] != "fp16"
             or metadata["precision"] != "fp16"):
         raise ValueError("the IsoFormer release needs the pinned shared FP16 format")
     use_library = bool(iso.get("requires_library"))
     if (beam_inputs is None) != (beam_incumbent is None):
         raise ValueError("beam shadow requires both an export and an incumbent ranking")
     if beam_inputs is not None:
-        from casmi.absent.kaggle_beam import LIVE_FORMAT
+        from casmi.models.absent.kaggle_beam import LIVE_FORMAT
 
         if iso.get("beam_shadow") != LIVE_FORMAT or not use_library:
             raise ValueError("beam shadow requires a staged served-only adapter and guarded live donors")
     if use_library:
-        from casmi.isoformer.library_live import LIVE_LIBRARY_FORMAT, live_donor_width
+        from casmi.models.isoformer.library_live import LIVE_LIBRARY_FORMAT, live_donor_width
 
         donor_width = live_donor_width(iso)
         if iso.get("live_library") != LIVE_LIBRARY_FORMAT or None in (
@@ -184,7 +184,7 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, 
     if use_library and not project:
         raise ValueError("live reference evidence requires retained nominee graph identities")
     if beam_inputs is not None:
-        from casmi.absent.kaggle_beam import counted_generation, publish_live_inputs
+        from casmi.models.absent.kaggle_beam import counted_generation, publish_live_inputs
 
         generation = counted_generation(pack)
     with (TemporaryDirectory(dir=pack, prefix="union-") if project else nullcontext(pack)) as directory:
@@ -194,7 +194,7 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, 
         with (TemporaryDirectory(dir=pack, prefix="iso-library-") if use_library else nullcontext()) as library:
             options, live_report = {}, {}
             if library is not None:
-                from casmi.isoformer.library_live import build_live_library
+                from casmi.models.isoformer.library_live import build_live_library
 
                 options, live_report = build_live_library(
                     table, nominees, proposals_table, query_store, reference_root, hybrid_hits, hybrid_queries,

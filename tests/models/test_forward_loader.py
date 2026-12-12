@@ -5,8 +5,8 @@ import pytest
 import torch
 from test_forward import SMILES, ToySpectra, _shape
 
-from casmi.forward.data import COSTS, Collator, pack_greedy
-from casmi.forward.train import (
+from casmi.models.forward.data import COSTS, Collator, pack_greedy
+from casmi.models.forward.train import (
     MoleculeBatchSampler,
     Progress,
     ReplayLoader,
@@ -15,7 +15,7 @@ from casmi.forward.train import (
     make_loader,
     physical_updates,
 )
-from casmi.molstore import MolStore, build_store
+from casmi.core.molstore import MolStore, build_store
 
 
 @pytest.fixture(scope="module")

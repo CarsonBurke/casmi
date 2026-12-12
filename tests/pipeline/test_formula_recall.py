@@ -4,7 +4,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.v8_unify.formula_recall import (
+from casmi.pipeline.v8_unify.formula_recall import (
     _softmax_logp,
     fuse_formula_menu,
     select_shelf_with_quotas,
@@ -95,7 +95,7 @@ def test_select_shelf_with_quotas_backfills_when_fh_already_present():
 
 
 def test_load_formula_index_both_layouts_and_unsorted(tmp_path):
-    from casmi.v8_unify.formula_recall import load_formula_index
+    from casmi.pipeline.v8_unify.formula_recall import load_formula_index
 
     d1 = tmp_path / "pkg"
     d1.mkdir()
@@ -117,7 +117,7 @@ def test_load_formula_index_both_layouts_and_unsorted(tmp_path):
 
 
 def test_attach_formula_head_scores_dedup_and_nulls():
-    from casmi.v8_unify.formula_recall import attach_formula_head_scores
+    from casmi.pipeline.v8_unify.formula_recall import attach_formula_head_scores
 
     slate = pl.DataFrame(
         {
@@ -146,10 +146,10 @@ def test_score_formula_head_blind_batched_parity():
 
     import torch
 
-    from casmi.aligned.writer import N_ELEMENTS, Writer, WriterConfig
-    from casmi.chem import ELEMENT_MASSES
-    from casmi.denovo.tokens import Vocab
-    from casmi.v8_unify.formula_recall import MassFormulaIndex, score_formula_head_blind
+    from casmi.models.aligned.writer import N_ELEMENTS, Writer, WriterConfig
+    from casmi.core.chem import ELEMENT_MASSES
+    from casmi.models.denovo.tokens import Vocab
+    from casmi.pipeline.v8_unify.formula_recall import MassFormulaIndex, score_formula_head_blind
 
     torch.manual_seed(0)
     vocab = Vocab(("<pad>", "<bos>", "<eos>", "C", "O", "N"))

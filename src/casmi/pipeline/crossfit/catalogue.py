@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.crossfit import OUT, ROOT
+from casmi.pipeline.crossfit import OUT, ROOT
 
 STORE = ROOT / "data/e2s/isomers"
 DB = ROOT / "data/db/structures.parquet"
@@ -34,7 +34,7 @@ def _extension() -> pl.DataFrame:
 def build(workers: int = 4) -> dict:
     from numpy.lib.format import open_memmap
 
-    from casmi.chem import formula_vector, morgan_fingerprints, parse_formula
+    from casmi.core.chem import formula_vector, morgan_fingerprints, parse_formula
 
     DIR.mkdir(parents=True, exist_ok=True)
     meta = json.loads((STORE / "meta.json").read_text())

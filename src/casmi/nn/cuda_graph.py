@@ -15,7 +15,7 @@ from typing import Protocol
 
 import torch
 
-from casmi.batchbuf import Layout
+from casmi.nn.batchbuf import Layout
 
 
 def use_expandable_segments() -> None:

@@ -5,7 +5,7 @@ from copy import deepcopy
 import torch
 from torch import nn
 
-from casmi.inverse import ion_hazard, list_calibration
+from casmi.models.inverse import ion_hazard, list_calibration
 
 POLICIES = ("list", "predictive", "inclusive", "solo")
 

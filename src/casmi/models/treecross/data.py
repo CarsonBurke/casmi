@@ -9,20 +9,20 @@ import polars as pl
 import torch
 from torch.utils.data import IterableDataset
 
-from casmi.chem import ELEMENT_MASSES
-from casmi.data.held_panels import CLEAN_SERIES
-from casmi.data.held_panels import exclusion as held_panel_exclusion
-from casmi.holdout import held_out_keys
-from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate, ion_deltas
-from casmi.inverse.collate import F_ELEMENT, F_HS, RELEASE_EVERY, _expand
-from casmi.inverse.data import pack_first_fit
-from casmi.inverse.fingerprint import FP_DIM
-from casmi.inverse.fragments import M_H, N_FRAGMENT_STATS
-from casmi.inverse.store import ANN_BYTES, MoleculePart, SpectrumPart
-from casmi.molgraph import BONDS_PER_TOKEN, HEADER, MAX_ATOMS
-from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
-from casmi.spectra import MAX_CE_VALUES, SpectrumStore
-from casmi.specuni.denoise import DenoiseConfig, denoise_scan
+from casmi.core.chem import ELEMENT_MASSES
+from casmi.core.data.held_panels import CLEAN_SERIES
+from casmi.core.data.held_panels import exclusion as held_panel_exclusion
+from casmi.core.holdout import held_out_keys
+from casmi.models.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate, ion_deltas
+from casmi.models.inverse.collate import F_ELEMENT, F_HS, RELEASE_EVERY, _expand
+from casmi.models.inverse.data import pack_first_fit
+from casmi.models.inverse.fingerprint import FP_DIM
+from casmi.models.inverse.fragments import M_H, N_FRAGMENT_STATS
+from casmi.models.inverse.store import ANN_BYTES, MoleculePart, SpectrumPart
+from casmi.core.molgraph import BONDS_PER_TOKEN, HEADER, MAX_ATOMS
+from casmi.core.molstore import N_ATOM_FEAT, N_BOND_FEAT
+from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
+from casmi.models.specuni.denoise import DenoiseConfig, denoise_scan
 
 DEFAULT_DOMAIN_WEIGHTS: tuple[float, float, float, float] = (0.60, 1.60, 1.40, 1.35)
 
@@ -1185,7 +1185,7 @@ class TreeCrossBatchDataset(IterableDataset):
         while True:
             step_i += 1
             if step_i % RELEASE_EVERY == 0:
-                from casmi.cache import release_random
+                from casmi.core.cache import release_random
 
                 release_random()
 
@@ -2185,7 +2185,7 @@ class GpuFragmentAssembler:
         self.k_mem = int(k_mem)
         self.elem_mass = torch.as_tensor(ELEMENT_MASSES, dtype=torch.float64, device=device)
         if device.type == "cuda":
-            from casmi.kernels.fragment_match import log1p_table
+            from casmi.models.kernels.fragment_match import log1p_table
 
             self.log1p = log1p_table(device)
         else:
@@ -2410,7 +2410,7 @@ class GpuFragmentAssembler:
 
         n_frags = int(f_len_t.sum().item())
         if n_frags > 0 and dev.type == "cuda":
-            from casmi.kernels.fragment_match import fragment_masses, match_fragments
+            from casmi.models.kernels.fragment_match import fragment_masses, match_fragments
 
             n_atoms_tot = int(atoms_t.sum().item())
             atom_mass = torch.zeros((n_mols, MAX_ATOMS), dtype=torch.float64, device=dev)

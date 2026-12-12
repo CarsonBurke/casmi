@@ -5,8 +5,8 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from casmi.data import test_set
-from casmi.spectra import SpectrumStore
+from casmi.core.data import test_set
+from casmi.core.spectra import SpectrumStore
 
 VOCAB = ["[M+H]+", "[M-H]-", "[M+NH4]+"]
 

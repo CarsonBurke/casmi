@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.forward.likelihood import scatter_lse
+from casmi.models.forward.likelihood import scatter_lse
 
 
 class PathIonEvidence(NamedTuple):

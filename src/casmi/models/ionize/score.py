@@ -6,7 +6,7 @@ import math
 import numpy as np
 from scipy.special import gammaln
 
-from casmi.ionize.model import (
+from casmi.models.ionize.model import (
     ADDUCT_POLARITY,
     ADDUCT_TO_IDX,
     N_CONT,

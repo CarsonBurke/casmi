@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import convergent_rank as rank
+from casmi.models.inverse import convergent_rank as rank
 
 
 def test_shared_products_and_singleton():

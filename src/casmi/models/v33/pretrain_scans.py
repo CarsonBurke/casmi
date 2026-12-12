@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from casmi.forward.serve_scorer import ServeScanRecord
+from casmi.models.forward.serve_scorer import ServeScanRecord
 
 PEAK_VIEWS = ("raw", "legacy-clean")
 

@@ -24,7 +24,7 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
 import numpy as np
 import torch
 
-from casmi.v33.bilateral_packer import (
+from casmi.models.v33.bilateral_packer import (
     DEFAULT_MAX_ABSENT_PEAKS,
     DEFAULT_MAX_OBS_PEAKS,
     DEFAULT_MAX_TMPL_PEAKS,
@@ -33,7 +33,7 @@ from casmi.v33.bilateral_packer import (
     assign_p_bucket,
     collate_v33_bags,
 )
-from casmi.v33.bilateral_pairformer import (
+from casmi.models.v33.bilateral_pairformer import (
     CONTEXT_MODES,
     BilateralPairformerConfig,
     BilateralPairformerV33,
@@ -49,7 +49,7 @@ from casmi.v33.bilateral_pairformer import (
 )
 
 
-from casmi.v33.forward_scoring import load_v33_pack_npz
+from casmi.models.v33.forward_scoring import load_v33_pack_npz
 
 
 def _peak_rss_mb() -> float:

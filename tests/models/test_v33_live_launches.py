@@ -6,11 +6,11 @@ import torch
 from test_joint_forward_pairformer_v33 import _make_joint_model
 from test_joint_forward_pairformer_v33 import toy_world as toy_world
 
-from casmi.v33 import bilateral_pairformer as pf
-from casmi.v33 import joint_forward_pairformer as joint
-from casmi.v33.async_pack import prepare_joint_inputs
-from casmi.v33.sampled_grid import SampledGrid
-from casmi.v33.static_batch import candidate_labels, judge_inputs
+from casmi.models.v33 import bilateral_pairformer as pf
+from casmi.models.v33 import joint_forward_pairformer as joint
+from casmi.models.v33.async_pack import prepare_joint_inputs
+from casmi.models.v33.sampled_grid import SampledGrid
+from casmi.models.v33.static_batch import candidate_labels, judge_inputs
 
 
 def test_two_payloads_keep_acquisition_context_and_template_padding_separate(toy_world):

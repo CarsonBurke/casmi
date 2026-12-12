@@ -1,6 +1,6 @@
 import numpy as np
 
-from casmi.retrieval.reflib_v2 import COPY_SIM, FRAG_MARGIN, _match, _possible_copies, _prep
+from casmi.models.retrieval.reflib_v2 import COPY_SIM, FRAG_MARGIN, _match, _possible_copies, _prep
 
 
 def test_entropy_prefilter_has_no_false_negatives_for_either_channel():

@@ -4,15 +4,15 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.batchbuf import layout, views
-from casmi.cuda_graph import _REGION_BUDGETS, StaticBatch, capture, eager
+from casmi.nn.batchbuf import layout, views
+from casmi.nn.cuda_graph import _REGION_BUDGETS, StaticBatch, capture, eager
 
 
 @pytest.mark.parametrize('deferred', [False, True])
 def test_capture_waits_for_dependency_without_adding_or_skipping_calls(monkeypatch, deferred):
     from types import SimpleNamespace
 
-    import casmi.cuda_graph as graphs
+    import casmi.nn.cuda_graph as graphs
 
     events, bodies, loaded = [], [], []
     ready = False
@@ -98,7 +98,7 @@ def _mlp_loss(net, x):
 def test_prewarmed_shapes_share_one_pool_at_the_largest_shapes_memory():
     import gc
 
-    from casmi.cuda_graph import GraphedStep, prewarm
+    from casmi.nn.cuda_graph import GraphedStep, prewarm
 
     device = torch.device('cuda')
     torch.manual_seed(0)
@@ -157,7 +157,7 @@ def test_prewarmed_shapes_share_one_pool_at_the_largest_shapes_memory():
 
 @pytest.mark.gpu
 def test_a_call_without_a_buffer_replays_on_inputs_written_in_place():
-    from casmi.cuda_graph import GraphedStep
+    from casmi.nn.cuda_graph import GraphedStep
 
     device = torch.device('cuda')
 
@@ -185,7 +185,7 @@ def test_a_second_model_load_finds_the_allocator_setting_in_effect(monkeypatch):
 
     import torch
 
-    from casmi.cuda_graph import use_expandable_segments
+    from casmi.nn.cuda_graph import use_expandable_segments
 
     monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF", raising=False)
     monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)
@@ -209,7 +209,7 @@ def test_blocking_sync_takes_on_the_primary_context_and_a_late_call_checks_it():
 
     env = os.environ | {"CASMI_SRC": str(Path(casmi.__file__).parents[1])}
     probe = ("import ctypes, torch\n"
-             "from casmi.cuda_graph import use_blocking_sync\n"
+             "from casmi.nn.cuda_graph import use_blocking_sync\n"
              "use_blocking_sync()\n"
              "torch.ones(1, device='cuda')\n"
              "use_blocking_sync()  # after initialisation: checks the context took the flag\n"
@@ -220,7 +220,7 @@ def test_blocking_sync_takes_on_the_primary_context_and_a_late_call_checks_it():
     out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env)
     assert out.returncode == 0, out.stderr
     assert out.stdout.split()[-1] == "4"
-    late = "import torch\nfrom casmi.cuda_graph import use_blocking_sync\ntorch.ones(1, device='cuda')\nuse_blocking_sync()\n"
+    late = "import torch\nfrom casmi.nn.cuda_graph import use_blocking_sync\ntorch.ones(1, device='cuda')\nuse_blocking_sync()\n"
     late_run = subprocess.run([sys.executable, "-c", late], capture_output=True, text=True, env=env)
     assert late_run.returncode != 0 and "before CUDA initialisation" in late_run.stderr
 
@@ -255,7 +255,7 @@ def _toy_classes():
 
 @pytest.fixture
 def host_dynamo(monkeypatch):
-    from casmi import cuda_graph
+    from casmi.nn import cuda_graph
 
     compile = torch.compile
     monkeypatch.setattr(torch, "compile", lambda fn, mode=None, **kw: compile(fn, backend="eager", **kw))
@@ -401,7 +401,7 @@ def test_with_failing_off_a_fullgraph_region_runs_eager_past_its_limit(host_dyna
 
 
 def test_a_served_kernel_can_run_eager_past_the_limit_instead_of_failing():
-    from casmi import cuda_graph
+    from casmi.nn import cuda_graph
 
     assert cuda_graph.fail_past_limit({}) and cuda_graph.fail_past_limit({"CASMI_RECOMPILE_FAIL": "1"})
     assert not cuda_graph.fail_past_limit({"CASMI_RECOMPILE_FAIL": "0"})
@@ -411,7 +411,7 @@ def test_a_served_kernel_can_run_eager_past_the_limit_instead_of_failing():
 def test_one_libdevice_is_pinned_at_import_and_an_explicit_one_is_kept(monkeypatch):
     from pathlib import Path
 
-    from casmi import cuda_graph
+    from casmi.nn import cuda_graph
 
     kept = {"TRITON_LIBDEVICE_PATH": "/given/libdevice.10.bc"}
     cuda_graph.pin_libdevice(kept)

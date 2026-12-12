@@ -4,7 +4,7 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
-from casmi.inverse import crossfit_mass, pair_objective, refit
+from casmi.models.inverse import crossfit_mass, pair_objective, refit
 
 ARMS = ("centered", "query")
 

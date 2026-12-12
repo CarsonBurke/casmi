@@ -11,9 +11,9 @@ from rdkit import Chem, DataStructs, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 from tqdm import tqdm
 
-from casmi.eval.candidates import metric_keys
-from casmi.inverse.data import build_fp_store
-from casmi.molgraph import graph_cache
+from casmi.core.eval.candidates import metric_keys
+from casmi.models.inverse.data import build_fp_store
+from casmi.core.molgraph import graph_cache
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "data/decoys"

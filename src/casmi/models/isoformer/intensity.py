@@ -8,11 +8,11 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.forward.peak_mass import PeakMass, retained_peak_mass
-from casmi.isoformer.backbone import BackboneOut
-from casmi.kernels.gather import gather, segment_pool
-from casmi.omni.contracts import EdgeTable
-from casmi.omni.readout import LOG_SHARE_MIN, Responsibilities
+from casmi.models.forward.peak_mass import PeakMass, retained_peak_mass
+from casmi.models.isoformer.backbone import BackboneOut
+from casmi.models.kernels.gather import gather, segment_pool
+from casmi.models.omni.contracts import EdgeTable
+from casmi.models.omni.readout import LOG_SHARE_MIN, Responsibilities
 
 PEAK_PHYS_DIM = 12
 SCAN_DIST_METRICS = 10

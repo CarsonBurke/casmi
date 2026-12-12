@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.chem import ELECTRON, ELEMENT_MASSES, ELEMENTS
-from casmi.forward.data import H_SHIFTS, I_H, I_O, M_H, MATCH_ABS, MATCH_PPM, N_LOSS
+from casmi.core.chem import ELECTRON, ELEMENT_MASSES, ELEMENTS
+from casmi.models.forward.data import H_SHIFTS, I_H, I_O, M_H, MATCH_ABS, MATCH_PPM, N_LOSS
 
 E = len(ELEMENTS)
 SLACK = 1e-7
@@ -588,7 +588,7 @@ class Lattice:
         return n + rest
 
     def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, seeds: np.ndarray, v: dict[str, np.ndarray]) -> int:
-        from casmi.e2s.kpack import BatchOverflow
+        from casmi.models.e2s.kpack import BatchOverflow
 
         k = len(i_mol)
         n, rest, unseen, rows, masses = (v[f] for f in ("i_lattice", "i_lattice_rest", "i_lattice_unseen", "lattice",

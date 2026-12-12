@@ -6,10 +6,10 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.data.domains import DOMAINS
-from casmi.inverse.data import key_hash
-from casmi.inverse.model import FP_DIM, InverseConfig, InverseModel
-from casmi.inverse.train import (
+from casmi.core.data.domains import DOMAINS
+from casmi.models.inverse.data import key_hash
+from casmi.models.inverse.model import FP_DIM, InverseConfig, InverseModel
+from casmi.models.inverse.train import (
     FoldedPrior,
     InverseTrainConfig,
     contrastive_loss,
@@ -52,7 +52,7 @@ def test_source_prior_reads_the_source_and_fingerprint_alone():
 
 
 def test_source_prior_takes_the_inverse_optimizers_and_fingerprint_recipe():
-    from casmi.inverse.regularization import make_inverse_optimizers
+    from casmi.models.inverse.regularization import make_inverse_optimizers
 
     cfg = InverseTrainConfig(fp_weight_decay=0.1, fp_bit_dropout=0.2)
     cfg.model = InverseConfig(**(PRIOR | dict(prior_hidden=32, source_prior=16)))
@@ -154,7 +154,7 @@ def test_a_source_prior_starts_fresh(init):
 
 
 def test_no_spectra_group_into_no_structures():
-    from casmi.training import group_by_mol
+    from casmi.nn.training import group_by_mol
 
     assert group_by_mol(np.zeros(0, np.int64), np.array([3, 1, 3])) == {}
     assert {k: v.tolist() for k, v in group_by_mol(np.array([0, 1, 2]), np.array([3, 1, 3])).items()} == {1: [1], 3: [0, 2]}

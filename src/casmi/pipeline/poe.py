@@ -280,10 +280,10 @@ def load_ranker(path: str | Path) -> PoERanker:
 
 
 def export_artifact(fit_dir: Path, tag: str, training_candidates: Path, query_folds: Path, out: Path) -> dict:
-    from casmi.data import curated
-    from casmi.rank import as_non_np
-    from casmi.studies import poe as oracle
-    from casmi.studies.poe_score_replay import train_stats
+    from casmi.core.data import curated
+    from casmi.pipeline.rank import as_non_np
+    from casmi.lab.studies import poe as oracle
+    from casmi.lab.studies.poe_score_replay import train_stats
 
     metadata = fit_dir / f"{tag}.json"
     meta = json.loads(metadata.read_text())

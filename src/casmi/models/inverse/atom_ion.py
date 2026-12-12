@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.inverse import atom_fields, atom_links, atom_reduce
+from casmi.models.inverse import atom_fields, atom_links, atom_reduce
 
 
 class Norm(nn.Module):

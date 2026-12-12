@@ -12,9 +12,9 @@ from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from tqdm import tqdm
 
-from casmi.cache import CACHE, cached_values
-from casmi.chem import ELEMENTS, mol_formula_and_mass, parse_adduct, parse_formula
-from casmi.data.domains import HIGH_RES, instrument_domain
+from casmi.core.cache import CACHE, cached_values
+from casmi.core.chem import ELEMENTS, mol_formula_and_mass, parse_adduct, parse_formula
+from casmi.core.data.domains import HIGH_RES, instrument_domain
 
 ROOT = Path(__file__).resolve().parents[4]
 RAW = ROOT / "data/raw/competition/train.parquet"
@@ -174,7 +174,7 @@ def _structure_infos(smiles: list[str]) -> list[tuple]:
 
 
 def build_structures(smiles_by_ik: pl.DataFrame, workers: int) -> pl.DataFrame:
-    from casmi.eval.candidates import metric_keys
+    from casmi.core.eval.candidates import metric_keys
 
     smiles = smiles_by_ik["normalized_smiles"].unique().to_list()
     info = cached_values(INFO_CACHE, smiles, _structure_infos, _INFO, workers, chunk=256)

@@ -4,8 +4,8 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.e2s import coupling as cp
-from casmi.e2s import graphs
+from casmi.models.e2s import coupling as cp
+from casmi.models.e2s import graphs
 
 FAMILIES = {
     "C4H8O": ["CCCC=O", "CCC(C)=O", "C1CCOC1", "CC1CCO1", "C=CCCO", "CC=CCO", "C=COCC", "OC1CCC1", "CC1(C)CO1"],

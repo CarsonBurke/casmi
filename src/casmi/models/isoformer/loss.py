@@ -4,8 +4,8 @@ from typing import NamedTuple
 
 import torch
 
-from casmi.omni import objective
-from casmi.omni.contracts import Scores, Units
+from casmi.models.omni import objective
+from casmi.models.omni.contracts import Scores, Units
 
 
 class IsoLossOut(NamedTuple):

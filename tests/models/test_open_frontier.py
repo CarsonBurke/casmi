@@ -3,8 +3,8 @@ from itertools import combinations, permutations, product
 import numpy as np
 import pytest
 
-from casmi.specworld.bond_frontier import BondFrontierState
-from casmi.specworld.open_frontier import Drawing, decode, distance_counts
+from casmi.models.specworld.bond_frontier import BondFrontierState
+from casmi.models.specworld.open_frontier import Drawing, decode, distance_counts
 
 
 def _scores(n, edges, gap=10.0):

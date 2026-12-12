@@ -12,20 +12,20 @@ from numba import njit
 from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
-from casmi.batchbuf import Fields, Layout, layout, views
-from casmi.checkpoint import save_atomic
-from casmi.config import parse_config
-from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
-from casmi.forward.data import N_BOND_CODES
-from casmi.holdout import STRUCTURES, split_binding
-from casmi.inverse.data import pack_first_fit
-from casmi.inverse.model import TOWER_TOKENS, GraphTower, InverseConfig, hidden_matrices
-from casmi.inverse.objectives import SIGReg
-from casmi.inverse.train import DECOY, FOREIGN, HARD, OWNER, MoleculeData
-from casmi.molgraph import HEADER, GraphStore, graph_fields, graph_pairs, pack_graphs, reset_graphs
-from casmi.molstore import N_ATOM_FEAT
-from casmi.tb import SummaryWriter
-from casmi.training import GradNorms, lr_at, make_optimizers, set_lr_scale
+from casmi.nn.batchbuf import Fields, Layout, layout, views
+from casmi.nn.checkpoint import save_atomic
+from casmi.core.config import parse_config
+from casmi.nn.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
+from casmi.models.forward.data import N_BOND_CODES
+from casmi.core.holdout import STRUCTURES, split_binding
+from casmi.models.inverse.data import pack_first_fit
+from casmi.models.inverse.model import TOWER_TOKENS, GraphTower, InverseConfig, hidden_matrices
+from casmi.models.inverse.objectives import SIGReg
+from casmi.models.inverse.train import DECOY, FOREIGN, HARD, OWNER, MoleculeData
+from casmi.core.molgraph import HEADER, GraphStore, graph_fields, graph_pairs, pack_graphs, reset_graphs
+from casmi.core.molstore import N_ATOM_FEAT
+from casmi.nn.tb import SummaryWriter
+from casmi.nn.training import GradNorms, lr_at, make_optimizers, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[4]
 

@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi import chem
-from casmi.inverse import novel_routes as routes
+from casmi.core import chem
+from casmi.models.inverse import novel_routes as routes
 
 
 def formula(s):

@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.inverse.atom_reduce import evidence
+from casmi.models.inverse.atom_reduce import evidence
 
 
 def test_atom_mean_and_empty_derivatives():

@@ -15,13 +15,13 @@ import polars as pl
 import torch
 import torch.nn.functional as F
 
-from casmi.e2s.kpack import PackedSpectra, PackedStore
-from casmi.plddt.model import AtomPLDDTConfig, AtomPLDDTHead, extract_frozen_specuni_features
-from casmi.specuni.config import SpecUniConfig
-from casmi.specuni.data import ROOT, FastBagPacker
-from casmi.specuni.model import SpecUni
-from casmi.specuni.train import _build_adduct_map, _enable_cuda_fast_math, _move_to_dev
-from casmi.specworld.data import check_unsealed
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore
+from casmi.models.plddt.model import AtomPLDDTConfig, AtomPLDDTHead, extract_frozen_specuni_features
+from casmi.models.specuni.config import SpecUniConfig
+from casmi.models.specuni.data import ROOT, FastBagPacker
+from casmi.models.specuni.model import SpecUni
+from casmi.models.specuni.train import _build_adduct_map, _enable_cuda_fast_math, _move_to_dev
+from casmi.models.specworld.data import check_unsealed
 
 DEFAULT_SPECUNI_CKPT = Path("runs/specuni/v29_clean_scratch_sev2_pf3/ema_stage2b.pt")
 

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from casmi.inverse import observed_regime as physical
+from casmi.models.inverse import observed_regime as physical
 
 COLUMNS = tuple(
     i for i, name in enumerate(physical.FEATURES) if not name.startswith(("quality_", "chno_", "peak_"))

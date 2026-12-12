@@ -8,7 +8,7 @@ import triton.language as tl
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from casmi.inverse import conditional_innovation, trajectory_site
+from casmi.models.inverse import conditional_innovation, trajectory_site
 
 ARMS = ("six", "twelve")
 HORIZON = dict(six=6, twelve=12)

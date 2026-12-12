@@ -5,10 +5,10 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.retrieval.precursor_hypotheses import ELECTRON_MASS, ISO_C13_SHIFT
-from casmi.v32 import retrieval
-from casmi.v32.input import CleanQueryBag, CleanScan
-from casmi.v32.retrieval import CuratedCatalogue, WholeDBRetriever
+from casmi.models.retrieval.precursor_hypotheses import ELECTRON_MASS, ISO_C13_SHIFT
+from casmi.models.v32 import retrieval
+from casmi.models.v32.input import CleanQueryBag, CleanScan
+from casmi.models.v32.retrieval import CuratedCatalogue, WholeDBRetriever
 
 PMZ = 301.007276
 MASSES = np.array([250.0, 300.0 - ISO_C13_SHIFT, 299.999, 300.0, 300.0, PMZ + ELECTRON_MASS, 360.0])

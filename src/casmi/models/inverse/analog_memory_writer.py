@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from casmi.inverse.analog_memory_presence import Classes, _sum
+from casmi.models.inverse.analog_memory_presence import Classes, _sum
 
 
 def corroboration(base, gain, preserved, free):

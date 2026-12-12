@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 
-from casmi.crossfit import catalogue, folds, pack, roster
+from casmi.pipeline.crossfit import catalogue, folds, pack, roster
 
 WINDOW_PPM = roster.WINDOW_PPM
 MAX_SCANS = max(roster.TEST_SPECTRA_COUNTS)
@@ -65,14 +65,14 @@ def _ranges(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
 def ext_skeletons(cat: catalogue.Catalogue) -> np.ndarray:
     path = catalogue.DIR / "ext_skel.npy"
     if not path.exists():
-        from casmi.structure.digests import skeletons
+        from casmi.core.structure.digests import skeletons
 
         np.save(path, skeletons(cat.ext["smiles"].to_list(), 4, extend=False))
     return np.load(path)
 
 
 def formula_vectors(formulas: list[str]) -> tuple[np.ndarray, np.ndarray]:
-    from casmi.chem import formula_vector, parse_formula
+    from casmi.core.chem import formula_vector, parse_formula
 
     out, ok = np.zeros((len(formulas), 16), np.int16), np.ones(len(formulas), bool)
     known: dict[str, np.ndarray | None] = {}

@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from casmi.inverse import (
+from casmi.models.inverse import (
     cleavage,
     concerted_marginal,
     conditional_innovation,
@@ -13,7 +13,7 @@ from casmi.inverse import (
     path_reader,
     withheld_ion,
 )
-from casmi.inverse.concerted_marginal import STATES
+from casmi.models.inverse.concerted_marginal import STATES
 
 ARMS = ("bonds", "products")
 

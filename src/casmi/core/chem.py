@@ -19,7 +19,7 @@ from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from tqdm import tqdm
 
-from casmi.cache import CACHE, CSRCache, FingerprintCache
+from casmi.core.cache import CACHE, CSRCache, FingerprintCache
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -340,7 +340,7 @@ class MetricKeys(StructureValues):
 
 
 def _skeleton_column(smiles: list[str]) -> np.ndarray:
-    from casmi.structure.skeleton import skeleton_digest
+    from casmi.core.structure.skeleton import skeleton_digest
 
     return np.array([skeleton_digest(s) for s in smiles], np.uint64)
 
@@ -351,7 +351,7 @@ class Skeletons(StructureValues):
     CHUNK = 4096
 
     def __init__(self, root: Path | None = None):
-        from casmi.structure.skeleton import SKELETON
+        from casmi.core.structure.skeleton import SKELETON
 
         super().__init__(root or CACHE / f"skeletons_{SKELETON}")
 
@@ -376,7 +376,7 @@ def _key_rows(smiles: pl.Series, keys: np.ndarray, rows: np.ndarray, workers: in
 
 
 def _texts(smiles: pl.Series, groups) -> pl.DataFrame:
-    from casmi.structure.composition import composition_rings
+    from casmi.core.structure.composition import composition_rings
 
     comp, rings = composition_rings(smiles)
     group = pl.Series(np.asarray(groups)) if groups is not None else pl.repeat(0, len(smiles), eager=True)

@@ -14,18 +14,18 @@ import torch
 from scipy.optimize import minimize
 from scipy.stats import spearmanr
 
-from casmi.inverse.annotate import N_ANN, TOL_ABS, TOL_PPM, annotate, formula_counts, ion_deltas
-from casmi.inverse.data import pack_first_fit
-from casmi.inverse.fragments import N_FRAGMENT_STATS
-from casmi.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
-from casmi.isoformer.library_data import LibrarySidecar, move_library
-from casmi.molgraph import BONDS_PER_TOKEN, MAX_ATOMS
-from casmi.molstore import N_ATOM_FEAT
-from casmi.spectra import MAX_CE_VALUES, SpectrumStore
-from casmi.specuni.denoise import DenoiseConfig, denoise_scan
-from casmi.treecross.data import ROOT, _scan_energy_features
-from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, load_warm_start
-from casmi.treecross.rag import apply_rag_head, assemble_sidecar_for_treecross
+from casmi.models.inverse.annotate import N_ANN, TOL_ABS, TOL_PPM, annotate, formula_counts, ion_deltas
+from casmi.models.inverse.data import pack_first_fit
+from casmi.models.inverse.fragments import N_FRAGMENT_STATS
+from casmi.models.isoformer.c1_sidecar import C1CandidateStore, attach_c1_features
+from casmi.models.isoformer.library_data import LibrarySidecar, move_library
+from casmi.core.molgraph import BONDS_PER_TOKEN, MAX_ATOMS
+from casmi.core.molstore import N_ATOM_FEAT
+from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
+from casmi.models.specuni.denoise import DenoiseConfig, denoise_scan
+from casmi.models.treecross.data import ROOT, _scan_energy_features
+from casmi.models.treecross.model import TreeCrossConfig, TreeCrossFormer, load_warm_start
+from casmi.models.treecross.rag import apply_rag_head, assemble_sidecar_for_treecross
 
 
 class PackedEvalMols:
@@ -179,7 +179,7 @@ class PackedEvalMols:
 
 def _load_adduct_deltas(adducts_path: Path | None = None) -> np.ndarray:
     if adducts_path is not None:
-        from casmi.spectra import AdductVocab
+        from casmi.core.spectra import AdductVocab
 
         adducts = AdductVocab([ln.strip() for ln in adducts_path.read_text().splitlines() if ln.strip()])
     else:
@@ -235,7 +235,7 @@ def score_panel_with_cache(
     sp_chg = np.load(spectra_dir / "charge.npy", mmap_mode="r") if (spectra_dir / "charge.npy").exists() else None
 
     if device.type == "cuda":
-        from casmi.kernels.fragment_match import log1p_table, match_fragments
+        from casmi.models.kernels.fragment_match import log1p_table, match_fragments
 
         log1p_t = log1p_table(device)
     else:
@@ -544,7 +544,7 @@ def score_panel_with_cache(
         batch["frag_stat"] = frag_stat
         batch["frag_atoms"] = frag_atoms
 
-        from casmi.device import inference_autocast_dtype
+        from casmi.core.device import inference_autocast_dtype
 
         amp_dt = inference_autocast_dtype(device, fp32=False)
         cand_formula_id = None
@@ -552,7 +552,7 @@ def score_panel_with_cache(
             group_ids = torch.tensor([gi for gi, _, _ in chunk], device=device)
             cand_formula_id = group_ids[:, None].expand(B_q, C)
         if tta_enabled:
-            from casmi.treecross.tta import TREECROSS_PROD_V1_SPECS, score_treecross_tta_prod_v1
+            from casmi.models.treecross.tta import TREECROSS_PROD_V1_SPECS, score_treecross_tta_prod_v1
 
             with torch.autocast(device.type, dtype=amp_dt, enabled=(device.type == "cuda" and amp_dt is not None)):
                 sc_t, bi_t, h_list, ex_list = score_treecross_tta_prod_v1(
@@ -652,7 +652,7 @@ def score_panel_with_cache(
 
         view_triples: list[tuple[float, np.ndarray, np.ndarray | None]]
         if tta_enabled and h_base_views is not None:
-            from casmi.treecross.tta import TREECROSS_PROD_V1_SPECS
+            from casmi.models.treecross.tta import TREECROSS_PROD_V1_SPECS
 
             view_triples = [
                 (w, hbv, expl_views[v_i] if expl_views is not None else expl_all)

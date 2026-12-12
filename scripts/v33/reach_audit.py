@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from casmi.eval.replay import require
+from casmi.core.eval.replay import require
 
 
 class ReachAudit:
@@ -36,17 +36,17 @@ class ReachAudit:
         self.a1_context = table.get("a1_context")
         self.precursor_physics = table.get("precursor_physics")
         if "precursor_physics" in table:
-            from casmi.v33.precursor_policy import check_physics
+            from casmi.models.v33.precursor_policy import check_physics
 
             require(self.binding and self.precursor_physics, "precursor physics requires the guarded training cache")
             check_physics(self.precursor_physics, disabled=table.get("disable_alt_hyps", False))
         if self.a1_context is not None:
-            from casmi.retrieval.a1_context import A1_CONTEXT
+            from casmi.models.retrieval.a1_context import A1_CONTEXT
 
             require(self.binding and self.a1_context == A1_CONTEXT, "unsupported training A1 context")
         self.observations = table.get("observations") if fresh_observations else None
         if fresh_observations:
-            from casmi.v33 import observations
+            from casmi.models.v33 import observations
 
             require(
                 self.binding and table.get("guard_sha256") == observations.GUARD,
@@ -107,7 +107,7 @@ class ReachAudit:
 
     def _check_store(self):
         if self.binding is not None:
-            from casmi.v33.serve_pipeline import training_cache_binding
+            from casmi.models.v33.serve_pipeline import training_cache_binding
 
             require(
                 self.mol_store is not None and training_cache_binding(self.mol_store) == self.binding,
@@ -134,7 +134,7 @@ class ReachAudit:
             require(meta.get("precursor_physics") == self.precursor_physics, "training precursor physics mismatch")
             require(meta.get("a1_context") == self.a1_context, "training A1 context does not match manifest")
             if self.observations is not None:
-                from casmi.v33.observations import support
+                from casmi.models.v33.observations import support
 
                 require(self.fit is not None, "unverified fit eligibility")
                 counts = support(bag, self.producer)
@@ -183,7 +183,7 @@ class ReachAudit:
         require(0 < self.misses < len(self.seen), "both reached and missed training examples required")
         result = {"sha256": self.digest, "n_questions": len(self.seen), "n_misses": self.misses}
         if self.observations is not None:
-            from casmi.v33.observations import verify_support
+            from casmi.models.v33.observations import verify_support
 
             counts = self.support.tolist()
             verify_support(counts, self.observations["disable_alt_hyps"])

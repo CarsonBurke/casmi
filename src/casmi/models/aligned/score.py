@@ -20,11 +20,11 @@ import torch
 from numba import njit
 from torch import nn
 
-from casmi import usage
-from casmi.aligned.analog_store import AnalogStore
-from casmi.aligned.pack import MAX_LEN, STRUCTURES, Acquired, WriterPack, _encode, _init_spell, _spell
-from casmi.aligned.pack import OUT as PACK
-from casmi.aligned.wdata import (
+from casmi.core import usage
+from casmi.models.aligned.analog_store import AnalogStore
+from casmi.models.aligned.pack import MAX_LEN, STRUCTURES, Acquired, WriterPack, _encode, _init_spell, _spell
+from casmi.models.aligned.pack import OUT as PACK
+from casmi.models.aligned.wdata import (
     Bucket,
     _acquired,
     _acquired_lossless,
@@ -35,7 +35,7 @@ from casmi.aligned.wdata import (
     fill_analog_slots,
     no_aug,
 )
-from casmi.aligned.writer import (
+from casmi.models.aligned.writer import (
     ABSENT,
     EVIDENCE,
     Writer,
@@ -46,11 +46,11 @@ from casmi.aligned.writer import (
     teacher_sums,
     token_nll,
 )
-from casmi.chem import ELEMENT_MASSES
-from casmi.batchbuf import layout, views
-from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
-from casmi.denovo.tokens import Vocab
-from casmi.device import amp_dtype, cuda_autocast, inference_autocast_dtype, require_fp32_matmul
+from casmi.core.chem import ELEMENT_MASSES
+from casmi.nn.batchbuf import layout, views
+from casmi.nn.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
+from casmi.models.denovo.tokens import Vocab
+from casmi.core.device import amp_dtype, cuda_autocast, inference_autocast_dtype, require_fp32_matmul
 
 CANDS = {"w1": PACK.parent / "cands_w1", "s1": PACK.parent / "cands_s1", "w1_all": PACK.parent / "cands_w1_all",
          "bucket": PACK.parent / "cands_bucket", "holdout": PACK.parent / "cands_holdout"}
@@ -201,7 +201,7 @@ def bucket_queries(queries: pl.DataFrame) -> pl.DataFrame:
 
 
 def bucket_table(queries: pl.DataFrame, store, shortlist: pl.DataFrame, workers: int = 1) -> pl.DataFrame:
-    from casmi.e2s.isomers import COCONUT, LOTUS, _vector
+    from casmi.models.e2s.isomers import COCONUT, LOTUS, _vector
 
     own = store.rows_of(queries["smiles"].to_list(), workers)
     parts = []
@@ -275,7 +275,7 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
         smiles = t["smiles"].to_list()
         bounds = [(k, k * chunk, min((k + 1) * chunk, len(t))) for k in todo]
         if drawing:
-            from casmi.chem import CanonicalDrawings
+            from casmi.core.chem import CanonicalDrawings
 
             ids = [i for _, a, b in bounds for i in range(a, b)]
             drawn = dict(zip(ids, CanonicalDrawings(max_tautomers).drawings([smiles[i] for i in ids], workers), strict=True))
@@ -314,7 +314,7 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
     np.save(out / "c_sp.npy", np.concatenate([[0], np.cumsum(counts)]).astype(np.int64))
     (out / "vocab.json").write_text(json.dumps({"tokens": tokens}) + "\n")
     if formulas:
-        from casmi.inverse.annotate import formula_counts
+        from casmi.models.inverse.annotate import formula_counts
 
         np.save(out / "c_formula.npy", formula_counts(t["formula"].to_list()))
     t.select("ik14", spellings=pl.Series(counts.astype(np.int32)), canonical=pl.Series(canonical, dtype=pl.Boolean)).write_parquet(
@@ -361,7 +361,7 @@ def respell(out: Path, smiles: dict[str, str]) -> dict:
 
 
 def holdout_table(holdout: Path, pack: WriterPack, store, workers: int) -> pl.DataFrame:
-    from casmi.aligned.holdout import queries
+    from casmi.models.aligned.holdout import queries
 
     q = queries(pack, holdout).select("qid", "mol_id").join(
         pl.read_parquet(STRUCTURES, columns=["mol_id", "key", "smiles", "formula"]).select(pl.col("mol_id").cast(pl.Int64), "key", "smiles", "formula"),
@@ -375,35 +375,35 @@ def holdout_table(holdout: Path, pack: WriterPack, store, workers: int) -> pl.Da
 
 def cands(lists: str, workers: int, holdout: Path | None = None, pack: Path = PACK, store: Path | None = None,
           proposals: Path | None = None, max_tautomers: int | None = None) -> None:
-    from casmi.aligned.pack import vocab
+    from casmi.models.aligned.pack import vocab
 
     start = time.monotonic()
     out = store if lists == "proposals" else CANDS[lists]
     out.mkdir(parents=True, exist_ok=True)
     with usage.Scope() as scope:
         if lists == "w1":
-            from casmi.omni.evaluate import table
+            from casmi.models.omni.evaluate import table
 
             rows = table()
         elif lists == "w1_all":
-            from casmi.e2s.evaluate import W1_SHORT
+            from casmi.models.e2s.evaluate import W1_SHORT
 
             rows = pl.read_parquet(W1_SHORT)
         elif lists == "bucket":
-            from casmi.e2s.evaluate import SPLIT_QUERIES
-            from casmi.e2s.isomers import IsomerStore
-            from casmi.omni.evaluate import table
-            from casmi.queries import read_queries
+            from casmi.models.e2s.evaluate import SPLIT_QUERIES
+            from casmi.models.e2s.isomers import IsomerStore
+            from casmi.models.omni.evaluate import table
+            from casmi.core.queries import read_queries
 
             rows = bucket_table(bucket_queries(read_queries(SPLIT_QUERIES)), IsomerStore.open(unmasked=True), table(), workers)
             rows.drop("smiles").write_parquet(out / "table.parquet")
         elif lists == "holdout":
-            from casmi.e2s.isomers import IsomerStore
+            from casmi.models.e2s.isomers import IsomerStore
 
             rows = holdout_table(holdout, WriterPack(pack), IsomerStore.open(unmasked=True), workers)
             rows.drop("smiles").write_parquet(out / "table.parquet")
         elif lists == "proposals":
-            from casmi.aligned.holdout import queries
+            from casmi.models.aligned.holdout import queries
 
             rows = pl.read_parquet(proposals, columns=["qid", "ik14", "smiles", "is_true"]).sort("qid", maintain_order=True)
             read = set(queries(WriterPack(pack), holdout)["qid"].to_list())
@@ -424,7 +424,7 @@ def cands(lists: str, workers: int, holdout: Path | None = None, pack: Path = PA
 
 
 def respell_lists(lists: str) -> None:
-    from casmi.e2s.isomers import IsomerStore
+    from casmi.models.e2s.isomers import IsomerStore
 
     assert lists in ("bucket", "holdout"), "a whole-bucket list's table holds each rival's database row"
     start, out = time.monotonic(), CANDS[lists]
@@ -875,7 +875,7 @@ S1_ROWS = ("Development lists (data/e2s/ksel, the queries omni's val/ reads), ea
 
 
 def slice_ranks(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, queries: int) -> dict[str, np.ndarray]:
-    from casmi.e2s.kread import ranks, rr_top1
+    from casmi.models.e2s.kread import ranks, rr_top1
 
     truth = np.full(queries, np.nan)
     truth[q[is_true]] = score[is_true]
@@ -886,7 +886,7 @@ def slice_ranks(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, queries: 
 
 
 def split_ranks(ranks: dict[str, np.ndarray], e180: np.ndarray) -> dict:
-    from casmi.e2s.kread import split
+    from casmi.models.e2s.kread import split
 
     return {k: split(x, e180) for k, x in ranks.items()}
 
@@ -988,7 +988,7 @@ def log_s1(writer, read: dict, step: int, board: int = 0) -> None:
 
 
 def dev(args: argparse.Namespace) -> None:
-    from casmi.tb import SummaryWriter
+    from casmi.nn.tb import SummaryWriter
 
     model, state, device = _cuda(args.run)
     pack = WriterPack(args.pack)
@@ -1018,7 +1018,7 @@ def load(run: Path, device: torch.device) -> tuple[Writer, dict]:
 
 
 def board(out: Path, report: dict, step: int, tb: Path) -> None:
-    from casmi.tb import SummaryWriter
+    from casmi.nn.tb import SummaryWriter
 
     writer = SummaryWriter(tb)
     same = report["same_formula"]
@@ -1028,7 +1028,7 @@ def board(out: Path, report: dict, step: int, tb: Path) -> None:
             for cell, v in cells[score].items():
                 if v.get("rr25") is not None:
                     writer.add_scalar(f"w1/{label}_{cell.replace('/', '_').replace(' ', '_')}", v["rr25"], step,
-                                      description="Same-formula RR@25 on W1's evaluation shortlist rows (casmi.omni.evaluate), "
+                                      description="Same-formula RR@25 on W1's evaluation shortlist rows (casmi.models.omni.evaluate), "
                                                   "the code and rows omni-full2's W1 report uses.")
     for definition, by in report["headline"]["headline"].items():
         for name, v in by.items():
@@ -1079,10 +1079,10 @@ def fill(scores: Path, rows: np.ndarray, new: dict[str, np.ndarray], record: dic
 
 
 def run(args: argparse.Namespace) -> None:
-    from casmi.e2s.evaluate import SPLIT_QUERIES
-    from casmi.omni.evaluate import report as w1_report
-    from casmi.omni.evaluate import show
-    from casmi.queries import read_queries
+    from casmi.models.e2s.evaluate import SPLIT_QUERIES
+    from casmi.models.omni.evaluate import report as w1_report
+    from casmi.models.omni.evaluate import show
+    from casmi.core.queries import read_queries
 
     start = time.monotonic()
     lists: str = args.lists
@@ -1122,7 +1122,7 @@ def run(args: argparse.Namespace) -> None:
     bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
     assert len(bounds) - 1 == t["qid"].n_unique(), "the table's rows are not grouped by query"
     if lists in HOLDOUT_READ:
-        from casmi.aligned.holdout import queries as holdout_queries
+        from casmi.models.aligned.holdout import queries as holdout_queries
 
         built = json.loads((where / "build.json").read_text())
         assert built["lists_sha256"] == _digest(args.holdout), "the hold-out's candidates were built from another file"
@@ -1180,10 +1180,10 @@ def main() -> None:
     ap.add_argument("--out", type=Path, help="run: where scores/ go (default RUN/<lists>)")
     ap.add_argument("--pack", type=Path, default=PACK)
     ap.add_argument("--workers", type=int, default=8)
-    ap.add_argument("--holdout", type=Path, default=None, help="--lists holdout|proposals: the hold-out file (default casmi.aligned.holdout.NOVEL_Z)")
+    ap.add_argument("--holdout", type=Path, default=None, help="--lists holdout|proposals: the hold-out file (default casmi.models.aligned.holdout.NOVEL_Z)")
     ap.add_argument("--store", type=Path, default=None, help="--lists proposals: the proposals' candidate store")
     ap.add_argument("--max-tautomers", type=int, default=None, help="cands: cap the drawing's tautomer enumeration "
-                    "(`casmi.chem.tautomer_enumerator`; default all)")
+                    "(`casmi.core.chem.tautomer_enumerator`; default all)")
     ap.add_argument("--rows", type=Path, default=None, help="cands --lists proposals: the proposals (qid, ik14, smiles, is_true)")
     ap.add_argument("--shard", type=lambda x: tuple(int(v) for v in x.split("/")), default=(0, 1),
                     help="run, whole buckets: K/N, this job's share of the queries (every N-th from the K-th); the "
@@ -1192,7 +1192,7 @@ def main() -> None:
                     "left null whose candidate now has a spelling (after `respell`), into its files")
     args = ap.parse_args()
     if args.lists in HOLDOUT_READ and args.holdout is None:
-        from casmi.aligned.holdout import NOVEL_Z
+        from casmi.models.aligned.holdout import NOVEL_Z
 
         args.holdout = NOVEL_Z
     if args.stage == "cands":

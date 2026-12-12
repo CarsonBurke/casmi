@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import torch
 
-from casmi.inverse.annotate import A_MATCHED, N_ANN
-from casmi.inverse.fragments import N_FRAGMENT_STATS
-from casmi.molstore import N_ATOM_FEAT
-from casmi.spectra import MAX_CE_VALUES
-from casmi.treecross.losses import compute_treecross_loss
-from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, TreeCrossOut, load_warm_start
-from casmi.treecross.tta import TreeCrossViewSpec, encode_treecross_molecules, evaluate_treecross_view
+from casmi.models.inverse.annotate import A_MATCHED, N_ANN
+from casmi.models.inverse.fragments import N_FRAGMENT_STATS
+from casmi.core.molstore import N_ATOM_FEAT
+from casmi.core.spectra import MAX_CE_VALUES
+from casmi.models.treecross.losses import compute_treecross_loss
+from casmi.models.treecross.model import TreeCrossConfig, TreeCrossFormer, TreeCrossOut, load_warm_start
+from casmi.models.treecross.tta import TreeCrossViewSpec, encode_treecross_molecules, evaluate_treecross_view
 
 
 def _tiny_cfg(**kw) -> TreeCrossConfig:
@@ -323,7 +323,7 @@ def test_warm_start_from_v2_and_legacy_config_compat() -> None:
 def test_exchangeable_formula_caps_zero_singleton_shortcut() -> None:
     import numpy as np
 
-    from casmi.treecross.data import _sample_exchangeable_formula_caps
+    from casmi.models.treecross.data import _sample_exchangeable_formula_caps
 
     rng = np.random.default_rng(42)
     for n_wrong in (1, 2, 3):
@@ -382,9 +382,9 @@ def test_emitted_mixed_slates_marginal_invariance_and_zero_perm_collision() -> N
 
     import numpy as np
 
-    from casmi.inverse.annotate import N_ELEMENTS
-    from casmi.inverse.store import ANN_BYTES
-    from casmi.treecross.data import CorpusIndex, TreeCrossBatchDataset
+    from casmi.models.inverse.annotate import N_ELEMENTS
+    from casmi.models.inverse.store import ANN_BYTES
+    from casmi.models.treecross.data import CorpusIndex, TreeCrossBatchDataset
 
     n_mo = 4
     n_so = 4
@@ -604,7 +604,7 @@ def test_cross_view_uses_mixed_annotations_and_latent_ce() -> None:
 def test_latent_ce_nan_safety_and_yield_intensity_independence() -> None:
     import numpy as np
 
-    from casmi.treecross.data import _scan_energy_features
+    from casmi.models.treecross.data import _scan_energy_features
 
     e_nan = _scan_energy_features(np.array([100.0, np.nan, 200.0]), np.array([np.nan, 0.5, np.inf]), float("nan"))
     assert np.isfinite(e_nan).all()
@@ -696,7 +696,7 @@ def test_hard_mining_uses_full_fp_dim_and_counts() -> None:
 
     import numpy as np
 
-    from casmi.treecross.data import _mine_tanimoto_hard_decoys
+    from casmi.models.treecross.data import _mine_tanimoto_hard_decoys
 
     m0 = SimpleNamespace(
         rows=np.array([0], dtype=np.int64),

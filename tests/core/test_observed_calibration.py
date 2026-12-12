@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from casmi import chem
-from casmi.inverse import observed_calibration as cal
+from casmi.core import chem
+from casmi.models.inverse import observed_calibration as cal
 
 
 def formula(text):

@@ -4,7 +4,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from casmi.inverse import (
+from casmi.models.inverse import (
     cooperative_cleavage,
     ion_hazard,
     path_kernels,
@@ -13,7 +13,7 @@ from casmi.inverse import (
     scan_marks,
     trajectory_shift,
 )
-from casmi.inverse.trajectory_contrast_classes import ARMS
+from casmi.models.inverse.trajectory_contrast_classes import ARMS
 
 WIDTH = path_reader.DIM
 

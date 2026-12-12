@@ -15,10 +15,10 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config  # noqa: E402
-from casmi.forward.serve_scorer import ServeScanRecord, load_native_forward_v5  # noqa: E402
-from casmi.molstore import MolStore, build_store  # noqa: E402
-from casmi.v33 import (  # noqa: E402
+from casmi.models.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config  # noqa: E402
+from casmi.models.forward.serve_scorer import ServeScanRecord, load_native_forward_v5  # noqa: E402
+from casmi.core.molstore import MolStore, build_store  # noqa: E402
+from casmi.models.v33 import (  # noqa: E402
     ATTRIB_DIM,
     DEFAULT_SKETCH_DIM,
     BilateralPackConfig,

@@ -3,7 +3,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from casmi.omni.contracts import Edits, QueryOut, StructureOut
+from casmi.models.omni.contracts import Edits, QueryOut, StructureOut
 
 
 class EditHead(nn.Module):

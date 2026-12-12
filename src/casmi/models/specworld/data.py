@@ -10,22 +10,22 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.chem import ELEMENTS, formula_vector, parse_adduct
-from casmi.compile_cache import pool_size
-from casmi.e2s.kpack import PackedStore
-from casmi.forward.data import N_BOND_CODES, shortest_paths
-from casmi.forward.reference import wl_hashes
-from casmi.molstore import MAX_K, N_ATOM_FEAT, MolStore, mol_cache
-from casmi.spectra import SpectrumStore
-from casmi.specworld.contracts import MolBatch, SpecAnalogBatch, SpecWorldConfig
-from casmi.specworld.fragment_geometry import (
+from casmi.core.chem import ELEMENTS, formula_vector, parse_adduct
+from casmi.core.compile_cache import pool_size
+from casmi.models.e2s.kpack import PackedStore
+from casmi.models.forward.data import N_BOND_CODES, shortest_paths
+from casmi.models.forward.reference import wl_hashes
+from casmi.core.molstore import MAX_K, N_ATOM_FEAT, MolStore, mol_cache
+from casmi.core.spectra import SpectrumStore
+from casmi.models.specworld.contracts import MolBatch, SpecAnalogBatch, SpecWorldConfig
+from casmi.models.specworld.fragment_geometry import (
     FRAGMENT_GEOMETRY_FIELDS,
     FragmentBatchArrays,
     FragmentRecord,
     read_fragments,
 )
-from casmi.specworld.physics import PhysicsChemistry
-from casmi.specworld.resident_molecules import ResidentMolPlan, upload_molecules
+from casmi.models.specworld.physics import PhysicsChemistry
+from casmi.models.specworld.resident_molecules import ResidentMolPlan, upload_molecules
 
 N_ELEMENTS = len(ELEMENTS)
 DEFAULT_CONFIG = SpecWorldConfig()

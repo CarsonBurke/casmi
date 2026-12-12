@@ -14,21 +14,21 @@ import torch
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi import usage
-from casmi.chem import metric_key
-from casmi.compile_cache import grant
-from casmi.e2s.kpack import PackedSpectra, PackedStore, pack_store
-from casmi.forward.kinetics import peak_features as gpu_peak_features
-from casmi.e2s.gpumatch import expand, segments
-from casmi.generate.switch import Graph, H, apply_switch, from_smiles, switches, to_smiles, units, wl_hash
-from casmi.molstore import MolStore, mol_cache
-from casmi.specuni.config import SpecUniConfig
-from casmi.specuni.data import FastBagPacker, build_gpu_mol_graph_aux, compute_wl_for_unified_batch
-from casmi.specuni.eval import mrr25_per_query, paired_family_bootstrap
-from casmi.specuni.model import SpecUni
-from casmi.specuni.train import _build_adduct_map, _move_to_dev
-from casmi.spectra import SpectrumStore
-from casmi.specworld.data import check_unsealed
+from casmi.core import usage
+from casmi.core.chem import metric_key
+from casmi.core.compile_cache import grant
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore, pack_store
+from casmi.models.forward.kinetics import peak_features as gpu_peak_features
+from casmi.models.e2s.gpumatch import expand, segments
+from casmi.models.generate.switch import Graph, H, apply_switch, from_smiles, switches, to_smiles, units, wl_hash
+from casmi.core.molstore import MolStore, mol_cache
+from casmi.models.specuni.config import SpecUniConfig
+from casmi.models.specuni.data import FastBagPacker, build_gpu_mol_graph_aux, compute_wl_for_unified_batch
+from casmi.models.specuni.eval import mrr25_per_query, paired_family_bootstrap
+from casmi.models.specuni.model import SpecUni
+from casmi.models.specuni.train import _build_adduct_map, _move_to_dev
+from casmi.core.spectra import SpectrumStore
+from casmi.models.specworld.data import check_unsealed
 
 DEFAULT_CKPT = Path("runs/specuni/v7_arch_rag6ep/ema_stage2b.pt")
 DEFAULT_SPECTRA_STORE = Path("data/corpus/spectra_store")

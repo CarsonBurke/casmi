@@ -9,16 +9,16 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from casmi.cuda_graph import use_expandable_segments
-from casmi.e2s.gpumatch import expand
-from casmi.forward.kinetics import ROW_TERMS
-from casmi.forward.model import INDEX_FIELDS
-from casmi.omni.contracts import OmniShape
+from casmi.nn.cuda_graph import use_expandable_segments
+from casmi.models.e2s.gpumatch import expand
+from casmi.models.forward.kinetics import ROW_TERMS
+from casmi.models.forward.model import INDEX_FIELDS
+from casmi.models.omni.contracts import OmniShape
 
 
 def capture(args) -> None:
-    from casmi.omni import data as odata
-    from casmi.omni.train import Run, inputs, parse
+    from casmi.models.omni import data as odata
+    from casmi.models.omni.train import Run, inputs, parse
 
     _, cfg, _ = parse(["bench", "--ladder", args.ladder, "--rank-pairs", str(args.rank_pairs)])
     dev = torch.device("cuda")
@@ -33,8 +33,8 @@ def capture(args) -> None:
 
 
 def load(path: str, dev: torch.device):
-    from casmi.cuda_graph import StaticBatch
-    from casmi.omni.emission import Emission
+    from casmi.nn.cuda_graph import StaticBatch
+    from casmi.models.omni.emission import Emission
 
     rec = torch.load(path, weights_only=False)
     shape = OmniShape(**rec["shape"])
@@ -121,9 +121,9 @@ def time_paths(args) -> None:
 
 
 def tune(args) -> None:
-    import casmi.forward.kinetics as kin
-    from casmi.kernels import kinetic_rows as kr
-    from casmi.kernels.gather import segment_sum
+    import casmi.models.forward.kinetics as kin
+    from casmi.models.kernels import kinetic_rows as kr
+    from casmi.models.kernels.gather import segment_sum
 
     dev = torch.device("cuda")
     shape, v, batch, em, spec = load(args.batch, dev)

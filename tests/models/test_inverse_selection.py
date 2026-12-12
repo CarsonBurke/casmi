@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import selection as sel
+from casmi.models.inverse import selection as sel
 
 
 def inventory():

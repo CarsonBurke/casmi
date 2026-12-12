@@ -12,7 +12,7 @@ from typing import Any
 
 import lightgbm as lgb
 
-from casmi.receipt import file_digest, require, write
+from casmi.core.receipt import file_digest, require, write
 
 FORMAT = "casmi.ranker.v1"
 CONTRACT = "contract.json"

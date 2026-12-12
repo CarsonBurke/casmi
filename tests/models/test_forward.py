@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.chem import ELECTRON, PROTON
-from casmi.data.domains import DOMAIN_INDEX
-from casmi.forward.data import (
+from casmi.core.chem import ELECTRON, PROTON
+from casmi.core.data.domains import DOMAIN_INDEX
+from casmi.models.forward.data import (
     COSTS,
     ITEMS,
     N_PEAK_FEATURES,
@@ -20,10 +20,10 @@ from casmi.forward.data import (
     pack_greedy,
     shortest_paths,
 )
-from casmi.forward.model import ForwardConfig, ForwardModel, _bounded_fragment_sum
-from casmi.kernels.gather import gather
-from casmi.molstore import MolStore, build_store
-from casmi.spectra import LIB_INDEX, MAX_CE_VALUES, AdductVocab
+from casmi.models.forward.model import ForwardConfig, ForwardModel, _bounded_fragment_sum
+from casmi.models.kernels.gather import gather
+from casmi.core.molstore import MolStore, build_store
+from casmi.core.spectra import LIB_INDEX, MAX_CE_VALUES, AdductVocab
 
 
 @pytest.mark.parametrize("chunk", [1, 7, 29])
@@ -171,7 +171,7 @@ def test_shared_scan_cache_preserves_packed_input(setup, monkeypatch):
 @pytest.mark.slow(reason="cold CUDA fragment kernel compilation")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA FP16 fragment encoder")
 def test_fragment_fp16_mlp_tiling_preserves_scores(setup, monkeypatch):
-    import casmi.forward.model as forward_model
+    import casmi.models.forward.model as forward_model
 
     store, spectra = setup
     _, n, batch = _collate(store, spectra, [(i, [0, 1, 2]) for i in range(len(store))])
@@ -253,7 +253,7 @@ def test_padding_is_inert(setup):
 
 
 def test_overflow_splits(setup):
-    from casmi.forward.train import collate_fitting
+    from casmi.models.forward.train import collate_fitting
 
     store, spectra = setup
     items = [(i, [3 * i, 3 * i + 1, 3 * i + 2]) for i in range(len(store))]
@@ -284,8 +284,8 @@ def test_pack_greedy_respects_limits():
 @pytest.mark.gpu
 @pytest.mark.parametrize("optimizer", ["muon", "normuon"])
 def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
-    from casmi.forward.train import TrainConfig, hidden_matrices
-    from casmi.training import EMA, make_optimizers, set_lr_scale
+    from casmi.models.forward.train import TrainConfig, hidden_matrices
+    from casmi.nn.training import EMA, make_optimizers, set_lr_scale
 
     store, spectra = setup
     items = [(i, [3 * i, 3 * i + 1]) for i in range(len(store))]
@@ -323,10 +323,10 @@ def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
 
 @pytest.mark.gpu
 def test_captured_step_matches_eager_steps(setup, deterministic):
-    from casmi.cuda_graph import StaticBatch
-    from casmi.forward.graph import TrainStep
-    from casmi.forward.train import TrainConfig, hidden_matrices
-    from casmi.training import EMA, make_optimizers, set_lr_scale
+    from casmi.nn.cuda_graph import StaticBatch
+    from casmi.models.forward.graph import TrainStep
+    from casmi.models.forward.train import TrainConfig, hidden_matrices
+    from casmi.nn.training import EMA, make_optimizers, set_lr_scale
 
     store, spectra = setup
     batches = [[(i, [3 * i + k]) for i in range(len(store))] for k in range(3)]
@@ -355,10 +355,10 @@ def test_captured_step_matches_eager_steps(setup, deterministic):
 
 @pytest.mark.gpu
 def test_lib_row_fit_trains_only_its_row(setup, monkeypatch):
-    from casmi.cuda_graph import StaticBatch, compile_static
-    from casmi.forward.graph import TrainStep
-    from casmi.forward.train import TrainConfig, hidden_matrices, train_only_lib_row
-    from casmi.training import EMA, make_optimizers, set_lr_scale
+    from casmi.nn.cuda_graph import StaticBatch, compile_static
+    from casmi.models.forward.graph import TrainStep
+    from casmi.models.forward.train import TrainConfig, hidden_matrices, train_only_lib_row
+    from casmi.nn.training import EMA, make_optimizers, set_lr_scale
 
     store, spectra = setup
     row = LIB_INDEX["enveda-np-examples"]
@@ -398,7 +398,7 @@ def test_lib_row_fit_trains_only_its_row(setup, monkeypatch):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_attention_bias_is_the_pair_code_lookup(dtype):
-    from casmi.forward.data import MAX_SPD, N_BOND_CODES, SPD_MASKED
+    from casmi.models.forward.data import MAX_SPD, N_BOND_CODES, SPD_MASKED
 
     torch.manual_seed(0)
     enc = ForwardModel(ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16)).mol
@@ -417,7 +417,7 @@ def test_attention_bias_is_the_pair_code_lookup(dtype):
 
 
 def test_initialise_requires_same_recipe(setup, tmp_path):
-    from casmi.forward.train import TrainConfig, initialise
+    from casmi.models.forward.train import TrainConfig, initialise
 
     _, spectra = setup
     recipe = ForwardConfig(d_model=32, n_layers=2, n_heads=4, d_pair=16, n_adducts=len(spectra.adducts))
@@ -437,7 +437,7 @@ def test_initialise_requires_same_recipe(setup, tmp_path):
 
 
 def test_rows_to_chunks_is_the_one_hot_product_bitwise():
-    from casmi.forward.model import rows_to_chunks
+    from casmi.models.forward.model import rows_to_chunks
 
     torch.manual_seed(0)
     rows, f = 7, 33

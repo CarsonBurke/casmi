@@ -12,18 +12,18 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.aligned.wdata import hypothesis_rows
-from casmi.aligned.writer import N_ELEMENTS, evidence_fields
-from casmi.chem import ELEMENT_INDEX, ELEMENTS, parse_formula
-from casmi.denovo.fast_decode import GuidedDecodeWorkspace
-from casmi.device import cuda_autocast, inference_autocast_dtype
-from casmi.specworld.data import check_unsealed
-from casmi.v8_unify.replay import resolve_metric_keys
-from casmi.writer.specgen import SpecUniTrunkWrapper
-from casmi.writer.specgen_v4 import (
+from casmi.models.aligned.wdata import hypothesis_rows
+from casmi.models.aligned.writer import N_ELEMENTS, evidence_fields
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS, parse_formula
+from casmi.models.denovo.fast_decode import GuidedDecodeWorkspace
+from casmi.core.device import cuda_autocast, inference_autocast_dtype
+from casmi.models.specworld.data import check_unsealed
+from casmi.pipeline.v8_unify.replay import resolve_metric_keys
+from casmi.models.writer.specgen import SpecUniTrunkWrapper
+from casmi.models.writer.specgen_v4 import (
     SPECGEN_DONOR_STORE_INFER_FILES as SPECGEN_DONOR_STORE_INFER_FILES,
 )
-from casmi.writer.specgen_v4 import (
+from casmi.models.writer.specgen_v4 import (
     SpecEmbedDonorStore,
     SpecGenWriterV4,
     apply_se_donor_dropout,
@@ -1757,7 +1757,7 @@ def recompute_consensus_for_specgen_affected_queries(
     *,
     v11_pl_config: Path | str | None = None,
 ) -> tuple[pl.DataFrame, dict | None]:
-    from casmi.v10_native.serve import extract_per_trunk_norag_columns, fuse_v10_or_v11_consensus
+    from casmi.pipeline.v10_native.serve import extract_per_trunk_norag_columns, fuse_v10_or_v11_consensus
 
     if not getattr(ortho_cfg, "enabled", False) or merged_scored.is_empty():
         return merged_scored, None
@@ -1854,7 +1854,7 @@ def build_specgen_acquired_from_store(
     *,
     peaks: int,
 ) -> tuple[object, list[np.ndarray]]:
-    from casmi.aligned.pack import Acquired
+    from casmi.models.aligned.pack import Acquired
 
     non_empty = [np.asarray(s, dtype=np.int64) for s in q_spectra if len(s)]
     flat = np.unique(np.concatenate(non_empty)) if non_empty else np.zeros(0, dtype=np.int64)
@@ -2024,7 +2024,7 @@ def load_isorefine_v2_bundle(
     specuni_ckpt_path: Path | None = None,
     preloaded_trunk: SpecUniTrunkWrapper | None = None,
 ) -> tuple[object, SpecUniTrunkWrapper, dict]:
-    from casmi.writer.isorefine import IsoRefineWriter
+    from casmi.models.writer.isorefine import IsoRefineWriter
 
     root = Path(repo_root)
     ckpt = check_unsealed(ckpt_path if ckpt_path is not None else (root / DEFAULT_ISOREFINE_V2_CKPT))
@@ -2227,7 +2227,7 @@ def decode_isorefine_v2_blind(
     exclude_keys: set[str] | frozenset[str] | None = None,
     key_map: dict[str, str] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    from casmi.writer.isorefine import fill_isorefine_context_chunk
+    from casmi.models.writer.isorefine import fill_isorefine_context_chunk
 
     c = cfg if cfg is not None else IsoRefineServeConfig()
     km = key_map if key_map is not None else {}
@@ -2515,7 +2515,7 @@ def decode_isorefine_v2_blind(
 
 
 def build_query_scans_from_store(q_store, scan_ids: Sequence[int]) -> list[object]:
-    from casmi.generate.modular_np import QueryScan
+    from casmi.models.generate.modular_np import QueryScan
 
     scans: list[object] = []
     has_polarity = hasattr(q_store, "polarity")
@@ -2702,9 +2702,9 @@ def assemble_modular_np_v2_blind(
 ) -> tuple[pl.DataFrame, dict]:
     from dataclasses import replace
 
-    from casmi.chem import formula_mass
-    from casmi.generate.donor_retriever import pack_query_scans_for_retriever
-    from casmi.generate.modular_np import (
+    from casmi.core.chem import formula_mass
+    from casmi.models.generate.donor_retriever import pack_query_scans_for_retriever
+    from casmi.models.generate.modular_np import (
         PROTON,
         ModularNPConfig,
         assemble_query,

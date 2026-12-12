@@ -5,9 +5,9 @@ import math
 import numpy as np
 from numba import njit, prange
 
-from casmi.inverse import analog_memory_local as local
-from casmi.inverse import analog_memory_sites as placement
-from casmi.inverse import local_transduction as edit
+from casmi.models.inverse import analog_memory_local as local
+from casmi.models.inverse import analog_memory_sites as placement
+from casmi.models.inverse import local_transduction as edit
 
 NAMES = ("measured", "direct", "opposite", "joint", "robust")
 COLUMNS = len(NAMES)

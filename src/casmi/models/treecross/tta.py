@@ -6,8 +6,8 @@ from typing import NamedTuple
 
 import torch
 
-from casmi.inverse.annotate import A_MATCHED
-from casmi.treecross.model import (
+from casmi.models.inverse.annotate import A_MATCHED
+from casmi.models.treecross.model import (
     TreeCrossFormer,
     _apply_dead_scan_veto,
     _apply_soft_grass_and_energy,

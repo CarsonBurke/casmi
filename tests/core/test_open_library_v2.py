@@ -3,8 +3,8 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-from casmi.data import massspecgym, mona
-from casmi.spectra import LIB_ALIASES, LIB_INDEX
+from casmi.core.data import massspecgym, mona
+from casmi.core.spectra import LIB_ALIASES, LIB_INDEX
 
 
 def _make_mona_msp(records: list[str]) -> str:

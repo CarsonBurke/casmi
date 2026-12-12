@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 from torch import Tensor
 
-from casmi.inverse import path_ops
+from casmi.models.inverse import path_ops
 
 
 @triton.jit

@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from casmi.cache import CACHE, _fsync_dir, locked
-from casmi.inverse.annotate import N_ELEMENTS
+from casmi.core.cache import CACHE, _fsync_dir, locked
+from casmi.models.inverse.annotate import N_ELEMENTS
 
 FORMAT = 1
 STORE_ROOT = CACHE / "inverse_store"
@@ -37,7 +37,7 @@ def _source_digest(*objects) -> str:
 
 
 def _chem_digest() -> str:
-    from casmi import chem
+    from casmi.core import chem
 
     values = {"monoisotopic": chem.MONOISOTOPIC, "electron": chem.ELECTRON, "elements": chem.ELEMENTS,
               "patterns": [chem._FORMULA_TOKEN.pattern, chem._FORMULA_CHARGE.pattern]}
@@ -45,7 +45,7 @@ def _chem_digest() -> str:
 
 
 def _workers(parts: list[dict]) -> dict:
-    from casmi.usage import Workers
+    from casmi.core.usage import Workers
 
     readings = Workers()
     for p in parts:
@@ -162,7 +162,7 @@ class SpectrumRecipe:
 
 
 def _ann_compact(ann: np.ndarray) -> np.ndarray:
-    from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHES
+    from casmi.models.inverse.annotate import A_ERR, A_KIND, A_MATCHES
 
     assert ((ann[:, :N_ELEMENTS] < 256).all() and (ann[:, A_MATCHES] < 256).all() and (ann[:, A_KIND] < 256).all()), \
         "compact annotations hold formula counts, matches and kinds below 256"
@@ -175,7 +175,7 @@ def _ann_compact(ann: np.ndarray) -> np.ndarray:
 
 
 def ann_expand(rec: np.ndarray, formula: np.ndarray) -> np.ndarray:
-    from casmi.inverse.annotate import N_ANN
+    from casmi.models.inverse.annotate import N_ANN
 
     E = N_ELEMENTS
     rec = np.asarray(rec)
@@ -193,8 +193,8 @@ def ann_expand(rec: np.ndarray, formula: np.ndarray) -> np.ndarray:
 
 
 def spectrum_arrays(spectra, ids: np.ndarray, formulas: np.ndarray, max_peaks: int, cross_peaks: int) -> dict:
-    from casmi.inverse.annotate import N_ANN, annotate_spectrum, ion_deltas
-    from casmi.inverse.data import cross_top
+    from casmi.models.inverse.annotate import N_ANN, annotate_spectrum, ion_deltas
+    from casmi.models.inverse.data import cross_top
 
     n_peaks = np.zeros(len(ids), np.int64)
     base = np.zeros(len(ids), np.uint8)
@@ -262,8 +262,8 @@ _SPECTRA: dict = {}
 
 
 def _spectra_chunk(task) -> dict:
-    from casmi.spectra import SpectrumStore
-    from casmi.usage import process
+    from casmi.core.spectra import SpectrumStore
+    from casmi.core.usage import process
 
     ids, formulas, max_peaks, cross_peaks, path = task
     if _SPECTRA.get("path") != path:
@@ -285,8 +285,8 @@ class _Part:
 class SpectrumPart(_Part):
     @staticmethod
     def key(spectra_path: Path, recipe: SpectrumRecipe, structures: Path) -> str:
-        from casmi.inverse import annotate, data
-        from casmi.spectra import AdductVocab
+        from casmi.models.inverse import annotate, data
+        from casmi.core.spectra import AdductVocab
 
         files = [_stat(p) for p in sorted(Path(spectra_path).glob("*")) if p.is_file()]
         adducts = AdductVocab((Path(spectra_path) / "adducts.txt").read_text().split("\n"))
@@ -303,7 +303,7 @@ class SpectrumPart(_Part):
     @classmethod
     def build(cls, spectra, formula: np.ndarray, recipe: SpectrumRecipe, structures: Path, workers: int = 4,
               chunk: int = 8192) -> SpectrumPart:
-        from casmi.training import eligible_spectra
+        from casmi.nn.training import eligible_spectra
 
         key = cls.key(spectra.path, recipe, structures)
         path = cls.path_for(key)
@@ -323,12 +323,12 @@ class SpectrumPart(_Part):
     def load(cls, spectra_path: Path, recipe: SpectrumRecipe, structures: Path) -> SpectrumPart:
         path = cls.path_for(cls.key(spectra_path, recipe, structures))
         if not path.exists():
-            raise FileNotFoundError(f"{path}: the spectrum part is not built; run python -m casmi.inverse.store")
+            raise FileNotFoundError(f"{path}: the spectrum part is not built; run python -m casmi.models.inverse.store")
         return cls.open(path)
 
 
 def molecule_arrays(data: np.ndarray, off: np.ndarray, cuts: int) -> dict[str, np.ndarray]:
-    from casmi.inverse.fragments import molecule_fragments
+    from casmi.models.inverse.fragments import molecule_fragments
 
     heads = off[:-1]
     atoms = np.asarray(data[heads], np.int64) if len(heads) else np.zeros(0, np.int64)
@@ -392,8 +392,8 @@ _MOLS: dict = {}
 
 
 def _mol_chunk(task) -> dict:
-    from casmi.molgraph import GraphStore, graph_cache
-    from casmi.usage import process
+    from casmi.core.molgraph import GraphStore, graph_cache
+    from casmi.core.usage import process
 
     graph_rows, cuts = task
     if "graphs" not in _MOLS:
@@ -427,8 +427,8 @@ def _cached_molecule_chunks(arrays: dict[str, np.ndarray], rows: np.ndarray, cut
 class MoleculePart(_Part):
     @staticmethod
     def key(source: int, rows: np.ndarray, cuts: int) -> str:
-        from casmi.inverse import fragments, train
-        from casmi.molgraph import graph_cache
+        from casmi.models.inverse import fragments, train
+        from casmi.core.molgraph import graph_cache
 
         cache = graph_cache()
         fp = Path(train.ROOT / train.FP_STORES[source])
@@ -446,8 +446,8 @@ class MoleculePart(_Part):
     @classmethod
     def build(cls, source: int, rows: np.ndarray, graph_rows: np.ndarray, cuts: int, workers: int = 4,
               chunk: int = 32768) -> MoleculePart:
-        from casmi.inverse import train
-        from casmi.inverse.data import FingerprintStore
+        from casmi.models.inverse import train
+        from casmi.models.inverse.data import FingerprintStore
 
         rows = np.asarray(rows, np.int64)
         assert (np.diff(rows) > 0).all(), "part rows are ascending and distinct"
@@ -475,18 +475,18 @@ class MoleculePart(_Part):
     def load(cls, source: int, rows: np.ndarray, cuts: int) -> MoleculePart:
         path = cls.path_for(source, cls.key(source, rows, cuts))
         if not path.exists():
-            raise FileNotFoundError(f"{path}: the molecule part is not built; run python -m casmi.inverse.store")
+            raise FileNotFoundError(f"{path}: the molecule part is not built; run python -m casmi.models.inverse.store")
         return cls.open(path)
 
 
 def main(argv: list[str] | None = None) -> None:
-    from casmi.inverse import train
-    from casmi.spectra import SpectrumStore
-    from casmi.usage import Scope
+    from casmi.models.inverse import train
+    from casmi.core.spectra import SpectrumStore
+    from casmi.core.usage import Scope
 
     p = argparse.ArgumentParser()
-    p.add_argument("--config", required=True, help="a training config (json), as casmi.inverse.train reads it")
-    p.add_argument("--set", nargs="*", default=[], help="config overrides, as casmi.inverse.train takes them")
+    p.add_argument("--config", required=True, help="a training config (json), as casmi.models.inverse.train reads it")
+    p.add_argument("--set", nargs="*", default=[], help="config overrides, as casmi.models.inverse.train takes them")
     p.add_argument("--workers", type=int, default=4)
     a = p.parse_args(argv)
     cfg, _ = train.run_config(["--config", a.config, "--set", *a.set])

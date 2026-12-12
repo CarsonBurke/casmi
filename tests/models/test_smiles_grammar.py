@@ -2,9 +2,9 @@ import torch
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.chem import parse_formula
-from casmi.denovo.smiles_grammar import SmilesGrammar
-from casmi.denovo.tokens import Vocab, heavy_counts, tokenize
+from casmi.core.chem import parse_formula
+from casmi.models.denovo.smiles_grammar import SmilesGrammar
+from casmi.models.denovo.tokens import Vocab, heavy_counts, tokenize
 
 
 def _vocab(smiles):

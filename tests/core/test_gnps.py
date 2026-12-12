@@ -3,7 +3,7 @@ import json
 import polars as pl
 import pytest
 
-from casmi.data import gnps
+from casmi.core.data import gnps
 
 METHYL = "COC(=O)/C=C/c1ccc(O)cc1"
 METHYL_INCHI = "InChI=1S/C10H10O3/c1-13-10(12)7-4-8-2-5-9(11)6-3-8/h2-7,11H,1H3/b7-4+"

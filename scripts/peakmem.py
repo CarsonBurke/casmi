@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from casmi.usage import Scope
+from casmi.core.usage import Scope
 
 
 def tree(pid: int) -> list[int]:

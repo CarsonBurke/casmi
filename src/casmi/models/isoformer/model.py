@@ -10,33 +10,33 @@ from torch import nn
 from torch.nn.attention.flex_attention import flex_attention
 from torch.utils.checkpoint import checkpoint
 
-from casmi.forward.data import ITEMS, MAX_SPD, N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
-from casmi.forward.model import NOISE_GATE_BOUND
-from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ANN, N_ELEMENTS
-from casmi.inverse.model import Fourier
-from casmi.isoformer.backbone import BackboneOut
-from casmi.isoformer.carrier_product import CarrierProduct
-from casmi.isoformer.contrastive import MolContrastiveHead
-from casmi.isoformer.frag_mask import compute_peak_atom_membership
-from casmi.isoformer.intensity import (
+from casmi.models.forward.data import ITEMS, MAX_SPD, N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
+from casmi.models.forward.model import NOISE_GATE_BOUND
+from casmi.models.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ANN, N_ELEMENTS
+from casmi.models.inverse.model import Fourier
+from casmi.models.isoformer.backbone import BackboneOut
+from casmi.models.isoformer.carrier_product import CarrierProduct
+from casmi.models.isoformer.contrastive import MolContrastiveHead
+from casmi.models.isoformer.frag_mask import compute_peak_atom_membership
+from casmi.models.isoformer.intensity import (
     IntensityPhysics,
     compute_conserved_peak_mass,
     compute_inst_peak_arrays,
     generative_bilateral_loss,
 )
-from casmi.isoformer.library import (
+from casmi.models.isoformer.library import (
     LibraryAnalogFusion,
     LibraryDonorReadout,
     LibraryEvidence,
     LibraryReadoutOut,
 )
-from casmi.isoformer.library_route_plan import NativeRoutePlan, assert_route_layout, staged_site_features
-from casmi.isoformer.library_topology import JointSiteContext, LibraryTopologyReadout
-from casmi.kernels.frag_pool import fragment_pool
-from casmi.kernels.gather import gather, segment_pool
-from casmi.kernels.mass_rope import axial_rotate
-from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables
-from casmi.omni.readout import (
+from casmi.models.isoformer.library_route_plan import NativeRoutePlan, assert_route_layout, staged_site_features
+from casmi.models.isoformer.library_topology import JointSiteContext, LibraryTopologyReadout
+from casmi.models.kernels.frag_pool import fragment_pool
+from casmi.models.kernels.gather import gather, segment_pool
+from casmi.models.kernels.mass_rope import axial_rotate
+from casmi.models.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables
+from casmi.models.omni.readout import (
     DMZ_MAX,
     EDGE_SCALARS,
     ISO_ORDERS,
@@ -45,8 +45,8 @@ from casmi.omni.readout import (
     pool_edge_messages,
     responsibilities,
 )
-from casmi.spectra import MAX_CE_VALUES
-from casmi.transformer import ReLU2, TransformerBlock
+from casmi.core.spectra import MAX_CE_VALUES
+from casmi.nn.transformer import ReLU2, TransformerBlock
 
 N_FOURIER = 16
 PEAK_RAW_IN = 4 * N_FOURIER + 6

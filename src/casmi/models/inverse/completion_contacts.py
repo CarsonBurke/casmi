@@ -1,9 +1,9 @@
 import numpy as np
 from numba import njit
 
-from casmi.inverse import completion
-from casmi.structure import certify
-from casmi.structure.pickled import ATOMIC_NUMBERS
+from casmi.models.inverse import completion
+from casmi.core.structure import certify
+from casmi.core.structure.pickled import ATOMIC_NUMBERS
 
 
 @njit(cache=True)

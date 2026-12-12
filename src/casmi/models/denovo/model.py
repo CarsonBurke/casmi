@@ -6,8 +6,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.denovo.tokens import HEAVY
-from casmi.transformer import ReLU2, TransformerBlock
+from casmi.models.denovo.tokens import HEAVY
+from casmi.nn.transformer import ReLU2, TransformerBlock
 
 N_HEAVY = len(HEAVY)
 

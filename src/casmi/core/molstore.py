@@ -4,7 +4,6 @@ import ast
 import contextlib
 import functools
 import hashlib
-import inspect
 import json
 import logging
 import math
@@ -23,11 +22,11 @@ from numba import njit
 from rdkit import Chem
 from tqdm import tqdm
 
-from casmi import fragments
-from casmi.cache import CACHE, CSRCache, random_access, read_ahead
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
-from casmi.compile_cache import grant
-from casmi.fragments import H_INDEX, enumerate_fragments, fragment, fragment_formulas, mol_graph
+from casmi.core import fragments
+from casmi.core.cache import CACHE, CSRCache, random_access, read_ahead
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
+from casmi.core.compile_cache import grant
+from casmi.core.fragments import H_INDEX, enumerate_fragments, fragment, fragment_formulas, mol_graph
 
 log = logging.getLogger(__name__)
 
@@ -354,7 +353,7 @@ def _without_docstrings(tree: ast.Module) -> ast.Module:
 
 
 def mol_cache(cache: Path | None = None) -> CSRCache:
-    from casmi.structure.graph import graph_cache
+    from casmi.core.structure.graph import graph_cache
 
     root = CACHE if cache is None else cache / CACHE.name
     return GraphRecordCache(root / f"molstore_k{MAX_K}_f{MAX_FRAGMENTS}_{store_digest()}", graph_cache(cache))
@@ -372,7 +371,7 @@ class GraphRecordCache(CSRCache):
             raise RuntimeError(f"{self.root}: the store's layout changed since this process opened it; open it again")
 
     def rows(self, smiles, workers: int = 20, chunk: int | None = None, commit_rows: int = 1 << 20) -> np.ndarray:
-        from casmi.structure import featurise
+        from casmi.core.structure import featurise
 
         return featurise.store_rows(self, "molstore", smiles, workers, chunk, commit_rows)
 
@@ -931,7 +930,7 @@ class Heavy3CutMolStore(MolStore):
         self.max_cache_bytes = int(max_cache_bytes)
         self._overlay = None
         if persistent:
-            from casmi.heavy_overlay import HeavyOverlay
+            from casmi.core.heavy_overlay import HeavyOverlay
 
             self._overlay = HeavyOverlay(self, generation)
         self._warm_numba()

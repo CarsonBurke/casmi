@@ -108,7 +108,7 @@ def runtime_binding(gpu: list) -> dict:
     import torch
     import triton
 
-    source = importlib.util.find_spec("casmi.aligned.serve").origin
+    source = importlib.util.find_spec("casmi.models.aligned.serve").origin
     return {
         "torch": str(torch.__version__),
         "torch_git": torch.version.git_version,
@@ -181,7 +181,7 @@ def main(release: Path, arguments: list[str]) -> None:
         gpu = json.loads(subprocess.check_output([sys.executable, __file__, "--gpu-binding"]))
         restore(release, Path(archive), gpu)
 
-    from casmi.aligned import serve
+    from casmi.models.aligned import serve
 
     sys.argv = [serve.__file__, *arguments]
     if destination is None:

@@ -11,8 +11,8 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from casmi.cache import random_access
-from casmi.spectra import MAX_CE_VALUES, AdductVocab
+from casmi.core.cache import random_access
+from casmi.core.spectra import MAX_CE_VALUES, AdductVocab
 
 
 def _stamp(path):

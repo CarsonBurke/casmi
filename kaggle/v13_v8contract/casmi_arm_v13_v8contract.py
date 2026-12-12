@@ -966,7 +966,7 @@ def harden(test: Path, out: Path) -> Path:
 
     sys.path.insert(0, str(TREE / "src"))
     try:
-        from casmi.chem import parse_adduct
+        from casmi.core.chem import parse_adduct
     finally:
         sys.path.pop(0)
 
@@ -1114,8 +1114,8 @@ import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
-from casmi.chem import parse_adduct
-from casmi.inverse.catalogue import mirror
+from casmi.core.chem import parse_adduct
+from casmi.models.inverse.catalogue import mirror
 
 source, dest, pin, test, db, ppm, threads = sys.argv[1:]
 w = float(ppm) * 1e-6
@@ -1635,7 +1635,7 @@ def main() -> None:
     mirroring, catalogue = start_mirror(inverse_catalogue_env(w1_header, overlay, assets), test, TREE)
     isomers = mount_isomers(TREE, after=mirroring)
     hardened = harden(test, TREE / "hardened/test.parquet")
-    run("casmi.data.test_set", "--src", hardened)
+    run("casmi.core.data.test_set", "--src", hardened)
     stamp("test set converted")
     mount_entropy_reference(w1_header, overlay, assets, TREE)
     if mirroring is not None:

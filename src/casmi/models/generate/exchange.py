@@ -11,8 +11,8 @@ from pathlib import Path
 import polars as pl
 from rdkit import Chem, RDLogger
 
-from casmi.chem import hill, parse_formula
-from casmi.generate.cuts import couple, emitted, single_cuts, standardise
+from casmi.core.chem import hill, parse_formula
+from casmi.models.generate.cuts import couple, emitted, single_cuts, standardise
 
 RDLogger.DisableLog("rdApp.*")
 MIN_CORES = 5

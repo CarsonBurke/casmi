@@ -59,8 +59,6 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-# Not found by path for a moved module's former name (`casmi.chem` is now src/casmi/core/chem.py; `casmi._moved`,
-# `scripts.discovery.direct_issue` is now scripts/discovery/direct/direct_issue.py).
 known-first-party = ["casmi", "scripts"]
 
 [tool.pytest.ini_options]

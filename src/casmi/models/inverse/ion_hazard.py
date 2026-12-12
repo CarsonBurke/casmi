@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from casmi.inverse import cleavage
+from casmi.models.inverse import cleavage
 
 ARMS = ("count", "reliability", "environment", "original")
 

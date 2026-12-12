@@ -10,16 +10,16 @@ from rdkit import Chem
 from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.aligned.analog_store import N_CARRIERS, carrier_of_adduct
-from casmi.chem import metric_key
-from casmi.generate.donor_retriever import (
+from casmi.models.aligned.analog_store import N_CARRIERS, carrier_of_adduct
+from casmi.core.chem import metric_key
+from casmi.models.generate.donor_retriever import (
     ConjugateDonorRetriever,
     DonorEmbeddingBank,
     DonorRetrieverConfig,
     multi_positive_infonce,
     pack_query_scans_for_retriever,
 )
-from casmi.generate.modular_np import (
+from casmi.models.generate.modular_np import (
     BLOCK_BY_NAME,
     M_H2O,
     PROTON,
@@ -710,8 +710,8 @@ def test_donor_retriever_forward_loss_and_guided_assembly(tmp_path: Path):
 def test_modular_np_excluded_donors_filtered_before_topk_no_crowding() -> None:
     import torch
 
-    from casmi.generate.donor_retriever import DonorEmbeddingBank
-    from casmi.v10_native.specgen_serve import _retrieve_modular_np_donors_batched_torch
+    from casmi.models.generate.donor_retriever import DonorEmbeddingBank
+    from casmi.pipeline.v10_native.specgen_serve import _retrieve_modular_np_donors_batched_torch
 
     top_k = 5
     n_global_excl = 45

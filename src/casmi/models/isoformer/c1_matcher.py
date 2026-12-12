@@ -10,9 +10,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 from numba import njit, prange
 
-from casmi.chem import parse_adduct
-from casmi.spectra import SpectrumStore
-from casmi.spectral import entropy_similarity
+from casmi.core.chem import parse_adduct
+from casmi.core.spectra import SpectrumStore
+from casmi.core.spectral import entropy_similarity
 
 PEAK_FEAT_DIM = 14
 PAIR_CTX_DIM = 28

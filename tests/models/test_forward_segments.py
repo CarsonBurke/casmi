@@ -9,14 +9,14 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS
-from casmi.forward import reductions, score
-from casmi.forward.data import BatchShape, Collator, MoleculeSource, SegmentBatchShape
-from casmi.forward.likelihood import scatter_lse
-from casmi.forward.model import ForwardConfig, ForwardModel
-from casmi.forward.reductions import ValidatedSegments, dense_segment_lse, validate_segment_fields
-from casmi.molstore import MAX_K
-from casmi.spectra import MAX_CE_VALUES, AdductVocab
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS
+from casmi.models.forward import reductions, score
+from casmi.models.forward.data import BatchShape, Collator, MoleculeSource, SegmentBatchShape
+from casmi.models.forward.likelihood import scatter_lse
+from casmi.models.forward.model import ForwardConfig, ForwardModel
+from casmi.models.forward.reductions import ValidatedSegments, dense_segment_lse, validate_segment_fields
+from casmi.core.molstore import MAX_K
+from casmi.core.spectra import MAX_CE_VALUES, AdductVocab
 
 
 def shape(cls=BatchShape):
@@ -244,7 +244,7 @@ class TinyAdmissionHook:
 
 
 def _exercise_isolated_tiny_compile():
-    from casmi import cuda_graph
+    from casmi.nn import cuda_graph
     original_compile = torch.compile
     graphs = []
     def backend(graph, example_inputs, **kwargs):
@@ -298,7 +298,7 @@ print('isolated CPU compiler fixture passed without CUDA initialization')
 
 
 def test_generic_compile_default_route_and_malformed_hooks_fail_closed(monkeypatch):
-    from casmi import cuda_graph
+    from casmi.nn import cuda_graph
     calls = []
     def generic(batch):
         return batch
@@ -319,7 +319,7 @@ def test_generic_compile_default_route_and_malformed_hooks_fail_closed(monkeypat
 
 
 def test_graph_observer_delegates_actual_inductor_and_retains_host_checks(monkeypatch):
-    from casmi import cuda_graph
+    from casmi.nn import cuda_graph
     events = []
     toy = TinyAdmissionHook()
     graph, inputs = object(), [object()]
@@ -365,7 +365,7 @@ def test_graph_observer_delegates_actual_inductor_and_retains_host_checks(monkey
 
 
 def test_graph_observer_rejects_unsupported_admission_before_compile(monkeypatch):
-    from casmi import cuda_graph
+    from casmi.nn import cuda_graph
 
     def never_compile(*args, **kwargs):
         raise AssertionError('unsupported observer route reached compiler')
@@ -384,7 +384,7 @@ def test_graph_observer_rejects_unsupported_admission_before_compile(monkeypatch
 
 
 def test_public_replay_validates_fresh_policy_before_every_mock_replay(monkeypatch):
-    from casmi.cuda_graph import GraphedForward, GraphedStep
+    from casmi.nn.cuda_graph import GraphedForward, GraphedStep
     toy = TinyAdmissionHook()
     toy.training = True
     replay_count = []

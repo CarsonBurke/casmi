@@ -24,36 +24,36 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from casmi import compile_cache  # noqa: E402
-from casmi.chem import adduct_carrier, parse_adduct  # noqa: E402
-from casmi.data.domains import DOMAIN_INDEX  # noqa: E402
-from casmi.e2s.kpack import PackedSpectra  # noqa: E402
-from casmi.forward.peak_comparative import compute_spec2fp_bit_agreement  # noqa: E402
-from casmi.forward.serve_scorer import (  # noqa: E402
+from casmi.core import compile_cache  # noqa: E402
+from casmi.core.chem import adduct_carrier, parse_adduct  # noqa: E402
+from casmi.core.data.domains import DOMAIN_INDEX  # noqa: E402
+from casmi.models.e2s.kpack import PackedSpectra  # noqa: E402
+from casmi.models.forward.peak_comparative import compute_spec2fp_bit_agreement  # noqa: E402
+from casmi.models.forward.serve_scorer import (  # noqa: E402
     ServeScanRecord,
     _map_domain_name,
     normalize_adduct_alias,
 )
-from casmi.molstore import mol_cache  # noqa: E402
-from casmi.oof_folds import (  # noqa: E402
+from casmi.core.molstore import mol_cache  # noqa: E402
+from casmi.core.oof_folds import (  # noqa: E402
     OOF_SPLIT_MODE,
     norm_ik14_bytes,
     oof_folds_for_skel_and_ik14,
     resolve_ik14_to_skel,
 )
-from casmi.queries import read_queries  # noqa: E402
-from casmi.spectra import MAX_CE_VALUES, AdductVocab, SpectrumStore  # noqa: E402
-from casmi.structure import featurise  # noqa: E402
-from casmi.v33.bilateral_packer import (  # noqa: E402
+from casmi.core.queries import read_queries  # noqa: E402
+from casmi.core.spectra import MAX_CE_VALUES, AdductVocab, SpectrumStore  # noqa: E402
+from casmi.core.structure import featurise  # noqa: E402
+from casmi.models.v33.bilateral_packer import (  # noqa: E402
     DEFAULT_N_TEMPLATES,
     DEFAULT_SKETCH_DIM,
     TemplateSpectrum,
 )
-from casmi.v33.forward_scoring import (  # noqa: E402
+from casmi.models.v33.forward_scoring import (  # noqa: E402
     ReflibV10SketchStore,
     retrieve_top_templates_pure_sim,
 )
-from casmi.v33.pretrain_scans import PEAK_VIEWS, bind_peak_view, pretrain_scans  # noqa: E402
+from casmi.models.v33.pretrain_scans import PEAK_VIEWS, bind_peak_view, pretrain_scans  # noqa: E402
 
 CTX_DIM_V33: int = 24
 
@@ -709,7 +709,7 @@ def _retrieve_templates_for_bag(
 ) -> list[dict[str, Any]] | None:
     if not scans:
         return None
-    from casmi.retrieval.reflib_v2 import Scan as RefScan
+    from casmi.models.retrieval.reflib_v2 import Scan as RefScan
 
     r_scans = [
         RefScan(
@@ -1144,7 +1144,7 @@ def convert_slates_to_joint_bags(args: argparse.Namespace) -> dict[str, Any]:
                 f"Fail-closed template exclusion: --templates-store on eval panel requires panel_meta.json "
                 f"(checked {panel_meta_path}); refusing to run without eval_exclusions metadata!"
             )
-        from casmi.retrieval.reflib_v2 import Reflib
+        from casmi.models.retrieval.reflib_v2 import Reflib
 
         sketch_store = ReflibV10SketchStore(ts_p)
         reflib = Reflib(rl_p)

@@ -9,10 +9,10 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.eval.replay import require
-from casmi.usage import process
-from casmi.v32.input import bag_to_serve_scans, load_test_bags
-from casmi.v33.serve_pipeline import ServeSpectraPacker
+from casmi.core.eval.replay import require
+from casmi.core.usage import process
+from casmi.models.v32.input import bag_to_serve_scans, load_test_bags
+from casmi.models.v33.serve_pipeline import ServeSpectraPacker
 from scripts.v33 import augment_acquisitions as acq
 from scripts.v33 import augment_acquisitions_plan as plan
 from scripts.v33 import training_slates as train

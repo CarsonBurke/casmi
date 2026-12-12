@@ -4,9 +4,9 @@ import pytest
 import torch
 from torch import nn
 
-from casmi.forward.likelihood import scatter_lse
-from casmi.forward.model import LOGIT_CAP
-from casmi.kernels.pair_lse import pair_lse, pair_lse_reference
+from casmi.models.forward.likelihood import scatter_lse
+from casmi.models.forward.model import LOGIT_CAP
+from casmi.models.kernels.pair_lse import pair_lse, pair_lse_reference
 
 
 def _case(device="cpu", dtype=torch.float32, items=30, width=128, dummy=131073):

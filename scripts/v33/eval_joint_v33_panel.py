@@ -26,15 +26,15 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from casmi import _moved, receipt  # noqa: E402
-from casmi.cache import KeyedStore  # noqa: E402
-from casmi.e2s.kpack import PackedSpectra  # noqa: E402
-from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config  # noqa: E402
-from casmi.metric import grouped_rr, place  # noqa: E402
-from casmi.molstore import Heavy3CutMolStore, MolStore, mol_cache  # noqa: E402
-from casmi.v33.bilateral_packer import TemplateSpectrum  # noqa: E402
-from casmi.v33.bilateral_pairformer import BilateralPairformerConfig  # noqa: E402
-from casmi.v33.joint_forward_pairformer import (  # noqa: E402
+from casmi.core import receipt  # noqa: E402
+from casmi.core.cache import KeyedStore  # noqa: E402
+from casmi.models.e2s.kpack import PackedSpectra  # noqa: E402
+from casmi.models.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config  # noqa: E402
+from casmi.core.metric import grouped_rr, place  # noqa: E402
+from casmi.core.molstore import Heavy3CutMolStore, MolStore, mol_cache  # noqa: E402
+from casmi.models.v33.bilateral_packer import TemplateSpectrum  # noqa: E402
+from casmi.models.v33.bilateral_pairformer import BilateralPairformerConfig  # noqa: E402
+from casmi.models.v33.joint_forward_pairformer import (  # noqa: E402
     JointBagSpec,
     JointForwardPairformerConfig,
     JointForwardPairformerV33,
@@ -93,7 +93,7 @@ C3_ROUTES: tuple[tuple[str, str], ...] = (
 )
 
 CATALOGUE_PRIORS = tuple(range(1, 12))
-PANEL_SCHEMA = "casmi.v33.panel.v1"
+PANEL_SCHEMA = "casmi.models.v33.panel.v1"
 OOF_PARQUET_COLUMNS: tuple[str, ...] = (
     "qid",
     "metric_key",
@@ -133,19 +133,19 @@ class PanelInputs:
 
 def bind_scoring_code(inputs: PanelInputs) -> dict:
     root = _WT_ROOT / "src" / "casmi"
-    paths = {_moved.package_file(p, root) for p in (
-        "cache.py", "heavy_overlay.py", "metric.py", "molstore.py", "e2s/kpack.py", "e2s/gpumatch.py",
-        "eval/screen.py", "eval/cumulative.py",
-    )}
-    for package in ("v33", "forward"):
-        paths.update(_moved.package_file(f"{package}/__init__.py", root).parent.rglob("*.py"))
+    paths = {root / p for p in (
+        "core/cache.py", "core/heavy_overlay.py", "core/metric.py", "core/molstore.py",
+        "models/e2s/kpack.py", "models/e2s/gpumatch.py",
+    ) if (root / p).is_file()}
+    for package in ("models/v33", "models/forward"):
+        paths.update((root / package).rglob("*.py"))
     for name, module in tuple(sys.modules.items()):
         if (name == "casmi" or name.startswith("casmi.")) and getattr(module, "__file__", None):
             path = Path(module.__file__).resolve()
             if not path.is_relative_to(root):
                 raise ValueError(f"Foreign scoring module {name}: {path}")
             paths.add(path)
-    return {_moved.package_name(p.relative_to(root).as_posix()): inputs.bind(p) for p in sorted(paths)}
+    return {p.relative_to(root).as_posix(): inputs.bind(p) for p in sorted(paths)}
 
 
 def bind_molecule_rows(
@@ -192,8 +192,8 @@ def publish_diagnostics(
     cells: Mapping[str, list[str]] | None = None,
     outcomes: Mapping[str, Mapping[str, float]] | None = None,
 ) -> None:
-    from casmi.eval import cumulative
-    from casmi.eval.screen import register_publication
+    from casmi.core.eval import cumulative
+    from casmi.core.eval.screen import register_publication
 
     sidecar = out_parquet.with_suffix(".receipt.json") if out_parquet else None
     outputs = [p for p in (out_parquet, sidecar, out_json) if p]

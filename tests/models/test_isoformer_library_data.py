@@ -5,10 +5,10 @@ import numpy as np
 import pytest
 import torch
 
-from casmi import receipt
-from casmi.isoformer.data import PrecomputedBagCPU
-from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
-from casmi.isoformer.library_data import SPECTRA_INPUTS, LibrarySidecar, move_library
+from casmi.core import receipt
+from casmi.models.isoformer.data import PrecomputedBagCPU
+from casmi.models.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
+from casmi.models.isoformer.library_data import SPECTRA_INPUTS, LibrarySidecar, move_library
 
 BIG = (1 << 60) + 7
 

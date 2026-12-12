@@ -4,8 +4,8 @@ from dataclasses import dataclass
 
 import torch
 
-from casmi.molstore import MAX_K
-from casmi.specworld.fragment_geometry import CUT_EDGE_WIDTH, PARENT_WIDTH
+from casmi.core.molstore import MAX_K
+from casmi.models.specworld.fragment_geometry import CUT_EDGE_WIDTH, PARENT_WIDTH
 
 
 def _tensor(value: torch.Tensor, shape: tuple[int, ...], name: str, dtype: torch.dtype | None = None) -> None:

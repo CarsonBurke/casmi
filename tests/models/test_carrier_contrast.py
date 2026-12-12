@@ -1,6 +1,6 @@
 import torch
 
-from casmi.inverse import carrier_contrast as model
+from casmi.models.inverse import carrier_contrast as model
 
 
 def test_charge_complement_and_observation_neutrality():
@@ -47,7 +47,7 @@ def test_contacts_require_same_composition_both_depths_and_two_positions():
 
 
 def test_paired_projection_reproduces_two_way_odds_and_centers_larger_menus():
-    from casmi.inverse.carrier_projection import corrections
+    from casmi.models.inverse.carrier_projection import corrections
 
     score = torch.randn(1, 7, dtype=torch.float64)
     group = torch.tensor([[5, 5, 7, 7, 7, 9, -1]])
@@ -65,7 +65,7 @@ def test_paired_projection_reproduces_two_way_odds_and_centers_larger_menus():
 
 
 def test_all_native_charge_fractions_recover_exactly():
-    from casmi.inverse.carrier_fraction import reconstruct
+    from casmi.models.inverse.carrier_fraction import reconstruct
 
     n, m = torch.tril_indices(129, 129, -1)
     ratio = m.float() / n.float()

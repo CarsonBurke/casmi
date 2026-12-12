@@ -9,26 +9,26 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from casmi.chem import ELEMENT_MASSES
-from casmi.e2s.gpumatch import expand
-from casmi.forward.kinetics import N_ENERGIES, adduct_tables
-from casmi.forward.model import INDEX_FIELDS
-from casmi.forward.tta import infer_query_shared_em, infer_scan_shared_em, marginalize_lse
-from casmi.inverse.annotate import A_MATCHED
-from casmi.isoformer.backbone import (
+from casmi.core.chem import ELEMENT_MASSES
+from casmi.models.e2s.gpumatch import expand
+from casmi.models.forward.kinetics import N_ENERGIES, adduct_tables
+from casmi.models.forward.model import INDEX_FIELDS
+from casmi.models.forward.tta import infer_query_shared_em, infer_scan_shared_em, marginalize_lse
+from casmi.models.inverse.annotate import A_MATCHED
+from casmi.models.isoformer.backbone import (
     BackboneOut,
     _structure_with_atoms,
     carrier_product_metadata,
     native_fragment_routes,
     peak_evidence_offset,
 )
-from casmi.isoformer.data import PrecomputedBagCPU, build_peak_bag
-from casmi.isoformer.library import LibraryEvidence, LibraryReadoutOut
-from casmi.isoformer.library_route_plan import NativeRoutePlan, assert_route_layout, staged_site_features
-from casmi.isoformer.library_topology import JointSiteContext
-from casmi.isoformer.model import IsoFormer, IsoFormerOut, PeakBag, compute_peak_atom_membership
-from casmi.kernels.gather import gather
-from casmi.omni.contracts import (
+from casmi.models.isoformer.data import PrecomputedBagCPU, build_peak_bag
+from casmi.models.isoformer.library import LibraryEvidence, LibraryReadoutOut
+from casmi.models.isoformer.library_route_plan import NativeRoutePlan, assert_route_layout, staged_site_features
+from casmi.models.isoformer.library_topology import JointSiteContext
+from casmi.models.isoformer.model import IsoFormer, IsoFormerOut, PeakBag, compute_peak_atom_membership
+from casmi.models.kernels.gather import gather
+from casmi.models.omni.contracts import (
     SPECTRUM_INDEX,
     EdgeTable,
     EmissionOut,
@@ -38,10 +38,10 @@ from casmi.omni.contracts import (
     lattice_index,
     structure_index,
 )
-from casmi.omni.contracts import units as native_units
-from casmi.omni.model import OmniModel
-from casmi.omni.query import Layout as QueryLayout
-from casmi.spectra import MAX_CE_VALUES
+from casmi.models.omni.contracts import units as native_units
+from casmi.models.omni.model import OmniModel
+from casmi.models.omni.query import Layout as QueryLayout
+from casmi.core.spectra import MAX_CE_VALUES
 
 
 @dataclass(frozen=True)
@@ -623,7 +623,7 @@ def _forward_active_cached(
 
     cell = model.cell_q(q_peak)[:, None, :, :] + stream_a + stream_b
     if model.ann_proj is not None and bag.ann_table is not None and bag.cand_ann_idx is not None:
-        from casmi.isoformer.model import _ann_table_to_features
+        from casmi.models.isoformer.model import _ann_table_to_features
 
         ann_emb = model.ann_proj(_ann_table_to_features(bag.ann_table).to(cell.dtype))
         ann_idx = bag.cand_ann_idx.clamp(0, ann_emb.shape[0] - 1)

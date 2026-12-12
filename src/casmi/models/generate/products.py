@@ -15,11 +15,11 @@ import pyarrow.ipc  # noqa: F401
 from numba import njit
 from rdkit import Chem
 
-from casmi.chem import _TAUTOMER, hill, metric_key, parse_formula
-from casmi.generate.cuts import HYDROGEN, couple, cut_pieces, sites, standardise
-from casmi.generate.exchange import Vocabulary, load_vocabulary
-from casmi.structure.certify import atom_label, certificates, csr_of
-from casmi.structure.skeleton import skeleton_digest, skeleton_of  # noqa: F401  (this module's API too)
+from casmi.core.chem import _TAUTOMER, hill, metric_key, parse_formula
+from casmi.models.generate.cuts import HYDROGEN, couple, cut_pieces, sites, standardise
+from casmi.models.generate.exchange import Vocabulary, load_vocabulary
+from casmi.core.structure.certify import atom_label, certificates, csr_of
+from casmi.core.structure.skeleton import skeleton_digest, skeleton_of  # noqa: F401  (this module's API too)
 
 BUDGET = (300, 100, 100)
 EXCHANGES = 16

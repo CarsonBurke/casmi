@@ -8,14 +8,14 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils.checkpoint import checkpoint as rematerialize
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS
-from casmi.data.domains import DOMAINS
-from casmi.e2s.gpumatch import columns, expand, match
-from casmi.forward.cascade import CascadeContext, FragmentCascadeBlock, _build_byte_table
-from casmi.forward.data import ITEM_MODES, ITEMS, ITEMS_V8, ITEMS_V10, items_for_mode
-from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, order_log_shares, pair_weights
-from casmi.forward.likelihood import mixture_likelihood
-from casmi.forward.model import (
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS
+from casmi.core.data.domains import DOMAINS
+from casmi.models.e2s.gpumatch import columns, expand, match
+from casmi.models.forward.cascade import CascadeContext, FragmentCascadeBlock, _build_byte_table
+from casmi.models.forward.data import ITEM_MODES, ITEMS, ITEMS_V8, ITEMS_V10, items_for_mode
+from casmi.models.forward.isotopes import ISOTOPES, WEIGHT_SUMS, order_log_shares, pair_weights
+from casmi.models.forward.likelihood import mixture_likelihood
+from casmi.models.forward.model import (
     _FP16_FRAGMENT_HIDDEN_TILE_BYTES,
     INDEX_FIELDS,
     LOGIT_CAP,
@@ -28,14 +28,14 @@ from casmi.forward.model import (
     multi_hot,
     rows_to_chunks,
 )
-from casmi.forward.pooling import fragment_attention
-from casmi.kernels.energy_head import fused_film_gelu_multi_k, fused_ln_gelu_out_cap, fused_segment_lse_nd
-from casmi.kernels.frag_mlp import fragment_mlp
-from casmi.kernels.frag_pool import fragment_pool
-from casmi.kernels.gather import gather, segment_amax, segment_pool, segment_sum
-from casmi.kernels.item_presence import item_presence
-from casmi.kernels.match_lik import _compact_op, _edge_op
-from casmi.spectra import MAX_CE_VALUES
+from casmi.models.forward.pooling import fragment_attention
+from casmi.models.kernels.energy_head import fused_film_gelu_multi_k, fused_ln_gelu_out_cap, fused_segment_lse_nd
+from casmi.models.kernels.frag_mlp import fragment_mlp
+from casmi.models.kernels.frag_pool import fragment_pool
+from casmi.models.kernels.gather import gather, segment_amax, segment_pool, segment_sum
+from casmi.models.kernels.item_presence import item_presence
+from casmi.models.kernels.match_lik import _compact_op, _edge_op
+from casmi.core.spectra import MAX_CE_VALUES
 from torch.library import triton_op, wrap_triton
 
 I_C = ELEMENT_INDEX["C"]
@@ -1504,7 +1504,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             use_isotope_envelope=cfg.use_isotope_envelope,
         )
         if cfg.use_isotope_envelope:
-            from casmi.forward.kinetics import adduct_tables
+            from casmi.models.forward.kinetics import adduct_tables
 
             at = adduct_tables(cfg.adducts)
             self.register_buffer("isotopes", torch.as_tensor(ISOTOPES, dtype=torch.float32), persistent=False)
@@ -2919,7 +2919,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
         lt1: torch.Tensor,
         lt2: torch.Tensor,
     ) -> torch.Tensor:
-        from casmi.forward.kinetics import _sum_rows, composition
+        from casmi.models.forward.kinetics import _sum_rows, composition
 
         rs = full["row_spec"].long()
         fidx = full["row_formula"].long()
@@ -3062,7 +3062,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
             use_iso = bool(self.cfg.use_isotope_envelope)
             R_base = full["row_spec"].shape[0]
             if use_iso:
-                from casmi.forward.kinetics import isotope_rows
+                from casmi.models.forward.kinetics import isotope_rows
 
                 iso = isotope_rows(full, self.adduct_carrier, self.adduct_has_carrier, self.isotopes64)
                 m_mass, m_h, m_o, m_rs = iso["row_mass"], iso["row_h"], iso["row_o"], iso["row_spec"]
@@ -3255,7 +3255,7 @@ class ForwardPhysicsV5(FragmentEncoding, nn.Module):
 class RaggedForwardV5(nn.Module):
     def __init__(self, model: ForwardPhysicsV5, shape, hits: int = 4, *, ce_missing: float = 0.35):
         super().__init__()
-        from casmi.e2s.kpack import SIZE_BITS, size_class
+        from casmi.models.e2s.kpack import SIZE_BITS, size_class
 
         self.model = model
         self.shape = shape

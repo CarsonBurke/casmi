@@ -24,21 +24,21 @@ for _p in (str(_WT_ROOT / "src"), str(_WT_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from casmi import compile_cache  # noqa: E402
-from casmi.cuda_graph import use_expandable_segments  # noqa: E402
-from casmi.data.domains import DOMAIN_INDEX  # noqa: E402
-from casmi.forward.peak_comparative import CAND_PHYS_DIM_V32, compute_spec2fp_bit_agreement  # noqa: E402
-from casmi.forward.serve_scorer import (  # noqa: E402
+from casmi.core import compile_cache  # noqa: E402
+from casmi.nn.cuda_graph import use_expandable_segments  # noqa: E402
+from casmi.core.data.domains import DOMAIN_INDEX  # noqa: E402
+from casmi.models.forward.peak_comparative import CAND_PHYS_DIM_V32, compute_spec2fp_bit_agreement  # noqa: E402
+from casmi.models.forward.serve_scorer import (  # noqa: E402
     ServeScanRecord,
     load_native_forward_v5,
     normalize_adduct_alias,
 )
-from casmi.molstore import Heavy3CutMolStore, MolStore, mol_cache  # noqa: E402
-from casmi.oof_folds import norm_ik14_bytes, oof_folds_for_skel_and_ik14, resolve_ik14_to_skel  # noqa: E402
-from casmi.queries import read_queries  # noqa: E402
-from casmi.spectra import SpectrumStore  # noqa: E402
-from casmi.structure import featurise  # noqa: E402
-from casmi.v33.bilateral_packer import (  # noqa: E402
+from casmi.core.molstore import Heavy3CutMolStore, MolStore, mol_cache  # noqa: E402
+from casmi.core.oof_folds import norm_ik14_bytes, oof_folds_for_skel_and_ik14, resolve_ik14_to_skel  # noqa: E402
+from casmi.core.queries import read_queries  # noqa: E402
+from casmi.core.spectra import SpectrumStore  # noqa: E402
+from casmi.core.structure import featurise  # noqa: E402
+from casmi.models.v33.bilateral_packer import (  # noqa: E402
     ATTRIB_DIM,
     DEFAULT_MAX_ABSENT_PEAKS,
     DEFAULT_MAX_OBS_PEAKS,
@@ -50,7 +50,7 @@ from casmi.v33.bilateral_packer import (  # noqa: E402
     TemplateSpectrum,
     build_bilateral_peak_grid,
 )
-from casmi.v33.forward_scoring import (  # noqa: E402
+from casmi.models.v33.forward_scoring import (  # noqa: E402
     ReflibV10SketchStore,
     normalize_subset_sketch_np,
     pack_frag_comp_sketch,
@@ -60,7 +60,7 @@ from casmi.v33.forward_scoring import (  # noqa: E402
     score_bags_v33_single_pass,
     verify_oof_ckpt_excluded_folds,
 )
-from casmi.v33.pretrain_scans import PEAK_VIEWS, bind_peak_view, pretrain_scans  # noqa: E402
+from casmi.models.v33.pretrain_scans import PEAK_VIEWS, bind_peak_view, pretrain_scans  # noqa: E402
 
 DATA = _DATA_ROOT / "data"
 DEFAULT_QUERIES = DATA / "splits/queries.parquet"
@@ -568,7 +568,7 @@ def retrieve_templates_for_queries(
     is_pretrain: bool = False,
     allow_missing_truth: bool = False,
 ) -> dict[str, list[TemplateSpectrum]]:
-    from casmi.retrieval.reflib_v2 import Scan as RefScan
+    from casmi.models.retrieval.reflib_v2 import Scan as RefScan
 
     out: dict[str, list[TemplateSpectrum]] = {}
     reflib_ik14_set: set[bytes] | None = None
@@ -833,7 +833,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sketch_store: ReflibV10SketchStore | None = None
     reflib = None
     if args.templates_store is not None and args.templates_store.is_dir():
-        from casmi.retrieval.reflib_v2 import Reflib
+        from casmi.models.retrieval.reflib_v2 import Reflib
 
         sketch_store = ReflibV10SketchStore(args.templates_store)
         reflib = Reflib(args.reflib_v2_dir)

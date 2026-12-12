@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from casmi.isoformer import intensity
-from casmi.omni.readout import responsibilities
+from casmi.models.isoformer import intensity
+from casmi.models.omni.readout import responsibilities
 from tests.models.test_isoformer import _toy_inputs
 
 
@@ -52,8 +52,8 @@ def test_tight_backbone_expansion_preserves_native_input_layout():
     from dataclasses import replace
     from types import SimpleNamespace
 
-    from casmi.isoformer.train_s3 import _tight_expansion
-    from casmi.omni.contracts import OmniShape
+    from casmi.models.isoformer.train_s3 import _tight_expansion
+    from casmi.models.omni.contracts import OmniShape
 
     caps = dict(mols=32, tokens=1024, atoms=1024, bonds=768, formulas=2048, frags=4096, codes=16384,
                 uspectra=16, upeaks=8192, spectra=64, item_rows=32768, pairs=131072, peaks=16384, edges=32768)

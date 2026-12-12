@@ -4,8 +4,8 @@ import pytest
 import torch
 from test_treecross import _synthetic_batch, _tiny_cfg
 
-from casmi.treecross.losses import compute_treecross_loss
-from casmi.treecross.model import PeakCompHead, TreeCrossConfig, TreeCrossFormer, load_warm_start
+from casmi.models.treecross.losses import compute_treecross_loss
+from casmi.models.treecross.model import PeakCompHead, TreeCrossConfig, TreeCrossFormer, load_warm_start
 
 
 def _v7_config():

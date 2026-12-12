@@ -14,10 +14,10 @@ import torch
 import torch.nn.functional as F
 from numba import njit
 
-from casmi.chem import ELECTRON
-from casmi.e2s.gpumatch import match as cpu_match
-from casmi.e2s.kpack import SIZE_BITS, RaggedShape, size_class
-from casmi.forward.data import (
+from casmi.core.chem import ELECTRON
+from casmi.models.e2s.gpumatch import match as cpu_match
+from casmi.models.e2s.kpack import SIZE_BITS, RaggedShape, size_class
+from casmi.models.forward.data import (
     ITEMS_V8,
     ITEMS_V10,
     LANE64_NL_MASS_DELTA,
@@ -26,9 +26,9 @@ from casmi.forward.data import (
     N_CARRIER,
     N_LOSS,
 )
-from casmi.forward.likelihood import measurement_log_density, mixture_likelihood, scatter_lse
-from casmi.forward.model import INDEX_FIELDS
-from casmi.forward.physics_v5 import (
+from casmi.models.forward.likelihood import measurement_log_density, mixture_likelihood, scatter_lse
+from casmi.models.forward.model import INDEX_FIELDS
+from casmi.models.forward.physics_v5 import (
     ForwardPhysicsV5,
     apply_count_noise_weights,
     detect_count_spectra,
@@ -38,7 +38,7 @@ from casmi.forward.physics_v5 import (
     segment_lse_2d,
     spec_denoise_keep_mask,
 )
-from casmi.forward.serve_scorer import (
+from casmi.models.forward.serve_scorer import (
     N_POST_ATTR,
     ServeScanRecord,
     _default_amp_dtype,
@@ -55,10 +55,10 @@ from casmi.forward.serve_scorer import (
     normalize_adduct_alias,
     try_normalize_adduct_alias,
 )
-from casmi.forward.tta import TTA_DOMAIN_IDS, infer_query_shared_em
-from casmi.kernels.match_lik import _compact_op, _edge_op
-from casmi.molstore import MolStore
-from casmi.v33.bilateral_packer import (
+from casmi.models.forward.tta import TTA_DOMAIN_IDS, infer_query_shared_em
+from casmi.models.kernels.match_lik import _compact_op, _edge_op
+from casmi.core.molstore import MolStore
+from casmi.models.v33.bilateral_packer import (
     ATTRIB_DIM,
     DEFAULT_SKETCH_DIM,
     PEAK_STATIC_DIM,
@@ -491,7 +491,7 @@ def retrieve_top_templates_pure_sim(
     min_abs_dm: float = 0.0,
     filter_query_copies: bool = False,
 ) -> list[dict[str, Any]]:
-    from casmi.retrieval.reflib_v2 import search_references
+    from casmi.models.retrieval.reflib_v2 import search_references
 
     if not scans or max_templates <= 0:
         return []
@@ -1558,7 +1558,7 @@ def score_bags_v33_single_pass(
             setattr(model, "_serve_compiled_3dom", compiled_cache)
         cached_pair = compiled_cache.get(cache_key)
         if cached_pair is None:
-            from casmi.cuda_graph import compiled as cg_compiled
+            from casmi.nn.cuda_graph import compiled as cg_compiled
 
             trunk_mod = _ServeTrunkMod(model, return_frag_tokens=False).to(device).eval()
             energy_mod = _ServeEnergyMod(model).eval()

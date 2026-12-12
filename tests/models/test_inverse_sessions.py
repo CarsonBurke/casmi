@@ -3,7 +3,7 @@ import json
 import pytest
 import torch
 
-from casmi.inverse.train import transfer_common_state, write_run_state
+from casmi.models.inverse.train import transfer_common_state, write_run_state
 
 
 def test_common_initialization_transfers_exact_common_tensors(tmp_path):

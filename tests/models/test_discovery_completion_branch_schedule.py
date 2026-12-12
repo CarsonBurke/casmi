@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import completion_branch_schedule as law
+from casmi.models.inverse import completion_branch_schedule as law
 
 
 @pytest.mark.slow(reason="compile exact sparse episode packing")

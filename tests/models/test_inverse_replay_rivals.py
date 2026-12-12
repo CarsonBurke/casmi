@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from casmi.inverse import exchange, isomer, pair_objective, replay_rivals
+from casmi.models.inverse import exchange, isomer, pair_objective, replay_rivals
 
 
 class Table:

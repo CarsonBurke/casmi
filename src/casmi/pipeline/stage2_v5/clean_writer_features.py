@@ -3,8 +3,8 @@ from dataclasses import replace
 import numpy as np
 import polars as pl
 
-from casmi.stage2_v5.features import FeatureSpec
-from casmi.stage2_v5.union_features import _query_z_and_pct
+from casmi.pipeline.stage2_v5.features import FeatureSpec
+from casmi.pipeline.stage2_v5.union_features import _query_z_and_pct
 
 FEATURE_VERSION = "clean-writer-k16-v1"
 FEATURE_NAMES = tuple(f"writer_clean_{name}" for name in ("canon_z", "pmi_z", "issued_z", "log_rank"))

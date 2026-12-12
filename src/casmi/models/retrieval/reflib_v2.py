@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 from numba import njit, prange
 
-from casmi.chem import TEST_ADDUCTS, parse_adduct
-from casmi.spectral import _centroid, _weighted
+from casmi.core.chem import TEST_ADDUCTS, parse_adduct
+from casmi.core.spectral import _centroid, _weighted
 
 MIRROR_SIM = 0.95
 COPY_SIM = 0.99

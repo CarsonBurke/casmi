@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit, prange
 
-from casmi.generate.formula_score import SIGNAL
+from casmi.models.generate.formula_score import SIGNAL
 
 FIELDS = ("win_intensity", "positive_gap", "negative_gap", "rare_support", "unexplained", "worst_veto")
 WIDTH = len(FIELDS)

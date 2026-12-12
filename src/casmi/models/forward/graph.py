@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import torch
 
-from casmi.cuda_graph import GraphedStep, StaticBatch
-from casmi.training import GradNorms
+from casmi.nn.cuda_graph import GraphedStep, StaticBatch
+from casmi.nn.training import GradNorms
 
 
 class TrainStep(GraphedStep):
@@ -30,7 +30,7 @@ class TrainStep(GraphedStep):
     def _body(self) -> None:
         batch = self.batch.views
         if self.aug_step is not None:
-            from casmi.forward.acquisition import augment
+            from casmi.models.forward.acquisition import augment
 
             batch = augment(batch, self.aug_step)
             self.aug_step.add_(1)

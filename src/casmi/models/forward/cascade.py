@@ -11,14 +11,14 @@ from torch.library import triton_op, wrap_triton
 from torch.nn.attention.flex_attention import BlockMask, flex_attention
 from torch.utils.checkpoint import checkpoint as rematerialize
 
-from casmi.cuda_graph import compiled
-from casmi.forward.fragset import BLOCK, band_width, run_block_mask, runs
-from casmi.kernels.dag_run_attention import (
+from casmi.nn.cuda_graph import compiled
+from casmi.models.forward.fragset import BLOCK, band_width, run_block_mask, runs
+from casmi.models.kernels.dag_run_attention import (
     build_run_tile_plan,
     query_tile_for_head_dim,
     triton_dag_run_attention,
 )
-from casmi.kernels.gather import (
+from casmi.models.kernels.gather import (
     _BLOCK as _GATHER_BLOCK,
     _block_finish_kernel,
     _block_sums_kernel,
@@ -26,8 +26,8 @@ from casmi.kernels.gather import (
     injective_gather,
     segment_pool,
 )
-from casmi.kernels.run_attention import fp16_run_attention, run_attention_plan
-from casmi.transformer import ReLU2
+from casmi.models.kernels.run_attention import fp16_run_attention, run_attention_plan
+from casmi.nn.transformer import ReLU2
 
 DAG_MODES = (False, True, "hybrid")
 
@@ -346,7 +346,7 @@ _SSMAX_INIT_ALPHA = math.log(math.e - 1.0)
 
 
 def adduct_ion_modes(adducts: tuple[str, ...] | list[str]) -> list[int]:
-    from casmi.forward.kinetics import adduct_tables
+    from casmi.models.forward.kinetics import adduct_tables
 
     cls = adduct_tables(tuple(adducts))["cls"]
     return [0 if int(c) in (0, 2) else (1 if int(c) == 1 else 2) for c in cls]

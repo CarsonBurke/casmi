@@ -4,11 +4,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from casmi import numba_cache
+from casmi.core import numba_cache
 
 PROBE = """
 import json, sys
-import casmi.e2s.kpack as kp
+import casmi.models.e2s.kpack as kp
 from numba.core.caching import CacheImpl
 f = next(v for v in vars(kp).values() if hasattr(v, "py_func") and v.py_func.__module__ == kp.__name__
          and type(v._cache).__name__ == "FunctionCache")

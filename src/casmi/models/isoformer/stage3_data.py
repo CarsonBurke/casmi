@@ -10,21 +10,21 @@ import polars as pl
 import torch
 from torch.utils.data import Dataset
 
-from casmi.batchbuf import views
-from casmi.cache import release_random
-from casmi.checkpoint import save_atomic
-from casmi.e2s.kpack import PackedSpectra, PackedStore
-from casmi.e2s.ktrain import CostTables
-from casmi.isoformer.data import (
+from casmi.nn.batchbuf import views
+from casmi.core.cache import release_random
+from casmi.nn.checkpoint import save_atomic
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore
+from casmi.models.e2s.ktrain import CostTables
+from casmi.models.isoformer.data import (
     PrecomputedBagCPU,
     precompute_peak_bag_cpu,
 )
-from casmi.isoformer.eval import _pack_read_batches
-from casmi.isoformer.library import LibraryEvidence
-from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
-from casmi.isoformer.library_route_plan import stage_native_routes
-from casmi.omni import data as odata
-from casmi.omni.contracts import OmniShape
+from casmi.models.isoformer.eval import _pack_read_batches
+from casmi.models.isoformer.library import LibraryEvidence
+from casmi.models.isoformer.library_data import LibrarySidecar, move_library, project_library
+from casmi.models.isoformer.library_route_plan import stage_native_routes
+from casmi.models.omni import data as odata
+from casmi.models.omni.contracts import OmniShape
 
 EV_CHANNELS: tuple[str, ...] = ("ana_wmean", "lib_sim_max", "writer_pmi", "s1p_xe")
 

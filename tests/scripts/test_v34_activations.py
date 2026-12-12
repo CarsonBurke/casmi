@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.v34.response import ResponseReader
+from casmi.models.v34.response import ResponseReader
 from scripts.v34 import activations as probes
 
 

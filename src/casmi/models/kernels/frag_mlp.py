@@ -7,7 +7,7 @@ import triton.language as tl
 from torch.library import triton_op, wrap_triton
 from triton.language.extra.cuda import libdevice
 
-from casmi.kernels.gather import _BLOCK, _block_finish_kernel, _block_sums_kernel
+from casmi.models.kernels.gather import _BLOCK, _block_finish_kernel, _block_sums_kernel
 
 
 @triton.jit

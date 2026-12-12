@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.chem import ELEMENT_MASSES, formula_vector, parse_formula
-from casmi.inverse.annotate import I_H
+from casmi.core.chem import ELEMENT_MASSES, formula_vector, parse_formula
+from casmi.models.inverse.annotate import I_H
 
 _COMMON_LOSSES = ("NH3", "H2O", "CO", "CH2O", "CH4O", "CO2", "CH2O2", "C2H4O2",
                   "HPO3", "SO3", "H3PO4", "C5H8O4", "C6H10O5")

@@ -4,7 +4,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from casmi.inverse import path_fast, path_kernels, path_primary, path_reader, scan_marks
+from casmi.models.inverse import path_fast, path_kernels, path_primary, path_reader, scan_marks
 
 ARMS = ("direct", "centered", "chemical", "conditional")
 

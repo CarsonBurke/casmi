@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
-from casmi.inverse import completion_contacts as contact
-from casmi.inverse import completion_shift as shift
-from casmi.structure import certify
+from casmi.models.inverse import completion_contacts as contact
+from casmi.models.inverse import completion_shift as shift
+from casmi.core.structure import certify
 
 
 def chain():

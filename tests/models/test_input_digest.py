@@ -7,9 +7,9 @@ import pytest
 import torch
 from inverse_toys import ToyMolecules, ToySpectra, fp_store
 
-from casmi.input_digest import FOLD, InputDigest, checksum, compare, fold, main, plan_key, read_records, words
-from casmi.inverse.data import InverseShape, MolBatch
-from casmi.spectra import MAX_CE_VALUES
+from casmi.nn.input_digest import FOLD, InputDigest, checksum, compare, fold, main, plan_key, read_records, words
+from casmi.models.inverse.data import InverseShape, MolBatch
+from casmi.core.spectra import MAX_CE_VALUES
 
 
 @pytest.fixture(scope="module")
@@ -144,8 +144,8 @@ def test_a_replay_check_names_the_epochs_whose_inputs_differ(tmp_path, capsys):
 
 
 def test_the_trainers_keyed_batches_give_the_same_digests_for_the_same_seed(store):
-    from casmi.inverse.collate import HostCollator
-    from casmi.inverse.train import ContrastiveBatches, InverseTrainConfig
+    from casmi.models.inverse.collate import HostCollator
+    from casmi.models.inverse.train import ContrastiveBatches, InverseTrainConfig
 
     class Mols(ToyMolecules):
         def fp_lengths(self, src, rows):
@@ -194,7 +194,7 @@ def test_the_trainers_keyed_batches_give_the_same_digests_for_the_same_seed(stor
 def test_a_graphed_step_shows_each_loaded_batch_to_its_observer_before_the_body(monkeypatch):
     from types import SimpleNamespace
 
-    import casmi.cuda_graph as graphs
+    import casmi.nn.cuda_graph as graphs
 
     order = []
     monkeypatch.setattr(torch.cuda, "Stream", lambda: object())

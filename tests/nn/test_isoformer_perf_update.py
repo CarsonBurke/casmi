@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from casmi.training import EMA, GraphedUpdate, anchored_l2, make_optimizers, set_lr_scale
+from casmi.nn.training import EMA, GraphedUpdate, anchored_l2, make_optimizers, set_lr_scale
 
 
 def test_anchored_l2_preserves_loss_and_gradient_to_rounding():
@@ -34,7 +34,7 @@ def _optimizer_pair(device: str):
         opts = make_optimizers(model, hidden or [model[0].weight], cfg,
                                lr_scale={id(model[1].weight): 0.5})
         if device == "cpu":
-            from casmi.optim import _normuon_update
+            from casmi.nn.optim import _normuon_update
             opts[0]._normuon_step = _normuon_update
             for g in opts[1].param_groups:
                 g["capturable"] = False

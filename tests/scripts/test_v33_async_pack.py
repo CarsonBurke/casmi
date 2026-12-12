@@ -16,9 +16,9 @@ import pytest
 import torch
 from test_forward import ToySpectra
 
-from casmi.e2s.kpack import PackedSpectra
-from casmi.molstore import Heavy3CutMolStore, MolStore, build_store
-from casmi.v33.async_pack import (
+from casmi.models.e2s.kpack import PackedSpectra
+from casmi.core.molstore import Heavy3CutMolStore, MolStore, build_store
+from casmi.models.v33.async_pack import (
     AsyncJointBatchPrefetcher,
     build_budgeted_batches,
     materialize_host_batch_to_device,
@@ -28,8 +28,8 @@ from casmi.v33.async_pack import (
     prewarm_mol_group_sizes_parallel,
     thread_safe_lookup_with_status,
 )
-from casmi.v33.bilateral_pairformer import BilateralPairformerConfig
-from casmi.v33.joint_forward_pairformer import (
+from casmi.models.v33.bilateral_pairformer import BilateralPairformerConfig
+from casmi.models.v33.joint_forward_pairformer import (
     JointBagSpec,
     JointForwardPairformerConfig,
     MolGroupSizeCache,
@@ -382,8 +382,8 @@ def test_async_prefetcher_propagates_worker_exception(async_pack_world):
 @pytest.mark.parametrize("mode", ["eval", "full_grad", "hybrid_with_aux_miss", "frozen_chunked"])
 @pytest.mark.parametrize("use_h3", [False, True])
 def test_joint_model_prepacked_all_bitwise_forward_and_grad_parity(async_pack_world, mode: str, use_h3: bool, monkeypatch):
-    from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
-    from casmi.v33 import JointForwardPairformerV33, joint_v33_loss
+    from casmi.models.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
+    from casmi.models.v33 import JointForwardPairformerV33, joint_v33_loss
 
     ms = async_pack_world["ms_h3"] if use_h3 else async_pack_world["ms"]
     packed = async_pack_world["packed"]
@@ -447,7 +447,7 @@ def test_joint_model_prepacked_all_bitwise_forward_and_grad_parity(async_pack_wo
     }
 
     prepacked = prepack_joint_batch_host(bags, ms, packed, j_cfg, pf_cfg, training=is_train, batch_seed=1234)
-    from casmi.v33 import async_pack, joint_forward_pairformer as joint
+    from casmi.models.v33 import async_pack, joint_forward_pairformer as joint
 
     def no_repeat(*_args, **_kwargs):
         pytest.fail("A prepacked batch must not revisit raw packs, templates or molecule stores")
@@ -498,8 +498,8 @@ def test_joint_model_prepacked_all_bitwise_forward_and_grad_parity(async_pack_wo
 
 
 def test_joint_model_prepacked_all_fails_closed_on_mode_or_len_mismatch(async_pack_world):
-    from casmi.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
-    from casmi.v33 import JointForwardPairformerV33
+    from casmi.models.forward.physics_v5 import ForwardPhysicsV5, PhysicsV5Config
+    from casmi.models.v33 import JointForwardPairformerV33
 
     ms = async_pack_world["ms"]
     packed = async_pack_world["packed"]

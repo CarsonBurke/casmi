@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from casmi import chem
-from casmi.inverse import universal_composition as u
+from casmi.core import chem
+from casmi.models.inverse import universal_composition as u
 
 
 def formula(s):

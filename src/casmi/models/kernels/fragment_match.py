@@ -5,8 +5,8 @@ import torch
 import triton
 import triton.language as tl
 
-from casmi.inverse.fragments import M_H, MAX_DH, MAX_FRAGMENTS, N_DH
-from casmi.molgraph import MAX_ATOMS
+from casmi.models.inverse.fragments import M_H, MAX_DH, MAX_FRAGMENTS, N_DH
+from casmi.core.molgraph import MAX_ATOMS
 
 SEARCH_STEPS = int(np.ceil(np.log2(MAX_FRAGMENTS + 1)))
 MAX_MATCHES = 2 * N_DH * MAX_FRAGMENTS

@@ -11,11 +11,11 @@ import triton.language as tl
 from torch.library import triton_op, wrap_triton
 from triton.language.extra.cuda import libdevice
 
-from casmi.chem import ELECTRON, ELEMENT_MASSES, ELEMENTS
-from casmi.e2s.gpumatch import segments
-from casmi.forward.data import H_SHIFTS, I_H, I_O, ITEMS, M_H, MATCH_ABS, MATCH_PPM, N_LOSS
-from casmi.forward.isotopes import C13_DELTA, ISOTOPES
-from casmi.forward.kinetics import (
+from casmi.core.chem import ELECTRON, ELEMENT_MASSES, ELEMENTS
+from casmi.models.e2s.gpumatch import segments
+from casmi.models.forward.data import H_SHIFTS, I_H, I_O, ITEMS, M_H, MATCH_ABS, MATCH_PPM, N_LOSS
+from casmi.models.forward.isotopes import C13_DELTA, ISOTOPES
+from casmi.models.forward.kinetics import (
     CENTROID_TOL,
     INST_LAYOUT,
     INST_WIDTH,
@@ -24,8 +24,8 @@ from casmi.forward.kinetics import (
     SATELLITE_MIN,
     NormaliserRows,
 )
-from casmi.forward.kinetics import merge_normaliser as merge
-from casmi.kernels.gather import gather, segment_pool
+from casmi.models.forward.kinetics import merge_normaliser as merge
+from casmi.models.kernels.gather import gather, segment_pool
 
 E = len(ELEMENTS)
 H_MASS = float(ELEMENT_MASSES[I_H])

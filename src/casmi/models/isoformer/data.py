@@ -8,20 +8,20 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.batchbuf import views
-from casmi.chem import ELEMENT_MASSES
-from casmi.data.held_panels import SERIES, exclusion
-from casmi.e2s.kpack import PackedSpectra, PackedStore, canonical
-from casmi.e2s.ktrain import CostTables, Groups, held_groups, keys_of
-from casmi.forward.kinetics import adduct_tables
-from casmi.inverse.annotate import A_ERR, A_MATCHED, N_ANN, annotate, ion_deltas
-from casmi.isoformer.backbone import BackboneOut
-from casmi.isoformer.library_route_plan import NativeRoutePlan
-from casmi.isoformer.model import PeakBag
-from casmi.kernels.gather import segment_pool
-from casmi.omni import data as odata
-from casmi.omni.contracts import OmniShape, Units
-from casmi.omni.contracts import units as decode_units
+from casmi.nn.batchbuf import views
+from casmi.core.chem import ELEMENT_MASSES
+from casmi.core.data.held_panels import SERIES, exclusion
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore, canonical
+from casmi.models.e2s.ktrain import CostTables, Groups, held_groups, keys_of
+from casmi.models.forward.kinetics import adduct_tables
+from casmi.models.inverse.annotate import A_ERR, A_MATCHED, N_ANN, annotate, ion_deltas
+from casmi.models.isoformer.backbone import BackboneOut
+from casmi.models.isoformer.library_route_plan import NativeRoutePlan
+from casmi.models.isoformer.model import PeakBag
+from casmi.models.kernels.gather import segment_pool
+from casmi.models.omni import data as odata
+from casmi.models.omni.contracts import OmniShape, Units
+from casmi.models.omni.contracts import units as decode_units
 
 
 class PrecomputedBagCPU(NamedTuple):
@@ -66,7 +66,7 @@ def denoise_packed_spectra_with_raw_peaks(
     raw_peaks: np.ndarray,
     denoise_mode: str,
 ) -> tuple[PackedSpectra, np.ndarray | None, np.ndarray, dict[str, float]]:
-    from casmi.specuni.denoise import DenoiseConfig, denoise_packed_spectra
+    from casmi.models.specuni.denoise import DenoiseConfig, denoise_packed_spectra
 
     dcfg = DenoiseConfig.from_mode(denoise_mode)
     if not dcfg.enabled:
@@ -89,7 +89,7 @@ def denoise_subset_spectra(
     unique_specs: np.ndarray,
     denoise_cfg,
 ) -> tuple[PackedSpectra, np.ndarray, np.ndarray]:
-    from casmi.specuni.denoise import denoise_scan
+    from casmi.models.specuni.denoise import denoise_scan
 
     specs = np.asarray(unique_specs, dtype=np.int64)
     ns = len(specs)

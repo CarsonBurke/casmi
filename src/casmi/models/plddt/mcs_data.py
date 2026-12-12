@@ -13,12 +13,12 @@ import pyarrow.parquet as pq
 from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFMCS
 
-from casmi.chem import ELEMENTS
-from casmi.compile_cache import grant
-from casmi.e2s.kpack import PackedSpectra, PackedStore
-from casmi.specuni.data import ROOT
-from casmi.specuni.expanded_data import DEFAULT_TANIMOTO_HARD_DIR
-from casmi.specworld.data import check_unsealed
+from casmi.core.chem import ELEMENTS
+from casmi.core.compile_cache import grant
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore
+from casmi.models.specuni.data import ROOT
+from casmi.models.specuni.expanded_data import DEFAULT_TANIMOTO_HARD_DIR
+from casmi.models.specworld.data import check_unsealed
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -263,7 +263,7 @@ def build_v4_mcs_dataset(
     workers: int = 4,
     seed: int = 20261203,
 ) -> dict[str, Any]:
-    from casmi.treecross.bienc import _build_strict_v4_blocked
+    from casmi.models.treecross.bienc import _build_strict_v4_blocked
 
     t0 = time.monotonic()
     root = Path(root)

@@ -9,13 +9,13 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.e2s.kpack import PackedStore
-from casmi.isoformer.library_data import LibrarySidecar
-from casmi.specuni.config import SpecUniConfig
-from casmi.specuni.eval import score_specuni_panel
-from casmi.specuni.model import SpecUni
-from casmi.specworld.data import check_unsealed
-from casmi.v8_unify import assert_no_forbidden_features
+from casmi.models.e2s.kpack import PackedStore
+from casmi.models.isoformer.library_data import LibrarySidecar
+from casmi.models.specuni.config import SpecUniConfig
+from casmi.models.specuni.eval import score_specuni_panel
+from casmi.models.specuni.model import SpecUni
+from casmi.models.specworld.data import check_unsealed
+from casmi.pipeline.v8_unify import assert_no_forbidden_features
 
 
 def _split_heavy_bags_by_frags(

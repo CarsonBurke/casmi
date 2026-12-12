@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.e2s.isomers import COCONUT, LOTUS, PUBCHEM
+from casmi.models.e2s.isomers import COCONUT, LOTUS, PUBCHEM
 
 SOURCE_ARMS = ("capture", "omitted", "natural")
 ARMS = ("base", *SOURCE_ARMS, "extra", "density", "aggregate", "replace", "extra_capture", "density_capture")

@@ -10,17 +10,17 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi import receipt
-from casmi.batchbuf import views
-from casmi.cache import release_random
-from casmi.cuda_graph import use_expandable_segments
-from casmi.device import amp_dtype as device_amp_dtype
-from casmi.device import require_fp32_matmul
-from casmi.e2s.kpack import canonical
-from casmi.e2s.ktrain import CostTables
-from casmi.isoformer.backbone import backbone_trainable_parameters, extract_backbone, load_frozen_omni
-from casmi.isoformer.checkpoints import load_checkpoint, require_frozen_backbone
-from casmi.isoformer.data import (
+from casmi.core import receipt
+from casmi.nn.batchbuf import views
+from casmi.core.cache import release_random
+from casmi.nn.cuda_graph import use_expandable_segments
+from casmi.core.device import amp_dtype as device_amp_dtype
+from casmi.core.device import require_fp32_matmul
+from casmi.models.e2s.kpack import canonical
+from casmi.models.e2s.ktrain import CostTables
+from casmi.models.isoformer.backbone import backbone_trainable_parameters, extract_backbone, load_frozen_omni
+from casmi.models.isoformer.checkpoints import load_checkpoint, require_frozen_backbone
+from casmi.models.isoformer.data import (
     KMINE2,
     ROOT,
     PrecomputedBagCPU,
@@ -30,13 +30,13 @@ from casmi.isoformer.data import (
     precompute_peak_bag_cpu,
     transfer_precomputed,
 )
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig
-from casmi.metric import grouped_rr
-from casmi.omni import data as odata
-from casmi.omni import evaluate as oeval
-from casmi.omni.contracts import OmniShape
-from casmi.omni.model import OmniModel
-from casmi.receipt import file_digest
+from casmi.models.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.core.metric import grouped_rr
+from casmi.models.omni import data as odata
+from casmi.models.omni import evaluate as oeval
+from casmi.models.omni.contracts import OmniShape
+from casmi.models.omni.model import OmniModel
+from casmi.core.receipt import file_digest
 
 NP500 = ROOT / "data/tmp/verifier_20261122/np500"
 W1 = ROOT / "data/e2s/omni/w1"
@@ -454,7 +454,7 @@ def score_table(
 ) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    from casmi.isoformer.fp_sidecar import FpSidecar
+    from casmi.models.isoformer.fp_sidecar import FpSidecar
 
     if proposal_path is not None and "perm" in table_dir.name.lower() and "perm" not in str(proposal_path).lower():
         raise ValueError(
@@ -759,9 +759,9 @@ def score_bags(
 ) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    from casmi.isoformer.fp_sidecar import FpSidecar
-    from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
-    from casmi.isoformer.library_route_plan import stage_native_routes
+    from casmi.models.isoformer.fp_sidecar import FpSidecar
+    from casmi.models.isoformer.library_data import LibrarySidecar, move_library, project_library
+    from casmi.models.isoformer.library_route_plan import stage_native_routes
 
     torch._dynamo.config.recompile_limit = 32
     use_expandable_segments()
@@ -1440,7 +1440,7 @@ def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
     if "r_iso" not in sc.columns:
         sc = sc.with_columns(pl.col("score").alias("r_iso"))
 
-    from casmi.chem import formula_mass, parse_formula
+    from casmi.core.chem import formula_mass, parse_formula
 
     q_meta = pl.read_parquet(
         ROOT / "data/tmp/ranker_20261121/queries.parquet",

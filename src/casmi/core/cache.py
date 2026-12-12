@@ -476,7 +476,7 @@ class CSRCache(KeyedStore):
                     n = len(self)
                     source = os.environ.get("CASMI_INVERSE_CATALOGUE")
                     if source and self.root.name == "morgan2-2048":
-                        from casmi.inverse.catalogue import plan_morgan
+                        from casmi.models.inverse.catalogue import plan_morgan
 
                         workers = min(workers, 8)
                         self._append(todo, n, workers, chunk, commit_rows, *plan_morgan(self, todo, chunk, Path(source)))
@@ -793,7 +793,7 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
 def main() -> None:
     import argparse
 
-    from casmi.usage import Scope, process
+    from casmi.core.usage import Scope, process
 
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["keys", "values"])

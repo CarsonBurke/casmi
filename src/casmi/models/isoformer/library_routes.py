@@ -4,9 +4,9 @@ from typing import NamedTuple
 
 import torch
 
-from casmi.kernels.gather import gather, segment_pool
-from casmi.omni.contracts import EdgeTable
-from casmi.omni.readout import Responsibilities
+from casmi.models.kernels.gather import gather, segment_pool
+from casmi.models.omni.contracts import EdgeTable
+from casmi.models.omni.readout import Responsibilities
 
 
 class NativeRouteIndex(NamedTuple):

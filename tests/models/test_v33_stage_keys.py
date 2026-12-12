@@ -8,13 +8,13 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from casmi.cache import KeyIndex
-from casmi.chem import MetricKeys, metric_key
-from casmi.v32 import input as serve_input
-from casmi.v32.c3 import _is_standard_metric_key_fn
-from casmi.v32.input import CleanQueryBag, cached_metric_key_fn
-from casmi.v32.retrieval import CuratedCatalogue, WholeDBRetriever
-from casmi.v33.serve_pipeline import _assemble_v33_stage1
+from casmi.core.cache import KeyIndex
+from casmi.core.chem import MetricKeys, metric_key
+from casmi.models.v32 import input as serve_input
+from casmi.models.v32.c3 import _is_standard_metric_key_fn
+from casmi.models.v32.input import CleanQueryBag, cached_metric_key_fn
+from casmi.models.v32.retrieval import CuratedCatalogue, WholeDBRetriever
+from casmi.models.v33.serve_pipeline import _assemble_v33_stage1
 
 
 def _prime(spellings):

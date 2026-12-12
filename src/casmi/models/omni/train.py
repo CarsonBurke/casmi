@@ -19,10 +19,10 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
-from casmi import receipt
-from casmi.batchring import BatchRing
-from casmi.checkpoint import save_atomic
-from casmi.cuda_graph import (
+from casmi.core import receipt
+from casmi.nn.batchring import BatchRing
+from casmi.nn.checkpoint import save_atomic
+from casmi.nn.cuda_graph import (
     GraphedForward,
     GraphedStep,
     StaticBatch,
@@ -31,8 +31,8 @@ from casmi.cuda_graph import (
     use_blocking_sync,
     use_expandable_segments,
 )
-from casmi.e2s import kread, ktrain
-from casmi.e2s.kpack import (
+from casmi.models.e2s import kread, ktrain
+from casmi.models.e2s.kpack import (
     READ_SNAPPED,
     SIZE_BITS,
     PackedSpectra,
@@ -41,7 +41,7 @@ from casmi.e2s.kpack import (
     rows_id,
     size_class,
 )
-from casmi.e2s.ktrain import (
+from casmi.models.e2s.ktrain import (
     CostTables,
     Groups,
     KConfig,
@@ -57,17 +57,17 @@ from casmi.e2s.ktrain import (
     stream_caps,
     truncate_jsonl,
 )
-from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty, recorded_model
-from casmi.omni import data as odata
-from casmi.omni import shapes as oshapes
-from casmi.omni import startup
-from casmi.omni.acquire import Acquire
-from casmi.omni.contracts import DROP_BITS, OmniShape, cell_sum
-from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
-from casmi.omni.prior import ScalarPrior, molecule_classes
-from casmi.omni.readout import ListReads
-from casmi.training import EMA, SCHEDULES, Waited, ema_decay, lr_at
-from casmi.transformer import AttnRes, depth_entropy
+from casmi.models.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty, recorded_model
+from casmi.models.omni import data as odata
+from casmi.models.omni import shapes as oshapes
+from casmi.models.omni import startup
+from casmi.models.omni.acquire import Acquire
+from casmi.models.omni.contracts import DROP_BITS, OmniShape, cell_sum
+from casmi.models.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
+from casmi.models.omni.prior import ScalarPrior, molecule_classes
+from casmi.models.omni.readout import ListReads
+from casmi.nn.training import EMA, SCHEDULES, Waited, ema_decay, lr_at
+from casmi.nn.transformer import AttnRes, depth_entropy
 
 ROOT = Path(__file__).resolve().parents[4]
 RUNS = ROOT / "runs/omni/ladder"
@@ -277,7 +277,7 @@ class OConfig(KConfig):
         if self.matching == "donor" and self.units != "group":
             raise ValueError("donor matching needs group units (k >= 2 members): --units group")
         if self.edit:
-            raise ValueError("G's edit stream is not built (H1 failed; casmi.omni.edit)")
+            raise ValueError("G's edit stream is not built (H1 failed; casmi.models.omni.edit)")
         if self.init and (self.emission != "kinetics" or self.lattice):
             raise ValueError("--init loads a rung 2 kinetics network: the kinetics emission, without lattice rows")
 
@@ -386,14 +386,14 @@ class OConfig(KConfig):
 
 
 def corpus_adducts() -> tuple[str, ...]:
-    from casmi.spectra import CORPUS, AdductVocab
+    from casmi.core.spectra import CORPUS, AdductVocab
 
     return tuple(AdductVocab((CORPUS / "spectra_store/adducts.txt").read_text().split("\n")).names)
 
 
 def isotope_counter(device, adducts: tuple[str, ...] | None = None) -> callable:
-    from casmi.forward.isotopes import ISOTOPES
-    from casmi.forward.kinetics import adduct_tables, isotope_rows
+    from casmi.models.forward.isotopes import ISOTOPES
+    from casmi.models.forward.kinetics import adduct_tables, isotope_rows
 
     tabs = adduct_tables(corpus_adducts() if adducts is None else adducts)
     carrier = torch.as_tensor(tabs["carrier"], device=device)
@@ -1384,7 +1384,7 @@ def training_lists(cfg: OConfig) -> tuple[Groups, odata.Lists | None]:
 
 
 def inputs(cfg: OConfig, log=print, *, cache: startup.Cache | None = None, stage_startup: bool = False) -> Inputs:
-    from casmi.forward.score import load_model
+    from casmi.models.forward.score import load_model
 
     fit = fit_binding(cfg)
     groups, sel = Path(cfg.groups), Path(cfg.sel)
@@ -2105,7 +2105,7 @@ def read_whole(raw: dict) -> bool:
 
 
 def fit_prior_run(run: Path) -> dict:
-    from casmi.omni.evaluate import run_config
+    from casmi.models.omni.evaluate import run_config
 
     status = json.loads((run / "result.json").read_text()).get("status") if (run / "result.json").exists() else None
     if status not in ("done", "culled"):
@@ -2135,7 +2135,7 @@ def fit_prior_run(run: Path) -> dict:
 
 
 def s2_classes(index: dict, g: Groups, groups: Path) -> tuple[np.ndarray, np.ndarray]:
-    from casmi.omni.contracts import PRIOR_CLASSES
+    from casmi.models.omni.contracts import PRIOR_CLASSES
 
     key, vocab = odata.list_keys(groups, g)
     lpos = g.g_off[index["s2_group"]] + index["s2_pos"]
@@ -2160,7 +2160,7 @@ def _rr_by_source(score: np.ndarray, q: np.ndarray, true: np.ndarray, generated:
 
 
 def fit_prior(cfg: OConfig, index: dict, read: dict, base_raw: dict, s1_ik14, s2_cls: tuple, out: Path) -> dict:
-    from casmi.omni.contracts import PRIOR_CLASSES
+    from casmi.models.omni.contracts import PRIOR_CLASSES
 
     raw = read["raw"]
     gen_classes = [c for c in PRIOR_CLASSES if c.startswith("generated")]
@@ -2876,7 +2876,7 @@ def top_up(cfg: OConfig, base: Path, out: Path, keys: np.ndarray, store: PackedS
 
 
 def near_duplicates(cfg: OConfig, out: Path = NEARDUP, workers: int = 8) -> np.ndarray:
-    from casmi.structure.digests import skeletons
+    from casmi.core.structure.digests import skeletons
 
     groups, sel = Path(cfg.groups), Path(cfg.sel)
     st = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "key", "smiles", "formula"]).with_columns(
@@ -2927,8 +2927,8 @@ def prepare_lattice(cfg: OConfig) -> None:
 
 def count_lattice_edges(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray, lc: odata.LatticeCounts,
                         cfg: OConfig, out: Path, log, adducts: tuple[str, ...] | None = None) -> dict:
-    from casmi.e2s.kpack import Costs, RaggedShape, pack_instances
-    from casmi.omni.emission import Emission
+    from casmi.models.e2s.kpack import Costs, RaggedShape, pack_instances
+    from casmi.models.omni.emission import Emission
 
     i_mol, i_spec = keys >> 32, keys & 0xFFFFFFFF
     costs = Costs.of(store, spectra, i_mol, i_spec)

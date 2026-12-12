@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from rdkit import Chem
 
-from casmi.chem import MONOISOTOPIC, formula_mass, parse_formula
+from casmi.core.chem import MONOISOTOPIC, formula_mass, parse_formula
 
 
 @dataclass(frozen=True)

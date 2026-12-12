@@ -6,8 +6,8 @@ from math import factorial
 import torch
 from torch import nn
 
-from casmi.chem import ELEMENT_INDEX
-from casmi.forward.isotopes import NUCLIDES
+from casmi.core.chem import ELEMENT_INDEX
+from casmi.models.forward.isotopes import NUCLIDES
 
 SYMBOLS = ("C", "S", "Cl", "Br")
 ISOTOPES = {**NUCLIDES, "S": (*NUCLIDES["S"], (35.96708071, 0.0001))}

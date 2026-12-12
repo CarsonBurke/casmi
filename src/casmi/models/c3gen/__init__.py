@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from casmi.c3gen.beam_2step import (
+from casmi.models.c3gen.beam_2step import (
     Beam2StepCandidate,
     BeamSeed,
     Spec2FPv4FastScorer,

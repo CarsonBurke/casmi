@@ -3,7 +3,7 @@ import pytest
 import torch
 import torch.utils._triton  # noqa: F401
 
-from casmi.inverse import cluster_cuda, cluster_oracle, cluster_program
+from casmi.models.inverse import cluster_cuda, cluster_oracle, cluster_program
 
 pytestmark = pytest.mark.gpu
 

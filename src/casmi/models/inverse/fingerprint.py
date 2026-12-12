@@ -4,7 +4,7 @@ import numpy as np
 from rdkit import Chem
 from rdkit.Chem import rdFingerprintGenerator
 
-from casmi.cache import CACHE, FingerprintCache
+from casmi.core.cache import CACHE, FingerprintCache
 
 FP_MORGAN = 4096
 FP_MORGAN_RADIUS = 3
@@ -52,7 +52,7 @@ class FpCache(FingerprintCache):
         super().__init__(root, None)
 
     def rows(self, smiles, workers: int = 20, chunk: int | None = None, commit_rows: int = 1 << 20) -> np.ndarray:
-        from casmi.structure import featurise
+        from casmi.core.structure import featurise
 
         return featurise.store_rows(self, "fp", smiles, workers, chunk, commit_rows)
 

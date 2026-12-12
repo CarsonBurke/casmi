@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from casmi.inverse import posterior_award
-from casmi.inverse import relational as rel
+from casmi.models.inverse import posterior_award
+from casmi.models.inverse import relational as rel
 
 
 def inputs():

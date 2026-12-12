@@ -1,8 +1,8 @@
 import numpy as np
 
-from casmi.chem import ELEMENT_INDEX, formula_mass, formula_vector, parse_formula
-from casmi.generate.formula_loss import LOSS_MASS, loss_edges, loss_evidence
-from casmi.inverse.annotate import RDBE_WEIGHT
+from casmi.core.chem import ELEMENT_INDEX, formula_mass, formula_vector, parse_formula
+from casmi.models.generate.formula_loss import LOSS_MASS, loss_edges, loss_evidence
+from casmi.models.inverse.annotate import RDBE_WEIGHT
 
 
 def _vector(formula):

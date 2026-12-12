@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from casmi.inverse import analog_memory_anchors as a
+from casmi.models.inverse import analog_memory_anchors as a
 
 
 def fixture():

@@ -3,14 +3,14 @@ import pytest
 import torch
 from test_inverse_path_multiplicity import _physical
 
-from casmi.inverse import (
+from casmi.models.inverse import (
     cleavage_pack,
     cleavage_two_pack,
     path_multiplicity,
     path_reader,
     yield_reader,
 )
-from casmi.inverse import (
+from casmi.models.inverse import (
     observable_products as model,
 )
 

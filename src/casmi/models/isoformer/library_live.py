@@ -7,13 +7,13 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi import receipt
-from casmi.data.library import STORE_FILES
-from casmi.isoformer.library_copy import quarantine_donors
-from casmi.omni.startup import file_identity
-from casmi.spectra import LIB_ALIASES, SpectrumStore
+from casmi.core import receipt
+from casmi.core.data.library import STORE_FILES
+from casmi.models.isoformer.library_copy import quarantine_donors
+from casmi.models.omni.startup import file_identity
+from casmi.core.spectra import LIB_ALIASES, SpectrumStore
 
-LIVE_LIBRARY_FORMAT = "casmi.isoformer.live-frozen-corpus.v1"
+LIVE_LIBRARY_FORMAT = "casmi.models.isoformer.live-frozen-corpus.v1"
 DONOR_WIDTH = 4
 MAX_DONOR_WIDTH = 25
 
@@ -193,7 +193,7 @@ def live_donors(
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[pl.DataFrame, dict]:
-    from casmi.omni.serve import readable_queries
+    from casmi.models.omni.serve import readable_queries
 
     live_donor_width({"live_donor_width": donor_width, "requires_library": True})
     active, searched = (_live_queries(frame, query_store) for frame in (active, searched))
@@ -370,7 +370,7 @@ def build_live_library(
     exclude_keys: set[str] | frozenset[str] | None = None,
     per_qid_exclude_keys: Mapping[int, set[str] | frozenset[str]] | None = None,
 ) -> tuple[dict, dict]:
-    from casmi.isoformer.library_pack import pack_live_library
+    from casmi.models.isoformer.library_pack import pack_live_library
 
     physical = reference_root / "spectra_store"
     expected = hybrid_binding(query_path, physical, hybrid_hits, hybrid_queries)

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import torch.nn.functional as F
 
-from casmi.inverse import path_fast, path_kernels
-from casmi.inverse.path_ops import gather
+from casmi.models.inverse import path_fast, path_kernels
+from casmi.models.inverse.path_ops import gather
 
 
 class Reader(path_fast.Reader):

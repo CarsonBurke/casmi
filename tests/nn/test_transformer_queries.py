@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from casmi.training import make_optimizers, set_lr_scale
-from casmi.transformer import TransformerBlock
+from casmi.nn.training import make_optimizers, set_lr_scale
+from casmi.nn.transformer import TransformerBlock
 
 B, N, D, H = 3, 9, 32, 4
 

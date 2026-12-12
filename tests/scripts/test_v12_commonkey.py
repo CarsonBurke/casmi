@@ -7,15 +7,15 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.absent import slotfill
-from casmi.v8_unify.board_gate import (
+from casmi.models.absent import slotfill
+from casmi.pipeline.v8_unify.board_gate import (
     BoardGateConfig,
     check_retrodiction,
     compute_bmg_scalar,
     compute_board_w1_weights,
     evaluate_board_matched_gate,
 )
-from casmi.v8_unify.common_key import (
+from casmi.pipeline.v8_unify.common_key import (
     CommonKeyBundle,
     CommonKeyPosteriorModel,
     ConformalNoveltyModel,
@@ -24,7 +24,7 @@ from casmi.v8_unify.common_key import (
     extract_query_novelty_inputs,
     score_common_key_bundle,
 )
-from casmi.v8_unify.decision import Arm1WithinFormulaModel, PurePhysicsModel
+from casmi.pipeline.v8_unify.decision import Arm1WithinFormulaModel, PurePhysicsModel
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -488,9 +488,9 @@ def _make_fitted_commonkey_bundle() -> tuple[CommonKeyBundle, slotfill.Weights, 
 
 
 def test_p1_a1_commonkey_native_kaggle_slate_and_slot_fill_join_preserves_null_s2() -> None:
-    from casmi.v8_unify.common_key import score_common_key_on_slot_fill
-    from casmi.v8_unify.decision import prepare_slot_fill_with_scored_slate
-    from casmi.v10_native.serve import sanitize_v10_slots
+    from casmi.pipeline.v8_unify.common_key import score_common_key_on_slot_fill
+    from casmi.pipeline.v8_unify.decision import prepare_slot_fill_with_scored_slate
+    from casmi.pipeline.v10_native.serve import sanitize_v10_slots
 
     bundle, sf_w, slots, _, meta, _, km = _make_fitted_commonkey_bundle()
 
@@ -713,7 +713,7 @@ def test_p2_a2_null_route_flags_and_query_meta_only_empty_slates() -> None:
 
 
 def test_p2_a3_posterior_mass_normalization_strictly_sums_to_one_above_k_norm() -> None:
-    from casmi.v8_unify.common_key import _normalized_route_logp
+    from casmi.pipeline.v8_unify.common_key import _normalized_route_logp
 
     n_m, n_h = 40, 35
     qids = np.ones(n_m + n_h, dtype=np.int64)
@@ -756,7 +756,7 @@ def test_p2_a3_posterior_mass_normalization_strictly_sums_to_one_above_k_norm() 
 
 
 def test_p2_a4_novelty_route_fit_excludes_c2_owner_events() -> None:
-    from casmi.v8_unify.common_key import _fit_conditional_route
+    from casmi.pipeline.v8_unify.common_key import _fit_conditional_route
 
     owners = pl.DataFrame({
         "qid": [1, 2, 3, 4],
@@ -792,7 +792,7 @@ def test_p2_a4_novelty_route_fit_excludes_c2_owner_events() -> None:
 
 
 def test_p2_a5_conformal_novelty_ties_and_heldout_family_residuals() -> None:
-    from casmi.v8_unify.common_key import ConformalCalibrator
+    from casmi.pipeline.v8_unify.common_key import ConformalCalibrator
 
     cal = ConformalCalibrator(
         col="best_su_norag",

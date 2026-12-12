@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from casmi import receipt
-from casmi.aligned.feedback_contract import read_json, require_digest
+from casmi.core import receipt
+from casmi.models.aligned.feedback_contract import read_json, require_digest
 
 PURPOSE = "c3-pmi-recipient-complement-v1"
 FORMAT = "c3-pmi-retriever-release-v1"
@@ -16,7 +16,7 @@ FORBIDDEN_RECIPE = ("init", "branch", "synth", "analog_store", "context", "lists
 
 
 def checked_guard(path: Path) -> dict:
-    from casmi.omni.startup import file_identity
+    from casmi.models.omni.startup import file_identity
 
     guard = read_json(path)
     cfg = guard["config"]

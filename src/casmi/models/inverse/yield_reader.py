@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from casmi.inverse import ion_hazard, path_fast, path_fused, path_reader
+from casmi.models.inverse import ion_hazard, path_fast, path_fused, path_reader
 
 ARMS = ("latent", "repeat", "combined")
 

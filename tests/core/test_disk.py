@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from casmi import disk
+from casmi.core import disk
 
 
 def _shares(path: Path) -> bool:

@@ -6,8 +6,8 @@ import torch
 from test_joint_forward_pairformer_v33 import _make_joint_model
 from test_joint_forward_pairformer_v33 import toy_world as toy_world
 
-from casmi.v33.bilateral_pairformer import _binary_auroc_exact, _eval_ranking_metrics
-from casmi.v33.joint_forward_pairformer import (
+from casmi.models.v33.bilateral_pairformer import _binary_auroc_exact, _eval_ranking_metrics
+from casmi.models.v33.joint_forward_pairformer import (
     _swap_cluster_ci95,
     audit_hybrid_vs_full_gradient_parity,
     audit_joint_same_formula_swap,

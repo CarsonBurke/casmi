@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.structure.inchi import INCHI_BONDED, METAL  # noqa: F401  (METAL: the bonds a skeleton cuts)
+from casmi.core.structure.inchi import INCHI_BONDED, METAL  # noqa: F401  (METAL: the bonds a skeleton cuts)
 
 
 LEAVES = 4096

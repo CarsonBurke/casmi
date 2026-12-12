@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 from scipy.special import logsumexp
 
-from casmi.inverse import analog_memory_scalar as policy
-from casmi.inverse.analog_memory_writer import Writer
+from casmi.models.inverse import analog_memory_scalar as policy
+from casmi.models.inverse.analog_memory_writer import Writer
 
 
 def query(groups=None, alias=None):

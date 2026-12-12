@@ -14,16 +14,16 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi import compile_cache, receipt
-from casmi.specworld.data import check_unsealed
-from casmi.v8_unify.release_contract import (
+from casmi.core import compile_cache, receipt
+from casmi.models.specworld.data import check_unsealed
+from casmi.pipeline.v8_unify.release_contract import (
     resolve_pinned_c1_corpus_name,
     resolve_pinned_c1_corpus_spectra_meta_sha256,
     resolve_pinned_c1_corpus_spectra_store_sha256,
     resolve_pinned_c1_corpus_structures_sha256,
     validate_c1_corpus_dir,
 )
-from casmi.v8_unify.serve_engines import cap_query_spectra_for_pack, select_top64_union
+from casmi.pipeline.v8_unify.serve_engines import cap_query_spectra_for_pack, select_top64_union
 
 
 def resolve_c1_corpus_dir(
@@ -110,13 +110,13 @@ def build_compact_iso_pack(
 ) -> dict:
     import torch
 
-    from casmi.config import apply_overrides
-    from casmi.e2s.ktrain import keys_of
-    from casmi.forward.train import TrainConfig
-    from casmi.isoformer.kaggle_serve import configure_fp16
-    from casmi.omni import evaluate as omni
-    from casmi.queries import read_queries
-    from casmi.spectra import SpectrumStore
+    from casmi.core.config import apply_overrides
+    from casmi.models.e2s.ktrain import keys_of
+    from casmi.models.forward.train import TrainConfig
+    from casmi.models.isoformer.kaggle_serve import configure_fp16
+    from casmi.models.omni import evaluate as omni
+    from casmi.core.queries import read_queries
+    from casmi.core.spectra import SpectrumStore
 
     t0 = time.monotonic()
     slots = pl.read_parquet(slots_path).with_columns(pl.col("qid").cast(pl.Int64))
@@ -214,7 +214,7 @@ def build_compact_iso_pack(
 
 
 def verify_submission_csv(sub_path: Path, sample_path: Path, *, workers: int = 4) -> dict:
-    from casmi.eval.candidates import metric_keys
+    from casmi.core.eval.candidates import metric_keys
 
     with sample_path.open(newline="") as f:
         s_reader = csv.reader(f)
@@ -360,7 +360,7 @@ def main() -> None:
 
     active_qids: list[int] | None = None
     if args.qids_json is not None:
-        from casmi.queries import read_queries as _read_sub_queries
+        from casmi.core.queries import read_queries as _read_sub_queries
 
         active_qids = sorted({int(q) for q in json.loads(args.qids_json.read_text())})
         sub_slots = args.work / "sub_slot_fill.parquet"
@@ -528,7 +528,7 @@ def main() -> None:
     rec = json.loads(rec_p.read_text())
     if int(rec.get("nan_scores", -1)) != 0:
         raise RuntimeError(f"v8-release produced nan_scores={rec.get('nan_scores')}")
-    from casmi.queries import read_queries as _read_final_queries
+    from casmi.core.queries import read_queries as _read_final_queries
 
     sub_p = out_dir / "submission.csv"
     sub_check = verify_submission_csv(sub_p, args.sample, workers=args.workers)

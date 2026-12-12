@@ -12,11 +12,11 @@ from struct import Struct
 import numpy as np
 import polars as pl
 
-from casmi.cache import CACHE, cached_values
-from casmi.chem import ELEMENT_MASSES, ELEMENTS, parse_adduct
-from casmi.generate.delta import H, bridges, counts, graph_counts
-from casmi.generate.switch import Graph, from_smiles, to_smiles
-from casmi.structure.certify import certificate, csr
+from casmi.core.cache import CACHE, cached_values
+from casmi.core.chem import ELEMENT_MASSES, ELEMENTS, parse_adduct
+from casmi.models.generate.delta import H, bridges, counts, graph_counts
+from casmi.models.generate.switch import Graph, from_smiles, to_smiles
+from casmi.core.structure.certify import certificate, csr
 
 CACHE_PATH = CACHE / "c3-evolve-bridge-graphs-v1"
 MAX_ATOMS = 96

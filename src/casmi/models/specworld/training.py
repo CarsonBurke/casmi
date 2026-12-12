@@ -11,9 +11,9 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from casmi import batchbuf
-from casmi.cuda_graph import FAIL_PAST_LIMIT, GraphedStep, StaticBatch, compiled, use_expandable_segments
-from casmi.training import EMA, device_lrs
+from casmi.nn import batchbuf
+from casmi.nn.cuda_graph import FAIL_PAST_LIMIT, GraphedStep, StaticBatch, compiled, use_expandable_segments
+from casmi.nn.training import EMA, device_lrs
 
 V4_EPOCH_OWNERS = 240_400
 V4_FIT_LIMIT_S = 720

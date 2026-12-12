@@ -4,8 +4,8 @@ import torch
 import torch.utils._triton
 from test_inverse_charge_tree import words
 
-from casmi.inverse import charge_flux as flow
-from casmi.inverse import charge_tree
+from casmi.models.inverse import charge_flux as flow
+from casmi.models.inverse import charge_tree
 
 
 def fixture():

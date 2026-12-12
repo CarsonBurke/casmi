@@ -1,8 +1,8 @@
 import pytest
 import torch
 
-from casmi.isoformer.model import MassRoPE
-from casmi.kernels.mass_rope import axial_rotate
+from casmi.models.isoformer.model import MassRoPE
+from casmi.models.kernels.mass_rope import axial_rotate
 
 
 @pytest.mark.gpu

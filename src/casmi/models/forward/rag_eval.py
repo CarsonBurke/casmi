@@ -14,13 +14,13 @@ import polars as pl
 import torch
 from torch.utils.data import DataLoader
 
-from casmi.config import parse_config
-from casmi.forward.data import item_costs
-from casmi.forward.ranking import query_ranks, sha256
-from casmi.forward.reference import Neighbours
-from casmi.forward.reference import metric_keys as _metric_keys
-from casmi.molstore import MolStore
-from casmi.spectra import LIB_INDEX, SpectrumStore
+from casmi.core.config import parse_config
+from casmi.models.forward.data import item_costs
+from casmi.models.forward.ranking import query_ranks, sha256
+from casmi.models.forward.reference import Neighbours
+from casmi.models.forward.reference import metric_keys as _metric_keys
+from casmi.core.molstore import MolStore
+from casmi.core.spectra import LIB_INDEX, SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[4]
 EVAL = ROOT / "data/tmp/ragfwd_20261108/eval"
@@ -41,7 +41,7 @@ E180_CELLS = ("e180C2", "e180C3")
 
 def open_store(spec: Path | str) -> MolStore:
     if spec == CACHE:
-        from casmi.molstore import mol_cache
+        from casmi.core.molstore import mol_cache
 
         return MolStore(mol_cache())
     return MolStore(spec)
@@ -56,7 +56,7 @@ def with_store_rows(candidates: pl.DataFrame, spec: Path | str) -> pl.DataFrame:
 
 
 def build_report_set(out: Path, workers: int) -> None:
-    from casmi.forward.score import candidate_store
+    from casmi.models.forward.score import candidate_store
 
     queries_path, rows_path = out / "report_queries.parquet", out / "report_candidates.parquet"
     if not rows_path.exists():
@@ -180,8 +180,8 @@ def aliased_spectra(lib_alias: dict[str, str]) -> SpectrumStore:
 
 def score(ckpt: Path, set_name: str, out: Path, *, no_reference: bool, lib_alias: bool, control: str,
           workers: int, shard: tuple[int, int] = (0, 1)) -> None:
-    from casmi.cuda_graph import use_expandable_segments
-    from casmi.forward.score import load_model, score_items
+    from casmi.nn.cuda_graph import use_expandable_segments
+    from casmi.models.forward.score import load_model, score_items
 
     use_expandable_segments()
     start = time.monotonic()
@@ -220,9 +220,9 @@ def collate_dir(root: Path, set_name: str, control: str, shard: tuple[int, int])
 
 def collate_arms(config: Path, set_name: str, root: Path, *, control: str, workers: int,
                  shard: tuple[int, int] = (0, 1)) -> Path:
-    from casmi.forward.rag import make_rag_collator
-    from casmi.forward.score import PackedItems
-    from casmi.forward.train import TrainConfig, fit_batch_shape
+    from casmi.models.forward.rag import make_rag_collator
+    from casmi.models.forward.score import PackedItems
+    from casmi.models.forward.train import TrainConfig, fit_batch_shape
 
     start = time.monotonic()
     cfg = parse_config(TrainConfig(), ["--config", str(config)])
@@ -264,9 +264,9 @@ def collate_arms(config: Path, set_name: str, root: Path, *, control: str, worke
 
 @torch.no_grad()
 def replay_arms(rag_ckpt: Path, base_ckpt: Path, batches: Path, out_dir: Path, *, cleanup: bool) -> None:
-    from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
-    from casmi.forward.rag import shape_from
-    from casmi.forward.score import load_model
+    from casmi.nn.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
+    from casmi.models.forward.rag import shape_from
+    from casmi.models.forward.score import load_model
 
     use_expandable_segments()
     index = json.loads((batches / "index.json").read_text())
@@ -350,9 +350,9 @@ _REL: dict = {}
 
 
 def _relations_init(set_name: str, config: Path, neighbours: Path) -> None:
-    from casmi.forward.rag import RagSettings, ReferenceContext
-    from casmi.forward.rag_relations import Coverage
-    from casmi.forward.train import TrainConfig
+    from casmi.models.forward.rag import RagSettings, ReferenceContext
+    from casmi.models.forward.rag_relations import Coverage
+    from casmi.models.forward.train import TrainConfig
 
     cfg = parse_config(TrainConfig(), ["--config", str(config)])
     spectra = SpectrumStore()
@@ -362,7 +362,7 @@ def _relations_init(set_name: str, config: Path, neighbours: Path) -> None:
 
 
 def _relations_chunk(work: list[tuple[int, int, list[int]]]) -> list[dict]:
-    from casmi.forward.rag_relations import sites
+    from casmi.models.forward.rag_relations import sites
 
     store, spectra, ctx, coverage = _REL["store"], _REL["spectra"], _REL["ctx"], _REL["coverage"]
     out = []
@@ -421,7 +421,7 @@ def candidate_similarity(set_name: str, candidates: pl.DataFrame) -> np.ndarray:
 
 
 def truth_similarity(set_name: str, queries: pl.DataFrame, candidates: pl.DataFrame) -> pl.DataFrame:
-    from casmi.forward.rag import RagSettings, ReferenceContext
+    from casmi.models.forward.rag import RagSettings, ReferenceContext
 
     ctx = ReferenceContext(RagSettings(), exclude_listed(Neighbours.load(SETS[set_name][3]), candidates),
                            ref_store=MolStore(ROOT / "data/molstore/corpus"))
@@ -564,9 +564,9 @@ def pairwise_by_relation(table: pl.DataFrame, rel: pl.DataFrame, best_of_key: li
 
 
 def prepare_dev(config: Path, out: Path, pair_budget: int, workers: int) -> None:
-    from casmi.forward.rag import make_rag_collator
-    from casmi.forward.score import PackedItems
-    from casmi.forward.train import TrainConfig, fit_batch_shape
+    from casmi.models.forward.rag import make_rag_collator
+    from casmi.models.forward.score import PackedItems
+    from casmi.models.forward.train import TrainConfig, fit_batch_shape
 
     cfg = parse_config(TrainConfig(), ["--config", str(config)])
     out = out.resolve()

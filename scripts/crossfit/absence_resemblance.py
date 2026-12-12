@@ -5,7 +5,7 @@ import json
 import numpy as np
 import polars as pl
 
-from casmi.crossfit import OUT, folds, lists, roster
+from casmi.pipeline.crossfit import OUT, folds, lists, roster
 
 SAMPLE = 1500
 MAX_BAGS, MAX_ROWS = 128, 300_000

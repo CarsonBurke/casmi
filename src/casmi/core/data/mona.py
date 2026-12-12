@@ -7,8 +7,8 @@ from pathlib import Path
 
 import polars as pl
 
-from casmi.data.domains import instrument_domain
-from casmi.data.massbank import canonical_adducts, collision_energy
+from casmi.core.data.domains import instrument_domain
+from casmi.core.data.massbank import canonical_adducts, collision_energy
 
 ROOT = Path(__file__).resolve().parents[4]
 RAW = ROOT / "data/raw/mona"

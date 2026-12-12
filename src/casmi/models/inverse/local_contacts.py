@@ -1,8 +1,8 @@
 import numpy as np
 from numba import njit
 
-from casmi.inverse import local_transduction as law
-from casmi.structure.pickled import ATOMIC_NUMBERS
+from casmi.models.inverse import local_transduction as law
+from casmi.core.structure.pickled import ATOMIC_NUMBERS
 
 Z = np.asarray(ATOMIC_NUMBERS, np.int64)
 

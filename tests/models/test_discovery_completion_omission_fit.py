@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from scipy.special import logit, logsumexp
 
-from casmi.inverse import completion_omission_fit as fit
+from casmi.models.inverse import completion_omission_fit as fit
 
 
 def test_any_shared_candidate_or_family_excludes_owner():

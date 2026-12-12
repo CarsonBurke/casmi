@@ -4,9 +4,9 @@ import pytest
 import torch
 from test_inverse_observable_products import _args
 
-from casmi.inverse import concerted_fragmentation as model
-from casmi.inverse import concerted_marginal as cp
-from casmi.inverse import trajectory_site
+from casmi.models.inverse import concerted_fragmentation as model
+from casmi.models.inverse import concerted_marginal as cp
+from casmi.models.inverse import trajectory_site
 
 
 def test_enumerate_state_and_bernoulli_decisions_and_check_all_adjoints():

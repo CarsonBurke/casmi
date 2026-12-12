@@ -1,8 +1,8 @@
 import numpy as np
 from numba import njit
 
-from casmi.inverse.convergent_support import merge
-from casmi.metric import TIE_RTOL
+from casmi.models.inverse.convergent_support import merge
+from casmi.core.metric import TIE_RTOL
 
 
 @njit(cache=True)

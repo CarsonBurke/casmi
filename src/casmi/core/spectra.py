@@ -7,8 +7,8 @@ import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
-from casmi.chem import adduct_carrier, formula_mass, parse_adduct
-from casmi.data.domains import DOMAIN_INDEX
+from casmi.core.chem import adduct_carrier, formula_mass, parse_adduct
+from casmi.core.data.domains import DOMAIN_INDEX
 
 ROOT = Path(__file__).resolve().parents[3]
 CORPUS = ROOT / "data/corpus"

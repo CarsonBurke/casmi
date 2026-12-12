@@ -4,12 +4,12 @@ import pytest
 from rdkit import Chem
 from structure_cases import SMILES
 
-from casmi.cache import CSRCache
-from casmi.fragments import mol_graph
-from casmi.graph_records import EMPTY as EMPTY_RECORD
-from casmi.graph_records import GraphCache
-from casmi.inverse.fingerprint import FpCache, _fp_chunk
-from casmi.molstore import (
+from casmi.core.cache import CSRCache
+from casmi.core.fragments import mol_graph
+from casmi.core.graph_records import EMPTY as EMPTY_RECORD
+from casmi.core.graph_records import GraphCache
+from casmi.models.inverse.fingerprint import FpCache, _fp_chunk
+from casmi.core.molstore import (
     GROUPS,
     STORED_GROUPS,
     GraphRecordCache,
@@ -19,9 +19,9 @@ from casmi.molstore import (
     bond_features,
     process_smiles,
 )
-from casmi.structure import featurise
-from casmi.structure.graph import DrawnCache, drawn_graph
-from casmi.structure.graph import _columns as drawn_columns
+from casmi.core.structure import featurise
+from casmi.core.structure.graph import DrawnCache, drawn_graph
+from casmi.core.structure.graph import _columns as drawn_columns
 
 EDGE = ["[NH4+]", "[O-][S+2]([O-])C", "[P+3]", "[CH3-]", "C[Xe]C", "C" * 129, "C" * 128, "", "not a smiles",
         "[NH4+].[Cl-]", "C[C@H](N)C(=O)O", "C[C@@H](N)C(=O)O", "c1ccc2c(c1)c1ccccc1c1ccccc21", "[SiH4]", "[2H]C"]
@@ -30,7 +30,7 @@ SEED = "OCCCCCCCCCCO"
 
 
 def _molgraph_reference(smiles: str) -> np.ndarray:
-    from casmi.chem import ELEMENT_INDEX
+    from casmi.core.chem import ELEMENT_INDEX
 
     mol = Chem.MolFromSmiles(smiles)
     if mol is None or not 0 < mol.GetNumAtoms() <= 128 or any(a.GetSymbol() not in ELEMENT_INDEX for a in mol.GetAtoms()):
@@ -148,7 +148,7 @@ def test_derived_records_come_from_the_drawn_store_without_a_parse(tmp_path, mon
 
 
 def test_make_mixes_stored_graphs_catalogue_records_and_parses(tmp_path, monkeypatch):
-    from casmi.inverse import catalogue
+    from casmi.models.inverse import catalogue
 
     stores = _stores(tmp_path, True)
     smiles = CASES[:20]

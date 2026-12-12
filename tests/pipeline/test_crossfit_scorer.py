@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.crossfit import judge, scorer
+from casmi.pipeline.crossfit import judge, scorer
 
 
 def test_loss_handles_lists_without_the_truth():

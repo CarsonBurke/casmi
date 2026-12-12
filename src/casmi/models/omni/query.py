@@ -6,13 +6,13 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.data.domains import DOMAINS
-from casmi.forward.fragset import BLOCK, _flex, run_block_mask
-from casmi.forward.model import NOISE_GATE_BOUND, PEAK_NOISE_INIT, ConditionEncoder, ForwardConfig, cap_stats
-from casmi.inverse.model import Fourier
-from casmi.kernels.gather import injective_gather
-from casmi.omni.contracts import DROP_BITS, PEAK_POWER, R_DIM, OmniShape, QueryOut
-from casmi.transformer import ReLU2
+from casmi.core.data.domains import DOMAINS
+from casmi.models.forward.fragset import BLOCK, _flex, run_block_mask
+from casmi.models.forward.model import NOISE_GATE_BOUND, PEAK_NOISE_INIT, ConditionEncoder, ForwardConfig, cap_stats
+from casmi.models.inverse.model import Fourier
+from casmi.models.kernels.gather import injective_gather
+from casmi.models.omni.contracts import DROP_BITS, PEAK_POWER, R_DIM, OmniShape, QueryOut
+from casmi.nn.transformer import ReLU2
 
 N_FOURIER = 16
 PEAK_IN = 4 * N_FOURIER + 5

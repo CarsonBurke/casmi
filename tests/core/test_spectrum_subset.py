@@ -8,11 +8,11 @@ import pyarrow.parquet as pq
 import pytest
 import torch
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS
-from casmi.forward.data import BatchShape, Collator, MoleculeSource
-from casmi.forward.spectrum_subset import SpectrumSubset, exact_cache_rows
-from casmi.molstore import MAX_K
-from casmi.spectra import MAX_CE_VALUES, SpectrumStore
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS
+from casmi.models.forward.data import BatchShape, Collator, MoleculeSource
+from casmi.models.forward.spectrum_subset import SpectrumSubset, exact_cache_rows
+from casmi.core.molstore import MAX_K
+from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
 
 
 def seal(path):

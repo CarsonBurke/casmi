@@ -3,8 +3,8 @@ import polars as pl
 import pytest
 from rdkit import Chem
 
-from casmi.structure.inchi import METAL
-from casmi.structure.composition import UNKNOWN_RINGS, composition_rings
+from casmi.core.structure.inchi import METAL
+from casmi.core.structure.composition import UNKNOWN_RINGS, composition_rings
 
 READ = [
     "CC", "C1CC1", "C%(10)CC%10", "C%12CC%12", "c1ccccc1O", "OC(=O)c1ccccc1", "Clc1ccc(Br)cc1I", "FC(F)(F)S(=O)(=O)N",

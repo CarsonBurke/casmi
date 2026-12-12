@@ -9,9 +9,9 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi import receipt
-from casmi.forward import refit
-from casmi.forward.refit import (
+from casmi.core import receipt
+from casmi.models.forward import refit
+from casmi.models.forward.refit import (
     PreparedFit,
     lease_command,
     physical_rows,

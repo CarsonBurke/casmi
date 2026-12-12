@@ -8,14 +8,14 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.chem import ELECTRON, ELEMENT_INDEX, ELEMENT_MASSES
-from casmi.data.domains import DOMAIN_INDEX, DOMAINS
-from casmi.forward.data import ITEMS, MATCH_ABS, MATCH_PPM, N_CARRIER, N_H, N_LOSS, N_PEAK_FEATURES
-from casmi.forward.model import LOGIT_CAP, NOISE_GATE_BOUND, ForwardConfig, PeakNoise
-from casmi.neuralms.isotopes import IsotopeEnvelope
-from casmi.specworld.contracts import MolBatch, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
-from casmi.specworld.fragment_cascade import CutCascadeEncoder
-from casmi.specworld.ion_match import aggregate_ions, grouped_ion_evidence, project_peak_credit
+from casmi.core.chem import ELECTRON, ELEMENT_INDEX, ELEMENT_MASSES
+from casmi.core.data.domains import DOMAIN_INDEX, DOMAINS
+from casmi.models.forward.data import ITEMS, MATCH_ABS, MATCH_PPM, N_CARRIER, N_H, N_LOSS, N_PEAK_FEATURES
+from casmi.models.forward.model import LOGIT_CAP, NOISE_GATE_BOUND, ForwardConfig, PeakNoise
+from casmi.models.neuralms.isotopes import IsotopeEnvelope
+from casmi.models.specworld.contracts import MolBatch, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
+from casmi.models.specworld.fragment_cascade import CutCascadeEncoder
+from casmi.models.specworld.ion_match import aggregate_ions, grouped_ion_evidence, project_peak_credit
 
 N_ELEMENTS = len(ELEMENT_MASSES)
 HYDROGEN = ELEMENT_INDEX["H"]

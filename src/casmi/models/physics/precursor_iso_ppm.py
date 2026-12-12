@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from casmi.chem import MONOISOTOPIC, formula_mass, parse_adduct, parse_formula
+from casmi.core.chem import MONOISOTOPIC, formula_mass, parse_adduct, parse_formula
 
 ELEM11_NAMES: tuple[str, ...] = ("C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", "RDBE")
 _ELEM10_NAMES: tuple[str, ...] = ELEM11_NAMES[:10]

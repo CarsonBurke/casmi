@@ -8,9 +8,9 @@ from functools import cache
 import numpy as np
 from numba import njit
 
-from casmi.chem import ELEMENT_INDEX, ELEMENTS, formula_vector, hill, parse_formula
-from casmi.generate.edits import EDITS, GROUPS
-from casmi.generate.switch import Graph, from_smiles
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS, formula_vector, hill, parse_formula
+from casmi.models.generate.edits import EDITS, GROUPS
+from casmi.models.generate.switch import Graph, from_smiles
 
 Delta = tuple[int, ...]
 ZERO = (0,) * len(ELEMENTS)

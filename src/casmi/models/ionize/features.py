@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
-from casmi.chem import ELEMENT_INDEX
+from casmi.core.chem import ELEMENT_INDEX
 
 EL_C = int(ELEMENT_INDEX["C"])
 EL_H = int(ELEMENT_INDEX["H"])
@@ -64,7 +64,7 @@ class PackedGraphs:
 
 def graph_from_smiles(smiles_list: list[str]) -> PackedGraphs:
     from rdkit import Chem
-    from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT, atom_features, bond_features
+    from casmi.core.molstore import N_ATOM_FEAT, N_BOND_FEAT, atom_features, bond_features
 
     af_parts, b_parts, bf_parts = [], [], []
     a_off = [0]

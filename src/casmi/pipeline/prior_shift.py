@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 from scipy.optimize import minimize
 
-from casmi.eval.report import POPULARITY_EDGES, prior_score
+from casmi.core.eval.report import POPULARITY_EDGES, prior_score
 
 FORMAT = "casmi-prior-shift"
 MAX_TILT = 4.0

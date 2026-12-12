@@ -13,9 +13,9 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.spectra import SpectrumStore
-from casmi.specworld.data import check_unsealed
-from casmi.v8_unify.serve_engines import score_forward_tta_live, score_forward_v5_tta_live
+from casmi.core.spectra import SpectrumStore
+from casmi.models.specworld.data import check_unsealed
+from casmi.pipeline.v8_unify.serve_engines import score_forward_tta_live, score_forward_v5_tta_live
 
 
 def save_ce_posteriors(path: Path, posteriors: Mapping[int, np.ndarray]) -> Path:
@@ -334,12 +334,12 @@ def score_specuni_norag_smiles_live(
     s_max: int = 12,
     work_dir: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    from casmi.e2s.kpack import PackedSpectra
-    from casmi.plddt.search import _pack_smiles_to_store
-    from casmi.plddt.train import load_frozen_specuni
-    from casmi.specuni.data import FastBagPacker
-    from casmi.specuni.eval import _move_to_dev, run_unified_step_from_raw
-    from casmi.specuni.train import _build_adduct_map
+    from casmi.models.e2s.kpack import PackedSpectra
+    from casmi.models.plddt.search import _pack_smiles_to_store
+    from casmi.models.plddt.train import load_frozen_specuni
+    from casmi.models.specuni.data import FastBagPacker
+    from casmi.models.specuni.eval import _move_to_dev, run_unified_step_from_raw
+    from casmi.models.specuni.train import _build_adduct_map
 
     t0 = time.monotonic()
     n_rows = cands_df.height

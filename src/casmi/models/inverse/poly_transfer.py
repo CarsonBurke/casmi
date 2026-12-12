@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from casmi.inverse import poly_cuda, poly_stack
+from casmi.models.inverse import poly_cuda, poly_stack
 
 SOURCE = Path(__file__).with_suffix(".cu")
 

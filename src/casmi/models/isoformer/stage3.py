@@ -8,11 +8,11 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi import receipt, usage
-from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
-from casmi.e2s.ktrain import CostTables, Groups, within
-from casmi.isoformer.data import SplitData, fit_unit_batches
-from casmi.omni import data as odata
+from casmi.core import receipt, usage
+from casmi.models.e2s.kpack import PackedSpectra, PackedStore, rows_id
+from casmi.models.e2s.ktrain import CostTables, Groups, within
+from casmi.models.isoformer.data import SplitData, fit_unit_batches
+from casmi.models.omni import data as odata
 
 
 def _checked(path: Path, digest: dict) -> Path:

@@ -4,9 +4,9 @@ import math
 
 import torch
 
-from casmi.inverse.annotate import A_MATCHED
-from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
-from casmi.treecross.tta import (
+from casmi.models.inverse.annotate import A_MATCHED
+from casmi.models.treecross.model import TreeCrossConfig, TreeCrossFormer
+from casmi.models.treecross.tta import (
     TreeCrossViewSpec,
     compute_treecross_dead_scan_mask,
     encode_treecross_molecules,

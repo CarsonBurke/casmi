@@ -3,10 +3,10 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
-from casmi.inverse.completion import RING, H
-from casmi.structure.certify import certificate, csr_of, digest
-from casmi.structure.pickled import ELEMENT_OF
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
+from casmi.models.inverse.completion import RING, H
+from casmi.core.structure.certify import certificate, csr_of, digest
+from casmi.core.structure.pickled import ELEMENT_OF
 
 ADD, DROP, INSERT, CONTRACT, REPLACE, REDUCE, OXIDIZE, CLOSE, OPEN = range(9)
 NAMES = ("attach", "remove", "insert", "contract", "replace", "reduce", "oxidize", "close", "open")
