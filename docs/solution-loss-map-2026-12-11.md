@@ -2,6 +2,10 @@
 
 **Keep v13 as the public reference at .529.** The best diagnostic here recovers some mistakes that v13 makes and creates others. It has no deployable head-to-head win. The new trained joint model failed its own checks. [Release audit](release-audit-2026-12-11.md) · [Evaluation contract](validation.md) · [Model capabilities](v13-capability-audit-2026-12-11.md) · [Explore errors and change the mix](reports/loss-atlas-2026-12-11.html)
 
+## Where even perfect ordering fails
+
+Among 238 masked owners, all had the right formula somewhere in search. The [combined structure offers](reports/c3-survival-2026-12-11.html) still missed 13, dropped four before ranking and put five outside the paid 25. Another 102 appear below first in the paid list. Of 32 writer-only answers, zero ranked first. [Paired canonical scoring](experiments/2026-12-11_discovery_canonical-grade.md) on the smaller 839-owner analysis shows 13 of its 31 writer-only answers first when the writer decides alone, zero in the fitted joint price. [Rival updates](experiments/2026-12-11_discovery_rival-field.md) improve 15 of the 31 while leaving every one below first.
+
 ## New comparisons on the same decisions
 
 [The V34 and V35 update](optimum-2026-12-11.md) separates retained support .938874 from issued top-25 support .931522, and puts the two public targets under explicit assumptions. [The joint assembly comparison](experiments/2026-12-11_discovery_system-grade.md) displaced 8,404 slots, gained no answers and worsened 38. [Checking the complete generated ranking](experiments/2026-12-11_discovery_system-reach.md) on the 61 misses found zero answers among all 4,225 scored offers. Search must change before this branch can recover those missing keys.

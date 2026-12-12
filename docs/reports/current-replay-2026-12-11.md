@@ -41,7 +41,13 @@ Read `exact.ci95` as pointwise and `exact.simultaneous95` against that report's 
 
 The [same-formula loss](../experiments/2026-12-11_board_loss-atlas.md) of .13562 is an error decomposition. The [190-duel override](../experiments/2026-12-11_v33_response-transfer.md) lost .02567 under a separate policy. Neither estimates a deployable gain. [Preflight](../experiments/2026-12-11_v34_release-preflight.md) still lacks a deployable runtime, eligible raw ranks and bound serving replay. These reports provide no independent confirmation, leaderboard forecast or release authority.
 
-## From a supplied roster to a deployable ranker
+## How far replay has reached
+
+[Relation transfer](../experiments/2026-12-11_v35_relation-transfer.md) extends the 1,256 comparisons on the card to 1,360. [37585 live replay](../experiments/2026-12-11_v35_live-replay.md) preserved all seven controls and each top-25 order across 845 owners and 34,615 slots from cached evidence. [The staged build](../experiments/2026-12-11_v35_live-stage.md) loaded 120 modules and 286 Forward tensors in isolation. [Held comparison reproduction](hold-replay-2026-12-11.md) covers the separate local experiment.
+
+The [scoring bridge](../experiments/2026-12-11_v35_live-bridge.md), [roster validation](../experiments/2026-12-11_v35_live-roster.md), [wider ties](../experiments/2026-12-11_v35_live-wide.md) and [isolated bundle](../experiments/2026-12-11_v35_live-bundle.md) have synthetic checks through CSV. Independent raw retrieval and its full served order remain unverified.
+
+## Layer contracts from a supplied roster to a deployable ranker
 
 **Reuse the Forward block, before aggregation.** The staged [raw reader](../../scripts/v34/raw_reader.py) ends at three physical scores per supplied slot. Those means discard the rival and ion inputs V35 needs. Job 37032 (`combined.json`) and the original model used a target-domain placeholder on 738 scans. Keep them as historical controls only.
 
