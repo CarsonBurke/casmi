@@ -98,3 +98,123 @@ def test_matched_three_contrasts_keep_missing_owners():
     for a, b in grade.PAIRS:
         delta = (credits[:, grade.ARMS.index(a)] - credits[:, grade.ARMS.index(b)]).mean(0)
         assert row["matched"][f"{a} - {b}"]["rr25"]["delta"] == pytest.approx(delta[0])
+
+
+def _raw_fixture():
+    from types import SimpleNamespace
+
+    ids = np.array(["w", "x", "y"])
+    routes = SimpleNamespace(
+        owner=np.array([0, 0, 1]),
+        group=np.array([1, 3, 1]),
+        visible=np.array([2, 2, 2]),
+        active=np.ones(3, bool),
+        probability=np.array([0.7, 0.3, 1.0]),
+    )
+    return SimpleNamespace(
+        ids=ids,
+        selected=routes.active,
+        search=SimpleNamespace(ids=ids, routes=routes),
+        group=np.array([1, 3]),
+        off=np.array([0, 2, 4]),
+        sid=np.array([1, 5, 8, 10], np.int32),
+        bits=np.zeros((4, 3)),
+    )
+
+
+def test_raw_pair_deduplication_empty_owners_and_policy():
+    from scripts.discovery import motif_raw_order as rank
+
+    bank = _raw_fixture()
+    layout = rank.raw.original.Layout(bank)
+    score = np.array([[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [4.0, 2.0, 9.0, 10.0, 0.0, 0.0]], np.float32)
+    skels = np.arange(11)
+    skels[8] = skels[5]
+
+    def resolve(ids):
+        return skels[ids].astype("S8")
+
+    actual, audit = rank.order(bank, layout, score, skels, depth=4, resolve=resolve)
+    for j, z in enumerate(score):
+        literal, _ = rank.rank.order(bank, layout, np.stack((z, z, z * 0)), skels, depth=4, resolve=resolve)
+        for k in rank.FIELDS:
+            np.testing.assert_array_equal(actual[k][j], literal[k][1])
+    assert audit["removed"] == 2
+    assert (actual["sid"][:, 2] == -1).all()
+
+
+def test_raw_query_mapping_reuses_physical_projection():
+    import torch
+
+    from scripts.discovery import motif_raw as raw
+
+    layout = raw.original.Layout(_raw_fixture())
+    q = torch.tensor([[1.0, 3.0], [4.0, 2.0], [0.0, 1.0]])
+    test = raw.routed((q, -q), layout, [(0, 4)])
+    a, b, span = layout.tiles(0, 4)[0]
+    features = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    scores = torch.stack([v[span] @ features.T for v in test], dim=1)
+    out = torch.full((2, 6), torch.nan)
+    raw.store(out, scores, a, b, span)
+    direct = torch.cat([q[0] @ features.T, q[1] @ features[:2].T])
+    torch.testing.assert_close(out, torch.stack((direct, -direct)))
+
+
+def test_displacement_separates_membership_and_missed_prefix():
+    from types import SimpleNamespace
+
+    from scripts.discovery import motif_raw_grade
+
+    target = SimpleNamespace(cells=dict(all=np.ones(3, bool), absent=np.array([False, False, True])))
+    arms = []
+    for rr, rank in (
+        ([0.5, 0.0, 0.0], [2, 0, 0]),
+        ([0.0, 1.0, 0.0], [0, 1, 0]),
+        ([1.0, 0.25, 0.0], [1, 4, 0]),
+    ):
+        arms.append(
+            (
+                dict(evidence=np.array(rr), within=np.array([1.0, 1.0, 0.0])),
+                dict(evidence=np.array(rank), within=np.array([1, 1, 0])),
+            )
+        )
+    rows, loss = motif_raw_grade.individual(target, arms)
+    assert loss["all"]["displaced"]["1"] == [2, 1, 1]
+    assert loss["all"]["promotions"]["25"] == [0, 1, 1]
+    assert loss["all"]["demotions"]["128"] == [0, 1, 0]
+    assert loss["absent"]["displaced"]["25"] == [0, 0, 0]
+    assert rows["raw_rank"].shape == (3, 3)
+
+
+def test_fingerprint_moment_reuse_rejects_holes_and_aliases():
+    from types import SimpleNamespace
+
+    from scripts.discovery import motif_forensic
+
+    coords = np.array([1, 2, 10, 12, 20, 21, 31, 32, 40])
+    off = np.array([0, 2, 4, 6, 8, 9])
+    bank = SimpleNamespace(rep_start=np.array([1, 10, 20, 30]), off=np.array([0, 2, 4, 7, 9]))
+    support = SimpleNamespace(sizes=np.array([2, 2, 2, 2]))
+    _, known = motif_forensic.sources(coords, off, bank, support)
+    np.testing.assert_array_equal(known, [True, False, False, False, False])
+    coords[1] = 1
+    with pytest.raises(ValueError):
+        motif_forensic.sources(coords, off, bank, support)
+
+
+def test_conditional_slope_direction_is_invariant_to_query_scale():
+    from scripts.discovery import motif_forensic
+
+    x = np.zeros((1, 9216))
+    x[:, :3] = [3.0, 4.0, 0.0]
+    y = np.zeros_like(x, dtype=bool)
+    y[:, :2] = True
+    p = np.zeros_like(x)
+    p[:, :2] = [1.0, 0.5]
+    prior = np.zeros(9216)
+    a, b = (motif_forensic.measure(c * x, y, p, prior)["all"] for c in (1, 2))
+    assert a["fixed_power"][0] == pytest.approx(9 / 25)
+    assert a["d"][0] == pytest.approx(2.0)
+    assert a["direction"][0] == pytest.approx(40 * 2 / (5 * np.sqrt(2)))
+    assert b["direction"][0] == pytest.approx(a["direction"][0])
+    assert b["d"][0] == pytest.approx(2.0 * a["d"][0])
