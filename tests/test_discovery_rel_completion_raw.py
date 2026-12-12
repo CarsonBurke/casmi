@@ -39,3 +39,16 @@ def test_modification_produces_real_h_transfer_and_preserves_seed():
     packed = edits.encode(labels, edges, orders, moves)
     assert packed.shape == (len(rows), 1152) and np.all(packed.any(1))
     assert np.array_equal(labels, unmodified[0]) and np.array_equal(edges, unmodified[1])
+
+
+def test_emission_roundtrips_graph_and_preserves_skeleton():
+    from casmi.inverse import completion_raw_export as export
+    from casmi.structure import certify
+    from casmi.structure.skeleton import skeleton_digest
+
+    atoms = 6 + 16 * 256 + (np.array([3, 2, 2, 3]) << 13)
+    edges = np.array([[0, 1], [1, 2], [2, 3]])
+    code = certify.certificate(atoms, *certify.csr_of(4, edges, np.ones(3, np.int64))).astype("<i4")
+    ptr = np.array([0, len(code)])
+    assert export.literals(code, ptr, [0, 0], 1) == ["CCCC", "CCCC"]
+    assert export.skeletons(code, ptr).tolist() == [skeleton_digest("CCCC")]
