@@ -66,3 +66,9 @@ Failure locus: unexplained. Learned occupancy changes local rates and transfer s
 [Carrier contrast](../experiments/2026-12-12_discovery_carrier-contrast.md) trains a normalized charge population against the retained versus lost side and real isomers at fixed observed peak and exact K1/K2 route multiplicities.
 
 Failure locus: pending
+
+### 2026-12-12: Paired grade at matched product opportunities
+
+[41117–53](../experiments/2026-12-12_discovery_carrier-contrast.md) gave RR change +.00387 historical and −.00377 prospective vs scalar, both bands spanning zero. Exact count-matched preference on strict errors was .4892/.5103.
+
+Failure locus: training-signal. Validation NLL selected the first pass even as the paired and side objectives improved. That checkpoint showed little directional preference where the scalar needed correction. Exact-fraction recovery at inference changed little.

@@ -58,3 +58,9 @@ Failure locus: comparison
 [41150](../experiments/2026-12-12_discovery_valence-legacy.md) identified 11 of 94 old v13 no-writes natural product targets missing in both 40890 and 41019 before gates. Four were supported only by the guided pass and six by both initial and guided passes. Relative to v13 NW the larger overall deficit is ordering in full competition.
 
 Failure locus: inputs
+
+### 2026-12-12: Nominate singleton public parents from competing proposals
+
+[Guided pass](../experiments/2026-12-12_discovery_valence-guided.md) uses all 80.77M measured donor equations with independent orderings by physical score and proximity to generated or retrieved hypotheses, with additional uncatalogued producers from the broad 40475 prefix.
+
+Failure locus: pending

@@ -37,3 +37,9 @@ Failure locus: objective
 [40827](../experiments/2026-12-12_discovery_dual-channel.md) left masked RR unchanged and moved member RR .79792→.79209 with equal catalogue rank weights. The half-weight gain was unresolved. Compressed ranks also changed the relative weight of the two readers.
 
 Failure locus: objective
+
+### 2026-12-12: Transfer the held Stage A order at full scalar depth
+
+[41105–41183](../experiments/2026-12-12_discovery_v13-scalar-audit.md) found +.07973 weighted RR from transferring held S2 order only at 28,101 shared scalar positions. Removing catalogue variation lost much of that gain on frozen boosters. Refitting comparable residuals with whole source pools and their relatives excluded gave +.0003 from portable catalogue metadata across all 128, +.0358 from Forward v2 readout on shared rows, and +.0492 from Forward, Omni and public metadata. The current promising portable operation is relative evaluation of each observed peak across competing structures. The original readout still contains upstream list context. Rerun from spectra for a test of a new menu.
+
+Failure locus: comparison

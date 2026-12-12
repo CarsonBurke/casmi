@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: carrier-contrast
-status: running
-result: unknown
+status: completed
+result: 41117–53. Carrier contrast RR vs 40469 historical +.00387 [−.00264,+.01038], prospective −.00377 [−.00972,+.00218]. Matched assignment on strict scalar errors .4892 and .5103.
 topics: inverse, neural-ranker, architecture, e180, eval-protocol, forward-model, formula-adduct
 code: src/casmi/inverse/carrier_contrast.py, scripts/discovery/carrier_contrast_fit.py
 scratch: data/tmp/discovery_carrier_contrast_20261212/
@@ -50,3 +50,9 @@ Independent review identified a precision approximation shared by both training 
 41117 [training](../../data/tmp/discovery_carrier_contrast_20261212/train.json) 159.03s, 169.57 CPU-s, 2.94 GiB RSS / 2.14 anonymous. 22.36 GiB max allocator reserve including the second graph, 0.36 above declaration, and 20.71 GiB peak among sampled whole-device allocation. A single-arm profile underestimated the reserve on creating the second graph. For a repeat, release the idle graph's pool before building its successor or allow 24 GiB with context. Mean board 390 W across 16 samples (88% active) vs 81 W for two short 41106 profile samples. Stable replay 5.209s/pass including online checks. 41133 and 41141 passed projection and integer reconstruction tests.
 
 All 14 passes ran per arm. Pre-update validation means within each pass selected pass 1 contrast vs pass 7 ordinary. Mean NLL at the selected pass .608159 vs .597965 respectively. The contrast value includes the neutral initialization and is not a checkpoint evaluation. Contrast's matched loss fell .6771→.6181 and side loss .6263→.4937 as validation NLL worsened to .61366. Ordinary NLL ended .59943. 99.73% of teaching and 99.73% of validation owners had a qualifying pair. This mechanism competes in the actual physical menu but does not focus specifically on a change of one attachment position. Retained minus lost preference is an effective likelihood learned from measured data. It does not identify the location of a real proton. The ordinary control removes both auxiliary objectives together.
+
+### 2026-12-12 · Held assignment and grade
+
+41143 [issue](../../data/tmp/discovery_carrier_contrast_20261212/issue.json) 8.19 CPU-s, 3.11 GiB RSS, 2.18 anonymous, 3.24 GiB reserved, mean 53.55 W on two samples. 41153 [grade](../../data/tmp/discovery_carrier_contrast_20261212/grade.json) 19.93 CPU-s, 2.99 GiB RSS, 1.41 anonymous. RR vs 40515/16 scalar .545285→.549156 Δ+.00387 simultaneous [−.00264,+.01038] historical, .757743→.753972 Δ−.00377 [−.00972,+.00218] prospective. Ordinary .545565/.759887, charge erased .546892/.757085, near-bond state erased .546795/.754988, displaced .545666/.752451, integer fractions .548922/.754083. Prior-weighted projection .543829/.757148, ordinary projected .544382/.757660.
+
+N-free O≥4 .408547→.410332 and .518757→.499435. E180 .844337→.839982, retained within .907889→.903206, NP38 .75352→.755024. Historical v13_C2_np .577503→.581541. Restricting to at least two positions with identical K1/K2 counts vs strongest same-formula rival, learned assignment favored truth .5213/.5413 (447/1162), .4892/.5103 on strict scalar errors (139/194), .4820/.4815 on N-free O≥4 (139/54). No dual-panel advance. These comparisons constrain the pass-1 contrast read and its two combined objectives. They leave open whether a stronger whole-graph context can localize transfers.

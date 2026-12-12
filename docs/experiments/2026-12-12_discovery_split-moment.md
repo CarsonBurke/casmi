@@ -2,7 +2,7 @@
 date: 2026-12-12
 line: discovery
 arm: split-moment
-status: planned
+status: running
 result: unknown
 topics: inverse, training-recipe, instrument-shift
 code: scripts/discovery/split_moment.py
@@ -22,3 +22,7 @@ Profile from 41055/62/81. Fixture and plan via cpujob 2 CPUs 3 GiB 28s each .002
 ### 2026-12-12 · Width correction
 
 41145 passed both CPU fixtures. 41149 stopped before training because the 640-token feature maximum exceeded the actual training width. Use the observed 626-token width from the signed training release for both complementary view gathers, as 38186. 41162 new --pin 2530f30071cdc67d6649449ef5f0bb68a0417c939537675fe1ee31448946796a --sources cce1251f7933d9668e6e05bde8e3e7637833f6af3c1a04ef148bda03318e50c9. Profile budget unchanged.
+
+### 2026-12-12 · 41163
+
+21.21s profile 21.56 CPU-s 2.82 GiB RSS 2.14 anon, 16.54/22.87 GiB device. Warm epochs 1.542/2.056/2.055s, project 135.7s replay plus 16s setup, .044 CPU-h, 4.6 GiB worker RSS. Use 7 GiB host 25 GiB device 2 CPUs 191s, allowing for staging variation and file cache pressure.

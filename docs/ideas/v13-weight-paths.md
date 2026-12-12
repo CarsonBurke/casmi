@@ -25,3 +25,9 @@ Failure locus: comparison. The stock post-slot toggle changes both release featu
 [Duplex on v13](../experiments/2026-12-12_discovery_retrieval-v13.md) preserves the v13 score and asks whether a new structural likelihood reorders both channels beneficially.
 
 Failure locus: pending
+
+### 2026-12-12: Within-channel native evidence and held source odds
+
+[41156](../experiments/2026-12-12_discovery_v13-source-impact.md) decomposed the raw .25 Duplex update on all 421,417 archived scores. Holding channel mass preserved most of the measured drop (−.006273 vs −.006426 mixed). Holding the full order of source slots, member permutation cost .003977 while hypothesis permutation gained .000544 with simultaneous interval [−.000553,.001642]. The [portable interface](../experiments/2026-12-12_discovery_v13-portable.md) exercised three independent additive variants using the same loaded frozen v13 slate and native projection.
+
+Failure locus: decision rule and comparison. Additive native evidence perturbs the stronger within-member rankings even at fixed source mass. The archive shares supervised exposure, so it cannot identify held-channel calibration.

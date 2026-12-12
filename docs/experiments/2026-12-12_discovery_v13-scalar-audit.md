@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: v13-scalar-audit
-status: running
-result: unknown
+status: completed
+result: "845 exposed owners. Held S2 order on 28,101 common slots lifts scalar .57383→.65356, +.07973 [.05165,.10781]. Source-held matched residual using Forward readout +.0358 [.0137,.0579], full-menu public metadata +.0003 [−.0200,.0205]."
 topics: dev-panels, eval-protocol, decision-layer-2q, writer
 code: scripts/discovery/v13_scalar*.py
 scratch: data/tmp/discovery_v13_scalar_audit_20261212/
@@ -46,3 +46,56 @@ Combine c2 and S2 matrix assembly using the same verified overlap. cpujob 3 CPUs
 [Public signals](2026-12-12_discovery_transfer-prior.md) reports directional effect changing with source and margin. [37958](2026-12-11_discovery_common-choice-grade.md) motivates held library alongside family tests. Measure what is recoverable from the six portable log counts and curated bits on historical 845 under the mask, all scalar 128 slots. Only exposed diagnostic residuals. Predict +.035 from counts and +.045 with membership and +.02 when pooled source changes. No training on any other population. Drop whole merged families (fold index modulo 5), and separately exclude all owners with same pool plus their families. Fit on reachable contests only, evaluate all owners. Use LambdaRank with scalar log score fixed as offset, 64 rounds .05 rate, 7 leaves, 35 min data, L2 2, max bin 63, deterministic. Keep the score tape, ordered winners and folds. Matched exchange on 28,101 shared positions separates scalar offset only, old prior, counts, membership, NP, each physical engine with priors, all physics, and portable evidence. For the genuine held boosters test dropping everything except priors + one engine or two, filling missing columns with training-independent zero or pooled unlabeled shared medians. These tests do not exclude prior roster exposure, estimate true OOF transfer or authorize deployment. No promotion.
 
 3 CPUs, 6 GiB, 116s. Expected .026 CPU-h and 1.8 GiB anonymous / 4.4 RSS vs .006 CPU-h 1.1 anon for 41122 plus masked lookup from 38726 and ~10k shallow trees across 28k and 108k rows. Grade 2 CPUs, 4 GiB 44s .004 CPU-h 1.4 anon / 2 RSS vs .0015 and .68 anon 41125. No GPU.
+
+### 2026-12-12 · Judging portable replacements
+
+41164 passed both residual fixtures at .56 GiB anonymous. 41165 [residuals](../../data/tmp/discovery_v13_scalar_audit_20261212/residual.json) 29a15191, 45.46 process CPU-s, 1.14 GiB anonymous and 2.89 RSS. 41168 [grade](../../data/tmp/discovery_v13_scalar_audit_20261212/residual_grade.json) 4701eb88, 5.54 CPU-s .76 anonymous / 1.24 RSS. Refit had 525 eligible contests on shared 28,101 and 532 on full 108,096. Family folds trained 427/432/430/373/438 and 434/437/434/378/445. Source plus family exclusion trained 278/325/199 and 283/330/199 holding out Enveda, NP and Pub respectively. Scalar only is fixed and all 845 are retained.
+
+| Evidence beyond scalar | Family-held gain | Source and families held |
+|---|---:|---:|
+| All 128, six public counts | .0172 | −.0129 |
+| All 128, six public flags | .0160 | −.0018 |
+| All 128, counts and flags | .0226 [.0051,.0401] | .0003 [−.0200,.0205] |
+| Common only, counts and flags | .0155 | −.0019 |
+| Common only, old prior | .0191 | .0048 |
+| Common only, all physical terms | .0490 [.0243,.0737] | .0397 [.0156,.0639] |
+| Common only, analog plus old prior | .0401 | .0209 |
+| Common only, forward plus old prior | .0468 | .0346 |
+| Common only, Omni plus old prior | .0518 | .0315 |
+| Common only, all physical and old prior | .0542 [.0285,.0799] | .0433 [.0195,.0672] |
+
+Brackets give simultaneous family 95% on fixed orders only. Frozen model with only prior and physical terms, filling every other input with zero, +.0818. Prior with Omni and Forward +.0578 [.0253,.0903], with Forward alone +.0336 and Omni alone −.0192. Using global unlabeled medians instead gives +.0765, +.0567, +.0458, +.0492 respectively. Frozen masking is unreliable for judging the unique recoverable part of the gain.
+
+### 2026-12-12 · Minimum engine test before fitting
+
+[Original W1 comparison](2026-11-29_v8-release_v1.md) and [relative rank transforms](../../src/casmi/rank.py) include contextual evidence from the whole historical search. To avoid relying on that roster for comparison features, give the exact same crossfit only one raw score and its query-local gap to first and percentile recomputed from shared positions. Test every raw term on admission, standalone engine groups, all groups, and Forward+Omni. Measure sensitivity of the group tests to adding physical A1 counts and flags or dropping both relative terms. Use the same fixed LambdaRank scalar offset. Predict one of fwd_readout, fwd_ll and omni_total retains +.02 on both, joint +.03, held library gain decreases when adding public metadata. Censor all original prior and relative fields. These tests still depend on earlier roster and upstream training exposures and do not confer deployment eligibility.
+
+3 CPUs 6 GiB cap 119s, predict .022 CPU-h / 1.4 GiB anonymous / 3.4 RSS based on 41165 .013 CPU-h and 1.14 anonymous, double variants with 28k rather than 108k row pools in the second part. Separate grade 2 CPUs 4 GiB 44s .004 CPU-h 1.4 anon / 2 RSS vs .0015 and .76 anon 41168. No GPU.
+
+### 2026-12-12 · Minimum engine result
+
+41179 fixture passed, .58 GiB anonymous. 41181 [minimal signals](../../data/tmp/discovery_v13_scalar_audit_20261212/minimal.json) 760ceaf6, 43.44 process CPU-s 1.15 GiB anonymous / 2.88 RSS. 41183 [grade](../../data/tmp/discovery_v13_scalar_audit_20261212/minimal_grade.json) 80e92f24, 6.02 process CPU-s .61 GiB anonymous / 1.26 RSS. On the same 525 scorable training contests with the same exposure and evaluation denominators, the following gains include raw values, current relative gap and percentile except where indicated.
+
+| Signal beyond scalar | Family-held gain | Source and families held |
+|---|---:|---:|
+| Forward LL | .0218 | .0259 [.0042,.0476] |
+| Forward explained | −.0021 | −.0006 |
+| Forward readout | .0361 [.0151,.0571] | .0358 [.0137,.0579] |
+| Omni total | .0378 | .0306 [.0048,.0563] |
+| Omni likelihood | .0215 | .0178 [−.0049,.0404] |
+| Omni cell readout | .0350 | .0267 [.0021,.0513] |
+| All inverse | .0035 | .0022 |
+| All analog | .0158 | .0141 |
+| All Forward | .0325 | .0336 |
+| All Omni | .0383 | .0398 |
+| All Forward and Omni | .0412 | .0416 |
+| All Forward and Omni plus portable public fields | .0556 | .0492 [.0217,.0767] |
+| All physical, raw only | .0403 | .0375 |
+| All physical | .0504 | .0431 |
+| All physical plus portable public fields | .0622 | .0465 [.0192,.0739] |
+
+The minimum single-signal path worth testing live is [Forward v2 listwise readout](../../src/casmi/forward/readout.py) in the [pinned overlay](../../data/kaggle/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix/casmi-overlay.json), readout_fwd_v2_g.pt. Its raw field compares peak explanation against rival best and reach, retaining historical list context even after recomputing gap and rank. That upstream step must be rerun for a changed inventory. The marginal signal in the simpler likelihood and [Omni cell model](../../src/casmi/omni/readout.py) supports further testing of physical features even without importing the archived set. The archive does not resolve superiority of one of these engines. Keep the deployed full model over the unvalidated simplification. All signed projections and grades occupy 305,299,996 bytes under the declared scratch root. The benchmark cannot identify how much of the .194 public difference was due to any of these changes.
+
+### 2026-12-12 · Exposure check on minimum branch
+
+Post hoc descriptive cells of 41183. Source-held Forward readout gained .0267 on 159 C2 Enveda, .0586 on 70 C2 NP pool and .0456 on 381 C2 in the NP catalogue. The first two are source groups, the last is overlapping database membership. On the 160 members with neither the answer nor a merged relative selected for A′ it gained .0367. The combined Omni and Forward with portable public features gained .0130, .0671, .0677 and .0211 respectively. No masked targets moved under this scalar-only exchange. Independent source review found no blocking family split or alignment issue. Upstream exposures remain.

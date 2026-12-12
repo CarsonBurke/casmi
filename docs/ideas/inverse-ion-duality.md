@@ -20,3 +20,21 @@ A spectral search vector can be the sufficient statistic of a learned likelihood
 [Ion decoder](../experiments/2026-12-12_discovery_ion-decoder.md) tests the auxiliary decoder with a learned dictionary and with the existing compressed amplitude dictionary.
 
 Failure locus: pending.
+
+### 2026-12-12: 41180 independent decoder improved both scores
+
+[Free versus tied](../experiments/2026-12-12_discovery_ion-decoder.md) on 18,038, +.01111 vs Duplex, +.00963 vs tied. The separate decoder trains the molecular direction on spectral reconstruction with no change in inference.
+
+Failure locus: objective. Tying the decoder forced the compressed ion embedding to predict a different native-amplitude measure.
+
+### 2026-12-12: Pressure and target shape
+
+[Ion measure](../experiments/2026-12-12_discovery_ion-measure.md) compares the registered independent arm to three alternative measures at increased decoder weight.
+
+Failure locus: pending.
+
+### 2026-12-12: Production likelihood across archived proposal sources
+
+[Independent production decoder](../experiments/2026-12-12_discovery_retrieval-free.md) on the balanced 141,564-owner schedule. Restrict the intervention on v13 to compete inside each formula and calibrated source.
+
+Failure locus: pending

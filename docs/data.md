@@ -6346,3 +6346,7 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_reference_veto_20261212/` | 9.1 MiB | Historical v13 archive keys, contacts, issue and grade | reference_veto → 41151 |
 | `discovery_valence_indexed_20261212/` | 792,289,176 | FIT and exposed structural recurrence, 24 OOF chemistry fields | valence_indexed* → reader features |
 | `discovery_carrier_contrast_20261212/` | 29,461,472 | Two learned charge models, equal-count contact swaps and 845 history/1,438 prospective projections | carrier_contrast_fit → carrier_contrast_issue → carrier_contrast_grade |
+| `discovery_ion_decoder_20261212/` | 2,328,259,738 | 70,902 FIT decoder-regularized inverse weights and 2 × 88,171,434 TRAIN prices | ion_decoder → ion_decoder_issue → retrieval_occupancy_grade |
+| `discovery_v13_scalar_audit_20261212/` | 305,299,996 | Historical 845 scalar and v13 common order, S2 and residual comparisons | v13_scalar_audit, swap, s2, residual, minimal |
+| `discovery_atom_measurement_20261212/` | 879,598,230 | 424,020 FIT scans, 2,053 historical and 8,369 supported prospective scans with raw measured peaks | atom_measurement_issue → atom_measurement_release → atom_ion |
+| `discovery_valence_legacy_20261212/` | 9.2 kB | Historical guided reach census | valence_legacy → valence_guided |

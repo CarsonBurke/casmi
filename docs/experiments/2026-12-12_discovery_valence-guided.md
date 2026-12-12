@@ -2,10 +2,35 @@
 date: 2026-12-12
 line: discovery
 arm: valence-guided
-status: planned
+status: running
 result: unknown
+topics: generation, writer, dev-panels, c3-absent-truth
+code: scripts/discovery/valence_guided*.py, tests/test_discovery_valence_guided.py
+scratch: data/tmp/discovery_valence_guided_20261212/
 ---
 
 ## 2026-12-12: valence-guided (discovery)
 
-Question, prediction, treatment and control, data and code, evaluation (docs/history/README.md#record-format).
+Records find guided and v13 gave [36406](2026-12-11_discovery_edit-transfer.md), [41150](2026-12-12_discovery_valence-legacy.md), [39549](2026-12-12_discovery_novel-parent-depth.md) and [40475](2026-12-12_discovery_novel-full-sources.md). [Proposal-conditioned graph repair](../ideas/proposal-conditioned-graph-repair.md) from blind references for each exposed query, no outcomes or downstream memory. W admits singletons through 16+8 parent equations, and permits others through multiple donor agreement. Missing NP cases with just one useful donor inside those windows motivate a second pass. Approximate posterior compatibility of a parent from its precursor displacement and retrieval scores, plus maximum Morgan similarity to six catalogue, three C, three W references from the ungated joint 40890 release. Resolve multiple plausible acceptor formulas by giving preference to sources counted in multiple channels, preserving precursor alternatives. For each owner take 32 from precursor plus Structure on all 39218, 32 from that plus 12 times max Tanimoto, 16 extra NP on the latter, 24 extra uncurated from 40475 calibrated support outside that index. Controls allocated independently with duplicate votes collapsed across strategies. Include all public equations in the Tanimoto screen. No formula or seed address from grades or the historical v13. Never select owners via a post-grade subset.
+
+Compare exact graph reach at all freshly expanded sites, +128 over 40890 external, both incumbents ungated and v13 NW. Charge unknown drawings and aliases. Primary endpoints new raw support over both prior unfiltered menus on 97 masked NP and 89 genuinely unindexed, other menus diagnostics. Expect 7 extra NP, four genuine additional, of which at least two and one respectively survive top128 raw. Distinguish singleton ranking from source competition, no fitted odds or public transfer. Report guided vs equal 32 public and the 24 uncurated extra. A guided benefit motivates folding into a smaller parent library and a precursor-aware generation strategy. Exposed only.
+
+Initial locator CPUjob 4 threads 5 GiB 158s .02–.05 CPU-h expected RSS 3.3 GiB anon 2.4. Minimum 23.25 GB sequential hashed read of already packed Morgan bank feeding compact 1 GB addressed union, 80.77M queries ×12 refs ×32 words, ~.01 CPU-h 1.8 GiB anon with imports. Use one shared read of both rosters and sorted packed projection, discard all surplus rows immediately. No fresh catalogue chemistry. First 32-owner actual tile profile in the same run. Fixture one CPU 3 GiB 40s .003 CPU-h .9 GiB RSS against .001 CPU-h .55 GiB imports. Cost exact expansion from measured number of distinct nominations before queueing. No GPU on nominations.
+
+### 2026-12-12 · Actual parent budgets before expansion
+
+41182 pytest direct invocation could not import scripts. 41184 python -m pytest passed both fixtures .58 GiB anon. 41186 [blind nominations](../../data/tmp/discovery_valence_guided_20261212/receipt.json) 717d4555, 37.65 process CPU-s / 2.47 GiB RSS and 1.93 GiB anonymous. 17.45s of 25.73s measured for verifying and gathering the single dense public Morgan file, with reclaimed page cache under CPUjob. 32-owner measurements .043/.046s on .929M/1.211M public parent incidence rows. The existing 805 MB compressed parent presence asset can provide those rows at deployment. 71,897/117,019 hypotheses, 185,231 distinct parent–displacement equations. The extra NP positions exclude guided already selected, may coincide with physics-only and count once in the union. The full uncurated prefix is separate from guided arms. It requires a broad catalogue search, unavailable in the current public-only deployment cost.
+
+Expand every admitted site, use exact catalogue veto per role, canonical graph collapse and 40125 inverse score, including votes at each occurrence. Use raw score + best precursor + log summed 1/legal_siblings per qualifying equation as the primary combined order. Native score alone a secondary count. Keep both existing products and new ones in the 128 nominated, counting incremental answers outside existing supports after this cut, so duplicates pay their cost. Distinct graph aliases each spend a slot. Record all support and first-order counts at 1/25/128 separately with every published owner preserved. No posterior or public inference.
+
+Geometry CPUjob 5 threads 7 GiB 238s .09–.17 CPU-h, RSS 4.4 GiB and anon 3.9 vs ~.05 CPU-h and 2.3 GiB anon. Expect 3M first-order actions based on 40890. Need full validated legal sibling counts and all products, count the actions per equation for fixed-size buffers and avoid the redundant W proxy screening. Bulk canonical comparisons cost 60.6 wall seconds for 13M actions in 40890. Dedup across roles before encoding, address exact matches by admitted inventory. Expected ~1.5M released, authorize up to 3.8M. Incidence and compact geometry directly to scratch. Fixture geometry 1 CPU 3 GiB 41s .003 CPU-h and .9 GiB for the imported operators.
+
+### 2026-12-12 · Geometry queue correction
+
+41194 three fixtures passed .63 GiB anon. CPUjob's actual host thread ceiling is four. Use four CPUs with a 283s guard, same aggregate cost and cap. Existing proof scripts audited for native parent axes, raw veto, immutable candidate roles and mask disjointness. Independent nomination review noted the NP overlap above and requested finite score validation. Geometry checks this for every retained source.
+
+### 2026-12-12 · Grade plan on issued physical axes
+
+41197 certified 3,455,331 moves with zero refusals and 2,869,855 distinct physical graphs. Exact inventory veto leaves 2,839,404 unique graphs and 2,930,192 query–graph requests. Four CPUs, measured physical geometry through filtered incidence 46.89s. Before looking at outcomes, use 40125 reader on both axes. Equal model scores between public, guided or uncurated occurrences can arise for the same child, so all orders share a graph's maximum precursor across active sources while restricting inverse legal site counts to the requested arm. The primary union counts each equation only once. Candidate ranking uses first physical occurrence to break price ties. Top 128 is new-source-only and all graphs consume budget even if also proposed elsewhere. No estimate of joint firsts. Grade by canonical metric identity with existing 40890 and 41019 skeleton/alias logic, independently validating all signed owner, mask and control match counts. Compare raw and external offers. No changes to nomination after reading.
+
+GPU priority 2, CPU2, 4 GiB anonymous 5 GiB device 48s guard. Estimate .005 CPU-h 12–21 GPU-s, mapped RSS 5.3 GiB and 1.9 GiB anonymous plus device 2.5 GiB. Minimum .002 CPU-h 8 GPU-s and 1.2 GiB anon with imported tensors, 3.27 GB checksummed stream, 2.84M complete FP32 projections and model weights. Grade cpujob 2 CPUs 6 GiB 85s, .011 CPU-h and 3.8 GiB RSS / 1.6 GiB anonymous expected vs 41150 .0035 CPU-h 2.47 GiB RSS, 3M candidate integer key joins and sparse metric checks. No full key projection. Remove single-use packed input stream after signed grade.
