@@ -160,3 +160,44 @@ def test_no_proposals_no_state_mutation_from_padding():
     memory.advance(draw, live, torch.ones_like(draw.multiplicity))
     assert (memory.winner == memory.sentinel).all()
     assert memory.steps.tolist() == [1, 0, 0, 0, 0]
+
+
+def test_champion_and_uniform_residual_recompute_full_current_energy_and_gradient():
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(38350)
+        model = isomer.Isomer("catalogue", width=8, hidden=8, channels=(4, 4, 4, 4)).eval()
+    table = Table([96], 3)
+    replay = replay_rivals.Replay(table)
+    live = torch.tensor([True, True, False])
+    group = torch.zeros(3, dtype=torch.long)
+    ids = torch.tensor([0, 1, 0])
+    first = contest(replay, ids, torch.arange(32), group, live)
+    # Opposite arbitrary old winners. Their stale scores must have no role in the new denominator.
+    provisional = torch.zeros_like(first.multiplicity)
+    provisional[0, 1] = 120
+    provisional[1, 2] = 150
+    replay.advance(first, live, provisional)
+    draw = contest(replay, ids, torch.arange(32, 64), group, live)
+    assert draw.addresses[:2, 32].tolist() == [1, 2]
+    assert (draw.multiplicity[:2, 33] == 31).all()
+    q = torch.arange(3 * 24, dtype=torch.float32).reshape(3, 24).cos().requires_grad_()
+    scored = model.candidate(table.bits)
+    measured = q @ scored[64:67].T
+    current = q @ scored[32:64].T
+    actual = replay.expanded(model, q, measured.float(), current.float(), group, live, draw)
+    rival_scores = [
+        (q[j] @ scored[draw.addresses[j].long()].T).float() + draw.multiplicity[j].log() for j in range(2)
+    ]
+    expected = torch.stack(
+        [
+            torch.cat((measured[j, :2].float(), rival_scores[j])).logsumexp(0) - measured[j, j].float()
+            for j in range(2)
+        ]
+    )
+    torch.testing.assert_close(expected, actual[:2])
+    assert not actual[2]
+    params = (q, *model.structure.parameters())
+    observed = torch.autograd.grad(actual.sum(), params, retain_graph=True)
+    exact = torch.autograd.grad(expected.sum(), params)
+    for a, b in zip(observed, exact, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-5, atol=2e-6)

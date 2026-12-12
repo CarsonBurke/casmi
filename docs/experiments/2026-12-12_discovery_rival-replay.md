@@ -48,3 +48,7 @@ The lower and upper bounds support both forecasts on paid wide lists. They do no
 [38350](2026-12-12_discovery_adaptive-fit.md) completed replay in 20.543s summed device timers over all 1,680 updates, .8433s per warm epoch vs .7741s in 38315 (+8.94%). Final catalogue diagnostic .02788 versus .02959, measured retrieval .00797 versus .00812 and auxiliary bit BCE .04580 versus .04576. The distributed denominator terms changed, so direct catalogue training loss comparisons need care. The adaptive combination ended at .01547 catalogue and .03070 bit BCE under multiple changes. Both fitted models verified exactly 24 visits per training owner and no visits to padded scratch.
 
 Add a separate parity fixture of the currently re-encoded champion and historical residual against individual graph scores and direct gradients, complementing the earlier state and census checks. Same CPU fixture envelope (1 CPU 3 GiB 32s, predicted 2–8 CPU-s, .8 GiB RSS vs 1.5s/.4 GiB imports).
+
+38362 failed in the new test's hand-built input. The network normalizes candidate vectors in FP32 even when given double weights. Make the synthetic query FP32 to match the real input. No model source changes. Repeat within the same fixture budget.
+
+38363 passed 7/7 tests in 1.25s and .35 GiB sampled anonymous, including active champion plus historical residual logits and every participating parameter's derivative against direct current-model scoring.
