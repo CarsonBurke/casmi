@@ -1,10 +1,11 @@
 import ast
 import hashlib
 import json
+import textwrap
 from pathlib import Path
 
-ROOT = Path("data/tmp/discovery_triad_retry_20261212")
-SLUG = "casmi-v13-triad-retry"
+ROOT = Path("data/tmp/discovery_triad_recovery_20261212")
+SLUG = "casmi-v13-triad-recovery"
 TRIAD = Path("data/tmp/discovery_triad_host_20261212/remote")
 PARENT = Path("data/tmp/kaggle_v13_no_fwd5_20261211/original")
 LIVE = "c761f7ff42fea4e2ad79e40886981f40f1e00e64f62b2004a2fbcc7baa92ec66"
@@ -17,6 +18,56 @@ def checked(folder, pin):
     if hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError(path)
     return raw.decode()
+
+
+def scoring_source(live):
+    def replace(start, end, replacement):
+        nonlocal live
+        i = live.index(start)
+        j = live.index(end, i)
+        live = live[:i] + replacement + live[j:]
+
+    runtime = Path(__file__).with_name("triad_recovery.py").read_text()
+    replace("def events(ledger:", "def note(ledger:", runtime + "\n\n")
+    replace('    """Run Stage B', "    v8_marker = find(V8_RELEASE)", "")
+    replace(
+        "    proc = subprocess.Popen(cmd,",
+        "    return validate_and_publish_stage_b(",
+        "    run_bounded(cmd, cwd=TREE, env=env, timeout=budget_s)\n",
+    )
+    replace(
+        "        subprocess.run(\n            [sys.executable,",
+        "            cwd=TREE,",
+        """        run_bounded(
+            [sys.executable, *(["-m"] if module else []), *map(str, args)],
+            timeout=LIMIT_S - 20 * 60 - (time.monotonic() - START),
+""",
+    )
+    start = live.index("    # Stage A writes")
+    writer = live[live.index("    run(\n", start) : live.index('    stamp("Stage-A', start)]
+    release = live[
+        live.index("    run_v8_release_stage(\n", start) : live.index("    if isomers is not None", start)
+    ]
+    return (
+        live[:start]
+        + """    if probe is not None or token is not None or check is not None or mode != "ranker":
+        raise ValueError("Expected an unprobed ranker release")
+
+    def score_writer():
+"""
+        + textwrap.indent(writer, "    ")
+        + "\n    def score_release():\n"
+        + textwrap.indent(release, "    ")
+        + """
+    result = score_stages(
+        writer=score_writer, release=score_release, checkpoint=stage_a_out,
+        sample=sample, out=out, ledger=ledger, publish=atomic_publish,
+    )
+    print("Published", result, flush=True)
+
+
+"""
+    )
 
 
 def render():
@@ -41,17 +92,19 @@ def render():
         for x in plugin.body
         if isinstance(x, ast.Assign) and x.targets[0].id == "PROVIDER"
     )
-    call = b"            d, extra = loader(name)(slots.clone(), view, **context)"
+    call = b"    final, values, issued, keys, audit = replay(selected, None)"
     assert provider.count(call) == live.count(repr(provider)) == 1
     guarded = provider.replace(
         call,
-        b"""            try:
-                d, extra = loader(name)(slots.clone(), view, **context)
-            except Exception as exc:
-                if visible or name != "ion":
-                    raise
-                print("Triad abstained:", type(exc).__name__, flush=True)
-                d, extra = None, None""",
+        b"""    try:
+        final, values, issued, keys, audit = replay(selected, None)
+    except Exception:
+        if visible:
+            raise
+        import traceback
+        print("Triad failed, issuing original v13 scores", flush=True)
+        traceback.print_exc()
+        final, values, issued, keys, audit = replay("original", None)""",
     )
     compile(guarded, "discovery_provider.py", "exec")
     live = live.replace(repr(provider), repr(guarded))
@@ -71,7 +124,7 @@ def render():
     entry = 'if __name__ == "__main__":\n    main()\n'
     assert live.endswith(entry)
     script = (
-        live[: -len(entry)]
+        scoring_source(live[: -len(entry)])
         + part("COMMIT_STUB_REQUIRED_ENV =", "START = time.monotonic()")
         + part("def _parse_commit_stub_required_flag(", "def _resolve_slot_fill_weights_path(")
         + part("def _build_staged_stage_parser(", "def _read_csv_header_and_ids(")

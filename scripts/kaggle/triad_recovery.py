@@ -1,3 +1,4 @@
+import contextlib
 import csv
 import hashlib
 import io
@@ -15,10 +16,8 @@ def run_bounded(cmd, *, cwd, env, timeout):
         try:
             status = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
             raise
         if status:
             raise subprocess.CalledProcessError(status, cmd)
@@ -36,8 +35,25 @@ def publish_checkpoint(checkpoint, sample, out, publish):
     if next(reader, None) != ["molecule_id", "smiles"]:
         raise ValueError("Invalid writer header")
     missing = {
-        "", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan",
-        "1.#IND", "1.#QNAN", "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null",
+        "",
+        "#N/A",
+        "#N/A N/A",
+        "#NA",
+        "-1.#IND",
+        "-1.#QNAN",
+        "-NaN",
+        "-nan",
+        "1.#IND",
+        "1.#QNAN",
+        "<NA>",
+        "N/A",
+        "NA",
+        "NULL",
+        "NaN",
+        "None",
+        "n/a",
+        "nan",
+        "null",
     }
     predicted = False
     for expected, (owner, smiles) in zip(ids, reader, strict=True):
