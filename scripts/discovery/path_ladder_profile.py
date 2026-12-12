@@ -12,7 +12,13 @@ import torch
 
 from casmi import usage
 from casmi.inverse import trajectory_ladder
-from scripts.discovery import cleavage_two_profile, path_archive, path_device
+from scripts.discovery import (
+    cleavage_fit,
+    cleavage_two_profile,
+    observed_physical_resolve,
+    path_archive,
+    path_device,
+)
 from scripts.discovery import path_ladder_table as tables
 from scripts.discovery.refit_model import configure
 from scripts.discovery.refit_model_data import digest, require
@@ -75,13 +81,58 @@ def _check(ladder, rows, candidate, valid):
     )
 
 
+def _mounted(table):
+    rows, _, cap = cleavage_fit.schedule(table.cost, 1, 128)
+    ids = path_device._upload(rows[0])
+    candidate, live = [], []
+    for i, batch in enumerate(ids.unbind()):
+        if i == 0:
+            args = table.batch(batch, cap)
+            b = args[0][0]
+            counts = table.counts.batch(table.store.index[batch], b, args[3].batch)
+            moments = table.ladder(batch, b)
+            require(
+                len(counts.primary) == 2 * len(moments)
+                and torch.equal(args[1], table.peaks[batch])
+                and not args[3].batch.overflow.item(),
+                "inconsistent side inputs",
+            )
+            del args, moments, counts
+        else:
+            b = table.store.batch(batch, *table.cap[:2])
+        require(not b.overflow.item(), "bridge overflow")
+        candidate.append(b.candidate)
+        live.append(b.cut_live)
+    return _check(table.ladder, ids, torch.stack(candidate), torch.stack(live))
+
+
+def run(role):
+    if role == "fit":
+        return _check(*_fit())
+    if role == "supplied":
+        out = {}
+        for label in ("receiver", "historical"):
+            stats = {}
+            table = tables.Table(label, stats=stats)
+            out[label] = dict(ladder_s=stats["ladder_s"], **_mounted(table))
+            del table
+        return out
+    out = {}
+    for label in ("history", "prospective"):
+        for policy, v in observed_physical_resolve.load(label).items():
+            table = tables.EventTable(v, role=label, policy=policy)
+            out[f"{label}_{policy}"] = _mounted(table)
+            del table
+    return out
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("role", choices=("fit",))
+    p.add_argument("role", choices=("fit", "supplied", "raw"))
     args = p.parse_args()
     configure()
     with usage.Scope() as scope, torch.cuda.stream(torch.cuda.Stream()):
-        result = _check(*_fit())
+        result = run(args.role)
     print(
         json.dumps(
             dict(

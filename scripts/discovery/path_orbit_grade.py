@@ -12,10 +12,16 @@ from threadpoolctl import threadpool_limits
 
 from casmi import usage
 from scripts.discovery import event_grade as grade
-from scripts.discovery import ion_two_cut, path_counts_issue, yield_counts, yield_grade, yield_reader_issue
+from scripts.discovery import (
+    ion_two_cut,
+    path_counts_issue,
+    yield_counts,
+    yield_grade,
+    yield_reader_issue,
+    yield_reissue,
+)
 from scripts.discovery import path_alias_grade as audit
 from scripts.discovery import path_orbit_issue as issue
-from scripts.discovery import yield_reissue
 from scripts.discovery.refit_model_data import require, sha
 
 PINS = {
@@ -138,8 +144,16 @@ def roster(p, old, lexical, sparse, index, counts):
     if "all" in groups:
         groups["heavy"] = groups["all"] & p.masks["heavy550_notwin"][rows]
     return SimpleNamespace(
-        rows=rows, left=left, right=right, target=target, peer=peer, groups=groups, signs=signs,
-        drawings=len(draws), paths=int(actual[:, 0].sum()), distinct=int(actual[:, 1].sum()),
+        rows=rows,
+        left=left,
+        right=right,
+        target=target,
+        peer=peer,
+        groups=groups,
+        signs=signs,
+        drawings=len(draws),
+        paths=int(actual[:, 0].sum()),
+        distinct=int(actual[:, 1].sum()),
     )
 
 
@@ -196,8 +210,13 @@ def summarize(p, tape, panel):
         if use.any():
             scores[group] = owner_metrics(p, owners[use])
     return dict(
-        median=median, drawings=panel.drawings, paths=panel.paths, distinct=panel.distinct,
-        arms=tape.arms, scores=scores, comparisons=pairs,
+        median=median,
+        drawings=panel.drawings,
+        paths=panel.paths,
+        distinct=panel.distinct,
+        arms=tape.arms,
+        scores=scores,
+        comparisons=pairs,
     )
 
 
