@@ -1,0 +1,24 @@
+---
+date: 2026-12-12
+line: discovery
+arm: path-isotope
+status: running
+result: unknown
+topics: inverse, architecture, formula-adduct, forward-model
+code: scripts/discovery/path_isotope*.py
+scratch: data/tmp/discovery_path_isotope_20261212/
+---
+
+## 2026-12-12 · How much does perfect mass calibration identify about the two-boundary paths?
+
+Searches for isotope, hydrogen, mass calibration, parent drift and path-alias found [38874/75](2026-12-12_discovery_bridge-channel.md), [39125/36](2026-12-12_discovery_observed-two-channel.md), [39205/08](2026-12-12_discovery_path-alias.md), [39283/84](2026-12-12_discovery_observed-path-mass.md), [scan calibration](../ideas/cross-peak-mass-error.md), [the ongoing recurrent atlas](2026-12-12_discovery_charge-calibration.md) and [isotope satellites](2026-11-28_ideate-system_isotope-assignment-contrast.md). Here isolate the information content of signed mass and isotope assignments in the actual raw TRAIN menu. In [39640](2026-12-12_discovery_fit-routes-two.md) an extra H instead of a 13C label fit the same peak, differing by 4.47 mDa. The model counts alternatives with identical chemistry on distinct cuts. Even perfect mass accuracy need not tell which bond broke.
+
+Treat the signed K1 and K2 hypotheses of one physical candidate and peak as a fixed finite experiment. Conditional on those hypotheses assign equal prior to each distinct physical path. A path includes its bond set, retained side, H transfer, carrier and number of parent heavy labels retained. The measured axes include both product and complementary loss. Their sum is the common parent up to rounding, so they provide one scalar mass contrast when the candidate and carrier are fixed. Recover the complete product inventory independently from endpoint counts for each ambiguous observation. Exact observation of formula and retained isotope is an optimistic limit for perfect knowledge of precursor and product error and isotope allocation. For M alternatives in D such classes, irreducible probability of selecting a wrong path under this prior is 1−D/M. Include a uniform chemical-outcome prior sensitivity read by granting each class the same mass. Report signed-tick and isotope-label ties separately.
+
+Counterfactual Gaussian product error uses the exposure scale sqrt((1 mDa)² + (5 ppm × m/z)²). Given ordered predicted product masses, integrate the best possible decision under equal path priors. Correct probability equals (1 + sum erf(gap / (2 sqrt(2) sigma)))/M. For a known isotope allocation, sum one such numerator per retained-count group. Also report half-width error. These are conditional on the recorded hypothesis set. They measure information, not empirical labels or calibrated leaderboard gains. Compare all supported slot-peaks, heavy profiles, explicitly matched H/isotope aliases and the two modalities together. Give per-observation means and per-real-owner means. Do not treat one route from each identical composition as a new ion.
+
+Test the actual supported carrier vocabulary separately. For every multiply-admitted virtual row, candidate and distinct measured precursor, recover the eligible precursor channels under the signed search rule. Integrate the posterior probability excluded by modal selection. Match all nonmodal alternatives directly, holding parent, acquisition, bond, H and isotope rules fixed. Measure new measurement support, alternative displacements, possible gains from changing the carrier once per parent across all its peaks, and the difference from unrestricted per-peak selection. No candidate, identified material, label, grade, held owner, training or test access outside the signed [FIT physical menu](2026-12-12_discovery_fit-routes-two.md).
+
+Predictions before real analysis. At least 20% unrecoverable paths even with exact chemistry under the uniform-path prior. Finite uncertainty adds .002–.025 probability of a wrong path on all fitted peaks, >.03 on heavy parents. Knowing isotope allocation reduces this by <.01 overall. Fewer than 5% of retained positions admit an alternative channel and all alternatives recover fewer than .5% additional slot-peaks, though effect may concentrate on multiply-admitted scans. Use the recorded direct and loss signs, include an independent integral check and synthetic 13C, H, adduct, ion-polarity, ring and multiple-precursor controls.
+
+CPU only. Fixtures two CPUs via cpujob, 3 GiB cap and 47 s per group, estimate .005 CPU-h and ~1 GiB RSS .6 anonymous vs .0015 CPU-h and .45 GiB imports and JIT. Profile disjoint signed FIT windows during the same authenticated scan as final analysis. Cache only aggregate diagnostics and verify shard sums. Forecast 70–180 CPU-s (.05 CPU-h), 4 GiB mapped 2.0 GiB anonymous. Lower bound .006 CPU-h for K1/K2 checks plus .006 CPU-h arithmetic over the ambiguous assignments and grouped support, 1.4 GiB anonymous. Four CPUs via cpujob 7 GiB 126s, adjust after profiling against signed volume. No GPU.

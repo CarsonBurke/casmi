@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: analog-localization
-status: running
-result: "39554 masked NP conditional RR, 29 owners. Structure .5453 vs +child .5413 vs +opportunity .7368 [+ .057,.326]. Drawing-level opportunity +.03625 distinct parents and +.02633 small sibling sets."
+status: completed
+result: "39661 exact NP writer .07682→.14122, distinct parents +.03672 [.01185,.06159], sibling clarity +.02768 [.00359,.05177]. Natural .03315→.05150, parent +.01873, sibling −.00037."
 topics: generation, inverse, architecture, eval-protocol, dev-panels
 code: scripts/discovery/analog_memory_localization.py
 scratch: data/tmp/discovery_analog_raw_20261212/retention/
@@ -35,3 +35,19 @@ The 39492 investigator observed .0768→.1412 masked NP writer RR when adding th
 On the masked NP subset, 84 equations from 21 families with mean 23.73 alternatives. Sixty-five singletons and two ambiguous sets were excluded. No spectral donors here. Complete K1 beats reversed orientation by +.2819 [.0580,.5059] on pair accuracy and uniform by +.0795 [.0088,.1501] on conditional RR. Child tied 48.4% of comparisons. At fixed Structure prices the held derivative for adding child occupancy is +.0110 [−.0027,.0247]. Adding eight times the local child signal changes RR −.0040 [−.0356,.0275] and combining it across parents −.0199 [−.0548,.0150]. Conversely, +8 local improves listed controls +.0320 [.0032,.0607] history and +.0395 [.0078,.0713] prospective. The opportunity price gains +.1915 [.0571,.3259] conditional NP, +.1165 [.0426,.1903] listed history and +.0785 [.0298,.1271] listed prospective. Bands simultaneous over eight contrasts per metric and cohort. The three natural sets have only two choices each, while 32 additional true equations have no competitor.
 
 Before emission, across all 97 masked NP, drawing RR .07124→.13381 with opportunity. Mean attribution +.03625 [.01149,.06100] distinct parents, exactly zero repeated channels and +.02633 [.00179,.05087] fewer siblings. This contradicts the prediction that singletons alone dominate. Truth with highest precursor price among 30 reached averages 4.77 distinct parents vs 1.33 for the highest-priced wrong candidate, median harmonic opportunity 4.17 vs 16.50. Best supporting rank zero in 6/30 vs 9/30. Seventeen gained and one lost. Three endpoints differ from actual exports, largest .6667. Resolve this with the existing emission code separately before claiming actual credit decomposition.
+
+### 2026-12-12: Export the two-factor counterfactual drawings
+
+Search for 39465 found [official physical emission](2026-12-12_discovery_novel-parent.md). To reconcile the three discrepant endpoints, reuse its exact resolver, archived spellings, and persistent stores on every query in both roles. Keep all 39492 candidates and precursor scores fixed. Vary only the binary subset of log-distinct-parents, log repeat taps, and negative log harmonic sibling K. Collapse exactly identical policies. Retain original audited endpoints and issue only genuinely different intermediate policies. No future inference side effects beyond the authorized cached spelling and metric stores. Signed issuance without reading grades, separate aggregate grade only on outcomes already exposed. Predict distinct-parent contribution >.025 masked NP writer RR and reciprocal sibling contribution >.015 after export. CPU budget 3 CPUs 5 GiB 96s, .012 CPU-h and RSS 2.1 GiB anonymous 2.2 GiB vs .003 CPU-h .9 GiB for authenticated joins and sparse new spellings. Grade 1 CPU 3 GiB 36s .002 CPU-h .95 GiB RSS .65 GiB anon vs .0009 CPU-h .55 GiB framework. No GPU.
+
+### 2026-12-12: 39656 and 39661 exact writer attribution
+
+[39656 intermediate exports](../../data/tmp/discovery_analog_raw_20261212/retention/exports/receipt.json) 8138dd52841f4abfdd979873fc45617e561a506f018283e9d87c3bf39da33f8b. Two distinct intermediate policies, no repeated-parent channel exposed. Reused 87,903 prior nonempty spellings. An additional 849 addresses entered the cache-backed resolver, 584 were invalid. Five alias passes, 1,702 positions rejected and 27 boundary expansions. 15.67 CPU-s RSS 2.30 GiB (.20 above forecast from resident mmap pages), anonymous 1.13 GiB. [39661 exact credit](../../data/tmp/discovery_analog_raw_20261212/retention/midpoint.json) f5fc7c7673cb4096c861aecca621da3e99c50e9142fd9a539da124cd770f420f, 4.47 CPU-s RSS 1.07 GiB anonymous .62 GiB. Reproduced both original endpoints, all 2,283 owners and all three metrics exactly.
+
+| Writer RR | Structure + precursor | +distinct count | +inverse harmonic sibling count | +both |
+|---|---:|---:|---:|---:|
+| Masked NP 97 | .07682 | .10986 | .10082 | .14122 |
+| Masked E180 141 | .01560 | .01560 | .01520 | .01520 |
+| Natural unseen 89 | .03315 | .05187 | .03277 | .05150 |
+
+On NP, averaging over the order in which factors enter gives distinct-parent +.03672 [.01185,.06159], smaller sibling sets +.02768 [.00359,.05177]. Natural unseen +.01873 [−.00375,.04120] and −.00037 [−.00117,.00042], respectively. Both updated NP forecasts held. Simultaneous 95% across factors per cohort, 8,192 family draws. These are actual writer credits before catalogue competition and reused outcomes. The grade is diagnostic only. Distinct parents may be placements of the same substituent in a dense isomer family. Density and independence remain unresolved.

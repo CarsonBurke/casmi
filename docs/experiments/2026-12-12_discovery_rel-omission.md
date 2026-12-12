@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rel-omission
-status: running
-result: unknown
+status: completed
+result: "39654 family-held omitted-key ratio .48440→.48581 historical, .71599→.71707 prospective. Writer-only masked firsts 41→45 but no H first in common competition. Adding to completion +.00057 and −.00112."
 topics: generation, writer, c3-absent-truth, inverse, dev-panels
 code: scripts/discovery/rel_completion_omission*.py, src/casmi/inverse/completion_omission*.py
 scratch: data/tmp/discovery_rel_omission_20261212/
@@ -28,3 +28,22 @@ Five historical folds by family. Exclude every training owner with any offered f
 Model class-balanced weighted logistic density ratio between posterior-weighted synthetic omissions and the conditional distribution of live H alternatives. Normalize the likelihood ratio to unit expectation under the training proposal law. Recoverable fraction is observed omitted-key posterior mass averaged across training observations. At each assumed prior distribute retained generated odds according to conditional H scores times the likelihood ratio. Keep the common catalogue normalizer and no-answer remainder. Integrate prevalence analytically over uniform prior log odds (.005,.15), also report fixed .005, 446/18,038 and .15. Primary core model uses support, competition and conditional evidence. Exclude absolute inventory length to avoid detecting the omitted slot mechanically. Also test a purely selective shift of the H source probability, and a registered extra signature of exposure-normalized aligned evidence from 39576/79. Compare addition to the previous completion search at constant completion prices with a single representative for each metric key.
 
 CPU fit 2 CPUs 4G 103s ~.012 CPU-h peak RSS 2.6 GiB anonymous 1.9 vs .004 CPU-h and 1 GiB for signed price vectors and twelve held fits. Grade 2 CPUs 4G 63s .006 CPU-h 1.95 GiB RSS 1.4 vs .002 CPU-h .8 GiB for frozen scores, owner joins and family draws. Three additional fixtures with the previous three 1 CPU 3G 37s expected .002 CPU-h RSS .7 vs .001 CPU-h .3.
+
+### 2026-12-12: 39623, 39637, 39654
+
+39623 six fixtures passed, .13 GiB anonymous. 39637 order 10d1d7a0670dd04a00761ae9389ad8eacf5bd0b77ad1ff6662eb5ff424742b08. 13.92 CPU-s, RSS 1.48 GiB anonymous .97. 604–692 historical training owners per held fold, 634 for transfer to prospective. Omitted posterior fractions .445–.462 and .481, respectively. Integrated prevalence .04426. 39654 grade 22ceee3a87189ccb7ba4eeb75a3699b85227f7d2a95303174b99c8a8dcec8e22. 5.24 CPU-s RSS 1.22 GiB anonymous .75. All comparisons use matched candidate support and 8,192 paired family draws, simultaneous over the scored contrasts by panel. Historical 85/15. Repeated developmental choices weaken the intervals.
+
+| Policy | History | Prospective |
+|---|---:|---:|
+| Fixed H 39503 | .484399 | .715987 |
+| Integrated omission | .485814 | .717073 |
+| .005 | .484661 | .718067 |
+| TRAIN | .485926 | .717548 |
+| .15 | .484694 | .715115 |
+| Integrated, source shift only | .485484 | .716840 |
+| Aligned extra terms | .485689 | .717020 |
+| Completion 39334 | .492732 | .720175 |
+| With integrated H | .493303 | .719056 |
+| With aligned H | .493125 | .718943 |
+
+Primary vs fixed +.001415 [−.00222,.00505] and +.001086 [−.00092,.00309]. With completion, increments +.000571 [−.00186,.00300] and −.001119 [−.00233,.00009]. Integrated omission reaches .51744 and .71953 in the stricter views, .52663 and .72170 with completion. Historical masked writer-only firsts rise from 41 to 45, yet still zero decide the full list. Only five historical and three prospective rows would put H first anywhere in the prespecified prevalence range. Only one of the five and none of three contains the H truth. Median minimum needed novelty probability for the first H decision over the 98 historical and six prospective receivers with any correct live H is .709 and .836. Confidence scores discriminate retained event AUC .628 and .529, adding aligned evidence .623/.519. Mean assigned event rates .0219/.0173 against actual .1160/.0042. A missing indexed proposal drawn from a masked panel has a different distribution of decisions from ordinary catalogued alternatives. This model is useful as a study of conditional H ranking, with insufficient evidence to ship the source decision.

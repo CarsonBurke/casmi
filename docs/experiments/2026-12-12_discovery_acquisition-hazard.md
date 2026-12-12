@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: acquisition-hazard
-status: running
-result: unknown
+status: completed
+result: "39644 per-scan .745085 vs .741944 supplied (+.003141 [.001139,.005142]), raw .722347 vs .719207, historical .476436 vs .487240. Scan−bundle inconclusive."
 topics: architecture, inverse, training-recipe, dev-panels
 code: src/casmi/inverse/acquisition_hazard.py, scripts/discovery/acquisition_hazard_fit.py
 scratch: data/tmp/discovery_acquisition_hazard_20261212/
@@ -18,3 +18,13 @@ Search for acquisition-conditioned, scan condition, energy-dependent, multiple s
 Prediction scan .752 supplied transfer (+.010 vs .741944), .786 joint. Bundle .746, metadata .749. Historical joint .55, raw .728 vs .719 and .503 vs .487, +.017 on multi-scan and near zero on single from conditioning on scan membership. Expect the extra information to be most useful for high-energy collisions with clear precursor depletion and on molecules with redundant theoretical products. Risks include unreliable collision energy across instruments, selection of only the 96 most intense ions in the bundle and a model relying on which instrument made a scan. Reject if scan vs bundle cannot distinguish the dedicated chemical response on raw and supplied roles.
 
 Budget .007 CPU-h fixtures vs .002 imports, .9 GiB anonymous vs .45. Actual B128 profile on all arms 20–37 GPU-s, 18GiB reserved vs ~14.8 GiB inputs, 2.5 GiB anonymous vs 1.4 and 3.1 GiB mapped. 8-channel mixed reductions use no matrix over scans × all candidate edges. Predict ~6 ms per training step, minimum 3.7 ms plus .9 ms for larger response. Four arms ~68 GPU-s vs 49 minimum including authenticated load. Issuance ~18s GPU vs 11s previous, 8 GiB device ~2 GiB anonymous. Both role grades .015 CPU-h vs .004 with 3 GiB mapped against .8 import floor.
+
+### 2026-12-12 · Profile and operator checks
+
+39629 passed 14 CPU fixtures (six device-specific tests skipped under CPU restriction, .53 GiB anonymous). Checks include exact direct enumeration of both arcs of each ring by regime with input gradients, recovery of repeat, invariance to renumbering scans, cross-scan isolation and receiving gradients on primary, secondary and selectors. 39634 plan. 39635 real B128 profile, .2368–.2381s per warm 48 steps (4.94ms), 7.53s upload, 15.92 GiB allocated vs 17.37 reserved, 1.75 GiB anonymous, 2.44 RSS. 43.8s full warm, forecast total 58s, allow 86s wall with contention. Approaches original 49s analytic floor. Full fit authorized.
+
+### 2026-12-12 · The selector moves, but competing formulas absorb the gain
+
+39644 53.81s worker, 2.21 GiB anonymous. 39658 1.89 GiB anonymous. [39667/68 and 39720/22](2026-12-12_discovery_acquisition-hazard-grade.md). Scan vs repeat supplied +.003141 simultaneous [.001139,.005142], catalogue joint .780783 vs .778920 (+.001863 [.000067,.003660]), scan vs pooled .000243 [−.001206,.001691]. Historical joint .546496 vs .537477, bundle .548820. Multi-scan mean distance to average selector .387/.278 in total variation. Dominant assignment changes in 92.3% and 69.5% of queries. Swapping energy moves .398/.347 and the dedicated fixed-carrier energy subset has scan minus bundle −.00048/+.00250. A strong response to acquisition metadata falls short of demonstrating that it identifies the right chemical event.
+
+[39666/87/88](2026-12-12_discovery_observed-acquisition.md), products scan .722347 vs repeat .719207 vs bundle .718361, scan vs repeat +.00314 [−.00462,.01090]. Historical .476436/.487240/.480557, −.01080 [−.02537,.00377]. All eight net cross-formula first losses were in the 225 historical singleton queries, despite a change framed around scan-to-scan heterogeneity. The comparison refits all other parameters, including common chemistry. Prospective multi scan vs bundle has six net within-formula rescues. Historical conditional structure NLL 1.855→1.709 vs formula .700→.721. Next isolate conditioning on formula and use discrimination among actual competing formulas. No live change.

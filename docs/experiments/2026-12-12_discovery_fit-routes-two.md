@@ -2,7 +2,7 @@
 date: 2026-12-12
 line: discovery
 arm: fit-routes-two
-status: planned
+status: running
 result: unknown
 topics: inverse, architecture, speed, formula-adduct
 code: scripts/discovery/fit_routes_two*.py, scripts/discovery/fit_routes_table.py
@@ -26,3 +26,9 @@ CPU-only fixtures before first profile. Two CPUs, 3 GiB cap and 43 s per fixture
 ### 2026-12-12 · Sparse controls 39547
 
 Actual FIT profile 640 physical and 640 virtual (this supplied-composition slice has no heavy transfers), 79,904 nonpadding offers, 39,958 with reuse. All 6,460,058 events and 1,242,402 ring rows agreed with the complete direct catalogue. 79,730 supported. 4.89 s authentication, 1.93 s geometry test, 3.93 s direct oracle, 1.21 s first parallel and .241 s warm sparse episode including exact comparisons. 23.24 CPU-s, 2.65 GiB mapped RSS, 1.22 GiB anonymous. Extrapolated to raw FIT with changed carriers expect 27–50 s four-core matching. Shared setup plus inventory and hashes add ~25 s. Approval for full run after dependency verification. Forecast .061 CPU-h and 3.4 GiB anonymous vs .033 CPU-h and 1.7 GiB anonymous required by upstream authenticators, ordered geometry and sparse matcher. Mapped RSS may include 5–10 GiB file-backed arrays, bounded tiles and page-cache reclaim. Four CPUs, 8 GiB cap, 159 s with cold NVMe and JIT. Archive replay CPU-only 4 CPUs 6 GiB 59 s, .011 CPU-h and 1.9 GiB anonymous vs .005 CPU-h and 1.3 GiB mandatory reads. Prior fixture-group budget applies to signed stream, table and calibration tests.
+
+### 2026-12-12 · Explicit calibration and physical owner restoration
+
+39578 both streaming fixtures passed through projection, signed bytes, profile restoration, isotope labels and changed-payload refusal, 8 s and .55 GiB anonymous. 39633 the initial sign check accidentally included other isotope allocations. A 13C label and one extra hydrogen differ by 4.47 mDa, so they can fit the same measured product. Keep both explanations. 39640 four passing fixtures, 6 s, .53 GiB anonymous. Direct synthetic C3H8 experiment with [M+H]+, two 13C atoms, +.36 mDa product and −.23 mDa loss independently recovered +.13 mDa precursor with the sign measured minus predicted. Checked 0, 1 and 2 retained labels, censoring and virtual-logit adjoints. The calibration API exposes the true base-10 signed ticks and full parent residual for each event. Exclude an altered K1 input even when a previous pin is copied. The large FIT builder now reads only the prior FIT signed coordinates, K2 observations and owner, mass and drawing hashes, excluding the unrelated legacy priors and K1 assignments. Repeat all touched fixtures under the same initial test budget.
+
+Plan for signed FIT device profile after CPU verification. Four CPUs, 5 GiB host cap, 25 GiB device and 35 s at priority 2, subject to final projection bytes. 19–27 CPU-s (.0075 CPU-h), 12–19 GPU-s, 4 GiB mapped and 2.8 GiB anonymous, 17–22 GiB device. Minimum at 39379 ~6.6 s verification plus 2.2 s gradient pass, ~1.4 GiB anonymous and 15 GiB persistent uploads. Require packed CPU reference agreement including the virtual empty row, exact Torch vs Triton isotope restoration, consistency of precursor residual with unclipped product and loss, finite full-epoch synthetic gradients, no assignments outside the original slots or overflows. Run without fitting, targets or hidden roles.

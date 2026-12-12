@@ -56,3 +56,15 @@ Failure locus: inputs
 [Products crossfit](../experiments/2026-12-12_discovery_products-crossfit.md) refits conserved product evidence on exact family complements, including future extended physical root menus at inference.
 
 Failure locus: pending
+
+### 2026-12-12: Complete excluded-family readout
+
+[39719](../experiments/2026-12-12_discovery_products-crossfit.md) released 42,592,158 observed root prices from four independent held-family likelihoods, including all carrier and isotope alternatives in 39409. Conditional declared-root OOF NLL .21469 against .76456 mass and inventory alone. Every one of the 5,481,391 held declarations and 1,233,537 pilot coordinates matched exactly. The transfer question for the full physical structure loss remains separate.
+
+Failure locus: none
+
+### 2026-12-12: How much ion-path identity survives ideal calibration?
+
+[Physical isotope paths](../experiments/2026-12-12_discovery_path-isotope.md) compare ambiguity of real K1/K2 isotope, H-transfer and carrier explanations under ideal product and precursor calibration, then recover displaced support from the alternative measured channels.
+
+Failure locus: pending

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: path-orbit
-status: running
-result: unknown
+status: completed
+result: "39564/74 resolved .741943 supplied (−.000001 [−.001328,+.001325]), raw .719085 (−.000122 [−.00406,+.00381]), historical .479962. Integrating activity cuts historical formula NLL .700→.430."
 topics: architecture, inverse, training-recipe, dev-panels
 code: src/casmi/inverse/observable_products.py, scripts/discovery/path_orbit_fit.py
 scratch: data/tmp/discovery_path_orbit_20261212/
@@ -22,3 +22,9 @@ CPU checks and plan .006 CPU-h, .9 GiB anon vs .002 and .45 for imports. Profile
 ### 2026-12-12 · Signed workload
 
 39553 passed all 23 tests (0.51 GiB anonymous). 39556 real B128 profile used 1.49 GiB anonymous, 2.177 RSS, 15.81 allocated, 17.21 reserved, 8.61s staging. Warm .170/.172/.195/.195 s per 48 steps, predicting 33.8s replay plus 13s staging and capture on four CPUs, 70s cap allowing contention and exit. This permits all four full arms. Primary and alternatives stay as registered.
+
+### 2026-12-12 · Effective redundancy depends on the mark response
+
+39564 42.54s worker, 2.05 GiB anonymous. 39574 both roles, 1.72 GiB anonymous. Learned exponents K1/K2 .15147/.13692 alone and .10721/−.01178 with a mark embedding of log multiplicity (norm .4534/.2490). Catalogue-conditioned .08240/−.00077, norms .4704/.2588. The K2 exponent depends on what information reaches the observed mark head. Its near-zero estimate in the second fit cannot establish independent physical pathways. 39589–90 [supplied order](2026-12-12_discovery_path-orbit-grade.md) .741943 vs .741944, .779467 vs .779669 joint for control offset vs catalogue training. History .269156 vs .267572 (+.001584 [−.004716,.007883]) and joint .531797 (−.00568).
+
+[39577/98/99](2026-12-12_discovery_observed-orbit.md). Products raw .719085 and historical .479962 (−.00728 [−.01826,.00371]). Redundant truths vs best false candidate did not improve. Heavy 79 .48976 repeat, .49799 pure exponent, .48032 resolved, .45609 erased, .51904 fixed root and .53633 mixed. The last moves historical formula NLL .700→.430, prospective .145→.094, with RR .488547/.721817. This is further evidence for uncertainty over absolute activity as developed in [39551/2](2026-12-12_discovery_path-contamination.md). Pure assignment-dependent correction loses on uncovered formula rivals. The training task omits precisely this comparison. No promotion.

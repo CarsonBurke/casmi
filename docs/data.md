@@ -6098,7 +6098,7 @@ Paths below are under `data/tmp/`. For real inference all catalogue structures m
 | `discovery_context_reader_20261212/` | 89,542,508 | Four FIT conditional models and nine decision arms, 18,038 and 845 | context_fit, event_fit → context_issue, event_issue |
 | `discovery_context_grade_20261212/` | 2,750,705 | Two complete grade reports with within-class and exact alias evidence | context_grade → endpoint and memory tests |
 | `discovery_analog_memory_20261212/` | 1,281,935,767 | 70,902 and 18,038 measured donor assignments, 12 whole and 9 local responses, controls and conditional ratio tests | analog_memory_issue, analog_memory, analog_memory_local → analog_memory_balance, context_fit |
-| `discovery_analog_raw_20261212/` | 168,271,684 | Raw signed analogue evidence with local anchors, placement and counterfactual location prices | analog_memory_raw, analog_memory_historical, analog_memory_sites, analog_counterfactual → context_issue and local edits |
+| `discovery_analog_raw_20261212/` | 394,350,974 | Raw signed analogue evidence with local anchors, placement and counterfactual location prices | analog_memory_raw, analog_memory_historical, analog_memory_sites, analog_counterfactual → context_issue and local edits |
 | `discovery_raw_references_alternate_20261212/` | 18,626,445 | Inference-only 1,438 exposed inputs joined to 267,067 measured pairs under the custodian's source and contact masks, 9,203 admitted owner-identity edges | raw_references_alternate → raw_references_tokens, raw_references_grade |
 | `discovery_reference_odds_20261212/` | 59,248,806 | 36 FIT-only conditional parameters, full physical reference updates on 845 historical, 400 visible and two views of 1,438 exposed owners, signed order receipts and exposed comparison | reference_odds_fit, reference_odds_issue → reference_odds_grade |
 | `discovery_analog_anchors_20261212/` | 273,691,164 | Donor anchor evidence on supplied compositions | analog_memory_anchors → analog_memory_anchor_grade |
@@ -6107,16 +6107,16 @@ Paths below are under `data/tmp/`. For real inference all catalogue structures m
 | `discovery_cleavage_two_pack_20261212/` | 3,908 | Event packing and decoding profiles | cleavage_two_pack → K2 cost check |
 | `discovery_composition_anatomy_20261212/` | 395,789 | Aggregate history, prospective and visible inputs | observed_search_anatomy → upstream losses |
 | `discovery_composition_evidence_20261212/` | 683,942,059 | Physical composition updates before catalogue truncation | observed_search_chemistry, observed_search_issue, observed_search_fit → observed_search_rank, observed_search_assess, observed_search_parity |
-| `discovery_event_grade_20261212/` | 4,102,499 | Sealed scores re-read for 18,038 and 845 including opportunity decomposition | event_grade → paired family intervals |
-| `discovery_external_prior_20261212/` | 3,140,915 | 247 admissible owners, 508 scans, 215 groups | external_prior_family, external_prior_copy, external_prior_attribution, external_prior_issue, external_prior_coverage → external_prior_release.load |
+| `discovery_event_grade_20261212/` | 7,383,698 | Sealed scores re-read for 18,038 and 845 including opportunity decomposition | event_grade → paired family intervals |
+| `discovery_external_prior_20261212/` | 3,164,542 | 247 admissible owners, 508 scans, 215 groups | external_prior_family, external_prior_copy, external_prior_attribution, external_prior_issue, external_prior_coverage → external_prior_release.load |
 | `discovery_ion_hazard_20261212/` | 88,560,954 | Four physical models on 70,902 FIT, scores on 18,038 and 845 | ion_hazard_fit → ion_hazard_issue, event_grade |
 | `discovery_ion_two_cut_20261212/` | 10,437,663,967 | 891,569,028 two-boundary assignments | ion_two_cut_catalogue, ion_two_cut_issue → ion_two_cut.load |
 | `discovery_motif_20261212/` | 3,206,096,682 | 18,957 FIT group bit priors, two supervised models and paired outcomes | motif_bank, motif_inputs, motif_fit → motif grades and diagnostics |
-| `discovery_multiplex_transfer_20261212/` | 702,710 initial | Isolated source ambiguity study with separate veto | prospective_transfer_guard → multiplex_transfer |
+| `discovery_multiplex_transfer_20261212/` | 28,188,228 | Isolated source ambiguity study with separate veto | prospective_transfer_guard → multiplex_transfer |
 | `discovery_novel_witness_20261212/` | 7,365 | Aggregate reverse-edit support on 238 historical and 89 raw natural absences | novel_witness → proposal coverage audit |
 | `discovery_observed_anatomy_20261212/` | 114,998,384 | Per-stage losses on observed menus | observed_anatomy → search and calibration diagnostics |
 | `discovery_observed_context_20261212/` | 61,252,481 | 845 and 1,438 observed decisions | observed_context → calibrated site comparisons |
-| `discovery_observed_event_20261212/` | 65,094,162 | 1,438 + 845 decisions incl native overlay, K2 and yield, across late/early policies as applicable | observed_event, observed_event_direct → observed_event_grade, observed_overlay_grade, observed_event_direct_grade, observed_yield_grade |
+| `discovery_observed_event_20261212/` | 97,227,158 | 1,438 + 845 decisions incl native overlay, K2, yield, withheld and orbit, across late/early policies as applicable | observed_event, observed_event_direct → observed_event_grade, observed_overlay_grade, observed_event_direct_grade, observed_yield_grade |
 | `discovery_observed_fast_20261212/` | 3,723 | Visible-400 numerical guard and cost report | observed_fast_run → observed_fast_verify |
 | `discovery_observed_physical_20261212/` | 22,982,642,177 staged | Portable single-model package, 400 visible inputs, independent predictions | observed_physical_stage → observed_physical_check, observed_physical_runtime |
 | `discovery_observed_physical_early_20261212/` | 231,546,192 | Matched 128 after early evidence on raw roles | observed_physical_early, observed_physical_products_issue → observed_physical_products_grade |
@@ -6138,12 +6138,12 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 |---|---:|---|---|
 | `discovery_observed_physical_20261212/path/` | 22,923,675,580 + 2,414 manifest | Private decision weights, code, and local reference checks on raw 400 | observed_path_reference, observed_path_stage → observed_path_gpu and observed_path_check |
 | `discovery_observed_physical_20261212/{environment/delivery/catalogue,path/delivery/reader}/` | 22,923,520,000 + 245,760 | Catalogue archive cloned from verified sources, independent reader archive. No query answers. | observed_physical_delivery, observed_path_delivery → private offline Kaggle kernel |
-| `discovery_botanical_release_20261212/` | 24,723,200 | Li crop.db and Rypar flavonoids.mgf CC BY 4.0 and seven chemistry survivors pending exclusions | botanical_sources, botanical_release → eligibility checks only |
+| `discovery_botanical_release_20261212/` | 24,723,200 | Li crop.db and Rypar flavonoids.mgf CC BY 4.0 with all seven initial survivors vetoed by 39488, inventory only | botanical_sources, botanical_release → eligibility checks only |
 | `discovery_charge_calibration_20261212/` | 19,364,571 initial | FIT ion and loss calibration landmarks | observed_search_calibration → observed_calibration |
 | `discovery_cleavage_overlay_20261212/raw/` | 294,885,797 | 44,199 eligible catalogue graphs and 4,742 historical drawings with exact endpoint directions | cleavage_overlay_issue → cleavage_overlay_table, observed_overlay_table |
 | `discovery_cleavage_peer_shift_20261212/` | 185,632 | Same 845 history acquisitions, 509 reached shared between K41 and K128 | cleavage_peer_shift → conditional controls |
 | `discovery_composition_fallback_20261212/` | 3,341,306 | Dimer and double-charge study on uncovered queries | observed_search_fallback_inputs, observed_search_fallback_score → observed_search_fallback_order, observed_search_fallback_grade |
-| `discovery_novel_parent_20261212/` | 1,614,569,779 initial | Cross-formula parents and independent edits on exposed raw acquisitions | novel_parent, local_parent, local_transduction → masked order |
+| `discovery_novel_parent_20261212/` | 884,242,268 | Cross-formula parents and independent edits on exposed raw acquisitions | novel_parent, local_parent, local_transduction → masked order |
 | `discovery_observed_ion_tail_20261212/` | 1,686,315,081 | Additional 96-position blocks from all exposed raw acquisitions with identity-preserving witnesses | observed_ion_tail, observed_ion_tail_issue → observed_ion_pages |
 | `discovery_observed_path_mass_20261212/` | 448,832 | Formula priors vs conditional ranking on raw menus | observed_path_mass → formula likelihood diagnostics |
 | `discovery_observed_two_portable_20261212/` | 6,707 | One-pass geometry parity report, 2,283 acquisitions | observed_two_portable → mounted verification |
@@ -6151,10 +6151,40 @@ The oriented site extension under `discovery_analog_raw_20261212/sites/` adds 11
 | `discovery_products_opportunity_20261212/` | 78,741,418 | 66-field K1 counterfactuals on the same products | products_opportunity → products_opportunity_grade |
 | `discovery_prospective_history_contact_20261212/` | 85,414 | Historical 845 versus FIT chemistry contact, post-grade only | prospective_history_contact → prospective_history_masks |
 | `discovery_prospective_transfer_guard_20261212/` | 47,825,546 | Supplemental contact flags and custodian-only omitted-source cache | prospective_transfer_guard → prospective_transfer_contacts |
-| `discovery_rel_raw_shift_20261212/` | 997,156,339 initial | Hydrogen shift proposals over raw offered seeds | rel_completion_raw_shift, completion_shift → local completion grades |
+| `discovery_rel_raw_shift_20261212/` | 4,437,362,800 | Hydrogen shift proposals over raw offered seeds | rel_completion_raw_shift, completion_shift → local completion grades |
 | `discovery_yield_grade_20261212/` | 6,487,883 | Grade-only counts for 97,685 receiver and 34,615 history offers | yield_counts → yield_grade |
 | `discovery_yield_reader_20261212/` | 98,053,240 | Three conditional fits, parent reissue and held alternatives | yield_reader_fit → yield_reader_issue, event_grade |
 | `discovery_selection_sample_20261212/axis/` | 1,050,501 | Nominal-mass matched public 65,536 × 2 identities | selection_sample → eligibility audit |
 | `discovery_selection_prior_20261212/` | 524,526 | Public formula and structural odds over issued raw supports | selection_prior → selection_prior_grade |
 | `discovery_path_multiplicity_20261212/` | 848,746,814 + 272,606,816 + 10,735,648 | Exact compositional multiplicities for FIT, receiver and history | path_counts_issue, path_counts_release → path_multiplicity |
 | `discovery_reference_portable_20261212/` | 1,443,106,070 apparent including reflinked local package 716,366,261 | 362,651 eligible B4 public acquisitions, 68,885 keys, 60,042 physical mappings, 16,384 FIT tims null calibration, independent K2 aggregate controls | reference_portable_mask, stage, calibrate, pack → reference_portable_runtime, local, issue, grade |
+| `discovery_withheld_ion_20261212/` | 107,581,573 | Four posterior exchange fits over 70,902 FIT, 18,038 and 845 prices | withheld_ion_fit → withheld_ion_issue, event_grade |
+| `discovery_path_orbit_20261212/` | 126,454,974 | Four learned opportunity models and issued prices on supplied and historical | path_orbit_fit → path_orbit_issue, event_grade |
+| `discovery_acquisition_hazard_20261212/` | 107,594,438 | Four scan-conditioned rate fits and two supplied releases | acquisition_hazard_fit → acquisition_hazard_issue, event_grade |
+| `discovery_path_gradient_20261212/` | 446,738 | Posterior award to likelihood gradient ratios on reached training offers | path_gradient → withheld diagnosis |
+| `discovery_observed_counts_20261212/` | 74,976,641 | Multiplicities on both raw policies including 1,438 and 845 | observed_counts_issue → path_multiplicity_table |
+| `discovery_path_contamination_20261212/` | 418,189 | Formula intervention observations on both exposed raw roles and policies | path_contamination → path_contamination_grade |
+| `discovery_path_marginal_20261212/` | 2,530 | Bitwise check over 288,676 raw live positions | path_marginal_replay → portable path_marginal |
+| `discovery_observed_tail_power_20261212/` | 4,927 | Per-operator numerical checks on extra peak support | observed_tail_power_trace, observed_tail_power_issue → tail control |
+| `discovery_fit_structure_20261212/` | 989,929,593 | 70,902 FIT owners, two 840-step donors, 25,124 schedules and 54,003,408 comparisons | fit_structure_bank, fit_structure_train, fit_structure → fit_structure_issue |
+| `discovery_fit_structure_issue_20261212/` | 1,516,858,218 | 360,990,403 exact prices on donor-excluded FIT, authenticated menus and aggregate contrasts | fit_structure_issue → fit_prior_honest_inputs |
+| `discovery_fit_prior_20261212/` | 582,933,781 | First four producer-local chemistry and catalogue offsets, legacy 38515 support | fit_prior inputs and fits → FIT controls |
+| `discovery_fit_prior_honest_20261212/` | 2,991,633,438 | Four donor-only priors with site and public projection, 70,902 owners, 8,848,807 positions and 6,067,311 drawings | fit_prior_honest_inputs, fit_prior_honest_fit and fit_prior_honest_train → fit_prior_honest.load |
+| `discovery_products_crossfit_20261212/` | 2,550,439,945 | Measured products on 70,902 with held families | observed_search_crossfit and observed_search_crossfit_values → fit_routes_menu |
+| `discovery_fit_routes_20261212/` | 16,687,623,114 | Raw FIT exhaustive menu products, both priors and code cache | fit_routes_codes and fit_routes_issue → fit_routes_menu |
+| `discovery_fit_routes_bridge_20261212/` | 4,415 | K1 graph re-use and incidence audit on FIT | fit_routes_bridge_profile and fit_routes_bridge_issue → raw training support |
+| `discovery_trajectory_ladder_raw_20261212/` | 30,902,209,211 | 247,143,324 physical exposures, input schedule and raw K1 scores, menus and K2 controls | trajectory_ladder_raw inputs and prices → trajectory_ladder_raw_path and grade |
+| `discovery_trajectory_null_20261212/` | 699,603,357 | 229,627 unique unselected peers and aligned projections | trajectory_null_issue → trajectory_null_prices |
+| `discovery_deployment_measurements_20261212/` | 1,672,637 | B4 production-only eligibility and scan capacity proof | deployment_capacity, deployment_eligible → deployment_inputs |
+| `discovery_prospective_b4_guard_20261212/` | 843,660 | Eligibility mask including original and omitted positive recording checks, discovery held roles excluded | prospective_b4_chemistry and prospective_b4_guard → deployment_eligible |
+| `discovery_prospective_streaming_20261212/` | 2,430 | Parquet reader A/B on 2,539,608 original acquisition rows | prospective_streaming → memory audit |
+| `discovery_novel_density_20261212/` | 2,049,578 | Grade-only parent convergence contrasts | novel density audit → proposal pricing |
+| `discovery_novel_parent_depth_20261212/` | 18,832 | Aggregate formula expansion over blind parent archive | novel_parent_depth → convergence search |
+| `discovery_novel_convergence_20261212/` | 267,322,632 | Distinct-parent digests across exposed 2,283 raw queries | novel_convergence → candidate issuance |
+| `discovery_oxygen_standards_20261212/` | 4,400,804 | External source formulas and exclusion statistics | oxygen_standards → inventory only |
+| `discovery_prospective_botanical_guard_20261212/` | 7,173 | Acquisition veto of all seven initial survivors | prospective_botanical_guard → botanical audit |
+| `discovery_standard_formulas_20261212/` | 2,104,780 | Utrecht QE 2,324 CC BY assignments for formula coverage | standard_formulas → metadata only |
+| `discovery_prospective_selection_guard_20261212/` | 137,877 | Exclusion bitmap for public density fits | prospective_selection_guard → selection_chemistry_data |
+| `discovery_selection_chemistry_20261212/` | 467,039,219 | 6,542 guarded matched pairs, 849 withheld nominal masses, 574,295 chemistry projections | selection_chemistry_data → selection_chemistry |
+| `discovery_selection_capture_20261212/` | 831,674 | Registry overlap and catalogue formula pricing diagnostics | selection_capture → counts audit |
+| `discovery_rel_omission_20261212/` | 80,012,734 | 38,694 certificate-verified omitted-key prototypes on exposed history menus | rel_completion_omission_source → source calibration |

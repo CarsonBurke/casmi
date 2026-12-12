@@ -187,3 +187,15 @@ Failure locus: inputs, comparison. Spectral assignment strata that distinguish c
 [39554](../experiments/2026-12-12_discovery_analog-localization.md) controlled the correct parent and exact formula difference. Child ion support favored the truth in .619 of masked NP comparisons with half credit to ties, below .696 for Structure. Reciprocal opportunity lifts conditional RR .545→.737. The strongest explanation is additional independent parent support and few alternatives per parent.
 
 Failure locus: inputs, comparison. K1 evidence tied 48.4% of these comparisons and most fresh natural contacts have no other offer from that parent. Metric rejection changes three masked NP drawing outcomes and must be respected before attributing actual writer RR.
+
+### 2026-12-12: Parent count and sibling ambiguity contribute independently to the score
+
+[39661](../experiments/2026-12-12_discovery_analog-localization.md) reproduced all 2,283 issued endpoints and separated masked NP writer gains +.03672 distinct parents and +.02768 fewer siblings. Natural gains concentrate almost entirely in parent count.
+
+Failure locus: comparison. Distinct structures can share the same local edit path. Apparent support must be separated from density of indistinguishable alternatives.
+
+### 2026-12-12: Independent support as uniqueness among shared sibling products
+
+[Convergence](../experiments/2026-12-12_discovery_analog-convergence.md) certifies all H parent paths and measures how many independent local edits point specifically at a candidate after accounting for alternatives shared by the same donors.
+
+Failure locus: pending

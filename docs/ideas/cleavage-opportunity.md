@@ -79,3 +79,9 @@ Failure locus: pending
 [39614](../experiments/2026-12-12_discovery_path-marginal.md) replayed all conditional prices and the formula-only marginalization exactly for 288,676 retained slots across both exposed rosters. The two channels share a single reader pass. The FP64 differentiable expression matched to 1.07e−13.
 
 Failure locus: none. This verifies implementation precision on the original issuance. It makes no further transfer or board claim.
+
+### 2026-12-12: Measured sensitivity of mark and rate treatments
+
+[39564](../experiments/2026-12-12_discovery_path-orbit.md). Learnable exponents for opportunities alone .151 and .137, adding mark embeddings .107 and −.012. Paired raw shift −.000122 [−.00406,+.00381]. Redundancy information may already reach the score through summed event mass. The larger historical shift is in formula totals. Conditional training never compares their probabilities.
+
+Failure locus: negatives

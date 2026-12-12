@@ -44,3 +44,15 @@ Failure locus: pending
 [39565](../experiments/2026-12-12_discovery_selection-chemistry.md) recognizes 84.7% of 321 matched public same-composition contrasts but only 51.2% and 49.3% of measured close catalogue competitors on historical and prospective controls. Extra formula abundance in 39398 arose from a second count term on top of the precursor route law. [Count correction](../experiments/2026-12-12_discovery_selection-capture.md) will separate the two mechanisms.
 
 Failure locus: objective
+
+### 2026-12-12: Transport density through the first gate
+
+[39643](../experiments/2026-12-12_discovery_selection-capture.md) corrected density shifts historical and prospective product K2 writer by +.00830 and +.00082. [Admission test](../experiments/2026-12-12_discovery_selection-admit.md) moves this population treatment before the 128-key selection and measures overlap with acquisition activity marginalization.
+
+Failure locus: pending
+
+### 2026-12-12: Physical decisions on new offers
+
+[39708](../experiments/2026-12-12_discovery_selection-admit.md) changes 13,438 positions. A [new K2 projection](../experiments/2026-12-12_discovery_selection-physical.md) will price new entries directly and preserve all shared posteriors.
+
+Failure locus: pending

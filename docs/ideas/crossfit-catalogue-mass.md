@@ -1,7 +1,7 @@
 ---
 idea: crossfit-catalogue-mass
 title: Show a model the rivals that would beat it on a held family
-status: open
+status: building
 since: 2026-12-12
 pitch: Identify the truly confusable structures from every native inventory in a family-blind search and keep them in the training denominator at unit mass alongside an unbiased sample of the remainder.
 topics: inverse, neural-ranker, training-recipe
@@ -22,3 +22,21 @@ The head should explain the search errors a new spectrum can face. [38318](../ex
 ## Revision 2026-12-12
 
 The formula draw is shared across training queries. It must use a fresh randomization domain independent of the ranks that selected H. A common deterministic PCG64 domain inherited from an earlier replica can correlate selection with the learned head even when the donor exclusions differ. Preserve the existing distribution and batch sharing but regenerate the tail draw from the complete native intervals. The conditional-expectation statement concerns fixed model scores under this fresh draw. A logarithm, a changing model trained on previous passes or partial wraps can introduce gradient bias. Test the resulting decision directly.
+
+### 2026-12-12: Independent leader identities and finite-population residual variance
+
+[Crossfit mass](../experiments/2026-12-12_discovery_crossfit-mass.md) takes eight exact independent alternatives and corrects remaining uniform draws for overlap. A second treatment also applies the finite-population correction .5 log(1+V/Z²) to the sampled log normalizer.
+
+Failure locus: pending.
+
+### 2026-12-12: Analytical check on the log correction
+
+[39691](../experiments/2026-12-12_discovery_catalogue-uncertainty-audit.md) exactly summed subset counts on 919 synthetic inventories. Adding half the log of one plus estimated relative variance kept all rival derivatives nonnegative and reduced median L1 error of expected gradients from .03029 to .00977. A direct second-order expansion reversed signs on 84 cells. A tied rival outside the head still got under .65% of its exhaustive gradient when 10,000 tail alternatives competed.
+
+Failure locus: objective. Reduced bias coincided with increased individual logit-gradient squared error throughout this grid. The estimator cannot recover unseen decisive rivals without higher coverage.
+
+### 2026-12-12: Stratify 31 ranked positions using eight projections
+
+[39728](../experiments/2026-12-12_discovery_catalogue-strata.md) found median relative mass variance .00643 versus .05763 for eight exact leaders on the frozen 39580 FIT tape. Broad inventories improved in 11,382 of 11,551 cases. The residual beyond rank 31 produced .03853 of the stratified mean .03981, so residual coverage still matters.
+
+Failure locus: pending. The result measures denominator uncertainty conditional on a fixed ranking. Marginally unbiased mass still permits biased log risk and changing rankings during training.

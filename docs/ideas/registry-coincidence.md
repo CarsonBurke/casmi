@@ -20,3 +20,9 @@ Model the size of the unseen population that competes with measured structures. 
 [Selection capture](../experiments/2026-12-12_discovery_selection-capture.md) uses public overlap and source-specific controls on the acquired compositions of two frozen releases.
 
 Failure locus: pending
+
+### 2026-12-12: Nearly nested captures
+
+[39643](../experiments/2026-12-12_discovery_selection-capture.md) finds 1,142 shared and 52 LOTUS-only observations where COCONUT has 11,117 exclusives. No composition with a LOTUS-only record supports an offered written key. The overlap-based correction mainly suppresses writer mass, costing .00085 historical and moving +.00033 prospective.
+
+Failure locus: inputs

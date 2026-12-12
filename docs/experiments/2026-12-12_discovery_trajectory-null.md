@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: trajectory-null
-status: planned
-result: unknown
+status: completed
+result: "39651/52. Inventory reference at ladder 128 .71781→.72213 prospective and .45596→.48346 historical (+.02750 simultaneous [.00212,.05288]). Products .71621/.49034 below marginal .71856/.49307."
 topics: inverse, formula-adduct, architecture, shortlist, dev-panels, eval-protocol
 code: scripts/discovery/trajectory_null*.py, tests/test_discovery_trajectory_null*.py
 scratch: data/tmp/discovery_trajectory_null_20261212/
@@ -36,3 +36,27 @@ Project merged contacts once on the mounted portable graph, 4 CPUs, 5 GiB, 81s. 
 [39618 corrections](../../data/tmp/discovery_trajectory_null_20261212/issue/receipt.json) bf36aead7954f4e4a9b9d09bffcebf8b87347cd8c1fcebecb9799d7550451862. 2.20s independent inference over 6,749 virtual subqueries and 1.014 GiB CUDA reserved. 7.42 CPU-s total, 2.66 GiB RSS, 2.009 GiB anonymous. 843 historical controls max absolute 7.63e−6 and RMS 3.79e−7, 1,410 prospective controls max 1.91e−6 and RMS 8.97e−8. No observations added to either decision set.
 
 Release full prices for every policy by signed deterministic reconstruction. Recompute 39551/52 native, marginal, half and fixed prior products controls and require exact hashes. Preserve the log partition of the raw independent decision for new arms. CPUjob 2 CPUs, 3 GiB, 42s, ~8–15 CPU-s (.0042 CPU-h), ~1.6 GiB RSS and .96 GiB anonymous vs ~4s imports and mandatory source and group reading .65 GiB. Grade per role 2 CPUs, 4 GiB, 55s, .004–.007 CPU-h based on 39524/25 and 39551/52, 3.1 GiB RSS, 1.45 GiB anonymous, minimum ~10s and ~1 GiB raw geometry, checks and paired draws. Retain fixture limits.
+
+### 2026-12-12 · 39641 prices locked
+
+39632 fixture exposed a missing sparse owner index for the formula normalization. Bind the same index as 39551/52. 39636 five tests passed, including exact full and sampled arithmetic means, changed inventory offsets, and shift-invariant conditional probabilities. [39641 price hashes](../../data/tmp/discovery_trajectory_null_20261212/prices/receipt.json) dcf8634ca4048f0566fcd34f7ffe6d015414c94e9394c05f2fd9bcfa5fd6a001, 5.08 CPU-s, 1.16 GiB RSS and .65 anonymous. All four products controls match 39551/52 byte for byte. Among inventories with unselected draws the median gap between the retained and unselected average responses is .634 and 3.767 on history products and ladder, .889 and 4.174 on prospective. Different formulas survive the two gates. This statistic alone does not isolate selection conditional on each inventory. Resolve against unchanged firsts, within-formula probabilities, true formula cost and 25 registered paired RR contrasts on each exposed role.
+
+### 2026-12-12 · 39651/52 comparison
+
+[39651 prospective](../../data/tmp/discovery_trajectory_null_20261212/prospective_grade.json) and [39652 history](../../data/tmp/discovery_trajectory_null_20261212/history_grade.json), 14.17/15.91 CPU-s, 2.93/2.96 GiB RSS, 1.35/1.27 GiB anonymous. Exact 39524/25 and 39551/52 reference prices reproduced. Zero within-inventory tie-credit changes, with identical conditional probabilities. All RR intervals below simultaneous 95% across the 25 registered paired contrasts within each panel. Formula NLL is conditional on reaching the answer, so the two gates have different supports.
+
+| Reader correction | Prospective products | Prospective ladder | Historical products | Historical ladder |
+|---|---:|---:|---:|---:|
+| Independent | .71807 | .71781 | .48120 | .45596 |
+| Full geometric | .71621 | .72213 | .49034 | .48346 |
+| Four unused | .71559 | .72125 | .48494 | .47748 |
+| Only selected | .71363 | .71818 | .48745 | .48750 |
+| Only unused, complete-group fallback | .71594 | .72352 | .48794 | .47788 |
+| Full arithmetic | .70738 | .71254 | .47426 | .47502 |
+| Half geometric | .71848 | .72265 | .49166 | .47738 |
+| Half formula update | .71741 | .72130 | .49123 | .48202 |
+| 39551/52 marginal | .71856 | — | .49307 | — |
+
+The full geometric lift on products is −.00186 [−.00679,.00308] prospective and +.00914 [−.00576,.02404] historical, consistent with forecasts −.0021 and +.0078. On the ladder gate +.00432 [−.00229,.01093] and +.02750 [.00212,.05288]. Historical ladder true-formula NLL falls 1.960→.732, difference −1.228 simultaneous [−1.981,−.475], wrong first formula 95→63 on 533 retained, with 21 rescued firsts and 9 displaced. Prospective ladder true-formula NLL .294→.173, 13 rescued firsts and 5 displaced.
+
+The early gate's changed rival set magnifies formula calibration costs. The selected-only shift and half of the native formula increment explain most of the historical ladder improvement too. The extra unselected computation is unresolved, and products marginal remains the comparison to beat. The most demanding test compares against that decision. Ladder geometric minus products marginal +.00357 [−.00559,.01273] prospective and −.00960 [−.02720,.00799] historical. Keep this as mechanism evidence and a reusable unselected physical input for further design, with no gate or serving change. Public transfer remains unknown.

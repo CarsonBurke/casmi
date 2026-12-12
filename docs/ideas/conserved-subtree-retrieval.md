@@ -27,3 +27,9 @@ Failure locus: none
 [39524/25](../experiments/2026-12-12_discovery_trajectory-ladder-raw.md) test measured parents over 247M owner/drawing pairs. Internal transitions improve the direct-reader RR by .01341/.02715 prospective/history. Selecting with those transitions retains 31/14 net additional solutions but the independent two-boundary final score shifts −.00026/−.02524. Historical C2 natural products improve within-composition RR yet lose .0484 overall as newly exposed rivals enter. The signed physical projection remains reusable for learning how to condition on this selection.
 
 Failure locus: comparison across competing inventories after late training on the prior's original same-composition offers.
+
+### 2026-12-12: Internal evidence inside the full physical model
+
+[Internal loss](../experiments/2026-12-12_discovery_internal-loss.md). Preserve the original shortlist and K2 denominator and test whether transition probabilities explain the correct retained answer.
+
+Failure locus: pending

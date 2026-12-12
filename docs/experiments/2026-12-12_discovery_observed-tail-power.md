@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: observed-tail-power
-status: running
-result: unknown
+status: completed
+result: "39705–06 frozen 39151 repeats power, 1,438 prospective .719153 vs .718066, Δ+.001087 simultaneous family 95% [−.003527,+.005701]. History 845 mixed Δ+.000170 [−.002974,+.003313]. Unit-dose all .460816 prospective."
 topics: inverse, architecture, dev-panels
 code: scripts/discovery/observed_tail_power.py, scripts/discovery/observed_tail_power_issue.py
 scratch: data/tmp/discovery_observed_tail_power_20261212
@@ -55,3 +55,40 @@ Apply the identical prespecified 10 controls using fixed 128×96 exposure batche
 ### 2026-12-12 · Residual drift
 
 39611 stopped prepublication after 10.09s. No exposure-fit drift was permitted. Historical empty extension retains 184 discrepancies out of 108,096 (max .004764 RMS .0000326). Combined and split controls show almost identical drifts. No displayed-order differences on the role. Use the balance of the authorized numerical work for the same layer trace on all historical owners with fixed reliability. Priority 2 GPU 1 CPU 4 GiB host 6 GiB device 21 s cap vs 39581, predicted ~9 GPU-s .003 CPU-h 2.4 GiB RSS 1.6 anonymous 2 GiB device. No grades.
+
+### 2026-12-12 · Second residual trace and conservation
+
+39622 isolated a second change at the final 32→1 K1 event output. Worst historical owner 964 had one changed score of 128. Event, message, hidden and K2 inputs were identical. Two event logits differed by .015625 at flattened length 627,200 vs 117,760. Probing the identical inputs at each shape, differences vanish at 65,536, 98,304, 117,760, 131,072 and 262,144, recur at 2,048…49,152 and 524,288. No change in scores or training weights. Balance 32→1 projections into chunks from 65,536 to 196,608 with no graph padding. The 48+48 conservation control now restores the original 96-mark reduction order after the joint posterior and mark evidence, avoiding an additional subtract-and-add of the same normalizer. Both original and augmented scoring paths retain their declared response strengths. Preserve the numerical thresholds and all policies unchanged. Approved 32s priority 2 GPU with 4 GiB host, 6 GiB device and 1 CPU, 18–25 GPU-s full, .0065 CPU-h, 3.8 GiB RSS 2.3 anonymous and ≤4.8 GiB device based on 39611's 10.09s and 39472. CPU fixtures same as 39608. No grading until issued.
+
+### 2026-12-12 · Preserve the original kernel shapes end to end
+
+39648 reduced drift on the first role, but one rare score still exceeded tolerance (max .00274, RMS .00000834, no displayed changes). No grade. Replace all matrix-specific mitigations for the reference with the actual 39185 scheduler, batch size and every original shape. Additional pages compute their own marks in variable-capacity windows. Map their sparse sent messages to the shared original directed cut positions before any response is integrated. Keep one original reference pass per policy, requiring unanchored zero-weight response to match bitwise. Direct no-append and disjoint 48+48 mark-space replay share the actual source geometry. The two pages have independent per-peak K1 competition keys and K2 rate sums, with common directed K1 messages. Reassemble only for the final 96-wide conditional sum. Every added occurrence of an unmasked owner is charged once. No policy changed.
+
+39694 exercised exact compact and partitioned conditional arithmetic and exposed an incorrect synthetic cost budget for the masked duplicate test. Raise only the synthetic third row cost and target to create the intended two windows. CPU fixtures same as 39608. Priority 2 GPU via mlq + gpuscope, approved 38s limit, 1 CPU 4 GiB host and 6 GiB device. Estimate 22–30 GPU-s .008 CPU-h 3.8 GiB RSS 2.3 anonymous and peak 5 GiB device incl additional sparse per-block states vs ≈10 CPU-s original readers, ≈1.5 GiB resident device input and ≈3 GPU-s warmed scoring. If another discrepancy exceeds the declared limit, preserve the failure and keep grades closed until after FIT issuance.
+
+### 2026-12-12 · Final exact publication
+
+39696 passed all five fixtures, including equality to the source reader when the first 96 measurements move to two separate mark spaces. [39698 issue](../../data/tmp/discovery_observed_tail_power_20261212/issue/receipt.json), b5f057ad. The actual path uses [source-shaped owner batches](../../scripts/discovery/observed_tail_power_native.py), avoiding changes to the GEMM algorithms by retaining all original measurement positions under the original 39185 batch schedule. The variable-sized path remains a numerical diagnostic alone. Of 108,096 historical and 180,580 prospective live placements, all were bitwise identical to original independent 39185 in each of the following controls.
+
+1. Unmodified original with no added information.
+2. Split retained 48+48 with separate peak key spaces, common directed messages and final original exposure order.
+3. Every added measurement present with its dose and added message set to zero, before applying the signed offset.
+
+Measured 13+20 original source blocks and 81+222 additional windows, peak grouping 1,583 virtual rows. The reference stayed active while the extra blocks were streamed. 3.76s combined scoring for all ten policies and both independent controls, 4.22s combined setup, 15.53 CPU-s total including authentication, 2.72 GiB anonymous, 4.29 GiB mapped RSS, 2.37 GiB device reserve. Peak host memory reflects simultaneous measured and direct event blocks during staging. The original caps did not require allocating the largest additional group as a dense batch.
+
+[39705 history](../../data/tmp/discovery_observed_tail_power_20261212/history_grade.json), 2f88366a, and [39706 prospective](../../data/tmp/discovery_observed_tail_power_20261212/prospective_grade.json), 639bb6de. CPU 15.37/13.90s, peak RSS 3.00/2.92 GiB and anonymous 1.31/1.35 GiB. All raw rosters, candidate order, family clusters, answer aliases and the original correction were authenticated independently. Simultaneous 95% limits over 17 comparisons with 8,192 family bootstraps on each role. Historical score uses the original mixed exact protocol. Prospective scores use all 1,438 eligible owners including misses. Conditional NLL is measured only on retained answers.
+
+| Dose | History mixed | Prospective | Δ prospective vs zero, simultaneous 95% | Retained NLL prospective |
+|---|---:|---:|---:|---:|
+| zero | .481198 | .718066 | 0 | .9583 |
+| all | .321351 | .460816 | −.257250 [−.287591,−.226910] | 22.4951 |
+| repeat | .428161 | .516916 | −.201149 [−.229057,−.173242] | 12.8163 |
+| other | .360702 | .638173 | −.079893 [−.099702,−.060083] | 7.5689 |
+| first | .468713 | .717138 | −.000928 [−.009064,+.007208] | 1.0375 |
+| power | .477881 | .717198 | −.000868 [−.006030,+.004295] | .9767 |
+| **repeat_power** | .481367 | .719153 | +.001087 [−.003527,+.005701] | .9590 |
+| flat | .482249 | .718665 | +.000600 [−.004239,+.005438] | .9580 |
+| uncapped | .473335 | .708278 | −.009788 [−.020318,+.000742] | 1.2522 |
+| no_feedback | .480841 | .719000 | +.000934 [−.003535,+.005403] | .9607 |
+
+Primary historical Δ+.000170 [−.002974,+.003313], one top-1 rescue and one spoil. Prospective nine rescues and six spoils, well below the predicted point gain. Preserving the exposure cap vs the same repeats without the cap improves prospective RR by .010875 [.001759,.019992]. Allowing the added K1 messages improves point RR by .000153 [−.002860,+.003167]. The effect of the cap is identifiable here. Unit power incurs very high conditional NLL despite the repeated physical matches. One likely failure is that the observation model was fit to the largest retained marks and treats repeated physical witnesses as new independent draws. Exposure scale, conditioning on the retained acquisition and the selector bias all remain candidates, as they were not fitted or separately identified by this experiment. This is evidence against direct extra likelihood accumulation under the frozen reader. It leaves open fitting acquisition-level reliability and conditional novelty from all measured responses. No promotion or outcome-based tuning.

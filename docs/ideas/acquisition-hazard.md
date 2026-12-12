@@ -19,3 +19,9 @@ Ionization, collision energy and the observed extent of fragmentation specify wh
 [Acquisition hazard](../experiments/2026-12-12_discovery_acquisition-hazard.md). Resolve up to eight shared formation regimes, pooled scan vs pooled bundle. Chemical site rates are modulated before either ion selection or the full normalizer. Compare independent pair response with exact two-edge factorization on the same menus.
 
 Failure locus: pending
+
+### 2026-12-12: Measured regimes at 39644
+
+[39644](../experiments/2026-12-12_discovery_acquisition-hazard.md). Strong energy response with .387 average within-owner variation but scan vs pooled regime +.000243 [−.001206,.001691] supplied. Formula confusion on historical singletons erases the within-formula likelihood improvement. This objective supplies formulas at training.
+
+Failure locus: negatives
