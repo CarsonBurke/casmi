@@ -133,6 +133,7 @@ def run(work):
     offset = np.r_[0, np.cumsum([s[0] for s in doc["blocks"]])]
     total = np.zeros(4, np.int64)
     compressed = 0
+    witnesses = []
     with (base / "native.zst").open("rb") as frame:
         for sid in WITNESSES:
             tile, row = divmod(sid, doc["tile"])
@@ -142,10 +143,28 @@ def run(work):
             compressed += size
             require(hashlib.sha256(wire).hexdigest() == sha, "different graph records")
             raw = physical.native.pa.decompress(wire, plain, codec="zstd")
-            columns = physical.native.unpack(raw, doc["tile"], np.arange(row - 1, row + 2))
-            total += verify(columns, physical, certify)
-    require(total[0] == 9, "unexpected count")
-    return dict(**report, counts=total.tolist(), graph=pin, raw=compressed, seconds=perf_counter() - start)
+            rows = [row]
+            if sid == WITNESSES[0]:
+                cols = physical.native.unpack(raw, doc["tile"], np.arange(doc["tile"]))
+                corrected = certify._ring_flags(
+                    cols["atom_off"], cols["bond_off"], cols["bond"], cols["bond_feat"]
+                )
+                changed = np.flatnonzero(corrected[:, 2] != cols["bond_feat"][:, 2])
+                rows = np.unique(np.searchsorted(cols["bond_off"][1:], changed, side="right")).tolist()
+                require(row in rows, "missing disclosed witness")
+            for r in rows:
+                columns = physical.native.unpack(raw, doc["tile"], np.arange(r - 1, r + 2))
+                total += verify(columns, physical, certify)
+                witnesses.append(tile * doc["tile"] + r)
+    require(total[0] >= 9, "unexpected count")
+    return dict(
+        **report,
+        counts=total.tolist(),
+        witnesses=witnesses,
+        graph=pin,
+        raw=compressed,
+        seconds=perf_counter() - start,
+    )
 
 
 if __name__ == "__main__":
