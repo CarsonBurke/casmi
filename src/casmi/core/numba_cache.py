@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import ast
+import fcntl
 import functools
 import hashlib
 import importlib.abc
 import importlib.util
 import os
+import pickle
 import sys
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2]
 ROOT = Path(os.environ.get("CASMI_NUMBA_CACHE") or Path.home() / ".cache/casmi/numba")
+LAYOUT = "keyed-v1"
 
 
 def _module_file(name: str) -> Path | None:
@@ -81,7 +84,7 @@ def _locator():
             path = Path(py_file).resolve()
             self._py_file = py_file
             self._lineno = py_func.__code__.co_firstlineno
-            self._cache_path = str(ROOT / path.relative_to(SRC).with_suffix("") / _closure_digest(path))
+            self._cache_path = str(ROOT / LAYOUT / path.relative_to(SRC).with_suffix("") / _closure_digest(path))
 
         def get_cache_path(self):
             return self._cache_path
@@ -95,6 +98,32 @@ def _locator():
             return super().from_function(py_func, py_file)
 
     return TreeLocator
+
+
+def _cache_file(base):
+    class KeyedCacheFile(base):
+        def save(self, key, data):
+            if not Path(self._cache_path).is_relative_to(ROOT / LAYOUT):
+                return super().save(key, data)
+            stem = self._index_name.removesuffix(".nbi")
+            token = hashlib.sha256(pickle.dumps((self._source_stamp, key), protocol=4)).hexdigest()[:24]
+            name = f"{stem}.{token}.nbc"
+            self._save_data(name, data)
+            with open(f"{self._index_path}.lock", "a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                overloads = self._load_index()
+                if overloads.get(key) != name:
+                    overloads[key] = name
+                    self._save_index(overloads)
+
+    return KeyedCacheFile
+
+
+def _patch(caching) -> None:
+    if not any(c.__name__ == "TreeLocator" for c in caching.CacheImpl._locator_classes):
+        caching.CacheImpl._locator_classes.insert(0, _locator())
+    if caching.IndexDataCacheFile.__name__ != "KeyedCacheFile":
+        caching.IndexDataCacheFile = _cache_file(caching.IndexDataCacheFile)
 
 
 class _Hook(importlib.abc.MetaPathFinder):
@@ -113,7 +142,7 @@ class _Hook(importlib.abc.MetaPathFinder):
 
         def exec_module(module):
             run(module)
-            module.CacheImpl._locator_classes.insert(0, _locator())
+            _patch(module)
             sys.meta_path.remove(self)
 
         loader.exec_module = exec_module
@@ -123,7 +152,6 @@ class _Hook(importlib.abc.MetaPathFinder):
 def install() -> None:
     caching = sys.modules.get("numba.core.caching")
     if caching is not None:
-        if not any(c.__name__ == "TreeLocator" for c in caching.CacheImpl._locator_classes):
-            caching.CacheImpl._locator_classes.insert(0, _locator())
+        _patch(caching)
     elif not any(isinstance(f, _Hook) for f in sys.meta_path):
         sys.meta_path.insert(0, _Hook())

@@ -28,7 +28,7 @@ def test_casmi_functions_cache_under_the_root_by_their_import_closure(tmp_path):
     assert got["first"] == "TreeLocator" and got["locator"] == "TreeLocator"
     rel = Path(got["path"]).relative_to(tmp_path)
     kpack = numba_cache.SRC / "casmi/models/e2s/kpack.py"
-    assert rel.parent == Path("casmi/models/e2s/kpack") and rel.name == numba_cache._closure_digest(kpack.resolve())
+    assert rel.parent == Path(numba_cache.LAYOUT, "casmi/models/e2s/kpack") and rel.name == numba_cache._closure_digest(kpack.resolve())
     assert _probe(env)["path"] == got["path"]
 
 
@@ -55,3 +55,32 @@ def test_the_digest_follows_every_module_the_file_reaches(tmp_path, monkeypatch)
     assert digest() != before
     assert numba_cache._imports.__wrapped__(src / "casmi/sub/fn.py") == {
         src / "casmi/sub/__init__.py", src / "casmi/sub/helper.py"}
+
+
+def _race(caching, path):
+    first, second = (caching.IndexDataCacheFile(str(path), "m.f-1.py312", (1.0, 10)) for _ in range(2))
+    stale = second._load_index()
+    second._load_index = lambda: dict(stale)
+    write = first._save_data
+
+    def interleaved(name, data):
+        second.save(("F",), b"f-code")
+        write(name, data)
+
+    first._save_data = interleaved
+    first.save(("C",), b"c-code")
+    return caching.IndexDataCacheFile(str(path), "m.f-1.py312", (1.0, 10))
+
+
+def test_writers_that_race_on_one_index_keep_each_overload_with_its_own_code(tmp_path, monkeypatch):
+    from numba.core import caching
+
+    monkeypatch.setattr(numba_cache, "ROOT", tmp_path)
+    numba_cache.install()
+    path = tmp_path / numba_cache.LAYOUT / "f"
+    path.mkdir(parents=True)
+    reader = _race(caching, path)
+    assert reader.load(("F",)) == b"f-code" and reader.load(("C",)) == b"c-code"
+    stock = tmp_path / "stock"
+    stock.mkdir()
+    assert _race(caching, stock).load(("F",)) == b"c-code"
