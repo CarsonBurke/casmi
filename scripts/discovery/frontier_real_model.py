@@ -10,6 +10,7 @@ from scipy import sparse
 from scipy.optimize import minimize
 from scipy.special import expit
 
+from casmi import cache as column_cache
 from casmi.structure.certify import atom_label, certificate, csr_of
 from scripts.discovery import frontier_real_search as search
 
@@ -27,7 +28,10 @@ def store_columns():
     cache = graph_cache()
     if cache.root.name != panel_targets.GRAPH:
         raise ValueError("changed drawing store")
-    return cache.columns()
+    columns = cache.columns()
+    for a in columns.values():
+        column_cache.random_access(a)
+    return columns
 
 
 def read(columns, row):
@@ -113,7 +117,10 @@ def examples(rows, formulas):
     stats = Counter()
     accepted = []
     features = []
-    for idx, row in enumerate(rows):
+    for order,idx in enumerate(np.argsort(rows)):
+        if order and order % 512 == 0:
+            column_cache.release_random()
+        row = rows[idx]
         item = read(columns, row)
         if item is None:
             stats["element"] += 1
@@ -131,13 +138,14 @@ def examples(rows, formulas):
         if search._codes(z, g, out) < 0:
             stats["disconnected"] += 1
             continue
-        graphs = search._perturb(z, g, seed((idx, "walk")))
+        graphs = search._perturb(z, g, seed((int(idx), "walk")))
         for a in graphs:
             stop = search._codes(z, a, out)
             if stop <= 0:
                 raise ValueError("invalid perturbation")
             features.append(out[:stop].copy())
         accepted.append(idx)
+    column_cache.release_random()
     if not accepted:
         raise ValueError("no supported teacher graphs")
     x = matrix(features)
