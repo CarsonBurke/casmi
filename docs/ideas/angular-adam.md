@@ -14,7 +14,7 @@ Dominant spectral effects, such as confidence in a strong peak, can occupy most 
 
 ## Attempts
 
-### 2026-12-12 · Conditional cleavage
+### 2026-12-12: Conditional cleavage
 
 [Cleavage dynamics](../experiments/2026-12-12_discovery_cleavage-dynamics.md) compares the rotation to the same unrotated coordinate update at identical rates and second-moment timescale, using symmetric treatment of both physical endpoint roles. Slow and fast variance and an extended plateau have separate controls.
 
