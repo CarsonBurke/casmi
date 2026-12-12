@@ -61,6 +61,8 @@ def locate(compact, physical, addresses, skel):
 def ordered(scores, skeleton, deny, k):
     """Keep the first permitted representative for each independent parent skeleton."""
     shape = scores.shape
+    if scores.shape != skeleton.shape or scores.shape != deny.shape or k < 1:
+        raise ValueError("unmatched price axes")
     rank = np.full(shape, -1, np.int16)
     cutoff = np.full((shape[0], shape[1]), -np.inf, np.float32)
     short = np.zeros((shape[0], shape[1]), np.bool_)

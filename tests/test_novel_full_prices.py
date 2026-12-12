@@ -103,8 +103,8 @@ def test_shared_source_union_uses_both_prior_arms_and_keeps_all_compatible_shift
     skel = np.arange(1, 6, dtype=np.uint64)
     price = dict(
         address=np.array([[[0, 2]], [[2, 0]]], np.int32),
-        native=np.array([[[5.0, 4.0], [4.0, 5.0]]], np.float32),
-        score=np.array([[[7.0, 5.0], [12.0, 8.0]]], np.float32),
+        native=np.array([[[5.0, 4.0]], [[4.0, 5.0]]], np.float32),
+        score=np.array([[[7.0, 5.0]], [[12.0, 8.0]]], np.float32),
     )
     h = dict(
         parent=np.array([0, 0, 1]),

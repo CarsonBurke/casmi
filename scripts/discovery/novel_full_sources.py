@@ -16,7 +16,7 @@ from scripts.discovery.frontier_real import require
 from scripts.discovery.rotation_grade_issue import read_receipt
 
 ROOT = Path("data/tmp/discovery_novel_full_sources_20261212")
-PIN = "MARKET_PIN"
+PIN = "44fbb9702da518e1ae8c36b3d5558f908cdacfc9b522aa67ded068388d308d0a"
 paired = market.paired
 base = market.base
 grid = base.grid
@@ -79,6 +79,11 @@ def merge():
 
 
 def nominations(name, stage, raw, table, compact, price, labels, skel):
+    require(
+        price["address"].shape == price["native"].shape == price["score"].shape
+        and price["score"].shape[:2] == (2, len(table["source"])),
+        "unaligned parent axes",
+    )
     g, slots, skeleton = law.locate(compact, raw.off, price["address"], skel)
     score, native = price["score"], price["native"]
     require(
