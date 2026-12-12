@@ -50,3 +50,42 @@ def test_witness_and_view_separation():
     np.testing.assert_array_equal(control[0, :3], [2, 0, 4])
     np.testing.assert_array_equal(counts[[0, 6]], [2, 1])
     assert held[1, 0] == 5 and (held[2] < 0).all()
+
+
+def test_visible_alias_priority_and_intervention_origin():
+    from scripts.discovery import guided_fit_store as store
+
+    classes = np.arange(1, 33, dtype=np.uint8)[None, :]
+    classes[0, 16:19] = [3, 16, 17]
+    classes[0, 24:26] = [1, 16]
+    truth = classes == 3
+    zero = np.zeros(1, int)
+    features = np.ones((1, 16), np.float32)
+    bank = store.Bank(
+        np.arange(1),
+        classes,
+        np.zeros((1, 32), np.float32),
+        np.zeros((1, 32), int),
+        np.zeros((1, 16)),
+        truth,
+        np.array([2]),
+        zero,
+        zero,
+        zero,
+        zero,
+        zero,
+        zero,
+        np.broadcast_to(np.arange(16) % 8, (1, 16)),
+        features,
+        features,
+        np.ones((1, 16, 5)),
+        features,
+    )
+    assert bank.target()[0] == 2
+    assert bank.target(3)[0] == 15
+    assert bank.target(1)[0] == 1
+    assert not bank.view().valid[0, 15]
+    assert bank.view(3).valid[0, 15] and not bank.view(3).valid[0, 16]
+    assert bank.view(1).position[0, 15] == 136
+    assert bank.provenance(3).parent[0, 0] == 0
+    assert bank.provenance(3).parent[0, 1] == -1
