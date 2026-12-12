@@ -68,7 +68,7 @@ def checked(path: Path, expected: str) -> Path:
     """`path` once its sha256 is `expected`, or was before the layout and only the layout's edits changed it."""
     with path.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
-    if expected not in (digest, _moved.recorded(path, digest)[1]):
+    if expected not in _moved.digests(path, digest):
         raise ValueError(f"protocol input changed: {path}")
     return path
 

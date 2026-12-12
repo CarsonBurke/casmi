@@ -851,12 +851,17 @@ def repin(base: str, root: Path = ROOT) -> list[dict]:
                     old_of[path][0].add(_sha(text.encode(errors="surrogateescape")))
         if not changed:
             break
-    entries = []
-    for path in sorted(old_of):
-        was = subprocess.run(["git", "show", f"{base}:{former.get(path, path)}"], cwd=root, capture_output=True).stdout
+    for path in sorted(old_of):  # an entry keeps its first base, and the digests it had since in `earlier`
         data = (root / path).read_bytes()
-        entries.append({"path": path, "former": former.get(path, path), "base_sha256": _sha(was),
-                        "base_bytes": len(was), "sha256": _sha(data), "bytes": len(data)})
+        if (entry := ledger.get(path)) is not None:
+            if entry["sha256"] != _sha(data):
+                entry["earlier"] = [*entry.get("earlier", []), entry["sha256"]]
+                entry.update(sha256=_sha(data), bytes=len(data))
+            continue
+        was = subprocess.run(["git", "show", f"{base}:{former.get(path, path)}"], cwd=root, capture_output=True).stdout
+        ledger[path] = {"path": path, "former": former.get(path, path), "base_sha256": _sha(was),
+                        "base_bytes": len(was), "sha256": _sha(data), "bytes": len(data)}
+    entries = [ledger[p] for p in sorted(ledger)]
     REPIN.write_text(json.dumps(entries, indent=1) + "\n")
     return entries
 

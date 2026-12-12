@@ -265,6 +265,20 @@ def recorded(path: Path | str, digest: str) -> tuple[str, str]:
     return former, entry["base_sha256"] if entry is not None and entry["sha256"] == digest else digest
 
 
+def digests(path: Path | str, digest: str) -> set[str]:
+    """Every sha256 a record may name the file at `path` by, given `digest`, its sha256 now: that, and when the
+    ledger's edits are all that changed it, each digest it had before them."""
+    recorded(path, digest)
+    try:
+        rel = Path(path).resolve().relative_to(Path(__file__).resolve().parents[2]).as_posix()
+    except ValueError:
+        return {digest}
+    entry = (_LEDGER or {}).get(rel)
+    if entry is None or entry["sha256"] != digest:
+        return {digest}
+    return {digest, entry["base_sha256"], *entry.get("earlier", [])}
+
+
 def current_path(path: str) -> str | None:
     """The current repository path of the file formerly at `path`, where a rule gives it (a moved `casmi` module, a
     discovery script; not a test or a doc, which only the move's own map knows), else None."""
