@@ -25,7 +25,10 @@ def direct(code, off, routes, width):
         a, b = route // search.BASE, route % search.BASE
         labels, edges, order = bits.stitch(code[off[a] : off[a + 1]], code[off[b] : off[b + 1]])
         key = certify.certificate(labels & (completion.RING - 1), *certify.csr_of(len(labels), edges, order))
-        if not len(key) or len(key) >= width:
+        if not len(key):
+            # LEAVES refusal consumes the action but supplies no comparable identity.
+            continue
+        if len(key) >= width:
             raise ValueError("unsupported product certificate")
         exact[i, : len(key)] = key
         exact[i, -1] = len(key)
@@ -130,7 +133,17 @@ def combine(lex, seed, parents, choices, ids):
         blocks.append(codes)
         position = span.stop
     union = np.concatenate(blocks)
-    take, back = bits.unique(union)
+    # Filter failed certificates before deduplication. Never let empty keys
+    # collapse into a proposal, acquire a price, or borrow a different route.
+    supported = union[:, -1] > 0
+    if supported.all():
+        take, back = bits.unique(union)
+    else:
+        live = np.flatnonzero(supported)
+        keep, accepted = bits.unique(union[live])
+        take = live[keep]
+        back = np.full(len(union), -1, np.int64)
+        back[live] = accepted
     exact = union[take]
     packed = np.zeros((len(take), bits.WIDTH), np.uint8)
     rows = np.flatnonzero(take < len(pool))
@@ -144,6 +157,9 @@ def combine(lex, seed, parents, choices, ids):
     for j in ids:
         routes, prob, _ = choices[j]
         left = back[np.searchsorted(pool, routes)]
+        if len(left) and left.min() < 0:
+            valid = left >= 0
+            left, prob = left[valid], prob[valid]
         revised = [np.unique(back[mutations[s][0]]) for s in seed[j] if s >= 0]
         revised = [v for v in revised if len(v)]
         symbols = np.unique(np.concatenate([left, *revised]))

@@ -75,3 +75,28 @@ def test_no_attempts():
     stream = c.Projection(SimpleNamespace(owner=np.empty(0, np.int32)), None, tile=2)
     values = stream.finish()
     assert values.dtype == np.float32 and not len(values)
+
+
+def test_refused_certificate_consumes_its_route_without_refill(monkeypatch):
+    from scripts.discovery import observed_writer_c_graph as graph
+
+    def direct(code, off, pool, width):
+        out = np.zeros((len(pool), width), np.int32)
+        out[pool != 2, :2] = (1, 6)
+        out[pool != 2, -1] = 2
+        return out
+
+    monkeypatch.setattr(graph, "direct", direct)
+    monkeypatch.setattr(graph, "encode", lambda *args: None)
+    monkeypatch.setattr(graph, "flatten", lambda x: x)
+    monkeypatch.setattr(graph.completion_rewire, "scores", lambda x, _: np.zeros((len(x), 6)))
+    lex = SimpleNamespace(width=2, code=None, off=None, tables=None)
+    seed = np.full((2, 2), -1)
+    choices = [(np.array([2, 1, 3]), np.array([0.5, 0.3, 0.2]), 3), (np.array([2]), np.array([0.7]), 4)]
+    rows, bits, _, codes = graph.combine(lex, seed, {}, choices, np.array([0, 1]))
+    assert len(bits) == len(codes) == 1
+    assert rows[0][0].tolist() == [0]
+    np.testing.assert_array_equal(rows[0][1], [[0.3, 0.5, 2, 0.0, 0.0, 0.0]])
+    assert not len(rows[1][0])
+    rows, bits, _, codes = graph.combine(lex, seed, {}, choices, np.array([1]))
+    assert not len(bits) and not len(codes) and not len(rows[1][0])
