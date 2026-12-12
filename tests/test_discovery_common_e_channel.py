@@ -26,3 +26,16 @@ def test_nonlinear_interaction_is_split_equally_and_completely():
     np.testing.assert_array_equal(c.contributions(z)[:, 0], [3, 5, 2])
     with pytest.raises(ValueError, match="eight"):
         c.contributions(z[:7])
+
+
+def test_native_neutral_changes_only_retrieval(scorer):
+    from scripts.discovery.common_e_neutral import neutralize
+
+    b = e.pack(**fixtures.fixture())
+    expected = {k: v.copy() for k, v in b.items()}
+    _, delta = c.projected(scorer, [b])
+    neutralize([b])
+    expected["cand_phys_feat"][:, 8] = 0
+    for key in expected:
+        np.testing.assert_array_equal(expected[key], b[key])
+    np.testing.assert_allclose(delta[0], scorer.score([b])["delta_ll_E"], atol=2e-6)
