@@ -69,6 +69,12 @@ def _prefix(length):
     return np.r_[np.int32(0), length.cumsum(dtype=np.int32)]
 
 
+def _readonly(x):
+    view = np.asarray(x).view()
+    view.setflags(write=False)
+    return view
+
+
 def collect(v, two, selected):
     active = np.zeros(len(v.sid), np.bool_)
     active[v.index.ravel()[selected]] = True
@@ -98,9 +104,9 @@ def collect(v, two, selected):
             col["bond_off"],
             v.sites,
             v.cut_off,
-            v.cuts,
+            _readonly(v.cuts),
             two.ring_off,
-            two.ring,
+            _readonly(two.ring),
         )
         written += len(rows[sl])
     require(written == len(rows), "incomplete native projection")

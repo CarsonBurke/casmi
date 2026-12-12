@@ -108,3 +108,78 @@ def test_assigned_support_and_exchange_alias():
         axis[alias.STRATA.index("carbon_alias")], axis[alias.STRATA.index("hydrogen_alias")]
     )
     assert not stats.ambiguous_tick
+
+
+@pytest.mark.slow(reason="Compile alternative K1/K2 isotope series")
+def test_coherent_nonmodal_parent_exposure():
+    from dataclasses import replace
+
+    from test_discovery_observed_two_channel import _inputs
+
+    from scripts.discovery import observed_bridge_channel as first
+    from scripts.discovery import observed_two_channel as second
+    from scripts.discovery import path_isotope_channels as channels
+
+    ordinary, inv = _inputs()
+    baseline = channels.audit(ordinary, second.assign(ordinary, inv))
+    assert baseline["offers"] == 2 and baseline["ambiguous_offers"] == 0
+    source = ordinary.source
+    index = np.zeros_like(source.index)
+    index[0, 0] = 1
+    whole, cuts = source.whole.copy(), source.cuts.copy()
+    whole[1, 8:10] = 30, 62
+    cuts[0, 8:10] = 12, 25
+    cuts[1, 8:10] = 10, 21
+    values = np.zeros_like(source.values)
+    proton = chem.parse_adduct("[M+H]+")
+    mass = proton.ion_mz(chem.formula_mass({"C": 30, "H": 62}))
+    product_mz = proton.ion_mz(chem.formula_mass({"C": 8, "H": 16}))
+    # Alternate [M]+ 13C has comparable total mass but different product.
+    assert observed_bridge.ADDUCTS[20] == "[M]+"
+    delta = isotope.DM_C13 - chem.MONOISOTOPIC["H"]
+    for p, (pmz, mz, declared) in enumerate(
+        ((mass, product_mz, 20), (mass, product_mz + delta, 20), (mass, product_mz, 6))
+    ):
+        values[0, p, :8] = mz, pmz - mz, pmz, 0.1, 0.5, 0, declared, 1
+    v = first.condition(replace(source, index=index, whole=whole, cuts=cuts, values=values))
+    two = second.assign(v, inv)
+    stats = channels.audit(v, two)
+    assert stats["candidate_parents"] == 2
+    assert stats["ambiguous_owners"] == stats["ambiguous_offers"] == 1
+    assert stats["distinct_carriers"] == stats["changed_heavy_count"] == 1
+    assert 0 < stats["excluded_mass"] < 0.5
+    for prefix in ("official_", "core_"):
+        assert stats[prefix + "per_peak"] >= stats[prefix + "coherent"] >= stats[prefix + "modal"]
+    assert stats["core_displaced"] == 1
+
+
+@pytest.mark.slow(reason="Compile readonly signed FIT path streams")
+def test_allocation_statistics_across_virtual_rows():
+    from scripts.discovery import path_isotope_issue as issue
+
+    data = fixture(1)
+    v, t = data.bridge, data.paths
+    for x in (
+        v.owner,
+        v.index,
+        v.values,
+        v.channel,
+        v.hit_off,
+        v.hits,
+        v.isotope,
+        v.whole,
+        v.cut_off,
+        v.cuts,
+        t.off,
+        t.hits,
+        t.isotope,
+        t.ring_off,
+        t.ring,
+    ):
+        x.flags.writeable = False
+    result, stats = issue.reduce_stats(data, block=1)
+    assert stats["first_events"] > 0
+    assert result["all"]["owners"] == 2
+    assert result["all"]["total"]["paths"] == len(v.hits) + len(t.hits)
+    summary, _ = issue.reduce_stats(data, block=32)
+    assert result == summary
