@@ -14,6 +14,7 @@ from scripts.discovery import panel_inner as inner
 from scripts.discovery import panel_nested as nested
 from scripts.discovery import panel_nested_features as features
 from scripts.discovery import panel_spectra as spectra
+from scripts.discovery import panel_training as training
 
 
 def _teacher(plan, key):
@@ -269,3 +270,54 @@ def test_selector_is_in_the_exclusions_of_all_teacher_roles():
     stats = nested.counts(plan)
     assert stats["shared_fit_pairs"] == allowed.SCANS * 7
     assert stats["naive_fit_pairs"] == allowed.SCANS * 12
+
+
+# Exercise the legacy in-place header mutation while NumPy still permits it.
+@pytest.mark.filterwarnings(
+    "ignore:Setting the shape on a NumPy array has been deprecated:DeprecationWarning"
+)
+def test_after_verification_a_cell_cannot_be_redirected_to_a_legal_global_teacher():
+    plan = nested.Plan()
+    scorer, issued, _ = _pipeline(plan)
+    kwargs = _arguments(plan, issued, 0, "fit")
+    # Previously, writing plan.cells here convinced the assembler to accept
+    # the signed (1,) diagonal tape instead of the required (0, 1) tape.
+    replacement = tuple(
+        replace(c, teacher=(1,)) if (c.receiver, c.target) == (0, 1) else c for c in plan.cells
+    )
+    with pytest.raises((AttributeError, TypeError)):
+        plan.cells = replacement
+    with pytest.raises((AttributeError, TypeError)):
+        plan._selectors = (1, 2, 3, 4, 0)
+    with pytest.raises((AttributeError, TypeError)):
+        scorer.columns = ("pmz", "seen")
+    with pytest.raises(TypeError):
+        scorer.teachers.models[(0, 1)] = scorer.teachers.models[(1,)]
+    for axis in ("pairs", "owners", "family", "assignment", "scan_fold"):
+        array = getattr(plan._a, axis)
+        with pytest.raises(ValueError):
+            array.flags.writeable = True
+        shape = array.shape
+        array.shape = (1, -1)
+        assert getattr(plan._a, axis).shape == shape
+    # Public rows and dictionaries are detached copies.
+    plan.targets(0, "fit")[1] = (1,)
+    plan.rows(1)[:] = 0
+    assert plan.targets(0, "fit")[1] == (0, 1)
+    global_part = issued[(1,), 1]
+    with pytest.raises(ValueError, match="wrong teacher"):
+        scorer.assemble(
+            **(
+                kwargs
+                | dict(
+                    parts=kwargs["parts"] | {1: global_part},
+                    expected_scores=kwargs["expected_scores"] | {1: global_part.sha256},
+                )
+            )
+        )
+    matrix = scorer.assemble(**kwargs)
+    with pytest.raises(TypeError):
+        matrix.parents["wrong"] = scorer.teachers.models[(1,)]
+    matrix.values.shape = (1, -1)
+    with pytest.raises(ValueError, match="changed matrix layout"):
+        matrix.for_step(0, training.Step("fit", 0, 0, spectra.TrainingSpectra()[1]))

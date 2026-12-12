@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import inspect
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
@@ -29,7 +30,7 @@ def _frozen(a):
     return np.frombuffer(a.tobytes(), dtype=a.dtype).reshape(a.shape)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class Scores:
     origin: str
     pairs: np.ndarray
@@ -40,7 +41,7 @@ class Scores:
         return _digest(self.origin, self.pairs, self.values)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class Matrix:
     receiver: int
     role: str
@@ -51,13 +52,28 @@ class Matrix:
     keys: np.ndarray | None
     parents: MappingProxyType
     sha256: str
+    _headers: tuple = field(init=False, repr=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "_headers", self._layout())
+
+    def _layout(self):
+        return tuple(
+            (a.shape, a.strides, a.dtype.str)
+            for a in (self.pairs, self.values, self.owners, self.counts, self.keys)
+            if a is not None
+        )
 
     def for_step(self, receiver: int, step: training.Step):
         """Align per-scan scores and one target per intact owner to a physical training step."""
         _require(
-            self.keys is not None and step.role == self.role and receiver == self.receiver,
+            type(receiver) is int
+            and self.keys is not None
+            and step.role == self.role
+            and receiver == self.receiver,
             "wrong training role or receiver",
         )
+        _require(self._layout() == self._headers, "changed matrix layout")
         b = step.batch
         index = np.searchsorted(self.pairs[:, 0], b.scan)
         _require(
@@ -84,8 +100,17 @@ def target_pin(plan: nested.Plan, receiver, role, owners, keys) -> str:
     return _digest([plan.sha256, receiver, role], owners, keys)
 
 
+@dataclass(frozen=True, slots=True, eq=False)
 class Features:
-    def __init__(self, teachers: nested.Teachers, *, producer: Path, score, columns: tuple[str, ...]):
+    teachers: nested.Teachers
+    producer: Path = field(kw_only=True)
+    score: Callable = field(kw_only=True)
+    columns: tuple[str, ...] = field(kw_only=True)
+    driver: str = field(init=False)
+    implementation: str = field(init=False)
+
+    def __post_init__(self):
+        columns = self.columns
         _require(
             type(columns) is tuple
             and columns
@@ -93,14 +118,12 @@ class Features:
             and len(set(columns)) == len(columns),
             "expected distinct feature names",
         )
-        self.teachers = teachers
-        self.producer = ancestry._path(producer)
-        self.driver = training._sha(self.producer)
-        source = inspect.getsourcefile(score)
+        object.__setattr__(self, "producer", ancestry._path(self.producer))
+        object.__setattr__(self, "driver", training._sha(self.producer))
+        source = inspect.getsourcefile(self.score)
         _require(source and training._sha(Path(source)) == self.driver, "different scoring implementation")
-        self._score = score
-        self.implementation = nested._hash([self.driver, score.__qualname__, training._sha(Path(__file__))])
-        self.columns = columns
+        implementation = nested._hash([self.driver, self.score.__qualname__, training._sha(Path(__file__))])
+        object.__setattr__(self, "implementation", implementation)
 
     def _check(self):
         self.teachers.check()
@@ -146,7 +169,7 @@ class Features:
         self._check()
         origin = self._origin(teacher, target)
         rows = self.teachers.plan.rows(target)
-        observed, values = self._score(self.teachers.models[teacher], _frozen(rows))
+        observed, values = self.score(self.teachers.models[teacher], _frozen(rows))
         self._check()
         part = Scores(origin, observed, values)
         self._validate(part, origin, rows)

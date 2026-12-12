@@ -43,3 +43,16 @@ The respective plan SHA-256 values are `d3a5885d8317c86f32961ea8df56adc5360a2e9f
 4. Assemble each receiver and role independently. The trusted target process supplies sorted unique TRAIN owner IDs, one canonical 14-byte key per owner and an independently published `target_pin`. Keep labels out of the scoring process and the receiver matrix. Preserve the matrix digest in the downstream training declaration. Merge all training and selection matrix parents, project `plan.ranker_rows`, and fit the ranker with `panel_inner.fit`. `Matrix.for_step` returns per-scan features and one key per intact owner. Verify the five fresh rankers before routing.
 
 The wrapper authenticates declared file inputs, recipes and row alignment. It cannot discover a scoring callback secretly reading labels, prove arbitrary feature semantics, or validate an answer table against a pin generated from the same changed table. A real fit needs independently trusted control pins, audited label-free adapters and active use of the nested path. Existing signed producers and consumers remain unchanged.
+
+### 2026-12-11 · Route mutation after verification
+
+Review identified a concrete defect in the 37877 revision. Reassigning a cached cell could redirect an outer training slot to a diagonal teacher while keeping that teacher's own score digest. The external per-receiver pin would have caught it, but assembly should reject the route independently. Add that exact regression and attempt to change the assignment arrays and scorer fields. Replace the cached routing graph with immutable selectors and byte-backed axes, derive each role from the original selectors and guard matrix headers during step alignment. Predict rejection and unchanged row totals. Repeat the targeted file and TRAIN counts under the same resource budget. Both plan digests will change because the source participates in them.
+
+37880 passed all 11 tests with warnings from deliberately setting NumPy array shapes. 37882 repeated the suite with that specific deprecation warning scoped out on the adversarial fixture, 11 passed, 1.565 CPU-s and .280 GiB RSS. Scoring and route definitions are frozen. Cells and target menus are derived separately from the same immutable selectors. Physical and family axes use fresh headers over immutable bytes. Producer mappings are read-only and the verifier rechecks their references. Attempting to change a matrix header aborts step alignment. A caller can still alter its own detached row list or callback state. Downstream users must explicitly carry the trusted matrix pins and all verified model parents into the ranker declaration.
+
+37883 verified the same 25 cells, 15 teachers and pair counts for both policies in .831 CPU-s and .262 GiB RSS. Use these plan digests in place of 37878.
+
+| Policy | Current plan SHA-256 |
+|---|---|
+| Fixed | `a635b0832480ca9054a0f75e5356bd12b99860e37757a28659e9767e94f083b0` |
+| Cyclic selection | `9894a6e6297f23e6cba69c437086d37c3776dc86a561b1282b1ed04607e7bfff` |

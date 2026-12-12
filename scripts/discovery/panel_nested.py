@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -95,8 +96,13 @@ class Plan:
             "need ordered outer splits",
         )
         a = inner._allocation()
-        axes = _Axes(a.pairs.tobytes(), a.owners.tobytes(), a.family.astype(np.intp, copy=False).tobytes(),
-                     a.assignment.tobytes(), a.scan_fold.tobytes())
+        axes = _Axes(
+            a.pairs.tobytes(),
+            a.owners.tobytes(),
+            a.family.astype(np.intp, copy=False).tobytes(),
+            a.assignment.tobytes(),
+            a.scan_fold.tobytes(),
+        )
         selectors = tuple(s.selection for s in splits)
         digest = _hash(
             dict(
@@ -223,7 +229,15 @@ class Plan:
             )
         _require(len(policies) == 1, "mixed teacher recipes")
         graph.unchanged()
-        return Teachers(self, models, MappingProxyType(pins), graph)
+        references = tuple(model.reference() for model in models.values())
+
+        def check():
+            graph.unchanged()
+            _require(
+                tuple(model.reference() for model in models.values()) == references, "changed teacher pin"
+            )
+
+        return Teachers(self, models, MappingProxyType(pins), check)
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,10 +245,7 @@ class Teachers:
     plan: Plan
     models: MappingProxyType
     pins: MappingProxyType
-    _graph: ancestry._Graph
-
-    def check(self):
-        self._graph.unchanged()
+    check: Callable[[], None] = field(repr=False)
 
 
 def counts(plan):
