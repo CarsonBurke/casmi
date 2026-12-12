@@ -9,8 +9,6 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import nnls
 
-from casmi import _moved
-
 TABLE = Path("tmp/t235_board_transfer_20261211/table.json")
 TABLE_HASH = "08df42f6d8a994464b3468d90d9a67e2a6e449f4d6c8e4d15d5062dc89428441"
 FAMILIES = {
@@ -62,7 +60,7 @@ MODELS = {
 def checked(path: Path, expected: str) -> Path:
     with path.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
-    if expected not in _moved.digests(path, digest):
+    if digest != expected:
         raise ValueError(f"protocol input changed: {path}")
     return path
 

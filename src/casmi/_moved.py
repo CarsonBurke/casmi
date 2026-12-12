@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib
 import importlib.abc
 import importlib.util
-import json
 import sys
 from pathlib import Path
 
@@ -109,28 +108,11 @@ MOVED: dict[str, str] = {
     "casmi.xgbrank": "casmi.pipeline.xgbrank",
 }
 
-DISCOVERY = "scripts.discovery"
-
-
-def _discovery(name: str) -> str | None:
-    head, _, stem = name.rpartition(".")
-    prefix = stem.split("_", 1)[0]
-    if head != DISCOVERY or prefix == stem or not prefix.isidentifier():
-        return None
-    return f"{DISCOVERY}.{prefix}.{stem}"
-
-
 def target(name: str) -> str | None:
     if name.startswith("casmi."):
         parts = name.split(".")
         for i in range(len(parts), 1, -1):
             if (new := MOVED.get(".".join(parts[:i]))) is not None:
-                return ".".join((new, *parts[i:]))
-        return None
-    if name.startswith(DISCOVERY + "."):
-        parts = name.split(".")
-        for i in range(len(parts), 2, -1):
-            if (new := _discovery(".".join(parts[:i]))) is not None:
                 return ".".join((new, *parts[i:]))
     return None
 
@@ -197,43 +179,11 @@ def former_paths(path: str) -> list[str]:
                 rest = parts[1 + len(new.split(".")):]
                 out.append("/".join(["src", *old.split("."), *rest]) if rest else "src/" + old.replace(".", "/") + ".py")
                 break
-    elif parts[:2] == ["scripts", "discovery"] and len(parts) == 4:
-        out.append(f"scripts/discovery/{parts[2]}.py" if parts[3] == "__init__.py" else f"scripts/discovery/{parts[3]}")
     elif parts[0] == "tests" and len(parts) == 3 and parts[2].startswith("test_"):
         out.append(f"tests/{parts[2]}")
     elif parts[:2] == ["docs", "history"] and len(parts) == 3:
         out.append(f"docs/{parts[2]}")
     return out
-
-
-_LEDGER: dict[str, dict] | None = None
-
-
-def recorded(path: Path | str, digest: str) -> tuple[str, str]:
-    global _LEDGER
-    root = Path(__file__).resolve().parents[2]
-    if _LEDGER is None:
-        ledger = root / "src/casmi/lab/layout-repin.json"
-        _LEDGER = {e["path"]: e for e in json.loads(ledger.read_text())} if ledger.is_file() else {}
-    try:
-        rel = Path(path).resolve().relative_to(root).as_posix()
-    except ValueError:
-        return str(path), digest
-    entry = _LEDGER.get(rel)
-    former = (former_paths(rel) or [rel])[0]
-    return former, entry["base_sha256"] if entry is not None and entry["sha256"] == digest else digest
-
-
-def digests(path: Path | str, digest: str) -> set[str]:
-    recorded(path, digest)
-    try:
-        rel = Path(path).resolve().relative_to(Path(__file__).resolve().parents[2]).as_posix()
-    except ValueError:
-        return {digest}
-    entry = (_LEDGER or {}).get(rel)
-    if entry is None or entry["sha256"] != digest:
-        return {digest}
-    return {digest, entry["base_sha256"], *entry.get("earlier", [])}
 
 
 def current_path(path: str) -> str | None:
@@ -244,9 +194,6 @@ def current_path(path: str) -> str | None:
         if new is None:
             return None
         return "src/" + new.replace(".", "/") + (".py" if parts[-1].endswith(".py") else "")
-    if parts[:2] == ["scripts", "discovery"] and len(parts) == 3 and parts[2].endswith(".py"):
-        new = _discovery(f"{DISCOVERY}.{parts[2].removesuffix('.py')}")
-        return new.replace(".", "/") + ".py" if new else None
     return None
 
 
@@ -258,10 +205,6 @@ def spellings(name: str) -> list[str]:
         for old, new in MOVED.items():
             if name == new or name.startswith(new + "."):
                 found.append(old + name[len(new):])
-        head, _, stem = name.rpartition(".")
-        group = head.rpartition(".")
-        if group[0] == DISCOVERY and stem.startswith(group[2] + "_"):
-            found.append(f"{DISCOVERY}.{stem}")
     return [f for f in dict.fromkeys(found) if f and f != name]
 
 
