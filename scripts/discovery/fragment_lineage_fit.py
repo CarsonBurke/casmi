@@ -10,11 +10,11 @@ import torch
 from casmi.inverse import fragment_lineage as model
 from casmi.inverse import fragment_lineage_features as features
 from casmi.inverse import withheld_ion
-from scripts.discovery import cleavage_fit, event_fit, route_training
+from scripts.discovery import cleavage_fit, event_fit, fragment_lineage_validate, route_training
 from scripts.discovery import cooperative_cleavage_fit as parent
 from scripts.discovery import fragment_lineage_table as linkage
 
-ROOT = linkage.project.ROOT
+ROOT = linkage.project.ROOT / "reader"
 MODULE = "scripts.discovery.fragment_lineage_fit"
 DRIVER = Path(__file__).resolve().relative_to(Path.cwd())
 ARMS = model.ARMS
@@ -36,6 +36,7 @@ def contract():
         inputs,
         model,
         features,
+        fragment_lineage_validate,
         withheld_ion,
         parent,
         linkage,
@@ -47,7 +48,9 @@ def contract():
 
 def training_table(stats):
     table = parent.training_table(stats)
-    return linkage.attach(table, "fit", epochs=EPOCHS, batch=BATCH)
+    linkage.attach(table, "fit", epochs=EPOCHS, batch=BATCH)
+    fragment_lineage_validate.check(table)
+    return table
 
 
 def assemble(table, rows, physical):

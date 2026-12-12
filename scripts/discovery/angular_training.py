@@ -16,8 +16,14 @@ def schedule(order, valid, *, profile):
     require(order.shape == valid.shape and order.ndim == 3, "mismatched owner schedule")
     shape = order.shape[:2]
     rates = angular.learning_rates(int(np.prod(shape))).reshape(shape)
-    keep = (slice(0, 2), slice(0, 48)) if profile else slice(None)
-    return tuple(path_device._upload(np.ascontiguousarray(x[keep])) for x in (order, valid, rates))
+
+    def upload(x):
+        if profile:
+            rest = x.shape[2:]
+            x = x.reshape(-1, *rest)[:96].reshape(2, 48, *rest)
+        return path_device._upload(np.ascontiguousarray(x))
+
+    return tuple(map(upload, (order, valid, rates)))
 
 
 def train(trial, table, targets, device, cap, arm, profile):
