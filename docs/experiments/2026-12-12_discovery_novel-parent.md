@@ -54,3 +54,17 @@ Project the raw 9,216-bit representation for fresh products and all skeletons. C
 [Product projection](../../data/tmp/discovery_novel_parent_20261212/product.json) 14122b0de5755bd7e0dea7ff4b27f2bdd6126e0e6a588dc9da20b7958e83b3da. 768,759 private proposals, 743,224 unique graphs and 7,946 exact equal prior drawings reused. All have skeletons. 4.52s load, 22.64s projection, 87.41 CPU-s, 1.96 GiB RSS and .79 GiB sampled anonymous.
 
 Issue Structure score on all private offers with the original checkpoint and measured encodings. Priority 2 mlq and gpuscope, 1 CPU, 3 GiB host, 5 GiB device, 28s cap. Forecast 10 GPU-s, .003 CPU-h, RSS 2.2 GiB, anonymous 1.4 GiB and device 3.0 GiB vs .001 CPU-h and 4s of checkpoint verification and sparse projection reads, ~.2s minimum 20 TFLOP on GPU, .85 GiB anonymous and 1.4 GiB device. Verify 256 individual product scores.
+
+### 2026-12-12 · 39317 and primary ordering
+
+[39317 score](../../data/tmp/discovery_novel_parent_20261212/score.json) 2bb25356222ae6ed0d671f1be21293b27b71d7cfe32e7271d5a1965c51562229. 768,759 complete offers. 256 direct comparisons, largest difference 7.63e−6. 2.35s load and 1.35s score. Process 8.76 CPU-s, RSS 1.82 GiB, anonymous 1.18 GiB, 2.49 GiB device. The transient stream retires after downstream receipt validation.
+
+The primary writer score is Structure on the complete graph plus measured log evidence on that final formula. It cannot use any answer-directed route or signal. Controls are Structure alone, then measured plus log of the sum of reciprocal numbers of distinct graphs under each contributing parent and displacement. This last quantity weights ambiguous edits less than edits with few destinations. It uses beam support only. Suppress exactly equal drawings on the visible representative inventory under each role. Resolve graph-digest collisions before suppressing. Preserve aliases until actual export and recheck surviving prefix conflicts by exact metric identity. No outcome reads before primary and neighborhood arms are issued.
+
+Two role and symmetry fixtures under CPUjob 1 CPU 3 GiB 26s, .002 CPU-h, .75 GiB RSS vs .001 CPU-h, .45 GiB minimum. Primary scoring CPUjob 2 CPUs 4 GiB 67s, .008 CPU-h and 2.8 GiB RSS, 1.5 GiB anonymous vs .003 CPU-h and .75 GiB for authenticated reads, one scan of drawing identities, portable native-block verification and the fixed score transforms.
+
+### 2026-12-12 · 39346 and 39352
+
+39346 passed two role-visibility and support fixtures in .79s, .11 GiB anonymous. [39352 base](../../data/tmp/discovery_novel_parent_20261212/base.json) 106f78d020c567485e03a132bb4c0e7cf12e1df97f06ab46055184a1662de006. Verified 8,957 distinct catalogue contacts by exact certificate, excluding 9,107 placements under visibility masks. Of 759,652 active private offers 3,774 have multiple parent contacts. Original 16 support 449,334, next eight natural-product equations support 282,710, spectral anchors 28,373, overlapping. 14.32 CPU-s, 1.63 GiB RSS, .88 GiB anonymous.
+
+[Additional density assay](2026-12-12_discovery_novel-density.md) will use only signed primary top-25 novel drawings. Also evaluate the independent frozen 39356 counterfactual site support on the same proposals. Compare 8 times the mean centered evidence across permissible parent paths to the reversed-orientation control with exactly the same multiplier. Add coverage and maximum variants as diagnostics. Keep raw Structure and the measured primary fixed and never tune on the grade.

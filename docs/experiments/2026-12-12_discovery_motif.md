@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: motif
-status: running
-result: unknown
+status: completed
+result: "Conditional motif objective on 18,038 supplied +.00062 [−.00335,+.00460], 1,438 raw −.00293 [−.01541,+.00956]. Marginal bit gain +79.39 nats but formula log loss rose .0677 on 1,310 admitted."
 topics: inverse, training-recipe, retrieval-recall, dev-panels, eval-protocol
 code: scripts/discovery/motif_bank.py, scripts/discovery/motif_fit.py, src/casmi/inverse/motif.py
 scratch: data/tmp/discovery_motif_20261212/
@@ -95,3 +95,62 @@ Lower bound from 39224 ~82.8s for two full projections of 57.14M distinct rows p
 39265 twelve tests passed, including displacement attribution for absent and pruned candidates. 39252 issued the two independent [native price rows](../../data/tmp/discovery_motif_20261212/raw/issue/scores.json) f3b554eea19344efcb42402d9d3c1e01ed4af815bfa94f0a2d3d23eab6637e2f in one 83.40 s sweep over 57,144,709 physical IDs, including 77.12s overlapped host read and wait. 142.53 CPU-s, RSS 3.04 GiB, anonymous 2.25, 3.35 GiB CUDA allocated and 4.50 reserved.
 
 Search for motif supervision and displacement found no direct conditional-bit check on the two newly issued predictors. In addition to raw retrieval, evaluate the exact quantity motivating this update on the previously opened 1,310 admitted structures from [39071](2026-12-12_discovery_observed-anatomy.md). Compare the signed FIT baseline with each new arm on full-scale conditional bit likelihood above empirical alternative frequencies, and the derivative at zero scale. Every physical group with the same roster in 39143 can reuse those counts. Read any additional accepted rows from the original compressed asset. A gain from reducing overconfidence can occur without improved raw rank. Compare also direction normalized as in explicit production scoring and the fraction of nonpositive slopes. Expect conditional improves G_f(1) on NP by >100 nats and balanced improves by at least 30. Expect normalized direction to improve by <20% relative on NP and the other controls. CPU only after raw precommit and grade. Reuse the 39071 measured path, 39143 known group counts and opened targets. No feedback to scoring. Estimate 19–49 CPU-s, .0137 CPU-h, 2.8 GiB RSS, 1.8 anonymous, cpujob 3 CPUs 4G limit 71s. Floor 39016 projection and answer gather plus two extra weight loads and sparse aggregate count, ~.6 GiB imports and .4 GiB model, 255 GFLOP per model at most.
+
+### 2026-12-12 · Prospective grade after prefix lock
+
+39277 [ordered 128](../../data/tmp/discovery_motif_20261212/raw/order/receipt.json) 7cd81a78954285c74b07e2ab0fddcd88c3488e3fcd9c6146146c1f7b5b332f0b committed 180,580 physical addresses for each arm with no duplicate corrections. 8.41 CPU-s, 3.16 GiB RSS and 1.22 GiB anonymous. 39279 [grade](../../data/tmp/discovery_motif_20261212/raw/grade.json) c7c80ef6b9cbff64d11a042056a79917c4092d24bed47ef0fa6cbef4fcfba138, 12.70 CPU-s, 2.85 GiB RSS and 1.26 GiB anonymous. [Outcomes](../../data/tmp/discovery_motif_20261212/raw/outcomes.npz) preserve every owner's raw and within-formula rank, paired credit and eligibility masks. Zero raw rank means no address in the 128. Within-formula ranks run over the entire admitted group. All reports include every owner in the indicated subset. The primary 1,438 include 26 empty menus. 89 absent structures and 39 physically unoffered leave 1,310 admitted answers.
+
+| Population | Owners | Raw Structure / Conditional / Balanced | Within admitted answer formula, same order |
+|---|---:|---|---|
+| All | 1,438 | .37719 / .37426 / .37853 | .40577 / .40946 / .40916 |
+| No processing contact | 1,430 | .37754 / .37471 / .37888 | .40628 / .41007 / .40968 |
+| Also no historical family | 1,367 | .38797 / .38483 / .39026 | .41627 / .41831 / .42060 |
+| Enveda NP | 38 | .07409 / .04615 / .06533 | .11857 / .14656 / .11216 |
+| Enveda-180 | 700 | .61060 / .60334 / .61371 | .61697 / .61193 / .61959 |
+| GNPS | 400 | .18510 / .17417 / .18401 | .23304 / .23437 / .24064 |
+| MassBank | 300 | .12707 / .14810 / .12882 | .17964 / .20377 / .18046 |
+| At least four O | 378 | .18977 / .18200 / .18661 | .24620 / .24283 / .23850 |
+| No N | 123 | .05147 / .06199 / .05636 | .10456 / .11071 / .12065 |
+| Both | 94 | .03907 / .03982 / .03600 | .08321 / .07983 / .08971 |
+| One acquisition | 210 | .17179 / .15972 / .16760 | .21166 / .20734 / .21948 |
+
+Raw changes −.00293 [−.01541,+.00956] and +.00135 [−.00951,+.01221] bracket forecasts −.004 and +.003. Within changes +.00369 [−.00891,+.01630] and +.00339 [−.00769,+.01447]. Neither resolves an improvement. No-N conditional Δ+.01053 [−.01264,+.03369]. Balanced NP within-formula change −.00641 misses the direction of the +.011 forecast. The supplied single-acquisition gain did not transfer here. Small, overlapping groups remain exploratory.
+
+| Depth | Raw count Structure / Conditional / Balanced | Same-formula count | Lost to other formulas |
+|---:|---|---|---|
+| 1 | 420 / 410 / 422 | 446 / 450 / 452 | 26 / 40 / 30 |
+| 5 | 673 / 686 / 685 | 741 / 745 / 742 | 68 / 59 / 57 |
+| 25 | 904 / 904 / 909 | 1,002 / 1,006 / 1,009 | 98 / 102 / 100 |
+| 64 | 1,009 / 1,001 / 998 | 1,107 / 1,106 / 1,099 | 98 / 105 / 101 |
+| 128 | 1,072 / 1,063 / 1,070 | 1,161 / 1,178 / 1,170 | 89 / 115 / 100 |
+
+Conditional promoted 63 firsts and lost 73, with 53 top-25 promotions and 53 demotions. Balanced promoted 56 firsts and lost 54, with 48 top-25 promotions and 43 demotions. Some additional same-formula success was consumed by inter-formula mistakes. These count differences cannot isolate an offset or calibration defect alone.
+
+### 2026-12-12 · Did the auxiliary task actually improve?
+
+39318 fourteen fixtures passed, .50 GiB anonymous. 39324 [diagnostic](../../data/tmp/discovery_motif_20261212/raw/forensic.json) 3be0be14512934efc91acb9978f7e06f683d7db4b46187fa778eb623c427f027 reproduced prior slopes and gains on all offered source subsets. Exact FIT matches covered 720 groups and 4,004,381 of 4,514,841 rows. The other 510,460 and all labelled bits came from the original compressed bank. 27.81 CPU-s, 2.36 GiB RSS and 1.24 GiB anonymous.
+
+Direction here is 40 × x·(y−p) / (‖x‖ sqrt(number of set target bits)). This compares the target with the average representative at the same target length. Actual scoring divides each competitor by its own length and includes the separate latent. Fixed power is the fraction of ‖x‖² on coordinates constant across that answer's formula. G is the sum of independent Bernoulli log-likelihood changes relative to logit(p). The overlapping coordinates make its units unsuitable for interpreting as a molecule log likelihood.
+
+| Admitted | Owners | G at full scale, original / conditional / balanced | Direction | Nonpositive slopes | Fixed power |
+|---|---:|---|---|---|---|
+| All | 1,310 | −130.11 / −50.72 / −87.71 | 2.689 / 3.018 / 2.806 | 120 / 104 / 115 | .241 / .200 / .224 |
+| Enveda NP | 38 | −479.07 / −241.22 / −362.75 | .717 / 1.046 / .739 | 11 / 12 / 12 | .330 / .299 / .319 |
+| Enveda-180 | 670 | 24.59 / 63.79 / 45.35 | 3.881 / 4.320 / 4.045 | 11 / 11 / 10 | .138 / .088 / .117 |
+| GNPS | 347 | −304.08 / −169.50 / −229.19 | 1.649 / 1.801 / 1.704 | 45 / 44 / 45 | .289 / .264 / .280 |
+| MassBank | 255 | −247.83 / −161.55 / −203.80 | 1.269 / 1.544 / 1.360 | 53 / 37 / 48 | .431 / .391 / .414 |
+| No N | 101 | −340.11 / −212.29 / −268.47 | .656 / .623 / .594 | 26 / 29 / 28 | .550 / .518 / .537 |
+| At least four O | 329 | −347.77 / −187.55 / −259.24 | 1.450 / 1.651 / 1.520 | 72 / 66 / 76 | .352 / .335 / .345 |
+| Both | 79 | −383.04 / −235.02 / −298.43 | .649 / .583 / .583 | 19 / 23 / 24 | .522 / .495 / .510 |
+
+The conditional G change +79.39 [+70.28,+88.50] and balanced +42.40 [+36.84,+47.96] are resolved across the two contrasts. At one-quarter scale they shrink to +5.07 and +3.19, with all means positive. Query norm fell from 270.09 to 235.72 / 262.25. Unnormalized slope changed from 308.00 to 301.19 / 312.40. On NP, conditional +237.85 [+110.09,+365.60] and balanced +116.32 [+55.38,+177.25] exceeded predicted lift, with +205.84 / +105.45 from the pair channel alone. NP direction for conditional rose 46%, exceeding forecast, with Δ+.329 [−.259,+.916]. Absolute target power on the explicit channel dropped from 2.714 to −.783 / 1.409. No-N means still spend over half of squared residual on coordinates unable to distinguish members of the admitted group. Some of these coordinates could legitimately distinguish formulas. Better marginal calibration, especially on atom pairs, does not establish superior discrimination of plausible competing structures.
+
+### 2026-12-12 · Check the categorical likelihood consequence
+
+Records search found [39283/84](2026-12-12_discovery_observed-path-mass.md) breaking conditional and formula terms apart on a different model's final retained candidates. Here all native prices and the prior policy are already frozen. Decompose the exact evidence-policy catalogue log loss on all 1,310 existing admitted targets. No reordering, coefficient selection or new decision. For each formula sum exp(score) over its whole inventory. Add log prior minus log count to its log partition. Formula loss is log total partition less this true group mass. Structure loss is its native log partition less the native target. Their sum is the direct target loss. Also report derivative of log probability when varying the native scale around one. Positive means more native scale would improve log score locally, holding all precursor terms fixed. Expect conditional structure Δ−.03 nats and formula Δ+.10, balanced −.01/+.03 with high uncertainty. If structural loss also rises, calibration lift did not transfer to exact categorical likelihood even with the formula supplied. CPU via cpujob 2 CPUs 5G limit 48s, 8–20 CPU-s (.0056 CPU-h), 3.2 GiB RSS and 1.5 anonymous vs floor of 2 GB score access, ~.5 GiB imports and one streaming exponential reduction per model and existing incidence. Isolated CPU fixtures under the earlier 2 CPU 3G budget.
+
+### 2026-12-12 · Marginal gains and catalogue likelihood diverge
+
+39359 sixteen fixtures passed including finite-difference gradients and a suppressed answer branch 1,000 logits below a rival. [39361](../../data/tmp/discovery_motif_20261212/raw/categorical.json) a54022c005007954d90caa61acce5285c10ca0018be9930bf6b5aaeda5773d1b took 6.94 CPU-s, 3.44 GiB RSS and 1.14 anonymous. Across 1,310 admitted answers, Structure, conditional and balanced within-formula losses were 3.4311 / 3.4028 / 3.4344 nats. Changes −.0282 [−.0900,+.0336] and +.0034 [−.0488,+.0556] are unresolved. Formula loss .5137 / .5814 / .5283 changed +.0677 [+.0383,+.0970] and +.0146 [−.0053,+.0347]. Total 3.9447 / 3.9842 / 3.9628. Thus conditional's small apparent within-formula gains are smaller than the demonstrated formula calibration penalty. The 101 admitted no-N owners moved 5.8615→5.7785 within formula and 1.1916→1.3751 on formula. NP 38 within-formula loss moved 5.5657→5.6214 despite the earlier measured +237.85 nats of marginal lift. These are separate objectives.
+
+The mean derivative of target log probability vs native scale at deployment was −.811 / −.761 / −.787. Original reader derivatives by source were +.128 Enveda-180, −2.838 NP, −1.401 GNPS and −2.174 MassBank. For no-N the derivative was −3.169 (−2.757 within formula). The mean calibrations differ strongly by population. This would motivate explicit uncertainty from the observed acquisition and chemistry. Adjusting a common scale cannot change within-formula order. The substantive unresolved need remains evidence for the differences among plausible structures and branch-aware supervision of alternative formulas. No checkpoint promoted, no new policy selected, no leaderboard estimate.

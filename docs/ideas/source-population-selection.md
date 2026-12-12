@@ -1,0 +1,28 @@
+---
+idea: source-population-selection
+title: Infer an acquisition population from chemistry shared across catalogued and unwritten structures
+status: open
+since: 2026-12-12
+pitch: Learn which natural-product chemistry a sample can plausibly come from without exposing the membership of the candidate itself, then use it on every structure.
+topics: catalogue-prior, np-chemistry, generation
+---
+
+# Infer an acquisition population from chemistry shared across catalogued and unwritten structures
+
+## Claim
+
+The physically relevant prior is the chance that each structure could be selected for the measurement in front of us. Candidate names, registry count and literature reports are observations of that selection process. Newly isolated and written structures have none. Draw a sample from each chemically different public population, protect the measurement families, and estimate the distribution change from catalogue coverage to likely acquisition at common mass, precursor and nuisance conditions. Separate the abundance of the formula from how plausible each isomer would be. Teach motifs and formula conservation to explain the population differences on their own, and let censored or missing labels in any archive compete on the same basis. Integrate over uncertainty about which population was actually measured. Give the generator this same structural criterion when selecting parents and finishing a graph.
+
+## Attempts
+
+### 2026-12-12: Public structure-only sample
+
+[Sampling](../experiments/2026-12-12_discovery_selection-sample.md) measures how much matched public contrast survives global visibility exclusions before morphology or prior fitting.
+
+Failure locus: pending
+
+### 2026-12-12: Put prior probability on the structure before observing a spectrum
+
+[Selection prior](../experiments/2026-12-12_discovery_selection-prior.md) treats complete physical and curated registries as different sample distributions and tests their implications within and across formulas on fixed offered keys.
+
+Failure locus: pending

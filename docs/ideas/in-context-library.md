@@ -115,3 +115,21 @@ Failure locus: negatives. The prevalence and similarity of nonidentical close is
 [Counterfactual placement](../experiments/2026-12-12_discovery_analog-counterfactual.md) asks which unmeasured catalogue fragments would preserve their ion mass, and which would shift, if an edit occurred at a particular atom. State both orientations once per precursor equation and share actual peak assignments across every attachment.
 
 Failure locus: pending
+
+### 2026-12-12: Parent-bridge intervention at all legal placements
+
+[39356 and 39374](../experiments/2026-12-12_discovery_analog-counterfactual.md) expand measurable position support to 30,696 parent equations. The inherited mechanism reproduces seven operations' independently matched child coverage within 3.30e−8. The weaker lower bound misses support on 250/512 sampled ring openings.
+
+Failure locus: inputs. A previously cyclic bond may become an ordinary bridge once an adjacent ring bond disappears. That new event was unavailable in the parent representation.
+
+### 2026-12-12: Recover newly exposed fragment routes
+
+[Child completion](../experiments/2026-12-12_discovery_analog-all-child.md) inherits all valid single-edit placement witnesses and projects only the missing newly exposed cut opportunities into the same carrier-conditional observation model.
+
+Failure locus: pending
+
+### 2026-12-12: Complete the exposure after an edit
+
+[39402](../experiments/2026-12-12_discovery_analog-all-child.md) recovers new coverage on 50.41% of ring openings and 3.84% of attachments. The added support resolves 623 more sets, collapses 18 and leaves the rest equally distinguishable by whether score variation is positive.
+
+Failure locus: comparison, inputs. Fragment availability differs strongly by operation. Whether a newly matched peak resolves the correct edit requires independent measurement.

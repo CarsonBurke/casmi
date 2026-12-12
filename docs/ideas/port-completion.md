@@ -67,3 +67,11 @@ Failure locus: inputs
 [39166](../experiments/2026-12-12_discovery_rel-raw-hazard.md) retained 94 of 103 generated historical and 17 of 18 prospective absent keys in the pre-physical menu. Measuring the same isotope-aware carrier evidence as catalogue entries gave 35 and 4 firsts among written structures, but only 5 and 1 in mixed competition under measured TRAIN odds. The latter added .00892 historical mixture, .00060 prospective within uncertainty. .15 odds lost .00609 prospective. The unindexed decision still loses firsts and is sensitive to source prevalence.
 
 Failure locus: objective
+
+### 2026-12-12: Match generated and catalogue assignments through two cleavages
+
+[Matched K2](../experiments/2026-12-12_discovery_rel-raw-k2.md) increased historical 85/15 by .01153 and prospective .00211 using free physical updates after calibrated TRAIN source odds. Corresponding canonical exposures were held fixed. 76/94 retained historical masked and 14/17 naturally absent were paid.
+
+Failure locus: 15 of 97 NP admitted, none first overall. Comparing only retained answers costs 71.96 historical RR to isomers within the same formula versus .42 to other formulae. Proposal recall and within-formula discrimination remain separate constraints.
+
+Failure locus: inputs

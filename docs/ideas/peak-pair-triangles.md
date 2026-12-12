@@ -40,3 +40,9 @@ Failure locus: pending
 The [directed event reader](../experiments/2026-12-12_discovery_cleavage-reader.md) gained .00409 [.00218,.00600] paired over single on 18,038 supplied-composition searches, with .00285 among owners whose rivals cover exactly the same observed peaks. Of the 2,490 rescues over the nonphysical transfer offset, only 115 displaced equal-coverage rivals.
 
 Failure locus: inputs. Only one-bond separations were represented. Competing equal signatures and historical natural products motivate higher-order fragments and chemical context across multiple roots.
+
+### 2026-12-12: Signed interactions through shared boundaries
+
+[Withheld ion](../experiments/2026-12-12_discovery_withheld-ion.md) retains a relation among all assignments of K1 and K2 through common endpoints, removes direct self-messages, compares with within-candidate sharing.
+
+Failure locus: pending

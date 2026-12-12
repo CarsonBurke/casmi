@@ -22,3 +22,9 @@ A tractable case admits one partner from the same eligibility class. With first 
 [Path opportunity](../experiments/2026-12-12_discovery_path-opportunity.md) tests two waiting-time distributions directly in the likelihood of the independent second-boundary reader. The first approximation uses all other bridges as eligible on a chain, and other ring edges in the same equivalence class for an arc.
 
 Failure locus: pending
+
+### 2026-12-12: Independent two-boundary reader
+
+[39347/48](../experiments/2026-12-12_discovery_path-opportunity.md) measured prospective/history mixture RR gains +.00058/+.00012 for fixed observation time, +.00265/−.00042 with exponential stopping, all simultaneous intervals including zero. Exponential stopping gave +.0256 on the 38 prospective NP examples (+.0195 with prior formula mass fixed) but −.0077 on the 79 heavy historical owners. Primary opportunity mispricing dominates those heavy historical firsts lost after introducing K2. On 16 retained prospective NP misses the primary share is balanced, chains and rings disfavor the answer by 1.80 and 3.38 score units.
+
+Failure locus: implementation. The decomposition keeps a frozen first hazard and lets any bridge on a chain compete with every other bridge, irrespective of survivor, charge, energy or detection. This simple attenuation is small where the primary hazard itself is mispriced. A competition model should distinguish branch survival from the rate of the original event.

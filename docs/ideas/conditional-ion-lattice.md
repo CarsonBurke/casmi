@@ -50,3 +50,9 @@ Failure locus: pending
 [39233](../experiments/2026-12-12_discovery_composition-fallback.md) offered 8/8 dimer answers. Only 2/8 reached the first 128 after a charge partition changed the loss reference, and one reached first. Four double-charge-only structures were absent from the physical inventory. There are no dimer-only visible unlabelled queries in the 400. The unchanged model has no training exposure to the relation between a cluster and its dissociated products.
 
 Failure locus: inputs
+
+### 2026-12-12: Held family product evidence before structural learning
+
+[Products crossfit](../experiments/2026-12-12_discovery_products-crossfit.md) refits conserved product evidence on exact family complements, including future extended physical root menus at inference.
+
+Failure locus: pending

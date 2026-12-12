@@ -49,3 +49,15 @@ Failure locus: pending
 [Path opportunity](../experiments/2026-12-12_discovery_path-opportunity.md) extends the fixed electronics of the likelihood to posterior uncertainty over primary vs secondary activity in the independent reader.
 
 Failure locus: pending
+
+### 2026-12-12: Integrated hazard on observed products
+
+[39259/80](../experiments/2026-12-12_discovery_products-opportunity.md) measured a saturated exposure effect of +.00526 prospective and +.00444 historical vs the earlier paired physical head, but +.00025 and −.00025 vs a trained smooth hazard. Common activity uncertainty lowered its scores .00477/.00463. Targets above and below rival cut counts move oppositely. Erasing local environment cost about .021 independently on either rates or marks prospectively.
+
+Failure locus: objective. The learned K1 likelihood already adjusts for a large part of candidate-specific absence. A shared uncertainty prior still misses acquisition variation and the direction of errors varies with topology.
+
+### 2026-12-12: Where activity pays in K2
+
+[39347/48](../experiments/2026-12-12_discovery_path-opportunity.md) measured +.00836 historical mixture for common activity integration and −.00126 prospective. Holding prior formula mass fixed reduces the historical improvement to −.00152. Historical heavy NLL for the correct formula falls from 1.670 to .844, with conditional structure NLL 1.821→1.691. Five of seven lost heavy firsts chose the wrong formula.
+
+Failure locus: training-signal. A model trained mainly among near isomers can learn conditional structure evidence with poorly calibrated overall activity across chemically dissimilar formulas. Train activity and paths with both kinds of alternatives.

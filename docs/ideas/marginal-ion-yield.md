@@ -20,3 +20,9 @@ The number of physically allowed ways to make a product and the fraction of obse
 [Yield reader](../experiments/2026-12-12_discovery_yield-reader.md) learns the measured response to multiple paths, latent yield, and repeated marks across one bundle of scans.
 
 Failure locus: pending
+
+### 2026-12-12: Conditional gains and formula losses
+
+[39313–14 and 39338–39](../experiments/2026-12-12_discovery_yield-reader.md) improved supplied order and upstream NLL. Historical 550+ structure NLL fell by .161 but wrong-formula NLL rose by .578. The heavy loss remained. Under the fitted objective there are no alternative compositions at training time. This implementation cannot directly supervise cross-formula evidence.
+
+Failure locus: negatives

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: products-opportunity
-status: running
-result: unknown
+status: completed
+result: "39259/80 products-128. Prospective 1438 environment .69644, saturated exposure +.00025 simultaneous 95% [−.00758,+.00808], active-efficiency mix −.00477. Historical 845 mixed .46284, −.00025 and −.00463. Removing same-side feedback costs .04974/.03088."
 topics: inverse, architecture, eval-protocol, dev-panels
 code: scripts/discovery/products_opportunity.py, scripts/discovery/products_opportunity_grade.py, tests/test_discovery_products_opportunity.py
 scratch: data/tmp/discovery_products_opportunity_20261212/
@@ -32,3 +32,35 @@ Historical grade sealed `faeb0e825656d718f60b3d7a2037b3d09c04a93c26871c51dffc2f1
 ### 2026-12-12 · Diagnostic arithmetic correction
 
 39270 could not import a repository module from the scratch path. 39272 same check from repository root. Original exposure calculus FP64 differed by .056771 per measured peak on one eight-tuple row (651). Learned weights reconstruct a total 13.69515 in FP64 vs 13.23876 from the released feature implementation, 13.24098 in explicit BF16 and 13.24098 on the issued GPU. Max per-peak deviation when using the published FP32 physical features on both roles .001255/.001032, BF16 3.18e−7/2.85e−5. 5.81 process CPU-s, 1.22 GiB RSS and .64 GiB anonymous. Keep the same .03 fail-closed guard and change the exposure diagnostic's physical coordinates to FP32 exactly as issued. The strict threshold on |loss| < .03 must have the same precision as the stored losses. Historical grade and all scores stay fixed. Grader SHA before the one-line diagnostic change `8f7f557f0467c134c71c4a9b1f36eac8710c07798617db784dd6dd9abe82ab6b`, reproducible with `x = peaks.astype(float)` in place of `x = peaks.astype(np.float32, copy=False)`.
+
+### 2026-12-12 · 39259/80 rates, marks and opportunity
+
+[Historical](../../data/tmp/discovery_products_opportunity_20261212/grade/history/report.json) and [prospective](../../data/tmp/discovery_products_opportunity_20261212/grade/prospective/report.json) grades retained 519/845 and 1,233/1,438 answers respectively. Prospective grade SHA-256 `e902d7779309e4715009e5e618bc034038d9f2d18041922f8fe1de7702323c51`. Re-evaluating the original model changed zero target ranks. The prospective calculation used 12.84 process CPU-s, 8.75 after imports, 3.06 GiB RSS and 1.43 GiB sampled anonymous. [Signed issuer](../../data/tmp/discovery_products_opportunity_20261212/release.json) includes the weights and transformation commitments.
+
+Absolute reciprocal rank at 25 is .696445 prospective and .462836 on the historical .85 member/.15 masked mixture. Exposed developments may overlap. Each delta below is against the corresponding environment baseline except where marked. Intervals are simultaneous family-bootstrap 95% within each role.
+
+| Intervention | 1,438 prospective | 845 historical mixture |
+|---|---:|---:|
+| Previous paired reader | −.02000 [−.03262,−.00738] | −.01354 [−.03164,+.00455] |
+| Saturated exposure vs paired | +.00526 [−.00200,+.01252] | +.00444 [−.00381,+.01270] |
+| Saturated exposure vs environment | +.00025 [−.00758,+.00808] | −.00025 [−.01531,+.01482] |
+| Integrate acquisition efficiency | −.00477 [−.01170,+.00215] | −.00463 [−.01728,+.00802] |
+| Integrate after tempering | −.00262 [−.00849,+.00325] | −.00296 [−.01478,+.00886] |
+| Common activity prior | −.01105 [−.02020,−.00190] | −.00772 [−.02538,+.00995] |
+| No environment on event rate | −.02147 [−.03409,−.00885] | −.01228 [−.03040,+.00583] |
+| No environment on emission mark | −.02111 [−.03322,−.00900] | −.00579 [−.01943,+.00786] |
+| Suppress same-side feedback | −.04974 [−.06652,−.03296] | −.03088 [−.05266,−.00911] |
+| Suppress other-side feedback | −.00266 [−.00723,+.00192] | −.00082 [−.00482,+.00319] |
+| Set all residuals to ideal | −.02985 [−.04268,−.01701] | −.04690 [−.07398,−.01983] |
+| Remove shifted H assignments | −.18805 [−.21770,−.15840] | −.15146 [−.19241,−.11051] |
+| Keep shifts but erase H marks | −.02157 [−.03327,−.00987] | −.00953 [−.02193,+.00287] |
+| Erase foreground for ≤10% peer support | −.09135 [−.11354,−.06917] | −.05502 [−.08356,−.02647] |
+| Downweight duplicate measurements on both terms | −.02905 [−.04224,−.01586] | −.00693 [−.02047,+.00661] |
+
+The acquisition-efficiency forecast was wrong. Reached NLL rises 1.084→1.108 prospective and 2.456→2.643 history. A higher common prior also hurts. Erasing chemical environment from either rate or assignment context costs about the same prospectively. Uniform redistribution of a candidate’s learned rate costs .02811, a constant emission ratio costs .06519. Setting CE to 40 in assignment marks gives −.00377/+.00385, replacing intensity there with a typical value +.00095/+.00064. These last checks retain the original per-ion exposure pathway. They do not erase the acquisition.
+
+The [weight read](../../scripts/discovery/products_opportunity.py) measures root H and aromatic-column norms 2.39/2.25, aromatic near-bond environment 3.77, and mark H, direct-error and loss-reliability norms 2.91/1.33/1.31. Such norms are input-scale dependent. The expected per-ion weight in the prospective data is 1.949 for precursor-like ions vs 1.257 elsewhere and .899 for negative vs 1.347 for positive. Partial derivatives of the continuous rule at actual inputs average +.643 for the precursor indicator, −.735 per unit fractional loss mass defect, +.324 for square root relative intensity and −.089 for normalized CE. Holding other columns fixed is a sensitivity diagnostic. Several of these coordinates cannot vary independently in nature.
+
+The forecast that excessive cuts of a rival explain most NP losses was wrong. On NP250 the environment reader misses first on 44/93 retained, 36 within the same formula, five to a rival with at least five extra cuts. Mean true-minus-leader score is −5.33 with −1.87 upstream, −3.79 foreground evidence and +.33 lower absence charge. It covers 3.75 fewer peaks. In prospective NP the 17/37 errors include 13 same-formula and three five-extra-cut rivals. The averages are −1.43 upstream, −4.27 foreground and +1.42 lower absence. The 11 C2 NP decisions reversed from correct paired to wrong environment have +.18 covered peaks, −1.15 foreground and +1.51 extra absence charge. This latter contrast suggests a mispricing channel even though mean errors also lose coverage.
+
+For targets at least five cuts above the menu median, saturated exposure raises RR .7383→.7676 and .7177→.7638 (47 and 41). Five below the median it lowers RR .6166→.5902 and .5703→.5366 (58 and 65). Selecting only precise final assignments changes prospective NP by +.0315, NP250 by +.0141 and heavy historical by −.0237. These small, answer-conditioned contrasts do not pick a policy. A correction keyed only on global cut abundance can exchange errors between chemically different targets. [Two-boundary results](2026-12-12_discovery_path-opportunity.md) distinguish the opportunity pressure of a broader assignment space.

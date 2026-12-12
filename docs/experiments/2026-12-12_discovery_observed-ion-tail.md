@@ -2,7 +2,7 @@
 date: 2026-12-12
 line: discovery
 arm: observed-ion-tail
-status: running
+status: completed
 result: "39254. 96 slots retain 13,448/88,289 historical and 79,212/830,750 prospective reciprocal pairs, 1,252,477/10,196,814 on TRAIN receiver. Both ends missing on 65,989/686,517/8,103,655 pairs."
 topics: inverse, architecture, dev-panels
 code: scripts/discovery/observed_ion_tail.py, scripts/discovery/observed_ion_tail_issue.py
@@ -38,3 +38,14 @@ Build one increment per extra 96 observed occurrences, preserving each member's 
 39299 exposed that the reference `modal.condition` moves active slots to the left after a new profile split, while the incremental reader must keep the original column. Restore the reference span counts before comparison. 39302 passed omitted-scan splitting, reassignment, per-profile K1 and K2 parity, empty extra and retained substitution checks, 4 s and .45 GB anonymous. 39309 on 192 virtual pages per role observed 1,334,483 / 1,513,864 slot-peak opportunities with 109,833 / 78,499 K1 and 1,491,065 / 752,541 K2 events. The complete history/prospective tapes contain 5,963/21,347 virtual pages (3,658/14,464 acquisition pages), exactly 41,075,526/170,023,168 added opportunities. 11.28 CPU-s and 1.91 GiB mapped RSS, 1.39 GiB anonymous. Added events project to ~130M K2, ~12M K1. Each profile of 64 takes .11–.32 CPU-s warm.
 
 Publish signed products append only via cpujob 4 workers 5 GiB 116 s, bounded two blocks per worker. Expect .024 CPU-h, 2.8 GiB RSS and 1.9 GiB anonymous vs minimum .014 CPU-h for authenticated input reads + measured warm physical matching and 1.25 GiB resident inputs/compiled runtime. Include cross-page reciprocal witness orientation, candidate-level exposures and new unique support. Keep the existing K1 and K2 releases unchanged. Verify the sparse reader on a signed first additional page and scattered row set with CPU-only 2 workers, 4 GiB, 58 s, estimated .006 CPU-h, 2.6 GiB RSS, 1.65 GiB anonymous vs .003 CPU-h 1.2 GiB minimum for opening and hashing the inputs.
+
+### 2026-12-12 · All raw products increments
+
+[39332 products append](../../data/tmp/discovery_observed_ion_tail_20261212/increment/receipt.json), 74252a21, verified by 39355. Original owner and slot columns remained stable for every additional ion, including the 22 new scans. No actual carrier split was needed. Stored 443,623,195 and 1,066,432,555 bytes. 69.07 CPU-s, 27s wall, 2.22 GiB mapped RSS and 1.62 GiB anonymous. [39355 verified index and compacted support](../../scripts/discovery/observed_ion_pages_verify.py), direct reprojection of sparse noncontiguous high-confidence pages reproduced exact paired observations. 8.73 CPU-s, 2.70 GiB mapped and 1.54 GiB anonymous.
+
+| Role | Extra pages | K1 events | K2 events | Extra recurrent K1 only | Extra recurrent K2 only | Recurrent both |
+|---|---:|---:|---:|---:|---:|---:|
+| History | 5,963 | 3,127,951 | 39,865,428 | 476,567 | 5,038,768 | 537,114 |
+| Prospective | 21,347 | 8,593,149 | 87,830,902 | 2,860,916 | 29,521,117 | 2,624,169 |
+
+`observed_ion_pages.load(role,v,two)` uses the resolved products virtual table and matching K2 inventory. `.bridge` and `.two` expose the original graph coordinates plus additional evidence. `.origin` points to the original virtual owner while the original candidate column remains fixed. `.links()` resolves the strongest recurring counterpart from the retained and appended rows, returning a flat directed mark index or −1. `.select(max_pages=1,require_flags=REPEAT)` yields 590/1,515 additional rows and 4,197,607/8,439,703 K2 events. Explicit row and peak masks are supported. For exact extension the nonlinear K1 message needs one shared pool over the same original directed bond across all pages. Each emitted observation is charged once under its actual profile, including background support. The measured row count is unchanged. The occurrence maps contain no hypothetical peaks outside the eligible monomer acquisition projection.

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: yield-reader
-status: running
-result: unknown
+status: completed
+result: "39313–14 combined .743288 supplied (+.004827 [.002445,.007208]), joint .779269. 39338–39 upstream .720473 (+.00241 [−.00657,.01139]), history .47895 (−.00225 [−.01601,.01151]), heavier cross-formula errors persist."
 topics: architecture, inverse, training-recipe, dev-panels
 code: src/casmi/inverse/yield_reader.py, scripts/discovery/yield_reader_fit.py
 scratch: data/tmp/discovery_yield_reader_20261212/
@@ -22,3 +22,9 @@ Fixtures + planning .008 CPU-h floor .002, 1 GiB anonymous vs .45 framework. Pro
 ### 2026-12-12 · Profile and opportunity attribution
 
 39257 checked activation and numerical integrals. 39285 passed all 32 including the signed comparison interface and fitted and erased decisions. The reference is the exact 39151 independent state loaded only at issuance. 39288 real profile with the [fused adjoint](2026-12-12_discovery_path-throughput.md) used .239/.223/.239s per 48 warm batches, 19.17s verified upload and physical preparation, 21.9s worker, 15.01 GiB allocated and 17.96 reserved, 1.45 anonymous and 8.10 mapped. Full training prediction ~32.4 GPU-s plus 25s for verification, capture and issuance, 86s bound under 50% variation. The earlier unoptimized model required 176.6 GPU-s for two fits. Cross-formula pricing is a plausible alternate explanation for the heavy losses, so retain the distinction between fixed and inferred compositions.
+
+### 2026-12-12 · Learned compensation helps the narrow question
+
+39293 fit 6a22030c, 54.16s worker, 57.38 CPU-s, 1.91 GiB anonymous. Final epoch NLL 1.0626, 1.0441 and 1.0274 for latent, repeat and combined. 39307 sealed 9ab0dbb3 and 2ac835c8 with 5.65 GiB device reserved, 1.52 anonymous and 4.78 mapped. [39313–14](2026-12-12_discovery_yield-grade.md) supplied .740617 latent, .741944 repeat, .743288 combined vs .738461. Joint .779269 (+.003466 [.001116,.005816]). Removing learned yield after training cost .007013 and removing repeats .009621, exceeding their incremental value after refit. Historical transfer .267650 (−.002292 [−.015745,.011161]), joint .537383 (+.002243 [−.009879,.014364]). 39349–50 verified the original independent reader exactly reproduces top 25, ranks and decisions on both roles. Nondeterministic reductions move some logits by up to .00941 across identical executions, with 6 and 3 adjacent swaps after rank 25 on the receiver and 0 and 1 on history.
+
+[39322, 39338–39](2026-12-12_discovery_observed-yield.md) confirmed raw comparator prices bitwise. Products combined .720473/.478952, repeat .719207/.487240 vs .718066/.481198. Upstream formula NLL .1437→.1186 and structure .8146→.7929 combined. Heavy historical ordering conditional on the formula .64109→.64240 and NLL 1.8209→1.6594, but formula NLL 1.6695→2.2478. All heavy RR .49735→.48091, contrary to expectation. Relative cut corrections do not solve generalization beyond the training composition. Fit on the real decision with competing formulas. Keep independent for the deployment test.

@@ -38,3 +38,9 @@ Failure locus: pending
 [38570](../experiments/2026-12-12_discovery_rel-reader-grade.md) gave +.03454 [.02657,.04251] vs pure likelihood, which overfit to .09825 FIT NLL and 7.689 on held owners. Both lost to original retrieval. A relative gain under overfitting has yet to transfer to a competitive model.
 
 Failure locus: unexplained
+
+### 2026-12-12: Train on a physical posterior
+
+[Withheld ion](../experiments/2026-12-12_discovery_withheld-ion.md) trains on distinct reached decisions with real support and measured alternatives. Two smoothing scales test saturation and gradient noise.
+
+Failure locus: pending

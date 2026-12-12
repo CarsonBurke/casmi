@@ -32,3 +32,15 @@ Failure locus: data. Admissible high-resolution paired labels outside the observ
 [Nitrogen coverage](../experiments/2026-12-12_discovery_nitrogen-coverage.md) isolates the public measurement, ambiguity and assignment losses and prices additional independently measured sources under a single identity rule.
 
 Failure locus: pending
+
+### 2026-12-12: Additional source inventory measured
+
+[39308](../experiments/2026-12-12_discovery_nitrogen-coverage.md) finds 71 new nitrogen-free keys before full custody, versus 11,781 in the earlier B4 aggregate and 326 in current FIT.
+
+Failure locus: data. The largest measured opportunity exists in the covered corpus and weakly labelled suffix, with independent deployment authority still required.
+
+### 2026-12-12: Separate deployment capacity
+
+[Deployment measurements](../experiments/2026-12-12_discovery_deployment-measurements.md) asks how many independent measured donors remain after identity, acquisition and control custody for a separate deployment-only estimator. This keeps the strict discovery comparison unchanged.
+
+Failure locus: pending
