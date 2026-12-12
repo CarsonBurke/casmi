@@ -28,6 +28,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from casmi.aligned.analog_retrieval import N_BINS, pack_queries, query_batch
 from casmi.aligned.analog_store import N_CARRIERS, adduct_carrier_table
 from casmi.aligned.pack import Acquired
 from casmi.aligned.synth import adduct_lines
@@ -142,8 +143,6 @@ def _verify(root: Path, pin: str) -> dict:
 
 
 def _bank(root, adducts, vocab):
-    from scripts.aligned.build_analog_store_v4_clean import N_BINS
-
     a = {k: np.load(root / f"{k}.npy", mmap_mode="r", allow_pickle=False) for k in _ARRAYS}
     b = SimpleNamespace(**a)
     n = len(b.m_mass)
@@ -216,7 +215,7 @@ def _bank(root, adducts, vocab):
             )
     b.adduct_carrier = adduct_carrier_table(adducts.names)
     b.m_sp = np.arange(n, dtype=np.int64)
-    # No population filter. _query_batch_clean requires the disabled argument.
+    # No population filter. query_batch requires the disabled argument.
     b.no_filter = np.zeros(n, dtype=np.bool_)
     return b
 
@@ -339,14 +338,12 @@ def _acquire(scans, adducts, vocab, peaks):
 
 
 def _donors(source, bank):
-    from scripts.aligned.build_analog_store_v4_clean import _pack_eval_queries, _query_batch_clean
-
     scans = [
         (bank.adduct_carrier[source.s_adduct[i]], source.p_mz[a:b], source.p_w[a:b], source.s_pmz[i])
         for i, (a, b) in enumerate(zip(source.peak_off[:-1], source.peak_off[1:], strict=True))
     ]
-    q = _pack_eval_queries([scans], max_s1=32)
-    found, scores = _query_batch_clean(
+    q = pack_queries([scans], max_s1=32)
+    found, scores = query_batch(
         *q,
         np.zeros(1, np.uint64),
         *(getattr(bank, k) for k in (*_INDEX, *_LIBRARY)),

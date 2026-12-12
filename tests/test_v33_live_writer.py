@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
+import sys
 from dataclasses import asdict
 
 import numpy as np
 import pytest
 import torch
 
+from casmi.aligned.analog_retrieval import N_BINS
 from casmi.chem import (
     ELEMENT_MASSES,
     PROTON,
@@ -20,7 +23,6 @@ from casmi.chem import (
     parse_formula,
 )
 from casmi.v33 import live_writer as w
-from scripts.aligned.build_analog_store_v4_clean import N_BINS
 
 
 def _formula(text):
@@ -139,9 +141,17 @@ def bundle(tmp_path):
     return tmp_path, _pin(tmp_path, spec)
 
 
-def test_real_cpu_issue_two_masses_reordered_and_renamed(bundle):
+def test_real_cpu_issue_without_repository_scripts(bundle, monkeypatch):
+    # Re-import the entry point to cover both top-level and deferred imports.
+    import casmi.v33
+
+    monkeypatch.delattr(casmi.v33, "live_writer")
+    monkeypatch.delitem(sys.modules, w.__name__)
+    for name in ("scripts", "scripts.aligned", "scripts.aligned.build_analog_store_v4_clean"):
+        monkeypatch.setitem(sys.modules, name, None)
+    package = importlib.import_module(w.__name__)
     root, pin = bundle
-    writer = w.LiveWriter(root, manifest_sha256=pin, device="cpu")
+    writer = package.LiveWriter(root, manifest_sha256=pin, device="cpu")
     a, b = _row(), _row(89, "x", "C5H12")
     calls = []
     hook = writer.model.formula_head.register_forward_hook(lambda m, x, y: calls.append(y.shape))
