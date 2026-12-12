@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
@@ -37,7 +37,7 @@ def name(teacher):
     return "teacher_excluding_" + "_".join(map(str, teacher))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Cell:
     receiver: int
     target: int
@@ -45,7 +45,46 @@ class Cell:
     teacher: Teacher
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _Axes:
+    """Keep immutable bytes, returning fresh array headers even for private checks."""
+
+    _pairs: bytes
+    _owners: bytes
+    _family: bytes
+    _assignment: bytes
+    _scan_fold: bytes
+
+    @property
+    def pairs(self):
+        return np.frombuffer(self._pairs, "<u4").reshape(-1, 2)
+
+    @property
+    def owners(self):
+        return np.frombuffer(self._owners, "<u4")
+
+    @property
+    def family(self):
+        return np.frombuffer(self._family, np.intp)
+
+    @property
+    def assignment(self):
+        return np.frombuffer(self._assignment, np.uint8)
+
+    @property
+    def scan_fold(self):
+        return np.frombuffer(self._scan_fold, np.uint8)
+
+    def rows(self, selected):
+        return self.pairs[np.isin(self.scan_fold, selected)]
+
+
+@dataclass(frozen=True, slots=True, init=False, eq=False)
 class Plan:
+    _selectors: tuple[int | None, ...]
+    _a: _Axes = field(repr=False)
+    sha256: str
+
     def __init__(self, splits=None):
         if splits is None:
             splits = tuple(inner.Split(i) for i in FOLDS)
@@ -55,18 +94,33 @@ class Plan:
             and tuple(s.receiver for s in splits) == FOLDS,
             "need ordered outer splits",
         )
-        self.splits = splits
-        self.cells = tuple(self._cell(s, t) for s in splits for t in FOLDS)
-        self.teachers = tuple(sorted({c.teacher for c in self.cells}))
-        self._a = inner._allocation()
-        self.sha256 = _hash(
+        a = inner._allocation()
+        axes = _Axes(a.pairs.tobytes(), a.owners.tobytes(), a.family.astype(np.intp, copy=False).tobytes(),
+                     a.assignment.tobytes(), a.scan_fold.tobytes())
+        selectors = tuple(s.selection for s in splits)
+        digest = _hash(
             dict(
                 schema="casmi.board.nested.v1",
-                allocation=self._a.sha256,
-                selectors=[s.selection for s in splits],
+                allocation=a.sha256,
+                selectors=selectors,
                 source=training._sha(Path(__file__)),
             )
         )
+        object.__setattr__(self, "_selectors", selectors)
+        object.__setattr__(self, "_a", axes)
+        object.__setattr__(self, "sha256", digest)
+
+    @property
+    def splits(self):
+        return tuple(inner.Split(i, self._selectors[i]) for i in FOLDS)
+
+    @property
+    def cells(self):
+        return tuple(self._cell(s, t) for s in self.splits for t in FOLDS)
+
+    @property
+    def teachers(self):
+        return tuple(sorted({c.teacher for c in self.cells}))
 
     @staticmethod
     def _cell(split, target):
@@ -78,7 +132,9 @@ class Plan:
 
     def targets(self, receiver: int, role: str):
         _require(type(receiver) is int and receiver in FOLDS, "invalid receiver")
-        cells = {c.target: c.teacher for c in self.cells if c.receiver == receiver and c.role == role}
+        split = inner.Split(receiver, self._selectors[receiver])
+        expected = (self._cell(split, t) for t in FOLDS)
+        cells = {c.target: c.teacher for c in expected if c.role == role}
         _require(cells, "undeclared ranker role")
         return cells
 
@@ -170,7 +226,7 @@ class Plan:
         return Teachers(self, models, MappingProxyType(pins), graph)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Teachers:
     plan: Plan
     models: MappingProxyType
