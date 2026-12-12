@@ -16,4 +16,5 @@ A few things to be careful of: ensembles, legacy models, model bloat - usually a
 ### Notes
 
 - We can use data from: PubChem, COCONUT, LOTUS, ChEBI, LIPID MAPS, MassSpecGym v1/v1.5, Enveda-180, GNPS-NIST14-MATCHES, open-source non-commercial datasets (NPAtlas, HMDB), and competition data.
-- The only documentation we should have is results from runs.
+- The only documentation we should have is results from runs; simply the numbers with no narrativizing.
+- Don't write any comments
