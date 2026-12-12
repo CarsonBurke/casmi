@@ -23,3 +23,7 @@ Failure locus: pending.
 [Atom orbit](../experiments/2026-12-12_discovery_atom-orbit.md) measures an unchanged dense spectral reader and its adaptation on the same reversible placement tasks. Compare correct, foreign, and absent evidence with a structure-only score before attributing gains to the measurement.
 
 Failure locus: pending.
+
+### 2026-12-12: [41636, 41645 and 41655](../experiments/2026-12-12_discovery_atom-twins.md)
+
+Failure locus: comparison. All 212,164 positions in 51,775 menus reconstruct the same elemental choices under reordered vertices. A tie between eligible moves can still alter full descriptors or class multiplicity in 37 menus under some tie ordering. These slates support comparing a reader against a blinded graph-only prior, with a separate sensitivity to priority ties. No measured reader effect is claimed here.

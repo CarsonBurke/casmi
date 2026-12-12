@@ -130,7 +130,7 @@ def block(pool, name, src, y, sid, source, x, which, scope):
     )
     print(name, stats, usage.process(), flush=True)
     root = ROOT / name
-    root.mkdir()
+    root.mkdir(exist_ok=True)
     files = {}
     for label, data in dict(
         graph=dict(
@@ -141,7 +141,19 @@ def block(pool, name, src, y, sid, source, x, which, scope):
         three=third,
         provenance=dict(original=original, moves=moves, keys=keys, layout=layout),
     ).items():
-        files[label] = archive.save(root / f"{label}.npz", **data)
+        if label == "three":
+            data["paths"] = data.pop("path")
+        file = root / f"{label}.npz"
+        if file.exists():
+            # Reuse only if the interrupted output equals the new projection exactly.
+            with np.load(file) as old:
+                require(
+                    set(old.files) == set(data) and all(np.array_equal(old[k], v) for k, v in data.items()),
+                    "incomplete previous block",
+                )
+            files[label] = digest(file)
+        else:
+            files[label] = archive.save(file, **data)
     archive.publish(
         root / "receipt.json",
         scope,
