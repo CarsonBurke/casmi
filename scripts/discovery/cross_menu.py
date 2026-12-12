@@ -90,7 +90,7 @@ def main():
         assert np.array_equal(a[key], b[key]), key
     for name in ("atom", "scalar"):
         rows, p = paired(a[name], b[name], a["cell"])
-        print(name, len(rows), p.mean(0), b["base"]["rr"][rows].mean())
+        print(name, len(rows), p.mean(0), b["control" if name == "scalar" else "base"]["rr"][rows].mean())
     ROOT.mkdir(parents=True, exist_ok=True)
     for key, item in out.items():
         np.savez(
