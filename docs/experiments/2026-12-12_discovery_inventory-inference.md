@@ -1,0 +1,64 @@
+---
+date: 2026-12-12
+line: discovery
+arm: inventory-inference
+status: running
+result: unknown
+topics: catalogue-prior, prior-shift, eval-protocol
+code: scripts/discovery/inventory_*.py
+scratch: data/tmp/discovery_inventory_inference_20261212/
+---
+
+## 2026-12-12 · Can a composition census identify the inventory behind other queries?
+
+Searches for cohort, transductive, collection co-occurrence, procurement, source-selection, formula census, precursor composition and standard formulas found [blind posterior](2026-11-29_ideate-chem_blind-cohort-empirical-bayes.md) fails the absent-molecule control, [41339–42](2026-12-12_discovery_source-selection.md) opposite effects by panel and [organism mixture](2026-11-18_legacy_organism-and-collection-co-occurrence-among-truths-as-a.md) tiny or negative. The new [hypothesis](../ideas/inventory-from-precursors.md) uses the variation of entire precursor formula frequencies among complete open inventories to estimate a cohort's sampling process independent of individual spectrum scores. Distinguish selection evidence from popularity, omitted collection effects, measurement domain and genuine missing compounds. No scored cohort observations available.
+
+Start from the same public October non-spectral PubChem registry tables used in 41312. Extract distinct deposited compound CIDs per source, map all to IK14, collapse multiple stereo drawings and join the existing neutral data/db/structures.parquet. Complete inventory means all represented public depositions under source aliases, including unoffered structures. Do not infer actual stock or include spectral sources, known plate vendors (MCE, Selleck, NIH, Prestwick, Enamine) or supplier libraries. Exclude catalogue misses from inventory projections and count them. No protected or reserve reads, no downloads or submissions. Suppress global masked compound keys before any historical use. No feedback from recipient peak data, rank, text or labels to the measured precursor likelihood. Use synthetic campaigns first with known and wholly omitted sources and altered sample chemistry. Exposed read conditional on measurable advantage over existing popularity and fixed-source controls in simulations.
+
+Prediction total eligible keys 50k–300k, ≥8 independent sources of >500 structures, strong overlap among standard suppliers. Profile two million rows per compressed source and first 2M dictionary rows, plus a matched synthetic join fixture. 3 threads 3G 36s .004 CPU-h, 1.1 GiB RSS .85 anon vs imports and decompression. Full 3 threads 4G 225s .055 CPU-h 2.5 GiB RSS/1.5 anonymous. Minimum two streamed gzip reads (10.96 GB) and projected registry join against 91M neutral structures, about 130 CPU-s from 41312. Extract source and IK14 only, no synonym gzip pass. Scratch under dedicated experiment directory. No GPU.
+
+### 2026-12-12 · Early source order
+
+41762 5.27 CPU-s 1.14 GiB RSS/.66 anonymous. Fixture collapsed two CIDs and both suppliers into one physical key, leaving out a third unlisted source. Actual first 2M SID rows have zero selected depositors. Ordered early SIDs precede some sources' registration, so the profile only prices initial decompression, source alias approval and join layout. Preserve the 41312 full-stream calibration.
+
+### 2026-12-12 · 41763 inventories and analytical bound
+
+[Inventory](../../data/tmp/discovery_inventory_inference_20261212/inventory.json) f0aa0362 used 124.96 CPU-s 1.25 GiB RSS/.78 anonymous, 3.80 GiB page-inclusive peak. 543,456 selected CIDs map to 446,917 IK14. Of those, 384,294 represented in the local neutral structures table. In the 120–800 Da range there are 361,174 unique rows. Use the twelve channels with >500 keys, keeping each alias union intact. Cayman has 4 resolved identities, Alfa Aesar and RIKEN zero. This is source alias matching in one public snapshot. It does not establish actual inventory coverage. Chemical and regulatory reference lists are also counted as channels.
+
+For source s with n(s,b) keys in synonym stratum b, let D(k,s) = membership(k,s)/(2 n(s,b)). Two equal-probability strata below 20 and at least 20 names keep source frequencies comparable, despite sparse low counts at some suppliers. Let L(m,s) sum D over candidate masses near the measurement, with a flat ±10 ppm error window. Normalize by measurement window width for density comparisons. Include fixed broad backgrounds from the open, nonradical natural product and other annotated strata (identity-weighted precursor distributions) and uniform mass clutter. A source mixture pi implies L pi on measurements and D pi on identities.
+
+The measurement carries information about source only along directions where L columns differ. If L u = 0 but alternative identities have different odds under pi and pi+u, even infinitely many precursor measurements cannot resolve that part of selection. Report singular values of the weighted source contrast, rank and condition on coarse 0.01 Da bins, plus the minimum pair Hellinger distance. For a pure source pair the optimal equal-prior source error on n independent samples is at most 0.5 × (sum of square roots of corresponding bin probabilities)^n. It is an idealized source discrimination bound on that binned experiment. The distinct question of how often source identity changes an isomer choice is answered by a full-information source oracle and by a no-measurement control.
+
+### 2026-12-12 · Simulation lock before any campaign reads
+
+For each primary source, draw from D independently with replacement. Use 132 and 400 owners, with uniform ±8 ppm perturbation, and five-way cross-fitting by hashed rounded nominal mass so no target formula contributes to its own mixture. Conditions are pure, 60/40 with another source, all-primary omitted from the inference matrix, 60/40 with the primary omitted, chemistry-shifted pure (4× natural product and 3× above 350 Da within each popularity stratum), and popularity shift (90% highest stratum). Add independent 10% unrelated exact masses from the natural product and annotated background in noisy mixed campaigns. Preserve target identities for isomer diagnostics only when measured from a known generative table. Penalized EM on the remaining mass distribution with fixed positive pseudocounts. Report source probability, mass on unknown channels, predictive log improvement over identical fixed equal weights, and spurious attribution under full source omission.
+
+Among the synthetic population's same-formula rivals matched by the two synonym strata, measure expected RR@25 with anonymous tie credit. Restrict the test to contested queries. Compare inferred ordering with fixed equal-source mixture, popularity-only counts (log synonyms, deposits and literature), each single known source fixed across all campaigns, the true source weights and a randomly reassigned whole source-membership row within popularity and 100-Da cells. For omitted-source diagnostic retain the candidate universe, delete all features of that supplier, and count the exposed truths with no remaining known channel. This simulation grants the menu, including any missing-source keys. It cannot estimate live catalogue coverage. The swapped-source control must preserve the recipient menu, same popularity and source sizes. Use equally weighted campaigns. Report known-mixed signal and missing-source regret separately. Require ≥.03 over the best static comparator and ≥.80 correct dominant sources on known 400-owner mixed campaigns and positive chemistry-shift advantage before exposed reads. A low sink posterior under omitted-source simulation disallows interpreting that posterior as evidence of source presence or catalogue completeness.
+
+Forecast mixed 400 primary recovery >.90, active RR gain over equal +.10–.25, unknown assignment <.70 on fully omitted due to collection overlap. Simulate 8 campaign replicates per primary/condition/size with fixed draws for paired Monte Carlo error, 2 CPU 3G 75s .008 CPU-h, 1.5 GiB RSS/.95 anonymous vs imports .6, ≤.35 GiB density, keyed candidate and background columns. Profile first campaign, process probes in vectors via prefix differences and small in-memory matrix updates. Unit cases including identical-mass posteriors, missing channels and ties one CPU 2G 28s .002 CPU-h and .8 GiB RSS vs .6 imports. No GPU.
+
+### 2026-12-12 · Two-fold fixture
+
+41767 tied ranks passed. The two-fold posterior fixture caught a hardwired five-fold training mask. Size the mask from the supplied training probabilities. Real nominal-mass cross-fit stays at five folds. Fixed pseudocounts 0.5 per available inventory, 1 each natural and annotated background, .25 uniform clutter. Score predictive ratios conditional on the held nominal fold. Use actual nominal mass before adding ppm jitter for synthetic splits.
+
+### 2026-12-12 · Cross-fitted synthetic result and exposed-read lock
+
+41769 fixtures passed. 41770 [campaigns](../../data/tmp/discovery_inventory_inference_20261212/simulation.json) a085edda 8.30 CPU-s including imports, 1.49 GiB RSS/.98 anonymous. The twelve-source binned design has contrast rank 11, condition ratio 4.37. Closest TargetMol and ChEBI Hellinger distance .3533, equal-prior error bound 1.14e−8 at 132 under exactly simulated pure inventories and exact binned readout. In real spectra corruption, carrier uncertainty, other inventories and unknown sampling can dominate the pair bound.
+
+| 400 owners | Dominant recovery | Broad weight | Null popularity | Equal available | Fitted | Shuffled | Original source weights |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Pure | 1 | .018 | .5094 | .6627 | .7163 | .3693 | .7170 |
+| 60/40 | .990 | .028 | .5009 | .6550 | .7000 | .3634 | .7010 |
+| Noisy | .979 | .088 | .4993 | .6524 | .6962 | .3645 | .6973 |
+| Altered chemistry | 1 | .037 | .5581 | .6816 | .7307 | .4021 | .7246 |
+| Altered popularity | 1 | .015 | .5462 | .6470 | .7013 | .3963 | .7029 |
+| Primary omitted | 0 | .231 | .5098 | .4883 | .5166 | .3687 | .7208 |
+| 60% omitted | 0 | .139 | .4973 | .5521 | .5815 | .3609 | .6957 |
+
+Last five columns are conditional tie-averaged RR@25 of the contested roster only (70–73% of owners except noisy ~66%), averaged over campaigns. The reference mixing weights omit the within-source chemical tilt, so they are not an optimum under the altered process. The mixed advantage +.04493 (Monte Carlo SE .00138) clears .03 and recovery clears .80. With 132 samples, mixed +.04119 (.00156), recovery .8854. Positive log mass lift +.3915 nats even when the entire true source is absent and 28.67% of contested truths have no remaining source. Estimated broad mass .231 cannot diagnose unseen chemistry. Use this as a misspecification test, never as evidence of supplier provenance.
+
+Exposed test on 41333 member flags, censored global W1 and existing signed physical acquisitions only. Restate neutral precursor from every recognized adduct and use the owner median. Discard nominal splits within .02 Da of a half-integer and masses outside 120–800, abstaining on that owner's update. No labels or ranks enter the issuer. Remove globally blocked W1 keys from source and background tables before calculating densities. Keep scored candidate positions of each formula and availability class. Diagnostics include average conditional log predictive change over equal on held mass bins, assigned background mass, exact eligible positions with source support and an independently shuffled source assignment within mass/popularity. Coarsened synonym matching is the simulation control. Use the prior v13 plus old three-vendor tilt (natural) as a popularity-rich existing comparator.
+
+Define a common uniform floor of one unit across the matched 120–800 Da inventory union, assigning source factor log(1 + N × D pi). Zero evidence for unrepresented active competitors. Primary displacement 0.5 × difference in this factor between held-fold inferred and equal static source weights. Compare unchanged v13, double primary, 0.5 × absolute inferred, 0.5 × absolute static, permuted-primary and 41333 natural alone. Freeze vectors before reading grades. Forecast mass predictive improvement >.05 nats on at least two panels. Prior-only effects will dominate the conditional difference. Expect |primary| <.008 W1 and NP500, H1 +.005 to +.025. Require primary ≥.01, positive family evidence and consistent control advantage for a transfer case. Resampling conditions on the full unlabeled cohort and reuses exposed panels. No submissions.
+
+Issuer 2 threads 4G 64s .007 CPU-h and 2.5 GiB RSS/1.5 anonymous vs 41333 1.45/.79 plus .35 for density matrices and background. One read of the exposure masks, signed precursor measurements, 91M IK14 column identity, secondary background strata and source tape. Grade panel individually with two threads 4G 68s .005 CPU-h each, ≤3 GiB RSS/1.6 anonymous vs 41339–42 measured 1.33–2.83/.85–1.35 GiB and 3–9 CPU-s plus imports. No GPU.
