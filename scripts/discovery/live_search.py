@@ -179,8 +179,8 @@ class V32Search:
     def from_serving(cls, fps, *, key_of, **assets):
         """Run native stage 1, Forward and stage 2 for exactly one fresh query.
 
-        Supply the run_v32_serving assets and options, a literal drawing to
-        packed fingerprint mapping, and the serving key resolver. The caller
+        Supply the run_v32_serving assets and options, LiveFingerprints or
+        a packed fingerprint mapping, and the serving key resolver. The caller
         retains control over ppm calibration and proposal settings. No CSV,
         fallback, training identities or separate acquisition encoder.
         """
@@ -202,7 +202,13 @@ class V32Search:
 
             def stop(query, **packet):
                 _require(query is bag and packet["mk_fn"] is key_of, "different v32 query or resolver")
-                raise _Complete((packet, fps))
+                resolve = getattr(fps, "for_candidates", None)
+                bound = (
+                    fps
+                    if resolve is None
+                    else resolve(packet["assembled"]["cands"], retriever=assets["retriever"])
+                )
+                raise _Complete((packet, bound))
 
             run = _bind(run_v32_serving, _finalize_v32_query=stop, cached_metric_key_fn=lambda: key_of)
             try:
