@@ -75,3 +75,63 @@ def test_legacy_reconstruction():
         torch.ones(len(cuts), dtype=torch.bool),
     )
     assert np.array_equal(got, (expected / (1 - expected)).round().numpy())
+
+
+def test_leading_rival_census():
+    from scripts.discovery import trajectory_site_alias as counter
+
+    # Two competing sites differing only beyond two steps, then the identical
+    # leader once more. All three share the product and parent inventories.
+    selected = np.array([[0, 1, 2], [-1, -1, -1]], np.int64)
+    head, links, codes, posa = [], [], [], []
+    offset = np.arange(4, dtype=np.int32)
+    whole = np.zeros((3, 24), np.uint8)
+    cuts = np.zeros((3, 24), np.uint8)
+    ring = np.zeros((6, 24), np.uint8)
+    whole[:, 5:9] = 10, 128, 8, 8
+    cuts[:, 5:9] = 9, 128, 8, 8
+    ring[::2, 5:9] = 0, 128, 0, 0
+    ring[1::2, 5:9] = 6, 128, 5, 5
+    for site in [3, 4, 3]:
+        _, _, code, pos, h, lnk = drawing(site)
+        block = np.empty((60, 4), np.int16)
+        block[: len(lnk)] = lnk
+        head.append(h)
+        links.append(block)
+        codes.append(code[[8, 0, 6]])
+        posa.append(pos[[8, 0, 6]])
+    graph = counter.Graphs(
+        offset * 10,
+        np.concatenate(head).astype(np.int16),
+        np.concatenate(links),
+        offset * 3,
+        np.concatenate(codes),
+        np.concatenate(posa).astype(np.int16),
+    )
+    iso = np.zeros(3, np.uint8)
+    hits = np.zeros((3, 8), np.uint8)
+    hits[:, 3] = 4
+    marks = np.zeros((3, 8), np.uint8)
+    marks[:, 1:4] = 70, 1, 0
+    ans = counter.census(
+        graph,
+        selected,
+        offset[:3],
+        offset,
+        cuts,
+        offset * 2,
+        ring,
+        whole,
+        offset,
+        hits,
+        iso,
+        offset,
+        marks,
+        iso,
+    )
+    assert ans.shape == (2, 2, 3, 9) and not ans[1].any()
+    assert np.array_equal(ans[0, 0, 0], [2, 2, 2, 2, 1, 1, 1, 2, 1])
+    assert np.array_equal(ans[0, 1, 0], [1, 1, 1, 1, 0, 0, 0, 1, 0])
+    assert ans[0, 0, 2, 0] == 2
+    assert (ans[0, 0, 2] >= 1).all()
+    assert ans[0, 0, 1].sum() == 0
