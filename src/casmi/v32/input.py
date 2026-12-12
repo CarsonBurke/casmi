@@ -8,7 +8,9 @@ import os
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import numpy as np
@@ -146,34 +148,109 @@ def discover_input_file(input_dir: Path, filename: str) -> Path | None:
     return None
 
 
+_TRAINING_TAIL_LOCK = Lock()
+
+
+@lru_cache(maxsize=1)
+def _training_key_tail(
+    root: Path,
+    generation: str,
+    covered: int,
+    parts: tuple[str, ...],
+    limit: int,
+) -> dict[str, np.ndarray] | None:
+    """Index one committed training suffix in memory, keyed by the immutable part list and generation.
+
+    Use the shared index's 128-bit key format with absolute row numbers. Keep 24 bytes per
+    appended key (48 MiB at KEY_TAIL) and materialize only one batch of strings at a time.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from casmi.cache import key_hashes
+
+    last = root / "index" / parts[-1]
+    with pq.ParquetFile(last) as file:
+        size = int(last.stem) + file.metadata.num_rows - covered
+    if not 0 < size <= limit:
+        return None
+    digest = np.empty((size, 2), np.uint64)
+    at = 0
+    for name in parts:
+        part = root / "index" / name
+        if int(part.stem) != covered + at:
+            raise ValueError("noncontiguous training key parts")
+        with pq.ParquetFile(part) as file:
+            for batch in file.iter_batches(batch_size=16384, columns=["smiles", "row"], use_threads=False):
+                end = at + len(batch)
+                if (
+                    end > size
+                    or batch.schema.names != ["smiles", "row"]
+                    or batch[0].type not in (pa.string(), pa.large_string())
+                    or batch[0].null_count
+                    or batch[1].null_count
+                    or batch[1].type != pa.int64()
+                    or not np.array_equal(batch[1].to_numpy(), np.arange(covered + at, covered + end))
+                ):
+                    raise ValueError("misaligned training key rows")
+                digest[at:end] = key_hashes(batch[0].to_pylist())
+                at = end
+    if at != size:
+        raise ValueError("incomplete training key tail")
+    order = np.argsort(digest[:, 0], kind="stable")
+    arrays = {"hash": digest[order, 0], "check": digest[order, 1], "row": order}
+    order += covered
+    for values in arrays.values():
+        values.flags.writeable = False
+    return arrays
+
+
 class CachedMetricKeys:
     """Exact memoized keys, optionally backed by the shared literal-SMILES index.
 
-    Snapshot only its immutable indexed prefix. The parquet tail can contain
-    millions of strings and scanning it per query costs more than a miss.
-    A new spelling, a tail entry or a deployment without this store takes the
-    same RDKit path. No writes or lookups by catalogue identifiers.
+    Ordinary serving uses only the immutable indexed prefix. An explicitly shared
+    training cache also admits a bounded snapshot of committed appends, once per
+    generation and part list. Other spellings take the same RDKit path.
+    No writes or lookups by catalogue identifiers.
     """
 
     # Keep only a few chunks of index hits. Only uncached chemistry needs a
     # run-long memo to avoid re-enumerating the same tautomers across chunks.
     _WINDOW = 65536
 
-    def __init__(self, store: MetricKeys):
+    def __init__(self, store: MetricKeys, *, training: bool = False):
         self._memo: dict[str, str | None] = {}
         self._hits: dict[str, str | None] = {}
         self._unindexed: set[str] = set()
         self._index = KeyIndex(store.root)
-        n, self._arrays = self._index.open(store.generation())
+        self._tail = None
+        generation = store.generation()
+        n, self._arrays = self._index.open(generation)
         if self._arrays is not None:
             try:
                 self._values = np.memmap(store.root / "key.bin", store.DTYPE, "r", shape=(n,))
             except (OSError, ValueError):
                 # A partial deployment cannot supply exact keys. Use RDKit for every spelling.
                 self._arrays = None
+        if training and generation and self._arrays is not None:
+            try:
+                parts = tuple(part.name for part in store.index_parts() if int(part.stem) >= n)
+                if parts:
+                    # functools allows concurrent misses to run twice. Bound peak memory
+                    # to one build even if a process starts two captures together.
+                    with _TRAINING_TAIL_LOCK:
+                        tail = _training_key_tail(store.root.resolve(), generation, n, parts, store.KEY_TAIL)
+                    if tail is not None:
+                        rows = n + len(tail["row"])
+                        self._values = np.memmap(store.root / "key.bin", store.DTYPE, "r", shape=(rows,))
+                        self._tail = tail
+            except (OSError, ValueError) as exc:
+                logger.warning("Ignoring unavailable training key tail: %s", exc)
+            if store.generation() != generation:
+                self._arrays = self._tail = None
 
     def prefetch(self, smiles: Iterable[str]) -> None:
-        """Read the selected rows in one sorted-index probe, preserving callback order on misses."""
+        """Probe each active index once, preserving callback order on misses."""
         if self._arrays is None:
             return
         if len(self._hits) >= self._WINDOW:
@@ -181,8 +258,12 @@ class CachedMetricKeys:
         unique = dict.fromkeys(s for raw in smiles if (s := (raw or "").strip()))
         want = [s for s in unique if s not in self._hits and s not in self._memo]
         unindexed = set(want)
-        if want:
-            pos, rows = self._index.lookup(self._arrays, want)
+        for arrays in (self._arrays, self._tail):
+            if arrays is None or not unindexed:
+                break
+            if arrays is self._tail:
+                want = [s for s in want if s in unindexed]
+            pos, rows = self._index.lookup(arrays, want)
             for i, key in zip(pos.tolist(), self._values[rows].tolist(), strict=True):
                 self._hits[want[i]] = key.decode("ascii") or None
                 unindexed.remove(want[i])
@@ -211,7 +292,7 @@ def cached_metric_key_fn(*, cache_root: Path | None = None) -> CachedMetricKeys:
     Other runs retain their own process-local cache, including isolated replays.
     """
     root = cache_root / CACHE.name / MetricKeys.NAME if cache_root is not None else None
-    return CachedMetricKeys(MetricKeys(root))
+    return CachedMetricKeys(MetricKeys(root), training=cache_root is not None)
 
 
 def elem16_to_hill(counts: np.ndarray) -> str:
