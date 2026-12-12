@@ -7,12 +7,35 @@ import torch
 from test_joint_forward_pairformer_v33 import _make_joint_model
 from test_joint_forward_pairformer_v33 import toy_world as toy_world
 
+from casmi.v33.bilateral_pairformer import _loo_same_formula_max
 from casmi.v33.joint_forward_pairformer import (
     JointForwardPairformerConfig,
     _sample_k_grad_rows,
     joint_v33_loss,
     select_k_grad_indices,
 )
+
+
+def test_same_formula_rival_gradients_exclude_self_even_at_ties():
+    x = torch.tensor(
+        [[[3, 2], [3, 1], [5, 7], [5, 3], [5, 3], [99, 99], [6, 7]]],
+        dtype=torch.float32, requires_grad=True,
+    )
+    valid = torch.tensor([[True, True, True, True, True, False, True]])
+    formula = torch.tensor([[1, 1, 2, 2, 2, 2, 3]])
+    same = formula[:, None, :] == formula[:, :, None]
+    actual, has = _loo_same_formula_max(x, valid, same)
+    # With two equal candidates the leave-one-out maximum is just the other
+    # value. It has derivative zero to self even when the values coincide.
+    pair = torch.autograd.grad(actual[0, 0, 0], x, retain_graph=True)[0]
+    assert pair[0, :2, 0].tolist() == [0.0, 1.0]
+
+    rivals = same & valid[:, :, None] & valid[:, None, :] & ~torch.eye(7, dtype=torch.bool)
+    ref = x[:, None].masked_fill(~rivals[..., None], -torch.inf).amax(2)
+    ref = torch.where(rivals.any(-1, keepdim=True), ref, x)
+    assert torch.equal(ref, actual) and torch.equal(has, rivals.any(-1, keepdim=True))
+    probe = torch.arange(x.numel(), dtype=x.dtype).view_as(x)
+    torch.testing.assert_close(torch.autograd.grad(actual, x, probe)[0], torch.autograd.grad(ref, x, probe)[0])
 
 
 def test_weights_follow_per_bag_support_and_default_selection():

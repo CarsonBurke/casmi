@@ -262,6 +262,13 @@ def _loo_same_formula_max(
 
     # Unique argmax member gets top2; all other members (and tied argmaxes) get top1.
     is_unique_top1 = is_top1 & (cnt_c == 1)
+    if torch.is_grad_enabled() and x.requires_grad:
+        # With m equal maxima, scatter_reduce splits the gradient 1/m,
+        # including the candidate being excluded. The correction is zero in
+        # value and leaves 1/(m-1) on each tied rival and zero on self.
+        tied = is_top1 & (cnt_c > 1)
+        correction = (top1_c - x) / (cnt_c - 1).clamp_min(1)
+        top1_c = torch.where(tied, top1_c + correction, top1_c)
     sf_max = torch.where(is_unique_top1, top2_c, top1_c)
     sf_max = torch.where(has_sf_rival, sf_max, x)
     return sf_max, has_sf_rival
