@@ -19,3 +19,9 @@ A measured peak only changes the decision through what it establishes relative t
 [Atom contest](../experiments/2026-12-12_discovery_atom-contest.md) conditions on 15 alternatives from a held-out search. The match field sees their chemistry and their relative probabilities. The objective scores the update against the incumbent odds.
 
 Failure locus: pending.
+
+### 2026-12-12: Conditional transfer across retrieval policies
+
+[41550](../experiments/2026-12-12_discovery_atom-contest.md) −.00115 W1 with six rescued and six lost heads, −.01186 NP500, despite .84987 internal.
+
+Failure locus: comparison. The internal baseline is the search model used to train the offset. Neither deployment policy has the same evidence, and exposing rival weights to the prior had little effect on decisions.

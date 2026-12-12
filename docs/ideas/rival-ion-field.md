@@ -19,3 +19,9 @@ A molecule explains many peaks simply because its formula or scaffold makes them
 [atom-council](../experiments/2026-12-12_discovery_atom-council.md) trains a dense comparison over the joint assignments of every real slot, peak and chemical head with a normalization over both leaders and all live alternatives.
 
 Failure locus: pending.
+
+### 2026-12-12: How much of the competition matters
+
+[41562](../experiments/2026-12-12_discovery_atom-council.md) relative evidence vs isolated +.11166 prospective alone, posterior vs uniform +.00159. At .25 vs incumbent +.01124 on prospective but −.00443 W1.
+
+Failure locus: comparison. Relative chemical expectations from the whole alternative set helped this model. The specific posterior over rivals contributed little to the final decisions. Alternate slates and priors sharply change the observed utility.

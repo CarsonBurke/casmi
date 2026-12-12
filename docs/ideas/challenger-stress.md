@@ -35,3 +35,9 @@ Failure locus: pending.
 [41524](../experiments/2026-12-12_discovery_atom-literal-two.md) offers three challenger favorites plus incumbent leader. These capture 8 and 19 possible rescues versus 29 and 68 using equally wide incumbent prefixes on H1 and NP500.
 
 Failure locus: comparison. Against its own global ablation the complete reader gains .03320 RR on the fixed NP500 shortlist, yet the novel leaders it proposes recover fewer mistakes than the existing v13 ordering. Additional score information at fixed incumbent margin remains unresolved.
+
+### 2026-12-12: Council and Exchange in the v13 prefix
+
+[41524 and 41558](../experiments/2026-12-12_discovery_atom-literal-two.md) found .25 prefix additions −.00229 and −.00828 H1, −.01269 and −.00958 NP500, all simultaneous bands crossing zero. Failure locus: the localized heads distinguish more NP500 answers than their global ablations but nominate fewer missed leaders than a comparable number of incumbent ranks. The prefix-context change alone does not close that gap.
+
+Failure locus: comparison. The full archive and prefix restriction both expose a rescue deficit.

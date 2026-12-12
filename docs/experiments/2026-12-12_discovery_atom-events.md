@@ -26,3 +26,7 @@ First arm replaces the old four count channels in the full comparison with an em
 ### 2026-12-12 · 41560
 
 Profile 98 steps 25.14s, 25.61 CPU-s, 2.82 GiB RSS 2.06 anon 9.39 device reserved. Cold specialization ∼17s across five shapes, now cached. 7.67/8.84ms median at widths 24/32 for 829/849 updates. Predict 20,376 steps + validation ∼185 GPU-s .052 CPU-h 2.9 GiB RSS vs ~6s setup, 50s dense and ~145s isolated measured K2 field. 4G host, 12 GiB device, 2 CPUs, 250s. Select best by internal held NLL, all passes as in 41535.
+
+### 2026-12-12 · 41565 issuance
+
+41564/67 five CPU checks for scripts.discovery.atom_challenge_issue and atom_challenge_grade passed, .57 GB anon. Four calls per view to obtain all interventions with matched prior, full score, unpriced rival control, marginal product and pure weighted count. 41548 8.63 CPU-s, doubling measured view compute with additional K2 throughput. Expect 18 GPU-s .006 CPU-h 2.8 GiB RSS vs 5s setup 2 GiB anon. 4G host 8 GiB device 2 CPUs 47s. 5G 2 CPUs 51s grade ~.006 CPU-h 2.5 GiB RSS vs 10s comparison .9 anon. Verify internal interventions separately before attribution.

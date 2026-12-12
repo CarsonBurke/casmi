@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-literal-two
-status: running
-result: 41524 Exchange H1 and NP500 native RR .03666 and .04720. .25 reordering only v13 top 15 changes RR −.00229 and −.01269. Mass additions +.00111 and −.00454. All four simultaneous intervals include zero. Council pending.
+status: completed
+result: 41524 Exchange H1 and NP500 native RR .03666 and .04720. .25 reordering only v13 top 15 changes RR −.00229 and −.01269. Mass additions +.00111 and −.00454. All four simultaneous intervals include zero. 41558 Council native .04605 and .05186, .25 prefix −.00828 and −.00958.
 topics: architecture, inverse, forward-model
 code: scripts/discovery/atom_local_two.py, scripts/discovery/atom_local_two_issue.py, scripts/discovery/atom_local_two_grade.py
 scratch: data/tmp/discovery_atom_literal_two_20261212/
@@ -47,3 +47,19 @@ Use the 41502 selected checkpoint when available to evaluate two distinct contex
 A perfect conditional selector retaining the incumbent leader and nominating the 1, 3 or 5 top Exchange candidates within the 15 would recover 4, 8 or 15 H1 missed leaders vs 16, 29 or 32 from as many extra incumbent ranks per owner. NP500 1, 19 or 33 vs 40, 68 or 76. Gross all-owner RR opportunity difference at 3 favorites is −.07334 [−.14136,−.00532] H1 and −.05460 [−.08263,−.02657] NP500. The localized model beats its own global ablation on restricted NP500. Its favorites still give up many correct leaders and omit more rescue opportunities than the incumbent prefix. These are exposed archive findings. No promotion.
 
 [Council issue adapter](../../scripts/discovery/atom_literal_council.py) reuses the same [K2 coordinates](../../data/tmp/discovery_atom_literal_two_20261212/pairs.json) and both signed prefixes. For each owner it performs separate 550-slot masked and 15-slot passes. The .25 local addition uses the 15-way neural context, and the full-context contrast selects the same representatives after the complete pass.
+
+## 2026-12-12 · 41558 and 41561 Council
+
+[Issue](../../data/tmp/discovery_atom_literal_two_20261212/council.json) 10.69 CPU-s, 2.45 GiB RSS, 1.68 anonymous, 1.44 reserved GPU, and [grade](../../data/tmp/discovery_atom_literal_two_20261212/council_grade.json) 8.09 CPU-s and 1.27 GiB RSS. The simultaneous family intervals again cover both full and restricted comparisons within each panel.
+
+| Quantity | H1 | NP500 |
+| --- | ---: | ---: |
+| Native RR | .04605 | .05186 |
+| Top 15 by Council alone | .25177 | .26117 |
+| Top 15 Council alone minus global | +.01311 [−.06216,+.08838] | +.05493 [+.01999,+.08986] |
+| .25 preserving full source and formula mass | +.00114 [−.01713,+.01941] | −.00587 [−.01585,+.00412] |
+| .25 on v13 top 15 | −.00828 [−.02498,+.00843] | −.00958 [−.02523,+.00607] |
+| Top 15 context minus full at .25 | −.00118 [−.00523,+.00287] | −.00293 [−.01073,+.00488] |
+| Top 15 addition rescued / spoiled | 0 / 2 | 5 / 12 |
+
+At .25 in the prefix, intact minus uniform changes RR by 0 and −.00160 [−.00750,+.00429]. Three Council nominees could rescue 12 and 18 missed leaders versus 28 and 67 from equivalent incumbent widths. Local structure matters on NP500 but the low-rescue set still lacks broad complementarity at this nomination budget. No deployment inference.
