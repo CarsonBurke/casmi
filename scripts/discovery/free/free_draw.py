@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import tempfile
 from pathlib import Path
 from time import perf_counter
@@ -20,8 +21,9 @@ import polars as pl
 from casmi import receipt, usage
 
 if __package__:
-    from . import issue_blind as blind
-else:
+    from ..issue import issue_blind as blind
+else:  # run as a file: issue_blind is in another group, beside this one's (`casmi.lab.layout`)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "issue"))
     import issue_blind as blind
 
 ROOT = Path("data/tmp/discovery_free_writer_20261211")

@@ -7,14 +7,18 @@ Never runs a decoder. The output is private to this lineage audit.
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from time import perf_counter
 
 import numpy as np
-from issue_blind import BUNDLE, REVISION, bound, prepare, read, runtime, verify
 from lineage_core import MANIFEST, ROOT, check, filtered_index, occupied, same_context
 
 from casmi import receipt, usage
+
+# issue_blind is in another group, beside this one's (`casmi.lab.layout`).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "issue"))
+from issue_blind import BUNDLE, REVISION, bound, prepare, read, runtime, verify
 
 MEASURED = "c8603583226a8e8243d153bb390d90feebf406a16a98cfddc472b63de8da8698"
 

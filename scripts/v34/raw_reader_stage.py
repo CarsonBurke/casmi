@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from casmi.lab.layout import source_path
 from scripts.kaggle.stage_v33_joint import _reflink_copy, collect_v33_import_closure
 from scripts.v34 import raw_reader as runtime
 
@@ -38,7 +39,7 @@ def stage(root, directory):
         # Keep the historical backbone frozen. The grid is pinned by PINS
         # and the active orchestration is sealed alongside raw_reader.py.
         for path in (GRID, RUNTIME):
-            _reflink_copy(root / "src" / path, snap / "src" / path)
+            _reflink_copy(source_path(path, root), snap / "src" / path)
         _reflink_copy(Path(runtime.__file__), package / "raw_reader.py")
         for key in runtime.PINS:
             if key != GRID:
@@ -58,7 +59,7 @@ def stage(root, directory):
         for path in closure:
             _reflink_copy(path, package / path.relative_to(snap / "src"))
         files = runtime.inventory(package)
-        runtime.require(files.get(RUNTIME) == runtime.digest(root / "src" / RUNTIME), "Missing runtime")
+        runtime.require(files.get(RUNTIME) == runtime.digest(source_path(RUNTIME, root)), "Missing runtime")
         manifest = {"schema": runtime.SCHEMA, "projection_base": runtime.BASE, "files": files}
         (package / runtime.MANIFEST).write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
         sha = runtime.digest(package / runtime.MANIFEST)

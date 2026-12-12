@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from casmi import usage
+from casmi.lab.layout import source_path
 from scripts.discovery import writer_balanced as archive
 from scripts.discovery.refit_model_data import digest, require
 from scripts.discovery.rotation_grade_issue import read_receipt
@@ -59,9 +60,7 @@ def modules():
     pins = spec["spec"]["modules"] | spec["spec"]["base"]["base"]["code"]
 
     def checked(name):
-        path = Path(name.replace(".", "/") + ".py")
-        if name.startswith("casmi."):
-            path = Path("src") / path
+        path = source_path(name, Path())
         require(digest(path) == pins[name], f"changed source {name}")
         return path.read_text()
 

@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from casmi.eval.replay import require
+from casmi.lab.layout import source_path
 from casmi.usage import Scope, process
 from casmi.v34.receipt import authenticated
 from scripts.v33 import physical_correction_judge as paired
@@ -215,8 +216,7 @@ def sources():
     base = Path(__file__).resolve().parents[2]
     files = {}
     for name in sorted(set(FIT_MODULES + ISSUE_MODULES + JUDGE_MODULES)):
-        root = base / "src" if name.startswith("casmi.") else base
-        files[name] = digest(root.joinpath(*name.split(".")).with_suffix(".py"))
+        files[name] = digest(source_path(name, base))
     require(
         files["scripts.v34.nomination_hold_judge"] == TIE_RULE == digest(Path(measure.__file__))
         and (provenance.HELD, provenance.FIT) == (HELD_GRID, FIT_GRID),

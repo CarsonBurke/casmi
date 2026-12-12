@@ -28,6 +28,7 @@ import torch
 from torch.utils.data import IterableDataset, get_worker_info
 
 from casmi import receipt
+from casmi._moved import module_file
 from casmi.cache import ROOT, locked
 from casmi.e2s import ktrain
 from casmi.omni import data as odata
@@ -74,11 +75,7 @@ GLUE = ("casmi.omni.train:OConfig", "casmi.omni.train:inputs", "casmi.omni.train
 
 def _module_file(name: str) -> Path | None:
     """The source file of casmi module `name` (its __init__.py for a package), or None if there is none."""
-    path = PACKAGE.parent.joinpath(*name.split("."))
-    for file in (path / "__init__.py", path.with_suffix(".py")):
-        if file.is_file():
-            return file
-    return None
+    return module_file(name, PACKAGE.parent)
 
 
 def _imports(name: str, file: Path) -> set[str]:

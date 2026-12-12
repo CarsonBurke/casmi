@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 from types import SimpleNamespace
@@ -25,8 +26,9 @@ from casmi.denovo.tokens import Vocab
 from casmi.spectra import SpectrumStore
 
 if __package__:
-    from . import issue_blind as blind
-else:
+    from ..issue import issue_blind as blind
+else:  # run as a file: issue_blind is in another group, beside this one's (`casmi.lab.layout`)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "issue"))
     import issue_blind as blind
 
 

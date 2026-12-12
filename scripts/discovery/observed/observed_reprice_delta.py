@@ -7,6 +7,8 @@ import io
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from casmi.lab.layout import source_path
+
 ROOT = Path(__file__).resolve().parents[3]
 NATIVE = "cd9aa497a114f045c27d10f15ac699d47b04e2e2f80ec9cbd26bbd1c8f5860e4"
 INNOVATION = "3f1af38f7d224ec06b41c0e3d76c9b7df75a1cf95e5345a089f2afb81799955f"
@@ -14,7 +16,7 @@ SERVICE = "scripts/discovery/observed_product_runtime.py"
 
 
 def checked(name, digest):
-    path = ROOT / ("src" if name.startswith("casmi/") else "") / name
+    path = source_path(name, ROOT)
     body = path.read_bytes()
     if hashlib.sha256(body).hexdigest() != digest:
         raise ValueError("different calibration kernel " + name)

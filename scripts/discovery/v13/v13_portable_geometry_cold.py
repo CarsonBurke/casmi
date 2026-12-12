@@ -16,7 +16,7 @@ PIN = "812f1702e1e6e02ec3aa97dc936fcba992841f2e0ca77b1372121a4f09391f38"
 def run(tmp):
     if not sys.flags.isolated or "casmi" in sys.modules:
         raise ValueError("use isolated Python")
-    sys.path.insert(0, str(Path(__file__).parent.parent))
+    sys.path.insert(0, str(Path(__file__).parent))
     import v13_portable_ion_verify as verify
 
     check, data = verify.checked, verify.DATA

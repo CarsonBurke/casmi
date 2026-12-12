@@ -11,14 +11,17 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sys
 from collections.abc import Mapping
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 
 if __package__:
-    from . import direct_issue as direct
-else:
+    from ..direct import direct_issue as direct
+else:  # run as a file: direct_issue is in another group, beside this one's (`casmi.lab.layout`)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "direct"))
     import direct_issue as direct
 
 SCHEMA = "casmi.pooled-leader.v1"

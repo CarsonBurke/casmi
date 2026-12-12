@@ -7,7 +7,7 @@ import polars as pl
 
 from casmi import usage
 
-from . import atom_challenge_issue as challenge
+from ..atom import atom_challenge_issue as challenge
 from . import v13_domain_axis as axis
 from .v13_domain_data import check, publish, sha
 

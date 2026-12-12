@@ -12,6 +12,7 @@ from threadpoolctl import threadpool_limits
 from casmi import metric, receipt, usage
 from casmi.eval.replay import require
 from casmi.eval.transfer import checked
+from casmi.lab.layout import source_path
 from scripts.discovery import (
     anchor,
     choice_attribution,
@@ -226,7 +227,7 @@ def run():
     checked(Path(grade.__file__), source["judge"]["sha256"])
     for name, entry in source["programs"].items():
         checked(
-            Path(("src/" if name.startswith("casmi.") else "") + name.replace(".", "/") + ".py"),
+            source_path(name, Path()),
             entry["sha256"],
         )
     require(

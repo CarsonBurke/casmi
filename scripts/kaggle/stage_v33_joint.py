@@ -27,6 +27,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from casmi._moved import canonical, module_file
+
 _WT_ROOT = Path(__file__).resolve().parents[2]
 _DATA_ROOT = _WT_ROOT if (_WT_ROOT / "data/db").is_dir() else _WT_ROOT.parents[1]
 
@@ -133,19 +135,14 @@ def _ast_imported_modules_split(
 
 
 def _module_to_file(src_root: Path, mod: str) -> Path | None:
-    parts = mod.split(".")
-    p_py = src_root.joinpath(*parts).with_suffix(".py")
-    if p_py.is_file():
-        return p_py
-    p_init = src_root.joinpath(*parts, "__init__.py")
-    if p_init.is_file():
-        return p_init
-    return None
+    return module_file(mod, src_root)
 
 
 def _is_forbidden_mod(mod: str, forbidden_packages: tuple[str, ...]) -> str | None:
+    mod = canonical(mod)  # a package is forbidden under its former name and its current one alike
     for bad in forbidden_packages:
-        if mod == bad or mod == f"casmi.{bad}" or mod.startswith(f"casmi.{bad}."):
+        full = canonical(f"casmi.{bad}")
+        if mod in (bad, full) or mod.startswith(f"{full}."):
             return bad
     return None
 

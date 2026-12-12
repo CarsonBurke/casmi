@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from scripts.discovery import fit_projection as fit
+from scripts.discovery import sibling
 from scripts.discovery.refit_model_data import digest, require, sha
 
 ROOT = Path("data/tmp/discovery_counterjoin_20261212")
@@ -86,7 +87,6 @@ def validate(s):
 
 def load():
     meta = json.loads(fit._read(ROOT / "receipt.json", RECEIPT_SHA))
-    code = Path(__file__).parent.parent
     require(
         meta["schema"] == "casmi.discovery.counterjoin.v1"
         and meta["fit"] == fit.RECEIPT_SHA
@@ -94,9 +94,9 @@ def load():
         and meta["owners"] == fit.OWNERS_SHA
         and meta["pairs"] == fit.PAIRS_SHA
         and meta["vocab"] == VOCAB_SHA
-        and meta["code"] == digest(code / "counterjoin_issue.py")
-        and meta["selection"] == digest(code / "counterjoin_pairs.py")
-        and meta["encoder"] == digest(code / "inverse_writer_absent_bits.py")
+        and meta["code"] == digest(sibling("counterjoin_issue.py"))
+        and meta["selection"] == digest(sibling("counterjoin_pairs.py"))
+        and meta["encoder"] == digest(sibling("inverse_writer_absent_bits.py"))
         and meta["channels"] == ["morgan2-2048", "morgan3-4096", "atompair-2048", "torsion-1024"]
         and meta["allow_promotion"] is False
         and meta["allow_evaluation"] is False,

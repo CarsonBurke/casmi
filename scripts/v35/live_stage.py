@@ -22,6 +22,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from casmi.lab.layout import source_path
+
 # Published V34 package 37258 and V35 uniform fit 37218. All three physical
 # assets and the historical Python closure are committed by the V34 manifest.
 V34 = "4d873f23d5e98b49cca9be7ab0991411aed86190451bd50c582efa19e6d45489"
@@ -173,8 +175,7 @@ def stage(v34_package, fit_dir, directory, *, source=None):
             (package / name).parent.mkdir()
             (package / name).touch()
         for name in (*SIGNED, TRAIN, *BRIDGE):
-            src = source / "src" if name.startswith("casmi/") else source
-            shutil.copyfile(_regular(src / name), package / name)
+            shutil.copyfile(_regular(source_path(name, source)), package / name)
         shutil.copyfile(_regular(Path(__file__)), package / "live_stage.py")
         shutil.copyfile(_regular(fit_root / "receipt.json"), package / RECEIPT)
         shutil.copyfile(_regular(fit_root / "weights.pt"), package / CHECKPOINT)

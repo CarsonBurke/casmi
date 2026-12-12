@@ -10,6 +10,7 @@ import argparse
 import json
 import multiprocessing as mp
 import re
+import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
@@ -23,8 +24,9 @@ from casmi.chem import ELECTRON, formula_mass, parse_formula
 from casmi.compile_cache import grant
 
 if __package__:
-    from .issue_blind import BUNDLE, OUTPUT, REVISION, ROOT, bound, check, runtime
-else:
+    from ..issue.issue_blind import BUNDLE, OUTPUT, REVISION, ROOT, bound, check, runtime
+else:  # run as a file: issue_blind is in another group, beside this one's (`casmi.lab.layout`)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "issue"))
     from issue_blind import BUNDLE, OUTPUT, REVISION, ROOT, bound, check, runtime
 
 TARGET = ROOT / "raw-v5-offers"

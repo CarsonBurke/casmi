@@ -4,7 +4,9 @@ import ast
 from pathlib import Path
 
 from casmi.chem import ELEMENT_MASSES
+from casmi.lab.layout import source_path
 from casmi.structure.pickled import ATOMIC_NUMBERS
+from scripts.discovery import sibling
 
 PIN = "631c7c7c4862cf7e28ee5a4f54d542dab7080a835ff556cebd8b77be197a0d96"
 
@@ -29,14 +31,12 @@ def pieces(path, names):
 
 
 def render():
-    root = Path(__file__).resolve().parent.parent
-    src = root.parents[1] / "src/casmi"
 
     def local(module, names):
-        return pieces(root / (module + ".py"), names)
+        return pieces(sibling(module + ".py"), names)
 
     def core(module, names):
-        return pieces(src / (module + ".py"), names)
+        return pieces(source_path("casmi/" + module), names)
 
     pre = f"""from __future__ import annotations
 import base64, hashlib, heapq, json, os

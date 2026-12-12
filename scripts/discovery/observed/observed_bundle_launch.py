@@ -49,7 +49,7 @@ def install(root, pin, work):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    p.add_argument("--root", type=Path, default=Path(__file__).resolve().parent)
     p.add_argument("--pin", required=True)
     p.add_argument("--test", type=Path, required=True)
     p.add_argument("--sample", type=Path)

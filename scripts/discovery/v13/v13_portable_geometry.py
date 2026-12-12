@@ -17,6 +17,7 @@ from scripts.discovery import atom_bridge_build as first
 from scripts.discovery import atom_three_graph as third
 from scripts.discovery import atom_three_plan as plan
 from scripts.discovery import atom_two_build as second
+from scripts.discovery import sibling
 from scripts.discovery.atom_bridge_store import BridgeTable
 from scripts.discovery.atom_context_build import encode
 from scripts.discovery.atom_context_store import GraphTable
@@ -209,10 +210,9 @@ def build(smiles, positions, *, device="cuda"):
 
 def modules():
     """Stage only graph kernels and tensor adapters. No training file or state enters the bundle."""
-    root = Path(__file__).parent.parent
 
     def extract(module, names):
-        parsed = ast.parse((root / f"{module}.py").read_text())
+        parsed = ast.parse(sibling(f"{module}.py").read_text())
         want = set(names.split())
         out = []
         for node in parsed.body:

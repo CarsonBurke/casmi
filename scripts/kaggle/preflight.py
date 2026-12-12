@@ -48,6 +48,8 @@ from pathlib import Path
 
 from packaging.utils import canonicalize_name
 
+from casmi._moved import module_file
+
 HERE = Path(__file__).resolve().parents[2]
 REPO = Path("/home/marvin/Documents/repositories/casmi")
 VENV = REPO / "data/kaggle_env/venv"
@@ -117,10 +119,8 @@ class Tree:
 
     def locate(self, name: str) -> Path | None:
         for root in self.roots:
-            base = root.joinpath(*name.split("."))
-            for path in (base / "__init__.py", base.with_suffix(".py")):
-                if path.is_file():
-                    return path
+            if (path := module_file(name, root)) is not None:
+                return path
         return None
 
     def closure(self) -> list[str]:

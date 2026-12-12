@@ -13,8 +13,8 @@ from casmi import usage
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
 
-from . import prospective
-from .v13_domain_data import OVERLAY, check, publish, sha
+from .. import prospective
+from ..v13.v13_domain_data import OVERLAY, check, publish, sha
 
 ROOT = Path("data/tmp/discovery_cross_v13_20261212")
 TEST = ROOT / "test"

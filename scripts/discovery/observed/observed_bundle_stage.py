@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from casmi import disk, usage
+from casmi.lab.layout import source_path
 from scripts.discovery import observed_bank, observed_bank_release
 from scripts.discovery.observed_bundle import require, verified
 from scripts.discovery.observed_bundle_build import ROOT, digest
@@ -97,7 +98,7 @@ import numpy as np
 
 
 def source_file(name):
-    return Path("src" if name.startswith("casmi/") else ".") / (name + ".py")
+    return source_path(name, Path())
 
 
 def selected(path, names, imports):

@@ -15,6 +15,7 @@ import pytest
 import torch
 
 from casmi import disk
+from casmi.lab.layout import source_path
 from casmi.v35.choice import ARMS, PeakCompetition
 from scripts.v34 import raw_reader
 from scripts.v35 import live_model, live_stage
@@ -196,7 +197,7 @@ def test_invalid_inputs_never_publish_partial_output(inputs, tmp_path):
     src = tmp_path / "src"
     for name in (*live_stage.SIGNED, live_stage.TRAIN, *live_stage.BRIDGE, "scripts/v35/choices.py"):
         rel = Path("src") / name if name.startswith("casmi/") else Path(name)
-        payload(src, rel, (ROOT / rel).read_text())
+        payload(src, rel, source_path(name, ROOT).read_text())
     (src / "scripts/v35/features.py").write_text("raise RuntimeError()\n")
     with pytest.raises(ValueError, match="features.py"):
         inputs.api.stage(inputs.raw, inputs.fit, out, source=src)

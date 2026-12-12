@@ -7,9 +7,9 @@ import polars as pl
 
 from casmi import usage
 
+from ..v13.v13_domain_data import check, publish
 from .cross_v13_library_survival import MASK_PIN
 from .cross_v13_masked_search import ASSETS, MASKED, PROFILE_PIN, REMAINING, ROOT, SOURCE, STARTS
-from .v13_domain_data import check, publish
 
 
 def signals(x):
@@ -86,7 +86,7 @@ def run():
 
 
 if __name__ == "__main__":
-    from .v13_domain_data import sha
+    from ..v13.v13_domain_data import sha
 
     with usage.Scope() as scope:
         result = run()
