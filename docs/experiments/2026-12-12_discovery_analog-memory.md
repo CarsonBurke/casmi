@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: analog-memory
-status: running
-result: unknown
+status: completed
+result: "38841 conditioned TRAIN 18,038 RR@25 Structure .576972 to .610969 by primary count ratio (+.033997, simultaneous family [.029884,.038110]), .616100 inventory. Standalone vote .441477 vs displaced .034489."
 topics: analogs, library-matching, shortcut-leakage, inverse
 code: scripts/discovery/analog_memory_issue.py
 scratch: data/tmp/discovery_analog_memory_20261212/
@@ -83,3 +83,45 @@ Cost of the donor projection under 4 CPUs 6 GiB 122 s. 38647 measured 47,312 uns
 Verification on fixtures includes backtracking and port isomorphism, changed cycle bond, clipped sites, paired incidence order, carrier-side complements, repeated assignments, charge and inventory. One CPU 3 GiB 74 s, expected .007 CPU-h and .94 GiB RSS cold, floor .0007 CPU-h, .35 GiB imports and Numba. Profile the transfer kernel on 1,024 evenly spaced receiver menus before whole role release. Four CPUs 5 GiB 79 s. Forecast .009 CPU-h and 2.9 GiB RSS, floor .002 CPU-h to authenticate and gather ~3 GB of signed inputs, then one pass over valid assignments on each exposed bridge. No GPU.
 
 38777 failed to collect after a malformed multiline expression, fixed with parentheses. 38779 passed the physical evidence, charge, complement and displacement tests. A graph test treated the two middle atoms of a six-atom chain as inequivalent, but reflection maps one onto the other. Correct this fixture, assert a genuine inequivalent port, and additionally check every port pair against all 720 atom permutations for five chain/ring examples under the same fixture lease. No role result seen.
+
+38786 passed the five fixtures including the exhaustive oracle. 38791 on 1,024 receiver queries took 3.46 s to authenticate and open the role, 3.84 s cold computation and .261 s warm, 10.54 CPU-s, 2.32 GiB RSS and 1.13 GiB anonymous. 981 menus had an exact rooted event, but only 54,797 positions did. 11,363 positions had both direct and loss witnesses against the same donor. This is event presence before answers.
+
+Add the missing prespecified ≥5-atom single-placement support counter. For an explicit single-site edit test, take only unique placements, mark their union of conserved atom sets on candidate and donor, require at least one atom outside each union, and multiply matched power by the geometric mean of the covered fractions. Repetitions of one peak cannot enlarge coverage. This is a consistency test, not proof that an edit transforms the graphs. Repeat fixtures and the profile at the same budget after this extra reduction.
+
+38806 passed five updated fixtures. 38807 repeated the profile with byte-identical support counts and channel means for all eight original channels and the shared-peak control. The localized union was nonzero on 43,911 positions, the five-atom unique-placement counter on 26,261. Warm compute .287 s, 10.31 CPU-s total, 2.30 GiB RSS and 1.10 GiB anonymous. Issue both roles independently. Receiver under 4 CPUs 5 GiB 51s, FIT 4 CPUs 7 GiB 102s. Forecast .007 and .025 CPU-h, 3.2 and 7.1 GiB process RSS including maps, 1.4 and 2.1 GiB anonymous. Floors from the warm measured kernel ~5 and 20 s wall plus authentication and signed writes, .55 GiB framework, .44 GiB reference observations, .1 GiB donor graph, .10 or .40 GiB output.
+
+38815 and 38816 issued [localized readouts](../../data/tmp/discovery_analog_memory_20261212/local/) on both complete role menus. Receiver eb4706dd 25.32 CPU-s, 3.32 GiB RSS, 1.14 GiB anonymous. FIT 24c85e84 87.88 CPU-s, 6.99 GiB RSS including mapped 3.51 GB bridge incidences and 2.33 GB sites, 1.54 GiB anonymous. Receiver anchor incidence 17,300/18,038 menus, of which both direct and loss on the same donor 12,836, 16,762 with at least one ≥5-atom uniquely placed witness (92.93% versus ≥5% forecast), 461,123/2,249,921 active positions. FIT anchor incidence 67,465/70,902, both channels 47,456, unique ≥5 atoms 64,896. The five-atom counter means a unique placement within one aligned ion pair on one candidate. Many other candidates can have such a witness. Reopen both public APIs, prior verification lease, one extra .49 GB hash pass .0002 CPU-h.
+
+### 2026-12-12 · Fixed paired contrasts before answer contact
+
+38818 authenticated all four model input releases and isolated control files. 2.28 CPU-s, .94 GiB RSS, .49 GiB anonymous. Measure 13 standalone evidence orderings including the weighted drawing vote, displaced drawing vote, maximum rooted power, root-fraction power, localized union and paired incidence without chemistry. The standalone localized hypothesis uses the union. Secondary single-channel arms in [the counterfactual ledger](../../scripts/discovery/analog_memory_balance.py). For a conditional diagnostic use the frozen offered price and a count ratio. On reached OOF FIT owners take the difference between each candidate channel and its average under that query's native softmax. In signed bins with boundaries ±.002, .01, .03, .08 and .18, count factual correct allocations and expected allocations under those native probabilities. Add 16 neutral units to each count and price the same signed bin on the receiver by log(factual / expected). This arithmetic tests evidence residual to native price and has no ranker, temperature choice, training loop or validation tuning. Primary conditional contrast is the two-dimensional count table on weighted drawing vote and power times retained fraction against Structure, and against the same one-dimensional drawing table. Include the displaced control, shared-peak incidence and rooted-only controls under identical arithmetic. The ratio is a diagnostic for the inverse and is not a deployment rule.
+
+Profile the complete price hashing and signed source read with one eighth of the FIT count work under 2 CPUs 4 GiB 41 s, predicted .002 CPU-h, 2.3 GiB RSS, .9 GiB anonymous, minimum .55 GiB framework plus ~1 GB of hash passes, .22 GB receiver price bytes, 8 vote-bin accumulations at 1M positions. Only count and hash operations. Never access receiver labels until every declared price digest is sealed. No GPU.
+
+38831 verified all 23 arm axis masks and nine count tables before exposure, 3.18 CPU-s, 1.72 GiB RSS and .58 GiB anonymous. Issue full signed arithmetic ledger under 2 CPUs 4 GiB 38 s. Expected .002 CPU-h, 1.8 GiB RSS and .8 GiB anonymous, floor 3 CPU-s from profile plus count updates over the remaining 56,284 reached owners. Paired judge compares all 18,038 including the 1,188 outside positions via the [reader credit](../../scripts/discovery/rel_reader_grade.py) and 4,096 held-family resamples through round_grade. Simultaneous max-|t| across declared contrasts for each metric. Report all three official measures and conditional opportunity under unique five-atom witnesses, same-drawing bit overlap and simultaneous channels. Conditional diagnostics do not choose arms. Forecast 2 CPUs 4 GiB 55 s .003 CPU-h and 1.7 GiB RSS, floor .55 GiB framework plus .23 GiB prices, .5 GB hashes, family accumulations and one 53M position ledger pass. No GPU.
+
+### 2026-12-12 · Receiver read
+
+38837 [sealed every price](../../data/tmp/discovery_analog_memory_20261212/balance/receipt.json) as 07787a89, 4.00 CPU-s and 1.72 GiB RSS. 38841 [graded all 18,038 decisions](../../data/tmp/discovery_analog_memory_20261212/balance-grade.json) as 07f846f2 after reproducing all 23 hashes, 2.86 CPU-s, 1.34 GiB RSS and .65 GiB anonymous. Each arm starts on the same Structure-selected 128, including 446 absent and 742 omitted. Ordering alone therefore already uses the inverse representation upstream. RR, first and paid denote tied average credit at 25, at 1 and through 25 respectively. Paired 95% max-|t| bands span all 32 contrasts on each metric.
+
+| Evidence | RR | First | Paid |
+|---|---:|---:|---:|
+| Structure | .576972 | .456204 | .868001 |
+| Drawing vote | .441477 | .324953 | .770531 |
+| Displaced vote | .034489 | .009508 | .216256 |
+| Nearest drawing | .390891 | .262501 | .768655 |
+| Peak incidence | .278863 | .156677 | .754545 |
+| Side inventory | .316540 | .186092 | .785554 |
+| Exact root | .381615 | .263337 | .727581 |
+| Localized union | .409123 | .289254 | .740024 |
+| Ratio on displaced vote | .577082 | .456037 | .867890 |
+| Ratio on drawing vote | .597600 | .477104 | .876982 |
+| Ratio on peak incidence | .609596 | .485170 | .893447 |
+| Ratio on side inventory | .616100 | .491657 | .897439 |
+| Ratio on exact root | .606262 | .486390 | .881195 |
+| Ratio on localized union | .611382 | .493042 | .881251 |
+| Primary paired ratio | .610969 | .491740 | .883246 |
+
+The primary conditional read beats Structure by .033997 [.029884,.038110], 3,659 wins and 1,516 losses, and the drawing ratio by .013369 [.010303,.016435]. The inventory-only ratio's larger effect of .039128 [.035035,.043221] is a secondary contrast. Exact root costs .009838 [.006200,.013476] against inventory under the count intervention despite its stronger standalone order. For inventory, the signed bins' log mass corrections rise monotonically from −2.69 to +1.16. Markedly worse paired peak explanation than competing molecules is a strong negative signal. A plain paired-peak witness already gives .032624 [.028823,.036425] on Structure. Localized union gains .001786 [−.002114,.005686] more than that control. Test how much is explained by the query alone in [the anchor diagnostic](2026-12-12_discovery_analog-anchors.md).
+
+The gains exceed forecasts. They do not establish a raw or leaderboard improvement. Exact whole-bit matches occur on 659 menus and zero true positions, consistent with family withholding. On that subset the drawing ratio drops .4863 to .4470, the paired ratio to .4707 and the inventory ratio reaches .5046. This exposure makes exact references a different causal problem from analogs. Positive learning pressure on precise catalogued matches cannot be inferred from these folds. The separate cross-source assay has its own selection bias. The tested allocation, graph predicates and 96-peak selection can also suppress valid coisolates, mass-shift and rearrangement evidence. Holder-independent transfer to [raw proposals](2026-12-12_discovery_analog-raw.md) is a separate check.

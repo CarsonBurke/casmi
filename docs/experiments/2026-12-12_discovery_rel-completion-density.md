@@ -58,3 +58,7 @@ Reproduce by running `scripts.discovery.rel_completion_density issue` then `scri
 ### 2026-12-12 · Interval transcription correction
 
 The final table's rightmost cell for conditioned arithmetic has simultaneous bounds **[−.01644,−.00385]**. The lower bound above was mistranscribed. The original 38595 signed JSON stores `raw.simultaneous95[3][3]` as [−.01644181783894146,−.0038492514577373946]. All decisions use the original values.
+
+### 2026-12-12 · Incidental negative exposure
+
+[38801](2026-12-12_discovery_rel-source-calibration.md) recovered the contact indicator against FIT rotations. On 287 previously contacted indexed owners original → independent correction .220444 → .183560 under raw competition. On 737 without contact .217522 → .186066. No exact contact among the 446 absences.

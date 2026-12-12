@@ -1,0 +1,20 @@
+---
+date: 2026-12-12
+line: discovery
+arm: observed-cleavage
+status: running
+result: unknown
+topics: inverse, architecture, dev-panels, formula-adduct
+code: scripts/discovery/observed_cleavage.py, scripts/discovery/observed_cleavage_issue.py, scripts/discovery/observed_cleavage_grade.py
+scratch: data/tmp/discovery_observed_cleavage_20261212/
+---
+
+## 2026-12-12 · Calibrated competition between physical explanations
+
+Search for cleavage and observed-bridge found [38826 conditioned fit](2026-12-12_discovery_cleavage-reader.md), [38812 and 38814 graph transport](2026-12-12_discovery_observed-bridge.md), [virtual owners](2026-12-12_discovery_bridge-channel.md) and [38771/38772 transfer controls](2026-12-12_discovery_observed-transfer.md). Half the physical events over raw menu unions hit residual rails. Each proposed composition must reinterpret the observed precursor on each acquisition before matching fragment events. The trained 38826 increments were learned within supplied inventory. Their between-formula offsets are unidentified by that loss, making free evidence and conservation of group mass distinct tests.
+
+Keep the full signed evidence-menu order including all 845 history and all 1,438 prospective, never the visible test or reserve. Preserve masked history. No new labels before freezing both roles and all contrasts. For every proposal apply the independently learned, paired and cyclically rebound 38826 increments at each of three physical inputs. Original carrier, branch-corrected carrier, and branch-corrected carrier plus isotope allocation. Restore every correction exactly once to its original owner and slot before adding it to the 38753 evidence.transfer.cross and evidence.joint.cross logits. For each treatment compare moving mass freely vs preserving the base log-sum-exp within every original owner and retained formula group. No change of proposal pool or missing probability. Empty rows have zero paid credit. Reuse the signed loader, batch and increments and the signed grouping implementation. Verify the adapter against the historical frozen cleavage_fit.Table packed batches exactly. Expect exact repeated increments or FP32 atomic rounding with maximum <.001 and RMS <.00002. Refuse different axes, menus, labels or transport failures.
+
+Primary paired + carrier and isotope, across-formula joint vs .52844 prospective and .31005 history. Point forecast .536 and .316. Carrier-only .534, declared .532 prospective. Expect formula conservation to outperform free by .003 prospective because the rate penalty scales with complexity, and lose .001 historical. Independent trails paired by .002; rewired trails by .006. Transfer-only paired + carrier and isotope .405 vs .39018 prospective, .177 vs .16718 history. Directional tests only on development, with family-paired simultaneous 95% intervals over registered contrasts for both base logits. For each base compare the primary to uncorrected, declared paired, carrier paired, final independent, final rewired and final paired formula-preserved. Also compare final paired formula-preserved to uncorrected. Report changes within true formulas separately. These forecasts do not extrapolate leaderboard gains. The comparison targets the errors of this fit and proposal support, without a reference lookup or absent-structure generation.
+
+CPU fixtures via cpujob 1 CPU, 2G, 28s. Estimate 2–6 CPU-s and .85 GiB process RSS vs ~1.5s/.45 GiB import minimum. Real profile and parity via mlq/gpuscope priority 2, three CPUs, 4G host, 4 GiB VRAM, 32s limit. 38849 measured 2.16s data plus inference, 10.25 CPU-s total and 1.72 GiB reserved. Expect 8–18 GPU-s, 9–17 CPU-s (.0047 CPU-h), 2.9 GiB mapped and 1.6 GiB anonymous vs ~1.2 GiB needed for inputs and torch, .6 GiB peak graph streams plus CUDA. Direct execution lower bound ~2s verification and reads, .2s compute. Project complete signed raw scoring at 8–22 GPU-s with three passes per role, 1.7 GiB anonymous, 3.3 GiB mapped, 4 GiB device. Reassess using the profile. No validation gradients, checkpoints or outcome reads during issue.

@@ -71,3 +71,7 @@ The public score cannot be inferred. This is a reused supplied-formula developme
 ### 2026-12-12 · Archive
 
 Verified the original 38381 cap-score checksum, the independent price and candidate locks, and no open consumers. Retired the restored 2,309,011,320-byte matrix. Keep the nine files used for locked replay and audit, 947,315,777 bytes. A fresh search changes the policy and must regenerate model-dependent fragment scores using its own issuer.
+
+### 2026-12-12 · Indexed overlap check
+
+[38801](2026-12-12_discovery_rel-source-calibration.md) authenticated and matched all earlier rotation-contact flags. Original → conditioned raw RR@25 .220444 → .180123 among 287 contacted indexed owners and .217522 → .179752 on the other 737. None of the absent recipients have an exact contact.

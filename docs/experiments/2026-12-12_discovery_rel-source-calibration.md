@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rel-source-calibration
-status: running
-result: unknown
+status: completed
+result: "38801 TRAIN 446 absent + 1024 indexed. Retained likelihood ΔRR@25 vs DB +.000682 [.000208,.001157] by family, +.000503 [−.000093,.001099] by library at 446/18038 absence. At .15 +.00861 and +.00675."
 topics: generation, writer, inverse, training-recipe, eval-protocol, dev-panels
 code: scripts/discovery/rel_completion_calibrat*.py, src/casmi/inverse/completion_calibration.py
 scratch: data/tmp/discovery_rel_source_calibration_20261212/
@@ -28,3 +28,32 @@ No GPU. Tests cpujob 1 CPU 3G 28s, forecast .002 CPU-h, .7 GiB RSS vs imports .4
 ### 2026-12-12 · 38780 frozen likelihood issue
 
 Receipt a2e0679f9887d3fb8ba9cfb3c1d2986002edf9f01c76580baf3b9328541af769. 3.76 CPU-s, 1.35 GiB RSS, .63 GiB sampled anonymous. Five family fits on 1,108 to 1,207 owners and 23 alias-aware library fits on 11 to 1,465 owners. Enveda alone comprises 1,890 held recipients, leaving 264 fitting owners including 72 missing, 32 reached. No fallback. The extra receivers can only remove training rows through their held family, never add a training outcome. Before diagnosis, verify tied ranking vs literal credits including true aliases and misses. Four additional fixtures within prior CPU test envelope. Also gather negative contact breakdown for the earlier 38553, 38595, 38658 and 38731 reads from the identical physical rotation during the same pass.
+
+### 2026-12-12 · 38801 locked posterior replay
+
+38799 passed eight tests, including exact agreement with literal tie decisions. [38801](../../scripts/discovery/rel_completion_calibration_grade.py) issued grade receipt 70ef72b01e5c4db42555fee05217b9ed18884f5505f41a100f92ab47a5821000 and matched 38731 max-route controls on every owner at both published rates. 8.58 CPU-s, 1.34 GiB RSS, .61 GiB sampled anonymous. Decisions, likelihoods, features and receipts 2,947,475 bytes. No zero-probability outcome at any prior or holdout. Every interval below is from 4,096 simultaneous family draws conditional on the issued likelihoods, across 56 RR comparisons and separately across all comparisons of each diagnostic. Earlier 1,470 contain 1,269 families. Additional 1,024 indexed contain 907. The [full signed grade](../../data/tmp/discovery_rel_source_calibration_20261212/grade.json) includes changes for all comparisons. These are conditional supplied-inventory TRAIN estimates on repeatedly inspected development outcomes.
+
+RR@25 changes against the identical indexed-only order. Fixed and partition-only treatments keep the max-path exposure A for the probability of reaching an absent answer. Comparative adds the other whole-list observations. Retained also learns that conditional probability on only absent members of the training complement.
+
+| Absence | Exclusion | Fixed | Partition | Comparative | Retained and simultaneous 95% | Retained minus fixed and simultaneous 95% |
+|---|---|---:|---:|---:|---:|---:|
+| 446/18,038 | Family | .000110 | .000549 | .000726 | .000682 [.000208,.001157] | .000573 [−.000084,.001230] |
+| 446/18,038 | Library | .000110 | .000321 | .000450 | .000503 [−.000093,.001099] | .000393 [−.000118,.000904] |
+| .05 | Family | .000804 | .001638 | .001859 | .001955 [.000822,.003088] | .001151 [.000098,.002203] |
+| .05 | Library | .000804 | .001086 | .001678 | .001642 [.000436,.002848] | .000838 [−.000116,.001793] |
+| .15 | Family | .004462 | .008131 | .009300 | .008608 [.004090,.013126] | .004146 [.000547,.007744] |
+| .15 | Library | .004462 | .006269 | .007722 | .006754 [.002374,.011134] | .002292 [−.001051,.005634] |
+| .30 | Family | .015700 | .022314 | .022680 | .023434 [.013232,.033636] | .007733 [.002180,.013287] |
+| .30 | Library | .015700 | .019224 | .019754 | .018621 [.009047,.028195] | .002921 [−.002619,.008461] |
+
+At measured absence, retained introduced 3 missing firsts in both exclusions without costing an indexed first, paying 91 or 89 of 446 and removing 1 of 918 paid indexed answers. Missing RR .034255 or .031710 and indexed .595305 or .595185 vs .595473 originally. In the additional formula-disjoint controls, .576884 declined by .000063 [−.000182,+.000057] or .000156 [−.000466,+.000153], preserving firsts and paid. At .15, retained paid 146 or 144 absent answers and introduced 11 or 9 missing firsts. Both cost one earlier indexed first and 8 or 7 paid. Fresh indexed lost 6 or 2 firsts and 6 or 7 paid. Fresh RR declined .005842 [.001273,.010410] and .004325 [.000639,.008010]. Absent-only outcomes cannot reveal this tradeoff.
+
+**Source and reach discrimination.** Conditional on the earlier index sample, raw partition likelihood achieves .7032 AUROC by family and .6944 by library. Comparative gives .7160 and .6651. Against additional controls .6794 and .6702 become .7090 and .6741. On 260 reached vs 186 unreached absent answers, reach AUROC rises from .5633 with A to .7014 and .6336. At .15 the learned reach plus comparative log ratio reduces three-event NLL vs fixed by .07783 [.05212,.10353] by family and .04167 [.01357,.06977] by library. At measured absence reductions are .01476 [.01012,.01940] and .00741 [.00203,.01279]. Retained improves NLL without consistently beating comparative on RR. The probability allocated to the first correct occurrence within the winning source remains a separate bottleneck.
+
+**Unpaid answers.** All 106 earlier and 120 additional indexed answers outside the first 25 remain unpaid, as do all 186 unreachable absences. With .15 odds and family exclusion, mean predicted probabilities for (indexed, generated, unreached) on earlier indexed misses are (.829,.078,.093), on fresh indexed misses (.835,.070,.095), on reached absences (.752,.163,.085), and on unreached absences (.775,.122,.103). Under library holdout the same rows are (.818,.085,.097), (.821,.077,.102), (.755,.142,.103) and (.773,.114,.113). Some needed uncertainty is associated with an indexed miss too. The distinction between the wrong catalogue winner and no right catalogue answer remains weak.
+
+**Weights.** Family-complement standardized source coefficients, averaged over the five folds, are +.385 generated minus catalogue log partition, +.572 corrected leader difference, −.328 log count ratio, and −.002 max-path coverage. The one-feature partition fit is +.816. On the Enveda complement that shrinks to +.346. The comparative count ratio becomes −.978. Mean reach coefficients include +.765 indexed leader, +.451 leader difference and +.392 decomposition surplus. These are correlated conditional associations. The sample is too small to attribute a causal mechanism to any coefficient. The apparently stronger discrimination of the multivariate head by family does not transfer consistently by library, particularly on small complements.
+
+**Overlap.** All 5,003 sampled-negative contacts reconstructed. No FIT-positive family overlaps. Earlier 287 contacts .624834 DB RR became .624682 family or .624308 library under retained at measured frequency. Other 737 indexed .584040 → .583865 or .583844. Fresh 341 contacts .633479 → .633479 or .633426, fresh 683 never-exposed .548628 → .548534 or .548420. The 446 unindexed cases have no such exact contact. Signed role exposure is always retained in the population results.
+
+**Decision.** Preserve uncalibrated log partition, leaders and search exposure as separate observations for the next inverse. Make it predict three exclusive outcomes and full key likelihood, with the root search's censored remainder. Use the [learner](../../src/casmi/inverse/completion_calibration.py) as a control fitted on truly cross-fitted offers for that model. Never import these fitted odds into a different search, infer a hidden prior from the four scenario results, or claim that the additional controls constitute an independent positive test. This repeated development study does not justify a submission.

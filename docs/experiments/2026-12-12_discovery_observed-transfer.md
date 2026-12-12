@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: observed-transfer
-status: running
-result: unknown
+status: completed
+result: "38771/72 raw prospective all 1,438 .37719→.51483 fixed formula mass (+.13765 [.11143,.16387]), .52844 joint across formulas. Historical mixed .16261→.28042→.31005. 1,072 retained of 1,310 offered prospective."
 topics: inverse, eval-protocol, formula-adduct, retrieval-recall, kaggle-serving, shortcut-leakage
 code: scripts/discovery/observed_transfer*.py, tests/test_discovery_observed_transfer*.py
 scratch: data/tmp/discovery_observed_transfer_20261212/
@@ -38,3 +38,39 @@ Grade all three policies × three fitted arms × two transports plus the raw con
 ### 2026-12-12 · Diagnostic of aggregate transport
 
 The fixed-mass intervention moved 76 of 400 visible leaders compared with 661 of 1,412 supported prospective leaders. Use only raw scores and public evidence, no answers. Report evidence-policy top-two gap and total probability concentration, number of formulas among retained keys, top-two public evidence spread, and contributions to the difference between old and new leaders from native energy scale, public counts and learned graph/ion adjustment. An additive partition of joint score on an already selected pair is descriptive. The retained candidate selection and shift in public evidence can also change the distribution. Compare leadership change rates conditional on uncorrected gap bins 0, .5, 1, 2, 4, 8, ∞, and the winner’s share of retained score mass. Estimate how much the observed gap frequencies alone explain by applying prospective *change rates* to those frequencies, exempting bins without common support. Predict larger raw gaps and fewer competing formulas among visible owners. No fitting to performance or direction changes.
+
+### 2026-12-12 · Grade and gap shift
+
+[38772](../../data/tmp/discovery_observed_transfer_20261212/prospective_grade.json) 89a5dd34 and [38771](../../data/tmp/discovery_observed_transfer_20261212/history_grade.json) 4cbabcb3 reproduce every prior grade's control credit and deterministic rank. Every prospective owner and historical class member is included. The historical column weights 607 members at .85 and 238 masked at .15. No catalogue-only policy can return a globally masked key.
+
+| Policy and correction | Prospective | History mix |
+|---|---:|---:|
+| Native energy | .29096 | 0.12237 |
+| Conditional formula | .33981 | 0.14589 |
+| Evidence | .37719 | .16261 |
+| Evidence, transfer preserved | .38875 | .16709 |
+| Evidence, provenance preserved | .50464 | .28218 |
+| Evidence, joint preserved | .51483 | .28042 |
+| Evidence, transfer across formulas | .39018 | .16718 |
+| Evidence, provenance across formulas | .51731 | .31049 |
+| Evidence, joint across formulas | .52844 | .31005 |
+
+Primary gains +.13765 [.11143,.16387] prospective and +.11781 [.08373,.15189] history. Allowing the joint correction to move formula mass improves a further +.01360 [.00454,.02267] and +.02963 [.01323,.04604]. Joint across formulas beats the raw evidence by +.15125 [.12385,.17865] and +.14744 [.10967,.18522]. These intervals are simultaneous over the 45 registered contrasts for each endpoint. Joint across formulas minus provenance alone gives +.01113 [−.00176,.02402] prospective and −.00044 [−.01832,.01744] history. Thus the extra graph and ion contribution on top of the public correction is unresolved here. The point forecasts understated prospective transport by .069 and .070, and overstated historical transport by .022 and .011.
+
+| Prospective source | Owners | Evidence | Joint across formulas | Retained answers | First |
+|---|---:|---:|---:|---:|---:|
+| Enveda-180 | 700 | .61060 | .6508 | 636 | 381 |
+| Enveda NP examples | 38 | .07409 | .5022 | 23 | 17 |
+| GNPS | 400 | .1851 | .3921 | 239 | 126 |
+| MassBank | 300 | .1271 | .4281 | 174 | 114 |
+| All | 1,438 | .37719 | .52844 | 1,072 | 638 |
+
+On the 1,367 with both train and v13 exclusion flags clear the same contrast is .3880 → .5306. Across 1,438 total, 89 unindexed, 39 outside search, 238 priced but outside the evidence prefix, and 1,072 retained. Of 1,072 retained, 1,069 have at least one other position of the matching formula. Joint rescues 258 strict firsts and spoils 40, gaining .16975 and losing .01850 RR. Restricting scoring to the answer's retained group gives .55020. Giving it that group's *highest existing* price against all other groups would score .71550. The support ceiling is 1,072/1,438 = 0.74548. With history's global mask the evidence prefix retains 367 of 585 offered answers, versus 199 native and 322 conditional. Early pricing is a major remaining opportunity, especially for the historical surviving members.
+
+[38787](../../data/tmp/discovery_observed_transfer_20261212/shift.json) 6404308a found visible median top-two gap 1.714 vs .655 prospective, best retained probability .647 vs .374, median three formulas vs four. Joint across formulas moved .1925 vs .5085 of supported leaders. Applying the prospective change rates at observed gap frequencies yields .3252. The gap alone leaves a substantial difference. Baseline leaders have literature in 3.5% of visible vs 11.26% of prospective searches and COCONUT 0% vs 3.05%. Among changed leaders the joint score's public contribution averages +1.385 vs +3.276. The synonym term accounts for +1.351 vs +3.098. The graph and ion contribution averages +.683 vs +.529. These are selected contrasts. No conclusion about whether any visible change helped follows.
+
+Measured 38772, 38771 and 38787 CPU-s / RSS / sampled anonymous GiB 11.76 / 2.87 / 1.29, 13.67 / 2.87 / 1.18, 4.14 / 1.15 / .66. Test has no grade route. The program and [projection recipe](../../scripts/discovery/observed_transfer_inputs.py) can regenerate every temporary array, with the three checksums and stage metadata preserved. Keep the scores, grades and diagnostic only after checking source differences.
+
+### 2026-12-12 · Does acquisition source explain visible margins?
+
+[The prospective source draw](2026-12-12_discovery_prospective-raw.md) has Enveda-180 in 700 of 1,438 owners. Compare prospective source aggregates to the visible churn and gap diagnostic without access to hidden outcomes. Expect the gap and smaller public term on Enveda-180 to be closer to the visible data than those on the heterogeneous pool. Same cpujob allocation 3 GiB and 2 CPUs for 34s, ~5–13 CPU-s, 1.8 GiB peak vs 3s and .8 GiB imports and input load. This does not identify hidden source shares.
