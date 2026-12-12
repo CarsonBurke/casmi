@@ -1245,7 +1245,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--grad-reuse-mib", type=int, default=0,
         help="Estimate MiB of extra activations to keep per backward instead of checkpointing Forward blocks. "
-        "Zero keeps the checkpoint policy. This is a shape estimate, not a memory cap.",
+        "Zero keeps the checkpoint policy. Matched K_grad replay checkpoints whole chunks and ignores this allowance.",
     )
 
     # Optimizers, schedule, EMA, batching

@@ -46,6 +46,7 @@ class SampledGrid:
     def from_mask(cls, selected: np.ndarray, weight_cpu: torch.Tensor | None, device: torch.device):
         slots = np.cumsum(selected, axis=1) - 1
         width = int(slots[:, -1].max()) + 1
+        slots[~selected] = -1
         batches, candidates = np.nonzero(selected)
         full = batches * selected.shape[1] + candidates
         rows = torch.from_numpy(full)
@@ -65,6 +66,14 @@ class SampledGrid:
     def active(self, sampled: torch.Tensor) -> torch.Tensor:
         flat = sampled.flatten(0, 1)
         return flat if self.compact is None else flat.index_select(0, self.compact)
+
+    def select(self, full: torch.Tensor) -> torch.Tensor:
+        """Take the same rows after a reduction whose full input order matters."""
+        shape = (full.shape[0], self.width, *full.shape[2:])
+        selected = full.flatten(0, 1).index_select(0, self.rows)
+        if self.compact is not None:
+            selected = full.new_zeros(shape).flatten(0, 1).index_copy_(0, self.compact, selected)
+        return selected.view(shape)
 
     def route(self, exact: torch.Tensor, sampled: torch.Tensor) -> torch.Tensor:
         """Require successful numerical checks before routing any differentiable field."""

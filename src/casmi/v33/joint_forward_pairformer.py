@@ -2991,6 +2991,7 @@ class JointForwardPairformerV33(nn.Module):
         d_fp: int,
         device: torch.device,
         into: dict[str, torch.Tensor] | None = None,
+        sampled_rows: SampledGrid | None = None,
     ) -> dict[str, torch.Tensor]:
         """Write the unique peak slots for this subset and reduce per-scan scalars.
 
@@ -3007,7 +3008,8 @@ class JointForwardPairformerV33(nn.Module):
         inst_ids, bc_flat, scan_div = torch.from_numpy(np.stack((
             coords[:, 0], coords[:, 1] * C_max + coords[:, 2], scan_counts[coords[:, 1]],
         ))).to(device, non_blocking=True).unbind()
-        for key in ("ll_fwd", "ll_obs", "unmatched_mass", "smooth_log_m"):
+        scalars = ("ll_fwd", "ll_obs", "unmatched_mass", "smooth_log_m")
+        for key in scalars:
             if cand_map:
                 values = fwd_out[key][inst_ids]
                 if key == "unmatched_mass":
@@ -3020,6 +3022,16 @@ class JointForwardPairformerV33(nn.Module):
                 grid[key] = reduced
             else:
                 grid[key].add_(reduced)
+        slots = None
+        if sampled_rows is not None:
+            # Preserve the exact scan reduction order above, and the full
+            # likelihood for the auxiliary loss on missed truths. Only the
+            # sampled rows need gradient grids over peaks and fragments.
+            grid["all_ll_fwd"] = grid["ll_fwd"]
+            if sampled_rows.width < C_max:
+                compact = sampled_rows.select(torch.stack([grid[k] for k in scalars], dim=-1))
+                grid.update(zip(scalars, compact.unbind(-1), strict=True))
+                C_max, slots = sampled_rows.width, sampled_rows.slots
         if into is None:
             tails = {"attrib": (ATTRIB_DIM,), "frag_post": (d_fp,)}
             if "obs_cleavage" in fwd_out:
@@ -3030,7 +3042,9 @@ class JointForwardPairformerV33(nn.Module):
         if not cand_map:
             return grid
 
-        src, _, observed = peak_edges(cand_map, obs_infos, device, observed_starts=meta["inst_peak_starts"])
+        src, _, observed = peak_edges(
+            cand_map, obs_infos, device, observed_starts=meta["inst_peak_starts"], sampled_slots=slots,
+        )
         if observed:
             for name in ("peak_ll", "peak_explained", "peak_llr", "peak_matched", "p_pred"):
                 grid[name].index_put_(observed, fwd_out["obs_" + name][src])
@@ -3040,15 +3054,26 @@ class JointForwardPairformerV33(nn.Module):
             if d_fp:
                 grid["frag_post"].index_put_(observed, fwd_out["obs_h_post"][src])
 
+        source = None
+        if slots is not None and abs_query_map:
+            source, _, abs_query_map = peak_edges(
+                cand_map, abs_infos, device, observed_counts=np.asarray([oi["n_obs"] for oi in obs_infos]),
+                sampled_slots=slots,
+            )
         if abs_query_map:
+            def absent(key):
+                value = fwd_out[key]
+                return value if source is None else value.index_select(0, source)
+
+            likelihood = absent("absent_peak_ll")
             for name in ("peak_ll", "peak_llr"):
-                grid[name].index_put_(abs_query_map, fwd_out["absent_peak_ll"])
-            grid["p_pred"].index_put_(abs_query_map, fwd_out["absent_p_pred"])
-            grid["attrib"].index_put_(abs_query_map, fwd_out["absent_attrib_6"])
+                grid[name].index_put_(abs_query_map, likelihood)
+            grid["p_pred"].index_put_(abs_query_map, absent("absent_p_pred"))
+            grid["attrib"].index_put_(abs_query_map, absent("absent_attrib_6"))
             if "cleavage" in grid:
-                grid["cleavage"].index_put_(abs_query_map, fwd_out["absent_cleavage"])
+                grid["cleavage"].index_put_(abs_query_map, absent("absent_cleavage"))
             if d_fp:
-                grid["frag_post"].index_put_(abs_query_map, fwd_out["absent_h_post"])
+                grid["frag_post"].index_put_(abs_query_map, absent("absent_h_post"))
         return grid
 
     def forward(
@@ -3221,7 +3246,7 @@ class JointForwardPairformerV33(nn.Module):
                     discovery_only=discovery_only, compact_ions=True,
                 )
 
-            def _write_chunk(full_out, meta, cand_map, queries, *, into=None):
+            def _write_chunk(full_out, meta, cand_map, queries, *, into=None, sampled_rows=None):
                 a_inst, a_mz, a_qmap = queries
                 if a_qmap:
                     full_out.update(
@@ -3236,13 +3261,15 @@ class JointForwardPairformerV33(nn.Module):
                 return self._scatter_subset_to_grid(
                     full_out, meta, cand_map, obs_infos, abs_infos, a_qmap,
                     B=B, C_max=C_max, P_max=P_max, n_scans_per_bag=n_scans_per_bag, d_fp=moment_dim, device=dev,
-                    into=into,
+                    into=into, sampled_rows=sampled_rows,
                 )
 
-            def _replay_chunk(chunk, matching, meta, cand_map, queries):
-                return _write_chunk(_score_chunk(chunk, matching, meta), meta, cand_map, queries)
+            def _replay_chunk(chunk, matching, meta, cand_map, queries, sampled_rows):
+                return _write_chunk(
+                    _score_chunk(chunk, matching, meta), meta, cand_map, queries, sampled_rows=sampled_rows,
+                )
 
-            live_grid = None
+            replay_chunks = []
             with torch.no_grad():
                 # A training-mode Forward may use dropout. Never elide an RNG draw.
                 free_bytes = 0 if self.forward_model.training or matched else jc.eval_reuse_max_bytes
@@ -3284,50 +3311,62 @@ class JointForwardPairformerV33(nn.Module):
                     grid = _write_chunk(full_out, meta, cand_map, queries, into=grid)
                     del full_out
                     if matched:
-                        # Keep the reference independent. Replay the very same
-                        # packed shapes (including nonselected rows), then mask
-                        # the Jacobian. Checkpoint the whole chunk to avoid
-                        # retaining all slates' Forward activations at once.
-                        with torch.enable_grad(), torch.autocast(
-                            dev.type, enabled=torch.is_autocast_enabled(dev.type),
-                            dtype=torch.get_autocast_dtype(dev.type), cache_enabled=False,
-                        ):
-                            partial = rematerialize(
-                                _replay_chunk, chunk, matching, meta, cand_map, queries,
-                                use_reentrant=False, preserve_rng_state=False,
-                            )
-                            if live_grid is None:
-                                live_grid = partial
-                            else:
-                                live_grid = {k: live_grid[k] + v for k, v in partial.items()}
-                        del partial, chunk, matching
+                        # These same tensors are the checkpoint inputs. Wait
+                        # for whole-slate selection before allocating a graph.
+                        replay_chunks.append((chunk, matching, meta, cand_map, queries))
+                        del chunk, matching
                 assert grid is not None
             if replay is not None:
                 if independent_atoms is not None:
                     grid["cleavage_atoms"] = independent_atoms
                 replay.insert(grid, abs_infos)
             if matched:
-                assert live_grid is not None
                 selected_cpu, weight_cpu = _sample_k_grad_rows(
                     grid["ll_fwd"], cand_valid_cpu, k_grad=eff_k_grad, k_top_frac=jc.k_top_frac,
                     generator=generator, importance=jc.k_grad_estimator != "subset",
                 )
                 is_in_k_grad = selected_cpu.to(dev, non_blocking=True)
+                selected = selected_cpu.numpy()
+                subset = SampledGrid.from_mask(selected, weight_cpu, dev)
+                # A missed truth can require an auxiliary derivative. It never
+                # joins the sampled mask or the ranking gradient.
+                needed = selected.copy()
+                for b, target in enumerate(bag_targets):
+                    if 0 <= target < len(bag_cands[b]):
+                        needed[b, target] = True
+                live_grid = None
+                # No casts cached in the no-grad reference may enter the
+                # autograd graph. Keep the packed and query shapes intact.
+                with torch.autocast(
+                    dev.type, enabled=torch.is_autocast_enabled(dev.type),
+                    dtype=torch.get_autocast_dtype(dev.type), cache_enabled=False,
+                ):
+                    for chunk, matching, meta, cand_map, queries in replay_chunks:
+                        if not any(needed[b, c] for _, b, c, _ in cand_map):
+                            continue
+                        partial = rematerialize(
+                            _replay_chunk, chunk, matching, meta, cand_map, queries, subset,
+                            use_reentrant=False, preserve_rng_state=False,
+                        )
+                        if live_grid is None:
+                            live_grid = partial
+                        else:
+                            live_grid = {k: live_grid[k] + v for k, v in partial.items()}
+                        del partial
+                assert live_grid is not None
+                all_ll_fwd = live_grid.pop("all_ll_fwd")
                 pre_sub_max_abs, pre_sub_max_rel = _check_hybrid_grid(
-                    grid, live_grid, selected_cpu.numpy(), report=drift_report,
+                    grid, live_grid, selected, subset, report=drift_report,
                 )
-                weight = is_in_k_grad if weight_cpu is None else weight_cpu.to(dev, non_blocking=True)
                 for name, sampled in live_grid.items():
                     if sampled.requires_grad:
-                        scale = weight.view(B, C_max, *([1] * (sampled.ndim - 2)))
-                        grid[name] = _BitwiseValueReplace.apply(grid[name], sampled, scale)
-                # The full shape already contains every missed truth. Only
-                # supervised losses may use its unsampled derivatives.
-                aux_nll_truth = self._compute_truth_nll(live_grid["ll_fwd"], target_t, cand_valid)
+                        grid[name] = subset.route(grid[name], sampled)
+                aux_nll_truth = self._compute_truth_nll(all_ll_fwd, target_t, cand_valid)
                 if jc.k_grad_estimator == "importance_cv":
                     truth = torch.arange(C_max, device=dev) == target_t[:, None]
-                    diff = (live_grid["ll_fwd"] - grid["ll_fwd"]) * self.pairformer.fwd_scale.detach()
+                    diff = (all_ll_fwd - grid["ll_fwd"]) * self.pairformer.fwd_scale.detach()
                     truth_ll_control = torch.where(truth & cand_valid, diff - diff.detach(), 0.0)
+                del live_grid, replay_chunks
             else:
                 aux_nll_truth = self._compute_truth_nll(grid["ll_fwd"], target_t, cand_valid)
 
@@ -4106,7 +4145,7 @@ def audit_k_grad_numerics_parity(
         max_diff = float(diff.max())
 
         # Also test REAL hybrid K_grad / K_nograd Forward grid parity on bags[:1] under train() + BF16!
-        # Captures BOTH post-alignment hybrid_max_abs_diff (== 0.0) AND pre-substitution diff BEFORE _BitwiseValueReplace!
+        # Compare both routed values and raw sampled outputs before any substitution.
         hybrid_diff = 0.0
         pre_sub_abs = 0.0
         pre_sub_rel = 0.0

@@ -139,6 +139,7 @@ def peak_edges(
     *,
     observed_starts: np.ndarray | None = None,
     observed_counts: np.ndarray | None = None,
+    sampled_slots: np.ndarray | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor, ...]]:
     """Join local scan instances to whole-slate peak columns on (bag, scan).
 
@@ -146,6 +147,11 @@ def peak_edges(
     is the packed peak slot. For absences it is the instance and m/z query.
     Both use the final grid coordinates as destination, including the
     observed column offset. The join preserves instance then peak order.
+
+    With sampled_slots read the already scored full-shape outputs and write
+    only sampled destinations. For absences the source then indexes the
+    original flat query results, so even the unselected queries participate
+    in the same ordered reductions as the independent serving reference.
     """
     observed = observed_starts is not None
     kind = "obs" if observed else "abs"
@@ -167,6 +173,12 @@ def peak_edges(
     else:
         assert observed_counts is not None
         col += observed_counts[dest_bag]
+    if sampled_slots is not None:
+        slot = sampled_slots[dest_bag, cand[positions]]
+        keep = np.flatnonzero(slot >= 0)
+        fields = (src[keep] if observed else keep, dest_bag[keep], slot[keep], col[keep])
+        indices = torch.from_numpy(np.stack(fields)).to(device, non_blocking=True)
+        return indices[0], None, indices[1:].unbind() if keep.size else ()
     # The mass row is float64. Carry its original bytes alongside the four
     # integer coordinate rows to avoid a separate blocking upload.
     fields = (src, dest_bag, cand[positions], col)

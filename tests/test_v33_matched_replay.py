@@ -10,6 +10,8 @@ from test_v33_cleavage import _joint
 
 from casmi.v33 import joint_forward_pairformer as joint
 from casmi.v33.async_pack import prepack_joint_batch_host
+from casmi.v33.ion_index import peak_edges
+from casmi.v33.sampled_grid import SampledGrid
 from casmi.v33.serve_pipeline import load_joint_v33_checkpoint
 from scripts.v33 import train_joint_v33 as trainer
 
@@ -21,6 +23,24 @@ def _case(world, *, estimator="subset", chunks=False):
         eval_max_pairs=1 if chunks else 320_000,
     )
     return model, (world["bags"][:1], world["ms"], world["packed"])
+
+
+def test_compact_absent_sources_index_scored_queries_even_when_scans_are_interleaved():
+    device = torch.device("cpu")
+    mask = np.array([[False, True, True], [True, False, False]])
+    subset = SampledGrid.from_mask(mask, None, device)
+    candidates = [(0, 0, 0, 0), (1, 0, 2, 1), (2, 1, 0, 0), (3, 0, 1, 0)]
+    absent = [
+        dict(n_abs=3, abs_scan_idx=[0, 1, 0], abs_mz=[30., 40., 50.]),
+        dict(n_abs=2, abs_scan_idx=[0, 0], abs_mz=[75., 80.]),
+    ]
+    args = dict(observed_counts=np.array([5, 11]))
+    scans, mz, _ = peak_edges(candidates, absent, device, **args)
+    sources, _, destination = peak_edges(candidates, absent, device, sampled_slots=subset.slots, **args)
+    assert sources.tolist() == [2, 3, 4, 5, 6]
+    assert scans[sources].tolist() == [1, 2, 2, 3, 3]
+    assert mz[sources].tolist() == [40., 75., 80., 30., 50.]
+    assert [axis.tolist() for axis in destination] == [[0, 1, 1, 0, 0], [1, 0, 0, 0, 0], [6, 11, 12, 5, 7]]
 
 
 def test_matched_shapes_and_independent_drift_guard(toy_world, monkeypatch):
@@ -121,6 +141,52 @@ def test_audit_exposes_per_field_drift_with_unmodified_gates(toy_world):
     assert report["hybrid_max_abs_diff"] == 0
     with pytest.raises(ValueError, match="Matched"):
         replace(model.joint_cfg, fast_eval_kernels=True)
+
+
+@pytest.mark.parametrize("chunks", [False, True])
+def test_compact_matched_replay_equals_dense_mask_with_missed_and_missing_truths(toy_world, monkeypatch, chunks):
+    model, args = _case(toy_world, estimator="importance_cv", chunks=chunks)
+    model.joint_cfg = replace(model.joint_cfg, k_grad=2, max_scans_per_bag=1)
+    x, y = toy_world["bags"][:2]
+    bags = [joint.take_bag_candidates(x, np.arange(4)), replace(joint.take_bag_candidates(y, np.arange(1)), target=-1)]
+    # The first candidate is the missed truth. The final candidate in that
+    # bag contributes values but has neither supervised nor ranking gradient.
+    weights = torch.tensor([[0., 3., 1., 0.], [1., 0., 0., 0.]])
+    scatter = model._scatter_subset_to_grid
+    widths = []
+
+    def traced(*a, **kw):
+        grid = scatter(*a, **kw)
+        if torch.is_grad_enabled():
+            widths.append(grid["frag_post"].shape[1])
+        return grid
+
+    monkeypatch.setattr(model, "_scatter_subset_to_grid", traced)
+
+    def run(dense):
+        def fixed_draw(scores, valid, **kwargs):
+            return (valid if dense else weights.bool()), weights
+
+        monkeypatch.setattr(joint, "_sample_k_grad_rows", fixed_draw)
+        widths.clear()
+        model.zero_grad(set_to_none=True)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            out = model(bags, *args[1:], return_debug=True)
+            loss, _ = joint.joint_v33_loss(out)
+        assert widths == [4 if dense else 2] * ((5 if dense else 4) if chunks else 1)
+        assert out["pre_sub_max_abs_diff"] == out["pre_sub_max_rel_diff"] == 0
+        assert out["target"].tolist() == [0, -1]
+        loss.backward()
+        return out, {k: p.grad.clone() for k, p in model.named_parameters() if p.grad is not None}
+
+    reference, full = run(True)
+    compact, grad = run(False)
+    assert torch.equal(compact["is_in_k_grad"], weights.bool())
+    for key in ("ll_fwd", "ll_total", "frag_post", "cleavage", "aux_nll_truth"):
+        torch.testing.assert_close(compact[key], reference[key], atol=0, rtol=0)
+    assert full.keys() == grad.keys()
+    for key in full:
+        torch.testing.assert_close(grad[key], full[key], atol=0, rtol=0, msg=key)
 
 
 @pytest.mark.parametrize("matched", [False, True])
