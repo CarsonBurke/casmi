@@ -33,7 +33,7 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import fields, replace
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +58,7 @@ from casmi.v33.joint_forward_pairformer import (  # noqa: E402
     JointBagSpec,
     JointForwardPairformerConfig,
     JointForwardPairformerV33,
+    ValidationPrefetch,
     audit_joint_same_formula_swap,
     audit_train_truth_rival_bias,
     evaluate_joint_v33_cleared_prior,
@@ -494,6 +495,7 @@ def run_joint_inference(
     batch_size: int = 1,
     use_bf16: bool = False,
     cleared_metrics: dict[str, Any] | None = None,
+    prefetch: ValidationPrefetch | None = None,
 ) -> pl.DataFrame:
     """Score the panel and the cleared-prior control together, sharing all dual-stream physics."""
     model.eval()
@@ -502,7 +504,7 @@ def run_joint_inference(
     scores: dict[str, np.ndarray] = {}
     with torch.amp.autocast(dev.type, dtype=torch.bfloat16, enabled=use_bf16 and dev.type == "cuda"):
         metrics = evaluate_joint_v33_cleared_prior(
-            model, bags, ms, spectra, batch_size=batch_size, full_scores_out=scores
+            model, bags, ms, spectra, batch_size=batch_size, full_scores_out=scores, prefetch=prefetch
         )
     if cleared_metrics is not None:
         cleared_metrics.update(metrics)
@@ -1022,6 +1024,24 @@ def _load_anchor_scores(
 # ---------------------------------------------------------------------------
 
 
+def _panel_store(
+    mol_store: Path | None, cache_root: str | None, persistent: bool | None
+) -> tuple[Heavy3CutMolStore, bool]:
+    """Shared CSR caches can bind a sparse selected-fragment overlay to their generation.
+
+    Standalone stores have no such generation. Never write an overlay into them.
+    """
+    if mol_store is not None and (mol_store / "atom_feat.npy").is_file():
+        if persistent:
+            raise ValueError("Persistent heavy rows require a generation-bound CSRCache")
+        return Heavy3CutMolStore(mol_store), False
+    if mol_store is None and cache_root and Path(cache_root).is_dir():
+        mol_store = Path(cache_root)
+    use_overlay = persistent is not False
+    source = mol_cache(mol_store) if mol_store is not None else mol_cache()
+    return Heavy3CutMolStore(source, persistent=use_overlay), use_overlay
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Evaluate JointForwardPairformerV33 on eval_1012_v13cond / eval_1012")
     ap.add_argument("--ckpt", type=Path, required=True, help="Trained JointForwardPairformerV33 checkpoint (best.pt / last.pt)")
@@ -1047,6 +1067,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--issued-keys", type=Path,
                     help="Canonical uid/metric_key/smiles/mk map (auto for eval_1012_v13cond)")
     ap.add_argument("--batch-size", type=int, default=1, help="Bags per eval batch (default 1 for 576-cand full slates)")
+    ap.add_argument("--async-pack-workers", type=int, default=2, help="CPU packing workers (0 disables prefetch)")
+    ap.add_argument("--prefetch-depth", type=int, default=2, help="Maximum queued host batches")
+    ap.add_argument(
+        "--persistent-heavy-overlay", action=argparse.BooleanOptionalAction, default=None,
+        help="Reuse selected three-cut rows across panels (default on for shared CSR caches)",
+    )
     ap.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--no-bf16", action="store_true")
     ap.add_argument("--n-boot", type=int, default=2000, help="Paired family-cluster bootstrap resamples")
@@ -1067,6 +1093,9 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     t0 = time.perf_counter()
     device = torch.device(args.device)
     use_bf16 = (not bool(args.no_bf16)) and (device.type == "cuda")
+    if args.async_pack_workers < 0 or args.prefetch_depth < 1:
+        raise ValueError("Require nonnegative async-pack-workers and positive prefetch-depth")
+    prefetch = ValidationPrefetch(args.async_pack_workers, args.prefetch_depth) if args.async_pack_workers else None
 
     bags_root = Path(args.bags)
     shard_paths = list_bag_shards([bags_root])
@@ -1135,6 +1164,9 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
         slate_path = Path(source)
         if not slate_path.exists():
             slate_path = _DATA_ROOT / slate_path
+        if slate_path.is_dir():
+            slate_path = slate_path / "assembled_candidates.parquet"
+        bindings["policy_slate"] = inputs.bind(slate_path)
         policy_bags, policy_metas = training_policy_bags(bags, metas, slate_path, int(args.compare_train_top_k))
 
     key_map = args.issued_keys
@@ -1156,13 +1188,9 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     if out_parquet is None and out_json is None:
         raise ValueError("Specify --out-dir or at least one of --out-parquet / --out-json")
 
-    if args.mol_store is not None:
-        mp = Path(args.mol_store)
-        ms = Heavy3CutMolStore(mp) if (mp / "atom_feat.npy").is_file() else Heavy3CutMolStore(mol_cache(mp))
-    elif conv_meta.get("mol_cache_root") and Path(conv_meta["mol_cache_root"]).is_dir():
-        ms = Heavy3CutMolStore(mol_cache(Path(conv_meta["mol_cache_root"])))
-    else:
-        ms = Heavy3CutMolStore(mol_cache())
+    ms, persistent = _panel_store(args.mol_store, conv_meta.get("mol_cache_root"), args.persistent_heavy_overlay)
+    if persistent:
+        bindings["heavy_overlay_recipe"] = inputs.bind(ms.root / "heavy_3cut_v1" / "recipe.json")
     spectra = load_packed_spectra(spectra_path)
 
     max_bag_cands = max(len(b.cand_mc_rows) for b in bags)
@@ -1186,6 +1214,7 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
         batch_size=int(args.batch_size),
         use_bf16=use_bf16,
         cleared_metrics=cleared_res,
+        prefetch=prefetch,
     )
     inf_s = time.perf_counter() - t_inf0
 
@@ -1280,7 +1309,8 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
     if policy_bags is not None:
         start = time.perf_counter()
         df_policy = run_joint_inference(
-            model, policy_bags, policy_metas, ms, spectra, batch_size=int(args.batch_size), use_bf16=use_bf16
+            model, policy_bags, policy_metas, ms, spectra, batch_size=int(args.batch_size), use_bf16=use_bf16,
+            prefetch=prefetch,
         )
         policy_s = time.perf_counter() - start
         df_policy = bind_issued_keys(df_policy, key_rows, truth_keys)
@@ -1391,6 +1421,7 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
                 spectra,
                 batch_size=int(args.batch_size),
                 use_bf16=use_bf16,
+                prefetch=prefetch,
             )
             df_c1_notpl = bind_issued_keys(df_c1_notpl, key_rows, truth_keys)
             c1_u_list = [str(m["query_id"]) for m in c1_metas_notpl]
@@ -1472,6 +1503,7 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
                 spectra,
                 batch_size=int(args.batch_size),
                 use_bf16=use_bf16,
+                prefetch=prefetch,
             )
             sw_by_q: dict[str, np.ndarray] = {}
             for (q_raw,), g in df_sw.group_by("qid", maintain_order=False):
@@ -1517,6 +1549,7 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
             n_perms=int(args.swap_n_perms),
             seed=int(args.seed) + 101,
             batch_size=max(1, int(args.batch_size)),
+            prefetch=prefetch,
         )
     swap_phys_res = dict(swap_res["ll_phys"]) if isinstance(swap_res.get("ll_phys"), Mapping) else swap_res
     swap_total_res = dict(swap_res["ll_total"]) if isinstance(swap_res.get("ll_total"), Mapping) else swap_res
@@ -1596,6 +1629,10 @@ def evaluate_joint_panel(args: argparse.Namespace) -> dict[str, Any]:
         "c1_template_ablation": c1_template_ablation,
         "c3_db_prior_swap_66": c3_db_prior_swap,
         "validation_gates": validation_gates,
+        "host_packing": {
+            "persistent_heavy_overlay": persistent,
+            "prefetch": asdict(prefetch) if prefetch else None,
+        },
         "timing": {
             "inference_s": round(inf_s, 2),
             "total_wall_s": round(time.perf_counter() - t0, 2),

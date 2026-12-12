@@ -28,7 +28,8 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
@@ -73,8 +74,8 @@ from casmi.forward.physics_v5 import (
     segment_lse_2d,
     spec_denoise_keep_mask,
 )
-from casmi.kernels.match_lik import _compact_op
 from casmi.kernels.gather import gather
+from casmi.kernels.match_lik import _compact_op
 from casmi.molstore import COMPUTED, GROUPS, MolStore
 from casmi.optim import Muon, _muon_update, _normuon_update
 from casmi.v33.bilateral_packer import (
@@ -4168,6 +4169,65 @@ def _swap_cluster_ci95(
     return round(float(lo), 4), round(float(hi), 4)
 
 
+@dataclass
+class ValidationPrefetch:
+    """Bounded CPU packing, with consumer wait measured separately from model work."""
+
+    workers: int = 2
+    depth: int = 2
+    batches: int = 0
+    bags: int = 0
+    max_buffer_bytes: int = 0
+    wait_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        from casmi.compile_cache import grant
+
+        if self.workers < 1 or self.depth < 1:
+            raise ValueError("Validation prefetch requires positive workers and depth")
+        self.workers = min(self.workers, self.depth, grant())
+
+
+def _validation_batches(
+    model: JointForwardPairformerV33,
+    bags: Sequence[JointBagSpec],
+    ms: MolStore,
+    spectra: PackedSpectra,
+    step: int,
+    prefetch: ValidationPrefetch | None,
+) -> Iterator[tuple[int, Sequence[JointBagSpec], Any]]:
+    """Preserve the exact batch boundaries, order and scan assignment of each validation pass."""
+    starts = range(0, len(bags), step)
+    if prefetch is None:
+        for start in starts:
+            yield start, bags[start : start + step], None
+        return
+
+    from casmi.v33.async_pack import AsyncJointBatchPrefetcher
+
+    batches = [bags[start : start + step] for start in starts]
+    with AsyncJointBatchPrefetcher(
+        batches, ms, spectra, model.joint_cfg, model.pairformer.cfg,
+        training=False, num_workers=prefetch.workers, prefetch_depth=prefetch.depth, read_ahead=True,
+    ) as stream:
+        then = time.perf_counter()
+        for start, (actual, host) in zip(starts, stream, strict=True):
+            prefetch.wait_s += time.perf_counter() - then
+            # Always give forward() the original objects. Its prepacked_all
+            # guard also checks the ordered scan/candidate/formula snapshots.
+            expected = bags[start : start + step]
+            if host is None or len(actual) != len(expected) or any(
+                a is not b for a, b in zip(actual, expected, strict=True)
+            ):
+                raise ValueError("Validation prefetch returned a different slate or query order")
+            prefetch.batches += 1
+            prefetch.bags += len(expected)
+            prefetch.max_buffer_bytes = max(prefetch.max_buffer_bytes, host.nbytes)
+            yield start, expected, host
+            del host
+            then = time.perf_counter()
+
+
 @torch.no_grad()
 def audit_joint_same_formula_swap(
     joint_model: JointForwardPairformerV33,
@@ -4181,6 +4241,7 @@ def audit_joint_same_formula_swap(
     seed: int = 20261212,
     batch_size: int = 8,
     pmz_tol_da: float = 0.05,
+    prefetch: ValidationPrefetch | None = None,
 ) -> dict[str, Any]:
     """FULL JOINT Same-Formula Query-Swap AUROC Gate (<= 0.52) on BOTH ``ll_phys`` AND ``ll_total``!
 
@@ -4282,11 +4343,11 @@ def audit_joint_same_formula_swap(
                     )
                 )
 
-            for i0 in range(0, len(swapped_bags), step):
-                sub_bags = swapped_bags[i0:i0 + step]
+            for i0, sub_bags, host in _validation_batches(joint_model, swapped_bags, ms, spectra, step, prefetch):
                 # clear_priors=True + zeroed DB prior / permuted c1_* cols tests whether ANYTHING
                 # outside legitimate DB priors & spectrum-matched c1_* leaks into ll_phys OR ll_total!
-                out = joint_model(sub_bags, ms, spectra, clear_priors=True, return_debug=True)
+                out = joint_model(sub_bags, ms, spectra, clear_priors=True, return_debug=True, prepacked_all=host)
+                del host
                 _collect_decoy_abs_penalty_spearman(out, decoy_abs_spearmans)
                 cv_np = out["cand_valid"].detach().cpu().numpy().astype(bool)
                 target = out["target"]
@@ -4497,6 +4558,7 @@ def evaluate_joint_v33_cleared_prior(
     *,
     batch_size: int = 8,
     full_scores_out: dict[str, np.ndarray] | None = None,
+    prefetch: ValidationPrefetch | None = None,
 ) -> dict[str, Any]:
     """Score a validation roster and optionally retain scores for the panel and rival audit.
 
@@ -4531,10 +4593,9 @@ def evaluate_joint_v33_cleared_prior(
     tgt = np.full(n, -1, dtype=np.int64)
     decoy_abs_spearmans: list[float] = []
     try:
-        for start in range(0, n, step):
+        for start, sub, host in _validation_batches(joint_model, val_bags, ms, spectra, step, prefetch):
             rows = slice(start, min(start + step, n))
-            sub = val_bags[rows]
-            full = joint_model(sub, ms, spectra, clear_priors=False, return_debug=True)
+            full = joint_model(sub, ms, spectra, clear_priors=False, return_debug=True, prepacked_all=host)
             _collect_decoy_abs_penalty_spearman(full, decoy_abs_spearmans)
             if pf.cfg.context_mode == "dual_stream":
                 cleared = pf.forward_stream_b_from_oof(
@@ -4547,9 +4608,10 @@ def evaluate_joint_v33_cleared_prior(
                     clear_priors=True,
                 )
             elif pf.cfg.context_mode == "context_in_trunk":
-                cleared = joint_model(sub, ms, spectra, clear_priors=True)
+                cleared = joint_model(sub, ms, spectra, clear_priors=True, prepacked_all=host)
             else:  # posthoc_pi_only does not read context
                 cleared = full
+            del host
 
             w = full["cand_valid"].shape[1]
             target = full["target"]

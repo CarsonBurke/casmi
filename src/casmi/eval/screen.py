@@ -23,7 +23,7 @@ PINS = {
     "packer_meta": "c5b855226412f9048bdb7cd560648c5f23ae39dff026898eb1dbc884fa67b55e",
     "issued_keys": "d0e66bc4848222c3cf2f223e33f5c4597ed65a9316f49940b39351830d3ec8ee",
     "panel_meta": "6195be3350d09e12755e8d7b317d111873b0a8e9a69a6e4825752beb9e5d228b",
-    "evaluator": "ca85bf21e36873ba98e12e4e21add1066658fe5c39b47379f04c2a3a15123d9c",
+    "evaluator": "bb6beb82c77ae46da802b60e1ee3d90a5d41a4f25813225ab965f1a675f9b235",
 }
 GROUPS = {
     "shards": "1195f961b576a066ab37933d7a82a689b273e8f5a0f3391db824ab8cdf784ea7",
@@ -88,6 +88,9 @@ def read_release(path: Path) -> tuple[dict, pl.DataFrame]:
     m = json.loads(raw)
     for name, pin in PINS.items():
         _verify_file(m[name], pin)
+    for name in ("policy_slate", "heavy_overlay_recipe"):
+        if name in m:
+            _verify_file(m[name])
     for name, expected in GROUPS.items():
         group = m[name]
         digest = hashlib.sha256("".join(item["sha256"] for item in group).encode()).hexdigest()

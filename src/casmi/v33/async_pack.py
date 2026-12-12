@@ -34,6 +34,8 @@ from typing import Any
 import numpy as np
 import torch
 
+from casmi.cache import random_access
+from casmi.cache import read_ahead as read_ahead_rows
 from casmi.compile_cache import grant
 from casmi.e2s import gpumatch
 from casmi.e2s.kpack import (
@@ -802,6 +804,7 @@ def prepack_joint_batch_host(
     batch_seed: int | None = None,
     generator: torch.Generator | None = None,
     size_cache: MolGroupSizeCache | None = None,
+    read_ahead: bool = False,
 ) -> PrepackedHostBatch:
     """Prepare a complete ``PrepackedHostBatch`` purely on CPU (safe inside worker threads).
 
@@ -812,6 +815,17 @@ def prepack_joint_batch_host(
         bags, spectra, joint_cfg, pairformer_cfg,
         training=training, batch_seed=batch_seed, generator=generator,
     )
+    if read_ahead:
+        # Announce the selected rows once per molecule, even for multi-scan
+        # questions. The payload ranges depend on both offsets of every row.
+        rows = np.concatenate(inputs.bag_cands)
+        if (rows < 0).any() or (rows >= len(ms)).any():
+            raise ValueError("Cannot prefetch a row outside the molecule store")
+        for group in ms._groups:
+            if group is not None:
+                read_ahead_rows(ms._mapped[group], rows, rows + 2)
+        read_ahead_rows(ms._mapped["status"], rows, rows + 1)
+        ms.read_ahead(rows, threads=1, compute=False)
     host_all = pack_mol_scan_host(
         ms, spectra, inputs.inst_mc_rows, inputs.inst_scan_ids,
         edge_mult=joint_cfg.edge_mult, size_cache=size_cache,
@@ -883,6 +897,7 @@ class AsyncJointBatchPrefetcher:
         prefetch_depth: int = 4,
         seed: int | None = None,
         size_cache: MolGroupSizeCache | None = None,
+        read_ahead: bool = False,
     ) -> None:
         self._batches = [list(b) for b in batches if len(b) > 0]
         self._ms = ms
@@ -894,6 +909,12 @@ class AsyncJointBatchPrefetcher:
         self.num_workers = max(0, min(int(num_workers), max_grant))
         self.prefetch_depth = max(1, int(prefetch_depth))
         self._size_cache = size_cache if size_cache is not None else get_mol_group_size_cache(ms)
+        self._read_ahead = read_ahead
+        if read_ahead:
+            # MolGroupSizeCache sets MADV_RANDOM on payload columns. Offset
+            # tables can also trigger megabytes of speculation for one row.
+            for group in ms._groups:
+                random_access(ms._mapped[group if group is not None else "status"])
 
         if seed is not None:
             seed_gen = torch.Generator().manual_seed(int(seed))
@@ -932,6 +953,7 @@ class AsyncJointBatchPrefetcher:
             training=self._training,
             batch_seed=self._batch_seeds[idx],
             size_cache=self._size_cache,
+            read_ahead=self._read_ahead,
         )
 
     def __iter__(self) -> Iterator[tuple[list[JointBagSpec], PrepackedHostBatch]]:
