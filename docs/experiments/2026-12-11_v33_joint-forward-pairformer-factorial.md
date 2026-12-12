@@ -172,3 +172,7 @@ Exercise all changed test modules from the same base after the live reader, adap
 ### 2026-12-11 · Cumulative checks for evaluation and supply
 
 Repeat collection among changed test files at 6995c9d07 versus the working tree after the de novo draws, neural likelihood issue, panel input guards and live-reader integrations. Approximately 425 files including unstaged changes. Import and fixture floor ~165 CPU-s with 1.4 GiB loaded RSS from 37589. Predict 185–330 CPU-s (.092 CPU-h upper end), peak process RSS 2.7 GiB, CPUjob 5G two CPUs up to 428s. Incremental checks on remaining modules and any failing fixtures share the estimate. No evaluation or GPU.
+
+### 2026-12-11 · Integration through the first density study
+
+37747 passed 3,718 tests across 412 changed files, pytest 180.03s, peak anonymous 1.81 GB. Existing RMSNorm mixed-dtype warning, six staging memory advisories and one matched-replay fixture at 2.07 CPU-s. Test file list SHA-256 116865c2446da11e38cce5f0820c3ed901468eb0935a11b73b563de7a8457903. Check remaining file digests once after the independent graders close. Reuse the registered incremental budget.
