@@ -18,3 +18,12 @@ A few things to be careful of: ensembles, legacy models, model bloat - usually a
 - We can use data from: PubChem, COCONUT, LOTUS, ChEBI, LIPID MAPS, MassSpecGym v1/v1.5, Enveda-180, GNPS-NIST14-MATCHES, open-source non-commercial datasets (NPAtlas, HMDB), and competition data.
 - The only documentation we should have is results from runs; simply the numbers with no narrativizing.
 - Don't write any comments
+
+### Operations
+
+- Layout: `src/casmi/{core,nn,models,pipeline}`, `scripts/{crossfit,host,kaggle}`, `kaggle/`, `tests/`, `results/2026-W*.md`.
+- Active training/eval: `src/casmi/pipeline/crossfit/` + `scripts/crossfit/`.
+- Kaggle submissions: package with `scripts/kaggle/stage_release.py` and run via generic `kaggle/submit.py` (`casmi-release.json` manifest; never hand-pin `.py` SHA256s or string-slice kernels).
+- Host limits: queue heavy/GPU jobs through `mlq` (`scripts/host/{cpujob,gpuscope}`); `capwatch` enforces memory/PSI limits; GPU tests skip unless inside `mlq`/`gpuscope` or `CASMI_ALLOW_LOCAL_GPU=1`.
+- Cache keys: use explicit schema constants (never hash raw `.py` bytes or `inspect.getsource()`).
+- Worktrees: place under `.worktrees/` and remove when done.
