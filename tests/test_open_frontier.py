@@ -185,3 +185,47 @@ def test_malformed_or_unbounded_inputs_fail_before_search():
     scores[:] = np.nan
     with pytest.raises(ValueError):
         decode([6, 6], 6, scores)
+
+
+def test_joint_endpoint_observation_changes_topology_with_equal_atom_and_pair_marginals():
+    def resolve(a, b):
+        penalty = np.zeros((5, 5))
+        penalty[4, :] = penalty[:, 4] = -5.0
+        penalty[3, 3] = -4.0
+        penalty[a, b] = penalty[b, a] = -1.0
+        out = decode([6] * 6, 14, np.zeros((6, 6, 4)), local_charges=(0,), degree_pair_scores=penalty)
+        assert len(out.drawings) == 5 and out.remaining_upper == -np.inf
+        best = out.drawings[0]
+        assert best.score > out.drawings[1].score
+        assert sorted(best.hydrogen) == [1, 2, 2, 3, 3, 3]
+        return best
+
+    left, right = resolve(1, 2), resolve(2, 2)
+    assert left.key() != right.key()
+    assert (left.score, right.score) == (-1, 0)
+
+
+@pytest.mark.parametrize("n,h", [(4, 8), (5, 8), (6, 14)])
+def test_identical_slot_pruning_preserves_distinct_outputs(n, h):
+    scores = np.zeros((n, n, 4))
+    kwargs = dict(local_charges=(0,), limit=1024, max_nodes=100000)
+    direct = decode([6] * n, h, scores, quotient=False, **kwargs)
+    reduced = decode([6] * n, h, scores, quotient=True, **kwargs)
+    assert direct.remaining_upper == reduced.remaining_upper == -np.inf
+    assert {g.key() for g in direct.drawings} == {g.key() for g in reduced.drawings}
+    if n == 6:
+        assert reduced.expanded * 4 < direct.expanded
+
+
+def test_quotient_does_not_merge_slot_specific_hydrogen_evidence():
+    scores = np.zeros((4, 4, 4))
+    hydrogen = np.zeros((4, 5))
+    hydrogen[-1, 1] = 0.5
+    args = dict(local_charges=(0,), hydrogen_logits=hydrogen)
+    assert decode([6] * 4, 10, scores, **args) == decode([6] * 4, 10, scores, quotient=False, **args)
+
+
+@pytest.mark.parametrize("penalty", [np.zeros((4, 4)), np.ones((5, 5)), np.triu(-np.ones((5, 5)))])
+def test_positive_or_malformed_potential_cannot_invalidate_bounds(penalty):
+    with pytest.raises(ValueError, match="nonpositive"):
+        decode([6] * 4, 8, _scores(4, []), degree_pair_scores=penalty)
