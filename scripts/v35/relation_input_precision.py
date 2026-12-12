@@ -96,7 +96,10 @@ def components(masks, support, start):
     bit = np.int64(1) << ordinal
     nohit = np.bitwise_or.reduceat(bit * (~support), start[:-1])
     neither = np.where(support, 0, np.repeat(nohit, np.diff(start)))
-    count = lambda x: audit.count(x, start)
+
+    def count(x):
+        return audit.count(x, start)
+
     added = masks["bf16"] & ~masks["active"]
     return dict(
         stages={k: audit.count(v, start, equivalence=True) for k, v in masks.items()},

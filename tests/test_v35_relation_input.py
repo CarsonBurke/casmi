@@ -138,3 +138,35 @@ def test_unaligned_position_rejected():
     data["obs"][1, 7] = 0.4
     with pytest.raises(ValueError, match="candidate-specific"):
         read(data, axes)
+
+
+def test_low_precision_only_collapse_and_skip_resolution():
+    from scripts.v35 import relation_input_precision as precision
+
+    data, axes = fixture(2, (0,))
+    data["global"][:, 0] = [-0.25, -0.2501]
+    assignment = audit.validate(data["start"], **axes)
+    masks, support = precision.assignment_masks(data, assignment)
+    report = precision.components(masks, support, data["start"])
+    assert report["bf16_extra"]["pairs"] == 1
+    assert report["bf16_extra_neither_matched"]["pairs"] == 1
+    assert report["bf16_extra_surviving_skip"]["pairs"] == 0
+    assert report["clip_or_support"]["pairs"] == 0
+    assert report["fp32_only"]["pairs"] == 0
+    assert precision.multiplicities(masks["active"], assignment.start) == {1: 2}
+    assert precision.multiplicities(masks["bf16"], assignment.start) == {2: 1}
+
+
+def test_clipping_attribution_tracks_channel_without_inventing_fp32_loss():
+    from scripts.v35 import relation_input_precision as precision
+
+    data, axes = fixture(2, (0, 2))
+    data["obs"][:, 9] = [11, 12, 12, 12]
+    assignment = audit.validate(data["start"], **axes)
+    masks, _ = precision.assignment_masks(data, assignment)
+    merged = audit.reduce_masks(masks, assignment)
+    channels = precision.attribution(data, assignment, merged)
+    assert list(channels.values()) == [{"pairs": 1, "max_span": 1.0}]
+    assert list(channels) == ["obs." + precision.OBS[9]]
+    assert np.array_equal(merged["clipped"], merged["normal"])
+    assert not np.array_equal(merged["shared"], merged["normal"])
