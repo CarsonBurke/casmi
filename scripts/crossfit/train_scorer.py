@@ -107,6 +107,8 @@ def fit(args) -> None:
         ema.load_state_dict(saved["ema"])
         opt.load_state_dict(saved["opt"])
         start, step, log = saved["epoch"], saved["step"], saved["log"]
+        torch.set_rng_state(saved["rng"])
+        torch.cuda.set_rng_state(saved["cuda_rng"])
     (out / "config.json").write_text(json.dumps({**vars(args), "model": model.describe(), "train_bags": len(train), "watch_bags": len(watch)}, indent=2) + "\n")
     for epoch in range(start, args.epochs):
         rng = np.random.default_rng([SEED, args.fold + 1, epoch])
@@ -147,7 +149,8 @@ def fit(args) -> None:
                "scale": float(model.scale.exp()), "peak_gb": torch.cuda.max_memory_allocated() / 2**30}
         log.append(row)
         print(json.dumps(row), flush=True)
-        torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "opt": opt.state_dict(), "epoch": epoch + 1, "step": step, "log": log}, out / "state.tmp")
+        torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "opt": opt.state_dict(), "epoch": epoch + 1, "step": step, "log": log,
+                    "rng": torch.get_rng_state(), "cuda_rng": torch.cuda.get_rng_state()}, out / "state.tmp")
         (out / "state.tmp").replace(state)
         (out / "log.json").write_text(json.dumps(log, indent=1) + "\n")
     torch.save({"ema": ema.state_dict(), "config": model.describe()}, out / "scorer.pt")
