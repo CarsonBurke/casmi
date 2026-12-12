@@ -31,6 +31,13 @@ def task(panels, names):
     margins = []
     binary = []
     info = []
+    start = np.zeros(dim)
+    start[0] = 1.0
+    if "weak" in names and "amplitude" in names:
+        start[0] = 0
+        start[names.index("weak") + 1] = 2 / 3
+        start[names.index("amplitude") + 1] = 1 / 3
+    initial = start.tolist() + [0.0]
 
     def constraint(row, rhs):
         for key, value in row.items():
@@ -44,6 +51,9 @@ def task(panels, names):
     constraint(dict.fromkeys(range(dim), -1.0), -1.0)
     for p in panels:
         z = prices(p, names)
+        require(
+            np.allclose(p.before[p.live], 1 / (1 + p.y[p.live]), atol=1.0e-12, rtol=0), "changed tie policy"
+        )
         base = 0.0
         rows = 0
         benefit = {dim: 1.0}
@@ -68,9 +78,15 @@ def task(panels, names):
                 constraint({**dict(enumerate(margin)), k: M}, M)
                 margins.append(margin)
                 binary.append(k)
+            success = a @ start <= 0
+            initial.extend(success.astype(float).tolist())
             if count > 1:
                 steps = list(range(n, n + count))
                 n += count
+                initial.extend((np.arange(count) < success.sum()).astype(float).tolist())
+                for win in wins:
+                    constraint({steps[-1]: 1.0, win: -1.0}, 0.0)
+                    constraint({win: 1.0, steps[0]: -1.0}, 0.0)
                 constraint(dict.fromkeys(steps, 1.0) | dict.fromkeys(wins, -1.0), 0.0)
                 for k in steps[1:]:
                     constraint({k: 1.0, k - 1: -1.0}, 0.0)
@@ -99,6 +115,7 @@ def task(panels, names):
         M=np.array(margins),
         binary=np.asarray(binary, int),
         info=info,
+        initial=np.asarray(initial),
     )
 
 
@@ -122,10 +139,52 @@ def supported(problem, w):
     return result.x[:d]
 
 
+def seeded(problem):
+    # Scipy's public milp wrapper does not accept MIP starts.
+    from scipy.optimize._highspy import _core as highs
+
+    solver = highs._Highs()
+    for k, v in dict(output_flag=False, threads=1, time_limit=20.0, mip_rel_gap=1.0e-5).items():
+        require(solver.setOptionValue(k, v) == highs.HighsStatus.kOk, "option " + k)
+    kw = problem.kw
+    cons = kw["constraints"]
+    A = cons.A
+    lp = highs.HighsLp()
+    lp.num_row_, lp.num_col_ = A.shape
+    lp.col_cost_ = kw["c"]
+    lp.row_lower_, lp.row_upper_ = cons.lb, cons.ub
+    lp.col_lower_, lp.col_upper_ = kw["bounds"].lb, kw["bounds"].ub
+    lp.a_matrix_.format_ = highs.MatrixFormat.kColwise
+    lp.a_matrix_.start_, lp.a_matrix_.index_, lp.a_matrix_.value_ = A.indptr, A.indices, A.data
+    lp.integrality_ = [
+        highs.HighsVarType.kInteger if k else highs.HighsVarType.kContinuous for k in kw["integrality"]
+    ]
+    require(solver.passModel(lp) != highs.HighsStatus.kError, "invalid model")
+    v = problem.initial
+    require(np.max(A @ v - cons.ub) < 1e-7, "infeasible initial order")
+    require(
+        solver.setSolution(len(v), np.arange(len(v), dtype=np.int32), v) == highs.HighsStatus.kOk,
+        "invalid warm start",
+    )
+    solver.run()
+    info = solver.getInfo()
+    status = solver.getModelStatus()
+    require(
+        status in (highs.HighsModelStatus.kOptimal, highs.HighsModelStatus.kTimeLimit), "incomplete solver"
+    )
+    return SimpleNamespace(
+        x=np.array(solver.getSolution().col_value),
+        fun=info.objective_function_value,
+        mip_dual_bound=info.mip_dual_bound,
+        status=int(status == highs.HighsModelStatus.kTimeLimit),
+        mip_node_count=info.mip_node_count,
+    )
+
+
 def solve(panels, names=ORDER):
     problem = task(panels, names)
     print(problem.info, len(problem.kw["c"]), usage.process(), flush=True)
-    result = opt.milp(**problem.kw, options=dict(time_limit=20.0, mip_rel_gap=1e-5))
+    result = seeded(problem)
     require(result.status in (0, 1) and result.x is not None, "no integer witness")
     trials = []
     for x in [result.x[: problem.dim], supported(problem, result.x)]:
