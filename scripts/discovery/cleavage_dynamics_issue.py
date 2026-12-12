@@ -7,9 +7,9 @@ from functools import lru_cache
 
 import torch
 
+from scripts.discovery import cleavage_base, event_fit, event_issue
 from scripts.discovery import cleavage_dynamics_fit as TRAIN
 from scripts.discovery import conditional_cleavage_issue as parent
-from scripts.discovery import event_fit, event_issue
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.cleavage_dynamics_audit import PARENT
 
@@ -33,6 +33,10 @@ COMPARISONS = (
 EVENT_AXES = True
 Table, EventTable = parent.Table, parent.EventTable
 DEPENDENCIES = (parent, *parent.DEPENDENCIES)
+CONTROL = {
+    "receiver": "3921f815279b569ec04dfad2198f52b961e839c8228a073848736884490d8a75",
+    "historical": "ec1de99e23160914c3fb7f3d3d511a1c2ad7441334ea15a7b5d84266b1ce6480",
+}
 
 
 def binding(fit, role):
@@ -67,6 +71,20 @@ def corrections(nets, table, ids, cap):
 
 def load(pin, fit, role):
     return event_issue.load(TRIAL, pin, fit, role)
+
+
+def grade_checks(tape, base, valid):
+    """Require byte-identical scores for every control candidate before grading."""
+    (role,) = [k for k in CONTROL if cleavage_base.pin(k) == base.sha256]
+    before = parent.load(CONTROL[role], PARENT, role)
+    data.require(before.menu == tape.menu == base.menu, "different control roles")
+    hashes = {}
+    for arm in ("factor", "factor_joint"):
+        current = tape.logits[tape.arms.index(arm)]
+        previous = before.logits[before.arms.index(arm)]
+        hashes[arm] = data.sha(current)
+        data.require(current.shape == valid.shape and hashes[arm] == data.sha(previous), "changed control")
+    return dict(control=CONTROL[role], scores=hashes)
 
 
 if __name__ == "__main__":

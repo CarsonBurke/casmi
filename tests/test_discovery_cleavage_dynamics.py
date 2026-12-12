@@ -107,3 +107,27 @@ def test_controls_and_reader_support():
     assert observed_event.arms(observed_event.trial("cleavage_dynamics_issue")) == issue.MODELS
     x = np.arange(2 * 50 * 4).reshape(2, 50, 4)
     assert np.array_equal(fit.selection(x, profile=True).reshape(-1, 4), x.reshape(-1, 4)[:96])
+
+
+def test_independent_control_comparison():
+    from scripts.discovery import cleavage_dynamics_supplied as comparison
+    from scripts.discovery.cleavage_issue import Tape
+
+    k = len(issue.ARMS)
+    z = np.arange(k * 8, dtype=np.float32).reshape(k, 2, 4)
+    z[:, :, 3] = -np.inf
+    current = Tape("menu", "latest", issue.ARMS, z, z[:, :, 0])
+    old = z[-1:-3:-1].copy()
+    old[:, :, :2] = old[:, :, :2][:, :, ::-1]
+    before = Tape("menu", "before", ("factor_joint", "factor"), old, old[:, :, 0])
+    joined, lineage, diagnostics = comparison.comparison(current, before, np.isfinite(z[0]))
+    assert joined.sha256 not in (current.sha256, before.sha256)
+    for i, arm in enumerate(joined.arms):
+        chosen = before if arm.startswith("factor") else current
+        assert lineage["arms"][arm] == chosen.sha256
+        assert np.array_equal(joined.logits[i], chosen.logits[chosen.arms.index(arm)])
+        assert np.array_equal(joined.miss[i], chosen.miss[chosen.arms.index(arm)])
+    assert diagnostics["factor"]["reordered"] == 2
+    wrong = Tape("other", "before", before.arms, before.logits, before.miss)
+    with pytest.raises(ValueError, match="physical issue"):
+        comparison.comparison(current, wrong, np.isfinite(z[0]))
