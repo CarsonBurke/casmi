@@ -22,3 +22,11 @@ A physically measured scan can supervise a decision about alternatives even when
 Failure locus: training-signal
 
 The measured competitions included the answer in every list. They had few observations with many closely supported retained alternatives. Even the most concentrated mixture of the stable latent event would yield only .68267 fresh four-way ambiguity versus .8361 Direct. A similar point estimate from raw gap weighting leaves the marginal contribution of perturbation uncertain. Future work should change the proposal law and explicitly model omission, then retest calibration on independent real alternatives.
+
+### 2026-12-11: Recover authentic historical rivals without sacrificing the role boundary
+
+[Retrieved training support](../experiments/2026-12-11_v35_retrieved-fit.md) preserves 188 original literal misses and identifies three more losses while certifying 469,645 of 730,520 archived candidates on 1,505 training owners. The same admission rule recovers 46 more answers at width 128 solely by removing competitors.
+
+Failure locus: data
+
+Canonical coverage and signed domain restrictions removed almost every generated alternative, yet retained nearly every answer. No complete historical choice survived. This can make a false source prior look like spectral discrimination. A complete comparison requires independent label-blind retrieval with equivalent chemistry verification for every route and every rejected alternative.

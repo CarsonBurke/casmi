@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: v35
 arm: retrieved-fit
-status: planned
-result: unknown
+status: completed
+result: "1,505 historical fit owners, 188 literal misses plus 3 certification losses. Every list censored. DB retained 465,648/578,444, generated 3,997/152,076. K128 hits rose 1,233→1,279 from rival removal."
 topics: training-recipe, shortlist, eval-protocol, shortcut-leakage
 code: scripts/v35/retrieved_fit.py
 scratch: data/tmp/v35_retrieved_fit_20261211/
@@ -26,3 +26,46 @@ Predict at least 1,300 misses before any guard, fewer than 2,500 owners under co
 ### 2026-12-11 · Projection proof fixtures
 
 The [projection helper](../../scripts/v35/retrieved_projection.py) is synthetic-only and touches no source data. Predict exact bit preservation on authenticated fit-only raw likelihood keys, explicit missing support and tie counts, rejection of missing permission, another fold and changed acquisitions. CPUjob 2 CPUs/2G/28s, expected 1–4 CPU-s and .4 GiB RSS vs .6 CPU-s and .12 GiB floor. No GPU. 37472 caught the nested file receipt schema before reading the fit material. Pin the physical training role at f54b6fdc and use its stated checksum. First audit recorded raw proposal shard aggregate 52b6ffdf and queries ed468d80, 92 files each.
+
+### 2026-12-11 · Training-only custody decisions after inspection
+
+37487 rechecked fold-1 6,810, acquisition-safe 6,689 and the independent compact fit 4,492 via [36313](2026-12-11_discovery_far-panel.md). A formula-only local role would allow 2,228 across the guards. Restrict further to actual owners in the 27,292 training projection. Verify V35 ownership by the same byte digest as [37186](2026-12-11_v35_fit-inputs.md). Require recorded fold-one family skeleton, no truth-specific alias rewrite or duplicate deletion, and a signed multiway component with nonzero fold. On five shards the initial looser domain had 45,530/48,534 DB and 442/12,604 generated candidates in the canonical cache. Expect severe selection by source. No compute to extend the registry. 1.45 CPU-s, 1.76 GiB RSS and .26 GiB anonymous.
+
+Use a global formula whitelist of fit-verified public owner formulas in the fold-one roster. The [prior ARM A procedure](../../scripts/v33/blind_split.py) excludes the entire training owner formula universe from confirmation. No attempt to identify protected questions. A candidate also needs an exact canonical key already cached for its literal structure, matching the historical metric key. Every nonfit public owner key is forbidden. Link all public train spellings, corrected corpus keys, sparse isomer raw/canonical mappings, the curated and reference dictionaries, and raw, issued and metric key pairs on the proposed training rows to closure. Reject any proposal intersecting this set. This is the recorded identity definition. It is supported by the full public prefix in [library build](../../src/casmi/data/library_build.py), [historical lineage](2026-12-11_discovery_historical-exposure.md), [corrected corpus proof](../../scripts/discovery/lineage.py) and [compact role release](../../scripts/discovery/far_panel_release.py). An unknown private alias outside these links is untestable. This only checks overlap of observed identities. Signed owner membership cannot exclude every seed, contact, acquisition dependence or generator-model exposure.
+
+Use the signed 6,810-owner blocked catalogue rows and the full C3 alias set before projecting candidates. Remove the whole downstream question if any catalogue row violates that embargo, whether or not the row survives. Test both the original keys and the cached canonical key when known. Audit unresolved catalogue rows separately. Retained foreign owner links cover any recorded candidate key or exact formula among eligible questions. The [internal split](../../scripts/v35/retrieved_split.py) joins aliases, scan IDs, families, training components and formulas, then applies a directional whole-owner negative purge to each fitting fold. No output includes an unapproved rival's identity.
+
+The historical assembly at cf6e651f7 used the legacy fold-1 Spec2FP score. It conditioned reference choices on the true structure and removed some aliases, and C1 scores were zeroed on some true rows. Exclude all such scores. Candidate membership itself still reflects this policy. The five retained numerical columns are s_ret (legacy retrieval logit), log_p_ppm and log_p_iso (measured-bag scores with documented defaults), is_c3 (generated-candidate indicator, separate from query class) and exact_mass in Da. Identity, scan, adduct, regime, historical width, family, sample weights, shard and source-row references are custody only. There is no asserted MolStore index or matched V35 Forward score. This archive is suitable only for restricted historical training diagnostics.
+
+### 2026-12-11 · Signed release
+
+37515 produced [8d54836b](../../data/tmp/v35_retrieved_fit_20261211/receipt.json), program 72950675. All 92 signed pairs of input shards, 1,838 exact V35 training owner and formula matches, 1,678 jointly admissible under the preliminary guards. Remove 173 questions for catalogue contacts to the global masked set. No extra alias-conflict or public owner collisions. The resulting 1,505 questions have 4,047 archived scan references, 1,261 multi-scan. Every question has at least one certified candidate. **Every list was censored.** Width and answers below use the original literal metric-key match. Training labels require a matching cached canonical key. All owner weights are exactly 1, so weighted counts equal the displayed counts.
+
+| Source questions | Owners | Slots | Generated | Full hits | Top-128 hits |
+|---|---:|---:|---:|---:|---:|
+| All original | 6,810 | 3,162,841 | 640,781 | 5,776 | 5,368 |
+| Acquisition eligible | 6,689 | 3,107,798 | 630,026 | 5,680 | 5,283 |
+| Compact role | 4,492 | 2,126,573 | 434,361 | 3,866 | 3,589 |
+| Joint guards | 1,678 | 814,693 | 169,830 | 1,475 | 1,381 |
+| Before candidate restrictions | 1,505 | 730,520 | 152,076 | 1,317 | 1,233 |
+| Certified release | 1,505 | 469,645 | 3,997 | 1,314 | 1,279 |
+
+Original literal full misses 1,034 fell below prediction. The original K128 calculation has 13 more hits than the 5,355 earlier packed supervised bags. It measures admission before the packer's exposure and final eligibility steps, so it is not an exact replay of that retained-positive count. At the fixed 1,505-owner denominator admission rises by 46 only because competitors disappear. A rank gain on the restricted slates cannot be assigned to the model without a fixed-support comparison.
+
+| Role | Owners | Generated before → after | Full hits before → after | K128 hits before → after |
+|---|---:|---:|---:|---:|
+| C1 | 31 | 3,043 → 132 | 31 → 31 | 26 → 28 |
+| C2 | 1,125 | 112,805 → 2,875 | 1,106 → 1,106 | 1,034 → 1,074 |
+| C3 | 349 | 36,228 → 990 | 180 → 177 | 173 → 177 |
+
+There are 188 original literal misses and three additional certification losses, all masked. A literal miss may hide an unresolved drawing alias. Overlapping slot flags include 194,525 unresolved keys, 6,448 canonical disagreements, 80,577 outside the accepted formula domain and 22,336 public identity vetoes. Unresolved DB rows affect 1,181 owners. Catalogue retention 465,648/578,444 versus generated 3,997/152,076 can create a source shortcut. A classifier allowed to see source membership may exploit selective cache coverage. Keep the [separate historical reader](2026-12-11_v35_retrieved-reader.md) on fixed restricted support with catalogue-only and default-rate checks. No independence of a reused V35 model trained on these same owners. The desired next experiment is fresh label-blind retrieval with complete canonical coverage or direct support-preserving proposal supervision.
+
+### 2026-12-11 · Reproduction and controls
+
+From a clean output directory run `scripts/host/cpujob --threads 2 --mem 5G --time-limit 73s --name retrieved-fit-build -- env CUDA_VISIBLE_DEVICES='' OPENBLAS_NUM_THREADS=1 POLARS_MAX_THREADS=2 .venv/bin/python -u -m scripts.v35.retrieved_fit`. Cost 19.05 CPU-s, 2.83 GiB peak process RSS and 1.14 GiB anonymous. Existing output is protected. The upstream canonical cache can grow, so any rebuild must be independently authenticated and compared before use. The 16,874,030-byte release consists of questions.parquet, candidates.parquet, start.npy, target.npy and receipt.json. Use `scripts.v35.retrieved_fit.load("8d54836bb6ee8ed8e1a46ae83ca2d35ae42d00d48f1c6b84eefaca769a18e6df")`. Target is a relative slot or −1 on the certified set. Full literal hits and original widths remain separate. The caller must pin the independent digest.
+
+37513 passed nine fixtures, 37524 ten including reversal of tied DB and generated rows at the K128 boundary. Signed source position breaks otherwise exact ties. Pytest 2.52s and .47 GiB sampled anonymous on the second pass. 37489 passed all six [custody tests](../../tests/test_v35_retrieved_custody.py). 37435 passed seven [likelihood compatibility fixtures](../../tests/test_v35_retrieved_difficulty.py), and 37496 passed 20 [exact projection fixtures](../../tests/test_v35_retrieved_projection.py) in .11s pytest. These short jobs sampled .01 GiB anonymous, too coarse to estimate peaks. Synthetic tests only for the latter two. No inferred compatibility with likelihood margins in 37221.
+
+### 2026-12-11 · Alias-domain clarification
+
+The public key veto defines nonfit against the fixed 1,678-owner eligibility set. Subsequent removal of 173 questions exposed to masked DB rows excludes those owners as **queries**. This does not retroactively veto all their identities as negatives on the other questions. The domain itself therefore stays independent of that candidate-availability screen. An independent custody review confirmed the signed training-only role and this distinction.

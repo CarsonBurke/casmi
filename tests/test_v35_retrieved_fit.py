@@ -79,3 +79,38 @@ def test_denied_key_cannot_reenter_as_spelling_or_target():
     kept, stats = r.certify(raw, {A, B}, {"m", "n", "y"})
     assert kept["issued_key"].to_list() == [F] and stats["forbidden"] == 3
     assert set(r.NAMES) == {"s_ret", "log_p_ppm", "log_p_iso", "is_c3", "exact_mass"}
+
+
+def test_tied_provenance_cannot_change_reserved_generated_slots():
+    """A same-key DB/generated tie at the cut cannot change the admitted 128."""
+
+    def name(i):
+        return "Z" * 12 + chr(65 + i // 26) + chr(65 + i % 26)
+
+    keys = [name(i) for i in range(129)] + [name(128)]
+    rows = pl.DataFrame(
+        dict(
+            query_id=["q0"] * 130,
+            owner_id=[10] * 130,
+            ik14=keys,
+            metric_key=keys,
+            issued_key=keys,
+            formula=["m"] * 130,
+            s_ret=[0.0] * 128 + [-1.0] * 2,
+            log_p_ppm=[0.0] * 130,
+            log_p_iso=[0.0] * 130,
+            is_c3=[0] * 129 + [1],
+            exact_mass=[42.0] * 130,
+            shard=["s"] * 130,
+            source_row=list(range(130)),
+        )
+    )
+    direct = r.certify(rows, set(), {"m"})[0]
+    reverse = r.certify(rows.reverse(), set(), {"m"})[0]
+    assert direct.equals(reverse)
+    assert direct["is_c3"].sum() == 0 and direct["top128"].sum() == 128
+    assert direct.filter("top128")["s_ret"].min() == 0
+    # Reverse only the authentic provenance. Now the generated duplicate
+    # really was first, so it legitimately occupies one of the 128 positions.
+    changed = r.certify(rows.with_columns(source_row=129 - pl.col("source_row")), set(), {"m"})[0]
+    assert changed.filter("top128")["is_c3"].sum() == 1
