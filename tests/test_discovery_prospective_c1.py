@@ -61,3 +61,35 @@ def test_unstored_acquisition_vetoes_supported_subset_of_larger_donor():
         bits,
     )
     assert bits.tolist() == [3, 0, 0]
+
+
+def test_supplemental_guard_ignores_formal_charges_and_preserves_unrelated_formulas():
+    from scripts.discovery import prospective_supplemental as supplemental
+
+    flags = supplemental.formula_conflict(
+        pl.Series(["H2O+", "C3H8", "H2O-2", "C3H8+", "H2O"]), np.array([0]), 2
+    )
+    assert flags.tolist() == [True, False, True]
+
+
+def test_supplemental_contact_reads_noncontiguous_rows(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts.discovery import prospective_supplemental as sup
+
+    source = SimpleNamespace(
+        peak_off=np.arange(4) * 8,
+        mz=np.concatenate([np.arange(8.0) + v for v in [0, 100, 200]]),
+        intensity=np.ones(24, np.float32),
+    )
+    monkeypatch.setattr(sup.ext.physical, "_arrays", lambda *_: source)
+    q = sup.audit.Peaks(
+        np.array([9]),
+        np.array([100.0]),
+        np.array([1], np.int8),
+        np.array([0, 8]),
+        np.arange(8.0),
+        np.ones(8, np.float32),
+    )
+    flags, _ = sup.contacts(q, np.array([2, 0]), np.array([100.0, 100.0]), np.array([1, 1], np.int8))
+    assert list(flags != 0) == [False, True]
