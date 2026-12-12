@@ -180,14 +180,12 @@ def complement(values):
     multiple = strict[:, :raw].sum(1)
     cross = strict[:, [ARMS.index("local"), ARMS.index("combined")]].any(1)
     plain = strict[:, [ARMS.index(x) for x in PLAIN]].any(1)
-    ordinary = rr[:, [ARMS.index(x) for x in PLAIN]].max(1)
     return dict(
         by_mix=summary,
         sole_correct=dict(zip(grade.ARMS, strict[multiple == 1, :raw].sum(0).tolist(), strict=True)),
         number_correct=np.bincount(multiple, minlength=raw + 1).tolist(),
         only_interactions=int((cross & ~plain).sum()),
         only_ordinary=int((plain & ~cross).sum()),
-        only_interactions_no_partial_first=int((cross & (ordinary < 1 - 1e-12)).sum()),
         rr_correlation=np.corrcoef(rr[:, :raw], rowvar=False).tolist(),
         strict_error_overlap=((~strict[:, :raw]).astype(np.int64).T @ (~strict[:, :raw])).tolist(),
     )
