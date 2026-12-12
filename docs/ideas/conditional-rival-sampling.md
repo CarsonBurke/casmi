@@ -67,3 +67,9 @@ Failure locus: pending.
 [41464](../experiments/2026-12-12_discovery_atom-neighbors.md) .76388 internal and .09353 standalone W1. No incremental evidence vs v13.
 
 Failure locus: negatives. Only 390 training positives were directly related to a sibling by the same reaction and parent. No positive unlisted examples, and transductive mass coverage in the upstream roster.
+
+### 2026-12-12: Conditional retrieval through complete physical and generated competition
+
+[41521/22 and 41530/31](../experiments/2026-12-12_discovery_retrieval-race-physical.md) three-way fresh vs Duplex .60859→.61203 on exposed 85/15 history and .77836→.77678 prospective. Regenerating proposals and prices on the same new DB added .00464 simultaneous [.00083,.00844] history and −.00015 [−.00183,.00152] prospective. Historical C3 .22540→.25494. Repaired and isolated an invalid graph ring flag on one W proposal.
+
+Failure locus: comparison. Strong raw prices changed relatively few true admissions, and much of the recovered order was also recovered by the physical response. Positive conditional historical regeneration did not reliably carry to the full comparison or prospective owners. Remaining headroom depends on which structures enter, survive aliases and beat the reader's confusers.

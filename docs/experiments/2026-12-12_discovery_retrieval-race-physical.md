@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: retrieval-race-physical
-status: running
-result: unknown
+status: completed
+result: "41521/22 full Duplex→three-way fresh C/W RR25 history 85/15 .60859→.61203 (simultaneous delta [−.00999,.01686]), prospective .77836→.77678 [−.00986,.00669]. 41530/31 archived generated Duplex writer fails a verified ring witness, public Scalar native guard passes."
 topics: inverse, training-recipe, neural-ranker, eval-protocol
 code: scripts/discovery/retrieval_race_physical.py, scripts/discovery/retrieval_race_writer.py
 scratch: data/tmp/discovery_retrieval_race_physical_20261212/
@@ -50,3 +50,29 @@ After [41499/41500 C](../../scripts/discovery/race_completion.py) and [41501 W](
 ### 2026-12-12: Prospective generated edge error and isolated recovery
 
 41506 history complete, [geometry](../../data/tmp/discovery_retrieval_race_physical_20261212/history/writer_geometry.json) 55027d0ebefeae5b351c79b801264a0d32cee58e67dc326d55e401587af9e6e2. 19.75 CPU-s 1.98 GiB RSS/1.41 anonymous. 41507 prospective C successful (177,487 positions, logged SHA 494be339b46eb1179c274f345a6732fb2860b98c557cddda048ed3d1277c16c5) and W stopped on "K1 membership and physical endpoints disagree". 13.72 CPU-s 1.58 GiB anonymous. Search K1 membership, ring guard and 59755626 found [39377](2026-12-12_discovery_trajectory-ladder-raw.md) and [40572](2026-12-12_discovery_observed-ring-guard.md). Scalar and Duplex archives use this validated one-way topology guard in native DB. Only Duplex writer reaches unguarded generated inventory. Predict at least one native false non-ring flag and no actual failed connectivity checks after correction. Preserve signed generated identities, C pack, old releases, native atom and bond order. Record full witness columns, verify every changed bond by independent BFS on the drawing with the bond deleted, only permit false bridge→ring. No label lookup. CPUjob 3 CPUs 5 GiB 95s .009 CPU-h 2.65 GiB RSS/1.9 anonymous vs 41506 half-panel and one additional endpoint pass on W. Isolated source audit and mounted witness fixture 2 CPUs 4 GiB 70s .009 CPU-h 1.8 GiB RSS/1.3 anonymous vs import .6 and cold cache 6–18 CPU-s per graph path. No upload.
+
+### 2026-12-12: Signed correction and release custody
+
+41516 [topology recovery](../../scripts/discovery/retrieval_race_topology.py) consumed the verified 41507 C pack unchanged and regenerated W with [the resulting receipt](../../data/tmp/discovery_retrieval_race_physical_20261212/prospective/writer_geometry.json) b8740ab2a3bd9d7fafee5c9fd4f1cfd3def8f3e1e402b89e07b63a86294fa546. Active C 177,487 and W 176,715 positions. No rejected assignments. [Exact fixture](../../data/tmp/discovery_retrieval_race_physical_20261212/prospective/counterexample.npz) 93d3b0d74b9f6b24942be79def6ff69cd2861a9c11667c7cb2732e4d35418d67 is prospective W row 87,121, local dictionary 262,656, query ordinal 616 W-local column 125, all zero-based. Drawing `COCc1nc2N3CC4CC5CC3CC(C4)C5c3nn(C)c(n1)c32`. Removing each edge in turn and independently traversing the remaining graph confirms false non-ring labels on edges 5 (5→6) and 16 (16→17), order 1. Only those two flags changed. That slot ranked 48 in paths and had final external score −∞. The exception blocked inference even on a proposal ultimately filtered out. 14.38 CPU-s 2.13 GiB RSS/1.54 anonymous.
+
+[Isolated fixture probe](../../scripts/discovery/retrieval_race_guard.py) used Python -I and independently extracted signed serving archives. [Public 59755626](2026-12-12_kaggle_discovery-scalar.md) reader.tar digest 56b56cc2f3c9ff5c798d269b08aee0c04e75de70a423872db4e70591614c89f6 verified again. Embedded serve.bin and manifest matched the signed archive and manifest in 41530 [Scalar](../../data/tmp/discovery_retrieval_race_physical_20261212/scalar_guard.json) 922428fd621d353f0a64aef7b0f7883be5b52edced3063ebd194c059b95715ce. Both that native DB and 41531 [Duplex](../../data/tmp/discovery_retrieval_race_physical_20261212/duplex_guard.json) 0aad8b0ccafe444877e9d05e120bef20b8f2d53d8b59399042636b4d9055820c recover exact sites, cuts, rings and topology. Scalar has no generated path. This error cannot explain the .335 Scalar result.
+
+The signed Duplex generated tile fails on the same fixture. The isolated bind function changes only observed_two_portable.py to use the native inventory function. Resulting zip d4fa7c1d49e79849dadfcda49fa37a6a1e1663b1b83fdc90f8a8662143a666cc passes both original and corrected fixtures, still rejecting missing graphs. Rebuild and re-sign the serving release before any generated launch. No signed code or mounted assets changed. 41530/31 10.14/14.34 CPU-s, .41/.48 GiB RSS, .25/.32 anonymous.
+
+### 2026-12-12: Joint physical grade
+
+Actual production of generated scores by [writer](../../scripts/discovery/retrieval_race_generated.py), [grader](../../scripts/discovery/retrieval_race_generated_grade.py). 41518 [generated effects](../../data/tmp/discovery_retrieval_race_physical_20261212/writer_effects.json) ef0d9853d872b0cca2a03e025f895840d448b3067953796bba39b6164d728862, 13.10 CPU-s 3.16 GiB RSS/2.47 anonymous/2.43 device reserved. Shared GPU samples 41479 and 41518 both 501 W, 17.6/12.0 GiB peak board memory. 41520 [offers](../../data/tmp/discovery_retrieval_race_physical_20261212/refreshed.json) 66926f7715500d834f4ef7c862495b1b8841d3ca2b6688f0c0e44a0961ce635c, 5.90 CPU-s 1.34 GiB RSS/.72 anonymous. 41521 [history](../../data/tmp/discovery_retrieval_race_physical_20261212/history/fresh_grade.json) 4831eae9c9f88894e63ab4ed2330c858ac747979fb87d515c7c704c9ca78e168 and 41522 [prospective](../../data/tmp/discovery_retrieval_race_physical_20261212/prospective/fresh_grade.json) d6aa4cde2c6dcd5468e795a24a2b9439ba8335f2a53ac9093e1b4db93608a530, 10.84/7.98 CPU-s 2.48/1.73 GiB RSS and .85/.87 anonymous.
+
+| Panel | Duplex | Three DB | Three fixed C/W | Three fresh C alone | Three fresh C/W |
+|---|---:|---:|---:|---:|---:|
+| History 845 85/15 | .608591 | .572207 | .607390 | .590624 | .612028 |
+| Prospective 1,438 | .778364 | .769344 | .776933 | .773888 | .776779 |
+| History C3 238 | .228685 | 0 | .225401 | | .254935 |
+| History C2 NP pool 70 | .756299 | .740385 | .761813 | | .761779 |
+| History C2 NP membership 381 | .617402 | .619693 | .622364 | | .622655 |
+| Prospective Enveda-180 700 | .864865 | .849908 | .859953 | | .858932 |
+| Prospective unindexed 89 | .148060 | 0 | .136242 | | .134083 |
+
+Full vs Duplex +.003437 simultaneous [−.009986,.016860] and −.001585 [−.009864,.006693]. Conditional refresh including proposal and price changes +.004638 [.000832,.008445] and −.000154 [−.001826,.001518]. Compared to three-way DB alone, fresh C/W +.039821 [.030059,.049583] and +.007435 [.001784,.013086]. Restored/dropped top-25 truths vs fixed 14/7 and 2/1 unweighted. DB/C/W paid counts 525/90/68 and 1239/18/8. The conditional historical improvement concentrates in C3, with little corresponding evidence on prospective data. Exposed diagnostic strata only. No public forecast or promotion.
+
+Verified all 10 transient physical packs against geometry sizes and hashes and removed 4,934,086,295 bytes. Retained 574,331,800 bytes of reusable columns, effects, prices, identities, fixture, per-owner grades and receipts.

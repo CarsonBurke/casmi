@@ -25,3 +25,7 @@ Kaggle listed version 1 private with both file sizes matching. Pushed [Duplex v1
 ### 2026-12-12 · Source audit while queued
 
 At 15:04 UTC the [pulled v1](../../data/tmp/discovery_duplex_check_20261212/) has exact script SHA-256 1a7fec431efe90e2e84e7e185843ef28cf0c90e9d3d7c24e1375afb5e879591b and matches the local metadata including private visibility, pinned image and model version. Kaggle rendered the framework component as PyTorch. Updated the checker to accept that exact enum spelling only in the framework field and tested unchanged owner, model, variant and version requirements. Three fixtures pass. No hosted output yet.
+
+### 2026-12-12 · Do not submit v1
+
+[41530–31](2026-12-12_discovery_retrieval-race-physical.md) recovered one generated witness with two invalid nonring flags. Both archived catalogue paths verify topology, as does public Scalar 59755626. The separate generated writer in Duplex calls an older path that raises on this valid graph. The counterexample was found with a new proposal network. It establishes a latent exception, not that original Duplex would encounter that witness. The stored isolated correction passed the witness. Any new submission using generated structures on this path needs a repacked artifact and full rehearsal. No existing archive modified.
