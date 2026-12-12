@@ -155,3 +155,70 @@ def test_reverse_matches_disjoint_ports_and_filters_unreachable_keys():
     atoms[2, 0] = 1
     free, ok = proof.lookup(atoms, e, feat, np.array([], np.int64))
     assert not free and not ok
+
+
+def test_balanced_grammar_requires_reciprocal_heavy_inventory():
+    from scripts.discovery import inverse_writer_absent as absent
+
+    graph = ethanol()
+    items = absent.halves(*graph, 1, 13, np.full(16, 40, np.int32))
+    small = writer.pieces(*graph)
+    assert [a.tobytes() for a, _ in items] == [b.tobytes() for b, _ in small]
+    inventory = np.zeros((6, 16), np.int16)
+    inventory[:, 0] = [1, 3, 4, 5, 6, 8]
+    q = np.zeros((1, 16), np.int32)
+    q[:, 0] = 9
+    assert list(absent.pairs(absent.shape_index(inventory), q)) == [[(1, 4), (2, 3)]]
+
+
+def test_generalized_ethyl_and_methyl_cap_match_training_channel():
+    from scripts.discovery import inverse_writer_absent_bits as wide
+    from scripts.discovery import inverse_writer_bits as fixed
+
+    pieces = writer.pieces(*ethanol())
+    key = np.zeros((4, 10), np.int32)
+    lengths = np.array([len(c) for c, _ in pieces], np.int32)
+    for i, (c, _) in enumerate(pieces):
+        key[i, : len(c)] = c
+    a, b = np.array([0, 1, 2, 3], np.int32), np.array([1, 0, 3, 2], np.int32)
+    one = wide.encode(key, lengths, a, b)
+    np.testing.assert_array_equal(one, fixed.encode(key, lengths, a, b))
+    cap = wide.encode(key, lengths, a[1:2], np.array([-1], np.int32))
+    np.testing.assert_array_equal(cap, one[1:2])
+
+
+def test_cross_owner_masks_and_tie_order_wide():
+    from scripts.discovery import inverse_writer_absent_issue as issue
+
+    specs = np.array([[0, 0], [0, 1]], np.int64)
+    off = np.array([0, 2, 4], np.int64)
+    order = np.arange(4, dtype=np.int32)
+    freq = np.array([2, 1, 1, 4], np.int32)
+    source = np.array([0, 1, 1, 3], np.int32)
+    score = np.array([1.0, 3.0, 4.0, -1.0], np.float32)
+    args = (specs, off, order, source, freq, score)
+    a = issue.BASE
+    expected = [2, 1, 0, a + 3, 3]
+    assert issue.best(*args, False, 8).tolist() == expected
+    assert issue.best(*args, False, 2).tolist() == expected[:2]
+    assert issue.best(*args, True, 8).tolist() == [3, 0, a + 3, 1, 2]
+
+
+def test_menu_scoping_with_shared_physical_projection():
+    from scripts.discovery import inverse_writer_absent_issue as issue
+
+    arms = [np.array(x) for x in ([2, 4], [2, 1], [5, 1])]
+    slots, src, popularity = issue.address(
+        arms, np.array([1, 2, 3, 4, 5]), np.array([0, 1, 2, 1, 0]), np.array([1.0, 2.0, 100.0, 4.0, 5.0])
+    )
+    assert slots.tolist() == [0, 1]
+    assert src.tolist() == [6, 3]
+    assert popularity.tolist() == [6.0, 6.0]
+    pieces = writer.pieces(*ethanol())
+    key = np.zeros((4, 10), np.int32)
+    lengths = np.array([len(c) for c, _ in pieces], np.int32)
+    for i, (c, _) in enumerate(pieces):
+        key[i, : len(c)] = c
+    a, b = np.array([0, 1, 2, 3], np.int32), np.array([1, 0, 3, 2], np.int32)
+    certs = issue.certify(key, lengths, a, b)
+    assert len(np.unique(certs, axis=0)) == 1
