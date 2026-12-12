@@ -3,7 +3,7 @@ date: 2026-12-11
 line: kaggle
 arm: v13-no-fwd5
 status: completed
-result: "Submitted private code version 1 as Kaggle 59734098 on 2026-12-12 05:12 UTC, forecast .530. 4,166 H1 rows exact replay. 37975 revised archived NP500 advantage +.002566 to +.001203."
+result: "Kaggle 59734098 COMPLETE, public .526 vs .529 for v13, revised forecast .5295. Historical and archived gains did not transfer."
 topics: kaggle-serving, release, forward-model
 code: scripts/kaggle/v13_no_fwd5.py
 scratch: data/tmp/kaggle_v13_no_fwd5_20261211/
@@ -32,3 +32,7 @@ The [TreeCross audit](2026-12-11_discovery_v13-ko-rank.md) identified misnamed a
 ### 2026-12-11 · 38013 additional sensitivity
 
 [38013](2026-12-11_discovery_v13-ko-rank.md) also made the archive normalization depend on the individual owner's engine coverage. NP500 parent/KO .834846/.835312, Δ+.000466. H1 gain +.000144. The fully covered eight-query live replay did not show this missing-engine artifact. I keep the provisional .5295 estimate. The sensitivity tests move in the same direction and share all cases.
+
+### 2026-12-12 · Public result
+
+The authenticated [Kaggle competition submissions](https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/submissions) CSV at 11:02 UTC returned 59734098 COMPLETE **.526 public** against .529 for 59392985. Forecast error −.0035 vs the pre-result revision. This single comparison does not identify the separate effects of the removed checkpoint and the new refit. Retain .529 as reference. No final selection changes.
