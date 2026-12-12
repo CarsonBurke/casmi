@@ -25,7 +25,7 @@ def test_complete_partition_removes_declared_and_previously_covered():
 
 
 def test_streamed_family_readout_preserves_local_groups_and_empty_folds():
-    grid = SimpleNamespace(formula=np.arange(5 * 16).reshape(5, 16), off=np.arange(5) * 3, reps=np.full(5, 3))
+    grid = SimpleNamespace(formula=np.arange(5 * 16).reshape(5, 16), off=np.arange(6) * 3, reps=np.full(5, 3))
     owner = np.array([0, 1, 1, 2, 3, 3, 4, 4], np.int32)
     groups = np.array([1, 0, 1, 2, 3, 1, 2, 4], np.int32)
     indices = np.array([0, 2, 4, 5, 6, 7], np.int32)

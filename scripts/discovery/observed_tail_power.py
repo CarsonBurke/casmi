@@ -114,7 +114,7 @@ def score(net, args, flags, ordinal, group, shift, groups, *, exposure=None, spl
     if exposure is None:
         exposure = net.exposure(peaks)
     weight, fraction = masses(exposure, peaks[:, :, 3], flags, ordinal, group, groups)
-    log_rate = scalar(net.rate,state)
+    log_rate = scalar(net.rate, state)
     rate = 0.004375 * (3 * (log_rate / 3).tanh()).exp()
     integral = cleavage.pool(b.candidate, rate.view(-1, 2).sum(1) * b.cut_live, count)
     k = second.batch
@@ -128,7 +128,7 @@ def score(net, args, flags, ordinal, group, shift, groups, *, exposure=None, spl
     path = net.observation(marks) + net.context(state)[side]
     scale = rate[side] * b.hit_live * 64
     hidden = F.silu(path)
-    mass = scale * (5 * (scalar(net.event,hidden) * 0.2).tanh()).exp()
+    mass = scale * (5 * (scalar(net.event, hidden) * 0.2).tanh()).exp()
     belief = mass / (1 + cleavage.pool(key, mass, count * n)[key])
     sent = net.send(hidden).float() * belief[:, None]
     # Same local cut ordinal on every page. Shift duplications to the base
@@ -138,7 +138,7 @@ def score(net, args, flags, ordinal, group, shift, groups, *, exposure=None, spl
     pool = cleavage.pool(anchor, message, len(rate))
     context = torch.cat((pool[anchor] - message, pool[anchor ^ 1]), -1)
     response = F.silu(path[:, None] + net.receive(context).tanh())
-    val = scale[:, None] * (5 * (scalar(net.event,response) * 0.2).tanh()).exp()
+    val = scale[:, None] * (5 * (scalar(net.event, response) * 0.2).tanh()).exp()
     total = cleavage.pool(key, val, count * n)
     extra = k.candidate * n + k.hit[:, 0].int()
     total.index_add_(0, extra, mass2[:, None].expand(-1, len(ARMS)))
@@ -150,10 +150,10 @@ def score(net, args, flags, ordinal, group, shift, groups, *, exposure=None, spl
         # The two 48-slot halves still have independent assignment paths
         # and a shared directed posterior. Restore measurement order only
         # for the final conditional sum, avoiding a second subtraction.
-        require(len(scan) == 2*groups and n == 96, "not an identity partition")
-        powers = torch.cat((powers[:,::2,:48],powers[:,1::2,:48]),-1)
-        evidence = torch.cat((evidence[:,::2,:,:48],evidence[:,1::2,:,:48]),-1)
-        integral = integral.view(-1,width)[::2]
+        require(len(scan) == 2 * groups and n == 96, "not an identity partition")
+        powers = torch.cat((powers[:, ::2, :48], powers[:, 1::2, :48]), -1)
+        evidence = torch.cat((evidence[:, ::2, :, :48], evidence[:, 1::2, :, :48]), -1)
+        integral = integral.view(-1, width)[::2]
         scan = scan[::2]
     observed = (evidence * powers[:, :, None]).sum(-1)
     expected = integral.view(-1, width).log1p() * powers.sum(-1, keepdim=True)
@@ -240,7 +240,7 @@ class Table:
         self.ordinal = train.rel_reader_data.upload(np.r_[np.zeros(len(v.index), np.int32), inc.ordinal])
         self.cost = np.column_stack((self.store.cost, self.extra.cost))
         self.origin = inc.origin
-        self.split = bool(getattr(inc,"identity_partition",False))
+        self.split = bool(getattr(inc, "identity_partition", False))
         self._exposure = None
 
     def prepare(self, net):

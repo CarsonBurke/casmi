@@ -72,6 +72,18 @@ def test_shared_messages_match_unsplit_and_zero_reference():
     for key in ("all", "repeat", "first"):
         torch.testing.assert_close(output[trial.ARMS.index(key)], full)
     torch.testing.assert_close(output[trial.ARMS.index("other")], base)
+    identity = trial.score(
+        model,
+        _args(split=True),
+        torch.ones(2, 96, dtype=torch.uint8),
+        torch.tensor([0, 1]),
+        torch.tensor([0, 0]),
+        torch.tensor([0, -1]),
+        1,
+        split=True,
+    )
+    torch.testing.assert_close(identity[trial.ARMS.index("all")], full)
+    torch.testing.assert_close(identity[trial.ZERO], base)
     no_append = trial.score(
         model,
         original,
@@ -107,3 +119,34 @@ def test_schedule_pins_all_page_groups():
     cost[2, 0] = 3
     with pytest.raises(ValueError):
         list(trial.schedule(cost, origin, order))
+
+
+@torch.no_grad()
+def test_native_partition_and_restoration():
+    from scripts.discovery import observed_tail_power_native as native
+
+    torch.manual_seed(53)
+    model = path_reader.Reader("independent")
+    plain = _args()
+    exposure = model.exposure(plain[1])
+    target = model(*plain)
+    for split in (False, True):
+        x, size = native.form(model, plain, None, split=split)
+        pool = trial.cleavage.pool(x.side, x.sent, size)
+        y = native.source(model, x, pool, exposure, split=split)
+        torch.testing.assert_close(y, target, atol=0, rtol=0)
+    labels = torch.arange(5 * 96)
+    assert torch.equal(native.partition(labels, 5).sort().values, labels)
+
+
+def test_full_owner_windows_exclude_masked_duplicate():
+    from scripts.discovery import observed_tail_power_native as native
+
+    cost = np.array([[2, 3, 4, 5], [1, 0, 5, 5], [2, 1, 4, 2], [2, 8, 4, 1], [1, 13, 5, 1]])
+    origin = np.array([0, 0, 1], np.int32)
+    order = np.array([1, 0, 1], np.int32)
+    old, a, b = native.plans(cost, origin, order, np.array([True, True, False]), (1, 2, 3, 4), target=74)
+    assert old.ids.tolist() == [1, 0, 1]
+    assert a.ids.tolist() == [4] and b.ids.tolist() == [2, 3]
+    assert a.group.tolist() == [0] and b.group.tolist() == [1, 1]
+    assert b.shift.tolist() == [1, -1]

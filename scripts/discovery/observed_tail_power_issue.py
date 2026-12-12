@@ -21,6 +21,7 @@ from scripts.discovery import observed_ion_pages as pages
 from scripts.discovery import observed_ion_pages_read as inputs
 from scripts.discovery import observed_physical_resolve as resolve
 from scripts.discovery import observed_tail_power as trial
+from scripts.discovery import observed_tail_power_native as native
 from scripts.discovery import observed_two_channel as dual
 from scripts.discovery import refit_model_data as data
 from scripts.discovery.refit_model_data import require
@@ -37,7 +38,9 @@ def proof():
     return dict(
         schema="observed.tail.power.v1",
         publisher=data.digest(__file__),
-        code={m.__name__: data.digest(m.__file__) for m in (trial, inputs, pages, resolve, dual, direct)},
+        code={
+            m.__name__: data.digest(m.__file__) for m in (trial, native, inputs, pages, resolve, dual, direct)
+        },
         source=direct.proof(event.trial(RUN), FIT),
         baseline=BASELINE,
         pages=inputs.release.PIN,
@@ -198,6 +201,19 @@ def project(net, role, base, doc, profile):
         loaded=perf_counter() - t,
     )
     print(role, report, usage.process(), flush=True)
+    if not profile:
+        results, stats = native.run(net, (v, two, inc))
+        controls = dict(extra=results[trial.ZERO], plain=results[-2], split=results[-1])
+        report["native"] = stats
+        for mode, values in controls.items():
+            report[mode] = dict(replay=comparison(base, values, v, rows))
+        print(role, report, usage.process(), flush=True)
+        require(all(controls_ok(report[key]["replay"]) for key in controls), "failed numerical replay")
+        scores = v.restore(results[: len(trial.ARMS)])
+        require(np.array_equal(scores[trial.ZERO], base), "zero not byte identical to frozen reference")
+        delta = base[None] + (scores - scores[trial.ZERO])
+        event.physical.validate(delta, x.index > 0)
+        return delta, report
     for mode in ("extra", "plain", "split"):
         t = perf_counter()
         source = (v, two, inc) if mode == "extra" else control(v, two, mode == "split")
@@ -208,20 +224,9 @@ def project(net, role, base, doc, profile):
         stats["replay"] = comparison(base, outputs[chosen], v, rows)
         if mode == "plain":
             require(np.all(outputs == outputs[trial.ZERO]), "empty increment changes some policies")
-        if mode == "extra" and not profile:
-            scores = v.restore(outputs)
-            delta = base[None] + (scores - scores[trial.ZERO])
-            require(np.array_equal(delta[trial.ZERO], base), "zero does not recover original corrections")
-            event.physical.validate(delta, x.index > 0)
         report[mode] = stats
         print(role, mode, stats, flush=True)
-    if profile:
-        return None, report
-    require(
-        all(controls_ok(report[key]["replay"]) for key in ("extra", "plain", "split")),
-        "failed no-dose or identity replay",
-    )
-    return delta, report
+    return None, report
 
 
 def issue(profile, scope):

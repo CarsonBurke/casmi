@@ -77,8 +77,13 @@ def evaluate(
     # the two narrow frequency and chemistry matrix operations.
     atom = upload(grid.formula.copy())
     banned = obs.exclusions("fit")
-    last = grid.off + grid.reps
-    visible = grid.reps - (np.searchsorted(banned, last) - np.searchsorted(banned, grid.off))
+    require(
+        len(grid.off) == len(grid.reps) + 1 and np.all(np.diff(grid.off) >= grid.reps),
+        "invalid catalogue bounds",
+    )
+    start = grid.off[:-1]
+    last = start + grid.reps
+    visible = grid.reps - (np.searchsorted(banned, last) - np.searchsorted(banned, start))
     inventory = upload(visible)
     inputs = upload(context.copy())
     weights = {k: upload(w.copy()) for k, w in coefficients.items()}
