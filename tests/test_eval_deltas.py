@@ -119,9 +119,13 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
     census = pl.DataFrame(dict(uid=["x"], metric_key=["raw"], mk=["m"], smiles=["M"]))
     path = tmp_path / "canon.parquet"
     census.write_parquet(path)
-    monkeypatch.setattr(screen, "development_views", lambda _: (panel, {}))
+    membership = {"v13_C1C2": np.array([True]), "c3": np.array([False])}
+    monkeypatch.setattr(screen, "development_views", lambda _: (panel, membership))
+    registered = []
+    monkeypatch.setattr(screen.cumulative, "record", lambda *args: registered.append(args))
     monkeypatch.setattr(screen, "checked", lambda *_: path)
-    monkeypatch.setattr(screen, "anchors", lambda *_: {})
+    refs = ("v13_oracle", "v13_raw_window", "v32")
+    monkeypatch.setattr(screen, "anchors", lambda *_: dict.fromkeys(refs, np.zeros(1)))
     monkeypatch.setattr(screen, "N_ROWS", 1)
     rows = census.rename({"mk": "issued_key"}).with_columns(
         ll_total=0.0, ll_phys=0.0, cleared_ll_total=0.0, cleared_ll_phys=0.0
@@ -129,6 +133,7 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
     stack = {
         key: dict(
             checkpoint=key,
+            receipt="receipt/" + key,
             versions=1,
             scoring_code="x",
             molecule_generation="origin",
@@ -141,6 +146,8 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
     monkeypatch.setattr(screen, "read_release", lambda path: (stack[path.name], rows))
     a, b = Path("a"), Path("b")
     _, _, rr, _ = screen.read_pair(tmp_path, a, b)
+    assert registered[-1][3:6] == ("panel", "receipt/a", "receipt/b")
+    assert set(registered[-1][-1]) == screen.ROW_NAMES.keys() | {"vs_" + ref for ref in refs}
     np.testing.assert_array_equal(rr["trial"], [1.0])
     with pytest.raises(ValueError, match="same checkpoint"):
         screen.read_pair(tmp_path, a, a)
@@ -153,6 +160,7 @@ def test_bound_pair_rejects_checkpoint_alias_and_mixed_stack(monkeypatch, tmp_pa
         with pytest.raises(ValueError, match=error):
             screen.read_pair(tmp_path, a, b)
         stack["b"][key] = stack["a"][key]
+    assert len(registered) == 1
     stack["b"]["declared_training_exposure"] = {"n_shared_queries": 1}
     _, _, unchanged, bindings = screen.read_pair(tmp_path, a, b)
     assert not bindings["trial"]["same_declared_training_exposure"]

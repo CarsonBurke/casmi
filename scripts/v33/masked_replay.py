@@ -17,6 +17,7 @@ import numpy as np
 import polars as pl
 
 from casmi.compile_cache import grant
+from casmi.eval import cumulative
 from casmi.eval.replay import paired, require, roster
 from casmi.eval.screen import anchors
 from casmi.eval.transfer import checked
@@ -391,6 +392,15 @@ def compare(
         arm: {k: v[k] for k in ("receipt", "checkpoint", "padding", "empty_bags", "writer", "n_writer_added")}
         for arm, v in releases.items()
     }
+    results["cumulative"] = cumulative.record(
+        data,
+        panel["uid"].to_numpy()[keep].tolist(),
+        masks["v13_C1C2"],
+        "raw/" + results["intervention"],
+        c["receipt"],
+        t["receipt"],
+        {"rr": t["rr"][order] - c["rr"][order]},
+    )
     results.update(
         usage=process(), allow_promotion=False, scope="Adaptive raw development. No public calibration."
     )

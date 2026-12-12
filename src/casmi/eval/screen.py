@@ -16,6 +16,7 @@ import numpy as np
 import polars as pl
 
 from casmi.cache import generation_of
+from casmi.eval import cumulative
 from casmi.eval.replay import Judge, paired, require, roster
 from casmi.eval.transfer import checked, intervention_backtest, prior_sensitivity
 from casmi.usage import process
@@ -278,6 +279,22 @@ def read_pair(data: Path, control: Path, trial: Path) -> tuple[pl.DataFrame, dic
         bindings["trial"]["declared_training_exposure"] == bindings["control"]["declared_training_exposure"]
     )
     bindings = {name: dict(b, same_declared_training_exposure=same) for name, b in bindings.items()}
+    # Also covers the prior, transfer and acquisition screens that share this reader.
+    # Register before returning any outcomes, including comparisons to a new control.
+    keep = cells["v13_C1C2"] | cells["c3"]
+    bindings["trial"]["cumulative"] = cumulative.record(
+        data,
+        panel["uid"].to_numpy()[keep].tolist(),
+        cells["v13_C1C2"][keep],
+        "panel",
+        bindings["control"]["receipt"],
+        bindings["trial"]["receipt"],
+        {
+            field: rr["trial" + suffix][keep] - rr["control" + suffix][keep]
+            for field, suffix in ROW_NAMES.items()
+        }
+        | {"vs_" + ref: rr["trial"][keep] - rr[ref][keep] for ref in ("v13_oracle", "v13_raw_window", "v32")},
+    )
     return panel, cells, rr, bindings
 
 
