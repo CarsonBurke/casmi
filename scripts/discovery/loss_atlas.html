@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Where v13 still wins · CASMI 2026</title>
+<style>
+:root {
+  --ink:#132f31; --quiet:#506568; --line:#ced9d4; --back:#f7f7f2; --paper:#fff;
+  --green:#006d5f; --gain:#138779; --wash:#e4f3ed; --rust:#a53717; --loss:#d26038;
+  --gold:#bc8b38; --blue:#315a83; --shadow:0 2px 6px #112d2605;
+  color-scheme:light; font:16px/1.5 system-ui,sans-serif; color:var(--ink); background:var(--back);
+  font-variant-numeric:tabular-nums lining-nums;
+}
+* {box-sizing:border-box}
+body,h1,h2,h3,p,figure,fieldset,dl,dd {margin:0}
+body {padding-bottom:38px}
+header,main,footer {max-width:1190px; margin:auto; padding:0 30px}
+h1,h2 {font:normal 2.28rem/1.1 Georgia,serif; letter-spacing:-.035em; text-wrap:balance}
+h1 {font-size:clamp(2.75rem,5.6vw,4.65rem)}
+h3 {font-size:1.14rem; line-height:1.3}
+a {color:var(--green); text-underline-offset:.2em}
+a:hover {text-decoration-thickness:2px}
+button, select, input {font:inherit; cursor:pointer; color:inherit; accent-color:var(--green)}
+button {border:0; background:transparent; padding:0}
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, [tabindex="0"]:focus-visible {
+  outline:3px solid #2357ba; outline-offset:3px;
+}
+select {background:var(--paper); border:1px solid #a3b5ae; border-radius:6px; padding:9px 36px 9px 12px; min-height:43px; min-width:0; max-width:100%; text-overflow:ellipsis}
+p,li {text-wrap:pretty}
+.eyebrow,.tag {font-weight:700; font-size:.78rem; letter-spacing:.1em; text-transform:uppercase; color:var(--quiet)}
+.eyebrow {color:var(--green); margin-bottom:8px}
+.note,figcaption {font-size:.92rem; color:var(--quiet)}
+.good {color:var(--green)}
+.bad {color:var(--rust)}
+.top,nav,.line,.options,.sourcebar,.tools,.metric {display:flex; align-items:center; gap:16px}
+.top,.line,.options,.sourcebar,.metric {justify-content:space-between}
+.top {border-bottom:1px solid var(--line); padding:20px 0}
+.top strong {display:flex; align-items:center; gap:10px; letter-spacing:.11em; font-size:.85rem}
+nav {gap:24px; font-size:.92rem}
+nav a {color:var(--ink); text-decoration:none}
+nav a:hover {text-decoration:underline}
+.hero {padding:33px 0 29px; display:grid; grid-template-columns:1.25fr 1fr; gap:35px; align-items:center}
+.hero p {font-size:1.13rem; line-height:1.55; max-width:46ch}
+.hero .eyebrow {margin-bottom:12px}
+.hero a {font-weight:650}
+.controls {position:sticky; top:0; z-index:3; background:var(--back); border-block:1px solid var(--line); padding:12px 0; display:grid; grid-template-columns:minmax(230px,1fr) minmax(156px,.47fr) auto; gap:16px}
+.controls label,.controls fieldset {display:flex; align-items:center; gap:10px; min-width:0; padding:0; border:0}
+.controls select {width:100%}
+.controls .tag {letter-spacing:.045em}
+.toggle {display:flex; border:1px solid #a3b5ae; border-radius:6px; background:var(--paper)}
+.toggle button {padding:9px 15px; border-radius:5px; min-height:42px; font-weight:550}
+.toggle button[aria-pressed="true"] {background:var(--ink); color:white}
+button:hover,summary:hover {color:var(--green)}
+section, [id="overview"] {scroll-margin-top:95px}
+section {margin-top:40px}
+#overview {margin-top:20px}
+.panel {background:var(--paper); border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow); padding:22px 25px}
+.panel .eyebrow {margin-bottom:6px}
+.line {flex-wrap:wrap; row-gap:8px}
+.ref {font-size:1.04rem; color:var(--quiet)}
+.ref b {font-size:1.42rem; color:var(--ink); margin-left:7px}
+#scoreRows {margin:18px -10px 13px}
+.pair {display:grid; grid-template-columns:135px 75px minmax(190px,1fr) 90px 164px; gap:15px; align-items:center; padding:11px 10px; border-radius:6px}
+.pair.first {font-size:.87rem; color:var(--quiet); font-weight:600; padding-top:0}
+.pair .rowname {color:var(--ink); font-weight:650; text-align:left}
+.pair.selected {background:#f0f5f2; box-shadow:inset 3px 0 var(--green)}
+.pair.selected .rowname {color:var(--green)}
+.pair .ci {font-size:.9rem}
+.pair > :nth-child(2),.pair > :nth-child(4),.net,.ci {text-align:right}
+.pair .net {font-weight:700}
+.split {display:grid; grid-template-columns:1fr 1fr; gap:2px; position:relative}
+.split .neg,.split .pos {display:flex; align-items:center; gap:9px}
+.split .neg {justify-content:end}
+.split i {display:block; height:13px; flex:none}
+.split .neg i {background:var(--loss); border-radius:3px 0 0 3px}
+.split .pos i {background:var(--gain); border-radius:0 3px 3px 0}
+.split .pos b,.split .neg b {font-weight:500}
+.pair.first .split span:first-child {text-align:right; padding-right:9px}
+.pair.first .split span+span {padding-left:9px}
+.split:not(.caption)::before {content:""; width:1px; top:-6px; bottom:-6px; background:#9aaba6; position:absolute; left:50%}
+.attribution {margin-top:17px; padding-top:15px; border-top:1px solid var(--line); display:flex; gap:18px; justify-content:space-between; align-items:baseline; flex-wrap:wrap}
+.attribution b {font-weight:700}
+.summary {margin:11px 0 0; font-size:.95rem; color:var(--quiet)}
+#movement {margin-top:5px}
+.scope {display:inline-block; padding:2px 7px; background:#f3ebd7; border-radius:4px; font-size:.86rem; color:#765119; font-weight:650}
+.sectionhead {display:flex; align-items:end; justify-content:space-between; gap:18px; margin-bottom:17px}
+.sectionhead p {max-width:55ch}
+.two {display:grid; grid-template-columns:minmax(0,1.23fr) minmax(0,1fr); gap:20px}
+.hist {margin:19px 0 13px}
+.histrow {display:grid; grid-template-columns:minmax(168px,1.35fr) 1fr 62px; gap:12px; align-items:center; margin:9px 0; font-size:.94rem}
+.histrow i {background:#eef1ee; height:10px; border-radius:2px}
+.histrow span {display:block; height:100%; border-radius:2px}
+.histrow b {text-align:right; font-weight:650}
+.histrow:first-child {margin-top:0}
+.histrow:nth-child(4) {padding-top:13px; border-top:1px solid var(--line); margin-top:13px}
+dl {margin:15px 0 12px}
+dl > div {display:flex; gap:15px; justify-content:space-between; padding:9px 0; border-top:1px solid var(--line); font-size:.95rem}
+dd {font-weight:650; text-align:right}
+.tally {font-size:1.04rem; line-height:1.55}
+#rankline {border-top:1px solid var(--line); padding-top:13px; margin-top:14px}
+.sourcebar,.tools {flex-wrap:wrap; gap:12px}
+.sourcebar {padding-bottom:9px}
+.tools label {display:flex; align-items:center; gap:7px; font-size:.94rem}
+.tools input {width:18px; height:18px}
+.tablewrap {overflow-x:auto; margin:6px -9px 12px; scrollbar-color:#8ca69a transparent}
+table {width:100%; border-collapse:collapse; white-space:nowrap; font-size:.95rem}
+td,th {text-align:right; padding:10px 9px; border-bottom:1px solid #e2e8e4}
+th {font-weight:600}
+thead th {color:var(--quiet); font-size:.87rem}
+td:first-child,th:first-child {text-align:left}
+tbody tr:last-child > * {border:0}
+tbody tr:hover {background:#f6f8f7}
+tbody tr.active {background:var(--wash)}
+td.net {font-weight:700}
+th button {text-align:left; color:var(--ink); text-decoration:underline; text-decoration-style:dotted; text-decoration-color:#76948d; text-underline-offset:4px}
+table .focus {background:#dcebe667; font-weight:700}
+table td:last-child {position:relative; min-width:93px}
+table td:last-child span {display:block; height:3px; position:absolute; bottom:4px; right:9px}
+.phone-count {display:none}
+#scenario {display:grid; grid-template-columns:.88fr 1.12fr; gap:35px; align-items:center}
+#scenario label {display:flex; align-items:center; justify-content:space-between; font-weight:550; gap:8px}
+#scenario input {width:100%; margin:8px 0 18px; display:block}
+#scenario output {font-size:1.18rem; color:var(--green); font-weight:650}
+.link {color:var(--green); text-decoration:underline; text-underline-offset:3px; padding:8px 0}
+#swing {font-size:2.15rem; letter-spacing:-.03em; font-weight:650}
+#scenario figure {border-left:1px solid var(--line); padding-left:29px}
+#chart {width:100%; display:block; overflow:visible}
+#threshold {margin-top:8px}
+details {margin:30px 0 19px; padding:15px 0; border-block:1px solid var(--line)}
+summary {font-weight:650; cursor:pointer}
+details p {font-size:.96rem; max-width:90ch; margin:14px 0}
+footer p {font-size:.9rem; color:var(--quiet); max-width:103ch}
+code {overflow-wrap:anywhere; font-size:.86em}
+.sr {position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap}
+@media(max-width:1030px) {
+ .controls {grid-template-columns:minmax(200px,1fr) 172px auto; gap:10px}
+ .controls .tag {display:none}
+ .hero {grid-template-columns:1fr 1fr; gap:20px}
+ .pair {grid-template-columns:112px 68px minmax(160px,1fr) 75px 155px; gap:10px}
+ .two {grid-template-columns:1fr 1fr; gap:12px}
+ .histrow {grid-template-columns:1fr 60px 59px; gap:7px}
+ .panel {padding:19px}
+}
+@media(max-width:850px) {
+ .hero {display:block; padding:24px 0}
+ .hero p {margin-top:13px; max-width:60ch}
+ header,main,footer {padding-inline:18px}
+ .pair {grid-template-columns:105px 55px 1fr 76px; gap:11px; font-size:.96rem}
+ .pair .ci {display:none}
+ .sectionhead {display:block}
+ .sectionhead p {margin-top:11px}
+ .two,#scenario {grid-template-columns:1fr; gap:17px}
+ #scenario figure {border-left:0; border-top:1px solid var(--line); padding:16px 0 0}
+ .histrow {grid-template-columns:minmax(169px,1.2fr) 1fr 58px; gap:11px}
+ .controls {position:static; display:flex; flex-wrap:wrap}
+ .controls label {flex:1 1 208px}
+ .controls label+label {flex:0 1 152px}
+ .controls fieldset {flex:auto}
+ .toggle,.toggle button {flex:1}
+ .ref b {font-size:1.2rem}
+ section {margin-top:31px}
+ section, [id="overview"] {scroll-margin-top:10px}
+}
+@media(max-width:600px) {
+ .top {padding:13px 0; flex-wrap:wrap; gap:8px}
+ .top strong {font-size:.78rem}
+ nav {gap:13px; font-size:.85rem}
+ .hero p {font-size:1rem}
+ .panel {padding:17px 14px}
+ .controls {display:grid; grid-template-columns:1.12fr 1fr}
+ .controls label:first-child {grid-column:span 2}
+ .controls fieldset {justify-content:stretch}
+ .toggle button {font-size:.83rem; padding:8px 7px}
+ .toggle button span {display:none}
+ .controls select {font-size:.93rem; padding-left:8px; padding-right:21px}
+ h2 {font-size:1.84rem}
+ .pair {grid-template-columns:1fr 62px 74px; gap:5px 10px; padding:9px 10px; font-size:.93rem}
+ .pair .split {grid-row:2; grid-column:1/-1}
+ .pair.first {padding:2px 10px 6px; font-size:.81rem}
+ .pair:not(.first) .split {font-size:.9rem}
+ .pair .net {min-width:74px}
+ .split .neg,.split .pos {gap:6px}
+ .split:not(.caption)::before {top:0; bottom:0}
+ .attribution {gap:4px}
+ .histrow {grid-template-columns:1fr 65px 55px; gap:5px; font-size:.89rem}
+ .tablewrap {margin-inline:-9px}
+ .tablewrap {margin-inline:0}
+ table {white-space:normal; font-size:.93rem}
+ table tr {display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); border-bottom:1px solid var(--line); align-items:stretch}
+ table th,table td {border:0; padding:6px 2px; text-align:center; display:grid; place-items:center}
+ table tr > :first-child {grid-column:1/-1; display:flex; justify-content:space-between; padding:5px 3px; gap:6px}
+ table tr > :nth-child(2),table .alt-arm,thead tr > :first-child {display:none}
+ .phone-count {display:inline; font-weight:500; color:var(--quiet); white-space:nowrap}
+ thead th {font-size:.84rem}
+ table td:last-child {min-width:0}
+ table td:last-child span {right:5%; bottom:1px}
+ th button {min-height:32px}
+ #chart text {font-size:16px}
+}
+@media(max-width:375px) {
+ header,main,footer {padding-inline:9px}
+ .panel {padding:14px 9px}
+ table {font-size:.83rem}
+}
+@media print {
+ body {background:white}
+ .controls {position:static}
+ .panel {box-shadow:none; break-inside:avoid}
+ nav,.tools,.link {display:none}
+ .tablewrap {overflow:visible}
+ table {font-size:.77rem}
+ td,th {padding:4px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <strong>
+      <svg width="39" height="26" aria-hidden="true" viewBox="0 0 39 26" stroke="#006d5f" stroke-width="3">
+        <path d="M2 23V17M8 23V7M14 23V14M20 23V1M26 23V12M32 23V6M38 23V18"/>
+      </svg>
+      CASMI 2026
+    </strong>
+    <nav aria-label="Report"><a href="#sources">Sources</a><a href="#loss">Losses</a><a href="#mix">Sensitivity</a></nav>
+  </div>
+  <div class="hero">
+    <div><div class="eyebrow">Development review &nbsp; / &nbsp; 11 Dec 2026</div>
+      <h1>Where v13 still wins</h1>
+    </div>
+    <p id="finding"></p>
+  </div>
+</header>
+<main>
+  <noscript>This standalone report uses local JavaScript for calculations and interactive views. Enable JavaScript to read it.</noscript>
+  <div class="controls" id="controls" role="group" aria-label="Comparison settings">
+    <label><span class="tag">View</span><select id="view" aria-label="Molecule group"></select></label>
+    <label><span class="tag">Model</span><select id="model" aria-label="Model for details"></select></label>
+    <fieldset><legend class="sr">v13 control</legend><span class="tag" aria-hidden="true">v13</span>
+      <div class="toggle">
+        <button id="raw" type="button" aria-label="v13 raw window approximation" aria-pressed="true">Raw<span> window</span></button>
+        <button id="oracle" type="button" aria-label="v13 original oracle precursors" aria-pressed="false">Original</button>
+      </div>
+    </fieldset>
+  </div>
+  <section id="overview" class="panel" aria-labelledby="overviewTitle">
+    <div class="line">
+      <div><div class="eyebrow" id="size"></div><h2 id="overviewTitle">Gains and losses against v13</h2></div>
+      <div class="ref" id="reference"></div>
+    </div>
+    <div id="scoreRows" role="table" aria-label="Mean reciprocal rank and changes against v13"></div>
+    <p id="movement"></p>
+    <p class="summary" id="message" aria-live="polite" aria-atomic="true"></p>
+    <div class="attribution">
+      <p id="counts"></p>
+      <span class="scope">Retrospective development</span>
+    </div>
+    <p class="summary" id="refnote"></p>
+  </section>
+  <section id="sources" aria-labelledby="sourceTitle">
+    <div class="sectionhead">
+      <div><div class="eyebrow">01 &nbsp; / &nbsp; Source comparison</div><h2 id="sourceTitle">Which groups fall behind?</h2></div>
+      <p class="note">Choose a row to inspect its errors. Loss and gain use the highlighted model. The rows can overlap.</p>
+    </div>
+    <div class="panel">
+      <div class="sourcebar">
+        <div class="tools">
+          <select id="group" aria-label="Break down by"></select>
+          <label><input id="trailing" type="checkbox">Only deficits</label>
+        </div>
+        <span id="coverage" class="note" aria-live="polite"></span>
+      </div>
+      <div class="tablewrap" role="region" tabindex="0" aria-label="Score comparisons, horizontally scrollable">
+        <table><caption class="sr">Subset scores and one-sided changes versus v13</caption><thead id="head"></thead><tbody id="body"></tbody></table>
+      </div>
+      <p class="note" id="tableNote"></p>
+    </div>
+  </section>
+  <section id="loss" aria-labelledby="lossTitle">
+    <div class="sectionhead">
+      <div><div class="eyebrow" id="lossView"></div><h2 id="lossTitle"></h2></div>
+      <p class="note">Each missed answer costs one. A correct answer ranked second costs half. Both panels explain the same shortfall from a perfect score.</p>
+    </div>
+    <div class="two">
+      <figure class="panel">
+        <h3>Where the model loses credit</h3>
+        <div class="hist" id="parts"></div>
+        <figcaption>“Source” here means catalogue or generated. For ranked answers, each rival group gets its average share of the lost score over all 24 orders of removal.</figcaption>
+        <p id="rankline" class="note"></p>
+      </figure>
+      <div class="panel">
+        <h3>What v13 already gets right</h3>
+        <p class="tally" id="rescue" style="margin-top:16px"></p>
+        <dl id="debit"></dl>
+        <p id="mechanism" class="note"></p>
+      </div>
+    </div>
+  </section>
+  <section id="mix" aria-labelledby="mixTitle">
+    <div class="sectionhead">
+      <div><div class="eyebrow">03 &nbsp; / &nbsp; Full panel sensitivity</div><h2 id="mixTitle">How much does the mix matter?</h2></div>
+      <p class="note">Reweight all 845 molecules while holding the mix of catalogue members fixed. These are hypothetical averages. The leaderboard mix is unknown.</p>
+    </div>
+    <div class="panel" id="scenario">
+      <div>
+        <label for="masked">Masked share of all cases <output id="maskedValue" for="masked"></output></label>
+        <input id="masked" type="range" min="0" max="100" step="1" value="15">
+        <label for="np">Natural product share of masked cases <output id="npValue" for="np"></output></label>
+        <input id="np" type="range" min="0" max="100" step="0.1">
+        <p class="note" id="mixNote"></p>
+        <button type="button" class="link" id="reset">Restore the panel weights</button>
+      </div>
+      <figure>
+        <div class="metric"><h3 id="mixArm"></h3><strong id="swing"></strong></div>
+        <p id="mixScore" class="note"></p>
+        <svg id="chart" viewBox="0 0 445 157" role="img" aria-label="Model score minus v13 as the share of masked natural products increases"></svg>
+        <figcaption id="threshold" aria-live="polite"></figcaption>
+      </figure>
+    </div>
+  </section>
+  <details>
+    <summary>Scoring, exposure and limitations</summary>
+    <p><b>Mean reciprocal rank at 25.</b> The first correct structure earns 1 divided by rank, with no credit outside the top 25. The analysis uses canonical keys and averages over ties in model scores. The weighted panel gives 85% to 607 catalogue members and 15% to 238 masked answers. Each other view uses an ordinary mean. Counts always refer to actual molecules.</p>
+    <p><b>Model definitions.</b> v32 uses archived search results after removing alternate precursor hypotheses. Direct combines these with the V5 writer and scores each candidate against a fingerprint predicted from the spectrum. It keeps the 25 highest search-only candidates including cutoff ties, plus writer candidates. Global uses the same shortlist and a simpler calibration. Library test repeats Direct while withholding each library and related families from the final fit.</p>
+    <p><b>Comparison limits.</b> The team repeatedly used this development set for training decisions. Direct was selected after comparing models. Some earlier models may have seen evaluation families, and older reference copies may remain. Leaving a library out of the final fit cannot remove earlier exposure. The copy-flag view only removes affected families from these summaries.</p>
+    <p id="uncertainty"></p>
+    <p id="outside"></p>
+    <p id="provenance"></p>
+  </details>
+</main>
+<footer><p>CASMI 2026 &nbsp;·&nbsp; Offline development review &nbsp;·&nbsp; 845 molecules across 581 families. All scores and changes are in reciprocal-rank units. Rounding can affect displayed sums.</p></footer>
+<script id="data" type="application/json">{{AGGREGATES}}</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {rows, labels, models, main, extra, perfect, tests, sources} = JSON.parse($("data").textContent);
+const modelNames = {v32:"v32", direct:"Direct", transfer_direct:"Library test", global:"Global"};
+const parts = ["Never proposed", "Filtered out", "Dropped at shortlist", "Same formula, same source",
+               "Same formula, other source", "Other formula, same source", "Other formula, other source"];
+const controlNames = ["v13 raw window", "v13 original"];
+const npKey = "pool/np/c3", eKey = "pool/e180/c3";
+const fixed = n => Math.abs(n).toFixed(4);
+const sign = n => (Math.abs(n) < .00005 ? "" : n < 0 ? "−" : "+") + fixed(n);
+const pct = n => (100 * n).toFixed(1) + "%";
+const color = n => Math.abs(n) < .00005 ? "" : n < 0 ? "bad" : "good";
+const formatCI = ci => ci ? ci.map(sign).join(" to ") : "Unavailable";
+const order = Object.keys(rows);
+const groups = [...new Set(order.map(k => labels[k][0]))];
+let ref = 0, key = "exact", model = "direct";
+const gap = (k, arm=model) => rows[k][arm].score - rows[k].ref[ref];
+const name = () => modelNames[model];
+const label = k => labels[k][1];
+
+function initialize() {
+  for (const group of groups) {
+    const opt = document.createElement("optgroup");
+    opt.label = group;
+    for (const k of order.filter(k => labels[k][0] === group)) {
+      opt.append(new Option(label(k) + " (" + rows[k].n + ")", k));
+    }
+    $("view").append(opt);
+  }
+  for (const arm of models) $("model").add(new Option(modelNames[arm],arm));
+  $("model").value = model;
+  for (const group of ["Key comparisons","All views by deficit",...groups]) {
+    $("group").add(new Option(group,group));
+  }
+  $("mixNote").textContent = `The masked set contains ${rows[npKey].n} Enveda natural products and ${rows[eKey].n} Enveda-180 cases. The second slider changes only their relative weight.`;
+  $("uncertainty").innerHTML = `<b>Uncertainty.</b> The analysis resampled 581 chemical families together across models 8,192 times. The weighted panel uses 95% intervals adjusted for the ${tests} comparisons in this analysis. Other views show individual 95% intervals when at least 20 families were available. All intervals condition on fitted models. They omit earlier model selection, training uncertainty and changes in acquisition conditions.`;
+  $("outside").innerHTML = `<b>Separate historical views.</b> Another 167 views overlap with molecules already counted. Their equal-weight means were ${fixed(extra.v32_rr)} for v32, ${fixed(extra.rr_ship_raw)} for v13 raw window and ${fixed(extra.rr_ship_oracle)} for v13 original. They stay outside the 845-molecule comparison. Choosing the better result for each molecule from v32, Direct and v13 raw window would yield ${fixed(perfect)} on the weighted panel. That calculation requires knowing every answer.`;
+  $("provenance").innerHTML = "<b>Source fingerprints (SHA-256)</b><br>" +
+    Object.entries(sources).map(([file,hash])=>`<code>${file} &nbsp; ${hash}</code>`).join("<br>");
+  $("view").onchange = event => { key = event.target.value; render() };
+  $("model").onchange = event => { model = event.target.value; render() };
+  $("raw").onclick = () => { ref = 0; render() };
+  $("oracle").onclick = () => { ref = 1; render() };
+  $("trailing").onchange = $("group").onchange = renderTable;
+  $("np").max = rows.c3.n;
+  $("np").step = 1;
+  $("np").value = rows[npKey].n;
+  $("masked").oninput = $("np").oninput = renderMix;
+  $("reset").onclick = () => { $("np").value = rows[npKey].n; $("masked").value = 15; renderMix() };
+  document.addEventListener("click", event => {
+    const link = event.target.closest("[data-key]");
+    if (!link) return;
+    event.preventDefault();
+    key = link.dataset.key;
+    $("view").value = key;
+    render();
+    $("view").focus({preventScroll:true});
+    $("controls").scrollIntoView({block:"start"});
+  });
+  render();
+}
+
+function renderScores() {
+  const subset = rows[key], arm = subset[model], r = arm.vs[ref];
+  const peak = Math.max(.0001, ...models.flatMap(m => [subset[m].vs[ref].lost, subset[m].vs[ref].won]));
+  const baseline = controlNames[ref], ciTag = key === "exact" ? "Adjusted" : "Paired";
+  $("finding").innerHTML = `${name()} trails v13 by <strong class="bad">${fixed(gap(npKey))}</strong> on
+    <a href="#overview" data-key="${npKey}">${rows[npKey].n} masked natural products</a>.
+    It leads by <strong class="good">${fixed(gap(eKey))}</strong> on the
+    <a href="#overview" data-key="${eKey}">${rows[eKey].n} masked Enveda-180 cases</a>.`;
+  $("size").textContent = `${label(key)}  /  ${subset.n} molecules`;
+  $("reference").innerHTML = `${baseline}<b>${fixed(subset.ref[ref])}</b>`;
+  $("scoreRows").innerHTML = `<div role="row" class="pair first">
+    <span role="columnheader">Model</span><span role="columnheader">MRR@25</span>
+    <div role="columnheader" class="split caption"><span class="bad">Lost to v13</span><span class="good">Gained</span></div>
+    <span role="columnheader">Net</span><span class="ci" role="columnheader">${ciTag} 95% interval</span>
+  </div>` + models.map(m => {
+    const result = subset[m].vs[ref], net = gap(key,m);
+    const width = value => `calc((100% - 63px) * ${value / peak})`;
+    return `<div role="row" class="pair ${m === model ? "selected" : ""}">
+      <span role="rowheader" class="rowname">${modelNames[m]}</span>
+      <span role="cell">${fixed(subset[m].score)}</span>
+      <div role="cell" class="split">
+        <span class="neg"><b class="bad"><span class="sr">Lost </span>${fixed(result.lost)}</b><i style="width:${width(result.lost)}"></i></span>
+        <span class="pos"><i style="width:${width(result.won)}"></i><b class="good"><span class="sr">Gained </span>${fixed(result.won)}</b></span>
+      </div>
+      <span role="cell" class="net ${color(net)}">${sign(net)}</span>
+      <span role="cell" class="ci">${result.ci ? result.ci.map(sign).join(" … ") : "—"}</span>
+    </div>`;
+  }).join("");
+  const interval = r.ci ? `${ciTag} 95% interval for ${name()} runs from ${formatCI(r.ci)}.` :
+    "Fewer than 20 families are available here, so the interval is omitted.";
+  const direct = subset.direct.score - subset.v32.score;
+  const held = subset.transfer_direct.score - subset.v32.score;
+  $("movement").innerHTML = `Direct changes the v32 score by <b class="${color(direct)}">${sign(direct)}</b>. When the final fit excludes the evaluated library, the change from v32 is <b class="${color(held)}">${sign(held)}</b>.`;
+  $("message").textContent = (key === "exact" ?
+    "The panel weights members at 85% and masked answers at 15%. " : "This view weights every molecule equally. ") + interval;
+  $("counts").innerHTML = `<b>${name()}</b> scores higher on <b class="good">${r.ahead}</b> molecules, lower on
+    <b class="bad">${r.behind}</b> and ties on <b>${subset.n - r.ahead - r.behind}</b>.`;
+  $("refnote").innerHTML = `<b>${controlNames[1-ref]} scores ${fixed(subset.ref[1-ref])}.</b> The original used answer-derived masses for public spectra. The raw window approximates a 10 ppm filter on existing candidates. It keeps old features and cannot add missing proposals. Repeated development use and model selection limit both comparisons.`;
+}
+
+function renderTable() {
+  const group = $("group").value, deficits = $("trailing").checked;
+  let keys = group === "Key comparisons" ? [...main] :
+    group === "All views by deficit" ? [...order] : order.filter(k => labels[k][0] === group);
+  const total = keys.length;
+  if (deficits) keys = keys.filter(k => gap(k) < -1e-9);
+  if (group === "All views by deficit" || deficits) keys.sort((a,b) => gap(a)-gap(b));
+  const max = Math.max(.0001,...keys.map(k=>Math.abs(gap(k))));
+  $("coverage").textContent = `${keys.length} of ${total} views · ${name()} vs ${controlNames[ref]}`;
+  $("head").innerHTML = `<tr><th scope="col">Molecule group</th><th scope="col">Count</th>
+    <th scope="col">v13</th>${models.map(m=>`<th scope="col" class="${m===model?"focus":"alt-arm"}">${modelNames[m]}</th>`).join("")}
+    <th scope="col" class="bad">Lost</th><th scope="col" class="good">Gained</th><th scope="col">Net</th></tr>`;
+  $("body").innerHTML = keys.map(k => {
+    const s = rows[k], w = s[model].vs[ref], delta = gap(k);
+    return `<tr class="${key===k?"active":""}">
+      <th scope="row"><button type="button" data-key="${k}">${label(k)}</button><span class="phone-count">n = ${s.n}</span></th>
+      <td>${s.n}</td><td>${fixed(s.ref[ref])}</td>
+      ${models.map(m=>`<td class="${m===model?"focus":"alt-arm"}">${fixed(s[m].score)}</td>`).join("")}
+      <td class="bad">${fixed(w.lost)}</td><td class="good">${fixed(w.won)}</td>
+      <td class="net ${color(delta)}">${sign(delta)}<span style="width:${75*Math.abs(delta)/max}%;background:${delta<0?"var(--loss)":"var(--gain)"}"></span></td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="10">No deficits in this group. Clear “Only deficits” to show all rows.</td></tr>`;
+  $("tableNote").textContent = "Each view uses equal weights except the weighted panel. The 33 members above 10 ppm score zero under the v13 raw-window approximation. A lead on those cases can reflect that filter.";
+}
+
+function renderLoss() {
+  const s=rows[key], a=s[model], r=a.vs[ref];
+  const rankCost = a.parts.slice(3).reduce((x,y)=>x+y,0);
+  $("lossView").textContent = `02  /  ${name()}  ·  ${label(key)}`;
+  $("lossTitle").textContent = `Where the remaining ${fixed(1-a.score)} goes`;
+  $("parts").innerHTML = parts.map((part,i) => `<div class="histrow"><div>${part}</div><i>
+    <span style="width:${100*a.parts[i]/Math.max(.00001,...a.parts)}%;background:${i<3?"var(--gold)":"var(--blue)"}"></span></i>
+    <b>${fixed(a.parts[i])}</b></div>`).join("");
+  $("rankline").textContent = `${a.kept} of ${s.n} answers reached the scorer. Ranking cost ${fixed(rankCost)}. The answer finished first ${pct(a.top1)} of the time and in the top 25 ${pct(a.top25)} of the time.`;
+  $("rescue").innerHTML = `${name()} loses <strong class="bad">${fixed(r.lost)}</strong> where v13 ranks better and gains
+    <strong class="good">${fixed(r.won)}</strong> elsewhere. The net difference is <strong class="${color(gap(key))}">${sign(gap(key))}</strong>.`;
+  const lines = [
+    [`Answer missing from ${name()} · ${r.absent}`,r.missing],
+    [`Both had the answer · ${r.behind-r.absent}`,r.common],
+    ["Combined loss to v13",r.lost],
+    ["Shortfall neither solves",r.both],
+    ["Total shortfall from 1",1-a.score],
+  ];
+  $("debit").innerHTML = lines.map(([label,val],i)=>`<div><dt>${i===2||i===4?`<strong>${label}</strong>`:label}</dt><dd>${fixed(val)}</dd></div>`).join("");
+  const shortlist = model==="v32" ? "" : ` The search and writer together proposed ${s.union} correct answers after filtering. The shortlist retained ${a.kept}.`;
+  $("mechanism").textContent = `The shared shortfall is what remains even if we choose the better rank for every molecule.${shortlist} These accounting terms require knowing the answer.`;
+}
+
+function renderMix() {
+  const m=Number($("masked").value)/100, n=Number($("np").value)/rows.c3.n;
+  $("maskedValue").value = Math.round(100*m)+"%";
+  $("npValue").value = pct(n);
+  $("np").setAttribute("aria-valuetext",pct(n));
+  $("masked").setAttribute("aria-valuetext",$("maskedValue").value);
+  const apply = (fn,x) => (1-m)*fn("v13_C1C2")+m*(x*fn(npKey)+(1-x)*fn(eKey));
+  const first = apply(k=>gap(k),0), last=apply(k=>gap(k),1), now=apply(k=>gap(k),n);
+  $("mixArm").textContent = name()+" minus "+controlNames[ref];
+  $("swing").textContent = sign(now);
+  $("swing").className = color(now);
+  $("mixScore").textContent = `${name()} ${fixed(apply(k=>rows[k][model].score,n))}   ·   ${controlNames[ref]} ${fixed(apply(k=>rows[k].ref[ref],n))}`;
+  const cross = first/(first-last);
+  const threshold = cross>=0 && cross<=1 ?
+    `The models tie when natural products make up ${pct(cross)} of masked cases. ${name()} leads ${first>last?"below":"above"} that share.` :
+    `${name()} stays ${now<0?"behind":"ahead"} across this range.`;
+  $("threshold").textContent = m===0 ? "With no masked cases, the second slider has no effect." : threshold;
+  const lo=Math.min(0,first,last), hi=Math.max(0,first,last);
+  const x=s=>68+s*358, y=t=>18+(hi-t)/(hi-lo||1)*94;
+  const shade=t=>t<0?"#a53717":"#006d5f";
+  const text=(x,y,label,anchor="end")=>`<text x="${x}" y="${y}" font-size="14" fill="#506568" text-anchor="${anchor}">${label}</text>`;
+  const seg=(from,a,to,b)=>`<path d="M${x(from)} ${y(a)} L${x(to)} ${y(b)}" stroke="${shade((a+b)/2)}" stroke-width="3.5" stroke-linecap="round"/>`;
+  $("chart").innerHTML = `<title>${name()} minus ${controlNames[ref]} changes from ${sign(first)} at 0% natural products to ${sign(last)} at 100%</title>
+    ${[hi,lo].map(t=>text(60,y(t)+5,sign(t))).join("")}
+    <path d="M68 18H426 M68 112H426" stroke="#c3d1cf" stroke-dasharray="2 4"/>
+    <path d="M68 ${y(0)}H426" stroke="#718889" stroke-width="1.2"/>
+    ${(y(0)>35 && y(0)<96)?text(60,y(0)+5,"0"):""}
+    ${cross>0 && cross<1 ? seg(0,first,cross,0)+seg(cross,0,1,last) : seg(0,first,1,last)}
+    <path d="M${x(n)} 12V119" stroke="#193338" stroke-width="1.3" stroke-dasharray="4 4"/>
+    <circle cx="${x(n)}" cy="${y(now)}" r="6" stroke="white" stroke-width="2" fill="${shade(now)}"/>
+    ${text(68,140,"0%","start")}${text(249,140,"Natural product share","middle")}${text(426,140,"100%")}`;
+}
+
+function render() {
+  $("raw").setAttribute("aria-pressed", String(ref===0));
+  $("oracle").setAttribute("aria-pressed", String(ref===1));
+  renderScores();
+  renderTable();
+  renderLoss();
+  renderMix();
+}
+initialize();
+</script>
+</body>
+</html>
+
