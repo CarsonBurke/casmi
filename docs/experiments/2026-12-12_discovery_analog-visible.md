@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: analog-visible
-status: running
-result: unknown
+status: completed
+result: "40222 blind 400 visible rehearsal owners. Of 10 edit placements with ≥10 independent public donors, 8 have catalogue identities. Two owners expose a remaining unlisted identity. No formula absent from inventory among ≥4-donor proposals."
 topics: generation, inverse, architecture, eval-protocol, dev-panels
 code: scripts/discovery/analog_memory_visible*.py
 scratch: data/tmp/discovery_analog_visible_20261212/
@@ -40,3 +40,24 @@ Recheck both hashes and release the one-use stream and scatter after independent
 [40105](../../data/tmp/discovery_analog_visible_20261212/screen.json) SHA 6f17b2114f6e9b88eb19ca141420bd7cceeeca6957ccce3d23a0a7d64a75348a retired 2,421,734,502 one-use bytes after verification. 278,610 fresh equations, 2,585,535 moves and no refusals yielded 2,081,470 distinct products within equation. 256,743 products reused across 29,213 earlier equations. The 2,395,445 placements include 33,542 proposed products with at least two distinct parents, 71,746 paths, all 400 owners. At least 3, 4, 5, 10, 20 parents have 3,234, 869, 283, 10, 0 proposed products respectively. Scope 28.94 CPU-s, process 33.11 CPU-s, 1.42 GiB RSS and .84 anonymous. Few actions per equation and lower per-action cost than forecast. Contacts remain unverified.
 
 Verify the new owner and parent equations even when an earlier equation supplied the screen. Reuse previously verified equation and product pairs, then exact replay and element verification for all others. Compare all confirmed products with candidate inventory by published graph certificates, then profile possible metric duplicates. CPUjob 4 CPUs 5 GiB 115s .020–.049 CPU-h expected RSS 2.9 GiB and 1.4 anonymous vs .008 CPU-h and .9 anonymous for common imports, authenticated inputs, streamed canonical replay, physical candidate certificate lookup. Independent group comparison on the same screening law CPUjob 2 CPUs 4 GiB 67s .007 CPU-h 2.2 GiB RSS and 1.1 anonymous vs .002 CPU-h .7 anonymous. Metric cost projection after observed ambiguous key count.
+
+### 2026-12-12: 40188 exact identities
+
+[40188](../../data/tmp/discovery_analog_visible_20261212/verified.json) SHA 0d0ecb777b377821814cbb3e36b4f363532a563bf496785b98fdeb8b801c0f18. Exact prior path reuse 6,292 and 64,717 fresh unique replays on 32,989 distinct products. All 5,027 graph prefilter matches are exact. 277 of 869 high-support placements (at least four parents) survive graph-level removal. 273 unique physical products behind them. 29 have at least one allowed representative sharing the same skeleton among 58 candidate aliases. 13.48 process CPU-s, 2.01 GiB RSS and .84 anonymous. Reuse earlier stage measurements for comparable roles by signed addresses.
+
+Include only the 29 equivocal products in the persistent metric lookup. For all high-support products without a graph-level listing, separately test whether literal export is possible, measuring invalid structures. Use 273 literal exports and at most 87 metric keys. For all three samples count opportunities clearing log 2 extra raw quartet evidence, and opportunities within log 10 precursor evidence of the best selected branch. Compare by graph for all thresholds and exact alias by additional high-count sensitivity on visible only. No label or exposure adaptation. Anticipate at most five unlisted extra log 2 positions near the strongest formula on the 400. Combine this with registered role comparison, one CPUjob 2 CPUs 4 GiB 81 s .012 CPU-h expected 2.1 GiB RSS and 1.25 anonymous vs .004 CPU-h .83 anonymous for common imports, 273 cached projections, 87 maximum cold key checks and aggregate formula comparison.
+
+### 2026-12-12: 40222 sparse high support on the rehearsal cohort
+
+[40222](../../data/tmp/discovery_analog_visible_20261212/support.json) SHA 46b5927f555b74287e471cb9b2335ae33dc9d2c040eea8a16e0555036ce3ce9b. 21.57 scope CPU-s, 1.99 GiB process RSS and 1.77 anonymous (two short cache workers). Every one of 273 high-support graph products exported to a valid literal. Three further metric aliases out of 29 candidates. At ≥10 independent parents, seven of ten placements are catalogued by graph, eight by metric. Two remaining unlisted positions in two owners. At ≥4 independent parents, 274 exportable noncatalogued positions in 174 owners. None of these has an unlisted molecular formula.
+
+| Signed exposures | Visible rehearsal | History | Prospective |
+| --- | ---: | ---: | ---: |
+| Owners | 400 | 845 | 1438 |
+| ≥4 parents with graph absent | 176 | 443 | 664 |
+| ≥10 parents with graph absent | 3 | 44 | 29 |
+| ≥4 and unlisted molecular formula | 0 | 11 | 26 |
+| Disjoint support adds log 2, graph absent, near best precursor | 4 | 74 | 44 |
+| Same restricting to measured formula | 3 | 74 | 32 |
+
+Counts use equal graph verification across cohorts and count each owner once per condition. Near means within log 10 of the best selected branch in physical precursor evidence. For the visible 400 the additional identity check also gives five almost-competitive disjoint positions in four owners and four in three with a measured formula. No labels entered this audit. [The visible E180 rehearsal](2026-11-09_legacy_enveda-180-zenodo-release-against-train-and-the-local-test.md) does not identify mixture or achievement on scored spectra. The historical masking protocol creates denser graph opportunities than the prospective cohort, though other sample differences remain. Preserve [40198](2026-12-12_discovery_analog-closure.md) unlisted composition and general completion paths independently.

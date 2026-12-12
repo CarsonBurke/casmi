@@ -33,3 +33,9 @@ Failure locus: comparison. No labels here. Original responses may distinguish mo
 [40072/73](../experiments/2026-12-12_discovery_prospective-probes.md) froze symmetric 16-probe support differences under 5 ppm measured and two mass controls. Corrected raw RR changed by +.00073 prospective, −.00077 historical, with simultaneous family intervals spanning zero. Favorable:adverse movements against the strongest same-formula rival were 523:328 and 152:111 but 73:71 and 22:21 against a rival with the same original 96 signatures.
 
 Failure locus: objective. The binary intervention ignores which pathways should fire, at what intensity and in which chemical environments. At this prescribed price it worsens conditional negative log likelihood and the favorable marginal directions disproportionately reinforce previous wins. No support for deploying this fixed additive intervention. Sufficient distinguishing information and a well-calibrated response remain separate questions.
+
+### 2026-12-12: Exact chemical comparison and scalar ceilings
+
+[40207 and 40216](../experiments/2026-12-12_discovery_prospective-cap.md) found that on errors against the actual same-formula winner, 130/171 history and 212/265 prospective already have different binary K1/K2 support at 96. Product and residual sets using all measurements raise those counts to 152 and 236. Multiplicity raises them to 164 and 253. An oracle choosing the paired score weight independently for each owner can make only 13 and 52 first at positive weight.
+
+Failure locus: objective. A single positive scaled difference between the real and matched control support is insensitive to which products should be emitted. Product composition and residual sets preserve the same exact aliases here. Many further distinctions reside in multiplicities, yet their appropriate sign is still unknown. Compare path activity and competitive chemical preference on the acquired alternatives.

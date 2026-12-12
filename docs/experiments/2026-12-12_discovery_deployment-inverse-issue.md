@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: deployment-inverse-issue
-status: running
-result: unknown
+status: completed
+result: "40174 issued 247,143,324 raw prices per arm and channel on 845 history and 1,438 exposed prospective queries. Shared projection saved 35.86% of rows, 117.03s sweep with 15 exact checks. No grading."
 topics: inverse, eval-protocol, training-recipe
 code: scripts/discovery/deployment_inverse_layout.py, scripts/discovery/deployment_inverse_issue.py, tests/test_discovery_deployment_inverse_issue.py
 scratch: data/tmp/discovery_deployment_inverse_20261212/issue/
@@ -50,3 +50,9 @@ Exercise real source digests and both authority paths on miniature in-memory axe
 ### 2026-12-12 · Signed trainer revalidation
 
 40168 verified the production receipt, unchanged trainer contract `f9066548cfb4a7bdce664bca69bb0f277584613aa91917402119fac0573fbe90`, parent schedule and both read-only parameter files of 398,606,194 and 398,608,423 bytes. 4.27 CPU-s including imports, .92 GiB RSS, .49 GiB anonymous. 40169 passed all 15 fixtures including signature substitution, wrong receipt length and wrong hash for a length-matched file. 5.65s tests, .50 GiB anonymous. Retry 40174 retains identical CUDA arithmetic and binds both the producer and consumer digests.
+
+### 2026-12-12 · Complete issuance
+
+[40174 sealed receipt](../../data/tmp/discovery_deployment_inverse_20261212/issue/receipt.json) `f38bc2d9b2c3d80627825077b34538f3ae20e5e425b9f84e1105a2e56038bbeb` binds the 40125 trainer, immutable production-only checkpoint hashes, exact readers, baseline releases, raw inventories, code and output manifests. 80,988,167 history and 166,155,157 prospective prices for each of two separate models and three channels, all finite and consistent. 15 complete role tiles independently re-projected for both models passed bitwise equality and direct pointwise checks. The old 38350 control remains in place. The two new read-only files occupy 1,943,716,008 bytes for history and 3,987,723,768 bytes for prospective. Consumers call `deployment_inverse_issue.load(role,fit_sha,issue_sha)` for the role, layout, original control and both new price maps. This issuance supports [independent repricing](2026-12-12_discovery_deployment-regate.md) on exposed populations only. No target or outcome was accessed.
+
+Sweep 117.03s, 136.53s elapsed in program, 193.49 CPU-s (.0537 CPU-h), 3.23 GiB RSS, 2.65 GiB sampled anonymous, 9.29 / 9.73 GiB CUDA allocated / reserved. The first instrumented tile incurred 153.64 ms. The 62 other instrumented tiles averaged 14.13 ms, or 112.20s extrapolated, within 4.84s of the complete projection. The 107.40s counter for host reads overlaps this work and includes CUDA waits for previously queued copies. At this overlap, adding decode workers would have little room for gain. The group peak of 4.76 GiB includes file cache. 7.88s authenticated schedule + .99s model restore + 117.03s sweep leaves 10.63s for complete query encodings, allocation, channel checks, hashing and output. This cost is for both independent fit diagnostics. It gives no direct latency estimate for Kaggle.

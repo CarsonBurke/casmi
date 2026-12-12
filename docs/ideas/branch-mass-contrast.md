@@ -40,3 +40,9 @@ Failure locus: pending
 [40161](../experiments/2026-12-12_discovery_branch-mass-contrast.md) found directed Δ+.1423 versus shifted +.0325 and broad K1 +.1576 on 381 N-free oxygen-rich equal-count exchanges among first-choice errors. The actual ranked alternatives do not control all chemistry, and changes in attachment under identical branch inventories remain indistinguishable.
 
 Failure locus: comparison. A chemistry-only advantage could favor one candidate on both observations. A reciprocal assignment check is needed to isolate discriminating pressure.
+
+### 2026-12-12: Conditional assignment survives measured counterpart controls
+
+[40203](../experiments/2026-12-12_discovery_branch-mass-contrast.md) on the signed supplemental projection shows directed assignment .8289 on 266 close N-free oxygen-rich equal-count exchanges with shared carrier and source. Broad exact-mass K1 already reaches .8233. On 308 N-bearing counterparts these are .9383 and .8620. The directed method has zero distinguishing power among the observed pairs with identical signatures.
+
+Failure locus: inputs. Directed mass signatures establish a lower-dimensional chemical control for chain allocation. Resolving the attachment itself requires measurement sensitivity to its position, or context from additional chemistry outside these signatures.

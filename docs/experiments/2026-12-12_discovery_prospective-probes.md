@@ -107,3 +107,26 @@ The final restriction leaves 226 history and 420 prospective owners with a rival
 ## 2026-12-12 · Supplementary cell intervals
 
 Reconstruct each signed price intervention and verify the exact previous grade before adding the complete available cell intervals. No new arms. Use the same 8,192 family samples for every cell, as required by the protocol. Include descriptive oracle ceilings for the registered finite set, excluding the standalone direction and the null, with arbitrary choice across diagnostic actions on each owner. This is a diagnostic of the available mistakes and margin scale. No oracle scores issued and changes chosen in hindsight are never evidence of an achievable system. Budget per role through cpujob 2 CPUs 4 GiB 62s .0087 CPU-h 1.6 GiB anonymous 3 GiB RSS vs measured 14s signed reconstruction and ~1s extra cell calculations. No GPU.
+
+### 2026-12-12 · Cell reads on the locked intervention
+
+Jobs 40144/40145 recover the original estimates and intervals to within 1e−12. The supplementary receipts include every available cell for every price arm and the same 8,192 shared family draws. Selected primary estimates below have pointwise 95% intervals. No extra queries or new interventions were scored.
+
+| Development cohort | Queries | Paired minus base RR | Interval |
+|---|---:|---:|---:|
+| History NP250 | 99 | +.00058 | [−.00637, +.00691] |
+| History NP low literature | 79 | −.00216 | [−.00752, .00000] |
+| History NP high literature | 349 | −.00146 | [−.00582, +.00316] |
+| History PubChem | 234 | +.00136 | [−.00116, +.00412] |
+| History E180 | 300 | +.00052 | [−.00427, +.00539] |
+| History heavy over 550 no twin | 79 | −.00406 | [−.02036, +.00588] |
+| History masked C3 | 238 | .00000 | [.00000, .00000] |
+| History tims | 496 | +.00043 | [−.00273, +.00357] |
+| Prospective Enveda NP examples | 38 | +.00522 | [−.03952, +.05436] |
+| Prospective E180 | 700 | −.00046 | [−.00707, +.00590] |
+| Prospective GNPS | 400 | −.00037 | [−.00815, +.00749] |
+| Prospective MassBank | 300 | +.00440 | [−.00248, +.01204] |
+| Prospective train clear | 1,430 | +.00073 | [−.00363, +.00502] |
+| Prospective tims | 738 | −.00017 | [−.00695, +.00639] |
+
+[Ceiling analysis](2026-12-12_discovery_prospective-cap.md) describes the available improvements if the action were chosen with knowledge of the answer. The receipts are `verified/{history,prospective}_supplement.json`, SHA-256 e4849f49… and 6207dd62… in history/prospective order, pinned in `prospective_cap_assess.PINS`. CPU 16.31/15.25s, anonymous 1.20/1.31 GiB and RSS 2.88/2.89 GiB.

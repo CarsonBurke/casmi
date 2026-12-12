@@ -85,3 +85,9 @@ Failure locus: pending
 [40150–66](../experiments/2026-12-12_discovery_novel-full-route.md) yielded 5.13 billion implied parent incidences under depth 128. The exact changed precursor implementation matched all 16,168 composition scores, equations and selected branches checked on the sample. Nomination and true recovery remain unmeasured.
 
 Failure locus: pending
+
+### 2026-12-12: Full parent score projection
+
+[Applicable graph prices](../experiments/2026-12-12_discovery_novel-full-price.md) measure how well the model can select actual parents from the full physical inventory, taking advantage of repeated compositions and fixed graph support to avoid scoring the same graph for multiple displacements on one query.
+
+Failure locus: pending

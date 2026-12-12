@@ -253,3 +253,21 @@ Failure locus: pending
 [Alias closure](../experiments/2026-12-12_discovery_analog-closure.md) resolves measured completion, exchange and cross-formula outcomes under the same inverse and physical prices, separating the rescue of unseen formulas from denser simulated omissions.
 
 Failure locus: pending
+
+### 2026-12-12: Cross-formula proposals have distinct beneficiaries
+
+[40198](../experiments/2026-12-12_discovery_analog-closure.md) resolves aliases jointly across all three writer routes under one physical score. Four new prospective firsts, entirely among missing molecular formulas away from timsTOF. Ten new historical masked NP firsts require high parent agreement on identities that also occur in earlier hypotheses.
+
+Failure locus: inputs, comparison. Opening new formulas and recognizing highly connected hidden molecules address different populations. Current natural gaps mostly require producing structures and compositions that no public beam reaches.
+
+### 2026-12-12: Measurable agreement on unlabelled spectra
+
+[40222](../experiments/2026-12-12_discovery_analog-visible.md) counts 274 visible high-support edit placements surviving graph and metric checks. Only four owners cross log 2 disjoint evidence close to their best selected precursor branch. The same rule with graph verification alone reaches 74/845 and 44/1438.
+
+Failure locus: comparison. Visible E180 rehearsal composition differs strongly across the exposed groups. No hidden distribution estimate follows from this support measurement.
+
+### 2026-12-12: Same chemistry regardless of where a drawing comes from
+
+[Full geometry](../experiments/2026-12-12_discovery_analog-geometry.md) joins all three local writer menus through the explicit transition and graph mechanism used to recognize catalogue positions. Source probabilities are separately identifiable given the shared reader.
+
+Failure locus: pending

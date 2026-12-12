@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: deployment-regate
-status: planned
-result: unknown
+status: completed
+result: "40239/40 production-only. Mixed inverse on joint products +.07084 [.01152,.13016] historical 845 and +.03404 [.00769,.06039] prospective 1,438. Fixed positions with 39910 mixed reader +.00852 and +.00503 unresolved."
 topics: inverse, retrieval-recall, eval-protocol, dev-panels
 code: scripts/discovery/deployment_regate*.py, tests/test_discovery_deployment_regate*.py
 scratch: data/tmp/discovery_deployment_regate_20261212/
@@ -44,3 +44,11 @@ Search for fingerprint + learned found [observed anatomy](2026-12-12_discovery_o
 One added synthetic check covers channel addresses, reconstruction guard and derivative equality. Same CPU fixture estimate and 3 GiB / 1 CPU / 34s cap.
 
 40155 passed all five channel and boundary checks, .62 GiB sampled anonymous, 8s elapsed.
+
+40202 loaded the signed baseline and 40174 history but stopped on a cold key in a changed prefix. 1.30 GiB sampled anonymous and 14s elapsed. No release, grades or contact check. Parent approved the normal observed_issue_rank.witnesses lazy persistent extension for missing metric keys only on changed observed nominations. Cold witnesses get an independent warm read with the earlier stricter resolver. Require equality of every known and new identity after the extension, no unscored identity or changed alias policy. Keep sparse count and digests. Retry same issue budget, adding ~2 CPU-s for lookup and backing store. 2 CPUs, 6 GiB, 89s.
+
+Before outcome access, decompose the registered neither-retained count into omitted by the unchanged upstream physical bank versus pruned by both ranking prefixes. Use the existing grader's offered mask. No new identity join or ranking.
+
+40213 timed out at 89s after 106.69 CPU-s, 2.70 GiB measured anonymous. Three of four projections completed but no signed aggregate. Unpublished partials discarded. Cold identity checks required more than a handful of lookups. The first version called the full canonical resolver again on every ambiguous ID when the missing set changed. Limit all supplemental reads to rows absent from the immutable certificate store. Keep sparse identities and a verified warm read of those extensions. Predict cold-work reduction following persistent fills and cache-only lookups. Reissue both populations from signed prices and compare all three available support counts with 40213. Based on 20.48, 10.92, 24.22s and ~24s input verification in the prior run, budget 67 CPU-s (.019 CPU-h) plus variance to 133s cap. 2 CPUs, 6 GiB cap. Project ~2.1 GiB anonymous, 5.2 GiB RSS, lower bound ~35s from the control replay and authentication.
+
+[40232 release](../../data/tmp/discovery_deployment_regate_20261212/issue/receipt.json) 538dddb66a30f4e7e39c9ad9b9ccea5582139f1c3a6cc67a5fda7fc6a9e13a97 from 40125 fit c7fa1208 and 40174 raw issue f38bc2d9. All three earlier support counts and unrestricted / fixed maximum disagreement reproduced. New physical pairs 56,563/56,648 mixed/balanced historical and 98,195/98,349 prospective, previous positions reprice within 7.11e−15. Authenticated control intact. Process 35.36 CPU-s, 5.74 mapped RSS, 1.74 GiB sampled anonymous. History ranking 4.72/3.53s and prospective 6.40/7.38 after persistent key lookup.

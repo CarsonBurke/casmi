@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: branch-mass-contrast
-status: running
-result: unknown
+status: completed
+result: "40098 1,303 of 1,485 close N-free B4 pairs are long esters. 40203 mutual offers 266 close matched-source carrier N-free ≥4 O pairs, Structure assignment .4925, broad cut .8233, directional .8289."
 topics: inverse, training-recipe, architecture
 code: scripts/discovery/branch_mass_contrast.py
 ---
@@ -84,3 +84,20 @@ Following 40161, test reciprocal support with only the existing 39735–39823 re
 Measure contrast on each of the two spectra, each comparing its own genuine structure to the other, and average the differences. A constant favoring a single drawing cancels. Report positive, zero and negative totals, simultaneous positive directions, and mean difference for each contrast on N-bearing and N-free groups. Primary subset is N-free ≥4 O, ≥.65 Morgan similarity by 40012, sharing a within-source carrier, both eligible with equally many distinct signatures and differing acyl compositions. Additional report for owners with identical acyl inventories and for full and matched-energy pools. Keep the exact 39810 physical address conventions, no missing or inserted answers. Directed pressure is valuable as a representation if performance survives comparable chemistry and measurement. Expect at least 40 eligible primary pairs, mean directed Δ>.07 and >.70 assignment with half ties, but a small gain over unrestricted K1 assignment (<.03). No evidence of independent site resolution if matching inventories yield no directed contrast.
 
 Scripts/discovery/branch_mass_exchange.py. Unit cases 1 CPU 3 GiB 31s, .0015 CPU-h, .75 GiB RSS above .5 GiB import floor. Full 2 CPU 6 GiB 69s, .004–.010 CPU-h, 3.4 GiB RSS/1.8 GiB anonymous, floor .0025 CPU-h and 1.2 GiB anonymous based on 40161. Deduplicate each actual query and slot, reuse existing signed sparse columns, no processing outside mutually observed choices and no GPU. If an indexing fixture fails before reading, repair under the same estimate.
+
+### 2026-12-12 · 40203 measured reciprocal coverage
+
+40199 passed three fixtures in 7.38 pytest seconds, .58 GB sampled anonymous. [Aggregate exchange report](../../data/tmp/discovery_branch_mass_contrast_20261212/exchange.json), 515bbb125af7c7082e7aae5c98a6357345d34ba37aa8fec1899b6bb16b171a82. 20,731 reciprocal comparisons, 65,505 unique measured positions and 24,043 distinct actual catalogue drawings. 9.92 process CPU-s with 3.41 GiB peak RSS and 1.24 GiB sampled anonymous. Two pairs lack usable products. No model was executed. Archived FIT-only inverse prices for both structures on both spectra are the sole learned comparison.
+
+| Reciprocal subset | Comparisons | Structure | Broad K1 | Branch | Directed | Small product | Residual | Mean Δ | Off-center | Both strict |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| N-free ≥4 O close exchanges with carrier | 266 | .4925 | .8233 | .8289 | .8289 | .7143 | .7895 | .0934 | .0168 | 113 |
+| N-free ≥4 O all close exchanges | 311 | .4984 | .8280 | .8232 | .8312 | .7315 | .7878 | .0970 | .0173 | 130 |
+| N-free ≥4 O equal signatures | 16 | .6875 | .6250 | .5000 | .5000 | .5000 | .5000 | .0000 | .0000 | 0 |
+| N-bearing close exchanges with carrier | 308 | .5260 | .8620 | .9334 | .9383 | .9026 | .5795 | .0962 | .0318 | 236 |
+| N-bearing close exchanges with energy | 204 | .5637 | .8824 | .9706 | .9755 | .9755 | .5000 | .0785 | .0357 | 194 |
+| N-bearing equal signatures | 316 | .5411 | .5222 | .5000 | .5000 | .5000 | .5000 | .0000 | .0000 | 0 |
+
+Assignments use half credit for zero summed contrast. Mean Δ, off-center and both strict are on the directed rule. Among the primary 266 pairs 201 are strictly positive, 39 tie and 26 are negative. Only 113 favor the true structure in both individual decisions. No primary pair additionally had a known shared energy. The reciprocal rule guards against a constant per-drawing advantage. It is conditional on both spectra being measured and both proposals having survived truncation twice. There is no evidence that the 266 are independent, and no estimate of transfer to a novel family.
+
+The primary forecasts held. The measured assignment difference against broad K1 is only .0056 on this primary subset. Greater benefit appears on the N-bearing examples, particularly among measured energy overlaps where all the directional evidence comes from the small product. Marginal response to a physical likelihood already trained on these channels remains unknown. Neither the chain proxy nor a budget to improve only it is justified for deployment. For multiple structures with the same branch inventory it guarantees identical scores on the selected signal. Investigate actual cleavage contexts of the general reader, with original contact-clean FIT supply and signed exposed comparisons, in a separate line.

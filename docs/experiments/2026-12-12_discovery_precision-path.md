@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: precision-path
-status: running
-result: unknown
+status: completed
+result: "40231 Calibrated .74716 vs .74406 receiver +.00311 [.00111,.00510]. Products .73061 vs .72926 prospective and .50861 vs .51137 history. Historical NLL −.21517 [−.39626,−.03409] vs Chemistry."
 topics: inverse, architecture, formula-adduct, training-recipe
 code: src/casmi/inverse/precision_path.py, scripts/discovery/precision_path_fit.py
 scratch: data/tmp/discovery_precision_path_20261212/
@@ -24,3 +24,23 @@ Unit fixtures for integration, measurement signs, clipping, duplicate hypotheses
 ### 2026-12-12: Before fitting, classify the censored channel
 
 [40153](2026-12-12_discovery_observed-residual-clips.md) found **all** clipped routes on unresolved parents in both raw roles and both policies. The fallback adduct may be physically wrong. Retain neutral clipping for primary fits and the earlier 39996 control, and issue the surviving-axis restoration separately with frozen weights. Only one-sided channels differ, preserving the exact 39996 admissible support in the primary contrast.
+
+### 2026-12-12: Continuous measurement gradient, representative profile and cost
+
+40208/40221 passed 6 checks including normalization in open and disconnected windows, clipped complements, exact duplicate handling, sign of both displacements, caller-controlled quality and secondary overlays, raw owner gradients and issued controls. .54 GiB anonymous. Plan 40211. 40218 first 1,494,047 admitted assignments verified against independent FP64 differentiation with maximum output error (relative to max(1, magnitude)) 6.56e−7, inference difference 4.35e−7 and relative L2 error ≤5.68e−7 in all parameter coordinates. The synthetic 16 supported assignments with rails and disconnected windows agreed to 2.16e−6, gradients to 6.49e−6. Both profiles used real first 48 updates from two passes. Warm B128 4.80/4.88ms, 1.90 GiB anonymous, 2.89 RSS, 16.24 GiB allocated device and 17.74 GiB reserved including verification. First pack plus verification and signed staging 11.59s.
+
+Authorized full fits and issues at priority 2. Expect 38 GPU-s fit (4,432 updates × 4.84ms, 9.7s staging, worker, graph and publication overhead), 2.4 GiB anonymous, 3.0 RSS, 17.5 GiB reserved. Cap 62s, 4 GiB host and 20 device. Two independent issuers include exact 39996 Chemistry, 39963 Complete/Quality, Cross and Repeat. Supplied estimate 19 GPU-s, 4 GiB host 8 device 39s cap. Raw deterministic estimate 17 GPU-s, 4 GiB host 6 device 36s cap. Each requires a signed table stage and 11 physical pathways, ≥10s from 40007 and 40008, 1.9–2.5 GiB anonymous (~1.5 minimum), 3 GiB RSS, 2–6 GiB device. No grading inside publication.
+
+### 2026-12-12: Signed fits and independent blind issues
+
+[40231](../../data/tmp/discovery_precision_path_20261212/fit/fit.json) frozen bf04fb76261cb14033b614f9aec5d17cb5f31a7e8947d510525159f3db6334fb. Fourth-pass TRAIN conditional order loss .875999 Conditioned and .875577 Calibrated, accuracy .712508/.712659 on 65,960 reached owners. The near tie between two fresh fits is compatible with the forecast of a small shift effect. Both improve on .89932 TRAIN in 39996. The observation reliability and mass mixture share the additional scan features, making attribution from these fits alone unreliable. [40218](../../data/tmp/discovery_precision_path_20261212/profile.log) derivative and graph profile. Total 40231 worker 38.15s and 53.92 CPU-s including launch and signing, 2.38 GiB peak anonymous, 2.75 worker RSS and 3.95 controller RSS, 15.79 allocated and 17.26 reserved.
+
+40243 supplied receiver 286425b0813d0b58d52fb19723243f35a5d2d7b9930488e9117353e52969f861 and historical d1122240eebb5954a706902019dc7e43578116b36c5463358fbf603b59fba3cf, 1.92 GiB anonymous / 2.71 RSS / 6.37 device. 40244 raw 93d116234bb55dae36089c25d69a58bd7ae39297afbf4faf39553dc58baedce8, 2.23 GiB anonymous / 3.12 RSS / 1.79 device. These are blind tapes. [Supplied](2026-12-12_discovery_precision-path-grade.md) and [raw](2026-12-12_discovery_observed-precision-path.md) grading are separate.
+
+### 2026-12-12: Historical confidence improved, rank shift unresolved
+
+[40269/70](2026-12-12_discovery_precision-path-grade.md) supplied receiver Calibrated .747164 vs Chemistry .744057 +.003107 [+.001112,+.005102]. Joint .784366 vs .781185 +.003181 [+.001335,+.005027]. Conditioned already +.002807, direct comparison Calibrated vs Conditioned +.000299 [−.000924,+.001523]. Historical supplied .272171 vs .273358, −.001187 [−.012625,+.010251], joint .553225 vs .551072. All six controls reproduce first and top-25 sets. One complete order differed in the supplied top-25, maximum logit change .01266, RMS .0000237.
+
+[40282/83](2026-12-12_discovery_observed-precision-path.md) raw physical controls exact. Products Calibrated .730605/.508607 vs Chemistry .729261/.511372 prospective/historical, +.001344 [−.00706,+.00975] / −.002765 [−.01562,+.01009]. Conditioned .729024/.508556. Full Calibrated .726634/.508272. Products retained NLL vs Chemistry −.06150/−.21517 [−.39626,−.03409] historical. Vs Conditioned −.00440/−.00002 and vs Zeroed −.00016/−.00176. The ranking projections were optimistic. The larger historical NLL benefit is compatible with confidence from scan-specific reliability. Restoring one-sided likelihood changed only censored slots and no products RR. Unresolved carrier coverage remains a separate problem.
+
+[40266](2026-12-12_discovery_precision-mechanism.md) found predicted shifts opposite to signed positive measurements. This is a structure discrimination fit, and probabilities need not correspond to physical calibration. Width-only fitting and detached robust shift estimation test whether this limitation matters. None of these grades imply public leaderboard performance.

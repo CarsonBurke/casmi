@@ -46,3 +46,15 @@ Failure locus: pending
 [40125](../experiments/2026-12-12_discovery_deployment-inverse.md) verifies that both weighted and equal-owner training can include 5,633 native misses while preserving 107,158,440 real comparisons per treatment. Transfer requires separate locked raw issuance.
 
 Failure locus: none for the production fit. The direction of transfer and opportunity under existing downstream truncation remain open.
+
+### 2026-12-12: Fixed positions and new retrieval diverge
+
+[40239/40](../experiments/2026-12-12_discovery_deployment-regate.md) measured the 40125 deployment inverse on the previous physical positions, as well as fresh filtering. Historical and prospective mixed gate gains are +.07084 and +.03404, versus +.00852 and +.00503 at fixed positions with 39910 mixed chemistry.
+
+Failure locus: comparison. A changed retrieval order needs physical evidence on the newly exposed hypotheses. Additional production contact remains possible under both policies.
+
+### 2026-12-12: Complete the changed physical support
+
+[New physical orders](../experiments/2026-12-12_discovery_deployment-regate-reader.md) add missing evidence once and compare gate movement against rereading the same measurement on existing choices.
+
+Failure locus: pending

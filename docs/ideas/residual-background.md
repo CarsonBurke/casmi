@@ -43,3 +43,21 @@ Failure locus: inputs
 [Precision path](../experiments/2026-12-12_discovery_precision-path.md) fits a shared continuous scan shift and gain for the product and precursor axes using all admitted observations, plus anchor-specific width, reliability and chemical clutter. Evaluate directly against 39996 and 39963, then intervene on one mechanism at a time.
 
 Failure locus: pending
+
+### 2026-12-12: Disentangle absolute shifts from discrimination against nuisance chemistry
+
+[Precision mechanism](../experiments/2026-12-12_discovery_precision-mechanism.md) checks whether the learned calibration matches actual product errors or serves primarily to suppress chemically plausible alternatives.
+
+Failure locus: pending
+
+### 2026-12-12: Precision changes can be misread as a calibrated measurement
+
+[40266](../experiments/2026-12-12_discovery_precision-mechanism.md) recovered learned product/metadata centers of −.229/−.277 mDa for strong positive Enveda anchors against observed +.50/+.72 mDa. Estimated displacement by itself reduced mean conditional log-density in all measured groups. Resolution accounted for the local gain. The discriminative objective does not enforce agreement of charge likelihood with measured mass displacement.
+
+Failure locus: objective
+
+### 2026-12-12: Independent response read
+
+[40269/70 and 40282/83](../experiments/2026-12-12_discovery_precision-path.md) found supplied receiver +.00311 [+.00111,+.00510] vs Chemistry, but only +.00030 vs fixed centers/width. Raw RR .73061/.50861 prospective/historical vs .72926/.51137. Historical retained NLL improved .21517. The apparent gain from full-scan information cannot be attributed specifically to estimated calibration.
+
+Failure locus: objective
