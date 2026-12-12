@@ -126,6 +126,7 @@ def test_rejects_invalid_graph(field):
     columns = build(chain(5))
     columns[field].flags.writeable = True
     columns[field].flat[0] = 35
+    columns[field].flags.writeable = False
     with pytest.raises(ValueError):
         sites.encode(columns, [0])
 
