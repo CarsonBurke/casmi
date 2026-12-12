@@ -700,9 +700,11 @@ def repin(base: str, root: Path = ROOT) -> list[dict]:
             if code == "M":
                 former[status[i + 1]] = status[i + 1]
             i += 2
+    own = REPIN.relative_to(ROOT).as_posix()
+    ledger.pop(own, None)
     old_of: dict[str, tuple[set[str], int]] = {}
     for new, old in former.items():
-        if not (root / new).is_file() or (root / new).is_symlink():
+        if new == own or not (root / new).is_file() or (root / new).is_symlink():
             continue
         was = subprocess.run(["git", "show", f"{base}:{old}"], cwd=root, capture_output=True).stdout
         if was == (root / new).read_bytes():
