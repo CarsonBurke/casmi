@@ -4242,6 +4242,7 @@ def audit_k_grad_numerics_parity(
         pre_sub_passed = True
         pre_sub_fields = {}
         hybrid_fields = {}
+        selected_sha256 = None
         pre_sub_abs_lim = 1e-2 if use_bf16 else (1e-4 if dev.type == "cuda" else 1e-5)
         pre_sub_rel_lim = 0.05 if use_bf16 else 1e-3
         if bags:
@@ -4255,6 +4256,7 @@ def audit_k_grad_numerics_parity(
                         probe_b, ms, spectra, k_grad_override=k_g_test, generator=torch.Generator().manual_seed(seed), return_debug=True
                     )
                 o_hyb = {k: v.detach() for k, v in o_hyb.items() if isinstance(v, torch.Tensor)}
+                selected_sha256 = hashlib.sha256(o_hyb["is_in_k_grad"].cpu().numpy().tobytes()).hexdigest()
                 joint_model.eval()
                 with torch.no_grad():
                     o_srv = joint_model(probe_b, ms, spectra, return_debug=True)
@@ -4305,6 +4307,7 @@ def audit_k_grad_numerics_parity(
         "pre_sub_passed": pre_sub_passed,
         "pre_sub_per_key": pre_sub_fields,
         "matched_k_grad_replay": jc.matched_k_grad_replay,
+        "selected_mask_sha256": selected_sha256,
         "per_key_diff": per_key_diff,
         "probe_auroc": probe["cv_auroc"],
         "max_auroc_threshold": float(max_auroc),

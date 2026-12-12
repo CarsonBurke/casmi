@@ -122,7 +122,8 @@ def test_audit_exposes_per_field_drift_with_unmodified_gates(toy_world):
         replace(model.joint_cfg, fast_eval_kernels=True)
 
 
-def test_numerics_only_reuses_checkpoint_epoch_and_probe_without_training(toy_world, tmp_path, monkeypatch):
+@pytest.mark.parametrize("paired", [False, True])
+def test_numerics_only_reuses_checkpoint_epoch_and_probe_without_training(toy_world, tmp_path, monkeypatch, paired):
     m, _ = _case(toy_world)
     bags = toy_world["bags"]
     torch.save({
@@ -148,9 +149,13 @@ def test_numerics_only_reuses_checkpoint_epoch_and_probe_without_training(toy_wo
         "--train-bags", str(tmp_path / "train.pt"), "--val-bags", str(tmp_path / "dev.pt"),
         "--train-truth-ik14-file", str(tmp_path / "truth"), "--isomers-dir", str(tmp_path),
         "--allow-in-sample-forward-train", "--out-dir", str(tmp_path), "--device", "cpu",
-        "--audit-k-grad-numerics-only", "--matched-k-grad-replay",
+        *(["--audit-k-grad-replay-pair"] if paired else ["--audit-k-grad-numerics-only", "--matched-k-grad-replay"]),
     ])
     assert report["probe_seed"] == 2112 and report["checkpoint_epoch"] == 5
-    result = report["k_grad_probe_auc"]
+    if paired:
+        normal, matched = (report["cases"][mode]["k_grad_probe_auc"] for mode in ("normal", "matched"))
+        assert not normal["matched_k_grad_replay"]
+        assert normal["selected_mask_sha256"] == matched["selected_mask_sha256"]
+    result = matched if paired else report["k_grad_probe_auc"]
     assert result["matched_k_grad_replay"] and result["passed"] and result["hybrid_per_key"]["cleavage"] == 0
     assert (tmp_path / "k_grad_numerics.json").is_file() and not (tmp_path / "last.pt").exists()

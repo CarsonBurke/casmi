@@ -36,7 +36,7 @@ import sys
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -942,6 +942,54 @@ def _numerics_probe(model, val_bags, ms, spectra, *, batch_size, max_auroc, seed
     )
 
 
+def _replay_numerics(model, val_bags, ms, spectra, checkpoint, args):
+    """Replay the checkpoint's fixed validation probe, optionally on both computation paths."""
+    saved_args = checkpoint["training_args"]
+    epoch = int(checkpoint["epoch"])
+    seed = int(saved_args["seed"]) + epoch * 17
+    cfg, device = model.joint_cfg, model._device()
+    cuda = device.type == "cuda"
+    modes = (False, True) if args.audit_k_grad_replay_pair else (cfg.matched_k_grad_replay,)
+    cases = {}
+    try:
+        for matched in modes:
+            name = "matched" if matched else "normal"
+            model.joint_cfg = replace(cfg, matched_k_grad_replay=matched)
+            if cuda:
+                torch.cuda.synchronize(device)
+                torch.cuda.reset_peak_memory_stats(device)
+                baseline = torch.cuda.memory_allocated(device)
+            start = time.perf_counter()
+            with torch.random.fork_rng(devices=[device] if cuda else []):
+                try:
+                    probe = _numerics_probe(
+                        model, val_bags, ms, spectra, batch_size=int(saved_args["val_batch_size"]),
+                        max_auroc=float(args.k_grad_max_auroc), seed=seed, amp_bf16=not args.no_bf16,
+                    )
+                except RuntimeError as error:
+                    # A rejected replacement is a failed diagnostic. No substitution
+                    # is made, and the other case can still be measured independently.
+                    if not args.audit_k_grad_replay_pair or not str(error).startswith("FAIL-CLOSED: pre-substitution"):
+                        raise
+                    probe = dict(passed=False, status="failed", error=str(error))
+            case = {"k_grad_probe_auc": probe}
+            if cuda:
+                torch.cuda.synchronize(device)
+                peak = torch.cuda.max_memory_allocated(device)
+                case.update(
+                    peak_allocated_bytes=peak, above_baseline_bytes=peak - baseline,
+                    peak_reserved_bytes=torch.cuda.max_memory_reserved(device),
+                )
+            case["wall_s"] = time.perf_counter() - start
+            cases[name] = case
+            print(json.dumps({"event": "k_grad_numerics_only", "mode": name, **case}), flush=True)
+    finally:
+        model.joint_cfg = cfg
+    report = dict(checkpoint_epoch=epoch, probe_seed=seed + 1, blind_split_sha256=checkpoint.get("blind_split_sha256"))
+    report.update({"cases": cases} if args.audit_k_grad_replay_pair else next(iter(cases.values())))
+    return report
+
+
 def run_joint_validation_gates(
     model: JointForwardPairformerV33,
     val_bags: Sequence[JointBagSpec],
@@ -1108,6 +1156,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Replay the validation numerics probe from --init-joint-ckpt and exit before optimizer construction.",
     )
     p.add_argument(
+        "--audit-k-grad-replay-pair", action="store_true",
+        help="Run the numerics-only probe on the normal and shape-matched paths with one checkpoint load.",
+    )
+    p.add_argument(
         "--cleavage-mode", choices=("off", "aligned", "independent"), default="off",
         help="Propagate evidence across candidate cleavage sites, or break cross-ion alignment in the matched null.",
     )
@@ -1259,6 +1311,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         )
     _seed_everything(int(args.seed))
 
+    if args.audit_k_grad_replay_pair:
+        args.audit_k_grad_numerics_only = True
     if args.audit_k_grad_numerics_only and (not args.init_joint_ckpt or not args.val_bags):
         parser.error("--audit-k-grad-numerics-only requires --init-joint-ckpt and --val-bags")
     device = torch.device(args.device)
@@ -1281,11 +1335,11 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     spectra = load_packed_spectra(args.spectra_store)
     forward_model = load_forward_checkpoint(args.forward_ckpt, device)
     if args.init_joint_ckpt:
-        jck = torch.load(args.init_joint_ckpt, map_location="cpu", weights_only=False)
+        jck = torch.load(args.init_joint_ckpt, map_location="cpu", weights_only=False, mmap=args.audit_k_grad_numerics_only)
     if args.audit_k_grad_numerics_only:
         pf_cfg = BilateralPairformerConfig(**jck["pairformer_cfg"])
         j_cfg = JointForwardPairformerConfig(
-            **{**jck["joint_cfg"], "matched_k_grad_replay": bool(args.matched_k_grad_replay)}
+            **{**jck["joint_cfg"], "matched_k_grad_replay": args.matched_k_grad_replay or args.audit_k_grad_replay_pair}
         )
     else:
         pf_cfg, j_cfg = build_configs_from_args(args)
@@ -1314,7 +1368,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         init_split_sha256=jck.get("blind_split_sha256") if args.init_joint_ckpt else None,
     )
     val_bags, val_spectra = _validation_inputs(args, val_shards, spectra, blind_split_sha256)
-    if val_bags:
+    if val_bags and not args.audit_k_grad_numerics_only:
         prewarm_mol_group_sizes(ms, np.concatenate([b.cand_mc_rows for b in val_bags], axis=0))
 
     # Keep only the training identities and work counts already seen by the
@@ -1399,15 +1453,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         )
 
     if args.audit_k_grad_numerics_only:
-        saved_args = jck["training_args"]
-        epoch = int(jck["epoch"])
-        seed = int(saved_args["seed"]) + epoch * 17
-        probe = _numerics_probe(
-            model, val_bags, ms, val_spectra, batch_size=int(saved_args["val_batch_size"]),
-            max_auroc=float(args.k_grad_max_auroc), seed=seed, amp_bf16=not args.no_bf16,
-        )
-        report = dict(checkpoint_epoch=epoch, probe_seed=seed + 1, k_grad_probe_auc=probe)
-        print(json.dumps({"event": "k_grad_numerics_only", **report}), flush=True)
+        report = _replay_numerics(model, val_bags, ms, val_spectra, jck, args)
         (out_dir / "k_grad_numerics.json").write_text(json.dumps(report, indent=2))
         return report
 
