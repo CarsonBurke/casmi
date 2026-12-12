@@ -34,3 +34,9 @@ Failure locus: comparison. Ion likelihood clears prediction, ranking against v13
 42041/44/47 held 4008 nominal 4.82586 fine 6.69372 mean 5.75979 (−.04107). Prospective RR +.00369 [.00163,.00600], W1 −.00097 NP500 −.00599.
 
 Failure locus: objective. Exchange direction improves actual ion likelihood. Its relative molecular score does not consistently beat leaving it out. Next ask which local reaction features predict correct assignment.
+
+### 2026-12-12: Competing structures with complete local reaction schedules
+
+[42050/55](../experiments/2026-12-12_discovery_poly-rivals.md) verify all 989,400 positions of a retained 15-way FIT competition. Every variant supports the same maximum RPN stack of five. The learned detector gradients can now be compared across structural rivals at the exact original native atom indices.
+
+Failure locus: comparison. The positive is forced into the final position on 8,110 retained owners. The intervention preserves a useful learning event on missing positives and changes both rank and prior distributions. A held forced menu alone cannot determine natural transfer.
