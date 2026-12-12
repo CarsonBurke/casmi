@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: cross-v13-library
-status: running
-result: "42168 all 3,228 supported pilot scans have byte-identical peaks under exactly one near-unit donor per supported owner (730). 42202 initial libraries 10,581,219 rows and all 730 max entropy ≥.95."
+status: completed
+result: "42168 byte-identical peaks for 3,228 of 3,228 supported pilot scans. 42286 literal S1g direct entropy ≥.9999 leads 715 of 730 overall and 697 of 730 member-only."
 topics: analogs, library-matching, eval-protocol
 code: scripts/discovery/cross_v13_library.py, tests/test_cross_v13_library.py
 scratch: data/tmp/discovery_cross_v13_20261212/
@@ -38,3 +38,23 @@ First on 42116 and 42120 top-25 hybrid searches only. All 730 have max ≥.9999,
 ### 2026-12-12 · Direct near-unit survival precommit
 
 The integration line requests whether ≥.9999 direct matches survive as top-500 guided leaders and as members. After all 24 literal ranking receipts join their candidate keys to the direct max-entropy field without using target annotations or compatibility predictions. Count at most one winner per owner. Count exact candidate rows and unique owners separately for member vs nonmember, leader vs remainder, and member leader among members. Predict at least .95 near-unit leaders across supported owners from literal ranker access to the direct feature and high max-similarity coverage. Scope gives an exposure diagnostic only. CPU two threads 3 GiB 57s .003–.009 CPU-h vs minimal read of 10.6M projected columns and 365k rank keys and receipt hashes, .6–1.3 GiB RSS, .3–.7 anonymous. No GPU.
+
+### 2026-12-12 · Literal evidence audit
+
+42275 completes the guided addition prices. [42279](../../data/tmp/discovery_cross_v13_20261212/library-direct.json) 7d2ef182 checks the 48 signed receipts, 221,546,303 bytes, in 37 production jobs (754.84 summed last-receipt scope CPU-s, peaks 3.58 RSS and 1.13 anonymous GiB). Audit .24 scope CPU-s/.25 RSS/.10 anonymous. Initial direct scores ≥.9999 on 733 candidate rows for all 730 supported owners. Two had multiple candidate aliases. No direct library offers among 745,067 guided additions. All 11,326,286 combined rows have an analog price.
+
+### 2026-12-12 · Direct reference survival in the guided shortlist
+
+[42286](../../data/tmp/discovery_cross_v13_20261212/library-survival.json) 4adba802, scripts/discovery/cross_v13_library_survival.py survival. .54 scope CPU-s/.51 RSS/.36 anonymous. All 733 near-unit direct rows remained on the 365,000 literal S1g slots. 715/730 overall leaders are direct (693/703 members, 22/27 nonmembers), with 18 other direct rows (17 member). On 205,024 member entries 710 such hits cover 708/730, and a direct match leads on 697/730 taking the member-only maximum. Across the full 738 including unreadable cases that last exposure rate is 94.44%. Measures opportunity and dependence under this production lookup. These are not verified answers or a standalone reference retrieval grade. Any claim about independent chemistry or acquisition transfer must account for direct admission. No evaluation or promotion.
+
+### 2026-12-12 · Analog tie-order audit lock
+
+Three near-unit ties for first analog were observed before pricing. Sorting and a join on a smaller Polars frame could reorder equal-similarity donors. Compare the native monolithic join and sort on all 18,250 answers-free analog hits to the chunked scorer's input ordering on all 24 partitions, with the same four Polars threads. Predict equal first and top-5 donor sets even when ties at cuts occur, inspect any discrepancy. CPU .001–.004 CPU-h 4 threads 2 GiB 24s .3–.8 anonymous vs 274,194-row small structure table, narrow hits. No derived caches or GPU.
+
+### 2026-12-12 · Tie-order comparison and bound
+
+42296 compares the literal donor inputs under native Polars join and sort by qid and descending sim to the same code reassembled from the 24 partitions. Three rank-1 cut ties and six rank-5 cut ties. 22 owners' ordered donor lists changed at one or more tied positions, one at first and six in the first-five set. .14 CPU-s/.12 RSS/.07 anonymous GiB. This fresh comparison cannot recover the actual join tie resolution from a past kernel. Direct library similarities are unaffected. Check within-run repeatability of an identical native join and of an identical grouped join, flag all positions where a tie could change a selected structure, and provide receiver exclusions on both measured and masked cohorts. At most nine distinct owners susceptible at the two cuts on literal. A tied permutation below a cut can affect floating accumulation in the weighted vote at rounding precision. Four threads, 2 GiB 26s .001–.003 CPU-h, .1–.4 anonymous, .2–.6 RSS. Lower bound two small 18k hits × 274k hash joins plus 48 small group joins × two policies. No grading.
+
+### 2026-12-12 · Potentially affected owners
+
+[42302](../../data/tmp/discovery_cross_v13_20261212/library-ties.json) 64cc0041dc2ac3e52c515035e5b97d1c615df474e8445eddfd691cd00fbb2ae2. scripts/discovery/cross_v13_library_ties.py, .22 CPU-s/.27 RSS/.12 anonymous GiB. Both repeated joins stable within process in each case. Literal partitioned vs native monolithic SHA-checked input assembly has 1 first and 6 first-five donor set discrepancies. The masked replay deliberately keeps the signed descending score and donor ID order, changing 2 first and 5 first-five sets vs monolithic join. These are differences in candidate input, with downstream rank effects unmeasured. The comparator is one whole-pilot assembly, so caution even if that assembly is stable on this host. The 42302 JSON field `cuts` gives the conservative union of **every** owner with a tie at either selection cut on either cohort. Exclude qid 179, 252, 318, 332, 386, 471, 490, 565 and 715 from paired robustness reports, mapping qid via 42115 query.parquet molecule_id. Masked cuts alone 252, 332, 471, 490, 565. Field `any` lists 31 qids to also guard against roundoff in tied weighted sums. Both filters act only on the 730 supported owners.

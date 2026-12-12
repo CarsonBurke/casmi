@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: cross-v13
-status: running
-result: unknown
+status: completed
+result: "42285 opaque prospective tims 730×500 S1g positions, 205,024 catalogue members, 8 unsupported owners. 715 of 730 leaders have a direct ≥.9999 library match."
 code: scripts/discovery/cross_v13_source.py
 scratch: data/tmp/discovery_cross_v13_20261212/
 ---
@@ -44,3 +44,24 @@ cpujob local limit is four. Use four throughout, same memory cap.
 ### 2026-12-12: Native admissions checks
 
 42128 full first-pool preparation 428.51 CPU-s / 3.71 mapped RSS / 1.23 anonymous GiB. Together with 42124 the literal primary pool contains 10,581,219 rows. 42139 initial large block 493,625 offers and 2,429,505 pairs in 28.92s after imports, 55.06 CPU-s / 3.10 anonymous. 42144 processed 459,110 and 454,917 positions in 25.39 and 24.05s, peak 6.22 GiB reserved. Frozen overlay checked by release 1dcf5959. Source code review confirmed submit.shortlist and above_shortlist preserve the identity of the S1g top 500 under any finite subsequent stage-two price, slot_fill_rows labels inserts as nonmembers and only uses three independent flags. Recheck the signed query axis, exact owner-wise count, complete non-null flags, rank monotonicity and all aliases at consolidation. Three unit fixtures passed with `.venv/bin/python -m pytest -q tests/test_cross_v13.py` (the plain pytest launcher omitted the project root). Coincident published ties and release GPU precision can change a boundary. The result is a reconstruction using the production policy on this host.
+
+### 2026-12-12: Complete literal tape before grading
+
+[42285 seal](../../data/tmp/discovery_cross_v13_20261212/seal.json) SHA-256 fac572e7896ed08dd14103ec157d86c5c9cf2321c5f9a6523079d3abbffd34e8 binds [slots](../../data/tmp/discovery_cross_v13_20261212/slots.parquet) c8214e45c1943b409f6f8db2a2e1742005ae61095b936158e01ce7cacaeca942. **205,024 catalogue members** among 365,000 ordered offers across 730 supported queries. All 730 have at least one member, full 500 slots, no synthesis for the eight unsupported queries. Join to 38654 by opaque molecule_id. slot is zero-based ordinal before the member filter. Keep the literal ik14, smiles, formula and independent source flags. 703 leaders are members. 12,764 rows and 718 leaders have library provenance. [42286](2026-12-12_discovery_cross-v13-library.md) finds a direct ≥.9999 measured match in 715/730 leaders, including 693/703 member leaders. The forecast on counts was too high, direct dependence stronger than anticipated. A score on these competitors is conditional on exposure through selection, even when another model reranks them without a gas-phase library.
+
+Rolling pipeline in scripts/discovery/cross_v13_{source,pool,inverse,rank,guided,seal}.py. Primary 10,581,219 offers plus 745,067 genuinely new guided drawings. 46,594,544 + 3,309,008 scan pairs evaluated by inverse. Sum of each job's final receipt reports, approximate because issued before cleanup. CPU-s / maximum mapped parent RSS / maximum scope anon GiB across the 24 partitions per stage.
+
+|Stage|CPU-s|RSS|Anon|
+|---|---:|---:|---:|
+|Initial pool and addresses|466.61|3.71|1.23|
+|Initial v3_frag|1123.83|5.93|3.30|
+|Initial five folds|71.72|1.73|1.10|
+|Guided proposals and addresses|1069.52|5.39|1.51|
+|New v3_frag|163.08|2.84|2.81|
+|Guided five folds|84.24|1.98|1.31|
+
+Score calls took 587.4s + 93.93s including in-call host work, peak device reserve 6.36 GiB. 42285 integrity checks and output .58 CPU-s / .46 RSS / .28 anon. Query conversion, analog search and [reference columns](2026-12-12_discovery_cross-v13-library.md) separate. Guided RSS excess above forecast consistent with mapped fingerprint pages, anonymous peak within forecast. Subsequent independent [catalogue mapping](2026-12-12_discovery_cross-sid.md) checks literal addressability. No scores, labels or exposures from protected roles were requested. This release contains no downstream stage-two, writer or v13 final scores.
+
+### 2026-12-12: Ties and catalogue eligibility
+
+[42288](2026-12-12_discovery_cross-sid.md) finds 204,893/205,024 byte-identical catalogue drawings and 202,997 eligible representatives, 131 missing drawings over 90 owners. [42302](2026-12-12_discovery_cross-v13-library.md) shows the release's unspecified ordering of equal-similarity analogs permits different counts within a tied top five or first place when processing batches separately. On the literal search, 1 top and 6 top-five sets differed across partition choices in that comparison. Preserve the native partitioned reconstruction and measure the aggregate sensitivity under deterministic removal of those at risk. These tapes represent one run of the deployed policy and are not guaranteed bit-identical to a monolithic or different-precision run.

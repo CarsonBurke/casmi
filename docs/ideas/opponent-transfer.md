@@ -34,3 +34,11 @@ Failure locus: comparison. Comparing two full pipelines mixes availability, upst
 ### 2026-12-12: Scalar opponent coverage
 [42132](../experiments/2026-12-12_discovery_cross-scalar.md) reached 161,334 of 162,954 W1 listed member slots with a true frozen scalar prior and correction. All 108,096 original prices reproduced bitwise and 812 independent physical sentinels agreed within 9.54e−7.
 Failure locus: comparison. The literal axis still loses 1,620 listed positions and by design omits generated offers, so whole-mask and eligible-only comparisons answer different questions.
+
+### 2026-12-12: Distinguish missing metric identities from drawing exclusions
+[42239](../experiments/2026-12-12_discovery_cross-scalar.md) recovers 1,590 excluded literal W1 positions through verified equivalent representatives without new identity collisions. Direct scoring of the alternate drawing agreed on 818 shared physical controls; FP64 recomputation of direct raw products changed no top 25.
+Failure locus: inputs. Catalogue search indexes one representative per tautomer class. Restricting evaluation to exact strings can reject an eligible identity despite available frozen scoring evidence.
+
+### 2026-12-12: Scalar on the prospective guided slate
+[42298](../experiments/2026-12-12_discovery_cross-scalar.md) independently scored 202,997 of 205,024 guided member offers and verified 180,580 original prices. 17,979 assignments shared with the original top-128 catalogue.
+Failure locus: comparison. The prospective panel includes direct reference exposure in nomination. Recompute the same frozen scalar on renewed admissions after removing that source.

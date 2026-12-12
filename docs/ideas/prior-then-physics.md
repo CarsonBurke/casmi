@@ -25,3 +25,7 @@ Failure locus: pending
 [40694 held FIT](../experiments/2026-12-12_discovery_odds-pressure.md). Moving the normalization before D removes gradient coupling exactly and keeps conditional odds unchanged. One rescued first on 4,355 reached nested owners, zero changes broad. The original rank loss sent only 6.96 and 2.18 parts per million of absolute physical gradient to raising wrong-formula competitors. No target-versus-rival direct gradient margin worsened. Measurements are on existing FIT likelihoods with fixed diagnostic scales. The signal at issue is small on these menus.
 
 Failure locus: comparison. A frozen projection cannot establish what changes under training. Few held FIT mistakes cross formulas.
+
+### 2026-12-12: Attribution on exactly shared support
+[Cross-prior attribution](../experiments/2026-12-12_discovery_cross-prior-attribution.md) separates the native model, public evidence, rooted graph, formula routes, physical likelihood and contextual overlap discount on the same spectral decisions.
+Failure locus: comparison. Standalone rank and incremental rank need not agree when evidence is shared or interacts through the formula correction.

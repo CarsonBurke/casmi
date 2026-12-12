@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: cross-v13-masked-references
-status: running
-result: unknown
+status: completed
+result: "42205 exact pre-mask top-25 replay on 730 owners, 1,159 near-unit donor pairs removed. 42319 all 11,318,281 alternate offers retain 25 analogs with both maxima <.9999."
 topics: analogs, library-matching, eval-protocol
 code: scripts/discovery/cross_v13_masked_search.py, scripts/discovery/cross_v13_masked_library.py, tests/test_cross_v13_library.py
 scratch: data/tmp/discovery_cross_v13_20261212/masked/
@@ -26,3 +26,15 @@ Profile floor from 42120 640 CPU-s / .75 anon / .60 GiB parent RSS for 3,186 of 
 42205 [masked-references](../../data/tmp/discovery_cross_v13_20261212/masked/masked-references.json) 32e436b4, 681.59 CPU-s/.60 parent RSS/.68 anonymous GiB. 2,470 positive scans 171.56s, 758 negative 3.30s. Full fresh top-2,000 scan lists restore all original 18,250 owner-level analog IDs, similarities and chosen scan rows before exclusion. Found 1,159 distinct owner-donor pairs ≥.9999, including every one of the 730 qualifying direct library IDs. No further exclusions by train_ik14s alias closure. Refilled all 730×25. Best restored analog similarity min/median/90%/max .14676/.91124/.99753/.9998995. Still 231/730 ≥.95, 98 ≥.99 and 61 ≥.999. No conclusion of decontamination outside this specific threshold on measured reference channels. In particular, the same source can still influence upstream fitted weights. Counts of removed common-ion collisions exceed the 730 empirically duplicated measurements.
 
 42232 on the first 200,253 masked rows gave 1,503 extant library IDs and 1,404 usable direct similarities, all <.9999. 3.64 CPU-s/1.67 RSS/.28 anonymous. Cached bit vectors and direct pair reuse remove first-issuance cost. Continue all alternate pools and guided products with source and reference hashes checked at each receipt. Aggregate receipts and artifacts as in literal. Two threads 3 GiB 48s .002–.007 CPU-h .5–1.3 GiB RSS/.3–.8 anonymous. No new index, persistent scan keys or per-query outcomes.
+
+### 2026-12-12 · All alternate primary offers
+
+42272 completed 24 masked base library tapes, 10,581,196 rows including 75,282 library and 70,138 direct high-res. Relative to literal [42279](2026-12-12_discovery_cross-v13-library.md), 735 direct candidate rows lost library status, 23 offers removed entirely. 733 had near-unit direct similarities. Guided profile 42245 covered 10,061 candidates with 1.21 scope CPU-s/1.20 RSS/.17 anonymous. Immutable catalogue offers remain independently searchable.
+
+### 2026-12-12 · Assembly sensitivity
+
+[42302 tie audit](2026-12-12_discovery_cross-v13-library.md) finds 5 masked owners with exact ties at rank 1 or rank 5 among surviving analogs. Existing masked assembly keeps the signed search order. A monolithic unstable-order Polars join in the overlay would change the first in 2 owners and the first-five set in 5. Exclude the pre-recorded 9 qid union on paired sensitivity. No alternate scoring or grade-conditioned exclusions here.
+
+### 2026-12-12 · Masked evidence audit
+
+42318 completes all 48 library price blocks. [42319](../../data/tmp/discovery_cross_v13_20261212/masked/library-masked.json) 5a2dad2014f9f0140b1c72f9ec71e8a8bb4ceb0f616266e6bc1d177146167160 verifies SHA bindings to the masked exclusion source, choice axes and every price archive. 10,581,196 initial and 737,085 genuinely new guided choices. No reference-only guided additions, all 11,318,281 prices under .9999 in both ana_s1 and lib_sim_max. Aggregate 188.37 summed last-receipt scope CPU-s and peaks 1.96 RSS/.65 anonymous GiB in 18 jobs. Audit .15 CPU-s / .27 RSS / .13 anonymous GiB. Reduction vs the initial 754.84 CPU-s exploits the already materialized molecule cache and physical reference measurements. S1g ranking and committee interpretation are separate. No truth attachment or promotion.

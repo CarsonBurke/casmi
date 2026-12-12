@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: cross-sid
-status: running
-result: unknown
+status: completed
+result: "Admissible exact member drawings W1 161,334 of 162,954 (42123), prospective 202,997 of 205,024 (42288), exclusion 202,374 of 204,288 (42325). Zero ambiguous. No leaderboard read."
 topics: eval-protocol, retrieval-recall, e180
 code: scripts/discovery/cross_sid.py, scripts/discovery/cross_sid_build.py, tests/test_cross_sid.py
 scratch: data/tmp/discovery_cross_sid_20261212/
@@ -26,3 +26,11 @@ Static review and [42115](2026-12-12_discovery_cross-v13.md) identify 730 of 738
 ### 2026-12-12 · Prospective and exclusion projection
 
 42164 revised guided validation and three CPU fixtures passed, 5.72 pytest seconds .50 GiB anon. Search cross-v13-exclusion located the [direct-copy sensitivity](2026-12-12_discovery_cross-v13-exclusion.md) required by [42168](2026-12-12_discovery_cross-v13-library.md). Apply the same physical mapping and representative/exclusion rule independently to the two signed prospective 730-query exposures. Check the pilot parent and comparison against their own sealed release, sorted original qid and slot, scoring order, flags, absence of written offers, no duplicated addresses. For the second panel reuse authenticated first joins by exact literal and separately by IK14. Only new strings enter the respective dictionary scan. Predict >90% reuse of masked rows. 4 GiB 3 CPUs 76s .004–.014 CPU-h per role as above vs 42123 37.64 CPU-s, 2 GiB RSS .89 anon and 3.8 GiB cache-inclusive. Extra regression fixture 2 GiB 35s 1 CPU .001–.004 CPU-h.
+
+### 2026-12-12 · Prospective literal coverage
+
+42222 four tests passed, 6.22 pytest seconds .50 GiB anonymous. [42288](../../data/tmp/discovery_cross_sid_20261212/prospective.json) bc3c09ae162252b80bced1b48781f6921f31e42238debfc29fd007e487740364 bound to [42285](2026-12-12_discovery_cross-v13.md) seal fac572e7896ed08dd14103ec157d86c5c9cf2321c5f9a6523079d3abbffd34e8, 27.72 process CPU-s 2.02 GiB RSS .87 anonymous. First blocks .80/1.23 s, total scans 7.38/18.11 s. Tested native axis 730 × 500 original slots, zero offers for eight unreadable pilot owners. 205,024 members, 204,893 exact, 202,997 eligible on all 730. 131 missing drawings on 90 owners, 1,896 nonrepresentatives, zero additional exclusions and zero ambiguous. No additional admissible IK14 addresses on members. Across the other 159,976 slots, six original IK14s on five owners have admissible controls. No ranking or target data. The physical coverage concerns structurally eligible offers, before route and scoring constraints.
+
+### 2026-12-12 · Exclusion coverage
+
+[42325](../../data/tmp/discovery_cross_sid_20261212/exclusion.json) c8079369bec446298afaf2e050e77ce88a6c366973a1f864ebb676297eff7543 bound to [42322](2026-12-12_discovery_cross-v13-exclusion.md) e733691c1ab1ef61a6aa11477c2150aa9542053370f4fd2627c1ae7d4e434449. 14.20 process CPU-s, 2.08 GiB RSS .92 anonymous. Reused first-panel literal matches and confirmed absences on 302,572 of 365,000 rows (82.90%, below predicted 90%) and 302,636 raw-key matches and absences. New dictionaries 62,306 SMILES and 62,250 IK14s, scans 8.56 and 3.11 s. 204,288 members, 204,163 exact, 202,374 eligible on all 730 supported queries. Missing 125 on 85 owners. 1,789 nonrepresentatives. No ambiguous literals or extra original IK14s among members. Exactly 184,119 allowed member (owner,SID) pairs shared with the original replay. Sorting either signed panel independently or dropping absent owners would destroy the intended paired comparison. Digests live in cross_sid_pins.py, available via cross_sid.PINS. Scope limited to nomination and representation. Comparing identification still requires identical scoring and denominator rules.

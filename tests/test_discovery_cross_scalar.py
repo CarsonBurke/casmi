@@ -47,3 +47,32 @@ def test_same_sid_of_another_owner_is_not_common():
     hit, col = prior.common(owner, sid, db)
     assert np.array_equal(hit, [False, False, True, False, True])
     assert np.array_equal(col[hit], [0, 1])
+
+
+def test_exclusion_reuse_is_exact_owner_and_sid_only():
+    from scripts.discovery.cross_scalar_exclusion import recover
+
+    def response(sid):
+        sid = np.asarray(sid)
+        owner = np.arange(len(sid))[:, None]
+        raw = sid.astype(np.float32)
+        return SimpleNamespace(
+            sid=sid, groups=2 * sid, native=raw, base=raw.astype(np.float64) + owner, absolute=raw + owner * 3
+        )
+
+    x = SimpleNamespace(
+        owners=np.array([5, 9]),
+        owner=np.array([1, 0, 0, 1, 1]),
+        slot=np.array([1, 1, 0, 2, 0]),
+        sid=np.array([4, 5, 6, 1, 9]),
+        member=np.array([1, 1, 1, 1, 0], bool),
+        allowed=np.ones(5, bool),
+    )
+    x.group = x.sid * 2
+    prices = SimpleNamespace(
+        get=lambda o, s, g: (np.ones(len(g), bool), s.astype(np.float32), s.astype(np.float64) + o)
+    )
+    z, counts = recover(x, response([[7, 5], [4, 8]]), response([[8, 6], [4, 9]]), prices)
+    assert counts["shared"] == 3 and counts["added"] == 1
+    assert np.array_equal(z.absolute, [[6, 5, 0], [0, 7, 0]])
+    assert np.array_equal(z.sid, [[6, 5, -1], [-1, 4, 1]])
