@@ -34,3 +34,53 @@ Include a fourth trained model, stratified. Allocate eight projected slots acros
 ### 2026-12-12 · Grading conventions and initial fixtures
 
 39730 passed all 12 four-arm issuer and grader fixtures in 2.78 pytest seconds at .48 GB sampled anonymous. In light of [39757](2026-12-12_discovery_crossfit-mass-audit.md), count additional head or prefix exposure only for active groups with more than 32 eligible alternatives. All smaller inventories already receive the exact denominator from the shared draw. Bind the exact proposal receipt to both scripts. Repeat the CPU fixtures on the same grants.
+
+### 2026-12-12 · Complete exposed development ranking
+
+39770 passed all 15 final fixtures in 2.61 pytest seconds at .54 GB sampled anonymous. 39872 graded the [39846 issue](2026-12-12_discovery_crossfit-mass-issue.md) from [39805](2026-12-12_discovery_crossfit-mass.md), with [38360](2026-12-12_discovery_adaptive-issue.md) as a frozen reference. Every archived physical top-25 order, tie count, owner and pair control matched. [Grade](../../data/tmp/discovery_crossfit_mass_20261212/grade/grade.json) `4ea6ed2427c8ec10537b4f00a8f774d12e52d9571320cee40b00fcddab2d5ea0` is 218,976 bytes plus 9,019,000 order bytes and 1,443,040 count bytes. Full population 18,038 TRAIN development owners in 10,668 families with supplied formula, retaining 446 absent representatives at zero. No new panel, submission or leaderboard estimate.
+
+| Model | RR@25 | First | Recall@25 | Both directions of 169 | Both sole first of 169 |
+|---|---:|---:|---:|---:|---:|
+| Structure | .576972 | .456204 | .868001 | 57 | 27 |
+| Uniform | .572922 | .450438 | .867169 | 58 | 29 |
+| Leaders | .565577 | .441180 | .863399 | 54 | 20 |
+| Uncertainty | .567240 | .443702 | .865007 | 53 | 23 |
+| Stratified | .563319 | .437770 | .860461 | 53 | 27 |
+
+The primary simultaneous 95% bands use the same 4,096 family draws for all ten contrasts. The receipt also reports ordinary pointwise intervals and simultaneous first and recall results.
+
+| RR@25 change | Estimate | Simultaneous 95% |
+|---|---:|---:|
+| Uniform − Structure | −.004050 | [−.009456, +.001356] |
+| Leaders − Structure | −.011396 | [−.017148, −.005643] |
+| Uncertainty − Structure | −.009733 | [−.015368, −.004097] |
+| Stratified − Structure | −.013653 | [−.019572, −.007735] |
+| Leaders − uniform | −.007345 | [−.012889, −.001801] |
+| Uncertainty − uniform | −.005682 | [−.011246, −.000118] |
+| Stratified − uniform | −.009603 | [−.015414, −.003792] |
+| Uncertainty − leaders | +.001663 | [−.002199, +.005525] |
+| Stratified − leaders | −.002258 | [−.006986, +.002470] |
+| Stratified − uncertainty | −.003921 | [−.008558, +.000717] |
+
+All three treatment predictions missed on the high side. The difference between the two uniform draws was smaller than the primary band despite only 61.29% agreement in physical first picks. Against fresh uniform, leaders changed first by −.009258 [−.017240, −.001276] and recall by −.003770 [−.008506, +.000966]. Even on the 2,881 widest inventories the anticipated +.014 RR gain became −.002596 [−.016905, +.011713]. The 169 close acquisition-matched pairs gave leaders 139 correct total-score assignments vs 137 for fresh uniform. Only 20 achieved two sole firsts vs 29. All 34 remaining correctly oriented leader pairs had a strictly better third alternative on at least one query. Direct verification reproduced the individual decisions and all control transitions.
+
+### 2026-12-12 · Which answers lost ground?
+
+Membership below means the exact physical representative appeared in that training role. Width and exposure subsets overlap. Intervals are simultaneous within each subset's ten RR contrasts. Margins compare the indexed answer's raw price to the highest distinct alternative and omit missing or singleton cases.
+
+| Exposure | Owners | Uniform | Leaders | Leaders − uniform with 95% band | Mean margin change |
+|---|---:|---:|---:|---:|---:|
+| Archived draw | 5,003 | .634341 | .622837 | −.011504 [−.021945, −.001063] | −.06848 |
+| Either search ancestor | 6,011 | .621466 | .613352 | −.008115 [−.017337, +.001109] | −.06487 |
+| Fresh uniform draw | 5,070 | .623679 | .617871 | −.005807 [−.015758, +.004143] | −.06171 |
+| Leading eight | 1,846 | .692122 | .660779 | −.031343 [−.048154, −.014532] | −.26492 |
+| Leading eight outside fresh draw | 1,163 | .710515 | .668819 | −.041696 [−.063263, −.020129] | −.36520 |
+| Leading 31 | 4,437 | .660889 | .643154 | −.017735 [−.028806, −.006665] | −.15930 |
+| Indexed outside leading eight | 15,746 | .575175 | .570435 | −.004740 [−.010884, +.001404] | −.03175 |
+| Indexed outside all five roles | 7,642 | .540982 | .535952 | −.005030 [−.013893, +.003833] | −.02235 |
+
+The leading-eight subset accounts for −.003208 of the overall −.007345 change, 43.7% of the net loss on 10.2% of owners. The 1,163 additional head contacts alone account for −.002688. Within the 921 compositions containing both exposure states, 1,483 head contacts among 5,950 comparable owners lost an additional .02896 RR and .26354 raw margin compared to unexposed answers, weighting by exposed counts. Outside the fresh draw, 1,033 head contacts among 4,364 owners in 603 compositions lost an additional .03214 RR and .32435 margin. These descriptive differences can reflect both selection by molecular similarity and training pressure. No receiver family was a labelled FIT positive.
+
+These results weaken the inference that a lower-variance estimate of the frozen catalogue mass will improve full ranking. A model paid to suppress the same unmeasured structures on every visit can assign low compatibility to those structures across queries. The estimate also failed to improve RR away from exact head contact. Separating a candidate-wide offset from a query-dependent distinction requires a direct comparison of changes for the same candidate across spectra. [The separate exposure partition](2026-12-12_discovery_crossfit-mass-pressure.md) tests where conditional probability moved.
+
+Measured 11.251 process CPU-s, 1.279 GiB RSS, .678 GiB sampled anonymous and 2.284 GiB cgroup peak with page cache. Mapped prices were released one model at a time. The 5 GiB grant exceeded actual resident demand. Use 3 GiB on this same path.

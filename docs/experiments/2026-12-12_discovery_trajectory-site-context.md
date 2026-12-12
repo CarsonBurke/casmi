@@ -24,3 +24,37 @@ Build and profile the reusable native layout before GPU. Under cpujob fixtures .
 ### 2026-12-12 · 39869 packing fixture
 
 Native permutation, ring path degeneracies and repeated-edge rejection pass (2/2, .10 GB anonymous). The side layout stores eight bytes per directed edge and two per unordered bridge pair. True shortest path distance plus union of nine Boolean chemical labels over all minimal paths. No first-neighbor ordering enters the neural update. Proceed with the approved two-role physical profile retaining dictionary bytes for the raw experiment.
+
+### 2026-12-12 · 39881 raw profile and release
+
+[History](../../data/tmp/discovery_trajectory_site_20261212/history/receipt.json) 49bb7a73 and [prospective](../../data/tmp/discovery_trajectory_site_20261212/prospective/receipt.json) be8029a1. 330,574 distinct drawings, both menus include 7,463 shared IDs with exact K1/K2 orientation checks. 10,162,076 records across the two stored layouts, 40,079,547 central pairs. Both maximum degrees six. 21.47 process CPU-s, 2.07 GiB mapped peak and 1.33 anonymous. Projection itself 6.86 and 6.51s, dominated by verification of the mounted 2.50 GB physical archive. Native directed chemistry is read once per distinct physical ID, no peak interaction yet. Preserve the original graph tables to reuse incidences for future owner menus.
+
+Proceed with the complete FIT, receiver and signed historical layouts via cpujob. Reuse earlier apparatus, copying only prevalidated overlap rows with all orientation checks. Forecast 80–146 CPU-s (.041 CPU-h), 1.9 GiB anonymous with at most ~5 GiB mapped under 6 GiB, 5 CPUs 147s cap. Minimum ~.010 CPU-h for hashes, streamed dictionary reads and assignment over ~400M directed bonds and ~400M central pairs. Avoid per-event path computation and materialization. Disk forecast 4.3 GB + ~.25 GB raw release.
+
+### 2026-12-12 · Worker admission
+
+The current host admits four workers by default. No launch or I/O on the first declaration. Use four, same memory and wall guard. Fewer outstanding compressed input tiles.
+
+### 2026-12-12 · 39888 complete schedule
+
+[Fit](../../data/tmp/discovery_trajectory_site_20261212/fit/receipt.json) 135552b9, [receiver](../../data/tmp/discovery_trajectory_site_20261212/receiver/receipt.json) b0996f75, [historical literals](../../data/tmp/discovery_trajectory_site_20261212/historical/receipt.json) 4d19f265. 156,620,476 and 50,596,567 native bonds on FIT/receiver, of which 2,477,572 and 784,384 could not be reached via the signed cut lists alone. Reused 81,215 raw drawings in FIT and 846,594 in receiver after exact orientation checks. 79.33 CPU-s process, 76.20 after imports. 1.54 GiB peak anonymous, 6.02 GiB process RSS including mapped signed inputs. File-backed page recycling while opening ordered prior axes explains the RSS gap. Peak charge with page cache 5.70 GiB under 6. Total native context archives 4,443,130,225 bytes before the census.
+
+Fixture GPU under priority 2 mlq, 2 CPUs, 2 GiB host, 2 GiB device, 21s cap. Forecast 5–10s GPU lease for physical packing, operator and adjoint fixture capture, .003 CPU-h and .8 GiB anonymous / 1.2 RSS, minimum ~3s imports and CUDA runtime. 3 GiB cpujob and 34s for CPU fixture checks, .003 CPU-h, 1 GiB mapped and .6 anonymous vs .45 imports.
+
+### 2026-12-12 · 39921 and 39922
+
+Correcting the preceding aggregate size from du -sb gives 4,443,152,225 bytes over five directories. 39921 reached exactly six upstream edges, verified nonzero parameter gradients and exact initial and erased scores against the unmodified repeat reader. 39922 confirmed forward and reverse graph propagation against dense matrix multiplication, endpoints and shortest geometry, changed live padding under a captured graph. CUDA initialization took the fixture over the per-test 300 MB check (866 MB), inside its 2 GiB lease. Plan CPU .002 CPU-h vs framework floor .001, .6 GiB anonymous / .9 RSS, 3 GiB two CPUs cap 27s. Profile 96 real updates across two schedule passes, 4 CPUs, 4 GiB host, 25 GiB device and 39s guard. Expected 19–27 GPU-s vs 8–10s signed input, >1s active forward/backward and capture. Expect 1.9 GiB anonymous, 3.2 mapped, 20–23 GiB device vs ~18 resident. Stop full fit pending warm read.
+
+### 2026-12-12 · 39935 plan and 39937 profile
+
+Plan d3da71f8, source bcb71922. 96 complete training steps. Warm 48 in .29637s (6.17 ms per 128 × 128 batch), 9.13s validated load, 11.00s worker, 1.49 GiB anonymous / 2.19 RSS and 19.19 GiB reserved / 18.59 allocated. 11,837 parameters. 99.946/99.923% useful work on the two budgeted ragged dimensions. Profile blocks had 5,535 and 5,579 reachable outcomes. GPU arithmetic cost lower than initially expected. The transpose uses the same sparse operator on direction-reversed adjoints without atomics. The native context loads hash exactly the bytes uploaded, sharing CPU workers with the controller.
+
+Full fit under priority 2 mlq. 2,216 updates ×6.17ms (~13.68s useful device), ~9s validated upload and capture. Expect 28–34 GPU-s including controller and memory guard, minimum ~24s, 49s cap for shared load, 3 GiB host for 1.49 GiB worker + parent, 21 GiB device, four CPUs. Predicted .014 CPU-h vs .008 and ~2.8 GiB process peak RSS. No score issuance before successful freeze.
+
+### 2026-12-12 · 39950 complete FIT
+
+[Fit](../../data/tmp/discovery_trajectory_site_20261212/reader/fit/fit.json) 2e6af9ede669b2a94ffc6892d96e2a1525c1256a37de34c1784bd66a4b7b1b50. 11.34s load, 14.60s across all four passes. Final owner-order NLL .99734 versus 39313 repeat 1.0441, first .66868. 39.30 CPU-s, 2.03 GiB anonymous. Warm-pass variation 3.423–3.425s. This measures training only.
+
+Issue supplied/conditional historical development together with identical aligned transfer and joint comparator, then 39213/14 raw full and products on both roles. Retain untreated 39313 repeat reference and the fitted model with graph and segment, depth two or zero, no segment, isolated segment or neither. For each batch reuse common graph states and factual increments under both prior settings. Keep all seven variants frozen before either grade. CPU grade scripts will additionally check same-formula movement against the repeated raw control and compare early and product candidate policies. No access to blind labels or unexposed tests.
+
+Signed upstream has 128 × 128 full scoring, nominal ~142 receiver and seven conditional batches. Expect 12–19 GPU-s, minimum ~7 after the 1 GB added directed layout plus one propagation and seven vectorized likelihoods per batch. 3 GiB host, predicted 1.8 anonymous and 2.8 mapped, 8 GiB device vs 6 peak of previous with no added geometry, four CPUs, 31s cap. Raw two-policy issue 4 GiB host, 5 GiB device, three CPUs 36s cap. Estimate 16–24 GPU-s vs ~11s signed reads, 2.4 GiB anonymous / 3.5 mapped vs previous ~2.2 / 3.1, 3.5 GiB device vs 2.6 previous. Each <.01 CPU-h. Use deterministic raw workspace and exact repeat control. No live external sends.

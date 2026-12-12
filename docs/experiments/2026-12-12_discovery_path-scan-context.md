@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: path-scan-context
-status: running
-result: unknown
+status: completed
+result: "39833/39/80. Direct support from omitted peers on 57.4% FIT, 56.7% receiver, 25.3% raw history and 46.8% prospective retained peaks. Verified all 90,896 raw FIT virtual rows. No grades."
 topics: inverse, architecture, speed
 code: src/casmi/inverse/scan_context.py, scripts/discovery/path_scan_issue.py, scripts/discovery/path_scan_table.py
 scratch: data/tmp/discovery_path_scan_20261212/
@@ -34,3 +34,31 @@ At measured warm cost and prior [39254](2026-12-12_discovery_observed-ion-tail.m
 39839 issued [FIT](../../data/tmp/discovery_path_scan_20261212/fit/receipt.json) 21729ed1afcaa3fdd40cf729d25ee3aa48835aea7765a541d670599b08e2985c and [receiver](../../data/tmp/discovery_path_scan_20261212/receiver/receipt.json) a9d0b42236b2d3b14bb973a517285d1c5da682c2cc90ded996ad182c290fbb70 in 30.39 CPU-s, 4.21 GiB process RSS and 1.08 GiB anonymous. The 869,938,985 bytes across four releases include 653,432,832 bytes for 70,902 FIT rows and 166,238,208 bytes for 18,038 receiver rows. The remaining data are the raw maps, historical addresses, FIT offsets and the receipts. All 87,000,214 signed TRAIN measurements passed through the scan projection. Among 6,652,999 FIT and 1,693,564 receiver retained slots, 3,818,769 (57.4%) and 959,529 (56.7%) respectively have nonzero direct support from omitted peers. Among 17,532 multi-scan receiver owners, 16,588 have a reciprocal pair entirely outside the retained set at this broader kernel width. 2,253 FIT and 177 receiver scans lack even a single retained slot. Squared normalized held-out correspondence errors fell 4.32% on FIT and 4.10% on receiver. Diagnostic endpoints are selected by proximity before drift correction. Phony matches and overcorrection remain possible.
 
 Search for 39826 found [cross-formula FIT](2026-12-12_discovery_fit-routes-two.md) with 90,896 valid owner/carrier rows, including 2,354 heavy, on the same physical FIT scans. Add a separate signed-map lookup and a terminal empty row. Verify all 16 measurement bytes per field against the existing K1 measurement digest, which replaced only carrier field 6, and reject crossed ownership, altered content or nonzero terminal peaks. No change to any already passed proof. Fixture tests via cpujob 2 CPUs 3 GiB 31 s, .003 CPU-h and 1.1 GiB process / .7 GiB anonymous vs 3–5 CPU-s .5 GiB imports. Check the entire published TRAIN and raw scan columns including virtual FIT mapping through cpujob 2 CPUs 4 GiB 39 s, .004 CPU-h forecast 2.8 GiB RSS / 1.9 GiB anonymous vs .5 GiB imports, 558 MB resident FIT peak tuples, 653 MB stored BF16 and ~2 CPU-s SHA over verified columns. No path/offer scoring, GPU or labels.
+
+### 2026-12-12 · 39877 and 39880 verification
+
+[39877](../../tests/test_discovery_path_scan_table.py) and [the physical fixtures](../../tests/test_inverse_scan_context.py) passed all 12 checks, .51 GiB anonymous. [39880](../../scripts/discovery/path_scan_verify.py) verified every 90,896-row raw FIT alias and the zero padding row in CPU replay. It reconstructed all 16 columns on each measured event from the original physical measurements plus K1 carrier assignment. Only column 6 can change, on 17,642 virtual rows. Compared to the prior budget, .214 s checking the measurement digest and virtual order + .591 s staging the FIT evidence, 6.72 CPU-s total, 2.10 GiB process RSS / 1.62 GiB anonymous. Also verified authenticated receiver, supplied historical, raw role input hashes and a duplicated owner on both raw roles. This was a CPU column and routing test. It did not load the full GPU path incidence or train a reader.
+
+Use [the supplied and raw tables](../../scripts/discovery/path_scan_table.py) for direct ladder and count access, or call its attach(table,role,virtual=None) to keep a cheaper base. [The separate cross-formula adapter](../../scripts/discovery/path_scan_virtual.py) uses attach(table) on fit_routes_table.Table and table.scan_context[rows.ids] on the device. The K1 owner map indexes one physical payload and one terminal record. The signed observation check is once per mount. Inputs on a new source are available through path_scan_issue.live(batch, scans, source) or scan_context.project when occurrence addresses already exist. Training, raw signed panels and original supplied panels preserve existing candidate and exposure meanings.
+
+### Field guide for 48 BF16 columns
+
+Column numbers are zero-based. All counts and powers use log1p, fractions and signed measures are linear. [Exact names and implementation](../../src/casmi/inverse/scan_context.py). Missing events and any unused slots are all zero. Same parent means same polarity and precursor within 10 ppm. No assigned carrier appears in the calculation.
+
+| Fields | Values in order |
+| --- | --- |
+| 0–3 | Scan peak count, omitted count, omitted fraction of total scan current, owner peak count |
+| 4–7 | Whole scans omitted, mean omitted current fraction across scans, reciprocal same-polarity omitted-only pairs and their kernel-weighted geometric fractional power times 100 |
+| 8–11 | Eligible other same-polarity scans, same-parent subset, opposite-polarity scans, eligible scans with CE observed on both sides |
+| 12–13 | Mean and mean absolute tanh of other minus anchor CE divided by 50, over CE-observed eligible scans |
+| 14–19 | Direct recurrence before and after calibration, calibrated support from omitted witnesses alone, scans within 5 ppm after calibration, same-parent and changed-mean-CE support |
+| 20–23 | Sum of 10 times sqrt of supported fractional power, relative power, signed and absolute normalized mass residual |
+| 24–27 | Predicted shift in width units, intercept in mDa, fitted slope in units of 5 ppm, fractional posterior variance reduction |
+| 28–31 | Fraction detected, CE preference relative to opportunity mean, symmetric sideband response at ±9 widths, expected missing scans |
+| 32–35 | Neutral-loss support on other scans, omitted-only subset, different-parent subset, supported power as in 20 |
+| 36–41 | Opposite-polarity neutral support and omitted subset, same-scan complementary support and omitted subset, cross-scan complementary support and omitted subset |
+| 42–47 | Same-scan lighter and heavier C13 support, respective relative powers, respective omitted subsets |
+
+The kernel is (1−z²/16)²/(1+z²) for absolute z below four, zero elsewhere. The direct width uses sqrt(2) times the hypotenuse of 1 mDa and 5 ppm. Loss and complement widths include each additional precursor measurement. A scan's support is one minus the product of its non-detection factors. Fields 21–27 are weighted by supported scans and shrunk by one pseudo-observation. Relative power compares kernel-attenuated fractional power to the anchor via tanh of one quarter of the log ratio. Equal intensities at a nonzero mass residual need not produce zero. This is an unconditional response. Distinguish a missing isotope using support and omitted channels separately.
+
+Scope limits raised in independent review. Repeated identical mass observations are distinct physical addresses. A duplicate may still benefit from another copy at exactly the same mass when its own correspondence is removed. 39880 found same-scan duplicated retained m/z examples on FIT and prospective. A strict mass-group leave-out test remains available. Eligibility beyond precursor +2 Da is conditional on observing high masses. 610 of 121,718 prospective anchors exceed their own precursor by >2 Da versus zero on FIT and history. Missingness above precursor deserves a separate control. Neither an empirical residual drop nor omitted support coverage implies a score gain. Most omitted-only pairs cannot be attributed to a particular structure without additional physical slots.

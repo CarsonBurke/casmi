@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: fit-rare-prior
-status: running
-result: "70,902 supplied FIT queries, partial pooling .543983 vs .543911 RR@25, +.000073 simultaneous [−.000066,.000212]. All 15 LIPID MAPS answers incurred donor penalties above 10 nats."
+status: completed
+result: "70,902 FIT. 14 of 15 supplied LIPID MAPS answers leave top 128 on raw menus, seven recover under pooling. Raw fixed-menu RR gain +.000027 [−.000044,.000099]."
 topics: inverse, architecture, training-recipe, formula-adduct, eval-protocol
 code: scripts/discovery/fit_routes_support.py, scripts/discovery/fit_rare*.py
 scratch: data/tmp/discovery_fit_rare_20261212/
@@ -69,3 +69,15 @@ Fixture CPU job 2 CPUs 3 GiB 32s, .002 CPU-h, .55 GiB anonymous versus .45 impor
 Partial pooling changed 51 retained first choices and fixed-menu RR by +.000027 [−.000044,.000099] vs .537536. Under the stated log-mass error envelope at most 11 additional first choices could come from the unseen tail, and full-support mean NLL on retained answers changes between −.000119 and −.000047. Erasing only LIPID MAPS gave +.000008 RR [−.000029,.000046], full-support NLL shift −.000084 to −.000040. Erasing all six cost .004420 RR [.003690,.005149], NLL cost .02918 to .02962. RR intervals are simultaneous over the three contrasts. NLL ranges are numerical and partial-identification bounds under the declared tolerance, with no sampling uncertainty included.
 
 The signed physical answers carrying LIPID MAPS changed from 15 supplied to 11 raw, with nearly opposite probability imbalance. All 11 also belong to the first four sources. Audit the exact overlap by physical drawing and owner across both menus, source equality on shared drawings, and entry vs exit mass by scoring fold. Hypothesis that the same rare source was censored on folds with large penalties and exposed on high-prior folds. No fitting. One CPU diagnostic 2 CPUs 4 GiB 42s, .004 CPU-h 2.2 GiB RSS / 1.3 anonymous vs 39736 and 39815, .7 GiB maps, .45 imports and two brief folds over 9M signed slots.
+
+### 2026-12-12 · A prior can remove exactly the cases needed to audit it
+
+39876 [physical crossing](../../data/tmp/discovery_fit_rare_20261212/crossing.json) 3c4ffdd8638707998b6cd5a83182c62e61fc341fa2815bd983aa56ed51596f43. 6.36 CPU-s, 1.70 GiB RSS, .70 anonymous. Across both policies, 6,133,978 common owner–drawing positions, 75 carrying LIPID MAPS. Zero source or formula mismatches. The largest native discrepancy was 2.48e−5. Reconstructing the raw score as supplied calibrated energy plus the exact raw branch effect gave a maximum discrepancy of 2.29e−5 overall and 6.39e−6 for LIPID MAPS.
+
+Only **one** LIPID MAPS answer in common. Of the 381 answers displaced by the raw competition, 14 carry this bit, ten from receiving fold 1 and four from fold 4. Of the 1,980 newly visible answers, ten carry the bit, eight from fold 2 and two from fold 3. All folds had access to these source records before the cutoff. The sum of their pre-cut probabilities across queries by fold was .00042, 19.408, 6.595, .00038. Conditional calibration on reached answers reverses because the large negative coefficients have already censored their source in half the folds.
+
+All fourteen displaced answers were offered pre-cut. Seven lost the entire formula and seven retained another structure with that formula. Under the 39815 sensitivity assumptions and ±.0005 log score reconstruction error, partial pooling would restore the latter seven inside 128, recover none of the first seven and keep all eleven raw positives. This is a counterfactual on the identified answers. We do not know from these aggregates how many unrelated answers would be displaced by moving the cutoff. Recommendation for a subsequent fit is a prior on the raw log effect and direct monitoring of pre-cut mass by donor. Keep 39613 unchanged. Separate small CPU fixtures verify physical joins and rank bounds within the remaining .0022 CPU-h budget, 2 CPUs 3 GiB 18s vs 3.3s and .48 GiB imports.
+
+39882 three fixtures passed, including exact post-shift rank checks on 90 small inventories. 3.54s pytest, .47 GiB anonymous. Among owners reached by both policies and source positions they share, conditional expected LIPID MAPS counts are 4.3213 supplied and 3.4646 raw. The ten incoming answers enter with 656 new source positions. Those new positions carry an expected count of 15.2262 on raw hits. The aggregate discrepancy largely follows who survives the gate.
+
+Total retained interventions and diagnostics 47,598,314 bytes, all FIT-only. The calibrated model and every signed consumer remain unchanged.

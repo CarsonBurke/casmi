@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: cross-formula
-status: running
-result: unknown
+status: completed
+result: "39845 complete chemistry .724350/.500675 vs repeat .719207/.487240 raw. Historical cross−restricted +.02151 [+.00416,+.03887], same-formula supplied joint cross−repeat −.000211."
 topics: architecture, inverse, training-recipe, dev-panels, formula-adduct
 code: src/casmi/inverse/cross_formula.py, scripts/discovery/cross_formula_fit.py
 scratch: data/tmp/discovery_cross_formula_20261212/
@@ -30,3 +30,22 @@ CPU checks and plan .007 CPU-h vs .002 import, 1 GiB anonymous vs .5. Measured u
 39785 menu 076c1962, 39788 targets e1318749, 39793 and 39816 physical layers d0a1bca5 / 971f9dc6. 39825/26 independently replayed calibration fields, aperture and GPU arithmetic. 90,896 virtual rows, 9,075,427 retained locations, 65,960 positives, 4,942 failures. 31,690 multi-formula questions across the full 70,902. [39792](2026-12-12_discovery_fit-routes.md) shows identical selection with transfer vs catalogue offsets differs by .053057 RR. 428 heavy owners. The formula oracle gain is just .00649 on all FIT, .10754 on heavy. This weakens the expectation of a large mean training signal for cross. Independent predictions above stand. No change of objective on the basis of these measurement differences.
 
 39824 passed 19 tests including exact sum of conditional log losses and both gradient paths, alias, presence, padding and target handling. 39836 plan. 39840 profile B128 over 96 steps per arm .228/.229/.229/.233/.251s per 48 warm steps, 14.98 GiB allocated, 16.27 reserved, 1.76 GiB anonymous vs 2.86 RSS. Estimated 54.0s updates plus 16s verified load and release. Allow 117s including pack contention. Each complete pass checks the number of reached targets, missed assignments contribute only to the outside treatment. Activity integration is applied only after restoring owner-level addresses.
+
+### 2026-12-12 · Complete competitions change which ions matter
+
+39845 fit c3980ac332dbd057a8b6e09cf2a4adae3b60419fb7ad9d55ee28149f5ed3ca25. Five fits cost 65.82s overall on the worker, 2.33GiB anonymous. 39860 supplied issue 1.76GiB anonymous. [39862 raw release](2026-12-12_discovery_observed-cross.md) 74bbc4e5e32483a196d05f5e141e7ceb2807decf4398b4da8446b1c396ed87cd. Exact repeat reproduction. Products on 1,438 and 845, RR@25 charging misses.
+
+| objective | new 1,438 | history 845 |
+|---|---:|---:|
+| old repeat | .719207 | .487240 |
+| restricted | .717743 | .479162 |
+| blind | .723440 | .500515 |
+| cross | .724350 | .500675 |
+| outside | .722929 | .503098 |
+| separated nominal | .723927 | .501313 |
+| separated integrated | .723825 | .504404 |
+| separated hierarchy | .724454 | .503021 |
+
+Primary cross−repeat +.00514 [−.00319,.01348] / +.01344 [−.00612,.03299] unresolved, full policy +.00437/+.01421. Same inputs cross−restricted +.00661 [−.00108,.01430] / +.02151 [.00416,.03887]. Historical reached 519 formula NLL .8281→.2931, change −.535 [−.848,−.222], within structure 1.831→1.725, change −.106 [−.210,−.002]. New 1,233 reached .16249→.06983 and .83281→.82439. On the 79 heavy cases repeat/cross/hierarchy .4898/.5699/.5759, formula loss 1.8323/.6852/.5650. Integrated−nominal separated historical NLL −.17909 [−.35667,−.00151]. Unresolved order differences among full-competition arms. [39873/74](2026-12-12_discovery_cross-formula-grade.md) 18,038 supplied joint .77871 vs .77892. Integrated and separated .77786 vs .77952, paired −.00166 [−.00309,−.00022]. Historical supplied joint cross−restricted +.01983 [.00461,.03505]. 39933 verifies 759/845 heterogeneous, cross−repeat .01071 includes .00702 smaller inter-formula loss and .00369 within-formula. 
+
+Changing the denominator removes an unidentifiable per-composition offset. The much larger effect on formula likelihood than on within-formula decisions is consistent with that mechanism. The same-formula outcome is the central unresolved limitation. The raw measurements share repeated development search, prior archive exposure and selected chemistry. No transfer or leaderboard claim.
