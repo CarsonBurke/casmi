@@ -81,6 +81,10 @@ DOCS_KEEP = frozenset({"README.md", "STATE.md"})
 # kernel runs against the layout of the source it was staged with), and the rest is generated or external.
 FROZEN = ("docs/experiments/", "docs/ideas/", "docs/history/", "docs/papers/", "docs/reports/", "kaggle/",
           "research_notes/", "reports/", "explainer/", "uv.lock")
+# Files whose digests pin artifacts of their day (a frozen snapshot, a receipt's recorded code), not the tree's files:
+# `repin` leaves them, as a pin moved to today's bytes would refuse the artifact it names.
+PINNED = frozenset({"scripts/discovery/v13/v13_portable.py", "scripts/kaggle/v13_no_fwd5.py",
+                    "scripts/v33/response_source_judge.py"})
 TEXT = frozenset({".py", ".md", ".sh", ".json", ".yaml", ".yml", ".toml", ".txt", ".service", ".slice", ".cfg",
                   ".ini", ".html"})
 
@@ -823,7 +827,7 @@ def repin(base: str, root: Path = ROOT) -> list[dict]:
             continue
         seen = {_sha(was)} | ({ledger[new]["sha256"]} if new in ledger else set())
         old_of[new] = (seen, len(was))
-    texts = [p for p in tracked(root) if not frozen(p) and not (root / p).is_symlink()]
+    texts = [p for p in tracked(root) if not frozen(p) and p not in PINNED and not (root / p).is_symlink()]
     for _ in range(50):
         current = {p: _sha((root / p).read_bytes()) for p in old_of}
         swap = {d: p for p, (olds, _) in old_of.items() for d in olds if d != current[p]}

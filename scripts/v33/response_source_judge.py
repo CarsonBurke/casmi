@@ -20,9 +20,9 @@ EDIT = "80af1000d9a1f141efaa365179851c1944690b4fe99bb9007f48721942e141e9"
 RATIO = "983221cf9639eaf9863ef2f41935de1eeb2c096c95ad31522e6de54ee1b0f4a0"
 # The source signatures from the real, prediction-free input check (36764).
 CODE = {
-    "response_source_fit.py": "9ed9697eefdc24b7593aba73ccba288cc50d44498b72a598f5504bd60e0c142f",
+    "response_source_fit.py": "045ef6d5a0739b751b250db97a4b4428c2188383a7ab444b5474f51bff5b5167",
     "response_source.py": "d9f29f8b3862b84a60ea65f8f4982db82c37134b9da2ac3d521512a6aabdf03e",
-    "fit_response.py": "d5bae1a050ea0c25d99cbc8f9b19a8121194988cfc5fa71b0a6e6c53ced2b7f1",
+    "fit_response.py": "82cfc54911d633906e6453b0d45bac8b5582c44f95b90c01e622999b5063e3ec",
     "response.py": "aff2362ba6b255740d372b527234f9df32e173042518fe55bb2bf623477e985c",
 }
 METRICS = ("single", "both", "exchange", "nll", "ties")
