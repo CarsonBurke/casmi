@@ -124,3 +124,34 @@ def test_orders_cover_each_formula_and_reject_duplicates():
     x[0] = x[1]
     with pytest.raises(ValueError, match="duplicated"):
         lock(data, score)
+
+
+def test_reverse_reach_exactness_and_two_sources():
+    from scripts.discovery import inverse_writer_bound as proof
+
+    graph = ethanol()
+    pairs, hint, ok = proof.target_pieces(graph)
+    assert ok and len(pairs) == 2
+    actual, _ = proof.lookup(*graph, np.array(sorted(hint), np.int64))
+    expected = writer.pieces(*graph)
+    assert [a.tobytes() for _, a in actual] == [a.tobytes() for a, _ in expected]
+    a, b, _ = pairs[0]
+    assert proof.active(pairs, {a: {1}, b: {1}}) == 0
+    assert proof.active(pairs, {a: {1, 2}, b: {1}}) == 1
+    assert proof.active(pairs, {a: {1}, b: {2}}) == 1
+    assert proof.active(pairs, {a: {2}}) == 0
+
+
+def test_reverse_matches_disjoint_ports_and_filters_unreachable_keys():
+    from scripts.discovery import inverse_writer_bound as proof
+
+    graph = ethanol()
+    empty, ok = proof.lookup(*graph, np.array([0], np.int64))
+    assert not empty and ok
+    atoms, e, feat = graph
+    atoms[2, 0] = 6
+    free, ok = proof.lookup(atoms, e, feat, np.array([], np.int64))
+    assert len(free) == 4 and ok
+    atoms[2, 0] = 1
+    free, ok = proof.lookup(atoms, e, feat, np.array([], np.int64))
+    assert not free and not ok
