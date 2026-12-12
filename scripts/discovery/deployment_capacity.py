@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 
-from casmi import chem, usage
+from casmi import chem
 from casmi.e2s import isomers
 from scripts.discovery import external_prior as base
 from scripts.discovery import external_prior_attribution as attr
@@ -143,6 +142,12 @@ def catalogue(matrix):
 
 
 def pricing(keys, formula, rows):
+    from scripts.discovery import deployment_menu_input as menu
+
+    require(
+        sha(menu.__file__) == "c36e59f0e850eca4095c88c56d2ca8f2d58b268c18407c871336458b98477272",
+        "changed deployment calculator",
+    )
     ids = rows["mol_id"].to_numpy()
     metric, first, size = np.unique(keys[ids], return_index=True, return_counts=True)
     unique, reverse, freq = np.unique(formula[ids[first]], axis=0, return_inverse=True, return_counts=True)
@@ -169,6 +174,7 @@ def pricing(keys, formula, rows):
     require(slices["all"]["owners"] == len(metric), "missing owner")
     return dict(
         compositions=slices,
+        geometry=menu.footprint(formula[ids[first]]),
         measurements={
             k: dict(rows.group_by(k).len().sort(k).iter_rows()) for k in ("domain", "adduct", "mode", "lib")
         },
@@ -176,7 +182,20 @@ def pricing(keys, formula, rows):
     )
 
 
-def stage(opaque):
+def records_ok(recordings):
+    return (
+        recordings.dtype == np.dtype("<i4")
+        and (recordings >= 0).all()
+        and (recordings <= np.arange(len(recordings))).all()
+        and np.array_equal(recordings[recordings], recordings)
+    )
+
+
+def stage(opaque, recordings):
+    require(
+        opaque.shape == recordings.shape == (base.SIZE,) and opaque.dtype == bool and records_ok(recordings),
+        "wrong controls",
+    )
     table = base.owners()
     owner, raw = source_rows()
     names = table["smiles"]
@@ -191,8 +210,7 @@ def stage(opaque):
     active[pairs[:, 1]] = True
     deny = active | opaque
     aliased, blocked = aliases.hard(table, metric, cert, deny)
-    edges = ledger(owner)
-    known = merge(aliased, edges)
+    known = merge(aliased, [graph.links(np.arange(base.SIZE), recordings)])
     final = graph.touches(known, blocked)
     require(final[deny].all() and final[blocked].all(), "incomplete closure")
     ids = raw["mol_id"].to_numpy()
@@ -206,40 +224,6 @@ def stage(opaque):
         "neutral": counts(ids, ~final & unambiguous, keys, vectors),
         "single": counts(ids[primary], ~final & unambiguous, keys, vectors),
         "components": len(np.unique(known)),
-        "edges": [len(e[0]) for e in edges],
     }
     approved = raw.filter(pl.Series(primary & (~final & unambiguous)[ids]))
     return table, owner, keys, vectors, known, final, approved, report
-
-
-def execute(scope):
-    path = ROOT / "capacity.json"
-    require(not path.exists(), "capacity already measured")
-    proof = public_sources()
-    veto = custody()
-    _, _, keys, formula, _, _, rows, report = stage(veto)
-    print(report, flush=True)
-    quote = pricing(keys, formula, rows)
-    doc = dict(
-        sources=proof,
-        axis={str(k): v for k, v in AXIS.items()},
-        control=CONTROL,
-        counts=report,
-        pricing=quote,
-        role="deployment_capacity",
-        allow_training=False,
-        allow_evaluation=False,
-        allow_promotion=False,
-        process=usage.process(),
-        cost=scope.report(),
-    )
-    ROOT.mkdir(parents=True, exist_ok=True)
-    with path.open("x") as f:
-        f.write(json.dumps(doc, indent=2, allow_nan=False) + "\n")
-    print(sha(path), quote["compositions"], usage.process(), flush=True)
-
-
-if __name__ == "__main__":
-    with usage.Scope() as budget:
-        execute(budget)
-    print(budget.report())

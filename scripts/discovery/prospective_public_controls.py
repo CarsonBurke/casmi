@@ -1,4 +1,5 @@
 """Public identities and prior exposed challenges, independent of any later allocation."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -39,7 +40,7 @@ def public():
     table = BASE.owners()
     _, corrected = cover.identities()
     old = masked_policy.population(custody.DATA)
-    ledger = pl.read_parquet(capacity.HISTORICAL,columns=["uid", "truth_key", "key", "truth_ik14"])
+    ledger = pl.read_parquet(capacity.HISTORICAL, columns=["uid", "truth_key", "key", "truth_ik14"])
     require(old.select(ledger.columns).sort("uid").equals(ledger.sort("uid")), "changed exposed axis")
     virtual = old.select(
         key="truth_key",
@@ -61,13 +62,17 @@ def public():
 
 
 def aliases(expanded, canonical):
-    values = pl.concat(
-        [
-            expanded["key"],
-            expanded["train_ik14s"].explode(empty_as_null=False),
-            pl.Series(canonical, dtype=pl.Binary).cast(pl.String),
-        ]
-    ).drop_nulls().unique()
+    values = (
+        pl.concat(
+            [
+                expanded["key"],
+                expanded["train_ik14s"].explode(empty_as_null=False),
+                pl.Series(canonical, dtype=pl.Binary).cast(pl.String),
+            ]
+        )
+        .drop_nulls()
+        .unique()
+    )
     require(values.str.len_bytes().eq(14).all(), "bad public aliases")
     return values
 

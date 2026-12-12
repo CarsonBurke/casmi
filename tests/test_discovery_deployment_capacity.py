@@ -17,3 +17,11 @@ def test_recording_family_contacts_survive_transitive_alias_bridges():
     family = np.array([0, 1, 2, 1, 4, 4, 6, 7])
     paired = [np.array([[0], [1]]), np.array([[3, 7], [4, 2]]), np.array([[5], [6]])]
     assert cap.merge(family, paired).tolist() == [0, 0, 2, 0, 0, 0, 0, 2]
+
+
+def test_any_unobserved_sibling_with_another_label_blocks_its_component():
+    from scripts.discovery import deployment_census as census
+
+    keys = np.array([35, 21, 12, 21, 21, 35])
+    links = np.array([0, 1, 1, 1, 4, 0])
+    assert census.unambiguous(keys, links).tolist() == [True, False, False, False, True, True]
