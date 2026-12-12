@@ -26,14 +26,18 @@ with a single unified ``JointForwardPairformerV33`` checkpoint:
 from __future__ import annotations
 
 import csv
+import hashlib
+import json
 import logging
 import math
 import os
 import resource
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import fields
+from contextlib import suppress
+from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -78,7 +82,6 @@ from casmi.v32.input import (
     bag_to_serve_scans,
     cached_metric_key_fn,
     guarantee_unique_top_k,
-    strip_stereo_smiles,
 )
 from casmi.v32.retrieval import (
     DEFAULT_SPEC2FP_BRICS_DM_DA,
@@ -1456,6 +1459,164 @@ def write_submission_csv_atomic(
 # ---------------------------------------------------------------------------
 
 
+def slate_file_sha256(path: Path) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _hash_value(h: Any, value: Any) -> None:
+    """Length-framed, order-preserving hash. Never use pickle bytes or object-array pointers."""
+    if is_dataclass(value):
+        value = vars(value)
+    if isinstance(value, np.ndarray):
+        if value.dtype.hasobject:
+            raise TypeError("Object arrays cannot be bound to a stable digest")
+        h.update(b"A")
+        _hash_value(h, (value.dtype.str, value.shape))
+        h.update(np.ascontiguousarray(value).view(np.uint8))
+    elif isinstance(value, Mapping):
+        h.update(b"M" + len(value).to_bytes(8, "little"))
+        for k in sorted(value):
+            _hash_value(h, k)
+            _hash_value(h, value[k])
+    elif isinstance(value, (list, tuple)):
+        h.update(b"L" + len(value).to_bytes(8, "little"))
+        for item in value:
+            _hash_value(h, item)
+    else:
+        if isinstance(value, np.generic):
+            value = value.item()
+        raw = json.dumps(value, allow_nan=False).encode()
+        h.update(b"S" + len(raw).to_bytes(8, "little") + raw)
+
+
+def semantic_slate_digest(
+    bag: JointBagSpec, meta: Mapping[str, Any], spectra: PackedSpectra, smi_to_row: Mapping[str, int],
+) -> str:
+    """Bind the ordered model inputs, independent of store numbering and chunk boundaries."""
+    uid = meta["query_id"]
+    if not uid or uid != bag.owner_id or bag.target != -1 or np.any(meta["is_true"]):
+        raise ValueError(f"{uid}: expected an unlabelled serving bag")
+    expected = [smi_to_row.get(smi, -1) for smi in meta["smiles"]]
+    if not expected or min(expected) < 0 or not np.array_equal(bag.cand_mc_rows, expected):
+        raise ValueError(f"{uid}: incorrect molecule row binding")
+    # The drawing in each slot fixes the molecule. The actual packed scan fixes the scan.
+    inputs = {k: v for k, v in vars(bag).items() if k not in ("cand_mc_rows", "scan_ids")}
+    h = hashlib.sha256()
+    _hash_value(h, (inputs, meta))
+    if not len(bag.scan_ids) or np.any((bag.scan_ids < 0) | (bag.scan_ids >= len(spectra.kept))):
+        raise ValueError(f"{uid}: missing or invalid scan")
+    for sid in bag.scan_ids:
+        lo, hi = spectra.off[sid:sid + 2]
+        _hash_value(h, {
+            k: None if v is None else v[lo:hi] if k in ("mz", "w", "feat") else v[sid:sid + 1]
+            for k, v in vars(spectra).items() if k != "off"
+        })
+    return h.hexdigest()
+
+
+def _served_metadata(bag: JointBagSpec, cands: Sequence[dict[str, Any]], mk_fn: Callable) -> dict[str, Any]:
+    smiles = [str(c["smiles"]).strip() for c in cands]
+    keys = [str(c["metric_key"]) for c in cands]
+    issued = [str(mk_fn(s) or "")[:14] for s in smiles]
+    if len(set(keys)) != len(keys) or not all(keys) or not all(issued):
+        raise ValueError(f"{bag.owner_id}: missing or duplicate source keys or missing canonical key")
+    routes = {
+        "ADM": "in_analog_delta_m", "BRICS": "in_brics", "move_regio": "in_move_regio",
+        "beam2step": "in_beam2step", "guided": "in_guided", "isorefine": "in_isorefine",
+    }
+    return {
+        "query_id": bag.owner_id, "metric_keys": keys, "issued_keys": issued, "smiles": smiles,
+        "formulas": [str(c.get("formula") or "") for c in cands],
+        "is_true": np.zeros(len(cands), dtype=np.bool_), "is_c3": bag.is_gen,
+        "c1_sim_max": bag.cand_phys_extra[:, 10],
+        "c3_routes": {
+            route: np.asarray([float(c.get(col) or 0) > 0.5 for c in cands], dtype=np.int8)
+            for route, col in routes.items()
+        },
+    }
+
+
+class ServeSlateCapture:
+    """Observe stage 6 of the real runner. Only the offline writer bypasses stages 7–9."""
+
+    def __init__(self, *, export_dir: Path | None = None, digest_path: Path | None = None,
+                 provenance: Mapping[str, Any] | None = None):
+        if (export_dir is None) == (digest_path is None):
+            raise ValueError("Choose exactly one of export_dir and digest_path")
+        self.export_dir = export_dir
+        if export_dir is not None:
+            export_dir.mkdir(parents=True, exist_ok=False)
+            digest_path = export_dir / "receipt.json"
+        else:
+            digest_path.parent.mkdir(parents=True, exist_ok=True)
+            if digest_path.exists():
+                raise FileExistsError(digest_path)
+        self.digest_path = digest_path
+        self.provenance = dict(provenance or {})
+        self.digests: dict[str, str] = {}
+        self._spectra: list[PackedSpectra] = []
+        self._scan_offset = 0
+        self._keys: list[pl.DataFrame] = []
+
+    def add_chunk(
+        self, bags: Sequence[JointBagSpec], candidates: Sequence[list[dict[str, Any]]],
+        spectra: PackedSpectra, mk_fn: Callable, smi_to_row: Mapping[str, int], *, k_cap: int,
+    ) -> None:
+        metas = []
+        for bag, cands in zip(bags, candidates, strict=True):
+            if len(cands) > k_cap or bag.owner_id in self.digests:
+                raise ValueError(f"{bag.owner_id}: truncated slate or duplicate query")
+            m = _served_metadata(bag, cands, mk_fn)
+            self.digests[bag.owner_id] = semantic_slate_digest(bag, m, spectra, smi_to_row)
+            if self.export_dir is not None:
+                metas.append(m)
+                self._keys.append(pl.DataFrame({
+                    "uid": bag.owner_id, "metric_key": m["metric_keys"], "smiles": m["smiles"],
+                    "mk": m["issued_keys"],
+                }))
+        if self.export_dir is not None:
+            # Never retain per-candidate tensors, templates or graph records between chunks.
+            torch.save({
+                "bags": [replace(b, scan_ids=b.scan_ids + self._scan_offset) for b in bags],
+                "bag_meta": metas,
+            }, self.export_dir / f"bags_shard_{len(self._spectra):05d}.pt")
+            self._scan_offset += len(spectra.kept)
+            self._spectra.append(spectra)
+
+    def finish(self, roster: Sequence[str]) -> None:
+        if not roster or list(self.digests) != list(roster):
+            raise ValueError("Incomplete or reordered query roster")
+        receipt = {
+            "version": 1, "provenance": self.provenance, "roster": list(roster),
+            "digests": self.digests, "assembly_only": self.export_dir is not None,
+        }
+        if self.export_dir is not None:
+            # Only compact query spectra and columnar key bindings survive across chunks.
+            dst = self.export_dir / "spectra"
+            dst.mkdir()
+            for field in fields(PackedSpectra):
+                key = field.name
+                parts = [getattr(s, key) for s in self._spectra]
+                if key == "off":
+                    arr = np.cumsum(np.concatenate([np.zeros(1, dtype=np.int64), *map(np.diff, parts)]))
+                elif all(p is None for p in parts):
+                    continue
+                else:
+                    arr = np.concatenate(parts)
+                np.save(dst / f"{key}.npy", arr)
+            pl.concat(self._keys).write_parquet(self.export_dir / "issued_keys.parquet")
+            self._spectra.clear()
+            self._keys.clear()
+            receipt["files"] = {
+                str(p.relative_to(self.export_dir)): slate_file_sha256(p)
+                for p in self.export_dir.rglob("*") if p.is_file()
+            }
+        # Write the completion marker only after every shard, store file, key and spectrum is bound.
+        with self.digest_path.open("x", encoding="utf-8") as f:
+            json.dump(receipt, f, indent=2, allow_nan=False)
+
+
 def run_v33_serving(
     *,
     bags: Sequence[CleanQueryBag],
@@ -1508,15 +1669,14 @@ def run_v33_serving(
     reflib_exclude_fn: Callable[[CleanQueryBag, Sequence[Any]], np.ndarray | None] | None = None,
     filter_query_copies: bool = False,
     per_query_diag_out: list[dict[str, Any]] | None = None,
+    slate_capture: ServeSlateCapture | None = None,
 ) -> dict[str, Any]:
     """Execute the full end-to-end ``v33`` serving pipeline (``test.parquet -> submission.csv``)."""
     t_start = time.perf_counter()
     eff_device = torch.device(("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else str(device))
     if eff_device.type == "cuda" and torch.cuda.is_available():
-        try:
+        with suppress(Exception):
             torch.cuda.reset_peak_memory_stats(eff_device)
-        except Exception:
-            pass
 
     joint_model = joint_model.to(eff_device).eval()
     jc = joint_model.joint_cfg
@@ -1524,6 +1684,13 @@ def run_v33_serving(
     mk_fn = cached_metric_key_fn()
     hyp_cfg = PrecursorHypConfig(enable_alt_hypotheses=enable_alt_hypotheses)
     spec_packer = ServeSpectraPacker(adduct_vocab=adduct_vocab, max_peaks=int(max_peaks_pack), power=0.5)
+
+    assembly_only = slate_capture is not None and slate_capture.export_dir is not None
+    if slate_capture is not None:
+        if not (strict_no_failsafe and pin_ppm_cal and use_heavy_3cut) or mol_store_dir is not None:
+            raise ValueError("Slate replay requires strict pinned-ppm inference and a fresh Heavy3Cut store")
+        if assembly_only:
+            mol_store_dir = slate_capture.export_dir / "molstore"
 
     if reflib_exclude_fn is not None:
         if not pin_ppm_cal:
@@ -1967,7 +2134,7 @@ def run_v33_serving(
                 if np.any(is_gen):
                     ctx_feat[is_gen, 1] = 0.0
                 cand_ik14 = tuple(str(c.get("ik14") or c.get("metric_key") or "")[:14].upper() for c in valid_cands)
-                bag_formula = max(set(forms_v), key=forms_v.count) if any(forms_v) else ""
+                bag_formula = Counter(forms_v).most_common(1)[0][0] if any(forms_v) else ""
 
                 jbag = JointBagSpec(
                     cand_mc_rows=np.asarray(mc_rows_l, dtype=np.int64),
@@ -1993,6 +2160,16 @@ def run_v33_serving(
                 n_cands_total += len(valid_cands)
                 n_c3_total += int(np.sum(is_gen))
                 timings["context_pack_wall_s"] += time.perf_counter() - t_ctx
+
+            if slate_capture is not None:
+                if past_deadline or joint_bag_local_idxs != list(range(len(chunk_bags))):
+                    raise ValueError("Slate capture requires a complete query roster without deadline skips")
+                slate_capture.add_chunk(
+                    joint_bags, joint_bag_valid_cands, packed_spec, mk_fn, mol_cache_mgr.smi_to_row,
+                    k_cap=jc.k_total,
+                )
+                if assembly_only:
+                    continue
 
             # 7. JointForwardPairformerV33 eval() no_grad() full-slate scoring
             scored_by_local: dict[int, tuple[list[dict[str, Any]], dict[str, np.ndarray]]] = {}
@@ -2063,15 +2240,22 @@ def run_v33_serving(
                     rows_out.append((bag.molecule_id, fb_smis))
 
         # 9. Atomic competition submission.csv write
-        t_csv = time.perf_counter()
-        written_path = write_submission_csv_atomic(rows_out, output_csv, top_k=top_k)
-        timings["csv_write_wall_s"] = time.perf_counter() - t_csv
+        written_path = None
+        if not assembly_only:
+            t_csv = time.perf_counter()
+            written_path = write_submission_csv_atomic(rows_out, output_csv, top_k=top_k)
+            timings["csv_write_wall_s"] = time.perf_counter() - t_csv
     finally:
         mol_cache_mgr.close()
 
+    if slate_capture is not None:
+        if errors or n_fallbacks or n_fp32_fallbacks or n_deadline_skips:
+            raise ValueError("Refusing to certify a degraded slate replay")
+        slate_capture.finish([bag.molecule_id for bag in bags])
     total_wall_s = time.perf_counter() - t_start
     return {
-        "n_queries": len(rows_out),
+        "n_queries": len(bags) if assembly_only else len(rows_out),
+        "assembly_only": assembly_only,
         "n_fallbacks": int(n_fallbacks),
         "n_fp32_fallbacks": int(n_fp32_fallbacks),
         "n_oom_bisections": int(n_oom_bisections),
@@ -2094,5 +2278,5 @@ def run_v33_serving(
         "timings_s": {k: round(float(v), 3) for k, v in timings.items()},
         "total_wall_s": round(float(total_wall_s), 3),
         "errors": errors,
-        "output_csv": str(written_path),
+        "output_csv": str(written_path) if written_path else None,
     }

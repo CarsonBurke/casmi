@@ -14,20 +14,19 @@ Runs three mandatory checks before pushing to Kaggle:
        zero fallbacks, zero NaNs, per-stage wall times, peak RSS & VRAM, projected ``2xT4`` wall
        time for 1,000 test queries.
   3. **Rule-4 ``Serve == Eval`` Parity on 30-query stratified slice of ``eval_1012_v13cond``**:
-     - **(3a) Exact Same-Slate Serve Scorer/Packer vs ``eval_joint_v33_panel.py``**: feeds the
-       exact ``eval_1012_v13cond`` candidate slates + raw scans + ``eval_exclusions`` through
-       ``serve_pipeline.py`` and verifies ``top25_overlap >= 0.99`` and score parity against
-       ``data/tmp/v33_joint_bags_20261211/eval_1012_v13cond``.
-     - **(3b) Full Raw-Parquet Serve vs ``eval_joint_v33_panel.py``**: runs packaged
-       ``run_v33_serve.py`` from raw ``test.parquet`` with exact ``Reflib.eval_exclusions``,
-       fixed IsoRefine seed, and ``--pin-ppm-cal``, measuring end-to-end ``top25_overlap`` and
-       diagnosing any slate-vs-scoring discrepancy.
+     - Assemble the current policy from raw queries in the worktree. Score its saved
+       inputs independently with panel numerics, then replay the serving scorer on those inputs.
+     - Run the staged zip from raw queries, with a fresh store and no exported candidates.
+       Require identical semantic inputs and >=0.99 top-25 overlap in every stratum, both
+       same-slate and raw. Keep the historical same-slate check and separately report
+       raw overlap against the older v8-seeded archive. Excludes masked-catalogue C3.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -483,6 +482,96 @@ def _write_raw_test_parquet(chosen: list[tuple[str, str]], data_root: Path, out_
     pl.DataFrame(rows).write_parquet(out_pq)
 
 
+def _run_replay_child(command: list[str], log: Path, *, env: dict[str, str] | None = None) -> float:
+    """One model process at a time. Keep large generation logs out of the gate process."""
+    start = time.perf_counter()
+    with log.open("xb") as stream:
+        result = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT)
+    if result.returncode:
+        with log.open("rb") as stream:
+            stream.seek(max(0, log.stat().st_size - 4000))
+            tail = stream.read().decode(errors="replace")
+        raise RuntimeError(f"Rule-4 child failed ({result.returncode}), see {log}\n{tail}")
+    return time.perf_counter() - start
+
+
+def _run_replay_runner(
+    python_bin: str, src: Path, runner: Path, cli: list[str], work: Path,
+) -> float:
+    """Fresh process, package root and caches. Supply raw inputs and numeric reference masks only."""
+    work.mkdir()
+    bootstrap = f"""
+import os, random, runpy, sys
+import numpy as np
+import torch
+
+random.seed({FIXED_SEED})
+np.random.seed({FIXED_SEED})
+torch.manual_seed({FIXED_SEED})
+if torch.cuda.is_available():
+    torch.cuda.manual_seed_all({FIXED_SEED})
+z = {str(src)!r}
+sys.path = [p for p in sys.path if '/src' not in p and '.worktrees' not in p]
+sys.path.insert(0, z)
+import casmi
+if os.path.commonpath([os.path.realpath(casmi.__file__), os.path.realpath(z)]) != os.path.realpath(z):
+    raise RuntimeError(f"LEAKED: {{casmi.__file__}}")
+sys.argv = [{str(runner)!r}, *{cli!r}]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    env = dict(os.environ, PYTHONPATH=str(src), CASMI_SRC=str(src),
+               CASMI_CACHE_ROOT=str(work / "cache"), CASMI_RERUN_FAILSAFE="0", TMPDIR=str(work.resolve()))
+    return _run_replay_child([python_bin, "-I", "-c", bootstrap], work / "runner.log", env=env)
+
+
+def _semantic_parity(
+    chosen: list[tuple[str, str]], exported: dict[str, Any], raw: dict[str, Any],
+) -> dict[str, Any]:
+    expected = {uid for uid, _ in chosen}
+    if exported["assembly_only"] is not True or raw["assembly_only"] is not False:
+        raise ValueError("Expected independent assembly-only and raw scoring runs")
+    for receipt in (exported, raw):
+        roster = receipt["roster"]
+        if (receipt["version"] != 1 or len(roster) != len(expected) or set(roster) != expected
+                or list(receipt["digests"]) != roster
+                or any(not isinstance(v, str) or len(v) != 64 for v in receipt["digests"].values())):
+            raise ValueError("Semantic digest query roster mismatch")
+    if exported["roster"] != raw["roster"] or exported["provenance"] != raw["provenance"]:
+        raise ValueError("Query order, checkpoint, raw data, masks or replay policies differ")
+    mismatches = [uid for uid, _ in chosen if exported["digests"][uid] != raw["digests"][uid]]
+    return {"mismatches": mismatches, "n_matched": len(expected) - len(mismatches), "passed": not mismatches}
+
+
+def _ranking_parity(chosen, checks, served) -> tuple[dict[str, Any], dict[str, Any]]:
+    if set(checks) != set(served) or set(checks) != {uid for uid, _ in chosen}:
+        raise ValueError("Scored queries differ from requested roster")
+    same = [checks[u]["same_slate_ov25"] for u, _ in chosen]
+    same_top1 = [checks[u]["same_slate_top1"] for u, _ in chosen]
+    by_group, same_pass = _parity_by_group(chosen, same, same_top1)
+    same_report = {
+        "mean_top25_overlap": round(float(np.mean(same)), 4),
+        "top1_agreement": round(float(np.mean(same_top1)), 4),
+        "max_abs_diff_ll_total": round(max(c["same_slate_max_abs_diff"] for c in checks.values()), 6),
+        "by_group": by_group, "passed": same_pass,
+    }
+    overlap, top1, per_query = [], [], []
+    for uid, group in chosen:
+        e25, s25 = checks[uid]["eval_top25"], served[uid]
+        ov = len(set(e25) & set(s25)) / 25.0
+        match = bool(e25 and s25 and e25[0] == s25[0])
+        overlap.append(ov)
+        top1.append(float(match))
+        per_query.append({
+            "uid": uid, "group": group, "top25_overlap": round(ov, 4), "top1_match": match,
+            "serve_top25_in_eval_slate": len(set(s25) & set(checks[uid]["eval_all_mks"])),
+        })
+    by_group, raw_pass = _parity_by_group(chosen, overlap, top1)
+    return same_report, {
+        "mean_top25_overlap": round(float(np.mean(overlap)), 4),
+        "by_group": by_group, "per_query": per_query, "passed": raw_pass,
+    }
+
+
 def _run_rule4_parity_30q(
     zip_extract_dir: Path,
     dataset_dir: Path,
@@ -496,301 +585,99 @@ def _run_rule4_parity_30q(
     amp_dtype_name: str = "auto",
     issued_keys: Path | None = None,
 ) -> dict[str, Any]:
-    """Run BOTH (3a) Same-Slate Serve-Scorer vs Eval-Panel AND (3b) Full Raw-Parquet Serve vs Eval-Panel.
-
-    Step (3a) runs in its own subprocess so 100% of its host RAM and CUDA context are released
-    before Step (3b) launches the isolated ``run_v33_serve.py`` subprocess.
-    """
-    eval_meta = json.loads((eval_slates_dir / "panel_meta.json").read_text(encoding="utf-8"))
-    chosen_init = _select_30_stratified_uids(eval_meta)
-
-    p_dir = out_dir / "rule4_30q"
-    p_dir.mkdir(parents=True, exist_ok=True)
-    same_slate_json = p_dir / "same_slate_30q.json"
+    """Test independent assembly and scoring of unmasked queries, keeping the historical read separate."""
+    eval_meta = json.loads((eval_slates_dir / "panel_meta.json").read_text())
+    chosen = _select_30_stratified_uids(eval_meta)
+    parent = out_dir / "rule4_30q"
+    parent.mkdir(parents=True, exist_ok=True)
+    p_dir = Path(tempfile.mkdtemp(prefix="replay_", dir=parent)).resolve()
     raw_pq = p_dir / "test.parquet"
-    _write_raw_test_parquet(chosen_init, data_root, raw_pq)
-    mask_map_json = p_dir / "reference_exclusions.json"
-    masks = _reference_exclusions(raw_pq, data_root, dataset_dir, eval_meta, chosen_init)
-    mask_map_json.write_text(json.dumps(masks), encoding="utf-8")
+    _write_raw_test_parquet(chosen, data_root, raw_pq)
+    masks = _reference_exclusions(raw_pq, data_root, dataset_dir, eval_meta, chosen)
+    mask_path = p_dir / "reference_exclusions.json"
+    mask_path.write_text(json.dumps(masks))
 
-    # --- (3a) Same-Slate Serve Scorer Parity in an isolated subprocess ---
-    step3a_script = f"""
-import json, sys
-from pathlib import Path
-import numpy as np
-import polars as pl
-import torch
+    def runner_args(tag: str) -> list[str]:
+        return _v33_cli_args(
+            dataset_dir, templates_store, data_root, raw_pq, p_dir / f"{tag}.csv", p_dir / f"{tag}.json",
+            workers=2, amp_dtype=amp_dtype_name, pin_ppm_cal=True, disable_alt_hyps=False,
+        ) + ["--reference-exclusions", str(mask_path)]
 
-for _p in ({str(_WT_ROOT / "src")!r}, {str(_WT_ROOT)!r}):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-from casmi.chem import metric_key
-from casmi.e2s.kpack import PackedSpectra
-from casmi.molstore import Heavy3CutMolStore, mol_cache
-from casmi.v33.serve_pipeline import (
-    load_joint_v33_checkpoint,
-    rank_joint_predictions_top_k,
-    resolve_serve_amp_dtype,
-    score_joint_bags_v33,
-)
-from scripts.v33.eval_joint_v33_panel import (
-    DEFAULT_V32_ROWS, bind_issued_keys, list_bag_shards, load_bags_and_meta, run_joint_inference,
-)
-
-chosen_init = {chosen_init!r}
-chosen_uids = {{u for u, _ in chosen_init}}
-eval_bags_dir = Path({str(eval_bags_dir)!r})
-dataset_dir = Path({str(dataset_dir)!r})
-amp_dtype_name = {amp_dtype_name!r}
-
-all_bags, all_metas = load_bags_and_meta(list_bag_shards([eval_bags_dir]))
-eval_bag_map = {{}}
-for b, m in zip(all_bags, all_metas, strict=True):
-    qid = str(m["query_id"])
-    if qid in chosen_uids:
-        if qid in eval_bag_map:
-            raise ValueError("Duplicate query in evaluation bags")
-        eval_bag_map[qid] = (b, m)
-
-if eval_bag_map.keys() != chosen_uids:
-    raise ValueError("Missing requested evaluation bags")
-chosen = chosen_init
-eval_bags_30 = [eval_bag_map[u][0] for u, _ in chosen]
-eval_metas_30 = [eval_bag_map[u][1] for u, _ in chosen]
-del all_bags, all_metas, eval_bag_map
-
-dev = torch.device("cuda")
-amp_dt = resolve_serve_amp_dtype(amp_dtype_name, dev)
-eval_spectra = PackedSpectra.load(eval_bags_dir / "spectra")
-ms = Heavy3CutMolStore(mol_cache())
-
-model, _adducts, _ = load_joint_v33_checkpoint(
-    dataset_dir / "joint_v33.pt", device=dev, min_k_total=640, fast_eval_kernels=True
-)
-
-if any(len(b.cand_mc_rows) > model.joint_cfg.k_total for b in eval_bags_30):
-    raise ValueError("Parity requires full slates")
-# Reference inference uses the panel model with its unaccelerated training numerics.
-# Enable the serving implementation only for the second pass.
-from dataclasses import replace
-serve_cfg = model.joint_cfg
-model.joint_cfg = replace(serve_cfg, fast_eval_kernels=False)
-eval_df = run_joint_inference(
-    model, eval_bags_30, eval_metas_30, ms, eval_spectra, batch_size=1,
-    use_bf16=resolve_serve_amp_dtype("auto", dev) == torch.bfloat16,
-)
-model.joint_cfg = serve_cfg
-
-key_map = {str(issued_keys) if issued_keys is not None else None!r} or DEFAULT_V32_ROWS
-key_rows = (
-    pl.scan_parquet(key_map)
-    .select("uid", "metric_key", "smiles", "mk")
-    .filter(pl.col("uid").is_in(list(chosen_uids)))
-    .collect()
-)
-eval_df = bind_issued_keys(eval_df, key_rows)
-eval_top25 = {{}}
-eval_all_mks = {{}}
-for uid, _grp in chosen:
-    g = eval_df.filter(pl.col("qid") == uid)
-    mks = g["issued_key"].to_list()
-    lt = g["ll_total"].to_numpy().astype(np.float64)
-    lp = g["ll_phys"].to_numpy().astype(np.float64)
-    if not np.isfinite(lt).all() or not np.isfinite(lp).all():
-        raise ValueError(f"Non-finite reference scores for {{uid}}")
-    eval_all_mks[uid] = sorted(set(mks))
-    order = sorted(range(len(mks)), key=lambda i: (-float(lt[i]), -float(lp[i]), mks[i]))
-    seen_e = set()
-    top25_e = []
-    for idx in order:
-        if mks[idx] not in seen_e:
-            seen_e.add(mks[idx])
-            top25_e.append(mks[idx])
-            if len(top25_e) == 25:
-                break
-    eval_top25[uid] = top25_e
-
-serve_same_outs, _ = score_joint_bags_v33(
-    model,
-    eval_bags_30,
-    ms,
-    eval_spectra,
-    batch_size=1,
-    amp_dtype=amp_dt,
-    strict_no_failsafe=True,
-)
-same_slate_ov25 = []
-same_slate_top1 = []
-same_slate_max_abs_diff = 0.0
-for (uid, _grp), meta_u, s_out in zip(chosen, eval_metas_30, serve_same_outs, strict=True):
-    assert s_out is not None
-    g = eval_df.filter(pl.col("qid") == uid)
-    if g["metric_key"].to_list() != list(meta_u["metric_keys"]) or g["smiles"].to_list() != list(meta_u["smiles"]):
-        raise ValueError(f"Eval metadata misalignment for {{uid}}")
-    cands_u = g.select("smiles", pl.col("issued_key").alias("metric_key")).to_dicts()
-    smi_to_mk = dict(g.select("smiles", "issued_key").iter_rows())
-    def issued(s):
-        return smi_to_mk.get(s) or metric_key(s)
-    top_smis = rank_joint_predictions_top_k(cands_u, s_out["ll_total"], s_out["ll_phys"], top_k=25, mk_fn=issued)
-    s25 = [issued(s) for s in top_smis]
-    e25 = eval_top25[uid]
-    same_slate_ov25.append(len(set(e25) & set(s25)) / 25.0)
-    same_slate_top1.append(1.0 if (e25 and s25 and e25[0] == s25[0]) else 0.0)
-    diff = np.abs(s_out["ll_total"] - g["ll_total"].to_numpy())
-    same_slate_max_abs_diff = max(same_slate_max_abs_diff, float(diff.max()))
-
-payload = {{
-    "chosen": chosen,
-    "eval_top25": eval_top25,
-    "eval_all_mks": eval_all_mks,
-    "same_slate_ov25": same_slate_ov25,
-    "same_slate_top1": same_slate_top1,
-    "same_slate_max_abs_diff": same_slate_max_abs_diff,
-}}
-Path({str(same_slate_json)!r}).write_text(json.dumps(payload), encoding="utf-8")
-"""
-    res_3a = subprocess.run([python_bin, "-c", step3a_script], text=True, capture_output=True)
-    if res_3a.returncode != 0:
-        raise RuntimeError(
-            f"Rule-4 30q Step (3a) failed (rc={res_3a.returncode}):\nSTDOUT:\n{res_3a.stdout[-3000:]}\nSTDERR:\n{res_3a.stderr[-3000:]}"
-        )
-    s3a = json.loads(same_slate_json.read_text(encoding="utf-8"))
-    chosen: list[tuple[str, str]] = [(str(u), str(g)) for u, g in s3a["chosen"]]
-    eval_top25: dict[str, list[str]] = s3a["eval_top25"]
-    eval_all_mks_map: dict[str, list[str]] = s3a["eval_all_mks"]
-    same_slate_ov25: list[float] = [float(x) for x in s3a["same_slate_ov25"]]
-    same_slate_top1: list[float] = [float(x) for x in s3a["same_slate_top1"]]
-    same_slate_max_abs_diff = float(s3a["same_slate_max_abs_diff"])
-
-    # --- (3b) Full Raw-Parquet End-to-End Serve vs Eval-Panel (with exact Reflib.eval_exclusions!) ---
-    sub_csv = p_dir / "serve_sub.csv"
-    rep_json = p_dir / "serve_report.json"
-
-    runner_path = dataset_dir / "run_v33_serve.py"
-    cli = _v33_cli_args(
-        dataset_dir,
-        templates_store,
-        data_root,
-        raw_pq,
-        sub_csv,
-        rep_json,
-        workers=2,
-        amp_dtype=amp_dtype_name,
-        pin_ppm_cal=True,
-        disable_alt_hyps=False,
+    # No joint scoring or ranking in this child. It operates on raw inputs and the real Pass-1 checkpoint.
+    export = p_dir / "export"
+    _run_replay_runner(
+        python_bin, _WT_ROOT / "src", _WT_ROOT / "scripts/kaggle/run_v33_serve.py",
+        runner_args("assembly") + ["--export-slates", str(export)], p_dir / "builder",
     )
-    bootstrap = f"""
-import importlib.util, json, os, random, sys
-from pathlib import Path
-import numpy as np
-import torch
+    assembly = json.loads((p_dir / "assembly.json").read_text())
+    if not assembly["assembly_only"] or assembly["output_csv"] is not None or (p_dir / "assembly.csv").exists():
+        raise ValueError("Stage-6 export unexpectedly produced a submission")
 
-random.seed({FIXED_SEED})
-np.random.seed({FIXED_SEED})
-torch.manual_seed({FIXED_SEED})
-if torch.cuda.is_available():
-    torch.cuda.manual_seed_all({FIXED_SEED})
+    def score(tag: str, inputs: list[str]) -> dict[str, Any]:
+        dest = p_dir / tag
+        command = [
+            python_bin, str(_WT_ROOT / "scripts/kaggle/score_v33_slates.py"),
+            "--joint-ckpt", str(dataset_dir / "joint_v33.pt"), "--output-dir", str(dest),
+            "--amp-dtype", amp_dtype_name, "--check-serving", *inputs,
+        ]
+        env = dict(os.environ, CASMI_SRC=str(_WT_ROOT / "src"), PYTHONPATH=str(_WT_ROOT / "src"))
+        _run_replay_child(command, p_dir / f"{tag}.log", env=env)
+        return json.loads((dest / "summary.json").read_text())
 
-z = {str(zip_extract_dir)!r}
-sys.path = [p for p in sys.path if '/src' not in p and '.worktrees' not in p]
-sys.path.insert(0, z)
-import casmi
-assert os.path.realpath(casmi.__file__).startswith(os.path.realpath(z)), f"LEAKED: {{casmi.__file__}}"
+    offline = score("offline", ["--export-dir", str(export)])
+    receipt_bytes = (export / "receipt.json").read_bytes()
+    if offline["receipt_sha256"] != hashlib.sha256(receipt_bytes).hexdigest():
+        raise ValueError("Scored receipt differs from export")
+    exported = json.loads(receipt_bytes)
 
-mask_map = json.loads(Path({str(mask_map_json)!r}).read_text(encoding="utf-8"))
-def _exclude(bag, r_scans):
-    return np.asarray(mask_map[str(bag.molecule_id)], dtype=np.int64)
-
-runner_path = {str(runner_path)!r}
-spec = importlib.util.spec_from_file_location("_v33_runner", runner_path)
-mod = importlib.util.module_from_spec(spec)
-sys.modules["_v33_runner"] = mod
-spec.loader.exec_module(mod)
-sys.exit(mod.main({cli!r}, reflib_exclude_fn=_exclude))
-"""
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(zip_extract_dir)
-    env["CASMI_SRC"] = str(zip_extract_dir)
-    env["CASMI_CACHE_ROOT"] = str(p_dir / "cache")
-    env["CASMI_RERUN_FAILSAFE"] = "0"
-
-    t0 = time.perf_counter()
-    res = subprocess.run([python_bin, "-I", "-c", bootstrap], env=env, text=True, capture_output=True)
-    serve_wall_s = time.perf_counter() - t0
-    if res.returncode != 0:
-        raise RuntimeError(
-            f"Rule-4 30q raw serve failed (rc={res.returncode}):\nSTDOUT:\n{res.stdout[-3000:]}\nSTDERR:\n{res.stderr[-3000:]}"
-        )
-    serve_rep = json.loads(rep_json.read_text(encoding="utf-8"))
-
-    serve_top25: dict[str, list[str]] = {}
-    mk_cache: dict[str, str] = {}
-    with sub_csv.open("r", encoding="utf-8", newline="") as fh:
-        for r in csv.DictReader(fh):
-            uid = str(r["molecule_id"]).strip()
-            parts = [p.strip() for p in str(r["smiles"]).split(";") if p.strip()]
-            mks = []
-            for s in parts[:25]:
-                if s not in mk_cache:
-                    mk_cache[s] = (metric_key(s) or "")[:14]
-                mks.append(mk_cache[s])
-            serve_top25[uid] = mks
-
-    if set(serve_top25) != {u for u, _ in chosen}:
-        raise ValueError("Served query IDs differ from requested roster")
+    # This fresh packaged runner never receives the export path, scores, historical bags or answer keys.
+    raw_digest_path = p_dir / "raw_digests.json"
+    serve_wall_s = _run_replay_runner(
+        python_bin, zip_extract_dir, dataset_dir / "run_v33_serve.py",
+        runner_args("serve") + ["--slate-digests", str(raw_digest_path)], p_dir / "raw",
+    )
+    serve_rep = json.loads((p_dir / "serve.json").read_text())
+    semantic = _semantic_parity(chosen, exported, json.loads(raw_digest_path.read_text()))
+    sub_csv = p_dir / "serve.csv"
     valid = validate_submission_csv(sub_csv, expected_n_bags=len(chosen))
-    per_group_same, same_pass = _parity_by_group(chosen, same_slate_ov25, same_slate_top1)
-    overlap = []
-    top1 = []
-    per_query: list[dict[str, Any]] = []
-    for uid, grp in chosen:
-        e25 = eval_top25[uid]
-        s25 = serve_top25.get(uid, [])
-        ov25 = len(set(e25) & set(s25)) / 25.0
-        top1_eq = 1.0 if (e25 and s25 and e25[0] == s25[0]) else 0.0
-        overlap.append(ov25)
-        top1.append(top1_eq)
-        # Diagnose any missing eval top-25 keys vs full eval candidate set
-        eval_all_mks = set(eval_all_mks_map.get(uid, []))
-        s25_in_eval_slate = sum(1 for k in s25 if k in eval_all_mks)
-        per_query.append(
-            {
-                "uid": uid,
-                "group": grp,
-                "top25_overlap": round(ov25, 4),
-                "top1_match": bool(top1_eq > 0.5),
-                "serve_top25_in_eval_slate": int(s25_in_eval_slate),
-            }
-        )
+    served: dict[str, list[str]] = {}
+    mk_cache: dict[str, str] = {}
+    with sub_csv.open(newline="") as stream:
+        for row in csv.DictReader(stream):
+            uid = row["molecule_id"].strip()
+            if uid in served:
+                raise ValueError("Repeated submission query")
+            served[uid] = []
+            for smi in row["smiles"].split(";"):
+                smi = smi.strip()
+                if smi not in mk_cache:
+                    mk_cache[smi] = (metric_key(smi) or "")[:14]
+                served[uid].append(mk_cache[smi])
 
-    by_group, raw_pass = _parity_by_group(chosen, overlap, top1)
-    raw_pass = (
-        raw_pass and valid["passed"] and serve_rep["n_queries"] == len(chosen)
-        and serve_rep["n_fallbacks"] == serve_rep["n_fp32_fallbacks"] == serve_rep["n_deadline_skips"] == 0
+    same, raw = _ranking_parity(chosen, offline["checks"], served)
+    complete = all(
+        report["n_queries"] == len(chosen) and not report["errors"]
+        and report["n_fallbacks"] == report["n_fp32_fallbacks"] == report["n_deadline_skips"] == 0
+        for report in (assembly, serve_rep)
     )
-    mean_raw_ov25 = float(np.mean(overlap))
-    mean_same_ov25 = float(np.mean(same_slate_ov25)) if same_slate_ov25 else 0.0
+    raw.update(
+        serve_wall_s=round(serve_wall_s, 2), serve_report=serve_rep, validation=valid,
+        passed=raw["passed"] and valid["passed"] and semantic["passed"] and complete and not serve_rep["assembly_only"],
+    )
 
+    # Historical scoring is isolated even from the offline production scorer. Keep its original
+    # same-slate threshold. Its raw overlap diagnoses how much policy changed since Forward-v8.
+    historical_args = ["--historical-bags", str(eval_bags_dir), "--historical-uids", *[u for u, _ in chosen]]
+    if issued_keys is not None:
+        historical_args += ["--historical-keys", str(issued_keys)]
+    historical = score("historical", historical_args)
+    legacy_same, legacy_raw = _ranking_parity(chosen, historical["checks"], served)
     return {
-        "n_queries": len(chosen),
-        "same_slate_scorer_parity": {
-            "mean_top25_overlap": round(mean_same_ov25, 4),
-            "top1_agreement": round(float(np.mean(same_slate_top1)), 4) if same_slate_top1 else 0.0,
-            "max_abs_diff_ll_total": round(float(same_slate_max_abs_diff), 6),
-            "by_group": per_group_same,
-            "passed": same_pass,
-        },
-        "raw_e2e_parity": {
-            "serve_wall_s": round(serve_wall_s, 2),
-            "mean_top25_overlap": round(mean_raw_ov25, 4),
-            "by_group": by_group,
-            "per_query": per_query,
-            "serve_report": serve_rep,
-            "validation": valid,
-            "passed": raw_pass,
-        },
-        "passed": same_pass and raw_pass,
+        "n_queries": len(chosen), "run_dir": str(p_dir), "assembly_report": assembly,
+        "semantic_input_parity": semantic, "same_slate_scorer_parity": same, "raw_e2e_parity": raw,
+        "historical_same_slate_scorer_parity": legacy_same,
+        "historical_raw_diagnostic": legacy_raw,
+        "passed": same["passed"] and raw["passed"] and legacy_same["passed"],
     }
 
 

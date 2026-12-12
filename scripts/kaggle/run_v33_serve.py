@@ -26,6 +26,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 from casmi.c3.brics_synthon import BRICSSynthonIndex
@@ -35,10 +36,12 @@ from casmi.v32.retrieval import CuratedCatalogue, DualSourceAnalogStore, WholeDB
 from casmi.v33.forward_scoring import ReflibV10SketchStore
 from casmi.v33.serve_pipeline import (
     DEFAULT_STAGE_DEADLINE_S,
+    ServeSlateCapture,
     build_joint_v33_from_forward_ckpt,
     load_joint_v33_checkpoint,
     resolve_serve_amp_dtype,
     run_v33_serving,
+    slate_file_sha256,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,6 +53,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--test-parquet", type=Path, default=None)
     p.add_argument("--output-csv", type=Path, default=Path("submission.csv"))
     p.add_argument("--report-json", type=Path, default=None)
+
+    replay = p.add_mutually_exclusive_group()
+    replay.add_argument("--export-slates", type=Path, help="Export unlabelled stage-6 inputs only to a new directory")
+    replay.add_argument("--slate-digests", type=Path, help="Write ordered input hashes during a normal raw rerun")
+    p.add_argument("--reference-exclusions", type=Path, help="Rule-4 numeric reference indices by raw query ID")
 
     # Core v33 joint checkpoint (or Forward-v10 init for dry/verification runs)
     p.add_argument("--joint-ckpt", type=Path, default=None, help="Path to JointForwardPairformerV33 checkpoint (.pt)")
@@ -137,6 +145,18 @@ def _load_isorefine_runner(ckpt: Path | None, trunk_ckpt: Path | None, *, device
     return IsoRefineServeRunner.load(ckpt, specuni_ckpt_path=trunk_ckpt, device=device)
 
 
+def _read_exclusions(path: Path, uids: list[str], n_spec: int) -> dict[str, np.ndarray]:
+    masks = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(masks, dict) or set(masks) != set(uids) or len(masks) != len(uids):
+        raise ValueError("Reference masks and raw query roster differ")
+    for uid, ids in masks.items():
+        if not isinstance(ids, list) or any(type(i) is not int or i < 0 or i >= n_spec for i in ids):
+            raise ValueError(f"{uid}: expected integer reference indices in range")
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"{uid}: repeated reference index")
+    return {uid: np.asarray(ids, dtype=np.int64) for uid, ids in masks.items()}
+
+
 def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args = build_parser().parse_args(argv)
@@ -151,6 +171,23 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
     bags = load_test_bags(test_pq, max_queries=args.max_queries)
     logger.info("Loaded %d sanitized query bags from %s", len(bags), test_pq)
 
+    capture = None
+    if args.export_slates is not None or args.slate_digests is not None:
+        if (args.joint_ckpt is None or not args.joint_ckpt.is_file() or args.no_ema
+                or not args.strict_no_failsafe or not args.pin_ppm_cal or args.mol_store is not None
+                or reflib_exclude_fn is not None):
+            raise ValueError("Replay requires a joint checkpoint, default EMA, strict pinned ppm and a fresh store")
+        skip = {"export_slates", "slate_digests", "output_csv", "report_json", "input_dir",
+                "test_parquet", "joint_ckpt", "reference_exclusions"}
+        capture = ServeSlateCapture(
+            export_dir=args.export_slates, digest_path=args.slate_digests,
+            provenance={
+                "test_sha256": slate_file_sha256(test_pq),
+                "checkpoint_sha256": slate_file_sha256(args.joint_ckpt),
+                "exclusions_sha256": slate_file_sha256(args.reference_exclusions) if args.reference_exclusions else None,
+                "policy": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items() if k not in skip},
+            },
+        )
     min_k = int(args.max_candidates) + max(0, int(args.isorefine_max_candidates))
     if args.joint_ckpt is not None and args.joint_ckpt.is_file():
         joint_model, adducts, ckpt_meta = load_joint_v33_checkpoint(
@@ -181,6 +218,15 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         a1_priors_path=args.a1_priors,
     )
     reflib = _load_reflib_v2(args.reflib_v2)
+    if args.reference_exclusions is not None:
+        if reflib_exclude_fn is not None or reflib is None or capture is None:
+            raise ValueError("Rule-4 reference masks require a library, one mask source and replay mode")
+        masks = _read_exclusions(args.reference_exclusions, [b.molecule_id for b in bags], reflib.n_spec)
+
+        def _exclude(bag, scans):
+            return masks[bag.molecule_id]
+
+        reflib_exclude_fn = _exclude
     if reflib_exclude_fn is not None and reflib is None:
         raise ValueError("Masked replay requires the reference library")
     sketch_store = (
@@ -242,6 +288,7 @@ def main(argv: Sequence[str] | None = None, *, reflib_exclude_fn: Callable | Non
         amp_dtype=amp_dtype,
         stage_deadline_s=args.stage_deadline_s,
         strict_no_failsafe=args.strict_no_failsafe,
+        slate_capture=capture,
     )
     report["checkpoint_meta"] = ckpt_meta
     if args.report_json is not None:
