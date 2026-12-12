@@ -6041,3 +6041,23 @@ These supplements describe the same outputs as any earlier inline entries with i
 | `discovery_mass_live_20261212/` | 11,151,606 | 845 historical acquisition groups with m/z overlays and 123,177 positions | `mass_live_inputs and mass_live → mass_live_grade` |
 | `discovery_raw_gate_20261212/` | 44,043 | 18,038 selected receiver bags and 845 historically exposed acquisition groups | `raw_gate, raw_gate_shift, raw_gate_center → opt-reach audit` |
 | `discovery_prefix_coverage_20261212/` | 1,390,957 | 1,470 Structure cases, coverage of two ranked prefixes and calibrated policies | `prefix_coverage → prefix_bound and opt-decision audit` |
+
+### Held-family ion and site comparisons
+
+All paths below are under `data/tmp/`. Candidate ordinals and the role, measurement and checkpoint pins in each receipt are part of the key. These are development products.
+
+| Directory | Bytes | Rows and scope | Builder → consumers |
+|---|---:|---|---|
+| `discovery_rel_ions_20261212/` | 550,690,159 | 70,902 FIT and 18,038 receiver, up to 96 intact tuples | rel_ions_issue → rel_reader_data, rel_live, analog_memory |
+| `discovery_rel_bank_20261212/` | 14,838,632,287 | 12,878,597 new representatives, 18,957,197 shared, 69,112 witnesses | rel_bank_issue, rel_bank_witness → rel_bank, rel_issue |
+| `discovery_rel_oof_20261212/` | 800,632,994 | Two disjoint family-complement fits routing 70,902 queries | rel_oof, rel_oof_train → rel_issue_oof |
+| `discovery_rel_issue_20261212/` | 1,535,398,495 | 360,990,403 FIT scores, 11,098,728 kept FIT and receiver positions | rel_issue_oof, rel_issue → rel_issue_grade, rel_reader_data |
+| `discovery_rel_sites_20261212/` | 3,135,291,974 | 6,079,775 FIT and 1,966,450 receiver graphs including pad, with indices | rel_site_inputs → rel_reader_data |
+| `discovery_rel_reader_20261212/` | 78,779,386 | Three full 12-pass fits, 70,902 decisions and five 18,038-query score rows | rel_reader_fit, rel_reader_issue → rel_reader_grade, rel_switch, rel_live |
+| `discovery_rel_reader_grade_20261212/` | 804,316 | All 18,038 and conditional exposure tests | rel_reader_grade → rel_reader_contact |
+| `discovery_rel_switch_20261212/` | 28,229,922 | Three 18,038 × 128 rows with 12,750 exchanges | rel_switch → rel_switch_grade |
+| `discovery_rel_live_20261212/` | 21,423,217 | 845 exposed, 2,053 scans, 34,615 slots, 430 extra drawings, five rankings | rel_live_inputs, rel_live_shift, rel_live_vocabulary → rel_live, rel_live_grade |
+| `discovery_rel_live_swap_20261212/` | 210,686 | 646 exchanges and 199 unchanged controls on 34,615 scores | rel_live_swap → rel_live_swap_grade |
+| `discovery_rel_sites_wide_20261212/` | 2,623,395 | 4,739 expanded graphs, 34,615 scores and 845 nulls | rel_sites_wide → rel_sites_wide_issue, rel_sites_wide_grade |
+| `discovery_rel_completion_20261212/` | 947,315,777 | 1,470 owners × three equal 1,378,003-position policies, 569,935 additional graphs | rel_completion_caps, rel_completion_issue, rel_completion_prices → rel_completion_grade |
+| `discovery_rel_completion_density_20261212/` | 18,878,348 | 1,704,040 distinct drawings across original and conditioned policies | rel_completion_density → rel_completion_density_grade |
