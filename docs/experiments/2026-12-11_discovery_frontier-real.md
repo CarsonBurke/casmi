@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: frontier-real
-status: planned
-result: unknown
+status: completed
+result: "Family-excluded TRAIN fold 0, true CHNO inventory through 14 heavy atoms, 79 owners. Learned unseeded trajectories reached 2 exact and 4 skeletons from 0 initial hits. Prior and spectral both 1 exact at 25. Separately 34 targets met the 25th prior score."
 topics: generation, writer, training-recipe, dev-panels, shortcut-leakage
 code: scripts/discovery/frontier_real.py, scripts/discovery/frontier_real_search.py, tests/test_frontier_real.py
 ---
@@ -39,3 +39,42 @@ Profile one deterministic teacher-only slice at sizes spanning the deployment ra
 ### 2026-12-11 · Profile details and fixed regularization
 
 37946 passed twelve fixture tests in 6.16s including compilation, .22 GB anonymous. Reduced the exact atom-star table from int32 to int16 (715 classes) after Numba refused to cache the larger constant. Measure 512 evenly spaced teacher positions, then the first teacher formula at each size 9–14, full trajectory budget, without reading outcomes. Fix the pairwise sum-loss L2 penalty at 32 and checkpoint the six teacher perturbations at attempts 1, 2, 4, 8, 16, 32. Condition the local adaptation penalty around the global solution with mean-one squared cosine weights over 256 teacher neighbors. Define aromatic refinements by choosing a matching of doubled aromatic bonds to satisfy local labelled H and neutral valence. At fitting use the first feasible form. At grade count any such form. Literal and skeleton outcomes remain separate.
+
+### 2026-12-11 · Before issuance
+
+37955 projected 10,171 allowed teacher inventories. Of 512 profile rows, 510 were supported and 2 fell outside the neutral contract. Training produced 2,643 nonzero contrasts and 125,509 sparse terms. Draw time was .045–.058 CPU-s per inventory, plus .022–.030 CPU-s for both certificate passes. Total 4.20 CPU-s, .537 GiB process RSS, .24 GB anonymous. Advise random store pages and release every 512 rows in final fitting. 37963 passed 15/15 fixtures in 1.19s with .12 GB anonymous, including orientation, charge, aromatic matching, neutral support and gradient sign. The pair of neighbors at an angle contributes once for each central atom. Their shortest path can be shorter than two when in a triangle.
+
+Issue via `scripts/host/cpujob --mem 4G --threads 2 --name frontier-real-issue --time-limit 67s -- env CUDA_VISIBLE_DEVICES='' OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 POLARS_MAX_THREADS=2 .venv/bin/python -m scripts.discovery.frontier_real_issue`. Revised minimum 5.5 CPU-s for projection and generation, forecast 9–35 CPU-s (.0098 CPU-h), RSS 1.4 GiB. Freeze draws, both orderings, all input and producer hashes in `data/tmp/frontier_real_20261211/`. Fit teacher graph features in store-row order and break any tied energies by lexicographic certificate. No identity fields enter the learner. Formula-level generation is shared and each physical owner receives a separate adaptation. Judge via independent consumer of receipt SHA. Compute all owner-weighted 95% family cluster bootstrap intervals over 4,096 fixed draws. For uniform-order expectation allow multiple eligible hits per metric.
+
+### 2026-12-11 · Frozen draws, pre-grade diagnostic
+
+37966 issued receipt `bb3c2b676a02d0111d07bd47f3ddf2054177ee9ad2b38cabf803e7e8f6604124` and payload `fecc4fdfd1ca1747110931181fa430c76fa0c17d578336a78e39fffe951c3a89`. Training used 10,143 of 10,171 small teacher graphs and 53,089 nonzero pair contrasts. All 31,232 initializations succeeded. There were 31,207 unique starting graphs and 30,310 distinct optimized graphs summed across 61 formulas, with 759,731 accepted moves. Sampled 10.73 CPU-s, .875 GiB process RSS and .28 GB queue-reported anonymous. The latter is sampled, so rely on process RSS for peak.
+
+Before any receiver label grade, add a diagnostic scoring the exact compatible target against the prior's frozen top 1/5/25 thresholds **only in the external grader**. This quantifies search failures still recoverable under that energy without crediting any hypothetical draw. Predict ≥15 of 79 owners have a feasible target at least as highly scored as their 25th issued candidate. For this diagnostic recover a single prior vector from its exact teacher fit and verify all 30,310 generated candidate ranks against their signed order before reading receiver graphs. Save the vector for reuse. The issuer saved ranks only, so one teacher replay is needed. No trajectory, spectral fit or candidate reissuance. Revised grade budget 2 CPUs 3G cap 45s, minimum 3 CPU-s and .54 GiB, forecast 4–15 CPU-s (.0042 CPU-h) and .95 GiB RSS. Use 4,096 cluster draws from the fixed family set. No per-owner identifying graph examples or tuning against this grade.
+
+### 2026-12-11 · Grade
+
+37967 passed 17 fixtures in 1.15 s and .12 GB anonymous. 37968 used 3.20 CPU-s, .610 GiB process RSS and .28 GB anonymous. [The grade](../../scripts/discovery/frontier_real_grade.py) recovered the teacher weights, verified the complete issued prior order on every receiving slate, and only then opened receiving graph rows. [Issued data](../../scripts/discovery/frontier_real_issue.py) and aggregate evidence are 2.4 MiB in `data/tmp/frontier_real_20261211/`. The checkpoint SHA is `1893a8c3622ccbf08266be9dc6e1340127579c2020afb3b546bdd6144593d5b1` and the aggregate grade SHA is `a7806d7c74743619e900e424d094dc91a9a52f95fbd9f3b228a648eb34c52863`. The grade entry point is `scripts.discovery.frontier_real_grade` with the CPUjob envelope above. Both issuance and grading reject overwriting a release.
+
+**The answer was usually outside the generated support.** Of the 79 physical owners in 53 TRAIN families, 78 allowed a matching neutral, connected integer drawing, 2 had a matching issued graph and 1 received a top-25 match. Every enrolled owner remains in these totals. Learned ordering gained .897 expected hits over a uniform permutation at 25, an owner hit-rate difference of +.0114 with 95% family bootstrap interval [−.0017, +.0400]. Skill in the ordering is poorly identified with just two reached owners. Spectral adaptation changed 17 top candidates but changed none of the reported hit totals. There were no hits at 1 or 5.
+
+| Label | Initial coverage | Optimized coverage | 95% family interval on optimized rate | Uniform expected @25 | Prior @25 | Spectral @25 |
+|---|---:|---:|---:|---:|---:|---:|
+| Literal drawing | 0 | 2 | [0, .0667] | .1033 | 1 | 1 |
+| Allow aromatic assignments | 0 | 2 | [0, .0667] | .1033 | 1 | 1 |
+| Element skeleton | 0 | 4 | [.0112, .1081] | .2009 | 1 | 1 |
+
+The external target check evaluates an answer's highest compatible prior score against the thresholds already on its slate, with ties accepted. It confers **zero** recovered hits. At 1, 5 and 25 respectively, 4, 16 and 34 of 79 targets passed. The corresponding owner fractions had family intervals [.0115, .1035], [.0977, .3253] and [.2941, .5634]. Even a supplied exact answer would fall below the 25th score on 44 of 78 supported owners. Simultaneously, at least 32 compatible answers at or above the existing 25th score never appeared in the issued pool. Improved search can raise those thresholds as competing structures arrive. This diagnostic is neither a bound on future measured top-25 hits nor evidence of calibrated probabilities.
+
+| Heavy atoms | Owners | State supported | Literal issued | Skeleton issued | Literal prior @25 | External target reaches prior threshold @25 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 9 | 3 | 3 | 0 | 0 | 0 | 1 |
+| 10 | 4 | 4 | 1 | 1 | 0 | 1 |
+| 11 | 13 | 12 | 1 | 1 | 1 | 1 |
+| 12 | 14 | 14 | 0 | 1 | 0 | 6 |
+| 13 | 17 | 17 | 0 | 0 | 0 | 9 |
+| 14 | 28 | 28 | 0 | 1 | 0 | 16 |
+
+**Failure locus.** [The learned score](../../scripts/discovery/frontier_real_model.py) discriminates local perturbations of known structures. [The search](../../scripts/discovery/frontier_real_search.py) starts from random connected trees with extra bond units. It must discover many mutually consistent local neighborhoods under a short chain of single transfers and two-edge switches. Fitting to a local perturbation distribution does not train against the high-scoring extrema of that search. The increase in the fraction passing the prior score check with larger sizes can also arise from weak sampled competitors. A useful next comparison would construct neighborhoods jointly under reciprocal bond-type and inventory constraints and train against fresh hard negatives from the same search. Assess on a new predeclared role before using this idea as an improvement. The observed cohort remains a descriptive development diagnostic.
+
+No reference molecule was inserted into a scored list. All spectra, fit graphs and aggregate outcomes came from approved TRAIN roles. The supplied formula, small inventories, neutral valence restriction, aromatic matching and finite trajectories limit inference. A hit here does not establish metric-key identity or a public-score improvement. There was no production change, submission or protected read.

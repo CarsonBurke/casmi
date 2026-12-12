@@ -1,0 +1,26 @@
+---
+date: 2026-12-11
+line: discovery
+arm: rank-capacity
+status: running
+result: unknown
+topics: eval-protocol, neural-ranker, shortlist, decision-layer-2q
+code: scripts/discovery/rank_capacity*.py
+scratch: data/tmp/discovery_rank_capacity_20261211/
+---
+
+## 2026-12-11: rank-capacity (discovery)
+
+### 2026-12-11 · Registration before reading development labels
+
+Records search for rank-capacity, linear incompatibility, rival-ceiling, toy-observe and common-choice located [37849](2026-12-11_discovery_rival-ceiling.md), [toy-observe](2026-11-19_legacy_toy-observe.md), [the model](2026-12-11_discovery_common-choice.md) and [the external grade](2026-12-11_discovery_common-choice-grade.md). No such certificate test on the common-choice design. The conditional model scored .786987 on 839 library-held owners. It sees 29 coordinates per candidate, including relative scores, source terms and comparative votes. Can a single vector of coefficients, chosen even with these owners' answers, rank every retained target strictly above all its rivals? How much of the remaining loss can be certified, and what observations could break the conflicts?
+
+Freeze the external 37958 receipt 3fc2351b, trainer bd115aba and signed projection. Verify the complete numerical design before obtaining outcomes through the existing development judge's ledger interface. Use only refit 839 labels and held-library prices. Reproduce the exact paid order hash and expected canonical RR@25 for conditional v8. Never call the judge's run or fit functions. All 52 misses stay at zero. Preserve the original fixed fallback. No other panel, reserve, H2, GPU, new predictions for evaluation, identity outputs or coefficient exports. Single aggregate release under the original .85 member / .15 masked weighting, conditional on reused development. A global vector differs from eight library-specific held prices. No extrapolation or claim about the true Bayes limit.
+
+Measure exact ties of feature vectors and the losses even a per-owner linear oracle must incur. For every retained movable answer test strict feasibility against its slate by numerical linear programming, independently verifying feasible witnesses. For infeasibility accept only exact certificates. A positive linear combination of true-minus-rival vectors equal to zero forces at least one nonpositive margin. Verify this equality on the stored binary64 coordinates as exact dyadic rationals. Separately allow the model's monotonicity restrictions on columns 0, 1, 3 and 5. Strict feasibility with the original weak sign restrictions is equivalent to strict positivity on those columns after perturbation and rescaling. Keep the unrestricted bound primary.
+
+Seek cross-owner contradictions using the original answer-rival pairs. Start with same-formula and same-origin pairs and include the whole design. Include the 31 writer-only owners and the member population separately where feasible. Use aggregate counts of certificates within one receiving library to distinguish conflicts across domains. Explore under bounded solver effort. Normalize only for locating candidate dependencies. Count the support of exact certificates and pack them fractionally without double counting. For m nonpositive rival margins, canonical tie expectation cannot exceed the mean reciprocal rank over positions 1 through m+1, with zeros beyond 25. Allocate the corresponding loss conservatively across overlapping conflicts. Treat a failed search as inconclusive. Report which classes of additional shared offsets leave a certificate intact and whether differences in extra nonlinear combinations would break individual witnesses. Resolving one witness does not imply global feasibility.
+
+Complement the upper bound with achievable in-sample scores. Use a temporary single vector optimized on the same panel or drawn from an existing fitted coefficient set and improve its ranking utility with bounded coordinate moves. Check the actual tie-aware metric after every accepted update. Report only scalar utilities. This is a label-assisted capacity witness, never a deployable fit. No model selection or transfer claim. Predict at least 95% of retained answers individually admit a strict linear ordering, fewer than ten exact target aliases, and enough contradictions to force at least five global errors even with perfect tuning. Predict a global in-sample witness above .800 and below .870. The unclosed gap could reflect optimization, limited expressiveness or generalization.
+
+All jobs via cpujob, 2 CPUs maximum, 4G cap, .05 CPU-h cumulative (180 CPU-s) maximum, zero GPU. Single-thread BLAS and HiGHS. Fixture tests one CPU/2G/20s, import floor .7 CPU-s/.2 GiB, forecast 1–5 CPU-s, .45 GiB RSS per pass, allow three passes. Real run 2 CPUs/4G/125s, process budget 103 CPU-s including imports, stop optional certificate search at 78 CPU-s. Estimate 28–87 CPU-s (.0242 CPU-h), 1.5 GiB RSS. Analytic minimum one design replay, one label and held projection, candidate differences and exact dual checks, ~3 CPU-s/.7 GiB based on the 37958 read. Reserve ≤45 CPU-s for numerical verification or correction under the same CPU and memory bounds. Record actual use and no row-level artefacts.

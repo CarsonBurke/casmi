@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: common-choice-grade
-status: planned
-result: unknown
+status: completed
+result: "37958, 839 held libraries. v8 conditional .786987 vs Direct .781177, Δ+.005810 simultaneous 95% [−.003538,+.015158]. Δ+.001168 vs Direct + N, 2/31 exclusive firsts, −1 member first. Additive .788457."
 topics: writer, neural-ranker, forward-model, eval-protocol, metric-key
 code: scripts/discovery/common_choice_grade.py
 scratch: data/tmp/discovery_common_choice_grade_20261211
@@ -34,3 +34,43 @@ The lead owns preregistration and implementation of the new common-choice arms. 
 Register common raw E with signed v8 SHA-256 `fa6c32786fac5e2382060c31311d3e5e04e9f3c33f98c6a604714c54b66cace2` as primary, and v10_48 `0c073975f09571d381103ade8ac6a9c41f97d79c9615b6b53659468ba7d80ab5` as a matched secondary input. Both use the same observed slots and method. Six model policies are physical, neutral, additive, no_physics, conditional and anchor. Anchor uses the common Forward score alone in place of complete log_L_E in the conditional design. No_physics has no common E at all. Require exact score equality of the latter between both builds, then include only once. No assignment of the better variant after reading.
 
 Per split register each new policy against both D and D + canonical N, the conditional model against additive, no_physics, neutral and anchor for each era, all five distinct v8−v10_48 comparisons, and one historical D + N−D. 36 comparisons per split, 72 simultaneous exact per roster. Forecast 60% that v8 beats v10_48, 55% that complete log_L_E beats the isolated anchor with this policy. Interpret any difference as conditional on the two releases, potentially including peak selection, context and numerical differences. One combined grade, no further measurements. Revised CPU estimate 11–39 CPU-s (.011 CPU-h), 1.6 GiB peak RSS and 1.2 GiB anonymous vs ~5 CPU-s and .75 GiB for single historical reconstruction, compact fits and shared family draws, CPUjob 2 CPUs 4G 88s. Extra synthetic coverage for both versions under the original 1 CPU 2G 29s fixture estimate. Run integration checks on the final trainer separately per the original declaration.
+
+### 2026-12-11 · Synthetic checks before authorization
+
+37944 passed all ten independent [judge fixtures](../../tests/test_discovery_common_choice_grade.py) with warnings treated as errors, .818 process CPU-s and .288 GiB peak RSS at the reporting check. These include partially held families, label poisoning, source equality in no_physics, exact ties through the paid cutoff, literal cost accounting, all-zero credit on misses and detection of changed historical controls.
+
+37953 passed the paired [integration test](../../tests/test_discovery_common_choice_grade_integration.py) on 720 synthetic owners and 620 training questions, 719 at 41 slots and one fallback at 25, using model bd115aba. Both designs .763 seconds and 12 fits .264 seconds. 1.86 process CPU-s, .351 GiB peak RSS. The two physical versions preserved identical no_physics outputs even on unsupported canonical slots. No development observations or answers entered either test. The [model study](2026-12-11_discovery_common-choice.md) specifies physical, neutral, anchor, additive, no_physics and conditional. The [judge](../../scripts/discovery/common_choice_grade.py) at 28c13766 and [rank accounting](../../scripts/discovery/common_choice_grade_metrics.py) at 28c46fd7 reproduce control prices and seal the per-split orders. Forecast 12–24 CPU-s based on the observed paired call and historical controls. CPUjob cap 4G / 2 CPUs / 61s, zero GPU. The prior seat count and 72 simultaneous contrasts remain fixed.
+
+### 2026-12-11 · 37958 on the frozen models
+
+The independent grade reproduced both published Direct orders and both 37868 held-library control hashes. Shared cells agreed with 37820 and 37838 within 1e−12. Both physical releases yielded identical no_physics predictions in every fit. The design stayed unchanged through all folds. Across 845 owners, 34,452 of 34,615 slots had canonical evidence. 161 lacked a signed formula. The answer was present on 792 lists, including eight without canonical evidence on the answer. All 53 misses paid zero. Removing the six owners in three known V5-contact families left 787 answers in 839 lists. All 52 remaining misses stayed in the grade.
+
+**Primary.** Eight held libraries with intersecting training families removed, 839 owners, 578 merged families. v8 conditional gained .005810 against Direct, paired 95% [−.000040,+.011042] and simultaneous [−.003538,+.015158]. Against Direct + canonical N it gained .001168 [−.003839,+.005503], simultaneous [−.006672,+.009008]. The observed exact gains are compatible with sampling noise. The same 8,192 paired whole-family draws cover the simultaneous family of 72 exact contrasts in this roster. Other intervals below are pointwise. All condition on the fitted outputs.
+
+| 839 held libraries | Exact | Members 604 | Masked 235 | Masked NP 94 | Shared NP 69 | Writer-only 31 | First / paid among 31 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Direct | .781177 | .812230 | .605206 | .506508 | .574730 | .128873 | 0 / 20 |
+| Direct + N | .785819 | .816486 | .612039 | .512878 | .574730 | .146571 | 0 / 21 |
+| Physical | .476519 | .450914 | .621616 | .445466 | .498268 | .605023 | 16 / 30 |
+| Neutral | .602129 | .575092 | .755340 | .665447 | .766470 | .628755 | 15 / 31 |
+| Additive | .788457 | .817353 | .624713 | .517864 | .575967 | .232907 | 2 / 26 |
+| No common physics | .782975 | .813297 | .611150 | .510873 | .572163 | .150786 | 0 / 23 |
+| Anchor | .787874 | .818035 | .616959 | .512654 | .568990 | .188579 | 1 / 25 |
+| Conditional | .786987 | .814689 | .630009 | .528851 | .591801 | .239284 | 2 / 27 |
+| v10_48 conditional | .784937 | .812388 | .629380 | .524619 | .585082 | .231093 | 2 / 27 |
+
+Against Direct, conditional saved 15 firsts and lost six, with 74 RR gains and 41 losses. On the 31 V5-exclusive answers it had 24 gains and zero losses. Against Direct + N, 59 gains and 38 losses comprised 21/30 on members and 38/8 on masked. Firsts moved +4/−5 on members and +5/−1 on masked. The exact difference decomposes into −.001527 members, +.001835 exclusive writers, +.000752 shared NP and +.000109 remaining masked. Masked Δ+.017969 [.006045,.031928], masked NP +.015973 [.000910,.035656], shared NP +.017071 [−.002790,+.044598]. Exclusive Δ+.092713 [.041034,.153492] on 30 families with 21 gains, one loss and six additional paid answers. Both new exclusive firsts are Enveda. All three exclusive NP questions remained below first, too few for a source-specific interval. Literal RR equalled tie-expected RR for the primary and both controls.
+
+**Mechanism and limitations.** For the 31 exclusive answers, the mean conditional probability assigned to all writer-only offers in each retained menu rose from .034 for Direct + N to .110 for conditional. Answer NLL fell from 5.67 to 4.60, and within-composition RR rose from .19093 to .26371. Mean answer margin against the fixed strongest wrong Direct + N rival rose from −5.04 to −3.79. Only two passed that key. Neutral passed it 23 times, yet only 15 of these answers beat every other key. Its member firsts fell from 459 to 276. The measured evidence can distinguish many exclusive answers on this roster. Fitting the origin and search terms together still discounts them heavily. These scores do not establish whether that discount is appropriate outside this selected list. Holding Enveda-180 out leaves just three exclusive training hits for a fit facing 28 exclusive questions. The three exclusive NP questions provide little evidence on transfer. Menu-conditional NLL omits the outside event and margins across fits need not have a common scale.
+
+Conditional Δ+.004012 [−.000542,+.008389] versus no common physics, −.000887 [−.004600,+.002583] versus anchor, −.001470 [−.003381,+.000719] versus additive, +.002050 [−.003002,+.007743] versus v10_48. Compared to additive the conditional terms recovered .000697 exact from shared NP and .000126 from exclusive answers but cost .002264 on members. Additive gained .007280 against Direct, pointwise [.001103,.012612], simultaneous [−.002489,.017049]. It exchanged four member firsts for four relative to Direct + N. Taking its point estimate as an independent win after comparing arms would overstate the evidence.
+
+| Sensitivity | Direct | Direct + N | Conditional | Δ vs Direct | Simultaneous 95% | Masked | Exclusive firsts |
+|---|---:|---:|---:|---:|---|---:|---:|
+| 839 ordinary | .787857 | .791518 | .795592 | +.007735 | [−.002408,+.017878] | .673638 | 7/31 |
+| 845 libraries | .778125 | .783288 | .784804 | +.006679 | [−.003135,+.016493] | .625560 | 2/32 |
+| 845 ordinary | .787209 | .788765 | .793855 | +.006646 | [−.003699,+.016992] | .666060 | 7/32 |
+
+The primary missed the lead's exclusive-first and member-preservation criteria. The ordinary folds gave a more optimistic impression of transfer. No promotion or leaderboard inference. The full 845 includes the three known contact families. The development observations, upstream training and repeated choices remain exposed even on 839.
+
+**Cost and receipt.** CPUjob 37958 used 11.04 process CPU-s (.00307 CPU-h) and .874 GiB peak RSS. The measured grade scope used 10.30 CPU-s and .701 GiB anonymous. The 4G cap was generous for the shared one-pass design. A similar isolated read should fit 2G. Zero GPU. [Aggregate receipt](../../data/tmp/discovery_common_choice_grade_20261211/receipt.json) is 4,684,358 bytes, SHA-256 `3fc2351ba6ae56b7fae9edd21266969cbae0e67af5f35b3b90d7caeac86da2ea`, trainer `bd115abab225d733c756a56da3f50f466d59fb2bf09f37a4ea98fd791fe76cfe`. All prices, split assignments, policy comparisons and source digests are summarized there. No new candidate offers, per-owner labels or models were issued.
