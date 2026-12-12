@@ -25,3 +25,9 @@ Failure locus: pending
 Complement the selected mixed contest with broad sampled rivals and spectra containing underrepresented chemistry. Joint physical matching at two observations on 136,622 owners.
 
 Failure locus: pending
+
+### 2026-12-12: [Atom nested](../experiments/2026-12-12_discovery_atom-nested.md)
+
+41933/68/69/72 held 4411 strong .78985 full .79839. Conditional .25 W1 +.00051 [−.00047,+.00138], prospective +.00361 [+.00095,+.00651].
+
+Failure locus: comparison. Adding the full new posterior worsens v13. Calibrating the weak contribution by the stronger branch does not establish incremental evidence over preserving contextual embeddings and erasing only the corresponding physical matches.

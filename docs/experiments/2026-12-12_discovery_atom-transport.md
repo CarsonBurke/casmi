@@ -35,3 +35,7 @@ Fixtures CPU 3G 2 CPUs 38s .003 CPU-h 1.2 GiB RSS vs .6 imports. Issue 5G 2 CPUs
 ### 2026-12-12 · 41910 assay fixtures
 
 Three tests passed in 4.03s, 6s queue runtime, .47 GB peak anonymous and 1.77 GB including page cache, 0 GPU-s. Covered padded high scores, outside classes, tied ranks, rank 25 cutoff, paired family errors, missing labels, fixed calibration bins and repeated-owner membership. The signed assay saves the joint and DB128 held scores separately with the role axis. Role 4 completes the withdrawals with 2,592 outside targets omitted from the stopping mixture. Each entry in `heads` is [estimate, family-cluster SE] with a null SE for one family. `joint_minus_*` is transport minus the named control, so negative NLL differences favor transport.
+
+### 2026-12-12 · Shared throughput
+
+41908 first seven passes 129–130s plus validation, then 159, 245, 235, 272s when sharing with 41933. Validation NLL still falling 1.6797→1.6636→1.6391. Allow 4310s elapsed if all 24 passes used, accounting for the shared slowdown for 41933 and subsequent short issuers beside the same device work. Keep all original selection rules.
