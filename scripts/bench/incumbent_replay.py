@@ -503,11 +503,13 @@ def main() -> None:
     reference = digest(args.reference / "manifest.json")
     query_input = bound_queries(args.test)
     if args.phase == "guide" and args.guide_isomers is not None:
+        from casmi import _moved
+
         home = Path(__file__).resolve().parent
         source = home.parents[1] / "src" / "casmi"
         guide_index = {"adapter": digest(home / "incumbent_guide.py"),
-                       "guided": digest(source / "generate/guided.py"),
-                       "fingerprint_bits": digest(source / "fingerprint_bits.py"),
+                       "guided": digest(_moved.package_file("generate/guided.py", source)),
+                       "fingerprint_bits": digest(_moved.package_file("fingerprint_bits.py", source)),
                        "store": digest(args.guide_isomers / "meta.json")}
     else:
         guide_index = None

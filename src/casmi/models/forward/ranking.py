@@ -15,6 +15,7 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi import _moved
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
 from casmi.forward.data import N_PEAK_FEATURES
 from casmi.forward.rag import shape_from
@@ -216,10 +217,10 @@ def main() -> None:
         "selection_history_sha256": sha256(history_path) if history_path.exists() else None,
         "protocol_audit_source_hashes": {name: entry["sha256"] for name, entry in evaluator.manifest["inputs"].items()
                                          if entry["path"].endswith(".py")},
-        "source_hashes": {str(path.relative_to(ROOT)): sha256(path)
-                          for path in [ROOT / "src/casmi" / name for name in (
+        "source_hashes": {f"src/casmi/{name}": sha256(_moved.package_file(name, ROOT / "src/casmi"))
+                          for name in (
                               "forward/model.py", "forward/local.py", "forward/pooling.py", "forward/ranking.py", "forward/train.py",
-                              "forward/data.py", "forward/graph.py", "forward/score.py", "cuda_graph.py", "chem.py")]},
+                              "forward/data.py", "forward/graph.py", "forward/score.py", "cuda_graph.py", "chem.py")},
     }
     metrics["checkpoint_sha256"] = sha256(resolve(args.ckpt))
     metrics["protocol_sha256"] = sha256(resolve(args.manifest))

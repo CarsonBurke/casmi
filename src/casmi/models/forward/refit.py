@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import os
 import shlex
@@ -19,7 +20,7 @@ from types import SimpleNamespace
 import numpy as np
 import polars as pl
 
-from casmi import receipt, usage
+from casmi import _moved, receipt, usage
 from casmi.cache import locked
 from casmi.config import apply_overrides
 from casmi.data import held_panels, mirrors
@@ -276,7 +277,7 @@ def trainer_source() -> dict:
     names = ("casmi.forward.train", "casmi.forward.model", "casmi.forward.data", "casmi.forward.graph",
              "casmi.training", "casmi.cuda_graph", "casmi.checkpoint", "casmi.optim",
              "casmi.kernels.frag_mlp", "casmi.kernels.frag_pool")
-    return {"modules": {name: receipt.file_digest(Path(sys.modules[name].__file__))["sha256"] for name in names},
+    return {"modules": {name: receipt.file_digest(Path(importlib.import_module(name).__file__))["sha256"] for name in names},
             "trainer": receipt.file_digest(Path(trainer.__file__)),
             "runtime": receipt.versions(("numpy", "polars", "torch", "triton"))}
 
@@ -285,7 +286,8 @@ def resident_source() -> dict:
     root = Path(__file__).resolve().parents[2]
     files = ("forward/resident.py", "forward/resident_data.py", "e2s/gpumatch.py", "e2s/kpack.py", "batchbuf.py",
              "molstore.py", "spectra.py", "../../scripts/bench/refit_forward_resident_profile.py")
-    return {name: receipt.file_digest(root / name) for name in files}
+    return {name: receipt.file_digest(root / name if name.startswith("..") else _moved.package_file(name, root))
+            for name in files}
 
 
 def require_resident_admission(fit: Path, resident: Path) -> dict:

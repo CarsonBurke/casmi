@@ -477,7 +477,7 @@ def test_frozen_metric_key_adapter_delegates_only_metric_key(tmp_path, monkeypat
         return sentinel
 
     released = SimpleNamespace(keyed=frozen_keyed)
-    source = Path(frozen_metric_keys.__file__).parents[2]
+    source = Path(frozen_metric_keys.__file__).parents[3]
     shadow = tmp_path / "casmi"
     shadow.mkdir()
     (shadow / "__init__.py").write_text("raise AssertionError('imported the frozen cwd')\n")
