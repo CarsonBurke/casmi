@@ -59,3 +59,85 @@ def test_geometry_control_has_no_mass_path():
     assert not beta[:40].any()
     assert beta[-1] > 0 and stats["owners"] == 2
     assert cases[0][0, 0] == 1.0
+
+
+def test_formula_charge_and_hydrogens_survive_projection():
+    from scripts.discovery.generated_competition_read import formula
+
+    def code(atoms):
+        labels = [e | (h << 4) | ((q + 16) << 8) for e, h, q in atoms]
+        return np.array([len(labels), *labels], "<u4").tobytes()
+
+    ethanol = [(0, 3, 0), (0, 2, 0), (3, 1, 0)]
+    ether = [(3, 0, 0), (0, 3, 0), (0, 3, 0)]
+    assert formula(code(ethanol)) == formula(code(ether))
+    assert formula(code(ether)) != formula(code([(3, 0, 1), *ether[1:]]))
+    assert formula(code(ether)) != formula(code([(3, 1, 0), *ether[1:]]))
+
+
+def test_post_lock_insertion_preserves_zero_raw_and_replaces_aliases_once():
+    from scripts.discovery.generated_competition_read import read_one
+
+    raw = np.zeros((25, 4))
+    score = read_one(
+        [str(i) for i in range(25)],
+        np.arange(25),
+        raw,
+        [None] * 25,
+        np.ones(25, bool),
+        "T",
+        "target",
+        np.zeros(4),
+    )
+    assert all(v["rr"] == 0 for v in score["raw"].values())
+    assert set(score["conditional"]) == set(fit.model.MODELS)
+    assert all(v["hit"] == pytest.approx(25 / 26) for v in score["conditional"].values())
+    aliases = read_one(
+        ["a", "b", "c"],
+        [5.0, 4.0, 1.0],
+        np.zeros((3, 4)),
+        ["target", "target", None],
+        np.ones(3, bool),
+        "T",
+        "target",
+        np.zeros(4),
+    )
+    assert aliases["raw"]["graph"]["rr"] == 1
+    assert aliases["conditional"]["generated"]["rr"] == 0.75
+
+
+def test_common_shift_and_imputed_alias_order_do_not_change_conditional_rr():
+    from scripts.discovery.generated_competition_read import policies
+
+    x = np.arange(48, dtype=float).reshape(-1, 4)
+    assert np.array_equal(policies(None, x)["measured"], policies(None, x + 1000)["measured"])
+    assert np.array_equal(
+        policies(np.ones(len(x)), x)["joint_geometry"], 1 + 0.5 * (x[:, -1] - np.median(x[:, -1]))
+    )
+
+
+def test_no_self_or_sibling_spectrum_or_reused_donor():
+    from scripts.discovery.generated_competition_wrong import assignment
+
+    mz = np.array([[100, 0], [101, 0], [102, 0], [103, 0], [0, 100]])
+    groups = np.array([3, 3, 17, 22, 3])
+    i, j = assignment(mz, groups)
+    assert sorted(i) == sorted(j) == list(range(4))
+    assert (groups[i] != groups[j]).all()
+
+
+def test_wrong_assignment_minimizes_precursor_gap():
+    from scripts.discovery.generated_competition_wrong import assignment
+
+    mass = np.array([[400, 398], [410, 408], [700, 698], [702, 700]])
+    i, j = assignment(mass, np.arange(4))
+    assert i.tolist() == [0, 1, 2, 3]
+    assert j.tolist() == [1, 0, 3, 2]
+
+
+def test_linked_bootstrap_connects_families_through_shared_observations():
+    from scripts.discovery.generated_competition_wrong import components
+
+    family = np.array([3, 3, 6, 7, 29, 33])
+    linked = components(family, np.arange(6), np.array([2, 3, 0, 1, 5, 4]))
+    assert len(set(linked[:4])) == 1 and linked[-1] == linked[-2] != linked[0]
