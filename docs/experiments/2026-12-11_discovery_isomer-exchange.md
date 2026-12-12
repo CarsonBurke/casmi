@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: isomer-exchange
-status: running
-result: unknown
+status: completed
+result: "TRAIN ≥.65 measured isomers, 438 pairs. Catalogue assigned 313/438 (.715 [.669,.762]), both correct 118/438 (.269 [.226,.312]). Matched complete bundles 126/169 vs 46/169. Only 72/10,340 top errors have a ≥.65 complete reciprocal."
 topics: inverse, eval-protocol, metric-key, shortcut-leakage
 code: scripts/discovery/isomer_exchange.py
 scratch: data/tmp/discovery_isomer_exchange_20261211/
@@ -108,3 +108,119 @@ ties and mutual pairs. Uncertainty covers the uncentered contrasts only.
 The privileged sensitivity can share donor observations beyond endpoint
 families. Treat its counts as descriptive. Recheck the same fixtures
 under the original test allocation before census.
+
+### 2026-12-11 · Measured exchange
+
+[38122 aggregate](../../data/tmp/discovery_isomer_exchange_20261211/report.json)
+SHA256 d87c5a6be64f853c1f02f944ab504c011380489bc857f158c32e810c885a8f4d.
+The [reader](../../scripts/discovery/isomer_exchange.py) 20d3e5a2
+verified the 106,004 recorded scans, their TRAIN roles, owner keys,
+energy vectors, formula geometry and control receipts. It fixed every
+pair and stratum before opening the issued tapes. There were 42,765
+same-formula pairs, 2,337 with one missing answer and 33 with both
+missing. The 40,395 remaining pairs cover 12,376 owners in 3,015 formulas.
+
+| Pair population | Pairs | Owners | Components | Assignment | Both correct | Same winner | Correct assignment among same winners |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All covered | 40,395 | 12,376 | 704 | .99436 | .96121 | 1,530 | 1,339 |
+| All with equivalent bundles | 5,630 | 4,411 | 646 | .98845 | .95062 | 271 | 213 |
+| ≥.65 | 438 | 804 | 318 | .71461 | .26941 | 304 | 195 |
+| ≥.65 with one or more shared scan conditions | 376 | 697 | 290 | .72606 | .26330 | 265 | 174 |
+| ≥.65 with equivalent bundles | 169 | 326 | 150 | .74556 | .27219 | 121 | 80 |
+| ≥.80 | 47 | 93 | 45 | .70213 | .29787 | 30 | 19 |
+| ≥.80 with equivalent bundles | 18 | 35 | 17 | .66667 | .27778 | 13 | 7 |
+
+At ≥.65 the catalogue model assigned 313 pairs correctly, component
+bootstrap [.66909,.76226]. It chose correctly in both directions on
+118 pairs [.22573,.31160]. On 16 pairs it was wrong both ways. The
+remaining 304 favored the same candidate on both observations. Of those,
+195 gave that candidate the larger advantage on its own observation.
+This accounts for the entire .44521 gap [.40199,.49396]. There were
+no ties, and competition tolerance did not change strict both-correct
+credit. Directional accuracy was .61644. Median half-exchange was .306
+score units and mean absolute half-intercept 1.388.
+
+Within complete matched bundles, 126/169 assigned correctly
+[.67683,.80814] but only 46/169 were correct both ways
+[.20488,.34331]. This gap was .47337 [.39548,.54900]. There were 167
+fully timsTOF pairs and only two outside that group. Equal scan counts
+alone retained 201 pairs with .73632/.27861 assignment/both. Among
+237 unequal bundles the inferred preference favored the owner with more
+scans in 106 cases. The gap persists at equal bundle size and within a
+single recorded instrument class. Unobserved protocol, data source,
+precursor variations or chemical training frequencies may still matter.
+Even a pure candidate term modulated by a query-dependent scale can
+survive exchange. The contrast cancels additive terms only.
+
+At ≥.80, 33/47 assigned correctly [.56522,.82840], 14/47 correct both
+ways [.15556,.44681]. Only 18 pairs matched completely. Their 16.2
+effective components fall below the interval threshold. The primary 438
+pairs have 119.0 effective components with the largest holding 5.94%.
+Their equal-formula assignment/both were .72017/.27653 and their 318
+family-disjoint pairs gave .71069/.27673. For all 40,395 pairs a single
+transitive component contains 95.2%, precluding useful cluster intervals.
+Equal-formula weighting gave .97722/.90195 and the 3,362 family-disjoint
+pairs .98780/.93308. Broad pairs vastly exceeded my forecast. Close
+and very close counts fell below my ranges. My .54 both-correct forecast
+at ≥.65 was twice the observed .26941.
+
+### 2026-12-11 · Prior inverse models and privileged centering
+
+| Frozen model | All assignment / both | ≥.65 assignment / both | ≥.65 equivalent bundles | ≥.80 assignment / both |
+|---|---:|---:|---:|---:|
+| 37936 bits | .99205 / .92865 | 311 / 101 | 122 / 32 | 29 / 9 |
+| 37936 joint | .99443 / .96519 | 314 / 127 | 126 / 51 | 35 / 14 |
+| 38057 catalogue | .99436 / .96121 | 313 / 118 | 126 / 46 | 33 / 14 |
+| 38057 contrast | .99379 / .95851 | 304 / 115 | 126 / 41 | 31 / 13 |
+
+The three similarity-restricted columns give counts out of 438, 169
+and 47 respectively. At ≥.65, catalogue minus joint was −.00228
+[−.04585,.04348] in assignment and −.02055 [−.06763,.02280] in
+both correct. Their earlier .02612 full-list RR@25 difference thus
+has no resolved counterpart in this measured close-pair experiment.
+
+On the 337 close pairs with other measured owners at this formula,
+catalogue's mean other-owner preference agreed with the same winner on
+140/233. Subtracting the mean changed both-correct from 91 to 87
+(.27003 to .25816), 17 gained and 21 lost. It preserved exchange.
+Within the 136 complete matching endpoint pairs with other owners it
+changed 39 to 35. When the donor bundles themselves also had to match
+the endpoints in recorded library, instrument, adduct, resolution and
+polarity, 78 complete endpoint pairs remained, 19 to 23 both-correct
+(11 gained, 7 lost). The change in donor conditions also changes the
+sample. These small, overlapping subsets cannot isolate instrument
+effects. My predicted +.03 primary centering benefit failed. A
+correction from averaging other spectra at a known formula is privileged
+and gives no evidence of a general solution to the same-winner errors.
+
+### 2026-12-11 · Limits of reciprocal support
+
+Of the 6,343 owners with any ≥.65 catalogue rival, only 617 had a
+measured owner tied for closest or uniquely closest, 258 with equivalent
+bundles. At ≥.80 the counts were 92/1,032 and 35/1,032. There were 273
+mutual nearest pairs at ≥.65 and 45 at ≥.80.
+
+Separately, among 17,592 supported answers there were 10,340 catalogue
+first choices strictly above the answer under competition tolerance.
+Only 241 had an observed owner for that particular rival. Among the
+1,209 first errors at ≥.65 the measured subset was 147, including 72 with
+equivalent bundles. At ≥.80 the counts were 155, 18 and 9. These count
+directed errors, with the archived physical order resolving equal top
+scores. The complete ≥.65 overlap is 0.70% of all strict first errors.
+This makes the reciprocal comparison useful for studying a narrow failure
+mechanism and weak for estimating total score impact. The assignment
+task grants a true alternative and knowledge that the two observations
+belong to different candidates. A deployed query has neither guarantee.
+
+38121 passed all six final fixtures in 1.60 s pytest. 38122 took
+2.434 process CPU-s, 1.600 GiB peak RSS and .496 GiB anonymous. Compact
+signed projections and warm score mappings kept the CPU cost below the
+3s estimate. No GPU work. The 121,734-byte report is the sole new
+artifact. Both tape and expansion holds from this read are released.
+
+### 2026-12-11 · Retained aggregate
+
+Verified report d87c5a6b and links to 38066 and 38064 before and after
+[dense score retirement](2026-12-11_discovery_isomer-grade.md).
+The 121,734-byte aggregate and all population digests remain unchanged.
+Exact pair-level replay requires regenerated score tapes.

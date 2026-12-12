@@ -2,8 +2,8 @@
 date: 2026-12-11
 line: discovery
 arm: energy-fit
-status: running
-result: unknown
+status: completed
+result: "38115 fit and 38118 grade, TRAIN supplied formula 18,038. Aligned .52973 vs flipped .51462. Gain over catalogue +.00128 [−.00314,.00573]. Nearest win .58721 vs .58866."
 topics: inverse, training-recipe, eval-protocol, shortcut-leakage
 code: scripts/discovery/energy_fit.py, scripts/discovery/energy_inputs.py, scripts/discovery/fit_worker.py
 scratch: data/tmp/discovery_energy_fit_20261211/
@@ -24,3 +24,9 @@ scratch: data/tmp/discovery_energy_fit_20261211/
 ## 2026-12-11 · Bound fit after profiling
 
 38093 passed all four fixtures at .71 GiB anonymous. 38107 fixed the signed training plan. 38108 measured 2.072 s upload, 1.812 s with captures then .551 s per 70 warm steps, 5.065 s total. Peak 1.866 GiB anonymous, 2.543 GiB worker RSS, 8.645 GiB reserved and 3.710 GiB allocated on device. 48 epochs require about 26.4 GPU-s of steady work, plus two sets of graphs, transfer and checks. Predict 33–61 GPU-s including possible concurrent scoring and .019 CPU-h or less. Allow 72 s, 1 CPU, 4 GiB host and 12 GiB device. Expect 3.3 GiB host and 10 GiB reserved, minimum 1.86 GiB host for one staged fit including the controller and 3.71 GiB active device memory. [38112](2026-12-11_discovery_energy-moments.md) recovered the artificial sign on 97% of nonempty vectors. This tests ease of reading direction. A tie cannot exclude useful energy information.
+
+## 2026-12-11 · 38115 and independent grade
+
+Both arms trained 1,680 steps. [Receipt](../../data/tmp/discovery_energy_fit_20261211/fit/fit.json) SHA-256 145627f88fbac874d01854e20755b641d7b77d72dfcb8481c02d8e22b8ad4151. The 17,422,317 new entries cover 66,452 fitting owners. Upload 3.13s, aligned 14.54s and flipped 13.22s, 31.71s in total. Worker RSS 2.64 GiB, controller peak 3.73 GiB including mappings, scope peak 2.41 GiB anonymous, 34.52 CPU-s. Two sets of captures retain additional device memory, 3.71 GiB allocated and 11.42 GiB reserved. Training curves ended at .05876 and .05915 BCE.
+
+[38118](2026-12-11_discovery_energy-grade.md) measured .52973 aligned vs .51462 flipped. I overpredicted both, particularly flipped by .01388. The signed vs flipped difference among 16,760 active receivers was +.01581 [.01194,.01957]. Aligned minus catalogue +.00128 [−.00314,.00573] across 18,038, nearest eligible threshold ≥.80 over all 1,032 −.00145 [−.03197,.02836]. Keep the simpler comparator. The model is vulnerable to a corrupted coordinate. We have no established benefit over dropping that coordinate, and the control can reveal its own sign.

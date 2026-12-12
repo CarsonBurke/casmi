@@ -193,3 +193,19 @@ SHA256 a7429658d2ab455301cae29e2d96c290d65324fefd21a1133e84bd1bcf39ef89.
 The [paired mechanism assay](2026-12-11_discovery_isomer-mechanism.md)
 and subsequent matched controls read the published evidence. All outcomes
 are conditional TRAIN diagnostics with true formula provided.
+
+### 2026-12-11 · Retention after the final dependent grade
+
+After 38138 and release by readers, verified the SHA-256 of the entire
+38064 score payload against receipt e97d8dd2. Checked fit, arm order,
+dimensions, control links, grade, both top-25 order hashes, sparse
+control ledger and diagnostic reports. No active users. Retired only
+`issue/scores.f32` (705,371,472 bytes) for this issue. The signed
+receipt, 38066 grade and order proof 6691df55 remain. Replaying raw
+score comparisons requires regenerating the dense scores.
+
+The [38111 retention](2026-12-11_discovery_isomer-hard-grade.md)
+ran in the same operation. Streamed hash verification and both removals
+used .672 process CPU-s and .020 GiB RSS. All nine compact files under
+the grade root were checked again after removal, totaling 10,126,507
+bytes, plus the independently verified 121,734-byte exchange report.

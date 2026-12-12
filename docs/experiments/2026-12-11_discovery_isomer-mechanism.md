@@ -132,3 +132,10 @@ GiB device allocated/reserved. The measured scorer held the three models
 and compact inputs concurrently. The sparse reads cost less anonymous
 memory than the original allowance. Equivalent replays can request one CPU,
 2 GiB anonymous and 3 GiB VRAM. No models, grades or submissions changed.
+
+### 2026-12-11 · Retained diagnostic
+
+The [38064 retirement](2026-12-11_discovery_isomer-grade.md) verified
+the 107,289-byte 38072 report adff82ca and its grade and issuance links
+before and after removing the dense score tape. The component summaries
+remain. Exact margin replay requires regenerated scores.

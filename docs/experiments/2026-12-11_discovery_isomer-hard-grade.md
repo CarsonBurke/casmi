@@ -151,3 +151,14 @@ retain 38057 catalogue as the stronger control. No submission inference.
 The grade output and order proof take 3,660,464 bytes. Control, two issued
 tapes, grade receipts, orders, and sparse replay together total 1,420,869,451
 bytes under the declared root. The matched independent controls retain access.
+
+### 2026-12-11 · Retention after 38138
+
+Verified the entire 38111 score tape against the archived 444a98ab receipt,
+including payload digest 8cffd400, architecture, arm order and dimensions.
+Verified the producer and grade links, order proof 5cbabc09 and shared
+control ledger. With all reads complete, removed `hard-issue/scores.f32`
+(705,371,472 bytes). The receipt, grade and top-25 orders remain. Replaying
+the full score comparison requires regenerating the dense scores. The
+two [matched retirements](2026-12-11_discovery_isomer-grade.md) released
+1,410,742,944 logical bytes. All compact evidence verified again after removal.

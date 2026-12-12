@@ -265,3 +265,23 @@ with the threshold chosen before full grade but the attribution after it.
 
 Keep `scores.f32` while the matched historical-method and close-isomer
 consumers are using it. Partial reports and orders total 3,637,362 bytes.
+
+### 2026-12-11 · Before retirement
+
+Following completion of the final reader 38138, verify the 38008 tape and
+its signed score receipt, 38015 grade and top-25 order, and 38028 report.
+Only the 705,371,472-byte `scores.f32` may be retired. Check its file
+identity, size and SHA256 before removal and recheck all compact products
+afterward. Based on 38098 allow one CPU, 2G and 16s under cpujob. Expect
+.3–1.5 CPU-s (.00042 CPU-h) and .03 GiB RSS versus .2 CPU-s and .01 GiB
+minimum for a bounded sequential SHA256 scan.
+
+### 2026-12-11 · 38140 retention outcome
+
+38140 verified the complete 38008 SHA256 `ed506c33…`, unchanged file
+identity and no open readers. It retired only `scores.f32` (705,371,472
+bytes). The exact hashes of `scores.json`, `grade.json`, `order.i32` and
+`near.json` matched the published pins before and after removal. Their
+owner, grade, order and receipt references agree. **3,637,362 bytes remain.**
+cpujob reported 1 s and .01 GiB sampled resident. The job ended between
+resource samples, so its sampled CPU counter is incomplete.
