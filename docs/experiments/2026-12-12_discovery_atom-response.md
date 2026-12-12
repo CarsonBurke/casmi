@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-response
-status: planned
-result: unknown
+status: completed
+result: "41779/82/84 expanded 136,622 train pair .71939. Exposed W1 −.00259 [−.00676,+.00049] history −.00093 prospective −.00027"
 topics: forward-model, generation, training-recipe, instrument-shift
 code: scripts/discovery/atom_response.py
 scratch: data/tmp/discovery_atom_response_20261212/
@@ -17,3 +17,18 @@ Use 41331/35 checked combined physical tables and K1/K2 signed supplements with 
 ### 2026-12-12 · 41768/75
 
 Offset fixture passes. 98 steps 8.69s incl cold L128, 15.51s elapsed, 16.79 CPU-s 3.25 GiB RSS 1.93 anon 7.49 device. Shared L24/32 8.50/8.80ms vs 3.75/4.01ms alone on 41766, 352/156 of 534 batches. Full 12,816 steps expect 62 GPU-s .018 CPU-h 3.4 GiB RSS vs 51s training 7s setup and 2 anon. 6G host 10 GiB device 2 CPUs 149s allowing identical contention. Exposed issuance via atom_response_read 5G host 7 GiB device 2 CPUs 52s ~14 GPU-s .005 CPU-h 2.8 GiB RSS vs 41755 6 CPU-s 1.94 anon, score three only. Grade 4G 2 CPUs 47s .004 CPU-h 2.4 GiB RSS vs 41757 8.78 CPU-s 1.05 anon.
+
+### 2026-12-12 · Issued measurements
+
+Pass 24 training 8,570,213 comparisons NLL .48334. No validation. Only the three preregistered deployment diagnostics.
+
+**response** at .25. Paired 95% intervals on exposed slates. Last pair counts lost/restored first.
+
+- history -0.000927 [-0.003453, +0.001862] 3/2
+- prospective -0.000271 [-0.003378, +0.002731] 6/6
+- w1 -0.002595 [-0.006756, +0.000490] 3/1
+
+fit 60.88 CPU-s 3.31 GiB RSS 1.94 anon 7.49 device reserved.
+issue 4.62 CPU-s 2.67 GiB RSS 1.95 anon 1.81 device reserved.
+grade 9.14 CPU-s 2.57 GiB RSS 1.08 anon.
+

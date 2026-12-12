@@ -91,3 +91,9 @@ Failure locus: comparison. The price supplied to the training objective changes 
 41746/61 holding channel positions fixed recovers .00378 W1 [−.00038,.00835] on 41712, still −.00182 to anchor. 41740 residual −.00101 W1, −.00066 H1, −.00199 NP500.
 
 Failure locus: comparison. Origin displacement explains part of the losses, but constrained reranking still fails to beat v13 for both mixed readers on all three exposed panels.
+
+### 2026-12-12: [Atom mixedtriad](../experiments/2026-12-12_discovery_atom-mixedtriad.md)
+
+41759/71/72/73 internal intact .84568 withdrawn recovered .46016. At .25 prospective +.00836 [+.00405,+.01300] W1 −.00608 [−.01268,−.00064] NP500 −.00827
+
+Failure locus: comparison. Higher held RR on training menus and against the scalar on exposed history and prospective coexists with worse incumbent performance on W1 and NP500.

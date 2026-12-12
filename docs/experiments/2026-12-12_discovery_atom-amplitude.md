@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: atom-amplitude
-status: running
-result: unknown
+status: completed
+result: "41774/76/78 validation pair accuracy .69365 NLL .52125. History +.00373 [+.00085,+.00759] W1 +.00032 prospective −.00099"
 topics: forward-model, neural-ranker, inverse, training-recipe
 code: scripts/discovery/atom_amplitude.py
 scratch: data/tmp/discovery_atom_amplitude_20261212/
@@ -17,3 +17,20 @@ Only 61,952 positive FIT and 4,008 validation positives, original signed 39785 a
 ### 2026-12-12 · 41765/66
 
 Three tests pass including blinded probes and cancellation. 97 updates 15.49s including width specializations, elapsed 20.35s 20.81 CPU-s 2.69 GiB RSS 1.98 anon 4.58 device. Validation .61734 correct and .62934 NLL on 252,185 non-ties. L24/32 warmed 3.75/4.01 ms. 24 passes predict 34 GPU-s .010 CPU-h ~2.8 GiB RSS vs 22.6s warm replay plus validation ~3s setup ~5s and 2.0 anon. 6G host 7 GiB device 2 CPUs 72s with concurrent traffic. Issue 5G host 7 GiB device 2 CPUs 51s ~15 GPU-s .005 CPU-h 2.8 GiB RSS vs 41755 6 CPU-s for similar K2 live computation and 1.9 anon. Grade 5G 2 CPUs 51s .005 CPU-h 2.6 GiB RSS vs 41757 8.78 CPU-s 1.05 anon. Columns blank, reversed, joint, joint minus blank, both above .01 and any below .01 recorded intensity respectively. Weak + strong additive on same denominator.
+
+### 2026-12-12 · Issued measurements
+
+Epoch 24 of 24 after 28.70s. Validation 252,185 untied assignments among 4,008 true owners. This measures pair order within an observed spectrum. A common preference among measured peaks can predict order on many wrong molecules too.
+
+**amplitude** at .25. Paired 95% intervals on exposed slates. Last pair counts lost/restored first.
+
+- history +0.003731 [+0.000845, +0.007593] 2/5
+- prospective -0.000993 [-0.003581, +0.001358] 7/3
+- w1 +0.000324 [-0.000957, +0.001766] 0/1
+- h1 -0.004221 [-0.012607, +0.000443] 1/0
+- np500 -0.000950 [-0.003613, +0.000992] 1/0
+
+fit 29.12 CPU-s 2.59 GiB RSS 1.92 anon 4.58 device reserved.
+issue 5.43 CPU-s 2.67 GiB RSS 1.95 anon 1.81 device reserved.
+grade 9.95 CPU-s 2.55 GiB RSS 1.04 anon.
+
