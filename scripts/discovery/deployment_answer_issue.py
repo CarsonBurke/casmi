@@ -23,8 +23,8 @@ from scripts.discovery import deployment_pack as pack
 from scripts.discovery import external_prior as base
 from scripts.discovery.prospective_frame import require, sha
 
-MEASUREMENTS = None
-PROVENANCE = None
+MEASUREMENTS = "be6359094405c27af3418b9dc54881430590cbd4d17a34b97422ad6c486497a3"
+PROVENANCE = "19fa555b3bf58f1601cccbb7df326f947a6dd3da9f078b2b2217a9fad3320769"
 MENU = None
 PERMITTED_COLD = 0
 
@@ -65,7 +65,9 @@ def begin():
     origin = pl.read_parquet(census.cap.multiplex.file(path / "origin.parquet", trace["origin"]))
     selected, table, keys, vectors, groups, proof = release.stage()
     require(
-        proof == trace["binding"] and source["extra"] == release.EXTENDED,
+        proof == trace["binding"]
+        and source["extra"] == release.EXTENDED
+        and source["polarity"] == release.SIGN,
         "changed approved identity or origin",
     )
     order, offsets, parent, formula = pack.layout(

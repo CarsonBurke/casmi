@@ -7,6 +7,7 @@ import json
 import numpy as np
 import polars as pl
 
+from scripts.discovery import carrier_polarity as polarity
 from scripts.discovery import deployment_census as census
 from scripts.discovery import external_prior as base
 from scripts.discovery import nitrogen_coverage as nitrogen
@@ -14,7 +15,8 @@ from scripts.discovery.prospective_frame import require, sha
 
 CAPACITY = "99fa32eefdb1e1da2a749d1104d2741607f0dc1a193cb6e5605341cfda9f4fb4"
 INVENTORY = "37c4ae101d31baa67bcc456112e83eb9911195da57e4c130b80a6ec9f04082d0"
-EXTENDED = None
+EXTENDED = "4abaf3ef306d7e54aafd0848f586e68976307c6ef84b86cee2b435c0fbb018b4"
+SIGN = "3898c4e9ddc0e241fdeca49c138c2194c6cfcabca330391c217b43c6be8f51d9"
 SOURCES = {
     "enveda-180",
     "enveda-180_ext",
@@ -31,7 +33,16 @@ SOURCES = {
     "riken",
     "spectraverse",
 }
-LICENSES = {"CC0-1.0", "CC-BY-4.0", "MIT", "CC-BY-SA-4.0", "CC-BY-NC-SA-4.0", "CC0", "CC-BY"}
+# Literal values in the registered spectra.parquet source release.
+LICENSES = {
+    "CC0-1.0",
+    "https://creativecommons.org/licenses/by/4.0/",
+    "MIT",
+    "https://creativecommons.org/licenses/by-sa/4.0",
+    "https://creativecommons.org/licenses/by-nc-sa/4.0",
+    "CC0",
+    "CC-BY",
+}
 
 
 def authority():
@@ -65,7 +76,29 @@ def guard():
         veto.shape == (base.SIZE,) and veto.dtype == bool and veto[census.custody()].all(),
         "lost initial veto",
     )
-    return veto
+    require(type(SIGN) is str and len(SIGN) == 64, "missing adduct guard")
+    root = census.GUARD / "sign"
+    sign = json.loads(record(root / "receipt.json", SIGN).read_text())
+    require(
+        sign["binding"]["previous"] == EXTENDED
+        and sign["binding"]["both_signs"]
+        and all(
+            sign["binding"][k] is False for k in ("allow_training", "allow_evaluation", "allow_promotion")
+        ),
+        "missing initial polarity controls",
+    )
+    final = np.load(record(root / "veto.npy", sign["veto"]), allow_pickle=False)
+    public = pl.read_parquet(polarity.META, columns=["mol_id", "mode", "adduct"])
+    conflicts = polarity.mismatch(public["mode"], public["adduct"])
+    require(
+        final.shape == veto.shape
+        and final.dtype == bool
+        and final[veto].all()
+        and int(conflicts.sum()) == 6086
+        and final[public["mol_id"].to_numpy()[conflicts]].all(),
+        "lost native adduct or acquisition contact",
+    )
+    return final
 
 
 def source_check(rows):
@@ -145,6 +178,8 @@ def stage():
         capacity=CAPACITY,
         control=census.CONTROL,
         raw_original=EXTENDED,
+        polarity=SIGN,
+        orientation_check=sha(polarity.__file__),
         census=sha(census.__file__),
         producer=sha(__file__),
         inventory=INVENTORY,

@@ -29,6 +29,7 @@ def issue(scope):
             capacity=CAPACITY,
             custody=census.CONTROL,
             extra=release.EXTENDED,
+            polarity=release.SIGN,
             recordings=census.RECORDS,
             issue=sha(__file__),
         )

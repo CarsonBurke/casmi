@@ -211,19 +211,32 @@ def publish(pin, expected, scope):
             rank.catalogue.sha(rank.catalogue.ISO / f"{name}.npy") == digest, "changed candidate key table"
         )
     pos, indexed, collisions = reconcile(proposals.sid, x.group, truth, grid, rank.catalogue._read("skel"))
-    arrays = dict(target=pos, indexed=indexed, **contacts(truth, rel_issue.load_fit()))
+    fit = rel_issue.load_fit()
+    existing = np.unique(fit.sid)
+    incoming = np.unique(proposals.sid)
+    at = np.searchsorted(existing, incoming).clip(max=len(existing) - 1)
+    shared = int(np.count_nonzero((existing[at] == incoming) & (incoming >= 0)))
+    footprint = dict(
+        distinct=int((incoming >= 0).sum()), shared=shared, novel=int((incoming >= 0).sum()) - shared
+    )
+    print("Drawings", footprint, flush=True)
+    arrays = dict(target=pos, indexed=indexed, **contacts(truth, fit))
     counts = report(proposals, formula, truth, arrays)
     require(binding(pin, truth.sha256, proposals.owners) == proof, "changed producer")
     print(
         "Labels",
-        rank.publish(ROOT, proof, arrays, dict(counts=counts, collisions=collisions), scope),
+        rank.publish(
+            ROOT, proof, arrays, dict(counts=counts, collisions=collisions, drawings=footprint), scope
+        ),
         counts,
         flush=True,
     )
 
 
-def load(label_pin, menu_pin):
-    proposals, _ = menu.load(menu_pin)
+def load(label_pin, menu_pin, *, proposals=None):
+    if proposals is None:
+        proposals, _ = menu.load(menu_pin)
+    require(proposals.sha256 == menu_pin and proposals.role == source.ROLE, "wrong physical order")
     doc = json.loads(rel_issue._read(ROOT / "receipt.json", label_pin, 65536))
     require(
         doc["binding"] == binding(menu_pin, doc["binding"]["truth"], proposals.owners),
