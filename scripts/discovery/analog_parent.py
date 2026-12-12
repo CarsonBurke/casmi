@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
 import numpy as np
+import pyarrow as pa
 
 from casmi.inverse import analog_parent as law
 from casmi.inverse import analog_parent_graphs as graphs
@@ -120,6 +121,41 @@ def _certify(parts, ptr, mask):
         yield index, shift, native, off - off[0], mask[off[0] : off[-1]]
 
 
+def _packed_exact(*args):
+    """Do not retain worst-case word buffers for every proxy collision."""
+    widths, legal, lengths, keys, words, certified, refused = graphs.exact(*args)
+    payload = pa.Codec("zstd", compression_level=1).compress(words, asbytes=True) if len(words) else b""
+    return widths, legal, lengths, keys, payload, certified, refused
+
+
+def _accepted(rows, chunks):
+    """A wide-only singleton digest cannot contribute, even when its proxy matched.
+
+    Keep the exact sibling counts and the original order of every surviving site.
+    Each chunk is inflated at most once, directly into the final incidence stream
+    if all its certificates survived. Digest collisions are checked by collapse.
+    """
+    widths, legal, lengths, keys = (np.concatenate([x[i] for x in chunks]) for i in range(4))
+    ptr = np.r_[0, widths.cumsum()]
+    mask = graphs.common(rows["ptr"], rows["eq"], rows["narrow_ptr"], rows["narrow_eq"], ptr, keys)
+    widths = np.diff(np.r_[0, mask.cumsum()][ptr]).astype(np.int32)
+    words = np.empty(lengths[mask].sum(), np.int32)
+    pos = cursor = 0
+    for chunk in chunks:
+        size, payload = chunk[2], chunk[4]
+        live = mask[pos : pos + len(size)]
+        pos += len(size)
+        if not live.any():
+            continue
+        raw = np.frombuffer(pa.decompress(payload, int(size.sum()) * 4, codec="zstd"), np.int32)
+        if not live.all():
+            raw, _ = local_drawings.trim(raw, np.r_[0, size.cumsum()], np.flatnonzero(live))
+        words[cursor : cursor + len(raw)] = raw
+        cursor += len(raw)
+    require(pos == len(mask) and cursor == len(words), "incomplete exact certificate stream")
+    return widths, legal, lengths[mask], keys[mask], words
+
+
 def _empty():
     return dict(
         ptr=np.zeros(1, np.int64), legal=np.empty(0, np.int32), digest=np.empty(0, np.uint64),
@@ -149,7 +185,7 @@ def expand(rows, grid, blocks, workers):
         hits = int(mask.sum())
         screened = perf_counter()
         work = _certify(compact, ptr, mask)
-        chunks = list(_bounded(pool, work, graphs.exact, 3 * workers))
+        chunks = list(_bounded(pool, work, _packed_exact, 3 * workers))
         del compact, work, mask
     certified = perf_counter()
     report = dict(
@@ -157,7 +193,8 @@ def expand(rows, grid, blocks, workers):
         certified=sum(x[5] for x in chunks), refused=sum(x[6] for x in chunks),
         scan_s=scanned - start, screen_s=screened - scanned, certificate_s=certified - screened,
     )
-    widths, legal, lengths, keys, words = (np.concatenate([x[i] for x in chunks]) for i in range(5))
+    report.update(encoded_bytes=sum(len(x[4]) for x in chunks), proxy_products=sum(len(x[3]) for x in chunks))
+    widths, legal, lengths, keys, words = _accepted(rows, chunks)
     del chunks
     access = np.r_[0, widths.cumsum()]
     if not len(keys):
