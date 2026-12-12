@@ -68,3 +68,22 @@ Re-evaluate catalogue visibility in both roles and reproduce every control dupli
 [Projection](../../data/tmp/discovery_novel_convergence_20261212/projection.json) 4c4970de02e0107b4e3f4f0b83bcc59458a6dbd38cd797bbc27f3fda07dbe9a2. 45,178 physical catalogue contacts, all verified by full certificate. Every earlier role duplicate flag matched, 38,345 additional private duplicate exclusions, 251,789 additional active proposals. 1,781 exact prior query and graph Structure calls reused. Remaining fresh 250,008 private prices span 233,667 physically distinct active graphs including 1,205 previously seen only with other owners. Zero unknown skeletons. 40.74 CPU-s, 2.49 GiB RSS, 1.07 GiB anonymous.
 
 Approved GPU pricing of fresh placements only, using the same measured raw query and static checkpoint as 39317, all model parameters unchanged. Priority 2 mlq via gpuscope 1 CPU 3 GiB host 4 GiB device, 23s cap based on earlier 39317 including startup. Forecast .0025 CPU-h, 8 GPU-s, 1.9 GiB RSS, 1.3 GiB anonymous and 2.2 GiB device vs .001 CPU-h and ~3s authentication and model start plus ~.1s 6 TFLOP arithmetic minimum, .9 GiB host and 1.2 GiB device. Validate 256 owner-product calls independently. Retire the transient stream after verifying the signed downstream score.
+
+### 2026-12-12 · 39754 pricing and frozen contrasts
+
+[Prices](../../data/tmp/discovery_novel_convergence_20261212/prices.json) a4b2df60857acecedb5374a27ef844f9a6c6e32bd9d3878eba470880d5e8df2b. 250,008 fresh slots on 233,667 physical graphs, largest of 256 point checks 6.68e−6. 2.57s load, 1.44s pricing, .06s direct parity. Process 8.50 CPU-s, RSS 1.73 GiB, 1.10 GiB anonymous and 2.02 GiB device.
+
+[39661 localization](2026-12-12_discovery_analog-localization.md) motivates separating number and ambiguity, while [pair overlap](2026-12-12_discovery_analog-convergence.md) motivates a sibling-adjusted contrast. All endpoint evidence is Structure plus the measured formula evidence, identical for each derivation. For each equivalence class c choose the parent r maximizing w = 1/K, where K counts all distinct certified drawings of its equation. Break ties by higher Structure score then first physical id. An original proposal absent from the expanded native supports retains one vote with at most unit mass from its old reciprocal opportunity. Compare these eight predeclared writer-only scores before mixed odds:
+
+1. Narrow control, exactly the previous opportunity rule.
+2. Narrow restriction with recomputed independent support from the expanded beam.
+3. Wide without a support increment.
+4. Wide count adds log(n) for n independent classes.
+5. Wide ambiguity adds log(mean w).
+6. Wide opportunity (primary) adds log(sum w).
+7. Wide pair adds log(sum w + sum 1/J), with one term per unordered independent pair and J the number of exact graphs both representatives support in that query before catalogue exclusions.
+8. Wide subset adds log(product(1+w) − 1), marginalizing all non-empty explanatory subsets multiplicatively.
+
+Only the two original source exposures are evaluated, retaining unresolved tail mass as before. Commit all eight score arrays before checking additional outputs and every actual emitted prefix before grade. Verify narrow control agreement. Contrast wider ranking against narrow alone, use simultaneous intervals for the entire contrast family within each reported panel.
+
+Unit tests on shared products, unsupported endpoints and exact alias handling via CPUjob one core 3 GiB 37s .003 CPU-h and .75 GiB RSS vs .001 CPU-h and .4 GiB on imports and JIT. Rank and survey through CPUjob one CPU 4 GiB 63s. Expected .006 CPU-h, 2.35 GiB RSS and 1.35 GiB anonymous vs .002 CPU-h and .9 GiB minimum for verified paths, 1.06M-representative score vectors and potential tie-safe prefixes. No further GPU.
