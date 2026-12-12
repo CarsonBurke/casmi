@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from time import perf_counter
@@ -51,7 +52,9 @@ def declaration(root):
 def contract():
     cfg = like.contract()
     return dict(
-        schema=MODULE + ".v1",
+        schema=MODULE + ".v2",
+        workspace=":4096:8",
+        inference="deterministic_eager",
         trainer=sha(DRIVER),
         like=cfg,
         split=SPLIT,
@@ -135,22 +138,16 @@ def held(net, table, schedule, part):
         error.logical_or_(like.invalid(inputs))
         return z
 
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
-    graph = torch.cuda.CUDAGraph()
+    require(torch.are_deterministic_algorithms_enabled(), "non-deterministic likelihood")
     start = perf_counter()
-    with torch.cuda.stream(stream):
-        x.copy_(device[0])
-        control = read().clone()
-        with torch.cuda.graph(graph, stream=stream):
-            value = read()
-        for j in range(len(device)):
-            x.copy_(device[j])
-            graph.replay()
-            out[j].copy_(value)
-    torch.cuda.current_stream().wait_stream(stream)
+    x.copy_(device[0])
+    control = read().clone()
+    for j in range(len(device)):
+        x.copy_(device[j])
+        out[j].copy_(read())
     diff = float((control - out[0]).abs().max())
-    require(not error.item() and diff <= 0.0002, "overflow or held replay mismatch")
+    require(not error.item(), "overflow in held likelihood")
+    require(diff <= 0.0002, f"held replay mismatch {diff}")
     restore = np.argsort(ids[active])
     owners = np.flatnonzero(part >= split.LEARN)
     result = out.cpu().numpy()[active[0]][restore]
@@ -184,7 +181,12 @@ def train(table, batch, part, target, name, profile):
     require(
         len(networks) == 1 and all(torch.isfinite(v).all().item() for v in state.values()), "invalid reader"
     )
-    values, quality = held(networks.pop(), table, batch[-1], part)
+    # Match the deterministic reductions of the deployment reader on every held batch.
+    torch.use_deterministic_algorithms(True)
+    try:
+        values, quality = held(networks.pop(), table, batch[-1], part)
+    finally:
+        torch.use_deterministic_algorithms(False)
     print(name, quality, flush=True)
     return dict(weights=state, held=values), dict(**report, held=quality)
 
@@ -192,6 +194,11 @@ def train(table, batch, part, target, name, profile):
 def run(sources, *, profile):
     cfg = contract()
     require(isomer_fit.contract_digest(cfg) == sources, "changed FIT protocol")
+    require(
+        os.environ.get("CUBLAS_WORKSPACE_CONFIG") == cfg["workspace"]
+        and not torch.are_deterministic_algorithms_enabled(),
+        "wrong reduction policy",
+    )
     part, target, _, _ = split.load(SPLIT)
     route_training.base.configure()
     start = perf_counter()
@@ -252,7 +259,7 @@ def main():
         else:
             report = catalogue_fit.fit(TRIAL, panel_nested.Plan(), root, args.pin, args.sources)
     report.update(scope=scope.report(), process=usage.process())
-    path = ROOT / "profile.json" if args.mode == "profile" else root / "fit.json"
+    path = ROOT / "deterministic_profile.json" if args.mode == "profile" else root / "fit.json"
     with path.open("x") as output:
         json.dump(report, output, indent=2, allow_nan=False)
     print(sha(path), report["scope"], report["elapsed_s"], report["reserved_gib"])
