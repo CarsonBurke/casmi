@@ -17,6 +17,7 @@ from scripts.discovery import fit_projection as fit
 from scripts.discovery import isomer_support as sampled
 from scripts.discovery import refit_catalogue as original
 from scripts.discovery import refit_catalogue_build as builder
+from scripts.discovery import sibling
 from scripts.discovery.refit_catalogue_build import require, sha
 
 ROOT = Path("data/tmp/discovery_rel_bank_20261212")
@@ -33,7 +34,7 @@ def sources():
         "isomer_support.py": "11d9e5054c5e2f41164ad501dde86977f9e3d942895ec384d7f5927749ebd2d4",
         "fit_projection.py": "994747bd9fefc53a62891852019828dac162654e7c6f1d518cad765a1b7df79b",
     }
-    require(all(sha(Path(__file__).with_name(k)) == v for k, v in pins.items()), "changed bank source")
+    require(all(sha(sibling(k)) == v for k, v in pins.items()), "changed bank source")
     return {**pins, "rel_bank_issue.py": sha(Path(__file__))}
 
 

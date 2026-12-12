@@ -12,8 +12,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from scripts.discovery import sibling
-
 ROOT = Path("data/tmp/discovery_observed_bundle_20261212").resolve()
 TEST = Path("data/raw/competition").resolve()
 OFFLINE = Path("data/tmp/discovery_observed_transfer_20261212/scores").resolve()
@@ -28,7 +26,7 @@ def execute(root, work, pins_addon):
     loader = runpy.run_path(str(root / "run.py"))
     pins = loader["install"](root, PIN, work)
     for name, expected in zip(("observed_fast.py", "observed_fast_order.py"), pins_addon, strict=True):
-        raw = loader["verified"](sibling(name), expected)
+        raw = loader["verified"](Path(__file__).resolve().parent / name, expected)
         with (work / "scripts" / "discovery" / name).open("xb") as f:
             f.write(raw)
     import torch

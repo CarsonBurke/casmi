@@ -16,7 +16,7 @@ from casmi.eval.transfer import checked
 from casmi.metric import grouped_rr
 from casmi.molstore import MolStore, mol_cache
 from casmi.usage import Scope, process
-from scripts.discovery import choice, choice_attribution
+from scripts.discovery import choice, choice_attribution, sibling
 from scripts.discovery import ion_residual_fit as fitted
 from scripts.discovery import ion_residual_oracle as bound
 from scripts.discovery import ion_transfer as audit
@@ -36,7 +36,7 @@ def replay():
     """Recompute only previously used inputs and verify every old breakdown."""
     previous = json.loads(checked(audit.RESULT, SCORES_SHA).read_bytes())
     for name, sha in previous["sources"].items():
-        checked_source(Path(__file__).with_name(name), sha)
+        checked_source(sibling(name), sha)
     result = previous["report"]
     checked_source(Path(scorer.__file__), result["study"])
     checked(Path(adapter.__file__), result["adapter"])

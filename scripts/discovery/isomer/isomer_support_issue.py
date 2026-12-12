@@ -12,7 +12,7 @@ import numpy as np
 
 from casmi.structure.digests import DigestStore
 from casmi.structure.skeleton import check_skeleton
-from scripts.discovery import panel_nested, panel_targets_issue, refit_structure
+from scripts.discovery import panel_nested, panel_targets_issue, refit_structure, sibling
 from scripts.discovery import refit_catalogue_build as catalogue
 from scripts.discovery.refit_catalogue_build import require
 
@@ -32,7 +32,7 @@ def _sha(data):
 
 def _inputs():
     for name, pin in SOURCES.items():
-        require(catalogue.sha(Path(__file__).with_name(name)) == pin, "changed projection code")
+        require(catalogue.sha(sibling(name)) == pin, "changed projection code")
     plan = panel_nested.Plan()
     require(plan.sha256 == refit_structure.PLAN, "changed nested teacher plan")
     pairs = plan.fit_rows((0,))

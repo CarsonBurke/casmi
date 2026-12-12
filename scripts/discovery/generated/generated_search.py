@@ -14,6 +14,7 @@ import numpy as np
 import polars as pl
 
 from casmi.disk import clone
+from scripts.discovery import sibling
 from scripts.discovery.assembly_union import LIMIT
 from scripts.discovery.cross_source_grammar import INDEX, TABLES
 from scripts.discovery.cross_source_grammar import ROOT as UNIT
@@ -45,7 +46,7 @@ PINS = {
 
 def hashes():
     return {
-        k: sha(Path(__file__).with_name(k + ".py"))
+        k: sha(sibling(k + ".py"))
         for k in (
             "generated_search",
             "generated_search_issue",

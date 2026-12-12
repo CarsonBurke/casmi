@@ -16,6 +16,7 @@ from casmi.molstore import MolStore, mol_cache
 from scripts.discovery import frontier_ions as frontier
 from scripts.discovery import ion_transfer as audit
 from scripts.discovery import ion_transfer_policy as policy
+from scripts.discovery import sibling
 from scripts.discovery.ion_transfer_sources import checked_source
 from scripts.v33 import ion_direction_score as adapter
 from scripts.v33.blind_split import _sha
@@ -130,7 +131,7 @@ def readout(start, score, truth, prior, pairs, margins, weights, cells):
 def evaluate(current, state):
     old = json.loads(checked(audit.AUDIT, AUDIT_SHA).read_bytes())
     for filename, digest in old["sources"].items():
-        checked_source(Path(__file__).with_name(filename), digest)
+        checked_source(sibling(filename), digest)
     require(current == old["report"], "support changed")
     checked(Path(adapter.__file__), ADAPTER_SHA)
     require(current["steps"]["cache"]["second_truth"] > 0, "no identifiable comparison")

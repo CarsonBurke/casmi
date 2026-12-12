@@ -17,6 +17,7 @@ import polars as pl
 from casmi import receipt, usage
 from casmi.eval.transfer import checked
 from scripts.discovery import cross_source_mixed_run as mixed
+from scripts.discovery import sibling
 from scripts.discovery import system_queries as queries
 from scripts.discovery.assembly_union import LIMIT, pad
 from scripts.discovery.cross_source_search import FIELDS
@@ -237,7 +238,7 @@ def run():
                 full=int((counts == LIMIT).sum()),
             ),
             outputs={dest.name: receipt.file_digest(dest)},
-            code={k: sha(Path(__file__).with_name(k + ".py")) for k in sources},
+            code={k: sha(sibling(k + ".py")) for k in sources},
             usage=scope.report(),
             process=usage.process(),
         )

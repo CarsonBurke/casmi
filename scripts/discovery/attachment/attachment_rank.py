@@ -14,6 +14,7 @@ from casmi.eval.transfer import checked
 from casmi.usage import Scope, process
 from scripts.discovery import attachment_rank_build as build
 from scripts.discovery import attachment_rank_fit as fit
+from scripts.discovery import sibling
 from scripts.discovery.attachment_rank_evidence import ONE
 from scripts.discovery.far_proposer_grammar import require, sha
 
@@ -82,7 +83,7 @@ def study(tape, gnps_only):
 def measure():
     frozen = json.loads(checked(build.REPORT, TAPE).read_bytes())
     for name, digest in frozen["sources"].items():
-        checked(Path(__file__).with_name(name), digest)
+        checked(sibling(name), digest)
     with np.load(checked(build.OUT, frozen["tape"]), allow_pickle=False) as f:
         tape = dict(f)
     weights, result = {}, {}

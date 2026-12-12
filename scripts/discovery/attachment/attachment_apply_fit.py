@@ -16,6 +16,7 @@ from scripts.discovery import attachment_rank as learned
 from scripts.discovery import attachment_rank_fit as fit
 from scripts.discovery import attachment_rank_verify as verify
 from scripts.discovery import parent_rank_run as parent
+from scripts.discovery import sibling
 from scripts.discovery.far_proposer_grammar import require, sha
 from scripts.discovery.parent_rank_witness import cohorts
 
@@ -48,7 +49,7 @@ def train_mask(keep, tape):
 def build():
     source = json.loads(checked(learned.REPORT, verify.FIT).read_bytes())
     for name, digest in source["sources"].items():
-        checked(Path(__file__).with_name(name), digest)
+        checked(sibling(name), digest)
     frozen = json.loads(checked(learned.build.REPORT, source["tape"]).read_bytes())
     with np.load(checked(learned.build.OUT, frozen["tape"]), allow_pickle=False) as data:
         tape = dict(data)
