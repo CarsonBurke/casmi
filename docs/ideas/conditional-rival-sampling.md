@@ -61,3 +61,9 @@ Failure locus: pending.
 [Physical reader and generated competition](../experiments/2026-12-12_discovery_retrieval-race-physical.md) re-evaluates the complete deployment reader on new physical prefixes.
 
 Failure locus: pending.
+
+### 2026-12-12: Generated negative transfer
+
+[41464](../experiments/2026-12-12_discovery_atom-neighbors.md) .76388 internal and .09353 standalone W1. No incremental evidence vs v13.
+
+Failure locus: negatives. Only 390 training positives were directly related to a sibling by the same reaction and parent. No positive unlisted examples, and transductive mass coverage in the upstream roster.

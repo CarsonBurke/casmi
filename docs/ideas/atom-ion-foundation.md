@@ -146,3 +146,9 @@ Failure locus: pending.
 [41453/55/57](../experiments/2026-12-12_discovery_atom-sibling-store.md) joined every original and generated FIT position exactly, with 825,570 additional slots. All 6,048 sampled directed products agreed with direct deletion.
 
 Failure locus: data. Available edits inherit pooled roster precursor mass coverage despite no direct training-generation reads of those queries. Treat any reader assessment using these proposals as exposed to this support.
+
+### 2026-12-12: Quantify generated rivals before reader training
+
+[41451/59/67](../experiments/2026-12-12_discovery_atom-siblings.md) found 715,239 non-DB products across 48,748 of 61,952 training owners. Every one of the 228,457 anchored positions on the full FIT axis has the same seed and edit as a catalogue offer and a parent-plus-edit mass within 10 ppm of the nominated formula.
+
+Failure locus: training-signal. Only 390 training owners have a retained sibling of their own answer. This mostly tests generated negatives against catalogue positives. Pooled historical route support remains a source of exposure.
