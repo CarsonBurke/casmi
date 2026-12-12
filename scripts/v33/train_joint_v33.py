@@ -820,6 +820,7 @@ def build_configs_from_args(args: argparse.Namespace) -> tuple[BilateralPairform
     j_cfg = JointForwardPairformerConfig(
         k_total=int(args.k_total),
         k_grad=int(args.k_grad),
+        grad_reuse_bytes=int(args.grad_reuse_mib) << 20,
         k_top_frac=float(args.k_top_frac),
         k_grad_truth_policy=str(args.k_grad_truth_policy),
         frag_post_dim=int(args.frag_post_dim),
@@ -1069,6 +1070,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-cand-phys", action="store_true")
     p.add_argument("--learn-fwd-scale", action="store_true")
     p.add_argument("--grad-checkpoint", action="store_true")
+    p.add_argument(
+        "--grad-reuse-mib", type=int, default=0,
+        help="Estimate MiB of extra activations to keep per backward instead of checkpointing Forward blocks. "
+        "Zero keeps the checkpoint policy. This is a shape estimate, not a memory cap.",
+    )
 
     # Optimizers, schedule, EMA, batching
     p.add_argument("--optim", type=str, default="normuon", choices=("normuon", "adamw"))

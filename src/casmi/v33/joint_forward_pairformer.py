@@ -57,7 +57,7 @@ from casmi.e2s.kpack import (
     gather_into,
     gather_views,
 )
-from casmi.forward.cascade import CascadeContext
+from casmi.forward.cascade import CascadeContext, _can_flex_cascade
 from casmi.forward.data import ITEMS_V8
 from casmi.forward.kinetics import peak_features as gpu_peak_features
 from casmi.forward.likelihood import measurement_log_density
@@ -104,6 +104,7 @@ from casmi.v33.bilateral_pairformer import (
     compute_truth_occupancy_bce,
     partition_v33_parameters,
 )
+from casmi.v33.grad_budget import GradBudget
 from casmi.v33.ion_index import IonIndex, bin_sparse_ions, peak_edges
 from casmi.v33.weak_ions import (
     AbsenceContext,
@@ -193,6 +194,9 @@ class JointForwardPairformerConfig:
     # Additional no-grad state kept only until this slate's peak axis is known.
     # Zero restores recomputation of all but the last chunk.
     eval_reuse_max_bytes: int = 512 << 20
+    # Shape-based allowance per joint autograd graph. Zero keeps the
+    # Forward checkpoint's original activation rematerialization policy.
+    grad_reuse_bytes: int = 0
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.absent_min_p_pred <= 1.0:
@@ -226,6 +230,8 @@ class JointForwardPairformerConfig:
             raise ValueError("Invalid outside loss weight or disabled detached head")
         if self.eval_reuse_max_bytes < 0:
             raise ValueError("eval_reuse_max_bytes must be nonnegative")
+        if self.grad_reuse_bytes < 0:
+            raise ValueError("grad_reuse_bytes must be nonnegative")
 
 
 # ---------------------------------------------------------------------------
@@ -499,6 +505,7 @@ def _identical_fragment_context(
     glob: torch.Tensor,
     *,
     identical_numerics: bool = True,
+    grad_budget: GradBudget | None = None,
 ) -> torch.Tensor:
     """Run ``FragmentCascadeBlock`` stack with bitwise-identical grad vs no_grad kernels."""
     if not model.cfg.frag_layers:
@@ -528,8 +535,15 @@ def _identical_fragment_context(
         head_dim=None,
     )
     use_ckpt = model.cfg.checkpoint_cascade and model.training and torch.is_grad_enabled()
-    for block in model.frag_set:
-        if use_ckpt:
+    keep = 0
+    if use_ckpt and grad_budget is not None:
+        keep = grad_budget.cascade(
+            len(model.frag_set), slots=x.shape[0], width=x.shape[-1], heads=model.cfg.frag_heads,
+            ffn_mult=model.cfg.ffn_mult, mixed=torch.is_autocast_enabled(x.device.type),
+            flex=_can_flex_cascade(x.device),
+        )
+    for layer, block in enumerate(model.frag_set):
+        if use_ckpt and layer >= keep:
             # Backward recomputation runs after the caller's SDPA context
             # exits. Keep exactly the same packed attention graph there.
             def _replay(t, _b=block):
@@ -1585,6 +1599,7 @@ def score_bag_candidates_differentiable(
     discovery_only: bool = False,
     likelihood_only: bool = False,
     compact_ions: bool = False,
+    grad_budget: GradBudget | None = None,
 ) -> dict[str, torch.Tensor]:
     """Run ONE differentiable ``ForwardPhysicsV5`` pass returning all bilateral & ``h_post`` tensors.
 
@@ -1708,7 +1723,7 @@ def score_bag_candidates_differentiable(
     if forward_model.cfg.frag_layers:
         with (sdpa_kernel(SDPBackend.MATH) if identical_numerics else nullcontext()):
             projected = _identical_fragment_context(
-                forward_model, projected, indexed, glob, identical_numerics=identical_numerics
+                forward_model, projected, indexed, glob, identical_numerics=identical_numerics, grad_budget=grad_budget,
             )
 
     # Differentiable projected fragment state per unique fragment slot: (SL, frag_post_dim)
@@ -1810,6 +1825,11 @@ def score_bag_candidates_differentiable(
     #    pair_chan_logit (P_pairs, n_items) using Forward's exact per-energy partition z_s_k!
     #    Bitwise-identical for grad & no_grad (ZERO Triton inference-only shortcut!).
     P_pairs = int(pair_row.shape[0])
+    keep_energies = 0
+    if use_ckpt and grad_budget is not None:
+        keep_energies = grad_budget.energies(
+            K, pairs=P_pairs, width=h_in.shape[-1], items=n_items, mixed=act in (torch.bfloat16, torch.float16),
+        )
     per_k_rows: list[torch.Tensor] = []
     pcl_acc: torch.Tensor | None = None
     pcl_valid: torch.Tensor | None = None
@@ -1833,7 +1853,7 @@ def score_bag_candidates_differentiable(
                 rk = segment_lse_2d(ck32, pair_row, R, presorted=presorted, all_finite=True)
             return rk, ck32
 
-        if use_ckpt:
+        if use_ckpt and k >= keep_energies:
             if fg_pair_bias is not None:
                 rk, ck32 = rematerialize(
                     _eval_k,
@@ -3114,7 +3134,12 @@ class JointForwardPairformerV33(nn.Module):
                 return None, None, ()
             return peak_edges(cand_map_sub, abs_infos_list, dev, observed_counts=observed_counts)
 
+        grad_budget = None
         if run_fwd_with_grad:
+            # One allowance covers the selected pass and any retained
+            # auxiliary graph. The all-candidate no-grad pass spends none.
+            if jc.grad_reuse_bytes:
+                grad_budget = GradBudget(jc.grad_reuse_bytes)
             all_batch, all_matching, all_meta = _pack_chunk(0, len(all_mc))
 
         replay = getattr(self, "frozen_grid", None) if self.training else None
@@ -3212,6 +3237,7 @@ class JointForwardPairformerV33(nn.Module):
                 all_batch,
                 all_matching,
                 edges=all_meta["edges_cap"],
+                grad_budget=grad_budget,
                 hits=jc.hits,
                 frag_post_proj=_fragment_slot_moments,
                 frag_post_dim=moment_dim,
@@ -3357,6 +3383,7 @@ class JointForwardPairformerV33(nn.Module):
                 g_batch,
                 g_matching,
                 edges=g_meta["edges_cap"],
+                grad_budget=grad_budget,
                 hits=jc.hits,
                 frag_post_proj=_fragment_slot_moments,
                 frag_post_dim=moment_dim,
@@ -3424,6 +3451,7 @@ class JointForwardPairformerV33(nn.Module):
                     t_batch,
                     t_matching,
                     edges=t_meta["edges_cap"],
+                    grad_budget=grad_budget,
                     hits=jc.hits,
                     frag_post_proj=None,
                     frag_post_dim=0,
