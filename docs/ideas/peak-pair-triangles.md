@@ -46,3 +46,9 @@ Failure locus: inputs. Only one-bond separations were represented. Competing equ
 [Withheld ion](../experiments/2026-12-12_discovery_withheld-ion.md) retains a relation among all assignments of K1 and K2 through common endpoints, removes direct self-messages, compares with within-candidate sharing.
 
 Failure locus: pending
+
+### 2026-12-12: Measured 39425 and 39484
+
+[Attribution and raw grades](../experiments/2026-12-12_discovery_withheld-ion.md). The endpoint control retained evidence, but a global control with different concentration was .00199 better supplied, and neither resolved the historical raw panel. The 160 alias pairs contain only five changed decisions.
+
+Failure locus: unexplained

@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: path-contamination
-status: running
-result: unknown
+status: completed
+result: "39551/52 products K2. Pair-reader flip .48377/.71182 historical mixture and prospective. Formula-only marginal activity .49307 (+.01187 simultaneous 95% [.00091,.02283]) / .71856 (+.00049 [−.00205,.00304]), retaining 21/22 and 34/35 good reversals."
 topics: inverse, architecture, formula-adduct, eval-protocol
 code: scripts/discovery/path_contamination.py, scripts/discovery/path_contamination_grade.py, tests/test_discovery_path_contamination.py
 scratch: data/tmp/discovery_path_contamination_20261212/
@@ -24,3 +24,40 @@ Primary is reader-only pairwise e=.1 vs native products independent. Include com
 Forecast pairwise reader .720 prospective / .490 historical vs .718066/.481198. Heavy550 n79 +.030. Historical formula NLL .655→.41 and prospective .144→.12. Predict the main risk is losing at least half the correct reversals versus preserving q. Availability-only treatment likely weaker, erasing catalogue visibility could favor rare or chemically implausible precursors even within the physical constraints. Report family-bootstrap 8,192 draws simultaneous 95% across all RR deltas per role, conditional NLL contrasts in separate simultaneous bands on the same reached groups. Count firsts rescued/spoiled and correct reversals kept against fixed-q. Describe changes in activated inventories and unseen mass. Prespecify the no-treatment reference, conditional decision invariance, score limits, row order and raw control parity as hard checks. Frozen inference on already-exposed roles is descriptive.
 
 CPU via cpujob. Fixtures 1 CPU, 3 GiB, 29s .002 CPU-h, .65 GiB anonymous, 1.1 GiB RSS vs .45 and 2s cold imports. Issue both signed role/menu treatments together 2 CPUs, 4 GiB, 36s .004 CPU-h, 2.2 GiB RSS / 1.2 anonymous vs 5–7 CPU-s authenticated direct and route reads, ~.12 GiB retained scores and sparse group products. Combine historical and prospective receiver authentication before grade per role. Grade 2 CPUs 5 GiB 52s each .0083 CPU-h forecast 16–25 process CPU-s, 3.3 GiB RSS, 1.55 anonymous. Lower bound ~10s signed inputs and controls, plus the measured 39453/54 bootstrap and grid reads, ~1.4 anonymous. Do not store a second complete score matrix. Record scopes with casmi.usage.
+
+### 2026-12-12 · Prior preservation check
+
+39530 five fixtures passed in 8s, .54 GiB sampled anonymous. 39533 stopped after 9s with .79 GiB anonymous before any release or grading. The check compared raw logits of two sources fixing the same prior, one preserving the original owner log partition and one using the post-reader log partition. Translate by the exact per-owner constant log Z0 − log Z before applying the original 1e−10 tolerance. Keep the earlier signed prices verbatim for prior preservation and retry with unchanged forecasts. No other policy changes.
+
+### 2026-12-12 · 39542 sealed
+
+[Complete release](../../data/tmp/discovery_path_contamination_20261212/issue.json) SHA-256 `db94d88b669927f849c47c8c788a196c08bbec359b492ff2fa43f9f5dba90333`. 6.71 process CPU-s, 1.88 under scope after imports, 1.43 GiB RSS and .96 anonymous. Every one of the 640,907/1,003,643 raw routes was active on the exposed rosters. Products retained 8,006/8,176 formulas, mean fraction of route probability .753/.721 raw count-weighted, .961/.955 corrected count-weighted and .712/.718 corrected count-free. Full retained 10,582/12,860. Products and full kept at least one group on 845/845 historical and 1,412/1,438 prospective, with the 26 unrepresented prospective owners preserving the raw unknown state. All per-owner active probabilities including outside groups sum to one with the unknown state. Counterfactual inactive routes are tested in the fixture. Use NLL intervals simultaneously within menu and role on retained outcomes. Record if relative tie thresholds ever change conditional RR despite identical conditional probabilities. Count reversals and within-formula credit separately. Report the historical heavy, C1, C2 NP, NP250, prospective NP and source slices and whether the identity of the highest probability group changed at K2 vs before.
+
+### 2026-12-12 · 39551/52 reliability and decisions
+
+[Historical](../../data/tmp/discovery_path_contamination_20261212/history/report.json) `abf87713ddbd928caae020d67969caffed7ce3f2fd91f573a615bacd1ccba503` and [prospective](../../data/tmp/discovery_path_contamination_20261212/prospective/report.json) `d3a8ad67b24433cc897592c44de5a626b3fe57ebf0b648e0e8eb100769baeb5e`. CPU-s 17.18/15.18 process and 13.13/10.43 under scope after imports. RSS 3.16/3.06 GiB, sampled anonymous 1.45/1.48 GiB. All 39213/14 raw independent, coupled and hazard controls matched on both menus. All conditional isomer NLLs of our interventions matched independent on every retained answer within 1e−10. One relative-threshold tie changed conditional RR in the previous fixed and agreement variants on prospective full. Zero such changes on products.
+
+The main contrast failed. Pairwise 10% contamination increases historical RR@25 by .00257 [−.01506,+.02019] and decreases prospective by .00625 [−.01253,+.00003]. Historical heavy .49735→.5187. Formula NLL declines .340 [−.609,−.070] on history and .019 [−.108,+.070] on prospective. The common-background transformation lowered these losses by .379 and .045. Correct update reversals relative to preserving the prior were 22 historical and 35 prospective. The reader-only pairwise transform keeps 11 and 21, respectively. It limits extreme errors but can suppress essential corrections, especially in prospective data where preserving the prior gives away 35 firsts to save two.
+
+| Products posterior | Historical RR | Prospective RR | Formula NLL history / prospective | Firsts rescued / spoiled history | Firsts rescued / spoiled prospective |
+|---|---:|---:|---|---|---|
+| Native independent | .48120 | .71807 | .655 / .144 | 0 / 0 | 0 / 0 |
+| Pair reader | .48377 | .71182 | .316 / .125 | 13 / 11 | 2 / 14 |
+| Pair availability | .47146 | .71531 | .862 / .162 | 3 / 7 | 3 / 8 |
+| Pair both | .46795 | .70863 | .444 / .158 | 9 / 14 | 2 / 17 |
+| Common reader | .48590 | .71702 | .276 / .099 | 9 / 6 | 1 / 2 |
+| Common availability | .47672 | .71733 | .778 / .152 | 3 / 4 | 4 / 4 |
+| Common both | .48225 | .71446 | .315 / .103 | 9 / 6 | 2 / 7 |
+| Reader uninformative | .47197 | .69972 | .436 / .204 | 15 / 22 | 2 / 35 |
+| Availability uninformative | .46333 | .71253 | 1.037 / .200 | 3 / 13 | 4 / 15 |
+| Both uninformative | .39386 | .63818 | 1.076 / .567 | 6 / 76 | 4 / 158 |
+| Half log evidence | .49123 | .71741 | .288 / .094 | 10 / 3 | 1 / 2 |
+| One-bit trust constraint | .48586 | .71514 | .265 / .101 | 11 / 10 | 1 / 8 |
+| Adaptive KL slope | .48408 | .70509 | .367 / .200 | 13 / 13 | 0 / 22 |
+| Activity integration for formula only | .49307 | .71856 | .447 / .105 | 9 / 1 | 2 / 1 |
+
+The physical fallback when both sources fail matters. Uniform per-formula support weighted by precursor likelihood alone gives .36844/.60394, raw count-weighted .41990/.63002, active chemical correction without explicit counts .39386/.63818, chemical plus counts .43224/.67532. Every comparison still preserves native K2 isomer probabilities. On the uncorrected full menu independent .48355/.71142, reader pairwise .47621/.70327, common .48248/.71100, half odds .48516/.71188. Availability contamination alone reduced performance there too. The active domain contains many wrong formulas that remain plausible under precursor evidence. Uncertainty about availability may need to be conditioned on measured retrieval strength or chemical class.
+
+The strongest historical RR intervention integrates a shared acquisition efficiency to form only the between-formula probabilities and retains native isomer probabilities. It gained +.01187 [.00091,.02283] historical mixture and +.00049 [−.00205,+.00304] prospective, preserving 21/22 and 34/35 correct reversals. Historical heavy rises .49735→.5556 with four firsts rescued and zero lost, C1 .53512→.5694, NP250 .62240→.6323. Prospective NP drops .66092→.6476 with no change in firsts. Formula NLL changes −.209 [−.372,−.046] and −.039 [−.087,+.010] on 519/1,233 retained. The much lower NLL of half odds only gives +.01004 [−.00114,+.02121] and −.00065 [−.00344,+.00214] RR. NLL and ranking require separate checks.
+
+The proposed adaptive trigger failed as a policy, giving −.01298 [−.02077,−.00519] prospective. It detects large physical changes relative to the upstream recommendation, including many justified ones. It cannot identify reliability by itself. The shared activity intervention instead changes the chemical evidence consistently across ions and the integral. A noisy assignment can affect this ratio without assuming the upstream ranking is correct. These are development observations after prior exploration, with possible cross-role overlap. The marginal intervention was secondary even though the simultaneous intervals include every RR contrast in this comparison. A [portable parity study](2026-12-12_discovery_path-marginal.md) follows.

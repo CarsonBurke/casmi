@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: trajectory-ladder-raw
-status: planned
-result: unknown
+status: completed
+result: "39524/25. Prospective ladder .68581 vs direct .67240, history .45041 vs .42326. Changed gate retains 31/14 additional answers but fixed independent path .71807→.71781 and .48120→.45596."
 topics: inverse, architecture, eval-protocol, dev-panels, formula-adduct
 code: scripts/discovery/trajectory_ladder_raw*.py, tests/test_inverse_trajectory_ladder_raw*.py
 scratch: data/tmp/discovery_trajectory_ladder_raw_20261212/
@@ -58,3 +58,27 @@ Compare the original products and ladder-chosen physical gate by *replacing* the
 [39491 selected gates](../../data/tmp/discovery_trajectory_ladder_raw_20261212/orders/receipt.json) 38bd00bbf2a537e629e6b81c24bb9559fc058148a5ffadf2b247df9f2b2e9fcb. Reproduced 39054 products exactly, including every original price, physical id, inventory, position and eligible score. The ladder gate changes 47,224 historical and 82,410 prospective slots. 25.48 CPU-s, 6.35 GiB mapped RSS and 4.38 GiB anonymous. 39497 nine tests passed. [39501 new two-cut support](../../data/tmp/discovery_trajectory_ladder_raw_20261212/path-input/receipt.json) 26799dc69a81653cdb02b5e3d17e0bf4e3d3ea70ce09a815e1b57a55658e562b. 163,840 old 39185 positions reusable, 124,836 new plus 2,256 numerical controls. 2,572,963 K1 and 20,937,593 K2 observations over 124,742 drawings. 439 MB, 19.16 CPU-s, 1.67 GiB mapped RSS and 1.045 GiB anonymous.
 
 Proceed with frozen path reader at priority 2, 2 CPUs, 3 GiB host, 4 GiB device, 24s, estimating 9–15 GPU-s, .004 CPU-h and 1.6 GiB anonymous from signed 39185 and the reduced activation axis. Minimum .44 GB additional input, ~.5 GiB imports and ~.8 GiB device resident projection. CPU grades per panel using 8,192 paired family draws, 2 CPUs and 4 GiB cap 49s, expected .003–.006 CPU-h, 2.7 GiB RSS and ~1.4 GiB anonymous vs ~.003 CPU-h and 1.0 GiB lower bound for authenticated projection and frozen labels. Tie-aware RR@25 for all owners, including all erased and unsupported cases at zero. Product vs changed gate for direct, ladder and both path readers; orientation interventions; measure changes at fixed shortlist, retention and loss when sharing the answer. Retention is a separate endpoint under the same owner weights. Require exact anchor agreement with both complete downstream decision panels. Results cannot identify unseen-board transfer.
+
+### 2026-12-12 · Frozen gate comparison
+
+[39509 alternate path](../../data/tmp/discovery_trajectory_ladder_raw_20261212/path/receipt.json) 597bfe39530ba0cdd1bca86ad269f2c12b217f3e7385e9909b1a1ef6a9f5a70b, 2.617s accelerator inference .723 GiB reserved, 6.94 process CPU-s, 2.45 GiB RSS and 1.83 GiB anonymous. Among 2,256 numerical controls, three independent and four coupled outputs varied by at most 1.91e−6. RMS ≤6.51e−8. Every reused score comes from its original release. Nine earlier fixtures and a tenth dilution arithmetic fixture all passed in 39521. [39524 prospective](../../data/tmp/discovery_trajectory_ladder_raw_20261212/prospective_grade.json) and [39525 history](../../data/tmp/discovery_trajectory_ladder_raw_20261212/history_grade.json), 14.11/15.87 CPU-s, 2.93/2.91 GiB RSS, 1.35/1.23 GiB anonymous. The 39213/14 products path controls reproduce exactly. All intervals below simultaneous family 95% within endpoint and panel. No independent test estimate.
+
+| Role | Original 128, direct | Original 128, ladder | New direct 128 | New ladder 128 | Reversed 128 |
+|---|---:|---:|---:|---:|---:|
+| Prospective, 1,438 | .67445 | .68342 | .67240 | .68581 | .63144 |
+| History, .85 × 607 members + .15 × 238 erased | .44741 | .46443 | .42326 | .45041 | .41833 |
+
+Ladder over direct +.01341 [.00103,.02580] and +.02715 [.01121,.04309]. At fixed original offers +.00897 [−.00224,.02018] and +.01702 [.00220,.03183]. The direction-reversed score loses .05437 [.03889,.06985] and .03208 [.01381,.05035] to aligned. These remain evidence for the local representation under an uncertain parent. Reversal itself is outside the fitted distribution. The prospective direct/ladder predictions missed by .00160/.00119. The forecast for gate value failed on historical.
+
+| Gate effect | Original | Ladder chosen | Difference |
+|---|---:|---:|---:|
+| Prospective retained | 1,233 | 1,264 | 41 added, 10 removed |
+| Historical retained | 519 | 533 | 26 added, 12 removed |
+| Prospective independent | .718066 | .717810 | −.00026 [−.00861,.00810] |
+| Historical independent | .481198 | .455962 | −.02524 [−.05175,.00128] |
+| Prospective coupled | .719606 | .719375 | −.00023 |
+| Historical coupled | .474530 | .445486 | −.02904 |
+
+The gate adds .02156 [.01017,.03295] of prospective and .01960 [.00014,.03907] of weighted historical retention. Independent path on new prospective answers earns .00919 with .00207 lost on removals and .00747 additional cost from newly admitted rivals of shared answers. In unweighted historical RR over all 845, added answers earn .00508, removed answers cost .00423, and 507 common answers gain .00077 while losing .02294 due to changed rivals. The 607 members improve within-inventory credit .6107→.6170 yet fall .5661→.5364 in full credit. Most visibly, 381 historical C2 natural products improve within .5449→.5508, lose overall .4936→.4451 and conditional log loss rises from 3.18 to 5.19. On 38 prospective natural products .6609→.6052, within .7004→.6940. On 1,367 train and v13 clear .7202→.7212. These subgroups are descriptive.
+
+Keep the existing products gate. A raw break likelihood fitted among same-formula peers can introduce cross-inventory competitors at a rate greater than its own rescue value. [39283/84](2026-12-12_discovery_observed-path-mass.md) already shows the hazard of removing all cross-inventory contributions. Here the complete pre-selection physical score distribution makes a new question testable, namely what natural selection over false hypotheses contributes to overconfidence.

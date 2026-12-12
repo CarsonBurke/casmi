@@ -21,3 +21,9 @@ Make this information available to every candidate before pruning. A bridge with
 [39253](../experiments/2026-12-12_discovery_trajectory-ladder.md) transferred exact oriented bridge incidence and same-scan neutral losses to 88,171,434 supplied-inventory positions. Direction-conditioned internal differences +.010876 RR [.00835,.01340] over a matched direct refit, +.00648 pair AUC over 70,096 identical-direct-mask pairs. Retrieval at 128 gains 497 net answers vs the original projection, 17 over the direct physical model. The close-pair strict double count remains 59 of 169 vs direct. Uncertain precursor, different chemical support and raw deployed gains remain open.
 
 Failure locus: none
+
+### 2026-12-12: Raw early selection and unchanged downstream likelihood
+
+[39524/25](../experiments/2026-12-12_discovery_trajectory-ladder-raw.md) test measured parents over 247M owner/drawing pairs. Internal transitions improve the direct-reader RR by .01341/.02715 prospective/history. Selecting with those transitions retains 31/14 net additional solutions but the independent two-boundary final score shifts −.00026/−.02524. Historical C2 natural products improve within-composition RR yet lose .0484 overall as newly exposed rivals enter. The signed physical projection remains reusable for learning how to condition on this selection.
+
+Failure locus: comparison across competing inventories after late training on the prior's original same-composition offers.

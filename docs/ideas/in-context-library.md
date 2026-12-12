@@ -151,3 +151,39 @@ Failure locus: comparison. The conservative public mask withholds every target i
 [39487](../experiments/2026-12-12_discovery_analog-retention.md) observed identical combined assignment flags in 43 of 86 historical same-formula losses, and a mean −6.446 pre-physical logit gap against 76 catalogue winners. The held gradient still favors K1 assignment power on all 94 retained.
 
 Failure locus: inputs, comparison. Peak presence alone cannot distinguish identical assignment sets. The pre-physical gap also includes the structural model's conditional odds, so it cannot be taken as a library exposure effect.
+
+### 2026-12-12: Does localized spectral evidence transfer to unmeasured edit parents?
+
+[Parent-conditioned evidence](../experiments/2026-12-12_discovery_analog-localization.md) distinguishes edit positioning from selecting a particular parent by comparing signed site responses, reversed assignment, complete child coverage and the Structure model within a fixed proposed parent and displacement.
+
+Failure locus: pending
+
+### 2026-12-12: Identify physical evidence for source-conditioned calibration
+
+[Exchange projection](../experiments/2026-12-12_discovery_analog-exchange.md) freezes raw branches of measured support for the catalogue and both completion paths, with candidate-local H assignment and complementary support surviving removal of another row.
+
+Failure locus: pending
+
+### 2026-12-12: Candidate-local H channels transfer across writer sources
+
+[39576, 39579 and 39582](../experiments/2026-12-12_discovery_analog-exchange.md) froze direct, loss, joint and orientation-marked support, removing the slate-dependent column. Stronger absolute direct power among all active generated candidates persists in both panels.
+
+Failure locus: comparison. Any estimated source preference must separate this baseline asymmetry from evidence for an individual structure.
+
+### 2026-12-12: Separate the cost of source, formula and conditional ambiguity
+
+[Source factorization](../experiments/2026-12-12_discovery_analog-hurdle.md) measures which conditional event suppresses correct writer winners, and tests whether physical evidence discriminates them from retained catalogue winners.
+
+Failure locus: pending
+
+### 2026-12-12: Measured source gap dominates 41 exchange winners
+
+[39620](../experiments/2026-12-12_discovery_analog-hurdle.md) measured −4.107 pre-physical source logits against 41 historical H writer firsts, partly offset by +.412 conditional concentration. Single-H transfers show selective support on the other completion path.
+
+Failure locus: inputs, comparison. Spectral assignment strata that distinguish completion firsts from strong listed controls lack clear contrast for exchanges. Source-conditioned controls are needed because formula share and concentration move differently by path.
+
+### 2026-12-12: The edit site varies with alternate reachable parents
+
+[39554](../experiments/2026-12-12_discovery_analog-localization.md) controlled the correct parent and exact formula difference. Child ion support favored the truth in .619 of masked NP comparisons with half credit to ties, below .696 for Structure. Reciprocal opportunity lifts conditional RR .545→.737. The strongest explanation is additional independent parent support and few alternatives per parent.
+
+Failure locus: inputs, comparison. K1 evidence tied 48.4% of these comparisons and most fresh natural contacts have no other offer from that parent. Metric rejection changes three masked NP drawing outcomes and must be respected before attributing actual writer RR.

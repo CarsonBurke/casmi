@@ -67,3 +67,15 @@ Failure locus: training-signal. A model trained mainly among near isomers can le
 [Path orbit](../experiments/2026-12-12_discovery_path-orbit.md) learns the effective multiplicity in opportunity and in observed mark densities.
 
 Failure locus: pending
+
+### 2026-12-12: Shared yield uncertainty for grouping
+
+[Portable conditional pricing](../experiments/2026-12-12_discovery_path-marginal.md) separates shared uncertainty in the amount of signal from localization among structures, using the same physical model exactly once.
+
+Failure locus: pending
+
+### 2026-12-12: Portable formula and structure probabilities
+
+[39614](../experiments/2026-12-12_discovery_path-marginal.md) replayed all conditional prices and the formula-only marginalization exactly for 288,676 retained slots across both exposed rosters. The two channels share a single reader pass. The FP64 differentiable expression matched to 1.07e−13.
+
+Failure locus: none. This verifies implementation precision on the original issuance. It makes no further transfer or board claim.

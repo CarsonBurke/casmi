@@ -38,3 +38,9 @@ Failure locus: inputs
 [39436](../experiments/2026-12-12_discovery_selection-sample.md) leaves 6,542 matched mass pairs after masking. Train a public diagnostic of selection on those pairs to measure [how much structural evidence extends to a missing registry entry](../experiments/2026-12-12_discovery_selection-chemistry.md).
 
 Failure locus: pending
+
+### 2026-12-12: Public discrimination and hard isomers
+
+[39565](../experiments/2026-12-12_discovery_selection-chemistry.md) recognizes 84.7% of 321 matched public same-composition contrasts but only 51.2% and 49.3% of measured close catalogue competitors on historical and prospective controls. Extra formula abundance in 39398 arose from a second count term on top of the precursor route law. [Count correction](../experiments/2026-12-12_discovery_selection-capture.md) will separate the two mechanisms.
+
+Failure locus: objective

@@ -61,3 +61,7 @@ The exposure is most useful on heavy and high-literature historical chemistry. F
 ### 2026-12-12 · Count ratio precision
 
 The reported literature multiplier rounds to 24.043 (90,445,889/3,761,895). All software used the exact ratio.
+
+### 2026-12-12 · Interpretation correction after tracing precursor normalization
+
+The earlier prediction assumed a uniform formula reference. In [enumerate_routes](../../src/casmi/inverse/observed_search.py) the precursor law already includes the visible address count. [prices](../../scripts/discovery/observed_early_rank.py) subtracts log visible while expanding each route, yielding the same pre-metadata, pre-graph prior per visible address at equal precursor likelihood. Thus the measured 39398 tilt imposes **extra formula abundance** on the model. The 39398 formula and individual replacements also carry an extra log n. The numbers and the held supports are unchanged. Removing log n from those three interventions is registered separately [here](2026-12-12_discovery_selection-capture.md).

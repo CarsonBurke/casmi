@@ -20,3 +20,7 @@ Search on upload, private datasets, observed-path and board-transfer forecast fo
 ### 2026-12-12 · Locked portable run and private staging
 
 39275 initiated the 22-member [catalogue](https://www.kaggle.com/datasets/marvintmb/casmi-discovery-catalogue) transfer. [39303](2026-12-12_discovery_observed-path-serve.md) passed full single-reader deployment from 400 raw visible IDs. 89.67s, 2.53 GiB anonymous and 2.31 device. All 53,840,157 native prices exact and all 51,200 admitted positions unchanged. Six composed scores differed by at most 2.98e−8. All 10,000 output positions and strings agreed with the independent issue. T4 emulation changed 198 prices by up to .01038 with zero rank changes. CSV a9d05c9ae6ef1b5e8caec3c582a8d80b98e674505d050c1c9ec04cb9c496277b. 39311 twelve packaging checks passed, 39328 sealed manifest afe4a4a11ac7071f52fa35215337495873e71b3fe87c4690d9a93a6a42e1276b. The [245,760-byte private reader](https://www.kaggle.com/datasets/marvintmb/casmi-discovery-reader) 649eae2c is ready. Local proof ad340ecd. Kernel offline, private, T4. Reader uses real competition test rows and no persisted predictions. Public forecast unchanged.
+
+### 2026-12-12 · Private input transfer measurement
+
+39275 read 10.43 GB in 1,784s, ~5.85 MB/s, recent difference 1.66 GB over 280s. Extrapolated 3,920s, near the 4,150s guard. Allow 20% variation and finalization (4,730s), one existing upload, no restart. Client about .055 GiB resident.

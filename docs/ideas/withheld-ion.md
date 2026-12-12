@@ -20,3 +20,9 @@ Make each observed product ask which other products implicate the same attachmen
 [Withheld ion](../experiments/2026-12-12_discovery_withheld-ion.md) tests a single exact centered information update, with global and metric controls.
 
 Failure locus: pending
+
+### 2026-12-12: Measured 39425 and 39484
+
+[Attribution and raw grades](../experiments/2026-12-12_discovery_withheld-ion.md). The extra channel learned useful volume, but historical first-place changes lost three net and the raw change was unresolved. The training objective compared one composition at a time.
+
+Failure locus: training-signal

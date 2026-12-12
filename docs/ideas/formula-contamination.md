@@ -22,3 +22,9 @@ One limiting case takes a symmetric flip probability e in a binary comparison wi
 [Path contamination](../experiments/2026-12-12_discovery_path-contamination.md) compares two projections and several posterior limits on the independent two-boundary model, with uniform information and KL trust controls.
 
 Failure locus: pending
+
+### 2026-12-12: Limits under reliability failure
+
+[39551/52](../experiments/2026-12-12_discovery_path-contamination.md) verified all activation constraints and independent conditional probabilities. Ten percent contamination of pairwise reader ratios lowered formula NLL .655→.316 and .144→.125, while preserving only 11/22 and 21/35 corrections to first place. Common-background contamination kept 16/22 and 33/35. Contaminating availability alone was harmful. Restricting activity marginalization to formula mass kept 21/22 and 34/35.
+
+Failure locus: implementation. A universal error rate ignores the quality of a particular disagreement. Even conditioning on the slope of divergence from the prior erased 22 prospective firsts. Estimate reliability from a measurement model that distinguishes an unreliable reader from a correctly overturned availability prior.

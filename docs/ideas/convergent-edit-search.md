@@ -1,0 +1,33 @@
+---
+idea: convergent-edit-search
+title: Find missing graphs through converging independent local edits
+status: open
+since: 2026-12-12
+pitch: Identify missing structures before expensive scoring by finding the exact products that many distinct and physically compatible parent graphs can write.
+---
+
+# Find missing graphs through converging independent local edits
+
+## Claim
+
+The probability of an unseen structure is the integrated probability of all the ways plausible chemical neighbours could imply its existence. Searching one parent at a time underweights a graph supported by many moderately likely parents. Invert composition changes against raw measurements and stream candidate products into a common identity index before scoring them. Seek collisions across independent structures and transformations. Count a symmetric path only once. Normalize each path by its own competing legal endpoints and account for highly redundant parents. Retain a channel for genuine single-parent, sparse-family novelty. Evidence from observed fragments can update each path at the local edit site and on the complete product. This makes initial search sensitive to global support even when no individually dominant precursor exists in the library.
+
+## Attempts
+
+### 2026-12-12: Opportunity across measured parent ranks
+
+[Development depth audit](../experiments/2026-12-12_discovery_novel-parent-depth.md) asks how deep an exact shared-graph search would need to run under the current single model. All witness addresses remain in an isolated grade process.
+
+Failure locus: pending
+
+### 2026-12-12: Measured rank support
+
+[39549](../experiments/2026-12-12_discovery_novel-parent-depth.md) found 92/97 masked NP and 10/89 natural with at least two matching distinct curated parent ids on the actual measured price tape. Expanding from 16+8 to 512+256 raised this NP bound from 21 to 82. Physical identifiers require further independence checks. Blind issuance remains necessary.
+
+Failure locus: budget
+
+### 2026-12-12: Multi-parent issuance
+
+[Wide blind convergent search](../experiments/2026-12-12_discovery_novel-convergence.md) over measured shifts in 2,283 raw development owners. Distinct heavy-skeleton support, exact graph equivalence, controls on the same Structure query.
+
+Failure locus: pending

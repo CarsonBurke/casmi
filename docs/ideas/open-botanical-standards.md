@@ -32,3 +32,9 @@ Failure locus: data
 [39351 and 39488](../experiments/2026-12-12_discovery_botanical-release.md) isolate seven oxygenated nitrogen-free structures outside the existing chemistry neighbourhoods. Every formula was already represented and five structures also crossed a broad acquisition guard. This pairing supplies zero independent examples under the current protocol. For any further controlled standard source, screen the neutral formula inventory before molecular indexing. A future custody design needs approval covering identities absent from the public store, with all acquisitions and development panels still protected.
 
 Failure locus: data
+
+### 2026-12-12: Screen energy series before structure work
+
+[39529](../experiments/2026-12-12_discovery_standard-formulas.md) found zero new neutral compositions on labelled Utrecht standards after a .38 CPU-s metadata projection. Four new literal keys concerned previously represented formulas. Controls remain unavailable. Physical interventions still motivate a controlled comparison on approved chemistry where independently split access can actually be certified.
+
+Failure locus: data

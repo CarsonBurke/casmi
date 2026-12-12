@@ -19,3 +19,9 @@ The set of related structures near a spectrum is evidence for the missing struct
 [Exchange](../experiments/2026-12-12_discovery_rel-raw-shift.md) predicts actual reach and usable priority from 128 measured product seeds. Compare opportunity-normalized multiplicity, distinct donors, literal and metric aliases, and calibrated physical source choices at fixed odds.
 
 Failure locus: pending
+
+### 2026-12-12: Measure actual posterior competition
+
+[39503](../experiments/2026-12-12_discovery_rel-raw-shift.md) acquired 96 masked answers, including 50 NP, and five naturally unindexed. Cross-fitted retrieval-contact likelihood gives 41 masked firsts when comparing among generated H candidates. Flat gives 23 and count gives 28. The added coverage over the previous grammar is 45 masked and two naturally missing.
+
+Failure locus: none of the 41 survive calibrated source and catalogue competition. The newly available chemical identity has a weak or distorted prior relative to listed competitors. All 97 masked NP are actually listed before removal, while only five of 89 natural unindexed answers were reached. Uniform odds split with the previous grammar does not establish a gain on either panel.

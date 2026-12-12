@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: standard-formulas
-status: running
-result: unknown
+status: completed
+result: 39529 measured 89 Utrecht metadata-compatible literal keys, 4 outside public aliases, none oxygen-rich or formula-new among those 4. 28 charge conflicts. Zero eligible.
 topics: inverse, data-sources, shortcut-leakage
 code: scripts/discovery/standard_formulas.py
 scratch: data/tmp/discovery_standard_formulas_20261212/
@@ -20,3 +20,11 @@ Predict fewer than 10 new literal nitrogen-free ≥4 O keys across these central
 ### 2026-12-12 · Published files and supplemental diagnostic
 
 The public Mendeley metadata lists MS2_library.db at SHA-256 4eea28e6, 8,338,432 bytes, but the file route returned HTTP 403 and the published archive API required authentication. No Mendeley data acquired. Only the [Utrecht MGF](https://zenodo.org/records/21394919/files/UU_QE_Metabolomics_Standards_Lib_noRT_public.mgf?download=1) is tested. Producer MD5 fdc4f78a3f913c9b84e4895a7678aaa6 confirmed. The declared adduct table includes 41 double-proton annotations with only 13 doubly charged scans despite all 2,324 being measured on the same system. Count assignment disagreement and the precision of precursor rounding independently of structure matching. Expect at least 28 charge disagreements. Treat disagreement conservatively and do not generate replacement annotations.
+
+### 2026-12-12 · Omitted identities
+
+39527 stopped at a missing connectivity identifier before writing results. 35/2,324 records entirely omit structure metadata. Count refusals explicitly and require missing identities never be assigned a key. Keep charge disagreement ahead of structural checks. Same resource bounds.
+
+### 2026-12-12 · 39529 results
+
+Three tests passed. On the [Utrecht export](../../data/tmp/discovery_standard_formulas_20261212/UU_QE.mgf), SHA-256 c8494b950b7b94a34ec740183d2735aa7c49d59144c677da015e3d02aad9c019, [metadata projection](../../scripts/discovery/standard_formulas.py) found 2,324 scans assigned to 99 named connectivity keys plus 35 unlabelled scans. 1,963 rows compatible at metadata level represent 89 keys, including 16 nitrogen-free with at least four oxygens. Of those 89, four literal keys lie outside all Library Open v2 raw aliases. None of the four has a novel formula or meets the oxygen criterion. 286 assignments have unsupported carrier or multiplicity, 28 a charge conflict, 35 missing identity, 12 an unsupported neutral formula. Total is measured before any physical spectrum check. No expansion to structural caching, no approval and no grade or panel reads. .38 process CPU-s, .20 CPU-s inside Scope, .246 GiB peak RSS and .151 GiB anonymous. The [official MassBank repository](https://github.com/MassBank/MassBank-data/releases) remains at the already available 2026.11 release.

@@ -44,3 +44,9 @@ Failure locus: unexplained
 [Withheld ion](../experiments/2026-12-12_discovery_withheld-ion.md) trains on distinct reached decisions with real support and measured alternatives. Two smoothing scales test saturation and gradient noise.
 
 Failure locus: pending
+
+### 2026-12-12: Measured 39425 and 39484
+
+[Attribution and raw grades](../experiments/2026-12-12_discovery_withheld-ion.md). Sharp posterior reward had a sparse, heavy-tailed gradient. Despite weighting a relevant decision, −.002987 [−.004905,−.001069] supplied vs topology. Smooth was closer. Neither compared new formula offers during training.
+
+Failure locus: objective

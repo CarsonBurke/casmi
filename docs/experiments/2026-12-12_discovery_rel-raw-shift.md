@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: rel-raw-shift
-status: running
-result: unknown
+status: completed
+result: "39503 50 of 97 NP, 46 of 141 E180 and 5 of 89 natural reached at 128. 45+2 new over 39334. H writer alone 41 masked firsts, none survive K2 catalogue competition. Uniform half-odds union −.00081 history and −.00047 prospective."
 topics: generation, writer, c3-absent-truth, inverse, dev-panels
 code: scripts/discovery/rel_completion_raw_shift*.py, src/casmi/inverse/completion_shift*.py
 scratch: data/tmp/discovery_rel_raw_shift_20261212/
@@ -62,3 +62,45 @@ Project physical skeletons once for every H witness that passed canonical labell
 39474 K2 corrections 1dfc47b7da150579585dd326bcd22ea6a6c36e435b7c39f31c7d6451e38209e1, 2.19s forward 8.88 CPU-s RSS 2.36 GiB anonymous 1.66 device 1.93. 39480 skeleton 26a54391c15be83c8ab2a14b00ce13791fba43f0effe1c8856b01981b1ee338e, none of 1,665,174 certified keys unresolved, 36.68 CPU-s, RSS 1.46 GiB anonymous .63.
 
 Post-seal grade all H and combined policies against 39334 outcomes and raw metric keys. Count admitted projected answers, selected answers at the screen budget, each fixed-width acquisition rule, paid actual credit and displacements, crossed formulas and exact vs metric-only matches. Separate masked NP and E180, naturally absent, actual contact-cleared families and hard outside catalogue by full aliases. Family draws on original roster, primary TRAIN free fitted contacts, supplemental 50/50 allocation. 4 CPUs 6G 146s .024 CPU-h RSS 3.4 GiB anonymous 2.3 vs .008 CPU-h and 1.25 GiB for reading authenticated rows, sparse skeleton contacts, sealed control reproduction and paired intervals.
+
+### 2026-12-12: 39490 and 39503 blind read
+
+Order 9125f4bb7e217918ad26e2e773569a9d32dbb20c9961cac0b24b012e9c5aa01e. 281.48 CPU-s RSS 2.34 GiB anonymous 3.08, higher than expected due to 79,512 generated skeleton collisions needing lazy full identity resolution. Grade 69575d266f7ded5c9df03d9f6d250b53935a39e3b3bf403cbae7347f9b3908ff. 49.19 CPU-s RSS 2.77 GiB anonymous 3.05. Reproduced both 39334 controls exactly. Historical masks have a different ascertainment process from prospective true absences. Never use these outputs as inference inputs.
+
+| Stage | NP 97 | E180 141 | Natural 89 |
+|---|---:|---:|---:|
+| Learned screen 128 | 55 | 32 | 4 |
+| Morgan screen 128 | 14 | 37 | 2 |
+| Count 128 | 51 | 28 | 3 |
+| Volume 128 | 49 | 19 | 2 |
+| Parent K2 weighted 128 | 40 | 45 | 4 |
+| Distinct union of screens including learned 512 | 71 | 50 | 5 |
+| Exact structural certificate also matches | 70 | 48 | 5 |
+| Full inverse and FIT + contact, retained 128 | 50 | 46 | 5 |
+| New over 39334 | 36 | 9 | 2 |
+| First among H writers only | 19 | 22 | 1 |
+| Paid including catalogue competition | 32 | 40 | 5 |
+| First including catalogue | 0 | 0 | 0 |
+
+The NP effect is not explained by tautomer renderings. Even among untouched NP, 48/69 in the broad screen are literal and 33/69 survive physical acquisition. 17/28 prior-family contacts survive. However, all 97 masked NP exist in the pre-mask catalogue, while natural unindexed has only 5/89 live. 87/89 remain outside both TRAIN and v13, all five in that subset. Distinct does not count aliases of an already retained indexed key. One proposed key each in history and prospective is a visible indexed answer outside the retained catalogue prefix.
+
+| Policy | History | Prospective |
+|---|---:|---:|
+| Catalogue | .481198 | .718066 |
+| Completion 39334 | .492732 | .720175 |
+| Uniform H prior on same acquired set | .481435 | .715799 |
+| Log support count | .481547 | .715799 |
+| Opportunity corrected | .480864 | .715795 |
+| Contact likelihood | .484399 | .715987 |
+| Contact preserve | .485120 | .717061 |
+| Contact .15 | .480043 | .707379 |
+| Half odds split | .491922 | .719706 |
+| Separate odds | .492128 | .718604 |
+
+Independent contact free TRAIN against catalogue +.00320 simultaneous [−.00155,.00795] and −.00208 [−.00448,.00032]. Half odds against completion −.00081 [−.00463,.00301], −.00047 [−.00189,.00095]. Same 8,192 family draws and weighting as 39334. The contact law produces 41 masked firsts and 90 paid among H writers vs 23/66 flat and 28/77 count. None wins against the catalogue. Of the retained 96, 81.84 RR lost within formula, .05 cross. Contact-free strict .51591 and .71822 vs .51213 and .72018 catalogue-only. No evidence for shipping the uniform union. A stronger conditional source law could exploit the extra recall.
+
+Follow-up full physical witness and K2 prior decomposition on sealed owners. Count actual distinct physical parents and verify exact transformations against canonical answers, excluding tautomeric relocations. Forecast 78 NP and 58 E180 legal donor contacts with at least two parents on half of NP, fewer than 15/41 suppressed historical firsts clear at neutral source. 2 CPUs 4G 83s expected .010 CPU-h RSS 2.2 GiB anonymous 1.2 vs .004 CPU-h .8 GiB for signature and sparse certificate comparisons.
+
+### 2026-12-12: 39538 omitted catalogue opportunity
+
+Witness 9916c289a5d8a12d603a2ad36b4328c65055806d03da9454f0dc0e9551612228. Replayed legal moves against exact labelled graph certificates after grade. Every historical and 88/89 naturally unindexed graphs resolved. 78/97 NP have an observed parent, 60 have ≥2 and 38 have ≥5. Median 4. Only 14 can be recovered from the first parent and 39 from the first eight. Among unaffected NP, 56/69 physically reachable and 41/69 reachable from multiple parent identities. E180 50/141 reachable, median 1, 25 from first parent. Natural 6/88 reachable, median 1, five of these from Enveda. None of the 134 recovered parent-to-answer relations preserve a parent heavy skeleton. Top-rank loss remains a competition issue. Equal source odds would elevate 30 of the 41 historical H writer firsts (forecast under 15), with median physical change +.17, median equal-odds margin +.75 and median source −3.90. Cost 51 further historical and 123 prospective indexed firsts. Process 10.90 CPU-s RSS 2.47 GiB anonymous .87. The earlier phrase contact-free strict means the contact likelihood with a freely changing source partition.
