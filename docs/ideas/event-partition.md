@@ -31,3 +31,9 @@ Failure locus: training-signal. Few K1/K2 pathways with the same mass may requir
 [Triad](../experiments/2026-12-12_discovery_atom-triad.md) prices complete three-cut reactions by retained and expelled atom sets, projected separately by number of lost components.
 
 Failure locus: pending.
+
+### 2026-12-12: Three-cut read
+
+[41592](../experiments/2026-12-12_discovery_atom-triad.md) K3 prospective update +.00775, same model removing K3 costs .00302. On W1 and NP500, added scores −.00339 and −.01036. Separating the joint channels costs less than .001 on four of five.
+
+Failure locus: comparison. More simultaneous cuts improve the internal likelihood but the prior and proposal mismatch persists. Which products carry information on matched incumbent alternatives remains open.
