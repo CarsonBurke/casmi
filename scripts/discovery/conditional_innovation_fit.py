@@ -85,16 +85,13 @@ def training_table(stats):
     coefficient = slopes()
     stats["coefficient_s"] = perf_counter() - start
     table = parent.training_table(stats)
-    extra = route_training.extras(table.proof["menu"], ("groups", "native"))
-    live = extra["groups"] >= 0
+    extra = route_training.extras(table.proof["menu"], ("native",))
+    live = np.isfinite(table.offsets.joint)
     require(
-        np.array_equal(live, np.isfinite(table.offsets.joint))
-        and np.isfinite(extra["native"]).all()
-        and not extra["native"][~live].any(),
+        np.isfinite(extra["native"]).all() and not extra["native"][~live].any(),
         "unverified physical axis",
     )
     extra["native"] *= coefficient
-    table.groups = path_device._upload(extra["groups"])
     table.native = path_device._upload(extra["native"])
     return table
 
