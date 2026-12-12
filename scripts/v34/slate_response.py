@@ -27,9 +27,17 @@ class Partition:
 
     def __init__(self, valid, *fields):
         self.valid = valid
-        keys = np.column_stack([field[valid] for field in fields])
-        _, self.group, self.counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
-        self.group = self.group.ravel()
+        # Sort only the grouping keys. Log masses must accumulate in input order.
+        keys = [field[valid] for field in fields]
+        order = np.lexsort(keys[::-1])
+        starts = np.ones(len(order), dtype=bool)
+        starts[1:] = False
+        for key in keys:
+            sorted_key = key[order]
+            starts[1:] |= sorted_key[1:] != sorted_key[:-1]
+        self.group = np.empty_like(order)
+        self.group[order] = np.cumsum(starts) - 1
+        self.counts = np.diff(np.r_[np.flatnonzero(starts), len(order)])
         self.singleton = self.counts[self.group] == 1
 
     def log_mass(self, values):
@@ -37,15 +45,25 @@ class Partition:
         np.logaddexp.at(result, self.group, values[self.valid])
         return result
 
-    def allocate(self, base, rank):
-        """Restore the original mass after conditioning on the supported group."""
-        out = np.full(base.shape, np.nan)
+    def allocator(self, base):
+        """Restore the same base mass for every ranker sharing this partition."""
         mass = self.log_mass(base)
-        relative = rank[self.valid] - self.log_mass(rank)[self.group]
-        out[self.valid] = np.where(self.singleton, base[self.valid], relative + mass[self.group])
-        require(np.isfinite(out[self.valid]).all(), "nonfinite logits")
-        np.testing.assert_allclose(mass, self.log_mass(out), atol=2e-12, rtol=1e-14)
-        return out
+        slot_mass = mass[self.group]
+        original = base[self.valid]
+
+        def allocate(rank):
+            relative = rank[self.valid] - self.log_mass(rank)[self.group]
+            values = np.where(self.singleton, original, relative + slot_mass)
+            require(np.isfinite(values).all(), "nonfinite logits")
+            out = np.full(base.shape, np.nan)
+            out[self.valid] = values
+            np.testing.assert_allclose(mass, self.log_mass(out), atol=2e-12, rtol=1e-14)
+            return out
+
+        return allocate
+
+    def allocate(self, base, rank):
+        return self.allocator(base)(rank)
 
 
 def combine(prior, physical, valid):
@@ -68,14 +86,16 @@ def combine(prior, physical, valid):
     formula = Partition(valid, *fields)
     origin = Partition(valid, *fields, prior["generated"])
     d, p = prior["direct"], physical["conditional"]
-    pool = (d + p) * 0.5
+    allocate = formula.allocator(d)
+    independent = d + p
+    pool = independent * 0.5
     cleared, library = prior["direct_clear"], prior["direct_library"]
     return {
-        "pool": formula.allocate(d, pool),
-        "conditional_only": formula.allocate(d, p),
-        "residual": formula.allocate(d, d + (p - physical["shared"])),
+        "pool": allocate(pool),
+        "conditional_only": allocate(p),
+        "residual": allocate(d + (p - physical["shared"])),
         "by_origin": origin.allocate(d, pool),
-        "independent": formula.allocate(d, d + p),
+        "independent": allocate(independent),
         "clear_pool": formula.allocate(cleared, (cleared + p) * 0.5),
         "library_pool": formula.allocate(library, (library + p) * 0.5),
         "direct_clear": np.where(valid, cleared, np.nan),
@@ -86,8 +106,7 @@ def combine(prior, physical, valid):
 def inputs(model_path, model_sha):
     """Read a narrow, authenticated subset of the projection, without any judge data."""
     projection = json.loads(authenticated(ROOT / "receipt.json", PROJECTION))
-    prior = slate_prior.load(PRIOR)
-    prior_meta = json.loads(authenticated(slate_prior.ROOT / "receipt.json", PRIOR))
+    prior_meta, prior = slate_prior.load_with_receipt(PRIOR)
     model = json.loads(authenticated(model_path / "receipt.json", model_sha))
     require(
         model["schema"] == SCHEMA

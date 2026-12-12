@@ -141,3 +141,47 @@ def test_slot_check_restores_repeated_candidates_and_empty_acquisitions():
     d["slot_instance"][0] = 0
     with pytest.raises(ValueError, match="expansion"):
         check_slots(d, obs)
+
+
+def test_domains_correct_only_affected_scans_and_reconstruct_graph_major_order():
+    from types import SimpleNamespace
+
+    from scripts.v34 import slate_physics_domains as domains
+
+    d = dict(
+        scan_ids=np.repeat(np.arange(3), 2),
+        rows=np.tile([4, 7], 3),
+        mol_rows=np.array([4, 7]),
+        slot_off=np.array([0, 3, 6]),
+        owner=np.array([0, 0]),
+        scan_owner=np.zeros(3, dtype=int),
+        slot_instance=np.array([0, 2, 4, 1, 3, 5]),
+        off=np.array([0, 1, 2, 4, 6, 6, 6]),
+    )
+    changed = np.array([False, True, True])
+    obs = np.zeros((6, 16), np.float32)
+    obs[:, 4] = 0.2
+    obs[:, 7] = 1
+    old = {"obs": obs, "global": np.zeros((6, 4), np.float32)}
+    new = {k: a.copy() for k, a in old.items()}
+    g = np.zeros((4, 4), np.float32)
+    g[:, 0] = [3, 5, 4, 6]
+    values = obs[2:].copy()
+    values[:, 15] = [3, 3, 4, 4]
+
+    def tensor(a):
+        return SimpleNamespace(cpu=lambda: SimpleNamespace(numpy=lambda: a))
+
+    fresh = SimpleNamespace(
+        scan_ids=np.array([1, 2, 1, 2]),
+        rows=np.array([4, 4, 7, 7]),
+        off=np.array([0, 2, 2, 4, 4]),
+        obs=tensor(values),
+        global_scores=tensor(g),
+    )
+    domains.patch(d, changed, fresh, new)
+    assert domains.verify(d, changed, old, new)["changed_likelihoods"] == 4
+    np.testing.assert_array_equal(new["global"][:, 0], [0, 0, 3, 4, 5, 6])
+    new["obs"][0, 3] = -0.0
+    with pytest.raises(ValueError, match="observed change"):
+        domains.verify(d, changed, old, new)

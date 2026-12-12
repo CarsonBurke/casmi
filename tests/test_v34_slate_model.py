@@ -166,3 +166,42 @@ def test_issuer_signs_only_named_inference_axes(issuer, tmp_path, monkeypatch):
             np.testing.assert_array_equal(v, scores[k])
     with pytest.raises(FileExistsError):
         cli.issue("physics")
+
+
+def test_domain_update_reprojects_only_affected_scans(issuer):
+    from scripts.v34 import slate_model_domains as domains
+
+    # Six three-graph scans. Two noncontiguous corrected blocks include the empty scan.
+    rng = np.random.default_rng(38)
+    ids, rows = np.repeat(np.arange(6), 3), np.tile(np.arange(3), 6)
+    lengths = np.repeat([0, 4, 3, 6, 2, 1], 3)
+    off = np.r_[0, lengths.cumsum()]
+    obs = np.zeros((off[-1], 16), np.float32)
+    obs[:, 0], obs[:, 1], obs[:, 4], obs[:, 7] = 1, 0.75, 0.3, 0.5
+    obs[:, 9] = rng.normal(0, 3, len(obs))
+    g = rng.normal(size=(len(ids), 4)).astype("f")
+    obs[:, 14:] = np.repeat(g[:, 1::-1], lengths, axis=0)
+    margins = np.empty(18)
+    raw, basis = model.basis(issuer, ids, rows, off, obs, g, margins=margins)
+    arrays = {"forward.npy": raw, "basis.npy": basis, "edges.npy": margins}
+    slot_off = np.arange(0, 19, 2)
+    instance = np.arange(18).reshape(3, 2, 3).transpose(0, 2, 1).ravel()
+    d = dict(scan_ids=ids, rows=rows, off=off, slot_off=slot_off, slot_instance=instance)
+    changed = np.array([True, True, False, False, False, True])
+    g[changed[ids], 0] += np.tile(np.array([3, 2, 1]), 3)
+    obs[:, 14:] = np.repeat(g[:, 1::-1], lengths, axis=0)
+    obs[np.repeat(changed[ids], lengths), 9] *= -1
+    expected = np.empty(18)
+    control = model.basis(issuer, ids, rows, off, obs, g, margins=expected)
+    # Poison the unchanged rows. A full recomputation would now fail.
+    g[~changed[ids]] = np.nan
+    scores, slots, info = domains.update(issuer, d, {"obs": obs, "global": g}, changed, arrays)
+    assert info == dict(scans=3, instances=9, edges=9, slots=6)
+    np.testing.assert_array_equal(slots, np.repeat([True, False, True], 3))
+    np.testing.assert_array_equal(margins, expected)
+    for actual, want in zip((raw, basis), control, strict=True):
+        np.testing.assert_array_equal(actual, want)
+    for k, v in model.readout(issuer, *control).items():
+        np.testing.assert_array_equal(scores[k], model.aggregate(v, slot_off, instance))
+    with pytest.raises(ValueError, match="order"):
+        domains.update(issuer, d, {"obs": obs, "global": g}, changed[:-1], arrays)

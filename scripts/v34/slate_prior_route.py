@@ -37,8 +37,8 @@ ROUTE = (
 )
 
 
-def separate(x, value, remove=None):
-    """Find independent row/column anchors, then check every overdetermining equation."""
+def solve_coefficients(x, value, remove=None):
+    """Fit all coefficients and check that a requested removal is identifiable."""
     from scipy.linalg import qr
 
     require(
@@ -65,7 +65,12 @@ def separate(x, value, remove=None):
     beta[cols] = np.round(np.linalg.solve(square, value[rows]), 12)
     error = float(np.max(np.abs(x @ beta - value)))
     require(error < 1e-10, "prior component identity failed")
-    evidence = dict(rank=rank, observations=len(x), max_error=error, removed=0.0)
+    return beta, dict(rank=rank, observations=len(x), max_error=error, removed=0.0)
+
+
+def separate(x, value, remove=None):
+    """Remove the measured term only after checking every overdetermining equation."""
+    beta, evidence = solve_coefficients(x, value, remove)
     if remove is None:
         return value, evidence
     evidence["removed"] = float(beta[remove])
@@ -87,7 +92,7 @@ def inputs(data, meta):
     ids, _, _, tab, _ = choice_inputs.inputs()
     require(choice_observations.slot_hash(tab["uid"], tab["mk"]) == meta["slots"], "changed slots")
     folds = panel_folds(ids)
-    require(sha(folds.tobytes()) == meta["selectors"]["panel"], "changed prior fold")
+    require(prior.array_sha(folds) == meta["selectors"]["panel"], "changed prior fold")
     path = f"{prepare.SPLIT}/{prepare.TEST}/assembled_candidates.parquet"
     key = ["query_id", "metric_key"]
     raw = pl.read_parquet(
@@ -110,8 +115,7 @@ def inputs(data, meta):
 
 
 def project():
-    data = prior.load(PARENT)
-    meta = json.loads((prior.ROOT / "receipt.json").read_bytes())
+    meta, data = prior.load_with_receipt(PARENT)
     folds, catalogue, route = inputs(data, meta)
     search = np.flatnonzero(data["is_search"])
     generated = data["generated"][search]

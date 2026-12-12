@@ -42,6 +42,11 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def array_sha(x):
+    """Hash the canonical C-order bytes directly when the array is contiguous."""
+    return sha(np.ascontiguousarray(x))
+
+
 def balanced(start, generated, log_pi):
     """Normalize inside catalogue and generated groups, sharing mass equally across present groups."""
     n = np.diff(np.r_[start, len(log_pi)])
@@ -105,8 +110,8 @@ def validate(data, n=OWNERS, m=SLOTS):
         )
 
 
-def load(receipt_sha, root=ROOT):
-    """Read only the pinned receipt and its closed prediction schema, in original Direct slot order."""
+def load_with_receipt(receipt_sha, root=ROOT):
+    """Return the same authenticated metadata used to verify the read-only arrays."""
     raw = (root / "receipt.json").read_bytes()
     require(sha(raw) == receipt_sha, "changed prior receipt")
     meta = json.loads(raw)
@@ -129,6 +134,11 @@ def load(receipt_sha, root=ROOT):
         data = dict(z)
     validate(data)
     for key, v in data.items():
-        require(sha(v.tobytes()) == meta["arrays"][key], f"changed prior axis {key}")
+        require(array_sha(v) == meta["arrays"][key], f"changed prior axis {key}")
         v.setflags(write=False)
-    return data
+    return meta, data
+
+
+def load(receipt_sha, root=ROOT):
+    """Read only the pinned receipt and its closed prediction schema, in original Direct slot order."""
+    return load_with_receipt(receipt_sha, root)[1]

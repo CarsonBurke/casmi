@@ -131,20 +131,21 @@ def issue(packet, selectors, data, x, clear, clear_rank):
     )
     owner = data["owner"]
     modeled = np.logical_or.reduceat(data["channel"] != 0, data["start"])[owner]
-    raw = x.copy()
-    raw[~modeled] = 0
-    reduced = raw.copy()
-    reduced[modeled, :2] = clear_rank[modeled]
+    fold_by_slot = selectors[owner]
     direct = data["fallback"].copy()
     direct_clear = np.where(modeled, 0, clear)
     terms = np.empty_like(x)
     for fold in np.unique(selectors):
-        idx = selectors[owner] == fold
+        idx = np.flatnonzero(fold_by_slot == fold)
+        supported = modeled[idx]
+        block = x[idx]
+        block[~supported] = 0
         w = weights[fold]
-        terms[idx] = raw[idx] * w
+        terms[idx] = block * w
         # Same matrix product and fold partitioning as choice_attribution.reconstruct.
-        direct[idx] += raw[idx] @ w
-        direct_clear[idx] += reduced[idx] @ w
+        direct[idx] += block @ w
+        block[supported, :2] = clear_rank[idx[supported]]
+        direct_clear[idx] += block @ w
     return dict(
         terms=terms,
         direct=direct,
@@ -211,7 +212,7 @@ def project():
     return data, dict(
         slots=slots,
         owners=sha("\n".join(ids).encode()),
-        selectors={name: sha(a.tobytes()) for name, a in axes.items()},
+        selectors={name: prior.array_sha(a) for name, a in axes.items()},
         counts=dict(
             owners=len(ids),
             slots=len(owner),
@@ -264,7 +265,7 @@ def publish():
             features=direct_issue.DIRECT,
             channels=prior.SOURCES,
             libraries=LIBRARIES,
-            arrays={name: sha(a.tobytes()) for name, a in data.items()},
+            arrays={name: prior.array_sha(a) for name, a in data.items()},
             predictions=sha((stage / "prior.npz").read_bytes()),
             writer=arbitrate.RELEASE,
             writer_features=choice_inputs.WRITER_FP,
