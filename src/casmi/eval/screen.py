@@ -170,7 +170,8 @@ def anchor_check(data: Path) -> dict:
     return result
 
 
-def compare(data: Path, control: Path, trial: Path) -> dict:
+def read_pair(data: Path, control: Path, trial: Path) -> tuple[pl.DataFrame, dict, dict, dict]:
+    """Bind both complete tapes to the same roster and validate before any contrast."""
     panel, cells = development_views(data)
     canon = checked(data / "tmp/reach_vs_order_20261211/v32_rows.parquet", PINS["issued_keys"])
     census = pl.read_parquet(canon, columns=["uid", "metric_key", "mk", "smiles"]).sort("uid", "metric_key")
@@ -185,6 +186,11 @@ def compare(data: Path, control: Path, trial: Path) -> dict:
         del rows
     require(bindings["trial"]["checkpoint"] != bindings["control"]["checkpoint"], "same checkpoint")
     require(bindings["trial"]["versions"] == bindings["control"]["versions"], "different evaluation stacks")
+    return panel, cells, rr, bindings
+
+
+def compare(data: Path, control: Path, trial: Path) -> dict:
+    panel, cells, rr, bindings = read_pair(data, control, trial)
     contrasts = [("trial" + s, "control" + s) for s in ROW_NAMES.values()]
     contrasts += [("trial", ref) for ref in ("v13_oracle", "v13_raw_window", "v32")]
     result = paired(
