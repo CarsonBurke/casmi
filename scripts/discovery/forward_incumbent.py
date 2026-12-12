@@ -189,8 +189,8 @@ def run(role, module, bundle, weights):
             score = evaluate(slots)
         else:
 
-            def upgraded(df, *, group, **kwargs):
-                return blend(original(df, group=group, **kwargs), group, name)
+            def upgraded(df, *, group, arm=name, **kwargs):
+                return blend(original(df, group=group, **kwargs), group, arm)
 
             with patch.object(module, "add_bilat_forward_column", upgraded):
                 score = evaluate(stage)
