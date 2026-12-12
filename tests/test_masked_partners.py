@@ -70,3 +70,23 @@ def test_hidden_contacts_and_symmetry():
     assert disconnect(g, row).bond.sum(1).tolist() == [3, 4]
     assert torch.isfinite(objective(original, row)).all()
     assert all(name.split(".")[0] not in ("full", "local") for name in net.trunk())
+
+
+def test_transfer_only_graph_parameters():
+    import pytest
+    import torch
+
+    from casmi.inverse.atom_ion import AtomIon
+    from casmi.inverse.masked_partners import Partners
+    from scripts.discovery.masked_partners_release import install
+
+    dst = AtomIon()
+    before = dst.keys.weight.detach().clone()
+    identity = id(dst.start.weight)
+    donor = Partners().trunk()
+    assert install(dst, donor) is dst
+    assert torch.equal(dst.start.weight, donor["start.weight"])
+    assert id(dst.start.weight) == identity
+    assert torch.equal(dst.keys.weight, before)
+    with pytest.raises((ValueError, RuntimeError)):
+        install(dst, {**donor, "keys.weight": dst.keys.weight})
