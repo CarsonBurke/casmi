@@ -1,0 +1,376 @@
+"""Train an arm of the bag inverse model on the fit bags of one held-out fold, then judge that fold.
+
+    uv run python -m casmi.models.inverse.bag.train --arm full --held 0
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from casmi.models.inverse.model import hidden_matrices
+from casmi.nn.cuda_graph import GraphedStep, StaticBatch, use_blocking_sync, use_expandable_segments
+from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
+from casmi.pipeline.crossfit import ROOT
+
+from .batch import Shape
+from .data import Fit, Loader, Recipe
+from .model import NOMINAL, BagConfig, BagModel, unpack_bits
+from .molecules import BITS, WORDS, Molecules, bit_words
+from .spectra import KIND_PEAK, UnitShape
+from .structure import StructureConfig, StructureModel
+
+RUNS = ROOT / "runs/inverse_base"
+MASK_RATE = 0.15
+
+
+@dataclass
+class TrainConfig:
+    arm: str = "full"
+    held: int = 0
+    model: BagConfig = field(default_factory=BagConfig)
+    recipe: Recipe = field(default_factory=Recipe)
+    objective: str = "window"
+    units: int = 128
+    rows: int = 44
+    row_len: int = 512
+    entries: int = 1_600_000
+    graph_rows: int = 960
+    epochs: float = 12.0
+    lr: float = 5e-4
+    weight_decay: float = 0.05
+    optimizer: str = "normuon"
+    muon_lr: float = 5e-3
+    muon_wd: float = 0.05
+    ema_epochs: float = 0.5
+    warmup_epochs: float = 1.0
+    min_lr_frac: float = 0.05
+    max_grad_norm: float = 1.0
+    bit_weight: float = 100.0
+    formula_loss_weight: float = 0.1
+    workers: int = 14
+    seed: int = 0
+    max_steps: int = 0
+
+    @property
+    def structure(self) -> bool:
+        return isinstance(self.model, StructureConfig)
+
+    def shape(self) -> Shape:
+        C = self.recipe.cands
+        M = self.units * C + 1
+        return Shape(UnitShape(self.units, self.rows, self.row_len), M, self.entries, self.graph_rows,
+                     self.units * C if self.recipe.cross else 0, C, self.recipe.cross, self.structure)
+
+    def record(self) -> dict:
+        return asdict(self)
+
+
+def arm_config(arm: str, held: int) -> TrainConfig:
+    base = TrainConfig(arm=arm, held=held)
+    if arm in ("full", "pretrained"):
+        return base
+    if arm == "no_multi":
+        return replace(base, model=replace(base.model, multi=False), recipe=replace(base.recipe, multi=False))
+    if arm == "no_bits":
+        return replace(base, model=replace(base.model, bits=False))
+    if arm == "no_formula":
+        return replace(base, model=replace(base.model, formula=False), recipe=replace(base.recipe, other=0, same=31))
+    if arm == "no_cross":
+        return replace(base, model=replace(base.model, cross_layers=0), recipe=replace(base.recipe, cross=False))
+    if arm == "control_a":
+        m = BagConfig(d_model=384, n_layers=6, multi=False, bits=False, formula=False)
+        r = Recipe(same=15, other=0, single_scan=True, multi=False, total_peaks=96, p_top=0.0, p_floor=0.0)
+        return replace(base, model=m, recipe=r, objective="inbatch", units=256, rows=48, epochs=7.0, warmup_epochs=2.0)
+    if arm == "pretrain":
+        return replace(base, model=replace(base.model, pretrain=True), recipe=Recipe(same=0, other=0, cuts=0, cross=False),
+                       objective="pretrain", epochs=4.0, warmup_epochs=0.25)
+    if arm == "control_b":
+        r = Recipe(same=7, other=8, p_top=0.0, p_floor=0.0, cuts=0, cross=False)
+        return replace(base, model=StructureConfig(), recipe=r, objective="structure", units=512, rows=1, row_len=8,
+                       entries=512 * 16 * 330, graph_rows=0, epochs=24.0, warmup_epochs=0.96, lr=2.5e-3,
+                       weight_decay=0.025, min_lr_frac=0.55, ema_epochs=0.5, bit_weight=64.0, max_grad_norm=0.0)
+    raise ValueError(arm)
+
+
+def pretrain_objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Masked peaks: `MASK_RATE` of a bag's peak m/z values (0.1 Da bins, so a peak is masked in every scan of the
+    bag that has it, never copied from another) read as the mask token; from its state each predicts its nominal m/z
+    (2,048 classes), its mass defect and its log intensity."""
+    kind = v["tok_kind"]
+    salt = torch.randint(1, 1 << 30, (1,), device=kind.device)
+    key = (v["tok_unit"].long() * 1_000_003 + (v["tok_mz"] * 10).round().long()) * 2 + 1
+    draw = ((key * (salt * 2 + 1) * -7046029254386353131) >> 40) & ((1 << 20) - 1)
+    masked = (draw < int(MASK_RATE * (1 << 20))) & (kind == KIND_PEAK)
+    out = model.peak_head(model.spec(v, masked)).float()
+    mz, inten = v["tok_mz"], v["tok_int"]
+    nominal = mz.round()
+    l_nom = F.cross_entropy(out[:, :NOMINAL], nominal.long().clamp(0, NOMINAL - 1), reduction="none")
+    l_def = (out[:, NOMINAL] - 10 * (mz - nominal)).square()
+    l_int = (out[:, NOMINAL + 1] - torch.log(inten.clamp(min=1e-4)) / 4).square()
+    w = masked.float()
+    n = w.sum().clamp(min=1)
+    terms = [(t * w).sum() / n for t in (l_nom, l_def, l_int)]
+    acc = ((out[:, :NOMINAL].argmax(-1) == nominal.long()).float() * w).sum() / n
+    return sum(terms), torch.stack([*terms, acc, torch.zeros_like(acc), n]).detach()
+
+
+def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    if cfg.objective == "pretrain":
+        return pretrain_objective(model, cfg, v)
+    u, x = model.units(v)
+    mol, states, valid = model.molecules(v)
+    U, C = v["cand_valid"].shape
+    cand_valid = v["cand_valid"]
+    unit = cand_valid[:, 0]
+    n_units = unit.sum().clamp(min=1)
+    stats = []
+    loss = torch.zeros((), device=mol.device)
+    mols = mol[: U * C].view(U, C, -1)
+    neg = torch.finfo(torch.float32).min
+    cross = None
+    if model.cross is not None:
+        logits = model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long()).float()
+        cross = torch.zeros(U * C + 1, device=mol.device).index_copy(0, v["pair_mol"].long(), logits)[: U * C].view(U, C)
+    if cfg.objective == "inbatch":
+        ret = model.scale() * (u["emb"] @ mol[: U * C].float().T)
+        target = torch.arange(U, device=mol.device) * C
+        key = _key(v["words"][: U * C])
+        twin = (key[None] == key[target][:, None]) & (torch.arange(U * C, device=mol.device)[None] != target[:, None])
+        ret = ret.masked_fill(~cand_valid.flatten()[None] | twin, neg)
+        l_ret = (F.cross_entropy(ret, target, reduction="none") * unit).sum() / n_units
+        loss = loss + l_ret
+        stats.append(l_ret)
+        own = ret.view(U, U, C)[torch.arange(U), torch.arange(U)]
+        if cross is not None:
+            c = cross.masked_fill(~cand_valid, neg)
+            l_cross = (F.cross_entropy(c, torch.zeros(U, dtype=torch.long, device=c.device), reduction="none") * unit).sum() / n_units
+            loss = loss + l_ret.new_tensor(1.0) * l_cross
+            stats.append(l_cross)
+            own = own + cross
+        else:
+            stats.append(torch.zeros_like(l_ret))
+        joint = own.masked_fill(~cand_valid, neg)
+    else:
+        words = v["words"][: U * C].view(U, C, -1)
+        terms = model.stage1(u, mols, words, v["cand_formula"], v["cand_ppm"])
+        s1 = sum(terms.values())
+        logw = v["cand_logw"]
+        zero = torch.zeros(U, dtype=torch.long, device=mol.device)
+        l1 = (F.cross_entropy((s1 + logw).masked_fill(~cand_valid, neg), zero, reduction="none") * unit).sum() / n_units
+        loss = loss + l1
+        stats.append(l1)
+        joint = s1
+        if cross is not None:
+            joint = s1 + cross
+            l2 = (F.cross_entropy((joint + logw).masked_fill(~cand_valid, neg), zero, reduction="none") * unit).sum() / n_units
+            loss = loss + l2
+            stats.append(l2)
+        else:
+            stats.append(torch.zeros_like(l1))
+        if model.cfg.bits:
+            truth = unpack_bits(words[:, 0]).float()
+            bce = F.binary_cross_entropy_with_logits(u["bits"], truth, reduction="none").mean(-1)
+            l_bit = (bce * unit).sum() / n_units
+            loss = loss + cfg.bit_weight * l_bit
+            stats.append(l_bit)
+        else:
+            stats.append(torch.zeros_like(l1))
+        if model.cfg.formula:
+            nll = -model.formula.loglik(u["formula"], v["cand_formula"][:, 0])
+            l_f = (nll * unit).sum() / n_units
+            loss = loss + cfg.formula_loss_weight * l_f
+            stats.append(l_f)
+        elif cfg.objective == "structure":
+            l_r = _in_batch(model, u, mols[:, 0], words[:, 0], unit) / n_units
+            loss = loss + l_r
+            stats.append(l_r)
+        else:
+            stats.append(torch.zeros_like(l1))
+        joint = joint.masked_fill(~cand_valid, neg)
+    top1 = ((joint[:, 1:] < joint[:, :1]).all(1).float() * unit).sum() / n_units
+    stats += [top1, n_units.float()]
+    return loss, torch.stack([s.detach().float() for s in stats])
+
+
+def _key(words: torch.Tensor) -> torch.Tensor:
+    """A 64-bit digest of each row of packed bits: equal bits, equal keys (and unequal ones collide ~never)."""
+    mult = torch.arange(1, 2 * words.shape[-1], 2, device=words.device, dtype=torch.int64) * -7046029254386353131
+    return (words * mult).sum(-1)
+
+
+def _in_batch(model, u: dict, mol: torch.Tensor, words: torch.Tensor, unit: torch.Tensor) -> torch.Tensor:
+    """Symmetric retrieval among the batch's units and their positives (`casmi.models.inverse.refit.ranking_loss`),
+    a positive with another unit's bits never that unit's negative."""
+    s = sum(model.stage1(u, mol, words, None, None).values()).float()
+    key = _key(words)
+    twin = (key[:, None] == key[None]) & ~torch.eye(len(words), dtype=torch.bool, device=s.device)
+    live = unit[None] & unit[:, None] & ~twin
+    neg = torch.finfo(torch.float32).min
+    rows = s.masked_fill(~live, neg).logsumexp(1)
+    cols = s.masked_fill(~live, neg).logsumexp(0)
+    return torch.where(unit, 0.5 * (rows + cols) - s.diagonal(), 0.0).sum()
+
+
+def bit_prior(fit: Fit) -> torch.Tensor:
+    """Log-odds of each of the 9,216 bits over the fit's molecules."""
+    m = Molecules()
+    ids = m.mol0 + np.unique(fit.mol_id)
+    total = np.zeros(BITS, np.float64)
+    for a in range(0, len(ids), 8192):
+        part = ids[a:a + 8192]
+        off, idx, _ = m.fingerprints(part)
+        words = np.zeros((len(part), WORDS), np.uint64)
+        bit_words(m.morgan(part), off, idx, words)
+        total += np.unpackbits(words.view(np.uint8), axis=1, bitorder="little").sum(0)
+    return torch.logit(torch.tensor((total + 0.5) / (len(ids) + 1), dtype=torch.float32))
+
+
+class Step(GraphedStep):
+    def __init__(self, model, cfg, opts, ema, batch, fn):
+        super().__init__(batch, warmup=3)
+        self.model, self.cfg, self.opts, self.ema, self.fn = model, cfg, opts, ema, fn
+        self.params = [p for p in model.parameters() if p.requires_grad]
+        dev = self.params[0].device
+        self.totals = torch.zeros(8, device=dev, dtype=torch.float64)
+        self.grad_norm = torch.zeros((), device=dev)
+
+    def _prepare(self) -> None:
+        for o in self.opts:
+            o.zero_grad(set_to_none=True)
+
+    def _body(self) -> None:
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            loss, stats = self.fn(self.batch.views)
+        loss.backward()
+        with torch.no_grad():
+            if self.cfg.max_grad_norm:
+                self.grad_norm.copy_(torch.nn.utils.clip_grad_norm_(self.params, self.cfg.max_grad_norm, foreach=True))
+            else:
+                self.grad_norm.copy_(torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(p.grad) for p in self.params])))
+            for o in self.opts:
+                o.step()
+            self.ema.update()
+            self.totals[: len(stats)] += stats.double()
+            self.totals[-1] += 1
+
+
+def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None = None) -> tuple[BagModel, EMA, dict]:
+    """`init`: starting values of some of the model's parameters (a pretrained encoder)."""
+    use_expandable_segments()
+    use_blocking_sync()
+    torch.manual_seed(cfg.seed)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "config.json").write_text(json.dumps(cfg.record(), indent=2) + "\n")
+    dev = torch.device("cuda")
+    fit = Fit(cfg.held)
+    n = len(fit.bag)
+    steps_per_epoch = n // cfg.units
+    total = int(cfg.epochs * steps_per_epoch) if not cfg.max_steps else cfg.max_steps
+    rng = np.random.default_rng(cfg.seed)
+    plan = []
+    while len(plan) < total:
+        order = rng.permutation(n)
+        plan += [order[i:i + cfg.units] for i in range(0, n - cfg.units + 1, cfg.units)]
+    plan = plan[:total]
+    model = (StructureModel if cfg.structure else BagModel)(cfg.model).to(dev)
+    if cfg.structure:
+        model.net.prior.copy_(bit_prior(fit))
+    if init is not None:
+        own = model.state_dict()
+        assert init and all(k in own and own[k].shape == t.shape for k, t in init.items())
+        model.load_state_dict(init, strict=False)
+    opts = make_optimizers(model, [] if cfg.structure else hidden_matrices(model), cfg)
+    ema = EMA([p for p in model.parameters() if p.requires_grad], 1 - 1 / max(1.0, cfg.ema_epochs * steps_per_epoch))
+    shape = cfg.shape()
+    batch = StaticBatch(shape, dev)
+    fn = torch.compile(lambda v: objective(model, cfg, v), dynamic=False)
+    step = Step(model, cfg, opts, ema, batch, fn)
+    loader = Loader(cfg.held, cfg.recipe, shape, cfg.seed, cfg.workers)
+    warmup = int(cfg.warmup_epochs * steps_per_epoch)
+    pinned = torch.empty(shape.layout()[1], dtype=torch.uint8).pin_memory()
+    names = {"window": ["l_stage1", "l_joint", "l_bit", "l_formula", "top1", "units"],
+             "structure": ["l_stage1", "-", "l_bit", "l_in_batch", "top1", "units"],
+             "inbatch": ["l_ret", "l_cross", "-", "-", "top1", "units"],
+             "pretrain": ["l_nominal", "l_defect", "l_intensity", "accuracy", "-", "masked"]}[cfg.objective]
+    with open(run_dir / "train.jsonl", "a") as log:
+        start = time.time()
+        model.train()
+        waited = 0.0
+        t_wait = time.time()
+        for i, buf, _ in loader(plan):
+            waited += time.time() - t_wait
+            set_lr_scale(opts, lr_at(i, total, warmup, cfg) / cfg.lr)
+            pinned.copy_(torch.from_numpy(buf))
+            step(pinned)
+            if (i + 1) % 100 == 0 or i + 1 == total:
+                t = step.totals.cpu().numpy()
+                step.totals.zero_()
+                k = max(t[-1], 1)
+                rec = {"step": i + 1, "of": total, "epoch": (i + 1) / steps_per_epoch, "seconds": time.time() - start,
+                       "waited": waited, "grad_norm": float(step.grad_norm), "lr_scale": lr_at(i, total, warmup, cfg) / cfg.lr}
+                rec |= {nm: float(t[j] / k) for j, nm in enumerate(names) if nm != "-"}
+                if not all(math.isfinite(x) for x in rec.values() if isinstance(x, float)):
+                    raise FloatingPointError(rec)
+                log.write(json.dumps(rec) + "\n")
+                log.flush()
+                print(json.dumps(rec), flush=True)
+            t_wait = time.time()
+    loader.close()
+    torch.cuda.synchronize()
+    info = {"steps": total, "steps_per_epoch": steps_per_epoch, "fit_bags": n, "train_seconds": time.time() - start,
+            "waited_seconds": waited}
+    torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "config": cfg.record(), "info": info},
+               run_dir / "last.pt")
+    return model, ema, info
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--arm", required=True)
+    ap.add_argument("--held", type=int, default=0)
+    ap.add_argument("--max-steps", type=int, default=0)
+    ap.add_argument("--epochs", type=float, default=0)
+    ap.add_argument("--workers", type=int, default=0)
+    ap.add_argument("--no-eval", action="store_true")
+    ap.add_argument("--name", default="")
+    ap.add_argument("--eval-limit", type=int, default=0)
+    a = ap.parse_args()
+    cfg = arm_config(a.arm, a.held)
+    if a.max_steps:
+        cfg = replace(cfg, max_steps=a.max_steps)
+    if a.epochs:
+        cfg = replace(cfg, epochs=a.epochs)
+    if a.workers:
+        cfg = replace(cfg, workers=a.workers)
+    run_dir = RUNS / (a.name or f"{a.arm}-f{a.held}")
+    init = None
+    if a.arm == "pretrained":
+        pcfg = arm_config("pretrain", a.held)
+        pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
+        pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
+        print(json.dumps(pinfo), flush=True)
+        with pema.applied():
+            init = {k: t.detach().clone() for k, t in pmodel.state_dict().items()
+                    if k.startswith("spec.") and k != "spec.mask_token"}
+        del pmodel, pema
+        torch.cuda.empty_cache()
+    model, ema, info = train(cfg, run_dir, init)
+    print(json.dumps(info), flush=True)
+    if not a.no_eval:
+        from .evaluate import evaluate
+
+        with ema.applied():
+            evaluate(model, cfg, run_dir, a.eval_limit)
+
+
+if __name__ == "__main__":
+    main()

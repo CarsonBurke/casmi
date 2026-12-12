@@ -1,0 +1,291 @@
+"""Every structure a list or a fit can hold, by one id: catalogue store rows [0, N), extension rows [N, N + X), library
+rows [N + X, N + X + L) (`casmi.pipeline.crossfit.lists`) and corpus molecules from `mol0` on (fit positives). Per id
+its count fingerprint and graph record (shared caches, read at random), packed Morgan bits, formula and mass.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import mmap
+import os
+
+import numpy as np
+import polars as pl
+from numba import njit, prange
+
+from casmi.core.chem import formula_vector, parse_formula
+from casmi.models.inverse.annotate import A_KIND, KIND_PRECURSOR, N_ANN, TOL_ABS, TOL_PPM, annotate
+from casmi.models.inverse.fragments import M_H, MAX_DH, _popcount, fragment_code
+from casmi.pipeline.crossfit import ROOT, folds
+from casmi.pipeline.crossfit.catalogue import Catalogue
+
+from .rows import DIR
+
+FP_CACHE = ROOT / "data/cache/rdkit-2026.03.3/fp_morgan3-4096_ap2048_tt1024"
+GRAPH_CACHE = ROOT / "data/cache/rdkit-2026.03.3/molgraph_a9_b3_max128"
+BITS = 2048 + 7168
+WORDS = BITS // 64
+
+
+def _corpus_formula(formulas: list[str]) -> np.ndarray:
+    out = np.zeros((len(formulas), 16), np.int16)
+    for i, f in enumerate(formulas):
+        with contextlib.suppress(Exception):
+            out[i] = formula_vector(parse_formula(f.split("+")[0].split("-")[0]))
+    return out
+
+
+class _Random:
+    """A read-only cache file read at random: mapped without readahead (a row costs its own pages), and asked for
+    ahead of reading (`want`) so a batch's page reads are in flight together rather than one fault at a time."""
+
+    def __init__(self, path, dtype):
+        m = np.memmap(path, dtype, "r")
+        m._mmap.madvise(mmap.MADV_RANDOM)
+        self.a = np.asarray(m)
+        self.fd = os.open(path, os.O_RDONLY)
+        self.item = self.a.itemsize
+
+    def want(self, start: np.ndarray, stop: np.ndarray) -> None:
+        for a, n in zip((start * self.item).tolist(), ((stop - start) * self.item).tolist(), strict=True):
+            os.posix_fadvise(self.fd, a, n, os.POSIX_FADV_WILLNEED)
+
+
+def build_index(lib_mol: np.ndarray) -> None:
+    """Writes the id -> cache row arrays (int32) for the library order of `lib_mol`."""
+    out = {}
+    for kind in ("fp", "graph"):
+        z = np.load(DIR / f"rows_{kind}.npz")
+        out[kind] = np.concatenate([z["store"], z["ext"], z["mol"][lib_mol], z["mol"]]).astype(np.int32)
+        np.save(DIR / f"index_{kind}.npy", out[kind])
+    np.save(DIR / "index_lib_mol.npy", lib_mol)
+
+
+class Molecules:
+    def __init__(self, cat: Catalogue | None = None):
+        self.cat = c = cat or Catalogue()
+        self.n, self.x = c.n, c.x
+        assert c.fp.dtype == np.uint64 and c.fp.shape[1] == 32
+        c.fp._mmap.madvise(mmap.MADV_RANDOM)
+        self.cat_fp = _Random(c.fp.filename, np.uint8)
+        self.cat_fp_offset = c.fp.offset
+        self.lib_mol = np.load(DIR / "index_lib_mol.npy")
+        self.mol0 = self.n + self.x + len(self.lib_mol)
+        self.fp_index = np.load(DIR / "index_fp.npy", mmap_mode="r")
+        self.graph_index = np.load(DIR / "index_graph.npy", mmap_mode="r")
+        corpus = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "formula", "mass"]).sort("mol_id")
+        self.mol_formula = _corpus_formula(corpus["formula"].to_list())
+        self.mol_mass = corpus["mass"].to_numpy()
+        self.mol_bits = folds.relations()["bits"]
+        self.fp_off = _Random(FP_CACHE / "off.bin", np.int64)
+        self.fp_idx = _Random(FP_CACHE / "idx.bin", np.uint16)
+        self.fp_val = _Random(FP_CACHE / "val.bin", np.uint8)
+        self.g_off = _Random(GRAPH_CACHE / "off.bin", np.int64)
+        self.g_data = _Random(GRAPH_CACHE / "idx.bin", np.uint8)
+        self.pack = None
+
+    def use_pack(self, pack) -> None:
+        """Read molecules from `pack` (`listpack.ListPack`), which must hold every id asked for, from now on."""
+        self.pack = pack
+
+    def __len__(self) -> int:
+        return self.mol0 + len(self.mol_mass)
+
+    def _split(self, ids: np.ndarray):
+        ids = np.asarray(ids, np.int64)
+        return ids < self.n, (ids >= self.n) & (ids < self.n + self.x), (ids >= self.n + self.x) & (ids < self.mol0), ids >= self.mol0
+
+    def mol_ids(self, ids: np.ndarray) -> np.ndarray:
+        """Corpus molecule of library and corpus ids, -1 for catalogue rows."""
+        ids = np.asarray(ids, np.int64)
+        out = np.full(len(ids), -1, np.int64)
+        _, _, lib, mol = self._split(ids)
+        out[lib] = self.lib_mol[ids[lib] - self.n - self.x]
+        out[mol] = ids[mol] - self.mol0
+        return out
+
+    def formula(self, ids: np.ndarray) -> np.ndarray:
+        ids = np.asarray(ids, np.int64)
+        c = self.cat
+        out = np.zeros((len(ids), 16), np.int16)
+        store, ext, _, _ = self._split(ids)
+        out[store] = c.group_formula[np.searchsorted(c.group_off, ids[store], "right") - 1]
+        out[ext] = c.ext_formula[ids[ext] - self.n]
+        m = self.mol_ids(ids)
+        out[m >= 0] = self.mol_formula[m[m >= 0]]
+        return out
+
+    def mass(self, ids: np.ndarray) -> np.ndarray:
+        ids = np.asarray(ids, np.int64)
+        c = self.cat
+        out = np.zeros(len(ids))
+        store, ext, _, _ = self._split(ids)
+        out[store] = c.group_mass[np.searchsorted(c.group_off, ids[store], "right") - 1]
+        out[ext] = c.ext_mass[ids[ext] - self.n]
+        m = self.mol_ids(ids)
+        out[m >= 0] = self.mol_mass[m[m >= 0]]
+        return out
+
+    def prefetch(self, ids: np.ndarray, graphs: bool = True) -> None:
+        """Starts reading the cache pages `fingerprints`, `graphs` (if `graphs`) and `morgan` of `ids` will touch."""
+        if self.pack is not None:
+            return
+        ids = np.asarray(ids, np.int64)
+        store = np.sort(ids[ids < self.n])
+        self.cat_fp.want(self.cat_fp_offset + store * 256, self.cat_fp_offset + store * 256 + 256)
+        f = np.asarray(self.fp_index[ids], np.int64)
+        self.fp_off.want(f, f + 2)
+        if graphs:
+            g = np.asarray(self.graph_index[ids], np.int64)
+            self.g_off.want(g, g + 2)
+        a, b = self.fp_off.a[f], self.fp_off.a[f + 1]
+        self.fp_idx.want(a, b)
+        self.fp_val.want(a, b)
+        if graphs:
+            self.g_data.want(self.g_off.a[g], self.g_off.a[g + 1])
+
+    def morgan(self, ids: np.ndarray) -> np.ndarray:
+        """(n, 32) uint64 packed Morgan2-2048 bits."""
+        ids = np.asarray(ids, np.int64)
+        if self.pack is not None:
+            return np.asarray(self.pack.morgan[self.pack.find(ids)])
+        out = np.zeros((len(ids), 32), np.uint64)
+        store, ext, _, _ = self._split(ids)
+        if store.any():
+            order = np.argsort(ids[store])
+            got = np.asarray(self.cat.fp[ids[store][order]])
+            out[np.flatnonzero(store)[order]] = got
+        out[ext] = self.cat.ext_fp[ids[ext] - self.n]
+        m = self.mol_ids(ids)
+        out[m >= 0] = self.mol_bits[m[m >= 0]]
+        return out
+
+    def fingerprints(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Count fingerprints of `ids`: (offsets, feature indices, counts)."""
+        if self.pack is not None:
+            p = self.pack
+            return _gather_csr(p.fp_off, p.fp_idx, p.fp_val, p.find(np.asarray(ids, np.int64)))
+        rows = np.asarray(self.fp_index[np.asarray(ids, np.int64)], np.int64)
+        return _gather_csr(self.fp_off.a, self.fp_idx.a, self.fp_val.a, rows)
+
+    def graphs(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Graph records of `ids` (`casmi.core.molgraph` layout): (bytes, offsets)."""
+        if self.pack is not None:
+            p = self.pack
+            off, data, _ = _gather_csr(p.g_off, p.g_data, p.g_data, p.find(np.asarray(ids, np.int64)), False)
+            return data, off
+        rows = np.asarray(self.graph_index[np.asarray(ids, np.int64)], np.int64)
+        off, data, _ = _gather_csr(self.g_off.a, self.g_data.a, self.g_data.a, rows, False)
+        return data, off
+
+
+@njit(cache=True, parallel=True, nogil=True)
+def _gather_csr(off, idx, val, rows, with_val=True):
+    n = len(rows)
+    out_off = np.zeros(n + 1, np.int64)
+    for i in range(n):
+        out_off[i + 1] = out_off[i] + off[rows[i] + 1] - off[rows[i]]
+    out_idx = np.empty(out_off[-1], idx.dtype)
+    out_val = np.empty(out_off[-1] if with_val else 0, val.dtype)
+    for i in prange(n):
+        a = off[rows[i]]
+        o = out_off[i]
+        for k in range(out_off[i + 1] - o):
+            out_idx[o + k] = idx[a + k]
+            if with_val:
+                out_val[o + k] = val[a + k]
+    return out_off, out_idx, out_val
+
+
+@njit(cache=True, nogil=True)
+def bit_words(morgan, off, idx, out):
+    """Packed 9,216-bit fingerprints: Morgan2-2048, then the count fingerprint's support (Morgan3-4096, atom
+    pairs 2048, torsions 1024)."""
+    for i in range(len(morgan)):
+        for w in range(32):
+            out[i, w] = morgan[i, w]
+        for w in range(32, out.shape[1]):
+            out[i, w] = 0
+        for k in range(off[i], off[i + 1]):
+            b = 2048 + np.int64(idx[k])
+            out[i, b >> 6] |= np.uint64(1) << np.uint64(b & 63)
+
+
+@njit(cache=True, parallel=True)
+def annotate_keys(formulas, key_unit, key_formula, x_mz, x_delta, x_len, out):
+    """Annotation of unit key_unit[k]'s cross queries (`spectra.units`: query 0 the neutral query mass) against
+    formulas[key_formula[k]] into out[k] (zeroed), each query with its own scan's ion deltas."""
+    for k in prange(len(key_unit)):
+        u, f = key_unit[k], key_formula[k]
+        formula = formulas[f].astype(np.int64)
+        n = x_len[u]
+        done = np.zeros(n, np.bool_)
+        for q in range(n):
+            if done[q]:
+                continue
+            d0, d1 = x_delta[u, q, 0], x_delta[u, q, 1]
+            same = np.zeros(n, np.bool_)
+            m = 0
+            for r in range(q, n):
+                e0, e1 = x_delta[u, r, 0], x_delta[u, r, 1]
+                if (e0 == d0 or (np.isnan(e0) and np.isnan(d0))) and (e1 == d1 or (np.isnan(e1) and np.isnan(d1))):
+                    same[r] = True
+                    m += 1
+            mz = np.empty(m)
+            at = np.empty(m, np.int64)
+            j = 0
+            for r in range(n):
+                if same[r] and not done[r]:
+                    mz[j] = x_mz[u, r]
+                    at[j] = r
+                    j += 1
+            mz, at = mz[:j], at[:j]
+            part = np.zeros((j, out.shape[2]), out.dtype)
+            annotate(formula, mz, x_delta[u, q], part)
+            for i in range(j):
+                out[k, at[i]] = part[i]
+                done[at[i]] = True
+        out[k, 0, A_KIND] = KIND_PRECURSOR
+
+
+@njit(cache=True, parallel=True)
+def match_keys(frag_off, masses, cuts, masks, pair_mol, pair_unit, x_mz, x_len, x_delta, out_code, out_mask, out_stat):
+    """`casmi.models.inverse.fragments.match_fragments` with ion deltas per query (x_delta (U, Q, 2))."""
+    for p in prange(len(pair_mol)):
+        i, s = pair_mol[p], pair_unit[p]
+        lo, hi = frag_off[i], frag_off[i + 1]
+        if lo == hi:
+            continue
+        atoms = _popcount(masks[hi - 1, 0]) + _popcount(masks[hi - 1, 1])
+        for q in range(x_len[s]):
+            tol = max(TOL_PPM * 1e-6 * x_mz[s, q], TOL_ABS)
+            best_pen, best_err, code, n = 255, np.inf, 0, 0
+            u0, u1 = np.uint64(0), np.uint64(0)
+            for k in range(2):
+                d = x_delta[s, q, k]
+                if np.isnan(d):
+                    continue
+                for dh in range(-MAX_DH, MAX_DH + 1):
+                    target = x_mz[s, q] - d - dh * M_H
+                    j = lo + np.searchsorted(masses[lo:hi], target - tol)
+                    while j < hi and masses[j] <= target + tol:
+                        n += 1
+                        pen = cuts[j] + abs(dh)
+                        err = target - masses[j]
+                        if pen < best_pen:
+                            best_pen, best_err, u0, u1 = pen, np.inf, np.uint64(0), np.uint64(0)
+                        if pen == best_pen:
+                            u0 |= masks[j, 0]
+                            u1 |= masks[j, 1]
+                            if abs(err) < abs(best_err):
+                                best_err, code = err, fragment_code(cuts[j], dh, k)
+                        j += 1
+            if n:
+                out_code[p, q] = code
+                out_mask[p, q, 0], out_mask[p, q, 1] = u0, u1
+                out_stat[p, q, 0] = np.log1p(n)
+                out_stat[p, q, 1] = (_popcount(u0) + _popcount(u1)) / atoms
+                out_stat[p, q, 2] = best_err / tol
+
+
+__all__ = ["BITS", "N_ANN", "WORDS", "Molecules", "annotate_keys", "bit_words", "build_index", "match_keys"]

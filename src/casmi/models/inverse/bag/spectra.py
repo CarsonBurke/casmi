@@ -1,0 +1,310 @@
+"""Bags of scans as packed token rows: per unit a bag token, then per scan its condition token and its peaks.
+
+A unit is a bag (`multi`: every token of a unit attends to every other) or scans encoded apart (single: a token
+attends within its scan; the bag token only to itself). Each scan keeps its own peak budget
+(`min(PEAKS, max(MIN_SCAN_PEAKS, total // scans))`), so the bag's total stays bounded. The cross head's queries are
+the unit's query token and its `CROSS_PEAKS` most intense peaks pooled over scans, a peak seen in several scans
+taken once (its most intense instance).
+"""
+
+from __future__ import annotations
+
+import math
+import os
+from dataclasses import dataclass
+
+import numpy as np
+from numba import njit
+
+from casmi.core.chem import ELECTRON, PROTON, parse_adduct
+from casmi.core.spectra import AdductVocab
+from casmi.pipeline.crossfit import pack
+
+MAX_SCANS = 7
+PEAKS = pack.PEAKS
+MIN_SCAN_PEAKS = 24
+CROSS_PEAKS = 64
+N_ISO = 8
+POOL_PPM = 10.0
+POOL_ABS = 0.002
+C13 = 1.0033548378
+C13_2 = 2.006709670
+CL37_S34 = 1.99704991
+KIND_PAD, KIND_BAG, KIND_SCAN, KIND_PEAK = 0, 1, 2, 3
+
+
+class Spectra:
+    """The crossfit pack in memory, with per-adduct ion deltas (protonation, carrier) for annotation."""
+
+    def __init__(self):
+        p = pack.load(mmap=True)
+        self.mz = p["mz"]
+        self.inten = _float32(p["inten"])
+        self.count = np.asarray(p["count"]).astype(np.int64)
+        self.precursor = np.asarray(p["precursor"])
+        self.neutral = np.asarray(p["neutral"])
+        self.adduct = np.asarray(p["adduct"]).astype(np.int64)
+        self.positive = np.asarray(p["positive"])
+        self.ce = np.asarray(p["ce"]).astype(np.float32)
+        self.has_ce = np.asarray(p["has_ce"])
+        self.names = p["manifest"]["adducts"]
+        vocab = AdductVocab(self.names)
+        self.deltas = np.stack([np.array([c * PROTON, m - c * ELECTRON if np.isfinite(m) else np.nan])
+                                for c, m in zip(vocab.charge.tolist(), vocab.carrier_mass.tolist(), strict=True)])
+        assert all(parse_adduct(n) is not None for n in self.names)
+
+
+def _float32(inten: np.ndarray) -> np.ndarray:
+    from .rows import DIR
+
+    path = DIR / "pack_inten32.npy"
+    if not path.exists():
+        tmp = DIR / f"pack_inten32.{os.getpid()}.npy"
+        np.save(tmp, np.asarray(inten).astype(np.float32))
+        os.replace(tmp, path)
+    return np.load(path, mmap_mode="r")
+
+
+@dataclass
+class UnitShape:
+    units: int
+    rows: int
+    row_len: int
+
+    def fields(self) -> dict:
+        U, T = self.units, self.rows * self.row_len
+        S = U * MAX_SCANS
+        return {
+            "rows": (np.uint8, (self.rows,)),
+            "tok_mz": (np.float32, (T,)),
+            "tok_int": (np.float32, (T,)),
+            "tok_kind": (np.uint8, (T,)),
+            "tok_unit": (np.int32, (T,)),
+            "tok_scan": (np.int32, (T,)),
+            "sc_prec": (np.float32, (S,)),
+            "sc_adduct": (np.int16, (S,)),
+            "sc_ce": (np.float32, (S, 4)),
+            "sc_iso": (np.float32, (S, N_ISO)),
+            "sc_index": (np.int8, (S,)),
+            "sc_tok": (np.int32, (S,)),
+            "sc_valid": (np.bool_, (S,)),
+            "u_mass": (np.float32, (U,)),
+            "u_scans": (np.float32, (U,)),
+            "u_tok": (np.int32, (U,)),
+            "u_valid": (np.bool_, (U,)),
+            "x_tok": (np.int32, (U, CROSS_PEAKS + 1)),
+            "x_len": (np.int16, (U,)),
+        }
+
+
+@njit(cache=True, nogil=True)
+def _first_fit(sizes, row_len, rows):
+    n = len(sizes)
+    row = np.full(n, -1, np.int64)
+    off = np.zeros(n, np.int64)
+    fill = np.zeros(rows, np.int64)
+    for i in np.argsort(-sizes, kind="mergesort"):
+        for r in range(rows):
+            if fill[r] + sizes[i] <= row_len:
+                row[i], off[i] = r, fill[r]
+                fill[r] += sizes[i]
+                break
+    return row, off
+
+
+@njit(cache=True, nogil=True)
+def _iso(mz, w, n, pmz, out):
+    out[:] = 0.0
+    out[5] = min(max(pmz / 1000.0, 0.0), 5.0)
+    out[7] = math.log1p(n) / 5.0
+    if pmz <= 10.0 or n <= 0:
+        return
+    m0 = m1 = m2c = m2h = 0.0
+    wmax = 1e-6
+    for j in range(n):
+        wj = w[j]
+        wmax = max(wmax, wj)
+        dm = mz[j] - pmz
+        if abs(dm) <= 0.015 and wj > m0:
+            m0 = wj
+        if abs(dm - C13) <= 0.015 and wj > m1:
+            m1 = wj
+        if abs(dm - C13_2) <= 0.015 and wj > m2c:
+            m2c = wj
+        if abs(dm - CL37_S34) <= 0.008 and wj > m2h:
+            m2h = wj
+    denom = m0 if m0 > 1e-6 else wmax
+    out[3] = 1.0 if m0 > 1e-6 else 0.0
+    out[4] = 1.0 if (m1 > 0 or m2c > 0 or m2h > 0) else 0.0
+    out[0] = min(m1 / denom, 2.0)
+    out[1] = min(m2c / denom, 2.0)
+    out[2] = min(m2h / denom, 2.0)
+
+
+@njit(cache=True, nogil=True)
+def _select(mz, inten, count, scans, caps, floors, keep):
+    """keep[u, s, :] = the pack columns of each scan's kept peaks (its `caps` most intense at or above `floors`, in
+    m/z order), -1 padded; returns the kept count per scan."""
+    U = scans.shape[0]
+    kept = np.zeros(scans.shape, np.int64)
+    for u in range(U):
+        for s in range(scans.shape[1]):
+            r = scans[u, s]
+            if r < 0:
+                continue
+            n = count[r]
+            order = np.argsort(-inten[r, :n], kind="mergesort")
+            m = 0
+            for j in order[: caps[u, s]]:
+                if inten[r, j] >= floors[u, s] or m == 0:
+                    keep[u, s, m] = j
+                    m += 1
+            keep[u, s, :m] = np.sort(keep[u, s, :m])
+            kept[u, s] = m
+    return kept
+
+
+@njit(cache=True, nogil=True)
+def _fill(mz, inten, prec, adduct, positive, ce, has_ce, scans, keep, kept, mass, multi, row, start, row_len,
+          tok_mz, tok_int, tok_kind, tok_unit, tok_scan, sc_prec, sc_adduct, sc_ce, sc_iso, sc_index, sc_tok, sc_valid,
+          u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_mz, x_delta, x_pos, deltas):
+    U, S = scans.shape
+    Q = x_tok.shape[1] - 1
+    buf_mz = np.empty(PEAKS)
+    buf_w = np.empty(PEAKS)
+    for u in range(U):
+        if row[u] < 0:
+            continue
+        t = row[u] * row_len + start[u]
+        u_tok[u] = t
+        u_valid[u] = True
+        u_mass[u] = mass[u]
+        tok_kind[t] = KIND_BAG
+        tok_unit[t] = u
+        tok_scan[t] = -1 - u
+        t += 1
+        n_scans = 0
+        cand_t = np.empty(S * PEAKS, np.int64)
+        cand_w = np.empty(S * PEAKS)
+        cand_mz = np.empty(S * PEAKS)
+        cand_s = np.empty(S * PEAKS, np.int64)
+        nc = 0
+        for s in range(S):
+            r = scans[u, s]
+            if r < 0:
+                continue
+            g = u * S + s
+            n_scans += 1
+            sc_tok[g] = t
+            sc_valid[g] = True
+            sc_prec[g] = prec[r]
+            sc_adduct[g] = adduct[r]
+            sc_index[g] = s
+            sc_ce[g, 0] = ce[r, 0]
+            sc_ce[g, 1] = ce[r, 1]
+            sc_ce[g, 2] = ce[r, 2]
+            sc_ce[g, 3] = 1.0 if has_ce[r] else 0.0
+            tok_kind[t] = KIND_SCAN
+            tok_unit[t] = u
+            tok_scan[t] = g
+            tok_mz[t] = prec[r]
+            t += 1
+            for j in range(kept[u, s]):
+                c = keep[u, s, j]
+                buf_mz[j] = mz[r, c]
+                buf_w[j] = inten[r, c]
+                tok_kind[t] = KIND_PEAK
+                tok_unit[t] = u
+                tok_scan[t] = g
+                tok_mz[t] = mz[r, c]
+                tok_int[t] = inten[r, c]
+                cand_t[nc] = t
+                cand_w[nc] = inten[r, c]
+                cand_mz[nc] = mz[r, c]
+                cand_s[nc] = s
+                nc += 1
+                t += 1
+            _iso(buf_mz, buf_w, kept[u, s], prec[r], sc_iso[g])
+        u_scans[u] = n_scans
+        for s in range(S):
+            if scans[u, s] >= 0:
+                sc_iso[u * S + s, 6] = min(n_scans, 8) / 8.0
+        first = u_tok[u]
+        if not multi and n_scans == 1:
+            for s in range(S):
+                if scans[u, s] >= 0:
+                    first = sc_tok[u * S + s]
+        x_tok[u, 0] = first
+        x_mz[u, 0] = mass[u]
+        x_delta[u, 0, 0] = 0.0
+        x_delta[u, 0, 1] = np.nan
+        x_pos[u, 0] = 0
+        order = np.argsort(-cand_w[:nc], kind="mergesort")
+        m = 0
+        for i in order:
+            if m == Q:
+                break
+            dup = False
+            s_i = cand_s[i]
+            pos_i = positive[scans[u, s_i]]
+            tol = max(POOL_PPM * 1e-6 * cand_mz[i], POOL_ABS)
+            for k in range(m):
+                if abs(x_mz[u, 1 + k] - cand_mz[i]) <= tol and x_pos[u, 1 + k] == (1 if pos_i else -1):
+                    dup = True
+                    break
+            if dup:
+                continue
+            x_tok[u, 1 + m] = cand_t[i]
+            x_mz[u, 1 + m] = cand_mz[i]
+            a = adduct[scans[u, s_i]]
+            x_delta[u, 1 + m, 0] = deltas[a, 0]
+            x_delta[u, 1 + m, 1] = deltas[a, 1]
+            x_pos[u, 1 + m] = 1 if pos_i else -1
+            m += 1
+        for k in range(1 + m, Q + 1):
+            x_tok[u, k] = first
+        x_len[u] = 1 + m
+
+
+def caps_of(scans: np.ndarray, total: int) -> np.ndarray:
+    n = np.maximum((scans >= 0).sum(1, keepdims=True), 1)
+    return np.broadcast_to(np.minimum(PEAKS, np.maximum(MIN_SCAN_PEAKS, total // n)), scans.shape).astype(np.int64).copy()
+
+
+def augment(scans: np.ndarray, caps: np.ndarray, rng: np.random.Generator, p_top: float, p_floor: float
+            ) -> tuple[np.ndarray, np.ndarray]:
+    """Peak-density augmentation: per scan, with probability `p_top` its budget cut to a random 8..budget, with
+    `p_floor` an intensity floor drawn log-uniform in [1e-3, 5e-2]."""
+    caps = caps.copy()
+    cut = rng.random(scans.shape) < p_top
+    caps[cut] = np.maximum(8, (rng.random(cut.sum()) * (caps[cut] - 7)).astype(np.int64) + 8).clip(max=caps[cut])
+    floors = np.where(rng.random(scans.shape) < p_floor, np.exp(rng.uniform(np.log(1e-3), np.log(5e-2), scans.shape)), 0.0)
+    return caps, floors
+
+
+def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: np.ndarray, multi: bool, total: int,
+          rng: np.random.Generator | None = None, p_top: float = 0.0, p_floor: float = 0.0) -> dict:
+    """Writes units (scans (U, MAX_SCANS) pack rows, -1 padded; query neutral masses) into views `v` of
+    `UnitShape.fields` (zeroed). Returns host-side cross-query data: m/z (U, 65), ion deltas (U, 65, 2) and the
+    units that fit (`fit`)."""
+    U = len(scans)
+    assert shape.units >= U
+    caps = caps_of(scans, total)
+    floors = np.zeros(scans.shape)
+    if rng is not None:
+        caps, floors = augment(scans, caps, rng, p_top, p_floor)
+    keep = np.full((*scans.shape, PEAKS), -1, np.int64)
+    kept = _select(spectra.mz, spectra.inten, spectra.count, scans.astype(np.int64), caps, floors, keep)
+    sizes = 1 + (scans >= 0).sum(1) + kept.sum(1)
+    row, start = _first_fit(sizes.astype(np.int64), shape.row_len, shape.rows)
+    v["tok_unit"][:] = shape.units
+    v["tok_scan"][:] = -1 - np.arange(shape.rows * shape.row_len) - shape.units
+    x_mz = np.zeros((shape.units, CROSS_PEAKS + 1))
+    x_delta = np.full((shape.units, CROSS_PEAKS + 1, 2), np.nan)
+    x_pos = np.zeros((shape.units, CROSS_PEAKS + 1), np.int8)
+    _fill(spectra.mz, spectra.inten, spectra.precursor, spectra.adduct, spectra.positive, spectra.ce, spectra.has_ce,
+          scans.astype(np.int64), keep, kept, np.asarray(mass, np.float64), multi, row, start, shape.row_len,
+          v["tok_mz"], v["tok_int"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"], v["sc_adduct"],
+          v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["u_mass"], v["u_scans"], v["u_tok"],
+          v["u_valid"], v["x_tok"], v["x_len"], x_mz, x_delta, x_pos, spectra.deltas)
+    return {"x_mz": x_mz[:U], "x_delta": x_delta[:U], "x_len": v["x_len"][:U].astype(np.int64), "fit": row >= 0}
