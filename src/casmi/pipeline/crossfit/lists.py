@@ -97,8 +97,8 @@ class Lists:
         self.skel_fold = mol_fold[has][first].astype(np.int64)
         assert (self.skel_fold[np.searchsorted(self.skel_key, rel["skeleton"][has])] == mol_fold[has]).all(), "a skeleton crosses folds"
         self.store_skel = np.load(catalogue.STORE / "skel.npy", mmap_mode="r")
-        self.ext_skel_bit = self._skel_bit(_ext_skeletons(c))
-        # library rows: measured molecules in no catalogue, ascending mass
+        self.ext_skel = _ext_skeletons(c)
+        self.ext_skel_bit = self._skel_bit(self.ext_skel)
         mols = t.filter(pl.col("truth_row") < 0).unique("mol_id").sort("mass", "mol_id")
         ids = mols["mol_id"].to_numpy()
         formula = np.zeros((len(ids), 16), np.int16)
