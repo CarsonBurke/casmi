@@ -119,10 +119,14 @@ def score(net, args, flags, ordinal, group, shift, groups):
     total = cleavage.pool(key, val, count * n)
     extra = k.candidate * n + k.hit[:, 0].int()
     total.index_add_(0, extra, mass2[:, None].expand(-1, len(ARMS)))
-    observed = (total.view(len(scan), width, n, -1).log1p() * weight[:, None]).sum(2)
-    expected = integral.view(-1, width, 1).log1p() * weight.sum(1)[:, None]
-    result = (observed - expected) * scan.clamp_min(1).rsqrt()[:, None, None]
-    return cleavage.pool(group, result, groups).permute(2, 0, 1)
+    # Preserve the contiguous 96-wide conditional reduction of the original
+    # reader. Reducing a strided peak axis changes the floating point order.
+    powers = weight.permute(2, 0, 1).contiguous()
+    evidence = total.T.contiguous().view(len(ARMS), len(scan), width, n).log1p()
+    observed = (evidence * powers[:, :, None]).sum(-1)
+    expected = integral.view(-1, width).log1p() * powers.sum(-1, keepdim=True)
+    result = (observed - expected) * scan.clamp_min(1).rsqrt()[:, None]
+    return cleavage.pool(group, result.transpose(0, 1), groups).transpose(0, 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,7 +210,8 @@ class Table:
         self.origin = inc.origin
 
     def run(self, net, batch):
-        ids, group, shift = (torch.as_tensor(x, device="cuda") for x in (batch.ids, batch.group, batch.shift))
+        plan = torch.from_numpy(np.stack([batch.ids, batch.group, batch.shift]))
+        ids, group, shift = plan.to("cuda", non_blocking=True).unbind()
         self.cap = self.sentinel = batch.cap
         args = train.Physical.batch(self, ids, self.cap)
         with torch.autocast("cuda", dtype=torch.bfloat16):
