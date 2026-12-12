@@ -1341,6 +1341,14 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     history: list[dict[str, Any]] = []
     t_start = time.monotonic()
     stop_early = False
+    # Performance-only switch. No cache can cross into validation or a later fit.
+    reuse_dir = os.environ.get("CASMI_FROZEN_GRID_DIR")
+    if reuse_dir:
+        from casmi.v33.frozen_grid import FrozenGrid
+
+        if not args.validate_final_only or not j_cfg.freeze_forward:
+            raise ValueError("Frozen grid reuse requires a frozen Forward and final-only validation")
+        model.frozen_grid = FrozenGrid(model, ms, spectra, Path(reuse_dir))
 
     for epoch in range(1, int(args.epochs) + 1):
         if stop_early:
@@ -1541,6 +1549,11 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         if l2sp_anchor is not None:
             ep_rec["l2sp_drift"] = l2sp_anchor.relative_drift()
 
+        if reuse_dir:
+            print(json.dumps({"event": "frozen_grid", "epoch": epoch, **model.frozen_grid.stats()}), flush=True)
+            if epoch == args.epochs or stop_early:
+                model.frozen_grid.close()
+                model.frozen_grid = None
         if val_bags and (not args.validate_final_only or epoch == args.epochs or stop_early):
             val_report = run_joint_validation_gates(
                 model,

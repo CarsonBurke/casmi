@@ -3117,7 +3117,13 @@ class JointForwardPairformerV33(nn.Module):
         if run_fwd_with_grad:
             all_batch, all_matching, all_meta = _pack_chunk(0, len(all_mc))
 
-        if not run_fwd_with_grad:
+        replay = getattr(self, "frozen_grid", None) if self.training else None
+        saved = replay.lookup(self, inputs, ms, spectra, dev) if replay is not None else None
+        if saved is not None:
+            grid, abs_infos = saved
+            P_max = grid["peak_ll"].shape[-1]
+            aux_nll_truth = self._compute_truth_nll(grid["ll_fwd"], target_t, cand_valid)
+        elif not run_fwd_with_grad:
             # Peak selection remains a whole-slate operation. Keep earlier
             # scores only within this call and the additional byte budget.
             # Replay overflow chunks with unchanged batch shapes and order.
@@ -3194,6 +3200,8 @@ class JointForwardPairformerV33(nn.Module):
                     )
                     del full_out
                 assert grid is not None
+            if replay is not None:
+                replay.insert(grid, abs_infos)
             aux_nll_truth = self._compute_truth_nll(grid["ll_fwd"], target_t, cand_valid)
 
         elif full_grad_mode:
