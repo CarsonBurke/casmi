@@ -61,3 +61,9 @@ Failure locus: objective. The learned K1 likelihood already adjusts for a large 
 [39347/48](../experiments/2026-12-12_discovery_path-opportunity.md) measured +.00836 historical mixture for common activity integration and −.00126 prospective. Holding prior formula mass fixed reduces the historical improvement to −.00152. Historical heavy NLL for the correct formula falls from 1.670 to .844, with conditional structure NLL 1.821→1.691. Five of seven lost heavy firsts chose the wrong formula.
 
 Failure locus: training-signal. A model trained mainly among near isomers can learn conditional structure evidence with poorly calibrated overall activity across chemically dissimilar formulas. Train activity and paths with both kinds of alternatives.
+
+### 2026-12-12: Learn the correction per product
+
+[Path orbit](../experiments/2026-12-12_discovery_path-orbit.md) learns the effective multiplicity in opportunity and in observed mark densities.
+
+Failure locus: pending

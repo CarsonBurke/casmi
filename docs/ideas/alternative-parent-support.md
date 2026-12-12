@@ -19,3 +19,9 @@ A previously unreported natural product can live at the intersection of many kno
 [Independent support assay](../experiments/2026-12-12_discovery_novel-density.md) on the first 25 unfiltered precursor-weighted fresh drawings after exact visibility masking. Separate retrieved parents, unselected parents and distinct edit-rule types.
 
 Failure locus: pending
+
+### 2026-12-12: First independent counts
+
+[39492](../experiments/2026-12-12_discovery_novel-density.md) found independent parents for 14/14 probed masked NP answers and 6/7 natural, vs 3.46% of proposals. Adding their log-count raised writer RR on both exposed groups. Matched simultaneous intervals include zero. Counting among already selected top 25 cannot recover proposals filtered out by early parent selection. A graph prior assessed before ranking, trained with catalogue withdrawal, remains open.
+
+Failure locus: budget

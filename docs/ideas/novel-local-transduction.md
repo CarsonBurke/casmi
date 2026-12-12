@@ -31,3 +31,9 @@ Failure locus: inputs
 [Blind parent retrieval](../experiments/2026-12-12_discovery_novel-parent.md) uses measured mass with physical edit differences before any target formula lookup.
 
 Failure locus: pending
+
+### 2026-12-12: Blind shifted-parent retrieval result
+
+[39492](../experiments/2026-12-12_discovery_novel-parent.md) reached seven naturally unindexed molecules without indexed target formula, 30/97 masked NP and 3/141 masked E180. Weighting each path by reciprocal number of possible location outcomes increased writer RR .07682→.14122 on masked NP. Truncating parent proposals before integrating graph support missed 65 of the 95 curated NP possibilities or more, subject to alignment between literal and metric equivalents. Constant source odds produced no new historical integrated firsts.
+
+Failure locus: inputs

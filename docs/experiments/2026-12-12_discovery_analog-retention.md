@@ -1,0 +1,35 @@
+---
+date: 2026-12-12
+line: discovery
+arm: analog-retention
+status: completed
+result: "39487. 76/86 historical same-formula writer losses to catalogue, all 76 through adverse pre-physical gaps (mean −6.45 logits, 42/76 positive physical correction). Combined ion flags identical in 43/86."
+topics: generation, inverse, architecture, eval-protocol, dev-panels
+code: scripts/discovery/analog_memory_retention.py
+scratch: data/tmp/discovery_analog_raw_20261212/retention/
+---
+
+## 2026-12-12 · Why do retained absent molecules lose?
+
+Records searches separately for 39166 and path-opportunity found [39166](2026-12-12_discovery_rel-raw-hazard.md) and [39347/48](2026-12-12_discovery_path-opportunity.md). [39334](2026-12-12_discovery_rel-raw-k2.md) documents 71.96 historical RR lost solely to the same formula on 94 retained absent answers. [39402](2026-12-12_discovery_analog-all-child.md) found previously missing support on half of the other writer's ring openings. No joint prior-plus-position audit appeared. Distinguish actual ion localization, physical likelihood, and source-adjusted prior on existing 39334 exposures only. Do not open 39352 outcomes or any new score experiment. Raw development data are exposed. Do not use this reader in model issuance.
+
+Under 39334 independent.free.train, select every reached literal answer by 39334's metric identity and finite final score. Use the same formula as the winning assignment of the answer, the same live aliases and the same prior-exposure correction. Decompose the final same-formula winner logit difference into the pre-physical difference and the actual independent reader's correction. Compare true K1, consecutive-chain K2 and ring K2 contributions as observed assigned fragment power, collapse all assignments to their best per peak. Recurrent or alias routes cannot double a peak. A K1 score uses shared drift and squared 1 mDa plus 5 ppm errors from [39074](2026-12-12_discovery_analog-anchors.md). K2 uses the same calibrated error. Exclude unresolved carriers and precursor-near peaks from direct support. Measure high-confidence support differences (reliability ≥.5), square-root intensity weighted coverage, specificity weighted by the negative log of add-one same-formula support frequency, per-source exposure counts, and residuals relative to equal-width side regions at 2.5–3.5 standardized errors. Two-cut products are opportunities to share new evidence or to overwhelm discriminatory signals.
+
+For all reached queries with ≥2 same-formula exposures compute the held derivative of true conditional log-likelihood for one additive evidence increment. Report family-stratified simultaneous uncertainty by contrast family. This is a local test for missing directional signal, sensitive to calibration and source conditioning. Do not fit or optimize a threshold. Compare primary masked historical, NP, E180, prospective natural and listed controls. Historical and prospective cohorts remain separate. For the primary mask predict >.50 lost same-formula winners favor catalogued candidates, >.55 favor the truth on raw calibrated occupancy, and .35–.65 also favor the truth on the physical increment. If the latter is strongly below .5, solve recognition rather than only source odds. If support direction also fails even with peak rarity, push beyond direct cleavage availability.
+
+Compute admission. CPU only. Profile one signed historical axis from each source. Parse compact signed K2 inputs and emit per-candidate evidence statistics without labels once, retaining prices and scale summaries for independent grading. Forecast 3 CPUs 6 GiB 81 s, .009 CPU-h, 3.5 GiB RSS and 1.9 GiB anonymous vs .003 CPU-h, 1 GiB signed physical tables and interpreter minimum. Tests on one CPU 3 GiB 35s forecast .002 CPU-h and .65 GiB RSS vs .0005 CPU-h .35 GiB imports. Register prospective projection and assessment after this profile. No GPU.
+
+39456 passed two synthetic occupancy/rarity checks. 39473 [froze historical](../../data/tmp/discovery_analog_raw_20261212/retention/history/receipt.json) bb649cea. 215,243 finite positions. 1,323,642+1,568,256 K1, 14,541,008+12,764,053 K2 events were projected from catalogue and generated source respectively. 9.23s projection including first specialization, 13.02 CPU-s, 1.64 GiB RSS and 1.11 GiB anonymous. Prospective CPU 3 workers 5 GiB 57 s, forecast .005 CPU-h and 2.5 GiB RSS, 1.7 GiB anonymous vs .002 CPU-h for authenticated inputs and projection, .8 GiB framework and .7 GiB signed inputs. Grade 2 CPU 4 GiB 51s forecast .004 CPU-h 1.6 GiB RSS 1.0 GiB anonymous vs .0015 CPU-h and .7 GiB framework/read minimum, 4,096 family resamples per reported cohort.
+
+### 2026-12-12: Price and peak differences after selection
+
+39479 [froze prospective](../../data/tmp/discovery_analog_raw_20261212/retention/prospective/receipt.json) b834f252 with 355,827 finite positions, 7.98 CPU-s, 1.85 GiB RSS and 1.27 GiB anonymous. 39487 [postgrade](../../data/tmp/discovery_analog_raw_20261212/retention/audit.json) ddff3e2dfa5e9f1c07592bf20477bd6580cf111bfad67638926840db28b29e5e, 5.46 CPU-s, 1.10 GiB RSS and .60 GiB anonymous. Signed inputs and assessment together occupy 81 MiB.
+
+| Reached and same-formula loss | Count | Catalogue wins | True pre-physical ahead | True physical correction ahead | Combined coverage wins / ties / losses |
+|---|---:|---:|---:|---:|---:|
+| Historical masked | 86/94 | 76 | 1 | 44 | 31 / 26 / 29 |
+| Natural absent | 13/17 | 9 | 2 | 6 | 4 / 2 / 7 |
+
+All 76 historical catalogue winners enjoy a higher pre-physical price, by 6.446 logits on average. The physical correction favors the truth in 42 of these, mean +.190 logits. All 15 NP losses were to catalogue with mean pre-physical gap −7.531 and eight positive physical gaps. Among 86 historical losses, K1 coverage favors truth 22 times and rivals 12, leaving 52 ties. On combined high-confidence occupancy, 43 have identical measured peak flags, 21 have unique witnesses on both sides, 10 only for truth and 12 only for the rival. Natural losses have zero unique to truth without a converse witness. The predicted favorable coverage rate above .55 failed, though the adverse pricing and physical forecasts held. Selection on winning rivals biases every margin here.
+
+Across **all** 94 historical retained masked answers, the held conditional log likelihood slope for adding K1 is +.01281 [.00265,.02297], combined +.00708 [−.00667,.02084], rare +.00232 [−.00884,.01348]. Bands simultaneous over all 18 contrasts per cohort. In 386 historical and 1,164 natural listed controls, K1 slopes are −.00014 [−.00639,.00611] and −.00229 [−.00540,.00083], whereas applying more of the existing physical correction gives −.56298 [−.88926,−.23670] and −.13521 [−.23123,−.03918]. This points to selective recognition and systematic pre-physical disadvantage. [39445](2026-12-12_discovery_rel-raw-k2.md) independently measured a steep listed cost of a common source odds increase. None of these gradients estimate leaderboard or reciprocal-rank gains.

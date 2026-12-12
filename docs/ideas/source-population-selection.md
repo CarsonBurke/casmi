@@ -26,3 +26,15 @@ Failure locus: pending
 [Selection prior](../experiments/2026-12-12_discovery_selection-prior.md) treats complete physical and curated registries as different sample distributions and tests their implications within and across formulas on fixed offered keys.
 
 Failure locus: pending
+
+### 2026-12-12: Occupied composition support
+
+[39398](../experiments/2026-12-12_discovery_selection-prior.md) recovers +.00836 in the historical mixture, concentrated in high-literature and heavy members. The same update costs .00151 on the broad prospective roster. Replacing every individual price entirely costs .033/.048. Aggregate formula support is source-specific and cannot disambiguate unregistered structures sharing a composition.
+
+Failure locus: inputs
+
+### 2026-12-12: Direct family exclusion and distance evidence
+
+[39436](../experiments/2026-12-12_discovery_selection-sample.md) leaves 6,542 matched mass pairs after masking. Train a public diagnostic of selection on those pairs to measure [how much structural evidence extends to a missing registry entry](../experiments/2026-12-12_discovery_selection-chemistry.md).
+
+Failure locus: pending

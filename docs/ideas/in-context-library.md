@@ -133,3 +133,21 @@ Failure locus: pending
 [39402](../experiments/2026-12-12_discovery_analog-all-child.md) recovers new coverage on 50.41% of ring openings and 3.84% of attachments. The added support resolves 623 more sets, collapses 18 and leaves the rest equally distinguishable by whether score variation is positive.
 
 Failure locus: comparison, inputs. Fragment availability differs strongly by operation. Whether a newly matched peak resolves the correct edit requires independent measurement.
+
+### 2026-12-12: Do measured fragment witnesses survive final competition?
+
+[Retention](../experiments/2026-12-12_discovery_analog-retention.md) separates missing ion assignments from failure to reward them, and both from the prior difference faced by an off-catalogue proposal.
+
+Failure locus: pending
+
+### 2026-12-12: Conditioning false access on comparable acquisitions
+
+[39422 and 39482](../experiments/2026-12-12_discovery_reference-portable.md) apply strict public masks and control evidence strength by its empirical null tail under similar measured peak counts. On deployed independent K2 controls the 738 tims read lost .00027 RR and 496 historical tims lost zero. Zero guarded posterior values reached .50. Among 423 positive FIT tims probes, guarded acceptance fell 131 → 41.
+
+Failure locus: comparison. The conservative public mask withholds every target in the two exposed controls. No independent positive owner read yet measures the sensitivity cost. The orientation-overlap probe warns it could dominate the precision gain.
+
+### 2026-12-12: Same formula physical arbitration
+
+[39487](../experiments/2026-12-12_discovery_analog-retention.md) observed identical combined assignment flags in 43 of 86 historical same-formula losses, and a mean −6.446 pre-physical logit gap against 76 catalogue winners. The held gradient still favors K1 assignment power on all 94 retained.
+
+Failure locus: inputs, comparison. Peak presence alone cannot distinguish identical assignment sets. The pre-physical gap also includes the structural model's conditional odds, so it cannot be taken as a library exposure effect.

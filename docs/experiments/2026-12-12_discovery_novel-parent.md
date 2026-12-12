@@ -2,8 +2,8 @@
 date: 2026-12-12
 line: discovery
 arm: novel-parent
-status: running
-result: unknown
+status: completed
+result: "39492 de novo contacts 30/97 masked NP, 3/141 masked Enveda, 7/89 natural. All seven lack a catalogued formula. Reciprocal opportunity improves NP writer RR .07682→.14122 (simultaneous +.005 to +.124), integrated history +.00050."
 topics: generation, writer, c3-absent-truth, formula-adduct, analogs, np-chemistry, dev-panels
 code: src/casmi/inverse/local_transduction.py, src/casmi/inverse/local_parent.py, scripts/discovery/novel_parent*.py
 scratch: data/tmp/discovery_novel_parent_20261212/
@@ -68,3 +68,50 @@ Two role and symmetry fixtures under CPUjob 1 CPU 3 GiB 26s, .002 CPU-h, .75 GiB
 39346 passed two role-visibility and support fixtures in .79s, .11 GiB anonymous. [39352 base](../../data/tmp/discovery_novel_parent_20261212/base.json) 106f78d020c567485e03a132bb4c0e7cf12e1df97f06ab46055184a1662de006. Verified 8,957 distinct catalogue contacts by exact certificate, excluding 9,107 placements under visibility masks. Of 759,652 active private offers 3,774 have multiple parent contacts. Original 16 support 449,334, next eight natural-product equations support 282,710, spectral anchors 28,373, overlapping. 14.32 CPU-s, 1.63 GiB RSS, .88 GiB anonymous.
 
 [Additional density assay](2026-12-12_discovery_novel-density.md) will use only signed primary top-25 novel drawings. Also evaluate the independent frozen 39356 counterfactual site support on the same proposals. Compare 8 times the mean centered evidence across permissible parent paths to the reversed-orientation control with exactly the same multiplier. Add coverage and maximum variants as diagnostics. Keep raw Structure and the measured primary fixed and never tune on the grade.
+
+### 2026-12-12 · Mixed scoring freeze
+
+The [density arm](2026-12-12_discovery_novel-density.md) has 1,945/56,134 probed private hypotheses with a further outside-beam curated parent. Add [39402 complete child](2026-12-12_discovery_analog-all-child.md) site and coverage controls at the same coefficient 8 as the inherited [39356](2026-12-12_discovery_analog-counterfactual.md) arm. Also record exactly one joint contrast summing centered complete site and independent log-parent-count increments. Keep all 15 scores immutable before evaluating any outcomes. For each, report writer-only results and the constant TRAIN 446/18,038 and illustrative .15 total writer odds. Normalize to the entire eligible offer list, excluding visible exact duplicates then failed spellings and aliases encountered by prefix expansion. Preserve unexamined tail mass and report the limitation. Only retain a lower-scored proposal in the mixed list when no equivalent retained index graph exists. No source-law fit. Priors are sensitivities, and actual competition mixture is unknown.
+
+Measure issue costs on all blind prefixes in CPUjob 1 CPU 3 GiB 44s. Expected .005 CPU-h, 1.9 GiB RSS, 1.15 GiB anonymous vs .001 CPU-h and .75 GiB for signed score, contacts and 34,245 input orderings. Numerical fixtures for shifted ties and coefficient aggregation CPUjob 1 CPU 2G 23s, .001 CPU-h, .50 GiB RSS vs .0004 CPU-h and .25 GiB imports.
+
+### 2026-12-12 · 39424 and 39428
+
+[39424 ranking](../../data/tmp/discovery_novel_parent_20261212/rank.json) b0a4e3e5cf7f09eac270bae5890588636e4a40014075dcad97a061689312e31f. All fifteen score vectors sealed. 87,680 possible output drawings, 2,470 proposed and 762 indexed identities require conflict checks. 8.07 CPU-s, RSS 1.57 GiB, .72 GiB sampled anonymous. 39428 passed three numerical fixtures in .39s, anonymous sampling interval longer than the test loop.
+
+Issue writer-only and both integrated top-25 prefixes and all boundary ties for all fifteen arms before answers. Convert possible winners lazily using the existing persistent graph store. On exact metric alias, retain indexed rows first, then best writer position. Repeat only where a prefix changed. From [39006](2026-12-12_discovery_rel-raw-completion.md) 22,711 spellings cost 81.63 CPU-s including repeated process imports. Expect .052–.079 CPU-h after serial tiny refills. Minimum .019 CPU-h at 38944's warm .6 ms per spelling plus key checks and stable sorts. CPUjob four cores, 6 GiB, 195s, 2.7 GiB RSS and 3.45 GiB aggregate anonymous vs 1.6 GiB anonymous for scores, Numba and the four projection workers. No GPU.
+
+### 2026-12-12 · Grade protocol
+
+Grade only after emission. Reproduce all 2,283 catalogue RR, first and paid credits against signed [39020](2026-12-12_discovery_rel-raw-completion.md). Resolve possible answer contacts through actual emitted SMILES after heavy-skeleton prefilter. Separate a raw graph contact, visible catalogue duplication, any top-25 paid position and a new top-1. Report overlap against 39020 actual raw contacts and [39087](2026-12-12_discovery_rel-raw-ceiling.md) archived v13 and reverse-H opportunities. The last quantity is a support bound with target access, never a scored output. Use 8,192 family draws, simultaneous max-t over the 30 integrated changes by panel and over the 14 changes from primary for each writer subgroup. Historical exact RR uses .85 indexed and .15 masked C3. These are diagnostics on repeatedly examined owners. No extrapolation to board score.
+
+Unit test ragged prefixes against scalar adjudication, alias rejection and unsupported examples. CPUjob 1 CPU 2 GiB 24s, .002 CPU-h, .8 GiB RSS vs .001 CPU-h and .55 GiB for imports. Grade CPUjob 2 CPUs 5 GiB 106s, forecast .014 CPU-h, 3.1 GiB RSS and 2.6 GiB aggregate anonymous vs .004 CPU-h and 1.35 GiB for skeletal matching, actual metric keys on sparse contacts, signed prefix checks, paired grade and 8,192 bootstrap draws. No GPU.
+
+### 2026-12-12 · 39465 and 39483
+
+[Emission](../../data/tmp/discovery_novel_parent_20261212/emitted.json) 14d57540bc2e75ee65058fc5bb463949ee78478153ee7af633dee5ec200383d0. 88,683 requested actual SMILES, 780 invalid by chemistry or exact round trip. 766 indexed and 2,537 proposed metric conflict resolutions. Rejected 14,536 invalid or alias placements across branches and refilled to stable prefixes in seven rounds. Retained 204 writer and 52 mixed boundary expansions to 26. 171.25 CPU-s, 2.03 GiB RSS, 3.23 GiB sampled anonymous. 39483 passed three ragged adjudication fixtures in 2.52s, .45 GiB sampled anonymous.
+
+### 2026-12-12 · 39492 development outcomes
+
+[Signed grade](../../data/tmp/discovery_novel_parent_20261212/grade.json) 14796c7df144d50f3b36dd323cae58387f108c642bb54d20bd6f1890db2e351c, [sparse contacts and outcomes](../../data/tmp/discovery_novel_parent_20261212/grade.npz). 34.45 CPU-s, 2.52 GiB RSS, 2.01 GiB anonymous. Reproduced all 2,283 controls to 1e−12. Resolved 1,436 possible structure-query contacts through 1,420 physical spellings, six empty keys and 286 matches including visible catalogue duplicates. Zero duplicate answer classes survived any paid prefix. Archive overlap fields have meaning only for the 238 historical masked examples.
+
+| Exposed cases | Fresh contacts | New vs 39020 | New vs 39020 + reverse H128 opportunity | Writer-only primary first / top 25 | Writer-only reciprocal opportunity first / top 25 |
+|---|---:|---:|---:|---:|---:|
+| Masked NP 97 | 30 | 17 | 0 | 6 / 15 | 11 / 23 |
+| Masked E180 141 | 3 | 1 | 1 | 2 / 3 | 2 / 3 |
+| Naturally unindexed 89 | 7 | 7 | 7 | 1 / 7 | 4 / 7 |
+
+All seven natural contacts had no indexed formula (7/40). These were 3/38 unindexed GNPS, 4/29 MassBank and 0/22 Enveda. Formula-independent graph search recovers a real missing subset. Transfer to the test instrument remains open. The sixteen global equations supplied 23 NP contacts, an additional eight NP equations contributed seven unique NP and one natural. Top spectral donors contributed none of these target classes. NP support substantially missed the 62 prediction and the curated support of 95/97 in [39128](2026-12-12_discovery_novel-witness.md). The 17 additional masked NP contacts were already covered by the archived v13 writer. The 39020 union increases 103→121 masked and 18→25 natural, counting all unranked contacts.
+
+| Writer-only RR@25 | Masked NP 97 | Masked E180 141 | Naturally unindexed 89 |
+|---|---:|---:|---:|
+| Structure | .07646 | .01560 | .03165 |
+| Structure plus precursor | .07682 | .01560 | .03315 |
+| Plus log sum of reciprocal opportunity | .14122 | .01520 | .05150 |
+| Plus independent parent count instead | .11068 | .01560 | .04775 |
+| Plus centered site instead | .08200 | .01560 | .03315 |
+| Reversed orientation control | .05868 | .01560 | .03250 |
+
+Reciprocal opportunity adds .06440 masked NP [+.00516,+.12363] and .01835 natural [−.01073,+.04743], simultaneous family intervals vs primary. The score sums 1/K over parent equations yielding a product, K the number of distinct permissible product drawings for that parent and shift. It favors independently reachable products and downweights searches with many interchangeable outcomes. These mechanisms are entangled here. Complete child-site evidence changed neither average at five decimals vs inherited site. Independent counts are in [novel-density](2026-12-12_discovery_novel-density.md).
+
+Historical exact integrated RR .310051 control, .31023 primary, .31055 reciprocal opportunity at TRAIN prevalence. Its +.00050 [−.00060,+.00160] produced no new historical firsts. Prospective all .528437 control, .52977 primary, .53075 reciprocal opportunity, +.00231 [−.00111,+.00573], four new firsts. On 738 tims observations this last change was −.00076 [−.00175,+.00024]. The illustrative .15 prevalence with reciprocal opportunity gave .31017 historical and .52619 prospective. Limitation includes unexamined mass below alias-resolved prefixes. No board projection or promotion follows. The dominant historical loss is parent truncation and source arbitration. Frequency of the relevant NP family in exposed masked benchmarks may inflate support.
