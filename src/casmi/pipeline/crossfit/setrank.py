@@ -832,8 +832,8 @@ class PriorTower(nn.Module):
         self.out_head = TabMLinear(d_prior, 1, k_ens, zero_init=True)
 
         if use_set_context:
-            self.ctx_norm: _RMSNorm | None = _RMSNorm(2 * d_prior)
-            self.ctx_proj: nn.Linear | None = nn.Linear(2 * d_prior, d_prior)
+            self.ctx_norm: _RMSNorm | None = _RMSNorm(3 * d_prior)
+            self.ctx_proj: nn.Linear | None = nn.Linear(3 * d_prior, d_prior)
             nn.init.zeros_(self.ctx_proj.weight)
             nn.init.zeros_(self.ctx_proj.bias)
         else:
@@ -930,10 +930,10 @@ class PriorTower(nn.Module):
                         wf_mean_h = wf_mean_f.gather(1, fid_d)
                     else:
                         wf_mean_h = bag_mean_h
-                    ctx = torch.cat([hf - bag_mean_h, hf - wf_mean_h], dim=-1).to(h.dtype)
+                    ctx = torch.cat([hf, hf - bag_mean_h, hf - wf_mean_h], dim=-1).to(h.dtype)
                 h = h + self.ctx_proj(self.ctx_norm(ctx)) * val_b.unsqueeze(-1).to(h.dtype)
             else:
-                z_ctx = torch.zeros((b, n, 2 * self.d_prior), device=h.device, dtype=h.dtype)
+                z_ctx = torch.zeros((b, n, 3 * self.d_prior), device=h.device, dtype=h.dtype)
                 h = h + self.ctx_proj(self.ctx_norm(z_ctx)) * 0.0
         h = h.unsqueeze(1).expand(b, self.k_ens, n, self.d_prior)
         h = self.block1(h, apply_dropout=apply_dropout)
