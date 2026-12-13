@@ -38,7 +38,7 @@ def places(path: str, score: pl.Expr, name: str, n: int) -> pl.DataFrame:
     full = pl.DataFrame({"qid": np.arange(n, dtype=np.uint32)}).join(got, on="qid", how="left")
     listed = full["better"].is_not_null().to_numpy()
     rr = expected_rr(full["better"].fill_null(0).to_numpy().astype(np.int64), full["tied"].fill_null(0).to_numpy().astype(np.int64), listed)
-    return pl.DataFrame({"qid": full["qid"], name: rr, f"{name}_listed": listed})
+    return pl.DataFrame({"qid": full["qid"], name: rr, f"{name}_listed": listed, f"{name}_better": full["better"].fill_null(0), f"{name}_tied": full["tied"].fill_null(0)})
 
 
 def tanimoto(bits: np.ndarray) -> np.ndarray:
