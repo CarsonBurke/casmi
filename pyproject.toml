@@ -63,5 +63,5 @@ known-first-party = ["casmi", "scripts"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]  # this tree's casmi in the pytest process, however pytest is started (tests/conftest.py)
+pythonpath = ["src", "."]
 markers = ["gpu: needs a CUDA device: runs in an mlq job, skips elsewhere (tests/conftest.py)"]
