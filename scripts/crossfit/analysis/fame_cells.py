@@ -3,15 +3,21 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
+import os
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 from scipy.optimize import minimize
-from scipy.stats import norm
+from scipy.special import ndtr
 
 from casmi.core.eval.report import prior_score
 from casmi.pipeline.crossfit import ROOT, evaluate, fame, folds, panel, roster
+
+INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
+INTERIOR_EDGES = np.array([0.5, 1.5, 2.5, 3.5], dtype=np.float64)
 
 RUN = panel.RUNS / "fame_cells"
 STAGE_1 = ("data/eval_v2/ranked_v3_frag_hn_nosid.parquet", "data/eval_v2/pool.parquet")
@@ -119,15 +125,56 @@ class Model:
         self.shared = shared
         self.size = 6 + 2 * self.groups
         self.bounds = [(0.0, 1.0)] * 6 + [MEAN] * self.groups + [tuple(np.log(SPREAD))] * self.groups
-        self.edges = np.array([-np.inf, 0.5, 1.5, 2.5, 3.5, np.inf])
+        self._eq_jac_x = np.zeros(self.size, dtype=np.float64)
+        self._eq_jac_x[:6] = 1.0
+        self._eq_jac_z = np.zeros(self.size + 1, dtype=np.float64)
+        self._eq_jac_z[:6] = 1.0
+        self._obj_jac_z = np.zeros(self.size + 1, dtype=np.float64)
+        self._obj_jac_z[-1] = 1.0
 
-    def weights(self, x: np.ndarray) -> np.ndarray:
-        w = np.zeros(CELLS)
+    def weights_and_jac(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        w = np.zeros(CELLS, dtype=np.float64)
+        jac = np.zeros((CELLS, self.size), dtype=np.float64)
+        g_off = 6
+        s_off = 6 + self.groups
         for k in range(2):
             for c in range(2):
                 g = c if self.shared else k * 2 + c
-                p = np.diff(norm.cdf((self.edges - x[6 + g]) / np.exp(x[6 + self.groups + g])))
-                w[k * 10 + c * 5: k * 10 + c * 5 + 5] = x[k * 3 + c] * p
+                mu = x[g_off + g]
+                inv_sig = math.exp(-x[s_off + g])
+                t = (INTERIOR_EDGES - mu) * inv_sig
+                cdf = ndtr(t)
+                pdf = np.exp(-0.5 * t * t) * INV_SQRT_2PI
+                p0 = cdf[0]
+                p1 = cdf[1] - cdf[0]
+                p2 = cdf[2] - cdf[1]
+                p3 = cdf[3] - cdf[2]
+                p4 = 1.0 - cdf[3]
+                p = np.array((p0, p1, p2, p3, p4), dtype=np.float64)
+                s = x[k * 3 + c]
+                sl = slice(k * 10 + c * 5, k * 10 + c * 5 + 5)
+                w[sl] = s * p
+                jac[sl, k * 3 + c] = p
+                df_mu = -pdf * inv_sig
+                df_ls = -t * pdf
+                jac[sl, g_off + g] += s * np.array((df_mu[0], df_mu[1] - df_mu[0], df_mu[2] - df_mu[1], df_mu[3] - df_mu[2], -df_mu[3]), dtype=np.float64)
+                jac[sl, s_off + g] += s * np.array((df_ls[0], df_ls[1] - df_ls[0], df_ls[2] - df_ls[1], df_ls[3] - df_ls[2], -df_ls[3]), dtype=np.float64)
+        w[20], w[21] = x[2], x[5]
+        jac[20, 2] = 1.0
+        jac[21, 5] = 1.0
+        return w, jac
+
+    def weights(self, x: np.ndarray) -> np.ndarray:
+        w = np.zeros(CELLS, dtype=np.float64)
+        g_off = 6
+        s_off = 6 + self.groups
+        for k in range(2):
+            for c in range(2):
+                g = c if self.shared else k * 2 + c
+                t = (INTERIOR_EDGES - x[g_off + g]) * math.exp(-x[s_off + g])
+                cdf = ndtr(t)
+                sl = slice(k * 10 + c * 5, k * 10 + c * 5 + 5)
+                w[sl] = x[k * 3 + c] * np.array((cdf[0], cdf[1] - cdf[0], cdf[2] - cdf[1], cdf[3] - cdf[2], 1.0 - cdf[3]), dtype=np.float64)
         w[20], w[21] = x[2], x[5]
         return w
 
@@ -140,11 +187,38 @@ class Model:
     def best(self, a: np.ndarray, b: np.ndarray, rng: np.random.Generator, starts: int) -> tuple[float, list[np.ndarray]]:
         found, least = [], np.inf
         bounds = [*self.bounds, (0.0, 1.0)]
-        cons = [{"type": "eq", "fun": lambda z: z[:6].sum() - 1.0},
-                {"type": "ineq", "fun": lambda z: z[-1] - self.residual(z[:-1], a, b)}, {"type": "ineq", "fun": lambda z: z[-1] + self.residual(z[:-1], a, b)}]
+        m = len(b)
+        ones = np.ones((m, 1), dtype=np.float64)
+        cache: dict[bytes, tuple[np.ndarray, np.ndarray]] = {}
+
+        def eval_x(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            key = x.tobytes()
+            hit = cache.get(key)
+            if hit is None:
+                if len(cache) > 8:
+                    cache.clear()
+                hit = self.weights_and_jac(x)
+                cache[key] = hit
+            return hit
+
+        def ineq_fun(z: np.ndarray) -> np.ndarray:
+            w, _ = eval_x(z[:-1])
+            r = a @ w - b
+            return np.concatenate((z[-1] - r, z[-1] + r))
+
+        def ineq_jac(z: np.ndarray) -> np.ndarray:
+            _, j = eval_x(z[:-1])
+            aj = a @ j
+            return np.vstack((np.hstack((-aj, ones)), np.hstack((aj, ones))))
+
+        cons = [
+            {"type": "eq", "fun": lambda z: float(z[:6].sum() - 1.0), "jac": lambda _: self._eq_jac_z},
+            {"type": "ineq", "fun": ineq_fun, "jac": ineq_jac},
+        ]
         for _ in range(starts):
             x0 = self.start(rng)
-            got = minimize(lambda z: z[-1], np.r_[x0, np.abs(self.residual(x0, a, b)).max()], method="SLSQP", bounds=bounds, constraints=cons, options={"maxiter": 300, "ftol": 1e-10})
+            z0 = np.r_[x0, np.abs(self.residual(x0, a, b)).max()]
+            got = minimize(lambda z: float(z[-1]), z0, jac=lambda _: self._obj_jac_z, method="SLSQP", bounds=bounds, constraints=cons, options={"maxiter": 300, "ftol": 1e-10})
             x = got.x[:-1]
             if abs(x[:6].sum() - 1) < 1e-6:
                 r = float(np.abs(self.residual(x, a, b)).max())
@@ -153,12 +227,44 @@ class Model:
         return least, [x for r, x in found if r <= least + SLACK]
 
     def extreme(self, c: np.ndarray, a: np.ndarray, b: np.ndarray, limit: float, seeds: list[np.ndarray], sign: float) -> float:
-        cons = [{"type": "eq", "fun": lambda z: z[:6].sum() - 1.0},
-                {"type": "ineq", "fun": lambda z: limit - self.residual(z, a, b)}, {"type": "ineq", "fun": lambda z: limit + self.residual(z, a, b)}]
+        cache: dict[bytes, tuple[np.ndarray, np.ndarray]] = {}
+
+        def eval_x(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            key = x.tobytes()
+            hit = cache.get(key)
+            if hit is None:
+                if len(cache) > 8:
+                    cache.clear()
+                hit = self.weights_and_jac(x)
+                cache[key] = hit
+            return hit
+
+        def obj_fun(x: np.ndarray) -> float:
+            w, _ = eval_x(x)
+            return sign * float(c @ w)
+
+        def obj_jac(x: np.ndarray) -> np.ndarray:
+            _, j = eval_x(x)
+            return sign * (c @ j)
+
+        def ineq_fun(x: np.ndarray) -> np.ndarray:
+            w, _ = eval_x(x)
+            r = a @ w - b
+            return np.concatenate((limit - r, limit + r))
+
+        def ineq_jac(x: np.ndarray) -> np.ndarray:
+            _, j = eval_x(x)
+            aj = a @ j
+            return np.vstack((-aj, aj))
+
+        cons = [
+            {"type": "eq", "fun": lambda x: float(x[:6].sum() - 1.0), "jac": lambda _: self._eq_jac_x},
+            {"type": "ineq", "fun": ineq_fun, "jac": ineq_jac},
+        ]
         out = []
         for x0 in seeds:
             out.append(sign * float(c @ self.weights(x0)))
-            got = minimize(lambda z: sign * float(c @ self.weights(z)), x0, method="SLSQP", bounds=self.bounds, constraints=cons, options={"maxiter": 300, "ftol": 1e-10})
+            got = minimize(obj_fun, x0, jac=obj_jac, method="SLSQP", bounds=self.bounds, constraints=cons, options={"maxiter": 300, "ftol": 1e-10})
             if abs(got.x[:6].sum() - 1) < 1e-6 and np.abs(self.residual(got.x, a, b)).max() <= limit + 1e-6:
                 out.append(sign * float(c @ self.weights(got.x)))
         return sign * min(out)
@@ -200,11 +306,18 @@ def solve(model: Model, a: np.ndarray, b: np.ndarray, targets: dict[str, np.ndar
     return out
 
 
+def _bootstrap_worker(task: tuple[np.ndarray, np.ndarray, dict[str, np.ndarray], int, int, int]) -> tuple[float, dict[str, list[float]]]:
+    da, b, tdict, starts, seeds, seed_i = task
+    got = solve(Model(False), da, b, tdict, np.random.default_rng(seed_i), starts, seeds)
+    return got["least_residual"], {n: v[:2] for n, v in got["ranges"].items()}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--draws", type=int, default=60)
     parser.add_argument("--starts", type=int, default=40)
     parser.add_argument("--seeds", type=int, default=6)
+    parser.add_argument("--workers", type=int, default=int(os.environ.get("CASMI_THREADS", "4")))
     args = parser.parse_args()
     RUN.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(SEED)
@@ -238,16 +351,24 @@ def main() -> None:
     report["fits"]["class 3 ranking from literature <= 10"] = solve(Model(False), a, b, {n: p_low[i] for i, n in enumerate(names)} | extra, rng, args.starts, args.seeds)
     draws = {n: [] for n in targets}
     least = []
+    boot_starts = max(10, args.starts // 2)
+    boot_seeds = max(3, args.seeds // 2)
+    cluster_inv = {k: np.unique(v[2], return_inverse=True) for k, v in sets.items()}
+    tasks = []
     for _ in range(args.draws):
-        weight = {}
-        for k, (_, _, cluster) in sets.items():
-            ids, inverse = np.unique(cluster, return_inverse=True)
-            weight[k] = np.bincount(rng.integers(0, len(ids), len(ids)), minlength=len(ids))[inverse].astype(np.float64)
+        weight = {k: np.bincount(rng.integers(0, len(ids), len(ids)), minlength=len(ids))[inv].astype(np.float64) for k, (ids, inv) in cluster_inv.items()}
         da, dp = tables(weight)
-        got = solve(Model(False), da, b, {n: dp[i] for i, n in enumerate(names)} | extra, rng, max(10, args.starts // 2), max(3, args.seeds // 2))
-        least.append(got["least_residual"])
-        for n, v in got["ranges"].items():
-            draws[n].append(v[:2])
+        tasks.append((da, b, {n: dp[j] for j, n in enumerate(names)} | extra, boot_starts, boot_seeds, int(rng.integers(0, 1 << 31))))
+    n_workers = max(1, min(args.workers, len(tasks)))
+    if n_workers > 1:
+        with ProcessPoolExecutor(max_workers=n_workers) as pool:
+            got_all = list(pool.map(_bootstrap_worker, tasks))
+    else:
+        got_all = [_bootstrap_worker(t) for t in tasks]
+    for lr, rdict in got_all:
+        least.append(lr)
+        for n, rng_pair in rdict.items():
+            draws[n].append(rng_pair)
     report["bootstrap"] = {"draws": args.draws, "least_residual": [float(np.quantile(least, q)) for q in (0.025, 0.5, 0.975)],
                            "ranges": {n: [float(np.quantile(np.array(v)[:, 0], 0.025)), float(np.quantile(np.array(v)[:, 1], 0.975))] for n, v in draws.items()}}
     (RUN / "fame_cells.json").write_text(json.dumps(report, indent=1))
