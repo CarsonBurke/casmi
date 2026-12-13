@@ -41,7 +41,9 @@ def issued_from_csv(paths: list[Path]) -> pl.DataFrame:
 
 
 def issued_paths(source: dict, arm: str) -> list[Path]:
-    return sorted(ROOT.glob(source["glob"].format(arm=source.get("arms", {}).get(arm, arm))))
+    name = source.get("arms", {}).get(arm, arm)
+    globs = [source["glob"]] if isinstance(source["glob"], str) else source["glob"]
+    return sorted(p for g in globs for p in ROOT.glob(g.format(arm=name)))
 
 
 def read_issued(source: dict, paths: list[Path]) -> pl.DataFrame:
