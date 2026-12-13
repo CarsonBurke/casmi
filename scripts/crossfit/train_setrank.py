@@ -983,6 +983,9 @@ class BucketedLoader:
         bag_peak_idx: np.ndarray | None = None,
         peak_row_idx: np.ndarray | None = None,
         ref_peak_cand: np.ndarray | None = None,
+        fixed_f_max: int | None = None,
+        min_pad_n: int = 0,
+        cache_batches: bool = False,
     ) -> None:
         self.starts = starts
         self.ends = ends
@@ -1003,6 +1006,8 @@ class BucketedLoader:
         self.bag_peak_idx = bag_peak_idx
         self.peak_row_idx = peak_row_idx
         self.ref_peak_cand = ref_peak_cand
+        self.fixed_f_max = fixed_f_max
+        self.min_pad_n = max(0, int(min_pad_n))
         self._has_peaks = (
             peak_cand is not None
             and peak_cand_valid is not None
@@ -1039,14 +1044,30 @@ class BucketedLoader:
                 j += 1
             self.groups.append((sorted_bags[i:j], sorted_lens[i:j]))
             i = j
+        row_bytes = (
+            4 * (x_spec.shape[1] + x_prior.shape[1] + (0 if raw_eng is None else raw_eng.shape[1]))
+            + 20
+            + (0 if fp_u8 is None else fp_u8.shape[1])
+            + (0 if not self._has_peaks or peak_cand is None else peak_cand.shape[1] * peak_cand.shape[2] * peak_cand.dtype.itemsize)
+            + (0 if not self._has_peaks or ref_peak_cand is None else ref_peak_cand.shape[1] * ref_peak_cand.shape[2] * ref_peak_cand.dtype.itemsize)
+        )
+        total_padded_rows = sum(len(g_b) * _pad_len(max(int(g_l.max()), self.min_pad_n)) for g_b, g_l in self.groups)
+        self._use_cache = bool(cache_batches and total_padded_rows * row_bytes <= 2_500_000_000)
+        if self._use_cache:
+            self.pin = False
+        self._cache: list[BatchTensors | None] = [None] * len(self.groups)
 
     def __len__(self) -> int:
         return len(self.groups)
 
     def __getitem__(self, idx: int) -> BatchTensors:
+        if self._use_cache:
+            cached = self._cache[idx]
+            if cached is not None:
+                return cached
         g_bags, g_lens = self.groups[idx]
         bsz = len(g_bags)
-        pad_n = _pad_len(int(g_lens.max()))
+        pad_n = _pad_len(max(int(g_lens.max()), self.min_pad_n))
         n_spec = self.x_spec.shape[1]
         n_prior = self.x_prior.shape[1]
         n_eng = 0 if self.raw_eng is None else self.raw_eng.shape[1]
@@ -1113,7 +1134,8 @@ class BucketedLoader:
                     if rpc is not None and self.ref_peak_cand is not None:
                         rpc[bi, :length] = self.ref_peak_cand[r_idx]
         raw_fmax = int(fid.max()) + 1 if val.any() else 1
-        return BatchTensors(
+        f_max_val = max(self.fixed_f_max, raw_fmax) if self.fixed_f_max is not None else _bucket_fmax(raw_fmax)
+        batch = BatchTensors(
             bag_indices=g_bags,
             lengths=g_lens,
             x_spec=_to_tensor(xs, self.pin),
@@ -1127,12 +1149,15 @@ class BucketedLoader:
             fp_pop=None if fp is None else _to_tensor(fp, self.pin),
             np_truth_bag=_to_tensor(self.np_truth_bag[g_bags].astype(bool, copy=True), self.pin),
             other_np=None if onp is None else _to_tensor(onp, self.pin),
-            f_max=_bucket_fmax(raw_fmax),
+            f_max=f_max_val,
             peak_cand=None if pc is None else _to_tensor(pc, self.pin),
             peak_cand_valid=None if pcv is None else _to_tensor(pcv, self.pin),
             bag_peak_feat=None if bpf is None else _to_tensor(bpf, self.pin),
             ref_peak_cand=None if rpc is None else _to_tensor(rpc, self.pin),
         )
+        if self._use_cache:
+            self._cache[idx] = batch
+        return batch
 
     def __iter__(self):
         for i in range(len(self.groups)):
@@ -1162,6 +1187,9 @@ def _build_bucketed_batches(
     bag_peak_idx: np.ndarray | None = None,
     peak_row_idx: np.ndarray | None = None,
     ref_peak_cand: np.ndarray | None = None,
+    fixed_f_max: int | None = None,
+    min_pad_n: int = 0,
+    cache_batches: bool = False,
 ) -> BucketedLoader:
     return BucketedLoader(
         bag_indices,
@@ -1185,6 +1213,9 @@ def _build_bucketed_batches(
         bag_peak_idx=bag_peak_idx,
         peak_row_idx=peak_row_idx,
         ref_peak_cand=ref_peak_cand,
+        fixed_f_max=fixed_f_max,
+        min_pad_n=min_pad_n,
+        cache_batches=cache_batches,
     )
 
 
