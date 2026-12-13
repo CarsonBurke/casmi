@@ -57,9 +57,9 @@ def verify_bundle(bundle: Path) -> dict:
     return manifest
 
 
-def _find_unique(root: Path, filename: str) -> Path:
+def _find_all(root: Path, filename: str) -> list[Path]:
     if (root / filename).is_file():
-        return root / filename
+        return [root / filename]
     found: dict[Path, Path] = {}
     if root.is_dir():
         seen_dirs: set[tuple[int, int]] = set()
@@ -75,14 +75,29 @@ def _find_unique(root: Path, filename: str) -> Path:
                 p = Path(dirpath) / filename
                 if p.is_file():
                     found.setdefault(p.resolve(), p)
-    hits = list(found.values())
+    return list(found.values())
+
+
+def _find_unique(root: Path, filename: str) -> Path:
+    hits = _find_all(root, filename)
     if len(hits) != 1:
         raise FileNotFoundError(f"expected 1 {filename} under {root}, found {len(hits)}")
     return hits[0]
 
 
 def discover_bundle(input_root: Path) -> Path:
-    return _find_unique(input_root, MANIFEST_NAME).parent
+    candidates = _find_all(input_root, MANIFEST_NAME)
+    valid: list[Path] = []
+    for p in candidates:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict) and data.get("schema") == SCHEMA and isinstance(data.get("serve"), dict):
+            valid.append(p)
+    if len(valid) != 1:
+        raise FileNotFoundError(f"expected 1 {SCHEMA} {MANIFEST_NAME} under {input_root}, found {len(valid)} (of {len(candidates)} total)")
+    return valid[0].parent
 
 
 def prepare_runtime(bundle: Path, work: Path) -> tuple[Path, Path | None]:
