@@ -1406,7 +1406,8 @@ class BayesianFusionHead(nn.Module):
             s_wf_gap = torch.where(s_wf_ok, (s - s_wf_max).clamp(-20.0, 0.0) / 5.0, torch.zeros_like(s))
 
             tau_s = torch.exp(self.log_tau_s.float().clamp(-2.0, 3.0))
-            s_scaled = (s / tau_s).masked_fill(~val_b, float("-inf"))
+            s_shift = torch.where(val_b, (s - s_max).clamp(min=-1e4, max=0.0), torch.zeros_like(s))
+            s_scaled = (s_shift / tau_s).clamp(min=-80.0, max=0.0).masked_fill(~val_b, float("-inf"))
             s_prob = torch.softmax(torch.where(has_any, s_scaled, torch.zeros_like(s_scaled)), dim=-1)
             s_prob = torch.where(val_b, s_prob, torch.zeros_like(s_prob))
 
@@ -1431,15 +1432,33 @@ class BayesianFusionHead(nn.Module):
 
             p_safe = torch.where(val_b, p.clamp(-20.0, 20.0), torch.zeros_like(p))
             p64 = p_safe.double()
-            w64 = s_prob.double()
-            rem_w = (1.0 - w64).clamp_min(0.0)
-            has_loo = val_b & (n_valid > 1.5) & (rem_w > 1e-4)
-            tot_wp = (w64 * p64).sum(dim=1, keepdim=True)
+            s64 = s.double()
+            tau64 = tau_s.double()
+            has_two = val_b & (n_valid >= 2.0)
+            top1_idx = s_m.argmax(dim=1)
+            is_top1 = F.one_hot(top1_idx, n).bool()
+            e1 = torch.where(
+                val_b,
+                torch.exp(((s64 - s_max.double()) / tau64).clamp(min=-700.0, max=0.0)),
+                torch.zeros_like(s64),
+            )
+            sum_e1 = e1.sum(dim=1, keepdim=True)
+            tot_wp1 = (e1 * p64).sum(dim=1, keepdim=True)
+            loo_p_non1 = (tot_wp1 - e1 * p64) / (sum_e1 - e1).clamp_min(1e-30)
+            s_no1 = torch.where(val_b & ~is_top1, s64, torch.tensor(float("-inf"), device=s.device, dtype=torch.float64))
+            s_max2_raw = s_no1.max(dim=1, keepdim=True).values
+            s_max2 = torch.where(n_valid >= 2.0, s_max2_raw, torch.zeros_like(s_max2_raw))
+            e2 = torch.where(
+                val_b & ~is_top1,
+                torch.exp(((s64 - s_max2) / tau64).clamp(min=-700.0, max=0.0)),
+                torch.zeros_like(s64),
+            )
+            loo_p_top1 = (e2 * p64).sum(dim=1, keepdim=True) / e2.sum(dim=1, keepdim=True).clamp_min(1e-30)
+            loo_spec_p = torch.where(is_top1, loo_p_top1, loo_p_non1)
             tot_p = p64.sum(dim=1, keepdim=True)
-            loo_spec_p = (tot_wp - w64 * p64) / rem_w.clamp_min(1e-4)
             loo_unif_p = (tot_p - p64) / (n_valid.double() - 1.0).clamp_min(1.0)
             loo_spec_prior = torch.where(
-                has_loo,
+                has_two,
                 (loo_spec_p - loo_unif_p).float().clamp(-8.0, 8.0) / 3.0,
                 torch.zeros_like(p),
             )
