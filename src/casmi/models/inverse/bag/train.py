@@ -201,10 +201,12 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
     return loss, torch.stack([s.detach().float() for s in stats])
 
 
+KEY_MULT = torch.from_numpy(np.random.default_rng(0).integers(1 << 62, size=WORDS, dtype=np.int64) * 2 + 1)
+
+
 def _key(words: torch.Tensor) -> torch.Tensor:
     """A 64-bit digest of each row of packed bits: equal bits, equal keys (and unequal ones collide ~never)."""
-    mult = torch.arange(1, 2 * words.shape[-1], 2, device=words.device, dtype=torch.int64) * -7046029254386353131
-    return (words * mult).sum(-1)
+    return (words * KEY_MULT.to(words.device)).sum(-1)
 
 
 def _in_batch(model, u: dict, mol: torch.Tensor, words: torch.Tensor, unit: torch.Tensor) -> torch.Tensor:
