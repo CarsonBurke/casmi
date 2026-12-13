@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import multiprocessing as mp
 import time
@@ -12,8 +13,10 @@ import torch.nn.functional as F
 from rdkit import Chem
 from rdkit.Chem import rdFingerprintGenerator
 
+import casmi.core
 import casmi.models
 import casmi.models.inverse
+import casmi.nn
 from casmi.core.chem import formula_vector, parse_formula
 from casmi.pipeline.crossfit import ROOT, catalogue, lb_calibrate, panel, roster
 
@@ -25,9 +28,14 @@ CAT_PANEL_ISO = ROOT / "runs/isophys/f0_p2/panel_s2_v3_raw_top_f0.parquet"
 
 
 def _attach_worktrees() -> None:
-    inv_models = ROOT / ".worktrees/inverse-base/src/casmi/models/inverse"
-    if inv_models.is_dir() and str(inv_models) not in casmi.models.inverse.__path__:
-        casmi.models.inverse.__path__.append(str(inv_models))
+    inv_src = ROOT / ".worktrees/inverse-base/src/casmi"
+    for pkg, sub in (
+        (casmi.core, inv_src / "core"),
+        (casmi.nn, inv_src / "nn"),
+        (casmi.models.inverse, inv_src / "models/inverse"),
+    ):
+        if sub.is_dir() and str(sub) not in pkg.__path__:
+            pkg.__path__.insert(0, str(sub))
     iso_models = ROOT / ".worktrees/isophys/src/casmi/models"
     if iso_models.is_dir() and str(iso_models) not in casmi.models.__path__:
         casmi.models.__path__.append(str(iso_models))
@@ -49,7 +57,7 @@ def _featurize_smiles_batch(smiles_list: list[str]) -> tuple[np.ndarray, np.ndar
         if mol is None:
             idx_parts.append(np.zeros(0, dtype=np.uint16))
             continue
-        arr = np.packbits(gen.GetFingerprintAsNumPy(mol).astype(np.uint8), bitorder="little").view(np.uint64)
+        arr = np.packbits(gen.GetFingerprintAsNumPy(mol).astype(np.uint8)).view(np.uint64)
         morgan[i] = arr
         fi, _ = fingerprint(smi)
         fi_a = np.asarray(fi, dtype=np.uint16)
@@ -67,13 +75,6 @@ def _featurize_smiles_batch(smiles_list: list[str]) -> tuple[np.ndarray, np.ndar
     return words.view(np.int64), forms
 
 
-def _unpack_morgan_only(fp_u64: np.ndarray, dev: torch.device) -> torch.Tensor:
-    t = torch.from_numpy(np.asarray(fp_u64, dtype=np.uint64).view(np.int64)).to(dev)
-    shifts = torch.arange(64, device=dev, dtype=torch.int64)
-    bits = ((t[:, :, None] >> shifts[None, None, :]) & 1).reshape(len(fp_u64), 2048).float()
-    return F.normalize(bits, dim=-1)
-
-
 def main() -> None:
     _attach_worktrees()
     from casmi.models.inverse.bag.model import unpack_bits
@@ -81,6 +82,7 @@ def main() -> None:
         ServeEngine,
         ShardMolecules,
         _pack_test_spectra,
+        _raw_ce_list,
         load_bag_checkpoint,
     )
     from casmi.models.inverse.bag.spectra import MAX_SCANS
@@ -113,7 +115,6 @@ def main() -> None:
     engine = ServeEngine(bag_model, mols, spectra, dev)
     u = engine.encode_units(scans, mass)
     bit_q = F.normalize(u.get("bit_query", u.get("bits")), dim=-1).float()
-    bit_q_m2 = F.normalize(bit_q[:, :2048], dim=-1)
     mid_to_qi = {m: i for i, m in enumerate(mol_ids)}
 
     cand_df = pl.read_parquet(OUT / "absent_np_f0_candidates.parquet").unique(["qid", "ik14"], keep="first")
@@ -122,7 +123,7 @@ def main() -> None:
         c3_f0.select(qid=pl.col("molecule_id"), truth=pl.col("key"))
         .join(struct, left_on="truth", right_on="key", how="left")
         .select("qid", ik14=pl.concat_list("truth", "train_ik14s"))
-        .explode("ik14")
+        .explode("ik14", empty_as_null=True)
         .drop_nulls("ik14")
         .filter(pl.col("ik14") != "")
         .unique()
@@ -145,31 +146,76 @@ def main() -> None:
 
     u_seed_iks = sorted(seed_to_cat.keys())
     u_seed_rows = np.array([seed_to_cat[k] for k in u_seed_iks], dtype=np.int64)
-    order_r = np.argsort(u_seed_rows)
-    fp_sorted = np.asarray(cat.fp[u_seed_rows[order_r]])
-    fp_u = np.empty_like(fp_sorted)
-    fp_u[order_r] = fp_sorted
-    seed_m2 = _unpack_morgan_only(fp_u, dev)
-    seed_scores_all = (bit_q_m2 @ seed_m2.T).cpu().numpy()
+    _, seed_words = engine.embed_rows(u_seed_rows)
+    scale_t = bag_model.bit_scale().float()
+    fw_t = bag_model.formula_w().float() if bag_model.cfg.formula else torch.tensor(0.0, device=dev)
+    seed_scores_9216 = np.empty((n_q, len(u_seed_iks)), dtype=np.float32)
+    with torch.no_grad():
+        for a in range(0, len(u_seed_iks), 4096):
+            z = min(a + 4096, len(u_seed_iks))
+            fb = F.normalize(unpack_bits(seed_words[a:z]).float(), dim=-1)
+            seed_scores_9216[:, a:z] = (scale_t * (bit_q @ fb.T)).cpu().numpy()
     seed_pos = {k: i for i, k in enumerate(u_seed_iks)}
 
-    seed_pairs = cand_df.select("qid", "seed_ik14").unique()
-    sc_vals = [float(seed_scores_all[mid_to_qi[q], seed_pos[s]]) if (q in mid_to_qi and s in seed_pos) else -1.0 for q, s in zip(seed_pairs["qid"].to_list(), seed_pairs["seed_ik14"].to_list(), strict=True)]
-    seed_ranked = seed_pairs.with_columns(seed_sc=pl.Series(sc_vals, dtype=pl.Float64)).sort(["qid", "seed_sc"], descending=[False, True]).with_columns(
-        seed_rank=pl.int_range(pl.len()).over("qid")
+    u_pforms_str = cand_df["formula"].unique().to_list()
+    pform_vecs = np.zeros((len(u_pforms_str), 16), dtype=np.int16)
+    for i, f_s in enumerate(u_pforms_str):
+        if f_s:
+            with contextlib.suppress(Exception):
+                pform_vecs[i] = formula_vector(parse_formula(f_s))
+    pform_pos = {f: i for i, f in enumerate(u_pforms_str)}
+    with torch.no_grad():
+        pf_ll = (
+            (fw_t * bag_model.formula.loglik(u["formula"][:, None], torch.from_numpy(pform_vecs).to(dev)[None]).float()).cpu().numpy()
+            if bag_model.cfg.formula
+            else np.zeros((n_q, len(u_pforms_str)), dtype=np.float32)
+        )
+
+    sf_pairs = cand_df.group_by("qid", "seed_ik14", "formula").agg(
+        mono=pl.col("mono").first(),
+        seed_org=pl.col("seed_organisms").max(),
+        seed_lit=pl.col("seed_literature").max(),
+        max_routes=pl.col("n_routes").max(),
     )
-    cand_r = cand_df.join(seed_ranked.select("qid", "seed_ik14", "seed_rank", "seed_sc"), on=["qid", "seed_ik14"], how="left")
+    sf_sc = np.full(sf_pairs.height, -1e9, dtype=np.float64)
+    sf_bio_sc = np.full(sf_pairs.height, -1e9, dtype=np.float64)
+    for i, (q, s, f_s, mo, so, sl, nr) in enumerate(
+        zip(
+            sf_pairs["qid"].to_list(),
+            sf_pairs["seed_ik14"].to_list(),
+            sf_pairs["formula"].to_list(),
+            sf_pairs["mono"].to_list(),
+            sf_pairs["seed_org"].to_list(),
+            sf_pairs["seed_lit"].to_list(),
+            sf_pairs["max_routes"].to_list(),
+            strict=True,
+        )
+    ):
+        qi = mid_to_qi[q]
+        b_v = float(seed_scores_9216[qi, seed_pos[s]]) if s in seed_pos else -50.0
+        f_v = float(pf_ll[qi, pform_pos[f_s]]) if f_s in pform_pos else 0.0
+        pp = (mass[qi] - float(mo)) / max(float(mo), 1.0) * 1e6 if mo else 0.0
+        m_v = float(bag_model.mass_term(torch.tensor(pp, device=dev)).item()) if bag_model.cfg.formula else 0.0
+        bio_v = 1.5 * float(np.log1p(max(float(nr or 0), 0.0))) + 1.0 * float(np.log1p(max(float(so or 0), 0.0))) + 0.5 * float(np.log1p(max(float(sl or 0), 0.0)))
+        sf_sc[i] = b_v + f_v + m_v
+        sf_bio_sc[i] = b_v + f_v + m_v + 1.5 * bio_v
+    sf_ranked = (
+        sf_pairs.with_columns(sf_sc=pl.Series(sf_sc, dtype=pl.Float64), sf_bio_sc=pl.Series(sf_bio_sc, dtype=pl.Float64))
+        .sort(["qid", "sf_bio_sc"], descending=[False, True])
+        .with_columns(sf_rank=pl.int_range(pl.len()).over("qid"))
+    )
+    cand_r = cand_df.join(sf_ranked.select("qid", "seed_ik14", "formula", "sf_rank", "sf_sc", "sf_bio_sc"), on=["qid", "seed_ik14", "formula"], how="left")
 
     seed_cap_report = {}
-    for cap in (25, 50, 100, 200, 10000):
-        sub = cand_r.filter(pl.col("seed_rank") < cap)
+    for cap in (25, 50, 100, 200, 500, 10000):
+        sub = cand_r.filter(pl.col("sf_rank") < cap)
         reached = len({q for q, ik in zip(sub["qid"].to_list(), sub["ik14"].to_list(), strict=True) if (q, ik) in truth_set})
         med_c = float(sub.group_by("qid").len()["len"].median()) if sub.height else 0.0
         seed_cap_report[str(cap)] = {"reached": reached, "total_cands": sub.height, "median_per_q": med_c}
-    print("Seed-prescoring recall:", json.dumps(seed_cap_report, indent=2), flush=True)
+    print("Seed9216+Formula+Bio prescoring recall:", json.dumps(seed_cap_report, indent=2), flush=True)
 
-    sub100 = cand_r.filter(pl.col("seed_rank") < 100)
-    u_smis = sub100["smiles"].unique().to_list()
+    sub_sel = cand_r.filter(pl.col("sf_rank") < 300)
+    u_smis = sub_sel["smiles"].unique().to_list()
     chunks = [u_smis[i : i + 256] for i in range(0, len(u_smis), 256)]
     t1 = time.time()
     with ProcessPoolExecutor(4, mp_context=mp.get_context("forkserver")) as ex:
@@ -180,82 +226,118 @@ def main() -> None:
     print(f"Featurized {len(u_smis)} generated SMILES in {time.time() - t1:.1f}s", flush=True)
 
     words_t = torch.from_numpy(words_u).to(dev)
-    scale = bag_model.bit_scale.clamp(max=float(bag_model.cfg.bit_scale_max)).float() if hasattr(bag_model, "bit_scale") else torch.tensor(50.0, device=dev)
     b_scores = np.empty((n_q, len(u_smis)), dtype=np.float32)
     with torch.no_grad():
         for a in range(0, len(u_smis), 4096):
             z = min(a + 4096, len(u_smis))
-            fb = F.normalize(unpack_bits(words_t[a:z]), dim=-1)
-            b_scores[:, a:z] = (scale * (bit_q @ fb.T)).cpu().numpy()
+            fb = F.normalize(unpack_bits(words_t[a:z]).float(), dim=-1)
+            b_scores[:, a:z] = (scale_t * (bit_q @ fb.T)).cpu().numpy()
 
     uniq_f, f_inv = np.unique(forms_u, axis=0, return_inverse=True)
     with torch.no_grad():
-        f_ll = bag_model.formula.loglik(u["formula"][:, None], torch.from_numpy(uniq_f).to(dev)[None]).float().cpu().numpy() if bag_model.cfg.formula else np.zeros((n_q, len(uniq_f)), dtype=np.float32)
+        f_ll = (
+            (fw_t * bag_model.formula.loglik(u["formula"][:, None], torch.from_numpy(uniq_f).to(dev)[None]).float()).cpu().numpy()
+            if bag_model.cfg.formula
+            else np.zeros((n_q, len(uniq_f)), dtype=np.float32)
+        )
 
-    top64_smis: list[list[str]] = []
-    top64_iks: list[list[str]] = []
-    top64_s1: list[np.ndarray] = []
+    top_smis: list[list[str]] = []
+    top_iks: list[list[str]] = []
+    top_s1: list[np.ndarray] = []
+    top_bio: list[np.ndarray] = []
     stage1_rec64 = 0
+    stage1_bio_rec64 = 0
+    stage1_bio_rec128 = 0
     for qi, mid in enumerate(mol_ids):
-        sub_q = sub100.filter(pl.col("qid") == mid)
+        sub_q = sub_sel.filter(pl.col("qid") == mid)
         if not sub_q.height:
-            top64_smis.append([])
-            top64_iks.append([])
-            top64_s1.append(np.zeros(0, dtype=np.float64))
+            top_smis.append([])
+            top_iks.append([])
+            top_s1.append(np.zeros(0, dtype=np.float64))
+            top_bio.append(np.zeros(0, dtype=np.float64))
             continue
         pos = np.array([smi_idx[s] for s in sub_q["smiles"].to_list()], dtype=np.int64)
-        s1_vals = b_scores[qi, pos] + f_ll[qi, f_inv[pos]]
-        ord_c = np.argsort(-s1_vals)[:64]
+        mo_q = sub_q["mono"].to_numpy().astype(np.float64)
+        pp_q = (mass[qi] - mo_q) / np.maximum(mo_q, 1.0) * 1e6
+        with torch.no_grad():
+            m_q = bag_model.mass_term(torch.from_numpy(pp_q).to(dev)).float().cpu().numpy() if bag_model.cfg.formula else np.zeros_like(pp_q)
+        s1_vals = b_scores[qi, pos] + f_ll[qi, f_inv[pos]] + m_q
+        nr_q = np.log1p(np.maximum(sub_q["n_routes"].fill_null(0).to_numpy().astype(np.float64), 0.0))
+        so_q = np.log1p(np.maximum(sub_q["seed_organisms"].fill_null(0).to_numpy().astype(np.float64), 0.0))
+        sl_q = np.log1p(np.maximum(sub_q["seed_literature"].fill_null(0).to_numpy().astype(np.float64), 0.0))
+        bio_vals = 1.5 * nr_q + 1.0 * so_q + 0.5 * sl_q
+        comb_vals = s1_vals + 1.2 * bio_vals
+
+        ord_s1 = np.argsort(-s1_vals)[:64]
+        if any((mid, sub_q["ik14"][int(k)]) in truth_set for k in ord_s1):
+            stage1_rec64 += 1
+        ord_c = np.argsort(-comb_vals)[:128]
         smis_q = [sub_q["smiles"][int(k)] for k in ord_c]
         iks_q = [sub_q["ik14"][int(k)] for k in ord_c]
+        if any((mid, ik) in truth_set for ik in iks_q[:64]):
+            stage1_bio_rec64 += 1
         if any((mid, ik) in truth_set for ik in iks_q):
-            stage1_rec64 += 1
-        top64_smis.append(smis_q)
-        top64_iks.append(iks_q)
-        top64_s1.append(s1_vals[ord_c].astype(np.float64))
-    print(f"BagModel v3 Stage-1 Recall@64 on generated C3: {stage1_rec64}/{n_q}", flush=True)
+            stage1_bio_rec128 += 1
+        top_smis.append(smis_q)
+        top_iks.append(iks_q)
+        top_s1.append(s1_vals[ord_c].astype(np.float64))
+        top_bio.append(bio_vals[ord_c].astype(np.float64))
+    print(f"Stage-1 Recall@64: pure={stage1_rec64}/{n_q}, +bio@64={stage1_bio_rec64}/{n_q}, +bio@128={stage1_bio_rec128}/{n_q}", flush=True)
 
     raw_scans_list: list[list[dict]] = []
     q_by_mid: dict[str, list[dict]] = {}
     for row in q_df.iter_rows(named=True):
         q_by_mid.setdefault(str(row["molecule_id"]), []).append({
-            "mz": np.asarray(row["ms2_mzs"] or [], dtype=np.float32),
+            "mz": np.asarray(row["ms2_mzs"] or [], dtype=np.float64),
             "intensity": np.asarray(row["ms2_normalized_intensities"] or [], dtype=np.float32),
             "precursor_mz": float(row["precursor_mz"]) if row["precursor_mz"] is not None else float("nan"),
             "adduct": str(row["adduct"] or "[M+H]+"),
-            "ce": row.get("collision_energy_ev"),
+            "ce": _raw_ce_list(row.get("collision_energy_ev")),
         })
     for mid in mol_ids:
         raw_scans_list.append(q_by_mid.get(mid, []))
 
+    del engine, bag_model, words_t, seed_words
+    torch.cuda.empty_cache()
     iso_model = load_isophys_checkpoint(ISO_CKPT, dev, use_ema=True)
-    iso_out = score_raw_bags_candidates(iso_model, raw_scans_list, top64_smis, dev, use_cache=False, workers=4, use_bilateral=True)
+    iso_out = score_raw_bags_candidates(iso_model, raw_scans_list, top_smis, dev, use_cache=False, workers=4, use_bilateral=True)
 
     cat_iso = pl.read_parquet(CAT_PANEL_ISO).filter(pl.col("molecule_id").is_in(list(f0_mids)))
     cat_top = cat_iso.group_by("molecule_id").agg(
-        cat_max_iso=pl.col("isophys_score").max(),
         cat_iso_scores=pl.col("isophys_score"),
-        cat_bag_scores=(pl.col("s1") + pl.col("cross")),
+        cat_full_scores=(0.25 * (pl.col("s1") + pl.col("cross")) + pl.col("isophys_score") + 0.35 * pl.col("prior")),
     )
     cat_iso_map = {r["molecule_id"]: np.asarray(r["cat_iso_scores"], dtype=np.float64) for r in cat_top.iter_rows(named=True)}
 
     gen_rr_iso, gen_top1_iso, gen_top5_iso = [], [], []
+    gen_rr_comb, gen_top1_comb, gen_top5_comb = [], [], []
     joint_rr_by_offset: dict[str, list[float]] = {str(off_v): [] for off_v in (0.0, -1.0, -2.0, -3.0)}
     for qi, mid in enumerate(mol_ids):
-        iks_q = top64_iks[qi]
+        iks_q = top_iks[qi]
         if not iks_q:
             gen_rr_iso.append(0.0)
             gen_top1_iso.append(0.0)
             gen_top5_iso.append(0.0)
+            gen_rr_comb.append(0.0)
+            gen_top1_comb.append(0.0)
+            gen_top5_comb.append(0.0)
             for k_o in joint_rr_by_offset:
                 joint_rr_by_offset[k_o].append(0.0)
             continue
         iso_sc = np.asarray(iso_out[qi]["score"], dtype=np.float64)
+        comb_sc = iso_sc + 0.15 * top_s1[qi] + 0.35 * top_bio[qi]
+
         ord_i = np.argsort(-iso_sc)
         rank_hit = next((rnk for rnk, idx_c in enumerate(ord_i.tolist()) if (mid, iks_q[idx_c]) in truth_set), None)
         gen_rr_iso.append(1.0 / (rank_hit + 1) if (rank_hit is not None and rank_hit < 25) else 0.0)
         gen_top1_iso.append(1.0 if rank_hit == 0 else 0.0)
         gen_top5_iso.append(1.0 if (rank_hit is not None and rank_hit < 5) else 0.0)
+
+        ord_b = np.argsort(-comb_sc)
+        rank_b = next((rnk for rnk, idx_c in enumerate(ord_b.tolist()) if (mid, iks_q[idx_c]) in truth_set), None)
+        gen_rr_comb.append(1.0 / (rank_b + 1) if (rank_b is not None and rank_b < 25) else 0.0)
+        gen_top1_comb.append(1.0 if rank_b == 0 else 0.0)
+        gen_top5_comb.append(1.0 if (rank_b is not None and rank_b < 5) else 0.0)
 
         cat_sc = cat_iso_map.get(mid, np.zeros(0, dtype=np.float64))
         for off_s, off_v in ((str(v), v) for v in (0.0, -1.0, -2.0, -3.0)):
@@ -271,10 +353,15 @@ def main() -> None:
     rep = {
         "n_f0_absent_np": n_q,
         "seed_cap_report": seed_cap_report,
-        "stage1_recall_at_64": stage1_rec64 / max(n_q, 1),
+        "stage1_pure_recall_at_64": stage1_rec64 / max(n_q, 1),
+        "stage1_bio_recall_at_64": stage1_bio_rec64 / max(n_q, 1),
+        "stage1_bio_recall_at_128": stage1_bio_rec128 / max(n_q, 1),
         "gen_only_isophys_rr25": float(np.mean(gen_rr_iso)),
         "gen_only_isophys_top1": float(np.mean(gen_top1_iso)),
         "gen_only_isophys_top5": float(np.mean(gen_top5_iso)),
+        "gen_only_iso_s1_bio_rr25": float(np.mean(gen_rr_comb)),
+        "gen_only_iso_s1_bio_top1": float(np.mean(gen_top1_comb)),
+        "gen_only_iso_s1_bio_top5": float(np.mean(gen_top5_comb)),
         "joint_cat_plus_gen_rr25_by_offset": {k: float(np.mean(v)) for k, v in joint_rr_by_offset.items()},
         "elapsed_s": round(time.time() - t0, 2),
     }
