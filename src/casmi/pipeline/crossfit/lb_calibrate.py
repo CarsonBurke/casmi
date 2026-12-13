@@ -16,7 +16,8 @@ STRATA = (
     "c2_np_not_pc",
     "c2_other_highlit",
     "c2_other_lowlit",
-    "c3_absent",
+    "c3_np",
+    "c3_other",
 )
 STRATUM_IDX = {name: i for i, name in enumerate(STRATA)}
 LOWLIT_THRESHOLD = 10.5
@@ -31,27 +32,45 @@ class LinearConstraints:
     g: np.ndarray
     h: np.ndarray
     labels: tuple[str, ...]
+    source_families: tuple[tuple[str, ...], ...]
+
+    def excluding_families(self, held: set[str]) -> LinearConstraints | None:
+        keep = [i for i, fams in enumerate(self.source_families) if not (held & set(fams))]
+        if not keep:
+            return None
+        return LinearConstraints(
+            g=self.g[keep],
+            h=self.h[keep],
+            labels=tuple(self.labels[i] for i in keep),
+            source_families=tuple(self.source_families[i] for i in keep),
+        )
 
 
 def default_probe_constraints() -> LinearConstraints:
     n = len(STRATA)
-    rows: list[tuple[str, np.ndarray, float]] = []
+    rows: list[tuple[str, np.ndarray, float, tuple[str, ...]]] = []
 
-    def add(label: str, coeffs: dict[str, float], rhs: float) -> None:
+    def add(label: str, coeffs: dict[str, float], rhs: float, fams: tuple[str, ...]) -> None:
         v = np.zeros(n, dtype=np.float64)
         for k, val in coeffs.items():
             v[STRATUM_IDX[k]] = val
-        rows.append((label, v, float(rhs)))
+        rows.append((label, v, float(rhs), fams))
 
-    add("c1_upper_0.22", {"c1_np": 1.0, "c1_other": 1.0}, 0.22)
-    add("c1_lower_0.14", {"c1_np": -1.0, "c1_other": -1.0}, -0.14)
-    add("c2_np_lowlit_upper_0.04", {"c2_np_lowlit": 1.0}, 0.04)
-    add("not_pubchem_total_lower_0.06", {"c2_np_not_pc": -1.0, "c1_other": -1.0, "c3_absent": -1.0}, -0.06)
-    add("other_present_upper_0.35", {"c1_other": 1.0, "c2_other_highlit": 1.0, "c2_other_lowlit": 1.0}, 0.35)
+    add("c1_upper_0.22", {"c1_np": 1.0, "c1_other": 1.0}, 0.22, ("public library search", "W1/.510/v13"))
+    add("c1_lower_0.14", {"c1_np": -1.0, "c1_other": -1.0}, -0.14, ("public library search", "W1/.510/v13"))
+    add("c2_np_lowlit_upper_0.08", {"c2_np_lowlit": 1.0}, 0.08, ("W1/.510/v13",))
+    add("not_pubchem_total_lower_0.038", {"c2_np_not_pc": -1.0, "c3_np": -1.0, "c3_other": -1.0}, -0.038, ("W1/.510/v13",))
+    add(
+        "other_present_upper_0.35",
+        {"c1_other": 1.0, "c2_other_highlit": 1.0, "c2_other_lowlit": 1.0},
+        0.35,
+        ("W1/.510/v13", "weight-free prior probes"),
+    )
     return LinearConstraints(
         g=np.vstack([r[1] for r in rows]),
         h=np.array([r[2] for r in rows], dtype=np.float64),
         labels=tuple(r[0] for r in rows),
+        source_families=tuple(r[3] for r in rows),
     )
 
 
@@ -108,6 +127,8 @@ def _cluster_boot(
     w = np.asarray(weights, dtype=np.float64)
     v = np.asarray(values, dtype=np.float64)
     w_sum = float(w.sum())
+    if w_sum <= 0.0:
+        return {"bags": n, "clusters": 0, "ess": 0.0, "rr": float("nan"), "se": float("nan"), "lo": float("nan"), "hi": float("nan")}
     mean = float((w * v).sum() / w_sum)
     _, inv = np.unique(clusters, return_inverse=True)
     m = int(inv.max()) + 1
@@ -115,7 +136,7 @@ def _cluster_boot(
     cv = np.bincount(inv, weights=w * v, minlength=m)
     ess = float((cw.sum() ** 2) / max(float((cw**2).sum()), 1e-12))
     if m < 2 or draws <= 0:
-        return {"bags": n, "clusters": m, "ess": ess, "rr": mean, "se": 0.0, "lo": mean, "hi": mean}
+        return {"bags": n, "clusters": m, "ess": ess, "rr": mean, "se": float("nan"), "lo": mean, "hi": mean}
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, m, size=(draws, m))
     num = cv[idx].sum(axis=1)
@@ -133,48 +154,91 @@ def _cluster_boot(
     }
 
 
-def _stat_from_frame(frame: pl.DataFrame, draws: int, seed: int) -> dict:
+def _stat_from_frame(frame: pl.DataFrame, draws: int, seed: int, *, equal_cell_weights: bool = False) -> dict:
     if not frame.height:
         return _cluster_boot(np.zeros(0), np.zeros(0), np.zeros(0, dtype=np.int64), draws=draws, seed=seed)
+    if equal_cell_weights:
+        norm = frame.with_columns(
+            _w=pl.col("design_weight") / pl.col("design_weight").mean().over("cell"),
+        )
+        weights = norm["_w"].to_numpy()
+    else:
+        weights = frame["design_weight"].to_numpy()
     return _cluster_boot(
         frame["rr"].to_numpy(),
-        frame["design_weight"].to_numpy(),
+        weights,
         frame["cluster"].to_numpy(),
         draws=draws,
         seed=seed,
     )
 
 
-def _paired_inst_offset(
+def _domain_shares(frame: pl.DataFrame) -> dict[str, float]:
+    if not frame.height:
+        return {}
+    counts = frame.group_by("domain").len()
+    tot = float(counts["len"].sum())
+    return {str(d): float(c) / tot for d, c in counts.iter_rows()}
+
+
+def _paired_inst_ratio(
     annotated: pl.DataFrame,
     rr_all: pl.DataFrame,
     cat_stratum: str,
+    domain_shares: dict[str, float] | None = None,
     draws: int = 2000,
     seed: int = SEED,
+    shrink: float = 0.05,
 ) -> dict:
     tims = (
         annotated.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == cat_stratum))
         .select("bag", "mol_id", "cluster")
         .join(rr_all.select("bag", rr_tims=pl.col("rr")), on="bag", how="inner")
     )
-    other = (
+    other_rows = (
         annotated.filter((pl.col("population") == panel.PAIRED_OTHER) & (pl.col("cat_stratum") == cat_stratum))
-        .select("bag", "mol_id")
+        .select("bag", "mol_id", "domain")
         .join(rr_all.select("bag", rr_other=pl.col("rr")), on="bag", how="inner")
-        .group_by("mol_id")
-        .agg(pl.col("rr_other").mean().alias("rr_other"))
     )
-    paired = tims.join(other, on="mol_id", how="inner").with_columns(delta=pl.col("rr_tims") - pl.col("rr_other"))
+    if not tims.height or not other_rows.height:
+        return {"pairs": 0, "clusters": 0, "rr_tims": float("nan"), "rr_other": float("nan"), "ratio": float("nan"), "delta": float("nan"), "se": float("nan")}
+    if domain_shares:
+        other_rows = other_rows.with_columns(
+            _dw=pl.col("domain").replace_strict(domain_shares, default=0.0, return_dtype=pl.Float64),
+        ).filter(pl.col("_dw") > 0.0)
+        if not other_rows.height:
+            return {"pairs": 0, "clusters": 0, "rr_tims": float("nan"), "rr_other": float("nan"), "ratio": float("nan"), "delta": float("nan"), "se": float("nan")}
+        other = other_rows.group_by("mol_id").agg(
+            ((pl.col("rr_other") * pl.col("_dw")).sum() / pl.col("_dw").sum()).alias("rr_other"),
+        )
+    else:
+        other = other_rows.group_by("mol_id").agg(pl.col("rr_other").mean().alias("rr_other"))
+    paired = tims.join(other, on="mol_id", how="inner")
     if not paired.height:
-        return {"pairs": 0, "clusters": 0, "delta": 0.0, "se": 0.0}
-    stat = _cluster_boot(
-        paired["delta"].to_numpy(),
-        np.ones(paired.height, dtype=np.float64),
-        paired["cluster"].to_numpy(),
-        draws=draws,
-        seed=seed,
-    )
-    return {"pairs": stat["bags"], "clusters": stat["clusters"], "delta": stat["rr"], "se": stat["se"]}
+        return {"pairs": 0, "clusters": 0, "rr_tims": float("nan"), "rr_other": float("nan"), "ratio": float("nan"), "delta": float("nan"), "se": float("nan")}
+    rt = paired["rr_tims"].to_numpy().astype(np.float64)
+    ro = paired["rr_other"].to_numpy().astype(np.float64)
+    clu = paired["cluster"].to_numpy()
+    mean_t = float(rt.mean())
+    mean_o = float(ro.mean())
+    ratio = float((mean_t + shrink) / (mean_o + shrink))
+    delta = float(mean_t - mean_o)
+    _, inv = np.unique(clu, return_inverse=True)
+    m = int(inv.max()) + 1
+    if m < 2 or draws <= 0:
+        se = float("nan")
+    else:
+        rng = np.random.default_rng(seed)
+        cn = np.bincount(inv, minlength=m).astype(np.float64)
+        ct = np.bincount(inv, weights=rt, minlength=m)
+        co = np.bincount(inv, weights=ro, minlength=m)
+        idx = rng.integers(0, m, size=(draws, m))
+        den = np.maximum(cn[idx].sum(axis=1), 1.0)
+        bt = ct[idx].sum(axis=1) / den
+        bo = co[idx].sum(axis=1) / den
+        br = (bt + shrink) / (bo + shrink)
+        se = float(br.std(ddof=1))
+    return {"pairs": paired.height, "clusters": m, "rr_tims": mean_t, "rr_other": mean_o, "ratio": ratio, "delta": delta, "se": se}
 
 
 def _ivw_combine(parts: list[tuple[float, float, int, int]]) -> dict:
@@ -183,12 +247,27 @@ def _ivw_combine(parts: list[tuple[float, float, int, int]]) -> dict:
         return {"bags": 0, "clusters": 0, "rr": float("nan"), "se": float("nan")}
     if len(valid) == 1:
         m, se, b, c = valid[0]
-        return {"bags": b, "clusters": c, "rr": float(np.clip(m, 0.0, 1.0)), "se": float(se)}
-    inv_var = np.array([1.0 / (se * se + 0.04 / max(c, 1)) for _, se, _, c in valid], dtype=np.float64)
+        eff_se = se if np.isfinite(se) else float(np.sqrt(0.04 / max(c, 1)))
+        return {"bags": b, "clusters": c, "rr": float(np.clip(m, 0.0, 1.0)), "se": eff_se}
+    eff_var = np.array([(0.0 if not np.isfinite(se) else se * se) + 0.04 / max(c, 1) for _, se, _, c in valid], dtype=np.float64)
+    inv_var = 1.0 / eff_var
     w = inv_var / inv_var.sum()
     mean = float(np.clip(sum(wi * p[0] for wi, p in zip(w, valid, strict=True)), 0.0, 1.0))
-    se = float(np.sqrt(sum((wi * p[1]) ** 2 for wi, p in zip(w, valid, strict=True))))
+    se = float(np.sqrt(np.sum((w**2) * eff_var)))
     return {"bags": sum(p[2] for p in valid), "clusters": sum(p[3] for p in valid), "rr": mean, "se": se}
+
+
+def _apply_ratio(stat: dict, ratio_info: dict) -> dict:
+    if stat["bags"] == 0 or not np.isfinite(stat["rr"]):
+        return stat
+    r = ratio_info["ratio"]
+    if not np.isfinite(r):
+        return stat
+    rr = float(np.clip(stat["rr"] * r, 0.0, 1.0))
+    se_s = 0.0 if not np.isfinite(stat["se"]) else stat["se"]
+    se_r = 0.0 if not np.isfinite(ratio_info["se"]) else ratio_info["se"]
+    se = float(np.hypot(r * se_s, stat["rr"] * se_r))
+    return {"bags": stat["bags"], "clusters": stat["clusters"], "rr": rr, "se": se}
 
 
 def summarize_system(
@@ -196,7 +275,7 @@ def summarize_system(
     rr_class: pl.DataFrame,
     rr_all: pl.DataFrame,
     *,
-    mode: str = "pooled_inst_adj",
+    mode: str = "timstof_primary",
     fold: int | None = None,
     draws: int = 2000,
     seed: int = SEED,
@@ -204,20 +283,24 @@ def summarize_system(
     base = annotated.filter(pl.col("fold") == fold) if fold is not None else annotated
     j_class = base.join(rr_class.select("bag", "rr"), on="bag", how="inner")
     j_all = base.join(rr_all.select("bag", "rr"), on="bag", how="inner")
+
     c1_np = _stat_from_frame(j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims")), draws, seed + 1)
-    c1_other = _stat_from_frame(j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "other") & pl.col("tims")), draws, seed + 2)
+    c1_other = _stat_from_frame(
+        j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "other") & pl.col("tims") & (~pl.col("absent"))),
+        draws,
+        seed + 2,
+    )
     c2_np_hi_tims = _stat_from_frame(
         j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit")),
         draws,
         seed + 3,
     )
-    c2_np_hi_pub = _stat_from_frame(
-        j_class.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_highlit")),
-        draws,
-        seed + 4,
+    f_np_hi_pub = j_all.filter(
+        (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_highlit")
     )
+    c2_np_hi_pub = _stat_from_frame(f_np_hi_pub, draws, seed + 4, equal_cell_weights=True)
     c2_np_lo_unpaired = _stat_from_frame(
-        j_class.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims")),
+        j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims")),
         draws,
         seed + 5,
     )
@@ -226,35 +309,25 @@ def summarize_system(
         draws,
         seed + 6,
     )
-    c2_np_lo_pub = _stat_from_frame(
-        j_class.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_lowlit")),
-        draws,
-        seed + 7,
+    f_np_lo_pub = j_all.filter(
+        (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_lowlit")
     )
-    c2_np_not_pc_raw = _stat_from_frame(
-        j_class.filter(pl.col("population") == panel.NOT_PUBCHEM),
-        draws,
-        seed + 8,
-    )
-    c2_other_hi = _stat_from_frame(
-        j_class.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & (~pl.col("tims")) & (pl.col("cat_stratum") == "pc_highlit")),
-        draws,
-        seed + 9,
-    )
+    c2_np_lo_pub = _stat_from_frame(f_np_lo_pub, draws, seed + 7, equal_cell_weights=True)
+    f_not_pc = j_all.filter(pl.col("population") == panel.NOT_PUBCHEM)
+    c2_np_not_pc_raw = _stat_from_frame(f_not_pc, draws, seed + 8)
+    f_other_hi = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & (~pl.col("tims")) & (pl.col("cat_stratum") == "pc_highlit"))
+    c2_other_hi_raw = _stat_from_frame(f_other_hi, draws, seed + 9, equal_cell_weights=True)
     c2_other_lo = _stat_from_frame(
-        j_class.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & pl.col("tims")),
+        j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & pl.col("tims")),
         draws,
         seed + 10,
     )
-    c3_np = _stat_from_frame(j_class.filter((pl.col("class") == 3) & (pl.col("kind") == "np")), draws, seed + 11)
-    c3_other_tims = _stat_from_frame(j_class.filter((pl.col("class") == 3) & (pl.col("kind") == "other") & pl.col("tims")), draws, seed + 12)
-    c3_absent = _stat_from_frame(
-        j_class.filter((pl.col("class") == 3) & ((pl.col("kind") == "np") | pl.col("tims"))),
-        draws,
-        seed + 13,
-    )
-    off_hi = _paired_inst_offset(base, rr_all, "pc_highlit", draws=draws, seed=seed + 20)
-    off_lo = _paired_inst_offset(base, rr_all, "pc_lowlit", draws=draws, seed=seed + 21)
+    c3_np = _stat_from_frame(j_all.filter((pl.col("class") == 3) & (pl.col("kind") == "np")), draws, seed + 11)
+    c3_other = _stat_from_frame(j_all.filter((pl.col("class") == 3) & (pl.col("kind") == "other") & pl.col("tims")), draws, seed + 12)
+
+    off_not_pc = _paired_inst_ratio(base, rr_all, "pc_highlit", domain_shares=_domain_shares(f_not_pc), draws=draws, seed=seed + 20)
+    off_other_hi = _paired_inst_ratio(base, rr_all, "pc_highlit", domain_shares=_domain_shares(f_other_hi), draws=draws, seed=seed + 21)
+    off_lo = _paired_inst_ratio(base, rr_all, "pc_lowlit", domain_shares=_domain_shares(f_np_lo_pub), draws=draws, seed=seed + 22)
 
     if mode == "timstof_primary":
         c2_np_hi = c2_np_hi_tims
@@ -263,30 +336,18 @@ def summarize_system(
             (c2_np_lo_removed["rr"], c2_np_lo_removed["se"], c2_np_lo_removed["bags"], c2_np_lo_removed["clusters"]),
         ])
         c2_np_not_pc = c2_np_not_pc_raw
-    elif mode == "pooled_inst_adj":
-        pub_hi_adj = float(np.clip(c2_np_hi_pub["rr"] + off_hi["delta"], 0.0, 1.0)) if c2_np_hi_pub["bags"] else float("nan")
-        pub_hi_se = float(np.hypot(c2_np_hi_pub["se"], off_hi["se"])) if c2_np_hi_pub["bags"] else float("nan")
-        c2_np_hi = _ivw_combine([
-            (c2_np_hi_tims["rr"], c2_np_hi_tims["se"], c2_np_hi_tims["bags"], c2_np_hi_tims["clusters"]),
-            (pub_hi_adj, pub_hi_se, c2_np_hi_pub["bags"], c2_np_hi_pub["clusters"]),
-        ])
-        d_lo = off_lo["delta"] if off_lo["pairs"] >= 10 else off_hi["delta"]
-        d_lo_se = off_lo["se"] if off_lo["pairs"] >= 10 else off_hi["se"]
-        pub_lo_adj = float(np.clip(c2_np_lo_pub["rr"] + d_lo, 0.0, 1.0)) if c2_np_lo_pub["bags"] else float("nan")
-        pub_lo_se = float(np.hypot(c2_np_lo_pub["se"], d_lo_se)) if c2_np_lo_pub["bags"] else float("nan")
+        c2_other_hi = c2_other_hi_raw
+    elif mode == "inst_adjusted":
+        c2_np_hi = c2_np_hi_tims
+        use_off_lo = off_lo if off_lo["pairs"] >= 10 else off_not_pc
+        pub_lo_adj = _apply_ratio(c2_np_lo_pub, use_off_lo)
         c2_np_lo = _ivw_combine([
             (c2_np_lo_unpaired["rr"], c2_np_lo_unpaired["se"], c2_np_lo_unpaired["bags"], c2_np_lo_unpaired["clusters"]),
             (c2_np_lo_removed["rr"], c2_np_lo_removed["se"], c2_np_lo_removed["bags"], c2_np_lo_removed["clusters"]),
-            (pub_lo_adj, pub_lo_se, c2_np_lo_pub["bags"], c2_np_lo_pub["clusters"]),
+            (pub_lo_adj["rr"], pub_lo_adj["se"], pub_lo_adj["bags"], pub_lo_adj["clusters"]),
         ])
-        not_pc_rr = float(np.clip(c2_np_not_pc_raw["rr"] + (off_hi["delta"] if c2_np_not_pc_raw["rr"] > 0.0 else 0.0), 0.0, 1.0)) if c2_np_not_pc_raw["bags"] else float("nan")
-        not_pc_se = float(np.hypot(c2_np_not_pc_raw["se"], off_hi["se"] if c2_np_not_pc_raw["rr"] > 0.0 else 0.0)) if c2_np_not_pc_raw["bags"] else float("nan")
-        c2_np_not_pc = {
-            "bags": c2_np_not_pc_raw["bags"],
-            "clusters": c2_np_not_pc_raw["clusters"],
-            "rr": not_pc_rr,
-            "se": not_pc_se,
-        }
+        c2_np_not_pc = _apply_ratio(c2_np_not_pc_raw, off_not_pc)
+        c2_other_hi = _apply_ratio(c2_other_hi_raw, off_other_hi)
     else:
         raise ValueError(f"unknown mode: {mode}")
 
@@ -298,7 +359,8 @@ def summarize_system(
         "c2_np_not_pc": c2_np_not_pc,
         "c2_other_highlit": c2_other_hi,
         "c2_other_lowlit": c2_other_lo,
-        "c3_absent": c3_absent,
+        "c3_np": c3_np,
+        "c3_other": c3_other,
     }
     return {
         "mode": mode,
@@ -307,8 +369,8 @@ def summarize_system(
         "scored_all_bags": j_all.height,
         "strata": strata,
         "vector": [float(strata[k]["rr"]) for k in STRATA],
-        "se_vector": [float(strata[k]["se"]) for k in STRATA],
-        "paired_offset": {"highlit": off_hi, "lowlit": off_lo},
+        "se_vector": [0.0 if not np.isfinite(strata[k]["se"]) else float(strata[k]["se"]) for k in STRATA],
+        "paired_ratio": {"not_pc_domain": off_not_pc, "other_hi_domain": off_other_hi, "lowlit_domain": off_lo},
         "raw": {
             "c2_np_hi_tims": c2_np_hi_tims,
             "c2_np_hi_pub": c2_np_hi_pub,
@@ -316,8 +378,7 @@ def summarize_system(
             "c2_np_lo_removed": c2_np_lo_removed,
             "c2_np_lo_pub": c2_np_lo_pub,
             "c2_np_not_pc_raw": c2_np_not_pc_raw,
-            "c3_np": c3_np,
-            "c3_other_tims": c3_other_tims,
+            "c2_other_hi_raw": c2_other_hi_raw,
         },
     }
 
@@ -339,6 +400,14 @@ def _feasible_point(n: int, constraints: LinearConstraints | None) -> np.ndarray
     return np.asarray(res.x, dtype=np.float64)
 
 
+def _is_feasible(x: np.ndarray, constraints: LinearConstraints | None, tol: float = 1e-6) -> bool:
+    if not np.all(np.isfinite(x)):
+        return False
+    if float(x.min()) < -tol or abs(float(x.sum()) - 1.0) > tol:
+        return False
+    return constraints is None or bool((constraints.g @ x <= constraints.h + tol).all())
+
+
 def fit_simplex(
     a: np.ndarray,
     y: np.ndarray,
@@ -352,35 +421,42 @@ def fit_simplex(
     y = np.asarray(y, dtype=np.float64)
     n = a.shape[1]
     sw = np.ones(len(y), dtype=np.float64) if sample_weights is None else np.asarray(sample_weights, dtype=np.float64)
-    w0 = _feasible_point(n, constraints) if prior_w is None else np.asarray(prior_w, dtype=np.float64)
+    if (sw < 0.0).any():
+        raise ValueError("sample_weights must be non-negative")
+    center = np.full(n, 1.0 / n, dtype=np.float64) if prior_w is None else np.asarray(prior_w, dtype=np.float64)
+    x_feas = _feasible_point(n, constraints)
     a_w = a * np.sqrt(sw)[:, None]
     y_w = y * np.sqrt(sw)
 
     def obj(w: np.ndarray) -> float:
         r = a_w @ w - y_w
-        d = w - w0
+        d = w - center
         return float(0.5 * (r @ r) + 0.5 * ridge * (d @ d))
 
     def grad(w: np.ndarray) -> np.ndarray:
         r = a_w @ w - y_w
-        return a_w.T @ r + ridge * (w - w0)
+        return a_w.T @ r + ridge * (w - center)
 
     cons = [{"type": "eq", "fun": lambda w: float(w.sum() - 1.0), "jac": lambda _: np.ones(n, dtype=np.float64)}]
     if constraints is not None:
         cons.append({"type": "ineq", "fun": lambda w: constraints.h - constraints.g @ w, "jac": lambda _: -constraints.g})
     bounds = [(0.0, 1.0)] * n
-    best_x = w0.copy()
+    best_x = x_feas.copy()
     best_val = obj(best_x)
-    starts = [w0, np.full(n, 1.0 / n, dtype=np.float64)]
+    starts = [x_feas, center] if _is_feasible(center, constraints) else [x_feas, np.full(n, 1.0 / n, dtype=np.float64)]
     for x0 in starts:
         res = minimize(obj, x0, jac=grad, method="SLSQP", bounds=bounds, constraints=cons, options={"ftol": 1e-12, "maxiter": 500})
-        if res.success and float(res.fun) < best_val:
-            x = np.clip(res.x, 0.0, 1.0)
-            s = float(x.sum())
-            if s > 0:
-                x = x / s
-            best_x = x
-            best_val = float(res.fun)
+        if not np.all(np.isfinite(res.x)):
+            continue
+        cand = np.asarray(res.x, dtype=np.float64)
+        clipped = np.clip(cand, 0.0, 1.0)
+        s = float(clipped.sum())
+        if s > 0.0:
+            clipped = clipped / s
+        for x in (clipped, cand):
+            if _is_feasible(x, constraints) and obj(x) < best_val:
+                best_x = x
+                best_val = obj(x)
     return best_x
 
 
@@ -419,6 +495,8 @@ def admissible_interval(
     slack: float = DEFAULT_SLACK,
     constraints: LinearConstraints | None = None,
 ) -> tuple[float, float]:
+    if not np.isfinite(slack):
+        return float("nan"), float("nan")
     a = np.asarray(a, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     direction = np.asarray(direction, dtype=np.float64)
@@ -445,7 +523,7 @@ def _regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     ss_tot = float(np.sum((y_true - y_true.mean()) ** 2))
     r2 = float(1.0 - ss_res / ss_tot) if ss_tot > 1e-12 else float("nan")
     n = len(y_true)
-    conc, total = 0, 0
+    conc, total = 0.0, 0
     for i in range(n):
         for j in range(i + 1, n):
             dy = y_true[i] - y_true[j]
@@ -453,10 +531,10 @@ def _regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
                 continue
             total += 1
             dp = y_pred[i] - y_pred[j]
-            if dy * dp > 0:
-                conc += 1
-            elif dp == 0:
+            if abs(dp) < 1e-9:
                 conc += 0.5
+            elif dy * dp > 0:
+                conc += 1.0
     return {
         "n": n,
         "r2": r2,
@@ -487,7 +565,8 @@ def evaluate_calibration(
     se_mat = np.array([se_vectors[k] for k in names], dtype=np.float64) if se_vectors is not None else np.zeros_like(a)
 
     w_full = fit_simplex(a, y, constraints=constraints, ridge=ridge)
-    eff_slack = max(slack, min_feasible_slack(a, y, constraints=constraints) + 1e-5)
+    s_min = min_feasible_slack(a, y, constraints=constraints)
+    eff_slack = s_min + slack if np.isfinite(s_min) else float("nan")
     w_ranges = {}
     for j, s in enumerate(STRATA):
         e = np.zeros(len(STRATA), dtype=np.float64)
@@ -501,19 +580,22 @@ def evaluate_calibration(
     loo_pred = np.zeros(len(names), dtype=np.float64)
     loo_detail = {}
     for i, name in enumerate(names):
+        fam = families.get(name, name)
+        cons_i = constraints.excluding_families({fam}) if constraints is not None else None
         keep = np.arange(len(names)) != i
-        w_i = fit_simplex(a[keep], y[keep], constraints=constraints, ridge=ridge)
+        w_i = fit_simplex(a[keep], y[keep], constraints=cons_i, ridge=ridge)
         p_i = float(a[i] @ w_i)
         loo_pred[i] = p_i
-        s_i = max(slack, min_feasible_slack(a[keep], y[keep], constraints=constraints) + 1e-5)
-        lo, hi = admissible_interval(a[keep], y[keep], a[i], slack=s_i, constraints=constraints)
+        s_min_i = min_feasible_slack(a[keep], y[keep], constraints=cons_i)
+        s_i = s_min_i + slack if np.isfinite(s_min_i) else float("nan")
+        lo, hi = admissible_interval(a[keep], y[keep], a[i], slack=s_i, constraints=cons_i)
         pred_se = float(np.sqrt(np.sum((w_i * se_mat[i]) ** 2)))
         loo_detail[name] = {
-            "family": families.get(name, name),
+            "family": fam,
             "public": float(y[i]),
             "predicted": p_i,
             "residual": float(p_i - y[i]),
-            "panel_se": pred_se,
+            "panel_se_indep": pred_se,
             "admissible": [lo, hi],
             "width": float(hi - lo),
             "within_noise": bool(np.isfinite(lo) and lo - noise <= y[i] <= hi + noise),
@@ -526,13 +608,15 @@ def evaluate_calibration(
     if len(unique_fams) >= 2:
         for i, name in enumerate(names):
             fam = families.get(name, name)
+            cons_f = constraints.excluding_families({fam}) if constraints is not None else None
             keep = np.array([families.get(n, n) != fam for n in names], dtype=bool)
             if int(keep.sum()) < 2:
                 continue
-            w_f = fit_simplex(a[keep], y[keep], constraints=constraints, ridge=ridge)
+            w_f = fit_simplex(a[keep], y[keep], constraints=cons_f, ridge=ridge)
             p_f = float(a[i] @ w_f)
-            s_f = max(slack, min_feasible_slack(a[keep], y[keep], constraints=constraints) + 1e-5)
-            lo, hi = admissible_interval(a[keep], y[keep], a[i], slack=s_f, constraints=constraints)
+            s_min_f = min_feasible_slack(a[keep], y[keep], constraints=cons_f)
+            s_f = s_min_f + slack if np.isfinite(s_min_f) else float("nan")
+            lo, hi = admissible_interval(a[keep], y[keep], a[i], slack=s_f, constraints=cons_f)
             pred_se = float(np.sqrt(np.sum((w_f * se_mat[i]) ** 2)))
             lofo_y.append(float(y[i]))
             lofo_p.append(p_f)
@@ -541,7 +625,7 @@ def evaluate_calibration(
                 "public": float(y[i]),
                 "predicted": p_f,
                 "residual": float(p_f - y[i]),
-                "panel_se": pred_se,
+                "panel_se_indep": pred_se,
                 "admissible": [lo, hi],
                 "width": float(hi - lo),
                 "within_noise": bool(np.isfinite(lo) and lo - noise <= y[i] <= hi + noise),
@@ -552,8 +636,9 @@ def evaluate_calibration(
         "systems": names,
         "constrained": constraints is not None,
         "ridge": ridge,
+        "min_feasible_slack": float(s_min),
         "effective_slack": float(eff_slack),
-        "weights": {s: round(float(w_full[j]), 5) for j, s in enumerate(STRATA)},
+        "weights": {s: float(w_full[j]) for j, s in enumerate(STRATA)},
         "weight_ranges": w_ranges,
         "in_sample": in_sample,
         "loo": {**_regression_metrics(y, loo_pred), "by_system": loo_detail},

@@ -7,22 +7,40 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from casmi.core.metric import MAX_RANK, expected_rr
 from casmi.pipeline.crossfit import lb_calibrate, panel, roster
 
 HELD = panel.RUNS / "heldout"
 OUT = HELD / "lb_calibrate.json"
 
 
-def _judge_issued(issued: pl.DataFrame, table: pl.DataFrame, panel_bags: pl.DataFrame) -> pl.DataFrame:
-    from casmi.core.metric import MAX_RANK
-
-    truth = panel_bags.select("bag", "molecule_id").join(table.select("bag", truth=pl.col("key")), on="bag")
-    ranked = issued.with_columns(place=pl.col("rank").rank("dense").over("molecule_id") - 1).filter(pl.col("place") < MAX_RANK)
-    hit = ranked.join(truth, on="molecule_id").filter(pl.col("key") == pl.col("truth")).group_by("bag").agg(pl.col("place").min())
-    return truth.join(hit, on="bag", how="left").select(
-        "bag",
-        rr=pl.when(pl.col("place").is_null()).then(0.0).otherwise(1.0 / (pl.col("place") + 1)),
+def _judge_issued(issued: pl.DataFrame, table: pl.DataFrame, wanted: pl.DataFrame) -> pl.DataFrame:
+    if wanted.is_empty():
+        raise ValueError("wanted panel bag set is empty")
+    if issued.schema["key"] != table.schema["key"] or issued.schema["molecule_id"] != wanted.schema["molecule_id"]:
+        raise TypeError(f"issued schema {issued.schema} mismatches roster/panel key or molecule_id")
+    bad = issued.filter(~pl.col("molecule_id").is_in(wanted["molecule_id"].implode()))
+    if bad.height:
+        raise ValueError(f"issued contains {bad['molecule_id'].n_unique()} molecule_ids outside wanted panel bags")
+    truth = wanted.select("bag", "molecule_id").join(table.select("bag", truth=pl.col("key")), on="bag")
+    counts = issued.group_by("molecule_id", "rank").agg(pl.len().alias("n_at_rank")).sort("molecule_id", "rank")
+    counts = counts.with_columns(better=(pl.col("n_at_rank").cum_sum().over("molecule_id") - pl.col("n_at_rank")).cast(pl.Int64))
+    ranked = issued.join(counts, on=["molecule_id", "rank"], how="left").filter(pl.col("better") < MAX_RANK)
+    hits = (
+        ranked.join(truth, on="molecule_id")
+        .filter(pl.col("key") == pl.col("truth"))
+        .sort("bag", "better")
+        .unique("bag", keep="first")
     )
+    if hits.height:
+        rr_vals = expected_rr(
+            hits["better"].to_numpy(),
+            hits["n_at_rank"].to_numpy().astype(np.int64) - 1,
+        )
+        hits = hits.select("bag").with_columns(rr=pl.Series(rr_vals, dtype=pl.Float64))
+    else:
+        hits = pl.DataFrame(schema={"bag": truth.schema["bag"], "rr": pl.Float64})
+    return truth.select("bag").join(hits, on="bag", how="left").with_columns(pl.col("rr").fill_null(0.0))
 
 
 def _load_rr(
@@ -35,22 +53,27 @@ def _load_rr(
     p_cls = rr_dir / f"{name}__class.parquet"
     p_all = rr_dir / f"{name}__all.parquet"
     if p_cls.exists() and p_all.exists():
-        return pl.read_parquet(p_cls), pl.read_parquet(p_all)
-    extra = entry.get("panel_issued")
-    if not extra:
-        return None, None
-    out = {}
-    for arm in ("class", "all"):
-        p = Path(extra[arm])
-        if not p.is_absolute():
-            p = panel.RUNS / p
-        if not p.exists():
+        rr_cls = pl.read_parquet(p_cls)
+        rr_all = pl.read_parquet(p_all)
+    else:
+        extra = entry.get("panel_issued")
+        if not extra or "class" not in extra or "all" not in extra:
             return None, None
-        issued = pl.read_parquet(p).select("molecule_id", "rank", "key")
-        present_ids = issued["molecule_id"].unique()
-        wanted = panel_bags.filter(pl.col("molecule_id").is_in(present_ids.implode()))
-        out[arm] = _judge_issued(issued, table, wanted)
-    return out["class"], out["all"]
+        fold_arg = entry.get("fold")
+        wanted = panel_bags.filter(pl.col("fold") == fold_arg) if fold_arg is not None else panel_bags
+        out = {}
+        for arm in ("class", "all"):
+            p = Path(extra[arm])
+            if not p.is_absolute():
+                p = panel.RUNS / p
+            if not p.exists():
+                return None, None
+            issued = pl.read_parquet(p).select("molecule_id", "rank", "key")
+            out[arm] = _judge_issued(issued, table, wanted)
+        rr_cls, rr_all = out["class"], out["all"]
+    if set(rr_cls["bag"].to_list()) != set(rr_all["bag"].to_list()):
+        raise ValueError(f"{name}: class ({rr_cls.height}) and all ({rr_all.height}) bag sets differ")
+    return rr_cls, rr_all
 
 
 def main() -> None:
@@ -71,14 +94,14 @@ def main() -> None:
     annotated = lb_calibrate.annotate_panel(table=table)
     rr_dir = HELD / "rr/all"
 
-    system_summaries: dict[str, dict[str, dict]] = {"timstof_primary": {}, "pooled_inst_adj": {}}
+    system_summaries: dict[str, dict[str, dict]] = {"timstof_primary": {}, "inst_adjusted": {}}
     fold0_check: dict[str, dict] = {}
     for name, entry in public.items():
         rr_cls, rr_all = _load_rr(rr_dir, name, entry, table, annotated)
         if rr_cls is None or rr_all is None:
             continue
         fold_arg = entry.get("fold")
-        for mode in ("timstof_primary", "pooled_inst_adj"):
+        for mode in ("timstof_primary", "inst_adjusted"):
             system_summaries[mode][name] = lb_calibrate.summarize_system(
                 annotated,
                 rr_cls,
@@ -87,13 +110,15 @@ def main() -> None:
                 fold=fold_arg,
                 draws=args.draws,
             )
-        if fold_arg is None:
-            f0 = lb_calibrate.summarize_system(annotated, rr_cls, rr_all, mode="pooled_inst_adj", fold=0, draws=args.draws)
-            full = system_summaries["pooled_inst_adj"][name]
+        if fold_arg is None and rr_cls.height == annotated.height:
+            f0 = lb_calibrate.summarize_system(annotated, rr_cls, rr_all, mode="timstof_primary", fold=0, draws=args.draws)
+            full = system_summaries["timstof_primary"][name]
+            diff = np.abs(np.array(f0["vector"]) - np.array(full["vector"]))
+            finite = diff[np.isfinite(diff)]
             fold0_check[name] = {
                 "full_vector": full["vector"],
                 "fold0_vector": f0["vector"],
-                "max_abs_diff": float(np.nanmax(np.abs(np.array(f0["vector"]) - np.array(full["vector"])))),
+                "max_abs_diff": float(finite.max()) if finite.size else float("nan"),
             }
 
     scores = {n: float(public[n]["score"]) for n in public if public[n].get("score") is not None}
@@ -104,16 +129,16 @@ def main() -> None:
         "panel": panel.PANEL.name,
         "strata": list(lb_calibrate.STRATA),
         "constraints": list(probe_cons.labels),
-        "systems_loaded": sorted(system_summaries["pooled_inst_adj"]),
-        "scored_with_lb": sorted(n for n in system_summaries["pooled_inst_adj"] if n in scores),
-        "unsubmitted": sorted(n for n in system_summaries["pooled_inst_adj"] if n not in scores),
+        "systems_loaded": sorted(system_summaries["timstof_primary"]),
+        "scored_with_lb": sorted(n for n in system_summaries["timstof_primary"] if n in scores),
+        "unsubmitted": sorted(n for n in system_summaries["timstof_primary"] if n not in scores),
         "summaries": system_summaries,
         "fold0_vs_full_check": fold0_check,
         "calibrations": {},
         "predictions_unsubmitted": {},
     }
 
-    for mode in ("timstof_primary", "pooled_inst_adj"):
+    for mode in ("timstof_primary", "inst_adjusted"):
         vecs = {n: d["vector"] for n, d in system_summaries[mode].items()}
         ses = {n: d["se_vector"] for n, d in system_summaries[mode].items()}
         for tag, cons in (("unconstrained", None), ("probe_constrained", probe_cons)):
@@ -147,7 +172,7 @@ def main() -> None:
                     )
                     pred = float(row @ w_fit)
                     pse = float(np.sqrt(np.sum((w_fit * np.array(ses[u], dtype=np.float64)) ** 2)))
-                    preds[u] = {"predicted": pred, "panel_se": pse, "admissible": [lo, hi], "width": float(hi - lo)}
+                    preds[u] = {"predicted": pred, "panel_se_indep": pse, "admissible": [lo, hi], "width": float(hi - lo)}
                 if preds:
                     results["predictions_unsubmitted"][key] = preds
 
@@ -161,7 +186,7 @@ def main() -> None:
         lofo = cal["lofo"]
         lofo_str = f"LOFO R2={lofo['r2']:.4f} RMSE={lofo['rmse']:.4f}" if "r2" in lofo else "LOFO skipped"
         print(f"{key:34s} n={loo['n']} LOO R2={loo['r2']:.4f} RMSE={loo['rmse']:.4f} pair={loo['pairwise_accuracy']:.3f} | {lofo_str}")
-        print("  weights:", cal["weights"])
+        print("  weights:", {k: round(v, 4) for k, v in cal["weights"].items()})
         if key in results["predictions_unsubmitted"]:
             print("  unsubmitted:", results["predictions_unsubmitted"][key])
 

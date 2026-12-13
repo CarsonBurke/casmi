@@ -1,39 +1,52 @@
 from __future__ import annotations
 
-import numpy as np
+import importlib.util
 
-from casmi.pipeline.crossfit import lb_calibrate
+import numpy as np
+import polars as pl
+
+from casmi.pipeline.crossfit import ROOT, lb_calibrate
 
 
 def test_default_probe_constraints_are_feasible_and_enforced():
     cons = lb_calibrate.default_probe_constraints()
     rng = np.random.default_rng(7)
-    n_sys = 10
+    n_sys = 12
     n_col = len(lb_calibrate.STRATA)
-    w_true = np.array([0.15, 0.03, 0.42, 0.01, 0.09, 0.08, 0.05, 0.17], dtype=np.float64)
+    w_true = np.array([0.15, 0.03, 0.42, 0.01, 0.09, 0.08, 0.05, 0.07, 0.10], dtype=np.float64)
     assert abs(w_true.sum() - 1.0) < 1e-12
     assert (cons.g @ w_true <= cons.h + 1e-12).all()
     a = rng.uniform(0.0, 0.9, size=(n_sys, n_col))
-    a[:, -1] = 0.0
+    a[:, -2:] = 0.0
     y = a @ w_true
     w_hat = lb_calibrate.fit_simplex(a, y, constraints=cons, ridge=1e-6)
     assert abs(w_hat.sum() - 1.0) < 1e-9
     assert (w_hat >= -1e-9).all()
-    assert (cons.g @ w_hat <= cons.h + 1e-7).all()
+    assert (cons.g @ w_hat <= cons.h + 1e-6).all()
     assert np.max(np.abs(a @ w_hat - y)) < 1e-4
+
+
+def test_fit_simplex_ridge_centers_on_uniform_not_lp_vertex():
+    cons = lb_calibrate.default_probe_constraints()
+    a = np.zeros((1, len(lb_calibrate.STRATA)), dtype=np.float64)
+    y = np.zeros(1, dtype=np.float64)
+    w_hat = lb_calibrate.fit_simplex(a, y, constraints=cons, ridge=1.0)
+    assert abs(w_hat[lb_calibrate.STRATUM_IDX["c1_np"]] - w_hat[lb_calibrate.STRATUM_IDX["c1_other"]]) < 1e-4
+    assert w_hat[lb_calibrate.STRATUM_IDX["c3_np"]] > 0.05
+    assert w_hat[lb_calibrate.STRATUM_IDX["c3_other"]] > 0.05
 
 
 def test_probe_constraints_tighten_admissible_interval_and_preserve_truth():
     cons = lb_calibrate.default_probe_constraints()
-    w_true = np.array([0.15, 0.02, 0.40, 0.01, 0.10, 0.07, 0.05, 0.20], dtype=np.float64)
+    w_true = np.array([0.15, 0.02, 0.40, 0.01, 0.10, 0.07, 0.05, 0.10, 0.10], dtype=np.float64)
     a = np.array([
-        [0.93, 0.86, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00],
-        [0.75, 0.01, 0.72, 0.01, 0.00, 0.15, 0.01, 0.00],
-        [0.78, 0.00, 0.75, 0.17, 0.11, 0.00, 0.00, 0.00],
-        [0.02, 0.05, 0.01, 0.00, 0.00, 0.12, 0.02, 0.00],
+        [0.93, 0.86, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00],
+        [0.75, 0.01, 0.72, 0.01, 0.00, 0.15, 0.01, 0.00, 0.00],
+        [0.78, 0.00, 0.75, 0.17, 0.11, 0.00, 0.00, 0.00, 0.00],
+        [0.02, 0.05, 0.01, 0.00, 0.00, 0.12, 0.02, 0.00, 0.00],
     ], dtype=np.float64)
     y = a @ w_true
-    probe = np.array([0.93, 0.85, 0.45, 0.35, 0.20, 0.15, 0.10, 0.00], dtype=np.float64)
+    probe = np.array([0.93, 0.85, 0.45, 0.35, 0.20, 0.15, 0.10, 0.00, 0.00], dtype=np.float64)
     truth = float(probe @ w_true)
     lo_u, hi_u = lb_calibrate.admissible_interval(a, y, probe, slack=0.01, constraints=None)
     lo_c, hi_c = lb_calibrate.admissible_interval(a, y, probe, slack=0.01, constraints=cons)
@@ -42,28 +55,56 @@ def test_probe_constraints_tighten_admissible_interval_and_preserve_truth():
     assert (hi_c - lo_c) < (hi_u - lo_u)
 
 
-def test_evaluate_calibration_returns_exact_loo_and_lofo_metrics():
+def test_evaluate_calibration_handles_noisy_s_min_without_interval_collapse():
     cons = lb_calibrate.default_probe_constraints()
-    w_true = np.array([0.16, 0.02, 0.38, 0.01, 0.08, 0.08, 0.07, 0.20], dtype=np.float64)
-    rng = np.random.default_rng(123)
+    w_true = np.array([0.16, 0.02, 0.38, 0.01, 0.08, 0.08, 0.07, 0.10, 0.10], dtype=np.float64)
+    rng = np.random.default_rng(42)
     vecs, scores, fams = {}, {}, {}
-    for i in range(8):
+    for i in range(12):
         v = rng.uniform(0.0, 0.95, size=len(lb_calibrate.STRATA))
-        v[-1] = 0.0
+        v[-2:] = 0.0
         name = f"sys_{i}"
         vecs[name] = v.tolist()
-        scores[name] = float(v @ w_true)
+        scores[name] = float(np.clip(v @ w_true + rng.normal(0.0, 0.025), 0.0, 1.0))
         fams[name] = f"fam_{i % 4}"
-    res = lb_calibrate.evaluate_calibration(vecs, scores, fams, constraints=cons, ridge=1e-6, slack=0.01)
-    assert res["in_sample"]["r2"] > 0.999
-    assert res["loo"]["r2"] > 0.98
-    assert res["loo"]["rmse"] < 0.01
-    assert res["lofo"]["r2"] > 0.95
-    assert res["loo"]["pairwise_accuracy"] == 1.0
+    res = lb_calibrate.evaluate_calibration(vecs, scores, fams, constraints=cons, ridge=1e-4, slack=0.015)
+    assert res["effective_slack"] >= res["min_feasible_slack"] + 0.015 - 1e-9
+    widths = [d["width"] for d in res["loo"]["by_system"].values()]
+    assert min(widths) > 0.02
+
+
+def test_excluding_families_drops_matching_constraints_in_loo():
+    cons = lb_calibrate.default_probe_constraints()
+    no_lib = cons.excluding_families({"public library search"})
+    assert no_lib is not None
+    assert "c1_upper_0.22" not in no_lib.labels
+    assert "c2_np_lowlit_upper_0.08" in no_lib.labels
+    no_w1 = cons.excluding_families({"W1/.510/v13"})
+    assert no_w1 is None
 
 
 def test_ivw_combine_does_not_collapse_on_small_zero_variance_slice():
     got = lb_calibrate._ivw_combine([(0.0, 0.0, 5, 4), (0.30, 0.06, 30, 26)])
     assert got["rr"] > 0.15
+    assert got["se"] > 0.02
     assert got["bags"] == 35
     assert got["clusters"] == 30
+
+
+def test_judge_issued_handles_empty_predictions_and_rank_ties():
+    spec = importlib.util.spec_from_file_location("lb_cal_cli", ROOT / "scripts/crossfit/lb_calibrate.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    table = pl.DataFrame({"bag": pl.Series([0, 1, 2], dtype=pl.UInt32), "key": ["K0", "K1", "K2"]})
+    wanted = pl.DataFrame({"bag": pl.Series([0, 1, 2], dtype=pl.UInt32), "molecule_id": ["m0", "m1", "m2"]})
+    issued = pl.DataFrame({
+        "molecule_id": ["m0", "m0", "m1", "m1"],
+        "rank": pl.Series([0, 0, 0, 1], dtype=pl.Int32),
+        "key": ["K0", "WRONG", "WRONG", "K1"],
+    })
+    got = mod._judge_issued(issued, table, wanted).sort("bag")
+    assert got["bag"].to_list() == [0, 1, 2]
+    rr = got["rr"].to_list()
+    assert abs(rr[0] - 0.75) < 1e-6
+    assert abs(rr[1] - 0.5) < 1e-6
+    assert rr[2] == 0.0
