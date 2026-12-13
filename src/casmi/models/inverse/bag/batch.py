@@ -89,29 +89,37 @@ def fill_words(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray) -> 
 
 
 class FragmentCache:
-    def __init__(self, cap: int = 16384):
+    def __init__(self, cap: int = 49152):
         self.cap = cap
         self._store: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
-    def fragments(self, mol_ids: np.ndarray, data: np.ndarray, goff: np.ndarray, cuts: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    def fragments(self, mol_ids: np.ndarray, data: np.ndarray, goff: np.ndarray, cuts: int,
+                  cache_mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         n = len(mol_ids)
         miss_pos: list[int] = []
         miss_ids: list[int] = []
         seen_miss: dict[int, int] = {}
-        for i, mid in enumerate(mol_ids.tolist()):
+        ids_list = mol_ids.tolist()
+        for i, mid in enumerate(ids_list):
             if mid not in self._store and mid not in seen_miss:
                 seen_miss[mid] = len(miss_pos)
                 miss_pos.append(i)
                 miss_ids.append(mid)
+        computed: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         if miss_pos:
             m_parts = [data[goff[i] : goff[i + 1]] for i in miss_pos]
             m_off = np.r_[0, np.cumsum([len(p) for p in m_parts])].astype(np.int64)
             m_data = np.concatenate(m_parts) if m_parts else np.zeros(0, np.uint8)
             fo, ms, cs, ks = molecule_fragments(m_data, m_off, cuts)
+            want_save = cache_mask.tolist() if cache_mask is not None else None
             for j, mid in enumerate(miss_ids):
                 a, b = int(fo[j]), int(fo[j + 1])
-                self._store[mid] = (ms[a:b], cs[a:b], ks[a:b])
-        entries = [self._store[mid] for mid in mol_ids.tolist()]
+                entry = (ms[a:b], cs[a:b], ks[a:b])
+                if want_save is None or want_save[miss_pos[j]]:
+                    self._store[mid] = entry
+                else:
+                    computed[mid] = entry
+        entries = [self._store[mid] if mid in self._store else computed[mid] for mid in ids_list]
         while len(self._store) > self.cap:
             self._store.pop(next(iter(self._store)))
         lens = np.array([len(e[0]) for e in entries], np.int64)
@@ -174,7 +182,8 @@ def fill_molecules(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray,
 
 def fill_pairs(v: dict, mols: Molecules, graphs: tuple, mol_index: np.ndarray, pair_unit: np.ndarray,
                pair_slot: np.ndarray, formulas: np.ndarray, cross: dict, cuts: int,
-               mol_ids: np.ndarray | None = None, frag_cache: FragmentCache | None = None) -> None:
+               mol_ids: np.ndarray | None = None, frag_cache: FragmentCache | None = None,
+               cache_mask: np.ndarray | None = None) -> None:
     P = len(pair_unit)
     cap = v["pair_unit"].shape[0]
     assert cap >= P
@@ -194,7 +203,7 @@ def fill_pairs(v: dict, mols: Molecules, graphs: tuple, mol_index: np.ndarray, p
     if cuts:
         data, goff = graphs
         if frag_cache is not None and mol_ids is not None:
-            frag_off, masses, cut, masks = frag_cache.fragments(mol_ids, data, goff, cuts)
+            frag_off, masses, cut, masks = frag_cache.fragments(mol_ids, data, goff, cuts, cache_mask=cache_mask)
         else:
             frag_off, masses, cut, masks = molecule_fragments(data, goff, cuts)
         code = np.zeros((P, Q1), np.uint8)

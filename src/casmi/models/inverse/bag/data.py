@@ -102,7 +102,7 @@ class Sampler:
         self.cat = self.mols.cat
         self.seed = seed
         self.hard_bank = hard.HardBank(fit.held, min_k=recipe.hard) if recipe.hard > 0 else None
-        self.frag_cache = FragmentCache(16384) if (recipe.cross and recipe.cuts) else None
+        self.frag_cache = FragmentCache(49152) if (recipe.cross and recipe.cuts) else None
         assert np.array_equal(self.mols.lib_mol, fit.lib_mol), "library order differs from the molecule index"
         self.lib_ok = fit.lib_ok & self.mols.mol_formula[fit.lib_mol].any(axis=1)
 
@@ -399,7 +399,7 @@ class Sampler:
                 x_formula = formula[is_x]
                 pick = np.flatnonzero(valid[xu, xc])
                 fill_pairs(v, self.mols, graphs, pick, xu[pick], x_slots[pick], x_formula[pick], cross, r.cuts,
-                           mol_ids=x_flat, frag_cache=self.frag_cache)
+                           mol_ids=x_flat, frag_cache=self.frag_cache, cache_mask=(xc <= 2))
                 assert len(pick) <= sh.pairs
             return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
         slots = slot_u * C + slot_c

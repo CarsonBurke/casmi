@@ -14,7 +14,6 @@ from types import SimpleNamespace
 import numpy as np
 import polars as pl
 import torch
-import torch.nn.functional as F
 
 from casmi.core.chem import (
     ELECTRON,
@@ -37,7 +36,7 @@ from casmi.pipeline.crossfit.serve import (
 )
 
 from .batch import Shape, fill_molecules, fill_pairs
-from .model import BagConfig, BagModel, unpack_bits
+from .model import BagConfig, BagModel
 from .molecules import WORDS, _gather_csr, bit_words
 from .spectra import MAX_SCANS, UnitShape, units
 

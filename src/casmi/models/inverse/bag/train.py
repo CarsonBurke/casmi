@@ -141,6 +141,20 @@ def arm_config(arm: str, held: int) -> TrainConfig:
                        lr=7e-4, muon_lr=7e-3, epochs=12.0,
                        inbatch_weight=0.25, swapguard_weight=0.15, cross_only_weight=0.20,
                        muon_parity_opt=True, adam_io=True, head_lr_mult=2.0)
+    if arm == "v4_1":
+        return replace(base,
+                       model=replace(base.model, cross_layers=3, cross_tokens=64, fragment_cuts=3,
+                                     use_ret=False, formula_laplace=True, bit_scale_max=100.0, bit_dropout=0.20,
+                                     attn_dropout=0.0, cross_physics=True, graph_fp_dropout=0.25,
+                                     n_pool_queries=4, bit_mlp_hidden=768, bit_joint_d=0,
+                                     bit_bank_gate=False, bit_bank_norm=True, mass_student_t=True),
+                       recipe=replace(base.recipe, hard=8, same=8, other=7, cuts=3, cross_cands=7,
+                                      p_ce_drop=0.35, p_single_scan=0.25, p_peak_drop=0.05, inten_jitter=0.12),
+                       balance="np2",
+                       units=256, rows=44, entries=520_000, graph_rows=416,
+                       lr=6e-4, muon_lr=6e-3, epochs=12.0,
+                       inbatch_weight=0.15, swapguard_weight=0.0, cross_only_weight=0.20,
+                       muon_parity_opt=True, adam_io=True, head_lr_mult=1.0)
     if arm == "pretrain":
         return replace(base, model=replace(base.model, pretrain=True, attn_dropout=0.0),
                        recipe=Recipe(same=0, other=0, cuts=0, cross=False),
@@ -559,7 +573,7 @@ def main() -> None:
         init = {k: t.detach().clone() for k, t in pmodel.state_dict().items()
                 if k.startswith("spec.") and k != "spec.mask_token"}
         del pmodel, ckpt
-    elif a.arm in ("pretrained", "v2", "v3", "v4"):
+    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1"):
         pcfg = arm_config("pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")

@@ -86,6 +86,7 @@ class BagConfig:
     bit_mlp_hidden: int = 0
     bit_joint_d: int = 0
     bit_bank_gate: bool = False
+    bit_bank_norm: bool = False
     mass_student_t: bool = False
     bits: bool = True
     formula: bool = True
@@ -291,7 +292,7 @@ class BagModel(nn.Module):
             if self.cfg.use_ret:
                 out["emb"] = F.normalize(self.out(h).float(), dim=-1)
             if self.cfg.bits:
-                hb = F.dropout(rep, p=self.cfg.bit_dropout, training=self.training) if (self.cfg.bit_dropout > 0 and not self.cfg.bit_mlp_hidden) else rep
+                hb = F.dropout(rep, p=self.cfg.bit_dropout, training=self.training) if self.cfg.bit_dropout > 0 else rep
                 evidence = self.bit_head(hb.to(h.dtype) if self.cfg.bit_mlp_hidden else hb).float()
                 out["bit_query"] = evidence
                 out["bits"] = evidence + self.bit_prior
@@ -366,9 +367,10 @@ class BagModel(nn.Module):
             if bags is not None:
                 ev = ev[bags]
             scale = self.bit_scale()
-            if getattr(self.cfg, "bit_bank_gate", False):
-                ev_c = ev.float().clamp(-NB_LOGIT_CLAMP, NB_LOGIT_CLAMP)
-                bw = u["bank_w"][bags] if bags is not None else u["bank_w"]
+            if getattr(self.cfg, "bit_bank_gate", False) or getattr(self.cfg, "bit_bank_norm", False):
+                use_gate = getattr(self.cfg, "bit_bank_gate", False)
+                ev_c = ev.float().clamp(-NB_LOGIT_CLAMP, NB_LOGIT_CLAMP) if use_gate else ev.float()
+                bw = (u["bank_w"][bags] if bags is not None else u["bank_w"]) if use_gate else None
                 acc = None
                 inv_nb = 1.0 / len(BANKS)
                 for b_idx, (a, e) in enumerate(BANKS):
@@ -377,13 +379,13 @@ class BagModel(nn.Module):
                     nb = bb.sum(-1, dtype=torch.float32).clamp(min=1).rsqrt()
                     if pairs:
                         dot = (qb.to(bb.dtype) * bb).sum(-1).float() * nb
-                        contrib = bw[:, b_idx] * dot
+                        contrib = bw[:, b_idx] * dot if bw is not None else dot
                     elif shared:
                         dot = (qb.to(bb.dtype) @ bb.T).float() * nb[None]
-                        contrib = bw[:, b_idx : b_idx + 1] * dot
+                        contrib = bw[:, b_idx : b_idx + 1] * dot if bw is not None else dot
                     else:
                         dot = torch.einsum("ub,ucb->uc", qb.to(bb.dtype), bb).float() * nb
-                        contrib = bw[:, b_idx : b_idx + 1] * dot
+                        contrib = bw[:, b_idx : b_idx + 1] * dot if bw is not None else dot
                     acc = contrib if acc is None else (acc + contrib)
                 terms["bit"] = scale * inv_nb * acc
             else:

@@ -538,7 +538,6 @@ def test_np3_balance_covers_quarters_cleanly():
 def test_v4_cross_physics_forward_backward_and_compat():
     import torch
 
-    from casmi.models.inverse.bag.batch import Shape
     from casmi.models.inverse.bag.model import BagConfig, BagModel
     from casmi.models.inverse.bag.train import TrainConfig, arm_config, objective
 
@@ -653,3 +652,74 @@ def test_v4_decoupled_sampler_exact_horvitz_thompson_and_batch():
     buf = sh.empty()
     stats = s.batch(np.arange(8, dtype=np.int64), 0, buf)
     assert stats["units"] > 0 and stats["cands"] > stats["units"]
+
+
+def test_v4_1_bit_bank_norm_and_selective_frag_cache():
+    from dataclasses import replace
+
+    import torch
+
+    from casmi.models.inverse.bag.batch import FragmentCache
+    from casmi.models.inverse.bag.model import BagModel
+    from casmi.models.inverse.bag.molecules import GRAPH_CACHE, _gather_csr
+    from casmi.models.inverse.bag.train import arm_config, objective
+
+    tcfg = replace(arm_config("v4_1", 0), units=4, rows=4, row_len=16, entries=64, graph_rows=8)
+    mcfg = replace(tcfg.model, d_model=32, n_layers=1, n_heads=4, graph_d=32, graph_layers=1, graph_heads=4,
+                   cross_layers=2, cross_heads=4, bit_mlp_hidden=64)
+    tcfg = replace(tcfg, model=mcfg, recipe=replace(tcfg.recipe, hard=2, same=3, other=2, cross_cands=6))
+    model = BagModel(mcfg)
+    sh = tcfg.shape()
+    buf = sh.empty()
+    v = sh.views(buf)
+    v["u_valid"][:3] = True
+    v["u_tok"][:3] = [0, 16, 32]
+    v["tok_kind"][:4] = 3
+    v["tok_kind"][16:20] = 3
+    v["tok_kind"][32:36] = 3
+    v["tok_unit"][0:16] = 0
+    v["tok_unit"][16:32] = 1
+    v["tok_unit"][32:48] = 2
+    v["tok_unit"][48:] = 4
+    v["sc_valid"][:3] = True
+    v["cand_valid"][:3, :] = True
+    v["cand_formula"][:, :, 0] = 10
+    v["words"][:32, 0] = np.arange(1, 33, dtype=np.int64)
+    v["words"][:32, 40] = np.arange(1, 33, dtype=np.int64)
+    v["words"][:32, 100] = np.arange(1, 33, dtype=np.int64)
+    v["words"][:32, 130] = np.arange(1, 33, dtype=np.int64)
+    v["pair_unit"][:18] = np.repeat(np.arange(3), 6)
+    v["pair_mol"][:18] = np.arange(18)
+    v["pair_unit"][18:] = 3
+    v["pair_mol"][18:] = 24
+    v["x_len"][:3] = 4
+    v["x_tok"][:, 1:4] = [1, 2, 3]
+    v["tok_int"][1:4] = [0.9, 0.5, 0.2]
+    v["g_len"][:18] = 5
+    v["g_kind"][:90] = 1
+    tv = {k: torch.from_numpy(a) for k, a in v.items()}
+    loss, _ = objective(model, tcfg, tv)
+    assert torch.isfinite(loss)
+    loss.backward()
+    missing = [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None]
+    assert missing == [], f"unused params: {missing}"
+    model.eval()
+    with torch.no_grad():
+        u_eval, _ = model.units(tv)
+        s_shared = model.stage1_bits_and_jcov(u_eval, tv["words"][:8], bags=slice(0, 3))["bit"]
+        s_pairs = model.stage1_bits_and_jcov(u_eval, tv["words"][:3], bags=torch.arange(3), pairs=True)["bit"]
+        s_batch = model.stage1_bits_and_jcov(u_eval, tv["words"][:12].view(3, 4, -1), bags=slice(0, 3))["bit"]
+        assert torch.allclose(s_shared[torch.arange(3), torch.arange(3)], s_pairs, atol=1e-4)
+        assert torch.allclose(s_batch[0], s_shared[0, :4], atol=1e-4)
+
+    off = np.asarray(np.memmap(GRAPH_CACHE / "off.bin", np.int64, "r"))
+    data = np.asarray(np.memmap(GRAPH_CACHE / "idx.bin", np.uint8, "r"))
+    rows = np.arange(1000, 1006)
+    goff, rec, _ = _gather_csr(off, data, data, rows, False)
+    fc = FragmentCache(cap=10)
+    mask = np.array([True, True, False, False, False, False])
+    fo1, m1, c1, k1 = fc.fragments(rows, rec, goff, 2, cache_mask=mask)
+    assert len(fc._store) == 2
+    assert set(fc._store.keys()) == {1000, 1001}
+    fo2, m2, c2, k2 = fc.fragments(rows, rec, goff, 2, cache_mask=mask)
+    assert np.array_equal(fo1, fo2) and np.array_equal(m1, m2) and np.array_equal(c1, c2) and np.array_equal(k1, k2)

@@ -16,7 +16,6 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
-import torch.nn.functional as F
 
 from casmi.core.metric import TIE_RTOL
 from casmi.nn import batchbuf
@@ -25,7 +24,7 @@ from casmi.pipeline.crossfit import folds, judge, lists, roster
 
 from . import listpack, sparse
 from .batch import Shape, fill_molecules, fill_pairs
-from .model import BagModel, unpack_bits
+from .model import BagModel
 from .molecules import WORDS, Molecules, bit_words
 from .spectra import MAX_SCANS, Spectra, UnitShape, units
 
