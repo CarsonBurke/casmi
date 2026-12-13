@@ -104,7 +104,13 @@ def shared_spectra() -> np.ndarray:
     for mol, scans in zip(table["mol_id"].to_list(), table["all_scans"].to_list(), strict=True):
         owner[np.asarray(p["row_of"])[np.asarray(scans)]] = mol
     shared = _shared_mask(np.asarray(p["mz"]), np.asarray(p["inten"]), np.asarray(p["count"]), owner)
-    np.save(DIR / "shared.npy", shared)
+    tmp = DIR / "shared.tmp.npy"
+    np.save(tmp, shared)
+    tmp.replace(DIR / "shared.npy")
+    manifest = dict(p["manifest"], shared=int(shared.sum()))
+    tmp_m = DIR / "manifest.tmp.json"
+    tmp_m.write_text(json.dumps(manifest) + "\n")
+    tmp_m.replace(DIR / "manifest.json")
     return shared
 
 

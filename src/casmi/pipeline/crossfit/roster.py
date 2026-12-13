@@ -170,5 +170,7 @@ if __name__ == "__main__":
             pl.len(), pl.col("family").n_unique().alias("fam"), pl.col("cluster").n_unique().alias("clu")).sort("cell").to_dicts()},
         "timstof_scans_per_bag": dict(sorted(t.filter(pl.col("domain") == "timstof")["scans"].list.len().value_counts().rows())),
     }
-    (OUT / "roster.json").write_text(json.dumps(summary, indent=2) + "\n")
+    tmp_j = OUT / "roster.tmp.json"
+    tmp_j.write_text(json.dumps(summary, indent=2) + "\n")
+    tmp_j.replace(OUT / "roster.json")
     print(json.dumps(summary))
