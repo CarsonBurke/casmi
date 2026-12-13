@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import importlib.util
+import sys
+from pathlib import Path
+
 import numpy as np
+import polars as pl
 import torch
+from scipy.stats import spearmanr
 from torch import nn
 
 from casmi.core.chem import tanimoto
 from casmi.core.metric import expected_rr, key_counts
+from casmi.pipeline.crossfit import lgb_baseline
 from casmi.pipeline.crossfit.setrank import (
     CenteredTanimotoConsensus,
     FactorizedTabMSetRanker,
@@ -13,10 +20,24 @@ from casmi.pipeline.crossfit.setrank import (
     HybridPLEEncoder,
     PriorTower,
     SetRankConfig,
+    key_candidate_loss,
     key_listwise_loss,
     pairwise_tanimoto_gpu,
     within_group,
 )
+
+
+def _load_train_setrank_module():
+    name = "_train_setrank_mod"
+    if name in sys.modules:
+        return sys.modules[name]
+    path = Path(__file__).resolve().parents[2] / "scripts" / "crossfit" / "train_setrank.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _make_random_fps(rng: np.random.Generator, b: int, k: int, density: float = 0.08) -> tuple[np.ndarray, torch.Tensor, torch.Tensor]:
@@ -60,7 +81,8 @@ def test_strict_additive_factorization_and_prior_budget() -> None:
     with torch.no_grad():
         nn.init.normal_(model.formula_head.weight, std=0.2)
         nn.init.normal_(model.iso_head.weight, std=0.2)
-        nn.init.normal_(model.prior_tower.res_mlp[-1].weight, std=0.2)
+        nn.init.normal_(model.prior_tower.res_head.weight, std=0.2)
+        nn.init.normal_(model.cal_mlp[-1].weight, std=0.2)
     model.eval()
 
     b, n = 3, 14
@@ -86,16 +108,33 @@ def test_strict_additive_factorization_and_prior_budget() -> None:
         out_b = model(x_spec, m_spec, x_prior_b, m_prior_b, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
 
     assert torch.equal(out_a["spec_logits"], out_b["spec_logits"])
+    assert torch.equal(out_a["tau_spec"], out_b["tau_spec"])
+    assert torch.equal(out_a["spec_logits_cal"], out_b["spec_logits_cal"])
     assert torch.equal(out_a["null_logit_spec"], out_b["null_logit_spec"])
+    assert torch.equal(out_a["null_logit_spec_cal"], out_b["null_logit_spec_cal"])
     assert not torch.allclose(out_a["prior_logits"], out_b["prior_logits"])
-    assert torch.allclose(out_a["logits"], out_a["spec_logits"] + out_a["prior_logits"], atol=1e-6)
-    assert out_a["prior_logits"].shape == (b, 1, n)
+    assert torch.allclose(
+        out_a["logits"], out_a["tau_spec"] * out_a["spec_logits"] + out_a["prior_logits"], atol=1e-6
+    )
+    assert out_a["prior_logits"].shape == (b, cfg.k_ens, n)
     assert out_a["spec_logits"].shape == (b, cfg.k_ens, n)
+    assert out_a["spec_logits_cal"].shape == (b, cfg.k_ens, n)
+    assert out_a["tau_spec"].shape == (b, 1, 1)
     assert out_a["null_logit"].shape == (b, cfg.k_ens)
     assert out_a["null_logit_spec"].shape == (b, cfg.k_ens)
+    assert out_a["null_logit_spec_cal"].shape == (b, cfg.k_ens)
 
-    large_prior = PriorTower(n_prior=50, n_bins=20, d_prior=32, dropout=0.25, monotone_prior_idx=tuple(range(15)))
-    assert sum(p.numel() for p in large_prior.parameters()) < 15_000
+    large_prior = PriorTower(
+        n_prior=50,
+        n_bins=20,
+        d_prior=64,
+        dropout=0.25,
+        monotone_prior_idx=tuple(range(15)),
+        k_ens=8,
+        d_embed=4,
+        col_dropout=0.15,
+    )
+    assert sum(p.numel() for p in large_prior.parameters()) < 120_000
 
 
 def test_within_group_partition_preservation() -> None:
@@ -401,7 +440,29 @@ def test_key_listwise_loss_and_full_model_gradients() -> None:
         sample_weight=sample_w,
         label_smoothing=cfg.label_smoothing,
     )
-    total_loss = loss_joint + cfg.zp_loss_weight * loss_zp
+    loss_cal = key_listwise_loss(
+        out["spec_logits_cal"],
+        out["null_logit_spec_cal"],
+        valid,
+        key_id,
+        is_true,
+        sample_weight=sample_w,
+        label_smoothing=0.0,
+    )
+    loss_prior = key_candidate_loss(
+        out["prior_logits"],
+        valid,
+        key_id,
+        is_true,
+        label_smoothing=cfg.label_smoothing,
+        sample_weight=sample_w,
+    )
+    total_loss = (
+        loss_joint
+        + cfg.zp_loss_weight * loss_zp
+        + cfg.cal_loss_weight * loss_cal
+        + cfg.prior_loss_weight * loss_prior
+    )
     assert torch.isfinite(total_loss)
     total_loss.backward()
     for name, p in model.named_parameters():
@@ -448,6 +509,7 @@ def test_overfit_synthetic_batch_rr25() -> None:
         d_prior=16,
         dropout=0.0,
         prior_dropout=0.0,
+        prior_col_dropout=0.0,
         label_smoothing=0.0,
         lr=1e-2,
     )
@@ -468,8 +530,11 @@ def test_overfit_synthetic_batch_rr25() -> None:
     for _ in range(25):
         opt.zero_grad(set_to_none=True)
         out = model(x_spec, m_spec, x_prior, m_prior, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
-        loss = key_listwise_loss(out["logits"], out["null_logit"], valid, key_id, is_true) + cfg.zp_loss_weight * key_listwise_loss(
-            out["spec_logits"], out["null_logit_spec"], valid, key_id, is_true
+        loss = (
+            key_listwise_loss(out["logits"], out["null_logit"], valid, key_id, is_true)
+            + cfg.zp_loss_weight * key_listwise_loss(out["spec_logits"], out["null_logit_spec"], valid, key_id, is_true)
+            + cfg.cal_loss_weight * key_listwise_loss(out["spec_logits_cal"], out["null_logit_spec_cal"], valid, key_id, is_true)
+            + cfg.prior_loss_weight * key_candidate_loss(out["prior_logits"], valid, key_id, is_true)
         )
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
@@ -487,3 +552,382 @@ def test_overfit_synthetic_batch_rr25() -> None:
     _, better, tied, listed = key_counts(starts, truth, scores)
     rr = float(np.mean(np.where(listed, expected_rr(better, tied), 0.0)))
     assert rr > 0.95
+
+
+def test_preprocessor_degenerate_iqr_and_constant_guard() -> None:
+    n = 100
+    col_const = np.full(n, 4.25, dtype=np.float64)
+    col_sparse_sd = np.zeros(n, dtype=np.float64)
+    col_sparse_sd[:10] = 1.0
+    col_sparse_tiny = np.zeros(n, dtype=np.float64)
+    col_sparse_tiny[:10] = 1e-4
+    col_nan = np.full(n, np.nan, dtype=np.float64)
+    col_norm = np.linspace(-2.0, 2.0, n, dtype=np.float64)
+
+    x = np.column_stack([col_const, col_sparse_sd, col_sparse_tiny, col_nan, col_norm])
+    pp = FeaturePreprocessor(n_bins=10).fit(x)
+    assert pp.iqr is not None
+
+    assert float(pp.iqr[0]) == 1.0
+    assert abs(float(pp.iqr[1]) - float(np.std(col_sparse_sd))) < 1e-6
+    assert abs(float(pp.iqr[2]) - 1e-3) < 1e-7
+    assert float(pp.iqr[3]) == 1.0
+    exp_norm = max(float(np.quantile(col_norm, 0.75) - np.quantile(col_norm, 0.25)), float(np.std(col_norm)))
+    assert abs(float(pp.iqr[4]) - exp_norm) < 1e-6
+
+
+def test_prior_tower_ood_bounded_and_col_dropout() -> None:
+    torch.manual_seed(61)
+    rng = np.random.default_rng(61)
+    x_train = rng.normal(0.0, 1.0, size=(200, 6))
+    pp = FeaturePreprocessor(n_bins=12).fit(x_train)
+    tower = PriorTower(
+        n_prior=6,
+        n_bins=12,
+        d_prior=32,
+        dropout=0.2,
+        monotone_prior_idx=(0, 1, 2),
+        preprocessor=pp,
+        k_ens=4,
+        d_embed=4,
+        col_dropout=0.25,
+    )
+    with torch.no_grad():
+        nn.init.normal_(tower.res_head.weight, std=0.5)
+        nn.init.normal_(tower.res_film[-1].weight, std=0.2)
+
+    x_mod = torch.full((2, 5, 6), 1e3)
+    x_huge = torch.full((2, 5, 6), 1e6)
+    x_neg_mod = torch.full((2, 5, 6), -1e3)
+    x_neg_huge = torch.full((2, 5, 6), -1e6)
+    m = torch.zeros(2, 5, 6, dtype=torch.bool)
+
+    tower.eval()
+    with torch.no_grad():
+        y_mod = tower(x_mod, m)
+        y_huge = tower(x_huge, m)
+        y_nmod = tower(x_neg_mod, m)
+        y_nhuge = tower(x_neg_huge, m)
+
+    assert y_huge.shape == (2, 4, 5)
+    assert torch.isfinite(y_huge).all()
+    assert torch.isfinite(y_nhuge).all()
+    assert torch.allclose(y_mod, y_huge, atol=1e-6)
+    assert torch.allclose(y_nmod, y_nhuge, atol=1e-6)
+    assert float(y_huge.abs().max().item()) < 50.0
+
+    tower.train()
+    y_tr = tower(x_huge, m)
+    assert y_tr.shape == (2, 4, 5)
+    assert torch.isfinite(y_tr).all()
+
+
+def test_tier1a_formula_pooling_mf_invariance() -> None:
+    torch.manual_seed(71)
+    cfg = SetRankConfig(
+        d_model=32,
+        d_embed=4,
+        n_bins=8,
+        n_heads=4,
+        n_formula_layers=1,
+        n_isomer_layers=0,
+        n_slots=4,
+        top_k=16,
+        k_ens=4,
+        d_prior=16,
+        dropout=0.0,
+    )
+    model = FactorizedTabMSetRanker(n_spec=4, n_prior=3, n_engines=0, cfg=cfg)
+    with torch.no_grad():
+        nn.init.normal_(model.formula_head.weight, std=0.5)
+    model.eval()
+    assert model.formula_stat_proj.in_features == 1
+
+    b_const, n_tot = 2, 51
+    x_const = torch.randn(b_const, 1, 4).expand(b_const, n_tot, 4).clone()
+    m_const = torch.zeros(b_const, n_tot, 4, dtype=torch.bool)
+    val_const = torch.ones(b_const, n_tot, dtype=torch.bool)
+    fid_const = torch.zeros(b_const, n_tot, dtype=torch.long)
+    fid_const[:, 1:] = 1
+    with torch.no_grad():
+        _, u_f_const, _ = model.forward_spectral(x_const, m_const, val_const, fid_const, f_max=2)
+    assert torch.allclose(u_f_const[:, :, 0], u_f_const[:, :, 1], atol=1e-5)
+
+    captured: list[torch.Tensor] = []
+
+    def _capture_hook(_mod: nn.Module, inp: tuple[torch.Tensor, ...], _out: torch.Tensor) -> None:
+        captured.append(inp[0].detach())
+
+    handle = model.formula_stat_proj.register_forward_hook(_capture_hook)
+    try:
+        b_mc = 256
+        x_mc = torch.randn(b_mc, n_tot, 4)
+        m_mc = torch.zeros(b_mc, n_tot, 4, dtype=torch.bool)
+        val_mc = torch.ones(b_mc, n_tot, dtype=torch.bool)
+        fid_mc = torch.zeros(b_mc, n_tot, dtype=torch.long)
+        fid_mc[:, 1:] = 1
+        with torch.no_grad():
+            model.forward_spectral(x_mc, m_mc, val_mc, fid_mc, f_max=2)
+    finally:
+        handle.remove()
+
+    f_stats = captured[0].reshape(b_mc, cfg.k_ens, 2, 1)
+    mean_f0 = float(f_stats[:, :, 0, 0].mean().item())
+    mean_f1 = float(f_stats[:, :, 1, 0].mean().item())
+    assert abs(mean_f0) < 0.08
+    assert abs(mean_f1) < 0.08
+    assert abs(mean_f0 - mean_f1) < 0.10
+
+
+def test_tau_spec_calibration_invariance_and_gradient_isolation() -> None:
+    torch.manual_seed(83)
+    rng = np.random.default_rng(83)
+    cfg = SetRankConfig(
+        d_model=32,
+        d_embed=4,
+        n_bins=8,
+        n_heads=4,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=4,
+        top_k=10,
+        k_ens=4,
+        d_prior=16,
+        dropout=0.0,
+        prior_dropout=0.0,
+        prior_col_dropout=0.0,
+    )
+    model = FactorizedTabMSetRanker(n_spec=5, n_prior=4, n_engines=2, monotone_prior_idx=(0,), cfg=cfg)
+    model.set_engine_stats(np.array([0.5, -0.5], dtype=np.float32), np.array([1.2, 0.8], dtype=np.float32))
+    with torch.no_grad():
+        nn.init.normal_(model.cal_mlp[-1].weight, std=0.4)
+        nn.init.normal_(model.cal_mlp[-1].bias, std=0.2)
+    model.eval()
+
+    b, n = 4, 18
+    x_spec = torch.randn(b, n, 5)
+    x_spec[0, 0, :] += 5.0
+    m_spec = torch.zeros(b, n, 5, dtype=torch.bool)
+    x_prior = torch.randn(b, n, 4)
+    m_prior = torch.zeros(b, n, 4, dtype=torch.bool)
+    valid = torch.ones(b, n, dtype=torch.bool)
+    valid[3, 12:] = False
+    formula_id = torch.randint(0, 4, (b, n))
+    key_id = torch.arange(n).unsqueeze(0).expand(b, n).clone()
+    is_true = torch.zeros(b, n, dtype=torch.bool)
+    is_true[0, 0] = True
+    is_true[1, 3] = True
+    is_true[2, 7] = True
+    raw_eng = torch.randn(b, n, 2)
+    raw_eng[0, 0, :] += 4.0
+    eng_valid = torch.ones(b, n, 2, dtype=torch.bool)
+    _, fp_i64, fp_pop = _make_random_fps(rng, b, n)
+
+    out = model(x_spec, m_spec, x_prior, m_prior, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
+    tau = out["tau_spec"]
+    assert tau.shape == (b, 1, 1)
+    assert torch.all((tau >= np.exp(-1.0) - 1e-6) & (tau <= np.exp(1.0) + 1e-6))
+    assert float(tau.std().item()) > 1e-3
+
+    raw_zp = out["spec_logits"].mean(dim=1).detach().numpy()
+    cal_zp = (tau * out["spec_logits"]).mean(dim=1).detach().numpy()
+    for bi in range(b):
+        mask = valid[bi].numpy()
+        rho = float(spearmanr(raw_zp[bi, mask], cal_zp[bi, mask]).statistic)
+        assert abs(rho - 1.0) < 1e-6
+
+    x_prior_alt = torch.randn(b, n, 4) * 50.0
+    m_prior_alt = torch.ones(b, n, 4, dtype=torch.bool)
+    with torch.no_grad():
+        out_alt = model(
+            x_spec, m_spec, x_prior_alt, m_prior_alt, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop
+        )
+    assert torch.equal(out["tau_spec"], out_alt["tau_spec"])
+
+    model.zero_grad(set_to_none=True)
+    loss_cal = key_listwise_loss(
+        out["spec_logits_cal"], out["null_logit_spec_cal"], valid, key_id, is_true, label_smoothing=0.0
+    )
+    loss_cal.backward()
+    assert any(p.grad is not None and p.grad.abs().sum().item() > 0.0 for p in model.cal_mlp.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum().item() > 0.0 for p in model.null_mlp_spec_cal.parameters())
+    for mod in (model.spec_encoder, model.unary_head, model.formula_head, model.iso_head, model.prior_tower):
+        for p in mod.parameters():
+            assert p.grad is None or float(p.grad.abs().max().item()) == 0.0
+
+    model.zero_grad(set_to_none=True)
+    out2 = model(x_spec, m_spec, x_prior, m_prior, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
+    loss_joint = key_listwise_loss(out2["logits"], out2["null_logit"], valid, key_id, is_true)
+    loss_joint.backward()
+    for p in model.cal_mlp.parameters():
+        assert p.grad is None or float(p.grad.abs().max().item()) == 0.0
+
+
+def test_parameter_groups_mono_no_decay() -> None:
+    cfg = SetRankConfig(
+        d_model=32,
+        d_embed=4,
+        n_bins=8,
+        n_heads=4,
+        n_slots=4,
+        top_k=8,
+        k_ens=4,
+        d_prior=16,
+        weight_decay=0.05,
+        prior_weight_decay=0.05,
+    )
+    model = FactorizedTabMSetRanker(n_spec=5, n_prior=4, n_engines=2, monotone_prior_idx=(0, 1), cfg=cfg)
+    wd_by_id: dict[int, float] = {}
+    for g in model.parameter_groups():
+        for p in g["params"]:
+            wd_by_id[id(p)] = float(g["weight_decay"])
+
+    assert model.prior_tower.w_mono is not None and model.prior_tower.w_mono_tail is not None
+    assert wd_by_id[id(model.prior_tower.w_mono)] == 0.0
+    assert wd_by_id[id(model.prior_tower.w_mono_tail)] == 0.0
+    assert wd_by_id[id(model.prior_tower.res_proj.weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(model.spec_encoder.proj.weight)] == cfg.weight_decay
+
+
+def test_key_candidate_loss_semantics() -> None:
+    torch.manual_seed(97)
+    b, k_ens, n = 3, 2, 6
+    logits = torch.randn(b, k_ens, n, requires_grad=True)
+    valid = torch.tensor(
+        [
+            [1, 1, 1, 1, 0, 0],
+            [1, 1, 1, 0, 0, 0],
+            [1, 1, 1, 1, 1, 0],
+        ],
+        dtype=torch.bool,
+    )
+    key_id = torch.tensor(
+        [
+            [0, 0, 1, 2, 0, 0],
+            [0, 1, 2, 0, 0, 0],
+            [0, 1, 1, 2, 3, 0],
+        ],
+        dtype=torch.long,
+    )
+    is_true = torch.tensor(
+        [
+            [1, 1, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 1, 0, 0],
+        ],
+        dtype=torch.bool,
+    )
+    with torch.no_grad():
+        logits[0, :, 0] = 2.5
+        logits[0, :, 1] = -3.0
+
+    loss = key_candidate_loss(logits, valid, key_id, is_true, label_smoothing=0.0, k_max=6)
+    loss.backward()
+    assert logits.grad is not None
+    assert torch.all(logits.grad[1] == 0.0)
+    assert torch.all(logits.grad[0, :, 1] == 0.0)
+
+    exp_bags = []
+    for m in range(k_ens):
+        k0 = torch.stack([torch.maximum(logits[0, m, 0], logits[0, m, 1]), logits[0, m, 2], logits[0, m, 3]])
+        l0 = -torch.log_softmax(k0, dim=0)[0]
+        k2 = torch.stack(
+            [logits[2, m, 0], torch.maximum(logits[2, m, 1], logits[2, m, 2]), logits[2, m, 3], logits[2, m, 4]]
+        )
+        l2 = -torch.log_softmax(k2, dim=0)[2]
+        exp_bags.append(0.5 * (l0 + l2))
+    assert torch.allclose(loss, torch.stack(exp_bags).mean(), atol=1e-6)
+
+    logits_none = torch.randn(b, k_ens, n, requires_grad=True)
+    loss_none = key_candidate_loss(logits_none, valid, key_id, torch.zeros_like(is_true), k_max=6)
+    assert float(loss_none.item()) == 0.0
+    loss_none.backward()
+    assert logits_none.grad is not None
+    assert torch.all(logits_none.grad == 0.0)
+
+
+def test_recompute_derived_gpu_parity_without_fgap_and_const_priors() -> None:
+    mod = _load_train_setrank_module()
+    schema = lgb_baseline.FeatureSchema(
+        spectral_cols=("s1", "s2"),
+        prior_cols=("p1", "log1p_pc_literature", "in_coconut"),
+        shape_cols=("log1p_n_cands", "log1p_n_formulas"),
+        np_clear_cols=("in_coconut",),
+        categorical_cols=(),
+        ppm_col="ppm",
+        bag_col="bag",
+        formula_col="formula",
+        truth_col="is_true",
+        key_col="metric_key",
+        lit_col="log1p_pc_literature",
+        np_flag_cols=("in_coconut",),
+    )
+    df = pl.DataFrame(
+        {
+            "bag": [0, 0, 0, 0, 0, 1, 1, 1, 1],
+            "formula": ["F1", "F1", "F2", "F2", "F2", "FA", "FA", "FB", "FB"],
+            "metric_key": ["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8"],
+            "is_true": [True, False, False, False, False, False, True, False, False],
+            "s1": [1.0, 2.5, 0.5, 4.0, 2.0, -1.0, 3.0, 0.0, 1.5],
+            "s2": [0.2, float("nan"), 1.5, 1.5, 0.8, 2.0, 2.0, -0.5, 0.5],
+            "ppm": [0.5, -1.2, 0.1, 2.0, -0.3, 0.0, 1.0, -2.0, 0.4],
+            "p1": [0.1, 0.9, 0.4, 0.2, 0.7, 0.3, 0.8, 0.5, 0.1],
+            "log1p_pc_literature": [2.0, 0.0, 1.0, 3.0, 0.5, 1.5, 2.5, 0.0, 0.2],
+            "in_coconut": [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            "log1p_n_cands": [np.log1p(5.0)] * 5 + [np.log1p(4.0)] * 4,
+            "log1p_n_formulas": [np.log1p(2.0)] * 9,
+        }
+    )
+
+    _, feature_names, group_map = lgb_baseline.build_features(df.head(0), schema)
+    spec_cols, prior_cols = mod._select_feature_cols(feature_names, group_map)
+    assert not any(c.endswith("_fgap") or c.endswith("_fmax_gap") for c in spec_cols)
+    assert "s1_fmean" in spec_cols and "s1_gap" in spec_cols and "s1_pct" in spec_cols
+    assert not (set(prior_cols) & {"n_cands", "log1p_n_cands", "n_formulas", "log1p_n_formulas"})
+
+    spec_idx = [feature_names.index(c) for c in spec_cols]
+    prior_idx = [feature_names.index(c) for c in prior_cols]
+    dspec = mod._DeviceDerivedSpec(mod._build_derived_spec(spec_cols, prior_cols, schema), torch.device("cpu"))
+    assert dspec.spec_fgap.numel() == 0 and dspec.spec_fmax_gap.numel() == 0
+    assert dspec.spec.idx_n_cands == -1 and dspec.spec.idx_n_formulas == -1
+
+    starts = np.array([0, 5], dtype=np.int64)
+    ends = np.array([5, 9], dtype=np.int64)
+    xs_all, xp_all = mod._extract_split_features(df, schema, starts, ends, spec_idx, prior_idx, {})
+    fid_all, _ = mod._compute_bag_ids(df, schema)
+
+    keep_mask = np.array([True, False, True, True, True, True, True, False, True], dtype=bool)
+    b, n_pad = 2, 5
+    xs_t = torch.full((b, n_pad, len(spec_cols)), float("nan"))
+    xp_t = torch.full((b, n_pad, len(prior_cols)), float("nan"))
+    val_t = torch.zeros((b, n_pad), dtype=torch.bool)
+    fid_t = torch.zeros((b, n_pad), dtype=torch.long)
+    for bi in range(b):
+        s, e = int(starts[bi]), int(ends[bi])
+        ln = e - s
+        xs_t[bi, :ln] = torch.from_numpy(xs_all[s:e])
+        xp_t[bi, :ln] = torch.from_numpy(xp_all[s:e])
+        val_t[bi, :ln] = torch.from_numpy(keep_mask[s:e])
+        fid_t[bi, :ln] = torch.from_numpy(fid_all[s:e].astype(np.int64))
+
+    xs_rec, xp_rec = mod._recompute_derived_gpu(xs_t, xp_t, val_t, fid_t, None, dspec)
+
+    sub_df = df.filter(pl.Series(keep_mask))
+    sub_mat = lgb_baseline.build_features(sub_df, schema)[0].to_numpy()
+    exp_xs = sub_mat[:, spec_idx]
+    exp_xp = sub_mat[:, prior_idx]
+
+    got_xs = xs_rec[val_t].numpy()
+    got_xp = xp_rec[val_t].numpy()
+    assert np.allclose(got_xs, exp_xs, atol=1e-5, equal_nan=True)
+    assert np.allclose(got_xp, exp_xp, atol=1e-5, equal_nan=True)
+
+
+def test_panel_trained_mask_excludes_unobserved_molecules() -> None:
+    mod = _load_train_setrank_module()
+    outer_fit_mol = np.array([True, True, True, False, True, True], dtype=bool)
+    bag_mol = np.array([0, 2, 3, 4], dtype=np.int64)
+    non_empty = np.array([True, True, True, False], dtype=bool)
+    trained = mod._panel_trained_mask(outer_fit_mol, bag_mol, non_empty, n_mols=6)
+    expected = np.array([True, False, True, False, False, False], dtype=bool)
+    assert np.array_equal(trained, expected)

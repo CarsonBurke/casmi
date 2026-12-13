@@ -27,19 +27,23 @@ class SetRankConfig:
     n_slots: int = 8
     top_k: int = 128
     k_ens: int = 8
-    d_prior: int = 32
+    d_prior: int = 64
+    d_prior_embed: int = 4
     dropout: float = 0.15
     prior_dropout: float = 0.25
+    prior_col_dropout: float = 0.15
     engine_dropout: float = 0.15
     rival_keep_min: float = 0.60
     withhold_prob: float = 0.10
     non_np_share: float = 0.22
     zp_loss_weight: float = 0.50
+    cal_loss_weight: float = 0.25
+    prior_loss_weight: float = 0.20
     label_smoothing: float = 0.02
     use_tanimoto: bool = True
     lr: float = 1e-3
     weight_decay: float = 0.05
-    prior_weight_decay: float = 0.10
+    prior_weight_decay: float = 0.05
     ema_decay: float = 0.995
     epochs: int = 30
     batch_size: int = 32
@@ -53,16 +57,26 @@ class SetRankConfig:
             raise ValueError(f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})")
         if self.n_formula_layers < 0 or self.n_isomer_layers < 0:
             raise ValueError("layer counts must be non-negative")
-        if self.n_slots < 1 or self.top_k < 1 or self.k_ens < 1 or self.d_prior < 1:
-            raise ValueError("n_slots, top_k, k_ens, and d_prior must be positive")
-        if not (0.0 <= self.dropout < 1.0 and 0.0 <= self.prior_dropout < 1.0 and 0.0 <= self.engine_dropout < 1.0):
+        if self.n_slots < 1 or self.top_k < 1 or self.k_ens < 1 or self.d_prior < 1 or self.d_prior_embed < 1:
+            raise ValueError("n_slots, top_k, k_ens, d_prior, and d_prior_embed must be positive")
+        if not (
+            0.0 <= self.dropout < 1.0
+            and 0.0 <= self.prior_dropout < 1.0
+            and 0.0 <= self.prior_col_dropout < 1.0
+            and 0.0 <= self.engine_dropout < 1.0
+        ):
             raise ValueError("dropout rates must be in [0, 1)")
         if not (0.0 < self.rival_keep_min <= 1.0):
             raise ValueError("rival_keep_min must be in (0, 1]")
         if not (0.0 <= self.withhold_prob < 1.0 and 0.0 <= self.non_np_share < 1.0):
             raise ValueError("withhold_prob and non_np_share must be in [0, 1)")
-        if self.zp_loss_weight < 0.0 or not (0.0 <= self.label_smoothing < 1.0):
-            raise ValueError("zp_loss_weight must be >= 0 and label_smoothing in [0, 1)")
+        if (
+            self.zp_loss_weight < 0.0
+            or self.cal_loss_weight < 0.0
+            or self.prior_loss_weight < 0.0
+            or not (0.0 <= self.label_smoothing < 1.0)
+        ):
+            raise ValueError("loss weights must be >= 0 and label_smoothing in [0, 1)")
         if self.lr <= 0.0 or self.weight_decay < 0.0 or self.prior_weight_decay < 0.0:
             raise ValueError("lr must be positive and weight decays non-negative")
         if not (0.0 <= self.ema_decay < 1.0) or self.epochs < 1 or self.batch_size < 1 or self.grad_clip <= 0.0:
@@ -122,11 +136,9 @@ class FeaturePreprocessor:
             q25, q50, q75 = np.quantile(fin, [0.25, 0.50, 0.75])
             med[j] = np.float32(q50)
             span = float(q75 - q25)
-            if span > 1e-8:
-                iqr[j] = np.float32(span)
-            else:
-                sd = float(np.std(fin))
-                iqr[j] = np.float32(sd if sd > 1e-8 else 1.0)
+            sd = float(np.std(fin))
+            raw_scale = max(span, sd)
+            iqr[j] = np.float32(max(raw_scale, 1e-3) if raw_scale > 1e-8 else 1.0)
             edges[j] = np.quantile(fin, q_grid).astype(np.float32)
         self.n_features = n_feat
         self.med = med
@@ -196,12 +208,13 @@ def _encode_asinh_ple(
     bin_lo: torch.Tensor,
     bin_inv_w: torch.Tensor,
     bin_active: torch.Tensor,
+    asinh_clip: float = 6.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     with torch.autocast(device_type=x.device.type, enabled=False):
         xf = x.float()
         miss = is_missing.bool() | ~torch.isfinite(xf)
         x_safe = torch.where(miss, med, xf)
-        asinh_s = torch.asinh((x_safe - med) / iqr)
+        asinh_s = torch.asinh((x_safe - med) / iqr).clamp(-asinh_clip, asinh_clip)
         raw_ple = ((x_safe.unsqueeze(-1) - bin_lo) * bin_inv_w).clamp(0.0, 1.0)
         ple = torch.where(bin_active, raw_ple, torch.zeros_like(raw_ple))
     return asinh_s, ple, miss
@@ -215,6 +228,7 @@ class HybridPLEEncoder(nn.Module):
         d_embed: int = 8,
         n_bins: int = 20,
         preprocessor: FeaturePreprocessor | None = None,
+        asinh_clip: float = 6.0,
     ) -> None:
         super().__init__()
         if n_features < 1:
@@ -223,6 +237,7 @@ class HybridPLEEncoder(nn.Module):
         self.d_model = d_model
         self.d_embed = d_embed
         self.n_bins = n_bins
+        self.asinh_clip = asinh_clip
         med, iqr, bin_lo, bin_inv_w, bin_active = _ple_buffers(n_features, n_bins, preprocessor)
         self.register_buffer("med", med)
         self.register_buffer("iqr", iqr)
@@ -255,7 +270,14 @@ class HybridPLEEncoder(nn.Module):
 
     def forward(self, x: torch.Tensor, is_missing: torch.Tensor) -> torch.Tensor:
         asinh_s, ple, miss = _encode_asinh_ple(
-            x, is_missing, self.med, self.iqr, self.bin_lo, self.bin_inv_w, self.bin_active
+            x,
+            is_missing,
+            self.med,
+            self.iqr,
+            self.bin_lo,
+            self.bin_inv_w,
+            self.bin_active,
+            asinh_clip=self.asinh_clip,
         )
         feat = torch.cat([asinh_s.unsqueeze(-1), ple], dim=-1)
         emb = torch.einsum("bnfk,fkd->bnfd", feat.to(self.weight.dtype), self.weight) + self.bias
@@ -585,16 +607,27 @@ class PriorTower(nn.Module):
         dropout: float,
         monotone_prior_idx: Sequence[int] = (),
         preprocessor: FeaturePreprocessor | None = None,
+        k_ens: int = 8,
+        d_embed: int = 4,
+        col_dropout: float = 0.15,
     ) -> None:
         super().__init__()
         if n_prior < 1:
             raise ValueError("n_prior must be >= 1")
+        if k_ens < 1 or d_embed < 1 or d_prior < 1:
+            raise ValueError("k_ens, d_embed, and d_prior must be positive")
+        if not (0.0 <= col_dropout < 1.0):
+            raise ValueError("col_dropout must be in [0, 1)")
         mono = tuple(dict.fromkeys(int(i) for i in monotone_prior_idx))
         for idx in mono:
             if not (0 <= idx < n_prior):
                 raise ValueError(f"monotone_prior_idx {idx} out of range [0, {n_prior})")
         self.n_prior = n_prior
         self.n_bins = n_bins
+        self.d_prior = d_prior
+        self.k_ens = k_ens
+        self.d_embed = d_embed
+        self.col_dropout = col_dropout
         self.monotone_prior_idx = mono
 
         med, iqr, bin_lo, bin_inv_w, bin_active = _ple_buffers(n_prior, n_bins, preprocessor)
@@ -607,8 +640,8 @@ class PriorTower(nn.Module):
 
         n_mono = len(mono)
         if n_mono > 0:
-            self.w_mono = nn.Parameter(torch.full((n_mono, n_bins), -4.0))
-            self.w_mono_tail = nn.Parameter(torch.full((n_mono,), -4.5))
+            self.w_mono = nn.Parameter(torch.full((n_mono, n_bins), -2.0))
+            self.w_mono_tail = nn.Parameter(torch.full((n_mono,), -2.5))
             self.miss_gam = nn.Parameter(torch.zeros(n_mono))
         else:
             self.register_parameter("w_mono", None)
@@ -616,19 +649,26 @@ class PriorTower(nn.Module):
             self.register_parameter("miss_gam", None)
         self.gam_bias = nn.Parameter(torch.zeros(()))
 
-        self.feat_w = nn.Parameter(torch.empty(n_prior, n_bins + 1))
-        self.feat_b = nn.Parameter(torch.zeros(n_prior))
-        self.feat_miss = nn.Parameter(torch.zeros(n_prior))
-        nn.init.normal_(self.feat_w, mean=0.0, std=1.0 / math.sqrt(n_bins + 1))
+        self.ple_weight = nn.Parameter(torch.empty(n_prior, n_bins, d_embed))
+        self.ple_bias = nn.Parameter(torch.zeros(n_prior, d_embed))
+        self.ple_miss_emb = nn.Parameter(torch.zeros(n_prior, d_embed))
+        nn.init.normal_(self.ple_weight, mean=0.0, std=1.0 / math.sqrt(n_bins))
 
-        self.res_mlp = nn.Sequential(
-            nn.Linear(2 * n_prior, d_prior),
+        self.res_proj = nn.Linear(n_prior * d_embed, d_prior)
+        d_film = max(32, min(d_prior, n_prior * 2))
+        self.res_film = nn.Sequential(
+            nn.Linear(n_prior, d_film),
             nn.SiLU(),
-            nn.Dropout(dropout),
-            nn.Linear(d_prior, 1),
+            nn.Linear(d_film, 2 * d_prior),
         )
-        nn.init.zeros_(self.res_mlp[-1].weight)
-        nn.init.zeros_(self.res_mlp[-1].bias)
+        nn.init.zeros_(self.res_film[-1].weight)
+        nn.init.zeros_(self.res_film[-1].bias)
+
+        self.res_blocks = nn.ModuleList(
+            [_TabMSwiGLUBlock(d_prior, k_ens, dropout, mult=2) for _ in range(2)]
+        )
+        self.res_norm = _RMSNorm(d_prior)
+        self.res_head = TabMLinear(d_prior, 1, k_ens, zero_init=True)
 
     def set_preprocessor(self, preprocessor: FeaturePreprocessor) -> None:
         med, iqr, bin_lo, bin_inv_w, bin_active = _ple_buffers(self.n_prior, self.n_bins, preprocessor)
@@ -648,10 +688,10 @@ class PriorTower(nn.Module):
             return self.gam_bias.expand(asinh_s.shape[0], asinh_s.shape[1])
         assert self.w_mono is not None and self.w_mono_tail is not None and self.miss_gam is not None
         m_ple = ple.index_select(2, self.mono_idx)
-        m_asinh = asinh_s.index_select(2, self.mono_idx)
+        m_asinh = asinh_s.index_select(2, self.mono_idx).clamp(-4.0, 4.0)
         m_miss = miss.index_select(2, self.mono_idx)
-        slopes = F.softplus(self.w_mono)
-        tail_w = F.softplus(self.w_mono_tail)
+        slopes = F.softplus(self.w_mono) / float(self.n_bins)
+        tail_w = F.softplus(self.w_mono_tail) * 0.1
         term = (m_ple * slopes).sum(dim=-1) + m_asinh * tail_w
         term = torch.where(m_miss, self.miss_gam, term)
         return term.sum(dim=-1) + self.gam_bias
@@ -669,12 +709,26 @@ class PriorTower(nn.Module):
                 x_prior, m_prior, self.med, self.iqr, self.bin_lo, self.bin_inv_w, self.bin_active
             )
             gam = self._gam_from_encoded(asinh_s, ple, miss)
-            feat = torch.cat([asinh_s.unsqueeze(-1), ple], dim=-1)
-            enc = (feat * self.feat_w).sum(dim=-1) + self.feat_b
-            enc = torch.where(miss, self.feat_miss, enc)
-            mlp_in = torch.cat([enc, miss.float()], dim=-1)
-            res = self.res_mlp(mlp_in).squeeze(-1)
-            return (gam + res).unsqueeze(1)
+            b, n = x_prior.shape[:2]
+            if self.training and self.col_dropout > 0.0:
+                col_drop = torch.rand((b, 1, self.n_prior), device=x_prior.device) < self.col_dropout
+                if self.n_prior > 1:
+                    all_drop = col_drop.all(dim=-1, keepdim=True)
+                    keep_idx = torch.randint(0, self.n_prior, (b, 1), device=x_prior.device)
+                    col_drop = col_drop & ~(all_drop & F.one_hot(keep_idx, self.n_prior).bool())
+                miss_eff = miss | col_drop
+            else:
+                miss_eff = miss
+            emb = torch.einsum("bnfk,fkd->bnfd", ple.to(self.ple_weight.dtype), self.ple_weight) + self.ple_bias
+            emb = torch.where(miss_eff.unsqueeze(-1), self.ple_miss_emb, emb)
+            h = self.res_proj(emb.reshape(b, n, self.n_prior * self.d_embed))
+            gamma, beta = self.res_film(miss_eff.to(h.dtype)).chunk(2, dim=-1)
+            h = (1.0 + gamma) * h + beta
+            h = h.unsqueeze(1).expand(b, self.k_ens, n, self.d_prior)
+            for blk in self.res_blocks:
+                h = blk(h)
+            res = self.res_head(self.res_norm(h)).squeeze(-1).float()
+            return gam.unsqueeze(1) + res
 
 
 def _query_summary(
@@ -743,7 +797,7 @@ class FactorizedTabMSetRanker(nn.Module):
         self.unary_norm = _RMSNorm(d)
         self.unary_head = TabMLinear(d, 1, k_ens)
 
-        self.formula_stat_proj = nn.Linear(3, d)
+        self.formula_stat_proj = nn.Linear(1, d)
         self.formula_blocks = nn.ModuleList(
             [_RMSNormTransformerBlock(d, self.cfg.n_heads, self.cfg.dropout) for _ in range(self.cfg.n_formula_layers)]
         )
@@ -783,10 +837,24 @@ class FactorizedTabMSetRanker(nn.Module):
             dropout=self.cfg.prior_dropout,
             monotone_prior_idx=monotone_prior_idx,
             preprocessor=prior_preprocessor,
+            k_ens=k_ens,
+            d_embed=self.cfg.d_prior_embed,
+            col_dropout=self.cfg.prior_col_dropout,
         )
+
+        self.register_buffer("eng_med", torch.zeros(n_engines, dtype=torch.float32))
+        self.register_buffer("eng_scale", torch.ones(n_engines, dtype=torch.float32))
+        self.cal_mlp = nn.Sequential(
+            nn.Linear(6 + n_engines, 16),
+            nn.SiLU(),
+            nn.Linear(16, 1),
+        )
+        nn.init.zeros_(self.cal_mlp[-1].weight)
+        nn.init.zeros_(self.cal_mlp[-1].bias)
 
         self.null_mlp = nn.Sequential(nn.Linear(6, 32), nn.SiLU(), nn.Linear(32, 1))
         self.null_mlp_spec = nn.Sequential(nn.Linear(6, 32), nn.SiLU(), nn.Linear(32, 1))
+        self.null_mlp_spec_cal = nn.Sequential(nn.Linear(6, 32), nn.SiLU(), nn.Linear(32, 1))
 
     def set_preprocessors(
         self,
@@ -796,13 +864,27 @@ class FactorizedTabMSetRanker(nn.Module):
         self.spec_encoder.set_preprocessor(spec_preprocessor)
         self.prior_tower.set_preprocessor(prior_preprocessor)
 
+    def set_engine_stats(
+        self,
+        med: np.ndarray | torch.Tensor,
+        scale: np.ndarray | torch.Tensor,
+    ) -> None:
+        if self.n_engines == 0:
+            return
+        med_t = torch.as_tensor(med, dtype=torch.float32, device=self.eng_med.device)
+        scale_t = torch.as_tensor(scale, dtype=torch.float32, device=self.eng_scale.device).clamp_min(1e-8)
+        if med_t.shape != (self.n_engines,) or scale_t.shape != (self.n_engines,):
+            raise ValueError(f"engine stats shape must be ({self.n_engines},)")
+        self.eng_med.copy_(med_t)
+        self.eng_scale.copy_(scale_t)
+
     def parameter_groups(self) -> list[dict[str, Any]]:
         prior_ids = {id(p) for p in self.prior_tower.parameters()}
         spec_decay, spec_no_decay, prior_decay, prior_no_decay = [], [], [], []
         for name, p in self.named_parameters():
             if not p.requires_grad:
                 continue
-            no_dec = p.ndim <= 1 or name.endswith(".bias")
+            no_dec = p.ndim <= 1 or name.endswith(".bias") or name in ("prior_tower.w_mono", "prior_tower.w_mono_tail")
             if id(p) in prior_ids:
                 (prior_no_decay if no_dec else prior_decay).append(p)
             else:
@@ -857,42 +939,21 @@ class FactorizedTabMSetRanker(nn.Module):
             fid_bk = fid.unsqueeze(1).expand(b, k_ens, n).reshape(bk, n)
             val_bk = val_b.unsqueeze(1).expand(b, k_ens, n).reshape(bk, n)
             f_valid_bk = f_valid.unsqueeze(1).expand(b, k_ens, f_max).reshape(bk, f_max)
+            f_cnt_bk = f_cnt.unsqueeze(1).expand(b, k_ens, f_max).reshape(bk, f_max).float()
 
-            neg_inf = torch.full((bk, f_max), float("-inf"), device=x_spec.device, dtype=torch.float32)
-            u_m = torch.where(val_bk, u_det, torch.tensor(float("-inf"), device=x_spec.device, dtype=torch.float32))
-            f_max_u = neg_inf.scatter_reduce(1, fid_bk, u_m, reduce="amax", include_self=True)
-            f_max_safe = torch.where(f_valid_bk, f_max_u, torch.zeros_like(f_max_u))
+            u_zero = torch.where(val_bk, u_det, torch.zeros_like(u_det))
+            f_sum_u = torch.zeros((bk, f_max), device=x_spec.device, dtype=torch.float32)
+            f_sum_u.scatter_add_(1, fid_bk, u_zero)
+            f_mean_u = f_sum_u / f_cnt_bk.clamp_min(1.0)
 
-            shifted = (u_det - f_max_safe.gather(1, fid_bk)).clamp(max=0.0)
-            exp_u = torch.where(val_bk, torch.exp(shifted), torch.zeros_like(u_det))
-            sum_exp = torch.zeros((bk, f_max), device=x_spec.device, dtype=torch.float32).scatter_add_(1, fid_bk, exp_u)
-            f_lse_u = torch.where(f_valid_bk, f_max_safe + torch.log(sum_exp.clamp_min(1e-30)), torch.zeros_like(f_max_safe))
-
-            pos = torch.arange(n, device=x_spec.device, dtype=torch.int64).unsqueeze(0).expand(bk, n)
-            is_top1 = val_bk & (u_det >= f_max_safe.gather(1, fid_bk))
-            max_pos = torch.full((bk, f_max), -1, device=x_spec.device, dtype=torch.int64)
-            max_pos = max_pos.scatter_reduce(
-                1, fid_bk, torch.where(is_top1, pos, torch.full_like(pos, -1)), reduce="amax", include_self=True
-            )
-            is_first_top1 = is_top1 & (pos == max_pos.gather(1, fid_bk))
-            u_no_top1 = torch.where(val_bk & ~is_first_top1, u_det, torch.tensor(float("-inf"), device=x_spec.device))
-            f_sec_u = neg_inf.scatter_reduce(1, fid_bk, u_no_top1, reduce="amax", include_self=True)
-            f_top2_gap = torch.where(
-                torch.isfinite(f_sec_u) & f_valid_bk,
-                (f_max_safe - f_sec_u).clamp_min(0.0),
-                torch.zeros_like(f_max_safe),
-            )
-
-            bag_max = f_max_u.max(dim=-1, keepdim=True).values
-            bag_max = torch.where(torch.isfinite(bag_max), bag_max, torch.zeros_like(bag_max))
-            f_stats = torch.stack([f_lse_u - bag_max, f_max_safe - bag_max, f_top2_gap], dim=-1)
-            f_stats = f_stats * f_valid_bk.unsqueeze(-1).float()
-
-            w_cand = exp_u / sum_exp.gather(1, fid_bk).clamp_min(1e-30)
+            bag_cnt_bk = val_bk.sum(dim=1, keepdim=True).float().clamp_min(1.0)
+            bag_mean_u = u_zero.sum(dim=1, keepdim=True) / bag_cnt_bk
+            f_stats = ((f_mean_u - bag_mean_u) * f_valid_bk.float()).unsqueeze(-1)
 
         h0_bk = h0.reshape(bk, n, d)
-        f_h = torch.zeros((bk, f_max, d), device=x_spec.device, dtype=h0.dtype)
-        f_h.scatter_add_(1, fid_bk.unsqueeze(-1).expand(-1, -1, d), h0_bk * w_cand.to(h0.dtype).unsqueeze(-1))
+        f_h = torch.zeros((bk, f_max, d), device=x_spec.device, dtype=torch.float32)
+        f_h.scatter_add_(1, fid_bk.unsqueeze(-1).expand(-1, -1, d), h0_bk.float())
+        f_h = (f_h / f_cnt_bk.clamp_min(1.0).unsqueeze(-1)).to(h0.dtype)
         f_tok = f_h + self.formula_stat_proj(f_stats.to(self.formula_stat_proj.weight.dtype))
 
         f_has_any = f_valid_bk.any(dim=1, keepdim=True)
@@ -962,6 +1023,79 @@ class FactorizedTabMSetRanker(nn.Module):
         spec_logits = u_f.scatter(2, topk_idx.unsqueeze(1).expand(b, k_ens, k_sel), u_iso_k)
         return spec_logits, u_f, n_formulas
 
+    def _compute_tau_spec(
+        self,
+        spec_logits: torch.Tensor,
+        valid: torch.Tensor,
+        raw_eng: torch.Tensor | None,
+        eng_valid: torch.Tensor | None,
+    ) -> torch.Tensor:
+        with torch.autocast(device_type=spec_logits.device.type, enabled=False):
+            spec_det = spec_logits.detach().float()
+            b, k_ens, n = spec_det.shape
+            if n == 0:
+                return torch.ones((b, 1, 1), device=spec_det.device, dtype=torch.float32)
+            val_b = valid.bool()
+            n_val = val_b.sum(dim=1)
+            has_any = n_val > 0
+            s_mean = spec_det.mean(dim=1).masked_fill(~val_b, float("-inf"))
+            k_cal = min(16, n)
+            top_val, top_idx = torch.topk(s_mean, k=k_cal, dim=1, sorted=True)
+            top_ok = val_b.gather(1, top_idx)
+            top_val_safe = torch.where(top_ok, top_val, torch.zeros_like(top_val))
+
+            s1 = top_val_safe[:, 0]
+            if k_cal >= 2:
+                top2_gap = torch.where(n_val >= 2, (s1 - top_val_safe[:, 1]).clamp_min(0.0), torch.zeros_like(s1))
+            else:
+                top2_gap = torch.zeros_like(s1)
+            if k_cal >= 5:
+                top5_gap = torch.where(n_val >= 5, (s1 - top_val_safe[:, 4]).clamp_min(0.0), torch.zeros_like(s1))
+            else:
+                top5_gap = torch.zeros_like(s1)
+            top_mean = top_val_safe.sum(dim=1) / top_ok.sum(dim=1).float().clamp_min(1.0)
+            top1_minus_mean = torch.where(has_any, s1 - top_mean, torch.zeros_like(s1))
+
+            spec_k = spec_det.gather(2, top_idx[:, None, :].expand(b, k_ens, k_cal))
+            spec_k_m = spec_k.masked_fill(~top_ok.unsqueeze(1), float("-inf"))
+            spec_k_safe = torch.where(has_any[:, None, None], spec_k_m, torch.zeros_like(spec_k_m))
+            p_k = torch.softmax(spec_k_safe, dim=-1)
+            p_k = torch.where(top_ok.unsqueeze(1), p_k, torch.zeros_like(p_k))
+            p_bar = p_k.mean(dim=1)
+            ent_bar = -(p_bar * torch.log(p_bar.clamp_min(1e-12))).sum(dim=-1)
+            top16_entropy = torch.where(has_any, ent_bar, torch.zeros_like(ent_bar))
+            ent_k = -(p_k * torch.log(p_k.clamp_min(1e-12))).sum(dim=-1)
+            top16_ens_mi = torch.where(
+                has_any, (top16_entropy - ent_k.mean(dim=1)).clamp_min(0.0), torch.zeros_like(ent_bar)
+            )
+            top1_ens_std = torch.where(
+                has_any, spec_k[:, :, 0].std(dim=1, unbiased=False), torch.zeros_like(s1)
+            )
+
+            base_stats = torch.stack(
+                [top2_gap, top5_gap, top1_minus_mean, top16_entropy, top16_ens_mi, top1_ens_std],
+                dim=-1,
+            )
+            if self.n_engines > 0:
+                if raw_eng is not None:
+                    top1_idx_e = top_idx[:, 0:1].unsqueeze(-1).expand(b, 1, self.n_engines)
+                    top1_eng = raw_eng.detach().float().gather(1, top1_idx_e).squeeze(1)
+                    if eng_valid is not None:
+                        top1_ok = eng_valid.bool().gather(1, top1_idx_e).squeeze(1) & torch.isfinite(top1_eng)
+                    else:
+                        top1_ok = torch.isfinite(top1_eng)
+                    top1_ok = top1_ok & has_any.unsqueeze(1)
+                    eng_safe = torch.where(top1_ok, top1_eng, self.eng_med)
+                    eng_feat = torch.asinh((eng_safe - self.eng_med) / self.eng_scale).clamp(-6.0, 6.0)
+                    eng_feat = torch.where(top1_ok, eng_feat, torch.zeros_like(eng_feat))
+                else:
+                    eng_feat = torch.zeros((b, self.n_engines), device=spec_det.device, dtype=torch.float32)
+                cal_in = torch.cat([base_stats, eng_feat], dim=-1)
+            else:
+                cal_in = base_stats
+            delta = self.cal_mlp(cal_in).clamp(-1.0, 1.0)
+            return torch.exp(delta).unsqueeze(-1)
+
     def forward(
         self,
         x_spec: torch.Tensor,
@@ -993,17 +1127,24 @@ class FactorizedTabMSetRanker(nn.Module):
         with torch.autocast(device_type=x_spec.device.type, enabled=False):
             spec_f = spec_logits.float()
             prior_f = prior_logits.float()
-            logits = spec_f + prior_f
+            tau_spec = self._compute_tau_spec(spec_f, valid, raw_eng, eng_valid)
+            spec_logits_cal = tau_spec * spec_f.detach()
+            logits = tau_spec.detach() * spec_f + prior_f
             sum_joint = _query_summary(logits, valid, n_formulas)
             sum_spec = _query_summary(spec_f, valid, n_formulas)
+            sum_spec_cal = _query_summary(spec_logits_cal, valid, n_formulas)
             null_logit = self.null_mlp(sum_joint).squeeze(-1).float()
             null_logit_spec = self.null_mlp_spec(sum_spec).squeeze(-1).float()
+            null_logit_spec_cal = self.null_mlp_spec_cal(sum_spec_cal).squeeze(-1).float()
         return {
             "logits": logits,
             "spec_logits": spec_f,
+            "spec_logits_cal": spec_logits_cal,
+            "tau_spec": tau_spec,
             "prior_logits": prior_f,
             "null_logit": null_logit,
             "null_logit_spec": null_logit_spec,
+            "null_logit_spec_cal": null_logit_spec_cal,
         }
 
 
@@ -1070,3 +1211,68 @@ def key_listwise_loss(
             w = sample_weight.float().clamp_min(0.0)
             return (per_bag_loss * w).sum() / w.sum().clamp_min(1e-12)
         return per_bag_loss.mean()
+
+
+def key_candidate_loss(
+    logits: torch.Tensor,
+    valid: torch.Tensor,
+    key_id: torch.Tensor,
+    is_true: torch.Tensor,
+    label_smoothing: float = 0.0,
+    k_max: int | None = None,
+    sample_weight: torch.Tensor | None = None,
+) -> torch.Tensor:
+    if not (0.0 <= label_smoothing < 1.0):
+        raise ValueError(f"label_smoothing must be in [0, 1), got {label_smoothing}")
+    with torch.autocast(device_type=logits.device.type, enabled=False):
+        b, k_ens, n = logits.shape
+        bk = b * k_ens
+        logits_f = logits.float()
+        val_b = valid.bool()
+        true_b = is_true.bool()
+
+        if k_max is None:
+            k_max = int(key_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
+        kid = key_id.clamp(0, k_max - 1)
+
+        key_cnt = torch.zeros((b, k_max), device=logits.device, dtype=torch.int64)
+        key_cnt.scatter_add_(1, kid, val_b.long())
+        key_valid = key_cnt > 0
+
+        key_true_cnt = torch.zeros((b, k_max), device=logits.device, dtype=torch.int64)
+        key_true_cnt.scatter_add_(1, kid, (val_b & true_b).long())
+        key_true = key_true_cnt > 0
+
+        logits_bk = logits_f.reshape(bk, n)
+        kid_bk = kid.unsqueeze(1).expand(b, k_ens, n).reshape(bk, n)
+        val_bk = val_b.unsqueeze(1).expand(b, k_ens, n).reshape(bk, n)
+        neg_inf = torch.full((bk, k_max), float("-inf"), device=logits.device, dtype=torch.float32)
+        logits_m = torch.where(val_bk, logits_bk, torch.tensor(float("-inf"), device=logits.device, dtype=torch.float32))
+        key_logits = neg_inf.scatter_reduce(1, kid_bk, logits_m, reduce="amax", include_self=True)
+
+        has_any_key = key_valid.any(dim=1)
+        key_valid_bk = key_valid.unsqueeze(1).expand(b, k_ens, k_max).reshape(bk, k_max)
+        has_any_bk = has_any_key.unsqueeze(1).expand(b, k_ens).reshape(bk, 1)
+        key_logits_m = key_logits.masked_fill(~key_valid_bk, float("-inf"))
+        key_logits_safe = torch.where(has_any_bk, key_logits_m, torch.zeros_like(key_logits_m))
+        log_probs = F.log_softmax(key_logits_safe, dim=-1)
+        safe_log_probs = torch.where(key_valid_bk, log_probs, torch.zeros_like(log_probs))
+
+        has_true = key_true.any(dim=1)
+        raw_target = key_true.float()
+        hard_target = raw_target / raw_target.sum(dim=1, keepdim=True).clamp_min(1.0)
+        if label_smoothing > 0.0:
+            n_cls = key_valid.sum(dim=1, keepdim=True).float().clamp_min(1.0)
+            unif = key_valid.float() / n_cls
+            target = (1.0 - label_smoothing) * hard_target + label_smoothing * unif
+        else:
+            target = hard_target
+
+        target_bk = target.unsqueeze(1).expand(b, k_ens, k_max).reshape(bk, k_max)
+        per_member_loss = -(target_bk * safe_log_probs).sum(dim=-1).reshape(b, k_ens)
+        per_bag_loss = per_member_loss.mean(dim=1)
+        w = has_true.float()
+        if sample_weight is not None:
+            w = w * sample_weight.float().clamp_min(0.0)
+            return (per_bag_loss * w).sum() / w.sum().clamp_min(1e-12)
+        return (per_bag_loss * w).sum() / w.sum().clamp_min(1.0)

@@ -22,10 +22,65 @@ from casmi.pipeline.crossfit.setrank import (
     FactorizedTabMSetRanker,
     FeaturePreprocessor,
     SetRankConfig,
+    key_candidate_loss,
     key_listwise_loss,
 )
 
 BLOCK_ROWS = lgb_baseline.BLOCK_ROWS
+_DROP_PRIOR_COLS = frozenset({"n_cands", "log1p_n_cands", "n_formulas", "log1p_n_formulas"})
+
+
+def _select_feature_cols(
+    feature_names: Sequence[str],
+    group_map: Mapping[str, str],
+) -> tuple[list[str], list[str]]:
+    spec_cols = [
+        c
+        for c in feature_names
+        if group_map[c] == "spectral" and not c.endswith("_fgap") and not c.endswith("_fmax_gap")
+    ]
+    prior_cols = [
+        c
+        for c in feature_names
+        if group_map[c] in ("prior", "shape") and c not in _DROP_PRIOR_COLS
+    ]
+    return spec_cols, prior_cols
+
+
+def _fit_engine_stats(
+    raw_eng: np.ndarray | None,
+    train_idx: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    if raw_eng is None or raw_eng.shape[1] == 0:
+        return None
+    sub = np.asarray(raw_eng[train_idx], dtype=np.float64)
+    n_eng = sub.shape[1]
+    med = np.zeros(n_eng, dtype=np.float32)
+    scale = np.ones(n_eng, dtype=np.float32)
+    for j in range(n_eng):
+        col = sub[:, j]
+        fin = col[np.isfinite(col)]
+        if fin.size == 0:
+            continue
+        q25, q50, q75 = np.quantile(fin, [0.25, 0.50, 0.75])
+        med[j] = np.float32(q50)
+        span = float(q75 - q25)
+        sd = float(np.std(fin))
+        raw_scale = max(span, sd)
+        scale[j] = np.float32(max(raw_scale, 1e-3) if raw_scale > 1e-8 else 1.0)
+    return med, scale
+
+
+def _panel_trained_mask(
+    outer_fit_mol: np.ndarray,
+    bag_mol: np.ndarray,
+    non_empty: np.ndarray,
+    n_mols: int,
+) -> np.ndarray:
+    panel_mol_mask = np.zeros(n_mols, dtype=bool)
+    if len(bag_mol) > 0:
+        panel_mol_mask[bag_mol[non_empty]] = True
+    return (outer_fit_mol & panel_mol_mask).copy()
 
 
 def _json_default(obj: object) -> object:
@@ -94,13 +149,19 @@ def _load_fps(panel_path: Path, fp_dir: Path | None, n_rows: int, use_tanimoto: 
     paths = _resolve_fp_paths(panel_path, fp_dir)
     if paths is None:
         return None, None
-    u8 = np.asarray(np.load(paths[0], mmap_mode="r"), dtype=np.uint8)
-    pop = np.asarray(np.load(paths[1], mmap_mode="r"), dtype=np.int16)
+    u8_raw = np.load(paths[0], mmap_mode="r")
+    pop_raw = np.load(paths[1], mmap_mode="r")
+    u8 = u8_raw if u8_raw.dtype == np.uint8 else np.asarray(u8_raw, dtype=np.uint8)
+    pop = pop_raw if pop_raw.dtype == np.int16 else np.asarray(pop_raw, dtype=np.int16)
     if u8.ndim != 2 or u8.shape[0] != n_rows:
         raise ValueError(f"{paths[0]} shape {u8.shape} does not match panel height {n_rows}")
     if pop.ndim != 1 or pop.shape[0] != n_rows:
         raise ValueError(f"{paths[1]} shape {pop.shape} does not match panel height {n_rows}")
-    return np.ascontiguousarray(u8), np.ascontiguousarray(pop)
+    if not u8.flags["C_CONTIGUOUS"]:
+        u8 = np.ascontiguousarray(u8)
+    if not pop.flags["C_CONTIGUOUS"]:
+        pop = np.ascontiguousarray(pop)
+    return u8, pop
 
 
 def _engine_group_name(col: str) -> str:
@@ -193,9 +254,18 @@ def _build_derived_spec(
             s_raw.append(s_idx[c])
             s_gap.append(s_idx[f"{c}_gap"])
             s_pct.append(s_idx[f"{c}_pct"])
-            s_fgap.append(s_idx[f"{c}_fgap"])
-            s_fmg.append(s_idx[f"{c}_fmax_gap"])
-            s_fm.append(s_idx[f"{c}_fmean"])
+            if f"{c}_fgap" in s_idx:
+                s_fgap.append(s_idx[f"{c}_fgap"])
+            if f"{c}_fmax_gap" in s_idx:
+                s_fmg.append(s_idx[f"{c}_fmax_gap"])
+            if f"{c}_fmean" in s_idx:
+                s_fm.append(s_idx[f"{c}_fmean"])
+    if len(s_fgap) != len(s_raw):
+        s_fgap = []
+    if len(s_fmg) != len(s_raw):
+        s_fmg = []
+    if len(s_fm) != len(s_raw):
+        s_fm = []
 
     p_raw, p_gap, p_pct, p_fgap, p_fmg = [], [], [], [], []
     for c in schema.prior_cols:
@@ -203,8 +273,14 @@ def _build_derived_spec(
             p_raw.append(p_idx[c])
             p_gap.append(p_idx[f"{c}_gap"])
             p_pct.append(p_idx[f"{c}_pct"])
-            p_fgap.append(p_idx[f"{c}_fgap"])
-            p_fmg.append(p_idx[f"{c}_fmax_gap"])
+            if f"{c}_fgap" in p_idx:
+                p_fgap.append(p_idx[f"{c}_fgap"])
+            if f"{c}_fmax_gap" in p_idx:
+                p_fmg.append(p_idx[f"{c}_fmax_gap"])
+    if len(p_fgap) != len(p_raw):
+        p_fgap = []
+    if len(p_fmg) != len(p_raw):
+        p_fmg = []
 
     np_in_prior = tuple(p_idx[c] for c in schema.np_flag_cols if c in p_idx)
     np_clear_num = tuple(p_idx[c] for c in schema.np_clear_cols if c in p_idx and c not in cat_set)
@@ -265,8 +341,8 @@ def _recompute_block_derived_gpu(
     raw_idx: torch.Tensor,
     gap_idx: torch.Tensor,
     pct_idx: torch.Tensor,
-    fgap_idx: torch.Tensor,
-    fmax_gap_idx: torch.Tensor,
+    fgap_idx: torch.Tensor | None,
+    fmax_gap_idx: torch.Tensor | None,
     fmean_idx: torch.Tensor | None,
 ) -> torch.Tensor:
     if raw_idx.numel() == 0:
@@ -301,21 +377,28 @@ def _recompute_block_derived_gpu(
     bag_len = valid.sum(dim=1, keepdim=True).unsqueeze(-1).float().clamp_min(1.0)
     pct = torch.where(ok, ranks / bag_len, nan_v)
 
-    fid_exp = fid.unsqueeze(-1).expand(b, n, m)
-    fmax_buf = torch.full((b, f_max, m), float("-inf"), device=x.device, dtype=torch.float32)
-    fmax_buf = fmax_buf.scatter_reduce(1, fid_exp, raw_neg, reduce="amax", include_self=True)
-    fmax_row = fmax_buf.gather(1, fid_exp)
-    fmax_ok = torch.isfinite(fmax_row)
-    fgap = torch.where(ok & fmax_ok, raw - fmax_row, nan_v)
-    fmax_gap = torch.where(val_3d & fmax_ok & bmax_ok, fmax_row - bmax, nan_v)
+    has_fgap = fgap_idx is not None and fgap_idx.numel() > 0
+    has_fmax_gap = fmax_gap_idx is not None and fmax_gap_idx.numel() > 0
+    has_fmean = fmean_idx is not None and fmean_idx.numel() > 0
+    fid_exp = fid.unsqueeze(-1).expand(b, n, m) if (has_fgap or has_fmax_gap or has_fmean) else None
 
     out = x.clone()
     out.index_copy_(2, gap_idx, gap)
     out.index_copy_(2, pct_idx, pct)
-    out.index_copy_(2, fgap_idx, fgap)
-    out.index_copy_(2, fmax_gap_idx, fmax_gap)
 
-    if fmean_idx is not None and fmean_idx.numel() > 0:
+    if (has_fgap or has_fmax_gap) and fid_exp is not None:
+        fmax_buf = torch.full((b, f_max, m), float("-inf"), device=x.device, dtype=torch.float32)
+        fmax_buf = fmax_buf.scatter_reduce(1, fid_exp, raw_neg, reduce="amax", include_self=True)
+        fmax_row = fmax_buf.gather(1, fid_exp)
+        fmax_ok = torch.isfinite(fmax_row)
+        if has_fgap and fgap_idx is not None:
+            fgap = torch.where(ok & fmax_ok, raw - fmax_row, nan_v)
+            out.index_copy_(2, fgap_idx, fgap)
+        if has_fmax_gap and fmax_gap_idx is not None:
+            fmax_gap = torch.where(val_3d & fmax_ok & bmax_ok, fmax_row - bmax, nan_v)
+            out.index_copy_(2, fmax_gap_idx, fmax_gap)
+
+    if has_fmean and fmean_idx is not None and fid_exp is not None:
         fsum = torch.zeros((b, f_max, m), device=x.device, dtype=torch.float32)
         fsum.scatter_add_(1, fid_exp, torch.where(ok, raw, torch.zeros_like(raw)))
         fcnt = torch.zeros((b, f_max, m), device=x.device, dtype=torch.float32)
@@ -791,9 +874,9 @@ def _predict_batches(
                 f_max=batch.f_max,
             )
         oof_b = out["logits"].mean(dim=1).float().cpu().numpy()
-        zp_b = out["spec_logits"].mean(dim=1).float().cpu().numpy()
+        zp_b = (out["tau_spec"] * out["spec_logits"]).mean(dim=1).float().cpu().numpy()
         nl_b = out["null_logit"].mean(dim=1).float().cpu().numpy()
-        nls_b = out["null_logit_spec"].mean(dim=1).float().cpu().numpy()
+        nls_b = out["null_logit_spec_cal"].mean(dim=1).float().cpu().numpy()
         for idx_i, (bi, length) in enumerate(zip(batch.bag_indices.tolist(), batch.lengths.tolist(), strict=True)):
             s, e = int(starts[bi]), int(ends[bi])
             oof_row[s:e] = oof_b[idx_i, :length]
@@ -892,6 +975,7 @@ def _train_model(
     epochs: int,
     seed: int,
     *,
+    engine_stats: tuple[np.ndarray, np.ndarray] | None = None,
     val_batches: Sequence[BatchTensors] | None = None,
     val_bag_indices: np.ndarray | None = None,
     starts: np.ndarray | None = None,
@@ -911,6 +995,8 @@ def _train_model(
         spec_preprocessor=spec_prep,
         prior_preprocessor=prior_prep,
     ).to(device)
+    if engine_stats is not None:
+        model.set_engine_stats(engine_stats[0], engine_stats[1])
     ema_model = copy.deepcopy(model).to(device)
     ema_model.eval()
     for p in ema_model.parameters():
@@ -982,7 +1068,29 @@ def _train_model(
                 label_smoothing=cfg.label_smoothing,
                 k_max=k_max,
             )
-            loss = loss_joint + cfg.zp_loss_weight * loss_zp
+            loss_cal = key_listwise_loss(
+                out["spec_logits_cal"],
+                out["null_logit_spec_cal"],
+                val_m,
+                batch.key_id,
+                tr_m,
+                label_smoothing=0.0,
+                k_max=k_max,
+            )
+            loss_prior = key_candidate_loss(
+                out["prior_logits"],
+                val_m,
+                batch.key_id,
+                tr_m,
+                label_smoothing=cfg.label_smoothing,
+                k_max=k_max,
+            )
+            loss = (
+                loss_joint
+                + cfg.zp_loss_weight * loss_zp
+                + cfg.cal_loss_weight * loss_cal
+                + cfg.prior_loss_weight * loss_prior
+            )
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
             opt.step()
@@ -1413,8 +1521,7 @@ def run(args: argparse.Namespace) -> int:
         raise ValueError(f"requested folds {target_folds} must be a non-empty subset of {all_folds}")
 
     _, feature_names, group_map = lgb_baseline.build_features(work.head(0), schema)
-    spec_cols = [c for c in feature_names if group_map[c] == "spectral"]
-    prior_cols = [c for c in feature_names if group_map[c] in ("prior", "shape")]
+    spec_cols, prior_cols = _select_feature_cols(feature_names, group_map)
     if not spec_cols or not prior_cols:
         raise ValueError("both spectral and prior feature blocks must be non-empty")
     spec_idx = [feature_names.index(c) for c in spec_cols]
@@ -1535,6 +1642,7 @@ def run(args: argparse.Namespace) -> int:
                 in_train_idx = in_train_idx[:: max(1, len(in_train_idx) // 400_000)]
             in_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xs[in_train_idx])
             in_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xp[in_train_idx])
+            in_eng_stats = _fit_engine_stats(raw_eng, in_train_idx)
 
             in_train_batches = _build_bucketed_batches(
                 in_train_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
@@ -1561,6 +1669,7 @@ def run(args: argparse.Namespace) -> int:
                 use_compile,
                 epochs=cfg.epochs,
                 seed=cfg.seed + 1000 * k + 1,
+                engine_stats=in_eng_stats,
                 val_batches=in_val_batches,
                 val_bag_indices=inner_val_bags,
                 starts=starts,
@@ -1601,6 +1710,7 @@ def run(args: argparse.Namespace) -> int:
             out_train_idx = out_train_idx[:: max(1, len(out_train_idx) // 400_000)]
         out_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xs[out_train_idx])
         out_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xp[out_train_idx])
+        out_eng_stats = _fit_engine_stats(raw_eng, out_train_idx)
 
         out_train_batches = _build_bucketed_batches(
             out_train_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
@@ -1623,6 +1733,7 @@ def run(args: argparse.Namespace) -> int:
             use_compile,
             epochs=fold_epochs[k],
             seed=cfg.seed + 1000 * k + 2,
+            engine_stats=out_eng_stats,
         )
         del out_train_batches
         gc.collect()
@@ -1640,11 +1751,14 @@ def run(args: argparse.Namespace) -> int:
             "monotone_prior_idx": list(monotone_prior_idx),
             "spec_preprocessor": out_spec_prep.state_dict(),
             "prior_preprocessor": out_prior_prep.state_dict(),
+            "engine_stats": None
+            if out_eng_stats is None
+            else {"med": out_eng_stats[0].tolist(), "scale": out_eng_stats[1].tolist()},
             "cat_categories": outer_cats,
             "model_state_dict": {name: t.detach().cpu() for name, t in ema_model.state_dict().items()},
         }
         torch.save(ckpt, out_dir / f"fold{k}.pt")
-        component_trained[k] = outer_fit_mol.copy()
+        component_trained[k] = _panel_trained_mask(outer_fit_mol, bag_mol, non_empty, len(mol_ids))
 
         eval_bags = np.flatnonzero(non_empty & (bag_fold == k))
         if len(eval_bags) > 0:
@@ -1692,9 +1806,16 @@ def run(args: argparse.Namespace) -> int:
                 f"oof_rr={fold_rr:.4f} zp_rr={fold_zp:.4f} wall={time.time() - fk_t0:.1f}s",
                 flush=True,
             )
+            del eval_batches, eval_df, eval_fp_u8, eval_fp_pop
 
         if args.zeroshot_panel is not None:
             fold_models_cpu[k] = ema_model.cpu()
+        del ema_model
+        if text_cats:
+            del out_xs, out_xp
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
     oof_bags = _reduce_by_fold(work, row_fold, oof_scores, oof_null_row, fold_temps, schema)
     zp_bags = _reduce_by_fold(work, row_fold, zp_scores, zp_null_row, fold_temps, schema)
@@ -1774,6 +1895,22 @@ def run(args: argparse.Namespace) -> int:
     }
 
     if args.zeroshot_panel is not None:
+        del (
+            _fit_enums,
+            _get_features,
+            work,
+            cached_x_spec,
+            cached_x_prior,
+            fp_u8,
+            fp_pop,
+            raw_eng,
+            eval_base,
+            oof_bags,
+            zp_bags,
+            swap_bags,
+            swap_ppm_bags,
+        )
+        gc.collect()
         zs_meta = _evaluate_zeroshot(
             args,
             schema,
