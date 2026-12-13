@@ -4,6 +4,8 @@ import argparse
 import copy
 import json
 import math
+import os
+import tempfile
 import time
 from functools import partial
 from pathlib import Path
@@ -255,9 +257,16 @@ def export_deploy(out: Path, arm: str = "np78", dest: Path | None = None) -> Pat
         "prior_names": prior_names,
     }
     target = dest or (out / f"deploy_{arm}.pt")
-    tmp = target.with_suffix(".tmp")
-    torch.save(payload, tmp)
-    tmp.replace(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        torch.save(payload, tmp)
+        os.replace(tmp, target)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
     return target
 
 
@@ -313,5 +322,6 @@ if __name__ == "__main__":
     elif args.mode == "judge":
         judged(args)
     else:
-        dest = export_deploy(RUNS / args.run / f"fold{args.fold}", arm=args.arm, dest=args.out)
+        subdir = "all" if args.fold < 0 else f"fold{args.fold}"
+        dest = export_deploy(RUNS / args.run / subdir, arm=args.arm, dest=args.out)
         print(json.dumps({"exported": str(dest), "arm": args.arm}))

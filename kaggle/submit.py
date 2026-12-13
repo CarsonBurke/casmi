@@ -5,6 +5,7 @@ import contextlib
 import csv
 import hashlib
 import json
+import keyword
 import os
 import shutil
 import signal
@@ -39,8 +40,11 @@ def verify_bundle(bundle: Path) -> dict:
     if manifest.get("schema") != SCHEMA:
         raise ValueError(f"unsupported release schema: {manifest.get('schema')}")
     serve = manifest.get("serve") or {}
-    if not serve.get("entrypoint"):
-        raise ValueError("manifest missing serve.entrypoint")
+    entry = serve.get("entrypoint")
+    if not isinstance(entry, str) or not entry or not all(
+        part.isidentifier() and not keyword.iskeyword(part) for part in entry.split(".")
+    ):
+        raise ValueError(f"manifest has invalid serve.entrypoint: {entry!r}")
     files = manifest.get("files") or {}
     for rel, spec in files.items():
         path = bundle / rel
@@ -55,7 +59,22 @@ def verify_bundle(bundle: Path) -> dict:
 def _find_unique(root: Path, filename: str) -> Path:
     if (root / filename).is_file():
         return root / filename
-    hits = sorted({p.resolve() for p in root.rglob(filename) if p.is_file()})
+    found: dict[Path, Path] = {}
+    if root.is_dir():
+        seen_dirs: set[tuple[int, int]] = set()
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            st = os.stat(dirpath)
+            key = (st.st_dev, st.st_ino)
+            if key in seen_dirs:
+                dirnames.clear()
+                continue
+            seen_dirs.add(key)
+            dirnames.sort()
+            if filename in filenames:
+                p = Path(dirpath) / filename
+                if p.is_file():
+                    found.setdefault(p.resolve(), p)
+    hits = list(found.values())
     if len(hits) != 1:
         raise FileNotFoundError(f"expected 1 {filename} under {root}, found {len(hits)}")
     return hits[0]

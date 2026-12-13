@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import keyword
 import shutil
 import subprocess
 import tarfile
@@ -62,8 +63,13 @@ def stage_release(
     repo: Path = ROOT,
     live_tree: bool = False,
 ) -> dict:
-    if not entrypoint or not all(part.isidentifier() for part in entrypoint.split(".")):
+    parts = entrypoint.split(".")
+    if not entrypoint or not all(part.isidentifier() and not keyword.iskeyword(part) for part in parts):
         raise ValueError(f"invalid dotted module entrypoint: {entrypoint!r}")
+    if parts[0] == "casmi":
+        rel_mod = repo / "src" / Path(*parts)
+        if not (rel_mod.with_suffix(".py").is_file() or (rel_mod / "__init__.py").is_file()):
+            raise FileNotFoundError(f"entrypoint module not found under {repo / 'src'}: {entrypoint!r}")
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

@@ -145,7 +145,7 @@ def _dedup_top_k(smiles_iter, k: int = MAX_RANK) -> list[str]:
 
 
 def _find_unique(roots: list[Path], predicate, label: str) -> Path:
-    hits: list[Path] = []
+    found: dict[Path, Path] = {}
     for root in roots:
         if not root.is_dir():
             continue
@@ -162,8 +162,8 @@ def _find_unique(roots: list[Path], predicate, label: str) -> Path:
             for name in sorted(filenames):
                 p = base / name
                 if predicate(p):
-                    hits.append(p)
-    unique = list(dict.fromkeys(p.resolve() for p in hits))
+                    found.setdefault(p.resolve(), p)
+    unique = list(found.values())
     if len(unique) != 1:
         raise FileNotFoundError(f"expected 1 {label} under {roots}, found {len(unique)}: {unique[:5]}")
     return unique[0]
