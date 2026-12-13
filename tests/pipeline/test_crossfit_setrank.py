@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pytest
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -20,7 +21,6 @@ from casmi.pipeline.crossfit.setrank import (
     HybridPLEEncoder,
     PriorTower,
     SetRankConfig,
-    _PosTabMLinear,
     key_candidate_loss,
     key_listwise_loss,
     pairwise_tanimoto_gpu,
@@ -83,7 +83,7 @@ def test_strict_additive_factorization_and_prior_budget() -> None:
     with torch.no_grad():
         nn.init.normal_(model.formula_head.weight, std=0.2)
         nn.init.normal_(model.iso_head.weight, std=0.2)
-        nn.init.normal_(model.prior_tower.out_head.weight, mean=-2.0, std=0.5)
+        nn.init.normal_(model.prior_tower.out_head.weight, std=0.2)
     model.eval()
 
     b, n = 3, 14
@@ -128,15 +128,26 @@ def test_strict_additive_factorization_and_prior_budget() -> None:
     assert out_a["null_logit"].shape == (b, cfg.k_ens)
     assert out_a["null_logit_spec"].shape == (b, cfg.k_ens)
 
+    default_cfg = SetRankConfig()
+    assert default_cfg.d_prior == 48
+    assert default_cfg.d_prior_embed == 4
+    assert default_cfg.prior_dropout == 0.20
+    assert default_cfg.prior_col_dropout == 0.15
+    assert default_cfg.prior_weight_decay == 0.03
+    assert default_cfg.prior_loss_weight == 0.15
+    assert default_cfg.mono_penalty == 0.5
+    with pytest.raises(ValueError):
+        SetRankConfig(mono_penalty=-0.1)
+
     large_prior = PriorTower(
         n_prior=50,
         n_bins=20,
         d_prior=48,
-        dropout=0.25,
+        dropout=0.20,
         monotone_prior_idx=tuple(range(15)),
         monotone_all_idx=tuple(range(30)),
         k_ens=8,
-        d_embed=2,
+        d_embed=4,
         col_dropout=0.15,
     )
     assert sum(p.numel() for p in large_prior.parameters()) < 60_000
@@ -591,9 +602,8 @@ def test_prior_tower_ood_bounded_and_col_dropout() -> None:
         col_dropout=0.25,
     )
     with torch.no_grad():
-        nn.init.normal_(tower.out_head.weight, mean=-2.0, std=0.5)
-        assert tower.free_film is not None
-        nn.init.normal_(tower.free_film[-1].weight, std=0.2)
+        nn.init.normal_(tower.out_head.weight, std=0.2)
+        nn.init.normal_(tower.film[-1].weight, std=0.2)
 
     x_mod = torch.full((2, 5, 6), 1e3)
     x_huge = torch.full((2, 5, 6), 1e6)
@@ -678,142 +688,155 @@ def test_tier1a_formula_pooling_mf_invariance() -> None:
     assert abs(mean_f0 - mean_f1) < 0.10
 
 
-def test_prior_tower_strict_partial_monotonicity_and_interaction() -> None:
+def test_prior_tower_soft_monotonicity_penalty_and_grad_flow() -> None:
     torch.manual_seed(83)
     rng = np.random.default_rng(83)
     n_prior = 6
     x_fit = rng.normal(0.0, 1.0, size=(300, n_prior))
     pp = FeaturePreprocessor(n_bins=12).fit(x_fit)
-    mono_prior_idx = (0, 1)
-    mono_all_idx = (0, 1, 2, 3)
-    free_idx = (4, 5)
     tower = PriorTower(
         n_prior=n_prior,
         n_bins=12,
-        d_prior=24,
-        dropout=0.0,
-        monotone_prior_idx=mono_prior_idx,
-        monotone_all_idx=mono_all_idx,
-        preprocessor=pp,
+        d_prior=32,
+        dropout=0.20,
+        monotone_prior_idx=(0, 1),
+        monotone_all_idx=(0, 1, 2, 3),
         k_ens=4,
-        d_embed=2,
-        col_dropout=0.0,
+        d_embed=4,
+        col_dropout=0.20,
+        preprocessor=pp,
     )
-    opt = torch.optim.Adam(tower.parameters(), lr=5e-2)
-    for _ in range(40):
+
+    x_check = torch.randn(6, 16, n_prior)
+    m_check = torch.rand(6, 16, n_prior) < 0.1
+    valid_check = torch.ones(6, 16, dtype=torch.bool)
+    valid_check[0, 12:] = False
+    delta_check = torch.full((6, 16), 1.5)
+
+    tower.eval()
+    with torch.no_grad():
+        base_eval = tower(x_check, m_check)
+        pen_init_eval = tower.monotonicity_penalty(x_check, m_check, valid_check, base_eval, 0, delta_check)
+    assert float(pen_init_eval.item()) == 0.0
+
+    tower.train()
+    base_tr = tower(x_check, m_check)
+    pen_init_tr = tower.monotonicity_penalty(x_check, m_check, valid_check, base_tr, 0, delta_check)
+    assert float(pen_init_tr.item()) == 0.0
+
+    opt = torch.optim.Adam(tower.parameters(), lr=2e-2)
+    for _ in range(35):
         opt.zero_grad(set_to_none=True)
-        xb = torch.randn(8, 12, n_prior)
-        mb = torch.rand(8, 12, n_prior) < 0.1
+        xb = torch.randn(8, 16, n_prior)
+        mb = torch.zeros(8, 16, n_prior, dtype=torch.bool)
         yb = tower(xb, mb)
         target = (
-            3.0 * torch.sigmoid(2.0 * xb[..., 2]) * torch.sigmoid(2.0 * xb[..., 4])
-            + 1.5 * torch.sigmoid(2.0 * xb[..., 0])
-            - 2.0 * xb[..., 3]
-            - 2.0 * xb[..., 5]
+            -3.0 * torch.tanh(xb[..., 0])
+            + 2.5 * torch.tanh(xb[..., 2]) * torch.tanh(xb[..., 4])
         ).unsqueeze(1).expand_as(yb)
         ((yb - target) ** 2).mean().backward()
         opt.step()
 
     tower.eval()
-    x_eval = torch.randn(5, 16, n_prior) * 1.2
-    m_eval = torch.rand(5, 16, n_prior) < 0.15
     with torch.no_grad():
-        for m in mono_all_idx:
-            m_clean = m_eval.clone()
-            m_clean[..., m] = False
-            y0 = tower(x_eval, m_clean)
-            for delta in (0.1, 0.75, 2.5):
-                x1 = x_eval.clone()
-                x1[..., m] = x1[..., m] + delta
-                y1 = tower(x1, m_clean)
-                diff = y1 - y0
-                assert torch.all(diff >= -1e-5), f"monotonicity violated on feature {m}, min diff {diff.min().item()}"
+        base_inv = tower(x_check, m_check)
+        pen_before = float(
+            tower.monotonicity_penalty(x_check, m_check, valid_check, base_inv, 0, delta_check).item()
+        )
+    assert pen_before > 0.1
 
-        seen_pos = False
-        seen_neg = False
-        for f_col in free_idx:
-            m_clean = m_eval.clone()
-            m_clean[..., f_col] = False
-            y0 = tower(x_eval, m_clean)
-            x1 = x_eval.clone()
-            x1[..., f_col] = x1[..., f_col] + 1.5
-            y1 = tower(x1, m_clean)
-            diff = y1 - y0
-            if float(diff.max().item()) > 1e-2:
-                seen_pos = True
-            if float(diff.min().item()) < -1e-2:
-                seen_neg = True
-        assert seen_pos and seen_neg
+    tower.train()
+    opt.zero_grad(set_to_none=True)
+    y_grad = tower(x_check, m_check)
+    pen_grad = tower.monotonicity_penalty(x_check, m_check, valid_check, y_grad, 0, delta_check)
+    (y_grad.square().mean() * 0.01 + 0.5 * pen_grad).backward()
+    assert tower.ple_weight.grad is not None
+    assert tower.block1.w_gv.weight.grad is not None
+    assert tower.block1.w_out.weight.grad is not None
+    assert float(tower.ple_weight.grad.norm().item()) > 1e-4
+    assert float(tower.block1.w_gv.weight.grad.norm().item()) > 1e-4
+    assert float(tower.block1.w_out.weight.grad.norm().item()) > 1e-4
 
-        m_zero = torch.zeros_like(m_eval)
-        x_00 = x_eval.clone()
-        x_10 = x_eval.clone()
-        x_01 = x_eval.clone()
-        x_11 = x_eval.clone()
-        x_10[..., 2] = x_10[..., 2] + 2.0
-        x_01[..., 4] = x_01[..., 4] + 2.0
-        x_11[..., 2] = x_11[..., 2] + 2.0
-        x_11[..., 4] = x_11[..., 4] + 2.0
+    for _ in range(40):
+        opt.zero_grad(set_to_none=True)
+        yb = tower(x_check, m_check)
+        pen_step = tower.monotonicity_penalty(x_check, m_check, valid_check, yb, 0, delta_check)
+        pen_step.backward()
+        opt.step()
+
+    tower.eval()
+    with torch.no_grad():
+        base_after = tower(x_check, m_check)
+        pen_after = float(
+            tower.monotonicity_penalty(x_check, m_check, valid_check, base_after, 0, delta_check).item()
+        )
+    assert pen_after < 0.1 * pen_before
+
+    m_zero = torch.zeros_like(m_check)
+    x_00 = x_check.clone()
+    x_10 = x_check.clone()
+    x_01 = x_check.clone()
+    x_11 = x_check.clone()
+    x_10[..., 2] = x_10[..., 2] + 2.0
+    x_01[..., 4] = x_01[..., 4] + 2.0
+    x_11[..., 2] = x_11[..., 2] + 2.0
+    x_11[..., 4] = x_11[..., 4] + 2.0
+    with torch.no_grad():
         mixed = tower(x_11, m_zero) - tower(x_10, m_zero) - tower(x_01, m_zero) + tower(x_00, m_zero)
-        assert float(mixed.abs().max().item()) > 1e-2
+    assert float(mixed.abs().max().item()) > 1e-2
 
 
-def test_prior_tower_edge_cases_mono_only_and_free_only() -> None:
+def test_prior_tower_edge_cases_no_mono_and_all_mono() -> None:
     torch.manual_seed(89)
     rng = np.random.default_rng(89)
     pp = FeaturePreprocessor(n_bins=10).fit(rng.normal(size=(120, 4)))
 
-    free_only = PriorTower(
+    no_mono = PriorTower(
         n_prior=4,
         n_bins=10,
         d_prior=16,
         dropout=0.1,
         monotone_prior_idx=(),
         monotone_all_idx=(),
-        preprocessor=pp,
         k_ens=4,
-        d_embed=2,
+        d_embed=4,
         col_dropout=0.15,
+        preprocessor=pp,
     )
-    assert free_only.mono_ple_w is None and free_only.mono_proj1 is None
-    assert free_only.free_proj1 is not None
+    assert no_mono.w_mono is None and no_mono.w_mono_tail is None
+    with torch.no_grad():
+        nn.init.normal_(no_mono.out_head.weight, std=0.2)
     x = torch.randn(3, 8, 4)
     m = torch.zeros(3, 8, 4, dtype=torch.bool)
-    y_free = free_only(x, m)
+    y_free = no_mono(x, m)
     assert y_free.shape == (3, 4, 8)
     assert torch.isfinite(y_free).all()
     y_free.square().mean().backward()
-    for name, p in free_only.named_parameters():
+    for name, p in no_mono.named_parameters():
         assert p.grad is not None and torch.isfinite(p.grad).all(), name
 
-    mono_only = PriorTower(
+    all_mono = PriorTower(
         n_prior=4,
         n_bins=10,
         d_prior=16,
         dropout=0.1,
         monotone_prior_idx=(0, 1),
         monotone_all_idx=(0, 1, 2, 3),
-        preprocessor=pp,
         k_ens=4,
-        d_embed=2,
+        d_embed=4,
         col_dropout=0.15,
+        preprocessor=pp,
     )
-    assert mono_only.free_ple_w is None and mono_only.free_proj1 is None and mono_only.free_proj2 is None
-    opt = torch.optim.Adam(mono_only.parameters(), lr=5e-2)
-    for _ in range(8):
-        opt.zero_grad(set_to_none=True)
-        xb = torch.randn(3, 8, 4)
-        yb = mono_only(xb, m)
-        ((yb - torch.randn_like(yb)) ** 2).mean().backward()
-        opt.step()
-    mono_only.eval()
-    with torch.no_grad():
-        y0 = mono_only(x, m)
-        for col in range(4):
-            x1 = x.clone()
-            x1[..., col] = x1[..., col] + 1.2
-            diff = mono_only(x1, m) - y0
-            assert torch.all(diff >= -1e-5)
+    x_nan = x.clone()
+    x_nan[0, 0, 2] = float("nan")
+    valid_none = torch.zeros(3, 8, dtype=torch.bool)
+    delta = torch.ones(3, 8)
+    y_m = all_mono(x_nan, m)
+    pen_empty = all_mono.monotonicity_penalty(x_nan, m, valid_none, y_m, 2, delta)
+    assert float(pen_empty.item()) == 0.0
+    (y_m.square().mean() + pen_empty).backward()
+    for name, p in all_mono.named_parameters():
+        assert p.grad is not None and torch.isfinite(p.grad).all(), name
 
 
 def test_prior_aux_logits_scale_decoupling() -> None:
@@ -891,7 +914,7 @@ def test_parameter_groups_mono_no_decay() -> None:
         k_ens=4,
         d_prior=16,
         weight_decay=0.05,
-        prior_weight_decay=0.05,
+        prior_weight_decay=0.03,
     )
     model = FactorizedTabMSetRanker(
         n_spec=5,
@@ -907,21 +930,20 @@ def test_parameter_groups_mono_no_decay() -> None:
             wd_by_id[id(p)] = float(g["weight_decay"])
 
     pt = model.prior_tower
-    assert pt.w_mono is not None and pt.w_mono_tail is not None and pt.mono_ple_w is not None
+    assert pt.w_mono is not None and pt.w_mono_tail is not None
     assert wd_by_id[id(pt.w_mono)] == 0.0
     assert wd_by_id[id(pt.w_mono_tail)] == 0.0
-    assert wd_by_id[id(pt.mono_ple_w)] == 0.0
     assert wd_by_id[id(model.log_prior_aux_scale)] == 0.0
-    for mod in pt.modules():
-        if isinstance(mod, _PosTabMLinear):
-            for p in mod.parameters(recurse=False):
-                assert wd_by_id[id(p)] == 0.0
-    assert pt.free_ple_w is not None and pt.free_in_proj is not None
-    assert pt.free_proj1 is not None and pt.free_proj2 is not None
-    assert wd_by_id[id(pt.free_ple_w)] == cfg.prior_weight_decay
-    assert wd_by_id[id(pt.free_in_proj.weight)] == cfg.prior_weight_decay
-    assert wd_by_id[id(pt.free_proj1.weight)] == cfg.prior_weight_decay
-    assert wd_by_id[id(pt.free_proj2.weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(pt.in_proj.bias)] == 0.0
+    assert wd_by_id[id(pt.out_norm.weight)] == 0.0
+    assert pt.out_head.bias is not None
+    assert wd_by_id[id(pt.out_head.bias)] == 0.0
+    assert wd_by_id[id(pt.ple_weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(pt.in_proj.weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(pt.block1.w_gv.weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(pt.block1.w_out.weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(pt.block2.w_gv.weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(pt.out_head.weight)] == cfg.prior_weight_decay
     assert wd_by_id[id(model.spec_encoder.proj.weight)] == cfg.weight_decay
 
 

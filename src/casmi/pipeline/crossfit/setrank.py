@@ -28,21 +28,22 @@ class SetRankConfig:
     top_k: int = 128
     k_ens: int = 8
     d_prior: int = 48
-    d_prior_embed: int = 2
+    d_prior_embed: int = 4
     dropout: float = 0.15
-    prior_dropout: float = 0.25
+    prior_dropout: float = 0.20
     prior_col_dropout: float = 0.15
     engine_dropout: float = 0.15
     rival_keep_min: float = 0.60
     withhold_prob: float = 0.10
     non_np_share: float = 0.22
     zp_loss_weight: float = 0.50
-    prior_loss_weight: float = 0.10
+    prior_loss_weight: float = 0.15
+    mono_penalty: float = 0.5
     label_smoothing: float = 0.02
     use_tanimoto: bool = True
     lr: float = 1e-3
     weight_decay: float = 0.05
-    prior_weight_decay: float = 0.05
+    prior_weight_decay: float = 0.03
     ema_decay: float = 0.995
     epochs: int = 30
     batch_size: int = 32
@@ -72,6 +73,7 @@ class SetRankConfig:
         if (
             self.zp_loss_weight < 0.0
             or self.prior_loss_weight < 0.0
+            or not (0.0 <= self.mono_penalty < float("inf"))
             or not (0.0 <= self.label_smoothing < 1.0)
         ):
             raise ValueError("loss weights must be >= 0 and label_smoothing in [0, 1)")
@@ -425,40 +427,6 @@ class TabMLinear(nn.Module):
         return y
 
 
-class _PosTabMLinear(nn.Module):
-    def __init__(
-        self,
-        in_features: int,
-        out_features: int,
-        k_ens: int,
-        init_raw: float = -3.0,
-        bias: bool = True,
-    ) -> None:
-        super().__init__()
-        self.in_features = in_features
-        self.out_features = out_features
-        self.k_ens = k_ens
-        self.weight = nn.Parameter(torch.empty(out_features, in_features))
-        self.r = nn.Parameter(torch.empty(k_ens, in_features))
-        self.s = nn.Parameter(torch.empty(k_ens, out_features))
-        self.bias = nn.Parameter(torch.zeros(k_ens, out_features)) if bias else None
-        nn.init.normal_(self.weight, mean=float(init_raw), std=0.1)
-        inv_sp_one = math.log(math.expm1(1.0))
-        nn.init.normal_(self.r, mean=inv_sp_one, std=0.1)
-        nn.init.normal_(self.s, mean=inv_sp_one, std=0.1)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        extra = x.ndim - 3
-        r_pos = F.softplus(self.r).to(x.dtype).view(1, self.k_ens, *([1] * extra), self.in_features)
-        w_pos = (F.softplus(self.weight) / math.sqrt(self.in_features)).to(x.dtype)
-        y = F.linear(x * r_pos, w_pos)
-        s_pos = F.softplus(self.s).to(y.dtype).view(1, self.k_ens, *([1] * extra), self.out_features)
-        y = y * s_pos
-        if self.bias is not None:
-            y = y + self.bias.to(y.dtype).view(1, self.k_ens, *([1] * extra), self.out_features)
-        return y
-
-
 class _TabMSwiGLUBlock(nn.Module):
     def __init__(self, d_model: int, k_ens: int, dropout: float, mult: int = 2) -> None:
         super().__init__()
@@ -467,10 +435,10 @@ class _TabMSwiGLUBlock(nn.Module):
         self.w_out = TabMLinear(mult * d_model, d_model, k_ens)
         self.dropout = dropout
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, apply_dropout: bool = True) -> torch.Tensor:
         gate, val = self.w_gv(self.norm(x)).chunk(2, dim=-1)
         h = self.w_out(F.silu(gate) * val)
-        if self.dropout > 0.0 and self.training:
+        if apply_dropout and self.dropout > 0.0 and self.training:
             h = F.dropout(h, p=self.dropout)
         return x + h
 
@@ -639,10 +607,10 @@ class PriorTower(nn.Module):
         dropout: float,
         monotone_prior_idx: Sequence[int] = (),
         monotone_all_idx: Sequence[int] | None = None,
-        preprocessor: FeaturePreprocessor | None = None,
         k_ens: int = 8,
-        d_embed: int = 2,
+        d_embed: int = 4,
         col_dropout: float = 0.15,
+        preprocessor: FeaturePreprocessor | None = None,
     ) -> None:
         super().__init__()
         if n_prior < 1:
@@ -659,8 +627,6 @@ class PriorTower(nn.Module):
         for idx in mono_all:
             if not (0 <= idx < n_prior):
                 raise ValueError(f"monotone_all_idx {idx} out of range [0, {n_prior})")
-        mono_all_set = set(mono_all)
-        free = tuple(i for i in range(n_prior) if i not in mono_all_set)
 
         self.n_prior = n_prior
         self.n_bins = n_bins
@@ -671,7 +637,6 @@ class PriorTower(nn.Module):
         self.col_dropout = col_dropout
         self.monotone_prior_idx = mono
         self.monotone_all_idx = mono_all
-        self.free_prior_idx = free
 
         med, iqr, bin_lo, bin_inv_w, bin_active = _ple_buffers(n_prior, n_bins, preprocessor)
         self.register_buffer("med", med)
@@ -681,7 +646,6 @@ class PriorTower(nn.Module):
         self.register_buffer("bin_active", bin_active)
         self.register_buffer("mono_idx", torch.tensor(mono, dtype=torch.long))
         self.register_buffer("mono_all_idx", torch.tensor(mono_all, dtype=torch.long))
-        self.register_buffer("free_idx", torch.tensor(free, dtype=torch.long))
 
         n_mono = len(mono)
         if n_mono > 0:
@@ -694,45 +658,25 @@ class PriorTower(nn.Module):
             self.register_parameter("miss_gam", None)
         self.gam_bias = nn.Parameter(torch.zeros(()))
 
-        n_m = len(mono_all)
-        if n_m > 0:
-            self.mono_ple_w = nn.Parameter(torch.empty(n_m, n_bins, d_embed))
-            nn.init.normal_(self.mono_ple_w, mean=-2.0, std=0.1)
-            self.mono_proj1: _PosTabMLinear | None = _PosTabMLinear(
-                n_m * d_embed, d_prior, k_ens, init_raw=-2.0, bias=True
-            )
-        else:
-            self.register_parameter("mono_ple_w", None)
-            self.mono_proj1 = None
+        self.ple_weight = nn.Parameter(torch.empty(n_prior, n_bins, d_embed))
+        self.ple_bias = nn.Parameter(torch.zeros(n_prior, d_embed))
+        self.ple_miss_emb = nn.Parameter(torch.zeros(n_prior, d_embed))
+        nn.init.normal_(self.ple_weight, 0.0, 1.0 / math.sqrt(n_bins))
 
-        n_f = len(free)
-        if n_f > 0:
-            self.free_ple_w = nn.Parameter(torch.empty(n_f, n_bins, d_embed))
-            self.free_ple_b = nn.Parameter(torch.zeros(n_f, d_embed))
-            self.free_miss_emb = nn.Parameter(torch.zeros(n_f, d_embed))
-            nn.init.normal_(self.free_ple_w, mean=0.0, std=1.0 / math.sqrt(n_bins))
-            self.free_in_proj: nn.Linear | None = nn.Linear(n_f * d_embed, d_prior)
-            d_film = max(32, min(d_prior, n_f * 2))
-            self.free_film: nn.Sequential | None = nn.Sequential(
-                nn.Linear(n_f, d_film),
-                nn.SiLU(),
-                nn.Linear(d_film, 2 * d_prior),
-            )
-            nn.init.zeros_(self.free_film[-1].weight)
-            nn.init.zeros_(self.free_film[-1].bias)
-            self.free_proj1: TabMLinear | None = TabMLinear(d_prior, d_prior, k_ens, bias=(n_m == 0))
-            self.free_proj2: TabMLinear | None = TabMLinear(d_prior, d_prior, k_ens, bias=False)
-        else:
-            self.register_parameter("free_ple_w", None)
-            self.register_parameter("free_ple_b", None)
-            self.register_parameter("free_miss_emb", None)
-            self.free_in_proj = None
-            self.free_film = None
-            self.free_proj1 = None
-            self.free_proj2 = None
+        self.in_proj = nn.Linear(n_prior * d_embed, d_prior)
+        d_film = max(32, min(d_prior, n_prior * 2))
+        self.film = nn.Sequential(
+            nn.Linear(n_prior, d_film),
+            nn.SiLU(),
+            nn.Linear(d_film, 2 * d_prior),
+        )
+        nn.init.zeros_(self.film[-1].weight)
+        nn.init.zeros_(self.film[-1].bias)
 
-        self.mono_proj2 = _PosTabMLinear(d_prior, d_prior, k_ens, init_raw=-2.5, bias=True)
-        self.out_head = _PosTabMLinear(d_prior, 1, k_ens, init_raw=-4.5, bias=True)
+        self.block1 = _TabMSwiGLUBlock(d_prior, k_ens, dropout, mult=2)
+        self.block2 = _TabMSwiGLUBlock(d_prior, k_ens, dropout, mult=2)
+        self.out_norm = _RMSNorm(d_prior)
+        self.out_head = TabMLinear(d_prior, 1, k_ens, zero_init=True)
 
     def set_preprocessor(self, preprocessor: FeaturePreprocessor) -> None:
         med, iqr, bin_lo, bin_inv_w, bin_active = _ple_buffers(self.n_prior, self.n_bins, preprocessor)
@@ -767,76 +711,63 @@ class PriorTower(nn.Module):
             )
             return self._gam_from_encoded(asinh_s, ple, miss).unsqueeze(1)
 
-    def forward(self, x_prior: torch.Tensor, m_prior: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x_prior: torch.Tensor,
+        m_prior: torch.Tensor,
+        apply_col_drop: bool = True,
+        apply_dropout: bool = True,
+    ) -> torch.Tensor:
         with torch.autocast(device_type=x_prior.device.type, enabled=False):
             asinh_s, ple, miss = _encode_asinh_ple(
                 x_prior, m_prior, self.med, self.iqr, self.bin_lo, self.bin_inv_w, self.bin_active
             )
             gam = self._gam_from_encoded(asinh_s, ple, miss)
             b, n = x_prior.shape[:2]
-            n_m = len(self.monotone_all_idx)
-            n_f = len(self.free_prior_idx)
-
-            mono_part1: torch.Tensor | None = None
-            if n_m > 0:
-                assert self.mono_ple_w is not None and self.mono_proj1 is not None
-                ple_m = ple.index_select(2, self.mono_all_idx)
-                miss_m = miss.index_select(2, self.mono_all_idx)
-                ple_m = torch.where(miss_m.unsqueeze(-1), torch.zeros_like(ple_m), ple_m)
-                w_m_enc = F.softplus(self.mono_ple_w) / float(self.n_bins)
-                h_m = torch.einsum("bnfk,fkd->bnfd", ple_m, w_m_enc).reshape(b, n, n_m * self.d_embed)
-                mono_part1 = self.mono_proj1(h_m.unsqueeze(1).expand(b, self.k_ens, n, n_m * self.d_embed))
-
-            free_part1: torch.Tensor | None = None
-            free_part2: torch.Tensor | None = None
-            if n_f > 0:
-                assert (
-                    self.free_ple_w is not None
-                    and self.free_ple_b is not None
-                    and self.free_miss_emb is not None
-                    and self.free_in_proj is not None
-                    and self.free_film is not None
-                    and self.free_proj1 is not None
-                    and self.free_proj2 is not None
-                )
-                ple_f = ple.index_select(2, self.free_idx)
-                miss_f = miss.index_select(2, self.free_idx)
-                if self.training and self.col_dropout > 0.0:
-                    drop_f = torch.rand((b, 1, n_f), device=x_prior.device) < self.col_dropout
-                    if n_f > 1:
-                        all_drop = drop_f.all(dim=-1, keepdim=True)
-                        keep_idx = torch.randint(0, n_f, (b, 1), device=x_prior.device)
-                        drop_f = drop_f & ~(all_drop & F.one_hot(keep_idx, n_f).bool())
-                    miss_f_eff = miss_f | drop_f
-                else:
-                    miss_f_eff = miss_f
-                emb_f = torch.einsum("bnfk,fkd->bnfd", ple_f, self.free_ple_w) + self.free_ple_b
-                emb_f = torch.where(miss_f_eff.unsqueeze(-1), self.free_miss_emb, emb_f)
-                h_f_flat = emb_f.reshape(b, n, n_f * self.d_embed)
-                h_f_base = self.free_in_proj(h_f_flat)
-                gamma, beta = self.free_film(miss_f_eff.to(h_f_base.dtype)).chunk(2, dim=-1)
-                h_f_in = (1.0 + gamma) * h_f_base + beta
-                h_f_exp = h_f_in.unsqueeze(1).expand(b, self.k_ens, n, self.d_prior)
-                free_part1 = self.free_proj1(h_f_exp)
-                free_part2 = self.free_proj2(h_f_exp)
-
-            if mono_part1 is not None and free_part1 is not None:
-                pre1 = mono_part1 + free_part1
-            elif mono_part1 is not None:
-                pre1 = mono_part1
+            if apply_col_drop and self.training and self.col_dropout > 0.0:
+                col_drop = torch.rand((b, 1, self.n_prior), device=x_prior.device) < self.col_dropout
+                if self.n_prior > 1:
+                    all_drop = col_drop.all(dim=-1, keepdim=True)
+                    keep_idx = torch.randint(0, self.n_prior, (b, 1), device=x_prior.device)
+                    col_drop = col_drop & ~(all_drop & F.one_hot(keep_idx, self.n_prior).bool())
+                miss_eff = miss | col_drop
             else:
-                assert free_part1 is not None
-                pre1 = free_part1
-
-            h1 = F.elu(pre1)
-            h1_d = F.dropout(h1, p=self.dropout, training=self.training)
-            pre2 = self.mono_proj2(h1_d)
-            if free_part2 is not None:
-                pre2 = pre2 + free_part2
-            h2 = h1 + F.elu(pre2)
-            h2_d = F.dropout(h2, p=self.dropout, training=self.training)
-            res = self.out_head(h2_d).squeeze(-1).float()
+                miss_eff = miss
+            emb = torch.einsum("bnfk,fkd->bnfd", ple, self.ple_weight) + self.ple_bias
+            emb = torch.where(miss_eff.unsqueeze(-1), self.ple_miss_emb, emb)
+            h = self.in_proj(emb.reshape(b, n, self.n_prior * self.d_embed))
+            gamma, beta = self.film(miss_eff.to(h.dtype)).chunk(2, dim=-1)
+            h = (1.0 + gamma) * h + beta
+            h = h.unsqueeze(1).expand(b, self.k_ens, n, self.d_prior)
+            h = self.block1(h, apply_dropout=apply_dropout)
+            h = self.block2(h, apply_dropout=apply_dropout)
+            res = self.out_head(self.out_norm(h)).squeeze(-1).float()
             return gam.unsqueeze(1) + res
+
+    def monotonicity_penalty(
+        self,
+        x_prior: torch.Tensor,
+        m_prior: torch.Tensor,
+        valid: torch.Tensor,
+        base_logits: torch.Tensor | None,
+        col_local_idx: int,
+        delta: torch.Tensor,
+    ) -> torch.Tensor:
+        if not (0 <= col_local_idx < self.n_prior):
+            raise ValueError(f"col_local_idx {col_local_idx} out of range [0, {self.n_prior})")
+        del base_logits
+        with torch.autocast(device_type=x_prior.device.type, enabled=False):
+            col_x = x_prior[:, :, col_local_idx].float()
+            obs = valid.bool() & ~m_prior[:, :, col_local_idx].bool() & torch.isfinite(col_x)
+            step = delta.to(device=x_prior.device, dtype=torch.float32).clamp_min(0.0)
+            x_hi = x_prior.float().clone()
+            x_hi[:, :, col_local_idx] = torch.where(obs, col_x + step, col_x)
+            lo_logits = self.forward(x_prior, m_prior, apply_col_drop=False, apply_dropout=False)
+            hi_logits = self.forward(x_hi, m_prior, apply_col_drop=False, apply_dropout=False)
+            pen = F.relu(lo_logits - hi_logits)
+            mask = obs.unsqueeze(1).expand_as(pen)
+            denom = mask.float().sum().clamp_min(1.0)
+            return (pen * mask.float()).sum() / denom
 
 
 def _query_summary(
@@ -967,24 +898,19 @@ class FactorizedTabMSetRanker(nn.Module):
     def parameter_groups(self) -> list[dict[str, Any]]:
         prior_ids = {id(p) for p in self.prior_tower.parameters()}
         prior_ids.add(id(self.log_prior_aux_scale))
-        pos_param_ids: set[int] = set()
-        for mod in self.modules():
-            if isinstance(mod, _PosTabMLinear):
-                for p in mod.parameters(recurse=False):
-                    pos_param_ids.add(id(p))
+        no_decay_ids: set[int] = set()
         for p_opt in (
             self.prior_tower.w_mono,
             self.prior_tower.w_mono_tail,
-            self.prior_tower.mono_ple_w,
             self.log_prior_aux_scale,
         ):
             if p_opt is not None:
-                pos_param_ids.add(id(p_opt))
+                no_decay_ids.add(id(p_opt))
         spec_decay, spec_no_decay, prior_decay, prior_no_decay = [], [], [], []
         for name, p in self.named_parameters():
             if not p.requires_grad:
                 continue
-            no_dec = p.ndim <= 1 or name.endswith(".bias") or id(p) in pos_param_ids
+            no_dec = p.ndim <= 1 or name.endswith(".bias") or id(p) in no_decay_ids
             if id(p) in prior_ids:
                 (prior_no_decay if no_dec else prior_decay).append(p)
             else:

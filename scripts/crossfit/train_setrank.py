@@ -1008,6 +1008,7 @@ def _train_model(
     total_steps = max(1, epochs * n_batches)
     rng = np.random.default_rng(seed)
     nb = device.type == "cuda"
+    mono_pen_cols = model.prior_tower.monotone_all_idx
     step = 0
 
     history: dict[int, float] = {}
@@ -1072,6 +1073,13 @@ def _train_model(
                 k_max=k_max,
             )
             loss = loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
+            if cfg.mono_penalty > 0.0 and len(mono_pen_cols) > 0:
+                m_col = int(mono_pen_cols[int(rng.integers(len(mono_pen_cols)))])
+                delta = torch.rand(val_m.shape, device=device, dtype=torch.float32) * 2.0
+                loss_mono = model.prior_tower.monotonicity_penalty(
+                    x_p, m_p, val_m, out["prior_logits"], m_col, delta
+                )
+                loss = loss + cfg.mono_penalty * loss_mono
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
             opt.step()
@@ -1469,6 +1477,7 @@ def run(args: argparse.Namespace) -> int:
         d_prior=args.d_prior,
         k_ens=args.k_ens,
         top_k=args.top_k,
+        mono_penalty=args.mono_penalty,
         epochs=args.epochs,
         batch_size=args.batch_size,
         lr=args.lr,
@@ -1944,6 +1953,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--d-prior", type=int, default=48)
     ap.add_argument("--k-ens", type=int, default=8)
     ap.add_argument("--top-k", type=int, default=128)
+    ap.add_argument("--mono-penalty", type=float, default=0.5)
     ap.add_argument("--seed", type=int, default=20261212)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--no-compile", action="store_true")
