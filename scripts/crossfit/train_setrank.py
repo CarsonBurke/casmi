@@ -1604,6 +1604,24 @@ def _load_warm_start_state(
         raise ValueError(f"invalid checkpoint format in {ckpt_path}")
     skip_prefixes: list[str] = []
     if isinstance(ckpt, Mapping):
+        src_cfg = ckpt.get("cfg")
+        if isinstance(src_cfg, Mapping):
+            if src_cfg.get("n_bins") != model.cfg.n_bins:
+                skip_prefixes.extend(("spec_encoder.", "prior_tower."))
+            src_pk = (
+                src_cfg.get("use_peaks"),
+                src_cfg.get("n_peak_channels"),
+                src_cfg.get("n_ref_peak_channels"),
+                src_cfg.get("n_bag_peak_feats"),
+            )
+            dst_pk = (
+                model.cfg.use_peaks,
+                model.cfg.n_peak_channels,
+                model.cfg.n_ref_peak_channels,
+                model.cfg.n_bag_peak_feats,
+            )
+            if src_pk != dst_pk:
+                skip_prefixes.append("peak_block.")
         if spec_cols is not None and "spec_cols" in ckpt and list(ckpt["spec_cols"]) != list(spec_cols):
             skip_prefixes.append("spec_encoder.")
         if prior_cols is not None and "prior_cols" in ckpt and list(ckpt["prior_cols"]) != list(prior_cols):
@@ -2691,7 +2709,16 @@ def run(args: argparse.Namespace) -> int:
                 "model_state_dict": {name: t.detach().cpu() for name, t in ema_model.state_dict().items()},
             }
             torch.save(ckpt, out_dir / f"fold{k}.pt")
-            component_trained[k] = _panel_trained_mask(outer_fit_mol, bag_mol, non_empty, len(mol_ids))
+            fold_mask = _panel_trained_mask(outer_fit_mol, bag_mol, non_empty, len(mol_ids))
+            if init_from_dir is not None:
+                init_tr_path = init_from_dir / "component_trained.npz"
+                if init_tr_path.is_file():
+                    with np.load(init_tr_path) as init_tr:
+                        if f"fold_{k}" in init_tr:
+                            src_mask = np.asarray(init_tr[f"fold_{k}"], dtype=bool)
+                            if src_mask.shape == fold_mask.shape:
+                                fold_mask = fold_mask | src_mask
+            component_trained[k] = fold_mask
 
             eval_bags = np.flatnonzero(non_empty & (bag_fold == k))
             if len(eval_bags) > 0:
