@@ -336,3 +336,34 @@ def test_bag_model_decouples_bit_query_from_bit_prior(multi):
         u, _ = model.units(tv)
     assert "bit_query" in u and "bits" in u
     assert torch.allclose(u["bits"] - u["bit_query"], model.bit_prior[None], atol=1e-5)
+
+
+def test_fill_molecules_skips_fp_rejected_in_graph_packing():
+    from casmi.core.molgraph import encode
+    from casmi.models.inverse.bag.batch import Shape, fill_molecules
+
+    small = encode("CCCCCC")
+    large = encode("C" * 75)
+    recs = [small, small, large, large]
+
+    class _FakeMols:
+        def fingerprints(self, ids):
+            lens = np.array([10, 10, 10, 10], np.int64)
+            off = np.r_[0, np.cumsum(lens)]
+            idx = np.tile(np.arange(10, dtype=np.uint16), 4)
+            val = np.ones(40, np.uint8)
+            return off, idx, val
+
+        def graphs(self, ids):
+            parts = [np.asarray(recs[i], np.uint8) for i in ids]
+            off = np.r_[0, np.cumsum([len(p) for p in parts])].astype(np.int64)
+            return np.concatenate(parts), off
+
+        def morgan(self, ids):
+            return np.zeros((len(ids), 32), np.uint64)
+
+    sh = Shape(sp.UnitShape(1, 1, 8), 5, 25, 2, 0, 0, False)
+    buf = sh.empty()
+    v = sh.views(buf)
+    ok, _ = fill_molecules(v, _FakeMols(), np.arange(4, dtype=np.int64), np.arange(4, dtype=np.int64))
+    assert ok.tolist() == [True, True, False, False]

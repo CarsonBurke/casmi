@@ -20,6 +20,7 @@ import torch.nn.functional as F
 
 from casmi.core.metric import TIE_RTOL
 from casmi.nn import batchbuf
+from casmi.nn.cuda_graph import use_expandable_segments
 from casmi.pipeline.crossfit import folds, judge, lists, roster
 
 from . import listpack, sparse
@@ -418,6 +419,7 @@ def evaluate(model: BagModel, cfg, run_dir: Path, limit: int = 0) -> pl.DataFram
     """`limit`: judge only that many of the fold's bags, adjacent in mass from a random start, to time and check the
     judge."""
     start = time.time()
+    use_expandable_segments()
     torch.set_float32_matmul_precision("highest")
     model.eval()
     f = folds.load().sort("mol_id")

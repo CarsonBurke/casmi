@@ -97,10 +97,12 @@ def fill_molecules(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray)
     if "g_bond" in v:
         data, goff = mols.graphs(ids)
         reset_graphs(v, M - 1)
-        sizes = 1 + np.asarray(data[goff[:-1]], np.int64)
+        glens = np.diff(goff)
+        ok &= glens > 0
+        heads = np.asarray(data[np.minimum(goff[:-1], max(len(data) - 1, 0))], np.int64) if len(data) else np.zeros(len(ids), np.int64)
+        sizes = np.where(ok, 1 + heads, GRAPH_ROW + 1)
         rows = v["g_bond"].shape[0]
         row, start = _first_fit(sizes, GRAPH_ROW, rows)
-        row = np.where(ok, row, -1)
         over = fill_graphs(data, goff[:-1].astype(np.int64), np.asarray(slots, np.int64), row, start, GRAPH_ROW,
                            v["g_feat"], v["g_kind"], v["g_mol"], v["g_bond_pos"], v["g_bond"], v["g_mol_tok"], v["g_tok"],
                            v["g_len"])

@@ -119,6 +119,8 @@ def _first_fit(sizes, row_len, rows):
     off = np.zeros(n, np.int64)
     fill = np.zeros(rows, np.int64)
     for i in np.argsort(-sizes, kind="mergesort"):
+        if sizes[i] > row_len:
+            continue
         for r in range(rows):
             if fill[r] + sizes[i] <= row_len:
                 row[i], off[i] = r, fill[r]
