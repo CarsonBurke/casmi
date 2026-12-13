@@ -21,7 +21,8 @@ SEED = 20261212
 
 def bags(table: pl.DataFrame | None = None) -> pl.DataFrame:
     table = roster.load() if table is None else table
-    staged = pl.read_parquet(STAGED / "staged_bags.parquet", columns=["bag", "molecule_id", "batch", "design_weight", "cluster", "w1", "k"])
+    staged = pl.read_parquet(STAGED / "staged_bags.parquet", columns=["bag", "molecule_id", "batch", "design_weight", "w1", "k"]).join(
+        table.select("bag", "cluster"), on="bag")
     labels = pl.read_parquet(LABELS, columns=["bag", "class", "cell", "domain"])
     t = table.with_columns(roster.cell(table)).filter(~pl.col("store_dropped"))
     public = t.filter(pl.col("domain") != "timstof")["mol_id"].unique()
