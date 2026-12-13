@@ -121,13 +121,38 @@ def judge_issued(component: Component, fold: int, bags: np.ndarray, keys: list[l
     assert (table["fold"].to_numpy()[bags] == fold).all(), "bags outside the judged fold"
     assert not table["store_dropped"].to_numpy()[bags].any()
     s = issued_scores(table, bags, keys)
-    out = report(component, s, table, draws)
+    out = judge_scored(component, bags, judge.rr_of(s.better, s.tied, s.listed), table, draws, s)
     out["fold"] = fold
+    if reference is not None:
+        rr = judge.rr_of(s.better, s.tied, s.listed)
+        via = np.asarray(reference, bool)
+        out["reference_rows"] = {"share_of_bags": float(via.mean()), "rr_from_reference_rows": float((rr * via).mean()), "rr_without_them": float((rr * ~via).mean())}
+    return out
+
+
+def judge_scored(component: Component, bags: np.ndarray, rr: np.ndarray, table: pl.DataFrame | None = None, draws: int = 2048,
+                 scores: Scores | None = None) -> dict:
+    table = roster.load() if table is None else table
+    bags = np.asarray(bags, np.int64)
+    rr = np.asarray(rr, np.float64)
+    assert len(np.unique(bags)) == len(bags) == len(rr)
     t = table.with_columns(roster.cell(table))[bags]
-    rr = judge.rr_of(s.better, s.tied, s.listed)
-    near = folds.nearest().sort("mol_id")
     mol = t["mol_id"].to_numpy()
     cells, clusters = t["cell"].to_numpy(), t["cluster"].to_numpy()
+    level = exposure(component.trained)
+    if scores is None:
+        name = column(component, mol, level)
+        got = judge.headline(clusters, cells, {name: rr}, {}, draws=draws)["cells"]
+        out: dict = {"component": component.name, "role": component.role, "column": name, "bags": len(bags),
+                     "metrics": {"rr": {c: {"bags": v["bags"], "clusters": v["clusters"], name: v["rr"][name]} for c, v in got.items()}}, "by_exposure": {}}
+        for i, label in enumerate(EXPOSURE):
+            mask = level[mol] == i
+            if mask.any():
+                got = judge.headline(clusters[mask], cells[mask], {label: rr[mask]}, {}, draws=draws)["cells"]
+                out["by_exposure"][label] = {c: {"bags": v["bags"], "value": v["rr"][label]} for c, v in got.items()}
+    else:
+        out = report(component, scores, table, draws)
+    near = folds.nearest().sort("mol_id")
     out["by_nearest_training_molecule"] = {}
     for name in ("nearest_outside_fold", "nearest_in_fit"):
         value = near[name].to_numpy()[mol]
@@ -138,7 +163,14 @@ def judge_issued(component: Component, fold: int, bags: np.ndarray, keys: list[l
                 got = judge.headline(clusters[mask], cells[mask], {"rr": rr[mask]}, {}, draws=draws)["cells"]
                 curve[f"{lo:.2f}-{min(hi, 1):.2f}"] = {c: {"bags": v["bags"], "rr": v["rr"]["rr"]} for c, v in got.items()}
         out["by_nearest_training_molecule"][name] = curve
-    if reference is not None:
-        via = np.asarray(reference, bool)
-        out["reference_rows"] = {"share_of_bags": float(via.mean()), "rr_from_reference_rows": float((rr * via).mean()), "rr_without_them": float((rr * ~via).mean())}
     return out
+
+
+EXPOSURE_BITS = {"measured": 1, "simulated": 2, "structure": 4, "library": 8, "catalogue": 16, "fitted_query": 32}
+TRAINED_BITS = 47
+
+
+def from_exposure_table(path, column: str, role: str, exposed: bool = False, name: str | None = None, bits: int = TRAINED_BITS) -> Component:
+    table = pl.read_parquet(path, columns=["mol_id", column]).sort("mol_id")
+    assert table["mol_id"].to_numpy().tolist() == list(range(table.height))
+    return Component(name or column, role, (table[column].to_numpy().astype(np.int64) & bits) > 0, exposed)
