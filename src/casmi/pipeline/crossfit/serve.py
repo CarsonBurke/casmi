@@ -149,9 +149,20 @@ def _find_unique(roots: list[Path], predicate, label: str) -> Path:
     for root in roots:
         if not root.is_dir():
             continue
-        for p in sorted(root.rglob("*")):
-            if predicate(p):
-                hits.append(p)
+        seen_dirs: set[tuple[int, int]] = set()
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            st = os.stat(dirpath)
+            key = (st.st_dev, st.st_ino)
+            if key in seen_dirs:
+                dirnames.clear()
+                continue
+            seen_dirs.add(key)
+            dirnames.sort()
+            base = Path(dirpath)
+            for name in sorted(filenames):
+                p = base / name
+                if predicate(p):
+                    hits.append(p)
     unique = list(dict.fromkeys(p.resolve() for p in hits))
     if len(unique) != 1:
         raise FileNotFoundError(f"expected 1 {label} under {roots}, found {len(unique)}: {unique[:5]}")
@@ -290,6 +301,12 @@ def serve(
 
     store_dir, cat_dir, fp_path = _resolve_catalogue(static_root, bundle)
     cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path)
+    if prior_model is not None:
+        if len(prior_model.weight) != cat.prior.shape[1]:
+            raise ValueError(f"prior weight dim {len(prior_model.weight)} != catalogue prior dim {cat.prior.shape[1]}")
+        ckpt_names = ckpt.get("prior_names")
+        if ckpt_names is not None and list(ckpt_names) != list(cat.manifest["prior"]):
+            raise ValueError(f"checkpoint prior_names {list(ckpt_names)} != catalogue prior {list(cat.manifest['prior'])}")
     store_smi, ext_smi = _load_smiles_lookup(store_dir, cat)
 
     df = pl.read_parquet(test_path)

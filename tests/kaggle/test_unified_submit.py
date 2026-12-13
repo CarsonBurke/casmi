@@ -227,3 +227,43 @@ def test_unified_submit_fails_closed_on_high_fallback_rate_and_respects_cuda_env
             full_rerun=True,
             gpus=0,
         )
+
+
+def test_stage_release_rejects_bad_entrypoint(tmp_path):
+    ckpt = tmp_path / "scorer.pt"
+    ckpt.write_bytes(b"x")
+    with pytest.raises(ValueError, match="entrypoint"):
+        stage_release(
+            out_dir=tmp_path / "bundle",
+            name="bad",
+            entrypoint="casmi.pipeline.crossfit.serve:main",
+            artifacts={"scorer.pt": ckpt},
+            live_tree=True,
+        )
+
+
+def test_serve_follows_symlinks_and_checks_prior_names(tmp_path):
+    from casmi.pipeline.crossfit import serve as cf_serve
+
+    real_static = tmp_path / "real_static"
+    _build_synthetic_static(real_static)
+    linked = tmp_path / "linked_static"
+    linked.mkdir()
+    (linked / "isomers").symlink_to(real_static / "casmi-isomers-index")
+    (linked / "catalogue").symlink_to(real_static / "crossfit/catalogue")
+    (linked / "loop").symlink_to(linked)
+
+    bundle = tmp_path / "bundle"
+    (bundle / "artifacts").mkdir(parents=True)
+    ckpt = bundle / "artifacts/scorer.pt"
+    _write_tiny_scorer(ckpt)
+    data = torch.load(ckpt, map_location="cpu", weights_only=False)
+    data["prior_names"] = ["wrong_a", "wrong_b", "wrong_c"]
+    torch.save(data, ckpt)
+    test_p = tmp_path / "t.parquet"
+    pl.DataFrame(
+        [{"molecule_id": "M1", "precursor_mz": 47.04914, "adduct": "[M+H]+", "ms2_mzs": [31.0], "ms2_normalized_intensities": [1.0]}]
+    ).write_parquet(test_p)
+
+    with pytest.raises(ValueError, match="prior_names"):
+        cf_serve.serve(bundle, linked, test_p, tmp_path / "o.csv", tmp_path / "r.json", device_name="cpu")

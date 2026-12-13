@@ -6,6 +6,7 @@ import json
 import math
 import time
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -237,6 +238,29 @@ def score(model, weights: dict[str, torch.Tensor], spectra, source: lists.Lists,
     return pl.concat(out).sort("bag")
 
 
+def export_deploy(out: Path, arm: str = "np78", dest: Path | None = None) -> Path:
+    ckpt = torch.load(out / "scorer.pt", map_location="cpu", weights_only=False)
+    prior_doc = json.loads((out / "prior.json").read_text())
+    if arm not in prior_doc or not isinstance(prior_doc[arm], dict):
+        raise ValueError(f"prior arm {arm!r} not in {out / 'prior.json'}")
+    prior_map = prior_doc[arm]
+    prior_names = list(prior_map.keys())
+    adduct_vocab = ckpt.get("adduct_vocab") or {a: i for i, a in enumerate(pack.load()["manifest"]["adducts"])}
+    payload = {
+        "ema": ckpt["ema"],
+        "config": ckpt["config"],
+        "adduct_vocab": adduct_vocab,
+        "prior": {"weight": torch.tensor([float(prior_map[n]) for n in prior_names], dtype=torch.float32)},
+        "prior_arm": arm,
+        "prior_names": prior_names,
+    }
+    target = dest or (out / f"deploy_{arm}.pt")
+    tmp = target.with_suffix(".tmp")
+    torch.save(payload, tmp)
+    tmp.replace(target)
+    return target
+
+
 def judged(args) -> None:
     device = torch.device("cuda")
     out = RUNS / args.run / f"fold{args.fold}"
@@ -261,13 +285,16 @@ def judged(args) -> None:
     plain.write_parquet(out / "oof.parquet")
     rr = judge.rr_of(plain["better_likelihood"].to_numpy(), plain["tied_likelihood"].to_numpy(), plain["listed"].to_numpy())
     print(json.dumps({"fold": args.fold, "bags": plain.height, "listed": float(plain["listed"].mean()), "rr_likelihood": float(rr.mean())}))
+    export_deploy(out, arm=args.arm)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["fit", "judge"])
+    ap.add_argument("mode", choices=["fit", "judge", "export"])
     ap.add_argument("--run", default="scorer_v1")
     ap.add_argument("--fold", type=int, required=True)
+    ap.add_argument("--arm", default="np78")
+    ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--epochs", type=int, default=12)
     ap.add_argument("--bags", type=int, default=128)
     ap.add_argument("--rows", type=int, default=250_000)
@@ -281,4 +308,10 @@ if __name__ == "__main__":
     ap.add_argument("--limit", type=int, default=0)
     args = ap.parse_args()
     RUNS.mkdir(parents=True, exist_ok=True)
-    (fit if args.mode == "fit" else judged)(args)
+    if args.mode == "fit":
+        fit(args)
+    elif args.mode == "judge":
+        judged(args)
+    else:
+        dest = export_deploy(RUNS / args.run / f"fold{args.fold}", arm=args.arm, dest=args.out)
+        print(json.dumps({"exported": str(dest), "arm": args.arm}))

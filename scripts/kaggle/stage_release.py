@@ -62,6 +62,8 @@ def stage_release(
     repo: Path = ROOT,
     live_tree: bool = False,
 ) -> dict:
+    if not entrypoint or not all(part.isidentifier() for part in entrypoint.split(".")):
+        raise ValueError(f"invalid dotted module entrypoint: {entrypoint!r}")
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
