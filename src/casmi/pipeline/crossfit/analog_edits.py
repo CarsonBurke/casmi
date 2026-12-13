@@ -302,6 +302,42 @@ ALL_EDITS: tuple[ExtendedEdit, ...] = (
 )
 
 _BASE_EDIT_MAP = {e.name: e for e in gen_edits.EDITS}
+_EDIT_BY_NAME = {e.name: e for e in ALL_EDITS}
+
+TWO_STEP_CORE: tuple[str, ...] = (
+    "attach:methyl",
+    "detach:methyl",
+    "attach:hydroxyl",
+    "detach:hydroxyl",
+    "redox:oxidise_CC",
+    "redox:reduce_CC",
+    "attach:fluoro",
+    "detach:fluoro",
+    "attach:chloro",
+    "detach:chloro",
+    "swap:CH_to_N",
+    "swap:N_to_CH",
+    "swap:O_to_NH",
+    "swap:NH_to_O",
+    "oxo:CH2_to_CO",
+    "oxo:CO_to_CH2",
+)
+
+
+def _build_two_step_pairs() -> tuple[tuple[ExtendedEdit, ExtendedEdit, float], ...]:
+    edits = [_EDIT_BY_NAME[n] for n in TWO_STEP_CORE]
+    pairs: list[tuple[ExtendedEdit, ExtendedEdit, float]] = []
+    for i, e1 in enumerate(edits):
+        for j in range(i, len(edits)):
+            e2 = edits[j]
+            m = e1.mass + e2.mass
+            if abs(m) < 0.5:
+                continue
+            pairs.append((e1, e2, m))
+    return tuple(pairs)
+
+
+TWO_STEP_PAIRS: tuple[tuple[ExtendedEdit, ExtendedEdit, float], ...] = _build_two_step_pairs()
 
 
 def apply_extended_edit(smiles: str, edit: ExtendedEdit) -> set[str]:
@@ -335,3 +371,28 @@ def apply_extended_edit(smiles: str, edit: ExtendedEdit) -> set[str]:
         out = set()
     out.discard(orig)
     return out
+
+
+def apply_targeted_2edits(
+    smiles: str,
+    delta_mass: float,
+    tol: float,
+    *,
+    max_mid: int = 16,
+    max_out: int = 64,
+) -> list[tuple[str, str]]:
+    if len(smiles) > 110:
+        return []
+    out: dict[str, str] = {}
+    for e1, e2, m in TWO_STEP_PAIRS:
+        if abs(m - delta_mass) > tol:
+            continue
+        mids = sorted(apply_extended_edit(smiles, e1))[:max_mid]
+        tag = f"{e1.name}+{e2.name}"
+        for ms in mids:
+            for gs in apply_extended_edit(ms, e2):
+                if gs != smiles and gs not in out:
+                    out[gs] = tag
+                    if len(out) >= max_out:
+                        return list(out.items())
+    return list(out.items())

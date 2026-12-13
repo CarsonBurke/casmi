@@ -42,14 +42,14 @@ def _raw_ce_list(val: object) -> list[float]:
 
 
 def _gen_1edit_worker(
-    args: tuple[str, float, list[tuple[str, str, float, float, int, int]]],
+    args: tuple[str, float, list[tuple[str, str, float, float, int, int]], bool],
 ) -> tuple[str, list[tuple[str, str, str, str, float, int, int]]]:
-    mid, q_nm, seeds = args
+    mid, q_nm, seeds, use_2edits = args
     if not np.isfinite(q_nm) or not seeds:
         return mid, []
     tol = max(0.015, 15e-6 * max(abs(q_nm), 200.0))
     smi_best: dict[str, tuple[str, str, float, int, int]] = {}
-    for rk, smi, ref_nm, sim_j, nu, ns in seeds:
+    for s_idx, (rk, smi, ref_nm, sim_j, nu, ns) in enumerate(seeds):
         dm = q_nm - ref_nm
         for e in analog_edits.ALL_EDITS:
             if abs(e.mass - dm) > tol:
@@ -63,6 +63,12 @@ def _gen_1edit_worker(
                 prev = smi_best.get(g_smi)
                 if prev is None or sim_j > prev[2]:
                     smi_best[g_smi] = (rk, e.name, sim_j, nu, ns)
+        if use_2edits and s_idx < 8 and sim_j >= 0.30:
+            for g_smi, tag in analog_edits.apply_targeted_2edits(smi, dm, tol, max_mid=12, max_out=48):
+                eff_sim = sim_j * 0.85
+                prev = smi_best.get(g_smi)
+                if prev is None or eff_sim > prev[2]:
+                    smi_best[g_smi] = (rk, tag, eff_sim, nu, ns)
     items = sorted(smi_best.items(), key=lambda kv: -kv[1][2])[:400]
     cands: dict[str, tuple[str, str, str, float, int, int]] = {}
     for g_smi, (rk, ename, sim_j, nu, ns) in items:
@@ -131,7 +137,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--iso-workers", type=int, default=8)
-    ap.add_argument("--max-gen-per-bag", type=int, default=64)
+    ap.add_argument("--max-gen-per-bag", type=int, default=48)
+    ap.add_argument("--use-2edits", action="store_true")
+    ap.add_argument("--tag", default="")
     args = ap.parse_args()
     t0 = time.time()
 
@@ -219,7 +227,7 @@ def main() -> None:
                 sm = ref_smi.get(r["ref_key"])
                 if sm:
                     seeds.append((r["ref_key"], sm, float(r["ref_nm"]), float(r["sim_joint"]), int(r["n_unshifted"]), int(r["n_shifted"])))
-            tasks.append((mid, qm, seeds))
+            tasks.append((mid, qm, seeds, args.use_2edits))
         with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as ex:
             gen_by_arm[arm] = dict(ex.map(_gen_1edit_worker, tasks))
         print(f"[iso-analog] generated 1-edit arm={arm} in {time.time() - t0:.1f}s", flush=True)
@@ -368,18 +376,19 @@ def main() -> None:
     print(f"[iso-analog] C3 standalone with IsoPhys: {json.dumps(c3_diag, indent=2)}", flush=True)
 
     configs = [
-        ("phys_resc_only", 24.0, 0.0, 999.0),
-        ("phys_c3_pen0", 24.0, 0.0, 0.0),
-        ("phys_c3_pen2", 24.0, 0.0, 2.0),
-        ("phys_c3_pen4", 24.0, 0.0, 4.0),
-        ("phys_c3_pen6", 24.0, 0.0, 6.0),
-        ("phys_c3_pen8", 24.0, 0.0, 8.0),
-        ("phys_c3_pen4_p1", 24.0, 1.0, 4.0),
-        ("phys_c3_pen6_p1", 24.0, 1.0, 6.0),
+        ("phys_resc_only", 24.0, 0.0, 999.0, 0.0),
+        ("phys_sym_pen0", 24.0, 0.0, 0.0, 0.0),
+        ("phys_sym_pen2", 24.0, 0.0, 2.0, 0.0),
+        ("phys_sym_pen4", 24.0, 0.0, 4.0, 0.0),
+        ("phys_sym_pen6", 24.0, 0.0, 6.0, 0.0),
+        ("phys_c3_pen2", 24.0, 0.0, 2.0, 4.0),
+        ("phys_c3_pen4", 24.0, 0.0, 4.0, 4.0),
+        ("phys_c3_pen6", 24.0, 0.0, 6.0, 4.0),
     ]
 
+    pfx = f"{args.tag}_" if args.tag else ""
     summary = {"parity_max_diff": round(float(max(diffs)), 5), "c3_standalone": c3_diag, "joint": {}}
-    for cname, w_an, resc_pen, c3_pen in configs:
+    for cname, w_an, resc_pen, c3_pen, ps_w in configs:
         summary["joint"][cname] = {}
         for arm in ("class", "all"):
             ms_o, rks_o, ks_o = [], [], []
@@ -413,7 +422,7 @@ def main() -> None:
                         iv = im.get(k, -1e9)
                         if iv > -1e6:
                             all_ks.append(k)
-                            all_sc.append(bg_anchor - c3_pen + 4.0 * iv + w_an * an_v + 4.0 * ps_v)
+                            all_sc.append(bg_anchor - c3_pen + 4.0 * iv + w_an * an_v + ps_w * ps_v)
 
                 if all_ks:
                     fused = c1_gate.fuse_bayes(all_ks, np.asarray(all_sc, dtype=np.float64), lib_hits, gate, max_rank=25, mode="bayes_odds", eps_cat=1.0)
@@ -429,7 +438,7 @@ def main() -> None:
                     ks_o.append(pk)
 
             pl.DataFrame({"molecule_id": ms_o, "rank": pl.Series(rks_o, dtype=pl.Int32), "key": ks_o}).write_parquet(
-                ANALOG_DIR / f"anchor4_{cname}__{arm}.parquet"
+                ANALOG_DIR / f"anchor4_{pfx}{cname}__{arm}.parquet"
             )
             rrs = {}
             for lbl, flt in (
@@ -447,7 +456,7 @@ def main() -> None:
             summary["joint"][cname][arm] = rrs
         print(f"[iso-analog:{cname}] cls={summary['joint'][cname]['class']}", flush=True)
 
-    (ANALOG_DIR / "eval_anchor4_isophys_analog_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (ANALOG_DIR / f"eval_anchor4_isophys_analog_{pfx}summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"done in {time.time() - t0:.1f}s", flush=True)
 
 

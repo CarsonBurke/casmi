@@ -77,3 +77,14 @@ def test_exact_mass_conservation_across_extended_edits() -> None:
         for gs in outs:
             m1 = Descriptors.ExactMolWt(Chem.MolFromSmiles(gs))
             assert (m1 - m0) == pytest.approx(e.mass, abs=1e-4), f"{ename}: {m1 - m0} != {e.mass}"
+
+
+def test_targeted_2edits_mass_conservation() -> None:
+    smi = "c1ccccc1"
+    m0 = Descriptors.ExactMolWt(Chem.MolFromSmiles(smi))
+    for dm in (28.03130, 30.01056):
+        outs = ae.apply_targeted_2edits(smi, dm, 0.015)
+        assert len(outs) > 0
+        for gs, _ in outs:
+            m1 = Descriptors.ExactMolWt(Chem.MolFromSmiles(gs))
+            assert (m1 - m0) == pytest.approx(dm, abs=0.015)

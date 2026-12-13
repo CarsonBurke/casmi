@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import multiprocessing as mp
 import time
@@ -17,14 +18,14 @@ ANALOG_DIR = panel.RUNS / "analog_s2"
 
 
 def _gen_worker(
-    args: tuple[str, str, float, list[tuple[str, str, float, float, int, int]]],
+    args: tuple[str, str, float, list[tuple[str, str, float, float, int, int]], bool],
 ) -> tuple[str, list[tuple[str, str, str, str, float, int, int]]]:
-    mid, _, q_nm, seeds = args
+    mid, _, q_nm, seeds, use_2edits = args
     if not np.isfinite(q_nm) or not seeds:
         return mid, []
     tol = max(0.015, 15e-6 * max(abs(q_nm), 200.0))
     smi_best: dict[str, tuple[str, str, float, int, int]] = {}
-    for rk, smi, ref_nm, sim_j, nu, ns in seeds:
+    for s_idx, (rk, smi, ref_nm, sim_j, nu, ns) in enumerate(seeds):
         dm = q_nm - ref_nm
         for e in analog_edits.ALL_EDITS:
             if abs(e.mass - dm) > tol:
@@ -38,6 +39,12 @@ def _gen_worker(
                 prev = smi_best.get(gen_smi)
                 if prev is None or sim_j > prev[2]:
                     smi_best[gen_smi] = (rk, e.name, sim_j, nu, ns)
+        if use_2edits and s_idx < 8 and sim_j >= 0.30:
+            for gen_smi, tag in analog_edits.apply_targeted_2edits(smi, dm, tol, max_mid=12, max_out=48):
+                eff_sim = sim_j * 0.85
+                prev = smi_best.get(gen_smi)
+                if prev is None or eff_sim > prev[2]:
+                    smi_best[gen_smi] = (rk, tag, eff_sim, nu, ns)
     items = sorted(smi_best.items(), key=lambda kv: -kv[1][2])[:400]
     cands: dict[str, tuple[str, str, str, float, int, int]] = {}
     for gen_smi, (rk, ename, sim_j, nu, ns) in items:
@@ -52,6 +59,9 @@ def _gen_worker(
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--use-2edits", action="store_true")
+    args = ap.parse_args()
     t0 = time.time()
     ann = pl.read_parquet(panel.PANEL / "annotated_cal.parquet")
     bags = pl.read_parquet(panel.PANEL / "staged_bags.parquet", columns=["molecule_id", "query_mass"])
@@ -82,7 +92,7 @@ def main() -> None:
                 sm = ref_smi.get(r["ref_key"])
                 if sm:
                     seeds.append((r["ref_key"], sm, float(r["ref_nm"]), float(r["sim_joint"]), int(r["n_unshifted"]), int(r["n_shifted"])))
-        tasks.append((mid, truth, qm, seeds))
+        tasks.append((mid, truth, qm, seeds, args.use_2edits))
 
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=12, mp_context=ctx) as ex:
@@ -176,7 +186,8 @@ def main() -> None:
             if hit_rec is not None:
                 edit_counts["c3_other_pub"][hit_rec[3]] += 1
 
-    pl.DataFrame(out_rows).write_parquet(ANALOG_DIR / "c3_analog_ext1edit_all.parquet")
+    tag_s = "2edit" if args.use_2edits else "ext1edit"
+    pl.DataFrame(out_rows).write_parquet(ANALOG_DIR / f"c3_analog_{tag_s}_all.parquet")
     summary = {"same_parent_leaks": same_parent_leaks, "elapsed_s": round(time.time() - t0, 1), "slices": {}, "edit_breakdown": {k: dict(v.most_common()) for k, v in edit_counts.items()}}
     for k, vals in stats.items():
         if not vals:
@@ -190,7 +201,7 @@ def main() -> None:
             "top5": round(float((arr[:, 1] >= 0.2).mean()), 4),
             "med_cands": float(np.median(arr[:, 2])),
         }
-    (ANALOG_DIR / "c3_all_absent_ext_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (ANALOG_DIR / f"c3_all_absent_{tag_s}_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2), flush=True)
 
 
