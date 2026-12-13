@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pytest
 import torch
 
 from casmi.core.chem import metric_key
@@ -16,6 +17,7 @@ from casmi.pipeline.crossfit.setrank import FactorizedTabMSetRanker, FeaturePrep
 from casmi.pipeline.crossfit.setrank_serve import (
     load_fps,
     load_peaks,
+    load_query_bits,
     load_schema,
     load_setrank_fold,
     rank_top_k_predictions,
@@ -528,3 +530,228 @@ def test_rank_top_k_predictions_dedup_tiebreak_invalid_and_fallback(tmp_path: Pa
     assert parity["duplicate_id_rows"] == 0
     assert parity["duplicate_key_rows"] == 0
     assert parity["invalid_smiles_rows"] == 0
+
+
+def test_serve_setrank_v7_query_bits_parity_and_fail_closed(tmp_path: Path, monkeypatch, capsys) -> None:
+    train_mod = _load_script("_train_setrank_mod", "scripts/crossfit/train_setrank.py")
+    serve_mod = _load_script("_serve_setrank_mod", "scripts/crossfit/serve_setrank.py")
+
+    n_bags = 12
+    bag_ids = [400 + i for i in range(n_bags)]
+    mol_ids = list(range(n_bags))
+    folds_df = pl.DataFrame(
+        {
+            "mol_id": pl.Series(mol_ids, dtype=pl.Int64),
+            "fold": pl.Series([i % 2 for i in range(n_bags)], dtype=pl.Int64),
+            "buffer": pl.Series([0] * n_bags, dtype=pl.UInt8),
+        }
+    )
+    monkeypatch.setattr(folds, "load", lambda: folds_df)
+
+    panel_dir = tmp_path / "panel_v7"
+    panel_path, schema_path = _write_synthetic_panel(
+        panel_dir,
+        bag_ids=bag_ids,
+        mol_ids=mol_ids,
+        seed=601,
+        n_peaks=6,
+        with_ref_peaks=True,
+    )
+    df = pl.read_parquet(panel_path)
+    rng = np.random.default_rng(602)
+    fp_u8, fp_pop = _make_fps(rng, df.height, n_bytes=256)
+    np.save(panel_dir / "fp_u8.npy", fp_u8)
+    np.save(panel_dir / "fp_pop.npy", fp_pop)
+
+    uniq_bags = np.array(sorted(set(bag_ids)), dtype=np.int64)
+    qzr = rng.normal(0.0, 1.5, size=(len(uniq_bags), 2048)).astype(np.float32)
+    qzv = np.ones(len(uniq_bags), dtype=np.bool_)
+    qzv[0] = False
+    np.save(panel_dir / "query_z_rank.npy", qzr)
+    np.save(panel_dir / "query_z_rank_bag_ids.npy", uniq_bags)
+    np.save(panel_dir / "query_z_rank_valid.npy", qzv)
+
+    alt_panel_path = panel_dir / "eval_1012_zeroshot.parquet"
+    df.write_parquet(alt_panel_path)
+    with pytest.raises(FileNotFoundError):
+        load_query_bits(alt_panel_path, None, uniq_bags, True)
+    assert load_query_bits(alt_panel_path, None, uniq_bags, True, required=False) is None
+    assert load_query_bits(panel_path, None, uniq_bags, False) is None
+
+    run_dir = tmp_path / "run_v7"
+    rc = train_mod.main(
+        [
+            "--panel",
+            str(panel_path),
+            "--schema",
+            str(schema_path),
+            "--out-dir",
+            str(run_dir),
+            "--device",
+            "cpu",
+            "--no-compile",
+            "--use-peaks",
+            "--use-query-bits",
+            "--d-qbit",
+            "12",
+            "--use-bayesian-fusion",
+            "--use-substructure-consensus",
+            "--use-prior-set-context",
+            "--residual-prior",
+            "--epochs",
+            "2",
+            "--patience",
+            "0",
+            "--batch-size",
+            "6",
+            "--d-model",
+            "16",
+            "--d-prior",
+            "16",
+            "--d-peak",
+            "8",
+            "--n-peak-heads",
+            "2",
+            "--k-ens",
+            "2",
+            "--top-k",
+            "8",
+            "--seed",
+            "607",
+        ]
+    )
+    assert rc == 0
+
+    f0_loaded = load_setrank_fold(run_dir / "fold0.pt", torch.device("cpu"))
+    assert f0_loaded.cfg.use_query_bits is True
+    assert f0_loaded.cfg.d_qbit == 12
+
+    ckpt_stripped = torch.load(run_dir / "fold0.pt", map_location="cpu", weights_only=False)
+    for key in ("use_query_bits", "d_qbit", "spec_att_lo", "spec_att_hi", "spec_noise_std"):
+        ckpt_stripped["cfg"].pop(key, None)
+    stripped_path = tmp_path / "fold0_stripped.pt"
+    torch.save(ckpt_stripped, stripped_path)
+    loaded_stripped = load_setrank_fold(stripped_path, torch.device("cpu"))
+    assert loaded_stripped.cfg.use_query_bits is True
+    assert loaded_stripped.cfg.d_qbit == 12
+
+    work_df, oof_scores, zp_scores = score_panel_oof(
+        run_dir,
+        panel_path,
+        schema_path,
+        device="cpu",
+        batch_size=64,
+    )
+    train_oof_bags = pl.read_parquet(run_dir / "oof.parquet").sort("bag")
+    train_zp_bags = pl.read_parquet(run_dir / "zp.parquet").sort("bag")
+    serve_oof_bags = rankeval.reduce_candidates(
+        work_df.select("bag", "metric_key", "formula", "is_true").with_columns(pl.Series("_score", oof_scores)),
+        score_col="_score",
+    ).sort("bag")
+    serve_zp_bags = rankeval.reduce_candidates(
+        work_df.select("bag", "metric_key", "formula", "is_true").with_columns(pl.Series("_score", zp_scores)),
+        score_col="_score",
+    ).sort("bag")
+    assert np.allclose(serve_oof_bags["rr"].to_numpy(), train_oof_bags["rr"].to_numpy(), atol=1e-12)
+    assert np.allclose(serve_oof_bags["top1"].to_numpy(), train_oof_bags["top1"].to_numpy(), atol=1e-12)
+    assert np.allclose(serve_oof_bags["recall_at_25"].to_numpy(), train_oof_bags["recall_at_25"].to_numpy(), atol=1e-12)
+    assert np.allclose(serve_zp_bags["rr"].to_numpy(), train_zp_bags["rr"].to_numpy(), atol=1e-12)
+
+    capsys.readouterr()
+    for mode in ("oof", "ensemble"):
+        out_csv = tmp_path / f"serve_v7_{mode}.csv"
+        out_keys = tmp_path / f"offline_v7_{mode}.json"
+        rc_serve = serve_mod.main(
+            [
+                "--run-dir",
+                str(run_dir),
+                "--panel",
+                str(panel_path),
+                "--schema",
+                str(schema_path),
+                "--out-csv",
+                str(out_csv),
+                "--out-offline-keys",
+                str(out_keys),
+                "--mode",
+                mode,
+                "--id-col",
+                "bag",
+                "--device",
+                "cpu",
+                "--batch-size",
+                "64",
+                "--verify",
+            ]
+        )
+        assert rc_serve == 0
+        cli_parity = json.loads(capsys.readouterr().out)
+        assert cli_parity["pass"] is True
+        assert cli_parity["top1_match_rate"] == 1.0
+        assert cli_parity["top25_exact_rate"] == 1.0
+
+    _, schema = load_schema(schema_path)
+    qbits = load_query_bits(panel_path, None, uniq_bags, True)
+    peaks = load_peaks(panel_path, None, df.height, uniq_bags, True)
+    with pytest.raises(ValueError, match="query_bits required"):
+        score_panel_with_model(
+            f0_loaded.model,
+            df,
+            schema,
+            f0_loaded.spec_cols,
+            f0_loaded.prior_cols,
+            f0_loaded.core_engine_cols,
+            f0_loaded.cat_categories,
+            "cpu",
+            fp_u8=fp_u8,
+            fp_pop=fp_pop,
+            peaks=peaks,
+            query_bits=None,
+            batch_size=4,
+        )
+
+    oof_orig, zp_orig, _ = score_panel_with_model(
+        f0_loaded.model,
+        df,
+        schema,
+        f0_loaded.spec_cols,
+        f0_loaded.prior_cols,
+        f0_loaded.core_engine_cols,
+        f0_loaded.cat_categories,
+        "cpu",
+        fp_u8=fp_u8,
+        fp_pop=fp_pop,
+        peaks=peaks,
+        query_bits=qbits,
+        batch_size=4,
+    )
+    perm = rng.permutation(df.height)
+    df_shuf = df[perm.tolist()]
+    peaks_shuf = load_peaks(panel_path, None, df.height, uniq_bags, True)
+    assert peaks_shuf is not None
+    peaks_shuf.peak_row_idx = perm.astype(np.int64)
+    oof_shuf, zp_shuf, _ = score_panel_with_model(
+        f0_loaded.model,
+        df_shuf,
+        schema,
+        f0_loaded.spec_cols,
+        f0_loaded.prior_cols,
+        f0_loaded.core_engine_cols,
+        f0_loaded.cat_categories,
+        "cpu",
+        fp_u8=fp_u8[perm],
+        fp_pop=fp_pop[perm],
+        peaks=peaks_shuf,
+        query_bits=qbits,
+        batch_size=4,
+    )
+    assert np.allclose(oof_shuf, oof_orig[perm], atol=1e-6)
+    assert np.allclose(zp_shuf, zp_orig[perm], atol=1e-6)
+
+    (panel_dir / "query_z_rank.npy").unlink()
+    with pytest.raises(FileNotFoundError):
+        load_query_bits(panel_path, None, uniq_bags, True)
+    with pytest.raises(FileNotFoundError):
+        score_panel_oof(run_dir, panel_path, schema_path, device="cpu", batch_size=64)
+    with pytest.raises(FileNotFoundError):
+        score_panel_ensemble(run_dir, panel_path, schema_path, device="cpu", batch_size=64)
