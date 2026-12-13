@@ -91,6 +91,13 @@ def test_ivw_combine_does_not_collapse_on_small_zero_variance_slice():
     assert got["clusters"] == 30
 
 
+def test_ivw_combine_does_not_overweight_singleton_nan_se():
+    got = lb_calibrate._ivw_combine([(0.62, 0.22, 5, 4), (1.0, float("nan"), 1, 1)])
+    assert got["rr"] < 0.75
+    assert got["bags"] == 6
+    assert got["clusters"] == 5
+
+
 def test_excluding_systems_keeps_libsearch_constraint_for_analog_loo():
     cons = lb_calibrate.default_probe_constraints()
     no_analog = cons.excluding_systems({"analog"}, {"public library search"})

@@ -84,6 +84,7 @@ def main() -> None:
     parser.add_argument("--draws", type=int, default=2000)
     parser.add_argument("--ridge", type=float, default=lb_calibrate.DEFAULT_RIDGE)
     parser.add_argument("--slack", type=float, default=lb_calibrate.DEFAULT_SLACK)
+    parser.add_argument("--c1-fame-reweight", action="store_true")
     args = parser.parse_args()
 
     public = json.loads(args.public.read_text())
@@ -109,9 +110,18 @@ def main() -> None:
                 mode=mode,
                 fold=fold_arg,
                 draws=args.draws,
+                c1_fame_reweight=args.c1_fame_reweight,
             )
         if fold_arg is None and rr_cls.height == annotated.height:
-            f0 = lb_calibrate.summarize_system(annotated, rr_cls, rr_all, mode="timstof_primary", fold=0, draws=args.draws)
+            f0 = lb_calibrate.summarize_system(
+                annotated,
+                rr_cls,
+                rr_all,
+                mode="timstof_primary",
+                fold=0,
+                draws=args.draws,
+                c1_fame_reweight=args.c1_fame_reweight,
+            )
             full = system_summaries["timstof_primary"][name]
             diff = np.abs(np.array(f0["vector"]) - np.array(full["vector"]))
             finite = diff[np.isfinite(diff)]

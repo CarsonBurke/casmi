@@ -6,7 +6,7 @@ import numpy as np
 import polars as pl
 from scipy.optimize import linprog, minimize
 
-from casmi.pipeline.crossfit import catalogue, panel, roster
+from casmi.pipeline.crossfit import catalogue, fame, panel, roster
 
 STRATA = (
     "c1_np",
@@ -25,6 +25,9 @@ SEED = 20261212
 DEFAULT_SLACK = 0.015
 DEFAULT_RIDGE = 1e-4
 LB_NOISE = 0.025
+
+
+PPM_MATCH_MAX = 10.0
 
 
 @dataclass(frozen=True)
@@ -96,10 +99,11 @@ def annotate_panel(
     panel_bags: pl.DataFrame | None = None,
     table: pl.DataFrame | None = None,
     cat: catalogue.Catalogue | None = None,
+    fame_table: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     table = roster.load() if table is None else table
     b = panel.bags(table) if panel_bags is None else panel_bags
-    need = [c for c in ("truth_row", "absent") if c not in b.columns]
+    need = [c for c in ("truth_row", "absent", "ppm") if c not in b.columns]
     if need:
         b = b.join(table.select("bag", *need), on="bag", how="left")
     cat = catalogue.Catalogue() if cat is None else cat
@@ -112,7 +116,18 @@ def annotate_panel(
         prior[have[order]] = np.asarray(cat.prior[tr[have][order]])
     in_pc = prior[:, names.index("in_pubchem")] > 0
     in_np = (prior[:, names.index("in_coconut")] > 0) | (prior[:, names.index("in_lotus")] > 0)
-    lit = np.expm1(prior[:, names.index("log1p_pc_literature")])
+    lit_row = np.expm1(prior[:, names.index("log1p_pc_literature")]).astype(np.float64)
+    ft = fame.load() if fame_table is None else fame_table
+    if "mol_id" in b.columns and ft is not None and ft.height:
+        fm = b.select("mol_id").join(
+            ft.select(pl.col("mol_id").cast(b.schema["mol_id"]), _fame_lit=pl.col("literature")),
+            on="mol_id",
+            how="left",
+        )
+        fame_lit = fm["_fame_lit"].fill_null(-1.0).to_numpy().astype(np.float64)
+        lit = np.where(fame_lit >= 0.0, np.maximum(fame_lit, lit_row), lit_row)
+    else:
+        lit = lit_row
     valid = (tr >= 0) & (tr < cat.n)
     highlit = valid & in_pc & (lit > LOWLIT_THRESHOLD)
     lowlit = valid & in_pc & (lit <= LOWLIT_THRESHOLD)
@@ -120,6 +135,7 @@ def annotate_panel(
     return b.with_columns(
         kind=pl.col("cell").str.split("|").list.get(1).replace({"synth": "other"}),
         tims=pl.col("domain") == "timstof",
+        literature=pl.Series(lit, dtype=pl.Float64),
         cat_stratum=pl.when(pl.col("absent"))
         .then(pl.lit("absent"))
         .when(pl.Series(not_pc))
@@ -207,14 +223,16 @@ def _paired_inst_ratio(
     draws: int = 2000,
     seed: int = SEED,
     shrink: float = 0.05,
+    max_ppm: float | None = PPM_MATCH_MAX,
 ) -> dict:
+    ppm_ok = (pl.col("ppm").abs() <= max_ppm) if (max_ppm is not None and "ppm" in annotated.columns) else pl.lit(True)
     tims = (
-        annotated.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == cat_stratum))
+        annotated.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == cat_stratum) & ppm_ok)
         .select("bag", "mol_id", "cluster")
         .join(rr_all.select("bag", rr_tims=pl.col("rr")), on="bag", how="inner")
     )
     other_rows = (
-        annotated.filter((pl.col("population") == panel.PAIRED_OTHER) & (pl.col("cat_stratum") == cat_stratum))
+        annotated.filter((pl.col("population") == panel.PAIRED_OTHER) & (pl.col("cat_stratum") == cat_stratum) & ppm_ok)
         .select("bag", "mol_id", "domain")
         .join(rr_all.select("bag", rr_other=pl.col("rr")), on="bag", how="inner")
     )
@@ -265,9 +283,12 @@ def _ivw_combine(parts: list[tuple[float, float, int, int]]) -> dict:
         return {"bags": 0, "clusters": 0, "rr": float("nan"), "se": float("nan")}
     if len(valid) == 1:
         m, se, b, c = valid[0]
-        eff_se = se if np.isfinite(se) else float(np.sqrt(0.04 / max(c, 1)))
+        eff_se = se if (c >= 2 and np.isfinite(se)) else float(np.sqrt(0.25 / max(c, 1)))
         return {"bags": b, "clusters": c, "rr": float(np.clip(m, 0.0, 1.0)), "se": eff_se}
-    eff_var = np.array([(0.0 if not np.isfinite(se) else se * se) + 0.04 / max(c, 1) for _, se, _, c in valid], dtype=np.float64)
+    eff_var = np.array(
+        [(se * se + 0.04 / max(c, 1)) if (c >= 2 and np.isfinite(se)) else (0.25 / max(c, 1)) for _, se, _, c in valid],
+        dtype=np.float64,
+    )
     inv_var = 1.0 / eff_var
     w = inv_var / inv_var.sum()
     mean = float(np.clip(sum(wi * p[0] for wi, p in zip(w, valid, strict=True)), 0.0, 1.0))
@@ -288,6 +309,20 @@ def _apply_ratio(stat: dict, ratio_info: dict) -> dict:
     return {"bags": stat["bags"], "clusters": stat["clusters"], "rr": rr, "se": se}
 
 
+def _stat_eq_fame3(frame: pl.DataFrame, draws: int, seed: int) -> dict:
+    if not frame.height or "literature" not in frame.columns:
+        return _stat_from_frame(frame, draws, seed)
+    tagged = frame.with_columns(
+        _fbin=pl.when(pl.col("literature") <= 100.0)
+        .then(pl.lit("le100"))
+        .when(pl.col("literature") <= 1000.0)
+        .then(pl.lit("101_1000"))
+        .otherwise(pl.lit("gt1000")),
+    )
+    weighted = tagged.with_columns(_w=pl.col("design_weight") / pl.col("design_weight").sum().over("_fbin"))
+    return _cluster_boot(weighted["rr"].to_numpy(), weighted["_w"].to_numpy(), weighted["cluster"].to_numpy(), draws=draws, seed=seed)
+
+
 def summarize_system(
     annotated: pl.DataFrame,
     rr_class: pl.DataFrame,
@@ -297,17 +332,22 @@ def summarize_system(
     fold: int | None = None,
     draws: int = 2000,
     seed: int = SEED,
+    c1_fame_reweight: bool = False,
 ) -> dict:
     base = annotated.filter(pl.col("fold") == fold) if fold is not None else annotated
     j_class = base.join(rr_class.select("bag", "rr"), on="bag", how="inner")
     j_all = base.join(rr_all.select("bag", "rr"), on="bag", how="inner")
 
-    c1_np = _stat_from_frame(j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims")), draws, seed + 1)
-    c1_other = _stat_from_frame(
-        j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "other") & pl.col("tims") & (~pl.col("absent"))),
-        draws,
-        seed + 2,
-    )
+    f_c1_np = j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims"))
+    c1_np_raw = _stat_from_frame(f_c1_np, draws, seed + 1)
+    c1_np_eq3 = _stat_eq_fame3(f_c1_np, draws, seed + 13)
+    c1_np = c1_np_eq3 if c1_fame_reweight else c1_np_raw
+
+    f_c1_other = j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "other") & pl.col("tims"))
+    c1_other = _stat_from_frame(f_c1_other, draws, seed + 2)
+    c1_other_in_cat = _stat_from_frame(f_c1_other.filter(~pl.col("absent")), draws, seed + 14)
+    c1_other_absent = _stat_from_frame(f_c1_other.filter(pl.col("absent")), draws, seed + 15)
+
     c2_np_hi_tims = _stat_from_frame(
         j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit")),
         draws,
@@ -317,16 +357,11 @@ def summarize_system(
         (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_highlit")
     )
     c2_np_hi_pub = _stat_from_frame(f_np_hi_pub, draws, seed + 4, equal_cell_weights=True)
-    c2_np_lo_unpaired = _stat_from_frame(
-        j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims")),
-        draws,
-        seed + 5,
-    )
-    c2_np_lo_removed = _stat_from_frame(
-        j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit")),
-        draws,
-        seed + 6,
-    )
+    f_np_lo_unpaired = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims"))
+    f_np_lo_removed = j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit"))
+    c2_np_lo_unpaired = _stat_from_frame(f_np_lo_unpaired, draws, seed + 5)
+    c2_np_lo_removed = _stat_from_frame(f_np_lo_removed, draws, seed + 6)
+    c2_np_lo_tims = _stat_from_frame(pl.concat([f_np_lo_unpaired, f_np_lo_removed], how="vertical"), draws, seed + 16)
     f_np_lo_pub = j_all.filter(
         (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_lowlit")
     )
@@ -349,10 +384,7 @@ def summarize_system(
 
     if mode == "timstof_primary":
         c2_np_hi = c2_np_hi_tims
-        c2_np_lo = _ivw_combine([
-            (c2_np_lo_unpaired["rr"], c2_np_lo_unpaired["se"], c2_np_lo_unpaired["bags"], c2_np_lo_unpaired["clusters"]),
-            (c2_np_lo_removed["rr"], c2_np_lo_removed["se"], c2_np_lo_removed["bags"], c2_np_lo_removed["clusters"]),
-        ])
+        c2_np_lo = c2_np_lo_tims
         c2_np_not_pc = c2_np_not_pc_raw
         c2_other_hi = c2_other_hi_raw
     elif mode == "inst_adjusted":
@@ -360,8 +392,7 @@ def summarize_system(
         use_off_lo = off_lo if off_lo["pairs"] >= 10 else off_not_pc
         pub_lo_adj = _apply_ratio(c2_np_lo_pub, use_off_lo)
         c2_np_lo = _ivw_combine([
-            (c2_np_lo_unpaired["rr"], c2_np_lo_unpaired["se"], c2_np_lo_unpaired["bags"], c2_np_lo_unpaired["clusters"]),
-            (c2_np_lo_removed["rr"], c2_np_lo_removed["se"], c2_np_lo_removed["bags"], c2_np_lo_removed["clusters"]),
+            (c2_np_lo_tims["rr"], c2_np_lo_tims["se"], c2_np_lo_tims["bags"], c2_np_lo_tims["clusters"]),
             (pub_lo_adj["rr"], pub_lo_adj["se"], pub_lo_adj["bags"], pub_lo_adj["clusters"]),
         ])
         c2_np_not_pc = _apply_ratio(c2_np_not_pc_raw, off_not_pc)
@@ -383,6 +414,7 @@ def summarize_system(
     return {
         "mode": mode,
         "fold": fold,
+        "c1_fame_reweight": c1_fame_reweight,
         "scored_class_bags": j_class.height,
         "scored_all_bags": j_all.height,
         "strata": strata,
@@ -390,10 +422,15 @@ def summarize_system(
         "se_vector": [0.0 if not np.isfinite(strata[k]["se"]) else float(strata[k]["se"]) for k in STRATA],
         "paired_ratio": {"not_pc_domain": off_not_pc, "other_hi_domain": off_other_hi, "lowlit_domain": off_lo},
         "raw": {
+            "c1_np_raw": c1_np_raw,
+            "c1_np_eq3": c1_np_eq3,
+            "c1_other_in_cat": c1_other_in_cat,
+            "c1_other_absent": c1_other_absent,
             "c2_np_hi_tims": c2_np_hi_tims,
             "c2_np_hi_pub": c2_np_hi_pub,
             "c2_np_lo_unpaired": c2_np_lo_unpaired,
             "c2_np_lo_removed": c2_np_lo_removed,
+            "c2_np_lo_tims": c2_np_lo_tims,
             "c2_np_lo_pub": c2_np_lo_pub,
             "c2_np_not_pc_raw": c2_np_not_pc_raw,
             "c2_other_hi_raw": c2_other_hi_raw,
@@ -626,7 +663,7 @@ def evaluate_calibration(
     if len(unique_fams) >= 2:
         for i, name in enumerate(names):
             fam = families.get(name, name)
-            cons_f = constraints.excluding_systems({name}, {fam}) if constraints is not None else None
+            cons_f = constraints.excluding_families({fam}) if constraints is not None else None
             keep = np.array([families.get(n, n) != fam for n in names], dtype=bool)
             if int(keep.sum()) < 2:
                 continue
