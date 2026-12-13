@@ -36,6 +36,8 @@ class StructureConfig:
 class StructureModel(nn.Module):
     cross = None
     stage1 = BagModel.stage1
+    stage1_bits_and_jcov = BagModel.stage1_bits_and_jcov
+    mass_term = BagModel.mass_term
 
     def __init__(self, cfg: StructureConfig):
         super().__init__()

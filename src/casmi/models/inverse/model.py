@@ -14,7 +14,7 @@ from casmi.models.forward.model import MoleculeEncoder as GraphEncoder
 from casmi.models.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ELEMENTS
 from casmi.models.inverse.atom_masks import unpack_atom_masks
 from casmi.models.inverse.fingerprint import FP_DIM
-from casmi.models.inverse.fragments import MAX_CUTS, N_FRAGMENT_CODES, N_FRAGMENT_STATS
+from casmi.models.inverse.fragments import MAX_CUTS, N_DH, N_FRAGMENT_CODES, N_FRAGMENT_STATS
 from casmi.core.molgraph import MAX_ATOMS, graph_pairs
 from casmi.core.spectra import LIB_INDEX, LIBS
 from casmi.nn.transformer import TransformerBlock
@@ -47,6 +47,8 @@ class InverseConfig:
     cross_heads: int = 8
     fragment_cuts: int = 0
     fragment_alternatives: int = 0
+    cross_physics: bool = False
+    graph_fp_dropout: float = 0.0
     source_prior: int = 0
     prior_hidden: int = 512
 
@@ -61,6 +63,7 @@ class InverseConfig:
         assert self.fragment_cuts == 0 or (self.cross_layers and self.fragment_cuts <= MAX_CUTS)
         assert self.fragment_alternatives == 0 or (
             self.fragment_cuts and self.cross_peaks + 1 <= self.fragment_alternatives <= 32767)
+        assert not self.cross_physics or (self.cross_layers and self.fragment_cuts and not self.fragment_alternatives)
         assert self.source_prior == 0 or (self.lib_dropout == 0 and self.domain_dropout == 0
                                           and self.serve_domain == ""), \
             "a source prior reads every spectrum's own library and domain: no dropout or served domain"
@@ -217,6 +220,7 @@ class GraphTower(nn.Module):
     def __init__(self, cfg: InverseConfig):
         super().__init__()
         self.fp = MoleculeEncoder(cfg, cfg.graph_d)
+        self.fp.fp_bit_dropout = cfg.graph_fp_dropout
         self.graph = GraphEncoder(ForwardConfig(d_model=cfg.graph_d, n_layers=cfg.graph_layers, n_heads=cfg.graph_heads,
                                                 ffn_mult=cfg.ffn_mult, dropout=cfg.dropout, qk_norm=cfg.qk_norm,
                                                 zero_init=cfg.zero_init, relu2=cfg.relu2), global_input=True)
@@ -288,11 +292,12 @@ class CrossHead(nn.Module):
         self.ann_in = nn.Linear(N_ANN_FEATURES, d)
         self.cfg_fragments = cfg.fragment_cuts
         self.cfg_alternatives = cfg.fragment_alternatives
+        self.cfg_physics = cfg.cross_physics
         if cfg.fragment_cuts:
             self.frag_in = nn.Embedding(N_FRAGMENT_CODES, d)
             self.frag_stat = nn.Linear(N_FRAGMENT_STATS, d)
             self.frag_ln = nn.LayerNorm(d)
-            self.frag_states = nn.Linear(2 * d, d)
+            self.frag_states = nn.Linear((3 if cfg.cross_physics else 2) * d, d)
             if cfg.zero_init:
                 for w in (self.frag_in.weight, self.frag_stat.weight, self.frag_stat.bias, self.frag_states.weight,
                           self.frag_states.bias):
@@ -300,6 +305,16 @@ class CrossHead(nn.Module):
             if cfg.fragment_alternatives:
                 self.alt_error = nn.Linear(1, d)
                 self.alt_attention = CrossAttention(d, cfg.cross_heads, cfg.qk_norm, cfg.zero_init)
+        if cfg.cross_physics:
+            self.atom_cov = nn.Linear(12, d)
+            self.pair_summary = nn.Linear(14, d)
+            if cfg.zero_init:
+                for w in (self.atom_cov.weight, self.atom_cov.bias, self.pair_summary.weight, self.pair_summary.bias):
+                    nn.init.zeros_(w)
+            self.atom_cross = nn.ModuleList(
+                CrossAttention(d, cfg.cross_heads, cfg.qk_norm, cfg.zero_init)
+                for _ in range(max(cfg.cross_layers - 1, 0))
+            )
         self.cross = nn.ModuleList(CrossAttention(d, cfg.cross_heads, cfg.qk_norm, cfg.zero_init)
                                    for _ in range(cfg.cross_layers))
         self.blocks = nn.ModuleList(TransformerBlock(d, cfg.cross_heads, cfg.ffn_mult, cfg.dropout, cfg.qk_norm,
@@ -315,9 +330,11 @@ class CrossHead(nn.Module):
 
     def forward(self, x: torch.Tensor, x_valid: torch.Tensor, kv: torch.Tensor, kv_valid: torch.Tensor,
                 atoms: torch.Tensor | None = None, alternatives: dict[str, torch.Tensor] | None = None,
-                return_state: bool = False) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+                return_state: bool = False,
+                physics: dict[str, torch.Tensor] | None = None) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         assert (atoms is None) == (self.cfg_fragments == 0), "fragment evidence is the model's input iff configured"
         assert (alternatives is None) == (self.cfg_alternatives == 0)
+        assert (physics is None) == (not self.cfg_physics)
         if alternatives is not None:
             atoms = unpack_atom_masks(alternatives["mask"])[..., :kv.shape[1] - 1]
             inside = F.pad(atoms, (1, 0)) & kv_valid[:, None]
@@ -334,6 +351,92 @@ class CrossHead(nn.Module):
             allowed = allowed & inside.any(-1)[:, None, :]
             update = self.alt_attention(x, evidence, allowed[:, None])
             x = x + update * allowed.any(-1)[..., None]
+        elif atoms is not None and physics is not None:
+            atom_valid = kv_valid.clone()
+            atom_valid[:, 0] = False
+            a_valid = atom_valid[:, 1:]
+            inside_u = F.pad(atoms, (1, 0)) & kv_valid[:, None]
+            inside_c = F.pad(physics["core"], (1, 0)) & inside_u
+            ambig = inside_u & ~inside_c
+            matched = inside_u.any(-1, keepdim=True)
+            rest = atom_valid[:, None] & ~inside_u & matched
+            members = torch.stack([inside_c, ambig, rest], 1).to(kv.dtype)
+            pooled = (members @ kv[:, None]) / members.sum(-1, keepdim=True).clamp(min=1)
+            x = x + self.frag_states(self.frag_ln(pooled).permute(0, 2, 1, 3).flatten(2))
+
+            p_valid = x_valid.clone()
+            p_valid[:, 0] = False
+            w_raw = physics["inten"].float().clamp(min=0.0) * p_valid.float()
+            w_norm = w_raw / w_raw.sum(-1, keepdim=True).clamp(min=1e-6)
+            n_peaks = p_valid.float().sum(-1, keepdim=True).clamp(min=1.0)
+            n_atoms = a_valid.float().sum(-1, keepdim=True).clamp(min=1.0)
+
+            f_code = physics["frag"].long()
+            f_hit = (f_code > 0) & p_valid
+            f_cut = torch.where(f_hit, (f_code - 1) // (2 * N_DH), torch.full_like(f_code, 4))
+            m_c01 = f_hit & (f_cut <= 1)
+            m_c2 = f_hit & (f_cut == 2)
+            m_c3 = f_hit & (f_cut >= 3)
+
+            a_mask = a_valid[:, None] & p_valid[:, :, None]
+            u_a = (atoms & a_mask).float()
+            c_a = (physics["core"] & atoms & a_mask).float()
+            r_a = ((~atoms) & a_valid[:, None] & f_hit[:, :, None]).float()
+            u_spec = u_a / u_a.sum(-1, keepdim=True).clamp(min=1.0)
+
+            wq = torch.stack([
+                w_norm,
+                w_norm * m_c01.float(),
+                w_norm * m_c2.float(),
+                w_norm * m_c3.float(),
+                f_hit.float(),
+                m_c01.float(),
+                m_c2.float(),
+            ], dim=1)
+            m1 = torch.bmm(wq, u_a)
+            w_in_core = torch.bmm(w_norm[:, None], c_a).squeeze(1)
+            w_in_spec = torch.bmm(w_norm[:, None], u_spec).squeeze(1)
+            w_loss = torch.bmm(w_norm[:, None], r_a).squeeze(1)
+            cnt_in = m1[:, 4]
+            cnt_c01 = m1[:, 5]
+            cnt_c2 = m1[:, 6]
+            unexplained = (cnt_in < 0.5).float()
+            only_3cut = ((cnt_in >= 0.5) & (cnt_c01 < 0.5) & (cnt_c2 < 0.5)).float()
+            best_cut = torch.where(
+                cnt_c01 >= 0.5, 0.25,
+                torch.where(cnt_c2 >= 0.5, 0.5, torch.where(cnt_in >= 0.5, 0.75, 1.0)),
+            )
+            atom_f = torch.stack([
+                m1[:, 0], w_in_core, w_in_spec, m1[:, 1], m1[:, 2], m1[:, 3], w_loss,
+                torch.log1p(cnt_in) / 4.0, torch.log1p(cnt_c01) / 4.0, unexplained, only_3cut, best_cut,
+            ], dim=-1)
+
+            ann_only = physics["ann_matched"] & p_valid & ~f_hit
+            unmatched = p_valid & ~f_hit & ~physics["ann_matched"]
+            w_hit = (w_norm * f_hit.float()).sum(-1, keepdim=True)
+            err_mean = (w_norm * f_hit.float() * physics["fstat"][..., 2].float().abs()).sum(-1, keepdim=True) / w_hit.clamp(min=1e-6)
+            c_cnt = c_a.sum(1)
+            pair_f = torch.cat([
+                (w_norm * m_c01.float()).sum(-1, keepdim=True),
+                (w_norm * m_c2.float()).sum(-1, keepdim=True),
+                (w_norm * m_c3.float()).sum(-1, keepdim=True),
+                w_hit,
+                (w_norm * ann_only.float()).sum(-1, keepdim=True),
+                (w_norm * unmatched.float()).sum(-1, keepdim=True),
+                m_c01.float().sum(-1, keepdim=True) / n_peaks,
+                m_c2.float().sum(-1, keepdim=True) / n_peaks,
+                m_c3.float().sum(-1, keepdim=True) / n_peaks,
+                f_hit.float().sum(-1, keepdim=True) / n_peaks,
+                (cnt_in >= 0.5).float().sum(-1, keepdim=True) / n_atoms,
+                (c_cnt >= 0.5).float().sum(-1, keepdim=True) / n_atoms,
+                (cnt_c01 >= 0.5).float().sum(-1, keepdim=True) / n_atoms,
+                err_mean,
+            ], dim=-1)
+
+            kv_atom_upd = self.atom_cov(atom_f.to(kv.dtype)) * a_valid[..., None].to(kv.dtype)
+            g_upd = self.pair_summary(pair_f.to(kv.dtype))
+            kv = kv + torch.cat([g_upd[:, None], kv_atom_upd], dim=1)
+            x = x + F.pad(g_upd[:, None], (0, 0, 0, x.shape[1] - 1))
         elif atoms is not None:
             inside = F.pad(atoms, (1, 0)) & kv_valid[:, None]
             matched = inside.any(-1, keepdim=True)
@@ -343,11 +446,17 @@ class CrossHead(nn.Module):
             members = torch.stack([inside, rest], 1).to(kv.dtype)
             pooled = members @ kv[:, None] / members.sum(-1, keepdim=True).clamp(min=1)
             x = x + self.frag_states(self.frag_ln(pooled).permute(0, 2, 1, 3).flatten(2))
-        self_mask = x_valid[:, None, None, :]
-        cross_mask = kv_valid[:, None, None, :]
+        x_m = x_valid.clone()
+        x_m[:, 0] = True
+        kv_m = kv_valid.clone()
+        kv_m[:, 0] = True
+        self_mask = x_m[:, None, None, :]
+        cross_mask = kv_m[:, None, None, :]
         last = len(self.blocks) - 1
         for i, (cross, block) in enumerate(zip(self.cross, self.blocks, strict=True)):
             x = x + cross(x, kv, cross_mask)
+            if self.cfg_physics and i < last:
+                kv = kv + self.atom_cross[i](kv, x, self_mask)
             x = block(x, self_mask, queries=1 if i == last else None)
         with torch.autocast(x.device.type, enabled=False):
             state = self.ln(x[:, 0].float())

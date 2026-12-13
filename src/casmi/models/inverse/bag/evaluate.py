@@ -306,7 +306,7 @@ def score_batch(engine: Engine, b: lists.Batch) -> dict[str, np.ndarray]:
     pos = torch.full((R,), -1, dtype=torch.long, device=dev)
     pos[torch.from_numpy(enc).to(dev)] = torch.arange(len(enc), device=dev)
     u = engine.unit_outputs(b.scans, b.mass)
-    bit_query = F.normalize(u.get("bit_query", u.get("bits")), dim=-1).float() if model.cfg.bits else None
+    amp_dtype = torch.bfloat16 if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
     uniq_f, f_of = np.unique(b.formula[enc], axis=0, return_inverse=True)
     f_of = torch.from_numpy(f_of.ravel()).to(dev)
     row_mass = torch.from_numpy(b.row_mass[enc]).to(dev)
@@ -322,25 +322,22 @@ def score_batch(engine: Engine, b: lists.Batch) -> dict[str, np.ndarray]:
     form_rows = torch.from_numpy(b.formula[enc]).to(dev)
 
     def stage1(cols: torch.Tensor, bags: slice | torch.Tensor = slice(None), pairs: bool = False) -> torch.Tensor:
-        terms = None
-        if getattr(model.cfg, "use_ret", True):
-            e = emb_r[cols].float()
-            emb = u["emb"][bags].float()
-            terms = model.scale() * ((emb * e).sum(-1) if pairs else emb @ e.T)
-        if model.cfg.bits:
-            bits = unpack_bits(words_r[cols]).float()
-            norm = bits.sum(-1).clamp(min=1).rsqrt()
-            q = bit_query[bags]
-            dot = (q * bits).sum(-1) * norm if pairs else (q @ bits.T) * norm[None]
-            bterm = model.bit_scale() * dot
-            terms = bterm if terms is None else (terms + bterm)
-        if model.cfg.formula:
-            m, rm = (mass[bags], row_mass[cols]) if pairs else (mass[bags][:, None], row_mass[cols][None])
-            ll = formula_ll[bags, f_of[cols]] if pairs else formula_ll[bags][:, f_of[cols]]
-            ppm = (m - rm) / rm.clamp(min=1) * 1e6
-            fterm = model.formula_w() * ll - model.mass_weight.exp() * ppm * ppm
-            terms = fterm if terms is None else (terms + fterm)
-        return terms.float()
+        with torch.autocast(dev.type, dtype=amp_dtype, enabled=dev.type == "cuda"):
+            terms = None
+            if getattr(model.cfg, "use_ret", True):
+                e = emb_r[cols].float()
+                emb = u["emb"][bags].float()
+                terms = model.scale() * ((emb * e).sum(-1) if pairs else emb @ e.T)
+            if model.cfg.bits or getattr(model.cfg, "bit_joint_d", 0):
+                bj = sum(model.stage1_bits_and_jcov(u, words_r[cols], bags=bags, pairs=pairs).values())
+                terms = bj if terms is None else (terms + bj)
+            if model.cfg.formula:
+                m, rm = (mass[bags], row_mass[cols]) if pairs else (mass[bags][:, None], row_mass[cols][None])
+                ll = formula_ll[bags, f_of[cols]] if pairs else formula_ll[bags][:, f_of[cols]]
+                ppm = (m - rm) / rm.clamp(min=1) * 1e6
+                fterm = model.formula_w() * ll + model.mass_term(ppm)
+                terms = fterm if terms is None else (terms + fterm)
+            return terms.float()
 
     st = torch.full((B,), -torch.inf, device=dev)
     have = listed.nonzero().squeeze(1)
@@ -388,7 +385,9 @@ def score_batch(engine: Engine, b: lists.Batch) -> dict[str, np.ndarray]:
                 for i in range(B)]
     pu = torch.from_numpy(np.repeat(np.arange(B), [len(c) for c in cand_pos])).to(dev)
     pc = torch.from_numpy(np.concatenate(cand_pos)).to(dev)
-    flat = stage1(pc, pu, pairs=True).cpu().numpy().astype(np.float64)
+    flat_parts = [stage1(pc[a : a + ROW_CHUNK], pu[a : a + ROW_CHUNK], pairs=True).cpu().numpy().astype(np.float64)
+                  for a in range(0, len(pc), ROW_CHUNK)]
+    flat = np.concatenate(flat_parts) if flat_parts else np.zeros(0, np.float64)
     s1_c = np.split(flat, np.cumsum([len(c) for c in cand_pos])[:-1])
     if engine.cross:
         xs = engine.cross_scores(b.scans, b.mass, [rows[enc[c]] for c in cand_pos])

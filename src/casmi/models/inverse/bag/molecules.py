@@ -305,4 +305,51 @@ def match_keys(frag_off, masses, cuts, masks, pair_mol, pair_unit, x_mz, x_len, 
                 out_stat[p, q, 2] = best_err / tol
 
 
-__all__ = ["BITS", "N_ANN", "WORDS", "Molecules", "annotate_keys", "bit_words", "build_index", "match_keys"]
+@njit(cache=True, parallel=True)
+def match_keys_core(frag_off, masses, cuts, masks, pair_mol, pair_unit, x_mz, x_len, x_delta, out_code, out_mask,
+                    out_core, out_stat):
+    for p in prange(len(pair_mol)):
+        i, s = pair_mol[p], pair_unit[p]
+        lo, hi = frag_off[i], frag_off[i + 1]
+        if lo == hi:
+            continue
+        atoms = _popcount(masks[hi - 1, 0]) + _popcount(masks[hi - 1, 1])
+        for q in range(x_len[s]):
+            tol = max(TOL_PPM * 1e-6 * x_mz[s, q], TOL_ABS)
+            best_pen, best_err, code, n = 255, np.inf, 0, 0
+            u0, u1 = np.uint64(0), np.uint64(0)
+            c0, c1 = np.uint64(0), np.uint64(0)
+            for k in range(2):
+                d = x_delta[s, q, k]
+                if np.isnan(d):
+                    continue
+                for dh in range(-MAX_DH, MAX_DH + 1):
+                    target = x_mz[s, q] - d - dh * M_H
+                    j = lo + np.searchsorted(masses[lo:hi], target - tol)
+                    while j < hi and masses[j] <= target + tol:
+                        n += 1
+                        pen = cuts[j] + abs(dh)
+                        err = target - masses[j]
+                        if pen < best_pen:
+                            best_pen, best_err = pen, np.inf
+                            u0, u1 = masks[j, 0], masks[j, 1]
+                            c0, c1 = masks[j, 0], masks[j, 1]
+                        elif pen == best_pen:
+                            u0 |= masks[j, 0]
+                            u1 |= masks[j, 1]
+                            c0 &= masks[j, 0]
+                            c1 &= masks[j, 1]
+                        if pen == best_pen and abs(err) < abs(best_err):
+                            best_err, code = err, fragment_code(cuts[j], dh, k)
+                        j += 1
+            if n:
+                out_code[p, q] = code
+                out_mask[p, q, 0], out_mask[p, q, 1] = u0, u1
+                out_core[p, q, 0], out_core[p, q, 1] = c0, c1
+                out_stat[p, q, 0] = np.log1p(n)
+                out_stat[p, q, 1] = (_popcount(u0) + _popcount(u1)) / atoms
+                out_stat[p, q, 2] = best_err / tol
+
+
+__all__ = ["BITS", "N_ANN", "WORDS", "Molecules", "annotate_keys", "bit_words", "build_index", "match_keys",
+           "match_keys_core"]
