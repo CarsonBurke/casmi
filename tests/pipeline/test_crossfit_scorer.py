@@ -41,6 +41,28 @@ def test_unpack_matches_numpy_bit_order():
     assert (ours == np.unpackbits(packed.view(np.uint8), axis=1, bitorder="little")).all()
 
 
+def test_query_encoder_is_invariant_to_domain_label():
+    torch.manual_seed(0)
+    model = scorer.Scorer(scorer.Config(width=32, layers=1, heads=2, embed=16, candidate_width=32, adducts=4))
+    model.eval()
+    pack = {
+        "mz": np.full((3, 8), 100.0, dtype=np.float32),
+        "inten": np.full((3, 8), 0.5, dtype=np.float16),
+        "count": np.array([4, 4, 4], dtype=np.int16),
+        "precursor": np.array([300.0, 300.0, 300.0], dtype=np.float64),
+        "adduct": np.array([0, 1, 0], dtype=np.int16),
+        "ce": np.full((3, 3), 20.0, dtype=np.float32),
+        "has_ce": np.array([True, True, True], dtype=bool),
+    }
+    spectra = scorer.Spectra(pack, torch.device("cpu"))
+    scans = torch.tensor([[0, 1], [2, -1]], dtype=torch.int64)
+    mass = torch.tensor([299.0, 299.0], dtype=torch.float64)
+    with torch.no_grad():
+        q0, n0, b0 = model.query(spectra, scans, mass, torch.tensor([0, 0]))
+        q1, n1, b1 = model.query(spectra, scans, mass, torch.tensor([2, 3]))
+    assert torch.equal(q0, q1) and torch.equal(n0, n1) and torch.equal(b0, b1)
+
+
 def test_headline_weights_measured_and_declared_cells():
     cells = np.array(["present|np|timstof"] * 4 + ["present|other|timstof"] * 4 + ["absent|other|timstof"] * 2)
     clusters = np.arange(10)

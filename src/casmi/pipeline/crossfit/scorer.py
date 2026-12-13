@@ -49,7 +49,6 @@ class Query(nn.Module):
         self.peak = nn.Sequential(nn.Linear(4 * c.frequencies + 6, c.width), nn.GELU(), nn.Linear(c.width, c.width))
         self.adduct = nn.Embedding(c.adducts, c.width)
         self.head = nn.Sequential(nn.Linear(2 * c.frequencies + 1, c.width), nn.GELU(), nn.Linear(c.width, c.width))
-        self.domain = nn.Embedding(len(lists.DOMAINS), c.width)
         layer = nn.TransformerEncoderLayer(c.width, c.heads, 4 * c.width, c.dropout, activation="gelu", batch_first=True, norm_first=True)
         self.encoder = nn.TransformerEncoder(layer, c.layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(c.width)
@@ -57,7 +56,8 @@ class Query(nn.Module):
         self.null = nn.Sequential(nn.Linear(c.width, c.width), nn.GELU(), nn.Linear(c.width, 1))
         self.bits = nn.Linear(c.width, 2048)
 
-    def forward(self, spectra: Spectra, scans: torch.Tensor, mass: torch.Tensor, domain: torch.Tensor):
+    def forward(self, spectra: Spectra, scans: torch.Tensor, mass: torch.Tensor, domain: torch.Tensor | None = None):
+        del domain
         b, s = scans.shape
         real = scans >= 0
         at = scans.clamp_min(0)
@@ -72,7 +72,7 @@ class Query(nn.Module):
                        inten[..., None], scan], dim=-1)
         x = self.peak(x) + self.adduct(spectra.adduct[at])[:, :, None, :]
         x = x.reshape(b, s * peaks, -1)
-        head = self.head(torch.cat([fourier(mass, self.c.frequencies), real.sum(1, keepdim=True).float() / s], dim=-1)) + self.domain(domain)
+        head = self.head(torch.cat([fourier(mass, self.c.frequencies), real.sum(1, keepdim=True).float() / s], dim=-1))
         x = torch.cat([head[:, None], x], dim=1)
         pad = torch.cat([torch.zeros(b, 1, dtype=torch.bool, device=x.device), ~live.reshape(b, -1)], dim=1)
         keep = int((~pad).sum(1).max())
