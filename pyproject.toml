@@ -5,7 +5,6 @@ description = "Structure identification from MS/MS spectra for the Enveda CASMI 
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "torch==2.14.1",
-    # Pinned to the version the competition metric uses for tautomer canonicalisation.
     "rdkit==2026.3.3",
     "numpy>=2.2",
     "polars>=1.30",
@@ -23,7 +22,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.4", "ruff>=0.12", "packaging>=24"]  # packaging: kaggle/build_assets.py reads uv.lock's wheels
+dev = ["pytest>=8.4", "ruff>=0.12"]
 ranker = [
     "cupy-cuda13x==14.2.0",
     "xgboost==3.4.1",
@@ -31,8 +30,6 @@ ranker = [
 
 [tool.uv]
 package = true
-# ranker: the lab's XGBoost GPU learner (casmi.xgbrank) and CuPy, the device arrays it reads. A group, not a
-# dependency, so kaggle/build_assets.py (which ships the lock's runtime wheels) leaves them out of the kernel.
 default-groups = ["dev", "ranker"]
 
 [tool.uv.sources]
@@ -64,4 +61,8 @@ known-first-party = ["casmi", "scripts"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
-markers = ["gpu: needs a CUDA device: runs in an mlq job, skips elsewhere (tests/conftest.py)"]
+addopts = "-m 'not slow'"
+markers = [
+    "gpu: needs a CUDA device: runs in an mlq job, skips elsewhere (tests/conftest.py)",
+    "slow: reads large on-disk stores; opt in with -m slow",
+]
