@@ -37,10 +37,19 @@ def removal(bags: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
     mol_of = store.meta["mol_id"].to_numpy()
     scans = table.select("bag", "scans", "domain", "absent")[bags["bag"].to_numpy()]
     query = scans.explode("scans")
-    copies = []
-    for scan, bag in zip(query["scans"].to_numpy().tolist(), query["bag"].to_numpy().tolist(), strict=True):
-        found = mirrors.copies_of(store, np.array([scan]))
-        copies.append({"bag": bag, "copy_rows": spec_of[found].tolist(), "copy_molecules": np.unique(mol_of[found]).tolist()})
+    rows_q = query["scans"].to_numpy().astype(np.int64)
+    bag_q = query["bag"].to_numpy()
+    filled = np.diff(store.peak_off)[rows_q] > 0
+    rows_q, bag_q = rows_q[filled], bag_q[filled]
+    starts, stops = store.peak_off[rows_q], store.peak_off[rows_q + 1]
+    take = np.concatenate([np.arange(a, b) for a, b in zip(starts, stops, strict=True)])
+    off = np.concatenate([[0], np.cumsum(stops - starts)]).astype(np.int64)
+    pairs = mirrors.pairs_with(store, np.asarray(store.mz[take], np.float64), np.asarray(store.intensity[take], np.float32), off,
+                               store.precursor_mz[rows_q], store.meta["mode"].to_numpy()[rows_q])
+    hit = mirrors.is_copy(pairs) & (pairs["a"] < len(store)) & (pairs["a"] != rows_q[pairs["b"] - len(store)])
+    found, owner = pairs["a"][hit], bag_q[pairs["b"][hit] - len(store)]
+    copies = [{"bag": int(g), "copy_rows": spec_of[found[owner == g]].tolist(), "copy_molecules": np.unique(mol_of[found[owner == g]]).tolist()}
+              for g in np.unique(owner)]
     copies = (pl.DataFrame(copies, schema={"bag": pl.UInt32, "copy_rows": pl.List(pl.UInt32), "copy_molecules": pl.List(pl.UInt32)})
               .group_by("bag").agg(pl.col("copy_rows").flatten().unique().sort(), pl.col("copy_molecules").flatten().unique().sort()))
     out = (scans.join(partners, on="bag", how="left").join(per, on="bag", how="left").join(copies, on="bag", how="left")
