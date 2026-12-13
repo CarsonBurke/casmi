@@ -283,7 +283,7 @@ def _resolve_query_bit_paths(panel_path: Path, fp_dir: Path | None) -> QueryBitP
                 query_z_rank_bag_ids=p_bids,
                 query_z_rank_valid=p_valid,
             )
-        if stem == "panel":
+        if stem == "panel" or not (base / "panel.parquet").is_file():
             d_z = base / "query_z_rank.npy"
             d_bids = base / "query_z_rank_bag_ids.npy"
             d_valid = base / "query_z_rank_valid.npy"
