@@ -6,9 +6,8 @@ import time
 import numpy as np
 import polars as pl
 
-from casmi.core.chem import metric_keys
 from casmi.models.generate import pipeline as gen_pipe
-from casmi.pipeline.crossfit import lb_calibrate, panel, roster
+from casmi.pipeline.crossfit import ROOT, lb_calibrate, panel, roster
 
 OUT = panel.RUNS / "c3_edit_reach"
 
@@ -23,13 +22,18 @@ def main() -> None:
     )
     masses = c3_np.select(qid=pl.col("molecule_id"), query_mass=pl.col("query_mass"))
     gen = gen_pipe.generate(masses, ppm=10.0, workers=4)
-    u_smi = gen["smiles"].unique().to_list()
-    u_keys = [k.decode() if k else "" for k in metric_keys(u_smi, 4)]
-    gen = gen.join(pl.DataFrame({"smiles": u_smi, "key": u_keys}), on="smiles", how="left")
     truth = c3_np.select(qid=pl.col("molecule_id"), truth=pl.col("key"), fold=pl.col("fold"), cluster=pl.col("cluster"))
+    struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
+    truth_iks = (
+        truth.join(struct, left_on="truth", right_on="key", how="left")
+        .select("qid", ik14=pl.concat_list("truth", "train_ik14s"))
+        .explode("ik14")
+        .drop_nulls("ik14")
+        .filter(pl.col("ik14") != "")
+        .unique()
+    )
     hits = (
-        gen.join(truth.select("qid", "truth"), on="qid", how="inner")
-        .filter(pl.col("key") == pl.col("truth"))
+        gen.join(truth_iks, on=["qid", "ik14"], how="inner")
         .group_by("qid")
         .agg(edit_name=pl.col("edit_name").first(), seed_organisms=pl.col("seed_organisms").max(), seed_lit=pl.col("seed_literature").max())
     )
