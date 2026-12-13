@@ -271,14 +271,14 @@ def _device(buf: np.ndarray, shape: Shape, dev: torch.device) -> dict[str, torch
 
 
 class ServeEngine:
-    def __init__(self, model: BagModel, mols, spectra, dev: torch.device, row_len: int = 512, total_peaks: int = 384, cuts: int = 2):
+    def __init__(self, model: BagModel, mols, spectra, dev: torch.device, row_len: int = 512, total_peaks: int = 384, cuts: int | None = None):
         self.model = model
         self.mols = mols
         self.spectra = spectra
         self.dev = dev
         self.multi = model.cfg.multi
         self.total = total_peaks
-        self.cuts = cuts
+        self.cuts = model.cfg.fragment_cuts if cuts is None else cuts
         self.cross = model.cross is not None
         self.mol_shape = Shape(UnitShape(1, 1, 8), MOL_CHUNK + 1, MOL_CHUNK * 420, 1500, 0, 0, False)
         self.unit_shape = Shape(UnitShape(EVAL_UNITS, EVAL_ROWS, row_len), 2, 64, 2, 0, 0, False, False)

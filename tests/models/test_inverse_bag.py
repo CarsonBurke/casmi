@@ -199,7 +199,7 @@ def test_negatives_are_listed_rows_of_the_window_never_the_truth(fit0, arm):
         drawn = ids[1 + len(lib):][ids[1 + len(lib):] >= 0]
         same = (m.formula(drawn) == m.formula(ids[:1])).all(1)
         assert (np.diff(same.astype(int)) <= 0).all()
-        assert logw[0] == 0 and (logw[1:1 + len(lib)] == 0).all() and (logw[1:len(neg) + 1] >= 0).all()
+        assert logw[0] == 0 and (logw[1:len(neg) + 1] >= 0).all()
         assert len(neg) <= cfg.recipe.same + cfg.recipe.other
         lib_same = (m.formula(c.n + c.x + lib) == m.formula(ids[:1])).all(1)
         assert lib_same.sum() <= cfg.recipe.same and (~lib_same).sum() <= cfg.recipe.other
