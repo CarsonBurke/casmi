@@ -48,7 +48,7 @@ def main() -> None:
     meta = meta.join(units.with_columns(pl.col("spec_id").cast(pl.UInt32)), on="spec_id", how="left")
     meta = meta.filter(pl.col("high_res") & pl.col("domain").is_in(["timstof", "qtof", "orbitrap"]) & (pl.col("n_peaks") > 0))
     table = roster.load()
-    mols = table.group_by("mol_id").agg(pl.col("np").any(), pl.col("cluster").first())
+    mols = table.group_by("mol_id").agg((pl.col("np") & ~pl.col("synth")).any().alias("np"), pl.col("cluster").first())
     meta = meta.join(mols, on="mol_id")
     have = meta.group_by("mol_id").agg(pl.col("domain").unique().alias("domains"))
     both = {pair: have.filter(pl.col("domains").list.contains(pair[0]) & pl.col("domains").list.contains(pair[1]))["mol_id"] for pair in (("timstof", "qtof"), ("timstof", "orbitrap"), ("qtof", "orbitrap"))}
