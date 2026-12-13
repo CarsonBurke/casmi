@@ -768,6 +768,7 @@ def test_v6_cli_residual_gradient_isolation_warm_start_and_no_refit_e2e(
         use_substructure_consensus=True,
         use_prior_set_context=True,
         use_bayesian_fusion=True,
+        n_fusion_basis=0,
         c3_prior_col_idx=1,
         spec_asinh_clip=8.0,
         residual_prior=True,
@@ -945,6 +946,8 @@ def test_v6_cli_residual_gradient_isolation_warm_start_and_no_refit_e2e(
             "--no-refit",
             "--residual-prior",
             "--use-bayesian-fusion",
+            "--n-fusion-basis",
+            "0",
             "--use-substructure-consensus",
             "--use-prior-set-context",
             "--spec-asinh-clip",
@@ -1032,6 +1035,7 @@ def test_v6_cli_residual_gradient_isolation_warm_start_and_no_refit_e2e(
         use_substructure_consensus=True,
         use_prior_set_context=True,
         use_bayesian_fusion=True,
+        n_fusion_basis=0,
         c3_prior_col_idx=expected_c3_idx + 1,
     )
     dst_model = FactorizedTabMSetRanker(
@@ -1076,6 +1080,7 @@ def test_v6_cli_residual_gradient_isolation_warm_start_and_no_refit_e2e(
         use_substructure_consensus=True,
         use_prior_set_context=True,
         use_bayesian_fusion=True,
+        n_fusion_basis=0,
         c3_prior_col_idx=expected_c3_idx,
     )
     dst_model_v6 = FactorizedTabMSetRanker(
@@ -1118,14 +1123,18 @@ def test_v7_residual_step_loss_attenuation_standalone_prior_and_zero_spec_leak()
     mod = _load_train_setrank()
     ap = mod.build_parser()
     parsed = ap.parse_args(["--panel", "p.parquet", "--schema", "s.json", "--out-dir", "o"])
-    assert parsed.prior_loss_weight == 0.40
-    assert parsed.mono_penalty == 0.04
+    assert parsed.prior_loss_weight == 0.15
+    assert parsed.mono_penalty == 0.08
     assert parsed.spec_att_lo == 0.55
     assert parsed.spec_att_hi == 0.85
     assert parsed.spec_noise_std == 0.30
-    assert parsed.calibrate_fusion is True
-    assert parsed.use_query_bits is True
+    assert parsed.calibrate_fusion is False
+    assert parsed.residual_prior is False
+    assert parsed.use_query_bits is False
     assert parsed.d_qbit == 48
+    assert parsed.n_fusion_basis == 8
+    assert parsed.d_fusion_spec == 16
+    assert parsed.fusion_dropout == 0.20
 
     torch.manual_seed(811)
     rng = np.random.default_rng(811)
@@ -1534,8 +1543,8 @@ def test_calibrate_fusion_head_and_frozen_refit_bit_exact() -> None:
 
     before_all = {k: v.detach().clone() for k, v in ema_model.state_dict().items()}
     cal_keys = {
-        "fusion_head.gate_mlp.2.bias",
-        "fusion_head.gate_mlp.2.weight",
+        "fusion_head.gate_mlp.3.bias",
+        "fusion_head.gate_mlp.3.weight",
         "fusion_head.c3_mlp.2.weight",
         "fusion_head.c3_mlp.2.bias",
         "fusion_head.log_tau_s",
@@ -1545,7 +1554,7 @@ def test_calibrate_fusion_head_and_frozen_refit_bit_exact() -> None:
     )
     assert rr_after >= rr_before
     assert rr_after > rr_before
-    assert float(ema_model.fusion_head.gate_mlp[-1].bias.item()) > -3.5
+    assert float(ema_model.fusion_head.gate_mlp[-1].bias[0].item()) > -3.5
     for name, p in ema_model.named_parameters():
         assert p.requires_grad is False, name
     for k, v in ema_model.state_dict().items():
@@ -1807,6 +1816,7 @@ def test_swapguard_with_query_bits_and_v6_to_v7_warm_start_and_zeroshot_fail_clo
             "--use-query-bits",
             "--d-qbit",
             "12",
+            "--residual-prior",
             "--calibrate-fusion",
             "--refit",
             "--folds",
@@ -1867,3 +1877,166 @@ def test_swapguard_with_query_bits_and_v6_to_v7_warm_start_and_zeroshot_fail_clo
     assert n_loaded > 0 and n_skipped > 0
     assert torch.equal(dst_v7.query_bit_unary.net[1].weight, orig_qbu)
     assert torch.equal(dst_v7.query_bit_rival.net[1].weight, orig_qbr)
+
+
+def test_v8_multichannel_fusion_training_warm_start_from_v6_and_swapguard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_train_setrank()
+    n_bags = 24
+    bag_ids = [7000 + i for i in range(n_bags)]
+    mol_ids = list(range(n_bags))
+    folds_df = pl.DataFrame(
+        {
+            "mol_id": pl.Series(mol_ids, dtype=pl.Int64),
+            "fold": pl.Series([i % 2 for i in range(n_bags)], dtype=pl.Int64),
+            "buffer": pl.Series([0] * n_bags, dtype=pl.UInt8),
+        }
+    )
+    monkeypatch.setattr(folds, "load", lambda: folds_df)
+
+    panel_dir = tmp_path / "panel_v8"
+    panel_path, schema_path, _ = _write_synthetic_panel(
+        panel_dir,
+        stem="panel",
+        bag_ids=bag_ids,
+        mol_ids=mol_ids,
+        seed=941,
+        n_peaks=6,
+        with_ref_peaks=True,
+    )
+
+    out_v6 = tmp_path / "run_v6_base"
+    rc_v6 = mod.main(
+        [
+            "--panel",
+            str(panel_path),
+            "--schema",
+            str(schema_path),
+            "--out-dir",
+            str(out_v6),
+            "--device",
+            "cpu",
+            "--no-compile",
+            "--n-fusion-basis",
+            "0",
+            "--no-refit",
+            "--epochs",
+            "2",
+            "--patience",
+            "0",
+            "--batch-size",
+            "8",
+            "--d-model",
+            "16",
+            "--d-prior",
+            "16",
+            "--d-peak",
+            "8",
+            "--n-peak-heads",
+            "2",
+            "--k-ens",
+            "2",
+            "--top-k",
+            "8",
+            "--seed",
+            "943",
+        ]
+    )
+    assert rc_v6 == 0
+
+    out_v8 = tmp_path / "run_v8_ws"
+    rc_v8 = mod.main(
+        [
+            "--panel",
+            str(panel_path),
+            "--schema",
+            str(schema_path),
+            "--out-dir",
+            str(out_v8),
+            "--init-from-dir",
+            str(out_v6),
+            "--device",
+            "cpu",
+            "--no-compile",
+            "--n-fusion-basis",
+            "8",
+            "--d-fusion-spec",
+            "12",
+            "--fusion-dropout",
+            "0.20",
+            "--no-refit",
+            "--epochs",
+            "2",
+            "--patience",
+            "0",
+            "--batch-size",
+            "8",
+            "--d-model",
+            "16",
+            "--d-prior",
+            "16",
+            "--d-peak",
+            "8",
+            "--n-peak-heads",
+            "2",
+            "--k-ens",
+            "2",
+            "--top-k",
+            "8",
+            "--seed",
+            "947",
+        ]
+    )
+    assert rc_v8 == 0
+
+    meta_v8 = json.loads((out_v8 / "meta.json").read_text())
+    assert meta_v8["config"]["n_fusion_basis"] == 8
+    assert meta_v8["config"]["d_fusion_spec"] == 12
+    assert meta_v8["config"]["fusion_dropout"] == 0.20
+    assert meta_v8["config"]["residual_prior"] is False
+    assert meta_v8["config"]["prior_loss_weight"] == 0.15
+    assert meta_v8["config"]["mono_penalty"] == 0.08
+    assert meta_v8["calibrate_fusion"] is False
+    assert meta_v8["use_query_bits"] is False
+
+    ckpt_v6 = torch.load(out_v6 / "fold0.pt", map_location="cpu", weights_only=False)
+    ckpt_v8 = torch.load(out_v8 / "fold0.pt", map_location="cpu", weights_only=False)
+    st_v8 = ckpt_v8["model_state_dict"]
+    assert "prior_tower.basis_head.weight" in st_v8
+    assert st_v8["prior_tower.basis_head.weight"].shape == (8, 16)
+    assert float(st_v8["fusion_head.gate_mlp.3.weight"].abs().max().item()) > 0.0
+    assert float(st_v8["fusion_head.cand_spec_proj.2.weight"].abs().max().item()) > 0.0
+
+    dst_v8 = FactorizedTabMSetRanker(
+        n_spec=len(meta_v8["spec_cols"]),
+        n_prior=len(meta_v8["prior_cols"]),
+        n_engines=len(meta_v8["core_engine_cols"]),
+        monotone_prior_idx=meta_v8["monotone_prior_idx"],
+        monotone_all_idx=meta_v8["monotone_all_idx"],
+        cfg=SetRankConfig(**ckpt_v8["cfg"]),
+    )
+    assert dst_v8.fusion_head is not None and dst_v8.prior_tower.basis_head is not None
+    orig_basis_w = dst_v8.prior_tower.basis_head.weight.clone()
+    orig_gate_w = dst_v8.fusion_head.gate_mlp[0].weight.clone()
+    n_loaded, n_skipped = mod._load_warm_start_state(
+        dst_v8,
+        out_v6 / "fold0.pt",
+        spec_cols=meta_v8["spec_cols"],
+        prior_cols=meta_v8["prior_cols"],
+        core_engine_cols=meta_v8["core_engine_cols"],
+    )
+    assert n_loaded > 0 and n_skipped > 0
+    assert torch.equal(dst_v8.isomer_blocks[0].qkv.weight, ckpt_v6["model_state_dict"]["isomer_blocks.0.qkv.weight"])
+    assert torch.equal(dst_v8.prior_tower.basis_head.weight, orig_basis_w)
+    assert torch.equal(dst_v8.fusion_head.gate_mlp[0].weight, orig_gate_w)
+
+    swap = json.loads((out_v8 / "swap.json").read_text())
+    assert np.isfinite(swap["zp_swap"]["perm_rr"])
+    assert np.isfinite(swap["zp_swap_ppm"]["perm_rr"])
+    oof_df = pl.read_parquet(out_v8 / "oof.parquet")
+    zp_df = pl.read_parquet(out_v8 / "zp.parquet")
+    assert oof_df.height == n_bags and zp_df.height == n_bags
+    assert np.isfinite(oof_df["rr"].to_numpy()).all()
+    assert np.isfinite(zp_df["rr"].to_numpy()).all()

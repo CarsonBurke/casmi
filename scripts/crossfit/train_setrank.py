@@ -1782,6 +1782,7 @@ def _compute_step_loss(
                 spec_for_fuse = spec_for_fuse + torch.randn_like(spec_for_fuse) * cfg.spec_noise_std
         else:
             spec_for_fuse = spec_det
+        has_prior = valid.bool() & (~m_prior.bool()).any(dim=-1)
         res_logits = model.fuse_detached(
             spec_for_fuse,
             out["prior_logits"],
@@ -1789,6 +1790,9 @@ def _compute_step_loss(
             formula_id,
             f_max=f_max,
             is_c3=is_c3,
+            prior_basis=out.get("prior_basis"),
+            h_spec=out.get("h_spec"),
+            has_prior=has_prior,
         )
         with torch.autocast(device_type=res_logits.device.type, enabled=False):
             n_formulas = _compute_n_formulas(formula_id, valid, f_max)
@@ -1831,6 +1835,9 @@ def _eval_cached_fusion_rr(
         tuple[
             torch.Tensor,
             torch.Tensor,
+            torch.Tensor | None,
+            torch.Tensor | None,
+            torch.Tensor,
             torch.Tensor,
             torch.Tensor,
             torch.Tensor,
@@ -1844,8 +1851,18 @@ def _eval_cached_fusion_rr(
     tied_list: list[torch.Tensor] = []
     ok_list: list[torch.Tensor] = []
     with torch.no_grad():
-        for spec_l, prior_l, val_b, fid_b, kid_b, true_b, c3_b, f_max_b in cached:
-            fused = fusion(spec_l, prior_l, val_b, fid_b, f_max=f_max_b, is_c3=c3_b)
+        for spec_l, prior_l, prior_b, h_s, has_p, val_b, fid_b, kid_b, true_b, c3_b, f_max_b in cached:
+            fused = fusion(
+                spec_l,
+                prior_l,
+                val_b,
+                fid_b,
+                f_max=f_max_b,
+                is_c3=c3_b,
+                prior_basis=prior_b,
+                h_spec=h_s,
+                has_prior=has_p,
+            )
             scores = fused.mean(dim=1).float()
             better_b, tied_b, ok_b = _batch_rr_counts(
                 scores, val_b, kid_b, true_b, k_max=int(spec_l.shape[2])
@@ -1881,6 +1898,9 @@ def _calibrate_fusion_head(
     cached: list[
         tuple[
             torch.Tensor,
+            torch.Tensor,
+            torch.Tensor | None,
+            torch.Tensor | None,
             torch.Tensor,
             torch.Tensor,
             torch.Tensor,
@@ -1919,10 +1939,16 @@ def _calibrate_fusion_head(
                     fp_bits_spec=batch.fp_u8_spec,
                 )
             is_c3 = _extract_is_c3(batch.x_prior, m_prior, cfg.c3_prior_col_idx)
+            has_prior = batch.valid.bool() & (~m_prior.bool()).any(dim=-1)
+            prior_b = out.get("prior_basis")
+            h_s = out.get("h_spec")
             cached.append(
                 (
                     out["spec_logits"].detach().float().clone(),
                     out["prior_logits"].detach().float().clone(),
+                    None if prior_b is None else prior_b.detach().float().clone(),
+                    None if h_s is None else h_s.detach().float().clone(),
+                    has_prior.detach().clone(),
                     batch.valid.detach().clone(),
                     batch.formula_id.detach().clone(),
                     batch.key_id.detach().clone(),
@@ -1954,11 +1980,21 @@ def _calibrate_fusion_head(
             opt.zero_grad(set_to_none=True)
             total_loss = torch.zeros((), device=device, dtype=torch.float32)
             total_bags = 0
-            for spec_l, prior_l, val_b, fid_b, kid_b, true_b, c3_b, f_max_b in cached:
+            for spec_l, prior_l, prior_b, h_s, has_p, val_b, fid_b, kid_b, true_b, c3_b, f_max_b in cached:
                 n_listed = int((val_b.bool() & true_b.bool()).any(dim=1).sum().item())
                 if n_listed == 0:
                     continue
-                fused = fusion(spec_l, prior_l, val_b, fid_b, f_max=f_max_b, is_c3=c3_b)
+                fused = fusion(
+                    spec_l,
+                    prior_l,
+                    val_b,
+                    fid_b,
+                    f_max=f_max_b,
+                    is_c3=c3_b,
+                    prior_basis=prior_b,
+                    h_spec=h_s,
+                    has_prior=has_p,
+                )
                 k_max = int(spec_l.shape[2])
                 l_mrr = truncated_lambdarank_mrr_loss(
                     fused,
@@ -2039,8 +2075,12 @@ def _load_warm_start_state(
             if (
                 bool(src_cfg.get("use_bayesian_fusion", False)) != model.cfg.use_bayesian_fusion
                 or int(src_cfg.get("c3_prior_col_idx", -1)) != model.cfg.c3_prior_col_idx
+                or int(src_cfg.get("n_fusion_basis", 0)) != model.cfg.n_fusion_basis
+                or int(src_cfg.get("d_fusion_spec", 16)) != model.cfg.d_fusion_spec
             ):
                 skip_prefixes.append("fusion_head.")
+            if int(src_cfg.get("n_fusion_basis", 0)) != model.cfg.n_fusion_basis:
+                skip_prefixes.append("prior_tower.basis_head.")
             if (
                 bool(src_cfg.get("use_query_bits", False)) != model.cfg.use_query_bits
                 or int(src_cfg.get("d_qbit", 48)) != model.cfg.d_qbit
@@ -2060,6 +2100,11 @@ def _load_warm_start_state(
     for prefix, probe_key in (
         ("peak_block.", "peak_block.peak_mlp.0.weight"),
         ("prior_tower.ctx_", "prior_tower.ctx_proj.weight"),
+        ("prior_tower.basis_head.", "prior_tower.basis_head.weight"),
+        ("fusion_head.gate_mlp.", "fusion_head.gate_mlp.0.weight"),
+        ("fusion_head.c3_mlp.", "fusion_head.c3_mlp.0.weight"),
+        ("fusion_head.cand_spec_proj.", "fusion_head.cand_spec_proj.2.weight"),
+        ("fusion_head.bag_spec_proj.", "fusion_head.bag_spec_proj.2.weight"),
         ("query_bit_unary.", "query_bit_unary.net.1.weight"),
         ("query_bit_rival.", "query_bit_rival.net.1.weight"),
     ):
@@ -2935,6 +2980,9 @@ def run(args: argparse.Namespace) -> int:
         use_substructure_consensus=args.use_substructure_consensus,
         use_prior_set_context=args.use_prior_set_context,
         use_bayesian_fusion=args.use_bayesian_fusion,
+        n_fusion_basis=args.n_fusion_basis,
+        d_fusion_spec=args.d_fusion_spec,
+        fusion_dropout=args.fusion_dropout,
         c3_prior_col_idx=c3_prior_col_idx,
         spec_asinh_clip=args.spec_asinh_clip,
         residual_prior=args.residual_prior,
@@ -3172,7 +3220,7 @@ def run(args: argparse.Namespace) -> int:
                     )
                     gate_last = in_ema.fusion_head.gate_mlp[-1]
                     assert isinstance(gate_last, nn.Linear)
-                    gate_bias = float(gate_last.bias.detach().cpu().item())
+                    gate_bias = float(gate_last.bias[0].detach().cpu().item())
                     fold_fusion_cal[k] = {
                         "rr_before": float(cal_rr_before),
                         "rr_after": float(cal_rr_after),
@@ -3548,10 +3596,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--use-substructure-consensus", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--use-prior-set-context", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--use-bayesian-fusion", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--n-fusion-basis", type=int, default=8)
+    ap.add_argument("--d-fusion-spec", type=int, default=16)
+    ap.add_argument("--fusion-dropout", type=float, default=0.20)
     ap.add_argument("--use-peaks", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--d-peak", type=int, default=48)
     ap.add_argument("--n-peak-heads", type=int, default=4)
-    ap.add_argument("--use-query-bits", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--use-query-bits", action=argparse.BooleanOptionalAction, default=False)
     ap.add_argument("--d-qbit", type=int, default=48)
     ap.add_argument("--prune-binary-prior-derived", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--loss-mode", choices=("hybrid_mrr", "ce"), default="hybrid_mrr")
@@ -3569,13 +3620,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--k-ens", type=int, default=8)
     ap.add_argument("--top-k", type=int, default=128)
     ap.add_argument("--prior-col-dropout", type=float, default=0.08)
-    ap.add_argument("--prior-loss-weight", type=float, default=0.40)
-    ap.add_argument("--mono-penalty", type=float, default=0.04)
+    ap.add_argument("--prior-loss-weight", type=float, default=0.15)
+    ap.add_argument("--mono-penalty", type=float, default=0.08)
     ap.add_argument("--spec-att-lo", type=float, default=0.55)
     ap.add_argument("--spec-att-hi", type=float, default=0.85)
     ap.add_argument("--spec-noise-std", type=float, default=0.30)
-    ap.add_argument("--calibrate-fusion", action=argparse.BooleanOptionalAction, default=True)
-    ap.add_argument("--residual-prior", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--calibrate-fusion", action=argparse.BooleanOptionalAction, default=False)
+    ap.add_argument("--residual-prior", action=argparse.BooleanOptionalAction, default=False)
     ap.add_argument("--refit", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--init-from-dir", type=Path, default=None)
     ap.add_argument("--seed", type=int, default=20261212)

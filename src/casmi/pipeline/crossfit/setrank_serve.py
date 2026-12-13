@@ -475,6 +475,19 @@ def _build_cfg_from_ckpt(ckpt: Mapping[str, object], state_dict: Mapping[str, to
         merged["spec_att_hi"] = 0.85
     if "spec_noise_std" not in merged:
         merged["spec_noise_std"] = 0.30
+    if "n_fusion_basis" not in merged:
+        basis_w = state_dict.get("prior_tower.basis_head.weight")
+        merged["n_fusion_basis"] = int(basis_w.shape[0]) if isinstance(basis_w, torch.Tensor) else 0
+    if "d_fusion_spec" not in merged:
+        cand_w = state_dict.get("fusion_head.cand_spec_proj.2.weight")
+        if isinstance(cand_w, torch.Tensor):
+            merged["d_fusion_spec"] = int(cand_w.shape[0])
+        elif merged["n_fusion_basis"] > 0:
+            merged["d_fusion_spec"] = 0
+        else:
+            merged["d_fusion_spec"] = 16
+    if "fusion_dropout" not in merged:
+        merged["fusion_dropout"] = 0.20
     valid_fields = SetRankConfig.__dataclass_fields__
     filtered = {k: v for k, v in merged.items() if k in valid_fields}
     return SetRankConfig(**filtered)

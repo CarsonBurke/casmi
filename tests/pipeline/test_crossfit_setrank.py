@@ -77,7 +77,17 @@ def _formula_lse(scores: torch.Tensor, formula_id: torch.Tensor, valid: torch.Te
 def test_strict_additive_factorization_and_prior_budget() -> None:
     torch.manual_seed(7)
     rng = np.random.default_rng(7)
-    cfg = SetRankConfig(d_model=32, d_embed=4, n_bins=8, n_heads=4, n_slots=4, top_k=10, k_ens=4, d_prior=16)
+    cfg = SetRankConfig(
+        d_model=32,
+        d_embed=4,
+        n_bins=8,
+        n_heads=4,
+        n_slots=4,
+        top_k=10,
+        k_ens=4,
+        d_prior=16,
+        n_fusion_basis=0,
+    )
     spec_pp = FeaturePreprocessor(n_bins=cfg.n_bins).fit(rng.normal(size=(64, 6)))
     prior_pp = FeaturePreprocessor(n_bins=cfg.n_bins).fit(rng.normal(size=(64, 5)))
     model = FactorizedTabMSetRanker(
@@ -154,6 +164,9 @@ def test_strict_additive_factorization_and_prior_budget() -> None:
     assert default_cfg.use_substructure_consensus is True
     assert default_cfg.use_prior_set_context is True
     assert default_cfg.use_bayesian_fusion is True
+    assert default_cfg.n_fusion_basis == 8
+    assert default_cfg.d_fusion_spec == 16
+    assert default_cfg.fusion_dropout == 0.20
     assert default_cfg.c3_prior_col_idx == -1
     assert default_cfg.spec_asinh_clip == 8.0
     assert default_cfg.loss_mode == "hybrid_mrr"
@@ -169,6 +182,12 @@ def test_strict_additive_factorization_and_prior_budget() -> None:
         SetRankConfig(spec_asinh_clip=0.0)
     with pytest.raises(ValueError):
         SetRankConfig(c3_prior_col_idx=-2)
+    with pytest.raises(ValueError):
+        SetRankConfig(n_fusion_basis=-1)
+    with pytest.raises(ValueError):
+        SetRankConfig(d_fusion_spec=-1)
+    with pytest.raises(ValueError):
+        SetRankConfig(fusion_dropout=1.0)
 
     large_prior = PriorTower(
         n_prior=50,
@@ -1469,12 +1488,12 @@ def test_residual_prior_zero_spec_grad_leak_and_training() -> None:
     mod, xs, xp, _, _, _, _, _, loader, dspec, eng_spec, eng_raw = _make_tiny_training_fixture(137)
     assert SetRankConfig().residual_prior is True
     parsed_def = mod.build_parser().parse_args(["--panel", "p.parquet", "--schema", "s.json", "--out-dir", "o"])
-    assert parsed_def.residual_prior is True
+    assert parsed_def.residual_prior is False
     assert parsed_def.patience == 6
     parsed_rp = mod.build_parser().parse_args(
-        ["--panel", "p.parquet", "--schema", "s.json", "--out-dir", "o", "--no-residual-prior", "--patience", "4"]
+        ["--panel", "p.parquet", "--schema", "s.json", "--out-dir", "o", "--residual-prior", "--patience", "4"]
     )
-    assert parsed_rp.residual_prior is False
+    assert parsed_rp.residual_prior is True
     assert parsed_rp.patience == 4
 
     cfg = SetRankConfig(
@@ -1530,7 +1549,7 @@ def test_residual_prior_zero_spec_grad_leak_and_training() -> None:
     assert out["prior_logits"].grad is not None
     assert float(out["prior_logits"].grad.abs().max().item()) > 0.0
     for name, p in model.named_parameters():
-        if name.startswith("prior_tower."):
+        if name.startswith("prior_tower.") and not name.startswith("prior_tower.basis_head."):
             assert p.grad is not None and torch.isfinite(p.grad).all(), name
         else:
             assert p.grad is None, name
@@ -3460,3 +3479,414 @@ def test_full_v7_model_torch_compile_zero_graph_breaks_and_dynamic() -> None:
     loss_sw = comp_swap(*swap_args)
     assert torch.isfinite(loss_sw)
     assert torch.allclose(loss_sw, _step_swap(*swap_args), atol=1e-5)
+
+
+def test_multi_channel_bayesian_fusion_v8() -> None:
+    torch.manual_seed(401)
+    rng = np.random.default_rng(401)
+
+    head_v6 = BayesianFusionHead(d_spec=32, n_fusion_basis=0, d_fusion_spec=16, fusion_dropout=0.20)
+    assert head_v6.cand_spec_proj is None and head_v6.bag_spec_proj is None
+    assert list(head_v6.state_dict().keys()) == [
+        "log_tau_s",
+        "gate_mlp.0.weight",
+        "gate_mlp.0.bias",
+        "gate_mlp.2.weight",
+        "gate_mlp.2.bias",
+        "c3_mlp.0.weight",
+        "c3_mlp.0.bias",
+        "c3_mlp.2.weight",
+        "c3_mlp.2.bias",
+    ]
+
+    b, k_ens, n, d_spec = 2, 4, 8, 24
+    n_basis, d_fspec = 8, 12
+    head = BayesianFusionHead(
+        d_spec=d_spec,
+        n_fusion_basis=n_basis,
+        d_fusion_spec=d_fspec,
+        fusion_dropout=0.20,
+    )
+    head.eval()
+    assert head.cand_spec_proj is not None and head.bag_spec_proj is not None
+    assert head.gate_mlp[0].in_features == 11 + 2 * d_fspec
+    assert head.gate_mlp[-1].out_features == 1 + n_basis
+    assert head.c3_mlp[0].in_features == 5
+
+    spec = torch.tensor(
+        [
+            [[3.0, 3.0, 1.0, 5.0, 0.0, 2.0, -4.0, -4.0]] * k_ens,
+            [[1.0, 1.0, 1.0, 4.0, 2.0, 0.5, -1.0, 3.0]] * k_ens,
+        ],
+        dtype=torch.float32,
+    )
+    prior = torch.randn(b, k_ens, n) * 1.5
+    prior_basis = torch.randn(b, k_ens, n, n_basis)
+    h_spec = torch.randn(b, n, d_spec)
+    valid = torch.ones(b, n, dtype=torch.bool)
+    valid[0, 6:] = False
+    fid = torch.tensor([[0, 0, 0, 1, 1, 2, 0, 0], [0, 0, 0, 1, 1, 2, 2, 3]], dtype=torch.long)
+    is_c3 = torch.tensor([[0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0]])
+
+    with torch.no_grad():
+        feats = head.compute_features(spec, prior, valid, fid, f_max=4, is_c3=is_c3)
+    assert feats.shape == (b, n, 11)
+    assert torch.isfinite(feats).all()
+    assert abs(float(feats[0, 0, 9].item()) - 0.0) < 1e-6
+    assert abs(float(feats[0, 3, 9].item()) - 1.0) < 1e-6
+    assert abs(float(feats[0, 5, 9].item()) - 0.0) < 1e-6
+    assert abs(float(feats[0, 5, 10].item()) - 0.0) < 1e-6
+    assert abs(float(feats[1, 0, 8].item()) - (1.0 / 3.0)) < 1e-5
+    assert abs(float(feats[1, 0, 10].item()) - 1.0) < 1e-5
+    assert torch.all(feats[0, 6:, 8:] == 0.0)
+
+    with torch.no_grad():
+        fused_0, gates_0 = head.forward_with_gate(
+            spec,
+            prior,
+            valid,
+            fid,
+            f_max=4,
+            is_c3=is_c3,
+            prior_basis=prior_basis,
+            h_spec=h_spec,
+            has_prior=valid,
+        )
+    assert gates_0.shape == (b, n, 1 + n_basis)
+    assert torch.allclose(gates_0[..., 0], torch.ones(b, n), atol=1e-6)
+    exp_gb = float(F.softplus(torch.tensor(-2.0)).item())
+    assert torch.allclose(gates_0[..., 1:], torch.full((b, n, n_basis), exp_gb), atol=1e-6)
+    assert torch.isfinite(fused_0).all()
+
+    with torch.no_grad():
+        nn.init.normal_(head.gate_mlp[-1].weight, std=2.0)
+        nn.init.constant_(head.gate_mlp[-1].bias, -10.0)
+        nn.init.normal_(head.c3_mlp[-1].weight, std=0.5)
+        nn.init.constant_(head.c3_mlp[-1].bias, 0.4)
+        _, gates_ext = head.forward_with_gate(
+            spec,
+            prior,
+            valid,
+            fid,
+            f_max=4,
+            is_c3=is_c3,
+            prior_basis=prior_basis,
+            h_spec=h_spec,
+            has_prior=valid,
+        )
+    assert torch.all(gates_ext > 0.0)
+
+    with torch.no_grad():
+        fused_no_prior, _ = head.forward_with_gate(
+            spec,
+            prior,
+            valid,
+            fid,
+            f_max=4,
+            is_c3=is_c3,
+            prior_basis=prior_basis,
+            h_spec=h_spec,
+            has_prior=torch.zeros_like(valid),
+        )
+    assert torch.equal(fused_no_prior, spec.float())
+
+    head.train()
+    h_spec_req = h_spec.clone().detach().requires_grad_(True)
+    spec_req = spec.clone().detach().requires_grad_(True)
+    prior_req = prior.clone().detach().requires_grad_(True)
+    basis_req = prior_basis.clone().detach().requires_grad_(True)
+    head.zero_grad(set_to_none=True)
+    fused_g = head.fuse_detached(
+        spec_req,
+        prior_req,
+        valid,
+        fid,
+        f_max=4,
+        is_c3=is_c3,
+        prior_basis=basis_req,
+        h_spec=h_spec_req,
+        has_prior=valid,
+    )
+    fused_g.square().mean().backward()
+    assert h_spec_req.grad is None
+    assert spec_req.grad is None
+    assert prior_req.grad is not None and float(prior_req.grad.abs().max().item()) > 0.0
+    assert basis_req.grad is not None and float(basis_req.grad.abs().max().item()) > 0.0
+    for name, p in head.named_parameters():
+        assert p.grad is not None and torch.isfinite(p.grad).all(), name
+        assert float(p.grad.abs().max().item()) > 0.0, name
+
+    pp = FeaturePreprocessor(n_bins=10).fit(rng.normal(size=(120, 4)))
+    tower = PriorTower(
+        n_prior=4,
+        n_bins=10,
+        d_prior=24,
+        dropout=0.0,
+        monotone_prior_idx=(0, 1),
+        monotone_all_idx=(0, 1),
+        k_ens=4,
+        d_embed=4,
+        col_dropout=0.0,
+        preprocessor=pp,
+        use_set_context=True,
+        n_fusion_basis=n_basis,
+    )
+    assert tower.basis_head is not None
+    x_p = torch.randn(3, 8, 4)
+    m_p = torch.zeros(3, 8, 4, dtype=torch.bool)
+    val_p = torch.ones(3, 8, dtype=torch.bool)
+    val_p[0, 6:] = False
+    fid_p = torch.randint(0, 3, (3, 8))
+    m_all_true = torch.ones_like(m_p)
+    with torch.no_grad():
+        _, b_clear = tower.forward_with_basis(x_p, m_all_true, valid=val_p, formula_id=fid_p, f_max=3)
+    assert b_clear is not None
+    assert torch.all(b_clear == 0.0)
+
+    opt_t = torch.optim.Adam(tower.parameters(), lr=2e-2)
+    for _ in range(25):
+        opt_t.zero_grad(set_to_none=True)
+        xb = torch.randn(6, 8, 4)
+        mb = torch.zeros(6, 8, 4, dtype=torch.bool)
+        vb = torch.ones(6, 8, dtype=torch.bool)
+        _, bb = tower.forward_with_basis(xb, mb, valid=vb, formula_id=torch.zeros(6, 8, dtype=torch.long), f_max=1)
+        assert bb is not None
+        tgt = (-3.0 * torch.tanh(xb[..., 0])).unsqueeze(1).unsqueeze(-1).expand_as(bb)
+        ((bb - tgt) ** 2).mean().backward()
+        opt_t.step()
+    tower.zero_grad(set_to_none=True)
+    pen_b = tower.monotonicity_penalty(x_p, m_p, val_p, None, 0, torch.full((3, 8), 1.5), formula_id=fid_p, f_max=3)
+    assert torch.isfinite(pen_b) and float(pen_b.item()) > 1e-3
+    pen_b.backward()
+    assert tower.basis_head.weight.grad is not None
+    assert float(tower.basis_head.weight.grad.abs().max().item()) > 1e-4
+
+    cfg = SetRankConfig(
+        d_model=24,
+        d_embed=4,
+        n_bins=8,
+        n_heads=4,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=2,
+        top_k=8,
+        k_ens=2,
+        d_prior=16,
+        dropout=0.0,
+        prior_dropout=0.0,
+        prior_col_dropout=0.0,
+        use_bayesian_fusion=True,
+        n_fusion_basis=8,
+        d_fusion_spec=12,
+        fusion_dropout=0.20,
+        c3_prior_col_idx=0,
+        weight_decay=0.05,
+        prior_weight_decay=0.03,
+    )
+    model = FactorizedTabMSetRanker(n_spec=5, n_prior=4, n_engines=2, monotone_prior_idx=(1,), cfg=cfg)
+    assert model.fusion_head is not None
+    assert model.prior_tower.basis_head is not None
+    assert model.fusion_head.cand_spec_proj is not None and model.fusion_head.bag_spec_proj is not None
+    wd_by_id = {id(p): float(g["weight_decay"]) for g in model.parameter_groups() for p in g["params"]}
+    assert wd_by_id[id(model.prior_tower.basis_head.weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(model.prior_tower.basis_head.bias)] == 0.0
+    assert wd_by_id[id(model.fusion_head.cand_spec_proj[0].weight)] == 0.0
+    assert wd_by_id[id(model.fusion_head.cand_spec_proj[2].weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(model.fusion_head.cand_spec_proj[2].bias)] == 0.0
+    assert wd_by_id[id(model.fusion_head.bag_spec_proj[2].weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(model.fusion_head.gate_mlp[3].weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(model.fusion_head.gate_mlp[3].bias)] == 0.0
+
+    with torch.no_grad():
+        nn.init.normal_(model.fusion_head.gate_mlp[-1].weight, std=0.5)
+        nn.init.normal_(model.fusion_head.c3_mlp[-1].weight, std=0.5)
+    model.eval()
+    xs_m = torch.randn(2, 10, 5)
+    ms_m = torch.zeros(2, 10, 5, dtype=torch.bool)
+    xp_m = torch.randn(2, 10, 4)
+    mp_all = torch.ones(2, 10, 4, dtype=torch.bool)
+    val_m = torch.ones(2, 10, dtype=torch.bool)
+    val_m[0, 8:] = False
+    fid_m = torch.randint(0, 3, (2, 10))
+    kid_m = torch.arange(10).unsqueeze(0).expand(2, 10).clone()
+    re_m = torch.randn(2, 10, 2)
+    ev_m = torch.ones(2, 10, 2, dtype=torch.bool)
+    _, fp_m, pop_m = _make_random_fps(rng, 2, 10)
+    with torch.no_grad():
+        out_zp = model(xs_m, ms_m, xp_m, mp_all, val_m, fid_m, re_m, ev_m, kid_m, fp_m, pop_m, f_max=3)
+    assert torch.equal(out_zp["logits"], out_zp["spec_logits"])
+    assert torch.all(out_zp["prior_basis"] == 0.0)
+
+
+def test_full_v8_model_torch_compile_zero_graph_breaks_and_dynamic() -> None:
+    torch.manual_seed(409)
+    rng = np.random.default_rng(409)
+    f_max = 4
+    cfg = SetRankConfig(
+        d_model=32,
+        d_embed=4,
+        n_bins=8,
+        n_heads=4,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=4,
+        top_k=8,
+        k_ens=2,
+        d_prior=16,
+        dropout=0.0,
+        prior_dropout=0.0,
+        prior_col_dropout=0.0,
+        use_tanimoto=True,
+        use_substructure_consensus=True,
+        use_prior_set_context=True,
+        use_bayesian_fusion=True,
+        n_fusion_basis=8,
+        d_fusion_spec=16,
+        fusion_dropout=0.0,
+        c3_prior_col_idx=0,
+        use_query_bits=True,
+        d_qbit=16,
+        use_peaks=True,
+        n_peak_channels=4,
+        n_ref_peak_channels=4,
+        n_bag_peak_feats=12,
+        d_peak=16,
+        n_peak_heads=4,
+        loss_mode="hybrid_mrr",
+    )
+    model = FactorizedTabMSetRanker(
+        n_spec=5,
+        n_prior=4,
+        n_engines=2,
+        monotone_prior_idx=(1,),
+        monotone_all_idx=(1, 2),
+        cfg=cfg,
+    )
+
+    def _make_batch(b: int, n: int, p: int):
+        xs = torch.randn(b, n, 5)
+        ms = torch.zeros(b, n, 5, dtype=torch.bool)
+        xp = torch.randn(b, n, 4)
+        xp[:, :, 0] = (torch.arange(n).unsqueeze(0).expand(b, n) % 3 == 0).float()
+        mp = torch.zeros(b, n, 4, dtype=torch.bool)
+        val = torch.ones(b, n, dtype=torch.bool)
+        val[0, n - 2 :] = False
+        fid = torch.randint(0, f_max, (b, n))
+        kid = torch.arange(n).unsqueeze(0).expand(b, n).clone()
+        tr = torch.zeros(b, n, dtype=torch.bool)
+        tr[0, 1] = True
+        re = torch.randn(b, n, 2)
+        ev = torch.ones(b, n, 2, dtype=torch.bool)
+        _, fp_i64, pop = _make_random_fps(rng, b, n)
+        fp = fp_i64.contiguous().view(torch.uint8)
+        pc = torch.randn(b, n, p, 4)
+        pcv = torch.ones(b, n, dtype=torch.bool)
+        bpf = torch.randn(b, p, 12)
+        bpf[..., -2] = torch.rand(b, p)
+        bpf[..., -1] = 1.0
+        rpc = torch.rand(b, n, p, 4)
+        qz = torch.randn(b, 2048) * 2.0
+        qzv = torch.ones(b, dtype=torch.bool)
+        qzv[-1] = False
+        return (xs, ms, xp, mp, val, fid, re, ev, kid, fp, pop, pc, pcv, bpf, rpc, qz, qzv, tr)
+
+    def _step(xs, ms, xp, mp, val, fid, re, ev, kid, fp, pop, pc, pcv, bpf, rpc, qz, qzv, tr):
+        out = model(
+            xs,
+            ms,
+            xp,
+            mp,
+            val,
+            fid,
+            raw_eng=re,
+            eng_valid=ev,
+            key_id=kid,
+            fp_bits=fp,
+            fp_pop=pop,
+            f_max=f_max,
+            peak_cand=pc,
+            peak_cand_valid=pcv,
+            bag_peak_feat=bpf,
+            ref_peak_cand=rpc,
+            query_z_rank=qz,
+            query_z_rank_valid=qzv,
+        )
+        loss_joint = hybrid_mrr_ce_loss(
+            out["logits"],
+            out["null_logit"],
+            tr,
+            kid,
+            val,
+            mrr_weight=cfg.mrr_loss_weight,
+            ce_weight_present=cfg.ce_present_weight,
+            ce_weight_absent=cfg.ce_absent_weight,
+            tau=cfg.mrr_tau,
+            k_max=xs.shape[1],
+        )
+        loss_zp = hybrid_mrr_ce_loss(
+            out["spec_logits"],
+            out["null_logit_spec"],
+            tr,
+            kid,
+            val,
+            mrr_weight=cfg.mrr_loss_weight,
+            ce_weight_present=cfg.ce_present_weight,
+            ce_weight_absent=cfg.ce_absent_weight,
+            tau=cfg.mrr_tau,
+            k_max=xs.shape[1],
+        )
+        is_c3 = ((xp[..., 0] > 0.5) & ~mp[..., 0]).float()
+        has_prior = val.bool() & (~mp.bool()).any(dim=-1)
+        fused_det = model.fuse_detached(
+            out["spec_logits"],
+            out["prior_logits"],
+            val,
+            fid,
+            f_max=f_max,
+            is_c3=is_c3,
+            prior_basis=out["prior_basis"],
+            h_spec=out["h_spec"],
+            has_prior=has_prior,
+        )
+        loss_det = hybrid_mrr_ce_loss(
+            fused_det,
+            out["null_logit"].detach(),
+            tr,
+            kid,
+            val,
+            mrr_weight=cfg.mrr_loss_weight,
+            ce_weight_present=cfg.ce_present_weight,
+            ce_weight_absent=cfg.ce_absent_weight,
+            tau=cfg.mrr_tau,
+            k_max=xs.shape[1],
+        )
+        loss_prior = key_candidate_loss(out["prior_aux_logits"], val, kid, tr, k_max=xs.shape[1])
+        loss_mono = model.prior_tower.monotonicity_penalty(
+            xp, mp, val, out["prior_logits"], 1, torch.tensor(1.0), formula_id=fid, f_max=f_max
+        )
+        return loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * (loss_prior + loss_det) + 0.08 * loss_mono
+
+    args1 = _make_batch(2, 10, 8)
+    args2 = _make_batch(3, 14, 8)
+
+    torch._dynamo.reset()
+    exp = torch._dynamo.explain(_step)(*args1)
+    assert exp.graph_break_count == 0, exp.break_reasons
+
+    compiled = torch.compile(_step, fullgraph=True, backend="aot_eager")
+    loss_eager = _step(*args1)
+    loss_comp = compiled(*args1)
+    assert torch.isfinite(loss_comp)
+    assert torch.allclose(loss_eager, loss_comp, atol=1e-5)
+    model.zero_grad(set_to_none=True)
+    loss_comp.backward()
+    for name, param in model.named_parameters():
+        assert param.grad is not None and torch.isfinite(param.grad).all(), name
+
+    torch._dynamo.reset()
+    compiled_dyn = torch.compile(_step, fullgraph=True, dynamic=True, backend="aot_eager")
+    loss_dyn1 = compiled_dyn(*args1)
+    loss_dyn2 = compiled_dyn(*args2)
+    assert torch.isfinite(loss_dyn1) and torch.isfinite(loss_dyn2)
+    assert torch.allclose(loss_dyn1, _step(*args1), atol=1e-5)
+    assert torch.allclose(loss_dyn2, _step(*args2), atol=1e-5)

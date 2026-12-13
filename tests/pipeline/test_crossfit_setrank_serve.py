@@ -755,3 +755,188 @@ def test_serve_setrank_v7_query_bits_parity_and_fail_closed(tmp_path: Path, monk
         score_panel_oof(run_dir, panel_path, schema_path, device="cpu", batch_size=64)
     with pytest.raises(FileNotFoundError):
         score_panel_ensemble(run_dir, panel_path, schema_path, device="cpu", batch_size=64)
+
+
+def test_serve_setrank_v8_parity_and_legacy_v6_v7_strict_load(tmp_path: Path, monkeypatch, capsys) -> None:
+    train_mod = _load_script("_train_setrank_mod", "scripts/crossfit/train_setrank.py")
+    serve_mod = _load_script("_serve_setrank_mod", "scripts/crossfit/serve_setrank.py")
+
+    n_bags = 12
+    bag_ids = [800 + i for i in range(n_bags)]
+    mol_ids = list(range(n_bags))
+    folds_df = pl.DataFrame(
+        {
+            "mol_id": pl.Series(mol_ids, dtype=pl.Int64),
+            "fold": pl.Series([i % 2 for i in range(n_bags)], dtype=pl.Int64),
+            "buffer": pl.Series([0] * n_bags, dtype=pl.UInt8),
+        }
+    )
+    monkeypatch.setattr(folds, "load", lambda: folds_df)
+
+    panel_dir = tmp_path / "panel_v8"
+    panel_path, schema_path = _write_synthetic_panel(
+        panel_dir,
+        bag_ids=bag_ids,
+        mol_ids=mol_ids,
+        seed=801,
+        n_peaks=6,
+        with_ref_peaks=True,
+    )
+
+    run_v8 = tmp_path / "run_v8"
+    rc_v8 = train_mod.main(
+        [
+            "--panel",
+            str(panel_path),
+            "--schema",
+            str(schema_path),
+            "--out-dir",
+            str(run_v8),
+            "--device",
+            "cpu",
+            "--no-compile",
+            "--n-fusion-basis",
+            "8",
+            "--d-fusion-spec",
+            "12",
+            "--fusion-dropout",
+            "0.20",
+            "--epochs",
+            "2",
+            "--patience",
+            "0",
+            "--batch-size",
+            "6",
+            "--d-model",
+            "16",
+            "--d-prior",
+            "16",
+            "--d-peak",
+            "8",
+            "--n-peak-heads",
+            "2",
+            "--k-ens",
+            "2",
+            "--top-k",
+            "8",
+            "--seed",
+            "803",
+        ]
+    )
+    assert rc_v8 == 0
+
+    run_v6 = tmp_path / "run_v6"
+    rc_v6 = train_mod.main(
+        [
+            "--panel",
+            str(panel_path),
+            "--schema",
+            str(schema_path),
+            "--out-dir",
+            str(run_v6),
+            "--device",
+            "cpu",
+            "--no-compile",
+            "--n-fusion-basis",
+            "0",
+            "--folds",
+            "0",
+            "--epochs",
+            "1",
+            "--patience",
+            "0",
+            "--batch-size",
+            "6",
+            "--d-model",
+            "16",
+            "--d-prior",
+            "16",
+            "--d-peak",
+            "8",
+            "--n-peak-heads",
+            "2",
+            "--k-ens",
+            "2",
+            "--top-k",
+            "8",
+            "--seed",
+            "805",
+        ]
+    )
+    assert rc_v6 == 0
+
+    ckpt_v6 = torch.load(run_v6 / "fold0.pt", map_location="cpu", weights_only=False)
+    for key in ("n_fusion_basis", "d_fusion_spec", "fusion_dropout"):
+        ckpt_v6["cfg"].pop(key, None)
+    v6_stripped = tmp_path / "fold0_v6_stripped.pt"
+    torch.save(ckpt_v6, v6_stripped)
+    loaded_v6 = load_setrank_fold(v6_stripped, torch.device("cpu"))
+    assert loaded_v6.cfg.n_fusion_basis == 0
+    assert loaded_v6.model.prior_tower.basis_head is None
+
+    ckpt_v8 = torch.load(run_v8 / "fold0.pt", map_location="cpu", weights_only=False)
+    for key in ("n_fusion_basis", "d_fusion_spec", "fusion_dropout"):
+        ckpt_v8["cfg"].pop(key, None)
+    v8_stripped = tmp_path / "fold0_v8_stripped.pt"
+    torch.save(ckpt_v8, v8_stripped)
+    loaded_v8 = load_setrank_fold(v8_stripped, torch.device("cpu"))
+    assert loaded_v8.cfg.n_fusion_basis == 8
+    assert loaded_v8.cfg.d_fusion_spec == 12
+    assert loaded_v8.model.prior_tower.basis_head is not None
+    assert loaded_v8.model.fusion_head is not None
+    assert loaded_v8.model.fusion_head.cand_spec_proj is not None
+
+    work_df, oof_scores, zp_scores = score_panel_oof(
+        run_v8,
+        panel_path,
+        schema_path,
+        device="cpu",
+        batch_size=64,
+    )
+    train_oof_bags = pl.read_parquet(run_v8 / "oof.parquet").sort("bag")
+    train_zp_bags = pl.read_parquet(run_v8 / "zp.parquet").sort("bag")
+    serve_oof_bags = rankeval.reduce_candidates(
+        work_df.select("bag", "metric_key", "formula", "is_true").with_columns(pl.Series("_score", oof_scores)),
+        score_col="_score",
+    ).sort("bag")
+    serve_zp_bags = rankeval.reduce_candidates(
+        work_df.select("bag", "metric_key", "formula", "is_true").with_columns(pl.Series("_score", zp_scores)),
+        score_col="_score",
+    ).sort("bag")
+    assert np.allclose(serve_oof_bags["rr"].to_numpy(), train_oof_bags["rr"].to_numpy(), atol=1e-12)
+    assert np.allclose(serve_oof_bags["top1"].to_numpy(), train_oof_bags["top1"].to_numpy(), atol=1e-12)
+    assert np.allclose(serve_oof_bags["recall_at_25"].to_numpy(), train_oof_bags["recall_at_25"].to_numpy(), atol=1e-12)
+    assert np.allclose(serve_zp_bags["rr"].to_numpy(), train_zp_bags["rr"].to_numpy(), atol=1e-12)
+
+    capsys.readouterr()
+    for mode in ("oof", "ensemble"):
+        out_csv = tmp_path / f"serve_v8_{mode}.csv"
+        out_keys = tmp_path / f"offline_v8_{mode}.json"
+        rc_serve = serve_mod.main(
+            [
+                "--run-dir",
+                str(run_v8),
+                "--panel",
+                str(panel_path),
+                "--schema",
+                str(schema_path),
+                "--out-csv",
+                str(out_csv),
+                "--out-offline-keys",
+                str(out_keys),
+                "--mode",
+                mode,
+                "--id-col",
+                "bag",
+                "--device",
+                "cpu",
+                "--batch-size",
+                "64",
+                "--verify",
+            ]
+        )
+        assert rc_serve == 0
+        cli_parity = json.loads(capsys.readouterr().out)
+        assert cli_parity["pass"] is True
+        assert cli_parity["top1_match_rate"] == 1.0
+        assert cli_parity["top25_exact_rate"] == 1.0

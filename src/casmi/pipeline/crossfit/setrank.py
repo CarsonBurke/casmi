@@ -44,6 +44,9 @@ class SetRankConfig:
     use_substructure_consensus: bool = True
     use_prior_set_context: bool = True
     use_bayesian_fusion: bool = True
+    n_fusion_basis: int = 8
+    d_fusion_spec: int = 16
+    fusion_dropout: float = 0.20
     c3_prior_col_idx: int = -1
     spec_asinh_clip: float = 8.0
     residual_prior: bool = True
@@ -120,6 +123,10 @@ class SetRankConfig:
             raise ValueError("spec_asinh_clip must be positive")
         if self.c3_prior_col_idx < -1:
             raise ValueError("c3_prior_col_idx must be >= -1")
+        if self.n_fusion_basis < 0 or self.d_fusion_spec < 0:
+            raise ValueError("n_fusion_basis and d_fusion_spec must be non-negative")
+        if not (0.0 <= self.fusion_dropout < 1.0):
+            raise ValueError("fusion_dropout must be in [0, 1)")
         if self.d_qbit < 1:
             raise ValueError("d_qbit must be positive")
         if not (0.0 <= self.spec_att_lo <= self.spec_att_hi <= 1.0):
@@ -775,6 +782,7 @@ class PriorTower(nn.Module):
         col_dropout: float = 0.15,
         preprocessor: FeaturePreprocessor | None = None,
         use_set_context: bool = True,
+        n_fusion_basis: int = 0,
     ) -> None:
         super().__init__()
         if n_prior < 1:
@@ -783,6 +791,8 @@ class PriorTower(nn.Module):
             raise ValueError("k_ens, d_embed, and d_prior must be positive")
         if not (0.0 <= col_dropout < 1.0):
             raise ValueError("col_dropout must be in [0, 1)")
+        if n_fusion_basis < 0:
+            raise ValueError("n_fusion_basis must be >= 0")
         mono = tuple(dict.fromkeys(int(i) for i in monotone_prior_idx))
         for idx in mono:
             if not (0 <= idx < n_prior):
@@ -802,6 +812,7 @@ class PriorTower(nn.Module):
         self.monotone_prior_idx = mono
         self.monotone_all_idx = mono_all
         self.use_set_context = use_set_context
+        self.n_fusion_basis = n_fusion_basis
 
         med, iqr, bin_lo, bin_inv_w, bin_active, bin_hi_max = _ple_buffers(n_prior, n_bins, preprocessor)
         self.register_buffer("med", med)
@@ -843,6 +854,13 @@ class PriorTower(nn.Module):
         self.block2 = _TabMSwiGLUBlock(d_prior, k_ens, dropout, mult=2)
         self.out_norm = _RMSNorm(d_prior)
         self.out_head = TabMLinear(d_prior, 1, k_ens, zero_init=True)
+        if n_fusion_basis > 0:
+            self.basis_head: TabMLinear | None = TabMLinear(d_prior, n_fusion_basis, k_ens)
+            nn.init.normal_(self.basis_head.weight, mean=0.0, std=0.02)
+            assert self.basis_head.bias is not None
+            nn.init.zeros_(self.basis_head.bias)
+        else:
+            self.basis_head = None
 
         if use_set_context:
             self.ctx_norm: _RMSNorm | None = _RMSNorm(3 * d_prior)
@@ -949,7 +967,7 @@ class PriorTower(nn.Module):
                 wf_mean_h = bag_mean_h
             return bag_mean_h, wf_mean_h
 
-    def forward(
+    def _forward_body(
         self,
         x_prior: torch.Tensor,
         m_prior: torch.Tensor,
@@ -959,7 +977,7 @@ class PriorTower(nn.Module):
         formula_id: torch.Tensor | None = None,
         f_max: int | None = None,
         frozen_means: tuple[torch.Tensor, torch.Tensor] | None = None,
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         gam, h = self._encode_stem(x_prior, m_prior, apply_col_drop=apply_col_drop)
         b, n = x_prior.shape[:2]
         if self.use_set_context and self.ctx_norm is not None and self.ctx_proj is not None:
@@ -979,7 +997,64 @@ class PriorTower(nn.Module):
         h = h.unsqueeze(1).expand(b, self.k_ens, n, self.d_prior)
         h = self.block1(h, apply_dropout=apply_dropout)
         h = self.block2(h, apply_dropout=apply_dropout)
-        res = self.out_head(self.out_norm(h)).squeeze(-1).float()
+        return gam, self.out_norm(h)
+
+    def forward_with_basis(
+        self,
+        x_prior: torch.Tensor,
+        m_prior: torch.Tensor,
+        valid: torch.Tensor | None = None,
+        formula_id: torch.Tensor | None = None,
+        f_max: int | None = None,
+        frozen_means: tuple[torch.Tensor, torch.Tensor] | None = None,
+        *,
+        apply_col_drop: bool = True,
+        apply_dropout: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        gam, h_out = self._forward_body(
+            x_prior,
+            m_prior,
+            apply_col_drop=apply_col_drop,
+            apply_dropout=apply_dropout,
+            valid=valid,
+            formula_id=formula_id,
+            f_max=f_max,
+            frozen_means=frozen_means,
+        )
+        res = self.out_head(h_out).squeeze(-1).float()
+        prior_logits = gam.unsqueeze(1) + res
+        if self.basis_head is None:
+            return prior_logits, None
+        raw_b = self.basis_head(h_out)
+        with torch.autocast(device_type=x_prior.device.type, enabled=False):
+            basis = 10.0 * torch.tanh(raw_b.float() / 10.0)
+            obs_any = (~m_prior.bool()).any(dim=-1)
+            has_prior = (valid.bool() & obs_any) if valid is not None else obs_any
+            basis = torch.where(has_prior[:, None, :, None], basis, torch.zeros_like(basis))
+        return prior_logits, basis
+
+    def forward(
+        self,
+        x_prior: torch.Tensor,
+        m_prior: torch.Tensor,
+        apply_col_drop: bool = True,
+        apply_dropout: bool = True,
+        valid: torch.Tensor | None = None,
+        formula_id: torch.Tensor | None = None,
+        f_max: int | None = None,
+        frozen_means: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        gam, h_out = self._forward_body(
+            x_prior,
+            m_prior,
+            apply_col_drop=apply_col_drop,
+            apply_dropout=apply_dropout,
+            valid=valid,
+            formula_id=formula_id,
+            f_max=f_max,
+            frozen_means=frozen_means,
+        )
+        res = self.out_head(h_out).squeeze(-1).float()
         return gam.unsqueeze(1) + res
 
     def monotonicity_penalty(
@@ -1022,22 +1097,28 @@ class PriorTower(nn.Module):
             bm_f = bm_lo.detach()
             wm_f = wm_lo.detach()
             frozen_both = (torch.cat([bm_f, bm_f], dim=0), torch.cat([wm_f, wm_f], dim=0))
-        both_logits = self.forward(
+        both_logits, both_basis = self.forward_with_basis(
             x_both,
             m_both,
-            apply_col_drop=False,
-            apply_dropout=False,
             valid=v_both,
             formula_id=f_both,
             f_max=f_max,
             frozen_means=frozen_both,
+            apply_col_drop=False,
+            apply_dropout=False,
         )
         lo_logits, hi_logits = both_logits.chunk(2, dim=0)
         with torch.autocast(device_type=x_prior.device.type, enabled=False):
             pen = F.relu(lo_logits.float() - hi_logits.float())
             mask = active.unsqueeze(1).expand_as(pen)
-            denom = mask.float().sum().clamp_min(1.0)
-            return (pen * mask.float()).sum() / denom
+            mask_f = mask.float()
+            denom = mask_f.sum().clamp_min(1.0)
+            loss = (pen * mask_f).sum() / denom
+            if both_basis is not None:
+                basis_lo, basis_hi = both_basis.chunk(2, dim=0)
+                pen_b = F.relu(basis_lo.float() - basis_hi.float()).pow(2).mean(dim=-1)
+                loss = loss + (pen_b * mask_f).sum() / denom
+            return loss
 
 
 def _query_summary(
@@ -1616,24 +1697,75 @@ class QueryBitRivalBlock(nn.Module):
 
 
 class BayesianFusionHead(nn.Module):
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        d_spec: int = 0,
+        n_fusion_basis: int = 0,
+        d_fusion_spec: int = 16,
+        fusion_dropout: float = 0.20,
+    ) -> None:
         super().__init__()
+        if d_spec < 0 or n_fusion_basis < 0 or d_fusion_spec < 0:
+            raise ValueError("d_spec, n_fusion_basis, and d_fusion_spec must be non-negative")
+        if not (0.0 <= fusion_dropout < 1.0):
+            raise ValueError("fusion_dropout must be in [0, 1)")
+        self.d_spec = d_spec
+        self.n_fusion_basis = n_fusion_basis
+        self.d_fusion_spec = d_fusion_spec
+        self.fusion_dropout = fusion_dropout
         self._softplus_inv_1 = float(math.log(math.expm1(1.0)))
         self.log_tau_s = nn.Parameter(torch.tensor(0.0))
-        self.gate_mlp = nn.Sequential(
-            nn.Linear(8, 24),
-            nn.SiLU(),
-            nn.Linear(24, 1),
-        )
-        nn.init.zeros_(self.gate_mlp[-1].weight)
-        nn.init.zeros_(self.gate_mlp[-1].bias)
-        self.c3_mlp = nn.Sequential(
-            nn.Linear(3, 16),
-            nn.SiLU(),
-            nn.Linear(16, 1),
-        )
-        nn.init.zeros_(self.c3_mlp[-1].weight)
-        nn.init.zeros_(self.c3_mlp[-1].bias)
+
+        if n_fusion_basis == 0:
+            self.cand_spec_proj: nn.Sequential | None = None
+            self.bag_spec_proj: nn.Sequential | None = None
+            self.gate_mlp = nn.Sequential(
+                nn.Linear(8, 24),
+                nn.SiLU(),
+                nn.Linear(24, 1),
+            )
+            nn.init.zeros_(self.gate_mlp[-1].weight)
+            nn.init.zeros_(self.gate_mlp[-1].bias)
+            self.c3_mlp = nn.Sequential(
+                nn.Linear(3, 16),
+                nn.SiLU(),
+                nn.Linear(16, 1),
+            )
+            nn.init.zeros_(self.c3_mlp[-1].weight)
+            nn.init.zeros_(self.c3_mlp[-1].bias)
+        else:
+            if d_spec > 0 and d_fusion_spec > 0:
+                self.cand_spec_proj = nn.Sequential(
+                    _RMSNorm(d_spec),
+                    nn.Dropout(fusion_dropout),
+                    nn.Linear(d_spec, d_fusion_spec),
+                )
+                self.bag_spec_proj = nn.Sequential(
+                    _RMSNorm(d_spec),
+                    nn.Dropout(fusion_dropout),
+                    nn.Linear(d_spec, d_fusion_spec),
+                )
+                in_dim = 11 + 2 * d_fusion_spec
+            else:
+                self.cand_spec_proj = None
+                self.bag_spec_proj = None
+                in_dim = 11
+            self.gate_mlp = nn.Sequential(
+                nn.Linear(in_dim, 48),
+                nn.SiLU(),
+                nn.Dropout(fusion_dropout),
+                nn.Linear(48, 1 + n_fusion_basis),
+            )
+            nn.init.zeros_(self.gate_mlp[-1].weight)
+            nn.init.zeros_(self.gate_mlp[-1].bias)
+            self.c3_mlp = nn.Sequential(
+                nn.Linear(5, 16),
+                nn.SiLU(),
+                nn.Linear(16, 1),
+            )
+            nn.init.zeros_(self.c3_mlp[-1].weight)
+            nn.init.zeros_(self.c3_mlp[-1].bias)
 
     def compute_features(
         self,
@@ -1747,8 +1879,67 @@ class BayesianFusionHead(nn.Module):
                 is_c3_f = torch.zeros_like(s)
                 db_c3_gap = torch.zeros_like(s)
 
+            if self.n_fusion_basis == 0:
+                return torch.stack(
+                    [s_gap, s_wf_gap, s_prob, s_margin12, s_ent_norm, loo_spec_prior, db_c3_gap, is_c3_f],
+                    dim=-1,
+                )
+
+            s_wf_shift = torch.where(
+                s_wf_ok,
+                ((s - s_wf_max).clamp(min=-1e4, max=0.0) / tau_s).clamp(min=-80.0, max=0.0),
+                torch.zeros_like(s),
+            )
+            wf_exp = torch.where(s_wf_ok, torch.exp(s_wf_shift), torch.zeros_like(s))
+            wf_z = torch.zeros((b, f_max_eff), device=s.device, dtype=torch.float32).scatter_add_(1, fid, wf_exp)
+            s_wf_prob = torch.where(s_wf_ok, wf_exp / wf_z.gather(1, fid).clamp_min(1e-12), torch.zeros_like(s))
+
+            wf_cnt = torch.zeros((b, f_max_eff), device=s.device, dtype=torch.float32).scatter_add_(1, fid, val_f)
+            wf_cnt_row = wf_cnt.gather(1, fid)
+            has_wf2 = val_b & (wf_cnt_row >= 2.0)
+
+            idx = torch.arange(n, device=s.device, dtype=torch.int64).unsqueeze(0).expand(b, n)
+            neg_one_scalar = torch.tensor(-1, device=s.device, dtype=torch.int64)
+            at_wf_max = s_wf_ok & (s == s_wf_max)
+            top1_pos = torch.full((b, f_max_eff), -1, device=s.device, dtype=torch.int64).scatter_reduce(
+                1, fid, torch.where(at_wf_max, idx, neg_one_scalar), reduce="amax", include_self=True
+            )
+            is_wf_top1 = val_b & (idx == top1_pos.gather(1, fid))
+            s_no_wf1 = torch.where(val_b & ~is_wf_top1, s_m, neg_inf)
+            wf_max2_f = torch.full((b, f_max_eff), float("-inf"), device=s.device, dtype=torch.float32).scatter_reduce(
+                1, fid, s_no_wf1, reduce="amax", include_self=True
+            )
+            wf_max2 = wf_max2_f.gather(1, fid)
+            wf_max2_ok = has_wf2 & torch.isfinite(wf_max2)
+            wf_max2_safe = torch.where(wf_max2_ok, wf_max2, s_wf_max)
+            s_wf_margin12 = torch.where(
+                wf_max2_ok,
+                (s_wf_max - wf_max2_safe).clamp(0.0, 15.0) / 5.0,
+                torch.zeros_like(s),
+            )
+
+            neg_p_log_p = torch.where(s_wf_ok, -s_wf_prob * torch.log(s_wf_prob + 1e-8), torch.zeros_like(s))
+            h_wf = torch.zeros((b, f_max_eff), device=s.device, dtype=torch.float32).scatter_add_(1, fid, neg_p_log_p)
+            s_wf_ent_norm = torch.where(
+                has_wf2,
+                (h_wf.gather(1, fid) / torch.log(wf_cnt_row.clamp_min(2.0))).clamp(0.0, 1.0),
+                torch.zeros_like(s),
+            )
+
             return torch.stack(
-                [s_gap, s_wf_gap, s_prob, s_margin12, s_ent_norm, loo_spec_prior, db_c3_gap, is_c3_f],
+                [
+                    s_gap,
+                    s_wf_gap,
+                    s_prob,
+                    s_margin12,
+                    s_ent_norm,
+                    loo_spec_prior,
+                    db_c3_gap,
+                    is_c3_f,
+                    s_wf_prob,
+                    s_wf_margin12,
+                    s_wf_ent_norm,
+                ],
                 dim=-1,
             )
 
@@ -1760,6 +1951,10 @@ class BayesianFusionHead(nn.Module):
         formula_id: torch.Tensor,
         f_max: int | None = None,
         is_c3: torch.Tensor | None = None,
+        *,
+        prior_basis: torch.Tensor | None = None,
+        h_spec: torch.Tensor | None = None,
+        has_prior: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         with torch.autocast(device_type=spec_logits.device.type, enabled=False):
             feats = self.compute_features(
@@ -1771,13 +1966,56 @@ class BayesianFusionHead(nn.Module):
                 is_c3=is_c3,
             )
             gate_dtype = self.gate_mlp[0].weight.dtype
-            gate_raw = self.gate_mlp(feats.to(gate_dtype)).squeeze(-1).float()
-            gate = F.softplus(self._softplus_inv_1 + gate_raw.clamp(-4.0, 4.0))
-            c3_in = torch.stack([feats[..., 0], feats[..., 1], feats[..., 6]], dim=-1)
             c3_dtype = self.c3_mlp[0].weight.dtype
+
+            if self.n_fusion_basis == 0:
+                gate_raw = self.gate_mlp(feats.to(gate_dtype)).squeeze(-1).float()
+                gate = F.softplus(self._softplus_inv_1 + gate_raw.clamp(-4.0, 4.0))
+                c3_in = torch.stack([feats[..., 0], feats[..., 1], feats[..., 6]], dim=-1)
+                c3_adj = self.c3_mlp(c3_in.to(c3_dtype)).squeeze(-1).float() * feats[..., 7]
+                fused = spec_logits.float() + gate.unsqueeze(1) * prior_logits.float() + c3_adj.unsqueeze(1)
+                return fused, gate
+
+            b, _, n = spec_logits.shape
+            val_b = valid.bool()
+            val_f = val_b.float()
+            if self.cand_spec_proj is not None and self.bag_spec_proj is not None:
+                if h_spec is not None:
+                    hs_det = torch.nan_to_num(h_spec.detach().float(), nan=0.0, posinf=0.0, neginf=0.0)
+                    hs_valid = hs_det * val_f.unsqueeze(-1)
+                    proj_dtype = self.cand_spec_proj[2].weight.dtype
+                    cand_ctx = self.cand_spec_proj(hs_valid.to(proj_dtype)).float() * val_f.unsqueeze(-1)
+                    n_valid = val_f.sum(dim=1, keepdim=True).clamp_min(1.0)
+                    bag_mean = hs_valid.sum(dim=1, keepdim=True) / n_valid.unsqueeze(-1)
+                    bag_ctx = (
+                        self.bag_spec_proj(bag_mean.to(proj_dtype)).float().expand(b, n, self.d_fusion_spec)
+                        * val_f.unsqueeze(-1)
+                    )
+                else:
+                    cand_ctx = torch.zeros((b, n, self.d_fusion_spec), device=spec_logits.device, dtype=torch.float32)
+                    bag_ctx = torch.zeros((b, n, self.d_fusion_spec), device=spec_logits.device, dtype=torch.float32)
+                gate_in = torch.cat([feats, cand_ctx, bag_ctx], dim=-1)
+            else:
+                gate_in = feats
+
+            raw_g = self.gate_mlp(gate_in.to(gate_dtype)).float()
+            g_0 = F.softplus(self._softplus_inv_1 + raw_g[..., 0].clamp(-4.0, 4.0))
+            g_basis = F.softplus(raw_g[..., 1:].clamp(-4.0, 4.0) - 2.0)
+
+            c3_in = torch.stack(
+                [feats[..., 0], feats[..., 1], feats[..., 6], feats[..., 9], feats[..., 10]],
+                dim=-1,
+            )
             c3_adj = self.c3_mlp(c3_in.to(c3_dtype)).squeeze(-1).float() * feats[..., 7]
-            fused = spec_logits.float() + gate.unsqueeze(1) * prior_logits.float() + c3_adj.unsqueeze(1)
-            return fused, gate
+
+            spec_f = spec_logits.float()
+            delta = g_0.unsqueeze(1) * prior_logits.float() + c3_adj.unsqueeze(1)
+            if prior_basis is not None:
+                delta = delta + (g_basis.unsqueeze(1) * prior_basis.float()).sum(dim=-1)
+            hp_b = (val_b if has_prior is None else has_prior.bool()).unsqueeze(1)
+            fused = torch.where(hp_b, spec_f + delta, spec_f)
+            gates = torch.cat([g_0.unsqueeze(-1), g_basis], dim=-1)
+            return fused, gates
 
     def forward(
         self,
@@ -1787,6 +2025,10 @@ class BayesianFusionHead(nn.Module):
         formula_id: torch.Tensor,
         f_max: int | None = None,
         is_c3: torch.Tensor | None = None,
+        *,
+        prior_basis: torch.Tensor | None = None,
+        h_spec: torch.Tensor | None = None,
+        has_prior: torch.Tensor | None = None,
     ) -> torch.Tensor:
         return self.forward_with_gate(
             spec_logits,
@@ -1795,6 +2037,9 @@ class BayesianFusionHead(nn.Module):
             formula_id,
             f_max=f_max,
             is_c3=is_c3,
+            prior_basis=prior_basis,
+            h_spec=h_spec,
+            has_prior=has_prior,
         )[0]
 
     def fuse_detached(
@@ -1805,6 +2050,10 @@ class BayesianFusionHead(nn.Module):
         formula_id: torch.Tensor,
         f_max: int | None = None,
         is_c3: torch.Tensor | None = None,
+        *,
+        prior_basis: torch.Tensor | None = None,
+        h_spec: torch.Tensor | None = None,
+        has_prior: torch.Tensor | None = None,
     ) -> torch.Tensor:
         return self.forward(
             spec_logits.detach(),
@@ -1813,6 +2062,9 @@ class BayesianFusionHead(nn.Module):
             formula_id,
             f_max=f_max,
             is_c3=is_c3,
+            prior_basis=prior_basis,
+            h_spec=None if h_spec is None else h_spec.detach(),
+            has_prior=has_prior,
         )
 
 
@@ -1924,6 +2176,7 @@ class FactorizedTabMSetRanker(nn.Module):
         self.iso_out_norm = _RMSNorm(d)
         self.iso_head = TabMLinear(d, 1, k_ens, zero_init=True)
 
+        eff_fusion_basis = self.cfg.n_fusion_basis if self.cfg.use_bayesian_fusion else 0
         self.prior_tower = PriorTower(
             n_prior=n_prior,
             n_bins=self.cfg.n_bins,
@@ -1936,9 +2189,17 @@ class FactorizedTabMSetRanker(nn.Module):
             d_embed=self.cfg.d_prior_embed,
             col_dropout=self.cfg.prior_col_dropout,
             use_set_context=self.cfg.use_prior_set_context,
+            n_fusion_basis=eff_fusion_basis,
         )
         self.fusion_head: BayesianFusionHead | None = (
-            BayesianFusionHead() if self.cfg.use_bayesian_fusion else None
+            BayesianFusionHead(
+                d_spec=d,
+                n_fusion_basis=self.cfg.n_fusion_basis,
+                d_fusion_spec=self.cfg.d_fusion_spec,
+                fusion_dropout=self.cfg.fusion_dropout,
+            )
+            if self.cfg.use_bayesian_fusion
+            else None
         )
         self.log_prior_aux_scale = nn.Parameter(torch.tensor(1.5))
 
@@ -2008,7 +2269,7 @@ class FactorizedTabMSetRanker(nn.Module):
         centered = torch.where(off_mask, raw_b - off_mean, torch.zeros_like(raw_b))
         return centered * valid_k.bool()[:, None, :, None].float()
 
-    def forward_spectral(
+    def forward_spectral_with_repr(
         self,
         x_spec: torch.Tensor,
         m_spec: torch.Tensor,
@@ -2027,7 +2288,7 @@ class FactorizedTabMSetRanker(nn.Module):
         query_z_rank: torch.Tensor | None = None,
         query_z_rank_valid: torch.Tensor | None = None,
         fp_bits_spec: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         b, n, _ = x_spec.shape
         k_ens = self.cfg.k_ens
         d = self.cfg.d_model
@@ -2096,10 +2357,13 @@ class FactorizedTabMSetRanker(nn.Module):
         delta_formula = self.formula_head(self.formula_out_norm(f_tok)).squeeze(-1).float()
         delta_formula = delta_formula * f_valid[:, None, :].float()
         u_f = u + delta_formula.gather(2, fid.unsqueeze(1).expand(b, k_ens, n))
+        h_f = (h0.mean(dim=1) + f_tok.mean(dim=1).gather(1, fid.unsqueeze(-1).expand(b, n, d))) * val_b.unsqueeze(-1).to(
+            h0.dtype
+        )
 
         k_sel = self.cfg.top_k if n >= self.cfg.top_k else n
         if k_sel == 0:
-            return u_f, u_f, n_formulas
+            return u_f, u_f, n_formulas, h_f
 
         u_rank = u_f.detach().mean(dim=1).masked_fill(~val_b, float("-inf"))
         _, topk_idx = torch.topk(u_rank, k=k_sel, dim=1, sorted=True)
@@ -2241,6 +2505,52 @@ class FactorizedTabMSetRanker(nn.Module):
         delta_iso = self.iso_head(self.iso_out_norm(h_k)).squeeze(-1).float()
         u_iso_k = within_group(u_f_k, delta_iso, fid_k, valid_k, n_groups=f_max)
         spec_logits = u_f.scatter(2, topk_idx.unsqueeze(1).expand(b, k_ens, k_sel), u_iso_k)
+        h_spec_full = h_f.scatter(
+            1,
+            topk_idx.unsqueeze(-1).expand(b, k_sel, d),
+            h_k.mean(dim=1).to(h_f.dtype),
+        ) * val_b.unsqueeze(-1).to(h_f.dtype)
+        return spec_logits, u_f, n_formulas, h_spec_full
+
+    def forward_spectral(
+        self,
+        x_spec: torch.Tensor,
+        m_spec: torch.Tensor,
+        valid: torch.Tensor,
+        formula_id: torch.Tensor,
+        raw_eng: torch.Tensor | None = None,
+        eng_valid: torch.Tensor | None = None,
+        key_id: torch.Tensor | None = None,
+        fp_bits: torch.Tensor | None = None,
+        fp_pop: torch.Tensor | None = None,
+        f_max: int | None = None,
+        peak_cand: torch.Tensor | None = None,
+        peak_cand_valid: torch.Tensor | None = None,
+        bag_peak_feat: torch.Tensor | None = None,
+        ref_peak_cand: torch.Tensor | None = None,
+        query_z_rank: torch.Tensor | None = None,
+        query_z_rank_valid: torch.Tensor | None = None,
+        fp_bits_spec: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        spec_logits, u_f, n_formulas, _ = self.forward_spectral_with_repr(
+            x_spec=x_spec,
+            m_spec=m_spec,
+            valid=valid,
+            formula_id=formula_id,
+            raw_eng=raw_eng,
+            eng_valid=eng_valid,
+            key_id=key_id,
+            fp_bits=fp_bits,
+            fp_pop=fp_pop,
+            f_max=f_max,
+            peak_cand=peak_cand,
+            peak_cand_valid=peak_cand_valid,
+            bag_peak_feat=bag_peak_feat,
+            ref_peak_cand=ref_peak_cand,
+            query_z_rank=query_z_rank,
+            query_z_rank_valid=query_z_rank_valid,
+            fp_bits_spec=fp_bits_spec,
+        )
         return spec_logits, u_f, n_formulas
 
     def fuse_detached(
@@ -2251,6 +2561,10 @@ class FactorizedTabMSetRanker(nn.Module):
         formula_id: torch.Tensor,
         f_max: int | None = None,
         is_c3: torch.Tensor | None = None,
+        *,
+        prior_basis: torch.Tensor | None = None,
+        h_spec: torch.Tensor | None = None,
+        has_prior: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if self.fusion_head is not None:
             return self.fusion_head.fuse_detached(
@@ -2260,6 +2574,9 @@ class FactorizedTabMSetRanker(nn.Module):
                 formula_id,
                 f_max=f_max,
                 is_c3=is_c3,
+                prior_basis=prior_basis,
+                h_spec=h_spec,
+                has_prior=has_prior,
             )
         return spec_logits.detach().float() + prior_logits.float()
 
@@ -2291,7 +2608,7 @@ class FactorizedTabMSetRanker(nn.Module):
             if f_max is not None
             else (int(formula_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1)
         )
-        spec_logits, _, n_formulas = self.forward_spectral(
+        spec_logits, _, n_formulas, h_spec_full = self.forward_spectral_with_repr(
             x_spec=x_spec,
             m_spec=m_spec,
             valid=valid,
@@ -2310,13 +2627,15 @@ class FactorizedTabMSetRanker(nn.Module):
             query_z_rank_valid=query_z_rank_valid,
             fp_bits_spec=fp_bits_spec,
         )
-        prior_logits = self.prior_tower(
+        prior_logits_raw, prior_basis = self.prior_tower.forward_with_basis(
             x_prior,
             m_prior,
             valid=valid,
             formula_id=formula_id,
             f_max=f_max_eff,
-        ).float()
+        )
+        prior_logits = prior_logits_raw.float()
+        has_prior = val_b & (~m_prior.bool()).any(dim=-1)
         if self.cfg.c3_prior_col_idx >= 0:
             c3_col = x_prior[..., self.cfg.c3_prior_col_idx].float()
             c3_ok = ~m_prior[..., self.cfg.c3_prior_col_idx].bool() & torch.isfinite(c3_col)
@@ -2334,6 +2653,9 @@ class FactorizedTabMSetRanker(nn.Module):
                     formula_id,
                     f_max_eff,
                     is_c3=is_c3,
+                    prior_basis=prior_basis,
+                    h_spec=h_spec_full,
+                    has_prior=has_prior,
                 )
             else:
                 logits = spec_f + prior_f
@@ -2353,6 +2675,9 @@ class FactorizedTabMSetRanker(nn.Module):
         }
         if fusion_gate is not None:
             out["fusion_gate"] = fusion_gate
+        if prior_basis is not None:
+            out["prior_basis"] = prior_basis.float()
+            out["h_spec"] = h_spec_full.detach().float()
         return out
 
 
