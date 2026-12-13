@@ -79,3 +79,29 @@ def test_shared_mask_flags_cross_molecule_identical_scans_only():
     owner = np.array([1, 2, 2, 3, 4, 5, 5], dtype=np.int64)
     got = pack._shared_mask(mz, inten, count, owner)
     assert got.tolist() == [True, True, True, False, False, False, False]
+
+
+def test_stage_panel_caps_weights_and_diversifies_clusters():
+    import importlib.util
+
+    import numpy as np
+
+    from casmi.pipeline.crossfit import ROOT
+
+    spec = importlib.util.spec_from_file_location("stage_panel", ROOT / "scripts/crossfit/stage_panel.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    n = 1000
+    frame = pl.DataFrame({
+        "bag": np.arange(n),
+        "mol_id": np.arange(n),
+        "cluster": np.arange(n) % 250,
+        "fold": np.where(np.arange(n) < 20, 0, 1 + (np.arange(n) % 4)),
+    })
+    out = mod.sample_cell_balanced(frame, 100, np.random.default_rng(0), stratum_col="fold", max_weight_ratio=4.0)
+    assert out.height == 100
+    w = out["design_weight"].to_numpy()
+    assert w.max() / w.min() <= 4.0 + 1e-9
+    ess = float(w.sum() ** 2 / (w**2).sum())
+    assert ess >= 85.0
+    assert out["cluster"].n_unique() >= 85
