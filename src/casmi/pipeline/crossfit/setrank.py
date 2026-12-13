@@ -41,6 +41,7 @@ class SetRankConfig:
     mono_penalty: float = 0.5
     label_smoothing: float = 0.02
     use_tanimoto: bool = True
+    residual_prior: bool = False
     lr: float = 1e-3
     weight_decay: float = 0.05
     prior_weight_decay: float = 0.03

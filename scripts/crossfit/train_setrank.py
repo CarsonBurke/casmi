@@ -917,6 +917,34 @@ def _calibrate_bag_temperature(
     return rankeval.calibrate_temperature(scores_by_bag, truth_idx_by_bag)
 
 
+def _compute_prior_loss(
+    out: Mapping[str, torch.Tensor],
+    valid: torch.Tensor,
+    key_id: torch.Tensor,
+    is_true: torch.Tensor,
+    cfg: SetRankConfig,
+    k_max: int,
+) -> torch.Tensor:
+    if cfg.residual_prior:
+        return key_listwise_loss(
+            out["spec_logits"].detach() + out["prior_logits"],
+            out["null_logit"].detach(),
+            valid,
+            key_id,
+            is_true,
+            label_smoothing=cfg.label_smoothing,
+            k_max=k_max,
+        )
+    return key_candidate_loss(
+        out["prior_aux_logits"],
+        valid,
+        key_id,
+        is_true,
+        label_smoothing=cfg.label_smoothing,
+        k_max=k_max,
+    )
+
+
 def _eval_subset_rr(
     scores_row: np.ndarray,
     is_true: np.ndarray,
@@ -1064,14 +1092,7 @@ def _train_model(
                 label_smoothing=cfg.label_smoothing,
                 k_max=k_max,
             )
-            loss_prior = key_candidate_loss(
-                out["prior_aux_logits"],
-                val_m,
-                batch.key_id,
-                tr_m,
-                label_smoothing=cfg.label_smoothing,
-                k_max=k_max,
-            )
+            loss_prior = _compute_prior_loss(out, val_m, batch.key_id, tr_m, cfg, k_max)
             loss = loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
             if cfg.mono_penalty > 0.0 and len(mono_pen_cols) > 0:
                 m_col = int(mono_pen_cols[int(rng.integers(len(mono_pen_cols)))])
@@ -1483,6 +1504,7 @@ def run(args: argparse.Namespace) -> int:
         lr=args.lr,
         seed=args.seed,
         use_tanimoto=use_tanimoto,
+        residual_prior=args.residual_prior,
     )
 
     folds_df = folds.load().sort("mol_id")
@@ -1954,6 +1976,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--k-ens", type=int, default=8)
     ap.add_argument("--top-k", type=int, default=128)
     ap.add_argument("--mono-penalty", type=float, default=0.5)
+    ap.add_argument("--residual-prior", action="store_true")
     ap.add_argument("--seed", type=int, default=20261212)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--no-compile", action="store_true")
