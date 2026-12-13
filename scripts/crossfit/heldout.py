@@ -30,12 +30,24 @@ def bags(table: pl.DataFrame | None = None) -> pl.DataFrame:
     return out.with_columns(design_weight=pl.when(one).then(pl.col("available") / pl.len().over(one, "cell")).otherwise("design_weight")).drop("available")
 
 
-def issued_from_csv(root: Path, name: str) -> pl.DataFrame:
-    parts = [pl.read_csv(p).with_columns(batch=pl.lit(int(p.parent.parent.name[-2:]))) for p in sorted(root.glob(f"batch*/out/{name}.csv"))]
-    t = pl.concat(parts).with_columns(pl.col("smiles").str.split(";")).explode("smiles").with_columns(rank=pl.int_range(pl.len()).over("molecule_id"))
+def issued_from_csv(paths: list[Path]) -> pl.DataFrame:
+    t = pl.concat([pl.read_csv(p, schema_overrides={"molecule_id": pl.String, "smiles": pl.String}) for p in paths])
+    t = t.with_columns(pl.col("smiles").fill_null("").str.split(";")).explode("smiles", empty_as_null=False).with_columns(rank=pl.int_range(pl.len()).over("molecule_id"))
     smiles = t["smiles"].unique().to_list()
     keys = pl.DataFrame({"smiles": smiles, "key": [k.decode() or None for k in metric_keys(smiles, 4)]}, schema={"smiles": pl.String, "key": pl.String})
     return t.join(keys, on="smiles", how="left").select("molecule_id", "rank", "key")
+
+
+def issued_paths(source: dict, arm: str) -> list[Path]:
+    return sorted(ROOT.glob(source["glob"].format(arm=source.get("arms", {}).get(arm, arm))))
+
+
+def read_issued(source: dict, paths: list[Path]) -> pl.DataFrame:
+    if source["kind"] == "csv":
+        return issued_from_csv(paths)
+    if source["kind"] == "ik14":
+        return pl.concat([issued_from_ik14(p) for p in paths])
+    return pl.concat([pl.read_parquet(p).select("molecule_id", "rank", "key") for p in paths])
 
 
 def issued_from_ik14(path: Path) -> pl.DataFrame:
@@ -198,52 +210,47 @@ def leave_one_out(matrix: dict[str, list[float]], public: dict[str, dict]) -> di
 ARMS = ("served", "class", "all")
 
 
-def write_rr(system: str, arm: str, issued: pl.DataFrame, public: dict, table: pl.DataFrame | None = None) -> None:
-    expected = bags(table)["molecule_id"]
-    absent = expected.filter(~expected.is_in(issued["molecule_id"].implode()))
-    if absent.len():
-        raise SystemExit(f"{system} {arm}: {absent.len()} of {expected.len()} panel molecules have no issued list")
-    got = judge(issued, table)
-    if public.get(system, {}).get("canary"):
+def write_rr(system: str, arm: str, issued: pl.DataFrame, public: dict, table: pl.DataFrame, wanted: pl.DataFrame, target: Path) -> None:
+    absent = wanted.filter(~pl.col("molecule_id").is_in(issued["molecule_id"].implode()))
+    if absent.height:
+        print(f"{system} {arm}: not judged, {absent.height} of {wanted.height} panel molecules have no issued list (batches {sorted(absent['batch'].unique().to_list())})", flush=True)
+        return
+    got = judge(issued, table).join(wanted.select("bag"), on="bag", how="semi")
+    if public[system].get("canary"):
         require_canary(system, arm, got, table)
-    (HELD / "rr").mkdir(parents=True, exist_ok=True)
-    got.write_parquet(HELD / "rr" / f"{system}__{arm}.parquet")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    got.write_parquet(target)
     print(system, arm, got.height, round(got["rr"].mean(), 4), flush=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    sub = parser.add_subparsers(dest="command", required=True)
-    j = sub.add_parser("judge")
-    j.add_argument("--system", required=True)
-    j.add_argument("--arm", required=True)
-    j.add_argument("--csv", type=Path)
-    j.add_argument("--name")
-    j.add_argument("--ik14", type=Path)
-    f = sub.add_parser("fit")
-    f.add_argument("--public", type=Path, default=HELD / "public.json")
+    parser.add_argument("--public", type=Path, default=HELD / "public.json")
+    parser.add_argument("--batches", type=int, nargs="+")
     args = parser.parse_args()
-    if args.command == "judge":
-        issued = issued_from_ik14(args.ik14) if args.ik14 else issued_from_csv(args.csv, args.name)
-        write_rr(args.system, args.arm, issued, json.loads((HELD / "public.json").read_text()))
-        return
     public = json.loads(args.public.read_text())
     table = roster.load()
+    panel_bags = bags(table)
+    if args.batches is not None:
+        panel_bags = panel_bags.filter(pl.col("batch").is_in(args.batches))
+    tag = "all" if args.batches is None else "batches" + "".join(f"{b:02d}" for b in args.batches)
+    rr_dir = HELD / "rr" / tag
     for name, entry in public.items():
         for arm in ARMS:
-            source = entry.get("issued")
-            target = HELD / "rr" / f"{name}__{arm}.parquet"
-            if source is None or target.exists():
+            target = rr_dir / f"{name}__{arm}.parquet"
+            if "issued" not in entry:
                 continue
-            path = ROOT / source["path"].format(arm=arm)
-            if not path.exists():
+            paths = issued_paths(entry["issued"], arm)
+            if not paths:
                 continue
-            issued = issued_from_csv(path, source["name"]) if source["kind"] == "csv" else issued_from_ik14(path) if source["kind"] == "ik14" else pl.read_parquet(path).select("molecule_id", "rank", "key")
-            write_rr(name, arm, issued, public, table)
+            if target.exists() and target.stat().st_mtime >= max(p.stat().st_mtime for p in paths):
+                continue
+            target.unlink(missing_ok=True)
+            write_rr(name, arm, read_issued(entry["issued"], paths), public, table, panel_bags, target)
     detail = {}
     for name in public:
-        arm = HELD / "rr" / f"{name}__class.parquet"
-        everything = HELD / "rr" / f"{name}__all.parquet"
+        arm = rr_dir / f"{name}__class.parquet"
+        everything = rr_dir / f"{name}__all.parquet"
         if not arm.exists() or not everything.exists():
             continue
         if public[name].get("canary"):
@@ -253,7 +260,7 @@ def main() -> None:
     decoys = pl.read_parquet(HELD / "decoy_bags.parquet")["bag"]
     without, decoy, exposure = {}, {}, {}
     for name in detail:
-        frame = cells(pl.read_parquet(HELD / "rr" / f"{name}__class.parquet"), pl.read_parquet(HELD / "rr" / f"{name}__all.parquet"), table)
+        frame = cells(pl.read_parquet(rr_dir / f"{name}__class.parquet"), pl.read_parquet(rr_dir / f"{name}__all.parquet"), table)
         hit = frame.filter(pl.col("bag").is_in(decoys.implode()))
         without[name] = summarise(frame.filter(~pl.col("bag").is_in(decoys.implode())))
         if "exposure" in public[name]:
@@ -276,7 +283,7 @@ def main() -> None:
             matrix = {n: vector(d, class2, class3) for n, d in detail.items()}
             out["variants"][f"class2np={class2},class3np={class3}"] = {name: predict(matrix, public, roles, layout(class2)) for name, roles in FITS.items()} | {
                 "leave_one_out": leave_one_out(matrix, public)}
-    (HELD / "heldout.json").write_text(json.dumps(out, indent=1))
+    (HELD / ("heldout.json" if args.batches is None else f"heldout_{tag}.json")).write_text(json.dumps(out, indent=1))
     for name, d in detail.items():
         print(name, public[name]["score"], {c: round(v["rr"], 3) for c, v in d.items() if not c.endswith("|public")})
     for name, split in exposure.items():
