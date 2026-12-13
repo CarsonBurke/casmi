@@ -5,20 +5,21 @@ import polars as pl
 
 from casmi.pipeline.crossfit import OUT, catalogue, folds
 
-PATH = OUT / "literature_by_molecule.parquet"
+PATH = OUT / "literature_membership_by_molecule.parquet"
 BINS = ((-1, "not in catalogue"), (0, "0"), (10, "1-10"), (100, "11-100"), (1000, "101-1000"), (np.inf, ">1000"))
 LABELS = tuple(name for _, name in BINS)
+MEMBERSHIP = ("in_pubchem", "in_coconut", "in_lotus")
 
 
 def build() -> pl.DataFrame:
     corpus = pl.read_parquet(folds.CORPUS, columns=["mol_id", "key", "train_ik14s"])
     alias = (corpus.select("mol_id", ik14=pl.concat_list("key", "train_ik14s")).explode("ik14").drop_nulls("ik14").filter(pl.col("ik14") != "").unique())
-    rows = (pl.scan_parquet(catalogue.DB).select("ik14", pl.col("pc_literature").fill_null(0.0), pl.col("in_pubchem").fill_null(False))
-            .join(alias.select("ik14").unique().lazy(), on="ik14", how="semi").group_by("ik14").agg(pl.col("pc_literature").max(), pl.col("in_pubchem").any())
+    rows = (pl.scan_parquet(catalogue.DB).select("ik14", pl.col("pc_literature").fill_null(0.0), *[pl.col(c).fill_null(False) for c in MEMBERSHIP])
+            .join(alias.select("ik14").unique().lazy(), on="ik14", how="semi").group_by("ik14").agg(pl.col("pc_literature").max(), *[pl.col(c).any() for c in MEMBERSHIP])
             .collect(engine="streaming"))
-    found = alias.join(rows, on="ik14").group_by("mol_id").agg(literature=pl.col("pc_literature").max(), in_pubchem=pl.col("in_pubchem").any(), rows=pl.len())
+    found = alias.join(rows, on="ik14").group_by("mol_id").agg(*[pl.col(c).any() for c in MEMBERSHIP], literature=pl.col("pc_literature").max(), rows=pl.len())
     return corpus.select("mol_id").join(found, on="mol_id", how="left").with_columns(
-        pl.col("literature").fill_null(-1.0), pl.col("in_pubchem").fill_null(False), pl.col("rows").fill_null(0)).sort("mol_id")
+        pl.col("literature").fill_null(-1.0), *[pl.col(c).fill_null(False) for c in MEMBERSHIP], pl.col("rows").fill_null(0)).sort("mol_id")
 
 
 def load() -> pl.DataFrame:
