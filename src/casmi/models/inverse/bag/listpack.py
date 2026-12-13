@@ -31,18 +31,20 @@ def path(held: int):
 
 
 def list_ids(held: int) -> np.ndarray:
-    """Every id a judged bag of fold `held` can list, ascending."""
     from casmi.pipeline.crossfit import folds, lists, roster
 
     f = folds.load().sort("mol_id")
-    L = lists.Lists(library=folds.fit_mask(f["fold"].to_numpy(), f["buffer"].to_numpy(), (held,)))
-    t = roster.judged(L.table).filter(pl.col("fold") == held)
+    fit_mask = folds.fit_mask(f["fold"].to_numpy(), f["buffer"].to_numpy(), (held,))
+    table = roster.load()
+    fit_bags = np.flatnonzero(fit_mask[table["mol_id"].to_numpy()])
+    L = lists.Lists(lists.instrument_ppm(table, fit_bags), table)
+    t = roster.judged(L.table.filter(pl.Series(L.usable))).filter(pl.col("fold") == held)
     _, mass = L.view(t["bag"].to_numpy(), None)
     c = L.cat
     s_lo, s_hi, _, _ = c.window(np.sort(mass), roster.WINDOW_PPM)
     lo, hi = lists._merge(s_lo, s_hi)
     store = np.concatenate([np.arange(a, b) for a, b in zip(lo.tolist(), hi.tolist(), strict=True)])
-    return np.r_[store, c.n + np.arange(c.x + len(L.lib_mol))].astype(np.int64)
+    return np.r_[store, c.n + np.arange(c.x)].astype(np.int64)
 
 
 def _read(mols: Molecules, ids: np.ndarray):
@@ -78,8 +80,10 @@ def build(held: int, threads: int) -> dict:
     np.save(tmp / "ids.npy", ids)
     np.save(tmp / "fp_off.npy", np.r_[0, np.cumsum(fp_len)])
     np.save(tmp / "g_off.npy", np.r_[0, np.cumsum(g_len)])
-    info = {"held": held, "ids": n, "fp_entries": int(fp_len.sum()), "graph_bytes": int(g_len.sum()),
-            "seconds": time.time() - start}
+    from casmi.pipeline.crossfit import folds
+
+    info = {"held": held, "fold_generation": folds.generation(), "ids": n, "fp_entries": int(fp_len.sum()),
+            "graph_bytes": int(g_len.sum()), "seconds": time.time() - start}
     (tmp / "info.json").write_text(json.dumps(info, indent=2) + "\n")
     shutil.rmtree(out, ignore_errors=True)
     os.replace(tmp, out)
@@ -97,11 +101,25 @@ def _write(chunks, k, got, fp_len, g_len, morgan, files) -> None:
         print(json.dumps({"chunk": k, "of": len(chunks)}), flush=True)
 
 
-class ListPack:
-    """A built pack: molecules of ids it holds by position (`find`)."""
+def is_current(held: int) -> bool:
+    from casmi.pipeline.crossfit import folds
 
+    p = path(held) / "info.json"
+    if not p.exists():
+        return False
+    info = json.loads(p.read_text())
+    return info.get("fold_generation") == folds.generation()
+
+
+class ListPack:
     def __init__(self, held: int):
+        from casmi.pipeline.crossfit import folds
+
         p = path(held)
+        info = json.loads((p / "info.json").read_text())
+        gen = info.get("fold_generation", "s1")
+        active = folds.generation()
+        assert gen == active, f"listpack_f{held} generation {gen!r} != {active!r}"
         self.ids = np.load(p / "ids.npy")
         self.fp_off = np.load(p / "fp_off.npy")
         self.g_off = np.load(p / "g_off.npy")

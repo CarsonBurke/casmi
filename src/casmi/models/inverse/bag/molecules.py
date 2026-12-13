@@ -26,7 +26,7 @@ FP_CACHE = ROOT / "data/cache/rdkit-2026.03.3/fp_morgan3-4096_ap2048_tt1024"
 GRAPH_CACHE = ROOT / "data/cache/rdkit-2026.03.3/molgraph_a9_b3_max128"
 BITS = 2048 + 7168
 WORDS = BITS // 64
-PREFETCH_THREADS = 8
+PREFETCH_THREADS = int(os.environ.get("CASMI_PREFETCH_THREADS", "4"))
 
 
 def _corpus_formula(formulas: list[str]) -> np.ndarray:
@@ -130,19 +130,22 @@ class Molecules:
         return out
 
     def prefetch(self, ids: np.ndarray, graphs: bool = True) -> None:
-        """Starts reading the cache pages `fingerprints`, `graphs` (if `graphs`) and `morgan` of `ids` will touch,
-        from `PREFETCH_THREADS` threads: a read request blocks while the device queue is full, so one thread keeps
-        too few reads in flight."""
         if self.pack is not None:
+            return
+        ids = np.unique(np.asarray(ids, np.int64))
+        if len(ids) == 0:
             return
         if self._pool is None:
             self._pool = ThreadPoolExecutor(PREFETCH_THREADS)
-        parts = np.array_split(np.asarray(ids, np.int64), PREFETCH_THREADS)
+        parts = np.array_split(ids, PREFETCH_THREADS)
         list(self._pool.map(lambda part: self._prefetch(part, graphs), parts))
 
     def _prefetch(self, ids: np.ndarray, graphs: bool) -> None:
-        store = np.sort(ids[ids < self.n])
-        self.cat_fp.want(self.cat_fp_offset + store * 256, self.cat_fp_offset + store * 256 + 256)
+        if len(ids) == 0:
+            return
+        store = ids[ids < self.n]
+        if len(store):
+            self.cat_fp.want(self.cat_fp_offset + store * 256, self.cat_fp_offset + store * 256 + 256)
         f = np.asarray(self.fp_index[ids], np.int64)
         self.fp_off.want(f, f + 2)
         if graphs:

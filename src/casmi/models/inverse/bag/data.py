@@ -41,7 +41,9 @@ class Recipe:
     multi: bool = True
     total_peaks: int = 384
     p_top: float = 0.5
-    p_floor: float = 0.25
+    p_floor: float = 0.5
+    p_ce_drop: float = 0.25
+    ce_jitter: float = 2.0
     cuts: int = 2
     cross: bool = True
 
@@ -54,18 +56,29 @@ class Fit:
     """The fit bags of a held-out fold and their sampling."""
 
     def __init__(self, held: int, table: pl.DataFrame | None = None):
+        from casmi.pipeline.crossfit import pack
+
         t = roster.load() if table is None else table
         f = folds.load().sort("mol_id")
         mask = folds.fit_mask(f["fold"].to_numpy(), f["buffer"].to_numpy(), (held,))
         t = t.filter(pl.col("mass_ok") & pl.Series(mask[t["mol_id"].to_numpy()]))
         assert not t["fold"].is_in([held]).any()
+        p = pack.load()
+        row_of = np.asarray(p["row_of"])
+        clean = ~np.asarray(p["shared"]) if "shared" in p else np.ones(len(p["count"]), bool)
+        raw_scans = [row_of[np.asarray(s)] for s in t["all_scans"].to_list()]
+        clean_rows = [r[clean[r]] for r in raw_scans]
+        keep = np.array([len(r) > 0 for r in clean_rows], bool)
+        t = t.filter(pl.Series(keep))
         self.table = t
         self.bag = t["bag"].to_numpy()
         self.mol_id = t["mol_id"].to_numpy()
         self.timstof = (t["domain"] == "timstof").to_numpy()
+        self.natural = roster.natural(t).to_numpy()
+        self.synth = t["synth"].to_numpy()
         self.true_mass = t["mass"].to_numpy()
         self.truth_row = t["truth_row"].to_numpy()
-        self.all_scans = t["all_scans"].to_list()
+        self.all_rows = [r for r, k in zip(clean_rows, keep.tolist(), strict=True) if k]
         self.ppm_pool = t.filter(pl.col("domain") == "timstof")["ppm"].to_numpy()
         self.allowed = mask
         self.fold = t["fold"].to_numpy().astype(np.int64)
@@ -81,16 +94,27 @@ class Sampler:
         self.spectra = Spectra()
         self.mols = Molecules()
         self.cat = self.mols.cat
-        self.row_of = np.asarray(_pack_row_of())
         self.seed = seed
         assert np.array_equal(self.mols.lib_mol, fit.lib_mol), "library order differs from the molecule index"
         self.lib_ok = fit.lib_ok & self.mols.mol_formula[fit.lib_mol].any(axis=1)
 
     def view(self, i: int, rng: np.random.Generator) -> tuple[np.ndarray, float]:
         f = self.fit
-        rows = self.row_of[np.asarray(f.all_scans[i])]
-        k = 1 if self.recipe.single_scan else int(TAKE[rng.integers(len(TAKE))])
-        rows = rng.permutation(rows)[:k]
+        all_r = f.all_rows[i]
+        if self.recipe.single_scan or len(all_r) == 1:
+            rows = all_r[rng.integers(len(all_r)) :][:1]
+        else:
+            k = int(TAKE[rng.integers(len(TAKE))])
+            draw = rng.random()
+            if draw < 0.25:
+                rows = all_r[rng.integers(len(all_r)) :][:1]
+            elif draw < 0.75:
+                adds = self.spectra.adduct[all_r]
+                chosen = adds[rng.integers(len(adds))]
+                pool = all_r[adds == chosen]
+                rows = rng.permutation(pool)[: min(k, MAX_SCANS)]
+            else:
+                rows = rng.permutation(all_r)[: min(k, MAX_SCANS)]
         out = np.full(MAX_SCANS, -1, np.int32)
         out[: len(rows)] = rows
         if f.timstof[i]:
@@ -100,35 +124,61 @@ class Sampler:
         return out, mass
 
     def candidates(self, i: int, mass: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-        """(ids, log weights) of the unit's positive then negatives (-1 padded to `cands`)."""
         r, c, m = self.recipe, self.cat, self.mols
         C = r.cands
         ids = np.full(C, -1, np.int64)
         logw = np.zeros(C, np.float32)
-        s_lo, s_hi, e_lo, e_hi = (int(a[0]) for a in c.window(np.array([mass]), WINDOW_PPM))
+        lo_m, hi_m = mass * (1 - WINDOW_PPM * 1e-6), mass * (1 + WINDOW_PPM * 1e-6)
+        g_lo = int(np.searchsorted(c.group_mass, lo_m, "left"))
+        g_hi = int(np.searchsorted(c.group_mass, hi_m, "right"))
+        s_lo, s_hi = int(c.group_off[g_lo]), int(c.group_off[g_hi])
+        e_lo = int(np.searchsorted(c.ext_mass, lo_m, "left"))
+        e_hi = int(np.searchsorted(c.ext_mass, hi_m, "right"))
+        ns = s_hi - s_lo
+        ne = e_hi - e_lo
         truth = int(self.fit.truth_row[i])
-        rows = np.r_[np.arange(s_lo, s_hi), c.n + np.arange(e_lo, e_hi)]
-        valid = np.r_[np.asarray(c.ident[s_lo:s_hi]) == np.arange(s_lo, s_hi), c.ext_ok[e_lo:e_hi]]
-        if 0 <= truth < c.n:
-            valid &= (rows != truth) & (rows != int(c.ident[truth]))
-        elif truth >= c.n:
-            valid &= rows != truth
         listed = truth >= 0 and (s_lo <= truth < s_hi or c.n + e_lo <= truth < c.n + e_hi)
         ids[0] = truth if listed else m.mol0 + self.fit.mol_id[i]
         formula = m.formula(np.array([ids[0]]))[0]
-        rf = m.formula(rows)
-        same = valid & (rf == formula).all(1)
-        other = valid & ~same
-        lib = np.arange(np.searchsorted(self.fit.lib_mass, mass * (1 - WINDOW_PPM * 1e-6), "left"),
-                        np.searchsorted(self.fit.lib_mass, mass * (1 + WINDOW_PPM * 1e-6), "right"))
+        rows = np.empty(ns + ne, np.int64)
+        valid = np.empty(ns + ne, np.bool_)
+        same = np.zeros(ns + ne, np.bool_)
+        if ns:
+            s_rows = np.arange(s_lo, s_hi, dtype=np.int64)
+            rows[:ns] = s_rows
+            valid[:ns] = np.asarray(c.ident[s_lo:s_hi]) == s_rows
+            if g_lo < g_hi:
+                match = np.flatnonzero((c.group_formula[g_lo:g_hi] == formula).all(1))
+                for k_g in match.tolist():
+                    g = g_lo + k_g
+                    a = int(c.group_off[g]) - s_lo
+                    b = int(c.group_off[g + 1]) - s_lo
+                    same[a:b] = True
+        if ne:
+            rows[ns:] = c.n + np.arange(e_lo, e_hi, dtype=np.int64)
+            valid[ns:] = c.ext_ok[e_lo:e_hi]
+            same[ns:] = (c.ext_formula[e_lo:e_hi] == formula).all(1)
+        if 0 <= truth < c.n:
+            if s_lo <= truth < s_hi:
+                valid[truth - s_lo] = False
+            ti = int(c.ident[truth])
+            if s_lo <= ti < s_hi:
+                valid[ti - s_lo] = False
+        elif truth >= c.n:
+            if c.n + e_lo <= truth < c.n + e_hi:
+                valid[ns + truth - c.n - e_lo] = False
+        same_mask = valid & same
+        other_mask = valid & ~same
+        lib = np.arange(np.searchsorted(self.fit.lib_mass, lo_m, "left"),
+                        np.searchsorted(self.fit.lib_mass, hi_m, "right"))
         lib = lib[self.lib_ok[lib] & ((self.fit.lib_hide[lib] >> self.fit.fold[i]) & 1 == 0)]
-        lib_same = (m.formula(c.n + c.x + lib) == formula).all(1)
+        lib_same = (self.mols.mol_formula[self.fit.lib_mol[lib]] == formula).all(1) if len(lib) else np.zeros(0, bool)
         lib = np.r_[lib[lib_same][: r.same], lib[~lib_same][: r.other]]
         n_same = min(r.same, int(lib_same.sum()))
         at = 1
         ids[at:at + len(lib)] = c.n + c.x + lib
         at += len(lib)
-        for pool, k in ((np.flatnonzero(same), r.same - n_same), (np.flatnonzero(other), r.other - (len(lib) - n_same))):
+        for pool, k in ((np.flatnonzero(same_mask), r.same - n_same), (np.flatnonzero(other_mask), r.other - (len(lib) - n_same))):
             if k == 0 or len(pool) == 0:
                 continue
             pick = pool if len(pool) <= k else rng.choice(pool, k, replace=False)
@@ -154,7 +204,8 @@ class Sampler:
         if sh.sparse:
             cross = sparse.fill(self.spectra, v, scans)
         else:
-            cross = units(self.spectra, sh.units, v, scans, mass, r.multi, r.total_peaks, rng, r.p_top, r.p_floor)
+            cross = units(self.spectra, sh.units, v, scans, mass, r.multi, r.total_peaks, rng,
+                          r.p_top, r.p_floor, r.p_ce_drop, r.ce_jitter)
         present = ids >= 0
         present[~cross["fit"]] = False
         slot_u, slot_c = np.nonzero(present)
@@ -175,12 +226,6 @@ class Sampler:
             fill_pairs(v, self.mols, graphs, pick, slot_u[pick], slots[pick], formula[pick], cross, r.cuts)
             assert len(pick) <= sh.pairs
         return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
-
-
-def _pack_row_of():
-    from casmi.pipeline.crossfit import pack
-
-    return pack.load()["row_of"]
 
 
 _WORKER: dict = {}
@@ -206,7 +251,7 @@ class Loader:
         nbytes = shape.layout()[1]
         self.depth = depth or 2 * workers
         self.shm = [shared_memory.SharedMemory(create=True, size=nbytes) for _ in range(self.depth)]
-        os.environ["NUMBA_NUM_THREADS"] = "2"
+        os.environ["NUMBA_NUM_THREADS"] = "1"
         ctx = mp.get_context("forkserver")
         self.pool = ctx.Pool(workers, _init, (held, recipe, shape, seed, [s.name for s in self.shm]))
 

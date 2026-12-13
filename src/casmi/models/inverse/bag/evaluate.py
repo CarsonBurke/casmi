@@ -53,7 +53,7 @@ class Engine:
         self.cross = model.cross is not None
         self.sparse = cfg.structure
         self.mols = Molecules()
-        if listpack.path(cfg.held).exists():
+        if listpack.is_current(cfg.held):
             self.mols.use_pack(listpack.ListPack(cfg.held))
         self.spectra = Spectra()
         self.mol_shape = Shape(UnitShape(1, 1, 8), MOL_CHUNK + 1, MOL_CHUNK * 420, 0 if self.sparse else 1500, 0, 0, False)
@@ -239,14 +239,14 @@ class ListMask:
         self.lo, self.hi = t(b.lo), t(b.hi)
         self.valid = t(b.valid)
         self.bit = t(b.bit.astype(np.int64))
-        self.hide, self.skel = t(b.hide.astype(np.int64)), t(b.skel.astype(np.int64))
+        self.skel = t(b.skel.astype(np.int64))
         self.withheld = t(b.withheld)
 
     def __call__(self, rows: torch.Tensor, bags: slice = slice(None)) -> torch.Tensor:
         lo, hi = self.lo[bags], self.hi[bags]
         inside = ((rows[None, None] >= lo[:, :, None]) & (rows[None, None] < hi[:, :, None])).any(1)
         bit = self.bit[bags, None]
-        gone = (self.hide[rows][None] & bit) | torch.where(self.withheld[bags, None], self.skel[rows][None] & bit, 0)
+        gone = torch.where(self.withheld[bags, None], self.skel[rows][None] & bit, 0)
         return inside & self.valid[rows][None] & (gone == 0)
 
 
@@ -280,12 +280,12 @@ def _spans(b: lists.Batch, enc: np.ndarray, n_store: int) -> list[tuple[int, int
 
 
 @torch.no_grad()
-def score_batch(engine: Engine, b: lists.Batch, held_bit: int) -> dict[str, np.ndarray]:
+def score_batch(engine: Engine, b: lists.Batch) -> dict[str, np.ndarray]:
     dev = engine.dev
     model = engine.model
     B = len(b.bag)
     rows = b.rows
-    readable = b.valid & ((b.hide & np.uint8(held_bit)) == 0)
+    readable = b.valid
     enc = np.flatnonzero(readable)
     emb_r, words_r = engine.embed_rows(rows[enc])
     R = len(rows)
@@ -379,15 +379,24 @@ def score_batch(engine: Engine, b: lists.Batch, held_bit: int) -> dict[str, np.n
     else:
         xs = [np.zeros(len(c)) for c in cand_pos]
     jb, jt, fjb, fjt = (np.zeros(B, np.int64) for _ in range(4))
+    slate_bag, slate_row, slate_s1, slate_x, slate_truth = [], [], [], [], []
     for i in range(B):
+        c = cand_pos[i]
+        in_all = np.isin(c, top_i[i][top_ok[i]])
+        if in_all.any():
+            sel = np.flatnonzero(in_all)
+            ord_s = sel[np.argsort(-(s1_c[i][sel] + xs[i][sel]))]
+            slate_bag.append(np.full(len(ord_s), b.bag[i], np.int32))
+            slate_row.append(rows[enc[c[ord_s]]].astype(np.int64))
+            slate_s1.append(s1_c[i][ord_s].astype(np.float32))
+            slate_x.append(xs[i][ord_s].astype(np.float32))
+            slate_truth.append(c[ord_s] == tp[i])
         if tp[i] < 0:
             continue
         joint = s1_c[i] + xs[i]
-        c = cand_pos[i]
         t = int(np.flatnonzero(c == tp[i])[0])
         jt_ = joint[t]
         tol = TIE_RTOL * max(1.0, abs(jt_))
-        in_all = np.isin(c, top_i[i][top_ok[i]])
         in_f = np.isin(c, ftop_i[i][ftop_ok[i]])
         above = (joint > jt_) & (np.abs(joint - jt_) > tol)
         level = np.abs(joint - jt_) <= tol
@@ -395,7 +404,14 @@ def score_batch(engine: Engine, b: lists.Batch, held_bit: int) -> dict[str, np.n
         jb[i], jt[i] = (above & in_all).sum(), (level & in_all).sum()
         fjb[i], fjt[i] = (above & in_f).sum(), (level & in_f).sum()
     out |= {"j_better": jb, "j_tied": jt, "jf_better": fjb, "jf_tied": fjt}
-    return out
+    slates = pl.DataFrame({
+        "bag": np.concatenate(slate_bag) if slate_bag else np.zeros(0, np.int32),
+        "row": np.concatenate(slate_row) if slate_row else np.zeros(0, np.int64),
+        "s1": np.concatenate(slate_s1) if slate_s1 else np.zeros(0, np.float32),
+        "cross": np.concatenate(slate_x) if slate_x else np.zeros(0, np.float32),
+        "is_truth": np.concatenate(slate_truth) if slate_truth else np.zeros(0, np.bool_),
+    })
+    return out, slates
 
 
 def evaluate(model: BagModel, cfg, run_dir: Path, limit: int = 0) -> pl.DataFrame:
@@ -405,10 +421,11 @@ def evaluate(model: BagModel, cfg, run_dir: Path, limit: int = 0) -> pl.DataFram
     torch.set_float32_matmul_precision("highest")
     model.eval()
     f = folds.load().sort("mol_id")
-    library = folds.fit_mask(f["fold"].to_numpy(), f["buffer"].to_numpy(), (cfg.held,))
-    L = lists.Lists(library=library)
-    t = roster.judged(L.table)
-    t = t.filter(pl.col("fold") == cfg.held)
+    fit_mask = folds.fit_mask(f["fold"].to_numpy(), f["buffer"].to_numpy(), (cfg.held,))
+    table = roster.load()
+    fit_bags = np.flatnonzero(fit_mask[table["mol_id"].to_numpy()])
+    L = lists.Lists(lists.instrument_ppm(table, fit_bags), table)
+    t = roster.judged(L.table.filter(pl.Series(L.usable))).filter(pl.col("fold") == cfg.held)
     bags = t["bag"].to_numpy()
     scans, mass = L.view(bags, None)
     if limit:
@@ -419,14 +436,16 @@ def evaluate(model: BagModel, cfg, run_dir: Path, limit: int = 0) -> pl.DataFram
     plan = L.plan(bags, mass, MAX_BAGS, MAX_ROWS)
     engine = Engine(model, cfg)
     parts = []
-    held_bit = 1 << cfg.held
+    slate_parts = []
 
     def make(idx):
-        return L.batch(bags[idx], scans[idx], mass[idx], fit=False)
+        return L.batch(bags[idx], scans[idx], mass[idx])
 
     rows = 0
     for k, b in enumerate(lists.prefetch(make, plan, workers=2, depth=3)):
-        parts.append(pl.DataFrame(score_batch(engine, b, held_bit)))
+        scored, slates = score_batch(engine, b)
+        parts.append(pl.DataFrame(scored))
+        slate_parts.append(slates)
         rows += len(b.rows)
         if k % 20 == 0 or k + 1 == len(plan):
             print(json.dumps({"eval_batch": k + 1, "of": len(plan), "rows": rows, "seconds": time.time() - start}), flush=True)
@@ -440,9 +459,62 @@ def evaluate(model: BagModel, cfg, run_dir: Path, limit: int = 0) -> pl.DataFram
             listed = listed & res["in_ftop"].to_numpy()
         res = res.with_columns(pl.Series(f"rr_{p}", judge.rr_of(better, tied, listed)))
     res.write_parquet(run_dir / f"judged_f{cfg.held}.parquet")
-    summary = {"seconds": time.time() - start, "bags": res.height,
+    pl.concat(slate_parts).write_parquet(run_dir / f"slates_f{cfg.held}.parquet")
+    t_cells = t.select("bag").with_columns(roster.cell(t))
+    joined = res.join(t_cells, on="bag", how="left")
+    cells = {
+        r["cell"]: {
+            "bags": int(r["n"]),
+            "rr_s1": float(r["rr_s1"]),
+            "rr_s1f": float(r["rr_s1f"]),
+            "rr_j": float(r["rr_j"]),
+            "rr_jf": float(r["rr_jf"]),
+            "recall_top": float(r["recall_top"]) if r["recall_top"] is not None else 0.0,
+        }
+        for r in joined.group_by("cell").agg(
+            pl.len().alias("n"),
+            pl.col("rr_s1").mean(),
+            pl.col("rr_s1f").mean(),
+            pl.col("rr_j").mean(),
+            pl.col("rr_jf").mean(),
+            pl.col("in_top").filter(pl.col("listed")).mean().alias("recall_top"),
+        ).sort("cell").to_dicts()
+    }
+    recall = res.filter(pl.col("listed"))["in_top"].mean()
+    summary = {"fold_generation": folds.generation(), "seconds": time.time() - start, "bags": res.height,
                **{f"mean_rr_{p}": float(res[f"rr_{p}"].mean()) for p in ("s1", "s1f", "j", "jf")},
-               "recall_top": float(res.filter(pl.col("listed"))["in_top"].mean())}
+               "recall_top": 0.0 if recall is None else float(recall),
+               "cells": cells}
     (run_dir / f"judged_f{cfg.held}.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary), flush=True)
     return res
+
+
+def main() -> None:
+    import argparse
+
+    from casmi.nn.training import EMA
+
+    from .structure import StructureModel
+    from .train import RUNS, arm_config
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", required=True)
+    ap.add_argument("--limit", type=int, default=0)
+    a = ap.parse_args()
+    run_dir = RUNS / a.run
+    ckpt = torch.load(run_dir / "last.pt", map_location="cuda", weights_only=False)
+    gen = ckpt.get("info", {}).get("fold_generation")
+    assert gen is None or gen == folds.generation(), f"{a.run} generation {gen!r} != {folds.generation()!r}"
+    rec = ckpt["config"]
+    cfg = arm_config(rec["arm"], rec["held"])
+    model = (StructureModel if cfg.structure else BagModel)(cfg.model).to("cuda")
+    model.load_state_dict(ckpt["model"])
+    ema = EMA([p for p in model.parameters() if p.requires_grad], 0.999)
+    ema.load_state_dict(ckpt["ema"])
+    with ema.applied():
+        evaluate(model, cfg, run_dir, a.limit)
+
+
+if __name__ == "__main__":
+    main()

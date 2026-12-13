@@ -28,11 +28,15 @@ def report(held: int, base: str, runs: list[str]) -> dict:
         assert j["bag"].to_list() == t["bag"].to_list(), f"{r} judged other bags"
     cells = t["cell"].to_numpy()
     present = set(cells.tolist())
-    weights = {c: w for c, w in judge.MIX.items() if c in present}
+    raw_mixtures = {"np80_abs25": judge.mixture(0.25, 0.8), "np50_abs25": judge.mixture(0.25, 0.5)}
+    declared = {"absent|np|timstof": {r: 0.0 for r in names}} if "absent|np|timstof" not in present else {}
+    known = present | set(declared)
+    mixtures = {k: w for k, w in raw_mixtures.items() if set(w) <= known}
     out = {"held": held, "base": base, "bags": t.height}
     for label, col in COLUMNS.items():
         rr = {r: judged[r][col].to_numpy() for r in names}
-        out[label] = judge.headline(t["cluster"].to_numpy(), cells, rr, weights, tuple((r, base) for r in names[1:]))
+        out[label] = judge.headline(t["cluster"].to_numpy(), cells, rr, mixtures, declared=declared,
+                                    contrasts=tuple((r, base) for r in names[1:]))
     return out
 
 

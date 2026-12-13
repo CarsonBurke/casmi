@@ -9,7 +9,9 @@ taken once (its most intense instance).
 
 from __future__ import annotations
 
+import json
 import math
+import mmap
 import os
 from dataclasses import dataclass
 
@@ -40,6 +42,10 @@ class Spectra:
         p = pack.load(mmap=True)
         self.mz = p["mz"]
         self.inten = _float32(p["inten"])
+        if hasattr(self.mz, "_mmap") and self.mz._mmap is not None:
+            self.mz._mmap.madvise(mmap.MADV_RANDOM)
+        if hasattr(self.inten, "_mmap") and self.inten._mmap is not None:
+            self.inten._mmap.madvise(mmap.MADV_RANDOM)
         self.count = np.asarray(p["count"]).astype(np.int64)
         self.precursor = np.asarray(p["precursor"])
         self.neutral = np.asarray(p["neutral"])
@@ -55,13 +61,22 @@ class Spectra:
 
 
 def _float32(inten: np.ndarray) -> np.ndarray:
+    from casmi.pipeline.crossfit import folds
+
     from .rows import DIR
 
     path = DIR / "pack_inten32.npy"
-    if not path.exists():
+    meta = DIR / "pack_inten32.json"
+    want = {"fold_generation": folds.generation(), "shape": list(inten.shape)}
+    ok = path.exists() and meta.exists() and json.loads(meta.read_text()) == want
+    if not ok:
+        DIR.mkdir(parents=True, exist_ok=True)
         tmp = DIR / f"pack_inten32.{os.getpid()}.npy"
         np.save(tmp, np.asarray(inten).astype(np.float32))
         os.replace(tmp, path)
+        tmp_meta = DIR / f"pack_inten32.{os.getpid()}.json"
+        tmp_meta.write_text(json.dumps(want) + "\n")
+        os.replace(tmp_meta, meta)
     return np.load(path, mmap_mode="r")
 
 
@@ -273,20 +288,18 @@ def caps_of(scans: np.ndarray, total: int) -> np.ndarray:
 
 def augment(scans: np.ndarray, caps: np.ndarray, rng: np.random.Generator, p_top: float, p_floor: float
             ) -> tuple[np.ndarray, np.ndarray]:
-    """Peak-density augmentation: per scan, with probability `p_top` its budget cut to a random 8..budget, with
-    `p_floor` an intensity floor drawn log-uniform in [1e-3, 5e-2]."""
     caps = caps.copy()
     cut = rng.random(scans.shape) < p_top
     caps[cut] = np.maximum(8, (rng.random(cut.sum()) * (caps[cut] - 7)).astype(np.int64) + 8).clip(max=caps[cut])
-    floors = np.where(rng.random(scans.shape) < p_floor, np.exp(rng.uniform(np.log(1e-3), np.log(5e-2), scans.shape)), 0.0)
+    bag_drop = rng.random((scans.shape[0], 1)) < p_floor
+    bag_floor = np.exp(rng.uniform(np.log(1e-3), np.log(5e-2), (scans.shape[0], 1)))
+    floors = np.broadcast_to(np.where(bag_drop, bag_floor, 0.0), scans.shape).copy()
     return caps, floors
 
 
 def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: np.ndarray, multi: bool, total: int,
-          rng: np.random.Generator | None = None, p_top: float = 0.0, p_floor: float = 0.0) -> dict:
-    """Writes units (scans (U, MAX_SCANS) pack rows, -1 padded; query neutral masses) into views `v` of
-    `UnitShape.fields` (zeroed). Returns host-side cross-query data: m/z (U, 65), ion deltas (U, 65, 2) and the
-    units that fit (`fit`)."""
+          rng: np.random.Generator | None = None, p_top: float = 0.0, p_floor: float = 0.0,
+          p_ce_drop: float = 0.0, ce_jitter: float = 0.0) -> dict:
     U = len(scans)
     assert shape.units >= U
     caps = caps_of(scans, total)
@@ -307,4 +320,15 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
           v["tok_mz"], v["tok_int"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"], v["sc_adduct"],
           v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["u_mass"], v["u_scans"], v["u_tok"],
           v["u_valid"], v["x_tok"], v["x_len"], x_mz, x_delta, x_pos, spectra.deltas)
+    if rng is not None and (p_ce_drop > 0.0 or ce_jitter > 0.0):
+        sc_ce = v["sc_ce"][: U * MAX_SCANS].reshape(U, MAX_SCANS, 4)
+        if ce_jitter > 0.0:
+            has = sc_ce[:, :, 3] > 0.5
+            if has.any():
+                bag_shift = rng.normal(0.0, ce_jitter * 2.0, (U, 1, 1)).astype(np.float32)
+                scan_shift = rng.normal(0.0, ce_jitter, (U, MAX_SCANS, 1)).astype(np.float32)
+                sc_ce[:, :, :3] = np.where(has[:, :, None], np.maximum(sc_ce[:, :, :3] + bag_shift + scan_shift, 1.0), 0.0)
+        if p_ce_drop > 0.0:
+            drop = rng.random(U) < p_ce_drop
+            sc_ce[drop] = 0.0
     return {"x_mz": x_mz[:U], "x_delta": x_delta[:U], "x_len": v["x_len"][:U].astype(np.int64), "fit": row >= 0}
