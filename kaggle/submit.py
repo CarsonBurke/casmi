@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import csv
 import hashlib
+import importlib.util
 import json
 import keyword
 import os
@@ -108,10 +109,14 @@ def prepare_runtime(bundle: Path, work: Path) -> tuple[Path, Path | None]:
         if wheels_site.exists():
             shutil.rmtree(wheels_site)
         wheels_site.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--no-deps", "--no-index", "--target", str(wheels_site), *[str(w) for w in wheels]],
-            check=True,
-        )
+        wheel_args = [str(w) for w in wheels]
+        if importlib.util.find_spec("pip") is not None:
+            cmd = [sys.executable, "-m", "pip", "install", "--no-deps", "--no-index", "--target", str(wheels_site), *wheel_args]
+        elif shutil.which("uv"):
+            cmd = ["uv", "pip", "install", "--python", sys.executable, "--no-deps", "--no-index", "--target", str(wheels_site), *wheel_args]
+        else:
+            raise RuntimeError("neither pip nor uv available to install staged wheels")
+        subprocess.run(cmd, check=True)
     return src_dir, wheels_site
 
 

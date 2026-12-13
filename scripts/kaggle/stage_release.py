@@ -10,6 +10,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_WHEELS = ROOT / "data/kaggle/assets/wheels"
 MANIFEST_NAME = "casmi-release.json"
 SCHEMA = "casmi.release.v1"
 
@@ -131,11 +132,16 @@ def main() -> int:
     ap.add_argument("--entrypoint", required=True)
     ap.add_argument("--artifact", action="append", default=[], help="relpath=srcpath")
     ap.add_argument("--wheels-dir", type=Path, default=None)
+    ap.add_argument("--include-wheels", action="store_true")
     ap.add_argument("--serve-arg", action="append", default=[])
     ap.add_argument("--max-fallback-rate", type=float, default=0.05)
     ap.add_argument("--commit-smoke-n", type=int, default=5)
     ap.add_argument("--live-tree", action="store_true")
     a = ap.parse_args()
+
+    wheels_dir = a.wheels_dir
+    if wheels_dir is None and a.include_wheels:
+        wheels_dir = DEFAULT_WHEELS
 
     artifacts: dict[str, Path] = {}
     for item in a.artifact:
@@ -149,7 +155,7 @@ def main() -> int:
         name=a.name,
         entrypoint=a.entrypoint,
         artifacts=artifacts,
-        wheels_dir=a.wheels_dir,
+        wheels_dir=wheels_dir,
         serve_args=a.serve_arg,
         max_fallback_rate=a.max_fallback_rate,
         commit_smoke_n=a.commit_smoke_n,
