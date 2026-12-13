@@ -2074,9 +2074,12 @@ def _load_warm_start_state(
                 skip_prefixes.extend(("prior_tower.ctx_norm.", "prior_tower.ctx_proj."))
             if (
                 bool(src_cfg.get("use_bayesian_fusion", False)) != model.cfg.use_bayesian_fusion
-                or int(src_cfg.get("c3_prior_col_idx", -1)) != model.cfg.c3_prior_col_idx
+                or (int(src_cfg.get("c3_prior_col_idx", -1)) >= 0) != (model.cfg.c3_prior_col_idx >= 0)
                 or int(src_cfg.get("n_fusion_basis", 0)) != model.cfg.n_fusion_basis
-                or int(src_cfg.get("d_fusion_spec", 16)) != model.cfg.d_fusion_spec
+                or (
+                    model.cfg.n_fusion_basis > 0
+                    and int(src_cfg.get("d_fusion_spec", 16)) != model.cfg.d_fusion_spec
+                )
             ):
                 skip_prefixes.append("fusion_head.")
             if int(src_cfg.get("n_fusion_basis", 0)) != model.cfg.n_fusion_basis:
@@ -2102,6 +2105,7 @@ def _load_warm_start_state(
         ("prior_tower.ctx_", "prior_tower.ctx_proj.weight"),
         ("prior_tower.basis_head.", "prior_tower.basis_head.weight"),
         ("fusion_head.gate_mlp.", "fusion_head.gate_mlp.0.weight"),
+        ("fusion_head.gate_mlp.", "fusion_head.gate_mlp.3.weight"),
         ("fusion_head.c3_mlp.", "fusion_head.c3_mlp.0.weight"),
         ("fusion_head.cand_spec_proj.", "fusion_head.cand_spec_proj.2.weight"),
         ("fusion_head.bag_spec_proj.", "fusion_head.bag_spec_proj.2.weight"),

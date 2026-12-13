@@ -1036,7 +1036,7 @@ def test_v6_cli_residual_gradient_isolation_warm_start_and_no_refit_e2e(
         use_prior_set_context=True,
         use_bayesian_fusion=True,
         n_fusion_basis=0,
-        c3_prior_col_idx=expected_c3_idx + 1,
+        c3_prior_col_idx=-1,
     )
     dst_model = FactorizedTabMSetRanker(
         n_spec=len(meta["spec_cols"]),
