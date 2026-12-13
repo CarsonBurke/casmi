@@ -7,15 +7,94 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pyarrow.parquet as pq
 
 from casmi.core.chem import metric_keys
 from casmi.core.data import mirrors
 from casmi.core.spectra import SpectrumStore
-from casmi.pipeline.crossfit import OUT, ROOT, roster
+from casmi.pipeline.crossfit import OUT, ROOT, folds, roster
 
-SHARED = ROOT / "data/tmp/v13_crossfit_20261212/staged_bags.parquet"
-PANEL = OUT / "panel_20261212_r3"
+PANEL = OUT / "panel_s2"
+QUERIES = PANEL.with_name(PANEL.name + "_queries")
+RUNS = ROOT / "runs/crossfit" / PANEL.name
+TRAIN = ROOT / "data/raw/competition/train.parquet"
 TIMSTOF = "timsTOF"
+PAIRED_OTHER = "other instrument of a class 1 np timstof molecule"
+NOT_PUBCHEM = "np not in PubChem"
+ARMS = {"served": None, "class": "remove_rows", "all": "remove_rows_all", "keep_timstof": "remove_rows_keep_timstof", "keep_other": "remove_rows_keep_other_instruments"}
+MOLECULE_ARMS = {"served": None, "class": "remove_molecules", "all": "remove_molecules_all"}
+QUERY_COLUMNS = ("ms2_mzs", "ms2_normalized_intensities", "base_peak_intensity", "adduct", "ionization_mode", "instrument_type", "precursor_mz",
+                 "collision_energy_orig", "collision_energy_ev", "collision_energy_orig_units")
+
+
+class StalePanel(ValueError):
+    pass
+
+
+def bags(table: pl.DataFrame | None = None) -> pl.DataFrame:
+    table = roster.load() if table is None else table
+    built = json.loads((PANEL / "summary.json").read_text())["fold_generation"]
+    if built != folds.generation():
+        raise StalePanel(f"{PANEL.name} was staged under fold generation {built!r}, active generation is {folds.generation()!r}")
+    staged = pl.read_parquet(PANEL / "staged_bags.parquet", columns=["bag", "mol_id", "domain", "key", "cell", "paired", "stratum", "design_weight", "population",
+                                                                     "timstof_bag", "molecule_id", "batch"])
+    now = table.select("bag", "mol_id", "domain", "key", "cluster", "fold", "buffer")[staged["bag"].to_numpy()]
+    if not all(now[c].equals(staged[c]) for c in ("bag", "mol_id", "domain", "key")):
+        raise StalePanel(f"{PANEL.name} bag ids do not index the active roster")
+    labels = pl.read_parquet(PANEL / "removal.parquet", columns=["bag", "class"])
+    return staged.with_columns(now["cluster"], now["fold"], now["buffer"]).join(labels, on="bag", validate="1:1")
+
+
+def removed(batch: int, arm: str) -> np.ndarray:
+    column = ARMS[arm]
+    if column is None:
+        return np.zeros(0, np.int64)
+    name = "removal_mirror_by_batch.parquet" if arm.startswith("keep_") else "removal_by_batch.parquet"
+    rows = pl.read_parquet(PANEL / name).filter(pl.col("batch") == batch)
+    if rows.height != 1:
+        raise KeyError(f"batch {batch} has no {arm} removal list")
+    return np.asarray(rows[column][0], np.int64)
+
+
+def arm_batches(arm: str) -> list[int]:
+    name = "removal_mirror_by_batch.parquet" if arm.startswith("keep_") else "removal_by_batch.parquet"
+    return sorted(pl.read_parquet(PANEL / name, columns=["batch"])["batch"].to_list())
+
+
+def stage_queries(out: Path = QUERIES, table: pl.DataFrame | None = None) -> dict:
+    b = bags(table)
+    rows = pl.read_parquet(PANEL / "removal.parquet", columns=["bag", "query_rows"]).join(b.select("bag", "molecule_id", "batch"), on="bag").explode(
+        "query_rows", keep_nulls=False, empty_as_null=False).rename({"query_rows": "spec_id"})
+    salt = hashlib.sha256(f"{PANEL.name}-{folds.generation()}-queries".encode()).digest()[:16]
+    raw = pq.ParquetFile(TRAIN)
+    want = np.unique(rows["spec_id"].to_numpy().astype(np.int64))
+    got, base = [], 0
+    for g in range(raw.num_row_groups):
+        n = raw.metadata.row_group(g).num_rows
+        sel = want[(want >= base) & (want < base + n)]
+        if len(sel):
+            got.append(pl.from_arrow(raw.read_row_group(g, columns=[*QUERY_COLUMNS, "inchikey14"]))[sel - base].with_columns(spec_id=pl.Series(sel.astype(np.uint32))))
+        base += n
+    spectra = pl.concat(got).join(rows, on="spec_id", validate="1:m").with_columns(
+        spectrum_id=pl.col("spec_id").map_elements(lambda s: "s_" + hashlib.sha256(salt + int(s).to_bytes(8, "little")).hexdigest()[:10], return_dtype=pl.String))
+    keys = molecule_keys()
+    own = spectra.select("bag", "inchikey14").unique().join(b.select("bag", "mol_id"), on="bag").join(keys, left_on=["mol_id", "inchikey14"], right_on=["mol_id", "k"], how="anti")
+    assert own.is_empty(), f"{own.height} query spectra carry a key that is not their bag's molecule"
+    assert spectra.select("batch", "spectrum_id").is_unique().all()
+    out.mkdir(parents=True, exist_ok=True)
+    for batch in sorted(b["batch"].unique().to_list()):
+        d = out / f"batch{batch:02d}"
+        d.mkdir(exist_ok=True)
+        s = spectra.filter(pl.col("batch") == batch).sort("molecule_id", "spectrum_id").select("molecule_id", "spectrum_id", *QUERY_COLUMNS)
+        ids = b.filter(pl.col("batch") == batch)["molecule_id"].sort()
+        assert s["molecule_id"].unique().sort().equals(ids), f"batch {batch}: bags without a staged spectrum"
+        s.write_parquet(d / "test.parquet")
+        pl.DataFrame({"molecule_id": ids, "smiles": [";".join(["CCO"] * 25)] * len(ids)}).write_csv(d / "sample_submission.csv")
+    done = {"panel": PANEL.name, "fold_generation": folds.generation(), "bags": b.height, "spectra": spectra.height,
+            "batches": {str(k): v for k, v in spectra.group_by("batch").len().sort("batch").iter_rows()},
+            "removal_sha256": hashlib.sha256((PANEL / "removal.parquet").read_bytes()).hexdigest()}
+    (out / "staged.json").write_text(json.dumps(done, indent=1))
+    return done
 
 
 def molecule_keys() -> pl.DataFrame:
@@ -34,7 +113,7 @@ def removal(bags: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
     keys = molecule_keys()
     own = bags.select("bag", "mol_id").join(keys, on="mol_id").select("bag", "k").unique()
     partners = own.join(keys, on="k").group_by("bag").agg(pl.col("mol_id").unique().sort().alias("molecules"))
-    train = (pl.scan_parquet(ROOT / "data/raw/competition/train.parquet").select("inchikey14", "instrument_type")
+    train = (pl.scan_parquet(TRAIN).select("inchikey14", "instrument_type")
              .with_row_index("spec_id").filter(pl.col("inchikey14").is_in(own["k"].unique().implode())).collect())
     rows = own.join(train, left_on="k", right_on="inchikey14")
     per = split_rows(rows)
@@ -82,7 +161,7 @@ def verify(full: pl.DataFrame, union: pl.DataFrame, table: pl.DataFrame | None =
     table = roster.load() if table is None else table
     judged = full.group_by("batch", "mol_id").agg(pl.col("class").max(), pl.col("class").n_unique().alias("classes"))
     meta = pl.read_parquet(ROOT / "data/corpus/spectra_store/meta.parquet", columns=["spec_id", "mol_id", "domain"])
-    train = pl.scan_parquet(ROOT / "data/raw/competition/train.parquet").select("normalized_smiles", "instrument_type").with_row_index("spec_id").collect()
+    train = pl.scan_parquet(TRAIN).select("normalized_smiles", "instrument_type").with_row_index("spec_id").collect()
     smiles = train["normalized_smiles"].unique().drop_nulls().to_list()
     keyed = pl.DataFrame({"normalized_smiles": smiles, "key": [k.decode() or None for k in metric_keys(smiles, 4)]}, schema={"normalized_smiles": pl.String, "key": pl.String})
     truth = judged.join(table.select("mol_id", "key").unique("mol_id"), on="mol_id")
@@ -103,39 +182,14 @@ def verify(full: pl.DataFrame, union: pl.DataFrame, table: pl.DataFrame | None =
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--bags", type=Path, default=SHARED)
-    parser.add_argument("--out", type=Path, default=PANEL)
+    parser.add_argument("command", choices=["queries", "verify"])
     args = parser.parse_args()
-    bags = pl.read_parquet(args.bags)
-    table = roster.load()
-    labelled = removal(bags, table)
-    assert labelled["bag"].to_list() == bags["bag"].to_list()
-    published = args.out if (args.out / "removal.parquet").exists() else None
-    if published is not None:
-        args.out = args.out.with_name(args.out.name + "_verify")
-    args.out.mkdir(parents=True, exist_ok=True)
-    full = labelled.with_columns(bags["cell"], bags["batch"], bags["mol_id"], bags["molecule_id"])
-    full.write_parquet(args.out / "removal.parquet")
-    union = batch_union(labelled, bags["batch"])
-    union.write_parquet(args.out / "removal_by_batch.parquet")
-    kind = pl.col("cell").str.split("|").list.get(1)
-    counts = full.group_by(pl.col("class"), kind.alias("kind"), "domain").agg(pl.len().alias("bags")).sort("class", "kind", "domain")
-    summary = {"bags": full.height, "by_class": counts.to_dicts(),
-               "bags_with_copies": int((full["copy_rows"].list.len() > 0).sum()), "copy_rows": int(full["copy_rows"].list.len().sum()),
-               "copies_under_other_molecules": int(full.select((pl.col("copy_molecules").list.set_difference("molecules").list.len() > 0).sum()).item()),
-               "alias_bags": int((full["molecules"].list.len() > 1).sum()),
-               "batch_rows": dict(zip(union["batch"].to_list(), union["remove_rows"].list.len().to_list(), strict=True))}
-    summary["store_check"] = verify(full, union)
-    (args.out / "removal.json").write_text(json.dumps(summary, indent=1))
-    print(json.dumps(summary))
-    if not summary["store_check"]["ok"]:
-        raise SystemExit("rows of judged molecules survive the mask")
-    if published is not None:
-        same = {name: pl.read_parquet(published / name).equals(pl.read_parquet(args.out / name)) for name in ("removal.parquet", "removal_by_batch.parquet")}
-        digest = {name: [hashlib.sha256((d / name).read_bytes()).hexdigest() for d in (published, args.out)] for name in same}
-        print(json.dumps({"published": str(published), "rebuilt": str(args.out), "same_content": same, "sha256": digest}))
-        if not all(same.values()):
-            raise SystemExit(f"{published} is write-once and the rebuild in {args.out} differs")
+    if args.command == "queries":
+        print(json.dumps(stage_queries()))
+        return
+    check = verify(pl.read_parquet(PANEL / "removal.parquet"), pl.read_parquet(PANEL / "removal_by_batch.parquet"))
+    print(json.dumps(check))
+    assert check["ok"], check
 
 
 if __name__ == "__main__":

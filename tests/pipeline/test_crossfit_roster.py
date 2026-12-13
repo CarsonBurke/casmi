@@ -106,3 +106,30 @@ def test_stage_panel_caps_weights_and_diversifies_clusters():
     ess = float(w.sum() ** 2 / (w**2).sum())
     assert ess >= 85.0
     assert out["cluster"].n_unique() >= 75
+
+
+def test_stage_panel_mirror_batch_union_and_verify():
+    import importlib.util
+
+    from casmi.pipeline.crossfit import ROOT
+
+    spec = importlib.util.spec_from_file_location("stage_panel", ROOT / "scripts/crossfit/stage_panel.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    full = pl.DataFrame({
+        "bag": pl.Series([1, 2, 3], dtype=pl.UInt32),
+        "batch": pl.Series([0, 8, 8], dtype=pl.Int64),
+        "population": [None, mod.POP_TIMSTOF_NP_OTHER, mod.POP_TIMSTOF_NP_OTHER],
+        "timstof_rows": pl.Series([[10], [11, 12], [21]], dtype=pl.List(pl.UInt32)),
+        "reference_rows": pl.Series([[100], [101, 102], [201]], dtype=pl.List(pl.UInt32)),
+        "query_rows": pl.Series([[10], [101], [201]], dtype=pl.List(pl.UInt32)),
+        "copy_rows": pl.Series([[], [301], [302]], dtype=pl.List(pl.UInt32)),
+    })
+    mirror = mod.mirror_batch_union(full)
+    assert mirror.height == 1
+    assert mirror["batch"].to_list() == [8]
+    assert mirror["remove_rows_keep_timstof"][0].to_list() == [101, 102, 201, 301, 302]
+    assert mirror["remove_rows_keep_other_instruments"][0].to_list() == [11, 12, 21, 101, 201, 301, 302]
+    check = mod.verify_mirror(full, mirror)
+    assert check["ok"] is True
+    assert check["pure_batches"] is True
