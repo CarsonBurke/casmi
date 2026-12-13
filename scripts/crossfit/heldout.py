@@ -90,7 +90,7 @@ def require_canary(system: str, arm: str, rr: pl.DataFrame, table: pl.DataFrame 
 CELLS = ("class1|np", "class1|other", "class2|np", "class2|other", "class3|np", "class3|other")
 CLASS2_NP = ("split", "unpaired", "removed", "pooled")
 CLASS3_NP = ("measured", "zero", "as_class3_other")
-FITS = {"A": ("fitA",), "B": ("fitA", "fitB"), "own": ("own",)}
+FITS = {"A": ("fitA",), "B": ("fitA", "fitB"), "own": ("own",), "A+analog": ("fitA", "analog")}
 SLACK = 0.01
 MIN_ESS = 50
 MIN_CLUSTERS = 30
@@ -164,7 +164,7 @@ def admissible(a: np.ndarray, y: np.ndarray, target: np.ndarray, slack: float) -
 
 
 def predict(matrix: dict[str, list[float]], public: dict[str, dict], roles: tuple[str, ...], names: tuple[str, ...] = CELLS) -> dict:
-    fit = [n for n in matrix if public[n]["role"] in roles] if roles != ("own",) else [n for n in matrix if public[n].get("own")]
+    fit = [n for n in matrix if {public[n]["role"], *public[n].get("also", ())} & set(roles)] if roles != ("own",) else [n for n in matrix if public[n].get("own")]
     held = [n for n in matrix if n not in fit]
     if len(fit) < 2:
         return {"fit": fit, "skipped": "fewer than two fitted systems present"}
@@ -258,11 +258,15 @@ def main() -> None:
             require_canary(name, "all", pl.read_parquet(everything), table)
         detail[name] = summarise(cells(pl.read_parquet(arm), pl.read_parquet(everything), table))
     decoys = pl.read_parquet(HELD / "decoy_bags.parquet")["bag"]
-    without, decoy, exposure = {}, {}, {}
+    without, decoy, exposure, reach = {}, {}, {}, {}
     for name in detail:
         frame = cells(pl.read_parquet(rr_dir / f"{name}__class.parquet"), pl.read_parquet(rr_dir / f"{name}__all.parquet"), table)
         hit = frame.filter(pl.col("bag").is_in(decoys.implode()))
         without[name] = summarise(frame.filter(~pl.col("bag").is_in(decoys.implode())))
+        if "reach" in public[name]:
+            pool = {arm: pl.concat([pl.read_parquet(p) for p in issued_paths(public[name]["reach"], arm)]).join(panel_bags.select("bag", "molecule_id"), on="molecule_id")
+                    .select("bag", rr=pl.col(public[name]["reach"]["column"]).cast(pl.Float64)) for arm in ("class", "all")}
+            reach[name] = {c: v["rr"] for c, v in summarise(cells(pool["class"], pool["all"], table)).items()}
         if "exposure" in public[name]:
             exposure[name] = by_exposure(frame, public[name]["exposure"], table)
         decoy[name] = {cell: {"bags": g.height, "rr": float(g["rr"].mean()), "cell_rr": detail[name][cell]["rr"], "cell_lo": detail[name][cell]["lo"], "cell_hi": detail[name][cell]["hi"],
@@ -275,7 +279,7 @@ def main() -> None:
         gap = z["rr"] - x["rr"]
         agreement[name] = {"unpaired": x["rr"], "removed": z["rr"], "difference": gap, "z": gap / max(float(np.hypot(x["se"], z["se"])), 1e-9)}
     out = {"systems": {n: {k: public[n].get(k) for k in ("score", "source", "family", "role", "arm", "convention", "confidence")} for n in detail},
-           "detail": detail, "detail_by_exposure": exposure, "detail_without_decoy_bags": without, "decoy_bags": decoy,
+           "detail": detail, "reach": reach, "detail_by_exposure": exposure, "detail_without_decoy_bags": without, "decoy_bags": decoy,
            "cells_that_cannot_support_a_claim": {"rule": f"effective sample size under {MIN_ESS} or fewer than {MIN_CLUSTERS} clusters", "cells": weak},
            "class2_np_agreement": agreement, "variants": {}}
     for class2 in CLASS2_NP:
@@ -289,6 +293,10 @@ def main() -> None:
     for name, split in exposure.items():
         for key, d in split.items():
             print(name, "exposure", key, {c: (v["bags"], round(v["rr"], 3)) for c, v in d.items() if not c.endswith("|public") and not c.endswith("|pooled")})
+    for name, d in reach.items():
+        print(name, "reach", {c: round(v, 3) for c, v in d.items()})
+    for name, v in agreement.items():
+        print(name, "class2|np unpaired", round(v["unpaired"], 3), "removed", round(v["removed"], 3), "z", round(v["z"], 1))
     print("cells that cannot support a per-cell claim:", weak)
     for name, d in decoy.items():
         flagged = {c: (v["bags"], round(v["rr"], 3), round(v["cell_rr"], 3)) for c, v in d.items() if v["outside_cell_interval"]}
@@ -298,9 +306,9 @@ def main() -> None:
         for fit in FITS:
             v = variant[fit]
             if v.get("held"):
-                print(key, fit, v["weights"], v["cross_family"])
+                print(key, fit, v["weights"], v["weight_range"], v["cross_family"])
                 for n, h in v["held"].items():
-                    print("  ", n, h["family"], "public", h["public"], "predicted", round(h["predicted"], 3), [round(x, 3) for x in h["range"]], "within noise", h["within_noise"], "point", h["point_within_noise"], "decisive", h["decisive"])
+                    print("  ", n, h["family"], "public", h["public"], "predicted", round(h["predicted"], 3), [round(x, 3) for x in h["range"]], "width", round(h["width"], 3), "residual", round(h["residual"], 3), "within noise", h["within_noise"], "point", h["point_within_noise"], "decisive", h["decisive"])
 
 if __name__ == "__main__":
     main()
