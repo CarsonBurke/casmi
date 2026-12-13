@@ -877,6 +877,8 @@ def serve(
         prior_model = json.loads(prior_json.read_text())
 
     iso_path = isophys_ckpt
+    if iso_path is not None and strict and not iso_path.is_file():
+        raise FileNotFoundError(f"missing isophys checkpoint: {iso_path}")
     if iso_path is None and (bundle / "artifacts/isophys.pt").is_file():
         iso_path = bundle / "artifacts/isophys.pt"
     gate_path = c1_gate_path
@@ -928,18 +930,25 @@ def serve(
     c1_gate = None
     if mode == "full" and tp is not None and tp.is_file():
         lib_hits_map = _libsearch_hits(df, neutral, tp)
-    elif mode == "gated" and gate_path is not None and gate_path.is_file() and tp is not None and tp.is_file():
-        from dataclasses import replace
+    elif mode == "gated":
+        if gate_path is None or not gate_path.is_file():
+            if strict:
+                raise FileNotFoundError(f"missing c1_gate json for gated mode: {gate_path}")
+        elif tp is None or not tp.is_file():
+            if strict:
+                raise FileNotFoundError(f"missing train.parquet for gated mode: {tp}")
+        else:
+            from dataclasses import replace
 
-        from casmi.pipeline.crossfit.c1_gate import C1Gate, LibraryIndex, search_library
+            from casmi.pipeline.crossfit.c1_gate import C1Gate, LibraryIndex, search_library
 
-        c1_gate = C1Gate.load(gate_path)
-        if c1_neural_temp is not None:
-            c1_gate = replace(c1_gate, neural_temp=float(c1_neural_temp))
-        if c1_absent_floor is not None:
-            c1_gate = replace(c1_gate, absent_floor=float(c1_absent_floor))
-        lib_idx = LibraryIndex(tp)
-        gated_hits_map = search_library(df, lib_idx, hidden_electron_shift=c1_hidden_electron_shift)
+            c1_gate = C1Gate.load(gate_path)
+            if c1_neural_temp is not None:
+                c1_gate = replace(c1_gate, neural_temp=float(c1_neural_temp))
+            if c1_absent_floor is not None:
+                c1_gate = replace(c1_gate, absent_floor=float(c1_absent_floor))
+            lib_idx = LibraryIndex(tp)
+            gated_hits_map = search_library(df, lib_idx, hidden_electron_shift=c1_hidden_electron_shift)
 
     engine = ServeEngine(model, mols, spectra, device)
     v_idx = np.flatnonzero(valid_q)
