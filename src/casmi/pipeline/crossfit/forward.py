@@ -270,6 +270,7 @@ def main() -> None:
     out = {name: judge_forward(nothing, s, table=table, draws=args.draws) for name, s in runs.items()}
     (FORWARD / "controls.json").write_text(json.dumps(out, indent=1))
     pl.concat([per_bag(frame, s).with_columns(system=pl.lit(name)) for name, s in (runs | base_scores(frame)).items()]).write_parquet(CONTROLS)
+    CONTROLS.with_suffix(".json").write_text(LISTS.with_suffix(".json").read_text())
     for name, res in out.items():
         for row in res["cells"]:
             if row["scope"] in SCOPES and row["bags"] >= 150:

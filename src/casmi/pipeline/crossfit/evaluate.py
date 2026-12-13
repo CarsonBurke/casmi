@@ -63,8 +63,11 @@ def interval(weight: np.ndarray, value: np.ndarray, cluster: np.ndarray, rng: np
 
 def size(g: pl.DataFrame) -> dict:
     w = g["design_weight"].to_numpy()
-    ess, clusters = float(w.sum() ** 2 / (w * w).sum()), g["cluster"].n_unique()
-    return {"bags": g.height, "clusters": clusters, "ess": ess, "supports_a_claim": bool(ess >= MIN_ESS and clusters >= MIN_CLUSTERS)}
+    _, inverse = np.unique(g["cluster"].to_numpy(), return_inverse=True)
+    per = np.bincount(inverse, w)
+    ess = float(per.sum() ** 2 / (per * per).sum())
+    return {"bags": g.height, "clusters": len(per), "ess_bags": float(w.sum() ** 2 / (w * w).sum()), "ess": ess,
+            "supports_a_claim": bool(ess >= MIN_ESS and len(per) >= MIN_CLUSTERS)}
 
 
 def summarise(frame: pl.DataFrame, draws: int = 2000) -> dict:
@@ -74,7 +77,7 @@ def summarise(frame: pl.DataFrame, draws: int = 2000) -> dict:
     for (cell,), g in pl.concat([frame, pooled]).group_by("cell3", maintain_order=True):
         w, rr = g["design_weight"].to_numpy(), g["rr"].to_numpy()
         got = interval(w, rr, g["cluster"].to_numpy(), rng, draws)
-        out[cell] = {k: v for k, v in size(g).items() if k != "supports_a_claim"} | {
+        out[cell] = size(g) | {
             "rr": got["value"], "found": float((w * (rr > 0)).sum() / w.sum()), "lo": got["lo"], "hi": got["hi"], "se": got["se"]}
     return out
 
@@ -95,16 +98,18 @@ def guard(components: Mapping[int, component.Component], judged: pl.DataFrame) -
         component.check_generation(c, require=True)
         assert len(c.trained) == len(fold), f"{c.name}: trained mask covers {len(c.trained)} molecules, the fold file {len(fold)}"
         outside = c.trained & ~folds.fit_mask(fold, buffer, (k,))
+        inside = {"trained_in_judged_fold": int((outside & (fold == k)).sum()), "trained_in_buffer": int((outside & (fold != k)).sum())}
         if outside.any() and not c.exposed:
             raise component.Exposed(f"{c.name}: trained on {int((outside & (fold == k)).sum())} molecules of judged fold {k} and "
                                     f"{int((outside & (fold != k)).sum())} inside its buffer, and the component is not marked exposed")
         molecules = judged.filter(pl.col("fold") == k)["mol_id"].to_numpy()
-        out[str(k)] = {"component": c.name, "role": c.role, "trained_molecules": int(c.trained.sum()), "bags": len(molecules),
+        out[str(k)] = inside | {"component": c.name, "role": c.role, "exposed": c.exposed, "trained_molecules": int(c.trained.sum()), "bags": len(molecules),
                        "column": component.column(c, molecules, component.exposure(c.trained)) if len(molecules) else "clean"}
     return out
 
 
-def judged_bags(components: Mapping[int, component.Component], covered: pl.Series, table: pl.DataFrame | None, partial: bool, batches: list[int] | None = None) -> pl.DataFrame:
+def judged_bags(components: Mapping[int, component.Component], covered: pl.Series, table: pl.DataFrame | None, partial: bool,
+                batches: list[int] | None = None) -> tuple[pl.DataFrame, dict]:
     b = labelled(bags(table)).filter(pl.col("fold").is_in(list(components)))
     if batches is not None:
         b = b.filter(pl.col("batch").is_in(batches))
@@ -115,7 +120,7 @@ def judged_bags(components: Mapping[int, component.Component], covered: pl.Serie
     if missing.height and not partial:
         raise Uncovered(f"{missing.height} of {b.height} panel bags of folds {sorted(components)} have no answer, by cell "
                         f"{dict(missing.group_by('cell3').len().sort('cell3').iter_rows())}; pass partial=True to judge the covered bags only")
-    return b.filter(pl.col("bag").is_in(covered.unique().implode()))
+    return b.filter(pl.col("bag").is_in(covered.unique().implode())), dict(missing.group_by("cell3").len().sort("cell3").iter_rows())
 
 
 def beside(g: pl.DataFrame, names: list[str], rng: np.random.Generator, draws: int, value: str = "rr") -> dict:
@@ -133,14 +138,19 @@ def beside(g: pl.DataFrame, names: list[str], rng: np.random.Generator, draws: i
 
 def judge_lists(components: Mapping[int, component.Component], issued: pl.DataFrame, arm: str = "class", table: pl.DataFrame | None = None,
                 partial: bool = False, answered: pl.Series | None = None, draws: int = 2000) -> dict:
-    assert arm in ISSUED_ARMS, arm
-    assert all(c.role in ("end_to_end", "ranking", "retrieval", "generation", "inverse") for c in components.values())
+    if arm not in ISSUED_ARMS:
+        raise ValueError(f"arm {arm!r} is not one of {ISSUED_ARMS}")
+    if any(c.role == "forward" for c in components.values()):
+        raise ValueError("a forward component issues no lists; use judge_scores")
     table = roster.load() if table is None else table
     if issued.schema["key"] != table.schema["key"]:
         raise TypeError(f"issued keys are {issued.schema['key']}, roster keys are {table.schema['key']}")
+    if not issued.select("bag", "rank").is_unique().all() or issued.group_by("bag").len()["len"].max() > MAX_RANK:
+        raise ValueError(f"issued lists need one key per rank and at most {MAX_RANK} ranks per bag")
     covered = issued["bag"] if answered is None else answered
-    assert issued["bag"].is_in(covered.implode()).all(), "a list was issued for a bag outside the answered set"
-    b = judged_bags(components, covered, table, partial, None if panel.ARMS[arm] is None else panel.arm_batches(arm))
+    if not issued["bag"].is_in(covered.implode()).all():
+        raise Uncovered("a list was issued for a bag outside the answered set")
+    b, unanswered = judged_bags(components, covered, table, partial, None if panel.ARMS[arm] is None else panel.arm_batches(arm))
     truth = b.select("bag").join(table.select("bag", pl.col("key").alias("truth")), on="bag")
     frame = b.join(rr_of_lists(issued.select("bag", "rank", "key"), truth), on="bag")
     names = []
@@ -151,7 +161,8 @@ def judge_lists(components: Mapping[int, component.Component], issued: pl.DataFr
         frame = frame.join(pl.read_parquet(path).select("bag", pl.col("rr").alias(name)), on="bag", how="left")
         names.append(name)
     rng = np.random.default_rng(SEED)
-    out = {"role": "issued", "panel": panel.PANEL.name, "fold_generation": folds.generation(), "arm": arm, "folds": guard(components, b), "bags": frame.height, "cells": {}}
+    out = {"role": "issued", "panel": panel.PANEL.name, "fold_generation": folds.generation(), "arm": arm, "folds": guard(components, b), "bags": frame.height,
+           "panel_bags_unanswered": unanswered, "cells": {}}
     for (cell,), g in frame.sort("cell3").group_by("cell3", maintain_order=True):
         w, rr = g["design_weight"].to_numpy(), g["rr"].to_numpy()
         out["cells"][cell] = size(g) | {"component": interval(w, rr, g["cluster"].to_numpy(), rng, draws), "found": float((w * (rr > 0)).sum() / w.sum()),
@@ -162,27 +173,39 @@ def judge_lists(components: Mapping[int, component.Component], issued: pl.DataFr
 
 def judge_scores(components: Mapping[int, component.Component], scores: pl.DataFrame, table: pl.DataFrame | None = None, partial: bool = False,
                  lists_path: Path = forward.LISTS, draws: int = 2000) -> dict:
-    assert all(c.role == "forward" for c in components.values())
+    if any(c.role != "forward" for c in components.values()):
+        raise ValueError("judge_scores takes forward components; use judge_lists for issued lists")
     table = roster.load() if table is None else table
-    assert scores.select("bag", "row").is_unique().all()
-    b = judged_bags(components, scores["bag"], table, partial)
+    if not scores.select("bag", "row").is_unique().all() or not scores["score"].cast(pl.Float64).is_finite().all():
+        raise ValueError("scores need one finite value per (bag, row)")
+    b, unanswered = judged_bags(components, scores["bag"], table, partial)
     lists = forward.published(lists_path, b["bag"])
-    unscored = lists.join(scores.select("bag", "row"), on=["bag", "row"], how="anti").filter(~pl.col("extra"))
-    if unscored.height and not partial:
-        raise Uncovered(f"{unscored.height} published rows of {unscored['bag'].n_unique()} judged bags carry no score; pass partial=True to judge the scopes that are fully scored")
+    unscored = lists.join(scores.select("bag", "row"), on=["bag", "row"], how="anti")
+    unlisted = b.filter(~pl.col("bag").is_in(lists["bag"].unique().implode())).height
+    if (unscored.height or unlisted) and not partial:
+        raise Uncovered(f"{unscored.height} published rows of {unscored['bag'].n_unique()} judged bags carry no score ({int(unscored['extra'].sum())} of them truths outside "
+                        f"the catalogue window) and {unlisted} judged bags have no published list; pass partial=True to judge the bags whose scope is fully scored")
     own = forward.per_bag(lists, scores)
-    if not forward.CONTROLS.exists():
-        raise MissingBaseline(f"{forward.CONTROLS}: run python -m casmi.pipeline.crossfit.forward controls")
-    wide = pl.read_parquet(forward.CONTROLS).filter(pl.col("system").is_in(FORWARD_BASELINES)).pivot("system", index=["bag", "scope"], values="rr")
-    frame = own.join(b, on="bag").join(wide, on=["bag", "scope"], how="left")
+    controls = {name: forward.per_bag(lists, s).select("bag", "scope", pl.col("rr").alias(name)) for name, s in forward.base_scores(lists).items()}
+    if lists_path == forward.LISTS:
+        if not forward.CONTROLS.exists() or forward.CONTROLS.with_suffix(".json").read_text() != forward.LISTS.with_suffix(".json").read_text():
+            raise MissingBaseline(f"{forward.CONTROLS} is missing or was computed on other lists: run python -m casmi.pipeline.crossfit.forward controls")
+        stored = pl.read_parquet(forward.CONTROLS).filter(pl.col("system").is_in(["random", "oracle"])).pivot("system", index=["bag", "scope"], values="rr")
+        controls |= {name: stored.select("bag", "scope", name) for name in ("random", "oracle")}
+    frame = own.join(b, on="bag")
+    for extra in controls.values():
+        frame = frame.join(extra, on=["bag", "scope"], how="left")
     served = None
     if FORWARD_V2.exists():
         served = pl.read_parquet(FORWARD_V2).filter((pl.col("system") == "forward v2 as served") & ~pl.col("trained")).select("bag", "scope", pl.col("rr").alias("forward v2 untrained slice"))
         frame = frame.join(served, on=["bag", "scope"], how="left")
     names = [n for n in (*FORWARD_BASELINES, "forward v2 untrained slice") if n in frame.columns]
     rng = np.random.default_rng(SEED)
+    measured = own.join(b.select("bag", "cell3"), on="bag")
     out = {"role": "forward", "panel": panel.PANEL.name, "fold_generation": folds.generation(), "folds": guard(components, b), "bags": b.height,
-           "bags_with_a_scored_truth": dict(own.group_by("scope").len().sort("scope").iter_rows()), "scopes": {}}
+           "panel_bags_unanswered": unanswered,
+           "judged_bags_not_measured": {scope: dict(b.join(g.select("bag"), on="bag", how="anti").group_by("cell3").len().sort("cell3").iter_rows())
+                                        for (scope,), g in measured.sort("scope").group_by("scope", maintain_order=True)}, "scopes": {}}
     for (scope,), s in frame.sort("scope", "cell3").group_by("scope", maintain_order=True):
         per = {}
         for (cell,), g in s.group_by("cell3", maintain_order=True):
