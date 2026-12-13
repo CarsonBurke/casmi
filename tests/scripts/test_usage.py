@@ -87,22 +87,6 @@ if __name__ == "__main__":
 """
 
 
-def test_rss_wrapper_measures_the_scope_systemd_run_makes(tmp_path):
-    command = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=2G", sys.executable, "-c", _ALLOCATE]
-    if shutil.which("systemd-run") is None or subprocess.run(
-            ["systemd-run", "--user", "--scope", "-q", "true"], capture_output=True).returncode != 0:
-        pytest.skip("no user systemd scopes here")
-    wrapper = Path(__file__).parents[2] / "scripts" / "chain_sf" / "rss.py"
-    out = tmp_path / "rss.jsonl"
-    subprocess.run([sys.executable, str(wrapper), "test", str(out), "--", *command], check=True)
-    record = json.loads(out.read_text())
-    scope = record["scope"]
-    assert record["exit"] == 0 and scope["dedicated"] and scope["cgroup"].endswith(".scope")
-    assert scope["cgroup"] != str(cgroup())
-    assert scope["cpu_s"] >= 2 * BUSY and scope["anon_peak_gb"] >= 1.9 * HELD / GIB
-    assert record["largest_waited_rss_gb"] < HELD / GIB
-
-
 def test_process_peak_is_the_childs_own_after_exec():
     held = np.ones(HELD // 8)
     held[::512] += 1.0

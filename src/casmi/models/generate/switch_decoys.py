@@ -211,8 +211,8 @@ def run(args: argparse.Namespace) -> dict:
     stats.write_parquet(args.out.with_name(args.out.name + "_owners.parquet"))
     hashes, bit_rows = owner_bits(bit_ids, packed, own)
     np.savez(args.bits, hash=hashes, packed=bit_rows)
-    from casmi.models.inverse.data import build_fp_store
     from casmi.core.molgraph import graph_cache
+    from casmi.models.inverse.data import build_fp_store
 
     build_fp_store(out["smiles"].to_list(), args.out.with_name(args.out.name + "_fp"), args.workers)
     graph_cache().rows(out["smiles"], workers=args.workers)

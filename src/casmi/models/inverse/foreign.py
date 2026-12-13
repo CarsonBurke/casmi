@@ -7,8 +7,8 @@ import numpy as np
 import polars as pl
 
 from casmi.core.eval.candidates import metric_keys
-from casmi.models.inverse.data import build_fp_store
 from casmi.core.molgraph import graph_cache
+from casmi.models.inverse.data import build_fp_store
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / "data/decoys"

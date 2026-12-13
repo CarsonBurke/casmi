@@ -8,8 +8,6 @@ from rdkit.Chem import Descriptors
 from structure_cases import SMILES, drawn_chunk
 
 from casmi.core.chem import ELEMENT_INDEX
-from casmi.models.e2s.graphs import tensors
-from casmi.models.generate.products import digests, skeleton_of
 from casmi.core.structure.digests import (
     ATOMIC_NUMBER,
     DUPLICATE,
@@ -26,6 +24,8 @@ from casmi.core.structure.digests import (
 )
 from casmi.core.structure.graph import DrawnCache
 from casmi.core.structure.skeleton import SKELETON
+from casmi.models.e2s.graphs import tensors
+from casmi.models.generate.products import digests, skeleton_of
 
 EXPLICIT_H = ["[H]/N=C/C", "[H]/N=C(/C)C", "C/N=N/[H]", "[H]/N=C/c1ccccc1", "[H]C([H])([H])O", "[H]/C(C)=C(/[H])C", "[H]N1C=CC=C1", "C[C@H](N)C(=O)O", "[H]OC(=O)C"]
 REFUSED = {"C1CCC(CC1)C(C2CCCCC2)(C3=CC=CC=C3)C(C4CCCCC4)(C5CCCCC5)C6=CC=CC=C6": SKELETON_REFUSED,

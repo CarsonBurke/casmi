@@ -11,7 +11,16 @@ from inverse_toys import SMILES, ToySpectra, fp_store
 from rdkit import Chem
 
 from casmi.core.chem import ELEMENTS, MONOISOTOPIC, PROTON, formula_vector, parse_formula
-from casmi.models.forward.data import N_BOND_CODES, NO_BOND, SPD_GLOBAL_IN, SPD_GLOBAL_OUT, SPD_MASKED, SPD_SELF
+from casmi.core.molgraph import GraphStore, encode, graph_pairs, pack_graphs, reset_graphs
+from casmi.core.spectra import LIB_INDEX, MAX_CE_VALUES
+from casmi.models.forward.data import (
+    N_BOND_CODES,
+    NO_BOND,
+    SPD_GLOBAL_IN,
+    SPD_GLOBAL_OUT,
+    SPD_MASKED,
+    SPD_SELF,
+)
 from casmi.models.inverse.annotate import (
     A_ERR,
     A_KIND,
@@ -41,8 +50,6 @@ from casmi.models.inverse.model import (
     fingerprint_matrix,
     hidden_matrices,
 )
-from casmi.core.molgraph import GraphStore, encode, graph_pairs, pack_graphs, reset_graphs
-from casmi.core.spectra import LIB_INDEX, MAX_CE_VALUES
 from casmi.nn.transformer import TransformerBlock
 
 SMILES_FORMULAS = np.stack([formula_vector(parse_formula(f)) for f in
@@ -267,8 +274,8 @@ def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0
                           ("normuon", True, 2, 0), ("normuon", True, 2, 32)])
 def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimizer, joint, fragment_cuts,
                                           fragment_alternatives):
-    from casmi.nn.cuda_graph import GraphedForward, StaticBatch
     from casmi.models.inverse.train import ContrastiveStep, InverseTrainConfig, contrastive_loss, stats_names
+    from casmi.nn.cuda_graph import GraphedForward, StaticBatch
     from casmi.nn.training import EMA, make_optimizers, set_lr_scale
 
     shape, bufs = _toy_batches(store, graphs, joint, 3, np.random.default_rng(2), fragment_cuts, fragment_alternatives)
@@ -308,8 +315,8 @@ def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimiz
 
 @pytest.mark.gpu
 def test_dropout_masks_change_between_replays(store, deterministic):
-    from casmi.nn.cuda_graph import StaticBatch
     from casmi.models.inverse.train import ContrastiveStep, InverseTrainConfig, contrastive_loss
+    from casmi.nn.cuda_graph import StaticBatch
     from casmi.nn.training import make_optimizers, set_lr_scale
 
     spectra = ToySpectra(3, np.random.default_rng(1))
@@ -501,10 +508,10 @@ def test_joint_scoring_matches_the_training_forward(graphs, monkeypatch, fragmen
     import polars as pl
 
     import casmi.models.inverse.score as score
+    from casmi.core.molgraph import graph_cache
     from casmi.models.inverse.annotate import formula_counts
     from casmi.models.inverse.data import fp_cache
     from casmi.models.inverse.score import score_candidates
-    from casmi.core.molgraph import graph_cache
 
     torch.manual_seed(0)
     model = InverseModel(InverseConfig(**TOY, dropout=0.0, zero_init=False, **JOINT, fragment_cuts=fragment_cuts)).cuda().eval()

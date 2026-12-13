@@ -74,8 +74,8 @@ def test_run_excludes_the_truths_neighbourhoods_and_candidates_end_to_end(tmp_pa
     import argparse
     from types import SimpleNamespace
 
-    import casmi.models.inverse.data
     import casmi.core.molgraph
+    import casmi.models.inverse.data
     from casmi.core.chem import metric_keys
 
     owner, truth = SMILES, "CCOC(=O)CC1=CC=CC=C1"

@@ -184,7 +184,13 @@ def test_candidate_binding_detects_order_and_smiles_changes():
 
 def test_source_binding_covers_pooling_fragment_chemistry_and_condition_indices():
     sources = _source_hashes()
-    assert {"forward/pooling.py", "fragments.py", "data/domains.py", "chem.py", "cache.py"} <= sources.keys()
+    assert {
+        "models/forward/pooling.py",
+        "core/fragments.py",
+        "core/data/domains.py",
+        "core/chem.py",
+        "core/cache.py",
+    } <= sources.keys()
     assert all(len(digest) == 64 for digest in sources.values())
 
 
