@@ -27,6 +27,7 @@ class StructureConfig:
     multi: bool = True
     bits: bool = True
     formula: bool = False
+    use_ret: bool = True
 
     def record(self) -> dict:
         return asdict(self)
@@ -45,6 +46,9 @@ class StructureModel(nn.Module):
 
     def scale(self) -> torch.Tensor:
         return self.log_scale.exp()
+
+    def bit_scale(self) -> torch.Tensor:
+        return self.log_bit_scale.exp()
 
     def units(self, v: dict[str, torch.Tensor]) -> tuple[dict[str, torch.Tensor], None]:
         net = self.net

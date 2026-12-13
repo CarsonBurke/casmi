@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import mmap
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -86,6 +87,7 @@ class Molecules:
         self.g_data = _Random(GRAPH_CACHE / "idx.bin", np.uint8)
         self.pack = None
         self._pool = None
+        self._pool_lock = threading.Lock()
 
     def use_pack(self, pack) -> None:
         """Read molecules from `pack` (`listpack.ListPack`), which must hold every id asked for, from now on."""
@@ -136,7 +138,9 @@ class Molecules:
         if len(ids) == 0:
             return
         if self._pool is None:
-            self._pool = ThreadPoolExecutor(PREFETCH_THREADS)
+            with self._pool_lock:
+                if self._pool is None:
+                    self._pool = ThreadPoolExecutor(PREFETCH_THREADS)
         parts = np.array_split(ids, PREFETCH_THREADS)
         list(self._pool.map(lambda part: self._prefetch(part, graphs), parts))
 

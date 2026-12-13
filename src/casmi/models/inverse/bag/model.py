@@ -41,6 +41,10 @@ class BagConfig:
     d_embed: int = 512
     dropout: float = 0.1
     attn_dropout: float | None = None
+    bit_dropout: float = 0.0
+    bit_scale_max: float = 0.0
+    use_ret: bool = True
+    formula_laplace: bool = False
     n_fourier: int = 64
     n_adducts: int = 22
     multi: bool = True
@@ -136,10 +140,9 @@ class BagEncoder(nn.Module):
 
 
 class FormulaHead(nn.Module):
-    """Heteroatom presence logits, and per element of C..I plus RDBE a mean and log spread."""
-
-    def __init__(self, d: int):
+    def __init__(self, d: int, laplace: bool = False):
         super().__init__()
+        self.laplace = laplace
         self.net = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, N_FORMULA))
         self.register_buffer("rdbe", RDBE, persistent=False)
 
@@ -147,20 +150,20 @@ class FormulaHead(nn.Module):
         return self.net(h).float()
 
     def loglik(self, out: torch.Tensor, formula: torch.Tensor) -> torch.Tensor:
-        """Log-likelihood of formulas (..., 16) under outputs out (..., N_FORMULA) broadcast against them."""
         nh = len(HETERO)
         f = formula.float()
         shape = torch.broadcast_shapes(out.shape[:-1], f.shape[:-1])
         out, f = out.expand(*shape, out.shape[-1]), f.expand(*shape, f.shape[-1])
-        hetero, mu, log_sigma = out[..., :nh], out[..., nh:nh + 11], out[..., nh + 11:].clamp(-2.0, 4.0)
+        lo = -2.0
+        hetero, mu, log_sigma = out[..., :nh], out[..., nh:nh + 11], out[..., nh + 11:].clamp(lo, 4.0)
         counts = f[..., list(ELEMENTS11)]
         rdbe = 1 + (counts * self.rdbe).sum(-1, keepdim=True)
         x = torch.cat([torch.log1p(counts), rdbe / 10], -1)
         present = (f[..., list(HETERO)] > 0).float()
         bern = -F.binary_cross_entropy_with_logits(hetero, present, reduction="none").sum(-1)
         z = (x - mu) * torch.exp(-log_sigma)
-        gauss = (-0.5 * z * z - log_sigma).sum(-1)
-        return bern + gauss
+        tail = (-z.abs() - log_sigma).sum(-1) if self.laplace else (-0.5 * z * z - log_sigma).sum(-1)
+        return bern + tail
 
 
 class BagModel(nn.Module):
@@ -169,34 +172,38 @@ class BagModel(nn.Module):
         self.cfg = cfg
         icfg = cfg.inverse()
         self.spec = BagEncoder(cfg)
-        self.out = nn.Linear(cfg.d_model, cfg.d_embed)
+        self.out = nn.Linear(cfg.d_model, cfg.d_embed) if cfg.use_ret else None
         self.mol = GraphTower(icfg)
+        if not cfg.use_ret:
+            self.mol.out = nn.Identity()
         self.cross = CrossHead(icfg) if cfg.cross_layers else None
-        self.log_scale = nn.Parameter(torch.tensor(math.log(20.0)))
+        self.log_scale = nn.Parameter(torch.tensor(math.log(20.0))) if cfg.use_ret else None
         if cfg.bits:
             self.bit_head = nn.Linear(cfg.d_model, BITS)
             self.bit_prior = nn.Parameter(torch.full((BITS,), -3.0))
             self.log_bit_scale = nn.Parameter(torch.tensor(math.log(40.0)))
         if cfg.formula:
-            self.formula = FormulaHead(cfg.d_model)
-            self.formula_weight = nn.Parameter(torch.tensor(0.1))
+            self.formula = FormulaHead(cfg.d_model, laplace=cfg.formula_laplace)
+            self.formula_weight = nn.Parameter(torch.tensor(-2.25 if cfg.formula_laplace else 0.1))
             self.mass_weight = nn.Parameter(torch.tensor(-3.0))
         if cfg.pretrain:
             self.peak_head = nn.Sequential(nn.Linear(cfg.d_model, cfg.d_model), nn.GELU(), nn.Linear(cfg.d_model, PEAK_OUT))
-        for p in (self.log_scale, *((self.log_bit_scale,) if cfg.bits else ()),
-                  *((self.formula_weight, self.mass_weight) if cfg.formula else ())):
+        scalars = [*([] if self.log_scale is None else [self.log_scale]),
+                   *((self.log_bit_scale,) if cfg.bits else ()),
+                   *((self.formula_weight, self.mass_weight) if cfg.formula else ())]
+        for p in scalars:
             p.scalar = True
 
     def units(self, v: dict[str, torch.Tensor]) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-        """Per unit: unit embedding `emb` (a bag's, or the mean of its scans' unit embeddings), bit log-odds, formula
-        head outputs; and every token's state."""
         x = self.spec(v)
         out = {}
         if self.cfg.multi:
             h = x[v["u_tok"].long()]
-            out["emb"] = F.normalize(self.out(h).float(), dim=-1)
+            if self.cfg.use_ret:
+                out["emb"] = F.normalize(self.out(h).float(), dim=-1)
             if self.cfg.bits:
-                evidence = self.bit_head(h).float()
+                hb = F.dropout(h, p=self.cfg.bit_dropout, training=self.training) if self.cfg.bit_dropout > 0 else h
+                evidence = self.bit_head(hb).float()
                 out["bit_query"] = evidence
                 out["bits"] = evidence + self.bit_prior
             if self.cfg.formula:
@@ -210,43 +217,63 @@ class BagModel(nn.Module):
         def mean(t):
             return (t.view(U, MAX_SCANS, -1) * w).sum(1) / n
 
-        out["emb"] = mean(F.normalize(self.out(hs).float(), dim=-1))
+        if self.cfg.use_ret:
+            out["emb"] = mean(F.normalize(self.out(hs).float(), dim=-1))
         if self.cfg.bits:
-            evidence = mean(self.bit_head(hs).float())
+            hb = F.dropout(hs, p=self.cfg.bit_dropout, training=self.training) if self.cfg.bit_dropout > 0 else hs
+            evidence = mean(self.bit_head(hb).float())
             out["bit_query"] = evidence
             out["bits"] = evidence + self.bit_prior
         if self.cfg.formula:
             out["formula"] = mean(self.formula(hs))
         return out, x
 
-    def molecules(self, v: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        return self.mol(v, v["mol_valid"].shape[0])
+    def molecules(self, v: dict[str, torch.Tensor]) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor]:
+        if self.cfg.use_ret:
+            return self.mol(v, v["mol_valid"].shape[0])
+        x, _ = self.mol.tokens(v, v["mol_valid"].shape[0])
+        states = x[v["g_tok"].long()]
+        valid = torch.arange(states.shape[1], device=states.device) < v["g_len"][:, None]
+        return None, states, valid
 
     def scale(self) -> torch.Tensor:
         return self.log_scale.exp().clamp(max=100.0)
 
-    def stage1(self, u: dict[str, torch.Tensor], mol: torch.Tensor, words: torch.Tensor | None, formula: torch.Tensor | None,
-               ppm: torch.Tensor | None) -> dict[str, torch.Tensor]:
-        """Score terms of units (U) against candidates: mol (U, C, E) or (C, E) shared, likewise words, formula, ppm."""
-        shared = mol.dim() == 2
-        emb = u["emb"]
-        terms = {}
-        if shared:
-            terms["ret"] = self.scale() * (emb @ mol.float().T)
+    def bit_scale(self) -> torch.Tensor:
+        s = self.log_bit_scale.exp()
+        m = self.cfg.bit_scale_max
+        return (m - F.softplus(m - s)) if m > 0 else s
+
+    def formula_w(self) -> torch.Tensor:
+        return F.softplus(self.formula_weight) if self.cfg.formula_laplace else self.formula_weight
+
+    def stage1(self, u: dict[str, torch.Tensor], mol: torch.Tensor | None, words: torch.Tensor | None,
+               formula: torch.Tensor | None, ppm: torch.Tensor | None) -> dict[str, torch.Tensor]:
+        if mol is not None:
+            shared = mol.dim() == 2
+        elif words is not None:
+            shared = words.dim() == 2
         else:
-            terms["ret"] = self.scale() * torch.einsum("ue,uce->uc", emb, mol.float())
+            shared = formula is not None and formula.dim() == 2
+        terms = {}
+        if self.cfg.use_ret:
+            emb = u["emb"]
+            if shared:
+                terms["ret"] = self.scale() * (emb @ mol.float().T)
+            else:
+                terms["ret"] = self.scale() * torch.einsum("ue,uce->uc", emb, mol.float())
         if self.cfg.bits:
             bits = unpack_bits(words)
             logits = F.normalize(u.get("bit_query", u["bits"]), dim=-1)
             norm = bits.sum(-1).clamp(min=1).rsqrt()
-            scale = self.log_bit_scale.exp()
+            scale = self.bit_scale()
             if shared:
                 terms["bit"] = scale * (logits.to(bits.dtype) @ bits.T).float() * norm[None]
             else:
                 terms["bit"] = scale * torch.einsum("ub,ucb->uc", logits.to(bits.dtype), bits).float() * norm
         if self.cfg.formula and formula is not None:
             f = formula[None] if shared else formula
-            terms["formula"] = self.formula_weight * self.formula.loglik(u["formula"][:, None], f)
+            terms["formula"] = self.formula_w() * self.formula.loglik(u["formula"][:, None], f)
             p = ppm.float()
             terms["mass"] = -self.mass_weight.exp() * p * p
         return terms

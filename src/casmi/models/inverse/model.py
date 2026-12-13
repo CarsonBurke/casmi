@@ -464,7 +464,8 @@ def io_matrices(model: InverseModel) -> list[nn.Parameter]:
     if isinstance(spec, SpectrumEncoder):
         out += [spec.peak_in[0].weight, spec.cond[0].weight, spec.out.weight]
     if isinstance(mol, GraphTower):
-        out.append(mol.out.weight)
+        if isinstance(mol.out, nn.Linear):
+            out.append(mol.out.weight)
     elif isinstance(mol, MoleculeEncoder):
         out.append(mol.net[-1].weight)
     if cross is not None:

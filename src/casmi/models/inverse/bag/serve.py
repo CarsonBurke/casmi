@@ -6,6 +6,7 @@ import io
 import json
 import mmap
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,7 +38,7 @@ from casmi.pipeline.crossfit.serve import (
 
 from .batch import Shape, fill_molecules, fill_pairs
 from .model import BagConfig, BagModel, unpack_bits
-from .molecules import WORDS, _gather_csr
+from .molecules import WORDS, _gather_csr, bit_words
 from .spectra import MAX_SCANS, UnitShape, units
 
 TOPK = 64
@@ -139,45 +140,58 @@ class ShardMolecules:
         if not self._shard_dirs:
             raise FileNotFoundError(f"no shards found under {shard_root}")
         self._shards: dict[int, tuple] = {}
+        self._shard_lock = threading.Lock()
         self._ext_smi = cat.ext["smiles"].to_list() if cat.x else []
         self._ext_fp_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self._ext_g_cache: dict[int, np.ndarray] = {}
-        self._pool = ThreadPoolExecutor(4)
+        self._ext_lock = threading.Lock()
 
     def _shard(self, sid: int):
         got = self._shards.get(sid)
         if got is not None:
             return got
-        d = self._shard_dirs.get(sid)
-        if d is None:
-            raise FileNotFoundError(f"missing shard {sid:03d} under {self.shard_root}")
-        fp_off = np.load(d / "fp_off.npy", mmap_mode="r")
-        fp_idx = np.load(d / "fp_idx.npy", mmap_mode="r")
-        fp_val = np.load(d / "fp_val.npy", mmap_mode="r")
-        g_off = np.load(d / "graph_off.npy", mmap_mode="r")
-        g_idx = np.load(d / "graph_idx.npy", mmap_mode="r")
-        for arr in (fp_idx, fp_val, g_idx):
-            if hasattr(arr, "_mmap") and arr._mmap is not None:
-                arr._mmap.madvise(mmap.MADV_RANDOM)
-        got = (np.asarray(fp_off), np.asarray(fp_idx), np.asarray(fp_val), np.asarray(g_off), np.asarray(g_idx))
-        self._shards[sid] = got
-        return got
+        with self._shard_lock:
+            got = self._shards.get(sid)
+            if got is not None:
+                return got
+            d = self._shard_dirs.get(sid)
+            if d is None:
+                raise FileNotFoundError(f"missing shard {sid:03d} under {self.shard_root}")
+            fp_off = np.load(d / "fp_off.npy", mmap_mode="r")
+            fp_idx = np.load(d / "fp_idx.npy", mmap_mode="r")
+            fp_val = np.load(d / "fp_val.npy", mmap_mode="r")
+            g_off = np.load(d / "graph_off.npy", mmap_mode="r")
+            g_idx = np.load(d / "graph_idx.npy", mmap_mode="r")
+            for arr in (fp_idx, fp_val, g_idx):
+                if hasattr(arr, "_mmap") and arr._mmap is not None:
+                    arr._mmap.madvise(mmap.MADV_RANDOM)
+            got = (np.asarray(fp_off), np.asarray(fp_idx), np.asarray(fp_val), np.asarray(g_off), np.asarray(g_idx))
+            self._shards[sid] = got
+            return got
 
     def _ext_fp(self, idx: int) -> tuple[np.ndarray, np.ndarray]:
         got = self._ext_fp_cache.get(idx)
-        if got is None:
-            fi, fv = fingerprint(self._ext_smi[idx])
-            got = (np.asarray(fi, np.uint16), np.asarray(fv, np.uint8))
-            self._ext_fp_cache[idx] = got
-        return got
+        if got is not None:
+            return got
+        with self._ext_lock:
+            got = self._ext_fp_cache.get(idx)
+            if got is None:
+                fi, fv = fingerprint(self._ext_smi[idx])
+                got = (np.asarray(fi, np.uint16), np.asarray(fv, np.uint8))
+                self._ext_fp_cache[idx] = got
+            return got
 
     def _ext_graph(self, idx: int) -> np.ndarray:
         got = self._ext_g_cache.get(idx)
-        if got is None:
-            rec = encode_graph(self._ext_smi[idx])
-            got = np.asarray(rec, np.uint8).copy() if len(rec) else np.zeros(3, np.uint8)
-            self._ext_g_cache[idx] = got
-        return got
+        if got is not None:
+            return got
+        with self._ext_lock:
+            got = self._ext_g_cache.get(idx)
+            if got is None:
+                rec = encode_graph(self._ext_smi[idx])
+                got = np.asarray(rec, np.uint8).copy() if len(rec) else np.zeros(3, np.uint8)
+                self._ext_g_cache[idx] = got
+            return got
 
     def prefetch(self, ids: np.ndarray, graphs: bool = True) -> None:
         return
@@ -303,11 +317,24 @@ class ServeEngine:
             todo = np.r_[take[~ok], todo[MOL_CHUNK:]]
         return out
 
+    def _words_chunk(self, ids: np.ndarray) -> np.ndarray:
+        off, idx, _ = self.mols.fingerprints(ids)
+        words = np.zeros((len(ids), WORDS), np.uint64)
+        bit_words(self.mols.morgan(ids), off, idx, words)
+        return words.view(np.int64)
+
     @torch.no_grad()
-    def embed_rows(self, ids: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
+    def embed_rows(self, ids: np.ndarray) -> tuple[torch.Tensor | None, torch.Tensor]:
         n = len(ids)
-        emb = torch.zeros(n, self.model.cfg.d_embed, device=self.dev, dtype=torch.bfloat16)
         words = torch.zeros(n, WORDS, device=self.dev, dtype=torch.int64)
+        if not self.model.cfg.use_ret:
+            chunk = 4 * MOL_CHUNK
+            futures = [self.pool.submit(self._words_chunk, ids[a:a + chunk]) for a in range(0, n, chunk)]
+            for a, f in zip(range(0, n, chunk), futures, strict=True):
+                w = f.result()
+                words[a:a + len(w)] = torch.from_numpy(w).to(self.dev)
+            return None, words
+        emb = torch.zeros(n, self.model.cfg.d_embed, device=self.dev, dtype=torch.bfloat16)
         futures = [self.pool.submit(self._mol_buffers, ids[a:a + 4 * MOL_CHUNK]) for a in range(0, n, 4 * MOL_CHUNK)]
         for a, f in zip(range(0, n, 4 * MOL_CHUNK), futures, strict=True):
             for buf, at, slot in f.result():
@@ -398,24 +425,28 @@ class ServeEngine:
 
 
 def _stage1_chunk(
-    model: BagModel, u: dict[str, torch.Tensor], bit_query: torch.Tensor | None, emb_r: torch.Tensor,
+    model: BagModel, u: dict[str, torch.Tensor], bit_query: torch.Tensor | None, emb_r: torch.Tensor | None,
     words_r: torch.Tensor, mass_t: torch.Tensor, row_mass: torch.Tensor, formula_ll: torch.Tensor | None,
     f_of: torch.Tensor, cols: torch.Tensor, bags_sl: slice | torch.Tensor, pairs: bool = False,
 ) -> torch.Tensor:
-    e = emb_r[cols].float()
-    emb = u["emb"][bags_sl].float()
-    terms = model.scale() * ((emb * e).sum(-1) if pairs else emb @ e.T)
+    terms = None
+    if model.cfg.use_ret:
+        e = emb_r[cols].float()
+        emb = u["emb"][bags_sl].float()
+        terms = model.scale() * ((emb * e).sum(-1) if pairs else emb @ e.T)
     if model.cfg.bits:
         bits = unpack_bits(words_r[cols]).float()
         norm = bits.sum(-1).clamp(min=1).rsqrt()
         q = bit_query[bags_sl]
         dot = (q * bits).sum(-1) * norm if pairs else (q @ bits.T) * norm[None]
-        terms = terms + model.log_bit_scale.exp() * dot
+        bterm = model.bit_scale() * dot
+        terms = bterm if terms is None else (terms + bterm)
     if model.cfg.formula:
         m, rm = (mass_t[bags_sl], row_mass[cols]) if pairs else (mass_t[bags_sl][:, None], row_mass[cols][None])
         ll = formula_ll[bags_sl, f_of[cols]] if pairs else formula_ll[bags_sl][:, f_of[cols]]
         pp = (m - rm) / rm.clamp(min=1) * 1e6
-        terms = terms + model.formula_weight * ll - model.mass_weight.exp() * pp * pp
+        fterm = model.formula_w() * ll - model.mass_weight.exp() * pp * pp
+        terms = fterm if terms is None else (terms + fterm)
     return terms.float()
 
 
