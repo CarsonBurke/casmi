@@ -1,0 +1,541 @@
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pyarrow.parquet as pq
+from numba import njit
+from scipy.optimize import minimize
+
+from casmi.core.chem import ELECTRON, PROTON, metric_key, parse_adduct
+from casmi.pipeline.crossfit import entropy
+
+MONO = {
+    "C": 12.0, "H": 1.00782503207, "D": 2.01410177812, "N": 14.0030740048, "O": 15.99491461956,
+    "S": 31.97207100, "P": 30.97376163, "F": 18.99840322, "Cl": 34.96885268, "Br": 78.9183371,
+    "I": 126.904473, "Na": 22.9897692809, "K": 38.96370668, "Si": 27.9769265325, "B": 11.0093054,
+    "Se": 79.9165213, "As": 74.9215965, "Fe": 55.9349375, "Co": 58.933195, "Cu": 62.9295975,
+    "Zn": 63.9291422, "Mg": 23.9850417, "Ca": 39.9625909, "Li": 7.01600455, "Al": 26.98153863,
+    "Sn": 119.9021947, "Hg": 201.970643, "Pt": 194.9647911, "Gd": 157.9241039, "Ge": 73.9211778,
+    "Sb": 120.9038157, "Te": 129.9062244, "Ti": 47.9479463, "Cr": 51.9405075, "Mn": 54.9380451,
+    "Ni": 57.9353429, "Ag": 106.905097, "Au": 196.9665687, "Bi": 208.9803987, "Pb": 207.9766521,
+    "W": 183.9509312, "Mo": 97.9054082, "Ru": 101.9043493, "Rh": 102.905504, "Pd": 105.903486,
+    "Zr": 89.9047044, "Ba": 137.9052472, "Cs": 132.905451933, "Rb": 84.911789738, "Sr": 87.9056121,
+    "Tl": 204.9744275, "V": 50.9439595, "Ga": 68.9255736, "In": 114.903878,
+}
+TOKEN_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
+DIMER_RE = re.compile(r"^\[[2-9]M")
+WINDOW_DA = 0.01
+FEATURE_NAMES = (
+    "s1",
+    "margin",
+    "s_noprec",
+    "log1p_n_frag",
+    "same_adduct",
+    "pmz_err_ppm_scaled",
+    "log1p_n_ge70",
+)
+
+
+def formula_mass(formula: str | None) -> float:
+    if not formula:
+        return float("nan")
+    text = str(formula).strip().rstrip("+-")
+    if not text or TOKEN_RE.sub("", text):
+        return float("nan")
+    total = 0.0
+    for element, count in TOKEN_RE.findall(text):
+        mass = MONO.get(element)
+        if mass is None:
+            return float("nan")
+        total += mass * (int(count) if count else 1)
+    return total
+
+
+def is_dimer_adduct(adduct: str | None) -> bool:
+    if not adduct:
+        return False
+    return bool(DIMER_RE.match(str(adduct).strip()))
+
+
+def polarity_code(ionization_mode: str | None, adduct: str | None = None) -> int:
+    if ionization_mode:
+        low = str(ionization_mode).strip().lower()
+        if low.startswith("pos") or low == "+":
+            return 1
+        if low.startswith("neg") or low == "-":
+            return -1
+    if adduct:
+        s = str(adduct).strip()
+        if s.endswith("+"):
+            return 1
+        if s.endswith("-"):
+            return -1
+    return 0
+
+
+def query_neutral_mass(precursor_mz: float | None, adduct: str | None, *, hidden_electron_shift: bool = False, pol: int = 0) -> float:
+    if precursor_mz is None:
+        return float("nan")
+    pmz = float(precursor_mz)
+    if not np.isfinite(pmz):
+        return float("nan")
+    if hidden_electron_shift and pol > 0:
+        pmz -= ELECTRON
+    pa = parse_adduct(str(adduct or "[M+H]+"))
+    if pa is not None:
+        return float(pa.neutral_mass(pmz))
+    if pol < 0:
+        return pmz + PROTON
+    return pmz - PROTON
+
+
+@njit(cache=True)
+def _noprec_stats(m1: np.ndarray, i1: np.ndarray, p1: float, m2: np.ndarray, i2: np.ndarray, p2: float, tol: float) -> tuple[float, int]:
+    cut1 = p1 - 0.5 if np.isfinite(p1) else 1e9
+    cut2 = p2 - 0.5 if np.isfinite(p2) else 1e9
+    k1 = m1 < cut1
+    k2 = m2 < cut2
+    a_m, a_i = m1[k1], i1[k1]
+    b_m, b_i = m2[k2], i2[k2]
+    n1, n2 = len(a_m), len(b_m)
+    if n1 == 0 or n2 == 0:
+        return 0.0, 0
+    sim = entropy.similarity(a_m, a_i, b_m, b_i, tol)
+    matched = 0
+    start = 0
+    for x in range(n1):
+        while start < n2 and b_m[start] < a_m[x] - tol:
+            start += 1
+        if start < n2 and b_m[start] <= a_m[x] + tol:
+            matched += 1
+            start += 1
+    return sim, matched
+
+
+class LibraryIndex:
+    def __init__(self, train_path: Path) -> None:
+        self.train_path = Path(train_path)
+        cols = ["inchikey14", "normalized_smiles", "molecular_formula", "precursor_mz", "ionization_mode", "adduct"]
+        meta = pl.scan_parquet(self.train_path).select(cols).collect()
+        formulas = meta["molecular_formula"].unique().to_list()
+        f_mass = {f: formula_mass(f) for f in formulas}
+        self.n = meta.height
+        self.mass = np.array([f_mass.get(f, np.nan) for f in meta["molecular_formula"].to_list()], dtype=np.float64)
+        self.precursor = meta["precursor_mz"].fill_null(np.nan).to_numpy().astype(np.float64)
+        self.ik14 = meta["inchikey14"].fill_null("").to_list()
+        self.smiles = meta["normalized_smiles"].fill_null("").to_list()
+        adducts = meta["adduct"].fill_null("").to_list()
+        modes = meta["ionization_mode"].fill_null("").to_list()
+        self.adduct = adducts
+        self.pol = np.array([polarity_code(m, a) for m, a in zip(modes, adducts, strict=True)], dtype=np.int8)
+        self.dimer = np.array([is_dimer_adduct(a) for a in adducts], dtype=np.bool_)
+        known = np.flatnonzero(np.isfinite(self.mass))
+        self.order = known[np.argsort(self.mass[known], kind="stable")]
+        self.mass_sorted = self.mass[self.order]
+
+    def candidates(self, neutral_mass: float, pol: int, dimer: bool, window_da: float = WINDOW_DA, ok: np.ndarray | None = None) -> np.ndarray:
+        if not np.isfinite(neutral_mass):
+            return np.zeros(0, dtype=np.int64)
+        lo = int(np.searchsorted(self.mass_sorted, neutral_mass - window_da, "left"))
+        hi = int(np.searchsorted(self.mass_sorted, neutral_mass + window_da, "right"))
+        refs = self.order[lo:hi]
+        if not len(refs):
+            return refs
+        keep = np.ones(len(refs), dtype=np.bool_)
+        if ok is not None:
+            keep &= ok[refs]
+        if pol != 0:
+            rpol = self.pol[refs]
+            keep &= (rpol == pol) | (rpol == 0)
+        if not dimer:
+            keep &= ~self.dimer[refs]
+        return refs[keep]
+
+
+def search_library(
+    test_df: pl.DataFrame,
+    lib: LibraryIndex,
+    *,
+    removed_rows: np.ndarray | None = None,
+    own_map: dict[str, str] | None = None,
+    window_da: float = WINDOW_DA,
+    top_k: int = 25,
+    hidden_electron_shift: bool = False,
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+) -> dict[str, list[dict]]:
+    ok: np.ndarray | None = None
+    if removed_rows is not None and len(removed_rows):
+        ok = np.ones(lib.n, dtype=np.bool_)
+        ok[np.asarray(removed_rows, dtype=np.int64)] = False
+
+    has_mode = "ionization_mode" in test_df.columns
+    mids_col = test_df["molecule_id"].cast(pl.String).to_list()
+    pmz_col = test_df["precursor_mz"].to_list()
+    add_col = test_df["adduct"].to_list()
+    mode_col = test_df["ionization_mode"].to_list() if has_mode else [None] * test_df.height
+    mzs_col = test_df["ms2_mzs"].to_list()
+    its_col = test_df["ms2_normalized_intensities"].to_list()
+
+    q_pol = np.array([polarity_code(m, a) for m, a in zip(mode_col, add_col, strict=True)], dtype=np.int8)
+    q_dimer = np.array([is_dimer_adduct(a) for a in add_col], dtype=np.bool_)
+    q_neutral = np.array(
+        [query_neutral_mass(p, a, hidden_electron_shift=hidden_electron_shift, pol=int(pl_)) for p, a, pl_ in zip(pmz_col, add_col, q_pol.tolist(), strict=True)],
+        dtype=np.float64,
+    )
+
+    q_refs: list[np.ndarray] = []
+    need: set[int] = set()
+    for i in range(test_df.height):
+        refs = lib.candidates(float(q_neutral[i]), int(q_pol[i]), bool(q_dimer[i]), window_da=window_da, ok=ok)
+        q_refs.append(refs)
+        if len(refs):
+            need.update(refs.tolist())
+
+    if not need:
+        return {}
+
+    peaks = peaks_cache if peaks_cache is not None else {}
+    missing = np.array(sorted(r for r in need if r not in peaks), dtype=np.int64)
+    if len(missing):
+        raw = pq.ParquetFile(lib.train_path)
+        base = 0
+        for g in range(raw.num_row_groups):
+            n = raw.metadata.row_group(g).num_rows
+            sel = missing[(missing >= base) & (missing < base + n)]
+            if len(sel):
+                got = pl.from_arrow(raw.read_row_group(g, columns=["ms2_mzs", "ms2_normalized_intensities"]))[sel - base]
+                for r, a, b in zip(sel.tolist(), got["ms2_mzs"].to_list(), got["ms2_normalized_intensities"].to_list(), strict=True):
+                    peaks[r] = (np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32))
+            base += n
+
+    mzs_l: list[np.ndarray] = []
+    its_l: list[np.ndarray] = []
+    lens_l: list[int] = []
+    where: dict[tuple[str, int], int] = {}
+
+    def slot(tag: tuple[str, int], mz_a: np.ndarray, it_a: np.ndarray, pmz_val: float) -> int:
+        got = where.get(tag)
+        if got is not None:
+            return got
+        a, b = entropy.clean(mz_a, it_a, pmz_val)
+        idx = len(lens_l)
+        where[tag] = idx
+        mzs_l.append(a)
+        its_l.append(b)
+        lens_l.append(len(a))
+        return idx
+
+    qs: list[int] = []
+    rs: list[int] = []
+    q_row_idx: list[int] = []
+    r_row_idx: list[int] = []
+    for i, refs in enumerate(q_refs):
+        if not len(refs):
+            continue
+        pmz_raw = pmz_col[i]
+        if pmz_raw is None or not np.isfinite(float(pmz_raw)):
+            continue
+        pmz_f = float(pmz_raw) - (ELECTRON if (hidden_electron_shift and q_pol[i] > 0) else 0.0)
+        mz_q = np.asarray(mzs_col[i] or [], dtype=np.float64) - (ELECTRON if (hidden_electron_shift and q_pol[i] > 0) else 0.0)
+        it_q = np.asarray(its_col[i] or [], dtype=np.float64)
+        q_s = slot(("q", i), mz_q, it_q, pmz_f)
+        for r in refs.tolist():
+            r_s = slot(("r", r), *peaks[r], float(lib.precursor[r]))
+            qs.append(q_s)
+            rs.append(r_s)
+            q_row_idx.append(i)
+            r_row_idx.append(r)
+
+    if not qs:
+        return {}
+
+    off = np.concatenate([[0], np.cumsum(lens_l)]).astype(np.int64)
+    mz_cat = np.concatenate(mzs_l) if mzs_l else np.zeros(0, dtype=np.float32)
+    it_cat = np.concatenate(its_l) if its_l else np.zeros(0, dtype=np.float32)
+    sims = entropy.score_pairs(np.array(qs, dtype=np.int64), np.array(rs, dtype=np.int64), mz_cat, it_cat, off, entropy.TOL)
+
+    best_by_mol: dict[str, dict[str, tuple[float, int, int, int, int]]] = {}
+    for qi, ri, q_s, r_s, sim in zip(q_row_idx, r_row_idx, qs, rs, sims.tolist(), strict=True):
+        ik = lib.ik14[ri]
+        if not ik:
+            continue
+        mid = mids_col[qi]
+        k = own_map.get(ik, ik) if own_map is not None else ik
+        bucket = best_by_mol.setdefault(mid, {})
+        prev = bucket.get(k)
+        if prev is None or sim > prev[0]:
+            bucket[k] = (float(sim), qi, ri, q_s, r_s)
+
+    out: dict[str, list[dict]] = {}
+    for mid, bucket in best_by_mol.items():
+        ranked = sorted(bucket.items(), key=lambda kv: -kv[1][0])
+        if own_map is None:
+            dedup: dict[str, tuple[str, tuple[float, int, int, int, int]]] = {}
+            for ik_key, rec in ranked[: max(top_k * 3, 64)]:
+                smi = lib.smiles[rec[2]]
+                mk = metric_key(smi) if smi else None
+                key_s = mk.decode() if isinstance(mk, bytes) else (mk or ik_key)
+                if key_s not in dedup:
+                    dedup[key_s] = (ik_key, rec)
+                if len(dedup) >= top_k:
+                    break
+            items = [(key_s, ik_key, rec) for key_s, (ik_key, rec) in dedup.items()]
+        else:
+            items = [(k, lib.ik14[rec[2]], rec) for k, rec in ranked[:top_k]]
+
+        scores = [rec[0] for _, _, rec in items]
+        n_ge50 = sum(1 for s in scores if s >= 0.50)
+        n_ge70 = sum(1 for s in scores if s >= 0.70)
+        n_ge80 = sum(1 for s in scores if s >= 0.80)
+        best_overall = scores[0] if scores else 0.0
+        second_overall = scores[1] if len(scores) > 1 else 0.0
+
+        hits_out: list[dict] = []
+        for idx_h, (key_s, ik_s, (sim, qi, ri, q_s, r_s)) in enumerate(items):
+            other_best = second_overall if idx_h == 0 else best_overall
+            margin = float(sim - other_best)
+            if sim >= 0.30:
+                pmz_q = float(pmz_col[qi]) - (ELECTRON if (hidden_electron_shift and q_pol[qi] > 0) else 0.0)
+                pmz_r = float(lib.precursor[ri])
+                s_noprec, n_frag = _noprec_stats(
+                    mz_cat[off[q_s] : off[q_s + 1]],
+                    it_cat[off[q_s] : off[q_s + 1]],
+                    pmz_q,
+                    mz_cat[off[r_s] : off[r_s + 1]],
+                    it_cat[off[r_s] : off[r_s + 1]],
+                    pmz_r,
+                    entropy.TOL,
+                )
+            else:
+                s_noprec, n_frag = 0.0, 0
+            qn = float(q_neutral[qi])
+            rm = float(lib.mass[ri])
+            ppm_err = float(abs(qn - rm) / max(qn, 1.0) * 1e6) if (np.isfinite(qn) and np.isfinite(rm)) else 50.0
+            same_add = 1.0 if (str(add_col[qi] or "").strip() == str(lib.adduct[ri] or "").strip() and add_col[qi]) else 0.0
+            hits_out.append({
+                "key": key_s,
+                "ik14": ik_s,
+                "smiles": lib.smiles[ri],
+                "s1": float(sim),
+                "s2": float(other_best),
+                "margin": margin,
+                "s_noprec": float(s_noprec),
+                "n_matched_frag": int(n_frag),
+                "same_adduct": same_add,
+                "pmz_err_ppm": ppm_err,
+                "n_ge50": int(n_ge50),
+                "n_ge70": int(n_ge70),
+                "n_ge80": int(n_ge80),
+            })
+        out[mid] = hits_out
+    return out
+
+
+def hit_features(hit: dict) -> np.ndarray:
+    return np.array(
+        [
+            float(hit["s1"]),
+            float(hit["margin"]),
+            float(hit["s_noprec"]),
+            float(np.log1p(max(0, int(hit["n_matched_frag"])))),
+            float(hit["same_adduct"]),
+            float(min(float(hit["pmz_err_ppm"]), 50.0) / 10.0),
+            float(np.log1p(max(0, int(hit["n_ge70"])))),
+        ],
+        dtype=np.float64,
+    )
+
+
+@dataclass(frozen=True)
+class C1Gate:
+    feature_names: tuple[str, ...]
+    mean: tuple[float, ...]
+    spread: tuple[float, ...]
+    weight: tuple[float, ...]
+    bias: float
+    fold_generation: str = "s2"
+    held_fold: int = 0
+    min_s1: float = 0.45
+    neural_temp: float = 1.0
+    prior_odds_scale: float = 1.0
+    max_lib_prob: float = 0.98
+    absent_floor: float = 0.25
+
+    def predict_prob(self, hit: dict) -> float:
+        if float(hit["s1"]) < self.min_s1:
+            return 0.0
+        x = hit_features(hit)
+        mean = np.asarray(self.mean, dtype=np.float64)
+        spread = np.asarray(self.spread, dtype=np.float64)
+        w = np.asarray(self.weight, dtype=np.float64)
+        logit = float(((x - mean) / spread) @ w + self.bias)
+        if self.prior_odds_scale != 1.0:
+            logit += float(np.log(max(self.prior_odds_scale, 1e-6)))
+        p = float(1.0 / (1.0 + np.exp(-np.clip(logit, -30.0, 30.0))))
+        return float(min(p, self.max_lib_prob))
+
+    def to_dict(self) -> dict:
+        return {
+            "feature_names": list(self.feature_names),
+            "mean": list(self.mean),
+            "spread": list(self.spread),
+            "weight": list(self.weight),
+            "bias": float(self.bias),
+            "fold_generation": self.fold_generation,
+            "held_fold": int(self.held_fold),
+            "min_s1": float(self.min_s1),
+            "neural_temp": float(self.neural_temp),
+            "prior_odds_scale": float(self.prior_odds_scale),
+            "max_lib_prob": float(self.max_lib_prob),
+            "absent_floor": float(self.absent_floor),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> C1Gate:
+        return cls(
+            feature_names=tuple(d["feature_names"]),
+            mean=tuple(float(v) for v in d["mean"]),
+            spread=tuple(float(v) for v in d["spread"]),
+            weight=tuple(float(v) for v in d["weight"]),
+            bias=float(d["bias"]),
+            fold_generation=str(d.get("fold_generation", "s2")),
+            held_fold=int(d.get("held_fold", 0)),
+            min_s1=float(d.get("min_s1", 0.45)),
+            neural_temp=float(d.get("neural_temp", 1.0)),
+            prior_odds_scale=float(d.get("prior_odds_scale", 1.0)),
+            max_lib_prob=float(d.get("max_lib_prob", 0.98)),
+            absent_floor=float(d.get("absent_floor", 0.25)),
+        )
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.to_dict(), indent=2) + "\n")
+
+    @classmethod
+    def load(cls, path: Path) -> C1Gate:
+        return cls.from_dict(json.loads(path.read_text()))
+
+
+def fit_c1_gate(
+    x: np.ndarray,
+    y: np.ndarray,
+    *,
+    sample_weights: np.ndarray | None = None,
+    l2: float = 1.0,
+    held_fold: int = 0,
+    fold_generation: str = "s2",
+    min_s1: float = 0.45,
+) -> C1Gate:
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    sw = np.ones(len(y), dtype=np.float64) if sample_weights is None else np.asarray(sample_weights, dtype=np.float64)
+    sw = sw / max(float(sw.sum()), 1e-12) * len(y)
+    mean = x.mean(axis=0)
+    spread = np.maximum(x.std(axis=0), 1e-6)
+    z = (x - mean) / spread
+    d = z.shape[1]
+
+    def loss_and_grad(params: np.ndarray) -> tuple[float, np.ndarray]:
+        w = params[:d]
+        b = params[d]
+        logits = np.clip(z @ w + b, -30.0, 30.0)
+        p = 1.0 / (1.0 + np.exp(-logits))
+        nll = float(np.sum(sw * (np.logaddexp(0.0, logits) - y * logits)) / len(y))
+        reg = float(0.5 * l2 * np.sum(w * w) / len(y))
+        diff = sw * (p - y) / len(y)
+        gw = z.T @ diff + (l2 / len(y)) * w
+        gb = float(diff.sum())
+        return nll + reg, np.concatenate([gw, [gb]])
+
+    x0 = np.zeros(d + 1, dtype=np.float64)
+    pos_rate = float(np.clip(np.sum(sw * y) / max(float(sw.sum()), 1e-12), 1e-4, 1.0 - 1e-4))
+    x0[d] = float(np.log(pos_rate / (1.0 - pos_rate)))
+    res = minimize(loss_and_grad, x0, jac=True, method="L-BFGS-B")
+    return C1Gate(
+        feature_names=FEATURE_NAMES,
+        mean=tuple(float(v) for v in mean),
+        spread=tuple(float(v) for v in spread),
+        weight=tuple(float(v) for v in res.x[:d]),
+        bias=float(res.x[d]),
+        fold_generation=fold_generation,
+        held_fold=held_fold,
+        min_s1=min_s1,
+    )
+
+
+def fuse_bayes(
+    cat_keys: list[str],
+    cat_scores: np.ndarray,
+    lib_hits: list[dict] | None,
+    gate: C1Gate,
+    *,
+    max_rank: int = 25,
+    cat_smiles: list[str] | None = None,
+    top_lib_hits: int = 3,
+    mode: str = "mixture",
+    eps_cat: float = 1.0,
+) -> list[tuple[str, str | None, float]]:
+    best_cat: dict[str, tuple[float, str | None]] = {}
+    for i, (k, sc) in enumerate(zip(cat_keys, np.asarray(cat_scores, dtype=np.float64).tolist(), strict=True)):
+        if not k:
+            continue
+        smi = cat_smiles[i] if cat_smiles is not None else None
+        prev = best_cat.get(k)
+        if prev is None or sc > prev[0]:
+            best_cat[k] = (sc, smi)
+
+    q_probs: dict[str, float] = {}
+    if best_cat:
+        ks = list(best_cat.keys())
+        vals = np.array([best_cat[k][0] for k in ks], dtype=np.float64) * gate.neural_temp
+        vals = vals - float(vals.max())
+        ex = np.exp(np.clip(vals, -60.0, 0.0))
+        ex = ex / max(float(ex.sum()), 1e-12)
+        for k, p in zip(ks, ex.tolist(), strict=True):
+            q_probs[k] = p
+
+    u = 1.0 / max(len(q_probs), 1)
+    lib_p: dict[str, tuple[float, str | None]] = {}
+    if lib_hits:
+        raw_p: list[tuple[str, float, str | None]] = []
+        for idx_h, h in enumerate(lib_hits[:top_lib_hits]):
+            p = gate.predict_prob(h)
+            if p <= 0.0:
+                continue
+            if idx_h > 0:
+                p *= 0.5
+            k = str(h["key"])
+            if k not in best_cat and p < gate.absent_floor:
+                continue
+            if mode == "bayes_odds" and k in q_probs:
+                p *= (q_probs[k] + eps_cat * u) / (q_probs[k] + u)
+            raw_p.append((k, p, h.get("smiles")))
+        tot_p = sum(p for _, p, _ in raw_p)
+        scale = min(1.0, gate.max_lib_prob / tot_p) if tot_p > 0.0 else 1.0
+        for k, p, smi in raw_p:
+            lib_p[k] = (p * scale, smi)
+
+    p_lib_tot = sum(p for p, _ in lib_p.values())
+    rem = max(0.0, 1.0 - p_lib_tot)
+
+    combined: dict[str, tuple[float, str | None]] = {}
+    for k, q in q_probs.items():
+        smi = best_cat[k][1]
+        if k in lib_p:
+            pl_k = lib_p[k][0]
+            score = pl_k * max(q, 1e-3) + rem * q if mode == "bayes_product" else pl_k + rem * q
+        else:
+            score = rem * q
+        combined[k] = (score, smi)
+
+    for k, (pl_k, smi) in lib_p.items():
+        if k not in combined:
+            combined[k] = (pl_k, smi)
+
+    ordered = sorted(combined.items(), key=lambda kv: -kv[1][0])[:max_rank]
+    return [(k, smi, float(sc)) for k, (sc, smi) in ordered]
