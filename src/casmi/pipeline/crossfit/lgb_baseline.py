@@ -651,7 +651,7 @@ def _extract_feature_blocks(
             block_keep = keep_rows[row_idx]
             block_aug_flag = np.repeat(aug_bag_mask[part_bags], ends[part_bags] - starts[part_bags])
 
-        m = build_features(block, schema, cat_enums=enums)[0].to_numpy()
+        m = build_features(block, schema, cat_enums=enums)[0].select(pl.all().cast(pl.Float32)).to_numpy()
         xk = m[block_keep]
         x_orig[o_pos:o_pos + len(xk)] = xk
         o_pos += len(xk)
@@ -659,7 +659,7 @@ def _extract_feature_blocks(
         if block_aug_flag.any():
             aug_block = block.filter(pl.Series(block_aug_flag))
             aug_keep = block_keep[block_aug_flag]
-            ma = build_features(clear_np_truth(aug_block, schema), schema, cat_enums=enums)[0].to_numpy()
+            ma = build_features(clear_np_truth(aug_block, schema), schema, cat_enums=enums)[0].select(pl.all().cast(pl.Float32)).to_numpy()
             xa = ma[aug_keep]
             x_aug[a_pos:a_pos + len(xa)] = xa
             a_pos += len(xa)
@@ -684,7 +684,7 @@ def _predict_full_bags(
         out_map = {r: np.empty(n, dtype=np.float64) for r in ladder}
         for b0, b1 in _bag_blocks(sizes):
             r0, r1 = int(starts[b0]), int(ends[b1 - 1])
-            xb = build_features(df.slice(r0, r1 - r0), schema, cat_enums=enums)[0].to_numpy()
+            xb = build_features(df.slice(r0, r1 - r0), schema, cat_enums=enums)[0].select(pl.all().cast(pl.Float32)).to_numpy()
             preds = predict_ladder(booster, xb, ladder)
             for r in ladder:
                 out_map[r][r0:r1] = preds[r]
@@ -693,7 +693,7 @@ def _predict_full_bags(
     out = np.empty(n, dtype=np.float64)
     for b0, b1 in _bag_blocks(sizes):
         r0, r1 = int(starts[b0]), int(ends[b1 - 1])
-        xb = build_features(df.slice(r0, r1 - r0), schema, cat_enums=enums)[0].to_numpy()
+        xb = build_features(df.slice(r0, r1 - r0), schema, cat_enums=enums)[0].select(pl.all().cast(pl.Float32)).to_numpy()
         out[r0:r1] = np.asarray(booster.predict(xb), dtype=np.float64)
     return out
 
