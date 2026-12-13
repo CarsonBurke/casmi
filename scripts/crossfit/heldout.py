@@ -107,6 +107,7 @@ def summarise(frame: pl.DataFrame, draws: int = 2000) -> dict:
         pick = rng.integers(0, len(ids), (draws, len(ids)))
         boot = num[pick].sum(1) / den[pick].sum(1)
         out[cell] = {"bags": g.height, "clusters": len(ids), "ess": float(w.sum() ** 2 / (w * w).sum()), "rr": float(num.sum() / den.sum()),
+                     "found": float((w * (rr > 0)).sum() / w.sum()),
                      "lo": float(np.quantile(boot, 0.025)), "hi": float(np.quantile(boot, 0.975)), "se": float(boot.std())}
     return out
 
@@ -174,6 +175,22 @@ def leave_one_out(matrix: dict[str, list[float]], public: dict[str, dict]) -> di
     return out
 
 
+ARMS = ("served", "class", "all")
+
+
+def write_rr(system: str, arm: str, issued: pl.DataFrame, public: dict, table: pl.DataFrame | None = None) -> None:
+    expected = bags(table)["molecule_id"]
+    absent = expected.filter(~expected.is_in(issued["molecule_id"].implode()))
+    if absent.len():
+        raise SystemExit(f"{system} {arm}: {absent.len()} of {expected.len()} panel molecules have no issued list")
+    got = judge(issued, table)
+    if public.get(system, {}).get("canary"):
+        require_canary(system, arm, got, table)
+    (HELD / "rr").mkdir(parents=True, exist_ok=True)
+    got.write_parquet(HELD / "rr" / f"{system}__{arm}.parquet")
+    print(system, arm, got.height, round(got["rr"].mean(), 4), flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -186,17 +203,23 @@ def main() -> None:
     f = sub.add_parser("fit")
     f.add_argument("--public", type=Path, default=HELD / "public.json")
     args = parser.parse_args()
-    (HELD / "rr").mkdir(parents=True, exist_ok=True)
     if args.command == "judge":
         issued = issued_from_ik14(args.ik14) if args.ik14 else issued_from_csv(args.csv, args.name)
-        got = judge(issued)
-        if json.loads((HELD / "public.json").read_text()).get(args.system, {}).get("canary"):
-            require_canary(args.system, args.arm, got)
-        got.write_parquet(HELD / "rr" / f"{args.system}__{args.arm}.parquet")
-        print(args.system, args.arm, got.height, round(got["rr"].mean(), 4))
+        write_rr(args.system, args.arm, issued, json.loads((HELD / "public.json").read_text()))
         return
     public = json.loads(args.public.read_text())
     table = roster.load()
+    for name, entry in public.items():
+        for arm in ARMS:
+            source = entry.get("issued")
+            target = HELD / "rr" / f"{name}__{arm}.parquet"
+            if source is None or target.exists():
+                continue
+            path = ROOT / source["path"].format(arm=arm)
+            if not path.exists():
+                continue
+            issued = issued_from_csv(path, source["name"]) if source["kind"] == "csv" else issued_from_ik14(path) if source["kind"] == "ik14" else pl.read_parquet(path).select("molecule_id", "rank", "key")
+            write_rr(name, arm, issued, public, table)
     detail = {}
     for name in public:
         arm = HELD / "rr" / f"{name}__class.parquet"
