@@ -42,15 +42,15 @@ def _neighbour_edges(bits, folded, count, stop, p, q, cap):
         k = 0
         for j in range(i + 1, stop[i]):
             limit = (q - p) * (count[i] + count[j])
-            h = 0
+            h = np.uint64(0)
             for w in range(folded.shape[1]):
                 h += _pop(folded[i, w] ^ folded[j, w])
-            if (p + q) * h > limit:
+            if (p + q) * np.int64(h) > limit:
                 continue
-            h = 0
+            h = np.uint64(0)
             for w in range(bits.shape[1]):
                 h += _pop(bits[i, w] ^ bits[j, w])
-            if (p + q) * h <= limit:
+            if (p + q) * np.int64(h) <= limit:
                 if k < cap:
                     out[i, k] = j
                     k += 1
@@ -472,9 +472,10 @@ def load() -> pl.DataFrame:
 
 
 @njit(cache=True, parallel=True)
-def _nearest_sorted(bits, count, fold, buffer, outside, fitted):
+def _nearest_sorted(bits, folded, count, fold, buffer, outside, fitted):
     n = len(bits)
     w_len = bits.shape[1]
+    f_len = folded.shape[1]
     for i in prange(n):
         ci, own = count[i], fold[i]
         best, best_fit = 0.0, 0.0
@@ -486,12 +487,20 @@ def _nearest_sorted(bits, count, fold, buffer, outside, fitted):
             if fold[j] == own:
                 continue
             clear = (buffer[j] >> own) & 1 == 0
-            if bound <= best and not clear:
+            thresh = best_fit if clear else best
+            if bound <= thresh:
                 continue
-            both = 0
+            if thresh > 0.0:
+                fh = np.uint64(0)
+                for w in range(f_len):
+                    fh += _pop(folded[i, w] ^ folded[j, w])
+                if (1.0 + thresh) * float(fh) >= (1.0 - thresh) * float(ci + cj):
+                    continue
+            both = np.uint64(0)
             for w in range(w_len):
                 both += _pop(bits[i, w] & bits[j, w])
-            t = both / max(ci + cj - both, 1)
+            b_i = np.int64(both)
+            t = b_i / max(ci + cj - b_i, 1)
             if t > best:
                 best = t
             if clear and t > best_fit:
@@ -504,12 +513,20 @@ def _nearest_sorted(bits, count, fold, buffer, outside, fitted):
             if fold[j] == own:
                 continue
             clear = (buffer[j] >> own) & 1 == 0
-            if bound <= best and not clear:
+            thresh = best_fit if clear else best
+            if bound <= thresh:
                 continue
-            both = 0
+            if thresh > 0.0:
+                fh = np.uint64(0)
+                for w in range(f_len):
+                    fh += _pop(folded[i, w] ^ folded[j, w])
+                if (1.0 + thresh) * float(fh) >= (1.0 - thresh) * float(ci + cj):
+                    continue
+            both = np.uint64(0)
             for w in range(w_len):
                 both += _pop(bits[i, w] & bits[j, w])
-            t = both / max(ci + cj - both, 1)
+            b_i = np.int64(both)
+            t = b_i / max(ci + cj - b_i, 1)
             if t > best:
                 best = t
             if clear and t > best_fit:
@@ -521,12 +538,13 @@ def compute_nearest(bits: np.ndarray, fold: np.ndarray, buffer: np.ndarray) -> t
     count = np.bitwise_count(bits).sum(axis=1).astype(np.int64)
     order = np.argsort(count, kind="stable")
     b_s = np.ascontiguousarray(bits[order])
+    f_bits = np.ascontiguousarray(np.bitwise_xor.reduce(b_s.reshape(len(b_s), 8, -1), axis=1)) if b_s.shape[1] >= 8 and b_s.shape[1] % 8 == 0 else b_s
     c_s = np.ascontiguousarray(count[order])
     f_s = np.ascontiguousarray(fold[order].astype(np.int64))
     buf_s = np.ascontiguousarray(buffer[order].astype(np.int64))
     out_s = np.zeros(len(bits), np.float64)
     fit_s = np.zeros(len(bits), np.float64)
-    _nearest_sorted(b_s, c_s, f_s, buf_s, out_s, fit_s)
+    _nearest_sorted(b_s, f_bits, c_s, f_s, buf_s, out_s, fit_s)
     outside = np.empty_like(out_s)
     fitted = np.empty_like(fit_s)
     outside[order] = out_s
