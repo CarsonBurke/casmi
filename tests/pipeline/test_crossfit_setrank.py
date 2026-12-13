@@ -1439,12 +1439,12 @@ def test_residual_prior_zero_spec_grad_leak_and_training() -> None:
     mod, xs, xp, _, _, _, _, _, loader, dspec, eng_spec, eng_raw = _make_tiny_training_fixture(137)
     assert SetRankConfig().residual_prior is True
     parsed_def = mod.build_parser().parse_args(["--panel", "p.parquet", "--schema", "s.json", "--out-dir", "o"])
-    assert parsed_def.residual_prior is False
+    assert parsed_def.residual_prior is True
     assert parsed_def.patience == 6
     parsed_rp = mod.build_parser().parse_args(
-        ["--panel", "p.parquet", "--schema", "s.json", "--out-dir", "o", "--residual-prior", "--patience", "4"]
+        ["--panel", "p.parquet", "--schema", "s.json", "--out-dir", "o", "--no-residual-prior", "--patience", "4"]
     )
-    assert parsed_rp.residual_prior is True
+    assert parsed_rp.residual_prior is False
     assert parsed_rp.patience == 4
 
     cfg = SetRankConfig(
