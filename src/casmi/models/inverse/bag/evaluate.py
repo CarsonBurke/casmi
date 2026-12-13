@@ -399,7 +399,8 @@ def score_batch(engine: Engine, b: lists.Batch, held_bit: int) -> dict[str, np.n
 
 
 def evaluate(model: BagModel, cfg, run_dir: Path, limit: int = 0) -> pl.DataFrame:
-    """`limit`: judge only that many of the fold's bags (drawn at random), to time and check the judge."""
+    """`limit`: judge only that many of the fold's bags, adjacent in mass from a random start, to time and check the
+    judge."""
     start = time.time()
     torch.set_float32_matmul_precision("highest")
     model.eval()
@@ -409,9 +410,12 @@ def evaluate(model: BagModel, cfg, run_dir: Path, limit: int = 0) -> pl.DataFram
     t = roster.judged(L.table)
     t = t.filter(pl.col("fold") == cfg.held)
     bags = t["bag"].to_numpy()
-    if limit:
-        bags = np.sort(np.random.default_rng(0).choice(bags, limit, replace=False))
     scans, mass = L.view(bags, None)
+    if limit:
+        order = np.argsort(mass, kind="stable")
+        at = int(np.random.default_rng(0).integers(len(bags) - limit))
+        keep = np.sort(order[at:at + limit])
+        bags, scans, mass = bags[keep], scans[keep], mass[keep]
     plan = L.plan(bags, mass, MAX_BAGS, MAX_ROWS)
     engine = Engine(model, cfg)
     parts = []

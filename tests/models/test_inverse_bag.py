@@ -274,3 +274,21 @@ def test_sparse_features_equal_the_structure_featurizer(monkeypatch):
         assert np.allclose([got[k] for k in want], list(want.values()), rtol=1e-5, atol=1e-7)
         assert (v["sp_val"][u][~live] == 0).all()
     assert v["u_valid"][:6].all() and not v["u_valid"][6:].any()
+
+
+def test_list_pack_holds_the_cached_molecules():
+    from casmi.models.inverse.bag import listpack
+    from casmi.models.inverse.bag.molecules import Molecules
+
+    if not listpack.path(0).exists():
+        pytest.skip("fold 0 list pack not built")
+    pack = listpack.ListPack(0)
+    rng = np.random.default_rng(3)
+    ids = np.sort(rng.choice(pack.ids, 3000, replace=False))
+    cache, packed = Molecules(), Molecules()
+    packed.use_pack(pack)
+    for a, b in zip(cache.fingerprints(ids), packed.fingerprints(ids), strict=True):
+        assert np.array_equal(a, b)
+    for a, b in zip(cache.graphs(ids), packed.graphs(ids), strict=True):
+        assert np.array_equal(a, b)
+    assert np.array_equal(cache.morgan(ids), packed.morgan(ids))
