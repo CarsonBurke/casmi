@@ -199,11 +199,147 @@ def _load_fps(panel_path: Path, fp_dir: Path | None, n_rows: int, use_tanimoto: 
         raise ValueError(f"{paths[0]} shape {u8.shape} does not match panel height {n_rows}")
     if pop.ndim != 1 or pop.shape[0] != n_rows:
         raise ValueError(f"{paths[1]} shape {pop.shape} does not match panel height {n_rows}")
+    n_pos = int((pop > 0).sum())
+    if n_pos != len(pop):
+        n_zero = len(pop) - n_pos
+        raise ValueError(f"{paths[1]} has {n_zero}/{len(pop)} rows with fp_pop <= 0")
     if not u8.flags["C_CONTIGUOUS"]:
         u8 = np.ascontiguousarray(u8)
     if not pop.flags["C_CONTIGUOUS"]:
         pop = np.ascontiguousarray(pop)
     return u8, pop
+
+
+@dataclass(frozen=True)
+class PeakPaths:
+    peak_cand: Path
+    peak_cand_valid: Path
+    peak_bag_ids: Path
+    peak_bag_feat: Path
+    ref_peak_cand: Path | None
+
+
+@dataclass
+class PeakData:
+    peak_cand: np.ndarray
+    peak_cand_valid: np.ndarray
+    peak_bag_feat: np.ndarray
+    bag_peak_idx: np.ndarray
+    ref_peak_cand: np.ndarray | None
+    n_peak_channels: int
+    n_ref_peak_channels: int
+    n_bag_peak_feats: int
+
+
+def _resolve_peak_paths(panel_path: Path, fp_dir: Path | None) -> PeakPaths | None:
+    search_dirs = [d for d in dict.fromkeys((fp_dir, panel_path.parent)) if d is not None]
+    stem = panel_path.stem
+    for base in search_dirs:
+        p_cand = base / f"{stem}_peak_cand.npy"
+        p_valid = base / f"{stem}_peak_cand_valid.npy"
+        p_bids = base / f"{stem}_peak_bag_ids.npy"
+        p_bfeat = base / f"{stem}_peak_bag_feat.npy"
+        if p_cand.is_file() and p_valid.is_file() and p_bids.is_file() and p_bfeat.is_file():
+            p_ref = base / f"{stem}_ref_peak_cand.npy"
+            return PeakPaths(
+                peak_cand=p_cand,
+                peak_cand_valid=p_valid,
+                peak_bag_ids=p_bids,
+                peak_bag_feat=p_bfeat,
+                ref_peak_cand=p_ref if p_ref.is_file() else None,
+            )
+        if stem == "panel" or not (base / "panel.parquet").is_file():
+            d_cand = base / "peak_cand.npy"
+            d_valid = base / "peak_cand_valid.npy"
+            d_bids = base / "peak_bag_ids.npy"
+            d_bfeat = base / "peak_bag_feat.npy"
+            if d_cand.is_file() and d_valid.is_file() and d_bids.is_file() and d_bfeat.is_file():
+                d_ref = base / "ref_peak_cand.npy"
+                return PeakPaths(
+                    peak_cand=d_cand,
+                    peak_cand_valid=d_valid,
+                    peak_bag_ids=d_bids,
+                    peak_bag_feat=d_bfeat,
+                    ref_peak_cand=d_ref if d_ref.is_file() else None,
+                )
+    return None
+
+
+def _load_peaks(
+    panel_path: Path,
+    fp_dir: Path | None,
+    n_rows: int,
+    ubags: np.ndarray,
+    use_peaks: bool,
+) -> PeakData | None:
+    if not use_peaks:
+        return None
+    paths = _resolve_peak_paths(panel_path, fp_dir)
+    if paths is None:
+        return None
+    peak_cand = np.load(paths.peak_cand, mmap_mode="r")
+    peak_cand_valid = np.load(paths.peak_cand_valid, mmap_mode="r")
+    peak_bag_ids = np.asarray(np.load(paths.peak_bag_ids, mmap_mode="r"), dtype=np.int64)
+    peak_bag_feat = np.load(paths.peak_bag_feat, mmap_mode="r")
+    ref_peak_cand = np.load(paths.ref_peak_cand, mmap_mode="r") if paths.ref_peak_cand is not None else None
+
+    if peak_cand.ndim != 3 or peak_cand.shape[0] != n_rows:
+        raise ValueError(f"{paths.peak_cand} shape {peak_cand.shape} does not match panel height {n_rows}")
+    if peak_cand_valid.ndim != 1 or peak_cand_valid.shape[0] != n_rows:
+        raise ValueError(
+            f"{paths.peak_cand_valid} shape {peak_cand_valid.shape} does not match panel height {n_rows}"
+        )
+    if peak_bag_ids.ndim != 1:
+        raise ValueError(f"{paths.peak_bag_ids} must be 1D, got shape {peak_bag_ids.shape}")
+    if (
+        peak_bag_feat.ndim != 3
+        or peak_bag_feat.shape[0] != len(peak_bag_ids)
+        or peak_bag_feat.shape[1] != peak_cand.shape[1]
+    ):
+        raise ValueError(
+            f"{paths.peak_bag_feat} shape {peak_bag_feat.shape} inconsistent with "
+            f"bag_ids ({len(peak_bag_ids)}) and peak_cand ({peak_cand.shape})"
+        )
+    if ref_peak_cand is not None and (
+        ref_peak_cand.ndim != 3
+        or ref_peak_cand.shape[0] != n_rows
+        or ref_peak_cand.shape[1] != peak_cand.shape[1]
+    ):
+        raise ValueError(
+            f"{paths.ref_peak_cand} shape {ref_peak_cand.shape} inconsistent with peak_cand ({peak_cand.shape})"
+        )
+
+    ubags_i64 = np.asarray(ubags, dtype=np.int64)
+    if len(ubags_i64) == 0:
+        bag_peak_idx = np.zeros(0, dtype=np.int64)
+    else:
+        if len(peak_bag_ids) == 0:
+            raise ValueError(f"{paths.peak_bag_ids} is empty while panel has {len(ubags_i64)} bags")
+        is_sorted = bool(len(peak_bag_ids) <= 1 or np.all(peak_bag_ids[1:] >= peak_bag_ids[:-1]))
+        if is_sorted:
+            sorted_ids = peak_bag_ids
+            p_order = None
+        else:
+            p_order = np.argsort(peak_bag_ids, kind="stable")
+            sorted_ids = peak_bag_ids[p_order]
+        pos = np.searchsorted(sorted_ids, ubags_i64)
+        clipped = np.minimum(pos, len(sorted_ids) - 1)
+        matched = (pos < len(sorted_ids)) & (sorted_ids[clipped] == ubags_i64)
+        if not bool(matched.all()):
+            n_miss = int((~matched).sum())
+            raise ValueError(f"{paths.peak_bag_ids} missing {n_miss}/{len(ubags_i64)} panel bags")
+        bag_peak_idx = pos.astype(np.int64) if p_order is None else p_order[pos].astype(np.int64)
+
+    return PeakData(
+        peak_cand=peak_cand,
+        peak_cand_valid=peak_cand_valid,
+        peak_bag_feat=peak_bag_feat,
+        bag_peak_idx=bag_peak_idx,
+        ref_peak_cand=ref_peak_cand,
+        n_peak_channels=int(peak_cand.shape[2]),
+        n_ref_peak_channels=int(ref_peak_cand.shape[2]) if ref_peak_cand is not None else 0,
+        n_bag_peak_feats=int(peak_bag_feat.shape[2]),
+    )
 
 
 def _engine_group_name(col: str) -> str:
@@ -754,6 +890,10 @@ class BatchTensors:
     np_truth_bag: torch.Tensor
     other_np: torch.Tensor | None
     f_max: int = 1
+    peak_cand: torch.Tensor | None = None
+    peak_cand_valid: torch.Tensor | None = None
+    bag_peak_feat: torch.Tensor | None = None
+    ref_peak_cand: torch.Tensor | None = None
 
     def to(self, device: torch.device, non_blocking: bool = False) -> BatchTensors:
         return BatchTensors(
@@ -771,6 +911,16 @@ class BatchTensors:
             np_truth_bag=self.np_truth_bag.to(device, non_blocking=non_blocking),
             other_np=None if self.other_np is None else self.other_np.to(device, non_blocking=non_blocking),
             f_max=self.f_max,
+            peak_cand=None if self.peak_cand is None else self.peak_cand.to(device, non_blocking=non_blocking),
+            peak_cand_valid=(
+                None if self.peak_cand_valid is None else self.peak_cand_valid.to(device, non_blocking=non_blocking)
+            ),
+            bag_peak_feat=(
+                None if self.bag_peak_feat is None else self.bag_peak_feat.to(device, non_blocking=non_blocking)
+            ),
+            ref_peak_cand=(
+                None if self.ref_peak_cand is None else self.ref_peak_cand.to(device, non_blocking=non_blocking)
+            ),
         )
 
 
@@ -811,6 +961,13 @@ class BucketedLoader:
         other_np: np.ndarray | None,
         batch_size: int,
         pin: bool = False,
+        *,
+        peak_cand: np.ndarray | None = None,
+        peak_cand_valid: np.ndarray | None = None,
+        peak_bag_feat: np.ndarray | None = None,
+        bag_peak_idx: np.ndarray | None = None,
+        peak_row_idx: np.ndarray | None = None,
+        ref_peak_cand: np.ndarray | None = None,
     ) -> None:
         self.starts = starts
         self.ends = ends
@@ -825,6 +982,29 @@ class BucketedLoader:
         self.np_truth_bag = np_truth_bag
         self.other_np = other_np
         self.pin = pin
+        self.peak_cand = peak_cand
+        self.peak_cand_valid = peak_cand_valid
+        self.peak_bag_feat = peak_bag_feat
+        self.bag_peak_idx = bag_peak_idx
+        self.peak_row_idx = peak_row_idx
+        self.ref_peak_cand = ref_peak_cand
+        self._has_peaks = (
+            peak_cand is not None
+            and peak_cand_valid is not None
+            and peak_bag_feat is not None
+            and bag_peak_idx is not None
+        )
+        if self._has_peaks:
+            assert peak_cand is not None
+            if peak_row_idx is None:
+                self._peak_identity = True
+            else:
+                self._peak_identity = bool(
+                    len(peak_row_idx) == peak_cand.shape[0]
+                    and np.array_equal(peak_row_idx, np.arange(len(peak_row_idx), dtype=np.int64))
+                )
+        else:
+            self._peak_identity = False
         self.groups: list[tuple[np.ndarray, np.ndarray]] = []
         if len(bag_indices) == 0:
             return
@@ -866,6 +1046,21 @@ class BucketedLoader:
         fu = np.zeros((bsz, pad_n, fp_w), dtype=np.uint8) if self.fp_u8 is not None else None
         fp = np.zeros((bsz, pad_n), dtype=np.int16) if self.fp_pop is not None else None
         onp = np.zeros((bsz, pad_n), dtype=bool) if self.other_np is not None else None
+        pc: np.ndarray | None = None
+        pcv: np.ndarray | None = None
+        bpf: np.ndarray | None = None
+        rpc: np.ndarray | None = None
+        if self._has_peaks:
+            assert self.peak_cand is not None and self.peak_bag_feat is not None
+            p_len = int(self.peak_cand.shape[1])
+            c_pk = int(self.peak_cand.shape[2])
+            f_bag = int(self.peak_bag_feat.shape[2])
+            pc = np.zeros((bsz, pad_n, p_len, c_pk), dtype=self.peak_cand.dtype)
+            pcv = np.zeros((bsz, pad_n), dtype=bool)
+            bpf = np.zeros((bsz, p_len, f_bag), dtype=self.peak_bag_feat.dtype)
+            if self.ref_peak_cand is not None:
+                c_ref = int(self.ref_peak_cand.shape[2])
+                rpc = np.zeros((bsz, pad_n, p_len, c_ref), dtype=self.ref_peak_cand.dtype)
         for bi, (bag_i, length) in enumerate(zip(g_bags.tolist(), g_lens.tolist(), strict=True)):
             s, e = int(self.starts[bag_i]), int(self.ends[bag_i])
             xs[bi, :length] = self.x_spec[s:e]
@@ -882,6 +1077,26 @@ class BucketedLoader:
                 fp[bi, :length] = self.fp_pop[s:e]
             if onp is not None and self.other_np is not None:
                 onp[bi, :length] = self.other_np[s:e]
+            if pc is not None and pcv is not None and bpf is not None:
+                assert (
+                    self.peak_cand is not None
+                    and self.peak_cand_valid is not None
+                    and self.peak_bag_feat is not None
+                    and self.bag_peak_idx is not None
+                )
+                bpf[bi] = self.peak_bag_feat[int(self.bag_peak_idx[bag_i])]
+                if self._peak_identity:
+                    pc[bi, :length] = self.peak_cand[s:e]
+                    pcv[bi, :length] = self.peak_cand_valid[s:e]
+                    if rpc is not None and self.ref_peak_cand is not None:
+                        rpc[bi, :length] = self.ref_peak_cand[s:e]
+                else:
+                    assert self.peak_row_idx is not None
+                    r_idx = self.peak_row_idx[s:e]
+                    pc[bi, :length] = self.peak_cand[r_idx]
+                    pcv[bi, :length] = self.peak_cand_valid[r_idx]
+                    if rpc is not None and self.ref_peak_cand is not None:
+                        rpc[bi, :length] = self.ref_peak_cand[r_idx]
         raw_fmax = int(fid.max()) + 1 if val.any() else 1
         return BatchTensors(
             bag_indices=g_bags,
@@ -898,6 +1113,10 @@ class BucketedLoader:
             np_truth_bag=_to_tensor(self.np_truth_bag[g_bags].astype(bool, copy=True), self.pin),
             other_np=None if onp is None else _to_tensor(onp, self.pin),
             f_max=_bucket_fmax(raw_fmax),
+            peak_cand=None if pc is None else _to_tensor(pc, self.pin),
+            peak_cand_valid=None if pcv is None else _to_tensor(pcv, self.pin),
+            bag_peak_feat=None if bpf is None else _to_tensor(bpf, self.pin),
+            ref_peak_cand=None if rpc is None else _to_tensor(rpc, self.pin),
         )
 
     def __iter__(self):
@@ -921,10 +1140,36 @@ def _build_bucketed_batches(
     other_np: np.ndarray | None,
     batch_size: int,
     pin: bool,
+    *,
+    peak_cand: np.ndarray | None = None,
+    peak_cand_valid: np.ndarray | None = None,
+    peak_bag_feat: np.ndarray | None = None,
+    bag_peak_idx: np.ndarray | None = None,
+    peak_row_idx: np.ndarray | None = None,
+    ref_peak_cand: np.ndarray | None = None,
 ) -> BucketedLoader:
     return BucketedLoader(
-        bag_indices, starts, ends, x_spec, x_prior, formula_id, key_id, is_true,
-        raw_eng, fp_u8, fp_pop, np_truth_bag, other_np, batch_size=batch_size, pin=pin,
+        bag_indices,
+        starts,
+        ends,
+        x_spec,
+        x_prior,
+        formula_id,
+        key_id,
+        is_true,
+        raw_eng,
+        fp_u8,
+        fp_pop,
+        np_truth_bag,
+        other_np,
+        batch_size=batch_size,
+        pin=pin,
+        peak_cand=peak_cand,
+        peak_cand_valid=peak_cand_valid,
+        peak_bag_feat=peak_bag_feat,
+        bag_peak_idx=bag_peak_idx,
+        peak_row_idx=peak_row_idx,
+        ref_peak_cand=ref_peak_cand,
     )
 
 
@@ -934,6 +1179,9 @@ def _apply_train_augmentations(
     dspec: _DeviceDerivedSpec,
     eng_group_spec: torch.Tensor,
     eng_group_raw: torch.Tensor,
+    *,
+    fwd_group_idx: int = -1,
+    c1_group_idx: int = -1,
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,
@@ -941,6 +1189,8 @@ def _apply_train_augmentations(
     torch.Tensor,
     torch.Tensor,
     torch.Tensor,
+    torch.Tensor | None,
+    torch.Tensor | None,
     torch.Tensor | None,
 ]:
     device = batch.x_spec.device
@@ -950,6 +1200,8 @@ def _apply_train_augmentations(
     valid = batch.valid
     is_true = batch.is_true
     raw_eng = batch.raw_eng
+    peak_cand_valid = batch.peak_cand_valid
+    ref_peak_cand = batch.ref_peak_cand
 
     changed_structure = False
 
@@ -1006,6 +1258,8 @@ def _apply_train_augmentations(
     m_spec = (~valid.unsqueeze(-1)) | ~torch.isfinite(x_spec)
     m_prior = (~valid.unsqueeze(-1)) | ~torch.isfinite(x_prior)
     eng_valid = None if raw_eng is None else (valid.unsqueeze(-1) & torch.isfinite(raw_eng))
+    if peak_cand_valid is not None:
+        peak_cand_valid = peak_cand_valid & valid
 
     n_groups = eng_group_spec.shape[0]
     if cfg.engine_dropout > 0.0 and n_groups >= 2:
@@ -1018,8 +1272,16 @@ def _apply_train_augmentations(
         if eng_valid is not None and eng_group_raw.shape[1] > 0:
             eng_drop = (drop_g.float() @ eng_group_raw) > 0.5
             eng_valid = eng_valid & ~eng_drop.unsqueeze(1)
+        if peak_cand_valid is not None and fwd_group_idx >= 0:
+            peak_cand_valid = peak_cand_valid & ~drop_g[:, fwd_group_idx].unsqueeze(1)
+        if ref_peak_cand is not None and c1_group_idx >= 0:
+            ref_peak_cand = torch.where(
+                drop_g[:, c1_group_idx][:, None, None, None],
+                torch.zeros_like(ref_peak_cand),
+                ref_peak_cand,
+            )
 
-    return x_spec, m_spec, x_prior, m_prior, valid, is_true, eng_valid
+    return x_spec, m_spec, x_prior, m_prior, valid, is_true, eng_valid, peak_cand_valid, ref_peak_cand
 
 
 def _ema_update(ema_model: nn.Module, model: nn.Module, decay: float) -> None:
@@ -1066,6 +1328,10 @@ def _predict_batches(
                 fp_bits=batch.fp_u8,
                 fp_pop=batch.fp_pop,
                 f_max=batch.f_max,
+                peak_cand=batch.peak_cand,
+                peak_cand_valid=batch.peak_cand_valid,
+                bag_peak_feat=batch.bag_peak_feat,
+                ref_peak_cand=batch.ref_peak_cand,
             )
         oof_b = out["logits"].mean(dim=1).float().cpu().numpy()
         zp_b = out["spec_logits"].mean(dim=1).float().cpu().numpy()
@@ -1224,6 +1490,10 @@ def _eval_subset_rr_gpu(
                 fp_bits=batch.fp_u8,
                 fp_pop=batch.fp_pop,
                 f_max=batch.f_max,
+                peak_cand=batch.peak_cand,
+                peak_cand_valid=batch.peak_cand_valid,
+                bag_peak_feat=batch.bag_peak_feat,
+                ref_peak_cand=batch.ref_peak_cand,
             )
         scores = out["logits"].mean(dim=1).float()
         better_b, tied_b, ok_b = _batch_rr_counts(
@@ -1368,6 +1638,8 @@ def _train_model(
     keys: Sequence[str | None] | None = None,
     compiled_slot: list[tuple[FactorizedTabMSetRanker, nn.Module]] | None = None,
     patience: int = 0,
+    fwd_group_idx: int = -1,
+    c1_group_idx: int = -1,
 ) -> tuple[FactorizedTabMSetRanker, dict[int, float], int, tuple[np.ndarray, np.ndarray] | None]:
     del val_bag_indices, is_true, keys
     if patience < 0:
@@ -1439,8 +1711,14 @@ def _train_model(
                 pg["lr"] = lr_now
 
             batch = train_batches[bi].to(device, non_blocking=nb)
-            x_s, m_s, x_p, m_p, val_m, tr_m, eng_v = _apply_train_augmentations(
-                batch, cfg, dspec, eng_group_spec, eng_group_raw
+            x_s, m_s, x_p, m_p, val_m, tr_m, eng_v, pk_val_m, ref_pk_m = _apply_train_augmentations(
+                batch,
+                cfg,
+                dspec,
+                eng_group_spec,
+                eng_group_raw,
+                fwd_group_idx=fwd_group_idx,
+                c1_group_idx=c1_group_idx,
             )
 
             opt.zero_grad(set_to_none=True)
@@ -1458,6 +1736,10 @@ def _train_model(
                     fp_bits=batch.fp_u8,
                     fp_pop=batch.fp_pop,
                     f_max=batch.f_max,
+                    peak_cand=batch.peak_cand,
+                    peak_cand_valid=pk_val_m,
+                    bag_peak_feat=batch.bag_peak_feat,
+                    ref_peak_cand=ref_pk_m,
                 )
             k_max = int(batch.x_spec.shape[1])
             loss_joint = _compute_ranking_loss(
@@ -1644,6 +1926,25 @@ def _prepare_panel(
     return work, orig_row, starts, ends, ubags, bag_idx, fp_u8, fp_pop
 
 
+def _permute_spectral_with_src(
+    df: pl.DataFrame,
+    schema: lgb_baseline.FeatureSchema,
+    seed: int,
+    *,
+    include_ppm: bool,
+) -> tuple[pl.DataFrame, np.ndarray]:
+    if schema.bag_col not in df.columns:
+        raise ValueError(f"missing required column {schema.bag_col!r}")
+    src = lgb_baseline.spectral_derangement(df, schema, seed=seed)
+    cols = [c for c in schema.spectral_cols if c in df.columns]
+    if include_ppm and schema.ppm_col is not None and schema.ppm_col in df.columns and schema.ppm_col not in cols:
+        cols.append(schema.ppm_col)
+    if not cols or df.height == 0:
+        return df.clone(), src
+    gather_idx = pl.Series(src)
+    return df.with_columns(pl.col(c).gather(gather_idx).alias(c) for c in cols), src
+
+
 def _score_swap_variant(
     model: nn.Module,
     eval_df: pl.DataFrame,
@@ -1664,13 +1965,21 @@ def _score_swap_variant(
     use_bf16: bool,
     seed: int,
     include_ppm: bool,
+    *,
+    eval_peak_cand: np.ndarray | None = None,
+    eval_peak_cand_valid: np.ndarray | None = None,
+    eval_peak_bag_feat: np.ndarray | None = None,
+    eval_bag_peak_idx: np.ndarray | None = None,
+    eval_peak_orig_row: np.ndarray | None = None,
+    eval_ref_peak_cand: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     zp_df = lgb_baseline.clear_all_priors(eval_df, schema)
-    perm_df = lgb_baseline.permute_spectral_raw(zp_df, schema, seed=seed, include_ppm=include_ppm)
+    perm_df, src = _permute_spectral_with_src(zp_df, schema, seed=seed, include_ppm=include_ppm)
     x_s, x_p = _extract_split_features(perm_df, schema, eval_starts, eval_ends, spec_idx, prior_idx, enums)
     raw_e = _extract_raw_engines(perm_df, core_engine_cols)
     n_ebags = len(eval_starts)
     ebag_ids = np.arange(n_ebags, dtype=np.int64)
+    perm_peak_row_idx = None if eval_peak_orig_row is None else eval_peak_orig_row[src]
     batches = _build_bucketed_batches(
         ebag_ids,
         eval_starts,
@@ -1686,7 +1995,13 @@ def _score_swap_variant(
         np.zeros(n_ebags, dtype=bool),
         None,
         batch_size=max(batch_size, 64),
-        pin=False,
+        pin=(device.type == "cuda"),
+        peak_cand=eval_peak_cand,
+        peak_cand_valid=eval_peak_cand_valid,
+        peak_bag_feat=eval_peak_bag_feat,
+        bag_peak_idx=eval_bag_peak_idx,
+        peak_row_idx=perm_peak_row_idx,
+        ref_peak_cand=eval_ref_peak_cand,
     )
     _, zp_row, _, zp_null = _predict_batches(
         model, batches, eval_starts, eval_ends, eval_df.height, n_ebags, device, use_bf16
@@ -1713,21 +2028,81 @@ def _evaluate_zeroshot(
     zs_out = Path(args.zeroshot_out_dir) if args.zeroshot_out_dir else Path(args.out_dir) / "zeroshot"
     zs_out.mkdir(parents=True, exist_ok=True)
 
-    zs_work, _, zs_starts, zs_ends, _, zs_bag_idx, zs_fp_u8, zs_fp_pop = _prepare_panel(
+    zs_work, zs_orig_row, zs_starts, zs_ends, zs_ubags, zs_bag_idx, zs_fp_u8, zs_fp_pop = _prepare_panel(
         zs_panel, args.zeroshot_fp_dir, schema, cfg.use_tanimoto
     )
     n_rows = zs_work.height
     n_bags = len(zs_starts)
+    zs_peaks = _load_peaks(zs_panel, args.zeroshot_fp_dir, n_rows, zs_ubags, cfg.use_peaks)
+    zs_ref_peak_cand: np.ndarray | None = None
+    if cfg.use_peaks:
+        if zs_peaks is None:
+            raise FileNotFoundError(
+                f"peak tensors required for zeroshot panel {zs_panel} because model has use_peaks=True"
+            )
+        if zs_peaks.n_peak_channels != cfg.n_peak_channels:
+            raise ValueError(
+                f"zeroshot peak channels {zs_peaks.n_peak_channels} != model {cfg.n_peak_channels}"
+            )
+        if zs_peaks.n_bag_peak_feats != cfg.n_bag_peak_feats:
+            raise ValueError(
+                f"zeroshot bag peak feats {zs_peaks.n_bag_peak_feats} != model {cfg.n_bag_peak_feats}"
+            )
+        if cfg.n_ref_peak_channels > 0 and zs_peaks.ref_peak_cand is not None:
+            if zs_peaks.n_ref_peak_channels != cfg.n_ref_peak_channels:
+                raise ValueError(
+                    f"zeroshot ref peak channels {zs_peaks.n_ref_peak_channels} != model {cfg.n_ref_peak_channels}"
+                )
+            zs_ref_peak_cand = zs_peaks.ref_peak_cand
+
     zs_true = lgb_baseline._propagated_truth(zs_work, schema)
     zs_fid, zs_kid = _compute_bag_ids(zs_work, schema)
     zs_raw_eng = _extract_raw_engines(zs_work, core_engine_cols)
     all_ebags = np.arange(n_bags, dtype=np.int64)
 
     zp_df = lgb_baseline.clear_all_priors(zs_work, schema)
-    swap_df = lgb_baseline.permute_spectral_raw(zp_df, schema, seed=cfg.seed, include_ppm=False)
-    swap_ppm_df = lgb_baseline.permute_spectral_raw(zp_df, schema, seed=cfg.seed, include_ppm=True)
+    swap_df, swap_src = _permute_spectral_with_src(zp_df, schema, seed=cfg.seed, include_ppm=False)
+    swap_ppm_df, swap_ppm_src = _permute_spectral_with_src(zp_df, schema, seed=cfg.seed, include_ppm=True)
     swap_raw_eng = _extract_raw_engines(swap_df, core_engine_cols)
     swap_ppm_raw_eng = _extract_raw_engines(swap_ppm_df, core_engine_cols)
+
+    pin_mem = device.type == "cuda"
+    plain_peak_kw = (
+        {}
+        if zs_peaks is None
+        else {
+            "peak_cand": zs_peaks.peak_cand,
+            "peak_cand_valid": zs_peaks.peak_cand_valid,
+            "peak_bag_feat": zs_peaks.peak_bag_feat,
+            "bag_peak_idx": zs_peaks.bag_peak_idx,
+            "peak_row_idx": zs_orig_row,
+            "ref_peak_cand": zs_ref_peak_cand,
+        }
+    )
+    swap_peak_kw = (
+        {}
+        if zs_peaks is None
+        else {
+            "peak_cand": zs_peaks.peak_cand,
+            "peak_cand_valid": zs_peaks.peak_cand_valid,
+            "peak_bag_feat": zs_peaks.peak_bag_feat,
+            "bag_peak_idx": zs_peaks.bag_peak_idx,
+            "peak_row_idx": zs_orig_row[swap_src],
+            "ref_peak_cand": zs_ref_peak_cand,
+        }
+    )
+    swap_ppm_peak_kw = (
+        {}
+        if zs_peaks is None
+        else {
+            "peak_cand": zs_peaks.peak_cand,
+            "peak_cand_valid": zs_peaks.peak_cand_valid,
+            "peak_bag_feat": zs_peaks.peak_bag_feat,
+            "bag_peak_idx": zs_peaks.bag_peak_idx,
+            "peak_row_idx": zs_orig_row[swap_ppm_src],
+            "ref_peak_cand": zs_ref_peak_cand,
+        }
+    )
 
     text_cats = [c for c in schema.categorical_cols if zs_work.schema[c] in (pl.String, pl.Categorical)]
     cached_plain = None
@@ -1738,19 +2113,19 @@ def _evaluate_zeroshot(
         cached_plain = _build_bucketed_batches(
             all_ebags, zs_starts, zs_ends, xs, xp, zs_fid, zs_kid, zs_true, zs_raw_eng,
             zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-            batch_size=max(cfg.batch_size, 64), pin=False,
+            batch_size=max(cfg.batch_size, 64), pin=pin_mem, **plain_peak_kw,
         )
         xs_sw, xp_sw = _extract_split_features(swap_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, {})
         cached_swap = _build_bucketed_batches(
             all_ebags, zs_starts, zs_ends, xs_sw, xp_sw, zs_fid, zs_kid, zs_true, swap_raw_eng,
             zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-            batch_size=max(cfg.batch_size, 64), pin=False,
+            batch_size=max(cfg.batch_size, 64), pin=pin_mem, **swap_peak_kw,
         )
         xs_sp, xp_sp = _extract_split_features(swap_ppm_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, {})
         cached_swap_ppm = _build_bucketed_batches(
             all_ebags, zs_starts, zs_ends, xs_sp, xp_sp, zs_fid, zs_kid, zs_true, swap_ppm_raw_eng,
             zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-            batch_size=max(cfg.batch_size, 64), pin=False,
+            batch_size=max(cfg.batch_size, 64), pin=pin_mem, **swap_ppm_peak_kw,
         )
 
     oof_acc = np.zeros(n_rows, dtype=np.float64)
@@ -1773,19 +2148,19 @@ def _evaluate_zeroshot(
             b_plain = _build_bucketed_batches(
                 all_ebags, zs_starts, zs_ends, xs, xp, zs_fid, zs_kid, zs_true, zs_raw_eng,
                 zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-                batch_size=max(cfg.batch_size, 64), pin=False,
+                batch_size=max(cfg.batch_size, 64), pin=pin_mem, **plain_peak_kw,
             )
             xs_sw, xp_sw = _extract_split_features(swap_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, enums_k)
             b_swap = _build_bucketed_batches(
                 all_ebags, zs_starts, zs_ends, xs_sw, xp_sw, zs_fid, zs_kid, zs_true, swap_raw_eng,
                 zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-                batch_size=max(cfg.batch_size, 64), pin=False,
+                batch_size=max(cfg.batch_size, 64), pin=pin_mem, **swap_peak_kw,
             )
             xs_sp, xp_sp = _extract_split_features(swap_ppm_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, enums_k)
             b_swap_ppm = _build_bucketed_batches(
                 all_ebags, zs_starts, zs_ends, xs_sp, xp_sp, zs_fid, zs_kid, zs_true, swap_ppm_raw_eng,
                 zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-                batch_size=max(cfg.batch_size, 64), pin=False,
+                batch_size=max(cfg.batch_size, 64), pin=pin_mem, **swap_ppm_peak_kw,
             )
         o_r, z_r, o_n, z_n = _predict_batches(model_k, b_plain, zs_starts, zs_ends, n_rows, n_bags, device, use_bf16)
         _, sw_r, _, sw_n = _predict_batches(model_k, b_swap, zs_starts, zs_ends, n_rows, n_bags, device, use_bf16)
@@ -1889,12 +2264,14 @@ def run(args: argparse.Namespace) -> int:
     use_compile = not args.no_compile
     want_tanimoto = not args.no_tanimoto
 
-    work, _, starts, ends, ubags, bag_idx, fp_u8, fp_pop = _prepare_panel(
+    work, orig_row, starts, ends, ubags, bag_idx, fp_u8, fp_pop = _prepare_panel(
         panel_path, args.fp_dir, schema, want_tanimoto
     )
     use_tanimoto = want_tanimoto and (fp_u8 is not None) and (fp_pop is not None)
     n_rows = work.height
     n_bags = len(ubags)
+    peaks = _load_peaks(panel_path, args.fp_dir, n_rows, ubags, args.use_peaks)
+    use_peaks = bool(args.use_peaks and peaks is not None)
 
     if args.patience < 0:
         raise ValueError(f"patience must be >= 0, got {args.patience}")
@@ -1911,6 +2288,12 @@ def run(args: argparse.Namespace) -> int:
         seed=args.seed,
         use_tanimoto=use_tanimoto,
         residual_prior=args.residual_prior,
+        use_peaks=use_peaks,
+        n_peak_channels=peaks.n_peak_channels if peaks is not None else 4,
+        n_ref_peak_channels=peaks.n_ref_peak_channels if peaks is not None else 0,
+        n_bag_peak_feats=peaks.n_bag_peak_feats if peaks is not None else 12,
+        d_peak=args.d_peak,
+        n_peak_heads=args.n_peak_heads,
         loss_mode=args.loss_mode,
         mrr_loss_weight=args.mrr_loss_weight,
         ce_present_weight=args.ce_present_weight,
@@ -1979,6 +2362,8 @@ def run(args: argparse.Namespace) -> int:
     )
     eng_group_spec = torch.from_numpy(eng_spec_mask_np.astype(np.float32)).to(device)
     eng_group_raw = torch.from_numpy(eng_raw_mask_np.astype(np.float32)).to(device)
+    fwd_group_idx = eng_group_names.index("fwd") if "fwd" in eng_group_names else -1
+    c1_group_idx = eng_group_names.index("c1") if "c1" in eng_group_names else -1
 
     derived_spec = _build_derived_spec(spec_cols, prior_cols, schema)
     dspec = _DeviceDerivedSpec(derived_spec, device)
@@ -2060,7 +2445,19 @@ def run(args: argparse.Namespace) -> int:
     fold_models_cpu: dict[int, FactorizedTabMSetRanker] = {}
     fold_enums_map: dict[int, dict[str, pl.Enum]] = {}
 
-    pin_mem = False
+    pin_mem = device.type == "cuda"
+    peak_kw = (
+        {}
+        if peaks is None
+        else {
+            "peak_cand": peaks.peak_cand,
+            "peak_cand_valid": peaks.peak_cand_valid,
+            "peak_bag_feat": peaks.peak_bag_feat,
+            "bag_peak_idx": peaks.bag_peak_idx,
+            "peak_row_idx": orig_row,
+            "ref_peak_cand": peaks.ref_peak_cand,
+        }
+    )
     compiled_slot: list[tuple[FactorizedTabMSetRanker, nn.Module]] = []
 
     try:
@@ -2087,11 +2484,12 @@ def run(args: argparse.Namespace) -> int:
 
                 in_train_batches = _build_bucketed_batches(
                     in_train_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
-                    fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
+                    fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem, **peak_kw,
                 )
                 in_val_batches = _build_bucketed_batches(
                     inner_val_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
                     fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
+                    **peak_kw,
                 )
                 _, hist, best_ep, best_val_pair = _train_model(
                     len(spec_cols),
@@ -2121,6 +2519,8 @@ def run(args: argparse.Namespace) -> int:
                     keys=keys,
                     compiled_slot=compiled_slot,
                     patience=args.patience,
+                    fwd_group_idx=fwd_group_idx,
+                    c1_group_idx=c1_group_idx,
                 )
                 inner_history[k] = hist
                 fold_epochs[k] = best_ep
@@ -2156,7 +2556,7 @@ def run(args: argparse.Namespace) -> int:
 
             out_train_batches = _build_bucketed_batches(
                 out_train_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
-                fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
+                fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem, **peak_kw,
             )
             ema_model, _, _, _ = _train_model(
                 len(spec_cols),
@@ -2177,6 +2577,8 @@ def run(args: argparse.Namespace) -> int:
                 epochs=fold_epochs[k],
                 seed=cfg.seed + 1000 * k + 2,
                 compiled_slot=compiled_slot,
+                fwd_group_idx=fwd_group_idx,
+                c1_group_idx=c1_group_idx,
             )
             del out_train_batches
             gc.collect()
@@ -2206,6 +2608,7 @@ def run(args: argparse.Namespace) -> int:
                 eval_batches = _build_bucketed_batches(
                     eval_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
                     fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
+                    **peak_kw,
                 )
                 f_oof, f_zp, f_oof_nl, f_zp_nl = _predict_batches(
                     ema_model, eval_batches, starts, ends, n_rows, n_bags, device, use_bf16
@@ -2224,16 +2627,28 @@ def run(args: argparse.Namespace) -> int:
                 eval_fid = formula_id[eval_rows]
                 eval_kid = key_id[eval_rows]
                 eval_true = is_true[eval_rows]
+                eval_peak_kw = (
+                    {}
+                    if peaks is None
+                    else {
+                        "eval_peak_cand": peaks.peak_cand,
+                        "eval_peak_cand_valid": peaks.peak_cand_valid,
+                        "eval_peak_bag_feat": peaks.peak_bag_feat,
+                        "eval_bag_peak_idx": peaks.bag_peak_idx[eval_bags],
+                        "eval_peak_orig_row": orig_row[eval_rows],
+                        "eval_ref_peak_cand": peaks.ref_peak_cand,
+                    }
+                )
 
                 sw_r, sw_nl = _score_swap_variant(
                     ema_model, eval_df, schema, spec_idx, prior_idx, core_engine_cols, outer_enums,
                     eval_starts, eval_ends, eval_fid, eval_kid, eval_true, eval_fp_u8, eval_fp_pop,
-                    cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=False,
+                    cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=False, **eval_peak_kw,
                 )
                 sp_r, sp_nl = _score_swap_variant(
                     ema_model, eval_df, schema, spec_idx, prior_idx, core_engine_cols, outer_enums,
                     eval_starts, eval_ends, eval_fid, eval_kid, eval_true, eval_fp_u8, eval_fp_pop,
-                    cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=True,
+                    cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=True, **eval_peak_kw,
                 )
                 swap_scores[eval_rows] = sw_r
                 swap_ppm_scores[eval_rows] = sp_r
@@ -2316,6 +2731,7 @@ def run(args: argparse.Namespace) -> int:
         "schema_path": str(Path(args.schema)),
         "fp_dir": None if args.fp_dir is None else str(Path(args.fp_dir)),
         "use_tanimoto": use_tanimoto,
+        "use_peaks": use_peaks,
         "prune_binary_prior_derived": bool(args.prune_binary_prior_derived),
         "binary_prior_cols": binary_prior_cols,
         "patience": int(args.patience),
@@ -2354,6 +2770,8 @@ def run(args: argparse.Namespace) -> int:
             cached_x_prior,
             fp_u8,
             fp_pop,
+            peaks,
+            peak_kw,
             raw_eng,
             eval_base,
             oof_bags,
@@ -2407,6 +2825,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--fp-dir", type=Path, default=None)
     ap.add_argument("--no-tanimoto", action="store_true")
+    ap.add_argument("--use-peaks", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--d-peak", type=int, default=48)
+    ap.add_argument("--n-peak-heads", type=int, default=4)
     ap.add_argument("--prune-binary-prior-derived", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--loss-mode", choices=("hybrid_mrr", "ce"), default="hybrid_mrr")
     ap.add_argument("--mrr-loss-weight", type=float, default=1.0)
