@@ -139,7 +139,7 @@ V32_NP_CLEAR_COLS = (
     "log1p_organism_count",
 )
 
-V32_MONOTONE_PRIOR_COLS = V32_NP_CLEAR_COLS
+V32_MONOTONE_PRIOR_COLS = tuple(c for c in V32_NP_CLEAR_COLS if c != "log1p_patents")
 
 PRETRAIN_SLATE_COLS = (
     "query_id",
