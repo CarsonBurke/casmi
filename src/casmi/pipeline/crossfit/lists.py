@@ -12,6 +12,7 @@ from casmi.pipeline.crossfit import catalogue, folds, pack, roster
 WINDOW_PPM = roster.WINDOW_PPM
 MAX_SCANS = max(roster.TEST_SPECTRA_COUNTS)
 DOMAINS = ("timstof", "orbitrap", "qtof", "itft")
+VIEW_MODES = ("default", "single_scan", "single_adduct", "full")
 
 
 @dataclass
@@ -101,6 +102,7 @@ class Lists:
         self.table = t = roster.load() if table is None else table
         p = pack.load()
         self.row_of, self.neutral = np.asarray(p["row_of"]), np.asarray(p["neutral"])
+        self.adduct = np.asarray(p["adduct"])
         clean = ~np.asarray(p["shared"])
         assert t["bag"].to_numpy().tolist() == list(range(t.height))
 
@@ -133,12 +135,41 @@ class Lists:
         at = np.minimum(np.searchsorted(self.skel_key, skel), len(self.skel_key) - 1)
         return np.where(self.skel_key[at] == skel, 1 << self.skel_fold[at], 0).astype(np.uint8)
 
-    def view(self, bags: np.ndarray, rng: np.random.Generator | None) -> tuple[np.ndarray, np.ndarray]:
+    def _primary_adduct_rows(self, rows: np.ndarray) -> np.ndarray:
+        adds = self.adduct[rows]
+        uniq, counts = np.unique(adds, return_counts=True)
+        primary = uniq[int(np.argmax(counts))]
+        return rows[adds == primary]
+
+    def _pick_rows(self, b: int, rng: np.random.Generator | None, mode: str) -> np.ndarray:
+        if rng is None:
+            if mode == "default":
+                return self.judged_scans[b]
+            if mode == "single_scan":
+                return self._primary_adduct_rows(self.judged_scans[b])[:1]
+            if mode == "single_adduct":
+                return self._primary_adduct_rows(self.all_scans[b])[:MAX_SCANS]
+            if mode == "full":
+                return self.all_scans[b][:MAX_SCANS]
+            raise ValueError(f"unsupported view mode {mode!r}, expected one of {VIEW_MODES}")
+        all_r = self.all_scans[b]
+        take = int(self.take[rng.integers(len(self.take))])
+        draw = rng.random()
+        if draw < 0.25 or len(all_r) == 1:
+            return all_r[rng.integers(len(all_r)) :][:1]
+        if draw < 0.75:
+            adds = self.adduct[all_r]
+            chosen = adds[rng.integers(len(adds))]
+            pool = all_r[adds == chosen]
+            return rng.permutation(pool)[: min(take, MAX_SCANS)]
+        return rng.permutation(all_r)[: min(take, MAX_SCANS)]
+
+    def view(self, bags: np.ndarray, rng: np.random.Generator | None, mode: str = "default") -> tuple[np.ndarray, np.ndarray]:
         scans = np.full((len(bags), MAX_SCANS), -1, np.int32)
         mass = np.empty(len(bags))
         pool = self.test_instrument_ppm
         for i, b in enumerate(bags.tolist()):
-            rows = self.judged_scans[b] if rng is None else rng.permutation(self.all_scans[b])[: self.take[rng.integers(len(self.take))]]
+            rows = self._pick_rows(b, rng, mode)
             scans[i, : len(rows)] = rows
             mass[i] = np.median(self.neutral[rows])
             if self.domain[b] != 0:

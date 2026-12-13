@@ -59,20 +59,40 @@ def build() -> dict:
     return manifest
 
 
-def shared_spectra() -> np.ndarray:
+def _shared_mask(mz: np.ndarray, inten: np.ndarray, count: np.ndarray, owner: np.ndarray) -> np.ndarray:
     import hashlib
 
+    digest = np.frombuffer(
+        b"".join(hashlib.blake2b(mz[i, : count[i]].tobytes() + inten[i, : count[i]].tobytes(), digest_size=8).digest() for i in range(len(count))),
+        np.uint64,
+    )
+    frame = pl.DataFrame({"row": np.arange(len(count)), "digest": digest, "owner": owner.astype(np.int64), "count": count.astype(np.int64)})
+    crossing = frame.filter(pl.col("count") >= 3).group_by("digest").agg(pl.col("owner").n_unique().alias("owners")).filter(pl.col("owners") > 1)
+    return frame["digest"].is_in(crossing["digest"].implode()).to_numpy() & (count >= 3)
+
+
+def find_shared_store_scans(scans: np.ndarray, mol_ids: np.ndarray, store=None) -> np.ndarray:
+    from casmi.core.spectra import SpectrumStore
+
+    scans = np.asarray(scans, np.int64)
+    mol_ids = np.asarray(mol_ids, np.int64)
+    if not len(scans):
+        return np.zeros(0, bool)
+    store = SpectrumStore() if store is None else store
+    mz = np.zeros((len(scans), PEAKS), np.float32)
+    inten = np.zeros((len(scans), PEAKS), np.float32)
+    count = np.zeros(len(scans), np.int16)
+    _top(store.mz, store.intensity, store.peak_off, scans, mz, inten, count)
+    return _shared_mask(mz, inten.astype(np.float16), count, mol_ids)
+
+
+def shared_spectra() -> np.ndarray:
     p = load()
     table = roster.load()
     owner = np.full(len(p["count"]), -1, np.int64)
     for mol, scans in zip(table["mol_id"].to_list(), table["all_scans"].to_list(), strict=True):
         owner[np.asarray(p["row_of"])[np.asarray(scans)]] = mol
-    mz, inten, count = np.asarray(p["mz"]), np.asarray(p["inten"]), np.asarray(p["count"])
-    digest = np.frombuffer(b"".join(
-        hashlib.blake2b(mz[i, :count[i]].tobytes() + inten[i, :count[i]].tobytes(), digest_size=8).digest() for i in range(len(count))), np.uint64)
-    frame = pl.DataFrame({"row": np.arange(len(count)), "digest": digest, "owner": owner, "count": count.astype(np.int64)})
-    crossing = frame.filter(pl.col("count") >= 3).group_by("digest").agg(pl.col("owner").n_unique().alias("owners")).filter(pl.col("owners") > 1)
-    shared = frame["digest"].is_in(crossing["digest"].implode()).to_numpy() & (count >= 3)
+    shared = _shared_mask(np.asarray(p["mz"]), np.asarray(p["inten"]), np.asarray(p["count"]), owner)
     np.save(DIR / "shared.npy", shared)
     return shared
 

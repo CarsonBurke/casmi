@@ -37,3 +37,45 @@ def test_natural_excludes_synthesis_molecules():
     table = pl.DataFrame({"absent": [False, False, True], "np": [True, True, False], "synth": [False, True, False], "domain": ["qtof"] * 3})
     assert roster.natural(table).to_list() == [True, False, False]
     assert roster.cell(table).to_list() == ["present|np|qtof", "present|synth|qtof", "absent|other|qtof"]
+
+
+def test_select_bag_scans_stays_single_library_and_prefers_primary_adduct():
+    meta = pl.DataFrame({
+        "scan": list(range(10)),
+        "spec_id": list(range(100, 110)),
+        "mol_id": [7] * 10,
+        "domain": ["orbitrap"] * 10,
+        "lib": ["lib_a"] * 7 + ["lib_b"] * 3,
+        "adduct": ["[M+H]+"] * 5 + ["[M-H]-"] * 2 + ["[M+H]+"] * 3,
+        "neutral": [300.1] * 10,
+    })
+    bags = roster.select_bag_scans(meta, seed=1)
+    assert bags.height == 1
+    row = bags.row(0, named=True)
+    assert row["source"] == "lib_a"
+    assert sorted(row["libs"]) == ["lib_a", "lib_b"]
+    assert set(row["all_scans"]) == set(range(7))
+    assert set(row["scans"]).issubset(set(range(7)))
+    if len(row["scans"]) <= 5:
+        assert set(row["scans"]).issubset(set(range(5)))
+
+
+def test_shared_mask_flags_cross_molecule_identical_scans_only():
+    import numpy as np
+
+    from casmi.pipeline.crossfit import pack
+
+    mz = np.array([
+        [100.0, 200.0, 300.0, 0.0],
+        [100.0, 200.0, 300.0, 0.0],
+        [100.0, 200.0, 300.0, 0.0],
+        [110.0, 210.0, 0.0, 0.0],
+        [110.0, 210.0, 0.0, 0.0],
+        [120.0, 220.0, 320.0, 0.0],
+        [120.0, 220.0, 320.0, 0.0],
+    ], dtype=np.float32)
+    inten = np.ones_like(mz, dtype=np.float16)
+    count = np.array([3, 3, 3, 2, 2, 3, 3], dtype=np.int16)
+    owner = np.array([1, 2, 2, 3, 4, 5, 5], dtype=np.int64)
+    got = pack._shared_mask(mz, inten, count, owner)
+    assert got.tolist() == [True, True, True, False, False, False, False]

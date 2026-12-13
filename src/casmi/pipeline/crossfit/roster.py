@@ -27,8 +27,45 @@ def _mix(x: pl.Expr, salt: int) -> pl.Expr:
     return ((x.cast(pl.UInt64) + salt) * 0x9E3779B97F4A7C15 // 65536) % (1 << 61)
 
 
+def select_bag_scans(meta: pl.DataFrame, seed: int = SEED) -> pl.DataFrame:
+    libs = meta.group_by("mol_id", "domain").agg(pl.col("lib").unique().sort().alias("libs"))
+    per_lib = (
+        meta.group_by("mol_id", "domain", "lib")
+        .agg(pl.len().alias("_n_lib"))
+        .sort(["mol_id", "domain", "_n_lib", "lib"], descending=[False, False, True, False])
+        .unique(["mol_id", "domain"], keep="first")
+        .select("mol_id", "domain", pl.col("lib").alias("source"))
+    )
+    single = meta.join(per_lib, on="mol_id", how="inner", suffix="_r")
+    single = single.filter((pl.col("domain") == pl.col("domain_r")) & (pl.col("lib") == pl.col("source"))).drop("domain_r")
+    counts = np.repeat(list(TEST_SPECTRA_COUNTS), list(TEST_SPECTRA_COUNTS.values()))
+    adduct_n = single.group_by("mol_id", "domain", "adduct").agg(pl.len().alias("_add_n"))
+    ordered = (
+        single.join(adduct_n, on=["mol_id", "domain", "adduct"], how="left")
+        .with_columns(
+            _scan_ord=_mix(pl.col("spec_id"), seed),
+            _add_ord=pl.col("adduct").hash(seed=seed + 2),
+        )
+        .sort(["mol_id", "domain", "_add_n", "_add_ord", "_scan_ord"], descending=[False, False, True, False, False])
+    )
+    return (
+        ordered.group_by("mol_id", "domain", "source", maintain_order=True)
+        .agg(pl.col("scan").alias("all_scans"), pl.col("neutral").alias("neutrals"))
+        .join(libs, on=["mol_id", "domain"], how="left")
+        .with_columns(take=pl.lit(pl.Series(counts)).implode().list.get((_mix(pl.col("mol_id"), seed + 1) % len(counts)).cast(pl.UInt32)))
+        .with_columns(
+            scans=pl.col("all_scans").list.head(pl.col("take")).list.sort(),
+            query_mass=pl.col("neutrals").list.head(pl.col("take")).list.median(),
+            all_mass=pl.col("neutrals").list.median(),
+            all_scans=pl.col("all_scans").list.sort(),
+        )
+        .drop("neutrals", "take")
+    )
+
+
 def build() -> pl.DataFrame:
     from casmi.core.cache import CACHE, ValueStore
+    from casmi.pipeline.crossfit import pack
 
     corpus = pl.read_parquet(ROOT / "data/corpus/structures.parquet").sort("mol_id")
     np_score = ValueStore(CACHE / "np_score_rdkit", {"np_score": pl.Float64}).get(corpus["smiles"])
@@ -66,30 +103,19 @@ def build() -> pl.DataFrame:
         .with_row_index("scan")
         .filter(pl.col("high_res") & pl.col("adduct").is_in(list(TEST_ADDUCTS)))
     )
+    shared = pack.find_shared_store_scans(meta["scan"].to_numpy(), meta["mol_id"].to_numpy())
+    meta = meta.filter(pl.Series(~shared))
     adducts = {a: parse_adduct(a) for a in meta["adduct"].unique().to_list()}
     meta = meta.with_columns(
         neutral=pl.struct("adduct", "precursor_mz").map_elements(
             lambda r: adducts[r["adduct"]].neutral_mass(r["precursor_mz"]), return_dtype=pl.Float64),
-        order=_mix(pl.col("spec_id"), SEED),
     )
-    counts = np.repeat(list(TEST_SPECTRA_COUNTS), list(TEST_SPECTRA_COUNTS.values()))
-    bags = (
-        meta.sort("order")
-        .group_by("mol_id", "domain")
-        .agg(pl.col("scan").alias("all_scans"), pl.col("neutral").alias("neutrals"), pl.col("lib").unique().sort().alias("libs"))
-        .with_columns(take=pl.lit(pl.Series(counts)).implode().list.get((_mix(pl.col("mol_id"), SEED + 1) % len(counts)).cast(pl.UInt32)))
-        .with_columns(scans=pl.col("all_scans").list.head(pl.col("take")).list.sort(),
-                      query_mass=pl.col("neutrals").list.head(pl.col("take")).list.median(),
-                      all_mass=pl.col("neutrals").list.median(),
-                      all_scans=pl.col("all_scans").list.sort())
-        .drop("neutrals", "take")
-    )
+    bags = select_bag_scans(meta, SEED)
     table = (
         bags.join(corpus.select("mol_id", "key", "mass", "charge", "n_heavy", "formula", "np_score", "truth_row", "status", "in_raw_db", "np_member", "np_absent", "gnps_sub", "synth"), on="mol_id")
         .join(folds.load().select("mol_id", "family", "cluster", "fold", "buffer"), on="mol_id")
         .with_columns(
             absent=pl.col("truth_row") < 0,
-            source=pl.col("libs").list.first(),
             ppm=(pl.col("query_mass") - pl.col("mass")) / pl.col("mass") * 1e6,
         )
         .with_columns(np=pl.when("absent").then(pl.col("np_absent").fill_null(False)).otherwise(pl.col("np_member")),
@@ -122,11 +148,17 @@ def judged(table: pl.DataFrame) -> pl.DataFrame:
 
 if __name__ == "__main__":
     table = build()
-    table.write_parquet(OUT / "roster.parquet")
+    tmp = OUT / "roster.tmp.parquet"
+    table.write_parquet(tmp)
+    tmp.replace(OUT / "roster.parquet")
     t = judged(table)
     t = t.with_columns(cell(t))
     summary = {
-        "bags": table.height, "store_dropped": int(table["store_dropped"].sum()), "mass_not_ok": int((~table["mass_ok"]).sum()),
+        "fold_generation": folds.generation(),
+        "single_library": True,
+        "bags": table.height,
+        "store_dropped": int(table["store_dropped"].sum()),
+        "mass_not_ok": int((~table["mass_ok"]).sum()),
         "cells": {r["cell"]: {"bags": r["len"], "families": r["fam"], "clusters": r["clu"]} for r in t.group_by("cell").agg(
             pl.len(), pl.col("family").n_unique().alias("fam"), pl.col("cluster").n_unique().alias("clu")).sort("cell").to_dicts()},
         "timstof_scans_per_bag": dict(sorted(t.filter(pl.col("domain") == "timstof")["scans"].list.len().value_counts().rows())),

@@ -28,13 +28,13 @@ def test_no_family_or_cluster_crosses_folds(table):
 def test_fit_holds_no_relative_of_a_held_molecule(table, relations):
     fold, buffer = table["fold"].to_numpy(), table["buffer"].to_numpy()
     held_sets = [(k,) for k in range(FOLDS)] + [(j, k) for j in range(FOLDS) for k in range(j + 1, FOLDS)]
-    labels = {"skeleton": relations["skeleton"], "scaffold": relations["scaffold"]}
+    spec = folds.specific_scaffolds(relations) if "scaffold_rings" in relations else (relations["scaffold"] >= 0)
+    labels = [("skeleton", relations["skeleton"], relations["skeleton"] != 0), ("scaffold", relations["scaffold"], spec)]
     for held in held_sets:
         fit = folds.fit_mask(fold, buffer, held)
         judged = np.isin(fold, held)
         assert not (fit & judged).any()
-        for name, label in labels.items():
-            real = label != (0 if name == "skeleton" else -1)
+        for name, label, real in labels:
             assert not np.isin(label[judged & real], label[fit & real]).any(), (held, name)
         for a, b in ((relations["alias_a"], relations["alias_b"]), (relations["morgan_a"], relations["morgan_b"])):
             assert not ((fit[a] & judged[b]) | (fit[b] & judged[a])).any(), held
@@ -134,3 +134,53 @@ def test_cells_partition_the_roster(source):
     assert set(parts.list.get(0).unique()) == {"absent", "present"}
     assert set(parts.list.get(1).unique()) == {"np", "other", "synth"}
     assert not t.filter(pl.col("absent") & (pl.col("domain") == "timstof") & pl.col("np")).height
+
+
+def test_folds_s2_balance_metadata_and_single_library_bags(table, relations):
+    import json
+
+    meta = json.loads((OUT / "folds.json").read_text())
+    if meta.get("generation") != folds.GENERATION:
+        pytest.skip("folds artefact is from an earlier generation")
+    assert meta["cluster_definition"] == folds.CLUSTER_DEFINITION
+    assert meta["min_scaffold_rings"] == folds.MIN_SCAFFOLD_RINGS
+    assert max(meta["largest_clusters"]) < 10_000
+    npt = [f["np_timstof"] for f in meta["folds"]]
+    npl = [f["np_like"] for f in meta["folds"]]
+    assert max(npt) - min(npt) <= 5
+    assert max(npl) - min(npl) <= 500
+    assert min(f["np_timstof_clusters"] for f in meta["folds"]) >= 25
+    t = roster.load()
+    from casmi.pipeline.crossfit import pack
+
+    p = pack.load()
+    row_of = np.asarray(p["row_of"])
+    shared = np.asarray(p["shared"])
+    all_rows = row_of[t["all_scans"].explode().to_numpy()]
+    assert not shared[all_rows].any()
+    store_meta = pl.read_parquet(folds.ROOT / "data/corpus/spectra_store/meta.parquet", columns=["lib"]).with_row_index("scan")
+    sample = t.sample(min(2000, t.height), seed=0)
+    exp = sample.select("bag", "source", "all_scans").explode("all_scans").rename({"all_scans": "scan"}).join(store_meta, on="scan")
+    assert (exp["lib"] == exp["source"]).all()
+
+
+def test_cluster_bootstrap_se_not_anti_conservative_against_cut_edges(table, relations):
+    import json
+
+    meta = json.loads((OUT / "folds.json").read_text())
+    if meta.get("generation") != folds.GENERATION:
+        pytest.skip("folds artefact is from an earlier generation")
+    rr_path = folds.ROOT / "runs/crossfit/heldout/rr/all/analog__class.parquet"
+    if not rr_path.exists():
+        pytest.skip("heldout analog rr not available")
+    r = roster.load().with_columns(cell=roster.cell(roster.load()))
+    df = pl.read_parquet(rr_path).join(r.select("bag", "mol_id", "cell"), on="bag")
+    clu_of = table["cluster"].to_numpy()
+    fold_of = table["fold"].to_numpy()
+    a, b = relations["morgan_a"].astype(np.int64), relations["morgan_b"].astype(np.int64)
+    same = fold_of[a] == fold_of[b]
+    af, bf = a[same], b[same]
+    sub = df.filter(pl.col("cell") == "present|np|timstof")
+    mols = sub["mol_id"].to_numpy()
+    stats = folds.cluster_se_comparison(mols, sub["rr"].to_numpy(), clu_of[mols], af, bf)
+    assert stats["se_gap"] <= 0.005, stats
