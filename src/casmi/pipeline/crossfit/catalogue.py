@@ -107,7 +107,8 @@ class Catalogue:
         assert store_meta["build"] == self.manifest["store_build"], "catalogue priors index another build of the store"
         fp_file = (store_dir / "fp.npy") if fp_path is None else Path(fp_path)
         self.fp = np.load(fp_file, mmap_mode="r")
-        self.ident = np.load(store_dir / "ident.npy", mmap_mode="r")
+        ident_file = (store_dir / "ident.npy") if (store_dir / "ident.npy").is_file() else (cat_dir / "ident.npy")
+        self.ident = np.load(ident_file, mmap_mode="r")
         self.group_off = np.load(store_dir / "group_off.npy")
         self.group_mass = np.load(store_dir / "group_mass.npy")
         self.group_formula = np.load(store_dir / "group_formula.npy")
