@@ -28,12 +28,7 @@ from casmi.pipeline.crossfit.setrank import (
     key_listwise_loss,
     truncated_lambdarank_mrr_loss,
 )
-from casmi.pipeline.crossfit.setrank_serve import (
-    QueryBitData,
-    QueryBitPaths,
-    _resolve_query_bit_paths,
-    load_query_bits,
-)
+from casmi.pipeline.crossfit.setrank_serve import load_query_bits
 
 _load_query_bits = load_query_bits
 
