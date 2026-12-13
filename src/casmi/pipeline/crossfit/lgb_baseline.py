@@ -8,7 +8,7 @@ import numpy as np
 import polars as pl
 from scipy.optimize import minimize_scalar
 
-from casmi.core.metric import grouped_rr
+from casmi.core.metric import grouped_rr, key_representatives
 from casmi.pipeline.crossfit import folds
 
 RECIPES = ("v13", "factorized")
@@ -30,7 +30,7 @@ class FeatureSchema:
     truth_col: str = "is_true"
     key_col: str = "metric_key"
     lit_col: str | None = "log1p_pc_literature"
-    np_flag_cols: tuple[str, ...] = ("in_coconut", "in_lotus")
+    np_flag_cols: tuple[str, ...] = ("in_coconut", "in_lotus", "in_npatlas")
     allow_exposed_library: bool = False
 
     def __post_init__(self) -> None:
@@ -52,8 +52,15 @@ class FeatureSchema:
         all_raw = spec | prior | shape
         if not set(self.categorical_cols) <= all_raw:
             raise ValueError(f"categorical_cols must be a subset of feature columns: {sorted(set(self.categorical_cols) - all_raw)}")
-        if self.ppm_col is not None and self.ppm_col in (prior | shape):
-            raise ValueError(f"ppm_col {self.ppm_col!r} cannot be in prior_cols or shape_cols")
+        if self.ppm_col is not None and self.ppm_col in all_raw:
+            raise ValueError(f"ppm_col {self.ppm_col!r} cannot be in spectral_cols, prior_cols, or shape_cols")
+        if self.ppm_col is not None and (self.ppm_col == self.lit_col or self.ppm_col in self.np_flag_cols):
+            raise ValueError(f"ppm_col {self.ppm_col!r} cannot overlap lit_col or np_flag_cols")
+        if self.lit_col is not None and self.lit_col in (spec | shape):
+            raise ValueError(f"lit_col {self.lit_col!r} cannot be in spectral_cols or shape_cols")
+        bad_np = sorted(set(self.np_flag_cols) & (spec | shape))
+        if bad_np:
+            raise ValueError(f"np_flag_cols cannot be in spectral_cols or shape_cols: {bad_np}")
         if not self.allow_exposed_library:
             exposed = [c for c in (*self.spectral_cols, *self.prior_cols, *self.shape_cols)
                        if c == "in_library" or c.endswith(".in_library")]
@@ -123,6 +130,7 @@ class LgbCrossfitResult:
     boosters: dict[int, lgb.Booster]
     inner_history: dict[int, dict[int, float]]
     component_trained: dict[int, np.ndarray]
+    fold_cat_categories: dict[int, dict[str, list[str]]]
 
 
 def _zero_lit(dtype: pl.DataType, is_cat: bool = False) -> pl.Expr:
@@ -137,13 +145,23 @@ def _zero_lit(dtype: pl.DataType, is_cat: bool = False) -> pl.Expr:
     return pl.lit(None, dtype=dtype)
 
 
-def _cat_expr(df: pl.DataFrame, col: str) -> pl.Expr:
+def _enum_from_spec(spec: pl.Enum | Sequence[str]) -> pl.Enum:
+    return spec if isinstance(spec, pl.Enum) else pl.Enum(list(spec))
+
+
+def _cat_expr(df: pl.DataFrame, col: str, enum_spec: pl.Enum | Sequence[str] | None = None) -> pl.Expr:
     dtype = df.schema[col]
-    if isinstance(dtype, pl.Enum) or dtype == pl.Categorical:
+    if enum_spec is not None:
+        if dtype.is_numeric() or dtype == pl.Boolean:
+            raise ValueError(f"cat_enums provided for non-string column {col!r} with dtype {dtype}")
+        if not (isinstance(dtype, pl.Enum) or dtype in (pl.String, pl.Categorical, pl.Null)):
+            raise ValueError(f"unsupported categorical dtype {dtype} for column {col!r}")
+        return pl.col(col).cast(pl.String).cast(_enum_from_spec(enum_spec), strict=False).to_physical().cast(pl.Float64)
+    if isinstance(dtype, pl.Enum):
         return pl.col(col).to_physical().cast(pl.Float64)
-    if dtype == pl.String:
-        cats = sorted(df[col].drop_nulls().unique().to_list())
-        return pl.col(col).cast(pl.Enum(cats), strict=False).to_physical().cast(pl.Float64)
+    if dtype in (pl.String, pl.Categorical):
+        cats = sorted(df[col].cast(pl.String).drop_nulls().unique().to_list())
+        return pl.col(col).cast(pl.String).cast(pl.Enum(cats), strict=False).to_physical().cast(pl.Float64)
     if dtype.is_numeric() or dtype in (pl.Boolean, pl.Null):
         return pl.col(col).cast(pl.Float64).fill_nan(None)
     raise ValueError(f"unsupported categorical dtype {dtype} for column {col!r}")
@@ -155,7 +173,12 @@ def _num_expr(dtype: pl.DataType, col: str) -> pl.Expr:
     raise ValueError(f"non-numeric column {col!r} with dtype {dtype} must be declared categorical")
 
 
-def build_features(df: pl.DataFrame, schema: FeatureSchema) -> tuple[pl.DataFrame, list[str], dict[str, str]]:
+def build_features(
+    df: pl.DataFrame,
+    schema: FeatureSchema,
+    *,
+    cat_enums: Mapping[str, pl.Enum | Sequence[str]] | None = None,
+) -> tuple[pl.DataFrame, list[str], dict[str, str]]:
     required = {schema.bag_col, schema.formula_col, *schema.spectral_cols, *schema.prior_cols, *schema.shape_cols,
                 *schema.categorical_cols}
     missing = required - set(df.columns)
@@ -164,6 +187,10 @@ def build_features(df: pl.DataFrame, schema: FeatureSchema) -> tuple[pl.DataFram
 
     bag, formula = schema.bag_col, schema.formula_col
     cat_set = set(schema.categorical_cols)
+    if cat_enums is not None:
+        extra = set(cat_enums) - cat_set
+        if extra:
+            raise ValueError(f"cat_enums contains non-categorical columns: {sorted(extra)}")
 
     clean_cols: list[pl.Expr] = []
     seen_clean: set[str] = set()
@@ -171,7 +198,8 @@ def build_features(df: pl.DataFrame, schema: FeatureSchema) -> tuple[pl.DataFram
         if c not in seen_clean:
             seen_clean.add(c)
             if c in cat_set:
-                clean_cols.append(_cat_expr(df, c).alias(c))
+                enum_spec = cat_enums.get(c) if cat_enums is not None else None
+                clean_cols.append(_cat_expr(df, c, enum_spec).alias(c))
             else:
                 clean_cols.append(_num_expr(df.schema[c], c).alias(c))
     if schema.ppm_col is not None and schema.ppm_col in df.columns and schema.ppm_col not in seen_clean:
@@ -390,6 +418,25 @@ def _bag_blocks(sizes: np.ndarray, block_rows: int = BLOCK_ROWS) -> list[tuple[i
     return blocks
 
 
+def _propagated_truth(df: pl.DataFrame, schema: FeatureSchema) -> np.ndarray:
+    if df.height == 0:
+        return np.zeros(0, dtype=bool)
+    is_truth = pl.col(schema.truth_col).cast(pl.Boolean).fill_null(False)
+    if schema.key_col in df.columns:
+        is_truth = is_truth | (
+            pl.col(schema.key_col).is_not_null() & is_truth.any().over(schema.bag_col, schema.key_col)
+        )
+    return df.select(is_truth.alias("_t"))["_t"].to_numpy()
+
+
+def _clip_bag_weights(raw_w: np.ndarray, max_weight_ratio: float) -> np.ndarray:
+    pos = raw_w > 0.0
+    if not pos.any():
+        return np.zeros(len(raw_w), dtype=np.float64)
+    med = float(np.median(raw_w[pos]))
+    return np.where(pos, np.clip(raw_w, med / max_weight_ratio, med * max_weight_ratio), 0.0)
+
+
 def _listwise_nll(
     scores: np.ndarray,
     is_true: np.ndarray,
@@ -400,14 +447,11 @@ def _listwise_nll(
     z = scores / temp
     z_max = np.maximum.reduceat(z, starts)
     lse_all = z_max + np.log(np.add.reduceat(np.exp(z - z_max[bag_idx]), starts))
-    pos_z = np.where(is_true, z, -np.inf)
-    pos_max = np.maximum.reduceat(pos_z, starts)
+    pos_max = np.maximum.reduceat(np.where(is_true, z, -np.inf), starts)
     valid = np.isfinite(pos_max)
     if not valid.any():
         return 0.0
-    pos_shifted = np.where(is_true, pos_z - pos_max[bag_idx], -np.inf)
-    lse_pos = pos_max + np.log(np.add.reduceat(np.exp(pos_shifted), starts))
-    return float(np.mean(lse_all[valid] - lse_pos[valid]))
+    return float(np.mean(lse_all[valid] - pos_max[valid]))
 
 
 def _fit_temperature(
@@ -415,11 +459,50 @@ def _fit_temperature(
     is_true: np.ndarray,
     starts: np.ndarray,
     ends: np.ndarray,
+    keys: Sequence[str | None] | None = None,
 ) -> float:
+    scores = np.asarray(scores, dtype=np.float64)
+    is_true = np.asarray(is_true, dtype=bool)
+    starts = np.asarray(starts, dtype=np.int64)
+    ends = np.asarray(ends, dtype=np.int64)
+    if len(scores) and not np.isfinite(scores).all():
+        raise ValueError("non-finite scores in temperature calibration")
     if len(starts) == 0 or len(scores) == 0:
         return 1.0
     sizes = ends - starts
+    if not (sizes > 0).all():
+        non_empty = sizes > 0
+        starts = starts[non_empty]
+        ends = ends[non_empty]
+        sizes = sizes[non_empty]
+        if len(starts) == 0:
+            return 1.0
+    if int(sizes.sum()) != len(scores):
+        raise ValueError(f"bag sizes sum {int(sizes.sum())} != scores length {len(scores)}")
     bag_idx = np.repeat(np.arange(len(starts), dtype=np.int64), sizes)
+    if keys is not None:
+        if len(keys) != len(scores):
+            raise ValueError(f"keys length {len(keys)} != scores length {len(scores)}")
+        k_list = list(keys)
+        truth_keys = {
+            (int(b), k)
+            for b, k, t in zip(bag_idx.tolist(), k_list, is_true.tolist(), strict=True)
+            if t and k is not None
+        }
+        prop_true = is_true | np.array(
+            [k is not None and (int(b), k) in truth_keys for b, k in zip(bag_idx.tolist(), k_list, strict=True)],
+            dtype=bool,
+        )
+        keep = key_representatives(starts, k_list, scores)
+        d_bag_i = bag_idx[keep]
+        scores = scores[keep]
+        is_true = prop_true[keep]
+        if len(scores) == 0:
+            return 1.0
+        starts = np.flatnonzero(np.r_[True, d_bag_i[1:] != d_bag_i[:-1]])
+        ends = np.r_[starts[1:], len(scores)]
+        sizes = ends - starts
+        bag_idx = np.repeat(np.arange(len(starts), dtype=np.int64), sizes)
     has_pos = np.logical_or.reduceat(is_true, starts)
     eligible = has_pos & (sizes >= 2)
     if not eligible.any():
@@ -431,9 +514,6 @@ def _fit_temperature(
         sub_sizes = sizes[eligible]
         starts = np.r_[0, np.cumsum(sub_sizes[:-1])]
         bag_idx = np.repeat(np.arange(len(sub_sizes), dtype=np.int64), sub_sizes)
-    finite = np.isfinite(scores)
-    if not finite.all():
-        scores = np.where(finite, scores, -1e9)
     res = minimize_scalar(
         lambda log_t: _listwise_nll(scores, is_true, starts, bag_idx, float(np.exp(log_t))),
         bounds=(-6.0, 6.0),
@@ -468,13 +548,19 @@ def _subsample_mask(
         if m <= cfg.max_neg:
             keep[s + neg_local] = True
             continue
-        chosen = neg_local[rng.choice(m, size=cfg.max_neg, replace=False)]
-        keep[s + chosen] = True
         if hard_vals is not None:
-            k_hard = min(cfg.hard_neg, m)
+            k_hard = min(cfg.hard_neg, cfg.max_neg)
             hv = hard_vals[s + neg_local]
-            top_idx = np.argpartition(hv, m - k_hard)[m - k_hard:]
-            keep[s + neg_local[top_idx]] = True
+            part = np.argpartition(hv, m - k_hard)
+            keep[s + neg_local[part[m - k_hard:]]] = True
+            n_rand = max(0, cfg.max_neg - k_hard)
+            if n_rand > 0:
+                rem = part[:m - k_hard]
+                rand_sel = rem[rng.choice(len(rem), size=n_rand, replace=False)]
+                keep[s + neg_local[rand_sel]] = True
+        else:
+            chosen = neg_local[rng.choice(m, size=cfg.max_neg, replace=False)]
+            keep[s + chosen] = True
     return keep
 
 
@@ -504,12 +590,6 @@ def _lgb_params(
     if cfg.recipe == "factorized":
         params["interaction_constraints"] = interaction_constraints(feature_names, group_map, cfg.shape_block)
     return params
-
-
-def _apply_cat_enums(df: pl.DataFrame, enums: Mapping[str, pl.Enum]) -> pl.DataFrame:
-    if not enums:
-        return df
-    return df.with_columns(pl.col(c).cast(en, strict=False).alias(c) for c, en in enums.items() if c in df.columns)
 
 
 def _extract_feature_blocks(
@@ -557,8 +637,7 @@ def _extract_feature_blocks(
             block_keep = keep_rows[row_idx]
             block_aug_flag = np.repeat(aug_bag_mask[part_bags], ends[part_bags] - starts[part_bags])
 
-        block = _apply_cat_enums(block, enums)
-        m = build_features(block, schema)[0].to_numpy()
+        m = build_features(block, schema, cat_enums=enums)[0].to_numpy()
         xk = m[block_keep]
         x_orig[o_pos:o_pos + len(xk)] = xk
         o_pos += len(xk)
@@ -566,7 +645,7 @@ def _extract_feature_blocks(
         if block_aug_flag.any():
             aug_block = block.filter(pl.Series(block_aug_flag))
             aug_keep = block_keep[block_aug_flag]
-            ma = build_features(clear_np_truth(aug_block, schema), schema)[0].to_numpy()
+            ma = build_features(clear_np_truth(aug_block, schema), schema, cat_enums=enums)[0].to_numpy()
             xa = ma[aug_keep]
             x_aug[a_pos:a_pos + len(xa)] = xa
             a_pos += len(xa)
@@ -591,8 +670,7 @@ def _predict_full_bags(
         out_map = {r: np.empty(n, dtype=np.float64) for r in ladder}
         for b0, b1 in _bag_blocks(sizes):
             r0, r1 = int(starts[b0]), int(ends[b1 - 1])
-            block = _apply_cat_enums(df.slice(r0, r1 - r0), enums)
-            xb = build_features(block, schema)[0].to_numpy()
+            xb = build_features(df.slice(r0, r1 - r0), schema, cat_enums=enums)[0].to_numpy()
             preds = predict_ladder(booster, xb, ladder)
             for r in ladder:
                 out_map[r][r0:r1] = preds[r]
@@ -601,8 +679,7 @@ def _predict_full_bags(
     out = np.empty(n, dtype=np.float64)
     for b0, b1 in _bag_blocks(sizes):
         r0, r1 = int(starts[b0]), int(ends[b1 - 1])
-        block = _apply_cat_enums(df.slice(r0, r1 - r0), enums)
-        xb = build_features(block, schema)[0].to_numpy()
+        xb = build_features(df.slice(r0, r1 - r0), schema, cat_enums=enums)[0].to_numpy()
         out[r0:r1] = np.asarray(booster.predict(xb), dtype=np.float64)
     return out
 
@@ -627,10 +704,9 @@ def _build_train_dataset(
     if len(active_orig_bags) == 0:
         raise ValueError("no active training bags")
     raw_w = raw_bag_weights[active_orig_bags]
-    med = float(np.median(raw_w))
-    if med <= 0.0:
+    clipped = _clip_bag_weights(raw_w, cfg.max_weight_ratio)
+    if not (clipped > 0.0).any():
         raise ValueError("non-positive median bag weight")
-    clipped = np.clip(raw_w, med / cfg.max_weight_ratio, med * cfg.max_weight_ratio)
     w_by_bag = np.zeros(len(raw_bag_weights), dtype=np.float64)
     w_by_bag[active_orig_bags] = clipped
 
@@ -750,7 +826,7 @@ def fit_crossfit_lgb(
         raise ValueError("bag mol_id out of range for folds_df")
     bag_fold = fold_arr[bag_mol] if n_bags else np.zeros(0, dtype=np.int64)
 
-    is_true = work[schema.truth_col].cast(pl.Boolean).fill_null(False).to_numpy()
+    is_true = _propagated_truth(work, schema)
     labels = is_true.astype(np.int32)
     has_pos = np.logical_or.reduceat(is_true, starts) if n_rows else np.zeros(0, dtype=bool)
 
@@ -758,6 +834,8 @@ def fit_crossfit_lgb(
         raw_bag_weights = np.ones(n_bags, dtype=np.float64)
     else:
         raw_bag_weights = np.array([float(bag_weights.get(int(b), 0.0)) for b in ubags.tolist()], dtype=np.float64)
+        if n_bags and (not np.isfinite(raw_bag_weights).all() or (raw_bag_weights < 0.0).any()):
+            raise ValueError("bag_weights must be finite and non-negative")
 
     present_np = [c for c in schema.np_flag_cols if c in work.columns]
     if present_np and cfg.non_np_share > 0.0 and schema.np_clear_cols and n_rows:
@@ -771,7 +849,12 @@ def fit_crossfit_lgb(
     _, feature_names, group_map = build_features(work.head(0), schema)
     n_features = len(feature_names)
     cat_features = [c for c in schema.categorical_cols if c in feature_names]
-    string_cats = [c for c in schema.categorical_cols if work.schema[c] == pl.String]
+    text_cats = [c for c in schema.categorical_cols if work.schema[c] in (pl.String, pl.Categorical)]
+    enum_cats = {
+        c: list(work.schema[c].categories)
+        for c in schema.categorical_cols
+        if isinstance(work.schema[c], pl.Enum)
+    }
     params = _lgb_params(cfg, feature_names, group_map)
 
     keep_rows = _subsample_mask(work, schema, cfg, is_true, starts, ends)
@@ -783,6 +866,7 @@ def fit_crossfit_lgb(
     swap_ppm_scores = np.full(n_rows, np.nan, dtype=np.float64)
     fold_rounds: dict[int, int] = {}
     fold_temps: dict[int, float] = {}
+    fold_cat_categories: dict[int, dict[str, list[str]]] = {}
     boosters: dict[int, lgb.Booster] = {}
     inner_history: dict[int, dict[int, float]] = {}
     component_trained: dict[int, np.ndarray] = {}
@@ -792,7 +876,7 @@ def fit_crossfit_lgb(
     cached_orig_rows: np.ndarray | None = None
     cached_aug_rows: np.ndarray | None = None
 
-    if not string_cats:
+    if not text_cats:
         needed_train = np.zeros(n_bags, dtype=bool)
         for k in target_folds:
             fit_k = folds.fit_mask(fold_arr, buf_arr, (k,))
@@ -803,11 +887,17 @@ def fit_crossfit_lgb(
 
     max_rounds = max(cfg.rounds_ladder)
 
-    def _fit_subset_enums(bag_mask: np.ndarray) -> dict[str, pl.Enum]:
-        if not string_cats:
-            return {}
-        sub_df = work.filter(pl.Series(bag_mask[bag_idx]))
-        return {c: pl.Enum(sorted(sub_df[c].drop_nulls().unique().to_list())) for c in string_cats}
+    def _fit_subset_enums(bag_mask: np.ndarray) -> tuple[dict[str, pl.Enum], dict[str, list[str]]]:
+        if not text_cats:
+            return {}, {c: list(cats) for c, cats in enum_cats.items()}
+        sub_df = work.select(text_cats).filter(pl.Series(bag_mask[bag_idx]))
+        enums: dict[str, pl.Enum] = {}
+        cats_map: dict[str, list[str]] = {c: list(cats) for c, cats in enum_cats.items()}
+        for c in text_cats:
+            cats = sorted(sub_df[c].cast(pl.String).drop_nulls().unique().to_list())
+            enums[c] = pl.Enum(cats)
+            cats_map[c] = cats
+        return enums, cats_map
 
     def _subset_matrices(
         bag_mask: np.ndarray,
@@ -840,7 +930,7 @@ def fit_crossfit_lgb(
         if len(inner_val_bag_idx) == 0:
             raise ValueError(f"fold {k}: empty inner validation split for inner_val_fold={j}")
 
-        inner_enums = _fit_subset_enums(inner_train_bags)
+        inner_enums, _ = _fit_subset_enums(inner_train_bags)
         in_o_rows, in_x_o, in_a_rows, in_x_a = _subset_matrices(inner_train_bags, inner_enums)
         inner_ds = _build_train_dataset(
             in_x_o, in_o_rows, in_x_a, in_a_rows, labels, bag_idx, raw_bag_weights, np_truth_bag,
@@ -848,20 +938,27 @@ def fit_crossfit_lgb(
         )
         inner_booster = lgb.train(params, inner_ds, num_boost_round=max_rounds)
 
-        val_df, _, val_starts, val_ends = _gather_bag_slice(work, starts, ends, inner_val_bag_idx)
+        val_df, val_rows, val_starts, val_ends = _gather_bag_slice(work, starts, ends, inner_val_bag_idx)
         val_preds = _predict_full_bags(
             inner_booster, val_df, schema, val_starts, val_ends, inner_enums, rounds_ladder=cfg.rounds_ladder,
         )
         assert isinstance(val_preds, dict)
-        val_true = val_df[schema.truth_col].cast(pl.Boolean).fill_null(False).to_numpy()
+        val_true = is_true[val_rows]
         val_keys = val_df[schema.key_col].to_list() if schema.key_col in val_df.columns else None
+        if bag_weights is None:
+            val_w = np.ones(len(inner_val_bag_idx), dtype=np.float64)
+        else:
+            val_w = _clip_bag_weights(raw_bag_weights[inner_val_bag_idx], cfg.max_weight_ratio)
+            if float(val_w.sum()) <= 0.0:
+                raise ValueError(f"fold {k}: no positive bag_weights in inner validation split")
+        val_w_sum = float(val_w.sum())
 
         hist: dict[int, float] = {}
         for r in cfg.rounds_ladder:
             rr = grouped_rr(val_starts, val_true, val_preds[r], keys=val_keys)
-            hist[r] = float(np.nan_to_num(rr, nan=0.0).mean()) if len(rr) else 0.0
+            hist[r] = float(np.dot(np.nan_to_num(rr, nan=0.0), val_w) / val_w_sum) if len(rr) else 0.0
         best_r = max(cfg.rounds_ladder, key=lambda r: hist[r])
-        temp = _fit_temperature(val_preds[best_r], val_true, val_starts, val_ends)
+        temp = _fit_temperature(val_preds[best_r], val_true, val_starts, val_ends, keys=val_keys)
 
         inner_history[k] = hist
         fold_rounds[k] = best_r
@@ -870,7 +967,8 @@ def fit_crossfit_lgb(
         outer_train_bags = eligible_train & outer_fit_mol[bag_mol]
         if not outer_train_bags.any():
             raise ValueError(f"fold {k}: no active outer training bags")
-        outer_enums = _fit_subset_enums(outer_train_bags)
+        outer_enums, outer_cats = _fit_subset_enums(outer_train_bags)
+        fold_cat_categories[k] = outer_cats
         out_o_rows, out_x_o, out_a_rows, out_x_a = _subset_matrices(outer_train_bags, outer_enums)
         outer_ds = _build_train_dataset(
             out_x_o, out_o_rows, out_x_a, out_a_rows, labels, bag_idx, raw_bag_weights, np_truth_bag,
@@ -925,4 +1023,5 @@ def fit_crossfit_lgb(
         boosters=boosters,
         inner_history=inner_history,
         component_trained=component_trained,
+        fold_cat_categories=fold_cat_categories,
     )
