@@ -467,27 +467,30 @@ def make_static_shape(
     up = lambda x: max(64, -(-int(max(x, 1)) // 64) * 64)
     pk_scale = max(1.0, float(max_peaks_per_scan) / 128.0)
     if phase == 1:
-        mols = 128
-        rows = 32
-        frags = up(max(pair_budget // 2, 131_072))
+        b_scale = min(1.0, max(float(pair_budget) / 800_000.0, 0.25)) if pair_budget < 500_000 else 1.0
+        mols = max(32, int(round(128 * b_scale)))
+        rows = max(12, int(round(20 * b_scale)))
+        frags = up(min(max(pair_budget // 2, int(round(131_072 * b_scale))), int(round(311_296 * b_scale))))
         chunks = frags // chunk_len + rows
-        uspectra = 512
-        spectra = 512
-        upeaks = up(int(round(49_152 * pk_scale)))
-        peaks = up(int(round(49_152 * pk_scale)))
-        item_rows = up(max(pair_budget // 4, 131_072))
+        uspectra = max(64, int(round(448 * b_scale)))
+        spectra = max(64, int(round(448 * b_scale)))
+        upeaks = up(int(round(24_576 * pk_scale * b_scale)))
+        peaks = up(int(round(24_576 * pk_scale * b_scale)))
+        item_rows = up(min(max(pair_budget // 4, int(round(131_072 * b_scale))), int(round(196_608 * b_scale))))
+        pairs_cap = up(min(pair_budget, int(round(768_000 * b_scale))) + 1024)
     else:
         mols = 96
-        rows = 24
+        rows = 20
         frags = up(max(pair_budget // 2, 131_072))
         chunks = frags // chunk_len + rows
-        uspectra = 48
+        uspectra = 40
         spectra = 384
-        upeaks = up(int(round(6_144 * pk_scale)))
-        peaks = up(int(round(49_152 * min(pk_scale, 1.2))))
-        item_rows = up(max(pair_budget // 3, 196_608))
+        upeaks = up(int(round(4_096 * pk_scale)))
+        peaks = up(int(round(32_768 * min(pk_scale, 1.35))))
+        item_rows = up(min(max(pair_budget // 3, 196_608), 229_376))
+        pairs_cap = up(pair_budget + 1024)
     bonds = up(mols * 64)
-    formulas = up(frags // 2)
+    formulas = up(frags // 3)
     codes = up(mols * 2048)
     edges = up(int(math.ceil(peaks * edges_per_peak)))
     return RaggedShape(
@@ -505,7 +508,7 @@ def make_static_shape(
         upeaks=upeaks,
         spectra=spectra,
         item_rows=item_rows,
-        pairs=up(pair_budget + 1024),
+        pairs=pairs_cap,
         peaks=peaks,
         edges=edges,
         peak_feats=N_PEAK_FEATURES,
