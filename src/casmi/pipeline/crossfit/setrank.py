@@ -27,21 +27,32 @@ class SetRankConfig:
     n_slots: int = 8
     top_k: int = 128
     k_ens: int = 8
-    d_prior: int = 48
+    d_prior: int = 64
     d_prior_embed: int = 4
     dropout: float = 0.15
     prior_dropout: float = 0.20
-    prior_col_dropout: float = 0.15
+    prior_col_dropout: float = 0.08
     engine_dropout: float = 0.15
     rival_keep_min: float = 0.60
     withhold_prob: float = 0.10
     non_np_share: float = 0.22
     zp_loss_weight: float = 0.50
     prior_loss_weight: float = 0.15
-    mono_penalty: float = 0.5
+    mono_penalty: float = 0.15
     label_smoothing: float = 0.02
     use_tanimoto: bool = True
-    residual_prior: bool = False
+    residual_prior: bool = True
+    use_peaks: bool = False
+    n_peak_channels: int = 4
+    n_ref_peak_channels: int = 0
+    n_bag_peak_feats: int = 12
+    d_peak: int = 48
+    n_peak_heads: int = 4
+    loss_mode: str = "hybrid_mrr"
+    mrr_loss_weight: float = 1.0
+    ce_present_weight: float = 0.35
+    ce_absent_weight: float = 1.0
+    mrr_tau: float = 1.0
     lr: float = 1e-3
     weight_decay: float = 0.05
     prior_weight_decay: float = 0.03
@@ -82,6 +93,19 @@ class SetRankConfig:
             raise ValueError("lr must be positive and weight decays non-negative")
         if not (0.0 <= self.ema_decay < 1.0) or self.epochs < 1 or self.batch_size < 1 or self.grad_clip <= 0.0:
             raise ValueError("optimization schedule parameters out of range")
+        if self.n_peak_channels < 4 or self.n_ref_peak_channels < 0 or self.n_bag_peak_feats < 2:
+            raise ValueError("peak channel and bag peak feature counts out of range")
+        if self.d_peak < 1 or self.n_peak_heads < 1:
+            raise ValueError("d_peak and n_peak_heads must be positive")
+        if self.loss_mode not in ("ce", "hybrid_mrr"):
+            raise ValueError(f"loss_mode must be 'ce' or 'hybrid_mrr', got {self.loss_mode!r}")
+        if (
+            self.mrr_loss_weight < 0.0
+            or self.ce_present_weight < 0.0
+            or self.ce_absent_weight < 0.0
+            or self.mrr_tau <= 0.0
+        ):
+            raise ValueError("hybrid MRR loss parameters out of range")
 
 
 def _quantile_grid(n_bins: int) -> np.ndarray:
@@ -178,7 +202,7 @@ def _ple_buffers(
     n_features: int,
     n_bins: int,
     preprocessor: FeaturePreprocessor | None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     if preprocessor is not None:
         if not preprocessor.is_fitted:
             raise RuntimeError("preprocessor must be fitted")
@@ -195,10 +219,12 @@ def _ple_buffers(
         iqr = torch.ones(n_features, dtype=torch.float32)
         edges = torch.linspace(-2.0, 2.0, n_bins + 1, dtype=torch.float32).unsqueeze(0).expand(n_features, -1).clone()
     bin_lo = edges[:, :-1].contiguous()
-    widths = edges[:, 1:] - edges[:, :-1]
-    bin_active = widths > 1e-12
-    bin_inv_w = torch.where(bin_active, 1.0 / widths.clamp_min(1e-12), torch.zeros_like(widths))
-    return med, iqr, bin_lo, bin_inv_w, bin_active
+    bin_hi = edges[:, 1:].contiguous()
+    widths = bin_hi - bin_lo
+    bin_active = widths > 1e-6
+    bin_inv_w = torch.where(bin_active, 1.0 / widths.clamp_min(1e-4), torch.zeros_like(widths))
+    bin_hi_max = edges[:, -1].contiguous()
+    return med, iqr, bin_lo, bin_inv_w, bin_active, bin_hi_max
 
 
 def _encode_asinh_ple(
@@ -239,7 +265,7 @@ class HybridPLEEncoder(nn.Module):
         self.d_embed = d_embed
         self.n_bins = n_bins
         self.asinh_clip = asinh_clip
-        med, iqr, bin_lo, bin_inv_w, bin_active = _ple_buffers(n_features, n_bins, preprocessor)
+        med, iqr, bin_lo, bin_inv_w, bin_active, _ = _ple_buffers(n_features, n_bins, preprocessor)
         self.register_buffer("med", med)
         self.register_buffer("iqr", iqr)
         self.register_buffer("bin_lo", bin_lo)
@@ -262,7 +288,7 @@ class HybridPLEEncoder(nn.Module):
         nn.init.zeros_(self.film[-1].bias)
 
     def set_preprocessor(self, preprocessor: FeaturePreprocessor) -> None:
-        med, iqr, bin_lo, bin_inv_w, bin_active = _ple_buffers(self.n_features, self.n_bins, preprocessor)
+        med, iqr, bin_lo, bin_inv_w, bin_active, _ = _ple_buffers(self.n_features, self.n_bins, preprocessor)
         self.med.copy_(med.to(self.med.device))
         self.iqr.copy_(iqr.to(self.iqr.device))
         self.bin_lo.copy_(bin_lo.to(self.bin_lo.device))
@@ -289,15 +315,16 @@ class HybridPLEEncoder(nn.Module):
         return (1.0 + gamma) * h + beta
 
 
-def pairwise_tanimoto_gpu(
+def pairwise_structural_gpu(
     fp_bits: torch.Tensor,
     fp_pop: torch.Tensor | None = None,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if fp_bits.ndim != 3:
         raise ValueError(f"fp_bits must be 3D (B, K, W), got shape {tuple(fp_bits.shape)}")
     b, k = fp_bits.shape[:2]
     if k == 0:
-        return torch.zeros((b, 0, 0), device=fp_bits.device, dtype=torch.float32)
+        z = torch.zeros((b, 0, 0), device=fp_bits.device, dtype=torch.float32)
+        return z, z, z
     if fp_bits.dtype in (torch.int64, torch.uint64):
         u8 = fp_bits.contiguous().view(torch.uint8)
     elif fp_bits.dtype == torch.uint8:
@@ -310,11 +337,28 @@ def pairwise_tanimoto_gpu(
     with torch.autocast(device_type=fp_bits.device.type, enabled=False):
         bits = bits_u8.to(mat_dtype)
         inter = torch.bmm(bits, bits.transpose(1, 2)).float()
-        pop = bits.float().sum(dim=-1) if fp_pop is None else fp_pop.float()
-        union = (pop.unsqueeze(2) + pop.unsqueeze(1) - inter).clamp_min(1.0)
+        pop_raw = bits.float().sum(dim=-1) if fp_pop is None else fp_pop.float()
+        pop = pop_raw.clamp_min(1.0)
+        pop_i = pop.unsqueeze(2)
+        pop_j = pop.unsqueeze(1)
+        union = (pop_i + pop_j - inter).clamp_min(1.0)
         tan = (inter / union).clamp(0.0, 1.0)
+        cov_ij = (inter / pop_i).clamp(0.0, 1.0)
+        cov_ji = (inter / pop_j).clamp(0.0, 1.0)
+        cov_min = torch.minimum(cov_ij, cov_ji)
+        cov_max = torch.maximum(cov_ij, cov_ji)
         eye = torch.eye(k, device=tan.device, dtype=torch.bool).unsqueeze(0)
-        return tan.masked_fill(eye, 0.0)
+        tan = tan.masked_fill(eye, 0.0)
+        cov_min = cov_min.masked_fill(eye, 0.0)
+        cov_max = cov_max.masked_fill(eye, 0.0)
+        return tan, cov_min, cov_max
+
+
+def pairwise_tanimoto_gpu(
+    fp_bits: torch.Tensor,
+    fp_pop: torch.Tensor | None = None,
+) -> torch.Tensor:
+    return pairwise_structural_gpu(fp_bits, fp_pop)[0]
 
 
 def _centered_loo_consensus(
@@ -639,12 +683,13 @@ class PriorTower(nn.Module):
         self.monotone_prior_idx = mono
         self.monotone_all_idx = mono_all
 
-        med, iqr, bin_lo, bin_inv_w, bin_active = _ple_buffers(n_prior, n_bins, preprocessor)
+        med, iqr, bin_lo, bin_inv_w, bin_active, bin_hi_max = _ple_buffers(n_prior, n_bins, preprocessor)
         self.register_buffer("med", med)
         self.register_buffer("iqr", iqr)
         self.register_buffer("bin_lo", bin_lo)
         self.register_buffer("bin_inv_w", bin_inv_w)
         self.register_buffer("bin_active", bin_active)
+        self.register_buffer("bin_hi_max", bin_hi_max)
         self.register_buffer("mono_idx", torch.tensor(mono, dtype=torch.long))
         self.register_buffer("mono_all_idx", torch.tensor(mono_all, dtype=torch.long))
 
@@ -659,10 +704,10 @@ class PriorTower(nn.Module):
             self.register_parameter("miss_gam", None)
         self.gam_bias = nn.Parameter(torch.zeros(()))
 
-        self.ple_weight = nn.Parameter(torch.empty(n_prior, n_bins, d_embed))
+        self.ple_weight = nn.Parameter(torch.empty(n_prior, n_bins + 1, d_embed))
         self.ple_bias = nn.Parameter(torch.zeros(n_prior, d_embed))
         self.ple_miss_emb = nn.Parameter(torch.zeros(n_prior, d_embed))
-        nn.init.normal_(self.ple_weight, 0.0, 1.0 / math.sqrt(n_bins))
+        nn.init.normal_(self.ple_weight, 0.0, 1.0 / math.sqrt(n_bins + 1))
 
         self.in_proj = nn.Linear(n_prior * d_embed, d_prior)
         d_film = max(32, min(d_prior, n_prior * 2))
@@ -680,12 +725,13 @@ class PriorTower(nn.Module):
         self.out_head = TabMLinear(d_prior, 1, k_ens, zero_init=True)
 
     def set_preprocessor(self, preprocessor: FeaturePreprocessor) -> None:
-        med, iqr, bin_lo, bin_inv_w, bin_active = _ple_buffers(self.n_prior, self.n_bins, preprocessor)
+        med, iqr, bin_lo, bin_inv_w, bin_active, bin_hi_max = _ple_buffers(self.n_prior, self.n_bins, preprocessor)
         self.med.copy_(med.to(self.med.device))
         self.iqr.copy_(iqr.to(self.iqr.device))
         self.bin_lo.copy_(bin_lo.to(self.bin_lo.device))
         self.bin_inv_w.copy_(bin_inv_w.to(self.bin_inv_w.device))
         self.bin_active.copy_(bin_active.to(self.bin_active.device))
+        self.bin_hi_max.copy_(bin_hi_max.to(self.bin_hi_max.device))
 
     def _gam_from_encoded(
         self,
@@ -708,7 +754,7 @@ class PriorTower(nn.Module):
     def gam_forward(self, x_prior: torch.Tensor, m_prior: torch.Tensor) -> torch.Tensor:
         with torch.autocast(device_type=x_prior.device.type, enabled=False):
             asinh_s, ple, miss = _encode_asinh_ple(
-                x_prior, m_prior, self.med, self.iqr, self.bin_lo, self.bin_inv_w, self.bin_active
+                x_prior, m_prior, self.med, self.iqr, self.bin_lo, self.bin_inv_w, self.bin_active, asinh_clip=4.0
             )
             return self._gam_from_encoded(asinh_s, ple, miss).unsqueeze(1)
 
@@ -721,9 +767,11 @@ class PriorTower(nn.Module):
     ) -> torch.Tensor:
         with torch.autocast(device_type=x_prior.device.type, enabled=False):
             asinh_s, ple, miss = _encode_asinh_ple(
-                x_prior, m_prior, self.med, self.iqr, self.bin_lo, self.bin_inv_w, self.bin_active
+                x_prior, m_prior, self.med, self.iqr, self.bin_lo, self.bin_inv_w, self.bin_active, asinh_clip=4.0
             )
             gam = self._gam_from_encoded(asinh_s, ple, miss)
+            asinh_c = asinh_s.clamp(-4.0, 4.0)
+            feat = torch.cat([asinh_c.unsqueeze(-1), ple], dim=-1)
         b, n = x_prior.shape[:2]
         if apply_col_drop and self.training and self.col_dropout > 0.0:
             col_drop = torch.rand((b, 1, self.n_prior), device=x_prior.device) < self.col_dropout
@@ -734,7 +782,7 @@ class PriorTower(nn.Module):
             miss_eff = miss | col_drop
         else:
             miss_eff = miss
-        emb = torch.einsum("bnfk,fkd->bnfd", ple.to(self.ple_weight.dtype), self.ple_weight)
+        emb = torch.einsum("bnfk,fkd->bnfd", feat.to(self.ple_weight.dtype), self.ple_weight)
         emb = emb + self.ple_bias.to(emb.dtype)
         emb = torch.where(miss_eff.unsqueeze(-1), self.ple_miss_emb.to(emb.dtype), emb)
         h = self.in_proj(emb.reshape(b, n, self.n_prior * self.d_embed))
@@ -754,6 +802,7 @@ class PriorTower(nn.Module):
         base_logits: torch.Tensor | None,
         col_local_idx: int,
         delta: torch.Tensor,
+        x_max: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if not (0 <= col_local_idx < self.n_prior):
             raise ValueError(f"col_local_idx {col_local_idx} out of range [0, {self.n_prior})")
@@ -761,16 +810,24 @@ class PriorTower(nn.Module):
         with torch.autocast(device_type=x_prior.device.type, enabled=False):
             col_x = x_prior[:, :, col_local_idx].float()
             obs = valid.bool() & ~m_prior[:, :, col_local_idx].bool() & torch.isfinite(col_x)
-            step = delta.to(device=x_prior.device, dtype=torch.float32).clamp_min(0.0)
+            col_iqr = self.iqr[col_local_idx].float()
+            step = delta.to(device=x_prior.device, dtype=torch.float32).clamp_min(0.0) * col_iqr
+            if x_max is not None:
+                xm = x_max.to(device=x_prior.device, dtype=torch.float32)
+                upper = xm[col_local_idx] if (xm.ndim == 1 and xm.shape[0] == self.n_prior) else xm
+            else:
+                upper = self.bin_hi_max[col_local_idx].float()
+            eff_step = torch.minimum(step, (upper - col_x).clamp_min(0.0))
             x_hi = x_prior.float().clone()
-            x_hi[:, :, col_local_idx] = torch.where(obs, col_x + step, col_x)
+            x_hi[:, :, col_local_idx] = torch.where(obs, col_x + eff_step, col_x)
+            active = obs & (eff_step > 0.0)
         x_both = torch.cat([x_prior.float(), x_hi], dim=0)
         m_both = torch.cat([m_prior, m_prior], dim=0)
         both_logits = self.forward(x_both, m_both, apply_col_drop=False, apply_dropout=False)
         lo_logits, hi_logits = both_logits.chunk(2, dim=0)
         with torch.autocast(device_type=x_prior.device.type, enabled=False):
             pen = F.relu(lo_logits.float() - hi_logits.float())
-            mask = obs.unsqueeze(1).expand_as(pen)
+            mask = active.unsqueeze(1).expand_as(pen)
             denom = mask.float().sum().clamp_min(1.0)
             return (pen * mask.float()).sum() / denom
 
@@ -807,6 +864,219 @@ def _query_summary(
     log_nv = torch.log1p(n_val.float()).unsqueeze(1).expand(b, k_ens)
     log_nf = torch.log1p(n_formulas.float()).unsqueeze(1).expand(b, k_ens)
     return torch.stack([lse, s_max, gap, ent, log_nv, log_nf], dim=-1)
+
+
+def _within_formula_eng_contrast(
+    raw_eng_k: torch.Tensor,
+    eng_valid_k: torch.Tensor,
+    fid_k: torch.Tensor,
+    valid_k: torch.Tensor,
+    f_max: int,
+) -> torch.Tensor:
+    with torch.autocast(device_type=raw_eng_k.device.type, enabled=False):
+        b, k_sel, e = raw_eng_k.shape
+        raw_f = raw_eng_k.float()
+        eng_ok = valid_k.bool().unsqueeze(-1) & eng_valid_k.bool() & torch.isfinite(raw_f)
+        raw_safe = torch.where(eng_ok, raw_f, torch.zeros_like(raw_f))
+        fid_e = fid_k.clamp(0, f_max - 1).unsqueeze(-1).expand(b, k_sel, e)
+        wf_cnt_f = torch.zeros((b, f_max, e), device=raw_f.device, dtype=torch.float32)
+        wf_cnt_f.scatter_add_(1, fid_e, eng_ok.float())
+        wf_sum_f = torch.zeros((b, f_max, e), device=raw_f.device, dtype=torch.float32)
+        wf_sum_f.scatter_add_(1, fid_e, raw_safe)
+        wf_mean_f = wf_sum_f / wf_cnt_f.clamp_min(1.0)
+        neg_inf = torch.full((b, f_max, e), float("-inf"), device=raw_f.device, dtype=torch.float32)
+        raw_m = torch.where(eng_ok, raw_f, torch.tensor(float("-inf"), device=raw_f.device, dtype=torch.float32))
+        wf_max_f = neg_inf.scatter_reduce(1, fid_e, raw_m, reduce="amax", include_self=True)
+        wf_cnt = wf_cnt_f.gather(1, fid_e)
+        wf_mean = wf_mean_f.gather(1, fid_e)
+        wf_max = wf_max_f.gather(1, fid_e)
+        active = eng_ok & (wf_cnt > 1.5)
+        wf_gap = torch.where(active, raw_safe - wf_max, torch.zeros_like(raw_safe))
+        wf_diff = torch.where(active, raw_safe - wf_mean, torch.zeros_like(raw_safe))
+        return torch.cat([wf_gap, wf_diff], dim=-1)
+
+
+class PeakCompetitionBlock(nn.Module):
+    def __init__(
+        self,
+        d_model: int,
+        n_peak_channels: int = 4,
+        n_ref_peak_channels: int = 0,
+        n_bag_peak_feats: int = 12,
+        d_peak: int = 48,
+        n_peak_heads: int = 4,
+    ) -> None:
+        super().__init__()
+        if (
+            d_model < 1
+            or n_peak_channels < 4
+            or n_ref_peak_channels < 0
+            or n_bag_peak_feats < 2
+            or d_peak < 1
+            or n_peak_heads < 1
+        ):
+            raise ValueError("invalid PeakCompetitionBlock dimensions")
+        self.d_model = d_model
+        self.n_peak_channels = n_peak_channels
+        self.n_ref_peak_channels = n_ref_peak_channels
+        self.n_bag_peak_feats = n_bag_peak_feats
+        self.d_peak = d_peak
+        self.n_peak_heads = n_peak_heads
+
+        q_dim = (n_bag_peak_feats - 1) + 2
+        c_dim = (6 + n_peak_channels) + (n_ref_peak_channels + 1 if n_ref_peak_channels > 0 else 0)
+        f_in = c_dim + q_dim
+
+        self.peak_mlp = nn.Sequential(
+            nn.Linear(f_in, d_peak),
+            nn.SiLU(),
+            nn.Linear(d_peak, d_peak),
+        )
+        self.peak_attn_head = nn.Linear(q_dim, n_peak_heads)
+        self.out_norm = _RMSNorm((n_peak_heads + 2) * d_peak)
+        self.out_proj = nn.Linear((n_peak_heads + 2) * d_peak, d_model)
+        nn.init.zeros_(self.out_proj.weight)
+        nn.init.zeros_(self.out_proj.bias)
+
+    def forward(
+        self,
+        peak_cand: torch.Tensor,
+        peak_cand_valid: torch.Tensor,
+        bag_peak_feat: torch.Tensor,
+        valid: torch.Tensor,
+        same_formula: torch.Tensor,
+        ref_peak_cand: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        b, k, p, _ = peak_cand.shape
+        if k == 0 or p == 0:
+            return torch.zeros((b, k, self.d_model), device=peak_cand.device, dtype=self.out_proj.weight.dtype)
+
+        with torch.autocast(device_type=peak_cand.device.type, enabled=False):
+            cand_ok = valid.bool() & peak_cand_valid.bool()
+            pk_ok = bag_peak_feat[..., -1].float() > 0.5
+            cell_ok = cand_ok.unsqueeze(2) & pk_ok.unsqueeze(1)
+
+            pc = torch.nan_to_num(peak_cand.float(), nan=0.0, posinf=0.0, neginf=0.0)
+            ll = torch.where(cell_ok, pc[..., 0].clamp(-25.0, 10.0), torch.zeros_like(pc[..., 0]))
+            exp = torch.where(cell_ok, pc[..., 1], torch.zeros_like(pc[..., 1]))
+            llr = torch.where(cell_ok, pc[..., 2].clamp(-25.0, 25.0), torch.zeros_like(pc[..., 2]))
+            matched = torch.where(cell_ok, pc[..., 3], torch.zeros_like(pc[..., 3]))
+
+            bpf = torch.nan_to_num(bag_peak_feat.float(), nan=0.0, posinf=0.0, neginf=0.0)
+            bpf_ctx = torch.where(pk_ok.unsqueeze(-1), bpf[..., :-1], torch.zeros_like(bpf[..., :-1]))
+
+            eye = torch.eye(k, device=peak_cand.device, dtype=torch.bool).unsqueeze(0)
+            wf_m = (same_formula.bool() | eye) & cand_ok.unsqueeze(1) & cand_ok.unsqueeze(2)
+            wf_cnt = wf_m.sum(dim=-1)
+            has_wf = cand_ok & (wf_cnt > 1)
+            wf_cell_ok = has_wf.unsqueeze(-1) & pk_ok.unsqueeze(1)
+            wf_f = wf_m.float() / wf_cnt.clamp_min(1).unsqueeze(-1).float()
+
+            wf_means = torch.bmm(wf_f, torch.cat([ll, exp, ll * ll], dim=-1))
+            wf_mean_ll, wf_mean_exp, wf_mean_ll2 = wf_means.split(p, dim=-1)
+            wf_var_ll = (wf_mean_ll2 - wf_mean_ll * wf_mean_ll).clamp_min(0.0)
+            wf_std_ll = (wf_var_ll + 1e-6).sqrt()
+
+            idx = torch.arange(k, device=peak_cand.device, dtype=torch.int64).view(1, 1, k)
+            canon_gid = torch.where(wf_m, idx, k).amin(dim=-1).clamp(max=k - 1)
+
+            max_in_list = [ll, llr]
+            ref_clean: torch.Tensor | None = None
+            has_ref_in = self.n_ref_peak_channels > 0 and ref_peak_cand is not None
+            if has_ref_in:
+                assert ref_peak_cand is not None
+                rc = torch.nan_to_num(ref_peak_cand.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                ref_clean = torch.where(cell_ok.unsqueeze(-1), rc, torch.zeros_like(rc))
+                max_in_list.append(ref_clean[..., 0])
+
+            max_in = torch.cat(max_in_list, dim=-1)
+            max_m = torch.where(cand_ok.unsqueeze(-1), max_in, torch.tensor(float("-inf"), device=peak_cand.device, dtype=torch.float32))
+            neg_inf = torch.full_like(max_in, float("-inf"))
+            gid_exp = canon_gid.unsqueeze(-1).expand_as(max_in)
+            wf_max_all = neg_inf.scatter_reduce(1, gid_exp, max_m, reduce="amax", include_self=True).gather(1, gid_exp)
+            if has_ref_in:
+                wf_max_ll, wf_max_llr, wf_max_ref0 = wf_max_all.split(p, dim=-1)
+            else:
+                wf_max_ll, wf_max_llr = wf_max_all.split(p, dim=-1)
+                wf_max_ref0 = None
+
+            wf_gap_ll = torch.where(wf_cell_ok, ll - wf_max_ll, torch.zeros_like(ll))
+            wf_z_ll = torch.where(wf_cell_ok, ((ll - wf_mean_ll) / (wf_std_ll + 0.25)).clamp(-6.0, 6.0), torch.zeros_like(ll))
+            wf_uniq_exp = torch.where(wf_cell_ok, exp - wf_mean_exp, torch.zeros_like(exp))
+            wf_gap_llr = torch.where(wf_cell_ok, llr - wf_max_llr, torch.zeros_like(llr))
+
+            cand_ok_f = cand_ok.float().unsqueeze(-1)
+            bag_cnt = cand_ok.float().sum(dim=1, keepdim=True).clamp_min(1.0).unsqueeze(-1)
+            bag_mean_ll = (ll * cand_ok_f).sum(dim=1, keepdim=True) / bag_cnt
+            bag_std_ll = (((ll - bag_mean_ll).pow(2) * cand_ok_f).sum(dim=1, keepdim=True) / bag_cnt).clamp_min(0.0).sqrt()
+            bag_std_ll = torch.where(pk_ok.unsqueeze(1), bag_std_ll, torch.zeros_like(bag_std_ll))
+            has_any_cand = cand_ok.any(dim=1, keepdim=True).unsqueeze(-1)
+            bag_max_ll = ll.masked_fill(~cand_ok.unsqueeze(-1), -1e4).max(dim=1, keepdim=True).values
+            bag_max_ll = torch.where(has_any_cand, bag_max_ll, torch.zeros_like(bag_max_ll))
+            bag_gap_ll = torch.where(cell_ok, ll - bag_max_ll, torch.zeros_like(ll))
+            bag_mean_exp = (exp * cand_ok_f).sum(dim=1, keepdim=True) / bag_cnt
+            bag_uniq_exp = torch.where(cell_ok, exp - bag_mean_exp, torch.zeros_like(exp))
+            peak_rarity = 1.0 - ((matched * cand_ok_f).sum(dim=1, keepdim=True) / bag_cnt)
+            peak_rarity = torch.where(pk_ok.unsqueeze(1), peak_rarity, torch.zeros_like(peak_rarity))
+
+            cand_feats = torch.stack(
+                [
+                    ll / 10.0,
+                    exp,
+                    llr / 10.0,
+                    matched,
+                    wf_gap_ll / 5.0,
+                    wf_z_ll / 3.0,
+                    wf_uniq_exp,
+                    wf_gap_llr / 10.0,
+                    bag_gap_ll / 5.0,
+                    bag_uniq_exp,
+                ],
+                dim=-1,
+            )
+            if self.n_peak_channels > 4:
+                extra_pc = torch.where(
+                    cell_ok.unsqueeze(-1),
+                    pc[..., 4 : self.n_peak_channels],
+                    torch.zeros_like(pc[..., 4 : self.n_peak_channels]),
+                )
+                cand_feats = torch.cat([cand_feats, extra_pc], dim=-1)
+            if self.n_ref_peak_channels > 0:
+                if ref_clean is not None and wf_max_ref0 is not None:
+                    ref_wf_gap = torch.where(wf_cell_ok, ref_clean[..., 0] - wf_max_ref0, torch.zeros_like(ll))
+                else:
+                    ref_clean = torch.zeros((b, k, p, self.n_ref_peak_channels), device=peak_cand.device, dtype=torch.float32)
+                    ref_wf_gap = torch.zeros((b, k, p), device=peak_cand.device, dtype=torch.float32)
+                cand_feats = torch.cat([cand_feats, ref_clean, ref_wf_gap.unsqueeze(-1)], dim=-1)
+
+            q_ctx = torch.cat([bpf_ctx, (bag_std_ll / 5.0).transpose(1, 2), peak_rarity.transpose(1, 2)], dim=-1)
+            w_int_raw = torch.expm1(bpf[..., -2].clamp(min=0.0, max=20.0)).clamp_min(0.0) * pk_ok.float()
+            w_int = w_int_raw / w_int_raw.sum(dim=1, keepdim=True).clamp_min(1e-12)
+
+        in_dtype = self.peak_mlp[0].weight.dtype
+        q_ctx_in = q_ctx.to(in_dtype)
+        feat_kp = torch.cat([cand_feats.to(in_dtype), q_ctx_in.unsqueeze(1).expand(b, k, p, -1)], dim=-1)
+        h_kp = self.peak_mlp(feat_kp)
+        h_kp = h_kp * cell_ok.unsqueeze(-1).to(h_kp.dtype)
+
+        attn_logits = self.peak_attn_head(q_ctx_in).transpose(1, 2).float()
+        has_any_pk = pk_ok.any(dim=1, keepdim=True)
+        pk_mask = pk_ok.unsqueeze(1)
+        attn_logits_m = attn_logits.masked_fill(~pk_mask, float("-inf"))
+        attn_logits_safe = torch.where(has_any_pk.unsqueeze(1), attn_logits_m, torch.zeros_like(attn_logits_m))
+        w_attn = torch.softmax(attn_logits_safe, dim=-1)
+        w_attn = torch.where(pk_mask, w_attn, torch.zeros_like(w_attn)).to(h_kp.dtype)
+        attn_pool = torch.einsum("bhp,bkpd->bkhd", w_attn, h_kp).reshape(b, k, self.n_peak_heads * self.d_peak)
+
+        int_pool = torch.einsum("bp,bkpd->bkd", w_int.to(h_kp.dtype), h_kp)
+
+        cand_has_pk = cand_ok & has_any_pk
+        max_pool = h_kp.masked_fill(~cell_ok.unsqueeze(-1), -1e4).max(dim=2).values
+        max_pool = max_pool * cand_has_pk.unsqueeze(-1).to(max_pool.dtype)
+
+        pooled = torch.cat([attn_pool, int_pool, max_pool], dim=-1)
+        out = self.out_proj(self.out_norm(pooled))
+        return out * cand_ok.unsqueeze(-1).to(out.dtype)
 
 
 class FactorizedTabMSetRanker(nn.Module):
@@ -855,19 +1125,36 @@ class FactorizedTabMSetRanker(nn.Module):
                 use_tanimoto=self.cfg.use_tanimoto,
             )
             self.consensus_proj: nn.Linear | None = nn.Linear(2 * n_engines, d)
+            self.wf_eng_norm: nn.LayerNorm | None = nn.LayerNorm(2 * n_engines)
+            self.wf_eng_proj: nn.Linear | None = nn.Linear(2 * n_engines, d)
+            nn.init.zeros_(self.wf_eng_proj.weight)
+            nn.init.zeros_(self.wf_eng_proj.bias)
         else:
             self.tanimoto_consensus = None
             self.consensus_proj = None
+            self.wf_eng_norm = None
+            self.wf_eng_proj = None
+
+        if self.cfg.use_peaks:
+            self.peak_block: PeakCompetitionBlock | None = PeakCompetitionBlock(
+                d_model=d,
+                n_peak_channels=self.cfg.n_peak_channels,
+                n_ref_peak_channels=self.cfg.n_ref_peak_channels,
+                n_bag_peak_feats=self.cfg.n_bag_peak_feats,
+                d_peak=self.cfg.d_peak,
+                n_peak_heads=self.cfg.n_peak_heads,
+            )
+        else:
+            self.peak_block = None
 
         self.pair_w_formula = nn.Parameter(torch.zeros(self.cfg.n_heads))
         self.pair_w_key = nn.Parameter(torch.zeros(self.cfg.n_heads))
         self.pair_tan_mlp = nn.Sequential(
-            nn.Linear(1, 16),
+            nn.Linear(4, 16),
             nn.SiLU(),
-            nn.Linear(16, self.cfg.n_heads),
+            nn.Linear(16, self.cfg.n_heads, bias=False),
         )
         nn.init.zeros_(self.pair_tan_mlp[-1].weight)
-        nn.init.zeros_(self.pair_tan_mlp[-1].bias)
 
         self.isomer_blocks = nn.ModuleList(
             [_RMSNormTransformerBlock(d, self.cfg.n_heads, self.cfg.dropout) for _ in range(self.cfg.n_isomer_layers)]
@@ -931,6 +1218,27 @@ class FactorizedTabMSetRanker(nn.Module):
                 groups.append({"params": params, "weight_decay": wd})
         return groups
 
+    def _structural_pair_bias(
+        self,
+        tan_k: torch.Tensor,
+        same_formula_k: torch.Tensor,
+        valid_k: torch.Tensor,
+        cov_min_k: torch.Tensor | None = None,
+        cov_max_k: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        cov_min = tan_k if cov_min_k is None else cov_min_k
+        cov_max = tan_k if cov_max_k is None else cov_max_k
+        pair_feat = torch.stack([tan_k, cov_min, cov_max, same_formula_k.float()], dim=-1)
+        raw_b = self.pair_tan_mlp(pair_feat.to(self.pair_tan_mlp[0].weight.dtype)).permute(0, 3, 1, 2).float()
+        k_sel = tan_k.shape[1]
+        eye = torch.eye(k_sel, device=raw_b.device, dtype=torch.bool).unsqueeze(0)
+        valid_off = valid_k.bool().unsqueeze(1) & ~eye
+        off_mask = valid_off.unsqueeze(1)
+        off_cnt = off_mask.sum(dim=-1, keepdim=True).float().clamp_min(1.0)
+        off_mean = (raw_b * off_mask.float()).sum(dim=-1, keepdim=True) / off_cnt
+        centered = torch.where(off_mask, raw_b - off_mean, torch.zeros_like(raw_b))
+        return centered * valid_k.bool()[:, None, :, None].float()
+
     def forward_spectral(
         self,
         x_spec: torch.Tensor,
@@ -943,6 +1251,10 @@ class FactorizedTabMSetRanker(nn.Module):
         fp_bits: torch.Tensor | None = None,
         fp_pop: torch.Tensor | None = None,
         f_max: int | None = None,
+        peak_cand: torch.Tensor | None = None,
+        peak_cand_valid: torch.Tensor | None = None,
+        bag_peak_feat: torch.Tensor | None = None,
+        ref_peak_cand: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         b, n, _ = x_spec.shape
         k_ens = self.cfg.k_ens
@@ -1016,11 +1328,16 @@ class FactorizedTabMSetRanker(nn.Module):
             same_key_k = torch.zeros_like(same_formula_k)
 
         tan_k: torch.Tensor | None = None
+        cov_min_k: torch.Tensor | None = None
+        cov_max_k: torch.Tensor | None = None
         if self.cfg.use_tanimoto and fp_bits is not None:
             fp_k = fp_bits.gather(1, topk_idx.unsqueeze(-1).expand(b, k_sel, fp_bits.shape[-1]))
             pop_k = fp_pop.gather(1, topk_idx) if fp_pop is not None else None
-            tan_k = pairwise_tanimoto_gpu(fp_k, pop_k)
-            tan_k = tan_k * (valid_k.unsqueeze(2) & valid_k.unsqueeze(1)).float()
+            tan_k, cov_min_k, cov_max_k = pairwise_structural_gpu(fp_k, pop_k)
+            pair_valid_k = (valid_k.unsqueeze(2) & valid_k.unsqueeze(1)).float()
+            tan_k = tan_k * pair_valid_k
+            cov_min_k = cov_min_k * pair_valid_k
+            cov_max_k = cov_max_k * pair_valid_k
 
         if self.tanimoto_consensus is not None and self.consensus_proj is not None and raw_eng is not None:
             raw_eng_k = raw_eng.gather(1, topk_idx.unsqueeze(-1).expand(b, k_sel, raw_eng.shape[-1]))
@@ -1030,14 +1347,41 @@ class FactorizedTabMSetRanker(nn.Module):
                 eng_valid_k = eng_valid.gather(1, topk_idx.unsqueeze(-1).expand(b, k_sel, eng_valid.shape[-1]))
             cons = self.tanimoto_consensus(raw_eng_k, eng_valid_k, tan_k, valid_k, same_formula_k)
             h_k = h_k + self.consensus_proj(cons.to(self.consensus_proj.weight.dtype)).unsqueeze(1)
+            if self.wf_eng_norm is not None and self.wf_eng_proj is not None:
+                wf_feat = _within_formula_eng_contrast(raw_eng_k, eng_valid_k, fid_k, valid_k, f_max)
+                wf_h = self.wf_eng_proj(self.wf_eng_norm(wf_feat.to(self.wf_eng_proj.weight.dtype)))
+                h_k = h_k + (wf_h * valid_k.unsqueeze(-1).to(wf_h.dtype)).unsqueeze(1)
+
+        if self.peak_block is not None and peak_cand is not None and bag_peak_feat is not None:
+            p_len = peak_cand.shape[2]
+            c_pk = peak_cand.shape[3]
+            pk_idx = topk_idx[:, :, None, None].expand(b, k_sel, p_len, c_pk)
+            peak_cand_k = peak_cand.gather(1, pk_idx)
+            peak_cand_valid_k = valid_k if peak_cand_valid is None else peak_cand_valid.gather(1, topk_idx)
+            if ref_peak_cand is not None:
+                c_ref = ref_peak_cand.shape[3]
+                ref_idx = topk_idx[:, :, None, None].expand(b, k_sel, p_len, c_ref)
+                ref_peak_cand_k: torch.Tensor | None = ref_peak_cand.gather(1, ref_idx)
+            else:
+                ref_peak_cand_k = None
+            h_pk = self.peak_block(
+                peak_cand_k,
+                peak_cand_valid_k,
+                bag_peak_feat,
+                valid_k,
+                same_formula_k,
+                ref_peak_cand=ref_peak_cand_k,
+            )
+            h_k = h_k + h_pk.to(h_k.dtype).unsqueeze(1)
 
         attn_bias = (
             self.pair_w_formula.view(1, self.cfg.n_heads, 1, 1) * same_formula_k.unsqueeze(1).float()
             + self.pair_w_key.view(1, self.cfg.n_heads, 1, 1) * same_key_k.unsqueeze(1).float()
         )
         if tan_k is not None:
-            tan_b = self.pair_tan_mlp(tan_k.unsqueeze(-1).to(self.pair_tan_mlp[0].weight.dtype))
-            attn_bias = attn_bias + tan_b.permute(0, 3, 1, 2).float()
+            attn_bias = attn_bias + self._structural_pair_bias(
+                tan_k, same_formula_k, valid_k, cov_min_k=cov_min_k, cov_max_k=cov_max_k
+            )
         k_has_any = valid_k.any(dim=1, keepdim=True)
         key_ok = valid_k | ~k_has_any
         attn_bias = attn_bias.masked_fill(~key_ok[:, None, None, :], float("-inf"))
@@ -1068,6 +1412,10 @@ class FactorizedTabMSetRanker(nn.Module):
         fp_bits: torch.Tensor | None = None,
         fp_pop: torch.Tensor | None = None,
         f_max: int | None = None,
+        peak_cand: torch.Tensor | None = None,
+        peak_cand_valid: torch.Tensor | None = None,
+        bag_peak_feat: torch.Tensor | None = None,
+        ref_peak_cand: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         spec_logits, _, n_formulas = self.forward_spectral(
             x_spec=x_spec,
@@ -1080,6 +1428,10 @@ class FactorizedTabMSetRanker(nn.Module):
             fp_bits=fp_bits,
             fp_pop=fp_pop,
             f_max=f_max,
+            peak_cand=peak_cand,
+            peak_cand_valid=peak_cand_valid,
+            bag_peak_feat=bag_peak_feat,
+            ref_peak_cand=ref_peak_cand,
         )
         prior_logits = self.prior_tower(x_prior, m_prior).float()
         with torch.autocast(device_type=x_spec.device.type, enabled=False):
@@ -1101,6 +1453,40 @@ class FactorizedTabMSetRanker(nn.Module):
         }
 
 
+def _dedup_keys(
+    logits: torch.Tensor,
+    valid: torch.Tensor,
+    key_id: torch.Tensor,
+    is_true: torch.Tensor,
+    k_max: int | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+    b, k_ens, n = logits.shape
+    bk = b * k_ens
+    logits_f = logits.float()
+    val_b = valid.bool()
+    true_b = is_true.bool()
+
+    if k_max is None:
+        k_max = int(key_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
+    kid = key_id.clamp(0, k_max - 1)
+
+    key_cnt = torch.zeros((b, k_max), device=logits.device, dtype=torch.int64)
+    key_cnt.scatter_add_(1, kid, val_b.long())
+    key_valid = key_cnt > 0
+
+    key_true_cnt = torch.zeros((b, k_max), device=logits.device, dtype=torch.int64)
+    key_true_cnt.scatter_add_(1, kid, (val_b & true_b).long())
+    key_true = key_true_cnt > 0
+
+    logits_bk = logits_f.reshape(bk, n)
+    kid_bk = kid.unsqueeze(1).expand(b, k_ens, n).reshape(bk, n)
+    val_bk = val_b.unsqueeze(1).expand(b, k_ens, n).reshape(bk, n)
+    neg_inf = torch.full((bk, k_max), float("-inf"), device=logits.device, dtype=torch.float32)
+    logits_m = torch.where(val_bk, logits_bk, torch.tensor(float("-inf"), device=logits.device, dtype=torch.float32))
+    key_logits = neg_inf.scatter_reduce(1, kid_bk, logits_m, reduce="amax", include_self=True)
+    return key_logits, key_valid, key_true, k_max
+
+
 def key_listwise_loss(
     logits: torch.Tensor,
     null_logit: torch.Tensor,
@@ -1110,39 +1496,25 @@ def key_listwise_loss(
     sample_weight: torch.Tensor | None = None,
     label_smoothing: float = 0.0,
     k_max: int | None = None,
+    reduction: str = "mean",
 ) -> torch.Tensor:
     if not (0.0 <= label_smoothing < 1.0):
         raise ValueError(f"label_smoothing must be in [0, 1), got {label_smoothing}")
+    if reduction not in ("mean", "none"):
+        raise ValueError(f"reduction must be 'mean' or 'none', got {reduction!r}")
+    if logits.ndim == 2:
+        logits = logits.unsqueeze(1)
+    if null_logit.ndim == 1:
+        null_logit = null_logit.unsqueeze(1)
     with torch.autocast(device_type=logits.device.type, enabled=False):
-        b, k_ens, n = logits.shape
+        b, k_ens, _ = logits.shape
         bk = b * k_ens
-        logits_f = logits.float()
         null_f = null_logit.float()
-        val_b = valid.bool()
-        true_b = is_true.bool()
-
-        if k_max is None:
-            k_max = int(key_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
-        kid = key_id.clamp(0, k_max - 1)
-
-        key_cnt = torch.zeros((b, k_max), device=logits.device, dtype=torch.int64)
-        key_cnt.scatter_add_(1, kid, val_b.long())
-        key_valid = key_cnt > 0
-
-        key_true_cnt = torch.zeros((b, k_max), device=logits.device, dtype=torch.int64)
-        key_true_cnt.scatter_add_(1, kid, (val_b & true_b).long())
-        key_true = key_true_cnt > 0
-
-        logits_bk = logits_f.reshape(bk, n)
-        kid_bk = kid.unsqueeze(1).expand(b, k_ens, n).reshape(bk, n)
-        val_bk = val_b.unsqueeze(1).expand(b, k_ens, n).reshape(bk, n)
-        neg_inf = torch.full((bk, k_max), float("-inf"), device=logits.device, dtype=torch.float32)
-        logits_m = torch.where(val_bk, logits_bk, torch.tensor(float("-inf"), device=logits.device, dtype=torch.float32))
-        key_logits = neg_inf.scatter_reduce(1, kid_bk, logits_m, reduce="amax", include_self=True)
+        key_logits, key_valid, key_true, k_max_eff = _dedup_keys(logits, valid, key_id, is_true, k_max=k_max)
 
         all_logits = torch.cat([key_logits, null_f.reshape(bk, 1)], dim=1)
         all_valid = torch.cat([key_valid, torch.ones((b, 1), device=logits.device, dtype=torch.bool)], dim=1)
-        all_valid_bk = all_valid.unsqueeze(1).expand(b, k_ens, k_max + 1).reshape(bk, k_max + 1)
+        all_valid_bk = all_valid.unsqueeze(1).expand(b, k_ens, k_max_eff + 1).reshape(bk, k_max_eff + 1)
         all_logits_m = all_logits.masked_fill(~all_valid_bk, float("-inf"))
         log_probs = F.log_softmax(all_logits_m, dim=-1)
         safe_log_probs = torch.where(all_valid_bk, log_probs, torch.zeros_like(log_probs))
@@ -1157,13 +1529,18 @@ def key_listwise_loss(
         else:
             target = hard_target
 
-        target_bk = target.unsqueeze(1).expand(b, k_ens, k_max + 1).reshape(bk, k_max + 1)
+        target_bk = target.unsqueeze(1).expand(b, k_ens, k_max_eff + 1).reshape(bk, k_max_eff + 1)
         per_member_loss = -(target_bk * safe_log_probs).sum(dim=-1).reshape(b, k_ens)
         per_bag_loss = per_member_loss.mean(dim=1)
+        if reduction == "none":
+            return per_bag_loss
         if sample_weight is not None:
             w = sample_weight.float().clamp_min(0.0)
             return (per_bag_loss * w).sum() / w.sum().clamp_min(1e-12)
         return per_bag_loss.mean()
+
+
+listwise_key_ce_loss = key_listwise_loss
 
 
 def key_candidate_loss(
@@ -1177,34 +1554,15 @@ def key_candidate_loss(
 ) -> torch.Tensor:
     if not (0.0 <= label_smoothing < 1.0):
         raise ValueError(f"label_smoothing must be in [0, 1), got {label_smoothing}")
+    if logits.ndim == 2:
+        logits = logits.unsqueeze(1)
     with torch.autocast(device_type=logits.device.type, enabled=False):
-        b, k_ens, n = logits.shape
+        b, k_ens, _ = logits.shape
         bk = b * k_ens
-        logits_f = logits.float()
-        val_b = valid.bool()
-        true_b = is_true.bool()
-
-        if k_max is None:
-            k_max = int(key_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
-        kid = key_id.clamp(0, k_max - 1)
-
-        key_cnt = torch.zeros((b, k_max), device=logits.device, dtype=torch.int64)
-        key_cnt.scatter_add_(1, kid, val_b.long())
-        key_valid = key_cnt > 0
-
-        key_true_cnt = torch.zeros((b, k_max), device=logits.device, dtype=torch.int64)
-        key_true_cnt.scatter_add_(1, kid, (val_b & true_b).long())
-        key_true = key_true_cnt > 0
-
-        logits_bk = logits_f.reshape(bk, n)
-        kid_bk = kid.unsqueeze(1).expand(b, k_ens, n).reshape(bk, n)
-        val_bk = val_b.unsqueeze(1).expand(b, k_ens, n).reshape(bk, n)
-        neg_inf = torch.full((bk, k_max), float("-inf"), device=logits.device, dtype=torch.float32)
-        logits_m = torch.where(val_bk, logits_bk, torch.tensor(float("-inf"), device=logits.device, dtype=torch.float32))
-        key_logits = neg_inf.scatter_reduce(1, kid_bk, logits_m, reduce="amax", include_self=True)
+        key_logits, key_valid, key_true, k_max_eff = _dedup_keys(logits, valid, key_id, is_true, k_max=k_max)
 
         has_any_key = key_valid.any(dim=1)
-        key_valid_bk = key_valid.unsqueeze(1).expand(b, k_ens, k_max).reshape(bk, k_max)
+        key_valid_bk = key_valid.unsqueeze(1).expand(b, k_ens, k_max_eff).reshape(bk, k_max_eff)
         has_any_bk = has_any_key.unsqueeze(1).expand(b, k_ens).reshape(bk, 1)
         key_logits_m = key_logits.masked_fill(~key_valid_bk, float("-inf"))
         key_logits_safe = torch.where(has_any_bk, key_logits_m, torch.zeros_like(key_logits_m))
@@ -1221,7 +1579,7 @@ def key_candidate_loss(
         else:
             target = hard_target
 
-        target_bk = target.unsqueeze(1).expand(b, k_ens, k_max).reshape(bk, k_max)
+        target_bk = target.unsqueeze(1).expand(b, k_ens, k_max_eff).reshape(bk, k_max_eff)
         per_member_loss = -(target_bk * safe_log_probs).sum(dim=-1).reshape(b, k_ens)
         per_bag_loss = per_member_loss.mean(dim=1)
         w = has_true.float()
@@ -1229,3 +1587,119 @@ def key_candidate_loss(
             w = w * sample_weight.float().clamp_min(0.0)
             return (per_bag_loss * w).sum() / w.sum().clamp_min(1e-12)
         return (per_bag_loss * w).sum() / w.sum().clamp_min(1.0)
+
+
+def _rr_gain(r: torch.Tensor, max_rank: int) -> torch.Tensor:
+    rf = r.float().clamp_min(1.0)
+    return torch.where(r <= max_rank, 1.0 / rf, 0.02 / rf)
+
+
+def truncated_lambdarank_mrr_loss(
+    logits: torch.Tensor,
+    is_true: torch.Tensor,
+    key_id: torch.Tensor,
+    valid: torch.Tensor,
+    *,
+    max_rank: int = 25,
+    tau: float = 1.0,
+    sample_weight: torch.Tensor | None = None,
+    k_max: int | None = None,
+) -> torch.Tensor:
+    if max_rank < 1:
+        raise ValueError(f"max_rank must be >= 1, got {max_rank}")
+    if tau <= 0.0:
+        raise ValueError(f"tau must be > 0, got {tau}")
+    if logits.ndim == 2:
+        logits = logits.unsqueeze(1)
+    elif logits.ndim != 3:
+        raise ValueError(f"logits must be 2D or 3D, got shape {tuple(logits.shape)}")
+    with torch.autocast(device_type=logits.device.type, enabled=False):
+        b, k_ens, _ = logits.shape
+        bk = b * k_ens
+        key_logits, key_valid, key_true, k_max_eff = _dedup_keys(logits, valid, key_id, is_true, k_max=k_max)
+
+        key_valid_bk = key_valid.unsqueeze(1).expand(b, k_ens, k_max_eff).reshape(bk, k_max_eff)
+        key_true_bk = key_true.unsqueeze(1).expand(b, k_ens, k_max_eff).reshape(bk, k_max_eff)
+        key_logits_safe = torch.where(key_valid_bk, key_logits, torch.zeros_like(key_logits))
+        sort_scores = key_logits.detach().masked_fill(~key_valid_bk, float("-inf"))
+        order = torch.argsort(sort_scores, dim=-1, descending=True, stable=True)
+        rank_vals = torch.arange(1, k_max_eff + 1, device=logits.device, dtype=torch.long).unsqueeze(0).expand(bk, k_max_eff)
+        ranks = torch.empty_like(order)
+        ranks.scatter_(dim=-1, index=order, src=rank_vals)
+
+        pos_scores = key_logits.detach().masked_fill(~key_true_bk, float("-inf"))
+        pos_idx = pos_scores.argmax(dim=-1, keepdim=True)
+        s_pos = key_logits_safe.gather(1, pos_idx)
+        r_pos = ranks.gather(1, pos_idx)
+
+        neg = key_valid_bk & ~key_true_bk & ((ranks <= max_rank) | (ranks < r_pos))
+        r_lo = torch.minimum(r_pos, ranks)
+        r_hi = torch.maximum(r_pos, ranks)
+        delta_mrr = (_rr_gain(r_lo, max_rank) - _rr_gain(r_hi, max_rank)).abs()
+        neg_w = delta_mrr * neg.float()
+
+        diff = (s_pos - key_logits_safe) / float(tau)
+        pair_loss = F.softplus(-diff) * neg_w
+        norm = neg_w.sum(dim=-1).clamp_min(0.25)
+        per_member = (pair_loss.sum(dim=-1) / norm).reshape(b, k_ens)
+        per_bag = per_member.mean(dim=1)
+
+        has_true = key_true.any(dim=1)
+        w = has_true.float()
+        if sample_weight is not None:
+            w = w * sample_weight.float().clamp_min(0.0)
+            return (per_bag * w).sum() / w.sum().clamp_min(1e-12)
+        return (per_bag * w).sum() / w.sum().clamp_min(1.0)
+
+
+def hybrid_mrr_ce_loss(
+    logits: torch.Tensor,
+    null_logit: torch.Tensor,
+    is_true: torch.Tensor,
+    key_id: torch.Tensor,
+    valid: torch.Tensor,
+    *,
+    mrr_weight: float = 1.0,
+    ce_weight_present: float = 0.35,
+    ce_weight_absent: float = 1.0,
+    max_rank: int = 25,
+    tau: float = 1.0,
+    sample_weight: torch.Tensor | None = None,
+    label_smoothing: float = 0.0,
+    k_max: int | None = None,
+) -> torch.Tensor:
+    if logits.ndim == 2:
+        logits = logits.unsqueeze(1)
+    if null_logit.ndim == 1:
+        null_logit = null_logit.unsqueeze(1)
+    with torch.autocast(device_type=logits.device.type, enabled=False):
+        ce_per_bag = key_listwise_loss(
+            logits,
+            null_logit,
+            valid,
+            key_id,
+            is_true,
+            label_smoothing=label_smoothing,
+            k_max=k_max,
+            reduction="none",
+        )
+        has_true = (valid.bool() & is_true.bool()).any(dim=1)
+        ce_w = torch.where(has_true, float(ce_weight_present), float(ce_weight_absent))
+        if sample_weight is not None:
+            sw = sample_weight.float().clamp_min(0.0)
+            ce_loss = (ce_per_bag * ce_w * sw).sum() / sw.sum().clamp_min(1e-12)
+        else:
+            ce_loss = (ce_per_bag * ce_w).mean()
+        if mrr_weight > 0.0:
+            mrr_loss = truncated_lambdarank_mrr_loss(
+                logits,
+                is_true,
+                key_id,
+                valid,
+                max_rank=max_rank,
+                tau=tau,
+                sample_weight=sample_weight,
+                k_max=k_max,
+            )
+            return ce_loss + float(mrr_weight) * mrr_loss
+        return ce_loss
