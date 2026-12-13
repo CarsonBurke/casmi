@@ -41,6 +41,11 @@ class SetRankConfig:
     mono_penalty: float = 0.15
     label_smoothing: float = 0.02
     use_tanimoto: bool = True
+    use_substructure_consensus: bool = True
+    use_prior_set_context: bool = True
+    use_bayesian_fusion: bool = True
+    c3_prior_col_idx: int = -1
+    spec_asinh_clip: float = 8.0
     residual_prior: bool = True
     use_peaks: bool = False
     n_peak_channels: int = 4
@@ -50,7 +55,7 @@ class SetRankConfig:
     n_peak_heads: int = 4
     loss_mode: str = "hybrid_mrr"
     mrr_loss_weight: float = 1.0
-    ce_present_weight: float = 0.35
+    ce_present_weight: float = 0.50
     ce_absent_weight: float = 1.0
     mrr_tau: float = 1.0
     lr: float = 1e-3
@@ -106,6 +111,10 @@ class SetRankConfig:
             or self.mrr_tau <= 0.0
         ):
             raise ValueError("hybrid MRR loss parameters out of range")
+        if self.spec_asinh_clip <= 0.0:
+            raise ValueError("spec_asinh_clip must be positive")
+        if self.c3_prior_col_idx < -1:
+            raise ValueError("c3_prior_col_idx must be >= -1")
 
 
 def _quantile_grid(n_bins: int) -> np.ndarray:
@@ -315,27 +324,34 @@ class HybridPLEEncoder(nn.Module):
         return (1.0 + gamma) * h + beta
 
 
-def pairwise_structural_gpu(
-    fp_bits: torch.Tensor,
-    fp_pop: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def _unpack_fp_bits(fp_bits: torch.Tensor) -> torch.Tensor:
     if fp_bits.ndim != 3:
         raise ValueError(f"fp_bits must be 3D (B, K, W), got shape {tuple(fp_bits.shape)}")
     b, k = fp_bits.shape[:2]
-    if k == 0:
-        z = torch.zeros((b, 0, 0), device=fp_bits.device, dtype=torch.float32)
-        return z, z, z
     if fp_bits.dtype in (torch.int64, torch.uint64):
         u8 = fp_bits.contiguous().view(torch.uint8)
     elif fp_bits.dtype == torch.uint8:
         u8 = fp_bits
     else:
         raise TypeError(f"fp_bits dtype must be int64, uint64, or uint8, got {fp_bits.dtype}")
+    mat_dtype = torch.float16 if fp_bits.is_cuda else torch.float32
+    if k == 0:
+        return torch.zeros((b, 0, u8.shape[-1] * 8), device=fp_bits.device, dtype=mat_dtype)
     shifts = torch.arange(8, device=u8.device, dtype=torch.uint8)
     bits_u8 = ((u8.unsqueeze(-1) >> shifts) & 1).reshape(b, k, -1)
-    mat_dtype = torch.float16 if fp_bits.is_cuda else torch.float32
-    with torch.autocast(device_type=fp_bits.device.type, enabled=False):
-        bits = bits_u8.to(mat_dtype)
+    return bits_u8.to(mat_dtype)
+
+
+def _pairwise_structural_from_bits(
+    bits: torch.Tensor,
+    fp_pop: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    b, k = bits.shape[:2]
+    if k == 0:
+        z = torch.zeros((b, 0, 0), device=bits.device, dtype=torch.float32)
+        p = torch.zeros((b, 0), device=bits.device, dtype=torch.float32)
+        return z, z, z, p
+    with torch.autocast(device_type=bits.device.type, enabled=False):
         inter = torch.bmm(bits, bits.transpose(1, 2)).float()
         pop_raw = bits.float().sum(dim=-1) if fp_pop is None else fp_pop.float()
         pop = pop_raw.clamp_min(1.0)
@@ -351,7 +367,96 @@ def pairwise_structural_gpu(
         tan = tan.masked_fill(eye, 0.0)
         cov_min = cov_min.masked_fill(eye, 0.0)
         cov_max = cov_max.masked_fill(eye, 0.0)
-        return tan, cov_min, cov_max
+        return tan, cov_min, cov_max, pop
+
+
+def pairwise_structural_gpu(
+    fp_bits: torch.Tensor,
+    fp_pop: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    bits = _unpack_fp_bits(fp_bits)
+    tan, cov_min, cov_max, _ = _pairwise_structural_from_bits(bits, fp_pop)
+    return tan, cov_min, cov_max
+
+
+class CenteredSubstructureConsensus(nn.Module):
+    def __init__(self, init_tau: float = 1.0) -> None:
+        super().__init__()
+        if init_tau <= 0.0:
+            raise ValueError(f"init_tau must be positive, got {init_tau}")
+        self.log_tau_bag = nn.Parameter(torch.tensor(math.log(init_tau)))
+        self.log_tau_wf = nn.Parameter(torch.tensor(math.log(init_tau)))
+
+    def forward(
+        self,
+        bits_f: torch.Tensor,
+        pop: torch.Tensor,
+        u_f_k: torch.Tensor,
+        valid_k: torch.Tensor,
+        same_formula_k: torch.Tensor,
+    ) -> torch.Tensor:
+        b, k, _ = bits_f.shape
+        if k <= 1:
+            return torch.zeros((b, k, 6), device=bits_f.device, dtype=torch.float32)
+        with torch.autocast(device_type=bits_f.device.type, enabled=False):
+            val_b = valid_k.bool()
+            eye = torch.eye(k, device=bits_f.device, dtype=torch.bool).unsqueeze(0)
+            bag_loo_m = (~eye) & val_b.unsqueeze(1) & val_b.unsqueeze(2)
+            wf_loo_m = same_formula_k.bool() & bag_loo_m
+
+            bag_cnt = bag_loo_m.sum(dim=-1)
+            wf_cnt = wf_loo_m.sum(dim=-1)
+            has_bag = val_b & (bag_cnt > 0)
+            has_wf = val_b & (wf_cnt > 0)
+
+            u_det = torch.nan_to_num(u_f_k.detach().float(), nan=0.0, posinf=0.0, neginf=0.0)
+            tau_bag = torch.exp(self.log_tau_bag.float().clamp(-3.0, 3.0))
+            tau_wf = torch.exp(self.log_tau_wf.float().clamp(-3.0, 3.0))
+
+            bag_logits = (u_det / tau_bag).unsqueeze(1).expand(b, k, k).masked_fill(~bag_loo_m, float("-inf"))
+            w_bag = torch.softmax(torch.where(has_bag.unsqueeze(-1), bag_logits, torch.zeros_like(bag_logits)), dim=-1)
+            w_bag = torch.where(bag_loo_m, w_bag, torch.zeros_like(w_bag))
+            u_bag = bag_loo_m.float() / bag_cnt.clamp_min(1).unsqueeze(-1).float()
+
+            wf_logits = (u_det / tau_wf).unsqueeze(1).expand(b, k, k).masked_fill(~wf_loo_m, float("-inf"))
+            w_wf = torch.softmax(torch.where(has_wf.unsqueeze(-1), wf_logits, torch.zeros_like(wf_logits)), dim=-1)
+            w_wf = torch.where(wf_loo_m, w_wf, torch.zeros_like(w_wf))
+            u_wf = wf_loo_m.float() / wf_cnt.clamp_min(1).unsqueeze(-1).float()
+
+            mat_dtype = bits_f.dtype
+            w_all = torch.cat([w_bag, u_bag, w_wf, u_wf], dim=1).to(mat_dtype)
+            prof_all = torch.bmm(w_all, bits_f).float()
+            q_spec, q_unif, wf_spec, wf_unif = prof_all.split(k, dim=1)
+
+            bits32 = bits_f.float()
+            pop_s = pop.float().clamp_min(1.0)
+
+            d_bag_prec = (bits32 * (q_spec - q_unif)).sum(dim=-1) / pop_s
+            d_bag_rec = (
+                (bits32 * q_spec).sum(dim=-1) / q_spec.sum(dim=-1).clamp_min(1.0)
+                - (bits32 * q_unif).sum(dim=-1) / q_unif.sum(dim=-1).clamp_min(1.0)
+            )
+            d_bag_miss = ((1.0 - bits32) * (q_spec.pow(2) - q_unif.pow(2))).sum(dim=-1) / pop_s
+            d_wf_prec = (bits32 * (wf_spec - wf_unif)).sum(dim=-1) / pop_s
+            d_wf_rec = (
+                (bits32 * wf_spec).sum(dim=-1) / wf_spec.sum(dim=-1).clamp_min(1.0)
+                - (bits32 * wf_unif).sum(dim=-1) / wf_unif.sum(dim=-1).clamp_min(1.0)
+            )
+            d_wf_diff_sup = ((bits32 - wf_unif) * (q_spec - q_unif)).sum(dim=-1) / pop_s
+
+            bag_ok = has_bag.float()
+            wf_ok = has_wf.float()
+            return torch.stack(
+                [
+                    d_bag_prec * bag_ok,
+                    d_bag_rec * bag_ok,
+                    d_bag_miss * bag_ok,
+                    d_wf_prec * wf_ok,
+                    d_wf_rec * wf_ok,
+                    d_wf_diff_sup * wf_ok,
+                ],
+                dim=-1,
+            )
 
 
 def pairwise_tanimoto_gpu(
@@ -656,6 +761,7 @@ class PriorTower(nn.Module):
         d_embed: int = 4,
         col_dropout: float = 0.15,
         preprocessor: FeaturePreprocessor | None = None,
+        use_set_context: bool = True,
     ) -> None:
         super().__init__()
         if n_prior < 1:
@@ -682,6 +788,7 @@ class PriorTower(nn.Module):
         self.col_dropout = col_dropout
         self.monotone_prior_idx = mono
         self.monotone_all_idx = mono_all
+        self.use_set_context = use_set_context
 
         med, iqr, bin_lo, bin_inv_w, bin_active, bin_hi_max = _ple_buffers(n_prior, n_bins, preprocessor)
         self.register_buffer("med", med)
@@ -724,6 +831,15 @@ class PriorTower(nn.Module):
         self.out_norm = _RMSNorm(d_prior)
         self.out_head = TabMLinear(d_prior, 1, k_ens, zero_init=True)
 
+        if use_set_context:
+            self.ctx_norm: _RMSNorm | None = _RMSNorm(2 * d_prior)
+            self.ctx_proj: nn.Linear | None = nn.Linear(2 * d_prior, d_prior)
+            nn.init.zeros_(self.ctx_proj.weight)
+            nn.init.zeros_(self.ctx_proj.bias)
+        else:
+            self.ctx_norm = None
+            self.ctx_proj = None
+
     def set_preprocessor(self, preprocessor: FeaturePreprocessor) -> None:
         med, iqr, bin_lo, bin_inv_w, bin_active, bin_hi_max = _ple_buffers(self.n_prior, self.n_bins, preprocessor)
         self.med.copy_(med.to(self.med.device))
@@ -764,6 +880,9 @@ class PriorTower(nn.Module):
         m_prior: torch.Tensor,
         apply_col_drop: bool = True,
         apply_dropout: bool = True,
+        valid: torch.Tensor | None = None,
+        formula_id: torch.Tensor | None = None,
+        f_max: int | None = None,
     ) -> torch.Tensor:
         with torch.autocast(device_type=x_prior.device.type, enabled=False):
             asinh_s, ple, miss = _encode_asinh_ple(
@@ -788,6 +907,34 @@ class PriorTower(nn.Module):
         h = self.in_proj(emb.reshape(b, n, self.n_prior * self.d_embed))
         gamma, beta = self.film(miss_eff.to(h.dtype)).chunk(2, dim=-1)
         h = (1.0 + gamma) * h + beta
+        if self.use_set_context and self.ctx_norm is not None and self.ctx_proj is not None:
+            if valid is not None:
+                with torch.autocast(device_type=x_prior.device.type, enabled=False):
+                    val_b = valid.bool()
+                    val_f = val_b.float().unsqueeze(-1)
+                    hf = h.float()
+                    bag_cnt = val_f.sum(dim=1, keepdim=True).clamp_min(1.0)
+                    bag_mean_h = (hf * val_f).sum(dim=1, keepdim=True) / bag_cnt
+                    if formula_id is not None:
+                        if f_max is None:
+                            f_max_eff = int(formula_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
+                        else:
+                            f_max_eff = f_max
+                        fid = formula_id.clamp(0, f_max_eff - 1)
+                        f_cnt = torch.zeros((b, f_max_eff), device=h.device, dtype=torch.float32)
+                        f_cnt.scatter_add_(1, fid, val_b.float())
+                        fid_d = fid.unsqueeze(-1).expand(b, n, self.d_prior)
+                        f_sum = torch.zeros((b, f_max_eff, self.d_prior), device=h.device, dtype=torch.float32)
+                        f_sum.scatter_add_(1, fid_d, hf * val_f)
+                        wf_mean_f = f_sum / f_cnt.clamp_min(1.0).unsqueeze(-1)
+                        wf_mean_h = wf_mean_f.gather(1, fid_d)
+                    else:
+                        wf_mean_h = bag_mean_h
+                    ctx = torch.cat([hf - bag_mean_h, hf - wf_mean_h], dim=-1).to(h.dtype)
+                h = h + self.ctx_proj(self.ctx_norm(ctx)) * val_b.unsqueeze(-1).to(h.dtype)
+            else:
+                z_ctx = torch.zeros((b, n, 2 * self.d_prior), device=h.device, dtype=h.dtype)
+                h = h + self.ctx_proj(self.ctx_norm(z_ctx)) * 0.0
         h = h.unsqueeze(1).expand(b, self.k_ens, n, self.d_prior)
         h = self.block1(h, apply_dropout=apply_dropout)
         h = self.block2(h, apply_dropout=apply_dropout)
@@ -803,6 +950,8 @@ class PriorTower(nn.Module):
         col_local_idx: int,
         delta: torch.Tensor,
         x_max: torch.Tensor | None = None,
+        formula_id: torch.Tensor | None = None,
+        f_max: int | None = None,
     ) -> torch.Tensor:
         if not (0 <= col_local_idx < self.n_prior):
             raise ValueError(f"col_local_idx {col_local_idx} out of range [0, {self.n_prior})")
@@ -823,7 +972,17 @@ class PriorTower(nn.Module):
             active = obs & (eff_step > 0.0)
         x_both = torch.cat([x_prior.float(), x_hi], dim=0)
         m_both = torch.cat([m_prior, m_prior], dim=0)
-        both_logits = self.forward(x_both, m_both, apply_col_drop=False, apply_dropout=False)
+        v_both = torch.cat([valid, valid], dim=0)
+        f_both = torch.cat([formula_id, formula_id], dim=0) if formula_id is not None else None
+        both_logits = self.forward(
+            x_both,
+            m_both,
+            apply_col_drop=False,
+            apply_dropout=False,
+            valid=v_both,
+            formula_id=f_both,
+            f_max=f_max,
+        )
         lo_logits, hi_logits = both_logits.chunk(2, dim=0)
         with torch.autocast(device_type=x_prior.device.type, enabled=False):
             pen = F.relu(lo_logits.float() - hi_logits.float())
@@ -923,10 +1082,11 @@ class PeakCompetitionBlock(nn.Module):
         self.d_peak = d_peak
         self.n_peak_heads = n_peak_heads
 
-        q_dim = (n_bag_peak_feats - 1) + 2
-        c_dim = (6 + n_peak_channels) + (n_ref_peak_channels + 1 if n_ref_peak_channels > 0 else 0)
+        q_dim = (n_bag_peak_feats - 1) + 3
+        c_dim = (6 + n_peak_channels) + 4 + (n_ref_peak_channels + 1 if n_ref_peak_channels > 0 else 0)
         f_in = c_dim + q_dim
 
+        self.log_rival_tau = nn.Parameter(torch.tensor(0.0))
         self.peak_mlp = nn.Sequential(
             nn.Linear(f_in, d_peak),
             nn.SiLU(),
@@ -946,6 +1106,7 @@ class PeakCompetitionBlock(nn.Module):
         valid: torch.Tensor,
         same_formula: torch.Tensor,
         ref_peak_cand: torch.Tensor | None = None,
+        u_f_k: torch.Tensor | None = None,
     ) -> torch.Tensor:
         b, k, p, _ = peak_cand.shape
         if k == 0 or p == 0:
@@ -1019,6 +1180,63 @@ class PeakCompetitionBlock(nn.Module):
             peak_rarity = 1.0 - ((matched * cand_ok_f).sum(dim=1, keepdim=True) / bag_cnt)
             peak_rarity = torch.where(pk_ok.unsqueeze(1), peak_rarity, torch.zeros_like(peak_rarity))
 
+            if u_f_k is not None:
+                u_det = torch.nan_to_num(u_f_k.detach().float(), nan=0.0, posinf=0.0, neginf=0.0)
+                tau_r = torch.exp(self.log_rival_tau.float().clamp(-2.0, 3.0))
+                scaled = u_det / tau_r
+
+                wf_loo_m = same_formula.bool() & (~eye) & cand_ok.unsqueeze(1) & cand_ok.unsqueeze(2)
+                wf_loo_cnt = wf_loo_m.sum(dim=-1)
+                has_wf_rival = cand_ok & (wf_loo_cnt > 0)
+                wf_r_logits = scaled.unsqueeze(1).expand(b, k, k).masked_fill(~wf_loo_m, float("-inf"))
+                w_wf_r = torch.softmax(
+                    torch.where(has_wf_rival.unsqueeze(-1), wf_r_logits, torch.zeros_like(wf_r_logits)),
+                    dim=-1,
+                )
+                w_wf_r = torch.where(wf_loo_m, w_wf_r, torch.zeros_like(w_wf_r))
+
+                bag_loo_m = (~eye) & cand_ok.unsqueeze(1) & cand_ok.unsqueeze(2)
+                bag_loo_cnt = bag_loo_m.sum(dim=-1)
+                has_bag_rival = cand_ok & (bag_loo_cnt > 0)
+                bag_r_logits = scaled.unsqueeze(1).expand(b, k, k).masked_fill(~bag_loo_m, float("-inf"))
+                w_bag_r = torch.softmax(
+                    torch.where(has_bag_rival.unsqueeze(-1), bag_r_logits, torch.zeros_like(bag_r_logits)),
+                    dim=-1,
+                )
+                w_bag_r = torch.where(bag_loo_m, w_bag_r, torch.zeros_like(w_bag_r))
+
+                wf_r_means = torch.bmm(w_wf_r, torch.cat([ll, exp, llr], dim=-1))
+                wf_r_ll, wf_r_exp, wf_r_llr = wf_r_means.split(p, dim=-1)
+                wf_r_cell = has_wf_rival.unsqueeze(-1) & pk_ok.unsqueeze(1)
+                wf_rival_gap_ll = torch.where(wf_r_cell, ll - wf_r_ll, torch.zeros_like(ll))
+                wf_rival_uniq_exp = torch.where(wf_r_cell, exp - wf_r_exp, torch.zeros_like(exp))
+                wf_rival_gap_llr = torch.where(wf_r_cell, llr - wf_r_llr, torch.zeros_like(llr))
+
+                bag_r_ll = torch.bmm(w_bag_r, ll)
+                bag_r_cell = has_bag_rival.unsqueeze(-1) & pk_ok.unsqueeze(1)
+                bag_rival_gap_ll = torch.where(bag_r_cell, ll - bag_r_ll, torch.zeros_like(ll))
+
+                has_any_c = cand_ok.any(dim=1, keepdim=True)
+                top_logits = scaled.masked_fill(~cand_ok, float("-inf"))
+                w_top = torch.softmax(torch.where(has_any_c, top_logits, torch.zeros_like(top_logits)), dim=-1)
+                w_top = torch.where(cand_ok, w_top, torch.zeros_like(w_top))
+                top_mean_ll = (w_top.unsqueeze(-1) * ll).sum(dim=1, keepdim=True)
+                top_var_ll = (w_top.unsqueeze(-1) * (ll - top_mean_ll).pow(2)).sum(dim=1, keepdim=True)
+                top_std_ll = torch.where(
+                    pk_ok.unsqueeze(1) & (top_var_ll > 1e-12),
+                    top_var_ll.clamp_min(1e-12).sqrt(),
+                    torch.zeros_like(top_var_ll),
+                )
+            else:
+                z_rival = torch.zeros_like(ll)
+                wf_rival_gap_ll = z_rival
+                wf_rival_uniq_exp = z_rival
+                wf_rival_gap_llr = z_rival
+                bag_rival_gap_ll = z_rival
+                top_std_ll = torch.zeros((b, 1, p), device=peak_cand.device, dtype=torch.float32) + (
+                    0.0 * self.log_rival_tau.float()
+                )
+
             cand_feats = torch.stack(
                 [
                     ll / 10.0,
@@ -1031,6 +1249,10 @@ class PeakCompetitionBlock(nn.Module):
                     wf_gap_llr / 10.0,
                     bag_gap_ll / 5.0,
                     bag_uniq_exp,
+                    wf_rival_gap_ll / 5.0,
+                    wf_rival_uniq_exp,
+                    wf_rival_gap_llr / 10.0,
+                    bag_rival_gap_ll / 5.0,
                 ],
                 dim=-1,
             )
@@ -1049,7 +1271,15 @@ class PeakCompetitionBlock(nn.Module):
                     ref_wf_gap = torch.zeros((b, k, p), device=peak_cand.device, dtype=torch.float32)
                 cand_feats = torch.cat([cand_feats, ref_clean, ref_wf_gap.unsqueeze(-1)], dim=-1)
 
-            q_ctx = torch.cat([bpf_ctx, (bag_std_ll / 5.0).transpose(1, 2), peak_rarity.transpose(1, 2)], dim=-1)
+            q_ctx = torch.cat(
+                [
+                    bpf_ctx,
+                    (bag_std_ll / 5.0).transpose(1, 2),
+                    peak_rarity.transpose(1, 2),
+                    (top_std_ll / 5.0).transpose(1, 2),
+                ],
+                dim=-1,
+            )
             w_int_raw = torch.expm1(bpf[..., -2].clamp(min=0.0, max=20.0)).clamp_min(0.0) * pk_ok.float()
             w_int = w_int_raw / w_int_raw.sum(dim=1, keepdim=True).clamp_min(1e-12)
 
@@ -1079,6 +1309,188 @@ class PeakCompetitionBlock(nn.Module):
         return out * cand_ok.unsqueeze(-1).to(out.dtype)
 
 
+class BayesianFusionHead(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self._softplus_inv_1 = float(math.log(math.expm1(1.0)))
+        self.log_tau_s = nn.Parameter(torch.tensor(0.0))
+        self.gate_mlp = nn.Sequential(
+            nn.Linear(8, 24),
+            nn.SiLU(),
+            nn.Linear(24, 1),
+        )
+        nn.init.zeros_(self.gate_mlp[-1].weight)
+        nn.init.zeros_(self.gate_mlp[-1].bias)
+        self.c3_mlp = nn.Sequential(
+            nn.Linear(3, 16),
+            nn.SiLU(),
+            nn.Linear(16, 1),
+        )
+        nn.init.zeros_(self.c3_mlp[-1].weight)
+        nn.init.zeros_(self.c3_mlp[-1].bias)
+
+    def compute_features(
+        self,
+        spec_logits: torch.Tensor,
+        prior_logits: torch.Tensor,
+        valid: torch.Tensor,
+        formula_id: torch.Tensor,
+        f_max: int | None = None,
+        is_c3: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        with torch.autocast(device_type=spec_logits.device.type, enabled=False):
+            b, _, n = spec_logits.shape
+            val_b = valid.bool()
+            val_f = val_b.float()
+            n_valid = val_f.sum(dim=1, keepdim=True)
+            has_any = val_b.any(dim=1, keepdim=True)
+
+            s = torch.nan_to_num(spec_logits.mean(dim=1).detach().float(), nan=0.0, posinf=0.0, neginf=0.0)
+            p = torch.nan_to_num(prior_logits.mean(dim=1).detach().float(), nan=0.0, posinf=0.0, neginf=0.0)
+            neg_inf = torch.tensor(float("-inf"), device=s.device, dtype=torch.float32)
+            s_m = torch.where(val_b, s, neg_inf)
+
+            s_max_raw = s_m.max(dim=1, keepdim=True).values
+            s_max = torch.where(has_any, s_max_raw, torch.zeros_like(s_max_raw))
+            s_gap = torch.where(val_b, (s - s_max).clamp(-20.0, 0.0) / 5.0, torch.zeros_like(s))
+
+            if f_max is None:
+                f_max_eff = int(formula_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
+            else:
+                f_max_eff = f_max
+            fid = formula_id.clamp(0, f_max_eff - 1)
+            wf_buf = torch.full((b, f_max_eff), float("-inf"), device=s.device, dtype=torch.float32)
+            wf_max_f = wf_buf.scatter_reduce(1, fid, s_m, reduce="amax", include_self=True)
+            s_wf_max = wf_max_f.gather(1, fid)
+            s_wf_ok = val_b & torch.isfinite(s_wf_max)
+            s_wf_gap = torch.where(s_wf_ok, (s - s_wf_max).clamp(-20.0, 0.0) / 5.0, torch.zeros_like(s))
+
+            tau_s = torch.exp(self.log_tau_s.float().clamp(-2.0, 3.0))
+            s_scaled = (s / tau_s).masked_fill(~val_b, float("-inf"))
+            s_prob = torch.softmax(torch.where(has_any, s_scaled, torch.zeros_like(s_scaled)), dim=-1)
+            s_prob = torch.where(val_b, s_prob, torch.zeros_like(s_prob))
+
+            if n >= 2:
+                top2 = torch.topk(s_m, k=2, dim=-1).values
+                top2_safe = torch.where(torch.isfinite(top2), top2, torch.zeros_like(top2))
+                margin12 = torch.where(
+                    n_valid >= 2.0,
+                    (top2_safe[:, 0:1] - top2_safe[:, 1:2]).clamp(0.0, 15.0) / 5.0,
+                    torch.zeros_like(n_valid),
+                )
+            else:
+                margin12 = torch.zeros_like(n_valid)
+            s_margin12 = margin12.expand(b, n) * val_f
+
+            ent = -(s_prob * torch.log(s_prob + 1e-8)).sum(dim=1, keepdim=True)
+            denom_ent = torch.log(n_valid.clamp_min(2.0))
+            s_ent_norm = (
+                torch.where(n_valid >= 2.0, (ent / denom_ent).clamp(0.0, 1.0), torch.zeros_like(ent)).expand(b, n)
+                * val_f
+            )
+
+            p_safe = torch.where(val_b, p.clamp(-20.0, 20.0), torch.zeros_like(p))
+            p64 = p_safe.double()
+            w64 = s_prob.double()
+            rem_w = (1.0 - w64).clamp_min(0.0)
+            has_loo = val_b & (n_valid > 1.5) & (rem_w > 1e-4)
+            tot_wp = (w64 * p64).sum(dim=1, keepdim=True)
+            tot_p = p64.sum(dim=1, keepdim=True)
+            loo_spec_p = (tot_wp - w64 * p64) / rem_w.clamp_min(1e-4)
+            loo_unif_p = (tot_p - p64) / (n_valid.double() - 1.0).clamp_min(1.0)
+            loo_spec_prior = torch.where(
+                has_loo,
+                (loo_spec_p - loo_unif_p).float().clamp(-8.0, 8.0) / 3.0,
+                torch.zeros_like(p),
+            )
+
+            if is_c3 is not None:
+                c3_f = torch.nan_to_num(is_c3.float(), nan=0.0, posinf=0.0, neginf=0.0)
+                is_c3_b = val_b & (c3_f >= 0.5)
+                is_db_b = val_b & (c3_f < 0.5)
+                is_c3_f = is_c3_b.float()
+                has_both = is_db_b.any(dim=1, keepdim=True) & is_c3_b.any(dim=1, keepdim=True)
+                max_db_s = torch.where(is_db_b, s, neg_inf).max(dim=1, keepdim=True).values
+                max_c3_s = torch.where(is_c3_b, s, neg_inf).max(dim=1, keepdim=True).values
+                db_c3_raw = torch.where(
+                    has_both,
+                    (max_db_s - max_c3_s).clamp(-15.0, 15.0) / 5.0,
+                    torch.zeros_like(max_db_s),
+                )
+                db_c3_gap = db_c3_raw.expand(b, n) * val_f
+            else:
+                is_c3_f = torch.zeros_like(s)
+                db_c3_gap = torch.zeros_like(s)
+
+            return torch.stack(
+                [s_gap, s_wf_gap, s_prob, s_margin12, s_ent_norm, loo_spec_prior, db_c3_gap, is_c3_f],
+                dim=-1,
+            )
+
+    def forward_with_gate(
+        self,
+        spec_logits: torch.Tensor,
+        prior_logits: torch.Tensor,
+        valid: torch.Tensor,
+        formula_id: torch.Tensor,
+        f_max: int | None = None,
+        is_c3: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        with torch.autocast(device_type=spec_logits.device.type, enabled=False):
+            feats = self.compute_features(
+                spec_logits,
+                prior_logits,
+                valid,
+                formula_id,
+                f_max=f_max,
+                is_c3=is_c3,
+            )
+            gate_dtype = self.gate_mlp[0].weight.dtype
+            gate_raw = self.gate_mlp(feats.to(gate_dtype)).squeeze(-1).float()
+            gate = F.softplus(self._softplus_inv_1 + gate_raw.clamp(-4.0, 4.0))
+            c3_in = torch.stack([feats[..., 0], feats[..., 1], feats[..., 6]], dim=-1)
+            c3_dtype = self.c3_mlp[0].weight.dtype
+            c3_adj = self.c3_mlp(c3_in.to(c3_dtype)).squeeze(-1).float() * feats[..., 7]
+            fused = spec_logits.float() + gate.unsqueeze(1) * prior_logits.float() + c3_adj.unsqueeze(1)
+            return fused, gate
+
+    def forward(
+        self,
+        spec_logits: torch.Tensor,
+        prior_logits: torch.Tensor,
+        valid: torch.Tensor,
+        formula_id: torch.Tensor,
+        f_max: int | None = None,
+        is_c3: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return self.forward_with_gate(
+            spec_logits,
+            prior_logits,
+            valid,
+            formula_id,
+            f_max=f_max,
+            is_c3=is_c3,
+        )[0]
+
+    def fuse_detached(
+        self,
+        spec_logits: torch.Tensor,
+        prior_logits: torch.Tensor,
+        valid: torch.Tensor,
+        formula_id: torch.Tensor,
+        f_max: int | None = None,
+        is_c3: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return self.forward(
+            spec_logits.detach(),
+            prior_logits,
+            valid,
+            formula_id,
+            f_max=f_max,
+            is_c3=is_c3,
+        )
+
+
 class FactorizedTabMSetRanker(nn.Module):
     def __init__(
         self,
@@ -1105,6 +1517,7 @@ class FactorizedTabMSetRanker(nn.Module):
             d_embed=self.cfg.d_embed,
             n_bins=self.cfg.n_bins,
             preprocessor=spec_preprocessor,
+            asinh_clip=self.cfg.spec_asinh_clip,
         )
         self.tier0_ffn1 = _TabMSwiGLUBlock(d, k_ens, self.cfg.dropout)
         self.tier0_isab = _InducedSetSummary(d, self.cfg.n_heads, self.cfg.n_slots, k_ens, self.cfg.dropout)
@@ -1134,6 +1547,17 @@ class FactorizedTabMSetRanker(nn.Module):
             self.consensus_proj = None
             self.wf_eng_norm = None
             self.wf_eng_proj = None
+
+        if self.cfg.use_tanimoto and self.cfg.use_substructure_consensus:
+            self.substruct_consensus: CenteredSubstructureConsensus | None = CenteredSubstructureConsensus()
+            self.substruct_norm: nn.LayerNorm | None = nn.LayerNorm(6)
+            self.substruct_proj: nn.Linear | None = nn.Linear(6, d)
+            nn.init.zeros_(self.substruct_proj.weight)
+            nn.init.zeros_(self.substruct_proj.bias)
+        else:
+            self.substruct_consensus = None
+            self.substruct_norm = None
+            self.substruct_proj = None
 
         if self.cfg.use_peaks:
             self.peak_block: PeakCompetitionBlock | None = PeakCompetitionBlock(
@@ -1173,6 +1597,10 @@ class FactorizedTabMSetRanker(nn.Module):
             k_ens=k_ens,
             d_embed=self.cfg.d_prior_embed,
             col_dropout=self.cfg.prior_col_dropout,
+            use_set_context=self.cfg.use_prior_set_context,
+        )
+        self.fusion_head: BayesianFusionHead | None = (
+            BayesianFusionHead() if self.cfg.use_bayesian_fusion else None
         )
         self.log_prior_aux_scale = nn.Parameter(torch.tensor(1.5))
 
@@ -1190,11 +1618,14 @@ class FactorizedTabMSetRanker(nn.Module):
     def parameter_groups(self) -> list[dict[str, Any]]:
         prior_ids = {id(p) for p in self.prior_tower.parameters()}
         prior_ids.add(id(self.log_prior_aux_scale))
+        if self.fusion_head is not None:
+            prior_ids.update(id(p) for p in self.fusion_head.parameters())
         no_decay_ids: set[int] = set()
         for p_opt in (
             self.prior_tower.w_mono,
             self.prior_tower.w_mono_tail,
             self.log_prior_aux_scale,
+            self.fusion_head.log_tau_s if self.fusion_head is not None else None,
         ):
             if p_opt is not None:
                 no_decay_ids.add(id(p_opt))
@@ -1330,14 +1761,28 @@ class FactorizedTabMSetRanker(nn.Module):
         tan_k: torch.Tensor | None = None
         cov_min_k: torch.Tensor | None = None
         cov_max_k: torch.Tensor | None = None
+        bits_k: torch.Tensor | None = None
+        pop_k_eff: torch.Tensor | None = None
         if self.cfg.use_tanimoto and fp_bits is not None:
             fp_k = fp_bits.gather(1, topk_idx.unsqueeze(-1).expand(b, k_sel, fp_bits.shape[-1]))
             pop_k = fp_pop.gather(1, topk_idx) if fp_pop is not None else None
-            tan_k, cov_min_k, cov_max_k = pairwise_structural_gpu(fp_k, pop_k)
+            bits_k = _unpack_fp_bits(fp_k)
+            tan_k, cov_min_k, cov_max_k, pop_k_eff = _pairwise_structural_from_bits(bits_k, pop_k)
             pair_valid_k = (valid_k.unsqueeze(2) & valid_k.unsqueeze(1)).float()
             tan_k = tan_k * pair_valid_k
             cov_min_k = cov_min_k * pair_valid_k
             cov_max_k = cov_max_k * pair_valid_k
+
+        if (
+            self.substruct_consensus is not None
+            and self.substruct_norm is not None
+            and self.substruct_proj is not None
+            and bits_k is not None
+            and pop_k_eff is not None
+        ):
+            sub_feat = self.substruct_consensus(bits_k, pop_k_eff, u_f_k.mean(dim=1), valid_k, same_formula_k)
+            sub_h = self.substruct_proj(self.substruct_norm(sub_feat.to(self.substruct_proj.weight.dtype)))
+            h_k = h_k + (sub_h * valid_k.unsqueeze(-1).to(sub_h.dtype)).unsqueeze(1)
 
         if self.tanimoto_consensus is not None and self.consensus_proj is not None and raw_eng is not None:
             raw_eng_k = raw_eng.gather(1, topk_idx.unsqueeze(-1).expand(b, k_sel, raw_eng.shape[-1]))
@@ -1371,6 +1816,7 @@ class FactorizedTabMSetRanker(nn.Module):
                 valid_k,
                 same_formula_k,
                 ref_peak_cand=ref_peak_cand_k,
+                u_f_k=u_f_k.mean(dim=1),
             )
             h_k = h_k + h_pk.to(h_k.dtype).unsqueeze(1)
 
@@ -1398,6 +1844,26 @@ class FactorizedTabMSetRanker(nn.Module):
         spec_logits = u_f.scatter(2, topk_idx.unsqueeze(1).expand(b, k_ens, k_sel), u_iso_k)
         return spec_logits, u_f, n_formulas
 
+    def fuse_detached(
+        self,
+        spec_logits: torch.Tensor,
+        prior_logits: torch.Tensor,
+        valid: torch.Tensor,
+        formula_id: torch.Tensor,
+        f_max: int | None = None,
+        is_c3: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if self.fusion_head is not None:
+            return self.fusion_head.fuse_detached(
+                spec_logits,
+                prior_logits,
+                valid,
+                formula_id,
+                f_max=f_max,
+                is_c3=is_c3,
+            )
+        return spec_logits.detach().float() + prior_logits.float()
+
     def forward(
         self,
         x_spec: torch.Tensor,
@@ -1417,6 +1883,12 @@ class FactorizedTabMSetRanker(nn.Module):
         bag_peak_feat: torch.Tensor | None = None,
         ref_peak_cand: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
+        val_b = valid.bool()
+        f_max_eff = (
+            f_max
+            if f_max is not None
+            else (int(formula_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1)
+        )
         spec_logits, _, n_formulas = self.forward_spectral(
             x_spec=x_spec,
             m_spec=m_spec,
@@ -1427,23 +1899,46 @@ class FactorizedTabMSetRanker(nn.Module):
             key_id=key_id,
             fp_bits=fp_bits,
             fp_pop=fp_pop,
-            f_max=f_max,
+            f_max=f_max_eff,
             peak_cand=peak_cand,
             peak_cand_valid=peak_cand_valid,
             bag_peak_feat=bag_peak_feat,
             ref_peak_cand=ref_peak_cand,
         )
-        prior_logits = self.prior_tower(x_prior, m_prior).float()
+        prior_logits = self.prior_tower(
+            x_prior,
+            m_prior,
+            valid=valid,
+            formula_id=formula_id,
+            f_max=f_max_eff,
+        ).float()
+        if self.cfg.c3_prior_col_idx >= 0:
+            c3_col = x_prior[..., self.cfg.c3_prior_col_idx].float()
+            c3_ok = ~m_prior[..., self.cfg.c3_prior_col_idx].bool() & torch.isfinite(c3_col)
+            is_c3: torch.Tensor | None = ((c3_col > 0.5) & c3_ok).float()
+        else:
+            is_c3 = None
         with torch.autocast(device_type=x_spec.device.type, enabled=False):
             spec_f = spec_logits.float()
             prior_f = prior_logits.float()
-            logits = spec_f + prior_f
+            if self.fusion_head is not None:
+                logits, fusion_gate = self.fusion_head.forward_with_gate(
+                    spec_f,
+                    prior_f,
+                    valid,
+                    formula_id,
+                    f_max_eff,
+                    is_c3=is_c3,
+                )
+            else:
+                logits = spec_f + prior_f
+                fusion_gate = None
             prior_aux_logits = F.softplus(self.log_prior_aux_scale.float()) * prior_f
             sum_joint = _query_summary(logits, valid, n_formulas)
             sum_spec = _query_summary(spec_f, valid, n_formulas)
             null_logit = self.null_mlp(sum_joint).squeeze(-1).float()
             null_logit_spec = self.null_mlp_spec(sum_spec).squeeze(-1).float()
-        return {
+        out = {
             "logits": logits,
             "spec_logits": spec_f,
             "prior_logits": prior_f,
@@ -1451,6 +1946,9 @@ class FactorizedTabMSetRanker(nn.Module):
             "null_logit_spec": null_logit_spec,
             "prior_aux_logits": prior_aux_logits,
         }
+        if fusion_gate is not None:
+            out["fusion_gate"] = fusion_gate
+        return out
 
 
 def _dedup_keys(
