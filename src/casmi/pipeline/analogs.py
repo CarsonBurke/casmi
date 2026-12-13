@@ -83,7 +83,7 @@ def _file_identity(path: Path, stat: tuple[int, ...]) -> dict:
     return file_digest(path)
 
 
-INDEX_SOURCE_SCHEMA = "0c760518ce88f76652a2de04ebc68b49df0de99de4c52435e71711fe4e51e1cc"
+INDEX_SOURCE_SCHEMA = "7d311c3a5b32d44b2a044d56c5d67e0c7f359db0bec0b4e3d53a46c663a09ec5"
 
 
 def _definition(store: SpectrumStore, usable: np.ndarray) -> dict:

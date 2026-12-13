@@ -117,6 +117,14 @@ def differences(stored: Mapping[str, Any], current: Mapping[str, Any], prefix: s
     return out
 
 
+def _without_source(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _without_source(v) for k, v in value.items() if k != "source"}
+    if isinstance(value, list):
+        return [_without_source(v) for v in value]
+    return value
+
+
 def require(path: Path, current: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = _staged(path, current)
@@ -126,9 +134,7 @@ def require(path: Path, current: Mapping[str, Any]) -> None:
         pass
     finally:
         tmp.unlink()
-    stored = {k: v for k, v in json.loads(path.read_text()).items() if k != "source"}
-    checking = {k: v for k, v in current.items() if k != "source"}
-    changed = differences(stored, checking)
+    changed = differences(_without_source(json.loads(path.read_text())), _without_source(current))
     if changed:
         raise ValueError(f"{path} was computed from other dependencies; changed: {', '.join(changed)}")
 

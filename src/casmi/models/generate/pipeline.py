@@ -21,7 +21,7 @@ from casmi.models.generate.edits import EDITS, apply_edit
 ROOT = Path(__file__).resolve().parents[4]
 DB = ROOT / "data/db/structures.parquet"
 IDENTITY_CACHE = CACHE / "identities"
-EDIT_SCHEMA = "v1"
+EDIT_SCHEMA = "d3bcd99ef80a"
 EDIT_CACHE = CACHE / f"edit_products_{EDIT_SCHEMA}"
 
 
