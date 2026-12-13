@@ -22,6 +22,7 @@ from casmi.pipeline.crossfit.setrank import (
     FactorizedTabMSetRanker,
     FeaturePreprocessor,
     SetRankConfig,
+    hybrid_mrr_ce_loss,
     key_candidate_loss,
     key_listwise_loss,
 )
@@ -1075,6 +1076,40 @@ def _eval_subset_rr_gpu(
     return float(np.mean(rr)) if len(rr) else 0.0
 
 
+def _compute_ranking_loss(
+    logits: torch.Tensor,
+    null_logit: torch.Tensor,
+    valid: torch.Tensor,
+    key_id: torch.Tensor,
+    is_true: torch.Tensor,
+    cfg: SetRankConfig,
+    k_max: int,
+) -> torch.Tensor:
+    if cfg.loss_mode == "hybrid_mrr":
+        return hybrid_mrr_ce_loss(
+            logits,
+            null_logit,
+            is_true,
+            key_id,
+            valid,
+            mrr_weight=cfg.mrr_loss_weight,
+            ce_weight_present=cfg.ce_present_weight,
+            ce_weight_absent=cfg.ce_absent_weight,
+            tau=cfg.mrr_tau,
+            label_smoothing=cfg.label_smoothing,
+            k_max=k_max,
+        )
+    return key_listwise_loss(
+        logits,
+        null_logit,
+        valid,
+        key_id,
+        is_true,
+        label_smoothing=cfg.label_smoothing,
+        k_max=k_max,
+    )
+
+
 def _compute_prior_loss(
     out: Mapping[str, torch.Tensor],
     valid: torch.Tensor,
@@ -1084,14 +1119,14 @@ def _compute_prior_loss(
     k_max: int,
 ) -> torch.Tensor:
     if cfg.residual_prior:
-        return key_listwise_loss(
+        return _compute_ranking_loss(
             out["spec_logits"].detach() + out["prior_logits"],
             out["null_logit"].detach(),
             valid,
             key_id,
             is_true,
-            label_smoothing=cfg.label_smoothing,
-            k_max=k_max,
+            cfg,
+            k_max,
         )
     return key_candidate_loss(
         out["prior_aux_logits"],
@@ -1260,23 +1295,23 @@ def _train_model(
                     f_max=batch.f_max,
                 )
             k_max = int(batch.x_spec.shape[1])
-            loss_joint = key_listwise_loss(
+            loss_joint = _compute_ranking_loss(
                 out["logits"],
                 out["null_logit"],
                 val_m,
                 batch.key_id,
                 tr_m,
-                label_smoothing=cfg.label_smoothing,
-                k_max=k_max,
+                cfg,
+                k_max,
             )
-            loss_zp = key_listwise_loss(
+            loss_zp = _compute_ranking_loss(
                 out["spec_logits"],
                 out["null_logit_spec"],
                 val_m,
                 batch.key_id,
                 tr_m,
-                label_smoothing=cfg.label_smoothing,
-                k_max=k_max,
+                cfg,
+                k_max,
             )
             loss_prior = _compute_prior_loss(out, val_m, batch.key_id, tr_m, cfg, k_max)
             loss = loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
@@ -1710,6 +1745,11 @@ def run(args: argparse.Namespace) -> int:
         seed=args.seed,
         use_tanimoto=use_tanimoto,
         residual_prior=args.residual_prior,
+        loss_mode=args.loss_mode,
+        mrr_loss_weight=args.mrr_loss_weight,
+        ce_present_weight=args.ce_present_weight,
+        ce_absent_weight=args.ce_absent_weight,
+        mrr_tau=args.mrr_tau,
     )
 
     folds_df = folds.load().sort("mol_id")
@@ -2184,6 +2224,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--fp-dir", type=Path, default=None)
     ap.add_argument("--no-tanimoto", action="store_true")
+    ap.add_argument("--loss-mode", choices=("hybrid_mrr", "ce"), default="hybrid_mrr")
+    ap.add_argument("--mrr-loss-weight", type=float, default=1.0)
+    ap.add_argument("--ce-present-weight", type=float, default=0.35)
+    ap.add_argument("--ce-absent-weight", type=float, default=1.0)
+    ap.add_argument("--mrr-tau", type=float, default=1.0)
     ap.add_argument("--folds", default=None)
     ap.add_argument("--epochs", type=int, default=25)
     ap.add_argument("--patience", type=int, default=6)
