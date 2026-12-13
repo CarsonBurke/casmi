@@ -460,6 +460,7 @@ def score_queries(
     prior_model: dict | None = None,
     alpha_prior: float = 0.0,
     both_top: bool = False,
+    topk: int = TOPK,
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
     dev = engine.dev
     model = engine.model
@@ -543,10 +544,10 @@ def score_queries(
         enc_t = torch.from_numpy(enc).to(dev)
 
         neg = -torch.inf
-        top_s = torch.full((B, TOPK), neg, device=dev)
-        top_i = torch.full((B, TOPK), -1, dtype=torch.long, device=dev)
-        ptop_s = torch.full((B, TOPK), neg, device=dev) if (both_top and pr_scores_all is not None) else None
-        ptop_i = torch.full((B, TOPK), -1, dtype=torch.long, device=dev) if ptop_s is not None else None
+        top_s = torch.full((B, topk), neg, device=dev)
+        top_i = torch.full((B, topk), -1, dtype=torch.long, device=dev)
+        ptop_s = torch.full((B, topk), neg, device=dev) if (both_top and pr_scores_all is not None) else None
+        ptop_i = torch.full((B, topk), -1, dtype=torch.long, device=dev) if ptop_s is not None else None
 
         n_store_enc = int(np.searchsorted(enc, len(store)))
         spans = []
@@ -567,16 +568,16 @@ def score_queries(
             s = _stage1_chunk(model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl).masked_fill(~inside, neg)
             cidx = cols[None].expand(i1 - i0, -1)
             if ptop_s is not None:
-                k_s, k = torch.cat([top_s[bags_sl], s], 1).topk(TOPK, dim=1)
+                k_s, k = torch.cat([top_s[bags_sl], s], 1).topk(topk, dim=1)
                 top_i[bags_sl] = torch.cat([top_i[bags_sl], cidx], 1).gather(1, k)
                 top_s[bags_sl] = k_s
                 sp = (s + alpha_prior * pr_scores_all[cols][None]).masked_fill(~inside, neg)
-                pk_s, pk = torch.cat([ptop_s[bags_sl], sp], 1).topk(TOPK, dim=1)
+                pk_s, pk = torch.cat([ptop_s[bags_sl], sp], 1).topk(topk, dim=1)
                 ptop_i[bags_sl] = torch.cat([ptop_i[bags_sl], cidx], 1).gather(1, pk)
                 ptop_s[bags_sl] = pk_s
             else:
                 sc = (s + alpha_prior * pr_scores_all[cols][None]).masked_fill(~inside, neg) if (pr_scores_all is not None and alpha_prior != 0.0) else s
-                k_s, k = torch.cat([top_s[bags_sl], sc], 1).topk(TOPK, dim=1)
+                k_s, k = torch.cat([top_s[bags_sl], sc], 1).topk(topk, dim=1)
                 top_i[bags_sl] = torch.cat([top_i[bags_sl], cidx], 1).gather(1, k)
                 top_s[bags_sl] = k_s
 
@@ -799,6 +800,48 @@ def _libsearch_hits(test_df: pl.DataFrame, neutral: np.ndarray, train_path: Path
     return out
 
 
+def _raw_ce_list(val) -> list[float] | None:
+    if val is None:
+        return None
+    if isinstance(val, (int, float, np.floating, np.integer)):
+        v = float(val)
+        return [v] if (np.isfinite(v) and v > 0.0) else None
+    if isinstance(val, str):
+        import re
+
+        nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", val)]
+        nums = [v for v in nums if np.isfinite(v) and v > 0.0]
+        return nums if nums else None
+    nums = [float(x) for x in val if x is not None]
+    nums = [v for v in nums if np.isfinite(v) and v > 0.0]
+    return nums if nums else None
+
+
+def _extract_raw_scans(df: pl.DataFrame, scan_groups: list[list[int]], indices: np.ndarray) -> list[list[dict]]:
+    mzs_col = df["ms2_mzs"].to_list()
+    its_col = df["ms2_normalized_intensities"].to_list()
+    pmz_col = df["precursor_mz"].to_list()
+    add_col = df["adduct"].to_list()
+    ce_col = df["collision_energy_ev"].to_list() if "collision_energy_ev" in df.columns else [None] * df.height
+    out: list[list[dict]] = []
+    for qi in indices.tolist():
+        grp = scan_groups[qi][:MAX_SCANS]
+        bag_s: list[dict] = []
+        for r in grp:
+            pmz = pmz_col[r]
+            if pmz is None or not np.isfinite(float(pmz)):
+                continue
+            bag_s.append({
+                "mz": np.asarray(mzs_col[r] or [], dtype=np.float64),
+                "intensity": np.asarray(its_col[r] or [], dtype=np.float32),
+                "precursor_mz": float(pmz),
+                "adduct": str(add_col[r] or "[M+H]+"),
+                "ce": _raw_ce_list(ce_col[r]),
+            })
+        out.append(bag_s)
+    return out
+
+
 def serve(
     bundle: Path,
     static_root: Path,
@@ -812,6 +855,17 @@ def serve(
     ppm: float = lists.WINDOW_PPM,
     alpha_prior: float | None = None,
     train_lib: Path | None = None,
+    topk: int = TOPK,
+    isophys_ckpt: Path | None = None,
+    w_bag: float = 1.0,
+    w_iso: float = 1.0,
+    iso_pair_budget: int = 400_000,
+    c1_gate_path: Path | None = None,
+    c1_mode: str = "bayes_odds",
+    c1_neural_temp: float | None = None,
+    c1_eps_cat: float = 0.25,
+    c1_absent_floor: float | None = None,
+    c1_hidden_electron_shift: bool = False,
 ) -> dict:
     device = torch.device(
         "cuda" if (device_name == "auto" and torch.cuda.is_available()) else ("cpu" if device_name == "auto" else device_name)
@@ -821,6 +875,13 @@ def serve(
     prior_json = bundle / "artifacts/prior_f0.json"
     if prior_model is None and prior_json.is_file():
         prior_model = json.loads(prior_json.read_text())
+
+    iso_path = isophys_ckpt
+    if iso_path is None and (bundle / "artifacts/isophys.pt").is_file():
+        iso_path = bundle / "artifacts/isophys.pt"
+    gate_path = c1_gate_path
+    if gate_path is None and mode == "gated" and (bundle / "artifacts/c1_gate.json").is_file():
+        gate_path = bundle / "artifacts/c1_gate.json"
 
     store_dir, cat_dir, fp_path, db_row_path, shard_root = _resolve_assets(static_root, bundle)
     cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path)
@@ -844,33 +905,66 @@ def serve(
             mass[i] = float(np.median(ms))
             valid_q[i] = True
 
-    use_prior = prior_model if mode in ("prior", "full") else None
-    ap = (float(prior_model.get("alpha", 0.75)) if (use_prior is not None and alpha_prior is None)
-          else (0.0 if mode == "spectral" else float(alpha_prior)))
+    use_prior = prior_model if mode in ("prior", "full", "gated") else None
+    ap = (0.0 if (use_prior is None or mode == "spectral")
+          else (float(alpha_prior) if alpha_prior is not None else float(use_prior.get("alpha", 0.75))))
     w_lib = float(prior_model.get("w_lib", 12.0)) if mode == "full" and use_prior is not None else 0.0
     lib_floor = float(prior_model.get("lib_floor", 0.50)) if use_prior is not None else 0.50
     lib_absent_thr = float(prior_model.get("lib_absent_thr", 0.75)) if use_prior is not None else 0.75
 
+    tp = train_lib
+    if mode in ("full", "gated") and tp is None:
+        try:
+            tp = _find_unique(
+                [static_root, test_path.parent],
+                lambda p: p.is_file() and p.name == "train.parquet",
+                "train.parquet",
+            )
+        except FileNotFoundError:
+            tp = None
+
     lib_hits_map: dict[str, list[tuple[str, str, float]]] = {}
-    if mode == "full":
-        tp = train_lib
-        if tp is None:
-            try:
-                tp = _find_unique(
-                    [static_root, test_path.parent],
-                    lambda p: p.is_file() and p.name == "train.parquet",
-                    "train.parquet",
-                )
-            except FileNotFoundError:
-                tp = None
-        if tp is not None and tp.is_file():
-            lib_hits_map = _libsearch_hits(df, neutral, tp)
+    gated_hits_map: dict[str, list[dict]] = {}
+    c1_gate = None
+    if mode == "full" and tp is not None and tp.is_file():
+        lib_hits_map = _libsearch_hits(df, neutral, tp)
+    elif mode == "gated" and gate_path is not None and gate_path.is_file() and tp is not None and tp.is_file():
+        from dataclasses import replace
+
+        from casmi.pipeline.crossfit.c1_gate import C1Gate, LibraryIndex, search_library
+
+        c1_gate = C1Gate.load(gate_path)
+        if c1_neural_temp is not None:
+            c1_gate = replace(c1_gate, neural_temp=float(c1_neural_temp))
+        if c1_absent_floor is not None:
+            c1_gate = replace(c1_gate, absent_floor=float(c1_absent_floor))
+        lib_idx = LibraryIndex(tp)
+        gated_hits_map = search_library(df, lib_idx, hidden_electron_shift=c1_hidden_electron_shift)
 
     engine = ServeEngine(model, mols, spectra, device)
     v_idx = np.flatnonzero(valid_q)
     r_rows, r_s1, r_x, r_pr = score_queries(
-        engine, cat, scans[v_idx], mass[v_idx], ppm=ppm, prior_model=use_prior, alpha_prior=ap,
+        engine, cat, scans[v_idx], mass[v_idx], ppm=ppm, prior_model=use_prior, alpha_prior=ap, topk=topk,
     )
+    smis_all = [_smiles_of_rows(rows, cat, heap, off, ext_smi) if len(rows) else [] for rows in r_rows]
+
+    iso_scores: list[np.ndarray] | None = None
+    if iso_path is not None and iso_path.is_file():
+        del engine, model
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        from casmi.models.isophys.score import load_isophys_checkpoint, score_raw_bags_candidates
+
+        iso_model = load_isophys_checkpoint(iso_path, device, use_ema=True)
+        raw_bags = _extract_raw_scans(df, scan_groups, v_idx)
+        iso_out = score_raw_bags_candidates(
+            iso_model, raw_bags, smis_all, device,
+            use_cache=False, workers=4, pair_budget=iso_pair_budget, use_bilateral=True,
+        )
+        iso_scores = [np.asarray(res["score"], dtype=np.float64) for res in iso_out]
+        del iso_model
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
     predictions: list[tuple[str, str]] = []
     n_fallbacks = 0
@@ -882,14 +976,33 @@ def serve(
                 raise ValueError("no finite precursor mass")
             k = pos_map[i]
             rows = r_rows[k]
+            smis = smis_all[k]
             hits = lib_hits_map.get(mid)
-            if len(rows) == 0 and not hits:
+            ghits = gated_hits_map.get(mid)
+            if len(rows) == 0 and not hits and not ghits:
                 n_fallbacks += 1
                 predictions.append((mid, ";".join(_dedup_top_k(()))))
                 continue
-            sc = r_s1[k] + r_x[k] + (ap * r_pr[k] if use_prior is not None else 0.0)
-            smis = _smiles_of_rows(rows, cat, heap, off, ext_smi) if len(rows) else []
-            if mode == "full" and hits:
+            sc = w_bag * (r_s1[k] + r_x[k])
+            if iso_scores is not None and len(iso_scores[k]) == len(sc):
+                sc = sc + w_iso * iso_scores[k]
+            if use_prior is not None:
+                sc = sc + ap * r_pr[k]
+            if mode == "gated" and c1_gate is not None:
+                from casmi.core.chem import metric_key
+                from casmi.pipeline.crossfit.c1_gate import fuse_bayes
+
+                cat_keys = []
+                for s in smis:
+                    mk = metric_key(s)
+                    cat_keys.append(mk.decode() if isinstance(mk, bytes) else (mk or s))
+                ranked = fuse_bayes(
+                    cat_keys, sc, ghits, c1_gate,
+                    max_rank=25, cat_smiles=smis, mode=c1_mode, eps_cat=c1_eps_cat,
+                )
+                ranked_smis = [s for _k, s, _p in ranked if s]
+                predictions.append((mid, ";".join(_dedup_top_k(ranked_smis))))
+            elif mode == "full" and hits:
                 from casmi.core.chem import metric_key
 
                 best: dict[str, tuple[str, float]] = {}
@@ -931,10 +1044,16 @@ def serve(
 
     report = {
         "mode": mode,
+        "topk": int(topk),
+        "has_isophys": iso_scores is not None,
+        "has_c1_gate": c1_gate is not None,
+        "w_bag": float(w_bag),
+        "w_iso": float(w_iso),
+        "alpha_prior": float(ap),
         "n_queries": N,
         "n_fallbacks": n_fallbacks,
         "fallback_rate": n_fallbacks / max(N, 1),
-        "libsearch_queries": len(lib_hits_map),
+        "libsearch_queries": len(gated_hits_map) if c1_gate is not None else len(lib_hits_map),
         "errors": errors[:20],
         "device": str(device),
     }
@@ -949,9 +1068,20 @@ def main() -> int:
     ap.add_argument("--test", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--report", type=Path, required=True)
-    ap.add_argument("--mode", choices=("spectral", "prior", "full"), default="spectral")
+    ap.add_argument("--mode", choices=("spectral", "prior", "full", "gated"), default="spectral")
     ap.add_argument("--alpha-prior", type=float, default=None)
     ap.add_argument("--train-lib", type=Path, default=None)
+    ap.add_argument("--topk", type=int, default=TOPK)
+    ap.add_argument("--isophys-ckpt", type=Path, default=None)
+    ap.add_argument("--w-bag", type=float, default=1.0)
+    ap.add_argument("--w-iso", type=float, default=1.0)
+    ap.add_argument("--iso-pair-budget", type=int, default=400_000)
+    ap.add_argument("--c1-gate", type=Path, default=None)
+    ap.add_argument("--c1-mode", default="bayes_odds")
+    ap.add_argument("--c1-neural-temp", type=float, default=None)
+    ap.add_argument("--c1-eps-cat", type=float, default=0.25)
+    ap.add_argument("--c1-absent-floor", type=float, default=None)
+    ap.add_argument("--c1-hidden-electron-shift", action="store_true")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--ppm", type=float, default=lists.WINDOW_PPM)
@@ -959,7 +1089,12 @@ def main() -> int:
     serve(
         a.bundle, a.static_root, a.test, a.out, a.report,
         mode=a.mode, strict=a.strict, device_name=a.device, ppm=a.ppm,
-        alpha_prior=a.alpha_prior, train_lib=a.train_lib,
+        alpha_prior=a.alpha_prior, train_lib=a.train_lib, topk=a.topk,
+        isophys_ckpt=a.isophys_ckpt, w_bag=a.w_bag, w_iso=a.w_iso,
+        iso_pair_budget=a.iso_pair_budget, c1_gate_path=a.c1_gate,
+        c1_mode=a.c1_mode, c1_neural_temp=a.c1_neural_temp,
+        c1_eps_cat=a.c1_eps_cat, c1_absent_floor=a.c1_absent_floor,
+        c1_hidden_electron_shift=a.c1_hidden_electron_shift,
     )
     return 0
 
