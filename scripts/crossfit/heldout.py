@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import argparse
 import json
-from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 import polars as pl
-from scipy.optimize import nnls
+from scipy.optimize import linprog, nnls
 
 from casmi.core.chem import metric_keys
 from casmi.core.metric import MAX_RANK
@@ -57,12 +56,22 @@ def judge(issued: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
             .select("bag", rr=pl.when(pl.col("place").is_null()).then(0.0).otherwise(1.0 / (pl.col("place") + 1)), issued=pl.col("issued").fill_null(0)))
 
 
-def cells(arm: pl.DataFrame, everything: pl.DataFrame | None) -> pl.DataFrame:
-    b = bags()
-    one = b.join(arm, on="bag").with_columns(cell3=pl.format("class{}|{}", "class", "kind"), instrument=pl.when(pl.col("domain") == "timstof").then(pl.lit("timstof")).otherwise(pl.lit("public")))
+CELLS = ("class1|np", "class1|other", "class2|np", "class2|other", "class3|np", "class3|other")
+CLASS2_NP = ("unpaired", "removed", "pooled")
+CLASS3_NP = ("measured", "zero", "as_class3_other")
+FITS = {"A": ("fitA",), "B": ("fitA", "fitB"), "own": ("own",)}
+SLACK = 0.01
+
+
+def cells(arm: pl.DataFrame, everything: pl.DataFrame | None, table: pl.DataFrame | None = None) -> pl.DataFrame:
+    b = bags(table)
+    tims = pl.col("domain") == "timstof"
+    label = pl.format("class{}|{}", "class", "kind")
+    one = b.join(arm, on="bag").with_columns(
+        cell3=pl.when(tims).then(label).when((pl.col("class") == 3) & (pl.col("kind") == "np")).then(pl.lit("class3|np")).otherwise(pl.format("{}|public", label)))
+    one = one.with_columns(cell3=pl.when(pl.col("cell3") == "class2|np").then(pl.lit("class2|np|unpaired")).otherwise("cell3"))
     if everything is not None:
-        two = (b.filter(pl.col("class") == 1).join(everything, on="bag")
-               .with_columns(cell3=pl.format("class{}|{}", pl.when(pl.col("cell").str.starts_with("absent")).then(3).otherwise(2), "kind"), instrument=pl.lit("timstof")))
+        two = b.filter((pl.col("class") == 1) & (pl.col("kind") == "np")).join(everything, on="bag").with_columns(cell3=pl.lit("class2|np|removed"), design_weight=pl.lit(1.0))
         one = pl.concat([one, two.select(one.columns)])
     return one
 
@@ -70,43 +79,78 @@ def cells(arm: pl.DataFrame, everything: pl.DataFrame | None) -> pl.DataFrame:
 def summarise(frame: pl.DataFrame, draws: int = 2000) -> dict:
     rng = np.random.default_rng(SEED)
     out = {}
-    for (cell, instrument), g in frame.group_by("cell3", "instrument", maintain_order=True):
+    pooled = frame.filter(pl.col("cell3").str.starts_with("class2|np|")).with_columns(cell3=pl.lit("class2|np|pooled"), design_weight=pl.lit(1.0))
+    for (cell,), g in pl.concat([frame, pooled]).group_by("cell3", maintain_order=True):
         w, rr, cluster = g["design_weight"].to_numpy(), g["rr"].to_numpy(), g["cluster"].to_numpy()
         ids, inverse = np.unique(cluster, return_inverse=True)
         num, den = np.bincount(inverse, w * rr), np.bincount(inverse, w)
         pick = rng.integers(0, len(ids), (draws, len(ids)))
         boot = num[pick].sum(1) / den[pick].sum(1)
-        out[f"{cell}|{instrument}"] = {"bags": g.height, "clusters": len(ids), "ess": float(w.sum() ** 2 / (w * w).sum()),
-                                      "rr": float(num.sum() / den.sum()), "lo": float(np.quantile(boot, 0.025)), "hi": float(np.quantile(boot, 0.975))}
+        out[cell] = {"bags": g.height, "clusters": len(ids), "ess": float(w.sum() ** 2 / (w * w).sum()), "rr": float(num.sum() / den.sum()),
+                     "lo": float(np.quantile(boot, 0.025)), "hi": float(np.quantile(boot, 0.975)), "se": float(boot.std())}
     return out
+
+
+def vector(detail: dict, class2: str, class3: str) -> list[float]:
+    value = {c: detail[c]["rr"] for c in CELLS if c in detail}
+    value["class2|np"] = detail[f"class2|np|{class2}"]["rr"]
+    value["class3|np"] = {"measured": detail["class3|np"]["rr"], "zero": 0.0, "as_class3_other": detail["class3|other"]["rr"]}[class3]
+    return [value[c] for c in CELLS]
 
 
 def simplex_fit(a: np.ndarray, y: np.ndarray, weight: float = 1e3) -> np.ndarray:
     w, _ = nnls(np.vstack([a, weight * np.ones(a.shape[1])]), np.concatenate([y, [weight]]))
-    return w
+    return w / w.sum()
 
 
-def heldout(matrix: dict[str, dict[str, float]], public: dict[str, float], columns: list[str]) -> dict:
-    names = [n for n in public if n in matrix]
-    a = np.array([[matrix[n][c] for c in columns] for n in names])
-    y = np.array([public[n] for n in names])
-    full = simplex_fit(a, y)
-    out = {"systems": names, "cells": columns, "weights_all": dict(zip(columns, full.round(4).tolist(), strict=True)),
-           "fit_all": dict(zip(names, (a @ full).round(4).tolist(), strict=True)), "singular_values": np.linalg.svd(a, compute_uv=False).round(4).tolist(),
-           "leave_one_out": {}, "leave_two_out": {}}
+def admissible(a: np.ndarray, y: np.ndarray, target: np.ndarray, slack: float) -> tuple[float, float]:
+    n = a.shape[1]
+    bound = np.abs(a @ simplex_fit(a, y) - y).max() + slack
+    ends = []
+    for sign in (1.0, -1.0):
+        got = linprog(sign * target, A_ub=np.vstack([a, -a]), b_ub=np.concatenate([y + bound, bound - y]), A_eq=np.ones((1, n)), b_eq=[1.0], bounds=[(0, 1)] * n)
+        ends.append(float(target @ got.x) if got.success else float("nan"))
+    return min(ends), max(ends)
+
+
+def predict(matrix: dict[str, list[float]], public: dict[str, dict], roles: tuple[str, ...]) -> dict:
+    fit = [n for n in matrix if public[n]["role"] in roles] if roles != ("own",) else [n for n in matrix if public[n].get("own")]
+    held = [n for n in matrix if n not in fit]
+    if len(fit) < 2:
+        return {"fit": fit, "skipped": "fewer than two fitted systems present"}
+    a, y = np.array([matrix[n] for n in fit]), np.array([public[n]["score"] for n in fit])
+    w = simplex_fit(a, y)
+    out = {"fit": fit, "weights": dict(zip(CELLS, w.round(4).tolist(), strict=True)), "singular_values": np.linalg.svd(a, compute_uv=False).round(4).tolist(),
+           "fit_residual": {n: float(a[i] @ w - y[i]) for i, n in enumerate(fit)},
+           "weight_range": {c: [round(v, 3) for v in admissible(a, y, np.eye(len(CELLS))[j], SLACK)] for j, c in enumerate(CELLS)}, "held": {}}
+    for n in held:
+        row = np.array(matrix[n])
+        lo, hi = admissible(a, y, row, SLACK)
+        point = float(row @ w)
+        out["held"][n] = {"public": public[n]["score"], "family": public[n]["family"], "predicted": point, "range": [lo, hi], "residual": point - public[n]["score"],
+                          "within_noise": bool(lo - NOISE <= public[n]["score"] <= hi + NOISE), "point_within_noise": bool(abs(point - public[n]["score"]) <= NOISE)}
+    families = {public[n]["family"] for n in fit}
+    cross = {n: v for n, v in out["held"].items() if v["family"] not in families}
+    out["cross_family"] = {"systems": sorted(cross), "families": sorted({v["family"] for v in cross.values()}),
+                           "pass": int(sum(v["within_noise"] for v in cross.values())), "of": len(cross),
+                           "point_pass": int(sum(v["point_within_noise"] for v in cross.values()))}
+    if "release510" in out["held"] and roles == ("fitA",):
+        discount = public["release510"]["score"] / out["held"]["release510"]["predicted"]
+        out["learned_discount"] = {"fitted_on": "release510", "factor": discount, "held": {
+            n: {"predicted": v["predicted"] * discount, "residual": v["predicted"] * discount - v["public"]}
+            for n, v in out["held"].items() if public[n].get("learned") and n != "release510"}}
+    return out
+
+
+def leave_one_out(matrix: dict[str, list[float]], public: dict[str, dict]) -> dict:
+    names = list(matrix)
+    a, y = np.array([matrix[n] for n in names]), np.array([public[n]["score"] for n in names])
+    out = {}
     for i, n in enumerate(names):
         keep = np.arange(len(names)) != i
-        w = simplex_fit(a[keep], y[keep])
-        out["leave_one_out"][n] = {"public": float(y[i]), "predicted": float(a[i] @ w), "residual": float(a[i] @ w - y[i]),
-                                   "weights": dict(zip(columns, w.round(3).tolist(), strict=True))}
-    for i, j in combinations(range(len(names)), 2):
-        keep = ~np.isin(np.arange(len(names)), [i, j])
         if keep.sum() >= 2:
             w = simplex_fit(a[keep], y[keep])
-            out["leave_two_out"][f"{names[i]}+{names[j]}"] = [float(a[i] @ w - y[i]), float(a[j] @ w - y[j])]
-    residual = np.array([v["residual"] for v in out["leave_one_out"].values()])
-    out["loo_rmse"] = float(np.sqrt((residual ** 2).mean()))
-    out["loo_within_noise"] = int((np.abs(residual) <= NOISE).sum())
+            out[n] = {"predicted": float(a[i] @ w), "residual": float(a[i] @ w - y[i])}
     return out
 
 
@@ -121,7 +165,6 @@ def main() -> None:
     j.add_argument("--ik14", type=Path)
     f = sub.add_parser("fit")
     f.add_argument("--public", type=Path, default=HELD / "public.json")
-    f.add_argument("--instrument", default="timstof")
     args = parser.parse_args()
     (HELD / "rr").mkdir(parents=True, exist_ok=True)
     if args.command == "judge":
@@ -131,22 +174,34 @@ def main() -> None:
         print(args.system, args.arm, got.height, round(got["rr"].mean(), 4))
         return
     public = json.loads(args.public.read_text())
-    matrix, detail = {}, {}
+    table = roster.load()
+    detail = {}
     for name in public:
         arm = HELD / "rr" / f"{name}__class.parquet"
-        if not arm.exists():
-            continue
         everything = HELD / "rr" / f"{name}__all.parquet"
-        detail[name] = summarise(cells(pl.read_parquet(arm), pl.read_parquet(everything) if everything.exists() else None))
-        served = HELD / "rr" / f"{name}__served.parquet"
-        if served.exists():
-            detail[name]["served"] = summarise(cells(pl.read_parquet(served), None))
-    columns = sorted({c for d in detail.values() for c in d if c != "served" and c.endswith(args.instrument)})
-    columns = [c for c in columns if all(c in d for d in detail.values())]
-    matrix = {n: {c: d[c]["rr"] for c in columns} for n, d in detail.items()}
-    out = {"detail": detail, "test": heldout(matrix, {k: v["score"] for k, v in public.items()}, columns)}
+        if not arm.exists() or not everything.exists():
+            continue
+        detail[name] = summarise(cells(pl.read_parquet(arm), pl.read_parquet(everything), table))
+    agreement = {}
+    for name, d in detail.items():
+        x, z = d["class2|np|unpaired"], d["class2|np|removed"]
+        gap = z["rr"] - x["rr"]
+        agreement[name] = {"unpaired": x["rr"], "removed": z["rr"], "difference": gap, "z": gap / max(float(np.hypot(x["se"], z["se"])), 1e-9)}
+    out = {"systems": {n: {k: public[n].get(k) for k in ("score", "source", "family", "role", "arm", "convention", "confidence")} for n in detail},
+           "detail": detail, "class2_np_agreement": agreement, "variants": {}}
+    for class2 in CLASS2_NP:
+        for class3 in CLASS3_NP:
+            matrix = {n: vector(d, class2, class3) for n, d in detail.items()}
+            out["variants"][f"class2np={class2},class3np={class3}"] = {name: predict(matrix, public, roles) for name, roles in FITS.items()} | {
+                "leave_one_out": leave_one_out(matrix, public)}
     (HELD / "heldout.json").write_text(json.dumps(out, indent=1))
-    print(json.dumps(out["test"], indent=1))
+    for name, d in detail.items():
+        print(name, public[name]["score"], {c: round(v["rr"], 3) for c, v in d.items()})
+    for key, variant in out["variants"].items():
+        for fit in FITS:
+            v = variant[fit]
+            if "held" in v:
+                print(key, fit, v["weights"], {n: (round(h["predicted"], 3), [round(x, 3) for x in h["range"]], h["public"]) for n, h in v["held"].items()}, v["cross_family"])
 
 
 if __name__ == "__main__":
