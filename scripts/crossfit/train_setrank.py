@@ -27,6 +27,14 @@ from casmi.pipeline.crossfit.setrank import (
     key_candidate_loss,
     key_listwise_loss,
 )
+from casmi.pipeline.crossfit.setrank_serve import (
+    QueryBitData,
+    QueryBitPaths,
+    _resolve_query_bit_paths,
+    load_query_bits,
+)
+
+_load_query_bits = load_query_bits
 
 BLOCK_ROWS = lgb_baseline.BLOCK_ROWS
 _DROP_PRIOR_COLS = frozenset({"n_cands", "log1p_n_cands", "n_formulas", "log1p_n_formulas"})
@@ -910,6 +918,9 @@ class BatchTensors:
     peak_cand_valid: torch.Tensor | None = None
     bag_peak_feat: torch.Tensor | None = None
     ref_peak_cand: torch.Tensor | None = None
+    query_z_rank: torch.Tensor | None = None
+    query_z_rank_valid: torch.Tensor | None = None
+    fp_u8_spec: torch.Tensor | None = None
 
     def to(self, device: torch.device, non_blocking: bool = False) -> BatchTensors:
         return BatchTensors(
@@ -937,6 +948,15 @@ class BatchTensors:
             ref_peak_cand=(
                 None if self.ref_peak_cand is None else self.ref_peak_cand.to(device, non_blocking=non_blocking)
             ),
+            query_z_rank=(
+                None if self.query_z_rank is None else self.query_z_rank.to(device, non_blocking=non_blocking)
+            ),
+            query_z_rank_valid=(
+                None
+                if self.query_z_rank_valid is None
+                else self.query_z_rank_valid.to(device, non_blocking=non_blocking)
+            ),
+            fp_u8_spec=None if self.fp_u8_spec is None else self.fp_u8_spec.to(device, non_blocking=non_blocking),
         )
 
 
@@ -984,6 +1004,10 @@ class BucketedLoader:
         bag_peak_idx: np.ndarray | None = None,
         peak_row_idx: np.ndarray | None = None,
         ref_peak_cand: np.ndarray | None = None,
+        query_z_rank: np.ndarray | None = None,
+        query_z_rank_valid: np.ndarray | None = None,
+        bag_qbit_idx: np.ndarray | None = None,
+        fp_u8_spec: np.ndarray | None = None,
         fixed_f_max: int | None = None,
         min_pad_n: int = 0,
         cache_batches: bool = False,
@@ -1007,8 +1031,17 @@ class BucketedLoader:
         self.bag_peak_idx = bag_peak_idx
         self.peak_row_idx = peak_row_idx
         self.ref_peak_cand = ref_peak_cand
+        self.query_z_rank = query_z_rank
+        self.query_z_rank_valid = query_z_rank_valid
+        self.bag_qbit_idx = bag_qbit_idx
+        self.fp_u8_spec = fp_u8_spec
         self.fixed_f_max = fixed_f_max
         self.min_pad_n = max(0, int(min_pad_n))
+        self._has_qbits = (
+            query_z_rank is not None
+            and query_z_rank_valid is not None
+            and bag_qbit_idx is not None
+        )
         self._has_peaks = (
             peak_cand is not None
             and peak_cand_valid is not None
@@ -1049,11 +1082,17 @@ class BucketedLoader:
             4 * (x_spec.shape[1] + x_prior.shape[1] + (0 if raw_eng is None else raw_eng.shape[1]))
             + 20
             + (0 if fp_u8 is None else fp_u8.shape[1])
+            + (0 if fp_u8_spec is None else fp_u8_spec.shape[1])
             + (0 if not self._has_peaks or peak_cand is None else peak_cand.shape[1] * peak_cand.shape[2] * peak_cand.dtype.itemsize)
             + (0 if not self._has_peaks or ref_peak_cand is None else ref_peak_cand.shape[1] * ref_peak_cand.shape[2] * ref_peak_cand.dtype.itemsize)
         )
         total_padded_rows = sum(len(g_b) * _pad_len(max(int(g_l.max()), self.min_pad_n)) for g_b, g_l in self.groups)
-        self._use_cache = bool(cache_batches and total_padded_rows * row_bytes <= 2_500_000_000)
+        qbit_bytes = (
+            len(bag_indices) * query_z_rank.shape[1] * 4
+            if (self._has_qbits and query_z_rank is not None)
+            else 0
+        )
+        self._use_cache = bool(cache_batches and (total_padded_rows * row_bytes + qbit_bytes) <= 2_500_000_000)
         if self._use_cache:
             self.pin = False
         self._cache: list[BatchTensors | None] = [None] * len(self.groups)
@@ -1082,6 +1121,11 @@ class BucketedLoader:
         re = np.full((bsz, pad_n, n_eng), np.nan, dtype=np.float32) if self.raw_eng is not None else None
         fu = np.zeros((bsz, pad_n, fp_w), dtype=np.uint8) if self.fp_u8 is not None else None
         fp = np.zeros((bsz, pad_n), dtype=np.int16) if self.fp_pop is not None else None
+        fus = (
+            np.zeros((bsz, pad_n, self.fp_u8_spec.shape[1]), dtype=np.uint8)
+            if self.fp_u8_spec is not None
+            else None
+        )
         onp = np.zeros((bsz, pad_n), dtype=bool) if self.other_np is not None else None
         pc: np.ndarray | None = None
         pcv: np.ndarray | None = None
@@ -1112,6 +1156,8 @@ class BucketedLoader:
                 fu[bi, :length] = self.fp_u8[s:e]
             if fp is not None and self.fp_pop is not None:
                 fp[bi, :length] = self.fp_pop[s:e]
+            if fus is not None and self.fp_u8_spec is not None:
+                fus[bi, :length] = self.fp_u8_spec[s:e]
             if onp is not None and self.other_np is not None:
                 onp[bi, :length] = self.other_np[s:e]
             if pc is not None and pcv is not None and bpf is not None:
@@ -1136,6 +1182,17 @@ class BucketedLoader:
                         rpc[bi, :length] = self.ref_peak_cand[r_idx]
         raw_fmax = int(fid.max()) + 1 if val.any() else 1
         f_max_val = max(self.fixed_f_max, raw_fmax) if self.fixed_f_max is not None else _bucket_fmax(raw_fmax)
+        qz: np.ndarray | None = None
+        qzv: np.ndarray | None = None
+        if self._has_qbits:
+            assert (
+                self.query_z_rank is not None
+                and self.query_z_rank_valid is not None
+                and self.bag_qbit_idx is not None
+            )
+            q_idx = self.bag_qbit_idx[g_bags]
+            qz = np.ascontiguousarray(self.query_z_rank[q_idx], dtype=np.float32)
+            qzv = np.ascontiguousarray(self.query_z_rank_valid[q_idx], dtype=np.bool_)
         batch = BatchTensors(
             bag_indices=g_bags,
             lengths=g_lens,
@@ -1155,6 +1212,9 @@ class BucketedLoader:
             peak_cand_valid=None if pcv is None else _to_tensor(pcv, self.pin),
             bag_peak_feat=None if bpf is None else _to_tensor(bpf, self.pin),
             ref_peak_cand=None if rpc is None else _to_tensor(rpc, self.pin),
+            query_z_rank=None if qz is None else _to_tensor(qz, self.pin),
+            query_z_rank_valid=None if qzv is None else _to_tensor(qzv, self.pin),
+            fp_u8_spec=None if fus is None else _to_tensor(fus, self.pin),
         )
         if self._use_cache:
             self._cache[idx] = batch
@@ -1188,6 +1248,10 @@ def _build_bucketed_batches(
     bag_peak_idx: np.ndarray | None = None,
     peak_row_idx: np.ndarray | None = None,
     ref_peak_cand: np.ndarray | None = None,
+    query_z_rank: np.ndarray | None = None,
+    query_z_rank_valid: np.ndarray | None = None,
+    bag_qbit_idx: np.ndarray | None = None,
+    fp_u8_spec: np.ndarray | None = None,
     fixed_f_max: int | None = None,
     min_pad_n: int = 0,
     cache_batches: bool = False,
@@ -1214,6 +1278,10 @@ def _build_bucketed_batches(
         bag_peak_idx=bag_peak_idx,
         peak_row_idx=peak_row_idx,
         ref_peak_cand=ref_peak_cand,
+        query_z_rank=query_z_rank,
+        query_z_rank_valid=query_z_rank_valid,
+        bag_qbit_idx=bag_qbit_idx,
+        fp_u8_spec=fp_u8_spec,
         fixed_f_max=fixed_f_max,
         min_pad_n=min_pad_n,
         cache_batches=cache_batches,
@@ -1229,6 +1297,7 @@ def _apply_train_augmentations(
     *,
     fwd_group_idx: int = -1,
     c1_group_idx: int = -1,
+    ret_group_idx: int = -1,
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,
@@ -1236,6 +1305,8 @@ def _apply_train_augmentations(
     torch.Tensor,
     torch.Tensor,
     torch.Tensor,
+    torch.Tensor | None,
+    torch.Tensor | None,
     torch.Tensor | None,
     torch.Tensor | None,
     torch.Tensor | None,
@@ -1249,6 +1320,8 @@ def _apply_train_augmentations(
     raw_eng = batch.raw_eng
     peak_cand_valid = batch.peak_cand_valid
     ref_peak_cand = batch.ref_peak_cand
+    query_z_rank = batch.query_z_rank
+    query_z_rank_valid = batch.query_z_rank_valid
 
     changed_structure = False
 
@@ -1327,8 +1400,30 @@ def _apply_train_augmentations(
                 torch.zeros_like(ref_peak_cand),
                 ref_peak_cand,
             )
+        if ret_group_idx >= 0:
+            ret_drop = drop_g[:, ret_group_idx]
+            if query_z_rank_valid is not None:
+                query_z_rank_valid = query_z_rank_valid & ~ret_drop
+            if query_z_rank is not None:
+                query_z_rank = torch.where(
+                    ret_drop.unsqueeze(-1),
+                    torch.zeros_like(query_z_rank),
+                    query_z_rank,
+                )
 
-    return x_spec, m_spec, x_prior, m_prior, valid, is_true, eng_valid, peak_cand_valid, ref_peak_cand
+    return (
+        x_spec,
+        m_spec,
+        x_prior,
+        m_prior,
+        valid,
+        is_true,
+        eng_valid,
+        peak_cand_valid,
+        ref_peak_cand,
+        query_z_rank,
+        query_z_rank_valid,
+    )
 
 
 def _ema_update(ema_model: nn.Module, model: nn.Module, decay: float) -> None:
@@ -1379,6 +1474,9 @@ def _predict_batches(
                 peak_cand_valid=batch.peak_cand_valid,
                 bag_peak_feat=batch.bag_peak_feat,
                 ref_peak_cand=batch.ref_peak_cand,
+                query_z_rank=batch.query_z_rank,
+                query_z_rank_valid=batch.query_z_rank_valid,
+                fp_bits_spec=batch.fp_u8_spec,
             )
         oof_b = out["logits"].mean(dim=1).float().cpu().numpy()
         zp_b = out["spec_logits"].mean(dim=1).float().cpu().numpy()
@@ -1541,6 +1639,9 @@ def _eval_subset_rr_gpu(
                 peak_cand_valid=batch.peak_cand_valid,
                 bag_peak_feat=batch.bag_peak_feat,
                 ref_peak_cand=batch.ref_peak_cand,
+                query_z_rank=batch.query_z_rank,
+                query_z_rank_valid=batch.query_z_rank_valid,
+                fp_bits_spec=batch.fp_u8_spec,
             )
         scores = out["logits"].mean(dim=1).float()
         better_b, tied_b, ok_b = _batch_rr_counts(
@@ -1746,6 +1847,11 @@ def _load_warm_start_state(
                 or int(src_cfg.get("c3_prior_col_idx", -1)) != model.cfg.c3_prior_col_idx
             ):
                 skip_prefixes.append("fusion_head.")
+            if (
+                bool(src_cfg.get("use_query_bits", False)) != model.cfg.use_query_bits
+                or int(src_cfg.get("d_qbit", 48)) != model.cfg.d_qbit
+            ):
+                skip_prefixes.extend(("query_bit_unary.", "query_bit_rival."))
         if spec_cols is not None and "spec_cols" in ckpt and list(ckpt["spec_cols"]) != list(spec_cols):
             skip_prefixes.append("spec_encoder.")
         if prior_cols is not None and "prior_cols" in ckpt and list(ckpt["prior_cols"]) != list(prior_cols):
@@ -1760,6 +1866,8 @@ def _load_warm_start_state(
     for prefix, probe_key in (
         ("peak_block.", "peak_block.peak_mlp.0.weight"),
         ("prior_tower.ctx_", "prior_tower.ctx_proj.weight"),
+        ("query_bit_unary.", "query_bit_unary.net.1.weight"),
+        ("query_bit_rival.", "query_bit_rival.net.1.weight"),
     ):
         if probe_key in dst_state:
             s_t = src_state.get(probe_key)
@@ -1849,6 +1957,7 @@ def _train_model(
     patience: int = 0,
     fwd_group_idx: int = -1,
     c1_group_idx: int = -1,
+    ret_group_idx: int = -1,
     init_ckpt_path: Path | None = None,
     spec_cols: Sequence[str] | None = None,
     prior_cols: Sequence[str] | None = None,
@@ -1941,7 +2050,7 @@ def _train_model(
                 pg["lr"] = lr_now
 
             batch = train_batches[bi].to(device, non_blocking=nb)
-            x_s, m_s, x_p, m_p, val_m, tr_m, eng_v, pk_val_m, ref_pk_m = _apply_train_augmentations(
+            x_s, m_s, x_p, m_p, val_m, tr_m, eng_v, pk_val_m, ref_pk_m, qz_m, qzv_m = _apply_train_augmentations(
                 batch,
                 cfg,
                 dspec,
@@ -1949,6 +2058,7 @@ def _train_model(
                 eng_group_raw,
                 fwd_group_idx=fwd_group_idx,
                 c1_group_idx=c1_group_idx,
+                ret_group_idx=ret_group_idx,
             )
 
             opt.zero_grad(set_to_none=True)
@@ -1970,6 +2080,9 @@ def _train_model(
                     peak_cand_valid=pk_val_m,
                     bag_peak_feat=batch.bag_peak_feat,
                     ref_peak_cand=ref_pk_m,
+                    query_z_rank=qz_m,
+                    query_z_rank_valid=qzv_m,
+                    fp_bits_spec=batch.fp_u8_spec,
                 )
             k_max = int(batch.x_spec.shape[1])
             loss = _compute_step_loss(
@@ -2202,6 +2315,9 @@ def _score_swap_variant(
     eval_bag_peak_idx: np.ndarray | None = None,
     eval_peak_orig_row: np.ndarray | None = None,
     eval_ref_peak_cand: np.ndarray | None = None,
+    eval_query_z_rank: np.ndarray | None = None,
+    eval_query_z_rank_valid: np.ndarray | None = None,
+    eval_bag_qbit_idx: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     zp_df = lgb_baseline.clear_all_priors(eval_df, schema)
     perm_df, src = _permute_spectral_with_src(zp_df, schema, seed=seed, include_ppm=include_ppm)
@@ -2210,6 +2326,7 @@ def _score_swap_variant(
     n_ebags = len(eval_starts)
     ebag_ids = np.arange(n_ebags, dtype=np.int64)
     perm_peak_row_idx = None if eval_peak_orig_row is None else eval_peak_orig_row[src]
+    perm_fp_u8_spec = None if eval_fp_u8 is None else np.ascontiguousarray(eval_fp_u8[src], dtype=np.uint8)
     batches = _build_bucketed_batches(
         ebag_ids,
         eval_starts,
@@ -2232,6 +2349,10 @@ def _score_swap_variant(
         bag_peak_idx=eval_bag_peak_idx,
         peak_row_idx=perm_peak_row_idx,
         ref_peak_cand=eval_ref_peak_cand,
+        query_z_rank=eval_query_z_rank,
+        query_z_rank_valid=eval_query_z_rank_valid,
+        bag_qbit_idx=eval_bag_qbit_idx,
+        fp_u8_spec=perm_fp_u8_spec,
     )
     _, zp_row, _, zp_null = _predict_batches(
         model, batches, eval_starts, eval_ends, eval_df.height, n_ebags, device, use_bf16
@@ -2259,11 +2380,24 @@ def _evaluate_zeroshot(
     zs_out.mkdir(parents=True, exist_ok=True)
 
     zs_work, zs_orig_row, zs_starts, zs_ends, zs_ubags, zs_bag_idx, zs_fp_u8, zs_fp_pop = _prepare_panel(
-        zs_panel, args.zeroshot_fp_dir, schema, cfg.use_tanimoto
+        zs_panel, args.zeroshot_fp_dir, schema, cfg.use_tanimoto or cfg.use_query_bits
     )
     n_rows = zs_work.height
     n_bags = len(zs_starts)
     zs_peaks = _load_peaks(zs_panel, args.zeroshot_fp_dir, n_rows, zs_ubags, cfg.use_peaks)
+    zs_qbits = _load_query_bits(
+        zs_panel, args.zeroshot_fp_dir, zs_ubags, cfg.use_query_bits, required=cfg.use_query_bits
+    )
+    if cfg.use_query_bits:
+        assert zs_qbits is not None
+        if zs_fp_u8 is None:
+            raise FileNotFoundError(
+                f"fingerprint files required for zeroshot panel {zs_panel} because model has use_query_bits=True"
+            )
+        if zs_qbits.query_z_rank.shape[1] != zs_fp_u8.shape[1] * 8:
+            raise ValueError(
+                f"zeroshot query_z_rank width {zs_qbits.query_z_rank.shape[1]} != fp_u8 bits {zs_fp_u8.shape[1] * 8}"
+            )
     zs_ref_peak_cand: np.ndarray | None = None
     if cfg.use_peaks:
         if zs_peaks is None:
@@ -2333,6 +2467,17 @@ def _evaluate_zeroshot(
             "ref_peak_cand": zs_ref_peak_cand,
         }
     )
+    zs_qbit_kw = (
+        {}
+        if zs_qbits is None
+        else {
+            "query_z_rank": zs_qbits.query_z_rank,
+            "query_z_rank_valid": zs_qbits.query_z_rank_valid,
+            "bag_qbit_idx": zs_qbits.bag_qbit_idx,
+        }
+    )
+    swap_fp_spec = None if zs_fp_u8 is None else np.ascontiguousarray(zs_fp_u8[swap_src], dtype=np.uint8)
+    swap_ppm_fp_spec = None if zs_fp_u8 is None else np.ascontiguousarray(zs_fp_u8[swap_ppm_src], dtype=np.uint8)
 
     text_cats = [c for c in schema.categorical_cols if zs_work.schema[c] in (pl.String, pl.Categorical)]
     cached_plain = None
@@ -2343,19 +2488,21 @@ def _evaluate_zeroshot(
         cached_plain = _build_bucketed_batches(
             all_ebags, zs_starts, zs_ends, xs, xp, zs_fid, zs_kid, zs_true, zs_raw_eng,
             zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-            batch_size=max(cfg.batch_size, 64), pin=pin_mem, **plain_peak_kw,
+            batch_size=max(cfg.batch_size, 64), pin=pin_mem, **plain_peak_kw, **zs_qbit_kw,
         )
         xs_sw, xp_sw = _extract_split_features(swap_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, {})
         cached_swap = _build_bucketed_batches(
             all_ebags, zs_starts, zs_ends, xs_sw, xp_sw, zs_fid, zs_kid, zs_true, swap_raw_eng,
             zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-            batch_size=max(cfg.batch_size, 64), pin=pin_mem, **swap_peak_kw,
+            batch_size=max(cfg.batch_size, 64), pin=pin_mem, fp_u8_spec=swap_fp_spec,
+            **swap_peak_kw, **zs_qbit_kw,
         )
         xs_sp, xp_sp = _extract_split_features(swap_ppm_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, {})
         cached_swap_ppm = _build_bucketed_batches(
             all_ebags, zs_starts, zs_ends, xs_sp, xp_sp, zs_fid, zs_kid, zs_true, swap_ppm_raw_eng,
             zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-            batch_size=max(cfg.batch_size, 64), pin=pin_mem, **swap_ppm_peak_kw,
+            batch_size=max(cfg.batch_size, 64), pin=pin_mem, fp_u8_spec=swap_ppm_fp_spec,
+            **swap_ppm_peak_kw, **zs_qbit_kw,
         )
 
     oof_acc = np.zeros(n_rows, dtype=np.float64)
@@ -2378,19 +2525,21 @@ def _evaluate_zeroshot(
             b_plain = _build_bucketed_batches(
                 all_ebags, zs_starts, zs_ends, xs, xp, zs_fid, zs_kid, zs_true, zs_raw_eng,
                 zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-                batch_size=max(cfg.batch_size, 64), pin=pin_mem, **plain_peak_kw,
+                batch_size=max(cfg.batch_size, 64), pin=pin_mem, **plain_peak_kw, **zs_qbit_kw,
             )
             xs_sw, xp_sw = _extract_split_features(swap_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, enums_k)
             b_swap = _build_bucketed_batches(
                 all_ebags, zs_starts, zs_ends, xs_sw, xp_sw, zs_fid, zs_kid, zs_true, swap_raw_eng,
                 zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-                batch_size=max(cfg.batch_size, 64), pin=pin_mem, **swap_peak_kw,
+                batch_size=max(cfg.batch_size, 64), pin=pin_mem, fp_u8_spec=swap_fp_spec,
+                **swap_peak_kw, **zs_qbit_kw,
             )
             xs_sp, xp_sp = _extract_split_features(swap_ppm_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, enums_k)
             b_swap_ppm = _build_bucketed_batches(
                 all_ebags, zs_starts, zs_ends, xs_sp, xp_sp, zs_fid, zs_kid, zs_true, swap_ppm_raw_eng,
                 zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-                batch_size=max(cfg.batch_size, 64), pin=pin_mem, **swap_ppm_peak_kw,
+                batch_size=max(cfg.batch_size, 64), pin=pin_mem, fp_u8_spec=swap_ppm_fp_spec,
+                **swap_ppm_peak_kw, **zs_qbit_kw,
             )
         o_r, z_r, o_n, z_n = _predict_batches(model_k, b_plain, zs_starts, zs_ends, n_rows, n_bags, device, use_bf16)
         _, sw_r, _, sw_n = _predict_batches(model_k, b_swap, zs_starts, zs_ends, n_rows, n_bags, device, use_bf16)
@@ -2495,13 +2644,23 @@ def run(args: argparse.Namespace) -> int:
     want_tanimoto = not args.no_tanimoto
 
     work, orig_row, starts, ends, ubags, bag_idx, fp_u8, fp_pop = _prepare_panel(
-        panel_path, args.fp_dir, schema, want_tanimoto
+        panel_path, args.fp_dir, schema, want_tanimoto or args.use_query_bits
     )
     use_tanimoto = want_tanimoto and (fp_u8 is not None) and (fp_pop is not None)
     n_rows = work.height
     n_bags = len(ubags)
     peaks = _load_peaks(panel_path, args.fp_dir, n_rows, ubags, args.use_peaks)
     use_peaks = bool(args.use_peaks and peaks is not None)
+    qbits = _load_query_bits(panel_path, args.fp_dir, ubags, args.use_query_bits, required=False)
+    use_query_bits = bool(args.use_query_bits and qbits is not None and fp_u8 is not None)
+    if not use_query_bits:
+        qbits = None
+    else:
+        assert qbits is not None and fp_u8 is not None
+        if qbits.query_z_rank.shape[1] != fp_u8.shape[1] * 8:
+            raise ValueError(
+                f"query_z_rank width {qbits.query_z_rank.shape[1]} != fp_u8 bits {fp_u8.shape[1] * 8}"
+            )
 
     if args.patience < 0:
         raise ValueError(f"patience must be >= 0, got {args.patience}")
@@ -2578,6 +2737,8 @@ def run(args: argparse.Namespace) -> int:
         n_bag_peak_feats=peaks.n_bag_peak_feats if peaks is not None else 12,
         d_peak=args.d_peak,
         n_peak_heads=args.n_peak_heads,
+        use_query_bits=use_query_bits,
+        d_qbit=args.d_qbit,
         loss_mode=args.loss_mode,
         mrr_loss_weight=args.mrr_loss_weight,
         ce_present_weight=args.ce_present_weight,
@@ -2600,6 +2761,7 @@ def run(args: argparse.Namespace) -> int:
     eng_group_raw = torch.from_numpy(eng_raw_mask_np.astype(np.float32)).to(device)
     fwd_group_idx = eng_group_names.index("fwd") if "fwd" in eng_group_names else -1
     c1_group_idx = eng_group_names.index("c1") if "c1" in eng_group_names else -1
+    ret_group_idx = eng_group_names.index("ret") if "ret" in eng_group_names else -1
 
     derived_spec = _build_derived_spec(spec_cols, prior_cols, schema)
     dspec = _DeviceDerivedSpec(derived_spec, device)
@@ -2697,6 +2859,15 @@ def run(args: argparse.Namespace) -> int:
             "ref_peak_cand": peaks.ref_peak_cand,
         }
     )
+    qbit_kw = (
+        {}
+        if qbits is None
+        else {
+            "query_z_rank": qbits.query_z_rank,
+            "query_z_rank_valid": qbits.query_z_rank_valid,
+            "bag_qbit_idx": qbits.bag_qbit_idx,
+        }
+    )
     compiled_slot: list[tuple[FactorizedTabMSetRanker, nn.Module]] = []
 
     try:
@@ -2731,12 +2902,12 @@ def run(args: argparse.Namespace) -> int:
                 in_train_batches = _build_bucketed_batches(
                     in_train_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
                     fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
-                    fixed_f_max=panel_f_max, min_pad_n=train_min_pad, cache_batches=True, **peak_kw,
+                    fixed_f_max=panel_f_max, min_pad_n=train_min_pad, cache_batches=True, **peak_kw, **qbit_kw,
                 )
                 in_val_batches = _build_bucketed_batches(
                     inner_val_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
                     fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
-                    fixed_f_max=panel_f_max, min_pad_n=train_min_pad, cache_batches=True, **peak_kw,
+                    fixed_f_max=panel_f_max, min_pad_n=train_min_pad, cache_batches=True, **peak_kw, **qbit_kw,
                 )
                 in_ema, hist, best_ep, best_val_pair = _train_model(
                     len(spec_cols),
@@ -2768,6 +2939,7 @@ def run(args: argparse.Namespace) -> int:
                     patience=args.patience,
                     fwd_group_idx=fwd_group_idx,
                     c1_group_idx=c1_group_idx,
+                    ret_group_idx=ret_group_idx,
                     init_ckpt_path=fold_init_ckpt,
                     spec_cols=spec_cols,
                     prior_cols=prior_cols,
@@ -2829,7 +3001,7 @@ def run(args: argparse.Namespace) -> int:
                 out_train_batches = _build_bucketed_batches(
                     out_train_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
                     fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
-                    fixed_f_max=panel_f_max, min_pad_n=train_min_pad, cache_batches=True, **peak_kw,
+                    fixed_f_max=panel_f_max, min_pad_n=train_min_pad, cache_batches=True, **peak_kw, **qbit_kw,
                 )
                 ema_model, _, _, _ = _train_model(
                     len(spec_cols),
@@ -2852,6 +3024,7 @@ def run(args: argparse.Namespace) -> int:
                     compiled_slot=compiled_slot,
                     fwd_group_idx=fwd_group_idx,
                     c1_group_idx=c1_group_idx,
+                    ret_group_idx=ret_group_idx,
                     init_ckpt_path=fold_init_ckpt,
                     spec_cols=spec_cols,
                     prior_cols=prior_cols,
@@ -2895,7 +3068,7 @@ def run(args: argparse.Namespace) -> int:
                 eval_batches = _build_bucketed_batches(
                     eval_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
                     fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
-                    **peak_kw,
+                    **peak_kw, **qbit_kw,
                 )
                 f_oof, f_zp, f_oof_nl, f_zp_nl = _predict_batches(
                     ema_model, eval_batches, starts, ends, n_rows, n_bags, device, use_bf16
@@ -2926,16 +3099,27 @@ def run(args: argparse.Namespace) -> int:
                         "eval_ref_peak_cand": peaks.ref_peak_cand,
                     }
                 )
+                eval_qbit_kw = (
+                    {}
+                    if qbits is None
+                    else {
+                        "eval_query_z_rank": qbits.query_z_rank,
+                        "eval_query_z_rank_valid": qbits.query_z_rank_valid,
+                        "eval_bag_qbit_idx": qbits.bag_qbit_idx[eval_bags],
+                    }
+                )
 
                 sw_r, sw_nl = _score_swap_variant(
                     ema_model, eval_df, schema, spec_idx, prior_idx, core_engine_cols, outer_enums,
                     eval_starts, eval_ends, eval_fid, eval_kid, eval_true, eval_fp_u8, eval_fp_pop,
-                    cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=False, **eval_peak_kw,
+                    cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=False,
+                    **eval_peak_kw, **eval_qbit_kw,
                 )
                 sp_r, sp_nl = _score_swap_variant(
                     ema_model, eval_df, schema, spec_idx, prior_idx, core_engine_cols, outer_enums,
                     eval_starts, eval_ends, eval_fid, eval_kid, eval_true, eval_fp_u8, eval_fp_pop,
-                    cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=True, **eval_peak_kw,
+                    cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=True,
+                    **eval_peak_kw, **eval_qbit_kw,
                 )
                 swap_scores[eval_rows] = sw_r
                 swap_ppm_scores[eval_rows] = sp_r
@@ -3020,6 +3204,7 @@ def run(args: argparse.Namespace) -> int:
         "init_from_dir": None if init_from_dir is None else str(init_from_dir),
         "use_tanimoto": use_tanimoto,
         "use_peaks": use_peaks,
+        "use_query_bits": use_query_bits,
         "prune_binary_prior_derived": bool(args.prune_binary_prior_derived),
         "binary_prior_cols": binary_prior_cols,
         "patience": int(args.patience),
@@ -3060,6 +3245,8 @@ def run(args: argparse.Namespace) -> int:
             fp_pop,
             peaks,
             peak_kw,
+            qbits,
+            qbit_kw,
             raw_eng,
             eval_base,
             oof_bags,
@@ -3120,6 +3307,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--use-peaks", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--d-peak", type=int, default=48)
     ap.add_argument("--n-peak-heads", type=int, default=4)
+    ap.add_argument("--use-query-bits", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--d-qbit", type=int, default=48)
     ap.add_argument("--prune-binary-prior-derived", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--loss-mode", choices=("hybrid_mrr", "ce"), default="hybrid_mrr")
     ap.add_argument("--mrr-loss-weight", type=float, default=1.0)

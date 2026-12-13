@@ -64,6 +64,21 @@ class PeakData:
     peak_row_idx: np.ndarray | None = None
 
 
+@dataclass(frozen=True)
+class QueryBitPaths:
+    query_z_rank: Path
+    query_z_rank_bag_ids: Path
+    query_z_rank_valid: Path
+
+
+@dataclass
+class QueryBitData:
+    query_z_rank: np.ndarray
+    query_z_rank_valid: np.ndarray
+    query_z_rank_bag_ids: np.ndarray
+    bag_qbit_idx: np.ndarray
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -255,6 +270,83 @@ def load_peaks(
     )
 
 
+def _resolve_query_bit_paths(panel_path: Path, fp_dir: Path | None) -> QueryBitPaths | None:
+    search_dirs = [Path(d) for d in dict.fromkeys((fp_dir, panel_path.parent)) if d is not None]
+    stem = panel_path.stem
+    for base in search_dirs:
+        p_z = base / f"{stem}_query_z_rank.npy"
+        p_bids = base / f"{stem}_query_z_rank_bag_ids.npy"
+        p_valid = base / f"{stem}_query_z_rank_valid.npy"
+        if p_z.is_file() and p_bids.is_file() and p_valid.is_file():
+            return QueryBitPaths(
+                query_z_rank=p_z,
+                query_z_rank_bag_ids=p_bids,
+                query_z_rank_valid=p_valid,
+            )
+        if stem == "panel":
+            d_z = base / "query_z_rank.npy"
+            d_bids = base / "query_z_rank_bag_ids.npy"
+            d_valid = base / "query_z_rank_valid.npy"
+            if d_z.is_file() and d_bids.is_file() and d_valid.is_file():
+                return QueryBitPaths(
+                    query_z_rank=d_z,
+                    query_z_rank_bag_ids=d_bids,
+                    query_z_rank_valid=d_valid,
+                )
+    return None
+
+
+def load_query_bits(
+    panel_path: Path,
+    fp_dir: Path | None,
+    ubags: np.ndarray,
+    use_query_bits: bool,
+    *,
+    required: bool = True,
+) -> QueryBitData | None:
+    if not use_query_bits:
+        return None
+    paths = _resolve_query_bit_paths(Path(panel_path), fp_dir)
+    if paths is None:
+        if required:
+            raise FileNotFoundError(
+                f"query_z_rank files not found for {panel_path} (fp_dir={fp_dir})"
+            )
+        return None
+    z_raw = np.load(paths.query_z_rank, mmap_mode="r")
+    query_z_rank = z_raw if z_raw.dtype == np.float32 else np.asarray(z_raw, dtype=np.float32)
+    query_z_rank_bag_ids = np.asarray(np.load(paths.query_z_rank_bag_ids, mmap_mode="r"), dtype=np.int64)
+    v_raw = np.load(paths.query_z_rank_valid, mmap_mode="r")
+    query_z_rank_valid = v_raw if v_raw.dtype == np.bool_ else np.asarray(v_raw, dtype=np.bool_)
+
+    if query_z_rank_bag_ids.ndim != 1:
+        raise ValueError(
+            f"{paths.query_z_rank_bag_ids} must be 1D, got shape {query_z_rank_bag_ids.shape}"
+        )
+    if (
+        query_z_rank.ndim != 2
+        or query_z_rank.shape[0] != len(query_z_rank_bag_ids)
+        or query_z_rank.shape[1] < 1
+    ):
+        raise ValueError(
+            f"{paths.query_z_rank} shape {query_z_rank.shape} inconsistent with "
+            f"bag_ids ({len(query_z_rank_bag_ids)})"
+        )
+    if query_z_rank_valid.ndim != 1 or query_z_rank_valid.shape[0] != len(query_z_rank_bag_ids):
+        raise ValueError(
+            f"{paths.query_z_rank_valid} shape {query_z_rank_valid.shape} inconsistent with "
+            f"bag_ids ({len(query_z_rank_bag_ids)})"
+        )
+
+    bag_qbit_idx = _match_bag_peak_idx(query_z_rank_bag_ids, ubags, label=str(paths.query_z_rank_bag_ids))
+    return QueryBitData(
+        query_z_rank=query_z_rank,
+        query_z_rank_valid=query_z_rank_valid,
+        query_z_rank_bag_ids=query_z_rank_bag_ids,
+        bag_qbit_idx=bag_qbit_idx,
+    )
+
+
 def _pad_len(max_len: int) -> int:
     for cap in (32, 64, 128, 256, 384, 576, 768, 1024):
         if max_len <= cap:
@@ -372,6 +464,11 @@ def _build_cfg_from_ckpt(ckpt: Mapping[str, object], state_dict: Mapping[str, to
         merged["use_bayesian_fusion"] = "fusion_head.log_tau_s" in state_dict
     if "spec_asinh_clip" not in merged:
         merged["spec_asinh_clip"] = 6.0
+    if "use_query_bits" not in merged:
+        merged["use_query_bits"] = "query_bit_unary.net.3.weight" in state_dict
+    if "d_qbit" not in merged:
+        qbit_w = state_dict.get("query_bit_unary.net.1.weight")
+        merged["d_qbit"] = int(qbit_w.shape[0]) if isinstance(qbit_w, torch.Tensor) else 48
     valid_fields = SetRankConfig.__dataclass_fields__
     filtered = {k: v for k, v in merged.items() if k in valid_fields}
     return SetRankConfig(**filtered)
@@ -488,6 +585,7 @@ def score_panel_with_model(
     fp_u8: np.ndarray | None = None,
     fp_pop: np.ndarray | None = None,
     peaks: PeakData | None = None,
+    query_bits: QueryBitData | None = None,
     batch_size: int = 64,
     use_bf16: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -506,11 +604,11 @@ def score_panel_with_model(
     n_rows = work.height
     n_bags = len(starts)
 
-    if cfg.use_tanimoto and fp_u8 is not None:
+    if (cfg.use_tanimoto or cfg.use_query_bits) and fp_u8 is not None:
         if fp_u8.ndim != 2 or fp_u8.shape[0] != n_rows:
             raise ValueError(f"fp_u8 shape {fp_u8.shape} does not match df height {n_rows}")
         fp_u8_work: np.ndarray | None = np.ascontiguousarray(fp_u8[orig_row], dtype=np.uint8)
-        if fp_pop is not None:
+        if cfg.use_tanimoto and fp_pop is not None:
             if fp_pop.ndim != 1 or fp_pop.shape[0] != n_rows:
                 raise ValueError(f"fp_pop shape {fp_pop.shape} does not match df height {n_rows}")
             fp_pop_work: np.ndarray | None = np.ascontiguousarray(fp_pop[orig_row], dtype=np.int16)
@@ -519,6 +617,23 @@ def score_panel_with_model(
     else:
         fp_u8_work = None
         fp_pop_work = None
+
+    use_qbits_now = bool(cfg.use_query_bits)
+    qbit_z: np.ndarray | None = None
+    qbit_v: np.ndarray | None = None
+    bag_qbit_idx: np.ndarray | None = None
+    if use_qbits_now:
+        if query_bits is None:
+            raise ValueError("query_bits required because model has use_query_bits=True")
+        if fp_u8_work is None:
+            raise ValueError("fp_u8 required because model has use_query_bits=True")
+        if query_bits.query_z_rank.shape[1] != fp_u8_work.shape[1] * 8:
+            raise ValueError(
+                f"query_z_rank width {query_bits.query_z_rank.shape[1]} != fp_u8 bits {fp_u8_work.shape[1] * 8}"
+            )
+        qbit_z = query_bits.query_z_rank
+        qbit_v = query_bits.query_z_rank_valid
+        bag_qbit_idx = _match_bag_peak_idx(query_bits.query_z_rank_bag_ids, ubags, label="query_z_rank_bag_ids")
 
     use_peaks_now = bool(cfg.use_peaks)
     peak_cand: np.ndarray | None = None
@@ -645,6 +760,13 @@ def score_panel_with_model(
         raw_fmax = int(fid.max()) + 1 if val.any() else 1
         f_max_val = _bucket_fmax(raw_fmax)
 
+        qz_arr: np.ndarray | None = None
+        qzv_arr: np.ndarray | None = None
+        if use_qbits_now and qbit_z is not None and qbit_v is not None and bag_qbit_idx is not None:
+            q_idx = bag_qbit_idx[g_bags]
+            qz_arr = np.ascontiguousarray(qbit_z[q_idx], dtype=np.float32)
+            qzv_arr = np.ascontiguousarray(qbit_v[q_idx], dtype=np.bool_)
+
         xs_t = torch.from_numpy(xs).to(dev, non_blocking=nb)
         xp_t = torch.from_numpy(xp).to(dev, non_blocking=nb)
         val_t = torch.from_numpy(val).to(dev, non_blocking=nb)
@@ -657,6 +779,8 @@ def score_panel_with_model(
         pcv_t = None if pcv is None else torch.from_numpy(pcv).to(dev, non_blocking=nb)
         bpf_t = None if bpf is None else torch.from_numpy(bpf).to(dev, non_blocking=nb)
         rpc_t = None if rpc is None else torch.from_numpy(rpc).to(dev, non_blocking=nb)
+        qz_t = None if qz_arr is None else torch.from_numpy(qz_arr).to(dev, non_blocking=nb)
+        qzv_t = None if qzv_arr is None else torch.from_numpy(qzv_arr).to(dev, non_blocking=nb)
 
         m_spec = (~val_t.unsqueeze(-1)) | ~torch.isfinite(xs_t)
         m_prior = (~val_t.unsqueeze(-1)) | ~torch.isfinite(xp_t)
@@ -680,6 +804,8 @@ def score_panel_with_model(
                 peak_cand_valid=pcv_t,
                 bag_peak_feat=bpf_t,
                 ref_peak_cand=rpc_t,
+                query_z_rank=qz_t,
+                query_z_rank_valid=qzv_t,
             )
 
         oof_b = out["logits"].mean(dim=1).float().cpu().numpy()
@@ -801,6 +927,8 @@ def score_panel_oof(
     fp_pop_work: np.ndarray | None = None
     peaks_loaded = False
     peaks_full: PeakData | None = None
+    qbits_loaded = False
+    qbits_full: QueryBitData | None = None
 
     oof_scores = np.full(n_rows, np.nan, dtype=np.float64)
     zp_scores = np.full(n_rows, np.nan, dtype=np.float64)
@@ -811,7 +939,8 @@ def score_panel_oof(
             continue
         loaded = load_setrank_fold(ckpt_map[k], dev)
         try:
-            if loaded.cfg.use_tanimoto and not fp_loaded:
+            need_fp = bool(loaded.cfg.use_tanimoto or loaded.cfg.use_query_bits)
+            if need_fp and not fp_loaded:
                 raw_u8, raw_pop = load_fps(p_path, fp_dir, n_raw, True)
                 if raw_u8 is not None and raw_pop is not None:
                     fp_u8_work = np.ascontiguousarray(raw_u8[orig_row], dtype=np.uint8)
@@ -824,11 +953,14 @@ def score_panel_oof(
                         f"peak tensors required for panel {p_path} because fold {k} has use_peaks=True"
                     )
                 peaks_loaded = True
+            if loaded.cfg.use_query_bits and not qbits_loaded:
+                qbits_full = load_query_bits(p_path, fp_dir, ubags, True, required=True)
+                qbits_loaded = True
 
             sub_df, sub_rows, _, _ = lgb_baseline._gather_bag_slice(work, starts, ends, eval_bags)
             sub_fp_u8 = (
                 None
-                if (not loaded.cfg.use_tanimoto or fp_u8_work is None)
+                if (not need_fp or fp_u8_work is None)
                 else np.ascontiguousarray(fp_u8_work[sub_rows])
             )
             sub_fp_pop = (
@@ -851,6 +983,15 @@ def score_panel_oof(
                     peak_bag_ids=peaks_full.peak_bag_ids,
                     peak_row_idx=orig_row[sub_rows],
                 )
+            sub_qbits: QueryBitData | None = None
+            if loaded.cfg.use_query_bits:
+                assert qbits_full is not None
+                sub_qbits = QueryBitData(
+                    query_z_rank=qbits_full.query_z_rank,
+                    query_z_rank_valid=qbits_full.query_z_rank_valid,
+                    query_z_rank_bag_ids=qbits_full.query_z_rank_bag_ids,
+                    bag_qbit_idx=qbits_full.bag_qbit_idx[eval_bags],
+                )
 
             f_oof, f_zp, _ = score_panel_with_model(
                 loaded.model,
@@ -864,6 +1005,7 @@ def score_panel_oof(
                 fp_u8=sub_fp_u8,
                 fp_pop=sub_fp_pop,
                 peaks=sub_peaks,
+                query_bits=sub_qbits,
                 batch_size=batch_size,
                 use_bf16=use_bf16,
             )
@@ -906,6 +1048,8 @@ def score_panel_ensemble(
     fp_pop_work: np.ndarray | None = None
     peaks_loaded = False
     peaks_work: PeakData | None = None
+    qbits_loaded = False
+    qbits_work: QueryBitData | None = None
 
     oof_acc = np.zeros(n_rows, dtype=np.float64)
     zp_acc = np.zeros(n_rows, dtype=np.float64)
@@ -913,7 +1057,8 @@ def score_panel_ensemble(
     for k, ckpt_path in ckpts:
         loaded = load_setrank_fold(ckpt_path, dev)
         try:
-            if loaded.cfg.use_tanimoto and not fp_loaded:
+            need_fp = bool(loaded.cfg.use_tanimoto or loaded.cfg.use_query_bits)
+            if need_fp and not fp_loaded:
                 raw_u8, raw_pop = load_fps(p_path, fp_dir, n_raw, True)
                 if raw_u8 is not None and raw_pop is not None:
                     fp_u8_work = np.ascontiguousarray(raw_u8[orig_row], dtype=np.uint8)
@@ -938,6 +1083,9 @@ def score_panel_ensemble(
                     peak_row_idx=orig_row,
                 )
                 peaks_loaded = True
+            if loaded.cfg.use_query_bits and not qbits_loaded:
+                qbits_work = load_query_bits(p_path, fp_dir, ubags, True, required=True)
+                qbits_loaded = True
 
             f_oof, f_zp, _ = score_panel_with_model(
                 loaded.model,
@@ -948,9 +1096,10 @@ def score_panel_ensemble(
                 loaded.core_engine_cols,
                 loaded.cat_categories,
                 dev,
-                fp_u8=fp_u8_work if loaded.cfg.use_tanimoto else None,
+                fp_u8=fp_u8_work if need_fp else None,
                 fp_pop=fp_pop_work if loaded.cfg.use_tanimoto else None,
                 peaks=peaks_work if loaded.cfg.use_peaks else None,
+                query_bits=qbits_work if loaded.cfg.use_query_bits else None,
                 batch_size=batch_size,
                 use_bf16=use_bf16,
             )
