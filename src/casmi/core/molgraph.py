@@ -146,16 +146,17 @@ def graph_pairs(batch: dict[str, torch.Tensor]) -> torch.Tensor:
     adj = adj.index_add(0, uv, bonded).index_add(0, vu, bonded).view(R, L, L)
     eye = torch.eye(L, dtype=torch.bool, device=bond.device)
     seen = eye & atom[:, :, None]
-    spd = torch.full((R, L, L), MAX_SPD + 1, dtype=torch.int64, device=bond.device).masked_fill(seen, 0)
+    spd = torch.full((R, L, L), MAX_SPD + 1, dtype=torch.uint8, device=bond.device).masked_fill(seen, 0)
     for d in range(1, MAX_SPD + 1):
         reached = (torch.bmm(seen.to(dtype), adj) > 0) | seen
         spd = spd.masked_fill(reached & ~seen, d)
         seen = reached
-    code = torch.full((R, L, L), SPD_MASKED * N_BOND_CODES + NO_BOND, dtype=torch.int64, device=bond.device)
-    code = torch.where(atom[:, :, None] & atom[:, None, :] & same, spd * N_BOND_CODES, code)
+    code = torch.full((R, L, L), SPD_MASKED * N_BOND_CODES + NO_BOND, dtype=torch.int32, device=bond.device)
+    code = torch.where(atom[:, :, None] & atom[:, None, :] & same, spd.to(torch.int32) * N_BOND_CODES, code)
     code = torch.where(glob[:, :, None] & atom[:, None, :] & same, SPD_GLOBAL_OUT * N_BOND_CODES + NO_BOND, code)
     code = torch.where(atom[:, :, None] & glob[:, None, :] & same, SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND, code)
     code = torch.where(eye & ~atom[:, :, None], SPD_SELF * N_BOND_CODES + NO_BOND, code)
-    code = code.view(-1).index_add(0, uv, bond.view(-1)).index_add(0, vu, bond.view(-1)).view(R, L, L)
+    b32 = bond.to(torch.int32).view(-1)
+    code = code.view(-1).index_add(0, uv, b32).index_add(0, vu, b32).view(R, L, L)
     return code.to(torch.uint8)
 

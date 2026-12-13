@@ -56,6 +56,7 @@ class TrainConfig:
     max_grad_norm: float = 1.0
     bit_weight: float = 100.0
     formula_loss_weight: float = 0.1
+    inbatch_weight: float = 0.0
     balance: str = "np2"
     workers: int = 8
     seed: int = 0
@@ -79,6 +80,10 @@ def arm_config(arm: str, held: int) -> TrainConfig:
     base = TrainConfig(arm=arm, held=held)
     if arm in ("full", "pretrained"):
         return base
+    if arm == "fast":
+        return replace(base, model=replace(base.model, cross_tokens=96),
+                       recipe=replace(base.recipe, same=11, other=4),
+                       entries=900_000, graph_rows=512, epochs=10.0, inbatch_weight=0.25)
     if arm == "no_multi":
         return replace(base, model=replace(base.model, multi=False), recipe=replace(base.recipe, multi=False))
     if arm == "no_bits":
@@ -196,6 +201,9 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
             stats.append(l_r)
         else:
             stats.append(torch.zeros_like(l1))
+        if cfg.inbatch_weight:
+            l_ib = _in_batch(model, u, mols[:, 0], words[:, 0], unit) / n_units
+            loss = loss + cfg.inbatch_weight * l_ib
         joint = joint.masked_fill(~cand_valid, neg)
     top1 = ((joint[:, 1:] < joint[:, :1]).all(1).float() * unit).sum() / n_units
     stats += [top1, n_units.float()]
@@ -265,6 +273,8 @@ class Step(GraphedStep):
                 self.grad_norm.copy_(torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(p.grad) for p in self.params])))
             for o in self.opts:
                 o.step()
+            for o in self.opts:
+                o.zero_grad(set_to_none=False)
             self.ema.update()
             self.totals[: len(stats)] += stats.double()
             self.totals[-1] += 1
@@ -330,8 +340,9 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
         own = model.state_dict()
         assert init and all(k in own and own[k].shape == t.shape for k, t in init.items())
         model.load_state_dict(init, strict=False)
-    opts = make_optimizers(model, [] if cfg.structure else hidden_matrices(model), cfg)
-    ema = EMA([p for p in model.parameters() if p.requires_grad], 1 - 1 / max(1.0, cfg.ema_epochs * steps_per_epoch))
+    opts = make_optimizers(model, [] if cfg.structure else hidden_matrices(model), cfg, stacked=not cfg.structure)
+    ema = EMA([p for p in model.parameters() if p.requires_grad],
+              1 - 1 / max(1.0, cfg.ema_epochs * steps_per_epoch), fused=True)
     shape = cfg.shape()
     batch = StaticBatch(shape, dev)
     fn = torch.compile(lambda v: objective(model, cfg, v), dynamic=False)
