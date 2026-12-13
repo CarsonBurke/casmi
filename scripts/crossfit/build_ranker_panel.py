@@ -715,8 +715,9 @@ def _select_informative_peaks(
     if valid_mask.ndim == 1 and int(valid_mask.sum()) >= 2:
         ll_arr = np.asarray(peak_ll, dtype=np.float32)
         if ll_arr.ndim == 2 and ll_arr.shape[0] == valid_mask.shape[0] and ll_arr.shape[1] == p_total:
-            ll_rem = np.clip(ll_arr[valid_mask][:, rem], -25.0, 10.0)
-            finite = np.isfinite(ll_rem)
+            ll_raw = ll_arr[valid_mask][:, rem]
+            finite = np.isfinite(ll_raw)
+            ll_rem = np.clip(np.where(finite, ll_raw, 0.0), -25.0, 10.0)
             cnt = finite.sum(axis=0)
             has_two = cnt >= 2
             if np.any(has_two):

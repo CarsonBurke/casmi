@@ -515,7 +515,7 @@ def test_select_informative_peaks_ignores_invalid_clamps_and_is_permutation_inva
     peak_ll[cand_valid, 8] = np.array([-10.0, 8.0, -10.0, 8.0], dtype=np.float16)
 
     sel = mod._select_informative_peaks(pw, mz, peak_ll, cand_valid, max_peaks=8, intensity_frac=0.75)
-    assert np.array_equal(sel, np.array([6, 8, 10, 11, 12, 13, 14, 15], dtype=np.int64))
+    assert np.array_equal(sel, np.array([7, 8, 10, 11, 12, 13, 14, 15], dtype=np.int64))
 
     peak_ll_clean_inv = peak_ll.copy()
     peak_ll_clean_inv[~cand_valid, :] = np.float16(0.1)
