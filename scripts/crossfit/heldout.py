@@ -25,9 +25,11 @@ def bags(table: pl.DataFrame | None = None) -> pl.DataFrame:
     t = table.with_columns(roster.cell(table)).filter(~pl.col("store_dropped"))
     public = t.filter(pl.col("domain") != "timstof")["mol_id"].unique()
     paired = t.filter((pl.col("domain") == "timstof") & pl.col("mol_id").is_in(public.implode())).group_by("cell").agg(pl.len().alias("available"))
-    out = staged.join(labels, on="bag").with_columns(kind=pl.col("cell").str.split("|").list.get(1).replace({"synth": "other"})).join(paired, on="cell", how="left")
+    population = pl.read_parquet(panel.PANEL / "additions.parquet").select("bag", population="kind")
+    out = staged.join(labels, on="bag").join(population, on="bag", how="left").with_columns(kind=pl.col("cell").str.split("|").list.get(1).replace({"synth": "other"})).join(paired, on="cell", how="left")
     one = pl.col("class") == 1
-    return out.with_columns(design_weight=pl.when(one).then(pl.col("available") / pl.len().over(one, "cell")).otherwise("design_weight")).drop("available")
+    weight = pl.when(one).then(pl.col("available") / pl.len().over(one, "cell")).when(pl.col("population").is_not_null()).then(1.0).otherwise("design_weight")
+    return out.with_columns(design_weight=weight).drop("available")
 
 
 def issued_from_csv(paths: list[Path]) -> pl.DataFrame:
@@ -102,7 +104,8 @@ def cells(arm: pl.DataFrame, everything: pl.DataFrame | None, table: pl.DataFram
     label = pl.format("class{}|{}", "class", "kind")
     one = b.join(arm, on="bag").with_columns(
         cell3=pl.when(tims).then(label).when((pl.col("class") == 3) & (pl.col("kind") == "np")).then(pl.lit("class3|np")).otherwise(pl.format("{}|public", label)))
-    one = one.with_columns(cell3=pl.when(pl.col("cell3") == "class2|np").then(pl.lit("class2|np|unpaired")).otherwise("cell3"))
+    one = one.with_columns(cell3=pl.when(pl.col("population").is_not_null()).then(pl.format("{}|public", "population"))
+                           .when(pl.col("cell3") == "class2|np").then(pl.lit("class2|np|unpaired")).otherwise("cell3"))
     if everything is not None:
         two = b.filter((pl.col("class") == 1) & (pl.col("kind") == "np")).join(everything, on="bag").with_columns(cell3=pl.lit("class2|np|removed"), design_weight=pl.lit(1.0))
         one = pl.concat([one, two.select(one.columns)])

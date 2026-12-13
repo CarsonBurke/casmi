@@ -14,7 +14,7 @@ from casmi.core.spectra import SpectrumStore
 from casmi.pipeline.crossfit import OUT, ROOT, roster
 
 SHARED = ROOT / "data/tmp/v13_crossfit_20261212/staged_bags.parquet"
-PANEL = OUT / "panel_20261212_r2"
+PANEL = OUT / "panel_20261212_r3"
 TIMSTOF = "timsTOF"
 
 
