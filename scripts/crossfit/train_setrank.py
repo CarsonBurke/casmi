@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import gc
 import json
 import math
 import time
@@ -511,6 +512,116 @@ def _to_tensor(arr: np.ndarray, pin: bool) -> torch.Tensor:
     return t.pin_memory() if pin else t
 
 
+class BucketedLoader:
+    def __init__(
+        self,
+        bag_indices: np.ndarray,
+        starts: np.ndarray,
+        ends: np.ndarray,
+        x_spec: np.ndarray,
+        x_prior: np.ndarray,
+        formula_id: np.ndarray,
+        key_id: np.ndarray,
+        is_true: np.ndarray,
+        raw_eng: np.ndarray | None,
+        fp_u8: np.ndarray | None,
+        fp_pop: np.ndarray | None,
+        np_truth_bag: np.ndarray,
+        other_np: np.ndarray | None,
+        batch_size: int,
+        pin: bool = False,
+    ) -> None:
+        self.starts = starts
+        self.ends = ends
+        self.x_spec = x_spec
+        self.x_prior = x_prior
+        self.formula_id = formula_id
+        self.key_id = key_id
+        self.is_true = is_true
+        self.raw_eng = raw_eng
+        self.fp_u8 = fp_u8
+        self.fp_pop = fp_pop
+        self.np_truth_bag = np_truth_bag
+        self.other_np = other_np
+        self.pin = pin
+        self.groups: list[tuple[np.ndarray, np.ndarray]] = []
+        if len(bag_indices) == 0:
+            return
+        lengths_all = ends[bag_indices] - starts[bag_indices]
+        order = np.argsort(lengths_all, kind="stable")
+        sorted_bags = bag_indices[order]
+        sorted_lens = lengths_all[order]
+        max_padded_rows = max(batch_size * 512, 16384)
+        i = 0
+        total = len(sorted_bags)
+        while i < total:
+            j = i + 1
+            while j < total and (j - i) < batch_size:
+                cand_max = int(sorted_lens[j])
+                if (j - i + 1) * cand_max > max_padded_rows:
+                    break
+                j += 1
+            self.groups.append((sorted_bags[i:j], sorted_lens[i:j]))
+            i = j
+
+    def __len__(self) -> int:
+        return len(self.groups)
+
+    def __getitem__(self, idx: int) -> BatchTensors:
+        g_bags, g_lens = self.groups[idx]
+        bsz = len(g_bags)
+        pad_n = _pad_len(int(g_lens.max()))
+        n_spec = self.x_spec.shape[1]
+        n_prior = self.x_prior.shape[1]
+        n_eng = 0 if self.raw_eng is None else self.raw_eng.shape[1]
+        fp_w = 0 if self.fp_u8 is None else self.fp_u8.shape[1]
+        xs = np.full((bsz, pad_n, n_spec), np.nan, dtype=np.float32)
+        xp = np.full((bsz, pad_n, n_prior), np.nan, dtype=np.float32)
+        val = np.zeros((bsz, pad_n), dtype=bool)
+        fid = np.zeros((bsz, pad_n), dtype=np.int64)
+        kid = np.zeros((bsz, pad_n), dtype=np.int64)
+        itr = np.zeros((bsz, pad_n), dtype=bool)
+        re = np.full((bsz, pad_n, n_eng), np.nan, dtype=np.float32) if self.raw_eng is not None else None
+        fu = np.zeros((bsz, pad_n, fp_w), dtype=np.uint8) if self.fp_u8 is not None else None
+        fp = np.zeros((bsz, pad_n), dtype=np.int16) if self.fp_pop is not None else None
+        onp = np.zeros((bsz, pad_n), dtype=bool) if self.other_np is not None else None
+        for bi, (bag_i, length) in enumerate(zip(g_bags.tolist(), g_lens.tolist(), strict=True)):
+            s, e = int(self.starts[bag_i]), int(self.ends[bag_i])
+            xs[bi, :length] = self.x_spec[s:e]
+            xp[bi, :length] = self.x_prior[s:e]
+            val[bi, :length] = True
+            fid[bi, :length] = self.formula_id[s:e]
+            kid[bi, :length] = self.key_id[s:e]
+            itr[bi, :length] = self.is_true[s:e]
+            if re is not None and self.raw_eng is not None:
+                re[bi, :length] = self.raw_eng[s:e]
+            if fu is not None and self.fp_u8 is not None:
+                fu[bi, :length] = self.fp_u8[s:e]
+            if fp is not None and self.fp_pop is not None:
+                fp[bi, :length] = self.fp_pop[s:e]
+            if onp is not None and self.other_np is not None:
+                onp[bi, :length] = self.other_np[s:e]
+        return BatchTensors(
+            bag_indices=g_bags,
+            lengths=g_lens,
+            x_spec=_to_tensor(xs, self.pin),
+            x_prior=_to_tensor(xp, self.pin),
+            valid=_to_tensor(val, self.pin),
+            formula_id=_to_tensor(fid, self.pin),
+            key_id=_to_tensor(kid, self.pin),
+            is_true=_to_tensor(itr, self.pin),
+            raw_eng=None if re is None else _to_tensor(re, self.pin),
+            fp_u8=None if fu is None else _to_tensor(fu, self.pin),
+            fp_pop=None if fp is None else _to_tensor(fp, self.pin),
+            np_truth_bag=_to_tensor(self.np_truth_bag[g_bags].astype(bool, copy=True), self.pin),
+            other_np=None if onp is None else _to_tensor(onp, self.pin),
+        )
+
+    def __iter__(self):
+        for i in range(len(self.groups)):
+            yield self[i]
+
+
 def _build_bucketed_batches(
     bag_indices: np.ndarray,
     starts: np.ndarray,
@@ -527,87 +638,11 @@ def _build_bucketed_batches(
     other_np: np.ndarray | None,
     batch_size: int,
     pin: bool,
-) -> list[BatchTensors]:
-    if len(bag_indices) == 0:
-        return []
-    lengths_all = ends[bag_indices] - starts[bag_indices]
-    order = np.argsort(lengths_all, kind="stable")
-    sorted_bags = bag_indices[order]
-    sorted_lens = lengths_all[order]
-
-    max_padded_rows = max(batch_size * 512, 16384)
-    groups: list[tuple[np.ndarray, np.ndarray]] = []
-    i = 0
-    total = len(sorted_bags)
-    while i < total:
-        j = i + 1
-        while j < total and (j - i) < batch_size:
-            cand_max = int(sorted_lens[j])
-            if (j - i + 1) * cand_max > max_padded_rows:
-                break
-            j += 1
-        groups.append((sorted_bags[i:j], sorted_lens[i:j]))
-        i = j
-
-    n_spec = x_spec.shape[1]
-    n_prior = x_prior.shape[1]
-    n_eng = 0 if raw_eng is None else raw_eng.shape[1]
-    fp_w = 0 if fp_u8 is None else fp_u8.shape[1]
-
-    batches: list[BatchTensors] = []
-    est_bytes = 0
-    for g_bags, g_lens in groups:
-        bsz = len(g_bags)
-        pad_n = _pad_len(int(g_lens.max()))
-        xs = np.full((bsz, pad_n, n_spec), np.nan, dtype=np.float32)
-        xp = np.full((bsz, pad_n, n_prior), np.nan, dtype=np.float32)
-        val = np.zeros((bsz, pad_n), dtype=bool)
-        fid = np.zeros((bsz, pad_n), dtype=np.int64)
-        kid = np.zeros((bsz, pad_n), dtype=np.int64)
-        itr = np.zeros((bsz, pad_n), dtype=bool)
-        re = np.full((bsz, pad_n, n_eng), np.nan, dtype=np.float32) if raw_eng is not None else None
-        fu = np.zeros((bsz, pad_n, fp_w), dtype=np.uint8) if fp_u8 is not None else None
-        fp = np.zeros((bsz, pad_n), dtype=np.int16) if fp_pop is not None else None
-        onp = np.zeros((bsz, pad_n), dtype=bool) if other_np is not None else None
-
-        for bi, (bag_i, length) in enumerate(zip(g_bags.tolist(), g_lens.tolist(), strict=True)):
-            s, e = int(starts[bag_i]), int(ends[bag_i])
-            xs[bi, :length] = x_spec[s:e]
-            xp[bi, :length] = x_prior[s:e]
-            val[bi, :length] = True
-            fid[bi, :length] = formula_id[s:e]
-            kid[bi, :length] = key_id[s:e]
-            itr[bi, :length] = is_true[s:e]
-            if re is not None and raw_eng is not None:
-                re[bi, :length] = raw_eng[s:e]
-            if fu is not None and fp_u8 is not None:
-                fu[bi, :length] = fp_u8[s:e]
-            if fp is not None and fp_pop is not None:
-                fp[bi, :length] = fp_pop[s:e]
-            if onp is not None and other_np is not None:
-                onp[bi, :length] = other_np[s:e]
-
-        est_bytes += xs.nbytes + xp.nbytes + (0 if fu is None else fu.nbytes) + (0 if re is None else re.nbytes)
-        do_pin = pin and est_bytes <= 4 * 1024**3
-
-        batches.append(
-            BatchTensors(
-                bag_indices=g_bags,
-                lengths=g_lens,
-                x_spec=_to_tensor(xs, do_pin),
-                x_prior=_to_tensor(xp, do_pin),
-                valid=_to_tensor(val, do_pin),
-                formula_id=_to_tensor(fid, do_pin),
-                key_id=_to_tensor(kid, do_pin),
-                is_true=_to_tensor(itr, do_pin),
-                raw_eng=None if re is None else _to_tensor(re, do_pin),
-                fp_u8=None if fu is None else _to_tensor(fu, do_pin),
-                fp_pop=None if fp is None else _to_tensor(fp, do_pin),
-                np_truth_bag=_to_tensor(np_truth_bag[g_bags].astype(bool, copy=True), do_pin),
-                other_np=None if onp is None else _to_tensor(onp, do_pin),
-            )
-        )
-    return batches
+) -> BucketedLoader:
+    return BucketedLoader(
+        bag_indices, starts, ends, x_spec, x_prior, formula_id, key_id, is_true,
+        raw_eng, fp_u8, fp_pop, np_truth_bag, other_np, batch_size=batch_size, pin=pin,
+    )
 
 
 def _apply_train_augmentations(
@@ -1461,7 +1496,7 @@ def run(args: argparse.Namespace) -> int:
     fold_models_cpu: dict[int, FactorizedTabMSetRanker] = {}
     fold_enums_map: dict[int, dict[str, pl.Enum]] = {}
 
-    pin_mem = device.type == "cuda"
+    pin_mem = False
 
     for k in target_folds:
         fk_t0 = time.time()
@@ -1523,6 +1558,12 @@ def run(args: argparse.Namespace) -> int:
                 fold_temps[k] = _calibrate_bag_temperature(v_oof, v_nl, is_true, keys, starts, ends, inner_val_bags)
             else:
                 fold_temps[k] = 1.0
+            del in_train_batches, in_val_batches, best_val_pair
+            if text_cats:
+                del in_xs, in_xp
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
         else:
             inner_history[k] = {}
             fold_epochs[k] = cfg.epochs
@@ -1562,6 +1603,10 @@ def run(args: argparse.Namespace) -> int:
             epochs=fold_epochs[k],
             seed=cfg.seed + 1000 * k + 2,
         )
+        del out_train_batches
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
         ckpt = {
             "fold": int(k),
