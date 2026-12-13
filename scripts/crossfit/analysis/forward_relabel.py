@@ -130,7 +130,7 @@ def main() -> None:
     per = pl.concat([per_bag(lists, scores, c) for c in cells])
     per.write_parquet(RUN / "per_bag.parquet")
     arm = component.from_exposure_table(EXPOSURE, "forward_v2", "forward", exposed=True, bits=component.EXPOSURE_BITS["measured"])
-    trained = pl.DataFrame({"mol_id": np.flatnonzero(arm.trained).astype(table["mol_id"].dtype)}).with_columns(trained=pl.lit(True))
+    trained = pl.DataFrame({"mol_id": np.flatnonzero(arm.trained)}).with_columns(pl.col("mol_id").cast(table.schema["mol_id"]), trained=pl.lit(True))
     staged = pl.read_parquet(STAGED, columns=["bag", "nearest_in_fit"])
     exposed = table.select("mol_id").unique().join(trained, on="mol_id", how="left").with_columns(pl.col("trained").fill_null(False))
     rows = summarise(per, groups.join(staged, on="bag"), table, exposed, args.draws)
