@@ -52,9 +52,8 @@ def judge(issued: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
     if not issued["molecule_id"].is_in(b["molecule_id"].implode()).any():
         raise ValueError("no issued molecule_id is on the panel")
     truth = b.select("bag", "molecule_id").join(table.select("bag", pl.col("key").alias("truth")), on="bag")
-    ranked = (issued.drop_nulls("key").sort("molecule_id", "rank").unique(["molecule_id", "key"], keep="first", maintain_order=True)
-              .with_columns(place=pl.int_range(pl.len()).over("molecule_id")).filter(pl.col("place") < MAX_RANK))
-    hit = ranked.join(truth, on="molecule_id").filter(pl.col("key") == pl.col("truth")).select("bag", "place")
+    ranked = issued.sort("molecule_id", "rank").with_columns(place=pl.int_range(pl.len()).over("molecule_id")).filter(pl.col("place") < MAX_RANK)
+    hit = ranked.join(truth, on="molecule_id").filter(pl.col("key") == pl.col("truth")).group_by("bag").agg(pl.col("place").min())
     if hit.is_empty():
         known = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key"])["key"]
         if not ranked["key"].is_in(known.implode()).any():
