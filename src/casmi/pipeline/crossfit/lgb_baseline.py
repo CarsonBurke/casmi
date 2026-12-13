@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -936,12 +937,15 @@ def fit_crossfit_lgb(
             in_x_o, in_o_rows, in_x_a, in_a_rows, labels, bag_idx, raw_bag_weights, np_truth_bag,
             cfg, feature_names, cat_features, params,
         )
+        del in_x_o, in_x_a
         inner_booster = lgb.train(params, inner_ds, num_boost_round=max_rounds)
+        del inner_ds
 
         val_df, val_rows, val_starts, val_ends = _gather_bag_slice(work, starts, ends, inner_val_bag_idx)
         val_preds = _predict_full_bags(
             inner_booster, val_df, schema, val_starts, val_ends, inner_enums, rounds_ladder=cfg.rounds_ladder,
         )
+        del inner_booster
         assert isinstance(val_preds, dict)
         val_true = is_true[val_rows]
         val_keys = val_df[schema.key_col].to_list() if schema.key_col in val_df.columns else None
@@ -974,7 +978,10 @@ def fit_crossfit_lgb(
             out_x_o, out_o_rows, out_x_a, out_a_rows, labels, bag_idx, raw_bag_weights, np_truth_bag,
             cfg, feature_names, cat_features, params,
         )
+        del out_x_o, out_x_a
         outer_booster = lgb.train(params, outer_ds, num_boost_round=best_r)
+        del outer_ds
+        gc.collect()
         boosters[k] = outer_booster
 
         trained_k = outer_fit_mol.copy()
