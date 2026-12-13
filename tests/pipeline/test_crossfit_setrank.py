@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
-from scipy.stats import spearmanr
+import torch.nn.functional as F
 from torch import nn
 
 from casmi.core.chem import tanimoto
@@ -20,6 +20,7 @@ from casmi.pipeline.crossfit.setrank import (
     HybridPLEEncoder,
     PriorTower,
     SetRankConfig,
+    _PosTabMLinear,
     key_candidate_loss,
     key_listwise_loss,
     pairwise_tanimoto_gpu,
@@ -73,7 +74,8 @@ def test_strict_additive_factorization_and_prior_budget() -> None:
         n_spec=6,
         n_prior=5,
         n_engines=3,
-        monotone_prior_idx=(0, 1, 2),
+        monotone_prior_idx=(0, 1),
+        monotone_all_idx=(0, 1, 2),
         cfg=cfg,
         spec_preprocessor=spec_pp,
         prior_preprocessor=prior_pp,
@@ -81,8 +83,7 @@ def test_strict_additive_factorization_and_prior_budget() -> None:
     with torch.no_grad():
         nn.init.normal_(model.formula_head.weight, std=0.2)
         nn.init.normal_(model.iso_head.weight, std=0.2)
-        nn.init.normal_(model.prior_tower.res_head.weight, std=0.2)
-        nn.init.normal_(model.cal_mlp[-1].weight, std=0.2)
+        nn.init.normal_(model.prior_tower.out_head.weight, mean=-2.0, std=0.5)
     model.eval()
 
     b, n = 3, 14
@@ -107,34 +108,38 @@ def test_strict_additive_factorization_and_prior_budget() -> None:
         out_a = model(x_spec, m_spec, x_prior_a, m_prior_a, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
         out_b = model(x_spec, m_spec, x_prior_b, m_prior_b, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
 
+    assert set(out_a.keys()) == {
+        "logits",
+        "spec_logits",
+        "prior_logits",
+        "null_logit",
+        "null_logit_spec",
+        "prior_aux_logits",
+    }
     assert torch.equal(out_a["spec_logits"], out_b["spec_logits"])
-    assert torch.equal(out_a["tau_spec"], out_b["tau_spec"])
-    assert torch.equal(out_a["spec_logits_cal"], out_b["spec_logits_cal"])
     assert torch.equal(out_a["null_logit_spec"], out_b["null_logit_spec"])
-    assert torch.equal(out_a["null_logit_spec_cal"], out_b["null_logit_spec_cal"])
     assert not torch.allclose(out_a["prior_logits"], out_b["prior_logits"])
-    assert torch.allclose(
-        out_a["logits"], out_a["tau_spec"] * out_a["spec_logits"] + out_a["prior_logits"], atol=1e-6
-    )
+    assert torch.allclose(out_a["logits"], out_a["spec_logits"] + out_a["prior_logits"], atol=1e-6)
+    expected_aux = F.softplus(model.log_prior_aux_scale) * out_a["prior_logits"]
+    assert torch.allclose(out_a["prior_aux_logits"], expected_aux, atol=1e-6)
     assert out_a["prior_logits"].shape == (b, cfg.k_ens, n)
+    assert out_a["prior_aux_logits"].shape == (b, cfg.k_ens, n)
     assert out_a["spec_logits"].shape == (b, cfg.k_ens, n)
-    assert out_a["spec_logits_cal"].shape == (b, cfg.k_ens, n)
-    assert out_a["tau_spec"].shape == (b, 1, 1)
     assert out_a["null_logit"].shape == (b, cfg.k_ens)
     assert out_a["null_logit_spec"].shape == (b, cfg.k_ens)
-    assert out_a["null_logit_spec_cal"].shape == (b, cfg.k_ens)
 
     large_prior = PriorTower(
         n_prior=50,
         n_bins=20,
-        d_prior=64,
+        d_prior=48,
         dropout=0.25,
         monotone_prior_idx=tuple(range(15)),
+        monotone_all_idx=tuple(range(30)),
         k_ens=8,
-        d_embed=4,
+        d_embed=2,
         col_dropout=0.15,
     )
-    assert sum(p.numel() for p in large_prior.parameters()) < 120_000
+    assert sum(p.numel() for p in large_prior.parameters()) < 60_000
 
 
 def test_within_group_partition_preservation() -> None:
@@ -231,12 +236,14 @@ def test_monotone_ple_gam_and_preprocessor_roundtrip() -> None:
         x[0, :, feat_idx] = grid
         m = torch.zeros(1, len(grid), 5, dtype=torch.bool)
         with torch.no_grad():
-            y_full = tower(x, m)[0, 0]
+            y_full = tower(x, m)[0]
             y_gam = tower.gam_forward(x, m)[0, 0]
-        assert torch.allclose(y_full, y_gam, atol=1e-6)
-        diffs = y_full[1:] - y_full[:-1]
-        assert torch.all(diffs >= -1e-6)
-        assert float((y_full[-1] - y_full[0]).item()) > 0.0
+        gam_diffs = y_gam[1:] - y_gam[:-1]
+        full_diffs = y_full[:, 1:] - y_full[:, :-1]
+        assert torch.all(gam_diffs >= -1e-6)
+        assert torch.all(full_diffs >= -1e-6)
+        assert float((y_gam[-1] - y_gam[0]).item()) > 0.0
+        assert float((y_full[:, -1] - y_full[:, 0]).min().item()) > 0.0
 
 
 def test_centered_tanimoto_consensus_and_pairwise_gpu() -> None:
@@ -402,6 +409,7 @@ def test_key_listwise_loss_and_full_model_gradients() -> None:
         n_prior=4,
         n_engines=2,
         monotone_prior_idx=(0, 1),
+        monotone_all_idx=(0, 1, 2),
         cfg=cfg,
     )
     x_spec = torch.randn(b, n, 6)
@@ -440,17 +448,8 @@ def test_key_listwise_loss_and_full_model_gradients() -> None:
         sample_weight=sample_w,
         label_smoothing=cfg.label_smoothing,
     )
-    loss_cal = key_listwise_loss(
-        out["spec_logits_cal"],
-        out["null_logit_spec_cal"],
-        valid,
-        key_id,
-        is_true,
-        sample_weight=sample_w,
-        label_smoothing=0.0,
-    )
     loss_prior = key_candidate_loss(
-        out["prior_logits"],
+        out["prior_aux_logits"],
         valid,
         key_id,
         is_true,
@@ -460,7 +459,6 @@ def test_key_listwise_loss_and_full_model_gradients() -> None:
     total_loss = (
         loss_joint
         + cfg.zp_loss_weight * loss_zp
-        + cfg.cal_loss_weight * loss_cal
         + cfg.prior_loss_weight * loss_prior
     )
     assert torch.isfinite(total_loss)
@@ -533,8 +531,7 @@ def test_overfit_synthetic_batch_rr25() -> None:
         loss = (
             key_listwise_loss(out["logits"], out["null_logit"], valid, key_id, is_true)
             + cfg.zp_loss_weight * key_listwise_loss(out["spec_logits"], out["null_logit_spec"], valid, key_id, is_true)
-            + cfg.cal_loss_weight * key_listwise_loss(out["spec_logits_cal"], out["null_logit_spec_cal"], valid, key_id, is_true)
-            + cfg.prior_loss_weight * key_candidate_loss(out["prior_logits"], valid, key_id, is_true)
+            + cfg.prior_loss_weight * key_candidate_loss(out["prior_aux_logits"], valid, key_id, is_true)
         )
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
@@ -586,15 +583,17 @@ def test_prior_tower_ood_bounded_and_col_dropout() -> None:
         n_bins=12,
         d_prior=32,
         dropout=0.2,
-        monotone_prior_idx=(0, 1, 2),
+        monotone_prior_idx=(0, 1),
+        monotone_all_idx=(0, 1, 2),
         preprocessor=pp,
         k_ens=4,
-        d_embed=4,
+        d_embed=2,
         col_dropout=0.25,
     )
     with torch.no_grad():
-        nn.init.normal_(tower.res_head.weight, std=0.5)
-        nn.init.normal_(tower.res_film[-1].weight, std=0.2)
+        nn.init.normal_(tower.out_head.weight, mean=-2.0, std=0.5)
+        assert tower.free_film is not None
+        nn.init.normal_(tower.free_film[-1].weight, std=0.2)
 
     x_mod = torch.full((2, 5, 6), 1e3)
     x_huge = torch.full((2, 5, 6), 1e6)
@@ -679,9 +678,147 @@ def test_tier1a_formula_pooling_mf_invariance() -> None:
     assert abs(mean_f0 - mean_f1) < 0.10
 
 
-def test_tau_spec_calibration_invariance_and_gradient_isolation() -> None:
+def test_prior_tower_strict_partial_monotonicity_and_interaction() -> None:
     torch.manual_seed(83)
     rng = np.random.default_rng(83)
+    n_prior = 6
+    x_fit = rng.normal(0.0, 1.0, size=(300, n_prior))
+    pp = FeaturePreprocessor(n_bins=12).fit(x_fit)
+    mono_prior_idx = (0, 1)
+    mono_all_idx = (0, 1, 2, 3)
+    free_idx = (4, 5)
+    tower = PriorTower(
+        n_prior=n_prior,
+        n_bins=12,
+        d_prior=24,
+        dropout=0.0,
+        monotone_prior_idx=mono_prior_idx,
+        monotone_all_idx=mono_all_idx,
+        preprocessor=pp,
+        k_ens=4,
+        d_embed=2,
+        col_dropout=0.0,
+    )
+    opt = torch.optim.Adam(tower.parameters(), lr=5e-2)
+    for _ in range(40):
+        opt.zero_grad(set_to_none=True)
+        xb = torch.randn(8, 12, n_prior)
+        mb = torch.rand(8, 12, n_prior) < 0.1
+        yb = tower(xb, mb)
+        target = (
+            3.0 * torch.sigmoid(2.0 * xb[..., 2]) * torch.sigmoid(2.0 * xb[..., 4])
+            + 1.5 * torch.sigmoid(2.0 * xb[..., 0])
+            - 2.0 * xb[..., 3]
+            - 2.0 * xb[..., 5]
+        ).unsqueeze(1).expand_as(yb)
+        ((yb - target) ** 2).mean().backward()
+        opt.step()
+
+    tower.eval()
+    x_eval = torch.randn(5, 16, n_prior) * 1.2
+    m_eval = torch.rand(5, 16, n_prior) < 0.15
+    with torch.no_grad():
+        for m in mono_all_idx:
+            m_clean = m_eval.clone()
+            m_clean[..., m] = False
+            y0 = tower(x_eval, m_clean)
+            for delta in (0.1, 0.75, 2.5):
+                x1 = x_eval.clone()
+                x1[..., m] = x1[..., m] + delta
+                y1 = tower(x1, m_clean)
+                diff = y1 - y0
+                assert torch.all(diff >= -1e-5), f"monotonicity violated on feature {m}, min diff {diff.min().item()}"
+
+        seen_pos = False
+        seen_neg = False
+        for f_col in free_idx:
+            m_clean = m_eval.clone()
+            m_clean[..., f_col] = False
+            y0 = tower(x_eval, m_clean)
+            x1 = x_eval.clone()
+            x1[..., f_col] = x1[..., f_col] + 1.5
+            y1 = tower(x1, m_clean)
+            diff = y1 - y0
+            if float(diff.max().item()) > 1e-2:
+                seen_pos = True
+            if float(diff.min().item()) < -1e-2:
+                seen_neg = True
+        assert seen_pos and seen_neg
+
+        m_zero = torch.zeros_like(m_eval)
+        x_00 = x_eval.clone()
+        x_10 = x_eval.clone()
+        x_01 = x_eval.clone()
+        x_11 = x_eval.clone()
+        x_10[..., 2] = x_10[..., 2] + 2.0
+        x_01[..., 4] = x_01[..., 4] + 2.0
+        x_11[..., 2] = x_11[..., 2] + 2.0
+        x_11[..., 4] = x_11[..., 4] + 2.0
+        mixed = tower(x_11, m_zero) - tower(x_10, m_zero) - tower(x_01, m_zero) + tower(x_00, m_zero)
+        assert float(mixed.abs().max().item()) > 1e-2
+
+
+def test_prior_tower_edge_cases_mono_only_and_free_only() -> None:
+    torch.manual_seed(89)
+    rng = np.random.default_rng(89)
+    pp = FeaturePreprocessor(n_bins=10).fit(rng.normal(size=(120, 4)))
+
+    free_only = PriorTower(
+        n_prior=4,
+        n_bins=10,
+        d_prior=16,
+        dropout=0.1,
+        monotone_prior_idx=(),
+        monotone_all_idx=(),
+        preprocessor=pp,
+        k_ens=4,
+        d_embed=2,
+        col_dropout=0.15,
+    )
+    assert free_only.mono_ple_w is None and free_only.mono_proj1 is None
+    assert free_only.free_proj1 is not None
+    x = torch.randn(3, 8, 4)
+    m = torch.zeros(3, 8, 4, dtype=torch.bool)
+    y_free = free_only(x, m)
+    assert y_free.shape == (3, 4, 8)
+    assert torch.isfinite(y_free).all()
+    y_free.square().mean().backward()
+    for name, p in free_only.named_parameters():
+        assert p.grad is not None and torch.isfinite(p.grad).all(), name
+
+    mono_only = PriorTower(
+        n_prior=4,
+        n_bins=10,
+        d_prior=16,
+        dropout=0.1,
+        monotone_prior_idx=(0, 1),
+        monotone_all_idx=(0, 1, 2, 3),
+        preprocessor=pp,
+        k_ens=4,
+        d_embed=2,
+        col_dropout=0.15,
+    )
+    assert mono_only.free_ple_w is None and mono_only.free_proj1 is None and mono_only.free_proj2 is None
+    opt = torch.optim.Adam(mono_only.parameters(), lr=5e-2)
+    for _ in range(8):
+        opt.zero_grad(set_to_none=True)
+        xb = torch.randn(3, 8, 4)
+        yb = mono_only(xb, m)
+        ((yb - torch.randn_like(yb)) ** 2).mean().backward()
+        opt.step()
+    mono_only.eval()
+    with torch.no_grad():
+        y0 = mono_only(x, m)
+        for col in range(4):
+            x1 = x.clone()
+            x1[..., col] = x1[..., col] + 1.2
+            diff = mono_only(x1, m) - y0
+            assert torch.all(diff >= -1e-5)
+
+
+def test_prior_aux_logits_scale_decoupling() -> None:
+    torch.manual_seed(91)
+    rng = np.random.default_rng(91)
     cfg = SetRankConfig(
         d_model=32,
         d_embed=4,
@@ -690,77 +827,57 @@ def test_tau_spec_calibration_invariance_and_gradient_isolation() -> None:
         n_formula_layers=1,
         n_isomer_layers=1,
         n_slots=4,
-        top_k=10,
+        top_k=8,
         k_ens=4,
         d_prior=16,
         dropout=0.0,
         prior_dropout=0.0,
         prior_col_dropout=0.0,
     )
-    model = FactorizedTabMSetRanker(n_spec=5, n_prior=4, n_engines=2, monotone_prior_idx=(0,), cfg=cfg)
-    model.set_engine_stats(np.array([0.5, -0.5], dtype=np.float32), np.array([1.2, 0.8], dtype=np.float32))
-    with torch.no_grad():
-        nn.init.normal_(model.cal_mlp[-1].weight, std=0.4)
-        nn.init.normal_(model.cal_mlp[-1].bias, std=0.2)
+    model = FactorizedTabMSetRanker(
+        n_spec=5,
+        n_prior=4,
+        n_engines=2,
+        monotone_prior_idx=(0,),
+        monotone_all_idx=(0, 1),
+        cfg=cfg,
+    )
     model.eval()
-
-    b, n = 4, 18
+    b, n = 3, 10
     x_spec = torch.randn(b, n, 5)
-    x_spec[0, 0, :] += 5.0
     m_spec = torch.zeros(b, n, 5, dtype=torch.bool)
     x_prior = torch.randn(b, n, 4)
     m_prior = torch.zeros(b, n, 4, dtype=torch.bool)
     valid = torch.ones(b, n, dtype=torch.bool)
-    valid[3, 12:] = False
-    formula_id = torch.randint(0, 4, (b, n))
+    formula_id = torch.randint(0, 3, (b, n))
     key_id = torch.arange(n).unsqueeze(0).expand(b, n).clone()
     is_true = torch.zeros(b, n, dtype=torch.bool)
-    is_true[0, 0] = True
-    is_true[1, 3] = True
-    is_true[2, 7] = True
+    is_true[:, 0] = True
     raw_eng = torch.randn(b, n, 2)
-    raw_eng[0, 0, :] += 4.0
     eng_valid = torch.ones(b, n, 2, dtype=torch.bool)
     _, fp_i64, fp_pop = _make_random_fps(rng, b, n)
 
-    out = model(x_spec, m_spec, x_prior, m_prior, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
-    tau = out["tau_spec"]
-    assert tau.shape == (b, 1, 1)
-    assert torch.all((tau >= np.exp(-1.0) - 1e-6) & (tau <= np.exp(1.0) + 1e-6))
-    assert float(tau.std().item()) > 1e-3
-
-    raw_zp = out["spec_logits"].mean(dim=1).detach().numpy()
-    cal_zp = (tau * out["spec_logits"]).mean(dim=1).detach().numpy()
-    for bi in range(b):
-        mask = valid[bi].numpy()
-        rho = float(spearmanr(raw_zp[bi, mask], cal_zp[bi, mask]).statistic)
-        assert abs(rho - 1.0) < 1e-6
-
-    x_prior_alt = torch.randn(b, n, 4) * 50.0
-    m_prior_alt = torch.ones(b, n, 4, dtype=torch.bool)
     with torch.no_grad():
-        out_alt = model(
-            x_spec, m_spec, x_prior_alt, m_prior_alt, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop
-        )
-    assert torch.equal(out["tau_spec"], out_alt["tau_spec"])
+        out_a = model(x_spec, m_spec, x_prior, m_prior, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
+        model.log_prior_aux_scale.fill_(3.0)
+        out_b = model(x_spec, m_spec, x_prior, m_prior, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
+
+    assert torch.equal(out_a["prior_logits"], out_b["prior_logits"])
+    assert torch.equal(out_a["logits"], out_b["logits"])
+    assert torch.equal(out_a["spec_logits"], out_b["spec_logits"])
+    ratio = float((F.softplus(torch.tensor(3.0)) / F.softplus(torch.tensor(1.5))).item())
+    assert torch.allclose(out_b["prior_aux_logits"], out_a["prior_aux_logits"] * ratio, atol=1e-5)
 
     model.zero_grad(set_to_none=True)
-    loss_cal = key_listwise_loss(
-        out["spec_logits_cal"], out["null_logit_spec_cal"], valid, key_id, is_true, label_smoothing=0.0
-    )
-    loss_cal.backward()
-    assert any(p.grad is not None and p.grad.abs().sum().item() > 0.0 for p in model.cal_mlp.parameters())
-    assert any(p.grad is not None and p.grad.abs().sum().item() > 0.0 for p in model.null_mlp_spec_cal.parameters())
-    for mod in (model.spec_encoder, model.unary_head, model.formula_head, model.iso_head, model.prior_tower):
-        for p in mod.parameters():
-            assert p.grad is None or float(p.grad.abs().max().item()) == 0.0
+    out_j = model(x_spec, m_spec, x_prior, m_prior, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
+    key_listwise_loss(out_j["logits"], out_j["null_logit"], valid, key_id, is_true).backward()
+    assert model.log_prior_aux_scale.grad is None
 
     model.zero_grad(set_to_none=True)
-    out2 = model(x_spec, m_spec, x_prior, m_prior, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
-    loss_joint = key_listwise_loss(out2["logits"], out2["null_logit"], valid, key_id, is_true)
-    loss_joint.backward()
-    for p in model.cal_mlp.parameters():
-        assert p.grad is None or float(p.grad.abs().max().item()) == 0.0
+    out_p = model(x_spec, m_spec, x_prior, m_prior, valid, formula_id, raw_eng, eng_valid, key_id, fp_i64, fp_pop)
+    key_candidate_loss(out_p["prior_aux_logits"], valid, key_id, is_true).backward()
+    assert model.log_prior_aux_scale.grad is not None
+    assert float(model.log_prior_aux_scale.grad.abs().item()) > 0.0
 
 
 def test_parameter_groups_mono_no_decay() -> None:
@@ -776,16 +893,35 @@ def test_parameter_groups_mono_no_decay() -> None:
         weight_decay=0.05,
         prior_weight_decay=0.05,
     )
-    model = FactorizedTabMSetRanker(n_spec=5, n_prior=4, n_engines=2, monotone_prior_idx=(0, 1), cfg=cfg)
+    model = FactorizedTabMSetRanker(
+        n_spec=5,
+        n_prior=6,
+        n_engines=2,
+        monotone_prior_idx=(0, 1),
+        monotone_all_idx=(0, 1, 2),
+        cfg=cfg,
+    )
     wd_by_id: dict[int, float] = {}
     for g in model.parameter_groups():
         for p in g["params"]:
             wd_by_id[id(p)] = float(g["weight_decay"])
 
-    assert model.prior_tower.w_mono is not None and model.prior_tower.w_mono_tail is not None
-    assert wd_by_id[id(model.prior_tower.w_mono)] == 0.0
-    assert wd_by_id[id(model.prior_tower.w_mono_tail)] == 0.0
-    assert wd_by_id[id(model.prior_tower.res_proj.weight)] == cfg.prior_weight_decay
+    pt = model.prior_tower
+    assert pt.w_mono is not None and pt.w_mono_tail is not None and pt.mono_ple_w is not None
+    assert wd_by_id[id(pt.w_mono)] == 0.0
+    assert wd_by_id[id(pt.w_mono_tail)] == 0.0
+    assert wd_by_id[id(pt.mono_ple_w)] == 0.0
+    assert wd_by_id[id(model.log_prior_aux_scale)] == 0.0
+    for mod in pt.modules():
+        if isinstance(mod, _PosTabMLinear):
+            for p in mod.parameters(recurse=False):
+                assert wd_by_id[id(p)] == 0.0
+    assert pt.free_ple_w is not None and pt.free_in_proj is not None
+    assert pt.free_proj1 is not None and pt.free_proj2 is not None
+    assert wd_by_id[id(pt.free_ple_w)] == cfg.prior_weight_decay
+    assert wd_by_id[id(pt.free_in_proj.weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(pt.free_proj1.weight)] == cfg.prior_weight_decay
+    assert wd_by_id[id(pt.free_proj2.weight)] == cfg.prior_weight_decay
     assert wd_by_id[id(model.spec_encoder.proj.weight)] == cfg.weight_decay
 
 
@@ -931,3 +1067,57 @@ def test_panel_trained_mask_excludes_unobserved_molecules() -> None:
     trained = mod._panel_trained_mask(outer_fit_mol, bag_mol, non_empty, n_mols=6)
     expected = np.array([True, False, True, False, False, False], dtype=bool)
     assert np.array_equal(trained, expected)
+
+
+def test_derived_spec_excludes_log1p_n_cids_and_selects_monotone_all_idx() -> None:
+    mod = _load_train_setrank_module()
+    schema = lgb_baseline.FeatureSchema(
+        spectral_cols=("s1",),
+        prior_cols=("log1p_n_cids", "in_coconut", "log1p_pc_literature", "is_c3", "np_likeness"),
+        shape_cols=(),
+        np_clear_cols=("log1p_n_cids", "in_coconut", "log1p_pc_literature"),
+        categorical_cols=(),
+        ppm_col="ppm",
+        bag_col="bag",
+        formula_col="formula",
+        truth_col="is_true",
+        key_col="metric_key",
+        lit_col="log1p_pc_literature",
+        np_flag_cols=("in_coconut",),
+    )
+    prior_cols = [
+        "log1p_n_cids",
+        "log1p_n_cids_gap",
+        "log1p_n_cids_pct",
+        "log1p_n_cids_fgap",
+        "log1p_n_cids_fmax_gap",
+        "in_coconut",
+        "log1p_pc_literature",
+        "log1p_pc_literature_gap",
+        "log1p_pc_literature_pct",
+        "is_c3",
+        "np_likeness",
+        "np_likeness_gap",
+        "np_likeness_pct",
+    ]
+    dspec = mod._build_derived_spec(["s1"], prior_cols, schema)
+    cleared_names = {prior_cols[i] for i in dspec.idx_np_clear_num}
+    assert "log1p_n_cids" not in cleared_names
+    assert cleared_names == {"in_coconut", "log1p_pc_literature"}
+
+    mono_raw, mono_all = mod._select_monotone_indices(
+        prior_cols,
+        ("log1p_n_cids", "in_coconut", "log1p_pc_literature"),
+    )
+    assert [prior_cols[i] for i in mono_raw] == ["log1p_n_cids", "in_coconut", "log1p_pc_literature"]
+    assert [prior_cols[i] for i in mono_all] == [
+        "log1p_n_cids",
+        "log1p_n_cids_gap",
+        "log1p_n_cids_pct",
+        "log1p_n_cids_fgap",
+        "log1p_n_cids_fmax_gap",
+        "in_coconut",
+        "log1p_pc_literature",
+        "log1p_pc_literature_gap",
+        "log1p_pc_literature_pct",
+    ]

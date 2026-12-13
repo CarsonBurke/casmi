@@ -28,6 +28,8 @@ from casmi.pipeline.crossfit.setrank import (
 
 BLOCK_ROWS = lgb_baseline.BLOCK_ROWS
 _DROP_PRIOR_COLS = frozenset({"n_cands", "log1p_n_cands", "n_formulas", "log1p_n_formulas"})
+_NP_CLEAR_EXCLUDE = frozenset({"log1p_n_cids"})
+_MONOTONE_DERIVED_SUFFIXES = ("_gap", "_pct", "_fgap", "_fmax_gap")
 
 
 def _select_feature_cols(
@@ -47,28 +49,18 @@ def _select_feature_cols(
     return spec_cols, prior_cols
 
 
-def _fit_engine_stats(
-    raw_eng: np.ndarray | None,
-    train_idx: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray] | None:
-    if raw_eng is None or raw_eng.shape[1] == 0:
-        return None
-    sub = np.asarray(raw_eng[train_idx], dtype=np.float64)
-    n_eng = sub.shape[1]
-    med = np.zeros(n_eng, dtype=np.float32)
-    scale = np.ones(n_eng, dtype=np.float32)
-    for j in range(n_eng):
-        col = sub[:, j]
-        fin = col[np.isfinite(col)]
-        if fin.size == 0:
-            continue
-        q25, q50, q75 = np.quantile(fin, [0.25, 0.50, 0.75])
-        med[j] = np.float32(q50)
-        span = float(q75 - q25)
-        sd = float(np.std(fin))
-        raw_scale = max(span, sd)
-        scale[j] = np.float32(max(raw_scale, 1e-3) if raw_scale > 1e-8 else 1.0)
-    return med, scale
+def _select_monotone_indices(
+    prior_cols: Sequence[str],
+    monotone_prior_cols: Sequence[str],
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    mono_raw = set(monotone_prior_cols)
+    mono_prior_idx = tuple(i for i, c in enumerate(prior_cols) if c in mono_raw)
+    mono_derived = set(mono_raw)
+    for m in mono_raw:
+        for sfx in _MONOTONE_DERIVED_SUFFIXES:
+            mono_derived.add(f"{m}{sfx}")
+    mono_all_idx = tuple(i for i, c in enumerate(prior_cols) if c in mono_derived)
+    return mono_prior_idx, mono_all_idx
 
 
 def _panel_trained_mask(
@@ -283,7 +275,11 @@ def _build_derived_spec(
         p_fmg = []
 
     np_in_prior = tuple(p_idx[c] for c in schema.np_flag_cols if c in p_idx)
-    np_clear_num = tuple(p_idx[c] for c in schema.np_clear_cols if c in p_idx and c not in cat_set)
+    np_clear_num = tuple(
+        p_idx[c]
+        for c in schema.np_clear_cols
+        if c in p_idx and c not in cat_set and c not in _NP_CLEAR_EXCLUDE
+    )
     np_clear_cat = tuple(p_idx[c] for c in schema.np_clear_cols if c in p_idx and c in cat_set)
 
     return DerivedSpec(
@@ -874,9 +870,9 @@ def _predict_batches(
                 f_max=batch.f_max,
             )
         oof_b = out["logits"].mean(dim=1).float().cpu().numpy()
-        zp_b = (out["tau_spec"] * out["spec_logits"]).mean(dim=1).float().cpu().numpy()
+        zp_b = out["spec_logits"].mean(dim=1).float().cpu().numpy()
         nl_b = out["null_logit"].mean(dim=1).float().cpu().numpy()
-        nls_b = out["null_logit_spec_cal"].mean(dim=1).float().cpu().numpy()
+        nls_b = out["null_logit_spec"].mean(dim=1).float().cpu().numpy()
         for idx_i, (bi, length) in enumerate(zip(batch.bag_indices.tolist(), batch.lengths.tolist(), strict=True)):
             s, e = int(starts[bi]), int(ends[bi])
             oof_row[s:e] = oof_b[idx_i, :length]
@@ -962,6 +958,7 @@ def _train_model(
     n_prior: int,
     n_engines: int,
     monotone_prior_idx: Sequence[int],
+    monotone_all_idx: Sequence[int] | None,
     cfg: SetRankConfig,
     spec_prep: FeaturePreprocessor,
     prior_prep: FeaturePreprocessor,
@@ -975,7 +972,6 @@ def _train_model(
     epochs: int,
     seed: int,
     *,
-    engine_stats: tuple[np.ndarray, np.ndarray] | None = None,
     val_batches: Sequence[BatchTensors] | None = None,
     val_bag_indices: np.ndarray | None = None,
     starts: np.ndarray | None = None,
@@ -991,12 +987,11 @@ def _train_model(
         n_prior=n_prior,
         n_engines=n_engines,
         monotone_prior_idx=monotone_prior_idx,
+        monotone_all_idx=monotone_all_idx,
         cfg=cfg,
         spec_preprocessor=spec_prep,
         prior_preprocessor=prior_prep,
     ).to(device)
-    if engine_stats is not None:
-        model.set_engine_stats(engine_stats[0], engine_stats[1])
     ema_model = copy.deepcopy(model).to(device)
     ema_model.eval()
     for p in ema_model.parameters():
@@ -1068,29 +1063,15 @@ def _train_model(
                 label_smoothing=cfg.label_smoothing,
                 k_max=k_max,
             )
-            loss_cal = key_listwise_loss(
-                out["spec_logits_cal"],
-                out["null_logit_spec_cal"],
-                val_m,
-                batch.key_id,
-                tr_m,
-                label_smoothing=0.0,
-                k_max=k_max,
-            )
             loss_prior = key_candidate_loss(
-                out["prior_logits"],
+                out["prior_aux_logits"],
                 val_m,
                 batch.key_id,
                 tr_m,
                 label_smoothing=cfg.label_smoothing,
                 k_max=k_max,
             )
-            loss = (
-                loss_joint
-                + cfg.zp_loss_weight * loss_zp
-                + cfg.cal_loss_weight * loss_cal
-                + cfg.prior_loss_weight * loss_prior
-            )
+            loss = loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
             opt.step()
@@ -1485,6 +1466,7 @@ def run(args: argparse.Namespace) -> int:
 
     cfg = SetRankConfig(
         d_model=args.d_model,
+        d_prior=args.d_prior,
         k_ens=args.k_ens,
         top_k=args.top_k,
         epochs=args.epochs,
@@ -1527,8 +1509,9 @@ def run(args: argparse.Namespace) -> int:
     spec_idx = [feature_names.index(c) for c in spec_cols]
     prior_idx = [feature_names.index(c) for c in prior_cols]
 
-    monotone_raw = set(schema_json.get("monotone_prior_cols", ()))
-    monotone_prior_idx = tuple(i for i, c in enumerate(prior_cols) if c in monotone_raw)
+    monotone_prior_idx, monotone_all_idx = _select_monotone_indices(
+        prior_cols, schema_json.get("monotone_prior_cols", ())
+    )
     core_engine_cols = tuple(c for c in schema_json.get("core_engine_cols", ()) if c in work.columns)
     n_engines = len(core_engine_cols)
 
@@ -1642,7 +1625,6 @@ def run(args: argparse.Namespace) -> int:
                 in_train_idx = in_train_idx[:: max(1, len(in_train_idx) // 400_000)]
             in_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xs[in_train_idx])
             in_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xp[in_train_idx])
-            in_eng_stats = _fit_engine_stats(raw_eng, in_train_idx)
 
             in_train_batches = _build_bucketed_batches(
                 in_train_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
@@ -1657,6 +1639,7 @@ def run(args: argparse.Namespace) -> int:
                 len(prior_cols),
                 n_engines,
                 monotone_prior_idx,
+                monotone_all_idx,
                 cfg,
                 in_spec_prep,
                 in_prior_prep,
@@ -1669,7 +1652,6 @@ def run(args: argparse.Namespace) -> int:
                 use_compile,
                 epochs=cfg.epochs,
                 seed=cfg.seed + 1000 * k + 1,
-                engine_stats=in_eng_stats,
                 val_batches=in_val_batches,
                 val_bag_indices=inner_val_bags,
                 starts=starts,
@@ -1710,7 +1692,6 @@ def run(args: argparse.Namespace) -> int:
             out_train_idx = out_train_idx[:: max(1, len(out_train_idx) // 400_000)]
         out_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xs[out_train_idx])
         out_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xp[out_train_idx])
-        out_eng_stats = _fit_engine_stats(raw_eng, out_train_idx)
 
         out_train_batches = _build_bucketed_batches(
             out_train_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
@@ -1721,6 +1702,7 @@ def run(args: argparse.Namespace) -> int:
             len(prior_cols),
             n_engines,
             monotone_prior_idx,
+            monotone_all_idx,
             cfg,
             out_spec_prep,
             out_prior_prep,
@@ -1733,7 +1715,6 @@ def run(args: argparse.Namespace) -> int:
             use_compile,
             epochs=fold_epochs[k],
             seed=cfg.seed + 1000 * k + 2,
-            engine_stats=out_eng_stats,
         )
         del out_train_batches
         gc.collect()
@@ -1749,11 +1730,9 @@ def run(args: argparse.Namespace) -> int:
             "prior_cols": prior_cols,
             "core_engine_cols": list(core_engine_cols),
             "monotone_prior_idx": list(monotone_prior_idx),
+            "monotone_all_idx": list(monotone_all_idx),
             "spec_preprocessor": out_spec_prep.state_dict(),
             "prior_preprocessor": out_prior_prep.state_dict(),
-            "engine_stats": None
-            if out_eng_stats is None
-            else {"med": out_eng_stats[0].tolist(), "scale": out_eng_stats[1].tolist()},
             "cat_categories": outer_cats,
             "model_state_dict": {name: t.detach().cpu() for name, t in ema_model.state_dict().items()},
         }
@@ -1878,6 +1857,7 @@ def run(args: argparse.Namespace) -> int:
         "prior_cols": prior_cols,
         "core_engine_cols": list(core_engine_cols),
         "monotone_prior_idx": list(monotone_prior_idx),
+        "monotone_all_idx": list(monotone_all_idx),
         "engine_groups": eng_group_names,
         "fold_epochs": {str(k): int(v) for k, v in sorted(fold_epochs.items())},
         "fold_temps": {str(k): float(v) for k, v in sorted(fold_temps.items())},
@@ -1961,6 +1941,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--d-model", type=int, default=128)
+    ap.add_argument("--d-prior", type=int, default=48)
     ap.add_argument("--k-ens", type=int, default=8)
     ap.add_argument("--top-k", type=int, default=128)
     ap.add_argument("--seed", type=int, default=20261212)
