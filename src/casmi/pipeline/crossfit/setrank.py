@@ -410,22 +410,24 @@ class CenteredSubstructureConsensus(nn.Module):
             has_wf = val_b & (wf_cnt > 0)
 
             u_det = torch.nan_to_num(u_f_k.detach().float(), nan=0.0, posinf=0.0, neginf=0.0)
+            u_max = u_det.masked_fill(~val_b, float("-inf")).max(dim=-1, keepdim=True).values
+            u_shift = torch.where(val_b & torch.isfinite(u_max), u_det - u_max, torch.zeros_like(u_det))
             tau_bag = torch.exp(self.log_tau_bag.float().clamp(-3.0, 3.0))
             tau_wf = torch.exp(self.log_tau_wf.float().clamp(-3.0, 3.0))
 
-            bag_logits = (u_det / tau_bag).unsqueeze(1).expand(b, k, k).masked_fill(~bag_loo_m, float("-inf"))
+            bag_logits = (u_shift / tau_bag).clamp(min=-80.0, max=0.0).unsqueeze(1).expand(b, k, k).masked_fill(~bag_loo_m, float("-inf"))
             w_bag = torch.softmax(torch.where(has_bag.unsqueeze(-1), bag_logits, torch.zeros_like(bag_logits)), dim=-1)
             w_bag = torch.where(bag_loo_m, w_bag, torch.zeros_like(w_bag))
             u_bag = bag_loo_m.float() / bag_cnt.clamp_min(1).unsqueeze(-1).float()
 
-            wf_logits = (u_det / tau_wf).unsqueeze(1).expand(b, k, k).masked_fill(~wf_loo_m, float("-inf"))
+            wf_logits = (u_shift / tau_wf).clamp(min=-80.0, max=0.0).unsqueeze(1).expand(b, k, k).masked_fill(~wf_loo_m, float("-inf"))
             w_wf = torch.softmax(torch.where(has_wf.unsqueeze(-1), wf_logits, torch.zeros_like(wf_logits)), dim=-1)
             w_wf = torch.where(wf_loo_m, w_wf, torch.zeros_like(w_wf))
             u_wf = wf_loo_m.float() / wf_cnt.clamp_min(1).unsqueeze(-1).float()
 
-            mat_dtype = bits_f.dtype
-            w_all = torch.cat([w_bag, u_bag, w_wf, u_wf], dim=1).to(mat_dtype)
-            prof_all = torch.bmm(w_all, bits_f).float()
+            bmm_dtype = torch.bfloat16 if (bits_f.is_cuda and torch.cuda.is_bf16_supported()) else torch.float32
+            w_all = torch.cat([w_bag, u_bag, w_wf, u_wf], dim=1).to(bmm_dtype)
+            prof_all = torch.bmm(w_all, bits_f.to(bmm_dtype)).float()
             q_spec, q_unif, wf_spec, wf_unif = prof_all.split(k, dim=1)
 
             bits32 = bits_f.float()
@@ -436,7 +438,7 @@ class CenteredSubstructureConsensus(nn.Module):
                 (bits32 * q_spec).sum(dim=-1) / q_spec.sum(dim=-1).clamp_min(1.0)
                 - (bits32 * q_unif).sum(dim=-1) / q_unif.sum(dim=-1).clamp_min(1.0)
             )
-            d_bag_miss = ((1.0 - bits32) * (q_spec.pow(2) - q_unif.pow(2))).sum(dim=-1) / pop_s
+            d_bag_miss = ((1.0 - bits32) * (q_spec - q_unif) * q_unif).sum(dim=-1) / pop_s
             d_wf_prec = (bits32 * (wf_spec - wf_unif)).sum(dim=-1) / pop_s
             d_wf_rec = (
                 (bits32 * wf_spec).sum(dim=-1) / wf_spec.sum(dim=-1).clamp_min(1.0)
@@ -1218,8 +1220,10 @@ class PeakCompetitionBlock(nn.Module):
 
             if u_f_k is not None:
                 u_det = torch.nan_to_num(u_f_k.detach().float(), nan=0.0, posinf=0.0, neginf=0.0)
+                u_max = u_det.masked_fill(~cand_ok, float("-inf")).max(dim=-1, keepdim=True).values
+                u_shift = torch.where(cand_ok & torch.isfinite(u_max), u_det - u_max, torch.zeros_like(u_det))
                 tau_r = torch.exp(self.log_rival_tau.float().clamp(-2.0, 3.0))
-                scaled = u_det / tau_r
+                scaled = (u_shift / tau_r).clamp(min=-80.0, max=0.0)
 
                 wf_loo_m = same_formula.bool() & (~eye) & cand_ok.unsqueeze(1) & cand_ok.unsqueeze(2)
                 wf_loo_cnt = wf_loo_m.sum(dim=-1)
