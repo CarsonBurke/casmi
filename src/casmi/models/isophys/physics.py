@@ -1,0 +1,1133 @@
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+from torch.utils.checkpoint import checkpoint as rematerialize
+
+from casmi.core.chem import ELEMENT_INDEX, ELEMENTS
+from casmi.models.e2s.gpumatch import COL_ALL, COL_CARRIER, COL_EITHER, COL_PLAIN, SCALE, columns, match
+from casmi.models.forward.cascade import CascadeContext, FragmentCascadeBlock, _build_byte_table
+from casmi.models.forward.data import (
+    ITEMS_V8,
+    ITEMS_V10,
+    LANE64_CARRIER,
+    LANE64_DC,
+    LANE64_DH_LOSS,
+    LANE64_DN,
+    LANE64_DO,
+)
+from casmi.models.forward.isotopes import C13_DELTA, ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
+from casmi.models.forward.kinetics import CENTROID_TOL, ISOTOPE_ORDERS, SATELLITE_MIN, _sum_rows, adduct_tables, composition
+from casmi.models.forward.likelihood import mixture_likelihood
+from casmi.models.forward.model import (
+    INDEX_FIELDS,
+    LOGIT_CAP,
+    NOISE_GATE_BOUND,
+    FragmentEncoding,
+    MoleculeEncoder,
+    PeakNoise,
+    multi_hot,
+)
+from casmi.models.forward.physics_v5 import (
+    ABS_SINE_PERIODS,
+    N_LOCAL_FG_POOLED,
+    BaseChemCondition,
+    EnergyFiLM,
+    _inv_softplus,
+    _SafeDim0LSEWithRowBias,
+    encode_formula_abs_sines,
+    grass_safe_weights,
+    pool_local_fg,
+    safe_row_lse,
+    segment_lse_1d,
+    segment_lse_2d,
+)
+from casmi.models.isophys.config import IsoPhysConfig
+from casmi.models.kernels.energy_head import fused_film_gelu_multi_k, fused_ln_gelu_out_cap, fused_segment_lse_nd
+from casmi.models.kernels.frag_mlp import fragment_mlp
+from casmi.models.kernels.frag_pool import fragment_pool
+from casmi.models.kernels.gather import gather, segment_amax, segment_pool, segment_sum
+from casmi.models.kernels.item_presence import item_presence
+from casmi.models.kernels.match_lik import _compact_op, _edge_op
+
+I_C = ELEMENT_INDEX["C"]
+I_H = ELEMENT_INDEX["H"]
+I_N = ELEMENT_INDEX["N"]
+I_O = ELEMENT_INDEX["O"]
+
+N_TRANS_BASIS = 4
+N_BAG_BREAKDOWN = 18
+N_ISO_OBS_FEATURES = 6
+
+
+def compute_bag_breakdown_features(
+    peak_mz: torch.Tensor,
+    w_safe: torch.Tensor,
+    peak_spec: torch.Tensor,
+    spec_pmz: torch.Tensor,
+    spec_charge: torch.Tensor,
+    spec_valid: torch.Tensor,
+    spec_bag: torch.Tensor,
+    n_bags: int,
+    ce_raw: torch.Tensor,
+    *,
+    presorted: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    with torch.no_grad():
+        S = spec_pmz.shape[0]
+        dev = peak_mz.device
+        ps = peak_spec.long()
+        w = torch.where(spec_valid[ps] & (w_safe > 0.0), w_safe.float(), torch.zeros_like(w_safe, dtype=torch.float32))
+        pv = w > 0.0
+        z0 = torch.zeros_like(w)
+
+        mz_d = peak_mz.double()
+        pmz_d = spec_pmz.double()
+        pmz_p = pmz_d[ps]
+        mz_f = peak_mz.float()
+
+        is_m0 = pv & ((mz_d - pmz_p).abs() <= 0.015)
+        is_m1 = pv & (((mz_d - pmz_p) - C13_DELTA).abs() <= 0.020)
+        is_m2 = pv & (((mz_d - pmz_p) - 2.0 * C13_DELTA).abs() <= 0.025)
+        is_lo = pv & (mz_d < (0.5 * pmz_p))
+        is_hi = pv & (mz_d >= (0.5 * pmz_p)) & (mz_d < (pmz_p - 0.5))
+        is_frag = pv & (mz_d < (pmz_p - 0.5))
+
+        agg = segment_sum(
+            torch.stack(
+                (
+                    w,
+                    torch.where(is_m0, w, z0),
+                    torch.where(is_m1, w, z0),
+                    torch.where(is_m2, w, z0),
+                    torch.where(pv, w * mz_f, z0),
+                    pv.float(),
+                    torch.where(is_lo, w, z0),
+                    torch.where(is_hi, w, z0),
+                ),
+                dim=-1,
+            ),
+            ps,
+            S,
+            presorted=presorted,
+        )
+        w_tot = agg[:, 0].clamp(min=1e-8)
+        prec_surv = (agg[:, 1] / w_tot).clamp(0.0, 1.0)
+        m1_ratio = (agg[:, 2] / agg[:, 1].clamp(min=1e-6)).clamp(0.0, 2.0) * (agg[:, 1] > 1e-5).float()
+        m2_ratio = (agg[:, 3] / agg[:, 1].clamp(min=1e-6)).clamp(0.0, 2.0) * (agg[:, 1] > 1e-5).float()
+        pmz_s = spec_pmz.float().clamp(min=50.0)
+        w_mean_ratio = ((agg[:, 4] / w_tot) / pmz_s).clamp(0.0, 1.2)
+        log_npk = torch.log1p(agg[:, 5]) / 5.0
+        frac_lo = (agg[:, 6] / w_tot).clamp(0.0, 1.0)
+        frac_hi = (agg[:, 7] / w_tot).clamp(0.0, 1.0)
+
+        max_frag_mz = segment_amax(torch.where(is_frag, mz_f, torch.zeros_like(mz_f)), ps, S)
+        max_frag_ratio = (max_frag_mz / pmz_s).clamp(0.0, 1.0)
+
+        min_mz_p = torch.where(pv, mz_f, torch.full_like(mz_f, 1e6))
+        spec_min_mz = torch.full((S,), 1e6, device=dev, dtype=torch.float32)
+        spec_min_mz.scatter_reduce_(0, ps, min_mz_p, reduce="amin", include_self=True)
+        spec_min_mz = torch.where(spec_valid & (spec_min_mz < 1e5), spec_min_mz, torch.full_like(spec_min_mz, 50.0))
+
+        p_norm = (w / w_tot[ps]).clamp(min=1e-8)
+        ent_terms = torch.where(pv, -p_norm * torch.log(p_norm), z0)
+        spec_ent = segment_sum(ent_terms[:, None], ps, S, presorted=presorted)[:, 0].clamp(0.0, 10.0) / 5.0
+
+        ce_known = torch.isfinite(ce_raw) & (ce_raw > 0.0)
+        ce_cnt = ce_known.sum(dim=1)
+        has_ce = (ce_cnt > 0).float()
+        ce_vals = torch.where(ce_known, ce_raw.float(), torch.zeros_like(ce_raw, dtype=torch.float32))
+        ce_mean = ce_vals.sum(dim=1) / ce_cnt.clamp(min=1).float()
+        ce_min = torch.where(ce_known, ce_raw.float(), torch.full_like(ce_raw, 1e4, dtype=torch.float32)).amin(dim=1) * has_ce
+        ce_max = torch.where(ce_known, ce_raw.float(), torch.full_like(ce_raw, -1e4, dtype=torch.float32)).amax(dim=1) * has_ce
+        ce_spread = (ce_max - ce_min).clamp(min=0.0) * has_ce
+
+        sb = spec_bag.long().clamp(0, max(n_bags - 1, 0))
+        sv = spec_valid.float()
+        bag_cnt = torch.zeros((n_bags,), device=dev, dtype=torch.float32).index_add_(0, sb, sv).clamp(min=1.0)
+        bag_prec_mean = torch.zeros((n_bags,), device=dev, dtype=torch.float32).index_add_(0, sb, prec_surv * sv) / bag_cnt
+        bag_wmean_mean = torch.zeros((n_bags,), device=dev, dtype=torch.float32).index_add_(0, sb, w_mean_ratio * sv) / bag_cnt
+        bag_ce_cnt = torch.zeros((n_bags,), device=dev, dtype=torch.float32).index_add_(0, sb, has_ce * sv).clamp(min=1.0)
+        bag_ce_mean = torch.zeros((n_bags,), device=dev, dtype=torch.float32).index_add_(0, sb, ce_mean * has_ce * sv) / bag_ce_cnt
+
+        bag_min_mz = torch.full((n_bags,), 1e6, device=dev, dtype=torch.float32)
+        bag_min_mz.scatter_reduce_(0, sb, torch.where(spec_valid, spec_min_mz, torch.full_like(spec_min_mz, 1e6)), reduce="amin", include_self=True)
+        bag_min_mz = torch.where(bag_min_mz < 1e5, bag_min_mz, torch.full_like(bag_min_mz, 50.0)).clamp(min=20.0, max=150.0)
+        spec_bag_min_mz = bag_min_mz[sb]
+
+        rel_prec = prec_surv - bag_prec_mean[sb]
+        rel_wmean = w_mean_ratio - bag_wmean_mean[sb]
+        rel_ce = (ce_mean - bag_ce_mean[sb]) * has_ce / 50.0
+        log_n_scans = torch.log1p(bag_cnt[sb]) / 3.0
+
+        bd = torch.stack(
+            (
+                prec_surv,
+                w_mean_ratio,
+                max_frag_ratio,
+                log_npk,
+                spec_ent,
+                frac_lo,
+                frac_hi,
+                (pmz_s / 500.0).clamp(0.0, 4.0),
+                spec_charge.float().clamp(-2.0, 2.0),
+                has_ce,
+                ce_mean / 100.0,
+                ce_spread / 100.0,
+                (ce_cnt.float() > 1.5).float(),
+                rel_prec,
+                rel_wmean,
+                rel_ce,
+                log_n_scans,
+                spec_bag_min_mz / 150.0,
+            ),
+            dim=-1,
+        )
+
+        iso_obs = torch.stack(
+            (
+                m1_ratio,
+                m2_ratio,
+                (agg[:, 1] > 1e-5).float(),
+                (agg[:, 2] > 1e-5).float(),
+                (agg[:, 3] > 1e-5).float(),
+                (pmz_s / 500.0).clamp(0.0, 4.0),
+            ),
+            dim=-1,
+        )
+        return bd, iso_obs, spec_bag_min_mz
+
+
+class UniversalObservationHead(nn.Module):
+    def __init__(self, n_energies: int = 4, f_obs_min: float = 1e-3, f_obs_max: float = 0.25):
+        super().__init__()
+        self.n_energies = int(n_energies)
+        self.f_obs_min = float(f_obs_min)
+        self.f_obs_max = float(f_obs_max)
+
+        self.ce_scale_raw = nn.Parameter(torch.tensor(math.log(math.e - 1.0), dtype=torch.float32))
+        self.ce_gamma_raw = nn.Parameter(torch.tensor(math.log(0.4 / 0.8), dtype=torch.float32))
+        self.ce_shift_raw = nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
+
+        targets = tuple(15.0 + 55.0 * k / max(self.n_energies - 1, 1) for k in range(self.n_energies))
+        gaps = [targets[0]] + [targets[k] - targets[k - 1] for k in range(1, self.n_energies)]
+        raw_init = torch.tensor([_inv_softplus(max((g - 5.0) / 4.0, 0.25)) for g in gaps], dtype=torch.float32)
+        self.ce_quad_raw = nn.Parameter(raw_init)
+        self.quad_pi_logits = nn.Parameter(torch.zeros(self.n_energies, dtype=torch.float32))
+
+        self.trans_net = nn.Sequential(
+            nn.Linear(2, 32),
+            nn.SiLU(),
+            nn.Linear(32, N_TRANS_BASIS),
+        )
+        nn.init.zeros_(self.trans_net[-1].weight)
+        nn.init.zeros_(self.trans_net[-1].bias)
+
+        self.floor_shift = nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
+        self.log_detect_slope = nn.Parameter(torch.tensor(math.log(0.5), dtype=torch.float32))
+
+        self.offset_ppm = nn.Parameter(torch.zeros((1, 2), dtype=torch.float32))
+        self.log_sigma_ppm = nn.Parameter(torch.tensor([math.log(4.0)], dtype=torch.float32))
+        self.log_sigma_abs = nn.Parameter(torch.tensor([math.log(5e-4)], dtype=torch.float32))
+
+        self.iso_net = nn.Sequential(
+            nn.Linear(N_ISO_OBS_FEATURES, 32),
+            nn.SiLU(),
+            nn.Linear(32, 2),
+        )
+        nn.init.zeros_(self.iso_net[-1].weight)
+        nn.init.zeros_(self.iso_net[-1].bias)
+
+    def quadrature_nodes(self) -> tuple[torch.Tensor, torch.Tensor]:
+        inc = 5.0 + 4.0 * F.softplus(self.ce_quad_raw)
+        ce_quad = torch.cumsum(inc, dim=-1).clamp(max=180.0)
+        log_pi_quad = F.log_softmax(self.quad_pi_logits, dim=-1)
+        return ce_quad, log_pi_quad
+
+    def calibrate_ce(
+        self,
+        ce: torch.Tensor,
+        precursor_mz: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        K = self.n_energies
+        dev = ce.device
+        S = ce.shape[0]
+        known = torch.isfinite(ce) & (ce > 0.0)
+        n = known.sum(dim=1)
+        srt = torch.sort(torch.where(known, ce.float(), torch.full_like(ce.float(), float("inf"))), dim=1).values
+        k = torch.arange(K, device=dev)
+        if K == 1:
+            pick = torch.zeros((S, 1), dtype=torch.long, device=dev)
+        else:
+            spread = torch.round(k[None, :] * (n[:, None] - 1).clamp(min=0) / (K - 1)).long()
+            pick = torch.where(n[:, None] > K, spread, k[None, :]).clamp(max=ce.shape[1] - 1)
+        has_any = n > 0
+        e_raw = torch.where(has_any[:, None] & (k[None, :] < n.clamp(max=K)[:, None]), torch.take_along_dim(srt, pick, 1), 0.0)
+
+        scale = F.softplus(self.ce_scale_raw)
+        gamma = 1.2 * torch.sigmoid(self.ce_gamma_raw)
+        shift = 20.0 * torch.tanh(self.ce_shift_raw / 20.0)
+        mass_fac = (precursor_mz.float().clamp(min=50.0) / 500.0).pow(-gamma)
+        calibrated = ((scale * mass_fac)[:, None] * e_raw + shift).clamp(min=2.0, max=200.0)
+
+        live_known = k[None, :] < n.clamp(max=K)[:, None]
+        n_act = live_known.sum(dim=1).clamp(min=1).float()
+        log_pi_known = torch.where(live_known, -torch.log(n_act)[:, None], torch.full_like(calibrated, -torch.inf))
+
+        ce_quad, log_pi_quad = self.quadrature_nodes()
+        ce_missing = ce_quad[None, :].expand(S, K)
+        log_pi_missing = log_pi_quad[None, :].expand(S, K)
+        live_missing = torch.ones_like(live_known)
+
+        ce_eff = torch.where(has_any[:, None], calibrated, ce_missing)
+        live = torch.where(has_any[:, None], live_known, live_missing)
+        log_pi = torch.where(has_any[:, None], log_pi_known, log_pi_missing)
+        return ce_eff, live, log_pi, has_any.float()
+
+    def transmission(
+        self,
+        row_mass: torch.Tensor,
+        spec_pmz: torch.Tensor,
+        row_spec: torch.Tensor,
+        bag_min_mz: torch.Tensor,
+        *,
+        presorted: bool = True,
+    ) -> torch.Tensor:
+        rs = row_spec.long()
+        pmz_s = spec_pmz.float().clamp(min=50.0)
+        t_feat = torch.stack((bag_min_mz.float().clamp(20.0, 150.0) / 150.0, torch.log(pmz_s / 300.0)), dim=-1)
+        spec_w = self.trans_net(t_feat)
+        w = gather(spec_w, rs, presorted=presorted)
+        pmz = gather(pmz_s[:, None], rs, presorted=presorted)[:, 0]
+        rho = (row_mass.float() / pmz).clamp(min=0.0, max=1.0)
+        u = 2.0 * rho - 1.0
+        u2 = u * u
+        basis = torch.stack((u, u2, u * (u2 - 0.5), u2 * (u2 - 1.0)), dim=-1)
+        raw = (basis * w).sum(dim=-1)
+        return 4.0 * torch.tanh(raw / 4.0)
+
+    def floor_params(self, f_obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        shift = 1.5 * torch.tanh(self.floor_shift / 1.5)
+        log_f_eff = torch.log(f_obs.float().clamp(min=self.f_obs_min, max=self.f_obs_max)) + shift
+        sigma_det = torch.exp(self.log_detect_slope.clamp(min=-1.5, max=1.5)).expand_as(log_f_eff)
+        return log_f_eff, sigma_det
+
+    def isotope_log_transmission(self, iso_obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        logits = self.iso_net(iso_obs.float())
+        t1 = (1.2 * torch.sigmoid(logits[:, 0])).clamp(min=1e-12)
+        t2 = (t1 * torch.sigmoid(logits[:, 1])).clamp(min=1e-12)
+        return torch.log(t1), torch.log(t2)
+
+
+class BagLatentCEEstimator(nn.Module):
+    def __init__(self, n_energies: int = 4, n_adducts: int = 64, hidden: int = 96):
+        super().__init__()
+        self.n_energies = int(n_energies)
+        self.adduct_emb = nn.Embedding(n_adducts + 1, 16)
+        self.trunk_known = nn.Sequential(
+            nn.Linear(N_BAG_BREAKDOWN + 16, hidden),
+            nn.LayerNorm(hidden),
+            nn.SiLU(),
+            nn.Linear(hidden, hidden),
+            nn.SiLU(),
+        )
+        self.trunk_miss = nn.Sequential(
+            nn.Linear(N_BAG_BREAKDOWN + 16, hidden),
+            nn.LayerNorm(hidden),
+            nn.SiLU(),
+            nn.Linear(hidden, hidden),
+            nn.SiLU(),
+        )
+        self.delta_ce_miss = nn.Linear(hidden, self.n_energies)
+        self.delta_pi_miss = nn.Linear(hidden, self.n_energies)
+        self.delta_ce_known = nn.Linear(hidden, self.n_energies)
+        self.delta_pi_known = nn.Linear(hidden, self.n_energies)
+        for head in (self.delta_ce_miss, self.delta_pi_miss, self.delta_ce_known, self.delta_pi_known):
+            nn.init.zeros_(head.weight)
+            nn.init.zeros_(head.bias)
+        mask = torch.ones(N_BAG_BREAKDOWN, dtype=torch.float32)
+        mask[9] = 0.0
+        mask[10] = 0.0
+        mask[11] = 0.0
+        mask[12] = 0.0
+        mask[15] = 0.0
+        self.register_buffer("ce_meta_mask", mask, persistent=False)
+
+    def forward(
+        self,
+        bd_feat: torch.Tensor,
+        adduct_id: torch.Tensor,
+        ce_eff: torch.Tensor,
+        live: torch.Tensor,
+        log_pi: torch.Tensor,
+        has_ce: torch.Tensor,
+        ce_quad: torch.Tensor,
+        log_pi_quad: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        unk = self.adduct_emb.num_embeddings - 1
+        ad = torch.where((adduct_id >= 0) & (adduct_id < self.adduct_emb.num_embeddings), adduct_id.long(), unk)
+        ad_e = self.adduct_emb(ad)
+        bd_f = bd_feat.float()
+        h_k = self.trunk_known(torch.cat((bd_f, ad_e), dim=-1))
+        h_m = self.trunk_miss(torch.cat((bd_f * self.ce_meta_mask[None, :], ad_e), dim=-1))
+
+        dce_m = 45.0 * torch.tanh(self.delta_ce_miss(h_m) / 45.0)
+        dpi_m = 4.0 * torch.tanh(self.delta_pi_miss(h_m) / 4.0)
+        ce_q = ce_quad[None, :].expand_as(ce_eff)
+        lp_q = log_pi_quad[None, :].expand_as(log_pi)
+        ce_m = (ce_q + dce_m).clamp(min=2.0, max=200.0)
+        lp_m = F.log_softmax(lp_q + dpi_m, dim=-1)
+
+        dce_k = 20.0 * torch.tanh(self.delta_ce_known(h_k) / 20.0)
+        dpi_k = 3.0 * torch.tanh(self.delta_pi_known(h_k) / 3.0)
+        ce_k = (ce_eff + dce_k).clamp(min=2.0, max=200.0)
+        raw_pi_k = torch.where(live, log_pi + dpi_k, torch.full_like(log_pi, -torch.inf))
+        z_k = safe_row_lse(raw_pi_k, live)
+        z_k_safe = torch.where(torch.isfinite(z_k), z_k, torch.zeros_like(z_k))
+        lp_k = torch.where(live, raw_pi_k - z_k_safe[:, None], torch.full_like(raw_pi_k, -torch.inf))
+
+        known_flag = (has_ce > 0.5)[:, None]
+        ce_out = torch.where(known_flag, ce_k, ce_m)
+        lp_out = torch.where(known_flag, lp_k, lp_m)
+
+        pi_post = torch.where(torch.isfinite(lp_out), torch.exp(lp_out.clamp(max=0.0)), torch.zeros_like(lp_out))
+        ce_hat = (pi_post * ce_out).sum(dim=-1)
+
+        pi_aux = F.softmax(lp_q.detach() + dpi_m, dim=-1)
+        ce_aux = (ce_q.detach() + dce_m).clamp(min=2.0, max=200.0)
+        ce_hat_aux = (pi_aux * ce_aux).sum(dim=-1)
+        return ce_out, lp_out, ce_hat, ce_hat_aux
+
+
+def _safe_adduct_index(adduct_id: torch.Tensor, n_known: int) -> torch.Tensor:
+    al = adduct_id.long()
+    return torch.where((al >= 0) & (al < n_known), al, torch.full_like(al, n_known))
+
+
+def isotope_rows_64(
+    full: dict[str, torch.Tensor],
+    carrier: torch.Tensor,
+    has_carrier: torch.Tensor,
+    isotopes: torch.Tensor,
+) -> dict[str, torch.Tensor]:
+    rs = full["row_spec"].long()
+    n_known = carrier.shape[0] - 1
+    ad = _safe_adduct_index(full["adduct_id"][rs], n_known)
+    sign = torch.sign(full["spec_charge"][rs].to(torch.float64))
+    h_vec = (torch.arange(len(ELEMENTS), device=rs.device) == I_H).to(torch.float64)
+    form = composition(full)[full["row_formula"].long()].to(torch.float64)
+    has = has_carrier[ad]
+    sums = _sum_rows(isotopes, form + sign[:, None] * h_vec)
+    proton, material = torch.stack(centroids(sums)), torch.stack(weights(sums)) > SATELLITE_MIN
+    with_carrier = torch.stack(centroids(_sum_rows(isotopes, form + carrier[ad])))
+    sat = torch.where(has, with_carrier, proton)
+    apart = has & material & ((with_carrier - proton).abs() > CENTROID_TOL)
+    own = torch.full_like(has, COL_ALL, dtype=torch.int8)
+    sat_cols = torch.where(apart, torch.full_like(own, COL_CARRIER), own)
+    shift = torch.cat([torch.zeros_like(sat[:1]), sat]).reshape(-1)
+    cols = torch.cat([own[None], sat_cols]).reshape(-1)
+
+    mass = full["row_mass"].repeat(ISOTOPE_ORDERS) + shift
+    spec = full["row_spec"].long().repeat(ISOTOPE_ORDERS)
+    perm = torch.sort(spec.to(torch.float64) * SCALE + mass, stable=True).indices
+    inv = torch.empty_like(perm).scatter_(0, perm, torch.arange(perm.shape[0], device=perm.device))
+    out = {
+        "row_mass": mass[perm],
+        "row_shift": shift[perm],
+        "row_spec": full["row_spec"].repeat(ISOTOPE_ORDERS)[perm],
+        "row_h": full["row_h"].repeat(ISOTOPE_ORDERS)[perm],
+        "row_o": full["row_o"].repeat(ISOTOPE_ORDERS)[perm],
+        "row_cols": cols[perm],
+        "iso_perm": perm,
+        "iso_inv": inv,
+    }
+    if "row_c" in full and "row_n" in full:
+        out["row_c"] = full["row_c"].repeat(ISOTOPE_ORDERS)[perm]
+        out["row_n"] = full["row_n"].repeat(ISOTOPE_ORDERS)[perm]
+    return out
+
+
+def bernoulli_missing_score(
+    log_p_det: torch.Tensor,
+    item_valid: torch.Tensor,
+    e_item: torch.Tensor,
+    n_edges: torch.Tensor,
+    row_spec: torch.Tensor,
+    spec_valid: torch.Tensor,
+    log_f_eff: torch.Tensor,
+    sigma_det: torch.Tensor,
+    *,
+    eps: float = 0.02,
+    presorted: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    R, n_items = log_p_det.shape
+    S = spec_valid.shape[0]
+    dev = log_p_det.device
+    rs = row_spec.long()
+
+    present_bits = item_presence(e_item, n_edges, R, n_items)
+    j = torch.arange(n_items, device=dev, dtype=torch.int64)
+    matched = (((present_bits[:, None] >> j[None, :]) & 1) != 0) & item_valid
+
+    unmatched_lse = safe_row_lse(log_p_det, item_valid & (~matched))
+    unmatched_row = torch.isfinite(unmatched_lse) & spec_valid[rs]
+
+    row_log_f = gather(log_f_eff[:, None], rs, presorted=presorted)[:, 0]
+    row_sig = gather(sigma_det[:, None], rs, presorted=presorted)[:, 0]
+    safe_lp = torch.where(unmatched_row, unmatched_lse, torch.full_like(unmatched_lse, -40.0))
+    det_prob = (1.0 - float(eps)) * torch.sigmoid((safe_lp - row_log_f) / row_sig)
+    log_non_det = torch.where(unmatched_row, torch.log((1.0 - det_prob).clamp(min=1e-6)), torch.zeros_like(safe_lp))
+    ll_miss = segment_pool(log_non_det[:, None], rs, S, presorted=presorted)[:, 0]
+    ll_miss = torch.where(spec_valid, ll_miss, torch.zeros_like(ll_miss))
+
+    row_unmatched_lp = torch.where(unmatched_row, unmatched_lse, torch.full_like(unmatched_lse, -torch.inf))
+    return ll_miss, row_unmatched_lp, matched
+
+
+class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
+    def __init__(self, cfg: IsoPhysConfig):
+        super().__init__()
+        self.isophys_cfg = cfg
+        self.cfg = cfg.forward_base_config()
+        self.n_items = cfg.n_items
+        self.pair_lse_backend = "scatter"
+
+        self.mol = MoleculeEncoder(self.cfg)
+        self.base_cond = BaseChemCondition(self.cfg)
+        self._build_pooling(self.cfg)
+        if cfg.use_nl_abs_sines:
+            in_dim = len(ELEMENTS) * 2 * (1 + len(ABS_SINE_PERIODS))
+            self.formula_lin = nn.Linear(in_dim, cfg.d_model)
+            self.register_buffer(
+                "abs_sine_freqs",
+                torch.tensor([math.pi / p for p in ABS_SINE_PERIODS], dtype=torch.float32),
+                persistent=False,
+            )
+
+        d, dp = cfg.d_model, cfg.d_pair
+        self.frag_proj = nn.Linear(d, dp)
+        self.frag_set = nn.ModuleList(
+            FragmentCascadeBlock(
+                dp,
+                cfg.frag_heads,
+                cfg.ffn_mult,
+                cfg.qk_norm,
+                cfg.zero_init,
+                cfg.relu2,
+                ssmax=False,
+                exact_dag=cfg.frag_cascade_dag,
+            )
+            for _ in range(cfg.frag_layers)
+        )
+        if cfg.frag_cascade_dag is not True:
+            self.register_buffer("cascade_byte_table", _build_byte_table(), persistent=True)
+
+        self.film = nn.Linear(d, 2 * dp)
+        nn.init.zeros_(self.film.weight)
+        nn.init.zeros_(self.film.bias)
+        self.item_hidden_pre = nn.Sequential(nn.GELU(), nn.Linear(dp, dp), nn.LayerNorm(dp))
+        self.energy_cond = EnergyFiLM(dp)
+        self.item_out = nn.Linear(dp, self.n_items)
+        self.peak_noise = PeakNoise(self.cfg)
+        self.ce_noise_proj = nn.Sequential(nn.Linear(5, d), nn.GELU(), nn.Linear(d, d))
+        nn.init.zeros_(self.ce_noise_proj[-1].weight)
+        nn.init.zeros_(self.ce_noise_proj[-1].bias)
+
+        self.obs = UniversalObservationHead(
+            n_energies=cfg.n_energies,
+            f_obs_min=cfg.f_obs_min,
+            f_obs_max=cfg.f_obs_max,
+        )
+        self.latent_ce = BagLatentCEEstimator(n_energies=cfg.n_energies, n_adducts=cfg.n_adducts)
+
+        if cfg.use_local_fg:
+            self.local_fg_frag_mlp = nn.Sequential(nn.Linear(N_LOCAL_FG_POOLED, d), nn.GELU(), nn.Linear(d, d))
+            self.local_fg_item_gate = nn.Sequential(nn.Linear(N_LOCAL_FG_POOLED, 64), nn.GELU(), nn.Linear(64, self.n_items))
+            nn.init.zeros_(self.local_fg_item_gate[-1].weight)
+            nn.init.zeros_(self.local_fg_item_gate[-1].bias)
+        else:
+            self.local_fg_frag_mlp = None
+            self.local_fg_item_gate = None
+
+        if cfg.use_isotope_envelope:
+            at = adduct_tables(cfg.adducts)
+            car = torch.as_tensor(at["carrier"], dtype=torch.float64)
+            has_c = torch.as_tensor(at["has_carrier"], dtype=torch.bool)
+            dlt = torch.as_tensor(at["delta"], dtype=torch.float64)
+            car = torch.cat((car, torch.zeros((1, car.shape[1]), dtype=torch.float64)), dim=0)
+            has_c = torch.cat((has_c, torch.zeros((1,), dtype=torch.bool)), dim=0)
+            dlt = torch.cat((dlt, torch.zeros((1, dlt.shape[1]), dtype=torch.float64)), dim=0)
+            self.register_buffer("isotopes", torch.as_tensor(ISOTOPES, dtype=torch.float32), persistent=False)
+            self.register_buffer("isotopes64", torch.as_tensor(ISOTOPES, dtype=torch.float64), persistent=False)
+            self.register_buffer("adduct_carrier", car, persistent=False)
+            self.register_buffer("adduct_has_carrier", has_c, persistent=False)
+            self.register_buffer("adduct_delta", dlt, persistent=False)
+
+        self.register_buffer("lane_dc", torch.as_tensor(LANE64_DC[: self.n_items], dtype=torch.float32), persistent=False)
+        self.register_buffer("lane_dhl", torch.as_tensor(LANE64_DH_LOSS[: self.n_items], dtype=torch.float32), persistent=False)
+        self.register_buffer("lane_dn", torch.as_tensor(LANE64_DN[: self.n_items], dtype=torch.float32), persistent=False)
+        self.register_buffer("lane_do", torch.as_tensor(LANE64_DO[: self.n_items], dtype=torch.float32), persistent=False)
+        self.register_buffer("lane_carrier", torch.as_tensor(LANE64_CARRIER[: self.n_items], dtype=torch.float32), persistent=False)
+
+    @property
+    def output_layers(self) -> tuple[nn.Module, ...]:
+        outs: list[nn.Module] = [self.item_out, self.latent_ce.delta_ce_miss, self.latent_ce.delta_pi_miss]
+        if self.local_fg_item_gate is not None:
+            outs.append(self.local_fg_item_gate[-1])
+        return tuple(outs)
+
+    def _encode_formula_rows(self, batch: dict[str, torch.Tensor], n_mols: int) -> torch.Tensor:
+        f_sub = batch["formula_vec"].float()
+        f_mol = torch.zeros((n_mols, f_sub.shape[-1]), device=f_sub.device, dtype=torch.float32)
+        f_mol.index_reduce_(0, batch["frag_mol"].long(), f_sub[batch["frag_formula"].long()], reduce="amax", include_self=True)
+        u_mol = torch.zeros((f_sub.shape[0],), device=f_sub.device, dtype=torch.long)
+        u_mol.scatter_(0, batch["frag_formula"].long(), batch["frag_mol"].long())
+        f_nl = (f_mol[u_mol] - f_sub).clamp(min=0.0)
+        if self.isophys_cfg.use_nl_abs_sines:
+            feat = torch.cat(
+                (
+                    encode_formula_abs_sines(f_sub, freqs=self.abs_sine_freqs),
+                    encode_formula_abs_sines(f_nl, freqs=self.abs_sine_freqs),
+                ),
+                dim=-1,
+            )
+            return self.formula_lin(feat.to(self.formula_lin.weight.dtype))
+        return self.formula_lin(torch.cat((torch.log1p(f_sub), (f_sub > 0).float()), dim=-1).to(self.formula_lin.weight.dtype))
+
+    def encode_molecules(
+        self,
+        batch: dict[str, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+        indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in batch.items()}
+        atom = indexed["tok_kind"] == 2
+        atom_h, glob = self.mol(indexed["tok_feat"], indexed["tok_kind"], indexed["pair_code"], indexed["mol_tok"])
+        atom_h = atom_h * atom[:, None].to(atom_h.dtype)
+        T, d = atom_h.shape
+        rows, L = indexed["pair_code"].shape[:2]
+        lo, hi = batch["frag_lo"], batch["frag_hi"]
+        fm = indexed["frag_mol"]
+        chunk_row = indexed["chunk_row"]
+        dev = atom_h.device.type
+        act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else atom_h.dtype
+
+        with torch.autocast(dev, enabled=False):
+            h32 = atom_h.float()
+            base = 10.0 * torch.tanh(self.pool_q(h32) / 10.0)
+            P = base.shape[-1]
+            value = self.pool_v(h32).view(T, P, d // P)
+            w = torch.exp(base) * atom[:, None]
+            wv = (w[..., None] * value).view(T, d)
+            pooled = fragment_pool(
+                h32.view(rows, L, d),
+                w.view(rows, L, P),
+                wv.view(rows, L, d),
+                lo,
+                hi,
+                indexed["frag_base"],
+                chunk_row,
+                fm,
+                indexed["tok_mol"],
+                indexed["mol_atoms"],
+                output_dtype=act,
+            )
+
+        first, second = self.cut_mlp[0], self.cut_mlp[2]
+        w_in, w_out, w_bond = first.weight.split(d, 1)
+        bond_tok = indexed["bond_tok"]
+        B = bond_tok.shape[0]
+        a_in, a_out = bond_tok.flatten(), bond_tok.flip(1).flatten()
+        bond_table = torch.cat([e.weight for e in self.bond_feat_emb]) @ w_bond.T
+        bond = multi_hot(indexed["bond_feat"], [e.num_embeddings for e in self.bond_feat_emb]).to(act) @ bond_table.to(act)
+        ends = F.linear(gather(atom_h.to(act), a_in), w_in.to(act)) + F.linear(gather(atom_h.to(act), a_out), w_out.to(act))
+        g = self.cut_mlp[1](ends + bond.repeat_interleave(2, 0) + first.bias.to(act))
+        with torch.autocast(dev, enabled=False):
+            cut_db = F.linear(g.float(), second.weight, second.bias)
+
+        cb = indexed["frag_cut_bonds"]
+        if B == 0:
+            directed = torch.zeros_like(cb)
+        else:
+            valid = cb >= 0
+            cbs = cb.clamp(min=0)
+            bu = indexed["bond_u"][cbs]
+            u_in = ((torch.where(bu < 64, lo[:, None], hi[:, None]) >> (bu & 63)) & 1) == 1
+            directed = torch.where(valid, 2 * cbs + (~u_in).long(), 2 * B)
+
+        form_rows = self._encode_formula_rows(indexed, glob.shape[0])
+        first_m, second_m, norm_m = self.frag_mlp[0], self.frag_mlp[2], self.frag_mlp[3]
+        _, _, _, w_cut, w_form, w_cuts, w_glob = first_m.weight.split(d, 1)
+        per_form = F.linear(form_rows.to(act), w_form.to(act))
+        with torch.autocast(dev, enabled=False):
+            per_cut = torch.cat([F.linear(cut_db, w_cut), cut_db.new_zeros(1, 2 * d)])
+            per_mol = F.linear(glob.float(), w_glob.float())
+            cuts_table = self.cuts_emb.weight @ w_cuts.T
+
+        if pooled.is_cuda and act in (torch.bfloat16, torch.float32):
+            frag = fragment_mlp(
+                pooled,
+                first_m.weight,
+                first_m.bias,
+                per_cut,
+                per_form,
+                per_mol,
+                cuts_table,
+                second_m.weight,
+                second_m.bias,
+                norm_m.weight,
+                norm_m.bias,
+                directed,
+                indexed["frag_formula"],
+                fm,
+                indexed["frag_cuts"],
+                eps=norm_m.eps,
+            )
+        else:
+            w_pool = torch.cat(first_m.weight.split(d, 1)[:3], 1).to(act)
+            h = F.linear(pooled, w_pool, first_m.bias.to(act))
+            with torch.autocast(dev, enabled=False):
+                h = (
+                    h.float()
+                    + gather(per_cut, directed)
+                    + gather(per_form, indexed["frag_formula"]).float()
+                    + gather(per_mol, fm)
+                    + gather(cuts_table, indexed["frag_cuts"])
+                )
+            frag = self.frag_mlp[1:](h.to(act))
+
+        fg_slot_bias = None
+        if self.local_fg_frag_mlp is not None:
+            local_fg = pool_local_fg(indexed, glob.shape[0])
+            frag = frag + self.local_fg_frag_mlp(local_fg.to(frag.dtype))
+            with torch.autocast(dev, enabled=False):
+                raw_fg = self.local_fg_item_gate(local_fg.float())
+                fg_slot_bias = 10.0 * torch.tanh(raw_fg / 10.0)
+
+        projected = self.frag_proj(frag)
+        if self.isophys_cfg.frag_layers > 0:
+            chunk_len = lo.shape[0] // chunk_row.shape[0]
+            px = projected.float()
+            ctx = CascadeContext.build(
+                fm,
+                lo,
+                hi,
+                indexed["mol_atoms"],
+                indexed["frag_formula"],
+                indexed["frag_cuts"],
+                chunk_len,
+                glob.shape[0],
+                batch["formula_vec"].shape[0],
+                None if self.isophys_cfg.frag_cascade_dag is True else self.cascade_byte_table,
+                scale_invariant=False,
+                asymmetric=False,
+                exact_dag=self.isophys_cfg.frag_cascade_dag,
+                head_dim=self.isophys_cfg.d_pair // self.isophys_cfg.frag_heads,
+            )
+            use_ckpt = self.isophys_cfg.checkpoint_cascade and self.training and torch.is_grad_enabled()
+            for block in self.frag_set:
+                if use_ckpt:
+                    px = rematerialize(lambda t, _b=block: _b(t, ctx), px, use_reentrant=False, preserve_rng_state=False)
+                else:
+                    px = block(px, ctx)
+            projected = px
+        return projected, fg_slot_bias, glob
+
+    def isotope_shares_64(
+        self,
+        full: dict[str, torch.Tensor],
+        lt1: torch.Tensor,
+        lt2: torch.Tensor,
+    ) -> torch.Tensor:
+        rs = full["row_spec"].long()
+        fidx = full["row_formula"].long()
+        n_known = self.adduct_carrier.shape[0] - 1
+        spec_ad = _safe_adduct_index(full["adduct_id"], n_known)
+        ad = spec_ad[rs]
+        sign = torch.sign(full["spec_charge"][rs].float())
+        carrier = self.adduct_carrier[ad].float()
+        has = self.adduct_has_carrier[ad]
+        carrier_h = carrier[:, I_H]
+        noh = carrier * (torch.arange(carrier.shape[1], device=rs.device) != I_H)
+        tab = self.isotopes
+        q = list(WEIGHT_SUMS)
+        s_form = _sum_rows(tab, composition(full)[fidx].float())[:, q]
+        s_c, s_h, s_n, s_o = tab[I_C, q], tab[I_H, q], tab[I_N, q], tab[I_O, q]
+        s_car = (noh.to(tab.dtype) @ tab)[:, q]
+        prec = _sum_rows(
+            tab,
+            full["formula_vec"][full["inst_mol_formula"].long()].float()
+            + self.adduct_delta[spec_ad].float(),
+        )[:, q][rs]
+
+        k = self.lane_carrier
+        dh_ad = torch.where(k == 0.0, sign[:, None], carrier_h[:, None])
+        n_h = dh_ad - self.lane_dhl[None, :]
+        on = k[None, :] * has[:, None].float()
+        ion = [
+            s_form[:, i, None]
+            - self.lane_dc[None, :] * s_c[i]
+            + n_h * s_h[i]
+            - self.lane_dn[None, :] * s_n[i]
+            - self.lane_do[None, :] * s_o[i]
+            + on * s_car[:, i, None]
+            for i in range(len(q))
+        ]
+        lossum = [prec[:, i, None] - x for i, x in enumerate(ion)]
+        return order_log_shares(pair_weights(*ion), pair_weights(*lossum), lt1[rs][:, None], lt2[rs][:, None])
+
+    def expand_isotope_log_p_64(
+        self,
+        full: dict[str, torch.Tensor],
+        log_p_det: torch.Tensor,
+        iso: dict[str, torch.Tensor],
+        iv_3: torch.Tensor,
+        iso_obs: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        dev = log_p_det.device
+        R = log_p_det.shape[0]
+        S = full["spec_valid"].shape[0]
+        lt1, lt2 = self.obs.isotope_log_transmission(iso_obs)
+        iso_ls = self.isotope_shares_64(full, lt1, lt2)
+        log_p_3 = (log_p_det[:, :, None] + iso_ls).permute(2, 0, 1).reshape(ISOTOPE_ORDERS * R, self.n_items)[iso["iso_perm"]]
+        j = torch.arange(self.n_items, device=dev, dtype=torch.int64)
+        v_3 = (((iv_3[:, None] >> j[None, :]) & 1) != 0) & torch.isfinite(log_p_3)
+        rs_3 = iso["row_spec"].long()
+        z_3 = segment_lse_1d(safe_row_lse(log_p_3, v_3), rs_3, S, presorted=True)
+        z_3_safe = torch.where(torch.isfinite(z_3), z_3, torch.zeros_like(z_3))
+        log_p_3 = torch.where(v_3, log_p_3 - gather(z_3_safe[:, None], rs_3, presorted=True), -torch.inf)
+        return log_p_3, v_3
+
+    def _row_logits_for_energies(
+        self,
+        projected: torch.Tensor,
+        fg_slot_bias: torch.Tensor | None,
+        batch: dict[str, torch.Tensor],
+        ce_eff: torch.Tensor,
+        has_ce: torch.Tensor,
+        *,
+        presorted: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        dev = projected.device.type
+        act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else projected.dtype
+        with torch.autocast(dev, enabled=False):
+            cond_base = self.base_cond(batch["adduct_id"].long(), batch["mode"].long(), batch["precursor_mz"])
+            gamma_base, beta_base = self.film(cond_base).chunk(2, dim=-1)
+            gamma_e, beta_e = self.energy_cond(ce_eff, has_ce)
+            base_scale = 1.0 + torch.tanh(gamma_base)
+            scale_e = 1.0 + torch.tanh(gamma_e)
+            eff_scale = base_scale[:, None, :] * scale_e
+            eff_beta = beta_base[:, None, :] * scale_e + beta_e
+
+        row_spec = batch["row_spec"].long()
+        pair_row = batch["pair_row"].long()
+        pair_frag = batch["pair_frag"].long()
+        pair_spec = row_spec[pair_row]
+        R = row_spec.shape[0]
+        K = ce_eff.shape[1]
+        dp = projected.shape[-1]
+        lin = self.item_hidden_pre[1]
+        ln = self.item_hidden_pre[2]
+        train_grad = self.training and torch.is_grad_enabled()
+        h_in = gather(projected.to(act), pair_frag)
+
+        def _eval_k(h_, g_, b_, ps_, pr_, fgs_, pf_):
+            if h_.is_cuda and presorted:
+                u = fused_film_gelu_multi_k(h_.to(act), g_.unsqueeze(1), b_.unsqueeze(1), ps_, presorted=True).squeeze(0)
+                with torch.autocast(dev, enabled=False):
+                    y = F.linear(u, lin.weight.to(act), lin.bias.to(act)) if act in (torch.bfloat16, torch.float16) and u.dtype == act else lin(u)
+                    use_bf16_out = act == torch.bfloat16 and y.dtype == torch.bfloat16 and train_grad
+                    capped = fused_ln_gelu_out_cap(
+                        y, ln.weight, ln.bias, self.item_out.weight, self.item_out.bias, ln.eps, float(LOGIT_CAP), use_bf16_out=use_bf16_out
+                    )
+                    if fgs_ is not None:
+                        fg_b = gather(fgs_, pf_)
+                        capped = capped + fg_b.to(capped.dtype)
+                    return fused_segment_lse_nd(capped.unsqueeze(0), pr_, R, presorted=True).squeeze(0)
+            mod = h_.to(act) * gather(g_.to(act), ps_, presorted=presorted) + gather(b_.to(act), ps_, presorted=presorted)
+            pre = self.item_hidden_pre(mod)
+            with torch.autocast(dev, enabled=False):
+                raw = self.item_out(F.gelu(pre.float()))
+                capped = LOGIT_CAP * torch.tanh(raw / LOGIT_CAP)
+                if fgs_ is not None:
+                    capped = capped + gather(fgs_, pf_)
+                return segment_lse_2d(capped, pr_, R, presorted=presorted, all_finite=True)
+
+        use_ckpt = self.isophys_cfg.checkpoint_energies and train_grad
+        if (not use_ckpt) and h_in.is_cuda and presorted and (train_grad or h_in.shape[0] <= 65536):
+            P = h_in.shape[0]
+            u = fused_film_gelu_multi_k(h_in.to(act), eff_scale, eff_beta, pair_spec, presorted=True)
+            with torch.autocast(dev, enabled=False):
+                y = F.linear(u.reshape(K * P, dp), lin.weight.to(act), lin.bias.to(act)) if act in (torch.bfloat16, torch.float16) and u.dtype == act else lin(u.reshape(K * P, dp))
+                use_bf16_out = act == torch.bfloat16 and y.dtype == torch.bfloat16 and train_grad
+                capped = fused_ln_gelu_out_cap(
+                    y, ln.weight, ln.bias, self.item_out.weight, self.item_out.bias, ln.eps, float(LOGIT_CAP), use_bf16_out=use_bf16_out
+                ).view(K, P, self.n_items)
+                if fg_slot_bias is not None:
+                    capped = capped + gather(fg_slot_bias, pair_frag).unsqueeze(0)
+                row_logits_k = fused_segment_lse_nd(capped, pair_row, R, presorted=True)
+            return row_logits_k, cond_base
+
+        per_k = []
+        for k in range(K):
+            gk, bk = eff_scale[:, k], eff_beta[:, k]
+            if use_ckpt:
+                if fg_slot_bias is not None:
+                    rk = rematerialize(_eval_k, h_in, gk, bk, pair_spec, pair_row, fg_slot_bias, pair_frag, use_reentrant=False, preserve_rng_state=False)
+                else:
+                    rk = rematerialize(lambda a, b, c, d, e: _eval_k(a, b, c, d, e, None, None), h_in, gk, bk, pair_spec, pair_row, use_reentrant=False, preserve_rng_state=False)
+            else:
+                rk = _eval_k(h_in, gk, bk, pair_spec, pair_row, fg_slot_bias, pair_frag)
+            per_k.append(rk)
+        return torch.stack(per_k, dim=0), cond_base
+
+    def combine_energies_and_observe(
+        self,
+        row_logits_k: torch.Tensor,
+        iv: torch.Tensor,
+        row_mass: torch.Tensor,
+        spec_pmz: torch.Tensor,
+        row_spec: torch.Tensor,
+        bag_min_mz: torch.Tensor,
+        live: torch.Tensor,
+        log_pi: torch.Tensor,
+        f_obs: torch.Tensor,
+        *,
+        presorted: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        dev = row_logits_k.device
+        K, R, n_items = row_logits_k.shape
+        S = spec_pmz.shape[0]
+        rs = row_spec.long()
+        j = torch.arange(n_items, device=dev, dtype=torch.int64)
+        item_valid = ((iv[:, None] >> j[None, :]) & 1) != 0
+        trans = self.obs.transmission(row_mass, spec_pmz, rs, bag_min_mz, presorted=presorted)
+
+        row_lse_base = safe_row_lse(row_logits_k, item_valid[None, :, :])
+        row_lse_k = torch.where(torch.isfinite(row_lse_base), row_lse_base + trans[None, :], -torch.inf)
+        spec_z = segment_lse_2d(row_lse_k.transpose(0, 1), rs, S, presorted=presorted, all_finite=False)
+        z_safe = torch.where(torch.isfinite(spec_z), spec_z, torch.zeros_like(spec_z))
+        row_z = gather(z_safe, rs, presorted=presorted).transpose(0, 1)
+        row_live = live[rs].transpose(0, 1)
+        row_log_pi = gather(log_pi, rs, presorted=presorted).transpose(0, 1)
+        pi_k_2d = torch.where(row_live, row_log_pi, torch.zeros_like(row_log_pi))
+        bias_kr = trans[None, :] - row_z + pi_k_2d
+
+        log_p_raw = _SafeDim0LSEWithRowBias.apply(row_logits_k, bias_kr, item_valid, row_live)
+        valid_out = (row_live[:, :, None] & torch.isfinite(row_logits_k)).any(dim=0) & item_valid
+
+        log_f_eff, sigma_det = self.obs.floor_params(f_obs)
+        if not self.isophys_cfg.censored_floor:
+            return log_p_raw, valid_out, log_f_eff, sigma_det, (trans[None, :] - row_z)
+
+        row_log_f = gather(log_f_eff[:, None], rs, presorted=presorted)
+        row_sig = gather(sigma_det[:, None], rs, presorted=presorted)
+        safe_raw = torch.where(valid_out, log_p_raw, torch.zeros_like(log_p_raw))
+        log_d = F.logsigmoid((safe_raw - row_log_f) / row_sig)
+        det_unnorm = torch.where(valid_out, safe_raw + log_d, -torch.inf)
+        det_row_lse = safe_row_lse(det_unnorm, valid_out)
+        det_z = segment_lse_1d(det_row_lse, rs, S, presorted=presorted)
+        det_z_safe = torch.where(torch.isfinite(det_z), det_z, torch.zeros_like(det_z))
+        log_p_det = torch.where(valid_out, det_unnorm - gather(det_z_safe[:, None], rs, presorted=presorted), -torch.inf)
+        return log_p_det, valid_out, log_f_eff, sigma_det, (trans[None, :] - row_z)
+
+    def score_from_projected(
+        self,
+        projected: torch.Tensor,
+        fg_slot_bias: torch.Tensor | None,
+        batch: dict[str, torch.Tensor],
+        matching: dict[str, torch.Tensor],
+        spec_bag: torch.Tensor,
+        n_bags: int,
+        *,
+        edges: int,
+        hits: int = 16,
+        presorted: bool = True,
+        ce_true: torch.Tensor | None = None,
+        return_bilateral_inputs: bool = False,
+    ) -> dict[str, torch.Tensor]:
+        full = batch | matching
+        dev = batch["row_spec"].device
+        S = batch["spec_valid"].shape[0]
+        n_items = self.n_items
+        dom_zero = torch.zeros((S,), device=dev, dtype=torch.int32)
+
+        with torch.autocast(dev.type, enabled=False):
+            w_safe, f_obs_raw = grass_safe_weights(
+                batch["peak_w"],
+                batch["peak_spec"],
+                batch["spec_valid"],
+                self.isophys_cfg.grass_tau,
+                presorted=presorted,
+            )
+            f_obs = f_obs_raw.clamp(min=self.isophys_cfg.f_obs_min, max=self.isophys_cfg.f_obs_max)
+            bd_feat, iso_obs, bag_min_mz = compute_bag_breakdown_features(
+                full["peak_mz"],
+                w_safe,
+                batch["peak_spec"],
+                full["spec_pmz"],
+                full["spec_charge"],
+                batch["spec_valid"],
+                spec_bag,
+                n_bags,
+                batch["ce"],
+                presorted=presorted,
+            )
+            ce_cal, live, log_pi_cal, has_ce = self.obs.calibrate_ce(batch["ce"], batch["precursor_mz"])
+            ce_quad, log_pi_quad = self.obs.quadrature_nodes()
+            ce_eff, log_pi, ce_hat, ce_hat_aux = self.latent_ce(
+                bd_feat, batch["adduct_id"], ce_cal, live, log_pi_cal, has_ce, ce_quad, log_pi_quad
+            )
+
+            if ce_true is not None and self.isophys_cfg.ce_aux_weight > 0.0:
+                with torch.no_grad():
+                    ce_t, _, lp_t, has_t = self.obs.calibrate_ce(ce_true, batch["precursor_mz"])
+                    pi_t = torch.where(torch.isfinite(lp_t), torch.exp(lp_t.clamp(max=0.0)), torch.zeros_like(lp_t))
+                    ce_target = (pi_t * ce_t).sum(dim=-1)
+                    ce_valid = (has_t > 0.5) & batch["spec_valid"].bool()
+                ce_aux = torch.where(ce_valid, F.smooth_l1_loss(ce_hat_aux / 50.0, ce_target / 50.0, beta=0.2, reduction="none"), torch.zeros_like(ce_hat_aux))
+            else:
+                ce_aux = torch.zeros((S,), device=dev, dtype=torch.float32)
+
+        row_logits_k, cond_base = self._row_logits_for_energies(projected, fg_slot_bias, batch, ce_eff, has_ce, presorted=presorted)
+
+        with torch.autocast(dev.type, enabled=False):
+            e_f = ce_eff.float()
+            e_min = torch.where(live, e_f, torch.full_like(e_f, 1e9)).amin(dim=1)
+            e_max = torch.where(live, e_f, torch.full_like(e_f, -1e9)).amax(dim=1)
+            e_mean = torch.where(live, e_f, torch.zeros_like(e_f)).sum(dim=1) / live.sum(dim=1).clamp(min=1).float()
+            ce_noise_f = torch.stack((has_ce, e_min / 100.0, e_max / 100.0, (e_max - e_min).clamp(min=0.0) / 100.0, torch.log1p(e_mean.clamp(min=0.0)) / 5.0), dim=-1)
+            cond_noise = cond_base.float() + self.ce_noise_proj(ce_noise_f)
+            t = NOISE_GATE_BOUND * torch.tanh(self.peak_noise(batch["peak_feat"], batch["peak_spec"].long(), cond_noise) / NOISE_GATE_BOUND)
+
+            use_iso = self.isophys_cfg.use_isotope_envelope
+            R_base = full["row_spec"].shape[0]
+            if use_iso:
+                iso = isotope_rows_64(full, self.adduct_carrier, self.adduct_has_carrier, self.isotopes64)
+                m_mass, m_h, m_o, m_rs = iso["row_mass"], iso["row_h"], iso["row_o"], iso["row_spec"]
+                m_shift, m_cols = iso["row_shift"], iso["row_cols"]
+                m_c = iso.get("row_c") if n_items > ITEMS_V8 else None
+                m_n = iso.get("row_n") if n_items > ITEMS_V8 else None
+            else:
+                iso = None
+                m_mass, m_h, m_o, m_rs = full["row_mass"], full["row_h"], full["row_o"], full["row_spec"]
+                m_shift, m_cols = None, None
+                m_c = full.get("row_c") if n_items > ITEMS_V8 else None
+                m_n = full.get("row_n") if n_items > ITEMS_V8 else None
+
+            if dev.type == "cuda":
+                iv_m, ep, ei, dm, emz, info = _compact_op(
+                    m_mass, m_h, m_o, m_rs, full["spec_charge"], full["spec_carrier_mass"], full["spec_carrier_h"],
+                    full["spec_pmz"], full["spec_valid"], full["peak_spec"], full["peak_mz"],
+                    edges, hits, m_shift, m_cols, n_items, m_c, m_n,
+                )
+                if use_iso:
+                    iv_mono = iv_m[iso["iso_inv"][:R_base]]
+                    iv_mono = torch.where(torch.arange(R_base, device=dev) == R_base - 1, iv_mono | 1, iv_mono)
+                else:
+                    iv_mono = iv_m
+                log_p_det, item_valid, log_f_eff, sigma_det, norm_k_bias = self.combine_energies_and_observe(
+                    row_logits_k, iv_mono, full["row_mass"], full["spec_pmz"], full["row_spec"], bag_min_mz, live, log_pi, f_obs, presorted=presorted
+                )
+                if use_iso:
+                    log_p_use, iv_use_mask = self.expand_isotope_log_p_64(full, log_p_det, iso, iv_m, iso_obs)
+                    iv_edge = iv_m
+                else:
+                    log_p_use, iv_use_mask, iv_edge = log_p_det, item_valid, iv_m
+
+                transpose = torch.is_grad_enabled() and any(
+                    x.requires_grad for x in (log_p_use, t, self.obs.offset_ppm, self.obs.log_sigma_ppm, self.obs.log_sigma_abs)
+                )
+                edge_out, _edge_z, peak_u, *_ = _edge_op(
+                    log_p_use.contiguous(), t.contiguous(), iv_edge, m_rs, full["peak_spec"], w_safe.contiguous(),
+                    dom_zero, full["mode"], full["log_range"], ep, ei, dm, emz,
+                    self.obs.offset_ppm, self.obs.log_sigma_ppm, self.obs.log_sigma_abs,
+                    full["spec_valid"], None, True, transpose, bool(return_bilateral_inputs),
+                )
+                spec_ll, explained = edge_out[:, 0], edge_out[:, 1]
+                n_edges, edge_overflow, hit_overflow = info[0], info[1], info[2]
+            else:
+                match_in = (full | iso) if use_iso and iso is not None else full
+                fields, info = match(match_in, edges, hits, n_items=n_items)
+                fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
+                iv_m = fields["item_valid"]
+                if use_iso:
+                    iv_mono = iv_m[iso["iso_inv"][:R_base]]
+                    iv_mono = torch.where(torch.arange(R_base, device=dev) == R_base - 1, iv_mono | 1, iv_mono)
+                else:
+                    iv_mono = iv_m
+                log_p_det, item_valid, log_f_eff, sigma_det, norm_k_bias = self.combine_energies_and_observe(
+                    row_logits_k, iv_mono, full["row_mass"], full["spec_pmz"], full["row_spec"], bag_min_mz, live, log_pi, f_obs, presorted=presorted
+                )
+                if use_iso:
+                    log_p_use, iv_use_mask = self.expand_isotope_log_p_64(full, log_p_det, iso, iv_m, iso_obs)
+                else:
+                    log_p_use, iv_use_mask = log_p_det, item_valid
+                lik = mixture_likelihood(
+                    (match_in | fields) | {"peak_w": w_safe, "domain_id": dom_zero},
+                    log_p_use, t, self.obs.offset_ppm, self.obs.log_sigma_ppm, self.obs.log_sigma_abs,
+                    per_peak=True, peak_signal=bool(return_bilateral_inputs),
+                )
+                spec_ll, explained = lik["spec_ll"], lik["explained"]
+                peak_u = lik.get("peak_signal", None)
+                ep, ei, dm, emz = fields["e_peak"], fields["e_item"], fields["e_dmz"], fields["e_mz"]
+                n_edges, edge_overflow, hit_overflow = info["edges"], info["edge_overflow"], info["hit_overflow"]
+
+            ll_miss, row_unmatched_lp, matched_mask = bernoulli_missing_score(
+                log_p_use, iv_use_mask, ei, n_edges, m_rs, full["spec_valid"], log_f_eff, sigma_det,
+                eps=self.isophys_cfg.bernoulli_miss_eps, presorted=True if use_iso else presorted,
+            )
+
+            row_match_lse = safe_row_lse(log_p_use, matched_mask)
+            raw_log_m = segment_lse_1d(row_match_lse, m_rs.long(), S, presorted=True if use_iso else presorted)
+            has_match = torch.isfinite(raw_log_m) & full["spec_valid"]
+            fv = self.isophys_cfg.absence_floor_nats
+            shift = math.log1p(math.exp(fv))
+            raw_safe = torch.where(has_match, raw_log_m.clamp(max=0.0), torch.full_like(raw_log_m, -100.0))
+            smooth_log_m = torch.where(full["spec_valid"], torch.logaddexp(raw_safe, torch.full_like(raw_log_m, fv)) - shift, torch.zeros_like(raw_log_m))
+            matched_prob = torch.where(has_match, torch.exp(raw_log_m.clamp(max=0.0)), torch.zeros_like(raw_log_m))
+            unmatched_mass = torch.where(full["spec_valid"], (1.0 - matched_prob).clamp(0.0, 1.0), torch.zeros_like(raw_log_m))
+
+            ll_gen = spec_ll + self.isophys_cfg.absence_weight * smooth_log_m + self.isophys_cfg.bernoulli_miss_weight * ll_miss
+
+        out: dict[str, torch.Tensor] = {
+            "spec_ll": spec_ll,
+            "smooth_log_m": smooth_log_m,
+            "ll_miss": ll_miss,
+            "ll_gen": ll_gen,
+            "ce_aux_loss": ce_aux,
+            "unmatched_mass": unmatched_mass,
+            "explained": explained,
+            "edges": n_edges,
+            "edge_overflow": edge_overflow,
+            "hit_overflow": hit_overflow,
+            "ce_hat": ce_hat,
+            "ce_hat_aux": ce_hat_aux,
+            "log_f_eff": log_f_eff,
+        }
+
+        if return_bilateral_inputs:
+            assert peak_u is not None
+            with torch.autocast(dev.type, enabled=False):
+                ps_l = full["peak_spec"].long()
+                peak_sig = peak_u.float() + F.logsigmoid(-t.float())
+                peak_noi = F.logsigmoid(t.float()) - full["log_range"].float()[ps_l]
+                peak_expl = torch.sigmoid(peak_sig - peak_noi)
+                peak_matched = torch.isfinite(peak_u)
+                out["peak_u"] = peak_u.float()
+                out["peak_explained"] = peak_expl
+                out["peak_matched"] = peak_matched
+                out["peak_w_safe"] = w_safe.float()
+                out["log_p_use"] = log_p_use
+                out["row_logits_k"] = row_logits_k
+                out["norm_k_bias"] = norm_k_bias
+                out["iso_perm"] = iso["iso_perm"] if iso is not None else None
+                out["iso_inv"] = iso["iso_inv"] if iso is not None else None
+                out["row_unmatched_lp"] = row_unmatched_lp
+                out["m_rs"] = m_rs
+                out["ep"] = ep
+                out["ei"] = ei
+                out["dm"] = dm
+                out["emz"] = emz
+        return out

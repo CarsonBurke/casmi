@@ -1,0 +1,719 @@
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, IterableDataset
+
+from casmi.core.molstore import Heavy3CutMolStore, MolStore
+from casmi.core.spectra import SpectrumStore
+from casmi.models.e2s.gpumatch import expand
+from casmi.models.forward.data import BatchOverflow
+from casmi.models.isophys.config import SCHEMA_VERSION, TrainConfig
+from casmi.models.isophys.data import (
+    FoldData,
+    IndexedNegativeStore,
+    build_negative_bank,
+    extract_and_augment_bag,
+    fits_shape,
+    load_s2_fold,
+    make_static_shape,
+    mol_record_from_store,
+    pack_records_and_scans,
+    sample_bag_view,
+)
+from casmi.models.isophys.model import IsoPhysModel, listwise_loss, swap_variance_loss
+from casmi.nn.checkpoint import save_atomic
+from casmi.nn.cuda_graph import compiled, use_expandable_segments
+from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
+from casmi.pipeline.crossfit import ROOT
+
+
+def _hidden_matrices(model: IsoPhysModel) -> list[torch.nn.Parameter]:
+    outs = model.output_layers
+    return [
+        m.weight
+        for m in model.modules()
+        if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16 and not any(m is o for o in outs)
+    ]
+
+
+class Phase1Dataset(IterableDataset):
+    def __init__(self, fold: FoldData, cfg: TrainConfig, shape, seed: int = 0):
+        self.fold = fold
+        self.cfg = cfg
+        self.shape = shape
+        self.seed = int(seed)
+
+    def __iter__(self):
+        info = torch.utils.data.get_worker_info()
+        wid = 0 if info is None else info.id
+        rng = np.random.default_rng(self.seed + 10007 * wid)
+        spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
+        corpus_path = ROOT / "data/molstore/corpus"
+        store = Heavy3CutMolStore(corpus_path, max_cache_bytes=64 << 20) if self.cfg.heavy_3cut else MolStore(corpus_path)
+        adduct_ids = spectra.adduct_id
+        f = self.fold
+        sh = self.shape
+        cdf = np.cumsum(f.bag_weights)
+        cdf[-1] = 1.0
+
+        while True:
+            records = []
+            scans_data = []
+            inst_mol = []
+            inst_spec = []
+            inst_bag = []
+            inst_pair = []
+            inst_weight = []
+            tot_a = tot_b = tot_u = tot_f = tot_c = tot_us = tot_up = tot_i = tot_r = tot_p = tot_pk = 0
+            b_idx = 0
+
+            draw = np.searchsorted(cdf, rng.random(256))
+            for idx_in_fit in draw.tolist():
+                bag = int(f.fit_bags[idx_in_fit])
+                mid = int(f.bag_mol[bag])
+                rec = mol_record_from_store(store, mid)
+                na, nb, nf, nu = len(rec.atom_feat), len(rec.bonds), len(rec.frag_lo), len(rec.formulas)
+                if na == 0 or nf == 0:
+                    continue
+                sids = sample_bag_view(f.bag_scans[bag], adduct_ids, rng, self.cfg.max_scans_per_bag)
+                sd = extract_and_augment_bag(
+                    spectra,
+                    sids,
+                    rng,
+                    max_peaks=self.cfg.max_peaks_per_scan,
+                    p_floor=self.cfg.p_floor,
+                    floor_lo=self.cfg.floor_lo,
+                    floor_hi=self.cfg.floor_hi,
+                    p_ce_drop=self.cfg.p_ce_drop,
+                    ce_bag_std=self.cfg.ce_bag_std,
+                    ce_scan_std=self.cfg.ce_scan_std,
+                    training=True,
+                )
+                ns = len(sids)
+                npk = sum(len(m) for m in sd["mzs"])
+                if not fits_shape(
+                    sh,
+                    b_idx + 1,
+                    tot_a + na,
+                    tot_b + nb,
+                    tot_u + nu,
+                    tot_f + nf,
+                    tot_c + na * na,
+                    tot_us + ns,
+                    tot_up + npk,
+                    tot_i + ns,
+                    tot_r + nu * ns,
+                    tot_p + nf * ns,
+                    tot_pk + npk,
+                ):
+                    if b_idx > 0:
+                        break
+                    continue
+
+                records.append(rec)
+                scans_data.append(sd)
+                for k in range(ns):
+                    inst_mol.append(b_idx)
+                    inst_spec.append(tot_us + k)
+                    inst_bag.append(b_idx)
+                    inst_pair.append(b_idx)
+                    inst_weight.append(float(sd["eff_w"][k]))
+                tot_a += na
+                tot_b += nb
+                tot_u += nu
+                tot_f += nf
+                tot_c += na * na
+                tot_us += ns
+                tot_up += npk
+                tot_i += ns
+                tot_r += nu * ns
+                tot_p += nf * ns
+                tot_pk += npk
+                b_idx += 1
+
+            if b_idx == 0:
+                continue
+            try:
+                tensors, _ = pack_records_and_scans(
+                    records,
+                    scans_data,
+                    np.asarray(inst_mol, np.int64),
+                    np.asarray(inst_spec, np.int64),
+                    np.asarray(inst_bag, np.int64),
+                    np.asarray(inst_pair, np.int64),
+                    np.asarray(inst_weight, np.float32),
+                    row_len=self.cfg.row_len,
+                    chunk_len=self.cfg.chunk_len,
+                    edges_per_peak=self.cfg.edges_per_peak,
+                    shape=sh,
+                )
+            except (ValueError, BatchOverflow):
+                continue
+            yield {"tensors": tensors, "n_bags": b_idx, "n_pairs": b_idx}
+
+
+class Phase2Dataset(IterableDataset):
+    def __init__(self, fold: FoldData, cfg: TrainConfig, shape, neg_bank_path: Path, seed: int = 0):
+        self.fold = fold
+        self.cfg = cfg
+        self.shape = shape
+        self.neg_bank_path = neg_bank_path
+        self.seed = int(seed)
+
+    def __iter__(self):
+        info = torch.utils.data.get_worker_info()
+        wid = 0 if info is None else info.id
+        rng = np.random.default_rng(self.seed + 20011 * wid)
+        spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
+        corpus_path = ROOT / "data/molstore/corpus"
+        store = Heavy3CutMolStore(corpus_path, max_cache_bytes=64 << 20) if self.cfg.heavy_3cut else MolStore(corpus_path)
+        neg_store = IndexedNegativeStore(self.neg_bank_path, heavy_3cut=self.cfg.heavy_3cut)
+        adduct_ids = spectra.adduct_id
+        f = self.fold
+        sh = self.shape
+        K = int(self.cfg.cands_per_bag)
+        max_bags = min(16, sh.mols // K)
+        cdf = np.cumsum(f.bag_weights)
+        cdf[-1] = 1.0
+
+        while True:
+            bag_entries = []
+            tot_m = tot_a = tot_b = tot_u = tot_f = tot_c = tot_us = tot_up = tot_i = tot_r = tot_p = tot_pk = 0
+            draw = np.searchsorted(cdf, rng.random(64))
+            seen_clusters: set[int] = set()
+            for idx_in_fit in draw.tolist():
+                bag = int(f.fit_bags[idx_in_fit])
+                cl = int(f.bag_cluster[bag])
+                if cl in seen_clusters:
+                    continue
+                mid = int(f.bag_mol[bag])
+                t_rec = mol_record_from_store(store, mid)
+                if len(t_rec.atom_feat) == 0 or len(t_rec.frag_lo) == 0:
+                    continue
+                neg_recs = neg_store.sample_records(mid, K - 1, rng)
+                if not neg_recs:
+                    continue
+                c_recs = [t_rec, *neg_recs[: K - 1]]
+                sids = sample_bag_view(f.bag_scans[bag], adduct_ids, rng, self.cfg.max_scans_per_bag)
+                sd = extract_and_augment_bag(
+                    spectra,
+                    sids,
+                    rng,
+                    max_peaks=self.cfg.max_peaks_per_scan,
+                    p_floor=self.cfg.p_floor,
+                    floor_lo=self.cfg.floor_lo,
+                    floor_hi=self.cfg.floor_hi,
+                    p_ce_drop=self.cfg.p_ce_drop,
+                    ce_bag_std=self.cfg.ce_bag_std,
+                    ce_scan_std=self.cfg.ce_scan_std,
+                    training=True,
+                )
+                nc_bag = len(c_recs)
+                ns = len(sids)
+                npk = sum(len(m) for m in sd["mzs"])
+                da = sum(len(r.atom_feat) for r in c_recs)
+                db = sum(len(r.bonds) for r in c_recs)
+                du = sum(len(r.formulas) for r in c_recs)
+                df = sum(len(r.frag_lo) for r in c_recs)
+                dc = sum(len(r.atom_feat) ** 2 for r in c_recs)
+                if not fits_shape(
+                    sh,
+                    tot_m + nc_bag,
+                    tot_a + da,
+                    tot_b + db,
+                    tot_u + du,
+                    tot_f + df,
+                    tot_c + dc,
+                    tot_us + ns,
+                    tot_up + npk,
+                    tot_i + nc_bag * ns,
+                    tot_r + du * ns,
+                    tot_p + df * ns,
+                    tot_pk + nc_bag * npk,
+                ):
+                    if len(bag_entries) >= 2:
+                        break
+                    continue
+
+                bag_entries.append((int(sd["adduct_id"][0]), float(f.bag_mass[bag]), c_recs, sd))
+                seen_clusters.add(cl)
+                tot_m += nc_bag
+                tot_a += da
+                tot_b += db
+                tot_u += du
+                tot_f += df
+                tot_c += dc
+                tot_us += ns
+                tot_up += npk
+                tot_i += nc_bag * ns
+                tot_r += du * ns
+                tot_p += df * ns
+                tot_pk += nc_bag * npk
+                if len(bag_entries) >= max_bags:
+                    break
+
+            B = len(bag_entries)
+            if B < 2:
+                continue
+            bag_entries.sort(key=lambda x: (x[0], x[1]))
+
+            records = []
+            scans_data = []
+            inst_mol = []
+            inst_spec = []
+            inst_bag = []
+            inst_pair = []
+            inst_weight = []
+            cand_valid = np.zeros((max_bags, K), dtype=bool)
+            cand_mol_idx = np.zeros((B, K), dtype=np.int64)
+            bag_s_start = np.zeros(B, dtype=np.int64)
+            bag_s_len = np.zeros(B, dtype=np.int64)
+            s_cursor = 0
+
+            for b, (_ad, _m, c_recs, sd) in enumerate(bag_entries):
+                ns = len(sd["mzs"])
+                bag_s_start[b] = s_cursor
+                bag_s_len[b] = ns
+                scans_data.append(sd)
+                for k, rec in enumerate(c_recs):
+                    m_idx = len(records)
+                    records.append(rec)
+                    cand_valid[b, k] = True
+                    cand_mol_idx[b, k] = m_idx
+                    pair_id = b * K + k
+                    for j in range(ns):
+                        inst_mol.append(m_idx)
+                        inst_spec.append(s_cursor + j)
+                        inst_bag.append(b)
+                        inst_pair.append(pair_id)
+                        inst_weight.append(float(sd["eff_w"][j]))
+                s_cursor += ns
+
+            try:
+                tensors, _ = pack_records_and_scans(
+                    records,
+                    scans_data,
+                    np.asarray(inst_mol, np.int64),
+                    np.asarray(inst_spec, np.int64),
+                    np.asarray(inst_bag, np.int64),
+                    np.asarray(inst_pair, np.int64),
+                    np.asarray(inst_weight, np.float32),
+                    row_len=self.cfg.row_len,
+                    chunk_len=self.cfg.chunk_len,
+                    edges_per_peak=self.cfg.edges_per_peak,
+                    shape=sh,
+                )
+            except (ValueError, BatchOverflow):
+                continue
+
+            swap_inst_mol = []
+            swap_inst_spec = []
+            swap_inst_bag = []
+            swap_inst_pair = []
+            swap_inst_weight = []
+            swap_scale = np.ones(sh.spectra, dtype=np.float64)
+            for b in range(B):
+                partner = b ^ 1 if (b ^ 1) < B else (b - 1)
+                rescale = bool(rng.random() < 0.5)
+                ratio = (bag_entries[b][1] / max(bag_entries[partner][1], 50.0)) if rescale else 1.0
+                p_start = int(bag_s_start[partner])
+                p_len = int(bag_s_len[partner])
+                p_eff = scans_data[partner]["eff_w"]
+                for k in range(K):
+                    if not cand_valid[b, k]:
+                        continue
+                    m_idx = int(cand_mol_idx[b, k])
+                    pair_id = b * K + k
+                    for j in range(p_len):
+                        idx_sw = len(swap_inst_mol)
+                        swap_inst_mol.append(m_idx)
+                        swap_inst_spec.append(p_start + j)
+                        swap_inst_bag.append(b)
+                        swap_inst_pair.append(pair_id)
+                        swap_inst_weight.append(float(p_eff[j]))
+                        if idx_sw < sh.spectra:
+                            swap_scale[idx_sw] = ratio
+
+            swap_n_inst = len(swap_inst_mol)
+            swap_i_mol = np.zeros(sh.spectra, dtype=np.int32)
+            swap_i_spec = np.zeros(sh.spectra, dtype=np.int32)
+            swap_i_bag = np.zeros(sh.spectra, dtype=np.int32)
+            swap_i_pair = np.zeros(sh.spectra, dtype=np.int32)
+            swap_i_weight = np.zeros(sh.spectra, dtype=np.float32)
+            s_peaks_np = tensors["s_peaks"].numpy()
+            sw_item_rows = int(sum(len(records[m].formulas) for m in swap_inst_mol)) if swap_n_inst else 0
+            sw_pairs = int(sum(len(records[m].frag_lo) for m in swap_inst_mol)) if swap_n_inst else 0
+            sw_peaks = int(s_peaks_np[np.asarray(swap_inst_spec, dtype=np.int64)].sum()) if swap_n_inst else 0
+            swap_ok = (
+                swap_n_inst > 0
+                and swap_n_inst <= sh.spectra - 1
+                and sw_item_rows <= sh.item_rows - 1
+                and sw_pairs <= sh.pairs - 1
+                and sw_peaks <= sh.peaks - 1
+            )
+            if swap_ok:
+                swap_i_mol[:swap_n_inst] = np.asarray(swap_inst_mol, np.int32)
+                swap_i_spec[:swap_n_inst] = np.asarray(swap_inst_spec, np.int32)
+                swap_i_bag[:swap_n_inst] = np.asarray(swap_inst_bag, np.int32)
+                swap_i_pair[:swap_n_inst] = np.asarray(swap_inst_pair, np.int32)
+                swap_i_weight[:swap_n_inst] = np.asarray(swap_inst_weight, np.float32)
+                swap_n = np.array([len(records), swap_n_inst], dtype=np.int32)
+            else:
+                swap_n = np.array([len(records), 1], dtype=np.int32)
+                swap_i_weight[0] = 1.0
+                swap_scale[:] = 1.0
+
+            yield {
+                "tensors": tensors,
+                "n_bags": max_bags,
+                "n_pairs": max_bags * K,
+                "K": K,
+                "cand_valid": torch.from_numpy(cand_valid),
+                "swap_ok": torch.tensor(1.0 if swap_ok else 0.0, dtype=torch.float32),
+                "swap_n": torch.from_numpy(swap_n),
+                "swap_i_mol": torch.from_numpy(swap_i_mol),
+                "swap_i_spec": torch.from_numpy(swap_i_spec),
+                "swap_i_bag": torch.from_numpy(swap_i_bag),
+                "swap_i_pair": torch.from_numpy(swap_i_pair),
+                "swap_i_weight": torch.from_numpy(swap_i_weight),
+                "swap_scale": torch.from_numpy(swap_scale),
+            }
+
+
+def _to_device(d: dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
+    return {k: v.to(device, non_blocking=True) for k, v in d.items()}
+
+
+def _build_phase1_step(model: IsoPhysModel, shape, cfg: TrainConfig):
+    def _fn(v: dict[str, torch.Tensor]):
+        ce_true = v["s_ce_true"][v["i_spec"].long()]
+        out = model.forward_ragged(
+            v,
+            shape,
+            n_bags=shape.mols,
+            n_pairs=shape.mols,
+            hits=cfg.hits,
+            ce_true=ce_true,
+            use_bilateral=False,
+        )
+        valid_s = (torch.arange(shape.spectra, device=v["n"].device) < v["n"][1]).float()
+        w = v["i_weight"].float() * valid_s
+        w_sum = w.sum().clamp(min=1.0)
+        loss_gen = -(out["ll_gen"] * w).sum() / w_sum
+        loss_ce = (out["ce_aux_loss"] * w).sum() / w_sum
+        loss = loss_gen + cfg.model.ce_aux_weight * loss_ce
+        metrics = torch.stack(
+            (
+                loss.detach(),
+                (-loss_gen).detach(),
+                ((out["spec_ll"] * w).sum() / w_sum).detach(),
+                ((out["ll_miss"] * w).sum() / w_sum).detach(),
+                ((out["explained"] * w).sum() / w_sum).detach(),
+                out["edge_overflow"].float().detach(),
+                out["hit_overflow"].float().detach(),
+            )
+        )
+        return loss, metrics
+
+    return compiled(_fn, variants=4, mode=cfg.compile_mode, fullgraph=False) if cfg.compile_mode != "eager" else _fn
+
+
+def _build_phase2_step(model: IsoPhysModel, shape, cfg: TrainConfig, max_bags: int, K: int):
+    do_swap = bool(cfg.swap_var_weight > 0.0 or cfg.swap_gen_weight > 0.0)
+
+    def _fn(
+        v: dict[str, torch.Tensor],
+        cand_valid: torch.Tensor,
+        v_sw: dict[str, torch.Tensor],
+        sw_bag: torch.Tensor,
+        sw_pair: torch.Tensor,
+        sw_w: torch.Tensor,
+        sw_scale: torch.Tensor,
+        swap_ok: torch.Tensor,
+    ):
+        ce_true = v["s_ce_true"][v["i_spec"].long()]
+        batch, matching = expand(v, shape)
+        projected, fg_slot_bias, _glob = model.encode_molecules(batch)
+        out = model.score_projected_bags(
+            projected,
+            fg_slot_bias,
+            batch,
+            matching,
+            v["i_bag"].long(),
+            v["i_pair"].long(),
+            v["i_weight"].float(),
+            max_bags,
+            max_bags * K,
+            edges=shape.edges,
+            hits=cfg.hits,
+            presorted=True,
+            ce_true=ce_true,
+            use_bilateral=cfg.model.bilat_enabled,
+        )
+
+        ll_gen_mat = out["ll_gen_bag"].view(max_bags, K)
+        score_mat = out["score"].view(max_bags, K)
+        truth_ok = cand_valid[:, 0].float()
+        loss_mle = -(ll_gen_mat[:, 0] * truth_ok).sum() / truth_ok.sum().clamp(min=1.0)
+        loss_list_gen = listwise_loss(ll_gen_mat, cand_valid)
+        loss_list_joint = listwise_loss(score_mat, cand_valid)
+
+        valid_s = (torch.arange(shape.spectra, device=v["n"].device) < v["n"][1]).float()
+        w_s = v["i_weight"].float() * valid_s
+        loss_ce = (out["ce_aux_loss"] * w_s).sum() / w_s.sum().clamp(min=1.0)
+
+        loss_swap_bilat = torch.zeros((), device=v["n"].device, dtype=torch.float32)
+        loss_swap_gen = torch.zeros((), device=v["n"].device, dtype=torch.float32)
+        if do_swap:
+            sw_batch, sw_match = expand(v_sw, shape)
+            sw_match["spec_pmz"] = sw_match["spec_pmz"] * sw_scale
+            sw_batch["precursor_mz"] = sw_match["spec_pmz"].float()
+            sw_match["peak_mz"] = sw_match["peak_mz"] * sw_scale[sw_batch["peak_spec"].long()]
+            sw_batch["log_range"] = sw_batch["log_range"] + torch.log(sw_scale.float().clamp(min=0.1))
+            out_sw = model.score_projected_bags(
+                projected,
+                fg_slot_bias,
+                sw_batch,
+                sw_match,
+                sw_bag,
+                sw_pair,
+                sw_w,
+                max_bags,
+                max_bags * K,
+                edges=shape.edges,
+                hits=cfg.hits,
+                presorted=True,
+                ce_true=None,
+                use_bilateral=cfg.model.bilat_enabled,
+            )
+            loss_swap_bilat = swap_ok * swap_variance_loss(out_sw["r_bilat"].view(max_bags, K), cand_valid)
+            loss_swap_gen = swap_ok * swap_variance_loss(out_sw["ll_gen_bag"].view(max_bags, K), cand_valid)
+
+        loss = (
+            cfg.mle_weight * loss_mle
+            + cfg.list_gen_weight * loss_list_gen
+            + cfg.list_joint_weight * loss_list_joint
+            + cfg.swap_var_weight * loss_swap_bilat
+            + cfg.swap_gen_weight * loss_swap_gen
+            + cfg.model.ce_aux_weight * loss_ce
+        )
+        bag_ok = cand_valid[:, 0] & (cand_valid.sum(dim=1) >= 2)
+        top1_num = ((score_mat.masked_fill(~cand_valid, -1e9).argmax(dim=1) == 0) & bag_ok).float().sum()
+        top1 = top1_num / bag_ok.float().sum().clamp(min=1.0)
+        metrics = torch.stack(
+            (
+                loss.detach(),
+                loss_mle.detach(),
+                loss_list_gen.detach(),
+                loss_list_joint.detach(),
+                loss_swap_bilat.detach(),
+                loss_swap_gen.detach(),
+                top1.detach(),
+                out["edge_overflow"].float().detach(),
+                out["hit_overflow"].float().detach(),
+            )
+        )
+        return loss, metrics
+
+    return compiled(_fn, variants=4, mode=cfg.compile_mode, fullgraph=False) if cfg.compile_mode != "eager" else _fn
+
+
+def train(cfg: TrainConfig) -> dict:
+    use_expandable_segments()
+    torch.manual_seed(cfg.seed)
+    np.random.seed(cfg.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    spectra_check = SpectrumStore(ROOT / "data/corpus/spectra_store")
+    if tuple(spectra_check.adducts.names) != cfg.model.adducts:
+        raise ValueError("IsoPhysConfig.adducts does not match SpectrumStore adducts.txt")
+    del spectra_check
+
+    fold = load_s2_fold(cfg.held, cfg.balance)
+    model = IsoPhysModel(cfg.model).to(device)
+    if cfg.init:
+        ckpt = torch.load(cfg.init, map_location="cpu", weights_only=False)
+        state = ckpt.get("ema", ckpt.get("model", ckpt))
+        missing, unexpected = model.load_state_dict(state, strict=False)
+        if unexpected:
+            raise ValueError(f"Unexpected keys loading {cfg.init}: {unexpected[:10]}")
+        print(f"loaded init {cfg.init} (missing={len(missing)})", flush=True)
+
+    out_dir = Path(cfg.run_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    shape = make_static_shape(
+        phase=cfg.phase,
+        pair_budget=cfg.pair_budget,
+        row_len=cfg.row_len,
+        chunk_len=cfg.chunk_len,
+        edges_per_peak=cfg.edges_per_peak,
+    )
+    (out_dir / "config.json").write_text(
+        json.dumps({"schema": SCHEMA_VERSION, "train": asdict(cfg), "shape": asdict(shape)}, indent=2) + "\n"
+    )
+
+    if cfg.phase == 1:
+        ds = Phase1Dataset(fold, cfg, shape, seed=cfg.seed)
+        step_fn = _build_phase1_step(model, shape, cfg)
+        metric_names = ("loss", "ll_gen", "ll_obs", "ll_miss", "expl", "edge_ovf", "hit_ovf")
+    else:
+        bank_path = ROOT / f"data/tmp/isophys_negbank_f{cfg.held}_s2_v2.npz"
+        if not bank_path.is_file():
+            print(f"building s2 negative bank at {bank_path}...", flush=True)
+            t_b = time.monotonic()
+            build_negative_bank(fold, bank_path, k_pool=16, wrong_formula_frac=cfg.wrong_formula_frac, seed=cfg.seed + 42)
+            print(f"negative bank built in {time.monotonic()-t_b:.1f}s", flush=True)
+        ds = Phase2Dataset(fold, cfg, shape, bank_path, seed=cfg.seed)
+        max_bags = min(16, shape.mols // cfg.cands_per_bag)
+        step_fn = _build_phase2_step(model, shape, cfg, max_bags, cfg.cands_per_bag)
+        metric_names = ("loss", "mle", "list_gen", "list_joint", "swap_bilat", "swap_gen", "top1", "edge_ovf", "hit_ovf")
+
+    loader = DataLoader(
+        ds,
+        batch_size=None,
+        num_workers=cfg.workers,
+        pin_memory=device.type == "cuda",
+        prefetch_factor=2 if cfg.workers > 0 else None,
+        persistent_workers=cfg.workers > 0,
+    )
+
+    est_bags_per_step = 48 if cfg.phase == 1 else 10
+    steps_per_epoch = max(1, len(fold.fit_bags) // (est_bags_per_step * cfg.grad_accum))
+    total_steps = cfg.max_steps if cfg.max_steps > 0 else int(round(cfg.epochs * steps_per_epoch))
+    warmup_steps = max(10, int(round(cfg.warmup_epochs * steps_per_epoch)))
+
+    opts = make_optimizers(model, _hidden_matrices(model), cfg)
+    ema_half = max(10, int(round(cfg.ema_epochs * steps_per_epoch)))
+    ema_params = [p for p in model.parameters() if p.requires_grad]
+    ema = EMA(ema_params, decay=math.exp(-math.log(2.0) / ema_half))
+
+    step = 0
+    accum = 0
+    t0 = time.monotonic()
+    last_log = t0
+    running = np.zeros(len(metric_names), dtype=np.float64)
+    running_n = 0
+
+    for opt in opts:
+        opt.zero_grad(set_to_none=True)
+
+    for item in loader:
+        v = _to_device(item["tensors"], device)
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+            if cfg.phase == 1:
+                loss, m_vec = step_fn(v)
+            else:
+                cand_valid = item["cand_valid"].to(device, non_blocking=True)
+                v_sw = dict(v)
+                v_sw["n"] = item["swap_n"].to(device, non_blocking=True)
+                v_sw["i_mol"] = item["swap_i_mol"].to(device, non_blocking=True)
+                v_sw["i_spec"] = item["swap_i_spec"].to(device, non_blocking=True)
+                sw_bag = item["swap_i_bag"].to(device, non_blocking=True).long()
+                sw_pair = item["swap_i_pair"].to(device, non_blocking=True).long()
+                sw_w = item["swap_i_weight"].to(device, non_blocking=True).float()
+                sw_scale = item["swap_scale"].to(device, non_blocking=True)
+                swap_ok = item["swap_ok"].to(device, non_blocking=True)
+                loss, m_vec = step_fn(v, cand_valid, v_sw, sw_bag, sw_pair, sw_w, sw_scale, swap_ok)
+
+        (loss / cfg.grad_accum).backward()
+        accum += 1
+        running += m_vec.cpu().numpy()
+        running_n += 1
+
+        if accum < cfg.grad_accum:
+            continue
+
+        scale = lr_at(step, total_steps, warmup_steps, cfg) / max(cfg.lr, 1e-12)
+        set_lr_scale(opts, scale)
+        if cfg.max_grad_norm > 0.0:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+        for opt in opts:
+            opt.step()
+            opt.zero_grad(set_to_none=True)
+        ema.update()
+        step += 1
+        accum = 0
+
+        if step % cfg.log_every_steps == 0 or step == 1 or step == total_steps:
+            now = time.monotonic()
+            dt = max(now - last_log, 1e-6)
+            last_log = now
+            avg = running / max(running_n, 1)
+            msg = " ".join(f"{k}={v_:.4f}" for k, v_ in zip(metric_names, avg.tolist(), strict=True))
+            print(f"step={step}/{total_steps} lr_s={scale:.3f} s/it={dt/max(running_n,1):.3f} {msg}", flush=True)
+            running.fill(0.0)
+            running_n = 0
+
+        if step % cfg.eval_every_steps == 0 or step == total_steps:
+            model_sd = {k: v_.detach().cpu() for k, v_ in model.state_dict().items()}
+            with ema.applied():
+                ema_sd = {k: v_.detach().cpu() for k, v_ in model.state_dict().items()}
+            rec = {
+                "schema": SCHEMA_VERSION,
+                "fold_generation": fold.generation,
+                "held": cfg.held,
+                "phase": cfg.phase,
+                "step": step,
+                "config": asdict(cfg.model),
+                "model": model_sd,
+                "ema": ema_sd,
+            }
+            save_atomic(rec, out_dir / "last.pt")
+            if step == total_steps:
+                save_atomic(rec, out_dir / "final.pt")
+        if step >= total_steps:
+            break
+
+    elapsed = time.monotonic() - t0
+    summary = {"steps": step, "elapsed_s": elapsed, "fold_generation": fold.generation, "held": cfg.held, "phase": cfg.phase}
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return summary
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--held", type=int, default=0)
+    p.add_argument("--phase", type=int, choices=(1, 2), default=1)
+    p.add_argument("--run-dir", type=str, required=True)
+    p.add_argument("--init", type=str, default="")
+    p.add_argument("--epochs", type=float, default=12.0)
+    p.add_argument("--max-steps", type=int, default=0)
+    p.add_argument("--pair-budget", type=int, default=1_000_000)
+    p.add_argument("--grad-accum", type=int, default=1)
+    p.add_argument("--cands-per-bag", type=int, default=8)
+    p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--lr", type=float, default=4e-4)
+    p.add_argument("--muon-lr", type=float, default=5e-3)
+    p.add_argument("--compile-mode", type=str, default="default")
+    p.add_argument("--seed", type=int, default=0)
+    args = p.parse_args()
+
+    cfg = TrainConfig(
+        held=args.held,
+        phase=args.phase,
+        run_dir=args.run_dir,
+        init=args.init,
+        epochs=args.epochs,
+        max_steps=args.max_steps,
+        pair_budget=args.pair_budget,
+        grad_accum=args.grad_accum,
+        cands_per_bag=args.cands_per_bag,
+        workers=args.workers,
+        lr=args.lr,
+        muon_lr=args.muon_lr,
+        compile_mode=args.compile_mode,
+        seed=args.seed,
+    )
+    train(cfg)
+
+
+if __name__ == "__main__":
+    main()

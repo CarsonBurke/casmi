@@ -1,0 +1,323 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+
+from casmi.core.metric import expected_rr
+from casmi.core.molstore import Heavy3CutMolStore, MolRecord, MolStore, mol_cache, process_smiles_3cut_deduped
+from casmi.core.spectra import SpectrumStore
+from casmi.models.e2s.gpumatch import expand
+from casmi.models.e2s.isomers import IsomerStore
+from casmi.models.isophys.config import IsoPhysConfig
+from casmi.models.isophys.data import (
+    extract_and_augment_bag,
+    load_s2_fold,
+    mol_record_from_store,
+    pack_records_and_scans,
+)
+from casmi.models.isophys.model import IsoPhysModel
+from casmi.pipeline.crossfit import ROOT, folds, roster
+
+
+def load_isophys_checkpoint(path: Path | str, device: torch.device, *, use_ema: bool = True) -> IsoPhysModel:
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    cfg = IsoPhysConfig(**ckpt["config"])
+    model = IsoPhysModel(cfg).to(device)
+    state = ckpt["ema"] if (use_ema and "ema" in ckpt and ckpt["ema"] is not None) else ckpt["model"]
+    model.load_state_dict(state, strict=True)
+    model.eval()
+    return model
+
+
+class SmilesRecordResolver:
+    def __init__(self, *, heavy_3cut: bool = True):
+        self.cache = mol_cache()
+        self.store = (
+            Heavy3CutMolStore(self.cache, persistent=True, max_cache_bytes=128 << 20)
+            if heavy_3cut
+            else MolStore(self.cache)
+        )
+        self._mem: dict[str, MolRecord] = {}
+
+    def resolve(self, smiles: list[str]) -> list[MolRecord]:
+        uniq = list(dict.fromkeys(smiles))
+        missing = [s for s in uniq if s not in self._mem]
+        if missing:
+            found_df = self.cache.found(pl.Series("smiles", missing))
+            s2r = dict(zip(found_df["smiles"].to_list(), found_df["row"].to_list(), strict=True))
+            for s in missing:
+                r = s2r.get(s, -1)
+                if r >= 0:
+                    self._mem[s] = mol_record_from_store(self.store, int(r))
+                else:
+                    self._mem[s] = process_smiles_3cut_deduped(s)
+        return [self._mem[s] for s in smiles]
+
+
+@torch.no_grad()
+def score_bags_candidates(
+    model: IsoPhysModel,
+    spectra: SpectrumStore,
+    bag_scans_list: list[np.ndarray],
+    cand_records_list: list[list[MolRecord]],
+    device: torch.device,
+    *,
+    pair_budget: int = 800_000,
+    hits: int = 16,
+    edges_per_peak: float = 28.0,
+    max_peaks: int = 128,
+    use_bilateral: bool = True,
+) -> list[dict[str, np.ndarray]]:
+    n_bags = len(bag_scans_list)
+    results: list[dict[str, np.ndarray]] = []
+    amp_dtype = torch.bfloat16 if (device.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
+
+    for b in range(n_bags):
+        sids = bag_scans_list[b]
+        c_recs = cand_records_list[b]
+        K = len(c_recs)
+        ll_gen_out = np.full(K, -1e9, dtype=np.float32)
+        ll_obs_out = np.full(K, -1e9, dtype=np.float32)
+        ll_miss_out = np.full(K, -1e9, dtype=np.float32)
+        r_bilat_out = np.zeros(K, dtype=np.float32)
+        score_out = np.full(K, -1e9, dtype=np.float32)
+        if K == 0 or len(sids) == 0:
+            results.append(
+                {
+                    "ll_gen": ll_gen_out,
+                    "ll_obs": ll_obs_out,
+                    "ll_miss": ll_miss_out,
+                    "r_bilat": r_bilat_out,
+                    "score": score_out,
+                }
+            )
+            continue
+
+        sd = extract_and_augment_bag(spectra, sids, None, max_peaks=max_peaks, training=False)
+        ns = len(sd["mzs"])
+        valid_idx = [k for k, r in enumerate(c_recs) if len(r.atom_feat) > 0 and len(r.frag_lo) > 0]
+
+        pos = 0
+        while pos < len(valid_idx):
+            chunk_k = []
+            pair_est = 0
+            while pos < len(valid_idx):
+                k = valid_idx[pos]
+                cost = len(c_recs[k].frag_lo) * ns
+                if chunk_k and (pair_est + cost > pair_budget or len(chunk_k) >= 96):
+                    break
+                chunk_k.append(k)
+                pair_est += cost
+                pos += 1
+
+            recs = [c_recs[k] for k in chunk_k]
+            nc = len(recs)
+            inst_mol = np.repeat(np.arange(nc, dtype=np.int64), ns)
+            inst_spec = np.tile(np.arange(ns, dtype=np.int64), nc)
+            inst_bag = np.zeros(nc * ns, dtype=np.int64)
+            inst_pair = np.repeat(np.arange(nc, dtype=np.int64), ns)
+            inst_weight = np.tile(sd["eff_w"], nc)
+
+            tensors, shape = pack_records_and_scans(
+                recs,
+                [sd],
+                inst_mol,
+                inst_spec,
+                inst_bag,
+                inst_pair,
+                inst_weight,
+                edges_per_peak=edges_per_peak,
+            )
+            v = {k_: t_.to(device, non_blocking=True) for k_, t_ in tensors.items()}
+            with torch.autocast(device.type, dtype=amp_dtype, enabled=device.type == "cuda"):
+                batch, matching = expand(v, shape)
+                projected, fg_slot_bias, _ = model.encode_molecules(batch)
+                out = model.score_projected_bags(
+                    projected,
+                    fg_slot_bias,
+                    batch,
+                    matching,
+                    v["i_bag"].long(),
+                    v["i_pair"].long(),
+                    v["i_weight"].float(),
+                    1,
+                    nc,
+                    edges=shape.edges,
+                    hits=hits,
+                    presorted=True,
+                    use_bilateral=use_bilateral,
+                )
+            lg = out["ll_gen_bag"].float().cpu().numpy()
+            lo = out["ll_obs_bag"].float().cpu().numpy()
+            lm = out["ll_miss_bag"].float().cpu().numpy()
+            rb = out["r_bilat"].float().cpu().numpy()
+            sc = out["score"].float().cpu().numpy()
+            for j, k in enumerate(chunk_k):
+                ll_gen_out[k] = lg[j]
+                ll_obs_out[k] = lo[j]
+                ll_miss_out[k] = lm[j]
+                r_bilat_out[k] = rb[j]
+                score_out[k] = sc[j]
+
+        results.append(
+            {
+                "ll_gen": ll_gen_out,
+                "ll_obs": ll_obs_out,
+                "ll_miss": ll_miss_out,
+                "r_bilat": r_bilat_out,
+                "score": score_out,
+            }
+        )
+    return results
+
+
+def _cluster_bootstrap(vals: np.ndarray, clusters: np.ndarray, draws: int = 2000, seed: int = 20261212) -> list[float]:
+    if len(vals) == 0:
+        return [float("nan")] * 3
+    ids, inv = np.unique(clusters, return_inverse=True)
+    num = np.bincount(inv, weights=vals)
+    den = np.bincount(inv).astype(np.float64)
+    rng = np.random.default_rng(seed)
+    pick = rng.integers(0, len(ids), size=(draws, len(ids)))
+    boot = num[pick].sum(axis=1) / den[pick].sum(axis=1)
+    return [float(vals.mean()), float(np.quantile(boot, 0.025)), float(np.quantile(boot, 0.975))]
+
+
+def evaluate_fold_neighbours_and_swapguard(
+    ckpt_path: Path,
+    *,
+    held: int = 0,
+    max_per_cell: int = 200,
+    n_neighbours: int = 10,
+    use_bilateral: bool = True,
+) -> dict:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = load_isophys_checkpoint(ckpt_path, device, use_ema=True)
+    fold = load_s2_fold(held, balance="uniform")
+    spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
+    if tuple(spectra.adducts.names) != model.cfg.adducts:
+        raise ValueError("Checkpoint adducts do not match SpectrumStore adducts.txt")
+    corpus_store = Heavy3CutMolStore(ROOT / "data/molstore/corpus", max_cache_bytes=128 << 20)
+    resolver = SmilesRecordResolver(heavy_3cut=True)
+    iso = IsomerStore(unmasked=True)
+    knn = np.load(ROOT / "data/e2s/isomers/anchors/knn.npy", mmap_mode="r")
+
+    rt = roster.load().sort("bag")
+    rt = rt.with_columns(roster.cell(rt))
+    cells_all = rt["cell"].to_list()
+
+    target_cells = ("present|np|timstof", "present|other|timstof", "present|np|orbitrap", "present|np|qtof")
+    rng = np.random.default_rng(20261212)
+    selected_bags: list[int] = []
+    for cell in target_cells:
+        c_bags = [int(b) for b in fold.held_bags.tolist() if cells_all[b] == cell]
+        if len(c_bags) > max_per_cell:
+            c_bags = rng.choice(c_bags, size=max_per_cell, replace=False).tolist()
+        selected_bags.extend(c_bags)
+
+    valid_selected: list[int] = []
+    bag_scans: list[np.ndarray] = []
+    cand_recs: list[list[MolRecord]] = []
+    for b in selected_bags:
+        mid = int(fold.bag_mol[b])
+        t_rec = mol_record_from_store(corpus_store, mid)
+        if len(t_rec.atom_feat) == 0 or len(t_rec.frag_lo) == 0:
+            continue
+        anchor_ks = fold.mol_all_ik14s[mid]
+        raw_kr = np.asarray([int(r) for r in knn[mid].tolist() if r >= 0], dtype=np.int64)
+        kr: list[int] = []
+        if len(raw_kr):
+            mks = iso.metric_keys(raw_kr, workers=1)
+            for r_val, mk_b in zip(raw_kr.tolist(), mks.tolist(), strict=True):
+                if bytes(mk_b) in anchor_ks or bytes(iso.ik14[r_val]) in anchor_ks:
+                    continue
+                kr.append(r_val)
+                if len(kr) >= n_neighbours:
+                    break
+        n_smis = iso.smiles(np.asarray(kr, dtype=np.int64)) if kr else []
+        n_recs = resolver.resolve(n_smis)
+        valid_selected.append(b)
+        bag_scans.append(fold.bag_scans[b])
+        cand_recs.append([t_rec, *n_recs])
+
+    selected_bags = valid_selected
+    real_res = score_bags_candidates(model, spectra, bag_scans, cand_recs, device, use_bilateral=use_bilateral)
+
+    if len(selected_bags) >= 2:
+        mode_mass = [
+            (1 if int(spectra.adducts.charge[int(spectra.adduct_id[int(bag_scans[i][0])])]) > 0 else 0, float(fold.bag_mass[b]))
+            for i, b in enumerate(selected_bags)
+        ]
+        order_mass = sorted(range(len(selected_bags)), key=lambda i: mode_mass[i])
+        swap_scans: list[np.ndarray] = [bag_scans[0]] * len(selected_bags)
+        for pos_i in range(len(order_mass)):
+            i = int(order_mass[pos_i])
+            j = int(order_mass[pos_i ^ 1 if (pos_i ^ 1) < len(order_mass) else pos_i - 1])
+            swap_scans[i] = bag_scans[j]
+        swap_res = score_bags_candidates(model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral)
+    else:
+        swap_res = real_res
+
+    report: dict = {"checkpoint": str(ckpt_path), "held": held, "use_bilateral": use_bilateral, "cells": {}}
+    for key in ("ll_gen", "r_bilat", "score"):
+        per_cell: dict = {}
+        for cell in target_cells:
+            idxs = [i for i, b in enumerate(selected_bags) if cells_all[b] == cell and len(cand_recs[i]) >= 2]
+            if not idxs:
+                continue
+            rrs = []
+            top1s = []
+            perm_rrs = []
+            cl = []
+            for i in idxs:
+                sc = real_res[i][key]
+                better = int((sc[1:] > sc[0]).sum())
+                tied = int((sc[1:] == sc[0]).sum())
+                rrs.append(float(expected_rr(np.array([better]), np.array([tied]))[0]))
+                top1s.append(1.0 if (better == 0 and tied == 0) else 0.0)
+
+                sw = swap_res[i][key]
+                sb = int((sw[1:] > sw[0]).sum())
+                st_ = int((sw[1:] == sw[0]).sum())
+                perm_rrs.append(float(expected_rr(np.array([sb]), np.array([st_]))[0]))
+                cl.append(int(fold.bag_cluster[selected_bags[i]]))
+            cl_arr = np.asarray(cl, dtype=np.int64)
+            per_cell[cell] = {
+                "bags": len(idxs),
+                "clusters": int(len(np.unique(cl_arr))),
+                "rr": _cluster_bootstrap(np.asarray(rrs), cl_arr),
+                "top1": _cluster_bootstrap(np.asarray(top1s), cl_arr),
+                "swap_perm_rr": _cluster_bootstrap(np.asarray(perm_rrs), cl_arr),
+            }
+        report["cells"][key] = per_cell
+    return report
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--ckpt", type=Path, required=True)
+    p.add_argument("--held", type=int, default=0)
+    p.add_argument("--max-per-cell", type=int, default=200)
+    p.add_argument("--no-bilateral", action="store_true")
+    p.add_argument("--out", type=Path, default=None)
+    args = p.parse_args()
+    rep = evaluate_fold_neighbours_and_swapguard(
+        args.ckpt,
+        held=args.held,
+        max_per_cell=args.max_per_cell,
+        use_bilateral=not args.no_bilateral,
+    )
+    text = json.dumps(rep, indent=2) + "\n"
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text)
+    print(text)
+
+
+if __name__ == "__main__":
+    main()
