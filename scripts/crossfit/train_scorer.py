@@ -106,6 +106,9 @@ def fit(args) -> None:
     start, step, log = 0, 0, []
     if state.exists():
         saved = torch.load(state, map_location=device, weights_only=False)
+        saved_gen = saved.get("fold_generation")
+        if saved_gen is not None and saved_gen != folds.generation():
+            raise ValueError(f"state.pt fold_generation={saved_gen!r} != active {folds.generation()!r}")
         model.load_state_dict(saved["model"])
         ema.load_state_dict(saved["ema"])
         opt.load_state_dict(saved["opt"])
@@ -153,7 +156,7 @@ def fit(args) -> None:
         log.append(row)
         print(json.dumps(row), flush=True)
         torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "opt": opt.state_dict(), "epoch": epoch + 1, "step": step, "log": log,
-                    "rng": torch.get_rng_state(), "cuda_rng": torch.cuda.get_rng_state()}, out / "state.tmp")
+                    "fold_generation": folds.generation(), "rng": torch.get_rng_state(), "cuda_rng": torch.cuda.get_rng_state()}, out / "state.tmp")
         (out / "state.tmp").replace(state)
         (out / "log.json").write_text(json.dumps(log, indent=1) + "\n")
     adduct_vocab = {a: i for i, a in enumerate(pack.load()["manifest"]["adducts"])}
@@ -252,6 +255,7 @@ def export_deploy(out: Path, arm: str = "np78", dest: Path | None = None) -> Pat
         "ema": ckpt["ema"],
         "config": ckpt["config"],
         "adduct_vocab": adduct_vocab,
+        "fold_generation": ckpt.get("fold_generation"),
         "prior": {"weight": torch.tensor([float(prior_map[n]) for n in prior_names], dtype=torch.float32)},
         "prior_arm": arm,
         "prior_names": prior_names,
@@ -276,7 +280,11 @@ def judged(args) -> None:
     source, _, watch = open_lists((args.fold,))
     spectra = scorer.Spectra(pack.load(), device)
     model = scorer.Scorer().to(device)
-    model.load_state_dict(torch.load(out / "scorer.pt", map_location=device)["ema"])
+    ckpt = torch.load(out / "scorer.pt", map_location=device, weights_only=False)
+    ckpt_gen = ckpt.get("fold_generation")
+    if ckpt_gen is not None and ckpt_gen != folds.generation():
+        raise ValueError(f"scorer.pt fold_generation={ckpt_gen!r} != active {folds.generation()!r}")
+    model.load_state_dict(ckpt["ema"])
     model.eval()
     with torch.enable_grad():
         weights = priors(model, spectra, source, watch, device, args)

@@ -188,7 +188,15 @@ EXPOSURE_BITS = {"measured": 1, "simulated": 2, "structure": 4, "library": 8, "c
 TRAINED_BITS = 47
 
 
-def from_exposure_table(path, column: str, role: str, exposed: bool = False, name: str | None = None, bits: int = TRAINED_BITS) -> Component:
+def from_exposure_table(
+    path,
+    column: str,
+    role: str,
+    exposed: bool = False,
+    name: str | None = None,
+    bits: int = TRAINED_BITS,
+    fold_generation: str | None = None,
+) -> Component:
     table = pl.read_parquet(path, columns=["mol_id", column]).sort("mol_id")
     assert table["mol_id"].to_numpy().tolist() == list(range(table.height))
-    return Component(name or column, role, (table[column].to_numpy().astype(np.int64) & bits) > 0, exposed)
+    return Component(name or column, role, (table[column].to_numpy().astype(np.int64) & bits) > 0, exposed, fold_generation=fold_generation)
