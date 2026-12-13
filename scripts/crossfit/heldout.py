@@ -19,10 +19,16 @@ NOISE = 0.035
 SEED = 20261212
 
 
-def bags() -> pl.DataFrame:
+def bags(table: pl.DataFrame | None = None) -> pl.DataFrame:
+    table = roster.load() if table is None else table
     staged = pl.read_parquet(STAGED / "staged_bags.parquet", columns=["bag", "molecule_id", "batch", "design_weight", "cluster", "w1", "k"])
     labels = pl.read_parquet(panel.PANEL / "removal.parquet", columns=["bag", "class", "cell", "domain"])
-    return staged.join(labels, on="bag").with_columns(kind=pl.col("cell").str.split("|").list.get(1).replace({"synth": "other"}))
+    t = table.with_columns(roster.cell(table)).filter(~pl.col("store_dropped"))
+    public = t.filter(pl.col("domain") != "timstof")["mol_id"].unique()
+    paired = t.filter((pl.col("domain") == "timstof") & pl.col("mol_id").is_in(public.implode())).group_by("cell").agg(pl.len().alias("available"))
+    out = staged.join(labels, on="bag").with_columns(kind=pl.col("cell").str.split("|").list.get(1).replace({"synth": "other"})).join(paired, on="cell", how="left")
+    one = pl.col("class") == 1
+    return out.with_columns(design_weight=pl.when(one).then(pl.col("available") / pl.len().over(one, "cell")).otherwise("design_weight")).drop("available")
 
 
 def issued_from_csv(root: Path, name: str) -> pl.DataFrame:
@@ -41,7 +47,7 @@ def issued_from_ik14(path: Path) -> pl.DataFrame:
 
 def judge(issued: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFrame:
     table = roster.load() if table is None else table
-    b = bags()
+    b = bags(table)
     truth = b.select("bag", "molecule_id").join(table.select("bag", pl.col("key").alias("truth")), on="bag")
     ranked = (issued.drop_nulls("key").sort("molecule_id", "rank").unique(["molecule_id", "key"], keep="first", maintain_order=True)
               .with_columns(place=pl.int_range(pl.len()).over("molecule_id")).filter(pl.col("place") < MAX_RANK))
