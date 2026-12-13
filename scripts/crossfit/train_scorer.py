@@ -107,7 +107,7 @@ def fit(args) -> None:
     if state.exists():
         saved = torch.load(state, map_location=device, weights_only=False)
         saved_gen = saved.get("fold_generation")
-        if saved_gen is not None and saved_gen != folds.generation():
+        if saved_gen != folds.generation():
             raise ValueError(f"state.pt fold_generation={saved_gen!r} != active {folds.generation()!r}")
         model.load_state_dict(saved["model"])
         ema.load_state_dict(saved["ema"])
@@ -282,7 +282,7 @@ def judged(args) -> None:
     model = scorer.Scorer().to(device)
     ckpt = torch.load(out / "scorer.pt", map_location=device, weights_only=False)
     ckpt_gen = ckpt.get("fold_generation")
-    if ckpt_gen is not None and ckpt_gen != folds.generation():
+    if ckpt_gen != folds.generation():
         raise ValueError(f"scorer.pt fold_generation={ckpt_gen!r} != active {folds.generation()!r}")
     model.load_state_dict(ckpt["ema"])
     model.eval()
