@@ -482,6 +482,7 @@ class BatchTensors:
     fp_pop: torch.Tensor | None
     np_truth_bag: torch.Tensor
     other_np: torch.Tensor | None
+    f_max: int = 1
 
     def to(self, device: torch.device, non_blocking: bool = False) -> BatchTensors:
         return BatchTensors(
@@ -498,13 +499,22 @@ class BatchTensors:
             fp_pop=None if self.fp_pop is None else self.fp_pop.to(device, non_blocking=non_blocking),
             np_truth_bag=self.np_truth_bag.to(device, non_blocking=non_blocking),
             other_np=None if self.other_np is None else self.other_np.to(device, non_blocking=non_blocking),
+            f_max=self.f_max,
         )
 
 
 def _pad_len(max_len: int) -> int:
-    if max_len <= 16:
-        return max(1, max_len)
-    return ((max_len + 15) // 16) * 16
+    for cap in (32, 64, 128, 256, 384, 576, 768, 1024):
+        if max_len <= cap:
+            return cap
+    return ((max_len + 63) // 64) * 64
+
+
+def _bucket_fmax(raw_fmax: int) -> int:
+    for cap in (32, 64, 128, 256, 512):
+        if raw_fmax <= cap:
+            return cap
+    return ((raw_fmax + 63) // 64) * 64
 
 
 def _to_tensor(arr: np.ndarray, pin: bool) -> torch.Tensor:
@@ -601,6 +611,7 @@ class BucketedLoader:
                 fp[bi, :length] = self.fp_pop[s:e]
             if onp is not None and self.other_np is not None:
                 onp[bi, :length] = self.other_np[s:e]
+        raw_fmax = int(fid.max()) + 1 if val.any() else 1
         return BatchTensors(
             bag_indices=g_bags,
             lengths=g_lens,
@@ -615,6 +626,7 @@ class BucketedLoader:
             fp_pop=None if fp is None else _to_tensor(fp, self.pin),
             np_truth_bag=_to_tensor(self.np_truth_bag[g_bags].astype(bool, copy=True), self.pin),
             other_np=None if onp is None else _to_tensor(onp, self.pin),
+            f_max=_bucket_fmax(raw_fmax),
         )
 
     def __iter__(self):
@@ -776,6 +788,7 @@ def _predict_batches(
                 key_id=batch.key_id,
                 fp_bits=batch.fp_u8,
                 fp_pop=batch.fp_pop,
+                f_max=batch.f_max,
             )
         oof_b = out["logits"].mean(dim=1).float().cpu().numpy()
         zp_b = out["spec_logits"].mean(dim=1).float().cpu().numpy()
@@ -948,7 +961,9 @@ def _train_model(
                     key_id=batch.key_id,
                     fp_bits=batch.fp_u8,
                     fp_pop=batch.fp_pop,
+                    f_max=batch.f_max,
                 )
+            k_max = int(batch.x_spec.shape[1])
             loss_joint = key_listwise_loss(
                 out["logits"],
                 out["null_logit"],
@@ -956,6 +971,7 @@ def _train_model(
                 batch.key_id,
                 tr_m,
                 label_smoothing=cfg.label_smoothing,
+                k_max=k_max,
             )
             loss_zp = key_listwise_loss(
                 out["spec_logits"],
@@ -964,6 +980,7 @@ def _train_model(
                 batch.key_id,
                 tr_m,
                 label_smoothing=cfg.label_smoothing,
+                k_max=k_max,
             )
             loss = loss_joint + cfg.zp_loss_weight * loss_zp
             loss.backward()

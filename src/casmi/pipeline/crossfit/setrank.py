@@ -543,6 +543,7 @@ def within_group(
     delta: torch.Tensor,
     group_id: torch.Tensor,
     valid: torch.Tensor,
+    n_groups: int | None = None,
 ) -> torch.Tensor:
     with torch.autocast(device_type=base.device.type, enabled=False):
         base_f = base.float()
@@ -563,10 +564,10 @@ def within_group(
         else:
             raise ValueError(f"base must be 2D or 3D, got shape {tuple(base_f.shape)}")
 
-        if not val_2d.any():
-            return base_f
-
-        n_groups = int(gid_in.masked_fill(~val_2d, 0).max().item()) + 1
+        if n_groups is None:
+            if not val_2d.any():
+                return base_f
+            n_groups = int(gid_in.masked_fill(~val_2d, 0).max().item()) + 1
         gid = gid_in.clamp(0, n_groups - 1)
         z_before = _group_logsumexp(base_2d, gid, val_2d, n_groups)
         z_after = _group_logsumexp(base_2d + delta_2d, gid, val_2d, n_groups)
@@ -828,6 +829,7 @@ class FactorizedTabMSetRanker(nn.Module):
         key_id: torch.Tensor | None = None,
         fp_bits: torch.Tensor | None = None,
         fp_pop: torch.Tensor | None = None,
+        f_max: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         b, n, _ = x_spec.shape
         k_ens = self.cfg.k_ens
@@ -842,7 +844,8 @@ class FactorizedTabMSetRanker(nn.Module):
         h0 = self.tier0_ffn2(h) * val_b[:, None, :, None].to(h.dtype)
         u = self.unary_head(self.unary_norm(h0)).squeeze(-1).float()
 
-        f_max = int(formula_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
+        if f_max is None:
+            f_max = int(formula_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
         fid = formula_id.clamp(0, f_max - 1)
         f_cnt = torch.zeros((b, f_max), device=x_spec.device, dtype=torch.int64)
         f_cnt.scatter_add_(1, fid, val_b.long())
@@ -955,7 +958,7 @@ class FactorizedTabMSetRanker(nn.Module):
             h_k_bk = blk(h_k_bk, attn_mask=attn_bias_bk)
         h_k = h_k_bk.reshape(b, k_ens, k_sel, d)
         delta_iso = self.iso_head(self.iso_out_norm(h_k)).squeeze(-1).float()
-        u_iso_k = within_group(u_f_k, delta_iso, fid_k, valid_k)
+        u_iso_k = within_group(u_f_k, delta_iso, fid_k, valid_k, n_groups=f_max)
         spec_logits = u_f.scatter(2, topk_idx.unsqueeze(1).expand(b, k_ens, k_sel), u_iso_k)
         return spec_logits, u_f, n_formulas
 
@@ -972,6 +975,7 @@ class FactorizedTabMSetRanker(nn.Module):
         key_id: torch.Tensor | None = None,
         fp_bits: torch.Tensor | None = None,
         fp_pop: torch.Tensor | None = None,
+        f_max: int | None = None,
     ) -> dict[str, torch.Tensor]:
         spec_logits, _, n_formulas = self.forward_spectral(
             x_spec=x_spec,
@@ -983,6 +987,7 @@ class FactorizedTabMSetRanker(nn.Module):
             key_id=key_id,
             fp_bits=fp_bits,
             fp_pop=fp_pop,
+            f_max=f_max,
         )
         prior_logits = self.prior_tower(x_prior, m_prior).float()
         with torch.autocast(device_type=x_spec.device.type, enabled=False):
@@ -1010,6 +1015,7 @@ def key_listwise_loss(
     is_true: torch.Tensor,
     sample_weight: torch.Tensor | None = None,
     label_smoothing: float = 0.0,
+    k_max: int | None = None,
 ) -> torch.Tensor:
     if not (0.0 <= label_smoothing < 1.0):
         raise ValueError(f"label_smoothing must be in [0, 1), got {label_smoothing}")
@@ -1021,7 +1027,8 @@ def key_listwise_loss(
         val_b = valid.bool()
         true_b = is_true.bool()
 
-        k_max = int(key_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
+        if k_max is None:
+            k_max = int(key_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
         kid = key_id.clamp(0, k_max - 1)
 
         key_cnt = torch.zeros((b, k_max), device=logits.device, dtype=torch.int64)
