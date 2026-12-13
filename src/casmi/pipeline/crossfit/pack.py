@@ -50,12 +50,19 @@ def build() -> dict:
     ce3 = np.nan_to_num(ce3, nan=0.0).astype(np.float32)
     row_of = np.full(len(store), -1, np.int32)
     row_of[scans] = np.arange(len(scans), dtype=np.int32)
-    arrays = dict(mz=mz, inten=inten.astype(np.float16), count=count, precursor=precursor, neutral=neutral, adduct=adduct,
-                  positive=np.array([parsed[a].charge > 0 for a in adduct.tolist()]), ce=ce3, has_ce=has_ce, row_of=row_of)
+    inten16 = inten.astype(np.float16)
+    owner = store.meta["mol_id"].to_numpy()[scans]
+    shared = _shared_mask(mz, inten16, count, owner)
+    arrays = dict(mz=mz, inten=inten16, count=count, precursor=precursor, neutral=neutral, adduct=adduct,
+                  positive=np.array([parsed[a].charge > 0 for a in adduct.tolist()]), ce=ce3, has_ce=has_ce, row_of=row_of, shared=shared)
     for name, a in arrays.items():
-        np.save(DIR / f"{name}.npy", a)
-    manifest = {"scans": int(len(scans)), "peaks": PEAKS, "adducts": names}
-    (DIR / "manifest.json").write_text(json.dumps(manifest) + "\n")
+        tmp = DIR / f"{name}.tmp.npy"
+        np.save(tmp, a)
+        tmp.replace(DIR / f"{name}.npy")
+    manifest = {"scans": int(len(scans)), "peaks": PEAKS, "adducts": names, "shared": int(shared.sum())}
+    tmp_m = DIR / "manifest.tmp.json"
+    tmp_m.write_text(json.dumps(manifest) + "\n")
+    tmp_m.replace(DIR / "manifest.json")
     return manifest
 
 
