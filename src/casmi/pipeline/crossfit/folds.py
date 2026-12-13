@@ -472,27 +472,66 @@ def load() -> pl.DataFrame:
 
 
 @njit(cache=True, parallel=True)
-def _nearest(bits, count, fold, buffer, outside, fitted):
+def _nearest_sorted(bits, count, fold, buffer, outside, fitted):
     n = len(bits)
+    w_len = bits.shape[1]
     for i in prange(n):
         ci, own = count[i], fold[i]
         best, best_fit = 0.0, 0.0
-        for j in range(n):
+        for j in range(i - 1, -1, -1):
+            cj = count[j]
+            bound = cj / max(ci, 1)
+            if bound <= best_fit:
+                break
             if fold[j] == own:
                 continue
-            cj = count[j]
             clear = (buffer[j] >> own) & 1 == 0
-            bound = min(ci, cj) / max(ci, cj, 1)
-            if bound <= best_fit and (bound <= best or not clear):
+            if bound <= best and not clear:
                 continue
             both = 0
-            for w in range(bits.shape[1]):
+            for w in range(w_len):
                 both += _pop(bits[i, w] & bits[j, w])
             t = both / max(ci + cj - both, 1)
-            best = max(best, t)
-            if clear:
-                best_fit = max(best_fit, t)
+            if t > best:
+                best = t
+            if clear and t > best_fit:
+                best_fit = t
+        for j in range(i + 1, n):
+            cj = count[j]
+            bound = ci / max(cj, 1)
+            if bound <= best_fit:
+                break
+            if fold[j] == own:
+                continue
+            clear = (buffer[j] >> own) & 1 == 0
+            if bound <= best and not clear:
+                continue
+            both = 0
+            for w in range(w_len):
+                both += _pop(bits[i, w] & bits[j, w])
+            t = both / max(ci + cj - both, 1)
+            if t > best:
+                best = t
+            if clear and t > best_fit:
+                best_fit = t
         outside[i], fitted[i] = best, best_fit
+
+
+def compute_nearest(bits: np.ndarray, fold: np.ndarray, buffer: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    count = np.bitwise_count(bits).sum(axis=1).astype(np.int64)
+    order = np.argsort(count, kind="stable")
+    b_s = np.ascontiguousarray(bits[order])
+    c_s = np.ascontiguousarray(count[order])
+    f_s = np.ascontiguousarray(fold[order].astype(np.int64))
+    buf_s = np.ascontiguousarray(buffer[order].astype(np.int64))
+    out_s = np.zeros(len(bits), np.float64)
+    fit_s = np.zeros(len(bits), np.float64)
+    _nearest_sorted(b_s, c_s, f_s, buf_s, out_s, fit_s)
+    outside = np.empty_like(out_s)
+    fitted = np.empty_like(fit_s)
+    outside[order] = out_s
+    fitted[order] = fit_s
+    return outside, fitted
 
 
 def nearest(force: bool = False) -> pl.DataFrame:
@@ -505,9 +544,7 @@ def nearest(force: bool = False) -> pl.DataFrame:
     if force or not fresh:
         table = load().sort("mol_id")
         bits = relations()["bits"]
-        count = np.bitwise_count(bits).sum(axis=1).astype(np.int64)
-        outside, fitted = np.zeros(len(bits)), np.zeros(len(bits))
-        _nearest(bits, count, table["fold"].to_numpy().astype(np.int64), table["buffer"].to_numpy().astype(np.int64), outside, fitted)
+        outside, fitted = compute_nearest(bits, table["fold"].to_numpy(), table["buffer"].to_numpy())
         tmp = path.with_suffix(".tmp.parquet")
         pl.DataFrame({"mol_id": table["mol_id"], "nearest_outside_fold": outside, "nearest_in_fit": fitted}).write_parquet(tmp)
         tmp.replace(path)

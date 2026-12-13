@@ -69,3 +69,27 @@ def test_cluster_se_comparison_flags_anti_conservative_cut_and_passes_clean_clus
     assert abs(clean["se_gap"]) < 0.005
     broken = folds.cluster_se_comparison(mol_ids, signal, mol_ids, ea_arr, eb_arr)
     assert broken["se_gap"] > 0.01
+
+
+def test_compute_nearest_matches_brute_force():
+    rng = np.random.default_rng(42)
+    n = 120
+    bits = rng.integers(0, 2**63, size=(n, 4), dtype=np.uint64)
+    bits[0] = 0
+    fold = rng.integers(0, 5, size=n, dtype=np.int8)
+    buffer = rng.integers(0, 32, size=n, dtype=np.uint8)
+    out, fit = folds.compute_nearest(bits, fold, buffer)
+    cnt = np.bitwise_count(bits).sum(axis=1).astype(np.int64)
+    exp_out = np.zeros(n)
+    exp_fit = np.zeros(n)
+    for i in range(n):
+        for j in range(n):
+            if fold[j] == fold[i]:
+                continue
+            both = int(np.bitwise_count(bits[i] & bits[j]).sum())
+            t = both / max(int(cnt[i] + cnt[j] - both), 1)
+            exp_out[i] = max(exp_out[i], t)
+            if ((int(buffer[j]) >> int(fold[i])) & 1) == 0:
+                exp_fit[i] = max(exp_fit[i], t)
+    assert np.allclose(out, exp_out, atol=1e-12)
+    assert np.allclose(fit, exp_fit, atol=1e-12)
