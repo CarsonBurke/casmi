@@ -10,10 +10,11 @@ from scipy.optimize import linprog, nnls
 
 from casmi.core.chem import metric_keys
 from casmi.core.metric import MAX_RANK
-from casmi.pipeline.crossfit import ROOT, component, panel, roster
+from casmi.pipeline.crossfit import OUT, ROOT, component, panel, roster
 
 HELD = ROOT / "runs/crossfit/heldout"
 STAGED = ROOT / "data/tmp/v13_crossfit_20261212"
+LABELS = OUT / "panel_labels_20261212_s1.parquet"
 NOISE = 0.035
 SEED = 20261212
 
@@ -21,7 +22,7 @@ SEED = 20261212
 def bags(table: pl.DataFrame | None = None) -> pl.DataFrame:
     table = roster.load() if table is None else table
     staged = pl.read_parquet(STAGED / "staged_bags.parquet", columns=["bag", "molecule_id", "batch", "design_weight", "cluster", "w1", "k"])
-    labels = pl.read_parquet(panel.PANEL / "removal.parquet", columns=["bag", "class", "cell", "domain"])
+    labels = pl.read_parquet(LABELS, columns=["bag", "class", "cell", "domain"])
     t = table.with_columns(roster.cell(table)).filter(~pl.col("store_dropped"))
     public = t.filter(pl.col("domain") != "timstof")["mol_id"].unique()
     paired = t.filter((pl.col("domain") == "timstof") & pl.col("mol_id").is_in(public.implode())).group_by("cell").agg(pl.len().alias("available"))
