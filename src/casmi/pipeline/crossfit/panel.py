@@ -12,7 +12,7 @@ from casmi.core.spectra import SpectrumStore
 from casmi.pipeline.crossfit import OUT, ROOT, roster
 
 SHARED = ROOT / "data/tmp/v13_crossfit_20261212/staged_bags.parquet"
-PANEL = OUT / "panel_20261212"
+PANEL = OUT / "panel_20261212_r2"
 TIMSTOF = "timsTOF"
 
 
@@ -76,6 +76,23 @@ def batch_union(labelled: pl.DataFrame, batch: pl.Series) -> pl.DataFrame:
         pl.col("remove_molecules").list.explode(keep_nulls=False, empty_as_null=False).unique().sort(), pl.col("molecules").list.explode(keep_nulls=False, empty_as_null=False).unique().sort().alias("remove_molecules_all")).sort("batch")
 
 
+def verify(full: pl.DataFrame, union: pl.DataFrame) -> dict:
+    meta = pl.read_parquet(ROOT / "data/corpus/spectra_store/meta.parquet", columns=["spec_id", "mol_id", "domain"])
+    judged = full.group_by("batch", "mol_id").agg(pl.col("class").max(), pl.col("class").n_unique().alias("classes"))
+    rows = meta.join(judged, on="mol_id")
+    reference = (pl.col("class") == 1) & (pl.col("domain") != "timstof")
+    out = {"molecules_with_two_classes_in_a_batch": int((judged["classes"] > 1).sum()), "class": {}, "all": {}}
+    for arm, column in (("class", "remove_rows"), ("all", "remove_rows_all")):
+        gone = union.select("batch", pl.col(column).alias("spec_id")).explode("spec_id", keep_nulls=False, empty_as_null=False).with_columns(gone=pl.lit(True))
+        seen = rows.join(gone, on=["batch", "spec_id"], how="left").with_columns(pl.col("gone").fill_null(False))
+        allowed = reference if arm == "class" else pl.lit(False)
+        out[arm] = {"survivors_not_allowed": seen.filter(~pl.col("gone") & ~allowed).height,
+                    "allowed_but_removed": seen.filter(pl.col("gone") & allowed).height,
+                    "survivors": seen.filter(~pl.col("gone")).height}
+    out["ok"] = out["class"]["survivors_not_allowed"] == 0 and out["all"]["survivors_not_allowed"] == 0 and out["all"]["survivors"] == 0
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bags", type=Path, default=SHARED)
@@ -97,8 +114,11 @@ def main() -> None:
                "copies_under_other_molecules": int(full.select((pl.col("copy_molecules").list.set_difference("molecules").list.len() > 0).sum()).item()),
                "alias_bags": int((full["molecules"].list.len() > 1).sum()),
                "batch_rows": dict(zip(union["batch"].to_list(), union["remove_rows"].list.len().to_list(), strict=True))}
+    summary["store_check"] = verify(full, union)
     (args.out / "removal.json").write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary))
+    if not summary["store_check"]["ok"]:
+        raise SystemExit("rows of judged molecules survive the mask")
 
 
 if __name__ == "__main__":

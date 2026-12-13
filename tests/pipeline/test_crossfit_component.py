@@ -74,3 +74,14 @@ def test_split_rows_counts_rows_without_an_instrument_as_reference() -> None:
     assert out[1]["reference_rows"] == [11, 12]
     assert out[2]["timstof_rows"] == []
     assert out[2]["reference_rows"] == [13]
+
+
+@pytest.mark.skipif(not (panel.PANEL / "removal.parquet").exists(), reason="panel removal lists are not built")
+def test_store_rows_surviving_the_mask_are_exactly_what_the_class_rule_allows() -> None:
+    full = pl.read_parquet(panel.PANEL / "removal.parquet")
+    union = pl.read_parquet(panel.PANEL / "removal_by_batch.parquet")
+    check = panel.verify(full, union)
+    assert check["class"]["survivors_not_allowed"] == 0
+    assert check["all"]["survivors"] == 0
+    assert check["class"]["allowed_but_removed"] <= int(full["copy_rows"].list.len().sum())
+    assert check["class"]["survivors"] > 0
