@@ -1131,4 +1131,8 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 out["ei"] = ei
                 out["dm"] = dm
                 out["emz"] = emz
+                u_cnt = batch["formula_vec"].shape[0]
+                form_min_cut = torch.full((u_cnt,), 3.0, device=dev, dtype=torch.float32)
+                form_min_cut.index_reduce_(0, batch["frag_formula"].long(), batch["frag_cuts"].float(), reduce="amin", include_self=True)
+                out["row_min_cut"] = form_min_cut[full["row_formula"].long()]
         return out

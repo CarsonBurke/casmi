@@ -11,6 +11,7 @@ from casmi.models.kernels.gather import gather, segment_amax, segment_pool
 from casmi.nn.transformer import ReLU2
 
 N_OBS_FEAT = 16
+N_OBS_CUT_FEAT = 4
 N_MISS_FEAT = 4
 N_PAIR_BIAS_FEAT = 8
 N_BAG_SUMMARY = 8
@@ -161,15 +162,38 @@ def extract_peak_edge_features(
     ek_t = ek_raw.transpose(0, 1)
     ek_fin = torch.where(torch.isfinite(ek_t), ek_t, torch.full_like(ek_t, -20.0))
 
-    weighted = torch.cat(((q_e * dmz_ppm_e)[:, None], (q_e * car_e)[:, None], q_e[:, None] * ek_fin), dim=-1)
+    if "row_min_cut" in trunk_out:
+        cut_e = trunk_out["row_min_cut"].float()[base_row]
+        c_exp = cut_e / 3.0
+        c1 = (cut_e == 1.0).float()
+        c2 = (cut_e == 2.0).float()
+        c3 = (cut_e >= 3.0).float()
+    else:
+        z_e = torch.zeros_like(car_e)
+        c_exp, c1, c2, c3 = z_e, z_e, z_e, z_e
+
+    weighted = torch.cat(
+        (
+            (q_e * dmz_ppm_e)[:, None],
+            (q_e * car_e)[:, None],
+            (q_e * c_exp)[:, None],
+            (q_e * c1)[:, None],
+            (q_e * c2)[:, None],
+            (q_e * c3)[:, None],
+            q_e[:, None] * ek_fin,
+        ),
+        dim=-1,
+    )
     agg = segment_pool(weighted, ep_safe, Q, presorted=False)
     peak_dmz_ppm = torch.where(peak_has, agg[:, 0], torch.zeros_like(agg[:, 0]))
     peak_carrier = torch.where(peak_has, agg[:, 1], torch.zeros_like(agg[:, 1]))
-    peak_ek = torch.where(peak_has[:, None], agg[:, 2 : 2 + K_e], torch.full((Q, K_e), -20.0, device=dev, dtype=torch.float32))
+    peak_cuts = torch.where(peak_has[:, None], agg[:, 2:6], torch.zeros((Q, 4), device=dev, dtype=torch.float32))
+    peak_ek = torch.where(peak_has[:, None], agg[:, 6 : 6 + K_e], torch.full((Q, K_e), -20.0, device=dev, dtype=torch.float32))
     return {
         "peak_log_p": peak_log_p,
         "peak_dmz_ppm": peak_dmz_ppm,
         "peak_carrier": peak_carrier,
+        "peak_cuts": peak_cuts,
         "peak_ek": peak_ek,
         "peak_has": peak_has,
     }
@@ -187,6 +211,7 @@ def pack_bilateral_bag_tokens(
     n_energies: int,
     *,
     grad_scale: float = 0.1,
+    use_cut_feats: bool = False,
 ) -> dict[str, torch.Tensor]:
     dev = batch["peak_w"].device
     S = batch["spec_valid"].shape[0]
@@ -268,24 +293,25 @@ def pack_bilateral_bag_tokens(
     if n_energies < 4:
         q_ek_rel = F.pad(q_ek_rel, (0, 4 - n_energies))
 
-    obs_feat = torch.cat(
-        (
-            (q_log_w / 5.0)[..., None],
-            q_w[..., None],
-            (q_mz / q_pmz).clamp(0.0, 1.2)[..., None],
-            (q_nl / q_pmz).clamp(-0.1, 1.0)[..., None],
-            q_is_prec[..., None],
-            (q_ce / 100.0)[..., None],
-            (q_lp / 10.0)[..., None],
-            (q_res / 5.0)[..., None],
-            q_expl[..., None],
-            q_has_f[..., None],
-            (q_dmz / 10.0)[..., None],
-            q_car[..., None],
-            q_ek_rel[..., :4],
-        ),
-        dim=-1,
-    )
+    obs_parts = [
+        (q_log_w / 5.0)[..., None],
+        q_w[..., None],
+        (q_mz / q_pmz).clamp(0.0, 1.2)[..., None],
+        (q_nl / q_pmz).clamp(-0.1, 1.0)[..., None],
+        q_is_prec[..., None],
+        (q_ce / 100.0)[..., None],
+        (q_lp / 10.0)[..., None],
+        (q_res / 5.0)[..., None],
+        q_expl[..., None],
+        q_has_f[..., None],
+        (q_dmz / 10.0)[..., None],
+        q_car[..., None],
+        q_ek_rel[..., :4],
+    ]
+    if use_cut_feats:
+        q_cuts = torch.where(q_has[..., None], peak_edge["peak_cuts"][q_idx], torch.zeros((*q_idx.shape, 4), device=dev, dtype=torch.float32))
+        obs_parts.append(q_cuts)
+    obs_feat = torch.cat(obs_parts, dim=-1)
     obs_feat = torch.where(obs_valid[..., None], obs_feat, torch.zeros_like(obs_feat))
 
     unm_lp = scale_grad(trunk_out["row_unmatched_lp"].float(), grad_scale)
@@ -375,7 +401,8 @@ class BilateralBagHead(nn.Module):
         self.cfg = cfg
         d = cfg.bilat_d
         h = cfg.bilat_heads
-        self.obs_in = nn.Sequential(nn.Linear(N_OBS_FEAT, d), nn.GELU(), nn.Linear(d, d))
+        obs_in_dim = N_OBS_FEAT + (N_OBS_CUT_FEAT if cfg.bilat_cut_feats else 0)
+        self.obs_in = nn.Sequential(nn.Linear(obs_in_dim, d), nn.GELU(), nn.Linear(d, d))
         self.miss_in = nn.Sequential(nn.Linear(N_MISS_FEAT, d), nn.GELU(), nn.Linear(d, d))
         self.add_emb = nn.Embedding(cfg.n_adducts + 1, d)
         self.type_emb = nn.Embedding(2, d)
@@ -466,6 +493,9 @@ class BilateralBagHead(nn.Module):
             w_att = torch.where(valid.any(dim=1)[:, None, None], w_att, torch.zeros_like(w_att))
             pooled = torch.einsum("blh,bld->bhd", w_att, xf).reshape(B, -1)
             raw = self.head(torch.cat((pooled, packed["summary"].float()), dim=-1)).squeeze(-1)
+            if self.cfg.bilat_bound > 0.0:
+                b_val = float(self.cfg.bilat_bound)
+                raw = b_val * torch.tanh(raw / b_val)
             w_frag = packed["w_matched_frag"].float()
             gate = torch.sigmoid((w_frag - self.cfg.bilat_gate_center) / self.cfg.bilat_gate_width) * (w_frag > 1e-4).float()
             return self.bilat_scale.float() * raw * gate

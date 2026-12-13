@@ -16,7 +16,7 @@ from casmi.core.molstore import Heavy3CutMolStore, MolStore
 from casmi.core.spectra import SpectrumStore
 from casmi.models.e2s.gpumatch import expand
 from casmi.models.forward.data import BatchOverflow
-from casmi.models.isophys.config import SCHEMA_VERSION, TrainConfig
+from casmi.models.isophys.config import SCHEMA_VERSION, IsoPhysConfig, TrainConfig
 from casmi.models.isophys.data import (
     FoldData,
     IndexedNegativeStore,
@@ -94,6 +94,7 @@ class Phase1Dataset(IterableDataset):
         sh = self.shape
         cdf = np.cumsum(f.bag_weights)
         cdf[-1] = 1.0
+        pending = None
 
         while True:
             records = []
@@ -106,30 +107,39 @@ class Phase1Dataset(IterableDataset):
             tot_a = tot_b = tot_u = tot_f = tot_c = tot_us = tot_up = tot_i = tot_r = tot_p = tot_pk = 0
             b_idx = 0
 
-            draw = np.searchsorted(cdf, rng.random(256))
-            for idx_in_fit in draw.tolist():
-                bag = int(f.fit_bags[idx_in_fit])
-                mid = int(f.bag_mol[bag])
-                rec = mol_record_from_store(store, mid)
-                na, nb, nf, nu = len(rec.atom_feat), len(rec.bonds), len(rec.frag_lo), len(rec.formulas)
-                if na == 0 or nf == 0:
-                    continue
-                sids = sample_bag_view(f.scans_of(bag), adduct_ids, rng, self.cfg.max_scans_per_bag)
-                sd = extract_and_augment_bag(
-                    spectra,
-                    sids,
-                    rng,
-                    max_peaks=self.cfg.max_peaks_per_scan,
-                    p_floor=self.cfg.p_floor,
-                    floor_lo=self.cfg.floor_lo,
-                    floor_hi=self.cfg.floor_hi,
-                    p_ce_drop=self.cfg.p_ce_drop,
-                    ce_bag_std=self.cfg.ce_bag_std,
-                    ce_scan_std=self.cfg.ce_scan_std,
-                    training=True,
-                )
-                ns = len(sids)
-                npk = sum(len(m) for m in sd["mzs"])
+            draw = np.searchsorted(cdf, rng.random(256)).tolist()
+            cand_stream: list[tuple] = []
+            if pending is not None:
+                cand_stream.append(pending)
+                pending = None
+            idx_pos = 0
+            while cand_stream or idx_pos < len(draw):
+                if cand_stream:
+                    rec, sd, na, nb, nf, nu, ns, npk = cand_stream.pop(0)
+                else:
+                    bag = int(f.fit_bags[draw[idx_pos]])
+                    idx_pos += 1
+                    mid = int(f.bag_mol[bag])
+                    rec = mol_record_from_store(store, mid)
+                    na, nb, nf, nu = len(rec.atom_feat), len(rec.bonds), len(rec.frag_lo), len(rec.formulas)
+                    if na == 0 or nf == 0:
+                        continue
+                    sids = sample_bag_view(f.scans_of(bag), adduct_ids, rng, self.cfg.max_scans_per_bag)
+                    sd = extract_and_augment_bag(
+                        spectra,
+                        sids,
+                        rng,
+                        max_peaks=self.cfg.max_peaks_per_scan,
+                        p_floor=self.cfg.p_floor,
+                        floor_lo=self.cfg.floor_lo,
+                        floor_hi=self.cfg.floor_hi,
+                        p_ce_drop=self.cfg.p_ce_drop,
+                        ce_bag_std=self.cfg.ce_bag_std,
+                        ce_scan_std=self.cfg.ce_scan_std,
+                        training=True,
+                    )
+                    ns = len(sids)
+                    npk = sum(len(m) for m in sd["mzs"])
                 if not fits_shape(
                     sh,
                     b_idx + 1,
@@ -146,6 +156,7 @@ class Phase1Dataset(IterableDataset):
                     tot_pk + npk,
                 ):
                     if b_idx > 0:
+                        pending = (rec, sd, na, nb, nf, nu, ns, npk)
                         break
                     continue
 
@@ -214,47 +225,59 @@ class Phase2Dataset(IterableDataset):
         max_bags = min(12, sh.mols // K)
         cdf = np.cumsum(f.bag_weights)
         cdf[-1] = 1.0
+        pending = None
 
         while True:
             bag_entries = []
             tot_m = tot_a = tot_b = tot_u = tot_f = tot_c = tot_us = tot_up = tot_i = tot_r = tot_p = tot_pk = 0
-            draw = np.searchsorted(cdf, rng.random(64))
+            draw = np.searchsorted(cdf, rng.random(64)).tolist()
             seen_clusters: set[int] = set()
-            for idx_in_fit in draw.tolist():
-                bag = int(f.fit_bags[idx_in_fit])
-                cl = int(f.bag_cluster[bag])
-                if cl in seen_clusters:
-                    continue
-                mid = int(f.bag_mol[bag])
-                t_rec = mol_record_from_store(store, mid)
-                if len(t_rec.atom_feat) == 0 or len(t_rec.frag_lo) == 0:
-                    continue
-                neg_recs = neg_store.sample_records(mid, K - 1, rng)
-                if not neg_recs:
-                    continue
-                c_recs = [t_rec, *neg_recs[: K - 1]]
-                sids = sample_bag_view(f.scans_of(bag), adduct_ids, rng, self.cfg.max_scans_per_bag)
-                sd = extract_and_augment_bag(
-                    spectra,
-                    sids,
-                    rng,
-                    max_peaks=self.cfg.max_peaks_per_scan,
-                    p_floor=self.cfg.p_floor,
-                    floor_lo=self.cfg.floor_lo,
-                    floor_hi=self.cfg.floor_hi,
-                    p_ce_drop=self.cfg.p_ce_drop,
-                    ce_bag_std=self.cfg.ce_bag_std,
-                    ce_scan_std=self.cfg.ce_scan_std,
-                    training=True,
-                )
-                nc_bag = len(c_recs)
-                ns = len(sids)
-                npk = sum(len(m) for m in sd["mzs"])
-                da = sum(len(r.atom_feat) for r in c_recs)
-                db = sum(len(r.bonds) for r in c_recs)
-                du = sum(len(r.formulas) for r in c_recs)
-                df = sum(len(r.frag_lo) for r in c_recs)
-                dc = sum(len(r.atom_feat) ** 2 for r in c_recs)
+            cand_stream: list[tuple] = []
+            if pending is not None:
+                cand_stream.append(pending)
+                pending = None
+            idx_pos = 0
+            while cand_stream or idx_pos < len(draw):
+                if cand_stream:
+                    cl, bag, c_recs, sd, nc_bag, ns, npk, da, db, du, df, dc = cand_stream.pop(0)
+                    if cl in seen_clusters:
+                        continue
+                else:
+                    bag = int(f.fit_bags[draw[idx_pos]])
+                    idx_pos += 1
+                    cl = int(f.bag_cluster[bag])
+                    if cl in seen_clusters:
+                        continue
+                    mid = int(f.bag_mol[bag])
+                    t_rec = mol_record_from_store(store, mid)
+                    if len(t_rec.atom_feat) == 0 or len(t_rec.frag_lo) == 0:
+                        continue
+                    neg_recs = neg_store.sample_records(mid, K - 1, rng)
+                    if not neg_recs:
+                        continue
+                    c_recs = [t_rec, *neg_recs[: K - 1]]
+                    sids = sample_bag_view(f.scans_of(bag), adduct_ids, rng, self.cfg.max_scans_per_bag)
+                    sd = extract_and_augment_bag(
+                        spectra,
+                        sids,
+                        rng,
+                        max_peaks=self.cfg.max_peaks_per_scan,
+                        p_floor=self.cfg.p_floor,
+                        floor_lo=self.cfg.floor_lo,
+                        floor_hi=self.cfg.floor_hi,
+                        p_ce_drop=self.cfg.p_ce_drop,
+                        ce_bag_std=self.cfg.ce_bag_std,
+                        ce_scan_std=self.cfg.ce_scan_std,
+                        training=True,
+                    )
+                    nc_bag = len(c_recs)
+                    ns = len(sids)
+                    npk = sum(len(m) for m in sd["mzs"])
+                    da = sum(len(r.atom_feat) for r in c_recs)
+                    db = sum(len(r.bonds) for r in c_recs)
+                    du = sum(len(r.formulas) for r in c_recs)
+                    df = sum(len(r.frag_lo) for r in c_recs)
+                    dc = sum(len(r.atom_feat) ** 2 for r in c_recs)
                 if not fits_shape(
                     sh,
                     tot_m + nc_bag,
@@ -271,6 +294,7 @@ class Phase2Dataset(IterableDataset):
                     tot_pk + nc_bag * npk,
                 ):
                     if len(bag_entries) >= 2:
+                        pending = (cl, bag, c_recs, sd, nc_bag, ns, npk, da, db, du, df, dc)
                         break
                     continue
 
@@ -492,10 +516,12 @@ def _build_phase2_step(model: IsoPhysModel, shape, cfg: TrainConfig, max_bags: i
 
         ll_gen_mat = out["ll_gen_bag"].view(max_bags, K)
         score_mat = out["score"].view(max_bags, K)
+        r_bilat_mat = out["r_bilat"].view(max_bags, K)
         truth_ok = cand_valid[:, 0].float()
         loss_mle = -(ll_gen_mat[:, 0] * truth_ok).sum() / truth_ok.sum().clamp(min=1.0)
-        loss_list_gen = listwise_loss(ll_gen_mat, cand_valid)
-        loss_list_joint = listwise_loss(score_mat, cand_valid)
+        loss_list_gen = listwise_loss(ll_gen_mat, cand_valid, label_smoothing=cfg.list_label_smoothing)
+        loss_list_joint = listwise_loss(score_mat, cand_valid, label_smoothing=cfg.list_label_smoothing)
+        loss_bilat_l2 = (r_bilat_mat.square() * cand_valid.float()).sum() / cand_valid.float().sum().clamp(min=1.0)
 
         valid_s = (torch.arange(shape.spectra, device=v["n"].device) < v["n"][1]).float()
         w_s = v["i_weight"].float() * valid_s
@@ -532,6 +558,7 @@ def _build_phase2_step(model: IsoPhysModel, shape, cfg: TrainConfig, max_bags: i
             cfg.mle_weight * loss_mle
             + cfg.list_gen_weight * loss_list_gen
             + cfg.list_joint_weight * loss_list_joint
+            + cfg.bilat_l2_weight * loss_bilat_l2
             + cfg.swap_var_weight * loss_swap_bilat
             + cfg.swap_gen_weight * loss_swap_gen
             + cfg.model.ce_aux_weight * loss_ce
@@ -573,10 +600,13 @@ def train(cfg: TrainConfig) -> dict:
     if cfg.init:
         ckpt = torch.load(cfg.init, map_location="cpu", weights_only=False)
         state = ckpt.get("ema", ckpt.get("model", ckpt))
-        missing, unexpected = model.load_state_dict(state, strict=False)
+        cur = model.state_dict()
+        filtered = {k: v for k, v in state.items() if k in cur and cur[k].shape == v.shape}
+        skipped = [k for k in state if k not in filtered]
+        missing, unexpected = model.load_state_dict(filtered, strict=False)
         if unexpected:
             raise ValueError(f"Unexpected keys loading {cfg.init}: {unexpected[:10]}")
-        print(f"loaded init {cfg.init} (missing={len(missing)})", flush=True)
+        print(f"loaded init {cfg.init} (loaded={len(filtered)}, missing={len(missing)}, shape_skipped={len(skipped)})", flush=True)
 
     out_dir = Path(cfg.run_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -724,13 +754,23 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--lr", type=float, default=4e-4)
     p.add_argument("--muon-lr", type=float, default=5e-3)
+    p.add_argument("--balance", type=str, default="np2")
+    p.add_argument("--bilat-cut-feats", action="store_true")
+    p.add_argument("--bilat-bound", type=float, default=0.0)
+    p.add_argument("--list-label-smoothing", type=float, default=0.0)
+    p.add_argument("--bilat-l2-weight", type=float, default=0.0)
     p.add_argument("--log-every-steps", type=int, default=50)
     p.add_argument("--eval-every-steps", type=int, default=2000)
     p.add_argument("--compile-mode", type=str, default="default")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
+    m_cfg = IsoPhysConfig(
+        bilat_cut_feats=args.bilat_cut_feats,
+        bilat_bound=args.bilat_bound,
+    )
     cfg = TrainConfig(
+        model=m_cfg,
         held=args.held,
         phase=args.phase,
         run_dir=args.run_dir,
@@ -743,6 +783,9 @@ def main() -> None:
         workers=args.workers,
         lr=args.lr,
         muon_lr=args.muon_lr,
+        balance=args.balance,
+        list_label_smoothing=args.list_label_smoothing,
+        bilat_l2_weight=args.bilat_l2_weight,
         log_every_steps=args.log_every_steps,
         eval_every_steps=args.eval_every_steps,
         compile_mode=args.compile_mode,

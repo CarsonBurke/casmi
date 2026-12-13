@@ -81,6 +81,8 @@ class IsoPhysConfig:
     bilat_gate_center: float = 0.15
     bilat_gate_width: float = 0.05
     bilat_trunk_grad_scale: float = 0.1
+    bilat_cut_feats: bool = False
+    bilat_bound: float = 0.0
 
     def __post_init__(self) -> None:
         if isinstance(self.adducts, list):
@@ -162,6 +164,8 @@ class TrainConfig:
     mle_weight: float = 1.0
     list_gen_weight: float = 0.5
     list_joint_weight: float = 1.0
+    list_label_smoothing: float = 0.0
+    bilat_l2_weight: float = 0.0
     swap_var_weight: float = 0.5
     swap_gen_weight: float = 0.25
     p_floor: float = 0.5

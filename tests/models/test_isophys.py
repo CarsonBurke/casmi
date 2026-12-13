@@ -391,3 +391,26 @@ def test_isotope_shares_64_matches_reference():
             tot = s0 + s1 + s2
             exp_logs = np.log(np.array([s0 / tot, s1 / tot, s2 / tot]))
             assert np.allclose(got[lane], exp_logs, atol=1e-5, rtol=1e-5), (adduct_name, lane, got[lane], exp_logs)
+
+
+def test_bilat_v2_cut_feats_bound_and_label_smoothing():
+    torch.manual_seed(7)
+    cfg = _tiny_cfg(bilat_cut_feats=True, bilat_bound=8.0)
+    model = IsoPhysModel(cfg)
+    with torch.no_grad():
+        torch.nn.init.normal_(model.bilateral.head[-1].weight, std=2.0)
+        torch.nn.init.constant_(model.bilateral.head[-1].bias, 50.0)
+    smis = ["COc1ccc(C(=O)O)cc1", "COc1cccc(C(=O)O)c1"]
+    recs = [process_smiles_3cut_deduped(s) for s in smis]
+    pmz = float(recs[0].formula_mass[-1]) + 1.007276
+    sd = _synth_scan(pmz, [95.049, 109.028, 121.028, 135.044, pmz], [0.2, 0.3, 0.9, 0.5, 1.0], ce=[30.0])
+    tensors, shape = pack_records_and_scans(
+        recs, [sd], np.array([0, 1]), np.array([0, 0]), np.array([0, 0]), np.array([0, 1]), np.array([1.0, 1.0], np.float32)
+    )
+    out = model.forward_ragged(tensors, shape, n_bags=1, n_pairs=2, use_bilateral=True)
+    assert float(out["r_bilat"].abs().max().detach()) <= 8.01
+    cv = torch.tensor([[True, True]], dtype=torch.bool)
+    loss = listwise_loss(out["score"].view(1, 2), cv, label_smoothing=0.05) + 1e-3 * out["r_bilat"].square().mean()
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)

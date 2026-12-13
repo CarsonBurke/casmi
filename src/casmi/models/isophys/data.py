@@ -71,6 +71,7 @@ def load_s2_fold(held: int = 0, balance: str = "np2") -> FoldData:
 
     bag_mol = rt["mol_id"].to_numpy().astype(np.int64)
     bag_mass = rt["mass"].to_numpy().astype(np.float64)
+    bag_n_heavy = rt["n_heavy"].to_numpy().astype(np.int32)
     bag_np = rt["np"].to_numpy().astype(bool)
     bag_synth = rt["synth"].to_numpy().astype(bool)
     bag_source = np.asarray(rt["source"].to_list(), dtype=object)
@@ -100,6 +101,20 @@ def load_s2_fold(held: int = 0, balance: str = "np2") -> FoldData:
         is_sy = bag_synth[fit_bags]
         is_e180 = np.array([s == "enveda-180" for s in bag_source[fit_bags]], dtype=bool)
         w = np.where(is_np, 4.0, np.where(is_sy, 0.3, np.where(is_e180, 0.5, 1.0)))
+    elif balance == "np3":
+        is_np = bag_np[fit_bags] & (~bag_synth[fit_bags])
+        is_sy = bag_synth[fit_bags]
+        is_e180 = np.array([s == "enveda-180" for s in bag_source[fit_bags]], dtype=bool)
+        is_hi = bag_n_heavy[fit_bags] > 30
+        w = np.where(
+            is_np & is_hi,
+            8.0,
+            np.where(
+                is_np,
+                4.0,
+                np.where(is_sy, 0.3, np.where(is_e180, 0.5, np.where(is_hi, 1.5, 1.0))),
+            ),
+        )
     w /= w.sum()
 
     st_tbl = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles", "key", "train_ik14s"]).sort("mol_id")

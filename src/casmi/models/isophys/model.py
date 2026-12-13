@@ -96,6 +96,7 @@ class IsoPhysModel(nn.Module):
                 self.cfg.bilat_m_miss,
                 self.cfg.n_energies,
                 grad_scale=g_scale,
+                use_cut_feats=self.cfg.bilat_cut_feats,
             )
             r_bilat = self.bilateral(packed)
         else:
@@ -163,6 +164,7 @@ def listwise_loss(
     scores: torch.Tensor,
     cand_valid: torch.Tensor,
     bag_weight: torch.Tensor | None = None,
+    label_smoothing: float = 0.0,
 ) -> torch.Tensor:
     B = scores.shape[0]
     neg = -1e9
@@ -170,8 +172,14 @@ def listwise_loss(
     bag_ok = valid[:, 0] & (valid.sum(dim=1) >= 2)
     masked = scores.float().masked_fill(~valid, neg)
     masked = torch.where(bag_ok[:, None], masked, torch.zeros_like(masked))
-    zero = torch.zeros((B,), device=scores.device, dtype=torch.long)
-    ce = F.cross_entropy(masked, zero, reduction="none")
+    log_p = F.log_softmax(masked, dim=1)
+    nll = -log_p[:, 0]
+    if label_smoothing > 0.0:
+        cnt = valid.sum(dim=1).clamp(min=1).float()
+        uni = -torch.where(valid, log_p, torch.zeros_like(log_p)).sum(dim=1) / cnt
+        ce = (1.0 - float(label_smoothing)) * nll + float(label_smoothing) * uni
+    else:
+        ce = nll
     w = bag_ok.float() if bag_weight is None else bag_ok.float() * bag_weight.float()
     return (ce * w).sum() / w.sum().clamp(min=1.0)
 
