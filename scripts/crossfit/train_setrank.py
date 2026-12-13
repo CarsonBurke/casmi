@@ -31,21 +31,70 @@ BLOCK_ROWS = lgb_baseline.BLOCK_ROWS
 _DROP_PRIOR_COLS = frozenset({"n_cands", "log1p_n_cands", "n_formulas", "log1p_n_formulas"})
 _NP_CLEAR_EXCLUDE = frozenset({"log1p_n_cids"})
 _MONOTONE_DERIVED_SUFFIXES = ("_gap", "_pct", "_fgap", "_fmax_gap")
+_MONOTONE_EXCLUDE_COLS = frozenset({"log1p_patents"})
+_KNOWN_BINARY_PRIOR_COLS = frozenset({
+    "in_coconut",
+    "in_lotus",
+    "in_coconut_or_lotus",
+    "is_c3",
+    "in_analog_delta_m",
+    "in_brics",
+    "in_move_regio",
+    "in_beam2step",
+    "in_isorefine",
+    "in_guided",
+})
+_KEEP_BINARY_PRIOR_DERIVED = frozenset({"is_c3_fgap"})
+
+
+def _detect_binary_prior_cols(
+    df: pl.DataFrame,
+    schema: lgb_baseline.FeatureSchema,
+    row_mask: np.ndarray | None = None,
+) -> set[str]:
+    binary = {c for c in schema.prior_cols if c in _KNOWN_BINARY_PRIOR_COLS}
+    cat_set = set(schema.categorical_cols)
+    sub = df.filter(pl.Series(row_mask)) if (row_mask is not None and row_mask.any()) else df
+    for c in schema.prior_cols:
+        if c in binary or c in cat_set or c not in sub.columns:
+            continue
+        dt = sub.schema[c]
+        if dt == pl.Boolean:
+            binary.add(c)
+        elif dt.is_numeric():
+            vals = sub[c].cast(pl.Float64).fill_nan(None).drop_nulls()
+            if vals.len() > 0 and bool(((vals == 0.0) | (vals == 1.0)).all()):
+                binary.add(c)
+    return binary
 
 
 def _select_feature_cols(
     feature_names: Sequence[str],
     group_map: Mapping[str, str],
+    *,
+    prune_binary_prior_derived: bool = True,
+    binary_prior_cols: Sequence[str] | set[str] | frozenset[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     spec_cols = [
         c
         for c in feature_names
         if group_map[c] == "spectral" and not c.endswith("_fgap") and not c.endswith("_fmax_gap")
     ]
+    if prune_binary_prior_derived:
+        bin_set = (
+            set(_KNOWN_BINARY_PRIOR_COLS)
+            if binary_prior_cols is None
+            else (set(_KNOWN_BINARY_PRIOR_COLS) | set(binary_prior_cols))
+        )
+        drop_derived = {
+            f"{b}{sfx}" for b in bin_set for sfx in _MONOTONE_DERIVED_SUFFIXES
+        } - _KEEP_BINARY_PRIOR_DERIVED
+    else:
+        drop_derived = set()
     prior_cols = [
         c
         for c in feature_names
-        if group_map[c] in ("prior", "shape") and c not in _DROP_PRIOR_COLS
+        if group_map[c] in ("prior", "shape") and c not in _DROP_PRIOR_COLS and c not in drop_derived
     ]
     return spec_cols, prior_cols
 
@@ -54,7 +103,7 @@ def _select_monotone_indices(
     prior_cols: Sequence[str],
     monotone_prior_cols: Sequence[str],
 ) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    mono_raw = set(monotone_prior_cols)
+    mono_raw = {c for c in monotone_prior_cols if c not in _MONOTONE_EXCLUDE_COLS}
     mono_prior_idx = tuple(i for i, c in enumerate(prior_cols) if c in mono_raw)
     mono_derived = set(mono_raw)
     for m in mono_raw:
@@ -230,6 +279,14 @@ class DerivedSpec:
     idx_np_in_prior: tuple[int, ...]
     idx_np_clear_num: tuple[int, ...]
     idx_np_clear_cat: tuple[int, ...]
+    prior_extra_gap_raw: tuple[int, ...] = ()
+    prior_extra_gap: tuple[int, ...] = ()
+    prior_extra_pct_raw: tuple[int, ...] = ()
+    prior_extra_pct: tuple[int, ...] = ()
+    prior_extra_fgap_raw: tuple[int, ...] = ()
+    prior_extra_fgap: tuple[int, ...] = ()
+    prior_extra_fmax_gap_raw: tuple[int, ...] = ()
+    prior_extra_fmax_gap: tuple[int, ...] = ()
 
 
 def _build_derived_spec(
@@ -243,7 +300,7 @@ def _build_derived_spec(
 
     s_raw, s_gap, s_pct, s_fgap, s_fmg, s_fm = [], [], [], [], [], []
     for c in schema.spectral_cols:
-        if c not in cat_set and c in s_idx and f"{c}_gap" in s_idx:
+        if c not in cat_set and c in s_idx and f"{c}_gap" in s_idx and f"{c}_pct" in s_idx:
             s_raw.append(s_idx[c])
             s_gap.append(s_idx[f"{c}_gap"])
             s_pct.append(s_idx[f"{c}_pct"])
@@ -262,7 +319,7 @@ def _build_derived_spec(
 
     p_raw, p_gap, p_pct, p_fgap, p_fmg = [], [], [], [], []
     for c in schema.prior_cols:
-        if c not in cat_set and c in p_idx and f"{c}_gap" in p_idx:
+        if c not in cat_set and c in p_idx and f"{c}_gap" in p_idx and f"{c}_pct" in p_idx:
             p_raw.append(p_idx[c])
             p_gap.append(p_idx[f"{c}_gap"])
             p_pct.append(p_idx[f"{c}_pct"])
@@ -274,6 +331,35 @@ def _build_derived_spec(
         p_fgap = []
     if len(p_fmg) != len(p_raw):
         p_fmg = []
+
+    p_gap_set = set(p_gap)
+    p_pct_set = set(p_pct)
+    p_fgap_set = set(p_fgap)
+    p_fmg_set = set(p_fmg)
+    pe_gap_raw, pe_gap = [], []
+    pe_pct_raw, pe_pct = [], []
+    pe_fgap_raw, pe_fgap = [], []
+    pe_fmg_raw, pe_fmg = [], []
+    for c in schema.prior_cols:
+        if c in cat_set or c not in p_idx:
+            continue
+        ri = p_idx[c]
+        gi = p_idx.get(f"{c}_gap", -1)
+        if gi >= 0 and gi not in p_gap_set:
+            pe_gap_raw.append(ri)
+            pe_gap.append(gi)
+        pi = p_idx.get(f"{c}_pct", -1)
+        if pi >= 0 and pi not in p_pct_set:
+            pe_pct_raw.append(ri)
+            pe_pct.append(pi)
+        fi = p_idx.get(f"{c}_fgap", -1)
+        if fi >= 0 and fi not in p_fgap_set:
+            pe_fgap_raw.append(ri)
+            pe_fgap.append(fi)
+        fmi = p_idx.get(f"{c}_fmax_gap", -1)
+        if fmi >= 0 and fmi not in p_fmg_set:
+            pe_fmg_raw.append(ri)
+            pe_fmg.append(fmi)
 
     np_in_prior = tuple(p_idx[c] for c in schema.np_flag_cols if c in p_idx)
     np_clear_num = tuple(
@@ -308,6 +394,14 @@ def _build_derived_spec(
         idx_np_in_prior=np_in_prior,
         idx_np_clear_num=np_clear_num,
         idx_np_clear_cat=np_clear_cat,
+        prior_extra_gap_raw=tuple(pe_gap_raw),
+        prior_extra_gap=tuple(pe_gap),
+        prior_extra_pct_raw=tuple(pe_pct_raw),
+        prior_extra_pct=tuple(pe_pct),
+        prior_extra_fgap_raw=tuple(pe_fgap_raw),
+        prior_extra_fgap=tuple(pe_fgap),
+        prior_extra_fmax_gap_raw=tuple(pe_fmg_raw),
+        prior_extra_fmax_gap=tuple(pe_fmg),
     )
 
 
@@ -325,6 +419,14 @@ class _DeviceDerivedSpec:
         self.prior_pct = torch.tensor(spec.prior_pct, dtype=torch.long, device=device)
         self.prior_fgap = torch.tensor(spec.prior_fgap, dtype=torch.long, device=device)
         self.prior_fmax_gap = torch.tensor(spec.prior_fmax_gap, dtype=torch.long, device=device)
+        self.prior_extra_gap_raw = torch.tensor(spec.prior_extra_gap_raw, dtype=torch.long, device=device)
+        self.prior_extra_gap = torch.tensor(spec.prior_extra_gap, dtype=torch.long, device=device)
+        self.prior_extra_pct_raw = torch.tensor(spec.prior_extra_pct_raw, dtype=torch.long, device=device)
+        self.prior_extra_pct = torch.tensor(spec.prior_extra_pct, dtype=torch.long, device=device)
+        self.prior_extra_fgap_raw = torch.tensor(spec.prior_extra_fgap_raw, dtype=torch.long, device=device)
+        self.prior_extra_fgap = torch.tensor(spec.prior_extra_fgap, dtype=torch.long, device=device)
+        self.prior_extra_fmax_gap_raw = torch.tensor(spec.prior_extra_fmax_gap_raw, dtype=torch.long, device=device)
+        self.prior_extra_fmax_gap = torch.tensor(spec.prior_extra_fmax_gap, dtype=torch.long, device=device)
         self.np_clear_num = torch.tensor(spec.idx_np_clear_num, dtype=torch.long, device=device)
         self.np_clear_cat = torch.tensor(spec.idx_np_clear_cat, dtype=torch.long, device=device)
         self.np_in_prior = torch.tensor(spec.idx_np_in_prior, dtype=torch.long, device=device)
@@ -456,6 +558,69 @@ def _recompute_derived_gpu(
         dspec.prior_fmax_gap,
         None,
     )
+
+    has_extra_prior = (
+        dspec.prior_extra_gap_raw.numel() > 0
+        or dspec.prior_extra_pct_raw.numel() > 0
+        or dspec.prior_extra_fgap_raw.numel() > 0
+        or dspec.prior_extra_fmax_gap_raw.numel() > 0
+    )
+    if has_extra_prior:
+        if x_p is x_prior:
+            x_p = x_prior.clone()
+        val_3d = valid.unsqueeze(-1)
+        neg_inf = torch.tensor(float("-inf"), device=x_p.device, dtype=torch.float32)
+        pos_inf = torch.tensor(float("inf"), device=x_p.device, dtype=torch.float32)
+        nan_t = torch.tensor(float("nan"), device=x_p.device, dtype=torch.float32)
+        if dspec.prior_extra_gap_raw.numel() > 0:
+            raw_e = x_p.index_select(2, dspec.prior_extra_gap_raw)
+            ok_e = val_3d & torch.isfinite(raw_e)
+            bmax_e = torch.where(ok_e, raw_e, neg_inf).max(dim=1, keepdim=True).values
+            x_p.index_copy_(2, dspec.prior_extra_gap, torch.where(ok_e & torch.isfinite(bmax_e), raw_e - bmax_e, nan_t))
+        if dspec.prior_extra_pct_raw.numel() > 0:
+            raw_e = x_p.index_select(2, dspec.prior_extra_pct_raw)
+            m_e = raw_e.shape[2]
+            ok_e = val_3d & torch.isfinite(raw_e)
+            vals_e, order_e = torch.where(ok_e, raw_e, pos_inf).sort(dim=1)
+            pos_e = torch.arange(1, n + 1, device=x_p.device, dtype=torch.float32).view(1, n, 1)
+            dl_e = torch.ones((b, n, m_e), device=x_p.device, dtype=torch.bool)
+            dr_e = torch.ones((b, n, m_e), device=x_p.device, dtype=torch.bool)
+            if n > 1:
+                dl_e[:, 1:, :] = vals_e[:, 1:, :] != vals_e[:, :-1, :]
+                dr_e[:, :-1, :] = vals_e[:, :-1, :] != vals_e[:, 1:, :]
+            fp_e = torch.where(dl_e, pos_e, torch.zeros_like(pos_e)).cummax(dim=1).values
+            lp_e = torch.where(dr_e, pos_e, pos_inf).flip(1).cummin(dim=1).values.flip(1)
+            rk_e = torch.empty_like(fp_e)
+            rk_e.scatter_(1, order_e, 0.5 * (fp_e + lp_e))
+            bl_e = valid.sum(dim=1, keepdim=True).unsqueeze(-1).float().clamp_min(1.0)
+            x_p.index_copy_(2, dspec.prior_extra_pct, torch.where(ok_e, rk_e / bl_e, nan_t))
+        if dspec.prior_extra_fgap_raw.numel() > 0:
+            raw_e = x_p.index_select(2, dspec.prior_extra_fgap_raw)
+            m_e = raw_e.shape[2]
+            ok_e = val_3d & torch.isfinite(raw_e)
+            raw_neg_e = torch.where(ok_e, raw_e, neg_inf)
+            fid_e = fid.unsqueeze(-1).expand(b, n, m_e)
+            fmax_e = torch.full((b, f_max, m_e), float("-inf"), device=x_p.device, dtype=torch.float32)
+            fmax_e = fmax_e.scatter_reduce(1, fid_e, raw_neg_e, reduce="amax", include_self=True).gather(1, fid_e)
+            x_p.index_copy_(
+                2,
+                dspec.prior_extra_fgap,
+                torch.where(ok_e & torch.isfinite(fmax_e), raw_e - fmax_e, nan_t),
+            )
+        if dspec.prior_extra_fmax_gap_raw.numel() > 0:
+            raw_e = x_p.index_select(2, dspec.prior_extra_fmax_gap_raw)
+            m_e = raw_e.shape[2]
+            ok_e = val_3d & torch.isfinite(raw_e)
+            raw_neg_e = torch.where(ok_e, raw_e, neg_inf)
+            bmax_e = raw_neg_e.max(dim=1, keepdim=True).values
+            fid_e = fid.unsqueeze(-1).expand(b, n, m_e)
+            fmax_e = torch.full((b, f_max, m_e), float("-inf"), device=x_p.device, dtype=torch.float32)
+            fmax_e = fmax_e.scatter_reduce(1, fid_e, raw_neg_e, reduce="amax", include_self=True).gather(1, fid_e)
+            x_p.index_copy_(
+                2,
+                dspec.prior_extra_fmax_gap,
+                torch.where(val_3d & torch.isfinite(fmax_e) & torch.isfinite(bmax_e), fmax_e - bmax_e, nan_t),
+            )
 
     spec = dspec.spec
     has_shape_updates = (
@@ -1253,7 +1418,7 @@ def _train_model(
     total_steps = max(1, epochs * n_batches)
     rng = np.random.default_rng(seed)
     nb = device.type == "cuda"
-    mono_pen_cols = model.prior_tower.monotone_all_idx
+    mono_pen_cols = model.prior_tower.monotone_prior_idx
     step = 0
 
     history: dict[int, float] = {}
@@ -1317,7 +1482,7 @@ def _train_model(
             loss = loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
             if cfg.mono_penalty > 0.0 and len(mono_pen_cols) > 0 and (step % 2 == 0):
                 m_col = int(mono_pen_cols[int(rng.integers(len(mono_pen_cols)))])
-                delta = torch.rand(val_m.shape, device=device, dtype=torch.float32) * 2.0
+                delta = torch.empty((), device=device, dtype=torch.float32).uniform_(0.25, 1.5)
                 with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                     loss_mono = model.prior_tower.monotonicity_penalty(
                         x_p, m_p, val_m, out["prior_logits"], m_col, delta
@@ -1738,6 +1903,7 @@ def run(args: argparse.Namespace) -> int:
         d_prior=args.d_prior,
         k_ens=args.k_ens,
         top_k=args.top_k,
+        prior_col_dropout=args.prior_col_dropout,
         mono_penalty=args.mono_penalty,
         epochs=args.epochs,
         batch_size=args.batch_size,
@@ -1778,8 +1944,25 @@ def run(args: argparse.Namespace) -> int:
     if not target_folds or not set(target_folds) <= set(all_folds):
         raise ValueError(f"requested folds {target_folds} must be a non-empty subset of {all_folds}")
 
+    bag_sizes = ends - starts
+    non_empty = bag_sizes > 0
+    train_union_bags = np.zeros(n_bags, dtype=bool)
+    for k in target_folds:
+        train_union_bags |= non_empty & folds.fit_mask(fold_arr, buf_arr, (k,))[bag_mol]
+    train_row_mask = train_union_bags[bag_idx] if n_rows else None
+    binary_prior_cols = (
+        sorted(_detect_binary_prior_cols(work, schema, row_mask=train_row_mask))
+        if args.prune_binary_prior_derived
+        else []
+    )
+
     _, feature_names, group_map = lgb_baseline.build_features(work.head(0), schema)
-    spec_cols, prior_cols = _select_feature_cols(feature_names, group_map)
+    spec_cols, prior_cols = _select_feature_cols(
+        feature_names,
+        group_map,
+        prune_binary_prior_derived=args.prune_binary_prior_derived,
+        binary_prior_cols=binary_prior_cols,
+    )
     if not spec_cols or not prior_cols:
         raise ValueError("both spectral and prior feature blocks must be non-empty")
     spec_idx = [feature_names.index(c) for c in spec_cols]
@@ -1802,8 +1985,6 @@ def run(args: argparse.Namespace) -> int:
 
     is_true = lgb_baseline._propagated_truth(work, schema)
     has_pos = np.logical_or.reduceat(is_true, starts) if n_rows else np.zeros(0, dtype=bool)
-    bag_sizes = ends - starts
-    non_empty = bag_sizes > 0
     keys = work[schema.key_col].to_list()
     formula_id, key_id = _compute_bag_ids(work, schema)
     raw_eng = _extract_raw_engines(work, core_engine_cols)
@@ -2135,6 +2316,8 @@ def run(args: argparse.Namespace) -> int:
         "schema_path": str(Path(args.schema)),
         "fp_dir": None if args.fp_dir is None else str(Path(args.fp_dir)),
         "use_tanimoto": use_tanimoto,
+        "prune_binary_prior_derived": bool(args.prune_binary_prior_derived),
+        "binary_prior_cols": binary_prior_cols,
         "patience": int(args.patience),
         "eval_folds": list(sorted(fold_epochs)),
         "config": asdict(cfg),
@@ -2224,6 +2407,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--fp-dir", type=Path, default=None)
     ap.add_argument("--no-tanimoto", action="store_true")
+    ap.add_argument("--prune-binary-prior-derived", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--loss-mode", choices=("hybrid_mrr", "ce"), default="hybrid_mrr")
     ap.add_argument("--mrr-loss-weight", type=float, default=1.0)
     ap.add_argument("--ce-present-weight", type=float, default=0.35)
@@ -2235,11 +2419,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--d-model", type=int, default=128)
-    ap.add_argument("--d-prior", type=int, default=48)
+    ap.add_argument("--d-prior", type=int, default=64)
     ap.add_argument("--k-ens", type=int, default=8)
     ap.add_argument("--top-k", type=int, default=128)
-    ap.add_argument("--mono-penalty", type=float, default=0.5)
-    ap.add_argument("--residual-prior", action="store_true")
+    ap.add_argument("--prior-col-dropout", type=float, default=0.08)
+    ap.add_argument("--mono-penalty", type=float, default=0.15)
+    ap.add_argument("--residual-prior", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--seed", type=int, default=20261212)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--no-compile", action="store_true")
