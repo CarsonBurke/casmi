@@ -284,21 +284,38 @@ def _device(buf: np.ndarray, shape: Shape, dev: torch.device) -> dict[str, torch
 
 
 class ServeEngine:
-    def __init__(self, model: BagModel, mols, spectra, dev: torch.device, row_len: int = 512, total_peaks: int = 384, cuts: int | None = None):
+    def __init__(
+        self,
+        model: BagModel,
+        mols,
+        spectra,
+        dev: torch.device,
+        row_len: int = 512,
+        total_peaks: int = 384,
+        cuts: int | None = None,
+        eval_units: int = EVAL_UNITS,
+        eval_rows: int = EVAL_ROWS,
+        cross_units: int = CROSS_UNITS,
+        cross_mols: int | None = None,
+        cross_graph_rows: int = CROSS_GRAPH_ROWS,
+    ):
         self.model = model
         self.mols = mols
         self.spectra = spectra
         self.dev = dev
+        self.amp_dtype = torch.bfloat16 if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
         self.multi = model.cfg.multi
         self.total = total_peaks
         self.cuts = model.cfg.fragment_cuts if cuts is None else cuts
         self.cross = model.cross is not None
+        self.eval_units = eval_units
+        self.cross_units = cross_units
         self.mol_shape = Shape(UnitShape(1, 1, 8), MOL_CHUNK + 1, MOL_CHUNK * 420, 1500, 0, 0, False)
-        self.unit_shape = Shape(UnitShape(EVAL_UNITS, EVAL_ROWS, row_len), 2, 64, 2, 0, 0, False, False)
-        self.cross_mols = CROSS_UNITS * (2 * TOPK + 1)
+        self.unit_shape = Shape(UnitShape(eval_units, eval_rows, row_len), 2, 64, 2, 0, 0, False, False)
+        self.cross_mols = cross_units * (2 * TOPK + 1) if cross_mols is None else cross_mols
         self.cross_shape = Shape(
-            UnitShape(CROSS_UNITS, CROSS_UNITS * 400 // row_len + 8, row_len),
-            self.cross_mols + 1, (self.cross_mols + 1) * 420, CROSS_GRAPH_ROWS, self.cross_mols, 0, True,
+            UnitShape(cross_units, max(cross_units * 400 // row_len + 8, 4), row_len),
+            self.cross_mols + 1, (self.cross_mols + 1) * 420, cross_graph_rows, self.cross_mols, 0, True,
         )
         self.pool = ThreadPoolExecutor(4)
 
@@ -353,19 +370,19 @@ class ServeEngine:
         order = []
         todo = np.arange(n)
         while len(todo):
-            take = todo[:EVAL_UNITS]
+            take = todo[: self.eval_units]
             buf = self.unit_shape.empty()
             v = self.unit_shape.views(buf)
             info = units(self.spectra, self.unit_shape.units, v, scans[take], mass[take], self.multi, self.total)
             ok = info["fit"]
             assert ok.any()
             d = _device(buf, self.unit_shape, self.dev)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast(self.dev.type, dtype=self.amp_dtype, enabled=self.dev.type == "cuda"):
                 u, _ = self.model.units(d)
             for k, t in u.items():
                 outs.setdefault(k, []).append(t[: len(take)][torch.from_numpy(ok).to(self.dev)].float())
             order.append(take[ok])
-            todo = np.r_[take[~ok], todo[EVAL_UNITS:]]
+            todo = np.r_[take[~ok], todo[self.eval_units :]]
         at = np.concatenate(order)
         inv = torch.from_numpy(np.argsort(at)).to(self.dev)
         return {k: torch.cat(v)[inv] for k, v in outs.items()}
@@ -395,7 +412,7 @@ class ServeEngine:
     def cross_scores(self, scans: np.ndarray, mass: np.ndarray, cand: list[np.ndarray]) -> list[np.ndarray]:
         groups, at, size = [], 0, 0
         for i, c in enumerate(cand):
-            if i > at and (i - at == CROSS_UNITS or size + len(c) > self.cross_mols):
+            if i > at and (i - at == self.cross_units or size + len(c) > self.cross_mols):
                 groups.append(np.arange(at, i))
                 at, size = i, 0
             size += len(c)
@@ -413,7 +430,7 @@ class ServeEngine:
                 continue
             buf, splits, P = got
             v = _device(buf, self.cross_shape, self.dev)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast(self.dev.type, dtype=self.amp_dtype, enabled=self.dev.type == "cuda"):
                 _, x = self.model.units(v)
                 _, states, valid = self.model.molecules(v)
                 logits = self.model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long())[:P].float().cpu().numpy().astype(np.float64)

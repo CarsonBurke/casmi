@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import contextlib
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+import torch
+from rdkit import Chem
+from rdkit.Chem import Descriptors, rdFingerprintGenerator, rdMolDescriptors
+
+from casmi.core.chem import formula_vector, parse_formula
+from casmi.core.graph_records import MAX_ATOMS, encode
+from casmi.models.inverse.fingerprint import fingerprint
+
+from .model import BagModel
+from .molecules import _gather_csr
+from .serve import ROW_CHUNK, ServeEngine, _stage1_chunk
+
+
+def _encode_chunk(smiles_list: list[str]) -> tuple:
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    n = len(smiles_list)
+    morgan = np.zeros((n, 32), dtype=np.uint64)
+    fp_idx_parts: list[np.ndarray] = []
+    fp_val_parts: list[np.ndarray] = []
+    fp_lens = np.zeros(n, dtype=np.int64)
+    g_parts: list[np.ndarray] = []
+    g_lens = np.zeros(n, dtype=np.int64)
+    forms = np.zeros((n, 16), dtype=np.int16)
+    masses = np.zeros(n, dtype=np.float64)
+    valid = np.zeros(n, dtype=np.bool_)
+    empty_u16 = np.zeros(0, dtype=np.uint16)
+    empty_u8 = np.zeros(0, dtype=np.uint8)
+    for i, smi in enumerate(smiles_list):
+        mol = Chem.MolFromSmiles(smi) if smi else None
+        if mol is None or mol.GetNumAtoms() == 0:
+            fp_idx_parts.append(empty_u16)
+            fp_val_parts.append(empty_u8)
+            g_parts.append(empty_u8)
+            continue
+        morgan[i] = np.packbits(gen.GetFingerprintAsNumPy(mol).astype(np.uint8)).view(np.uint64)
+        fi, fv = fingerprint(smi)
+        fi_a = np.asarray(fi, dtype=np.uint16)
+        fv_a = np.asarray(fv, dtype=np.uint8)
+        fp_idx_parts.append(fi_a)
+        fp_val_parts.append(fv_a)
+        fp_lens[i] = len(fi_a)
+        g_rec = np.asarray(encode(smi), dtype=np.uint8)
+        g_parts.append(g_rec)
+        g_lens[i] = len(g_rec)
+        with contextlib.suppress(Exception):
+            forms[i] = formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol)))
+            masses[i] = float(Descriptors.ExactMolWt(mol))
+        valid[i] = (len(g_rec) > 0) and (mol.GetNumHeavyAtoms() <= MAX_ATOMS) and (masses[i] > 0.0)
+    fp_off = np.r_[0, np.cumsum(fp_lens)].astype(np.int64)
+    fp_idx = np.concatenate(fp_idx_parts) if fp_off[-1] else empty_u16
+    fp_val = np.concatenate(fp_val_parts) if fp_off[-1] else empty_u8
+    g_off = np.r_[0, np.cumsum(g_lens)].astype(np.int64)
+    g_data = np.concatenate(g_parts) if g_off[-1] else empty_u8
+    return morgan, fp_off, fp_idx, fp_val, g_off, g_data, forms, masses, valid
+
+
+class InMemoryMolecules:
+    def __init__(
+        self,
+        morgan: np.ndarray,
+        fp_off: np.ndarray,
+        fp_idx: np.ndarray,
+        fp_val: np.ndarray,
+        g_off: np.ndarray,
+        g_data: np.ndarray,
+        forms: np.ndarray,
+        masses: np.ndarray,
+        valid: np.ndarray,
+    ):
+        self._morgan = morgan
+        self._fp_off = fp_off
+        self._fp_idx = fp_idx
+        self._fp_val = fp_val
+        self._g_off = g_off
+        self._g_data = g_data
+        self._forms = forms
+        self._masses = masses
+        self.valid = valid
+
+    @classmethod
+    def from_smiles(cls, smiles_list: list[str], workers: int = 4) -> InMemoryMolecules:
+        n = len(smiles_list)
+        if n == 0:
+            return cls(
+                np.zeros((0, 32), np.uint64),
+                np.zeros(1, np.int64),
+                np.zeros(0, np.uint16),
+                np.zeros(0, np.uint8),
+                np.zeros(1, np.int64),
+                np.zeros(0, np.uint8),
+                np.zeros((0, 16), np.int16),
+                np.zeros(0, np.float64),
+                np.zeros(0, np.bool_),
+            )
+        if workers <= 1 or n < 256:
+            return cls(*_encode_chunk(smiles_list))
+        chunk = max(64, (n + workers * 4 - 1) // (workers * 4))
+        chunks = [smiles_list[i : i + chunk] for i in range(0, n, chunk)]
+        with ProcessPoolExecutor(workers, mp_context=mp.get_context("forkserver")) as ex:
+            parts = list(ex.map(_encode_chunk, chunks))
+        morgan = np.concatenate([p[0] for p in parts], axis=0)
+        fp_lens = np.concatenate([np.diff(p[1]) for p in parts], axis=0)
+        fp_off = np.r_[0, np.cumsum(fp_lens)].astype(np.int64)
+        fp_idx = np.concatenate([p[2] for p in parts], axis=0) if fp_off[-1] else np.zeros(0, np.uint16)
+        fp_val = np.concatenate([p[3] for p in parts], axis=0) if fp_off[-1] else np.zeros(0, np.uint8)
+        g_lens = np.concatenate([np.diff(p[4]) for p in parts], axis=0)
+        g_off = np.r_[0, np.cumsum(g_lens)].astype(np.int64)
+        g_data = np.concatenate([p[5] for p in parts], axis=0) if g_off[-1] else np.zeros(0, np.uint8)
+        forms = np.concatenate([p[6] for p in parts], axis=0)
+        masses = np.concatenate([p[7] for p in parts], axis=0)
+        valid = np.concatenate([p[8] for p in parts], axis=0)
+        return cls(morgan, fp_off, fp_idx, fp_val, g_off, g_data, forms, masses, valid)
+
+    def prefetch(self, ids: np.ndarray, graphs: bool = True, want_val: bool = True) -> None:
+        return None
+
+    def morgan(self, ids: np.ndarray) -> np.ndarray:
+        return self._morgan[np.asarray(ids, np.int64)]
+
+    def fingerprints(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return _gather_csr(self._fp_off, self._fp_idx, self._fp_val, np.asarray(ids, np.int64))
+
+    def fingerprint_indices(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        off, idx, _ = _gather_csr(self._fp_off, self._fp_idx, self._fp_idx, np.asarray(ids, np.int64), False)
+        return off, idx
+
+    def graphs(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        off, data, _ = _gather_csr(self._g_off, self._g_data, self._g_data, np.asarray(ids, np.int64), False)
+        return data, off
+
+    def formula(self, ids: np.ndarray) -> np.ndarray:
+        return self._forms[np.asarray(ids, np.int64)]
+
+    def mass(self, ids: np.ndarray) -> np.ndarray:
+        return self._masses[np.asarray(ids, np.int64)]
+
+
+@torch.no_grad()
+def score_smiles_candidates(
+    model: BagModel,
+    spectra,
+    scans: np.ndarray,
+    mass: np.ndarray,
+    smiles_per_bag: list[list[str]],
+    dev: torch.device,
+    *,
+    workers: int = 4,
+    score_cross: bool = True,
+    u_precomputed: dict[str, torch.Tensor] | None = None,
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    n_bags = len(smiles_per_bag)
+    uniq_smis: list[str] = []
+    smi_to_id: dict[str, int] = {}
+    bag_ids: list[np.ndarray] = []
+    for smis in smiles_per_bag:
+        arr = np.empty(len(smis), dtype=np.int64)
+        for j, s in enumerate(smis):
+            idx = smi_to_id.get(s)
+            if idx is None:
+                idx = len(uniq_smis)
+                smi_to_id[s] = idx
+                uniq_smis.append(s)
+            arr[j] = idx
+        bag_ids.append(arr)
+
+    if len(uniq_smis) == 0:
+        empty = [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
+        return empty, [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
+
+    mem = InMemoryMolecules.from_smiles(uniq_smis, workers=workers)
+    eu = min(256, max(n_bags, 1))
+    er = min(144, max(eu, 4))
+    tot_pairs = sum(len(ids) for ids in bag_ids)
+    cu = min(32, max(n_bags, 1))
+    cm = min(4128, max(tot_pairs, 32))
+    cgr = min(2500, max(cm, 32))
+    engine = ServeEngine(model, mem, spectra, dev, eval_units=eu, eval_rows=er, cross_units=cu, cross_mols=cm, cross_graph_rows=cgr)
+    try:
+        all_rows = np.arange(len(uniq_smis), dtype=np.int64)
+        emb_r, words_r = engine.embed_rows(all_rows)
+        u = engine.encode_units(scans, mass) if u_precomputed is None else u_precomputed
+
+        uniq_f, f_of_np = np.unique(mem._forms, axis=0, return_inverse=True)
+        f_of = torch.from_numpy(f_of_np.ravel()).to(dev)
+        row_mass = torch.from_numpy(mem._masses).to(dev)
+        mass_t = torch.from_numpy(mass.astype(np.float64)).to(dev)
+        formula_ll = (
+            model.formula.loglik(u["formula"][:, None], torch.from_numpy(uniq_f).to(dev)[None]).float()
+            if model.cfg.formula
+            else None
+        )
+
+        pair_bags: list[np.ndarray] = []
+        pair_cols: list[np.ndarray] = []
+        valid_pos: list[np.ndarray] = []
+        for i, ids in enumerate(bag_ids):
+            if len(ids) == 0:
+                valid_pos.append(np.zeros(0, dtype=np.int64))
+                continue
+            vp = np.flatnonzero(mem.valid[ids])
+            valid_pos.append(vp)
+            if len(vp):
+                pair_bags.append(np.full(len(vp), i, dtype=np.int64))
+                pair_cols.append(ids[vp])
+
+        s1_out = [np.full(len(ids), -1e9, dtype=np.float64) for ids in bag_ids]
+        if pair_bags:
+            pb = np.concatenate(pair_bags)
+            pc = np.concatenate(pair_cols)
+            scores_flat = np.empty(len(pb), dtype=np.float64)
+            for a in range(0, len(pb), ROW_CHUNK):
+                z = min(a + ROW_CHUNK, len(pb))
+                sc = _stage1_chunk(
+                    model,
+                    u,
+                    emb_r,
+                    words_r,
+                    mass_t,
+                    row_mass,
+                    formula_ll,
+                    f_of,
+                    torch.from_numpy(pc[a:z]).to(dev),
+                    torch.from_numpy(pb[a:z]).to(dev),
+                    pairs=True,
+                )
+                scores_flat[a:z] = sc.cpu().numpy().astype(np.float64)
+            off = 0
+            for i, vp in enumerate(valid_pos):
+                if len(vp):
+                    s1_out[i][vp] = scores_flat[off : off + len(vp)]
+                    off += len(vp)
+
+        x_out = [np.zeros(len(ids), dtype=np.float64) for ids in bag_ids]
+        if score_cross and model.cross is not None:
+            chunk_bags: list[int] = []
+            chunk_pos: list[np.ndarray] = []
+            chunk_cands: list[np.ndarray] = []
+            for i, vp in enumerate(valid_pos):
+                if len(vp) == 0:
+                    continue
+                x_out[i] = np.full(len(bag_ids[i]), -1e9, dtype=np.float64)
+                for a in range(0, len(vp), 256):
+                    sl = vp[a : a + 256]
+                    chunk_bags.append(i)
+                    chunk_pos.append(sl)
+                    chunk_cands.append(bag_ids[i][sl])
+            if chunk_bags:
+                ne_scans = scans[chunk_bags]
+                ne_mass = mass[chunk_bags]
+                x_parts = engine.cross_scores(ne_scans, ne_mass, chunk_cands)
+                for i_b, sl, xp in zip(chunk_bags, chunk_pos, x_parts, strict=True):
+                    x_out[i_b][sl] = xp
+        return s1_out, x_out
+    finally:
+        engine.pool.shutdown(wait=True)

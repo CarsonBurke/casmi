@@ -723,3 +723,61 @@ def test_v4_1_bit_bank_norm_and_selective_frag_cache():
     assert set(fc._store.keys()) == {1000, 1001}
     fo2, m2, c2, k2 = fc.fragments(rows, rec, goff, 2, cache_mask=mask)
     assert np.array_equal(fo1, fo2) and np.array_equal(m1, m2) and np.array_equal(c1, c2) and np.array_equal(k1, k2)
+
+
+def test_inmemory_smiles_score_matches_catalogue_parity():
+    from dataclasses import replace
+
+    import torch
+
+    from casmi.models.inverse.bag.model import BagModel
+    from casmi.models.inverse.bag.molecules import Molecules
+    from casmi.models.inverse.bag.serve import ServeEngine
+    from casmi.models.inverse.bag.smiles_score import InMemoryMolecules, score_smiles_candidates
+    from casmi.models.inverse.bag.train import arm_config
+    from casmi.pipeline.crossfit import catalogue
+
+    cat = catalogue.Catalogue()
+    mols = Molecules(cat)
+    rows = np.array([1000, 50000, 1000000], dtype=np.int64)
+    heap = np.load(catalogue.STORE / "smiles_heap.npy", mmap_mode="r")
+    off_s = np.load(catalogue.STORE / "smiles_off.npy", mmap_mode="r")
+    smis = [bytes(heap[int(off_s[r]) : int(off_s[r + 1])]).decode() for r in rows]
+
+    mem = InMemoryMolecules.from_smiles(smis + ["NOT_A_SMILES"], workers=1)
+    assert mem.valid[:3].all() and not mem.valid[3]
+    idx3 = np.arange(3, dtype=np.int64)
+    assert np.array_equal(mem.morgan(idx3), mols.morgan(rows))
+    o1, i1, v1 = mem.fingerprints(idx3)
+    o2, i2, v2 = mols.fingerprints(rows)
+    assert np.array_equal(o1, o2) and np.array_equal(i1, i2) and np.array_equal(v1, v2)
+    g1, go1 = mem.graphs(idx3)
+    g2, go2 = mols.graphs(rows)
+    assert np.array_equal(g1, g2) and np.array_equal(go1, go2)
+    assert np.array_equal(mem.formula(idx3), mols.formula(rows))
+    assert np.allclose(mem.mass(idx3), mols.mass(rows), atol=1e-4)
+
+    rng = np.random.default_rng(42)
+    fake = _fake_spectra(12, rng)
+    scans = np.full((2, sp.MAX_SCANS), -1, np.int32)
+    scans[0, :2] = [0, 1]
+    scans[1, :1] = [2]
+    mass = np.array([float(mem.mass(idx3)[0]), float(mem.mass(idx3)[1])], dtype=np.float64)
+
+    tcfg = arm_config("v4_1", 0)
+    mcfg = replace(tcfg.model, d_model=32, n_layers=1, n_heads=4, graph_d=32, graph_layers=1, graph_heads=4,
+                   cross_layers=2, cross_heads=4, bit_mlp_hidden=64)
+    model = BagModel(mcfg).eval()
+    dev = torch.device("cpu")
+    s1_out, x_out = score_smiles_candidates(
+        model, fake, scans, mass, [smis + ["NOT_A_SMILES"], []], dev, workers=1, score_cross=True
+    )
+    assert len(s1_out[0]) == 4 and s1_out[0][3] <= -1e8 and x_out[0][3] <= -1e8
+    assert len(s1_out[1]) == 0 and len(x_out[1]) == 0
+
+    eng = ServeEngine(model, mols, fake, dev, eval_units=2, eval_rows=4, cross_units=2, cross_mols=16, cross_graph_rows=16)
+    try:
+        x_ref = eng.cross_scores(scans[:1], mass[:1], [rows])[0]
+    finally:
+        eng.pool.shutdown(wait=True)
+    assert np.allclose(x_out[0][:3], x_ref, atol=1e-4)
