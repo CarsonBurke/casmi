@@ -23,7 +23,11 @@ FULL_CELLS = (
 )
 SAMPLED_CELLS = {
     "present|other|timstof": 300,
-    "absent|other|timstof": 300,
+    "absent|other|timstof": 250,
+}
+PAIRED_SAMPLE_TARGETS = {
+    "present|other|timstof": 300,
+    "absent|other|timstof": 160,
 }
 DEFAULT_N = 100
 
@@ -50,13 +54,17 @@ def _allocate_capped(sizes: dict[str, int], target: int, max_ratio: float = MAX_
     for _ in range(target * 2):
         weights = {k: pos[k] / raw[k] for k in keys}
         hi_k = max(weights, key=weights.__getitem__)
-        donors = [k for k in keys if raw[k] > 1 and k != hi_k]
+        donors = [k for k in keys if raw[k] > 1 and k != hi_k and weights[k] < weights[hi_k]]
         if not donors:
             break
         lo_k = min(donors, key=lambda k: weights[k])
         if weights[hi_k] <= max_ratio * min(weights.values()):
             break
         if raw[hi_k] < pos[hi_k]:
+            new_hi = pos[hi_k] / (raw[hi_k] + 1)
+            new_lo = pos[lo_k] / (raw[lo_k] - 1)
+            if max(new_hi, new_lo) >= weights[hi_k]:
+                break
             raw[hi_k] += 1
             raw[lo_k] -= 1
         else:
@@ -109,10 +117,19 @@ def stage_panel(
     table = roster.load() if table is None else table
     rng = np.random.default_rng(seed)
     t = roster.judged(table).with_columns(roster.cell(roster.judged(table)))
+    public_mols = t.filter(pl.col("domain") != "timstof")["mol_id"].unique()
+    t = t.with_columns(paired=(pl.col("domain") == "timstof") & pl.col("mol_id").is_in(public_mols.implode()))
     parts = []
     for (cell,), g in sorted(t.partition_by("cell", as_dict=True).items()):
         if cell in FULL_CELLS:
             parts.append(g.with_columns(stratum=pl.lit("all"), design_weight=pl.lit(1.0)))
+        elif cell in PAIRED_SAMPLE_TARGETS:
+            g_paired = g.filter("paired")
+            g_unpaired = g.filter(~pl.col("paired"))
+            if g_paired.height:
+                parts.append(sample_cell_balanced(g_paired, PAIRED_SAMPLE_TARGETS[cell], rng, stratum_col="fold", max_weight_ratio=max_weight_ratio).with_columns(stratum=pl.format("paired|{}", "stratum")))
+            if g_unpaired.height:
+                parts.append(sample_cell_balanced(g_unpaired, SAMPLED_CELLS[cell], rng, stratum_col="fold", max_weight_ratio=max_weight_ratio).with_columns(stratum=pl.format("unpaired|{}", "stratum")))
         else:
             parts.append(sample_cell_balanced(g, SAMPLED_CELLS.get(cell, DEFAULT_N), rng, stratum_col="fold", max_weight_ratio=max_weight_ratio))
     staged = pl.concat(parts, how="diagonal_relaxed").sort("bag")
@@ -155,10 +172,10 @@ def stage_panel(
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
         staged.drop("scans", "all_scans", "neutrals", strict=False).write_parquet(out_dir / "staged_bags.parquet")
-        labelled = panel.removal(staged, table)
+        labelled = panel.removal(staged, table).sort("bag")
         assert labelled["bag"].to_list() == staged["bag"].to_list()
         full = labelled.join(staged.select("bag", "cell", "batch", "mol_id", "molecule_id", "design_weight"), on="bag", how="left", maintain_order="left")
-        union = panel.batch_union(labelled, staged["batch"])
+        union = panel.batch_union(labelled, full["batch"])
         check = panel.verify(full, union, table)
         summary["store_check"] = check
         full.write_parquet(out_dir / "removal.parquet")
