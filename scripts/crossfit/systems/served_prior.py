@@ -37,7 +37,7 @@ def tree(arm: str, batch: int, removal: pl.DataFrame) -> Path:
 
 
 def run(root: Path, batch: int, threads: int) -> None:
-    env = os.environ | {"PYTHONPATH": str(root / "src"), "POLARS_MAX_THREADS": str(threads)}
+    env = os.environ | {"PYTHONPATH": str(root / "src"), "PYTHONDONTWRITEBYTECODE": "1", "POLARS_MAX_THREADS": str(threads)}
     staged = STAGED / f"batch{batch:02d}"
     if not (root / "data/test/queries.parquet").exists():
         subprocess.run([sys.executable, "-m", "casmi.data.test_set", "--src", str(staged / "test.parquet"), "--out", str(root / "data/test")], env=env, check=True)
