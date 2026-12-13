@@ -127,6 +127,7 @@ def conditional(frame: pl.DataFrame, base: str, fold: dict[int, int], scope: str
 
 def judge_forward(arm: component.Component, scores: pl.DataFrame, base: dict[str, pl.DataFrame] | None = None, lists_path: Path = LISTS,
                   table: pl.DataFrame | None = None, draws: int = 2000) -> dict:
+    component.check_generation(arm, require=not arm.exposed)
     table = roster.load() if table is None else table
     assert scores.select("bag", "row").is_unique().all()
     frame = pl.read_parquet(lists_path).join(scores.select("bag", "row", pl.col("score").cast(pl.Float64)), on=["bag", "row"], how="left")
@@ -240,7 +241,7 @@ def main() -> None:
                           "formula_null": int(got["formula"].is_null().sum()), "smiles_null": int(got["smiles"].is_null().sum())}))
         return
     frame = pl.read_parquet(LISTS)
-    nothing = component.Component("control", "forward", np.zeros(len(folds.load()), bool))
+    nothing = component.Component("control", "forward", np.zeros(len(folds.load()), bool), fold_generation=folds.generation())
     oracle = oracle_scores(frame, table)
     runs = {"random": random_scores(frame), "oracle": oracle, "oracle_permuted": permuted_scores(oracle)}
     out = {name: judge_forward(nothing, s, table=table, draws=args.draws) for name, s in runs.items()}

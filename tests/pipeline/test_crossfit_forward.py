@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import numpy as np
 import polars as pl
+import pytest
 
-from casmi.pipeline.crossfit import forward
+from casmi.pipeline.crossfit import component, folds, forward
 
 
 def frame() -> pl.DataFrame:
@@ -38,3 +40,13 @@ def test_permuted_control_keeps_each_list_and_its_scores() -> None:
     got = forward.permuted_scores(scores)
     assert got.select("bag", "row").equals(scores.select("bag", "row"))
     assert got.group_by("bag").agg(pl.col("score").sort()).sort("bag").equals(scores.group_by("bag").agg(pl.col("score").sort()).sort("bag"))
+
+
+def test_judge_forward_refuses_another_fold_generation() -> None:
+    trained = np.zeros(4, dtype=bool)
+    scores = pl.DataFrame({"bag": [0], "row": [0], "score": [0.0]})
+    stale = component.Component("stale", "forward", trained, exposed=True, fold_generation="not-" + folds.generation())
+    with pytest.raises(component.FoldGenerationMismatch):
+        forward.judge_forward(stale, scores)
+    with pytest.raises(component.FoldGenerationMismatch):
+        forward.judge_forward(component.Component("untagged", "forward", trained), scores)
