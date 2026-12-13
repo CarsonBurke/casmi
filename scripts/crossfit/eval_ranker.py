@@ -61,7 +61,7 @@ def _summarize_1d(arr: np.ndarray) -> list[float]:
 
 def _summarize_paired(raw: dict, order: tuple[str, ...] | None = None) -> dict[str, dict]:
     cells = raw["cells"]
-    keys = [k for k in order if k in cells] + [k for k in sorted(cells) if order is None or k not in order]
+    keys = [k for k in (order or ()) if k in cells] + [k for k in sorted(cells) if order is None or k not in order]
     out: dict[str, dict] = {}
     for c in keys:
         info = cells[c]
