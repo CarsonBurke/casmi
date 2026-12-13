@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import json
+import multiprocessing as mp
+import time
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+import polars as pl
+import torch
+
+from casmi.core.chem import metric_key
+from casmi.pipeline.crossfit import ROOT, analog_edits, analog_score, panel
+
+ANALOG_DIR = panel.RUNS / "analog_s2"
+
+
+def _gen_worker(
+    args: tuple[str, str, float, list[tuple[str, str, float, float, int, int]]],
+) -> tuple[str, list[tuple[str, str, str, str, float, int, int]]]:
+    mid, _, q_nm, seeds = args
+    if not np.isfinite(q_nm) or not seeds:
+        return mid, []
+    tol = max(0.015, 15e-6 * max(abs(q_nm), 200.0))
+    smi_best: dict[str, tuple[str, str, float, int, int]] = {}
+    for rk, smi, ref_nm, sim_j, nu, ns in seeds:
+        dm = q_nm - ref_nm
+        for e in analog_edits.ALL_EDITS:
+            if abs(e.mass - dm) > tol:
+                continue
+            if e.kind == "move" and len(smi) > 120:
+                continue
+            gen_set = analog_edits.apply_extended_edit(smi, e)
+            if e.kind == "move" and len(gen_set) > 48:
+                gen_set = sorted(gen_set)[:48]
+            for gen_smi in gen_set:
+                prev = smi_best.get(gen_smi)
+                if prev is None or sim_j > prev[2]:
+                    smi_best[gen_smi] = (rk, e.name, sim_j, nu, ns)
+    items = sorted(smi_best.items(), key=lambda kv: -kv[1][2])[:400]
+    cands: dict[str, tuple[str, str, str, float, int, int]] = {}
+    for gen_smi, (rk, ename, sim_j, nu, ns) in items:
+        mk = metric_key(gen_smi)
+        if not mk:
+            continue
+        k = mk.decode() if isinstance(mk, bytes) else str(mk)
+        prev = cands.get(k)
+        if prev is None or sim_j > prev[3]:
+            cands[k] = (gen_smi, rk, ename, sim_j, nu, ns)
+    return mid, [(k, v[0], v[1], v[2], v[3], v[4], v[5]) for k, v in cands.items()]
+
+
+def main() -> None:
+    t0 = time.time()
+    ann = pl.read_parquet(panel.PANEL / "annotated_cal.parquet")
+    bags = pl.read_parquet(panel.PANEL / "staged_bags.parquet", columns=["molecule_id", "query_mass"])
+    ann = ann.join(bags, on="molecule_id", how="left")
+    absent = ann.filter(pl.col("class") == 3)
+
+    struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "smiles"])
+    ref_smi = dict(zip(struct["key"].to_list(), struct["smiles"].to_list(), strict=True))
+
+    abs_mids = absent["molecule_id"].to_list()
+    df_all = pl.read_parquet(ANALOG_DIR / "analog_neighbors_all.parquet").filter(
+        (pl.col("rank") < 32) & pl.col("molecule_id").is_in(abs_mids)
+    )
+    nb: dict[str, list[dict]] = {}
+    for r in df_all.sort(["molecule_id", "rank"]).iter_rows(named=True):
+        nb.setdefault(r["molecule_id"], []).append(r)
+
+    tasks = []
+    for row in absent.iter_rows(named=True):
+        mid = row["molecule_id"]
+        truth = row["key"]
+        qm = float(row["query_mass"]) if row["query_mass"] is not None else float("nan")
+        seeds = []
+        if np.isfinite(qm):
+            for r in nb.get(mid, []):
+                if r["sim_joint"] < 0.10:
+                    continue
+                sm = ref_smi.get(r["ref_key"])
+                if sm:
+                    seeds.append((r["ref_key"], sm, float(r["ref_nm"]), float(r["sim_joint"]), int(r["n_unshifted"]), int(r["n_shifted"])))
+        tasks.append((mid, truth, qm, seeds))
+
+    ctx = mp.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=12, mp_context=ctx) as ex:
+        gen_map = dict(ex.map(_gen_worker, tasks))
+
+    all_smis = sorted({s for lst in gen_map.values() for _, s, _, _, _, _, _ in lst} | {ref_smi[r["ref_key"]] for lst in nb.values() for r in lst if r["ref_key"] in ref_smi})
+    s2i = {s: i for i, s in enumerate(all_smis)}
+    packed, forms, _ = analog_score.compute_multi_fp(all_smis, workers=12)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    out_rows: list[dict] = []
+    edit_counts: dict[str, Counter] = {"c3_np": Counter(), "c3_other_tims": Counter(), "c3_other_pub": Counter()}
+    stats: dict[str, list[tuple[int, float, int, int]]] = {"c3_np": [], "c3_np_f0": [], "c3_other_tims": [], "c3_other_tims_f0": [], "c3_other_pub": []}
+    same_parent_leaks = 0
+
+    for row in absent.iter_rows(named=True):
+        mid = row["molecule_id"]
+        truth = row["key"]
+        kind = row["kind"]
+        tims = bool(row["tims"])
+        fold = int(row["fold"])
+        lst = gen_map.get(mid, [])
+        iks = [x[0] for x in lst]
+        hit_rec = next((x for x in lst if x[0] == truth), None)
+        if hit_rec is not None and hit_rec[2] == truth:
+            same_parent_leaks += 1
+
+        rr = 0.0
+        if lst:
+            rlist = nb.get(mid, [])
+            r_valid = [(j, s2i[ref_smi[r["ref_key"]]]) for j, r in enumerate(rlist) if r["ref_key"] in ref_smi and ref_smi[r["ref_key"]] in s2i]
+            p_sim = np.array([x[4] for x in lst], dtype=np.float32)
+            prop = np.zeros(len(lst), dtype=np.float32)
+            if r_valid:
+                ri = np.array([x[1] for x in r_valid], dtype=np.int64)
+                ci = np.array([s2i[x[1]] for x in lst], dtype=np.int64)
+                t_m2, t_multi = analog_score.multi_fp_tanimoto(packed[ci], packed[ri], device=dev)
+                f_cons = analog_score.formula_consistency_matrix(forms[ci], forms[ri])
+                r_sub = [rlist[x[0]] for x in r_valid]
+                sc_d = analog_score.neighbor_propagation_scores(
+                    t_m2,
+                    t_multi,
+                    f_cons,
+                    iks,
+                    [r["ref_key"] for r in r_sub],
+                    np.array([r["sim_joint"] for r in r_sub], dtype=np.float32),
+                    np.array([r["sim_unshifted"] for r in r_sub], dtype=np.float32),
+                    np.array([r["sim_shifted"] for r in r_sub], dtype=np.float32),
+                    np.array([r["n_unshifted"] for r in r_sub], dtype=np.int16),
+                    np.array([r["n_shifted"] for r in r_sub], dtype=np.int16),
+                    np.array([r["is_plausible_edit"] for r in r_sub], dtype=np.bool_),
+                    np.array([r["n_spec_hits"] for r in r_sub], dtype=np.int32),
+                )
+                prop = sc_d["joint_chem"]
+            sc = prop + 0.5 * p_sim
+            ord_g = np.argsort(-sc)[:25]
+            ranked = [iks[i] for i in ord_g.tolist()]
+            rr = next((1.0 / (i + 1) for i, k in enumerate(ranked) if k == truth), 0.0)
+            for r_i, idx_i in enumerate(ord_g.tolist()):
+                k_i, smi_i, rk_i, en_i, ps_i, nu_i, ns_i = lst[idx_i]
+                out_rows.append({
+                    "molecule_id": mid,
+                    "rank": r_i,
+                    "key": k_i,
+                    "smiles": smi_i,
+                    "parent_key": rk_i,
+                    "edit_name": en_i,
+                    "parent_sim": float(ps_i),
+                    "prop_score": float(prop[idx_i]),
+                    "score": float(sc[idx_i]),
+                    "n_unshifted": int(nu_i),
+                    "n_shifted": int(ns_i),
+                })
+
+        is_hit = 1 if hit_rec is not None else 0
+        rec_t = (is_hit, rr, len(lst), 1 if rr >= 1.0 else 0)
+        if kind == "np":
+            stats["c3_np"].append(rec_t)
+            if fold == 0:
+                stats["c3_np_f0"].append(rec_t)
+            if hit_rec is not None:
+                edit_counts["c3_np"][hit_rec[3]] += 1
+        elif tims:
+            stats["c3_other_tims"].append(rec_t)
+            if fold == 0:
+                stats["c3_other_tims_f0"].append(rec_t)
+            if hit_rec is not None:
+                edit_counts["c3_other_tims"][hit_rec[3]] += 1
+        else:
+            stats["c3_other_pub"].append(rec_t)
+            if hit_rec is not None:
+                edit_counts["c3_other_pub"][hit_rec[3]] += 1
+
+    pl.DataFrame(out_rows).write_parquet(ANALOG_DIR / "c3_analog_ext1edit_all.parquet")
+    summary = {"same_parent_leaks": same_parent_leaks, "elapsed_s": round(time.time() - t0, 1), "slices": {}, "edit_breakdown": {k: dict(v.most_common()) for k, v in edit_counts.items()}}
+    for k, vals in stats.items():
+        if not vals:
+            continue
+        arr = np.asarray(vals, dtype=np.float64)
+        summary["slices"][k] = {
+            "n": len(vals),
+            "reached": f"{int(arr[:, 0].sum())}/{len(vals)} ({arr[:, 0].mean():.4f})",
+            "rr25": round(float(arr[:, 1].mean()), 4),
+            "top1": round(float(arr[:, 3].mean()), 4),
+            "top5": round(float((arr[:, 1] >= 0.2).mean()), 4),
+            "med_cands": float(np.median(arr[:, 2])),
+        }
+    (ANALOG_DIR / "c3_all_absent_ext_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(json.dumps(summary, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()

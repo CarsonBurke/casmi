@@ -1,0 +1,337 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from rdkit import Chem, RDLogger
+
+from casmi.core.chem import MONOISOTOPIC
+from casmi.models.generate import edits as gen_edits
+
+RDLogger.DisableLog("rdApp.*")
+
+
+@dataclass(frozen=True)
+class ExtendedEdit:
+    name: str
+    mass: float
+    kind: str
+
+
+def _fmass(counts: dict[str, int]) -> float:
+    return float(sum(MONOISOTOPIC[k] * v for k, v in counts.items()))
+
+
+EXTRA_GROUPS: tuple[gen_edits.Group, ...] = (
+    gen_edits.Group("fluoro", "F", frozenset({"C"}), "F"),
+    gen_edits.Group("chloro", "Cl", frozenset({"C"}), "Cl"),
+    gen_edits.Group("bromo", "Br", frozenset({"C"}), "Br"),
+    gen_edits.Group("amino", "N", frozenset({"C"}), "NH"),
+    gen_edits.Group("ethyl", "CC", frozenset({"C", "N", "O"}), "C2H4"),
+    gen_edits.Group("formyl", "C=O", frozenset({"C", "N", "O"}), "CO"),
+    gen_edits.Group("carboxyl", "C(=O)O", frozenset({"C"}), "CO2"),
+    gen_edits.Group("cyano", "C#N", frozenset({"C"}), "CN"),
+    gen_edits.Group("hydroxymethyl", "CO", frozenset({"C"}), "CH2O"),
+    gen_edits.Group("trifluoromethyl", "C(F)(F)F", frozenset({"C"}), "CF3"),
+)
+
+_EXTRA_GROUP_MASS: dict[str, float] = {
+    "fluoro": _fmass({"F": 1, "H": -1}),
+    "chloro": _fmass({"Cl": 1, "H": -1}),
+    "bromo": _fmass({"Br": 1, "H": -1}),
+    "amino": _fmass({"N": 1, "H": 1}),
+    "ethyl": _fmass({"C": 2, "H": 4}),
+    "formyl": _fmass({"C": 1, "O": 1}),
+    "carboxyl": _fmass({"C": 1, "O": 2}),
+    "cyano": _fmass({"C": 1, "N": 1, "H": -1}),
+    "hydroxymethyl": _fmass({"C": 1, "H": 2, "O": 1}),
+    "trifluoromethyl": _fmass({"C": 1, "F": 3, "H": -1}),
+}
+
+_EXTRA_GROUP_MAP = {g.name: g for g in EXTRA_GROUPS}
+_EXTRA_PATTERNS = {g.name: Chem.MolFromSmiles(g.smiles) for g in EXTRA_GROUPS}
+
+_SPECIAL_MASSES: tuple[tuple[str, float, str], ...] = (
+    ("swap:O_to_NH", _fmass({"N": 1, "H": 1, "O": -1}), "swap"),
+    ("swap:NH_to_O", _fmass({"O": 1, "N": -1, "H": -1}), "swap"),
+    ("swap:CH_to_N", _fmass({"N": 1, "C": -1, "H": -1}), "swap"),
+    ("swap:N_to_CH", _fmass({"C": 1, "H": 1, "N": -1}), "swap"),
+    ("swap:F_to_Cl", _fmass({"Cl": 1, "F": -1}), "swap"),
+    ("swap:Cl_to_F", _fmass({"F": 1, "Cl": -1}), "swap"),
+    ("swap:CH2_to_O", _fmass({"O": 1, "C": -1, "H": -2}), "swap"),
+    ("swap:O_to_CH2", _fmass({"C": 1, "H": 2, "O": -1}), "swap"),
+    ("oxo:CH2_to_CO", _fmass({"O": 1, "H": -2}), "oxo"),
+    ("oxo:CO_to_CH2", _fmass({"H": 2, "O": -1}), "oxo"),
+    ("hyd:add_H2O", _fmass({"H": 2, "O": 1}), "hyd"),
+    ("hyd:rem_H2O", _fmass({"H": -2, "O": -1}), "hyd"),
+    ("move:ring_N", 0.0, "move"),
+    ("move:fluoro", 0.0, "move"),
+    ("move:chloro", 0.0, "move"),
+    ("move:amino", 0.0, "move"),
+)
+
+
+def _sanitized(rw: Chem.RWMol) -> str | None:
+    m = rw.GetMol()
+    try:
+        Chem.SanitizeMol(m)
+    except (Chem.rdchem.MolSanitizeException, ValueError, RuntimeError):
+        return None
+    return Chem.MolToSmiles(m)
+
+
+def _attach_extra(mol: Chem.Mol, g: gen_edits.Group) -> set[str]:
+    frag = _EXTRA_PATTERNS[g.name]
+    out: set[str] = set()
+    for a in mol.GetAtoms():
+        if a.GetSymbol() not in g.hosts or a.GetTotalNumHs() == 0 or a.GetFormalCharge() != 0:
+            continue
+        rw = Chem.RWMol(Chem.CombineMols(mol, frag))
+        rw.AddBond(a.GetIdx(), mol.GetNumAtoms(), Chem.BondType.SINGLE)
+        s = _sanitized(rw)
+        if s:
+            out.add(s)
+    return out
+
+
+def _detach_extra(mol: Chem.Mol, g: gen_edits.Group) -> set[str]:
+    pat = _EXTRA_PATTERNS[g.name]
+    out: set[str] = set()
+    for match in mol.GetSubstructMatches(pat):
+        mset = set(match)
+        external = [(i, n.GetIdx()) for i in match for n in mol.GetAtomWithIdx(i).GetNeighbors() if n.GetIdx() not in mset]
+        if len(external) != 1 or external[0][0] != match[0]:
+            continue
+        host = mol.GetAtomWithIdx(external[0][1])
+        if host.GetSymbol() not in g.hosts:
+            continue
+        if mol.GetBondBetweenAtoms(*external[0]).GetBondType() != Chem.BondType.SINGLE:
+            continue
+        rw = Chem.RWMol(mol)
+        for idx in sorted(mset, reverse=True):
+            rw.RemoveAtom(idx)
+        s = _sanitized(rw)
+        if s:
+            out.add(s)
+    return out
+
+
+def _apply_swap(mol: Chem.Mol, name: str) -> set[str]:
+    out: set[str] = set()
+    if name == "swap:O_to_NH":
+        for a in mol.GetAtoms():
+            if a.GetSymbol() == "O" and a.GetFormalCharge() == 0 and all(b.GetBondType() == Chem.BondType.SINGLE for b in a.GetBonds()):
+                rw = Chem.RWMol(mol)
+                rw.GetAtomWithIdx(a.GetIdx()).SetAtomicNum(7)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    elif name == "swap:NH_to_O":
+        for a in mol.GetAtoms():
+            if a.GetSymbol() == "N" and a.GetFormalCharge() == 0 and a.GetTotalNumHs() >= 1 and all(b.GetBondType() == Chem.BondType.SINGLE for b in a.GetBonds()):
+                rw = Chem.RWMol(mol)
+                na = rw.GetAtomWithIdx(a.GetIdx())
+                na.SetAtomicNum(8)
+                na.SetNumExplicitHs(max(a.GetTotalNumHs() - 1, 0))
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    elif name == "swap:CH_to_N":
+        for a in mol.GetAtoms():
+            if a.GetSymbol() == "C" and a.GetIsAromatic() and a.GetTotalNumHs() == 1 and a.GetFormalCharge() == 0:
+                rw = Chem.RWMol(mol)
+                na = rw.GetAtomWithIdx(a.GetIdx())
+                na.SetAtomicNum(7)
+                na.SetNumExplicitHs(0)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    elif name == "swap:N_to_CH":
+        for a in mol.GetAtoms():
+            if a.GetSymbol() == "N" and a.GetIsAromatic() and a.GetTotalNumHs() == 0 and a.GetFormalCharge() == 0 and a.GetDegree() == 2:
+                rw = Chem.RWMol(mol)
+                na = rw.GetAtomWithIdx(a.GetIdx())
+                na.SetAtomicNum(6)
+                na.SetNumExplicitHs(1)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    elif name == "swap:F_to_Cl":
+        for a in mol.GetAtoms():
+            if a.GetSymbol() == "F" and a.GetDegree() == 1:
+                rw = Chem.RWMol(mol)
+                rw.GetAtomWithIdx(a.GetIdx()).SetAtomicNum(17)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    elif name == "swap:Cl_to_F":
+        for a in mol.GetAtoms():
+            if a.GetSymbol() == "Cl" and a.GetDegree() == 1:
+                rw = Chem.RWMol(mol)
+                rw.GetAtomWithIdx(a.GetIdx()).SetAtomicNum(9)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    elif name == "swap:CH2_to_O":
+        for a in mol.GetAtoms():
+            if a.GetSymbol() == "C" and not a.GetIsAromatic() and a.GetDegree() == 2 and a.GetTotalNumHs() == 2 and a.GetFormalCharge() == 0:
+                rw = Chem.RWMol(mol)
+                na = rw.GetAtomWithIdx(a.GetIdx())
+                na.SetAtomicNum(8)
+                na.SetNumExplicitHs(0)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    elif name == "swap:O_to_CH2":
+        for a in mol.GetAtoms():
+            if a.GetSymbol() == "O" and not a.GetIsAromatic() and a.GetDegree() == 2 and a.GetFormalCharge() == 0:
+                rw = Chem.RWMol(mol)
+                na = rw.GetAtomWithIdx(a.GetIdx())
+                na.SetAtomicNum(6)
+                na.SetNumExplicitHs(2)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    return out
+
+
+def _apply_oxo_hyd(mol: Chem.Mol, name: str) -> set[str]:
+    out: set[str] = set()
+    if name == "oxo:CH2_to_CO":
+        for a in mol.GetAtoms():
+            if a.GetSymbol() == "C" and not a.GetIsAromatic() and a.GetTotalNumHs() >= 2 and a.GetFormalCharge() == 0:
+                rw = Chem.RWMol(mol)
+                o_idx = rw.AddAtom(Chem.Atom(8))
+                rw.AddBond(a.GetIdx(), o_idx, Chem.BondType.DOUBLE)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    elif name == "oxo:CO_to_CH2":
+        for b in mol.GetBonds():
+            if b.GetBondType() != Chem.BondType.DOUBLE:
+                continue
+            a1, a2 = b.GetBeginAtom(), b.GetEndAtom()
+            if a1.GetSymbol() == "C" and a2.GetSymbol() == "O" and a2.GetDegree() == 1:
+                o_idx = a2.GetIdx()
+            elif a2.GetSymbol() == "C" and a1.GetSymbol() == "O" and a1.GetDegree() == 1:
+                o_idx = a1.GetIdx()
+            else:
+                continue
+            rw = Chem.RWMol(mol)
+            rw.RemoveAtom(o_idx)
+            s = _sanitized(rw)
+            if s:
+                out.add(s)
+    elif name == "hyd:add_H2O":
+        for b in mol.GetBonds():
+            if b.GetBondType() != Chem.BondType.DOUBLE or b.GetIsAromatic():
+                continue
+            a1, a2 = b.GetBeginAtom(), b.GetEndAtom()
+            if a1.GetSymbol() != "C" or a2.GetSymbol() != "C":
+                continue
+            for host in (a1.GetIdx(), a2.GetIdx()):
+                rw = Chem.RWMol(mol)
+                rw.GetBondWithIdx(b.GetIdx()).SetBondType(Chem.BondType.SINGLE)
+                o_idx = rw.AddAtom(Chem.Atom(8))
+                rw.AddBond(host, o_idx, Chem.BondType.SINGLE)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    elif name == "hyd:rem_H2O":
+        for a in mol.GetAtoms():
+            if a.GetSymbol() != "O" or a.GetDegree() != 1 or a.GetTotalNumHs() != 1:
+                continue
+            c1 = a.GetNeighbors()[0]
+            if c1.GetSymbol() != "C" or c1.GetIsAromatic():
+                continue
+            for b in c1.GetBonds():
+                if b.GetBondType() != Chem.BondType.SINGLE:
+                    continue
+                c2 = b.GetOtherAtom(c1)
+                if c2.GetIdx() == a.GetIdx() or c2.GetSymbol() != "C" or c2.GetIsAromatic() or c2.GetTotalNumHs() < 1:
+                    continue
+                rw = Chem.RWMol(mol)
+                rw.GetBondBetweenAtoms(c1.GetIdx(), c2.GetIdx()).SetBondType(Chem.BondType.DOUBLE)
+                rw.RemoveAtom(a.GetIdx())
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    return out
+
+
+def _apply_move_ring_n(mol: Chem.Mol) -> set[str]:
+    out: set[str] = set()
+    ri = mol.GetRingInfo()
+    for ring in ri.AtomRings():
+        if len(ring) not in (5, 6):
+            continue
+        ns = [i for i in ring if mol.GetAtomWithIdx(i).GetSymbol() == "N" and mol.GetAtomWithIdx(i).GetIsAromatic() and mol.GetAtomWithIdx(i).GetTotalNumHs() == 0 and mol.GetAtomWithIdx(i).GetDegree() == 2]
+        cs = [i for i in ring if mol.GetAtomWithIdx(i).GetSymbol() == "C" and mol.GetAtomWithIdx(i).GetIsAromatic() and mol.GetAtomWithIdx(i).GetTotalNumHs() == 1]
+        for ni in ns:
+            for ci in cs:
+                rw = Chem.RWMol(mol)
+                an = rw.GetAtomWithIdx(ni)
+                ac = rw.GetAtomWithIdx(ci)
+                an.SetAtomicNum(6)
+                an.SetNumExplicitHs(1)
+                ac.SetAtomicNum(7)
+                ac.SetNumExplicitHs(0)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+        nh_s = [i for i in ring if mol.GetAtomWithIdx(i).GetSymbol() == "N" and mol.GetAtomWithIdx(i).GetIsAromatic() and mol.GetAtomWithIdx(i).GetTotalNumHs() == 1]
+        for ni in nh_s:
+            for ci in cs:
+                rw = Chem.RWMol(mol)
+                an = rw.GetAtomWithIdx(ni)
+                ac = rw.GetAtomWithIdx(ci)
+                an.SetAtomicNum(6)
+                an.SetNumExplicitHs(1)
+                ac.SetAtomicNum(7)
+                ac.SetNumExplicitHs(1)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    return out
+
+
+ALL_EDITS: tuple[ExtendedEdit, ...] = (
+    *(ExtendedEdit(e.name, float(e.mass), e.kind) for e in gen_edits.EDITS),
+    *(ExtendedEdit(f"attach:{g.name}", _EXTRA_GROUP_MASS[g.name], "attach") for g in EXTRA_GROUPS),
+    *(ExtendedEdit(f"detach:{g.name}", -_EXTRA_GROUP_MASS[g.name], "detach") for g in EXTRA_GROUPS),
+    *(ExtendedEdit(name, mass, kind) for name, mass, kind in _SPECIAL_MASSES),
+)
+
+_BASE_EDIT_MAP = {e.name: e for e in gen_edits.EDITS}
+
+
+def apply_extended_edit(smiles: str, edit: ExtendedEdit) -> set[str]:
+    if edit.name in _BASE_EDIT_MAP:
+        return gen_edits.apply_edit(smiles, _BASE_EDIT_MAP[edit.name])
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return set()
+    orig = Chem.MolToSmiles(mol)
+    if edit.kind == "attach":
+        target = edit.name.split(":", 1)[1]
+        out = _attach_extra(mol, _EXTRA_GROUP_MAP[target])
+    elif edit.kind == "detach":
+        target = edit.name.split(":", 1)[1]
+        out = _detach_extra(mol, _EXTRA_GROUP_MAP[target])
+    elif edit.kind == "swap":
+        out = _apply_swap(mol, edit.name)
+    elif edit.kind in ("oxo", "hyd"):
+        out = _apply_oxo_hyd(mol, edit.name)
+    elif edit.name == "move:ring_N":
+        out = _apply_move_ring_n(mol)
+    elif edit.kind == "move":
+        target = edit.name.split(":", 1)[1]
+        g = _EXTRA_GROUP_MAP[target]
+        out = set()
+        for stripped_s in _detach_extra(mol, g):
+            sm = Chem.MolFromSmiles(stripped_s)
+            if sm is not None:
+                out.update(_attach_extra(sm, g))
+    else:
+        out = set()
+    out.discard(orig)
+    return out
