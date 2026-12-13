@@ -182,7 +182,8 @@ def main() -> None:
         print(batch, len(peaks), flush=True)
     OUT.mkdir(parents=True, exist_ok=True)
     for arm in args.arms:
-        pl.concat(parts[arm]).write_parquet(OUT / f"{arm}{'_hidden' if args.hidden else ''}{args.tag}.parquet")
+        if parts[arm]:
+            pl.concat(parts[arm]).write_parquet(OUT / f"{arm}{'_hidden' if args.hidden else ''}{args.tag}.parquet")
 
 
 if __name__ == "__main__":

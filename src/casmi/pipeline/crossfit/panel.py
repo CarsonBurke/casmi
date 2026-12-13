@@ -42,7 +42,10 @@ def bags(table: pl.DataFrame | None = None) -> pl.DataFrame:
     if not all(now[c].equals(staged[c]) for c in ("bag", "mol_id", "domain", "key")):
         raise StalePanel(f"{PANEL.name} bag ids do not index the active roster")
     labels = pl.read_parquet(PANEL / "removal.parquet", columns=["bag", "class"])
-    return staged.with_columns(now["cluster"], now["fold"], now["buffer"]).join(labels, on="bag", validate="1:1")
+    out = staged.with_columns(now["cluster"], now["fold"], now["buffer"]).join(labels, on="bag", validate="1:1")
+    if out.height != staged.height:
+        raise StalePanel(f"{PANEL.name}: {staged.height - out.height} staged bags have no removal row")
+    return out
 
 
 def removed(batch: int, arm: str) -> np.ndarray:
@@ -77,6 +80,7 @@ def stage_queries(out: Path = QUERIES, table: pl.DataFrame | None = None) -> dic
         base += n
     spectra = pl.concat(got).join(rows, on="spec_id", validate="1:m").with_columns(
         spectrum_id=pl.col("spec_id").map_elements(lambda s: "s_" + hashlib.sha256(salt + int(s).to_bytes(8, "little")).hexdigest()[:10], return_dtype=pl.String))
+    assert spectra.height == rows.height, f"{rows.height - spectra.height} query rows were not read from the training file"
     keys = molecule_keys()
     own = spectra.select("bag", "inchikey14").unique().join(b.select("bag", "mol_id"), on="bag").join(keys, left_on=["mol_id", "inchikey14"], right_on=["mol_id", "k"], how="anti")
     assert own.is_empty(), f"{own.height} query spectra carry a key that is not their bag's molecule"

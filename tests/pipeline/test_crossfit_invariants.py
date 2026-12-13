@@ -163,6 +163,7 @@ def test_folds_s2_balance_metadata_and_single_library_bags(table, relations):
     sample = t.sample(min(2000, t.height), seed=0)
     exp = sample.select("bag", "source", "all_scans").explode("all_scans").rename({"all_scans": "scan"}).join(store_meta, on="scan")
     assert (exp["lib"] == exp["source"]).all()
+    assert t.select(pl.col("libs").list.contains(pl.col("source"))).to_series().all()
 
 
 def test_cluster_bootstrap_se_not_anti_conservative_against_cut_edges(table, relations):
@@ -171,8 +172,13 @@ def test_cluster_bootstrap_se_not_anti_conservative_against_cut_edges(table, rel
     meta = json.loads((OUT / "folds.json").read_text())
     if meta.get("generation") != folds.GENERATION:
         pytest.skip("folds artefact is from an earlier generation")
-    rr_path = folds.ROOT / "runs/crossfit/heldout/rr/all/analog__class.parquet"
-    staged_path = folds.ROOT / "data/tmp/v13_crossfit_20261212/staged_bags.parquet"
+    s2_rr = folds.ROOT / "runs/crossfit/panel_s2/heldout/rr/all/analog__class.parquet"
+    s2_staged = OUT / "panel_s2/staged_bags.parquet"
+    if s2_rr.exists() and s2_staged.exists():
+        rr_path, staged_path = s2_rr, s2_staged
+    else:
+        rr_path = folds.ROOT / "runs/crossfit/heldout/rr/all/analog__class.parquet"
+        staged_path = folds.ROOT / "data/tmp/v13_crossfit_20261212/staged_bags.parquet"
     if not rr_path.exists() or not staged_path.exists():
         pytest.skip("heldout analog rr or staged bag map not available")
     staged = pl.read_parquet(staged_path, columns=["bag", "mol_id", "cell"])

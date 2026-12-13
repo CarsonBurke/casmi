@@ -215,7 +215,9 @@ def main() -> None:
             if target.exists() and target.stat().st_mtime >= max(p.stat().st_mtime for p in paths):
                 continue
             target.unlink(missing_ok=True)
-            wanted = panel_bags.filter(pl.col("batch").is_in(panel.arm_batches(arm))) if arm in panel.ARMS and panel.ARMS[arm] is not None else panel_bags
+            wanted = panel_bags.filter(pl.col("batch").is_in(panel.arm_batches(arm))) if panel.ARMS[arm] is not None else panel_bags
+            if wanted.is_empty():
+                continue
             write_rr(name, arm, read_issued(entry["issued"], paths), public, table, wanted, target)
     detail = {}
     for name in public:
