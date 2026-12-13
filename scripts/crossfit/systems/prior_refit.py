@@ -62,10 +62,12 @@ def score(features: np.ndarray, model: dict) -> np.ndarray:
     return ((features - model["mean"]) / model["spread"]) @ model["weight"]
 
 
-def removed_keys(b: pl.DataFrame) -> pl.DataFrame:
-    gone = pl.read_parquet(panel.PANEL / "removal.parquet", columns=["bag", panel.MOLECULE_ARMS["class"]]).rename({panel.MOLECULE_ARMS["class"]: "mol_id"}).explode(
+def withheld_rows(b: pl.DataFrame, cat, table: pl.DataFrame) -> pl.DataFrame:
+    gone = pl.read_parquet(panel.PANEL / "removal_by_batch.parquet", columns=["batch", panel.MOLECULE_ARMS["class"]]).rename({panel.MOLECULE_ARMS["class"]: "mol_id"}).explode(
         "mol_id", keep_nulls=False, empty_as_null=False)
-    return gone.join(b.select("bag"), on="bag", how="semi").join(panel.molecule_keys(), on="mol_id").select("bag", pl.col("k").alias("ik14")).unique()
+    keys = gone.join(table.select("mol_id", "key").unique(), on="mol_id").select("batch", "key").unique()
+    rows = cat.ext.with_row_index("row").select(pl.col("row").cast(pl.Int64) + cat.n, pl.col("metric_key").alias("key"))
+    return b.select("bag", "batch").join(keys, on="batch").join(rows, on="key").select("bag", "row").unique().with_columns(gone=pl.lit(True))
 
 
 def issue(frame: pl.DataFrame, column: str, workers: int) -> pl.DataFrame:
@@ -139,8 +141,9 @@ def main() -> None:
     systems = {"prior weights refit on the fit folds": ("refit", {k: component.Component(f"prior-refit-fold{k}", "forward", trained[k], fold_generation=generation) for k in range(FOLDS)}),
                "prior, served weights": ("fixed", {k: component.Component("prior-served-weights", "forward", nothing, fold_generation=generation) for k in range(FOLDS)}),
                "np-first, served weights": ("np_first", {k: component.Component("np-first-served-weights", "forward", nothing, fold_generation=generation) for k in range(FOLDS)})}
-    gone = removed_keys(b).with_columns(gone=pl.lit(True))
-    allowed = frame.filter(~pl.col("extra")).join(gone, on=["bag", "ik14"], how="left").filter(pl.col("gone").is_null() | (pl.col("row") < cat.n))
+    gone = withheld_rows(b, cat, table)
+    allowed = frame.filter(~pl.col("extra")).join(gone, on=["bag", "row"], how="left").filter(pl.col("gone").is_null()).drop("gone")
+    assert allowed.filter(pl.col("is_truth") & (pl.col("row") >= cat.n) & (pl.col("class") > 1)).is_empty(), "a truth outside the database survives the class removal"
     report = {"training": {"bags": len(bags), "negatives": args.negatives, "decay": args.decay, "features": names,
                            "folds": {str(k): {"fit_bags": int(folds.fit_mask(fold, buffer, (k,))[molecule].sum()), "trained_molecules": int(trained[k].sum()), "loss": m["loss"],
                                               "weight": m["weight"].tolist(), "mean": m["mean"].tolist(), "spread": m["spread"].tolist()} for k, m in models.items()}},
