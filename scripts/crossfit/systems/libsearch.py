@@ -81,8 +81,18 @@ def queries(batch: int, hidden: bool, staged: Path = STAGED) -> pl.DataFrame:
     return t.with_columns(neutral=pl.col("precursor_mz") - shift)
 
 
-def run(library: Library, peaks: dict[int, tuple[np.ndarray, np.ndarray]], batch: int, removed: np.ndarray, hidden: bool, staged: Path = STAGED) -> pl.DataFrame:
-    t = queries(batch, hidden, staged)
+def load_peaks(library: Library, t: pl.DataFrame) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    need = set()
+    for m in t["neutral"].drop_nulls().to_list():
+        need.update(library.rows_of(library.window(m)).tolist())
+    rows = np.array(sorted(need), np.int64)
+    got = (pl.scan_parquet(TRAIN).select("ms2_mzs", "ms2_normalized_intensities").with_row_index("row")
+           .filter(pl.col("row").is_in(rows)).collect())
+    return {r: (np.asarray(a, np.float32), np.asarray(b, np.float32))
+            for r, a, b in zip(got["row"].to_list(), got["ms2_mzs"].to_list(), got["ms2_normalized_intensities"].to_list(), strict=True)}
+
+
+def matches(library: Library, peaks: dict[int, tuple[np.ndarray, np.ndarray]], t: pl.DataFrame, removed: np.ndarray):
     ok = np.ones(len(library.structure), bool)
     ok[removed] = False
     count = np.bincount(library.structure[ok], minlength=len(library.mass))
@@ -124,7 +134,11 @@ def run(library: Library, peaks: dict[int, tuple[np.ndarray, np.ndarray]], batch
                        np.concatenate(its) if its else np.zeros(0, np.float32), off, TOL) if qs else np.zeros(0)
     best = (pl.DataFrame({"molecule_id": owner, "s": structure, "sim": sims}, schema={"molecule_id": pl.String, "s": pl.Int64, "sim": pl.Float64})
             .group_by("molecule_id", "s").agg(pl.col("sim").max()))
-    score = {(m, s): v for m, s, v in best.iter_rows()}
+    return listed, masses, {(m, s): v for m, s, v in best.iter_rows()}, count
+
+
+def run(library: Library, peaks: dict[int, tuple[np.ndarray, np.ndarray]], t: pl.DataFrame, removed: np.ndarray) -> pl.DataFrame:
+    listed, masses, score, count = matches(library, peaks, t, removed)
     has = np.flatnonzero(count[library.by_mass] > 0)
     out = []
     for mol, found in listed.items():
@@ -155,19 +169,12 @@ def main() -> None:
     column = {"served": None, "class": "remove_rows", "all": "remove_rows_all"}
     parts: dict[str, list[pl.DataFrame]] = {arm: [] for arm in args.arms}
     for batch in args.batches:
-        need = set()
-        for m in queries(batch, args.hidden, args.staged)["neutral"].drop_nulls().to_list():
-            need.update(library.rows_of(library.window(m)).tolist())
-        rows = np.array(sorted(need), np.int64)
-        got = (pl.scan_parquet(TRAIN).select("ms2_mzs", "ms2_normalized_intensities").with_row_index("row")
-               .filter(pl.col("row").is_in(rows)).collect())
-        peaks = {r: (np.asarray(a, np.float32), np.asarray(b, np.float32))
-                 for r, a, b in zip(got["row"].to_list(), got["ms2_mzs"].to_list(), got["ms2_normalized_intensities"].to_list(), strict=True)}
-        del got
+        t = queries(batch, args.hidden, args.staged)
+        peaks = load_peaks(library, t)
         for arm in args.arms:
             removed = np.zeros(0, np.int64) if column[arm] is None else np.asarray(removal.filter(pl.col("batch") == batch)[column[arm]][0], np.int64)
-            parts[arm].append(run(library, peaks, batch, removed, args.hidden, args.staged).with_columns(batch=pl.lit(batch)))
-        print(batch, len(rows), flush=True)
+            parts[arm].append(run(library, peaks, t, removed).with_columns(batch=pl.lit(batch)))
+        print(batch, len(peaks), flush=True)
     OUT.mkdir(parents=True, exist_ok=True)
     for arm in args.arms:
         pl.concat(parts[arm]).write_parquet(OUT / f"{arm}{'_hidden' if args.hidden else ''}{args.tag}.parquet")
