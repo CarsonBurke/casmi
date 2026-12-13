@@ -14,6 +14,7 @@ from casmi.pipeline.crossfit import OUT, ROOT, component, entropy, folds, lists,
 
 FORWARD = OUT / f"forward_{panel.PANEL.name}"
 LISTS = FORWARD / "lists.parquet"
+CONTROLS = FORWARD / "controls_per_bag.parquet"
 NEIGHBOURS = 10
 SCOPES = ("window", "formula", "neighbours")
 BETAS = (0.0, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 16.0)
@@ -100,6 +101,16 @@ def _measures(p: pl.DataFrame) -> pl.DataFrame:
 
 def _scope(name: str) -> pl.Expr:
     return {"window": pl.lit(True), "formula": pl.col("same_formula"), "neighbours": pl.col("neighbour")}[name]
+
+
+def per_bag(frame: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
+    scored = frame.join(scores.select("bag", "row", pl.col("score").cast(pl.Float64)), on=["bag", "row"], how="left")
+    return pl.concat([_measures(_places(scored, "score", _scope(s), s)) for s in SCOPES]).filter("covered").select("bag", "scope", "n", "rr", "top1", "percentile")
+
+
+def base_scores(frame: pl.DataFrame) -> dict[str, pl.DataFrame]:
+    return {"prior": frame.select("bag", "row", score=pl.col("prior").cast(pl.Float64)),
+            "np-first": frame.select("bag", "row", score=100.0 * pl.col("np_member") + pl.col("prior").cast(pl.Float64))}
 
 
 def _boot(value: np.ndarray, cluster: np.ndarray, draws: int, rng: np.random.Generator) -> list[float]:
@@ -258,6 +269,7 @@ def main() -> None:
     runs = {"random": random_scores(frame), "oracle": oracle, "oracle_permuted": permuted_scores(oracle)}
     out = {name: judge_forward(nothing, s, table=table, draws=args.draws) for name, s in runs.items()}
     (FORWARD / "controls.json").write_text(json.dumps(out, indent=1))
+    pl.concat([per_bag(frame, s).with_columns(system=pl.lit(name)) for name, s in (runs | base_scores(frame)).items()]).write_parquet(CONTROLS)
     for name, res in out.items():
         for row in res["cells"]:
             if row["scope"] in SCOPES and row["bags"] >= 150:

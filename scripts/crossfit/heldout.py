@@ -11,14 +11,9 @@ from scipy.optimize import linprog, nnls
 from casmi.core.chem import metric_keys
 from casmi.core.metric import MAX_RANK
 from casmi.pipeline.crossfit import ROOT, component, panel, roster
+from casmi.pipeline.crossfit.evaluate import HELD, MIN_CLUSTERS, MIN_ESS, bags, cells, summarise
 
-HELD = panel.RUNS / "heldout"
 NOISE = 0.035
-SEED = 20261212
-
-
-def bags(table: pl.DataFrame | None = None) -> pl.DataFrame:
-    return panel.bags(table).with_columns(kind=pl.col("cell").str.split("|").list.get(1).replace({"synth": "other"}))
 
 
 def issued_from_csv(paths: list[Path]) -> pl.DataFrame:
@@ -85,39 +80,6 @@ CLASS2_NP = ("split", "unpaired", "removed", "pooled")
 CLASS3_NP = ("measured", "zero", "as_class3_other")
 FITS = {"A": ("fitA",), "B": ("fitA", "fitB"), "own": ("own",), "A+analog": ("fitA", "analog")}
 SLACK = 0.01
-MIN_ESS = 50
-MIN_CLUSTERS = 30
-
-
-def cells(arm: pl.DataFrame, everything: pl.DataFrame | None, table: pl.DataFrame | None = None) -> pl.DataFrame:
-    b = bags(table)
-    tims = pl.col("domain") == "timstof"
-    label = pl.format("class{}|{}", "class", "kind")
-    one = b.join(arm, on="bag").with_columns(
-        cell3=pl.when(tims).then(label).when((pl.col("class") == 3) & (pl.col("kind") == "np")).then(pl.lit("class3|np")).otherwise(pl.format("{}|public", label)))
-    one = one.with_columns(cell3=pl.when(pl.col("population") == panel.NOT_PUBCHEM).then(pl.lit("np not in PubChem|public"))
-                           .when(pl.col("population") == panel.PAIRED_OTHER).then(pl.lit("class1 np molecule|public"))
-                           .when(pl.col("cell3") == "class2|np").then(pl.lit("class2|np|unpaired")).otherwise("cell3"))
-    if everything is not None:
-        two = b.filter((pl.col("class") == 1) & (pl.col("kind") == "np")).join(everything, on="bag").with_columns(cell3=pl.lit("class2|np|removed"), design_weight=pl.lit(1.0))
-        one = pl.concat([one, two.select(one.columns)])
-    return one
-
-
-def summarise(frame: pl.DataFrame, draws: int = 2000) -> dict:
-    rng = np.random.default_rng(SEED)
-    out = {}
-    pooled = frame.filter(pl.col("cell3").str.starts_with("class2|np|")).with_columns(cell3=pl.lit("class2|np|pooled"), design_weight=pl.lit(1.0))
-    for (cell,), g in pl.concat([frame, pooled]).group_by("cell3", maintain_order=True):
-        w, rr, cluster = g["design_weight"].to_numpy(), g["rr"].to_numpy(), g["cluster"].to_numpy()
-        ids, inverse = np.unique(cluster, return_inverse=True)
-        num, den = np.bincount(inverse, w * rr), np.bincount(inverse, w)
-        pick = rng.integers(0, len(ids), (draws, len(ids)))
-        boot = num[pick].sum(1) / den[pick].sum(1)
-        out[cell] = {"bags": g.height, "clusters": len(ids), "ess": float(w.sum() ** 2 / (w * w).sum()), "rr": float(num.sum() / den.sum()),
-                     "found": float((w * (rr > 0)).sum() / w.sum()),
-                     "lo": float(np.quantile(boot, 0.025)), "hi": float(np.quantile(boot, 0.975)), "se": float(boot.std())}
-    return out
 
 
 def layout(class2: str) -> tuple[str, ...]:
