@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 import pytest
 import torch
+from rdkit import Chem
+from rdkit.Chem import rdFingerprintGenerator
 
-from casmi.core.chem import morgan_fingerprints
+from casmi.core.chem import MORGAN_BITS, MORGAN_RADIUS, morgan_fingerprints
 from casmi.pipeline.crossfit import ROOT
 
 
@@ -554,3 +557,218 @@ def test_select_informative_peaks_ignores_invalid_clamps_and_is_permutation_inva
         intensity_frac=0.75,
     )
     assert np.array_equal(sel_zero_valid, np.arange(8, 16, dtype=np.int64))
+
+
+def test_parser_query_z_rank_args():
+    mod = _load_panel_builder()
+    ap = mod.build_parser()
+
+    args_def = ap.parse_args(["--mode", "v32", "--out-dir", "/tmp/out"])
+    assert args_def.query_z_rank_cache is None
+    assert args_def.require_query_z_rank is False
+    assert args_def.pack_query_z_rank_only is None
+
+    args_qzr = ap.parse_args(
+        [
+            "--pack-query-z-rank-only",
+            "/tmp/panel.parquet",
+            "--query-z-rank-cache",
+            "/tmp/c1.npz",
+            "--query-z-rank-cache",
+            "/tmp/c2.npz",
+            "--require-query-z-rank",
+        ]
+    )
+    assert args_qzr.pack_query_z_rank_only == Path("/tmp/panel.parquet")
+    assert args_qzr.query_z_rank_cache == [Path("/tmp/c1.npz"), Path("/tmp/c2.npz")]
+    assert args_qzr.require_query_z_rank is True
+
+
+def test_pack_query_z_rank_panel_stem_and_alignment(tmp_path: Path):
+    mod = _load_panel_builder()
+    rng = np.random.default_rng(1234)
+    z0 = rng.normal(size=MORGAN_BITS).astype(np.float32)
+    z1 = rng.normal(size=MORGAN_BITS).astype(np.float32)
+    z2 = rng.normal(size=MORGAN_BITS).astype(np.float32)
+
+    c0 = tmp_path / "cache_a.npz"
+    c1 = tmp_path / "cache_b.npz"
+    np.savez(c0, mol_ids=np.array([501, 502], dtype=np.int64), z_rank=np.stack([z0, z1], axis=0))
+    np.savez(c1, mol_ids=np.array([502, 503], dtype=np.int64), z_rank=np.stack([z1, z2], axis=0))
+
+    panel_dir = tmp_path / "run_panel"
+    panel_dir.mkdir()
+    panel_path = panel_dir / "panel.parquet"
+    pl.DataFrame(
+        {
+            "bag": [30, 30, 10, 10, 20],
+            "mol_id": [503, 503, 501, 501, 502],
+            "metric_key": ["K0", "K1", "K2", "K3", "K4"],
+        }
+    ).write_parquet(panel_path)
+
+    res = mod.pack_query_z_rank(panel_path, [c0, c1], require_all=True)
+    assert res["n_bags"] == 3
+    assert res["n_matched"] == 3
+    assert res["coverage"] == pytest.approx(1.0)
+    assert res["paths"] == {
+        "query_z_rank": str(panel_dir / "query_z_rank.npy"),
+        "query_z_rank_bag_ids": str(panel_dir / "query_z_rank_bag_ids.npy"),
+        "query_z_rank_valid": str(panel_dir / "query_z_rank_valid.npy"),
+    }
+
+    qzr = np.load(panel_dir / "query_z_rank.npy")
+    bids = np.load(panel_dir / "query_z_rank_bag_ids.npy")
+    valid = np.load(panel_dir / "query_z_rank_valid.npy")
+
+    assert qzr.shape == (3, MORGAN_BITS) and qzr.dtype == np.float32
+    assert bids.shape == (3,) and bids.dtype == np.int64
+    assert valid.shape == (3,) and valid.dtype == np.bool_
+    assert np.array_equal(bids, np.array([30, 10, 20], dtype=np.int64))
+    assert valid.tolist() == [True, True, True]
+    assert np.array_equal(qzr[0], z2)
+    assert np.array_equal(qzr[1], z0)
+    assert np.array_equal(qzr[2], z1)
+
+
+def test_pack_query_z_rank_alternate_stem_partial_and_fail_closed(tmp_path: Path):
+    mod = _load_panel_builder()
+    rng = np.random.default_rng(5678)
+    z0 = rng.normal(size=MORGAN_BITS).astype(np.float32)
+    z1 = rng.normal(size=MORGAN_BITS).astype(np.float32)
+    z_nan = rng.normal(size=MORGAN_BITS).astype(np.float32)
+    z_nan[17] = np.nan
+
+    cache_path = tmp_path / "cache.npz"
+    np.savez(
+        cache_path,
+        mol_ids=np.array([101, 102, 103], dtype=np.int64),
+        z_rank=np.stack([z0, z1, z_nan], axis=0),
+    )
+
+    eval_path = tmp_path / "eval_sub.parquet"
+    pl.DataFrame(
+        {
+            "bag": [1, 1, 2, 3, 4],
+            "mol_id": [101, 101, 102, 103, 104],
+            "metric_key": ["A", "B", "C", "D", "E"],
+        }
+    ).write_parquet(eval_path)
+
+    with pytest.raises(ValueError, match="2/4"):
+        mod.pack_query_z_rank(eval_path, [cache_path], require_all=True)
+    assert not (tmp_path / "eval_sub_query_z_rank.npy").exists()
+
+    res = mod.pack_query_z_rank(eval_path, [cache_path], require_all=False)
+    assert res["n_bags"] == 4
+    assert res["n_matched"] == 2
+    assert res["coverage"] == pytest.approx(0.5)
+    assert res["paths"] == {
+        "query_z_rank": str(tmp_path / "eval_sub_query_z_rank.npy"),
+        "query_z_rank_bag_ids": str(tmp_path / "eval_sub_query_z_rank_bag_ids.npy"),
+        "query_z_rank_valid": str(tmp_path / "eval_sub_query_z_rank_valid.npy"),
+    }
+
+    qzr = np.load(tmp_path / "eval_sub_query_z_rank.npy")
+    bids = np.load(tmp_path / "eval_sub_query_z_rank_bag_ids.npy")
+    valid = np.load(tmp_path / "eval_sub_query_z_rank_valid.npy")
+
+    assert qzr.shape == (4, MORGAN_BITS) and qzr.dtype == np.float32
+    assert np.array_equal(bids, np.array([1, 2, 3, 4], dtype=np.int64))
+    assert valid.tolist() == [True, True, False, False]
+    assert np.array_equal(qzr[0], z0)
+    assert np.array_equal(qzr[1], z1)
+    assert np.all(qzr[2] == 0.0)
+    assert np.all(qzr[3] == 0.0)
+
+    conflict_cache = tmp_path / "conflict.npz"
+    np.savez(
+        conflict_cache,
+        mol_ids=np.array([101], dtype=np.int64),
+        z_rank=(z0 + 1.0)[None, :],
+    )
+    with pytest.raises(ValueError, match="conflicting z_rank"):
+        mod.pack_query_z_rank(eval_path, [cache_path, conflict_cache])
+
+    bad_dim_cache = tmp_path / "bad_dim.npz"
+    np.savez(
+        bad_dim_cache,
+        mol_ids=np.array([101], dtype=np.int64),
+        z_rank=np.zeros((1, 1024), dtype=np.float32),
+    )
+    with pytest.raises(ValueError, match=str(MORGAN_BITS)):
+        mod.pack_query_z_rank(eval_path, [bad_dim_cache])
+
+
+def test_pack_query_z_rank_big_endian_fp_bit_alignment(tmp_path: Path):
+    mod = _load_panel_builder()
+    smiles = ["CCO", "c1ccccc1", "CC(=O)O", "CCN"]
+    df = pl.DataFrame(
+        {
+            "bag": [100, 100, 200, 200],
+            "mol_id": [9001, 9001, 9002, 9002],
+            "smiles": smiles,
+            "metric_key": ["M0", "M1", "M2", "M3"],
+        }
+    )
+    panel_path = tmp_path / "panel.parquet"
+    df.write_parquet(panel_path)
+
+    fp_u8, fp_pop, _ = mod._build_aligned_fps(df, [], build_missing=True, workers=1)
+    assert (fp_pop > 0).all()
+
+    bit_idx = np.arange(MORGAN_BITS, dtype=np.float32)
+    z_bag0 = (np.sin(bit_idx * 0.13) + 0.001 * bit_idx).astype(np.float32)
+    z_bag1 = (np.cos(bit_idx * 0.29) - 0.002 * (bit_idx % 8)).astype(np.float32)
+    cache_path = tmp_path / "qzr_bits.npz"
+    np.savez(
+        cache_path,
+        mol_ids=np.array([9001, 9002], dtype=np.int64),
+        z_rank=np.stack([z_bag0, z_bag1], axis=0),
+    )
+
+    mod.pack_query_z_rank(panel_path, [cache_path], require_all=True)
+    packed_z = np.load(tmp_path / "query_z_rank.npy")
+    packed_bids = np.load(tmp_path / "query_z_rank_bag_ids.npy")
+    assert np.array_equal(packed_bids, np.array([100, 200], dtype=np.int64))
+
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=MORGAN_RADIUS, fpSize=MORGAN_BITS)
+    unpacked_big = np.unpackbits(fp_u8, axis=1, bitorder="big").astype(np.float32)
+    unpacked_little = np.unpackbits(fp_u8, axis=1, bitorder="little").astype(np.float32)
+    bag_indices = [0, 0, 1, 1]
+    expected_zs = [z_bag0, z_bag1]
+    for row_i, (smi, bi) in enumerate(zip(smiles, bag_indices, strict=True)):
+        rd_bits = gen.GetFingerprintAsNumPy(Chem.MolFromSmiles(smi)).astype(np.float32)
+        assert np.array_equal(unpacked_big[row_i], rd_bits)
+        expected_dot = float(rd_bits @ expected_zs[bi])
+        got_big = float(unpacked_big[row_i] @ packed_z[bi])
+        got_little = float(unpacked_little[row_i] @ packed_z[bi])
+        assert got_big == pytest.approx(expected_dot, rel=1e-6, abs=1e-5)
+        assert got_little != pytest.approx(expected_dot, abs=1e-3)
+
+
+def test_cli_pack_query_z_rank_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    mod = _load_panel_builder()
+    z = np.linspace(-1.0, 1.0, MORGAN_BITS, dtype=np.float32)[None, :]
+    cache_path = tmp_path / "cli_cache.npz"
+    np.savez(cache_path, mol_ids=np.array([77], dtype=np.int64), z_rank=z)
+
+    panel_path = tmp_path / "panel.parquet"
+    pl.DataFrame({"bag": [7, 7], "mol_id": [77, 77], "metric_key": ["X", "Y"]}).write_parquet(panel_path)
+
+    rc = mod.main(
+        [
+            "--pack-query-z-rank-only",
+            str(panel_path),
+            "--query-z-rank-cache",
+            str(cache_path),
+            "--require-query-z-rank",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["n_bags"] == 1
+    assert payload["n_matched"] == 1
+    assert payload["coverage"] == pytest.approx(1.0)
+    assert Path(payload["paths"]["query_z_rank"]).is_file()
+    assert np.array_equal(np.load(tmp_path / "query_z_rank.npy"), z)

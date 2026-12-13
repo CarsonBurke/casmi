@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -262,6 +265,106 @@ def _json_default(obj: object) -> object:
 def _write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, default=_json_default) + "\n")
+
+
+def _save_npy_atomic(path: Path, arr: np.ndarray) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            np.save(fh, arr)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
+
+
+def pack_query_z_rank(
+    panel_path: Path,
+    cache_paths: Sequence[Path],
+    *,
+    require_all: bool = False,
+    bag_col: str = "bag",
+    mol_id_col: str = "mol_id",
+) -> dict:
+    panel_path = Path(panel_path)
+    df_bags = pl.read_parquet(panel_path, columns=[bag_col, mol_id_col])
+    if df_bags[bag_col].null_count() > 0:
+        raise ValueError(f"{panel_path} contains null values in {bag_col}")
+    bag_df = df_bags.unique(subset=[bag_col], keep="first", maintain_order=True)
+    if df_bags.unique(subset=[bag_col, mol_id_col]).height != bag_df.height:
+        raise ValueError(f"{panel_path} has multiple {mol_id_col} values for the same {bag_col}")
+
+    ubags = bag_df[bag_col].to_numpy().astype(np.int64, copy=False)
+    bag_mol_ids = bag_df[mol_id_col].to_list()
+    n_bags = int(len(ubags))
+
+    cache_map: dict[int, np.ndarray] = {}
+    for raw_p in cache_paths:
+        p = Path(raw_p)
+        with np.load(p, allow_pickle=False) as z:
+            if "mol_ids" not in z or "z_rank" not in z:
+                raise ValueError(f"{p} must contain 'mol_ids' and 'z_rank' arrays")
+            mids = np.asarray(z["mol_ids"], dtype=np.int64)
+            z_ranks = np.asarray(z["z_rank"], dtype=np.float32)
+        if mids.ndim != 1:
+            raise ValueError(f"{p} mol_ids must be 1D, got shape {mids.shape}")
+        if z_ranks.ndim != 2 or z_ranks.shape[1] != MORGAN_BITS:
+            raise ValueError(f"{p} z_rank must have shape (N, {MORGAN_BITS}), got {z_ranks.shape}")
+        if z_ranks.shape[0] != mids.shape[0]:
+            raise ValueError(
+                f"{p} mol_ids length ({mids.shape[0]}) does not match z_rank rows ({z_ranks.shape[0]})"
+            )
+        for i, mid_val in enumerate(mids.tolist()):
+            mid = int(mid_val)
+            vec = z_ranks[i]
+            prev = cache_map.get(mid)
+            if prev is not None:
+                if not np.allclose(prev, vec, rtol=0.0, atol=1e-6, equal_nan=True):
+                    raise ValueError(f"conflicting z_rank for duplicate mol_id={mid} in {p}")
+                continue
+            cache_map[mid] = vec
+
+    query_z_rank = np.zeros((n_bags, MORGAN_BITS), dtype=np.float32)
+    query_z_rank_bag_ids = np.ascontiguousarray(ubags, dtype=np.int64)
+    query_z_rank_valid = np.zeros(n_bags, dtype=np.bool_)
+
+    for bi, mid_val in enumerate(bag_mol_ids):
+        if mid_val is None:
+            continue
+        vec = cache_map.get(int(mid_val))
+        if vec is not None and bool(np.all(np.isfinite(vec))):
+            query_z_rank[bi] = vec.astype(np.float32, copy=False)
+            query_z_rank_valid[bi] = True
+
+    n_matched = int(query_z_rank_valid.sum())
+    if require_all and not bool(query_z_rank_valid.all()):
+        n_missing = n_bags - n_matched
+        raise ValueError(f"missing query_z_rank for {n_missing}/{n_bags} bags in {panel_path}")
+
+    stem = panel_path.stem
+    pfx = "" if stem == "panel" else f"{stem}_"
+    out_dir = panel_path.parent
+    z_rank_path = out_dir / f"{pfx}query_z_rank.npy"
+    bag_ids_path = out_dir / f"{pfx}query_z_rank_bag_ids.npy"
+    valid_path = out_dir / f"{pfx}query_z_rank_valid.npy"
+
+    _save_npy_atomic(z_rank_path, query_z_rank)
+    _save_npy_atomic(bag_ids_path, query_z_rank_bag_ids)
+    _save_npy_atomic(valid_path, query_z_rank_valid)
+
+    return {
+        "n_bags": n_bags,
+        "n_matched": n_matched,
+        "coverage": float(n_matched / n_bags) if n_bags else 0.0,
+        "paths": {
+            "query_z_rank": str(z_rank_path),
+            "query_z_rank_bag_ids": str(bag_ids_path),
+            "query_z_rank_valid": str(valid_path),
+        },
+    }
 
 
 def _annotated_judged_roster() -> pl.DataFrame:
@@ -1154,9 +1257,25 @@ def build_v32(args: argparse.Namespace) -> None:
                 intensity_frac=args.peak_intensity_frac,
             )
 
-    df.write_parquet(out_dir / "panel.parquet")
+    panel_path = out_dir / "panel.parquet"
+    df.write_parquet(panel_path)
     np.save(out_dir / "fp_u8.npy", fp_u8)
     np.save(out_dir / "fp_pop.npy", fp_pop)
+
+    query_z_rank_stats: dict[str, object] = {"query_z_rank_built": False}
+    qzr_caches = getattr(args, "query_z_rank_cache", None)
+    if qzr_caches:
+        qzr = pack_query_z_rank(
+            panel_path,
+            qzr_caches,
+            require_all=bool(getattr(args, "require_query_z_rank", False)),
+        )
+        query_z_rank_stats = {
+            "query_z_rank_built": True,
+            "query_z_rank_n_bags": qzr["n_bags"],
+            "query_z_rank_n_matched": qzr["n_matched"],
+            "query_z_rank_coverage": qzr["coverage"],
+        }
 
     panel_stats = _panel_bag_stats(df)
     schema = {
@@ -1176,6 +1295,7 @@ def build_v32(args: argparse.Namespace) -> None:
         **fp_stats,
         **iso_stats,
         **peak_stats,
+        **query_z_rank_stats,
         "audit": {
             "n_eval_c3_dupes_dropped": eval_stats["n_eval_c3_dupes_dropped"],
             "n_eval_not_in_judged_roster": eval_stats["n_eval_not_in_judged_roster"],
@@ -1405,8 +1525,30 @@ def build_pretrain24k(args: argparse.Namespace) -> None:
                 intensity_frac=args.peak_intensity_frac,
             )
 
-    df_pre.write_parquet(out_dir / "panel.parquet")
-    df_zs.write_parquet(out_dir / "eval_1012_zeroshot.parquet")
+    pre_panel_path = out_dir / "panel.parquet"
+    zs_panel_path = out_dir / "eval_1012_zeroshot.parquet"
+    df_pre.write_parquet(pre_panel_path)
+    df_zs.write_parquet(zs_panel_path)
+
+    pre_qzr_stats: dict[str, object] = {"query_z_rank_built": False}
+    zs_qzr_stats: dict[str, object] = {"query_z_rank_built": False}
+    qzr_caches = getattr(args, "query_z_rank_cache", None)
+    if qzr_caches:
+        req_qzr = bool(getattr(args, "require_query_z_rank", False))
+        pre_qzr = pack_query_z_rank(pre_panel_path, qzr_caches, require_all=req_qzr)
+        pre_qzr_stats = {
+            "query_z_rank_built": True,
+            "query_z_rank_n_bags": pre_qzr["n_bags"],
+            "query_z_rank_n_matched": pre_qzr["n_matched"],
+            "query_z_rank_coverage": pre_qzr["coverage"],
+        }
+        zs_qzr = pack_query_z_rank(zs_panel_path, qzr_caches, require_all=req_qzr)
+        zs_qzr_stats = {
+            "query_z_rank_built": True,
+            "query_z_rank_n_bags": zs_qzr["n_bags"],
+            "query_z_rank_n_matched": zs_qzr["n_matched"],
+            "query_z_rank_coverage": zs_qzr["coverage"],
+        }
 
     pre_stats = _panel_bag_stats(df_pre)
     zs_stats = _panel_bag_stats(df_zs)
@@ -1425,7 +1567,8 @@ def build_pretrain24k(args: argparse.Namespace) -> None:
         **pre_stats,
         **pre_fp_stats,
         **pre_peak_stats,
-        "zeroshot_stats": {**zs_stats, **zs_iso_stats, **zs_fp_stats, **zs_peak_stats},
+        **pre_qzr_stats,
+        "zeroshot_stats": {**zs_stats, **zs_iso_stats, **zs_fp_stats, **zs_peak_stats, **zs_qzr_stats},
         "audit": {
             "n_pt_files": len(pt_files),
             "n_pt_valid_rows": int(total_pt_rows),
@@ -1449,8 +1592,8 @@ def build_pretrain24k(args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="build_ranker_panel")
-    ap.add_argument("--mode", choices=("v32", "pretrain24k"), required=True)
-    ap.add_argument("--out-dir", type=Path, required=True)
+    ap.add_argument("--mode", choices=("v32", "pretrain24k"), default=None)
+    ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--v32-dir", type=Path, default=DEFAULT_V32_DIR)
     ap.add_argument("--pretrain-dir", type=Path, default=DEFAULT_PRETRAIN_DIR)
     ap.add_argument("--isomers-dir", type=Path, default=DEFAULT_ISOMERS_DIR)
@@ -1460,11 +1603,29 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-peaks", type=int, default=128)
     ap.add_argument("--peak-intensity-frac", type=float, default=0.75)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--query-z-rank-cache", type=Path, action="append", default=None)
+    ap.add_argument("--require-query-z-rank", action="store_true", default=False)
+    ap.add_argument("--pack-query-z-rank-only", type=Path, default=None)
     return ap
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    if args.pack_query_z_rank_only is not None:
+        if not args.query_z_rank_cache:
+            ap.error("--pack-query-z-rank-only requires at least one --query-z-rank-cache")
+        res = pack_query_z_rank(
+            args.pack_query_z_rank_only,
+            args.query_z_rank_cache,
+            require_all=bool(args.require_query_z_rank),
+        )
+        print(json.dumps(res, indent=2, default=_json_default))
+        return 0
+    if args.mode is None or args.out_dir is None:
+        ap.error("--mode and --out-dir are required unless --pack-query-z-rank-only is provided")
+    if args.require_query_z_rank and not args.query_z_rank_cache:
+        ap.error("--require-query-z-rank requires at least one --query-z-rank-cache")
     if args.mode == "v32":
         build_v32(args)
     else:
