@@ -21,6 +21,12 @@ def molecule_keys() -> pl.DataFrame:
     return s.select("mol_id", pl.concat_list("key", "train_ik14s").list.unique().alias("k")).explode("k", keep_nulls=False, empty_as_null=False)
 
 
+def split_rows(rows: pl.DataFrame) -> pl.DataFrame:
+    timstof = pl.col("instrument_type").eq_missing(TIMSTOF)
+    return rows.group_by("bag").agg(pl.col("spec_id").filter(timstof).unique().sort().alias("timstof_rows"),
+                                    pl.col("spec_id").filter(~timstof).unique().sort().alias("reference_rows"))
+
+
 def removal(bags: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFrame:
     table = roster.load() if table is None else table
     keys = molecule_keys()
@@ -29,9 +35,7 @@ def removal(bags: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
     train = (pl.scan_parquet(ROOT / "data/raw/competition/train.parquet").select("inchikey14", "instrument_type")
              .with_row_index("spec_id").filter(pl.col("inchikey14").is_in(own["k"].unique().implode())).collect())
     rows = own.join(train, left_on="k", right_on="inchikey14")
-    per = rows.group_by("bag").agg(
-        pl.col("spec_id").filter(pl.col("instrument_type") == TIMSTOF).unique().sort().alias("timstof_rows"),
-        pl.col("spec_id").filter(pl.col("instrument_type").ne_missing(TIMSTOF)).unique().sort().alias("reference_rows"))
+    per = split_rows(rows)
     store = SpectrumStore(ROOT / "data/corpus/spectra_store")
     spec_of = store.meta["spec_id"].to_numpy()
     mol_of = store.meta["mol_id"].to_numpy()

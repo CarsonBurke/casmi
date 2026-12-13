@@ -4,7 +4,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.pipeline.crossfit import component
+from casmi.pipeline.crossfit import component, panel
 
 
 def world():
@@ -65,3 +65,12 @@ def test_batch_union_has_no_nulls_and_keeps_class_one_membership():
     assert only["remove_molecules"].to_list() == [[]]
     for name in union.columns[1:]:
         assert union[name].list.eval(pl.element().is_null().any()).list.first().sum() == 0
+
+
+def test_split_rows_counts_rows_without_an_instrument_as_reference() -> None:
+    rows = pl.DataFrame({"bag": [1, 1, 1, 2], "spec_id": [10, 11, 12, 13], "instrument_type": ["timsTOF", None, "Orbitrap", None]})
+    out = {r["bag"]: r for r in panel.split_rows(rows).to_dicts()}
+    assert out[1]["timstof_rows"] == [10]
+    assert out[1]["reference_rows"] == [11, 12]
+    assert out[2]["timstof_rows"] == []
+    assert out[2]["reference_rows"] == [13]
