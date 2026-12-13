@@ -85,6 +85,7 @@ def main() -> None:
     parser.add_argument("--ridge", type=float, default=lb_calibrate.DEFAULT_RIDGE)
     parser.add_argument("--slack", type=float, default=lb_calibrate.DEFAULT_SLACK)
     parser.add_argument("--c1-fame-reweight", action="store_true")
+    parser.add_argument("--include-bad-mass", action="store_true")
     parser.add_argument("--compare", nargs=2, action="append", metavar=("A", "B"), default=[])
     args = parser.parse_args()
 
@@ -93,14 +94,15 @@ def main() -> None:
         public.update(json.loads(ep.read_text()))
 
     table = roster.load()
-    annotated = lb_calibrate.annotate_panel(table=table)
+    panel_bags_all = panel.bags(table)
+    annotated = lb_calibrate.annotate_panel(panel_bags=panel_bags_all, table=table, mass_ok_only=not args.include_bad_mass)
     rr_dir = HELD / "rr/all"
 
     system_summaries: dict[str, dict[str, dict]] = {"timstof_primary": {}, "inst_adjusted": {}}
     loaded_rr: dict[str, tuple[pl.DataFrame, pl.DataFrame]] = {}
     fold0_check: dict[str, dict] = {}
     for name, entry in public.items():
-        rr_cls, rr_all = _load_rr(rr_dir, name, entry, table, annotated)
+        rr_cls, rr_all = _load_rr(rr_dir, name, entry, table, panel_bags_all)
         if rr_cls is None or rr_all is None:
             continue
         loaded_rr[name] = (rr_cls, rr_all)
