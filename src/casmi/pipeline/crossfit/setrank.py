@@ -1308,7 +1308,7 @@ class FactorizedTabMSetRanker(nn.Module):
         delta_formula = delta_formula * f_valid[:, None, :].float()
         u_f = u + delta_formula.gather(2, fid.unsqueeze(1).expand(b, k_ens, n))
 
-        k_sel = min(self.cfg.top_k, n)
+        k_sel = self.cfg.top_k if n >= self.cfg.top_k else n
         if k_sel == 0:
             return u_f, u_f, n_formulas
 
