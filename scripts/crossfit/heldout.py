@@ -10,7 +10,7 @@ from scipy.optimize import linprog, nnls
 
 from casmi.core.chem import metric_keys
 from casmi.core.metric import MAX_RANK
-from casmi.pipeline.crossfit import ROOT, panel, roster
+from casmi.pipeline.crossfit import ROOT, component, panel, roster
 
 HELD = ROOT / "runs/crossfit/heldout"
 STAGED = ROOT / "data/tmp/v13_crossfit_20261212"
@@ -40,7 +40,7 @@ def issued_from_csv(root: Path, name: str) -> pl.DataFrame:
 
 def issued_from_ik14(path: Path) -> pl.DataFrame:
     s = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
-    own = s.select(pl.concat_list("key", "train_ik14s").alias("ik14"), "key").explode("ik14", empty_as_null=False).unique("ik14", keep="first")
+    own = s.select(pl.concat_list("key", "train_ik14s").alias("ik14"), "key").explode("ik14", empty_as_null=False).unique(["ik14", "key"])
     return pl.read_parquet(path).join(own, on="ik14", how="left").with_columns(pl.col("key").fill_null(pl.col("ik14"))).select("molecule_id", "rank", "key")
 
 
@@ -52,13 +52,13 @@ def judge(issued: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
     if not issued["molecule_id"].is_in(b["molecule_id"].implode()).any():
         raise ValueError("no issued molecule_id is on the panel")
     truth = b.select("bag", "molecule_id").join(table.select("bag", pl.col("key").alias("truth")), on="bag")
-    ranked = issued.sort("molecule_id", "rank").with_columns(place=pl.int_range(pl.len()).over("molecule_id")).filter(pl.col("place") < MAX_RANK)
+    ranked = issued.with_columns(place=pl.col("rank").rank("dense").over("molecule_id") - 1).filter(pl.col("place") < MAX_RANK)
     hit = ranked.join(truth, on="molecule_id").filter(pl.col("key") == pl.col("truth")).group_by("bag").agg(pl.col("place").min())
     if hit.is_empty():
         known = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key"])["key"]
         if not ranked["key"].is_in(known.implode()).any():
             raise ValueError("issued keys match no truth and no catalogued structure; the keys are not metric keys")
-    size = ranked.group_by("molecule_id").agg(pl.len().alias("issued"))
+    size = ranked.group_by("molecule_id").agg(pl.col("place").n_unique().alias("issued"))
     return (truth.join(hit, on="bag", how="left").join(size, on="molecule_id", how="left")
             .select("bag", rr=pl.when(pl.col("place").is_null()).then(0.0).otherwise(1.0 / (pl.col("place") + 1)), issued=pl.col("issued").fill_null(0)))
 
@@ -80,6 +80,8 @@ CLASS2_NP = ("split", "unpaired", "removed", "pooled")
 CLASS3_NP = ("measured", "zero", "as_class3_other")
 FITS = {"A": ("fitA",), "B": ("fitA", "fitB"), "own": ("own",)}
 SLACK = 0.01
+MIN_ESS = 50
+MIN_CLUSTERS = 30
 
 
 def cells(arm: pl.DataFrame, everything: pl.DataFrame | None, table: pl.DataFrame | None = None) -> pl.DataFrame:
@@ -115,6 +117,15 @@ def layout(class2: str) -> tuple[str, ...]:
     if class2 != "split":
         return CELLS
     return tuple(c for cell in CELLS for c in (("class2|np|unpaired", "class2|np|removed") if cell == "class2|np" else (cell,)))
+
+
+def by_exposure(frame: pl.DataFrame, source: dict, table: pl.DataFrame) -> dict:
+    seen = pl.read_parquet(ROOT / source["path"], columns=["mol_id", *source["columns"]])
+    flags = [((pl.col(c).cast(pl.Int64) & component.TRAINED_BITS) > 0) if seen.schema[c] != pl.Boolean else pl.col(c) for c in source["columns"]]
+    label = pl.concat_list([pl.when(f).then(pl.lit(c)) for f, c in zip(flags, source["columns"], strict=True)]).list.drop_nulls().list.join("+")
+    seen = seen.select("mol_id", exposure=pl.when(label == "").then(pl.lit("none")).otherwise(label))
+    frame = frame.join(table.select("bag", "mol_id"), on="bag").join(seen, on="mol_id", how="left").with_columns(pl.col("exposure").fill_null("none"))
+    return {key: summarise(g) for (key,), g in frame.group_by("exposure", maintain_order=True)}
 
 
 def vector(detail: dict, class2: str, class3: str) -> list[float]:
@@ -239,13 +250,27 @@ def main() -> None:
             require_canary(name, "class", pl.read_parquet(arm), table)
             require_canary(name, "all", pl.read_parquet(everything), table)
         detail[name] = summarise(cells(pl.read_parquet(arm), pl.read_parquet(everything), table))
+    decoys = pl.read_parquet(HELD / "decoy_bags.parquet")["bag"]
+    without, decoy, exposure = {}, {}, {}
+    for name in detail:
+        frame = cells(pl.read_parquet(HELD / "rr" / f"{name}__class.parquet"), pl.read_parquet(HELD / "rr" / f"{name}__all.parquet"), table)
+        hit = frame.filter(pl.col("bag").is_in(decoys.implode()))
+        without[name] = summarise(frame.filter(~pl.col("bag").is_in(decoys.implode())))
+        if "exposure" in public[name]:
+            exposure[name] = by_exposure(frame, public[name]["exposure"], table)
+        decoy[name] = {cell: {"bags": g.height, "rr": float(g["rr"].mean()), "cell_rr": detail[name][cell]["rr"], "cell_lo": detail[name][cell]["lo"], "cell_hi": detail[name][cell]["hi"],
+                              "outside_cell_interval": bool(not detail[name][cell]["lo"] <= g["rr"].mean() <= detail[name][cell]["hi"])}
+                       for (cell,), g in hit.group_by("cell3", maintain_order=True)}
+    weak = sorted({c for d in detail.values() for c, v in d.items() if v["ess"] < MIN_ESS or v["clusters"] < MIN_CLUSTERS})
     agreement = {}
     for name, d in detail.items():
         x, z = d["class2|np|unpaired"], d["class2|np|removed"]
         gap = z["rr"] - x["rr"]
         agreement[name] = {"unpaired": x["rr"], "removed": z["rr"], "difference": gap, "z": gap / max(float(np.hypot(x["se"], z["se"])), 1e-9)}
     out = {"systems": {n: {k: public[n].get(k) for k in ("score", "source", "family", "role", "arm", "convention", "confidence")} for n in detail},
-           "detail": detail, "class2_np_agreement": agreement, "variants": {}}
+           "detail": detail, "detail_by_exposure": exposure, "detail_without_decoy_bags": without, "decoy_bags": decoy,
+           "cells_that_cannot_support_a_claim": {"rule": f"effective sample size under {MIN_ESS} or fewer than {MIN_CLUSTERS} clusters", "cells": weak},
+           "class2_np_agreement": agreement, "variants": {}}
     for class2 in CLASS2_NP:
         for class3 in CLASS3_NP:
             matrix = {n: vector(d, class2, class3) for n, d in detail.items()}
@@ -254,6 +279,14 @@ def main() -> None:
     (HELD / "heldout.json").write_text(json.dumps(out, indent=1))
     for name, d in detail.items():
         print(name, public[name]["score"], {c: round(v["rr"], 3) for c, v in d.items() if not c.endswith("|public")})
+    for name, split in exposure.items():
+        for key, d in split.items():
+            print(name, "exposure", key, {c: (v["bags"], round(v["rr"], 3)) for c, v in d.items() if not c.endswith("|public") and not c.endswith("|pooled")})
+    print("cells that cannot support a per-cell claim:", weak)
+    for name, d in decoy.items():
+        flagged = {c: (v["bags"], round(v["rr"], 3), round(v["cell_rr"], 3)) for c, v in d.items() if v["outside_cell_interval"]}
+        if flagged:
+            print("decoy bags outside their cell interval:", name, flagged)
     for key, variant in out["variants"].items():
         for fit in FITS:
             v = variant[fit]
