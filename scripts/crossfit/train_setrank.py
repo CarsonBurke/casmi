@@ -413,23 +413,36 @@ def _recompute_derived_gpu(
     formula_id: torch.Tensor,
     other_np: torch.Tensor | None,
     dspec: _DeviceDerivedSpec,
+    recompute_spec: bool = True,
+    recompute_prior: bool = True,
+    f_max: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    if not recompute_spec and not recompute_prior:
+        return x_spec, x_prior
     b, n = valid.shape
-    f_max = int(formula_id.masked_fill(~valid, 0).max().item()) + 1 if valid.any() else 1
+    if f_max is None:
+        f_max = int(formula_id.masked_fill(~valid, 0).max().item()) + 1 if valid.any() else 1
     fid = formula_id.clamp(0, f_max - 1)
 
-    x_s = _recompute_block_derived_gpu(
-        x_spec,
-        valid,
-        fid,
-        f_max,
-        dspec.spec_raw,
-        dspec.spec_gap,
-        dspec.spec_pct,
-        dspec.spec_fgap,
-        dspec.spec_fmax_gap,
-        dspec.spec_fmean,
-    )
+    if recompute_spec:
+        x_s = _recompute_block_derived_gpu(
+            x_spec,
+            valid,
+            fid,
+            f_max,
+            dspec.spec_raw,
+            dspec.spec_gap,
+            dspec.spec_pct,
+            dspec.spec_fgap,
+            dspec.spec_fmax_gap,
+            dspec.spec_fmean,
+        )
+    else:
+        x_s = x_spec
+
+    if not recompute_prior:
+        return x_s, x_prior
+
     x_p = _recompute_block_derived_gpu(
         x_prior,
         valid,
@@ -444,6 +457,19 @@ def _recompute_derived_gpu(
     )
 
     spec = dspec.spec
+    has_shape_updates = (
+        spec.idx_n_cands >= 0
+        or spec.idx_log1p_n_cands >= 0
+        or spec.idx_n_formulas >= 0
+        or spec.idx_log1p_n_formulas >= 0
+        or spec.idx_formula_isomers >= 0
+        or spec.idx_log1p_formula_isomers >= 0
+        or spec.idx_formula_share >= 0
+        or (spec.idx_formula_lit >= 0 and spec.idx_lit_raw >= 0)
+        or spec.idx_formula_np >= 0
+    )
+    if has_shape_updates and x_p is x_prior:
+        x_p = x_prior.clone()
     nan_v = torch.tensor(float("nan"), device=x_p.device, dtype=torch.float32)
     bag_len = valid.sum(dim=1, keepdim=True).float()
     form_cnt = torch.zeros((b, f_max), device=x_p.device, dtype=torch.float32)
@@ -766,9 +792,8 @@ def _apply_train_augmentations(
         keep_cand = torch.rand((b, n), device=device) < keep_p
         new_valid = valid & (is_true | keep_cand)
         emptied = valid.any(dim=1) & ~new_valid.any(dim=1)
-        if emptied.any():
-            first_idx = valid.float().argmax(dim=1)
-            new_valid = new_valid | (emptied.unsqueeze(1) & F.one_hot(first_idx, n).bool())
+        first_idx = valid.float().argmax(dim=1)
+        new_valid = new_valid | (emptied.unsqueeze(1) & F.one_hot(first_idx, n).bool())
         valid = new_valid
         changed_structure = True
 
@@ -776,7 +801,7 @@ def _apply_train_augmentations(
         has_true = (valid & is_true).any(dim=1)
         has_neg = (valid & ~is_true).any(dim=1)
         withhold = (torch.rand(b, device=device) < cfg.withhold_prob) & has_true & has_neg
-        if withhold.any():
+        if changed_structure or withhold.any():
             drop_true = withhold.unsqueeze(1) & is_true
             valid = valid & ~drop_true
             is_true = is_true & ~drop_true
@@ -801,7 +826,15 @@ def _apply_train_augmentations(
 
     if changed_structure or cleared_np:
         x_spec, x_prior = _recompute_derived_gpu(
-            x_spec, x_prior, valid, batch.formula_id, batch.other_np, dspec
+            x_spec,
+            x_prior,
+            valid,
+            batch.formula_id,
+            batch.other_np,
+            dspec,
+            recompute_spec=changed_structure,
+            recompute_prior=True,
+            f_max=batch.f_max,
         )
 
     m_spec = (~valid.unsqueeze(-1)) | ~torch.isfinite(x_spec)
@@ -812,9 +845,8 @@ def _apply_train_augmentations(
     if cfg.engine_dropout > 0.0 and n_groups >= 2:
         drop_g = torch.rand((b, n_groups), device=device) < cfg.engine_dropout
         all_dropped = drop_g.all(dim=1)
-        if all_dropped.any():
-            keep_g = torch.randint(0, n_groups, (b,), device=device)
-            drop_g = drop_g & ~(all_dropped.unsqueeze(1) & F.one_hot(keep_g, n_groups).bool())
+        keep_g = torch.randint(0, n_groups, (b,), device=device)
+        drop_g = drop_g & ~(all_dropped.unsqueeze(1) & F.one_hot(keep_g, n_groups).bool())
         spec_drop = (drop_g.float() @ eng_group_spec) > 0.5
         m_spec = m_spec | spec_drop.unsqueeze(1)
         if eng_valid is not None and eng_group_raw.shape[1] > 0:
