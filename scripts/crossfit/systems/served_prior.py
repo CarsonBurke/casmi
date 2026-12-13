@@ -26,7 +26,8 @@ def tree(arm: str, batch: int, removal: pl.DataFrame) -> Path:
     (root / "data/corpus").mkdir(parents=True, exist_ok=True)
     if not (root / "src").exists():
         shutil.copytree(OVERLAY, root / "src", ignore=shutil.ignore_patterns("__pycache__"))
-    for name, target in (("data/db", ASSETS / "db"), ("data/corpus/spectra_store", ASSETS / "corpus/spectra_store")):
+    (OUT / "cache").mkdir(exist_ok=True)
+    for name, target in (("data/db", ASSETS / "db"), ("data/corpus/spectra_store", ASSETS / "corpus/spectra_store"), ("data/cache", OUT / "cache")):
         if not (root / name).exists():
             (root / name).symlink_to(target)
     structures = pl.read_parquet(ASSETS / "corpus/structures.parquet")
