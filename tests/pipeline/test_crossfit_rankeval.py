@@ -316,6 +316,7 @@ def test_bayesian_cluster_bootstrap_positive_denoms_and_neff():
     res_eq = rankeval.bayesian_cluster_draws(clusters, cells, vals, draws=2048, seed=19, cluster_equal=True)
     assert np.isfinite(res_eq["cells"]["tiny"]["draws"]).all()
     assert res_eq["cells"]["tiny"]["draws"][0, 0] == pytest.approx((0.0 + 0.5 + 1.0) / 3.0, abs=1e-12)
+    assert res_eq["cells"]["tiny"]["n_eff_clusters"] == pytest.approx(3.0, abs=1e-12)
 
     empty = rankeval.bayesian_cluster_draws(np.array([]), np.array([]), {"a": np.array([])}, draws=16)
     assert empty["cells"] == {} and empty["clusters"] == 0
@@ -785,7 +786,7 @@ def test_gate5_exposure_unmarked_refused_and_marked_labeled():
     assert rep_unmarked["verdict"] == "FAIL"
 
     marked_rel = component.Component("alt", "ranking", trained_rel, exposed=True)
-    rep_marked = rankeval.compare_rankers(
+    rep_marked_partial = rankeval.compare_rankers(
         alt_df,
         lgb_df,
         rost,
@@ -795,19 +796,57 @@ def test_gate5_exposure_unmarked_refused_and_marked_labeled():
         probe_stats=_probe_stats_clean(),
         config=_fast_cfg(),
     )
-    g5_m = rep_marked["gates"]["exposure_and_parity"]
-    assert g5_m["status"] == "pass"
-    assert g5_m["checks"]["alt_exposure_valid"] is True
-    assert g5_m["exposure"]["alt"]["column"] == "exposed"
+    g5_mp = rep_marked_partial["gates"]["exposure_and_parity"]
+    assert g5_mp["status"] == "incomplete"
+    assert g5_mp["checks"]["alt_exposure_valid"] is True
+    assert g5_mp["exposure"]["alt"]["column"] == "exposed"
+    assert "exposure_and_parity:lgb_component" in rep_marked_partial["missing_gates"]
+    assert "exposure_and_parity:serve_parity" in rep_marked_partial["missing_gates"]
+    assert rep_marked_partial["verdict"] == "INCOMPLETE"
 
     trained_clean = np.zeros(n_total, dtype=bool)
     trained_clean[n_eval + 1] = True
     clean_comp = component.Component("alt", "ranking", trained_clean, exposed=False)
+    clean_lgb = component.Component("lgb", "ranking", trained_clean, exposed=False)
+    parity_ok = {"pass": True, "n_queries": n_eval, "top1_match_rate": 1.0, "top25_exact_rate": 1.0, "fallback_rate": 0.0}
+    swap_ok = {
+        "mode": "zp_swap",
+        "n_bags": n_eval,
+        "n_listed_bags": n_eval,
+        "perm_rr": 0.02,
+        "median_rho": 0.01,
+    }
+    rep_pass_exposed = rankeval.compare_rankers(
+        alt_df,
+        lgb_df,
+        rost,
+        alt_zp_bags=alt_df,
+        lgb_zp_bags=lgb_df,
+        alt_swap=swap_ok,
+        lgb_swap=swap_ok,
+        alt_component=marked_rel,
+        lgb_component=clean_lgb,
+        serve_parity=parity_ok,
+        relations=relations,
+        folds_table=folds_table,
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    assert rep_pass_exposed["gates"]["exposure_and_parity"]["status"] == "pass"
+    assert rep_pass_exposed["gates"]["exposure_and_parity"]["exposure"]["alt"]["column"] == "exposed"
+    assert rep_pass_exposed["verdict"] == "PASS_EXPOSED"
+
     rep_clean = rankeval.compare_rankers(
         alt_df,
         lgb_df,
         rost,
+        alt_zp_bags=alt_df,
+        lgb_zp_bags=lgb_df,
+        alt_swap=swap_ok,
+        lgb_swap=swap_ok,
         alt_component=clean_comp,
+        lgb_component=clean_lgb,
+        serve_parity=parity_ok,
         relations=relations,
         folds_table=folds_table,
         probe_stats=_probe_stats_clean(),
@@ -815,6 +854,19 @@ def test_gate5_exposure_unmarked_refused_and_marked_labeled():
     )
     assert rep_clean["gates"]["exposure_and_parity"]["status"] == "pass"
     assert rep_clean["gates"]["exposure_and_parity"]["exposure"]["alt"]["column"] == "clean"
+    assert rep_clean["verdict"] == "PASS"
+
+    with pytest.raises(ValueError, match="missing mol_id"):
+        rankeval.compare_rankers(
+            alt_df,
+            lgb_df,
+            rost.drop("mol_id"),
+            alt_component=clean_comp,
+            relations=relations,
+            folds_table=folds_table,
+            probe_stats=_probe_stats_clean(),
+            config=_fast_cfg(),
+        )
 
 
 def _write_served_csv(path: Path, rows: list[tuple[str, str]]) -> Path:
@@ -889,3 +941,469 @@ def test_verify_serve_parity_exact_and_all_failure_modes(tmp_path: Path):
     r_bad = rankeval.verify_serve_parity(offline, p_bad)
     assert r_bad["pass"] is False
     assert r_bad["invalid_smiles_rows"] == 1
+
+    p_empty = _write_served_csv(tmp_path / "empty.csv", [("Q1", ""), ("Q2", f"{s_ben};{s_pro}")])
+    r_empty = rankeval.verify_serve_parity({"Q1": [], "Q2": [k_ben, k_pro]}, p_empty)
+    assert r_empty["pass"] is True
+    assert r_empty["top1_match_rate"] == 1.0
+    assert r_empty["top25_exact_rate"] == 1.0
+
+
+def test_gate5_multifold_components_and_missing_folds():
+    rost = _make_roster(
+        {
+            ("np_annotated", "timstof"): 16,
+            ("np_unannotated", "timstof"): 4,
+            ("other_e180", "timstof"): 10,
+            ("other_public", "public"): 10,
+        }
+    ).with_columns(pl.Series("fold", [i % 2 for i in range(40)], dtype=pl.Int64))
+    n_eval = rost.height
+    bags = rost["bag"].to_numpy()
+    mols = rost["mol_id"].to_numpy()
+    folds_arr = rost["fold"].to_numpy()
+    relations = {
+        "morgan_a": np.array([], dtype=np.int32),
+        "morgan_b": np.array([], dtype=np.int32),
+        "alias_a": np.array([], dtype=np.int64),
+        "alias_b": np.array([], dtype=np.int64),
+    }
+    folds_table = pl.DataFrame({"mol_id": np.arange(n_eval), "family": np.arange(n_eval)})
+
+    t_f0 = np.zeros(n_eval, dtype=bool)
+    t_f0[mols[folds_arr == 1]] = True
+    t_f1 = np.zeros(n_eval, dtype=bool)
+    t_f1[mols[folds_arr == 0]] = True
+    clean_map = {
+        0: component.Component("alt_f0", "ranking", t_f0, exposed=False),
+        1: component.Component("alt_f1", "ranking", t_f1, exposed=False),
+    }
+    lgb_map = {
+        0: component.Component("lgb_f0", "ranking", t_f0, exposed=False),
+        1: component.Component("lgb_f1", "ranking", t_f1, exposed=False),
+    }
+    alt_df = _bag_scores_df(bags, np.full(n_eval, 0.75))
+    lgb_df = _bag_scores_df(bags, np.full(n_eval, 0.50))
+    parity_ok = {"pass": True, "n_queries": n_eval}
+    swap_ok = {"mode": "zp_swap", "n_bags": n_eval, "n_listed_bags": n_eval, "perm_rr": 0.02, "median_rho": 0.01}
+
+    rep_clean = rankeval.compare_rankers(
+        alt_df,
+        lgb_df,
+        rost,
+        alt_zp_bags=alt_df,
+        lgb_zp_bags=lgb_df,
+        alt_swap=swap_ok,
+        lgb_swap=swap_ok,
+        alt_component=clean_map,
+        lgb_component=lgb_map,
+        serve_parity=parity_ok,
+        relations=relations,
+        folds_table=folds_table,
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    assert rep_clean["verdict"] == "PASS"
+    assert rep_clean["gates"]["exposure_and_parity"]["exposure"]["alt"]["by_fold"] == {0: "clean", 1: "clean"}
+
+    t_f1_leak = t_f1.copy()
+    t_f1_leak[mols[folds_arr == 1][0]] = True
+    marked_map = {
+        0: component.Component("alt_f0", "ranking", t_f0, exposed=False),
+        1: component.Component("alt_f1", "ranking", t_f1_leak, exposed=True),
+    }
+    rep_exp = rankeval.compare_rankers(
+        alt_df,
+        lgb_df,
+        rost,
+        alt_zp_bags=alt_df,
+        lgb_zp_bags=lgb_df,
+        alt_swap=swap_ok,
+        lgb_swap=swap_ok,
+        alt_component=marked_map,
+        lgb_component=lgb_map,
+        serve_parity=parity_ok,
+        relations=relations,
+        folds_table=folds_table,
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    assert rep_exp["verdict"] == "PASS_EXPOSED"
+    assert rep_exp["gates"]["exposure_and_parity"]["exposure"]["alt"]["column"] == "exposed"
+    assert rep_exp["gates"]["exposure_and_parity"]["exposure"]["alt"]["by_fold"] == {0: "clean", 1: "exposed"}
+
+    unmarked_map = {
+        0: component.Component("alt_f0", "ranking", t_f0, exposed=False),
+        1: component.Component("alt_f1", "ranking", t_f1_leak, exposed=False),
+    }
+    rep_fail = rankeval.compare_rankers(
+        alt_df,
+        lgb_df,
+        rost,
+        alt_zp_bags=alt_df,
+        lgb_zp_bags=lgb_df,
+        alt_swap=swap_ok,
+        lgb_swap=swap_ok,
+        alt_component=unmarked_map,
+        lgb_component=lgb_map,
+        serve_parity=parity_ok,
+        relations=relations,
+        folds_table=folds_table,
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    assert rep_fail["verdict"] == "FAIL"
+    assert rep_fail["gates"]["exposure_and_parity"]["status"] == "fail"
+    assert rep_fail["gates"]["exposure_and_parity"]["exposure"]["alt"]["status"] == "unmarked_exposed"
+    assert rep_fail["gates"]["exposure_and_parity"]["exposure"]["alt"]["valid"] is False
+
+    with pytest.raises(ValueError, match="missing fold"):
+        rankeval.compare_rankers(
+            alt_df,
+            lgb_df,
+            rost.drop("fold"),
+            alt_component=clean_map,
+            relations=relations,
+            folds_table=folds_table,
+            probe_stats=_probe_stats_clean(),
+            config=_fast_cfg(),
+        )
+
+    with pytest.raises(ValueError, match="missing judged folds"):
+        rankeval.compare_rankers(
+            alt_df,
+            lgb_df,
+            rost,
+            alt_component={0: clean_map[0]},
+            relations=relations,
+            folds_table=folds_table,
+            probe_stats=_probe_stats_clean(),
+            config=_fast_cfg(),
+        )
+
+
+def test_gate1_point_floor_and_gate2_underpowered_regression_and_missing_slices():
+    rost = _make_roster(
+        {
+            ("np_annotated", "timstof"): 2,
+            ("np_unannotated", "timstof"): 1,
+            ("np_annotated", "public"): 20,
+            ("np_unannotated", "public"): 20,
+            ("other_public", "public"): 20,
+            ("other_e180", "timstof"): 20,
+            ("absent", "timstof"): 6,
+        }
+    )
+    bags = rost["bag"].to_numpy()
+    pg = rost["probe_group"].to_numpy()
+    dom = rost["domain"].to_numpy()
+    lgb_rr = np.where(pg == "absent", 0.0, 0.50)
+    alt_rr = np.where(pg == "absent", 0.0, 0.70)
+    np_ts = (dom == "timstof") & np.isin(pg, ("np_annotated", "np_unannotated"))
+    alt_reg_ts_np = np.where(np_ts, 0.10, alt_rr)
+
+    rep_sig_reg_low_neff = rankeval.compare_rankers(
+        _bag_scores_df(bags, alt_reg_ts_np),
+        _bag_scores_df(bags, lgb_rr),
+        rost,
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    g2 = rep_sig_reg_low_neff["gates"]["timstof_domain"]
+    assert g2["timstof_np_n_eff_clusters"] < 15.0
+    assert g2["timstof_np"]["delta"][2] < 0.0
+    assert g2["status"] == "fail"
+    assert rep_sig_reg_low_neff["verdict"] == "FAIL"
+
+    rost_wide = _make_roster(
+        {
+            ("np_annotated", "timstof"): 16,
+            ("np_unannotated", "timstof"): 4,
+            ("other_e180", "timstof"): 16,
+            ("other_public", "public"): 16,
+        }
+    )
+    w_bags = rost_wide["bag"].to_numpy()
+    w_pg = rost_wide["probe_group"].to_numpy()
+    w_lgb = np.full(rost_wide.height, 0.50)
+    w_alt = np.full(rost_wide.height, 0.80)
+    np_idx = np.flatnonzero(w_pg == "np_annotated")
+    w_alt[np_idx[:8]] = 0.70
+    w_alt[np_idx[8:]] = 0.30
+    rep_wide = rankeval.compare_rankers(
+        _bag_scores_df(w_bags, w_alt),
+        _bag_scores_df(w_bags, w_lgb),
+        rost_wide,
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    np_clu_d = rep_wide["gates"]["lb_posterior"]["strata_cluster_equal"]["np_annotated"]["delta"]
+    assert np_clu_d[0] == pytest.approx(0.0, abs=1e-12)
+    assert np_clu_d[1] < -0.005
+    assert np_clu_d[2] > 0.0
+    assert rep_wide["gates"]["lb_posterior"]["checks"]["np_annotated_cluster_equal_floor"] is True
+
+    rost_no_e180 = _make_roster(
+        {
+            ("np_annotated", "timstof"): 16,
+            ("np_unannotated", "timstof"): 4,
+            ("other_e180", "public"): 10,
+            ("other_public", "public"): 10,
+        }
+    )
+    rep_no_e180 = rankeval.compare_rankers(
+        _bag_scores_df(rost_no_e180["bag"].to_numpy(), np.full(rost_no_e180.height, 0.75)),
+        _bag_scores_df(rost_no_e180["bag"].to_numpy(), np.full(rost_no_e180.height, 0.50)),
+        rost_no_e180,
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    assert rep_no_e180["gates"]["timstof_domain"]["checks"]["other_e180_timstof_non_regression"] is False
+    assert rep_no_e180["gates"]["timstof_domain"]["status"] == "incomplete"
+    assert rep_no_e180["verdict"] == "INCOMPLETE"
+
+    rep_empty_transfer = rankeval.compare_rankers(
+        _bag_scores_df(w_bags, np.full(rost_wide.height, 0.75)),
+        _bag_scores_df(w_bags, w_lgb),
+        rost_wide,
+        transfer_bags=np.array([999_999], dtype=np.int64),
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    assert rep_empty_transfer["gates"]["timstof_domain"]["checks"]["transfer_non_regression"] is False
+    assert rep_empty_transfer["gates"]["timstof_domain"]["status"] == "incomplete"
+    assert rep_empty_transfer["verdict"] == "INCOMPLETE"
+
+
+def test_posterior_integrated_contrast_w_mean_alignment_and_validation():
+    w = np.vstack([np.tile([0.05, 0.90, 0.05], (70, 1)), np.tile([0.85, 0.10, 0.05], (30, 1))])
+    n_b = 100
+    alt_g = {
+        "g0": np.full(n_b + 1, 1.0, dtype=np.float64),
+        "g1": np.full(n_b + 1, 0.2, dtype=np.float64),
+        "g2": np.full(n_b + 1, 0.0, dtype=np.float64),
+    }
+    lgb_g = {
+        "g0": np.full(n_b + 1, 0.1, dtype=np.float64),
+        "g1": np.full(n_b + 1, 0.1, dtype=np.float64),
+        "g2": np.full(n_b + 1, 0.0, dtype=np.float64),
+    }
+    res = rankeval.posterior_integrated_contrast(alt_g, lgb_g, {"groups": ["g0", "g1", "g2"], "weights": w})
+    w_mean = w.mean(axis=0)
+    w_mean /= w_mean.sum()
+    w_med = np.median(w, axis=0)
+    w_med /= w_med.sum()
+    d0 = np.array([0.9, 0.1, 0.0])
+    assert res["mean_weights"]["g0"] == pytest.approx(float(w_mean[0]), abs=1e-12)
+    assert res["median_weights"]["g0"] == pytest.approx(float(w_med[0]), abs=1e-12)
+    assert res["delta_joint"]["point"] == pytest.approx(float(d0 @ w_mean), abs=1e-12)
+    assert res["delta_joint"]["alt_point"] == pytest.approx(float(np.array([1.0, 0.2, 0.0]) @ w_mean), abs=1e-12)
+    assert res["delta_joint"]["lgb_point"] == pytest.approx(float(np.array([0.1, 0.1, 0.0]) @ w_mean), abs=1e-12)
+    assert res["delta_median_mix"]["point"] == pytest.approx(float(d0 @ w_med), abs=1e-12)
+    assert res["delta_joint"]["ci"][0] <= res["delta_joint"]["point"] <= res["delta_joint"]["ci"][1]
+    assert abs(res["delta_joint"]["point"] - res["delta_median_mix"]["point"]) > 0.15
+
+    with pytest.raises(ValueError, match="non-empty"):
+        rankeval.posterior_integrated_contrast({}, {}, {"groups": ["g0"], "weights": np.ones((4, 1))})
+    with pytest.raises(ValueError, match="identical group keys"):
+        rankeval.posterior_integrated_contrast({"g0": np.ones(5)}, {"g1": np.ones(5)}, {"groups": ["g0"], "weights": np.ones((4, 1))})
+
+
+def test_gate3_mismatched_bags_raises():
+    rost = _make_roster(
+        {
+            ("np_annotated", "timstof"): 16,
+            ("np_unannotated", "timstof"): 4,
+            ("other_e180", "timstof"): 10,
+            ("other_public", "public"): 10,
+        }
+    )
+    bags = rost["bag"].to_numpy()
+    alt_df = _bag_scores_df(bags, np.full(rost.height, 0.75))
+    lgb_df = _bag_scores_df(bags, np.full(rost.height, 0.50))
+    with pytest.raises(ValueError, match="bag set must match"):
+        rankeval.compare_rankers(
+            alt_df,
+            lgb_df,
+            rost,
+            alt_zp_bags=alt_df.head(rost.height - 2),
+            lgb_zp_bags=lgb_df.head(rost.height - 2),
+            probe_stats=_probe_stats_clean(),
+            config=_fast_cfg(),
+        )
+
+
+def test_swapguard_absent_non_dilution_null_keys_constant_scores_and_gate4_guards():
+    rows_o: list[dict] = []
+    rows_p: list[dict] = []
+    for b in range(2):
+        for i in range(4):
+            rows_o.append({"bag": b, "metric_key": f"K{i}", "score": float(4 - i), "is_true": i == 0})
+            rows_p.append({"bag": b, "metric_key": f"K{i}", "score": float([2.0, 3.0, 1.0, 0.0][i]), "is_true": i == 0})
+    for b in range(2, 10):
+        for i in range(4):
+            rows_o.append({"bag": b, "metric_key": f"K{i}", "score": float(4 - i), "is_true": False})
+            rows_p.append({"bag": b, "metric_key": f"K{i}", "score": float(i), "is_true": False})
+    m = rankeval.swapguard_metrics(pl.DataFrame(rows_o), pl.DataFrame(rows_p))
+    assert m["n_bags"] == 10
+    assert m["n_listed_bags"] == 2
+    assert m["orig_rr"] == pytest.approx(1.0, abs=1e-12)
+    assert m["perm_rr"] == pytest.approx(0.5, abs=1e-12)
+    assert m["orig_rr_all"] == pytest.approx(0.2, abs=1e-12)
+    assert m["perm_rr_all"] == pytest.approx(0.1, abs=1e-12)
+
+    const_o = pl.DataFrame(
+        {"bag": [0] * 10, "metric_key": [f"K{i}" for i in range(10)], "score": [1.0] * 10, "is_true": [i == 0 for i in range(10)]}
+    )
+    const_p = pl.DataFrame(
+        {"bag": [0] * 10, "metric_key": [f"K{i}" for i in range(10)], "score": [2.0] * 10, "is_true": [i == 0 for i in range(10)]}
+    )
+    m_const = rankeval.swapguard_metrics(const_o, const_p)
+    assert m_const["top1_retention"] == pytest.approx(0.1, abs=1e-12)
+    assert m_const["n_rho_bags"] == 0
+
+    null_o = pl.DataFrame(
+        {"bag": [0, 0, 0], "metric_key": [None, None, "K1"], "score": [10.0, 1.0, 5.0], "is_true": [False, False, True]}
+    )
+    null_p = pl.DataFrame(
+        {"bag": [0, 0, 0], "metric_key": [None, None, "K1"], "score": [10.0, 1.0, 5.0], "is_true": [False, False, True]}
+    )
+    m_null = rankeval.swapguard_metrics(null_o, null_p)
+    assert m_null["n_joined_rows"] == 3
+    assert m_null["orig_rr"] == pytest.approx(0.5, abs=1e-12)
+    assert m_null["orig_rr"] == pytest.approx(float(rankeval.reduce_candidates(null_o)["rr"][0]), abs=1e-12)
+
+    rost = _make_roster(
+        {
+            ("np_annotated", "timstof"): 16,
+            ("np_unannotated", "timstof"): 4,
+            ("other_e180", "timstof"): 10,
+            ("other_public", "public"): 10,
+        }
+    )
+    bags = rost["bag"].to_numpy()
+    alt_df = _bag_scores_df(bags, np.full(rost.height, 0.75))
+    lgb_df = _bag_scores_df(bags, np.full(rost.height, 0.50))
+
+    rep_abs_cap = rankeval.compare_rankers(
+        alt_df,
+        lgb_df,
+        rost,
+        alt_swap={"mode": "zp_swap", "n_bags": 40, "perm_rr": 0.130, "median_rho": 0.01},
+        lgb_swap={"mode": "zp_swap", "n_bags": 40, "perm_rr": 0.300, "median_rho": 0.01},
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    assert rep_abs_cap["gates"]["swapguard"]["status"] == "fail"
+    assert rep_abs_cap["gates"]["swapguard"]["limits"]["perm_rr_limit"] == pytest.approx(0.120, abs=1e-12)
+    assert rep_abs_cap["gates"]["swapguard"]["checks"]["perm_rr_within_cap"] is False
+
+    rep_mode = rankeval.compare_rankers(
+        alt_df,
+        lgb_df,
+        rost,
+        alt_swap={"mode": "zp_swap", "n_bags": 40, "perm_rr": 0.02, "median_rho": 0.01},
+        lgb_swap={"mode": "full_swap", "n_bags": 40, "perm_rr": 0.02, "median_rho": 0.01},
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    assert rep_mode["gates"]["swapguard"]["status"] == "fail"
+    assert rep_mode["gates"]["swapguard"]["checks"]["mode_match"] is False
+
+    rep_empty_swap = rankeval.compare_rankers(
+        alt_df,
+        lgb_df,
+        rost,
+        alt_swap={"mode": "zp_swap", "n_bags": 0, "perm_rr": 0.02, "median_rho": 0.01},
+        lgb_swap={"mode": "zp_swap", "n_bags": 40, "perm_rr": 0.02, "median_rho": 0.01},
+        probe_stats=_probe_stats_clean(),
+        config=_fast_cfg(),
+    )
+    assert rep_empty_swap["gates"]["swapguard"]["status"] == "fail"
+    assert rep_empty_swap["gates"]["swapguard"]["checks"]["non_empty"] is False
+
+
+def test_c3_theft_truth_collision_decoy_boost_missing_cols_and_logaddexp():
+    df = pl.DataFrame(
+        {
+            "bag": [0, 0, 0, 1, 1, 1, 2, 2, 2],
+            "metric_key": ["T0", "T0", "G0", "T1", "D1", "D1", "T2", "D2", "D2"],
+            "formula": ["F1"] * 9,
+            "score": [5.0, 10.0, 7.0, 5.0, 4.0, 8.0, 5.0, 6.0, 8.0],
+            "is_true": [True, False, False, True, False, False, True, False, False],
+            "is_gen": [False, True, True, False, False, True, False, False, True],
+        }
+    )
+    out = rankeval.reduce_candidates(df, generated_col="is_gen")
+    assert out["c3_theft_r1"].to_list() == [False, False, False]
+    assert out["c3_theft_above_truth"].to_list() == [False, True, False]
+    assert out["c3_present_rr_delta"].to_numpy() == pytest.approx([0.0, -0.5, 0.0], abs=1e-12)
+
+    with pytest.raises(ValueError, match="generated_col"):
+        rankeval.reduce_candidates(df.drop("is_gen"), generated_col="is_gen")
+    with pytest.raises(ValueError, match="c1_col"):
+        rankeval.reduce_candidates(df, c1_col="missing_c1")
+    with pytest.raises(ValueError, match="null_logit_col"):
+        rankeval.reduce_candidates(df, null_logit_col="missing_nl")
+
+    big_df = pl.DataFrame(
+        {
+            "bag": [0, 0, 1, 1],
+            "metric_key": ["A", "B", "C", "D"],
+            "formula": ["F1", "F2", "F1", "F2"],
+            "score": [1000.0, 999.0, 1000.0, 998.0],
+            "is_true": [True, False, False, False],
+            "nl": [999.5, 999.5, 1001.0, 1001.0],
+        }
+    )
+    big_out = rankeval.reduce_candidates(big_df, temperature=0.5, null_logit_col="nl")
+    assert np.isfinite(big_out["nll_raw"].to_numpy()).all()
+    assert np.isfinite(big_out["nll_cal"].to_numpy()).all()
+    assert np.isfinite(big_out["null_score"].to_numpy()).all()
+
+
+def test_absence_auroc_nan_safety_and_input_validations():
+    rost = _make_roster(
+        {
+            ("np_annotated", "timstof"): 16,
+            ("np_unannotated", "timstof"): 4,
+            ("other_e180", "timstof"): 10,
+            ("other_public", "public"): 10,
+            ("absent", "timstof"): 6,
+        }
+    )
+    bags = rost["bag"].to_numpy()
+    is_abs = rost["absent"].to_numpy()
+    alt_ns: list[float | None] = [2.0 if a else -2.0 for a in is_abs.tolist()]
+    lgb_ns: list[float | None] = [1.0 if a else -1.0 for a in is_abs.tolist()]
+    alt_ns[0] = float("nan")
+    alt_ns[-1] = None
+    lgb_ns[1] = float("inf")
+    alt_df = pl.DataFrame({"bag": bags, "rr": np.where(is_abs, 0.0, 0.75), "null_score": pl.Series(alt_ns, dtype=pl.Float64)})
+    lgb_df = pl.DataFrame({"bag": bags, "rr": np.where(is_abs, 0.0, 0.50), "null_score": pl.Series(lgb_ns, dtype=pl.Float64)})
+    rep = rankeval.compare_rankers(alt_df, lgb_df, rost, probe_stats=_probe_stats_clean(), config=_fast_cfg())
+    auroc = rep["diagnostics"]["absence_auroc"]["genuine_absent_vs_present"]
+    assert auroc["alt"] == pytest.approx(1.0, abs=1e-12)
+    assert auroc["lgb"] == pytest.approx(1.0, abs=1e-12)
+
+    with pytest.raises(ValueError, match="public_size"):
+        rankeval.lb_posterior_draws(_probe_stats_clean(), public_size=0, draws=16, candidates=100)
+    with pytest.raises(ValueError, match="draws"):
+        rankeval.lb_posterior_draws(_probe_stats_clean(), draws=0, candidates=100)
+    with pytest.raises(ValueError, match="candidates"):
+        rankeval.lb_posterior_draws(_probe_stats_clean(), draws=16, candidates=0)
+    with pytest.raises(ValueError, match="alpha"):
+        rankeval.lb_posterior_draws(_probe_stats_clean(), alpha=0.0, draws=16, candidates=100)
+    with pytest.raises(ValueError, match="missing non-absent groups"):
+        rankeval.lb_posterior_draws(
+            None,
+            public={"prior": 0.1, "np_first": 0.2, "np_last": 0.01},
+            raw_probes={"np_annotated": np.ones((10, 3))},
+            draws=16,
+            candidates=100,
+        )
+
+    with pytest.raises(ValueError, match="non-finite"):
+        rankeval.calibrate_temperature([np.array([1.0, float("nan"), 2.0])], [0])
+    with pytest.raises(ValueError, match="non-finite"):
+        rankeval.calibrate_temperature([np.array([1.0, float("inf"), 2.0])], [0])

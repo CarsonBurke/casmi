@@ -36,8 +36,9 @@ class GateConfig:
     seed: int = SEED
     alpha: float = 0.5
     min_timstof_np_neff: float = 15.0
-    min_stratum_ci_floor: float = -0.005
+    min_stratum_point_floor: float = -0.005
     swap_perm_rr_cap: float = 0.100
+    swap_perm_rr_abs_max: float = 0.120
     swap_perm_rr_slack: float = 0.005
     swap_rho_cap: float = 0.15
     swap_rho_slack: float = 0.02
@@ -69,7 +70,7 @@ def clean_scan_slices(table: pl.DataFrame, packed: dict) -> pl.DataFrame:
 
     exp = (
         pl.DataFrame({"_i": np.arange(n, dtype=np.int64), "_s": table["scans"]})
-        .explode("_s")
+        .explode("_s", empty_as_null=False, keep_nulls=False)
         .drop_nulls("_s")
     )
     if exp.height:
@@ -247,8 +248,24 @@ def lb_posterior_draws(
     mode: str = "molecule_weighted",
     raw_probes: Mapping[str, np.ndarray] | None = None,
 ) -> dict:
+    if public_size <= 0:
+        raise ValueError(f"public_size must be positive, got {public_size}")
+    if draws <= 0:
+        raise ValueError(f"draws must be positive, got {draws}")
+    if candidates <= 0:
+        raise ValueError(f"candidates must be positive, got {candidates}")
+    if alpha <= 0.0:
+        raise ValueError(f"alpha must be positive, got {alpha}")
     if probe_stats is None and raw_probes is None:
         probe_stats = json.loads((OUT / "static_probes.json").read_text())
+    if raw_probes is not None and probe_stats is None:
+        missing_groups = [
+            g
+            for g in PRESENT_PROBE_GROUPS
+            if g not in raw_probes or np.asarray(raw_probes[g]).ndim != 2 or np.asarray(raw_probes[g]).shape[0] == 0
+        ]
+        if missing_groups:
+            raise ValueError(f"raw_probes missing non-absent groups: {missing_groups}")
     if public is None:
         public = probe_stats["public"] if (probe_stats is not None and "public" in probe_stats) else DEFAULT_PUBLIC
     y = np.array([float(public[p]) for p in PUBLIC_PROBES], dtype=np.float64)
@@ -388,7 +405,7 @@ def bayesian_cluster_draws(
         n_bags = int(mask.sum())
         uniq_c, inv_c, counts_c = np.unique(g_cell, return_inverse=True, return_counts=True)
         n_clu_c = int(len(uniq_c))
-        neff_c = float((n_bags * n_bags) / np.sum(counts_c.astype(np.float64) ** 2))
+        neff_c = float(n_clu_c) if cluster_equal else float((n_bags * n_bags) / np.sum(counts_c.astype(np.float64) ** 2))
         num = np.zeros((n_clu_c, len(names)), dtype=np.float64)
         np.add.at(num, inv_c, v_cell)
         w_c = weights[:, uniq_c]
@@ -469,6 +486,10 @@ def posterior_integrated_contrast(
     *,
     declared_zero: tuple[str, ...] = ("absent",),
 ) -> dict:
+    if not alt_draws_by_group:
+        raise ValueError("alt_draws_by_group must be non-empty")
+    if set(alt_draws_by_group) != set(lgb_draws_by_group):
+        raise ValueError("alt_draws_by_group and lgb_draws_by_group must have identical group keys")
     if isinstance(posterior_weights, Mapping):
         groups = list(posterior_weights["groups"])
         w = np.asarray(posterior_weights["weights"], dtype=np.float64)
@@ -496,8 +517,12 @@ def posterior_integrated_contrast(
             raise KeyError(f"missing group {g!r} in draws")
 
     delta_mat = alt_mat - lgb_mat
-    w_med = np.median(w, axis=0)
-    w_med = w_med / w_med.sum() if w_med.sum() > 0 else w.mean(axis=0)
+    w_mean_raw = w.mean(axis=0)
+    w_mean_sum = float(w_mean_raw.sum())
+    w_mean = w_mean_raw / w_mean_sum if w_mean_sum > 0.0 else np.full(len(groups), 1.0 / len(groups), dtype=np.float64)
+    w_med_raw = np.median(w, axis=0)
+    w_med_sum = float(w_med_raw.sum())
+    w_med = w_med_raw / w_med_sum if w_med_sum > 0.0 else w_mean
 
     d_med = delta_mat @ w_med
     alt_med = alt_mat @ w_med
@@ -513,6 +538,7 @@ def posterior_integrated_contrast(
 
     return {
         "groups": groups,
+        "mean_weights": dict(zip(groups, w_mean.tolist(), strict=True)),
         "median_weights": dict(zip(groups, w_med.tolist(), strict=True)),
         "delta_median_mix": {
             "point": float(d_med[0]),
@@ -522,14 +548,14 @@ def posterior_integrated_contrast(
             "lgb": _summarize_1d(lgb_med),
         },
         "delta_joint": {
-            "point": float(delta_mat[0] @ w_med),
+            "point": float(delta_mat[0] @ w_mean),
             "ci": [float(q025), float(q975)],
             "q05": float(q05),
             "q50": float(q50),
             "q95": float(q95),
             "p_better": float(np.mean(d_joint > 0.0)),
-            "alt_point": float(alt_mat[0] @ w_med),
-            "lgb_point": float(lgb_mat[0] @ w_med),
+            "alt_point": float(alt_mat[0] @ w_mean),
+            "lgb_point": float(lgb_mat[0] @ w_mean),
         },
         "worst_q05_mix_delta": float(mix_q05),
         "mix_only_quantiles": [float(mix_q05), float(mix_q50), float(mix_q95)],
@@ -554,6 +580,8 @@ def calibrate_temperature(
     starts = np.r_[0, np.cumsum(lens)[:-1]]
     bag_of = np.repeat(np.arange(len(valid), dtype=np.int64), lens)
     flat = np.concatenate([s for s, _ in valid])
+    if not np.isfinite(flat).all():
+        raise ValueError("non-finite score in valid bag for temperature calibration")
     truth_flat = starts + np.array([t for _, t in valid], dtype=np.int64)
 
     def loss(log_t: float) -> float:
@@ -599,6 +627,9 @@ def reduce_candidates(
     null_logit_col: str | None = None,
 ) -> pl.DataFrame:
     assert temperature > 0.0
+    for opt_name, opt_col in (("generated_col", generated_col), ("c1_col", c1_col), ("null_logit_col", null_logit_col)):
+        if opt_col is not None and opt_col not in df.columns:
+            raise ValueError(f"{opt_name}={opt_col!r} missing from dataframe columns")
     base_schema: dict[str, pl.DataType] = {
         "bag": pl.Int64,
         "listed": pl.Boolean,
@@ -705,13 +736,11 @@ def reduce_candidates(
     mx_cal = np.maximum.reduceat(s_cal, d_starts)
     lse_cal = mx_cal + np.log(np.add.reduceat(np.exp(s_cal - mx_cal[d_bag_i]), d_starts))
 
-    if null_logit_col is not None and null_logit_col in ordered.columns:
+    if null_logit_col is not None:
         nl = ordered[null_logit_col].cast(pl.Float64).to_numpy()[keep][d_starts]
-        mx_j_raw = np.maximum(mx_raw, nl)
-        lse_j_raw = mx_j_raw + np.log(np.exp(lse_raw - mx_j_raw) + np.exp(nl - mx_j_raw))
+        lse_j_raw = np.logaddexp(lse_raw, nl)
         nl_cal = nl / float(temperature)
-        mx_j_cal = np.maximum(mx_cal, nl_cal)
-        lse_j_cal = mx_j_cal + np.log(np.exp(lse_cal - mx_j_cal) + np.exp(nl_cal - mx_j_cal))
+        lse_j_cal = np.logaddexp(lse_cal, nl_cal)
         nll_raw = np.where(listed, lse_j_raw - st, lse_j_raw - nl)
         nll_cal = np.where(listed, lse_j_cal - st / float(temperature), lse_j_cal - nl_cal)
         null_score = nl - lse_j_raw
@@ -741,43 +770,77 @@ def reduce_candidates(
         "null_score": null_score,
     }
 
-    if generated_col is not None and generated_col in ordered.columns:
+    if generated_col is not None:
         raw_gen = ordered[generated_col].cast(pl.Boolean).fill_null(False).to_numpy()
         db_mask = ~raw_gen
         db_has_truth = np.bincount(raw_bag_i, weights=(prop_true & db_mask).astype(np.int64), minlength=n_bags) > 0
         rr_db = np.zeros(n_bags, dtype=np.float64)
-        max_db = np.full(n_bags, -np.inf, dtype=np.float64)
+        st_db = np.full(n_bags, -np.inf, dtype=np.float64)
         if db_mask.any():
             db_bi = raw_bag_i[db_mask]
             db_scores = raw_scores[db_mask]
             db_true = prop_true[db_mask]
             db_keys = [raw_keys[i] for i in np.flatnonzero(db_mask).tolist()]
-            np.maximum.at(max_db, db_bi, db_scores)
             db_keep, db_prop, _ = _dedup_chunk_arrays(db_bi, db_keys, db_scores, db_true)
             dd_bi = db_bi[db_keep]
             dd_scores = db_scores[db_keep]
             dd_true = db_prop[db_keep]
             dd_starts = np.flatnonzero(np.r_[True, dd_bi[1:] != dd_bi[:-1]])
-            _, dd_better, dd_tied, dd_listed = key_counts(dd_starts, dd_true, dd_scores)
-            rr_db[dd_bi[dd_starts]] = np.where(dd_listed, expected_rr(dd_better, dd_tied), 0.0)
+            dd_st, dd_better, dd_tied, dd_listed = key_counts(dd_starts, dd_true, dd_scores)
+            dd_bags = dd_bi[dd_starts]
+            st_db[dd_bags] = dd_st
+            rr_db[dd_bags] = np.where(dd_listed, expected_rr(dd_better, dd_tied), 0.0)
         db_key_set = {
             (int(b), k)
             for b, k, is_db in zip(raw_bag_i.tolist(), raw_keys, db_mask.tolist(), strict=True)
             if is_db and k is not None
         }
-        gen_only = np.array(
-            [g and (k is None or (int(b), k) not in db_key_set) for b, k, g in zip(raw_bag_i.tolist(), raw_keys, raw_gen.tolist(), strict=True)],
+        is_db_key_row = db_mask | np.array(
+            [k is not None and (int(b), k) in db_key_set for b, k in zip(raw_bag_i.tolist(), raw_keys, strict=True)],
             dtype=bool,
         )
+        max_db_key_score = np.full(n_bags, -np.inf, dtype=np.float64)
+        if is_db_key_row.any():
+            np.maximum.at(max_db_key_score, raw_bag_i[is_db_key_row], raw_scores[is_db_key_row])
+        gen_only = raw_gen & ~is_db_key_row
         theft_r1_raw = np.zeros(n_bags, dtype=bool)
         theft_above_raw = np.zeros(n_bags, dtype=bool)
         if gen_only.any():
             gb = raw_bag_i[gen_only]
             gs = raw_scores[gen_only]
-            beats_r1 = place(gs, max_db[gb])[0]
+            beats_r1 = place(gs, max_db_key_score[gb])[0]
             beats_truth = place(gs, st[gb])[0]
             theft_r1_raw = np.bincount(gb, weights=beats_r1.astype(np.int64), minlength=n_bags) > 0
             theft_above_raw = np.bincount(gb, weights=beats_truth.astype(np.int64), minlength=n_bags) > 0
+        db_decoy_max: dict[tuple[int, str], float] = {}
+        for b_i, k, sc, is_db, is_t in zip(
+            raw_bag_i.tolist(), raw_keys, raw_scores.tolist(), db_mask.tolist(), prop_true.tolist(), strict=True
+        ):
+            if is_db and not is_t and k is not None:
+                key_bk = (b_i, k)
+                prev = db_decoy_max.get(key_bk)
+                if prev is None or sc > prev:
+                    db_decoy_max[key_bk] = sc
+        cb_list: list[int] = []
+        c_gen_list: list[float] = []
+        c_db_list: list[float] = []
+        for b_i, k, sc, is_g, is_t in zip(
+            raw_bag_i.tolist(), raw_keys, raw_scores.tolist(), raw_gen.tolist(), prop_true.tolist(), strict=True
+        ):
+            if is_g and not is_t and k is not None:
+                db_s = db_decoy_max.get((b_i, k))
+                if db_s is not None:
+                    cb_list.append(b_i)
+                    c_gen_list.append(sc)
+                    c_db_list.append(db_s)
+        if cb_list:
+            cb = np.array(cb_list, dtype=np.int64)
+            c_gen = np.array(c_gen_list, dtype=np.float64)
+            c_db = np.array(c_db_list, dtype=np.float64)
+            was_below = place(st_db[cb], c_db)[0]
+            raised_above = place(c_gen, st_db[cb])[0]
+            decoy_boost_theft = np.bincount(cb, weights=(was_below & raised_above).astype(np.int64), minlength=n_bags) > 0
+            theft_above_raw = theft_above_raw | decoy_boost_theft
         cols["c3_theft_r1"] = pl.Series(
             "c3_theft_r1",
             [bool(v) if h else None for v, h in zip(theft_r1_raw.tolist(), db_has_truth.tolist(), strict=True)],
@@ -790,7 +853,7 @@ def reduce_candidates(
         )
         cols["c3_present_rr_delta"] = np.where(db_has_truth, rr - rr_db, np.nan)
 
-    if c1_col is not None and c1_col in ordered.columns:
+    if c1_col is not None:
         raw_c1 = ordered[c1_col].cast(pl.Boolean).fill_null(False).to_numpy()
         cols["c1_hit"] = np.bincount(raw_bag_i, weights=(prop_true & raw_c1).astype(np.int64), minlength=n_bags) > 0
 
@@ -803,7 +866,14 @@ def reduce_candidate_chunks(chunks: Iterable[pl.DataFrame], **kwargs) -> pl.Data
         key_col = kwargs.get("key_col", "metric_key")
         score_col = kwargs.get("score_col", "score")
         truth_col = kwargs.get("truth_col", "is_true")
-        empty = pl.DataFrame(schema={"bag": pl.Int64, key_col: pl.String, score_col: pl.Float64, truth_col: pl.Boolean})
+        schema: dict[str, pl.DataType] = {"bag": pl.Int64, key_col: pl.String, score_col: pl.Float64, truth_col: pl.Boolean}
+        if kwargs.get("generated_col") is not None:
+            schema[kwargs["generated_col"]] = pl.Boolean
+        if kwargs.get("c1_col") is not None:
+            schema[kwargs["c1_col"]] = pl.Boolean
+        if kwargs.get("null_logit_col") is not None:
+            schema[kwargs["null_logit_col"]] = pl.Float64
+        empty = pl.DataFrame(schema=schema)
         return reduce_candidates(empty, **kwargs)
     out = pl.concat(parts, how="vertical_relaxed").sort("bag")
     assert out["bag"].n_unique() == out.height, "bag split across chunks"
@@ -933,10 +1003,19 @@ def swapguard_derangement(
 
 
 def _dedup_for_swap(df: pl.DataFrame, key_col: str, score_col: str, truth_col: str) -> pl.DataFrame:
+    is_null = pl.col(key_col).is_null()
     return (
-        df.filter(pl.col(key_col).is_not_null())
-        .group_by("bag", key_col)
-        .agg(pl.col(score_col).max().alias("_score"), pl.col(truth_col).cast(pl.Boolean).fill_null(False).any().alias("_true"))
+        df.with_columns(
+            _is_null=is_null,
+            _swap_key=pl.when(is_null)
+            .then(is_null.cast(pl.Int64).cum_sum().over("bag").cast(pl.String))
+            .otherwise(pl.col(key_col).cast(pl.String)),
+        )
+        .group_by("bag", "_is_null", "_swap_key")
+        .agg(
+            pl.col(score_col).cast(pl.Float64).max().alias("_score"),
+            pl.col(truth_col).cast(pl.Boolean).fill_null(False).any().alias("_true"),
+        )
     )
 
 
@@ -951,15 +1030,18 @@ def swapguard_metrics(
 ) -> dict:
     orig_d = _dedup_for_swap(orig_df, key_col, score_col, truth_col).rename({"_score": "_orig_s", "_true": "_orig_t"})
     perm_d = _dedup_for_swap(perm_df, key_col, score_col, truth_col).rename({"_score": "_perm_s", "_true": "_perm_t"})
-    joined = orig_d.join(perm_d, on=["bag", key_col], how="inner").sort(["bag", key_col])
+    joined = orig_d.join(perm_d, on=["bag", "_is_null", "_swap_key"], how="inner").sort(["bag", "_is_null", "_swap_key"])
     if joined.height == 0:
         return {
             "mode": mode,
             "n_bags": 0,
+            "n_listed_bags": 0,
             "n_rho_bags": 0,
             "n_joined_rows": 0,
             "orig_rr": float("nan"),
             "perm_rr": float("nan"),
+            "orig_rr_all": float("nan"),
+            "perm_rr_all": float("nan"),
             "rr_drop": float("nan"),
             "median_rho": float("nan"),
             "mean_rho": float("nan"),
@@ -967,7 +1049,6 @@ def swapguard_metrics(
         }
 
     bags = joined["bag"].to_numpy()
-    keys = joined[key_col].to_list()
     s_orig = joined["_orig_s"].to_numpy().astype(np.float64)
     s_perm = joined["_perm_s"].to_numpy().astype(np.float64)
     t_orig = joined["_orig_t"].to_numpy()
@@ -979,18 +1060,23 @@ def swapguard_metrics(
     _, pb, pt, ph = key_counts(starts, t_perm, s_perm)
     orig_rr_arr = np.where(oh, expected_rr(ob, ot), 0.0)
     perm_rr_arr = np.where(ph, expected_rr(pb, pt), 0.0)
+    listed_mask = oh | ph
+    n_listed = int(listed_mask.sum())
 
     rhos: list[float] = []
-    top1_same = 0
+    top1_sum = 0.0
     for a, b in zip(starts.tolist(), ends.tolist(), strict=True):
         xo = s_orig[a:b]
         xp = s_perm[a:b]
-        ko = keys[a:b]
-        i_orig = int(np.argmax(xo))
-        i_perm = int(np.argmax(xp))
-        if ko[i_orig] == ko[i_perm]:
-            top1_same += 1
-        if b - a >= 2:
+        n_b = b - a
+        max_o = float(np.max(xo))
+        max_p = float(np.max(xp))
+        if np.isfinite(max_o) and np.isfinite(max_p):
+            top_o = np.flatnonzero(xo == max_o)
+            top_p = np.flatnonzero(xp == max_p)
+            inter = len(np.intersect1d(top_o, top_p))
+            top1_sum += float(inter) / float(len(top_o) * len(top_p))
+        if n_b >= 2:
             rx = rankdata(xo)
             ry = rankdata(xp)
             dx = rx - rx.mean()
@@ -1000,19 +1086,30 @@ def swapguard_metrics(
                 rhos.append(float(np.dot(dx, dy) / denom))
 
     n_bags = len(starts)
-    orig_rr = float(np.mean(orig_rr_arr))
-    perm_rr = float(np.mean(perm_rr_arr))
+    orig_rr_all = float(np.mean(orig_rr_arr))
+    perm_rr_all = float(np.mean(perm_rr_arr))
+    if n_listed > 0:
+        orig_rr = float(np.mean(orig_rr_arr[listed_mask]))
+        perm_rr = float(np.mean(perm_rr_arr[listed_mask]))
+        rr_drop = float(orig_rr - perm_rr)
+    else:
+        orig_rr = float("nan")
+        perm_rr = float("nan")
+        rr_drop = float("nan")
     return {
         "mode": mode,
         "n_bags": int(n_bags),
+        "n_listed_bags": n_listed,
         "n_rho_bags": int(len(rhos)),
         "n_joined_rows": int(joined.height),
         "orig_rr": orig_rr,
         "perm_rr": perm_rr,
-        "rr_drop": float(orig_rr - perm_rr),
+        "orig_rr_all": orig_rr_all,
+        "perm_rr_all": perm_rr_all,
+        "rr_drop": rr_drop,
         "median_rho": float(np.median(rhos)) if rhos else float("nan"),
         "mean_rho": float(np.mean(rhos)) if rhos else float("nan"),
-        "top1_retention": float(top1_same / n_bags),
+        "top1_retention": float(top1_sum / n_bags),
     }
 
 
@@ -1068,7 +1165,7 @@ def verify_serve_parity(
     for qid in sorted(offline_ids & served_ids):
         off = offline_norm[qid]
         srv = served_map[qid]
-        top1_ok = bool(off) and bool(srv) and (off[0] == srv[0])
+        top1_ok = (not off and not srv) or (bool(off) and bool(srv) and (off[0] == srv[0]))
         top25_ok = off == srv
         if top1_ok:
             top1_matches += 1
@@ -1181,6 +1278,63 @@ def _strip_posterior_weights(post: dict) -> dict:
     return {k: v for k, v in post.items() if k != "weights"}
 
 
+def _eval_arm_exposure(
+    arm_name: str,
+    comp: component.Component | Mapping[int, component.Component],
+    mol_ids: np.ndarray,
+    fold_arr: np.ndarray | None,
+    relations: dict | None,
+    folds_table: pl.DataFrame | None,
+) -> tuple[bool, dict]:
+    if isinstance(comp, Mapping):
+        if fold_arr is None:
+            raise ValueError(f"roster_annotated missing fold for multi-fold {arm_name}_component exposure check")
+        judged_folds = sorted(int(f) for f in np.unique(fold_arr).tolist())
+        missing_folds = [k for k in judged_folds if k not in comp]
+        if missing_folds:
+            raise ValueError(f"{arm_name}_component missing judged folds: {missing_folds}")
+        by_fold: dict[int, str] = {}
+        for k in judged_folds:
+            comp_k = comp[k]
+            mask_k = fold_arr == k
+            try:
+                lvl_k = component.exposure(comp_k.trained, relations=relations, table=folds_table)
+                by_fold[k] = component.column(comp_k, mol_ids[mask_k], lvl_k)
+            except component.Exposed as exc:
+                return False, {
+                    "column": "unmarked_exposed",
+                    "status": "unmarked_exposed",
+                    "valid": False,
+                    "error": str(exc),
+                    "failed_fold": k,
+                    "by_fold": by_fold,
+                }
+        col_name = "exposed" if any(v == "exposed" for v in by_fold.values()) else "clean"
+        return True, {
+            "column": col_name,
+            "status": col_name,
+            "valid": True,
+            "error": None,
+            "by_fold": by_fold,
+        }
+    try:
+        lvl = component.exposure(comp.trained, relations=relations, table=folds_table)
+        col_name = component.column(comp, mol_ids, lvl)
+        return True, {
+            "column": col_name,
+            "status": col_name,
+            "valid": True,
+            "error": None,
+        }
+    except component.Exposed as exc:
+        return False, {
+            "column": "unmarked_exposed",
+            "status": "unmarked_exposed",
+            "valid": False,
+            "error": str(exc),
+        }
+
+
 def compare_rankers(
     alt_bags: pl.DataFrame,
     lgb_bags: pl.DataFrame,
@@ -1190,8 +1344,8 @@ def compare_rankers(
     lgb_zp_bags: pl.DataFrame | None = None,
     alt_swap: dict | None = None,
     lgb_swap: dict | None = None,
-    alt_component: component.Component | None = None,
-    lgb_component: component.Component | None = None,
+    alt_component: component.Component | Mapping[int, component.Component] | None = None,
+    lgb_component: component.Component | Mapping[int, component.Component] | None = None,
     serve_parity: dict | None = None,
     probe_stats: dict | None = None,
     config: GateConfig | None = None,
@@ -1252,7 +1406,11 @@ def compare_rankers(
         }
 
     present_non_reg = all(strata_bag[g]["delta"][2] >= 0.0 for g in PRESENT_PROBE_GROUPS if g in strata_bag)
-    np_ann_clu_ok = (strata_clu["np_annotated"]["delta"][1] >= cfg.min_stratum_ci_floor) if "np_annotated" in strata_clu else True
+    if "np_annotated" in strata_clu:
+        np_clu_d = strata_clu["np_annotated"]["delta"]
+        np_ann_clu_ok = (np_clu_d[2] >= 0.0) and (np_clu_d[0] >= cfg.min_stratum_point_floor)
+    else:
+        np_ann_clu_ok = True
     g1_checks = {
         "median_mix_ci_lo_pos": contrast_primary["delta_median_mix"]["ci"][0] > 0.0,
         "joint_p_better": contrast_primary["delta_joint"]["p_better"] >= cfg.min_joint_p_better,
@@ -1312,7 +1470,10 @@ def compare_rankers(
             )
             timstof_np_summary = _paired_cell_summary(np_ts_raw)["np|timstof"]
 
+    missing_gates: list[str] = []
     transfer_summary: dict | None = None
+    transfer_missing = False
+    transfer_regressed = False
     transfer_ok = True
     if transfer_bags is not None:
         tb_mask = np.isin(aligned["bag"].to_numpy(), np.asarray(transfer_bags))
@@ -1327,15 +1488,36 @@ def compare_rankers(
             )
             transfer_summary = _paired_cell_summary(tb_raw)["transfer"]
             transfer_ok = transfer_summary["delta"][2] >= 0.0
+            transfer_regressed = not transfer_ok
+        else:
+            transfer_missing = True
+            transfer_ok = False
+            missing_gates.append("timstof_domain:transfer_bags")
 
     other_e180_ts = timstof_strata_bag.get("other_e180|timstof")
-    other_e180_ok = True if other_e180_ts is None else (other_e180_ts["delta"][2] >= 0.0)
+    other_e180_missing = other_e180_ts is None
+    if other_e180_missing:
+        other_e180_ok = False
+        other_e180_regressed = False
+        missing_gates.append("timstof_domain:other_e180|timstof")
+    else:
+        other_e180_ok = other_e180_ts["delta"][2] >= 0.0
+        other_e180_regressed = not other_e180_ok
+
     timstof_np_powered = timstof_np_neff >= cfg.min_timstof_np_neff
-    timstof_np_ok = True if (not timstof_np_powered or timstof_np_summary is None) else (
-        timstof_np_summary["delta"][2] >= 0.0 and timstof_np_summary["delta"][1] >= cfg.min_stratum_ci_floor
-    )
-    if not (other_e180_ok and transfer_ok and timstof_np_ok):
+    if timstof_np_summary is None:
+        timstof_np_no_sig_reg = False
+        timstof_np_sig_reg = False
+    else:
+        ts_d = timstof_np_summary["delta"]
+        timstof_np_sig_reg = ts_d[2] < 0.0
+        timstof_np_no_sig_reg = (ts_d[2] >= 0.0) and (ts_d[0] >= cfg.min_stratum_point_floor)
+    timstof_np_failed = timstof_np_sig_reg or (timstof_np_powered and not timstof_np_no_sig_reg)
+
+    if other_e180_regressed or transfer_regressed or timstof_np_failed:
         g2_status = "fail"
+    elif other_e180_missing or transfer_missing:
+        g2_status = "incomplete"
     elif not timstof_np_powered:
         g2_status = "insufficient_power"
     else:
@@ -1345,7 +1527,7 @@ def compare_rankers(
         "checks": {
             "other_e180_timstof_non_regression": other_e180_ok,
             "timstof_np_powered": timstof_np_powered,
-            "timstof_np_non_regression": timstof_np_ok,
+            "timstof_np_non_regression": timstof_np_no_sig_reg,
             "transfer_non_regression": transfer_ok,
         },
         "timstof_np_n_eff_clusters": float(timstof_np_neff),
@@ -1356,12 +1538,13 @@ def compare_rankers(
         "transfer": transfer_summary,
     }
 
-    missing_gates: list[str] = []
     if alt_zp_bags is None or lgb_zp_bags is None:
         gate3: dict = {"status": "skipped"}
         missing_gates.append("prior_cleared_zp")
     else:
         zp_aligned = _align_arms(alt_zp_bags, lgb_zp_bags, roster_annotated)
+        if set(zp_aligned["bag"].to_list()) != set(aligned["bag"].to_list()):
+            raise ValueError("alt_zp_bags/lgb_zp_bags bag set must match alt_bags/lgb_bags")
         zp_clu = zp_aligned["cluster"].to_numpy()
         zp_pg = zp_aligned["probe_group"].to_numpy()
         zp_alt_rr = zp_aligned["alt_rr"].to_numpy().astype(np.float64)
@@ -1411,17 +1594,28 @@ def compare_rankers(
         gate4: dict = {"status": "skipped"}
         missing_gates.append("swapguard")
     else:
-        alt_prr = float(alt_swap["perm_rr"])
-        lgb_prr = float(lgb_swap["perm_rr"])
-        alt_rho = float(alt_swap["median_rho"])
-        lgb_rho = float(lgb_swap["median_rho"])
-        prr_lim = max(cfg.swap_perm_rr_cap, lgb_prr + cfg.swap_perm_rr_slack) if np.isfinite(lgb_prr) else cfg.swap_perm_rr_cap
+        alt_n_bags = int(alt_swap.get("n_bags", 0))
+        lgb_n_bags = int(lgb_swap.get("n_bags", 0))
+        non_empty_ok = (alt_n_bags > 0) and (lgb_n_bags > 0)
+        mode_match_ok = alt_swap.get("mode") == lgb_swap.get("mode")
+        alt_prr = float(alt_swap.get("perm_rr", float("nan")))
+        lgb_prr = float(lgb_swap.get("perm_rr", float("nan")))
+        alt_rho = float(alt_swap.get("median_rho", float("nan")))
+        lgb_rho = float(lgb_swap.get("median_rho", float("nan")))
+        prr_rel = max(cfg.swap_perm_rr_cap, lgb_prr + cfg.swap_perm_rr_slack) if np.isfinite(lgb_prr) else cfg.swap_perm_rr_cap
+        prr_lim = min(cfg.swap_perm_rr_abs_max, prr_rel)
         rho_lim = max(cfg.swap_rho_cap, lgb_rho + cfg.swap_rho_slack) if np.isfinite(lgb_rho) else cfg.swap_rho_cap
         prr_ok = bool(np.isfinite(alt_prr) and alt_prr <= prr_lim)
         rho_ok = bool(np.isfinite(alt_rho) and alt_rho <= rho_lim)
+        g4_checks = {
+            "non_empty": non_empty_ok,
+            "mode_match": mode_match_ok,
+            "perm_rr_within_cap": prr_ok,
+            "median_rho_within_cap": rho_ok,
+        }
         gate4 = {
-            "status": "pass" if (prr_ok and rho_ok) else "fail",
-            "checks": {"perm_rr_within_cap": prr_ok, "median_rho_within_cap": rho_ok},
+            "status": "pass" if all(g4_checks.values()) else "fail",
+            "checks": g4_checks,
             "limits": {"perm_rr_limit": float(prr_lim), "median_rho_limit": float(rho_lim)},
             "alt": dict(alt_swap),
             "lgb": dict(lgb_swap),
@@ -1432,27 +1626,50 @@ def compare_rankers(
         missing_gates.append("exposure_and_parity")
     else:
         g5_checks: dict[str, bool] = {}
+        g5_missing: list[str] = []
         exposure_info: dict[str, dict] = {}
-        mol_ids = aligned["mol_id"].to_numpy() if "mol_id" in aligned.columns else np.zeros(0, dtype=np.int64)
+        if alt_component is not None or lgb_component is not None:
+            if "mol_id" not in aligned.columns:
+                raise ValueError("roster_annotated missing mol_id for exposure check")
+            mol_ids = aligned["mol_id"].to_numpy()
+            if isinstance(alt_component, Mapping) or isinstance(lgb_component, Mapping):
+                if "fold" not in aligned.columns:
+                    raise ValueError("roster_annotated missing fold for multi-fold exposure check")
+                if aligned["fold"].is_null().any():
+                    raise ValueError("roster_annotated contains null fold for multi-fold exposure check")
+                fold_arr: np.ndarray | None = aligned["fold"].to_numpy().astype(np.int64)
+            else:
+                fold_arr = None
+        else:
+            mol_ids = np.zeros(0, dtype=np.int64)
+            fold_arr = None
         for arm_name, comp in (("alt", alt_component), ("lgb", lgb_component)):
             if comp is None:
+                sub = f"{arm_name}_component"
+                g5_missing.append(sub)
+                missing_gates.append(f"exposure_and_parity:{sub}")
                 continue
-            try:
-                lvl = component.exposure(comp.trained, relations=relations, table=folds_table)
-                col_name = component.column(comp, mol_ids, lvl)
-                exposure_info[arm_name] = {"column": col_name, "error": None}
-                g5_checks[f"{arm_name}_exposure_valid"] = True
-            except component.Exposed as exc:
-                exposure_info[arm_name] = {"column": "unmarked_exposed", "error": str(exc)}
-                g5_checks[f"{arm_name}_exposure_valid"] = False
+            valid_ok, info = _eval_arm_exposure(arm_name, comp, mol_ids, fold_arr, relations, folds_table)
+            exposure_info[arm_name] = info
+            g5_checks[f"{arm_name}_exposure_valid"] = valid_ok
         parity_info = None
-        if serve_parity is not None:
+        if serve_parity is None:
+            g5_missing.append("serve_parity")
+            missing_gates.append("exposure_and_parity:serve_parity")
+        else:
             parity_ok = bool(serve_parity.get("pass", False))
             g5_checks["serve_parity"] = parity_ok
             parity_info = dict(serve_parity)
+        if not all(g5_checks.values()):
+            g5_status = "fail"
+        elif g5_missing:
+            g5_status = "incomplete"
+        else:
+            g5_status = "pass"
         gate5 = {
-            "status": "pass" if all(g5_checks.values()) else "fail",
+            "status": g5_status,
             "checks": g5_checks,
+            "missing": g5_missing,
             "exposure": exposure_info,
             "serve_parity": parity_info,
         }
@@ -1485,12 +1702,14 @@ def compare_rankers(
 
     if "absent" in aligned.columns and "alt_null_score" in aligned.columns and "lgb_null_score" in aligned.columns:
         abs_mask = aligned["absent"].cast(pl.Boolean).fill_null(False).to_numpy()
-        alt_ns = aligned["alt_null_score"].to_numpy().astype(np.float64)
-        lgb_ns = aligned["lgb_null_score"].to_numpy().astype(np.float64)
+        alt_ns = aligned["alt_null_score"].cast(pl.Float64).fill_null(float("nan")).to_numpy()
+        lgb_ns = aligned["lgb_null_score"].cast(pl.Float64).fill_null(float("nan")).to_numpy()
+        alt_ok = np.isfinite(alt_ns)
+        lgb_ok = np.isfinite(lgb_ns)
         diagnostics["absence_auroc"] = {
             "genuine_absent_vs_present": {
-                "alt": safe_auc(alt_ns[abs_mask], alt_ns[~abs_mask]),
-                "lgb": safe_auc(lgb_ns[abs_mask], lgb_ns[~abs_mask]),
+                "alt": safe_auc(alt_ns[abs_mask & alt_ok], alt_ns[(~abs_mask) & alt_ok]),
+                "lgb": safe_auc(lgb_ns[abs_mask & lgb_ok], lgb_ns[(~abs_mask) & lgb_ok]),
                 "n_absent": int(abs_mask.sum()),
                 "n_present": int((~abs_mask).sum()),
             }
@@ -1539,10 +1758,16 @@ def compare_rankers(
     insufficient_gates = [name for name, st in statuses.items() if st == "insufficient_power"]
     if any(st == "fail" for st in statuses.values()):
         verdict = "FAIL"
-    elif missing_gates or insufficient_gates:
+    elif missing_gates or any(st in ("incomplete", "insufficient_power", "skipped") for st in statuses.values()):
         verdict = "INCOMPLETE"
     else:
-        verdict = "PASS"
+        alt_col = gate5.get("exposure", {}).get("alt", {}).get("column")
+        if alt_col == "exposed":
+            verdict = "PASS_EXPOSED"
+        elif alt_col == "clean":
+            verdict = "PASS"
+        else:
+            verdict = "INCOMPLETE"
 
     return {
         "verdict": verdict,

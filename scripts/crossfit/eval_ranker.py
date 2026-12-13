@@ -9,7 +9,7 @@ import numpy as np
 import polars as pl
 
 from casmi.core.metric import MAX_RANK, expected_rr
-from casmi.pipeline.crossfit import ROOT, folds, lgb_baseline, rankeval, roster
+from casmi.pipeline.crossfit import ROOT, component, folds, lgb_baseline, rankeval, roster
 
 RUNS = ROOT / "runs/crossfit"
 ACQ_SLICES = ("ce_regime", "polarity_regime", "adduct_regime", "n_scans_bin", "heavy")
@@ -125,7 +125,9 @@ def _posterior_summary(
             arm_mat[:, i] = arm_by_g[g]
         if g in zp_by_g:
             zp_mat[:, i] = zp_by_g[g]
-    w_med = np.array([contrast["median_weights"][g] for g in groups], dtype=np.float64)
+    w_mean_raw = w.mean(axis=0)
+    w_mean_sum = float(w_mean_raw.sum())
+    w_mean = w_mean_raw / w_mean_sum if w_mean_sum > 0.0 else np.full(len(groups), 1.0 / len(groups), dtype=np.float64)
     m = min(n_rows - 1, w.shape[0])
     arm_joint = np.sum(arm_mat[1 : m + 1] * w[:m], axis=1)
     zp_joint = np.sum(zp_mat[1 : m + 1] * w[:m], axis=1)
@@ -133,9 +135,11 @@ def _posterior_summary(
     zp_lo, zp_hi = np.quantile(zp_joint, [0.025, 0.975])
     return {
         "posterior": {k: v for k, v in post.items() if k != "weights"},
+        "mean_weights": dict(contrast["mean_weights"]),
+        "median_weights": dict(contrast["median_weights"]),
         "contrast": contrast,
-        "arm_joint": [float(arm_mat[0] @ w_med), float(arm_lo), float(arm_hi)],
-        "zp_joint": [float(zp_mat[0] @ w_med), float(zp_lo), float(zp_hi)],
+        "arm_joint": [float(arm_mat[0] @ w_mean), float(arm_lo), float(arm_hi)],
+        "zp_joint": [float(zp_mat[0] @ w_mean), float(zp_lo), float(zp_hi)],
     }
 
 
@@ -375,13 +379,16 @@ def _reduce_by_fold(
         keep_cols.append(schema.formula_col)
     parts: list[pl.DataFrame] = []
     for k in sorted(fold_temps):
-        mask = (row_fold == k) & np.isfinite(scores)
+        mask = row_fold == k
         if not mask.any():
             continue
+        sub_scores = scores[mask]
+        if not np.isfinite(sub_scores).all():
+            raise ValueError(f"fold {k}: non-finite predictions in evaluated fold")
         sub = cands.filter(pl.Series(mask)).select(keep_cols)
         if schema.bag_col != "bag":
             sub = sub.rename({schema.bag_col: "bag"})
-        sub = sub.with_columns(pl.Series("_score", scores[mask]))
+        sub = sub.with_columns(pl.Series("_score", sub_scores))
         parts.append(
             rankeval.reduce_candidates(
                 sub,
@@ -432,6 +439,7 @@ def cmd_fit_lgb(args: argparse.Namespace) -> int:
         np_clear_cols=_csv_tuple(args.np_clear_cols),
         categorical_cols=_csv_tuple(args.categorical_cols),
         ppm_col=ppm_col,
+        np_flag_cols=_csv_tuple(args.np_flag_cols),
     )
     if schema.key_col not in cands.columns:
         raise ValueError(f"panel missing required key column {schema.key_col!r}")
@@ -478,26 +486,21 @@ def cmd_fit_lgb(args: argparse.Namespace) -> int:
         swap_ppm_bags = _reduce_by_fold(cands, row_fold, res.swap_ppm_scores, res.fold_temps, schema)
 
         base_cols = [schema.bag_col, schema.key_col, schema.truth_col]
-        swap_mask = np.isfinite(res.zp_scores) & np.isfinite(res.swap_scores)
-        swap_base = cands.filter(pl.Series(swap_mask)).select(base_cols)
+        eval_mask = np.isin(row_fold, sorted(res.fold_temps))
+        eval_base = cands.filter(pl.Series(eval_mask)).select(base_cols)
         if schema.bag_col != "bag":
-            swap_base = swap_base.rename({schema.bag_col: "bag"})
+            eval_base = eval_base.rename({schema.bag_col: "bag"})
         m_swap = rankeval.swapguard_metrics(
-            swap_base.with_columns(pl.Series("_score", res.zp_scores[swap_mask])),
-            swap_base.with_columns(pl.Series("_score", res.swap_scores[swap_mask])),
+            eval_base.with_columns(pl.Series("_score", res.zp_scores[eval_mask])),
+            eval_base.with_columns(pl.Series("_score", res.swap_scores[eval_mask])),
             key_col=schema.key_col,
             score_col="_score",
             truth_col=schema.truth_col,
             mode="zp_swap",
         )
-
-        ppm_mask = np.isfinite(res.zp_scores) & np.isfinite(res.swap_ppm_scores)
-        ppm_base = cands.filter(pl.Series(ppm_mask)).select(base_cols)
-        if schema.bag_col != "bag":
-            ppm_base = ppm_base.rename({schema.bag_col: "bag"})
         m_swap_ppm = rankeval.swapguard_metrics(
-            ppm_base.with_columns(pl.Series("_score", res.zp_scores[ppm_mask])),
-            ppm_base.with_columns(pl.Series("_score", res.swap_ppm_scores[ppm_mask])),
+            eval_base.with_columns(pl.Series("_score", res.zp_scores[eval_mask])),
+            eval_base.with_columns(pl.Series("_score", res.swap_ppm_scores[eval_mask])),
             key_col=schema.key_col,
             score_col="_score",
             truth_col=schema.truth_col,
@@ -510,6 +513,10 @@ def cmd_fit_lgb(args: argparse.Namespace) -> int:
         zp_bags.write_parquet(recipe_dir / "zp.parquet")
         for k, booster in sorted(res.boosters.items()):
             booster.save_model(str(recipe_dir / f"fold{k}.txt"))
+        np.savez_compressed(
+            recipe_dir / "component_trained.npz",
+            **{f"fold_{k}": np.asarray(v, dtype=bool) for k, v in sorted(res.component_trained.items())},
+        )
 
         swap_payload = {
             **m_swap,
@@ -534,6 +541,10 @@ def cmd_fit_lgb(args: argparse.Namespace) -> int:
             "group_map": res.group_map,
             "fold_rounds": {str(k): int(v) for k, v in sorted(res.fold_rounds.items())},
             "fold_temps": {str(k): float(v) for k, v in sorted(res.fold_temps.items())},
+            "fold_cat_categories": {
+                str(k): {col: list(cats) for col, cats in sorted(cmap.items())}
+                for k, cmap in sorted(res.fold_cat_categories.items())
+            },
             "inner_history": {
                 str(k): {str(r): float(val) for r, val in sorted(hist.items())}
                 for k, hist in sorted(res.inner_history.items())
@@ -571,6 +582,37 @@ def _load_swap(path: str | None) -> dict | None:
     return data
 
 
+def _load_trained_components(
+    path: Path | str | None,
+    arm_name: str,
+    exposed: bool,
+) -> dict[int, component.Component] | None:
+    if not path:
+        return None
+    p = Path(path)
+    out: dict[int, component.Component] = {}
+    with np.load(p, allow_pickle=False) as data:
+        for key in data.files:
+            if not key.startswith("fold_"):
+                raise ValueError(f"{p}: unexpected key {key!r}, expected 'fold_<int>'")
+            try:
+                fold_id = int(key[5:])
+            except ValueError as exc:
+                raise ValueError(f"{p}: invalid fold key {key!r}") from exc
+            arr = np.asarray(data[key])
+            if arr.ndim != 1 or arr.dtype != np.bool_:
+                raise ValueError(f"{p}[{key!r}] must be a 1D bool array, got shape={arr.shape} dtype={arr.dtype}")
+            out[fold_id] = component.Component(
+                name=f"{arm_name}_fold{fold_id}",
+                role="ranking",
+                trained=arr.copy(),
+                exposed=exposed,
+            )
+    if not out:
+        raise ValueError(f"{p}: no fold arrays found")
+    return out
+
+
 def cmd_compare(args: argparse.Namespace) -> int:
     if bool(args.serve_csv) != bool(args.offline_keys):
         raise ValueError("--serve-csv and --offline-keys must be supplied together")
@@ -585,6 +627,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
     lgb_zp_bags = pl.read_parquet(args.lgb_zp) if args.lgb_zp else None
     alt_swap = _load_swap(args.alt_swap)
     lgb_swap = _load_swap(args.lgb_swap)
+    alt_component = _load_trained_components(args.alt_trained, "alt", args.alt_exposed)
+    lgb_component = _load_trained_components(args.lgb_trained, "lgb", args.lgb_exposed)
 
     serve_parity = None
     if args.serve_csv and args.offline_keys:
@@ -601,6 +645,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
         lgb_zp_bags=lgb_zp_bags,
         alt_swap=alt_swap,
         lgb_swap=lgb_swap,
+        alt_component=alt_component,
+        lgb_component=lgb_component,
         serve_parity=serve_parity,
         config=cfg,
     )
@@ -622,6 +668,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
         },
     }
     print(json.dumps(verdict_view, indent=2, default=_json_default))
+    if args.strict and report["verdict"] != "PASS":
+        return 1
     if args.fail_on_reject and report["verdict"] == "FAIL":
         return 1
     return 0
@@ -650,6 +698,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fit.add_argument("--shape-cols", default="")
     p_fit.add_argument("--np-clear-cols", default="")
     p_fit.add_argument("--categorical-cols", default="")
+    p_fit.add_argument("--np-flag-cols", default="in_coconut,in_lotus,in_npatlas")
     p_fit.add_argument("--ppm-col", default="ppm")
     p_fit.add_argument("--folds", default=None)
     p_fit.add_argument("--rounds-ladder", default="100,200,300,500,800,1200")
@@ -666,6 +715,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--lgb-zp", default=None)
     p_cmp.add_argument("--alt-swap", default=None)
     p_cmp.add_argument("--lgb-swap", default=None)
+    p_cmp.add_argument("--alt-trained", type=Path, default=None)
+    p_cmp.add_argument("--lgb-trained", type=Path, default=None)
+    p_cmp.add_argument("--alt-exposed", action="store_true")
+    p_cmp.add_argument("--lgb-exposed", action="store_true")
     p_cmp.add_argument("--serve-csv", default=None)
     p_cmp.add_argument("--offline-keys", default=None)
     p_cmp.add_argument("--out", default=None)
@@ -673,6 +726,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--public-size", type=int, default=133)
     p_cmp.add_argument("--no-pack", action="store_true")
     p_cmp.add_argument("--fail-on-reject", action="store_true")
+    p_cmp.add_argument("--strict", action="store_true")
     p_cmp.set_defaults(func=cmd_compare)
 
     return ap
