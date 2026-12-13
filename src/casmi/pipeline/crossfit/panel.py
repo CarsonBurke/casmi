@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -102,6 +103,9 @@ def main() -> None:
     table = roster.load()
     labelled = removal(bags, table)
     assert labelled["bag"].to_list() == bags["bag"].to_list()
+    published = args.out if (args.out / "removal.parquet").exists() else None
+    if published is not None:
+        args.out = args.out.with_name(args.out.name + "_verify")
     args.out.mkdir(parents=True, exist_ok=True)
     full = labelled.with_columns(bags["cell"], bags["batch"], bags["mol_id"], bags["molecule_id"])
     full.write_parquet(args.out / "removal.parquet")
@@ -119,6 +123,12 @@ def main() -> None:
     print(json.dumps(summary))
     if not summary["store_check"]["ok"]:
         raise SystemExit("rows of judged molecules survive the mask")
+    if published is not None:
+        same = {name: pl.read_parquet(published / name).equals(pl.read_parquet(args.out / name)) for name in ("removal.parquet", "removal_by_batch.parquet")}
+        digest = {name: [hashlib.sha256((d / name).read_bytes()).hexdigest() for d in (published, args.out)] for name in same}
+        print(json.dumps({"published": str(published), "rebuilt": str(args.out), "same_content": same, "sha256": digest}))
+        if not all(same.values()):
+            raise SystemExit(f"{published} is write-once and the rebuild in {args.out} differs")
 
 
 if __name__ == "__main__":
