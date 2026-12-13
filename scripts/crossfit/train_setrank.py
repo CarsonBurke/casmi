@@ -26,6 +26,7 @@ from casmi.pipeline.crossfit.setrank import (
     hybrid_mrr_ce_loss,
     key_candidate_loss,
     key_listwise_loss,
+    truncated_lambdarank_mrr_loss,
 )
 from casmi.pipeline.crossfit.setrank_serve import (
     QueryBitData,
@@ -975,8 +976,9 @@ def _bucket_fmax(raw_fmax: int) -> int:
 
 
 def _to_tensor(arr: np.ndarray, pin: bool) -> torch.Tensor:
-    t = torch.from_numpy(arr)
-    return t.pin_memory() if pin else t
+    with torch.inference_mode(False):
+        t = torch.from_numpy(arr)
+        return t.pin_memory() if pin else t
 
 
 class BucketedLoader:
@@ -1377,6 +1379,10 @@ def _apply_train_augmentations(
 
     m_spec = (~valid.unsqueeze(-1)) | ~torch.isfinite(x_spec)
     m_prior = (~valid.unsqueeze(-1)) | ~torch.isfinite(x_prior)
+    eff_prior_dropout = 0.0 if cfg.residual_prior else cfg.prior_dropout
+    if eff_prior_dropout > 0.0:
+        drop_prior = torch.rand((b,), device=device) < eff_prior_dropout
+        m_prior = m_prior | drop_prior[:, None, None]
     eng_valid = None if raw_eng is None else (valid.unsqueeze(-1) & torch.isfinite(raw_eng))
     if peak_cand_valid is not None:
         peak_cand_valid = peak_cand_valid & valid
@@ -1429,7 +1435,7 @@ def _apply_train_augmentations(
 def _ema_update(ema_model: nn.Module, model: nn.Module, decay: float) -> None:
     with torch.no_grad():
         for p_ema, p_src in zip(ema_model.parameters(), model.parameters(), strict=True):
-            if p_ema.is_floating_point():
+            if p_ema.is_floating_point() and p_src.requires_grad:
                 p_ema.lerp_(p_src, 1.0 - decay)
 
 
@@ -1769,8 +1775,20 @@ def _compute_step_loss(
     )
     if cfg.residual_prior:
         is_c3 = _extract_is_c3(x_prior, m_prior, cfg.c3_prior_col_idx)
+        spec_det = out["spec_logits"].detach()
+        if model.training and (cfg.spec_att_lo < 1.0 or cfg.spec_att_hi < 1.0 or cfg.spec_noise_std > 0.0):
+            s_att = torch.empty(
+                (spec_det.shape[0], 1, 1),
+                device=spec_det.device,
+                dtype=spec_det.dtype,
+            ).uniform_(cfg.spec_att_lo, cfg.spec_att_hi)
+            spec_for_fuse = spec_det * s_att
+            if cfg.spec_noise_std > 0.0:
+                spec_for_fuse = spec_for_fuse + torch.randn_like(spec_for_fuse) * cfg.spec_noise_std
+        else:
+            spec_for_fuse = spec_det
         res_logits = model.fuse_detached(
-            out["spec_logits"],
+            spec_for_fuse,
             out["prior_logits"],
             valid,
             formula_id,
@@ -1790,7 +1808,15 @@ def _compute_step_loss(
             cfg,
             k_max,
         )
-        return loss_zp + loss_res
+        loss_prior = key_candidate_loss(
+            out["prior_logits"],
+            valid,
+            key_id,
+            is_true,
+            label_smoothing=cfg.label_smoothing,
+            k_max=k_max,
+        )
+        return loss_zp + loss_res + cfg.prior_loss_weight * loss_prior
     loss_joint = _compute_ranking_loss(
         out["logits"],
         out["null_logit"],
@@ -1802,6 +1828,177 @@ def _compute_step_loss(
     )
     loss_prior = _compute_prior_loss(out, valid, key_id, is_true, cfg, k_max)
     return loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
+
+
+def _eval_cached_fusion_rr(
+    fusion: nn.Module,
+    cached: Sequence[
+        tuple[
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor | None,
+            int,
+        ]
+    ],
+) -> float:
+    better_list: list[torch.Tensor] = []
+    tied_list: list[torch.Tensor] = []
+    ok_list: list[torch.Tensor] = []
+    with torch.no_grad():
+        for spec_l, prior_l, val_b, fid_b, kid_b, true_b, c3_b, f_max_b in cached:
+            fused = fusion(spec_l, prior_l, val_b, fid_b, f_max=f_max_b, is_c3=c3_b)
+            scores = fused.mean(dim=1).float()
+            better_b, tied_b, ok_b = _batch_rr_counts(
+                scores, val_b, kid_b, true_b, k_max=int(spec_l.shape[2])
+            )
+            better_list.append(better_b)
+            tied_list.append(tied_b)
+            ok_list.append(ok_b)
+    if not better_list:
+        return 0.0
+    better_np = torch.cat(better_list).cpu().numpy()
+    tied_np = torch.cat(tied_list).cpu().numpy()
+    ok_np = torch.cat(ok_list).cpu().numpy()
+    rr = np.where(ok_np, expected_rr(better_np, tied_np), 0.0)
+    return float(np.mean(rr)) if len(rr) else 0.0
+
+
+def _calibrate_fusion_head(
+    ema_model: FactorizedTabMSetRanker,
+    val_batches: Sequence[BatchTensors],
+    cfg: SetRankConfig,
+    device: torch.device,
+    use_bf16: bool,
+    *,
+    n_steps: int = 60,
+    lr: float = 0.01,
+    prox_weight: float = 0.10,
+) -> tuple[float, float, dict[str, torch.Tensor]]:
+    fusion = ema_model.fusion_head
+    if fusion is None or len(val_batches) == 0:
+        return 0.0, 0.0, {}
+    ema_model.eval()
+    nb = device.type == "cuda"
+    cached: list[
+        tuple[
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor | None,
+            int,
+        ]
+    ] = []
+    with torch.no_grad():
+        for cpu_batch in val_batches:
+            batch = cpu_batch.to(device, non_blocking=nb)
+            m_spec = (~batch.valid.unsqueeze(-1)) | ~torch.isfinite(batch.x_spec)
+            m_prior = (~batch.valid.unsqueeze(-1)) | ~torch.isfinite(batch.x_prior)
+            eng_valid = None if batch.raw_eng is None else (batch.valid.unsqueeze(-1) & torch.isfinite(batch.raw_eng))
+            with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                out = ema_model(
+                    x_spec=batch.x_spec,
+                    m_spec=m_spec,
+                    x_prior=batch.x_prior,
+                    m_prior=m_prior,
+                    valid=batch.valid,
+                    formula_id=batch.formula_id,
+                    raw_eng=batch.raw_eng,
+                    eng_valid=eng_valid,
+                    key_id=batch.key_id,
+                    fp_bits=batch.fp_u8,
+                    fp_pop=batch.fp_pop,
+                    f_max=batch.f_max,
+                    peak_cand=batch.peak_cand,
+                    peak_cand_valid=batch.peak_cand_valid,
+                    bag_peak_feat=batch.bag_peak_feat,
+                    ref_peak_cand=batch.ref_peak_cand,
+                    query_z_rank=batch.query_z_rank,
+                    query_z_rank_valid=batch.query_z_rank_valid,
+                    fp_bits_spec=batch.fp_u8_spec,
+                )
+            is_c3 = _extract_is_c3(batch.x_prior, m_prior, cfg.c3_prior_col_idx)
+            cached.append(
+                (
+                    out["spec_logits"].detach().float().clone(),
+                    out["prior_logits"].detach().float().clone(),
+                    batch.valid.detach().clone(),
+                    batch.formula_id.detach().clone(),
+                    batch.key_id.detach().clone(),
+                    batch.is_true.detach().clone(),
+                    None if is_c3 is None else is_c3.detach().clone(),
+                    batch.f_max,
+                )
+            )
+    rr_before = _eval_cached_fusion_rr(fusion, cached)
+    init_state = {k: v.detach().clone() for k, v in fusion.state_dict().items()}
+    best_state = {k: v.clone() for k, v in init_state.items()}
+    best_rr = rr_before
+
+    gate_last = fusion.gate_mlp[-1]
+    c3_last = fusion.c3_mlp[-1]
+    assert isinstance(gate_last, nn.Linear) and isinstance(c3_last, nn.Linear)
+    free_params = [gate_last.bias]
+    prox_params = [gate_last.weight, c3_last.weight, c3_last.bias, fusion.log_tau_s]
+    cal_params = free_params + prox_params
+    prox_init = [p.detach().clone() for p in prox_params]
+
+    try:
+        for p in ema_model.parameters():
+            p.requires_grad_(False)
+        for p in cal_params:
+            p.requires_grad_(True)
+        opt = torch.optim.Adam(cal_params, lr=lr)
+        for step_i in range(1, n_steps + 1):
+            opt.zero_grad(set_to_none=True)
+            total_loss = torch.zeros((), device=device, dtype=torch.float32)
+            total_bags = 0
+            for spec_l, prior_l, val_b, fid_b, kid_b, true_b, c3_b, f_max_b in cached:
+                fused = fusion(spec_l, prior_l, val_b, fid_b, f_max=f_max_b, is_c3=c3_b)
+                k_max = int(spec_l.shape[2])
+                l_mrr = truncated_lambdarank_mrr_loss(
+                    fused,
+                    true_b,
+                    kid_b,
+                    val_b,
+                    tau=cfg.mrr_tau,
+                    k_max=k_max,
+                )
+                l_ce = key_candidate_loss(
+                    fused,
+                    val_b,
+                    kid_b,
+                    true_b,
+                    label_smoothing=cfg.label_smoothing,
+                    k_max=k_max,
+                )
+                bsz = int(spec_l.shape[0])
+                total_loss = total_loss + (l_mrr + 0.35 * l_ce) * float(bsz)
+                total_bags += bsz
+            loss = total_loss / float(max(total_bags, 1))
+            if prox_weight > 0.0:
+                prox = torch.zeros((), device=device, dtype=torch.float32)
+                for p, p0 in zip(prox_params, prox_init, strict=True):
+                    prox = prox + (p.float() - p0.float()).pow(2).sum()
+                loss = loss + float(prox_weight) * prox
+            loss.backward()
+            opt.step()
+            if step_i % 5 == 0 or step_i == n_steps:
+                rr_now = _eval_cached_fusion_rr(fusion, cached)
+                if rr_now > best_rr:
+                    best_rr = rr_now
+                    best_state = {k: v.detach().clone() for k, v in fusion.state_dict().items()}
+        fusion.load_state_dict(best_state)
+    finally:
+        for p in ema_model.parameters():
+            p.requires_grad_(False)
+    return rr_before, best_rr, {k: v.detach().cpu().clone() for k, v in best_state.items()}
 
 
 def _load_warm_start_state(
@@ -1962,6 +2159,7 @@ def _train_model(
     spec_cols: Sequence[str] | None = None,
     prior_cols: Sequence[str] | None = None,
     core_engine_cols: Sequence[str] | None = None,
+    frozen_fusion_state: Mapping[str, torch.Tensor] | None = None,
 ) -> tuple[FactorizedTabMSetRanker, dict[int, float], int, tuple[np.ndarray, np.ndarray] | None]:
     del val_bag_indices, is_true, keys
     if patience < 0:
@@ -2013,6 +2211,17 @@ def _train_model(
         train_mod = torch.compile(model, dynamic=True) if use_compile else model
         if compiled_slot is not None:
             compiled_slot.append((model, train_mod))
+
+    if model.fusion_head is not None:
+        if frozen_fusion_state is not None:
+            model.fusion_head.load_state_dict(
+                {k: v.to(device=device) for k, v in frozen_fusion_state.items()}
+            )
+            for p in model.fusion_head.parameters():
+                p.requires_grad_(False)
+        else:
+            for p in model.fusion_head.parameters():
+                p.requires_grad_(True)
 
     ema_model = copy.deepcopy(model).to(device)
     ema_model.eval()
@@ -2719,6 +2928,7 @@ def run(args: argparse.Namespace) -> int:
         k_ens=args.k_ens,
         top_k=args.top_k,
         prior_col_dropout=args.prior_col_dropout,
+        prior_loss_weight=args.prior_loss_weight,
         mono_penalty=args.mono_penalty,
         epochs=args.epochs,
         batch_size=args.batch_size,
@@ -2739,6 +2949,9 @@ def run(args: argparse.Namespace) -> int:
         n_peak_heads=args.n_peak_heads,
         use_query_bits=use_query_bits,
         d_qbit=args.d_qbit,
+        spec_att_lo=args.spec_att_lo,
+        spec_att_hi=args.spec_att_hi,
+        spec_noise_std=args.spec_noise_std,
         loss_mode=args.loss_mode,
         mrr_loss_weight=args.mrr_loss_weight,
         ce_present_weight=args.ce_present_weight,
@@ -2837,6 +3050,7 @@ def run(args: argparse.Namespace) -> int:
 
     fold_epochs: dict[int, int] = {}
     fold_temps: dict[int, float] = {}
+    fold_fusion_cal: dict[int, dict[str, float]] = {}
     fold_cat_categories: dict[int, dict[str, list[str]]] = {}
     inner_history: dict[int, dict[int, float]] = {}
     component_trained: dict[int, np.ndarray] = {}
@@ -2888,6 +3102,7 @@ def run(args: argparse.Namespace) -> int:
             inner_cats_saved: dict[str, list[str]] = {}
             inner_spec_prep_saved: FeaturePreprocessor | None = None
             inner_prior_prep_saved: FeaturePreprocessor | None = None
+            cal_fusion_state: dict[str, torch.Tensor] | None = None
 
             if n_val_listed >= 10 and inner_train_mask.any():
                 inner_enums, inner_cats = _fit_enums(inner_train_mask)
@@ -2945,6 +3160,35 @@ def run(args: argparse.Namespace) -> int:
                     prior_cols=prior_cols,
                     core_engine_cols=core_engine_cols,
                 )
+                if (
+                    cfg.use_bayesian_fusion
+                    and cfg.residual_prior
+                    and args.calibrate_fusion
+                    and in_ema.fusion_head is not None
+                ):
+                    cal_rr_before, cal_rr_after, cal_fusion_state = _calibrate_fusion_head(
+                        in_ema,
+                        in_val_batches,
+                        cfg,
+                        device,
+                        use_bf16,
+                    )
+                    gate_last = in_ema.fusion_head.gate_mlp[-1]
+                    assert isinstance(gate_last, nn.Linear)
+                    gate_bias = float(gate_last.bias.detach().cpu().item())
+                    fold_fusion_cal[k] = {
+                        "rr_before": float(cal_rr_before),
+                        "rr_after": float(cal_rr_after),
+                        "gate_bias": gate_bias,
+                    }
+                    print(
+                        f"fold={k} fusion_cal rr={cal_rr_before:.4f}->{cal_rr_after:.4f} gate_bias={gate_bias:+.3f}",
+                        flush=True,
+                    )
+                    v_oof_c, _, v_nl_c, _ = _predict_batches(
+                        in_ema, in_val_batches, starts, ends, n_rows, n_bags, device, use_bf16
+                    )
+                    best_val_pair = (v_oof_c, v_nl_c)
                 inner_history[k] = hist
                 fold_epochs[k] = best_ep
                 if best_val_pair is not None:
@@ -3029,6 +3273,7 @@ def run(args: argparse.Namespace) -> int:
                     spec_cols=spec_cols,
                     prior_cols=prior_cols,
                     core_engine_cols=core_engine_cols,
+                    frozen_fusion_state=cal_fusion_state,
                 )
                 del out_train_batches
                 fit_mol_used = outer_fit_mol
@@ -3205,6 +3450,7 @@ def run(args: argparse.Namespace) -> int:
         "use_tanimoto": use_tanimoto,
         "use_peaks": use_peaks,
         "use_query_bits": use_query_bits,
+        "calibrate_fusion": bool(args.calibrate_fusion),
         "prune_binary_prior_derived": bool(args.prune_binary_prior_derived),
         "binary_prior_cols": binary_prior_cols,
         "patience": int(args.patience),
@@ -3221,6 +3467,7 @@ def run(args: argparse.Namespace) -> int:
         "engine_groups": eng_group_names,
         "fold_epochs": {str(k): int(v) for k, v in sorted(fold_epochs.items())},
         "fold_temps": {str(k): float(v) for k, v in sorted(fold_temps.items())},
+        "fold_fusion_cal": {str(k): v for k, v in sorted(fold_fusion_cal.items())},
         "fold_cat_categories": {
             str(k): {col: list(cats) for col, cats in sorted(cmap.items())}
             for k, cmap in sorted(fold_cat_categories.items())
@@ -3325,7 +3572,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--k-ens", type=int, default=8)
     ap.add_argument("--top-k", type=int, default=128)
     ap.add_argument("--prior-col-dropout", type=float, default=0.08)
-    ap.add_argument("--mono-penalty", type=float, default=0.15)
+    ap.add_argument("--prior-loss-weight", type=float, default=0.40)
+    ap.add_argument("--mono-penalty", type=float, default=0.04)
+    ap.add_argument("--spec-att-lo", type=float, default=0.55)
+    ap.add_argument("--spec-att-hi", type=float, default=0.85)
+    ap.add_argument("--spec-noise-std", type=float, default=0.30)
+    ap.add_argument("--calibrate-fusion", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--residual-prior", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--refit", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--init-from-dir", type=Path, default=None)

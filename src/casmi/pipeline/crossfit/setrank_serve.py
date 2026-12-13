@@ -469,6 +469,12 @@ def _build_cfg_from_ckpt(ckpt: Mapping[str, object], state_dict: Mapping[str, to
     if "d_qbit" not in merged:
         qbit_w = state_dict.get("query_bit_unary.net.1.weight")
         merged["d_qbit"] = int(qbit_w.shape[0]) if isinstance(qbit_w, torch.Tensor) else 48
+    if "spec_att_lo" not in merged:
+        merged["spec_att_lo"] = 0.55
+    if "spec_att_hi" not in merged:
+        merged["spec_att_hi"] = 0.85
+    if "spec_noise_std" not in merged:
+        merged["spec_noise_std"] = 0.30
     valid_fields = SetRankConfig.__dataclass_fields__
     filtered = {k: v for k, v in merged.items() if k in valid_fields}
     return SetRankConfig(**filtered)
