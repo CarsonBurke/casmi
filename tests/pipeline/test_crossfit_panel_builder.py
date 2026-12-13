@@ -28,14 +28,27 @@ def test_parser_defaults_v5():
     args_def = ap.parse_args(["--mode", "v32", "--out-dir", "/tmp/out"])
     assert args_def.build_fp is True
     assert args_def.build_peaks is True
-    assert args_def.max_peaks == 64
+    assert args_def.max_peaks == 128
+    assert args_def.peak_intensity_frac == pytest.approx(0.75)
 
     args_off = ap.parse_args(
-        ["--mode", "pretrain24k", "--out-dir", "/tmp/out", "--no-build-fp", "--no-build-peaks", "--max-peaks", "32"]
+        [
+            "--mode",
+            "pretrain24k",
+            "--out-dir",
+            "/tmp/out",
+            "--no-build-fp",
+            "--no-build-peaks",
+            "--max-peaks",
+            "32",
+            "--peak-intensity-frac",
+            "0.5",
+        ]
     )
     assert args_off.build_fp is False
     assert args_off.build_peaks is False
     assert args_off.max_peaks == 32
+    assert args_off.peak_intensity_frac == pytest.approx(0.5)
 
 
 def test_fix_isorefine_mass_and_ppm_pass1_inheritance_and_fallback():
@@ -339,6 +352,8 @@ def test_build_aligned_peaks_with_ref_selection_suffix_and_masking(tmp_path: Pat
 
     assert stats["peaks_built"] is True
     assert stats["max_peaks"] == 64
+    assert stats["peak_selection"] == "hybrid_w75_disc25"
+    assert stats["peak_intensity_frac"] == pytest.approx(0.75)
     assert stats["has_ref_peaks"] is True
     assert stats["peak_bags_total"] == 2
     assert stats["peak_bags_matched"] == 2
@@ -369,8 +384,10 @@ def test_build_aligned_peaks_with_ref_selection_suffix_and_masking(tmp_path: Pat
     assert np.all(peak_cand[3] == 0.0)
     assert np.all(ref_cand[3] == 0.0)
 
-    exp_sel = np.sort(np.lexsort((np.arange(p_big), -mz_big, -w_big))[:max_peaks])
+    cand_ok_big = np.array([False, True, True, False], dtype=bool)
+    exp_sel = mod._select_informative_peaks(w_big, mz_big, ll_big, cand_ok_big, max_peaks)
     assert 5 in exp_sel and 10 in exp_sel and 15 in exp_sel
+    assert 0 in exp_sel
     pos5 = int(np.flatnonzero(exp_sel == 5)[0])
     assert bag_feat[0, pos5, 0] == 0.0
     assert peak_cand[0, pos5, 0] == 0.0
@@ -449,3 +466,91 @@ def test_build_aligned_peaks_without_ref_and_prefix(tmp_path: Path):
     assert np.all(peak_cand[2] == 0.0)
     assert np.all(bag_feat[0, :p_len, 11] == 1.0)
     assert np.all(bag_feat[0, p_len:, 11] == 0.0)
+
+
+def test_select_informative_peaks_hybrid_picks_intensity_and_disagreement():
+    mod = _load_panel_builder()
+    p_total = 20
+    pw = np.linspace(0.01, 0.20, p_total, dtype=np.float32)
+    pw[14:] = np.linspace(10.0, 15.0, 6, dtype=np.float32)
+    mz = np.linspace(100.0, 290.0, p_total, dtype=np.float32)
+
+    peak_ll = np.full((4, p_total), -1.0, dtype=np.float32)
+    peak_ll[:, 2] = np.array([-12.0, 0.0, -12.0, 0.0], dtype=np.float32)
+    peak_ll[:, 5] = np.array([-8.0, 0.0, -8.0, 0.0], dtype=np.float32)
+    cand_valid = np.array([True, True, True, True], dtype=bool)
+
+    sel = mod._select_informative_peaks(pw, mz, peak_ll, cand_valid, max_peaks=8, intensity_frac=0.75)
+    assert sel.dtype == np.int64
+    assert np.array_equal(sel, np.array([2, 5, 14, 15, 16, 17, 18, 19], dtype=np.int64))
+
+    sel_pure_int = mod._select_informative_peaks(pw, mz, peak_ll, cand_valid, max_peaks=8, intensity_frac=1.0)
+    assert np.array_equal(sel_pure_int, np.array([12, 13, 14, 15, 16, 17, 18, 19], dtype=np.int64))
+
+    sel_all = mod._select_informative_peaks(pw, mz, peak_ll, cand_valid, max_peaks=32, intensity_frac=0.75)
+    assert np.array_equal(sel_all, np.arange(p_total, dtype=np.int64))
+
+
+def test_select_informative_peaks_ignores_invalid_clamps_and_is_permutation_invariant():
+    mod = _load_panel_builder()
+    p_total = 16
+    pw = np.linspace(0.1, 1.6, p_total, dtype=np.float32)
+    pw[10:] = np.linspace(10.0, 15.0, 6, dtype=np.float32)
+    mz = np.linspace(50.0, 200.0, p_total, dtype=np.float32)
+
+    peak_ll = np.full((6, p_total), 0.1, dtype=np.float16)
+    cand_valid = np.array([False, True, True, False, True, True], dtype=bool)
+
+    peak_ll[0, 1] = np.float16(-20.0)
+    peak_ll[3, 1] = np.float16(np.inf)
+
+    peak_ll[cand_valid, 3] = np.float16(np.nan)
+
+    peak_ll[cand_valid, 4] = np.array([np.nan, 2.0, np.nan, np.nan], dtype=np.float16)
+
+    peak_ll[cand_valid, 6] = np.array([1.0, 1.0, np.inf, -np.inf], dtype=np.float16)
+
+    peak_ll[cand_valid, 7] = np.array([-5.0, 5.0, -5.0, 5.0], dtype=np.float16)
+
+    peak_ll[cand_valid, 8] = np.array([-10.0, 8.0, -10.0, 8.0], dtype=np.float16)
+
+    sel = mod._select_informative_peaks(pw, mz, peak_ll, cand_valid, max_peaks=8, intensity_frac=0.75)
+    assert np.array_equal(sel, np.array([6, 8, 10, 11, 12, 13, 14, 15], dtype=np.int64))
+
+    peak_ll_clean_inv = peak_ll.copy()
+    peak_ll_clean_inv[~cand_valid, :] = np.float16(0.1)
+    sel_clean = mod._select_informative_peaks(pw, mz, peak_ll_clean_inv, cand_valid, max_peaks=8, intensity_frac=0.75)
+    assert np.array_equal(sel, sel_clean)
+
+    rng = np.random.default_rng(2026)
+    for _ in range(20):
+        perm = rng.permutation(len(cand_valid))
+        sel_perm = mod._select_informative_peaks(
+            pw,
+            mz,
+            peak_ll[perm],
+            cand_valid[perm],
+            max_peaks=8,
+            intensity_frac=0.75,
+        )
+        assert np.array_equal(sel_perm, sel)
+
+    sel_one_valid = mod._select_informative_peaks(
+        pw,
+        mz,
+        peak_ll,
+        np.array([False, True, False, False, False, False], dtype=bool),
+        max_peaks=8,
+        intensity_frac=0.75,
+    )
+    assert np.array_equal(sel_one_valid, np.arange(8, 16, dtype=np.int64))
+
+    sel_zero_valid = mod._select_informative_peaks(
+        pw,
+        mz,
+        peak_ll,
+        np.zeros(6, dtype=bool),
+        max_peaks=8,
+        intensity_frac=0.75,
+    )
+    assert np.array_equal(sel_zero_valid, np.arange(8, 16, dtype=np.int64))

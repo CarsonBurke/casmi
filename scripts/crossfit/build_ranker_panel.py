@@ -677,18 +677,62 @@ def _sanitize_f16(arr: np.ndarray) -> np.ndarray:
     return np.clip(x, -65504.0, 65504.0).astype(np.float16)
 
 
-def _select_peak_indices(peak_w_safe: np.ndarray, peak_mz: np.ndarray, max_peaks: int) -> tuple[np.ndarray, np.ndarray]:
-    pw_raw = np.asarray(peak_w_safe, dtype=np.float32)
-    mz_raw = np.asarray(peak_mz, dtype=np.float32)
-    pw = np.where(np.isfinite(pw_raw), pw_raw, 0.0)
-    mz = np.where(np.isfinite(mz_raw), mz_raw, 0.0)
-    p_bag = int(pw.shape[0])
-    if p_bag > max_peaks:
-        order = np.lexsort((np.arange(p_bag, dtype=np.int64), -mz, -pw))[:max_peaks]
-        sel = np.sort(order)
-    else:
-        sel = np.arange(p_bag, dtype=np.int64)
-    return sel, pw
+def _peak_selection_label(intensity_frac: float) -> str:
+    w_pct = int(round(min(1.0, max(0.0, float(intensity_frac))) * 100.0))
+    return f"hybrid_w{w_pct}_disc{100 - w_pct}"
+
+
+def _select_informative_peaks(
+    pw: np.ndarray,
+    mz: np.ndarray,
+    peak_ll: np.ndarray,
+    cand_valid: np.ndarray,
+    max_peaks: int,
+    intensity_frac: float = 0.75,
+) -> np.ndarray:
+    if not (0.0 <= intensity_frac <= 1.0):
+        raise ValueError(f"intensity_frac must be in [0, 1], got {intensity_frac}")
+    pw_raw = np.asarray(pw, dtype=np.float32)
+    mz_raw = np.asarray(mz, dtype=np.float32)
+    pw_clean = np.where(np.isfinite(pw_raw), pw_raw, 0.0)
+    mz_clean = np.where(np.isfinite(mz_raw), mz_raw, 0.0)
+    p_total = int(pw_clean.shape[0])
+    if max_peaks <= 0:
+        return np.zeros(0, dtype=np.int64)
+    if p_total <= max_peaks:
+        return np.arange(p_total, dtype=np.int64)
+
+    n_int = max(1, min(max_peaks, int(round(max_peaks * intensity_frac))))
+    n_disc = max_peaks - n_int
+    order_int = np.lexsort((np.arange(p_total, dtype=np.int64), -mz_clean, -pw_clean))
+    top_int = order_int[:n_int]
+    if n_disc <= 0:
+        return np.sort(top_int).astype(np.int64, copy=False)
+
+    rem = order_int[n_int:]
+    valid_mask = np.asarray(cand_valid, dtype=bool)
+    disc = np.zeros(len(rem), dtype=np.float32)
+    if valid_mask.ndim == 1 and int(valid_mask.sum()) >= 2:
+        ll_arr = np.asarray(peak_ll, dtype=np.float32)
+        if ll_arr.ndim == 2 and ll_arr.shape[0] == valid_mask.shape[0] and ll_arr.shape[1] == p_total:
+            ll_rem = np.clip(ll_arr[valid_mask][:, rem], -25.0, 10.0)
+            finite = np.isfinite(ll_rem)
+            cnt = finite.sum(axis=0)
+            has_two = cnt >= 2
+            if np.any(has_two):
+                denom = np.maximum(cnt, 1)
+                vals = np.where(finite, ll_rem.astype(np.float64), 0.0)
+                mean = vals.sum(axis=0) / denom
+                diff = np.where(finite, ll_rem.astype(np.float64) - mean[None, :], 0.0)
+                var = (diff * diff).sum(axis=0) / denom
+                col_min = np.where(finite, ll_rem, np.inf).min(axis=0)
+                col_max = np.where(finite, ll_rem, -np.inf).max(axis=0)
+                non_const = has_two & (col_max > col_min)
+                disc = np.where(non_const, np.sqrt(np.maximum(var, 0.0)), 0.0).astype(np.float32)
+
+    disc_order = np.lexsort((rem, -mz_clean[rem], -pw_clean[rem], -disc))[:n_disc]
+    top_disc = rem[disc_order]
+    return np.sort(np.concatenate([top_int, top_disc])).astype(np.int64, copy=False)
 
 
 def _build_aligned_peaks(
@@ -697,8 +741,10 @@ def _build_aligned_peaks(
     *,
     out_dir: Path,
     prefix: str = "",
-    max_peaks: int = 64,
+    max_peaks: int = 128,
+    intensity_frac: float = 0.75,
 ) -> dict:
+    peak_selection = _peak_selection_label(intensity_frac)
     out_dir.mkdir(parents=True, exist_ok=True)
     pfx = f"{prefix}_" if prefix else ""
     peak_cand_path = out_dir / f"{pfx}peak_cand.npy"
@@ -718,6 +764,8 @@ def _build_aligned_peaks(
         return {
             "peaks_built": True,
             "max_peaks": int(max_peaks),
+            "peak_selection": peak_selection,
+            "peak_intensity_frac": float(intensity_frac),
             "has_ref_peaks": False,
             "peak_bags_total": 0,
             "peak_bags_matched": 0,
@@ -786,7 +834,21 @@ def _build_aligned_peaks(
                     continue
                 is_exact = False
 
-            sel, pw = _select_peak_indices(item["peak_w_safe"], item["peak_mz"], max_peaks)
+            cand_valid_arr = np.asarray(item["cand_valid"], dtype=bool)
+            ll_fwd_arr = np.asarray(item["ll_fwd"], dtype=np.float32)
+            cand_ok = cand_valid_arr & np.isfinite(ll_fwd_arr)
+
+            p_ll = np.asarray(item["peak_ll"])
+            pw_raw = np.asarray(item["peak_w_safe"], dtype=np.float32)
+            pw = np.where(np.isfinite(pw_raw), pw_raw, 0.0)
+            sel = _select_informative_peaks(
+                pw,
+                item["peak_mz"],
+                p_ll,
+                cand_ok,
+                max_peaks,
+                intensity_frac=intensity_frac,
+            )
             p_sel = int(len(sel))
             has_ref = "ref_peak_feat" in item
             if has_ref and ref_mm is None:
@@ -799,17 +861,12 @@ def _build_aligned_peaks(
                 bag_pf[:p_sel, 10] = _sanitize_f16(np.log1p(np.clip(pw[sel], 0.0, None)))
                 bag_pf[:p_sel, 11] = np.float16(1.0)
 
-            cand_valid_arr = np.asarray(item["cand_valid"], dtype=bool)
-            ll_fwd_arr = np.asarray(item["ll_fwd"], dtype=np.float32)
-            cand_ok = cand_valid_arr & np.isfinite(ll_fwd_arr)
-
             mk_to_j: dict[str, int] = {}
             for j, mk in enumerate(item["metric_keys"]):
                 s_mk = str(mk)
                 if s_mk not in mk_to_j or (cand_ok[j] and not cand_ok[mk_to_j[s_mk]]):
                     mk_to_j[s_mk] = j
 
-            p_ll = np.asarray(item["peak_ll"])
             p_exp = np.asarray(item["peak_explained"])
             p_llr = np.asarray(item["peak_llr"])
             p_mat = np.asarray(item["peak_matched"])
@@ -890,6 +947,8 @@ def _build_aligned_peaks(
     return {
         "peaks_built": True,
         "max_peaks": int(max_peaks),
+        "peak_selection": peak_selection,
+        "peak_intensity_frac": float(intensity_frac),
         "has_ref_peaks": has_ref_peaks,
         "peak_bags_total": n_bags,
         "peak_bags_matched": int(bag_matched.sum()),
@@ -1091,6 +1150,7 @@ def build_v32(args: argparse.Namespace) -> None:
                 chunk_paths,
                 out_dir=out_dir,
                 max_peaks=args.max_peaks,
+                intensity_frac=args.peak_intensity_frac,
             )
 
     df.write_parquet(out_dir / "panel.parquet")
@@ -1330,6 +1390,7 @@ def build_pretrain24k(args: argparse.Namespace) -> None:
             pt_files,
             out_dir=out_dir,
             max_peaks=args.max_peaks,
+            intensity_frac=args.peak_intensity_frac,
         )
         zs_chunk_dir = v32_dir / "e_pack_eval_1012_p256_chunks"
         zs_chunk_paths = sorted(zs_chunk_dir.glob("*.pt")) if zs_chunk_dir.is_dir() else []
@@ -1340,6 +1401,7 @@ def build_pretrain24k(args: argparse.Namespace) -> None:
                 out_dir=out_dir,
                 prefix="eval_1012_zeroshot",
                 max_peaks=args.max_peaks,
+                intensity_frac=args.peak_intensity_frac,
             )
 
     df_pre.write_parquet(out_dir / "panel.parquet")
@@ -1394,7 +1456,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--build-fp", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--fast-fp", action="store_true")
     ap.add_argument("--build-peaks", action=argparse.BooleanOptionalAction, default=True)
-    ap.add_argument("--max-peaks", type=int, default=64)
+    ap.add_argument("--max-peaks", type=int, default=128)
+    ap.add_argument("--peak-intensity-frac", type=float, default=0.75)
     ap.add_argument("--workers", type=int, default=8)
     return ap
 
