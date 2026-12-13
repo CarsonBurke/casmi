@@ -209,21 +209,22 @@ def test_annotate_roster_groups_store_dropped_and_catalogue():
 
 def test_lb_posterior_molecule_weighted_vs_equal_distortion():
     base = _probe_stats_clean()
+    pub_np_heavy = {"prior": 0.17, "np_first": 0.34, "np_last": 0.015}
     skewed = {
-        "public": dict(base["public"]),
+        "public": pub_np_heavy,
         "strata": {k: dict(v) for k, v in base["strata"].items()},
     }
     skewed["strata"]["np|annotated|e180"] = {
         "molecules": 24,
-        "prior": 0.92,
-        "prior_sq": 0.92**2 + 0.02,
-        "np_first": 0.96,
-        "np_first_sq": 0.96**2 + 0.02,
-        "np_last": 0.90,
-        "np_last_sq": 0.90**2 + 0.02,
+        "prior": 0.80,
+        "prior_sq": 0.80**2 + 0.03,
+        "np_first": 0.90,
+        "np_first_sq": 0.90**2 + 0.03,
+        "np_last": 0.10,
+        "np_last_sq": 0.10**2 + 0.005,
     }
     pub_only = {
-        "public": dict(base["public"]),
+        "public": pub_np_heavy,
         "strata": {k: dict(v) for k, v in base["strata"].items() if k != "np|annotated|e180"},
     }
 
@@ -234,9 +235,9 @@ def test_lb_posterior_molecule_weighted_vs_equal_distortion():
     ref_med = p_ref["quantiles"]["np_annotated"][1]
     mol_med = p_mol["quantiles"]["np_annotated"][1]
     eq_med = p_eq["quantiles"]["np_annotated"][1]
-    assert abs(mol_med - ref_med) < 0.03
-    assert abs(eq_med - ref_med) > 0.12
-    assert abs(eq_med - ref_med) > 4.0 * abs(mol_med - ref_med)
+    assert abs(mol_med - ref_med) < 0.025
+    assert abs(eq_med - ref_med) > 0.15
+    assert abs(eq_med - ref_med) > 5.0 * abs(mol_med - ref_med)
 
 
 def test_lb_posterior_raw_probes_cov_fixed_absent_and_reproducibility():
@@ -267,6 +268,18 @@ def test_lb_posterior_raw_probes_cov_fixed_absent_and_reproducibility():
     p_sum = rankeval.lb_posterior_draws(_probe_stats_clean(), draws=512, candidates=6000, seed=55)
     assert np.allclose(p_sum["weights"].sum(axis=1), 1.0, atol=1e-12)
     assert np.isfinite(p_sum["ess"]) and p_sum["ess"] > 1.0
+
+    z_a = np.linspace(-1.0, 1.0, 200)
+    z_b = np.sin(np.linspace(0.0, 6.0 * np.pi, 200))
+    z_a = (z_a - z_a.mean()) / z_a.std()
+    z_b = (z_b - z_b.mean()) / z_b.std()
+    pos_corr_block = np.column_stack([0.18 + 0.15 * z_a, 0.42 + 0.20 * (0.9 * z_a + 0.435889894 * z_b), 0.015 + 0.02 * z_b])
+    neg_corr_block = np.column_stack([0.18 + 0.15 * z_a, 0.42 + 0.20 * (-0.9 * z_a + 0.435889894 * z_b), 0.015 + 0.02 * z_b])
+    rp_pos = {**raw_probes, "np_annotated": pos_corr_block}
+    rp_neg = {**raw_probes, "np_annotated": neg_corr_block}
+    p_pos = rankeval.lb_posterior_draws(None, public=pub, raw_probes=rp_pos, draws=256, candidates=4000, seed=55)
+    p_neg = rankeval.lb_posterior_draws(None, public=pub, raw_probes=rp_neg, draws=256, candidates=4000, seed=55)
+    assert p_pos["ess"] != pytest.approx(p_neg["ess"], rel=1e-3)
 
     bad_mat = np.array([[1.0, 2.0, 0.0], [2.0, 1.0, 0.0], [0.0, 0.0, -0.5]])
     pd_mat = rankeval._make_pd_cov(bad_mat, floor=1e-5)
@@ -515,7 +528,7 @@ def _build_invariance_world(seed: int = 314):
         ("absent", "timstof"): 8,
     }
     rost = _make_roster(counts)
-    n_cands = 25
+    n_cands = 60
     rows: list[dict] = []
     for rec in rost.iter_rows(named=True):
         b = rec["bag"]
