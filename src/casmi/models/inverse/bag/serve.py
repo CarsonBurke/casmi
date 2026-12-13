@@ -810,10 +810,10 @@ def serve(
             mass[i] = float(np.median(ms))
             valid_q[i] = True
 
-    use_prior = prior_model if mode == "full" else None
+    use_prior = prior_model if mode in ("prior", "full") else None
     ap = (float(prior_model.get("alpha", 0.75)) if (use_prior is not None and alpha_prior is None)
           else (0.0 if mode == "spectral" else float(alpha_prior)))
-    w_lib = float(prior_model.get("w_lib", 12.0)) if use_prior is not None else 0.0
+    w_lib = float(prior_model.get("w_lib", 12.0)) if mode == "full" and use_prior is not None else 0.0
     lib_floor = float(prior_model.get("lib_floor", 0.50)) if use_prior is not None else 0.50
     lib_absent_thr = float(prior_model.get("lib_absent_thr", 0.75)) if use_prior is not None else 0.75
 
@@ -865,8 +865,13 @@ def serve(
                     if prev is None or val > prev[1]:
                         best[mk] = (smi, val)
                 top_cat = max((v[1] for v in best.values()), default=0.0)
+                seen_lib: dict[str, tuple[str, float]] = {}
                 for _ik, lsmi, lscore in hits:
                     mk = metric_key(lsmi) or lsmi
+                    prev = seen_lib.get(mk)
+                    if prev is None or lscore > prev[1]:
+                        seen_lib[mk] = (lsmi, lscore)
+                for mk, (lsmi, lscore) in seen_lib.items():
                     if mk in best:
                         if lscore > lib_floor:
                             best[mk] = (best[mk][0], best[mk][1] + w_lib * (lscore - lib_floor))
@@ -910,7 +915,7 @@ def main() -> int:
     ap.add_argument("--test", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--report", type=Path, required=True)
-    ap.add_argument("--mode", choices=("spectral", "full"), default="spectral")
+    ap.add_argument("--mode", choices=("spectral", "prior", "full"), default="spectral")
     ap.add_argument("--alpha-prior", type=float, default=None)
     ap.add_argument("--train-lib", type=Path, default=None)
     ap.add_argument("--strict", action="store_true")
