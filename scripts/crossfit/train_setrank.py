@@ -2576,6 +2576,8 @@ def run(args: argparse.Namespace) -> int:
 
     pin_mem = device.type == "cuda"
     init_from_dir = None if args.init_from_dir is None else Path(args.init_from_dir)
+    panel_f_max = _bucket_fmax(int(formula_id.max()) + 1 if n_rows else 1)
+    train_min_pad = int(cfg.top_k) if use_compile else 0
     peak_kw = (
         {}
         if peaks is None
@@ -2602,9 +2604,15 @@ def run(args: argparse.Namespace) -> int:
             inner_train_mask = non_empty & inner_train_mol[bag_mol]
             inner_val_bags = np.flatnonzero(non_empty & inner_val_mol[bag_mol])
             n_val_listed = int(has_pos[inner_val_bags].sum()) if len(inner_val_bags) else 0
+            reuse_inner = False
+            inner_ema: FactorizedTabMSetRanker | None = None
+            inner_enums_saved: dict[str, pl.Enum] = {}
+            inner_cats_saved: dict[str, list[str]] = {}
+            inner_spec_prep_saved: FeaturePreprocessor | None = None
+            inner_prior_prep_saved: FeaturePreprocessor | None = None
 
             if n_val_listed >= 10 and inner_train_mask.any():
-                inner_enums, _ = _fit_enums(inner_train_mask)
+                inner_enums, inner_cats = _fit_enums(inner_train_mask)
                 in_xs, in_xp = _get_features(inner_enums)
                 in_train_bags = np.flatnonzero(inner_train_mask)
                 in_train_idx = np.flatnonzero(inner_train_mask[bag_idx])
@@ -2615,14 +2623,15 @@ def run(args: argparse.Namespace) -> int:
 
                 in_train_batches = _build_bucketed_batches(
                     in_train_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
-                    fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem, **peak_kw,
+                    fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
+                    fixed_f_max=panel_f_max, min_pad_n=train_min_pad, cache_batches=True, **peak_kw,
                 )
                 in_val_batches = _build_bucketed_batches(
                     inner_val_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
                     fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
-                    **peak_kw,
+                    fixed_f_max=panel_f_max, min_pad_n=train_min_pad, cache_batches=True, **peak_kw,
                 )
-                _, hist, best_ep, best_val_pair = _train_model(
+                in_ema, hist, best_ep, best_val_pair = _train_model(
                     len(spec_cols),
                     len(prior_cols),
                     n_engines,
@@ -2664,8 +2673,17 @@ def run(args: argparse.Namespace) -> int:
                     fold_temps[k] = _calibrate_bag_temperature(v_oof, v_nl, is_true, keys, starts, ends, inner_val_bags)
                 else:
                     fold_temps[k] = 1.0
+                if not args.refit:
+                    reuse_inner = True
+                    inner_ema = in_ema
+                    inner_enums_saved = inner_enums
+                    inner_cats_saved = inner_cats
+                    inner_spec_prep_saved = in_spec_prep
+                    inner_prior_prep_saved = in_prior_prep
+                else:
+                    del in_ema
                 del in_train_batches, in_val_batches, best_val_pair
-                if text_cats:
+                if text_cats and not reuse_inner:
                     del in_xs, in_xp
                 gc.collect()
                 if device.type == "cuda":
@@ -2675,51 +2693,65 @@ def run(args: argparse.Namespace) -> int:
                 fold_epochs[k] = cfg.epochs
                 fold_temps[k] = 1.0
 
-            outer_train_mask = non_empty & outer_fit_mol[bag_mol]
-            if not outer_train_mask.any():
-                raise ValueError(f"fold {k}: no active outer training bags")
-            outer_enums, outer_cats = _fit_enums(outer_train_mask)
-            fold_cat_categories[k] = outer_cats
-            fold_enums_map[k] = outer_enums
-            out_xs, out_xp = _get_features(outer_enums)
-            out_train_bags = np.flatnonzero(outer_train_mask)
-            out_train_idx = np.flatnonzero(outer_train_mask[bag_idx])
-            if len(out_train_idx) > 400_000:
-                out_train_idx = out_train_idx[:: max(1, len(out_train_idx) // 400_000)]
-            out_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xs[out_train_idx])
-            out_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xp[out_train_idx])
+            if reuse_inner:
+                assert inner_ema is not None and inner_spec_prep_saved is not None and inner_prior_prep_saved is not None
+                outer_enums = inner_enums_saved
+                outer_cats = inner_cats_saved
+                fold_cat_categories[k] = outer_cats
+                fold_enums_map[k] = outer_enums
+                out_xs, out_xp = _get_features(outer_enums)
+                out_spec_prep = inner_spec_prep_saved
+                out_prior_prep = inner_prior_prep_saved
+                ema_model = inner_ema
+                fit_mol_used = inner_train_mol
+            else:
+                outer_train_mask = non_empty & outer_fit_mol[bag_mol]
+                if not outer_train_mask.any():
+                    raise ValueError(f"fold {k}: no active outer training bags")
+                outer_enums, outer_cats = _fit_enums(outer_train_mask)
+                fold_cat_categories[k] = outer_cats
+                fold_enums_map[k] = outer_enums
+                out_xs, out_xp = _get_features(outer_enums)
+                out_train_bags = np.flatnonzero(outer_train_mask)
+                out_train_idx = np.flatnonzero(outer_train_mask[bag_idx])
+                if len(out_train_idx) > 400_000:
+                    out_train_idx = out_train_idx[:: max(1, len(out_train_idx) // 400_000)]
+                out_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xs[out_train_idx])
+                out_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xp[out_train_idx])
 
-            out_train_batches = _build_bucketed_batches(
-                out_train_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
-                fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem, **peak_kw,
-            )
-            ema_model, _, _, _ = _train_model(
-                len(spec_cols),
-                len(prior_cols),
-                n_engines,
-                monotone_prior_idx,
-                monotone_all_idx,
-                cfg,
-                out_spec_prep,
-                out_prior_prep,
-                out_train_batches,
-                dspec,
-                eng_group_spec,
-                eng_group_raw,
-                device,
-                use_bf16,
-                use_compile,
-                epochs=fold_epochs[k],
-                seed=cfg.seed + 1000 * k + 2,
-                compiled_slot=compiled_slot,
-                fwd_group_idx=fwd_group_idx,
-                c1_group_idx=c1_group_idx,
-                init_ckpt_path=fold_init_ckpt,
-                spec_cols=spec_cols,
-                prior_cols=prior_cols,
-                core_engine_cols=core_engine_cols,
-            )
-            del out_train_batches
+                out_train_batches = _build_bucketed_batches(
+                    out_train_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
+                    fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
+                    fixed_f_max=panel_f_max, min_pad_n=train_min_pad, cache_batches=True, **peak_kw,
+                )
+                ema_model, _, _, _ = _train_model(
+                    len(spec_cols),
+                    len(prior_cols),
+                    n_engines,
+                    monotone_prior_idx,
+                    monotone_all_idx,
+                    cfg,
+                    out_spec_prep,
+                    out_prior_prep,
+                    out_train_batches,
+                    dspec,
+                    eng_group_spec,
+                    eng_group_raw,
+                    device,
+                    use_bf16,
+                    use_compile,
+                    epochs=fold_epochs[k],
+                    seed=cfg.seed + 1000 * k + 2,
+                    compiled_slot=compiled_slot,
+                    fwd_group_idx=fwd_group_idx,
+                    c1_group_idx=c1_group_idx,
+                    init_ckpt_path=fold_init_ckpt,
+                    spec_cols=spec_cols,
+                    prior_cols=prior_cols,
+                    core_engine_cols=core_engine_cols,
+                )
+                del out_train_batches
+                fit_mol_used = outer_fit_mol
             gc.collect()
             if device.type == "cuda":
                 torch.cuda.empty_cache()
@@ -2740,7 +2772,7 @@ def run(args: argparse.Namespace) -> int:
                 "model_state_dict": {name: t.detach().cpu() for name, t in ema_model.state_dict().items()},
             }
             torch.save(ckpt, out_dir / f"fold{k}.pt")
-            fold_mask = _panel_trained_mask(outer_fit_mol, bag_mol, non_empty, len(mol_ids))
+            fold_mask = _panel_trained_mask(fit_mol_used, bag_mol, non_empty, len(mol_ids))
             if init_from_dir is not None:
                 init_tr_path = init_from_dir / "component_trained.npz"
                 if init_tr_path.is_file():
@@ -2995,6 +3027,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--prior-col-dropout", type=float, default=0.08)
     ap.add_argument("--mono-penalty", type=float, default=0.15)
     ap.add_argument("--residual-prior", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--refit", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--init-from-dir", type=Path, default=None)
     ap.add_argument("--seed", type=int, default=20261212)
     ap.add_argument("--device", default="cuda")
