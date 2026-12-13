@@ -50,6 +50,8 @@ def verify_bundle(bundle: Path) -> dict:
     for rel, spec in files.items():
         path = bundle / rel
         if not path.is_file():
+            if rel == "src.tar.gz" and ((bundle / "src/casmi").is_dir() or (bundle / "src/src/casmi").is_dir()):
+                continue
             raise FileNotFoundError(f"missing staged file: {rel}")
         size, digest = _sha256(path)
         if size != spec["bytes"] or digest != spec["sha256"]:
@@ -114,6 +116,9 @@ def prepare_runtime(bundle: Path, work: Path) -> tuple[Path, Path | None]:
             src_dir = nested
     elif (bundle / "src").is_dir():
         shutil.copytree(bundle / "src", src_dir)
+        nested = src_dir / "src"
+        if (nested / "casmi").is_dir():
+            src_dir = nested
     else:
         raise FileNotFoundError("bundle has neither src.tar.gz nor src/")
 
@@ -237,9 +242,31 @@ def _atomic_write_csv(path: Path, rows: list[tuple[str, str]]) -> None:
         raise
 
 
-def _base_env(src_dir: Path, wheels_site: Path | None) -> dict[str, str]:
+def prepare_torch_site(input_root: Path, work: Path) -> Path | None:
+    hits = _find_all(input_root, "casmi-torch.json")
+    if not hits:
+        return None
+    manifest_path = hits[0]
+    runtime = json.loads(manifest_path.read_text(encoding="utf-8"))
+    site = runtime.get("site")
+    if not site:
+        return None
+    archive = manifest_path.parent / site
+    if not archive.is_file():
+        raise FileNotFoundError(f"missing torch runtime archive: {archive}")
+    out = work / "torch_site"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["tar", "-x", "-C", str(out), "-f", str(archive)], check=True)
+    return out
+
+
+def _base_env(src_dir: Path, wheels_site: Path | None, torch_site: Path | None = None) -> dict[str, str]:
     env = dict(os.environ)
     paths = [str(src_dir)]
+    if torch_site is not None:
+        paths.append(str(torch_site))
     if wheels_site is not None:
         paths.append(str(wheels_site))
     if env.get("PYTHONPATH"):
@@ -274,11 +301,12 @@ def run(
 
     work_dir.mkdir(parents=True, exist_ok=True)
     src_dir, wheels_site = prepare_runtime(bundle_dir, work_dir)
+    torch_site = prepare_torch_site(input_root, work_dir)
     if wheels_site is not None and str(wheels_site) not in sys.path:
         sys.path.insert(0, str(wheels_site))
     import polars as pl
 
-    env = _base_env(src_dir, wheels_site)
+    env = _base_env(src_dir, wheels_site, torch_site)
     sample_ids = _read_sample_ids(sample_csv)
     test_df = pl.read_parquet(test_path)
 
