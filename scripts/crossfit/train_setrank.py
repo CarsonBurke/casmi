@@ -1,0 +1,1779 @@
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import math
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+from casmi.core.metric import grouped_rr, key_representatives
+from casmi.pipeline.crossfit import folds, lgb_baseline, rankeval, roster
+from casmi.pipeline.crossfit.setrank import (
+    FactorizedTabMSetRanker,
+    FeaturePreprocessor,
+    SetRankConfig,
+    key_listwise_loss,
+)
+
+BLOCK_ROWS = lgb_baseline.BLOCK_ROWS
+
+
+def _json_default(obj: object) -> object:
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, Path):
+        return str(obj)
+    raise TypeError(f"object of type {type(obj).__name__} is not JSON serializable")
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, default=_json_default) + "\n")
+
+
+def _csv_ints(raw: str | None) -> tuple[int, ...] | None:
+    if not raw:
+        return None
+    vals = tuple(int(part.strip()) for part in raw.split(",") if part.strip())
+    return vals or None
+
+
+def _load_schema(path: Path) -> tuple[dict, lgb_baseline.FeatureSchema]:
+    raw = json.loads(path.read_text())
+    schema = lgb_baseline.FeatureSchema(
+        spectral_cols=tuple(raw["spectral_cols"]),
+        prior_cols=tuple(raw["prior_cols"]),
+        shape_cols=tuple(raw.get("shape_cols", ())),
+        np_clear_cols=tuple(raw.get("np_clear_cols", ())),
+        categorical_cols=tuple(raw.get("categorical_cols", ())),
+        ppm_col=raw.get("ppm_col", "ppm"),
+        bag_col=raw.get("bag_col", "bag"),
+        formula_col=raw.get("formula_col", "formula"),
+        truth_col=raw.get("truth_col", "is_true"),
+        key_col=raw.get("key_col", "metric_key"),
+        lit_col=raw.get("lit_col", "log1p_pc_literature"),
+        np_flag_cols=tuple(raw.get("np_flag_cols", ("in_coconut", "in_lotus", "in_npatlas"))),
+    )
+    return raw, schema
+
+
+def _resolve_fp_paths(panel_path: Path, fp_dir: Path | None) -> tuple[Path, Path] | None:
+    base = panel_path.parent if fp_dir is None else fp_dir
+    stem_u8 = base / f"{panel_path.stem}_fp_u8.npy"
+    stem_pop = base / f"{panel_path.stem}_fp_pop.npy"
+    if stem_u8.is_file() and stem_pop.is_file():
+        return stem_u8, stem_pop
+    def_u8 = base / "fp_u8.npy"
+    def_pop = base / "fp_pop.npy"
+    if def_u8.is_file() and def_pop.is_file():
+        return def_u8, def_pop
+    if fp_dir is not None:
+        raise FileNotFoundError(f"fingerprint files not found in {base} for {panel_path.name}")
+    return None
+
+
+def _load_fps(panel_path: Path, fp_dir: Path | None, n_rows: int, use_tanimoto: bool) -> tuple[np.ndarray | None, np.ndarray | None]:
+    if not use_tanimoto:
+        return None, None
+    paths = _resolve_fp_paths(panel_path, fp_dir)
+    if paths is None:
+        return None, None
+    u8 = np.asarray(np.load(paths[0], mmap_mode="r"), dtype=np.uint8)
+    pop = np.asarray(np.load(paths[1], mmap_mode="r"), dtype=np.int16)
+    if u8.ndim != 2 or u8.shape[0] != n_rows:
+        raise ValueError(f"{paths[0]} shape {u8.shape} does not match panel height {n_rows}")
+    if pop.ndim != 1 or pop.shape[0] != n_rows:
+        raise ValueError(f"{paths[1]} shape {pop.shape} does not match panel height {n_rows}")
+    return np.ascontiguousarray(u8), np.ascontiguousarray(pop)
+
+
+def _engine_group_name(col: str) -> str:
+    if col.startswith("ll_fwd") or col.startswith("fwd_"):
+        return "fwd"
+    if col.endswith("_mode_a"):
+        return "analog_a"
+    if col.endswith("_mode_b"):
+        return "analog_b"
+    if col == "s_c1" or col.startswith("c1_"):
+        return "c1"
+    if col == "log_p_iso" or col.startswith("iso_"):
+        return "iso"
+    if col == "s_ret" or col.startswith("ret_"):
+        return "ret"
+    return col
+
+
+def _build_engine_groups(
+    spec_cols: Sequence[str],
+    raw_spectral_cols: Sequence[str],
+    core_engine_cols: Sequence[str],
+) -> tuple[list[str], np.ndarray, np.ndarray]:
+    suffixes = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")
+    col_to_group: dict[str, str] = {}
+    group_names: list[str] = []
+    for raw_c in raw_spectral_cols:
+        g = _engine_group_name(raw_c)
+        if g not in group_names:
+            group_names.append(g)
+        for sfx in suffixes:
+            col_to_group[f"{raw_c}{sfx}"] = g
+    g_index = {g: i for i, g in enumerate(group_names)}
+    n_g = len(group_names)
+    spec_mask = np.zeros((n_g, len(spec_cols)), dtype=bool)
+    for j, name in enumerate(spec_cols):
+        g = col_to_group.get(name)
+        if g is not None:
+            spec_mask[g_index[g], j] = True
+    eng_mask = np.zeros((n_g, len(core_engine_cols)), dtype=bool)
+    for j, name in enumerate(core_engine_cols):
+        g = col_to_group.get(name, _engine_group_name(name))
+        if g in g_index:
+            eng_mask[g_index[g], j] = True
+    keep = spec_mask.any(axis=1)
+    group_names = [g for g, k in zip(group_names, keep.tolist(), strict=True) if k]
+    return group_names, spec_mask[keep], eng_mask[keep]
+
+
+@dataclass(frozen=True)
+class DerivedSpec:
+    spec_raw: tuple[int, ...]
+    spec_gap: tuple[int, ...]
+    spec_pct: tuple[int, ...]
+    spec_fgap: tuple[int, ...]
+    spec_fmax_gap: tuple[int, ...]
+    spec_fmean: tuple[int, ...]
+    prior_raw: tuple[int, ...]
+    prior_gap: tuple[int, ...]
+    prior_pct: tuple[int, ...]
+    prior_fgap: tuple[int, ...]
+    prior_fmax_gap: tuple[int, ...]
+    idx_n_cands: int
+    idx_log1p_n_cands: int
+    idx_n_formulas: int
+    idx_log1p_n_formulas: int
+    idx_formula_isomers: int
+    idx_log1p_formula_isomers: int
+    idx_formula_share: int
+    idx_formula_lit: int
+    idx_lit_raw: int
+    idx_formula_np: int
+    idx_np_in_prior: tuple[int, ...]
+    idx_np_clear_num: tuple[int, ...]
+    idx_np_clear_cat: tuple[int, ...]
+
+
+def _build_derived_spec(
+    spec_cols: Sequence[str],
+    prior_cols: Sequence[str],
+    schema: lgb_baseline.FeatureSchema,
+) -> DerivedSpec:
+    s_idx = {c: i for i, c in enumerate(spec_cols)}
+    p_idx = {c: i for i, c in enumerate(prior_cols)}
+    cat_set = set(schema.categorical_cols)
+
+    s_raw, s_gap, s_pct, s_fgap, s_fmg, s_fm = [], [], [], [], [], []
+    for c in schema.spectral_cols:
+        if c not in cat_set and c in s_idx and f"{c}_gap" in s_idx:
+            s_raw.append(s_idx[c])
+            s_gap.append(s_idx[f"{c}_gap"])
+            s_pct.append(s_idx[f"{c}_pct"])
+            s_fgap.append(s_idx[f"{c}_fgap"])
+            s_fmg.append(s_idx[f"{c}_fmax_gap"])
+            s_fm.append(s_idx[f"{c}_fmean"])
+
+    p_raw, p_gap, p_pct, p_fgap, p_fmg = [], [], [], [], []
+    for c in schema.prior_cols:
+        if c not in cat_set and c in p_idx and f"{c}_gap" in p_idx:
+            p_raw.append(p_idx[c])
+            p_gap.append(p_idx[f"{c}_gap"])
+            p_pct.append(p_idx[f"{c}_pct"])
+            p_fgap.append(p_idx[f"{c}_fgap"])
+            p_fmg.append(p_idx[f"{c}_fmax_gap"])
+
+    np_in_prior = tuple(p_idx[c] for c in schema.np_flag_cols if c in p_idx)
+    np_clear_num = tuple(p_idx[c] for c in schema.np_clear_cols if c in p_idx and c not in cat_set)
+    np_clear_cat = tuple(p_idx[c] for c in schema.np_clear_cols if c in p_idx and c in cat_set)
+
+    return DerivedSpec(
+        spec_raw=tuple(s_raw),
+        spec_gap=tuple(s_gap),
+        spec_pct=tuple(s_pct),
+        spec_fgap=tuple(s_fgap),
+        spec_fmax_gap=tuple(s_fmg),
+        spec_fmean=tuple(s_fm),
+        prior_raw=tuple(p_raw),
+        prior_gap=tuple(p_gap),
+        prior_pct=tuple(p_pct),
+        prior_fgap=tuple(p_fgap),
+        prior_fmax_gap=tuple(p_fmg),
+        idx_n_cands=p_idx.get("n_cands", -1),
+        idx_log1p_n_cands=p_idx.get("log1p_n_cands", -1),
+        idx_n_formulas=p_idx.get("n_formulas", -1),
+        idx_log1p_n_formulas=p_idx.get("log1p_n_formulas", -1),
+        idx_formula_isomers=p_idx.get("formula_isomers", -1),
+        idx_log1p_formula_isomers=p_idx.get("log1p_formula_isomers", -1),
+        idx_formula_share=p_idx.get("formula_share", -1),
+        idx_formula_lit=p_idx.get("formula_literature", -1),
+        idx_lit_raw=p_idx.get(schema.lit_col, -1) if schema.lit_col is not None else -1,
+        idx_formula_np=p_idx.get("formula_np", -1),
+        idx_np_in_prior=np_in_prior,
+        idx_np_clear_num=np_clear_num,
+        idx_np_clear_cat=np_clear_cat,
+    )
+
+
+class _DeviceDerivedSpec:
+    def __init__(self, spec: DerivedSpec, device: torch.device) -> None:
+        self.spec = spec
+        self.spec_raw = torch.tensor(spec.spec_raw, dtype=torch.long, device=device)
+        self.spec_gap = torch.tensor(spec.spec_gap, dtype=torch.long, device=device)
+        self.spec_pct = torch.tensor(spec.spec_pct, dtype=torch.long, device=device)
+        self.spec_fgap = torch.tensor(spec.spec_fgap, dtype=torch.long, device=device)
+        self.spec_fmax_gap = torch.tensor(spec.spec_fmax_gap, dtype=torch.long, device=device)
+        self.spec_fmean = torch.tensor(spec.spec_fmean, dtype=torch.long, device=device)
+        self.prior_raw = torch.tensor(spec.prior_raw, dtype=torch.long, device=device)
+        self.prior_gap = torch.tensor(spec.prior_gap, dtype=torch.long, device=device)
+        self.prior_pct = torch.tensor(spec.prior_pct, dtype=torch.long, device=device)
+        self.prior_fgap = torch.tensor(spec.prior_fgap, dtype=torch.long, device=device)
+        self.prior_fmax_gap = torch.tensor(spec.prior_fmax_gap, dtype=torch.long, device=device)
+        self.np_clear_num = torch.tensor(spec.idx_np_clear_num, dtype=torch.long, device=device)
+        self.np_clear_cat = torch.tensor(spec.idx_np_clear_cat, dtype=torch.long, device=device)
+        self.np_in_prior = torch.tensor(spec.idx_np_in_prior, dtype=torch.long, device=device)
+
+
+def _recompute_block_derived_gpu(
+    x: torch.Tensor,
+    valid: torch.Tensor,
+    fid: torch.Tensor,
+    f_max: int,
+    raw_idx: torch.Tensor,
+    gap_idx: torch.Tensor,
+    pct_idx: torch.Tensor,
+    fgap_idx: torch.Tensor,
+    fmax_gap_idx: torch.Tensor,
+    fmean_idx: torch.Tensor | None,
+) -> torch.Tensor:
+    if raw_idx.numel() == 0:
+        return x
+    b, n, _ = x.shape
+    m = raw_idx.numel()
+    raw = x.index_select(2, raw_idx)
+    val_3d = valid.unsqueeze(-1)
+    ok = val_3d & torch.isfinite(raw)
+    neg_inf = torch.tensor(float("-inf"), device=x.device, dtype=torch.float32)
+    pos_inf = torch.tensor(float("inf"), device=x.device, dtype=torch.float32)
+    nan_v = torch.tensor(float("nan"), device=x.device, dtype=torch.float32)
+
+    raw_neg = torch.where(ok, raw, neg_inf)
+    bmax = raw_neg.max(dim=1, keepdim=True).values
+    bmax_ok = torch.isfinite(bmax)
+    gap = torch.where(ok & bmax_ok, raw - bmax, nan_v)
+
+    raw_pos = torch.where(ok, raw, pos_inf)
+    vals, order = raw_pos.sort(dim=1)
+    pos = torch.arange(1, n + 1, device=x.device, dtype=torch.float32).view(1, n, 1)
+    diff_l = torch.ones((b, n, m), device=x.device, dtype=torch.bool)
+    diff_r = torch.ones((b, n, m), device=x.device, dtype=torch.bool)
+    if n > 1:
+        diff_l[:, 1:, :] = vals[:, 1:, :] != vals[:, :-1, :]
+        diff_r[:, :-1, :] = vals[:, :-1, :] != vals[:, 1:, :]
+    first_pos = torch.where(diff_l, pos, torch.zeros_like(pos)).cummax(dim=1).values
+    last_pos = torch.where(diff_r, pos, pos_inf).flip(1).cummin(dim=1).values.flip(1)
+    avg_rank = 0.5 * (first_pos + last_pos)
+    ranks = torch.empty_like(avg_rank)
+    ranks.scatter_(1, order, avg_rank)
+    bag_len = valid.sum(dim=1, keepdim=True).unsqueeze(-1).float().clamp_min(1.0)
+    pct = torch.where(ok, ranks / bag_len, nan_v)
+
+    fid_exp = fid.unsqueeze(-1).expand(b, n, m)
+    fmax_buf = torch.full((b, f_max, m), float("-inf"), device=x.device, dtype=torch.float32)
+    fmax_buf = fmax_buf.scatter_reduce(1, fid_exp, raw_neg, reduce="amax", include_self=True)
+    fmax_row = fmax_buf.gather(1, fid_exp)
+    fmax_ok = torch.isfinite(fmax_row)
+    fgap = torch.where(ok & fmax_ok, raw - fmax_row, nan_v)
+    fmax_gap = torch.where(val_3d & fmax_ok & bmax_ok, fmax_row - bmax, nan_v)
+
+    out = x.clone()
+    out.index_copy_(2, gap_idx, gap)
+    out.index_copy_(2, pct_idx, pct)
+    out.index_copy_(2, fgap_idx, fgap)
+    out.index_copy_(2, fmax_gap_idx, fmax_gap)
+
+    if fmean_idx is not None and fmean_idx.numel() > 0:
+        fsum = torch.zeros((b, f_max, m), device=x.device, dtype=torch.float32)
+        fsum.scatter_add_(1, fid_exp, torch.where(ok, raw, torch.zeros_like(raw)))
+        fcnt = torch.zeros((b, f_max, m), device=x.device, dtype=torch.float32)
+        fcnt.scatter_add_(1, fid_exp, ok.float())
+        fmean_row = (fsum / fcnt.clamp_min(1.0)).gather(1, fid_exp)
+        fcnt_row = fcnt.gather(1, fid_exp)
+        fmean = torch.where(val_3d & (fcnt_row > 0.0), fmean_row, nan_v)
+        out.index_copy_(2, fmean_idx, fmean)
+    return out
+
+
+def _recompute_derived_gpu(
+    x_spec: torch.Tensor,
+    x_prior: torch.Tensor,
+    valid: torch.Tensor,
+    formula_id: torch.Tensor,
+    other_np: torch.Tensor | None,
+    dspec: _DeviceDerivedSpec,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    b, n = valid.shape
+    f_max = int(formula_id.masked_fill(~valid, 0).max().item()) + 1 if valid.any() else 1
+    fid = formula_id.clamp(0, f_max - 1)
+
+    x_s = _recompute_block_derived_gpu(
+        x_spec,
+        valid,
+        fid,
+        f_max,
+        dspec.spec_raw,
+        dspec.spec_gap,
+        dspec.spec_pct,
+        dspec.spec_fgap,
+        dspec.spec_fmax_gap,
+        dspec.spec_fmean,
+    )
+    x_p = _recompute_block_derived_gpu(
+        x_prior,
+        valid,
+        fid,
+        f_max,
+        dspec.prior_raw,
+        dspec.prior_gap,
+        dspec.prior_pct,
+        dspec.prior_fgap,
+        dspec.prior_fmax_gap,
+        None,
+    )
+
+    spec = dspec.spec
+    nan_v = torch.tensor(float("nan"), device=x_p.device, dtype=torch.float32)
+    bag_len = valid.sum(dim=1, keepdim=True).float()
+    form_cnt = torch.zeros((b, f_max), device=x_p.device, dtype=torch.float32)
+    form_cnt.scatter_add_(1, fid, valid.float())
+    n_forms = (form_cnt > 0.0).sum(dim=1, keepdim=True).float()
+    form_len = form_cnt.gather(1, fid)
+    log1p_bag = torch.log1p(bag_len).expand(b, n)
+    log1p_forms = torch.log1p(n_forms).expand(b, n)
+    log1p_iso = torch.log1p(form_len)
+    f_share = form_len / bag_len.clamp_min(1.0)
+
+    if spec.idx_n_cands >= 0:
+        x_p[:, :, spec.idx_n_cands] = torch.where(valid, log1p_bag, nan_v)
+    if spec.idx_log1p_n_cands >= 0:
+        x_p[:, :, spec.idx_log1p_n_cands] = torch.where(valid, log1p_bag, nan_v)
+    if spec.idx_n_formulas >= 0:
+        x_p[:, :, spec.idx_n_formulas] = torch.where(valid, n_forms.expand(b, n), nan_v)
+    if spec.idx_log1p_n_formulas >= 0:
+        x_p[:, :, spec.idx_log1p_n_formulas] = torch.where(valid, log1p_forms, nan_v)
+    if spec.idx_formula_isomers >= 0:
+        x_p[:, :, spec.idx_formula_isomers] = torch.where(valid, log1p_iso, nan_v)
+    if spec.idx_log1p_formula_isomers >= 0:
+        x_p[:, :, spec.idx_log1p_formula_isomers] = torch.where(valid, log1p_iso, nan_v)
+    if spec.idx_formula_share >= 0:
+        x_p[:, :, spec.idx_formula_share] = torch.where(valid, f_share, nan_v)
+
+    if spec.idx_formula_lit >= 0 and spec.idx_lit_raw >= 0:
+        lit_raw = x_p[:, :, spec.idx_lit_raw]
+        lit_v = torch.where(valid & torch.isfinite(lit_raw), lit_raw.clamp_min(0.0), torch.zeros_like(lit_raw))
+        flit = torch.zeros((b, f_max), device=x_p.device, dtype=torch.float32).scatter_add_(1, fid, lit_v)
+        x_p[:, :, spec.idx_formula_lit] = torch.where(valid, torch.log1p(flit.gather(1, fid)), nan_v)
+
+    if spec.idx_formula_np >= 0:
+        any_np = other_np.bool().clone() if other_np is not None else torch.zeros((b, n), device=x_p.device, dtype=torch.bool)
+        if dspec.np_in_prior.numel() > 0:
+            np_vals = x_p.index_select(2, dspec.np_in_prior)
+            any_np = any_np | (torch.isfinite(np_vals) & (np_vals > 0.0)).any(dim=-1)
+        fnp = torch.zeros((b, f_max), device=x_p.device, dtype=torch.float32).scatter_add_(1, fid, (valid & any_np).float())
+        x_p[:, :, spec.idx_formula_np] = torch.where(valid, torch.log1p(fnp.gather(1, fid)), nan_v)
+
+    return x_s, x_p
+
+
+def _compute_bag_ids(df: pl.DataFrame, schema: lgb_baseline.FeatureSchema) -> tuple[np.ndarray, np.ndarray]:
+    if df.height == 0:
+        return np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.int32)
+    fid = (
+        df.select(
+            pl.col(schema.bag_col).alias("_b"),
+            pl.col(schema.formula_col).cast(pl.String).fill_null("__null__").alias("_f"),
+        )
+        .select((pl.col("_f").rank("dense").over("_b") - 1).cast(pl.Int32).alias("_fid"))["_fid"]
+        .to_numpy()
+    )
+    is_null_k = pl.col(schema.key_col).is_null()
+    kid_expr = (
+        pl.when(is_null_k)
+        .then(pl.format("__null_{}", pl.int_range(pl.len())))
+        .otherwise(pl.col(schema.key_col).cast(pl.String))
+    )
+    kid = (
+        df.select(pl.col(schema.bag_col).alias("_b"), kid_expr.alias("_k"))
+        .select((pl.col("_k").rank("dense").over("_b") - 1).cast(pl.Int32).alias("_kid"))["_kid"]
+        .to_numpy()
+    )
+    return np.ascontiguousarray(fid, dtype=np.int32), np.ascontiguousarray(kid, dtype=np.int32)
+
+
+def _extract_raw_engines(df: pl.DataFrame, core_engine_cols: Sequence[str]) -> np.ndarray | None:
+    if not core_engine_cols:
+        return None
+    if df.height == 0:
+        return np.zeros((0, len(core_engine_cols)), dtype=np.float32)
+    exprs = [pl.col(c).cast(pl.Float32).fill_nan(None).alias(c) for c in core_engine_cols]
+    return np.ascontiguousarray(df.select(exprs).to_numpy(), dtype=np.float32)
+
+
+def _extract_split_features(
+    df: pl.DataFrame,
+    schema: lgb_baseline.FeatureSchema,
+    starts: np.ndarray,
+    ends: np.ndarray,
+    spec_idx: Sequence[int],
+    prior_idx: Sequence[int],
+    enums: Mapping[str, pl.Enum],
+) -> tuple[np.ndarray, np.ndarray]:
+    n = df.height
+    x_spec = np.empty((n, len(spec_idx)), dtype=np.float32)
+    x_prior = np.empty((n, len(prior_idx)), dtype=np.float32)
+    if n == 0:
+        return x_spec, x_prior
+    sizes = ends - starts
+    s_arr = np.asarray(spec_idx, dtype=np.int64)
+    p_arr = np.asarray(prior_idx, dtype=np.int64)
+    for b0, b1 in lgb_baseline._bag_blocks(sizes, BLOCK_ROWS):
+        r0, r1 = int(starts[b0]), int(ends[b1 - 1])
+        m = lgb_baseline.build_features(df.slice(r0, r1 - r0), schema, cat_enums=enums)[0].to_numpy()
+        x_spec[r0:r1] = m[:, s_arr]
+        x_prior[r0:r1] = m[:, p_arr]
+    return x_spec, x_prior
+
+
+@dataclass
+class BatchTensors:
+    bag_indices: np.ndarray
+    lengths: np.ndarray
+    x_spec: torch.Tensor
+    x_prior: torch.Tensor
+    valid: torch.Tensor
+    formula_id: torch.Tensor
+    key_id: torch.Tensor
+    is_true: torch.Tensor
+    raw_eng: torch.Tensor | None
+    fp_u8: torch.Tensor | None
+    fp_pop: torch.Tensor | None
+    np_truth_bag: torch.Tensor
+    other_np: torch.Tensor | None
+
+    def to(self, device: torch.device, non_blocking: bool = False) -> BatchTensors:
+        return BatchTensors(
+            bag_indices=self.bag_indices,
+            lengths=self.lengths,
+            x_spec=self.x_spec.to(device, non_blocking=non_blocking),
+            x_prior=self.x_prior.to(device, non_blocking=non_blocking),
+            valid=self.valid.to(device, non_blocking=non_blocking),
+            formula_id=self.formula_id.to(device, non_blocking=non_blocking),
+            key_id=self.key_id.to(device, non_blocking=non_blocking),
+            is_true=self.is_true.to(device, non_blocking=non_blocking),
+            raw_eng=None if self.raw_eng is None else self.raw_eng.to(device, non_blocking=non_blocking),
+            fp_u8=None if self.fp_u8 is None else self.fp_u8.to(device, non_blocking=non_blocking),
+            fp_pop=None if self.fp_pop is None else self.fp_pop.to(device, non_blocking=non_blocking),
+            np_truth_bag=self.np_truth_bag.to(device, non_blocking=non_blocking),
+            other_np=None if self.other_np is None else self.other_np.to(device, non_blocking=non_blocking),
+        )
+
+
+def _pad_len(max_len: int) -> int:
+    if max_len <= 16:
+        return max(1, max_len)
+    return ((max_len + 15) // 16) * 16
+
+
+def _to_tensor(arr: np.ndarray, pin: bool) -> torch.Tensor:
+    t = torch.from_numpy(arr)
+    return t.pin_memory() if pin else t
+
+
+def _build_bucketed_batches(
+    bag_indices: np.ndarray,
+    starts: np.ndarray,
+    ends: np.ndarray,
+    x_spec: np.ndarray,
+    x_prior: np.ndarray,
+    formula_id: np.ndarray,
+    key_id: np.ndarray,
+    is_true: np.ndarray,
+    raw_eng: np.ndarray | None,
+    fp_u8: np.ndarray | None,
+    fp_pop: np.ndarray | None,
+    np_truth_bag: np.ndarray,
+    other_np: np.ndarray | None,
+    batch_size: int,
+    pin: bool,
+) -> list[BatchTensors]:
+    if len(bag_indices) == 0:
+        return []
+    lengths_all = ends[bag_indices] - starts[bag_indices]
+    order = np.argsort(lengths_all, kind="stable")
+    sorted_bags = bag_indices[order]
+    sorted_lens = lengths_all[order]
+
+    max_padded_rows = max(batch_size * 512, 16384)
+    groups: list[tuple[np.ndarray, np.ndarray]] = []
+    i = 0
+    total = len(sorted_bags)
+    while i < total:
+        j = i + 1
+        while j < total and (j - i) < batch_size:
+            cand_max = int(sorted_lens[j])
+            if (j - i + 1) * cand_max > max_padded_rows:
+                break
+            j += 1
+        groups.append((sorted_bags[i:j], sorted_lens[i:j]))
+        i = j
+
+    n_spec = x_spec.shape[1]
+    n_prior = x_prior.shape[1]
+    n_eng = 0 if raw_eng is None else raw_eng.shape[1]
+    fp_w = 0 if fp_u8 is None else fp_u8.shape[1]
+
+    batches: list[BatchTensors] = []
+    est_bytes = 0
+    for g_bags, g_lens in groups:
+        bsz = len(g_bags)
+        pad_n = _pad_len(int(g_lens.max()))
+        xs = np.full((bsz, pad_n, n_spec), np.nan, dtype=np.float32)
+        xp = np.full((bsz, pad_n, n_prior), np.nan, dtype=np.float32)
+        val = np.zeros((bsz, pad_n), dtype=bool)
+        fid = np.zeros((bsz, pad_n), dtype=np.int64)
+        kid = np.zeros((bsz, pad_n), dtype=np.int64)
+        itr = np.zeros((bsz, pad_n), dtype=bool)
+        re = np.full((bsz, pad_n, n_eng), np.nan, dtype=np.float32) if raw_eng is not None else None
+        fu = np.zeros((bsz, pad_n, fp_w), dtype=np.uint8) if fp_u8 is not None else None
+        fp = np.zeros((bsz, pad_n), dtype=np.int16) if fp_pop is not None else None
+        onp = np.zeros((bsz, pad_n), dtype=bool) if other_np is not None else None
+
+        for bi, (bag_i, length) in enumerate(zip(g_bags.tolist(), g_lens.tolist(), strict=True)):
+            s, e = int(starts[bag_i]), int(ends[bag_i])
+            xs[bi, :length] = x_spec[s:e]
+            xp[bi, :length] = x_prior[s:e]
+            val[bi, :length] = True
+            fid[bi, :length] = formula_id[s:e]
+            kid[bi, :length] = key_id[s:e]
+            itr[bi, :length] = is_true[s:e]
+            if re is not None and raw_eng is not None:
+                re[bi, :length] = raw_eng[s:e]
+            if fu is not None and fp_u8 is not None:
+                fu[bi, :length] = fp_u8[s:e]
+            if fp is not None and fp_pop is not None:
+                fp[bi, :length] = fp_pop[s:e]
+            if onp is not None and other_np is not None:
+                onp[bi, :length] = other_np[s:e]
+
+        est_bytes += xs.nbytes + xp.nbytes + (0 if fu is None else fu.nbytes) + (0 if re is None else re.nbytes)
+        do_pin = pin and est_bytes <= 4 * 1024**3
+
+        batches.append(
+            BatchTensors(
+                bag_indices=g_bags,
+                lengths=g_lens,
+                x_spec=_to_tensor(xs, do_pin),
+                x_prior=_to_tensor(xp, do_pin),
+                valid=_to_tensor(val, do_pin),
+                formula_id=_to_tensor(fid, do_pin),
+                key_id=_to_tensor(kid, do_pin),
+                is_true=_to_tensor(itr, do_pin),
+                raw_eng=None if re is None else _to_tensor(re, do_pin),
+                fp_u8=None if fu is None else _to_tensor(fu, do_pin),
+                fp_pop=None if fp is None else _to_tensor(fp, do_pin),
+                np_truth_bag=_to_tensor(np_truth_bag[g_bags].astype(bool, copy=True), do_pin),
+                other_np=None if onp is None else _to_tensor(onp, do_pin),
+            )
+        )
+    return batches
+
+
+def _apply_train_augmentations(
+    batch: BatchTensors,
+    cfg: SetRankConfig,
+    dspec: _DeviceDerivedSpec,
+    eng_group_spec: torch.Tensor,
+    eng_group_raw: torch.Tensor,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor | None,
+]:
+    device = batch.x_spec.device
+    b, n = batch.valid.shape
+    x_spec = batch.x_spec
+    x_prior = batch.x_prior
+    valid = batch.valid
+    is_true = batch.is_true
+    raw_eng = batch.raw_eng
+
+    changed_structure = False
+
+    if cfg.rival_keep_min < 1.0:
+        keep_p = torch.empty((b, 1), device=device, dtype=torch.float32).uniform_(cfg.rival_keep_min, 1.0)
+        keep_cand = torch.rand((b, n), device=device) < keep_p
+        new_valid = valid & (is_true | keep_cand)
+        emptied = valid.any(dim=1) & ~new_valid.any(dim=1)
+        if emptied.any():
+            first_idx = valid.float().argmax(dim=1)
+            new_valid = new_valid | (emptied.unsqueeze(1) & F.one_hot(first_idx, n).bool())
+        valid = new_valid
+        changed_structure = True
+
+    if cfg.withhold_prob > 0.0:
+        has_true = (valid & is_true).any(dim=1)
+        has_neg = (valid & ~is_true).any(dim=1)
+        withhold = (torch.rand(b, device=device) < cfg.withhold_prob) & has_true & has_neg
+        if withhold.any():
+            drop_true = withhold.unsqueeze(1) & is_true
+            valid = valid & ~drop_true
+            is_true = is_true & ~drop_true
+            changed_structure = True
+
+    cleared_np = False
+    if cfg.non_np_share > 0.0 and (dspec.np_clear_num.numel() > 0 or dspec.np_clear_cat.numel() > 0):
+        use_clear = (torch.rand(b, device=device) < cfg.non_np_share) & batch.np_truth_bag & (valid & is_true).any(dim=1)
+        if use_clear.any():
+            x_prior = x_prior.clone()
+            clear_rows = use_clear.unsqueeze(1) & is_true & valid
+            if dspec.np_clear_num.numel() > 0:
+                sub = x_prior.index_select(2, dspec.np_clear_num)
+                sub = torch.where(clear_rows.unsqueeze(-1), torch.zeros_like(sub), sub)
+                x_prior.index_copy_(2, dspec.np_clear_num, sub)
+            if dspec.np_clear_cat.numel() > 0:
+                sub_c = x_prior.index_select(2, dspec.np_clear_cat)
+                nan_t = torch.tensor(float("nan"), device=device, dtype=torch.float32)
+                sub_c = torch.where(clear_rows.unsqueeze(-1), nan_t, sub_c)
+                x_prior.index_copy_(2, dspec.np_clear_cat, sub_c)
+            cleared_np = True
+
+    if changed_structure or cleared_np:
+        x_spec, x_prior = _recompute_derived_gpu(
+            x_spec, x_prior, valid, batch.formula_id, batch.other_np, dspec
+        )
+
+    m_spec = (~valid.unsqueeze(-1)) | ~torch.isfinite(x_spec)
+    m_prior = (~valid.unsqueeze(-1)) | ~torch.isfinite(x_prior)
+    eng_valid = None if raw_eng is None else (valid.unsqueeze(-1) & torch.isfinite(raw_eng))
+
+    n_groups = eng_group_spec.shape[0]
+    if cfg.engine_dropout > 0.0 and n_groups >= 2:
+        drop_g = torch.rand((b, n_groups), device=device) < cfg.engine_dropout
+        all_dropped = drop_g.all(dim=1)
+        if all_dropped.any():
+            keep_g = torch.randint(0, n_groups, (b,), device=device)
+            drop_g = drop_g & ~(all_dropped.unsqueeze(1) & F.one_hot(keep_g, n_groups).bool())
+        spec_drop = (drop_g.float() @ eng_group_spec) > 0.5
+        m_spec = m_spec | spec_drop.unsqueeze(1)
+        if eng_valid is not None and eng_group_raw.shape[1] > 0:
+            eng_drop = (drop_g.float() @ eng_group_raw) > 0.5
+            eng_valid = eng_valid & ~eng_drop.unsqueeze(1)
+
+    return x_spec, m_spec, x_prior, m_prior, valid, is_true, eng_valid
+
+
+def _ema_update(ema_model: nn.Module, model: nn.Module, decay: float) -> None:
+    with torch.no_grad():
+        for p_ema, p_src in zip(ema_model.parameters(), model.parameters(), strict=True):
+            if p_ema.is_floating_point():
+                p_ema.lerp_(p_src, 1.0 - decay)
+
+
+@torch.inference_mode()
+def _predict_batches(
+    model: nn.Module,
+    batches: Sequence[BatchTensors],
+    starts: np.ndarray,
+    ends: np.ndarray,
+    n_rows: int,
+    n_bags: int,
+    device: torch.device,
+    use_bf16: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    model.eval()
+    oof_row = np.full(n_rows, np.nan, dtype=np.float64)
+    zp_row = np.full(n_rows, np.nan, dtype=np.float64)
+    oof_null = np.full(n_bags, np.nan, dtype=np.float64)
+    zp_null = np.full(n_bags, np.nan, dtype=np.float64)
+    nb = device.type == "cuda"
+
+    for cpu_batch in batches:
+        batch = cpu_batch.to(device, non_blocking=nb)
+        m_spec = (~batch.valid.unsqueeze(-1)) | ~torch.isfinite(batch.x_spec)
+        m_prior = (~batch.valid.unsqueeze(-1)) | ~torch.isfinite(batch.x_prior)
+        eng_valid = None if batch.raw_eng is None else (batch.valid.unsqueeze(-1) & torch.isfinite(batch.raw_eng))
+        with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+            out = model(
+                x_spec=batch.x_spec,
+                m_spec=m_spec,
+                x_prior=batch.x_prior,
+                m_prior=m_prior,
+                valid=batch.valid,
+                formula_id=batch.formula_id,
+                raw_eng=batch.raw_eng,
+                eng_valid=eng_valid,
+                key_id=batch.key_id,
+                fp_bits=batch.fp_u8,
+                fp_pop=batch.fp_pop,
+            )
+        oof_b = out["logits"].mean(dim=1).float().cpu().numpy()
+        zp_b = out["spec_logits"].mean(dim=1).float().cpu().numpy()
+        nl_b = out["null_logit"].mean(dim=1).float().cpu().numpy()
+        nls_b = out["null_logit_spec"].mean(dim=1).float().cpu().numpy()
+        for idx_i, (bi, length) in enumerate(zip(batch.bag_indices.tolist(), batch.lengths.tolist(), strict=True)):
+            s, e = int(starts[bi]), int(ends[bi])
+            oof_row[s:e] = oof_b[idx_i, :length]
+            zp_row[s:e] = zp_b[idx_i, :length]
+            oof_null[bi] = float(nl_b[idx_i])
+            zp_null[bi] = float(nls_b[idx_i])
+    return oof_row, zp_row, oof_null, zp_null
+
+
+def _calibrate_bag_temperature(
+    scores_row: np.ndarray,
+    null_bag: np.ndarray,
+    is_true: np.ndarray,
+    keys: Sequence[str | None],
+    starts: np.ndarray,
+    ends: np.ndarray,
+    bag_indices: np.ndarray,
+) -> float:
+    scores_by_bag: list[np.ndarray] = []
+    truth_idx_by_bag: list[int] = []
+    for bi in bag_indices.tolist():
+        s, e = int(starts[bi]), int(ends[bi])
+        sc = scores_row[s:e]
+        tr = is_true[s:e]
+        nl = float(null_bag[bi])
+        if len(sc) == 0 or not np.isfinite(sc).all() or not np.isfinite(nl):
+            continue
+        k_slice = keys[s:e]
+        keep = key_representatives(np.array([0], dtype=np.int64), k_slice, sc)
+        d_sc = sc[keep]
+        d_tr = tr[keep]
+        ext = np.append(d_sc, nl)
+        if d_tr.any():
+            true_pos = np.flatnonzero(d_tr)
+            t_idx = int(true_pos[int(np.argmax(d_sc[true_pos]))])
+        else:
+            t_idx = len(d_sc)
+        scores_by_bag.append(ext)
+        truth_idx_by_bag.append(t_idx)
+    if not scores_by_bag:
+        return 1.0
+    return rankeval.calibrate_temperature(scores_by_bag, truth_idx_by_bag)
+
+
+def _eval_subset_rr(
+    scores_row: np.ndarray,
+    is_true: np.ndarray,
+    keys: Sequence[str | None],
+    starts: np.ndarray,
+    ends: np.ndarray,
+    bag_indices: np.ndarray,
+) -> float:
+    if len(bag_indices) == 0:
+        return 0.0
+    row_slices = [np.arange(int(starts[bi]), int(ends[bi]), dtype=np.int64) for bi in bag_indices.tolist()]
+    row_idx = np.concatenate(row_slices)
+    sizes = ends[bag_indices] - starts[bag_indices]
+    sub_starts = np.r_[0, np.cumsum(sizes[:-1])].astype(np.int64)
+    sub_keys = [keys[i] for i in row_idx.tolist()]
+    rr = grouped_rr(sub_starts, is_true[row_idx], scores_row[row_idx], keys=sub_keys)
+    return float(np.mean(np.nan_to_num(rr, nan=0.0))) if len(rr) else 0.0
+
+
+def _seed_all(seed: int) -> None:
+    np.random.seed(seed % (2**32 - 1))
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _lr_for_step(step: int, total_steps: int, base_lr: float) -> float:
+    warmup = max(1, int(0.05 * total_steps))
+    if step < warmup:
+        return base_lr * float(step + 1) / float(warmup)
+    progress = float(step - warmup) / float(max(1, total_steps - warmup))
+    progress = min(max(progress, 0.0), 1.0)
+    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    return base_lr * (0.01 + 0.99 * cosine)
+
+
+def _train_model(
+    n_spec: int,
+    n_prior: int,
+    n_engines: int,
+    monotone_prior_idx: Sequence[int],
+    cfg: SetRankConfig,
+    spec_prep: FeaturePreprocessor,
+    prior_prep: FeaturePreprocessor,
+    train_batches: Sequence[BatchTensors],
+    dspec: _DeviceDerivedSpec,
+    eng_group_spec: torch.Tensor,
+    eng_group_raw: torch.Tensor,
+    device: torch.device,
+    use_bf16: bool,
+    use_compile: bool,
+    epochs: int,
+    seed: int,
+    *,
+    val_batches: Sequence[BatchTensors] | None = None,
+    val_bag_indices: np.ndarray | None = None,
+    starts: np.ndarray | None = None,
+    ends: np.ndarray | None = None,
+    n_rows: int = 0,
+    n_bags: int = 0,
+    is_true: np.ndarray | None = None,
+    keys: Sequence[str | None] | None = None,
+) -> tuple[FactorizedTabMSetRanker, dict[int, float], int, tuple[np.ndarray, np.ndarray] | None]:
+    _seed_all(seed)
+    model = FactorizedTabMSetRanker(
+        n_spec=n_spec,
+        n_prior=n_prior,
+        n_engines=n_engines,
+        monotone_prior_idx=monotone_prior_idx,
+        cfg=cfg,
+        spec_preprocessor=spec_prep,
+        prior_preprocessor=prior_prep,
+    ).to(device)
+    ema_model = copy.deepcopy(model).to(device)
+    ema_model.eval()
+    for p in ema_model.parameters():
+        p.requires_grad_(False)
+
+    train_mod: nn.Module = torch.compile(model, dynamic=True) if use_compile else model
+    opt = torch.optim.AdamW(
+        model.parameter_groups(),
+        lr=cfg.lr,
+        fused=(device.type == "cuda"),
+    )
+
+    n_batches = len(train_batches)
+    total_steps = max(1, epochs * n_batches)
+    rng = np.random.default_rng(seed)
+    nb = device.type == "cuda"
+    step = 0
+
+    history: dict[int, float] = {}
+    best_epoch = epochs
+    best_rr = -1.0
+    best_val_pair: tuple[np.ndarray, np.ndarray] | None = None
+
+    for epoch in range(1, epochs + 1):
+        train_mod.train()
+        order = rng.permutation(n_batches)
+        for bi in order.tolist():
+            lr_now = _lr_for_step(step, total_steps, cfg.lr)
+            for pg in opt.param_groups:
+                pg["lr"] = lr_now
+
+            batch = train_batches[bi].to(device, non_blocking=nb)
+            x_s, m_s, x_p, m_p, val_m, tr_m, eng_v = _apply_train_augmentations(
+                batch, cfg, dspec, eng_group_spec, eng_group_raw
+            )
+
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                out = train_mod(
+                    x_spec=x_s,
+                    m_spec=m_s,
+                    x_prior=x_p,
+                    m_prior=m_p,
+                    valid=val_m,
+                    formula_id=batch.formula_id,
+                    raw_eng=batch.raw_eng,
+                    eng_valid=eng_v,
+                    key_id=batch.key_id,
+                    fp_bits=batch.fp_u8,
+                    fp_pop=batch.fp_pop,
+                )
+            loss_joint = key_listwise_loss(
+                out["logits"],
+                out["null_logit"],
+                val_m,
+                batch.key_id,
+                tr_m,
+                label_smoothing=cfg.label_smoothing,
+            )
+            loss_zp = key_listwise_loss(
+                out["spec_logits"],
+                out["null_logit_spec"],
+                val_m,
+                batch.key_id,
+                tr_m,
+                label_smoothing=cfg.label_smoothing,
+            )
+            loss = loss_joint + cfg.zp_loss_weight * loss_zp
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+            opt.step()
+
+            step += 1
+            eff_decay = min(cfg.ema_decay, 1.0 - 1.0 / float(step + 1))
+            _ema_update(ema_model, model, eff_decay)
+
+        if val_batches is not None and val_bag_indices is not None and starts is not None and ends is not None and is_true is not None and keys is not None:
+            v_oof, _, v_nl, _ = _predict_batches(
+                ema_model, val_batches, starts, ends, n_rows, n_bags, device, use_bf16
+            )
+            rr = _eval_subset_rr(v_oof, is_true, keys, starts, ends, val_bag_indices)
+            history[epoch] = rr
+            if rr > best_rr:
+                best_rr = rr
+                best_epoch = epoch
+                best_val_pair = (v_oof, v_nl)
+
+    if use_compile:
+        torch.compiler.reset()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    return ema_model, history, best_epoch, best_val_pair
+
+
+def _bag_summary(bags_df: pl.DataFrame) -> dict:
+    if bags_df.height == 0:
+        return {"bags": 0}
+    listed = bags_df["listed"].cast(pl.Boolean).fill_null(False).to_numpy()
+    out: dict[str, object] = {
+        "bags": int(bags_df.height),
+        "listed_share": float(listed.mean()),
+        "rr": float(bags_df["rr"].mean()),
+        "top1": float(bags_df["top1"].mean()),
+        "recall_at_25": float(bags_df["recall_at_25"].mean()),
+    }
+    for col in ("wf_rr", "xf_rr", "nll_raw", "nll_cal"):
+        if col in bags_df.columns:
+            arr = bags_df[col].to_numpy().astype(np.float64)
+            fin = arr[np.isfinite(arr)]
+            out[col] = float(fin.mean()) if len(fin) else None
+    return out
+
+
+def _reduce_by_fold(
+    work: pl.DataFrame,
+    row_fold: np.ndarray,
+    scores: np.ndarray,
+    null_row: np.ndarray,
+    fold_temps: dict[int, float],
+    schema: lgb_baseline.FeatureSchema,
+) -> pl.DataFrame:
+    has_c3 = "is_c3" in work.columns
+    keep_cols = [schema.bag_col, schema.key_col, schema.truth_col]
+    if schema.formula_col in work.columns and schema.formula_col not in keep_cols:
+        keep_cols.append(schema.formula_col)
+    if has_c3 and "is_c3" not in keep_cols:
+        keep_cols.append("is_c3")
+    parts: list[pl.DataFrame] = []
+    for k in sorted(fold_temps):
+        mask = row_fold == k
+        if not mask.any():
+            continue
+        sub_scores = scores[mask]
+        sub_null = null_row[mask]
+        if not np.isfinite(sub_scores).all() or not np.isfinite(sub_null).all():
+            raise ValueError(f"fold {k}: non-finite predictions in evaluated fold")
+        sub = work.filter(pl.Series(mask)).select(keep_cols)
+        if schema.bag_col != "bag":
+            sub = sub.rename({schema.bag_col: "bag"})
+        sub = sub.with_columns(
+            pl.Series("_score", sub_scores),
+            pl.Series("null_logit", sub_null),
+        )
+        parts.append(
+            rankeval.reduce_candidates(
+                sub,
+                temperature=float(fold_temps[k]),
+                key_col=schema.key_col,
+                formula_col=schema.formula_col,
+                score_col="_score",
+                truth_col=schema.truth_col,
+                generated_col="is_c3" if has_c3 else None,
+                null_logit_col="null_logit",
+            )
+        )
+    if not parts:
+        empty_schema: dict[str, pl.DataType] = {
+            "bag": pl.Int64,
+            schema.key_col: pl.String,
+            "_score": pl.Float64,
+            schema.truth_col: pl.Boolean,
+            "null_logit": pl.Float64,
+        }
+        if has_c3:
+            empty_schema["is_c3"] = pl.Boolean
+        return rankeval.reduce_candidates(
+            pl.DataFrame(schema=empty_schema),
+            key_col=schema.key_col,
+            formula_col=schema.formula_col,
+            score_col="_score",
+            truth_col=schema.truth_col,
+            generated_col="is_c3" if has_c3 else None,
+            null_logit_col="null_logit",
+        )
+    return pl.concat(parts, how="vertical_relaxed").sort("bag")
+
+
+def _prepare_panel(
+    panel_path: Path,
+    fp_dir: Path | None,
+    schema: lgb_baseline.FeatureSchema,
+    use_tanimoto: bool,
+) -> tuple[pl.DataFrame, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
+    raw_df = pl.read_parquet(panel_path)
+    for col in (schema.bag_col, schema.formula_col, schema.truth_col, schema.key_col):
+        if col not in raw_df.columns:
+            raise ValueError(f"{panel_path} missing required column {col!r}")
+    fp_u8, fp_pop = _load_fps(panel_path, fp_dir, raw_df.height, use_tanimoto)
+    if not raw_df[schema.bag_col].is_sorted():
+        work = raw_df.with_row_index("_orig_row").sort(schema.bag_col, maintain_order=True)
+        orig_row = work["_orig_row"].to_numpy()
+        work = work.drop("_orig_row")
+        if fp_u8 is not None and fp_pop is not None:
+            fp_u8 = np.ascontiguousarray(fp_u8[orig_row])
+            fp_pop = np.ascontiguousarray(fp_pop[orig_row])
+    else:
+        work = raw_df
+        orig_row = np.arange(raw_df.height, dtype=np.int64)
+
+    n_rows = work.height
+    bags = work[schema.bag_col].to_numpy()
+    starts = np.flatnonzero(np.r_[True, bags[1:] != bags[:-1]]) if n_rows else np.zeros(0, dtype=np.int64)
+    ends = np.r_[starts[1:], n_rows] if n_rows else np.zeros(0, dtype=np.int64)
+    ubags = bags[starts]
+    bag_idx = np.repeat(np.arange(len(ubags), dtype=np.int64), ends - starts) if n_rows else np.zeros(0, dtype=np.int64)
+    return work, orig_row, starts, ends, ubags, bag_idx, fp_u8, fp_pop
+
+
+def _score_swap_variant(
+    model: nn.Module,
+    eval_df: pl.DataFrame,
+    schema: lgb_baseline.FeatureSchema,
+    spec_idx: Sequence[int],
+    prior_idx: Sequence[int],
+    core_engine_cols: Sequence[str],
+    enums: Mapping[str, pl.Enum],
+    eval_starts: np.ndarray,
+    eval_ends: np.ndarray,
+    eval_fid: np.ndarray,
+    eval_kid: np.ndarray,
+    eval_true: np.ndarray,
+    eval_fp_u8: np.ndarray | None,
+    eval_fp_pop: np.ndarray | None,
+    batch_size: int,
+    device: torch.device,
+    use_bf16: bool,
+    seed: int,
+    include_ppm: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    zp_df = lgb_baseline.clear_all_priors(eval_df, schema)
+    perm_df = lgb_baseline.permute_spectral_raw(zp_df, schema, seed=seed, include_ppm=include_ppm)
+    x_s, x_p = _extract_split_features(perm_df, schema, eval_starts, eval_ends, spec_idx, prior_idx, enums)
+    raw_e = _extract_raw_engines(perm_df, core_engine_cols)
+    n_ebags = len(eval_starts)
+    ebag_ids = np.arange(n_ebags, dtype=np.int64)
+    batches = _build_bucketed_batches(
+        ebag_ids,
+        eval_starts,
+        eval_ends,
+        x_s,
+        x_p,
+        eval_fid,
+        eval_kid,
+        eval_true,
+        raw_e,
+        eval_fp_u8,
+        eval_fp_pop,
+        np.zeros(n_ebags, dtype=bool),
+        None,
+        batch_size=max(batch_size, 64),
+        pin=(device.type == "cuda"),
+    )
+    _, zp_row, _, zp_null = _predict_batches(
+        model, batches, eval_starts, eval_ends, eval_df.height, n_ebags, device, use_bf16
+    )
+    return zp_row, zp_null
+
+
+def _evaluate_zeroshot(
+    args: argparse.Namespace,
+    schema: lgb_baseline.FeatureSchema,
+    spec_idx: Sequence[int],
+    prior_idx: Sequence[int],
+    core_engine_cols: Sequence[str],
+    fold_models: Mapping[int, FactorizedTabMSetRanker],
+    fold_enums: Mapping[int, Mapping[str, pl.Enum]],
+    fold_temps: Mapping[int, float],
+    component_trained: Mapping[int, np.ndarray],
+    all_folds: Sequence[int],
+    cfg: SetRankConfig,
+    device: torch.device,
+    use_bf16: bool,
+) -> dict:
+    zs_panel = Path(args.zeroshot_panel)
+    zs_out = Path(args.zeroshot_out_dir) if args.zeroshot_out_dir else Path(args.out_dir) / "zeroshot"
+    zs_out.mkdir(parents=True, exist_ok=True)
+
+    zs_work, _, zs_starts, zs_ends, _, zs_bag_idx, zs_fp_u8, zs_fp_pop = _prepare_panel(
+        zs_panel, args.zeroshot_fp_dir, schema, cfg.use_tanimoto
+    )
+    n_rows = zs_work.height
+    n_bags = len(zs_starts)
+    zs_true = lgb_baseline._propagated_truth(zs_work, schema)
+    zs_fid, zs_kid = _compute_bag_ids(zs_work, schema)
+    zs_raw_eng = _extract_raw_engines(zs_work, core_engine_cols)
+    all_ebags = np.arange(n_bags, dtype=np.int64)
+
+    zp_df = lgb_baseline.clear_all_priors(zs_work, schema)
+    swap_df = lgb_baseline.permute_spectral_raw(zp_df, schema, seed=cfg.seed, include_ppm=False)
+    swap_ppm_df = lgb_baseline.permute_spectral_raw(zp_df, schema, seed=cfg.seed, include_ppm=True)
+    swap_raw_eng = _extract_raw_engines(swap_df, core_engine_cols)
+    swap_ppm_raw_eng = _extract_raw_engines(swap_ppm_df, core_engine_cols)
+
+    text_cats = [c for c in schema.categorical_cols if zs_work.schema[c] in (pl.String, pl.Categorical)]
+    cached_plain = None
+    cached_swap = None
+    cached_swap_ppm = None
+    if not text_cats:
+        xs, xp = _extract_split_features(zs_work, schema, zs_starts, zs_ends, spec_idx, prior_idx, {})
+        cached_plain = _build_bucketed_batches(
+            all_ebags, zs_starts, zs_ends, xs, xp, zs_fid, zs_kid, zs_true, zs_raw_eng,
+            zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
+            batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+        )
+        xs_sw, xp_sw = _extract_split_features(swap_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, {})
+        cached_swap = _build_bucketed_batches(
+            all_ebags, zs_starts, zs_ends, xs_sw, xp_sw, zs_fid, zs_kid, zs_true, swap_raw_eng,
+            zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
+            batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+        )
+        xs_sp, xp_sp = _extract_split_features(swap_ppm_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, {})
+        cached_swap_ppm = _build_bucketed_batches(
+            all_ebags, zs_starts, zs_ends, xs_sp, xp_sp, zs_fid, zs_kid, zs_true, swap_ppm_raw_eng,
+            zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
+            batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+        )
+
+    oof_acc = np.zeros(n_rows, dtype=np.float64)
+    zp_acc = np.zeros(n_rows, dtype=np.float64)
+    swap_acc = np.zeros(n_rows, dtype=np.float64)
+    swap_ppm_acc = np.zeros(n_rows, dtype=np.float64)
+    oof_nl_acc = np.zeros(n_bags, dtype=np.float64)
+    zp_nl_acc = np.zeros(n_bags, dtype=np.float64)
+    swap_nl_acc = np.zeros(n_bags, dtype=np.float64)
+    swap_ppm_nl_acc = np.zeros(n_bags, dtype=np.float64)
+
+    trained_folds = sorted(fold_models)
+    for k in trained_folds:
+        model_k = fold_models[k].to(device)
+        enums_k = fold_enums[k]
+        if cached_plain is not None and cached_swap is not None and cached_swap_ppm is not None:
+            b_plain, b_swap, b_swap_ppm = cached_plain, cached_swap, cached_swap_ppm
+        else:
+            xs, xp = _extract_split_features(zs_work, schema, zs_starts, zs_ends, spec_idx, prior_idx, enums_k)
+            b_plain = _build_bucketed_batches(
+                all_ebags, zs_starts, zs_ends, xs, xp, zs_fid, zs_kid, zs_true, zs_raw_eng,
+                zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
+                batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+            )
+            xs_sw, xp_sw = _extract_split_features(swap_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, enums_k)
+            b_swap = _build_bucketed_batches(
+                all_ebags, zs_starts, zs_ends, xs_sw, xp_sw, zs_fid, zs_kid, zs_true, swap_raw_eng,
+                zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
+                batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+            )
+            xs_sp, xp_sp = _extract_split_features(swap_ppm_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, enums_k)
+            b_swap_ppm = _build_bucketed_batches(
+                all_ebags, zs_starts, zs_ends, xs_sp, xp_sp, zs_fid, zs_kid, zs_true, swap_ppm_raw_eng,
+                zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
+                batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+            )
+        o_r, z_r, o_n, z_n = _predict_batches(model_k, b_plain, zs_starts, zs_ends, n_rows, n_bags, device, use_bf16)
+        _, sw_r, _, sw_n = _predict_batches(model_k, b_swap, zs_starts, zs_ends, n_rows, n_bags, device, use_bf16)
+        _, sp_r, _, sp_n = _predict_batches(model_k, b_swap_ppm, zs_starts, zs_ends, n_rows, n_bags, device, use_bf16)
+        oof_acc += o_r
+        zp_acc += z_r
+        swap_acc += sw_r
+        swap_ppm_acc += sp_r
+        oof_nl_acc += o_n
+        zp_nl_acc += z_n
+        swap_nl_acc += sw_n
+        swap_ppm_nl_acc += sp_n
+        model_k.cpu()
+
+    inv_n = 1.0 / float(len(trained_folds))
+    oof_s = oof_acc * inv_n
+    zp_s = zp_acc * inv_n
+    swap_s = swap_acc * inv_n
+    swap_ppm_s = swap_ppm_acc * inv_n
+    oof_nl = (oof_nl_acc * inv_n)[zs_bag_idx]
+    zp_nl = (zp_nl_acc * inv_n)[zs_bag_idx]
+    swap_nl = (swap_nl_acc * inv_n)[zs_bag_idx]
+    swap_ppm_nl = (swap_ppm_nl_acc * inv_n)[zs_bag_idx]
+
+    zs_temp = float(np.exp(np.mean(np.log([max(float(fold_temps[k]), 1e-6) for k in trained_folds]))))
+    dummy_fold = np.zeros(n_rows, dtype=np.int64)
+    t_map = {0: zs_temp}
+    oof_bags = _reduce_by_fold(zs_work, dummy_fold, oof_s, oof_nl, t_map, schema)
+    zp_bags = _reduce_by_fold(zs_work, dummy_fold, zp_s, zp_nl, t_map, schema)
+    swap_bags = _reduce_by_fold(zs_work, dummy_fold, swap_s, swap_nl, t_map, schema)
+    swap_ppm_bags = _reduce_by_fold(zs_work, dummy_fold, swap_ppm_s, swap_ppm_nl, t_map, schema)
+
+    base_cols = [schema.bag_col, schema.key_col, schema.truth_col]
+    eval_base = zs_work.select(base_cols)
+    if schema.bag_col != "bag":
+        eval_base = eval_base.rename({schema.bag_col: "bag"})
+    m_swap = rankeval.swapguard_metrics(
+        eval_base.with_columns(pl.Series("_score", zp_s)),
+        eval_base.with_columns(pl.Series("_score", swap_s)),
+        key_col=schema.key_col,
+        score_col="_score",
+        truth_col=schema.truth_col,
+        mode="zp_swap",
+    )
+    m_swap_ppm = rankeval.swapguard_metrics(
+        eval_base.with_columns(pl.Series("_score", zp_s)),
+        eval_base.with_columns(pl.Series("_score", swap_ppm_s)),
+        key_col=schema.key_col,
+        score_col="_score",
+        truth_col=schema.truth_col,
+        mode="zp_swap_ppm",
+    )
+
+    oof_bags.write_parquet(zs_out / "oof.parquet")
+    zp_bags.write_parquet(zs_out / "zp.parquet")
+    union_trained = np.logical_or.reduce([np.asarray(component_trained[k], dtype=bool) for k in trained_folds])
+    np.savez_compressed(
+        zs_out / "component_trained.npz",
+        **{f"fold_{int(f)}": union_trained for f in all_folds},
+    )
+    swap_payload = {
+        **m_swap,
+        "zp_swap": m_swap,
+        "zp_swap_ppm": m_swap_ppm,
+        "reduced": {
+            "swap": _bag_summary(swap_bags),
+            "swap_ppm": _bag_summary(swap_ppm_bags),
+        },
+    }
+    _write_json(zs_out / "swap.json", swap_payload)
+    zs_meta = {
+        "model": "FactorizedTabMSetRanker",
+        "panel": str(zs_panel),
+        "source_out_dir": str(Path(args.out_dir)),
+        "folds_ensembled": trained_folds,
+        "temperature": zs_temp,
+        "oof_summary": _bag_summary(oof_bags),
+        "zp_summary": _bag_summary(zp_bags),
+        "swap_perm_rr": m_swap["perm_rr"],
+        "swap_rho": m_swap["median_rho"],
+        "swap_ppm_perm_rr": m_swap_ppm["perm_rr"],
+        "swap_ppm_rho": m_swap_ppm["median_rho"],
+    }
+    _write_json(zs_out / "meta.json", zs_meta)
+    return zs_meta
+
+
+def run(args: argparse.Namespace) -> int:
+    t0 = time.time()
+    schema_json, schema = _load_schema(Path(args.schema))
+    panel_path = Path(args.panel)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    device = torch.device(args.device)
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    use_compile = not args.no_compile
+    want_tanimoto = not args.no_tanimoto
+
+    work, _, starts, ends, ubags, bag_idx, fp_u8, fp_pop = _prepare_panel(
+        panel_path, args.fp_dir, schema, want_tanimoto
+    )
+    use_tanimoto = want_tanimoto and (fp_u8 is not None) and (fp_pop is not None)
+    n_rows = work.height
+    n_bags = len(ubags)
+
+    cfg = SetRankConfig(
+        d_model=args.d_model,
+        k_ens=args.k_ens,
+        top_k=args.top_k,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        lr=args.lr,
+        seed=args.seed,
+        use_tanimoto=use_tanimoto,
+    )
+
+    folds_df = folds.load().sort("mol_id")
+    mol_ids = folds_df["mol_id"].to_numpy()
+    if not np.array_equal(mol_ids, np.arange(len(mol_ids))):
+        raise ValueError("folds_df mol_id must be contiguous 0..N-1")
+    fold_arr = folds_df["fold"].to_numpy().astype(np.int64)
+    buf_arr = folds_df["buffer"].to_numpy().astype(np.uint8)
+    all_folds = tuple(sorted(int(f) for f in np.unique(fold_arr).tolist()))
+
+    if "mol_id" in work.columns:
+        row_mol = work["mol_id"].to_numpy().astype(np.int64)
+        bag_mol = row_mol[starts]
+        if n_rows and not np.array_equal(row_mol, bag_mol[bag_idx]):
+            raise ValueError("mol_id must be constant within each bag")
+    else:
+        r = roster.load().select("bag", "mol_id")
+        b2m = dict(zip(r["bag"].to_list(), r["mol_id"].to_list(), strict=True))
+        bag_mol = np.array([int(b2m[int(b)]) for b in ubags.tolist()], dtype=np.int64)
+    bag_fold = fold_arr[bag_mol] if n_bags else np.zeros(0, dtype=np.int64)
+    row_fold = bag_fold[bag_idx] if n_rows else np.zeros(0, dtype=np.int64)
+
+    panel_folds = tuple(sorted(int(f) for f in np.unique(bag_fold).tolist()))
+    req_folds = _csv_ints(args.folds)
+    target_folds = panel_folds if req_folds is None else req_folds
+    if not target_folds or not set(target_folds) <= set(all_folds):
+        raise ValueError(f"requested folds {target_folds} must be a non-empty subset of {all_folds}")
+
+    _, feature_names, group_map = lgb_baseline.build_features(work.head(0), schema)
+    spec_cols = [c for c in feature_names if group_map[c] == "spectral"]
+    prior_cols = [c for c in feature_names if group_map[c] in ("prior", "shape")]
+    if not spec_cols or not prior_cols:
+        raise ValueError("both spectral and prior feature blocks must be non-empty")
+    spec_idx = [feature_names.index(c) for c in spec_cols]
+    prior_idx = [feature_names.index(c) for c in prior_cols]
+
+    monotone_raw = set(schema_json.get("monotone_prior_cols", ()))
+    monotone_prior_idx = tuple(i for i, c in enumerate(prior_cols) if c in monotone_raw)
+    core_engine_cols = tuple(c for c in schema_json.get("core_engine_cols", ()) if c in work.columns)
+    n_engines = len(core_engine_cols)
+
+    eng_group_names, eng_spec_mask_np, eng_raw_mask_np = _build_engine_groups(
+        spec_cols, schema.spectral_cols, core_engine_cols
+    )
+    eng_group_spec = torch.from_numpy(eng_spec_mask_np.astype(np.float32)).to(device)
+    eng_group_raw = torch.from_numpy(eng_raw_mask_np.astype(np.float32)).to(device)
+
+    derived_spec = _build_derived_spec(spec_cols, prior_cols, schema)
+    dspec = _DeviceDerivedSpec(derived_spec, device)
+
+    is_true = lgb_baseline._propagated_truth(work, schema)
+    has_pos = np.logical_or.reduceat(is_true, starts) if n_rows else np.zeros(0, dtype=bool)
+    bag_sizes = ends - starts
+    non_empty = bag_sizes > 0
+    keys = work[schema.key_col].to_list()
+    formula_id, key_id = _compute_bag_ids(work, schema)
+    raw_eng = _extract_raw_engines(work, core_engine_cols)
+
+    present_np = [c for c in schema.np_flag_cols if c in work.columns]
+    if present_np and n_rows:
+        row_np = (
+            work.select(
+                pl.any_horizontal([pl.col(c).cast(pl.Float64).fill_nan(0.0).fill_null(0.0) > 0.0 for c in present_np])
+            )
+            .to_series()
+            .to_numpy()
+        )
+        np_truth_bag = np.logical_or.reduceat(is_true & row_np, starts)
+    else:
+        np_truth_bag = np.zeros(n_bags, dtype=bool)
+
+    other_np_cols = [c for c in present_np if c not in prior_cols]
+    if other_np_cols and n_rows:
+        other_np_row: np.ndarray | None = (
+            work.select(
+                pl.any_horizontal([pl.col(c).cast(pl.Float64).fill_nan(0.0).fill_null(0.0) > 0.0 for c in other_np_cols])
+            )
+            .to_series()
+            .to_numpy()
+        )
+    else:
+        other_np_row = None
+
+    text_cats = [c for c in schema.categorical_cols if work.schema[c] in (pl.String, pl.Categorical)]
+    enum_cats = {
+        c: list(work.schema[c].categories)
+        for c in schema.categorical_cols
+        if isinstance(work.schema[c], pl.Enum)
+    }
+
+    cached_x_spec: np.ndarray | None = None
+    cached_x_prior: np.ndarray | None = None
+    if not text_cats:
+        cached_x_spec, cached_x_prior = _extract_split_features(work, schema, starts, ends, spec_idx, prior_idx, {})
+
+    def _fit_enums(bag_mask: np.ndarray) -> tuple[dict[str, pl.Enum], dict[str, list[str]]]:
+        if not text_cats:
+            return {}, {c: list(cats) for c, cats in enum_cats.items()}
+        sub_df = work.select(text_cats).filter(pl.Series(bag_mask[bag_idx]))
+        enums: dict[str, pl.Enum] = {}
+        cats_map: dict[str, list[str]] = {c: list(cats) for c, cats in enum_cats.items()}
+        for c in text_cats:
+            cats = sorted(sub_df[c].cast(pl.String).drop_nulls().unique().to_list())
+            enums[c] = pl.Enum(cats)
+            cats_map[c] = cats
+        return enums, cats_map
+
+    def _get_features(enums: Mapping[str, pl.Enum]) -> tuple[np.ndarray, np.ndarray]:
+        if cached_x_spec is not None and cached_x_prior is not None:
+            return cached_x_spec, cached_x_prior
+        return _extract_split_features(work, schema, starts, ends, spec_idx, prior_idx, enums)
+
+    oof_scores = np.full(n_rows, np.nan, dtype=np.float64)
+    zp_scores = np.full(n_rows, np.nan, dtype=np.float64)
+    swap_scores = np.full(n_rows, np.nan, dtype=np.float64)
+    swap_ppm_scores = np.full(n_rows, np.nan, dtype=np.float64)
+    oof_null_row = np.full(n_rows, np.nan, dtype=np.float64)
+    zp_null_row = np.full(n_rows, np.nan, dtype=np.float64)
+    swap_null_row = np.full(n_rows, np.nan, dtype=np.float64)
+    swap_ppm_null_row = np.full(n_rows, np.nan, dtype=np.float64)
+
+    fold_epochs: dict[int, int] = {}
+    fold_temps: dict[int, float] = {}
+    fold_cat_categories: dict[int, dict[str, list[str]]] = {}
+    inner_history: dict[int, dict[int, float]] = {}
+    component_trained: dict[int, np.ndarray] = {}
+    fold_models_cpu: dict[int, FactorizedTabMSetRanker] = {}
+    fold_enums_map: dict[int, dict[str, pl.Enum]] = {}
+
+    pin_mem = device.type == "cuda"
+
+    for k in target_folds:
+        fk_t0 = time.time()
+        j = all_folds[(all_folds.index(k) + 1) % len(all_folds)]
+        outer_fit_mol = folds.fit_mask(fold_arr, buf_arr, (k,))
+        inner_train_mol = folds.fit_mask(fold_arr, buf_arr, (k, j))
+        inner_val_mol = folds.label_mask(fold_arr, buf_arr, k, j)
+
+        inner_train_mask = non_empty & inner_train_mol[bag_mol]
+        inner_val_bags = np.flatnonzero(non_empty & inner_val_mol[bag_mol])
+        n_val_listed = int(has_pos[inner_val_bags].sum()) if len(inner_val_bags) else 0
+
+        if n_val_listed >= 10 and inner_train_mask.any():
+            inner_enums, _ = _fit_enums(inner_train_mask)
+            in_xs, in_xp = _get_features(inner_enums)
+            in_train_bags = np.flatnonzero(inner_train_mask)
+            in_train_rows = inner_train_mask[bag_idx]
+            in_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xs[in_train_rows])
+            in_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xp[in_train_rows])
+
+            in_train_batches = _build_bucketed_batches(
+                in_train_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
+                fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
+            )
+            in_val_batches = _build_bucketed_batches(
+                inner_val_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
+                fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
+            )
+            _, hist, best_ep, best_val_pair = _train_model(
+                len(spec_cols),
+                len(prior_cols),
+                n_engines,
+                monotone_prior_idx,
+                cfg,
+                in_spec_prep,
+                in_prior_prep,
+                in_train_batches,
+                dspec,
+                eng_group_spec,
+                eng_group_raw,
+                device,
+                use_bf16,
+                use_compile,
+                epochs=cfg.epochs,
+                seed=cfg.seed + 1000 * k + 1,
+                val_batches=in_val_batches,
+                val_bag_indices=inner_val_bags,
+                starts=starts,
+                ends=ends,
+                n_rows=n_rows,
+                n_bags=n_bags,
+                is_true=is_true,
+                keys=keys,
+            )
+            inner_history[k] = hist
+            fold_epochs[k] = best_ep
+            if best_val_pair is not None:
+                v_oof, v_nl = best_val_pair
+                fold_temps[k] = _calibrate_bag_temperature(v_oof, v_nl, is_true, keys, starts, ends, inner_val_bags)
+            else:
+                fold_temps[k] = 1.0
+        else:
+            inner_history[k] = {}
+            fold_epochs[k] = cfg.epochs
+            fold_temps[k] = 1.0
+
+        outer_train_mask = non_empty & outer_fit_mol[bag_mol]
+        if not outer_train_mask.any():
+            raise ValueError(f"fold {k}: no active outer training bags")
+        outer_enums, outer_cats = _fit_enums(outer_train_mask)
+        fold_cat_categories[k] = outer_cats
+        fold_enums_map[k] = outer_enums
+        out_xs, out_xp = _get_features(outer_enums)
+        out_train_bags = np.flatnonzero(outer_train_mask)
+        out_train_rows = outer_train_mask[bag_idx]
+        out_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xs[out_train_rows])
+        out_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xp[out_train_rows])
+
+        out_train_batches = _build_bucketed_batches(
+            out_train_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
+            fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
+        )
+        ema_model, _, _, _ = _train_model(
+            len(spec_cols),
+            len(prior_cols),
+            n_engines,
+            monotone_prior_idx,
+            cfg,
+            out_spec_prep,
+            out_prior_prep,
+            out_train_batches,
+            dspec,
+            eng_group_spec,
+            eng_group_raw,
+            device,
+            use_bf16,
+            use_compile,
+            epochs=fold_epochs[k],
+            seed=cfg.seed + 1000 * k + 2,
+        )
+
+        ckpt = {
+            "fold": int(k),
+            "best_epoch": int(fold_epochs[k]),
+            "temperature": float(fold_temps[k]),
+            "cfg": asdict(cfg),
+            "spec_cols": spec_cols,
+            "prior_cols": prior_cols,
+            "core_engine_cols": list(core_engine_cols),
+            "monotone_prior_idx": list(monotone_prior_idx),
+            "spec_preprocessor": out_spec_prep.state_dict(),
+            "prior_preprocessor": out_prior_prep.state_dict(),
+            "cat_categories": outer_cats,
+            "model_state_dict": {name: t.detach().cpu() for name, t in ema_model.state_dict().items()},
+        }
+        torch.save(ckpt, out_dir / f"fold{k}.pt")
+        component_trained[k] = outer_fit_mol.copy()
+
+        eval_bags = np.flatnonzero(non_empty & (bag_fold == k))
+        if len(eval_bags) > 0:
+            eval_batches = _build_bucketed_batches(
+                eval_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
+                fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
+            )
+            f_oof, f_zp, f_oof_nl, f_zp_nl = _predict_batches(
+                ema_model, eval_batches, starts, ends, n_rows, n_bags, device, use_bf16
+            )
+            eval_df, eval_rows, eval_starts, eval_ends = lgb_baseline._gather_bag_slice(work, starts, ends, eval_bags)
+            eval_sizes = eval_ends - eval_starts
+            eval_bag_of_row = np.repeat(np.arange(len(eval_bags), dtype=np.int64), eval_sizes)
+
+            oof_scores[eval_rows] = f_oof[eval_rows]
+            zp_scores[eval_rows] = f_zp[eval_rows]
+            oof_null_row[eval_rows] = f_oof_nl[eval_bags][eval_bag_of_row]
+            zp_null_row[eval_rows] = f_zp_nl[eval_bags][eval_bag_of_row]
+
+            eval_fp_u8 = None if fp_u8 is None else np.ascontiguousarray(fp_u8[eval_rows])
+            eval_fp_pop = None if fp_pop is None else np.ascontiguousarray(fp_pop[eval_rows])
+            eval_fid = formula_id[eval_rows]
+            eval_kid = key_id[eval_rows]
+            eval_true = is_true[eval_rows]
+
+            sw_r, sw_nl = _score_swap_variant(
+                ema_model, eval_df, schema, spec_idx, prior_idx, core_engine_cols, outer_enums,
+                eval_starts, eval_ends, eval_fid, eval_kid, eval_true, eval_fp_u8, eval_fp_pop,
+                cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=False,
+            )
+            sp_r, sp_nl = _score_swap_variant(
+                ema_model, eval_df, schema, spec_idx, prior_idx, core_engine_cols, outer_enums,
+                eval_starts, eval_ends, eval_fid, eval_kid, eval_true, eval_fp_u8, eval_fp_pop,
+                cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=True,
+            )
+            swap_scores[eval_rows] = sw_r
+            swap_ppm_scores[eval_rows] = sp_r
+            swap_null_row[eval_rows] = sw_nl[eval_bag_of_row]
+            swap_ppm_null_row[eval_rows] = sp_nl[eval_bag_of_row]
+
+            fold_rr = _eval_subset_rr(oof_scores, is_true, keys, starts, ends, eval_bags)
+            fold_zp = _eval_subset_rr(zp_scores, is_true, keys, starts, ends, eval_bags)
+            print(
+                f"fold={k} best_epoch={fold_epochs[k]} temp={fold_temps[k]:.3f} "
+                f"oof_rr={fold_rr:.4f} zp_rr={fold_zp:.4f} wall={time.time() - fk_t0:.1f}s",
+                flush=True,
+            )
+
+        if args.zeroshot_panel is not None:
+            fold_models_cpu[k] = ema_model.cpu()
+
+    oof_bags = _reduce_by_fold(work, row_fold, oof_scores, oof_null_row, fold_temps, schema)
+    zp_bags = _reduce_by_fold(work, row_fold, zp_scores, zp_null_row, fold_temps, schema)
+    swap_bags = _reduce_by_fold(work, row_fold, swap_scores, swap_null_row, fold_temps, schema)
+    swap_ppm_bags = _reduce_by_fold(work, row_fold, swap_ppm_scores, swap_ppm_null_row, fold_temps, schema)
+
+    base_cols = [schema.bag_col, schema.key_col, schema.truth_col]
+    eval_mask = np.isin(row_fold, sorted(fold_temps))
+    eval_base = work.filter(pl.Series(eval_mask)).select(base_cols)
+    if schema.bag_col != "bag":
+        eval_base = eval_base.rename({schema.bag_col: "bag"})
+    m_swap = rankeval.swapguard_metrics(
+        eval_base.with_columns(pl.Series("_score", zp_scores[eval_mask])),
+        eval_base.with_columns(pl.Series("_score", swap_scores[eval_mask])),
+        key_col=schema.key_col,
+        score_col="_score",
+        truth_col=schema.truth_col,
+        mode="zp_swap",
+    )
+    m_swap_ppm = rankeval.swapguard_metrics(
+        eval_base.with_columns(pl.Series("_score", zp_scores[eval_mask])),
+        eval_base.with_columns(pl.Series("_score", swap_ppm_scores[eval_mask])),
+        key_col=schema.key_col,
+        score_col="_score",
+        truth_col=schema.truth_col,
+        mode="zp_swap_ppm",
+    )
+
+    oof_bags.write_parquet(out_dir / "oof.parquet")
+    zp_bags.write_parquet(out_dir / "zp.parquet")
+    np.savez_compressed(
+        out_dir / "component_trained.npz",
+        **{f"fold_{k}": np.asarray(v, dtype=bool) for k, v in sorted(component_trained.items())},
+    )
+    swap_payload = {
+        **m_swap,
+        "zp_swap": m_swap,
+        "zp_swap_ppm": m_swap_ppm,
+        "reduced": {
+            "swap": _bag_summary(swap_bags),
+            "swap_ppm": _bag_summary(swap_ppm_bags),
+        },
+    }
+    _write_json(out_dir / "swap.json", swap_payload)
+
+    oof_sum = _bag_summary(oof_bags)
+    zp_sum = _bag_summary(zp_bags)
+    meta_payload: dict[str, object] = {
+        "model": "FactorizedTabMSetRanker",
+        "panel": str(panel_path),
+        "schema_path": str(Path(args.schema)),
+        "fp_dir": None if args.fp_dir is None else str(Path(args.fp_dir)),
+        "use_tanimoto": use_tanimoto,
+        "eval_folds": list(sorted(fold_epochs)),
+        "config": asdict(cfg),
+        "schema": asdict(schema),
+        "feature_names": feature_names,
+        "group_map": group_map,
+        "spec_cols": spec_cols,
+        "prior_cols": prior_cols,
+        "core_engine_cols": list(core_engine_cols),
+        "monotone_prior_idx": list(monotone_prior_idx),
+        "engine_groups": eng_group_names,
+        "fold_epochs": {str(k): int(v) for k, v in sorted(fold_epochs.items())},
+        "fold_temps": {str(k): float(v) for k, v in sorted(fold_temps.items())},
+        "fold_cat_categories": {
+            str(k): {col: list(cats) for col, cats in sorted(cmap.items())}
+            for k, cmap in sorted(fold_cat_categories.items())
+        },
+        "inner_history": {
+            str(k): {str(ep): float(val) for ep, val in sorted(hist.items())}
+            for k, hist in sorted(inner_history.items())
+        },
+        "oof_summary": oof_sum,
+        "zp_summary": zp_sum,
+        "wall_s": round(time.time() - t0, 2),
+    }
+
+    if args.zeroshot_panel is not None:
+        zs_meta = _evaluate_zeroshot(
+            args,
+            schema,
+            spec_idx,
+            prior_idx,
+            core_engine_cols,
+            fold_models_cpu,
+            fold_enums_map,
+            fold_temps,
+            component_trained,
+            all_folds,
+            cfg,
+            device,
+            use_bf16,
+        )
+        meta_payload["zeroshot"] = zs_meta
+
+    _write_json(out_dir / "meta.json", meta_payload)
+    summary = pl.DataFrame(
+        [
+            {
+                "bags": oof_sum["bags"],
+                "oof_rr": oof_sum.get("rr"),
+                "zp_rr": zp_sum.get("rr"),
+                "swap_perm_rr": m_swap["perm_rr"],
+                "swap_rho": m_swap["median_rho"],
+                "swap_ppm_perm_rr": m_swap_ppm["perm_rr"],
+                "swap_ppm_rho": m_swap_ppm["median_rho"],
+                "epochs": ",".join(f"{k}:{v}" for k, v in sorted(fold_epochs.items())),
+                "wall_s": meta_payload["wall_s"],
+            }
+        ]
+    )
+    with pl.Config(tbl_rows=10, tbl_cols=20, fmt_str_lengths=48, tbl_width_chars=240):
+        print(summary)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="train_setrank")
+    ap.add_argument("--panel", type=Path, required=True)
+    ap.add_argument("--schema", type=Path, required=True)
+    ap.add_argument("--out-dir", type=Path, required=True)
+    ap.add_argument("--fp-dir", type=Path, default=None)
+    ap.add_argument("--no-tanimoto", action="store_true")
+    ap.add_argument("--folds", default=None)
+    ap.add_argument("--epochs", type=int, default=25)
+    ap.add_argument("--batch-size", type=int, default=32)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--d-model", type=int, default=128)
+    ap.add_argument("--k-ens", type=int, default=8)
+    ap.add_argument("--top-k", type=int, default=128)
+    ap.add_argument("--seed", type=int, default=20261212)
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--no-compile", action="store_true")
+    ap.add_argument("--zeroshot-panel", type=Path, default=None)
+    ap.add_argument("--zeroshot-fp-dir", type=Path, default=None)
+    ap.add_argument("--zeroshot-out-dir", type=Path, default=None)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    return run(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
