@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import multiprocessing as mp
 import os
 import re
 import resource
 import time
+from collections.abc import Container
 from pathlib import Path
 
 import numba
@@ -17,8 +19,20 @@ from numba import njit, prange
 from rdkit import Chem, RDLogger
 
 from casmi.core.chem import ELEMENT_INDEX, ELEMENTS
-from casmi.core.structure.certify import BOND_LABELS, certificate, csr_of, digest, skeleton_certificate
+from casmi.core.structure.certify import (
+    BOND_LABELS,
+    atom_label,
+    certificate,
+    csr_of,
+    digest,
+    skeleton_certificate,
+)
 from casmi.core.structure.skeleton import SKELETON, elementgraph_hash, skeleton_digest, skeleton_of
+
+ISOMER_STORE = Path(__file__).resolve().parents[4] / "data/e2s/isomers"
+STORE_RADICAL = 1 << 5
+_BOND_MAP = {Chem.BondType.SINGLE: 1, Chem.BondType.DOUBLE: 2, Chem.BondType.TRIPLE: 3, Chem.BondType.AROMATIC: 4}
+_OTHER_BOND = 5
 
 ATOMIC_NUMBER = np.array([Chem.GetPeriodicTable().GetAtomicNumber(e) for e in ELEMENTS], np.int64)
 H = ELEMENT_INDEX["H"]
@@ -127,15 +141,26 @@ def _refused_skeleton(mol: Chem.Mol) -> int:
     return elementgraph_hash(plain.GetMol())
 
 
-def _refused_identity(mol: Chem.Mol) -> int:
-    from casmi.models.generate.products import _smiles_digest
+def _smiles_digest(smiles: str) -> int:
+    return int.from_bytes(hashlib.blake2b(smiles.encode(), digest_size=8).digest(), "little")
 
+
+def graph_arrays(mol: Chem.Mol, skip: Container[int] = ()) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    atoms = [a for a in mol.GetAtoms() if a.GetIdx() not in skip]
+    place = {a.GetIdx(): n for n, a in enumerate(atoms)}
+    label = atom_label([a.GetAtomicNum() for a in atoms], [a.GetFormalCharge() for a in atoms], [a.GetTotalNumHs() for a in atoms],
+                       [a.GetNumRadicalElectrons() for a in atoms], [a.GetIsotope() for a in atoms])
+    bonds = [(place[b.GetBeginAtomIdx()], place[b.GetEndAtomIdx()], _BOND_MAP.get(b.GetBondType(), _OTHER_BOND)) for b in mol.GetBonds()
+             if b.GetBeginAtomIdx() in place and b.GetEndAtomIdx() in place]
+    table = np.array(bonds, np.int64).reshape(-1, 3)
+    return label, np.array([a.GetAtomicNum() for a in atoms], np.int64), np.ascontiguousarray(table[:, :2]), np.ascontiguousarray(table[:, 2])
+
+
+def _refused_identity(mol: Chem.Mol) -> int:
     return _smiles_digest(Chem.MolToSmiles(mol))
 
 
 def rdkit_digests(smiles: str, refused: int = 0) -> tuple[int, int]:
-    from casmi.models.generate.products import graph_arrays
-
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return skeleton_digest(smiles), 0
@@ -331,9 +356,8 @@ def structure_digests(cols: dict[str, np.ndarray], first: int, rep: np.ndarray, 
 def build() -> dict:
     from casmi.core.cache import locked
     from casmi.core.structure.graph import graph_cache
-    from casmi.models.e2s.isomers import RADICAL as STORE_RADICAL
-    from casmi.models.e2s.isomers import STORE
 
+    STORE = ISOMER_STORE
     RDLogger.DisableLog("rdApp.*")
     wall, cpu = time.time(), time.process_time()
     graphs = graph_cache()

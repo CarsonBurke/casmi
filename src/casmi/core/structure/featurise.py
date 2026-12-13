@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import multiprocessing as mp
-import os
 from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -31,8 +30,8 @@ COMMIT = 1 << 17
 
 def caches(stores: Iterable[str] = STORES) -> dict[str, CSRCache]:
     from casmi.core.graph_records import graph_cache as molgraph_cache
-    from casmi.core.structure.fingerprint import fp_cache
     from casmi.core.molstore import mol_cache
+    from casmi.core.structure.fingerprint import fp_cache
     from casmi.core.structure.graph import graph_cache as drawn_cache
 
     make = {"drawn": drawn_cache, "fp": fp_cache, "molgraph": molgraph_cache, "molstore": mol_cache}

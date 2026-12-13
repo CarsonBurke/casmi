@@ -593,7 +593,7 @@ def test_cross_annotations_follow_each_slot_formula(store):
 
 
 def test_foreign_windows_sample_other_formulas_within_the_window():
-    from casmi.core.data.foreign import sample_windows
+    from casmi.models.inverse.foreign import sample_windows
 
     rng = np.random.default_rng(0)
     mono = np.sort(rng.uniform(100, 101, 20000))

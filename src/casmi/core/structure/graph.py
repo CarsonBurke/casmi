@@ -161,7 +161,7 @@ def _molgraph_rows(smiles: HeapStrings, molgraph: CSRCache) -> np.ndarray:
 
 def build(workers: int, chunk: int = 1 << 13, verify: int = 100_000) -> dict:
     from casmi.core.molgraph import graph_cache as molgraph_cache
-    from casmi.models.e2s.isomers import STORE
+    from casmi.core.structure.digests import ISOMER_STORE as STORE
 
     start = time.time()
     cache, molgraph = graph_cache(), molgraph_cache()

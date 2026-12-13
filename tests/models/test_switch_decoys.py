@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-from casmi.core.data import switch_decoys as sd
+from casmi.models.generate import switch_decoys as sd
 from casmi.models.generate.switch import expand, fingerprint, from_smiles, wl_hash
 
 SMILES = "CC(=O)OCC1=CC=CC=C1"

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Container, Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from functools import cache, cached_property, lru_cache
 from pathlib import Path
@@ -16,10 +16,11 @@ from numba import njit
 from rdkit import Chem
 
 from casmi.core.chem import _TAUTOMER, hill, metric_key, parse_formula
+from casmi.core.structure.certify import certificates, csr_of
+from casmi.core.structure.digests import _smiles_digest, graph_arrays
+from casmi.core.structure.skeleton import skeleton_digest, skeleton_of  # noqa: F401
 from casmi.models.generate.cuts import HYDROGEN, couple, cut_pieces, sites, standardise
 from casmi.models.generate.exchange import Vocabulary, load_vocabulary
-from casmi.core.structure.certify import atom_label, certificates, csr_of
-from casmi.core.structure.skeleton import skeleton_digest, skeleton_of  # noqa: F401  (this module's API too)
 
 BUDGET = (300, 100, 100)
 EXCHANGES = 16
@@ -77,25 +78,8 @@ def cuts(smiles: str) -> tuple[str | None, SeedCuts]:
     return (None, ()) if seed is None else (seed.key, seed.cuts)
 
 
-_BOND = {Chem.BondType.SINGLE: 1, Chem.BondType.DOUBLE: 2, Chem.BondType.TRIPLE: 3, Chem.BondType.AROMATIC: 4}
-_OTHER_BOND = 5
 _H_SHIFT = 13
 _BOND_SINGLE = 1
-
-
-def graph_arrays(mol: Chem.Mol, skip: Container[int] = ()) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    atoms = [a for a in mol.GetAtoms() if a.GetIdx() not in skip]
-    place = {a.GetIdx(): n for n, a in enumerate(atoms)}
-    label = atom_label([a.GetAtomicNum() for a in atoms], [a.GetFormalCharge() for a in atoms], [a.GetTotalNumHs() for a in atoms],
-                       [a.GetNumRadicalElectrons() for a in atoms], [a.GetIsotope() for a in atoms])
-    bonds = [(place[b.GetBeginAtomIdx()], place[b.GetEndAtomIdx()], _BOND.get(b.GetBondType(), _OTHER_BOND)) for b in mol.GetBonds()
-             if b.GetBeginAtomIdx() in place and b.GetEndAtomIdx() in place]
-    table = np.array(bonds, np.int64).reshape(-1, 3)
-    return label, np.array([a.GetAtomicNum() for a in atoms], np.int64), np.ascontiguousarray(table[:, :2]), np.ascontiguousarray(table[:, 2])
-
-
-def _smiles_digest(smiles: str) -> int:
-    return int.from_bytes(hashlib.blake2b(smiles.encode(), digest_size=8).digest(), "little")
 
 
 def digests(mol: Chem.Mol) -> tuple[int, int]:

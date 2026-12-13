@@ -99,7 +99,7 @@ def test_a_digest_store_of_v1_is_refused_though_v1_stores_read_as_v2(tmp_path):
         if ok:
             DigestStore(tmp_path).check()
         else:
-            with pytest.raises(ValueError, match="skeleton_v2"):
+            with pytest.raises(ValueError, match="rebuild it"):
                 DigestStore(tmp_path).check()
     rdkit_v2 = rdkit_digests("CCCC[Sn](CCCC)(CCCC)c1ccccc1")[0]
     assert rdkit_v2 == rdkit_digests("CCCC.CCCC.CCCC.c1ccccc1[Sn]")[0]

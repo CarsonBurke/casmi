@@ -61,7 +61,7 @@ def test_c3_seed_exclusions_drop_truth_records_and_derivatives():
 def test_rank_products_same_formula_first_then_similarity():
     import numpy as np
 
-    from casmi.core.data.generated import rank_products
+    from casmi.models.generate.decoys import rank_products
 
     mol_id = np.array([7, 3, 7, 7, 3, 7])
     same = np.array([False, True, True, True, True, False])
@@ -73,7 +73,7 @@ def test_rank_products_same_formula_first_then_similarity():
 def test_distinct_drops_own_key_and_tautomers_before_the_cap():
     import polars as pl
 
-    from casmi.core.data.generated import distinct
+    from casmi.models.generate.decoys import distinct
 
     products = pl.DataFrame({
         "mol_id": [1, 1, 1, 1, 1, 0, 0],
@@ -90,7 +90,7 @@ def test_keep_keys_deeper_only_where_tautomers_fill_the_head():
     import polars as pl
 
     from casmi.core.chem import metric_key
-    from casmi.core.data.generated import keep
+    from casmi.models.generate.decoys import keep
 
     enol, ketone = "C=C(O)CC", "CC(=O)CC"
     assert metric_key(enol) == metric_key(ketone)
@@ -110,7 +110,7 @@ def test_far_products_sample_the_formulas_other_products_once_a_key():
     import polars as pl
 
     from casmi.core.chem import metric_key
-    from casmi.core.data.generated import COLUMNS, far_products, keep
+    from casmi.models.generate.decoys import COLUMNS, far_products, keep
 
     enol, ketone = "C=C(O)CC", "CC(=O)CC"
     isomers = [enol, ketone, "CCCC=O", "CC(C)C=O", "C=CCCO", "C=CC(C)O", "OC1CCC1"]

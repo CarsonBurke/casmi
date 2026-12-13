@@ -7,10 +7,22 @@ import numpy as np
 import torch
 from numba import njit
 
-from casmi.nn.batchbuf import Layout, layout, views
 from casmi.core.chem import ELECTRON, ELEMENT_INDEX, ELEMENTS, MONOISOTOPIC
+from casmi.core.molgraph import (
+    MAX_SPD,
+    N_BOND_CODES,
+    NO_BOND,
+    SPD_GLOBAL_IN,
+    SPD_GLOBAL_OUT,
+    SPD_MASKED,
+    SPD_SELF,
+)
+from casmi.core.molgraph import (
+    N_SPD_CODES as N_SPD_CODES,
+)
 from casmi.core.molstore import MAX_K, N_ATOM_FEAT, N_BOND_FEAT, MolStore
 from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
+from casmi.nn.batchbuf import Layout, layout, views
 
 H_SHIFTS = np.arange(-3, 4)
 N_H = len(H_SHIFTS)
@@ -235,18 +247,6 @@ def match_peaks(item_mz, item_valid, base, order, peaks, tol_ppm, tol_abs):
                 b -= 1
             i_out[b + 1], d_out[b + 1], v_out[b + 1] = i, d, v
     return p_out[:n], i_out[:n], d_out[:n]
-
-
-from casmi.core.molgraph import (
-    MAX_SPD,
-    N_BOND_CODES,
-    N_SPD_CODES,
-    NO_BOND,
-    SPD_GLOBAL_IN,
-    SPD_GLOBAL_OUT,
-    SPD_MASKED,
-    SPD_SELF,
-)
 
 
 @njit(cache=True)

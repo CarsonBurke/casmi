@@ -5,6 +5,9 @@ import re
 from pathlib import Path
 
 import polars as pl
+from rdkit import Chem
+from rdkit.Chem.Descriptors import ExactMolWt
+from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
 from casmi.core.cache import CACHE, cached_values
 from casmi.core.data.hmdb import NIST_ORIGIN, VENDOR
@@ -16,6 +19,7 @@ LICENSE = "CC0-1.0"
 LIB = "gnps_ext"
 MULTIPLEX_LIB = "gnps-multiplex_ext"
 INCHI_CACHE = CACHE / "smiles_of_inchi"
+IDENTITY_CACHE = CACHE / "identities"
 
 ADMIT = "admit"
 LIBRARIES: dict[str, str] = {
@@ -170,9 +174,19 @@ def _read(path: Path, adduct_spellings: list[str]) -> pl.DataFrame:
     ).drop("mz", "intensity", "ion", "precursor", "charge", "ms_level", "collector", "filename")
 
 
-def read_release(paths: list[Path] | None = None, adduct_spellings: list[str] = (), workers: int = 8) -> pl.DataFrame:
-    from casmi.models.generate import pipeline
+def _identities(smiles: list[str]) -> list[tuple[str | None, str | None, float | None]]:
+    out = []
+    for s in smiles:
+        mol = Chem.MolFromSmiles(s)
+        if mol is None:
+            out.append((None, None, None))
+            continue
+        key = Chem.MolToInchiKey(mol)
+        out.append(((key[:14] if key else None), CalcMolFormula(mol), ExactMolWt(mol)))
+    return out
 
+
+def read_release(paths: list[Path] | None = None, adduct_spellings: list[str] = (), workers: int = 8) -> pl.DataFrame:
     frames = [_read(path, adduct_spellings) for path in sorted(paths if paths is not None else library_files())]
     if not frames:
         raise ValueError("no GNPS library to read")
@@ -189,8 +203,8 @@ def read_release(paths: list[Path] | None = None, adduct_spellings: list[str] = 
                                                                          default=None))))
     records = records.rename({"smiles": "normalized_smiles"})
     smiles = records.select(pl.col("normalized_smiles").filter(open_).drop_nulls().unique())["normalized_smiles"]
-    identity = cached_values(pipeline.IDENTITY_CACHE, smiles.to_list(),
-                             pipeline._identities, {"ik14": pl.String, "formula": pl.String, "mono": pl.Float64},
+    identity = cached_values(IDENTITY_CACHE, smiles.to_list(),
+                             _identities, {"ik14": pl.String, "formula": pl.String, "mono": pl.Float64},
                              workers, chunk=256)
     records = records.with_columns(
         inchikey14=pl.when(open_).then(pl.col("normalized_smiles").replace_strict(
