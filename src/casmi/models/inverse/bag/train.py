@@ -104,9 +104,15 @@ def arm_config(arm: str, held: int) -> TrainConfig:
         m = BagConfig(d_model=384, n_layers=6, multi=False, bits=False, formula=False)
         r = Recipe(same=15, other=0, single_scan=True, multi=False, total_peaks=96, p_top=0.0, p_floor=0.0, p_ce_drop=0.0, ce_jitter=0.0)
         return replace(base, model=m, recipe=r, objective="inbatch", balance="uniform", units=256, rows=48, epochs=7.0, warmup_epochs=2.0)
+    if arm == "v2":
+        return replace(base,
+                       model=replace(base.model, cross_layers=4, cross_tokens=96, fragment_cuts=3),
+                       recipe=replace(base.recipe, hard=6, same=9, other=8, cuts=3),
+                       entries=1_300_000, graph_rows=768, epochs=12.0)
     if arm == "pretrain":
-        return replace(base, model=replace(base.model, pretrain=True), recipe=Recipe(same=0, other=0, cuts=0, cross=False),
-                       objective="pretrain", epochs=4.0, warmup_epochs=0.25)
+        return replace(base, model=replace(base.model, pretrain=True, attn_dropout=0.0),
+                       recipe=Recipe(same=0, other=0, cuts=0, cross=False),
+                       entries=64_000, graph_rows=0, objective="pretrain", epochs=4.0, warmup_epochs=0.25)
     if arm == "control_b":
         r = Recipe(same=7, other=8, p_top=0.0, p_floor=0.0, p_ce_drop=0.0, ce_jitter=0.0, cuts=0, cross=False)
         return replace(base, model=StructureConfig(), recipe=r, objective="structure", balance="uniform", units=512, rows=1, row_len=8,
@@ -424,7 +430,7 @@ def main() -> None:
         cfg = replace(cfg, balance=a.balance)
     run_dir = RUNS / (a.name or f"{a.arm}-f{a.held}")
     init = None
-    if a.arm == "pretrained":
+    if a.arm in ("pretrained", "v2"):
         pcfg = arm_config("pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
