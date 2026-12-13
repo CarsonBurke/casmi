@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -32,7 +33,13 @@ def tree(arm: str, batch: int, removal: pl.DataFrame) -> Path:
     if COLUMN[arm] is not None:
         gone = np.asarray(removal.filter(pl.col("batch") == batch)[COLUMN[arm]][0], np.int64)
         structures = structures.filter(~pl.col("mol_id").is_in(gone))
+    stamp = hashlib.sha256(structures["mol_id"].to_numpy().tobytes() + (STAGED / f"batch{batch:02d}/test.parquet").read_bytes()).hexdigest()
+    mark = root / "inputs.sha256"
+    if mark.exists() and mark.read_text() != stamp:
+        shutil.rmtree(root / "out", ignore_errors=True)
+        shutil.rmtree(root / "data/test", ignore_errors=True)
     structures.write_parquet(root / "data/corpus/structures.parquet")
+    mark.write_text(stamp)
     return root
 
 
