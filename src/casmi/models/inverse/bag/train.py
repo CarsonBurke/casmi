@@ -129,16 +129,16 @@ def arm_config(arm: str, held: int) -> TrainConfig:
                        entries=1_300_000, graph_rows=768, epochs=12.0)
     if arm == "v4":
         return replace(base,
-                       model=replace(base.model, cross_layers=4, cross_tokens=80, fragment_cuts=3,
+                       model=replace(base.model, cross_layers=3, cross_tokens=64, fragment_cuts=3,
                                      use_ret=False, formula_laplace=True, bit_scale_max=100.0, bit_dropout=0.1,
                                      attn_dropout=0.0, cross_physics=True, graph_fp_dropout=0.25,
                                      n_pool_queries=4, bit_mlp_hidden=1024, bit_joint_d=256,
                                      bit_bank_gate=True, mass_student_t=True),
-                       recipe=replace(base.recipe, hard=10, same=11, other=10, cuts=3, cross_cands=8,
+                       recipe=replace(base.recipe, hard=10, same=11, other=10, cuts=3, cross_cands=7,
                                       p_ce_drop=0.40, p_single_scan=0.30, p_peak_drop=0.08, inten_jitter=0.15),
                        balance="np3",
-                       units=256, rows=88, entries=900_000, graph_rows=512,
-                       lr=7e-4, muon_lr=7e-3, epochs=16.0,
+                       units=256, rows=44, entries=520_000, graph_rows=416,
+                       lr=7e-4, muon_lr=7e-3, epochs=12.0,
                        inbatch_weight=0.25, swapguard_weight=0.15, cross_only_weight=0.20,
                        muon_parity_opt=True, adam_io=True, head_lr_mult=2.0)
     if arm == "pretrain":

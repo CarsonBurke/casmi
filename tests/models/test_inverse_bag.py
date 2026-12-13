@@ -548,8 +548,8 @@ def test_v4_cross_physics_forward_backward_and_compat():
     assert cfg_v4.model.graph_fp_dropout == 0.25
     assert cfg_v4.model.n_pool_queries == 4 and cfg_v4.model.bit_mlp_hidden == 1024
     assert cfg_v4.model.bit_joint_d == 256 and cfg_v4.model.bit_bank_gate is True and cfg_v4.model.mass_student_t is True
-    assert cfg_v4.recipe.hard == 10 and cfg_v4.recipe.cands == 32 and cfg_v4.recipe.cross_cands == 8
-    assert cfg_v4.balance == "np3" and cfg_v4.epochs == 16.0 and cfg_v4.units == 256
+    assert cfg_v4.recipe.hard == 10 and cfg_v4.recipe.cands == 32 and cfg_v4.recipe.cross_cands == 7
+    assert cfg_v4.balance == "np3" and cfg_v4.epochs == 12.0 and cfg_v4.units == 256 and cfg_v4.rows == 44
     assert cfg_v4.inbatch_weight == 0.25 and cfg_v4.swapguard_weight == 0.15 and cfg_v4.cross_only_weight == 0.20
     assert cfg_v4.muon_parity_opt is True and cfg_v4.adam_io is True and cfg_v4.head_lr_mult == 2.0
 
