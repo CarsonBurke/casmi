@@ -291,6 +291,37 @@ def score_bags_candidates(
     return results
 
 
+def _cluster_safe_swap_scans(
+    spectra: SpectrumStore,
+    bags: list[int],
+    bag_scans: list[np.ndarray],
+    masses: list[float],
+    clusters: list[int],
+    mols: list[int],
+) -> list[np.ndarray]:
+    n = len(bags)
+    if n < 2:
+        return list(bag_scans)
+    modes = [1 if int(spectra.adducts.charge[int(spectra.adduct_id[int(bag_scans[i][0])])]) > 0 else 0 for i in range(n)]
+    order = sorted(range(n), key=lambda i: (modes[i], masses[i]))
+    out: list[np.ndarray] = [bag_scans[0]] * n
+    for pos_i, i in enumerate(order):
+        chosen = -1
+        for step in range(1, n):
+            for cand_pos in (pos_i + step, pos_i - step):
+                if 0 <= cand_pos < n:
+                    j = order[cand_pos]
+                    if modes[j] == modes[i] and clusters[j] != clusters[i] and mols[j] != mols[i]:
+                        chosen = j
+                        break
+            if chosen >= 0:
+                break
+        if chosen < 0:
+            chosen = order[pos_i ^ 1 if (pos_i ^ 1) < n else pos_i - 1]
+        out[i] = bag_scans[chosen]
+    return out
+
+
 def _cluster_bootstrap(vals: np.ndarray, clusters: np.ndarray, draws: int = 2000, seed: int = 20261212) -> list[float]:
     if len(vals) == 0:
         return [float("nan")] * 3
@@ -364,16 +395,14 @@ def evaluate_fold_neighbours_and_swapguard(
     real_res = score_bags_candidates(model, spectra, bag_scans, cand_recs, device, use_bilateral=use_bilateral)
 
     if len(selected_bags) >= 2:
-        mode_mass = [
-            (1 if int(spectra.adducts.charge[int(spectra.adduct_id[int(bag_scans[i][0])])]) > 0 else 0, float(fold.bag_mass[b]))
-            for i, b in enumerate(selected_bags)
-        ]
-        order_mass = sorted(range(len(selected_bags)), key=lambda i: mode_mass[i])
-        swap_scans: list[np.ndarray] = [bag_scans[0]] * len(selected_bags)
-        for pos_i in range(len(order_mass)):
-            i = int(order_mass[pos_i])
-            j = int(order_mass[pos_i ^ 1 if (pos_i ^ 1) < len(order_mass) else pos_i - 1])
-            swap_scans[i] = bag_scans[j]
+        swap_scans = _cluster_safe_swap_scans(
+            spectra,
+            selected_bags,
+            bag_scans,
+            [float(fold.bag_mass[b]) for b in selected_bags],
+            [int(fold.bag_cluster[b]) for b in selected_bags],
+            [int(fold.bag_mol[b]) for b in selected_bags],
+        )
         swap_res = score_bags_candidates(model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral)
     else:
         swap_res = real_res
@@ -471,16 +500,14 @@ def evaluate_forward_panel_s2(
     print(f"scored {len(bags_order)} real bags in {time.monotonic()-t_sc:.1f}s", flush=True)
 
     if len(bags_order) >= 2:
-        mode_mass = [
-            (1 if int(spectra.adducts.charge[int(spectra.adduct_id[int(bag_scans[i][0])])]) > 0 else 0, float(mass_by_bag[b]))
-            for i, b in enumerate(bags_order)
-        ]
-        order_mass = sorted(range(len(bags_order)), key=lambda i: mode_mass[i])
-        swap_scans: list[np.ndarray] = [bag_scans[0]] * len(bags_order)
-        for pos_i in range(len(order_mass)):
-            i = int(order_mass[pos_i])
-            j = int(order_mass[pos_i ^ 1 if (pos_i ^ 1) < len(order_mass) else pos_i - 1])
-            swap_scans[i] = bag_scans[j]
+        swap_scans = _cluster_safe_swap_scans(
+            spectra,
+            bags_order,
+            bag_scans,
+            [float(mass_by_bag[b]) for b in bags_order],
+            [int(cluster_by_bag[b]) for b in bags_order],
+            [int(fold.bag_mol[b]) for b in bags_order],
+        )
         t_sw = time.monotonic()
         swap_res = score_bags_candidates(model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral)
         print(f"scored {len(bags_order)} swap bags in {time.monotonic()-t_sw:.1f}s", flush=True)
@@ -634,16 +661,14 @@ def evaluate_inverse_slates(
     print(f"scored {len(bags_order)} real slate bags in {time.monotonic()-t_sc:.1f}s", flush=True)
 
     if len(bags_order) >= 2:
-        mode_mass = [
-            (1 if int(spectra.adducts.charge[int(spectra.adduct_id[int(bag_scans[i][0])])]) > 0 else 0, float(mass_by_bag[b]))
-            for i, b in enumerate(bags_order)
-        ]
-        order_mass = sorted(range(len(bags_order)), key=lambda i: mode_mass[i])
-        swap_scans: list[np.ndarray] = [bag_scans[0]] * len(bags_order)
-        for pos_i in range(len(order_mass)):
-            i = int(order_mass[pos_i])
-            j = int(order_mass[pos_i ^ 1 if (pos_i ^ 1) < len(order_mass) else pos_i - 1])
-            swap_scans[i] = bag_scans[j]
+        swap_scans = _cluster_safe_swap_scans(
+            spectra,
+            bags_order,
+            bag_scans,
+            [float(mass_by_bag[b]) for b in bags_order],
+            [int(cluster_by_bag[b]) for b in bags_order],
+            [int(fold.bag_mol[b]) for b in bags_order],
+        )
         swap_res = score_bags_candidates(model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral)
     else:
         swap_res = real_res
