@@ -419,7 +419,6 @@ def evaluate(model: BagModel, cfg, run_dir: Path, limit: int = 0) -> pl.DataFram
     """`limit`: judge only that many of the fold's bags, adjacent in mass from a random start, to time and check the
     judge."""
     start = time.time()
-    use_expandable_segments()
     torch.set_float32_matmul_precision("highest")
     model.eval()
     f = folds.load().sort("mol_id")
@@ -504,6 +503,7 @@ def main() -> None:
     ap.add_argument("--run", required=True)
     ap.add_argument("--limit", type=int, default=0)
     a = ap.parse_args()
+    use_expandable_segments()
     run_dir = RUNS / a.run
     ckpt = torch.load(run_dir / "last.pt", map_location="cuda", weights_only=False)
     gen = ckpt.get("info", {}).get("fold_generation")
