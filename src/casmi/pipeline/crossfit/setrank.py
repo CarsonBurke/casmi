@@ -874,16 +874,12 @@ class PriorTower(nn.Module):
             )
             return self._gam_from_encoded(asinh_s, ple, miss).unsqueeze(1)
 
-    def forward(
+    def _encode_stem(
         self,
         x_prior: torch.Tensor,
         m_prior: torch.Tensor,
-        apply_col_drop: bool = True,
-        apply_dropout: bool = True,
-        valid: torch.Tensor | None = None,
-        formula_id: torch.Tensor | None = None,
-        f_max: int | None = None,
-    ) -> torch.Tensor:
+        apply_col_drop: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         with torch.autocast(device_type=x_prior.device.type, enabled=False):
             asinh_s, ple, miss = _encode_asinh_ple(
                 x_prior, m_prior, self.med, self.iqr, self.bin_lo, self.bin_inv_w, self.bin_active, asinh_clip=4.0
@@ -907,29 +903,61 @@ class PriorTower(nn.Module):
         h = self.in_proj(emb.reshape(b, n, self.n_prior * self.d_embed))
         gamma, beta = self.film(miss_eff.to(h.dtype)).chunk(2, dim=-1)
         h = (1.0 + gamma) * h + beta
+        return gam, h
+
+    def _compute_set_means(
+        self,
+        h: torch.Tensor,
+        valid: torch.Tensor,
+        formula_id: torch.Tensor | None,
+        f_max: int | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        b, n, _ = h.shape
+        with torch.autocast(device_type=h.device.type, enabled=False):
+            val_b = valid.bool()
+            val_f = val_b.float().unsqueeze(-1)
+            hf = h.float()
+            bag_cnt = val_f.sum(dim=1, keepdim=True).clamp_min(1.0)
+            bag_mean_h = (hf * val_f).sum(dim=1, keepdim=True) / bag_cnt
+            if formula_id is not None:
+                if f_max is None:
+                    f_max_eff = int(formula_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
+                else:
+                    f_max_eff = f_max
+                fid = formula_id.clamp(0, f_max_eff - 1)
+                f_cnt = torch.zeros((b, f_max_eff), device=h.device, dtype=torch.float32)
+                f_cnt.scatter_add_(1, fid, val_b.float())
+                fid_d = fid.unsqueeze(-1).expand(b, n, self.d_prior)
+                f_sum = torch.zeros((b, f_max_eff, self.d_prior), device=h.device, dtype=torch.float32)
+                f_sum.scatter_add_(1, fid_d, hf * val_f)
+                wf_mean_f = f_sum / f_cnt.clamp_min(1.0).unsqueeze(-1)
+                wf_mean_h = wf_mean_f.gather(1, fid_d)
+            else:
+                wf_mean_h = bag_mean_h
+            return bag_mean_h, wf_mean_h
+
+    def forward(
+        self,
+        x_prior: torch.Tensor,
+        m_prior: torch.Tensor,
+        apply_col_drop: bool = True,
+        apply_dropout: bool = True,
+        valid: torch.Tensor | None = None,
+        formula_id: torch.Tensor | None = None,
+        f_max: int | None = None,
+        frozen_means: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        gam, h = self._encode_stem(x_prior, m_prior, apply_col_drop=apply_col_drop)
+        b, n = x_prior.shape[:2]
         if self.use_set_context and self.ctx_norm is not None and self.ctx_proj is not None:
             if valid is not None:
+                val_b = valid.bool()
+                if frozen_means is not None:
+                    bag_mean_h, wf_mean_h = frozen_means
+                else:
+                    bag_mean_h, wf_mean_h = self._compute_set_means(h, val_b, formula_id, f_max)
                 with torch.autocast(device_type=x_prior.device.type, enabled=False):
-                    val_b = valid.bool()
-                    val_f = val_b.float().unsqueeze(-1)
                     hf = h.float()
-                    bag_cnt = val_f.sum(dim=1, keepdim=True).clamp_min(1.0)
-                    bag_mean_h = (hf * val_f).sum(dim=1, keepdim=True) / bag_cnt
-                    if formula_id is not None:
-                        if f_max is None:
-                            f_max_eff = int(formula_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
-                        else:
-                            f_max_eff = f_max
-                        fid = formula_id.clamp(0, f_max_eff - 1)
-                        f_cnt = torch.zeros((b, f_max_eff), device=h.device, dtype=torch.float32)
-                        f_cnt.scatter_add_(1, fid, val_b.float())
-                        fid_d = fid.unsqueeze(-1).expand(b, n, self.d_prior)
-                        f_sum = torch.zeros((b, f_max_eff, self.d_prior), device=h.device, dtype=torch.float32)
-                        f_sum.scatter_add_(1, fid_d, hf * val_f)
-                        wf_mean_f = f_sum / f_cnt.clamp_min(1.0).unsqueeze(-1)
-                        wf_mean_h = wf_mean_f.gather(1, fid_d)
-                    else:
-                        wf_mean_h = bag_mean_h
                     ctx = torch.cat([hf, hf - bag_mean_h, hf - wf_mean_h], dim=-1).to(h.dtype)
                 h = h + self.ctx_proj(self.ctx_norm(ctx)) * val_b.unsqueeze(-1).to(h.dtype)
             else:
@@ -974,6 +1002,13 @@ class PriorTower(nn.Module):
         m_both = torch.cat([m_prior, m_prior], dim=0)
         v_both = torch.cat([valid, valid], dim=0)
         f_both = torch.cat([formula_id, formula_id], dim=0) if formula_id is not None else None
+        frozen_both: tuple[torch.Tensor, torch.Tensor] | None = None
+        if self.use_set_context and self.ctx_norm is not None and self.ctx_proj is not None:
+            _, h_lo = self._encode_stem(x_prior.float(), m_prior, apply_col_drop=False)
+            bm_lo, wm_lo = self._compute_set_means(h_lo, valid, formula_id, f_max)
+            bm_f = bm_lo.detach()
+            wm_f = wm_lo.detach()
+            frozen_both = (torch.cat([bm_f, bm_f], dim=0), torch.cat([wm_f, wm_f], dim=0))
         both_logits = self.forward(
             x_both,
             m_both,
@@ -982,6 +1017,7 @@ class PriorTower(nn.Module):
             valid=v_both,
             formula_id=f_both,
             f_max=f_max,
+            frozen_means=frozen_both,
         )
         lo_logits, hi_logits = both_logits.chunk(2, dim=0)
         with torch.autocast(device_type=x_prior.device.type, enabled=False):
