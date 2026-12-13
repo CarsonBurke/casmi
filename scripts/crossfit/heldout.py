@@ -40,7 +40,7 @@ def issued_from_csv(root: Path, name: str) -> pl.DataFrame:
 
 def issued_from_ik14(path: Path) -> pl.DataFrame:
     s = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
-    own = s.select(pl.concat_list("key", "train_ik14s").alias("ik14"), "key").explode("ik14").unique("ik14", keep="first")
+    own = s.select(pl.concat_list("key", "train_ik14s").alias("ik14"), "key").explode("ik14", empty_as_null=False).unique("ik14", keep="first")
     return pl.read_parquet(path).join(own, on="ik14", how="left").with_columns(pl.col("key").fill_null(pl.col("ik14"))).select("molecule_id", "rank", "key")
 
 

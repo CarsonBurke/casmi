@@ -31,7 +31,7 @@ def removal(bags: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
     rows = own.join(train, left_on="k", right_on="inchikey14")
     per = rows.group_by("bag").agg(
         pl.col("spec_id").filter(pl.col("instrument_type") == TIMSTOF).unique().sort().alias("timstof_rows"),
-        pl.col("spec_id").filter(pl.col("instrument_type") != TIMSTOF).unique().sort().alias("reference_rows"))
+        pl.col("spec_id").filter(pl.col("instrument_type").ne_missing(TIMSTOF)).unique().sort().alias("reference_rows"))
     store = SpectrumStore(ROOT / "data/corpus/spectra_store")
     spec_of = store.meta["spec_id"].to_numpy()
     mol_of = store.meta["mol_id"].to_numpy()
