@@ -1825,8 +1825,30 @@ def _compute_step_loss(
         cfg,
         k_max,
     )
+    is_c3 = _extract_is_c3(x_prior, m_prior, cfg.c3_prior_col_idx)
+    has_prior = valid.bool() & (~m_prior.bool()).any(dim=-1)
+    res_logits = model.fuse_detached(
+        out["spec_logits"],
+        out["prior_logits"],
+        valid,
+        formula_id,
+        f_max=f_max,
+        is_c3=is_c3,
+        prior_basis=out.get("prior_basis"),
+        h_spec=out.get("h_spec"),
+        has_prior=has_prior,
+    )
+    loss_res_aux = _compute_ranking_loss(
+        res_logits,
+        out["null_logit"].detach(),
+        valid,
+        key_id,
+        is_true,
+        cfg,
+        k_max,
+    )
     loss_prior = _compute_prior_loss(out, valid, key_id, is_true, cfg, k_max)
-    return loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
+    return loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * (0.5 * loss_prior + 0.5 * loss_res_aux)
 
 
 def _eval_cached_fusion_rr(
