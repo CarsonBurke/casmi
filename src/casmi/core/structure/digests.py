@@ -208,8 +208,7 @@ class DigestStore:
 
     def check(self) -> None:
         if self.meta.get("skeleton") != SKELETON:
-            raise ValueError(f"{self.root} holds skeletons of definition {self.meta.get('skeleton')!r}, not "
-                             f"{SKELETON!r}: carry it over with scripts/cpufast/skeleton_v2.py or rebuild it")
+            raise ValueError(f"{self.root} holds skeletons of definition {self.meta.get('skeleton')!r}, not {SKELETON!r}: rebuild it")
 
     def _append(self, arrays: dict[str, np.ndarray], report: dict, **meta) -> None:
         from casmi.core.cache import _fsync_dir

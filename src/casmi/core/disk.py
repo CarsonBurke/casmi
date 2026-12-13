@@ -645,8 +645,7 @@ import importlib, json
 out, errors = [], []
 for module, expr in [("casmi.core.molstore", "mol_cache().root.name"), ("casmi.core.structure.graph", "graph_cache().root.name"),
                      ("casmi.models.generate.pipeline", "EDIT_CACHE.name"), ("casmi.models.generate.couple", "HYDROLYSIS_CACHE.name"),
-                     ("casmi.models.generate.couple", "SITES_CACHE.name"), ("casmi.models.generate.couple", "COUPLE_CACHE.name"),
-                     ("casmi.models.generate.repair", "ISOMER_CACHE.name")]:
+                     ("casmi.models.generate.couple", "SITES_CACHE.name"), ("casmi.models.generate.couple", "COUPLE_CACHE.name")]:
     try:
         out.append(eval(expr, vars(importlib.import_module(module))))
     except Exception as e:
