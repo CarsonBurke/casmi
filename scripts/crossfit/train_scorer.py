@@ -153,7 +153,8 @@ def fit(args) -> None:
                     "rng": torch.get_rng_state(), "cuda_rng": torch.cuda.get_rng_state()}, out / "state.tmp")
         (out / "state.tmp").replace(state)
         (out / "log.json").write_text(json.dumps(log, indent=1) + "\n")
-    torch.save({"ema": ema.state_dict(), "config": model.describe()}, out / "scorer.pt")
+    adduct_vocab = {a: i for i, a in enumerate(pack.load()["manifest"]["adducts"])}
+    torch.save({"ema": ema.state_dict(), "config": model.describe(), "adduct_vocab": adduct_vocab}, out / "scorer.pt")
 
 
 @torch.no_grad()

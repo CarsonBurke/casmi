@@ -96,7 +96,7 @@ def build(workers: int = 4) -> dict:
 
 class Catalogue:
 
-    def __init__(self, store: Path | None = None, directory: Path | None = None):
+    def __init__(self, store: Path | None = None, directory: Path | None = None, fp_path: Path | None = None):
         store_dir = STORE if store is None else Path(store)
         cat_dir = DIR if directory is None else Path(directory)
         self._dir = cat_dir
@@ -105,7 +105,8 @@ class Catalogue:
         self.n, self.x = self.manifest["store_rows"], self.manifest["extension_rows"]
         store_meta = json.loads((store_dir / "meta.json").read_text())
         assert store_meta["build"] == self.manifest["store_build"], "catalogue priors index another build of the store"
-        self.fp = np.load(store_dir / "fp.npy", mmap_mode="r")
+        fp_file = (store_dir / "fp.npy") if fp_path is None else Path(fp_path)
+        self.fp = np.load(fp_file, mmap_mode="r")
         self.ident = np.load(store_dir / "ident.npy", mmap_mode="r")
         self.group_off = np.load(store_dir / "group_off.npy")
         self.group_mass = np.load(store_dir / "group_mass.npy")

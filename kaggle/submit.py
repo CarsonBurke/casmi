@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -51,13 +52,17 @@ def verify_bundle(bundle: Path) -> dict:
     return manifest
 
 
+def _find_unique(root: Path, filename: str) -> Path:
+    if (root / filename).is_file():
+        return root / filename
+    hits = sorted({p.resolve() for p in root.rglob(filename) if p.is_file()})
+    if len(hits) != 1:
+        raise FileNotFoundError(f"expected 1 {filename} under {root}, found {len(hits)}")
+    return hits[0]
+
+
 def discover_bundle(input_root: Path) -> Path:
-    if (input_root / MANIFEST_NAME).is_file():
-        return input_root
-    matches = sorted(p.parent for p in input_root.glob(f"*/{MANIFEST_NAME}"))
-    if len(matches) != 1:
-        raise FileNotFoundError(f"expected 1 release bundle under {input_root}, found {len(matches)}")
-    return matches[0]
+    return _find_unique(input_root, MANIFEST_NAME).parent
 
 
 def prepare_runtime(bundle: Path, work: Path) -> tuple[Path, Path | None]:
@@ -91,15 +96,18 @@ def prepare_runtime(bundle: Path, work: Path) -> tuple[Path, Path | None]:
     return src_dir, wheels_site
 
 
-def _detect_gpus() -> int:
+def _visible_gpus(gpus: int | None) -> list[str]:
+    if gpus is not None:
+        return [str(i) for i in range(max(0, gpus))]
+    env_vis = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if env_vis is not None:
+        return [d.strip() for d in env_vis.split(",") if d.strip()]
     try:
         out = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=10, check=True).stdout
         n = sum(1 for line in out.splitlines() if line.strip().startswith("GPU "))
-        if n > 0:
-            return n
+        return [str(i) for i in range(n)]
     except Exception:
-        pass
-    return 0
+        return []
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -110,25 +118,37 @@ def _kill_group(proc: subprocess.Popen) -> None:
             proc.kill()
 
 
-def _run_shard(
-    cmd: list[str],
-    env: dict[str, str],
-    timeout_s: float,
-    active: set[subprocess.Popen],
-) -> None:
-    proc = subprocess.Popen(cmd, env=env, start_new_session=True)
-    active.add(proc)
-    try:
-        rc = proc.wait(timeout=timeout_s)
-        if rc != 0:
-            raise RuntimeError(f"shard exited with code {rc}: {' '.join(cmd)}")
-    except BaseException:
-        _kill_group(proc)
-        with contextlib.suppress(Exception):
-            proc.wait(timeout=5)
-        raise
-    finally:
-        active.discard(proc)
+class _ShardTracker:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active: set[subprocess.Popen] = set()
+        self._cancelled = False
+
+    def run(self, cmd: list[str], env: dict[str, str], timeout_s: float) -> None:
+        with self._lock:
+            if self._cancelled:
+                raise RuntimeError("cancelled before shard start")
+            proc = subprocess.Popen(cmd, env=env, start_new_session=True)
+            self._active.add(proc)
+        try:
+            rc = proc.wait(timeout=timeout_s)
+            if rc != 0:
+                raise RuntimeError(f"shard exited with code {rc}: {' '.join(cmd)}")
+        except BaseException:
+            _kill_group(proc)
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=5)
+            raise
+        finally:
+            with self._lock:
+                self._active.discard(proc)
+
+    def cancel_all(self) -> None:
+        with self._lock:
+            self._cancelled = True
+            procs = list(self._active)
+        for proc in procs:
+            _kill_group(proc)
 
 
 def _read_sample_ids(sample_csv: Path) -> list[str]:
@@ -137,7 +157,10 @@ def _read_sample_ids(sample_csv: Path) -> list[str]:
         header = next(reader)
         if header[:2] != ["molecule_id", "smiles"]:
             raise ValueError(f"unexpected sample header: {header}")
-        return [row[0] for row in reader if row]
+        ids = [row[0] for row in reader if row]
+    if not ids:
+        raise ValueError(f"empty sample submission: {sample_csv}")
+    return ids
 
 
 def _read_pred_csv(path: Path) -> dict[str, str]:
@@ -165,11 +188,11 @@ def _atomic_write_csv(path: Path, rows: list[tuple[str, str]]) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            writer = csv.writer(f)
+            writer = csv.writer(f, lineterminator="\n")
             writer.writerow(["molecule_id", "smiles"])
             writer.writerows(rows)
         os.replace(tmp, path)
-    except Exception:
+    except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
@@ -199,8 +222,6 @@ def run(
     full_rerun: bool,
     gpus: int | None = None,
 ) -> dict:
-    import polars as pl
-
     bundle_dir = discover_bundle(input_root) if bundle is None else bundle
     manifest = verify_bundle(bundle_dir)
     serve = manifest["serve"]
@@ -214,16 +235,21 @@ def run(
 
     work_dir.mkdir(parents=True, exist_ok=True)
     src_dir, wheels_site = prepare_runtime(bundle_dir, work_dir)
-    env = _base_env(src_dir, wheels_site)
+    if wheels_site is not None and str(wheels_site) not in sys.path:
+        sys.path.insert(0, str(wheels_site))
+    import polars as pl
 
+    env = _base_env(src_dir, wheels_site)
     sample_ids = _read_sample_ids(sample_csv)
     test_df = pl.read_parquet(test_path)
 
     if not full_rerun:
         counts = test_df.group_by("molecule_id").len().sort("len", descending=True)
-        smoke_ids = counts["molecule_id"].head(commit_smoke_n).to_list()
+        smoke_ids = [str(x) for x in counts["molecule_id"].head(commit_smoke_n).to_list()]
+        if not smoke_ids:
+            raise ValueError("test parquet has no molecules for commit smoke")
         smoke_parquet = work_dir / "smoke_test.parquet"
-        test_df.filter(pl.col("molecule_id").is_in(smoke_ids)).write_parquet(smoke_parquet)
+        test_df.filter(pl.col("molecule_id").cast(pl.String).is_in(smoke_ids)).write_parquet(smoke_parquet)
         smoke_out = work_dir / "smoke_pred.csv"
         smoke_report = work_dir / "smoke_report.json"
         cmd = [
@@ -236,31 +262,35 @@ def run(
             "--strict",
             *extra_args,
         ]
-        active: set[subprocess.Popen] = set()
-        _run_shard(cmd, env, commit_timeout_s, active)
+        _ShardTracker().run(cmd, env, commit_timeout_s)
         rep = json.loads(smoke_report.read_text(encoding="utf-8"))
+        if int(rep.get("n_queries", 0)) != len(smoke_ids):
+            raise RuntimeError(f"commit smoke query count mismatch: {rep.get('n_queries')} != {len(smoke_ids)}")
         if int(rep.get("n_fallbacks", 0)) > 0:
             raise RuntimeError(f"commit smoke had {rep['n_fallbacks']} fallbacks")
         preds = _read_pred_csv(smoke_out)
+        missing_smoke = [mid for mid in smoke_ids if mid not in preds]
+        if missing_smoke:
+            raise RuntimeError(f"commit smoke missing predictions for {missing_smoke}")
         rows = [(mid, preds.get(mid, fallback_smiles)) for mid in sample_ids]
         _atomic_write_csv(out_csv, rows)
         return {"mode": "commit_smoke", "smoke_queries": len(smoke_ids), "report": rep}
 
-    n_gpus = _detect_gpus() if gpus is None else gpus
-    n_shards = max(1, min(n_gpus if n_gpus > 0 else 1, len(sample_ids)))
+    gpu_ids = _visible_gpus(gpus)
+    n_shards = max(1, min(len(gpu_ids) if gpu_ids else 1, len(sample_ids)))
     shard_groups = [sample_ids[i::n_shards] for i in range(n_shards)]
 
-    active = set()
+    tracker = _ShardTracker()
     shard_outputs: list[tuple[Path, Path]] = []
     jobs: list[tuple[list[str], dict[str, str]]] = []
     for shard_idx, ids in enumerate(shard_groups):
         shard_parquet = work_dir / f"shard_{shard_idx}.parquet"
         shard_out = work_dir / f"shard_{shard_idx}.csv"
         shard_report = work_dir / f"shard_{shard_idx}.json"
-        test_df.filter(pl.col("molecule_id").is_in(ids)).write_parquet(shard_parquet)
+        test_df.filter(pl.col("molecule_id").cast(pl.String).is_in(ids)).write_parquet(shard_parquet)
         shard_env = dict(env)
-        if n_gpus > 0:
-            shard_env["CUDA_VISIBLE_DEVICES"] = str(shard_idx)
+        if gpu_ids:
+            shard_env["CUDA_VISIBLE_DEVICES"] = gpu_ids[shard_idx]
         cmd = [
             sys.executable, "-m", entrypoint,
             "--bundle", str(bundle_dir),
@@ -274,13 +304,12 @@ def run(
         shard_outputs.append((shard_out, shard_report))
 
     with ThreadPoolExecutor(max_workers=n_shards) as pool:
-        futs = [pool.submit(_run_shard, cmd, senv, shard_timeout_s, active) for cmd, senv in jobs]
+        futs = [pool.submit(tracker.run, cmd, senv, shard_timeout_s) for cmd, senv in jobs]
         try:
             for fut in as_completed(futs):
                 fut.result()
         except BaseException:
-            for proc in list(active):
-                _kill_group(proc)
+            tracker.cancel_all()
             raise
 
     merged: dict[str, str] = {}
@@ -292,9 +321,12 @@ def run(
         total_fallbacks += int(rep.get("n_fallbacks", 0))
         merged.update(_read_pred_csv(shard_out))
 
-    rate = total_fallbacks / max(total_queries, 1)
+    if total_queries != len(sample_ids):
+        raise RuntimeError(f"query count mismatch: shards reported {total_queries}, sample has {len(sample_ids)}")
+
+    rate = total_fallbacks / len(sample_ids)
     if rate > max_fallback_rate:
-        raise RuntimeError(f"fallback rate {rate:.4f} ({total_fallbacks}/{total_queries}) exceeded limit {max_fallback_rate:.4f}")
+        raise RuntimeError(f"fallback rate {rate:.4f} ({total_fallbacks}/{len(sample_ids)}) exceeded limit {max_fallback_rate:.4f}")
 
     missing = [mid for mid in sample_ids if mid not in merged]
     if missing:
@@ -321,14 +353,13 @@ def main() -> int:
     ap.add_argument("--test", type=Path, default=None)
     ap.add_argument("--sample", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=Path("/kaggle/working/submission.csv"))
-    ap.add_argument("--work", type=Path, default=Path("/kaggle/working/_casmi_work"))
+    ap.add_argument("--work", type=Path, default=Path("/tmp/_casmi_work"))
     ap.add_argument("--full", action="store_true")
     ap.add_argument("--gpus", type=int, default=None)
     a = ap.parse_args()
 
-    comp_dir = a.input_root / "enveda-CASMI26-molecule-id-mass-spectra"
-    test_path = a.test or (comp_dir / "test.parquet")
-    sample_csv = a.sample or (comp_dir / "sample_submission.csv")
+    test_path = a.test or _find_unique(a.input_root, "test.parquet")
+    sample_csv = a.sample or _find_unique(a.input_root, "sample_submission.csv")
     report = run(
         input_root=a.input_root,
         bundle=a.bundle,

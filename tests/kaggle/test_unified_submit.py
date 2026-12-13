@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import json
+import tarfile
 from pathlib import Path
 
 import numpy as np
@@ -25,15 +26,17 @@ def _load_submit():
     return mod
 
 
-def _build_synthetic_static(static_root: Path) -> None:
-    store = static_root / "isomers"
-    cat = static_root / "catalogue"
+def _build_synthetic_static(static_root: Path, *, split_fp: bool = False) -> None:
+    store = static_root / "casmi-isomers-index"
+    cat = static_root / "crossfit/catalogue"
     store.mkdir(parents=True)
     cat.mkdir(parents=True)
 
     smis = ["CCO", "CCCO", "CCCCO"]
     masses = np.array([46.041865, 60.057515, 74.073165], dtype=np.float64)
-    np.save(store / "fp.npy", np.zeros((3, 32), dtype=np.uint64))
+    fp_dir = (static_root / "casmi-isomers-morgan2") if split_fp else store
+    fp_dir.mkdir(parents=True, exist_ok=True)
+    np.save(fp_dir / "fp.npy", np.zeros((3, 32), dtype=np.uint64))
     np.save(store / "ident.npy", np.arange(3, dtype=np.uint64))
     np.save(store / "group_off.npy", np.array([0, 1, 2, 3], dtype=np.int64))
     np.save(store / "group_mass.npy", masses)
@@ -76,39 +79,38 @@ def _write_test_and_sample(base: Path) -> tuple[Path, Path]:
     return test_p, sample_p
 
 
-def _write_tiny_scorer(path: Path) -> None:
+def _write_tiny_scorer(path: Path, *, include_vocab: bool = True) -> None:
     cfg = scorer.Config(width=32, layers=1, heads=2, embed=16, candidate_width=32, frequencies=8, dropout=0.0)
     model = scorer.Scorer(cfg)
     prior = scorer.Prior(len(catalogue.PRIOR))
-    torch.save(
-        {
-            "config": model.describe(),
-            "model": model.state_dict(),
-            "prior": prior.state_dict(),
-            "adduct_vocab": {"[M+H]+": 0, "[M-H]-": 1},
-        },
-        path,
-    )
+    payload = {"config": model.describe(), "model": model.state_dict(), "prior": prior.state_dict()}
+    if include_vocab:
+        payload["adduct_vocab"] = {"[M+H]+": 6, "[M-H]-": 19}
+    torch.save(payload, path)
 
 
-def test_crossfit_serve_end_to_end_and_strict_mode(tmp_path):
+def test_crossfit_serve_split_fp_chunking_and_vocab_guard(tmp_path):
     static = tmp_path / "static"
-    _build_synthetic_static(static)
+    _build_synthetic_static(static, split_fp=True)
     bundle = tmp_path / "bundle"
     (bundle / "artifacts").mkdir(parents=True)
-    _write_tiny_scorer(bundle / "artifacts/scorer.pt")
+    _write_tiny_scorer(bundle / "artifacts/scorer.pt", include_vocab=False)
     test_p, _ = _write_test_and_sample(tmp_path)
 
+    with pytest.raises(ValueError, match="adduct_vocab"):
+        crossfit_serve(bundle, static, test_p, tmp_path / "p.csv", tmp_path / "r.json", strict=True, device_name="cpu")
+
+    _write_tiny_scorer(bundle / "artifacts/scorer.pt", include_vocab=True)
     out_csv = tmp_path / "pred.csv"
     rep_json = tmp_path / "report.json"
-    rep = crossfit_serve(bundle, static, test_p, out_csv, rep_json, strict=True, device_name="cpu")
+    rep = crossfit_serve(bundle, static, test_p, out_csv, rep_json, strict=True, device_name="cpu", chunk_size=1)
     assert rep["n_queries"] == 3 and rep["n_fallbacks"] == 0
     lines = out_csv.read_text().splitlines()
     assert lines[0] == "molecule_id,smiles" and len(lines) == 4
     assert lines[1].startswith("M1,CCO;")
 
 
-def test_stage_release_verify_and_tamper_detection(tmp_path):
+def test_stage_release_clean_archive_and_tamper_detection(tmp_path):
     submit = _load_submit()
     ckpt = tmp_path / "scorer.pt"
     _write_tiny_scorer(ckpt)
@@ -121,6 +123,10 @@ def test_stage_release_verify_and_tamper_detection(tmp_path):
         live_tree=True,
     )
     assert manifest["schema"] == "casmi.release.v1"
+    with tarfile.open(bundle / "src.tar.gz", "r:gz") as tf:
+        names = tf.getnames()
+    assert len(names) == len(set(names))
+    assert not any("__pycache__" in n or n.endswith(".pyc") for n in names)
     assert submit.verify_bundle(bundle)["name"] == "test-crossfit"
 
     (bundle / "artifacts/scorer.pt").write_bytes(b"corrupted")
@@ -128,14 +134,14 @@ def test_stage_release_verify_and_tamper_detection(tmp_path):
         submit.verify_bundle(bundle)
 
 
-def test_unified_submit_commit_smoke_and_full_sharded_rerun(tmp_path):
+def test_unified_submit_nested_bundle_smoke_and_sharded_rerun(tmp_path):
     submit = _load_submit()
     input_root = tmp_path / "input"
-    _build_synthetic_static(input_root)
+    _build_synthetic_static(input_root, split_fp=True)
     ckpt = tmp_path / "scorer.pt"
     _write_tiny_scorer(ckpt)
 
-    bundle = input_root / "my-release"
+    bundle = input_root / "datasets/owner/my-release"
     stage_release(
         out_dir=bundle,
         name="test-crossfit",
@@ -181,8 +187,13 @@ def test_unified_submit_commit_smoke_and_full_sharded_rerun(tmp_path):
     assert full_rows[2][1].startswith("CCCO;")
 
 
-def test_unified_submit_fails_closed_on_high_fallback_rate(tmp_path):
+def test_unified_submit_fails_closed_on_high_fallback_rate_and_respects_cuda_env(tmp_path, monkeypatch):
     submit = _load_submit()
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,3")
+    assert submit._visible_gpus(None) == ["2", "3"]
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    assert submit._visible_gpus(None) == []
+
     input_root = tmp_path / "input"
     _build_synthetic_static(input_root)
     ckpt = tmp_path / "scorer.pt"

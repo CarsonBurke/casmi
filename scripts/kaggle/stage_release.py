@@ -42,9 +42,9 @@ def _archive_src(repo: Path, dst_tar: Path, *, live_tree: bool = False) -> None:
     src_casmi = repo / "src/casmi"
     with tarfile.open(dst_tar, "w:gz") as tf:
         for path in sorted(src_casmi.rglob("*")):
-            if "__pycache__" in path.parts or path.suffix == ".pyc":
+            if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
                 continue
-            tf.add(path, arcname=str(path.relative_to(repo)))
+            tf.add(path, arcname=str(path.relative_to(repo)), recursive=False)
 
 
 def stage_release(
