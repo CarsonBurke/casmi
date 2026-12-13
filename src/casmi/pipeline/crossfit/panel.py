@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from casmi.core.chem import metric_keys
 from casmi.core.data import mirrors
 from casmi.core.spectra import SpectrumStore
 from casmi.pipeline.crossfit import OUT, ROOT, roster
@@ -77,20 +78,26 @@ def batch_union(labelled: pl.DataFrame, batch: pl.Series) -> pl.DataFrame:
         pl.col("remove_molecules").list.explode(keep_nulls=False, empty_as_null=False).unique().sort(), pl.col("molecules").list.explode(keep_nulls=False, empty_as_null=False).unique().sort().alias("remove_molecules_all")).sort("batch")
 
 
-def verify(full: pl.DataFrame, union: pl.DataFrame) -> dict:
-    meta = pl.read_parquet(ROOT / "data/corpus/spectra_store/meta.parquet", columns=["spec_id", "mol_id", "domain"])
+def verify(full: pl.DataFrame, union: pl.DataFrame, table: pl.DataFrame | None = None) -> dict:
+    table = roster.load() if table is None else table
     judged = full.group_by("batch", "mol_id").agg(pl.col("class").max(), pl.col("class").n_unique().alias("classes"))
-    rows = meta.join(judged, on="mol_id")
-    reference = (pl.col("class") == 1) & (pl.col("domain") != "timstof")
-    out = {"molecules_with_two_classes_in_a_batch": int((judged["classes"] > 1).sum()), "class": {}, "all": {}}
-    for arm, column in (("class", "remove_rows"), ("all", "remove_rows_all")):
-        gone = union.select("batch", pl.col(column).alias("spec_id")).explode("spec_id", keep_nulls=False, empty_as_null=False).with_columns(gone=pl.lit(True))
-        seen = rows.join(gone, on=["batch", "spec_id"], how="left").with_columns(pl.col("gone").fill_null(False))
-        allowed = reference if arm == "class" else pl.lit(False)
-        out[arm] = {"survivors_not_allowed": seen.filter(~pl.col("gone") & ~allowed).height,
-                    "allowed_but_removed": seen.filter(pl.col("gone") & allowed).height,
-                    "survivors": seen.filter(~pl.col("gone")).height}
-    out["ok"] = out["class"]["survivors_not_allowed"] == 0 and out["all"]["survivors_not_allowed"] == 0 and out["all"]["survivors"] == 0
+    meta = pl.read_parquet(ROOT / "data/corpus/spectra_store/meta.parquet", columns=["spec_id", "mol_id", "domain"])
+    train = pl.scan_parquet(ROOT / "data/raw/competition/train.parquet").select("normalized_smiles", "instrument_type").with_row_index("spec_id").collect()
+    smiles = train["normalized_smiles"].unique().drop_nulls().to_list()
+    keyed = pl.DataFrame({"normalized_smiles": smiles, "key": [k.decode() or None for k in metric_keys(smiles, 4)]}, schema={"normalized_smiles": pl.String, "key": pl.String})
+    truth = judged.join(table.select("mol_id", "key").unique("mol_id"), on="mol_id")
+    sources = {"store": meta.join(judged, on="mol_id").with_columns(timstof=pl.col("domain") == "timstof"),
+               "train": train.join(keyed, on="normalized_smiles").join(truth, on="key").with_columns(timstof=pl.col("instrument_type").eq_missing(TIMSTOF))}
+    out = {"molecules_with_two_classes_in_a_batch": int((judged["classes"] > 1).sum())}
+    for source, rows in sources.items():
+        for arm, column in (("class", "remove_rows"), ("all", "remove_rows_all")):
+            gone = union.select("batch", pl.col(column).alias("spec_id")).explode("spec_id", keep_nulls=False, empty_as_null=False).with_columns(gone=pl.lit(True))
+            seen = rows.join(gone, on=["batch", "spec_id"], how="left").with_columns(pl.col("gone").fill_null(False))
+            allowed = ((pl.col("class") == 1) & ~pl.col("timstof")) if arm == "class" else pl.lit(False)
+            out[f"{source}|{arm}"] = {"survivors_not_allowed": seen.filter(~pl.col("gone") & ~allowed).height,
+                                      "allowed_but_removed": seen.filter(pl.col("gone") & allowed).height,
+                                      "survivors": seen.filter(~pl.col("gone")).height}
+    out["ok"] = all(v["survivors_not_allowed"] == 0 for k, v in out.items() if "|" in k)
     return out
 
 

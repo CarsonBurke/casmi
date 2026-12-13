@@ -81,7 +81,9 @@ def test_store_rows_surviving_the_mask_are_exactly_what_the_class_rule_allows() 
     full = pl.read_parquet(panel.PANEL / "removal.parquet")
     union = pl.read_parquet(panel.PANEL / "removal_by_batch.parquet")
     check = panel.verify(full, union)
-    assert check["class"]["survivors_not_allowed"] == 0
-    assert check["all"]["survivors"] == 0
-    assert check["class"]["allowed_but_removed"] <= int(full["copy_rows"].list.len().sum())
-    assert check["class"]["survivors"] > 0
+    assert check["ok"]
+    for source in ("store", "train"):
+        assert check[f"{source}|class"]["survivors_not_allowed"] == 0
+        assert check[f"{source}|all"]["survivors"] == 0
+        assert check[f"{source}|class"]["allowed_but_removed"] <= int(full["copy_rows"].list.len().sum())
+        assert check[f"{source}|class"]["survivors"] > 0
