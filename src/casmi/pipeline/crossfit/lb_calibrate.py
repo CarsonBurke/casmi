@@ -33,6 +33,7 @@ class LinearConstraints:
     h: np.ndarray
     labels: tuple[str, ...]
     source_families: tuple[tuple[str, ...], ...]
+    source_systems: tuple[tuple[str, ...], ...] = ()
 
     def excluding_families(self, held: set[str]) -> LinearConstraints | None:
         keep = [i for i, fams in enumerate(self.source_families) if not (held & set(fams))]
@@ -43,34 +44,51 @@ class LinearConstraints:
             h=self.h[keep],
             labels=tuple(self.labels[i] for i in keep),
             source_families=tuple(self.source_families[i] for i in keep),
+            source_systems=tuple(self.source_systems[i] for i in keep) if self.source_systems else (),
+        )
+
+    def excluding_systems(self, held_systems: set[str], held_families: set[str] | None = None) -> LinearConstraints | None:
+        if not self.source_systems:
+            return self.excluding_families(held_families or held_systems)
+        keep = [i for i, syss in enumerate(self.source_systems) if not (held_systems & set(syss))]
+        if not keep:
+            return None
+        return LinearConstraints(
+            g=self.g[keep],
+            h=self.h[keep],
+            labels=tuple(self.labels[i] for i in keep),
+            source_families=tuple(self.source_families[i] for i in keep),
+            source_systems=tuple(self.source_systems[i] for i in keep),
         )
 
 
 def default_probe_constraints() -> LinearConstraints:
     n = len(STRATA)
-    rows: list[tuple[str, np.ndarray, float, tuple[str, ...]]] = []
+    rows: list[tuple[str, np.ndarray, float, tuple[str, ...], tuple[str, ...]]] = []
 
-    def add(label: str, coeffs: dict[str, float], rhs: float, fams: tuple[str, ...]) -> None:
+    def add(label: str, coeffs: dict[str, float], rhs: float, fams: tuple[str, ...], syss: tuple[str, ...]) -> None:
         v = np.zeros(n, dtype=np.float64)
         for k, val in coeffs.items():
             v[STRATUM_IDX[k]] = val
-        rows.append((label, v, float(rhs), fams))
+        rows.append((label, v, float(rhs), fams, syss))
 
-    add("c1_upper_0.22", {"c1_np": 1.0, "c1_other": 1.0}, 0.22, ("public library search", "W1/.510/v13"))
-    add("c1_lower_0.14", {"c1_np": -1.0, "c1_other": -1.0}, -0.14, ("public library search", "W1/.510/v13"))
-    add("c2_np_lowlit_upper_0.08", {"c2_np_lowlit": 1.0}, 0.08, ("W1/.510/v13",))
-    add("not_pubchem_total_lower_0.038", {"c2_np_not_pc": -1.0, "c3_np": -1.0, "c3_other": -1.0}, -0.038, ("W1/.510/v13",))
+    add("c1_upper_0.22", {"c1_np": 1.0, "c1_other": 1.0}, 0.22, ("public library search", "W1/.510/v13"), ("libsearch",))
+    add("c1_lower_0.14", {"c1_np": -1.0, "c1_other": -1.0}, -0.14, ("public library search", "W1/.510/v13"), ("libsearch",))
+    add("c2_np_lowlit_upper_0.08", {"c2_np_lowlit": 1.0}, 0.08, ("W1/.510/v13",), ())
+    add("not_pubchem_total_lower_0.038", {"c2_np_not_pc": -1.0, "c3_np": -1.0, "c3_other": -1.0}, -0.038, ("W1/.510/v13",), ())
     add(
         "other_present_upper_0.35",
         {"c1_other": 1.0, "c2_other_highlit": 1.0, "c2_other_lowlit": 1.0},
         0.35,
         ("W1/.510/v13", "weight-free prior probes"),
+        ("np-last", "prior", "np-prior"),
     )
     return LinearConstraints(
         g=np.vstack([r[1] for r in rows]),
         h=np.array([r[2] for r in rows], dtype=np.float64),
         labels=tuple(r[0] for r in rows),
         source_families=tuple(r[3] for r in rows),
+        source_systems=tuple(r[4] for r in rows),
     )
 
 
@@ -581,7 +599,7 @@ def evaluate_calibration(
     loo_detail = {}
     for i, name in enumerate(names):
         fam = families.get(name, name)
-        cons_i = constraints.excluding_families({fam}) if constraints is not None else None
+        cons_i = constraints.excluding_systems({name}, {fam}) if constraints is not None else None
         keep = np.arange(len(names)) != i
         w_i = fit_simplex(a[keep], y[keep], constraints=cons_i, ridge=ridge)
         p_i = float(a[i] @ w_i)
@@ -608,7 +626,7 @@ def evaluate_calibration(
     if len(unique_fams) >= 2:
         for i, name in enumerate(names):
             fam = families.get(name, name)
-            cons_f = constraints.excluding_families({fam}) if constraints is not None else None
+            cons_f = constraints.excluding_systems({name}, {fam}) if constraints is not None else None
             keep = np.array([families.get(n, n) != fam for n in names], dtype=bool)
             if int(keep.sum()) < 2:
                 continue

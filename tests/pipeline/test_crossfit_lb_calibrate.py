@@ -91,6 +91,16 @@ def test_ivw_combine_does_not_collapse_on_small_zero_variance_slice():
     assert got["clusters"] == 30
 
 
+def test_excluding_systems_keeps_libsearch_constraint_for_analog_loo():
+    cons = lb_calibrate.default_probe_constraints()
+    no_analog = cons.excluding_systems({"analog"}, {"public library search"})
+    assert no_analog is not None
+    assert "c1_upper_0.22" in no_analog.labels
+    no_lib = cons.excluding_systems({"libsearch"}, {"public library search"})
+    assert no_lib is not None
+    assert "c1_upper_0.22" not in no_lib.labels
+
+
 def test_judge_issued_handles_empty_predictions_and_rank_ties():
     spec = importlib.util.spec_from_file_location("lb_cal_cli", ROOT / "scripts/crossfit/lb_calibrate.py")
     mod = importlib.util.module_from_spec(spec)
