@@ -175,7 +175,7 @@ class ShardMolecules:
         got = self._ext_g_cache.get(idx)
         if got is None:
             rec = encode_graph(self._ext_smi[idx])
-            got = np.asarray(rec, np.uint8).copy() if len(rec) else np.zeros(0, np.uint8)
+            got = np.asarray(rec, np.uint8).copy() if len(rec) else np.zeros(3, np.uint8)
             self._ext_g_cache[idx] = got
         return got
 
