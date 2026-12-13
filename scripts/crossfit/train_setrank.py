@@ -16,7 +16,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from casmi.core.metric import grouped_rr, key_representatives
+from casmi.core.metric import TIE_RTOL, expected_rr, grouped_rr, key_representatives
 from casmi.pipeline.crossfit import folds, lgb_baseline, rankeval, roster
 from casmi.pipeline.crossfit.setrank import (
     FactorizedTabMSetRanker,
@@ -949,6 +949,132 @@ def _calibrate_bag_temperature(
     return rankeval.calibrate_temperature(scores_by_bag, truth_idx_by_bag)
 
 
+def _batch_rr_counts(
+    scores: torch.Tensor,
+    valid: torch.Tensor,
+    key_id: torch.Tensor,
+    is_true: torch.Tensor,
+    k_max: int | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    b, n = scores.shape
+    device = scores.device
+    if b == 0:
+        return (
+            torch.zeros(0, device=device, dtype=torch.int64),
+            torch.zeros(0, device=device, dtype=torch.int64),
+            torch.zeros(0, device=device, dtype=torch.bool),
+        )
+    if n == 0:
+        return (
+            torch.zeros(b, device=device, dtype=torch.int64),
+            torch.zeros(b, device=device, dtype=torch.int64),
+            torch.zeros(b, device=device, dtype=torch.bool),
+        )
+    val_b = valid.bool()
+    true_b = is_true.bool()
+    s_f64 = scores.double()
+    if k_max is None:
+        k_max = int(key_id.masked_fill(~val_b, 0).max().item()) + 1 if val_b.any() else 1
+    kid = key_id.long().clamp(0, k_max - 1)
+
+    key_true_cnt = torch.zeros((b, k_max), device=device, dtype=torch.int64)
+    key_true_cnt.scatter_add_(1, kid, (val_b & true_b).long())
+    key_true = key_true_cnt > 0
+    has_true = key_true.any(dim=1)
+
+    row_scored = val_b & ~torch.isnan(s_f64)
+    key_scored_cnt = torch.zeros((b, k_max), device=device, dtype=torch.int64)
+    key_scored_cnt.scatter_add_(1, kid, row_scored.long())
+    key_counted = key_scored_cnt > 0
+
+    neg_inf = torch.tensor(float("-inf"), device=device, dtype=torch.float64)
+    s_clean = torch.where(row_scored, s_f64, neg_inf)
+    key_score = torch.full((b, k_max), float("-inf"), device=device, dtype=torch.float64)
+    key_score = key_score.scatter_reduce(1, kid, s_clean, reduce="amax", include_self=True)
+
+    true_key_scores = torch.where(key_true, key_score, neg_inf)
+    st = true_key_scores.max(dim=1).values
+    st_finite = torch.isfinite(st)
+    st_safe = torch.where(st_finite, st, torch.zeros_like(st))
+    tol = torch.where(
+        st_finite,
+        TIE_RTOL * torch.maximum(torch.ones_like(st_safe), st_safe.abs()),
+        torch.zeros_like(st_safe),
+    )
+
+    st_col = st.unsqueeze(1)
+    tol_col = tol.unsqueeze(1)
+    is_tied = (key_score == st_col) | ((key_score - st_col).abs() <= tol_col)
+    is_above = (key_score > st_col) & ~is_tied
+    neg_key = key_counted & ~key_true
+    better = (neg_key & is_above).sum(dim=1, dtype=torch.int64)
+    tied = (neg_key & is_tied).sum(dim=1, dtype=torch.int64)
+    ok = has_true & st_finite
+    return better, tied, ok
+
+
+def _eval_subset_rr_fast(
+    scores: torch.Tensor,
+    valid: torch.Tensor,
+    key_id: torch.Tensor,
+    is_true: torch.Tensor,
+    k_max: int | None = None,
+) -> np.ndarray:
+    better, tied, ok = _batch_rr_counts(scores, valid, key_id, is_true, k_max=k_max)
+    better_np = better.detach().cpu().numpy()
+    tied_np = tied.detach().cpu().numpy()
+    ok_np = ok.detach().cpu().numpy()
+    return np.where(ok_np, expected_rr(better_np, tied_np), 0.0)
+
+
+@torch.inference_mode()
+def _eval_subset_rr_gpu(
+    model: nn.Module,
+    batches: Sequence[BatchTensors],
+    device: torch.device,
+    use_bf16: bool,
+) -> float:
+    model.eval()
+    nb = device.type == "cuda"
+    better_list: list[torch.Tensor] = []
+    tied_list: list[torch.Tensor] = []
+    ok_list: list[torch.Tensor] = []
+    for cpu_batch in batches:
+        batch = cpu_batch.to(device, non_blocking=nb)
+        m_spec = (~batch.valid.unsqueeze(-1)) | ~torch.isfinite(batch.x_spec)
+        m_prior = (~batch.valid.unsqueeze(-1)) | ~torch.isfinite(batch.x_prior)
+        eng_valid = None if batch.raw_eng is None else (batch.valid.unsqueeze(-1) & torch.isfinite(batch.raw_eng))
+        with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+            out = model(
+                x_spec=batch.x_spec,
+                m_spec=m_spec,
+                x_prior=batch.x_prior,
+                m_prior=m_prior,
+                valid=batch.valid,
+                formula_id=batch.formula_id,
+                raw_eng=batch.raw_eng,
+                eng_valid=eng_valid,
+                key_id=batch.key_id,
+                fp_bits=batch.fp_u8,
+                fp_pop=batch.fp_pop,
+                f_max=batch.f_max,
+            )
+        scores = out["logits"].mean(dim=1).float()
+        better_b, tied_b, ok_b = _batch_rr_counts(
+            scores, batch.valid, batch.key_id, batch.is_true, k_max=int(batch.x_spec.shape[1])
+        )
+        better_list.append(better_b)
+        tied_list.append(tied_b)
+        ok_list.append(ok_b)
+    if not better_list:
+        return 0.0
+    better_np = torch.cat(better_list).cpu().numpy()
+    tied_np = torch.cat(tied_list).cpu().numpy()
+    ok_np = torch.cat(ok_list).cpu().numpy()
+    rr = np.where(ok_np, expected_rr(better_np, tied_np), 0.0)
+    return float(np.mean(rr)) if len(rr) else 0.0
+
+
 def _compute_prior_loss(
     out: Mapping[str, torch.Tensor],
     valid: torch.Tensor,
@@ -1040,24 +1166,48 @@ def _train_model(
     n_bags: int = 0,
     is_true: np.ndarray | None = None,
     keys: Sequence[str | None] | None = None,
+    compiled_slot: list[tuple[FactorizedTabMSetRanker, nn.Module]] | None = None,
+    patience: int = 0,
 ) -> tuple[FactorizedTabMSetRanker, dict[int, float], int, tuple[np.ndarray, np.ndarray] | None]:
+    del val_bag_indices, is_true, keys
+    if patience < 0:
+        raise ValueError(f"patience must be >= 0, got {patience}")
     _seed_all(seed)
-    model = FactorizedTabMSetRanker(
-        n_spec=n_spec,
-        n_prior=n_prior,
-        n_engines=n_engines,
-        monotone_prior_idx=monotone_prior_idx,
-        monotone_all_idx=monotone_all_idx,
-        cfg=cfg,
-        spec_preprocessor=spec_prep,
-        prior_preprocessor=prior_prep,
-    ).to(device)
+    if compiled_slot is not None and len(compiled_slot) > 0:
+        model, train_mod = compiled_slot[0]
+        init_model = FactorizedTabMSetRanker(
+            n_spec=n_spec,
+            n_prior=n_prior,
+            n_engines=n_engines,
+            monotone_prior_idx=monotone_prior_idx,
+            monotone_all_idx=monotone_all_idx,
+            cfg=cfg,
+            spec_preprocessor=spec_prep,
+            prior_preprocessor=prior_prep,
+        )
+        model.load_state_dict(init_model.state_dict())
+        model.zero_grad(set_to_none=True)
+        del init_model
+    else:
+        model = FactorizedTabMSetRanker(
+            n_spec=n_spec,
+            n_prior=n_prior,
+            n_engines=n_engines,
+            monotone_prior_idx=monotone_prior_idx,
+            monotone_all_idx=monotone_all_idx,
+            cfg=cfg,
+            spec_preprocessor=spec_prep,
+            prior_preprocessor=prior_prep,
+        ).to(device)
+        train_mod = torch.compile(model, dynamic=True) if use_compile else model
+        if compiled_slot is not None:
+            compiled_slot.append((model, train_mod))
+
     ema_model = copy.deepcopy(model).to(device)
     ema_model.eval()
     for p in ema_model.parameters():
         p.requires_grad_(False)
 
-    train_mod: nn.Module = torch.compile(model, dynamic=True) if use_compile else model
     opt = torch.optim.AdamW(
         model.parameter_groups(),
         lr=cfg.lr,
@@ -1074,7 +1224,11 @@ def _train_model(
     history: dict[int, float] = {}
     best_epoch = epochs
     best_rr = -1.0
+    best_ema_state: dict[str, torch.Tensor] | None = None
     best_val_pair: tuple[np.ndarray, np.ndarray] | None = None
+    has_val = val_batches is not None and len(val_batches) > 0
+    stale_epochs = 0
+    min_stop_epoch = max(4, patience) if patience > 0 else 0
 
     for epoch in range(1, epochs + 1):
         train_mod.train()
@@ -1142,18 +1296,34 @@ def _train_model(
             eff_decay = min(cfg.ema_decay, 1.0 - 1.0 / float(step + 1))
             _ema_update(ema_model, model, eff_decay)
 
-        if val_batches is not None and val_bag_indices is not None and starts is not None and ends is not None and is_true is not None and keys is not None:
-            v_oof, _, v_nl, _ = _predict_batches(
-                ema_model, val_batches, starts, ends, n_rows, n_bags, device, use_bf16
-            )
-            rr = _eval_subset_rr(v_oof, is_true, keys, starts, ends, val_bag_indices)
+        if has_val and val_batches is not None:
+            rr = _eval_subset_rr_gpu(ema_model, val_batches, device, use_bf16)
             history[epoch] = rr
             if rr > best_rr:
                 best_rr = rr
                 best_epoch = epoch
-                best_val_pair = (v_oof, v_nl)
+                best_ema_state = {k: v.detach().cpu().clone() for k, v in ema_model.state_dict().items()}
+                stale_epochs = 0
+            else:
+                stale_epochs += 1
+            if patience > 0 and epoch >= min_stop_epoch and stale_epochs >= patience:
+                break
 
-    if use_compile:
+    if best_ema_state is not None:
+        ema_model.load_state_dict({k: v.to(device) for k, v in best_ema_state.items()})
+        if (
+            val_batches is not None
+            and starts is not None
+            and ends is not None
+            and n_rows > 0
+            and n_bags > 0
+        ):
+            v_oof, _, v_nl, _ = _predict_batches(
+                ema_model, val_batches, starts, ends, n_rows, n_bags, device, use_bf16
+            )
+            best_val_pair = (v_oof, v_nl)
+
+    if compiled_slot is None and use_compile:
         torch.compiler.reset()
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -1316,7 +1486,7 @@ def _score_swap_variant(
         np.zeros(n_ebags, dtype=bool),
         None,
         batch_size=max(batch_size, 64),
-        pin=(device.type == "cuda"),
+        pin=False,
     )
     _, zp_row, _, zp_null = _predict_batches(
         model, batches, eval_starts, eval_ends, eval_df.height, n_ebags, device, use_bf16
@@ -1368,19 +1538,19 @@ def _evaluate_zeroshot(
         cached_plain = _build_bucketed_batches(
             all_ebags, zs_starts, zs_ends, xs, xp, zs_fid, zs_kid, zs_true, zs_raw_eng,
             zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-            batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+            batch_size=max(cfg.batch_size, 64), pin=False,
         )
         xs_sw, xp_sw = _extract_split_features(swap_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, {})
         cached_swap = _build_bucketed_batches(
             all_ebags, zs_starts, zs_ends, xs_sw, xp_sw, zs_fid, zs_kid, zs_true, swap_raw_eng,
             zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-            batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+            batch_size=max(cfg.batch_size, 64), pin=False,
         )
         xs_sp, xp_sp = _extract_split_features(swap_ppm_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, {})
         cached_swap_ppm = _build_bucketed_batches(
             all_ebags, zs_starts, zs_ends, xs_sp, xp_sp, zs_fid, zs_kid, zs_true, swap_ppm_raw_eng,
             zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-            batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+            batch_size=max(cfg.batch_size, 64), pin=False,
         )
 
     oof_acc = np.zeros(n_rows, dtype=np.float64)
@@ -1403,19 +1573,19 @@ def _evaluate_zeroshot(
             b_plain = _build_bucketed_batches(
                 all_ebags, zs_starts, zs_ends, xs, xp, zs_fid, zs_kid, zs_true, zs_raw_eng,
                 zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-                batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+                batch_size=max(cfg.batch_size, 64), pin=False,
             )
             xs_sw, xp_sw = _extract_split_features(swap_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, enums_k)
             b_swap = _build_bucketed_batches(
                 all_ebags, zs_starts, zs_ends, xs_sw, xp_sw, zs_fid, zs_kid, zs_true, swap_raw_eng,
                 zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-                batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+                batch_size=max(cfg.batch_size, 64), pin=False,
             )
             xs_sp, xp_sp = _extract_split_features(swap_ppm_df, schema, zs_starts, zs_ends, spec_idx, prior_idx, enums_k)
             b_swap_ppm = _build_bucketed_batches(
                 all_ebags, zs_starts, zs_ends, xs_sp, xp_sp, zs_fid, zs_kid, zs_true, swap_ppm_raw_eng,
                 zs_fp_u8, zs_fp_pop, np.zeros(n_bags, dtype=bool), None,
-                batch_size=max(cfg.batch_size, 64), pin=(device.type == "cuda"),
+                batch_size=max(cfg.batch_size, 64), pin=False,
             )
         o_r, z_r, o_n, z_n = _predict_batches(model_k, b_plain, zs_starts, zs_ends, n_rows, n_bags, device, use_bf16)
         _, sw_r, _, sw_n = _predict_batches(model_k, b_swap, zs_starts, zs_ends, n_rows, n_bags, device, use_bf16)
@@ -1526,6 +1696,8 @@ def run(args: argparse.Namespace) -> int:
     n_rows = work.height
     n_bags = len(ubags)
 
+    if args.patience < 0:
+        raise ValueError(f"patience must be >= 0, got {args.patience}")
     cfg = SetRankConfig(
         d_model=args.d_model,
         d_prior=args.d_prior,
@@ -1668,195 +1840,206 @@ def run(args: argparse.Namespace) -> int:
     fold_enums_map: dict[int, dict[str, pl.Enum]] = {}
 
     pin_mem = False
+    compiled_slot: list[tuple[FactorizedTabMSetRanker, nn.Module]] = []
 
-    for k in target_folds:
-        fk_t0 = time.time()
-        j = all_folds[(all_folds.index(k) + 1) % len(all_folds)]
-        outer_fit_mol = folds.fit_mask(fold_arr, buf_arr, (k,))
-        inner_train_mol = folds.fit_mask(fold_arr, buf_arr, (k, j))
-        inner_val_mol = folds.label_mask(fold_arr, buf_arr, k, j)
+    try:
+        for k in target_folds:
+            fk_t0 = time.time()
+            j = all_folds[(all_folds.index(k) + 1) % len(all_folds)]
+            outer_fit_mol = folds.fit_mask(fold_arr, buf_arr, (k,))
+            inner_train_mol = folds.fit_mask(fold_arr, buf_arr, (k, j))
+            inner_val_mol = folds.label_mask(fold_arr, buf_arr, k, j)
 
-        inner_train_mask = non_empty & inner_train_mol[bag_mol]
-        inner_val_bags = np.flatnonzero(non_empty & inner_val_mol[bag_mol])
-        n_val_listed = int(has_pos[inner_val_bags].sum()) if len(inner_val_bags) else 0
+            inner_train_mask = non_empty & inner_train_mol[bag_mol]
+            inner_val_bags = np.flatnonzero(non_empty & inner_val_mol[bag_mol])
+            n_val_listed = int(has_pos[inner_val_bags].sum()) if len(inner_val_bags) else 0
 
-        if n_val_listed >= 10 and inner_train_mask.any():
-            inner_enums, _ = _fit_enums(inner_train_mask)
-            in_xs, in_xp = _get_features(inner_enums)
-            in_train_bags = np.flatnonzero(inner_train_mask)
-            in_train_idx = np.flatnonzero(inner_train_mask[bag_idx])
-            if len(in_train_idx) > 400_000:
-                in_train_idx = in_train_idx[:: max(1, len(in_train_idx) // 400_000)]
-            in_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xs[in_train_idx])
-            in_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xp[in_train_idx])
+            if n_val_listed >= 10 and inner_train_mask.any():
+                inner_enums, _ = _fit_enums(inner_train_mask)
+                in_xs, in_xp = _get_features(inner_enums)
+                in_train_bags = np.flatnonzero(inner_train_mask)
+                in_train_idx = np.flatnonzero(inner_train_mask[bag_idx])
+                if len(in_train_idx) > 400_000:
+                    in_train_idx = in_train_idx[:: max(1, len(in_train_idx) // 400_000)]
+                in_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xs[in_train_idx])
+                in_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xp[in_train_idx])
 
-            in_train_batches = _build_bucketed_batches(
-                in_train_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
+                in_train_batches = _build_bucketed_batches(
+                    in_train_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
+                    fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
+                )
+                in_val_batches = _build_bucketed_batches(
+                    inner_val_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
+                    fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
+                )
+                _, hist, best_ep, best_val_pair = _train_model(
+                    len(spec_cols),
+                    len(prior_cols),
+                    n_engines,
+                    monotone_prior_idx,
+                    monotone_all_idx,
+                    cfg,
+                    in_spec_prep,
+                    in_prior_prep,
+                    in_train_batches,
+                    dspec,
+                    eng_group_spec,
+                    eng_group_raw,
+                    device,
+                    use_bf16,
+                    use_compile,
+                    epochs=cfg.epochs,
+                    seed=cfg.seed + 1000 * k + 1,
+                    val_batches=in_val_batches,
+                    val_bag_indices=inner_val_bags,
+                    starts=starts,
+                    ends=ends,
+                    n_rows=n_rows,
+                    n_bags=n_bags,
+                    is_true=is_true,
+                    keys=keys,
+                    compiled_slot=compiled_slot,
+                    patience=args.patience,
+                )
+                inner_history[k] = hist
+                fold_epochs[k] = best_ep
+                if best_val_pair is not None:
+                    v_oof, v_nl = best_val_pair
+                    fold_temps[k] = _calibrate_bag_temperature(v_oof, v_nl, is_true, keys, starts, ends, inner_val_bags)
+                else:
+                    fold_temps[k] = 1.0
+                del in_train_batches, in_val_batches, best_val_pair
+                if text_cats:
+                    del in_xs, in_xp
+                gc.collect()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+            else:
+                inner_history[k] = {}
+                fold_epochs[k] = cfg.epochs
+                fold_temps[k] = 1.0
+
+            outer_train_mask = non_empty & outer_fit_mol[bag_mol]
+            if not outer_train_mask.any():
+                raise ValueError(f"fold {k}: no active outer training bags")
+            outer_enums, outer_cats = _fit_enums(outer_train_mask)
+            fold_cat_categories[k] = outer_cats
+            fold_enums_map[k] = outer_enums
+            out_xs, out_xp = _get_features(outer_enums)
+            out_train_bags = np.flatnonzero(outer_train_mask)
+            out_train_idx = np.flatnonzero(outer_train_mask[bag_idx])
+            if len(out_train_idx) > 400_000:
+                out_train_idx = out_train_idx[:: max(1, len(out_train_idx) // 400_000)]
+            out_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xs[out_train_idx])
+            out_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xp[out_train_idx])
+
+            out_train_batches = _build_bucketed_batches(
+                out_train_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
                 fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
             )
-            in_val_batches = _build_bucketed_batches(
-                inner_val_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
-                fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
-            )
-            _, hist, best_ep, best_val_pair = _train_model(
+            ema_model, _, _, _ = _train_model(
                 len(spec_cols),
                 len(prior_cols),
                 n_engines,
                 monotone_prior_idx,
                 monotone_all_idx,
                 cfg,
-                in_spec_prep,
-                in_prior_prep,
-                in_train_batches,
+                out_spec_prep,
+                out_prior_prep,
+                out_train_batches,
                 dspec,
                 eng_group_spec,
                 eng_group_raw,
                 device,
                 use_bf16,
                 use_compile,
-                epochs=cfg.epochs,
-                seed=cfg.seed + 1000 * k + 1,
-                val_batches=in_val_batches,
-                val_bag_indices=inner_val_bags,
-                starts=starts,
-                ends=ends,
-                n_rows=n_rows,
-                n_bags=n_bags,
-                is_true=is_true,
-                keys=keys,
+                epochs=fold_epochs[k],
+                seed=cfg.seed + 1000 * k + 2,
+                compiled_slot=compiled_slot,
             )
-            inner_history[k] = hist
-            fold_epochs[k] = best_ep
-            if best_val_pair is not None:
-                v_oof, v_nl = best_val_pair
-                fold_temps[k] = _calibrate_bag_temperature(v_oof, v_nl, is_true, keys, starts, ends, inner_val_bags)
-            else:
-                fold_temps[k] = 1.0
-            del in_train_batches, in_val_batches, best_val_pair
-            if text_cats:
-                del in_xs, in_xp
+            del out_train_batches
             gc.collect()
             if device.type == "cuda":
                 torch.cuda.empty_cache()
-        else:
-            inner_history[k] = {}
-            fold_epochs[k] = cfg.epochs
-            fold_temps[k] = 1.0
 
-        outer_train_mask = non_empty & outer_fit_mol[bag_mol]
-        if not outer_train_mask.any():
-            raise ValueError(f"fold {k}: no active outer training bags")
-        outer_enums, outer_cats = _fit_enums(outer_train_mask)
-        fold_cat_categories[k] = outer_cats
-        fold_enums_map[k] = outer_enums
-        out_xs, out_xp = _get_features(outer_enums)
-        out_train_bags = np.flatnonzero(outer_train_mask)
-        out_train_idx = np.flatnonzero(outer_train_mask[bag_idx])
-        if len(out_train_idx) > 400_000:
-            out_train_idx = out_train_idx[:: max(1, len(out_train_idx) // 400_000)]
-        out_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xs[out_train_idx])
-        out_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xp[out_train_idx])
+            ckpt = {
+                "fold": int(k),
+                "best_epoch": int(fold_epochs[k]),
+                "temperature": float(fold_temps[k]),
+                "cfg": asdict(cfg),
+                "spec_cols": spec_cols,
+                "prior_cols": prior_cols,
+                "core_engine_cols": list(core_engine_cols),
+                "monotone_prior_idx": list(monotone_prior_idx),
+                "monotone_all_idx": list(monotone_all_idx),
+                "spec_preprocessor": out_spec_prep.state_dict(),
+                "prior_preprocessor": out_prior_prep.state_dict(),
+                "cat_categories": outer_cats,
+                "model_state_dict": {name: t.detach().cpu() for name, t in ema_model.state_dict().items()},
+            }
+            torch.save(ckpt, out_dir / f"fold{k}.pt")
+            component_trained[k] = _panel_trained_mask(outer_fit_mol, bag_mol, non_empty, len(mol_ids))
 
-        out_train_batches = _build_bucketed_batches(
-            out_train_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
-            fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=cfg.batch_size, pin=pin_mem,
-        )
-        ema_model, _, _, _ = _train_model(
-            len(spec_cols),
-            len(prior_cols),
-            n_engines,
-            monotone_prior_idx,
-            monotone_all_idx,
-            cfg,
-            out_spec_prep,
-            out_prior_prep,
-            out_train_batches,
-            dspec,
-            eng_group_spec,
-            eng_group_raw,
-            device,
-            use_bf16,
-            use_compile,
-            epochs=fold_epochs[k],
-            seed=cfg.seed + 1000 * k + 2,
-        )
-        del out_train_batches
-        gc.collect()
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
+            eval_bags = np.flatnonzero(non_empty & (bag_fold == k))
+            if len(eval_bags) > 0:
+                eval_batches = _build_bucketed_batches(
+                    eval_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
+                    fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
+                )
+                f_oof, f_zp, f_oof_nl, f_zp_nl = _predict_batches(
+                    ema_model, eval_batches, starts, ends, n_rows, n_bags, device, use_bf16
+                )
+                eval_df, eval_rows, eval_starts, eval_ends = lgb_baseline._gather_bag_slice(work, starts, ends, eval_bags)
+                eval_sizes = eval_ends - eval_starts
+                eval_bag_of_row = np.repeat(np.arange(len(eval_bags), dtype=np.int64), eval_sizes)
 
-        ckpt = {
-            "fold": int(k),
-            "best_epoch": int(fold_epochs[k]),
-            "temperature": float(fold_temps[k]),
-            "cfg": asdict(cfg),
-            "spec_cols": spec_cols,
-            "prior_cols": prior_cols,
-            "core_engine_cols": list(core_engine_cols),
-            "monotone_prior_idx": list(monotone_prior_idx),
-            "monotone_all_idx": list(monotone_all_idx),
-            "spec_preprocessor": out_spec_prep.state_dict(),
-            "prior_preprocessor": out_prior_prep.state_dict(),
-            "cat_categories": outer_cats,
-            "model_state_dict": {name: t.detach().cpu() for name, t in ema_model.state_dict().items()},
-        }
-        torch.save(ckpt, out_dir / f"fold{k}.pt")
-        component_trained[k] = _panel_trained_mask(outer_fit_mol, bag_mol, non_empty, len(mol_ids))
+                oof_scores[eval_rows] = f_oof[eval_rows]
+                zp_scores[eval_rows] = f_zp[eval_rows]
+                oof_null_row[eval_rows] = f_oof_nl[eval_bags][eval_bag_of_row]
+                zp_null_row[eval_rows] = f_zp_nl[eval_bags][eval_bag_of_row]
 
-        eval_bags = np.flatnonzero(non_empty & (bag_fold == k))
-        if len(eval_bags) > 0:
-            eval_batches = _build_bucketed_batches(
-                eval_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
-                fp_u8, fp_pop, np_truth_bag, other_np_row, batch_size=max(cfg.batch_size, 64), pin=pin_mem,
-            )
-            f_oof, f_zp, f_oof_nl, f_zp_nl = _predict_batches(
-                ema_model, eval_batches, starts, ends, n_rows, n_bags, device, use_bf16
-            )
-            eval_df, eval_rows, eval_starts, eval_ends = lgb_baseline._gather_bag_slice(work, starts, ends, eval_bags)
-            eval_sizes = eval_ends - eval_starts
-            eval_bag_of_row = np.repeat(np.arange(len(eval_bags), dtype=np.int64), eval_sizes)
+                eval_fp_u8 = None if fp_u8 is None else np.ascontiguousarray(fp_u8[eval_rows])
+                eval_fp_pop = None if fp_pop is None else np.ascontiguousarray(fp_pop[eval_rows])
+                eval_fid = formula_id[eval_rows]
+                eval_kid = key_id[eval_rows]
+                eval_true = is_true[eval_rows]
 
-            oof_scores[eval_rows] = f_oof[eval_rows]
-            zp_scores[eval_rows] = f_zp[eval_rows]
-            oof_null_row[eval_rows] = f_oof_nl[eval_bags][eval_bag_of_row]
-            zp_null_row[eval_rows] = f_zp_nl[eval_bags][eval_bag_of_row]
+                sw_r, sw_nl = _score_swap_variant(
+                    ema_model, eval_df, schema, spec_idx, prior_idx, core_engine_cols, outer_enums,
+                    eval_starts, eval_ends, eval_fid, eval_kid, eval_true, eval_fp_u8, eval_fp_pop,
+                    cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=False,
+                )
+                sp_r, sp_nl = _score_swap_variant(
+                    ema_model, eval_df, schema, spec_idx, prior_idx, core_engine_cols, outer_enums,
+                    eval_starts, eval_ends, eval_fid, eval_kid, eval_true, eval_fp_u8, eval_fp_pop,
+                    cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=True,
+                )
+                swap_scores[eval_rows] = sw_r
+                swap_ppm_scores[eval_rows] = sp_r
+                swap_null_row[eval_rows] = sw_nl[eval_bag_of_row]
+                swap_ppm_null_row[eval_rows] = sp_nl[eval_bag_of_row]
 
-            eval_fp_u8 = None if fp_u8 is None else np.ascontiguousarray(fp_u8[eval_rows])
-            eval_fp_pop = None if fp_pop is None else np.ascontiguousarray(fp_pop[eval_rows])
-            eval_fid = formula_id[eval_rows]
-            eval_kid = key_id[eval_rows]
-            eval_true = is_true[eval_rows]
+                fold_rr = _eval_subset_rr(oof_scores, is_true, keys, starts, ends, eval_bags)
+                fold_zp = _eval_subset_rr(zp_scores, is_true, keys, starts, ends, eval_bags)
+                print(
+                    f"fold={k} best_epoch={fold_epochs[k]} temp={fold_temps[k]:.3f} "
+                    f"oof_rr={fold_rr:.4f} zp_rr={fold_zp:.4f} wall={time.time() - fk_t0:.1f}s",
+                    flush=True,
+                )
+                del eval_batches, eval_df, eval_fp_u8, eval_fp_pop
 
-            sw_r, sw_nl = _score_swap_variant(
-                ema_model, eval_df, schema, spec_idx, prior_idx, core_engine_cols, outer_enums,
-                eval_starts, eval_ends, eval_fid, eval_kid, eval_true, eval_fp_u8, eval_fp_pop,
-                cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=False,
-            )
-            sp_r, sp_nl = _score_swap_variant(
-                ema_model, eval_df, schema, spec_idx, prior_idx, core_engine_cols, outer_enums,
-                eval_starts, eval_ends, eval_fid, eval_kid, eval_true, eval_fp_u8, eval_fp_pop,
-                cfg.batch_size, device, use_bf16, seed=cfg.seed + k, include_ppm=True,
-            )
-            swap_scores[eval_rows] = sw_r
-            swap_ppm_scores[eval_rows] = sp_r
-            swap_null_row[eval_rows] = sw_nl[eval_bag_of_row]
-            swap_ppm_null_row[eval_rows] = sp_nl[eval_bag_of_row]
-
-            fold_rr = _eval_subset_rr(oof_scores, is_true, keys, starts, ends, eval_bags)
-            fold_zp = _eval_subset_rr(zp_scores, is_true, keys, starts, ends, eval_bags)
-            print(
-                f"fold={k} best_epoch={fold_epochs[k]} temp={fold_temps[k]:.3f} "
-                f"oof_rr={fold_rr:.4f} zp_rr={fold_zp:.4f} wall={time.time() - fk_t0:.1f}s",
-                flush=True,
-            )
-            del eval_batches, eval_df, eval_fp_u8, eval_fp_pop
-
-        if args.zeroshot_panel is not None:
-            fold_models_cpu[k] = ema_model.cpu()
-        del ema_model
-        if text_cats:
-            del out_xs, out_xp
-        gc.collect()
+            if args.zeroshot_panel is not None:
+                fold_models_cpu[k] = ema_model.cpu()
+            del ema_model
+            if text_cats:
+                del out_xs, out_xp
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+    finally:
+        compiled_slot.clear()
+        if use_compile:
+            torch.compiler.reset()
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
@@ -1912,6 +2095,7 @@ def run(args: argparse.Namespace) -> int:
         "schema_path": str(Path(args.schema)),
         "fp_dir": None if args.fp_dir is None else str(Path(args.fp_dir)),
         "use_tanimoto": use_tanimoto,
+        "patience": int(args.patience),
         "eval_folds": list(sorted(fold_epochs)),
         "config": asdict(cfg),
         "schema": asdict(schema),
@@ -2002,6 +2186,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--no-tanimoto", action="store_true")
     ap.add_argument("--folds", default=None)
     ap.add_argument("--epochs", type=int, default=25)
+    ap.add_argument("--patience", type=int, default=6)
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--d-model", type=int, default=128)

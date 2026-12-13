@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from casmi.core.chem import tanimoto
-from casmi.core.metric import expected_rr, key_counts
+from casmi.core.metric import TIE_RTOL, expected_rr, grouped_rr, key_counts
 from casmi.pipeline.crossfit import lgb_baseline
 from casmi.pipeline.crossfit.setrank import (
     CenteredTanimotoConsensus,
@@ -1143,3 +1143,480 @@ def test_derived_spec_excludes_log1p_n_cids_and_selects_monotone_all_idx() -> No
         "log1p_pc_literature_gap",
         "log1p_pc_literature_pct",
     ]
+
+
+def test_eval_subset_rr_fast_exact_parity_with_grouped_rr() -> None:
+    mod = _load_train_setrank_module()
+    bag_specs: list[tuple[list[str | None], list[bool], list[float]]] = [
+        (
+            ["a", "a", "b", "b", "c", None, None],
+            [True, False, False, False, False, False, False],
+            [1.0, 2.0, 2.0 + 5e-6, 0.5, 3.0, 2.0, float("nan")],
+        ),
+        (
+            ["x", "y", "z", "w"],
+            [False, False, False, False],
+            [5.0, 4.0, 3.0, 2.0],
+        ),
+        (
+            ["t", "n1", "n2", "n3"],
+            [True, False, False, False],
+            [500.0, 500.0 + 500.0 * TIE_RTOL * 0.5, 500.0 + 500.0 * TIE_RTOL * 2.0, 100.0],
+        ),
+        (
+            ["t"] + [f"b{i}" for i in range(24)] + ["tie1", "tie2", "tie2"],
+            [True] + [False] * 27,
+            [1.0] + [2.0] * 24 + [1.0, 1.0, 0.1],
+        ),
+        (
+            ["t"] + [f"b{i}" for i in range(26)],
+            [True] + [False] * 26,
+            [0.0] + [1.0] * 26,
+        ),
+        (
+            ["t_nan", "n1", "n2"],
+            [True, False, False],
+            [float("nan"), 1.0, 2.0],
+        ),
+        (
+            ["t1", "t2", "n1", "n2"],
+            [True, True, False, False],
+            [1.0, 4.0, 4.0, 5.0],
+        ),
+    ]
+    rows_bag: list[int] = []
+    rows_key: list[str | None] = []
+    rows_true: list[bool] = []
+    rows_score: list[float] = []
+    for bi, (ks, ts, ss) in enumerate(bag_specs):
+        rows_bag.extend([bi] * len(ks))
+        rows_key.extend(ks)
+        rows_true.extend(ts)
+        rows_score.extend(ss)
+
+    df = pl.DataFrame(
+        {
+            "bag": rows_bag,
+            "formula": ["F0"] * len(rows_bag),
+            "metric_key": pl.Series(rows_key, dtype=pl.String),
+            "is_true": rows_true,
+        }
+    )
+    schema = lgb_baseline.FeatureSchema(
+        spectral_cols=("s1",),
+        prior_cols=("p1",),
+        shape_cols=(),
+        np_clear_cols=(),
+        categorical_cols=(),
+        bag_col="bag",
+        formula_col="formula",
+        truth_col="is_true",
+        key_col="metric_key",
+    )
+    _, kid_all = mod._compute_bag_ids(df, schema)
+    sizes = np.array([len(s[0]) for s in bag_specs], dtype=np.int64)
+    starts = np.r_[0, np.cumsum(sizes[:-1])].astype(np.int64)
+    ends = np.cumsum(sizes).astype(np.int64)
+
+    b = len(bag_specs)
+    pad_n = int(sizes.max()) + 3
+    scores_t = torch.full((b, pad_n), 999.0, dtype=torch.float64)
+    valid_t = torch.zeros((b, pad_n), dtype=torch.bool)
+    kid_t = torch.zeros((b, pad_n), dtype=torch.long)
+    true_t = torch.zeros((b, pad_n), dtype=torch.bool)
+    for bi in range(b):
+        s, e = int(starts[bi]), int(ends[bi])
+        ln = e - s
+        scores_t[bi, :ln] = torch.tensor(rows_score[s:e], dtype=torch.float64)
+        valid_t[bi, :ln] = True
+        kid_t[bi, :ln] = torch.from_numpy(kid_all[s:e].astype(np.int64))
+        true_t[bi, :ln] = torch.tensor(rows_true[s:e], dtype=torch.bool)
+
+    got_rr = mod._eval_subset_rr_fast(scores_t, valid_t, kid_t, true_t)
+    exp_raw = grouped_rr(starts, np.asarray(rows_true, dtype=bool), np.asarray(rows_score, dtype=np.float64), keys=rows_key)
+    exp_rr = np.nan_to_num(exp_raw, nan=0.0)
+    assert np.allclose(got_rr, exp_rr, atol=1e-12, rtol=0.0)
+
+    got_rr_kmax = mod._eval_subset_rr_fast(scores_t, valid_t, kid_t, true_t, k_max=pad_n)
+    assert np.allclose(got_rr_kmax, exp_rr, atol=1e-12, rtol=0.0)
+
+    rng = np.random.default_rng(101)
+    n_rows = len(rows_bag)
+    xs = rng.normal(size=(n_rows, 4)).astype(np.float32)
+    xp = rng.normal(size=(n_rows, 3)).astype(np.float32)
+    fid = np.zeros(n_rows, dtype=np.int32)
+    loader = mod._build_bucketed_batches(
+        np.arange(b, dtype=np.int64),
+        starts,
+        ends,
+        xs,
+        xp,
+        fid,
+        kid_all,
+        np.asarray(rows_true, dtype=bool),
+        None,
+        None,
+        None,
+        np.zeros(b, dtype=bool),
+        None,
+        batch_size=3,
+        pin=False,
+    )
+    cfg = SetRankConfig(
+        d_model=16,
+        d_embed=4,
+        n_bins=6,
+        n_heads=2,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=2,
+        top_k=8,
+        k_ens=2,
+        d_prior=8,
+        use_tanimoto=False,
+    )
+    torch.manual_seed(101)
+    model = FactorizedTabMSetRanker(n_spec=4, n_prior=3, n_engines=0, cfg=cfg)
+    model.eval()
+    fast_mean = mod._eval_subset_rr_gpu(model, loader, torch.device("cpu"), False)
+    pred_oof, _, _, _ = mod._predict_batches(model, loader, starts, ends, n_rows, b, torch.device("cpu"), False)
+    ref_mean = mod._eval_subset_rr(
+        pred_oof,
+        np.asarray(rows_true, dtype=bool),
+        rows_key,
+        starts,
+        ends,
+        np.arange(b, dtype=np.int64),
+    )
+    assert abs(fast_mean - ref_mean) < 1e-12
+
+
+def _make_tiny_training_fixture(seed: int = 123):
+    mod = _load_train_setrank_module()
+    rng = np.random.default_rng(seed)
+    n_bags = 8
+    lens = np.full(n_bags, 8, dtype=np.int64)
+    starts = np.r_[0, np.cumsum(lens[:-1])].astype(np.int64)
+    ends = np.cumsum(lens).astype(np.int64)
+    n_rows = int(ends[-1])
+    n_spec, n_prior = 4, 3
+    xs = rng.normal(size=(n_rows, n_spec)).astype(np.float32)
+    xp = rng.normal(size=(n_rows, n_prior)).astype(np.float32)
+    fid = np.tile(np.array([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int32), n_bags)
+    kid = np.tile(np.arange(8, dtype=np.int32), n_bags)
+    is_true = np.zeros(n_rows, dtype=bool)
+    for bi in range(n_bags):
+        t = int(starts[bi]) + (bi % 4)
+        is_true[t] = True
+        xs[t, 0] += 3.0
+        xp[t, 0] += 2.0
+    bags = np.arange(n_bags, dtype=np.int64)
+    loader = mod._build_bucketed_batches(
+        bags,
+        starts,
+        ends,
+        xs,
+        xp,
+        fid,
+        kid,
+        is_true,
+        None,
+        None,
+        None,
+        np.zeros(n_bags, dtype=bool),
+        None,
+        batch_size=4,
+        pin=False,
+    )
+    dspec = mod._DeviceDerivedSpec(
+        mod.DerivedSpec(
+            spec_raw=(),
+            spec_gap=(),
+            spec_pct=(),
+            spec_fgap=(),
+            spec_fmax_gap=(),
+            spec_fmean=(),
+            prior_raw=(),
+            prior_gap=(),
+            prior_pct=(),
+            prior_fgap=(),
+            prior_fmax_gap=(),
+            idx_n_cands=-1,
+            idx_log1p_n_cands=-1,
+            idx_n_formulas=-1,
+            idx_log1p_n_formulas=-1,
+            idx_formula_isomers=-1,
+            idx_log1p_formula_isomers=-1,
+            idx_formula_share=-1,
+            idx_formula_lit=-1,
+            idx_lit_raw=-1,
+            idx_formula_np=-1,
+            idx_np_in_prior=(),
+            idx_np_clear_num=(),
+            idx_np_clear_cat=(),
+        ),
+        torch.device("cpu"),
+    )
+    eng_spec = torch.zeros((0, n_spec), dtype=torch.float32)
+    eng_raw = torch.zeros((0, 0), dtype=torch.float32)
+    return mod, xs, xp, starts, ends, n_rows, n_bags, is_true, loader, dspec, eng_spec, eng_raw
+
+
+def test_reusable_compiled_slot_reset_and_independent_folds() -> None:
+    mod, xs, xp, _, _, _, _, _, loader, dspec, eng_spec, eng_raw = _make_tiny_training_fixture(131)
+    cfg = SetRankConfig(
+        d_model=16,
+        d_embed=4,
+        n_bins=6,
+        n_heads=2,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=2,
+        top_k=6,
+        k_ens=2,
+        d_prior=8,
+        dropout=0.0,
+        prior_dropout=0.0,
+        prior_col_dropout=0.0,
+        engine_dropout=0.0,
+        rival_keep_min=1.0,
+        withhold_prob=0.0,
+        non_np_share=0.0,
+        use_tanimoto=False,
+        lr=5e-3,
+    )
+    prep_s1 = FeaturePreprocessor(n_bins=cfg.n_bins).fit(xs)
+    prep_p1 = FeaturePreprocessor(n_bins=cfg.n_bins).fit(xp)
+    prep_s2 = FeaturePreprocessor(n_bins=cfg.n_bins).fit(xs * 2.5 + 1.0)
+    prep_p2 = FeaturePreprocessor(n_bins=cfg.n_bins).fit(xp * 3.0 - 0.5)
+
+    slot: list[tuple[FactorizedTabMSetRanker, nn.Module]] = []
+    ema1, _, _, _ = mod._train_model(
+        4, 3, 0, (0,), (0,), cfg, prep_s1, prep_p1, loader, dspec, eng_spec, eng_raw,
+        torch.device("cpu"), False, False, epochs=2, seed=1001, compiled_slot=slot,
+    )
+    assert len(slot) == 1
+    model_obj_1 = slot[0][0]
+    n_params_1 = sum(p.numel() for p in model_obj_1.parameters())
+
+    ema2_reused, _, _, _ = mod._train_model(
+        4, 3, 0, (0,), (0,), cfg, prep_s2, prep_p2, loader, dspec, eng_spec, eng_raw,
+        torch.device("cpu"), False, False, epochs=2, seed=2002, compiled_slot=slot,
+    )
+    assert len(slot) == 1
+    assert slot[0][0] is model_obj_1
+    assert sum(p.numel() for p in slot[0][0].parameters()) == n_params_1
+    assert torch.allclose(slot[0][0].spec_encoder.med, torch.from_numpy(prep_s2.med), atol=1e-6)
+    assert torch.allclose(slot[0][0].prior_tower.med, torch.from_numpy(prep_p2.med), atol=1e-6)
+
+    ema2_fresh, _, _, _ = mod._train_model(
+        4, 3, 0, (0,), (0,), cfg, prep_s2, prep_p2, loader, dspec, eng_spec, eng_raw,
+        torch.device("cpu"), False, False, epochs=2, seed=2002, compiled_slot=None,
+    )
+    for (k_a, v_a), (k_b, v_b) in zip(
+        ema2_reused.state_dict().items(), ema2_fresh.state_dict().items(), strict=True
+    ):
+        assert k_a == k_b
+        assert torch.allclose(v_a, v_b, atol=1e-6), k_a
+    assert not torch.allclose(ema1.unary_head.weight, ema2_reused.unary_head.weight)
+
+
+def test_residual_prior_zero_spec_grad_leak_and_training() -> None:
+    mod, xs, xp, _, _, _, _, _, loader, dspec, eng_spec, eng_raw = _make_tiny_training_fixture(137)
+    assert SetRankConfig().residual_prior is False
+    parsed_def = mod.build_parser().parse_args(["--panel", "p.parquet", "--schema", "s.json", "--out-dir", "o"])
+    assert parsed_def.residual_prior is False
+    assert parsed_def.patience == 6
+    parsed_rp = mod.build_parser().parse_args(
+        ["--panel", "p.parquet", "--schema", "s.json", "--out-dir", "o", "--residual-prior", "--patience", "4"]
+    )
+    assert parsed_rp.residual_prior is True
+    assert parsed_rp.patience == 4
+
+    cfg = SetRankConfig(
+        d_model=16,
+        d_embed=4,
+        n_bins=6,
+        n_heads=2,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=2,
+        top_k=6,
+        k_ens=2,
+        d_prior=8,
+        dropout=0.0,
+        prior_dropout=0.0,
+        prior_col_dropout=0.0,
+        engine_dropout=0.0,
+        rival_keep_min=1.0,
+        withhold_prob=0.0,
+        non_np_share=0.0,
+        use_tanimoto=False,
+        residual_prior=True,
+        lr=5e-3,
+    )
+    torch.manual_seed(137)
+    model = FactorizedTabMSetRanker(n_spec=4, n_prior=3, n_engines=0, monotone_prior_idx=(0,), cfg=cfg)
+    batch = loader[0]
+    m_s = ~batch.valid.unsqueeze(-1)
+    m_p = ~batch.valid.unsqueeze(-1)
+    out = model(
+        batch.x_spec,
+        m_s,
+        batch.x_prior,
+        m_p,
+        batch.valid,
+        batch.formula_id,
+        key_id=batch.key_id,
+        f_max=batch.f_max,
+    )
+    out["spec_logits"].retain_grad()
+    out["prior_logits"].retain_grad()
+    out["null_logit"].retain_grad()
+
+    loss_prior = mod._compute_prior_loss(
+        out, batch.valid, batch.key_id, batch.is_true, cfg, k_max=int(batch.x_spec.shape[1])
+    )
+    assert torch.isfinite(loss_prior)
+    model.zero_grad(set_to_none=True)
+    loss_prior.backward()
+
+    assert out["spec_logits"].grad is None
+    assert out["null_logit"].grad is None
+    assert out["prior_logits"].grad is not None
+    assert float(out["prior_logits"].grad.abs().max().item()) > 0.0
+    for name, p in model.named_parameters():
+        if name.startswith("prior_tower."):
+            assert p.grad is not None and torch.isfinite(p.grad).all(), name
+        else:
+            assert p.grad is None, name
+
+    prep_s = FeaturePreprocessor(n_bins=cfg.n_bins).fit(xs)
+    prep_p = FeaturePreprocessor(n_bins=cfg.n_bins).fit(xp)
+    ema_rp, _, _, _ = mod._train_model(
+        4, 3, 0, (0,), (0,), cfg, prep_s, prep_p, loader, dspec, eng_spec, eng_raw,
+        torch.device("cpu"), False, False, epochs=3, seed=139,
+    )
+    for name, p in ema_rp.named_parameters():
+        assert torch.isfinite(p).all(), name
+
+
+def test_inner_early_stopping_patience_triggers_on_plateau(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod, xs, xp, starts, ends, n_rows, n_bags, _, loader, dspec, eng_spec, eng_raw = _make_tiny_training_fixture(149)
+    cfg = SetRankConfig(
+        d_model=16,
+        d_embed=4,
+        n_bins=6,
+        n_heads=2,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=2,
+        top_k=6,
+        k_ens=2,
+        d_prior=8,
+        dropout=0.0,
+        prior_dropout=0.0,
+        prior_col_dropout=0.0,
+        engine_dropout=0.0,
+        rival_keep_min=1.0,
+        withhold_prob=0.0,
+        non_np_share=0.0,
+        use_tanimoto=False,
+        lr=5e-3,
+    )
+    prep_s = FeaturePreprocessor(n_bins=cfg.n_bins).fit(xs)
+    prep_p = FeaturePreprocessor(n_bins=cfg.n_bins).fit(xp)
+
+    rr_seq = [0.40, 0.55, 0.65, 0.65, 0.60, 0.64, 0.50, 0.50, 0.50, 0.50]
+    calls = {"n": 0}
+
+    def _fake_eval_rr(_model, _batches, _device, _use_bf16) -> float:
+        idx = min(calls["n"], len(rr_seq) - 1)
+        calls["n"] += 1
+        return rr_seq[idx]
+
+    monkeypatch.setattr(mod, "_eval_subset_rr_gpu", _fake_eval_rr)
+    _, hist, best_ep, best_pair = mod._train_model(
+        4, 3, 0, (0,), (0,), cfg, prep_s, prep_p, loader, dspec, eng_spec, eng_raw,
+        torch.device("cpu"), False, False, epochs=10, seed=151,
+        val_batches=loader, starts=starts, ends=ends, n_rows=n_rows, n_bags=n_bags, patience=3,
+    )
+    assert best_ep == 3
+    assert len(hist) == 6
+    assert list(hist.keys()) == [1, 2, 3, 4, 5, 6]
+    assert best_pair is not None
+    assert best_pair[0].shape == (n_rows,) and best_pair[1].shape == (n_bags,)
+    assert np.isfinite(best_pair[0]).all() and np.isfinite(best_pair[1]).all()
+
+    calls["n"] = 0
+    _, hist_min, best_ep_min, _ = mod._train_model(
+        4, 3, 0, (0,), (0,), cfg, prep_s, prep_p, loader, dspec, eng_spec, eng_raw,
+        torch.device("cpu"), False, False, epochs=10, seed=151,
+        val_batches=loader, patience=1,
+    )
+    assert len(hist_min) == 4
+    assert best_ep_min == 3
+
+    calls["n"] = 0
+    _, hist_off, _, _ = mod._train_model(
+        4, 3, 0, (0,), (0,), cfg, prep_s, prep_p, loader, dspec, eng_spec, eng_raw,
+        torch.device("cpu"), False, False, epochs=7, seed=151,
+        val_batches=loader, patience=0,
+    )
+    assert len(hist_off) == 7
+
+
+def test_prior_tower_bf16_autocast_and_selective_recompute() -> None:
+    torch.manual_seed(163)
+    rng = np.random.default_rng(163)
+    pp = FeaturePreprocessor(n_bins=8).fit(rng.normal(size=(80, 5)))
+    tower = PriorTower(
+        n_prior=5,
+        n_bins=8,
+        d_prior=16,
+        dropout=0.1,
+        monotone_prior_idx=(0, 1),
+        monotone_all_idx=(0, 1, 2),
+        k_ens=4,
+        d_embed=4,
+        col_dropout=0.15,
+        preprocessor=pp,
+    )
+    x = torch.randn(3, 10, 5)
+    m = torch.rand(3, 10, 5) < 0.1
+    valid = torch.ones(3, 10, dtype=torch.bool)
+    delta = torch.rand(3, 10) * 1.5
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        y = tower(x, m)
+        pen = tower.monotonicity_penalty(x, m, valid, y, 0, delta)
+    assert y.dtype == torch.float32 and torch.isfinite(y).all()
+    assert pen.dtype == torch.float32 and torch.isfinite(pen)
+    (y.square().mean() + pen).backward()
+    for name, p in tower.named_parameters():
+        assert p.grad is not None and torch.isfinite(p.grad).all(), name
+
+    mod = _load_train_setrank_module()
+    schema = lgb_baseline.FeatureSchema(
+        spectral_cols=("s1",),
+        prior_cols=("p1",),
+        shape_cols=(),
+        np_clear_cols=(),
+        categorical_cols=(),
+        bag_col="bag",
+        formula_col="formula",
+        truth_col="is_true",
+        key_col="metric_key",
+    )
+    spec_cols = ["s1", "s1_gap", "s1_pct"]
+    prior_cols = ["p1", "p1_gap", "p1_pct"]
+    dspec = mod._DeviceDerivedSpec(mod._build_derived_spec(spec_cols, prior_cols, schema), torch.device("cpu"))
+    xs = torch.randn(2, 4, 3)
+    xp = torch.randn(2, 4, 3)
+    val = torch.ones(2, 4, dtype=torch.bool)
+    fid = torch.zeros(2, 4, dtype=torch.long)
+    xs_out, xp_out = mod._recompute_derived_gpu(
+        xs, xp, val, fid, None, dspec, recompute_spec=False, recompute_prior=True, f_max=1
+    )
+    assert xs_out is xs
+    assert xp_out is not xp
+    assert torch.allclose(xp_out[:, :, 1], xp[:, :, 0] - xp[:, :, 0].max(dim=1, keepdim=True).values, atol=1e-6)
