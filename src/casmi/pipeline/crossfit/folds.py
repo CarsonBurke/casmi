@@ -277,6 +277,42 @@ def load() -> pl.DataFrame:
     return pl.read_parquet(OUT / "folds.parquet")
 
 
+@njit(cache=True, parallel=True)
+def _nearest(bits, count, fold, buffer, outside, fitted):
+    n = len(bits)
+    for i in prange(n):
+        ci, own = count[i], fold[i]
+        best, best_fit = 0.0, 0.0
+        for j in range(n):
+            if fold[j] == own:
+                continue
+            cj = count[j]
+            clear = (buffer[j] >> own) & 1 == 0
+            bound = min(ci, cj) / max(ci, cj, 1)
+            if bound <= best_fit and (bound <= best or not clear):
+                continue
+            both = 0
+            for w in range(bits.shape[1]):
+                both += _pop(bits[i, w] & bits[j, w])
+            t = both / max(ci + cj - both, 1)
+            best = max(best, t)
+            if clear:
+                best_fit = max(best_fit, t)
+        outside[i], fitted[i] = best, best_fit
+
+
+def nearest() -> pl.DataFrame:
+    path = OUT / "nearest.parquet"
+    if not path.exists():
+        table = load().sort("mol_id")
+        bits = relations()["bits"]
+        count = np.bitwise_count(bits).sum(axis=1).astype(np.int64)
+        outside, fitted = np.zeros(len(bits)), np.zeros(len(bits))
+        _nearest(bits, count, table["fold"].to_numpy().astype(np.int64), table["buffer"].to_numpy().astype(np.int64), outside, fitted)
+        pl.DataFrame({"mol_id": table["mol_id"], "nearest_outside_fold": outside, "nearest_in_fit": fitted}).write_parquet(path)
+    return pl.read_parquet(path)
+
+
 if __name__ == "__main__":
     import os
 

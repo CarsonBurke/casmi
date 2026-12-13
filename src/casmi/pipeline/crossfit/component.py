@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 
-from casmi.pipeline.crossfit import folds, judge, roster
 from casmi.core.metric import MAX_RANK
+from casmi.pipeline.crossfit import folds, judge, roster
 
 ROLES = ("retrieval", "generation", "forward", "inverse", "ranking", "end_to_end")
 EXPOSURE = ("trained", "relative", "unseen")
@@ -94,4 +94,51 @@ def transfer_mask(table: pl.DataFrame, fit: np.ndarray, cell: str = "present|np|
     drop = t.filter((pl.col("domain") == cell.split("|")[2]) & (pl.col("cell").str.split("|").list.get(1) == kind))["mol_id"].to_numpy()
     out = fit.copy()
     out[drop] = False
+    return out
+
+
+SIMILARITY_BINS = (0.0, 0.4, 0.55, 0.65, 0.8, 1.0001)
+
+
+def issued_scores(table: pl.DataFrame, bags: np.ndarray, keys: list[list[str]], budget: int = MAX_RANK) -> Scores:
+    truth = table["key"].to_numpy()[bags]
+    better = np.zeros(len(bags), np.int64)
+    listed = np.zeros(len(bags), bool)
+    size = np.zeros(len(bags), np.int64)
+    for i, (own, answers) in enumerate(zip(truth.tolist(), keys, strict=True)):
+        distinct = list(dict.fromkeys(answers))[:budget]
+        size[i] = len(distinct)
+        if own in distinct:
+            listed[i], better[i] = True, distinct.index(own)
+    return Scores(bags, listed, better, np.zeros(len(bags), np.int64), size)
+
+
+def judge_issued(component: Component, fold: int, bags: np.ndarray, keys: list[list[str]], reference: np.ndarray | None = None,
+                 table: pl.DataFrame | None = None, draws: int = 2048) -> dict:
+    table = roster.load() if table is None else table
+    bags = np.asarray(bags, np.int64)
+    assert len(np.unique(bags)) == len(bags) == len(keys)
+    assert (table["fold"].to_numpy()[bags] == fold).all(), "bags outside the judged fold"
+    assert not table["store_dropped"].to_numpy()[bags].any()
+    s = issued_scores(table, bags, keys)
+    out = report(component, s, table, draws)
+    out["fold"] = fold
+    t = table.with_columns(roster.cell(table))[bags]
+    rr = judge.rr_of(s.better, s.tied, s.listed)
+    near = folds.nearest().sort("mol_id")
+    mol = t["mol_id"].to_numpy()
+    cells, clusters = t["cell"].to_numpy(), t["cluster"].to_numpy()
+    out["by_nearest_training_molecule"] = {}
+    for name in ("nearest_outside_fold", "nearest_in_fit"):
+        value = near[name].to_numpy()[mol]
+        curve = {}
+        for lo, hi in zip(SIMILARITY_BINS[:-1], SIMILARITY_BINS[1:], strict=True):
+            mask = (value >= lo) & (value < hi)
+            if mask.any():
+                got = judge.headline(clusters[mask], cells[mask], {"rr": rr[mask]}, {}, draws=draws)["cells"]
+                curve[f"{lo:.2f}-{min(hi, 1):.2f}"] = {c: {"bags": v["bags"], "rr": v["rr"]["rr"]} for c, v in got.items()}
+        out["by_nearest_training_molecule"][name] = curve
+    if reference is not None:
+        via = np.asarray(reference, bool)
+        out["reference_rows"] = {"share_of_bags": float(via.mean()), "rr_from_reference_rows": float((rr * via).mean()), "rr_without_them": float((rr * ~via).mean())}
     return out

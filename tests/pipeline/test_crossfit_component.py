@@ -41,3 +41,11 @@ def test_role_metrics_separate_reach_from_rank():
     assert component.metrics("end_to_end", s)["ceiling"].tolist() == [1, 0, 1, 0]
     retrieval = component.metrics("retrieval", s)
     assert retrieval["reach"].tolist() == [1, 1, 1, 0] and retrieval["reach_at_budget"].tolist() == [1, 0, 1, 0]
+
+
+def test_issued_keys_score_first_distinct_occurrence_within_budget():
+    table = pl.DataFrame({"key": ["A", "B", "C", "D"]})
+    keys = [["A", "X"], ["X", "X", "B"], ["X"], [f"K{i}" for i in range(25)] + ["D"]]
+    s = component.issued_scores(table, np.arange(4), keys)
+    assert s.listed.tolist() == [True, True, False, False]
+    assert s.better.tolist() == [0, 1, 0, 0] and s.size.tolist() == [2, 2, 1, 25]
