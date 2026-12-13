@@ -1955,6 +1955,9 @@ def _calibrate_fusion_head(
             total_loss = torch.zeros((), device=device, dtype=torch.float32)
             total_bags = 0
             for spec_l, prior_l, val_b, fid_b, kid_b, true_b, c3_b, f_max_b in cached:
+                n_listed = int((val_b.bool() & true_b.bool()).any(dim=1).sum().item())
+                if n_listed == 0:
+                    continue
                 fused = fusion(spec_l, prior_l, val_b, fid_b, f_max=f_max_b, is_c3=c3_b)
                 k_max = int(spec_l.shape[2])
                 l_mrr = truncated_lambdarank_mrr_loss(
@@ -1973,9 +1976,8 @@ def _calibrate_fusion_head(
                     label_smoothing=cfg.label_smoothing,
                     k_max=k_max,
                 )
-                bsz = int(spec_l.shape[0])
-                total_loss = total_loss + (l_mrr + 0.35 * l_ce) * float(bsz)
-                total_bags += bsz
+                total_loss = total_loss + (l_mrr + 0.35 * l_ce) * float(n_listed)
+                total_bags += n_listed
             loss = total_loss / float(max(total_bags, 1))
             if prox_weight > 0.0:
                 prox = torch.zeros((), device=device, dtype=torch.float32)
