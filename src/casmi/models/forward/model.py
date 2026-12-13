@@ -9,6 +9,7 @@ from torch import nn
 
 from casmi.core.chem import ELEMENTS
 from casmi.core.data.domains import DOMAINS
+from casmi.core.spectra import LIBS, MAX_CE_VALUES
 from casmi.models.forward.cascade import (
     ION_MODES,
     CascadeContext,
@@ -22,18 +23,20 @@ from casmi.models.forward.data import (
     MAX_SPD,
     N_BOND_CODES,
     N_PEAK_FEATURES,
-    N_SPD_CODES,
     SPD_MASKED,
     SPD_SELF,
 )
 from casmi.models.forward.fragset import FragmentContext, FragmentSetBlock, atom_counts, runs
 from casmi.models.forward.likelihood import mixture_likelihood, scatter_lse  # noqa: F401  (re-exported)
 from casmi.models.forward.pooling import fragment_attention
-from casmi.models.forward.reductions import check_pair_lse_backend, dense_segment_lse, require_segment_inference
+from casmi.models.forward.reductions import (
+    check_pair_lse_backend,
+    dense_segment_lse,
+    require_segment_inference,
+)
 from casmi.models.kernels.frag_mlp import fragment_mlp
 from casmi.models.kernels.frag_pool import fragment_pool
 from casmi.models.kernels.gather import gather, segment_pool
-from casmi.core.spectra import LIBS, MAX_CE_VALUES
 from casmi.nn.transformer import AttnRes, TransformerBlock
 
 ATOM_VOCAB = (len(ELEMENTS), 7, 5, 5, 2, 4, 10, 5, 7)
@@ -213,15 +216,13 @@ class MoleculeEncoder(nn.Module):
         self.heads = h
 
     def attention_bias(self, pair_code: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-        rows, L, _ = pair_code.shape
         spd, bond = pair_code // N_BOND_CODES, pair_code % N_BOND_CODES
         zero = self.virtual_bias.new_zeros(1, self.heads)
-        table = torch.cat([self.spd_bias.weight, self.virtual_bias, zero, self.bond_bias.weight, zero])
-        codes = torch.arange(N_SPD_CODES + N_BOND_CODES, device=pair_code.device)[:, None, None]
+        spd_table = torch.cat([self.spd_bias.weight, self.virtual_bias, zero]).to(dtype)
+        bond_table = torch.cat([self.bond_bias.weight, zero]).to(dtype)
         masked = spd == SPD_MASKED
         spd = torch.where(masked, SPD_SELF, spd)
-        onehot = ((spd[:, None] == codes) | (bond[:, None] + N_SPD_CODES == codes)).to(dtype)
-        bias = torch.bmm(table.T.to(dtype).expand(rows, -1, -1), onehot.flatten(2)).view(rows, self.heads, L, L)
+        bias = (F.embedding(spd, spd_table) + F.embedding(bond, bond_table)).permute(0, 3, 1, 2)
         return bias.masked_fill(masked[:, None], -torch.inf)
 
     def forward(self, tok_feat: torch.Tensor, tok_kind: torch.Tensor, pair_code: torch.Tensor, mol_tok: torch.Tensor,

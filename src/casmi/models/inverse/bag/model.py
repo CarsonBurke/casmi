@@ -48,6 +48,7 @@ class BagConfig:
     graph_heads: int = 8
     cross_layers: int = 2
     cross_heads: int = 8
+    cross_tokens: int = 129
     fragment_cuts: int = 2
     bits: bool = True
     formula: bool = True
@@ -225,7 +226,7 @@ class BagModel(nn.Module):
                 terms["bit"] = scale * (logits.to(bits.dtype) @ bits.T).float() * norm[None]
             else:
                 terms["bit"] = scale * torch.einsum("ub,ucb->uc", logits.to(bits.dtype), bits).float() * norm
-        if self.cfg.formula:
+        if self.cfg.formula and formula is not None:
             f = formula[None] if shared else formula
             terms["formula"] = self.formula_weight * self.formula.loglik(u["formula"][:, None], f)
             p = ppm.float()
@@ -243,7 +244,15 @@ class BagModel(nn.Module):
         Lq = queries.shape[1]
         x_valid = torch.arange(Lq, device=q.device) < v["x_len"].long()[pair_unit][:, None]
         atoms = fragment_atoms(v["x_fmask"]) if self.cfg.fragment_cuts else None
-        return self.cross(queries, x_valid, states[pair_mol], valid[pair_mol], atoms)
+        st = states[pair_mol]
+        va = valid[pair_mol]
+        kt = self.cfg.cross_tokens
+        if self.training and kt < st.shape[1]:
+            st = st[:, :kt]
+            va = va[:, :kt]
+            if atoms is not None:
+                atoms = atoms[:, :, : kt - 1]
+        return self.cross(queries, x_valid, st, va, atoms)
 
 
 def unpack_bits(words: torch.Tensor) -> torch.Tensor:

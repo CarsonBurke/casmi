@@ -62,6 +62,7 @@ def build(held: int, threads: int) -> dict:
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     mols = Molecules()
+    mols._pool = ThreadPoolExecutor(max(threads, 4))
     n = len(ids)
     fp_len = np.zeros(n, np.int64)
     g_len = np.zeros(n, np.int64)
