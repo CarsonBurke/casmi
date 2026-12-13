@@ -23,6 +23,8 @@ from casmi.pipeline.crossfit.setrank import (
     HybridPLEEncoder,
     PeakCompetitionBlock,
     PriorTower,
+    QueryBitRivalBlock,
+    QueryBitUnaryBlock,
     SetRankConfig,
     _unpack_fp_bits,
     hybrid_mrr_ce_loss,
@@ -2769,3 +2771,692 @@ def test_full_v6_model_c3_and_torch_compile_zero_graph_breaks() -> None:
     loss_comp.backward()
     for name, param in model.named_parameters():
         assert param.grad is not None and torch.isfinite(param.grad).all(), name
+
+
+def test_unpack_fp_bits_big_endian_exact_parity() -> None:
+    rng = np.random.default_rng(307)
+    b, k = 3, 7
+    bits_np = (rng.random((b, k, 2048)) < 0.15).astype(np.uint8)
+    bits_np[0, 0, :] = 0
+    bits_np[0, 0, [0, 1, 7, 8, 13, 255, 2040, 2047]] = 1
+    bits_np[0, 1, :] = 0
+    bits_np[0, 2, :] = 1
+
+    packed_u8 = np.packbits(bits_np, axis=-1, bitorder="big")
+    expected = np.unpackbits(packed_u8, axis=-1, bitorder="big").astype(np.float32)
+    assert np.array_equal(expected, bits_np.astype(np.float32))
+    assert packed_u8[0, 0, 0] == 0b11000001
+    assert packed_u8[0, 0, 1] == 0b10000100
+
+    unpacked_u8 = _unpack_fp_bits(torch.from_numpy(packed_u8.copy())).numpy()
+    assert np.array_equal(unpacked_u8, expected)
+
+    packed_i64 = torch.from_numpy(packed_u8.view(np.uint64).view(np.int64).copy())
+    unpacked_i64 = _unpack_fp_bits(packed_i64).numpy()
+    assert np.array_equal(unpacked_i64, expected)
+
+
+def test_setrank_v7_config_zero_init_identity_and_param_groups() -> None:
+    default_cfg = SetRankConfig()
+    assert default_cfg.use_query_bits is False
+    assert default_cfg.d_qbit == 48
+    assert default_cfg.spec_att_lo == 0.55
+    assert default_cfg.spec_att_hi == 0.85
+    assert default_cfg.spec_noise_std == 0.30
+    with pytest.raises(ValueError):
+        SetRankConfig(d_qbit=0)
+    with pytest.raises(ValueError):
+        SetRankConfig(spec_att_lo=0.9, spec_att_hi=0.8)
+    with pytest.raises(ValueError):
+        SetRankConfig(spec_att_hi=1.1)
+    with pytest.raises(ValueError):
+        SetRankConfig(spec_noise_std=-0.1)
+
+    torch.manual_seed(311)
+    rng = np.random.default_rng(311)
+    base_kwargs = dict(
+        d_model=32,
+        d_embed=4,
+        n_bins=8,
+        n_heads=4,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=4,
+        top_k=8,
+        k_ens=2,
+        d_prior=16,
+        dropout=0.0,
+        prior_dropout=0.0,
+        prior_col_dropout=0.0,
+        d_qbit=24,
+    )
+    cfg_off = SetRankConfig(use_query_bits=False, **base_kwargs)
+    cfg_on = SetRankConfig(use_query_bits=True, **base_kwargs)
+    m_off = FactorizedTabMSetRanker(n_spec=5, n_prior=4, n_engines=2, monotone_prior_idx=(0,), cfg=cfg_off)
+    m_on = FactorizedTabMSetRanker(n_spec=5, n_prior=4, n_engines=2, monotone_prior_idx=(0,), cfg=cfg_on)
+    assert m_off.query_bit_unary is None and m_off.query_bit_rival is None
+    assert m_on.query_bit_unary is not None and m_on.query_bit_rival is not None
+
+    with torch.no_grad():
+        nn.init.normal_(m_off.formula_head.weight, std=0.25)
+        nn.init.normal_(m_off.iso_head.weight, std=0.25)
+        nn.init.normal_(m_off.prior_tower.out_head.weight, std=0.25)
+    m_on.load_state_dict(m_off.state_dict(), strict=False)
+    m_off.eval()
+    m_on.eval()
+
+    b, n = 3, 12
+    x_spec = torch.randn(b, n, 5)
+    m_spec = torch.zeros(b, n, 5, dtype=torch.bool)
+    x_prior = torch.randn(b, n, 4)
+    m_prior = torch.zeros(b, n, 4, dtype=torch.bool)
+    valid = torch.ones(b, n, dtype=torch.bool)
+    valid[0, 9:] = False
+    formula_id = torch.randint(0, 4, (b, n))
+    key_id = torch.arange(n).unsqueeze(0).expand(b, n).clone()
+    raw_eng = torch.randn(b, n, 2)
+    eng_valid = torch.ones(b, n, 2, dtype=torch.bool)
+    _, fp_i64, fp_pop = _make_random_fps(rng, b, n)
+    fp_u8 = fp_i64.contiguous().view(torch.uint8)
+    query_z = torch.randn(b, 2048) * 3.0
+    query_z_valid = torch.tensor([True, False, True], dtype=torch.bool)
+
+    with torch.no_grad():
+        out_off = m_off(
+            x_spec, m_spec, x_prior, m_prior, valid, formula_id, raw_eng, eng_valid, key_id, fp_u8, fp_pop, f_max=4
+        )
+        out_on = m_on(
+            x_spec,
+            m_spec,
+            x_prior,
+            m_prior,
+            valid,
+            formula_id,
+            raw_eng,
+            eng_valid,
+            key_id,
+            fp_u8,
+            fp_pop,
+            f_max=4,
+            query_z_rank=query_z,
+            query_z_rank_valid=query_z_valid,
+        )
+
+    for key in ("logits", "spec_logits", "prior_logits", "null_logit", "null_logit_spec"):
+        assert torch.equal(out_off[key], out_on[key]), key
+
+    wd_by_id = {id(p): float(g["weight_decay"]) for g in m_on.parameter_groups() for p in g["params"]}
+    assert wd_by_id[id(m_on.query_bit_unary.net[0].weight)] == 0.0
+    assert wd_by_id[id(m_on.query_bit_unary.net[0].bias)] == 0.0
+    assert wd_by_id[id(m_on.query_bit_unary.net[1].weight)] == cfg_on.weight_decay
+    assert wd_by_id[id(m_on.query_bit_unary.net[1].bias)] == 0.0
+    assert wd_by_id[id(m_on.query_bit_unary.net[3].weight)] == cfg_on.weight_decay
+    assert wd_by_id[id(m_on.query_bit_unary.net[3].bias)] == 0.0
+    assert wd_by_id[id(m_on.query_bit_rival.log_rival_tau)] == 0.0
+    assert wd_by_id[id(m_on.query_bit_rival.net[0].weight)] == 0.0
+    assert wd_by_id[id(m_on.query_bit_rival.net[1].weight)] == cfg_on.weight_decay
+    assert wd_by_id[id(m_on.query_bit_rival.net[3].weight)] == cfg_on.weight_decay
+    assert wd_by_id[id(m_on.query_bit_rival.net[3].bias)] == 0.0
+
+
+def test_query_bit_blocks_invalid_mask_defeats_sigmoid_zero_trap() -> None:
+    torch.manual_seed(317)
+    rng = np.random.default_rng(317)
+    b, n = 3, 10
+    d_model = 24
+
+    unary = QueryBitUnaryBlock(d_model=d_model, d_qbit=16)
+    rival = QueryBitRivalBlock(d_model=d_model, d_qbit=16)
+    with torch.no_grad():
+        nn.init.normal_(unary.net[-1].weight, std=0.4)
+        nn.init.constant_(unary.net[-1].bias, 0.75)
+        nn.init.normal_(rival.net[-1].weight, std=0.4)
+        nn.init.constant_(rival.net[-1].bias, -0.5)
+
+    _, fp_i64, _ = _make_random_fps(rng, b, n)
+    fp_u8 = fp_i64.contiguous().view(torch.uint8)
+    valid = torch.ones(b, n, dtype=torch.bool)
+    valid[0, 8:] = False
+    query_z = torch.randn(b, 2048) * 2.5
+    query_z[1] = 0.0
+    query_z[2, :10] = float("nan")
+    query_z[2, 10:20] = float("inf")
+    z_valid = torch.tensor([True, False, False], dtype=torch.bool)
+
+    with torch.no_grad():
+        h_u, stats = unary(fp_u8, query_z, z_valid, valid, in_dtype=torch.float32)
+    assert torch.isfinite(h_u).all()
+    assert float(h_u[0, :8].abs().max().item()) > 1e-3
+    assert torch.all(h_u[0, 8:] == 0.0)
+    assert torch.all(h_u[1] == 0.0)
+    assert torch.all(h_u[2] == 0.0)
+
+    bits32 = _unpack_fp_bits(fp_u8, dtype=torch.float32)
+    inter = torch.bmm(bits32, bits32.transpose(1, 2))
+    fid = torch.tensor(
+        [
+            [0, 0, 0, 1, 1, 2, 3, 3, 0, 0],
+            [0, 0, 0, 1, 1, 1, 2, 2, 2, 2],
+            [0, 0, 1, 1, 2, 2, 3, 3, 4, 4],
+        ],
+        dtype=torch.long,
+    )
+    key_id = torch.arange(n).unsqueeze(0).expand(b, n).clone()
+    key_id[0, 7] = key_id[0, 6]
+    same_formula = (fid.unsqueeze(2) == fid.unsqueeze(1)) & valid.unsqueeze(2) & valid.unsqueeze(1)
+    same_key = (key_id.unsqueeze(2) == key_id.unsqueeze(1)) & valid.unsqueeze(2) & valid.unsqueeze(1)
+    u_f_k = torch.randn(b, n)
+
+    with torch.no_grad():
+        h_r = rival(
+            bits32,
+            inter,
+            stats[0],
+            stats[1],
+            stats[2],
+            stats[3],
+            stats[4],
+            query_z,
+            z_valid,
+            u_f_k,
+            valid,
+            same_formula,
+            same_key,
+            in_dtype=torch.float32,
+        )
+    assert torch.isfinite(h_r).all()
+    assert float(h_r[0, :5].abs().max().item()) > 1e-3
+    assert torch.all(h_r[0, 5] == 0.0)
+    assert torch.all(h_r[0, 6:8] == 0.0)
+    assert torch.all(h_r[0, 8:] == 0.0)
+    assert torch.all(h_r[1] == 0.0)
+    assert torch.all(h_r[2] == 0.0)
+
+    cfg = SetRankConfig(
+        d_model=24,
+        d_embed=4,
+        n_bins=8,
+        n_heads=4,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=2,
+        top_k=8,
+        k_ens=2,
+        d_prior=16,
+        dropout=0.0,
+        prior_dropout=0.0,
+        prior_col_dropout=0.0,
+        use_query_bits=True,
+        d_qbit=16,
+    )
+    model = FactorizedTabMSetRanker(n_spec=5, n_prior=4, n_engines=2, cfg=cfg)
+    assert model.query_bit_unary is not None and model.query_bit_rival is not None
+    with torch.no_grad():
+        nn.init.normal_(model.formula_head.weight, std=0.3)
+        nn.init.normal_(model.iso_head.weight, std=0.3)
+        nn.init.normal_(model.query_bit_unary.net[-1].weight, std=0.4)
+        nn.init.constant_(model.query_bit_unary.net[-1].bias, 0.5)
+        nn.init.normal_(model.query_bit_rival.net[-1].weight, std=0.4)
+        nn.init.constant_(model.query_bit_rival.net[-1].bias, -0.5)
+    model.eval()
+
+    x_spec = torch.randn(b, n, 5)
+    m_spec = torch.zeros(b, n, 5, dtype=torch.bool)
+    x_prior = torch.randn(b, n, 4)
+    m_prior = torch.zeros(b, n, 4, dtype=torch.bool)
+    raw_eng = torch.randn(b, n, 2)
+    eng_valid = torch.ones(b, n, 2, dtype=torch.bool)
+    fp_pop = bits32.sum(dim=-1).long()
+
+    with torch.no_grad():
+        out_none = model(
+            x_spec,
+            m_spec,
+            x_prior,
+            m_prior,
+            valid,
+            fid,
+            raw_eng,
+            eng_valid,
+            key_id,
+            fp_u8,
+            fp_pop,
+            f_max=5,
+            query_z_rank=None,
+        )
+        out_all_false = model(
+            x_spec,
+            m_spec,
+            x_prior,
+            m_prior,
+            valid,
+            fid,
+            raw_eng,
+            eng_valid,
+            key_id,
+            fp_u8,
+            fp_pop,
+            f_max=5,
+            query_z_rank=query_z,
+            query_z_rank_valid=torch.zeros(b, dtype=torch.bool),
+        )
+        out_mixed = model(
+            x_spec,
+            m_spec,
+            x_prior,
+            m_prior,
+            valid,
+            fid,
+            raw_eng,
+            eng_valid,
+            key_id,
+            fp_u8,
+            fp_pop,
+            f_max=5,
+            query_z_rank=query_z,
+            query_z_rank_valid=z_valid,
+        )
+
+    for key in ("logits", "spec_logits", "null_logit", "null_logit_spec"):
+        assert torch.equal(out_none[key], out_all_false[key]), key
+        assert torch.equal(out_none[key][1:], out_mixed[key][1:]), key
+    assert not torch.allclose(out_none["spec_logits"][0], out_mixed["spec_logits"][0], atol=1e-4)
+
+
+def test_query_bit_swapguard_non_leakage_and_reuse_parity() -> None:
+    torch.manual_seed(331)
+    rng = np.random.default_rng(331)
+    b, n = 4, 10
+    cfg = SetRankConfig(
+        d_model=24,
+        d_embed=4,
+        n_bins=8,
+        n_heads=4,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=2,
+        top_k=8,
+        k_ens=2,
+        d_prior=16,
+        dropout=0.0,
+        use_tanimoto=True,
+        use_query_bits=True,
+        d_qbit=16,
+    )
+    model = FactorizedTabMSetRanker(n_spec=5, n_prior=4, n_engines=2, cfg=cfg)
+    assert model.query_bit_unary is not None and model.query_bit_rival is not None
+    with torch.no_grad():
+        nn.init.normal_(model.formula_head.weight, std=0.3)
+        nn.init.normal_(model.iso_head.weight, std=0.3)
+        nn.init.normal_(model.query_bit_unary.net[-1].weight, std=0.4)
+        nn.init.normal_(model.query_bit_unary.net[-1].bias, std=0.2)
+        nn.init.normal_(model.query_bit_rival.net[-1].weight, std=0.4)
+        nn.init.normal_(model.query_bit_rival.net[-1].bias, std=0.2)
+    model.eval()
+
+    x_spec = torch.randn(b, n, 5)
+    m_spec = torch.zeros(b, n, 5, dtype=torch.bool)
+    valid = torch.ones(b, n, dtype=torch.bool)
+    fid = torch.tensor([[0, 0, 0, 1, 1, 1, 2, 2, 3, 3]] * b, dtype=torch.long)
+    key_id = torch.arange(n).unsqueeze(0).expand(b, n).clone()
+    raw_eng = torch.randn(b, n, 2)
+    eng_valid = torch.ones(b, n, 2, dtype=torch.bool)
+    _, fp_i64_a, fp_pop_a = _make_random_fps(rng, b, n, density=0.10)
+    _, fp_i64_b, fp_pop_b = _make_random_fps(rng, b, n, density=0.25)
+    fp_a = fp_i64_a.contiguous().view(torch.uint8)
+    fp_b = fp_i64_b.contiguous().view(torch.uint8)
+    derange = torch.tensor([1, 2, 3, 0], dtype=torch.long)
+    fp_spec = fp_a[derange]
+    query_z = torch.randn(b, 2048) * 2.0
+    z_valid = torch.ones(b, dtype=torch.bool)
+
+    cap_u: list[torch.Tensor] = []
+    cap_r: list[torch.Tensor] = []
+    h1 = model.query_bit_unary.register_forward_hook(lambda _m, _i, o: cap_u.append(o[0].detach().clone()))
+    h2 = model.query_bit_rival.register_forward_hook(lambda _m, _i, o: cap_r.append(o.detach().clone()))
+    try:
+        with torch.no_grad():
+            model.forward_spectral(
+                x_spec,
+                m_spec,
+                valid,
+                fid,
+                raw_eng=raw_eng,
+                eng_valid=eng_valid,
+                key_id=key_id,
+                fp_bits=fp_a,
+                fp_pop=fp_pop_a,
+                f_max=4,
+                query_z_rank=query_z,
+                query_z_rank_valid=z_valid,
+                fp_bits_spec=fp_spec,
+            )
+            model.forward_spectral(
+                x_spec,
+                m_spec,
+                valid,
+                fid,
+                raw_eng=raw_eng,
+                eng_valid=eng_valid,
+                key_id=key_id,
+                fp_bits=fp_b,
+                fp_pop=fp_pop_b,
+                f_max=4,
+                query_z_rank=query_z,
+                query_z_rank_valid=z_valid,
+                fp_bits_spec=fp_spec,
+            )
+    finally:
+        h1.remove()
+        h2.remove()
+
+    assert torch.equal(cap_u[0], cap_u[1])
+    assert torch.equal(cap_r[0], cap_r[1])
+
+    with torch.no_grad():
+        spec_reuse, uf_reuse, _ = model.forward_spectral(
+            x_spec,
+            m_spec,
+            valid,
+            fid,
+            raw_eng=raw_eng,
+            eng_valid=eng_valid,
+            key_id=key_id,
+            fp_bits=fp_a,
+            fp_pop=fp_pop_a,
+            f_max=4,
+            query_z_rank=query_z,
+            query_z_rank_valid=z_valid,
+            fp_bits_spec=None,
+        )
+        spec_explicit, uf_explicit, _ = model.forward_spectral(
+            x_spec,
+            m_spec,
+            valid,
+            fid,
+            raw_eng=raw_eng,
+            eng_valid=eng_valid,
+            key_id=key_id,
+            fp_bits=fp_a,
+            fp_pop=fp_pop_a,
+            f_max=4,
+            query_z_rank=query_z,
+            query_z_rank_valid=z_valid,
+            fp_bits_spec=fp_a,
+        )
+    assert torch.allclose(spec_reuse, spec_explicit, atol=1e-6)
+    assert torch.equal(uf_reuse, uf_explicit)
+
+
+def test_query_bit_gradients_and_edge_cases() -> None:
+    torch.manual_seed(337)
+    b, k = 3, 8
+    d_model = 24
+    unary = QueryBitUnaryBlock(d_model=d_model, d_qbit=16)
+    rival = QueryBitRivalBlock(d_model=d_model, d_qbit=16)
+    with torch.no_grad():
+        nn.init.normal_(unary.net[-1].weight, std=0.3)
+        nn.init.normal_(rival.net[-1].weight, std=0.3)
+
+    bits_np = np.zeros((b, k, 2048), dtype=np.uint8)
+    bits_np[0, 0, :32] = 1
+    bits_np[0, 0, 64:128] = 1
+    bits_np[0, 1, 32:64] = 1
+    bits_np[0, 1, 64:128] = 1
+    bits_np[0, 2, 16:48] = 1
+    bits_np[0, 2, 64:128] = 1
+    bits_np[0, 3, 64:128] = 1
+    bits_np[0, 4, 64:128] = 1
+    bits_np[1, :, :] = 0
+    bits_np[2, :4, 100:140] = 1
+
+    fp_u8 = torch.from_numpy(np.packbits(bits_np, axis=-1, bitorder="big"))
+    query_z = torch.zeros(b, 2048)
+    query_z[:, :32] = 4.0
+    query_z[:, 32:64] = -4.0
+    query_z[:, 64:128] = 1.5
+    query_z[1, :10] = float("nan")
+    query_z[1, 10:20] = 1e6
+    z_valid = torch.tensor([True, True, True], dtype=torch.bool)
+    valid = torch.ones(b, k, dtype=torch.bool)
+    valid[2] = False
+    fid = torch.tensor(
+        [
+            [0, 0, 0, 1, 1, 2, 3, 4],
+            [0, 0, 1, 1, 2, 2, 3, 3],
+            [0, 0, 1, 1, 2, 2, 3, 3],
+        ],
+        dtype=torch.long,
+    )
+    key_id = torch.arange(k).unsqueeze(0).expand(b, k).clone()
+    same_formula = (fid.unsqueeze(2) == fid.unsqueeze(1)) & valid.unsqueeze(2) & valid.unsqueeze(1)
+    same_key = (key_id.unsqueeze(2) == key_id.unsqueeze(1)) & valid.unsqueeze(2) & valid.unsqueeze(1)
+    u_f_k = torch.tensor(
+        [
+            [3.0, 2.0, -1.0, 1.5, 0.5, 0.0, -2.0, -3.0],
+            [1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 0.0, 0.0],
+            [0.0] * k,
+        ],
+        dtype=torch.float32,
+    )
+
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        h_u, stats = unary(fp_u8, query_z, z_valid, valid, in_dtype=torch.bfloat16)
+        bits32 = _unpack_fp_bits(fp_u8, dtype=torch.float32)
+        inter = torch.bmm(bits32, bits32.transpose(1, 2))
+        h_r = rival(
+            bits32,
+            inter,
+            stats[0],
+            stats[1],
+            stats[2],
+            stats[3],
+            stats[4],
+            query_z,
+            z_valid,
+            u_f_k,
+            valid,
+            same_formula,
+            same_key,
+            in_dtype=torch.bfloat16,
+        )
+
+    assert h_u.dtype == torch.bfloat16 and h_r.dtype == torch.bfloat16
+    assert torch.isfinite(h_u).all() and torch.isfinite(h_r).all()
+    assert torch.all(h_u[2] == 0.0) and torch.all(h_r[2] == 0.0)
+    assert not torch.allclose(h_u[0, 0].float(), h_u[0, 1].float(), atol=1e-3)
+    assert not torch.allclose(h_r[0, 0].float(), h_r[0, 1].float(), atol=1e-3)
+
+    loss = h_u.float().square().mean() + h_r.float().square().mean()
+    loss.backward()
+    for name, p in list(unary.named_parameters()) + list(rival.named_parameters()):
+        assert p.grad is not None, name
+        assert torch.isfinite(p.grad).all(), name
+        assert float(p.grad.abs().max().item()) > 0.0, name
+
+
+def test_full_v7_model_torch_compile_zero_graph_breaks_and_dynamic() -> None:
+    torch.manual_seed(347)
+    rng = np.random.default_rng(347)
+    f_max = 4
+    cfg = SetRankConfig(
+        d_model=32,
+        d_embed=4,
+        n_bins=8,
+        n_heads=4,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=4,
+        top_k=8,
+        k_ens=2,
+        d_prior=16,
+        dropout=0.0,
+        prior_dropout=0.0,
+        prior_col_dropout=0.0,
+        use_tanimoto=True,
+        use_substructure_consensus=True,
+        use_prior_set_context=True,
+        use_bayesian_fusion=True,
+        use_query_bits=True,
+        d_qbit=16,
+        use_peaks=True,
+        n_peak_channels=4,
+        n_ref_peak_channels=4,
+        n_bag_peak_feats=12,
+        d_peak=16,
+        n_peak_heads=4,
+        loss_mode="hybrid_mrr",
+    )
+    model = FactorizedTabMSetRanker(
+        n_spec=5,
+        n_prior=4,
+        n_engines=2,
+        monotone_prior_idx=(0, 1),
+        monotone_all_idx=(0, 1, 2),
+        cfg=cfg,
+    )
+
+    def _make_batch(b: int, n: int, p: int):
+        xs = torch.randn(b, n, 5)
+        ms = torch.zeros(b, n, 5, dtype=torch.bool)
+        xp = torch.randn(b, n, 4)
+        mp = torch.zeros(b, n, 4, dtype=torch.bool)
+        val = torch.ones(b, n, dtype=torch.bool)
+        val[0, n - 2 :] = False
+        fid = torch.randint(0, f_max, (b, n))
+        kid = torch.arange(n).unsqueeze(0).expand(b, n).clone()
+        tr = torch.zeros(b, n, dtype=torch.bool)
+        tr[0, 1] = True
+        re = torch.randn(b, n, 2)
+        ev = torch.ones(b, n, 2, dtype=torch.bool)
+        _, fp_i64, pop = _make_random_fps(rng, b, n)
+        fp = fp_i64.contiguous().view(torch.uint8)
+        pc = torch.randn(b, n, p, 4)
+        pcv = torch.ones(b, n, dtype=torch.bool)
+        bpf = torch.randn(b, p, 12)
+        bpf[..., -2] = torch.rand(b, p)
+        bpf[..., -1] = 1.0
+        rpc = torch.rand(b, n, p, 4)
+        qz = torch.randn(b, 2048) * 2.0
+        qzv = torch.ones(b, dtype=torch.bool)
+        qzv[-1] = False
+        return (xs, ms, xp, mp, val, fid, re, ev, kid, fp, pop, pc, pcv, bpf, rpc, qz, qzv, tr)
+
+    def _step(xs, ms, xp, mp, val, fid, re, ev, kid, fp, pop, pc, pcv, bpf, rpc, qz, qzv, tr):
+        out = model(
+            xs,
+            ms,
+            xp,
+            mp,
+            val,
+            fid,
+            raw_eng=re,
+            eng_valid=ev,
+            key_id=kid,
+            fp_bits=fp,
+            fp_pop=pop,
+            f_max=f_max,
+            peak_cand=pc,
+            peak_cand_valid=pcv,
+            bag_peak_feat=bpf,
+            ref_peak_cand=rpc,
+            query_z_rank=qz,
+            query_z_rank_valid=qzv,
+        )
+        loss_joint = hybrid_mrr_ce_loss(
+            out["logits"],
+            out["null_logit"],
+            tr,
+            kid,
+            val,
+            mrr_weight=cfg.mrr_loss_weight,
+            ce_weight_present=cfg.ce_present_weight,
+            ce_weight_absent=cfg.ce_absent_weight,
+            tau=cfg.mrr_tau,
+            k_max=xs.shape[1],
+        )
+        loss_zp = hybrid_mrr_ce_loss(
+            out["spec_logits"],
+            out["null_logit_spec"],
+            tr,
+            kid,
+            val,
+            mrr_weight=cfg.mrr_loss_weight,
+            ce_weight_present=cfg.ce_present_weight,
+            ce_weight_absent=cfg.ce_absent_weight,
+            tau=cfg.mrr_tau,
+            k_max=xs.shape[1],
+        )
+        loss_prior = key_candidate_loss(out["prior_aux_logits"], val, kid, tr, k_max=xs.shape[1])
+        return loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
+
+    args1 = _make_batch(2, 10, 8)
+    args2 = _make_batch(3, 14, 8)
+
+    torch._dynamo.reset()
+    exp = torch._dynamo.explain(_step)(*args1)
+    assert exp.graph_break_count == 0, exp.break_reasons
+
+    compiled = torch.compile(_step, fullgraph=True, backend="aot_eager")
+    loss_eager = _step(*args1)
+    loss_comp = compiled(*args1)
+    assert torch.isfinite(loss_comp)
+    assert torch.allclose(loss_eager, loss_comp, atol=1e-5)
+    model.zero_grad(set_to_none=True)
+    loss_comp.backward()
+    for name, param in model.named_parameters():
+        assert param.grad is not None and torch.isfinite(param.grad).all(), name
+
+    torch._dynamo.reset()
+    compiled_dyn = torch.compile(_step, fullgraph=True, dynamic=True, backend="aot_eager")
+    loss_dyn1 = compiled_dyn(*args1)
+    loss_dyn2 = compiled_dyn(*args2)
+    assert torch.isfinite(loss_dyn1) and torch.isfinite(loss_dyn2)
+    assert torch.allclose(loss_dyn1, _step(*args1), atol=1e-5)
+    assert torch.allclose(loss_dyn2, _step(*args2), atol=1e-5)
+
+    def _step_swap(xs, ms, xp, mp, val, fid, re, ev, kid, fp, pop, fp_s, qz, qzv, tr):
+        out = model(
+            xs,
+            ms,
+            xp,
+            mp,
+            val,
+            fid,
+            raw_eng=re,
+            eng_valid=ev,
+            key_id=kid,
+            fp_bits=fp,
+            fp_pop=pop,
+            f_max=f_max,
+            query_z_rank=qz,
+            query_z_rank_valid=qzv,
+            fp_bits_spec=fp_s,
+        )
+        return key_listwise_loss(out["spec_logits"], out["null_logit_spec"], val, kid, tr, k_max=xs.shape[1])
+
+    fp_s = args1[9].flip(0)
+    swap_args = (
+        args1[0],
+        args1[1],
+        args1[2],
+        args1[3],
+        args1[4],
+        args1[5],
+        args1[6],
+        args1[7],
+        args1[8],
+        args1[9],
+        args1[10],
+        fp_s,
+        args1[15],
+        args1[16],
+        args1[17],
+    )
+    torch._dynamo.reset()
+    exp_swap = torch._dynamo.explain(_step_swap)(*swap_args)
+    assert exp_swap.graph_break_count == 0, exp_swap.break_reasons
+    comp_swap = torch.compile(_step_swap, fullgraph=True, dynamic=True, backend="aot_eager")
+    loss_sw = comp_swap(*swap_args)
+    assert torch.isfinite(loss_sw)
+    assert torch.allclose(loss_sw, _step_swap(*swap_args), atol=1e-5)

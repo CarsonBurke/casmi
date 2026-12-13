@@ -53,6 +53,11 @@ class SetRankConfig:
     n_bag_peak_feats: int = 12
     d_peak: int = 48
     n_peak_heads: int = 4
+    use_query_bits: bool = False
+    d_qbit: int = 48
+    spec_att_lo: float = 0.55
+    spec_att_hi: float = 0.85
+    spec_noise_std: float = 0.30
     loss_mode: str = "hybrid_mrr"
     mrr_loss_weight: float = 1.0
     ce_present_weight: float = 0.50
@@ -115,6 +120,12 @@ class SetRankConfig:
             raise ValueError("spec_asinh_clip must be positive")
         if self.c3_prior_col_idx < -1:
             raise ValueError("c3_prior_col_idx must be >= -1")
+        if self.d_qbit < 1:
+            raise ValueError("d_qbit must be positive")
+        if not (0.0 <= self.spec_att_lo <= self.spec_att_hi <= 1.0):
+            raise ValueError("spec_att_lo and spec_att_hi must satisfy 0 <= lo <= hi <= 1")
+        if self.spec_noise_std < 0.0:
+            raise ValueError("spec_noise_std must be non-negative")
 
 
 def _quantile_grid(n_bins: int) -> np.ndarray:
@@ -324,7 +335,7 @@ class HybridPLEEncoder(nn.Module):
         return (1.0 + gamma) * h + beta
 
 
-def _unpack_fp_bits(fp_bits: torch.Tensor) -> torch.Tensor:
+def _unpack_fp_bits(fp_bits: torch.Tensor, dtype: torch.dtype | None = None) -> torch.Tensor:
     if fp_bits.ndim != 3:
         raise ValueError(f"fp_bits must be 3D (B, K, W), got shape {tuple(fp_bits.shape)}")
     b, k = fp_bits.shape[:2]
@@ -334,10 +345,10 @@ def _unpack_fp_bits(fp_bits: torch.Tensor) -> torch.Tensor:
         u8 = fp_bits
     else:
         raise TypeError(f"fp_bits dtype must be int64, uint64, or uint8, got {fp_bits.dtype}")
-    mat_dtype = torch.float16 if fp_bits.is_cuda else torch.float32
+    mat_dtype = (torch.float16 if fp_bits.is_cuda else torch.float32) if dtype is None else dtype
     if k == 0:
         return torch.zeros((b, 0, u8.shape[-1] * 8), device=fp_bits.device, dtype=mat_dtype)
-    shifts = torch.arange(8, device=u8.device, dtype=torch.uint8)
+    shifts = 7 - torch.arange(8, device=u8.device, dtype=torch.uint8)
     bits_u8 = ((u8.unsqueeze(-1) >> shifts) & 1).reshape(b, k, -1)
     return bits_u8.to(mat_dtype)
 
@@ -345,12 +356,12 @@ def _unpack_fp_bits(fp_bits: torch.Tensor) -> torch.Tensor:
 def _pairwise_structural_from_bits(
     bits: torch.Tensor,
     fp_pop: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     b, k = bits.shape[:2]
     if k == 0:
         z = torch.zeros((b, 0, 0), device=bits.device, dtype=torch.float32)
         p = torch.zeros((b, 0), device=bits.device, dtype=torch.float32)
-        return z, z, z, p
+        return z, z, z, p, z
     with torch.autocast(device_type=bits.device.type, enabled=False):
         inter = torch.bmm(bits, bits.transpose(1, 2)).float()
         pop_raw = bits.float().sum(dim=-1) if fp_pop is None else fp_pop.float()
@@ -367,7 +378,7 @@ def _pairwise_structural_from_bits(
         tan = tan.masked_fill(eye, 0.0)
         cov_min = cov_min.masked_fill(eye, 0.0)
         cov_max = cov_max.masked_fill(eye, 0.0)
-        return tan, cov_min, cov_max, pop
+        return tan, cov_min, cov_max, pop, inter
 
 
 def pairwise_structural_gpu(
@@ -375,7 +386,7 @@ def pairwise_structural_gpu(
     fp_pop: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     bits = _unpack_fp_bits(fp_bits)
-    tan, cov_min, cov_max, _ = _pairwise_structural_from_bits(bits, fp_pop)
+    tan, cov_min, cov_max, _, _ = _pairwise_structural_from_bits(bits, fp_pop)
     return tan, cov_min, cov_max
 
 
@@ -1349,6 +1360,261 @@ class PeakCompetitionBlock(nn.Module):
         return out * cand_ok.unsqueeze(-1).to(out.dtype)
 
 
+class QueryBitUnaryBlock(nn.Module):
+    def __init__(self, d_model: int, d_qbit: int = 48) -> None:
+        super().__init__()
+        if d_model < 1 or d_qbit < 1:
+            raise ValueError("d_model and d_qbit must be positive")
+        self.d_model = d_model
+        self.d_qbit = d_qbit
+        self.net = nn.Sequential(
+            nn.LayerNorm(14),
+            nn.Linear(14, d_qbit),
+            nn.SiLU(),
+            nn.Linear(d_qbit, d_model),
+        )
+        nn.init.zeros_(self.net[-1].weight)
+        nn.init.zeros_(self.net[-1].bias)
+
+    def forward(
+        self,
+        fp_bits_eff: torch.Tensor,
+        query_z_rank: torch.Tensor,
+        query_z_rank_valid: torch.Tensor,
+        valid: torch.Tensor,
+        in_dtype: torch.dtype | None = None,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]:
+        b, n = fp_bits_eff.shape[:2]
+        target_dtype = self.net[-1].weight.dtype if in_dtype is None else in_dtype
+        if n == 0:
+            z_out = torch.zeros((b, 0, self.d_model), device=fp_bits_eff.device, dtype=target_dtype)
+            z_stat = torch.zeros((b, 0), device=fp_bits_eff.device, dtype=torch.float32)
+            return z_out, (z_stat, z_stat, z_stat, z_stat, z_stat)
+
+        with torch.autocast(device_type=fp_bits_eff.device.type, enabled=False):
+            z_ok = query_z_rank_valid.bool().unsqueeze(1)
+            valid_z = valid.bool() & z_ok
+            with torch.no_grad():
+                z_clean = torch.where(
+                    z_ok,
+                    torch.nan_to_num(query_z_rank.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(-10.0, 10.0),
+                    torch.zeros_like(query_z_rank, dtype=torch.float32),
+                )
+                bits32 = _unpack_fp_bits(fp_bits_eff, dtype=torch.float32)
+                pop = bits32.sum(dim=-1).clamp_min(1.0)
+                p_q = torch.sigmoid(z_clean)
+                w_pos = F.relu(z_clean)
+                w_neg = F.relu(-z_clean)
+                z_q = torch.stack([z_clean, w_pos, w_neg, p_q], dim=-1)
+                m_full, m_pos, abs_m_neg, m_prob = torch.bmm(bits32, z_q).unbind(dim=-1)
+
+                s_pos = w_pos.sum(dim=-1, keepdim=True)
+                sum_p = p_q.sum(dim=-1, keepdim=True)
+                p_sq = (p_q * p_q).sum(dim=-1, keepdim=True)
+
+                soft_tani = (m_prob / (pop + sum_p - m_prob).clamp_min(1.0)).clamp(0.0, 1.0)
+                prob_cos = (m_prob / (pop.sqrt() * p_sq.sqrt().clamp_min(1e-3))).clamp(0.0, 1.0)
+
+                vz_f = valid_z.float()
+                has_any = valid_z.any(dim=1, keepdim=True)
+                cnt = vz_f.sum(dim=1, keepdim=True).clamp_min(1.0)
+                neg_inf = torch.tensor(float("-inf"), device=fp_bits_eff.device, dtype=torch.float32)
+
+                bag_max_full_raw = torch.where(valid_z, m_full, neg_inf).max(dim=1, keepdim=True).values
+                bag_max_full = torch.where(has_any, bag_max_full_raw, torch.zeros_like(bag_max_full_raw))
+                bag_mean_full = (m_full * vz_f).sum(dim=1, keepdim=True) / cnt
+                bag_var_full = ((m_full - bag_mean_full).pow(2) * vz_f).sum(dim=1, keepdim=True) / cnt
+                bag_std_full = torch.where(has_any, bag_var_full.clamp_min(0.0).sqrt(), torch.zeros_like(bag_var_full))
+
+                bag_max_tani_raw = torch.where(valid_z, soft_tani, neg_inf).max(dim=1, keepdim=True).values
+                bag_max_tani = torch.where(has_any, bag_max_tani_raw, torch.zeros_like(bag_max_tani_raw))
+
+                bag_max_cos_raw = torch.where(valid_z, prob_cos, neg_inf).max(dim=1, keepdim=True).values
+                bag_max_cos = torch.where(has_any, bag_max_cos_raw, torch.zeros_like(bag_max_cos_raw))
+
+                nb_bag_gap = (m_full - bag_max_full).clamp(-200.0, 0.0) / 25.0
+                nb_bag_z = ((m_full - bag_mean_full) / (bag_std_full + 5.0)).clamp(-6.0, 6.0)
+                nb_per_bit = (m_full / pop).clamp(-10.0, 10.0) / 5.0
+                pos_per_bit = (m_pos / pop).clamp(0.0, 10.0) / 5.0
+                neg_per_bit = (abs_m_neg / pop).clamp(0.0, 10.0) / 5.0
+                pos_recall = (m_pos / (s_pos + 1.0)).clamp(0.0, 1.0)
+                soft_tani_bag_gap = (soft_tani - bag_max_tani).clamp(-1.0, 0.0) * 5.0
+                prob_cos_bag_gap = (prob_cos - bag_max_cos).clamp(-1.0, 0.0) * 5.0
+                pop_ratio = torch.log((pop + 1.0) / (sum_p + 1.0)).clamp(-3.0, 3.0) / 3.0
+                q_sum_p = (torch.log1p(sum_p) / 5.0).expand(b, n)
+                q_s_pos = (torch.log1p(s_pos) / 5.0).expand(b, n)
+                q_nb_std = (bag_std_full.clamp(0.0, 100.0) / 25.0).expand(b, n)
+
+                raw_feats = torch.stack(
+                    [
+                        nb_bag_gap,
+                        nb_bag_z,
+                        nb_per_bit,
+                        pos_per_bit,
+                        neg_per_bit,
+                        pos_recall,
+                        soft_tani,
+                        soft_tani_bag_gap,
+                        prob_cos,
+                        prob_cos_bag_gap,
+                        pop_ratio,
+                        q_sum_p,
+                        q_s_pos,
+                        q_nb_std,
+                    ],
+                    dim=-1,
+                )
+                raw_feats = torch.where(valid_z.unsqueeze(-1), raw_feats, torch.zeros_like(raw_feats))
+
+                m_full = torch.where(valid_z, m_full, torch.zeros_like(m_full))
+                m_pos = torch.where(valid_z, m_pos, torch.zeros_like(m_pos))
+                abs_m_neg = torch.where(valid_z, abs_m_neg, torch.zeros_like(abs_m_neg))
+                soft_tani = torch.where(valid_z, soft_tani, torch.zeros_like(soft_tani))
+
+        out = self.net(raw_feats.to(target_dtype)).to(target_dtype)
+        out = torch.where(valid_z.unsqueeze(-1), out, torch.zeros_like(out))
+        return out, (m_full, m_pos, abs_m_neg, soft_tani, pop)
+
+
+class QueryBitRivalBlock(nn.Module):
+    def __init__(self, d_model: int, d_qbit: int = 48) -> None:
+        super().__init__()
+        if d_model < 1 or d_qbit < 1:
+            raise ValueError("d_model and d_qbit must be positive")
+        self.d_model = d_model
+        self.d_qbit = d_qbit
+        self.log_rival_tau = nn.Parameter(torch.tensor(0.0))
+        self.net = nn.Sequential(
+            nn.LayerNorm(9),
+            nn.Linear(9, d_qbit),
+            nn.SiLU(),
+            nn.Linear(d_qbit, d_model),
+        )
+        nn.init.zeros_(self.net[-1].weight)
+        nn.init.zeros_(self.net[-1].bias)
+
+    def forward(
+        self,
+        bits_k_spec: torch.Tensor,
+        inter_k_spec: torch.Tensor,
+        m_full_k: torch.Tensor,
+        m_pos_k: torch.Tensor,
+        abs_m_neg_k: torch.Tensor,
+        soft_tani_k: torch.Tensor,
+        pop_k: torch.Tensor,
+        query_z_rank: torch.Tensor,
+        query_z_rank_valid: torch.Tensor,
+        u_f_k: torch.Tensor,
+        valid_k: torch.Tensor,
+        same_formula_k: torch.Tensor,
+        same_key_k: torch.Tensor,
+        in_dtype: torch.dtype | None = None,
+    ) -> torch.Tensor:
+        b, k = bits_k_spec.shape[:2]
+        target_dtype = self.net[-1].weight.dtype if in_dtype is None else in_dtype
+        if k == 0:
+            return torch.zeros((b, 0, self.d_model), device=bits_k_spec.device, dtype=target_dtype)
+
+        with torch.autocast(device_type=bits_k_spec.device.type, enabled=False):
+            val_b = valid_k.bool()
+            z_ok = query_z_rank_valid.bool().unsqueeze(1)
+            eye_k = torch.eye(k, device=bits_k_spec.device, dtype=torch.bool).unsqueeze(0)
+            wf_loo_m = same_formula_k.bool() & (~same_key_k.bool()) & (~eye_k) & val_b.unsqueeze(1) & val_b.unsqueeze(2)
+            has_wf_rival = wf_loo_m.any(dim=-1)
+            active = val_b & has_wf_rival & z_ok
+
+            u_det = torch.nan_to_num(u_f_k.detach().float(), nan=0.0, posinf=0.0, neginf=0.0)
+            u_row = u_det.unsqueeze(1).expand(b, k, k)
+            u_wf_max = u_row.masked_fill(~wf_loo_m, float("-inf")).max(dim=-1, keepdim=True).values
+            u_wf_shift = torch.where(wf_loo_m & torch.isfinite(u_wf_max), u_row - u_wf_max, torch.zeros_like(u_row))
+            tau_r = torch.exp(self.log_rival_tau.float().clamp(-2.0, 3.0))
+            wf_r_logits = (u_wf_shift / tau_r).clamp(min=-80.0, max=0.0).masked_fill(~wf_loo_m, float("-inf"))
+            w_wf_r = torch.softmax(
+                torch.where(has_wf_rival.unsqueeze(-1), wf_r_logits, torch.zeros_like(wf_r_logits)),
+                dim=-1,
+            )
+            w_wf_r = torch.where(wf_loo_m, w_wf_r, torch.zeros_like(w_wf_r))
+
+            with torch.no_grad():
+                mf = m_full_k.float()
+                mp = m_pos_k.float()
+                mn = abs_m_neg_k.float()
+                st = soft_tani_k.float()
+                pk = pop_k.float().clamp_min(1.0)
+
+                wf_all_m = (same_formula_k.bool() | eye_k) & val_b.unsqueeze(1) & val_b.unsqueeze(2)
+                wf_all_f = wf_all_m.float()
+                wf_cnt = wf_all_f.sum(dim=-1).clamp_min(1.0)
+                has_wf_all = wf_all_m.any(dim=-1)
+                neg_inf = torch.tensor(float("-inf"), device=bits_k_spec.device, dtype=torch.float32)
+
+                mf_row = mf.unsqueeze(1).expand(b, k, k)
+                nb_wf_max_raw = torch.where(wf_all_m, mf_row, neg_inf).max(dim=-1).values
+                nb_wf_max = torch.where(has_wf_all, nb_wf_max_raw, torch.zeros_like(nb_wf_max_raw))
+                nb_wf_mean = (wf_all_f * mf_row).sum(dim=-1) / wf_cnt
+                nb_wf_var = (wf_all_f * (mf_row - nb_wf_mean.unsqueeze(-1)).pow(2)).sum(dim=-1) / wf_cnt
+                nb_wf_std = torch.where(has_wf_all, nb_wf_var.clamp_min(0.0).sqrt(), torch.zeros_like(nb_wf_var))
+
+                st_row = st.unsqueeze(1).expand(b, k, k)
+                soft_tani_wf_max_raw = torch.where(wf_all_m, st_row, neg_inf).max(dim=-1).values
+                soft_tani_wf_max = torch.where(has_wf_all, soft_tani_wf_max_raw, torch.zeros_like(soft_tani_wf_max_raw))
+
+                z_clean = torch.where(
+                    z_ok,
+                    torch.nan_to_num(query_z_rank.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp(-10.0, 10.0),
+                    torch.zeros_like(query_z_rank, dtype=torch.float32),
+                )
+                w_pos = F.relu(z_clean)
+                w_neg = F.relu(-z_clean)
+
+                bits32 = bits_k_spec.float()
+                inter32 = inter_k_spec.float()
+                d_diff = (pk.unsqueeze(2) + pk.unsqueeze(1) - 2.0 * inter32).clamp_min(0.0)
+                shared_pos = torch.bmm(bits32 * w_pos.unsqueeze(1), bits32.transpose(1, 2))
+                shared_neg = torch.bmm(bits32 * w_neg.unsqueeze(1), bits32.transpose(1, 2))
+                gain_pos_kj = (mp.unsqueeze(2) - shared_pos).clamp_min(0.0)
+                gain_pos_jk = gain_pos_kj.transpose(1, 2)
+                pen_neg_kj = (mn.unsqueeze(2) - shared_neg).clamp_min(0.0)
+                pen_neg_jk = pen_neg_kj.transpose(1, 2)
+
+                pair_gap_nb = mf.unsqueeze(2) - mf.unsqueeze(1)
+                pair_gap_tani = st.unsqueeze(2) - st.unsqueeze(1)
+                pair_per_diff_nb = pair_gap_nb / (d_diff + 1.0)
+                pair_win_pos = (gain_pos_kj - gain_pos_jk) / (gain_pos_kj + gain_pos_jk + 1.0)
+                pair_win_neg = (pen_neg_jk - pen_neg_kj) / (pen_neg_kj + pen_neg_jk + 1.0)
+                pair_diff_frac = d_diff / (pk.unsqueeze(2) + pk.unsqueeze(1) + 1.0)
+
+                nb_wf_gap = (mf - nb_wf_max).clamp(-200.0, 0.0) / 25.0
+                nb_wf_z = ((mf - nb_wf_mean) / (nb_wf_std + 5.0)).clamp(-6.0, 6.0) / 3.0
+                tani_wf_gap = (st - soft_tani_wf_max).clamp(-1.0, 0.0) * 5.0
+
+            wf_rival_gap_nb = (w_wf_r * pair_gap_nb).sum(dim=-1).clamp(-150.0, 150.0) / 25.0
+            wf_rival_gap_tani = (w_wf_r * pair_gap_tani).sum(dim=-1).clamp(-1.0, 1.0) * 5.0
+            wf_rival_per_diff_nb = (w_wf_r * pair_per_diff_nb).sum(dim=-1).clamp(-6.0, 6.0) / 3.0
+            wf_rival_win_pos = (w_wf_r * pair_win_pos).sum(dim=-1).clamp(-1.0, 1.0)
+            wf_rival_win_neg = (w_wf_r * pair_win_neg).sum(dim=-1).clamp(-1.0, 1.0)
+            wf_rival_diff_frac = (w_wf_r * pair_diff_frac).sum(dim=-1).clamp(0.0, 1.0)
+
+            raw_feats = torch.stack(
+                [
+                    nb_wf_gap,
+                    nb_wf_z,
+                    tani_wf_gap,
+                    wf_rival_gap_nb,
+                    wf_rival_gap_tani,
+                    wf_rival_per_diff_nb,
+                    wf_rival_win_pos,
+                    wf_rival_win_neg,
+                    wf_rival_diff_frac,
+                ],
+                dim=-1,
+            )
+            raw_feats = torch.where(active.unsqueeze(-1), raw_feats, torch.zeros_like(raw_feats))
+
+        out = self.net(raw_feats.to(target_dtype)).to(target_dtype)
+        return torch.where(active.unsqueeze(-1), out, torch.zeros_like(out))
+
+
 class BayesianFusionHead(nn.Module):
     def __init__(self) -> None:
         super().__init__()
@@ -1630,6 +1896,19 @@ class FactorizedTabMSetRanker(nn.Module):
         else:
             self.peak_block = None
 
+        if self.cfg.use_query_bits:
+            self.query_bit_unary: QueryBitUnaryBlock | None = QueryBitUnaryBlock(
+                d_model=d,
+                d_qbit=self.cfg.d_qbit,
+            )
+            self.query_bit_rival: QueryBitRivalBlock | None = QueryBitRivalBlock(
+                d_model=d,
+                d_qbit=self.cfg.d_qbit,
+            )
+        else:
+            self.query_bit_unary = None
+            self.query_bit_rival = None
+
         self.pair_w_formula = nn.Parameter(torch.zeros(self.cfg.n_heads))
         self.pair_w_key = nn.Parameter(torch.zeros(self.cfg.n_heads))
         self.pair_tan_mlp = nn.Sequential(
@@ -1745,6 +2024,9 @@ class FactorizedTabMSetRanker(nn.Module):
         peak_cand_valid: torch.Tensor | None = None,
         bag_peak_feat: torch.Tensor | None = None,
         ref_peak_cand: torch.Tensor | None = None,
+        query_z_rank: torch.Tensor | None = None,
+        query_z_rank_valid: torch.Tensor | None = None,
+        fp_bits_spec: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         b, n, _ = x_spec.shape
         k_ens = self.cfg.k_ens
@@ -1753,6 +2035,23 @@ class FactorizedTabMSetRanker(nn.Module):
         val_b = valid.bool()
 
         h_enc = self.spec_encoder(x_spec, m_spec)
+        fp_bits_eff = fp_bits_spec if fp_bits_spec is not None else fp_bits
+        qbit_stats: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+        qz_valid_eff: torch.Tensor | None = None
+        if self.query_bit_unary is not None and query_z_rank is not None and fp_bits_eff is not None:
+            qz_valid_eff = (
+                torch.ones((b,), device=x_spec.device, dtype=torch.bool)
+                if query_z_rank_valid is None
+                else query_z_rank_valid
+            )
+            qbit_h, qbit_stats = self.query_bit_unary(
+                fp_bits_eff,
+                query_z_rank,
+                qz_valid_eff,
+                val_b,
+                in_dtype=h_enc.dtype,
+            )
+            h_enc = h_enc + qbit_h
         h = h_enc.unsqueeze(1).expand(b, k_ens, n, d)
         h = self.tier0_ffn1(h)
         h = self.tier0_isab(h, val_b)
@@ -1822,11 +2121,12 @@ class FactorizedTabMSetRanker(nn.Module):
         cov_max_k: torch.Tensor | None = None
         bits_k: torch.Tensor | None = None
         pop_k_eff: torch.Tensor | None = None
+        inter_k: torch.Tensor | None = None
         if self.cfg.use_tanimoto and fp_bits is not None:
             fp_k = fp_bits.gather(1, topk_idx.unsqueeze(-1).expand(b, k_sel, fp_bits.shape[-1]))
             pop_k = fp_pop.gather(1, topk_idx) if fp_pop is not None else None
             bits_k = _unpack_fp_bits(fp_k)
-            tan_k, cov_min_k, cov_max_k, pop_k_eff = _pairwise_structural_from_bits(bits_k, pop_k)
+            tan_k, cov_min_k, cov_max_k, pop_k_eff, inter_k = _pairwise_structural_from_bits(bits_k, pop_k)
             pair_valid_k = (valid_k.unsqueeze(2) & valid_k.unsqueeze(1)).float()
             tan_k = tan_k * pair_valid_k
             cov_min_k = cov_min_k * pair_valid_k
@@ -1878,6 +2178,46 @@ class FactorizedTabMSetRanker(nn.Module):
                 u_f_k=u_f_k.mean(dim=1),
             )
             h_k = h_k + h_pk.to(h_k.dtype).unsqueeze(1)
+
+        if (
+            self.query_bit_rival is not None
+            and qbit_stats is not None
+            and query_z_rank is not None
+            and qz_valid_eff is not None
+            and fp_bits_eff is not None
+        ):
+            m_full_all, m_pos_all, abs_m_neg_all, soft_tani_all, pop_all = qbit_stats
+            m_full_k = m_full_all.gather(1, topk_idx)
+            m_pos_k = m_pos_all.gather(1, topk_idx)
+            abs_m_neg_k = abs_m_neg_all.gather(1, topk_idx)
+            soft_tani_k = soft_tani_all.gather(1, topk_idx)
+            pop_k_q = pop_all.gather(1, topk_idx)
+            if fp_bits_spec is None and bits_k is not None and inter_k is not None:
+                bits_k_spec = bits_k.float()
+                inter_k_spec = inter_k
+            else:
+                with torch.no_grad(), torch.autocast(device_type=x_spec.device.type, enabled=False):
+                    fp_k_spec = fp_bits_eff.gather(1, topk_idx.unsqueeze(-1).expand(b, k_sel, fp_bits_eff.shape[-1]))
+                    bits_k_spec_raw = _unpack_fp_bits(fp_k_spec)
+                    inter_k_spec = torch.bmm(bits_k_spec_raw, bits_k_spec_raw.transpose(1, 2)).float()
+                    bits_k_spec = bits_k_spec_raw.float()
+            h_qbr = self.query_bit_rival(
+                bits_k_spec,
+                inter_k_spec,
+                m_full_k,
+                m_pos_k,
+                abs_m_neg_k,
+                soft_tani_k,
+                pop_k_q,
+                query_z_rank,
+                qz_valid_eff,
+                u_f_k.mean(dim=1),
+                valid_k,
+                same_formula_k,
+                same_key_k,
+                in_dtype=h_k.dtype,
+            )
+            h_k = h_k + h_qbr.to(h_k.dtype).unsqueeze(1)
 
         attn_bias = (
             self.pair_w_formula.view(1, self.cfg.n_heads, 1, 1) * same_formula_k.unsqueeze(1).float()
@@ -1941,6 +2281,9 @@ class FactorizedTabMSetRanker(nn.Module):
         peak_cand_valid: torch.Tensor | None = None,
         bag_peak_feat: torch.Tensor | None = None,
         ref_peak_cand: torch.Tensor | None = None,
+        query_z_rank: torch.Tensor | None = None,
+        query_z_rank_valid: torch.Tensor | None = None,
+        fp_bits_spec: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         val_b = valid.bool()
         f_max_eff = (
@@ -1963,6 +2306,9 @@ class FactorizedTabMSetRanker(nn.Module):
             peak_cand_valid=peak_cand_valid,
             bag_peak_feat=bag_peak_feat,
             ref_peak_cand=ref_peak_cand,
+            query_z_rank=query_z_rank,
+            query_z_rank_valid=query_z_rank_valid,
+            fp_bits_spec=fp_bits_spec,
         )
         prior_logits = self.prior_tower(
             x_prior,
