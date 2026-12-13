@@ -101,7 +101,8 @@ def test_stage_panel_caps_weights_and_diversifies_clusters():
     out = mod.sample_cell_balanced(frame, 100, np.random.default_rng(0), stratum_col="fold", max_weight_ratio=4.0)
     assert out.height == 100
     w = out["design_weight"].to_numpy()
+    assert abs(w.sum() - n) < 1e-6
     assert w.max() / w.min() <= 4.0 + 1e-9
     ess = float(w.sum() ** 2 / (w**2).sum())
     assert ess >= 85.0
-    assert out["cluster"].n_unique() >= 85
+    assert out["cluster"].n_unique() >= 75

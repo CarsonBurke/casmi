@@ -172,10 +172,11 @@ def test_cluster_bootstrap_se_not_anti_conservative_against_cut_edges(table, rel
     if meta.get("generation") != folds.GENERATION:
         pytest.skip("folds artefact is from an earlier generation")
     rr_path = folds.ROOT / "runs/crossfit/heldout/rr/all/analog__class.parquet"
-    if not rr_path.exists():
-        pytest.skip("heldout analog rr not available")
-    r = roster.load().with_columns(cell=roster.cell(roster.load()))
-    df = pl.read_parquet(rr_path).join(r.select("bag", "mol_id", "cell"), on="bag")
+    staged_path = folds.ROOT / "data/tmp/v13_crossfit_20261212/staged_bags.parquet"
+    if not rr_path.exists() or not staged_path.exists():
+        pytest.skip("heldout analog rr or staged bag map not available")
+    staged = pl.read_parquet(staged_path, columns=["bag", "mol_id", "cell"])
+    df = pl.read_parquet(rr_path).join(staged, on="bag")
     clu_of = table["cluster"].to_numpy()
     fold_of = table["fold"].to_numpy()
     a, b = relations["morgan_a"].astype(np.int64), relations["morgan_b"].astype(np.int64)

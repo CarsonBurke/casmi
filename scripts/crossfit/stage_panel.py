@@ -29,59 +29,48 @@ DEFAULT_N = 100
 
 
 def _allocate_capped(sizes: dict[str, int], target: int, max_ratio: float = MAX_WEIGHT_RATIO) -> dict[str, int]:
-    total = sum(sizes.values())
+    pos = {k: v for k, v in sizes.items() if v > 0}
+    if target <= 0 or not pos:
+        return dict.fromkeys(sizes, 0)
+    total = sum(pos.values())
     if target >= total:
         return dict(sizes)
-    keys = sorted(sizes)
-    raw = {k: max(1, int(round(target * sizes[k] / total))) for k in keys}
-    raw = {k: min(raw[k], sizes[k]) for k in keys}
+    keys = sorted(pos)
+    if target < len(keys):
+        top = sorted(keys, key=lambda k: (-pos[k], k))[:target]
+        return {k: (1 if k in top else 0) for k in sizes}
+    raw = {k: max(1, int(round(target * pos[k] / total))) for k in keys}
+    raw = {k: min(raw[k], pos[k]) for k in keys}
     while sum(raw.values()) > target:
-        drop = max((k for k in keys if raw[k] > 1), key=lambda k: raw[k] / sizes[k])
+        drop = max((k for k in keys if raw[k] > 1), key=lambda k: raw[k] / pos[k])
         raw[drop] -= 1
     while sum(raw.values()) < target:
-        add = max((k for k in keys if raw[k] < sizes[k]), key=lambda k: sizes[k] / max(raw[k], 1))
+        add = max((k for k in keys if raw[k] < pos[k]), key=lambda k: pos[k] / max(raw[k], 1))
         raw[add] += 1
     for _ in range(target * 2):
-        weights = {k: sizes[k] / raw[k] for k in keys if raw[k] > 0}
+        weights = {k: pos[k] / raw[k] for k in keys}
         hi_k = max(weights, key=weights.__getitem__)
-        lo_k = min(weights, key=weights.__getitem__)
-        if weights[hi_k] <= max_ratio * weights[lo_k]:
+        donors = [k for k in keys if raw[k] > 1 and k != hi_k]
+        if not donors:
             break
-        if raw[hi_k] < sizes[hi_k] and raw[lo_k] > 1:
+        lo_k = min(donors, key=lambda k: weights[k])
+        if weights[hi_k] <= max_ratio * min(weights.values()):
+            break
+        if raw[hi_k] < pos[hi_k]:
             raw[hi_k] += 1
             raw[lo_k] -= 1
         else:
             break
-    return raw
+    return {k: raw.get(k, 0) for k in sizes}
 
 
-def _pick_cluster_diverse(frame: pl.DataFrame, n: int, rng: np.random.Generator) -> pl.DataFrame:
+def _pick_uniform(frame: pl.DataFrame, n: int, rng: np.random.Generator) -> pl.DataFrame:
+    if n <= 0:
+        return frame.head(0)
     if n >= frame.height:
         return frame
-    by_clu: dict[int, list[int]] = {}
-    for row_i, clu in enumerate(frame["cluster"].to_list()):
-        by_clu.setdefault(int(clu), []).append(row_i)
-    order = list(by_clu)
-    rng.shuffle(order)
-    queues = []
-    for c in order:
-        idxs = by_clu[c]
-        rng.shuffle(idxs)
-        queues.append(idxs)
-    picked: list[int] = []
-    pos = 0
-    while len(picked) < n:
-        progressed = False
-        for q in queues:
-            if pos < len(q):
-                picked.append(q[pos])
-                progressed = True
-                if len(picked) == n:
-                    break
-        if not progressed:
-            break
-        pos += 1
-    return frame[np.sort(np.array(picked, dtype=np.int64))]
+    idx = np.sort(rng.choice(frame.height, size=n, replace=False))
+    return frame[idx]
 
 
 def sample_cell_balanced(
@@ -91,10 +80,12 @@ def sample_cell_balanced(
     stratum_col: str | None = None,
     max_weight_ratio: float = MAX_WEIGHT_RATIO,
 ) -> pl.DataFrame:
+    if n <= 0:
+        return frame.head(0).with_columns(stratum=pl.lit("all"), design_weight=pl.lit(1.0))
     if n >= frame.height:
         return frame.with_columns(stratum=pl.lit("all"), design_weight=pl.lit(1.0))
     if stratum_col is None or stratum_col not in frame.columns:
-        chosen = _pick_cluster_diverse(frame, n, rng)
+        chosen = _pick_uniform(frame, n, rng)
         return chosen.with_columns(stratum=pl.lit("all"), design_weight=pl.lit(float(frame.height) / float(chosen.height)))
     parts_by = {str(k[0]): g for k, g in frame.partition_by(stratum_col, as_dict=True).items()}
     alloc = _allocate_capped({k: g.height for k, g in parts_by.items()}, n, max_ratio=max_weight_ratio)
@@ -104,7 +95,7 @@ def sample_cell_balanced(
         if take <= 0:
             continue
         g = parts_by[k]
-        chosen = _pick_cluster_diverse(g, take, rng)
+        chosen = _pick_uniform(g, take, rng)
         out.append(chosen.with_columns(stratum=pl.lit(k), design_weight=pl.lit(float(g.height) / float(chosen.height))))
     return pl.concat(out)
 
@@ -132,7 +123,8 @@ def stage_panel(
     first = staged.filter(pl.col("cell") == "present|np|timstof")
     rest = staged.filter(pl.col("cell") != "present|np|timstof")
     rest = rest[rng.permutation(rest.height)]
-    nb = 1 + int(np.ceil(max(0, rest.height - (BATCH - first.height)) / BATCH))
+    max_mult = int(staged.group_by("mol_id").len()["len"].max()) if staged.height else 1
+    nb = max(max_mult, 1 + int(np.ceil(max(0, rest.height - max(0, BATCH - first.height)) / BATCH)))
     batch = np.empty(rest.height, np.int64)
     used = [set(first["mol_id"].to_list())] + [set() for _ in range(nb - 1)]
     fill = [first.height] + [0] * (nb - 1)
@@ -164,7 +156,8 @@ def stage_panel(
         out_dir.mkdir(parents=True, exist_ok=True)
         staged.drop("scans", "all_scans", "neutrals", strict=False).write_parquet(out_dir / "staged_bags.parquet")
         labelled = panel.removal(staged, table)
-        full = labelled.with_columns(staged["cell"], staged["batch"], staged["mol_id"], staged["molecule_id"], staged["design_weight"])
+        assert labelled["bag"].to_list() == staged["bag"].to_list()
+        full = labelled.join(staged.select("bag", "cell", "batch", "mol_id", "molecule_id", "design_weight"), on="bag", how="left", maintain_order="left")
         union = panel.batch_union(labelled, staged["batch"])
         check = panel.verify(full, union, table)
         summary["store_check"] = check
