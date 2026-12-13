@@ -131,7 +131,7 @@ class Molecules:
         out[m >= 0] = self.mol_mass[m[m >= 0]]
         return out
 
-    def prefetch(self, ids: np.ndarray, graphs: bool = True) -> None:
+    def prefetch(self, ids: np.ndarray, graphs: bool = True, want_val: bool = True) -> None:
         if self.pack is not None:
             return
         ids = np.unique(np.asarray(ids, np.int64))
@@ -142,9 +142,9 @@ class Molecules:
                 if self._pool is None:
                     self._pool = ThreadPoolExecutor(PREFETCH_THREADS)
         parts = np.array_split(ids, PREFETCH_THREADS)
-        list(self._pool.map(lambda part: self._prefetch(part, graphs), parts))
+        list(self._pool.map(lambda part: self._prefetch(part, graphs, want_val), parts))
 
-    def _prefetch(self, ids: np.ndarray, graphs: bool) -> None:
+    def _prefetch(self, ids: np.ndarray, graphs: bool, want_val: bool = True) -> None:
         if len(ids) == 0:
             return
         store = ids[ids < self.n]
@@ -157,7 +157,8 @@ class Molecules:
             self.g_off.want(g, g + 2)
         a, b = self.fp_off.a[f], self.fp_off.a[f + 1]
         self.fp_idx.want(a, b)
-        self.fp_val.want(a, b)
+        if want_val:
+            self.fp_val.want(a, b)
         if graphs:
             self.g_data.want(self.g_off.a[g], self.g_off.a[g + 1])
 
@@ -178,12 +179,20 @@ class Molecules:
         return out
 
     def fingerprints(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Count fingerprints of `ids`: (offsets, feature indices, counts)."""
         if self.pack is not None:
             p = self.pack
             return _gather_csr(p.fp_off, p.fp_idx, p.fp_val, p.find(np.asarray(ids, np.int64)))
         rows = np.asarray(self.fp_index[np.asarray(ids, np.int64)], np.int64)
         return _gather_csr(self.fp_off.a, self.fp_idx.a, self.fp_val.a, rows)
+
+    def fingerprint_indices(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if self.pack is not None:
+            p = self.pack
+            off, idx, _ = _gather_csr(p.fp_off, p.fp_idx, p.fp_idx, p.find(np.asarray(ids, np.int64)), False)
+            return off, idx
+        rows = np.asarray(self.fp_index[np.asarray(ids, np.int64)], np.int64)
+        off, idx, _ = _gather_csr(self.fp_off.a, self.fp_idx.a, self.fp_idx.a, rows, False)
+        return off, idx
 
     def graphs(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Graph records of `ids` (`casmi.core.molgraph` layout): (bytes, offsets)."""

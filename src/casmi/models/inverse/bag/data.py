@@ -25,7 +25,7 @@ import polars as pl
 from casmi.pipeline.crossfit import folds, roster
 
 from . import hard, sparse
-from .batch import Shape, fill_molecules, fill_pairs, fill_words
+from .batch import FragmentCache, Shape, fill_molecules, fill_pairs, fill_words
 from .molecules import Molecules
 from .spectra import MAX_SCANS, Spectra, units
 
@@ -102,6 +102,7 @@ class Sampler:
         self.cat = self.mols.cat
         self.seed = seed
         self.hard_bank = hard.HardBank(fit.held, min_k=recipe.hard) if recipe.hard > 0 else None
+        self.frag_cache = FragmentCache(16384) if (recipe.cross and recipe.cuts) else None
         assert np.array_equal(self.mols.lib_mol, fit.lib_mol), "library order differs from the molecule index"
         self.lib_ok = fit.lib_ok & self.mols.mol_formula[fit.lib_mol].any(axis=1)
 
@@ -363,8 +364,8 @@ class Sampler:
         if K:
             x_ids = ids[:, :K]
             s_ids = ids[:, K:]
-            self.mols.prefetch(x_ids[x_ids >= 0], sh.graph_rows > 0)
-            self.mols.prefetch(s_ids[s_ids >= 0], False)
+            self.mols.prefetch(x_ids[x_ids >= 0], sh.graph_rows > 0, want_val=True)
+            self.mols.prefetch(s_ids[s_ids >= 0], False, want_val=False)
         else:
             self.mols.prefetch(ids[ids >= 0], sh.graph_rows > 0)
         if sh.sparse:
@@ -377,15 +378,12 @@ class Sampler:
         slot_u, slot_c = np.nonzero(present)
         flat = ids[slot_u, slot_c]
         if K:
-            off_all, idx_all, val_all = fill_words(v, self.mols, flat, slot_u * C + slot_c)
+            fill_words(v, self.mols, flat, slot_u * C + slot_c)
             is_x = slot_c < K
             xu, xc = slot_u[is_x], slot_c[is_x]
             x_flat = flat[is_x]
             x_slots = xu * K + xc
-            lens_all = np.diff(off_all)
-            keep_e = np.repeat(is_x, lens_all)
-            x_fp = (np.r_[0, np.cumsum(lens_all[is_x])].astype(np.int64), idx_all[keep_e], val_all[keep_e])
-            ok_x, graphs = fill_molecules(v, self.mols, x_flat, x_slots, fp_in=x_fp, write_words=False)
+            ok_x, graphs = fill_molecules(v, self.mols, x_flat, x_slots, write_words=False)
             valid = np.zeros((U, C), bool)
             valid[slot_u, slot_c] = True
             valid[xu[~ok_x], xc[~ok_x]] = False
@@ -400,7 +398,8 @@ class Sampler:
             if r.cross:
                 x_formula = formula[is_x]
                 pick = np.flatnonzero(valid[xu, xc])
-                fill_pairs(v, self.mols, graphs, pick, xu[pick], x_slots[pick], x_formula[pick], cross, r.cuts)
+                fill_pairs(v, self.mols, graphs, pick, xu[pick], x_slots[pick], x_formula[pick], cross, r.cuts,
+                           mol_ids=x_flat, frag_cache=self.frag_cache)
                 assert len(pick) <= sh.pairs
             return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
         slots = slot_u * C + slot_c
