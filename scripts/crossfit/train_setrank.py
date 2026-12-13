@@ -45,6 +45,21 @@ _KNOWN_BINARY_PRIOR_COLS = frozenset({
     "in_guided",
 })
 _KEEP_BINARY_PRIOR_DERIVED = frozenset({"is_c3_fgap"})
+_PREPROCESSOR_BUFFER_KEYS = frozenset({
+    "spec_encoder.med",
+    "spec_encoder.iqr",
+    "spec_encoder.bin_lo",
+    "spec_encoder.bin_inv_w",
+    "spec_encoder.bin_active",
+    "prior_tower.med",
+    "prior_tower.iqr",
+    "prior_tower.bin_lo",
+    "prior_tower.bin_inv_w",
+    "prior_tower.bin_active",
+    "prior_tower.bin_hi_max",
+    "prior_tower.mono_idx",
+    "prior_tower.mono_all_idx",
+})
 
 
 def _detect_binary_prior_cols(
@@ -1573,6 +1588,50 @@ def _compute_prior_loss(
     )
 
 
+def _load_warm_start_state(
+    model: FactorizedTabMSetRanker,
+    ckpt_path: Path,
+    *,
+    spec_cols: Sequence[str] | None = None,
+    prior_cols: Sequence[str] | None = None,
+    core_engine_cols: Sequence[str] | None = None,
+) -> tuple[int, int]:
+    if not ckpt_path.is_file():
+        raise FileNotFoundError(f"warm-start checkpoint not found: {ckpt_path}")
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    src_state = ckpt["model_state_dict"] if isinstance(ckpt, Mapping) and "model_state_dict" in ckpt else ckpt
+    if not isinstance(src_state, Mapping):
+        raise ValueError(f"invalid checkpoint format in {ckpt_path}")
+    skip_prefixes: list[str] = []
+    if isinstance(ckpt, Mapping):
+        if spec_cols is not None and "spec_cols" in ckpt and list(ckpt["spec_cols"]) != list(spec_cols):
+            skip_prefixes.append("spec_encoder.")
+        if prior_cols is not None and "prior_cols" in ckpt and list(ckpt["prior_cols"]) != list(prior_cols):
+            skip_prefixes.append("prior_tower.")
+        if (
+            core_engine_cols is not None
+            and "core_engine_cols" in ckpt
+            and list(ckpt["core_engine_cols"]) != list(core_engine_cols)
+        ):
+            skip_prefixes.extend(("tanimoto_consensus.", "consensus_proj.", "wf_eng_norm.", "wf_eng_proj."))
+    skip_tuple = tuple(skip_prefixes)
+    dst_state = model.state_dict()
+    n_loaded = 0
+    n_skipped = 0
+    for name, dst_t in dst_state.items():
+        if name in _PREPROCESSOR_BUFFER_KEYS or (skip_tuple and name.startswith(skip_tuple)):
+            n_skipped += 1
+            continue
+        src_t = src_state.get(name)
+        if src_t is not None and src_t.shape == dst_t.shape and src_t.dtype == dst_t.dtype:
+            dst_state[name] = src_t.to(device=dst_t.device, dtype=dst_t.dtype)
+            n_loaded += 1
+        else:
+            n_skipped += 1
+    model.load_state_dict(dst_state)
+    return n_loaded, n_skipped
+
+
 def _eval_subset_rr(
     scores_row: np.ndarray,
     is_true: np.ndarray,
@@ -1640,6 +1699,10 @@ def _train_model(
     patience: int = 0,
     fwd_group_idx: int = -1,
     c1_group_idx: int = -1,
+    init_ckpt_path: Path | None = None,
+    spec_cols: Sequence[str] | None = None,
+    prior_cols: Sequence[str] | None = None,
+    core_engine_cols: Sequence[str] | None = None,
 ) -> tuple[FactorizedTabMSetRanker, dict[int, float], int, tuple[np.ndarray, np.ndarray] | None]:
     del val_bag_indices, is_true, keys
     if patience < 0:
@@ -1657,6 +1720,14 @@ def _train_model(
             spec_preprocessor=spec_prep,
             prior_preprocessor=prior_prep,
         )
+        if init_ckpt_path is not None:
+            _load_warm_start_state(
+                init_model,
+                init_ckpt_path,
+                spec_cols=spec_cols,
+                prior_cols=prior_cols,
+                core_engine_cols=core_engine_cols,
+            )
         model.load_state_dict(init_model.state_dict())
         model.zero_grad(set_to_none=True)
         del init_model
@@ -1670,7 +1741,16 @@ def _train_model(
             cfg=cfg,
             spec_preprocessor=spec_prep,
             prior_preprocessor=prior_prep,
-        ).to(device)
+        )
+        if init_ckpt_path is not None:
+            _load_warm_start_state(
+                model,
+                init_ckpt_path,
+                spec_cols=spec_cols,
+                prior_cols=prior_cols,
+                core_engine_cols=core_engine_cols,
+            )
+        model = model.to(device)
         train_mod = torch.compile(model, dynamic=True) if use_compile else model
         if compiled_slot is not None:
             compiled_slot.append((model, train_mod))
@@ -2446,6 +2526,7 @@ def run(args: argparse.Namespace) -> int:
     fold_enums_map: dict[int, dict[str, pl.Enum]] = {}
 
     pin_mem = device.type == "cuda"
+    init_from_dir = None if args.init_from_dir is None else Path(args.init_from_dir)
     peak_kw = (
         {}
         if peaks is None
@@ -2463,6 +2544,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         for k in target_folds:
             fk_t0 = time.time()
+            fold_init_ckpt = None if init_from_dir is None else init_from_dir / f"fold{k}.pt"
             j = all_folds[(all_folds.index(k) + 1) % len(all_folds)]
             outer_fit_mol = folds.fit_mask(fold_arr, buf_arr, (k,))
             inner_train_mol = folds.fit_mask(fold_arr, buf_arr, (k, j))
@@ -2521,6 +2603,10 @@ def run(args: argparse.Namespace) -> int:
                     patience=args.patience,
                     fwd_group_idx=fwd_group_idx,
                     c1_group_idx=c1_group_idx,
+                    init_ckpt_path=fold_init_ckpt,
+                    spec_cols=spec_cols,
+                    prior_cols=prior_cols,
+                    core_engine_cols=core_engine_cols,
                 )
                 inner_history[k] = hist
                 fold_epochs[k] = best_ep
@@ -2579,6 +2665,10 @@ def run(args: argparse.Namespace) -> int:
                 compiled_slot=compiled_slot,
                 fwd_group_idx=fwd_group_idx,
                 c1_group_idx=c1_group_idx,
+                init_ckpt_path=fold_init_ckpt,
+                spec_cols=spec_cols,
+                prior_cols=prior_cols,
+                core_engine_cols=core_engine_cols,
             )
             del out_train_batches
             gc.collect()
@@ -2730,6 +2820,7 @@ def run(args: argparse.Namespace) -> int:
         "panel": str(panel_path),
         "schema_path": str(Path(args.schema)),
         "fp_dir": None if args.fp_dir is None else str(Path(args.fp_dir)),
+        "init_from_dir": None if init_from_dir is None else str(init_from_dir),
         "use_tanimoto": use_tanimoto,
         "use_peaks": use_peaks,
         "prune_binary_prior_derived": bool(args.prune_binary_prior_derived),
@@ -2846,6 +2937,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--prior-col-dropout", type=float, default=0.08)
     ap.add_argument("--mono-penalty", type=float, default=0.15)
     ap.add_argument("--residual-prior", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--init-from-dir", type=Path, default=None)
     ap.add_argument("--seed", type=int, default=20261212)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--no-compile", action="store_true")
