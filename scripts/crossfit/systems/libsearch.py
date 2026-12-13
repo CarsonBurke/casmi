@@ -148,16 +148,16 @@ class Library:
         return np.concatenate([self.rows_sorted[self.start[s]:self.start[s + 1]] for s in structures])
 
 
-def queries(batch: int, hidden: bool) -> pl.DataFrame:
-    t = pl.read_parquet(STAGED / f"batch{batch:02d}/test.parquet")
+def queries(batch: int, hidden: bool, staged: Path = STAGED) -> pl.DataFrame:
+    t = pl.read_parquet(staged / f"batch{batch:02d}/test.parquet")
     shift = pl.col("adduct").replace_strict(ADDUCT_SHIFT, default=None, return_dtype=pl.Float64)
     positive = pl.col("ionization_mode").str.to_lowercase().str.starts_with("pos")
     t = t.with_columns(move=pl.when(positive & pl.lit(hidden)).then(ELECTRON).otherwise(0.0)).with_columns(precursor_mz=pl.col("precursor_mz") - pl.col("move"))
     return t.with_columns(neutral=pl.col("precursor_mz") - shift)
 
 
-def run(library: Library, peaks: dict[int, tuple[np.ndarray, np.ndarray]], batch: int, removed: np.ndarray, hidden: bool) -> pl.DataFrame:
-    t = queries(batch, hidden)
+def run(library: Library, peaks: dict[int, tuple[np.ndarray, np.ndarray]], batch: int, removed: np.ndarray, hidden: bool, staged: Path = STAGED) -> pl.DataFrame:
+    t = queries(batch, hidden, staged)
     ok = np.ones(len(library.structure), bool)
     ok[removed] = False
     count = np.bincount(library.structure[ok], minlength=len(library.mass))
@@ -218,7 +218,9 @@ def run(library: Library, peaks: dict[int, tuple[np.ndarray, np.ndarray]], batch
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--batches", type=int, nargs="+", default=list(range(7)))
+    parser.add_argument("--batches", type=int, nargs="+", default=list(range(9)))
+    parser.add_argument("--staged", type=Path, default=STAGED)
+    parser.add_argument("--tag", default="")
     parser.add_argument("--arms", nargs="+", default=["served", "class", "all"])
     parser.add_argument("--hidden", action="store_true")
     parser.add_argument("--removal", type=Path, default=panel.PANEL / "removal_by_batch.parquet")
@@ -227,7 +229,7 @@ def main() -> None:
     removal = pl.read_parquet(args.removal)
     need = set()
     for batch in args.batches:
-        for m in queries(batch, args.hidden)["neutral"].drop_nulls().to_list():
+        for m in queries(batch, args.hidden, args.staged)["neutral"].drop_nulls().to_list():
             need.update(library.rows_of(library.window(m)).tolist())
     rows = np.array(sorted(need), np.int64)
     got = (pl.scan_parquet(TRAIN).select("ms2_mzs", "ms2_normalized_intensities").with_row_index("row")
@@ -239,8 +241,8 @@ def main() -> None:
         parts = []
         for batch in args.batches:
             removed = np.zeros(0, np.int64) if column[arm] is None else np.asarray(removal.filter(pl.col("batch") == batch)[column[arm]][0], np.int64)
-            parts.append(run(library, peaks, batch, removed, args.hidden).with_columns(batch=pl.lit(batch)))
-        name = f"{arm}{'_hidden' if args.hidden else ''}"
+            parts.append(run(library, peaks, batch, removed, args.hidden, args.staged).with_columns(batch=pl.lit(batch)))
+        name = f"{arm}{'_hidden' if args.hidden else ''}{args.tag}"
         OUT.mkdir(parents=True, exist_ok=True)
         pl.concat(parts).write_parquet(OUT / f"{name}.parquet")
         print(name, sum(p.height for p in parts), flush=True)
