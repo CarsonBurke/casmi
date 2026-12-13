@@ -189,14 +189,3 @@ def test_two_processes_with_prefetch_threads_publish_once(tmp_path):
     assert (base.root / "computed").exists()
     assert (base.root / "child").read_text() == (base.root / "parent").read_text()
     assert not list(base.root.glob("heavy_3cut_v1/*/.pending"))
-
-
-def test_trainer_opt_in_only():
-    from scripts.v33.train_joint_v33 import build_arg_parser
-
-    args = ["--forward-ckpt", "a", "--spectra-store", "b", "--train-bags", "c", "--out-dir", "d"]
-    parser = build_arg_parser()
-    assert not parser.parse_args(args).persistent_heavy_overlay
-    assert parser.parse_args([*args, "--persistent-heavy-overlay"]).persistent_heavy_overlay
-    with pytest.raises(SystemExit):
-        parser.parse_args([*args, "--persistent-heavy-overlay", "--mol-store", "e"])

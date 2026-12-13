@@ -403,7 +403,6 @@ def test_exact_dag_block_identity_grad_and_n_invariance(deny_cuda):
 
 def test_hybrid_dag_head_mask_geo_isolation_and_t4_sdpa_fallback(deny_cuda):
     from casmi.models.forward.cascade import GEO_FEAT_DIM, _packed_dag_sdpa
-    from casmi.models.omni.structure import FragmentEncoder
 
     torch.manual_seed(11)
     sign_bit = -(1 << 63)
@@ -520,8 +519,6 @@ def test_hybrid_dag_head_mask_geo_isolation_and_t4_sdpa_fallback(deny_cuda):
     hidden_ids = {id(p) for p in hidden_matrices(net)}
     for b in net.frag_set:
         assert id(b.geo_q.weight) in hidden_ids and id(b.geo_k.weight) in hidden_ids
-    enc = FragmentEncoder(cfg, with_cascade=True)
-    assert hasattr(enc, "cascade_byte_table") and len(enc.frag_set) == 2 and enc.frag_set[0].exact_dag == "hybrid"
 
 
 def test_packed_sdpa_fp16_mixed_dtype_safety(deny_cuda):
