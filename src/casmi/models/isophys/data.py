@@ -331,15 +331,15 @@ def make_static_shape(
         peaks = 49_152
         item_rows = up(max(pair_budget // 4, 131_072))
     else:
-        mols = 128
-        rows = 32
-        frags = up(max(pair_budget // 2, 163_840))
+        mols = 96
+        rows = 24
+        frags = up(max(pair_budget // 2, 131_072))
         chunks = frags // chunk_len + rows
-        uspectra = 64
-        spectra = 512
-        upeaks = 8_192
-        peaks = 65_536
-        item_rows = up(max(pair_budget // 3, 262_144))
+        uspectra = 48
+        spectra = 384
+        upeaks = 6_144
+        peaks = 49_152
+        item_rows = up(max(pair_budget // 3, 196_608))
     bonds = up(mols * 64)
     formulas = up(frags // 2)
     codes = up(mols * 2048)

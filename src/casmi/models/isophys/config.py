@@ -65,7 +65,7 @@ class IsoPhysConfig:
     censored_floor: bool = True
     absence_weight: float = 0.5
     absence_floor_nats: float = -6.0
-    bernoulli_miss_weight: float = 0.25
+    bernoulli_miss_weight: float = 0.5
     bernoulli_miss_eps: float = 0.02
     checkpoint_energies: bool = True
     checkpoint_cascade: bool = False
@@ -153,7 +153,7 @@ class TrainConfig:
     grad_accum: int = 1
     max_scans_per_bag: int = 4
     max_peaks_per_scan: int = 128
-    hits: int = 16
+    hits: int = 24
     edges_per_peak: float = 24.0
     row_len: int = 256
     chunk_len: int = 256

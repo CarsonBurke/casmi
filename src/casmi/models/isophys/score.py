@@ -68,7 +68,7 @@ def score_bags_candidates(
     device: torch.device,
     *,
     pair_budget: int = 800_000,
-    hits: int = 16,
+    hits: int = 24,
     edges_per_peak: float = 28.0,
     max_peaks: int = 128,
     use_bilateral: bool = True,

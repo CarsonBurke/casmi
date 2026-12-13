@@ -211,7 +211,7 @@ class Phase2Dataset(IterableDataset):
         f = self.fold
         sh = self.shape
         K = int(self.cfg.cands_per_bag)
-        max_bags = min(16, sh.mols // K)
+        max_bags = min(12, sh.mols // K)
         cdf = np.cumsum(f.bag_weights)
         cdf[-1] = 1.0
 
@@ -603,7 +603,7 @@ def train(cfg: TrainConfig) -> dict:
             build_negative_bank(fold, bank_path, k_pool=16, wrong_formula_frac=cfg.wrong_formula_frac, seed=cfg.seed + 42)
             print(f"negative bank built in {time.monotonic()-t_b:.1f}s", flush=True)
         ds = Phase2Dataset(fold, cfg, shape, bank_path, seed=cfg.seed)
-        max_bags = min(16, shape.mols // cfg.cands_per_bag)
+        max_bags = min(12, shape.mols // cfg.cands_per_bag)
         step_fn = _build_phase2_step(model, shape, cfg, max_bags, cfg.cands_per_bag)
         metric_names = ("loss", "mle", "list_gen", "list_joint", "swap_bilat", "swap_gen", "top1", "edge_ovf", "hit_ovf")
 
@@ -617,13 +617,13 @@ def train(cfg: TrainConfig) -> dict:
         multiprocessing_context=mp.get_context("forkserver") if cfg.workers > 0 else None,
     )
 
-    est_bags_per_step = 128 if cfg.phase == 1 else 16
+    est_bags_per_step = 128 if cfg.phase == 1 else 12
     steps_per_epoch = max(1, len(fold.fit_bags) // (est_bags_per_step * cfg.grad_accum))
     total_steps = cfg.max_steps if cfg.max_steps > 0 else int(round(cfg.epochs * steps_per_epoch))
-    warmup_steps = max(10, int(round(cfg.warmup_epochs * steps_per_epoch)))
+    warmup_steps = min(max(10, int(round(cfg.warmup_epochs * steps_per_epoch))), max(1, total_steps // 10))
 
     opts = make_optimizers(model, _hidden_matrices(model), cfg)
-    ema_half = max(10, int(round(cfg.ema_epochs * steps_per_epoch)))
+    ema_half = min(max(10, int(round(cfg.ema_epochs * steps_per_epoch))), max(10, total_steps // 10))
     ema_params = [p for p in model.parameters() if p.requires_grad]
     ema = EMA(ema_params, decay=math.exp(-math.log(2.0) / ema_half))
 
@@ -724,6 +724,8 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--lr", type=float, default=4e-4)
     p.add_argument("--muon-lr", type=float, default=5e-3)
+    p.add_argument("--log-every-steps", type=int, default=50)
+    p.add_argument("--eval-every-steps", type=int, default=2000)
     p.add_argument("--compile-mode", type=str, default="default")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
@@ -741,6 +743,8 @@ def main() -> None:
         workers=args.workers,
         lr=args.lr,
         muon_lr=args.muon_lr,
+        log_every_steps=args.log_every_steps,
+        eval_every_steps=args.eval_every_steps,
         compile_mode=args.compile_mode,
         seed=args.seed,
     )

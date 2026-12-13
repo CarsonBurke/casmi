@@ -478,8 +478,9 @@ def bernoulli_missing_score(
     row_log_f = gather(log_f_eff[:, None], rs, presorted=presorted)[:, 0]
     row_sig = gather(sigma_det[:, None], rs, presorted=presorted)[:, 0]
     safe_lp = torch.where(unmatched_row, unmatched_lse, torch.full_like(unmatched_lse, -40.0))
+    p_unm = torch.where(unmatched_row, torch.exp(safe_lp.clamp(max=0.0)), torch.zeros_like(safe_lp))
     det_prob = (1.0 - float(eps)) * torch.sigmoid((safe_lp - row_log_f) / row_sig)
-    log_non_det = torch.where(unmatched_row, torch.log((1.0 - det_prob).clamp(min=1e-6)), torch.zeros_like(safe_lp))
+    log_non_det = torch.where(unmatched_row, p_unm * torch.log((1.0 - det_prob).clamp(min=1e-6)), torch.zeros_like(safe_lp))
     ll_miss = segment_pool(log_non_det[:, None], rs, S, presorted=presorted)[:, 0]
     ll_miss = torch.where(spec_valid, ll_miss, torch.zeros_like(ll_miss))
 

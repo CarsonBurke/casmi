@@ -110,8 +110,8 @@ def test_bernoulli_missing_penalizes_bright_more_than_grass():
     sig = torch.tensor([0.5, 0.5], dtype=torch.float32)
 
     ll_miss, unm_lp, _ = bernoulli_missing_score(log_p, iv, e_item, n_edges, rs, sv, log_f, sig, eps=0.02, presorted=True)
-    assert ll_miss[0] < -2.5
-    assert ll_miss[1] > -0.2
+    assert ll_miss[0] < -1.2
+    assert ll_miss[1] > -0.01
     assert float(unm_lp[0].detach()) > -1.0 and float(unm_lp[2].detach()) < -10.0
     ll_miss.sum().backward()
     assert torch.isfinite(log_p.grad).all()
@@ -300,7 +300,8 @@ def test_bernoulli_missing_penalizes_unmatched_lanes_on_partially_matched_row():
     log_f = torch.tensor([math.log(0.01), math.log(0.01)], dtype=torch.float32)
     sig = torch.tensor([0.5, 0.5], dtype=torch.float32)
     ll_miss, unm_lp, _ = bernoulli_missing_score(log_p, iv, e_item, n_edges, rs, sv, log_f, sig, eps=0.02, presorted=True)
-    assert ll_miss[0] < -2.5
+    assert ll_miss[0] < -1.4
+    assert ll_miss[1] > -0.01
     assert torch.isfinite(unm_lp[0])
 
 
