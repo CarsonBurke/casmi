@@ -135,27 +135,49 @@ class Lists:
         at = np.minimum(np.searchsorted(self.skel_key, skel), len(self.skel_key) - 1)
         return np.where(self.skel_key[at] == skel, 1 << self.skel_fold[at], 0).astype(np.uint8)
 
-    def _primary_adduct_rows(self, rows: np.ndarray) -> np.ndarray:
+    def _hash_order(self, b: int, rows: np.ndarray) -> np.ndarray:
+        key = ((rows.astype(np.uint64) + np.uint64(b * 0x9E3779B1 + 1)) * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(16)
+        return rows[np.argsort(key, kind="stable")]
+
+    def _primary_adduct_rows(self, b: int, rows: np.ndarray) -> np.ndarray:
+        if not len(rows):
+            return rows
         adds = self.adduct[rows]
         uniq, counts = np.unique(adds, return_counts=True)
-        primary = uniq[int(np.argmax(counts))]
+        tie = ((uniq.astype(np.uint64) + np.uint64(b * 0x517CC1B7 + 3)) * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(16)
+        order = np.lexsort((tie, -counts))
+        primary = uniq[order[0]]
         return rows[adds == primary]
 
     def _pick_rows(self, b: int, rng: np.random.Generator | None, mode: str) -> np.ndarray:
-        if rng is None:
-            if mode == "default":
-                return self.judged_scans[b]
-            if mode == "single_scan":
-                return self._primary_adduct_rows(self.judged_scans[b])[:1]
-            if mode == "single_adduct":
-                return self._primary_adduct_rows(self.all_scans[b])[:MAX_SCANS]
-            if mode == "full":
-                return self.all_scans[b][:MAX_SCANS]
+        if mode not in VIEW_MODES:
             raise ValueError(f"unsupported view mode {mode!r}, expected one of {VIEW_MODES}")
+        if rng is None:
+            judged = self.judged_scans[b]
+            if mode == "default":
+                return judged
+            if mode == "single_scan":
+                prim = self._primary_adduct_rows(b, judged)
+                return self._hash_order(b, prim)[:1]
+            if mode == "single_adduct":
+                prim = self._primary_adduct_rows(b, self.all_scans[b])
+                return self._hash_order(b, prim)[:MAX_SCANS]
+            return self._hash_order(b, self.all_scans[b])[:MAX_SCANS]
         all_r = self.all_scans[b]
+        if not len(all_r):
+            return all_r
         take = int(self.take[rng.integers(len(self.take))])
+        if mode == "single_scan" or len(all_r) == 1:
+            return all_r[rng.integers(len(all_r)) :][:1]
+        if mode == "single_adduct":
+            adds = self.adduct[all_r]
+            chosen = adds[rng.integers(len(adds))]
+            pool = all_r[adds == chosen]
+            return rng.permutation(pool)[: min(take, MAX_SCANS)]
+        if mode == "full":
+            return rng.permutation(all_r)[: min(take, MAX_SCANS)]
         draw = rng.random()
-        if draw < 0.25 or len(all_r) == 1:
+        if draw < 0.25:
             return all_r[rng.integers(len(all_r)) :][:1]
         if draw < 0.75:
             adds = self.adduct[all_r]

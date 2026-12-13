@@ -34,17 +34,16 @@ def select_bag_scans(meta: pl.DataFrame, seed: int = SEED) -> pl.DataFrame:
         .agg(pl.len().alias("_n_lib"))
         .sort(["mol_id", "domain", "_n_lib", "lib"], descending=[False, False, True, False])
         .unique(["mol_id", "domain"], keep="first")
-        .select("mol_id", "domain", pl.col("lib").alias("source"))
+        .select("mol_id", "domain", "lib")
     )
-    single = meta.join(per_lib, on="mol_id", how="inner", suffix="_r")
-    single = single.filter((pl.col("domain") == pl.col("domain_r")) & (pl.col("lib") == pl.col("source"))).drop("domain_r")
+    single = meta.join(per_lib, on=["mol_id", "domain", "lib"], how="semi").with_columns(pl.col("lib").alias("source"))
     counts = np.repeat(list(TEST_SPECTRA_COUNTS), list(TEST_SPECTRA_COUNTS.values()))
     adduct_n = single.group_by("mol_id", "domain", "adduct").agg(pl.len().alias("_add_n"))
     ordered = (
         single.join(adduct_n, on=["mol_id", "domain", "adduct"], how="left")
         .with_columns(
             _scan_ord=_mix(pl.col("spec_id"), seed),
-            _add_ord=pl.col("adduct").hash(seed=seed + 2),
+            _add_ord=pl.struct("mol_id", "adduct").hash(seed=seed + 2),
         )
         .sort(["mol_id", "domain", "_add_n", "_add_ord", "_scan_ord"], descending=[False, False, True, False, False])
     )
