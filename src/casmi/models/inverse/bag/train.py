@@ -109,6 +109,12 @@ def arm_config(arm: str, held: int) -> TrainConfig:
                        model=replace(base.model, cross_layers=4, cross_tokens=96, fragment_cuts=3),
                        recipe=replace(base.recipe, hard=6, same=9, other=8, cuts=3),
                        entries=1_300_000, graph_rows=768, epochs=12.0)
+    if arm == "v3":
+        return replace(base,
+                       model=replace(base.model, cross_layers=4, cross_tokens=96, fragment_cuts=3,
+                                     use_ret=False, formula_laplace=True, bit_scale_max=100.0, bit_dropout=0.1),
+                       recipe=replace(base.recipe, hard=6, same=9, other=8, cuts=3),
+                       entries=1_300_000, graph_rows=768, epochs=12.0)
     if arm == "pretrain":
         return replace(base, model=replace(base.model, pretrain=True, attn_dropout=0.0),
                        recipe=Recipe(same=0, other=0, cuts=0, cross=False),
@@ -152,14 +158,15 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
     cand_valid = v["cand_valid"]
     unit = cand_valid[:, 0]
     n_units = unit.sum().clamp(min=1)
+    dev = cand_valid.device
     stats = []
-    loss = torch.zeros((), device=mol.device)
-    mols = mol[: U * C].view(U, C, -1)
+    loss = torch.zeros((), device=dev)
+    mols = mol[: U * C].view(U, C, -1) if mol is not None else None
     neg = torch.finfo(torch.float32).min
     cross = None
     if model.cross is not None:
         logits = model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long()).float()
-        cross = torch.zeros(U * C + 1, device=mol.device).index_copy(0, v["pair_mol"].long(), logits)[: U * C].view(U, C)
+        cross = torch.zeros(U * C + 1, device=dev).index_copy(0, v["pair_mol"].long(), logits)[: U * C].view(U, C)
     if cfg.objective == "inbatch":
         ret = model.scale() * (u["emb"] @ mol[: U * C].T).float()
         target = torch.arange(U, device=mol.device) * C
@@ -184,7 +191,7 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         terms = model.stage1(u, mols, words, v["cand_formula"], v["cand_ppm"])
         s1 = sum(terms.values())
         logw = v["cand_logw"]
-        zero = torch.zeros(U, dtype=torch.long, device=mol.device)
+        zero = torch.zeros(U, dtype=torch.long, device=dev)
         l1 = (F.cross_entropy((s1 + logw).masked_fill(~cand_valid, neg), zero, reduction="none") * unit).sum() / n_units
         loss = loss + l1
         stats.append(l1)
@@ -221,7 +228,7 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         else:
             stats.append(torch.zeros_like(l1))
         if cfg.inbatch_weight:
-            l_ib = _in_batch(model, u, mols[:, 0], words[:, 0], unit) / n_units
+            l_ib = _in_batch(model, u, mols[:, 0] if mols is not None else None, words[:, 0], unit) / n_units
             loss = loss + cfg.inbatch_weight * l_ib
         joint = joint.masked_fill(~cand_valid, neg)
     top1 = ((joint[:, 1:] < joint[:, :1]).all(1).float() * unit).sum() / n_units
@@ -430,7 +437,7 @@ def main() -> None:
         cfg = replace(cfg, balance=a.balance)
     run_dir = RUNS / (a.name or f"{a.arm}-f{a.held}")
     init = None
-    if a.arm in ("pretrained", "v2"):
+    if a.arm in ("pretrained", "v2", "v3"):
         pcfg = arm_config("pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")

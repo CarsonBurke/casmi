@@ -412,3 +412,60 @@ def test_hard_sampler_unbiased_logw_and_lib_reservation():
         assert len(np.unique(live)) == len(live)
         assert np.all(np.isfinite(logw))
         assert (logw >= 0).all()
+
+
+def test_v3_use_ret_false_laplace_formula_and_bit_scale_clamp():
+    import torch
+
+    from casmi.models.inverse.bag.batch import Shape
+    from casmi.models.inverse.bag.model import BagConfig, BagModel
+    from casmi.models.inverse.bag.train import TrainConfig, arm_config, objective
+
+    cfg_v3 = arm_config("v3", 0)
+    assert cfg_v3.model.use_ret is False
+    assert cfg_v3.model.formula_laplace is True
+    assert cfg_v3.model.bit_scale_max == 100.0
+    assert cfg_v3.model.bit_dropout == 0.1
+    assert cfg_v3.model.cross_layers == 4 and cfg_v3.model.fragment_cuts == 3
+
+    mcfg = BagConfig(
+        d_model=32, n_layers=1, n_heads=2, ffn_mult=2, d_embed=16, n_fourier=8,
+        mol_hidden=32, graph_d=16, graph_layers=1, graph_heads=2,
+        cross_layers=1, cross_heads=2, cross_tokens=32, fragment_cuts=2,
+        use_ret=False, formula_laplace=True, bit_scale_max=100.0, bit_dropout=0.1,
+    )
+    model = BagModel(mcfg)
+    assert model.out is None and model.log_scale is None
+    assert model.formula_w().item() > 0
+    with torch.no_grad():
+        model.log_bit_scale.fill_(10.0)
+        assert 99.9 < model.bit_scale().item() <= 100.0
+        model.log_bit_scale.fill_(3.7)
+        model.formula_weight.fill_(-50.0)
+        assert model.formula_w().item() >= 0.0
+        model.formula_weight.fill_(-2.25)
+
+    tcfg = TrainConfig(arm="v3", held=0, model=mcfg, units=4, rows=4, row_len=64, entries=128, graph_rows=8)
+    tcfg.recipe.same = 1
+    tcfg.recipe.other = 1
+    sh = Shape(sp.UnitShape(4, 4, 64), 13, 128, 8, 12, 3, True, False)
+    buf = sh.empty()
+    v = sh.views(buf)
+    v["u_valid"][:] = True
+    v["u_tok"][:] = [0, 16, 32, 48]
+    v["sc_valid"][:4] = True
+    v["cand_valid"][:, :] = True
+    v["cand_formula"][:, :, 0] = 10
+    v["words"][:12, 0] = 7
+    v["pair_unit"][:] = np.repeat(np.arange(4), 3)
+    v["pair_mol"][:] = np.arange(12)
+    v["x_len"][:] = 4
+    v["g_len"][:12] = 4
+    v["g_kind"][:48] = 1
+    tv = {k: torch.from_numpy(a) for k, a in v.items()}
+    loss, stats = objective(model, tcfg, tv)
+    assert torch.isfinite(loss)
+    loss.backward()
+    missing = [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None]
+    assert missing == [], f"unused params: {missing}"
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.requires_grad)

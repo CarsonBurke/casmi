@@ -26,7 +26,7 @@ from casmi.pipeline.crossfit import folds, judge, lists, roster
 from . import listpack, sparse
 from .batch import Shape, fill_molecules, fill_pairs
 from .model import BagModel, unpack_bits
-from .molecules import Molecules
+from .molecules import WORDS, Molecules, bit_words
 from .spectra import MAX_SCANS, Spectra, UnitShape, units
 
 TOPK = 64
@@ -98,12 +98,25 @@ class Engine:
             todo = np.r_[take[~ok], todo[MOL_CHUNK:]]
         return out
 
+    def _words_chunk(self, ids: np.ndarray) -> np.ndarray:
+        self.mols.prefetch(ids, False)
+        off, idx, _ = self.mols.fingerprints(ids)
+        words = np.zeros((len(ids), WORDS), np.uint64)
+        bit_words(self.mols.morgan(ids), off, idx, words)
+        return words.view(np.int64)
+
     @torch.no_grad()
-    def embed_rows(self, ids: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
-        """Unit embeddings (n, E) and packed bits (n, WORDS) of molecules `ids`."""
+    def embed_rows(self, ids: np.ndarray) -> tuple[torch.Tensor | None, torch.Tensor]:
         n = len(ids)
-        emb = torch.zeros(n, self.cfg.model.d_embed, device=self.dev, dtype=torch.bfloat16)
         words = torch.zeros(n, self.mol_shape.fields()["words"][1][1], device=self.dev, dtype=torch.int64)
+        if not getattr(self.model.cfg, "use_ret", True):
+            chunk = 8 * MOL_CHUNK
+            futures = [self.pool.submit(self._words_chunk, ids[a:a + chunk]) for a in range(0, n, chunk)]
+            for a, f in zip(range(0, n, chunk), futures, strict=True):
+                w = f.result()
+                words[a:a + len(w)] = torch.from_numpy(w).to(self.dev)
+            return None, words
+        emb = torch.zeros(n, self.cfg.model.d_embed, device=self.dev, dtype=torch.bfloat16)
         futures = [self.pool.submit(self.mol_buffers, ids[a:a + 8 * MOL_CHUNK]) for a in range(0, n, 8 * MOL_CHUNK)]
         for a, f in zip(range(0, n, 8 * MOL_CHUNK), futures, strict=True):
             for buf, at, slot in f.result():
@@ -309,22 +322,24 @@ def score_batch(engine: Engine, b: lists.Batch) -> dict[str, np.ndarray]:
     form_rows = torch.from_numpy(b.formula[enc]).to(dev)
 
     def stage1(cols: torch.Tensor, bags: slice | torch.Tensor = slice(None), pairs: bool = False) -> torch.Tensor:
-        """Stage-1 scores in float32 of bags `bags` against rows `cols` (bags, n); `pairs`: of the pairs
-        (bags[p], cols[p]) (P,)."""
-        e = emb_r[cols].float()
-        emb = u["emb"][bags].float()
-        terms = model.scale() * ((emb * e).sum(-1) if pairs else emb @ e.T)
+        terms = None
+        if getattr(model.cfg, "use_ret", True):
+            e = emb_r[cols].float()
+            emb = u["emb"][bags].float()
+            terms = model.scale() * ((emb * e).sum(-1) if pairs else emb @ e.T)
         if model.cfg.bits:
             bits = unpack_bits(words_r[cols]).float()
             norm = bits.sum(-1).clamp(min=1).rsqrt()
             q = bit_query[bags]
             dot = (q * bits).sum(-1) * norm if pairs else (q @ bits.T) * norm[None]
-            terms = terms + model.log_bit_scale.exp() * dot
+            bterm = model.bit_scale() * dot
+            terms = bterm if terms is None else (terms + bterm)
         if model.cfg.formula:
             m, rm = (mass[bags], row_mass[cols]) if pairs else (mass[bags][:, None], row_mass[cols][None])
             ll = formula_ll[bags, f_of[cols]] if pairs else formula_ll[bags][:, f_of[cols]]
             ppm = (m - rm) / rm.clamp(min=1) * 1e6
-            terms = terms + model.formula_weight * ll - model.mass_weight.exp() * ppm * ppm
+            fterm = model.formula_w() * ll - model.mass_weight.exp() * ppm * ppm
+            terms = fterm if terms is None else (terms + fterm)
         return terms.float()
 
     st = torch.full((B,), -torch.inf, device=dev)
