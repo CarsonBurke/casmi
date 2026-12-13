@@ -152,25 +152,25 @@ def main() -> None:
     args = parser.parse_args()
     library = Library()
     removal = pl.read_parquet(args.removal)
-    need = set()
+    column = {"served": None, "class": "remove_rows", "all": "remove_rows_all"}
+    parts: dict[str, list[pl.DataFrame]] = {arm: [] for arm in args.arms}
     for batch in args.batches:
+        need = set()
         for m in queries(batch, args.hidden, args.staged)["neutral"].drop_nulls().to_list():
             need.update(library.rows_of(library.window(m)).tolist())
-    rows = np.array(sorted(need), np.int64)
-    got = (pl.scan_parquet(TRAIN).select("ms2_mzs", "ms2_normalized_intensities").with_row_index("row")
-           .filter(pl.col("row").is_in(rows)).collect())
-    peaks = {r: (np.asarray(a, np.float32), np.asarray(b, np.float32))
-             for r, a, b in zip(got["row"].to_list(), got["ms2_mzs"].to_list(), got["ms2_normalized_intensities"].to_list(), strict=True)}
-    column = {"served": None, "class": "remove_rows", "all": "remove_rows_all"}
-    for arm in args.arms:
-        parts = []
-        for batch in args.batches:
+        rows = np.array(sorted(need), np.int64)
+        got = (pl.scan_parquet(TRAIN).select("ms2_mzs", "ms2_normalized_intensities").with_row_index("row")
+               .filter(pl.col("row").is_in(rows)).collect())
+        peaks = {r: (np.asarray(a, np.float32), np.asarray(b, np.float32))
+                 for r, a, b in zip(got["row"].to_list(), got["ms2_mzs"].to_list(), got["ms2_normalized_intensities"].to_list(), strict=True)}
+        del got
+        for arm in args.arms:
             removed = np.zeros(0, np.int64) if column[arm] is None else np.asarray(removal.filter(pl.col("batch") == batch)[column[arm]][0], np.int64)
-            parts.append(run(library, peaks, batch, removed, args.hidden, args.staged).with_columns(batch=pl.lit(batch)))
-        name = f"{arm}{'_hidden' if args.hidden else ''}{args.tag}"
-        OUT.mkdir(parents=True, exist_ok=True)
-        pl.concat(parts).write_parquet(OUT / f"{name}.parquet")
-        print(name, sum(p.height for p in parts), flush=True)
+            parts[arm].append(run(library, peaks, batch, removed, args.hidden, args.staged).with_columns(batch=pl.lit(batch)))
+        print(batch, len(rows), flush=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+    for arm in args.arms:
+        pl.concat(parts[arm]).write_parquet(OUT / f"{arm}{'_hidden' if args.hidden else ''}{args.tag}.parquet")
 
 
 if __name__ == "__main__":
