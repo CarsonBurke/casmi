@@ -42,7 +42,7 @@ if __name__ == "__main__":
     held_rr = {a: judge.rr_of(held[f"withheld_better_{a}"].to_numpy(), held[f"withheld_tied_{a}"].to_numpy(), np.ones(held.height, bool)) for a in ARMS}
     report["withheld_truth_as_extra_row"] = judge.headline(held["cluster"].to_numpy(), held["cell"].to_numpy(), held_rr, {})["cells"]
     tims = table.filter(pl.col("domain") == "timstof")
-    absent, natural = tims["absent"].to_numpy(), tims["np"].to_numpy()
+    absent, natural = tims["absent"].to_numpy(), roster.natural(tims).to_numpy()
     null = tims["null_logp"].to_numpy()
     with_null = tims["withheld_null_logp"].to_numpy()
     report["not_listed"] = {

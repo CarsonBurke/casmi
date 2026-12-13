@@ -50,7 +50,7 @@ def split(table: pl.DataFrame, held: tuple[int, ...], watch_share: int = 20) -> 
     near[rel["morgan_b"][fitted[rel["morgan_a"]]]] = True
     rng = np.random.default_rng(SEED)
     watch = np.flatnonzero(usable & inner & ~near[mol])
-    natural = table["np"].to_numpy()[watch]
+    natural = roster.natural(table).to_numpy()[watch]
     watch = np.sort(np.r_[rng.permutation(watch[natural])[:2500], rng.permutation(watch[~natural])[:3500]])
     return train, watch
 
@@ -201,7 +201,7 @@ def fit_prior(flat: dict[str, torch.Tensor], weight: torch.Tensor, ridge: float 
 
 def priors(model, spectra, source: lists.Lists, watch: np.ndarray, device, args) -> dict[str, torch.Tensor]:
     flat = collect(model, spectra, source, watch, device, args)
-    natural = torch.from_numpy(source.table["np"].to_numpy()).to(device)[flat["bag"]]
+    natural = torch.from_numpy(roster.natural(source.table).to_numpy()).to(device)[flat["bag"]]
     out = {}
     for name, share in ARMS.items():
         weight = torch.ones(len(natural), device=device)
@@ -281,7 +281,7 @@ def judged(args) -> None:
     with torch.enable_grad():
         weights = priors(model, spectra, source, watch, device, args)
     names = source.cat.manifest["prior"]
-    mix = pl.DataFrame({"domain": source.table["domain"].to_numpy()[watch], "np": source.table["np"].to_numpy()[watch]}).group_by("domain", "np").len().sort("domain", "np").to_dicts()
+    mix = pl.DataFrame({"domain": source.table["domain"].to_numpy()[watch], "np": roster.natural(source.table).to_numpy()[watch]}).group_by("domain", "np").len().sort("domain", "np").to_dicts()
     (out / "prior.json").write_text(json.dumps({"watch": mix, **{k: dict(zip(names, v.tolist(), strict=True)) for k, v in weights.items()}}, indent=1) + "\n")
     bags = np.flatnonzero(source.usable & (source.fold == args.fold))
     if args.limit:

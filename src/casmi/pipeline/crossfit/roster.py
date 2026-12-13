@@ -14,7 +14,7 @@ WINDOW_PPM = 10.0
 SYNTHESIS = (
     "GNPS-ALKYLAMINES-LIBRARY", "GNPS-ALKYLAMINES-BILE-ACIDS-LIBRARY", "GNPS-ION-MOBILITY-LIBRARY",
     "GNPS-N-ACYL-LIPIDS-MASSQL", "ECG-ACYL-AMIDES-C4-C24-LIBRARY", "ECG-ACYL-ESTERS-C4-C24-LIBRARY",
-    "3-HYDROXY-ACYL-AMIDES-LIBRARY", "MULTIPLEX-SYNTHESIS-LIBRARY",
+    "3-HYDROXY-ACYL-AMIDES-LIBRARY", "MULTIPLEX-SYNTHESIS-LIBRARY", "GNPS-SYNTHESIS-CARNITINES",
 )
 SEED = 20261212
 
@@ -106,6 +106,10 @@ def cell(table: pl.DataFrame) -> pl.Series:
     return table.select(
         pl.format("{}|{}|{}", pl.when("absent").then(pl.lit("absent")).otherwise(pl.lit("present")),
                   pl.when("synth").then(pl.lit("synth")).when("np").then(pl.lit("np")).otherwise(pl.lit("other")), "domain").alias("cell"))["cell"]
+
+
+def natural(table: pl.DataFrame) -> pl.Series:
+    return table.select((pl.col("np") & ~pl.col("synth")).alias("natural"))["natural"]
 
 
 def load() -> pl.DataFrame:
