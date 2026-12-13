@@ -18,7 +18,7 @@ TIMSTOF = "timsTOF"
 
 def molecule_keys() -> pl.DataFrame:
     s = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "key", "train_ik14s"])
-    return s.select("mol_id", pl.concat_list("key", "train_ik14s").list.unique().alias("k")).explode("k")
+    return s.select("mol_id", pl.concat_list("key", "train_ik14s").list.unique().alias("k")).explode("k", keep_nulls=False, empty_as_null=False)
 
 
 def removal(bags: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFrame:
@@ -36,7 +36,7 @@ def removal(bags: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
     spec_of = store.meta["spec_id"].to_numpy()
     mol_of = store.meta["mol_id"].to_numpy()
     scans = table.select("bag", "scans", "domain", "absent")[bags["bag"].to_numpy()]
-    query = scans.explode("scans")
+    query = scans.explode("scans", keep_nulls=False, empty_as_null=False)
     rows_q = query["scans"].to_numpy().astype(np.int64)
     bag_q = query["bag"].to_numpy()
     filled = np.diff(store.peak_off)[rows_q] > 0
@@ -51,7 +51,7 @@ def removal(bags: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
     copies = [{"bag": int(g), "copy_rows": spec_of[found[owner == g]].tolist(), "copy_molecules": np.unique(mol_of[found[owner == g]]).tolist()}
               for g in np.unique(owner)]
     copies = (pl.DataFrame(copies, schema={"bag": pl.UInt32, "copy_rows": pl.List(pl.UInt32), "copy_molecules": pl.List(pl.UInt32)})
-              .group_by("bag").agg(pl.col("copy_rows").flatten().unique().sort(), pl.col("copy_molecules").flatten().unique().sort()))
+              .group_by("bag").agg(pl.col("copy_rows").list.explode(keep_nulls=False, empty_as_null=False).unique().sort(), pl.col("copy_molecules").list.explode(keep_nulls=False, empty_as_null=False).unique().sort()))
     out = (scans.join(partners, on="bag", how="left").join(per, on="bag", how="left").join(copies, on="bag", how="left")
            .with_columns(pl.col("timstof_rows", "reference_rows", "copy_rows", "copy_molecules").fill_null([]))
            .with_columns(query_rows=pl.col("scans").map_elements(lambda s: spec_of[np.asarray(s, np.int64)].tolist(), return_dtype=pl.List(pl.UInt32))))
@@ -68,8 +68,8 @@ def removal(bags: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
 
 def batch_union(labelled: pl.DataFrame, batch: pl.Series) -> pl.DataFrame:
     return labelled.with_columns(batch=batch).group_by("batch").agg(
-        pl.col("remove_rows").flatten().unique().sort(), pl.col("remove_rows_all").flatten().unique().sort(),
-        pl.col("remove_molecules").flatten().unique().sort(), pl.col("molecules").flatten().unique().sort().alias("remove_molecules_all")).sort("batch")
+        pl.col("remove_rows").list.explode(keep_nulls=False, empty_as_null=False).unique().sort(), pl.col("remove_rows_all").list.explode(keep_nulls=False, empty_as_null=False).unique().sort(),
+        pl.col("remove_molecules").list.explode(keep_nulls=False, empty_as_null=False).unique().sort(), pl.col("molecules").list.explode(keep_nulls=False, empty_as_null=False).unique().sort().alias("remove_molecules_all")).sort("batch")
 
 
 def main() -> None:

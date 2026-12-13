@@ -49,3 +49,19 @@ def test_issued_keys_score_first_distinct_occurrence_within_budget():
     s = component.issued_scores(table, np.arange(4), keys)
     assert s.listed.tolist() == [True, True, False, False]
     assert s.better.tolist() == [0, 1, 0, 0] and s.size.tolist() == [2, 2, 1, 25]
+
+
+def test_batch_union_has_no_nulls_and_keeps_class_one_membership():
+    from casmi.pipeline.crossfit import panel
+
+    labelled = pl.DataFrame({
+        "remove_rows": [[1, 2], [3]], "remove_rows_all": [[1, 2, 9], [3]],
+        "remove_molecules": [[], [7]], "molecules": [[5], [7]],
+    }, schema={"remove_rows": pl.List(pl.UInt32), "remove_rows_all": pl.List(pl.UInt32), "remove_molecules": pl.List(pl.UInt32), "molecules": pl.List(pl.UInt32)})
+    union = panel.batch_union(labelled, pl.Series([0, 0]))
+    assert union["remove_molecules"].to_list() == [[7]]
+    assert union["remove_molecules_all"].to_list() == [[5, 7]]
+    only = panel.batch_union(labelled.head(1), pl.Series([3]))
+    assert only["remove_molecules"].to_list() == [[]]
+    for name in union.columns[1:]:
+        assert union[name].list.eval(pl.element().is_null().any()).list.first().sum() == 0
