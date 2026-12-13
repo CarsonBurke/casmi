@@ -5,27 +5,14 @@ import json
 import numpy as np
 import polars as pl
 
-from casmi.pipeline.crossfit import ROOT, catalogue, component, evaluate, panel, roster
+from casmi.pipeline.crossfit import ROOT, component, evaluate, fame, panel, roster
 
 RUN = panel.RUNS / "panel_literature"
 EXPOSURE = ROOT / "data/tmp/exposure_map_20261212/exposure_table.parquet"
 BASE = ("inverse_v3_frag", "forward_v2")
 UNION = "v13_served_union"
-BINS = ((-1, "not in catalogue"), (0, "0"), (10, "1-10"), (100, "11-100"), (1000, "101-1000"), (np.inf, ">1000"))
 SEED = 20261212
 DRAWS = 2000
-
-
-def literature(table: pl.DataFrame, cat: catalogue.Catalogue) -> pl.DataFrame:
-    rows = table["truth_row"].to_numpy()
-    value = np.full(len(rows), -1.0)
-    at = np.flatnonzero(rows >= 0)
-    order = np.argsort(rows[at])
-    value[at[order]] = np.expm1(np.asarray(cat.prior[rows[at][order], 1], np.float64)).round()
-    label = np.full(len(rows), BINS[-1][1], dtype=object)
-    for edge, name in reversed(BINS):
-        label[value <= edge] = name
-    return table.select("bag", literature=pl.Series(value), lit_bin=pl.Series(label.astype(str)))
 
 
 def rank(v: np.ndarray) -> np.ndarray:
@@ -50,13 +37,11 @@ def main() -> None:
     RUN.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(SEED)
     table = roster.load()
-    cat = catalogue.Catalogue()
     exposure = pl.read_parquet(EXPOSURE, columns=["mol_id", *BASE, UNION]).select(
         "mol_id", base_clean=pl.all_horizontal([(pl.col(c).cast(pl.Int64) & component.TRAINED_BITS) == 0 for c in BASE]),
         union_clean=(pl.col(UNION).cast(pl.Int64) & component.TRAINED_BITS) == 0)
-    lit = literature(table, cat)
-    judged = roster.judged(table).with_columns(natural=roster.natural(roster.judged(table))).join(lit, on="bag").join(exposure, on="mol_id")
-    b = evaluate.labelled(evaluate.bags(table)).join(lit, on="bag").join(exposure, on="mol_id").with_columns(natural=pl.col("kind") == "np")
+    judged = fame.labelled(roster.judged(table).with_columns(natural=roster.natural(roster.judged(table)))).join(exposure, on="mol_id")
+    b = fame.labelled(evaluate.labelled(evaluate.bags(table))).join(exposure, on="mol_id").with_columns(natural=pl.col("kind") == "np")
     report: dict = {"census": {
         "panel natural products by instrument and class": census(b.filter("natural"), ["domain", "class"]),
         "panel natural products by cell": census(b.filter("natural"), ["cell3"]),
