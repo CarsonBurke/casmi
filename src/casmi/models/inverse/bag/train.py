@@ -202,11 +202,15 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
 
 
 KEY_MULT = torch.from_numpy(np.random.default_rng(0).integers(1 << 62, size=WORDS, dtype=np.int64) * 2 + 1)
+_KEY_MULTS: dict[torch.device, torch.Tensor] = {}
 
 
 def _key(words: torch.Tensor) -> torch.Tensor:
     """A 64-bit digest of each row of packed bits: equal bits, equal keys (and unequal ones collide ~never)."""
-    return (words * KEY_MULT.to(words.device)).sum(-1)
+    mult = _KEY_MULTS.get(words.device)
+    if mult is None:
+        mult = _KEY_MULTS[words.device] = KEY_MULT.to(words.device)
+    return (words * mult).sum(-1)
 
 
 def _in_batch(model, u: dict, mol: torch.Tensor, words: torch.Tensor, unit: torch.Tensor) -> torch.Tensor:
