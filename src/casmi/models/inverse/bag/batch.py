@@ -15,7 +15,7 @@ from casmi.models.inverse.model import TOWER_TOKENS
 from casmi.nn import batchbuf
 
 from . import sparse
-from .molecules import WORDS, Molecules, annotate_keys, bit_words, match_keys
+from .molecules import WORDS, Molecules, annotate_keys, bit_words, match_keys_core
 from .spectra import CROSS_PEAKS, UnitShape, _first_fit
 
 Q1 = CROSS_PEAKS + 1
@@ -32,16 +32,19 @@ class Shape:
     cands: int = 0
     cross: bool = True
     sparse: bool = False
+    word_cands: int = 0
+    cross_cands: int = 0
 
     def fields(self) -> dict:
         M = self.mols
+        W = self.word_cands or M
         f = sparse.fields(self.units.units) if self.sparse else dict(self.units.fields())
         f |= {
             "fp_idx": (np.int16, (self.entries,)),
             "fp_val": (np.uint8, (self.entries,)),
             "fp_row": (np.int32, (self.entries,)),
             "mol_valid": (np.bool_, (M,)),
-            "words": (np.int64, (M, WORDS)),
+            "words": (np.int64, (W, WORDS)),
         }
         if self.graph_rows:
             f |= graph_fields(self.graph_rows, GRAPH_ROW, M, TOWER_TOKENS)
@@ -54,6 +57,7 @@ class Shape:
                 "x_frag": (np.uint8, (P, Q1)),
                 "x_fstat": (np.float16, (P, Q1, N_FRAGMENT_STATS)),
                 "x_fmask": (np.int64, (P, Q1, 2)),
+                "x_fcore": (np.int64, (P, Q1, 2)),
             }
         if self.cands:
             U, C = self.units.units, self.cands
@@ -63,6 +67,8 @@ class Shape:
                 "cand_formula": (np.int16, (U, C, 16)),
                 "cand_ppm": (np.float32, (U, C)),
             }
+            if self.cross_cands:
+                f["cand_cross_logw"] = (np.float32, (U, self.cross_cands))
         return f
 
     def layout(self):
@@ -75,13 +81,21 @@ class Shape:
         return np.zeros(self.layout()[1], np.uint8)
 
 
-def fill_molecules(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray) -> tuple[np.ndarray, tuple]:
-    """Writes molecules `ids` into slots `slots` of views `v` (zeroed); returns which fit (entry and graph-row
-    budgets) and their gathered graph records (data, offsets) for fragments."""
+def fill_words(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    off, idx, val = mols.fingerprints(ids)
+    words = np.zeros((len(ids), WORDS), np.uint64)
+    bit_words(mols.morgan(ids), off, idx, words)
+    v["words"][slots] = words.view(np.int64)
+    return off, idx, val
+
+
+def fill_molecules(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray,
+                   fp_in: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+                   write_words: bool = True) -> tuple[np.ndarray, tuple]:
     M = v["mol_valid"].shape[0]
     E = v["fp_idx"].shape[0]
     ok = np.ones(len(ids), bool)
-    off, idx, val = mols.fingerprints(ids)
+    off, idx, val = mols.fingerprints(ids) if fp_in is None else fp_in
     lens = np.diff(off)
     over = np.cumsum(lens) > E
     ok &= ~over
@@ -108,9 +122,10 @@ def fill_molecules(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray)
                            v["g_len"])
         assert over < 0, "a token row's bond slots overflowed"
         ok &= row >= 0
-    words = np.zeros((len(ids), WORDS), np.uint64)
-    bit_words(mols.morgan(ids), off, idx, words)
-    v["words"][slots] = words.view(np.int64)
+    if write_words:
+        words = np.zeros((len(ids), WORDS), np.uint64)
+        bit_words(mols.morgan(ids), off, idx, words)
+        v["words"][slots] = words.view(np.int64)
     v["mol_valid"][:] = False
     v["mol_valid"][slots[ok]] = True
     return ok, (data, goff)
@@ -125,7 +140,7 @@ def fill_pairs(v: dict, mols: Molecules, graphs: tuple, mol_index: np.ndarray, p
     assert cap >= P
     v["pair_unit"][:P] = pair_unit
     v["pair_mol"][:P] = pair_slot
-    v["pair_unit"][P:] = 0
+    v["pair_unit"][P:] = pair_unit[0] if P > 0 else 0
     v["pair_mol"][P:] = v["mol_valid"].shape[0] - 1
     key = pair_unit.astype(np.int64) * (1 << 40)
     uniq_f, f_of = np.unique(formulas, axis=0, return_inverse=True)
@@ -141,10 +156,14 @@ def fill_pairs(v: dict, mols: Molecules, graphs: tuple, mol_index: np.ndarray, p
         frag_off, masses, cut, masks = molecule_fragments(data, goff, cuts)
         code = np.zeros((P, Q1), np.uint8)
         mask = np.zeros((P, Q1, 2), np.uint64)
+        core = np.zeros((P, Q1, 2), np.uint64)
         stat = np.zeros((P, Q1, N_FRAGMENT_STATS), np.float32)
-        match_keys(frag_off, masses, cut, masks, mol_index.astype(np.int64), pair_unit.astype(np.int64), cross["x_mz"],
-                   cross["x_len"], cross["x_delta"], code, mask, stat)
-        v["x_frag"][:P], v["x_fmask"][:P], v["x_fstat"][:P] = code, mask.view(np.int64), stat
+        match_keys_core(frag_off, masses, cut, masks, mol_index.astype(np.int64), pair_unit.astype(np.int64),
+                        cross["x_mz"], cross["x_len"], cross["x_delta"], code, mask, core, stat)
+        v["x_frag"][:P], v["x_fmask"][:P], v["x_fcore"][:P], v["x_fstat"][:P] = (
+            code, mask.view(np.int64), core.view(np.int64), stat
+        )
         v["x_frag"][P:] = 0
         v["x_fmask"][P:] = 0
+        v["x_fcore"][P:] = 0
         v["x_fstat"][P:] = 0

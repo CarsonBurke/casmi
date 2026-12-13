@@ -18,6 +18,7 @@ import torch.nn.functional as F
 from torch import nn
 from torch.nn.attention.flex_attention import create_block_mask
 
+from casmi.models.inverse.annotate import A_MATCHED
 from casmi.models.inverse.model import CrossHead, Fourier, GraphTower, InverseConfig, fragment_atoms
 from casmi.nn.transformer import TransformerBlock
 
@@ -30,6 +31,29 @@ N_FORMULA = len(HETERO) + 2 * (len(ELEMENTS11) + 1)
 NOMINAL = 2048
 PEAK_OUT = NOMINAL + 2
 RDBE = torch.tensor([1.0, -0.5, 0.5, 0.0, 0.5, 0.0, -0.5, -0.5, -0.5, -0.5])
+BANKS = ((0, 2048), (2048, 6144), (6144, 8192), (8192, 9216))
+NB_LOGIT_CLAMP = 9.21
+
+
+class BitResidualEncoder(nn.Module):
+    def __init__(self, bits: int, d: int, dropout: float = 0.1):
+        super().__init__()
+        self.fc_in = nn.Linear(bits, d)
+        self.ln1 = nn.LayerNorm(d)
+        self.res = nn.Sequential(
+            nn.LayerNorm(d),
+            nn.Linear(d, 2 * d),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(2 * d, d),
+        )
+        nn.init.zeros_(self.res[-1].weight)
+        nn.init.zeros_(self.res[-1].bias)
+        self.ln2 = nn.LayerNorm(d)
+
+    def forward(self, bits: torch.Tensor) -> torch.Tensor:
+        h = self.ln1(self.fc_in(bits))
+        return F.normalize(self.ln2(h + self.res(h)).float(), dim=-1)
 
 
 @dataclass
@@ -56,9 +80,19 @@ class BagConfig:
     cross_heads: int = 8
     cross_tokens: int = 129
     fragment_cuts: int = 2
+    cross_physics: bool = False
+    graph_fp_dropout: float = 0.0
+    n_pool_queries: int = 0
+    bit_mlp_hidden: int = 0
+    bit_joint_d: int = 0
+    bit_bank_gate: bool = False
+    mass_student_t: bool = False
     bits: bool = True
     formula: bool = True
     pretrain: bool = False
+
+    def __post_init__(self):
+        assert self.multi or not (self.n_pool_queries or self.bit_bank_gate or self.bit_joint_d)
 
     def inverse(self) -> InverseConfig:
         return InverseConfig(d_model=self.d_model, n_layers=self.n_layers, n_heads=self.n_heads, ffn_mult=self.ffn_mult,
@@ -66,7 +100,9 @@ class BagConfig:
                              lib_dropout=0.0, n_adducts=self.n_adducts, n_fourier=self.n_fourier, mol_tower="graph",
                              graph_d=self.graph_d, graph_layers=self.graph_layers, graph_heads=self.graph_heads,
                              cross_layers=self.cross_layers, cross_heads=self.cross_heads,
-                             fragment_cuts=self.fragment_cuts if self.cross_layers else 0)
+                             fragment_cuts=self.fragment_cuts if self.cross_layers else 0,
+                             cross_physics=self.cross_physics if self.cross_layers else False,
+                             graph_fp_dropout=self.graph_fp_dropout)
 
     def record(self) -> dict:
         return asdict(self)
@@ -140,10 +176,14 @@ class BagEncoder(nn.Module):
 
 
 class FormulaHead(nn.Module):
-    def __init__(self, d: int, laplace: bool = False):
+    def __init__(self, d: int, laplace: bool = False, hidden: int = 0, dropout: float = 0.0):
         super().__init__()
         self.laplace = laplace
-        self.net = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, N_FORMULA))
+        if hidden:
+            self.net = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, hidden), nn.GELU(), nn.Dropout(dropout),
+                                     nn.Linear(hidden, N_FORMULA))
+        else:
+            self.net = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, N_FORMULA))
         self.register_buffer("rdbe", RDBE, persistent=False)
 
     def forward(self, h: torch.Tensor) -> torch.Tensor:
@@ -178,36 +218,89 @@ class BagModel(nn.Module):
             self.mol.out = nn.Identity()
         self.cross = CrossHead(icfg) if cfg.cross_layers else None
         self.log_scale = nn.Parameter(torch.tensor(math.log(20.0))) if cfg.use_ret else None
+        rep_d = cfg.d_model * (1 + cfg.n_pool_queries)
         if cfg.bits:
-            self.bit_head = nn.Linear(cfg.d_model, BITS)
+            if cfg.bit_mlp_hidden:
+                self.bit_head = nn.Sequential(
+                    nn.LayerNorm(rep_d),
+                    nn.Linear(rep_d, cfg.bit_mlp_hidden),
+                    nn.GELU(),
+                    nn.Dropout(cfg.bit_dropout or cfg.dropout),
+                    nn.Linear(cfg.bit_mlp_hidden, BITS),
+                )
+            else:
+                self.bit_head = nn.Linear(rep_d, BITS)
             self.bit_prior = nn.Parameter(torch.full((BITS,), -3.0))
             self.log_bit_scale = nn.Parameter(torch.tensor(math.log(40.0)))
         if cfg.formula:
-            self.formula = FormulaHead(cfg.d_model, laplace=cfg.formula_laplace)
+            f_hidden = 512 if cfg.n_pool_queries else 0
+            self.formula = FormulaHead(rep_d, laplace=cfg.formula_laplace, hidden=f_hidden, dropout=cfg.dropout)
             self.formula_weight = nn.Parameter(torch.tensor(-2.25 if cfg.formula_laplace else 0.1))
             self.mass_weight = nn.Parameter(torch.tensor(-3.0))
         if cfg.pretrain:
             self.peak_head = nn.Sequential(nn.Linear(cfg.d_model, cfg.d_model), nn.GELU(), nn.Linear(cfg.d_model, PEAK_OUT))
+        if cfg.n_pool_queries:
+            self.pool_ln = nn.LayerNorm(cfg.d_model)
+            self.pool_gate = nn.Linear(cfg.d_model, cfg.n_pool_queries)
+            self.pool_proj = nn.Linear(cfg.d_model, cfg.d_model)
+        if cfg.bit_bank_gate:
+            self.bank_gate = nn.Sequential(nn.LayerNorm(rep_d), nn.Linear(rep_d, len(BANKS)))
+            nn.init.zeros_(self.bank_gate[-1].weight)
+            nn.init.zeros_(self.bank_gate[-1].bias)
+        if cfg.bit_joint_d:
+            self.spec_joint = nn.Sequential(
+                nn.LayerNorm(rep_d),
+                nn.Linear(rep_d, 1024),
+                nn.GELU(),
+                nn.Dropout(cfg.dropout),
+                nn.Linear(1024, cfg.bit_joint_d),
+            )
+            self.mol_joint = BitResidualEncoder(BITS, cfg.bit_joint_d, cfg.dropout)
+            self.log_jcov_scale = nn.Parameter(torch.tensor(math.log(20.0)))
         scalars = [*([] if self.log_scale is None else [self.log_scale]),
                    *((self.log_bit_scale,) if cfg.bits else ()),
-                   *((self.formula_weight, self.mass_weight) if cfg.formula else ())]
+                   *((self.formula_weight, self.mass_weight) if cfg.formula else ()),
+                   *((self.log_jcov_scale,) if cfg.bit_joint_d else ())]
         for p in scalars:
             p.scalar = True
+
+    def _segment_pool(self, x: torch.Tensor, tok_unit: torch.Tensor, tok_kind: torch.Tensor, U: int) -> torch.Tensor:
+        Q = self.cfg.n_pool_queries
+        h = self.pool_ln(x)
+        logits = self.pool_gate(h).float()
+        valid = (tok_kind != 0) & (tok_unit >= 0) & (tok_unit < U)
+        u = tok_unit.long().clamp(0, U)
+        logits = torch.where(valid[:, None], logits, torch.full_like(logits, -1e4))
+        m = torch.full((U + 1, Q), -1e4, device=x.device, dtype=torch.float32)
+        m.scatter_reduce_(0, u[:, None].expand(-1, Q), logits.detach(), reduce="amax", include_self=True)
+        w = torch.where(valid[:, None], torch.exp(logits - m[u]), torch.zeros_like(logits))
+        den = torch.zeros((U + 1, Q), device=x.device, dtype=torch.float32)
+        den.index_add_(0, u, w)
+        w = w / den[u].clamp(min=1e-6)
+        vals = self.pool_proj(h).float()
+        z = torch.zeros((U + 1, x.shape[-1]), device=x.device, dtype=torch.float32)
+        return torch.cat([z.index_add(0, u, vals * w[:, q : q + 1])[:U] for q in range(Q)], dim=-1)
 
     def units(self, v: dict[str, torch.Tensor]) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
         x = self.spec(v)
         out = {}
         if self.cfg.multi:
             h = x[v["u_tok"].long()]
+            U = h.shape[0]
+            rep = torch.cat([h.float(), self._segment_pool(x, v["tok_unit"], v["tok_kind"], U)], dim=-1) if self.cfg.n_pool_queries else h
             if self.cfg.use_ret:
                 out["emb"] = F.normalize(self.out(h).float(), dim=-1)
             if self.cfg.bits:
-                hb = F.dropout(h, p=self.cfg.bit_dropout, training=self.training) if self.cfg.bit_dropout > 0 else h
-                evidence = self.bit_head(hb).float()
+                hb = F.dropout(rep, p=self.cfg.bit_dropout, training=self.training) if (self.cfg.bit_dropout > 0 and not self.cfg.bit_mlp_hidden) else rep
+                evidence = self.bit_head(hb.to(h.dtype) if self.cfg.bit_mlp_hidden else hb).float()
                 out["bit_query"] = evidence
                 out["bits"] = evidence + self.bit_prior
+            if self.cfg.bit_bank_gate:
+                out["bank_w"] = F.softmax(self.bank_gate(rep.to(h.dtype)).float(), dim=-1) * len(BANKS)
+            if self.cfg.bit_joint_d:
+                out["jcov"] = F.normalize(self.spec_joint(rep.to(h.dtype)).float(), dim=-1)
             if self.cfg.formula:
-                out["formula"] = self.formula(h)
+                out["formula"] = self.formula(rep.to(h.dtype) if self.cfg.n_pool_queries else h)
             return out, x
         U = v["u_tok"].shape[0]
         hs = x[v["sc_tok"].long()]
@@ -247,8 +340,82 @@ class BagModel(nn.Module):
     def formula_w(self) -> torch.Tensor:
         return F.softplus(self.formula_weight) if self.cfg.formula_laplace else self.formula_weight
 
+    def jcov_scale(self) -> torch.Tensor:
+        s = self.log_jcov_scale.exp()
+        return 50.0 - F.softplus(50.0 - s)
+
+    def mass_term(self, ppm: torch.Tensor) -> torch.Tensor:
+        p = ppm.float()
+        if getattr(self.cfg, "mass_student_t", False):
+            return -self.mass_weight.exp() * 2.5 * torch.log1p((p / 4.0).square() / 4.0)
+        return -self.mass_weight.exp() * p * p
+
+    def stage1_bits_and_jcov(self, u: dict[str, torch.Tensor], words: torch.Tensor | None,
+                             bags: slice | torch.Tensor | None = None,
+                             pairs: bool = False, *,
+                             bits_in: torch.Tensor | None = None,
+                             zm_in: torch.Tensor | None = None,
+                             cache_out: dict[str, torch.Tensor] | None = None) -> dict[str, torch.Tensor]:
+        terms = {}
+        bits = unpack_bits(words) if bits_in is None else bits_in
+        if cache_out is not None:
+            cache_out["bits"] = bits
+        shared = (bits.dim() == 2) and not pairs
+        if self.cfg.bits:
+            ev = u.get("bit_query", u["bits"])
+            if bags is not None:
+                ev = ev[bags]
+            scale = self.bit_scale()
+            if getattr(self.cfg, "bit_bank_gate", False):
+                ev_c = ev.float().clamp(-NB_LOGIT_CLAMP, NB_LOGIT_CLAMP)
+                bw = u["bank_w"][bags] if bags is not None else u["bank_w"]
+                acc = None
+                inv_nb = 1.0 / len(BANKS)
+                for b_idx, (a, e) in enumerate(BANKS):
+                    qb = F.normalize(ev_c[..., a:e], dim=-1)
+                    bb = bits[..., a:e]
+                    nb = bb.sum(-1, dtype=torch.float32).clamp(min=1).rsqrt()
+                    if pairs:
+                        dot = (qb.to(bb.dtype) * bb).sum(-1).float() * nb
+                        contrib = bw[:, b_idx] * dot
+                    elif shared:
+                        dot = (qb.to(bb.dtype) @ bb.T).float() * nb[None]
+                        contrib = bw[:, b_idx : b_idx + 1] * dot
+                    else:
+                        dot = torch.einsum("ub,ucb->uc", qb.to(bb.dtype), bb).float() * nb
+                        contrib = bw[:, b_idx : b_idx + 1] * dot
+                    acc = contrib if acc is None else (acc + contrib)
+                terms["bit"] = scale * inv_nb * acc
+            else:
+                logits = F.normalize(ev, dim=-1)
+                norm = bits.sum(-1, dtype=torch.float32).clamp(min=1).rsqrt()
+                if pairs:
+                    terms["bit"] = scale * (logits.to(bits.dtype) * bits).sum(-1).float() * norm
+                elif shared:
+                    terms["bit"] = scale * (logits.to(bits.dtype) @ bits.T).float() * norm[None]
+                else:
+                    terms["bit"] = scale * torch.einsum("ub,ucb->uc", logits.to(bits.dtype), bits).float() * norm
+        if getattr(self.cfg, "bit_joint_d", 0):
+            z_s = u["jcov"][bags] if bags is not None else u["jcov"]
+            if zm_in is None:
+                b_in = bits if torch.is_autocast_enabled(bits.device.type) else bits.to(self.mol_joint.fc_in.weight.dtype)
+                z_m = self.mol_joint(b_in)
+            else:
+                z_m = zm_in
+            if cache_out is not None:
+                cache_out["zm"] = z_m
+            js = self.jcov_scale()
+            if pairs:
+                terms["jcov"] = js * (z_s.float() * z_m).sum(-1)
+            elif shared:
+                terms["jcov"] = js * (z_s.float() @ z_m.T)
+            else:
+                terms["jcov"] = js * torch.einsum("ud,ucd->uc", z_s.float(), z_m)
+        return terms
+
     def stage1(self, u: dict[str, torch.Tensor], mol: torch.Tensor | None, words: torch.Tensor | None,
-               formula: torch.Tensor | None, ppm: torch.Tensor | None) -> dict[str, torch.Tensor]:
+               formula: torch.Tensor | None, ppm: torch.Tensor | None,
+               cache_out: dict[str, torch.Tensor] | None = None) -> dict[str, torch.Tensor]:
         if mol is not None:
             shared = mol.dim() == 2
         elif words is not None:
@@ -262,20 +429,12 @@ class BagModel(nn.Module):
                 terms["ret"] = self.scale() * (emb @ mol.float().T)
             else:
                 terms["ret"] = self.scale() * torch.einsum("ue,uce->uc", emb, mol.float())
-        if self.cfg.bits:
-            bits = unpack_bits(words)
-            logits = F.normalize(u.get("bit_query", u["bits"]), dim=-1)
-            norm = bits.sum(-1).clamp(min=1).rsqrt()
-            scale = self.bit_scale()
-            if shared:
-                terms["bit"] = scale * (logits.to(bits.dtype) @ bits.T).float() * norm[None]
-            else:
-                terms["bit"] = scale * torch.einsum("ub,ucb->uc", logits.to(bits.dtype), bits).float() * norm
+        if (self.cfg.bits or getattr(self.cfg, "bit_joint_d", 0)) and words is not None:
+            terms |= self.stage1_bits_and_jcov(u, words, cache_out=cache_out)
         if self.cfg.formula and formula is not None:
             f = formula[None] if shared else formula
             terms["formula"] = self.formula_w() * self.formula.loglik(u["formula"][:, None], f)
-            p = ppm.float()
-            terms["mass"] = -self.mass_weight.exp() * p * p
+            terms["mass"] = self.mass_term(ppm)
         return terms
 
     def cross_logits(self, x: torch.Tensor, v: dict[str, torch.Tensor], states: torch.Tensor, valid: torch.Tensor,
@@ -289,6 +448,7 @@ class BagModel(nn.Module):
         Lq = queries.shape[1]
         x_valid = torch.arange(Lq, device=q.device) < v["x_len"].long()[pair_unit][:, None]
         atoms = fragment_atoms(v["x_fmask"]) if self.cfg.fragment_cuts else None
+        core = fragment_atoms(v["x_fcore"]) if (self.cfg.fragment_cuts and self.cfg.cross_physics) else None
         st = states[pair_mol]
         va = valid[pair_mol]
         kt = self.cfg.cross_tokens
@@ -297,7 +457,18 @@ class BagModel(nn.Module):
             va = va[:, :kt]
             if atoms is not None:
                 atoms = atoms[:, :, : kt - 1]
-        return self.cross(queries, x_valid, st, va, atoms)
+            if core is not None:
+                core = core[:, :, : kt - 1]
+        physics = None
+        if self.cfg.cross_physics:
+            physics = {
+                "core": core,
+                "frag": v["x_frag"],
+                "fstat": fstat,
+                "ann_matched": v["x_ann"][..., A_MATCHED] > 0,
+                "inten": v["tok_int"][v["x_tok"].long()][pair_unit],
+            }
+        return self.cross(queries, x_valid, st, va, atoms, physics=physics)
 
 
 def unpack_bits(words: torch.Tensor) -> torch.Tensor:

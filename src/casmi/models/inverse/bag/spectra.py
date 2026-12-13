@@ -159,9 +159,7 @@ def _iso(mz, w, n, pmz, out):
 
 
 @njit(cache=True, nogil=True)
-def _select(mz, inten, count, scans, caps, floors, keep):
-    """keep[u, s, :] = the pack columns of each scan's kept peaks (its `caps` most intense at or above `floors`, in
-    m/z order), -1 padded; returns the kept count per scan."""
+def _select(mz, inten, count, scans, caps, floors, keep, drop_mask):
     U = scans.shape[0]
     kept = np.zeros(scans.shape, np.int64)
     for u in range(U):
@@ -173,6 +171,8 @@ def _select(mz, inten, count, scans, caps, floors, keep):
             order = np.argsort(-inten[r, :n], kind="mergesort")
             m = 0
             for j in order[: caps[u, s]]:
+                if m > 0 and drop_mask[u, s, j]:
+                    continue
                 if inten[r, j] >= floors[u, s] or m == 0:
                     keep[u, s, m] = j
                     m += 1
@@ -182,9 +182,9 @@ def _select(mz, inten, count, scans, caps, floors, keep):
 
 
 @njit(cache=True, nogil=True)
-def _fill(mz, inten, prec, adduct, positive, ce, has_ce, scans, keep, kept, mass, multi, row, start, row_len,
+def _fill(mz, inten, prec, adduct, ce, has_ce, scans, keep, kept, mass, multi, row, start, row_len,
           tok_mz, tok_int, tok_kind, tok_unit, tok_scan, sc_prec, sc_adduct, sc_ce, sc_iso, sc_index, sc_tok, sc_valid,
-          u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_mz, x_delta, x_pos, deltas):
+          u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_mz, x_delta, x_add, deltas):
     U, S = scans.shape
     Q = x_tok.shape[1] - 1
     buf_mz = np.empty(PEAKS)
@@ -255,7 +255,7 @@ def _fill(mz, inten, prec, adduct, positive, ce, has_ce, scans, keep, kept, mass
         x_mz[u, 0] = mass[u]
         x_delta[u, 0, 0] = 0.0
         x_delta[u, 0, 1] = np.nan
-        x_pos[u, 0] = 0
+        x_add[u, 0] = -1
         order = np.argsort(-cand_w[:nc], kind="mergesort")
         m = 0
         for i in order:
@@ -263,20 +263,19 @@ def _fill(mz, inten, prec, adduct, positive, ce, has_ce, scans, keep, kept, mass
                 break
             dup = False
             s_i = cand_s[i]
-            pos_i = positive[scans[u, s_i]]
+            a_i = adduct[scans[u, s_i]]
             tol = max(POOL_PPM * 1e-6 * cand_mz[i], POOL_ABS)
             for k in range(m):
-                if abs(x_mz[u, 1 + k] - cand_mz[i]) <= tol and x_pos[u, 1 + k] == (1 if pos_i else -1):
+                if abs(x_mz[u, 1 + k] - cand_mz[i]) <= tol and x_add[u, 1 + k] == a_i:
                     dup = True
                     break
             if dup:
                 continue
             x_tok[u, 1 + m] = cand_t[i]
             x_mz[u, 1 + m] = cand_mz[i]
-            a = adduct[scans[u, s_i]]
-            x_delta[u, 1 + m, 0] = deltas[a, 0]
-            x_delta[u, 1 + m, 1] = deltas[a, 1]
-            x_pos[u, 1 + m] = 1 if pos_i else -1
+            x_delta[u, 1 + m, 0] = deltas[a_i, 0]
+            x_delta[u, 1 + m, 1] = deltas[a_i, 1]
+            x_add[u, 1 + m] = a_i
             m += 1
         for k in range(1 + m, Q + 1):
             x_tok[u, k] = first
@@ -301,27 +300,37 @@ def augment(scans: np.ndarray, caps: np.ndarray, rng: np.random.Generator, p_top
 
 def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: np.ndarray, multi: bool, total: int,
           rng: np.random.Generator | None = None, p_top: float = 0.0, p_floor: float = 0.0,
-          p_ce_drop: float = 0.0, ce_jitter: float = 0.0) -> dict:
+          p_ce_drop: float = 0.0, ce_jitter: float = 0.0, p_peak_drop: float = 0.0,
+          inten_jitter: float = 0.0) -> dict:
     U = len(scans)
     assert shape.units >= U
     caps = caps_of(scans, total)
     floors = np.zeros(scans.shape)
+    drop_mask = np.zeros((*scans.shape, PEAKS), np.bool_)
     if rng is not None:
         caps, floors = augment(scans, caps, rng, p_top, p_floor)
+        if p_peak_drop > 0.0:
+            drop_mask = rng.random((*scans.shape, PEAKS)) < p_peak_drop
     keep = np.full((*scans.shape, PEAKS), -1, np.int64)
-    kept = _select(spectra.mz, spectra.inten, spectra.count, scans.astype(np.int64), caps, floors, keep)
+    kept = _select(spectra.mz, spectra.inten, spectra.count, scans.astype(np.int64), caps, floors, keep, drop_mask)
     sizes = 1 + (scans >= 0).sum(1) + kept.sum(1)
     row, start = _first_fit(sizes.astype(np.int64), shape.row_len, shape.rows)
     v["tok_unit"][:] = shape.units
     v["tok_scan"][:] = -1 - np.arange(shape.rows * shape.row_len) - shape.units
     x_mz = np.zeros((shape.units, CROSS_PEAKS + 1))
     x_delta = np.full((shape.units, CROSS_PEAKS + 1, 2), np.nan)
-    x_pos = np.zeros((shape.units, CROSS_PEAKS + 1), np.int8)
-    _fill(spectra.mz, spectra.inten, spectra.precursor, spectra.adduct, spectra.positive, spectra.ce, spectra.has_ce,
+    x_add = np.full((shape.units, CROSS_PEAKS + 1), -1, np.int16)
+    _fill(spectra.mz, spectra.inten, spectra.precursor, spectra.adduct, spectra.ce, spectra.has_ce,
           scans.astype(np.int64), keep, kept, np.asarray(mass, np.float64), multi, row, start, shape.row_len,
           v["tok_mz"], v["tok_int"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"], v["sc_adduct"],
           v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["u_mass"], v["u_scans"], v["u_tok"],
-          v["u_valid"], v["x_tok"], v["x_len"], x_mz, x_delta, x_pos, spectra.deltas)
+          v["u_valid"], v["x_tok"], v["x_len"], x_mz, x_delta, x_add, spectra.deltas)
+    if rng is not None and inten_jitter > 0.0:
+        pk = v["tok_kind"] == KIND_PEAK
+        n_pk = int(pk.sum())
+        if n_pk:
+            mult = np.exp(rng.normal(0.0, inten_jitter, n_pk)).astype(np.float32)
+            v["tok_int"][pk] = np.clip(v["tok_int"][pk] * mult, 1e-4, 1.0)
     if rng is not None and (p_ce_drop > 0.0 or ce_jitter > 0.0):
         sc_ce = v["sc_ce"][: U * MAX_SCANS].reshape(U, MAX_SCANS, 4)
         if ce_jitter > 0.0:

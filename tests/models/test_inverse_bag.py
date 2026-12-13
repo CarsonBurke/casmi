@@ -469,3 +469,187 @@ def test_v3_use_ret_false_laplace_formula_and_bit_scale_clamp():
     missing = [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None]
     assert missing == [], f"unused params: {missing}"
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.requires_grad)
+
+
+def test_match_keys_core_computes_exact_intersection():
+    from casmi.models.inverse.bag.molecules import match_keys_core
+    from casmi.models.inverse.fragments import N_FRAGMENT_STATS
+
+    frag_off = np.array([0, 3], np.int64)
+    masses = np.array([100.0, 100.0, 200.0], np.float64)
+    cuts = np.array([1, 1, 0], np.uint8)
+    masks = np.array([[0b00111, 0], [0b01110, 0], [0b11111, 0]], np.uint64)
+    pair_mol = np.array([0], np.int64)
+    pair_unit = np.array([0], np.int64)
+    x_mz = np.array([[200.0, 100.0, 150.0]], np.float64)
+    x_len = np.array([3], np.int64)
+    x_delta = np.array([[[0.0, np.nan], [0.0, np.nan], [0.0, np.nan]]], np.float64)
+    code = np.zeros((1, 3), np.uint8)
+    mask = np.zeros((1, 3, 2), np.uint64)
+    core = np.zeros((1, 3, 2), np.uint64)
+    stat = np.zeros((1, 3, N_FRAGMENT_STATS), np.float32)
+    match_keys_core(frag_off, masses, cuts, masks, pair_mol, pair_unit, x_mz, x_len, x_delta, code, mask, core, stat)
+    assert int(mask[0, 0, 0]) == 0b11111 and int(core[0, 0, 0]) == 0b11111
+    assert int(mask[0, 1, 0]) == 0b01111 and int(core[0, 1, 0]) == 0b00110
+    assert int(mask[0, 2, 0]) == 0 and int(core[0, 2, 0]) == 0
+    assert int(core[0, 1, 0] & ~mask[0, 1, 0]) == 0
+
+
+def test_cross_peaks_dedup_preserves_distinct_adducts():
+    rng = np.random.default_rng(7)
+    fake = _fake_spectra(4, rng)
+    fake.adduct[:] = [0, 1, 0, 1]
+    fake.positive[:] = True
+    fake.count[:] = 2
+    fake.mz[0, :2] = [150.05, 250.10]
+    fake.mz[1, :2] = [150.05, 250.10]
+    fake.inten[0, :2] = [0.9, 0.5]
+    fake.inten[1, :2] = [0.8, 0.4]
+    scans = np.full((1, sp.MAX_SCANS), -1, np.int32)
+    scans[0, :2] = [0, 1]
+    sh = sp.UnitShape(1, 1, 64)
+    v = {k: np.zeros(s, d) for k, (d, s) in sh.fields().items()}
+    info = sp.units(fake, sh, v, scans, np.array([300.0]), True, 64)
+    assert info["x_len"][0] == 5
+
+
+def test_np3_balance_covers_quarters_cleanly():
+    from casmi.models.inverse.bag.train import _epoch_indices, _steps_per_epoch
+
+    fit = SimpleNamespace(
+        bag=np.arange(100),
+        natural=np.r_[np.ones(10, bool), np.zeros(90, bool)],
+        synth=np.r_[np.zeros(90, bool), np.ones(10, bool)],
+        timstof=np.r_[np.zeros(30, bool), np.ones(60, bool), np.zeros(10, bool)],
+    )
+    assert _steps_per_epoch(fit, "np3", 10) == (30 + 20 + 70 // 4) // 10
+    rng = np.random.default_rng(0)
+    half_perm: list[np.ndarray] = []
+    counts = np.zeros(100, np.int64)
+    for ep in range(4):
+        idx = _epoch_indices(fit, "np3", ep, rng, half_perm)
+        c = np.bincount(idx, minlength=100)
+        assert (c[:10] == 3).all()
+        assert (c[10:30] == 1).all()
+        counts += c
+    assert (counts[30:] == 1).all()
+
+
+def test_v4_cross_physics_forward_backward_and_compat():
+    import torch
+
+    from casmi.models.inverse.bag.batch import Shape
+    from casmi.models.inverse.bag.model import BagConfig, BagModel
+    from casmi.models.inverse.bag.train import TrainConfig, arm_config, objective
+
+    cfg_v4 = arm_config("v4", 0)
+    assert cfg_v4.model.cross_physics is True
+    assert cfg_v4.model.attn_dropout == 0.0
+    assert cfg_v4.model.graph_fp_dropout == 0.25
+    assert cfg_v4.model.n_pool_queries == 4 and cfg_v4.model.bit_mlp_hidden == 1024
+    assert cfg_v4.model.bit_joint_d == 256 and cfg_v4.model.bit_bank_gate is True and cfg_v4.model.mass_student_t is True
+    assert cfg_v4.recipe.hard == 10 and cfg_v4.recipe.cands == 32 and cfg_v4.recipe.cross_cands == 8
+    assert cfg_v4.balance == "np3" and cfg_v4.epochs == 16.0 and cfg_v4.units == 256
+    assert cfg_v4.inbatch_weight == 0.25 and cfg_v4.swapguard_weight == 0.15 and cfg_v4.cross_only_weight == 0.20
+    assert cfg_v4.muon_parity_opt is True and cfg_v4.adam_io is True and cfg_v4.head_lr_mult == 2.0
+
+    mcfg = BagConfig(
+        d_model=32, n_layers=1, n_heads=2, ffn_mult=2, d_embed=16, n_fourier=8,
+        mol_hidden=32, graph_d=16, graph_layers=1, graph_heads=2,
+        cross_layers=2, cross_heads=2, cross_tokens=32, fragment_cuts=3,
+        use_ret=False, formula_laplace=True, bit_scale_max=100.0, bit_dropout=0.1,
+        attn_dropout=0.0, cross_physics=True, graph_fp_dropout=0.25,
+        n_pool_queries=4, bit_mlp_hidden=64, bit_joint_d=32, bit_bank_gate=True, mass_student_t=True,
+    )
+    model = BagModel(mcfg)
+    tcfg = TrainConfig(
+        arm="v4", held=0, model=mcfg, units=4, rows=4, row_len=64, entries=128, graph_rows=8,
+        inbatch_weight=0.25, swapguard_weight=0.15, cross_only_weight=0.20,
+        muon_parity_opt=True, adam_io=True, head_lr_mult=2.0,
+    )
+    tcfg.recipe.same = 4
+    tcfg.recipe.other = 3
+    tcfg.recipe.cross_cands = 6
+    sh = tcfg.shape()
+    assert sh.mols == 4 * 6 + 1 and sh.word_cands == 4 * 8 and sh.pairs == 4 * 6
+    buf = sh.empty()
+    v = sh.views(buf)
+    v["u_valid"][:] = [True, True, True, False]
+    v["u_tok"][:] = [0, 16, 32, 48]
+    v["tok_kind"][0:4] = 3
+    v["tok_kind"][16:20] = 3
+    v["tok_kind"][32:36] = 3
+    v["tok_unit"][0:16] = 0
+    v["tok_unit"][16:32] = 1
+    v["tok_unit"][32:48] = 2
+    v["tok_unit"][48:] = 4
+    v["sc_valid"][:3] = True
+    v["cand_valid"][:3, :] = True
+    v["cand_formula"][:, :, 0] = 10
+    v["words"][:24, 0] = np.arange(1, 25, dtype=np.int64)
+    v["pair_unit"][:18] = np.repeat(np.arange(3), 6)
+    v["pair_mol"][:18] = np.arange(18)
+    v["pair_unit"][18:] = 3
+    v["pair_mol"][18:] = 24
+    v["x_len"][:3] = 4
+    v["x_len"][3] = 0
+    v["x_tok"][:, 1] = 1
+    v["x_tok"][:, 2] = 2
+    v["x_tok"][:, 3] = 3
+    v["tok_int"][1:4] = [0.9, 0.5, 0.2]
+    v["x_frag"][:10, 1] = 11
+    v["x_frag"][:10, 2] = 21
+    v["x_frag"][:10, 3] = 31
+    v["x_fmask"][:10, 1, 0] = 0b111
+    v["x_fcore"][:10, 1, 0] = 0b011
+    v["x_fmask"][:10, 2, 0] = 0b110
+    v["x_fcore"][:10, 2, 0] = 0b100
+    v["g_len"][:18] = 5
+    v["g_len"][18:] = 0
+    v["g_kind"][:90] = 1
+    tv = {k: torch.from_numpy(a) for k, a in v.items()}
+    loss, stats = objective(model, tcfg, tv)
+    assert torch.isfinite(loss)
+    loss.backward()
+    missing = [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None]
+    assert missing == [], f"unused params: {missing}"
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.requires_grad)
+
+    model.eval()
+    with torch.no_grad():
+        u_eval, x_eval = model.units(tv)
+        _, st_eval, va_eval = model.molecules(tv)
+        logits_eval = model.cross_logits(x_eval, tv, st_eval, va_eval, tv["pair_unit"].long(), tv["pair_mol"].long())
+        assert torch.isfinite(logits_eval).all()
+        s_shared = model.stage1_bits_and_jcov(u_eval, tv["words"][:8], bags=slice(0, 3))
+        s_pairs = model.stage1_bits_and_jcov(u_eval, tv["words"][:3], bags=torch.arange(3), pairs=True)
+        for k in ("bit", "jcov"):
+            assert torch.allclose(s_shared[k][torch.arange(3), torch.arange(3)], s_pairs[k], atol=1e-4)
+
+
+def test_v4_decoupled_sampler_exact_horvitz_thompson_and_batch():
+    from dataclasses import replace
+
+    from casmi.models.inverse.bag.data import Fit, Sampler
+    from casmi.models.inverse.bag.train import arm_config
+
+    cfg = replace(arm_config("v4", 0), units=8, rows=4, entries=40_000, graph_rows=32)
+    fit = Fit(0)
+    sh = cfg.shape()
+    s = Sampler(fit, cfg.recipe, sh, 0)
+    rng = np.random.default_rng(13)
+    for i in range(60):
+        _, mass = s.view(i, rng)
+        ids, logw, xlogw = s.candidates_with_cross(i, mass, rng)
+        live = ids[ids >= 0]
+        assert len(np.unique(live)) == len(live)
+        assert np.all(np.isfinite(logw)) and np.all(np.isfinite(xlogw))
+        assert (logw >= 0).all() and (xlogw >= 0).all()
+        live_s1 = ids[1:] >= 0
+        live_x = ids[1 : cfg.recipe.cross_cands] >= 0
+        w_s1 = float(np.exp(logw[1:][live_s1]).sum())
+        w_x = float(np.exp(xlogw[1:][live_x]).sum())
+        assert np.isclose(w_s1, w_x, rtol=1e-4, atol=1e-4)
+    buf = sh.empty()
+    stats = s.batch(np.arange(8, dtype=np.int64), 0, buf)
+    assert stats["units"] > 0 and stats["cands"] > stats["units"]

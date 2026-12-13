@@ -425,29 +425,28 @@ class ServeEngine:
 
 
 def _stage1_chunk(
-    model: BagModel, u: dict[str, torch.Tensor], bit_query: torch.Tensor | None, emb_r: torch.Tensor | None,
+    model: BagModel, u: dict[str, torch.Tensor], emb_r: torch.Tensor | None,
     words_r: torch.Tensor, mass_t: torch.Tensor, row_mass: torch.Tensor, formula_ll: torch.Tensor | None,
     f_of: torch.Tensor, cols: torch.Tensor, bags_sl: slice | torch.Tensor, pairs: bool = False,
 ) -> torch.Tensor:
-    terms = None
-    if model.cfg.use_ret:
-        e = emb_r[cols].float()
-        emb = u["emb"][bags_sl].float()
-        terms = model.scale() * ((emb * e).sum(-1) if pairs else emb @ e.T)
-    if model.cfg.bits:
-        bits = unpack_bits(words_r[cols]).float()
-        norm = bits.sum(-1).clamp(min=1).rsqrt()
-        q = bit_query[bags_sl]
-        dot = (q * bits).sum(-1) * norm if pairs else (q @ bits.T) * norm[None]
-        bterm = model.bit_scale() * dot
-        terms = bterm if terms is None else (terms + bterm)
-    if model.cfg.formula:
-        m, rm = (mass_t[bags_sl], row_mass[cols]) if pairs else (mass_t[bags_sl][:, None], row_mass[cols][None])
-        ll = formula_ll[bags_sl, f_of[cols]] if pairs else formula_ll[bags_sl][:, f_of[cols]]
-        pp = (m - rm) / rm.clamp(min=1) * 1e6
-        fterm = model.formula_w() * ll - model.mass_weight.exp() * pp * pp
-        terms = fterm if terms is None else (terms + fterm)
-    return terms.float()
+    dev = words_r.device
+    amp_dtype = torch.bfloat16 if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
+    with torch.autocast(dev.type, dtype=amp_dtype, enabled=dev.type == "cuda"):
+        terms = None
+        if model.cfg.use_ret:
+            e = emb_r[cols].float()
+            emb = u["emb"][bags_sl].float()
+            terms = model.scale() * ((emb * e).sum(-1) if pairs else emb @ e.T)
+        if model.cfg.bits or getattr(model.cfg, "bit_joint_d", 0):
+            bj = sum(model.stage1_bits_and_jcov(u, words_r[cols], bags=bags_sl, pairs=pairs).values())
+            terms = bj if terms is None else (terms + bj)
+        if model.cfg.formula:
+            m, rm = (mass_t[bags_sl], row_mass[cols]) if pairs else (mass_t[bags_sl][:, None], row_mass[cols][None])
+            ll = formula_ll[bags_sl, f_of[cols]] if pairs else formula_ll[bags_sl][:, f_of[cols]]
+            pp = (m - rm) / rm.clamp(min=1) * 1e6
+            fterm = model.formula_w() * ll + model.mass_term(pp)
+            terms = fterm if terms is None else (terms + fterm)
+        return terms.float()
 
 
 @torch.no_grad()
@@ -518,7 +517,6 @@ def score_queries(
 
         emb_r, words_r = engine.embed_rows(rows[enc])
         u = engine.encode_units(b_scans, b_mass)
-        bit_query = F.normalize(u.get("bit_query", u.get("bits")), dim=-1).float() if model.cfg.bits else None
 
         enc_rows = rows[enc]
         form_np = engine.mols.formula(enc_rows)
@@ -566,7 +564,7 @@ def score_queries(
             cols = torch.arange(a, z, device=dev)
             rpos = enc_t[cols]
             inside = ((rpos[None, None] >= lo_t[bags_sl, :, None]) & (rpos[None, None] < hi_t[bags_sl, :, None])).any(1)
-            s = _stage1_chunk(model, u, bit_query, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl).masked_fill(~inside, neg)
+            s = _stage1_chunk(model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl).masked_fill(~inside, neg)
             cidx = cols[None].expand(i1 - i0, -1)
             if ptop_s is not None:
                 k_s, k = torch.cat([top_s[bags_sl], s], 1).topk(TOPK, dim=1)
@@ -600,7 +598,12 @@ def score_queries(
         else:
             pu = torch.from_numpy(np.repeat(np.arange(B), lens_c)).to(dev)
             pc = torch.from_numpy(np.concatenate(cand_pos)).to(dev)
-            s1_flat = _stage1_chunk(model, u, bit_query, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, pc, pu, pairs=True).cpu().numpy().astype(np.float64)
+            s1_parts = [
+                _stage1_chunk(model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of,
+                              pc[a : a + ROW_CHUNK], pu[a : a + ROW_CHUNK], pairs=True).cpu().numpy().astype(np.float64)
+                for a in range(0, len(pc), ROW_CHUNK)
+            ]
+            s1_flat = np.concatenate(s1_parts) if s1_parts else np.zeros(0, np.float64)
             splits = np.cumsum(lens_c)[:-1]
             s1_list = np.split(s1_flat, splits)
             if pr_scores_all is not None:

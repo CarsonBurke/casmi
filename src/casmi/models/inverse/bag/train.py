@@ -17,6 +17,7 @@ import torch
 import torch.nn.functional as F
 
 from casmi.models.inverse.model import hidden_matrices
+from casmi.models.inverse.regularization import muon_parity
 from casmi.nn.cuda_graph import GraphedStep, StaticBatch, use_blocking_sync, use_expandable_segments
 from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
 from casmi.pipeline.crossfit import ROOT, folds
@@ -58,8 +59,12 @@ class TrainConfig:
     bit_weight: float = 100.0
     formula_loss_weight: float = 0.1
     inbatch_weight: float = 0.0
+    swapguard_weight: float = 0.0
     cross_only_weight: float = 0.0
     cross_unweighted: bool = False
+    muon_parity_opt: bool = False
+    adam_io: bool = False
+    head_lr_mult: float = 1.0
     balance: str = "np2"
     workers: int = 8
     seed: int = 0
@@ -71,6 +76,13 @@ class TrainConfig:
 
     def shape(self) -> Shape:
         C = self.recipe.cands
+        K = self.recipe.cross_cands
+        if K:
+            assert not self.model.use_ret
+            M = self.units * K + 1
+            return Shape(UnitShape(self.units, self.rows, self.row_len), M, self.entries, self.graph_rows,
+                         self.units * K if self.recipe.cross else 0, C, self.recipe.cross, self.structure,
+                         word_cands=self.units * C, cross_cands=K)
         M = self.units * C + 1
         return Shape(UnitShape(self.units, self.rows, self.row_len), M, self.entries, self.graph_rows,
                      self.units * C if self.recipe.cross else 0, C, self.recipe.cross, self.structure)
@@ -115,6 +127,20 @@ def arm_config(arm: str, held: int) -> TrainConfig:
                                      use_ret=False, formula_laplace=True, bit_scale_max=100.0, bit_dropout=0.1),
                        recipe=replace(base.recipe, hard=6, same=9, other=8, cuts=3),
                        entries=1_300_000, graph_rows=768, epochs=12.0)
+    if arm == "v4":
+        return replace(base,
+                       model=replace(base.model, cross_layers=4, cross_tokens=80, fragment_cuts=3,
+                                     use_ret=False, formula_laplace=True, bit_scale_max=100.0, bit_dropout=0.1,
+                                     attn_dropout=0.0, cross_physics=True, graph_fp_dropout=0.25,
+                                     n_pool_queries=4, bit_mlp_hidden=1024, bit_joint_d=256,
+                                     bit_bank_gate=True, mass_student_t=True),
+                       recipe=replace(base.recipe, hard=10, same=11, other=10, cuts=3, cross_cands=8,
+                                      p_ce_drop=0.40, p_single_scan=0.30, p_peak_drop=0.08, inten_jitter=0.15),
+                       balance="np3",
+                       units=256, rows=88, entries=900_000, graph_rows=512,
+                       lr=7e-4, muon_lr=7e-3, epochs=16.0,
+                       inbatch_weight=0.25, swapguard_weight=0.15, cross_only_weight=0.20,
+                       muon_parity_opt=True, adam_io=True, head_lr_mult=2.0)
     if arm == "pretrain":
         return replace(base, model=replace(base.model, pretrain=True, attn_dropout=0.0),
                        recipe=Recipe(same=0, other=0, cuts=0, cross=False),
@@ -163,10 +189,11 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
     loss = torch.zeros((), device=dev)
     mols = mol[: U * C].view(U, C, -1) if mol is not None else None
     neg = torch.finfo(torch.float32).min
+    K = cfg.recipe.cross_cands or C
     cross = None
     if model.cross is not None:
         logits = model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long()).float()
-        cross = torch.zeros(U * C + 1, device=dev).index_copy(0, v["pair_mol"].long(), logits)[: U * C].view(U, C)
+        cross = torch.zeros(U * K + 1, device=dev).index_copy(0, v["pair_mol"].long(), logits)[: U * K].view(U, K)
     if cfg.objective == "inbatch":
         ret = model.scale() * (u["emb"] @ mol[: U * C].T).float()
         target = torch.arange(U, device=mol.device) * C
@@ -188,7 +215,8 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         joint = own.masked_fill(~cand_valid, neg)
     else:
         words = v["words"][: U * C].view(U, C, -1)
-        terms = model.stage1(u, mols, words, v["cand_formula"], v["cand_ppm"])
+        s1_cache: dict[str, torch.Tensor] | None = {} if cfg.swapguard_weight else None
+        terms = model.stage1(u, mols, words, v["cand_formula"], v["cand_ppm"], cache_out=s1_cache)
         s1 = sum(terms.values())
         logw = v["cand_logw"]
         zero = torch.zeros(U, dtype=torch.long, device=dev)
@@ -196,13 +224,17 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         loss = loss + l1
         stats.append(l1)
         joint = s1
+        cv_j = cand_valid
         if cross is not None:
-            joint = s1 + cross
-            j_logits = (s1.detach() + cross) if cfg.cross_unweighted else (joint + logw)
-            l2 = (F.cross_entropy(j_logits.masked_fill(~cand_valid, neg), zero, reduction="none") * unit).sum() / n_units
+            s1_x = s1[:, :K]
+            cv_j = cand_valid[:, :K]
+            lw_x = v["cand_cross_logw"] if cfg.recipe.cross_cands else logw
+            joint = s1_x + cross
+            j_logits = (s1_x.detach() + cross) if cfg.cross_unweighted else (joint + lw_x)
+            l2 = (F.cross_entropy(j_logits.masked_fill(~cv_j, neg), zero, reduction="none") * unit).sum() / n_units
             loss = loss + l2
             if cfg.cross_only_weight:
-                same_f = (v["cand_formula"] == v["cand_formula"][:, :1]).all(-1) & cand_valid
+                same_f = (v["cand_formula"][:, :K] == v["cand_formula"][:, :1]).all(-1) & cv_j
                 lx = (F.cross_entropy(cross.masked_fill(~same_f, neg), zero, reduction="none") * unit).sum() / n_units
                 loss = loss + cfg.cross_only_weight * lx
             stats.append(l2)
@@ -230,7 +262,27 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         if cfg.inbatch_weight:
             l_ib = _in_batch(model, u, mols[:, 0] if mols is not None else None, words[:, 0], unit) / n_units
             loss = loss + cfg.inbatch_weight * l_ib
-        joint = joint.masked_fill(~cand_valid, neg)
+        if cfg.swapguard_weight:
+            u_perm = {k: val.roll(1, 0) for k, val in u.items()}
+            s_perm = sum(
+                model.stage1_bits_and_jcov(
+                    u_perm, None, bits_in=s1_cache["bits"], zm_in=s1_cache.get("zm")
+                ).values()
+            ).float()
+            sf_p = (v["cand_formula"] == v["cand_formula"][:, :1]).all(-1) & cand_valid
+            k_all = _key(words)
+            twin_p = (k_all == k_all[:, 0].roll(1, 0)[:, None]).any(1)
+            cnt_p = sf_p.sum(1)
+            ok_p = unit & unit.roll(1, 0) & ~twin_p & (cnt_p >= 2)
+            safe_p = torch.where(sf_p, s_perm, torch.full_like(s_perm, -1e9))
+            safe_p = torch.where(ok_p[:, None], safe_p, torch.zeros_like(safe_p))
+            logp_p = F.log_softmax(safe_p, dim=1)
+            kl_p = -(torch.where(sf_p, logp_p, torch.zeros_like(logp_p)).sum(1) / cnt_p.clamp(min=1).float()) - torch.log(
+                cnt_p.clamp(min=1).float()
+            )
+            l_sg = (kl_p * ok_p.float()).sum() / ok_p.float().sum().clamp(min=1)
+            loss = loss + cfg.swapguard_weight * l_sg
+        joint = joint.masked_fill(~cv_j, neg)
     top1 = ((joint[:, 1:] < joint[:, :1]).all(1).float() * unit).sum() / n_units
     stats += [top1, n_units.float()]
     return loss, torch.stack([s.detach().float() for s in stats])
@@ -320,6 +372,18 @@ def _epoch_indices(fit: Fit, balance: str, epoch_idx: int, rng: np.random.Genera
         part = p[:split] if epoch_idx % 2 == 0 else p[split:]
         pool = np.concatenate([nat, nat, mid, part])
         return pool[rng.permutation(len(pool))]
+    if balance == "np3":
+        nat = np.flatnonzero(fit.natural)
+        mid = np.flatnonzero(~fit.natural & ~fit.synth & ~fit.timstof)
+        half = np.flatnonzero(~fit.natural & (fit.timstof | fit.synth))
+        if epoch_idx % 4 == 0 or not half_perm:
+            half_perm[:] = [rng.permutation(half)]
+        p = half_perm[0]
+        q = len(p) // 4
+        k = epoch_idx % 4
+        part = p[k * q : (k + 1) * q] if k < 3 else p[3 * q :]
+        pool = np.concatenate([nat, nat, nat, mid, part])
+        return pool[rng.permutation(len(pool))]
     raise ValueError(balance)
 
 
@@ -331,7 +395,38 @@ def _steps_per_epoch(fit: Fit, balance: str, units: int) -> int:
         n_mid = int((~fit.natural & ~fit.synth & ~fit.timstof).sum())
         n_half = int((~fit.natural & (fit.timstof | fit.synth)).sum())
         return (2 * n_nat + n_mid + n_half // 2) // units
+    if balance == "np3":
+        n_nat = int(fit.natural.sum())
+        n_mid = int((~fit.natural & ~fit.synth & ~fit.timstof).sum())
+        n_half = int((~fit.natural & (fit.timstof | fit.synth)).sum())
+        return (3 * n_nat + n_mid + n_half // 4) // units
     raise ValueError(balance)
+
+
+def _bag_hidden_matrices(model: BagModel, adam_io: bool) -> list[torch.nn.Parameter]:
+    hidden = hidden_matrices(model)
+    if not adam_io:
+        return hidden
+    exclude: set[int] = set()
+    exclude.update(id(m[0].weight) for m in (model.spec.peak_in, model.spec.scan_in, model.spec.bag_in))
+    if model.cross is not None:
+        exclude.add(id(model.cross.ann_in.weight))
+    if hasattr(model, "bit_head"):
+        w = model.bit_head[-1].weight if isinstance(model.bit_head, torch.nn.Sequential) else model.bit_head.weight
+        exclude.add(id(w))
+    if hasattr(model, "formula"):
+        exclude.add(id(model.formula.net[-1].weight))
+    if hasattr(model, "mol_joint"):
+        exclude.add(id(model.mol_joint.fc_in.weight))
+    if hasattr(model, "spec_joint"):
+        exclude.add(id(model.spec_joint[-1].weight))
+    if hasattr(model, "bank_gate"):
+        exclude.add(id(model.bank_gate[-1].weight))
+    if model.out is not None:
+        exclude.add(id(model.out.weight))
+    if isinstance(model.mol.out, torch.nn.Linear):
+        exclude.add(id(model.mol.out.weight))
+    return [p for p in hidden if id(p) not in exclude]
 
 
 def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None = None) -> tuple[BagModel, EMA, dict]:
@@ -368,7 +463,18 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
         own = model.state_dict()
         assert init and all(k in own and own[k].shape == t.shape for k, t in init.items())
         model.load_state_dict(init, strict=False)
-    opts = make_optimizers(model, [] if cfg.structure else hidden_matrices(model), cfg, stacked=not cfg.structure)
+    if cfg.structure:
+        opts = make_optimizers(model, [], cfg, stacked=False)
+    else:
+        hidden = _bag_hidden_matrices(model, cfg.adam_io)
+        hidden_ids = {id(p) for p in hidden}
+        lr_scale, blocks = muon_parity(model) if cfg.muon_parity_opt else ({}, {})
+        blocks = {k: v for k, v in blocks.items() if k in hidden_ids}
+        if init is not None and cfg.head_lr_mult != 1.0:
+            for name, p in model.named_parameters():
+                if p.requires_grad and id(p) not in hidden_ids and not name.startswith("spec.") and not getattr(p, "scalar", False):
+                    lr_scale[id(p)] = lr_scale.get(id(p), 1.0) * cfg.head_lr_mult
+        opts = make_optimizers(model, hidden, cfg, lr_scale=lr_scale, blocks=blocks, stacked=True)
     ema = EMA([p for p in model.parameters() if p.requires_grad],
               1 - 1 / max(1.0, cfg.ema_epochs * steps_per_epoch), fused=True)
     shape = cfg.shape()
@@ -425,6 +531,7 @@ def main() -> None:
     ap.add_argument("--no-eval", action="store_true")
     ap.add_argument("--name", default="")
     ap.add_argument("--eval-limit", type=int, default=0)
+    ap.add_argument("--init-pretrain", default="")
     a = ap.parse_args()
     cfg = arm_config(a.arm, a.held)
     if a.max_steps:
@@ -437,7 +544,22 @@ def main() -> None:
         cfg = replace(cfg, balance=a.balance)
     run_dir = RUNS / (a.name or f"{a.arm}-f{a.held}")
     init = None
-    if a.arm in ("pretrained", "v2", "v3"):
+    if a.init_pretrain:
+        ckpt = torch.load(a.init_pretrain, map_location="cpu", weights_only=False)
+        assert ckpt["config"]["held"] == a.held, f"pretrain held {ckpt['config']['held']} != {a.held}"
+        assert ckpt.get("info", {}).get("fold_generation") == folds.generation(), "pretrain fold_generation mismatch"
+        valid_fields = set(BagConfig.__dataclass_fields__)
+        pcfg = BagConfig(**{k: v for k, v in ckpt["config"]["model"].items() if k in valid_fields})
+        pmodel = BagModel(pcfg)
+        pmodel.load_state_dict(ckpt["model"])
+        if "ema" in ckpt and ckpt["ema"] is not None:
+            with torch.no_grad():
+                for p, avg in zip((p for p in pmodel.parameters() if p.requires_grad), ckpt["ema"]["avg"], strict=True):
+                    p.data.copy_(avg)
+        init = {k: t.detach().clone() for k, t in pmodel.state_dict().items()
+                if k.startswith("spec.") and k != "spec.mask_token"}
+        del pmodel, ckpt
+    elif a.arm in ("pretrained", "v2", "v3", "v4"):
         pcfg = arm_config("pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
