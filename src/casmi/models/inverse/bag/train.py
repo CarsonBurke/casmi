@@ -21,6 +21,7 @@ from casmi.nn.cuda_graph import GraphedStep, StaticBatch, use_blocking_sync, use
 from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
 from casmi.pipeline.crossfit import ROOT, folds
 
+from . import hard
 from .batch import Shape
 from .data import Fit, Loader, Recipe
 from .model import NOMINAL, BagConfig, BagModel, unpack_bits
@@ -57,6 +58,8 @@ class TrainConfig:
     bit_weight: float = 100.0
     formula_loss_weight: float = 0.1
     inbatch_weight: float = 0.0
+    cross_only_weight: float = 0.0
+    cross_unweighted: bool = False
     balance: str = "np2"
     workers: int = 8
     seed: int = 0
@@ -81,9 +84,14 @@ def arm_config(arm: str, held: int) -> TrainConfig:
     if arm in ("full", "pretrained"):
         return base
     if arm == "fast":
-        return replace(base, model=replace(base.model, cross_tokens=96),
+        return replace(base, model=replace(base.model, cross_tokens=96, attn_dropout=0.0),
                        recipe=replace(base.recipe, same=11, other=4),
                        entries=900_000, graph_rows=512, epochs=10.0, inbatch_weight=0.25)
+    if arm == "hard":
+        return replace(base, model=replace(base.model, cross_tokens=96, attn_dropout=0.0),
+                       recipe=replace(base.recipe, hard=8, same=4, other=3),
+                       entries=900_000, graph_rows=512, epochs=10.0,
+                       inbatch_weight=0.25, cross_only_weight=0.25, cross_unweighted=True)
     if arm == "no_multi":
         return replace(base, model=replace(base.model, multi=False), recipe=replace(base.recipe, multi=False))
     if arm == "no_bits":
@@ -177,8 +185,13 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         joint = s1
         if cross is not None:
             joint = s1 + cross
-            l2 = (F.cross_entropy((joint + logw).masked_fill(~cand_valid, neg), zero, reduction="none") * unit).sum() / n_units
+            j_logits = (s1.detach() + cross) if cfg.cross_unweighted else (joint + logw)
+            l2 = (F.cross_entropy(j_logits.masked_fill(~cand_valid, neg), zero, reduction="none") * unit).sum() / n_units
             loss = loss + l2
+            if cfg.cross_only_weight:
+                same_f = (v["cand_formula"] == v["cand_formula"][:, :1]).all(-1) & cand_valid
+                lx = (F.cross_entropy(cross.masked_fill(~same_f, neg), zero, reduction="none") * unit).sum() / n_units
+                loss = loss + cfg.cross_only_weight * lx
             stats.append(l2)
         else:
             stats.append(torch.zeros_like(l1))
@@ -316,6 +329,8 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
     fold_gen = folds.generation()
     (run_dir / "config.json").write_text(json.dumps(cfg.record() | {"fold_generation": fold_gen}, indent=2) + "\n")
     dev = torch.device("cuda")
+    if cfg.recipe.hard > 0 and not hard.is_current(cfg.held, cfg.recipe.hard):
+        hard.build(cfg.held)
     fit = Fit(cfg.held)
     n = len(fit.bag)
     steps_per_epoch = _steps_per_epoch(fit, cfg.balance, cfg.units)

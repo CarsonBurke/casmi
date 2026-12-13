@@ -6,6 +6,7 @@ import math
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.nn.attention.flex_attention import BlockMask, flex_attention
 
 
 class ReLU2(nn.Module):
@@ -15,9 +16,10 @@ class ReLU2(nn.Module):
 
 class TransformerBlock(nn.Module):
     def __init__(self, d: int, heads: int, ffn_mult: int, dropout: float = 0.0, qk_norm: bool = True,
-                 zero_init: bool = True, relu2: bool = True):
+                 zero_init: bool = True, relu2: bool = True, attn_dropout: float | None = None):
         super().__init__()
         self.heads, self.qk_norm, self.dropout = heads, qk_norm, dropout
+        self.attn_dropout = dropout if attn_dropout is None else attn_dropout
         self.ln1 = nn.LayerNorm(d)
         self.qkv = nn.Linear(d, 3 * d)
         self.out = nn.Linear(d, d)
@@ -28,12 +30,14 @@ class TransformerBlock(nn.Module):
                 nn.init.zeros_(lin.weight)
                 nn.init.zeros_(lin.bias)
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor, queries: int | None = None) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | BlockMask, queries: int | None = None) -> torch.Tensor:
         if queries is None:
             x = x + self.attn_branch(x, mask)
             return x + self.mlp_branch(x)
+        assert not isinstance(mask, BlockMask)
         B, N, d = x.shape
         p = self.dropout if self.training else 0.0
+        ap = self.attn_dropout if self.training else 0.0
         h = self.ln1(x)
         w, b = self.qkv.weight, self.qkv.bias
         q = F.linear(h[:, :queries], w[:d], b[:d]).view(B, queries, self.heads, d // self.heads).transpose(1, 2)
@@ -41,17 +45,22 @@ class TransformerBlock(nn.Module):
         x = x[:, :queries]
         if self.qk_norm:
             q, k = F.rms_norm(q, (q.shape[-1],)), F.rms_norm(k, (k.shape[-1],))
-        a = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=p)
+        a = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=ap)
         x = x + self._drop(self.out(a.transpose(1, 2).reshape(B, queries, d)), p)
         return x + self.mlp_branch(x)
 
-    def attn_branch(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def attn_branch(self, x: torch.Tensor, mask: torch.Tensor | BlockMask) -> torch.Tensor:
         B, N, d = x.shape
         p = self.dropout if self.training else 0.0
+        ap = self.attn_dropout if self.training else 0.0
         q, k, v = self.qkv(self.ln1(x)).view(B, N, 3, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
         if self.qk_norm:
             q, k = F.rms_norm(q, (q.shape[-1],)), F.rms_norm(k, (k.shape[-1],))
-        a = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=p)
+        if isinstance(mask, BlockMask):
+            assert ap == 0.0
+            a = flex_attention(q, k, v, block_mask=mask)
+        else:
+            a = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=ap)
         return self._drop(self.out(a.transpose(1, 2).reshape(B, N, d)), p)
 
     def mlp_branch(self, x: torch.Tensor) -> torch.Tensor:

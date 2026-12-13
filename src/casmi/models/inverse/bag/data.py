@@ -24,7 +24,7 @@ import polars as pl
 
 from casmi.pipeline.crossfit import folds, roster
 
-from . import sparse
+from . import hard, sparse
 from .batch import Shape, fill_molecules, fill_pairs
 from .molecules import Molecules
 from .spectra import MAX_SCANS, Spectra, units
@@ -37,6 +37,7 @@ TAKE = np.repeat(list(roster.TEST_SPECTRA_COUNTS), list(roster.TEST_SPECTRA_COUN
 class Recipe:
     same: int = 15
     other: int = 16
+    hard: int = 0
     single_scan: bool = False
     multi: bool = True
     total_peaks: int = 384
@@ -49,7 +50,7 @@ class Recipe:
 
     @property
     def cands(self) -> int:
-        return 1 + self.same + self.other
+        return 1 + self.hard + self.same + self.other
 
 
 class Fit:
@@ -71,6 +72,7 @@ class Fit:
         keep = np.array([len(r) > 0 for r in clean_rows], bool)
         t = t.filter(pl.Series(keep))
         self.table = t
+        self.held = held
         self.bag = t["bag"].to_numpy()
         self.mol_id = t["mol_id"].to_numpy()
         self.timstof = (t["domain"] == "timstof").to_numpy()
@@ -95,6 +97,7 @@ class Sampler:
         self.mols = Molecules()
         self.cat = self.mols.cat
         self.seed = seed
+        self.hard_bank = hard.HardBank(fit.held, min_k=recipe.hard) if recipe.hard > 0 else None
         assert np.array_equal(self.mols.lib_mol, fit.lib_mol), "library order differs from the molecule index"
         self.lib_ok = fit.lib_ok & self.mols.mol_formula[fit.lib_mol].any(axis=1)
 
@@ -169,16 +172,49 @@ class Sampler:
                 valid[ns + truth - c.n - e_lo] = False
         same_mask = valid & same
         other_mask = valid & ~same
+        h_pos = np.zeros(0, np.int64)
+        if r.hard > 0 and self.hard_bank is not None and 0 <= truth < c.n and ns:
+            h_rows = self.hard_bank.get(truth)
+            if len(h_rows):
+                h_in = h_rows[(h_rows >= s_lo) & (h_rows < s_hi)]
+                cand_h = h_in - s_lo
+                h_pos = cand_h[same_mask[cand_h]]
+                if len(h_pos):
+                    same_mask[h_pos] = False
         lib = np.arange(np.searchsorted(self.fit.lib_mass, lo_m, "left"),
                         np.searchsorted(self.fit.lib_mass, hi_m, "right"))
         lib = lib[self.lib_ok[lib] & ((self.fit.lib_hide[lib] >> self.fit.fold[i]) & 1 == 0)]
         lib_same = (self.mols.mol_formula[self.fit.lib_mol[lib]] == formula).all(1) if len(lib) else np.zeros(0, bool)
-        lib = np.r_[lib[lib_same][: r.same], lib[~lib_same][: r.other]]
-        n_same = min(r.same, int(lib_same.sum()))
+        lib_s_pool = lib[lib_same]
+        lib_o_pool = lib[~lib_same]
+        cap_ls = max(0, r.same - (1 if same_mask.any() else 0)) if r.hard > 0 else r.same
+        cap_lo = max(0, r.other - (1 if other_mask.any() else 0)) if r.hard > 0 else r.other
         at = 1
-        ids[at:at + len(lib)] = c.n + c.x + lib
-        at += len(lib)
-        for pool, k in ((np.flatnonzero(same_mask), r.same - n_same), (np.flatnonzero(other_mask), r.other - (len(lib) - n_same))):
+        n_ls = 0
+        if len(lib_s_pool) and cap_ls:
+            pick_ls = lib_s_pool if len(lib_s_pool) <= cap_ls else rng.choice(lib_s_pool, cap_ls, replace=False)
+            n_ls = len(pick_ls)
+            ids[at:at + n_ls] = c.n + c.x + pick_ls
+            if len(lib_s_pool) > n_ls:
+                logw[at:at + n_ls] = np.log(len(lib_s_pool) / n_ls)
+            at += n_ls
+        n_lo = 0
+        if len(lib_o_pool) and cap_lo:
+            pick_lo = lib_o_pool if len(lib_o_pool) <= cap_lo else rng.choice(lib_o_pool, cap_lo, replace=False)
+            n_lo = len(pick_lo)
+            ids[at:at + n_lo] = c.n + c.x + pick_lo
+            if len(lib_o_pool) > n_lo:
+                logw[at:at + n_lo] = np.log(len(lib_o_pool) / n_lo)
+            at += n_lo
+        rem_same = r.same - n_ls + r.hard
+        if len(h_pos):
+            k_h = min(r.hard, len(h_pos))
+            pick_h = h_pos if len(h_pos) <= k_h else rng.choice(h_pos, k_h, replace=False)
+            ids[at:at + len(pick_h)] = rows[pick_h]
+            logw[at:at + len(pick_h)] = np.log(len(h_pos) / len(pick_h))
+            at += len(pick_h)
+            rem_same -= len(pick_h)
+        for pool, k in ((np.flatnonzero(same_mask), rem_same), (np.flatnonzero(other_mask), r.other - n_lo)):
             if k == 0 or len(pool) == 0:
                 continue
             pick = pool if len(pool) <= k else rng.choice(pool, k, replace=False)
