@@ -2317,6 +2317,7 @@ def _train_model(
     has_val = val_batches is not None and len(val_batches) > 0
     stale_epochs = 0
     min_stop_epoch = max(4, patience) if patience > 0 else 0
+    min_best_epoch = min(max(1, patience // 2), epochs) if patience > 0 else 1
 
     for epoch in range(1, epochs + 1):
         train_mod.train()
@@ -2401,13 +2402,14 @@ def _train_model(
         if has_val and val_batches is not None:
             rr = _eval_subset_rr_gpu(ema_model, val_batches, device, use_bf16)
             history[epoch] = rr
-            if rr > best_rr:
-                best_rr = rr
-                best_epoch = epoch
-                best_ema_state = {k: v.detach().cpu().clone() for k, v in ema_model.state_dict().items()}
-                stale_epochs = 0
-            else:
-                stale_epochs += 1
+            if epoch >= min_best_epoch:
+                if rr > best_rr:
+                    best_rr = rr
+                    best_epoch = epoch
+                    best_ema_state = {k: v.detach().cpu().clone() for k, v in ema_model.state_dict().items()}
+                    stale_epochs = 0
+                else:
+                    stale_epochs += 1
             if patience > 0 and epoch >= min_stop_epoch and stale_epochs >= patience:
                 break
 
