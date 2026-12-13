@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -17,8 +18,8 @@ CLUSTER_DEFINITION = "Taylor-Butina at Tanimoto >= 0.65 on alias + skeleton + 2+
 PROPAGATE_BALANCE = (5.0, 2.0, 1.5, 2.0)
 
 
-def generation(path=None) -> str:
-    meta = OUT / "folds.json" if path is None else path
+def generation(path: Path | str | None = None) -> str:
+    meta = OUT / "folds.json" if path is None else Path(path)
     if not meta.exists():
         return GENERATION
     return str(json.loads(meta.read_text()).get("generation", "s1"))
@@ -173,7 +174,7 @@ def butina_clusters(
     u, v = family_inv[a[same]], family_inv[b[same]]
     keep = u != v
     u, v = u[keep], v[keep]
-    g = coo_matrix((np.ones(len(u) * 2, np.int8), (np.r_[u, v], np.r_[v, u])), shape=(m, m)).tocsr()
+    g = coo_matrix((np.ones(len(u) * 2, np.int32), (np.r_[u, v], np.r_[v, u])), shape=(m, m)).tocsr()
     g.sum_duplicates()
     clu_fam = _butina_csr(g.indptr, g.indices, family_size.astype(np.int64))
     clu_mol = clu_fam[family_inv]
@@ -265,7 +266,8 @@ def propagate(
     col_sum = w_mat.sum(0)
     target = np.maximum(col_sum / folds, 1.0)
     bal = np.full(w_mat.shape[1], balance, np.float64) if np.ndim(balance) == 0 else np.asarray(balance, np.float64)
-    col_scale = (col_sum[-1] / np.maximum(col_sum, 1.0)) * bal
+    ref_sum = float(col_sum.max())
+    col_scale = (ref_sum / np.maximum(col_sum, 1.0)) * bal
     for _ in range(sweeps):
         moved = 0
         for chunk in np.array_split(rng.permutation(n), 50):
@@ -494,14 +496,24 @@ def _nearest(bits, count, fold, buffer, outside, fitted):
 
 
 def nearest(force: bool = False) -> pl.DataFrame:
+    from casmi.core.receipt import file_digest
+
     path = OUT / "nearest.parquet"
-    if force or not path.exists():
+    meta_path = OUT / "nearest.json"
+    folds_digest = file_digest(OUT / "folds.parquet")
+    fresh = path.exists() and meta_path.exists() and json.loads(meta_path.read_text()).get("folds") == folds_digest
+    if force or not fresh:
         table = load().sort("mol_id")
         bits = relations()["bits"]
         count = np.bitwise_count(bits).sum(axis=1).astype(np.int64)
         outside, fitted = np.zeros(len(bits)), np.zeros(len(bits))
         _nearest(bits, count, table["fold"].to_numpy().astype(np.int64), table["buffer"].to_numpy().astype(np.int64), outside, fitted)
-        pl.DataFrame({"mol_id": table["mol_id"], "nearest_outside_fold": outside, "nearest_in_fit": fitted}).write_parquet(path)
+        tmp = path.with_suffix(".tmp.parquet")
+        pl.DataFrame({"mol_id": table["mol_id"], "nearest_outside_fold": outside, "nearest_in_fit": fitted}).write_parquet(tmp)
+        tmp.replace(path)
+        tmp_m = meta_path.with_suffix(".tmp.json")
+        tmp_m.write_text(json.dumps({"folds": folds_digest, "generation": generation()}) + "\n")
+        tmp_m.replace(meta_path)
     return pl.read_parquet(path)
 
 
@@ -523,24 +535,15 @@ def update_clusters(workers: int = 4) -> dict:
     new_folds = old_folds.with_columns(cluster=pl.Series(new_cluster))
     assert new_folds.drop("cluster").equals(old_folds.drop("cluster"))
     assert new_folds.group_by("cluster").agg(pl.col("fold").n_unique())["fold"].max() == 1
-    tmp_f = OUT / "folds.tmp.parquet"
-    new_folds.write_parquet(tmp_f)
-    tmp_f.replace(OUT / "folds.parquet")
+    clu_map = new_folds.select("mol_id", pl.col("cluster").alias("_new_cluster"))
+    new_roster = old_roster.join(clu_map, on="mol_id", how="left", maintain_order="left").with_columns(cluster=pl.col("_new_cluster")).drop("_new_cluster")
+    assert new_roster.drop("cluster").equals(old_roster.drop("cluster"))
     meta = json.loads((OUT / "folds.json").read_text())
     meta["generation"] = meta.get("generation", "s1")
     meta["cluster_definition"] = CLUSTER_DEFINITION
     meta["min_scaffold_rings"] = MIN_SCAFFOLD_RINGS
     meta["clusters"] = int(np.unique(new_cluster).size)
     meta["largest_clusters"] = np.sort(np.unique(new_cluster, return_counts=True)[1])[-5:].tolist()
-    tmp_j = OUT / "folds.tmp.json"
-    tmp_j.write_text(json.dumps(meta, indent=2) + "\n")
-    tmp_j.replace(OUT / "folds.json")
-    clu_map = new_folds.select("mol_id", pl.col("cluster").alias("_new_cluster"))
-    new_roster = old_roster.join(clu_map, on="mol_id", how="left").with_columns(cluster=pl.col("_new_cluster")).drop("_new_cluster")
-    assert new_roster.drop("cluster").equals(old_roster.drop("cluster"))
-    tmp_r = OUT / "roster.tmp.parquet"
-    new_roster.write_parquet(tmp_r)
-    tmp_r.replace(OUT / "roster.parquet")
     t = roster.judged(new_roster).with_columns(roster.cell(roster.judged(new_roster)))
     r_meta = json.loads((OUT / "roster.json").read_text())
     r_meta["cluster_definition"] = CLUSTER_DEFINITION
@@ -548,6 +551,15 @@ def update_clusters(workers: int = 4) -> dict:
         row["cell"]: {"bags": row["len"], "families": row["fam"], "clusters": row["clu"]}
         for row in t.group_by("cell").agg(pl.len(), pl.col("family").n_unique().alias("fam"), pl.col("cluster").n_unique().alias("clu")).sort("cell").to_dicts()
     }
+    tmp_f = OUT / "folds.tmp.parquet"
+    new_folds.write_parquet(tmp_f)
+    tmp_f.replace(OUT / "folds.parquet")
+    tmp_j = OUT / "folds.tmp.json"
+    tmp_j.write_text(json.dumps(meta, indent=2) + "\n")
+    tmp_j.replace(OUT / "folds.json")
+    tmp_r = OUT / "roster.tmp.parquet"
+    new_roster.write_parquet(tmp_r)
+    tmp_r.replace(OUT / "roster.parquet")
     tmp_rj = OUT / "roster.tmp.json"
     tmp_rj.write_text(json.dumps(r_meta, indent=2) + "\n")
     tmp_rj.replace(OUT / "roster.json")
@@ -569,6 +581,8 @@ if __name__ == "__main__":
         tmp = OUT / "folds.tmp.parquet"
         table.write_parquet(tmp)
         tmp.replace(OUT / "folds.parquet")
-        (OUT / "folds.json").write_text(json.dumps(census, indent=2) + "\n")
+        tmp_j = OUT / "folds.tmp.json"
+        tmp_j.write_text(json.dumps(census, indent=2) + "\n")
+        tmp_j.replace(OUT / "folds.json")
         nearest(force=True)
         print(json.dumps(census, indent=2))

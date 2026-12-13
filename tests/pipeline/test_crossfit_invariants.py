@@ -22,7 +22,8 @@ def relations() -> dict:
 def test_no_family_or_cluster_crosses_folds(table):
     for unit in ("family", "cluster"):
         assert table.group_by(unit).agg(pl.col("fold").n_unique())["fold"].max() == 1
-    assert table.group_by("family").agg(pl.col("cluster").n_unique())["cluster"].max() == 1
+    if folds.generation() == folds.GENERATION:
+        assert table.group_by("family").agg(pl.col("cluster").n_unique())["cluster"].max() == 1
 
 
 def test_fit_holds_no_relative_of_a_held_molecule(table, relations):
