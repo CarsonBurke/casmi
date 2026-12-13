@@ -202,7 +202,7 @@ def main() -> None:
     model, rec, adduct_names, _ = load_bag_checkpoint(a.ckpt, dev)
     cat = catalogue.Catalogue()
     store_dir = catalogue.STORE
-    mols = ShardMolecules(cat, store_dir, SHARD_ROOT)
+    mols = ShardMolecules(cat, store_dir / "db_row.npy", SHARD_ROOT)
     heap = np.load(store_dir / "smiles_heap.npy", mmap_mode="r")
     off = np.load(store_dir / "smiles_off.npy", mmap_mode="r")
     ext_smi = cat.ext["smiles"].to_list() if cat.x else []
