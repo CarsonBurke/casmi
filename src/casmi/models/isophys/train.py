@@ -3,8 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import multiprocessing as mp
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
@@ -44,9 +45,39 @@ def _hidden_matrices(model: IsoPhysModel) -> list[torch.nn.Parameter]:
     ]
 
 
+@dataclass
+class _WorkerFold:
+    fit_bags: np.ndarray
+    bag_mol: np.ndarray
+    bag_mass: np.ndarray
+    bag_cluster: np.ndarray
+    bag_weights: np.ndarray
+    scans_flat: np.ndarray
+    scans_off: np.ndarray
+
+    @classmethod
+    def from_fold(cls, fold: FoldData) -> _WorkerFold:
+        lens = np.array([len(s) for s in fold.bag_scans], dtype=np.int64)
+        off = np.zeros(len(lens) + 1, dtype=np.int64)
+        np.cumsum(lens, out=off[1:])
+        flat = np.concatenate([s for s in fold.bag_scans if len(s) > 0]).astype(np.int64) if off[-1] > 0 else np.zeros(0, dtype=np.int64)
+        return cls(
+            fit_bags=fold.fit_bags,
+            bag_mol=fold.bag_mol,
+            bag_mass=fold.bag_mass,
+            bag_cluster=fold.bag_cluster,
+            bag_weights=fold.bag_weights,
+            scans_flat=flat,
+            scans_off=off,
+        )
+
+    def scans_of(self, bag: int) -> np.ndarray:
+        return self.scans_flat[self.scans_off[bag] : self.scans_off[bag + 1]]
+
+
 class Phase1Dataset(IterableDataset):
     def __init__(self, fold: FoldData, cfg: TrainConfig, shape, seed: int = 0):
-        self.fold = fold
+        self.fold = _WorkerFold.from_fold(fold)
         self.cfg = cfg
         self.shape = shape
         self.seed = int(seed)
@@ -83,7 +114,7 @@ class Phase1Dataset(IterableDataset):
                 na, nb, nf, nu = len(rec.atom_feat), len(rec.bonds), len(rec.frag_lo), len(rec.formulas)
                 if na == 0 or nf == 0:
                     continue
-                sids = sample_bag_view(f.bag_scans[bag], adduct_ids, rng, self.cfg.max_scans_per_bag)
+                sids = sample_bag_view(f.scans_of(bag), adduct_ids, rng, self.cfg.max_scans_per_bag)
                 sd = extract_and_augment_bag(
                     spectra,
                     sids,
@@ -162,7 +193,7 @@ class Phase1Dataset(IterableDataset):
 
 class Phase2Dataset(IterableDataset):
     def __init__(self, fold: FoldData, cfg: TrainConfig, shape, neg_bank_path: Path, seed: int = 0):
-        self.fold = fold
+        self.fold = _WorkerFold.from_fold(fold)
         self.cfg = cfg
         self.shape = shape
         self.neg_bank_path = neg_bank_path
@@ -202,7 +233,7 @@ class Phase2Dataset(IterableDataset):
                 if not neg_recs:
                     continue
                 c_recs = [t_rec, *neg_recs[: K - 1]]
-                sids = sample_bag_view(f.bag_scans[bag], adduct_ids, rng, self.cfg.max_scans_per_bag)
+                sids = sample_bag_view(f.scans_of(bag), adduct_ids, rng, self.cfg.max_scans_per_bag)
                 sd = extract_and_augment_bag(
                     spectra,
                     sids,
@@ -583,9 +614,10 @@ def train(cfg: TrainConfig) -> dict:
         pin_memory=device.type == "cuda",
         prefetch_factor=2 if cfg.workers > 0 else None,
         persistent_workers=cfg.workers > 0,
+        multiprocessing_context=mp.get_context("forkserver") if cfg.workers > 0 else None,
     )
 
-    est_bags_per_step = 48 if cfg.phase == 1 else 10
+    est_bags_per_step = 128 if cfg.phase == 1 else 16
     steps_per_epoch = max(1, len(fold.fit_bags) // (est_bags_per_step * cfg.grad_accum))
     total_steps = cfg.max_steps if cfg.max_steps > 0 else int(round(cfg.epochs * steps_per_epoch))
     warmup_steps = max(10, int(round(cfg.warmup_epochs * steps_per_epoch)))
