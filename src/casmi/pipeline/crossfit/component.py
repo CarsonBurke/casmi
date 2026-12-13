@@ -16,16 +16,31 @@ class Exposed(ValueError):
     pass
 
 
+class FoldGenerationMismatch(ValueError):
+    pass
+
+
 @dataclass(frozen=True)
 class Component:
     name: str
     role: str
     trained: np.ndarray
     exposed: bool = False
+    fold_generation: str | None = None
 
     def __post_init__(self):
         assert self.role in ROLES, self.role
         assert self.trained.dtype == bool
+
+
+def check_generation(component: Component, expected: str | None = None, require: bool = False) -> None:
+    target = folds.generation() if expected is None else expected
+    if component.fold_generation is None:
+        if require:
+            raise FoldGenerationMismatch(f"{component.name}: fold_generation is required to judge in-fold against generation {target!r}")
+        return
+    if component.fold_generation != target:
+        raise FoldGenerationMismatch(f"{component.name}: trained under fold generation {component.fold_generation!r}, active generation is {target!r}")
 
 
 @dataclass(frozen=True)
@@ -67,6 +82,7 @@ def metrics(role: str, s: Scores, budget: int = MAX_RANK) -> dict[str, np.ndarra
 
 
 def report(component: Component, s: Scores, table: pl.DataFrame | None = None, draws: int = 2048) -> dict:
+    check_generation(component)
     table = roster.load() if table is None else table
     t = table.with_columns(roster.cell(table))[s.bag]
     level = exposure(component.trained)
@@ -115,6 +131,7 @@ def issued_scores(table: pl.DataFrame, bags: np.ndarray, keys: list[list[str]], 
 
 def judge_issued(component: Component, fold: int, bags: np.ndarray, keys: list[list[str]], reference: np.ndarray | None = None,
                  table: pl.DataFrame | None = None, draws: int = 2048) -> dict:
+    check_generation(component, require=not component.exposed)
     table = roster.load() if table is None else table
     bags = np.asarray(bags, np.int64)
     assert len(np.unique(bags)) == len(bags) == len(keys)
@@ -132,6 +149,7 @@ def judge_issued(component: Component, fold: int, bags: np.ndarray, keys: list[l
 
 def judge_scored(component: Component, bags: np.ndarray, rr: np.ndarray, table: pl.DataFrame | None = None, draws: int = 2048,
                  scores: Scores | None = None) -> dict:
+    check_generation(component)
     table = roster.load() if table is None else table
     bags = np.asarray(bags, np.int64)
     rr = np.asarray(rr, np.float64)

@@ -32,6 +32,18 @@ def test_unmarked_component_is_refused_on_touched_molecules():
         assert component.column(component.Component("c", "ranking", trained, exposed=True), molecules, level) == "exposed"
 
 
+def test_fold_generation_mismatch_is_refused():
+    trained = np.zeros(8, dtype=bool)
+    old = component.Component("old", "ranking", trained, fold_generation="s1")
+    with pytest.raises(component.FoldGenerationMismatch):
+        component.check_generation(old, expected="s2")
+    component.check_generation(old, expected="s1")
+    untagged = component.Component("untagged", "ranking", trained)
+    component.check_generation(untagged, expected="s2", require=False)
+    with pytest.raises(component.FoldGenerationMismatch):
+        component.check_generation(untagged, expected="s2", require=True)
+
+
 def test_role_metrics_separate_reach_from_rank():
     s = component.Scores(np.arange(4), np.array([True, True, True, False]), np.array([0, 30, 1, 0]), np.array([0, 0, 1, 0]), np.array([10, 50, 5, 0]))
     ranking = component.metrics("ranking", s)

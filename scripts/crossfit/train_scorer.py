@@ -112,7 +112,7 @@ def fit(args) -> None:
         start, step, log = saved["epoch"], saved["step"], saved["log"]
         torch.set_rng_state(saved["rng"])
         torch.cuda.set_rng_state(saved["cuda_rng"])
-    (out / "config.json").write_text(json.dumps({**vars(args), "model": model.describe(), "train_bags": len(train), "watch_bags": len(watch)}, indent=2) + "\n")
+    (out / "config.json").write_text(json.dumps({**vars(args), "fold_generation": folds.generation(), "model": model.describe(), "train_bags": len(train), "watch_bags": len(watch)}, indent=2) + "\n")
     for epoch in range(start, args.epochs):
         rng = np.random.default_rng([SEED, args.fold + 1, epoch])
         model.train()
@@ -157,7 +157,7 @@ def fit(args) -> None:
         (out / "state.tmp").replace(state)
         (out / "log.json").write_text(json.dumps(log, indent=1) + "\n")
     adduct_vocab = {a: i for i, a in enumerate(pack.load()["manifest"]["adducts"])}
-    torch.save({"ema": ema.state_dict(), "config": model.describe(), "adduct_vocab": adduct_vocab}, out / "scorer.pt")
+    torch.save({"ema": ema.state_dict(), "config": model.describe(), "adduct_vocab": adduct_vocab, "fold_generation": folds.generation()}, out / "scorer.pt")
 
 
 @torch.no_grad()
