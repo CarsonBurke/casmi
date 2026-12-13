@@ -1094,13 +1094,14 @@ def _train_model(
             )
             loss_prior = _compute_prior_loss(out, val_m, batch.key_id, tr_m, cfg, k_max)
             loss = loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
-            if cfg.mono_penalty > 0.0 and len(mono_pen_cols) > 0:
+            if cfg.mono_penalty > 0.0 and len(mono_pen_cols) > 0 and (step % 2 == 0):
                 m_col = int(mono_pen_cols[int(rng.integers(len(mono_pen_cols)))])
                 delta = torch.rand(val_m.shape, device=device, dtype=torch.float32) * 2.0
-                loss_mono = model.prior_tower.monotonicity_penalty(
-                    x_p, m_p, val_m, out["prior_logits"], m_col, delta
-                )
-                loss = loss + cfg.mono_penalty * loss_mono
+                with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                    loss_mono = model.prior_tower.monotonicity_penalty(
+                        x_p, m_p, val_m, out["prior_logits"], m_col, delta
+                    )
+                loss = loss + (2.0 * cfg.mono_penalty) * loss_mono
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
             opt.step()

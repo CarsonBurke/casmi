@@ -724,26 +724,27 @@ class PriorTower(nn.Module):
                 x_prior, m_prior, self.med, self.iqr, self.bin_lo, self.bin_inv_w, self.bin_active
             )
             gam = self._gam_from_encoded(asinh_s, ple, miss)
-            b, n = x_prior.shape[:2]
-            if apply_col_drop and self.training and self.col_dropout > 0.0:
-                col_drop = torch.rand((b, 1, self.n_prior), device=x_prior.device) < self.col_dropout
-                if self.n_prior > 1:
-                    all_drop = col_drop.all(dim=-1, keepdim=True)
-                    keep_idx = torch.randint(0, self.n_prior, (b, 1), device=x_prior.device)
-                    col_drop = col_drop & ~(all_drop & F.one_hot(keep_idx, self.n_prior).bool())
-                miss_eff = miss | col_drop
-            else:
-                miss_eff = miss
-            emb = torch.einsum("bnfk,fkd->bnfd", ple, self.ple_weight) + self.ple_bias
-            emb = torch.where(miss_eff.unsqueeze(-1), self.ple_miss_emb, emb)
-            h = self.in_proj(emb.reshape(b, n, self.n_prior * self.d_embed))
-            gamma, beta = self.film(miss_eff.to(h.dtype)).chunk(2, dim=-1)
-            h = (1.0 + gamma) * h + beta
-            h = h.unsqueeze(1).expand(b, self.k_ens, n, self.d_prior)
-            h = self.block1(h, apply_dropout=apply_dropout)
-            h = self.block2(h, apply_dropout=apply_dropout)
-            res = self.out_head(self.out_norm(h)).squeeze(-1).float()
-            return gam.unsqueeze(1) + res
+        b, n = x_prior.shape[:2]
+        if apply_col_drop and self.training and self.col_dropout > 0.0:
+            col_drop = torch.rand((b, 1, self.n_prior), device=x_prior.device) < self.col_dropout
+            if self.n_prior > 1:
+                all_drop = col_drop.all(dim=-1, keepdim=True)
+                keep_idx = torch.randint(0, self.n_prior, (b, 1), device=x_prior.device)
+                col_drop = col_drop & ~(all_drop & F.one_hot(keep_idx, self.n_prior).bool())
+            miss_eff = miss | col_drop
+        else:
+            miss_eff = miss
+        emb = torch.einsum("bnfk,fkd->bnfd", ple.to(self.ple_weight.dtype), self.ple_weight)
+        emb = emb + self.ple_bias.to(emb.dtype)
+        emb = torch.where(miss_eff.unsqueeze(-1), self.ple_miss_emb.to(emb.dtype), emb)
+        h = self.in_proj(emb.reshape(b, n, self.n_prior * self.d_embed))
+        gamma, beta = self.film(miss_eff.to(h.dtype)).chunk(2, dim=-1)
+        h = (1.0 + gamma) * h + beta
+        h = h.unsqueeze(1).expand(b, self.k_ens, n, self.d_prior)
+        h = self.block1(h, apply_dropout=apply_dropout)
+        h = self.block2(h, apply_dropout=apply_dropout)
+        res = self.out_head(self.out_norm(h)).squeeze(-1).float()
+        return gam.unsqueeze(1) + res
 
     def monotonicity_penalty(
         self,
@@ -763,9 +764,12 @@ class PriorTower(nn.Module):
             step = delta.to(device=x_prior.device, dtype=torch.float32).clamp_min(0.0)
             x_hi = x_prior.float().clone()
             x_hi[:, :, col_local_idx] = torch.where(obs, col_x + step, col_x)
-            lo_logits = self.forward(x_prior, m_prior, apply_col_drop=False, apply_dropout=False)
-            hi_logits = self.forward(x_hi, m_prior, apply_col_drop=False, apply_dropout=False)
-            pen = F.relu(lo_logits - hi_logits)
+        x_both = torch.cat([x_prior.float(), x_hi], dim=0)
+        m_both = torch.cat([m_prior, m_prior], dim=0)
+        both_logits = self.forward(x_both, m_both, apply_col_drop=False, apply_dropout=False)
+        lo_logits, hi_logits = both_logits.chunk(2, dim=0)
+        with torch.autocast(device_type=x_prior.device.type, enabled=False):
+            pen = F.relu(lo_logits.float() - hi_logits.float())
             mask = obs.unsqueeze(1).expand_as(pen)
             denom = mask.float().sum().clamp_min(1.0)
             return (pen * mask.float()).sum() / denom
