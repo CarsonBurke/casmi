@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import numpy as np
 import polars as pl
@@ -16,6 +17,10 @@ SYNTHESIS = (
     "3-HYDROXY-ACYL-AMIDES-LIBRARY", "MULTIPLEX-SYNTHESIS-LIBRARY",
 )
 SEED = 20261212
+
+
+def synthetic(sub: pl.Expr) -> pl.Expr:
+    return sub.str.contains("^(?:" + "|".join(re.escape(name) for name in SYNTHESIS) + ")(?:[-_].*)?$")
 
 
 def _mix(x: pl.Expr, salt: int) -> pl.Expr:
@@ -52,7 +57,7 @@ def build() -> pl.DataFrame:
         "mol_id", np_absent=pl.col("np_scaf") & (pl.col("np_score") >= 1))
     sub = pl.read_parquet(OUT / "inputs/gnps_sublib_audit.parquet").group_by("mol_id").agg(
         gnps_sub=pl.col("sub").unique().sort(),
-        synth=pl.col("sub").str.replace(r"-ALL-PARTITION-\d+$", "").is_in(list(SYNTHESIS)).all())
+        synth=synthetic(pl.col("sub")).all())
     corpus = corpus.with_columns(truth_row=pl.Series(truth_row), in_raw_db=names.list.eval(pl.element().is_in(db_keys.implode())).list.any(),
                                  np_member=pl.Series(flags.any(axis=1)))
     corpus = corpus.join(audit, on="mol_id", how="left").join(sub, on="mol_id", how="left")
