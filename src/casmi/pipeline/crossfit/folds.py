@@ -11,6 +11,17 @@ from casmi.pipeline.crossfit import FOLDS, OUT, ROOT
 CORPUS = ROOT / "data/corpus/structures.parquet"
 ANCHOR_FP = ROOT / "data/e2s/isomers/anchors/fp.npy"
 TANIMOTO = (13, 20)
+MIN_SCAFFOLD_RINGS = 2
+GENERATION = "s2"
+CLUSTER_DEFINITION = "Taylor-Butina at Tanimoto >= 0.65 on alias + skeleton + 2+-ring Murcko scaffold within fold"
+PROPAGATE_BALANCE = (5.0, 2.0, 1.5, 2.0)
+
+
+def generation(path=None) -> str:
+    meta = OUT / "folds.json" if path is None else path
+    if not meta.exists():
+        return GENERATION
+    return str(json.loads(meta.read_text()).get("generation", "s1"))
 
 
 @njit(cache=True, inline="always")
@@ -84,31 +95,145 @@ def label_edges(labels: np.ndarray, valid: np.ndarray | None = None) -> tuple[np
     return rows, rows[start[inverse]]
 
 
-def _scaffolds(smiles: list[str]) -> list[str]:
+def _scaffolds(smiles: list[str]) -> tuple[list[str], list[int]]:
     from rdkit import Chem, RDLogger
     from rdkit.Chem.Scaffolds import MurckoScaffold
 
     RDLogger.DisableLog("rdApp.*")
-    out = []
+    names, rings = [], []
     for s in smiles:
         mol = Chem.MolFromSmiles(s)
         if mol is None:
-            out.append("")
+            names.append("")
+            rings.append(0)
             continue
         Chem.RemoveStereochemistry(mol)
         try:
-            out.append(Chem.MolToSmiles(MurckoScaffold.GetScaffoldForMol(mol)))
-        except Exception:  # noqa: BLE001
-            out.append("")
-    return out
+            scaf = MurckoScaffold.GetScaffoldForMol(mol)
+            names.append(Chem.MolToSmiles(scaf))
+            rings.append(int(scaf.GetRingInfo().NumRings()))
+        except Exception:
+            names.append("")
+            rings.append(0)
+    return names, rings
 
 
-def scaffolds(smiles: list[str], workers: int) -> np.ndarray:
+def scaffolds(smiles: list[str], workers: int) -> tuple[np.ndarray, np.ndarray]:
     import multiprocessing as mp
 
     chunks = [smiles[i:i + 4096] for i in range(0, len(smiles), 4096)]
     with mp.get_context("forkserver").Pool(workers) as pool:
-        return np.array([s for part in pool.imap(_scaffolds, chunks) for s in part], dtype=object)
+        parts = list(pool.imap(_scaffolds, chunks))
+    names = np.array([s for n, _ in parts for s in n], dtype=object)
+    rings = np.array([r for _, rs in parts for r in rs], dtype=np.int16)
+    return names, rings
+
+
+def specific_scaffolds(rel: dict, min_rings: int = MIN_SCAFFOLD_RINGS) -> np.ndarray:
+    return (rel["scaffold"] >= 0) & (rel["scaffold_rings"] >= min_rings)
+
+
+@njit(cache=True)
+def _butina_csr(indptr: np.ndarray, indices: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    m = len(weight)
+    deg = np.empty(m, np.int64)
+    for i in range(m):
+        s = weight[i]
+        for k in range(indptr[i], indptr[i + 1]):
+            s += weight[indices[k]]
+        deg[i] = s
+    order = np.argsort(-deg, kind="mergesort")
+    clu = np.full(m, -1, np.int64)
+    cid = 0
+    for idx in range(m):
+        u = order[idx]
+        if clu[u] != -1:
+            continue
+        clu[u] = cid
+        for k in range(indptr[u], indptr[u + 1]):
+            v = indices[k]
+            if clu[v] == -1:
+                clu[v] = cid
+        cid += 1
+    return clu
+
+
+def butina_clusters(
+    n: int,
+    family_inv: np.ndarray,
+    family_size: np.ndarray,
+    fold: np.ndarray,
+    a: np.ndarray,
+    b: np.ndarray,
+) -> np.ndarray:
+    from scipy.sparse import coo_matrix
+
+    m = len(family_size)
+    same = fold[a] == fold[b]
+    u, v = family_inv[a[same]], family_inv[b[same]]
+    keep = u != v
+    u, v = u[keep], v[keep]
+    g = coo_matrix((np.ones(len(u) * 2, np.int8), (np.r_[u, v], np.r_[v, u])), shape=(m, m)).tocsr()
+    g.sum_duplicates()
+    clu_fam = _butina_csr(g.indptr, g.indices, family_size.astype(np.int64))
+    clu_mol = clu_fam[family_inv]
+    first = np.full(int(clu_mol.max()) + 1, n, np.int64)
+    np.minimum.at(first, clu_mol, np.arange(n, dtype=np.int64))
+    return first[clu_mol]
+
+
+def cluster_se_comparison(
+    mol_ids: np.ndarray,
+    values: np.ndarray,
+    clusters: np.ndarray,
+    edge_a: np.ndarray,
+    edge_b: np.ndarray,
+    weights: np.ndarray | None = None,
+    draws: int = 2048,
+    seed: int = 20261212,
+) -> dict[str, float]:
+    mol_ids = np.asarray(mol_ids, np.int64)
+    values = np.asarray(values, np.float64)
+    clusters = np.asarray(clusters, np.int64)
+    w = np.ones(len(values), np.float64) if weights is None else np.asarray(weights, np.float64)
+    w_sum = float(w.sum())
+    mu = float((w * values).sum() / w_sum)
+    we = w * (values - mu)
+    ids, inv = np.unique(clusters, return_inverse=True)
+    num = np.bincount(inv, weights=w * values)
+    den = np.bincount(inv, weights=w)
+    rng = np.random.default_rng(seed)
+    pick = rng.integers(0, len(ids), (draws, len(ids)))
+    boot = num[pick].sum(1) / den[pick].sum(1)
+    boot_se = float(boot.std())
+    clu_we = np.bincount(inv, weights=we)
+    mol_to_idx: dict[int, list[int]] = {}
+    for idx, m in enumerate(mol_ids.tolist()):
+        mol_to_idx.setdefault(m, []).append(idx)
+    max_m = max(int(mol_ids.max()), int(edge_a.max()) if len(edge_a) else 0, int(edge_b.max()) if len(edge_b) else 0) + 1
+    present = np.zeros(max_m, bool)
+    present[mol_ids] = True
+    keep = present[edge_a] & present[edge_b]
+    cut_cov = 0.0
+    seen: set[tuple[int, int]] = set()
+    for ma, mb in zip(edge_a[keep].tolist(), edge_b[keep].tolist(), strict=True):
+        for ia in mol_to_idx[ma]:
+            for ib in mol_to_idx[mb]:
+                if clusters[ia] == clusters[ib]:
+                    continue
+                pair = (ia, ib) if ia < ib else (ib, ia)
+                if pair not in seen:
+                    seen.add(pair)
+                    cut_cov += 2.0 * we[ia] * we[ib]
+    sandwich_se = float(np.sqrt(max(float((clu_we**2).sum()) + cut_cov, 0.0)) / w_sum)
+    neff = float((den.sum() ** 2) / (den**2).sum())
+    return {
+        "boot_se": boot_se,
+        "sandwich_se": sandwich_se,
+        "se_gap": sandwich_se - boot_se,
+        "clusters": int(len(ids)),
+        "neff": neff,
+    }
 
 
 def assign(load: np.ndarray, start: np.ndarray, folds: int = FOLDS) -> np.ndarray:
@@ -123,19 +248,31 @@ def assign(load: np.ndarray, start: np.ndarray, folds: int = FOLDS) -> np.ndarra
     return fold
 
 
-def propagate(adjacency, weight: np.ndarray, folds: int, seed: int, balance: float = 2.0, sweeps: int = 80) -> np.ndarray:
+def propagate(
+    adjacency,
+    weight: np.ndarray,
+    folds: int,
+    seed: int,
+    balance: float | tuple[float, ...] = 2.0,
+    sweeps: int = 80,
+) -> np.ndarray:
     from scipy.sparse import csr_matrix
 
     n = adjacency.shape[0]
     rng = np.random.default_rng(seed)
     label = rng.integers(0, folds, n)
-    target = weight.sum() / folds
+    w_mat = weight[:, None].astype(np.float64) if weight.ndim == 1 else np.asarray(weight, np.float64)
+    col_sum = w_mat.sum(0)
+    target = np.maximum(col_sum / folds, 1.0)
+    bal = np.full(w_mat.shape[1], balance, np.float64) if np.ndim(balance) == 0 else np.asarray(balance, np.float64)
+    col_scale = (col_sum[-1] / np.maximum(col_sum, 1.0)) * bal
     for _ in range(sweeps):
         moved = 0
         for chunk in np.array_split(rng.permutation(n), 50):
             onehot = csr_matrix((np.ones(n), (np.arange(n), label)), shape=(n, folds))
-            load = np.asarray(onehot.T @ weight).ravel()
-            score = (adjacency[chunk] @ onehot).toarray() - balance * (load / target)[None, :] * weight[chunk, None]
+            fload = np.asarray(onehot.T @ w_mat)
+            pen = (w_mat[chunk] * col_scale[None, :]) @ (fload / target[None, :]).T
+            score = (adjacency[chunk] @ onehot).toarray() - pen
             new = score.argmax(1)
             moved += int((new != label[chunk]).sum())
             label[chunk] = new
@@ -176,7 +313,7 @@ def relations(workers: int = 4) -> dict:
     from casmi.core.structure.digests import skeletons
 
     path = OUT / "relations.npz"
-    binding = json.dumps({"corpus": file_digest(CORPUS), "tanimoto": TANIMOTO, "version": 2})
+    binding = json.dumps({"corpus": file_digest(CORPUS), "tanimoto": TANIMOTO, "version": 3})
     if path.exists():
         with np.load(path, allow_pickle=False) as z:
             if "binding" in z.files and str(z["binding"]) == binding:
@@ -190,19 +327,45 @@ def relations(workers: int = 4) -> dict:
     empty = np.flatnonzero(~bits.any(axis=1))
     bits[empty] = morgan_fingerprints([smiles[i] for i in empty.tolist()])
     skel = skeletons(smiles, workers, extend=False)
-    scaf = scaffolds(smiles, workers)
+    scaf, scaf_rings = scaffolds(smiles, workers)
     _, scaf_id = np.unique(scaf.astype(str), return_inverse=True)
     scaf_id = np.where(scaf.astype(str) == "", -1, scaf_id)
     alias_a, alias_b = aliases(corpus)
     a, b = neighbour_edges(bits)
-    out = dict(skeleton=skel, scaffold=scaf_id.astype(np.int64), alias_a=alias_a, alias_b=alias_b,
-               morgan_a=a.astype(np.int32), morgan_b=b.astype(np.int32), bits=bits)
+    out = dict(
+        skeleton=skel,
+        scaffold=scaf_id.astype(np.int64),
+        scaffold_rings=scaf_rings.astype(np.int16),
+        alias_a=alias_a,
+        alias_b=alias_b,
+        morgan_a=a.astype(np.int32),
+        morgan_b=b.astype(np.int32),
+        bits=bits,
+    )
     OUT.mkdir(parents=True, exist_ok=True)
-    np.savez(path, binding=binding, **out)
+    tmp = path.with_suffix(".tmp.npz")
+    np.savez(tmp, binding=binding, **out)
+    tmp.replace(path)
     return out
 
 
-def build(workers: int = 4, seeds: int = 4) -> tuple[pl.DataFrame, dict]:
+def _np_members(corpus: pl.DataFrame) -> np.ndarray:
+    from casmi.pipeline.crossfit.catalogue import Catalogue
+
+    cat = Catalogue()
+    anchors = ROOT / "data/e2s/isomers/anchors"
+    own = np.load(anchors / "own.npy")
+    ext = cat.ext_row_of(corpus["key"].to_list())
+    truth_row = np.where(own >= 0, own, np.where(ext >= 0, cat.n + ext, -1))
+    col = {name: i for i, name in enumerate(cat.manifest["prior"])}
+    have = np.flatnonzero(truth_row >= 0)
+    order = np.argsort(truth_row[have])
+    flags = np.zeros((corpus.height, 3), bool)
+    flags[have[order]] = np.asarray(cat.prior[truth_row[have][order]])[:, [col["in_coconut"], col["in_lotus"], col["in_npatlas"]]] > 0
+    return flags.any(axis=1)
+
+
+def build(workers: int = 4, seeds: int = 6) -> tuple[pl.DataFrame, dict]:
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
 
@@ -210,19 +373,21 @@ def build(workers: int = 4, seeds: int = 4) -> tuple[pl.DataFrame, dict]:
     n = corpus.height
     r = relations(workers)
     a, b = r["morgan_a"].astype(np.int64), r["morgan_b"].astype(np.int64)
-    label = [(r["alias_a"], r["alias_b"]), label_edges(r["skeleton"], r["skeleton"] != 0),
-             label_edges(r["scaffold"], r["scaffold"] >= 0)]
+    label = [
+        (r["alias_a"], r["alias_b"]),
+        label_edges(r["skeleton"], r["skeleton"] != 0),
+        label_edges(r["scaffold"], specific_scaffolds(r)),
+    ]
     family = components(n, np.concatenate([e[0] for e in label]), np.concatenate([e[1] for e in label]))
     ids, inverse, size = np.unique(family, return_inverse=True, return_counts=True)
     m = len(ids)
     from casmi.core.cache import CACHE, ValueStore
 
-    judged = corpus["libs"].list.eval(pl.element().str.starts_with("enveda")).list.any().fill_null(False).to_numpy()
-    judged = judged.astype(bool)
+    judged = corpus["libs"].list.eval(pl.element().str.starts_with("enveda")).list.any().fill_null(False).to_numpy().astype(bool)
+    np_timstof = judged & _np_members(corpus)
     np_score = ValueStore(CACHE / "np_score_rdkit", {"np_score": pl.Float64}).get(corpus["smiles"])
-    np_like = (corpus.select("smiles").join(np_score, on="smiles", how="left", maintain_order="left")["np_score"] > 0)
-    np_like = np_like.fill_null(False).to_numpy()
-    per_mol = np.stack([judged, np_like, np.ones(n, bool)], axis=1).astype(np.float64)
+    np_like = (corpus.select("smiles").join(np_score, on="smiles", how="left", maintain_order="left")["np_score"] > 0).fill_null(False).to_numpy()
+    per_mol = np.stack([np_timstof, np_like, judged, np.ones(n, bool)], axis=1).astype(np.float64)
     load = np.zeros((m, per_mol.shape[1]))
     np.add.at(load, inverse, per_mol)
     graph = coo_matrix((np.ones(len(a), np.float32), (inverse[a], inverse[b])), shape=(m, m)).tocsr()
@@ -236,40 +401,67 @@ def build(workers: int = 4, seeds: int = 4) -> tuple[pl.DataFrame, dict]:
     giant = int(np.argmax(comp_size))
     inside = np.flatnonzero(comp == giant)
     sub = graph[inside][:, inside].tocsr()
-    weight = size[inside].astype(np.float64)
+    others = np.flatnonzero(np.arange(count) != giant)
     best = None
     for seed in range(seeds):
-        part = propagate(sub, weight, FOLDS, seed)
-        trial = np.zeros(m, np.int8)
-        trial[inside] = part
-        cost = int(np.count_nonzero(buffers(np.where(comp[inverse] == giant, trial[inverse], 0), a, b)))
-        if best is None or cost < best[0]:
-            best = (cost, part)
-    fam_fold = np.full(m, -1, np.int8)
-    fam_fold[inside] = best[1]
-    start = np.zeros((FOLDS, load.shape[1]))
-    np.add.at(start, best[1], load[inside])
-    others = np.flatnonzero(np.arange(count) != giant)
-    comp_fold = np.full(count, -1, np.int8)
-    comp_fold[others] = assign(comp_load[others], start)
-    rest = fam_fold < 0
-    fam_fold[rest] = comp_fold[comp[rest]]
-    fold = fam_fold[inverse]
+        part = propagate(sub, load[inside], FOLDS, seed, balance=PROPAGATE_BALANCE)
+        fam_fold = np.full(m, -1, np.int8)
+        fam_fold[inside] = part
+        start = np.zeros((FOLDS, load.shape[1]))
+        np.add.at(start, part, load[inside])
+        comp_fold = np.full(count, -1, np.int8)
+        comp_fold[others] = assign(comp_load[others], start)
+        rest = fam_fold < 0
+        fam_fold[rest] = comp_fold[comp[rest]]
+        trial_fold = fam_fold[inverse]
+        buf_count = int(np.count_nonzero(buffers(trial_fold, a, b)))
+        npt_f = [int(np_timstof[trial_fold == k].sum()) for k in range(FOLDS)]
+        npl_f = [int(np_like[trial_fold == k].sum()) for k in range(FOLDS)]
+        imbal = (max(npt_f) - min(npt_f)) / max(float(np.mean(npt_f)), 1.0) + (max(npl_f) - min(npl_f)) / max(float(np.mean(npl_f)), 1.0)
+        obj = buf_count * (1.0 + 0.5 * imbal)
+        if best is None or obj < best[0]:
+            best = (obj, fam_fold, trial_fold)
+    _, fam_fold, fold = best
     buffer = buffers(fold, a, b)
-    same = fold[a] == fold[b]
-    cluster = components(n, np.r_[np.arange(n), a[same]], np.r_[family, b[same]])
+    cluster = butina_clusters(n, inverse, size, fold, a, b)
     census = {
-        "molecules": n, "tanimoto": TANIMOTO[0] / TANIMOTO[1], "families": m, "largest_families": np.sort(size)[-5:].tolist(),
-        "closure_components": int(count), "giant_component": int(comp_size[giant]), "giant_families": int(len(inside)),
-        "neighbour_edges": int(len(a)), "clusters": int(np.unique(cluster).size),
-        "largest_clusters": np.sort(np.unique(cluster, return_counts=True)[1])[-5:].tolist(), "cut_edges": int((fold[a] != fold[b]).sum()),
-        "folds": [{"molecules": int((fold == k).sum()), "families": int((fam_fold == k).sum()),
-                   "timstof": int(judged[fold == k].sum()), "np_like": int(np_like[fold == k].sum()), "buffer": int(((buffer >> k) & 1).sum()),
-                   "fit": int(fit_mask(fold, buffer, (k,)).sum())} for k in range(FOLDS)],
+        "generation": GENERATION,
+        "cluster_definition": CLUSTER_DEFINITION,
+        "min_scaffold_rings": MIN_SCAFFOLD_RINGS,
+        "molecules": n,
+        "tanimoto": TANIMOTO[0] / TANIMOTO[1],
+        "families": m,
+        "largest_families": np.sort(size)[-5:].tolist(),
+        "closure_components": int(count),
+        "giant_component": int(comp_size[giant]),
+        "giant_families": int(len(inside)),
+        "neighbour_edges": int(len(a)),
+        "clusters": int(np.unique(cluster).size),
+        "largest_clusters": np.sort(np.unique(cluster, return_counts=True)[1])[-5:].tolist(),
+        "cut_edges": int((fold[a] != fold[b]).sum()),
+        "folds": [
+            {
+                "molecules": int((fold == k).sum()),
+                "families": int((fam_fold == k).sum()),
+                "timstof": int(judged[fold == k].sum()),
+                "np_timstof": int(np_timstof[fold == k].sum()),
+                "np_timstof_clusters": int(np.unique(cluster[(fold == k) & np_timstof]).size),
+                "np_like": int(np_like[fold == k].sum()),
+                "buffer": int(((buffer >> k) & 1).sum()),
+                "fit": int(fit_mask(fold, buffer, (k,)).sum()),
+            }
+            for k in range(FOLDS)
+        ],
     }
-    table = pl.DataFrame({"mol_id": corpus["mol_id"], "key": corpus["key"], "family": family.astype(np.uint32),
-                          "component": comp[inverse].astype(np.uint32), "cluster": cluster.astype(np.uint32),
-                          "fold": fold, "buffer": buffer})
+    table = pl.DataFrame({
+        "mol_id": corpus["mol_id"],
+        "key": corpus["key"],
+        "family": family.astype(np.uint32),
+        "component": comp[inverse].astype(np.uint32),
+        "cluster": cluster.astype(np.uint32),
+        "fold": fold,
+        "buffer": buffer,
+    })
     return table, census
 
 
@@ -301,9 +493,9 @@ def _nearest(bits, count, fold, buffer, outside, fitted):
         outside[i], fitted[i] = best, best_fit
 
 
-def nearest() -> pl.DataFrame:
+def nearest(force: bool = False) -> pl.DataFrame:
     path = OUT / "nearest.parquet"
-    if not path.exists():
+    if force or not path.exists():
         table = load().sort("mol_id")
         bits = relations()["bits"]
         count = np.bitwise_count(bits).sum(axis=1).astype(np.int64)
@@ -313,10 +505,70 @@ def nearest() -> pl.DataFrame:
     return pl.read_parquet(path)
 
 
+def update_clusters(workers: int = 4) -> dict:
+    from casmi.pipeline.crossfit import roster
+
+    old_folds = load().sort("mol_id")
+    old_roster = roster.load()
+    r = relations(workers)
+    n = old_folds.height
+    a, b = r["morgan_a"].astype(np.int64), r["morgan_b"].astype(np.int64)
+    fold = old_folds["fold"].to_numpy()
+    ssa, ssb = label_edges(r["scaffold"], specific_scaffolds(r))
+    same_spec = fold[ssa] == fold[ssb]
+    ka, kb = label_edges(r["skeleton"], r["skeleton"] != 0)
+    atomic = components(n, np.r_[r["alias_a"], ka, ssa[same_spec]], np.r_[r["alias_b"], kb, ssb[same_spec]])
+    _, inv, size = np.unique(atomic, return_inverse=True, return_counts=True)
+    new_cluster = butina_clusters(n, inv, size, fold, a, b).astype(np.uint32)
+    new_folds = old_folds.with_columns(cluster=pl.Series(new_cluster))
+    assert new_folds.drop("cluster").equals(old_folds.drop("cluster"))
+    assert new_folds.group_by("cluster").agg(pl.col("fold").n_unique())["fold"].max() == 1
+    tmp_f = OUT / "folds.tmp.parquet"
+    new_folds.write_parquet(tmp_f)
+    tmp_f.replace(OUT / "folds.parquet")
+    meta = json.loads((OUT / "folds.json").read_text())
+    meta["generation"] = meta.get("generation", "s1")
+    meta["cluster_definition"] = CLUSTER_DEFINITION
+    meta["min_scaffold_rings"] = MIN_SCAFFOLD_RINGS
+    meta["clusters"] = int(np.unique(new_cluster).size)
+    meta["largest_clusters"] = np.sort(np.unique(new_cluster, return_counts=True)[1])[-5:].tolist()
+    tmp_j = OUT / "folds.tmp.json"
+    tmp_j.write_text(json.dumps(meta, indent=2) + "\n")
+    tmp_j.replace(OUT / "folds.json")
+    clu_map = new_folds.select("mol_id", pl.col("cluster").alias("_new_cluster"))
+    new_roster = old_roster.join(clu_map, on="mol_id", how="left").with_columns(cluster=pl.col("_new_cluster")).drop("_new_cluster")
+    assert new_roster.drop("cluster").equals(old_roster.drop("cluster"))
+    tmp_r = OUT / "roster.tmp.parquet"
+    new_roster.write_parquet(tmp_r)
+    tmp_r.replace(OUT / "roster.parquet")
+    t = roster.judged(new_roster).with_columns(roster.cell(roster.judged(new_roster)))
+    r_meta = json.loads((OUT / "roster.json").read_text())
+    r_meta["cluster_definition"] = CLUSTER_DEFINITION
+    r_meta["cells"] = {
+        row["cell"]: {"bags": row["len"], "families": row["fam"], "clusters": row["clu"]}
+        for row in t.group_by("cell").agg(pl.len(), pl.col("family").n_unique().alias("fam"), pl.col("cluster").n_unique().alias("clu")).sort("cell").to_dicts()
+    }
+    tmp_rj = OUT / "roster.tmp.json"
+    tmp_rj.write_text(json.dumps(r_meta, indent=2) + "\n")
+    tmp_rj.replace(OUT / "roster.json")
+    return meta
+
+
 if __name__ == "__main__":
+    import argparse
     import os
 
-    table, census = build(int(os.environ.get("CASMI_THREADS", "4")))
-    table.write_parquet(OUT / "folds.parquet")
-    (OUT / "folds.json").write_text(json.dumps(census, indent=2) + "\n")
-    print(json.dumps(census, indent=2))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--clusters-only", action="store_true")
+    args = ap.parse_args()
+    workers = int(os.environ.get("CASMI_THREADS", "4"))
+    if args.clusters_only:
+        print(json.dumps(update_clusters(workers), indent=2))
+    else:
+        table, census = build(workers)
+        tmp = OUT / "folds.tmp.parquet"
+        table.write_parquet(tmp)
+        tmp.replace(OUT / "folds.parquet")
+        (OUT / "folds.json").write_text(json.dumps(census, indent=2) + "\n")
+        nearest(force=True)
+        print(json.dumps(census, indent=2))
