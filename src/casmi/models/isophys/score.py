@@ -20,6 +20,7 @@ from casmi.models.forward.data import BatchOverflow
 from casmi.models.isophys.config import IsoPhysConfig
 from casmi.models.isophys.data import (
     extract_and_augment_bag,
+    extract_bag_from_raw_scans,
     fits_shape,
     load_s2_fold,
     make_static_shape,
@@ -41,13 +42,18 @@ def load_isophys_checkpoint(path: Path | str, device: torch.device, *, use_ema: 
 
 
 class SmilesRecordResolver:
-    def __init__(self, *, heavy_3cut: bool = True, workers: int = 4):
-        self.cache = mol_cache()
-        self.store = (
-            Heavy3CutMolStore(self.cache, persistent=True, max_cache_bytes=128 << 20)
-            if heavy_3cut
-            else MolStore(self.cache)
-        )
+    def __init__(self, *, heavy_3cut: bool = True, workers: int = 4, use_cache: bool = True):
+        self.use_cache = bool(use_cache)
+        if self.use_cache:
+            self.cache = mol_cache()
+            self.store = (
+                Heavy3CutMolStore(self.cache, persistent=True, max_cache_bytes=128 << 20)
+                if heavy_3cut
+                else MolStore(self.cache)
+            )
+        else:
+            self.cache = None
+            self.store = None
         self.workers = int(workers)
         self._mem: dict[str, MolRecord] = {}
 
@@ -55,15 +61,18 @@ class SmilesRecordResolver:
         uniq = list(dict.fromkeys(smiles))
         missing = [s for s in uniq if s not in self._mem]
         if missing:
-            found_df = self.cache.found(pl.Series("smiles", missing))
-            s2r = dict(zip(found_df["smiles"].to_list(), found_df["row"].to_list(), strict=True))
             uncached = []
-            for s in missing:
-                r = s2r.get(s, -1)
-                if r >= 0:
-                    self._mem[s] = mol_record_from_store(self.store, int(r))
-                else:
-                    uncached.append(s)
+            if self.use_cache and self.cache is not None and self.store is not None:
+                found_df = self.cache.found(pl.Series("smiles", missing))
+                s2r = dict(zip(found_df["smiles"].to_list(), found_df["row"].to_list(), strict=True))
+                for s in missing:
+                    r = s2r.get(s, -1)
+                    if r >= 0:
+                        self._mem[s] = mol_record_from_store(self.store, int(r))
+                    else:
+                        uncached.append(s)
+            else:
+                uncached = list(missing)
             if uncached:
                 if self.workers > 1 and len(uncached) >= 16:
                     with ProcessPoolExecutor(self.workers, mp_context=mp.get_context("forkserver")) as ex:
@@ -77,10 +86,9 @@ class SmilesRecordResolver:
 
 
 @torch.no_grad()
-def score_bags_candidates(
+def _score_prepared_bags(
     model: IsoPhysModel,
-    spectra: SpectrumStore,
-    bag_scans_list: list[np.ndarray],
+    bag_sds_list: list[dict | None],
     cand_records_list: list[list[MolRecord]],
     device: torch.device,
     *,
@@ -89,8 +97,10 @@ def score_bags_candidates(
     edges_per_peak: float = 28.0,
     max_peaks: int = 128,
     use_bilateral: bool = True,
+    tta_ppm_grid: tuple[float, ...] = (0.0,),
+    tta_ce_grid: tuple[float, ...] = (0.0,),
 ) -> list[dict[str, np.ndarray]]:
-    n_bags = len(bag_scans_list)
+    n_bags = len(bag_sds_list)
     results: list[dict[str, np.ndarray]] = []
     for b in range(n_bags):
         K = len(cand_records_list[b])
@@ -107,7 +117,10 @@ def score_bags_candidates(
         return results
 
     amp_dtype = torch.bfloat16 if (device.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
-    static_shape = make_static_shape(phase=1, pair_budget=pair_budget, edges_per_peak=edges_per_peak)
+    static_shape = make_static_shape(
+        phase=1, pair_budget=pair_budget, edges_per_peak=edges_per_peak, max_peaks_per_scan=max_peaks
+    )
+    tta_pairs = [(float(dp), float(dc)) for dp in tta_ppm_grid for dc in tta_ce_grid]
 
     def _run_packed(
         recs: list[MolRecord],
@@ -152,27 +165,50 @@ def score_bags_candidates(
         v = {k_: t_.to(device, non_blocking=True) for k_, t_ in tensors.items()}
         with torch.autocast(device.type, dtype=amp_dtype, enabled=device.type == "cuda"):
             batch, matching = expand(v, shape)
-            projected, fg_slot_bias, _ = model.encode_molecules(batch)
-            out = model.score_projected_bags(
-                projected,
-                fg_slot_bias,
-                batch,
-                matching,
-                v["i_bag"].long(),
-                v["i_pair"].long(),
-                v["i_weight"].float(),
-                n_b_act,
-                n_p_act,
-                edges=shape.edges,
-                hits=hits,
-                presorted=True,
-                use_bilateral=use_bilateral,
-            )
-        lg = out["ll_gen_bag"].float().cpu().numpy()
-        lo = out["ll_obs_bag"].float().cpu().numpy()
-        lm = out["ll_miss_bag"].float().cpu().numpy()
-        rb = out["r_bilat"].float().cpu().numpy()
-        sc = out["score"].float().cpu().numpy()
+            enc = model.encode_molecules_full(batch)
+            projected = enc["projected"]
+            fg_slot_bias = enc["fg_slot_bias"]
+            atom_h = enc["atom_h"]
+            outs = []
+            for dp, dc in tta_pairs:
+                outs.append(
+                    model.score_projected_bags(
+                        projected,
+                        fg_slot_bias,
+                        batch,
+                        matching,
+                        v["i_bag"].long(),
+                        v["i_pair"].long(),
+                        v["i_weight"].float(),
+                        n_b_act,
+                        n_p_act,
+                        edges=shape.edges,
+                        hits=hits,
+                        presorted=True,
+                        use_bilateral=use_bilateral,
+                        atom_h=atom_h,
+                        delta_ppm=dp,
+                        ce_shift=dc,
+                    )
+                )
+        if len(outs) == 1:
+            out = outs[0]
+            lg = out["ll_gen_bag"].float().cpu().numpy()
+            lo = out["ll_obs_bag"].float().cpu().numpy()
+            lm = out["ll_miss_bag"].float().cpu().numpy()
+            rb = out["r_bilat"].float().cpu().numpy()
+            sc = out["score"].float().cpu().numpy()
+        else:
+            lg_s = torch.stack([o["ll_gen_bag"].float() for o in outs], dim=0)
+            lo_s = torch.stack([o["ll_obs_bag"].float() for o in outs], dim=0)
+            lm_s = torch.stack([o["ll_miss_bag"].float() for o in outs], dim=0)
+            rb_s = torch.stack([o["r_bilat"].float() for o in outs], dim=0)
+            w_tta = torch.softmax(lg_s, dim=0)
+            lg = (torch.logsumexp(lg_s, dim=0) - float(np.log(len(outs)))).cpu().numpy()
+            lo = (w_tta * lo_s).sum(dim=0).cpu().numpy()
+            lm = (w_tta * lm_s).sum(dim=0).cpu().numpy()
+            rb = (w_tta * rb_s).sum(dim=0).cpu().numpy()
+            sc = lg + rb
         for j, (b_id, k_id) in enumerate(pair_targets):
             results[b_id]["ll_gen"][k_id] = lg[j]
             results[b_id]["ll_obs"][k_id] = lo[j]
@@ -201,11 +237,10 @@ def score_bags_candidates(
         local_bag = 0
 
     for b in range(n_bags):
-        sids = bag_scans_list[b]
+        sd = bag_sds_list[b]
         c_recs = cand_records_list[b]
-        if len(c_recs) == 0 or len(sids) == 0:
+        if sd is None or len(c_recs) == 0 or len(sd["mzs"]) == 0:
             continue
-        sd = extract_and_augment_bag(spectra, sids, None, max_peaks=max_peaks, training=False)
         ns = len(sd["mzs"])
         npk = sum(len(m) for m in sd["mzs"])
         valid_idx = [k for k, r in enumerate(c_recs) if len(r.atom_feat) > 0 and len(r.frag_lo) > 0]
@@ -291,6 +326,91 @@ def score_bags_candidates(
     return results
 
 
+@torch.no_grad()
+def score_bags_candidates(
+    model: IsoPhysModel,
+    spectra: SpectrumStore,
+    bag_scans_list: list[np.ndarray],
+    cand_records_list: list[list[MolRecord]],
+    device: torch.device,
+    *,
+    pair_budget: int = 800_000,
+    hits: int = 24,
+    edges_per_peak: float = 28.0,
+    max_peaks: int | None = None,
+    use_bilateral: bool = True,
+    tta_ppm_grid: tuple[float, ...] = (0.0,),
+    tta_ce_grid: tuple[float, ...] = (0.0,),
+) -> list[dict[str, np.ndarray]]:
+    mpk = int(model.cfg.eval_max_peaks) if max_peaks is None else int(max_peaks)
+    rw = bool(model.cfg.richness_scan_weight)
+    sds: list[dict | None] = [
+        extract_and_augment_bag(spectra, sids, None, max_peaks=mpk, training=False, richness_weight=rw)
+        if len(sids) > 0
+        else None
+        for sids in bag_scans_list
+    ]
+    return _score_prepared_bags(
+        model,
+        sds,
+        cand_records_list,
+        device,
+        pair_budget=pair_budget,
+        hits=hits,
+        edges_per_peak=edges_per_peak,
+        max_peaks=mpk,
+        use_bilateral=use_bilateral,
+        tta_ppm_grid=tta_ppm_grid,
+        tta_ce_grid=tta_ce_grid,
+    )
+
+
+@torch.no_grad()
+def score_raw_bags_candidates(
+    model: IsoPhysModel,
+    bag_raw_scans_list: list[list[dict]],
+    cand_smiles_list: list[list[str]],
+    device: torch.device,
+    *,
+    resolver: SmilesRecordResolver | None = None,
+    use_cache: bool = False,
+    workers: int = 4,
+    pair_budget: int = 800_000,
+    hits: int = 24,
+    edges_per_peak: float = 28.0,
+    max_peaks: int | None = None,
+    use_bilateral: bool = True,
+    tta_ppm_grid: tuple[float, ...] = (0.0,),
+    tta_ce_grid: tuple[float, ...] = (0.0,),
+) -> list[dict[str, np.ndarray]]:
+    mpk = int(model.cfg.eval_max_peaks) if max_peaks is None else int(max_peaks)
+    rw = bool(model.cfg.richness_scan_weight)
+    res = resolver if resolver is not None else SmilesRecordResolver(heavy_3cut=True, workers=workers, use_cache=use_cache)
+    all_smis = [s for sl in cand_smiles_list for s in sl]
+    if all_smis:
+        res.resolve(all_smis)
+    cand_recs = [res.resolve(sl) if sl else [] for sl in cand_smiles_list]
+    sds: list[dict | None] = [
+        extract_bag_from_raw_scans(raw_s, model.cfg.adducts, max_peaks=mpk, richness_weight=rw)
+        if len(raw_s) > 0
+        else None
+        for raw_s in bag_raw_scans_list
+    ]
+    return _score_prepared_bags(
+        model,
+        sds,
+        cand_recs,
+        device,
+        pair_budget=pair_budget,
+        hits=hits,
+        edges_per_peak=edges_per_peak,
+        max_peaks=mpk,
+        use_bilateral=use_bilateral,
+        tta_ppm_grid=tta_ppm_grid,
+        tta_ce_grid=tta_ce_grid,
+    )
+
+
 def _cluster_safe_swap_scans(
     spectra: SpectrumStore,
     bags: list[int],
@@ -341,6 +461,8 @@ def evaluate_fold_neighbours_and_swapguard(
     max_per_cell: int = 200,
     n_neighbours: int = 10,
     use_bilateral: bool = True,
+    tta_ppm_grid: tuple[float, ...] = (0.0,),
+    tta_ce_grid: tuple[float, ...] = (0.0,),
 ) -> dict:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_isophys_checkpoint(ckpt_path, device, use_ema=True)
@@ -392,7 +514,9 @@ def evaluate_fold_neighbours_and_swapguard(
         cand_recs.append([t_rec, *n_recs])
 
     selected_bags = valid_selected
-    real_res = score_bags_candidates(model, spectra, bag_scans, cand_recs, device, use_bilateral=use_bilateral)
+    real_res = score_bags_candidates(
+        model, spectra, bag_scans, cand_recs, device, use_bilateral=use_bilateral, tta_ppm_grid=tta_ppm_grid, tta_ce_grid=tta_ce_grid
+    )
 
     if len(selected_bags) >= 2:
         swap_scans = _cluster_safe_swap_scans(
@@ -403,7 +527,9 @@ def evaluate_fold_neighbours_and_swapguard(
             [int(fold.bag_cluster[b]) for b in selected_bags],
             [int(fold.bag_mol[b]) for b in selected_bags],
         )
-        swap_res = score_bags_candidates(model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral)
+        swap_res = score_bags_candidates(
+            model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral, tta_ppm_grid=tta_ppm_grid, tta_ce_grid=tta_ce_grid
+        )
     else:
         swap_res = real_res
 
@@ -449,6 +575,8 @@ def evaluate_forward_panel_s2(
     held: int = 0,
     use_bilateral: bool = True,
     out_parquet: Path | None = None,
+    tta_ppm_grid: tuple[float, ...] = (0.0,),
+    tta_ce_grid: tuple[float, ...] = (0.0,),
 ) -> dict:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_isophys_checkpoint(ckpt_path, device, use_ema=True)
@@ -496,7 +624,9 @@ def evaluate_forward_panel_s2(
         cand_truth.append(part["is_truth"].to_numpy().astype(bool))
 
     t_sc = time.monotonic()
-    real_res = score_bags_candidates(model, spectra, bag_scans, cand_recs, device, use_bilateral=use_bilateral)
+    real_res = score_bags_candidates(
+        model, spectra, bag_scans, cand_recs, device, use_bilateral=use_bilateral, tta_ppm_grid=tta_ppm_grid, tta_ce_grid=tta_ce_grid
+    )
     print(f"scored {len(bags_order)} real bags in {time.monotonic()-t_sc:.1f}s", flush=True)
 
     if len(bags_order) >= 2:
@@ -509,7 +639,9 @@ def evaluate_forward_panel_s2(
             [int(fold.bag_mol[b]) for b in bags_order],
         )
         t_sw = time.monotonic()
-        swap_res = score_bags_candidates(model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral)
+        swap_res = score_bags_candidates(
+            model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral, tta_ppm_grid=tta_ppm_grid, tta_ce_grid=tta_ce_grid
+        )
         print(f"scored {len(bags_order)} swap bags in {time.monotonic()-t_sw:.1f}s", flush=True)
     else:
         swap_res = real_res
@@ -578,6 +710,8 @@ def evaluate_inverse_slates(
     max_per_cell: int = 200,
     use_bilateral: bool = True,
     out_parquet: Path | None = None,
+    tta_ppm_grid: tuple[float, ...] = (0.0,),
+    tta_ce_grid: tuple[float, ...] = (0.0,),
 ) -> dict:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_isophys_checkpoint(ckpt_path, device, use_ema=True)
@@ -657,7 +791,9 @@ def evaluate_inverse_slates(
         cand_truth.append(part["is_truth"].to_numpy().astype(bool))
 
     t_sc = time.monotonic()
-    real_res = score_bags_candidates(model, spectra, bag_scans, cand_recs, device, use_bilateral=use_bilateral)
+    real_res = score_bags_candidates(
+        model, spectra, bag_scans, cand_recs, device, use_bilateral=use_bilateral, tta_ppm_grid=tta_ppm_grid, tta_ce_grid=tta_ce_grid
+    )
     print(f"scored {len(bags_order)} real slate bags in {time.monotonic()-t_sc:.1f}s", flush=True)
 
     if len(bags_order) >= 2:
@@ -669,7 +805,9 @@ def evaluate_inverse_slates(
             [int(cluster_by_bag[b]) for b in bags_order],
             [int(fold.bag_mol[b]) for b in bags_order],
         )
-        swap_res = score_bags_candidates(model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral)
+        swap_res = score_bags_candidates(
+            model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral, tta_ppm_grid=tta_ppm_grid, tta_ce_grid=tta_ce_grid
+        )
     else:
         swap_res = real_res
 
@@ -735,6 +873,131 @@ def evaluate_inverse_slates(
     return report
 
 
+def evaluate_panel_raw_top(
+    ckpt_path: Path,
+    raw_top_path: Path,
+    *,
+    held: int = 0,
+    panel_dir: Path | None = None,
+    use_bilateral: bool = True,
+    out_parquet: Path | None = None,
+    tta_ppm_grid: tuple[float, ...] = (0.0,),
+    tta_ce_grid: tuple[float, ...] = (0.0,),
+) -> dict:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = load_isophys_checkpoint(ckpt_path, device, use_ema=True)
+    fold = load_s2_fold(held, balance="uniform")
+    spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
+    if tuple(spectra.adducts.names) != model.cfg.adducts:
+        raise ValueError("Checkpoint adducts do not match SpectrumStore adducts.txt")
+    resolver = SmilesRecordResolver(heavy_3cut=True)
+    iso = IsomerStore(unmasked=True)
+    cat = catalogue.Catalogue()
+    n_iso = int(cat.n)
+    ext_smis = cat.ext["smiles"].to_list()
+
+    p_dir = (ROOT / "data/tmp/crossfit_20261212/panel_s2") if panel_dir is None else panel_dir
+    sb = pl.read_parquet(p_dir / "staged_bags.parquet", columns=["molecule_id", "bag", "fold", "cell", "truth_row", "cluster"])
+    sb_map = sb.filter(pl.col("fold") == int(held))
+    mid_to_bag = dict(zip(sb_map["molecule_id"].to_list(), sb_map["bag"].to_list(), strict=True))
+    mid_to_cell = dict(zip(sb_map["molecule_id"].to_list(), sb_map["cell"].to_list(), strict=True))
+    mid_to_truth = dict(zip(sb_map["molecule_id"].to_list(), sb_map["truth_row"].to_list(), strict=True))
+    mid_to_cluster = dict(zip(sb_map["molecule_id"].to_list(), sb_map["cluster"].to_list(), strict=True))
+
+    df = pl.read_parquet(raw_top_path)
+
+    def _rows_to_smiles(rows: np.ndarray) -> list[str]:
+        out = [""] * len(rows)
+        iso_mask = rows < n_iso
+        if iso_mask.any():
+            iso_pos = np.flatnonzero(iso_mask)
+            iso_smis = iso.smiles(rows[iso_pos])
+            for p_i, s_i in zip(iso_pos.tolist(), iso_smis, strict=True):
+                out[p_i] = s_i
+        if (~iso_mask).any():
+            for p_i in np.flatnonzero(~iso_mask).tolist():
+                out[p_i] = ext_smis[int(rows[p_i]) - n_iso]
+        return out
+
+    t_res = time.monotonic()
+    uniq_rows = df["row"].unique().to_numpy().astype(np.int64)
+    resolver.resolve(_rows_to_smiles(uniq_rows))
+    print(f"resolved {len(uniq_rows)} unique panel rows in {time.monotonic()-t_res:.1f}s", flush=True)
+
+    mids_order: list[str] = []
+    bag_scans: list[np.ndarray] = []
+    cand_recs: list[list[MolRecord]] = []
+    part_frames: list[pl.DataFrame] = []
+
+    for (mid_str,), part in df.group_by(["molecule_id"], maintain_order=True):
+        b = mid_to_bag.get(mid_str)
+        if b is None:
+            continue
+        sids = fold.bag_scans[int(b)]
+        if len(sids) == 0:
+            continue
+        rows_np = part["row"].to_numpy().astype(np.int64)
+        recs = resolver.resolve(_rows_to_smiles(rows_np))
+        mids_order.append(str(mid_str))
+        bag_scans.append(sids)
+        cand_recs.append(recs)
+        part_frames.append(part)
+
+    t_sc = time.monotonic()
+    real_res = score_bags_candidates(
+        model, spectra, bag_scans, cand_recs, device, use_bilateral=use_bilateral, tta_ppm_grid=tta_ppm_grid, tta_ce_grid=tta_ce_grid
+    )
+    print(f"scored {len(mids_order)} panel raw_top bags in {time.monotonic()-t_sc:.1f}s", flush=True)
+
+    scored_df = pl.concat(part_frames).with_columns(
+        pl.Series("ll_gen", np.concatenate([r["ll_gen"] for r in real_res])),
+        pl.Series("ll_obs", np.concatenate([r["ll_obs"] for r in real_res])),
+        pl.Series("ll_miss", np.concatenate([r["ll_miss"] for r in real_res])),
+        pl.Series("r_bilat", np.concatenate([r["r_bilat"] for r in real_res])),
+        pl.Series("isophys_score", np.concatenate([r["score"] for r in real_res])),
+    )
+    if out_parquet is not None:
+        out_parquet.parent.mkdir(parents=True, exist_ok=True)
+        scored_df.write_parquet(out_parquet)
+
+    target_cells = ("present|np|timstof", "present|other|timstof", "present|np|orbitrap", "present|np|qtof")
+    report: dict = {"checkpoint": str(ckpt_path), "raw_top": str(raw_top_path), "held": held, "bags": len(mids_order), "cells": {}}
+    for cell in target_cells:
+        idxs = [i for i, m in enumerate(mids_order) if mid_to_cell.get(m) == cell]
+        if not idxs:
+            continue
+        cl_arr = np.asarray([int(mid_to_cluster[mids_order[i]]) for i in idxs], dtype=np.int64)
+        arms_fn = {
+            "inv_s1": lambda i: part_frames[i]["s1"].to_numpy().astype(np.float32),
+            "inv_joint": lambda i: (part_frames[i]["s1"].to_numpy() + part_frames[i]["cross"].to_numpy()).astype(np.float32),
+            "isophys_gen": lambda i: real_res[i]["ll_gen"],
+            "isophys_score": lambda i: real_res[i]["score"],
+            "fuse_1.0": lambda i: (part_frames[i]["s1"].to_numpy() + part_frames[i]["cross"].to_numpy() + real_res[i]["score"]).astype(np.float32),
+            "fuse_2.0": lambda i: (part_frames[i]["s1"].to_numpy() + part_frames[i]["cross"].to_numpy() + 2.0 * real_res[i]["score"]).astype(np.float32),
+            "fuse_3.0": lambda i: (part_frames[i]["s1"].to_numpy() + part_frames[i]["cross"].to_numpy() + 3.0 * real_res[i]["score"]).astype(np.float32),
+            "fuse_4.0": lambda i: (part_frames[i]["s1"].to_numpy() + part_frames[i]["cross"].to_numpy() + 4.0 * real_res[i]["score"]).astype(np.float32),
+        }
+        cell_rep: dict = {"bags": len(idxs), "clusters": int(len(np.unique(cl_arr))), "arms": {}}
+        for name, fn in arms_fn.items():
+            rrs = []
+            for i in idxs:
+                tr = mid_to_truth.get(mids_order[i])
+                rows_i = part_frames[i]["row"].to_numpy()
+                t_mask = (rows_i == int(tr)) if tr is not None else np.zeros(len(rows_i), dtype=bool)
+                if not bool(t_mask.any()):
+                    rrs.append(0.0)
+                    continue
+                sc = fn(i)
+                t_sc = float(sc[t_mask].max())
+                other = sc[~t_mask]
+                better = int((other > t_sc).sum())
+                tied = int((other == t_sc).sum())
+                rrs.append(float(expected_rr(np.array([better]), np.array([tied]))[0]))
+            cell_rep["arms"][name] = _cluster_bootstrap(np.asarray(rrs), cl_arr)
+        report["cells"][cell] = cell_rep
+    return report
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--ckpt", type=Path, required=True)
@@ -742,17 +1005,34 @@ def main() -> None:
     p.add_argument("--max-per-cell", type=int, default=200)
     p.add_argument("--panel-lists", type=Path, default=None)
     p.add_argument("--inverse-slates", type=Path, default=None)
+    p.add_argument("--panel-raw-top", type=Path, default=None)
     p.add_argument("--out-parquet", type=Path, default=None)
     p.add_argument("--no-bilateral", action="store_true")
+    p.add_argument("--tta-ppm", action="store_true")
+    p.add_argument("--tta-ce", action="store_true")
     p.add_argument("--out", type=Path, default=None)
     args = p.parse_args()
-    if args.panel_lists is not None:
+    tta_ppm = (-3.0, -1.5, 0.0, 1.5, 3.0) if args.tta_ppm else (0.0,)
+    tta_ce = (-8.0, 0.0, 8.0) if args.tta_ce else (0.0,)
+    if args.panel_raw_top is not None:
+        rep = evaluate_panel_raw_top(
+            args.ckpt,
+            args.panel_raw_top,
+            held=args.held,
+            use_bilateral=not args.no_bilateral,
+            out_parquet=args.out_parquet,
+            tta_ppm_grid=tta_ppm,
+            tta_ce_grid=tta_ce,
+        )
+    elif args.panel_lists is not None:
         rep = evaluate_forward_panel_s2(
             args.ckpt,
             args.panel_lists,
             held=args.held,
             use_bilateral=not args.no_bilateral,
             out_parquet=args.out_parquet,
+            tta_ppm_grid=tta_ppm,
+            tta_ce_grid=tta_ce,
         )
     elif args.inverse_slates is not None:
         rep = evaluate_inverse_slates(
@@ -762,6 +1042,8 @@ def main() -> None:
             max_per_cell=args.max_per_cell,
             use_bilateral=not args.no_bilateral,
             out_parquet=args.out_parquet,
+            tta_ppm_grid=tta_ppm,
+            tta_ce_grid=tta_ce,
         )
     else:
         rep = evaluate_fold_neighbours_and_swapguard(
@@ -769,6 +1051,8 @@ def main() -> None:
             held=args.held,
             max_per_cell=args.max_per_cell,
             use_bilateral=not args.no_bilateral,
+            tta_ppm_grid=tta_ppm,
+            tta_ce_grid=tta_ce,
         )
     text = json.dumps(rep, indent=2) + "\n"
     if args.out is not None:

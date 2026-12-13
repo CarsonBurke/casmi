@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from casmi.models.forward.data import M_H
 from casmi.models.isophys.config import IsoPhysConfig
 from casmi.models.kernels.gather import gather, segment_amax, segment_pool
 from casmi.nn.transformer import ReLU2
@@ -15,6 +16,44 @@ N_OBS_CUT_FEAT = 4
 N_MISS_FEAT = 4
 N_PAIR_BIAS_FEAT = 8
 N_BAG_SUMMARY = 8
+MAX_SCANS_VETO = 8
+N_SCAN_VETO_FEAT = 12
+
+CANONICAL_NL_MASSES: tuple[float, ...] = (
+    1.00783,
+    2.01565,
+    14.01565,
+    15.02348,
+    16.03130,
+    17.00274,
+    17.02655,
+    18.01056,
+    26.01565,
+    27.01090,
+    27.99491,
+    28.00615,
+    28.03130,
+    30.01056,
+    31.04220,
+    32.02621,
+    33.98772,
+    35.97668,
+    42.01056,
+    42.04695,
+    43.00581,
+    43.98983,
+    44.02621,
+    46.00548,
+    56.06260,
+    60.02113,
+    79.95682,
+    86.00039,
+    132.04226,
+    146.05791,
+    162.05282,
+    176.03209,
+)
+N_V3_PAIR_BIAS_FEAT = N_PAIR_BIAS_FEAT + len(CANONICAL_NL_MASSES) + 4
 
 
 class _GradScale(torch.autograd.Function):
@@ -112,6 +151,88 @@ def _apply_mass_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> t
     return torch.cat((y1, y2, rest), dim=-1).to(x.dtype)
 
 
+def _unpack_frag_mask(lo: torch.Tensor, hi: torch.Tensor, a_max: int) -> torch.Tensor:
+    dev = lo.device
+    n_lo = min(64, a_max)
+    b_lo = torch.arange(n_lo, device=dev, dtype=torch.int64)
+    m_lo = ((lo[..., None] >> b_lo) & 1) != 0
+    if a_max <= 64:
+        return m_lo.float()
+    b_hi = torch.arange(a_max - 64, device=dev, dtype=torch.int64)
+    m_hi = ((hi[..., None] >> b_hi) & 1) != 0
+    return torch.cat((m_lo, m_hi), dim=-1).float()
+
+
+class _PeakAtomCrossBlock(nn.Module):
+    def __init__(self, d: int, n_heads: int, ffn_mult: int, dropout: float):
+        super().__init__()
+        self.n_heads = int(n_heads)
+        self.head_dim = d // n_heads
+        self.h_ion = self.n_heads // 3
+        self.h_nl = self.n_heads // 3
+        self.h_free = self.n_heads - self.h_ion - self.h_nl
+        self.ln_q = nn.LayerNorm(d)
+        self.ln_kv = nn.LayerNorm(d)
+        self.q_proj = nn.Linear(d, d)
+        self.kv_proj = nn.Linear(d, 2 * d)
+        self.proj = nn.Linear(d, d)
+        self.ln_ffn = nn.LayerNorm(d)
+        self.ffn = nn.Sequential(
+            nn.Linear(d, ffn_mult * d),
+            ReLU2(),
+            nn.Dropout(dropout),
+            nn.Linear(ffn_mult * d, d),
+        )
+        self.drop = nn.Dropout(dropout)
+        self.beta_in = nn.Parameter(torch.full((self.h_ion,), 1.5, dtype=torch.float32))
+        self.beta_nl = nn.Parameter(torch.full((self.h_nl,), 1.5, dtype=torch.float32))
+        nn.init.zeros_(self.proj.weight)
+        nn.init.zeros_(self.proj.bias)
+        nn.init.zeros_(self.ffn[-1].weight)
+        nn.init.zeros_(self.ffn[-1].bias)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        atom_kv: torch.Tensor,
+        atom_valid: torch.Tensor,
+        p_in_frag: torch.Tensor,
+        tok_has_frag: torch.Tensor,
+        tok_free_ok: torch.Tensor,
+    ) -> torch.Tensor:
+        B, L, D = x.shape
+        A = atom_kv.shape[1]
+        H, hd = self.n_heads, self.head_dim
+        dev = x.device
+
+        q = self.q_proj(self.ln_q(x)).view(B, L, H, hd).transpose(1, 2)
+        k, v = self.kv_proj(self.ln_kv(atom_kv)).view(B, A, 2, H, hd).permute(2, 0, 3, 1, 4)
+        q = F.rms_norm(q, (hd,)).to(v.dtype)
+        k = F.rms_norm(k, (hd,)).to(v.dtype)
+        v = v * atom_valid[:, None, :, None].to(v.dtype)
+
+        a0 = torch.arange(A, device=dev)[None, :] == 0
+        safe_valid = atom_valid | a0
+        base_mask = torch.where(safe_valid[:, None, None, :], torch.zeros((1,), device=dev, dtype=torch.float32), torch.full((1,), -1e4, device=dev, dtype=torch.float32))
+
+        b_in = F.softplus(self.beta_in).view(1, self.h_ion, 1, 1) * p_in_frag[:, None, :, :]
+        b_nl = F.softplus(self.beta_nl).view(1, self.h_nl, 1, 1) * (1.0 - p_in_frag[:, None, :, :])
+        b_free = torch.zeros((B, self.h_free, L, A), device=dev, dtype=torch.float32)
+        attn_bias = base_mask + torch.cat((b_in, b_nl, b_free), dim=1)
+
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias.to(v.dtype))
+
+        pair_has_atoms = atom_valid.any(dim=1)[:, None, None, None]
+        m_frag = (tok_has_frag[:, None, :, None] & pair_has_atoms).expand(B, self.h_ion + self.h_nl, L, 1)
+        m_free = (tok_free_ok[:, None, :, None] & pair_has_atoms).expand(B, self.h_free, L, 1)
+        head_mask = torch.cat((m_frag, m_free), dim=1).to(out.dtype)
+        out = out * head_mask
+
+        x = x + self.drop(self.proj(out.transpose(1, 2).reshape(B, L, D)))
+        x = x + self.drop(self.ffn(self.ln_ffn(x)))
+        return x
+
+
 def extract_peak_edge_features(
     trunk_out: dict[str, torch.Tensor],
     batch: dict[str, torch.Tensor],
@@ -119,6 +240,7 @@ def extract_peak_edge_features(
     n_items: int,
     lane_carrier: torch.Tensor,
     grad_scale: float = 0.1,
+    delta_ppm: float = 0.0,
 ) -> dict[str, torch.Tensor]:
     dev = batch["peak_w"].device
     Q = batch["peak_w"].shape[0]
@@ -129,7 +251,8 @@ def extract_peak_edge_features(
     n_edges = trunk_out["edges"]
     E = ep.shape[0]
 
-    log_p_use = scale_grad(trunk_out["log_p_use"].float(), grad_scale)
+    log_p_raw_full = trunk_out["log_p_use"].float()
+    log_p_use = scale_grad(log_p_raw_full, grad_scale)
     row_logits_k = scale_grad(trunk_out["row_logits_k"].float(), grad_scale)
     norm_k_bias = scale_grad(trunk_out["norm_k_bias"].float(), grad_scale)
     iso_perm = trunk_out["iso_perm"]
@@ -140,19 +263,26 @@ def extract_peak_edge_features(
     ep_safe = torch.where(valid_e, ep.clamp(0, max(Q - 1, 0)), torch.zeros_like(ep))
     ei_safe = torch.where(valid_e, ei.clamp(0, max(R_use * n_items - 1, 0)), torch.zeros_like(ei))
 
-    edge_lp = log_p_use.reshape(-1)[ei_safe]
-    edge_lp_m = torch.where(valid_e & torch.isfinite(edge_lp), edge_lp, torch.full_like(edge_lp, -torch.inf))
-
-    peak_max_lp = segment_amax(edge_lp_m, ep_safe, Q)
+    edge_lp_raw = log_p_raw_full.reshape(-1)[ei_safe]
+    edge_lp_raw_m = torch.where(valid_e & torch.isfinite(edge_lp_raw), edge_lp_raw, torch.full_like(edge_lp_raw, -torch.inf))
+    peak_max_lp = segment_amax(edge_lp_raw_m, ep_safe, Q)
     peak_has = torch.isfinite(peak_max_lp) & trunk_out["peak_matched"].bool()
     safe_max = torch.where(peak_has, peak_max_lp, torch.zeros_like(peak_max_lp))
-    shifted = torch.where(valid_e & torch.isfinite(edge_lp_m), edge_lp_m - safe_max[ep_safe], torch.full_like(edge_lp_m, -100.0))
+    shifted_raw = torch.where(valid_e & torch.isfinite(edge_lp_raw_m), edge_lp_raw_m - safe_max[ep_safe], torch.full_like(edge_lp_raw_m, -100.0))
+    ew_raw = torch.where(valid_e & torch.isfinite(edge_lp_raw_m), torch.exp(shifted_raw.clamp(max=0.0)), torch.zeros_like(edge_lp_raw_m))
+    ew_sum_raw = segment_pool(ew_raw[:, None], ep_safe, Q, presorted=False)[:, 0].clamp(min=1e-12)
+    peak_log_p_raw = torch.where(peak_has, torch.log(ew_sum_raw) + safe_max, torch.full_like(safe_max, -20.0))
+    peak_log_p = scale_grad(peak_log_p_raw, grad_scale)
+
+    edge_lp = log_p_use.reshape(-1)[ei_safe]
+    edge_lp_m = torch.where(valid_e & torch.isfinite(edge_lp), edge_lp, torch.full_like(edge_lp, -torch.inf))
+    safe_max_s = scale_grad(safe_max, grad_scale)
+    shifted = torch.where(valid_e & torch.isfinite(edge_lp_m), edge_lp_m - safe_max_s[ep_safe], torch.full_like(edge_lp_m, -100.0))
     ew = torch.where(valid_e & torch.isfinite(edge_lp_m), torch.exp(shifted.clamp(max=0.0)), torch.zeros_like(edge_lp_m))
     ew_sum = segment_pool(ew[:, None], ep_safe, Q, presorted=False)[:, 0].clamp(min=1e-12)
-    peak_log_p = torch.where(peak_has, torch.log(ew_sum) + safe_max, torch.full_like(safe_max, -20.0))
 
     q_e = ew / ew_sum[ep_safe]
-    dmz_ppm_e = (dm / emz.clamp(min=50.0) * 1e6).clamp(-30.0, 30.0)
+    dmz_ppm_e = (dm / emz.clamp(min=50.0) * 1e6 - float(delta_ppm)).clamp(-30.0, 30.0)
     edge_row = ei_safe // n_items
     edge_col = ei_safe % n_items
     base_row = (iso_perm[edge_row] % R_base) if iso_perm is not None else edge_row
@@ -189,14 +319,34 @@ def extract_peak_edge_features(
     peak_carrier = torch.where(peak_has, agg[:, 1], torch.zeros_like(agg[:, 1]))
     peak_cuts = torch.where(peak_has[:, None], agg[:, 2:6], torch.zeros((Q, 4), device=dev, dtype=torch.float32))
     peak_ek = torch.where(peak_has[:, None], agg[:, 6 : 6 + K_e], torch.full((Q, K_e), -20.0, device=dev, dtype=torch.float32))
-    return {
+    res = {
         "peak_log_p": peak_log_p,
+        "peak_log_p_raw": peak_log_p_raw,
         "peak_dmz_ppm": peak_dmz_ppm,
         "peak_carrier": peak_carrier,
         "peak_cuts": peak_cuts,
         "peak_ek": peak_ek,
         "peak_has": peak_has,
     }
+    if "form_lo_1" in trunk_out:
+        with torch.no_grad():
+            ew_q = (q_e.detach().clamp(0.0, 1.0) * 1e9).long().clamp(0, (1 << 30) - 1)
+            ekey = torch.where(
+                valid_e & torch.isfinite(edge_lp_m),
+                (ew_q << 32) | torch.arange(E, device=dev, dtype=torch.int64),
+                torch.full((E,), -1, device=dev, dtype=torch.int64),
+            )
+            peak_top_ekey = torch.full((Q,), -1, device=dev, dtype=torch.int64)
+            peak_top_ekey.scatter_reduce_(0, ep_safe, ekey, reduce="amax", include_self=True)
+            top_ok = (peak_top_ekey >= 0) & peak_has
+            top_e = (peak_top_ekey & ((1 << 32) - 1)).clamp(0, max(E - 1, 0))
+            top_form = matching["row_formula"].long()[base_row[top_e]]
+            z_q = torch.zeros((Q,), device=dev, dtype=torch.int64)
+            res["peak_lo_1"] = torch.where(top_ok, trunk_out["form_lo_1"][top_form], z_q)
+            res["peak_hi_1"] = torch.where(top_ok, trunk_out["form_hi_1"][top_form], z_q)
+            res["peak_lo_2"] = torch.where(top_ok, trunk_out["form_lo_2"][top_form], z_q)
+            res["peak_hi_2"] = torch.where(top_ok, trunk_out["form_hi_2"][top_form], z_q)
+    return res
 
 
 def pack_bilateral_bag_tokens(
@@ -212,6 +362,10 @@ def pack_bilateral_bag_tokens(
     *,
     grad_scale: float = 0.1,
     use_cut_feats: bool = False,
+    atom_h: torch.Tensor | None = None,
+    atom_max: int = 96,
+    need_frag_masks: bool = False,
+    need_scan_veto: bool = False,
 ) -> dict[str, torch.Tensor]:
     dev = batch["peak_w"].device
     S = batch["spec_valid"].shape[0]
@@ -230,7 +384,8 @@ def pack_bilateral_bag_tokens(
     scans_per_pair = torch.zeros((n_pairs,), device=dev, dtype=torch.int64).index_add_(0, ip, sv.long()).clamp(min=1)
     scan_quota = torch.div(p_obs + scans_per_pair[ip] - 1, scans_per_pair[ip], rounding_mode="floor").clamp(min=1, max=p_obs)
 
-    s_key = torch.where(pv, ps.double() * 10.0 + (1.0 - w_safe.double().clamp(0.0, 1.0)), float(S + 1) * 10.0)
+    w_q = torch.round(w_safe.double().clamp(0.0, 1.0) * 65535.0) / 65536.0
+    s_key = torch.where(pv, ps.double() * 10.0 + (1.0 - w_q), float(S + 1) * 10.0)
     s_ord = torch.argsort(s_key, stable=True)
     ps_ord = ps[s_ord]
     pv_ord = pv[s_ord]
@@ -248,7 +403,7 @@ def pack_bilateral_bag_tokens(
     p_stride = float(p_obs + 2)
     p_key = torch.where(
         keep_q,
-        p_pair.double() * p_stride + rk_q.double() + (1.0 - w_safe.double().clamp(0.0, 1.0)),
+        p_pair.double() * p_stride + rk_q.double() + (1.0 - w_q),
         float(n_pairs + 1) * p_stride,
     )
     p_ord = torch.argsort(p_key, stable=True)
@@ -283,6 +438,7 @@ def pack_bilateral_bag_tokens(
     q_has = peak_edge["peak_has"][q_idx] & obs_valid
     q_has_f = q_has.float()
     q_lp = torch.where(q_has, peak_edge["peak_log_p"][q_idx].clamp(-20.0, 0.0), torch.zeros_like(q_w))
+    q_lp_raw = torch.where(q_has, peak_edge["peak_log_p_raw"][q_idx].clamp(-20.0, 0.0), torch.full_like(q_w, -20.0))
     q_res = torch.where(q_has, (q_log_w - q_lp).clamp(-15.0, 15.0), torch.zeros_like(q_w))
     peak_expl_s = scale_grad(trunk_out["peak_explained"].float(), grad_scale)
     q_expl = torch.where(q_has, peak_expl_s[q_idx], torch.zeros_like(q_w))
@@ -377,14 +533,20 @@ def pack_bilateral_bag_tokens(
         ),
         dim=-1,
     )
-    return {
+    out_pack: dict[str, torch.Tensor] = {
         "obs_feat": obs_feat,
         "obs_valid": obs_valid,
         "obs_mz": q_mz,
+        "obs_pmz": q_pmz,
+        "obs_charge": matching["spec_charge"].float()[q_s],
         "obs_nl": q_nl,
         "obs_scan": q_s,
         "obs_ce": q_ce,
         "obs_add": q_add,
+        "obs_q_lp_raw": q_lp_raw,
+        "obs_q_has": q_has,
+        "obs_q_w": q_w_valid,
+        "obs_q_is_prec": q_is_prec,
         "miss_feat": miss_feat,
         "miss_valid": miss_valid,
         "miss_scan": mr_s,
@@ -393,6 +555,69 @@ def pack_bilateral_bag_tokens(
         "summary": summary,
         "w_matched_frag": w_matched_frag,
     }
+
+    if need_frag_masks and "peak_lo_1" in peak_edge:
+        with torch.no_grad():
+            o_lo1 = torch.where(q_has, peak_edge["peak_lo_1"][q_idx], torch.zeros_like(q_idx))
+            o_hi1 = torch.where(q_has, peak_edge["peak_hi_1"][q_idx], torch.zeros_like(q_idx))
+            o_lo2 = torch.where(q_has, peak_edge["peak_lo_2"][q_idx], torch.zeros_like(q_idx))
+            o_hi2 = torch.where(q_has, peak_edge["peak_hi_2"][q_idx], torch.zeros_like(q_idx))
+
+            iso_perm = trunk_out["iso_perm"]
+            R_base = trunk_out["row_logits_k"].shape[1]
+            miss_base_row = (iso_perm[miss_r] % R_base) if iso_perm is not None else miss_r
+            miss_form = matching["row_formula"].long()[miss_base_row]
+            m_lo1 = torch.where(miss_valid, trunk_out["form_lo_1"][miss_form], torch.zeros_like(miss_r))
+            m_hi1 = torch.where(miss_valid, trunk_out["form_hi_1"][miss_form], torch.zeros_like(miss_r))
+            m_lo2 = torch.where(miss_valid, trunk_out["form_lo_2"][miss_form], torch.zeros_like(miss_r))
+            m_hi2 = torch.where(miss_valid, trunk_out["form_hi_2"][miss_form], torch.zeros_like(miss_r))
+
+            all_lo1 = torch.cat((o_lo1, m_lo1), dim=1)
+            all_hi1 = torch.cat((o_hi1, m_hi1), dim=1)
+            all_lo2 = torch.cat((o_lo2, m_lo2), dim=1)
+            all_hi2 = torch.cat((o_hi2, m_hi2), dim=1)
+            p_in_frag = 0.5 * (_unpack_frag_mask(all_lo1, all_hi1, atom_max) + _unpack_frag_mask(all_lo2, all_hi2, atom_max))
+            tok_base_has = torch.cat((q_has, miss_valid), dim=1)
+            tok_has_frag = tok_base_has & (p_in_frag.sum(dim=-1) > 0.5)
+            out_pack["p_in_frag"] = p_in_frag
+            out_pack["tok_has_frag"] = tok_has_frag
+
+        if atom_h is not None:
+            pair_mol_buf = torch.zeros((n_pairs + 1,), device=dev, dtype=torch.int64)
+            dst_p = torch.where(sv, ip, torch.full_like(ip, n_pairs))
+            pair_mol_buf.scatter_(0, dst_p, batch["spec_mol"].long())
+            pair_mol = pair_mol_buf[:n_pairs]
+            pair_has_scan = torch.zeros((n_pairs + 1,), device=dev, dtype=torch.bool)
+            pair_has_scan.scatter_(0, dst_p, sv)
+            mol_tok_p = batch["mol_tok"].long()[pair_mol]
+            mol_na_p = torch.where(pair_has_scan[:n_pairs], batch["mol_atoms"].long()[pair_mol], torch.zeros((n_pairs,), device=dev, dtype=torch.int64))
+            a_range = torch.arange(atom_max, device=dev, dtype=torch.int64)[None, :]
+            atom_valid = a_range < mol_na_p[:, None]
+            atom_tok = (mol_tok_p[:, None] + 1 + a_range).clamp(0, max(atom_h.shape[0] - 1, 0))
+            atom_h_sc = scale_grad(atom_h, grad_scale)
+            atom_h_pair = torch.where(
+                atom_valid[..., None],
+                atom_h_sc[atom_tok],
+                torch.zeros((n_pairs, atom_max, atom_h.shape[-1]), device=dev, dtype=atom_h_sc.dtype),
+            )
+            out_pack["atom_h_pair"] = atom_h_pair
+            out_pack["atom_valid"] = atom_valid
+
+    if need_scan_veto:
+        with torch.no_grad():
+            s_pair_key = torch.where(sv, ip, torch.full_like(ip, n_pairs))
+            s_ord_v = torch.argsort(s_pair_key, stable=True)
+            sp_ord_v = s_pair_key[s_ord_v]
+            sp_cnt = torch.zeros((n_pairs + 1,), device=dev, dtype=torch.int64).index_add_(0, s_pair_key, torch.ones_like(s_pair_key))
+            sp_off = torch.cumsum(sp_cnt, 0) - sp_cnt
+            s_rank_ord = torch.arange(S, device=dev, dtype=torch.int64) - sp_off[sp_ord_v]
+            scan_local = torch.zeros((S,), device=dev, dtype=torch.int64)
+            scan_local.scatter_(0, s_ord_v, s_rank_ord)
+            obs_local = scan_local[q_s].clamp(0, MAX_SCANS_VETO - 1)
+            miss_local = scan_local[mr_s].clamp(0, MAX_SCANS_VETO - 1)
+            out_pack["tok_local_scan"] = torch.cat((obs_local, miss_local), dim=1)
+
+    return out_pack
 
 
 class BilateralBagHead(nn.Module):
@@ -407,16 +632,34 @@ class BilateralBagHead(nn.Module):
         self.add_emb = nn.Embedding(cfg.n_adducts + 1, d)
         self.type_emb = nn.Embedding(2, d)
         self.rope = MassRoPEPhase(h, d // h)
-        self.pair_bias = nn.Sequential(nn.Linear(N_PAIR_BIAS_FEAT, 32), nn.SiLU(), nn.Linear(32, h))
+        if cfg.bilat_v3_pair_bias:
+            self.pair_bias = nn.Sequential(nn.Linear(N_V3_PAIR_BIAS_FEAT, 48), nn.SiLU(), nn.Linear(48, h))
+            self.register_buffer("nl_masses", torch.tensor(CANONICAL_NL_MASSES, dtype=torch.float32), persistent=False)
+        else:
+            self.pair_bias = nn.Sequential(nn.Linear(N_PAIR_BIAS_FEAT, 32), nn.SiLU(), nn.Linear(32, h))
         nn.init.zeros_(self.pair_bias[-1].weight)
         nn.init.zeros_(self.pair_bias[-1].bias)
         self.layers = nn.ModuleList(
             _BilateralBlock(d, h, cfg.bilat_ffn_mult, cfg.bilat_dropout) for _ in range(cfg.bilat_layers)
         )
+        if cfg.bilat_peak_atom:
+            self.atom_proj: nn.Module | None = nn.Sequential(nn.LayerNorm(cfg.d_model), nn.Linear(cfg.d_model, d))
+            n_cross = max(1, cfg.bilat_layers - 1)
+            self.cross_layers: nn.ModuleList | None = nn.ModuleList(
+                _PeakAtomCrossBlock(d, h, cfg.bilat_ffn_mult, cfg.bilat_dropout) for _ in range(n_cross)
+            )
+        else:
+            self.atom_proj = None
+            self.cross_layers = None
         self.ln = nn.LayerNorm(d)
         self.pool_q = nn.Linear(d, 4)
+        if cfg.bilat_scan_veto:
+            self.scan_veto_proj: nn.Linear | None = nn.Linear(d, 4)
+        else:
+            self.scan_veto_proj = None
+        head_in = 4 * d + N_BAG_SUMMARY + (N_SCAN_VETO_FEAT if cfg.bilat_scan_veto else 0)
         self.head = nn.Sequential(
-            nn.Linear(4 * d + N_BAG_SUMMARY, d),
+            nn.Linear(head_in, d),
             nn.GELU(),
             nn.LayerNorm(d),
             nn.Linear(d, 1),
@@ -476,14 +719,61 @@ class BilateralBagHead(nn.Module):
                 ),
                 dim=-1,
             )
+            if self.cfg.bilat_v3_pair_bias:
+                dmz_abs = (mz_all[:, :, None] - mz_all[:, None, :]).abs()
+                nl_rbf = torch.exp(-0.5 * ((dmz_abs[..., None] - self.nl_masses[None, None, None, :]) / 0.012).square())
+                nl_rbf = (nl_rbf * both_obs[..., None].float()).to(x.dtype)
+
+                pmz_all = torch.cat((packed["obs_pmz"], torch.zeros((B, M), device=dev, dtype=torch.float32)), dim=1)
+                chg_all = torch.cat((packed["obs_charge"], torch.zeros((B, M), device=dev, dtype=torch.float32)), dim=1)
+                comp_target = pmz_all + chg_all * float(M_H)
+                comp_err = (mz_all[:, :, None] + mz_all[:, None, :] - comp_target[:, :, None]) / 0.015
+                off_diag = ~torch.eye(L, device=dev, dtype=torch.bool)[None, :, :]
+                is_comp = (torch.exp(-0.5 * comp_err.square()) * (both_obs & same_scan & off_diag).float()).to(x.dtype)
+
+                if "p_in_frag" in packed and "tok_has_frag" in packed:
+                    p_f = packed["p_in_frag"].float()
+                    h_f = packed["tok_has_frag"]
+                    ov = torch.bmm(p_f, p_f.transpose(1, 2))
+                    sz = p_f.sum(dim=-1).clamp(min=1.0)
+                    both_hf = (h_f[:, :, None] & h_f[:, None, :]).float()
+                    j_in_i = ((ov / sz[:, None, :]).clamp(0.0, 1.0) * both_hf).to(x.dtype)
+                    i_in_j = ((ov / sz[:, :, None]).clamp(0.0, 1.0) * both_hf).to(x.dtype)
+                    disjoint = ((ov < 0.5).float() * both_hf).to(x.dtype)
+                else:
+                    z_ll = torch.zeros((B, L, L), device=dev, dtype=x.dtype)
+                    j_in_i, i_in_j, disjoint = z_ll, z_ll, z_ll
+
+                pair_f = torch.cat(
+                    (
+                        pair_f.to(x.dtype),
+                        nl_rbf,
+                        is_comp[..., None],
+                        j_in_i[..., None],
+                        i_in_j[..., None],
+                        disjoint[..., None],
+                    ),
+                    dim=-1,
+                )
 
         bias = self.pair_bias(pair_f.to(x.dtype)).permute(0, 3, 1, 2)
         key_ok = valid[:, None, None, :]
         diag_eye = torch.eye(L, device=dev, dtype=torch.bool)[None, None, :, :]
         attn_bias = torch.where(key_ok | diag_eye, bias, torch.full_like(bias, -1e4))
 
-        for layer in self.layers:
+        atom_kv = None
+        if self.atom_proj is not None and self.cross_layers is not None and "atom_h_pair" in packed:
+            atom_kv = self.atom_proj(packed["atom_h_pair"].to(x.dtype))
+            atom_valid = packed["atom_valid"]
+            p_in_frag = packed["p_in_frag"]
+            tok_has_frag = packed["tok_has_frag"]
+            obs_non_prec = obs_v & (packed["obs_q_is_prec"] < 0.5)
+            tok_free_ok = torch.cat((obs_non_prec, torch.zeros((B, M), device=dev, dtype=torch.bool)), dim=1)
+
+        for idx_l, layer in enumerate(self.layers):
             x = layer(x, attn_bias, cos, sin)
+            if atom_kv is not None and self.cross_layers is not None and idx_l < len(self.cross_layers):
+                x = self.cross_layers[idx_l](x, atom_kv, atom_valid, p_in_frag, tok_has_frag, tok_free_ok)
         x = self.ln(x)
 
         with torch.autocast(dev.type, enabled=False):
@@ -492,7 +782,24 @@ class BilateralBagHead(nn.Module):
             w_att = F.softmax(att, dim=1)
             w_att = torch.where(valid.any(dim=1)[:, None, None], w_att, torch.zeros_like(w_att))
             pooled = torch.einsum("blh,bld->bhd", w_att, xf).reshape(B, -1)
-            raw = self.head(torch.cat((pooled, packed["summary"].float()), dim=-1)).squeeze(-1)
+            head_parts = [pooled, packed["summary"].float()]
+            if self.scan_veto_proj is not None and "tok_local_scan" in packed:
+                sc_tok = self.scan_veto_proj(xf)
+                ls = packed["tok_local_scan"].long()
+                oh = F.one_hot(ls, num_classes=MAX_SCANS_VETO).float() * valid[..., None].float()
+                sc_cnt = oh.sum(dim=1)
+                sc_active = sc_cnt > 0.5
+                sc_mean = torch.einsum("bls,blc->bsc", oh, sc_tok) / sc_cnt.clamp(min=1.0)[..., None]
+                act_cnt = sc_active.float().sum(dim=1, keepdim=True).clamp(min=1.0)
+                s_mean = (sc_mean * sc_active[..., None].float()).sum(dim=1) / act_cnt
+                s_max = sc_mean.masked_fill(~sc_active[..., None], -1e9).amax(dim=1)
+                s_max = torch.where(sc_active.any(dim=1)[:, None], s_max, torch.zeros_like(s_max))
+                neg_s = (-sc_mean / 0.5).masked_fill(~sc_active[..., None], -1e9)
+                lse_neg = torch.logsumexp(neg_s, dim=1) - torch.log(act_cnt)
+                s_softmin = -0.5 * lse_neg
+                s_softmin = torch.where(sc_active.any(dim=1)[:, None], s_softmin, torch.zeros_like(s_softmin))
+                head_parts.append(torch.cat((s_mean, s_softmin, s_max), dim=-1))
+            raw = self.head(torch.cat(head_parts, dim=-1)).squeeze(-1)
             if self.cfg.bilat_bound > 0.0:
                 b_val = float(self.cfg.bilat_bound)
                 raw = b_val * torch.tanh(raw / b_val)

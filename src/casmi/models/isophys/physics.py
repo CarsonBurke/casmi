@@ -29,6 +29,7 @@ from casmi.models.forward.model import (
     FragmentEncoding,
     MoleculeEncoder,
     PeakNoise,
+    embed_sum,
     multi_hot,
 )
 from casmi.models.forward.physics_v5 import (
@@ -61,6 +62,69 @@ I_O = ELEMENT_INDEX["O"]
 N_TRANS_BASIS = 4
 N_BAG_BREAKDOWN = 18
 N_ISO_OBS_FEATURES = 6
+
+_DENOISE_RINGING_MIN_DA: float = 0.05
+_DENOISE_RINGING_MAX_DA: float = 0.55
+_DENOISE_ABOVE_PMZ_DA: float = 0.45
+_DENOISE_DEFECT_POS_SLOPE: float = 0.00112
+_DENOISE_DEFECT_POS_INTERCEPT: float = 0.04
+_DENOISE_DEFECT_NEG_SLOPE: float = 0.00105
+_DENOISE_DEFECT_NEG_INTERCEPT: float = 0.04
+_DENOISE_MIN_PEAKS_KEEP: int = 2
+
+
+def isophys_denoise_keep_mask(
+    peak_mz: torch.Tensor,
+    peak_w: torch.Tensor,
+    peak_spec: torch.Tensor,
+    spec_pmz: torch.Tensor,
+    spec_charge: torch.Tensor,
+    spec_valid: torch.Tensor,
+    denoise_mode: str = "raw",
+    *,
+    presorted: bool = True,
+) -> torch.Tensor | None:
+    mode = denoise_mode.strip().lower()
+    if mode in ("", "raw", "none", "off"):
+        return None
+    if mode not in ("abc_iso", "abc"):
+        raise ValueError(f"Unsupported denoise_mode={denoise_mode!r}; expected 'raw', 'abc_iso', or 'abc'")
+    with torch.no_grad():
+        S = spec_valid.shape[0]
+        w = peak_w.float()
+        ps = peak_spec.long()
+        valid_p = spec_valid[ps] & (w > 0.0)
+        mz = peak_mz.double()
+        pmz_p = spec_pmz.double()[ps]
+        has_pmz = torch.isfinite(pmz_p) & (pmz_p > 0.0)
+
+        delta = (mz - pmz_p).abs()
+        is_ring = has_pmz & (delta > _DENOISE_RINGING_MIN_DA) & (delta < _DENOISE_RINGING_MAX_DA)
+        keep = valid_p & (~is_ring)
+
+        if mode == "abc_iso":
+            in_m1 = (mz - (pmz_p + C13_DELTA)).abs() <= 0.035
+            in_m2 = (mz - (pmz_p + 2.0 * C13_DELTA)).abs() <= 0.045
+            ok_above = (~has_pmz) | (mz <= (pmz_p + _DENOISE_ABOVE_PMZ_DA)) | in_m1 | in_m2
+        else:
+            ok_above = (~has_pmz) | (mz <= (pmz_p + _DENOISE_ABOVE_PMZ_DA))
+        keep = keep & ok_above
+
+        is_z1 = spec_charge[ps].abs() == 1
+        frac = mz - torch.floor(mz)
+        max_pos = _DENOISE_DEFECT_POS_SLOPE * mz + _DENOISE_DEFECT_POS_INTERCEPT
+        max_neg = _DENOISE_DEFECT_NEG_SLOPE * mz + _DENOISE_DEFECT_NEG_INTERCEPT
+        ok_defect = (frac <= max_pos) | (frac >= (1.0 - max_neg))
+        keep = keep & ((~is_z1) | ok_defect)
+
+        agg = segment_sum(
+            torch.stack((keep.float(), torch.where(keep, w, torch.zeros_like(w))), dim=-1),
+            ps,
+            S,
+            presorted=presorted,
+        )
+        use_filtered = (agg[:, 0] >= float(_DENOISE_MIN_PEAKS_KEEP)) & (agg[:, 1] > 0.0)
+        return torch.where(use_filtered[ps], keep, valid_p)
 
 
 def compute_bag_breakdown_features(
@@ -497,6 +561,11 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
         self.pair_lse_backend = "scatter"
 
         self.mol = MoleculeEncoder(self.cfg)
+        if cfg.use_rich_bond_bias:
+            self.rich_bond_bias: nn.Embedding | None = nn.Embedding(20, cfg.n_heads)
+            nn.init.zeros_(self.rich_bond_bias.weight)
+        else:
+            self.rich_bond_bias = None
         self.base_cond = BaseChemCondition(self.cfg)
         self._build_pooling(self.cfg)
         if cfg.use_nl_abs_sines:
@@ -598,13 +667,47 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
             return self.formula_lin(feat.to(self.formula_lin.weight.dtype))
         return self.formula_lin(torch.cat((torch.log1p(f_sub), (f_sub > 0).float()), dim=-1).to(self.formula_lin.weight.dtype))
 
-    def encode_molecules(
+    def _encode_mol_graph(self, indexed: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.rich_bond_bias is None:
+            return self.mol(indexed["tok_feat"], indexed["tok_kind"], indexed["pair_code"], indexed["mol_tok"])
+        pair_code = indexed["pair_code"]
+        rows, L, _ = pair_code.shape
+        x = embed_sum(indexed["tok_feat"], self.mol.atom_emb)
+        g = self.mol.global_tok.view(1, -1)
+        x = torch.where((indexed["tok_kind"] == 1)[:, None], g.to(x.dtype), x).view(rows, L, -1)
+        bias = self.mol.attention_bias(pair_code, x.dtype)
+
+        bt = indexed["bond_tok"]
+        if bt.shape[0] > 0:
+            bf = indexed["bond_feat"]
+            u, v = bt[:, 0], bt[:, 1]
+            tk = indexed["tok_kind"]
+            valid_b = (u != v) & (tk[u] == 2) & (tk[v] == 2)
+            b_code = bf[:, 0].clamp(0, 4) * 4 + bf[:, 1].clamp(0, 1) * 2 + bf[:, 2].clamp(0, 1)
+            b_val = self.rich_bond_bias(b_code).to(bias.dtype) * valid_b[:, None].to(bias.dtype)
+            row_i = torch.div(u, L, rounding_mode="floor")
+            lu = torch.remainder(u, L)
+            lv = torch.remainder(v, L)
+            ll = L * L
+            idx_uv = row_i * ll + lu * L + lv
+            idx_vu = row_i * ll + lv * L + lu
+            add_flat = torch.zeros((rows * ll, self.mol.heads), device=bias.device, dtype=bias.dtype)
+            add_flat.index_add_(0, idx_uv, b_val)
+            add_flat.index_add_(0, idx_vu, b_val)
+            bias = bias + add_flat.view(rows, L, L, self.mol.heads).permute(0, 3, 1, 2)
+
+        for layer in self.mol.layers:
+            x = layer(x, bias)
+        x = self.mol.ln(x).view(rows * L, -1)
+        return x, x[indexed["mol_tok"]]
+
+    def encode_molecules_full(
         self,
         batch: dict[str, torch.Tensor],
-    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+    ) -> dict[str, torch.Tensor | None]:
         indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in batch.items()}
         atom = indexed["tok_kind"] == 2
-        atom_h, glob = self.mol(indexed["tok_feat"], indexed["tok_kind"], indexed["pair_code"], indexed["mol_tok"])
+        atom_h, glob = self._encode_mol_graph(indexed)
         atom_h = atom_h * atom[:, None].to(atom_h.dtype)
         T, d = atom_h.shape
         rows, L = indexed["pair_code"].shape[:2]
@@ -733,7 +836,19 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 else:
                     px = block(px, ctx)
             projected = px
-        return projected, fg_slot_bias, glob
+        return {
+            "projected": projected,
+            "fg_slot_bias": fg_slot_bias,
+            "glob": glob,
+            "atom_h": atom_h,
+        }
+
+    def encode_molecules(
+        self,
+        batch: dict[str, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+        enc = self.encode_molecules_full(batch)
+        return enc["projected"], enc["fg_slot_bias"], enc["glob"]
 
     def isotope_shares_64(
         self,
@@ -947,6 +1062,8 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
         presorted: bool = True,
         ce_true: torch.Tensor | None = None,
         return_bilateral_inputs: bool = False,
+        delta_ppm: float = 0.0,
+        ce_shift: float = 0.0,
     ) -> dict[str, torch.Tensor]:
         full = batch | matching
         dev = batch["row_spec"].device
@@ -955,12 +1072,23 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
         dom_zero = torch.zeros((S,), device=dev, dtype=torch.int32)
 
         with torch.autocast(dev.type, enabled=False):
+            peak_keep = isophys_denoise_keep_mask(
+                full["peak_mz"],
+                batch["peak_w"],
+                batch["peak_spec"],
+                full["spec_pmz"],
+                full["spec_charge"],
+                batch["spec_valid"],
+                self.isophys_cfg.denoise_mode,
+                presorted=presorted,
+            )
             w_safe, f_obs_raw = grass_safe_weights(
                 batch["peak_w"],
                 batch["peak_spec"],
                 batch["spec_valid"],
                 self.isophys_cfg.grass_tau,
                 presorted=presorted,
+                peak_keep=peak_keep,
             )
             f_obs = f_obs_raw.clamp(min=self.isophys_cfg.f_obs_min, max=self.isophys_cfg.f_obs_max)
             bd_feat, iso_obs, bag_min_mz = compute_bag_breakdown_features(
@@ -980,6 +1108,9 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
             ce_eff, log_pi, ce_hat, ce_hat_aux = self.latent_ce(
                 bd_feat, batch["adduct_id"], ce_cal, live, log_pi_cal, has_ce, ce_quad, log_pi_quad
             )
+            if ce_shift != 0.0:
+                ce_eff = (ce_eff + float(ce_shift)).clamp(min=2.0, max=200.0)
+                ce_hat = (ce_hat + float(ce_shift)).clamp(min=2.0, max=200.0)
 
             if ce_true is not None and self.isophys_cfg.ce_aux_weight > 0.0:
                 with torch.no_grad():
@@ -1040,10 +1171,11 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 transpose = torch.is_grad_enabled() and any(
                     x.requires_grad for x in (log_p_use, t, self.obs.offset_ppm, self.obs.log_sigma_ppm, self.obs.log_sigma_abs)
                 )
+                offset_use = self.obs.offset_ppm if delta_ppm == 0.0 else (self.obs.offset_ppm + float(delta_ppm))
                 edge_out, _edge_z, peak_u, *_ = _edge_op(
                     log_p_use.contiguous(), t.contiguous(), iv_edge, m_rs, full["peak_spec"], w_safe.contiguous(),
                     dom_zero, full["mode"], full["log_range"], ep, ei, dm, emz,
-                    self.obs.offset_ppm, self.obs.log_sigma_ppm, self.obs.log_sigma_abs,
+                    offset_use, self.obs.log_sigma_ppm, self.obs.log_sigma_abs,
                     full["spec_valid"], None, True, transpose, bool(return_bilateral_inputs),
                 )
                 spec_ll, explained = edge_out[:, 0], edge_out[:, 1]
@@ -1065,9 +1197,10 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                     log_p_use, iv_use_mask = self.expand_isotope_log_p_64(full, log_p_det, iso, iv_m, iso_obs)
                 else:
                     log_p_use, iv_use_mask = log_p_det, item_valid
+                offset_use = self.obs.offset_ppm if delta_ppm == 0.0 else (self.obs.offset_ppm + float(delta_ppm))
                 lik = mixture_likelihood(
                     (match_in | fields) | {"peak_w": w_safe, "domain_id": dom_zero},
-                    log_p_use, t, self.obs.offset_ppm, self.obs.log_sigma_ppm, self.obs.log_sigma_abs,
+                    log_p_use, t, offset_use, self.obs.log_sigma_ppm, self.obs.log_sigma_abs,
                     per_peak=True, peak_signal=bool(return_bilateral_inputs),
                 )
                 spec_ll, explained = lik["spec_ll"], lik["explained"]
@@ -1132,7 +1265,39 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 out["dm"] = dm
                 out["emz"] = emz
                 u_cnt = batch["formula_vec"].shape[0]
+                ff_l = batch["frag_formula"].long().clamp(0, max(u_cnt - 1, 0))
+                f_valid = (batch["frag_lo"] != 0) | (batch["frag_hi"] != 0)
+                f_cuts_safe = torch.where(f_valid, batch["frag_cuts"].float(), torch.full_like(batch["frag_cuts"], 3.0, dtype=torch.float32))
                 form_min_cut = torch.full((u_cnt,), 3.0, device=dev, dtype=torch.float32)
-                form_min_cut.index_reduce_(0, batch["frag_formula"].long(), batch["frag_cuts"].float(), reduce="amin", include_self=True)
+                form_min_cut.index_reduce_(0, ff_l, f_cuts_safe, reduce="amin", include_self=True)
                 out["row_min_cut"] = form_min_cut[full["row_formula"].long()]
+                if self.isophys_cfg.bilat_peak_atom or self.isophys_cfg.bilat_v3_pair_bias:
+                    SL = batch["frag_lo"].shape[0]
+                    f_cuts_l = batch["frag_cuts"].long().clamp(0, 4)
+                    f_prio = 4 - f_cuts_l
+                    f_norm_q = (projected.detach().float().norm(dim=-1).clamp(0.0, 100.0) * 10.0).long().clamp(0, 4095)
+                    f_idx_arr = torch.arange(SL, device=dev, dtype=torch.int64)
+                    hi_key = torch.where(
+                        f_valid,
+                        (((f_prio << 12) + f_norm_q) << 32) | f_idx_arr,
+                        torch.full((SL,), -1, device=dev, dtype=torch.int64),
+                    )
+                    u_best = torch.full((u_cnt,), -1, device=dev, dtype=torch.int64)
+                    u_best.scatter_reduce_(0, ff_l, hi_key, reduce="amax", include_self=True)
+                    u_has = u_best >= 0
+                    u_f1 = (u_best & ((1 << 32) - 1)).clamp(0, max(SL - 1, 0))
+                    lo_key = torch.where(
+                        f_valid,
+                        (((f_cuts_l << 12) + f_norm_q) << 32) | f_idx_arr,
+                        torch.full((SL,), (1 << 60), device=dev, dtype=torch.int64),
+                    )
+                    u_alt = torch.full((u_cnt,), (1 << 60), device=dev, dtype=torch.int64)
+                    u_alt.scatter_reduce_(0, ff_l, lo_key, reduce="amin", include_self=True)
+                    u_has_alt = u_alt < (1 << 60)
+                    u_f2 = (u_alt & ((1 << 32) - 1)).clamp(0, max(SL - 1, 0))
+                    z_u = torch.zeros((u_cnt,), device=dev, dtype=torch.int64)
+                    out["form_lo_1"] = torch.where(u_has, batch["frag_lo"][u_f1], z_u)
+                    out["form_hi_1"] = torch.where(u_has, batch["frag_hi"][u_f1], z_u)
+                    out["form_lo_2"] = torch.where(u_has_alt, batch["frag_lo"][u_f2], out["form_lo_1"])
+                    out["form_hi_2"] = torch.where(u_has_alt, batch["frag_hi"][u_f2], out["form_hi_1"])
         return out

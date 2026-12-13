@@ -14,10 +14,10 @@ from casmi.core.spectra import SpectrumStore
 from casmi.models.e2s.gpumatch import expand
 from casmi.models.forward.data import MATCH_ABS, MATCH_PPM, peak_features
 from casmi.models.forward.isotopes import isotopologue_reference
-from casmi.models.isophys.bilateral import BilateralBagHead
+from casmi.models.isophys.bilateral import BilateralBagHead, _unpack_frag_mask
 from casmi.models.isophys.config import DEFAULT_ADDUCTS, SCHEMA_VERSION, IsoPhysConfig, TrainConfig
-from casmi.models.isophys.data import compute_eff_scan_weights, pack_records_and_scans
-from casmi.models.isophys.model import IsoPhysModel, listwise_loss, swap_variance_loss
+from casmi.models.isophys.data import compute_eff_scan_weights, extract_bag_from_raw_scans, pack_records_and_scans
+from casmi.models.isophys.model import IsoPhysModel, listwise_loss, peak_contrast_loss, swap_variance_loss
 from casmi.models.isophys.physics import (
     LANE64_CARRIER,
     LANE64_DC,
@@ -25,8 +25,9 @@ from casmi.models.isophys.physics import (
     LANE64_DN,
     LANE64_DO,
     bernoulli_missing_score,
+    isophys_denoise_keep_mask,
 )
-from casmi.models.isophys.score import load_isophys_checkpoint
+from casmi.models.isophys.score import load_isophys_checkpoint, score_raw_bags_candidates
 from casmi.models.isophys.train import _hidden_matrices
 from casmi.nn.checkpoint import save_atomic
 from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
@@ -414,3 +415,220 @@ def test_bilat_v2_cut_feats_bound_and_label_smoothing():
     assert torch.isfinite(loss)
     loss.backward()
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+
+
+def test_denoise_abc_iso_preserves_precursor_isotopes_and_drops_ringing():
+    pmz = 300.1234
+    mzs = torch.tensor([100.05, 150.55, pmz - 0.20, pmz, pmz + 0.20, pmz + 1.00335, pmz + 2.0067, pmz + 5.0], dtype=torch.float64)
+    ws = torch.ones_like(mzs, dtype=torch.float32) / len(mzs)
+    ps = torch.zeros(len(mzs), dtype=torch.int32)
+    spec_pmz = torch.tensor([pmz], dtype=torch.float64)
+    spec_chg = torch.tensor([1], dtype=torch.int8)
+    spec_val = torch.tensor([True])
+    keep = isophys_denoise_keep_mask(mzs, ws, ps, spec_pmz, spec_chg, spec_val, "abc_iso", presorted=True)
+    assert keep is not None
+    expected = [True, False, False, True, False, True, True, False]
+    assert keep.tolist() == expected
+
+
+def test_unpack_frag_mask_handles_high_bits_and_sign_bit():
+    lo = torch.from_numpy(np.array([1 | (1 << 63)], dtype=np.uint64).view(np.int64))
+    hi = torch.from_numpy(np.array([1 | (1 << 10)], dtype=np.uint64).view(np.int64))
+    mask = _unpack_frag_mask(lo, hi, 96)
+    assert mask.shape == (1, 96)
+    assert float(mask[0, 0]) == 1.0
+    assert float(mask[0, 63]) == 1.0
+    assert float(mask[0, 64]) == 1.0
+    assert float(mask[0, 74]) == 1.0
+    assert float(mask[0, 1]) == 0.0
+    assert float(mask.sum()) == 4.0
+
+
+def test_rich_bond_bias_differentiates_ring_and_conjugated_bonds():
+    torch.manual_seed(11)
+    cfg = _tiny_cfg(use_rich_bond_bias=True, zero_init=False)
+    model = IsoPhysModel(cfg)
+    with torch.no_grad():
+        torch.nn.init.normal_(model.trunk.rich_bond_bias.weight, std=1.0)
+    model.eval()
+
+    rec = process_smiles_3cut_deduped("COc1ccc(C(=O)O)cc1")
+    pmz = float(rec.formula_mass[-1]) + 1.007276
+    sd = _synth_scan(pmz, [95.049, 121.028, pmz], [0.2, 0.8, 1.0], ce=[30.0])
+    tensors, shape = pack_records_and_scans(
+        [rec], [sd], np.array([0]), np.array([0]), np.array([0]), np.array([0]), np.array([1.0], np.float32)
+    )
+    batch1, _ = expand(tensors, shape)
+    batch2 = dict(batch1)
+    bf_flip = batch1["bond_feat"].clone()
+    bf_flip[:, 1] = 1 - bf_flip[:, 1]
+    bf_flip[:, 2] = 1 - bf_flip[:, 2]
+    batch2["bond_feat"] = bf_flip
+
+    with torch.no_grad():
+        e1 = model.encode_molecules_full(batch1)
+        e2 = model.encode_molecules_full(batch2)
+    diff = float((e1["atom_h"] - e2["atom_h"]).abs().max())
+    assert diff > 1e-3
+
+
+def test_v3_full_stack_forward_backward_permutation_and_peak_contrast():
+    torch.manual_seed(13)
+    cfg = _tiny_cfg(
+        use_rich_bond_bias=True,
+        denoise_mode="abc_iso",
+        grass_tau=0.001,
+        richness_scan_weight=True,
+        eval_max_peaks=192,
+        bilat_heads=6,
+        bilat_d=72,
+        bilat_cut_feats=True,
+        bilat_peak_atom=True,
+        bilat_v3_pair_bias=True,
+        bilat_scan_veto=True,
+        bilat_bound=10.0,
+    )
+    model = IsoPhysModel(cfg)
+    with torch.no_grad():
+        torch.nn.init.normal_(model.bilateral.head[-1].weight, std=0.2)
+        for cl in model.bilateral.cross_layers:
+            torch.nn.init.normal_(cl.proj.weight, std=0.1)
+
+    smis = [
+        "COc1ccc(C(=O)O)cc1",
+        "COc1cccc(C(=O)O)c1",
+        "COc1ccccc1C(=O)O",
+    ]
+    recs = [process_smiles_3cut_deduped(s) for s in smis]
+    pmz = float(recs[0].formula_mass[-1]) + 1.007276
+    sd1 = _synth_scan(pmz, [95.049, 109.028, 121.028, 135.044, pmz], [0.15, 0.3, 0.8, 0.5, 1.0], ce=[20.0])
+    sd2 = _synth_scan(pmz, [77.039, 95.049, 121.028, pmz], [0.6, 0.4, 0.9, 0.2], ce=[50.0])
+    sd_bag = {
+        "mzs": sd1["mzs"] + sd2["mzs"],
+        "ws": sd1["ws"] + sd2["ws"],
+        "feats": sd1["feats"] + sd2["feats"],
+        "adduct_id": np.concatenate([sd1["adduct_id"], sd2["adduct_id"]]),
+        "charge": np.concatenate([sd1["charge"], sd2["charge"]]),
+        "pmz": np.concatenate([sd1["pmz"], sd2["pmz"]]),
+        "carrier_mass": np.concatenate([sd1["carrier_mass"], sd2["carrier_mass"]]),
+        "carrier_h": np.concatenate([sd1["carrier_h"], sd2["carrier_h"]]),
+        "ce": np.concatenate([sd1["ce"], sd2["ce"]], axis=0),
+        "ce_true": np.concatenate([sd1["ce_true"], sd2["ce_true"]], axis=0),
+        "eff_w": compute_eff_scan_weights(
+            sd1["mzs"] + sd2["mzs"],
+            sd1["ws"] + sd2["ws"],
+            pmzs=np.concatenate([sd1["pmz"], sd2["pmz"]]),
+            richness_weight=True,
+        ),
+    }
+
+    nc = len(recs)
+    im = [k for k in range(nc) for _ in range(2)]
+    is_ = [j for _ in range(nc) for j in range(2)]
+    ib = [0] * (2 * nc)
+    ip = [k for k in range(nc) for _ in range(2)]
+    iw = [float(sd_bag["eff_w"][j]) for _ in range(nc) for j in range(2)]
+    tensors, shape = pack_records_and_scans(
+        recs, [sd_bag], np.asarray(im), np.asarray(is_), np.asarray(ib), np.asarray(ip), np.asarray(iw, np.float32)
+    )
+    batch, matching = expand(tensors, shape)
+    enc = model.encode_molecules_full(batch)
+    out = model.score_projected_bags(
+        enc["projected"],
+        enc["fg_slot_bias"],
+        batch,
+        matching,
+        tensors["i_bag"].long(),
+        tensors["i_pair"].long(),
+        tensors["i_weight"].float(),
+        1,
+        nc,
+        edges=shape.edges,
+        hits=16,
+        use_bilateral=True,
+        atom_h=enc["atom_h"],
+        return_peak_contrast=True,
+    )
+    cv = torch.ones((1, nc), dtype=torch.bool)
+    l_pk = peak_contrast_loss(
+        out["obs_q_lp_raw"],
+        out["obs_q_has"],
+        out["obs_q_valid"],
+        out["obs_q_w"],
+        out["obs_q_is_prec"],
+        cv,
+        margin=1.0,
+    )
+    loss = -out["ll_gen_bag"][0] + listwise_loss(out["score"].view(1, nc), cv) + 0.25 * l_pk
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.trunk.rich_bond_bias.weight.grad is not None
+    assert model.bilateral.cross_layers[0].proj.weight.grad is not None
+    assert model.bilateral.scan_veto_proj.weight.grad is not None
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+
+    model.eval()
+    raw_scans = [
+        {"mz": sd1["mzs"][0], "intensity": np.array([0.15, 0.3, 0.8, 0.5, 1.0]), "precursor_mz": pmz, "adduct": "[M+H]+", "ce": [20.0]},
+        {"mz": sd2["mzs"][0], "intensity": np.array([0.6, 0.4, 0.9, 0.2]), "precursor_mz": pmz, "adduct": "[M+H]+", "ce": [50.0]},
+    ]
+    raw_res = score_raw_bags_candidates(
+        model, [raw_scans], [smis], torch.device("cpu"), use_cache=False, workers=1, use_bilateral=True
+    )
+    raw_perm = score_raw_bags_candidates(
+        model, [raw_scans], [[smis[2], smis[0], smis[1]]], torch.device("cpu"), use_cache=False, workers=1, use_bilateral=True
+    )
+    assert np.allclose(raw_perm[0]["score"], raw_res[0]["score"][[2, 0, 1]], atol=1e-4, rtol=1e-4)
+
+
+def test_richness_scan_weight_downweights_precursor_dominated_scan():
+    pmz = 300.0
+    mz_prec = np.array([150.0, pmz], dtype=np.float64)
+    w_prec = np.array([0.05, 0.95], dtype=np.float32)
+    mz_frag = np.array([120.0, 180.0, pmz], dtype=np.float64)
+    w_frag = np.array([0.45, 0.45, 0.10], dtype=np.float32)
+    eff = compute_eff_scan_weights([mz_prec, mz_frag], [w_prec, w_frag], pmzs=np.array([pmz, pmz]), richness_weight=True)
+    assert float(eff[0]) < 0.25 * float(eff[1])
+
+
+def test_differential_trunk_lr_scale():
+    cfg = TrainConfig(model=_tiny_cfg(use_rich_bond_bias=True, bilat_peak_atom=True, bilat_heads=6, bilat_d=72), lr=3e-4, muon_lr=3e-3, trunk_lr_scale=0.1)
+    model = IsoPhysModel(cfg.model)
+    lr_scale = {id(p): cfg.trunk_lr_scale for p in model.trunk.parameters()}
+    opts = make_optimizers(model, _hidden_matrices(model), cfg, lr_scale=lr_scale)
+    lrs = sorted({round(float(g["base_lr"]), 8) for opt in opts for g in opt.param_groups})
+    assert 3e-5 in lrs and 3e-4 in lrs and 3e-3 in lrs
+
+
+def test_v1_checkpoint_strict_backward_compatibility():
+    ckpt_p = ROOT / "runs/isophys/f0_p2/last.pt"
+    if not ckpt_p.is_file():
+        pytest.skip("v1 checkpoint not present")
+    loaded = load_isophys_checkpoint(ckpt_p, torch.device("cpu"), use_ema=True)
+    assert loaded.cfg.use_rich_bond_bias is False
+    assert loaded.cfg.bilat_peak_atom is False
+    assert loaded.cfg.denoise_mode == "raw"
+
+
+def test_extract_bag_from_raw_scans_carrier_mass_and_edge_cases():
+    raw = [
+        {"mz": [100.0, 200.0], "intensity": [0.5, 1.0], "precursor_mz": 200.1, "adduct": "[M+H]+", "ce": np.float32(30.0)},
+        {"mz": [100.0, 222.0], "intensity": [0.5, 1.0], "precursor_mz": 222.1, "adduct": "[M+Na]+", "ce": [20.0, 40.0]},
+        {"mz": [100.0, 182.0], "intensity": [0.5, 1.0], "precursor_mz": 182.1, "adduct": "[M-H2O+H]+", "ce": None},
+        {"mz": [100.0, 198.0], "intensity": [0.5, 1.0], "precursor_mz": 198.1, "adduct": "[M-H]-", "ce": 25.0},
+        {"mz": [100.0, 278.0], "intensity": [0.5, 1.0], "precursor_mz": float("nan"), "adduct": "[M+Br]-", "ce": []},
+        {"mz": [100.0, 278.0], "intensity": [0.5, 1.0], "precursor_mz": 278.1, "adduct": "UNKNOWN-", "ce": None},
+    ]
+    sd = extract_bag_from_raw_scans(raw, DEFAULT_ADDUCTS, max_peaks=128, richness_weight=True)
+    assert sd["adduct_id"][0] == DEFAULT_ADDUCTS.index("[M+H]+")
+    assert sd["adduct_id"][4] == -1
+    assert sd["adduct_id"][5] == -1
+    assert sd["charge"].tolist() == [1, 1, 1, -1, -1, -1]
+    assert np.isnan(sd["carrier_mass"][0])
+    assert abs(float(sd["carrier_mass"][1]) - 22.989769) < 1e-3
+    assert np.isnan(sd["carrier_mass"][2])
+    assert np.isnan(sd["carrier_mass"][3])
+    assert abs(float(sd["carrier_mass"][4]) - 78.918338) < 1e-3
+    assert np.isnan(sd["carrier_mass"][5])
+    assert abs(float(sd["ce"][0, 0]) - 30.0) < 1e-4
+    assert math.isfinite(float(sd["pmz"][4])) and float(sd["pmz"][4]) == 100.0

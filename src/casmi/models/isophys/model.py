@@ -39,6 +39,9 @@ class IsoPhysModel(nn.Module):
             outs.append(self.bilateral.head[-1])
         return tuple(outs)
 
+    def encode_molecules_full(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor | None]:
+        return self.trunk.encode_molecules_full(batch)
+
     def encode_molecules(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
         return self.trunk.encode_molecules(batch)
 
@@ -60,6 +63,10 @@ class IsoPhysModel(nn.Module):
         ce_true: torch.Tensor | None = None,
         use_bilateral: bool = True,
         bilat_grad_scale: float | None = None,
+        atom_h: torch.Tensor | None = None,
+        delta_ppm: float = 0.0,
+        ce_shift: float = 0.0,
+        return_peak_contrast: bool = False,
     ) -> dict[str, torch.Tensor]:
         run_bilat = bool(use_bilateral and self.bilateral is not None)
         t_out = self.trunk.score_from_projected(
@@ -74,16 +81,27 @@ class IsoPhysModel(nn.Module):
             presorted=presorted,
             ce_true=ce_true,
             return_bilateral_inputs=run_bilat,
+            delta_ppm=delta_ppm,
+            ce_shift=ce_shift,
         )
         ll_gen_bag = aggregate_bag_scores(t_out["ll_gen"], batch["spec_valid"], spec_pair, spec_weight, n_pairs)
         ll_obs_bag = aggregate_bag_scores(t_out["spec_ll"], batch["spec_valid"], spec_pair, spec_weight, n_pairs)
         ll_miss_bag = aggregate_bag_scores(t_out["ll_miss"], batch["spec_valid"], spec_pair, spec_weight, n_pairs)
 
+        packed: dict[str, torch.Tensor] | None = None
         if run_bilat:
             assert self.bilateral is not None
+            if self.cfg.bilat_peak_atom and atom_h is None:
+                raise ValueError("bilat_peak_atom=True requires atom_h")
             g_scale = self.cfg.bilat_trunk_grad_scale if bilat_grad_scale is None else float(bilat_grad_scale)
             peak_edge = extract_peak_edge_features(
-                t_out, batch, matching, self.trunk.n_items, self.trunk.lane_carrier, grad_scale=g_scale
+                t_out,
+                batch,
+                matching,
+                self.trunk.n_items,
+                self.trunk.lane_carrier,
+                grad_scale=g_scale,
+                delta_ppm=delta_ppm,
             )
             packed = pack_bilateral_bag_tokens(
                 t_out,
@@ -97,12 +115,16 @@ class IsoPhysModel(nn.Module):
                 self.cfg.n_energies,
                 grad_scale=g_scale,
                 use_cut_feats=self.cfg.bilat_cut_feats,
+                atom_h=atom_h if self.cfg.bilat_peak_atom else None,
+                atom_max=self.cfg.bilat_atom_max,
+                need_frag_masks=(self.cfg.bilat_peak_atom or self.cfg.bilat_v3_pair_bias),
+                need_scan_veto=self.cfg.bilat_scan_veto,
             )
             r_bilat = self.bilateral(packed)
         else:
             r_bilat = torch.zeros_like(ll_gen_bag)
 
-        return {
+        out_d = {
             "ll_gen_bag": ll_gen_bag,
             "ll_obs_bag": ll_obs_bag,
             "ll_miss_bag": ll_miss_bag,
@@ -119,6 +141,13 @@ class IsoPhysModel(nn.Module):
             "edge_overflow": t_out["edge_overflow"],
             "hit_overflow": t_out["hit_overflow"],
         }
+        if return_peak_contrast and packed is not None:
+            out_d["obs_q_lp_raw"] = packed["obs_q_lp_raw"]
+            out_d["obs_q_has"] = packed["obs_q_has"]
+            out_d["obs_q_valid"] = packed["obs_valid"]
+            out_d["obs_q_w"] = packed["obs_q_w"]
+            out_d["obs_q_is_prec"] = packed["obs_q_is_prec"]
+        return out_d
 
     def forward_ragged(
         self,
@@ -131,9 +160,14 @@ class IsoPhysModel(nn.Module):
         ce_true: torch.Tensor | None = None,
         use_bilateral: bool = False,
         bilat_grad_scale: float | None = None,
+        delta_ppm: float = 0.0,
+        ce_shift: float = 0.0,
     ) -> dict[str, torch.Tensor]:
         batch, matching = expand(v, shape)
-        projected, fg_slot_bias, _glob = self.encode_molecules(batch)
+        enc = self.encode_molecules_full(batch)
+        projected = enc["projected"]
+        fg_slot_bias = enc["fg_slot_bias"]
+        atom_h = enc["atom_h"]
         S = batch["spec_valid"].shape[0]
         dev = projected.device
         spec_bag = v["i_bag"].long() if "i_bag" in v else torch.arange(S, device=dev)
@@ -157,6 +191,9 @@ class IsoPhysModel(nn.Module):
             ce_true=ce_true,
             use_bilateral=use_bilateral,
             bilat_grad_scale=bilat_grad_scale,
+            atom_h=atom_h,
+            delta_ppm=delta_ppm,
+            ce_shift=ce_shift,
         )
 
 
@@ -197,3 +234,33 @@ def swap_variance_loss(
     var = torch.where(valid, (sf - mean).square(), torch.zeros_like(sf)).sum(dim=1) / cnt.clamp(min=1).float()
     w = bag_ok.float() if bag_weight is None else bag_ok.float() * bag_weight.float()
     return (var * w).sum() / w.sum().clamp(min=1.0)
+
+
+def peak_contrast_loss(
+    obs_q_lp: torch.Tensor,
+    obs_q_has: torch.Tensor,
+    obs_q_valid: torch.Tensor,
+    obs_q_w: torch.Tensor,
+    obs_q_is_prec: torch.Tensor,
+    cand_valid: torch.Tensor,
+    *,
+    margin: float = 1.0,
+) -> torch.Tensor:
+    B, K = cand_valid.shape
+    P = obs_q_lp.shape[-1]
+    lp = obs_q_lp.float().view(B, K, P)
+    has = obs_q_has.bool().view(B, K, P)
+    val = obs_q_valid.bool().view(B, K, P)
+    w = obs_q_w.float().view(B, K, P)
+    is_prec = obs_q_is_prec.float().view(B, K, P)
+
+    d_ok = cand_valid.bool()[:, 1:, None]
+    has_d = d_ok.any(dim=1)
+    lp_t = lp[:, 0, :]
+    lp_d = lp[:, 1:, :].masked_fill(~d_ok, -1e9)
+    max_d = lp_d.amax(dim=1)
+
+    active = cand_valid.bool()[:, 0:1] & has_d & val[:, 0, :] & has[:, 0, :] & (is_prec[:, 0, :] < 0.5)
+    hinge = F.relu(float(margin) - (lp_t - max_d))
+    pw = torch.where(active, w[:, 0, :], torch.zeros_like(lp_t))
+    return (hinge * pw).sum() / pw.sum().clamp(min=1e-6)

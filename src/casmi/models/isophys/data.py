@@ -8,7 +8,7 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.core.chem import adduct_carrier, metric_keys
+from casmi.core.chem import adduct_carrier, formula_mass, metric_keys, parse_adduct
 from casmi.core.molstore import (
     MAX_K,
     N_ATOM_FEAT,
@@ -39,6 +39,7 @@ class FoldData:
     held_bags: np.ndarray
     bag_mol: np.ndarray
     bag_scans: list[np.ndarray]
+    bag_train_scans: list[np.ndarray]
     bag_mass: np.ndarray
     bag_np: np.ndarray
     bag_synth: np.ndarray
@@ -79,17 +80,28 @@ def load_s2_fold(held: int = 0, balance: str = "np2") -> FoldData:
     store_dropped = rt["store_dropped"].to_numpy().astype(bool)
 
     raw_scans = rt["scans"].to_list()
+    raw_all_scans = rt["all_scans"].to_list() if "all_scans" in rt.columns else raw_scans
     bag_scans: list[np.ndarray] = []
+    bag_train_scans: list[np.ndarray] = []
     usable = np.zeros(len(bag_mol), dtype=bool)
-    for i, s_list in enumerate(raw_scans):
+    for i, (s_list, all_list) in enumerate(zip(raw_scans, raw_all_scans, strict=True)):
         if store_dropped[i] or not s_list:
             bag_scans.append(np.zeros(0, dtype=np.int64))
+            bag_train_scans.append(np.zeros(0, dtype=np.int64))
             continue
         arr = np.asarray(s_list, dtype=np.int64)
         rows = row_of[arr]
         ok = (rows >= 0) & clean[np.clip(rows, 0, len(clean) - 1)]
         kept = arr[ok]
         bag_scans.append(kept)
+        if all_list:
+            a_arr = np.asarray(all_list, dtype=np.int64)
+            a_rows = row_of[a_arr]
+            a_ok = (a_rows >= 0) & clean[np.clip(a_rows, 0, len(clean) - 1)]
+            a_kept = a_arr[a_ok]
+            bag_train_scans.append(a_kept if len(a_kept) > 0 else kept)
+        else:
+            bag_train_scans.append(kept)
         usable[i] = len(kept) > 0
 
     fit_bags = np.flatnonzero(usable & fit_mol_mask[bag_mol])
@@ -113,6 +125,20 @@ def load_s2_fold(held: int = 0, balance: str = "np2") -> FoldData:
                 is_np,
                 4.0,
                 np.where(is_sy, 0.3, np.where(is_e180, 0.5, np.where(is_hi, 1.5, 1.0))),
+            ),
+        )
+    elif balance == "np3_v3":
+        is_np = bag_np[fit_bags] & (~bag_synth[fit_bags])
+        is_sy = bag_synth[fit_bags]
+        is_e180 = np.array([s == "enveda-180" for s in bag_source[fit_bags]], dtype=bool)
+        is_hi = bag_n_heavy[fit_bags] > 30
+        w = np.where(
+            is_np & is_hi,
+            6.0,
+            np.where(
+                is_np,
+                4.0,
+                np.where(is_sy, 0.3, np.where(is_e180, 0.5, np.where(is_hi, 2.0, 1.0))),
             ),
         )
     w /= w.sum()
@@ -152,6 +178,7 @@ def load_s2_fold(held: int = 0, balance: str = "np2") -> FoldData:
         held_bags=held_bags,
         bag_mol=bag_mol,
         bag_scans=bag_scans,
+        bag_train_scans=bag_train_scans,
         bag_mass=bag_mass,
         bag_np=bag_np,
         bag_synth=bag_synth,
@@ -167,7 +194,14 @@ def load_s2_fold(held: int = 0, balance: str = "np2") -> FoldData:
     )
 
 
-def compute_eff_scan_weights(mzs: list[np.ndarray], ws: list[np.ndarray], bin_da: float = 0.05) -> np.ndarray:
+def compute_eff_scan_weights(
+    mzs: list[np.ndarray],
+    ws: list[np.ndarray],
+    bin_da: float = 0.05,
+    *,
+    pmzs: np.ndarray | None = None,
+    richness_weight: bool = False,
+) -> np.ndarray:
     n = len(mzs)
     if n <= 1:
         return np.ones(n, dtype=np.float32)
@@ -190,6 +224,14 @@ def compute_eff_scan_weights(mzs: list[np.ndarray], ws: list[np.ndarray], bin_da
             c = dot / (norms[i] * norms[j])
             sim[i, j] = sim[j, i] = c
     eff = 1.0 / np.maximum((sim * sim).sum(axis=1), 1.0)
+    if richness_weight and pmzs is not None:
+        rich = np.ones(n, dtype=np.float64)
+        for i, (mz, w) in enumerate(zip(mzs, ws, strict=True)):
+            w_tot = float(w.sum())
+            if w_tot > 1e-12:
+                frag_w = float(w[mz < (float(pmzs[i]) - 0.5)].sum())
+                rich[i] = max(0.15, min(1.0, frag_w / w_tot))
+        eff = eff * rich
     return eff.astype(np.float32)
 
 
@@ -225,6 +267,7 @@ def extract_and_augment_bag(
     ce_bag_std: float = 4.0,
     ce_scan_std: float = 1.5,
     training: bool = True,
+    richness_weight: bool = False,
 ) -> dict[str, list | np.ndarray]:
     n = len(scan_ids)
     apply_floor = bool(training and rng is not None and rng.random() < p_floor)
@@ -306,7 +349,93 @@ def extract_and_augment_bag(
                 c_aug[fin] = np.clip(c_aug[fin] + bag_ce_shift + scan_jit, 2.0, 200.0)
             ce_in[idx] = c_aug
 
-    eff_w = compute_eff_scan_weights(mzs, ws)
+    eff_w = compute_eff_scan_weights(mzs, ws, pmzs=pmz, richness_weight=richness_weight)
+    return {
+        "mzs": mzs,
+        "ws": ws,
+        "feats": feats,
+        "adduct_id": adduct_id,
+        "charge": charge,
+        "pmz": pmz,
+        "carrier_mass": car_mass,
+        "carrier_h": car_h,
+        "ce": ce_in,
+        "ce_true": ce_true,
+        "eff_w": eff_w,
+    }
+
+
+def extract_bag_from_raw_scans(
+    raw_scans: list[dict],
+    adduct_names: tuple[str, ...],
+    *,
+    max_peaks: int = 128,
+    richness_weight: bool = False,
+) -> dict[str, list | np.ndarray]:
+    n = len(raw_scans)
+    ad_map = {name: i for i, name in enumerate(adduct_names)}
+    mzs: list[np.ndarray] = []
+    ws: list[np.ndarray] = []
+    feats: list[np.ndarray] = []
+    adduct_id = np.empty(n, dtype=np.int32)
+    charge = np.empty(n, dtype=np.int8)
+    pmz = np.empty(n, dtype=np.float64)
+    car_mass = np.empty(n, dtype=np.float64)
+    car_h = np.empty(n, dtype=np.int8)
+    ce_in = np.full((n, MAX_CE_VALUES), np.nan, dtype=np.float32)
+    ce_true = np.full((n, MAX_CE_VALUES), np.nan, dtype=np.float32)
+
+    for idx, sc in enumerate(raw_scans):
+        mz_arr = np.asarray(sc["mz"], dtype=np.float64)
+        it_arr = np.asarray(sc["intensity"], dtype=np.float32)
+        ok = np.isfinite(mz_arr) & np.isfinite(it_arr) & (it_arr > 0.0) & (mz_arr > 1.0)
+        mz_arr, it_arr = mz_arr[ok], it_arr[ok]
+        p_m_raw = float(sc["precursor_mz"])
+        p_m = p_m_raw if (math.isfinite(p_m_raw) and p_m_raw > 0.0) else 100.0
+        if len(mz_arr) > 0:
+            if len(mz_arr) > max_peaks:
+                top_k = np.sort(np.argpartition(-it_arr, max_peaks)[:max_peaks])
+                mz_arr, it_arr = mz_arr[top_k], it_arr[top_k]
+            order = np.argsort(mz_arr, kind="mergesort")
+            mz_arr, it_arr = mz_arr[order], it_arr[order]
+            w_arr = np.sqrt(it_arr.astype(np.float64))
+            w_arr = (w_arr / max(float(w_arr.sum()), 1e-12)).astype(np.float32)
+            f_arr = peak_features(mz_arr, it_arr, p_m, MATCH_PPM, MATCH_ABS)
+        else:
+            mz_arr = np.array([max(p_m, 100.0)], dtype=np.float64)
+            w_arr = np.array([1.0], dtype=np.float32)
+            f_arr = peak_features(mz_arr, np.array([1.0], dtype=np.float32), p_m, MATCH_PPM, MATCH_ABS)
+        mzs.append(mz_arr)
+        ws.append(w_arr)
+        feats.append(f_arr)
+
+        ad_str = str(sc.get("adduct") or "[M+H]+")
+        adduct_id[idx] = ad_map.get(ad_str, -1)
+        parsed = parse_adduct(ad_str)
+        if parsed is not None:
+            charge[idx] = int(parsed.charge)
+            _, car_dict = adduct_carrier(ad_str)
+            car_mass[idx] = float(formula_mass(car_dict)) if car_dict is not None else float("nan")
+            car_h[idx] = int(car_dict.get("H", 0)) if car_dict is not None else 0
+        else:
+            charge[idx] = 1 if "+" in ad_str else -1
+            car_mass[idx] = float("nan")
+            car_h[idx] = 0
+        pmz[idx] = p_m
+
+        ce_raw = sc.get("ce")
+        if ce_raw is not None:
+            vals = (
+                [float(ce_raw)]
+                if isinstance(ce_raw, (int, float, np.number))
+                else [float(x) for x in ce_raw if x is not None]
+            )
+            vals = [v for v in vals if math.isfinite(v) and v > 0.0][:MAX_CE_VALUES]
+            for j, v_ce in enumerate(vals):
+                ce_in[idx, j] = v_ce
+                ce_true[idx, j] = v_ce
+
+    eff_w = compute_eff_scan_weights(mzs, ws, pmzs=pmz, richness_weight=richness_weight)
     return {
         "mzs": mzs,
         "ws": ws,
@@ -333,8 +462,10 @@ def make_static_shape(
     row_len: int = 256,
     chunk_len: int = 256,
     edges_per_peak: float = 24.0,
+    max_peaks_per_scan: int = 128,
 ) -> RaggedShape:
     up = lambda x: max(64, -(-int(max(x, 1)) // 64) * 64)
+    pk_scale = max(1.0, float(max_peaks_per_scan) / 128.0)
     if phase == 1:
         mols = 128
         rows = 32
@@ -342,8 +473,8 @@ def make_static_shape(
         chunks = frags // chunk_len + rows
         uspectra = 512
         spectra = 512
-        upeaks = 49_152
-        peaks = 49_152
+        upeaks = up(int(round(49_152 * pk_scale)))
+        peaks = up(int(round(49_152 * pk_scale)))
         item_rows = up(max(pair_budget // 4, 131_072))
     else:
         mols = 96
@@ -352,8 +483,8 @@ def make_static_shape(
         chunks = frags // chunk_len + rows
         uspectra = 48
         spectra = 384
-        upeaks = 6_144
-        peaks = 49_152
+        upeaks = up(int(round(6_144 * pk_scale)))
+        peaks = up(int(round(49_152 * pk_scale)))
         item_rows = up(max(pair_budget // 3, 196_608))
     bonds = up(mols * 64)
     formulas = up(frags // 2)

@@ -6,7 +6,7 @@ from casmi.models.forward.data import ITEM_MODES, ITEMS_V10, items_for_mode
 from casmi.models.forward.model import ForwardConfig
 from casmi.core.spectra import MAX_CE_VALUES
 
-SCHEMA_VERSION = "isophys_v1"
+SCHEMA_VERSION = "isophys_v3"
 
 DEFAULT_ADDUCTS: tuple[str, ...] = (
     "[M+2Na-H]+",
@@ -58,6 +58,10 @@ class IsoPhysConfig:
     use_local_fg: bool = True
     use_nl_abs_sines: bool = True
     use_isotope_envelope: bool = True
+    use_rich_bond_bias: bool = False
+    denoise_mode: str = "raw"
+    richness_scan_weight: bool = False
+    eval_max_peaks: int = 128
     adducts: tuple[str, ...] = DEFAULT_ADDUCTS
     grass_tau: float = 0.01
     f_obs_min: float = 1e-3
@@ -83,6 +87,10 @@ class IsoPhysConfig:
     bilat_trunk_grad_scale: float = 0.1
     bilat_cut_feats: bool = False
     bilat_bound: float = 0.0
+    bilat_peak_atom: bool = False
+    bilat_atom_max: int = 96
+    bilat_v3_pair_bias: bool = False
+    bilat_scan_veto: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.adducts, list):
@@ -103,6 +111,10 @@ class IsoPhysConfig:
             raise ValueError("axial_rotate requires bilat_d // bilat_heads divisible by 4")
         if self.use_isotope_envelope and not self.adducts:
             raise ValueError("use_isotope_envelope requires non-empty adducts tuple")
+        if self.bilat_peak_atom and self.bilat_heads < 3:
+            raise ValueError("bilat_peak_atom requires bilat_heads >= 3")
+        if self.bilat_atom_max < 1 or self.bilat_atom_max > 128:
+            raise ValueError(f"bilat_atom_max must be in 1..128, got {self.bilat_atom_max}")
 
     @property
     def n_items(self) -> int:
@@ -145,6 +157,7 @@ class TrainConfig:
     schedule: str = "cosine"
     lr: float = 4e-4
     muon_lr: float = 5e-3
+    trunk_lr_scale: float = 1.0
     weight_decay: float = 0.05
     muon_wd: float = 0.05
     warmup_epochs: float = 0.5
@@ -164,6 +177,8 @@ class TrainConfig:
     mle_weight: float = 1.0
     list_gen_weight: float = 0.5
     list_joint_weight: float = 1.0
+    peak_contrast_weight: float = 0.0
+    peak_contrast_margin: float = 1.0
     list_label_smoothing: float = 0.0
     bilat_l2_weight: float = 0.0
     swap_var_weight: float = 0.5
@@ -175,6 +190,7 @@ class TrainConfig:
     ce_bag_std: float = 4.0
     ce_scan_std: float = 1.5
     balance: str = "np2"
+    use_all_scans: bool = False
     workers: int = 8
     seed: int = 0
     compile_mode: str = "default"
