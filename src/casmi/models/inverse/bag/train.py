@@ -19,7 +19,7 @@ import torch.nn.functional as F
 from casmi.models.inverse.model import hidden_matrices
 from casmi.nn.cuda_graph import GraphedStep, StaticBatch, use_blocking_sync, use_expandable_segments
 from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
-from casmi.pipeline.crossfit import ROOT
+from casmi.pipeline.crossfit import ROOT, folds
 
 from .batch import Shape
 from .data import Fit, Loader, Recipe
@@ -56,7 +56,8 @@ class TrainConfig:
     max_grad_norm: float = 1.0
     bit_weight: float = 100.0
     formula_loss_weight: float = 0.1
-    workers: int = 14
+    balance: str = "np2"
+    workers: int = 8
     seed: int = 0
     max_steps: int = 0
 
@@ -88,14 +89,14 @@ def arm_config(arm: str, held: int) -> TrainConfig:
         return replace(base, model=replace(base.model, cross_layers=0), recipe=replace(base.recipe, cross=False))
     if arm == "control_a":
         m = BagConfig(d_model=384, n_layers=6, multi=False, bits=False, formula=False)
-        r = Recipe(same=15, other=0, single_scan=True, multi=False, total_peaks=96, p_top=0.0, p_floor=0.0)
-        return replace(base, model=m, recipe=r, objective="inbatch", units=256, rows=48, epochs=7.0, warmup_epochs=2.0)
+        r = Recipe(same=15, other=0, single_scan=True, multi=False, total_peaks=96, p_top=0.0, p_floor=0.0, p_ce_drop=0.0, ce_jitter=0.0)
+        return replace(base, model=m, recipe=r, objective="inbatch", balance="uniform", units=256, rows=48, epochs=7.0, warmup_epochs=2.0)
     if arm == "pretrain":
         return replace(base, model=replace(base.model, pretrain=True), recipe=Recipe(same=0, other=0, cuts=0, cross=False),
                        objective="pretrain", epochs=4.0, warmup_epochs=0.25)
     if arm == "control_b":
-        r = Recipe(same=7, other=8, p_top=0.0, p_floor=0.0, cuts=0, cross=False)
-        return replace(base, model=StructureConfig(), recipe=r, objective="structure", units=512, rows=1, row_len=8,
+        r = Recipe(same=7, other=8, p_top=0.0, p_floor=0.0, p_ce_drop=0.0, ce_jitter=0.0, cuts=0, cross=False)
+        return replace(base, model=StructureConfig(), recipe=r, objective="structure", balance="uniform", units=512, rows=1, row_len=8,
                        entries=512 * 16 * 330, graph_rows=0, epochs=24.0, warmup_epochs=0.96, lr=2.5e-3,
                        weight_decay=0.025, min_lr_frac=0.55, ema_epochs=0.5, bit_weight=64.0, max_grad_norm=0.0)
     raise ValueError(arm)
@@ -269,27 +270,62 @@ class Step(GraphedStep):
             self.totals[-1] += 1
 
 
+def _epoch_indices(fit: Fit, balance: str, epoch_idx: int, rng: np.random.Generator, half_perm: list[np.ndarray]) -> np.ndarray:
+    if balance == "uniform":
+        return rng.permutation(len(fit.bag))
+    if balance == "np2":
+        nat = np.flatnonzero(fit.natural)
+        mid = np.flatnonzero(~fit.natural & ~fit.synth & ~fit.timstof)
+        half = np.flatnonzero(~fit.natural & (fit.timstof | fit.synth))
+        if epoch_idx % 2 == 0 or not half_perm:
+            half_perm[:] = [rng.permutation(half)]
+        p = half_perm[0]
+        split = len(p) // 2
+        part = p[:split] if epoch_idx % 2 == 0 else p[split:]
+        pool = np.concatenate([nat, nat, mid, part])
+        return pool[rng.permutation(len(pool))]
+    raise ValueError(balance)
+
+
+def _steps_per_epoch(fit: Fit, balance: str, units: int) -> int:
+    if balance == "uniform":
+        return len(fit.bag) // units
+    if balance == "np2":
+        n_nat = int(fit.natural.sum())
+        n_mid = int((~fit.natural & ~fit.synth & ~fit.timstof).sum())
+        n_half = int((~fit.natural & (fit.timstof | fit.synth)).sum())
+        return (2 * n_nat + n_mid + n_half // 2) // units
+    raise ValueError(balance)
+
+
 def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None = None) -> tuple[BagModel, EMA, dict]:
-    """`init`: starting values of some of the model's parameters (a pretrained encoder)."""
     use_expandable_segments()
     use_blocking_sync()
     torch.manual_seed(cfg.seed)
     run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "config.json").write_text(json.dumps(cfg.record(), indent=2) + "\n")
+    fold_gen = folds.generation()
+    (run_dir / "config.json").write_text(json.dumps(cfg.record() | {"fold_generation": fold_gen}, indent=2) + "\n")
     dev = torch.device("cuda")
     fit = Fit(cfg.held)
     n = len(fit.bag)
-    steps_per_epoch = n // cfg.units
+    steps_per_epoch = _steps_per_epoch(fit, cfg.balance, cfg.units)
     total = int(cfg.epochs * steps_per_epoch) if not cfg.max_steps else cfg.max_steps
     rng = np.random.default_rng(cfg.seed)
     plan = []
+    half_perm: list[np.ndarray] = []
+    ep = 0
     while len(plan) < total:
-        order = rng.permutation(n)
-        plan += [order[i:i + cfg.units] for i in range(0, n - cfg.units + 1, cfg.units)]
+        order = _epoch_indices(fit, cfg.balance, ep, rng, half_perm)
+        plan += [order[i:i + cfg.units] for i in range(0, len(order) - cfg.units + 1, cfg.units)]
+        ep += 1
     plan = plan[:total]
     model = (StructureModel if cfg.structure else BagModel)(cfg.model).to(dev)
     if cfg.structure:
-        model.net.prior.copy_(bit_prior(fit))
+        with torch.no_grad():
+            model.net.prior.copy_(bit_prior(fit).to(dev))
+    elif cfg.model.bits and cfg.objective != "pretrain":
+        with torch.no_grad():
+            model.bit_prior.copy_(bit_prior(fit).to(dev))
     if init is not None:
         own = model.state_dict()
         assert init and all(k in own and own[k].shape == t.shape for k, t in init.items())
@@ -332,8 +368,8 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
             t_wait = time.time()
     loader.close()
     torch.cuda.synchronize()
-    info = {"steps": total, "steps_per_epoch": steps_per_epoch, "fit_bags": n, "train_seconds": time.time() - start,
-            "waited_seconds": waited}
+    info = {"steps": total, "steps_per_epoch": steps_per_epoch, "fit_bags": n, "fold_generation": fold_gen,
+            "train_seconds": time.time() - start, "waited_seconds": waited}
     torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "config": cfg.record(), "info": info},
                run_dir / "last.pt")
     return model, ema, info
@@ -346,6 +382,7 @@ def main() -> None:
     ap.add_argument("--max-steps", type=int, default=0)
     ap.add_argument("--epochs", type=float, default=0)
     ap.add_argument("--workers", type=int, default=0)
+    ap.add_argument("--balance", default="")
     ap.add_argument("--no-eval", action="store_true")
     ap.add_argument("--name", default="")
     ap.add_argument("--eval-limit", type=int, default=0)
@@ -357,6 +394,8 @@ def main() -> None:
         cfg = replace(cfg, epochs=a.epochs)
     if a.workers:
         cfg = replace(cfg, workers=a.workers)
+    if a.balance:
+        cfg = replace(cfg, balance=a.balance)
     run_dir = RUNS / (a.name or f"{a.arm}-f{a.held}")
     init = None
     if a.arm == "pretrained":

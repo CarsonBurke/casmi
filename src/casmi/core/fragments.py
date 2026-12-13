@@ -246,8 +246,26 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
     label = cut_labels(n, bu, bv)
     zero = np.uint64(0)
     cut = np.zeros(max(max_k, 1), np.int64)
+    ord_l = np.argsort(label, kind="mergesort")
     bound = n
-    for k in range(1, min(max_k, m) + 1):
+    if max_k >= 1 and m >= 1:
+        for i in range(m):
+            if label[ord_l[i]] == zero:
+                bound += 2
+            else:
+                break
+    if max_k >= 2 and m >= 2:
+        i = 0
+        while i < m:
+            v = label[ord_l[i]]
+            j = i + 1
+            while j < m and label[ord_l[j]] == v:
+                j += 1
+            run = j - i
+            if run >= 2:
+                bound += (run * (run - 1) // 2) * (1 if v == zero else 3)
+            i = j
+    for k in range(3, min(max_k, m) + 1):
         _first_subset(cut, k)
         while True:
             if _xor(label, cut, k) == zero:
@@ -259,10 +277,12 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
     out_cuts, out_cut_idx = np.empty(cap, np.int8), np.empty((cap, max(max_k, 1)), np.int16)
     count, over = _cut_components(n, adj, bu, bv, cut, 0, out_lo, out_hi, out_cuts, out_cut_idx, 0)
     side = np.zeros((m, 2, 2), np.uint64)
-    if max_k >= 2:
-        for b in range(m):
-            if label[b] != zero:
-                continue
+    n_bridges = 0
+    while n_bridges < m and label[ord_l[n_bridges]] == zero:
+        n_bridges += 1
+    if max_k >= 2 and n_bridges > 0:
+        for i in range(n_bridges):
+            b = ord_l[i]
             u, v = bu[b], bv[b]
             adj[u, v >> 6] &= ~(ONE << np.uint64(v & 63))
             adj[v, u >> 6] &= ~(ONE << np.uint64(u & 63))
@@ -270,7 +290,63 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
             side[b, 1, 0], side[b, 1, 1] = _flood(adj, v)
             adj[u, v >> 6] |= ONE << np.uint64(v & 63)
             adj[v, u >> 6] |= ONE << np.uint64(u & 63)
-    for k in range(1, min(max_k, m) + 1):
+    if max_k >= 1 and m >= 1 and not over:
+        for i in range(n_bridges):
+            b = ord_l[i]
+            if max_k >= 2:
+                for s in range(2):
+                    if count >= cap:
+                        over = True
+                        break
+                    out_lo[count], out_hi[count], out_cuts[count] = side[b, s, 0], side[b, s, 1], 1
+                    out_cut_idx[count, 0] = b
+                    for t in range(1, out_cut_idx.shape[1]):
+                        out_cut_idx[count, t] = -1
+                    count += 1
+                if over:
+                    break
+            else:
+                cut[0] = b
+                count, over = _cut_components(n, adj, bu, bv, cut, 1, out_lo, out_hi, out_cuts, out_cut_idx, count)
+                if over:
+                    break
+    if max_k >= 2 and m >= 2 and not over:
+        for a in range(n_bridges):
+            if over:
+                break
+            b0 = ord_l[a]
+            cut[0] = b0
+            for c in range(a + 1, n_bridges):
+                b1 = ord_l[c]
+                cut[1] = b1
+                c0, c1 = _bridge_component(cut, 2, bu, side)
+                if c0 | c1:
+                    if count >= cap:
+                        over = True
+                        break
+                    out_lo[count], out_hi[count], out_cuts[count] = c0, c1, 2
+                    out_cut_idx[count, 0] = b0
+                    out_cut_idx[count, 1] = b1
+                    for t in range(2, out_cut_idx.shape[1]):
+                        out_cut_idx[count, t] = -1
+                    count += 1
+        i = n_bridges
+        while i < m and not over:
+            v = label[ord_l[i]]
+            j = i + 1
+            while j < m and label[ord_l[j]] == v:
+                j += 1
+            for a in range(i, j):
+                if over:
+                    break
+                cut[0] = ord_l[a]
+                for c in range(a + 1, j):
+                    cut[1] = ord_l[c]
+                    count, over = _cut_components(n, adj, bu, bv, cut, 2, out_lo, out_hi, out_cuts, out_cut_idx, count)
+                    if over:
+                        break
+            i = j
+    for k in range(3, min(max_k, m) + 1):
         if over:
             break
         _first_subset(cut, k)
@@ -279,7 +355,7 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
                 bridges = True
                 for t in range(k):
                     bridges &= label[cut[t]] == zero
-                if bridges and k >= 2:
+                if bridges:
                     c0, c1 = _bridge_component(cut, k, bu, side)
                     if c0 | c1:
                         if count >= cap:

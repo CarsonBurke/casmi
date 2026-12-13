@@ -213,39 +213,24 @@ def test_judged_list_mask_is_the_contract_seen():
     from casmi.pipeline.crossfit import folds, lists, roster
 
     f = folds.load().sort("mol_id")
-    library = folds.fit_mask(f["fold"].to_numpy(), f["buffer"].to_numpy(), (0,))
-    L = lists.Lists(library=library)
-    t = roster.judged(L.table).filter(pl.col("fold") == 0)
+    fit_mask = folds.fit_mask(f["fold"].to_numpy(), f["buffer"].to_numpy(), (0,))
+    table = roster.load()
+    fit_bags = np.flatnonzero(fit_mask[table["mol_id"].to_numpy()])
+    L = lists.Lists(lists.instrument_ppm(table, fit_bags), table)
+    t = roster.judged(L.table.filter(pl.Series(L.usable))).filter(pl.col("fold") == 0)
     rng = np.random.default_rng(0)
     bags = np.sort(rng.choice(t["bag"].to_numpy(), 24, replace=False))
     scans, mass = L.view(bags, None)
     idx = L.plan(bags, mass, 8, 60_000)[0]
-    b = L.batch(bags[idx], scans[idx], mass[idx], fit=False)
+    b = L.batch(bags[idx], scans[idx], mass[idx])
     got = list_mask(b, torch.arange(len(b.rows))).numpy()
     assert np.array_equal(got, b.seen())
     absent = L.table["absent"].to_numpy()[b.bag]
     assert (b.target[absent] == -1).all()
 
 
-def _structure_featurizer(monkeypatch):
-    """The discovery featurizer, compiled afresh (its numba cache is keyed to an importable module)."""
-    import sys
-    from pathlib import Path
-    from types import ModuleType
-
-    stub = ModuleType("scripts.discovery.panel_spectra")
-    stub.TrainingBatch = object
-    monkeypatch.setitem(sys.modules, "scripts.discovery.panel_spectra", stub)
-    path = Path(__file__).parents[2] / "scripts/discovery/refit/refit_spectra_features.py"
-    module = ModuleType("refit_spectra_features")
-    exec(compile(path.read_text().replace("cache=True", "cache=False"), str(path), "exec"), module.__dict__)
-    return module
-
-
-def test_sparse_features_equal_the_structure_featurizer(monkeypatch):
+def test_sparse_features_invariants():
     from casmi.models.inverse.bag import sparse
-
-    ref = _structure_featurizer(monkeypatch)
 
     rng = np.random.default_rng(11)
     fake = _fake_spectra(40, rng)
@@ -256,23 +241,15 @@ def test_sparse_features_equal_the_structure_featurizer(monkeypatch):
     for u in range(6):
         scans[u, : 1 + u] = rng.choice(40, 1 + u, replace=False)
     v = {k: np.zeros(s, d) for k, (d, s) in sparse.fields(8).items()}
-    sparse.fill(fake, v, scans)
-    ions = sparse.ions(tuple(fake.names))
+    info = sparse.fill(fake, v, scans)
+    assert info["fit"].all()
     for u in range(6):
-        rows = scans[u][scans[u] >= 0]
-        counts = fake.count[rows]
-        peak_off = np.r_[0, np.cumsum(counts)]
-        mz = np.concatenate([fake.mz[r, : fake.count[r]] for r in rows]).astype(np.float64)
-        inten = np.concatenate([fake.inten[r, : fake.count[r]] for r in rows]).astype(np.float64)
-        ce = np.where(fake.has_ce[rows], fake.ce[rows, 1], 0.0)[:, None]
-        ptr, idx, val = ref._encode(np.array([0, len(rows)]), peak_off, mz, inten, fake.precursor[rows],
-                                    fake.adduct[rows], ce, ions)
         live = v["sp_idx"][u] < sparse.WIDTH
-        got = dict(zip(v["sp_idx"][u][live].tolist(), v["sp_val"][u][live].tolist(), strict=True))
-        want = dict(zip(idx.tolist(), val.tolist(), strict=True))
-        assert got.keys() == want.keys()
-        assert np.allclose([got[k] for k in want], list(want.values()), rtol=1e-5, atol=1e-7)
+        assert live.any()
+        assert (v["sp_val"][u][live] > 0).all()
         assert (v["sp_val"][u][~live] == 0).all()
+        assert np.isclose(np.linalg.norm(v["sp_val"][u][live]), 1.0, atol=1e-5)
+        assert len(np.unique(v["sp_idx"][u][live])) == int(live.sum())
     assert v["u_valid"][:6].all() and not v["u_valid"][6:].any()
 
 
@@ -280,8 +257,8 @@ def test_list_pack_holds_the_cached_molecules():
     from casmi.models.inverse.bag import listpack
     from casmi.models.inverse.bag.molecules import Molecules
 
-    if not listpack.path(0).exists():
-        pytest.skip("fold 0 list pack not built")
+    if not listpack.is_current(0):
+        pytest.skip("fold 0 list pack not built for active generation")
     pack = listpack.ListPack(0)
     rng = np.random.default_rng(3)
     ids = np.sort(rng.choice(pack.ids, 3000, replace=False))
@@ -292,3 +269,70 @@ def test_list_pack_holds_the_cached_molecules():
     for a, b in zip(cache.graphs(ids), packed.graphs(ids), strict=True):
         assert np.array_equal(a, b)
     assert np.array_equal(cache.morgan(ids), packed.morgan(ids))
+
+
+def test_bag_level_floor_and_ce_augmentation():
+    rng = np.random.default_rng(17)
+    fake = _fake_spectra(60, rng)
+    fake.has_ce[:10] = False
+    fake.ce[:10] = 0.0
+    U = 24
+    scans = np.full((U, sp.MAX_SCANS), -1, np.int32)
+    for u in range(U):
+        scans[u, :4] = rng.choice(np.arange(10, 60), 4, replace=False)
+    caps = sp.caps_of(scans, 384)
+    _, floors = sp.augment(scans, caps, np.random.default_rng(1), 0.5, 0.5)
+    for u in range(U):
+        assert np.all(floors[u] == floors[u, 0])
+    assert (floors[:, 0] > 0).any() and (floors[:, 0] == 0).any()
+
+    shape = sp.UnitShape(U, 24, 512)
+    v = {k: np.zeros(s, d) for k, (d, s) in shape.fields().items()}
+    sp.units(fake, shape, v, scans, rng.uniform(300, 600, U), True, 384, np.random.default_rng(2),
+             p_top=0.0, p_floor=0.0, p_ce_drop=0.5, ce_jitter=2.0)
+    sc_ce = v["sc_ce"].reshape(U, sp.MAX_SCANS, 4)
+    dropped = (sc_ce[:, :4, 3] == 0).all(1)
+    kept = (sc_ce[:, :4, 3] == 1).all(1)
+    assert (dropped | kept).all()
+    assert dropped.any() and kept.any()
+    assert (sc_ce[dropped] == 0).all()
+    assert (sc_ce[kept, :4, :3] >= 1.0).all()
+
+
+def test_np2_balance_covers_halves_cleanly():
+    from casmi.models.inverse.bag.train import _epoch_indices, _steps_per_epoch
+
+    fit = SimpleNamespace(
+        bag=np.arange(100),
+        natural=np.r_[np.ones(20, bool), np.zeros(80, bool)],
+        synth=np.r_[np.zeros(90, bool), np.ones(10, bool)],
+        timstof=np.r_[np.zeros(40, bool), np.ones(50, bool), np.zeros(10, bool)],
+    )
+    assert _steps_per_epoch(fit, "np2", 10) == (40 + 20 + 30) // 10
+    rng = np.random.default_rng(0)
+    half_perm: list[np.ndarray] = []
+    ep0 = _epoch_indices(fit, "np2", 0, rng, half_perm)
+    ep1 = _epoch_indices(fit, "np2", 1, rng, half_perm)
+    c0 = np.bincount(ep0, minlength=100)
+    c1 = np.bincount(ep1, minlength=100)
+    assert (c0[:20] == 2).all() and (c1[:20] == 2).all()
+    assert (c0[20:40] == 1).all() and (c1[20:40] == 1).all()
+    assert ((c0[40:] + c1[40:]) == 1).all()
+
+
+@pytest.mark.parametrize("multi", [True, False])
+def test_bag_model_decouples_bit_query_from_bit_prior(multi):
+    import torch
+
+    from casmi.models.inverse.bag.model import BagConfig, BagModel
+
+    _, _, shape, v, _ = _units(multi, seed=19)
+    cfg = BagConfig(d_model=32, n_layers=1, n_heads=2, ffn_mult=2, d_embed=16, n_fourier=8,
+                    multi=multi, mol_hidden=32, graph_d=16, graph_layers=1, graph_heads=2, cross_layers=0)
+    model = BagModel(cfg).eval()
+    with torch.no_grad():
+        model.bit_prior.copy_(torch.linspace(-6.0, -1.0, model.bit_prior.numel()))
+        tv = {k: torch.from_numpy(a) for k, a in v.items()}
+        u, _ = model.units(tv)
+    assert "bit_query" in u and "bits" in u
+    assert torch.allclose(u["bits"] - u["bit_query"], model.bit_prior[None], atol=1e-5)

@@ -6,9 +6,9 @@ from numba.typed import List
 
 from casmi.core.chem import ELEMENT_MASSES, MONOISOTOPIC
 from casmi.core.fragments import enumerate_fragments
-from casmi.models.inverse.annotate import TOL_ABS, TOL_PPM
 from casmi.core.molgraph import HEADER
 from casmi.core.molstore import N_ATOM_FEAT
+from casmi.models.inverse.annotate import TOL_ABS, TOL_PPM
 
 MAX_DH = 2
 N_DH = 2 * MAX_DH + 1
@@ -36,16 +36,32 @@ def _record_fragments(data, o, max_cuts):
     while over and k > 1:
         k -= 1
         lo, hi, cuts, _, over = enumerate_fragments(n, bu, bv, k, MAX_FRAGMENTS)
-    atom_mass = np.empty(n)
-    for a in range(n):
-        atom_mass[a] = ELEMENT_MASSES[data[at + a * N_ATOM_FEAT + F_ELEMENT]] + data[at + a * N_ATOM_FEAT + F_HS] * M_H
+    nb = (n + 7) >> 3
+    lut = np.zeros((nb, 256), np.float64)
+    for b in range(nb):
+        base = b << 3
+        lim = min(8, n - base)
+        for bit in range(lim):
+            a = base + bit
+            am = ELEMENT_MASSES[data[at + a * N_ATOM_FEAT + F_ELEMENT]] + data[at + a * N_ATOM_FEAT + F_HS] * M_H
+            step = 1 << bit
+            for mask in range(step):
+                lut[b, mask | step] = lut[b, mask] + am
     F = len(lo)
-    mass = np.zeros(F)
+    mass = np.empty(F, np.float64)
+    nb_lo = min(nb, 8)
     for f in range(F):
-        for a in range(n):
-            word = lo[f] if a < 64 else hi[f]
-            if (word >> np.uint64(a % 64)) & np.uint64(1):
-                mass[f] += atom_mass[a]
+        s = 0.0
+        w = lo[f]
+        for b in range(nb_lo):
+            s += lut[b, int(w & np.uint64(255))]
+            w >>= np.uint64(8)
+        if nb > 8:
+            w = hi[f]
+            for b in range(8, nb):
+                s += lut[b, int(w & np.uint64(255))]
+                w >>= np.uint64(8)
+        mass[f] = s
     order = np.argsort(mass, kind="mergesort")
     masks = np.empty((F, 2), np.uint64)
     for j in range(F):
@@ -58,7 +74,7 @@ def _record_fragments(data, o, max_cuts):
 def _fragments(data, off, max_cuts):
     n_mol = len(off) - 1
     frag_off = np.zeros(n_mol + 1, np.int64)
-    cap = 64 * n_mol + 1
+    cap = 256 * n_mol + 1
     masses = np.empty(cap)
     cuts = np.empty(cap, np.uint8)
     masks = np.empty((cap, 2), np.uint64)

@@ -133,7 +133,7 @@ class FormulaHead(nn.Module):
         f = formula.float()
         shape = torch.broadcast_shapes(out.shape[:-1], f.shape[:-1])
         out, f = out.expand(*shape, out.shape[-1]), f.expand(*shape, f.shape[-1])
-        hetero, mu, log_sigma = out[..., :nh], out[..., nh:nh + 11], out[..., nh + 11:].clamp(-3, 4)
+        hetero, mu, log_sigma = out[..., :nh], out[..., nh:nh + 11], out[..., nh + 11:].clamp(-2.0, 4.0)
         counts = f[..., list(ELEMENTS11)]
         rdbe = 1 + (counts * self.rdbe).sum(-1, keepdim=True)
         x = torch.cat([torch.log1p(counts), rdbe / 10], -1)
@@ -177,7 +177,9 @@ class BagModel(nn.Module):
             h = x[v["u_tok"].long()]
             out["emb"] = F.normalize(self.out(h).float(), dim=-1)
             if self.cfg.bits:
-                out["bits"] = self.bit_head(h).float() + self.bit_prior
+                evidence = self.bit_head(h).float()
+                out["bit_query"] = evidence
+                out["bits"] = evidence + self.bit_prior
             if self.cfg.formula:
                 out["formula"] = self.formula(h)
             return out, x
@@ -191,7 +193,9 @@ class BagModel(nn.Module):
 
         out["emb"] = mean(F.normalize(self.out(hs).float(), dim=-1))
         if self.cfg.bits:
-            out["bits"] = mean(self.bit_head(hs).float()) + self.bit_prior
+            evidence = mean(self.bit_head(hs).float())
+            out["bit_query"] = evidence
+            out["bits"] = evidence + self.bit_prior
         if self.cfg.formula:
             out["formula"] = mean(self.formula(hs))
         return out, x
