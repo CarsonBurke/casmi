@@ -1988,7 +1988,23 @@ def test_truncated_lambdarank_mrr_and_hybrid_mrr_ce_loss() -> None:
     l_r1 = float(truncated_lambdarank_mrr_loss(base_scores, tr_r1, kid_big, val_big, k_max=n_big).item())
     l_r50 = float(truncated_lambdarank_mrr_loss(base_scores, tr_r50, kid_big, val_big, k_max=n_big).item())
     ratio = max(l_r1, l_r50) / max(min(l_r1, l_r50), 1e-12)
-    assert ratio < 3.0
+    assert ratio < 6.0
+
+    s_small = torch.tensor([[[2.0, 1.5]]], requires_grad=True)
+    tr_small = torch.tensor([[False, True]], dtype=torch.bool)
+    l_small = truncated_lambdarank_mrr_loss(
+        s_small, tr_small, torch.arange(2).unsqueeze(0), torch.ones((1, 2), dtype=torch.bool), max_rank=25, k_max=2
+    )
+    l_small.backward()
+    s_large = torch.cat([torch.tensor([[[2.0, 1.5]]]), torch.linspace(1.0, -5.0, 98).view(1, 1, 98)], dim=-1).detach().requires_grad_(True)
+    tr_large = torch.zeros((1, 100), dtype=torch.bool)
+    tr_large[0, 1] = True
+    l_large = truncated_lambdarank_mrr_loss(
+        s_large, tr_large, torch.arange(100).unsqueeze(0), torch.ones((1, 100), dtype=torch.bool), max_rank=25, k_max=100
+    )
+    l_large.backward()
+    assert s_small.grad is not None and s_large.grad is not None
+    assert torch.allclose(s_small.grad[0, 0, 0], s_large.grad[0, 0, 0], atol=1e-6)
 
     scores_trunc = base_scores.clone().requires_grad_(True)
     l_t = truncated_lambdarank_mrr_loss(scores_trunc, tr_r1, kid_big, val_big, max_rank=25, k_max=n_big)

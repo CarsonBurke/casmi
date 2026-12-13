@@ -1640,8 +1640,7 @@ def truncated_lambdarank_mrr_loss(
 
         diff = (s_pos - key_logits_safe) / float(tau)
         pair_loss = F.softplus(-diff) * neg_w
-        norm = neg_w.sum(dim=-1).clamp_min(0.25)
-        per_member = (pair_loss.sum(dim=-1) / norm).reshape(b, k_ens)
+        per_member = (pair_loss.sum(dim=-1) / 4.0).reshape(b, k_ens)
         per_bag = per_member.mean(dim=1)
 
         has_true = key_true.any(dim=1)
