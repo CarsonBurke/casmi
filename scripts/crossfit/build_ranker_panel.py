@@ -2,16 +2,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 import torch
+from numpy.lib.format import open_memmap
+from rdkit import Chem, RDLogger
+from rdkit.Chem import rdFingerprintGenerator
 
-from casmi.core.chem import morgan_fingerprints
+from casmi.core.chem import MORGAN_BITS, MORGAN_RADIUS, morgan_fingerprints
 from casmi.models.e2s.isomers import IsomerStore
-from casmi.pipeline.crossfit import ROOT, lgb_baseline, rankeval, roster
+from casmi.pipeline.crossfit import ROOT, folds, lgb_baseline, rankeval, roster
+
+RDLogger.DisableLog("rdApp.*")
 
 DEFAULT_V32_DIR = ROOT / "data/tmp/v32_full_run_20261211"
 DEFAULT_PRETRAIN_DIR = ROOT / "data/tmp/pretrain_slates_20261211"
@@ -393,13 +399,37 @@ def _load_fp_caches(paths: list[Path]) -> tuple[pl.DataFrame, np.ndarray, np.nda
     return cache_df, all_u8, all_pop
 
 
+def _morgan_fp_fallback_u8(smiles: str) -> tuple[np.ndarray, int] | None:
+    if not smiles:
+        return None
+    mol = Chem.MolFromSmiles(smiles, sanitize=False)
+    if mol is None or mol.GetNumAtoms() == 0:
+        return None
+    try:
+        Chem.SanitizeMol(mol, Chem.SanitizeFlags.SANITIZE_ALL ^ Chem.SanitizeFlags.SANITIZE_KEKULIZE)
+    except (ValueError, RuntimeError):
+        try:
+            mol.UpdatePropertyCache(strict=False)
+            Chem.GetSymmSSSR(mol)
+        except (ValueError, RuntimeError):
+            return None
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=MORGAN_RADIUS, fpSize=MORGAN_BITS)
+    fp = gen.GetFingerprintAsNumPy(mol).astype(bool, copy=False)
+    u8 = np.packbits(fp)
+    pop = int(POPCNT_LUT[u8].sum())
+    if pop <= 0:
+        return None
+    return u8, pop
+
+
 def _build_aligned_fps(
     df: pl.DataFrame,
     cache_paths: list[Path],
     *,
     use_isomers: bool = False,
     isomers_dir: Path = DEFAULT_ISOMERS_DIR,
-    build_missing: bool = False,
+    build_missing: bool = True,
+    allow_missing_fp: bool = False,
     workers: int = 8,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     n = df.height
@@ -415,7 +445,7 @@ def _build_aligned_fps(
             .fill_null(-1)
             .to_numpy()
         )
-        hit = idx >= 0
+        hit = (idx >= 0) & (cache_pop[np.maximum(idx, 0)] > 0)
         out_u8[hit] = cache_u8[idx[hit]]
         out_pop[hit] = cache_pop[idx[hit]]
         matched |= hit
@@ -454,7 +484,7 @@ def _build_aligned_fps(
                     .fill_null(-1)
                     .to_numpy()
                 )
-                sub_hit = sub_idx >= 0
+                sub_hit = (sub_idx >= 0) & (iso_pop[np.maximum(sub_idx, 0)] > 0)
                 tgt = miss_rows[sub_hit]
                 out_u8[tgt] = iso_u8[sub_idx[sub_hit]]
                 out_pop[tgt] = iso_pop[sub_idx[sub_hit]]
@@ -468,8 +498,13 @@ def _build_aligned_fps(
         uniq_smi = [s for s in sub_smi.drop_nulls().unique().to_list() if s]
         if uniq_smi:
             bits_u64 = morgan_fingerprints(uniq_smi, workers=workers)
-            rd_u8 = np.ascontiguousarray(bits_u64, dtype=np.uint64).view(np.uint8)
+            rd_u8 = np.ascontiguousarray(bits_u64, dtype=np.uint64).view(np.uint8).copy()
             rd_pop = POPCNT_LUT[rd_u8].sum(axis=1, dtype=np.int16)
+            for k in np.flatnonzero(rd_pop <= 0).tolist():
+                fb = _morgan_fp_fallback_u8(uniq_smi[k])
+                if fb is not None:
+                    rd_u8[k] = fb[0]
+                    rd_pop[k] = np.int16(fb[1])
             rd_df = pl.DataFrame(
                 {
                     "smiles": pl.Series(uniq_smi, dtype=pl.String),
@@ -489,15 +524,379 @@ def _build_aligned_fps(
             matched[tgt] = True
             n_from_rdkit = int(sub_hit.sum())
 
+    bad_rows = np.flatnonzero(out_pop <= 0)
+    n_zero_pop = int(len(bad_rows))
+    if build_missing and not allow_missing_fp and n_zero_pop != 0:
+        has_mk = "metric_key" in df.columns
+        examples = [
+            (
+                df["smiles"][int(i)],
+                df["metric_key"][int(i)] if has_mk else None,
+            )
+            for i in bad_rows[:10].tolist()
+        ]
+        raise RuntimeError(
+            f"incomplete fingerprints: {n_zero_pop}/{n} rows have fp_pop <= 0; examples={examples}"
+        )
+
     stats = {
-        "fp_coverage": float(matched.mean()) if n else 0.0,
-        "fp_matched_rows": int(matched.sum()),
+        "fp_coverage": float((out_pop > 0).mean()) if n else 0.0,
+        "fp_matched_rows": int((out_pop > 0).sum()),
         "fp_total_rows": int(n),
+        "fp_zero_pop_rows": n_zero_pop,
         "fp_from_cache": n_from_cache,
         "fp_from_isomers": n_from_isomers,
         "fp_from_rdkit": n_from_rdkit,
     }
     return out_u8, out_pop, stats
+
+
+def _fix_isorefine_mass_and_ppm(df: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+    if df.height == 0:
+        return df, {
+            "isorefine_fixed_rows": 0,
+            "isorefine_unmatched_rows": 0,
+            "post_fix_c3_zero_ppm_rows": 0,
+        }
+
+    orig_cols = list(df.columns)
+    mass_dt = df.schema["exact_mass"]
+    ppm_dt = df.schema["log_p_ppm"]
+    iso_dt = df.schema["log_p_iso"]
+
+    is_iso = pl.col("in_isorefine").fill_null(0) > 0
+    if "route" in df.columns:
+        is_iso = is_iso | (pl.col("route") == "isorefine").fill_null(False)
+
+    mass_f = pl.col("exact_mass").cast(pl.Float64)
+    ppm_f = pl.col("log_p_ppm").cast(pl.Float64)
+    iso_f = pl.col("log_p_iso").cast(pl.Float64)
+
+    mass_bad = mass_f.is_null() | (~mass_f.is_finite().fill_null(False)) | (mass_f <= 0.0)
+    ppm_bad = ppm_f.is_null() | (~ppm_f.is_finite().fill_null(False)) | (ppm_f == 0.0)
+    broken_expr = is_iso & (mass_bad | ppm_bad)
+
+    pass1_expr = (
+        (pl.col("in_isorefine").fill_null(0) == 0)
+        & mass_f.is_finite().fill_null(False)
+        & (mass_f > 0.0)
+        & ppm_f.is_finite().fill_null(False)
+        & (ppm_f != 0.0)
+    )
+    if "route" in df.columns:
+        pass1_expr = pass1_expr & (pl.col("route") != "isorefine").fill_null(True)
+
+    pass1 = df.filter(pass1_expr)
+    db_pass1 = pass1.filter(pl.col("is_c3").fill_null(0) == 0)
+
+    db_donors = db_pass1.group_by(["query_id", "formula"]).agg(
+        pl.col("exact_mass").cast(pl.Float64).median().alias("_db_mass"),
+        pl.col("log_p_ppm").cast(pl.Float64).median().alias("_db_ppm"),
+        pl.col("log_p_iso").cast(pl.Float64).filter(pl.col("log_p_iso").cast(pl.Float64).is_finite()).median().alias("_db_iso"),
+    )
+    p1_donors = pass1.group_by(["query_id", "formula"]).agg(
+        pl.col("exact_mass").cast(pl.Float64).median().alias("_p1_mass"),
+        pl.col("log_p_ppm").cast(pl.Float64).median().alias("_p1_ppm"),
+        pl.col("log_p_iso").cast(pl.Float64).filter(pl.col("log_p_iso").cast(pl.Float64).is_finite()).median().alias("_p1_iso"),
+    )
+    q_db_donors = db_pass1.group_by("query_id").agg(
+        pl.col("exact_mass").cast(pl.Float64).median().alias("_qdb_mass"),
+        pl.col("log_p_ppm").cast(pl.Float64).median().alias("_qdb_ppm"),
+    )
+    q_p1_donors = pass1.group_by("query_id").agg(
+        pl.col("exact_mass").cast(pl.Float64).median().alias("_qp1_mass"),
+        pl.col("log_p_ppm").cast(pl.Float64).median().alias("_qp1_ppm"),
+    )
+
+    global_mass = float(pass1["exact_mass"].cast(pl.Float64).median()) if pass1.height else 1.0
+    global_ppm = float(pass1["log_p_ppm"].cast(pl.Float64).median()) if pass1.height else -5.0
+
+    work = (
+        df.with_columns(broken_expr.alias("_iso_broken"))
+        .join(db_donors, on=["query_id", "formula"], how="left", maintain_order="left")
+        .join(p1_donors, on=["query_id", "formula"], how="left", maintain_order="left")
+        .join(q_db_donors, on="query_id", how="left", maintain_order="left")
+        .join(q_p1_donors, on="query_id", how="left", maintain_order="left")
+        .with_columns(
+            pl.coalesce("_db_mass", "_p1_mass").alias("_d_mass"),
+            pl.coalesce("_db_ppm", "_p1_ppm").alias("_d_ppm"),
+            pl.coalesce("_db_iso", "_p1_iso").alias("_d_iso"),
+            pl.coalesce("_qdb_mass", "_qp1_mass", pl.lit(global_mass)).alias("_q_mass"),
+            pl.coalesce("_qdb_ppm", "_qp1_ppm", pl.lit(global_ppm)).alias("_q_ppm"),
+        )
+    )
+
+    p1_matched = work.select(
+        (pl.col("_iso_broken") & pl.col("_d_mass").is_not_null() & pl.col("_d_ppm").is_not_null()).alias("m"),
+        (pl.col("_iso_broken") & (pl.col("_d_mass").is_null() | pl.col("_d_ppm").is_null())).alias("u"),
+    )
+    n_fixed = int(p1_matched["m"].sum())
+    n_unmatched = int(p1_matched["u"].sum())
+    if n_unmatched:
+        print(
+            f"warning: _fix_isorefine_mass_and_ppm had {n_unmatched} unmatched broken rows; applying query_id median fallback",
+            file=sys.stderr,
+        )
+
+    fixed = work.with_columns(
+        pl.when(pl.col("_iso_broken"))
+        .then(pl.coalesce("_d_mass", "_q_mass"))
+        .otherwise(mass_f)
+        .cast(mass_dt)
+        .alias("exact_mass"),
+        pl.when(pl.col("_iso_broken"))
+        .then(pl.coalesce("_d_ppm", "_q_ppm"))
+        .otherwise(ppm_f)
+        .cast(ppm_dt)
+        .alias("log_p_ppm"),
+        pl.when(pl.col("_iso_broken") & pl.col("_d_iso").is_finite().fill_null(False))
+        .then(pl.col("_d_iso"))
+        .otherwise(iso_f)
+        .cast(iso_dt)
+        .alias("log_p_iso"),
+    ).select(orig_cols)
+
+    post_zero = int(
+        fixed.filter((pl.col("is_c3").fill_null(0) > 0) & (pl.col("log_p_ppm").cast(pl.Float64) == 0.0)).height
+    )
+    stats = {
+        "isorefine_fixed_rows": n_fixed,
+        "isorefine_unmatched_rows": n_unmatched,
+        "post_fix_c3_zero_ppm_rows": post_zero,
+    }
+    return fixed, stats
+
+
+def _strip_c3(qid: str) -> str:
+    return qid[:-3] if qid.endswith(":c3") else qid
+
+
+def _sanitize_f16(arr: np.ndarray) -> np.ndarray:
+    x = np.asarray(arr, dtype=np.float32)
+    x = np.where(np.isfinite(x), x, 0.0)
+    return np.clip(x, -65504.0, 65504.0).astype(np.float16)
+
+
+def _select_peak_indices(peak_w_safe: np.ndarray, peak_mz: np.ndarray, max_peaks: int) -> tuple[np.ndarray, np.ndarray]:
+    pw_raw = np.asarray(peak_w_safe, dtype=np.float32)
+    mz_raw = np.asarray(peak_mz, dtype=np.float32)
+    pw = np.where(np.isfinite(pw_raw), pw_raw, 0.0)
+    mz = np.where(np.isfinite(mz_raw), mz_raw, 0.0)
+    p_bag = int(pw.shape[0])
+    if p_bag > max_peaks:
+        order = np.lexsort((np.arange(p_bag, dtype=np.int64), -mz, -pw))[:max_peaks]
+        sel = np.sort(order)
+    else:
+        sel = np.arange(p_bag, dtype=np.int64)
+    return sel, pw
+
+
+def _build_aligned_peaks(
+    df: pl.DataFrame,
+    chunk_paths: list[Path],
+    *,
+    out_dir: Path,
+    prefix: str = "",
+    max_peaks: int = 64,
+) -> dict:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pfx = f"{prefix}_" if prefix else ""
+    peak_cand_path = out_dir / f"{pfx}peak_cand.npy"
+    peak_valid_path = out_dir / f"{pfx}peak_cand_valid.npy"
+    ref_peak_path = out_dir / f"{pfx}ref_peak_cand.npy"
+    peak_bag_ids_path = out_dir / f"{pfx}peak_bag_ids.npy"
+    peak_bag_feat_path = out_dir / f"{pfx}peak_bag_feat.npy"
+
+    n_rows = df.height
+    if n_rows == 0:
+        np.save(peak_cand_path, np.zeros((0, max_peaks, 4), dtype=np.float16))
+        np.save(peak_valid_path, np.zeros(0, dtype=bool))
+        np.save(peak_bag_ids_path, np.zeros(0, dtype=np.int64))
+        np.save(peak_bag_feat_path, np.zeros((0, max_peaks, 12), dtype=np.float16))
+        if ref_peak_path.exists():
+            ref_peak_path.unlink()
+        return {
+            "peaks_built": True,
+            "max_peaks": int(max_peaks),
+            "has_ref_peaks": False,
+            "peak_bags_total": 0,
+            "peak_bags_matched": 0,
+            "peak_rows_total": 0,
+            "peak_rows_matched": 0,
+            "peak_rows_valid": 0,
+        }
+
+    bags = df["bag"].to_numpy().astype(np.int64)
+    qids = df["query_id"].cast(pl.String).to_list()
+    mkeys = df["metric_key"].cast(pl.String).to_list()
+
+    order = np.argsort(bags, kind="stable")
+    sorted_bags = bags[order]
+    starts = np.flatnonzero(np.r_[True, sorted_bags[1:] != sorted_bags[:-1]])
+    ends = np.r_[starts[1:], n_rows]
+    unique_bags = sorted_bags[starts]
+    n_bags = int(len(unique_bags))
+
+    bag_rows: list[np.ndarray] = []
+    bag_contig: list[bool] = []
+    exact_qid_to_bi: dict[str, int] = {}
+    norm_qid_to_bi: dict[str, list[int]] = {}
+    for bi in range(n_bags):
+        rows = order[starts[bi]:ends[bi]]
+        bag_rows.append(rows)
+        is_contig = bool(
+            len(rows) > 0
+            and int(rows[-1]) - int(rows[0]) + 1 == len(rows)
+            and np.array_equal(rows, np.arange(int(rows[0]), int(rows[-1]) + 1, dtype=rows.dtype))
+        )
+        bag_contig.append(is_contig)
+        qid = qids[int(rows[0])]
+        exact_qid_to_bi[qid] = bi
+        norm_qid_to_bi.setdefault(_strip_c3(qid), []).append(bi)
+
+    for p in (peak_cand_path, peak_valid_path, peak_bag_feat_path, ref_peak_path):
+        if p.exists():
+            p.unlink()
+
+    peak_cand_mm = open_memmap(peak_cand_path, mode="w+", dtype=np.float16, shape=(n_rows, max_peaks, 4))
+    peak_valid_mm = open_memmap(peak_valid_path, mode="w+", dtype=bool, shape=(n_rows,))
+    peak_bag_feat_mm = open_memmap(peak_bag_feat_path, mode="w+", dtype=np.float16, shape=(n_bags, max_peaks, 12))
+    ref_mm = None
+
+    bag_matched = np.zeros(n_bags, dtype=bool)
+    bag_matched_exact = np.zeros(n_bags, dtype=bool)
+    row_matched = np.zeros(n_rows, dtype=bool)
+
+    for cp in chunk_paths:
+        if not cp.is_file():
+            continue
+        payload = torch.load(cp, map_location="cpu", weights_only=False)
+        items = payload["bags"] if isinstance(payload, dict) else payload
+        for item in items:
+            item_qid = str(item["query_id"])
+            if item_qid in exact_qid_to_bi:
+                bi = exact_qid_to_bi[item_qid]
+                if bag_matched_exact[bi]:
+                    continue
+                target_bis = [bi]
+                is_exact = True
+            else:
+                target_bis = [bi for bi in norm_qid_to_bi.get(_strip_c3(item_qid), ()) if not bag_matched_exact[bi]]
+                if not target_bis:
+                    continue
+                is_exact = False
+
+            sel, pw = _select_peak_indices(item["peak_w_safe"], item["peak_mz"], max_peaks)
+            p_sel = int(len(sel))
+            has_ref = "ref_peak_feat" in item
+            if has_ref and ref_mm is None:
+                ref_mm = open_memmap(ref_peak_path, mode="w+", dtype=np.float16, shape=(n_rows, max_peaks, 4))
+
+            bag_pf = np.zeros((max_peaks, 12), dtype=np.float16)
+            if p_sel > 0:
+                pf_raw = np.asarray(item["peak_feat"], dtype=np.float32)[sel]
+                bag_pf[:p_sel, :10] = _sanitize_f16(pf_raw)
+                bag_pf[:p_sel, 10] = _sanitize_f16(np.log1p(np.clip(pw[sel], 0.0, None)))
+                bag_pf[:p_sel, 11] = np.float16(1.0)
+
+            cand_valid_arr = np.asarray(item["cand_valid"], dtype=bool)
+            ll_fwd_arr = np.asarray(item["ll_fwd"], dtype=np.float32)
+            cand_ok = cand_valid_arr & np.isfinite(ll_fwd_arr)
+
+            mk_to_j: dict[str, int] = {}
+            for j, mk in enumerate(item["metric_keys"]):
+                s_mk = str(mk)
+                if s_mk not in mk_to_j or (cand_ok[j] and not cand_ok[mk_to_j[s_mk]]):
+                    mk_to_j[s_mk] = j
+
+            p_ll = np.asarray(item["peak_ll"])
+            p_exp = np.asarray(item["peak_explained"])
+            p_llr = np.asarray(item["peak_llr"])
+            p_mat = np.asarray(item["peak_matched"])
+            p_ref = np.asarray(item["ref_peak_feat"]) if has_ref else None
+
+            for bi in target_bis:
+                rows = bag_rows[bi]
+                n_bag_rows = len(rows)
+                is_contig = bag_contig[bi]
+
+                bag_matched[bi] = True
+                if is_exact:
+                    bag_matched_exact[bi] = True
+
+                peak_bag_feat_mm[bi] = bag_pf
+
+                matched_local: list[int] = []
+                valid_local: list[int] = []
+                valid_js: list[int] = []
+                for li, r in enumerate(rows.tolist()):
+                    j = mk_to_j.get(mkeys[r], -1)
+                    if j >= 0:
+                        matched_local.append(li)
+                        if cand_ok[j]:
+                            valid_local.append(li)
+                            valid_js.append(j)
+
+                bag_row_matched = np.zeros(n_bag_rows, dtype=bool)
+                if matched_local:
+                    bag_row_matched[matched_local] = True
+                bag_row_valid = np.zeros(n_bag_rows, dtype=bool)
+                if valid_local:
+                    bag_row_valid[valid_local] = True
+
+                bag_cand = np.zeros((n_bag_rows, max_peaks, 4), dtype=np.float16)
+                if valid_js and p_sel > 0:
+                    vj = np.asarray(valid_js, dtype=np.int64)
+                    vl = np.asarray(valid_local, dtype=np.int64)
+                    bag_cand[vl, :p_sel, 0] = _sanitize_f16(p_ll[vj][:, sel])
+                    bag_cand[vl, :p_sel, 1] = _sanitize_f16(p_exp[vj][:, sel])
+                    bag_cand[vl, :p_sel, 2] = _sanitize_f16(p_llr[vj][:, sel])
+                    bag_cand[vl, :p_sel, 3] = _sanitize_f16(p_mat[vj][:, sel])
+
+                if is_contig:
+                    s0, s1 = int(rows[0]), int(rows[-1]) + 1
+                    row_matched[s0:s1] = bag_row_matched
+                    peak_valid_mm[s0:s1] = bag_row_valid
+                    peak_cand_mm[s0:s1] = bag_cand
+                else:
+                    row_matched[rows] = bag_row_matched
+                    peak_valid_mm[rows] = bag_row_valid
+                    peak_cand_mm[rows] = bag_cand
+
+                if ref_mm is not None:
+                    bag_ref = np.zeros((n_bag_rows, max_peaks, 4), dtype=np.float16)
+                    if p_ref is not None and valid_js and p_sel > 0:
+                        vj = np.asarray(valid_js, dtype=np.int64)
+                        vl = np.asarray(valid_local, dtype=np.int64)
+                        bag_ref[vl, :p_sel, :] = _sanitize_f16(p_ref[vj][:, sel, :])
+                    if is_contig:
+                        ref_mm[int(rows[0]):int(rows[-1]) + 1] = bag_ref
+                    else:
+                        ref_mm[rows] = bag_ref
+
+        del payload, items
+
+    peak_cand_mm.flush()
+    peak_valid_mm.flush()
+    peak_bag_feat_mm.flush()
+    if ref_mm is not None:
+        ref_mm.flush()
+    np.save(peak_bag_ids_path, unique_bags)
+
+    n_valid = int(np.asarray(peak_valid_mm, dtype=bool).sum())
+    has_ref_peaks = ref_mm is not None
+    del peak_cand_mm, peak_valid_mm, peak_bag_feat_mm, ref_mm
+
+    return {
+        "peaks_built": True,
+        "max_peaks": int(max_peaks),
+        "has_ref_peaks": has_ref_peaks,
+        "peak_bags_total": n_bags,
+        "peak_bags_matched": int(bag_matched.sum()),
+        "peak_rows_total": n_rows,
+        "peak_rows_matched": int(row_matched.sum()),
+        "peak_rows_valid": n_valid,
+    }
 
 
 def _panel_bag_stats(df: pl.DataFrame) -> dict:
@@ -655,6 +1054,7 @@ def build_v32(args: argparse.Namespace) -> None:
     if drop_cols:
         df = df.drop(drop_cols)
 
+    df, iso_stats = _fix_isorefine_mass_and_ppm(df)
     df = _add_log1p_priors(df, V32_LOG1P_MAP)
     df = df.with_columns(
         pl.col("is_true").cast(pl.Boolean).alias("is_true"),
@@ -678,6 +1078,21 @@ def build_v32(args: argparse.Namespace) -> None:
         workers=args.workers,
     )
 
+    peak_stats: dict[str, object] = {"peaks_built": False}
+    if args.build_peaks:
+        chunk_dirs = [
+            v32_dir / "e_pack_eval_1012_p256_chunks",
+            v32_dir / "e_pack_extra_2148_p256_chunks",
+        ]
+        chunk_paths = [p for d in chunk_dirs if d.is_dir() for p in sorted(d.glob("*.pt"))]
+        if chunk_paths:
+            peak_stats = _build_aligned_peaks(
+                df,
+                chunk_paths,
+                out_dir=out_dir,
+                max_peaks=args.max_peaks,
+            )
+
     df.write_parquet(out_dir / "panel.parquet")
     np.save(out_dir / "fp_u8.npy", fp_u8)
     np.save(out_dir / "fp_pop.npy", fp_pop)
@@ -685,6 +1100,7 @@ def build_v32(args: argparse.Namespace) -> None:
     panel_stats = _panel_bag_stats(df)
     schema = {
         "mode": "v32",
+        "folds_generation": folds.generation(),
         "spectral_cols": list(V32_SPECTRAL_COLS),
         "prior_cols": list(V32_PRIOR_COLS),
         "shape_cols": list(SHAPE_COLS),
@@ -697,6 +1113,8 @@ def build_v32(args: argparse.Namespace) -> None:
         "dropped_leaked_cols": [*LEAKED_COLS, "hyp_log_prior"],
         **panel_stats,
         **fp_stats,
+        **iso_stats,
+        **peak_stats,
         "audit": {
             "n_eval_c3_dupes_dropped": eval_stats["n_eval_c3_dupes_dropped"],
             "n_eval_not_in_judged_roster": eval_stats["n_eval_not_in_judged_roster"],
@@ -809,6 +1227,7 @@ def build_pretrain24k(args: argparse.Namespace) -> None:
     judged_roster = _annotated_judged_roster()
 
     df_zs_raw, zs_meta = _load_v32_eval1012_clean(v32_dir, judged_roster)
+    df_zs_raw, zs_iso_stats = _fix_isorefine_mass_and_ppm(df_zs_raw)
     df_zs = _format_pretrain_panel(df_zs_raw.rename({"ll_fwd_sum": "ll_fwd"}))
     assert df_zs["bag"].n_unique() == df_zs["mol_id"].n_unique()
     assert df_zs.select("bag", "metric_key").n_unique() == df_zs.height
@@ -889,7 +1308,7 @@ def build_pretrain24k(args: argparse.Namespace) -> None:
     np.save(out_dir / "eval_1012_zeroshot_fp_u8.npy", zs_fp_u8)
     np.save(out_dir / "eval_1012_zeroshot_fp_pop.npy", zs_fp_pop)
 
-    pre_fp_stats: dict[str, object] = {"fp_built": False, "fp_coverage": None}
+    pre_fp_stats: dict[str, object] = {"fp_built": False, "fp_coverage": None, "fp_zero_pop_rows": None}
     if args.build_fp or args.fast_fp:
         pre_fp_u8, pre_fp_pop, pre_fp_res = _build_aligned_fps(
             df_pre,
@@ -903,6 +1322,26 @@ def build_pretrain24k(args: argparse.Namespace) -> None:
         np.save(out_dir / "fp_pop.npy", pre_fp_pop)
         pre_fp_stats = {"fp_built": True, **pre_fp_res}
 
+    pre_peak_stats: dict[str, object] = {"peaks_built": False}
+    zs_peak_stats: dict[str, object] = {"peaks_built": False}
+    if args.build_peaks:
+        pre_peak_stats = _build_aligned_peaks(
+            df_pre,
+            pt_files,
+            out_dir=out_dir,
+            max_peaks=args.max_peaks,
+        )
+        zs_chunk_dir = v32_dir / "e_pack_eval_1012_p256_chunks"
+        zs_chunk_paths = sorted(zs_chunk_dir.glob("*.pt")) if zs_chunk_dir.is_dir() else []
+        if zs_chunk_paths:
+            zs_peak_stats = _build_aligned_peaks(
+                df_zs,
+                zs_chunk_paths,
+                out_dir=out_dir,
+                prefix="eval_1012_zeroshot",
+                max_peaks=args.max_peaks,
+            )
+
     df_pre.write_parquet(out_dir / "panel.parquet")
     df_zs.write_parquet(out_dir / "eval_1012_zeroshot.parquet")
 
@@ -910,6 +1349,7 @@ def build_pretrain24k(args: argparse.Namespace) -> None:
     zs_stats = _panel_bag_stats(df_zs)
     schema = {
         "mode": "pretrain24k",
+        "folds_generation": folds.generation(),
         "spectral_cols": list(PRETRAIN_SPECTRAL_COLS),
         "prior_cols": list(PRETRAIN_PRIOR_COLS),
         "shape_cols": list(SHAPE_COLS),
@@ -921,7 +1361,8 @@ def build_pretrain24k(args: argparse.Namespace) -> None:
         "np_flag_cols": ["in_coconut_or_lotus"],
         **pre_stats,
         **pre_fp_stats,
-        "zeroshot_stats": {**zs_stats, **zs_fp_stats},
+        **pre_peak_stats,
+        "zeroshot_stats": {**zs_stats, **zs_iso_stats, **zs_fp_stats, **zs_peak_stats},
         "audit": {
             "n_pt_files": len(pt_files),
             "n_pt_valid_rows": int(total_pt_rows),
@@ -950,8 +1391,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--v32-dir", type=Path, default=DEFAULT_V32_DIR)
     ap.add_argument("--pretrain-dir", type=Path, default=DEFAULT_PRETRAIN_DIR)
     ap.add_argument("--isomers-dir", type=Path, default=DEFAULT_ISOMERS_DIR)
-    ap.add_argument("--build-fp", action="store_true")
+    ap.add_argument("--build-fp", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--fast-fp", action="store_true")
+    ap.add_argument("--build-peaks", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--max-peaks", type=int, default=64)
     ap.add_argument("--workers", type=int, default=8)
     return ap
 
