@@ -27,7 +27,7 @@ def _top(mz_all, it_all, off, scans, mz, inten, count):
 
 
 def build() -> dict:
-    from casmi.core.chem import parse_adduct
+    from casmi.core.chem import ELECTRON, parse_adduct
     from casmi.core.spectra import SpectrumStore
 
     table = roster.load()
@@ -40,9 +40,13 @@ def build() -> dict:
     _top(store.mz, store.intensity, store.peak_off, scans, mz, inten, count)
     names = store.adducts.names
     parsed = [parse_adduct(a) for a in names]
+    abs_z = np.array([float(abs(p.charge)) for p in parsed], np.float64)
+    offset = np.array([float(p.charge * ELECTRON - p.delta_mass) for p in parsed], np.float64)
+    n_mol = np.array([float(p.n_mol) for p in parsed], np.float64)
+    pos_lut = np.array([p.charge > 0 for p in parsed], bool)
     adduct = store.adduct_id[scans].astype(np.int16)
     precursor = store.precursor_mz[scans].astype(np.float64)
-    neutral = np.array([parsed[a].neutral_mass(p) for a, p in zip(adduct.tolist(), precursor.tolist(), strict=True)])
+    neutral = (precursor * abs_z[adduct] + offset[adduct]) / n_mol[adduct]
     ce = store.ce[scans]
     has_ce = np.isfinite(ce).any(axis=1)
     with np.errstate(all="ignore"):
@@ -54,7 +58,7 @@ def build() -> dict:
     owner = store.meta["mol_id"].to_numpy()[scans]
     shared = _shared_mask(mz, inten16, count, owner)
     arrays = dict(mz=mz, inten=inten16, count=count, precursor=precursor, neutral=neutral, adduct=adduct,
-                  positive=np.array([parsed[a].charge > 0 for a in adduct.tolist()]), ce=ce3, has_ce=has_ce, row_of=row_of, shared=shared)
+                  positive=pos_lut[adduct], ce=ce3, has_ce=has_ce, row_of=row_of, shared=shared)
     for name, a in arrays.items():
         tmp = DIR / f"{name}.tmp.npy"
         np.save(tmp, a)

@@ -6,7 +6,7 @@ import re
 import numpy as np
 import polars as pl
 
-from casmi.core.chem import TEST_ADDUCTS, parse_adduct
+from casmi.core.chem import ELECTRON, TEST_ADDUCTS, parse_adduct
 from casmi.pipeline.crossfit import OUT, ROOT, folds
 
 TEST_SPECTRA_COUNTS = {1: 55, 2: 97, 3: 99, 4: 106, 5: 24, 6: 14, 7: 5}
@@ -104,10 +104,18 @@ def build() -> pl.DataFrame:
     )
     shared = pack.find_shared_store_scans(meta["scan"].to_numpy(), meta["mol_id"].to_numpy())
     meta = meta.filter(pl.Series(~shared))
-    adducts = {a: parse_adduct(a) for a in meta["adduct"].unique().to_list()}
-    meta = meta.with_columns(
-        neutral=pl.struct("adduct", "precursor_mz").map_elements(
-            lambda r: adducts[r["adduct"]].neutral_mass(r["precursor_mz"]), return_dtype=pl.Float64),
+    adduct_names = meta["adduct"].unique().to_list()
+    parsed = {a: parse_adduct(a) for a in adduct_names}
+    adduct_tbl = pl.DataFrame({
+        "adduct": adduct_names,
+        "_abs_z": [float(abs(parsed[a].charge)) for a in adduct_names],
+        "_z_e_minus_d": [float(parsed[a].charge * ELECTRON - parsed[a].delta_mass) for a in adduct_names],
+        "_n_mol": [float(parsed[a].n_mol) for a in adduct_names],
+    })
+    meta = (
+        meta.join(adduct_tbl, on="adduct", how="left")
+        .with_columns(neutral=(pl.col("precursor_mz") * pl.col("_abs_z") + pl.col("_z_e_minus_d")) / pl.col("_n_mol"))
+        .drop("_abs_z", "_z_e_minus_d", "_n_mol")
     )
     bags = select_bag_scans(meta, SEED)
     table = (
