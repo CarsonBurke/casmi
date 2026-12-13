@@ -13,11 +13,9 @@ from casmi.core.molstore import MolStore, mol_cache
 from casmi.core.spectra import LIB_INDEX, SpectrumStore
 from casmi.models.forward.score import load_model, score_items
 from casmi.nn.cuda_graph import use_expandable_segments
-from casmi.pipeline.crossfit import OUT, ROOT, component, forward, roster
+from casmi.pipeline.crossfit import OUT, ROOT, component, folds, forward, panel, roster
 
-RUN = ROOT / "runs/crossfit/heldout/forward_relabel"
-LABELS = OUT / "panel_labels_20261212_s1.parquet"
-STAGED = ROOT / "data/tmp/v13_crossfit_20261212/staged_bags.parquet"
+RUN = panel.RUNS / "forward_relabel"
 EXPOSURE = ROOT / "data/tmp/exposure_map_20261212/exposure_table.parquet"
 CKPT = ROOT / "data/kaggle/assets/data/models/forward.pt"
 SERVED = ("enveda-np-examples", "timstof")
@@ -30,16 +28,16 @@ SCOPES = ("formula", "neighbours", "window")
 
 
 def chosen(others: int) -> pl.DataFrame:
-    labels = pl.read_parquet(LABELS).join(pl.read_parquet(STAGED, columns=["bag", "batch"]), on="bag")
-    np_bags = labels.filter((pl.col("cell") == "present|np|timstof") & (pl.col("batch") == 0)).with_columns(
+    labels = panel.bags().filter(pl.col("population").is_null())
+    np_bags = labels.filter(pl.col("cell") == "present|np|timstof").with_columns(
         group=pl.when(pl.col("class") == 1).then(pl.lit("np class 1")).otherwise(pl.lit("np class 2 unpaired")))
-    rest = labels.filter((pl.col("cell") == "present|other|timstof") & (pl.col("batch") < 9)).sort("bag")
+    rest = labels.filter(pl.col("cell") == "present|other|timstof").sort("bag")
     rest = rest.sample(min(others, rest.height), seed=SEED).with_columns(group=pl.lit("other timstof"))
     return pl.concat([np_bags, rest]).select("bag", "class", "group")
 
 
 def sublists(bags: pl.Series) -> pl.DataFrame:
-    frame = pl.scan_parquet(forward.LISTS).filter(pl.col("bag").is_in(bags.implode())).collect()
+    frame = forward.published(bags=bags)
     draw = np.random.default_rng(SEED).random(frame.height)
     frame = frame.with_columns(u=pl.Series(draw), v=pl.Series(np.random.default_rng(SEED + 1).random(frame.height)))
     in_formula = pl.col("same_formula") & (pl.col("is_truth") | (pl.when(pl.col("same_formula") & ~pl.col("is_truth")).then(pl.col("u")).rank("ordinal").over("bag") < FORMULA_CAP))
@@ -121,8 +119,8 @@ def main() -> None:
     table = roster.load()
     groups = chosen(args.others)
     if not (RUN / "lists.parquet").exists():
-        sublists(groups["bag"]).write_parquet(RUN / "lists.parquet")
-    lists = pl.read_parquet(RUN / "lists.parquet")
+        forward.write_lists(sublists(groups["bag"]), RUN / "lists.parquet")
+    lists = forward.published(RUN / "lists.parquet")
     if not (RUN / "scores.parquet").exists():
         score(lists, table, args.workers, args.pair_budget, args.cache).write_parquet(RUN / "scores.parquet")
     scores = pl.read_parquet(RUN / "scores.parquet")
@@ -131,14 +129,14 @@ def main() -> None:
     per.write_parquet(RUN / "per_bag.parquet")
     arm = component.from_exposure_table(EXPOSURE, "forward_v2", "forward", exposed=True, bits=component.EXPOSURE_BITS["measured"])
     trained = pl.DataFrame({"mol_id": np.flatnonzero(arm.trained)}).with_columns(pl.col("mol_id").cast(table.schema["mol_id"]), trained=pl.lit(True))
-    staged = pl.read_parquet(STAGED, columns=["bag", "nearest_in_fit"])
+    staged = table.select("bag", "mol_id").join(folds.nearest().select("mol_id", "nearest_in_fit"), on="mol_id").select("bag", "nearest_in_fit")
     exposed = table.select("mol_id").unique().join(trained, on="mol_id", how="left").with_columns(pl.col("trained").fill_null(False))
     rows = summarise(per, groups.join(staged, on="bag"), table, exposed, args.draws)
     judged = {}
     for scope, mark in (("formula", "formula_scope"), ("window", "window_scope")):
         path = RUN / f"lists_{scope}.parquet"
         usable = lists.join(scores.select("bag", "row", "scored"), on=["bag", "row"]).filter(pl.col("scored") | pl.col("is_truth")).drop("scored")
-        usable.filter(pl.col(mark) | pl.col("neighbour") if scope == "formula" else pl.col(mark)).write_parquet(path)
+        forward.write_lists(usable.filter(pl.col(mark) | pl.col("neighbour") if scope == "formula" else pl.col(mark)), path)
         for c in cells:
             res = forward.judge_forward(arm, scores.filter(pl.col(c).is_not_null()).select("bag", "row", pl.col(c).alias("score")), lists_path=path, table=table, draws=args.draws)
             judged[f"{scope}|{c}"] = {k: res[k] for k in ("column", "bags", "coverage", "cells", "by_exposure", "by_nearest_training_molecule")}

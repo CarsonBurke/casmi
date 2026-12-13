@@ -9,10 +9,9 @@ import numpy as np
 import polars as pl
 
 from casmi.nn.cuda_graph import use_expandable_segments
-from casmi.pipeline.crossfit import OUT, ROOT, component, forward, roster
+from casmi.pipeline.crossfit import OUT, ROOT, component, folds, forward, panel, roster
 
-RUN = ROOT / "runs/crossfit/heldout/forward_clean"
-STAGED = ROOT / "data/tmp/v13_crossfit_20261212/staged_bags.parquet"
+RUN = panel.RUNS / "forward_clean"
 EXPOSURE = ROOT / "data/tmp/exposure_map_20261212/exposure_table.parquet"
 SERVED = "enveda-np-examples|timstof"
 SEED = 20261212
@@ -40,9 +39,8 @@ def main() -> None:
     RUN.mkdir(parents=True, exist_ok=True)
     grid = relabel()
     table = roster.load()
-    labels = pl.read_parquet(OUT / "panel_labels_20261212_s1.parquet").join(pl.read_parquet(STAGED, columns=["bag", "batch", "nearest_in_fit"]), on="bag")
-    bags = labels.filter((pl.col("cell") == "present|np|timstof") & (pl.col("batch") == 0))
-    lists = pl.scan_parquet(forward.LISTS).filter(pl.col("bag").is_in(bags["bag"].implode())).collect()
+    bags = panel.bags(table).filter(pl.col("cell") == "present|np|timstof").join(folds.nearest().select("mol_id", "nearest_in_fit"), on="mol_id")
+    lists = forward.published(bags=bags["bag"])
     if not (RUN / "scores.parquet").exists():
         grid.CELLS = tuple(c for c in grid.CELLS if c[0] == SERVED)
         grid.score(lists, table, args.workers, args.pair_budget, OUT / "forward_relabel_cache").write_parquet(RUN / "scores.parquet")
@@ -53,7 +51,7 @@ def main() -> None:
     systems = {"forward v2 as served": served, "random": forward.random_scores(lists), "permuted forward v2": forward.permuted_scores(served.drop_nulls()),
                "measured-spectrum oracle": oracle, "permuted oracle": forward.permuted_scores(oracle)}
     arm = component.from_exposure_table(EXPOSURE, "forward_v2", "forward", exposed=True, bits=component.EXPOSURE_BITS["measured"])
-    info = bags.select("bag", "class", "nearest_in_fit").join(table.select("bag", "mol_id", "cluster"), on="bag").with_columns(
+    info = bags.select("bag", "class", "nearest_in_fit", "mol_id", "cluster", "fold").with_columns(
         trained=pl.col("mol_id").map_elements(lambda m: bool(arm.trained[m]), return_dtype=pl.Boolean))
     info = info.with_columns(slice=pl.when("trained").then(pl.lit("trained")).otherwise(pl.lit("untrained")),
                              near=pl.col("nearest_in_fit").cut(list(component.SIMILARITY_BINS[1:-1]), left_closed=True).cast(pl.String))
