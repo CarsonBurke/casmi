@@ -5,6 +5,7 @@ import math
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils.checkpoint import checkpoint as rematerialize
 
 from casmi.models.forward.data import M_H
 from casmi.models.isophys.config import IsoPhysConfig
@@ -756,7 +757,16 @@ class BilateralBagHead(nn.Module):
                     dim=-1,
                 )
 
-        bias = self.pair_bias(pair_f.to(x.dtype)).permute(0, 3, 1, 2)
+        use_ckpt = bool(self.cfg.bilat_checkpoint and self.training and torch.is_grad_enabled())
+        if use_ckpt:
+            bias = rematerialize(
+                lambda pf: self.pair_bias(pf).permute(0, 3, 1, 2),
+                pair_f.to(x.dtype),
+                use_reentrant=False,
+                preserve_rng_state=False,
+            )
+        else:
+            bias = self.pair_bias(pair_f.to(x.dtype)).permute(0, 3, 1, 2)
         key_ok = valid[:, None, None, :]
         diag_eye = torch.eye(L, device=dev, dtype=torch.bool)[None, None, :, :]
         attn_bias = torch.where(key_ok | diag_eye, bias, torch.full_like(bias, -1e4))
@@ -771,9 +781,34 @@ class BilateralBagHead(nn.Module):
             tok_free_ok = torch.cat((obs_non_prec, torch.zeros((B, M), device=dev, dtype=torch.bool)), dim=1)
 
         for idx_l, layer in enumerate(self.layers):
-            x = layer(x, attn_bias, cos, sin)
+            if use_ckpt:
+                x = rematerialize(
+                    lambda t, ab, c, s, _l=layer: _l(t, ab, c, s),
+                    x,
+                    attn_bias,
+                    cos,
+                    sin,
+                    use_reentrant=False,
+                    preserve_rng_state=False,
+                )
+            else:
+                x = layer(x, attn_bias, cos, sin)
             if atom_kv is not None and self.cross_layers is not None and idx_l < len(self.cross_layers):
-                x = self.cross_layers[idx_l](x, atom_kv, atom_valid, p_in_frag, tok_has_frag, tok_free_ok)
+                cl = self.cross_layers[idx_l]
+                if use_ckpt:
+                    x = rematerialize(
+                        lambda t, akv, av, pif, thf, tfo, _c=cl: _c(t, akv, av, pif, thf, tfo),
+                        x,
+                        atom_kv,
+                        atom_valid,
+                        p_in_frag,
+                        tok_has_frag,
+                        tok_free_ok,
+                        use_reentrant=False,
+                        preserve_rng_state=False,
+                    )
+                else:
+                    x = cl(x, atom_kv, atom_valid, p_in_frag, tok_has_frag, tok_free_ok)
         x = self.ln(x)
 
         with torch.autocast(dev.type, enabled=False):

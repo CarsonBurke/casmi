@@ -484,7 +484,7 @@ def make_static_shape(
         uspectra = 48
         spectra = 384
         upeaks = up(int(round(6_144 * pk_scale)))
-        peaks = up(int(round(49_152 * pk_scale)))
+        peaks = up(int(round(49_152 * min(pk_scale, 1.2))))
         item_rows = up(max(pair_budget // 3, 196_608))
     bonds = up(mols * 64)
     formulas = up(frags // 2)

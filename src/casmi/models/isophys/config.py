@@ -91,6 +91,7 @@ class IsoPhysConfig:
     bilat_atom_max: int = 96
     bilat_v3_pair_bias: bool = False
     bilat_scan_veto: bool = False
+    bilat_checkpoint: bool = True
 
     def __post_init__(self) -> None:
         if isinstance(self.adducts, list):
