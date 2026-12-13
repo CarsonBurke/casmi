@@ -34,7 +34,7 @@ def issued_from_csv(root: Path, name: str) -> pl.DataFrame:
     parts = [pl.read_csv(p).with_columns(batch=pl.lit(int(p.parent.parent.name[-2:]))) for p in sorted(root.glob(f"batch*/out/{name}.csv"))]
     t = pl.concat(parts).with_columns(pl.col("smiles").str.split(";")).explode("smiles").with_columns(rank=pl.int_range(pl.len()).over("molecule_id"))
     smiles = t["smiles"].unique().to_list()
-    keys = pl.DataFrame({"smiles": smiles, "key": metric_keys(smiles, 4)})
+    keys = pl.DataFrame({"smiles": smiles, "key": [k.decode() or None for k in metric_keys(smiles, 4)]}, schema={"smiles": pl.String, "key": pl.String})
     return t.join(keys, on="smiles", how="left").select("molecule_id", "rank", "key")
 
 
@@ -47,13 +47,33 @@ def issued_from_ik14(path: Path) -> pl.DataFrame:
 def judge(issued: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFrame:
     table = roster.load() if table is None else table
     b = bags(table)
+    if issued.schema["key"] != table.schema["key"] or issued.schema["molecule_id"] != b.schema["molecule_id"]:
+        raise TypeError(f"issued keys are {issued.schema['key']} / {issued.schema['molecule_id']}, roster keys are {table.schema['key']}")
+    if not issued["molecule_id"].is_in(b["molecule_id"].implode()).any():
+        raise ValueError("no issued molecule_id is on the panel")
     truth = b.select("bag", "molecule_id").join(table.select("bag", pl.col("key").alias("truth")), on="bag")
     ranked = (issued.drop_nulls("key").sort("molecule_id", "rank").unique(["molecule_id", "key"], keep="first", maintain_order=True)
               .with_columns(place=pl.int_range(pl.len()).over("molecule_id")).filter(pl.col("place") < MAX_RANK))
     hit = ranked.join(truth, on="molecule_id").filter(pl.col("key") == pl.col("truth")).select("bag", "place")
+    if hit.is_empty():
+        known = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key"])["key"]
+        if not ranked["key"].is_in(known.implode()).any():
+            raise ValueError("issued keys match no truth and no catalogued structure; the keys are not metric keys")
     size = ranked.group_by("molecule_id").agg(pl.len().alias("issued"))
     return (truth.join(hit, on="bag", how="left").join(size, on="molecule_id", how="left")
             .select("bag", rr=pl.when(pl.col("place").is_null()).then(0.0).otherwise(1.0 / (pl.col("place") + 1)), issued=pl.col("issued").fill_null(0)))
+
+
+def canary(rr: pl.DataFrame, arm: str, table: pl.DataFrame | None = None) -> pl.DataFrame:
+    masked = {"served": pl.lit(False), "class": pl.col("class") > 1, "all": pl.lit(True)}[arm]
+    return bags(table).filter(masked).join(rr, on="bag").filter(pl.col("rr") > 0).select("bag", "molecule_id", "batch", "class", "cell", "rr")
+
+
+def require_canary(system: str, arm: str, rr: pl.DataFrame, table: pl.DataFrame | None = None) -> None:
+    alive = canary(rr, arm, table)
+    if alive.height:
+        raise SystemExit(f"{system} {arm}: a library-only search found {alive.height} truths whose references must all be removed, by class "
+                         f"{dict(alive.group_by('class').len().sort('class').iter_rows())}, batches {sorted(alive['batch'].unique().to_list())}; the mask leaks")
 
 
 CELLS = ("class1|np", "class1|other", "class2|np", "class2|other", "class3|np", "class3|other")
@@ -170,6 +190,8 @@ def main() -> None:
     if args.command == "judge":
         issued = issued_from_ik14(args.ik14) if args.ik14 else issued_from_csv(args.csv, args.name)
         got = judge(issued)
+        if json.loads((HELD / "public.json").read_text()).get(args.system, {}).get("canary"):
+            require_canary(args.system, args.arm, got)
         got.write_parquet(HELD / "rr" / f"{args.system}__{args.arm}.parquet")
         print(args.system, args.arm, got.height, round(got["rr"].mean(), 4))
         return
@@ -181,6 +203,9 @@ def main() -> None:
         everything = HELD / "rr" / f"{name}__all.parquet"
         if not arm.exists() or not everything.exists():
             continue
+        if public[name].get("canary"):
+            require_canary(name, "class", pl.read_parquet(arm), table)
+            require_canary(name, "all", pl.read_parquet(everything), table)
         detail[name] = summarise(cells(pl.read_parquet(arm), pl.read_parquet(everything), table))
     agreement = {}
     for name, d in detail.items():
