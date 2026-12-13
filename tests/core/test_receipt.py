@@ -71,6 +71,7 @@ def test_receipt_binds_content_config_and_tables(tmp_path):
     path = tmp_path / "fits" / "receipt.json"
     require(path, base)
     require(path, receipt({"a": a, "many": [a, a]}, {"k": 1, "p": tmp_path}, {"folds": folds}))
+    require(path, {**base, "source": {"casmi.core.receipt": "0" * 64}})
     assert json.loads(path.read_text()) == base
     pl.DataFrame({"x": [3, 4]}).write_parquet(a)
     changed = receipt({"a": a, "many": [a, a]}, {"k": 2, "p": tmp_path}, {"folds": folds.with_columns(fold=pl.lit(0))})

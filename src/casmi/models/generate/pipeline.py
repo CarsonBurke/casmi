@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import functools
-import hashlib
 import multiprocessing as mp
 from pathlib import Path
 
@@ -16,14 +15,14 @@ from tqdm import tqdm
 
 from casmi.core.cache import CACHE, cached_values
 from casmi.core.eval.candidates import BUCKET, eval_masses, metric_keys, window_buckets
-from casmi.models.generate import edits
-from casmi.models.generate.edits import EDITS, apply_edit
 from casmi.core.queries import read_queries
+from casmi.models.generate.edits import EDITS, apply_edit
 
 ROOT = Path(__file__).resolve().parents[4]
 DB = ROOT / "data/db/structures.parquet"
 IDENTITY_CACHE = CACHE / "identities"
-EDIT_CACHE = CACHE / f"edit_products_{hashlib.sha1(Path(edits.__file__).read_bytes()).hexdigest()[:12]}"
+EDIT_SCHEMA = "v1"
+EDIT_CACHE = CACHE / f"edit_products_{EDIT_SCHEMA}"
 
 
 def _products(tasks: list[str]) -> list[tuple[list[str] | None]]:

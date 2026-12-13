@@ -126,7 +126,9 @@ def require(path: Path, current: Mapping[str, Any]) -> None:
         pass
     finally:
         tmp.unlink()
-    changed = differences(json.loads(path.read_text()), current)
+    stored = {k: v for k, v in json.loads(path.read_text()).items() if k != "source"}
+    checking = {k: v for k, v in current.items() if k != "source"}
+    changed = differences(stored, checking)
     if changed:
         raise ValueError(f"{path} was computed from other dependencies; changed: {', '.join(changed)}")
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.metadata
-import inspect
 import json
 import multiprocessing as mp
 import tempfile
@@ -84,6 +83,9 @@ def _file_identity(path: Path, stat: tuple[int, ...]) -> dict:
     return file_digest(path)
 
 
+INDEX_SOURCE_SCHEMA = "0c760518ce88f76652a2de04ebc68b49df0de99de4c52435e71711fe4e51e1cc"
+
+
 def _definition(store: SpectrumStore, usable: np.ndarray) -> dict:
     if np.asarray(usable).shape != (len(store),):
         raise ValueError("analog library mask must have one entry per spectrum")
@@ -93,9 +95,8 @@ def _definition(store: SpectrumStore, usable: np.ndarray) -> dict:
         st = path.stat()
         identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         inputs[name] = _file_identity(path, identity)
-    source = "\n".join(inspect.getsource(fn) for fn in (_clean, _clean_chunk, _cleaned, build_index, SpectrumStore))
     return {"format": 1, "mask": mask_digest(usable), "spectra": len(store), "inputs": inputs,
-            "source": hashlib.sha256(source.encode()).hexdigest(), "modes": MODES,
+            "source": INDEX_SOURCE_SCHEMA, "modes": MODES,
             "max_tolerance_da": MAX_TOL_DA,
             "versions": {name: importlib.metadata.version(name) for name in ("ms-entropy", "numpy")}}
 

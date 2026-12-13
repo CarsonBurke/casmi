@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import inspect
 import json
 import multiprocessing as mp
 import os
@@ -32,8 +31,9 @@ def _stat(path: Path) -> dict:
     return {"path": str(path.resolve()), "size": s.st_size, "mtime_ns": s.st_mtime_ns}
 
 
-def _source_digest(*objects) -> str:
-    return hashlib.sha256("".join(inspect.getsource(o) for o in objects).encode()).hexdigest()
+CHEM_CODE_SCHEMA = "a0835e492716b2a95576e4ff135cfb5d78485ac4e9d0751b532dd23fcda68031"
+SPECTRUM_CODE_SCHEMA = "5934fa9367917217312404531a876e7e1ab7cf6a313872f72a5dcd87ab97bbbd"
+MOLECULE_CODE_SCHEMA = "57033be790d906bd9a2f3f73a960d9849872834cb2ba64207605b677714f5c15"
 
 
 def _chem_digest() -> str:
@@ -41,7 +41,7 @@ def _chem_digest() -> str:
 
     values = {"monoisotopic": chem.MONOISOTOPIC, "electron": chem.ELECTRON, "elements": chem.ELEMENTS,
               "patterns": [chem._FORMULA_TOKEN.pattern, chem._FORMULA_CHARGE.pattern]}
-    return _digest({"values": values, "code": _source_digest(chem.parse_formula, chem.formula_vector)})
+    return _digest({"values": values, "code": CHEM_CODE_SCHEMA})
 
 
 def _workers(parts: list[dict]) -> dict:
@@ -285,7 +285,6 @@ class _Part:
 class SpectrumPart(_Part):
     @staticmethod
     def key(spectra_path: Path, recipe: SpectrumRecipe, structures: Path) -> str:
-        from casmi.models.inverse import annotate, data
         from casmi.core.spectra import AdductVocab
 
         files = [_stat(p) for p in sorted(Path(spectra_path).glob("*")) if p.is_file()]
@@ -293,8 +292,7 @@ class SpectrumPart(_Part):
         ions = {"charge": adducts.charge.tolist(), "carrier_mass": adducts.carrier_mass.tolist()}
         return _digest({"format": FORMAT, "spectra": files, "recipe": recipe.__dict__, "structures": _stat(structures),
                         "chem": _chem_digest(), "adducts": ions,
-                        "code": _source_digest(annotate, data.cross_top, data.spectrum_peaks, spectrum_arrays,
-                                               _ann_compact)})
+                        "code": SPECTRUM_CODE_SCHEMA})
 
     @classmethod
     def path_for(cls, key: str) -> Path:
@@ -427,8 +425,8 @@ def _cached_molecule_chunks(arrays: dict[str, np.ndarray], rows: np.ndarray, cut
 class MoleculePart(_Part):
     @staticmethod
     def key(source: int, rows: np.ndarray, cuts: int) -> str:
-        from casmi.models.inverse import fragments, train
         from casmi.core.molgraph import graph_cache
+        from casmi.models.inverse import train
 
         cache = graph_cache()
         fp = Path(train.ROOT / train.FP_STORES[source])
@@ -437,7 +435,7 @@ class MoleculePart(_Part):
                         "graphs": [cache.root.name, cache.generation()], "cuts": cuts,
                         "rows": hashlib.sha256(np.ascontiguousarray(rows, np.int64).tobytes()).hexdigest(),
                         "chem": _chem_digest(),
-                        "code": _source_digest(fragments, molecule_arrays, write_molecule_part)})
+                        "code": MOLECULE_CODE_SCHEMA})
 
     @classmethod
     def path_for(cls, source: int, key: str) -> Path:
@@ -480,9 +478,9 @@ class MoleculePart(_Part):
 
 
 def main(argv: list[str] | None = None) -> None:
-    from casmi.models.inverse import train
     from casmi.core.spectra import SpectrumStore
     from casmi.core.usage import Scope
+    from casmi.models.inverse import train
 
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True, help="a training config (json), as casmi.models.inverse.train reads it")

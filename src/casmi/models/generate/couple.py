@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import multiprocessing as mp
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +11,6 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.core import chem
 from casmi.core.cache import CACHE, cached_values
 from casmi.core.chem import ELEMENTS, MONOISOTOPIC, formula_vector, parse_formula
 
@@ -164,8 +162,7 @@ def couple(e_smiles: str, e_site: int, n_smiles: str, n_site: int) -> str | None
     return Chem.MolToSmiles(rw)
 
 
-_CODE = hashlib.sha1(b"".join(Path(m.__file__).read_bytes() for m in (chem,))
-                     + Path(__file__).read_bytes()).hexdigest()[:12]
+_CODE = "v1"
 HYDROLYSIS_CACHE = CACHE / f"hydrolysis_{_CODE}"
 SITES_CACHE = CACHE / f"role_sites_{_CODE}"
 COUPLE_CACHE = CACHE / f"couplings_{_CODE}"
