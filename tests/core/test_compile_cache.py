@@ -210,7 +210,7 @@ def test_the_audit_hook_stays_quiet_through_interpreter_shutdown():
     import subprocess
     import sys
 
-    code = ("import os\nimport casmi.core.compile_cache as m\nclass D:\n    def __del__(self, _ls=os.listdir):\n"
+    code = ("import os\nimport casmi.core.compile_cache as m\nm.track()\nclass D:\n    def __del__(self, _ls=os.listdir):\n"
             "        _ls('/')\nm._zz_keep = D()\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stderr == ""
