@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pyarrow.parquet as pq
 
 from casmi.pipeline.crossfit import ROOT, panel
 from casmi.pipeline.crossfit.entropy import TOL, clean, score_pairs
@@ -86,10 +87,17 @@ def load_peaks(library: Library, t: pl.DataFrame) -> dict[int, tuple[np.ndarray,
     for m in t["neutral"].drop_nulls().to_list():
         need.update(library.rows_of(library.window(m)).tolist())
     rows = np.array(sorted(need), np.int64)
-    got = (pl.scan_parquet(TRAIN).select("ms2_mzs", "ms2_normalized_intensities").with_row_index("row")
-           .filter(pl.col("row").is_in(rows)).collect())
-    return {r: (np.asarray(a, np.float32), np.asarray(b, np.float32))
-            for r, a, b in zip(got["row"].to_list(), got["ms2_mzs"].to_list(), got["ms2_normalized_intensities"].to_list(), strict=True)}
+    raw = pq.ParquetFile(TRAIN)
+    out, base = {}, 0
+    for g in range(raw.num_row_groups):
+        n = raw.metadata.row_group(g).num_rows
+        sel = rows[(rows >= base) & (rows < base + n)]
+        if len(sel):
+            got = pl.from_arrow(raw.read_row_group(g, columns=["ms2_mzs", "ms2_normalized_intensities"]))[sel - base]
+            for r, a, b in zip(sel.tolist(), got["ms2_mzs"].to_list(), got["ms2_normalized_intensities"].to_list(), strict=True):
+                out[r] = (np.asarray(a, np.float32), np.asarray(b, np.float32))
+        base += n
+    return out
 
 
 def matches(library: Library, peaks: dict[int, tuple[np.ndarray, np.ndarray]], t: pl.DataFrame, removed: np.ndarray):
