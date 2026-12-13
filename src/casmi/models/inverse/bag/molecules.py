@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import mmap
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import polars as pl
@@ -25,6 +26,7 @@ FP_CACHE = ROOT / "data/cache/rdkit-2026.03.3/fp_morgan3-4096_ap2048_tt1024"
 GRAPH_CACHE = ROOT / "data/cache/rdkit-2026.03.3/molgraph_a9_b3_max128"
 BITS = 2048 + 7168
 WORDS = BITS // 64
+PREFETCH_THREADS = 8
 
 
 def _corpus_formula(formulas: list[str]) -> np.ndarray:
@@ -83,6 +85,7 @@ class Molecules:
         self.g_off = _Random(GRAPH_CACHE / "off.bin", np.int64)
         self.g_data = _Random(GRAPH_CACHE / "idx.bin", np.uint8)
         self.pack = None
+        self._pool = None
 
     def use_pack(self, pack) -> None:
         """Read molecules from `pack` (`listpack.ListPack`), which must hold every id asked for, from now on."""
@@ -127,10 +130,17 @@ class Molecules:
         return out
 
     def prefetch(self, ids: np.ndarray, graphs: bool = True) -> None:
-        """Starts reading the cache pages `fingerprints`, `graphs` (if `graphs`) and `morgan` of `ids` will touch."""
+        """Starts reading the cache pages `fingerprints`, `graphs` (if `graphs`) and `morgan` of `ids` will touch,
+        from `PREFETCH_THREADS` threads: a read request blocks while the device queue is full, so one thread keeps
+        too few reads in flight."""
         if self.pack is not None:
             return
-        ids = np.asarray(ids, np.int64)
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(PREFETCH_THREADS)
+        parts = np.array_split(np.asarray(ids, np.int64), PREFETCH_THREADS)
+        list(self._pool.map(lambda part: self._prefetch(part, graphs), parts))
+
+    def _prefetch(self, ids: np.ndarray, graphs: bool) -> None:
         store = np.sort(ids[ids < self.n])
         self.cat_fp.want(self.cat_fp_offset + store * 256, self.cat_fp_offset + store * 256 + 256)
         f = np.asarray(self.fp_index[ids], np.int64)
