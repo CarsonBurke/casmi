@@ -12,7 +12,7 @@ from casmi.core.spectra import SpectrumStore
 from casmi.models.e2s.isomers import IsomerStore
 from casmi.pipeline.crossfit import OUT, ROOT, component, entropy, folds, lists, panel, roster
 
-FORWARD = OUT / "forward_20261212"
+FORWARD = OUT / f"forward_{panel.PANEL.name}"
 LISTS = FORWARD / "lists.parquet"
 NEIGHBOURS = 10
 SCOPES = ("window", "formula", "neighbours")
@@ -67,8 +67,21 @@ def publish(bags: np.ndarray, out: Path = LISTS, table: pl.DataFrame | None = No
     got = got.with_columns(extra=pl.col("row") < 0).with_columns(
         neighbour=pl.col("is_truth") | (pl.when(~pl.col("is_truth")).then(pl.col("tanimoto")).rank("ordinal", descending=True).over("bag") <= NEIGHBOURS))
     out.parent.mkdir(parents=True, exist_ok=True)
-    got.write_parquet(out)
+    write_lists(got, out)
     return got
+
+
+def write_lists(frame: pl.DataFrame, path: Path) -> None:
+    frame.write_parquet(path)
+    path.with_suffix(".json").write_text(json.dumps({"fold_generation": folds.generation(), "bags": int(frame["bag"].n_unique()), "rows": frame.height}))
+
+
+def published(path: Path = LISTS, bags: pl.Series | None = None) -> pl.DataFrame:
+    built = json.loads(path.with_suffix(".json").read_text())["fold_generation"]
+    if built != folds.generation():
+        raise panel.StalePanel(f"{path} was published under fold generation {built!r}, active generation is {folds.generation()!r}")
+    frame = pl.scan_parquet(path)
+    return (frame if bags is None else frame.filter(pl.col("bag").is_in(bags.implode()))).collect()
 
 
 def _places(frame: pl.DataFrame, score: str, scope: pl.Expr, name: str) -> pl.DataFrame:
@@ -130,7 +143,7 @@ def judge_forward(arm: component.Component, scores: pl.DataFrame, base: dict[str
     component.check_generation(arm, require=not arm.exposed)
     table = roster.load() if table is None else table
     assert scores.select("bag", "row").is_unique().all()
-    frame = pl.read_parquet(lists_path).join(scores.select("bag", "row", pl.col("score").cast(pl.Float64)), on=["bag", "row"], how="left")
+    frame = published(lists_path).join(scores.select("bag", "row", pl.col("score").cast(pl.Float64)), on=["bag", "row"], how="left")
     frame = frame.with_columns(np_first=100.0 * pl.col("np_member") + pl.col("prior"))
     bases = ["prior", "np_first"]
     for name, extra in (base or {}).items():
@@ -229,18 +242,17 @@ def oracle_scores(frame: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["publish", "controls"])
-    parser.add_argument("--bags", type=Path, default=panel.SHARED)
     parser.add_argument("--draws", type=int, default=2000)
     args = parser.parse_args()
     table = roster.load()
     if args.command == "publish":
-        got = publish(pl.read_parquet(args.bags)["bag"].to_numpy(), LISTS, table)
+        got = publish(panel.bags(table)["bag"].to_numpy(), LISTS, table)
         size = got.group_by("bag").len()["len"]
         print(json.dumps({"bags": got["bag"].n_unique(), "rows": got.height, "median_list": float(size.median()), "max_list": int(size.max()),
                           "same_formula_rows": int(got["same_formula"].sum()), "truth_rows": int(got["is_truth"].sum()), "extra_truths": int(got["extra"].sum()),
                           "formula_null": int(got["formula"].is_null().sum()), "smiles_null": int(got["smiles"].is_null().sum())}))
         return
-    frame = pl.read_parquet(LISTS)
+    frame = published()
     nothing = component.Component("control", "forward", np.zeros(len(folds.load()), bool), fold_generation=folds.generation())
     oracle = oracle_scores(frame, table)
     runs = {"random": random_scores(frame), "oracle": oracle, "oracle_permuted": permuted_scores(oracle)}
