@@ -703,3 +703,166 @@ def evaluate_calibration(
             else {"skipped": "fewer than 2 leave-one-family-out predictions"}
         ),
     }
+
+
+def _stratum_frames(
+    base: pl.DataFrame,
+    j_class: pl.DataFrame,
+    j_all: pl.DataFrame,
+    *,
+    c1_fame_reweight: bool = False,
+) -> dict[str, tuple[pl.DataFrame, bool, bool]]:
+    f_c1_np = j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims"))
+    f_c1_other = j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "other") & pl.col("tims"))
+    f_c2_np_hi = j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit"))
+    f_c2_np_lo = pl.concat(
+        [
+            j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims")),
+            j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit")),
+        ],
+        how="vertical",
+    )
+    f_not_pc = j_all.filter(pl.col("population") == panel.NOT_PUBCHEM)
+    f_other_hi = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & (~pl.col("tims")) & (pl.col("cat_stratum") == "pc_highlit"))
+    f_other_lo = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & pl.col("tims"))
+    f_c3_np = j_all.filter((pl.col("class") == 3) & (pl.col("kind") == "np"))
+    f_c3_other = j_all.filter((pl.col("class") == 3) & (pl.col("kind") == "other") & pl.col("tims"))
+    return {
+        "c1_np": (f_c1_np, False, c1_fame_reweight),
+        "c1_other": (f_c1_other, False, False),
+        "c2_np_highlit": (f_c2_np_hi, False, False),
+        "c2_np_lowlit": (f_c2_np_lo, False, False),
+        "c2_np_not_pc": (f_not_pc, False, False),
+        "c2_other_highlit": (f_other_hi, True, False),
+        "c2_other_lowlit": (f_other_lo, False, False),
+        "c3_np": (f_c3_np, False, False),
+        "c3_other": (f_c3_other, False, False),
+    }
+
+
+def _frame_weights(frame: pl.DataFrame, *, equal_cell_weights: bool, eq_fame3: bool) -> np.ndarray:
+    if not frame.height:
+        return np.zeros(0, dtype=np.float64)
+    if eq_fame3 and "literature" in frame.columns:
+        tagged = frame.with_columns(
+            _fbin=pl.when(pl.col("literature") <= 100.0)
+            .then(pl.lit("le100"))
+            .when(pl.col("literature") <= 1000.0)
+            .then(pl.lit("101_1000"))
+            .otherwise(pl.lit("gt1000")),
+        )
+        return tagged.with_columns(_w=pl.col("design_weight") / pl.col("design_weight").sum().over("_fbin"))["_w"].to_numpy()
+    if equal_cell_weights:
+        return frame.with_columns(_w=pl.col("design_weight") / pl.col("design_weight").mean().over("cell"))["_w"].to_numpy()
+    return frame["design_weight"].to_numpy().astype(np.float64)
+
+
+def compare_systems(
+    annotated: pl.DataFrame,
+    rr_a_class: pl.DataFrame,
+    rr_a_all: pl.DataFrame,
+    rr_b_class: pl.DataFrame,
+    rr_b_all: pl.DataFrame,
+    weights: dict[str, float] | np.ndarray,
+    *,
+    a_fit: np.ndarray | None = None,
+    y_fit: np.ndarray | None = None,
+    slack: float = DEFAULT_SLACK,
+    constraints: LinearConstraints | None = None,
+    fold: int | None = None,
+    draws: int = 2000,
+    seed: int = SEED,
+    c1_fame_reweight: bool = False,
+) -> dict:
+    base = annotated.filter(pl.col("fold") == fold) if fold is not None else annotated
+    j_class = (
+        base.join(rr_a_class.select("bag", rr_a=pl.col("rr")), on="bag", how="inner")
+        .join(rr_b_class.select("bag", rr_b=pl.col("rr")), on="bag", how="inner")
+        .with_columns(diff=pl.col("rr_b") - pl.col("rr_a"))
+    )
+    j_all = (
+        base.join(rr_a_all.select("bag", rr_a=pl.col("rr")), on="bag", how="inner")
+        .join(rr_b_all.select("bag", rr_b=pl.col("rr")), on="bag", how="inner")
+        .with_columns(diff=pl.col("rr_b") - pl.col("rr_a"))
+    )
+    w_vec = np.array([float(weights[s]) for s in STRATA], dtype=np.float64) if isinstance(weights, dict) else np.asarray(weights, dtype=np.float64)
+    sframes = _stratum_frames(base, j_class, j_all, c1_fame_reweight=c1_fame_reweight)
+
+    all_clusters = np.unique(
+        np.concatenate(
+            [f["cluster"].to_numpy() for f, _, _ in sframes.values() if f.height]
+            or [np.zeros(0, dtype=np.int64)]
+        )
+    )
+    m = len(all_clusters)
+    rng = np.random.default_rng(seed)
+    boot_idx = rng.integers(0, m, size=(draws, m)) if (m >= 2 and draws > 0) else None
+
+    per_stratum: dict[str, dict] = {}
+    diff_vec = np.zeros(len(STRATA), dtype=np.float64)
+    boot_total = np.zeros(draws, dtype=np.float64) if boot_idx is not None else None
+
+    for j, name in enumerate(STRATA):
+        frame, eq_cell, eq_f3 = sframes[name]
+        if not frame.height:
+            per_stratum[name] = {"bags": 0, "clusters": 0, "rr_a": float("nan"), "rr_b": float("nan"), "delta": 0.0, "se": float("nan"), "lo": float("nan"), "hi": float("nan")}
+            continue
+        fw = _frame_weights(frame, equal_cell_weights=eq_cell, eq_fame3=eq_f3)
+        ra = frame["rr_a"].to_numpy().astype(np.float64)
+        rb = frame["rr_b"].to_numpy().astype(np.float64)
+        dv = rb - ra
+        w_sum = float(fw.sum())
+        mean_a = float((fw * ra).sum() / w_sum)
+        mean_b = float((fw * rb).sum() / w_sum)
+        delta = mean_b - mean_a
+        diff_vec[j] = delta
+        clu = frame["cluster"].to_numpy()
+        n_clu = int(np.unique(clu).size)
+        if boot_idx is not None and n_clu >= 2:
+            pos = np.searchsorted(all_clusters, clu)
+            cw = np.bincount(pos, weights=fw, minlength=m)
+            cd = np.bincount(pos, weights=fw * dv, minlength=m)
+            den = cw[boot_idx].sum(axis=1)
+            num = cd[boot_idx].sum(axis=1)
+            bd = np.where(den > 1e-12, num / np.maximum(den, 1e-12), delta)
+            lo, hi = np.quantile(bd, (0.025, 0.975))
+            se = float(bd.std(ddof=1))
+            boot_total += w_vec[j] * bd
+        else:
+            se, lo, hi = float("nan"), delta, delta
+            if boot_total is not None:
+                boot_total += w_vec[j] * delta
+        per_stratum[name] = {
+            "bags": frame.height,
+            "clusters": n_clu,
+            "rr_a": mean_a,
+            "rr_b": mean_b,
+            "delta": float(delta),
+            "se": se,
+            "lo": float(lo),
+            "hi": float(hi),
+        }
+
+    total_delta = float(w_vec @ diff_vec)
+    if boot_total is not None:
+        t_lo, t_hi = np.quantile(boot_total, (0.025, 0.975))
+        t_se = float(boot_total.std(ddof=1))
+    else:
+        t_se, t_lo, t_hi = float("nan"), total_delta, total_delta
+
+    adm_lo = adm_hi = float("nan")
+    if a_fit is not None and y_fit is not None:
+        adm_lo, adm_hi = admissible_interval(a_fit, y_fit, diff_vec, slack=slack, constraints=constraints)
+
+    return {
+        "shared_class_bags": j_class.height,
+        "shared_all_bags": j_all.height,
+        "shared_clusters": m,
+        "delta": total_delta,
+        "se": t_se,
+        "ci95": [float(t_lo), float(t_hi)],
+        "admissible_delta": [float(adm_lo), float(adm_hi)],
+        "timstof_vs_pub_c2_gap": float(per_stratum["c2_other_lowlit"]["delta"] - per_stratum["c2_np_not_pc"]["delta"]),
+        "diff_vector": [float(x) for x in diff_vec],
+        "per_stratum": per_stratum,
+    }

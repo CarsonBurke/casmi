@@ -108,6 +108,34 @@ def test_excluding_systems_keeps_libsearch_constraint_for_analog_loo():
     assert "c1_upper_0.22" not in no_lib.labels
 
 
+def test_compare_systems_paired_bootstrap_and_admissible_delta():
+    n_bags = 40
+    ann = pl.DataFrame({
+        "bag": pl.Series(range(n_bags), dtype=pl.UInt32),
+        "cluster": pl.Series([i % 20 for i in range(n_bags)], dtype=pl.Int64),
+        "fold": pl.Series([0] * n_bags, dtype=pl.Int8),
+        "class": pl.Series([1] * 20 + [2] * 20, dtype=pl.Int8),
+        "kind": ["np"] * 20 + ["other"] * 20,
+        "tims": [True] * n_bags,
+        "cell": ["present|np|timstof"] * 20 + ["present|other|timstof"] * 20,
+        "domain": ["timstof"] * n_bags,
+        "population": [None] * n_bags,
+        "cat_stratum": ["pc_highlit"] * 20 + ["pc_lowlit"] * 20,
+        "absent": [False] * n_bags,
+        "design_weight": [1.0] * n_bags,
+        "literature": [500.0] * 20 + [0.0] * 20,
+    })
+    rr_a = pl.DataFrame({"bag": pl.Series(range(n_bags), dtype=pl.UInt32), "rr": [0.40] * 20 + [0.60] * 20})
+    rr_b = pl.DataFrame({"bag": pl.Series(range(n_bags), dtype=pl.UInt32), "rr": [0.60] * 20 + [0.65] * 20})
+    w = {s: 0.0 for s in lb_calibrate.STRATA}
+    w["c1_np"] = 0.5
+    w["c2_other_lowlit"] = 0.5
+    got = lb_calibrate.compare_systems(ann, rr_a, rr_a, rr_b, rr_b, w, draws=500, seed=1)
+    assert abs(got["delta"] - 0.125) < 1e-9
+    assert got["shared_class_bags"] == n_bags
+    assert got["ci95"][0] > 0.12
+
+
 def test_judge_issued_handles_empty_predictions_and_rank_ties():
     spec = importlib.util.spec_from_file_location("lb_cal_cli", ROOT / "scripts/crossfit/lb_calibrate.py")
     mod = importlib.util.module_from_spec(spec)
