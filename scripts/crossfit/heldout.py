@@ -10,28 +10,15 @@ from scipy.optimize import linprog, nnls
 
 from casmi.core.chem import metric_keys
 from casmi.core.metric import MAX_RANK
-from casmi.pipeline.crossfit import OUT, ROOT, component, panel, roster
+from casmi.pipeline.crossfit import ROOT, component, panel, roster
 
-HELD = ROOT / "runs/crossfit/heldout"
-STAGED = ROOT / "data/tmp/v13_crossfit_20261212"
-LABELS = OUT / "panel_labels_20261212_s1.parquet"
+HELD = panel.RUNS / "heldout"
 NOISE = 0.035
 SEED = 20261212
 
 
 def bags(table: pl.DataFrame | None = None) -> pl.DataFrame:
-    table = roster.load() if table is None else table
-    staged = pl.read_parquet(STAGED / "staged_bags.parquet", columns=["bag", "molecule_id", "batch", "design_weight", "w1", "k"]).join(
-        table.select("bag", "cluster"), on="bag")
-    labels = pl.read_parquet(LABELS, columns=["bag", "class", "cell", "domain"])
-    t = table.with_columns(roster.cell(table)).filter(~pl.col("store_dropped"))
-    public = t.filter(pl.col("domain") != "timstof")["mol_id"].unique()
-    paired = t.filter((pl.col("domain") == "timstof") & pl.col("mol_id").is_in(public.implode())).group_by("cell").agg(pl.len().alias("available"))
-    population = pl.read_parquet(panel.PANEL / "additions.parquet").select("bag", population="kind")
-    out = staged.join(labels, on="bag").join(population, on="bag", how="left").with_columns(kind=pl.col("cell").str.split("|").list.get(1).replace({"synth": "other"})).join(paired, on="cell", how="left")
-    one = pl.col("class") == 1
-    weight = pl.when(one).then(pl.col("available") / pl.len().over(one, "cell")).when(pl.col("population").is_not_null()).then(1.0).otherwise("design_weight")
-    return out.with_columns(design_weight=weight).drop("available")
+    return panel.bags(table).with_columns(kind=pl.col("cell").str.split("|").list.get(1).replace({"synth": "other"}))
 
 
 def issued_from_csv(paths: list[Path]) -> pl.DataFrame:
@@ -45,7 +32,7 @@ def issued_from_csv(paths: list[Path]) -> pl.DataFrame:
 def issued_paths(source: dict, arm: str) -> list[Path]:
     name = source.get("arms", {}).get(arm, arm)
     globs = [source["glob"]] if isinstance(source["glob"], str) else source["glob"]
-    return sorted(p for g in globs for p in ROOT.glob(g.format(arm=name)))
+    return sorted(p for g in globs for p in panel.RUNS.glob(g.format(arm=name)))
 
 
 def read_issued(source: dict, paths: list[Path]) -> pl.DataFrame:
@@ -82,7 +69,7 @@ def judge(issued: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
 
 
 def canary(rr: pl.DataFrame, arm: str, table: pl.DataFrame | None = None) -> pl.DataFrame:
-    masked = {"served": pl.lit(False), "class": pl.col("class") > 1, "all": pl.lit(True)}[arm]
+    masked = {"served": pl.lit(False), "class": pl.col("class") > 1, "all": pl.lit(True), "keep_timstof": pl.lit(False), "keep_other": pl.lit(False)}[arm]
     return bags(table).filter(masked).join(rr, on="bag").filter(pl.col("rr") > 0).select("bag", "molecule_id", "batch", "class", "cell", "rr")
 
 
@@ -108,7 +95,8 @@ def cells(arm: pl.DataFrame, everything: pl.DataFrame | None, table: pl.DataFram
     label = pl.format("class{}|{}", "class", "kind")
     one = b.join(arm, on="bag").with_columns(
         cell3=pl.when(tims).then(label).when((pl.col("class") == 3) & (pl.col("kind") == "np")).then(pl.lit("class3|np")).otherwise(pl.format("{}|public", label)))
-    one = one.with_columns(cell3=pl.when(pl.col("population").is_not_null()).then(pl.format("{}|public", "population"))
+    one = one.with_columns(cell3=pl.when(pl.col("population") == panel.NOT_PUBCHEM).then(pl.lit("np not in PubChem|public"))
+                           .when(pl.col("population") == panel.PAIRED_OTHER).then(pl.lit("class1 np molecule|public"))
                            .when(pl.col("cell3") == "class2|np").then(pl.lit("class2|np|unpaired")).otherwise("cell3"))
     if everything is not None:
         two = b.filter((pl.col("class") == 1) & (pl.col("kind") == "np")).join(everything, on="bag").with_columns(cell3=pl.lit("class2|np|removed"), design_weight=pl.lit(1.0))
@@ -214,7 +202,19 @@ def leave_one_out(matrix: dict[str, list[float]], public: dict[str, dict]) -> di
     return out
 
 
-ARMS = ("served", "class", "all")
+ARMS = tuple(panel.ARMS)
+MIRROR = ("class", "keep_timstof", "keep_other")
+
+
+def mirror(rr_dir: Path, name: str, table: pl.DataFrame) -> dict:
+    b = bags(table).filter(pl.col("population") == panel.PAIRED_OTHER)
+    out = {}
+    for arm in MIRROR:
+        path = rr_dir / f"{name}__{arm}.parquet"
+        if path.exists():
+            got = b.join(pl.read_parquet(path), on="bag")
+            out[arm] = summarise(pl.concat([got.with_columns(cell3=pl.lit("all")), got.with_columns(cell3=pl.col("domain"))]))
+    return out
 
 
 def write_rr(system: str, arm: str, issued: pl.DataFrame, public: dict, table: pl.DataFrame, wanted: pl.DataFrame, target: Path) -> None:
@@ -253,7 +253,8 @@ def main() -> None:
             if target.exists() and target.stat().st_mtime >= max(p.stat().st_mtime for p in paths):
                 continue
             target.unlink(missing_ok=True)
-            write_rr(name, arm, read_issued(entry["issued"], paths), public, table, panel_bags, target)
+            wanted = panel_bags.filter(pl.col("batch").is_in(panel.arm_batches(arm))) if arm in panel.ARMS and panel.ARMS[arm] is not None else panel_bags
+            write_rr(name, arm, read_issued(entry["issued"], paths), public, table, wanted, target)
     detail = {}
     for name in public:
         arm = rr_dir / f"{name}__class.parquet"
@@ -264,21 +265,16 @@ def main() -> None:
             require_canary(name, "class", pl.read_parquet(arm), table)
             require_canary(name, "all", pl.read_parquet(everything), table)
         detail[name] = summarise(cells(pl.read_parquet(arm), pl.read_parquet(everything), table))
-    decoys = pl.read_parquet(HELD / "decoy_bags.parquet")["bag"]
-    without, decoy, exposure, reach = {}, {}, {}, {}
+    exposure, reach, mirrors = {}, {}, {}
     for name in detail:
         frame = cells(pl.read_parquet(rr_dir / f"{name}__class.parquet"), pl.read_parquet(rr_dir / f"{name}__all.parquet"), table)
-        hit = frame.filter(pl.col("bag").is_in(decoys.implode()))
-        without[name] = summarise(frame.filter(~pl.col("bag").is_in(decoys.implode())))
+        mirrors[name] = mirror(rr_dir, name, table)
         if "reach" in public[name]:
             pool = {arm: pl.concat([pl.read_parquet(p) for p in issued_paths(public[name]["reach"], arm)]).join(panel_bags.select("bag", "molecule_id"), on="molecule_id")
                     .select("bag", rr=pl.col(public[name]["reach"]["column"]).cast(pl.Float64)) for arm in ("class", "all")}
             reach[name] = {c: v["rr"] for c, v in summarise(cells(pool["class"], pool["all"], table)).items()}
         if "exposure" in public[name]:
             exposure[name] = by_exposure(frame, public[name]["exposure"], table)
-        decoy[name] = {cell: {"bags": g.height, "rr": float(g["rr"].mean()), "cell_rr": detail[name][cell]["rr"], "cell_lo": detail[name][cell]["lo"], "cell_hi": detail[name][cell]["hi"],
-                              "outside_cell_interval": bool(not detail[name][cell]["lo"] <= g["rr"].mean() <= detail[name][cell]["hi"])}
-                       for (cell,), g in hit.group_by("cell3", maintain_order=True)}
     weak = sorted({c for d in detail.values() for c, v in d.items() if v["ess"] < MIN_ESS or v["clusters"] < MIN_CLUSTERS})
     agreement = {}
     for name, d in detail.items():
@@ -286,7 +282,7 @@ def main() -> None:
         gap = z["rr"] - x["rr"]
         agreement[name] = {"unpaired": x["rr"], "removed": z["rr"], "difference": gap, "z": gap / max(float(np.hypot(x["se"], z["se"])), 1e-9)}
     out = {"systems": {n: {k: public[n].get(k) for k in ("score", "source", "family", "role", "arm", "convention", "confidence")} for n in detail},
-           "detail": detail, "reach": reach, "detail_by_exposure": exposure, "detail_without_decoy_bags": without, "decoy_bags": decoy,
+           "panel": panel.PANEL.name, "detail": detail, "reach": reach, "detail_by_exposure": exposure, "paired_other_instrument": mirrors,
            "cells_that_cannot_support_a_claim": {"rule": f"effective sample size under {MIN_ESS} or fewer than {MIN_CLUSTERS} clusters", "cells": weak},
            "class2_np_agreement": agreement, "variants": {}}
     for class2 in CLASS2_NP:
@@ -305,10 +301,9 @@ def main() -> None:
     for name, v in agreement.items():
         print(name, "class2|np unpaired", round(v["unpaired"], 3), "removed", round(v["removed"], 3), "z", round(v["z"], 1))
     print("cells that cannot support a per-cell claim:", weak)
-    for name, d in decoy.items():
-        flagged = {c: (v["bags"], round(v["rr"], 3), round(v["cell_rr"], 3)) for c, v in d.items() if v["outside_cell_interval"]}
-        if flagged:
-            print("decoy bags outside their cell interval:", name, flagged)
+    for name, arms in mirrors.items():
+        for arm, d in arms.items():
+            print(name, "paired other instrument", arm, {c: (v["bags"], round(v["rr"], 3), round(v["lo"], 3), round(v["hi"], 3)) for c, v in d.items()})
     for key, variant in out["variants"].items():
         for fit in FITS:
             v = variant[fit]

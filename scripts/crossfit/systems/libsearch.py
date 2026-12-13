@@ -12,8 +12,8 @@ from casmi.pipeline.crossfit import ROOT, panel
 from casmi.pipeline.crossfit.entropy import TOL, clean, score_pairs
 
 TRAIN = ROOT / "data/raw/competition/train.parquet"
-STAGED = ROOT / "data/tmp/v13_crossfit_20261212/staged"
-OUT = ROOT / "runs/crossfit/heldout/libsearch"
+STAGED = panel.QUERIES
+OUT = panel.RUNS / "libsearch"
 PROTON = 1.007276
 ELECTRON = 0.000548
 ADDUCT_SHIFT = {"[M+H]+": PROTON, "[M+NH4]+": 18.033823, "[M-H2O+H]+": PROTON - 18.010565, "[M-2H2O+H]+": PROTON - 36.021129,
@@ -165,23 +165,20 @@ def run(library: Library, peaks: dict[int, tuple[np.ndarray, np.ndarray]], t: pl
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--batches", type=int, nargs="+", default=list(range(9)))
+    parser.add_argument("--batches", type=int, nargs="+", default=panel.arm_batches("class"))
     parser.add_argument("--staged", type=Path, default=STAGED)
     parser.add_argument("--tag", default="")
-    parser.add_argument("--arms", nargs="+", default=["served", "class", "all"])
+    parser.add_argument("--arms", nargs="+", choices=list(panel.ARMS), default=list(panel.ARMS))
     parser.add_argument("--hidden", action="store_true")
-    parser.add_argument("--removal", type=Path, default=panel.PANEL / "removal_by_batch.parquet")
     args = parser.parse_args()
     library = Library()
-    removal = pl.read_parquet(args.removal)
-    column = {"served": None, "class": "remove_rows", "all": "remove_rows_all"}
     parts: dict[str, list[pl.DataFrame]] = {arm: [] for arm in args.arms}
     for batch in args.batches:
         t = queries(batch, args.hidden, args.staged)
         peaks = load_peaks(library, t)
         for arm in args.arms:
-            removed = np.zeros(0, np.int64) if column[arm] is None else np.asarray(removal.filter(pl.col("batch") == batch)[column[arm]][0], np.int64)
-            parts[arm].append(run(library, peaks, t, removed).with_columns(batch=pl.lit(batch)))
+            if panel.ARMS[arm] is None or batch in panel.arm_batches(arm):
+                parts[arm].append(run(library, peaks, t, panel.removed(batch, arm)).with_columns(batch=pl.lit(batch)))
         print(batch, len(peaks), flush=True)
     OUT.mkdir(parents=True, exist_ok=True)
     for arm in args.arms:

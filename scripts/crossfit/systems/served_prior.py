@@ -15,10 +15,10 @@ from casmi.pipeline.crossfit import ROOT, panel
 
 OVERLAY = ROOT / "data/kaggle/casmi-overlay-np-last/src"
 ASSETS = ROOT / "data/kaggle/assets/data"
-STAGED = ROOT / "data/tmp/v13_crossfit_20261212/staged"
-OUT = ROOT / "runs/crossfit/heldout/served_prior"
+STAGED = panel.QUERIES
+OUT = panel.RUNS / "served_prior"
 MODES = ("prior", "np-prior", "np-last")
-COLUMN = {"served": None, "class": "remove_molecules", "all": "remove_molecules_all"}
+COLUMN = panel.MOLECULE_ARMS
 
 
 def tree(arm: str, batch: int, removal: pl.DataFrame) -> Path:
@@ -57,8 +57,8 @@ def run(root: Path, batch: int, threads: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--batches", type=int, nargs="+", default=list(range(7)))
-    parser.add_argument("--arms", nargs="+", default=["served", "class", "all"])
+    parser.add_argument("--batches", type=int, nargs="+", default=panel.arm_batches("class"))
+    parser.add_argument("--arms", nargs="+", choices=list(COLUMN), default=list(COLUMN))
     parser.add_argument("--removal", type=Path, default=panel.PANEL / "removal_by_batch.parquet")
     parser.add_argument("--threads", type=int, default=4)
     args = parser.parse_args()
