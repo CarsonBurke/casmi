@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import mmap
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -119,11 +120,24 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
 
 
 class ShardMolecules:
-    def __init__(self, cat: catalogue.Catalogue, store_dir: Path, shard_root: Path):
+    def __init__(self, cat: catalogue.Catalogue, db_row_path: Path, shard_root: Path):
         self.cat = cat
         self.n, self.x = cat.n, cat.x
-        self.db_row = np.load(store_dir / "db_row.npy", mmap_mode="r")
+        self.db_row = np.load(db_row_path, mmap_mode="r")
         self.shard_root = shard_root
+        self._shard_dirs: dict[int, Path] = {}
+        for dirpath, dirnames, _ in os.walk(shard_root, followlinks=True):
+            keep = []
+            for name in dirnames:
+                if name.startswith("shard-") and len(name) == 9 and name[6:].isdigit():
+                    d = Path(dirpath) / name
+                    if (d / "fp_off.npy").is_file():
+                        self._shard_dirs[int(name[6:])] = d
+                else:
+                    keep.append(name)
+            dirnames[:] = keep
+        if not self._shard_dirs:
+            raise FileNotFoundError(f"no shards found under {shard_root}")
         self._shards: dict[int, tuple] = {}
         self._ext_smi = cat.ext["smiles"].to_list() if cat.x else []
         self._ext_fp_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
@@ -134,7 +148,9 @@ class ShardMolecules:
         got = self._shards.get(sid)
         if got is not None:
             return got
-        d = self.shard_root / f"shard-{sid:03d}"
+        d = self._shard_dirs.get(sid)
+        if d is None:
+            raise FileNotFoundError(f"missing shard {sid:03d} under {self.shard_root}")
         fp_off = np.load(d / "fp_off.npy", mmap_mode="r")
         fp_idx = np.load(d / "fp_idx.npy", mmap_mode="r")
         fp_val = np.load(d / "fp_val.npy", mmap_mode="r")
@@ -598,12 +614,21 @@ def _resolve_assets(static_root: Path, bundle: Path):
         if (store_dir / "fp.npy").is_file()
         else _find_unique(roots, lambda p: p.is_file() and p.name == "fp.npy", "fp.npy")
     )
+    db_row_path = (
+        store_dir / "db_row.npy"
+        if (store_dir / "db_row.npy").is_file()
+        else (
+            cat_dir / "db_row.npy"
+            if (cat_dir / "db_row.npy").is_file()
+            else _find_unique(roots, lambda p: p.is_file() and p.name == "db_row.npy", "db_row.npy")
+        )
+    )
     shard_root = _find_unique(
         roots,
         lambda p: p.is_file() and p.name == "casmi-inverse-catalogue.json",
         "casmi-inverse-catalogue.json",
     ).parent
-    return store_dir, cat_dir, fp_path, shard_root
+    return store_dir, cat_dir, fp_path, db_row_path, shard_root
 
 
 def load_bag_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[BagModel, dict, list[str], dict | None]:
@@ -763,9 +788,9 @@ def serve(
     if prior_model is None and prior_json.is_file():
         prior_model = json.loads(prior_json.read_text())
 
-    store_dir, cat_dir, fp_path, shard_root = _resolve_assets(static_root, bundle)
+    store_dir, cat_dir, fp_path, db_row_path, shard_root = _resolve_assets(static_root, bundle)
     cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path)
-    mols = ShardMolecules(cat, store_dir, shard_root)
+    mols = ShardMolecules(cat, db_row_path, shard_root)
     heap = np.load(store_dir / "smiles_heap.npy", mmap_mode="r")
     off = np.load(store_dir / "smiles_off.npy", mmap_mode="r")
     ext_smi = cat.ext["smiles"].to_list() if cat.x else []
