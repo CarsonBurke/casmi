@@ -296,7 +296,7 @@ def run(
     max_fallback_rate = float(serve.get("max_fallback_rate", 0.05))
     commit_smoke_n = int(serve.get("commit_smoke_n", 5))
     shard_timeout_s = float(serve.get("shard_timeout_s", 7200.0))
-    commit_timeout_s = float(serve.get("commit_timeout_s", 300.0))
+    commit_timeout_s = max(float(serve.get("commit_timeout_s", 300.0)), 900.0)
     fallback_smiles = str(serve.get("fallback_smiles", FALLBACK_SMILES))
 
     work_dir.mkdir(parents=True, exist_ok=True)
