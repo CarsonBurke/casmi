@@ -1756,8 +1756,16 @@ def _load_warm_start_state(
             and list(ckpt["core_engine_cols"]) != list(core_engine_cols)
         ):
             skip_prefixes.extend(("tanimoto_consensus.", "consensus_proj.", "wf_eng_norm.", "wf_eng_proj."))
-    skip_tuple = tuple(skip_prefixes)
     dst_state = model.state_dict()
+    for prefix, probe_key in (
+        ("peak_block.", "peak_block.peak_mlp.0.weight"),
+        ("prior_tower.ctx_", "prior_tower.ctx_proj.weight"),
+    ):
+        if probe_key in dst_state:
+            s_t = src_state.get(probe_key)
+            if s_t is None or s_t.shape != dst_state[probe_key].shape:
+                skip_prefixes.append(prefix)
+    skip_tuple = tuple(skip_prefixes)
     n_loaded = 0
     n_skipped = 0
     for name, dst_t in dst_state.items():
