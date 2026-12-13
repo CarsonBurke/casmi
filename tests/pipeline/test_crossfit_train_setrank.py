@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import sys
@@ -699,3 +700,405 @@ def test_train_setrank_end_to_end_v5_peaks_hybrid_mrr_and_warm_start(
 
     with pytest.raises(FileNotFoundError):
         mod._load_warm_start_state(fresh, tmp_path / "missing_fold99.pt")
+
+
+def test_v6_cli_residual_gradient_isolation_warm_start_and_no_refit_e2e(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_train_setrank()
+    ap = mod.build_parser()
+    parsed_def = ap.parse_args(["--panel", "p.parquet", "--schema", "s.json", "--out-dir", "o"])
+    assert parsed_def.spec_asinh_clip == 8.0
+    assert parsed_def.use_substructure_consensus is True
+    assert parsed_def.use_prior_set_context is True
+    assert parsed_def.use_bayesian_fusion is True
+    assert parsed_def.ce_present_weight == 0.50
+
+    parsed_off = ap.parse_args(
+        [
+            "--panel",
+            "p.parquet",
+            "--schema",
+            "s.json",
+            "--out-dir",
+            "o",
+            "--spec-asinh-clip",
+            "6.5",
+            "--no-use-substructure-consensus",
+            "--no-use-prior-set-context",
+            "--no-use-bayesian-fusion",
+        ]
+    )
+    assert parsed_off.spec_asinh_clip == 6.5
+    assert parsed_off.use_substructure_consensus is False
+    assert parsed_off.use_prior_set_context is False
+    assert parsed_off.use_bayesian_fusion is False
+
+    torch.manual_seed(701)
+    rng = np.random.default_rng(701)
+    b, n = 4, 10
+    n_spec, n_prior, n_eng = 5, 4, 2
+    f_max = 3
+    cfg = SetRankConfig(
+        d_model=16,
+        d_embed=4,
+        n_bins=8,
+        n_heads=2,
+        n_formula_layers=1,
+        n_isomer_layers=1,
+        n_slots=2,
+        top_k=8,
+        k_ens=2,
+        d_prior=16,
+        dropout=0.0,
+        prior_dropout=0.0,
+        prior_col_dropout=0.0,
+        use_tanimoto=True,
+        use_substructure_consensus=True,
+        use_prior_set_context=True,
+        use_bayesian_fusion=True,
+        c3_prior_col_idx=1,
+        spec_asinh_clip=8.0,
+        residual_prior=True,
+        loss_mode="hybrid_mrr",
+        lr=1e-2,
+    )
+    x_spec = torch.randn(b, n, n_spec)
+    m_spec = torch.zeros(b, n, n_spec, dtype=torch.bool)
+    x_prior_a = torch.randn(b, n, n_prior)
+    x_prior_a[:, :, 1] = (torch.arange(n).unsqueeze(0).expand(b, n) % 3 == 0).float()
+    m_prior_a = torch.zeros(b, n, n_prior, dtype=torch.bool)
+    x_prior_b = torch.randn(b, n, n_prior) * 4.0 - 2.5
+    x_prior_b[:, :, 1] = (torch.arange(n).unsqueeze(0).expand(b, n) % 2 == 1).float()
+    m_prior_b = torch.zeros(b, n, n_prior, dtype=torch.bool)
+    m_prior_b[0, 2, 0] = True
+
+    valid = torch.ones(b, n, dtype=torch.bool)
+    valid[0, 8:] = False
+    formula_id = torch.randint(0, f_max, (b, n))
+    key_id = torch.arange(n).unsqueeze(0).expand(b, n).clone()
+    is_true = torch.zeros(b, n, dtype=torch.bool)
+    is_true[0, 1] = True
+    is_true[1, 3] = True
+    is_true[2, 5] = True
+    raw_eng = torch.randn(b, n, n_eng)
+    eng_valid = torch.ones(b, n, n_eng, dtype=torch.bool)
+    fp_u8_np, fp_pop_np = _make_fps(rng, b * n)
+    fp_u8 = torch.from_numpy(fp_u8_np.reshape(b, n, -1))
+    fp_pop = torch.from_numpy(fp_pop_np.reshape(b, n))
+
+    spec_pp = FeaturePreprocessor(n_bins=cfg.n_bins).fit(x_spec.reshape(-1, n_spec).numpy())
+    prior_pp = FeaturePreprocessor(n_bins=cfg.n_bins).fit(x_prior_a.reshape(-1, n_prior).numpy())
+    model = FactorizedTabMSetRanker(
+        n_spec=n_spec,
+        n_prior=n_prior,
+        n_engines=n_eng,
+        monotone_prior_idx=(0,),
+        monotone_all_idx=(0,),
+        cfg=cfg,
+        spec_preprocessor=spec_pp,
+        prior_preprocessor=prior_pp,
+    )
+    opt = torch.optim.AdamW(model.parameter_groups(), lr=cfg.lr)
+
+    for _ in range(2):
+        opt.zero_grad(set_to_none=True)
+        out_step = model(
+            x_spec,
+            m_spec,
+            x_prior_a,
+            m_prior_a,
+            valid,
+            formula_id,
+            raw_eng=raw_eng,
+            eng_valid=eng_valid,
+            key_id=key_id,
+            fp_bits=fp_u8,
+            fp_pop=fp_pop,
+            f_max=f_max,
+        )
+        loss_step = mod._compute_step_loss(
+            model, out_step, x_prior_a, m_prior_a, valid, formula_id, key_id, is_true, f_max, cfg, n
+        )
+        assert torch.isfinite(loss_step)
+        loss_step.backward()
+        opt.step()
+
+    assert model.fusion_head is not None
+    model.zero_grad(set_to_none=True)
+    out_a = model(
+        x_spec,
+        m_spec,
+        x_prior_a,
+        m_prior_a,
+        valid,
+        formula_id,
+        raw_eng=raw_eng,
+        eng_valid=eng_valid,
+        key_id=key_id,
+        fp_bits=fp_u8,
+        fp_pop=fp_pop,
+        f_max=f_max,
+    )
+    loss_a = mod._compute_step_loss(
+        model, out_a, x_prior_a, m_prior_a, valid, formula_id, key_id, is_true, f_max, cfg, n
+    )
+    loss_a.backward()
+    grads_a = {name: (None if p.grad is None else p.grad.detach().clone()) for name, p in model.named_parameters()}
+
+    for name, _ in model.fusion_head.named_parameters():
+        full_name = f"fusion_head.{name}"
+        g = grads_a[full_name]
+        assert g is not None and torch.isfinite(g).all(), full_name
+        assert float(g.abs().max().item()) > 0.0, full_name
+    for name, _ in model.null_mlp.named_parameters():
+        full_name = f"null_mlp.{name}"
+        g = grads_a[full_name]
+        assert g is not None and torch.isfinite(g).all(), full_name
+        assert float(g.abs().max().item()) > 0.0, full_name
+    for name, _ in model.null_mlp_spec.named_parameters():
+        full_name = f"null_mlp_spec.{name}"
+        g = grads_a[full_name]
+        assert g is not None and torch.isfinite(g).all(), full_name
+        assert float(g.abs().max().item()) > 0.0, full_name
+
+    model.zero_grad(set_to_none=True)
+    out_b = model(
+        x_spec,
+        m_spec,
+        x_prior_b,
+        m_prior_b,
+        valid,
+        formula_id,
+        raw_eng=raw_eng,
+        eng_valid=eng_valid,
+        key_id=key_id,
+        fp_bits=fp_u8,
+        fp_pop=fp_pop,
+        f_max=f_max,
+    )
+    loss_b = mod._compute_step_loss(
+        model, out_b, x_prior_b, m_prior_b, valid, formula_id, key_id, is_true, f_max, cfg, n
+    )
+    loss_b.backward()
+    grads_b = {name: (None if p.grad is None else p.grad.detach().clone()) for name, p in model.named_parameters()}
+
+    prior_side_prefixes = ("prior_tower.", "fusion_head.", "null_mlp.")
+    n_spec_checked = 0
+    for name, g_a in grads_a.items():
+        if name == "log_prior_aux_scale" or name.startswith(prior_side_prefixes):
+            continue
+        g_b = grads_b[name]
+        assert g_a is not None and g_b is not None, name
+        assert torch.allclose(g_a, g_b, atol=1e-7), name
+        n_spec_checked += 1
+    assert n_spec_checked > 0
+    assert not torch.allclose(grads_a["fusion_head.gate_mlp.2.weight"], grads_b["fusion_head.gate_mlp.2.weight"])
+    assert not torch.allclose(grads_a["prior_tower.out_head.weight"], grads_b["prior_tower.out_head.weight"])
+    assert not torch.allclose(grads_a["null_mlp.2.weight"], grads_b["null_mlp.2.weight"])
+
+    n_bags = 36
+    bag_ids = [2000 + i for i in range(n_bags)]
+    mol_ids = list(range(n_bags))
+    folds_df = pl.DataFrame(
+        {
+            "mol_id": pl.Series(mol_ids, dtype=pl.Int64),
+            "fold": pl.Series([i % 3 for i in range(n_bags)], dtype=pl.Int64),
+            "buffer": pl.Series([0] * n_bags, dtype=pl.UInt8),
+        }
+    )
+    monkeypatch.setattr(folds, "load", lambda: folds_df)
+
+    panel_dir = tmp_path / "panel_v6"
+    panel_path, schema_path, _ = _write_synthetic_panel(
+        panel_dir,
+        stem="panel",
+        bag_ids=bag_ids,
+        mol_ids=mol_ids,
+        seed=709,
+        n_peaks=6,
+        with_ref_peaks=True,
+    )
+    out_dir = tmp_path / "run_v6_no_refit"
+    rc = mod.main(
+        [
+            "--panel",
+            str(panel_path),
+            "--schema",
+            str(schema_path),
+            "--out-dir",
+            str(out_dir),
+            "--device",
+            "cpu",
+            "--no-compile",
+            "--no-refit",
+            "--residual-prior",
+            "--use-bayesian-fusion",
+            "--use-substructure-consensus",
+            "--use-prior-set-context",
+            "--spec-asinh-clip",
+            "8.0",
+            "--use-peaks",
+            "--loss-mode",
+            "hybrid_mrr",
+            "--epochs",
+            "2",
+            "--patience",
+            "0",
+            "--batch-size",
+            "12",
+            "--d-model",
+            "16",
+            "--d-prior",
+            "16",
+            "--d-peak",
+            "8",
+            "--n-peak-heads",
+            "2",
+            "--k-ens",
+            "2",
+            "--top-k",
+            "8",
+            "--seed",
+            "719",
+        ]
+    )
+    assert rc == 0
+
+    for fname in (
+        "oof.parquet",
+        "zp.parquet",
+        "swap.json",
+        "meta.json",
+        "fold0.pt",
+        "fold1.pt",
+        "fold2.pt",
+        "component_trained.npz",
+    ):
+        assert (out_dir / fname).is_file(), fname
+
+    meta = json.loads((out_dir / "meta.json").read_text())
+    expected_c3_idx = meta["prior_cols"].index("is_c3")
+    assert expected_c3_idx >= 0
+    assert meta["config"]["c3_prior_col_idx"] == expected_c3_idx
+    assert meta["config"]["use_bayesian_fusion"] is True
+    assert meta["config"]["use_substructure_consensus"] is True
+    assert meta["config"]["use_prior_set_context"] is True
+    assert meta["config"]["spec_asinh_clip"] == 8.0
+    assert meta["config"]["ce_present_weight"] == 0.50
+    assert meta["config"]["residual_prior"] is True
+    for k in ("0", "1", "2"):
+        assert len(meta["inner_history"][k]) == 2
+
+    oof_df = pl.read_parquet(out_dir / "oof.parquet")
+    zp_df = pl.read_parquet(out_dir / "zp.parquet")
+    assert oof_df.height == n_bags and zp_df.height == n_bags
+    assert np.isfinite(oof_df["rr"].to_numpy()).all()
+    assert np.isfinite(zp_df["rr"].to_numpy()).all()
+    swap = json.loads((out_dir / "swap.json").read_text())
+    assert np.isfinite(swap["zp_swap"]["perm_rr"])
+    assert np.isfinite(swap["zp_swap_ppm"]["perm_rr"])
+
+    ckpt0 = torch.load(out_dir / "fold0.pt", map_location="cpu", weights_only=False)
+    assert ckpt0["cfg"]["c3_prior_col_idx"] == expected_c3_idx
+    st0 = ckpt0["model_state_dict"]
+    assert float(st0["fusion_head.gate_mlp.2.weight"].abs().max().item()) > 0.0
+    assert float(st0["fusion_head.c3_mlp.2.weight"].abs().max().item()) > 0.0
+    assert float(st0["null_mlp.2.weight"].abs().max().item()) > 0.0
+
+    dst_cfg_mismatch = SetRankConfig(
+        d_model=16,
+        d_prior=16,
+        d_peak=8,
+        n_peak_heads=2,
+        k_ens=2,
+        top_k=8,
+        use_peaks=True,
+        n_peak_channels=4,
+        n_ref_peak_channels=4,
+        n_bag_peak_feats=12,
+        use_tanimoto=True,
+        use_substructure_consensus=True,
+        use_prior_set_context=True,
+        use_bayesian_fusion=True,
+        c3_prior_col_idx=expected_c3_idx + 1,
+    )
+    dst_model = FactorizedTabMSetRanker(
+        n_spec=len(meta["spec_cols"]),
+        n_prior=len(meta["prior_cols"]),
+        n_engines=len(meta["core_engine_cols"]),
+        monotone_prior_idx=meta["monotone_prior_idx"],
+        monotone_all_idx=meta["monotone_all_idx"],
+        cfg=dst_cfg_mismatch,
+    )
+    assert dst_model.fusion_head is not None
+    orig_fusion_w = dst_model.fusion_head.gate_mlp[0].weight.clone()
+    n_loaded, n_skipped = mod._load_warm_start_state(
+        dst_model,
+        out_dir / "fold0.pt",
+        spec_cols=meta["spec_cols"],
+        prior_cols=meta["prior_cols"],
+        core_engine_cols=meta["core_engine_cols"],
+    )
+    assert n_loaded > 0 and n_skipped > 0
+    assert torch.equal(dst_model.fusion_head.gate_mlp[0].weight, orig_fusion_w)
+    assert torch.equal(dst_model.isomer_blocks[0].qkv.weight, st0["isomer_blocks.0.qkv.weight"])
+
+    ckpt_sub_off = copy.deepcopy(ckpt0)
+    ckpt_sub_off["cfg"]["use_substructure_consensus"] = False
+    ckpt_sub_off["cfg"]["use_prior_set_context"] = False
+    ckpt_sub_off_path = tmp_path / "fold0_sub_off.pt"
+    torch.save(ckpt_sub_off, ckpt_sub_off_path)
+
+    dst_cfg_v6 = SetRankConfig(
+        d_model=16,
+        d_prior=16,
+        d_peak=8,
+        n_peak_heads=2,
+        k_ens=2,
+        top_k=8,
+        use_peaks=True,
+        n_peak_channels=4,
+        n_ref_peak_channels=4,
+        n_bag_peak_feats=12,
+        use_tanimoto=True,
+        use_substructure_consensus=True,
+        use_prior_set_context=True,
+        use_bayesian_fusion=True,
+        c3_prior_col_idx=expected_c3_idx,
+    )
+    dst_model_v6 = FactorizedTabMSetRanker(
+        n_spec=len(meta["spec_cols"]),
+        n_prior=len(meta["prior_cols"]),
+        n_engines=len(meta["core_engine_cols"]),
+        monotone_prior_idx=meta["monotone_prior_idx"],
+        monotone_all_idx=meta["monotone_all_idx"],
+        cfg=dst_cfg_v6,
+    )
+    assert dst_model_v6.substruct_norm is not None
+    assert dst_model_v6.substruct_proj is not None
+    assert dst_model_v6.prior_tower.ctx_norm is not None
+    assert dst_model_v6.prior_tower.ctx_proj is not None
+    assert dst_model_v6.fusion_head is not None
+    with torch.no_grad():
+        dst_model_v6.substruct_norm.weight.fill_(2.5)
+        dst_model_v6.substruct_proj.weight.fill_(0.25)
+        dst_model_v6.prior_tower.ctx_norm.weight.fill_(3.5)
+        dst_model_v6.prior_tower.ctx_proj.weight.fill_(0.35)
+    orig_sub_norm = dst_model_v6.substruct_norm.weight.clone()
+    orig_sub_proj = dst_model_v6.substruct_proj.weight.clone()
+    orig_ctx_norm = dst_model_v6.prior_tower.ctx_norm.weight.clone()
+    orig_ctx_proj = dst_model_v6.prior_tower.ctx_proj.weight.clone()
+    mod._load_warm_start_state(
+        dst_model_v6,
+        ckpt_sub_off_path,
+        spec_cols=meta["spec_cols"],
+        prior_cols=meta["prior_cols"],
+        core_engine_cols=meta["core_engine_cols"],
+    )
+    assert torch.equal(dst_model_v6.substruct_norm.weight, orig_sub_norm)
+    assert torch.equal(dst_model_v6.substruct_proj.weight, orig_sub_proj)
+    assert torch.equal(dst_model_v6.prior_tower.ctx_norm.weight, orig_ctx_norm)
+    assert torch.equal(dst_model_v6.prior_tower.ctx_proj.weight, orig_ctx_proj)
+    assert torch.equal(dst_model_v6.fusion_head.gate_mlp[0].weight, st0["fusion_head.gate_mlp.0.weight"])

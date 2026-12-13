@@ -22,6 +22,7 @@ from casmi.pipeline.crossfit.setrank import (
     FactorizedTabMSetRanker,
     FeaturePreprocessor,
     SetRankConfig,
+    _query_summary,
     hybrid_mrr_ce_loss,
     key_candidate_loss,
     key_listwise_loss,
@@ -1619,6 +1620,89 @@ def _compute_prior_loss(
     )
 
 
+def _extract_is_c3(
+    x_prior: torch.Tensor,
+    m_prior: torch.Tensor,
+    c3_prior_col_idx: int,
+) -> torch.Tensor | None:
+    if c3_prior_col_idx < 0:
+        return None
+    c3_col = x_prior[..., c3_prior_col_idx].float()
+    c3_ok = ~m_prior[..., c3_prior_col_idx].bool() & torch.isfinite(c3_col)
+    return ((c3_col > 0.5) & c3_ok).float()
+
+
+def _compute_n_formulas(
+    formula_id: torch.Tensor,
+    valid: torch.Tensor,
+    f_max: int,
+) -> torch.Tensor:
+    val_b = valid.bool()
+    fid = formula_id.clamp(0, f_max - 1)
+    f_cnt = torch.zeros((formula_id.shape[0], f_max), device=formula_id.device, dtype=torch.int64)
+    f_cnt.scatter_add_(1, fid, val_b.long())
+    return (f_cnt > 0).sum(dim=1)
+
+
+def _compute_step_loss(
+    model: FactorizedTabMSetRanker,
+    out: Mapping[str, torch.Tensor],
+    x_prior: torch.Tensor,
+    m_prior: torch.Tensor,
+    valid: torch.Tensor,
+    formula_id: torch.Tensor,
+    key_id: torch.Tensor,
+    is_true: torch.Tensor,
+    f_max: int,
+    cfg: SetRankConfig,
+    k_max: int,
+) -> torch.Tensor:
+    loss_zp = _compute_ranking_loss(
+        out["spec_logits"],
+        out["null_logit_spec"],
+        valid,
+        key_id,
+        is_true,
+        cfg,
+        k_max,
+    )
+    if cfg.residual_prior:
+        is_c3 = _extract_is_c3(x_prior, m_prior, cfg.c3_prior_col_idx)
+        res_logits = model.fuse_detached(
+            out["spec_logits"],
+            out["prior_logits"],
+            valid,
+            formula_id,
+            f_max=f_max,
+            is_c3=is_c3,
+        )
+        with torch.autocast(device_type=res_logits.device.type, enabled=False):
+            n_formulas = _compute_n_formulas(formula_id, valid, f_max)
+            sum_res = _query_summary(res_logits, valid, n_formulas)
+            res_null_logit = model.null_mlp(sum_res).squeeze(-1).float()
+        loss_res = _compute_ranking_loss(
+            res_logits,
+            res_null_logit,
+            valid,
+            key_id,
+            is_true,
+            cfg,
+            k_max,
+        )
+        return loss_zp + loss_res
+    loss_joint = _compute_ranking_loss(
+        out["logits"],
+        out["null_logit"],
+        valid,
+        key_id,
+        is_true,
+        cfg,
+        k_max,
+    )
+    loss_prior = _compute_prior_loss(out, valid, key_id, is_true, cfg, k_max)
+    return loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
+
+
 def _load_warm_start_state(
     model: FactorizedTabMSetRanker,
     ckpt_path: Path,
@@ -1653,6 +1737,15 @@ def _load_warm_start_state(
             )
             if src_pk != dst_pk:
                 skip_prefixes.append("peak_block.")
+            if bool(src_cfg.get("use_substructure_consensus", False)) != model.cfg.use_substructure_consensus:
+                skip_prefixes.extend(("substruct_consensus.", "substruct_norm.", "substruct_proj."))
+            if bool(src_cfg.get("use_prior_set_context", False)) != model.cfg.use_prior_set_context:
+                skip_prefixes.extend(("prior_tower.ctx_norm.", "prior_tower.ctx_proj."))
+            if (
+                bool(src_cfg.get("use_bayesian_fusion", False)) != model.cfg.use_bayesian_fusion
+                or int(src_cfg.get("c3_prior_col_idx", -1)) != model.cfg.c3_prior_col_idx
+            ):
+                skip_prefixes.append("fusion_head.")
         if spec_cols is not None and "spec_cols" in ckpt and list(ckpt["spec_cols"]) != list(spec_cols):
             skip_prefixes.append("spec_encoder.")
         if prior_cols is not None and "prior_cols" in ckpt and list(ckpt["prior_cols"]) != list(prior_cols):
@@ -1871,32 +1964,32 @@ def _train_model(
                     ref_peak_cand=ref_pk_m,
                 )
             k_max = int(batch.x_spec.shape[1])
-            loss_joint = _compute_ranking_loss(
-                out["logits"],
-                out["null_logit"],
+            loss = _compute_step_loss(
+                model,
+                out,
+                x_p,
+                m_p,
                 val_m,
+                batch.formula_id,
                 batch.key_id,
                 tr_m,
+                batch.f_max,
                 cfg,
                 k_max,
             )
-            loss_zp = _compute_ranking_loss(
-                out["spec_logits"],
-                out["null_logit_spec"],
-                val_m,
-                batch.key_id,
-                tr_m,
-                cfg,
-                k_max,
-            )
-            loss_prior = _compute_prior_loss(out, val_m, batch.key_id, tr_m, cfg, k_max)
-            loss = loss_joint + cfg.zp_loss_weight * loss_zp + cfg.prior_loss_weight * loss_prior
             if cfg.mono_penalty > 0.0 and len(mono_pen_cols) > 0 and (step % 2 == 0):
                 m_col = int(mono_pen_cols[int(rng.integers(len(mono_pen_cols)))])
                 delta = torch.empty((), device=device, dtype=torch.float32).uniform_(0.25, 1.5)
                 with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                     loss_mono = model.prior_tower.monotonicity_penalty(
-                        x_p, m_p, val_m, out["prior_logits"], m_col, delta
+                        x_p,
+                        m_p,
+                        val_m,
+                        out["prior_logits"],
+                        m_col,
+                        delta,
+                        formula_id=batch.formula_id,
+                        f_max=batch.f_max,
                     )
                 loss = loss + (2.0 * cfg.mono_penalty) * loss_mono
             loss.backward()
@@ -2404,31 +2497,6 @@ def run(args: argparse.Namespace) -> int:
 
     if args.patience < 0:
         raise ValueError(f"patience must be >= 0, got {args.patience}")
-    cfg = SetRankConfig(
-        d_model=args.d_model,
-        d_prior=args.d_prior,
-        k_ens=args.k_ens,
-        top_k=args.top_k,
-        prior_col_dropout=args.prior_col_dropout,
-        mono_penalty=args.mono_penalty,
-        epochs=args.epochs,
-        batch_size=args.batch_size,
-        lr=args.lr,
-        seed=args.seed,
-        use_tanimoto=use_tanimoto,
-        residual_prior=args.residual_prior,
-        use_peaks=use_peaks,
-        n_peak_channels=peaks.n_peak_channels if peaks is not None else 4,
-        n_ref_peak_channels=peaks.n_ref_peak_channels if peaks is not None else 0,
-        n_bag_peak_feats=peaks.n_bag_peak_feats if peaks is not None else 12,
-        d_peak=args.d_peak,
-        n_peak_heads=args.n_peak_heads,
-        loss_mode=args.loss_mode,
-        mrr_loss_weight=args.mrr_loss_weight,
-        ce_present_weight=args.ce_present_weight,
-        ce_absent_weight=args.ce_absent_weight,
-        mrr_tau=args.mrr_tau,
-    )
 
     folds_df = folds.load().sort("mol_id")
     mol_ids = folds_df["mol_id"].to_numpy()
@@ -2477,6 +2545,37 @@ def run(args: argparse.Namespace) -> int:
     )
     if not spec_cols or not prior_cols:
         raise ValueError("both spectral and prior feature blocks must be non-empty")
+    c3_prior_col_idx = prior_cols.index("is_c3") if "is_c3" in prior_cols else -1
+    cfg = SetRankConfig(
+        d_model=args.d_model,
+        d_prior=args.d_prior,
+        k_ens=args.k_ens,
+        top_k=args.top_k,
+        prior_col_dropout=args.prior_col_dropout,
+        mono_penalty=args.mono_penalty,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        lr=args.lr,
+        seed=args.seed,
+        use_tanimoto=use_tanimoto,
+        use_substructure_consensus=args.use_substructure_consensus,
+        use_prior_set_context=args.use_prior_set_context,
+        use_bayesian_fusion=args.use_bayesian_fusion,
+        c3_prior_col_idx=c3_prior_col_idx,
+        spec_asinh_clip=args.spec_asinh_clip,
+        residual_prior=args.residual_prior,
+        use_peaks=use_peaks,
+        n_peak_channels=peaks.n_peak_channels if peaks is not None else 4,
+        n_ref_peak_channels=peaks.n_ref_peak_channels if peaks is not None else 0,
+        n_bag_peak_feats=peaks.n_bag_peak_feats if peaks is not None else 12,
+        d_peak=args.d_peak,
+        n_peak_heads=args.n_peak_heads,
+        loss_mode=args.loss_mode,
+        mrr_loss_weight=args.mrr_loss_weight,
+        ce_present_weight=args.ce_present_weight,
+        ce_absent_weight=args.ce_absent_weight,
+        mrr_tau=args.mrr_tau,
+    )
     spec_idx = [feature_names.index(c) for c in spec_cols]
     prior_idx = [feature_names.index(c) for c in prior_cols]
 
@@ -3006,13 +3105,17 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--fp-dir", type=Path, default=None)
     ap.add_argument("--no-tanimoto", action="store_true")
+    ap.add_argument("--spec-asinh-clip", type=float, default=8.0)
+    ap.add_argument("--use-substructure-consensus", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--use-prior-set-context", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--use-bayesian-fusion", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--use-peaks", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--d-peak", type=int, default=48)
     ap.add_argument("--n-peak-heads", type=int, default=4)
     ap.add_argument("--prune-binary-prior-derived", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--loss-mode", choices=("hybrid_mrr", "ce"), default="hybrid_mrr")
     ap.add_argument("--mrr-loss-weight", type=float, default=1.0)
-    ap.add_argument("--ce-present-weight", type=float, default=0.35)
+    ap.add_argument("--ce-present-weight", type=float, default=0.50)
     ap.add_argument("--ce-absent-weight", type=float, default=1.0)
     ap.add_argument("--mrr-tau", type=float, default=1.0)
     ap.add_argument("--folds", default=None)
