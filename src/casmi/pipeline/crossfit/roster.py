@@ -57,7 +57,7 @@ def build() -> pl.DataFrame:
         "mol_id", np_absent=pl.col("np_scaf") & (pl.col("np_score") >= 1))
     sub = pl.read_parquet(OUT / "inputs/gnps_sublib_audit.parquet").group_by("mol_id").agg(
         gnps_sub=pl.col("sub").unique().sort(),
-        synth=synthetic(pl.col("sub")).all())
+        synth=synthetic(pl.col("sub")).fill_null(False).all())
     corpus = corpus.with_columns(truth_row=pl.Series(truth_row), in_raw_db=names.list.eval(pl.element().is_in(db_keys.implode())).list.any(),
                                  np_member=pl.Series(flags.any(axis=1)))
     corpus = corpus.join(audit, on="mol_id", how="left").join(sub, on="mol_id", how="left")
