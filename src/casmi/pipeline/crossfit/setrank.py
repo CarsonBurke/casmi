@@ -152,6 +152,27 @@ def _quantile_grid(n_bins: int) -> np.ndarray:
     return np.concatenate([low, tail])
 
 
+def _balanced_ple_edges(fin: np.ndarray, n_bins: int, power: float = 0.35) -> np.ndarray:
+    q_grid = _quantile_grid(n_bins)
+    raw = np.quantile(fin, q_grid).astype(np.float64)
+    if int(np.sum(np.diff(raw) > 1e-4)) >= n_bins - 2:
+        return raw.astype(np.float32)
+    uniq, counts = np.unique(fin, return_counts=True)
+    if uniq.size <= n_bins + 1:
+        return np.pad(uniq, (0, n_bins + 1 - uniq.size), mode="edge").astype(np.float32)
+    w = np.power(counts.astype(np.float64), power)
+    cdf = np.cumsum(w)
+    span = float(cdf[-1] - cdf[0])
+    if span <= 1e-12:
+        return raw.astype(np.float32)
+    cdf = (cdf - cdf[0]) / span
+    idx = np.clip(np.searchsorted(cdf, q_grid, side="left"), 0, uniq.size - 1)
+    edges = uniq[idx].astype(np.float64, copy=True)
+    edges[0] = uniq[0]
+    edges[-1] = uniq[-1]
+    return edges.astype(np.float32)
+
+
 class FeaturePreprocessor:
     def __init__(self, n_bins: int = 20) -> None:
         if n_bins < 2:
@@ -173,7 +194,6 @@ class FeaturePreprocessor:
         if arr.shape[0] == 0:
             raise ValueError("x_train must have at least one row")
         n_feat = arr.shape[1]
-        q_grid = _quantile_grid(self.n_bins)
         med = np.zeros(n_feat, dtype=np.float32)
         iqr = np.ones(n_feat, dtype=np.float32)
         edges = np.zeros((n_feat, self.n_bins + 1), dtype=np.float32)
@@ -191,7 +211,7 @@ class FeaturePreprocessor:
             sd = float(np.std(fin))
             raw_scale = max(span, sd)
             iqr[j] = np.float32(max(raw_scale, 1e-3) if raw_scale > 1e-8 else 1.0)
-            edges[j] = np.quantile(fin, q_grid).astype(np.float32)
+            edges[j] = _balanced_ple_edges(fin, self.n_bins)
         self.n_features = n_feat
         self.med = med
         self.iqr = iqr
