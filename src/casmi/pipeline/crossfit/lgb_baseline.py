@@ -348,6 +348,30 @@ def _derangement(m: int, rng: np.random.Generator) -> np.ndarray:
     return p
 
 
+def spectral_derangement(
+    df: pl.DataFrame,
+    schema: FeatureSchema,
+    seed: int = 20261212,
+) -> np.ndarray:
+    if schema.bag_col not in df.columns:
+        raise ValueError(f"missing required column {schema.bag_col!r}")
+    if df.height == 0:
+        return np.zeros(0, dtype=np.int64)
+    bags = df[schema.bag_col].to_numpy()
+    order = np.argsort(bags, kind="stable")
+    sorted_bags = bags[order]
+    starts = np.flatnonzero(np.r_[True, sorted_bags[1:] != sorted_bags[:-1]])
+    ends = np.r_[starts[1:], len(bags)]
+    rng = np.random.default_rng(seed)
+    src = np.arange(df.height, dtype=np.int64)
+    for s, e in zip(starts.tolist(), ends.tolist(), strict=True):
+        m = e - s
+        if m >= 2:
+            idx = order[s:e]
+            src[idx] = idx[_derangement(m, rng)]
+    return src
+
+
 def permute_spectral_raw(
     df: pl.DataFrame,
     schema: FeatureSchema,
@@ -362,18 +386,7 @@ def permute_spectral_raw(
         cols.append(schema.ppm_col)
     if not cols or df.height == 0:
         return df.clone()
-    bags = df[schema.bag_col].to_numpy()
-    order = np.argsort(bags, kind="stable")
-    sorted_bags = bags[order]
-    starts = np.flatnonzero(np.r_[True, sorted_bags[1:] != sorted_bags[:-1]])
-    ends = np.r_[starts[1:], len(bags)]
-    rng = np.random.default_rng(seed)
-    src = np.arange(df.height, dtype=np.int64)
-    for s, e in zip(starts.tolist(), ends.tolist(), strict=True):
-        m = e - s
-        if m >= 2:
-            idx = order[s:e]
-            src[idx] = idx[_derangement(m, rng)]
+    src = spectral_derangement(df, schema, seed=seed)
     gather_idx = pl.Series(src)
     return df.with_columns(pl.col(c).gather(gather_idx).alias(c) for c in cols)
 
