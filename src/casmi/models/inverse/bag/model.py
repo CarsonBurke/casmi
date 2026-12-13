@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.nn.attention.flex_attention import create_block_mask
 
 from casmi.models.inverse.model import CrossHead, Fourier, GraphTower, InverseConfig, fragment_atoms
 from casmi.nn.transformer import TransformerBlock
@@ -39,6 +40,7 @@ class BagConfig:
     ffn_mult: int = 4
     d_embed: int = 512
     dropout: float = 0.1
+    attn_dropout: float | None = None
     n_fourier: int = 64
     n_adducts: int = 22
     multi: bool = True
@@ -78,8 +80,11 @@ class BagEncoder(nn.Module):
         self.adduct = nn.Embedding(cfg.n_adducts + 1, d)
         self.scan_index = nn.Embedding(MAX_SCANS, d)
         self.scan_ce = nn.Linear(4, d)
-        self.layers = nn.ModuleList(TransformerBlock(d, cfg.n_heads, cfg.ffn_mult, cfg.dropout, True, True, True)
-                                    for _ in range(cfg.n_layers))
+        self.attn_dropout = cfg.dropout if cfg.attn_dropout is None else cfg.attn_dropout
+        self.layers = nn.ModuleList(
+            TransformerBlock(d, cfg.n_heads, cfg.ffn_mult, cfg.dropout, True, True, True, self.attn_dropout)
+            for _ in range(cfg.n_layers)
+        )
         self.ln = nn.LayerNorm(d)
         if cfg.pretrain:
             self.mask_token = nn.Parameter(torch.zeros(d))
@@ -111,7 +116,20 @@ class BagEncoder(nn.Module):
         R = v["rows"].shape[0]
         x = x.view(R, -1, x.shape[-1])
         seg = (v["tok_unit"] if self.multi else v["tok_scan"]).view(R, -1)
-        allowed = (seg[:, :, None] == seg[:, None, :])[:, None]
+        L = x.shape[1]
+        use_flex = (
+            x.is_cuda
+            and L >= 128
+            and (not self.training or self.attn_dropout == 0.0)
+            and torch.compiler.is_compiling()
+            and torch.cuda.get_device_capability(x.device)[0] >= 8
+        )
+        if use_flex:
+            def _same_seg(b, h, q_idx, kv_idx):
+                return seg[b, q_idx] == seg[b, kv_idx]
+            allowed = create_block_mask(_same_seg, B=R, H=None, Q_LEN=L, KV_LEN=L, device=x.device, BLOCK_SIZE=64)
+        else:
+            allowed = (seg[:, :, None] == seg[:, None, :])[:, None]
         for layer in self.layers:
             x = layer(x, allowed)
         return self.ln(x).flatten(0, 1)

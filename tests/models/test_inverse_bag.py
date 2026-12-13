@@ -367,3 +367,48 @@ def test_fill_molecules_skips_fp_rejected_in_graph_packing():
     v = sh.views(buf)
     ok, _ = fill_molecules(v, _FakeMols(), np.arange(4, dtype=np.int64), np.arange(4, dtype=np.int64))
     assert ok.tolist() == [True, True, False, False]
+
+
+def test_hard_isomer_mining_ranks_tanimoto_and_excludes_self():
+    from casmi.models.inverse.bag.hard import _mine_group, _popcounts
+
+    q_fp = np.zeros((1, 32), np.uint64)
+    q_fp[0, 0] = np.uint64(0b1111)
+    c_fps = np.zeros((5, 32), np.uint64)
+    c_fps[0, 0] = np.uint64(0b1111)
+    c_fps[1, 0] = np.uint64(0b1111)
+    c_fps[2, 0] = np.uint64(0b1110)
+    c_fps[3, 0] = np.uint64(0b1000)
+    c_fps[4, 0] = np.uint64(0b1100)
+    c_rows = np.array([10, 11, 12, 13, 14], np.int64)
+    out = np.full((1, 4), -1, np.int64)
+    _mine_group(q_fp, _popcounts(q_fp), np.array([10], np.int64), np.array([11], np.int64),
+                c_fps, _popcounts(c_fps), c_rows, out, 4)
+    assert out[0].tolist() == [12, 14, 13, -1]
+
+
+def test_hard_arm_config_and_decoupled_cross_loss():
+    from casmi.models.inverse.bag.train import arm_config
+
+    cfg = arm_config("hard", 0)
+    assert cfg.recipe.hard == 8 and cfg.recipe.same == 4 and cfg.recipe.other == 3
+    assert cfg.recipe.cands == 16
+    assert cfg.model.attn_dropout == 0.0
+    assert cfg.cross_only_weight == 0.25 and cfg.cross_unweighted is True and cfg.inbatch_weight == 0.25
+
+
+def test_hard_sampler_unbiased_logw_and_lib_reservation():
+    from casmi.models.inverse.bag.data import Fit, Sampler
+    from casmi.models.inverse.bag.train import arm_config
+
+    cfg = arm_config("hard", 0)
+    fit = Fit(0)
+    s = Sampler(fit, cfg.recipe, cfg.shape(), 0)
+    rng = np.random.default_rng(11)
+    for i in range(100):
+        _, mass = s.view(i, rng)
+        ids, logw = s.candidates(i, mass, rng)
+        live = ids[ids >= 0]
+        assert len(np.unique(live)) == len(live)
+        assert np.all(np.isfinite(logw))
+        assert (logw >= 0).all()
