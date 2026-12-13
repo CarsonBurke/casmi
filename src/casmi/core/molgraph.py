@@ -5,16 +5,7 @@ import torch
 from numba import njit
 
 from casmi.core.cache import FingerprintCache
-from casmi.models.forward.data import (
-    MAX_SPD,
-    N_BOND_CODES,
-    NO_BOND,
-    SPD_GLOBAL_IN,
-    SPD_GLOBAL_OUT,
-    SPD_MASKED,
-    SPD_SELF,
-)
-from casmi.core.graph_records import (  # noqa: F401  (re-exported: the record layout and its cache)
+from casmi.core.graph_records import (  # noqa: F401
     BONDS_PER_TOKEN,
     EMPTY,
     HEADER,
@@ -25,6 +16,15 @@ from casmi.core.graph_records import (  # noqa: F401  (re-exported: the record l
     record_from_drawn,
 )
 from casmi.core.molstore import N_ATOM_FEAT, N_BOND_FEAT
+
+MAX_SPD = 16
+SPD_GLOBAL_OUT = MAX_SPD + 2
+SPD_GLOBAL_IN = MAX_SPD + 3
+SPD_SELF = MAX_SPD + 4
+SPD_MASKED = MAX_SPD + 5
+N_SPD_CODES = MAX_SPD + 5
+N_BOND_CODES = 6
+NO_BOND = N_BOND_CODES - 1
 
 
 class GraphStore:

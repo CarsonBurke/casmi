@@ -237,7 +237,16 @@ def match_peaks(item_mz, item_valid, base, order, peaks, tol_ppm, tol_abs):
     return p_out[:n], i_out[:n], d_out[:n]
 
 
-MAX_SPD = 16
+from casmi.core.molgraph import (
+    MAX_SPD,
+    N_BOND_CODES,
+    N_SPD_CODES,
+    NO_BOND,
+    SPD_GLOBAL_IN,
+    SPD_GLOBAL_OUT,
+    SPD_MASKED,
+    SPD_SELF,
+)
 
 
 @njit(cache=True)
@@ -280,15 +289,6 @@ def shortest_paths(n, bonds, out):
 class MoleculeSource:
     store: MolStore
     index: int
-
-
-SPD_GLOBAL_OUT = MAX_SPD + 2
-SPD_GLOBAL_IN = MAX_SPD + 3
-SPD_SELF = MAX_SPD + 4
-SPD_MASKED = MAX_SPD + 5
-N_SPD_CODES = MAX_SPD + 5
-N_BOND_CODES = 6
-NO_BOND = N_BOND_CODES - 1
 @njit(cache=True)
 def item_table_v10(
     formula_mass,

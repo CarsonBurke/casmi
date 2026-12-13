@@ -31,7 +31,7 @@ COMMIT = 1 << 17
 
 def caches(stores: Iterable[str] = STORES) -> dict[str, CSRCache]:
     from casmi.core.graph_records import graph_cache as molgraph_cache
-    from casmi.models.inverse.fingerprint import fp_cache
+    from casmi.core.structure.fingerprint import fp_cache
     from casmi.core.molstore import mol_cache
     from casmi.core.structure.graph import graph_cache as drawn_cache
 
@@ -77,12 +77,11 @@ def _stored(cols: dict[str, np.ndarray], row: int) -> tuple[np.ndarray, np.ndarr
 
 
 def _make(smiles: Sequence[str], need: np.ndarray, drawn_rows: np.ndarray | None = None, drawn_root: str | None = None,
-          full: bool = False, catalogue: tuple[np.ndarray, int] | None = None) -> dict[str, Columns]:
+          full: bool = False) -> dict[str, Columns]:
     RDLogger.DisableLog("rdApp.*")
     rows = np.full(len(smiles), -1, np.int64) if drawn_rows is None else drawn_rows
-    cat, copied = (np.full(len(smiles), -1, np.int64), 0) if catalogue is None else catalogue
     cols = _drawn_columns(drawn_root, int(rows.max())) if len(rows) and rows.max() >= 0 else None
-    made = [bits & ~copied if c >= 0 else bits for bits, c in zip(need.tolist(), cat.tolist(), strict=True)]
+    made = need.tolist()
     drawn_new = [bool(b & GRAPH) and r < 0 for b, r in zip(made, rows.tolist(), strict=True)]
     parse = [bool(b & BIT["fp"]) or d for b, d in zip(made, drawn_new, strict=True)]
     mols = [Chem.MolFromSmiles(s) for s, p in zip(smiles, parse, strict=True) if p]
@@ -117,12 +116,6 @@ def _make(smiles: Sequence[str], need: np.ndarray, drawn_rows: np.ndarray | None
                            {"off": np.array([len(r) for r in graph_recs], np.int64)})
     if BIT["molstore"] & np.bitwise_or.reduce(need, initial=0):
         out["molstore"] = record_columns(mol_recs) if full else record_columns(mol_recs, mol_hs, STORED_GROUPS)
-    if (cat >= 0).any():
-        from casmi.models.inverse import catalogue as kaggle
-
-        for name in ("fp", "molgraph"):
-            if name in out and copied & BIT[name]:
-                out[name] = kaggle.interleave(name, cat[need & BIT[name] > 0], *out[name])
     return out
 
 
@@ -202,11 +195,10 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
             drawn_rows = None
             if drawn is not None and len(todo) and (need & DERIVED).any():
                 drawn_rows = _rows(pl.Series("smiles", todo, dtype=pl.String), drawn.found(pl.Series(todo, dtype=pl.String)))
-            cat = _catalogue(targets, todo)
             workers, chunk = plan(len(todo), workers, chunk, held)
             root = None if drawn is None else str(drawn.root)
             tasks = [(todo[i:i + chunk], need[i:i + chunk], None if drawn_rows is None else drawn_rows[i:i + chunk],
-                      root, full, None if cat is None else (cat[0][i:i + chunk], cat[1])) for i in range(0, len(todo), chunk)]
+                      root, full) for i in range(0, len(todo), chunk)]
             for task, r in zip(tasks, _imap_tasks(_task, tasks, workers, "featurise", pool=held), strict=True):
                 part, bits = task[0], task[1].tolist()
                 for n, (values, lengths) in r.items():
@@ -217,16 +209,6 @@ def ensure(smiles, stores: Sequence[str] | dict[str, CSRCache] = STORES, workers
         found |= {n: cs[n].found(want) for n in lacking}
     return {name: _rows(names, f, missing_ok=name == "drawn" and not drawn_written and not write_drawn)
             for name, f in found.items()}
-
-
-def _catalogue(targets: dict[str, CSRCache], todo: list[str]) -> tuple[np.ndarray, int] | None:
-    source = os.environ.get("CASMI_INVERSE_CATALOGUE")
-    if not source or not todo:
-        return None
-    from casmi.models.inverse import catalogue
-
-    bits = sum(BIT[n] for n in ("fp", "molgraph") if n in targets and targets[n].root.name in catalogue.KINDS)
-    return (catalogue.rows_of(Path(source), todo), bits) if bits else None
 
 
 def store_rows(cache: CSRCache, name: str, smiles, workers: int, chunk: int | None, commit_rows: int) -> np.ndarray:
@@ -243,7 +225,7 @@ def records(smiles: Sequence[str], drawn: CSRCache | None = None, workers: int =
     smiles = list(smiles)
     rows = ensure(pl.Series("smiles", smiles, dtype=pl.String), {"drawn": drawn}, workers)["drawn"]
     tasks = [(smiles[i:i + chunk], np.full(len(smiles[i:i + chunk]), BIT["molstore"], np.uint8), rows[i:i + chunk],
-              str(drawn.root), True, None) for i in range(0, len(smiles), chunk)]
+              str(drawn.root), True) for i in range(0, len(smiles), chunk)]
     for r in _imap_tasks(_task, tasks, plan(len(smiles), workers, chunk)[0], "featurise"):
         yield r["molstore"]
 

@@ -147,37 +147,6 @@ def test_derived_records_come_from_the_drawn_store_without_a_parse(tmp_path, mon
     _holds_references(stores, rows, asked)
 
 
-def test_make_mixes_stored_graphs_catalogue_records_and_parses(tmp_path, monkeypatch):
-    from casmi.models.inverse import catalogue
-
-    stores = _stores(tmp_path, True)
-    smiles = CASES[:20]
-    featurise.ensure(smiles[:10], {"drawn": stores["drawn"]}, workers=1)
-    drawn_rows = featurise._rows(pl.Series(smiles), stores["drawn"].found(pl.Series(smiles)))
-    assert (drawn_rows[:10] >= 0).all() and (drawn_rows[10:] < 0).all()
-    copied = featurise.BIT["fp"] | featurise.BIT["molgraph"]
-    cat = np.full(len(smiles), -1, np.int64)
-    cat[[3, 12]] = (0, 1)
-    need = np.full(len(smiles), featurise.DERIVED | featurise.BIT["fp"], np.uint8)
-    need[10:] |= featurise.BIT["drawn"]
-    interleaved = {}
-
-    def interleave(name, rows, values, lengths):
-        interleaved[name] = rows
-        return values, lengths
-
-    monkeypatch.setattr(catalogue, "interleave", interleave)
-    parsed = []
-    real = featurise.Chem.MolFromSmiles
-    monkeypatch.setattr(featurise.Chem, "MolFromSmiles", lambda s: parsed.append(s) or real(s))
-    out = featurise._make(smiles, need, drawn_rows, str(stores["drawn"].root), catalogue=(cat, copied))
-    made_here = [s for i, s in enumerate(smiles) if cat[i] < 0]
-    assert parsed == [s for i, s in enumerate(smiles) if cat[i] < 0 or i >= 10]
-    np.testing.assert_array_equal(interleaved["fp"], cat)
-    for name, want in (("fp", made_here), ("molgraph", made_here), ("molstore", smiles), ("drawn", smiles[10:])):
-        _same(out[name], _reference(name, want), name)
-
-
 def test_each_stores_own_rows_is_ensure_of_it(tmp_path):
     stores = _stores(tmp_path, False)
     for name in ("fp", "molgraph", "molstore"):
