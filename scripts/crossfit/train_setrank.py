@@ -1530,9 +1530,11 @@ def run(args: argparse.Namespace) -> int:
             inner_enums, _ = _fit_enums(inner_train_mask)
             in_xs, in_xp = _get_features(inner_enums)
             in_train_bags = np.flatnonzero(inner_train_mask)
-            in_train_rows = inner_train_mask[bag_idx]
-            in_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xs[in_train_rows])
-            in_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xp[in_train_rows])
+            in_train_idx = np.flatnonzero(inner_train_mask[bag_idx])
+            if len(in_train_idx) > 400_000:
+                in_train_idx = in_train_idx[:: max(1, len(in_train_idx) // 400_000)]
+            in_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xs[in_train_idx])
+            in_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(in_xp[in_train_idx])
 
             in_train_batches = _build_bucketed_batches(
                 in_train_bags, starts, ends, in_xs, in_xp, formula_id, key_id, is_true, raw_eng,
@@ -1594,9 +1596,11 @@ def run(args: argparse.Namespace) -> int:
         fold_enums_map[k] = outer_enums
         out_xs, out_xp = _get_features(outer_enums)
         out_train_bags = np.flatnonzero(outer_train_mask)
-        out_train_rows = outer_train_mask[bag_idx]
-        out_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xs[out_train_rows])
-        out_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xp[out_train_rows])
+        out_train_idx = np.flatnonzero(outer_train_mask[bag_idx])
+        if len(out_train_idx) > 400_000:
+            out_train_idx = out_train_idx[:: max(1, len(out_train_idx) // 400_000)]
+        out_spec_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xs[out_train_idx])
+        out_prior_prep = FeaturePreprocessor(n_bins=cfg.n_bins).fit(out_xp[out_train_idx])
 
         out_train_batches = _build_bucketed_batches(
             out_train_bags, starts, ends, out_xs, out_xp, formula_id, key_id, is_true, raw_eng,
