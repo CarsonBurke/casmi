@@ -76,7 +76,7 @@ def require_canary(system: str, arm: str, rr: pl.DataFrame, table: pl.DataFrame 
 
 
 CELLS = ("class1|np", "class1|other", "class2|np", "class2|other", "class3|np", "class3|other")
-CLASS2_NP = ("unpaired", "removed", "pooled")
+CLASS2_NP = ("split", "unpaired", "removed", "pooled")
 CLASS3_NP = ("measured", "zero", "as_class3_other")
 FITS = {"A": ("fitA",), "B": ("fitA", "fitB"), "own": ("own",)}
 SLACK = 0.01
@@ -111,11 +111,18 @@ def summarise(frame: pl.DataFrame, draws: int = 2000) -> dict:
     return out
 
 
+def layout(class2: str) -> tuple[str, ...]:
+    if class2 != "split":
+        return CELLS
+    return tuple(c for cell in CELLS for c in (("class2|np|unpaired", "class2|np|removed") if cell == "class2|np" else (cell,)))
+
+
 def vector(detail: dict, class2: str, class3: str) -> list[float]:
-    value = {c: detail[c]["rr"] for c in CELLS if c in detail}
-    value["class2|np"] = detail[f"class2|np|{class2}"]["rr"]
+    value = {c: v["rr"] for c, v in detail.items()}
+    if class2 != "split":
+        value["class2|np"] = detail[f"class2|np|{class2}"]["rr"]
     value["class3|np"] = {"measured": detail["class3|np"]["rr"], "zero": 0.0, "as_class3_other": detail["class3|other"]["rr"]}[class3]
-    return [value[c] for c in CELLS]
+    return [value[c] for c in layout(class2)]
 
 
 def simplex_fit(a: np.ndarray, y: np.ndarray, weight: float = 1e3) -> np.ndarray:
@@ -133,27 +140,30 @@ def admissible(a: np.ndarray, y: np.ndarray, target: np.ndarray, slack: float) -
     return min(ends), max(ends)
 
 
-def predict(matrix: dict[str, list[float]], public: dict[str, dict], roles: tuple[str, ...]) -> dict:
+def predict(matrix: dict[str, list[float]], public: dict[str, dict], roles: tuple[str, ...], names: tuple[str, ...] = CELLS) -> dict:
     fit = [n for n in matrix if public[n]["role"] in roles] if roles != ("own",) else [n for n in matrix if public[n].get("own")]
     held = [n for n in matrix if n not in fit]
     if len(fit) < 2:
         return {"fit": fit, "skipped": "fewer than two fitted systems present"}
     a, y = np.array([matrix[n] for n in fit]), np.array([public[n]["score"] for n in fit])
     w = simplex_fit(a, y)
-    out = {"fit": fit, "weights": dict(zip(CELLS, w.round(4).tolist(), strict=True)), "singular_values": np.linalg.svd(a, compute_uv=False).round(4).tolist(),
+    out = {"fit": fit, "weights": dict(zip(names, w.round(4).tolist(), strict=True)), "singular_values": np.linalg.svd(a, compute_uv=False).round(4).tolist(),
            "fit_residual": {n: float(a[i] @ w - y[i]) for i, n in enumerate(fit)},
-           "weight_range": {c: [round(v, 3) for v in admissible(a, y, np.eye(len(CELLS))[j], SLACK)] for j, c in enumerate(CELLS)}, "held": {}}
+           "weight_range": {c: [round(v, 3) for v in admissible(a, y, np.eye(len(names))[j], SLACK)] for j, c in enumerate(names)}, "held": {}}
     for n in held:
         row = np.array(matrix[n])
         lo, hi = admissible(a, y, row, SLACK)
         point = float(row @ w)
         out["held"][n] = {"public": public[n]["score"], "family": public[n]["family"], "predicted": point, "range": [lo, hi], "residual": point - public[n]["score"],
-                          "within_noise": bool(lo - NOISE <= public[n]["score"] <= hi + NOISE), "point_within_noise": bool(abs(point - public[n]["score"]) <= NOISE)}
+                          "within_noise": bool(lo - NOISE <= public[n]["score"] <= hi + NOISE), "point_within_noise": bool(abs(point - public[n]["score"]) <= NOISE),
+                          "width": hi - lo, "decisive": bool(hi - lo <= 2 * NOISE)}
     families = {public[n]["family"] for n in fit}
     cross = {n: v for n, v in out["held"].items() if v["family"] not in families}
     out["cross_family"] = {"systems": sorted(cross), "families": sorted({v["family"] for v in cross.values()}),
                            "pass": int(sum(v["within_noise"] for v in cross.values())), "of": len(cross),
-                           "point_pass": int(sum(v["point_within_noise"] for v in cross.values()))}
+                           "point_pass": int(sum(v["point_within_noise"] for v in cross.values())),
+                           "decisive": int(sum(v["decisive"] for v in cross.values())),
+                           "decisive_pass": int(sum(v["decisive"] and v["within_noise"] for v in cross.values()))}
     if "release510" in out["held"] and roles == ("fitA",):
         discount = public["release510"]["score"] / out["held"]["release510"]["predicted"]
         out["learned_discount"] = {"fitted_on": "release510", "factor": discount, "held": {
@@ -239,17 +249,18 @@ def main() -> None:
     for class2 in CLASS2_NP:
         for class3 in CLASS3_NP:
             matrix = {n: vector(d, class2, class3) for n, d in detail.items()}
-            out["variants"][f"class2np={class2},class3np={class3}"] = {name: predict(matrix, public, roles) for name, roles in FITS.items()} | {
+            out["variants"][f"class2np={class2},class3np={class3}"] = {name: predict(matrix, public, roles, layout(class2)) for name, roles in FITS.items()} | {
                 "leave_one_out": leave_one_out(matrix, public)}
     (HELD / "heldout.json").write_text(json.dumps(out, indent=1))
     for name, d in detail.items():
-        print(name, public[name]["score"], {c: round(v["rr"], 3) for c, v in d.items()})
+        print(name, public[name]["score"], {c: round(v["rr"], 3) for c, v in d.items() if not c.endswith("|public")})
     for key, variant in out["variants"].items():
         for fit in FITS:
             v = variant[fit]
-            if "held" in v:
-                print(key, fit, v["weights"], {n: (round(h["predicted"], 3), [round(x, 3) for x in h["range"]], h["public"]) for n, h in v["held"].items()}, v["cross_family"])
-
+            if v.get("held"):
+                print(key, fit, v["weights"], v["cross_family"])
+                for n, h in v["held"].items():
+                    print("  ", n, h["family"], "public", h["public"], "predicted", round(h["predicted"], 3), [round(x, 3) for x in h["range"]], "within noise", h["within_noise"], "point", h["point_within_noise"], "decisive", h["decisive"])
 
 if __name__ == "__main__":
     main()
