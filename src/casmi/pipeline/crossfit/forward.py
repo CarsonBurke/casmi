@@ -10,9 +10,10 @@ import polars as pl
 from casmi.core.metric import expected_rr
 from casmi.core.spectra import SpectrumStore
 from casmi.models.e2s.isomers import IsomerStore
-from casmi.pipeline.crossfit import ROOT, component, entropy, folds, lists, panel, roster
+from casmi.pipeline.crossfit import OUT, ROOT, component, entropy, folds, lists, panel, roster
 
-LISTS = panel.PANEL / "forward_lists.parquet"
+FORWARD = OUT / "forward_20261212"
+LISTS = FORWARD / "lists.parquet"
 NEIGHBOURS = 10
 SCOPES = ("window", "formula", "neighbours")
 BETAS = (0.0, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 16.0)
@@ -243,7 +244,7 @@ def main() -> None:
     oracle = oracle_scores(frame, table)
     runs = {"random": random_scores(frame), "oracle": oracle, "oracle_permuted": permuted_scores(oracle)}
     out = {name: judge_forward(nothing, s, table=table, draws=args.draws) for name, s in runs.items()}
-    (panel.PANEL / "forward_controls.json").write_text(json.dumps(out, indent=1))
+    (FORWARD / "controls.json").write_text(json.dumps(out, indent=1))
     for name, res in out.items():
         for row in res["cells"]:
             if row["scope"] in SCOPES and row["bags"] >= 150:
