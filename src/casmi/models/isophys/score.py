@@ -298,20 +298,154 @@ def evaluate_fold_neighbours_and_swapguard(
     return report
 
 
+def evaluate_forward_panel_s2(
+    ckpt_path: Path,
+    lists_path: Path,
+    *,
+    held: int = 0,
+    use_bilateral: bool = True,
+    out_parquet: Path | None = None,
+) -> dict:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = load_isophys_checkpoint(ckpt_path, device, use_ema=True)
+    fold = load_s2_fold(held, balance="uniform")
+    spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
+    if tuple(spectra.adducts.names) != model.cfg.adducts:
+        raise ValueError("Checkpoint adducts do not match SpectrumStore adducts.txt")
+    resolver = SmilesRecordResolver(heavy_3cut=True)
+
+    rt = roster.load().sort("bag")
+    rt = rt.with_columns(roster.cell(rt))
+    rt_fold = rt.filter(pl.col("fold") == int(held)).select(["bag", "cell", "cluster", "mass"])
+    fold_bags_set = set(rt_fold["bag"].to_list())
+    cell_by_bag = dict(zip(rt_fold["bag"].to_list(), rt_fold["cell"].to_list(), strict=True))
+    cluster_by_bag = dict(zip(rt_fold["bag"].to_list(), rt_fold["cluster"].to_list(), strict=True))
+    mass_by_bag = dict(zip(rt_fold["bag"].to_list(), rt_fold["mass"].to_list(), strict=True))
+
+    df = (
+        pl.scan_parquet(lists_path)
+        .filter(pl.col("neighbour") & pl.col("bag").is_in(list(fold_bags_set)))
+        .select(["bag", "row", "is_truth", "smiles"])
+        .collect()
+    )
+
+    bags_order: list[int] = []
+    bag_scans: list[np.ndarray] = []
+    cand_recs: list[list[MolRecord]] = []
+    cand_rows: list[np.ndarray] = []
+    cand_truth: list[np.ndarray] = []
+
+    for (bag_id,), part in df.group_by(["bag"], maintain_order=True):
+        b = int(bag_id)
+        sids = fold.bag_scans[b]
+        if len(sids) == 0:
+            continue
+        smis = part["smiles"].to_list()
+        recs = resolver.resolve(smis)
+        bags_order.append(b)
+        bag_scans.append(sids)
+        cand_recs.append(recs)
+        cand_rows.append(part["row"].to_numpy())
+        cand_truth.append(part["is_truth"].to_numpy().astype(bool))
+
+    real_res = score_bags_candidates(model, spectra, bag_scans, cand_recs, device, use_bilateral=use_bilateral)
+
+    if len(bags_order) >= 2:
+        mode_mass = [
+            (1 if int(spectra.adducts.charge[int(spectra.adduct_id[int(bag_scans[i][0])])]) > 0 else 0, float(mass_by_bag[b]))
+            for i, b in enumerate(bags_order)
+        ]
+        order_mass = sorted(range(len(bags_order)), key=lambda i: mode_mass[i])
+        swap_scans: list[np.ndarray] = [bag_scans[0]] * len(bags_order)
+        for pos_i in range(len(order_mass)):
+            i = int(order_mass[pos_i])
+            j = int(order_mass[pos_i ^ 1 if (pos_i ^ 1) < len(order_mass) else pos_i - 1])
+            swap_scans[i] = bag_scans[j]
+        swap_res = score_bags_candidates(model, spectra, swap_scans, cand_recs, device, use_bilateral=use_bilateral)
+    else:
+        swap_res = real_res
+
+    if out_parquet is not None:
+        out_parquet.parent.mkdir(parents=True, exist_ok=True)
+        out_df = pl.DataFrame(
+            {
+                "bag": np.concatenate([np.full(len(cand_rows[i]), bags_order[i], dtype=np.uint32) for i in range(len(bags_order))]),
+                "row": np.concatenate(cand_rows),
+                "is_truth": np.concatenate(cand_truth),
+                "ll_gen": np.concatenate([real_res[i]["ll_gen"] for i in range(len(bags_order))]),
+                "ll_obs": np.concatenate([real_res[i]["ll_obs"] for i in range(len(bags_order))]),
+                "ll_miss": np.concatenate([real_res[i]["ll_miss"] for i in range(len(bags_order))]),
+                "r_bilat": np.concatenate([real_res[i]["r_bilat"] for i in range(len(bags_order))]),
+                "score": np.concatenate([real_res[i]["score"] for i in range(len(bags_order))]),
+                "swap_score": np.concatenate([swap_res[i]["score"] for i in range(len(bags_order))]),
+                "swap_r_bilat": np.concatenate([swap_res[i]["r_bilat"] for i in range(len(bags_order))]),
+            }
+        )
+        out_df.write_parquet(out_parquet)
+
+    all_cells = sorted({cell_by_bag[b] for b in bags_order})
+    report: dict = {"checkpoint": str(ckpt_path), "lists": str(lists_path), "held": held, "use_bilateral": use_bilateral, "cells": {}}
+    for key in ("ll_gen", "r_bilat", "score"):
+        per_cell: dict = {}
+        for cell in all_cells:
+            idxs = [i for i, b in enumerate(bags_order) if cell_by_bag[b] == cell and bool(cand_truth[i].any()) and len(cand_truth[i]) >= 2]
+            if not idxs:
+                continue
+            rrs, top1s, perm_rrs, cl = [], [], [], []
+            for i in idxs:
+                t_mask = cand_truth[i]
+                sc = real_res[i][key]
+                t_sc = float(sc[t_mask].max())
+                other = sc[~t_mask]
+                better = int((other > t_sc).sum())
+                tied = int((other == t_sc).sum())
+                rrs.append(float(expected_rr(np.array([better]), np.array([tied]))[0]))
+                top1s.append(1.0 if (better == 0 and tied == 0) else 0.0)
+
+                sw = swap_res[i][key]
+                sw_t = float(sw[t_mask].max())
+                sw_o = sw[~t_mask]
+                sb = int((sw_o > sw_t).sum())
+                st_ = int((sw_o == sw_t).sum())
+                perm_rrs.append(float(expected_rr(np.array([sb]), np.array([st_]))[0]))
+                cl.append(int(cluster_by_bag[bags_order[i]]))
+            cl_arr = np.asarray(cl, dtype=np.int64)
+            per_cell[cell] = {
+                "bags": len(idxs),
+                "clusters": int(len(np.unique(cl_arr))),
+                "rr": _cluster_bootstrap(np.asarray(rrs), cl_arr),
+                "top1": _cluster_bootstrap(np.asarray(top1s), cl_arr),
+                "swap_perm_rr": _cluster_bootstrap(np.asarray(perm_rrs), cl_arr),
+            }
+        report["cells"][key] = per_cell
+    return report
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--ckpt", type=Path, required=True)
     p.add_argument("--held", type=int, default=0)
     p.add_argument("--max-per-cell", type=int, default=200)
+    p.add_argument("--panel-lists", type=Path, default=None)
+    p.add_argument("--out-parquet", type=Path, default=None)
     p.add_argument("--no-bilateral", action="store_true")
     p.add_argument("--out", type=Path, default=None)
     args = p.parse_args()
-    rep = evaluate_fold_neighbours_and_swapguard(
-        args.ckpt,
-        held=args.held,
-        max_per_cell=args.max_per_cell,
-        use_bilateral=not args.no_bilateral,
-    )
+    if args.panel_lists is not None:
+        rep = evaluate_forward_panel_s2(
+            args.ckpt,
+            args.panel_lists,
+            held=args.held,
+            use_bilateral=not args.no_bilateral,
+            out_parquet=args.out_parquet,
+        )
+    else:
+        rep = evaluate_fold_neighbours_and_swapguard(
+            args.ckpt,
+            held=args.held,
+            max_per_cell=args.max_per_cell,
+            use_bilateral=not args.no_bilateral,
+        )
     text = json.dumps(rep, indent=2) + "\n"
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
