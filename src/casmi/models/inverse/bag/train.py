@@ -141,7 +141,7 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         logits = model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long()).float()
         cross = torch.zeros(U * C + 1, device=mol.device).index_copy(0, v["pair_mol"].long(), logits)[: U * C].view(U, C)
     if cfg.objective == "inbatch":
-        ret = model.scale() * (u["emb"] @ mol[: U * C].float().T)
+        ret = model.scale() * (u["emb"] @ mol[: U * C].T).float()
         target = torch.arange(U, device=mol.device) * C
         key = _key(v["words"][: U * C])
         twin = (key[None] == key[target][:, None]) & (torch.arange(U * C, device=mol.device)[None] != target[:, None])
