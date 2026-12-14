@@ -112,7 +112,8 @@ def fit_gate_on_fit_folds(
     top1_cls = df_cls.filter(pl.col("rank") == 0)
     top1_all = df_all.filter(pl.col("rank") == 0)
 
-    c1_fit = fit_bags.filter(pl.col("class") == 1).join(top1_cls, on="molecule_id", how="inner")
+    c1_all_fit = fit_bags.filter(pl.col("class") == 1)
+    c1_fit = c1_all_fit.join(top1_cls, on="molecule_id", how="inner")
     c23_fit = fit_bags.join(top1_all, on="molecule_id", how="inner")
 
     x_rows: list[np.ndarray] = []
@@ -123,10 +124,18 @@ def fit_gate_on_fit_folds(
     c1_neg = c1_fit.filter((pl.col("key") != pl.col("truth")) & (pl.col("s1") >= 0.45))
     all_neg = c23_fit.filter(pl.col("s1") >= 0.45)
 
-    n_pos = max(c1_pos.height, 1)
-    n_neg = max(c1_neg.height + all_neg.height, 1)
-    w_pos = target_c1_prior / n_pos
-    w_neg = (1.0 - target_c1_prior) / n_neg
+    n_c1_tot = max(c1_all_fit.height, 1)
+    n_all_tot = max(fit_bags.height, 1)
+    r_tp = c1_pos.height / n_c1_tot
+    r_c1_fp = c1_neg.height / n_c1_tot
+    r_nonc1_fp = all_neg.height / n_all_tot
+    mass_pos = target_c1_prior * r_tp
+    mass_neg_c1 = target_c1_prior * r_c1_fp
+    mass_neg_nonc1 = (1.0 - target_c1_prior) * r_nonc1_fp
+    mass_tot = max(mass_pos + mass_neg_c1 + mass_neg_nonc1, 1e-12)
+    w_pos = (mass_pos / mass_tot) / max(c1_pos.height, 1)
+    w_neg_c1 = (mass_neg_c1 / mass_tot) / max(c1_neg.height, 1)
+    w_neg_nonc1 = (mass_neg_nonc1 / mass_tot) / max(all_neg.height, 1)
 
     for row in c1_pos.iter_rows(named=True):
         x_rows.append(c1_gate.hit_features(row))
@@ -135,11 +144,11 @@ def fit_gate_on_fit_folds(
     for row in c1_neg.iter_rows(named=True):
         x_rows.append(c1_gate.hit_features(row))
         y_rows.append(0.0)
-        w_rows.append(w_neg * (2.0 if row["tims"] else 1.0))
+        w_rows.append(w_neg_c1 * (2.0 if row["tims"] else 1.0))
     for row in all_neg.iter_rows(named=True):
         x_rows.append(c1_gate.hit_features(row))
         y_rows.append(0.0)
-        w_rows.append(w_neg * (2.0 if row["tims"] else 1.0))
+        w_rows.append(w_neg_nonc1 * (2.0 if row["tims"] else 1.0))
 
     x_arr = np.vstack(x_rows)
     y_arr = np.array(y_rows, dtype=np.float64)
@@ -233,8 +242,8 @@ def main() -> None:
     ap.add_argument("--target-c1-prior", type=float, default=0.17)
     ap.add_argument("--l2", type=float, default=2.0)
     ap.add_argument("--neural-temp", type=float, default=1.0)
-    ap.add_argument("--absent-floor", type=float, default=0.50)
-    ap.add_argument("--fusion-mode", choices=("mixture", "bayes_odds"), default="bayes_odds")
+    ap.add_argument("--absent-floor", type=float, default=0.15)
+    ap.add_argument("--fusion-mode", choices=("mixture", "bayes_odds"), default="mixture")
     args = ap.parse_args()
 
     df_cls, df_all = extract_panel_features(args.out, force=args.force)
