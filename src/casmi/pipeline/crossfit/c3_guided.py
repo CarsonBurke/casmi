@@ -15,6 +15,7 @@ import torch.nn.functional as F
 from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator, rdMolDescriptors
 
+from casmi.core.cache import random_access
 from casmi.core.chem import ELEMENTS, formula_vector, hill, metric_key, parse_formula
 from casmi.models.generate import couple as gen_couple
 from casmi.models.generate import cuts as gen_cuts
@@ -112,6 +113,8 @@ class Coco9216Index:
         self.forms = np.load(forms_p).astype(np.int16)
         self.words = np.load(words_p, mmap_mode="r")
         self.m2 = np.load(m2_p, mmap_mode="r")
+        random_access(self.words)
+        random_access(self.m2)
         self._gpu_m2_norm: torch.Tensor | None = None
         self._gpu_device: torch.device | None = None
 

@@ -13,6 +13,7 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi.core.cache import random_access
 from casmi.core.chem import metric_key, parse_adduct
 from casmi.core.metric import MAX_RANK
 from casmi.core.runtime import deadline_exceeded, rss_stats_mb
@@ -222,7 +223,11 @@ def _load_smiles_lookup(store_dir: Path, cat: catalogue.Catalogue):
         heap_p, off_p = store_dir / "smiles_heap.npy", store_dir / "smiles_off.npy"
         if not (heap_p.is_file() and off_p.is_file()):
             raise FileNotFoundError(f"missing smiles_heap.npy / smiles_off.npy in {store_dir}")
-        store_smi = (np.load(heap_p, mmap_mode="r"), np.load(off_p, mmap_mode="r"))
+        heap_mm = np.load(heap_p, mmap_mode="r")
+        off_mm = np.load(off_p, mmap_mode="r")
+        random_access(heap_mm)
+        random_access(off_mm)
+        store_smi = (heap_mm, off_mm)
     ext_smi = cat.ext["smiles"].to_list() if cat.x else []
     return store_smi, ext_smi
 

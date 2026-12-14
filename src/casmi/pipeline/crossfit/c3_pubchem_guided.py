@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
+from casmi.core.cache import random_access
 from casmi.core.chem import formula_vector
 from casmi.models.e2s.isomers import formula_keys
 from casmi.pipeline.crossfit import ROOT, analog_bridge, analog_edits
@@ -224,6 +225,8 @@ class PubChemFormulaIndex:
         self.ik14 = np.asarray(np.load(self.path / "ik14.npy", mmap_mode="r"))
         self.flags = np.asarray(np.load(self.path / "flags.npy", mmap_mode="r"))
         self.np_likeness = np.asarray(np.load(self.path / "np_likeness.npy", mmap_mode="r"))
+        for arr in (self.fp, self.smiles_heap, self.smiles_off, self.ik14, self.flags, self.np_likeness):
+            random_access(arr)
 
     def lookup_groups(self, vectors: np.ndarray) -> np.ndarray:
         vecs = np.asarray(vectors, dtype=np.int16).reshape(-1, 16)

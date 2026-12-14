@@ -392,6 +392,7 @@ class MolStore:
         self._groups = STORED_GROUPS if self.computed else GROUPS
         self._mapped = arrays
         for name, array in arrays.items():
+            random_access(array)
             setattr(self, name, np.asarray(array))
         self._random = False
         self._checked = not self.computed
@@ -428,6 +429,9 @@ class MolStore:
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
+        for array in self._mapped.values():
+            random_access(array)
+        self._random = False
         self._process_state(shared=True)
 
     def read_ahead(self, mols: np.ndarray, threads: int | None = None, compute: bool = True) -> None:
