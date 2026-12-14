@@ -4039,17 +4039,23 @@ def predict_dataframe(
                 mid = mol_ids[i]
                 gh = c1_hits_map.get(mid)
                 if gh:
-                    c3_c1_s1[mid] = (
-                        max(
-                            (
-                                max(float(h["s1"]), float(h.get("s_noprec", 0.0)), float(h.get("modcos_nl", 0.0)))
-                                for h in gh[:c1_top_lib]
-                            ),
+                    if cfg.use_c1_gate and assets.c1_gate_model is not None:
+                        c3_c1_s1[mid] = max(
+                            (float(assets.c1_gate_model.predict_prob(h)) for h in gh[:c1_top_lib]),
                             default=0.0,
                         )
-                        if c1_is_v3
-                        else float(gh[0]["s1"])
-                    )
+                    else:
+                        c3_c1_s1[mid] = (
+                            max(
+                                (
+                                    max(float(h["s1"]), float(h.get("s_noprec", 0.0)), float(h.get("modcos_nl", 0.0)))
+                                    for h in gh[:c1_top_lib]
+                                ),
+                                default=0.0,
+                            )
+                            if c1_is_v3
+                            else float(gh[0]["s1"])
+                        )
                 else:
                     c3_c1_s1[mid] = 0.0
                 smis_i = cand_smis[i]
