@@ -71,6 +71,12 @@ PORTFOLIO_PRESETS: dict[
         ("lib", "lib", "blind", "blind"),
         (True, False, True, False),
     ),
+    "blind_fp": (
+        ("blind_t085", "blind_t100", "blind_t105"),
+        (0.85, 1.00, 1.05),
+        ("blind", "blind", "blind"),
+        (True, False, True),
+    ),
     "blind": (
         ("blind_t100", "blind_t115"),
         (1.00, 1.15),
@@ -109,11 +115,11 @@ def resolve_portfolio_preset(
             return "v2"
         if has_lib:
             return "fp_balanced" if has_fp else "lib_only"
-        return "blind"
+        return "blind_fp" if has_fp else "blind"
     if preset in ("v1", "v2") and not has_db:
         if has_lib:
             return "fp_balanced" if has_fp else "lib_only"
-        return "blind"
+        return "blind_fp" if has_fp else "blind"
     return preset
 
 
@@ -1244,7 +1250,12 @@ class WriterCandidateProvider:
             if raw_preset == "auto"
             else bool(db_seeds)
         )
-        has_fp_eff = bool(self.model.config.fp_cond) and query_fp_probs is not None
+        eff_fp = query_fp_probs
+        if eff_fp is not None and bool(self.model.config.fp_cond):
+            fp_last = int(eff_fp.shape[-1]) if hasattr(eff_fp, "shape") and len(eff_fp.shape) >= 1 else -1
+            if fp_last != int(self.model.config.fp_bits):
+                eff_fp = None
+        has_fp_eff = bool(self.model.config.fp_cond) and eff_fp is not None
         eff_preset = resolve_portfolio_preset(
             raw_preset,
             context_slots=self.model.config.context,
@@ -1265,7 +1276,7 @@ class WriterCandidateProvider:
             formulas=formulas,
             spectral_analogs=list(spectral_analogs) if spectral_analogs else [],
             db_seeds=list(db_seeds) if db_seeds else [],
-            query_fp_probs=query_fp_probs,
+            query_fp_probs=eff_fp,
             exclude_keys=set(exclude_keys) if exclude_keys else set(),
             preset=eff_preset,
             draws_per_slice=eff_draws,
