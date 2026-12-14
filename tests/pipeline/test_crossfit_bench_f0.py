@@ -1,22 +1,30 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pytest
+import torch
 
-from casmi.pipeline.crossfit import ROOT, panel
+from casmi.core.chem import ELECTRON, PROTON, metric_key
+from casmi.pipeline.crossfit import ROOT, bench_f0, catalogue, lb_calibrate, panel, perturb, scorer
+from casmi.pipeline.crossfit.inference import InferenceAssets
+from casmi.pipeline.crossfit.pipeline_cfg import PIPELINE_CONFIG_NAME, PipelineConfig
 
 
-def _load_c3():
-    spec = importlib.util.spec_from_file_location("stage_c3_bench_f0", ROOT / "scripts/crossfit/stage_c3_bench_f0.py")
+def _load_script(name: str, rel_path: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
+    assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
 def test_tanimoto_row_exact_values():
-    mod = _load_c3()
+    mod = _load_script("stage_c3_bench_f0", "scripts/crossfit/stage_c3_bench_f0.py")
     bits = np.zeros((3, 4), dtype=np.uint64)
     bits[0, 0] = np.uint64(0b1111)
     bits[1, 0] = np.uint64(0b1100)
@@ -43,3 +51,513 @@ def test_c3_bench_staged_masks_zero_self_leak_and_signed_skeleton():
         assert row["key"] in row["remove_db_ik14s_tan85"]
         assert row["max_surv_tan85"] < 0.85 + 1e-6
         assert row["max_surv_tan65"] < 0.65 + 1e-6
+
+
+def test_paired_np_tims_gap_and_c3_sensitivity():
+    sens = lb_calibrate.c3_sensitivity_scores(0.70, 0.20)
+    assert sens["w00"] == pytest.approx(0.70)
+    assert sens["w20"] == pytest.approx(0.60)
+    assert sens["w30"] == pytest.approx(0.55)
+    sens_nan = lb_calibrate.c3_sensitivity_scores(0.70, float("nan"))
+    assert sens_nan["w00"] == pytest.approx(0.70)
+
+    rows = []
+    rr_rows = []
+    bag = 0
+    for i in range(12):
+        rows.append({
+            "bag": bag,
+            "mol_id": i,
+            "cluster": i,
+            "fold": 0,
+            "class": 1,
+            "kind": "np",
+            "tims": True,
+            "population": None,
+            "ppm": 1.0,
+        })
+        rr_rows.append({"bag": bag, "rr": 0.20})
+        bag += 1
+        for _ in range(2):
+            rows.append({
+                "bag": bag,
+                "mol_id": i,
+                "cluster": i,
+                "fold": 0,
+                "class": 1,
+                "kind": "np",
+                "tims": False,
+                "population": panel.PAIRED_OTHER,
+                "ppm": 1.0,
+            })
+            rr_rows.append({"bag": bag, "rr": 0.50})
+            bag += 1
+    rows.append({
+        "bag": bag,
+        "mol_id": 99,
+        "cluster": 99,
+        "fold": 0,
+        "class": 1,
+        "kind": "np",
+        "tims": True,
+        "population": None,
+        "ppm": 50.0,
+    })
+    rr_rows.append({"bag": bag, "rr": 1.0})
+    ann = pl.DataFrame(rows)
+    rr_all = pl.DataFrame(rr_rows)
+    res_bad = lb_calibrate.paired_np_tims_gap(ann, rr_all, fold=0, draws=200)
+    assert res_bad["pairs"] == 12
+    assert res_bad["gap"] == pytest.approx(-0.30)
+    assert res_bad["tims_synth_bias"] is True
+
+    rr_good = rr_all.with_columns(pl.when(pl.col("rr") < 0.3).then(0.65).otherwise(pl.col("rr")).alias("rr"))
+    res_good = lb_calibrate.paired_np_tims_gap(ann, rr_good, fold=0, draws=200)
+    assert res_good["gap"] == pytest.approx(0.15)
+    assert res_good["tims_synth_bias"] is False
+
+
+def test_bench_f0_judges_and_slice_edge_cases(tmp_path: Path):
+    c2_dir = tmp_path / "c2"
+    c2_dir.mkdir()
+    bags_c2 = pl.DataFrame(
+        [
+            {"bag": 0, "mol_id": 10, "molecule_id": "m0", "key": "K0", "cluster": 0, "fold": 0, "domain": "orbitrap", "source": "s", "lit_bin": "le10", "literature": 2.0, "truth_row": 0, "ppm": 1.0},
+            {"bag": 1, "mol_id": 11, "molecule_id": "m1", "key": "K1", "cluster": 1, "fold": 0, "domain": "qtof", "source": "s", "lit_bin": "11_100", "literature": 50.0, "truth_row": 1, "ppm": 3.5},
+            {"bag": 2, "mol_id": 12, "molecule_id": "m2", "key": "K2", "cluster": 2, "fold": 0, "domain": "orbitrap", "source": "s", "lit_bin": "101_1000", "literature": 300.0, "truth_row": 2, "ppm": 8.0},
+            {"bag": 3, "mol_id": 13, "molecule_id": "m3", "key": "K3", "cluster": 3, "fold": 0, "domain": "qtof", "source": "s", "lit_bin": "gt1000", "literature": 5000.0, "truth_row": 3, "ppm": 25.0},
+        ]
+    )
+    bags_c2.write_parquet(c2_dir / "bags.parquet")
+    pl.DataFrame(
+        [
+            {"molecule_id": "m0", "adduct": "[M+H]+", "ionization_mode": "positive", "precursor_mz": 200.0},
+            {"molecule_id": "m0", "adduct": "[M-H]-", "ionization_mode": "negative", "precursor_mz": 198.0},
+            {"molecule_id": "m1", "adduct": "[M-H]-", "ionization_mode": "-", "precursor_mz": 300.0},
+            {"molecule_id": "m1", "adduct": None, "ionization_mode": None, "precursor_mz": float("nan")},
+            {"molecule_id": "m2", "adduct": "[M+Na]+", "ionization_mode": "positive", "precursor_mz": 500.0},
+            {"molecule_id": "m3", "adduct": None, "ionization_mode": None, "precursor_mz": None},
+        ]
+    ).write_parquet(c2_dir / "test.parquet")
+
+    iss_c2 = pl.DataFrame(
+        [
+            {"molecule_id": "m0", "rank": 0, "key": "K0"},
+            {"molecule_id": "m1", "rank": 0, "key": "WRONG"},
+            {"molecule_id": "m1", "rank": 1, "key": "K1"},
+            {"molecule_id": "m2", "rank": 0, "key": "WRONG"},
+            {"molecule_id": "m3", "rank": 0, "key": "K3"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    res_c2 = bench_f0.judge_c2_np_bench(iss_c2, bench_dir=c2_dir, draws=100)
+    assert res_c2["overall"]["rr"] == pytest.approx((1.0 + 0.5 + 0.0 + 1.0) / 4.0)
+    assert res_c2["top1"] == pytest.approx(0.5)
+    assert res_c2["hit25"] == pytest.approx(0.75)
+    assert res_c2["by_domain"]["orbitrap"]["rr"] == pytest.approx(0.5)
+    assert res_c2["by_domain"]["qtof"]["rr"] == pytest.approx(0.75)
+    assert "unknown" in res_c2["slices"]["mass_bin"]
+    assert ">10ppm" in res_c2["slices"]["ppm_bin"]
+    assert res_c2["slices"]["polarity"]["multi_pol"]["bags"] == 1
+    assert res_c2["slices"]["polarity"]["single_pol"]["bags"] == 2
+    assert res_c2["slices"]["polarity"]["unknown"]["bags"] == 1
+    assert res_c2["slices"]["adduct"]["[M+H]+"]["bags"] == 1
+
+    tie_iss = pl.DataFrame(
+        [{"molecule_id": "m0", "rank": 0, "key": "K0"}]
+        + [{"molecule_id": "m0", "rank": 0, "key": f"D{i}"} for i in range(24)],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    tie_rr, _ = bench_f0._judge_against_bags(tie_iss, bags_c2.head(1))
+    assert tie_rr["top1"][0] == pytest.approx(1.0 / 25.0)
+    assert tie_rr["top5"][0] == pytest.approx(5.0 / 25.0)
+    assert tie_rr["hit25"][0] == pytest.approx(1.0)
+
+    with pytest.raises(ValueError, match="null rank"):
+        bench_f0._judge_against_bags(
+            pl.DataFrame({"molecule_id": ["m0"], "rank": [None], "key": ["K0"]}, schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String}),
+            bags_c2.head(1),
+        )
+    with pytest.raises(ValueError, match="null molecule_id"):
+        bench_f0._judge_against_bags(
+            pl.DataFrame({"molecule_id": [None], "rank": [0], "key": ["K0"]}, schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String}),
+            bags_c2.head(1),
+        )
+
+    c3_dir = tmp_path / "c3"
+    c3_dir.mkdir()
+    pl.DataFrame(
+        [
+            {
+                "bag": 0,
+                "mol_id": 100,
+                "molecule_id": "c3_0",
+                "key": "TRUTH0_MK",
+                "cluster": 0,
+                "fold": 0,
+                "remove_ik14s_tan85": ["TRUTH0_RAW", "LIB_DECOY"],
+                "remove_db_ik14s_tan85": ["TRUTH0_RAW", "LIB_DECOY", "DB_DECOY_RAW"],
+            },
+            {
+                "bag": 1,
+                "mol_id": 101,
+                "molecule_id": "c3_1",
+                "key": "TRUTH1",
+                "cluster": 1,
+                "fold": 0,
+                "remove_ik14s_tan85": ["TRUTH1"],
+                "remove_db_ik14s_tan85": ["TRUTH1"],
+            },
+        ]
+    ).write_parquet(c3_dir / "c3b_timstof_f0_masks.parquet")
+    alias_map = {
+        "TRUTH0_RAW": {"TRUTH0_MK"},
+        "DB_DECOY_RAW": {"DB_DECOY_MK"},
+    }
+
+    iss_c3_clean = pl.DataFrame(
+        [
+            {"molecule_id": "c3_0", "rank": 0, "key": "TRUTH0_MK"},
+            {"molecule_id": "c3_1", "rank": 0, "key": "OTHER"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    res_c3_clean = bench_f0.judge_c3_bench(iss_c3_clean, "c3b_tan85", bench_dir=c3_dir, ik14_to_mk=alias_map, draws=100)
+    assert res_c3_clean["overall"]["rr"] == pytest.approx(0.5)
+    assert res_c3_clean["lib_mask_hits"] == 0
+    assert res_c3_clean["db_mask_hits"] == 0
+    assert res_c3_clean["flags"] == []
+
+    iss_c3_lib_only = pl.DataFrame(
+        [
+            {"molecule_id": "c3_0", "rank": 0, "key": "LIB_DECOY"},
+            {"molecule_id": "c3_1", "rank": 0, "key": "TRUTH1"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    res_c3_lib = bench_f0.judge_c3_bench(iss_c3_lib_only, "c3b_tan85", bench_dir=c3_dir, ik14_to_mk=alias_map, draws=100)
+    assert res_c3_lib["lib_mask_hits"] == 1
+    assert res_c3_lib["db_mask_hits"] == 0
+    assert res_c3_lib["masked_decoy_hits"] == 1
+
+    iss_c3_leak = pl.DataFrame(
+        [
+            {"molecule_id": "c3_0", "rank": 0, "key": "LIB_DECOY"},
+            {"molecule_id": "c3_0", "rank": 1, "key": "DB_DECOY_MK"},
+            {"molecule_id": "c3_1", "rank": 0, "key": "TRUTH1"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    res_c3_leak = bench_f0.judge_c3_bench(iss_c3_leak, "c3b_tan85", bench_dir=c3_dir, ik14_to_mk=alias_map, draws=100)
+    assert res_c3_leak["lib_mask_hits"] == 1
+    assert res_c3_leak["db_mask_hits"] == 1
+    assert res_c3_leak["masked_decoy_hits"] == 2
+    assert "C3_LIB_MASK_HIT=1" in res_c3_leak["flags"]
+    assert "C3_DB_MASK_HIT=1" in res_c3_leak["flags"]
+
+    sb = _load_script("scoreboard_mod", "scripts/crossfit/scoreboard.py")
+    ext_dir = tmp_path / "ext"
+    ext_dir.mkdir()
+    pl.DataFrame(
+        [
+            {"bag": 0, "mol_id": 20, "molecule_id": "e0", "key": "EK0", "cluster": 0, "fold": 0, "domain": "orbitrap", "source": "s", "truth_row": 0, "ppm": 1.0},
+            {"bag": 1, "mol_id": 21, "molecule_id": "e1", "key": "EK1", "cluster": 1, "fold": 0, "domain": "qtof", "source": "s", "truth_row": 1, "ppm": 1.0},
+        ]
+    ).write_parquet(ext_dir / "bags.parquet")
+    ext_iss_p = tmp_path / "ext_iss.parquet"
+    pl.DataFrame(
+        [
+            {"molecule_id": "e0", "rank": 0, "key": "MISS"},
+            {"molecule_id": "e1", "rank": 0, "key": "MISS"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    ).write_parquet(ext_iss_p)
+    b_out = sb.evaluate_supplementary_benches(
+        {},
+        {"sysA": ext_iss_p},
+        [],
+        panel_ref_by_name={"sysA": 0.55},
+        ext_bench_dir=ext_dir,
+        draws=50,
+    )
+    assert "EXT_PRIOR_COLLAPSE" in b_out["ext_bench_f0"][0]["flags"]
+    b_low = sb.evaluate_supplementary_benches(
+        {},
+        {"sysA": ext_iss_p},
+        [],
+        panel_ref_by_name={"sysA": 0.20},
+        ext_bench_dir=ext_dir,
+        draws=50,
+    )
+    assert "EXT_LOW_RR" in b_low["ext_bench_f0"][0]["flags"]
+
+
+def _build_synthetic_bundle_and_static(tmp_path: Path) -> tuple[Path, Path, PipelineConfig]:
+    static = tmp_path / "static"
+    store = static / "casmi-isomers-index"
+    cat = static / "crossfit/catalogue"
+    store.mkdir(parents=True)
+    cat.mkdir(parents=True)
+    smis = ["CCO", "COC", "CCCO", "CC(C)O"]
+    masses = np.array([46.041865, 60.057515], dtype=np.float64)
+    group_off = np.array([0, 2, 4], dtype=np.int64)
+    rng = np.random.default_rng(7)
+    fps = rng.integers(0, np.iinfo(np.uint64).max, size=(len(smis), 32), dtype=np.uint64)
+    np.save(store / "fp.npy", fps)
+    np.save(store / "ident.npy", np.arange(len(smis), dtype=np.uint64))
+    np.save(store / "group_off.npy", group_off)
+    np.save(store / "group_mass.npy", masses)
+    np.save(store / "group_formula.npy", np.ones((2, 16), dtype=np.int16))
+    raw = [s.encode("utf-8") for s in smis]
+    offs = np.cumsum([0, *(len(x) for x in raw)], dtype=np.int64)
+    np.save(store / "smiles_heap.npy", np.frombuffer(b"".join(raw), dtype=np.uint8))
+    np.save(store / "smiles_off.npy", offs)
+    (store / "meta.json").write_text(json.dumps({"build": "syn-perturb", "rows": len(smis)}), encoding="utf-8")
+    np.save(cat / "prior.npy", np.zeros((len(smis), len(catalogue.PRIOR)), dtype=np.float16))
+    np.save(cat / "ext_fp.npy", np.zeros((0, 32), dtype=np.uint64))
+    np.save(cat / "ext_formula.npy", np.zeros((0, 16), dtype=np.int16))
+    np.save(cat / "ext_mass.npy", np.zeros((0,), dtype=np.float64))
+    np.save(cat / "ext_ok.npy", np.zeros((0,), dtype=bool))
+    pl.DataFrame(
+        {"metric_key": [], "ik14": [], "smiles": [], "formula": [], "charge": [], "primary_source": []},
+        schema={"metric_key": pl.String, "ik14": pl.String, "smiles": pl.String, "formula": pl.String, "charge": pl.Int64, "primary_source": pl.String},
+    ).write_parquet(cat / "ext.parquet")
+    (cat / "manifest.json").write_text(
+        json.dumps({"store_build": "syn-perturb", "store_rows": len(smis), "extension_rows": 0, "prior": list(catalogue.PRIOR)}),
+        encoding="utf-8",
+    )
+
+    bundle = tmp_path / "bundle"
+    (bundle / "artifacts").mkdir(parents=True)
+    torch.manual_seed(11)
+    s_cfg = scorer.Config(width=32, layers=1, heads=2, embed=16, candidate_width=32, frequencies=8, dropout=0.0)
+    model = scorer.Scorer(s_cfg)
+    prior = scorer.Prior(len(catalogue.PRIOR))
+    torch.save(
+        {
+            "config": model.describe(),
+            "model": model.state_dict(),
+            "prior": prior.state_dict(),
+            "adduct_vocab": {"[M+H]+": 6, "[M-H]-": 19},
+            "prior_names": list(catalogue.PRIOR),
+        },
+        bundle / "artifacts/scorer.pt",
+    )
+    cfg = PipelineConfig(stage1_kind="crossfit", max_scans=4, max_peaks=64, chunk_size=2)
+    cfg.save(bundle / "artifacts" / PIPELINE_CONFIG_NAME)
+    return bundle, static, cfg
+
+
+def test_perturb_transforms_and_suite_end_to_end(tmp_path: Path):
+    pmz_pos = 46.041865 + PROTON
+    pmz_neg = 60.057515 - PROTON
+    df = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q0",
+                "precursor_mz": pmz_pos,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [29.01, 45.03],
+                "ms2_normalized_intensities": [0.4, 1.0],
+                "collision_energy_ev": "20;40 eV",
+                "instrument_type": "timsTOF",
+            },
+            {
+                "molecule_id": "Q1",
+                "precursor_mz": pmz_neg,
+                "adduct": "[M-H]-",
+                "ionization_mode": "negative",
+                "ms2_mzs": [41.02, 59.05],
+                "ms2_normalized_intensities": [0.5, 1.0],
+                "collision_energy_ev": "30 eV",
+                "instrument_type": "Orbitrap",
+            },
+        ]
+    )
+
+    sh_ms1 = perturb.apply_ppm_shift(df, 4.0, shift_ms2=False)
+    assert sh_ms1["precursor_mz"][0] == pytest.approx(pmz_pos * (1.0 + 4e-6))
+    assert sh_ms1["ms2_mzs"][0].to_list() == pytest.approx([29.01, 45.03])
+
+    sh_both = perturb.apply_ppm_shift(df, 4.0, shift_ms2=True)
+    assert sh_both["ms2_mzs"][0].to_list() == pytest.approx([29.01 * (1.0 + 4e-6), 45.03 * (1.0 + 4e-6)])
+
+    sh_e = perturb.apply_pos_electron_shift(df, 1.0)
+    assert sh_e["precursor_mz"][0] == pytest.approx(pmz_pos + ELECTRON)
+    assert sh_e["ms2_mzs"][0].to_list() == pytest.approx([29.01 + ELECTRON, 45.03 + ELECTRON])
+    assert sh_e["precursor_mz"][1] == pytest.approx(pmz_neg)
+    assert sh_e["ms2_mzs"][1].to_list() == pytest.approx([41.02, 59.05])
+
+    noisy = perturb.inject_tims_noise_floor(df, seed=123, n_noise=20, max_intensity=0.004)
+    assert len(noisy["ms2_mzs"][0]) == 22
+    assert np.all(np.diff(noisy["ms2_mzs"][0].to_numpy()) >= 0.0)
+    noisy_again = perturb.inject_tims_noise_floor(df, seed=123, n_noise=20, max_intensity=0.004)
+    assert noisy["ms2_mzs"][0].to_list() == noisy_again["ms2_mzs"][0].to_list()
+
+    no_ce = perturb.drop_collision_energy(df)
+    assert no_ce["collision_energy_ev"].null_count() == 2
+
+    wt_ok = perturb.project_wall_time(1.0, 100, target_queries=5000, budget_minutes=180.0)
+    assert wt_ok["projected_5k_minutes"] == pytest.approx(50.0 / 60.0, abs=0.02)
+    assert wt_ok["timeout_risk"] is False
+    wt_bad = perturb.project_wall_time(300.0, 100, target_queries=5000, budget_minutes=180.0)
+    assert wt_bad["timeout_risk"] is True
+
+    bundle, static, cfg = _build_synthetic_bundle_and_static(tmp_path)
+    assets = InferenceAssets.load(bundle, static, cfg, device_name="cpu", strict=True)
+    bags_df = pl.DataFrame(
+        [
+            {"bag": 0, "molecule_id": "Q0", "key": metric_key("CCO"), "cluster": 0},
+            {"bag": 1, "molecule_id": "Q1", "key": metric_key("CCCO"), "cluster": 1},
+        ]
+    )
+    out = perturb.run_perturbation_suite(
+        [(df, None)],
+        bags_df,
+        assets,
+        cfg,
+        perturbations=("clean", "ppm_p4", "pos_plus_e", "noise_floor_tims", "drop_ce"),
+        draws=50,
+    )
+    assert set(out["perturbations"].keys()) == {"clean", "ppm_p4", "pos_plus_e", "noise_floor_tims", "drop_ce"}
+    assert out["wall_clean"]["n_queries"] == 2
+
+    bad_ref = pl.DataFrame(
+        [
+            {"molecule_id": "Q0", "rank": 0, "key": "NONEXISTENT_KEY"},
+            {"molecule_id": "Q1", "rank": 0, "key": "NONEXISTENT_KEY"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    out_drift = perturb.run_perturbation_suite(
+        [(df, None)],
+        bags_df,
+        assets,
+        cfg,
+        perturbations=("clean",),
+        ref_issued=bad_ref,
+        draws=50,
+    )
+    assert "SERVE_EVAL_DRIFT" in out_drift["flags"]
+    assert out_drift["parity"]["parity_ok"] is False
+
+    partial_pred = pl.DataFrame(
+        [{"molecule_id": "Q0", "rank": 0, "key": "K0"}],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    full_ref = pl.DataFrame(
+        [
+            {"molecule_id": "Q0", "rank": 0, "key": "K0"},
+            {"molecule_id": "Q1", "rank": 0, "key": "K1"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    p_miss = perturb.compare_issued_parity(partial_pred, full_ref, expected_mols=["Q0", "Q1"])
+    assert p_miss["missing_in_pred"] == 1
+    assert p_miss["parity_ok"] is False
+    sanitized = perturb.json_sanitize({"a": float("nan"), "b": [float("inf"), 1.5]})
+    assert json.loads(json.dumps(sanitized, allow_nan=False)) == {"a": None, "b": [None, 1.5]}
+
+
+def test_removed_keys_for_bags_and_cache_random_access(tmp_path):
+    from casmi.core import cache
+
+    struct_p = tmp_path / "structures.parquet"
+    pl.DataFrame(
+        [
+            {"mol_id": 0, "key": "K_C1", "train_ik14s": ["ALT_C1"]},
+            {"mol_id": 1, "key": "K_C2", "train_ik14s": ["ALT_C2A", "ALT_C2B"]},
+            {"mol_id": 2, "key": "K_C3", "train_ik14s": []},
+            {"mol_id": 3, "key": "K_PARTNER", "train_ik14s": ["ALT_C2A"]},
+        ],
+        schema={"mol_id": pl.UInt32, "key": pl.String, "train_ik14s": pl.List(pl.String)},
+    ).write_parquet(struct_p)
+    bags = pl.DataFrame(
+        [
+            {"bag": 0, "mol_id": 0, "molecule_id": "M0", "key": "K_C1", "class": 1},
+            {"bag": 1, "mol_id": 1, "molecule_id": "M1", "key": "K_C2", "class": 2},
+            {"bag": 2, "mol_id": -1, "molecule_id": "M2", "key": "K_C3", "class": None},
+        ]
+    )
+    all_k = perturb.removed_keys_for_bags(bags, arm="all", struct_path=struct_p)
+    assert all_k == {"K_C1", "ALT_C1", "K_C2", "ALT_C2A", "ALT_C2B", "K_PARTNER", "K_C3"}
+    cls_k = perturb.removed_keys_for_bags(bags, arm="class", struct_path=struct_p)
+    assert cls_k == {"K_C2", "ALT_C2A", "ALT_C2B", "K_PARTNER", "K_C3"}
+    assert perturb.removed_keys_for_bags(bags, arm="served", struct_path=struct_p) == set()
+
+    arr_p = tmp_path / "test_mm.npy"
+    np.save(arr_p, np.arange(1024, dtype=np.float32))
+    mm = np.load(arr_p, mmap_mode="r")
+    sliced_view = np.asarray(mm)[10:100]
+    cache.random_access(sliced_view)
+    assert mm._mmap in cache._RANDOM
+    mm._mmap.close()
+    cache.random_access(sliced_view)
+
+
+def test_lb_calibrate_excluding_systems_lofo_and_c3_scale():
+    from casmi.pipeline.crossfit import c3_gate, inference, lb_calibrate
+
+    cons = lb_calibrate.tight_probe_constraints()
+    rem_w1 = cons.excluding_systems({"release510"}, {"W1/.510/v13"})
+    assert rem_w1 is not None
+    assert "c2_np_lowlit_upper_0.03" not in rem_w1.labels
+    assert "c1_upper_0.22" in rem_w1.labels
+
+    vecs = {
+        "a1": [0.8, 0.7, 0.5, 0.4, 0.3, 0.3, 0.4, 0.5, 0.0, 0.0],
+        "a2": [0.81, 0.71, 0.51, 0.41, 0.31, 0.31, 0.41, 0.51, 0.0, 0.0],
+        "b1": [0.2, 0.2, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.0, 0.0],
+        "c1": [0.9, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+    scores = {"a1": 0.30, "a2": 0.31, "b1": 0.10, "c1": 0.16}
+    learned = {"a1": True, "a2": True, "b1": False, "c1": False}
+    fams = {"a1": "famA", "a2": "famA", "b1": "famB", "c1": "famC"}
+    dt = lb_calibrate.evaluate_discounted_calibration(vecs, scores, learned, families=fams, constraints=cons)
+    assert "lofo" in dt and "r2" in dt["lofo"]
+
+    params = c3_gate.PostFusionSpliceParams(protect_slots=2, promote_max=1, promote_tot_margin=5.0, promote_iso_margin=2.0)
+    cat_ranked = ["C0", "C1", "C2"]
+    sp_default = c3_gate.splice_c3_post_fusion(
+        cat_ranked,
+        cat_top1_sc=10.0,
+        cat_top1_iso=0.0,
+        gen_keys=["G0"],
+        gen_s1=np.array([1.0]),
+        gen_cross=np.array([0.0]),
+        gen_iso=np.array([4.0]),
+        gen_an=np.array([0.0]),
+        w_iso=4.0,
+        params=params,
+    )
+    assert sp_default[0] == "G0"
+    sp_no_iso = c3_gate.splice_c3_post_fusion(
+        cat_ranked,
+        cat_top1_sc=10.0,
+        cat_top1_iso=0.0,
+        gen_keys=["G0"],
+        gen_s1=np.array([1.0]),
+        gen_cross=np.array([0.0]),
+        gen_iso=np.array([4.0]),
+        gen_an=np.array([0.0]),
+        w_iso=0.0,
+        params=params,
+    )
+    assert sp_no_iso[0] == "C0"
+
+    df_bag = pl.DataFrame(
+        [
+            {
+                "molecule_id": "M0",
+                "precursor_mz": 201.1,
+                "adduct": "[M+2H]2+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [100.0, 150.0],
+                "ms2_normalized_intensities": [0.5, 1.0],
+            }
+        ]
+    )
+    spec_bag, _ = inference._pack_bag_scans(df_bag, ["[M+H]+", "[M+2H]2+"], max_peaks=32, above_precursor_da=2.0)
+    assert hasattr(spec_bag, "charge")
+    assert spec_bag.charge.tolist() == [1, 2]

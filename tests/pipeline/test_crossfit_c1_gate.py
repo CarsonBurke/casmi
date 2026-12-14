@@ -183,3 +183,116 @@ def test_search_library_auto_electron_shift(tmp_path):
     for qid in hits_shifted:
         assert abs(hits_shifted[qid][0]["s1"] - hits_true[qid][0]["s1"]) < 1e-9
         assert abs(hits_unshifted[qid][0]["s1"] - hits_false[qid][0]["s1"]) < 1e-9
+
+
+def test_entropy_centroiding_and_hybrid_ppm_matching():
+    from casmi.pipeline.crossfit import entropy
+
+    mz = np.array([100.000, 100.003, 100.006, 150.000, 150.020], dtype=np.float32)
+    it = np.array([0.2, 1.0, 0.3, 0.5, 0.8], dtype=np.float32)
+    m_raw, i_raw = entropy.clean(mz, it, 200.0, centroid_da=0.0)
+    assert len(m_raw) == 5
+    m_cen, i_cen = entropy.clean(mz, it, 200.0, centroid_da=0.005)
+    assert len(m_cen) == 3
+    expected_m0 = (100.000 * 0.2 + 100.003 * 1.0 + 100.006 * 0.3) / 1.5
+    assert abs(float(m_cen[0]) - expected_m0) < 1e-4
+    assert float(i_cen[0]) == 1.0
+    assert abs(float(m_cen[1]) - 150.000) < 1e-4
+    assert abs(float(m_cen[2]) - 150.020) < 1e-4
+
+    m1 = np.array([200.0, 1500.0], dtype=np.float32)
+    i1 = np.array([0.5, 1.0], dtype=np.float32)
+    m2 = np.array([200.008, 1500.013], dtype=np.float32)
+    i2 = np.array([0.5, 1.0], dtype=np.float32)
+    s_da_only = entropy.similarity(m1, i1, m2, i2, 0.01, 0.0)
+    s_hybrid = entropy.similarity(m1, i1, m2, i2, 0.01, 10.0)
+    s_hybrid_rev = entropy.similarity(m2, i2, m1, i1, 0.01, 10.0)
+    assert s_da_only < 0.7
+    assert s_hybrid > 0.999
+    assert abs(s_hybrid - s_hybrid_rev) < 1e-9
+
+    m_far = np.array([200.012], dtype=np.float32)
+    assert entropy.similarity(np.array([200.0], dtype=np.float32), np.array([1.0], dtype=np.float32), m_far, np.array([1.0], dtype=np.float32), 0.01, 10.0) == 0.0
+
+    m_f64 = np.array([100.0, 200.0], dtype=np.float64)[::2]
+    i_f64 = np.array([1.0, 2.0], dtype=np.float64)[::2]
+    cm_s, ci_s = entropy._centroid_peaks(m_f64, i_f64, 0.005)
+    assert cm_s.dtype == np.float32 and ci_s.dtype == np.float32 and len(cm_s) == 1
+
+    assert c1_gate.is_dimer_adduct("2M+H") is True
+    assert c1_gate.is_dimer_adduct("2M-H") is True
+    assert abs(c1_gate.query_neutral_mass(200.0, None, pol=-1) - (200.0 + PROTON)) < 1e-6
+
+
+def test_library_index_ext_lib_dir_and_masking(tmp_path):
+    from casmi.core.chem import metric_key
+
+    m_eth = c1_gate.formula_mass("C2H6O")
+    m_prop = c1_gate.formula_mass("C3H8O")
+    m_but = c1_gate.formula_mass("C4H10O")
+    tr_df = pl.DataFrame({
+        "inchikey14": [metric_key("CCO")],
+        "normalized_smiles": ["CCO"],
+        "molecular_formula": ["C2H6O"],
+        "precursor_mz": [m_eth + PROTON],
+        "ionization_mode": ["POSITIVE"],
+        "adduct": ["[M+H]+"],
+        "ms2_mzs": [[29.01, 31.02, 45.03]],
+        "ms2_normalized_intensities": [[0.3, 0.7, 1.0]],
+    })
+    train_p = tmp_path / "train.parquet"
+    tr_df.write_parquet(train_p)
+
+    ext_dir = tmp_path / "library_open_v2"
+    ext_dir.mkdir()
+    mk_prop = metric_key("CCCO")
+    mk_but = metric_key("CCCCO")
+    pl.DataFrame({
+        "mol_id": pl.Series([10, 11], dtype=pl.UInt32),
+        "key": [mk_prop, mk_but],
+        "smiles": ["CCCO", "CCCCO"],
+        "formula": ["C3H8O", "C4H10O"],
+        "mass": [m_prop, m_but],
+        "train_ik14s": [[mk_prop, "RAWALIASPROP01"], [mk_but]],
+    }).write_parquet(ext_dir / "structures.parquet")
+    pl.DataFrame({
+        "spec_id": pl.Series([1, 2, 3], dtype=pl.UInt32),
+        "mol_id": pl.Series([10, 10, 11], dtype=pl.UInt32),
+        "high_res": [True, False, True],
+        "adduct": ["[M+H]+", "[M+H]+", "[M+H]+"],
+        "mode": ["positive", "positive", "positive"],
+        "precursor_mz": [m_prop + PROTON, m_prop + PROTON, m_but + PROTON],
+        "mz": [[29.01, 43.02, 59.05], [29.01, 43.02], [41.04, 57.07, 73.06]],
+        "intensity": [[0.3, 0.8, 1.0], [0.5, 1.0], [0.4, 0.7, 1.0]],
+    }).write_parquet(ext_dir / "spectra.parquet")
+
+    lib = c1_gate.LibraryIndex(train_p, ext_lib_dir=ext_dir)
+    assert lib.n_train == 1
+    assert lib.n_ext == 2
+    assert lib.n == 3
+    assert lib.row_ids.tolist() == [0, -1, -2]
+
+    q_df = pl.DataFrame({
+        "molecule_id": ["Q_ETH", "Q_PROP", "Q_BUT"],
+        "precursor_mz": [m_eth + PROTON, m_prop + PROTON, m_but + PROTON],
+        "ionization_mode": ["positive", "positive", "positive"],
+        "adduct": ["M+H", "[M+H]+", "[M+H]+"],
+        "ms2_mzs": [[29.01, 31.02, 45.03], [29.01, 43.02, 59.05], [41.04, 57.07, 73.06]],
+        "ms2_normalized_intensities": [[0.3, 0.7, 1.0], [0.3, 0.8, 1.0], [0.4, 0.7, 1.0]],
+    })
+    hits = c1_gate.search_library(q_df, lib, hidden_electron_shift=False, top_k=5)
+    assert hits["Q_ETH"][0]["key"] == metric_key("CCO") and hits["Q_ETH"][0]["same_adduct"] == 1.0
+    assert hits["Q_PROP"][0]["key"] == mk_prop and hits["Q_PROP"][0]["s1"] > 0.99
+    assert hits["Q_BUT"][0]["key"] == mk_but and hits["Q_BUT"][0]["s1"] > 0.99
+
+    hits_masked = c1_gate.search_library(
+        q_df,
+        lib,
+        removed_keys={"RAWALIASPROP01"},
+        per_mol_removed_keys={"Q_BUT": {mk_but}},
+        hidden_electron_shift=False,
+        top_k=5,
+    )
+    assert "Q_ETH" in hits_masked
+    assert "Q_PROP" not in hits_masked
+    assert "Q_BUT" not in hits_masked

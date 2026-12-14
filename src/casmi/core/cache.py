@@ -179,10 +179,13 @@ def not_held(store: KeyedStore, keys: list[str], n: int) -> pl.Series:
 
 
 def random_access(array: np.ndarray) -> None:
-    mapped = getattr(array, "_mmap", None)
-    if isinstance(array, np.memmap) and mapped is not None:
+    mm: object = array
+    while mm is not None and not isinstance(mm, np.memmap):
+        mm = getattr(mm, "base", None)
+    mapped = getattr(mm, "_mmap", None)
+    if isinstance(mm, np.memmap) and mapped is not None and not mapped.closed:
         mapped.madvise(mmap.MADV_RANDOM)
-        if array.mode == "r":
+        if mm.mode == "r":
             _RANDOM.add(mapped)
 
 

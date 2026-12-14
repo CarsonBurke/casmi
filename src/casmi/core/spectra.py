@@ -7,6 +7,7 @@ import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
+from casmi.core.cache import random_access
 from casmi.core.chem import adduct_carrier, formula_mass, parse_adduct
 from casmi.core.data.domains import DOMAIN_INDEX
 
@@ -96,6 +97,8 @@ class SpectrumStore:
         self.intensity = np.asarray(np.load(self.path / "intensity.npy", mmap_mode="r"))
         self.peak_off = np.asarray(np.load(self.path / "peak_off.npy", mmap_mode="r"))
         self.ce = np.asarray(np.load(self.path / "ce.npy", mmap_mode="r"))
+        for arr in (self.mz, self.intensity, self.peak_off, self.ce):
+            random_access(arr)
         self.adducts = AdductVocab((self.path / "adducts.txt").read_text().split("\n"))
         numeric = pl.read_parquet(self.path / "meta.parquet", columns=list(self.NUMERIC))
         for name in self.NUMERIC:

@@ -9,6 +9,7 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi.core.cache import random_access
 from casmi.core.chem import metric_keys
 from casmi.core.metric import MAX_RANK
 from casmi.models.inverse.bag.serve import (
@@ -200,11 +201,16 @@ def main() -> None:
 
     dev = torch.device("cuda")
     model, rec, adduct_names, _ = load_bag_checkpoint(a.ckpt, dev)
+    held = rec.get("held")
+    if held is None or int(held) != 0:
+        raise ValueError(f"checkpoint held fold {held!r} != 0")
     cat = catalogue.Catalogue()
     store_dir = catalogue.STORE
     mols = ShardMolecules(cat, store_dir / "db_row.npy", SHARD_ROOT)
     heap = np.load(store_dir / "smiles_heap.npy", mmap_mode="r")
     off = np.load(store_dir / "smiles_off.npy", mmap_mode="r")
+    random_access(heap)
+    random_access(off)
     ext_smi = cat.ext["smiles"].to_list() if cat.x else []
 
     spectra, neutral, mol_ids, scan_groups = _pack_test_spectra(q_df, adduct_names)

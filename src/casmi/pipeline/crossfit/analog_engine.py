@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import gc
 import json
 import multiprocessing as mp
+import os
+import sys
+import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -9,13 +13,13 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 from numba import njit, prange
 from rdkit import Chem
 
-from casmi.core.chem import tautomer_enumerator
+from casmi.core.chem import ELECTRON, PROTON, parse_adduct, tautomer_enumerator
+from casmi.core.runtime import shard_workers
 from casmi.models.generate import edits as gen_edits
 from casmi.pipeline.crossfit import ROOT, c1_gate, panel
 
@@ -174,6 +178,56 @@ def preclean_batch(
         w += k
     out_off[n] = w
     return out_mz[:w], out_in[:w], out_off
+
+
+@njit(cache=True)
+def _preclean_indexed(
+    raw_mz: np.ndarray,
+    m_off: np.ndarray,
+    raw_in: np.ndarray,
+    i_off: np.ndarray,
+    local_idx: np.ndarray,
+    precursors: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    n = len(local_idx)
+    cap = 0
+    max_k = 0
+    for i in range(n):
+        r = local_idx[i]
+        km = m_off[r + 1] - m_off[r]
+        ki = i_off[r + 1] - i_off[r]
+        kr = km if km < ki else ki
+        if kr > max_k:
+            max_k = kr
+        cap += TOP_PEAKS if kr > TOP_PEAKS else kr
+    out_mz = np.empty(cap, np.float32)
+    out_in = np.empty(cap, np.float32)
+    out_len = np.zeros(n, np.int32)
+    if cap == 0:
+        return out_mz, out_in, out_len
+    buf_m = np.empty(max_k, np.float32)
+    buf_i = np.empty(max_k, np.float32)
+    w = 0
+    for i in range(n):
+        r = local_idx[i]
+        ma = m_off[r]
+        ia = i_off[r]
+        km = m_off[r + 1] - ma
+        ki = i_off[r + 1] - ia
+        kr = km if km < ki else ki
+        if kr <= 0:
+            continue
+        for t in range(kr):
+            buf_m[t] = np.float32(raw_mz[ma + t])
+            buf_i[t] = np.float32(raw_in[ia + t])
+        sm, si = clean_weighted(buf_m[:kr], buf_i[:kr], precursors[i])
+        k = len(sm)
+        for t in range(k):
+            out_mz[w + t] = sm[t]
+            out_in[w + t] = si[t]
+        out_len[i] = k
+        w += k
+    return out_mz[:w].copy(), out_in[:w].copy(), out_len
 
 
 @njit(cache=True)
@@ -342,6 +396,200 @@ def score_candidates_batch(
     return s_joint, s_unsh, s_sh, n_unsh, n_sh
 
 
+@njit(cache=True)
+def _gather_ragged_f32(vals: np.ndarray, off: np.ndarray, order: np.ndarray) -> np.ndarray:
+    n = len(order)
+    total = 0
+    for j in range(n):
+        idx = order[j]
+        total += off[idx + 1] - off[idx]
+    out = np.empty(total, np.float32)
+    w = 0
+    for j in range(n):
+        idx = order[j]
+        a = off[idx]
+        b = off[idx + 1]
+        for p in range(a, b):
+            out[w] = vals[p]
+            w += 1
+    return out
+
+
+@njit(cache=True)
+def _pack_coalesced_coo(
+    mz: np.ndarray,
+    inten: np.ndarray,
+    off: np.ndarray,
+    pmz: np.ndarray,
+    neutral_loss: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    n_spec = len(off) - 1
+    max_len = 0
+    for i in range(n_spec):
+        d = off[i + 1] - off[i]
+        if d > max_len:
+            max_len = d
+    if n_spec == 0 or max_len == 0:
+        return np.zeros((2, 0), np.int64), np.zeros(0, np.float32)
+
+    bin_w = np.float32(BIN_WIDTH)
+    max_mz = np.float32(MAX_MZ_BIN)
+    tmp_b = np.empty(max_len, np.int64)
+    tmp_w = np.empty(max_len, np.float32)
+
+    total_nnz = 0
+    for i in range(n_spec):
+        a = off[i]
+        b = off[i + 1]
+        if b <= a:
+            continue
+        p_f32 = np.float32(pmz[i])
+        k = 0
+        is_sorted = True
+        prev_b = -1
+        if neutral_loss:
+            for p in range(b - 1, a - 1, -1):
+                vx = np.float32(p_f32 - mz[p])
+                if vx >= np.float32(0.0) and vx < max_mz and inten[p] > np.float32(0.0):
+                    bi = np.int64(np.floor(vx / bin_w))
+                    if bi < 0:
+                        bi = 0
+                    elif bi >= N_BINS:
+                        bi = N_BINS - 1
+                    if k > 0 and bi < prev_b:
+                        is_sorted = False
+                    prev_b = bi
+                    tmp_b[k] = bi
+                    k += 1
+        else:
+            for p in range(a, b):
+                vx = np.float32(mz[p])
+                if vx >= np.float32(0.0) and vx < max_mz and inten[p] > np.float32(0.0):
+                    bi = np.int64(np.floor(vx / bin_w))
+                    if bi < 0:
+                        bi = 0
+                    elif bi >= N_BINS:
+                        bi = N_BINS - 1
+                    if k > 0 and bi < prev_b:
+                        is_sorted = False
+                    prev_b = bi
+                    tmp_b[k] = bi
+                    k += 1
+        if k == 0:
+            continue
+        if not is_sorted:
+            tmp_b[:k].sort()
+        uniq = 1
+        for j in range(1, k):
+            if tmp_b[j] != tmp_b[j - 1]:
+                uniq += 1
+        total_nnz += uniq
+
+    idx = np.empty((2, total_nnz), np.int64)
+    wts = np.empty(total_nnz, np.float32)
+    out_pos = 0
+    for i in range(n_spec):
+        a = off[i]
+        b = off[i + 1]
+        if b <= a:
+            continue
+        p_f32 = np.float32(pmz[i])
+        k = 0
+        is_sorted = True
+        prev_b = -1
+        norm_sq = 0.0
+        if neutral_loss:
+            for p in range(b - 1, a - 1, -1):
+                vx = np.float32(p_f32 - mz[p])
+                if vx >= np.float32(0.0) and vx < max_mz and inten[p] > np.float32(0.0):
+                    bi = np.int64(np.floor(vx / bin_w))
+                    if bi < 0:
+                        bi = 0
+                    elif bi >= N_BINS:
+                        bi = N_BINS - 1
+                    if k > 0 and bi < prev_b:
+                        is_sorted = False
+                    prev_b = bi
+                    wi = np.sqrt(np.float32(inten[p]))
+                    norm_sq += np.float64(wi) * np.float64(wi)
+                    tmp_b[k] = bi
+                    tmp_w[k] = wi
+                    k += 1
+        else:
+            for p in range(a, b):
+                vx = np.float32(mz[p])
+                if vx >= np.float32(0.0) and vx < max_mz and inten[p] > np.float32(0.0):
+                    bi = np.int64(np.floor(vx / bin_w))
+                    if bi < 0:
+                        bi = 0
+                    elif bi >= N_BINS:
+                        bi = N_BINS - 1
+                    if k > 0 and bi < prev_b:
+                        is_sorted = False
+                    prev_b = bi
+                    wi = np.sqrt(np.float32(inten[p]))
+                    norm_sq += np.float64(wi) * np.float64(wi)
+                    tmp_b[k] = bi
+                    tmp_w[k] = wi
+                    k += 1
+        if k == 0:
+            continue
+        inv_n = np.float32(1.0 / np.sqrt(norm_sq)) if norm_sq > 1e-12 else np.float32(0.0)
+        if is_sorted:
+            cur_b = tmp_b[0]
+            cur_w = np.float32(tmp_w[0] * inv_n)
+            for j in range(1, k):
+                bj = tmp_b[j]
+                wj = np.float32(tmp_w[j] * inv_n)
+                if bj == cur_b:
+                    cur_w = np.float32(cur_w + wj)
+                else:
+                    idx[0, out_pos] = i
+                    idx[1, out_pos] = cur_b
+                    wts[out_pos] = cur_w
+                    out_pos += 1
+                    cur_b = bj
+                    cur_w = wj
+            idx[0, out_pos] = i
+            idx[1, out_pos] = cur_b
+            wts[out_pos] = cur_w
+            out_pos += 1
+        else:
+            ord_k = np.argsort(tmp_b[:k])
+            cur_b = tmp_b[ord_k[0]]
+            cur_w = np.float32(tmp_w[ord_k[0]] * inv_n)
+            for j in range(1, k):
+                oj = ord_k[j]
+                bj = tmp_b[oj]
+                wj = np.float32(tmp_w[oj] * inv_n)
+                if bj == cur_b:
+                    cur_w = np.float32(cur_w + wj)
+                else:
+                    idx[0, out_pos] = i
+                    idx[1, out_pos] = cur_b
+                    wts[out_pos] = cur_w
+                    out_pos += 1
+                    cur_b = bj
+                    cur_w = wj
+            idx[0, out_pos] = i
+            idx[1, out_pos] = cur_b
+            wts[out_pos] = cur_w
+            out_pos += 1
+
+    return idx, wts
+
+
+def _apply_bin_smooth(x: torch.Tensor) -> torch.Tensor:
+    if x.shape[0] == 0:
+        return x.clone()
+    out = x.clone()
+    out[:-1] += 0.5 * x[1:]
+    out[1:] += 0.5 * x[:-1]
+    out[0] += 0.5 * x[0]
+    out[-1] += 0.5 * x[-1]
+    return out
+
+
 def _build_sparse_coo(
     mz: np.ndarray,
     inten: np.ndarray,
@@ -355,27 +603,22 @@ def _build_sparse_coo(
     if n_spec == 0 or len(mz) == 0:
         idx_t = torch.zeros((2, 0), dtype=torch.int64, device=device)
         val_t = torch.zeros(0, dtype=torch.float32, device=device)
-        return torch.sparse_coo_tensor(idx_t, val_t, size=(n_spec, N_BINS), device=device, check_invariants=False).coalesce()
-    counts = np.diff(off)
-    row_idx = np.repeat(np.arange(n_spec, dtype=np.int64), counts)
-    vals_x = np.repeat(pmz.astype(np.float32), counts) - mz if neutral_loss else mz
-    ok = (vals_x >= 0.0) & (vals_x < MAX_MZ_BIN) & (inten > 0.0)
-    r0 = row_idx[ok]
-    b0 = np.floor(vals_x[ok] / BIN_WIDTH).astype(np.int64)
-    w0 = np.sqrt(inten[ok].astype(np.float32))
-
-    rows_all = np.concatenate([r0, r0, r0])
-    cols_all = np.concatenate([b0, np.clip(b0 - 1, 0, N_BINS - 1), np.clip(b0 + 1, 0, N_BINS - 1)])
-    wts_all = np.concatenate([w0, 0.5 * w0, 0.5 * w0])
-
-    norms = np.zeros(n_spec, dtype=np.float64)
-    np.add.at(norms, r0, (w0.astype(np.float64)) ** 2)
-    inv_norm = np.divide(1.0, np.sqrt(norms), out=np.zeros_like(norms), where=norms > 1e-12).astype(np.float32)
-    wts_all = wts_all * inv_norm[rows_all]
-
-    idx_t = torch.from_numpy(np.vstack([rows_all, cols_all])).to(device)
-    val_t = torch.from_numpy(wts_all).to(device)
-    return torch.sparse_coo_tensor(idx_t, val_t, size=(n_spec, N_BINS), device=device, check_invariants=False).coalesce()
+        return torch.sparse_coo_tensor(
+            idx_t, val_t, size=(n_spec, N_BINS), device=device, check_invariants=False, is_coalesced=True
+        )
+    idx_np, wts_np = _pack_coalesced_coo(
+        np.ascontiguousarray(mz, dtype=np.float32),
+        np.ascontiguousarray(inten, dtype=np.float32),
+        np.ascontiguousarray(off, dtype=np.int64),
+        np.ascontiguousarray(pmz, dtype=np.float64),
+        bool(neutral_loss),
+    )
+    idx_t = torch.from_numpy(idx_np).to(device)
+    val_t = torch.from_numpy(wts_np).to(device)
+    del idx_np, wts_np
+    return torch.sparse_coo_tensor(
+        idx_t, val_t, size=(n_spec, N_BINS), device=device, check_invariants=False, is_coalesced=True
+    )
 
 
 def _build_dense_queries(
@@ -389,31 +632,29 @@ def _build_dense_queries(
 ) -> torch.Tensor:
     n_spec = len(off) - 1
     out = torch.zeros((N_BINS, n_spec), dtype=torch.float32, device=device)
-    if n_spec == 0:
+    if n_spec == 0 or len(mz) == 0:
         return out
     counts = np.diff(off)
     col_idx = np.repeat(np.arange(n_spec, dtype=np.int64), counts)
-    vals_x = np.repeat(pmz.astype(np.float32), counts) - mz if neutral_loss else mz
-    ok = (vals_x >= 0.0) & (vals_x < MAX_MZ_BIN) & (inten > 0.0)
+    mz_f32 = np.asarray(mz, dtype=np.float32)
+    in_f32 = np.asarray(inten, dtype=np.float32)
+    vals_x = np.repeat(pmz.astype(np.float32), counts) - mz_f32 if neutral_loss else mz_f32
+    ok = (vals_x >= np.float32(0.0)) & (vals_x < np.float32(MAX_MZ_BIN)) & (in_f32 > np.float32(0.0))
     if not ok.any():
         return out
     c0 = col_idx[ok]
-    b0 = np.floor(vals_x[ok] / BIN_WIDTH).astype(np.int64)
-    w0 = np.sqrt(inten[ok].astype(np.float32))
+    b0 = np.clip(np.floor(vals_x[ok] / np.float32(BIN_WIDTH)).astype(np.int64), 0, N_BINS - 1)
+    w0 = np.sqrt(in_f32[ok])
 
     norms = np.zeros(n_spec, dtype=np.float64)
     np.add.at(norms, c0, (w0.astype(np.float64)) ** 2)
     inv_norm = np.divide(1.0, np.sqrt(norms), out=np.zeros_like(norms), where=norms > 1e-12).astype(np.float32)
     w0 = w0 * inv_norm[c0]
 
-    cols_all = np.concatenate([c0, c0, c0])
-    bins_all = np.concatenate([b0, np.clip(b0 - 1, 0, N_BINS - 1), np.clip(b0 + 1, 0, N_BINS - 1)])
-    wts_all = np.concatenate([w0, 0.5 * w0, 0.5 * w0])
-
-    flat_idx = torch.from_numpy(bins_all * n_spec + cols_all).to(device)
-    wts_t = torch.from_numpy(wts_all).to(device)
+    flat_idx = torch.from_numpy(b0 * n_spec + c0).to(device)
+    wts_t = torch.from_numpy(w0).to(device)
     out.view(-1).scatter_add_(0, flat_idx, wts_t)
-    return out
+    return _apply_bin_smooth(_apply_bin_smooth(out))
 
 
 def _load_own_map() -> dict[str, str]:
@@ -470,28 +711,49 @@ def _canon_ik_chunk(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
 def _resolve_extlib_canon_map(
     ik_to_smi: dict[str, str],
     own_map: dict[str, str],
-    cache_path: Path = EXTLIB_CANON_CACHE,
-    workers: int = 8,
+    cache_path: Path | None = EXTLIB_CANON_CACHE,
+    workers: int | None = None,
+    *,
+    write_cache: bool = True,
+    shared_cache: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    cached: dict[str, str] = {}
-    if cache_path.is_file():
+    cached: dict[str, str] = dict(shared_cache) if shared_cache is not None else {}
+    if cache_path is not None and cache_path.is_file():
         df = pl.read_parquet(cache_path)
-        cached = dict(zip(df["raw_ik14"].to_list(), df["canon_key"].to_list(), strict=True))
+        for raw_ik, ck in zip(df["raw_ik14"].to_list(), df["canon_key"].to_list(), strict=True):
+            cached.setdefault(raw_ik, ck)
     missing = [(ik, smi) for ik, smi in ik_to_smi.items() if ik not in own_map and ik not in cached]
     if missing:
-        if len(missing) < 512 or workers <= 1:
+        n_workers = shard_workers(8) if workers is None else int(workers)
+        if len(missing) < 512 or n_workers <= 1:
             resolved = _canon_ik_chunk(missing)
         else:
-            step = max(256, (len(missing) + workers * 4 - 1) // (workers * 4))
+            step = max(256, (len(missing) + n_workers * 4 - 1) // (n_workers * 4))
             chunks = [missing[i : i + step] for i in range(0, len(missing), step)]
             ctx = mp.get_context("spawn")
-            with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
+            with ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx) as ex:
                 parts = list(ex.map(_canon_ik_chunk, chunks))
             resolved = [x for p in parts for x in p]
         for ik, ck in resolved:
             cached[ik] = ck
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        pl.DataFrame({"raw_ik14": list(cached.keys()), "canon_key": list(cached.values())}).write_parquet(cache_path)
+        if write_cache and cache_path is not None:
+            tmp_path: str | None = None
+            try:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_path = tempfile.mkstemp(dir=cache_path.parent, prefix=f".{cache_path.name}.", suffix=".tmp")
+                os.close(fd)
+                pl.DataFrame({"raw_ik14": list(cached.keys()), "canon_key": list(cached.values())}).write_parquet(
+                    tmp_path
+                )
+                os.replace(tmp_path, cache_path)
+                tmp_path = None
+            except OSError:
+                pass
+            finally:
+                if tmp_path is not None and os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+    if shared_cache is not None:
+        shared_cache.update(cached)
     out = dict(own_map)
     for ik in ik_to_smi:
         if ik not in out:
@@ -504,6 +766,10 @@ def _load_gnps_extlib(
     own_map: dict[str, str],
     ext_max_reps: int,
     ext_smiles: dict[str, str],
+    *,
+    cache_path: Path | None = EXTLIB_CANON_CACHE,
+    write_cache: bool = True,
+    shared_cache: dict[str, str] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     meta = pl.read_parquet(
         gnps_dir / "ext_meta.parquet",
@@ -514,7 +780,13 @@ def _load_gnps_extlib(
     iks = meta["inchikey14"].fill_null("").to_list()
     smis = meta["normalized_smiles"].fill_null("").to_list()
     ik_to_smi = {ik: s for ik, s in zip(iks, smis, strict=True) if ik and s}
-    canon_map = _resolve_extlib_canon_map(ik_to_smi, own_map)
+    canon_map = _resolve_extlib_canon_map(
+        ik_to_smi,
+        own_map,
+        cache_path=cache_path,
+        write_cache=write_cache,
+        shared_cache=shared_cache,
+    )
     adds = meta["adduct"].fill_null("").to_list()
     modes = meta["ionization_mode"].fill_null("").to_list()
     pmzs = meta["precursor_mz"].to_numpy().astype(np.float64)
@@ -576,9 +848,9 @@ def _load_gnps_extlib(
         mz_parts.append(cmz_b)
         in_parts.append(cin_b)
         len_parts.append(np.diff(coff_b).astype(np.int32))
-    c_ik = np.asarray([iks[r] for r in sel], dtype=object)
-    c_key = np.asarray([canon_map.get(iks[r], iks[r]) for r in sel], dtype=object)
-    c_add = np.asarray([adds[r] for r in sel], dtype=object)
+    c_ik = np.asarray([sys.intern(iks[r]) for r in sel], dtype=object)
+    c_key = np.asarray([sys.intern(canon_map.get(iks[r], iks[r])) for r in sel], dtype=object)
+    c_add = np.asarray([sys.intern(adds[r]) for r in sel], dtype=object)
     return (
         np.concatenate(mz_parts),
         np.concatenate(in_parts),
@@ -597,6 +869,10 @@ def _load_massbank_extlib(
     own_map: dict[str, str],
     ext_max_reps: int,
     ext_smiles: dict[str, str],
+    *,
+    cache_path: Path | None = EXTLIB_CANON_CACHE,
+    write_cache: bool = True,
+    shared_cache: dict[str, str] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     mb = pl.read_parquet(
         mb_path,
@@ -643,7 +919,13 @@ def _load_massbank_extlib(
     by_group: dict[tuple[str, int], list[int]] = {}
     iks = [s[:14] if len(s) >= 14 else "" for s in iks_full]
     ik_to_smi = {ik: s for ik, s in zip(iks, smis, strict=True) if ik and s}
-    canon_map = _resolve_extlib_canon_map(ik_to_smi, own_map)
+    canon_map = _resolve_extlib_canon_map(
+        ik_to_smi,
+        own_map,
+        cache_path=cache_path,
+        write_cache=write_cache,
+        shared_cache=shared_cache,
+    )
     for r in range(mb.height):
         ik = iks[r]
         s = smis[r]
@@ -694,9 +976,9 @@ def _load_massbank_extlib(
     lens_raw = np.array([len(x) for x in mzs_list], dtype=np.int64)
     off_raw = np.concatenate([[0], np.cumsum(lens_raw, dtype=np.int64)])
     cmz, cin, coff = preclean_batch(mz_flat, in_flat, off_raw, pmzs[sel])
-    c_ik = np.asarray([iks[r] for r in sel], dtype=object)
-    c_key = np.asarray([canon_map.get(iks[r], iks[r]) for r in sel], dtype=object)
-    c_add = np.asarray([adds[r] for r in sel], dtype=object)
+    c_ik = np.asarray([sys.intern(iks[r]) for r in sel], dtype=object)
+    c_key = np.asarray([sys.intern(canon_map.get(iks[r], iks[r])) for r in sel], dtype=object)
+    c_add = np.asarray([sys.intern(adds[r]) for r in sel], dtype=object)
     return (
         cmz,
         cin,
@@ -720,15 +1002,19 @@ class AnalogIndex:
         ext_gnps_dir: Path | None = None,
         ext_mb_path: Path | None = None,
         ext_max_reps: int = 2,
+        ext_canon_cache: Path | None = EXTLIB_CANON_CACHE,
+        write_ext_canon_cache: bool = True,
         offload_coo: bool = False,
         use_own_map: bool = True,
     ) -> None:
         t0 = time.time()
-        self.device = torch.device(device if (device == "cuda" and torch.cuda.is_available()) else "cpu")
+        req_dev = torch.device(device)
+        self.device = req_dev if (req_dev.type == "cuda" and torch.cuda.is_available()) else torch.device("cpu")
         self.offload_coo = bool(offload_coo) and self.device.type == "cuda"
         self.own_map = _load_own_map() if use_own_map else {}
         self.ext_smiles: dict[str, str] = {}
         self.ref_smiles: dict[str, str] = {}
+        self.n_ext_reps: int = 0
 
         pf = pq.ParquetFile(train_path)
         avail_cols = set(pf.schema_arrow.names)
@@ -736,29 +1022,60 @@ class AnalogIndex:
         has_smi = "normalized_smiles" in avail_cols
         if has_smi:
             sel_cols.append("normalized_smiles")
-        meta = pl.scan_parquet(train_path).select(sel_cols).with_row_index("row_id").collect()
+        has_npk = "num_peaks" in avail_cols
+        if has_npk:
+            sel_cols.append("num_peaks")
+        meta = pl.scan_parquet(train_path).select(sel_cols).collect()
         n_total = meta.height
 
-        npk_parts = []
-        for batch in pf.iter_batches(batch_size=300_000, columns=["ms2_mzs"]):
-            npk_parts.append(np.diff(batch.column("ms2_mzs").offsets.to_numpy()).astype(np.int32))
-        npk = np.concatenate(npk_parts)
-        del npk_parts
+        if has_npk and meta["num_peaks"].null_count() == 0:
+            npk = meta["num_peaks"].to_numpy().astype(np.int32, copy=False)
+        else:
+            npk_parts = []
+            for batch in pf.iter_batches(batch_size=300_000, columns=["ms2_mzs"]):
+                npk_parts.append(np.diff(batch.column("ms2_mzs").offsets.to_numpy()).astype(np.int32))
+            npk = np.concatenate(npk_parts) if npk_parts else np.zeros(0, dtype=np.int32)
+            del npk_parts
 
-        pol_arr = np.array(
-            [c1_gate.polarity_code(m, a) for m, a in zip(meta["ionization_mode"].to_list(), meta["adduct"].to_list(), strict=True)],
-            dtype=np.int8,
-        )
-        pmz_arr = meta["precursor_mz"].to_numpy().astype(np.float64)
+        mode_list = meta["ionization_mode"].to_list()
         add_list = meta["adduct"].to_list()
-        nm_arr = np.array(
-            [c1_gate.query_neutral_mass(p, a, hidden_electron_shift=False, pol=int(pl_c)) for p, a, pl_c in zip(pmz_arr, add_list, pol_arr, strict=True)],
-            dtype=np.float64,
-        )
+        pmz_arr = meta["precursor_mz"].to_numpy().astype(np.float64)
         ik_list = meta["inchikey14"].fill_null("").to_list()
         smi_list = meta["normalized_smiles"].fill_null("").to_list() if has_smi else None
         inst_list = meta["instrument_type"].fill_null("").to_list()
         ce_list = meta["collision_energy_ev"].to_list()
+        del meta
+
+        pol_cache: dict[tuple[str | None, str | None], int] = {}
+        pol_arr = np.empty(n_total, dtype=np.int8)
+        for r in range(n_total):
+            key_mp = (mode_list[r], add_list[r])
+            pv = pol_cache.get(key_mp)
+            if pv is None:
+                pv = c1_gate.polarity_code(key_mp[0], key_mp[1])
+                pol_cache[key_mp] = pv
+            pol_arr[r] = pv
+        del mode_list, pol_cache
+
+        nm_cache: dict[tuple[str | None, int], tuple[float, float, float]] = {}
+        nm_arr = np.full(n_total, np.nan, dtype=np.float64)
+        for r in range(n_total):
+            p_val = pmz_arr[r]
+            if not np.isfinite(p_val):
+                continue
+            key_ap = (add_list[r], int(pol_arr[r]))
+            coeff = nm_cache.get(key_ap)
+            if coeff is None:
+                pa_obj = parse_adduct(str(key_ap[0] or "[M+H]+"))
+                if pa_obj is not None:
+                    coeff = (float(abs(pa_obj.charge)), float(pa_obj.charge * ELECTRON - pa_obj.delta_mass), float(pa_obj.n_mol))
+                elif key_ap[1] < 0:
+                    coeff = (1.0, PROTON, 1.0)
+                else:
+                    coeff = (1.0, -PROTON, 1.0)
+                nm_cache[key_ap] = coeff
+            nm_arr[r] = (p_val * coeff[0] + coeff[1]) / coeff[2]
+        del nm_cache
 
         chosen_rows: list[int] = []
         by_group: dict[tuple[str, int], list[int]] = {}
@@ -777,7 +1094,7 @@ class AnalogIndex:
             if len(rlist) <= max_reps:
                 chosen_rows.extend(rlist)
                 continue
-            rlist.sort(key=lambda r: -int(npk[r]))
+            rlist.sort(key=lambda r, _npk=npk: -int(_npk[r]))
             picked = [rlist[0]]
             picked_set = {rlist[0]}
             seen_inst = {str(inst_list[rlist[0]])}
@@ -823,7 +1140,7 @@ class AnalogIndex:
             chosen_rows.extend(picked)
 
         chosen = np.array(sorted(chosen_rows), dtype=np.int64)
-        del by_group, chosen_rows
+        del by_group, chosen_rows, inst_list, ce_list, smi_list, npk
 
         sel_mz_parts, sel_in_parts, sel_len_parts = [], [], []
         base = 0
@@ -832,42 +1149,52 @@ class AnalogIndex:
             lo = int(np.searchsorted(chosen, base, "left"))
             hi = int(np.searchsorted(chosen, base + nr, "left"))
             if hi > lo:
-                local_idx = chosen[lo:hi] - base
+                local_idx = (chosen[lo:hi] - base).astype(np.int64, copy=False)
                 tbl = pf.read_row_group(rg, columns=["ms2_mzs", "ms2_normalized_intensities"])
-                sub = tbl.take(pa.array(local_idx))
-                mzc = sub.column("ms2_mzs").combine_chunks()
-                itc = sub.column("ms2_normalized_intensities").combine_chunks()
-                off_b = mzc.offsets.to_numpy().astype(np.int64)
-                mz_b = mzc.values.to_numpy(zero_copy_only=False).astype(np.float32)
-                in_b = itc.values.to_numpy(zero_copy_only=False).astype(np.float32)
-                cmz_b, cin_b, coff_b = preclean_batch(mz_b, in_b, off_b, pmz_arr[chosen[lo:hi]])
+                mzc = tbl.column("ms2_mzs").combine_chunks()
+                itc = tbl.column("ms2_normalized_intensities").combine_chunks()
+                m_off = mzc.offsets.to_numpy().astype(np.int64, copy=False)
+                i_off = itc.offsets.to_numpy().astype(np.int64, copy=False)
+                mz_raw = mzc.values.to_numpy(zero_copy_only=False)
+                in_raw = itc.values.to_numpy(zero_copy_only=False)
+                cmz_b, cin_b, clen_b = _preclean_indexed(mz_raw, m_off, in_raw, i_off, local_idx, pmz_arr[chosen[lo:hi]])
                 sel_mz_parts.append(cmz_b)
                 sel_in_parts.append(cin_b)
-                sel_len_parts.append(np.diff(coff_b).astype(np.int32))
+                sel_len_parts.append(clen_b)
+                del tbl, mzc, itc, m_off, i_off, mz_raw, in_raw
             base += nr
 
-        all_mz_list = [np.concatenate(sel_mz_parts)]
-        all_in_list = [np.concatenate(sel_in_parts)]
-        all_len_list = [np.concatenate(sel_len_parts)]
+        all_mz_list = [np.concatenate(sel_mz_parts) if sel_mz_parts else np.zeros(0, dtype=np.float32)]
+        all_in_list = [np.concatenate(sel_in_parts) if sel_in_parts else np.zeros(0, dtype=np.float32)]
+        all_len_list = [np.concatenate(sel_len_parts) if sel_len_parts else np.zeros(0, dtype=np.int32)]
         del sel_mz_parts, sel_in_parts, sel_len_parts
 
         c_row_list = [chosen]
         c_pol_list = [pol_arr[chosen]]
         c_pmz_list = [pmz_arr[chosen]]
         c_nm_list = [nm_arr[chosen]]
-        c_ik_list = [np.asarray([ik_list[r] for r in chosen], dtype=object)]
-        c_key_list = [np.asarray([self.own_map.get(ik_list[r], ik_list[r]) for r in chosen], dtype=object)]
-        c_add_list = [np.asarray([add_list[r] or "" for r in chosen], dtype=object)]
+        c_ik_list = [np.asarray([sys.intern(ik_list[r]) for r in chosen], dtype=object)]
+        c_key_list = [np.asarray([sys.intern(self.own_map.get(ik_list[r], ik_list[r])) for r in chosen], dtype=object)]
+        c_add_list = [np.asarray([sys.intern(str(add_list[r] or "")) for r in chosen], dtype=object)]
+        del chosen, pol_arr, pmz_arr, nm_arr, ik_list, add_list, pf
 
         next_ext_id = -1
+        shared_canon_cache: dict[str, str] = {}
         for loader, path_arg in ((_load_gnps_extlib, ext_gnps_dir), (_load_massbank_extlib, ext_mb_path)):
             if path_arg is None or not path_arg.exists():
                 continue
             emz, ein, elen, epol, epmz, enm, eik, ekey, eadd = loader(
-                path_arg, self.own_map, ext_max_reps, self.ext_smiles
+                path_arg,
+                self.own_map,
+                ext_max_reps,
+                self.ext_smiles,
+                cache_path=ext_canon_cache,
+                write_cache=write_ext_canon_cache,
+                shared_cache=shared_canon_cache,
             )
             if len(elen) == 0:
                 continue
+            self.n_ext_reps += len(elen)
             erids = np.arange(next_ext_id, next_ext_id - len(elen), -1, dtype=np.int64)
             next_ext_id -= len(elen)
             all_mz_list.append(emz)
@@ -881,48 +1208,77 @@ class AnalogIndex:
             c_key_list.append(ekey)
             c_add_list.append(eadd)
 
-        all_mz = np.concatenate(all_mz_list)
-        all_in = np.concatenate(all_in_list)
-        all_len = np.concatenate(all_len_list)
+        all_mz = all_mz_list[0] if len(all_mz_list) == 1 else np.concatenate(all_mz_list)
+        all_in = all_in_list[0] if len(all_in_list) == 1 else np.concatenate(all_in_list)
+        all_len = all_len_list[0] if len(all_len_list) == 1 else np.concatenate(all_len_list)
         all_off = np.concatenate([[0], np.cumsum(all_len, dtype=np.int64)])
-        c_row = np.concatenate(c_row_list)
-        c_pol = np.concatenate(c_pol_list)
-        c_pmz = np.concatenate(c_pmz_list)
-        c_nm = np.concatenate(c_nm_list)
-        c_ik = np.concatenate(c_ik_list)
-        c_key = np.concatenate(c_key_list)
-        c_add = np.concatenate(c_add_list)
+        c_row = c_row_list[0] if len(c_row_list) == 1 else np.concatenate(c_row_list)
+        c_pol = c_pol_list[0] if len(c_pol_list) == 1 else np.concatenate(c_pol_list)
+        c_pmz = c_pmz_list[0] if len(c_pmz_list) == 1 else np.concatenate(c_pmz_list)
+        c_nm = c_nm_list[0] if len(c_nm_list) == 1 else np.concatenate(c_nm_list)
+        c_ik = c_ik_list[0] if len(c_ik_list) == 1 else np.concatenate(c_ik_list)
+        c_key = c_key_list[0] if len(c_key_list) == 1 else np.concatenate(c_key_list)
+        c_add = c_add_list[0] if len(c_add_list) == 1 else np.concatenate(c_add_list)
+        del (
+            all_mz_list,
+            all_in_list,
+            all_len_list,
+            c_row_list,
+            c_pol_list,
+            c_pmz_list,
+            c_nm_list,
+            c_ik_list,
+            c_key_list,
+            c_add_list,
+        )
 
         for k, s in self.ext_smiles.items():
             self.ref_smiles.setdefault(k, s)
 
-        coo_dev = torch.device("cpu") if self.offload_coo else self.device
-        self.by_pol: dict[int, PolarityIndex] = {}
+        pol_parts: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
         for pol in (1, -1):
             mask = (c_pol == pol) & (all_len > 0)
             idx_p = np.flatnonzero(mask)
             ord_nm = idx_p[np.argsort(c_nm[idx_p], kind="mergesort")]
-            mz_p = np.concatenate([all_mz[all_off[i] : all_off[i + 1]] for i in ord_nm]) if len(ord_nm) else np.zeros(0, np.float32)
-            in_p = np.concatenate([all_in[all_off[i] : all_off[i + 1]] for i in ord_nm]) if len(ord_nm) else np.zeros(0, np.float32)
+            mz_p = _gather_ragged_f32(all_mz, all_off, ord_nm)
+            in_p = _gather_ragged_f32(all_in, all_off, ord_nm)
             len_p = all_len[ord_nm]
             off_p = np.concatenate([[0], np.cumsum(len_p, dtype=np.int64)])
-            pmz_p = c_pmz[ord_nm]
+            pol_parts[pol] = (
+                c_row[ord_nm],
+                c_key[ord_nm],
+                c_ik[ord_nm],
+                c_add[ord_nm],
+                c_pmz[ord_nm],
+                c_nm[ord_nm],
+                mz_p,
+                in_p,
+                off_p,
+            )
+        del all_mz, all_in, all_len, all_off, c_row, c_pol, c_pmz, c_nm, c_ik, c_key, c_add
+        gc.collect()
+
+        coo_dev = torch.device("cpu") if self.offload_coo else self.device
+        self.by_pol: dict[int, PolarityIndex] = {}
+        for pol in (1, -1):
+            row_p, key_p, ik_p, add_p, pmz_p, nm_p, mz_p, in_p, off_p = pol_parts.pop(pol)
             coo_f = _build_sparse_coo(mz_p, in_p, off_p, pmz_p, neutral_loss=False, device=coo_dev)
             coo_n = _build_sparse_coo(mz_p, in_p, off_p, pmz_p, neutral_loss=True, device=coo_dev)
             self.by_pol[pol] = PolarityIndex(
                 pol=pol,
-                row_ids=c_row[ord_nm],
-                keys=c_key[ord_nm],
-                ik14s=c_ik[ord_nm],
-                adducts=c_add[ord_nm],
+                row_ids=row_p,
+                keys=key_p,
+                ik14s=ik_p,
+                adducts=add_p,
                 pmz=pmz_p,
-                nm=c_nm[ord_nm],
+                nm=nm_p,
                 mz=mz_p,
                 inten=in_p,
                 off=off_p,
                 coo_frag=coo_f,
                 coo_nl=coo_n,
             )
+            gc.collect()
         print(
             f"[AnalogIndex] ready in {time.time() - t0:.1f}s on {self.device}: "
             f"pos={len(self.by_pol[1].row_ids):,}, neg={len(self.by_pol[-1].row_ids):,} reps, "
@@ -1000,8 +1356,8 @@ class AnalogIndex:
             for start in range(0, len(q_idx), chunk):
                 end = min(start + chunk, len(q_idx))
                 c_idx = q_idx[start:end]
-                c_mz = np.concatenate([q_mz[q_off[i] : q_off[i + 1]] for i in c_idx])
-                c_in = np.concatenate([q_in[q_off[i] : q_off[i + 1]] for i in c_idx])
+                c_mz = _gather_ragged_f32(q_mz, q_off, c_idx)
+                c_in = _gather_ragged_f32(q_in, q_off, c_idx)
                 c_off = np.concatenate([[0], np.cumsum([q_lens[i] for i in c_idx], dtype=np.int64)])
                 c_pmz = q_pmzs[c_idx]
                 qf_d = _build_dense_queries(c_mz, c_in, c_off, c_pmz, neutral_loss=False, device=self.device)

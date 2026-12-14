@@ -6,6 +6,7 @@ import json
 import keyword
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -13,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WHEELS = ROOT / "data/kaggle/assets/wheels"
 MANIFEST_NAME = "casmi-release.json"
 SCHEMA = "casmi.release.v1"
+PIPELINE_CONFIG_NAME = "pipeline_config.json"
+UNIFIED_ENTRYPOINT = "casmi.pipeline.crossfit.serve_unified"
 DEFAULT_SHARD_TIMEOUT_S = 28800.0
 DEFAULT_SOFT_DEADLINE_S = 23400.0
 DEFAULT_COMMIT_TIMEOUT_S = 900.0
@@ -84,12 +87,43 @@ def _validate_artifact_rel(rel: str) -> Path:
     return p
 
 
+def _load_pipeline_config(path: Path, repo: Path = ROOT):
+    repo_src = repo / "src"
+    src_path = str(repo_src if (repo_src / "casmi/pipeline/crossfit/pipeline_cfg.py").is_file() else (ROOT / "src"))
+    if src_path not in sys.path:
+        sys.path.insert(0, src_path)
+    from casmi.pipeline.crossfit.pipeline_cfg import PipelineConfig
+
+    return PipelineConfig.load(path)
+
+
+def _validate_pipeline_artifacts(cfg, staged_artifacts: dict[str, Path]) -> None:
+    def _has_file(key: str) -> bool:
+        p = staged_artifacts.get(key)
+        return p is not None and p.is_file()
+
+    missing: list[str] = []
+    if cfg.stage1_kind == "bag" and not _has_file("bag_model.pt"):
+        missing.append("bag_model.pt")
+    elif cfg.stage1_kind == "crossfit" and not _has_file("scorer.pt"):
+        missing.append("scorer.pt")
+    if cfg.use_isophys and not _has_file("isophys.pt"):
+        missing.append("isophys.pt")
+    if cfg.use_c1_gate and not _has_file("c1_gate.json"):
+        missing.append("c1_gate.json")
+    if cfg.use_c3 and not (_has_file("c3_candidates.parquet") or _has_file("c3_candidates.json")):
+        missing.append("c3_candidates.parquet|c3_candidates.json")
+    if missing:
+        raise ValueError(f"missing required artifacts for pipeline_config: {', '.join(missing)}")
+
+
 def stage_release(
     *,
     out_dir: Path,
     name: str,
-    entrypoint: str,
+    entrypoint: str | None = None,
     artifacts: dict[str, Path],
+    pipeline_config: Path | None = None,
     wheels_dir: Path | None = None,
     serve_args: list[str] | None = None,
     max_fallback_rate: float = 0.05,
@@ -100,14 +134,57 @@ def stage_release(
     repo: Path = ROOT,
     live_tree: bool = False,
 ) -> dict:
+    staged_artifacts: dict[str, Path] = {}
+    norm_keys: set[str] = set()
+    for rel, src in artifacts.items():
+        norm_rel = _validate_artifact_rel(rel).as_posix()
+        if norm_rel in norm_keys:
+            raise ValueError(f"duplicate normalized artifact key: {norm_rel!r}")
+        norm_keys.add(norm_rel)
+        staged_artifacts[norm_rel] = Path(src)
+
+    if pipeline_config is not None:
+        if PIPELINE_CONFIG_NAME in norm_keys:
+            raise ValueError(f"duplicate {PIPELINE_CONFIG_NAME}: provided via both pipeline_config and artifacts")
+        cfg = _load_pipeline_config(Path(pipeline_config), repo)
+        if entrypoint is None:
+            entrypoint = UNIFIED_ENTRYPOINT
+        elif entrypoint != UNIFIED_ENTRYPOINT:
+            raise ValueError(f"pipeline_config requires entrypoint {UNIFIED_ENTRYPOINT!r}, got {entrypoint!r}")
+        staged_artifacts[PIPELINE_CONFIG_NAME] = Path(pipeline_config)
+        _validate_pipeline_artifacts(cfg, staged_artifacts)
+    elif entrypoint is None:
+        raise ValueError("entrypoint is required when pipeline_config is not provided")
+    elif entrypoint == UNIFIED_ENTRYPOINT:
+        cfg_src = staged_artifacts.get(PIPELINE_CONFIG_NAME)
+        if cfg_src is None or not cfg_src.is_file():
+            raise ValueError(f"{UNIFIED_ENTRYPOINT} requires {PIPELINE_CONFIG_NAME} artifact")
+        cfg = _load_pipeline_config(cfg_src, repo)
+        _validate_pipeline_artifacts(cfg, staged_artifacts)
+
     parts = entrypoint.split(".")
     if not entrypoint or not all(part.isidentifier() and not keyword.iskeyword(part) for part in parts):
         raise ValueError(f"invalid dotted module entrypoint: {entrypoint!r}")
     norm_soft_deadline = None if (soft_deadline_s is None or soft_deadline_s <= 0.0) else float(soft_deadline_s)
     if shard_timeout_s > 0.0 and norm_soft_deadline is not None and norm_soft_deadline >= shard_timeout_s:
         raise ValueError(f"soft_deadline_s ({norm_soft_deadline}) must be smaller than shard_timeout_s ({shard_timeout_s})")
-    for rel in artifacts:
-        _validate_artifact_rel(rel)
+
+    out_resolved = out_dir.resolve()
+    for src in staged_artifacts.values():
+        if not src.exists():
+            raise FileNotFoundError(f"artifact not found: {src}")
+        if out_dir.exists() and src.resolve().is_relative_to(out_resolved):
+            raise ValueError(f"artifact source {src} cannot reside inside out_dir {out_dir}")
+
+    wheels: list[Path] = []
+    if wheels_dir is not None:
+        wdir = Path(wheels_dir)
+        wheels = sorted(wdir.glob("*.whl"))
+        if not wheels:
+            raise FileNotFoundError(f"no .whl files in {wdir}")
+
+    if not live_tree:
+        _check_clean_src(repo)
 
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -119,10 +196,7 @@ def stage_release(
 
     art_dir = out_dir / "artifacts"
     art_dir.mkdir(parents=True, exist_ok=True)
-    for rel, src in sorted(artifacts.items()):
-        src = Path(src)
-        if not src.exists():
-            raise FileNotFoundError(f"artifact not found: {src}")
+    for rel, src in sorted(staged_artifacts.items()):
         dst = art_dir / _validate_artifact_rel(rel)
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
@@ -130,11 +204,7 @@ def stage_release(
         else:
             shutil.copy2(src, dst)
 
-    if wheels_dir is not None:
-        wdir = Path(wheels_dir)
-        wheels = sorted(wdir.glob("*.whl"))
-        if not wheels:
-            raise FileNotFoundError(f"no .whl files in {wdir}")
+    if wheels:
         dst_wheels = out_dir / "wheels"
         dst_wheels.mkdir(parents=True, exist_ok=True)
         for whl in wheels:
@@ -173,7 +243,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--name", required=True)
-    ap.add_argument("--entrypoint", required=True)
+    ap.add_argument("--entrypoint", default=None)
+    ap.add_argument("--pipeline-config", type=Path, default=None)
     ap.add_argument("--artifact", action="append", default=[], help="relpath=srcpath")
     ap.add_argument("--wheels-dir", type=Path, default=None)
     ap.add_argument("--include-wheels", action="store_true")
@@ -205,6 +276,7 @@ def main() -> int:
         name=a.name,
         entrypoint=a.entrypoint,
         artifacts=artifacts,
+        pipeline_config=a.pipeline_config,
         wheels_dir=wheels_dir,
         serve_args=a.serve_arg,
         max_fallback_rate=a.max_fallback_rate,
@@ -218,6 +290,7 @@ def main() -> int:
         json.dumps(
             {
                 "staged": str(a.out),
+                "entrypoint": manifest["serve"]["entrypoint"],
                 "files": len(manifest["files"]),
                 "git_head": manifest["git_head"],
                 "live_tree": manifest["live_tree"],

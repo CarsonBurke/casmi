@@ -18,7 +18,11 @@ from .molecules import _gather_csr
 from .serve import ROW_CHUNK, ServeEngine, _stage1_chunk
 
 
-def _encode_chunk(smiles_list: list[str]) -> tuple:
+def _encode_chunk_args(args: tuple[list[str], bool]) -> tuple:
+    return _encode_chunk(args[0], need_graphs=args[1])
+
+
+def _encode_chunk(smiles_list: list[str], *, need_graphs: bool = True) -> tuple:
     gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     n = len(smiles_list)
     morgan = np.zeros((n, 32), dtype=np.uint64)
@@ -46,13 +50,18 @@ def _encode_chunk(smiles_list: list[str]) -> tuple:
         fp_idx_parts.append(fi_a)
         fp_val_parts.append(fv_a)
         fp_lens[i] = len(fi_a)
-        g_rec = np.asarray(encode(smi), dtype=np.uint8)
-        g_parts.append(g_rec)
-        g_lens[i] = len(g_rec)
+        if need_graphs:
+            g_rec = np.asarray(encode(smi), dtype=np.uint8)
+            g_parts.append(g_rec)
+            g_lens[i] = len(g_rec)
+            has_g = len(g_rec) > 0
+        else:
+            g_parts.append(empty_u8)
+            has_g = True
         with contextlib.suppress(Exception):
             forms[i] = formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol)))
             masses[i] = float(Descriptors.ExactMolWt(mol))
-        valid[i] = (len(g_rec) > 0) and (mol.GetNumHeavyAtoms() <= MAX_ATOMS) and (masses[i] > 0.0)
+        valid[i] = has_g and (mol.GetNumHeavyAtoms() <= MAX_ATOMS) and (masses[i] > 0.0)
     fp_off = np.r_[0, np.cumsum(fp_lens)].astype(np.int64)
     fp_idx = np.concatenate(fp_idx_parts) if fp_off[-1] else empty_u16
     fp_val = np.concatenate(fp_val_parts) if fp_off[-1] else empty_u8
@@ -85,7 +94,7 @@ class InMemoryMolecules:
         self.valid = valid
 
     @classmethod
-    def from_smiles(cls, smiles_list: list[str], workers: int = 4) -> InMemoryMolecules:
+    def from_smiles(cls, smiles_list: list[str], workers: int = 4, *, need_graphs: bool = True) -> InMemoryMolecules:
         n = len(smiles_list)
         if n == 0:
             return cls(
@@ -100,11 +109,11 @@ class InMemoryMolecules:
                 np.zeros(0, np.bool_),
             )
         if workers <= 1 or n < 256:
-            return cls(*_encode_chunk(smiles_list))
+            return cls(*_encode_chunk(smiles_list, need_graphs=need_graphs))
         chunk = max(64, (n + workers * 4 - 1) // (workers * 4))
-        chunks = [smiles_list[i : i + chunk] for i in range(0, n, chunk)]
+        chunks = [(smiles_list[i : i + chunk], need_graphs) for i in range(0, n, chunk)]
         with ProcessPoolExecutor(workers, mp_context=mp.get_context("forkserver")) as ex:
-            parts = list(ex.map(_encode_chunk, chunks))
+            parts = list(ex.map(_encode_chunk_args, chunks))
         morgan = np.concatenate([p[0] for p in parts], axis=0)
         fp_lens = np.concatenate([np.diff(p[1]) for p in parts], axis=0)
         fp_off = np.r_[0, np.cumsum(fp_lens)].astype(np.int64)
@@ -174,7 +183,7 @@ def score_smiles_candidates(
         empty = [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
         return empty, [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
 
-    mem = InMemoryMolecules.from_smiles(uniq_smis, workers=workers)
+    mem = InMemoryMolecules.from_smiles(uniq_smis, workers=workers, need_graphs=score_cross)
     eu = min(256, max(n_bags, 1))
     er = min(144, max(eu, 4))
     tot_pairs = sum(len(ids) for ids in bag_ids)

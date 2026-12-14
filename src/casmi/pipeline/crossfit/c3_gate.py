@@ -58,9 +58,12 @@ class PostFusionSpliceParams:
     promote_tot_margin: float = 12.0
     promote_iso_margin: float = 3.5
     promote_cat_iso_max: float = 5.0
+    w_s1_rank: float = 1.0
     w_cross_rank: float = 0.30
     w_iso_rank: float = 2.0
     w_an_rank: float = 24.0
+    w_pms3_rank: float = 12.0
+    w_prior_rank: float = 0.0
     interleave_cap: int = 8
 
 
@@ -77,6 +80,12 @@ def splice_c3_post_fusion(
     gen_iso: np.ndarray,
     gen_an: np.ndarray,
     *,
+    gen_pms3: np.ndarray | None = None,
+    gen_prior: np.ndarray | None = None,
+    w_bag: float = 1.0,
+    w_cross: float = 1.0,
+    w_iso: float = 4.0,
+    w_an: float | None = None,
     c1_prob: float = 0.0,
     max_rank: int = 25,
     params: PostFusionSpliceParams = DEFAULT_SPLICE_PARAMS,
@@ -87,8 +96,24 @@ def splice_c3_post_fusion(
     cr = np.asarray(gen_cross, dtype=np.float64)
     iso = np.asarray(gen_iso, dtype=np.float64)
     an = np.asarray(gen_an, dtype=np.float64)
-    gen_rank_sc = s1 + params.w_cross_rank * cr + params.w_iso_rank * iso + params.w_an_rank * an
-    gen_raw = s1 + cr + 4.0 * iso + params.w_an_rank * an
+    pm = np.zeros(len(s1), dtype=np.float64) if gen_pms3 is None else np.asarray(gen_pms3, dtype=np.float64)
+    pr = np.zeros(len(s1), dtype=np.float64) if gen_prior is None else np.asarray(gen_prior, dtype=np.float64)
+    gen_rank_sc = (
+        params.w_s1_rank * s1
+        + params.w_cross_rank * cr
+        + params.w_iso_rank * iso
+        + params.w_an_rank * an
+        + params.w_pms3_rank * pm
+        + params.w_prior_rank * pr
+    )
+    eff_w_an = params.w_an_rank if w_an is None else float(w_an)
+    gen_raw = (
+        float(w_bag) * (s1 + float(w_cross) * cr)
+        + float(w_iso) * iso
+        + eff_w_an * an
+        + params.w_pms3_rank * pm
+        + params.w_prior_rank * pr
+    )
     order = np.argsort(-gen_rank_sc)
     protected = set(cat_ranked[: params.protect_slots])
     can_promote = (float(c1_prob) < params.promote_c1_max) and (float(cat_top1_iso) <= params.promote_cat_iso_max)
@@ -136,3 +161,104 @@ def splice_c3_post_fusion(
                 seen.add(rest[gi])
             gi += 1
     return out[:max_rank]
+
+
+@dataclass(frozen=True)
+class BayesianInterleaveParams:
+    bias: float = -2.2
+    w_delta_iso: float = 0.90
+    w_c1_prob: float = 10.0
+    w_cat_margin: float = 0.65
+    w_cat_prior: float = 0.45
+    w_pms3_top1: float = 3.0
+    c1_veto: float = 0.35
+    min_pi: float = 0.02
+    max_pi: float = 0.85
+    temp_cat: float = 3.0
+    temp_gen: float = 3.0
+    w_s1_rank: float = 0.35
+    w_cross_rank: float = 0.08
+    w_iso_rank: float = 4.0
+    w_an_rank: float = 18.0
+    w_pms3_rank: float = 20.0
+    w_prior_rank: float = 1.5
+
+
+DEFAULT_BAYESIAN_INTERLEAVE = BayesianInterleaveParams()
+
+
+def _softmax(scores: np.ndarray, temp: float) -> np.ndarray:
+    if len(scores) == 0:
+        return np.zeros(0, dtype=np.float64)
+    z = (scores - float(np.max(scores))) / max(float(temp), 1e-6)
+    e = np.exp(np.clip(z, -60.0, 0.0))
+    s = float(e.sum())
+    return e / s if s > 0.0 else np.full(len(scores), 1.0 / len(scores), dtype=np.float64)
+
+
+def interleave_c3_bayesian(
+    cat_keys: list[str],
+    cat_scores: np.ndarray,
+    cat_iso: np.ndarray,
+    gen_keys: list[str],
+    gen_s1: np.ndarray,
+    gen_cross: np.ndarray,
+    gen_iso: np.ndarray,
+    gen_an: np.ndarray,
+    *,
+    gen_pms3: np.ndarray | None = None,
+    gen_prior: np.ndarray | None = None,
+    c1_prob: float = 0.0,
+    cat_top1_prior: float = 0.0,
+    max_rank: int = 25,
+    params: BayesianInterleaveParams = DEFAULT_BAYESIAN_INTERLEAVE,
+) -> list[str]:
+    cat_s = np.asarray(cat_scores, dtype=np.float64)
+    cat_i = np.asarray(cat_iso, dtype=np.float64)
+    cat_ord = np.argsort(-cat_s, kind="stable")[:max_rank] if len(cat_keys) else np.zeros(0, dtype=np.int64)
+    cat_top_k = [cat_keys[int(i)] for i in cat_ord.tolist()]
+    if not gen_keys or float(c1_prob) >= params.c1_veto:
+        return cat_top_k
+    s1 = np.asarray(gen_s1, dtype=np.float64)
+    cr = np.asarray(gen_cross, dtype=np.float64)
+    iso = np.asarray(gen_iso, dtype=np.float64)
+    an = np.asarray(gen_an, dtype=np.float64)
+    pm = np.zeros(len(s1), dtype=np.float64) if gen_pms3 is None else np.asarray(gen_pms3, dtype=np.float64)
+    pr = np.zeros(len(s1), dtype=np.float64) if gen_prior is None else np.asarray(gen_prior, dtype=np.float64)
+    gen_sc = (
+        params.w_s1_rank * s1
+        + params.w_cross_rank * cr
+        + params.w_iso_rank * iso
+        + params.w_an_rank * an
+        + params.w_pms3_rank * pm
+        + params.w_prior_rank * pr
+    )
+    gen_ord = np.argsort(-gen_sc, kind="stable")[:max_rank]
+    if len(cat_ord) == 0:
+        return [gen_keys[int(i)] for i in gen_ord.tolist()]
+
+    top_c = int(cat_ord[0])
+    top_g = int(gen_ord[0])
+    cat_margin = float(cat_s[top_c] - cat_s[int(cat_ord[1])]) if len(cat_ord) >= 2 else 0.0
+    delta_iso = float(iso[top_g] - cat_i[top_c]) if np.isfinite(iso[top_g]) and np.isfinite(cat_i[top_c]) else 0.0
+    logit = (
+        params.bias
+        + params.w_delta_iso * delta_iso
+        - params.w_c1_prob * float(np.clip(c1_prob, 0.0, 1.0))
+        - params.w_cat_margin * float(np.log1p(max(cat_margin, 0.0)))
+        - params.w_cat_prior * max(float(cat_top1_prior), 0.0)
+        + params.w_pms3_top1 * float(np.clip(pm[top_g], 0.0, 1.0))
+    )
+    pi_c3 = float(np.clip(1.0 / (1.0 + np.exp(-float(np.clip(logit, -30.0, 30.0)))), params.min_pi, params.max_pi))
+
+    p_cat = _softmax(cat_s[cat_ord], params.temp_cat)
+    p_gen = _softmax(gen_sc[gen_ord], params.temp_gen)
+    comb: dict[str, float] = {}
+    for idx_pos, ci in enumerate(cat_ord.tolist()):
+        k = cat_keys[ci]
+        comb[k] = comb.get(k, 0.0) + (1.0 - pi_c3) * float(p_cat[idx_pos])
+    for idx_pos, gi in enumerate(gen_ord.tolist()):
+        k = gen_keys[gi]
+        comb[k] = comb.get(k, 0.0) + pi_c3 * float(p_gen[idx_pos])
+    ranked = sorted(comb.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [k for k, _ in ranked[:max_rank]]

@@ -50,6 +50,20 @@ def _require_float(
         raise ValueError(f"{name} must be <= {max_val}, got {val!r}")
 
 
+def _require_float_tuple(name: str, val: object) -> tuple[float, ...]:
+    if not isinstance(val, (tuple, list)) or len(val) == 0:
+        raise ValueError(f"{name} must be a non-empty sequence of finite floats, got {val!r}")
+    out: list[float] = []
+    for item in val:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError(f"{name} elements must be finite floats, got {item!r}")
+        fval = float(item)
+        if not math.isfinite(fval):
+            raise ValueError(f"{name} elements must be finite, got {item!r}")
+        out.append(fval)
+    return tuple(out)
+
+
 @dataclass(frozen=True)
 class PipelineConfig:
     schema: str = PIPELINE_CONFIG_SCHEMA
@@ -57,12 +71,15 @@ class PipelineConfig:
     ppm: float = lists.WINDOW_PPM
     max_scans: int = 7
     max_peaks: int = 96
-    above_precursor_da: float = 2.0
+    above_precursor_da: float = 2.5
     topk: int = 96
     both_top: bool = True
     iso_topk: int = 48
     iso_pair_budget: int = 400_000
+    iso_tta_ppm: tuple[float, ...] = (0.0,)
+    iso_tta_ce: tuple[float, ...] = (0.0,)
     w_bag: float = 1.0
+    w_cross: float = 1.0
     w_iso: float = 0.0
     w_an: float = 0.0
     alpha_prior: float = 0.0
@@ -71,13 +88,18 @@ class PipelineConfig:
     c1_absent_floor: float | None = 0.15
     c1_neural_temp: float | None = None
     c1_top_k: int = 10
+    c1_tol_ppm: float = 0.0
+    c1_centroid_da: float = 0.0
     hidden_electron_shift: str = "auto"
     use_isophys: bool = False
     use_c1_gate: bool = False
+    use_c1_extlib: bool = False
     use_analog: bool = False
+    use_analog_extlib: bool = False
+    analog_offload_coo: bool = False
     analog_withhold_own: bool = True
     use_c3: bool = False
-    c3_splice_score: float = 4.0
+    c3_splice_score: float | None = None
     c3_max_inject: int = 12
     chunk_size: int = 16384
 
@@ -100,7 +122,10 @@ class PipelineConfig:
         _require_bool("both_top", self.both_top)
         _require_int("iso_topk", self.iso_topk, min_val=0)
         _require_int("iso_pair_budget", self.iso_pair_budget, min_val=1)
+        object.__setattr__(self, "iso_tta_ppm", _require_float_tuple("iso_tta_ppm", self.iso_tta_ppm))
+        object.__setattr__(self, "iso_tta_ce", _require_float_tuple("iso_tta_ce", self.iso_tta_ce))
         _require_float("w_bag", self.w_bag)
+        _require_float("w_cross", self.w_cross)
         _require_float("w_iso", self.w_iso)
         _require_float("w_an", self.w_an)
         _require_float("alpha_prior", self.alpha_prior)
@@ -110,12 +135,22 @@ class PipelineConfig:
         if self.c1_neural_temp is not None:
             _require_float("c1_neural_temp", self.c1_neural_temp, gt_val=0.0)
         _require_int("c1_top_k", self.c1_top_k, min_val=1)
+        _require_float("c1_tol_ppm", self.c1_tol_ppm, min_val=0.0)
+        _require_float("c1_centroid_da", self.c1_centroid_da, min_val=0.0)
         _require_bool("use_isophys", self.use_isophys)
         _require_bool("use_c1_gate", self.use_c1_gate)
+        _require_bool("use_c1_extlib", self.use_c1_extlib)
+        if self.use_c1_extlib and not self.use_c1_gate:
+            raise ValueError("use_c1_extlib=True requires use_c1_gate=True")
         _require_bool("use_analog", self.use_analog)
+        _require_bool("use_analog_extlib", self.use_analog_extlib)
+        if self.use_analog_extlib and not self.use_analog:
+            raise ValueError("use_analog_extlib=True requires use_analog=True")
+        _require_bool("analog_offload_coo", self.analog_offload_coo)
         _require_bool("analog_withhold_own", self.analog_withhold_own)
         _require_bool("use_c3", self.use_c3)
-        _require_float("c3_splice_score", self.c3_splice_score)
+        if self.c3_splice_score is not None:
+            _require_float("c3_splice_score", self.c3_splice_score)
         _require_int("c3_max_inject", self.c3_max_inject, min_val=0)
         _require_int("chunk_size", self.chunk_size, min_val=1)
 
@@ -132,7 +167,11 @@ class PipelineConfig:
         unknown = sorted(set(data.keys()) - valid_fields)
         if unknown:
             raise ValueError(f"unknown PipelineConfig fields: {unknown}")
-        return cls(**data)
+        parsed = dict(data)
+        for key in ("iso_tta_ppm", "iso_tta_ce"):
+            if key in parsed:
+                parsed[key] = _require_float_tuple(key, parsed[key])
+        return cls(**parsed)
 
     def save(self, path: Path) -> None:
         path = Path(path)

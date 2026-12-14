@@ -107,6 +107,92 @@ class Adduct:
 
 _ADDUCT = re.compile(r"^\[(\d*)M((?:[+-]\d*[A-Za-z0-9]+)*)\](\d*)([+-]+)$")
 _TERM = re.compile(r"([+-])(\d*)([A-Za-z][A-Za-z0-9]*)")
+_ADDUCT_ALIASES = {
+    "M+H": "[M+H]+",
+    "[M+H]": "[M+H]+",
+    "M+H+": "[M+H]+",
+    "M-H": "[M-H]-",
+    "[M-H]": "[M-H]-",
+    "M-H-": "[M-H]-",
+    "M+Na": "[M+Na]+",
+    "[M+Na]": "[M+Na]+",
+    "M+Na+": "[M+Na]+",
+    "M+K": "[M+K]+",
+    "[M+K]": "[M+K]+",
+    "M+K+": "[M+K]+",
+    "M+NH4": "[M+NH4]+",
+    "[M+NH4]": "[M+NH4]+",
+    "M+NH4+": "[M+NH4]+",
+    "M+Cl": "[M+Cl]-",
+    "[M+Cl]": "[M+Cl]-",
+    "M+Cl-": "[M+Cl]-",
+    "M-H2O+H": "[M-H2O+H]+",
+    "M+H-H2O": "[M-H2O+H]+",
+    "M-H2O-H": "[M-H2O-H]-",
+    "M-H-H2O": "[M-H2O-H]-",
+    "M+2H": "[M+2H]2+",
+    "M+2H2+": "[M+2H]2+",
+    "M+2H++": "[M+2H]2+",
+    "M-2H": "[M-2H]2-",
+    "M-2H2-": "[M-2H]2-",
+    "M-2H--": "[M-2H]2-",
+    "M+2Na2+": "[M+2Na]2+",
+    "M+H+Na2+": "[M+H+Na]2+",
+    "M+H+NH42+": "[M+H+NH4]2+",
+    "2M+H": "[2M+H]+",
+    "2M+Na": "[2M+Na]+",
+    "2M-H": "[2M-H]-",
+    "M+FA-H": "[M+CH2O2-H]-",
+    "M+HAc-H": "[M+C2H4O2-H]-",
+    "M+Hac-H": "[M+C2H4O2-H]-",
+    "M+ACN+H": "[M+C2H3N+H]+",
+    "M+ACN+Na": "[M+C2H3N+Na]+",
+    "M+MeOH+H": "[M+CH4O+H]+",
+}
+_ADDUCT_NEUTRAL_ALIASES = {
+    "FA": "CH2O2",
+    "HAc": "C2H4O2",
+    "Hac": "C2H4O2",
+    "HAC": "C2H4O2",
+    "AcOH": "C2H4O2",
+    "ACN": "C2H3N",
+    "MeOH": "CH4O",
+    "DMSO": "C2H6OS",
+    "TFA": "C2HF3O2",
+    "IsoProp": "C3H8O",
+    "IPA": "C3H8O",
+}
+_ADDUCT_NEUTRAL_RE = re.compile(
+    rf"(?<=[+-])(\d*)({'|'.join(sorted(_ADDUCT_NEUTRAL_ALIASES, key=len, reverse=True))})(?=[+\-\]]|$)"
+)
+_BARE_SIGNED_ADDUCT_RE = re.compile(r"^(\d*M(?:[+-]\d*[A-Za-z0-9]+)*)([+-]+)$")
+_AMBIGUOUS_CHARGE_END_RE = re.compile(r"[0-9][+-]$")
+
+
+@lru_cache(maxsize=4096)
+def normalize_adduct_alias(name: str | None) -> str:
+    if not name:
+        return ""
+    s = str(name).strip()
+    if not s or parse_adduct(s) is not None:
+        return s
+    direct = _ADDUCT_ALIASES.get(s)
+    if direct is not None:
+        return direct
+    sub = _ADDUCT_NEUTRAL_RE.sub(lambda m: f"{m.group(1)}{_ADDUCT_NEUTRAL_ALIASES[m.group(2)]}", s)
+    if sub != s:
+        if parse_adduct(sub) is not None:
+            return sub
+        direct_sub = _ADDUCT_ALIASES.get(sub)
+        if direct_sub is not None:
+            return direct_sub
+    if not _AMBIGUOUS_CHARGE_END_RE.search(sub):
+        m_bare = _BARE_SIGNED_ADDUCT_RE.match(sub)
+        if m_bare:
+            cand = f"[{m_bare.group(1)}]{m_bare.group(2)}"
+            if parse_adduct(cand) is not None:
+                return cand
+    return s
 
 
 @lru_cache(maxsize=4096)

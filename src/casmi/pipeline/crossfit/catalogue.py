@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+from casmi.core.cache import random_access
 from casmi.pipeline.crossfit import OUT, ROOT
 
 STORE = ROOT / "data/e2s/isomers"
@@ -113,6 +114,8 @@ class Catalogue:
         self.group_mass = np.load(store_dir / "group_mass.npy")
         self.group_formula = np.load(store_dir / "group_formula.npy")
         self.prior = np.load(cat_dir / "prior.npy", mmap_mode="r")
+        for arr in (self.fp, self.ident, self.prior):
+            random_access(arr)
         self.ext_fp = np.load(cat_dir / "ext_fp.npy")
         self.ext_formula = np.load(cat_dir / "ext_formula.npy")
         self.ext_mass = np.load(cat_dir / "ext_mass.npy")

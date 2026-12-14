@@ -4,6 +4,7 @@ import importlib
 import inspect
 import json
 import math
+import os
 import re
 import time
 from dataclasses import dataclass, replace
@@ -17,7 +18,7 @@ import pyarrow.parquet as pq
 import torch
 
 from casmi.core import device as casmi_device
-from casmi.core.chem import ELECTRON, PROTON, metric_key, parse_adduct
+from casmi.core.chem import ELECTRON, PROTON, metric_key, normalize_adduct_alias, parse_adduct
 from casmi.core.metric import MAX_RANK
 from casmi.core.runtime import deadline_exceeded, rss_stats_mb, shard_workers
 from casmi.core.spectra import AdductVocab
@@ -32,6 +33,59 @@ from casmi.pipeline.crossfit.serve import (
 )
 
 _CE_NUM_RE = re.compile(r"(?:(?<![0-9A-Za-z.])[-+])?\d+(?:\.\d+)?")
+_MASSBANK_EXTLIB_COLS = frozenset(
+    {
+        "inchikey",
+        "smiles",
+        "precursor_mz",
+        "exact_mass",
+        "adduct",
+        "ion_mode",
+        "ms_type",
+        "instrument_type",
+        "collision_energy",
+        "num_peaks",
+        "mzs",
+        "intensities",
+    }
+)
+
+
+def _find_optional_unique(roots: list[Path], predicate, label: str) -> Path | None:
+    found: dict[Path, Path] = {}
+    for root in roots:
+        if not root.is_dir():
+            continue
+        seen_dirs: set[tuple[int, int]] = set()
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            st = os.stat(dirpath)
+            key = (st.st_dev, st.st_ino)
+            if key in seen_dirs:
+                dirnames.clear()
+                continue
+            seen_dirs.add(key)
+            dirnames.sort()
+            base = Path(dirpath)
+            for name in sorted(filenames):
+                p = base / name
+                if predicate(p):
+                    found.setdefault(p.resolve(), p)
+    unique = list(found.values())
+    if not unique:
+        return None
+    if len(unique) > 1:
+        raise FileNotFoundError(f"expected at most 1 {label} under {roots}, found {len(unique)}: {unique[:5]}")
+    return unique[0]
+
+
+def _is_massbank_extlib_parquet(p: Path) -> bool:
+    if not p.is_file() or p.name not in ("ext_massbank.parquet", "spectra.parquet"):
+        return False
+    try:
+        cols = set(pq.read_schema(p).names)
+    except Exception:
+        return False
+    return _MASSBANK_EXTLIB_COLS.issubset(cols)
 
 
 @lru_cache(maxsize=65536)
@@ -67,13 +121,27 @@ def resolve_amp_dtype(device: torch.device | str = "cuda") -> torch.dtype:
     return casmi_device.amp_dtype(device)
 
 
+def _shift_mzs_pos(mzs, delta: float):
+    if delta == 0.0 or mzs is None:
+        return mzs
+    arr = np.asarray(mzs, dtype=np.float64).reshape(-1)
+    if len(arr) == 0:
+        return arr
+    pos = np.isfinite(arr) & (arr > 0.0)
+    if not pos.any():
+        return arr
+    out = arr.copy()
+    out[pos] -= delta
+    return out
+
+
 def clean_ms2_peaks(
     mzs,
     intens,
     pmz,
     *,
     max_peaks: int = 96,
-    above_precursor_da: float = 2.0,
+    above_precursor_da: float = 2.5,
 ) -> tuple[np.ndarray, np.ndarray]:
     if max_peaks < 1:
         raise ValueError(f"max_peaks must be >= 1, got {max_peaks}")
@@ -86,14 +154,40 @@ def clean_ms2_peaks(
     if not valid.any():
         return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float32)
     m_arr, i_arr = m_arr[valid], i_arr[valid]
-    if pmz is not None:
-        pmz_f = _safe_float(pmz, float("nan"))
-        if math.isfinite(pmz_f) and pmz_f > 0.0:
-            under = m_arr <= (pmz_f + float(above_precursor_da))
-            if under.any():
-                m_arr, i_arr = m_arr[under], i_arr[under]
+    pmz_f = _safe_float(pmz, float("nan")) if pmz is not None else float("nan")
+    has_pmz = math.isfinite(pmz_f) and pmz_f > 0.0
+    if has_pmz:
+        under = m_arr <= (pmz_f + float(above_precursor_da))
+        if under.any():
+            m_arr, i_arr = m_arr[under], i_arr[under]
     if len(m_arr) > max_peaks:
-        keep = np.argsort(-i_arr, kind="stable")[:max_peaks]
+        if has_pmz:
+            iso_mask = (m_arr >= (pmz_f - 0.05)) & (m_arr <= (pmz_f + float(above_precursor_da)))
+            iso_idx = np.flatnonzero(iso_mask)
+            if len(iso_idx) > 0:
+                max_iso = min(12, max(1, max_peaks // 4))
+                iso_keep = (
+                    iso_idx
+                    if len(iso_idx) <= max_iso
+                    else iso_idx[np.argsort(-i_arr[iso_idx], kind="stable")[:max_iso]]
+                )
+                other_idx = np.flatnonzero(~iso_mask)
+                rem = max_peaks - len(iso_keep)
+                if len(other_idx) >= rem:
+                    other_keep = other_idx[np.argsort(-i_arr[other_idx], kind="stable")[:rem]]
+                    keep = np.concatenate([iso_keep, other_keep])
+                else:
+                    taken = np.zeros(len(m_arr), dtype=np.bool_)
+                    taken[iso_keep] = True
+                    taken[other_idx] = True
+                    extra_idx = np.flatnonzero(~taken)
+                    extra_rem = max_peaks - len(iso_keep) - len(other_idx)
+                    extra_keep = extra_idx[np.argsort(-i_arr[extra_idx], kind="stable")[:extra_rem]]
+                    keep = np.concatenate([iso_keep, other_idx, extra_keep])
+            else:
+                keep = np.argsort(-i_arr, kind="stable")[:max_peaks]
+        else:
+            keep = np.argsort(-i_arr, kind="stable")[:max_peaks]
         m_arr, i_arr = m_arr[keep], i_arr[keep]
     order = np.argsort(m_arr, kind="mergesort")
     m_arr, i_arr = m_arr[order], i_arr[order]
@@ -145,6 +239,109 @@ class PredictionResult:
     intermediates: dict | None = None
 
 
+def _extract_scan_selection_cols(df: pl.DataFrame) -> dict[str, list]:
+    n = df.height
+    return {
+        "adduct": df["adduct"].to_list() if "adduct" in df.columns else [None] * n,
+        "mode": df["ionization_mode"].to_list() if "ionization_mode" in df.columns else [None] * n,
+        "ce": df["collision_energy_ev"].to_list() if "collision_energy_ev" in df.columns else [None] * n,
+        "pmz": df["precursor_mz"].to_list() if "precursor_mz" in df.columns else [None] * n,
+        "has_pmz": "precursor_mz" in df.columns,
+        "mzs": df["ms2_mzs"].to_list() if "ms2_mzs" in df.columns else [None] * n,
+        "its": df["ms2_normalized_intensities"].to_list() if "ms2_normalized_intensities" in df.columns else [None] * n,
+        "bpi": df["base_peak_intensity"].to_list() if "base_peak_intensity" in df.columns else [None] * n,
+    }
+
+
+def _select_bag_scans(
+    df: pl.DataFrame,
+    grp: list[int],
+    max_scans: int,
+    *,
+    _cols: dict[str, list] | None = None,
+) -> list[int]:
+    if max_scans < 1:
+        raise ValueError(f"max_scans must be >= 1, got {max_scans}")
+    if len(grp) <= max_scans:
+        return list(grp)
+    cols = _cols if _cols is not None else _extract_scan_selection_cols(df)
+    add_col = cols["adduct"]
+    mode_col = cols["mode"]
+    ce_col = cols["ce"]
+    pmz_col = cols["pmz"]
+    has_pmz_col = bool(cols["has_pmz"])
+    mzs_col = cols["mzs"]
+    its_col = cols["its"]
+    bpi_col = cols["bpi"]
+
+    items: list[tuple[int, int, str, int, tuple[float, ...], int, float]] = []
+    single_ces: dict[tuple[str, int], set[float]] = {}
+    for pos, r in enumerate(grp):
+        pol = c1_gate.polarity_code(mode_col[r], add_col[r])
+        default_add = "[M-H]-" if pol < 0 else "[M+H]+"
+        add_raw = str(add_col[r] or default_add)
+        add_norm = normalize_adduct_alias(add_raw) or default_add
+        ce_vals = tuple(sorted({round(v, 3) for v in parse_ce_list(ce_col[r])}))
+        m_arr, i_arr = _safe_peak_pair(mzs_col[r], its_col[r])
+        n_peaks = (
+            int(np.count_nonzero(np.isfinite(m_arr) & np.isfinite(i_arr) & (m_arr > 0.0) & (i_arr > 0.0)))
+            if len(m_arr)
+            else 0
+        )
+        pmz_ok = (not has_pmz_col) or (
+            math.isfinite(_safe_float(pmz_col[r], float("nan"))) and _safe_float(pmz_col[r], 0.0) > 0.0
+        )
+        if len(ce_vals) == 1 and n_peaks > 0 and pmz_ok:
+            single_ces.setdefault((add_norm, pol), set()).add(ce_vals[0])
+        bpi = _safe_float(bpi_col[r], 0.0)
+        items.append((pos, r, add_norm, pol, ce_vals, n_peaks, bpi))
+
+    kept = [
+        it
+        for it in items
+        if not (len(it[4]) > 1 and all(c in single_ces.get((it[2], it[3]), ()) for c in it[4]))
+    ]
+    if not kept:
+        kept = items
+    if len(kept) <= max_scans:
+        return [it[1] for it in kept]
+
+    remaining = list(kept)
+    chosen: list[tuple[int, int, str, int, tuple[float, ...], int, float]] = []
+    seen_pol: set[int] = set()
+    seen_add: set[tuple[int, str]] = set()
+    seen_ce: set[tuple[int, str, tuple[float, ...]]] = set()
+    pol_cnt: dict[int, int] = {}
+    add_cnt: dict[tuple[int, str], int] = {}
+
+    for _ in range(max_scans):
+        best_idx = max(
+            range(len(remaining)),
+            key=lambda idx: (
+                1 if (remaining[idx][3] != 0 and remaining[idx][3] not in seen_pol) else 0,
+                1 if (remaining[idx][3], remaining[idx][2]) not in seen_add else 0,
+                1 if (remaining[idx][4] and (remaining[idx][3], remaining[idx][2], remaining[idx][4]) not in seen_ce) else 0,
+                -pol_cnt.get(remaining[idx][3], 0) if remaining[idx][3] != 0 else -10**9,
+                -add_cnt.get((remaining[idx][3], remaining[idx][2]), 0),
+                remaining[idx][5],
+                remaining[idx][6],
+                -remaining[idx][0],
+            ),
+        )
+        pick = remaining.pop(best_idx)
+        chosen.append(pick)
+        if pick[3] != 0:
+            seen_pol.add(pick[3])
+            pol_cnt[pick[3]] = pol_cnt.get(pick[3], 0) + 1
+        seen_add.add((pick[3], pick[2]))
+        add_cnt[(pick[3], pick[2])] = add_cnt.get((pick[3], pick[2]), 0) + 1
+        if pick[4]:
+            seen_ce.add((pick[3], pick[2], pick[4]))
+
+    chosen.sort(key=lambda it: it[0])
+    return [it[1] for it in chosen]
+
+
 def _build_c1_removed_rows(
     c1_lib: c1_gate.LibraryIndex,
     removed_rows: np.ndarray | None,
@@ -154,47 +351,25 @@ def _build_c1_removed_rows(
     parts: list[np.ndarray] = []
     if removed_rows is not None and len(removed_rows):
         arr = np.asarray(removed_rows, dtype=np.int64).reshape(-1)
-        arr = arr[(arr >= 0) & (arr < c1_lib.n)]
+        arr = arr[(arr >= 0) & (arr < c1_lib.n_train)]
         if len(arr):
             parts.append(arr)
     if removed_keys:
-        hit_r = [i for i, ik in enumerate(c1_lib.ik14) if ik and ik in removed_keys]
+        key_idx = c1_lib.indices_for_keys(removed_keys)
+        if len(key_idx):
+            parts.append(key_idx)
         if candidate_rows:
+            hit_r: list[int] = []
             for r in candidate_rows:
                 if 0 <= r < c1_lib.n:
                     smi_r = c1_lib.smiles[r]
                     if smi_r and _cached_metric_key(smi_r) in removed_keys:
                         hit_r.append(r)
-        if hit_r:
-            parts.append(np.asarray(hit_r, dtype=np.int64))
+            if hit_r:
+                parts.append(np.asarray(hit_r, dtype=np.int64))
     if not parts:
         return None
     return np.unique(np.concatenate(parts))
-
-
-def _collect_c1_window_rows(
-    df: pl.DataFrame,
-    c1_lib: c1_gate.LibraryIndex,
-    *,
-    shift_pos: bool,
-    window_da: float,
-    ok: np.ndarray | None,
-) -> set[int]:
-    if df.height == 0:
-        return set()
-    has_mode = "ionization_mode" in df.columns
-    pmz_col = df["precursor_mz"].to_list()
-    add_col = df["adduct"].to_list()
-    mode_col = df["ionization_mode"].to_list() if has_mode else [None] * df.height
-    need: set[int] = set()
-    for p, a, m in zip(pmz_col, add_col, mode_col, strict=True):
-        pol = c1_gate.polarity_code(m, a)
-        dimer = c1_gate.is_dimer_adduct(a)
-        qn = c1_gate.query_neutral_mass(p, a, hidden_electron_shift=shift_pos, pol=pol)
-        refs = c1_lib.candidates(qn, pol, dimer, window_da=window_da, ok=ok)
-        if len(refs):
-            need.update(refs.tolist())
-    return need
 
 
 def resolve_electron_shift(
@@ -206,6 +381,8 @@ def resolve_electron_shift(
     removed_keys: set[str] | None = None,
     per_mol_removed_keys: dict[str, set[str]] | None = None,
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+    tol_ppm: float = 0.0,
+    centroid_da: float = 0.0,
 ) -> bool:
     if policy not in SHIFT_POLICIES:
         raise ValueError(f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {policy!r}")
@@ -256,21 +433,7 @@ def resolve_electron_shift(
         return False
 
     peaks = peaks_cache if peaks_cache is not None else {}
-    missing = np.array(sorted(r for r in need if r not in peaks), dtype=np.int64)
-    if len(missing):
-        raw = pq.ParquetFile(c1_lib.train_path)
-        base = 0
-        for g in range(raw.num_row_groups):
-            n = raw.metadata.row_group(g).num_rows
-            sel = missing[(missing >= base) & (missing < base + n)]
-            if len(sel):
-                got = pl.from_arrow(raw.read_row_group(g, columns=["ms2_mzs", "ms2_normalized_intensities"]))[sel - base]
-                for r, a, b in zip(
-                    sel.tolist(), got["ms2_mzs"].to_list(), got["ms2_normalized_intensities"].to_list(), strict=True
-                ):
-                    rm, ri = _safe_peak_pair(a, b)
-                    peaks[r] = (rm.astype(np.float32), ri.astype(np.float32))
-            base += n
+    c1_lib.load_peaks(need, peaks)
 
     mzs_l: list[np.ndarray] = []
     its_l: list[np.ndarray] = []
@@ -281,7 +444,7 @@ def resolve_electron_shift(
         got = where.get(tag)
         if got is not None:
             return got
-        a, b = entropy.clean(mz_a, it_a, pmz_val)
+        a, b = entropy.clean(mz_a, it_a, pmz_val, centroid_da=centroid_da)
         idx = len(lens_l)
         where[tag] = idx
         mzs_l.append(a)
@@ -303,19 +466,21 @@ def resolve_electron_shift(
         if not np.isfinite(qn_i):
             continue
         mid = str(mids_col[i])
-        banned = set(removed_keys) if removed_keys else set()
-        if per_mol_removed_keys and mid in per_mol_removed_keys:
-            banned |= per_mol_removed_keys[mid]
+        mol_ban = per_mol_removed_keys.get(mid) if per_mol_removed_keys else None
         q_m, q_i = _safe_peak_pair(mzs_col[i], its_col[i])
         q_s = slot(("q", i), q_m, q_i, float(pmz_raw))
         for r in refs.tolist():
             ik_r = c1_lib.ik14[r]
             if not ik_r:
                 continue
-            if banned:
+            if removed_keys or mol_ban:
+                if removed_keys and c1_lib.row_matches_keys(r, removed_keys):
+                    continue
+                if mol_ban and c1_lib.row_matches_keys(r, mol_ban):
+                    continue
                 smi_r = c1_lib.smiles[r]
                 mk_r = _cached_metric_key(smi_r) if smi_r else ik_r
-                if ik_r in banned or mk_r in banned:
+                if (removed_keys and mk_r in removed_keys) or (mol_ban and mk_r in mol_ban):
                     continue
             r_s = slot(("r", r), *peaks[r], float(c1_lib.precursor[r]))
             qs.append(q_s)
@@ -330,7 +495,7 @@ def resolve_electron_shift(
     mz_a = np.concatenate(mzs_l) if mzs_l else np.zeros(0, dtype=np.float32)
     it_a = np.concatenate(its_l) if its_l else np.zeros(0, dtype=np.float32)
     sims_a = entropy.score_pairs(
-        np.array(qs, dtype=np.int64), np.array(rs, dtype=np.int64), mz_a, it_a, off_a, entropy.TOL
+        np.array(qs, dtype=np.int64), np.array(rs, dtype=np.int64), mz_a, it_a, off_a, entropy.TOL, tol_ppm
     )
     best_by_mol: dict[str, tuple[float, int, int]] = {}
     for qi, ri, sim in zip(q_row_idx, r_row_idx, sims_a.tolist(), strict=True):
@@ -386,6 +551,7 @@ def _pack_crossfit_scans(
     *,
     max_peaks: int,
     above_precursor_da: float,
+    shift_pos: bool = False,
 ) -> tuple[dict[str, np.ndarray], np.ndarray]:
     n = frame.height
     mz = np.zeros((n, max_peaks), np.float32)
@@ -401,13 +567,17 @@ def _pack_crossfit_scans(
     its_col = frame["ms2_normalized_intensities"].to_list()
     pmz_col = frame["precursor_mz"].to_list()
     add_col = frame["adduct"].to_list()
+    mode_col = frame["ionization_mode"].to_list() if "ionization_mode" in frame.columns else [None] * n
     ce_col = frame["collision_energy_ev"].to_list() if "collision_energy_ev" in frame.columns else [None] * n
 
     for i in range(n):
+        pol_i = c1_gate.polarity_code(mode_col[i], add_col[i])
+        shift_i = ELECTRON if (shift_pos and pol_i > 0) else 0.0
         pmz_f = _safe_float(pmz_col[i], float("nan"))
-        pmz_val = pmz_f if (math.isfinite(pmz_f) and pmz_f > 0.0) else None
+        pmz_s = pmz_f - shift_i if (math.isfinite(pmz_f) and pmz_f > 0.0) else float("nan")
+        pmz_val = pmz_s if (math.isfinite(pmz_s) and pmz_s > 0.0) else None
         cmz, cit = clean_ms2_peaks(
-            mzs_col[i],
+            _shift_mzs_pos(mzs_col[i], shift_i),
             its_col[i],
             pmz_val,
             max_peaks=max_peaks,
@@ -419,10 +589,14 @@ def _pack_crossfit_scans(
             count[i] = len(cmz)
         if pmz_val is not None:
             precursor[i] = pmz_val
-            add_name = str(add_col[i] or "[M+H]+")
-            if add_name in adduct_vocab:
-                adduct[i] = adduct_vocab[add_name]
-            pa = parse_adduct(add_name)
+            default_add = "[M-H]-" if pol_i < 0 else "[M+H]+"
+            add_raw = str(add_col[i] or default_add)
+            add_norm = normalize_adduct_alias(add_raw) or default_add
+            if add_raw in adduct_vocab:
+                adduct[i] = adduct_vocab[add_raw]
+            elif add_norm in adduct_vocab:
+                adduct[i] = adduct_vocab[add_norm]
+            pa = parse_adduct(add_norm)
             nm = float(pa.neutral_mass(pmz_val)) if pa is not None else pmz_val
             if math.isfinite(nm) and nm > 0.0:
                 neutral[i] = nm
@@ -448,6 +622,7 @@ def _pack_bag_scans(
     *,
     max_peaks: int,
     above_precursor_da: float,
+    shift_pos: bool = False,
 ) -> tuple[SimpleNamespace, np.ndarray]:
     n = frame.height
     width = pack.PEAKS
@@ -468,13 +643,17 @@ def _pack_bag_scans(
     its_col = frame["ms2_normalized_intensities"].to_list()
     pmz_col = frame["precursor_mz"].to_list()
     add_col = frame["adduct"].to_list()
+    mode_col = frame["ionization_mode"].to_list() if "ionization_mode" in frame.columns else [None] * n
     ce_col = frame["collision_energy_ev"].to_list() if "collision_energy_ev" in frame.columns else [None] * n
 
     for i in range(n):
+        pol_i = c1_gate.polarity_code(mode_col[i], add_col[i])
+        shift_i = ELECTRON if (shift_pos and pol_i > 0) else 0.0
         pmz_f = _safe_float(pmz_col[i], float("nan"))
-        pmz_val = pmz_f if (math.isfinite(pmz_f) and pmz_f > 0.0) else None
+        pmz_s = pmz_f - shift_i if (math.isfinite(pmz_f) and pmz_f > 0.0) else float("nan")
+        pmz_val = pmz_s if (math.isfinite(pmz_s) and pmz_s > 0.0) else None
         cmz, cit = clean_ms2_peaks(
-            mzs_col[i],
+            _shift_mzs_pos(mzs_col[i], shift_i),
             its_col[i],
             pmz_val,
             max_peaks=min(max_peaks, width),
@@ -486,10 +665,15 @@ def _pack_bag_scans(
             count[i] = len(cmz)
         if pmz_val is not None:
             precursor[i] = pmz_val
-            add_name = str(add_col[i] or "[M+H]+")
-            pa = parse_adduct(add_name)
-            fallback_add = "[M-H]-" if ((pa is not None and pa.charge < 0) or add_name.endswith("-")) else "[M+H]+"
-            aid = adduct_vocab.get(add_name, adduct_vocab.get(fallback_add, adduct_vocab.get("[M+H]+", 0)))
+            default_add = "[M-H]-" if pol_i < 0 else "[M+H]+"
+            add_raw = str(add_col[i] or default_add)
+            add_norm = normalize_adduct_alias(add_raw) or default_add
+            pa = parse_adduct(add_norm)
+            fallback_add = "[M-H]-" if (pol_i < 0 or (pa is not None and pa.charge < 0) or add_norm.endswith("-")) else "[M+H]+"
+            aid = adduct_vocab.get(
+                add_raw,
+                adduct_vocab.get(add_norm, adduct_vocab.get(fallback_add, adduct_vocab.get("[M+H]+", 0))),
+            )
             adduct[i] = aid
             positive[i] = bool(pos_vocab[aid])
             nm = float(pa.neutral_mass(pmz_val)) if pa is not None else pmz_val
@@ -500,6 +684,7 @@ def _pack_bag_scans(
         has_ce[i] = ok
 
     vocab = AdductVocab(adduct_names)
+    charge = np.array([max(1, abs(int(c))) for c in vocab.charge.tolist()], dtype=np.int64)
     deltas = np.stack(
         [
             np.array([c * PROTON, m - c * ELECTRON if np.isfinite(m) else np.nan])
@@ -518,6 +703,7 @@ def _pack_bag_scans(
         has_ce=has_ce,
         names=adduct_names,
         deltas=deltas,
+        charge=charge,
     )
     return spectra, neutral
 
@@ -530,34 +716,46 @@ def _extract_raw_scans_clean(
     max_scans: int,
     max_peaks: int,
     above_precursor_da: float,
+    shift_pos: bool = False,
+    sel_cols: dict[str, list] | None = None,
 ) -> list[list[dict]]:
     mzs_col = df["ms2_mzs"].to_list()
     its_col = df["ms2_normalized_intensities"].to_list()
     pmz_col = df["precursor_mz"].to_list()
     add_col = df["adduct"].to_list()
+    mode_col = df["ionization_mode"].to_list() if "ionization_mode" in df.columns else [None] * df.height
     ce_col = df["collision_energy_ev"].to_list() if "collision_energy_ev" in df.columns else [None] * df.height
+    eff_sel_cols = sel_cols if sel_cols is not None else _extract_scan_selection_cols(df)
     out: list[list[dict]] = []
     for qi in indices:
-        grp = scan_groups[qi][:max_scans]
+        grp = _select_bag_scans(df, scan_groups[qi], max_scans, _cols=eff_sel_cols)
         bag_s: list[dict] = []
         for r in grp:
+            pol_r = c1_gate.polarity_code(mode_col[r], add_col[r])
+            shift_r = ELECTRON if (shift_pos and pol_r > 0) else 0.0
             pmz_f = _safe_float(pmz_col[r], float("nan"))
             if not math.isfinite(pmz_f) or pmz_f <= 0.0:
                 continue
+            pmz_s = pmz_f - shift_r
+            if not math.isfinite(pmz_s) or pmz_s <= 0.0:
+                continue
             cmz, cit = clean_ms2_peaks(
-                mzs_col[r],
+                _shift_mzs_pos(mzs_col[r], shift_r),
                 its_col[r],
-                pmz_f,
+                pmz_s,
                 max_peaks=max_peaks,
                 above_precursor_da=above_precursor_da,
             )
             ce_vals = parse_ce_list(ce_col[r])
+            default_add = "[M-H]-" if pol_r < 0 else "[M+H]+"
+            add_raw = str(add_col[r] or default_add)
+            add_norm = normalize_adduct_alias(add_raw) or default_add
             bag_s.append(
                 {
                     "mz": cmz,
                     "intensity": cit,
-                    "precursor_mz": pmz_f,
-                    "adduct": str(add_col[r] or "[M+H]+"),
+                    "precursor_mz": pmz_s,
+                    "adduct": add_norm,
                     "ce": ce_vals if ce_vals else None,
                 }
             )
@@ -708,44 +906,41 @@ def _search_c1_masked(
     removed_rows = mask.removed_rows if mask is not None else None
     removed_keys = mask.removed_keys if mask is not None else None
     per_mol = mask.per_mol_removed_keys if mask is not None else None
-
-    pre_rem = _build_c1_removed_rows(c1_lib, removed_rows, removed_keys)
-    ok_pre: np.ndarray | None = None
-    if pre_rem is not None and len(pre_rem):
-        ok_pre = np.ones(c1_lib.n, dtype=np.bool_)
-        ok_pre[pre_rem] = False
-    cand_rows = (
-        _collect_c1_window_rows(df, c1_lib, shift_pos=resolved_shift, window_da=c1_gate.WINDOW_DA, ok=ok_pre)
-        if removed_keys
-        else None
-    )
-    eff_rem = _build_c1_removed_rows(c1_lib, removed_rows, removed_keys, candidate_rows=cand_rows)
     extra_k = max((len(v) for v in per_mol.values()), default=0) if per_mol else 0
 
     raw_hits = c1_gate.search_library(
         df,
         c1_lib,
-        removed_rows=eff_rem,
+        removed_rows=removed_rows,
+        removed_keys=removed_keys,
+        per_mol_removed_keys=per_mol,
         top_k=cfg.c1_top_k + extra_k,
         hidden_electron_shift=resolved_shift,
         peaks_cache=peaks_cache,
+        tol_ppm=cfg.c1_tol_ppm,
+        centroid_da=cfg.c1_centroid_da,
     )
     if not removed_keys and not per_mol:
         return {mid: hits[: cfg.c1_top_k] for mid, hits in raw_hits.items()}
 
     out: dict[str, list[dict]] = {}
     for mid, hits in raw_hits.items():
-        banned = set(removed_keys) if removed_keys else set()
-        if per_mol and mid in per_mol:
-            banned |= per_mol[mid]
-        if banned:
-            kept = [h for h in hits if h.get("key") not in banned and h.get("ik14") not in banned]
+        mol_ban = per_mol.get(mid) if per_mol else None
+        if removed_keys or mol_ban:
+            kept = [
+                h
+                for h in hits
+                if not (
+                    (removed_keys and (h.get("key") in removed_keys or h.get("ik14") in removed_keys))
+                    or (mol_ban and (h.get("key") in mol_ban or h.get("ik14") in mol_ban))
+                )
+            ]
         else:
             kept = hits
         kept = kept[: cfg.c1_top_k]
         if not kept:
             continue
-        if extra_k > 0 or len(kept) != len(hits):
+        if len(kept) != len(hits):
             out[mid] = _rebuild_c1_hit_stats(kept)
         else:
             out[mid] = kept
@@ -796,9 +991,12 @@ class InferenceAssets:
     bag_prior: dict | None = None
     bag_mols: object | None = None
     isophys_model: object | None = None
+    isophys_analog_index: object | None = None
     c1_gate_model: c1_gate.C1Gate | None = None
     c1_lib: c1_gate.LibraryIndex | None = None
+    has_c1_extlib: bool = False
     analog_index: object | None = None
+    has_analog_extlib: bool = False
     analog_mk_aliases: dict[str, set[str]] | None = None
     c3_candidates: dict[str, list[dict]] | None = None
     c3_params: c3_gate.PostFusionSpliceParams = c3_gate.DEFAULT_SPLICE_PARAMS
@@ -878,6 +1076,16 @@ class InferenceAssets:
                 )
             store_dir, cat_dir, fp_path, db_row_path, shard_root = bag_serve._resolve_assets(static_root, bundle)
             cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path)
+            if cfg.alpha_prior != 0.0 and bag_prior is not None:
+                if len(bag_prior["weight"]) != cat.prior.shape[1]:
+                    raise ValueError(
+                        f"bag prior weight dim {len(bag_prior['weight'])} != catalogue prior dim {cat.prior.shape[1]}"
+                    )
+                pr_names = bag_prior.get("prior_names")
+                if pr_names is not None and list(pr_names) != list(cat.manifest["prior"]):
+                    raise ValueError(
+                        f"bag prior_names {list(pr_names)} != catalogue prior {list(cat.manifest['prior'])}"
+                    )
             bag_mols = bag_serve.ShardMolecules(cat, db_row_path, shard_root)
             store_smi, ext_smi = _load_smiles_lookup(store_dir, cat)
         else:
@@ -901,6 +1109,7 @@ class InferenceAssets:
 
         c1_gate_model = None
         c1_lib = None
+        has_c1_extlib = False
         if cfg.use_c1_gate:
             gate_path = art_dir / "c1_gate.json"
             if not gate_path.is_file():
@@ -913,20 +1122,82 @@ class InferenceAssets:
                 gate_updates["neural_temp"] = float(cfg.c1_neural_temp)
             c1_gate_model = replace(gate, **gate_updates) if gate_updates else gate
             assert train_path is not None
-            c1_lib = c1_gate.LibraryIndex(train_path)
+            ext_lib_dir: Path | None = None
+            if cfg.use_c1_extlib:
+                ext_lib_marker = _find_optional_unique(
+                    [art_dir, static_root],
+                    lambda p: p.is_file()
+                    and p.name == "library.json"
+                    and p.parent.name == "library_open_v2"
+                    and (p.parent / "spectra.parquet").is_file()
+                    and (p.parent / "structures.parquet").is_file(),
+                    "C1 external library (library_open_v2)",
+                )
+                if ext_lib_marker is None:
+                    ext_lib_marker = _find_unique(
+                        [art_dir, static_root],
+                        lambda p: p.is_file()
+                        and p.name == "library.json"
+                        and (p.parent / "spectra.parquet").is_file()
+                        and (p.parent / "structures.parquet").is_file(),
+                        "C1 external library (library.json + spectra.parquet + structures.parquet)",
+                    )
+                ext_lib_dir = ext_lib_marker.parent
+            c1_lib = c1_gate.LibraryIndex(train_path, ext_lib_dir=ext_lib_dir)
+            if cfg.use_c1_extlib and getattr(c1_lib, "n_ext", 0) <= 0:
+                raise ValueError("cfg.use_c1_extlib=True but external C1 library yielded 0 valid spectra")
+            has_c1_extlib = bool(cfg.use_c1_extlib and getattr(c1_lib, "n_ext", 0) > 0)
         elif cfg.use_analog and cfg.hidden_electron_shift == "auto":
             assert train_path is not None
             c1_lib = c1_gate.LibraryIndex(train_path)
 
         analog_index = None
+        has_analog_extlib = False
         if cfg.use_analog:
             analog_engine = importlib.import_module("casmi.pipeline.crossfit.analog_engine")
             assert train_path is not None
+            ext_gnps_dir: Path | None = None
+            ext_mb_path: Path | None = None
+            ext_canon_cache: Path | None = None
+            if cfg.use_analog_extlib:
+                gnps_meta = _find_optional_unique(
+                    [art_dir, static_root],
+                    lambda p: p.is_file()
+                    and p.name == "ext_meta.parquet"
+                    and (p.parent / "ext_mz.npy").is_file()
+                    and (p.parent / "ext_in.npy").is_file(),
+                    "GNPS extlib (ext_meta.parquet + ext_mz.npy + ext_in.npy)",
+                )
+                if gnps_meta is not None:
+                    ext_gnps_dir = gnps_meta.parent
+                ext_mb_path = _find_optional_unique(
+                    [art_dir, static_root],
+                    _is_massbank_extlib_parquet,
+                    "MassBank extlib (ext_massbank.parquet / spectra.parquet)",
+                )
+                if ext_gnps_dir is None and ext_mb_path is None:
+                    raise FileNotFoundError(
+                        f"cfg.use_analog_extlib=True but neither GNPS extlib (ext_meta.parquet + ext_mz.npy + ext_in.npy) "
+                        f"nor MassBank extlib (ext_massbank.parquet / spectra.parquet) found under {[art_dir, static_root]}"
+                    )
+                ext_canon_cache = _find_optional_unique(
+                    [art_dir, static_root],
+                    lambda p: p.is_file() and p.name == "extlib_canon_keys_v1.parquet",
+                    "extlib_canon_keys_v1.parquet",
+                )
             analog_index = analog_engine.AnalogIndex(
                 train_path,
                 device=str(device),
+                ext_gnps_dir=ext_gnps_dir,
+                ext_mb_path=ext_mb_path,
+                ext_canon_cache=ext_canon_cache,
+                write_ext_canon_cache=False,
+                offload_coo=cfg.analog_offload_coo,
                 use_own_map=False,
             )
+            if cfg.use_analog_extlib and getattr(analog_index, "n_ext_reps", 0) <= 0:
+                raise ValueError("cfg.use_analog_extlib=True but external libraries yielded 0 valid spectra")
+            has_analog_extlib = bool(cfg.use_analog_extlib and getattr(analog_index, "n_ext_reps", 0) > 0)
 
         c3_candidates = None
         c3_params = replace(c3_gate.DEFAULT_SPLICE_PARAMS, interleave_cap=int(cfg.c3_max_inject))
@@ -959,7 +1230,9 @@ class InferenceAssets:
             isophys_model=isophys_model,
             c1_gate_model=c1_gate_model,
             c1_lib=c1_lib,
+            has_c1_extlib=has_c1_extlib,
             analog_index=analog_index,
+            has_analog_extlib=has_analog_extlib,
             c3_candidates=c3_candidates,
             c3_params=c3_params,
         )
@@ -995,8 +1268,12 @@ def predict_dataframe(
         raise ValueError("cfg.use_isophys=True but assets.isophys_model is None")
     if cfg.use_c1_gate and (assets.c1_gate_model is None or assets.c1_lib is None):
         raise ValueError("cfg.use_c1_gate=True but assets.c1_gate_model or assets.c1_lib is None")
+    if cfg.use_c1_gate and cfg.use_c1_extlib and not assets.has_c1_extlib:
+        raise ValueError("cfg.use_c1_extlib=True but assets.has_c1_extlib is False")
     if cfg.use_analog and assets.analog_index is None:
         raise ValueError("cfg.use_analog=True but assets.analog_index is None")
+    if cfg.use_analog and cfg.use_analog_extlib and not assets.has_analog_extlib:
+        raise ValueError("cfg.use_analog_extlib=True but assets.has_analog_extlib is False")
     if cfg.use_c3 and assets.c3_candidates is None:
         raise ValueError("cfg.use_c3=True but assets.c3_candidates is None")
 
@@ -1005,7 +1282,13 @@ def predict_dataframe(
     amp_report = "float32" if device.type != "cuda" else str(resolved_amp_dtype).removeprefix("torch.")
 
     if df.height == 0:
-        resolved_shift = resolve_electron_shift(cfg.hidden_electron_shift, df, assets.c1_lib)
+        resolved_shift = resolve_electron_shift(
+            cfg.hidden_electron_shift,
+            df,
+            assets.c1_lib,
+            tol_ppm=cfg.c1_tol_ppm,
+            centroid_da=cfg.c1_centroid_da,
+        )
         report = {
             "schema": cfg.schema,
             "stage1_kind": cfg.stage1_kind,
@@ -1017,7 +1300,13 @@ def predict_dataframe(
             "iso_skipped_deadline": False,
             "iso_partial_deadline_queries": 0,
             "has_c1_gate": bool(cfg.use_c1_gate and assets.c1_gate_model is not None),
+            "has_c1_extlib": bool(
+                cfg.use_c1_gate and cfg.use_c1_extlib and assets.c1_lib is not None and assets.has_c1_extlib
+            ),
             "has_analog": bool(cfg.use_analog and assets.analog_index is not None),
+            "has_analog_extlib": bool(
+                cfg.use_analog and cfg.use_analog_extlib and assets.analog_index is not None and assets.has_analog_extlib
+            ),
             "has_c3": bool(cfg.use_c3 and assets.c3_candidates is not None),
             "resolved_electron_shift": bool(resolved_shift),
             "amp_dtype": amp_report,
@@ -1042,6 +1331,8 @@ def predict_dataframe(
         by_mol.setdefault(mid, []).append(idx)
     mol_ids = list(by_mol.keys())
     scan_groups = [by_mol[m] for m in mol_ids]
+    sel_cols = _extract_scan_selection_cols(df)
+    selected_groups = [_select_bag_scans(df, grp, cfg.max_scans, _cols=sel_cols) for grp in scan_groups]
     n_mols = len(mol_ids)
 
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
@@ -1053,6 +1344,8 @@ def predict_dataframe(
         removed_keys=mask.removed_keys if mask is not None else None,
         per_mol_removed_keys=mask.per_mol_removed_keys if mask is not None else None,
         peaks_cache=peaks_cache,
+        tol_ppm=cfg.c1_tol_ppm,
+        centroid_da=cfg.c1_centroid_da,
     )
 
     cand_smis: list[list[str]] = [[] for _ in range(n_mols)]
@@ -1070,6 +1363,7 @@ def predict_dataframe(
             assets.adduct_vocab,
             max_peaks=cfg.max_peaks,
             above_precursor_da=cfg.above_precursor_da,
+            shift_pos=resolved_shift,
         )
         spectra = scorer.Spectra(packed, device)
         insts = df["instrument_type"].to_list() if "instrument_type" in df.columns else [None] * df.height
@@ -1080,7 +1374,7 @@ def predict_dataframe(
                     degraded_flags[i] = True
                     continue
                 try:
-                    use = scan_groups[i][: cfg.max_scans]
+                    use = selected_groups[i]
                     padded = np.full(cfg.max_scans, -1, dtype=np.int64)
                     padded[: len(use)] = use
                     masses_in = neutral[np.asarray(use, dtype=np.int64)]
@@ -1149,15 +1443,15 @@ def predict_dataframe(
             assets.bag_adduct_names,
             max_peaks=cfg.max_peaks,
             above_precursor_da=cfg.above_precursor_da,
+            shift_pos=resolved_shift,
         )
         scans = np.full((n_mols, BAG_MAX_SCANS), -1, np.int32)
         mass = np.zeros(n_mols, np.float64)
         valid_q = np.zeros(n_mols, np.bool_)
-        for i, grp in enumerate(scan_groups):
+        for i, use in enumerate(selected_groups):
             if not strict and deadline_exceeded():
                 degraded_flags[i] = True
                 continue
-            use = grp[: cfg.max_scans]
             scans[i, : len(use)] = use
             ms = neutral[np.asarray(use, np.int64)]
             ms = ms[np.isfinite(ms) & (ms > 0.0)]
@@ -1209,7 +1503,10 @@ def predict_dataframe(
                 cand_smis[q_i] = _decode_row_smiles(
                     local_ids, is_ext, (heap, off) if heap is not None else None, assets.ext_smi
                 )
-                cand_base[q_i] = np.asarray(r_s1[k_pos], dtype=np.float64) + np.asarray(r_x[k_pos], dtype=np.float64)
+                cand_base[q_i] = (
+                    np.asarray(r_s1[k_pos], dtype=np.float64)
+                    + cfg.w_cross * np.asarray(r_x[k_pos], dtype=np.float64)
+                )
                 cand_prior[q_i] = np.asarray(r_pr[k_pos], dtype=np.float64)
 
     iso_skipped_deadline = False
@@ -1224,11 +1521,13 @@ def predict_dataframe(
                 iso_mpk = int(getattr(assets.isophys_model.cfg, "eval_max_peaks", cfg.max_peaks))
                 raw_bags = _extract_raw_scans_clean(
                     df,
-                    scan_groups,
+                    selected_groups,
                     active_idx,
                     max_scans=cfg.max_scans,
                     max_peaks=iso_mpk,
                     above_precursor_da=cfg.above_precursor_da,
+                    shift_pos=resolved_shift,
+                    sel_cols=sel_cols,
                 )
                 iso_sel: list[np.ndarray] = []
                 iso_smis: list[list[str]] = []
@@ -1252,6 +1551,27 @@ def predict_dataframe(
                     iso_kwargs["deadline_margin_s"] = -1e9
                 if "pre_denoise_abc_iso" in sig_params:
                     iso_kwargs["pre_denoise_abc_iso"] = bool(getattr(assets.isophys_model.cfg, "pre_denoise_abc_iso", False))
+                if "tta_ppm_grid" in sig_params:
+                    iso_kwargs["tta_ppm_grid"] = cfg.iso_tta_ppm
+                if "tta_ce_grid" in sig_params:
+                    iso_kwargs["tta_ce_grid"] = cfg.iso_tta_ce
+                has_mask = mask is not None and (
+                    (mask.removed_rows is not None and len(mask.removed_rows) > 0)
+                    or bool(mask.removed_keys)
+                    or bool(mask.per_mol_removed_keys)
+                )
+                if "analog_index" in sig_params and not has_mask:
+                    iso_an = (
+                        assets.isophys_analog_index
+                        if assets.isophys_analog_index is not None
+                        else (
+                            assets.analog_index
+                            if (assets.analog_index is not None and hasattr(assets.analog_index, "to_gpu_tables"))
+                            else None
+                        )
+                    )
+                    if iso_an is not None:
+                        iso_kwargs["analog_index"] = iso_an
                 iso_out = iso_score.score_raw_bags_candidates(
                     assets.isophys_model,
                     raw_bags,
@@ -1262,7 +1582,13 @@ def predict_dataframe(
                 for q_i, sel, res in zip(active_idx, iso_sel, iso_out, strict=True):
                     n_c = len(cand_smis[q_i])
                     arr = np.asarray(res["score"], dtype=np.float64)
-                    valid_iso = np.isfinite(arr) & (arr > -1e8)
+                    raw_valid = res.get("valid")
+                    res_valid = (
+                        np.asarray(raw_valid, dtype=np.bool_)
+                        if raw_valid is not None
+                        else np.ones(len(arr), dtype=np.bool_)
+                    )
+                    valid_iso = res_valid & np.isfinite(arr) & (arr > -1e8)
                     if not valid_iso.any():
                         iso_partial_deadline += 1
                         continue
@@ -1304,10 +1630,10 @@ def predict_dataframe(
             rik = str(row["ref_ik14"])
             rsmi = ref_smiles_map.get(rkey, "")
             rmk = _cached_metric_key(rsmi) if rsmi else rkey
-            banned = set(rem_keys_eff) if rem_keys_eff else set()
-            if per_mol and mid in per_mol:
-                banned |= per_mol[mid]
-            if rkey in banned or rik in banned or rmk in banned:
+            mol_ban = per_mol.get(mid) if per_mol else None
+            if (rem_keys_eff and (rkey in rem_keys_eff or rik in rem_keys_eff or rmk in rem_keys_eff)) or (
+                mol_ban and (rkey in mol_ban or rik in mol_ban or rmk in mol_ban)
+            ):
                 continue
             by_k = dedup_an.setdefault(mid, {})
             prev = by_k.get(rmk)
@@ -1442,7 +1768,8 @@ def predict_dataframe(
             has_iso_i = cfg.use_isophys and not iso_skipped_deadline and len(cand_iso[i]) == n_c and n_c > 0
             if has_iso_i:
                 sc = sc + cfg.w_iso * cand_iso[i]
-            if cfg.use_analog and len(cand_an[i]) == n_c and n_c > 0:
+            has_an_i = cfg.use_analog and len(cand_an[i]) == n_c and n_c > 0
+            if has_an_i:
                 sc = sc + cfg.w_an * cand_an[i]
 
             cat_keys = [_cached_metric_key(s) for s in smis]
@@ -1500,6 +1827,10 @@ def predict_dataframe(
                 g_cr: list[float] = []
                 g_iso: list[float] = []
                 g_an: list[float] = []
+                g_pms3: list[float] = []
+                g_prior: list[float] = []
+                w_pms3 = float(getattr(c3_params_eff, "w_pms3_rank", 0.0))
+                w_prior_r = float(getattr(c3_params_eff, "w_prior_rank", 0.0))
                 for gc in gen_cands:
                     gsmi = str(gc.get("smiles") or "")
                     if not gsmi:
@@ -1509,21 +1840,41 @@ def predict_dataframe(
                     cr_v = _safe_float(gc.get("cross"), 0.0)
                     iso_v = _safe_float(gc.get("iso"), 0.0)
                     an_v = _safe_float(gc.get("an"), 0.0)
-                    rank_sc = (
-                        s1_v
-                        + c3_params_eff.w_cross_rank * cr_v
-                        + c3_params_eff.w_iso_rank * iso_v
-                        + c3_params_eff.w_an_rank * an_v
-                    )
-                    if rank_sc < cfg.c3_splice_score:
-                        continue
+                    pms3_v = _safe_float(gc.get("pms3"), 0.0)
+                    pr_v = _safe_float(gc.get("prior"), 0.0)
+                    if cfg.c3_splice_score is not None:
+                        rank_sc = (
+                            s1_v
+                            + c3_params_eff.w_cross_rank * cr_v
+                            + c3_params_eff.w_iso_rank * iso_v
+                            + c3_params_eff.w_an_rank * an_v
+                            + w_pms3 * pms3_v
+                            + w_prior_r * pr_v
+                        )
+                        if rank_sc < cfg.c3_splice_score:
+                            continue
                     key_to_smi.setdefault(gk, gsmi)
                     g_keys.append(gk)
                     g_s1.append(s1_v)
                     g_cr.append(cr_v)
                     g_iso.append(iso_v)
                     g_an.append(an_v)
+                    g_pms3.append(pms3_v)
+                    g_prior.append(pr_v)
                 if g_keys:
+                    splice_kw: dict[str, object] = {
+                        "w_bag": cfg.w_bag,
+                        "w_cross": cfg.w_cross,
+                        "w_iso": cfg.w_iso if has_iso_i else 0.0,
+                        "w_an": cfg.w_an if has_an_i else 0.0,
+                        "c1_prob": c1_prob,
+                        "max_rank": MAX_RANK,
+                        "params": c3_params_eff,
+                    }
+                    if any(v != 0.0 for v in g_pms3):
+                        splice_kw["gen_pms3"] = np.asarray(g_pms3, dtype=np.float64)
+                    if any(v != 0.0 for v in g_prior):
+                        splice_kw["gen_prior"] = np.asarray(g_prior, dtype=np.float64)
                     spliced_keys = c3_gate.splice_c3_post_fusion(
                         ranked_keys_pre,
                         cat_top1_sc,
@@ -1533,9 +1884,7 @@ def predict_dataframe(
                         np.asarray(g_cr, dtype=np.float64),
                         np.asarray(g_iso, dtype=np.float64),
                         np.asarray(g_an, dtype=np.float64),
-                        c1_prob=c1_prob,
-                        max_rank=MAX_RANK,
-                        params=c3_params_eff,
+                        **splice_kw,
                     )
                     ranked_smis_pre = [key_to_smi[k_s] for k_s in spliced_keys if k_s in key_to_smi]
 
@@ -1580,7 +1929,13 @@ def predict_dataframe(
         "iso_skipped_deadline": bool(iso_skipped_deadline),
         "iso_partial_deadline_queries": int(iso_partial_deadline),
         "has_c1_gate": bool(cfg.use_c1_gate and assets.c1_gate_model is not None),
+        "has_c1_extlib": bool(
+            cfg.use_c1_gate and cfg.use_c1_extlib and assets.c1_lib is not None and assets.has_c1_extlib
+        ),
         "has_analog": bool(cfg.use_analog and assets.analog_index is not None),
+        "has_analog_extlib": bool(
+            cfg.use_analog and cfg.use_analog_extlib and assets.analog_index is not None and assets.has_analog_extlib
+        ),
         "has_c3": bool(cfg.use_c3 and assets.c3_candidates is not None),
         "resolved_electron_shift": bool(resolved_shift),
         "amp_dtype": amp_report,

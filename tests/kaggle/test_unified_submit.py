@@ -944,3 +944,292 @@ def test_submit_bad_fallback_smiles_tracker_rlock_and_rehearse_edge_cases(tmp_pa
             max_projected_hours=10.0,
             max_rss_gb=64.0,
         )
+
+
+def test_stage_release_pipeline_config_defaults_and_fail_closed(tmp_path):
+    from casmi.pipeline.crossfit.pipeline_cfg import PIPELINE_CONFIG_NAME, PipelineConfig
+
+    scorer_f = tmp_path / "scorer.pt"
+    bag_f = tmp_path / "bag_model.pt"
+    iso_f = tmp_path / "isophys.pt"
+    c1_f = tmp_path / "c1_gate.json"
+    c3_f = tmp_path / "c3_candidates.json"
+    for f in (scorer_f, bag_f, iso_f, c1_f, c3_f):
+        f.write_bytes(b"ok")
+
+    cfg_cf = PipelineConfig(stage1_kind="crossfit", use_isophys=True, use_c1_gate=True, use_c3=True)
+    cfg_cf_p = tmp_path / "cfg_cf.json"
+    cfg_cf.save(cfg_cf_p)
+
+    bundle_ok = tmp_path / "rel_cf_ok"
+    manifest = stage_release(
+        out_dir=bundle_ok,
+        name="unified-cf",
+        artifacts={"scorer.pt": scorer_f, "isophys.pt": iso_f, "c1_gate.json": c1_f, "c3_candidates.json": c3_f},
+        pipeline_config=cfg_cf_p,
+        repo=ROOT,
+        live_tree=True,
+    )
+    assert manifest["serve"]["entrypoint"] == "casmi.pipeline.crossfit.serve_unified"
+    assert f"artifacts/{PIPELINE_CONFIG_NAME}" in manifest["files"]
+    assert PipelineConfig.load(bundle_ok / "artifacts" / PIPELINE_CONFIG_NAME) == cfg_cf
+
+    with pytest.raises(ValueError, match="duplicate pipeline_config.json"):
+        stage_release(
+            out_dir=tmp_path / "rel_dup",
+            name="dup",
+            artifacts={
+                "scorer.pt": scorer_f,
+                "isophys.pt": iso_f,
+                "c1_gate.json": c1_f,
+                "c3_candidates.json": c3_f,
+                PIPELINE_CONFIG_NAME: cfg_cf_p,
+            },
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="missing required artifacts.*scorer.pt"):
+        stage_release(
+            out_dir=tmp_path / "rel_miss_s1",
+            name="miss-s1",
+            artifacts={"isophys.pt": iso_f, "c1_gate.json": c1_f, "c3_candidates.json": c3_f},
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="missing required artifacts.*isophys.pt"):
+        stage_release(
+            out_dir=tmp_path / "rel_miss_iso",
+            name="miss-iso",
+            artifacts={"scorer.pt": scorer_f, "c1_gate.json": c1_f, "c3_candidates.json": c3_f},
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="missing required artifacts.*c1_gate.json"):
+        stage_release(
+            out_dir=tmp_path / "rel_miss_c1",
+            name="miss-c1",
+            artifacts={"scorer.pt": scorer_f, "isophys.pt": iso_f, "c3_candidates.json": c3_f},
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="missing required artifacts.*c3_candidates"):
+        stage_release(
+            out_dir=tmp_path / "rel_miss_c3",
+            name="miss-c3",
+            artifacts={"scorer.pt": scorer_f, "isophys.pt": iso_f, "c1_gate.json": c1_f},
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="requires entrypoint"):
+        stage_release(
+            out_dir=tmp_path / "rel_bad_ep",
+            name="bad-ep",
+            entrypoint="casmi.pipeline.crossfit.serve",
+            artifacts={"scorer.pt": scorer_f, "isophys.pt": iso_f, "c1_gate.json": c1_f, "c3_candidates.json": c3_f},
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="entrypoint is required"):
+        stage_release(
+            out_dir=tmp_path / "rel_no_ep",
+            name="no-ep",
+            artifacts={"scorer.pt": scorer_f},
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    cfg_bag = PipelineConfig(stage1_kind="bag")
+    cfg_bag_p = tmp_path / "cfg_bag.json"
+    cfg_bag.save(cfg_bag_p)
+    with pytest.raises(ValueError, match="bag_model.pt"):
+        stage_release(
+            out_dir=tmp_path / "rel_miss_bag",
+            name="miss-bag",
+            artifacts={"scorer.pt": scorer_f},
+            pipeline_config=cfg_bag_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    cli_out = tmp_path / "rel_cli_bag"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/kaggle/stage_release.py"),
+            "--out",
+            str(cli_out),
+            "--name",
+            "cli-bag",
+            "--pipeline-config",
+            str(cfg_bag_p),
+            "--artifact",
+            f"bag_model.pt={bag_f}",
+            "--live-tree",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    meta = json.loads(proc.stdout)
+    assert meta["entrypoint"] == "casmi.pipeline.crossfit.serve_unified"
+    assert (cli_out / "artifacts" / PIPELINE_CONFIG_NAME).is_file()
+    assert PipelineConfig.load(cli_out / "artifacts" / PIPELINE_CONFIG_NAME) == cfg_bag
+
+    sentinel = cli_out / "keep_me.txt"
+    sentinel.write_text("alive", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="artifact not found"):
+        stage_release(
+            out_dir=cli_out,
+            name="no-wipe",
+            entrypoint="casmi.pipeline.crossfit.serve",
+            artifacts={"scorer.pt": tmp_path / "does_not_exist.pt"},
+            repo=ROOT,
+            live_tree=True,
+        )
+    assert sentinel.is_file()
+
+    with pytest.raises(ValueError, match="requires pipeline_config.json"):
+        stage_release(
+            out_dir=tmp_path / "rel_unified_no_cfg",
+            name="unified-no-cfg",
+            entrypoint="casmi.pipeline.crossfit.serve_unified",
+            artifacts={"scorer.pt": scorer_f},
+            repo=ROOT,
+            live_tree=True,
+        )
+
+
+def test_submit_duplicate_metric_keys_and_c1_extlib_consistency(tmp_path, monkeypatch):
+    submit = _load_submit()
+
+    assert submit._check_duplicate_metric_keys([("M1", "CCO;CCCO;CCCCO")]) == 0
+    with pytest.raises(RuntimeError, match="duplicate canonical metric_key"):
+        submit._check_duplicate_metric_keys([("M1", "CC(O)=CC(=O)C;CC(=O)CC(=O)C")])
+    with pytest.raises(RuntimeError, match="duplicate canonical metric_key"):
+        submit._check_duplicate_metric_keys([("M1", "C[C@H](O)F;C[C@@H](O)F")])
+    rd_skel = submit._make_rd_skel()
+    assert rd_skel is not None
+    assert rd_skel("[Na]OC(=O)C") == rd_skel("[Na+].[O-]C(=O)C")
+    with pytest.raises(RuntimeError, match="duplicate canonical metric_key"):
+        submit._check_duplicate_metric_keys([("M1", "[Na]OC(=O)C;[Na+].[O-]C(=O)C")])
+
+    mod_dir = tmp_path / "fake_dup_pkg"
+    mod_dir.mkdir()
+    (mod_dir / "fake_dup_serve.py").write_text(
+        "\n".join(
+            [
+                "import argparse, csv, json",
+                "from pathlib import Path",
+                "import polars as pl",
+                "ap = argparse.ArgumentParser()",
+                "ap.add_argument('--bundle', type=Path, required=True)",
+                "ap.add_argument('--static-root', type=Path, required=True)",
+                "ap.add_argument('--test', type=Path, required=True)",
+                "ap.add_argument('--out', type=Path, required=True)",
+                "ap.add_argument('--report', type=Path, required=True)",
+                "ap.add_argument('--strict', action='store_true')",
+                "ap.add_argument('--mode', default='dup')",
+                "a = ap.parse_args()",
+                "mids = list(dict.fromkeys(str(x) for x in pl.read_parquet(a.test)['molecule_id'].to_list()))",
+                "with a.out.open('w', encoding='utf-8', newline='') as f:",
+                "    w = csv.writer(f, lineterminator='\\n')",
+                "    w.writerow(['molecule_id', 'smiles'])",
+                "    for m in mids:",
+                "        smi = 'CC(O)=CC(=O)C;CC(=O)CC(=O)C' if a.mode == 'dup' else 'CCO;CCCO'",
+                "        w.writerow([m, smi])",
+                "rep = {'n_queries': len(mids), 'n_fallbacks': 0}",
+                "if a.mode == 'c1ext':",
+                "    rep['has_c1_extlib'] = ('shard_0' in str(a.report))",
+                "a.report.write_text(json.dumps(rep), encoding='utf-8')",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", f"{mod_dir}:{ROOT / 'src'}")
+    inp = tmp_path / "inp"
+    inp.mkdir()
+    test_p, sample_p = _write_test_and_sample(tmp_path)
+
+    b_dup = inp / "rel_dup"
+    stage_release(
+        out_dir=b_dup,
+        name="dup-mk",
+        entrypoint="fake_dup_serve",
+        artifacts={},
+        serve_args=["--mode", "dup"],
+        repo=ROOT,
+        live_tree=True,
+    )
+    out_dup = tmp_path / "out_dup.csv"
+    with pytest.raises(RuntimeError, match="duplicate canonical metric_key"):
+        submit.run(
+            input_root=inp,
+            bundle=b_dup,
+            test_path=test_p,
+            sample_csv=sample_p,
+            out_csv=out_dup,
+            work_dir=tmp_path / "work_dup",
+            full_rerun=True,
+            gpus=0,
+            shards=1,
+        )
+    assert not out_dup.exists()
+
+    b_c1ext = inp / "rel_c1ext"
+    stage_release(
+        out_dir=b_c1ext,
+        name="c1ext-mis",
+        entrypoint="fake_dup_serve",
+        artifacts={},
+        serve_args=["--mode", "c1ext"],
+        repo=ROOT,
+        live_tree=True,
+    )
+    with pytest.raises(RuntimeError, match="inconsistent has_c1_extlib across shards"):
+        submit.run(
+            input_root=inp,
+            bundle=b_c1ext,
+            test_path=test_p,
+            sample_csv=sample_p,
+            out_csv=tmp_path / "out_c1ext.csv",
+            work_dir=tmp_path / "work_c1ext",
+            full_rerun=True,
+            gpus=0,
+            shards=2,
+        )
+
+    b_ok = inp / "rel_ok"
+    stage_release(
+        out_dir=b_ok,
+        name="ok-mk",
+        entrypoint="fake_dup_serve",
+        artifacts={},
+        serve_args=["--mode", "ok"],
+        repo=ROOT,
+        live_tree=True,
+    )
+    rep_ok = submit.run(
+        input_root=inp,
+        bundle=b_ok,
+        test_path=test_p,
+        sample_csv=sample_p,
+        out_csv=tmp_path / "out_ok.csv",
+        work_dir=tmp_path / "work_ok",
+        full_rerun=True,
+        gpus=0,
+        shards=1,
+    )
+    assert rep_ok["duplicate_metric_keys"] == 0

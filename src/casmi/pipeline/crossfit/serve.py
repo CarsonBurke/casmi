@@ -13,17 +13,43 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi.core.cache import random_access
 from casmi.core.chem import metric_key, parse_adduct
 from casmi.core.metric import MAX_RANK
 from casmi.core.runtime import deadline_exceeded, rss_stats_mb
 from casmi.pipeline.crossfit import catalogue, lists, pack, scorer
 
 FALLBACK_SMILES = (
-    "CCO", "CC(=O)O", "c1ccccc1", "CC(C)O", "CCCCO", "CC(=O)N", "O=C(O)c1ccccc1",
-    "CN1C=NC2=C1C(=O)N(C(=O)N2C)C", "CC(=O)Oc1ccccc1C(=O)O", "OC[C@H]1OC(O)[C@H](O)[C@@H](O)[C@@H]1O",
-    "CCCCCC", "c1ccc(O)cc1", "CC(C)CC(=O)O", "O=C(O)CC(=O)O", "NCC(=O)O",
-    "CC(N)C(=O)O", "c1ccc(N)cc1", "COc1ccccc1", "CC(=O)C", "CCCC(=O)O",
-    "O=CO", "CC(O)C(=O)O", "c1ccncc1", "C1CCCCC1", "CC(C)(C)O",
+    "O=C(O)c1ccccc1O",
+    "O=C(O)c1cc(O)c(O)c(O)c1",
+    "O=C(O)/C=C/c1ccc(O)c(O)c1",
+    "COc1cc(/C=C/C(=O)O)ccc1O",
+    "O=C(O)/C=C/c1ccc(O)cc1",
+    "O=C(/C=C/c1ccc(O)c(O)c1)O[C@@H]1C[C@@](O)(C(=O)O)C[C@@H](O)[C@H]1O",
+    "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
+    "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12",
+    "O=c1cc(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
+    "O=c1cc(-c2ccc(O)cc2)oc2cc(O)cc(O)c12",
+    "O=C1CC(c2ccc(O)cc2)Oc2cc(O)cc(O)c21",
+    "Oc1cc(O)c2c(c1)O[C@H](c1ccc(O)c(O)c1)[C@@H](O)C2",
+    "Oc1cc(O)c2c(c1)O[C@H](c1cc(O)c(O)c(O)c1)[C@H](O)C2",
+    "CC1OC(OCC2OC(Oc3c(-c4ccc(O)c(O)c4)oc4cc(O)cc(O)c4c3=O)C(O)C(O)C2O)C(O)C(O)C1O",
+    "O=c1cc(-c2ccccc2)oc2cc(O)c(O)c(O)c12",
+    "O=c1cc(-c2ccccc2)oc2cc(O)cc(O)c12",
+    "O=c1c(-c2ccc(O)cc2)coc2cc(O)cc(O)c12",
+    "O=c1c(-c2ccc(O)cc2)coc2cc(O)ccc12",
+    "Oc1ccc(/C=C/c2cc(O)cc(O)c2)cc1",
+    "COc1cc(/C=C/C(=O)CC(=O)/C=C/c2ccc(O)c(OC)c2)ccc1O",
+    "COc1cc(C(=O)O)ccc1O",
+    "COc1cc(C(=O)O)cc(OC)c1O",
+    "O=C(O)c1ccc(O)c(O)c1",
+    "COc1cc(/C=C/C(=O)O)cc(OC)c1O",
+    "O=c1ccc2ccc(O)cc2o1",
+    "COc1cc2ccc(=O)oc2cc1O",
+    "COc1ccc2cc3[n+](cc2c1OC)CCc1cc2c(cc1-3)OCO2",
+    "Cn1c(=O)c2c(ncn2C)n(C)c1=O",
+    "C[n+]1cccc(C(=O)[O-])c1",
+    "C[N+](C)(C)CC(=O)[O-]",
 )
 DOMAINS = {name: i for i, name in enumerate(lists.DOMAINS)}
 
@@ -197,7 +223,11 @@ def _load_smiles_lookup(store_dir: Path, cat: catalogue.Catalogue):
         heap_p, off_p = store_dir / "smiles_heap.npy", store_dir / "smiles_off.npy"
         if not (heap_p.is_file() and off_p.is_file()):
             raise FileNotFoundError(f"missing smiles_heap.npy / smiles_off.npy in {store_dir}")
-        store_smi = (np.load(heap_p, mmap_mode="r"), np.load(off_p, mmap_mode="r"))
+        heap_mm = np.load(heap_p, mmap_mode="r")
+        off_mm = np.load(off_p, mmap_mode="r")
+        random_access(heap_mm)
+        random_access(off_mm)
+        store_smi = (heap_mm, off_mm)
     ext_smi = cat.ext["smiles"].to_list() if cat.x else []
     return store_smi, ext_smi
 
