@@ -134,27 +134,62 @@ def compute_multi_fp(smiles_list: list[str], *, workers: int = 12) -> tuple[np.n
 
 
 _UNPACK_LUT = np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], axis=1).astype(np.float32)
+_GPU_BIT_MASK_CACHE: dict[torch.device, torch.Tensor] = {}
 
 
-def unpack_fp_slice(packed: np.ndarray, byte_lo: int, byte_hi: int, device: torch.device) -> torch.Tensor:
-    sub = packed[:, byte_lo:byte_hi]
+def _gpu_bit_mask(device: torch.device) -> torch.Tensor:
+    m = _GPU_BIT_MASK_CACHE.get(device)
+    if m is None:
+        m = torch.tensor([128, 64, 32, 16, 8, 4, 2, 1], dtype=torch.uint8, device=device)
+        _GPU_BIT_MASK_CACHE[device] = m
+    return m
+
+
+def unpack_fp_slice(
+    packed: np.ndarray | torch.Tensor,
+    byte_lo: int,
+    byte_hi: int,
+    device: torch.device,
+    *,
+    dtype: torch.dtype | None = None,
+) -> torch.Tensor:
+    eff_dtype = torch.float32 if dtype is None else dtype
+    if device.type == "cuda":
+        if isinstance(packed, torch.Tensor):
+            sub_t = packed[:, byte_lo:byte_hi]
+            if sub_t.device != device or sub_t.dtype != torch.uint8:
+                sub_t = sub_t.to(device=device, dtype=torch.uint8)
+        else:
+            sub_t = torch.from_numpy(np.ascontiguousarray(packed[:, byte_lo:byte_hi], dtype=np.uint8)).to(device)
+        return ((sub_t.unsqueeze(-1) & _gpu_bit_mask(device)) != 0).to(eff_dtype).reshape(sub_t.shape[0], -1)
+    if isinstance(packed, torch.Tensor):
+        sub = packed.detach().cpu().numpy()[:, byte_lo:byte_hi]
+    else:
+        sub = packed[:, byte_lo:byte_hi]
     bits = _UNPACK_LUT[sub].reshape(sub.shape[0], -1)
-    return torch.from_numpy(bits).to(device)
+    t = torch.from_numpy(bits)
+    if eff_dtype != torch.float32:
+        t = t.to(eff_dtype)
+    return t.to(device) if device.type != "cpu" else t
 
 
 @torch.no_grad()
 def tanimoto_matrix(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    if a.dtype != b.dtype:
+        b = b.to(a.dtype)
     inter = a @ b.T
-    na = a.sum(dim=1, keepdim=True)
-    nb = b.sum(dim=1, keepdim=True).T
+    if inter.dtype != torch.float32:
+        inter = inter.float()
+    na = a.sum(dim=1, keepdim=True, dtype=torch.float32)
+    nb = b.sum(dim=1, keepdim=True, dtype=torch.float32).T
     denom = (na + nb - inter).clamp_min(1e-6)
     return inter / denom
 
 
 @torch.no_grad()
 def multi_fp_tanimoto(
-    packed_cand: np.ndarray,
-    packed_ref: np.ndarray,
+    packed_cand: np.ndarray | torch.Tensor,
+    packed_ref: np.ndarray | torch.Tensor,
     *,
     weights: tuple[float, ...] = (0.40, 0.22, 0.16, 0.07, 0.15),
     device: torch.device,
@@ -171,18 +206,43 @@ def multi_fp_tanimoto(
         raw_w = tuple(float(x) for x in weights[:4])
         w_sum = sum(raw_w)
         eff_w = tuple(x / w_sum for x in raw_w) if w_sum > 0.0 else (0.45, 0.25, 0.20, 0.10)
+    if device.type == "cuda":
+        if isinstance(packed_cand, torch.Tensor):
+            pc_dev = (
+                packed_cand
+                if (packed_cand.device == device and packed_cand.dtype == torch.uint8)
+                else packed_cand.to(device=device, dtype=torch.uint8)
+            )
+        else:
+            pc_dev = torch.from_numpy(np.ascontiguousarray(packed_cand, dtype=np.uint8)).to(device)
+        if isinstance(packed_ref, torch.Tensor):
+            pr_dev = (
+                packed_ref
+                if (packed_ref.device == device and packed_ref.dtype == torch.uint8)
+                else packed_ref.to(device=device, dtype=torch.uint8)
+            )
+        else:
+            pr_dev = torch.from_numpy(np.ascontiguousarray(packed_ref, dtype=np.uint8)).to(device)
+        unpack_dtype = torch.float16
+    else:
+        pc_dev = packed_cand
+        pr_dev = packed_ref
+        unpack_dtype = torch.float32
     t_m2 = tanimoto_matrix(
-        unpack_fp_slice(packed_cand, 0, 256, device),
-        unpack_fp_slice(packed_ref, 0, 256, device),
+        unpack_fp_slice(pc_dev, 0, 256, device, dtype=unpack_dtype),
+        unpack_fp_slice(pr_dev, 0, 256, device, dtype=unpack_dtype),
     )
     total = eff_w[0] * t_m2
     for (lo, hi), w in zip(slices[1:], eff_w[1:], strict=True):
         if w > 0.0:
             total = total + w * tanimoto_matrix(
-                unpack_fp_slice(packed_cand, lo, hi, device),
-                unpack_fp_slice(packed_ref, lo, hi, device),
+                unpack_fp_slice(pc_dev, lo, hi, device, dtype=unpack_dtype),
+                unpack_fp_slice(pr_dev, lo, hi, device, dtype=unpack_dtype),
             )
-    return t_m2.cpu().numpy().astype(np.float32), total.cpu().numpy().astype(np.float32)
+    if device.type == "cuda":
+        stacked = torch.stack((t_m2, total), dim=0).cpu().numpy().astype(np.float32, copy=False)
+        return stacked[0], stacked[1]
+    return t_m2.numpy().astype(np.float32, copy=False), total.numpy().astype(np.float32, copy=False)
 
 
 @njit(cache=True)
@@ -408,7 +468,17 @@ def neighbor_propagation_scores(
     m_chem = (t_multi * (0.65 + 0.35 * f_cons)) * w_rich[None, :]
 
     if withhold_own:
-        same = np.array([[ck == rk for rk in ref_keys] for ck in cand_keys], dtype=np.bool_)
+        n_r = len(ref_keys)
+        ref_id_map: dict[str, int] = {}
+        r_ids = np.empty(n_r, dtype=np.int32)
+        for j, rk in enumerate(ref_keys):
+            rid = ref_id_map.get(rk)
+            if rid is None:
+                rid = len(ref_id_map)
+                ref_id_map[rk] = rid
+            r_ids[j] = rid
+        c_ids = np.fromiter((ref_id_map.get(ck, -1) for ck in cand_keys), dtype=np.int32, count=n_c)
+        same = c_ids[:, None] == r_ids[None, :]
         m_classic = np.where(same, 0.0, m_classic)
         m_joint_m2 = np.where(same, 0.0, m_joint_m2)
         m_joint_multi = np.where(same, 0.0, m_joint_multi)

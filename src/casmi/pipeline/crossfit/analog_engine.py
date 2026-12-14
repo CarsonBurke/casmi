@@ -747,6 +747,20 @@ class PolarityIndex:
     off: np.ndarray
     coo_frag: torch.Tensor | None
     coo_nl: torch.Tensor | None
+    adducts_norm: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        if self.adducts_norm is None:
+            cache: dict[str, str] = {}
+            out = np.empty(len(self.adducts), dtype=object)
+            for i, a in enumerate(self.adducts):
+                s = str(a)
+                v = cache.get(s)
+                if v is None:
+                    v = sys.intern(normalize_adduct_alias(s))
+                    cache[s] = v
+                out[i] = v
+            self.adducts_norm = out
 
 
 def _canon_ik_chunk(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -1417,7 +1431,7 @@ class AnalogIndex:
         hidden_electron_shift: bool | np.ndarray = True,
     ) -> list[dict]:
         removed_sorted = np.sort(np.asarray(removed_rows, dtype=np.int64))
-        q_mids = q_df["molecule_id"].to_list()
+        q_mids = [str(m) for m in q_df["molecule_id"].to_list()]
         q_adds = q_df["adduct"].to_list()
         q_adds_norm = [normalize_adduct_alias(a) for a in q_adds]
         q_modes = q_df["ionization_mode"].to_list()
@@ -1552,24 +1566,45 @@ class AnalogIndex:
                 q_mz, q_in, q_off, q_pmzs, q_nms, pidx.mz, pidx.inten, pidx.off, pidx.pmz, pidx.nm, pair_q, pair_r, TOL
             )
 
-            for t in range(len(pair_q)):
-                sv_raw = float(sj[t])
-                if sv_raw <= 0.05:
-                    continue
-                nu_i = int(nu[t])
-                ns_i = int(ns[t])
+            keep = np.flatnonzero((sj >= np.float32(0.05)) & ((nu + ns) > 0))
+            if len(keep) == 0:
+                continue
+            r_adds_norm = getattr(pidx, "adducts_norm", None)
+            if r_adds_norm is None:
+                add_cache: dict[str, str] = {}
+                r_adds_norm = np.empty(len(pidx.adducts), dtype=object)
+                for idx_a, raw_a in enumerate(pidx.adducts):
+                    s_a = str(raw_a)
+                    v_a = add_cache.get(s_a)
+                    if v_a is None:
+                        v_a = sys.intern(normalize_adduct_alias(s_a))
+                        add_cache[s_a] = v_a
+                    r_adds_norm[idx_a] = v_a
+                pidx.adducts_norm = r_adds_norm
+            p_keys = pidx.keys
+            p_nm = pidx.nm
+            p_ik14s = pidx.ik14s
+            p_adds = pidx.adducts
+            q_nms_l = q_nms.tolist()
+            pol_i = int(pol)
+            for sv_raw, su_v, ss_v, nu_i, ns_i, qi, ri in zip(
+                sj[keep].tolist(),
+                su[keep].tolist(),
+                ss[keep].tolist(),
+                nu[keep].tolist(),
+                ns[keep].tolist(),
+                pair_q[keep].tolist(),
+                pair_r[keep].tolist(),
+                strict=True,
+            ):
                 n_tot = nu_i + ns_i
-                if n_tot <= 0:
-                    continue
                 sv = sv_raw * (float(n_tot) / (float(n_tot) + PK_SHRINK_K))
-                qi = int(pair_q[t])
-                ri = int(pair_r[t])
-                mid = str(q_mids[qi])
-                rkey = str(pidx.keys[ri])
-                ref_nm = float(pidx.nm[ri])
-                dm = float(q_nms[qi] - ref_nm)
-                r_add_norm = normalize_adduct_alias(str(pidx.adducts[ri]))
-                same_add = 1 if (q_adds_norm[qi] and q_adds_norm[qi] == r_add_norm) else 0
+                mid = q_mids[qi]
+                rkey = str(p_keys[ri])
+                ref_nm = float(p_nm[ri])
+                dm = float(q_nms_l[qi] - ref_nm)
+                q_an = q_adds_norm[qi]
+                same_add = 1 if (q_an and q_an == r_adds_norm[ri]) else 0
                 if sv >= 0.10:
                     sb = spec_best.setdefault((mid, rkey), {})
                     if sv > sb.get(qi, 0.0):
@@ -1580,16 +1615,16 @@ class AnalogIndex:
                     d_mol[rkey] = (
                         sv,
                         sv_raw,
-                        float(su[t]),
-                        float(ss[t]),
+                        su_v,
+                        ss_v,
                         nu_i,
                         ns_i,
                         dm,
                         ref_nm,
-                        str(pidx.ik14s[ri]),
-                        str(pidx.adducts[ri]),
+                        str(p_ik14s[ri]),
+                        str(p_adds[ri]),
                         same_add,
-                        int(pol),
+                        pol_i,
                     )
 
         rows_out: list[dict] = []

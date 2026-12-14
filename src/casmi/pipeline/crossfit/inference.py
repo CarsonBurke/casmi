@@ -29,7 +29,6 @@ from casmi.core.chem import (
     formula_mass,
     formula_vector,
     metric_key,
-    metric_keys,
     metric_keys_chunk,
     mol_formula_and_mass,
     normalize_adduct_alias,
@@ -136,6 +135,39 @@ def _cached_metric_key(smi: str) -> str:
         _METRIC_KEY_CACHE.clear()
     _METRIC_KEY_CACHE[smi] = val
     return val
+
+
+def _batch_metric_keys(smis: list[str], *, workers: int | None = None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    miss: dict[str, None] = {}
+    for smi in smis:
+        if not smi or smi in out:
+            continue
+        got = _METRIC_KEY_CACHE.get(smi)
+        if got is not None:
+            out[smi] = got
+        else:
+            miss[smi] = None
+    if miss:
+        unique_misses = list(miss.keys())
+        n_miss = len(unique_misses)
+        eff_w = shard_workers(min(4, os.cpu_count() or 1)) if workers is None else max(1, int(workers))
+        if eff_w > 1 and n_miss >= 64:
+            chunk = max(32, min(512, (n_miss + eff_w * 4 - 1) // (eff_w * 4)))
+            chunks = [unique_misses[i : i + chunk] for i in range(0, n_miss, chunk)]
+            with ProcessPoolExecutor(
+                max_workers=min(eff_w, len(chunks)), mp_context=mp.get_context("forkserver")
+            ) as ex:
+                parts = list(ex.map(_metric_keys_chunk, chunks))
+            resolved_keys = [k for part in parts for k in part]
+        else:
+            resolved_keys = _metric_keys_chunk(unique_misses)
+        resolved_map = dict(zip(unique_misses, resolved_keys, strict=True))
+        if len(_METRIC_KEY_CACHE) + len(resolved_map) > _METRIC_KEY_CACHE_MAX:
+            _METRIC_KEY_CACHE.clear()
+        _METRIC_KEY_CACHE.update(resolved_map)
+        out.update(resolved_map)
+    return out
 
 
 def _safe_float(val, default: float = 0.0) -> float:
@@ -791,6 +823,7 @@ def _probe_electron_shift_errors(
     rs: list[int] = []
     q_row_idx: list[int] = []
     r_row_idx: list[int] = []
+    has_canon_arr = getattr(c1_lib, "has_canon_key", None)
     for i, refs in enumerate(q_refs):
         if not len(refs):
             continue
@@ -813,10 +846,11 @@ def _probe_electron_shift_errors(
                     continue
                 if mol_ban and c1_lib.row_matches_keys(r, mol_ban):
                     continue
-                smi_r = c1_lib.smiles[r]
-                mk_r = _cached_metric_key(smi_r) if smi_r else ik_r
-                if (removed_keys and mk_r in removed_keys) or (mol_ban and mk_r in mol_ban):
-                    continue
+                if not (has_canon_arr is not None and has_canon_arr[r] and c1_lib.key[r]):
+                    smi_r = c1_lib.smiles[r]
+                    mk_r = _cached_metric_key(smi_r) if smi_r else ik_r
+                    if (removed_keys and mk_r in removed_keys) or (mol_ban and mk_r in mol_ban):
+                        continue
             r_s = slot(("r", r), *peaks[r], float(c1_lib.precursor[r]))
             qs.append(q_s)
             rs.append(r_s)
@@ -2702,9 +2736,9 @@ def _get_analog_mk_aliases(assets: InferenceAssets) -> dict[str, set[str]]:
                     _add_pair(mk, rkey)
         else:
             smis = [rs for _, rs in items]
-            mks = metric_keys(smis, workers=shard_workers(8))
-            for (rkey, _), mk_raw in zip(items, mks.tolist(), strict=True):
-                mk = mk_raw.decode("utf-8") if isinstance(mk_raw, (bytes, bytearray)) else str(mk_raw or "")
+            mk_map = _batch_metric_keys(smis, workers=shard_workers(8))
+            for rkey, rsmi in items:
+                mk = mk_map.get(rsmi, "")
                 if mk and mk != rkey:
                     _add_pair(mk, rkey)
 
@@ -3648,25 +3682,50 @@ def predict_dataframe(
         if eff_release_transient and hasattr(assets.analog_index, "release_coo"):
             assets.analog_index.release_coo()
         ref_smiles_map: dict[str, str] = getattr(assets.analog_index, "ref_smiles", {})
-        dedup_an: dict[str, dict[str, dict]] = {}
+        own_map_raw = getattr(assets.analog_index, "own_map", None)
+        own_map_d = own_map_raw if isinstance(own_map_raw, dict) else {}
+        c1_canon_raw = getattr(assets.c1_lib, "ik14_to_canon", None)
+        c1_canon_d = c1_canon_raw if isinstance(c1_canon_raw, dict) else {}
+        ext_smiles_raw = getattr(assets.analog_index, "ext_smiles", None)
+        ext_smiles_d = ext_smiles_raw if isinstance(ext_smiles_raw, dict) else {}
+        an_already_canon = bool(getattr(assets.analog_index, "use_own_map", False)) and bool(own_map_d)
+        kept_an: list[tuple[dict, str, str, str, str | None]] = []
+        miss_rsmi: dict[str, None] = {}
         for row in raw_an:
             mid = str(row["molecule_id"])
             rkey = str(row["ref_key"])
             rik = str(row["ref_ik14"])
-            rsmi = ref_smiles_map.get(rkey, "")
-            rmk = _cached_metric_key(rsmi) if rsmi else rkey
             mol_ban = per_mol.get(mid) if per_mol else None
-            if (rem_keys_eff and (rkey in rem_keys_eff or rik in rem_keys_eff or rmk in rem_keys_eff)) or (
-                mol_ban and (rkey in mol_ban or rik in mol_ban or rmk in mol_ban)
+            if (rem_keys_eff and (rkey in rem_keys_eff or rik in rem_keys_eff)) or (
+                mol_ban and (rkey in mol_ban or rik in mol_ban)
             ):
                 continue
+            rsmi = ref_smiles_map.get(rkey, "")
+            rmk: str | None = own_map_d.get(rik) or c1_canon_d.get(rik)
+            if not rmk:
+                if an_already_canon and ext_smiles_d and rkey in ext_smiles_d:
+                    rmk = rkey
+                elif not rsmi:
+                    rmk = rkey
+                else:
+                    rmk = _METRIC_KEY_CACHE.get(rsmi)
+                    if rmk is None:
+                        miss_rsmi[rsmi] = None
+            kept_an.append((row, mid, rkey, rsmi, rmk))
+        resolved_an_mk = _batch_metric_keys(list(miss_rsmi.keys())) if miss_rsmi else {}
+        dedup_an: dict[str, dict[str, dict]] = {}
+        for row, mid, rkey, rsmi, rmk in kept_an:
+            eff_rmk = rmk if rmk is not None else resolved_an_mk.get(rsmi, rkey)
+            mol_ban = per_mol.get(mid) if per_mol else None
+            if (rem_keys_eff and eff_rmk in rem_keys_eff) or (mol_ban and eff_rmk in mol_ban):
+                continue
             by_k = dedup_an.setdefault(mid, {})
-            prev = by_k.get(rmk)
+            prev = by_k.get(eff_rmk)
             if prev is None or float(row["sim_joint"]) > float(prev["sim_joint"]):
                 rec = dict(row)
                 rec["ref_smiles"] = rsmi
-                rec["ref_metric_key"] = rmk
-                by_k[rmk] = rec
+                rec["ref_metric_key"] = eff_rmk
+                by_k[eff_rmk] = rec
         for mid, by_k in dedup_an.items():
             ranked_nb = sorted(by_k.values(), key=lambda r: -float(r["sim_joint"]))[:128]
             analog_neighbors_by_mol[mid] = ranked_nb
@@ -3690,6 +3749,11 @@ def predict_dataframe(
             uniq_smis = list(uniq_smis_set.keys())
             fp_workers = 1 if len(uniq_smis) < 512 else shard_workers(4)
             packed_fp, forms_fp, _ = analog_score.compute_multi_fp(uniq_smis, workers=fp_workers)
+            packed_fp_dev = (
+                torch.from_numpy(np.ascontiguousarray(packed_fp)).to(device)
+                if device.type == "cuda" and packed_fp.nbytes <= 256 * 1024 * 1024
+                else None
+            )
             for i, mid in enumerate(mol_ids):
                 if degraded_flags[i] or i in error_msgs or not cand_smis[i]:
                     continue
@@ -3701,7 +3765,13 @@ def predict_dataframe(
                     continue
                 c_idx = np.array([uniq_smis_set[cand_smis[i][p]] for p in valid_c_pos], dtype=np.int64)
                 r_idx = np.array([uniq_smis_set[nb["ref_smiles"]] for nb in nbs], dtype=np.int64)
-                t_m2, t_multi = analog_score.multi_fp_tanimoto(packed_fp[c_idx], packed_fp[r_idx], device=device)
+                if packed_fp_dev is not None:
+                    c_fp = packed_fp_dev[torch.from_numpy(c_idx).to(device)]
+                    r_fp = packed_fp_dev[torch.from_numpy(r_idx).to(device)]
+                else:
+                    c_fp = packed_fp[c_idx]
+                    r_fp = packed_fp[r_idx]
+                t_m2, t_multi = analog_score.multi_fp_tanimoto(c_fp, r_fp, device=device)
                 exp_dm = np.array([float(nb["delta_mass"]) for nb in nbs], dtype=np.float64)
                 f_cons = analog_score.formula_consistency_matrix(
                     forms_fp[c_idx], forms_fp[r_idx], expected_delta_mass=exp_dm
@@ -3735,6 +3805,7 @@ def predict_dataframe(
                     full_an_tan = np.zeros(len(cand_smis[i]), dtype=np.float64)
                     full_an_tan[valid_pos_arr] = np.asarray(raw_an_tan, dtype=np.float64)
                     cand_an_tan[i] = full_an_tan
+            del packed_fp_dev
         _clear_cuda_cache(device)
 
     iso_skipped_deadline = False
