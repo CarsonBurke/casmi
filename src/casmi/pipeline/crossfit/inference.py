@@ -4,6 +4,7 @@ import importlib
 import inspect
 import json
 import math
+import os
 import re
 import time
 from dataclasses import dataclass, replace
@@ -32,6 +33,59 @@ from casmi.pipeline.crossfit.serve import (
 )
 
 _CE_NUM_RE = re.compile(r"(?:(?<![0-9A-Za-z.])[-+])?\d+(?:\.\d+)?")
+_MASSBANK_EXTLIB_COLS = frozenset(
+    {
+        "inchikey",
+        "smiles",
+        "precursor_mz",
+        "exact_mass",
+        "adduct",
+        "ion_mode",
+        "ms_type",
+        "instrument_type",
+        "collision_energy",
+        "num_peaks",
+        "mzs",
+        "intensities",
+    }
+)
+
+
+def _find_optional_unique(roots: list[Path], predicate, label: str) -> Path | None:
+    found: dict[Path, Path] = {}
+    for root in roots:
+        if not root.is_dir():
+            continue
+        seen_dirs: set[tuple[int, int]] = set()
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            st = os.stat(dirpath)
+            key = (st.st_dev, st.st_ino)
+            if key in seen_dirs:
+                dirnames.clear()
+                continue
+            seen_dirs.add(key)
+            dirnames.sort()
+            base = Path(dirpath)
+            for name in sorted(filenames):
+                p = base / name
+                if predicate(p):
+                    found.setdefault(p.resolve(), p)
+    unique = list(found.values())
+    if not unique:
+        return None
+    if len(unique) > 1:
+        raise FileNotFoundError(f"expected at most 1 {label} under {roots}, found {len(unique)}: {unique[:5]}")
+    return unique[0]
+
+
+def _is_massbank_extlib_parquet(p: Path) -> bool:
+    if not p.is_file() or p.name not in ("ext_massbank.parquet", "spectra.parquet"):
+        return False
+    try:
+        cols = set(pq.read_schema(p).names)
+    except Exception:
+        return False
+    return _MASSBANK_EXTLIB_COLS.issubset(cols)
 
 
 @lru_cache(maxsize=65536)
@@ -799,6 +853,7 @@ class InferenceAssets:
     c1_gate_model: c1_gate.C1Gate | None = None
     c1_lib: c1_gate.LibraryIndex | None = None
     analog_index: object | None = None
+    has_analog_extlib: bool = False
     analog_mk_aliases: dict[str, set[str]] | None = None
     c3_candidates: dict[str, list[dict]] | None = None
     c3_params: c3_gate.PostFusionSpliceParams = c3_gate.DEFAULT_SPLICE_PARAMS
@@ -919,14 +974,52 @@ class InferenceAssets:
             c1_lib = c1_gate.LibraryIndex(train_path)
 
         analog_index = None
+        has_analog_extlib = False
         if cfg.use_analog:
             analog_engine = importlib.import_module("casmi.pipeline.crossfit.analog_engine")
             assert train_path is not None
+            ext_gnps_dir: Path | None = None
+            ext_mb_path: Path | None = None
+            ext_canon_cache: Path | None = None
+            if cfg.use_analog_extlib:
+                gnps_meta = _find_optional_unique(
+                    [art_dir, static_root],
+                    lambda p: p.is_file()
+                    and p.name == "ext_meta.parquet"
+                    and (p.parent / "ext_mz.npy").is_file()
+                    and (p.parent / "ext_in.npy").is_file(),
+                    "GNPS extlib (ext_meta.parquet + ext_mz.npy + ext_in.npy)",
+                )
+                if gnps_meta is not None:
+                    ext_gnps_dir = gnps_meta.parent
+                ext_mb_path = _find_optional_unique(
+                    [art_dir, static_root],
+                    _is_massbank_extlib_parquet,
+                    "MassBank extlib (ext_massbank.parquet / spectra.parquet)",
+                )
+                if ext_gnps_dir is None and ext_mb_path is None:
+                    raise FileNotFoundError(
+                        f"cfg.use_analog_extlib=True but neither GNPS extlib (ext_meta.parquet + ext_mz.npy + ext_in.npy) "
+                        f"nor MassBank extlib (ext_massbank.parquet / spectra.parquet) found under {[art_dir, static_root]}"
+                    )
+                ext_canon_cache = _find_optional_unique(
+                    [art_dir, static_root],
+                    lambda p: p.is_file() and p.name == "extlib_canon_keys_v1.parquet",
+                    "extlib_canon_keys_v1.parquet",
+                )
             analog_index = analog_engine.AnalogIndex(
                 train_path,
                 device=str(device),
+                ext_gnps_dir=ext_gnps_dir,
+                ext_mb_path=ext_mb_path,
+                ext_canon_cache=ext_canon_cache,
+                write_ext_canon_cache=False,
+                offload_coo=cfg.analog_offload_coo,
                 use_own_map=False,
             )
+            if cfg.use_analog_extlib and getattr(analog_index, "n_ext_reps", 0) <= 0:
+                raise ValueError("cfg.use_analog_extlib=True but external libraries yielded 0 valid spectra")
+            has_analog_extlib = bool(cfg.use_analog_extlib and getattr(analog_index, "n_ext_reps", 0) > 0)
 
         c3_candidates = None
         c3_params = replace(c3_gate.DEFAULT_SPLICE_PARAMS, interleave_cap=int(cfg.c3_max_inject))
@@ -960,6 +1053,7 @@ class InferenceAssets:
             c1_gate_model=c1_gate_model,
             c1_lib=c1_lib,
             analog_index=analog_index,
+            has_analog_extlib=has_analog_extlib,
             c3_candidates=c3_candidates,
             c3_params=c3_params,
         )
@@ -997,6 +1091,8 @@ def predict_dataframe(
         raise ValueError("cfg.use_c1_gate=True but assets.c1_gate_model or assets.c1_lib is None")
     if cfg.use_analog and assets.analog_index is None:
         raise ValueError("cfg.use_analog=True but assets.analog_index is None")
+    if cfg.use_analog and cfg.use_analog_extlib and not assets.has_analog_extlib:
+        raise ValueError("cfg.use_analog_extlib=True but assets.has_analog_extlib is False")
     if cfg.use_c3 and assets.c3_candidates is None:
         raise ValueError("cfg.use_c3=True but assets.c3_candidates is None")
 
@@ -1018,6 +1114,9 @@ def predict_dataframe(
             "iso_partial_deadline_queries": 0,
             "has_c1_gate": bool(cfg.use_c1_gate and assets.c1_gate_model is not None),
             "has_analog": bool(cfg.use_analog and assets.analog_index is not None),
+            "has_analog_extlib": bool(
+                cfg.use_analog and cfg.use_analog_extlib and assets.analog_index is not None and assets.has_analog_extlib
+            ),
             "has_c3": bool(cfg.use_c3 and assets.c3_candidates is not None),
             "resolved_electron_shift": bool(resolved_shift),
             "amp_dtype": amp_report,
@@ -1209,7 +1308,10 @@ def predict_dataframe(
                 cand_smis[q_i] = _decode_row_smiles(
                     local_ids, is_ext, (heap, off) if heap is not None else None, assets.ext_smi
                 )
-                cand_base[q_i] = np.asarray(r_s1[k_pos], dtype=np.float64) + np.asarray(r_x[k_pos], dtype=np.float64)
+                cand_base[q_i] = (
+                    np.asarray(r_s1[k_pos], dtype=np.float64)
+                    + cfg.w_cross * np.asarray(r_x[k_pos], dtype=np.float64)
+                )
                 cand_prior[q_i] = np.asarray(r_pr[k_pos], dtype=np.float64)
 
     iso_skipped_deadline = False
@@ -1509,14 +1611,15 @@ def predict_dataframe(
                     cr_v = _safe_float(gc.get("cross"), 0.0)
                     iso_v = _safe_float(gc.get("iso"), 0.0)
                     an_v = _safe_float(gc.get("an"), 0.0)
-                    rank_sc = (
-                        s1_v
-                        + c3_params_eff.w_cross_rank * cr_v
-                        + c3_params_eff.w_iso_rank * iso_v
-                        + c3_params_eff.w_an_rank * an_v
-                    )
-                    if rank_sc < cfg.c3_splice_score:
-                        continue
+                    if cfg.c3_splice_score is not None:
+                        rank_sc = (
+                            s1_v
+                            + c3_params_eff.w_cross_rank * cr_v
+                            + c3_params_eff.w_iso_rank * iso_v
+                            + c3_params_eff.w_an_rank * an_v
+                        )
+                        if rank_sc < cfg.c3_splice_score:
+                            continue
                     key_to_smi.setdefault(gk, gsmi)
                     g_keys.append(gk)
                     g_s1.append(s1_v)
@@ -1581,6 +1684,9 @@ def predict_dataframe(
         "iso_partial_deadline_queries": int(iso_partial_deadline),
         "has_c1_gate": bool(cfg.use_c1_gate and assets.c1_gate_model is not None),
         "has_analog": bool(cfg.use_analog and assets.analog_index is not None),
+        "has_analog_extlib": bool(
+            cfg.use_analog and cfg.use_analog_extlib and assets.analog_index is not None and assets.has_analog_extlib
+        ),
         "has_c3": bool(cfg.use_c3 and assets.c3_candidates is not None),
         "resolved_electron_shift": bool(resolved_shift),
         "amp_dtype": amp_report,

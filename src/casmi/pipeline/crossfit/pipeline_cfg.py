@@ -63,6 +63,7 @@ class PipelineConfig:
     iso_topk: int = 48
     iso_pair_budget: int = 400_000
     w_bag: float = 1.0
+    w_cross: float = 1.0
     w_iso: float = 0.0
     w_an: float = 0.0
     alpha_prior: float = 0.0
@@ -75,9 +76,11 @@ class PipelineConfig:
     use_isophys: bool = False
     use_c1_gate: bool = False
     use_analog: bool = False
+    use_analog_extlib: bool = False
+    analog_offload_coo: bool = False
     analog_withhold_own: bool = True
     use_c3: bool = False
-    c3_splice_score: float = 4.0
+    c3_splice_score: float | None = None
     c3_max_inject: int = 12
     chunk_size: int = 16384
 
@@ -101,6 +104,7 @@ class PipelineConfig:
         _require_int("iso_topk", self.iso_topk, min_val=0)
         _require_int("iso_pair_budget", self.iso_pair_budget, min_val=1)
         _require_float("w_bag", self.w_bag)
+        _require_float("w_cross", self.w_cross)
         _require_float("w_iso", self.w_iso)
         _require_float("w_an", self.w_an)
         _require_float("alpha_prior", self.alpha_prior)
@@ -113,9 +117,14 @@ class PipelineConfig:
         _require_bool("use_isophys", self.use_isophys)
         _require_bool("use_c1_gate", self.use_c1_gate)
         _require_bool("use_analog", self.use_analog)
+        _require_bool("use_analog_extlib", self.use_analog_extlib)
+        if self.use_analog_extlib and not self.use_analog:
+            raise ValueError("use_analog_extlib=True requires use_analog=True")
+        _require_bool("analog_offload_coo", self.analog_offload_coo)
         _require_bool("analog_withhold_own", self.analog_withhold_own)
         _require_bool("use_c3", self.use_c3)
-        _require_float("c3_splice_score", self.c3_splice_score)
+        if self.c3_splice_score is not None:
+            _require_float("c3_splice_score", self.c3_splice_score)
         _require_int("c3_max_inject", self.c3_max_inject, min_val=0)
         _require_int("chunk_size", self.chunk_size, min_val=1)
 

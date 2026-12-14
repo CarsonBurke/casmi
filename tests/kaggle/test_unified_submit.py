@@ -944,3 +944,168 @@ def test_submit_bad_fallback_smiles_tracker_rlock_and_rehearse_edge_cases(tmp_pa
             max_projected_hours=10.0,
             max_rss_gb=64.0,
         )
+
+
+def test_stage_release_pipeline_config_defaults_and_fail_closed(tmp_path):
+    from casmi.pipeline.crossfit.pipeline_cfg import PIPELINE_CONFIG_NAME, PipelineConfig
+
+    scorer_f = tmp_path / "scorer.pt"
+    bag_f = tmp_path / "bag_model.pt"
+    iso_f = tmp_path / "isophys.pt"
+    c1_f = tmp_path / "c1_gate.json"
+    c3_f = tmp_path / "c3_candidates.json"
+    for f in (scorer_f, bag_f, iso_f, c1_f, c3_f):
+        f.write_bytes(b"ok")
+
+    cfg_cf = PipelineConfig(stage1_kind="crossfit", use_isophys=True, use_c1_gate=True, use_c3=True)
+    cfg_cf_p = tmp_path / "cfg_cf.json"
+    cfg_cf.save(cfg_cf_p)
+
+    bundle_ok = tmp_path / "rel_cf_ok"
+    manifest = stage_release(
+        out_dir=bundle_ok,
+        name="unified-cf",
+        artifacts={"scorer.pt": scorer_f, "isophys.pt": iso_f, "c1_gate.json": c1_f, "c3_candidates.json": c3_f},
+        pipeline_config=cfg_cf_p,
+        repo=ROOT,
+        live_tree=True,
+    )
+    assert manifest["serve"]["entrypoint"] == "casmi.pipeline.crossfit.serve_unified"
+    assert f"artifacts/{PIPELINE_CONFIG_NAME}" in manifest["files"]
+    assert PipelineConfig.load(bundle_ok / "artifacts" / PIPELINE_CONFIG_NAME) == cfg_cf
+
+    with pytest.raises(ValueError, match="duplicate pipeline_config.json"):
+        stage_release(
+            out_dir=tmp_path / "rel_dup",
+            name="dup",
+            artifacts={
+                "scorer.pt": scorer_f,
+                "isophys.pt": iso_f,
+                "c1_gate.json": c1_f,
+                "c3_candidates.json": c3_f,
+                PIPELINE_CONFIG_NAME: cfg_cf_p,
+            },
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="missing required artifacts.*scorer.pt"):
+        stage_release(
+            out_dir=tmp_path / "rel_miss_s1",
+            name="miss-s1",
+            artifacts={"isophys.pt": iso_f, "c1_gate.json": c1_f, "c3_candidates.json": c3_f},
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="missing required artifacts.*isophys.pt"):
+        stage_release(
+            out_dir=tmp_path / "rel_miss_iso",
+            name="miss-iso",
+            artifacts={"scorer.pt": scorer_f, "c1_gate.json": c1_f, "c3_candidates.json": c3_f},
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="missing required artifacts.*c1_gate.json"):
+        stage_release(
+            out_dir=tmp_path / "rel_miss_c1",
+            name="miss-c1",
+            artifacts={"scorer.pt": scorer_f, "isophys.pt": iso_f, "c3_candidates.json": c3_f},
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="missing required artifacts.*c3_candidates"):
+        stage_release(
+            out_dir=tmp_path / "rel_miss_c3",
+            name="miss-c3",
+            artifacts={"scorer.pt": scorer_f, "isophys.pt": iso_f, "c1_gate.json": c1_f},
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="requires entrypoint"):
+        stage_release(
+            out_dir=tmp_path / "rel_bad_ep",
+            name="bad-ep",
+            entrypoint="casmi.pipeline.crossfit.serve",
+            artifacts={"scorer.pt": scorer_f, "isophys.pt": iso_f, "c1_gate.json": c1_f, "c3_candidates.json": c3_f},
+            pipeline_config=cfg_cf_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="entrypoint is required"):
+        stage_release(
+            out_dir=tmp_path / "rel_no_ep",
+            name="no-ep",
+            artifacts={"scorer.pt": scorer_f},
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    cfg_bag = PipelineConfig(stage1_kind="bag")
+    cfg_bag_p = tmp_path / "cfg_bag.json"
+    cfg_bag.save(cfg_bag_p)
+    with pytest.raises(ValueError, match="bag_model.pt"):
+        stage_release(
+            out_dir=tmp_path / "rel_miss_bag",
+            name="miss-bag",
+            artifacts={"scorer.pt": scorer_f},
+            pipeline_config=cfg_bag_p,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    cli_out = tmp_path / "rel_cli_bag"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/kaggle/stage_release.py"),
+            "--out",
+            str(cli_out),
+            "--name",
+            "cli-bag",
+            "--pipeline-config",
+            str(cfg_bag_p),
+            "--artifact",
+            f"bag_model.pt={bag_f}",
+            "--live-tree",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    meta = json.loads(proc.stdout)
+    assert meta["entrypoint"] == "casmi.pipeline.crossfit.serve_unified"
+    assert (cli_out / "artifacts" / PIPELINE_CONFIG_NAME).is_file()
+    assert PipelineConfig.load(cli_out / "artifacts" / PIPELINE_CONFIG_NAME) == cfg_bag
+
+    sentinel = cli_out / "keep_me.txt"
+    sentinel.write_text("alive", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="artifact not found"):
+        stage_release(
+            out_dir=cli_out,
+            name="no-wipe",
+            entrypoint="casmi.pipeline.crossfit.serve",
+            artifacts={"scorer.pt": tmp_path / "does_not_exist.pt"},
+            repo=ROOT,
+            live_tree=True,
+        )
+    assert sentinel.is_file()
+
+    with pytest.raises(ValueError, match="requires pipeline_config.json"):
+        stage_release(
+            out_dir=tmp_path / "rel_unified_no_cfg",
+            name="unified-no-cfg",
+            entrypoint="casmi.pipeline.crossfit.serve_unified",
+            artifacts={"scorer.pt": scorer_f},
+            repo=ROOT,
+            live_tree=True,
+        )

@@ -821,7 +821,7 @@ def run(
         shard_deg = int(rep.get("deadline_degraded_queries", rep.get("degraded_queries", 0)))
         total_fallbacks += shard_fb
         total_degraded += shard_deg
-        for flag in ("has_isophys", "has_c1_gate", "has_analog", "has_c3"):
+        for flag in ("has_isophys", "has_c1_gate", "has_analog", "has_analog_extlib", "has_c3"):
             if flag in rep:
                 consistency.setdefault(flag, set()).add(bool(rep[flag]))
         if "amp_dtype" in rep and rep["amp_dtype"] is not None:
