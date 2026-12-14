@@ -3026,6 +3026,9 @@ class OnlineC3Engine:
             elif stage_gpu and callable(extra_clear_ws):
                 extra_clear_ws()
                 _clear_cuda_cache(self.device)
+            shutdown_prior = getattr(c3_prior, "shutdown_prior_pool", None)
+            if callable(shutdown_prior):
+                shutdown_prior()
 
         stats["n_generated_total"] = n_gen_total
         stats["n_scored_total"] = n_scored_total
