@@ -97,10 +97,18 @@ def _load_pipeline_config(path: Path, repo: Path = ROOT):
     return PipelineConfig.load(path)
 
 
-def _validate_pipeline_artifacts(cfg, staged_artifacts: dict[str, Path]) -> None:
+def _validate_pipeline_artifacts(
+    cfg,
+    staged_artifacts: dict[str, Path],
+    *,
+    allow_missing_c3_vocab: bool = False,
+) -> None:
     def _has_file(key: str) -> bool:
         p = staged_artifacts.get(key)
         return p is not None and p.is_file()
+
+    def _has_any(keys: tuple[str, ...]) -> bool:
+        return any(_has_file(k) for k in keys)
 
     missing: list[str] = []
     if cfg.stage1_kind == "bag" and not _has_file("bag_model.pt"):
@@ -114,6 +122,23 @@ def _validate_pipeline_artifacts(cfg, staged_artifacts: dict[str, Path]) -> None
     c3_mode = cfg.effective_c3_mode() if hasattr(cfg, "effective_c3_mode") else ("static" if cfg.use_c3 else "off")
     if c3_mode == "static" and not (_has_file("c3_candidates.parquet") or _has_file("c3_candidates.json")):
         missing.append("c3_candidates.parquet|c3_candidates.json")
+    if c3_mode == "online" and not allow_missing_c3_vocab:
+        if not _has_any(
+            (
+                "c3_vocab/rgroup_vocab.parquet",
+                "rgroup_vocab.parquet",
+                "rgroup_vocab_f0clean_v2.parquet",
+            )
+        ):
+            missing.append("c3_vocab/rgroup_vocab.parquet")
+        if not _has_any(
+            (
+                "c3_vocab/partner_bank.parquet",
+                "partner_bank.parquet",
+                "couple_partner_bank_f0clean_v2.parquet",
+            )
+        ):
+            missing.append("c3_vocab/partner_bank.parquet")
     if missing:
         raise ValueError(f"missing required artifacts for pipeline_config: {', '.join(missing)}")
 
@@ -152,6 +177,7 @@ def stage_release(
     artifacts: dict[str, Path],
     pipeline_config: Path | None = None,
     c3_vocab_dir: Path | None = None,
+    allow_missing_c3_vocab: bool = False,
     wheels_dir: Path | None = None,
     serve_args: list[str] | None = None,
     max_fallback_rate: float = 0.05,
@@ -181,7 +207,7 @@ def stage_release(
             raise ValueError(f"pipeline_config requires entrypoint {UNIFIED_ENTRYPOINT!r}, got {entrypoint!r}")
         staged_artifacts[PIPELINE_CONFIG_NAME] = Path(pipeline_config)
         _stage_optional_c3_vocab(cfg, staged_artifacts, c3_vocab_dir)
-        _validate_pipeline_artifacts(cfg, staged_artifacts)
+        _validate_pipeline_artifacts(cfg, staged_artifacts, allow_missing_c3_vocab=allow_missing_c3_vocab)
     elif entrypoint is None:
         raise ValueError("entrypoint is required when pipeline_config is not provided")
     elif entrypoint == UNIFIED_ENTRYPOINT:
@@ -190,7 +216,7 @@ def stage_release(
             raise ValueError(f"{UNIFIED_ENTRYPOINT} requires {PIPELINE_CONFIG_NAME} artifact")
         cfg = _load_pipeline_config(cfg_src, repo)
         _stage_optional_c3_vocab(cfg, staged_artifacts, c3_vocab_dir)
-        _validate_pipeline_artifacts(cfg, staged_artifacts)
+        _validate_pipeline_artifacts(cfg, staged_artifacts, allow_missing_c3_vocab=allow_missing_c3_vocab)
 
     parts = entrypoint.split(".")
     if not entrypoint or not all(part.isidentifier() and not keyword.iskeyword(part) for part in parts):
@@ -276,6 +302,7 @@ def main() -> int:
     ap.add_argument("--entrypoint", default=None)
     ap.add_argument("--pipeline-config", type=Path, default=None)
     ap.add_argument("--c3-vocab-dir", type=Path, default=None)
+    ap.add_argument("--allow-missing-c3-vocab", action="store_true")
     ap.add_argument("--artifact", action="append", default=[], help="relpath=srcpath")
     ap.add_argument("--wheels-dir", type=Path, default=None)
     ap.add_argument("--include-wheels", action="store_true")
@@ -309,6 +336,7 @@ def main() -> int:
         artifacts=artifacts,
         pipeline_config=a.pipeline_config,
         c3_vocab_dir=a.c3_vocab_dir,
+        allow_missing_c3_vocab=a.allow_missing_c3_vocab,
         wheels_dir=wheels_dir,
         serve_args=a.serve_arg,
         max_fallback_rate=a.max_fallback_rate,

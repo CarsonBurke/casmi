@@ -8,7 +8,7 @@ import polars as pl
 from rdkit import Chem
 from rdkit.Chem import rdFingerprintGenerator
 
-from casmi.core.chem import normalize_adduct_alias
+from casmi.core.chem import metric_key, normalize_adduct_alias
 from casmi.models.generate import edit_beam, switch
 from casmi.pipeline.crossfit import ROOT
 
@@ -207,6 +207,7 @@ def load_ref_spectra_by_key(
     use_extlib: bool = True,
     analog_index: object | None = None,
     removed_rows: np.ndarray | None = None,
+    removed_keys: set[str] | None = None,
 ) -> dict[tuple[str, str], np.ndarray]:
     if not keys:
         return {}
@@ -216,6 +217,8 @@ def load_ref_spectra_by_key(
             if (removed_rows is not None and len(removed_rows) > 0)
             else None
         )
+        rem_keys = set(removed_keys) if removed_keys else None
+        ref_smiles: dict[str, str] = getattr(analog_index, "ref_smiles", {})
         best_mem: dict[tuple[str, str], tuple[int, np.ndarray]] = {}
         for pidx in getattr(analog_index, "by_pol", {}).values():
             n_rep = len(pidx.keys)
@@ -227,6 +230,15 @@ def load_ref_spectra_by_key(
                     continue
                 if rem_set is not None and int(pidx.row_ids[j]) in rem_set:
                     continue
+                if rem_keys is not None:
+                    if rk in rem_keys or ik in rem_keys:
+                        continue
+                    rsmi = ref_smiles.get(rk) or ref_smiles.get(ik, "")
+                    if rsmi:
+                        mk = metric_key(rsmi)
+                        mk_s = mk.decode("utf-8") if isinstance(mk, bytes) else str(mk or "")
+                        if mk_s and mk_s in rem_keys:
+                            continue
                 a = int(pidx.off[j])
                 b = int(pidx.off[j + 1])
                 n_pk = b - a

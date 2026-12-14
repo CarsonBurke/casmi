@@ -13,7 +13,8 @@ PIPELINE_CONFIG_NAME = "pipeline_config.json"
 STAGE1_KINDS = ("crossfit", "bag")
 C1_MODES = ("mixture", "bayes_odds", "bayes_product")
 C3_MODES = ("off", "static", "online")
-C3_INTERLEAVES = ("bayesian", "splice")
+C3_INTERLEAVES = ("auto", "bayesian", "splice")
+GPU_STAGE_POLICIES = ("auto", "true", "false")
 SHIFT_POLICIES = ("auto", "true", "false")
 BAG_MAX_SCANS = 7
 BAG_MAX_PEAKS = pack.PEAKS
@@ -102,13 +103,14 @@ class PipelineConfig:
     analog_withhold_own: bool = True
     use_c3: bool = False
     c3_mode: str = "off"
-    c3_interleave: str = "bayesian"
+    c3_interleave: str = "auto"
     c3_gate_c1_max: float = 0.75
     c3_gate_iso_max: float = 2.0
     c3_max_iso_cands: int = 48
     c3_vocab_dir: str | None = None
     c3_splice_score: float | None = None
     c3_max_inject: int = 12
+    stage_gpu_models: str = "auto"
     chunk_size: int = 16384
 
     def __post_init__(self) -> None:
@@ -161,6 +163,10 @@ class PipelineConfig:
             raise ValueError(f"c3_mode must be one of {C3_MODES}, got {self.c3_mode!r}")
         if self.c3_interleave not in C3_INTERLEAVES:
             raise ValueError(f"c3_interleave must be one of {C3_INTERLEAVES}, got {self.c3_interleave!r}")
+        if self.stage_gpu_models not in GPU_STAGE_POLICIES:
+            raise ValueError(
+                f"stage_gpu_models must be one of {GPU_STAGE_POLICIES}, got {self.stage_gpu_models!r}"
+            )
         _require_float("c3_gate_c1_max", self.c3_gate_c1_max, min_val=0.0)
         _require_float("c3_gate_iso_max", self.c3_gate_iso_max)
         _require_int("c3_max_iso_cands", self.c3_max_iso_cands, min_val=0)
@@ -175,6 +181,11 @@ class PipelineConfig:
         if self.c3_mode != "off":
             return self.c3_mode
         return "static" if self.use_c3 else "off"
+
+    def effective_c3_interleave(self) -> str:
+        if self.c3_interleave != "auto":
+            return self.c3_interleave
+        return "bayesian" if self.effective_c3_mode() == "online" else "splice"
 
     def to_dict(self) -> dict:
         return asdict(self)

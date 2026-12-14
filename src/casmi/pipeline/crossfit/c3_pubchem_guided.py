@@ -12,7 +12,7 @@ from numba import njit
 from rdkit import Chem
 
 from casmi.core.cache import random_access
-from casmi.core.chem import formula_vector
+from casmi.core.chem import formula_vector, metric_key
 from casmi.models.e2s.isomers import formula_keys
 from casmi.pipeline.crossfit import ROOT, analog_bridge, analog_edits
 
@@ -241,6 +241,16 @@ def _smiles_to_ik14(smi: str) -> str:
         return str(Chem.MolToInchiKey(mol))[:14]
     except (ValueError, RuntimeError):
         return ""
+
+
+@lru_cache(maxsize=65536)
+def _smiles_to_metric_key(smi: str) -> str:
+    if not smi:
+        return ""
+    mk = metric_key(smi)
+    if isinstance(mk, bytes):
+        return mk.decode("utf-8")
+    return mk or ""
 
 
 def derive_formula_index(group_formula: np.ndarray, *, chunk_size: int = 131_072) -> tuple[np.ndarray, np.ndarray]:
@@ -487,12 +497,16 @@ class PubChemFormulaIndex:
             smi = self.smiles_at(row_i)
             if not smi:
                 return None
+            if excl and _smiles_to_metric_key(smi) in excl:
+                return None
             return ik, smi
         smi = self.smiles_at(row_i)
         if not smi:
             return None
         ik = self.ik14_at(row_i, smiles=smi)
         if not ik or ik in excl:
+            return None
+        if excl and _smiles_to_metric_key(smi) in excl:
             return None
         return ik, smi
 
@@ -526,7 +540,35 @@ class PubChemFormulaIndex:
                 np.zeros(0, dtype=np.float32),
             )
         lim = max(int(large_group_limit), 1)
-        if sz > lim and not self._has_flags:
+        if sz <= lim:
+            fp_sub = self.fp[lo:hi]
+            fp_u8_sub = self.fp_u8[lo:hi]
+            fl_sub = self._flags_slice(lo, hi)
+            r_idx, r_tot, r_bit, r_gui, r_ana = _score_slice_topk(
+                fp_sub,
+                fp_u8_sub,
+                fl_sub,
+                0,
+                sz,
+                lut,
+                has_lut,
+                g_u64,
+                g_cnt,
+                g_w,
+                a_u64,
+                a_cnt,
+                a_w,
+                w_bit,
+                w_guided,
+                w_analog,
+                w_bio,
+                tv_alpha,
+                k_keep,
+                False,
+            )
+            return r_idx + lo, r_tot, r_bit, r_gui, r_ana
+
+        if not self._has_flags:
             hi_eff = min(hi, lo + lim)
             fp_sub = self.fp[lo:hi_eff]
             fp_u8_sub = self.fp_u8[lo:hi_eff]
@@ -555,38 +597,28 @@ class PubChemFormulaIndex:
             )
             return r_idx + lo, r_tot, r_bit, r_gui, r_ana
 
-        prio = (sz > lim) and self._has_flags
-        fp_sub = self.fp[lo:hi]
-        fp_u8_sub = self.fp_u8[lo:hi]
         fl_sub = self._flags_slice(lo, hi)
-        r_idx, r_tot, r_bit, r_gui, r_ana = _score_slice_topk(
-            fp_sub,
-            fp_u8_sub,
-            fl_sub,
-            0,
-            sz,
-            lut,
-            has_lut,
-            g_u64,
-            g_cnt,
-            g_w,
-            a_u64,
-            a_cnt,
-            a_w,
-            w_bit,
-            w_guided,
-            w_analog,
-            w_bio,
-            tv_alpha,
-            k_keep,
-            prio,
-        )
-        if prio and len(r_idx) == 0:
+        t1 = np.flatnonzero((fl_sub & np.uint8(6)) != 0)
+        if len(t1) >= lim:
+            sel_rel = t1[:lim]
+        else:
+            rem1 = lim - len(t1)
+            t2 = np.flatnonzero(((fl_sub & np.uint8(6)) == 0) & ((fl_sub & np.uint8(8)) != 0))
+            if len(t2) >= rem1:
+                sel_rel = np.concatenate([t1, t2[:rem1]])
+            else:
+                rem2 = rem1 - len(t2)
+                t3 = np.flatnonzero(((fl_sub & np.uint8(14)) == 0) & ((fl_sub & np.uint8(16)) != 0))
+                sel_rel = np.concatenate([t1, t2, t3[:rem2]])
+
+        if len(sel_rel) == 0:
             cap = min(sz, lim)
+            fp_sub = self.fp[lo : lo + cap]
+            fp_u8_sub = self.fp_u8[lo : lo + cap]
             r_idx, r_tot, r_bit, r_gui, r_ana = _score_slice_topk(
                 fp_sub,
                 fp_u8_sub,
-                fl_sub,
+                fl_sub[:cap],
                 0,
                 cap,
                 lut,
@@ -605,7 +637,35 @@ class PubChemFormulaIndex:
                 k_keep,
                 False,
             )
-        return r_idx + lo, r_tot, r_bit, r_gui, r_ana
+            return r_idx + lo, r_tot, r_bit, r_gui, r_ana
+
+        abs_rows = lo + sel_rel
+        fp_sel = np.ascontiguousarray(self.fp[abs_rows])
+        fp_u8_sel = fp_sel.view(np.uint8).reshape(len(sel_rel), 256)
+        fl_sel = np.ascontiguousarray(fl_sub[sel_rel], dtype=np.uint8)
+        r_idx, r_tot, r_bit, r_gui, r_ana = _score_slice_topk(
+            fp_sel,
+            fp_u8_sel,
+            fl_sel,
+            0,
+            len(sel_rel),
+            lut,
+            has_lut,
+            g_u64,
+            g_cnt,
+            g_w,
+            a_u64,
+            a_cnt,
+            a_w,
+            w_bit,
+            w_guided,
+            w_analog,
+            w_bio,
+            tv_alpha,
+            k_keep,
+            False,
+        )
+        return abs_rows[r_idx], r_tot, r_bit, r_gui, r_ana
 
     def select_parents(
         self,

@@ -196,7 +196,7 @@ def _softmax(scores: np.ndarray, temp: float) -> np.ndarray:
     return e / s if s > 0.0 else np.full(len(scores), 1.0 / len(scores), dtype=np.float64)
 
 
-def interleave_c3_bayesian(
+def interleave_c3_bayesian_probs(
     cat_keys: list[str],
     cat_scores: np.ndarray,
     cat_iso: np.ndarray,
@@ -210,9 +210,11 @@ def interleave_c3_bayesian(
     gen_prior: np.ndarray | None = None,
     c1_prob: float = 0.0,
     cat_top1_prior: float = 0.0,
+    has_iso: bool = True,
+    max_inject: int | None = None,
     max_rank: int = 25,
     params: BayesianInterleaveParams = DEFAULT_BAYESIAN_INTERLEAVE,
-) -> list[str]:
+) -> list[tuple[str, float]]:
     if max_rank <= 0:
         return []
     cat_s = np.asarray(cat_scores, dtype=np.float64)
@@ -228,23 +230,26 @@ def interleave_c3_bayesian(
             if len(cat_dedup) >= max_rank:
                 break
     cat_ord = np.asarray(cat_dedup, dtype=np.int64)
-    cat_top_k = [cat_keys[int(i)] for i in cat_ord.tolist()]
-    if not gen_keys or float(c1_prob) >= params.c1_veto:
-        return cat_top_k
+    p_cat_only = _softmax(cat_s[cat_ord], params.temp_cat) if len(cat_ord) else np.zeros(0, dtype=np.float64)
+    cat_only = [(cat_keys[int(ci)], float(p_cat_only[pos])) for pos, ci in enumerate(cat_ord.tolist())]
+    if not gen_keys or float(c1_prob) >= params.c1_veto or (max_inject is not None and max_inject <= 0):
+        return cat_only
     s1 = np.asarray(gen_s1, dtype=np.float64)
     cr = np.asarray(gen_cross, dtype=np.float64)
     iso = np.asarray(gen_iso, dtype=np.float64)
     an = np.asarray(gen_an, dtype=np.float64)
     pm = np.zeros(len(s1), dtype=np.float64) if gen_pms3 is None else np.asarray(gen_pms3, dtype=np.float64)
     pr = np.zeros(len(s1), dtype=np.float64) if gen_prior is None else np.asarray(gen_prior, dtype=np.float64)
+    w_iso_eff = params.w_iso_rank if has_iso else 0.0
     gen_sc = (
         params.w_s1_rank * s1
         + params.w_cross_rank * cr
-        + params.w_iso_rank * iso
+        + w_iso_eff * iso
         + params.w_an_rank * an
         + params.w_pms3_rank * pm
         + params.w_prior_rank * pr
     )
+    gen_cap = max_rank if max_inject is None else min(max_rank, int(max_inject))
     gen_raw_ord = np.argsort(-gen_sc, kind="stable")
     gen_dedup: list[int] = []
     seen_gk: set[str] = set()
@@ -253,18 +258,23 @@ def interleave_c3_bayesian(
         if k and k not in seen_gk:
             seen_gk.add(k)
             gen_dedup.append(gi)
-            if len(gen_dedup) >= max_rank:
+            if len(gen_dedup) >= gen_cap:
                 break
     gen_ord = np.asarray(gen_dedup, dtype=np.int64)
     if len(gen_ord) == 0:
-        return cat_top_k
+        return cat_only
     if len(cat_ord) == 0:
-        return [gen_keys[int(i)] for i in gen_ord.tolist()]
+        p_g_only = _softmax(gen_sc[gen_ord], params.temp_gen)
+        return [(gen_keys[int(gi)], float(p_g_only[pos])) for pos, gi in enumerate(gen_ord.tolist())]
 
     top_c = int(cat_ord[0])
     top_g = int(gen_ord[0])
     cat_margin = float(cat_s[top_c] - cat_s[int(cat_ord[1])]) if len(cat_ord) >= 2 else 0.0
-    delta_iso = float(iso[top_g] - cat_i[top_c]) if np.isfinite(iso[top_g]) and np.isfinite(cat_i[top_c]) else 0.0
+    delta_iso = (
+        float(iso[top_g] - cat_i[top_c])
+        if (has_iso and np.isfinite(iso[top_g]) and np.isfinite(cat_i[top_c]))
+        else 0.0
+    )
     logit = (
         params.bias
         + params.w_delta_iso * delta_iso
@@ -277,6 +287,7 @@ def interleave_c3_bayesian(
 
     p_cat = _softmax(cat_s[cat_ord], params.temp_cat)
     p_gen = _softmax(gen_sc[gen_ord], params.temp_gen)
+    cat_key_set = {cat_keys[int(ci)] for ci in cat_ord.tolist()}
     comb: dict[str, float] = {}
     for idx_pos, ci in enumerate(cat_ord.tolist()):
         k = cat_keys[ci]
@@ -285,4 +296,58 @@ def interleave_c3_bayesian(
         k = gen_keys[gi]
         comb[k] = comb.get(k, 0.0) + pi_c3 * float(p_gen[idx_pos])
     ranked = sorted(comb.items(), key=lambda kv: (-kv[1], kv[0]))
-    return [k for k, _ in ranked[:max_rank]]
+    if max_inject is None:
+        return ranked[:max_rank]
+    out: list[tuple[str, float]] = []
+    n_inj = 0
+    for k, p in ranked:
+        if len(out) >= max_rank:
+            break
+        if k not in cat_key_set:
+            if n_inj >= max_inject:
+                continue
+            n_inj += 1
+        out.append((k, p))
+    return out
+
+
+def interleave_c3_bayesian(
+    cat_keys: list[str],
+    cat_scores: np.ndarray,
+    cat_iso: np.ndarray,
+    gen_keys: list[str],
+    gen_s1: np.ndarray,
+    gen_cross: np.ndarray,
+    gen_iso: np.ndarray,
+    gen_an: np.ndarray,
+    *,
+    gen_pms3: np.ndarray | None = None,
+    gen_prior: np.ndarray | None = None,
+    c1_prob: float = 0.0,
+    cat_top1_prior: float = 0.0,
+    has_iso: bool = True,
+    max_inject: int | None = None,
+    max_rank: int = 25,
+    params: BayesianInterleaveParams = DEFAULT_BAYESIAN_INTERLEAVE,
+) -> list[str]:
+    return [
+        k
+        for k, _ in interleave_c3_bayesian_probs(
+            cat_keys,
+            cat_scores,
+            cat_iso,
+            gen_keys,
+            gen_s1,
+            gen_cross,
+            gen_iso,
+            gen_an,
+            gen_pms3=gen_pms3,
+            gen_prior=gen_prior,
+            c1_prob=c1_prob,
+            cat_top1_prior=cat_top1_prior,
+            has_iso=has_iso,
+            max_inject=max_inject,
+            max_rank=max_rank,
+            params=params,
+        )
+    ]

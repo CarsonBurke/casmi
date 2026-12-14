@@ -192,8 +192,28 @@ def score_smiles_candidates(
     cgr = min(2500, max(cm, 32))
     engine = ServeEngine(model, mem, spectra, dev, eval_units=eu, eval_rows=er, cross_units=cu, cross_mols=cm, cross_graph_rows=cgr)
     try:
-        all_rows = np.arange(len(uniq_smis), dtype=np.int64)
-        emb_r, words_r = engine.embed_rows(all_rows)
+        valid_rows = np.flatnonzero(mem.valid).astype(np.int64)
+        if len(valid_rows) == 0:
+            s1_empty = [np.full(len(ids), -1e9, dtype=np.float64) for ids in bag_ids]
+            x_empty = [
+                np.full(len(ids), -1e9, dtype=np.float64)
+                if (score_cross and model.cross is not None and len(ids) > 0)
+                else np.zeros(len(ids), dtype=np.float64)
+                for ids in bag_ids
+            ]
+            return s1_empty, x_empty
+        if len(valid_rows) == len(uniq_smis):
+            emb_r, words_r = engine.embed_rows(valid_rows)
+        else:
+            emb_v, words_v = engine.embed_rows(valid_rows)
+            v_idx_t = torch.from_numpy(valid_rows).to(dev)
+            words_r = torch.zeros(len(uniq_smis), words_v.shape[1], device=dev, dtype=words_v.dtype)
+            words_r[v_idx_t] = words_v
+            if emb_v is not None:
+                emb_r = torch.zeros(len(uniq_smis), emb_v.shape[1], device=dev, dtype=emb_v.dtype)
+                emb_r[v_idx_t] = emb_v
+            else:
+                emb_r = None
         u = engine.encode_units(scans, mass) if u_precomputed is None else u_precomputed
 
         uniq_f, f_of_np = np.unique(mem._forms, axis=0, return_inverse=True)

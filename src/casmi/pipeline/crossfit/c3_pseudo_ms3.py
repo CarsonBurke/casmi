@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ from numba import njit
 from rdkit import Chem
 from rdkit.Chem import rdMolDescriptors
 
-from casmi.core.chem import ELEMENT_MASSES, formula_vector, normalize_adduct_alias, parse_formula
+from casmi.core.chem import ELEMENT_MASSES, formula_vector, metric_key, normalize_adduct_alias, parse_formula
 from casmi.models.generate import couple as gen_couple
 from casmi.pipeline.crossfit import ROOT, analog_edits, analog_engine
 
@@ -185,7 +186,8 @@ def detect_neutral_losses(
         if len(mzs_a) != len(ins_a):
             n_m = min(len(mzs_a), len(ins_a))
             mzs_a, ins_a = mzs_a[:n_m], ins_a[:n_m]
-        add = str(sc.get("adduct") or "")
+        add_raw = str(sc.get("adduct") or "")
+        add = normalize_adduct_alias(add_raw) or add_raw
         extra_shifts = [0.0, M_H2O]
         for _ra, sh in _CROSS_ADDUCT_SHIFTS.get(add, ()):
             extra_shifts.append(sh)
@@ -251,6 +253,16 @@ def _prep_subspec(mzs: np.ndarray, ins: np.ndarray, cutoff: float) -> tuple[np.n
     ki = ki / nrm
     ord_k = np.argsort(km)
     return np.ascontiguousarray(km[ord_k]), np.ascontiguousarray(ki[ord_k])
+
+
+@lru_cache(maxsize=65536)
+def _cached_metric_key(smi: str) -> str:
+    if not smi:
+        return ""
+    mk = metric_key(smi)
+    if isinstance(mk, bytes):
+        return mk.decode("utf-8")
+    return mk or ""
 
 
 class AnalogPseudoMS3Index:
@@ -322,11 +334,12 @@ def search_pseudo_ms3_cores(
             by_add_scans: dict[str, list[tuple[int, float, np.ndarray, np.ndarray]]] = {}
             for sc in scans:
                 pmz = float(sc.get("precursor_mz", float("nan")))
-                add = str(sc.get("adduct") or "")
+                add_raw = str(sc.get("adduct") or "")
                 mzs = sc.get("mz")
                 ins = sc.get("intensity")
-                if not add or not np.isfinite(pmz) or mzs is None or ins is None:
+                if not add_raw or not np.isfinite(pmz) or mzs is None or ins is None:
                     continue
+                add = normalize_adduct_alias(add_raw) or add_raw
                 mzs_np = np.asarray(mzs, dtype=np.float64)
                 ins_np = np.asarray(ins, dtype=np.float64)
                 cand_adds = [(add, 0.0), *_CROSS_ADDUCT_SHIFTS.get(add, ())]
@@ -380,6 +393,8 @@ def search_pseudo_ms3_cores(
                     continue
                 smi = pms3_idx.ref_smiles.get(rk) or pms3_idx.ref_smiles.get(ik, "")
                 if not smi:
+                    continue
+                if excl and _cached_metric_key(smi) in excl:
                     continue
                 ck = (pol_j, rj)
                 if ck in prep_cache:
