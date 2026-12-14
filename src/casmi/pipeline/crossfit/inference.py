@@ -7203,11 +7203,16 @@ def predict_dataframe(
                             sel = sel_idx_list[loc_i]
                             n_c = len(cand_smis[q_i])
                             sc_sel = s2_j_sum[loc_i] * inv_s2
-                            fill_v = (float(np.min(sc_sel)) - 20.0) if len(sc_sel) > 0 else -40.0
-                            full_s2 = np.full(n_c, fill_v, dtype=np.float64)
-                            full_s2[sel] = sc_sel
-                            cand_s2_score[q_i] = full_s2
-                            s2_absent_logit[q_i] = float(s2_ab_sum[loc_i] * inv_s2)
+                            fin_s2 = np.isfinite(sc_sel)
+                            if fin_s2.any():
+                                fill_v = float(np.min(sc_sel[fin_s2])) - 20.0
+                                clean_s2 = np.where(fin_s2, sc_sel, fill_v)
+                                full_s2 = np.full(n_c, fill_v, dtype=np.float64)
+                                full_s2[sel] = clean_s2
+                                cand_s2_score[q_i] = full_s2
+                                ab_v = float(s2_ab_sum[loc_i] * inv_s2)
+                                if math.isfinite(ab_v):
+                                    s2_absent_logit[q_i] = ab_v
                 del bag_rich_list, built_packs, words_for_tan, tan7_list
     cand_bag_rich.clear()
     iso_res_by_mol.clear()
