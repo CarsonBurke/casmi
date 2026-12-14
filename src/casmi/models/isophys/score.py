@@ -4,10 +4,11 @@ import argparse
 import contextlib
 import json
 import multiprocessing as mp
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Sequence
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -54,6 +55,49 @@ def load_isophys_checkpoint(path: Path | str, device: torch.device, *, use_ema: 
     return model
 
 
+class _LazyProcessPool:
+    def __init__(self, max_workers: int):
+        self.max_workers = max(1, int(max_workers))
+        self._pool: ProcessPoolExecutor | None = None
+        self._lock = threading.Lock()
+
+    def get(self) -> ProcessPoolExecutor | None:
+        if self.max_workers <= 1:
+            return None
+        with self._lock:
+            if self._pool is None:
+                self._pool = ProcessPoolExecutor(
+                    self.max_workers,
+                    mp_context=mp.get_context("forkserver"),
+                )
+            return self._pool
+
+    def close(self) -> None:
+        with self._lock:
+            pool = self._pool
+            self._pool = None
+        if pool is not None:
+            pool.shutdown(wait=True)
+
+    def __enter__(self) -> _LazyProcessPool:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+
+def _unwrap_executor(executor: ProcessPoolExecutor | _LazyProcessPool | None) -> ProcessPoolExecutor | None:
+    if isinstance(executor, _LazyProcessPool):
+        return executor.get()
+    return executor
+
+
+def _drain_future(fut: Future | None) -> None:
+    if fut is not None and not fut.cancel():
+        with contextlib.suppress(Exception):
+            fut.result()
+
+
 class SmilesRecordResolver:
     def __init__(self, *, heavy_3cut: bool = True, workers: int | None = None, use_cache: bool = True, max_mem: int = 8192):
         self.use_cache = bool(use_cache)
@@ -77,7 +121,7 @@ class SmilesRecordResolver:
         while len(self._mem) > self.max_mem:
             self._mem.popitem(last=False)
 
-    def resolve(self, smiles: list[str], *, executor: ProcessPoolExecutor | None = None) -> list[MolRecord]:
+    def resolve(self, smiles: list[str], *, executor: ProcessPoolExecutor | _LazyProcessPool | None = None) -> list[MolRecord]:
         uniq = list(dict.fromkeys(smiles))
         local: dict[str, MolRecord] = {}
         missing = []
@@ -105,10 +149,17 @@ class SmilesRecordResolver:
                 uncached = list(missing)
             if uncached:
                 if executor is not None and len(uncached) >= 16:
-                    recs_u = list(executor.map(process_smiles_3cut_deduped, uncached, chunksize=16))
-                    for s, rec in zip(uncached, recs_u, strict=True):
-                        local[s] = rec
-                        self._put(s, rec)
+                    ex_use = _unwrap_executor(executor)
+                    if ex_use is not None:
+                        recs_u = list(ex_use.map(process_smiles_3cut_deduped, uncached, chunksize=16))
+                        for s, rec in zip(uncached, recs_u, strict=True):
+                            local[s] = rec
+                            self._put(s, rec)
+                    else:
+                        for s in uncached:
+                            rec = process_smiles_3cut_deduped(s)
+                            local[s] = rec
+                            self._put(s, rec)
                 elif self.workers > 1 and len(uncached) >= 16:
                     with ProcessPoolExecutor(self.workers, mp_context=mp.get_context("forkserver")) as ex:
                         recs_u = list(ex.map(process_smiles_3cut_deduped, uncached, chunksize=16))
@@ -154,17 +205,29 @@ _ANALOG_MK_CACHE: dict[str, str] = {}
 _ANALOG_MK_CACHE_MAX = 262_144
 
 
-def _resolve_analog_mks(uniq: list[str]) -> list[str]:
+def _resolve_analog_mks(
+    uniq: list[str],
+    *,
+    executor: ProcessPoolExecutor | _LazyProcessPool | None = None,
+) -> list[str]:
     missing = [s for s in uniq if s not in _ANALOG_MK_CACHE]
     if missing:
         eff_w = shard_workers(4)
-        if eff_w > 1 and len(missing) >= 256:
-            chunk = max(64, min(512, (len(missing) + eff_w * 4 - 1) // (eff_w * 4)))
-            chunks = [missing[i : i + chunk] for i in range(0, len(missing), chunk)]
-            with ProcessPoolExecutor(
-                max_workers=min(eff_w, len(chunks)), mp_context=mp.get_context("forkserver")
-            ) as ex:
-                vals = [v for part in ex.map(metric_keys_chunk, chunks) for v in part]
+        if len(missing) >= 256 and (executor is not None or eff_w > 1):
+            ex_use = _unwrap_executor(executor) if executor is not None else None
+            if ex_use is not None:
+                chunk = max(64, min(512, (len(missing) + max(2, eff_w) * 4 - 1) // (max(2, eff_w) * 4)))
+                chunks = [missing[i : i + chunk] for i in range(0, len(missing), chunk)]
+                vals = [v for part in ex_use.map(metric_keys_chunk, chunks) for v in part]
+            elif eff_w > 1:
+                chunk = max(64, min(512, (len(missing) + eff_w * 4 - 1) // (eff_w * 4)))
+                chunks = [missing[i : i + chunk] for i in range(0, len(missing), chunk)]
+                with ProcessPoolExecutor(
+                    max_workers=min(eff_w, len(chunks)), mp_context=mp.get_context("forkserver")
+                ) as ex:
+                    vals = [v for part in ex.map(metric_keys_chunk, chunks) for v in part]
+            else:
+                vals = metric_keys_chunk(missing)
         else:
             vals = metric_keys_chunk(missing)
         if len(_ANALOG_MK_CACHE) + len(missing) > _ANALOG_MK_CACHE_MAX:
@@ -182,6 +245,8 @@ def _prepare_eval_analog_lookup(
     k_retrieve: int = 16,
     cand_keys_map: dict[str, str] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
+    workers: int | None = None,
+    executor: ProcessPoolExecutor | _LazyProcessPool | None = None,
 ) -> tuple[dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] | None, dict[str, torch.Tensor] | None]:
     if analog_index is None or cand_smiles_list is None:
         return None, None
@@ -189,15 +254,28 @@ def _prepare_eval_analog_lookup(
     if not uniq:
         gpu_tbls = analog_gpu_tables if analog_gpu_tables is not None else analog_index.to_gpu_tables(device)
         return {}, gpu_tbls
-    fps, bits = smiles_to_fp_u64(uniq)
+    ex_fp = _unwrap_executor(executor) if (executor is not None and len(uniq) >= 512) else None
+    fps, bits = smiles_to_fp_u64(uniq, workers=workers, executor=ex_fp)
     p_idx, p_sim = retrieve_analogs_for_smiles(analog_index, uniq, 1, k=k_retrieve, device=device, cand_fps=(fps, bits))
     n_idx, n_sim = retrieve_analogs_for_smiles(analog_index, uniq, -1, k=k_retrieve, device=device, cand_fps=(fps, bits))
     if cand_keys_map:
         missing = [s for s in uniq if not cand_keys_map.get(s)]
-        miss_map = dict(zip(missing, _resolve_analog_mks(missing), strict=True)) if missing else {}
+        if missing:
+            miss_vals = (
+                _resolve_analog_mks(missing, executor=executor)
+                if (executor is not None and len(missing) >= 256)
+                else _resolve_analog_mks(missing)
+            )
+            miss_map = dict(zip(missing, miss_vals, strict=True))
+        else:
+            miss_map = {}
         mks = [cand_keys_map.get(s) or miss_map[s] for s in uniq]
     else:
-        mks = _resolve_analog_mks(uniq)
+        mks = (
+            _resolve_analog_mks(uniq, executor=executor)
+            if (executor is not None and len(uniq) >= 256)
+            else _resolve_analog_mks(uniq)
+        )
     lookup = {
         s: (
             p_idx[i],
@@ -647,24 +725,62 @@ def _score_packed_batches(
                     sc_b["bag_regime"][k_id] = reg_np[j]
 
     if use_slate:
+        _run_slate_diff_batched(
+            model,
+            slate_cache,
+            results,
+            cand_records_list,
+            device,
+            p_obs,
+            is_slate_v2,
+        )
+    if finalize_abstain:
         for b in range(n_bags):
+            _finalize_abstain(results[b])
+    return results
+
+
+_SLATE_BATCH_ELEM_BUDGET = 134_217_728
+
+
+def _run_slate_diff_batched(
+    model: IsoPhysModel,
+    slate_cache: list[dict[str, np.ndarray] | None],
+    results: list[dict[str, np.ndarray]],
+    cand_records_list: list[list[MolRecord]],
+    device: torch.device,
+    p_obs: int,
+    is_slate_v2: bool,
+) -> None:
+    n_bags = len(slate_cache)
+    valid_bags = [
+        b
+        for b in range(n_bags)
+        if slate_cache[b] is not None and int(results[b]["valid"].sum()) >= 2
+    ]
+    if not valid_bags:
+        return
+
+    def _eval_group(grp_bags: list[int]) -> None:
+        n_g = len(grp_bags)
+        if n_g == 1:
+            b = grp_bags[0]
             sc_b = slate_cache[b]
+            assert sc_b is not None
             v_b = results[b]["valid"]
-            if sc_b is None or int(v_b.sum()) < 2:
-                continue
             ll_ref_b = results[b]["ll_obs"] if is_slate_v2 else results[b]["ll_gen"]
             r_sl = (
                 model.score_slate_diff(
-                    torch.from_numpy(sc_b["u_cp"]).unsqueeze(0).to(device),
-                    torch.from_numpy(sc_b["has_cp"]).unsqueeze(0).to(device),
-                    torch.from_numpy(sc_b["an_cp"]).unsqueeze(0).to(device),
-                    torch.from_numpy(sc_b["peak_w"]).unsqueeze(0).to(device),
-                    torch.from_numpy(sc_b["peak_valid"]).unsqueeze(0).to(device),
-                    torch.from_numpy(sc_b["is_prec"]).unsqueeze(0).to(device),
-                    torch.from_numpy(ll_ref_b).unsqueeze(0).to(device),
-                    torch.from_numpy(v_b).unsqueeze(0).to(device),
-                    cal_cp=torch.from_numpy(sc_b["cal_cp"]).unsqueeze(0).to(device) if is_slate_v2 else None,
-                    bag_regime=torch.from_numpy(sc_b["bag_regime"]).unsqueeze(0).to(device) if is_slate_v2 else None,
+                    torch.from_numpy(sc_b["u_cp"]).unsqueeze(0).to(device, non_blocking=True),
+                    torch.from_numpy(sc_b["has_cp"]).unsqueeze(0).to(device, non_blocking=True),
+                    torch.from_numpy(sc_b["an_cp"]).unsqueeze(0).to(device, non_blocking=True),
+                    torch.from_numpy(sc_b["peak_w"]).unsqueeze(0).to(device, non_blocking=True),
+                    torch.from_numpy(sc_b["peak_valid"]).unsqueeze(0).to(device, non_blocking=True),
+                    torch.from_numpy(sc_b["is_prec"]).unsqueeze(0).to(device, non_blocking=True),
+                    torch.from_numpy(ll_ref_b).unsqueeze(0).to(device, non_blocking=True),
+                    torch.from_numpy(v_b).unsqueeze(0).to(device, non_blocking=True),
+                    cal_cp=torch.from_numpy(sc_b["cal_cp"]).unsqueeze(0).to(device, non_blocking=True) if is_slate_v2 else None,
+                    bag_regime=torch.from_numpy(sc_b["bag_regime"]).unsqueeze(0).to(device, non_blocking=True) if is_slate_v2 else None,
                 )
                 .squeeze(0)
                 .float()
@@ -673,10 +789,76 @@ def _score_packed_batches(
             )
             results[b]["r_slate"] = r_sl
             results[b]["score"] = results[b]["ll_gen"] + results[b]["r_bilat"] + r_sl
-    if finalize_abstain:
-        for b in range(n_bags):
-            _finalize_abstain(results[b])
-    return results
+            return
+
+        max_k = max(len(cand_records_list[b]) for b in grp_bags)
+        u_pad = np.full((n_g, max_k, p_obs), -15.0, dtype=np.float32)
+        has_pad = np.zeros((n_g, max_k, p_obs), dtype=np.bool_)
+        an_pad = np.zeros((n_g, max_k, p_obs), dtype=np.float32)
+        pw_pad = np.zeros((n_g, max_k, p_obs), dtype=np.float32)
+        pv_pad = np.zeros((n_g, max_k, p_obs), dtype=np.bool_)
+        ip_pad = np.zeros((n_g, max_k, p_obs), dtype=np.float32)
+        ll_pad = np.zeros((n_g, max_k), dtype=np.float32)
+        cv_pad = np.zeros((n_g, max_k), dtype=np.bool_)
+        cal_pad = np.full((n_g, max_k, p_obs), -5.0, dtype=np.float32) if is_slate_v2 else None
+        reg_pad = np.zeros((n_g, max_k, 4), dtype=np.float32) if is_slate_v2 else None
+        for idx_g, b in enumerate(grp_bags):
+            sc_b = slate_cache[b]
+            assert sc_b is not None
+            kb = len(cand_records_list[b])
+            u_pad[idx_g, :kb] = sc_b["u_cp"]
+            has_pad[idx_g, :kb] = sc_b["has_cp"]
+            an_pad[idx_g, :kb] = sc_b["an_cp"]
+            pw_pad[idx_g, :kb] = sc_b["peak_w"]
+            pv_pad[idx_g, :kb] = sc_b["peak_valid"]
+            ip_pad[idx_g, :kb] = sc_b["is_prec"]
+            ll_pad[idx_g, :kb] = results[b]["ll_obs"] if is_slate_v2 else results[b]["ll_gen"]
+            cv_pad[idx_g, :kb] = results[b]["valid"]
+            if is_slate_v2 and cal_pad is not None and reg_pad is not None:
+                cal_pad[idx_g, :kb] = sc_b["cal_cp"]
+                reg_pad[idx_g, :kb] = sc_b["bag_regime"]
+        r_sl_batch = (
+            model.score_slate_diff(
+                torch.from_numpy(u_pad).to(device, non_blocking=True),
+                torch.from_numpy(has_pad).to(device, non_blocking=True),
+                torch.from_numpy(an_pad).to(device, non_blocking=True),
+                torch.from_numpy(pw_pad).to(device, non_blocking=True),
+                torch.from_numpy(pv_pad).to(device, non_blocking=True),
+                torch.from_numpy(ip_pad).to(device, non_blocking=True),
+                torch.from_numpy(ll_pad).to(device, non_blocking=True),
+                torch.from_numpy(cv_pad).to(device, non_blocking=True),
+                cal_cp=torch.from_numpy(cal_pad).to(device, non_blocking=True) if cal_pad is not None else None,
+                bag_regime=torch.from_numpy(reg_pad).to(device, non_blocking=True) if reg_pad is not None else None,
+            )
+            .float()
+            .cpu()
+            .numpy()
+        )
+        for idx_g, b in enumerate(grp_bags):
+            kb = len(cand_records_list[b])
+            r_sl = np.array(r_sl_batch[idx_g, :kb], dtype=np.float32, copy=True)
+            results[b]["r_slate"] = r_sl
+            results[b]["score"] = results[b]["ll_gen"] + results[b]["r_bilat"] + r_sl
+
+    max_k_all = max(len(cand_records_list[b]) for b in valid_bags)
+    k_chunk_all = max_k_all if max_k_all <= 256 else 128
+    if len(valid_bags) * k_chunk_all * max_k_all * max(p_obs, 1) <= _SLATE_BATCH_ELEM_BUDGET:
+        _eval_group(valid_bags)
+        return
+
+    ordered = sorted(valid_bags, key=lambda b: len(cand_records_list[b]))
+    cur_grp: list[int] = []
+    for b in ordered:
+        kb = len(cand_records_list[b])
+        k_ck = kb if kb <= 256 else 128
+        est = (len(cur_grp) + 1) * k_ck * kb * max(p_obs, 1)
+        if cur_grp and est > _SLATE_BATCH_ELEM_BUDGET:
+            _eval_group(cur_grp)
+            cur_grp = [b]
+        else:
+            cur_grp.append(b)
+    if cur_grp:
+        _eval_group(cur_grp)
 
 
 @torch.no_grad()
@@ -778,6 +960,52 @@ def score_bags_candidates(
     )
 
 
+def _resolve_bag_smiles(
+    res: SmilesRecordResolver,
+    sub_smis: list[list[str]],
+    executor: ProcessPoolExecutor | _LazyProcessPool | None,
+) -> list[list[MolRecord]]:
+    flat_smis = [s for sl in sub_smis for s in sl]
+    if not flat_smis:
+        return [[] for _ in sub_smis]
+    flat_recs = res.resolve(flat_smis, executor=executor)
+    out: list[list[MolRecord]] = []
+    off = 0
+    for sl in sub_smis:
+        ln = len(sl)
+        out.append(flat_recs[off : off + ln] if ln else [])
+        off += ln
+    return out
+
+
+def _accumulate_ensemble_sub(
+    sub_m: list[dict[str, np.ndarray]],
+    acc_sums: list[dict[str, np.ndarray]],
+    bag_models_cnt: list[int],
+    any_valid: list[np.ndarray],
+    offset: int,
+) -> None:
+    for b, r_b in enumerate(sub_m):
+        dst = offset + b
+        v_b = np.asarray(r_b["valid"], dtype=np.bool_) & np.isfinite(r_b["score"])
+        if not v_b.any():
+            continue
+        bag_models_cnt[dst] += 1
+        any_valid[dst] |= v_b
+        all_ok = bool(v_b.all())
+        for col in _ISO_AVG_COLS:
+            arr_c = np.asarray(r_b[col], dtype=np.float64)
+            if all_ok and bool(np.isfinite(arr_c).all()):
+                acc_sums[dst][col] += arr_c
+            else:
+                ok_c = v_b & np.isfinite(arr_c)
+                if col in _ISO_IMPUTE_MIN_COLS:
+                    fill_c = (float(arr_c[ok_c].min()) - 2.0) if ok_c.any() else 0.0
+                else:
+                    fill_c = 0.0
+                acc_sums[dst][col] += np.where(ok_c, arr_c, fill_c)
+
+
 @torch.no_grad()
 def score_raw_bags_candidates(
     model: IsoPhysModel,
@@ -811,71 +1039,100 @@ def score_raw_bags_candidates(
     mpk = int(model.cfg.eval_max_peaks) if max_peaks is None else int(max_peaks)
     rw = bool(model.cfg.richness_scan_weight)
     pre_dn = bool(model.cfg.pre_denoise_abc_iso)
+    use_static = bool(hasattr(model, "_orig_mod"))
     eff_workers = shard_workers(default=2) if workers is None else max(1, int(workers))
     res = resolver if resolver is not None else SmilesRecordResolver(heavy_3cut=True, workers=eff_workers, use_cache=use_cache)
     step_b = max(1, int(chunk_bags))
     has_excl = bool(excl_ik14_hashes) or bool(per_bag_excl_ik14_hashes and any(per_bag_excl_ik14_hashes))
-    an_lookup, an_gpu_tbls = (
-        _prepare_eval_analog_lookup(
-            analog_index,
-            cand_smiles_list,
-            device,
-            k_retrieve=32 if has_excl else 16,
-            cand_keys_map=cand_keys_map,
-            analog_gpu_tables=analog_gpu_tables,
-        )
-        if (use_bilateral and model.cfg.bilat_analog and analog_index is not None)
-        else (None, None)
-    )
-    owns_an_gpu_tbls = an_gpu_tbls is not None and analog_gpu_tables is None
-
-    def _run_chunks(ex: ProcessPoolExecutor | None) -> None:
-        for lo in range(0, n_bags, step_b):
-            if deadline_exceeded(margin_s=deadline_margin_s):
-                break
-            hi = min(lo + step_b, n_bags)
-            sub_smis = cand_smiles_list[lo:hi]
-            flat_smis = [s for sl in sub_smis for s in sl]
-            if flat_smis:
-                res.resolve(flat_smis, executor=ex)
-            cand_recs = [res.resolve(sl, executor=ex) if sl else [] for sl in sub_smis]
-            sds: list[dict | None] = [
-                extract_bag_from_raw_scans(
-                    raw_s, model.cfg.adducts, max_peaks=mpk, richness_weight=rw, pre_denoise_abc_iso=pre_dn
-                )
-                if len(raw_s) > 0
-                else None
-                for raw_s in bag_raw_scans_list[lo:hi]
-            ]
-            sub_per_bag = per_bag_excl_ik14_hashes[lo:hi] if per_bag_excl_ik14_hashes is not None else None
-            sub_res = _score_prepared_bags(
-                model,
-                sds,
-                cand_recs,
-                device,
-                pair_budget=pair_budget,
-                hits=hits,
-                edges_per_peak=edges_per_peak,
-                max_peaks=mpk,
-                use_bilateral=use_bilateral,
-                tta_ppm_grid=tta_ppm_grid,
-                tta_ce_grid=tta_ce_grid,
-                cand_smiles_list=sub_smis,
-                analog_index=analog_index,
-                analog_lookup=an_lookup,
-                analog_gpu_tables=an_gpu_tbls,
-                excl_ik14_hashes=excl_ik14_hashes,
-                per_bag_excl_ik14_hashes=sub_per_bag,
-            )
-            for off_i, r_dict in enumerate(sub_res):
-                results[lo + off_i] = r_dict
+    an_lookup = None
+    an_gpu_tbls = None
+    owns_an_gpu_tbls = False
 
     try:
-        if res.workers > 1 and n_bags > 1:
-            with ProcessPoolExecutor(res.workers, mp_context=mp.get_context("forkserver")) as ex:
-                _run_chunks(ex)
-        else:
-            _run_chunks(None)
+        with _LazyProcessPool(res.workers) as pool:
+            if use_bilateral and model.cfg.bilat_analog and analog_index is not None:
+                an_lookup, an_gpu_tbls = _prepare_eval_analog_lookup(
+                    analog_index,
+                    cand_smiles_list,
+                    device,
+                    k_retrieve=32 if has_excl else 16,
+                    cand_keys_map=cand_keys_map,
+                    analog_gpu_tables=analog_gpu_tables,
+                    workers=res.workers,
+                    executor=pool if res.workers > 1 else None,
+                )
+                owns_an_gpu_tbls = an_gpu_tbls is not None and analog_gpu_tables is None
+
+            ranges = [(lo, min(lo + step_b, n_bags)) for lo in range(0, n_bags, step_b)]
+
+            def _prepare_chunk(lo: int, hi: int):
+                sub_smis = cand_smiles_list[lo:hi]
+                cand_recs = _resolve_bag_smiles(res, sub_smis, pool if res.workers > 1 else None)
+                sds: list[dict | None] = [
+                    extract_bag_from_raw_scans(
+                        raw_s, model.cfg.adducts, max_peaks=mpk, richness_weight=rw, pre_denoise_abc_iso=pre_dn
+                    )
+                    if len(raw_s) > 0
+                    else None
+                    for raw_s in bag_raw_scans_list[lo:hi]
+                ]
+                packed_batches = _pack_prepared_bags(
+                    sds,
+                    cand_recs,
+                    pair_budget=pair_budget,
+                    edges_per_peak=edges_per_peak,
+                    max_peaks=mpk,
+                    use_static=use_static,
+                )
+                return lo, hi, sub_smis, cand_recs, sds, packed_batches
+
+            def _score_prepared_chunk(lo: int, hi: int, sub_smis, cand_recs, sds, packed_batches) -> None:
+                sub_per_bag = per_bag_excl_ik14_hashes[lo:hi] if per_bag_excl_ik14_hashes is not None else None
+                sub_res = _score_packed_batches(
+                    model,
+                    packed_batches,
+                    sds,
+                    cand_recs,
+                    device,
+                    hits=hits,
+                    use_bilateral=use_bilateral,
+                    tta_ppm_grid=tta_ppm_grid,
+                    tta_ce_grid=tta_ce_grid,
+                    cand_smiles_list=sub_smis,
+                    analog_index=analog_index,
+                    analog_lookup=an_lookup,
+                    analog_gpu_tables=an_gpu_tbls,
+                    excl_ik14_hashes=excl_ik14_hashes,
+                    per_bag_excl_ik14_hashes=sub_per_bag,
+                    finalize_abstain=True,
+                )
+                for off_i, r_dict in enumerate(sub_res):
+                    results[lo + off_i] = r_dict
+
+            if len(ranges) == 1:
+                if not deadline_exceeded(margin_s=deadline_margin_s):
+                    lo0, hi0, sub_smis, cand_recs, sds, packed_batches = _prepare_chunk(ranges[0][0], ranges[0][1])
+                    _score_prepared_chunk(lo0, hi0, sub_smis, cand_recs, sds, packed_batches)
+                    del packed_batches, sds, cand_recs
+            else:
+                with ThreadPoolExecutor(max_workers=1) as prefetch_ex:
+                    next_fut: Future | None = None
+                    if not deadline_exceeded(margin_s=deadline_margin_s):
+                        next_fut = prefetch_ex.submit(_prepare_chunk, ranges[0][0], ranges[0][1])
+                    try:
+                        for idx_r in range(len(ranges)):
+                            if next_fut is None or deadline_exceeded(margin_s=deadline_margin_s):
+                                break
+                            cur_lo, cur_hi, sub_smis, cand_recs, sds, packed_batches = next_fut.result()
+                            next_fut = None
+                            if idx_r + 1 < len(ranges) and not deadline_exceeded(margin_s=deadline_margin_s):
+                                next_fut = prefetch_ex.submit(
+                                    _prepare_chunk, ranges[idx_r + 1][0], ranges[idx_r + 1][1]
+                                )
+                            _score_prepared_chunk(cur_lo, cur_hi, sub_smis, cand_recs, sds, packed_batches)
+                            del packed_batches, sds, cand_recs
+                    finally:
+                        _drain_future(next_fut)
     finally:
         if owns_an_gpu_tbls:
             an_gpu_tbls = None
@@ -906,6 +1163,7 @@ def score_raw_bags_candidates_ensemble(
     tta_ppm_grid: tuple[float, ...] = (0.0,),
     tta_ce_grid: tuple[float, ...] = (0.0,),
     chunk_bags: int = 64,
+    macro_chunk_bags: int = 512,
     deadline_margin_s: float = 120.0,
     analog_index: AnalogIndex | None = None,
     excl_ik14_hashes: set[int] | None = None,
@@ -953,19 +1211,6 @@ def score_raw_bags_candidates_ensemble(
     step_b = max(1, int(chunk_bags))
     any_analog = bool(use_bilateral and analog_index is not None and any(m.cfg.bilat_analog for m in model_list))
     has_excl = bool(excl_ik14_hashes) or bool(per_bag_excl_ik14_hashes and any(per_bag_excl_ik14_hashes))
-    an_lookup, an_gpu_tbls = (
-        _prepare_eval_analog_lookup(
-            analog_index,
-            cand_smiles_list,
-            device,
-            k_retrieve=32 if has_excl else 16,
-            cand_keys_map=cand_keys_map,
-            analog_gpu_tables=analog_gpu_tables,
-        )
-        if any_analog
-        else (None, None)
-    )
-    owns_an_gpu_tbls = an_gpu_tbls is not None and analog_gpu_tables is None
 
     cfg_groups: dict[tuple[int, bool, bool, tuple[str, ...]], list[IsoPhysModel]] = {}
     for m in model_list:
@@ -973,111 +1218,283 @@ def score_raw_bags_candidates_ensemble(
         key_m = (mpk_m, bool(m.cfg.richness_scan_weight), bool(m.cfg.pre_denoise_abc_iso), tuple(m.cfg.adducts))
         cfg_groups.setdefault(key_m, []).append(m)
 
-    def _run_chunks(ex: ProcessPoolExecutor | None) -> None:
-        for lo in range(0, n_bags, step_b):
-            if deadline_exceeded(margin_s=deadline_margin_s):
-                break
-            hi = min(lo + step_b, n_bags)
-            sub_smis = cand_smiles_list[lo:hi]
-            flat_smis = [s for sl in sub_smis for s in sl]
-            if flat_smis:
-                res.resolve(flat_smis, executor=ex)
-            cand_recs = [res.resolve(sl, executor=ex) if sl else [] for sl in sub_smis]
-            sub_raw = bag_raw_scans_list[lo:hi]
-            sub_per_bag = per_bag_excl_ik14_hashes[lo:hi] if per_bag_excl_ik14_hashes is not None else None
-            n_sub = hi - lo
+    an_lookup = None
+    an_gpu_tbls = None
+    owns_an_gpu_tbls = False
 
-            acc_sums: list[dict[str, np.ndarray]] = [
-                {col: np.zeros(len(sub_smis[b]), dtype=np.float64) for col in _ISO_AVG_COLS}
-                for b in range(n_sub)
-            ]
-            bag_models_cnt = [0] * n_sub
-            any_valid: list[np.ndarray] = [np.zeros(len(sub_smis[b]), dtype=np.bool_) for b in range(n_sub)]
-
-            deadline_hit = False
-            for (mpk_g, rw_g, pre_dn_g, add_g), grp_models in cfg_groups.items():
-                if deadline_hit:
-                    break
-                sds: list[dict | None] = [
-                    extract_bag_from_raw_scans(
-                        raw_s, add_g, max_peaks=mpk_g, richness_weight=rw_g, pre_denoise_abc_iso=pre_dn_g
-                    )
-                    if len(raw_s) > 0
-                    else None
-                    for raw_s in sub_raw
-                ]
-                use_static_g = any(hasattr(m, "_orig_mod") for m in grp_models)
-                packed_batches = _pack_prepared_bags(
-                    sds,
-                    cand_recs,
-                    pair_budget=pair_budget,
-                    edges_per_peak=edges_per_peak,
-                    max_peaks=mpk_g,
-                    use_static=use_static_g,
-                )
-                an_cache_g: dict[tuple[int, int], dict[str, np.ndarray]] = {}
-                for m in grp_models:
-                    if deadline_exceeded(margin_s=deadline_margin_s):
-                        deadline_hit = True
-                        break
-                    with _staged_iso_model(m, device, stage_gpu):
-                        sub_m = _score_packed_batches(
-                            m,
-                            packed_batches,
-                            sds,
-                            cand_recs,
-                            device,
-                            hits=hits,
-                            use_bilateral=use_bilateral,
-                            tta_ppm_grid=tta_ppm_grid,
-                            tta_ce_grid=tta_ce_grid,
-                            cand_smiles_list=sub_smis,
-                            analog_index=analog_index,
-                            analog_lookup=an_lookup,
-                            analog_gpu_tables=an_gpu_tbls,
-                            analog_arrays_cache=an_cache_g,
-                            excl_ik14_hashes=excl_ik14_hashes,
-                            per_bag_excl_ik14_hashes=sub_per_bag,
-                            finalize_abstain=False,
-                        )
-                    for b in range(n_sub):
-                        r_b = sub_m[b]
-                        v_b = np.asarray(r_b["valid"], dtype=np.bool_) & np.isfinite(r_b["score"])
-                        if not v_b.any():
-                            continue
-                        bag_models_cnt[b] += 1
-                        any_valid[b] |= v_b
-                        all_ok = bool(v_b.all())
-                        for col in _ISO_AVG_COLS:
-                            arr_c = np.asarray(r_b[col], dtype=np.float64)
-                            if all_ok and bool(np.isfinite(arr_c).all()):
-                                acc_sums[b][col] += arr_c
-                            else:
-                                ok_c = v_b & np.isfinite(arr_c)
-                                if col in _ISO_IMPUTE_MIN_COLS:
-                                    fill_c = (float(arr_c[ok_c].min()) - 2.0) if ok_c.any() else 0.0
-                                else:
-                                    fill_c = 0.0
-                                acc_sums[b][col] += np.where(ok_c, arr_c, fill_c)
-
-            for b in range(n_sub):
-                out_b = _empty_bag_result(len(sub_smis[b]))
-                n_m = bag_models_cnt[b]
-                v_any = any_valid[b]
-                if n_m > 0 and v_any.any():
-                    inv_m = 1.0 / float(n_m)
-                    for col in _ISO_AVG_COLS:
-                        out_b[col] = (acc_sums[b][col] * inv_m).astype(np.float32)
-                    out_b["valid"] = v_any
-                    _finalize_abstain(out_b)
-                results[lo + b] = out_b
+    def _finalize_range(
+        base_lo: int,
+        n_sub: int,
+        acc_sums: list[dict[str, np.ndarray]],
+        bag_models_cnt: list[int],
+        any_valid: list[np.ndarray],
+    ) -> None:
+        for b in range(n_sub):
+            out_b = _empty_bag_result(len(cand_smiles_list[base_lo + b]))
+            n_m = bag_models_cnt[b]
+            v_any = any_valid[b]
+            if n_m > 0 and v_any.any():
+                inv_m = 1.0 / float(n_m)
+                for col in _ISO_AVG_COLS:
+                    out_b[col] = (acc_sums[b][col] * inv_m).astype(np.float32)
+                out_b["valid"] = v_any
+                _finalize_abstain(out_b)
+            results[base_lo + b] = out_b
 
     try:
-        if res.workers > 1 and n_bags > 1:
-            with ProcessPoolExecutor(res.workers, mp_context=mp.get_context("forkserver")) as ex:
-                _run_chunks(ex)
-        else:
-            _run_chunks(None)
+        with _LazyProcessPool(res.workers) as pool:
+            ex_arg = pool if res.workers > 1 else None
+            if any_analog:
+                an_lookup, an_gpu_tbls = _prepare_eval_analog_lookup(
+                    analog_index,
+                    cand_smiles_list,
+                    device,
+                    k_retrieve=32 if has_excl else 16,
+                    cand_keys_map=cand_keys_map,
+                    analog_gpu_tables=analog_gpu_tables,
+                    workers=res.workers,
+                    executor=ex_arg,
+                )
+                owns_an_gpu_tbls = an_gpu_tbls is not None and analog_gpu_tables is None
+
+            if stage_gpu:
+                macro_target = max(step_b, int(macro_chunk_bags))
+                macro_b = ((macro_target + step_b - 1) // step_b) * step_b
+                with ThreadPoolExecutor(max_workers=1) as prefetch_ex:
+                    for m_lo in range(0, n_bags, macro_b):
+                        if deadline_exceeded(margin_s=deadline_margin_s):
+                            break
+                        m_hi = min(m_lo + macro_b, n_bags)
+                        n_macro = m_hi - m_lo
+                        acc_sums: list[dict[str, np.ndarray]] = [
+                            {col: np.zeros(len(cand_smiles_list[m_lo + b]), dtype=np.float64) for col in _ISO_AVG_COLS}
+                            for b in range(n_macro)
+                        ]
+                        bag_models_cnt = [0] * n_macro
+                        any_valid: list[np.ndarray] = [
+                            np.zeros(len(cand_smiles_list[m_lo + b]), dtype=np.bool_) for b in range(n_macro)
+                        ]
+                        micro_ranges = [(u_lo, min(u_lo + step_b, m_hi)) for u_lo in range(m_lo, m_hi, step_b)]
+                        n_micro = len(micro_ranges)
+                        macro_cand_recs: list[list[list[MolRecord]] | None] = [None] * n_micro
+
+                        deadline_hit = False
+                        for (mpk_g, rw_g, pre_dn_g, add_g), grp_models in cfg_groups.items():
+                            if deadline_hit:
+                                break
+                            use_static_g = any(hasattr(m, "_orig_mod") for m in grp_models)
+                            macro_sds_g: list[list[dict | None] | None] = [None] * n_micro
+                            macro_an_cache_g: list[dict[tuple[int, int], dict[str, np.ndarray]]] = [{} for _ in range(n_micro)]
+
+                            def _prep_micro(
+                                j: int,
+                                _mpk: int = mpk_g,
+                                _rw: bool = rw_g,
+                                _pre_dn: bool = pre_dn_g,
+                                _add: tuple[str, ...] = add_g,
+                                _use_static: bool = use_static_g,
+                                _macro_sds: list[list[dict | None] | None] = macro_sds_g,
+                            ):
+                                u_lo, u_hi = micro_ranges[j]
+                                sub_smis = cand_smiles_list[u_lo:u_hi]
+                                cand_recs = macro_cand_recs[j]
+                                if cand_recs is None:
+                                    cand_recs = _resolve_bag_smiles(res, sub_smis, ex_arg)
+                                    macro_cand_recs[j] = cand_recs
+                                sds = _macro_sds[j]
+                                if sds is None:
+                                    sds = [
+                                        extract_bag_from_raw_scans(
+                                            raw_s, _add, max_peaks=_mpk, richness_weight=_rw, pre_denoise_abc_iso=_pre_dn
+                                        )
+                                        if len(raw_s) > 0
+                                        else None
+                                        for raw_s in bag_raw_scans_list[u_lo:u_hi]
+                                    ]
+                                    _macro_sds[j] = sds
+                                packed_batches = _pack_prepared_bags(
+                                    sds,
+                                    cand_recs,
+                                    pair_budget=pair_budget,
+                                    edges_per_peak=edges_per_peak,
+                                    max_peaks=_mpk,
+                                    use_static=_use_static,
+                                )
+                                return j, u_lo, u_hi, sub_smis, cand_recs, sds, packed_batches
+
+                            for m in grp_models:
+                                if deadline_exceeded(margin_s=deadline_margin_s):
+                                    deadline_hit = True
+                                    break
+                                with _staged_iso_model(m, device, stage_gpu):
+                                    if n_micro == 1:
+                                        j0, u_lo, u_hi, sub_smis, cand_recs, sds, packed_batches = _prep_micro(0)
+                                        sub_per_bag = (
+                                            per_bag_excl_ik14_hashes[u_lo:u_hi]
+                                            if per_bag_excl_ik14_hashes is not None
+                                            else None
+                                        )
+                                        sub_m = _score_packed_batches(
+                                            m,
+                                            packed_batches,
+                                            sds,
+                                            cand_recs,
+                                            device,
+                                            hits=hits,
+                                            use_bilateral=use_bilateral,
+                                            tta_ppm_grid=tta_ppm_grid,
+                                            tta_ce_grid=tta_ce_grid,
+                                            cand_smiles_list=sub_smis,
+                                            analog_index=analog_index,
+                                            analog_lookup=an_lookup,
+                                            analog_gpu_tables=an_gpu_tbls,
+                                            analog_arrays_cache=macro_an_cache_g[j0],
+                                            excl_ik14_hashes=excl_ik14_hashes,
+                                            per_bag_excl_ik14_hashes=sub_per_bag,
+                                            finalize_abstain=False,
+                                        )
+                                        del packed_batches
+                                        _accumulate_ensemble_sub(sub_m, acc_sums, bag_models_cnt, any_valid, u_lo - m_lo)
+                                    else:
+                                        next_fut: Future | None = prefetch_ex.submit(_prep_micro, 0)
+                                        try:
+                                            for j in range(n_micro):
+                                                if next_fut is None or deadline_exceeded(margin_s=deadline_margin_s):
+                                                    deadline_hit = True
+                                                    break
+                                                j_cur, u_lo, u_hi, sub_smis, cand_recs, sds, packed_batches = next_fut.result()
+                                                next_fut = None
+                                                if j + 1 < n_micro and not deadline_exceeded(margin_s=deadline_margin_s):
+                                                    next_fut = prefetch_ex.submit(_prep_micro, j + 1)
+                                                sub_per_bag = (
+                                                    per_bag_excl_ik14_hashes[u_lo:u_hi]
+                                                    if per_bag_excl_ik14_hashes is not None
+                                                    else None
+                                                )
+                                                sub_m = _score_packed_batches(
+                                                    m,
+                                                    packed_batches,
+                                                    sds,
+                                                    cand_recs,
+                                                    device,
+                                                    hits=hits,
+                                                    use_bilateral=use_bilateral,
+                                                    tta_ppm_grid=tta_ppm_grid,
+                                                    tta_ce_grid=tta_ce_grid,
+                                                    cand_smiles_list=sub_smis,
+                                                    analog_index=analog_index,
+                                                    analog_lookup=an_lookup,
+                                                    analog_gpu_tables=an_gpu_tbls,
+                                                    analog_arrays_cache=macro_an_cache_g[j_cur],
+                                                    excl_ik14_hashes=excl_ik14_hashes,
+                                                    per_bag_excl_ik14_hashes=sub_per_bag,
+                                                    finalize_abstain=False,
+                                                )
+                                                del packed_batches
+                                                _accumulate_ensemble_sub(
+                                                    sub_m, acc_sums, bag_models_cnt, any_valid, u_lo - m_lo
+                                                )
+                                        finally:
+                                            _drain_future(next_fut)
+                            del macro_sds_g, macro_an_cache_g
+
+                        _finalize_range(m_lo, n_macro, acc_sums, bag_models_cnt, any_valid)
+                        del macro_cand_recs, acc_sums, bag_models_cnt, any_valid
+            else:
+                ranges = [(lo, min(lo + step_b, n_bags)) for lo in range(0, n_bags, step_b)]
+                grp_items = list(cfg_groups.items())
+
+                def _prepare_micro_all(lo: int, hi: int):
+                    sub_smis = cand_smiles_list[lo:hi]
+                    cand_recs = _resolve_bag_smiles(res, sub_smis, ex_arg)
+                    sub_raw = bag_raw_scans_list[lo:hi]
+                    grp_prepped = []
+                    for (mpk_g, rw_g, pre_dn_g, add_g), grp_models in grp_items:
+                        sds: list[dict | None] = [
+                            extract_bag_from_raw_scans(
+                                raw_s, add_g, max_peaks=mpk_g, richness_weight=rw_g, pre_denoise_abc_iso=pre_dn_g
+                            )
+                            if len(raw_s) > 0
+                            else None
+                            for raw_s in sub_raw
+                        ]
+                        use_static_g = any(hasattr(m, "_orig_mod") for m in grp_models)
+                        packed_batches = _pack_prepared_bags(
+                            sds,
+                            cand_recs,
+                            pair_budget=pair_budget,
+                            edges_per_peak=edges_per_peak,
+                            max_peaks=mpk_g,
+                            use_static=use_static_g,
+                        )
+                        grp_prepped.append((grp_models, sds, packed_batches))
+                    return lo, hi, sub_smis, cand_recs, grp_prepped
+
+                def _score_micro_all(lo: int, hi: int, sub_smis, cand_recs, grp_prepped) -> None:
+                    sub_per_bag = per_bag_excl_ik14_hashes[lo:hi] if per_bag_excl_ik14_hashes is not None else None
+                    n_sub = hi - lo
+                    acc_sums: list[dict[str, np.ndarray]] = [
+                        {col: np.zeros(len(sub_smis[b]), dtype=np.float64) for col in _ISO_AVG_COLS}
+                        for b in range(n_sub)
+                    ]
+                    bag_models_cnt = [0] * n_sub
+                    any_valid: list[np.ndarray] = [np.zeros(len(sub_smis[b]), dtype=np.bool_) for b in range(n_sub)]
+                    deadline_hit = False
+                    for grp_models, sds, packed_batches in grp_prepped:
+                        if deadline_hit:
+                            break
+                        an_cache_g: dict[tuple[int, int], dict[str, np.ndarray]] = {}
+                        for m in grp_models:
+                            if deadline_exceeded(margin_s=deadline_margin_s):
+                                deadline_hit = True
+                                break
+                            sub_m = _score_packed_batches(
+                                m,
+                                packed_batches,
+                                sds,
+                                cand_recs,
+                                device,
+                                hits=hits,
+                                use_bilateral=use_bilateral,
+                                tta_ppm_grid=tta_ppm_grid,
+                                tta_ce_grid=tta_ce_grid,
+                                cand_smiles_list=sub_smis,
+                                analog_index=analog_index,
+                                analog_lookup=an_lookup,
+                                analog_gpu_tables=an_gpu_tbls,
+                                analog_arrays_cache=an_cache_g,
+                                excl_ik14_hashes=excl_ik14_hashes,
+                                per_bag_excl_ik14_hashes=sub_per_bag,
+                                finalize_abstain=False,
+                            )
+                            _accumulate_ensemble_sub(sub_m, acc_sums, bag_models_cnt, any_valid, 0)
+                        del an_cache_g
+                    _finalize_range(lo, n_sub, acc_sums, bag_models_cnt, any_valid)
+
+                if len(ranges) == 1:
+                    if not deadline_exceeded(margin_s=deadline_margin_s):
+                        lo0, hi0, sub_smis, cand_recs, grp_prepped = _prepare_micro_all(ranges[0][0], ranges[0][1])
+                        _score_micro_all(lo0, hi0, sub_smis, cand_recs, grp_prepped)
+                        del grp_prepped, cand_recs
+                else:
+                    with ThreadPoolExecutor(max_workers=1) as prefetch_ex:
+                        next_fut = None
+                        if not deadline_exceeded(margin_s=deadline_margin_s):
+                            next_fut = prefetch_ex.submit(_prepare_micro_all, ranges[0][0], ranges[0][1])
+                        try:
+                            for idx_r in range(len(ranges)):
+                                if next_fut is None or deadline_exceeded(margin_s=deadline_margin_s):
+                                    break
+                                cur_lo, cur_hi, sub_smis, cand_recs, grp_prepped = next_fut.result()
+                                next_fut = None
+                                if idx_r + 1 < len(ranges) and not deadline_exceeded(margin_s=deadline_margin_s):
+                                    next_fut = prefetch_ex.submit(
+                                        _prepare_micro_all, ranges[idx_r + 1][0], ranges[idx_r + 1][1]
+                                    )
+                                _score_micro_all(cur_lo, cur_hi, sub_smis, cand_recs, grp_prepped)
+                                del grp_prepped, cand_recs
+                        finally:
+                            _drain_future(next_fut)
     finally:
         if owns_an_gpu_tbls:
             an_gpu_tbls = None

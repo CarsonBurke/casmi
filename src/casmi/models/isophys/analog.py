@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import json
 import multiprocessing as mp
@@ -15,7 +16,9 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 
 from casmi.core.cache import random_access
+from casmi.core.chem import _morgan_bits_chunk
 from casmi.core.molstore import MolRecord, MolStore, atom_features, bond_features
+from casmi.core.runtime import shard_workers
 from casmi.core.spectra import SpectrumStore
 from casmi.core.structure.skeleton import skeleton_of
 from casmi.models.forward.reference import wl_hashes
@@ -131,6 +134,10 @@ def topk_tanimoto_cpu(
 
 def unpack_fp_u64_to_f16(fp_u64: np.ndarray, device: torch.device) -> torch.Tensor:
     u8 = np.ascontiguousarray(fp_u64).view(np.uint8)
+    if device.type == "cuda":
+        t_u8 = torch.from_numpy(u8).to(device=device, non_blocking=True)
+        shifts = torch.arange(8, device=device, dtype=torch.uint8)
+        return ((t_u8.unsqueeze(-1) >> shifts) & 1).to(torch.float16).reshape(fp_u64.shape[0], -1)
     bits = np.unpackbits(u8, axis=-1, bitorder="little")
     return torch.from_numpy(bits).to(device=device, dtype=torch.float16)
 
@@ -144,6 +151,7 @@ def topk_tanimoto_gpu(
     k: int,
     device: torch.device,
     chunk_q: int = 2048,
+    chunk_r: int = 32768,
 ) -> tuple[np.ndarray, np.ndarray]:
     nq = q_fps.shape[0]
     nr = ref_fps.shape[0]
@@ -152,22 +160,72 @@ def topk_tanimoto_gpu(
     if nr == 0 or nq == 0 or k <= 0:
         return out_idx, out_sim
     k_eff = min(k, nr)
-    r_mat = unpack_fp_u64_to_f16(ref_fps, device).T.contiguous()
-    r_b = torch.from_numpy(ref_bits.astype(np.float32)).to(device)[None, :]
-    for s in range(0, nq, chunk_q):
-        e = min(s + chunk_q, nq)
-        q_mat = unpack_fp_u64_to_f16(q_fps[s:e], device)
-        q_b = torch.from_numpy(q_bits[s:e].astype(np.float32)).to(device)[:, None]
-        inter = (q_mat @ r_mat).float()
-        denom = (q_b + r_b - inter).clamp(min=1.0)
-        sim = torch.where((q_b > 0.0) & (r_b > 0.0), inter / denom, torch.zeros_like(inter))
-        vals, idxs = torch.topk(sim, k_eff, dim=1, largest=True, sorted=True)
-        out_sim[s:e, :k_eff] = vals.cpu().numpy()
-        out_idx[s:e, :k_eff] = np.where(vals.cpu().numpy() > 0.0, idxs.cpu().numpy().astype(np.int32), -1)
+    step_r = max(1, int(chunk_r))
+    step_q = max(1, int(chunk_q))
+    if nr <= step_r:
+        r_mat = unpack_fp_u64_to_f16(ref_fps, device)
+        r_b = torch.from_numpy(ref_bits.astype(np.float32, copy=False)).to(device, non_blocking=True)[None, :]
+        for s in range(0, nq, step_q):
+            e = min(s + step_q, nq)
+            q_mat = unpack_fp_u64_to_f16(q_fps[s:e], device)
+            q_b = torch.from_numpy(q_bits[s:e].astype(np.float32, copy=False)).to(device, non_blocking=True)[:, None]
+            inter = (q_mat @ r_mat.T).float()
+            denom = (q_b + r_b - inter).clamp(min=1.0)
+            sim = torch.where((q_b > 0.0) & (r_b > 0.0), inter / denom, torch.zeros_like(inter))
+            vals, idxs = torch.topk(sim, k_eff, dim=1, largest=True, sorted=True)
+            idxs_i32 = torch.where(vals > 0.0, idxs.to(torch.int32), torch.full_like(idxs, -1, dtype=torch.int32))
+            out_sim[s:e, :k_eff] = vals.cpu().numpy()
+            out_idx[s:e, :k_eff] = idxs_i32.cpu().numpy()
+        del r_mat, r_b
+        return out_idx, out_sim
+    best_vals = torch.zeros((nq, k_eff), device=device, dtype=torch.float32)
+    best_idxs = torch.full((nq, k_eff), -1, device=device, dtype=torch.int32)
+    for rs in range(0, nr, step_r):
+        re = min(rs + step_r, nr)
+        k_c = min(k_eff, re - rs)
+        r_mat = unpack_fp_u64_to_f16(ref_fps[rs:re], device)
+        r_b = torch.from_numpy(ref_bits[rs:re].astype(np.float32, copy=False)).to(device, non_blocking=True)[None, :]
+        for qs in range(0, nq, step_q):
+            qe = min(qs + step_q, nq)
+            q_mat = unpack_fp_u64_to_f16(q_fps[qs:qe], device)
+            q_b = torch.from_numpy(q_bits[qs:qe].astype(np.float32, copy=False)).to(device, non_blocking=True)[:, None]
+            inter = (q_mat @ r_mat.T).float()
+            denom = (q_b + r_b - inter).clamp(min=1.0)
+            sim = torch.where((q_b > 0.0) & (r_b > 0.0), inter / denom, torch.zeros_like(inter))
+            c_vals, c_idxs = torch.topk(sim, k_c, dim=1, largest=True, sorted=True)
+            c_idxs_i32 = torch.where(
+                c_vals > 0.0,
+                c_idxs.to(torch.int32) + rs,
+                torch.full_like(c_idxs, -1, dtype=torch.int32),
+            )
+            if rs == 0:
+                best_vals[qs:qe, :k_c] = c_vals
+                best_idxs[qs:qe, :k_c] = c_idxs_i32
+            else:
+                m_vals = torch.cat((best_vals[qs:qe], c_vals), dim=1)
+                m_idxs = torch.cat((best_idxs[qs:qe], c_idxs_i32), dim=1)
+                t_vals, t_pos = torch.topk(m_vals, k_eff, dim=1, largest=True, sorted=True)
+                best_vals[qs:qe] = t_vals
+                best_idxs[qs:qe] = torch.gather(m_idxs, 1, t_pos)
+        del r_mat, r_b
+    out_sim[:, :k_eff] = best_vals.cpu().numpy()
+    out_idx[:, :k_eff] = best_idxs.cpu().numpy()
+    del best_vals, best_idxs
     return out_idx, out_sim
 
 
-def smiles_to_fp_u64(smiles_list: list[str]) -> tuple[np.ndarray, np.ndarray]:
+def _pack_morgan_bits_u64_little(idx: np.ndarray, lens: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    n = len(lens)
+    if n == 0:
+        return np.zeros((0, 32), dtype=np.uint64), np.zeros(0, dtype=np.int16)
+    bits_arr = np.zeros((n, 2048), dtype=np.uint8)
+    if len(idx) > 0:
+        bits_arr[np.repeat(np.arange(n, dtype=np.int64), lens), idx] = 1
+    fps = np.ascontiguousarray(np.packbits(bits_arr, axis=1, bitorder="little").view(np.uint64))
+    return fps, lens.astype(np.int16, copy=False)
+
+
+def _smiles_to_fp_u64_serial(smiles_list: list[str]) -> tuple[np.ndarray, np.ndarray]:
     gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
     n = len(smiles_list)
     fps = np.zeros((n, 32), dtype=np.uint64)
@@ -178,15 +236,48 @@ def smiles_to_fp_u64(smiles_list: list[str]) -> tuple[np.ndarray, np.ndarray]:
         mol = Chem.MolFromSmiles(smi)
         if mol is None:
             continue
-        arr = np.zeros((2048,), dtype=np.uint8)
-        fp = gen.GetFingerprint(mol)
-        on = list(fp.GetOnBits())
-        if on:
-            arr[on] = 1
-            packed = np.packbits(arr, bitorder="little").view(np.uint64)
-            fps[i] = packed
-            bits[i] = len(on)
+        arr = gen.GetFingerprintAsNumPy(mol)
+        cnt = int(arr.sum())
+        if cnt:
+            fps[i] = np.packbits(arr, bitorder="little").view(np.uint64)
+            bits[i] = cnt
     return fps, bits
+
+
+def smiles_to_fp_u64(
+    smiles_list: list[str],
+    *,
+    workers: int | None = None,
+    executor: ProcessPoolExecutor | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    n = len(smiles_list)
+    if n == 0:
+        return np.zeros((0, 32), dtype=np.uint64), np.zeros(0, dtype=np.int16)
+    if n < 512:
+        return _smiles_to_fp_u64_serial(smiles_list)
+    eff_w = shard_workers(4) if workers is None else max(1, int(workers))
+    if executor is None and eff_w <= 1:
+        return _smiles_to_fp_u64_serial(smiles_list)
+    n_w = max(2, eff_w)
+    chunk = max(128, min(1024, (n + n_w * 4 - 1) // (n_w * 4)))
+    chunks = [smiles_list[i : i + chunk] for i in range(0, n, chunk)]
+    if len(chunks) <= 1:
+        return _smiles_to_fp_u64_serial(smiles_list)
+    if executor is not None:
+        parts = list(executor.map(_morgan_bits_chunk, chunks))
+    else:
+        with ProcessPoolExecutor(
+            max_workers=min(eff_w, len(chunks)),
+            mp_context=mp.get_context("forkserver"),
+        ) as ex:
+            parts = list(ex.map(_morgan_bits_chunk, chunks))
+    fps_parts: list[np.ndarray] = []
+    bits_parts: list[np.ndarray] = []
+    for idx_p, _, lens_p in parts:
+        fp_p, b_p = _pack_morgan_bits_u64_little(idx_p, lens_p)
+        fps_parts.append(fp_p)
+        bits_parts.append(b_p)
+    return np.concatenate(fps_parts, axis=0), np.concatenate(bits_parts, axis=0)
 
 
 @njit(cache=True, nogil=True)
