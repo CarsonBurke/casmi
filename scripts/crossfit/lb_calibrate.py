@@ -7,73 +7,12 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.core.metric import MAX_RANK, expected_rr
 from casmi.pipeline.crossfit import lb_calibrate, panel, roster
 
 HELD = panel.RUNS / "heldout"
 OUT = HELD / "lb_calibrate.json"
-
-
-def _judge_issued(issued: pl.DataFrame, table: pl.DataFrame, wanted: pl.DataFrame) -> pl.DataFrame:
-    if wanted.is_empty():
-        raise ValueError("wanted panel bag set is empty")
-    if issued.schema["key"] != table.schema["key"] or issued.schema["molecule_id"] != wanted.schema["molecule_id"]:
-        raise TypeError(f"issued schema {issued.schema} mismatches roster/panel key or molecule_id")
-    bad = issued.filter(~pl.col("molecule_id").is_in(wanted["molecule_id"].implode()))
-    if bad.height:
-        raise ValueError(f"issued contains {bad['molecule_id'].n_unique()} molecule_ids outside wanted panel bags")
-    truth = wanted.select("bag", "molecule_id").join(table.select("bag", truth=pl.col("key")), on="bag")
-    counts = issued.group_by("molecule_id", "rank").agg(pl.len().alias("n_at_rank")).sort("molecule_id", "rank")
-    counts = counts.with_columns(better=(pl.col("n_at_rank").cum_sum().over("molecule_id") - pl.col("n_at_rank")).cast(pl.Int64))
-    ranked = issued.join(counts, on=["molecule_id", "rank"], how="left").filter(pl.col("better") < MAX_RANK)
-    hits = (
-        ranked.join(truth, on="molecule_id")
-        .filter(pl.col("key") == pl.col("truth"))
-        .sort("bag", "better")
-        .unique("bag", keep="first")
-    )
-    if hits.height:
-        rr_vals = expected_rr(
-            hits["better"].to_numpy(),
-            hits["n_at_rank"].to_numpy().astype(np.int64) - 1,
-        )
-        hits = hits.select("bag").with_columns(rr=pl.Series(rr_vals, dtype=pl.Float64))
-    else:
-        hits = pl.DataFrame(schema={"bag": truth.schema["bag"], "rr": pl.Float64})
-    return truth.select("bag").join(hits, on="bag", how="left").with_columns(pl.col("rr").fill_null(0.0))
-
-
-def _load_rr(
-    rr_dir: Path,
-    name: str,
-    entry: dict,
-    table: pl.DataFrame,
-    panel_bags: pl.DataFrame,
-) -> tuple[pl.DataFrame | None, pl.DataFrame | None]:
-    p_cls = rr_dir / f"{name}__class.parquet"
-    p_all = rr_dir / f"{name}__all.parquet"
-    if p_cls.exists() and p_all.exists():
-        rr_cls = pl.read_parquet(p_cls)
-        rr_all = pl.read_parquet(p_all)
-    else:
-        extra = entry.get("panel_issued")
-        if not extra or "class" not in extra or "all" not in extra:
-            return None, None
-        fold_arg = entry.get("fold")
-        wanted = panel_bags.filter(pl.col("fold") == fold_arg) if fold_arg is not None else panel_bags
-        out = {}
-        for arm in ("class", "all"):
-            p = Path(extra[arm])
-            if not p.is_absolute():
-                p = panel.RUNS / p
-            if not p.exists():
-                return None, None
-            issued = pl.read_parquet(p).select("molecule_id", "rank", "key")
-            out[arm] = _judge_issued(issued, table, wanted)
-        rr_cls, rr_all = out["class"], out["all"]
-    if set(rr_cls["bag"].to_list()) != set(rr_all["bag"].to_list()):
-        raise ValueError(f"{name}: class ({rr_cls.height}) and all ({rr_all.height}) bag sets differ")
-    return rr_cls, rr_all
+_judge_issued = lb_calibrate.judge_issued
+_load_rr = lb_calibrate.load_rr
 
 
 def main() -> None:
