@@ -522,3 +522,126 @@ def test_repack_cross_units_inplace_restores_on_fit_failure(monkeypatch) -> None
         np.testing.assert_array_equal(buf, before)
     finally:
         eng.close()
+
+
+def test_open_peak_mmap_handles_oserror_in_valid(tmp_path: Path, monkeypatch) -> None:
+    pq_path = tmp_path / "err_spectra.parquet"
+    pl.DataFrame(
+        {"mzs": [[100.0]], "intensities": [[1.0]]},
+        schema={"mzs": pl.List(pl.Float64), "intensities": pl.List(pl.Float64)},
+    ).write_parquet(pq_path)
+    c1_gate._PEAK_MMAP_CACHE.clear()
+
+    def _boom(*args, **kwargs):
+        raise PermissionError("unreadable cache dir")
+
+    monkeypatch.setattr(c1_gate, "_peak_mmap_valid", _boom)
+    assert c1_gate.open_peak_mmap(pq_path, "mzs", "intensities", allow_build=False) is None
+
+
+def test_c1_symmetric_m_ion_lookup(tmp_path: Path) -> None:
+    from casmi.core.chem import PROTON
+
+    train_pq = tmp_path / "train_sym.parquet"
+    nm_pos = c1_gate.formula_mass("C9H8O4")
+    pmz_pos = nm_pos + PROTON
+    nm_neg = c1_gate.formula_mass("C7H6O3")
+    pmz_neg = nm_neg - PROTON
+    pl.DataFrame(
+        [
+            {
+                "inchikey14": "BSYNRYMUTXBXSQ",
+                "normalized_smiles": "CC(=O)Oc1ccccc1C(=O)O",
+                "molecular_formula": "C9H8O4",
+                "precursor_mz": pmz_pos,
+                "ionization_mode": "positive",
+                "adduct": "[M+H]+",
+                "ms2_mzs": [121.028, 138.031, 163.039],
+                "ms2_normalized_intensities": [0.8, 1.0, 0.5],
+            },
+            {
+                "inchikey14": "YGSDEFSMJLZEOE",
+                "normalized_smiles": "OC(=O)c1ccccc1O",
+                "molecular_formula": "C7H6O3",
+                "precursor_mz": pmz_neg,
+                "ionization_mode": "negative",
+                "adduct": "[M-H]-",
+                "ms2_mzs": [65.039, 93.034, 137.024],
+                "ms2_normalized_intensities": [0.4, 1.0, 0.9],
+            },
+        ]
+    ).write_parquet(train_pq)
+    lib = c1_gate.LibraryIndex(train_pq)
+
+    assert c1_gate._is_m_ion_alias_pair("[M]+", "[M+H]+")
+    assert c1_gate._is_m_ion_alias_pair("[M+H]+", "[M]+")
+    assert c1_gate._is_m_ion_alias_pair("[M]-", "[M-H]-")
+    assert c1_gate._is_m_ion_alias_pair("[M-H]-", "[M]-")
+
+    cands_pos = lib.candidates(
+        pmz_pos, 1, False, precursor_mz=pmz_pos, include_m_ion=True, query_adduct="[M]+"
+    )
+    assert 0 in cands_pos.tolist()
+    cands_neg = lib.candidates(
+        pmz_neg, -1, False, precursor_mz=pmz_neg, include_m_ion=True, query_adduct="[M]-"
+    )
+    assert 1 in cands_neg.tolist()
+
+    q_df = pl.DataFrame(
+        [
+            {
+                "molecule_id": "q_pos",
+                "precursor_mz": pmz_pos,
+                "adduct": "[M]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [121.028, 138.031, 163.039],
+                "ms2_normalized_intensities": [0.8, 1.0, 0.5],
+            },
+            {
+                "molecule_id": "q_neg",
+                "precursor_mz": pmz_neg,
+                "adduct": "[M]-",
+                "ionization_mode": "negative",
+                "ms2_mzs": [65.039, 93.034, 137.024],
+                "ms2_normalized_intensities": [0.4, 1.0, 0.9],
+            },
+        ]
+    )
+    hits = c1_gate.search_library(q_df, lib, hidden_electron_shift=False, rank_mode="v2")
+    assert len(hits.get("q_pos", [])) >= 1
+    assert hits["q_pos"][0]["key"] == "BSYNRYMUTXBXSQ"
+    assert hits["q_pos"][0]["same_adduct"] == 1.0
+    assert hits["q_pos"][0]["pmz_err_ppm"] < 1.0
+    assert len(hits.get("q_neg", [])) >= 1
+    assert hits["q_neg"][0]["key"] == "YGSDEFSMJLZEOE"
+    assert hits["q_neg"][0]["same_adduct"] == 1.0
+    assert hits["q_neg"][0]["pmz_err_ppm"] < 1.0
+
+
+def test_analog_index_deadline_skips_write_even_with_cache_dir(tmp_path: Path, monkeypatch) -> None:
+    train_pq = tmp_path / "train_dl.parquet"
+    smi = "CC(=O)Oc1ccccc1C(=O)O"
+    mk_s = str(metric_key(smi))
+    pl.DataFrame(
+        [
+            {
+                "normalized_smiles": smi,
+                "inchikey": f"{mk_s}-UHFFFAOYSA-N",
+                "inchikey14": mk_s,
+                "ionization_mode": "positive",
+                "adduct": "[M+H]+",
+                "precursor_mz": 181.05,
+                "exact_mass": 180.042,
+                "ms2_mzs": [121.028, 138.031],
+                "ms2_normalized_intensities": [0.8, 1.0],
+                "num_peaks": 2,
+                "fold": 0,
+                "collision_energy_ev": [20.0],
+                "instrument_type": "Orbitrap",
+            }
+        ]
+    ).write_parquet(train_pq)
+    cache_dir = tmp_path / "analog_index_v5.mmap"
+    monkeypatch.setenv("CASMI_DEADLINE_EPOCH", "9999999999")
+    analog_engine.AnalogIndex(train_pq, device="cpu", use_own_map=False, cache_dir=cache_dir)
+    assert not cache_dir.exists()

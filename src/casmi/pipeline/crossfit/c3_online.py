@@ -2292,7 +2292,7 @@ class OnlineC3Engine:
                 added += len(s_sel)
             return [m for m in c_mids if m in sel_out], added
 
-        eff_batch_size = min(self.batch_size, 64) if _is_low_vram_device(self.device) else self.batch_size
+        eff_batch_size = min(self.batch_size, 128) if _is_low_vram_device(self.device) else self.batch_size
         try:
             for start in range(0, len(gated_mids), eff_batch_size):
                 if not strict and deadline_exceeded(margin_s=300.0):

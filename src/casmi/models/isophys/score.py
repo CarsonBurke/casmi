@@ -1758,7 +1758,9 @@ def score_raw_bags_candidates_ensemble(
                 owns_an_gpu_tbls = an_gpu_tbls is not None and analog_gpu_tables is None
 
             if stage_gpu:
-                macro_target = max(step_b, int(macro_chunk_bags))
+                max_bag_cands = max((len(s) for s in cand_smiles_list), default=0)
+                eff_macro_cap = min(int(macro_chunk_bags), 256) if max_bag_cands > 64 else int(macro_chunk_bags)
+                macro_target = max(step_b, eff_macro_cap)
                 macro_b = ((macro_target + step_b - 1) // step_b) * step_b
                 packed_budget_bytes = 512 << 20
                 with ThreadPoolExecutor(max_workers=1) as prefetch_ex:

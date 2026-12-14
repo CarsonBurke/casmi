@@ -2430,7 +2430,7 @@ class AnalogIndex:
             gc.collect()
         deadline_active = bool(os.environ.get("CASMI_DEADLINE_EPOCH", "").strip())
         force_write = os.environ.get("CASMI_ANALOG_INDEX_CACHE_WRITE", "").strip().lower() in ("1", "true", "yes")
-        allow_cache_write = (cache_dir is not None) or (not deadline_active) or force_write
+        allow_cache_write = (not deadline_active) or force_write
         if (
             allow_cache_write
             and target_cache_dir is not None

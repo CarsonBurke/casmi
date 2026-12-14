@@ -3443,6 +3443,12 @@ class InferenceAssets:
                     lambda p: p.is_file() and p.name == "extlib_canon_keys_v1.parquet",
                     "extlib_canon_keys_v1.parquet",
                 )
+            an_mmap_marker = _find_optional_unique(
+                [art_dir, static_root],
+                lambda p: p.is_file() and p.name == "meta.json" and p.parent.name == "analog_index_v5.mmap",
+                "analog_index_v5.mmap",
+            )
+            an_cache_dir = an_mmap_marker.parent if an_mmap_marker is not None else None
             analog_index = analog_engine.AnalogIndex(
                 train_path,
                 device=str(device),
@@ -3454,6 +3460,7 @@ class InferenceAssets:
                 write_ext_canon_cache=False,
                 offload_coo=bool(cfg.analog_offload_coo or stage_gpu),
                 use_own_map=False,
+                cache_dir=an_cache_dir,
             )
             if not getattr(analog_index, "own_map", None) and not (c1_lib is not None and getattr(c1_lib, "ik14_to_canon", None)):
                 st_cand: Path | None = None
@@ -4240,7 +4247,7 @@ def predict_dataframe(
                 removed_rows=mask.removed_rows if mask is not None else None,
                 removed_keys=mask.removed_keys if mask is not None else None,
                 window_da=max(c1_gate.WINDOW_DA, 0.02),
-                window_ppm=max(c1_gate.WINDOW_PPM, 25.0),
+                window_ppm=max(c1_gate.WINDOW_PPM, 40.0),
                 include_electron_shift=True,
             )
             if pre_need:
@@ -5990,6 +5997,16 @@ def predict_dataframe(
                     iso_kwargs["resolver"] = assets.iso_resolver
                 if "chunk_bags" in sig_params:
                     iso_kwargs["chunk_bags"] = 64
+                if "macro_chunk_bags" in sig_params:
+                    iso_kwargs["macro_chunk_bags"] = (
+                        256
+                        if (
+                            int(cfg.iso_topk) > 64
+                            or _is_low_vram_cuda(device)
+                            or bool(os.environ.get("CASMI_DEADLINE_EPOCH", "").strip())
+                        )
+                        else 512
+                    )
                 if iso_cand_keys_map and "cand_keys_map" in sig_params:
                     iso_kwargs["cand_keys_map"] = iso_cand_keys_map
                 if iso_cand_skels_map and "cand_skels_map" in sig_params:
