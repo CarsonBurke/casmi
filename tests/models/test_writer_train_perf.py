@@ -482,6 +482,7 @@ def test_train_writer_freeze_gc_and_throttled_checkpoint_saves(tmp_path: Path, m
             g["capturable"] = False
         return opts
 
+    monkeypatch.setattr(writer_train, "use_expandable_segments", lambda: None)
     monkeypatch.setattr(writer_train, "CrossfitWriterCorpus", _StubCorpus)
     monkeypatch.setattr(writer_train, "WriterBatchDataset", _StubDataset)
     monkeypatch.setattr(writer_train, "MEASURED_BUCKETS", (bkt,))
@@ -511,7 +512,10 @@ def test_train_writer_freeze_gc_and_throttled_checkpoint_saves(tmp_path: Path, m
 
 
 @pytest.mark.gpu
-def test_cuda_stacked_graphed_update_and_compiled_eval_and_fp_sampler() -> None:
+def test_cuda_stacked_graphed_update_and_compiled_eval_and_fp_sampler(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     if not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     dev = torch.device("cuda")
@@ -567,6 +571,61 @@ def test_cuda_stacked_graphed_update_and_compiled_eval_and_fp_sampler() -> None:
         torch.testing.assert_close(b, a, atol=1e-5, rtol=1e-5)
     for a, b in zip(ema_ref.avg, ema_fast.avg, strict=True):
         torch.testing.assert_close(b, a, atol=1e-5, rtol=1e-5)
+
+    class _StubCorpus:
+        def __init__(self, **kwargs):
+            self.adduct_vocab = AdductVocab(["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+"])
+            self.distill = None
+            self.analog = None
+            self.held_mols = np.zeros(0, dtype=np.int64)
+
+        def release_cache(self) -> None:
+            return None
+
+    class _StubDataset(torch.utils.data.IterableDataset):
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __iter__(self):
+            while True:
+                yield 0, buf.clone()
+
+    monkeypatch.setattr(writer_train, "use_expandable_segments", lambda: None)
+    monkeypatch.setattr(writer_train, "CrossfitWriterCorpus", _StubCorpus)
+    monkeypatch.setattr(writer_train, "WriterBatchDataset", _StubDataset)
+    monkeypatch.setattr(writer_train, "MEASURED_BUCKETS", (bkt,))
+    monkeypatch.setattr(writer_train, "build_eval_batches", lambda *a, **kw: [(bkt, buf.clone()), (bkt, buf.clone())])
+
+    run_dir = tmp_path / "cuda_run"
+    r1 = TrainRecipe(
+        steps=4,
+        warmup=1,
+        decay=2,
+        eval_every=2,
+        log_every=2,
+        ckpt_minutes=60.0,
+        workers=0,
+        compile_model=True,
+    )
+    s1 = train_writer(run_dir, cfg, r1, device="cuda")
+    assert s1["step"] == 4
+    assert math.isfinite(s1["val_nll_blind"])
+    assert math.isfinite(s1["val_nll_fp"])
+
+    r2 = TrainRecipe(
+        steps=6,
+        warmup=1,
+        decay=2,
+        eval_every=2,
+        log_every=2,
+        ckpt_minutes=60.0,
+        workers=0,
+        compile_model=True,
+    )
+    s2 = train_writer(run_dir, cfg, r2, device="cuda")
+    assert s2["step"] == 6
+    assert math.isfinite(s2["val_nll_blind"])
+    assert math.isfinite(s2["val_nll_fp"])
 
 
 def test_zero_comments_and_zero_docstrings_perf() -> None:
