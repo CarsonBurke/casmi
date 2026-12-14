@@ -45,3 +45,14 @@ def test_audit_issued_files_flags_duplicate_keys_and_low_coverage(tmp_path):
     assert any(f.startswith("class:dup_keys=1") for f in flags)
     assert any(f.startswith("class:cov=0.50") for f in flags)
     assert any(f.startswith("all:cov=0.25") for f in flags)
+
+
+def test_audit_issued_files_flags_identical_class_and_all_arms(tmp_path):
+    mod = _load_scoreboard()
+    p_cls = tmp_path / "sys__class.parquet"
+    p_all = tmp_path / "sys__all.parquet"
+    df = pl.DataFrame({"molecule_id": ["m0", "m1"], "rank": pl.Series([0, 0], dtype=pl.Int32), "key": ["K0", "K1"]})
+    df.write_parquet(p_cls)
+    df.write_parquet(p_all)
+    flags = mod.audit_issued_files({"panel_issued": {"class": str(p_cls), "all": str(p_all)}}, {"m0", "m1"})
+    assert "class_eq_all" in flags
