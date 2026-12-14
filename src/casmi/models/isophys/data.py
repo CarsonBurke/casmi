@@ -935,9 +935,11 @@ def build_negative_bank(
         has_k = at_k < len(iso.key_rows)
         has_k[has_k] = iso.key_rows[at_k[has_k]] == uniq_iso[has_k]
         uniq_mks[has_k] = iso.key[at_k[has_k]]
-        zero_sk = (skel[uniq_iso] == 0) & (~has_k)
-        if zero_sk.any():
-            uniq_mks[zero_sk] = iso.metric_keys(uniq_iso[zero_sk], workers=workers)
+        u_sk = skel[uniq_iso]
+        corpus_sk = np.unique(fold.mol_skel[fold.mol_skel != 0])
+        need_mk = (~has_k) & ((u_sk == 0) | np.isin(u_sk, corpus_sk))
+        if need_mk.any():
+            uniq_mks[need_mk] = iso.metric_keys(uniq_iso[need_mk], workers=workers)
 
         uniq_groups = iso.group_of(uniq_iso)
         chunk_sz = 500_000
@@ -960,7 +962,7 @@ def build_negative_bank(
                     continue
                 iso_to_cache[lo_c + j] = int(c_row)
                 ik_b = bytes(ik14[int(sub_rows[j])])
-                uniq_ik_hash[lo_c + j] = hash_ik14_bytes(ik_b if ik_b else mk_b)
+                uniq_ik_hash[lo_c + j] = hash_ik14_bytes(mk_b if mk_b else ik_b)
                 if int(c_row) not in cache_seen:
                     cache_seen.add(int(c_row))
                     uniq_cache_list.append(int(c_row))
