@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from casmi.pipeline.crossfit import lists, pack
+
+PIPELINE_CONFIG_SCHEMA = "casmi.pipeline.v1"
+PIPELINE_CONFIG_NAME = "pipeline_config.json"
+
+STAGE1_KINDS = ("crossfit", "bag")
+C1_MODES = ("mixture", "bayes_odds", "bayes_product")
+SHIFT_POLICIES = ("auto", "true", "false")
+BAG_MAX_SCANS = 7
+BAG_MAX_PEAKS = pack.PEAKS
+
+
+def _require_bool(name: str, val: object) -> None:
+    if not isinstance(val, bool):
+        raise ValueError(f"{name} must be a bool, got {val!r}")
+
+
+def _require_int(name: str, val: object, *, min_val: int, max_val: int | None = None) -> None:
+    if isinstance(val, bool) or not isinstance(val, int) or val < min_val:
+        raise ValueError(f"{name} must be an int >= {min_val}, got {val!r}")
+    if max_val is not None and val > max_val:
+        raise ValueError(f"{name} must be <= {max_val}, got {val!r}")
+
+
+def _require_float(
+    name: str,
+    val: object,
+    *,
+    min_val: float | None = None,
+    gt_val: float | None = None,
+    max_val: float | None = None,
+) -> None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a finite float, got {val!r}")
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be finite, got {val!r}")
+    if min_val is not None and fval < min_val:
+        raise ValueError(f"{name} must be >= {min_val}, got {val!r}")
+    if gt_val is not None and fval <= gt_val:
+        raise ValueError(f"{name} must be > {gt_val}, got {val!r}")
+    if max_val is not None and fval > max_val:
+        raise ValueError(f"{name} must be <= {max_val}, got {val!r}")
+
+
+@dataclass(frozen=True)
+class PipelineConfig:
+    schema: str = PIPELINE_CONFIG_SCHEMA
+    stage1_kind: str = "crossfit"
+    ppm: float = lists.WINDOW_PPM
+    max_scans: int = 7
+    max_peaks: int = 96
+    above_precursor_da: float = 2.0
+    topk: int = 96
+    both_top: bool = True
+    iso_topk: int = 48
+    iso_pair_budget: int = 400_000
+    w_bag: float = 1.0
+    w_iso: float = 0.0
+    w_an: float = 0.0
+    alpha_prior: float = 0.0
+    c1_mode: str = "bayes_odds"
+    c1_eps_cat: float = 0.25
+    c1_absent_floor: float | None = 0.15
+    c1_neural_temp: float | None = None
+    c1_top_k: int = 10
+    hidden_electron_shift: str = "auto"
+    use_isophys: bool = False
+    use_c1_gate: bool = False
+    use_analog: bool = False
+    analog_withhold_own: bool = True
+    use_c3: bool = False
+    c3_splice_score: float = 4.0
+    c3_max_inject: int = 12
+    chunk_size: int = 16384
+
+    def __post_init__(self) -> None:
+        if self.schema != PIPELINE_CONFIG_SCHEMA:
+            raise ValueError(f"unsupported pipeline config schema: {self.schema!r} (expected {PIPELINE_CONFIG_SCHEMA!r})")
+        if self.stage1_kind not in STAGE1_KINDS:
+            raise ValueError(f"stage1_kind must be one of {STAGE1_KINDS}, got {self.stage1_kind!r}")
+        if self.c1_mode not in C1_MODES:
+            raise ValueError(f"c1_mode must be one of {C1_MODES}, got {self.c1_mode!r}")
+        if self.hidden_electron_shift not in SHIFT_POLICIES:
+            raise ValueError(
+                f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {self.hidden_electron_shift!r}"
+            )
+        _require_float("ppm", self.ppm, gt_val=0.0)
+        _require_int("max_scans", self.max_scans, min_val=1, max_val=BAG_MAX_SCANS if self.stage1_kind == "bag" else None)
+        _require_int("max_peaks", self.max_peaks, min_val=1, max_val=BAG_MAX_PEAKS if self.stage1_kind == "bag" else None)
+        _require_float("above_precursor_da", self.above_precursor_da, min_val=0.0)
+        _require_int("topk", self.topk, min_val=1)
+        _require_bool("both_top", self.both_top)
+        _require_int("iso_topk", self.iso_topk, min_val=0)
+        _require_int("iso_pair_budget", self.iso_pair_budget, min_val=1)
+        _require_float("w_bag", self.w_bag)
+        _require_float("w_iso", self.w_iso)
+        _require_float("w_an", self.w_an)
+        _require_float("alpha_prior", self.alpha_prior)
+        _require_float("c1_eps_cat", self.c1_eps_cat, min_val=0.0)
+        if self.c1_absent_floor is not None:
+            _require_float("c1_absent_floor", self.c1_absent_floor, min_val=0.0, max_val=1.0)
+        if self.c1_neural_temp is not None:
+            _require_float("c1_neural_temp", self.c1_neural_temp, gt_val=0.0)
+        _require_int("c1_top_k", self.c1_top_k, min_val=1)
+        _require_bool("use_isophys", self.use_isophys)
+        _require_bool("use_c1_gate", self.use_c1_gate)
+        _require_bool("use_analog", self.use_analog)
+        _require_bool("analog_withhold_own", self.analog_withhold_own)
+        _require_bool("use_c3", self.use_c3)
+        _require_float("c3_splice_score", self.c3_splice_score)
+        _require_int("c3_max_inject", self.c3_max_inject, min_val=0)
+        _require_int("chunk_size", self.chunk_size, min_val=1)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> PipelineConfig:
+        if not isinstance(data, dict):
+            raise ValueError(f"pipeline config must be a JSON object, got {type(data).__name__}")
+        if data.get("schema") != PIPELINE_CONFIG_SCHEMA:
+            raise ValueError(f"unsupported pipeline config schema: {data.get('schema')!r}")
+        valid_fields = set(cls.__dataclass_fields__.keys())
+        unknown = sorted(set(data.keys()) - valid_fields)
+        if unknown:
+            raise ValueError(f"unknown PipelineConfig fields: {unknown}")
+        return cls(**data)
+
+    def save(self, path: Path) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path) -> PipelineConfig:
+        path = Path(path)
+        if not path.is_file():
+            raise FileNotFoundError(f"missing pipeline config: {path}")
+        return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
