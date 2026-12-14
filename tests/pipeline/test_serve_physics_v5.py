@@ -649,3 +649,186 @@ def test_fuse_bayes_log_odds_c1_only_keys_skips_present_boost_and_honors_absent_
         )
     )
     assert res_weak["C1_AB"] == pytest.approx(no_lib["C1_AB"], abs=1e-12)
+
+
+def test_p0_charged_alt_mass_exact_h_and_isophys_adduct_rewrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from casmi.core.chem import MONOISOTOPIC
+    from casmi.pipeline.crossfit.serve_physics import reconcile_bag_neutral_mass
+
+    h_mass = float(MONOISOTOPIC["H"])
+    smi_cat = "C[N+](C)(C)CC(=O)O"
+    smi_zwit = "C[N+](C)(C)CC(=O)[O-]"
+    smi_an = "CC(=O)[O-]"
+    smi_acid = "CC(=O)O"
+    m_cat = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(smi_cat)))
+    m_zwit = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(smi_zwit)))
+    m_an = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(smi_an)))
+    m_acid = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(smi_acid)))
+
+    pm_p, alts_p, _ = reconcile_bag_neutral_mass([m_cat], ["[M]+"], ["positive"], [10])
+    assert len(alts_p) == 1
+    assert abs(alts_p[0] - (pm_p - h_mass)) < 1e-9
+    assert abs(alts_p[0] - m_zwit) / m_zwit * 1e6 < 0.05
+
+    pm_m, alts_m, _ = reconcile_bag_neutral_mass([m_an], ["[M]-"], ["negative"], [10])
+    assert len(alts_m) == 1
+    assert abs(alts_m[0] - (pm_m + h_mass)) < 1e-9
+    assert abs(alts_m[0] - m_acid) / m_acid * 1e6 < 0.05
+
+    adducts = ["[M+H]+", "[M-H]-", "[M]+", "[M]-"]
+    static_root = tmp_path / "static_chg_iso"
+    store_d, cat_d = _build_full_bag_static(static_root, [smi_zwit, smi_acid])
+    cat = catalogue.Catalogue(store=store_d, directory=cat_d, fp_path=store_d / "fp.npy")
+    store_smi, _ = _load_smiles_lookup(store_d, cat)
+    mols = bag_serve.ShardMolecules(cat, store_d / "db_row.npy", static_root / "inverse_shards")
+    bag_m, _ = _make_tiny_bag_model(31, adducts)
+
+    def _fake_sq(engine, cat_arg, scans, mass_arr, **kw):
+        return (
+            [np.array([1, int(cat.n)], dtype=np.int64), np.array([0, int(cat.n) + 1], dtype=np.int64)],
+            [np.array([1.0, 1.0], dtype=np.float64), np.array([1.0, 1.0], dtype=np.float64)],
+            [np.array([0.0, 0.0], dtype=np.float64), np.array([0.0, 0.0], dtype=np.float64)],
+            [np.array([0.0, 0.0], dtype=np.float64), np.array([0.0, 0.0], dtype=np.float64)],
+        )
+
+    monkeypatch.setattr(bag_serve, "score_queries", _fake_sq)
+    iso_score_mod = __import__("casmi.models.isophys.score", fromlist=["score_raw_bags_candidates"])
+    seen_calls: list[tuple[str, list[str]]] = []
+
+    def _fake_iso(model, raw_bags, smis_list, device, **kw):
+        out = []
+        for rb, sl in zip(raw_bags, smis_list, strict=True):
+            add_v = str(rb[0]["adduct"])
+            seen_calls.append((add_v, list(sl)))
+            sc = np.ones(len(sl), dtype=np.float64)
+            out.append({"score": sc, "valid": np.ones(len(sl), np.bool_), "ll_gen": sc, "explained": np.full(len(sl), 0.6)})
+        return out
+
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _fake_iso)
+
+    class _FakeIsoModel(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cfg = type("C", (), {"eval_max_peaks": 64, "pre_denoise_abc_iso": False})()
+
+    df_q = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q_POS_CHG",
+                "precursor_mz": m_cat,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [58.065, m_cat],
+                "ms2_normalized_intensities": [0.7, 1.0],
+            },
+            {
+                "molecule_id": "Q_NEG_CHG",
+                "precursor_mz": m_an,
+                "adduct": "[M-H]-",
+                "ionization_mode": "negative",
+                "ms2_mzs": [41.003, m_an],
+                "ms2_normalized_intensities": [0.6, 1.0],
+            },
+        ]
+    )
+    assets = cf_inf.InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="bag",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=[smi_cat, smi_an],
+        bag_model=bag_m,
+        bag_models=(bag_m,),
+        bag_adduct_names=adducts,
+        bag_mols=mols,
+        isophys_model=_FakeIsoModel(),
+        iso_models=(_FakeIsoModel(),),
+    )
+    cfg = PipelineConfig(
+        stage1_kind="bag",
+        use_isophys=True,
+        use_c1_gate=False,
+        hidden_electron_shift="false",
+        online_ppm_calibration="off",
+        isotope_salt_fallback=False,
+        w_iso=1.0,
+    )
+    try:
+        cf_inf.predict_dataframe(df_q, assets, cfg, strict=True)
+        assert ("[M]+", [smi_cat]) in seen_calls
+        assert ("[M+H]+", [smi_zwit]) in seen_calls
+        assert ("[M]-", [smi_an]) in seen_calls
+        assert ("[M-H]-", [smi_acid]) in seen_calls
+
+        seen_calls.clear()
+        df_m_ion = pl.DataFrame(
+            [
+                {
+                    "molecule_id": "Q_M_PLUS",
+                    "precursor_mz": m_cat,
+                    "adduct": "[M]+",
+                    "ionization_mode": "positive",
+                    "ms2_mzs": [58.065, m_cat],
+                    "ms2_normalized_intensities": [0.7, 1.0],
+                },
+                {
+                    "molecule_id": "Q_M_MINUS",
+                    "precursor_mz": m_an,
+                    "adduct": "[M]-",
+                    "ionization_mode": "negative",
+                    "ms2_mzs": [41.003, m_an],
+                    "ms2_normalized_intensities": [0.6, 1.0],
+                },
+            ]
+        )
+        cf_inf.predict_dataframe(df_m_ion, assets, cfg, strict=True)
+        assert ("[M]+", [smi_cat]) in seen_calls
+        assert ("[M+H]+", [smi_zwit]) in seen_calls
+        assert ("[M]-", [smi_an]) in seen_calls
+        assert ("[M-H]-", [smi_acid]) in seen_calls
+    finally:
+        mols.close()
+
+
+def test_p0_merge_multi_hypothesis_results_preserves_winning_bag_rich() -> None:
+    groups = [[0, 1], [2]]
+    rows_exp = [
+        np.array([10, 20], dtype=np.int64),
+        np.array([20, 30], dtype=np.int64),
+        np.array([40], dtype=np.int64),
+    ]
+    s1_exp = [
+        np.array([5.0, 2.0], dtype=np.float64),
+        np.array([6.0, 4.0], dtype=np.float64),
+        np.array([3.0], dtype=np.float64),
+    ]
+    x_exp = [
+        np.array([0.0, 0.0], dtype=np.float64),
+        np.array([0.0, 0.0], dtype=np.float64),
+        np.array([0.0], dtype=np.float64),
+    ]
+    pr_exp = [np.zeros_like(a) for a in s1_exp]
+    rich_exp = [
+        {"ppm": np.array([1.0, 99.0], dtype=np.float32), "s1_terms": np.array([[1.0, 0.0], [2.0, 0.0]], dtype=np.float32)},
+        {"ppm": np.array([0.5, 1.5], dtype=np.float32), "s1_terms": np.array([[3.0, 1.0], [4.0, 1.0]], dtype=np.float32)},
+        {"ppm": np.array([2.0], dtype=np.float32), "s1_terms": np.array([[5.0, 2.0]], dtype=np.float32)},
+    ]
+    out_r, out_s1, out_x, out_pr, out_rich = bag_serve._merge_multi_hypothesis_results(
+        groups,
+        rows_exp,
+        s1_exp,
+        x_exp,
+        pr_exp,
+        alpha_prior=0.0,
+        w_cross=1.0,
+        both_top=False,
+        topk=10,
+        rich_exp=rich_exp,
+    )
+    assert out_rich[0] is not None and out_rich[1] is not None
+    assert out_r[0].tolist() == [20, 10, 30]
+    assert np.allclose(out_rich[0]["ppm"], np.array([0.5, 1.0, 1.5], dtype=np.float32))
+    assert np.allclose(out_rich[0]["s1_terms"], np.array([[3.0, 1.0], [1.0, 0.0], [4.0, 1.0]], dtype=np.float32))
+    assert np.allclose(out_rich[1]["ppm"], np.array([2.0], dtype=np.float32))

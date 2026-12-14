@@ -10,10 +10,13 @@ import polars as pl
 from casmi.core.chem import (
     CANONICAL_ADDUCTS,
     ELECTRON,
+    MONOISOTOPIC,
     PROTON,
     normalize_adduct_alias,
     parse_adduct,
 )
+
+_H_MASS = float(MONOISOTOPIC["H"])
 
 DIMER_RE = re.compile(r"^\[[2-9]M")
 PRIMARY_ADDUCTS = frozenset(("[M+H]+", "[M-H]-"))
@@ -98,6 +101,34 @@ def _adduct_weight(norm_add: str, parsed, n_peaks: int) -> float:
     return base * pk_bonus
 
 
+def _charged_alt_masses(
+    base_mass: float,
+    norm_adds: list[str],
+    *,
+    max_alt: int,
+    existing: list[float] | None = None,
+    cluster_ppm: float = 15.0,
+) -> list[float]:
+    if max_alt <= 0 or not math.isfinite(base_mass):
+        return []
+    out: list[float] = []
+    cur = list(existing) if existing else []
+    cands: list[float] = []
+    if any(na == "[M]+" for na in norm_adds) and base_mass > _H_MASS:
+        cands.append(float(base_mass - _H_MASS))
+    if any(na == "[M]-" for na in norm_adds):
+        cands.append(float(base_mass + _H_MASS))
+    for cm in cands:
+        if len(cur) + len(out) >= max_alt:
+            break
+        if abs(cm - base_mass) / max(base_mass, 1.0) * 1.0e6 <= cluster_ppm:
+            continue
+        if any(abs(cm - am) / max(am, 1.0) * 1.0e6 <= cluster_ppm for am in cur + out):
+            continue
+        out.append(cm)
+    return out
+
+
 def reconcile_bag_neutral_mass(
     pmzs: list[float | None],
     adducts: list[str | None],
@@ -152,7 +183,7 @@ def reconcile_bag_neutral_mass(
         return float("nan"), [], reconciled_adds
     if len(valid_idx) == 1:
         m0_single = float(nms[0])
-        alts_s = [float(m0_single - PROTON)] if (max_alt > 0 and norm_adds[0] == "[M]+" and m0_single > PROTON) else []
+        alts_s = _charged_alt_masses(m0_single, norm_adds, max_alt=max_alt, cluster_ppm=cluster_ppm)
         return m0_single, alts_s, reconciled_adds
 
     nm_arr = np.asarray(nms, dtype=np.float64)
@@ -160,11 +191,7 @@ def reconcile_bag_neutral_mass(
     med0 = weighted_median(nm_arr, wt_arr)
     spread_ppm = (float(nm_arr.max()) - float(nm_arr.min())) / max(med0, 1.0) * 1.0e6
     if spread_ppm <= cluster_ppm:
-        alts_u = (
-            [float(med0 - PROTON)]
-            if (max_alt > 0 and any(na == "[M]+" for na in norm_adds) and med0 > PROTON)
-            else []
-        )
+        alts_u = _charged_alt_masses(med0, norm_adds, max_alt=max_alt, cluster_ppm=cluster_ppm)
         return med0, alts_u, reconciled_adds
 
     unassigned = list(range(len(valid_idx)))
@@ -238,16 +265,16 @@ def reconcile_bag_neutral_mass(
             has_unreconciled = any(v not in cl_reconcile[win_ci] for v in members)
             if has_unreconciled and cwt >= 0.4 * primary_direct_wt:
                 alt_masses.append(float(cm))
-        if (
-            len(alt_masses) < max_alt
-            and primary_mass > PROTON
-            and any(norm_adds[v] == "[M]+" for v in clusters[win_ci][2])
-        ):
-            zwit_m = float(primary_mass - PROTON)
-            if abs(zwit_m - primary_mass) / max(primary_mass, 1.0) * 1.0e6 > cluster_ppm and not any(
-                abs(zwit_m - am) / max(am, 1.0) * 1.0e6 <= cluster_ppm for am in alt_masses
-            ):
-                alt_masses.append(zwit_m)
+        win_adds = [norm_adds[v] for v in clusters[win_ci][2]]
+        alt_masses.extend(
+            _charged_alt_masses(
+                primary_mass,
+                win_adds,
+                max_alt=max_alt,
+                existing=alt_masses,
+                cluster_ppm=cluster_ppm,
+            )
+        )
 
     return primary_mass, alt_masses, reconciled_adds
 

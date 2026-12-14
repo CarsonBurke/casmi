@@ -1263,11 +1263,13 @@ def _merge_multi_hypothesis_results(
     w_cross: float = 1.0,
     both_top: bool,
     topk: int,
-) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    rich_exp: Sequence[dict[str, np.ndarray] | None] | None = None,
+) -> tuple:
     out_rows: list[np.ndarray] = []
     out_s1: list[np.ndarray] = []
     out_x: list[np.ndarray] = []
     out_pr: list[np.ndarray] = []
+    out_rich: list[dict[str, np.ndarray] | None] | None = [] if rich_exp is not None else None
     for g in groups:
         if len(g) == 1:
             p0 = g[0]
@@ -1275,14 +1277,18 @@ def _merge_multi_hypothesis_results(
             out_s1.append(s1_exp[p0])
             out_x.append(x_exp[p0])
             out_pr.append(pr_exp[p0])
+            if out_rich is not None and rich_exp is not None:
+                out_rich.append(rich_exp[p0])
             continue
-        best: dict[int, tuple[float, float, float, float, float]] = {}
+        best: dict[int, tuple[float, float, float, float, float, int, int]] = {}
         for p in g:
             rr = rows_exp[p]
             ss = s1_exp[p]
             xx = x_exp[p]
             pp = pr_exp[p]
-            for r_id, s_v, x_v, p_v in zip(rr.tolist(), ss.tolist(), xx.tolist(), pp.tolist(), strict=True):
+            for j_idx, (r_id, s_v, x_v, p_v) in enumerate(
+                zip(rr.tolist(), ss.tolist(), xx.tolist(), pp.tolist(), strict=True)
+            ):
                 sf = float(s_v) if np.isfinite(s_v) else -1e9
                 xf = float(x_v) if np.isfinite(x_v) else 0.0
                 pf = float(p_v) if np.isfinite(p_v) else 0.0
@@ -1290,12 +1296,14 @@ def _merge_multi_hypothesis_results(
                 comb = spec_sc + float(alpha_prior) * pf
                 prev = best.get(r_id)
                 if prev is None or comb > prev[0]:
-                    best[r_id] = (comb, spec_sc, sf, xf, pf)
+                    best[r_id] = (comb, spec_sc, sf, xf, pf, p, j_idx)
         if not best:
             out_rows.append(np.zeros(0, dtype=np.int64))
             out_s1.append(np.zeros(0, dtype=np.float64))
             out_x.append(np.zeros(0, dtype=np.float64))
             out_pr.append(np.zeros(0, dtype=np.float64))
+            if out_rich is not None:
+                out_rich.append(None)
             continue
         r_arr = np.fromiter(best.keys(), dtype=np.int64, count=len(best))
         vals = list(best.values())
@@ -1318,6 +1326,39 @@ def _merge_multi_hypothesis_results(
         out_s1.append(s1_arr[sel])
         out_x.append(x_arr[sel])
         out_pr.append(pr_arr[sel])
+        if out_rich is not None and rich_exp is not None:
+            ref_d = next((rich_exp[p] for p in g if rich_exp[p] is not None), None)
+            if ref_d is None:
+                out_rich.append(None)
+            else:
+                n_sel = len(sel)
+                merged_r: dict[str, np.ndarray] = {
+                    rk: np.zeros((n_sel, *rv.shape[1:]), dtype=rv.dtype)
+                    for rk, rv in ref_d.items()
+                }
+                by_p: dict[int, tuple[list[int], list[int]]] = {}
+                for dst_i, idx_b in enumerate(sel.tolist()):
+                    wp = vals[idx_b][5]
+                    wj = vals[idx_b][6]
+                    pair_l = by_p.get(wp)
+                    if pair_l is None:
+                        by_p[wp] = ([dst_i], [wj])
+                    else:
+                        pair_l[0].append(dst_i)
+                        pair_l[1].append(wj)
+                for wp, (dst_l, src_l) in by_p.items():
+                    src_d = rich_exp[wp]
+                    if src_d is None:
+                        continue
+                    dst_a = np.asarray(dst_l, dtype=np.int64)
+                    src_a = np.asarray(src_l, dtype=np.int64)
+                    for rk, buf_v in merged_r.items():
+                        sv = src_d.get(rk)
+                        if sv is not None:
+                            buf_v[dst_a] = sv[src_a]
+                out_rich.append(merged_r)
+    if out_rich is not None:
+        return out_rows, out_s1, out_x, out_pr, out_rich
     return out_rows, out_s1, out_x, out_pr
 
 
@@ -1380,11 +1421,17 @@ def score_queries(
             )
             rich_e = None
         mr = _merge_multi_hypothesis_results(
-            groups, r_e, s_e, x_e, p_e, alpha_prior=alpha_prior, w_cross=w_cross, both_top=both_top, topk=topk
+            groups,
+            r_e,
+            s_e,
+            x_e,
+            p_e,
+            alpha_prior=alpha_prior,
+            w_cross=w_cross,
+            both_top=both_top,
+            topk=topk,
+            rich_exp=rich_e if return_rich else None,
         )
-        if return_rich:
-            rich_out = [rich_e[g[0]] if (rich_e is not None and len(g) == 1) else None for g in groups]
-            return (*mr, rich_out)
         return mr
     dev = engine.dev
     model = engine.model
@@ -1723,11 +1770,17 @@ def score_queries_ensemble(
             )
             rich_e = None
         mr = _merge_multi_hypothesis_results(
-            groups, r_e, s_e, x_e, p_e, alpha_prior=alpha_prior, w_cross=w_cross, both_top=both_top, topk=topk
+            groups,
+            r_e,
+            s_e,
+            x_e,
+            p_e,
+            alpha_prior=alpha_prior,
+            w_cross=w_cross,
+            both_top=both_top,
+            topk=topk,
+            rich_exp=rich_e if return_rich else None,
         )
-        if return_rich:
-            rich_out = [rich_e[g[0]] if (rich_e is not None and len(g) == 1) else None for g in groups]
-            return (*mr, rich_out)
         return mr
     model_list = list(models)
     if not model_list:

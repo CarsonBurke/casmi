@@ -196,12 +196,12 @@ def test_weighted_neutral_mass_consensus_and_multi_adduct_windowing(tmp_path: Pa
     pa_mplus = parse_adduct("[M]+")
     assert pa_mplus is not None
     prim_cat, alts_cat, _ = reconcile_bag_neutral_mass(
-        [pa_mplus.ion_mz(m_bet_cat)],
+        [m_bet_cat],
         ["[M]+"],
         ["positive"],
         [30],
     )
-    assert prim_cat == pytest.approx(m_bet_cat, abs=1e-5)
+    assert prim_cat == pytest.approx(pa_mplus.neutral_mass(m_bet_cat), abs=1e-5)
     assert len(alts_cat) == 1
     assert alts_cat[0] == pytest.approx(m_bet_zwit, abs=1e-5)
 

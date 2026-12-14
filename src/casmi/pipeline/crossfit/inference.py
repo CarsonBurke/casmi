@@ -24,6 +24,7 @@ from casmi.core._rdkit_workers import get_rdkit_pool, metric_keys_worker_chunk
 from casmi.core.cache import random_access
 from casmi.core.chem import (
     ELECTRON,
+    MONOISOTOPIC,
     PROTON,
     formula_mass,
     formula_vector,
@@ -5900,12 +5901,25 @@ def predict_dataframe(
                             if sv != 0:
                                 iso_cand_skels_map[s_p] = sv
                     iso_smis.append(sel_smis)
+                h_mass_da = float(MONOISOTOPIC["H"])
                 has_alt_iso = any(bool(bag_alt_masses[q_i]) for q_i in active_idx)
+                has_chg_iso = False
+                for pos_a in range(len(active_idx)):
+                    rb_a = raw_bags[pos_a]
+                    if not rb_a or not iso_smis[pos_a]:
+                        continue
+                    norm_rb_adds = {normalize_adduct_alias(str(sc_d.get("adduct") or "")) for sc_d in rb_a}
+                    if ("[M+H]+" in norm_rb_adds and any("+" in s for s in iso_smis[pos_a])) or (
+                        "[M-H]-" in norm_rb_adds and any("-" in s for s in iso_smis[pos_a])
+                    ):
+                        has_chg_iso = True
+                        break
+                has_split_iso = has_alt_iso or has_chg_iso
                 iso_call_bags: list[list[dict]] = []
                 iso_call_smis: list[list[str]] = []
                 iso_call_q: list[int] = []
                 iso_call_local_pos: list[np.ndarray] = []
-                if not has_alt_iso:
+                if not has_split_iso:
                     iso_call_bags = raw_bags
                     iso_call_smis = iso_smis
                     iso_call_q = list(active_idx)
@@ -5913,66 +5927,141 @@ def predict_dataframe(
                     from rdkit import Chem as _rd_chem
                     from rdkit.Chem import Descriptors as _rd_desc
 
-                    smi_mass_cache: dict[str, float] = {}
+                    smi_mc_cache: dict[str, tuple[float, int]] = {}
                     for pos_a, q_i in enumerate(active_idx):
                         alts_q = bag_alt_masses[q_i]
                         sel_smis_q = iso_smis[pos_a]
-                        if not alts_q or not sel_smis_q:
-                            iso_call_bags.append(raw_bags[pos_a])
+                        rb_a = raw_bags[pos_a]
+                        if not sel_smis_q:
+                            iso_call_bags.append(rb_a)
+                            iso_call_smis.append(sel_smis_q)
+                            iso_call_q.append(q_i)
+                            iso_call_local_pos.append(np.arange(0, dtype=np.int64))
+                            continue
+                        norm_rb_adds = {normalize_adduct_alias(str(sc_d.get("adduct") or "")) for sc_d in rb_a}
+                        may_chg = ("[M+H]+" in norm_rb_adds and any("+" in s for s in sel_smis_q)) or (
+                            "[M-H]-" in norm_rb_adds and any("-" in s for s in sel_smis_q)
+                        )
+                        if not alts_q and not may_chg:
+                            iso_call_bags.append(rb_a)
                             iso_call_smis.append(sel_smis_q)
                             iso_call_q.append(q_i)
                             iso_call_local_pos.append(np.arange(len(sel_smis_q), dtype=np.int64))
                             continue
                         hyp_ms = [float(bag_primary_mass[q_i])] + [float(am) for am in alts_q]
-                        alt_iso_grps = [iso_selected_groups[q_i]] + [
-                            _select_bag_scans(
-                                df_cal,
-                                scan_groups[q_i],
-                                eff_iso_max_scans,
-                                _cols=sel_cols,
-                                exclude_multimers=True,
-                                target_mass=am,
-                            )
-                            for am in alts_q
-                        ]
-                        alt_rbs = [raw_bags[pos_a]] + _extract_raw_scans_clean(
-                            df_cal,
-                            alt_iso_grps[1:],
-                            list(range(len(alts_q))),
-                            max_scans=eff_iso_max_scans,
-                            max_peaks=iso_mpk,
-                            above_precursor_da=cfg.above_precursor_da,
-                            shift_pos=no_shift_mask,
-                            sel_cols=sel_cols,
-                        )
-                        part_idx: list[list[int]] = [[] for _ in range(len(hyp_ms))]
-                        for loc_j, sm_j in enumerate(sel_smis_q):
-                            mw_j = smi_mass_cache.get(sm_j)
-                            if mw_j is None:
-                                m_obj = _rd_chem.MolFromSmiles(sm_j) if sm_j else None
-                                mw_j = float(_rd_desc.ExactMolWt(m_obj)) if m_obj is not None else float("nan")
-                                smi_mass_cache[sm_j] = mw_j
-                            if math.isfinite(mw_j) and mw_j > 0.0:
-                                best_h = min(
-                                    range(len(hyp_ms)),
-                                    key=lambda h_k: abs(mw_j - hyp_ms[h_k]) if math.isfinite(hyp_ms[h_k]) else 1e18,
+                        if alts_q:
+                            alt_iso_grps = [iso_selected_groups[q_i]] + [
+                                _select_bag_scans(
+                                    df_cal,
+                                    scan_groups[q_i],
+                                    eff_iso_max_scans,
+                                    _cols=sel_cols,
+                                    exclude_multimers=True,
+                                    target_mass=am,
                                 )
+                                for am in alts_q
+                            ]
+                            alt_rbs = [rb_a] + _extract_raw_scans_clean(
+                                df_cal,
+                                alt_iso_grps[1:],
+                                list(range(len(alts_q))),
+                                max_scans=eff_iso_max_scans,
+                                max_peaks=iso_mpk,
+                                above_precursor_da=cfg.above_precursor_da,
+                                shift_pos=no_shift_mask,
+                                sel_cols=sel_cols,
+                            )
+                        else:
+                            alt_rbs = [rb_a]
+                        part_map: dict[tuple[int, int], list[int]] = {}
+                        alt_h_adds = [
+                            {normalize_adduct_alias(str(sc_d.get("adduct") or "")) for sc_d in rb_h}
+                            for rb_h in alt_rbs
+                        ]
+                        for loc_j, sm_j in enumerate(sel_smis_q):
+                            if alts_q or ("+" in sm_j) or ("-" in sm_j):
+                                mc_j = smi_mc_cache.get(sm_j)
+                                if mc_j is None:
+                                    m_obj = _rd_chem.MolFromSmiles(sm_j) if sm_j else None
+                                    if m_obj is not None:
+                                        mc_j = (float(_rd_desc.ExactMolWt(m_obj)), int(_rd_chem.GetFormalCharge(m_obj)))
+                                    else:
+                                        mc_j = (float("nan"), 0)
+                                    smi_mc_cache[sm_j] = mc_j
+                                mw_j, chg_j = mc_j
+                            else:
+                                mw_j, chg_j = float("nan"), 0
+                            if alts_q and math.isfinite(mw_j) and mw_j > 0.0:
+                                best_h = 0
+                                best_err = 1e18
+                                for h_k, hm in enumerate(hyp_ms):
+                                    if not math.isfinite(hm):
+                                        continue
+                                    ha = alt_h_adds[h_k]
+                                    if chg_j == 1 and "[M+H]+" in ha:
+                                        m_cmp = mw_j - PROTON
+                                    elif chg_j == -1 and "[M-H]-" in ha:
+                                        m_cmp = mw_j + PROTON
+                                    elif chg_j != 0:
+                                        m_cmp = mw_j + float(chg_j) * ELECTRON
+                                    else:
+                                        m_cmp = mw_j
+                                    err_h = abs(m_cmp - hm)
+                                    if err_h < best_err:
+                                        best_err = err_h
+                                        best_h = h_k
                             else:
                                 best_h = 0
-                            part_idx[best_h].append(loc_j)
-                        for h_k, locs_h in enumerate(part_idx):
-                            if not locs_h:
-                                continue
+                            chg_key = 1 if chg_j == 1 else (-1 if chg_j == -1 else 0)
+                            part_map.setdefault((best_h, chg_key), []).append(loc_j)
+                        ordered_parts = sorted(
+                            part_map.items(),
+                            key=lambda kv: (0 if kv[0] == (0, 0) else 1, -len(kv[1]), kv[0]),
+                        )
+                        for (h_k, chg_key), locs_h in ordered_parts:
                             rb_use = alt_rbs[h_k]
-                            if (
-                                h_k > 0
+                            if chg_key == 1:
+                                rb_use = [
+                                    (
+                                        {**sc_d, "adduct": "[M]+"}
+                                        if normalize_adduct_alias(str(sc_d.get("adduct") or "")) == "[M+H]+"
+                                        else sc_d
+                                    )
+                                    for sc_d in rb_use
+                                ]
+                            elif chg_key == -1:
+                                rb_use = [
+                                    (
+                                        {**sc_d, "adduct": "[M]-"}
+                                        if normalize_adduct_alias(str(sc_d.get("adduct") or "")) == "[M-H]-"
+                                        else sc_d
+                                    )
+                                    for sc_d in rb_use
+                                ]
+                            elif (
+                                chg_key == 0
+                                and h_k > 0
                                 and math.isfinite(hyp_ms[0])
-                                and abs(hyp_ms[h_k] - (hyp_ms[0] - PROTON)) <= 0.02
+                                and abs(hyp_ms[h_k] - (hyp_ms[0] - h_mass_da)) <= 0.02
                             ):
                                 rb_use = [
                                     (
                                         {**sc_d, "adduct": "[M+H]+"}
                                         if normalize_adduct_alias(str(sc_d.get("adduct") or "")) == "[M]+"
+                                        else sc_d
+                                    )
+                                    for sc_d in rb_use
+                                ]
+                            elif (
+                                chg_key == 0
+                                and h_k > 0
+                                and math.isfinite(hyp_ms[0])
+                                and abs(hyp_ms[h_k] - (hyp_ms[0] + h_mass_da)) <= 0.02
+                            ):
+                                rb_use = [
+                                    (
+                                        {**sc_d, "adduct": "[M-H]-"}
+                                        if normalize_adduct_alias(str(sc_d.get("adduct") or "")) == "[M]-"
                                         else sc_d
                                     )
                                     for sc_d in rb_use
@@ -6160,7 +6249,7 @@ def predict_dataframe(
                 if iso_out is None:
                     iso_partial_deadline += len(active_idx)
                     iso_iter: list = []
-                elif not has_alt_iso:
+                elif not has_split_iso:
                     iso_iter = list(zip(active_idx, iso_sel, iso_out, strict=True))
                 else:
                     sub_by_q: dict[int, list[tuple[np.ndarray, dict]]] = {}
@@ -6204,16 +6293,24 @@ def predict_dataframe(
                                         opt_seen[ok_k] = np.full(n_s, np.nan, dtype=np.float64)
                                     opt_seen[ok_k][loc_c] = np.asarray(res_c[ok_k], dtype=np.float64)
                         merged_d.update(opt_seen)
-                        if need_s2 and subs and isinstance(subs[0][1].get("rich"), dict):
-                            src_r = subs[0][1]["rich"]
-                            loc0 = subs[0][0]
-                            n_loc0 = len(loc0)
+                        rich_subs = [s for s in subs if isinstance(s[1].get("rich"), dict)]
+                        if need_s2 and rich_subs:
+                            anchor_loc, anchor_res = max(rich_subs, key=lambda s: len(s[0]))
+                            src_r = anchor_res["rich"]
+                            n_loc0 = len(anchor_loc)
+                            anchor_pb = src_r.get("peak_bag")
+                            anchor_pb_arr = np.asarray(anchor_pb) if anchor_pb is not None else None
                             m_rich: dict[str, np.ndarray] = {}
                             for rk, rv in src_r.items():
                                 arr_r = np.asarray(rv)
                                 if rk in ("iso_models_score", "iso_models_ll_gen") and arr_r.ndim == 2 and arr_r.shape[1] == n_loc0:
                                     buf_r = np.full((arr_r.shape[0], n_s), np.nan, dtype=arr_r.dtype)
-                                    buf_r[:, loc0] = arr_r
+                                    for loc_s, res_s in rich_subs:
+                                        sr_s = res_s["rich"]
+                                        if rk in sr_s:
+                                            as_r = np.asarray(sr_s[rk])
+                                            if as_r.ndim == 2 and as_r.shape == (arr_r.shape[0], len(loc_s)):
+                                                buf_r[:, loc_s] = as_r
                                     m_rich[rk] = buf_r
                                 elif (
                                     rk
@@ -6231,7 +6328,22 @@ def predict_dataframe(
                                     and arr_r.shape[0] == n_loc0
                                 ) or rk == "bag_regime" and arr_r.ndim >= 2 and arr_r.shape[0] == n_loc0:
                                     buf_r = np.zeros((n_s, *arr_r.shape[1:]), dtype=arr_r.dtype)
-                                    buf_r[loc0] = arr_r
+                                    for loc_s, res_s in rich_subs:
+                                        sr_s = res_s["rich"]
+                                        if rk not in sr_s:
+                                            continue
+                                        if rk == "peak_cand" and anchor_pb_arr is not None:
+                                            pb_s = sr_s.get("peak_bag")
+                                            if pb_s is None:
+                                                continue
+                                            pb_s_arr = np.asarray(pb_s)
+                                            if pb_s_arr.shape != anchor_pb_arr.shape or not np.allclose(
+                                                pb_s_arr, anchor_pb_arr, atol=1e-4, equal_nan=True
+                                            ):
+                                                continue
+                                        as_r = np.asarray(sr_s[rk])
+                                        if as_r.shape == (len(loc_s), *arr_r.shape[1:]):
+                                            buf_r[loc_s] = as_r
                                     m_rich[rk] = buf_r
                                 else:
                                     m_rich[rk] = arr_r
