@@ -90,6 +90,10 @@ class C1ReplayConfig:
     mode: str = "bayes_odds"
     eps_cat: float = 0.25
     top_lib_hits: int = 10
+    log_odds_weight: float = 1.5
+    log_odds_bias: float = 0.0
+    log_odds_gap_scale: float = 1.5
+    log_odds_cap: float = 12.0
 
 
 @dataclass(frozen=True)
@@ -116,6 +120,14 @@ class OOFQuery:
     gen_ll_gen: np.ndarray | None
     gen_writer_logp: np.ndarray | None = None
     gen_writer_count: np.ndarray | None = None
+    gen_r_slate: np.ndarray | None = None
+    gen_r_bilat: np.ndarray | None = None
+    gen_explained: np.ndarray | None = None
+    gen_ll_obs: np.ndarray | None = None
+    cat_anchor_r_slate: float | None = None
+    cat_anchor_r_bilat: float | None = None
+    cat_anchor_explained: float | None = None
+    cat_anchor_ll_obs: float | None = None
     has_iso: bool = True
     cat_explained: np.ndarray | None = None
     cat_s1: np.ndarray | None = None
@@ -159,6 +171,9 @@ class PreparedQuery:
     max_rank: int
     c2c3_max_rank: int
     min_pi: float
+    comp_phys_term: float = 0.0
+    phys_vetoed: bool = False
+    phys_veto_protect_top_k: int = 0
     c1_hits: list[dict] | None = None
     c1_replay: C1ReplayConfig | None = None
 
@@ -270,6 +285,10 @@ def load_c1_replay_config(
     mode: str = "bayes_odds",
     eps_cat: float = 0.25,
     top_lib_hits: int = 10,
+    log_odds_weight: float = 1.5,
+    log_odds_bias: float = 0.0,
+    log_odds_gap_scale: float = 1.5,
+    log_odds_cap: float = 12.0,
 ) -> C1ReplayConfig | None:
     if path is None:
         return None
@@ -279,6 +298,10 @@ def load_c1_replay_config(
         mode=str(mode),
         eps_cat=float(eps_cat),
         top_lib_hits=int(top_lib_hits),
+        log_odds_weight=float(log_odds_weight),
+        log_odds_bias=float(log_odds_bias),
+        log_odds_gap_scale=float(log_odds_gap_scale),
+        log_odds_cap=float(log_odds_cap),
     )
 
 
@@ -311,6 +334,10 @@ def _replay_fuse_c1(
         top_lib_hits=replay.top_lib_hits,
         mode=replay.mode,
         eps_cat=replay.eps_cat,
+        log_odds_weight=replay.log_odds_weight,
+        log_odds_bias=replay.log_odds_bias,
+        log_odds_gap_scale=replay.log_odds_gap_scale,
+        log_odds_cap=replay.log_odds_cap,
     )
     return [k for k, _, _ in fused]
 
@@ -394,6 +421,10 @@ def load_oof_queries(
         cat_anchor_ll_gen = _opt_float(row.get("cat_anchor_ll_gen"))
         if cat_anchor_ll_gen is None:
             cat_anchor_ll_gen = _opt_float(row.get("cat_anchor_ll_gen_joint"))
+        cat_anchor_r_slate = _opt_float(row.get("cat_anchor_r_slate_joint"))
+        cat_anchor_r_bilat = _opt_float(row.get("cat_anchor_r_bilat_joint"))
+        cat_anchor_explained = _opt_float(row.get("cat_anchor_explained_joint"))
+        cat_anchor_ll_obs = _opt_float(row.get("cat_anchor_ll_obs_joint"))
         c1_prob = _safe_float(row.get("c1_prob"), 0.0)
 
         gen_cands_raw = _parse_seq(row.get("gen_cands"))
@@ -407,6 +438,10 @@ def load_oof_queries(
         g_lg_l: list[float] = []
         g_wlp_l: list[float] = []
         g_wc_l: list[float] = []
+        g_rs_l: list[float] = []
+        g_rb_l: list[float] = []
+        g_ex_l: list[float] = []
+        g_lo_l: list[float] = []
         g_iso_ok: list[bool] = []
 
         if gen_cands_raw and isinstance(gen_cands_raw[0], dict):
@@ -418,6 +453,14 @@ def load_oof_queries(
                     cat_anchor_ll_gen = _opt_float(gc.get("cat_anchor_ll_gen_joint"))
                     if cat_anchor_ll_gen is None:
                         cat_anchor_ll_gen = _opt_float(gc.get("cat_anchor_ll_gen"))
+                if cat_anchor_r_slate is None:
+                    cat_anchor_r_slate = _opt_float(gc.get("cat_anchor_r_slate_joint"))
+                if cat_anchor_r_bilat is None:
+                    cat_anchor_r_bilat = _opt_float(gc.get("cat_anchor_r_bilat_joint"))
+                if cat_anchor_explained is None:
+                    cat_anchor_explained = _opt_float(gc.get("cat_anchor_explained_joint"))
+                if cat_anchor_ll_obs is None:
+                    cat_anchor_ll_obs = _opt_float(gc.get("cat_anchor_ll_obs_joint"))
                 gk = str(gc.get("key") or "")
                 if not gk:
                     continue
@@ -434,7 +477,15 @@ def load_oof_queries(
                 g_lg_l.append(float("nan") if lg_v is None else lg_v)
                 wlp_v = _opt_float(gc.get("writer_logp"))
                 g_wlp_l.append(float("nan") if wlp_v is None else wlp_v)
-                g_wc_l.append(_safe_float(gc.get("writer_count"), 0.0))
+                g_wc_l.append(max(0.0, _safe_float(gc.get("writer_count"), 0.0)))
+                rs_v = _opt_float(gc.get("r_slate")) if isok else None
+                rb_v = _opt_float(gc.get("r_bilat")) if isok else None
+                ex_v = _opt_float(gc.get("explained")) if isok else None
+                lo_v = _opt_float(gc.get("ll_obs")) if isok else None
+                g_rs_l.append(float("nan") if rs_v is None else rs_v)
+                g_rb_l.append(float("nan") if rb_v is None else rb_v)
+                g_ex_l.append(float("nan") if ex_v is None else ex_v)
+                g_lo_l.append(float("nan") if lo_v is None else lo_v)
                 g_iso_ok.append(isok)
             row_gen_ll = _parse_seq(row.get("gen_ll_gen"))
             if row_gen_ll and not any(math.isfinite(v) for v in g_lg_l):
@@ -486,6 +537,10 @@ def load_oof_queries(
         gen_ll_gen = np.asarray(g_lg_l, dtype=np.float64) if any(math.isfinite(v) for v in g_lg_l) else None
         gen_writer_logp = np.asarray(g_wlp_l, dtype=np.float64) if any(math.isfinite(v) for v in g_wlp_l) else None
         gen_writer_count = np.asarray(g_wc_l, dtype=np.float64) if any(v > 0.0 for v in g_wc_l) else None
+        gen_r_slate = np.asarray(g_rs_l, dtype=np.float64) if any(math.isfinite(v) for v in g_rs_l) else None
+        gen_r_bilat = np.asarray(g_rb_l, dtype=np.float64) if any(math.isfinite(v) for v in g_rb_l) else None
+        gen_explained = np.asarray(g_ex_l, dtype=np.float64) if any(math.isfinite(v) for v in g_ex_l) else None
+        gen_ll_obs = np.asarray(g_lo_l, dtype=np.float64) if any(math.isfinite(v) for v in g_lo_l) else None
 
         queries.append(
             OOFQuery(
@@ -511,6 +566,14 @@ def load_oof_queries(
                 gen_ll_gen=gen_ll_gen,
                 gen_writer_logp=gen_writer_logp,
                 gen_writer_count=gen_writer_count,
+                gen_r_slate=gen_r_slate,
+                gen_r_bilat=gen_r_bilat,
+                gen_explained=gen_explained,
+                gen_ll_obs=gen_ll_obs,
+                cat_anchor_r_slate=cat_anchor_r_slate,
+                cat_anchor_r_bilat=cat_anchor_r_bilat,
+                cat_anchor_explained=cat_anchor_explained,
+                cat_anchor_ll_obs=cat_anchor_ll_obs,
                 has_iso=has_iso,
                 cat_explained=cat_explained,
                 cat_s1=cat_s1,
@@ -748,12 +811,93 @@ def prepare_query(
     )
 
     cat_exp, cat_bag, cat_an = _query_top1_extras(q)
-    has_explained = bool(q.has_iso and cat_exp is not None and math.isfinite(cat_exp))
-    cat_explained_val = float(np.clip(cat_exp, 0.0, 1.0)) if (has_explained and cat_exp is not None) else 0.0
+    ref_explained_v: float | None = None
+    if q.has_iso:
+        if q.cat_anchor_explained is not None and math.isfinite(float(q.cat_anchor_explained)):
+            ref_explained_v = float(q.cat_anchor_explained)
+        elif cat_exp is not None and math.isfinite(cat_exp):
+            ref_explained_v = float(cat_exp)
+    has_explained = bool(q.has_iso and ref_explained_v is not None)
+    cat_explained_val = float(np.clip(ref_explained_v, 0.0, 1.0)) if (has_explained and ref_explained_v is not None) else 0.0
+
+    comp_phys_term = 0.0
+    delta_explained_v: float | None = None
+    if q.has_iso and ref_explained_v is not None and q.gen_explained is not None:
+        if top_g < len(q.gen_explained) and math.isfinite(float(q.gen_explained[top_g])):
+            delta_explained_v = float(np.clip(float(q.gen_explained[top_g]) - ref_explained_v, -1.0, 1.0))
+            if base_params.w_delta_explained != 0.0:
+                comp_phys_term += float(base_params.w_delta_explained) * delta_explained_v
+    if (
+        q.has_iso
+        and base_params.w_delta_r_slate != 0.0
+        and q.gen_r_slate is not None
+        and q.cat_anchor_r_slate is not None
+        and top_g < len(q.gen_r_slate)
+        and math.isfinite(float(q.gen_r_slate[top_g]))
+        and math.isfinite(float(q.cat_anchor_r_slate))
+    ):
+        comp_phys_term += float(base_params.w_delta_r_slate) * float(
+            np.clip(float(q.gen_r_slate[top_g]) - float(q.cat_anchor_r_slate), -6.0, 6.0)
+        )
+    if (
+        q.has_iso
+        and base_params.w_delta_r_bilat != 0.0
+        and q.gen_r_bilat is not None
+        and q.cat_anchor_r_bilat is not None
+        and top_g < len(q.gen_r_bilat)
+        and math.isfinite(float(q.gen_r_bilat[top_g]))
+        and math.isfinite(float(q.cat_anchor_r_bilat))
+    ):
+        comp_phys_term += float(base_params.w_delta_r_bilat) * float(
+            np.clip(float(q.gen_r_bilat[top_g]) - float(q.cat_anchor_r_bilat), -6.0, 6.0)
+        )
+    if (
+        q.has_iso
+        and base_params.w_delta_ll_obs != 0.0
+        and q.gen_ll_obs is not None
+        and q.cat_anchor_ll_obs is not None
+        and top_g < len(q.gen_ll_obs)
+        and math.isfinite(float(q.gen_ll_obs[top_g]))
+        and math.isfinite(float(q.cat_anchor_ll_obs))
+    ):
+        comp_phys_term += float(base_params.w_delta_ll_obs) * float(
+            np.clip(float(q.gen_ll_obs[top_g]) - float(q.cat_anchor_ll_obs), -6.0, 6.0)
+        )
 
     gen_bag = float(q.gen_s1[top_g] + q.gen_cross[top_g])
     has_delta_bag = bool(cat_bag is not None and math.isfinite(cat_bag) and math.isfinite(gen_bag))
     delta_bag = float(np.clip(gen_bag - float(cat_bag), -12.0, 12.0)) if (has_delta_bag and cat_bag is not None) else 0.0
+
+    phys_vetoed = False
+    if q.has_iso:
+        if float(base_params.phys_veto_min_delta_iso) > -1e8 and delta_iso < float(base_params.phys_veto_min_delta_iso):
+            phys_vetoed = True
+        if (
+            float(base_params.phys_veto_min_delta_ll_gen) > -1e8
+            and has_delta_ll
+            and delta_ll_gen < float(base_params.phys_veto_min_delta_ll_gen)
+        ):
+            phys_vetoed = True
+        if (
+            float(base_params.phys_veto_min_delta_explained) > -1e8
+            and delta_explained_v is not None
+            and delta_explained_v < float(base_params.phys_veto_min_delta_explained)
+        ):
+            phys_vetoed = True
+        if (
+            float(base_params.phys_veto_max_cat_explained) <= 1.0
+            and ref_explained_v is not None
+            and ref_explained_v >= float(base_params.phys_veto_max_cat_explained)
+        ):
+            phys_vetoed = True
+    if (
+        float(base_params.phys_veto_min_delta_bag) > -1e8
+        and has_delta_bag
+        and delta_bag < float(base_params.phys_veto_min_delta_bag)
+    ):
+        phys_vetoed = True
+    if phys_vetoed and int(base_params.phys_veto_protect_top_k) <= 0:
+        return _inactive(cat_only_rr, gen_ks=gen_keys_ord)
 
     gen_an_v = float(q.gen_an[top_g])
     has_delta_an = bool(cat_an is not None and math.isfinite(cat_an) and math.isfinite(gen_an_v))
@@ -800,6 +944,9 @@ def prepare_query(
         max_rank=max_rank,
         c2c3_max_rank=c2c3_max_rank,
         min_pi=float(base_params.min_pi),
+        comp_phys_term=comp_phys_term,
+        phys_vetoed=phys_vetoed,
+        phys_veto_protect_top_k=int(base_params.phys_veto_protect_top_k),
         c1_hits=q.c1_hits if use_c1 else None,
         c1_replay=c1_replay if use_c1 else None,
     )
@@ -830,6 +977,7 @@ def _score_and_margin(pq: PreparedQuery, x: np.ndarray, is_c12: bool) -> tuple[f
         - w_cat_margin * pq.cat_margin_log
         - w_cat_prior * pq.cat_top1_prior_pos
         + pq.pms3_top1_term
+        + pq.comp_phys_term
     )
     if pq.has_ref_ll and w_cat_ll_deficit != 0.0:
         logit += w_cat_ll_deficit * pq.ll_deficit
@@ -863,6 +1011,22 @@ def _score_and_margin(pq: PreparedQuery, x: np.ndarray, is_c12: bool) -> tuple[f
     for k, p in zip(pq.gen_keys_ord, p_gen.tolist(), strict=True):
         comb[k] = comb.get(k, 0.0) + pi_c3 * p
     ranked = sorted(comb.items(), key=lambda kv: (-kv[1], kv[0]))
+    if pq.phys_vetoed and pq.phys_veto_protect_top_k > 0:
+        prot_k = min(pq.phys_veto_protect_top_k, len(pq.cat_keys_ord))
+        prot_keys = pq.cat_keys_ord[:prot_k]
+        prot_set = set(prot_keys)
+        prot_head = [(k, float(comb[k])) for k in prot_keys]
+        tail_items = [(k, float(p)) for k, p in ranked if k not in prot_set]
+        if prot_head and tail_items:
+            min_prot_p = min(p for _, p in prot_head)
+            max_tail_p = max(p for _, p in tail_items)
+            if min_prot_p > 0.0 and max_tail_p >= min_prot_p:
+                scale_t = (min_prot_p * 0.999) / max_tail_p
+                tail_items = [(k, p * scale_t) for k, p in tail_items]
+        ranked = prot_head + tail_items
+        tot_p = sum(p for _, p in ranked)
+        if tot_p > 0.0:
+            ranked = [(k, p / tot_p) for k, p in ranked]
 
     if pq.max_inject is None:
         c2c3_out = ranked[: pq.c2c3_max_rank]
@@ -1356,6 +1520,8 @@ def calibrate_c3_gate(
             q.gen_an,
             gen_pms3=q.gen_pms3,
             gen_prior=q.gen_prior,
+            gen_writer_logp=q.gen_writer_logp,
+            gen_writer_count=q.gen_writer_count,
             c1_prob=q.c1_prob,
             cat_top1_prior=q.cat_top1_prior,
             cat_anchor_iso_joint=q.cat_anchor_iso_joint,
@@ -1365,6 +1531,14 @@ def calibrate_c3_gate(
             cat_top1_explained=cat_exp,
             cat_top1_bag=cat_bag,
             cat_top1_an=cat_an,
+            gen_r_slate=q.gen_r_slate,
+            gen_r_bilat=q.gen_r_bilat,
+            gen_explained=q.gen_explained,
+            gen_ll_obs=q.gen_ll_obs,
+            cat_anchor_r_slate=q.cat_anchor_r_slate,
+            cat_anchor_r_bilat=q.cat_anchor_r_bilat,
+            cat_anchor_explained=q.cat_anchor_explained,
+            cat_anchor_ll_obs=q.cat_anchor_ll_obs,
             has_iso=q.has_iso,
             max_inject=max_inject,
             max_rank=c2c3_max_rank,
@@ -1421,21 +1595,122 @@ def write_c3_gate_json(params: c3_gate.BayesianInterleaveParams, out_path: Path 
     return p
 
 
+def fit_trigger_gate_from_oof(
+    paths: Sequence[Path | str],
+    *,
+    target_recall: float = 0.95,
+    C: float = 0.3,
+    n_splits: int = 5,
+) -> tuple[c3_gate.C3TriggerGate, dict[str, float]]:
+    frames = [pl.read_parquet(Path(p)) for p in paths]
+    if not frames:
+        raise ValueError("at least one input parquet is required")
+    df = pl.concat(frames, how="diagonal_relaxed") if len(frames) > 1 else frames[0]
+    cols = set(df.columns)
+    feats_list: list[list[float]] = []
+    y_list: list[int] = []
+    cl_list: list[str] = []
+    for row in df.iter_rows(named=True):
+        s_raw = str(row.get("stratum") or "").strip().lower()
+        is_c3 = int(s_raw.startswith("c3") or s_raw.startswith("abs"))
+        cl_raw = row.get("cluster") if "cluster" in cols else row.get("cluster_id")
+        cl_s = str(cl_raw) if (cl_raw is not None and str(cl_raw)) else str(row.get("molecule_id") or "")
+        cat_keys = _parse_seq(row.get("cat_keys"))
+        cat_scores = [_safe_float(v, float("nan")) for v in _parse_seq(row.get("cat_scores"))]
+        top_idx = 0
+        if cat_scores:
+            ord_s = sorted(
+                range(len(cat_scores)),
+                key=lambda k: -(cat_scores[k] if math.isfinite(cat_scores[k]) else -1e30),
+            )
+            top_idx = ord_s[0]
+            margin_v = (
+                float(cat_scores[ord_s[0]] - cat_scores[ord_s[1]])
+                if (len(ord_s) >= 2 and math.isfinite(cat_scores[ord_s[0]]) and math.isfinite(cat_scores[ord_s[1]]))
+                else float("nan")
+            )
+        else:
+            margin_v = float("nan")
+
+        def _top_arr(col_name: str) -> float:
+            if col_name not in cols:
+                return float("nan")
+            seq = _parse_seq(row.get(col_name))
+            if top_idx < len(seq):
+                got = _opt_float(seq[top_idx])
+                return float("nan") if got is None else got
+            return float("nan")
+
+        ll_gen_v = _opt_float(row.get("cat_top1_ll_gen"))
+        if ll_gen_v is None:
+            ll_gen_v = _top_arr("cat_iso_ll_gen")
+        prior_v = _opt_float(row.get("cat_top1_prior"))
+        if prior_v is None:
+            prior_v = _top_arr("cat_prior")
+        feats_list.append(
+            [
+                _safe_float(row.get("c1_prob"), float("nan")),
+                float("nan") if ll_gen_v is None else float(ll_gen_v),
+                _top_arr("cat_iso_ll_miss"),
+                float("nan") if prior_v is None else float(prior_v),
+                _top_arr("cat_s1"),
+                _top_arr("cat_cross"),
+                _top_arr("cat_iso_explained"),
+                _top_arr("cat_iso_bilat"),
+                _top_arr("cat_iso_slate"),
+                margin_v,
+                math.log1p(len(cat_keys)),
+            ]
+        )
+        y_list.append(is_c3)
+        cl_list.append(cl_s)
+    return c3_gate.fit_c3_trigger_gate(
+        np.asarray(feats_list, dtype=np.float64),
+        np.asarray(y_list, dtype=np.int64),
+        np.asarray(cl_list),
+        target_recall=float(target_recall),
+        C=float(C),
+        n_splits=int(n_splits),
+    )
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", type=Path, action="append", required=True)
     ap.add_argument("--gen-cands", type=Path, default=None)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--out-trigger-gate", type=Path, default=None)
+    ap.add_argument("--trigger-target-recall", type=float, default=0.95)
     ap.add_argument("--report-out", type=Path, default=None)
     ap.add_argument("--base-params", type=Path, default=None)
     ap.add_argument("--c1-gate", type=Path, default=None)
-    ap.add_argument("--c1-mode", choices=("mixture", "bayes_odds", "bayes_product"), default="bayes_odds")
+    ap.add_argument(
+        "--c1-mode",
+        choices=("mixture", "bayes_odds", "bayes_product", "bayes_log_odds"),
+        default="bayes_odds",
+    )
     ap.add_argument("--c1-eps-cat", type=float, default=0.25)
     ap.add_argument("--c1-top-lib", type=int, default=10)
+    ap.add_argument("--c1-log-odds-weight", type=float, default=1.5)
+    ap.add_argument("--c1-log-odds-bias", type=float, default=0.0)
+    ap.add_argument("--c1-log-odds-gap-scale", type=float, default=1.5)
+    ap.add_argument("--c1-log-odds-cap", type=float, default=12.0)
     ap.add_argument("--w-bag", type=float, default=0.25)
     ap.add_argument("--w-cross", type=float, default=1.0)
     ap.add_argument("--w-iso", type=float, default=1.0)
     ap.add_argument("--w-an", type=float, default=6.0)
+    ap.add_argument("--w-an-rank-cap", type=float, default=0.0)
+    ap.add_argument("--c1-veto", type=float, default=None)
+    ap.add_argument("--w-delta-r-slate", type=float, default=None)
+    ap.add_argument("--w-delta-r-bilat", type=float, default=None)
+    ap.add_argument("--w-delta-explained", type=float, default=None)
+    ap.add_argument("--w-delta-ll-obs", type=float, default=None)
+    ap.add_argument("--phys-veto-min-delta-iso", type=float, default=None)
+    ap.add_argument("--phys-veto-min-delta-ll-gen", type=float, default=None)
+    ap.add_argument("--phys-veto-min-delta-bag", type=float, default=None)
+    ap.add_argument("--phys-veto-min-delta-explained", type=float, default=None)
+    ap.add_argument("--phys-veto-max-cat-explained", type=float, default=None)
+    ap.add_argument("--phys-veto-protect-top-k", type=int, default=None)
     ap.add_argument("--neural-temp", type=float, default=None)
     ap.add_argument("--ll-gen-ref", type=float, default=None)
     ap.add_argument("--softmax-topk", type=int, default=25)
@@ -1470,6 +1745,26 @@ def main(argv: Sequence[str] | None = None) -> dict[str, object]:
         )
     if args.ll_gen_ref is not None:
         base_params = replace(base_params, ll_gen_ref=float(args.ll_gen_ref))
+    if args.c1_veto is not None:
+        base_params = replace(base_params, c1_veto=float(args.c1_veto))
+    if float(args.w_an_rank_cap) > 0.0:
+        base_params = replace(base_params, w_an_rank_cap=float(args.w_an_rank_cap))
+    for arg_k, field_k in (
+        ("w_delta_r_slate", "w_delta_r_slate"),
+        ("w_delta_r_bilat", "w_delta_r_bilat"),
+        ("w_delta_explained", "w_delta_explained"),
+        ("w_delta_ll_obs", "w_delta_ll_obs"),
+        ("phys_veto_min_delta_iso", "phys_veto_min_delta_iso"),
+        ("phys_veto_min_delta_ll_gen", "phys_veto_min_delta_ll_gen"),
+        ("phys_veto_min_delta_bag", "phys_veto_min_delta_bag"),
+        ("phys_veto_min_delta_explained", "phys_veto_min_delta_explained"),
+        ("phys_veto_max_cat_explained", "phys_veto_max_cat_explained"),
+    ):
+        val = getattr(args, arg_k, None)
+        if val is not None:
+            base_params = replace(base_params, **{field_k: float(val)})
+    if args.phys_veto_protect_top_k is not None:
+        base_params = replace(base_params, phys_veto_protect_top_k=int(args.phys_veto_protect_top_k))
     base_params = replace(base_params, softmax_topk=int(args.softmax_topk))
 
     c1_replay = load_c1_replay_config(
@@ -1477,6 +1772,10 @@ def main(argv: Sequence[str] | None = None) -> dict[str, object]:
         mode=str(args.c1_mode),
         eps_cat=float(args.c1_eps_cat),
         top_lib_hits=int(args.c1_top_lib),
+        log_odds_weight=float(args.c1_log_odds_weight),
+        log_odds_bias=float(args.c1_log_odds_bias),
+        log_odds_gap_scale=float(args.c1_log_odds_gap_scale),
+        log_odds_cap=float(args.c1_log_odds_cap),
     )
 
     queries = load_oof_queries(args.input, gen_cands_path=args.gen_cands)
@@ -1492,6 +1791,14 @@ def main(argv: Sequence[str] | None = None) -> dict[str, object]:
         c1_replay=c1_replay,
     )
     write_c3_gate_json(final_params, args.out)
+    if args.out_trigger_gate is not None:
+        trig_gate, trig_metrics = fit_trigger_gate_from_oof(
+            args.input,
+            target_recall=float(args.trigger_target_recall),
+            n_splits=int(args.n_folds),
+        )
+        c3_gate.save_c3_trigger_gate(trig_gate, args.out_trigger_gate)
+        report["trigger_gate"] = trig_metrics
     if args.report_out is not None:
         args.report_out.parent.mkdir(parents=True, exist_ok=True)
         args.report_out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
