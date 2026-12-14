@@ -537,6 +537,232 @@ def test_bag_score_queries_ensemble_equivalence_and_staging(tmp_path: Path, monk
         bag_serve.score_queries_ensemble([m0, m_bad], mols, spectra, cat, scans, mass, dev, ppm=15.0)
 
 
+def test_smiles_score_single_parse_parity_and_ensemble_u_precomputed(monkeypatch) -> None:
+    from casmi.core.graph_records import encode as encode_graph_ref
+    from casmi.models.inverse.fingerprint import fingerprint as fp_ref
+
+    test_smis = [
+        "CCO",
+        "c1ccccc1",
+        "CC(=O)Oc1ccccc1C(=O)O",
+        "O=c1cc(-c2ccccc2)oc2cc(OC3OCC(O)C(O)C3O)c(O)c(O)c12",
+        "[NH4+]",
+        "C[C@H](O)C(=O)O",
+        "B(O)(O)c1ccccc1",
+        "C[Se]C",
+        "C" * 130,
+        "",
+        "invalid_smiles_xyz",
+    ]
+    parse_calls: list[str] = []
+    orig_parse = bag_smi_score.Chem.MolFromSmiles
+
+    def _spy_parse(s, *args, **kwargs):
+        parse_calls.append(str(s))
+        return orig_parse(s, *args, **kwargs)
+
+    monkeypatch.setattr(bag_smi_score.Chem, "MolFromSmiles", _spy_parse)
+    morgan, fp_off, fp_idx, fp_val, g_off, g_data, forms, masses, valid = bag_smi_score._encode_chunk(
+        test_smis, need_graphs=True
+    )
+    monkeypatch.setattr(bag_smi_score.Chem, "MolFromSmiles", orig_parse)
+    assert len(parse_calls) == sum(1 for s in test_smis if s)
+
+    for i, smi in enumerate(test_smis):
+        mol = orig_parse(smi) if smi else None
+        if mol is None or mol.GetNumAtoms() == 0:
+            assert not valid[i]
+            assert fp_off[i + 1] == fp_off[i]
+            assert g_off[i + 1] == g_off[i]
+            continue
+        ref_fi, ref_fv = fp_ref(smi)
+        ref_g = np.asarray(encode_graph_ref(smi), dtype=np.uint8)
+        np.testing.assert_array_equal(fp_idx[fp_off[i] : fp_off[i + 1]], ref_fi)
+        np.testing.assert_array_equal(fp_val[fp_off[i] : fp_off[i + 1]], ref_fv)
+        np.testing.assert_array_equal(g_data[g_off[i] : g_off[i + 1]], ref_g)
+
+    adduct_names = ["[M+H]+", "[M-H]-"]
+    m0, _ = _make_tiny_bag_model(13, adduct_names)
+    m1, _ = _make_tiny_bag_model(37, adduct_names)
+    m_c4 = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCCO")))
+    m_c3 = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCO")))
+    df = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q0",
+                "precursor_mz": m_c4 + PROTON,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [29.01, 41.04, 57.07, 73.06],
+                "ms2_normalized_intensities": [0.3, 0.5, 0.9, 1.0],
+                "collision_energy_ev": 20.0,
+            },
+            {
+                "molecule_id": "Q1",
+                "precursor_mz": m_c3 + PROTON,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [29.01, 31.02, 43.02, 59.05],
+                "ms2_normalized_intensities": [0.2, 0.6, 0.8, 1.0],
+                "collision_energy_ev": 20.0,
+            },
+        ]
+    )
+    spectra, _ = _pack_bag_scans(df, adduct_names, max_peaks=96, above_precursor_da=2.5)
+    scans = np.array([[0, -1, -1, -1, -1, -1, -1], [1, -1, -1, -1, -1, -1, -1]], dtype=np.int32)
+    mass = np.array([m_c4, m_c3], dtype=np.float64)
+    dev = torch.device("cpu")
+    smi_batches = [["CCCCO", "CCC(C)O", "CC(C)CO"], ["CCCO", "CC(C)O"]]
+
+    ref_s1, ref_x = bag_smi_score.score_smiles_candidates_ensemble(
+        [m0, m1], spectra, scans, mass, smi_batches, dev, workers=1, score_cross=True, stage_gpu=False
+    )
+    dummy_mem = bag_smi_score.InMemoryMolecules.from_smiles(["CCO"], workers=1, need_graphs=False)
+    u_pre: list[dict[str, torch.Tensor | np.ndarray]] = []
+    for idx_m, bm in enumerate([m0, m1]):
+        eng = bag_serve.ServeEngine(bm, dummy_mem, spectra, dev, eval_units=4, eval_rows=4)
+        try:
+            u_m = eng.encode_units(scans, mass)
+        finally:
+            eng.pool.shutdown(wait=True)
+        if idx_m == 1:
+            u_m = {k: (v.cpu().numpy() if torch.is_tensor(v) else v) for k, v in u_m.items()}
+        u_pre.append(u_m)
+
+    encode_calls = 0
+    orig_enc_u = bag_serve.ServeEngine.encode_units
+
+    def _spy_enc_u(self, *args, **kwargs):
+        nonlocal encode_calls
+        encode_calls += 1
+        return orig_enc_u(self, *args, **kwargs)
+
+    monkeypatch.setattr(bag_serve.ServeEngine, "encode_units", _spy_enc_u)
+    pre_s1, pre_x = bag_smi_score.score_smiles_candidates_ensemble(
+        [m0, m1],
+        spectra,
+        scans,
+        mass,
+        smi_batches,
+        dev,
+        workers=1,
+        score_cross=True,
+        stage_gpu=False,
+        u_precomputed=u_pre,
+    )
+    assert encode_calls == 0
+    for q_i in range(2):
+        np.testing.assert_array_equal(pre_s1[q_i], ref_s1[q_i])
+        np.testing.assert_array_equal(pre_x[q_i], ref_x[q_i])
+
+    with pytest.raises(ValueError, match="u_precomputed length"):
+        bag_smi_score.score_smiles_candidates_ensemble(
+            [m0, m1], spectra, scans, mass, smi_batches, dev, workers=1, u_precomputed=[u_pre[0]]
+        )
+
+
+def test_bag_score_queries_ensemble_inverts_cross_staging_across_chunks(tmp_path: Path, monkeypatch) -> None:
+    adduct_names = ["[M+H]+", "[M-H]-"]
+    smis = [
+        "CCCCO",
+        "CCC(C)O",
+        "CC(C)CO",
+        "CC(C)(C)O",
+        "CCOCC",
+        "CCCOC",
+        "CC(C)OC",
+        "CCCO",
+        "CC(C)O",
+        "CCOC",
+    ]
+    static = tmp_path / "static_bag_chunk_inv"
+    store_dir, cat_dir = _build_full_bag_static(static, smis)
+    cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=store_dir / "fp.npy")
+    mols = bag_serve.ShardMolecules(cat, store_dir / "db_row.npy", static / "inverse_shards")
+
+    m0, _ = _make_tiny_bag_model(17, adduct_names)
+    m1, _ = _make_tiny_bag_model(41, adduct_names)
+    m_c4 = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCCO")))
+    m_c3 = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCO")))
+    rows_df = []
+    for q_i in range(6):
+        bmass = m_c4 if q_i % 2 == 0 else m_c3
+        rows_df.append(
+            {
+                "molecule_id": f"Q{q_i}",
+                "precursor_mz": bmass + PROTON,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [29.01, 41.04, 57.07, 73.06],
+                "ms2_normalized_intensities": [0.3, 0.5, 0.9, 1.0],
+                "collision_energy_ev": 20.0,
+            }
+        )
+    df = pl.DataFrame(rows_df)
+    spectra, _ = _pack_bag_scans(df, adduct_names, max_peaks=96, above_precursor_da=2.5)
+    scans = np.full((6, 7), -1, dtype=np.int32)
+    scans[:, 0] = np.arange(6, dtype=np.int32)
+    mass = np.array([m_c4 if q_i % 2 == 0 else m_c3 for q_i in range(6)], dtype=np.float64)
+    dev = torch.device("cpu")
+
+    eng0 = bag_serve.ServeEngine(m0, mols, spectra, dev)
+    eng1 = bag_serve.ServeEngine(m1, mols, spectra, dev)
+    try:
+        r0, s1_0, x_0, _ = bag_serve.score_queries(eng0, cat, scans, mass, ppm=15.0, topk=32)
+        r1, s1_1, x_1, _ = bag_serve.score_queries(eng1, cat, scans, mass, ppm=15.0, topk=32)
+    finally:
+        eng0.pool.shutdown(wait=True)
+        eng1.pool.shutdown(wait=True)
+
+    monkeypatch.setattr(bag_serve, "CROSS_UNITS", 1)
+    stage_enters: list[int] = []
+    active_models: set[int] = set()
+    max_concurrent = 0
+    orig_stage = bag_serve._staged_bag_model
+
+    @contextlib.contextmanager
+    def _spy_stage(model, d, flag):
+        nonlocal max_concurrent
+        mid_obj = id(model)
+        active_models.add(mid_obj)
+        max_concurrent = max(max_concurrent, len(active_models))
+        stage_enters.append(mid_obj)
+        try:
+            with orig_stage(model, d, flag):
+                yield
+        finally:
+            active_models.discard(mid_obj)
+
+    pack_calls = 0
+    orig_pack = bag_serve.ServeEngine._pack_cross_items
+
+    def _spy_pack(self, sc, ms, cands):
+        nonlocal pack_calls
+        pack_calls += 1
+        return orig_pack(self, sc, ms, cands)
+
+    monkeypatch.setattr(bag_serve, "_staged_bag_model", _spy_stage)
+    monkeypatch.setattr(bag_serve.ServeEngine, "_pack_cross_items", _spy_pack)
+
+    re, s1_e, x_e, _ = bag_serve.score_queries_ensemble(
+        [m0, m1], mols, spectra, cat, scans, mass, dev, ppm=15.0, topk=32, stage_gpu=True
+    )
+    assert max_concurrent == 1
+    assert pack_calls == 2
+    assert len(stage_enters) == 4
+    assert stage_enters == [id(m0), id(m1), id(m0), id(m1)]
+    for q_i in range(6):
+        map0_s1 = dict(zip(r0[q_i].tolist(), s1_0[q_i].tolist(), strict=True))
+        map1_s1 = dict(zip(r1[q_i].tolist(), s1_1[q_i].tolist(), strict=True))
+        map0_x = dict(zip(r0[q_i].tolist(), x_0[q_i].tolist(), strict=True))
+        map1_x = dict(zip(r1[q_i].tolist(), x_1[q_i].tolist(), strict=True))
+        exp_s1 = np.array([0.5 * (map0_s1[r] + map1_s1[r]) for r in re[q_i].tolist()], dtype=np.float64)
+        exp_x = np.array([0.5 * (map0_x[r] + map1_x[r]) for r in re[q_i].tolist()], dtype=np.float64)
+        np.testing.assert_allclose(s1_e[q_i], exp_s1, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(x_e[q_i], exp_x, rtol=1e-5, atol=1e-5)
+    mols.close()
+
+
 @pytest.mark.filterwarnings(r"ignore:index_reduce\(\) is in beta:UserWarning")
 def test_isophys_ensemble_packs_once_and_matches_exact_mean(monkeypatch) -> None:
     iso0, _ = _make_tiny_isophys_model(31)

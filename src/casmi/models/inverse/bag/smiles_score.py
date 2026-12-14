@@ -11,8 +11,9 @@ from rdkit import Chem
 from rdkit.Chem import Descriptors, rdFingerprintGenerator, rdMolDescriptors
 
 from casmi.core.chem import formula_vector, parse_formula
-from casmi.core.graph_records import MAX_ATOMS, encode
-from casmi.models.inverse.fingerprint import fingerprint
+from casmi.core.graph_records import MAX_ATOMS, record_from_drawn
+from casmi.core.structure.graph import drawn_graph
+from casmi.models.inverse.fingerprint import fingerprint_mol
 
 from .model import BagModel
 from .molecules import _gather_csr
@@ -45,14 +46,14 @@ def _encode_chunk(smiles_list: list[str], *, need_graphs: bool = True) -> tuple:
             g_parts.append(empty_u8)
             continue
         morgan[i] = np.packbits(gen.GetFingerprintAsNumPy(mol).astype(np.uint8)).view(np.uint64)
-        fi, fv = fingerprint(smi)
+        fi, fv = fingerprint_mol(mol)
         fi_a = np.asarray(fi, dtype=np.uint16)
         fv_a = np.asarray(fv, dtype=np.uint8)
         fp_idx_parts.append(fi_a)
         fp_val_parts.append(fv_a)
         fp_lens[i] = len(fi_a)
         if need_graphs:
-            g_rec = np.asarray(encode(smi), dtype=np.uint8)
+            g_rec = np.asarray(record_from_drawn(*drawn_graph(mol)), dtype=np.uint8)
             g_parts.append(g_rec)
             g_lens[i] = len(g_rec)
             has_g = (len(g_rec) > 0) and (int(g_rec[0]) > 0)
@@ -152,6 +153,23 @@ class InMemoryMolecules:
         return self._masses[np.asarray(ids, np.int64)]
 
 
+def _prepare_u_precomputed(
+    u_precomputed: dict[str, torch.Tensor | np.ndarray] | None,
+    dev: torch.device,
+) -> dict[str, torch.Tensor] | None:
+    if u_precomputed is None:
+        return None
+    out: dict[str, torch.Tensor] = {}
+    for k, v in u_precomputed.items():
+        if torch.is_tensor(v):
+            out[k] = v if v.device == dev else v.to(dev)
+        elif isinstance(v, np.ndarray):
+            out[k] = torch.from_numpy(v).to(dev)
+        else:
+            out[k] = v
+    return out
+
+
 @torch.no_grad()
 def _score_smiles_with_mem(
     model: BagModel,
@@ -164,7 +182,7 @@ def _score_smiles_with_mem(
     dev: torch.device,
     *,
     score_cross: bool = True,
-    u_precomputed: dict[str, torch.Tensor] | None = None,
+    u_precomputed: dict[str, torch.Tensor | np.ndarray] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     n_bags = len(bag_ids)
     eu = min(256, max(n_bags, 1))
@@ -197,7 +215,7 @@ def _score_smiles_with_mem(
                 emb_r[v_idx_t] = emb_v
             else:
                 emb_r = None
-        u = engine.encode_units(scans, mass) if u_precomputed is None else u_precomputed
+        u = engine.encode_units(scans, mass) if u_precomputed is None else _prepare_u_precomputed(u_precomputed, dev)
 
         uniq_f, f_of_np = np.unique(mem._forms, axis=0, return_inverse=True)
         f_of = torch.from_numpy(f_of_np.ravel()).to(dev)
@@ -292,7 +310,7 @@ def score_smiles_candidates(
     *,
     workers: int = 4,
     score_cross: bool = True,
-    u_precomputed: dict[str, torch.Tensor] | None = None,
+    u_precomputed: dict[str, torch.Tensor | np.ndarray] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     n_bags = len(smiles_per_bag)
     uniq_smis: list[str] = []
@@ -340,10 +358,16 @@ def score_smiles_candidates_ensemble(
     workers: int = 4,
     score_cross: bool = True,
     stage_gpu: bool = False,
+    u_precomputed: Sequence[dict[str, torch.Tensor | np.ndarray] | None] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     model_list = list(models)
     if not model_list:
         raise ValueError("models must be non-empty")
+    u_list: list[dict[str, torch.Tensor | np.ndarray] | None] | None = None
+    if u_precomputed is not None:
+        u_list = list(u_precomputed)
+        if len(u_list) != len(model_list):
+            raise ValueError(f"u_precomputed length {len(u_list)} != models length {len(model_list)}")
     if len(model_list) == 1:
         with _staged_bag_model(model_list[0], dev, stage_gpu):
             return score_smiles_candidates(
@@ -355,6 +379,7 @@ def score_smiles_candidates_ensemble(
                 dev,
                 workers=workers,
                 score_cross=score_cross,
+                u_precomputed=u_list[0] if u_list is not None else None,
             )
 
     n_bags = len(smiles_per_bag)
@@ -384,7 +409,7 @@ def score_smiles_candidates_ensemble(
     x_cnt = [np.zeros(len(ids), dtype=np.int64) for ids in bag_ids]
     any_cross = bool(score_cross and any(m.cross is not None for m in model_list))
 
-    for m in model_list:
+    for m_i, m in enumerate(model_list):
         has_x = bool(score_cross and m.cross is not None)
         with _staged_bag_model(m, dev, stage_gpu):
             s1_m, x_m = _score_smiles_with_mem(
@@ -397,6 +422,7 @@ def score_smiles_candidates_ensemble(
                 mass,
                 dev,
                 score_cross=has_x,
+                u_precomputed=u_list[m_i] if u_list is not None else None,
             )
         for i in range(n_bags):
             if len(bag_ids[i]) == 0:

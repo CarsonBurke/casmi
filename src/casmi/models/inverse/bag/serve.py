@@ -1218,15 +1218,15 @@ def score_queries_ensemble(
             mass_np = mols.mass(enc_rows)
             uniq_f, f_of_np = np.unique(form_np, axis=0, return_inverse=True)
 
-            span_inside_np: list[np.ndarray] = []
-            span_s1_sum: list[np.ndarray] = []
+            span_inside_t: list[torch.Tensor] = []
+            span_s1_sum: list[torch.Tensor] = []
             for a, z, i0, i1 in spans:
                 rpos = enc[a:z]
                 ins = ((rpos[None, None] >= lo[i0:i1, :, None]) & (rpos[None, None] < hi[i0:i1, :, None])).any(1)
-                span_inside_np.append(ins)
-                span_s1_sum.append(np.zeros(int(np.count_nonzero(ins)), dtype=np.float64))
+                span_inside_t.append(torch.from_numpy(ins).to(dev))
+                span_s1_sum.append(torch.zeros(int(np.count_nonzero(ins)), dtype=torch.float32, device=dev))
 
-            words_cpu_cache: dict[bool, np.ndarray] = {}
+            words_dev_cache: dict[bool, torch.Tensor] = {}
             f_of = torch.from_numpy(f_of_np.ravel()).to(dev)
             row_mass = torch.from_numpy(mass_np).to(dev)
             mass_t = torch.from_numpy(b_mass).to(dev)
@@ -1237,12 +1237,10 @@ def score_queries_ensemble(
                 with _staged_bag_model(m, dev, stage_gpu):
                     if not m.cfg.use_ret:
                         cb = bool(getattr(m.cfg, "count_bits", False))
-                        w_cpu = words_cpu_cache.get(cb)
-                        if w_cpu is None:
+                        words_r = words_dev_cache.get(cb)
+                        if words_r is None:
                             _, words_r = eng.embed_rows(enc_rows)
-                            words_cpu_cache[cb] = words_r.cpu().numpy()
-                        else:
-                            words_r = torch.from_numpy(w_cpu).to(dev)
+                            words_dev_cache[cb] = words_r
                         emb_r = None
                     else:
                         emb_r, words_r = eng.embed_rows(enc_rows)
@@ -1254,7 +1252,7 @@ def score_queries_ensemble(
                         else None
                     )
                     for sp_i, (a, z, i0, i1) in enumerate(spans):
-                        if len(span_s1_sum[sp_i]) == 0:
+                        if span_s1_sum[sp_i].numel() == 0:
                             continue
                         bags_sl = slice(i0, i1)
                         cols = torch.arange(a, z, device=dev)
@@ -1262,14 +1260,16 @@ def score_queries_ensemble(
                             m, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl,
                             amp_dtype=eff_amp, iso_ll=iso_ll,
                         )
-                        ins_t = torch.from_numpy(span_inside_np[sp_i]).to(dev)
-                        span_s1_sum[sp_i] += s[ins_t].float().cpu().numpy().astype(np.float64)
-                        del cols, s, ins_t
+                        span_s1_sum[sp_i].add_(s[span_inside_t[sp_i]].float())
+                        del cols, s
                     del emb_r, words_r, u, formula_ll, iso_ll
+            words_dev_cache.clear()
+            del f_of, row_mass, mass_t, uniq_f_t
 
             inv_k = 1.0 / float(n_models)
             for sp_i in range(len(span_s1_sum)):
-                span_s1_sum[sp_i] *= inv_k
+                if span_s1_sum[sp_i].numel() > 0:
+                    span_s1_sum[sp_i].mul_(inv_k)
 
             pr_scores_all = None
             if p_weight is not None:
@@ -1281,6 +1281,7 @@ def score_queries_ensemble(
                     pr_np[~st_m] = np.asarray(cat.prior[enc_rows[~st_m]], np.float32)
                 pr_t = torch.from_numpy(pr_np).to(dev)
                 pr_scores_all = ((pr_t - p_mean) / p_spread) @ p_weight
+                del pr_t
 
             neg = -torch.inf
             top_s = torch.full((B, topk), neg, device=dev)
@@ -1289,13 +1290,13 @@ def score_queries_ensemble(
             ptop_i = torch.full((B, topk), -1, dtype=torch.long, device=dev) if ptop_s is not None else None
 
             for sp_i, (a, z, i0, i1) in enumerate(spans):
-                if len(span_s1_sum[sp_i]) == 0:
+                if span_s1_sum[sp_i].numel() == 0:
                     continue
                 bags_sl = slice(i0, i1)
                 cols = torch.arange(a, z, device=dev)
-                ins_t = torch.from_numpy(span_inside_np[sp_i]).to(dev)
+                ins_t = span_inside_t[sp_i]
                 s = torch.full((i1 - i0, z - a), neg, device=dev, dtype=torch.float32)
-                s[ins_t] = torch.from_numpy(span_s1_sum[sp_i].astype(np.float32)).to(dev)
+                s[ins_t] = span_s1_sum[sp_i]
                 cidx = cols[None].expand(i1 - i0, -1)
                 if ptop_s is not None:
                     k_s, k = torch.cat([top_s[bags_sl], s], 1).topk(topk, dim=1)
@@ -1314,7 +1315,7 @@ def score_queries_ensemble(
                     k_s, k = torch.cat([top_s[bags_sl], sc], 1).topk(topk, dim=1)
                     top_i[bags_sl] = torch.cat([top_i[bags_sl], cidx], 1).gather(1, k)
                     top_s[bags_sl] = k_s
-                del cols, ins_t, s, cidx
+                del cols, s, cidx
 
             ti_np = top_i.cpu().numpy()
             tok_np = np.isfinite(top_s.cpu().numpy())
@@ -1324,35 +1325,61 @@ def score_queries_ensemble(
                 cand_pos = [np.unique(np.r_[ti_np[i][tok_np[i]], pti_np[i][ptok_np[i]]]).astype(np.int64) for i in range(B)]
             else:
                 cand_pos = [ti_np[i][tok_np[i]].astype(np.int64) for i in range(B)]
+            del top_s, top_i, ptop_s, ptop_i
 
             lens_c = [len(c) for c in cand_pos]
             total_c = sum(lens_c)
             if total_c == 0:
+                span_s1_sum.clear()
+                span_inside_t.clear()
+                del pr_scores_all
                 s1_list = [np.zeros(0, np.float64) for _ in range(B)]
                 x_list = [np.zeros(0, np.float64) for _ in range(B)]
                 pr_list = [np.zeros(0, np.float64) for _ in range(B)]
             else:
                 s1_list = [np.zeros(len(c), np.float64) for c in cand_pos]
                 for sp_i, (a, z, i0, i1) in enumerate(spans):
-                    if len(span_s1_sum[sp_i]) == 0:
+                    if span_s1_sum[sp_i].numel() == 0:
                         continue
                     need_bags = [i for i in range(i0, i1) if len(cand_pos[i]) > 0]
                     if not need_bags:
                         continue
-                    sub_s = np.full((i1 - i0, z - a), np.nan, dtype=np.float64)
-                    sub_s[span_inside_np[sp_i]] = span_s1_sum[sp_i]
+                    bag_sel: list[int] = []
+                    pos_sel: list[np.ndarray] = []
+                    row_idx_parts: list[np.ndarray] = []
+                    col_idx_parts: list[np.ndarray] = []
                     for i in need_bags:
                         cp = cand_pos[i]
                         m_sp = (cp >= a) & (cp < z)
                         if m_sp.any():
-                            s1_list[i][m_sp] = sub_s[i - i0, cp[m_sp] - a]
+                            p_local = np.flatnonzero(m_sp)
+                            bag_sel.append(i)
+                            pos_sel.append(p_local)
+                            row_idx_parts.append(np.full(len(p_local), i - i0, dtype=np.int64))
+                            col_idx_parts.append(cp[p_local] - a)
+                    if bag_sel:
+                        sub_s = torch.full((i1 - i0, z - a), float("nan"), device=dev, dtype=torch.float32)
+                        sub_s[span_inside_t[sp_i]] = span_s1_sum[sp_i]
+                        r_t = torch.from_numpy(np.concatenate(row_idx_parts)).to(dev)
+                        c_t = torch.from_numpy(np.concatenate(col_idx_parts)).to(dev)
+                        vals_np = sub_s[r_t, c_t].cpu().numpy().astype(np.float64)
+                        del sub_s, r_t, c_t
+                        off = 0
+                        for i, p_local in zip(bag_sel, pos_sel, strict=True):
+                            n_p = len(p_local)
+                            s1_list[i][p_local] = vals_np[off : off + n_p]
+                            off += n_p
+                span_s1_sum.clear()
+                span_inside_t.clear()
                 splits = np.cumsum(lens_c)[:-1]
                 if pr_scores_all is not None:
                     pc = torch.from_numpy(np.concatenate(cand_pos)).to(dev)
                     pr_flat = pr_scores_all[pc].cpu().numpy().astype(np.float64)
                     pr_list = np.split(pr_flat, splits)
+                    del pc
                 else:
                     pr_list = [np.zeros(len(c), np.float64) for c in cand_pos]
+                del pr_scores_all
 
                 non_empty = [i for i, c in enumerate(cand_pos) if len(c) > 0]
                 x_list = [np.zeros(len(c), np.float64) for c in cand_pos]
@@ -1363,18 +1390,21 @@ def score_queries_ensemble(
                     chunk_bags = 4 * CROSS_UNITS
                     for grp_models in cross_pack_groups.values():
                         packer = engines[grp_models[0][0]]
+                        packed_chunks: list[tuple[int, list[int], list]] = []
                         for ch_lo in range(0, len(non_empty), chunk_bags):
                             ch_hi = min(ch_lo + chunk_bags, len(non_empty))
                             ch_idx = ne_arr[ch_lo:ch_hi]
                             ch_cands = ne_cands[ch_lo:ch_hi]
                             ch_lens = [len(c) for c in ch_cands]
                             packed = packer._pack_cross_items(b_scans[ch_idx], b_mass[ch_idx], ch_cands)
-                            for _, cm in grp_models:
-                                with _staged_bag_model(cm, dev, stage_gpu):
+                            packed_chunks.append((ch_lo, ch_lens, packed))
+                        for _, cm in grp_models:
+                            with _staged_bag_model(cm, dev, stage_gpu):
+                                for ch_lo, ch_lens, packed in packed_chunks:
                                     xs_ch = packer.score_cross_packed(cm, packed, ch_lens, amp_dtype=eff_amp)
-                                for off_j, xv in enumerate(xs_ch):
-                                    x_accum[ch_lo + off_j] += xv
-                            del packed
+                                    for off_j, xv in enumerate(xs_ch):
+                                        x_accum[ch_lo + off_j] += xv
+                        del packed_chunks
                     inv_cm = 1.0 / float(n_cross_models)
                     for pos_j, bag_i in enumerate(non_empty):
                         x_list[bag_i] = x_accum[pos_j] * inv_cm
