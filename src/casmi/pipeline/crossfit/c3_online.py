@@ -16,9 +16,10 @@ import torch
 import torch.nn.functional as F
 from rdkit import Chem
 from rdkit.Chem import rdFingerprintGenerator, rdMolDescriptors
+from rdkit.Chem.MolStandardize import rdMolStandardize
 
 from casmi.core import isotopes
-from casmi.core.chem import ELEMENT_MASSES, MONOISOTOPIC, formula_vector, metric_key, parse_formula
+from casmi.core.chem import ELEMENT_MASSES, MONOISOTOPIC, formula_vector, parse_formula
 from casmi.core.runtime import deadline_exceeded, shard_workers
 from casmi.pipeline.crossfit import (
     analog_edits,
@@ -34,6 +35,10 @@ ONLINE_C3_SCHEMA = "casmi.c3_online.v1"
 RGROUP_VOCAB_FILENAMES: tuple[str, ...] = ("rgroup_vocab.parquet", "rgroup_vocab_f0clean_v2.parquet")
 PARTNER_BANK_FILENAMES: tuple[str, ...] = ("partner_bank.parquet", "couple_partner_bank_f0clean_v2.parquet")
 _M2_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+_FAST_TAUT = rdMolStandardize.TautomerEnumerator()
+_FAST_TAUT.SetMaxTautomers(64)
+_FAST_TAUT.SetMaxTransforms(64)
+_FAST_TAUT.SetReassignStereo(False)
 
 
 @lru_cache(maxsize=65536)
@@ -54,10 +59,16 @@ def _fast_ik14(smi: str) -> str:
 def _canon_metric_key(smi: str) -> str:
     if not smi:
         return ""
-    mk = metric_key(smi)
-    if isinstance(mk, bytes):
-        return mk.decode("utf-8")
-    return mk or _fast_ik14(smi) or smi
+    mol = Chem.MolFromSmiles(smi)
+    if mol is None:
+        return smi
+    Chem.RemoveStereochemistry(mol)
+    try:
+        can = _FAST_TAUT.Canonicalize(mol)
+        mk = str(Chem.MolToInchiKey(can))[:14]
+        return mk or _fast_ik14(smi) or smi
+    except (ValueError, RuntimeError):
+        return _fast_ik14(smi) or smi
 
 
 def _pack_m2_u64(smiles_list: list[str]) -> np.ndarray:
@@ -1046,9 +1057,7 @@ class OnlineC3Engine:
 
         by_key: dict[str, tuple[str, str, float, float | None, int]] = {}
         for gs, (route, psim, wlp, wc) in by_smi.items():
-            if not _fast_ik14(gs):
-                continue
-            ck = _canon_metric_key(gs)
+            ck = _fast_ik14(gs)
             if not ck:
                 continue
             prev = by_key.get(ck)
@@ -1323,8 +1332,8 @@ class OnlineC3Engine:
                 wc_sel: list[int] = []
                 for loc_j in ord_local.tolist():
                     orig_j = keep_idx[loc_j]
-                    ck = g_list[orig_j][0]
                     smi_j = g_list[orig_j][1]
+                    ck = _canon_metric_key(smi_j) or g_list[orig_j][0]
                     if not ck or ck in db_keys or ck in seen_ck:
                         continue
                     seen_ck.add(ck)

@@ -17,7 +17,7 @@ from rdkit import Chem, DataStructs, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
-from casmi.core.chem import metric_key, metric_keys, normalize_adduct_alias
+from casmi.core.chem import metric_keys, normalize_adduct_alias
 from casmi.core.metric import MAX_RANK
 from casmi.core.spectra import AdductVocab
 from casmi.models.inverse.bag.serve import _pack_test_spectra, load_bag_checkpoint
@@ -199,14 +199,9 @@ def _canon_key_cached(smi: str, cache: dict[str, str]) -> str:
     hit = cache.get(smi)
     if hit is not None:
         return hit
-    mk = metric_key(smi)
-    val = mk.decode("utf-8") if isinstance(mk, bytes) else str(mk or "")
-    if not val:
-        mol = Chem.MolFromSmiles(smi)
-        if mol is not None:
-            Chem.RemoveStereochemistry(mol)
-            with contextlib.suppress(ValueError, RuntimeError):
-                val = str(Chem.MolToInchiKey(mol))[:14]
+    val = c3_online._canon_metric_key(smi)
+    if val == smi and Chem.MolFromSmiles(smi) is None:
+        val = ""
     cache[smi] = val
     return val
 
