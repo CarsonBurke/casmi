@@ -245,6 +245,14 @@ def arm_config(arm: str, held: int) -> TrainConfig:
                        inbatch_weight=0.15, swapguard_weight=0.0, cross_only_weight=0.20,
                        detach_s1_in_joint=True, muon_parity_opt=True, adam_io=True, head_lr_mult=1.0,
                        save_epochs=(6, 7, 8))
+    if arm == "v7_1":
+        v7 = arm_config("v7", held)
+        return replace(
+            v7,
+            arm="v7_1",
+            recipe=replace(v7.recipe, window_ppm=15.0, ppm_jitter_heavy=0.15, unique_adduct_sample=True),
+            rows=46,
+        )
     if arm == "pretrain_v5":
         return replace(base,
                        model=replace(base.model, n_layers=10, pretrain=True, attn_dropout=0.0,
@@ -781,8 +789,8 @@ def main() -> None:
     init = None
     if a.init_pretrain:
         init = load_pretrain_init(a.init_pretrain, a.held)
-    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7"):
-        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7") else "pretrain", a.held)
+    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7", "v7_1"):
+        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7", "v7_1") else "pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
         print(json.dumps(pinfo), flush=True)

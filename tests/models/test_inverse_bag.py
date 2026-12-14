@@ -997,6 +997,8 @@ def test_v7_config_and_np1_75_balance():
     base_v7 = arm_config("v7", 0)
     assert base_v7.model.raw_iso_m2 and base_v7.model.cross_attn_gate and base_v7.model.count_bits
     assert sum(b[0] for b in base_v7.model.cross_buckets) == base_v7.units * base_v7.recipe.cross_cands
+    base_v7_1 = arm_config("v7_1", 0)
+    assert base_v7_1.recipe.window_ppm == 15.0 and base_v7_1.recipe.unique_adduct_sample and base_v7_1.rows == 46
     mcfg = replace(base_v7.model, d_model=32, n_layers=2, n_heads=4, graph_d=32, graph_layers=1, graph_heads=4,
                    cross_layers=2, cross_heads=4, cross_peaks=8, cross_buckets=((12, 8), (6, 12)),
                    bit_mlp_hidden=64, n_pool_queries=2, mol_hidden=64)

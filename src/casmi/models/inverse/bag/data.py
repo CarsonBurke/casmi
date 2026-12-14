@@ -375,6 +375,8 @@ class Recipe:
     raw_iso_m2: bool = False
     p_iso_drop: float = 0.0
     ppm_jitter_heavy: float = 0.0
+    window_ppm: float = WINDOW_PPM
+    unique_adduct_sample: bool = False
     count_bits: bool = False
     clean_scan_ppm: float = 0.0
     sort_by_glen: bool = False
@@ -460,7 +462,11 @@ class Sampler:
                 rows = all_r[rng.integers(len(all_r)) :][:1]
             elif draw < self.recipe.p_single_scan + self.recipe.p_single_adduct:
                 adds = self.spectra.adduct[all_r]
-                chosen = adds[rng.integers(len(adds))]
+                if self.recipe.unique_adduct_sample:
+                    u_adds = np.unique(adds)
+                    chosen = u_adds[rng.integers(len(u_adds))]
+                else:
+                    chosen = adds[rng.integers(len(adds))]
                 pool = all_r[adds == chosen]
                 rows = rng.permutation(pool)[: min(k, MAX_SCANS)]
             else:
@@ -471,7 +477,8 @@ class Sampler:
             mass = float(np.median(self.spectra.neutral[rows]))
         else:
             if self.recipe.ppm_jitter_heavy > 0.0 and rng.random() < self.recipe.ppm_jitter_heavy:
-                ppm_e = float(np.clip(rng.standard_t(3.0) * 3.0, -9.5, 9.5))
+                cap_ppm = max(self.recipe.window_ppm - 0.5, 1.0)
+                ppm_e = float(np.clip(rng.standard_t(3.0) * 3.5, -cap_ppm, cap_ppm))
             else:
                 ppm_e = float(f.ppm_pool[rng.integers(len(f.ppm_pool))])
             mass = float(f.true_mass[i] * (1 + ppm_e * 1e-6))
@@ -482,7 +489,8 @@ class Sampler:
         r, c, m = self.recipe, self.cat, self.mols
         assert len(ids_out) >= r.cands and len(logw_out) >= r.cands
         assert K == 0 or (6 <= K <= len(ids_out) and len(xlogw_out) >= K)
-        lo_m, hi_m = mass * (1 - WINDOW_PPM * 1e-6), mass * (1 + WINDOW_PPM * 1e-6)
+        w_ppm = r.window_ppm
+        lo_m, hi_m = mass * (1 - w_ppm * 1e-6), mass * (1 + w_ppm * 1e-6)
         g_lo = int(np.searchsorted(c.group_mass, lo_m, "left"))
         g_hi = int(np.searchsorted(c.group_mass, hi_m, "right"))
         s_lo, s_hi = int(c.group_off[g_lo]), int(c.group_off[g_hi])
@@ -598,7 +606,7 @@ class Sampler:
                 assert len(pick) <= sh.pairs
             self._local_batches += 1
             if (self._local_batches & 15) == 0:
-                self.mols.release_cache(evict=((step & 63) == 0 and step > 0))
+                self.mols.release_cache(evict=((step & 31) == 0 and step > 0))
             return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
         slots = slot_u * C + slot_c
         ok, graphs = fill_molecules(v, self.mols, flat, slots, count_bits=r.count_bits)
@@ -618,7 +626,7 @@ class Sampler:
             assert len(pick) <= sh.pairs
         self._local_batches += 1
         if (self._local_batches & 15) == 0:
-            self.mols.release_cache(evict=((step & 63) == 0 and step > 0))
+            self.mols.release_cache(evict=((step & 31) == 0 and step > 0))
         return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
 
 
