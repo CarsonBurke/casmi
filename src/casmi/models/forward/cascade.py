@@ -967,6 +967,8 @@ class FragmentCascadeBlock(nn.Module):
             self.geo_k = nn.Linear(GEO_FEAT_DIM, d // 2, bias=False)
             nn.init.zeros_(self.geo_q.weight)
             nn.init.zeros_(self.geo_k.weight)
+            if ssmax:
+                self.ssmax_alpha = nn.Parameter(torch.full((heads,), _SSMAX_INIT_ALPHA))
         elif not exact_dag:
             self.geo_q = nn.Linear(GEO_FEAT_DIM, d, bias=False)
             self.geo_k = nn.Linear(GEO_FEAT_DIM, d, bias=False)
@@ -1026,6 +1028,18 @@ class FragmentCascadeBlock(nn.Module):
             if self.qk_norm:
                 q_dag, k_dag = F.rms_norm(q_dag, (hd,)).to(v_dag.dtype), F.rms_norm(k_dag, (hd,)).to(v_dag.dtype)
                 q_glob, k_glob = F.rms_norm(q_glob, (hd,)).to(v_glob.dtype), F.rms_norm(k_glob, (hd,)).to(v_glob.dtype)
+            if self.ssmax and ctx.log_n_ratio is not None:
+                with torch.autocast(dev, enabled=False):
+                    s = F.softplus(self.ssmax_alpha.float()).clamp(max=2.5)
+                    q_scale = ctx.log_n_ratio[:, None].pow(s[None, :]).transpose(0, 1)[None, :, :, None]
+                    if H == 4:
+                        qs_dag, qs_glob = q_scale[:, :2], q_scale[:, 2:]
+                    else:
+                        qs_g = q_scale.view(1, H // 4, 4, N, 1)
+                        qs_dag = qs_g[:, :, :2].reshape(1, H // 2, N, 1)
+                        qs_glob = qs_g[:, :, 2:].reshape(1, H // 2, N, 1)
+                    q_dag = (q_dag.float() * qs_dag).to(v_dag.dtype)
+                    q_glob = (q_glob.float() * qs_glob).to(v_glob.dtype)
             m = ctx.mask
             a_dag = _flex_dag_2h(q_dag, k_dag, v_dag, ctx.run, ctx.lo, ctx.hi, ctx.dag_kv_num_blocks, ctx.dag_kv_indices)
             a_glob = _flex_fast(
@@ -1062,7 +1076,7 @@ class FragmentCascadeBlock(nn.Module):
                 del geo
             if self.qk_norm:
                 q, k = F.rms_norm(q, (hd,)).to(v.dtype), F.rms_norm(k, (hd,)).to(v.dtype)
-            if not self.exact_dag and self.ssmax and ctx.log_n_ratio is not None:
+            if (self.exact_dag is not True) and self.ssmax and ctx.log_n_ratio is not None:
                 with torch.autocast(dev, enabled=False):
                     s = F.softplus(self.ssmax_alpha.float()).clamp(max=2.5)
                     q_scale = ctx.log_n_ratio[:, None].pow(s[None, :]).transpose(0, 1)[None, :, :, None]

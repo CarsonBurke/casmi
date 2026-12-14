@@ -691,7 +691,7 @@ def _ln_gelu_out_cap_fwd_op(
     ow_c = out_w.contiguous()
     ob_c = out_b.contiguous()
     bi = max(16, triton.next_power_of_2(items))
-    block_r = 32 if (D <= 256 and use_bf16_out) else 16
+    block_r = 32 if (D <= 128 and use_bf16_out) else 16
     grid = (triton.cdiv(N, block_r),)
     wrap_triton(_ln_gelu_out_cap_fwd_kernel)[grid](
         y_c,
@@ -798,7 +798,7 @@ def _ln_gelu_out_cap_bwd_op(
     ln_b_c = ln_b.contiguous()
     ow_c = out_w.contiguous()
     bi = max(16, triton.next_power_of_2(items))
-    block_r = 32 if (D <= 256 and use_bf16_out) else 16
+    block_r = 32 if (D <= 128 and use_bf16_out) else 16
     G = min(_BWD_GRID_MAX, triton.cdiv(N, block_r))
     part_lnw = torch.empty((G, D), device=y.device, dtype=torch.float32)
     part_lnb = torch.empty((G, D), device=y.device, dtype=torch.float32)

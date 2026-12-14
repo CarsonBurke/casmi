@@ -694,6 +694,14 @@ def test_stitched_phase2_backward_matches_joint_backward():
     sw_w = tensors["i_weight"].float()
     sw_scale = torch.ones(shape.spectra, dtype=torch.float64)
     swap_ok = torch.tensor(1.0, dtype=torch.float32)
+    an_args = (
+        torch.zeros(2, dtype=torch.float64),
+        torch.full((2, 8), -1, dtype=torch.int32),
+        torch.zeros((2, 8), dtype=torch.float32),
+        torch.zeros((2, 8), dtype=torch.int64),
+        torch.zeros((2, 8), dtype=torch.int64),
+        torch.zeros((2, 8), dtype=torch.int16),
+    )
 
     enc_fn, real_fn, swap_fn = _build_phase2_stitched_steps(model, shape, t_cfg, 1, 2)
     model.zero_grad(set_to_none=True)
@@ -709,6 +717,7 @@ def test_stitched_phase2_backward_matches_joint_backward():
         sw_w,
         sw_scale,
         swap_ok,
+        an_args,
         do_swap_this=True,
         swap_mult=1.0,
         grad_accum=1,
@@ -719,11 +728,195 @@ def test_stitched_phase2_backward_matches_joint_backward():
 
     model.zero_grad(set_to_none=True)
     proj, fgb, ah, batch, matching = enc_fn(tensors)
-    l_r, _ = real_fn(proj, fgb, ah, batch, matching, tensors, cv)
-    l_s, _ = swap_fn(proj, fgb, ah, tensors, sw_bag, sw_pair, sw_w, sw_scale, swap_ok, cv)
+    l_r, _ = real_fn(proj, fgb, ah, batch, matching, tensors, cv, *an_args)
+    l_s, _ = swap_fn(proj, fgb, ah, tensors, sw_bag, sw_pair, sw_w, sw_scale, swap_ok, cv, *an_args)
     (l_r + l_s).backward()
     g_joint = {k: p.grad.detach().clone() for k, p in model.named_parameters() if p.grad is not None}
 
     assert set(g_stitched.keys()) == set(g_joint.keys())
     for k in g_joint:
         assert torch.allclose(g_stitched[k], g_joint[k], atol=1e-4, rtol=1e-4), (k, (g_stitched[k] - g_joint[k]).abs().max().item())
+
+
+def test_pre_denoise_abc_iso_preserves_fragments_under_artifact_flood():
+    from casmi.models.isophys.analog import denoise_peaks_abc_iso_np
+
+    pmz = 300.1234
+    ring_mz = np.linspace(pmz - 0.50, pmz - 0.10, 220, dtype=np.float64)
+    ring_it = np.full(220, 100.0, dtype=np.float32)
+    real_mz = np.array([121.028, 152.047, pmz, pmz + 1.00335], dtype=np.float64)
+    real_it = np.array([10.0, 8.0, 50.0, 12.0], dtype=np.float32)
+    mz = np.concatenate([ring_mz, real_mz])
+    it = np.concatenate([ring_it, real_it])
+    dmz, dit = denoise_peaks_abc_iso_np(mz, it, pmz, charge=1)
+    assert len(dmz) == 4
+    assert np.allclose(np.sort(dmz), np.sort(real_mz))
+
+
+def test_analog_alignment_regioisomer_and_swapguard_gate():
+    from casmi.models.isophys.analog import compute_analog_alignment_gpu
+
+    ref_mz = torch.zeros((2, 64), dtype=torch.float32)
+    ref_w = torch.zeros((2, 64), dtype=torch.float16)
+    ref_mz[0, :3] = torch.tensor([100.05, 150.08, 200.10])
+    ref_w[0, :3] = torch.tensor([0.5, 0.7, 0.5], dtype=torch.float16)
+    ref_mz[1, :3] = torch.tensor([500.05, 550.08, 600.10])
+    ref_w[1, :3] = torch.tensor([0.5, 0.7, 0.5], dtype=torch.float16)
+    tables = {
+        "ref_mz": ref_mz,
+        "ref_w": ref_w,
+        "ref_pmz": torch.tensor([250.10, 650.10], dtype=torch.float64),
+        "ref_mass": torch.tensor([249.09, 649.09], dtype=torch.float64),
+        "ref_adduct": torch.tensor([6, 6], dtype=torch.int32),
+        "ref_pol": torch.tensor([1, 1], dtype=torch.int8),
+    }
+
+    obs_mz = torch.tensor([[100.05, 164.09565, 264.11565, 0.0]] * 2, dtype=torch.float64)
+    obs_w = torch.tensor([[0.5, 0.7, 0.5, 0.0]] * 2, dtype=torch.float32)
+    obs_valid = torch.tensor([[True, True, True, False]] * 2)
+    obs_is_prec = torch.tensor([[0.0, 0.0, 1.0, 0.0]] * 2)
+    obs_charge = torch.ones((2, 4))
+    obs_pmz = torch.full((2, 4), 264.11565, dtype=torch.float64)
+    obs_add = torch.full((2, 4), 6, dtype=torch.int64)
+    obs_frag_lo = torch.tensor(
+        [
+            [0b0011, 0b1100, 0b1111, 0],
+            [0b1100, 0b0011, 0b1111, 0],
+        ],
+        dtype=torch.int64,
+    )
+    obs_frag_hi = torch.zeros((2, 4), dtype=torch.int64)
+    obs_has_frag = torch.tensor([[True, True, True, False]] * 2)
+    cand_mass = torch.full((2,), 263.10565, dtype=torch.float64)
+    tmpl_ref = torch.tensor([[0, 1], [0, 1]], dtype=torch.int32)
+    tmpl_tan = torch.tensor([[0.85, 0.90], [0.85, 0.90]], dtype=torch.float32)
+    tmpl_ulo = torch.tensor([[0b1100, 0b1100], [0b1100, 0b1100]], dtype=torch.int64)
+    tmpl_uhi = torch.zeros((2, 2), dtype=torch.int64)
+    tmpl_nun = torch.full((2, 2), 2, dtype=torch.int16)
+
+    p_an, t_feat, t_act, an_sc = compute_analog_alignment_gpu(
+        obs_mz, obs_w, obs_valid, obs_is_prec, obs_charge, obs_pmz, obs_add,
+        obs_frag_lo, obs_frag_hi, obs_has_frag, cand_mass,
+        tmpl_ref, tmpl_tan, tmpl_ulo, tmpl_uhi, tmpl_nun, tables,
+    )
+    assert bool(t_act[0, 0]) and not bool(t_act[0, 1])
+    assert float(t_feat[0, 1].abs().sum()) == 0.0
+    assert float(p_an[0, 2].abs().sum()) == 0.0
+    assert float(an_sc[0, :2].sum()) > float(an_sc[1, :2].sum()) + 0.1
+
+
+def test_isophys_v4_full_forward_backward_slate_permutation_and_abstain():
+    from casmi.models.isophys.model import SlateDiffHead
+
+    torch.manual_seed(7)
+    cfg = _tiny_cfg(
+        frag_ssmax=True,
+        frag_scale_invariant=True,
+        use_rich_bond_bias=True,
+        pre_denoise_abc_iso=True,
+        freeze_floor_shift=True,
+        miss_low_mz_cutoff=True,
+        post_isotope_censor=True,
+        cos_loss_weight=0.25,
+        bilat_cut_feats=True,
+        bilat_peak_atom=True,
+        bilat_v3_pair_bias=True,
+        bilat_scan_veto=True,
+        bilat_rel_ppm=True,
+        bilat_attn_gate=True,
+        bilat_x0_resid=True,
+        bilat_analog=True,
+        bilat_m_tmpl=4,
+        bilat_heads=6,
+        bilat_d=72,
+        bilat_layers=2,
+        bilat_p_obs=24,
+        bilat_m_miss=6,
+        slate_diff_enabled=True,
+        slate_diff_d=32,
+        bilat_checkpoint=False,
+    )
+    model = IsoPhysModel(cfg)
+    with torch.no_grad():
+        torch.nn.init.normal_(model.bilateral.head[-1].weight, std=0.1)
+        torch.nn.init.normal_(model.slate_diff.out_head[-1].weight, std=0.1)
+
+    smis = ["COc1ccc(C(=O)O)cc1", "COc1cccc(C(=O)O)c1", "COc1ccccc1C(=O)O"]
+    recs = [process_smiles_3cut_deduped(s) for s in smis]
+    pmz = float(recs[0].formula_mass[-1]) + 1.007276
+    sd = _synth_scan(pmz, [95.049, 109.028, 121.028, 135.044, pmz], [0.2, 0.3, 0.9, 0.5, 1.0], ce=[30.0])
+    tensors, shape = pack_records_and_scans(
+        recs, [sd], np.array([0, 1, 2]), np.array([0, 0, 0]), np.array([0, 0, 0]), np.array([0, 1, 2]), np.array([1.0, 1.0, 1.0], np.float32)
+    )
+    batch, matching = expand(tensors, shape)
+    enc = model.encode_molecules_full(batch)
+    out = model.score_projected_bags(
+        enc["projected"],
+        enc["fg_slot_bias"],
+        batch,
+        matching,
+        tensors["i_bag"].long(),
+        tensors["i_pair"].long(),
+        tensors["i_weight"].float(),
+        1,
+        3,
+        edges=shape.edges,
+        hits=16,
+        use_bilateral=True,
+        atom_h=enc["atom_h"],
+        return_slate_inputs=True,
+    )
+    cv = torch.ones((1, 3), dtype=torch.bool)
+    r_sl = model.score_slate_diff(
+        out["obs_u_cp"].view(1, 3, 24),
+        out["obs_q_has"].view(1, 3, 24),
+        out["obs_an_cp"].view(1, 3, 24),
+        out["obs_q_w"].view(1, 3, 24),
+        out["obs_q_valid"].view(1, 3, 24),
+        out["obs_q_is_prec"].view(1, 3, 24),
+        out["ll_gen_bag"].view(1, 3),
+        cv,
+    )
+    score = out["ll_gen_bag"].view(1, 3) + out["r_bilat"].view(1, 3) + r_sl
+    loss = -out["ll_gen_bag"][0] + 0.25 * out["cos_loss"].mean() + listwise_loss(score, cv) + 0.1 * swap_variance_loss(out["r_bilat_raw"].view(1, 3), cv)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert model.trunk.obs.floor_shift.grad is None
+    assert model.slate_diff.out_head[-1].weight.grad is not None
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+
+    model.eval()
+    raw_scans = [{"mz": sd["mzs"][0], "intensity": np.array([0.2, 0.3, 0.9, 0.5, 1.0]), "precursor_mz": pmz, "adduct": "[M+H]+", "ce": [30.0]}]
+    r_a = score_raw_bags_candidates(model, [raw_scans], [smis], torch.device("cpu"), use_cache=False, workers=1, pair_budget=800_000)
+    r_b = score_raw_bags_candidates(model, [raw_scans], [[smis[2], smis[0], smis[1]]], torch.device("cpu"), use_cache=False, workers=1, pair_budget=10_000)
+    assert np.allclose(r_b[0]["score"], r_a[0]["score"][[2, 0, 1]], atol=1e-4, rtol=1e-4)
+
+    r_ab = score_raw_bags_candidates(model, [raw_scans], [[smis[0], "INVALID_SMILES_XXX", smis[1]]], torch.device("cpu"), use_cache=False, workers=1)
+    assert bool(r_ab[0]["valid"][0]) and (not bool(r_ab[0]["valid"][1])) and bool(r_ab[0]["valid"][2])
+    assert r_ab[0]["score"][1] <= min(r_ab[0]["score"][0], r_ab[0]["score"][2]) + 1e-6
+
+    r_none = score_raw_bags_candidates(model, [[]], [[smis[0], smis[1]]], torch.device("cpu"), use_cache=False, workers=1)
+    assert not bool(r_none[0]["valid"].any())
+    assert np.allclose(r_none[0]["score"], 0.0)
+
+    sd_head = SlateDiffHead(d=16, tau=2.0).eval()
+    with torch.no_grad():
+        torch.nn.init.normal_(sd_head.out_head[-1].weight, std=0.2)
+        u = torch.randn(1, 3, 8)
+        u_pad = torch.cat([u, torch.full((1, 2, 8), 10.0)], dim=1)
+        h = torch.ones((1, 3, 8), dtype=torch.bool)
+        h_pad = torch.cat([h, torch.ones((1, 2, 8), dtype=torch.bool)], dim=1)
+        an = torch.zeros(1, 3, 8)
+        an_pad = torch.zeros(1, 5, 8)
+        pw = torch.full((1, 3, 8), 0.125)
+        pw_pad = torch.full((1, 5, 8), 0.125)
+        pv = torch.ones((1, 3, 8), dtype=torch.bool)
+        pv_pad = torch.ones((1, 5, 8), dtype=torch.bool)
+        ip = torch.zeros(1, 3, 8)
+        ip_pad = torch.zeros(1, 5, 8)
+        ll = torch.tensor([[-5.0, -6.0, -7.0]])
+        ll_pad = torch.tensor([[-5.0, -6.0, -7.0, 0.0, 0.0]])
+        o1 = sd_head(u, h, an, pw, pv, ip, ll, torch.ones((1, 3), dtype=torch.bool))
+        o2 = sd_head(u_pad, h_pad, an_pad, pw_pad, pv_pad, ip_pad, ll_pad, torch.tensor([[True, True, True, False, False]]))
+        assert torch.allclose(o1, o2[:, :3], atol=1e-5)
+        assert torch.allclose(o2[:, 3:], torch.zeros(1, 2), atol=1e-6)

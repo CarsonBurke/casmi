@@ -8,12 +8,14 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint as rematerialize
 
 from casmi.models.forward.data import M_H
+from casmi.models.isophys.analog import N_PEAK_ANALOG_FEAT, N_TMPL_FEAT
 from casmi.models.isophys.config import IsoPhysConfig
 from casmi.models.kernels.gather import gather, segment_amax, segment_pool
 from casmi.nn.transformer import ReLU2
 
 N_OBS_FEAT = 16
 N_OBS_CUT_FEAT = 4
+N_REL_PPM_FEAT = 8
 N_MISS_FEAT = 4
 N_PAIR_BIAS_FEAT = 8
 N_BAG_SUMMARY = 8
@@ -99,7 +101,16 @@ class MassRoPEPhase(nn.Module):
 
 
 class _BilateralBlock(nn.Module):
-    def __init__(self, d: int, n_heads: int, ffn_mult: int, dropout: float):
+    def __init__(
+        self,
+        d: int,
+        n_heads: int,
+        ffn_mult: int,
+        dropout: float,
+        *,
+        attn_gate: bool = False,
+        x0_resid: bool = False,
+    ):
         super().__init__()
         self.n_heads = int(n_heads)
         self.head_dim = d // n_heads
@@ -114,6 +125,17 @@ class _BilateralBlock(nn.Module):
             nn.Linear(ffn_mult * d, d),
         )
         self.drop = nn.Dropout(dropout)
+        if attn_gate:
+            self.head_gate: nn.Linear | None = nn.Linear(d, self.n_heads)
+            nn.init.zeros_(self.head_gate.weight)
+            nn.init.constant_(self.head_gate.bias, 2.0)
+        else:
+            self.head_gate = None
+        if x0_resid:
+            self.x0_lambda: nn.Parameter | None = nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
+            self.x0_lambda.scalar = True
+        else:
+            self.x0_lambda = None
         nn.init.zeros_(self.proj.weight)
         nn.init.zeros_(self.proj.bias)
         nn.init.zeros_(self.ffn[-1].weight)
@@ -125,7 +147,10 @@ class _BilateralBlock(nn.Module):
         attn_bias: torch.Tensor,
         cos: torch.Tensor,
         sin: torch.Tensor,
+        x0: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        if self.x0_lambda is not None and x0 is not None:
+            x = x + (0.25 * torch.tanh(self.x0_lambda)).to(x.dtype) * x0
         B, L, D = x.shape
         H, hd = self.n_heads, self.head_dim
         h = self.ln1(x)
@@ -135,6 +160,9 @@ class _BilateralBlock(nn.Module):
         q = _apply_mass_rope(q, cos, sin)
         k = _apply_mass_rope(k, cos, sin)
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias.to(v.dtype))
+        if self.head_gate is not None:
+            g = torch.sigmoid(self.head_gate(h)).transpose(1, 2).unsqueeze(-1).to(out.dtype)
+            out = out * g
         x = x + self.drop(self.proj(out.transpose(1, 2).reshape(B, L, D)))
         x = x + self.drop(self.ffn(self.ln2(x)))
         return x
@@ -306,6 +334,7 @@ def extract_peak_edge_features(
     weighted = torch.cat(
         (
             (q_e * dmz_ppm_e)[:, None],
+            (q_e * dm.clamp(-0.05, 0.05))[:, None],
             (q_e * car_e)[:, None],
             (q_e * c_exp)[:, None],
             (q_e * c1)[:, None],
@@ -317,13 +346,15 @@ def extract_peak_edge_features(
     )
     agg = segment_pool(weighted, ep_safe, Q, presorted=False)
     peak_dmz_ppm = torch.where(peak_has, agg[:, 0], torch.zeros_like(agg[:, 0]))
-    peak_carrier = torch.where(peak_has, agg[:, 1], torch.zeros_like(agg[:, 1]))
-    peak_cuts = torch.where(peak_has[:, None], agg[:, 2:6], torch.zeros((Q, 4), device=dev, dtype=torch.float32))
-    peak_ek = torch.where(peak_has[:, None], agg[:, 6 : 6 + K_e], torch.full((Q, K_e), -20.0, device=dev, dtype=torch.float32))
+    peak_dmz_da = torch.where(peak_has, agg[:, 1], torch.zeros_like(agg[:, 1]))
+    peak_carrier = torch.where(peak_has, agg[:, 2], torch.zeros_like(agg[:, 2]))
+    peak_cuts = torch.where(peak_has[:, None], agg[:, 3:7], torch.zeros((Q, 4), device=dev, dtype=torch.float32))
+    peak_ek = torch.where(peak_has[:, None], agg[:, 7 : 7 + K_e], torch.full((Q, K_e), -20.0, device=dev, dtype=torch.float32))
     res = {
         "peak_log_p": peak_log_p,
         "peak_log_p_raw": peak_log_p_raw,
         "peak_dmz_ppm": peak_dmz_ppm,
+        "peak_dmz_da": peak_dmz_da,
         "peak_carrier": peak_carrier,
         "peak_cuts": peak_cuts,
         "peak_ek": peak_ek,
@@ -363,6 +394,11 @@ def pack_bilateral_bag_tokens(
     *,
     grad_scale: float = 0.1,
     use_cut_feats: bool = False,
+    use_rel_ppm: bool = False,
+    use_analog: bool = False,
+    m_tmpl: int = 8,
+    analog_inputs: dict[str, torch.Tensor] | None = None,
+    analog_gpu_tables: dict[str, torch.Tensor] | None = None,
     atom_h: torch.Tensor | None = None,
     atom_max: int = 96,
     need_frag_masks: bool = False,
@@ -385,8 +421,8 @@ def pack_bilateral_bag_tokens(
     scans_per_pair = torch.zeros((n_pairs,), device=dev, dtype=torch.int64).index_add_(0, ip, sv.long()).clamp(min=1)
     scan_quota = torch.div(p_obs + scans_per_pair[ip] - 1, scans_per_pair[ip], rounding_mode="floor").clamp(min=1, max=p_obs)
 
-    w_q = torch.round(w_safe.double().clamp(0.0, 1.0) * 65535.0) / 65536.0
-    s_key = torch.where(pv, ps.double() * 10.0 + (1.0 - w_q), float(S + 1) * 10.0)
+    w_qi = torch.round(w_safe.float().clamp(0.0, 1.0) * 65535.0).long().clamp(0, 65535)
+    s_key = torch.where(pv, (ps << 16) | (65535 - w_qi), torch.full_like(ps, (S + 1) << 16))
     s_ord = torch.argsort(s_key, stable=True)
     ps_ord = ps[s_ord]
     pv_ord = pv[s_ord]
@@ -401,11 +437,10 @@ def pack_bilateral_bag_tokens(
     rk_q = torch.empty_like(in_scan_rk)
     rk_q.scatter_(0, s_ord, in_scan_rk)
 
-    p_stride = float(p_obs + 2)
     p_key = torch.where(
         keep_q,
-        p_pair.double() * p_stride + rk_q.double() + (1.0 - w_q),
-        float(n_pairs + 1) * p_stride,
+        (((p_pair << 12) | rk_q.clamp(0, 4095)) << 16) | (65535 - w_qi),
+        torch.full_like(p_pair, (n_pairs + 1) << 28),
     )
     p_ord = torch.argsort(p_key, stable=True)
     pp_ord = p_pair[p_ord]
@@ -435,6 +470,7 @@ def pack_bilateral_bag_tokens(
     ce_hat_s = scale_grad(trunk_out["ce_hat"].float(), grad_scale)
     q_ce = ce_hat_s[q_s]
     q_add = batch["adduct_id"].long()[q_s]
+    q_charge = matching["spec_charge"].float()[q_s]
 
     q_has = peak_edge["peak_has"][q_idx] & obs_valid
     q_has_f = q_has.float()
@@ -444,6 +480,7 @@ def pack_bilateral_bag_tokens(
     peak_expl_s = scale_grad(trunk_out["peak_explained"].float(), grad_scale)
     q_expl = torch.where(q_has, peak_expl_s[q_idx], torch.zeros_like(q_w))
     q_dmz = torch.where(q_has, peak_edge["peak_dmz_ppm"][q_idx], torch.zeros_like(q_w))
+    q_dmz_da = torch.where(q_has, peak_edge["peak_dmz_da"][q_idx], torch.zeros_like(q_w))
     q_car = torch.where(q_has, peak_edge["peak_carrier"][q_idx], torch.zeros_like(q_w))
     q_ek = peak_edge["peak_ek"][q_idx]
     q_ek_rel = torch.where(q_has[..., None], (q_ek - q_lp[..., None]).clamp(-15.0, 15.0) / 5.0, torch.zeros((*q_idx.shape, n_energies), device=dev, dtype=torch.float32))
@@ -468,6 +505,89 @@ def pack_bilateral_bag_tokens(
     if use_cut_feats:
         q_cuts = torch.where(q_has[..., None], peak_edge["peak_cuts"][q_idx], torch.zeros((*q_idx.shape, 4), device=dev, dtype=torch.float32))
         obs_parts.append(q_cuts)
+    if use_rel_ppm:
+        with torch.no_grad():
+            mh_all = (peak_edge["peak_has"] & pv).float()
+            mw_all = w_safe * mh_all
+            s_agg = segment_pool(
+                torch.stack(
+                    (
+                        mh_all,
+                        mw_all,
+                        mw_all * peak_edge["peak_dmz_ppm"].detach(),
+                        mw_all * peak_edge["peak_dmz_da"].detach(),
+                    ),
+                    dim=-1,
+                ),
+                ps,
+                S,
+                presorted=True,
+            )
+            qw_m = torch.where(q_has, q_w, torch.zeros_like(q_w))
+            w_other = (s_agg[q_s, 1] - qw_m).clamp(min=1e-6)
+            has_rel = q_has & (s_agg[q_s, 0] >= 3.0) & (w_other > 0.05)
+            loo_ppm = (s_agg[q_s, 2] - qw_m * q_dmz.detach()) / w_other
+            loo_da = (s_agg[q_s, 3] - qw_m * q_dmz_da.detach()) / w_other
+            rel_ppm = torch.where(has_rel, (q_dmz.detach() - loo_ppm).clamp(-30.0, 30.0), torch.zeros_like(q_dmz))
+            rel_da = torch.where(has_rel, (q_dmz_da.detach() - loo_da).clamp(-0.02, 0.02), torch.zeros_like(q_dmz))
+            hr_f = has_rel.float()
+            rel_feat = torch.stack(
+                (
+                    (rel_ppm / 10.0) * hr_f,
+                    torch.exp(-0.5 * (rel_ppm / 1.5).square()) * hr_f,
+                    torch.exp(-0.5 * (rel_ppm / 4.0).square()) * hr_f,
+                    torch.exp(-0.5 * (rel_ppm / 10.0).square()) * hr_f,
+                    (rel_da / 0.005) * hr_f,
+                    torch.exp(-0.5 * (rel_da / 0.0005).square()) * hr_f,
+                    torch.exp(-0.5 * (rel_da / 0.002).square()) * hr_f,
+                    hr_f,
+                ),
+                dim=-1,
+            )
+        obs_parts.append(rel_feat)
+
+    o_lo1_save: torch.Tensor | None = None
+    o_hi1_save: torch.Tensor | None = None
+    if (need_frag_masks or use_analog) and "peak_lo_1" in peak_edge:
+        with torch.no_grad():
+            o_lo1_save = torch.where(q_has, peak_edge["peak_lo_1"][q_idx], torch.zeros_like(q_idx))
+            o_hi1_save = torch.where(q_has, peak_edge["peak_hi_1"][q_idx], torch.zeros_like(q_idx))
+
+    tmpl_feat: torch.Tensor | None = None
+    tmpl_valid: torch.Tensor | None = None
+    obs_an_scalar = torch.zeros((n_pairs, p_obs), device=dev, dtype=torch.float32)
+    if use_analog:
+        from casmi.models.isophys.analog import compute_analog_alignment_gpu
+
+        if analog_inputs is not None and analog_gpu_tables is not None:
+            with torch.no_grad():
+                f_lo_use = o_lo1_save if o_lo1_save is not None else torch.zeros_like(q_idx)
+                f_hi_use = o_hi1_save if o_hi1_save is not None else torch.zeros_like(q_idx)
+                peak_an_f, tmpl_feat, tmpl_valid, obs_an_scalar = compute_analog_alignment_gpu(
+                    q_mz.double(),
+                    torch.where(obs_valid, q_w, torch.zeros_like(q_w)),
+                    obs_valid,
+                    q_is_prec,
+                    q_charge,
+                    q_pmz.double(),
+                    q_add,
+                    f_lo_use,
+                    f_hi_use,
+                    q_has & ((f_lo_use != 0) | (f_hi_use != 0)),
+                    analog_inputs["cand_mass"],
+                    analog_inputs["tmpl_ref_idx"],
+                    analog_inputs["tmpl_tan"],
+                    analog_inputs["tmpl_unmap_lo"],
+                    analog_inputs["tmpl_unmap_hi"],
+                    analog_inputs["tmpl_n_unmap"],
+                    analog_gpu_tables,
+                )
+        else:
+            peak_an_f = torch.zeros((n_pairs, p_obs, N_PEAK_ANALOG_FEAT), device=dev, dtype=torch.float32)
+            tmpl_feat = torch.zeros((n_pairs, m_tmpl, N_TMPL_FEAT), device=dev, dtype=torch.float32)
+            tmpl_valid = torch.zeros((n_pairs, m_tmpl), device=dev, dtype=torch.bool)
+        obs_parts.append(peak_an_f)
+
     obs_feat = torch.cat(obs_parts, dim=-1)
     obs_feat = torch.where(obs_valid[..., None], obs_feat, torch.zeros_like(obs_feat))
 
@@ -476,7 +596,8 @@ def pack_bilateral_bag_tokens(
     R_use = unm_lp.shape[0]
     m_pair = ip[m_rs]
     m_ok = torch.isfinite(unm_lp) & sv[m_rs]
-    m_key = torch.where(m_ok, m_pair.double() * 100.0 - unm_lp.double().clamp(-50.0, 0.0), float(n_pairs + 1) * 100.0)
+    m_lp_q = torch.round((-unm_lp.detach().float().clamp(-50.0, 0.0)) * 1024.0).long().clamp(0, 65535)
+    m_key = torch.where(m_ok, (m_pair << 16) | m_lp_q, torch.full_like(m_pair, (n_pairs + 1) << 16))
     m_ord = torch.argsort(m_key, stable=True)
     mp_ord = m_pair[m_ord]
     mok_ord = m_ok[m_ord]
@@ -513,9 +634,11 @@ def pack_bilateral_bag_tokens(
     w_expl_frag = (non_prec_w * q_expl).sum(dim=1) / w_non_prec_tot
 
     p_pred = torch.where(q_has, torch.exp(q_lp.clamp(-20.0, 0.0)), torch.zeros_like(q_w))
+    p_sqrt = torch.where(q_has, torch.exp(0.5 * q_lp.clamp(-20.0, 0.0)), torch.zeros_like(q_w))
+    p_sum_m = p_pred.sum(dim=1, keepdim=True).clamp(min=1e-6)
     w_norm = q_w_valid / w_tot_pair[:, None]
-    p_norm_m = p_pred / p_pred.sum(dim=1, keepdim=True).clamp(min=1e-6)
-    cos_matched = (torch.sqrt((w_norm * p_norm_m).clamp(min=1e-12)) * q_has_f).sum(dim=1).clamp(0.0, 1.0)
+    p_norm_m = p_pred / p_sum_m
+    cos_matched = (torch.sqrt(w_norm.clamp(min=1e-12)) * (p_sqrt / torch.sqrt(p_sum_m)) * q_has_f).sum(dim=1).clamp(0.0, 1.0)
     l1_matched = ((w_norm - p_norm_m).abs() * q_has_f).sum(dim=1).clamp(0.0, 2.0)
     mean_abs_dmz = (q_dmz.abs() * q_w_valid * q_has_f).sum(dim=1) / (q_w_valid * q_has_f).sum(dim=1).clamp(min=1e-6)
     mean_abs_res = (q_res.abs() * q_w_valid * q_has_f).sum(dim=1) / (q_w_valid * q_has_f).sum(dim=1).clamp(min=1e-6)
@@ -534,12 +657,18 @@ def pack_bilateral_bag_tokens(
         ),
         dim=-1,
     )
+    peak_expl_raw = trunk_out["peak_explained"].detach().float()[q_idx]
+    obs_u_logit = torch.where(
+        q_has,
+        torch.logit(peak_expl_raw.clamp(1e-6, 1.0 - 1e-6)).clamp(-15.0, 15.0),
+        torch.full_like(q_w, -15.0),
+    )
     out_pack: dict[str, torch.Tensor] = {
         "obs_feat": obs_feat,
         "obs_valid": obs_valid,
         "obs_mz": q_mz,
         "obs_pmz": q_pmz,
-        "obs_charge": matching["spec_charge"].float()[q_s],
+        "obs_charge": q_charge,
         "obs_nl": q_nl,
         "obs_scan": q_s,
         "obs_ce": q_ce,
@@ -548,6 +677,8 @@ def pack_bilateral_bag_tokens(
         "obs_q_has": q_has,
         "obs_q_w": q_w_valid,
         "obs_q_is_prec": q_is_prec,
+        "obs_u_cp": obs_u_logit,
+        "obs_an_cp": obs_an_scalar,
         "miss_feat": miss_feat,
         "miss_valid": miss_valid,
         "miss_scan": mr_s,
@@ -556,11 +687,14 @@ def pack_bilateral_bag_tokens(
         "summary": summary,
         "w_matched_frag": w_matched_frag,
     }
+    if tmpl_feat is not None and tmpl_valid is not None:
+        out_pack["tmpl_feat"] = tmpl_feat
+        out_pack["tmpl_valid"] = tmpl_valid
 
     if need_frag_masks and "peak_lo_1" in peak_edge:
         with torch.no_grad():
-            o_lo1 = torch.where(q_has, peak_edge["peak_lo_1"][q_idx], torch.zeros_like(q_idx))
-            o_hi1 = torch.where(q_has, peak_edge["peak_hi_1"][q_idx], torch.zeros_like(q_idx))
+            o_lo1 = o_lo1_save if o_lo1_save is not None else torch.where(q_has, peak_edge["peak_lo_1"][q_idx], torch.zeros_like(q_idx))
+            o_hi1 = o_hi1_save if o_hi1_save is not None else torch.where(q_has, peak_edge["peak_hi_1"][q_idx], torch.zeros_like(q_idx))
             o_lo2 = torch.where(q_has, peak_edge["peak_lo_2"][q_idx], torch.zeros_like(q_idx))
             o_hi2 = torch.where(q_has, peak_edge["peak_hi_2"][q_idx], torch.zeros_like(q_idx))
 
@@ -627,11 +761,20 @@ class BilateralBagHead(nn.Module):
         self.cfg = cfg
         d = cfg.bilat_d
         h = cfg.bilat_heads
-        obs_in_dim = N_OBS_FEAT + (N_OBS_CUT_FEAT if cfg.bilat_cut_feats else 0)
+        obs_in_dim = (
+            N_OBS_FEAT
+            + (N_OBS_CUT_FEAT if cfg.bilat_cut_feats else 0)
+            + (N_REL_PPM_FEAT if cfg.bilat_rel_ppm else 0)
+            + (N_PEAK_ANALOG_FEAT if cfg.bilat_analog else 0)
+        )
         self.obs_in = nn.Sequential(nn.Linear(obs_in_dim, d), nn.GELU(), nn.Linear(d, d))
         self.miss_in = nn.Sequential(nn.Linear(N_MISS_FEAT, d), nn.GELU(), nn.Linear(d, d))
+        if cfg.bilat_analog:
+            self.tmpl_in: nn.Module | None = nn.Sequential(nn.Linear(N_TMPL_FEAT, d), nn.GELU(), nn.Linear(d, d))
+        else:
+            self.tmpl_in = None
         self.add_emb = nn.Embedding(cfg.n_adducts + 1, d)
-        self.type_emb = nn.Embedding(2, d)
+        self.type_emb = nn.Embedding(3 if cfg.bilat_analog else 2, d)
         self.rope = MassRoPEPhase(h, d // h)
         if cfg.bilat_v3_pair_bias:
             self.pair_bias = nn.Sequential(nn.Linear(N_V3_PAIR_BIAS_FEAT, 48), nn.SiLU(), nn.Linear(48, h))
@@ -641,7 +784,15 @@ class BilateralBagHead(nn.Module):
         nn.init.zeros_(self.pair_bias[-1].weight)
         nn.init.zeros_(self.pair_bias[-1].bias)
         self.layers = nn.ModuleList(
-            _BilateralBlock(d, h, cfg.bilat_ffn_mult, cfg.bilat_dropout) for _ in range(cfg.bilat_layers)
+            _BilateralBlock(
+                d,
+                h,
+                cfg.bilat_ffn_mult,
+                cfg.bilat_dropout,
+                attn_gate=cfg.bilat_attn_gate,
+                x0_resid=cfg.bilat_x0_resid,
+            )
+            for _ in range(cfg.bilat_layers)
         )
         if cfg.bilat_peak_atom:
             self.atom_proj: nn.Module | None = nn.Sequential(nn.LayerNorm(cfg.d_model), nn.Linear(cfg.d_model, d))
@@ -670,14 +821,18 @@ class BilateralBagHead(nn.Module):
         self.bilat_scale = nn.Parameter(torch.tensor(1.0, dtype=torch.float32))
         self.bilat_scale.scalar = True
 
-    def forward(self, packed: dict[str, torch.Tensor]) -> torch.Tensor:
+    def forward(
+        self,
+        packed: dict[str, torch.Tensor],
+        *,
+        return_raw: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         obs_f = packed["obs_feat"]
         obs_v = packed["obs_valid"]
         miss_f = packed["miss_feat"]
         miss_v = packed["miss_valid"]
         B, P = obs_v.shape
         M = miss_v.shape[1]
-        L = P + M
         dev = obs_f.device
 
         unk = self.add_emb.num_embeddings - 1
@@ -686,27 +841,61 @@ class BilateralBagHead(nn.Module):
 
         x_obs = self.obs_in(obs_f) + self.add_emb(obs_add) + self.type_emb.weight[0]
         x_miss = self.miss_in(miss_f) + self.add_emb(miss_add) + self.type_emb.weight[1]
-        x = torch.cat((x_obs, x_miss), dim=1)
-        valid = torch.cat((obs_v, miss_v), dim=1)
 
-        mz_all = torch.cat((packed["obs_mz"], torch.zeros((B, M), device=dev, dtype=torch.float32)), dim=1)
-        is_obs_tok = torch.cat((obs_v, torch.zeros((B, M), device=dev, dtype=torch.bool)), dim=1)
+        has_tmpl = self.tmpl_in is not None
+        if has_tmpl:
+            assert self.tmpl_in is not None
+            T = int(self.cfg.bilat_m_tmpl)
+            if "tmpl_feat" in packed and "tmpl_valid" in packed:
+                tmpl_f = packed["tmpl_feat"]
+                tmpl_v = packed["tmpl_valid"]
+            else:
+                tmpl_f = torch.zeros((B, T, N_TMPL_FEAT), device=dev, dtype=obs_f.dtype)
+                tmpl_v = torch.zeros((B, T), device=dev, dtype=torch.bool)
+            x_tmpl = (self.tmpl_in(tmpl_f) + self.type_emb.weight[2]) * tmpl_v[..., None].to(x_obs.dtype)
+            x = torch.cat((x_obs, x_miss, x_tmpl), dim=1)
+            valid = torch.cat((obs_v, miss_v, tmpl_v), dim=1)
+        else:
+            T = 0
+            x = torch.cat((x_obs, x_miss), dim=1)
+            valid = torch.cat((obs_v, miss_v), dim=1)
+        L = P + M + T
+        x0 = x
+
+        mz_all = torch.cat((packed["obs_mz"], torch.zeros((B, M + T), device=dev, dtype=torch.float32)), dim=1)
+        is_obs_tok = torch.cat((obs_v, torch.zeros((B, M + T), device=dev, dtype=torch.bool)), dim=1)
+        is_miss_tok = torch.cat(
+            (
+                torch.zeros((B, P), device=dev, dtype=torch.bool),
+                miss_v,
+                torch.zeros((B, T), device=dev, dtype=torch.bool),
+            ),
+            dim=1,
+        )
+        is_sm_tok = torch.cat((obs_v, miss_v, torch.zeros((B, T), device=dev, dtype=torch.bool)), dim=1)
         cos, sin = self.rope(mz_all, is_obs_tok)
 
         with torch.no_grad():
-            scan_all = torch.cat((packed["obs_scan"], packed["miss_scan"]), dim=1)
-            ce_all = torch.cat((packed["obs_ce"], packed["miss_ce"]), dim=1)
-            add_all = torch.cat((obs_add, miss_add), dim=1)
-            nl_all = torch.cat((packed["obs_nl"], torch.zeros((B, M), device=dev, dtype=torch.float32)), dim=1)
+            if T > 0:
+                z_ti = torch.full((B, T), -1, device=dev, dtype=packed["obs_scan"].dtype)
+                z_tf = torch.zeros((B, T), device=dev, dtype=torch.float32)
+                scan_all = torch.cat((packed["obs_scan"], packed["miss_scan"], z_ti), dim=1)
+                ce_all = torch.cat((packed["obs_ce"], packed["miss_ce"], z_tf), dim=1)
+                add_all = torch.cat((obs_add, miss_add, torch.full((B, T), unk, device=dev, dtype=obs_add.dtype)), dim=1)
+            else:
+                scan_all = torch.cat((packed["obs_scan"], packed["miss_scan"]), dim=1)
+                ce_all = torch.cat((packed["obs_ce"], packed["miss_ce"]), dim=1)
+                add_all = torch.cat((obs_add, miss_add), dim=1)
+            nl_all = torch.cat((packed["obs_nl"], torch.zeros((B, M + T), device=dev, dtype=torch.float32)), dim=1)
             both_obs = is_obs_tok[:, :, None] & is_obs_tok[:, None, :]
-            same_scan = (scan_all[:, :, None] == scan_all[:, None, :])
-            diff_scan = ~same_scan
+            both_sm = is_sm_tok[:, :, None] & is_sm_tok[:, None, :]
+            same_scan = both_sm & (scan_all[:, :, None] == scan_all[:, None, :])
+            diff_scan = both_sm & (~same_scan)
             tol = torch.maximum(30e-6 * torch.maximum(mz_all[:, :, None], mz_all[:, None, :]), torch.tensor(0.005, device=dev))
             same_ion = both_obs & diff_scan & ((mz_all[:, :, None] - mz_all[:, None, :]).abs() <= tol)
             same_nl = both_obs & diff_scan & ((nl_all[:, :, None] - nl_all[:, None, :]).abs() <= tol)
-            same_add = (add_all[:, :, None] == add_all[:, None, :])
-            dce = (ce_all[:, :, None] - ce_all[:, None, :]).clamp(-100.0, 100.0) / 50.0
-            is_miss_t = (~is_obs_tok) & valid
+            same_add = both_sm & (add_all[:, :, None] == add_all[:, None, :])
+            dce = torch.where(both_sm, (ce_all[:, :, None] - ce_all[:, None, :]).clamp(-100.0, 100.0) / 50.0, torch.zeros((B, L, L), device=dev, dtype=torch.float32))
             pair_f = torch.stack(
                 (
                     same_scan.float(),
@@ -715,8 +904,8 @@ class BilateralBagHead(nn.Module):
                     same_add.float(),
                     dce,
                     dce.abs(),
-                    is_miss_t[:, :, None].expand(B, L, L).float(),
-                    is_miss_t[:, None, :].expand(B, L, L).float(),
+                    is_miss_tok[:, :, None].expand(B, L, L).float(),
+                    is_miss_tok[:, None, :].expand(B, L, L).float(),
                 ),
                 dim=-1,
             )
@@ -725,8 +914,8 @@ class BilateralBagHead(nn.Module):
                 nl_rbf = torch.exp(-0.5 * ((dmz_abs[..., None] - self.nl_masses[None, None, None, :]) / 0.012).square())
                 nl_rbf = (nl_rbf * both_obs[..., None].float()).to(x.dtype)
 
-                pmz_all = torch.cat((packed["obs_pmz"], torch.zeros((B, M), device=dev, dtype=torch.float32)), dim=1)
-                chg_all = torch.cat((packed["obs_charge"], torch.zeros((B, M), device=dev, dtype=torch.float32)), dim=1)
+                pmz_all = torch.cat((packed["obs_pmz"], torch.zeros((B, M + T), device=dev, dtype=torch.float32)), dim=1)
+                chg_all = torch.cat((packed["obs_charge"], torch.zeros((B, M + T), device=dev, dtype=torch.float32)), dim=1)
                 comp_target = pmz_all + chg_all * float(M_H)
                 comp_err = (mz_all[:, :, None] + mz_all[:, None, :] - comp_target[:, :, None]) / 0.015
                 off_diag = ~torch.eye(L, device=dev, dtype=torch.bool)[None, :, :]
@@ -735,6 +924,9 @@ class BilateralBagHead(nn.Module):
                 if "p_in_frag" in packed and "tok_has_frag" in packed:
                     p_f = packed["p_in_frag"].float()
                     h_f = packed["tok_has_frag"]
+                    if T > 0:
+                        p_f = F.pad(p_f, (0, 0, 0, T))
+                        h_f = F.pad(h_f, (0, T), value=False)
                     ov = torch.bmm(p_f, p_f.transpose(1, 2))
                     sz = p_f.sum(dim=-1).clamp(min=1.0)
                     both_hf = (h_f[:, :, None] & h_f[:, None, :]).float()
@@ -777,22 +969,26 @@ class BilateralBagHead(nn.Module):
             atom_valid = packed["atom_valid"]
             p_in_frag = packed["p_in_frag"]
             tok_has_frag = packed["tok_has_frag"]
+            if T > 0:
+                p_in_frag = F.pad(p_in_frag, (0, 0, 0, T))
+                tok_has_frag = F.pad(tok_has_frag, (0, T), value=False)
             obs_non_prec = obs_v & (packed["obs_q_is_prec"] < 0.5)
-            tok_free_ok = torch.cat((obs_non_prec, torch.zeros((B, M), device=dev, dtype=torch.bool)), dim=1)
+            tok_free_ok = torch.cat((obs_non_prec, torch.zeros((B, M + T), device=dev, dtype=torch.bool)), dim=1)
 
         for idx_l, layer in enumerate(self.layers):
             if use_ckpt:
                 x = rematerialize(
-                    lambda t, ab, c, s, _l=layer: _l(t, ab, c, s),
+                    lambda t, ab, c, s, x_0, _l=layer: _l(t, ab, c, s, x_0),
                     x,
                     attn_bias,
                     cos,
                     sin,
+                    x0,
                     use_reentrant=False,
                     preserve_rng_state=False,
                 )
             else:
-                x = layer(x, attn_bias, cos, sin)
+                x = layer(x, attn_bias, cos, sin, x0)
             if atom_kv is not None and self.cross_layers is not None and idx_l < len(self.cross_layers):
                 cl = self.cross_layers[idx_l]
                 if use_ckpt:
@@ -819,9 +1015,10 @@ class BilateralBagHead(nn.Module):
             pooled = torch.einsum("blh,bld->bhd", w_att, xf).reshape(B, -1)
             head_parts = [pooled, packed["summary"].float()]
             if self.scan_veto_proj is not None and "tok_local_scan" in packed:
-                sc_tok = self.scan_veto_proj(xf)
+                sc_tok = self.scan_veto_proj(xf[:, : P + M])
                 ls = packed["tok_local_scan"].long()
-                oh = F.one_hot(ls, num_classes=MAX_SCANS_VETO).float() * valid[..., None].float()
+                sm_valid = is_sm_tok[:, : P + M]
+                oh = F.one_hot(ls, num_classes=MAX_SCANS_VETO).float() * sm_valid[..., None].float()
                 sc_cnt = oh.sum(dim=1)
                 sc_active = sc_cnt > 0.5
                 sc_mean = torch.einsum("bls,blc->bsc", oh, sc_tok) / sc_cnt.clamp(min=1.0)[..., None]
@@ -840,4 +1037,8 @@ class BilateralBagHead(nn.Module):
                 raw = b_val * torch.tanh(raw / b_val)
             w_frag = packed["w_matched_frag"].float()
             gate = torch.sigmoid((w_frag - self.cfg.bilat_gate_center) / self.cfg.bilat_gate_width) * (w_frag > 1e-4).float()
-            return self.bilat_scale.float() * raw * gate
+            raw_sc = self.bilat_scale.float() * raw
+            out_sc = raw_sc * gate
+            if return_raw:
+                return out_sc, raw_sc
+            return out_sc

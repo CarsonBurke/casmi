@@ -6,7 +6,7 @@ from casmi.models.forward.data import ITEM_MODES, ITEMS_V10, items_for_mode
 from casmi.models.forward.model import ForwardConfig
 from casmi.core.spectra import MAX_CE_VALUES
 
-SCHEMA_VERSION = "isophys_v3"
+SCHEMA_VERSION = "isophys_v4"
 
 DEFAULT_ADDUCTS: tuple[str, ...] = (
     "[M+2Na-H]+",
@@ -47,6 +47,8 @@ class IsoPhysConfig:
     frag_layers: int = 3
     frag_heads: int = 4
     frag_cascade_dag: bool | str = "hybrid"
+    frag_ssmax: bool = False
+    frag_scale_invariant: bool = False
     qk_norm: bool = True
     zero_init: bool = True
     relu2: bool = True
@@ -60,6 +62,7 @@ class IsoPhysConfig:
     use_isotope_envelope: bool = True
     use_rich_bond_bias: bool = False
     denoise_mode: str = "raw"
+    pre_denoise_abc_iso: bool = False
     richness_scan_weight: bool = False
     eval_max_peaks: int = 128
     adducts: tuple[str, ...] = DEFAULT_ADDUCTS
@@ -67,6 +70,10 @@ class IsoPhysConfig:
     f_obs_min: float = 1e-3
     f_obs_max: float = 0.25
     censored_floor: bool = True
+    post_isotope_censor: bool = False
+    freeze_floor_shift: bool = False
+    miss_low_mz_cutoff: bool = False
+    cos_loss_weight: float = 0.0
     absence_weight: float = 0.5
     absence_floor_nats: float = -6.0
     bernoulli_miss_weight: float = 0.5
@@ -91,7 +98,15 @@ class IsoPhysConfig:
     bilat_atom_max: int = 96
     bilat_v3_pair_bias: bool = False
     bilat_scan_veto: bool = False
+    bilat_rel_ppm: bool = False
+    bilat_attn_gate: bool = False
+    bilat_x0_resid: bool = False
+    bilat_analog: bool = False
+    bilat_m_tmpl: int = 8
     bilat_checkpoint: bool = True
+    slate_diff_enabled: bool = False
+    slate_diff_d: int = 64
+    slate_diff_tau: float = 2.0
 
     def __post_init__(self) -> None:
         if isinstance(self.adducts, list):
@@ -116,6 +131,8 @@ class IsoPhysConfig:
             raise ValueError("bilat_peak_atom requires bilat_heads >= 3")
         if self.bilat_atom_max < 1 or self.bilat_atom_max > 128:
             raise ValueError(f"bilat_atom_max must be in 1..128, got {self.bilat_atom_max}")
+        if self.frag_ssmax and not self.frag_scale_invariant:
+            raise ValueError("frag_ssmax=True requires frag_scale_invariant=True")
 
     @property
     def n_items(self) -> int:
@@ -166,6 +183,8 @@ class TrainConfig:
     ema_epochs: float = 0.5
     max_grad_norm: float = 1.0
     pair_budget: int = 1_000_000
+    p1_mols: int = 128
+    p2_mols: int = 96
     grad_accum: int = 1
     max_scans_per_bag: int = 4
     max_peaks_per_scan: int = 128
@@ -175,6 +194,8 @@ class TrainConfig:
     chunk_len: int = 256
     cands_per_bag: int = 8
     wrong_formula_frac: float = 0.25
+    hard_neg_strata: bool = False
+    analog_index_path: str = ""
     mle_weight: float = 1.0
     list_gen_weight: float = 0.5
     list_joint_weight: float = 1.0
@@ -183,6 +204,7 @@ class TrainConfig:
     list_label_smoothing: float = 0.0
     bilat_l2_weight: float = 0.0
     swap_var_weight: float = 0.5
+    swap_raw_weight: float = 0.0
     swap_gen_weight: float = 0.25
     swap_every_steps: int = 1
     graphed_update: bool = False

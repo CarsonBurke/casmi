@@ -23,9 +23,11 @@ from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
 from casmi.models.e2s.isomers import IsomerStore
 from casmi.models.e2s.kpack import RaggedShape, _pair_codes, _sort_formulas
 from casmi.models.forward.data import MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES, pack_rows, peak_features
+from casmi.models.isophys.analog import denoise_peaks_abc_iso_np, hash_ik14_bytes
 from casmi.pipeline.crossfit import ROOT, folds, pack, roster
 
-NEG_BANK_SCHEMA = "isophys_negbank_s2_v2"
+NEG_BANK_SCHEMA = "isophys_negbank_s2_v3"
+NEG_BANK_SCHEMAS_OK = ("isophys_negbank_s2_v2", "isophys_negbank_s2_v3")
 
 
 @dataclass
@@ -268,6 +270,7 @@ def extract_and_augment_bag(
     ce_scan_std: float = 1.5,
     training: bool = True,
     richness_weight: bool = False,
+    pre_denoise_abc_iso: bool = False,
 ) -> dict[str, list | np.ndarray]:
     n = len(scan_ids)
     apply_floor = bool(training and rng is not None and rng.random() < p_floor)
@@ -296,13 +299,25 @@ def extract_and_augment_bag(
     ch_table = spectra._isophys_carrier_h
 
     for idx, sid in enumerate(scan_ids.tolist()):
+        aid = int(spectra.adduct_id[sid])
+        if aid < 0:
+            raise ValueError(f"Scan {sid} has invalid adduct_id={aid}")
+        ch_i = int(ad_vocab.charge[aid])
+        adduct_id[idx] = aid
+        charge[idx] = ch_i
+        p_m = float(spectra.precursor_mz[sid])
+        pmz[idx] = p_m
+        car_mass[idx] = float(ad_vocab.carrier_mass[aid])
+        car_h[idx] = int(ch_table[aid])
+
         mz_raw, it_raw = spectra.peaks(int(sid))
         mz_arr = np.asarray(mz_raw, dtype=np.float64)
         it_arr = np.asarray(it_raw, dtype=np.float32)
         ok = np.isfinite(mz_arr) & np.isfinite(it_arr) & (it_arr > 0.0) & (mz_arr > 1.0)
         mz_arr, it_arr = mz_arr[ok], it_arr[ok]
-        p_m = float(spectra.precursor_mz[sid])
         if len(mz_arr) > 0:
+            if pre_denoise_abc_iso:
+                mz_arr, it_arr = denoise_peaks_abc_iso_np(mz_arr, it_arr, p_m_raw, ch_i)
             top = float(it_arr.max())
             if apply_floor and len(mz_arr) > 2:
                 rel = it_arr / max(top, 1e-12)
@@ -328,14 +343,6 @@ def extract_and_augment_bag(
         mzs.append(mz_arr)
         ws.append(w_arr)
         feats.append(f_arr)
-        aid = int(spectra.adduct_id[sid])
-        if aid < 0:
-            raise ValueError(f"Scan {sid} has invalid adduct_id={aid}")
-        adduct_id[idx] = aid
-        charge[idx] = int(ad_vocab.charge[aid])
-        pmz[idx] = p_m
-        car_mass[idx] = float(ad_vocab.carrier_mass[aid])
-        car_h[idx] = int(ch_table[aid])
 
         c_raw = np.asarray(spectra.ce[sid], dtype=np.float32).copy()
         ce_true[idx] = c_raw
@@ -371,6 +378,7 @@ def extract_bag_from_raw_scans(
     *,
     max_peaks: int = 128,
     richness_weight: bool = False,
+    pre_denoise_abc_iso: bool = False,
 ) -> dict[str, list | np.ndarray]:
     n = len(raw_scans)
     ad_map = {name: i for i, name in enumerate(adduct_names)}
@@ -386,13 +394,30 @@ def extract_bag_from_raw_scans(
     ce_true = np.full((n, MAX_CE_VALUES), np.nan, dtype=np.float32)
 
     for idx, sc in enumerate(raw_scans):
+        ad_str = str(sc.get("adduct") or "[M+H]+")
+        adduct_id[idx] = ad_map.get(ad_str, -1)
+        parsed = parse_adduct(ad_str)
+        if parsed is not None:
+            ch_i = int(parsed.charge)
+            _, car_dict = adduct_carrier(ad_str)
+            car_mass[idx] = float(formula_mass(car_dict)) if car_dict is not None else float("nan")
+            car_h[idx] = int(car_dict.get("H", 0)) if car_dict is not None else 0
+        else:
+            ch_i = 1 if "+" in ad_str else -1
+            car_mass[idx] = float("nan")
+            car_h[idx] = 0
+        charge[idx] = ch_i
+
         mz_arr = np.asarray(sc["mz"], dtype=np.float64)
         it_arr = np.asarray(sc["intensity"], dtype=np.float32)
         ok = np.isfinite(mz_arr) & np.isfinite(it_arr) & (it_arr > 0.0) & (mz_arr > 1.0)
         mz_arr, it_arr = mz_arr[ok], it_arr[ok]
         p_m_raw = float(sc["precursor_mz"])
         p_m = p_m_raw if (math.isfinite(p_m_raw) and p_m_raw > 0.0) else 100.0
+        pmz[idx] = p_m
         if len(mz_arr) > 0:
+            if pre_denoise_abc_iso:
+                mz_arr, it_arr = denoise_peaks_abc_iso_np(mz_arr, it_arr, p_m_raw, ch_i)
             if len(mz_arr) > max_peaks:
                 top_k = np.sort(np.argpartition(-it_arr, max_peaks)[:max_peaks])
                 mz_arr, it_arr = mz_arr[top_k], it_arr[top_k]
@@ -408,20 +433,6 @@ def extract_bag_from_raw_scans(
         mzs.append(mz_arr)
         ws.append(w_arr)
         feats.append(f_arr)
-
-        ad_str = str(sc.get("adduct") or "[M+H]+")
-        adduct_id[idx] = ad_map.get(ad_str, -1)
-        parsed = parse_adduct(ad_str)
-        if parsed is not None:
-            charge[idx] = int(parsed.charge)
-            _, car_dict = adduct_carrier(ad_str)
-            car_mass[idx] = float(formula_mass(car_dict)) if car_dict is not None else float("nan")
-            car_h[idx] = int(car_dict.get("H", 0)) if car_dict is not None else 0
-        else:
-            charge[idx] = 1 if "+" in ad_str else -1
-            car_mass[idx] = float("nan")
-            car_h[idx] = 0
-        pmz[idx] = p_m
 
         ce_raw = sc.get("ce")
         if ce_raw is not None:
@@ -463,34 +474,39 @@ def make_static_shape(
     chunk_len: int = 256,
     edges_per_peak: float = 24.0,
     max_peaks_per_scan: int = 128,
+    p1_mols: int = 128,
+    p2_mols: int = 96,
 ) -> RaggedShape:
     up = lambda x: max(64, -(-int(max(x, 1)) // 64) * 64)
     pk_scale = max(1.0, float(max_peaks_per_scan) / 128.0)
     if phase == 1:
         b_scale = min(1.0, max(float(pair_budget) / 800_000.0, 0.25)) if pair_budget < 500_000 else 1.0
-        mols = max(32, int(round(128 * b_scale)))
-        rows = max(12, int(round(20 * b_scale)))
-        frags = up(min(max(pair_budget // 2, int(round(131_072 * b_scale))), int(round(311_296 * b_scale))))
+        m_scale = (float(p1_mols) / 128.0) * b_scale
+        mols = max(32, int(round(128 * m_scale)))
+        rows = max(12, int(round(17 * m_scale)))
+        frags = up(min(max(pair_budget // 3, int(round(131_072 * m_scale))), int(round(229_376 * m_scale))))
         chunks = frags // chunk_len + rows
-        uspectra = max(64, int(round(448 * b_scale)))
-        spectra = max(64, int(round(448 * b_scale)))
-        upeaks = up(int(round(24_576 * pk_scale * b_scale)))
-        peaks = up(int(round(24_576 * pk_scale * b_scale)))
-        item_rows = up(min(max(pair_budget // 4, int(round(131_072 * b_scale))), int(round(196_608 * b_scale))))
-        pairs_cap = up(min(pair_budget, int(round(768_000 * b_scale))) + 1024)
+        uspectra = max(64, int(round(416 * m_scale)))
+        spectra = max(64, int(round(416 * m_scale)))
+        upeaks = up(int(round(18_432 * pk_scale * m_scale)))
+        peaks = up(int(round(18_432 * pk_scale * m_scale)))
+        item_rows = up(min(max(pair_budget // 5, int(round(114_688 * m_scale))), int(round(163_840 * m_scale))))
+        pairs_cap = up(min(max(int(pair_budget * 0.65), int(round(524_288 * m_scale))), int(round(622_592 * m_scale))) + 1024)
+        formulas = up(int(round(65_536 * m_scale)))
     else:
-        mols = 96
-        rows = 20
-        frags = up(max(pair_budget // 2, 131_072))
+        m_scale = max(1.0, float(p2_mols) / 96.0)
+        mols = int(p2_mols)
+        rows = max(20, int(round(20 * m_scale)))
+        frags = up(max(pair_budget // 2, int(round(131_072 * m_scale))))
         chunks = frags // chunk_len + rows
-        uspectra = 40
-        spectra = 384
-        upeaks = up(int(round(4_096 * pk_scale)))
-        peaks = up(int(round(32_768 * min(pk_scale, 1.35))))
-        item_rows = up(min(max(pair_budget // 3, 196_608), 229_376))
+        uspectra = max(48, int(round(48 * m_scale)))
+        spectra = max(512, int(round(512 * m_scale)))
+        upeaks = up(int(round(4_096 * pk_scale * m_scale)))
+        peaks = up(int(round(40_960 * min(pk_scale, 1.5) * m_scale)))
+        item_rows = up(min(max(pair_budget // 3, int(round(196_608 * m_scale))), int(round(262_144 * m_scale))))
         pairs_cap = up(pair_budget + 1024)
+        formulas = up(frags // 3)
     bonds = up(mols * 64)
-    formulas = up(frags // 3)
     codes = up(mols * 2048)
     edges = up(int(math.ceil(peaks * edges_per_peak)))
     return RaggedShape(
@@ -727,8 +743,8 @@ def build_negative_bank(
     fold: FoldData,
     out_path: Path,
     *,
-    k_pool: int = 16,
-    wrong_formula_frac: float = 0.25,
+    k_pool: int = 32,
+    wrong_formula_frac: float = 0.20,
     seed: int = 42,
     workers: int = 4,
     tanimoto_cutoff: float = 0.65,
@@ -773,11 +789,13 @@ def build_negative_bank(
     fit_mols = np.flatnonzero(fold.fit_mol_mask)
     k_over = k_pool * 2
     raw_iso_rows = np.full((n_mols, k_over), -1, dtype=np.int64)
+    raw_strata = np.full((n_mols, k_over), -1, dtype=np.int8)
     rng = np.random.default_rng(seed)
 
     n_wf_over = int(round(k_over * wrong_formula_frac))
     n_sf_over = k_over - n_wf_over
-    n_hard_over = max(2, (n_sf_over * 3) // 5)
+    n_hard_over = max(4, (n_sf_over * 5) // 10)
+    n_med_cap = max(n_hard_over + 2, (n_sf_over * 8) // 10)
     held_ik = fold.held_ik14_set
     held_sk = fold.held_skel_set
 
@@ -802,29 +820,32 @@ def build_negative_bank(
         anchor_id = int(ident[own_r]) if own_r >= 0 else -1
         anchor_sk = int(mol_skel[mid])
         chosen: list[int] = []
+        chosen_st: list[int] = []
         seen: set[int] = set()
 
         kr = np.asarray(knn[mid], dtype=np.int64)
-        for pool_slice, cap in ((kr[:24], n_hard_over), (kr[24:64], n_sf_over - 4)):
+        for st_id, pool_slice, cap in ((0, kr[:24], n_hard_over), (1, kr[24:64], n_med_cap)):
             for r in pool_slice.tolist():
                 if len(chosen) >= cap:
                     break
                 if r in seen or not _row_ok(r, anchor_ks, anchor_id, anchor_sk):
                     continue
                 chosen.append(r)
+                chosen_st.append(st_id)
                 seen.add(r)
 
         g = int(a_group[mid])
         if g >= 0 and len(chosen) < n_sf_over:
             lo = int(group_off[g])
             nr = int(group_rep[g])
-            for _ in range(64):
+            for _ in range(96):
                 if len(chosen) >= n_sf_over or nr <= 0:
                     break
                 r = lo + int(rng.integers(0, nr))
                 if r in seen or not _row_ok(r, anchor_ks, anchor_id, anchor_sk):
                     continue
                 chosen.append(r)
+                chosen_st.append(2)
                 seen.add(r)
 
         if n_wf_over > 0 and g >= 0:
@@ -846,17 +867,26 @@ def build_negative_bank(
                     if r in seen or not _row_ok(r, anchor_ks, anchor_id, anchor_sk):
                         continue
                     chosen.append(r)
+                    chosen_st.append(3)
                     seen.add(r)
 
         if chosen:
             raw_iso_rows[mid, : len(chosen)] = np.asarray(chosen, dtype=np.int64)
+            raw_strata[mid, : len(chosen)] = np.asarray(chosen_st, dtype=np.int8)
 
     uniq_iso = np.unique(raw_iso_rows[raw_iso_rows >= 0])
     neg_iso_rows = np.full((n_mols, k_pool), -1, dtype=np.int64)
     neg_cache_rows = np.full((n_mols, k_pool), -1, dtype=np.int64)
+    neg_strata = np.full((n_mols, k_pool), -1, dtype=np.int8)
+    neg_ik14_hash = np.zeros((n_mols, k_pool), dtype=np.uint64)
+    uniq_cache_list: list[int] = []
+    uniq_smiles_list: list[str] = []
+    cache_seen: set[int] = set()
+
     if len(uniq_iso) > 0:
         cache = mol_cache()
         iso_to_cache = np.full(len(uniq_iso), -1, dtype=np.int64)
+        uniq_ik_hash = np.zeros(len(uniq_iso), dtype=np.uint64)
         uniq_mks = np.zeros(len(uniq_iso), dtype="S14")
         at_k = np.searchsorted(iso.key_rows, uniq_iso)
         has_k = at_k < len(iso.key_rows)
@@ -886,17 +916,28 @@ def build_negative_bank(
                 if h_fps is not None and _max_tanimoto_to_group(np.asarray(iso_fp[int(sub_rows[j])], dtype=np.uint64), h_fps) >= tanimoto_cutoff:
                     continue
                 iso_to_cache[lo_c + j] = int(c_row)
+                ik_b = bytes(ik14[int(sub_rows[j])])
+                uniq_ik_hash[lo_c + j] = hash_ik14_bytes(ik_b if ik_b else mk_b)
+                if int(c_row) not in cache_seen:
+                    cache_seen.add(int(c_row))
+                    uniq_cache_list.append(int(c_row))
+                    uniq_smiles_list.append(s)
 
         for mid in fit_mols.tolist():
             anchor_ks = fold.mol_all_ik14s[mid]
             row_r = raw_iso_rows[mid]
-            valid_r = row_r[row_r >= 0]
+            row_st = raw_strata[mid]
+            valid_mask = row_r >= 0
+            valid_r = row_r[valid_mask]
+            valid_st = row_st[valid_mask]
             if len(valid_r) == 0:
                 continue
             idxs = np.searchsorted(uniq_iso, valid_r)
             kept_iso = []
             kept_cache = []
-            for r_val, u_idx in zip(valid_r.tolist(), idxs.tolist(), strict=True):
+            kept_st = []
+            kept_ikh = []
+            for r_val, st_val, u_idx in zip(valid_r.tolist(), valid_st.tolist(), idxs.tolist(), strict=True):
                 c_row = int(iso_to_cache[u_idx])
                 if c_row < 0:
                     continue
@@ -905,11 +946,16 @@ def build_negative_bank(
                     continue
                 kept_iso.append(r_val)
                 kept_cache.append(c_row)
+                kept_st.append(st_val)
+                kept_ikh.append(uniq_ik_hash[u_idx])
                 if len(kept_iso) >= k_pool:
                     break
             if kept_iso:
-                neg_iso_rows[mid, : len(kept_iso)] = np.asarray(kept_iso, dtype=np.int64)
-                neg_cache_rows[mid, : len(kept_cache)] = np.asarray(kept_cache, dtype=np.int64)
+                n_k = len(kept_iso)
+                neg_iso_rows[mid, :n_k] = np.asarray(kept_iso, dtype=np.int64)
+                neg_cache_rows[mid, :n_k] = np.asarray(kept_cache, dtype=np.int64)
+                neg_strata[mid, :n_k] = np.asarray(kept_st, dtype=np.int8)
+                neg_ik14_hash[mid, :n_k] = np.asarray(kept_ikh, dtype=np.uint64)
 
     tmp = out_path.with_suffix(".tmp.npz")
     np.savez(
@@ -918,6 +964,10 @@ def build_negative_bank(
         held=np.array(fold.held, dtype=np.int64),
         neg_cache_rows=neg_cache_rows,
         neg_iso_rows=neg_iso_rows,
+        neg_strata=neg_strata,
+        neg_ik14_hash=neg_ik14_hash,
+        uniq_cache_rows=np.asarray(uniq_cache_list, dtype=np.int64),
+        uniq_smiles=np.asarray(uniq_smiles_list, dtype=object),
     )
     tmp.replace(out_path)
     return out_path
@@ -925,10 +975,19 @@ def build_negative_bank(
 
 class IndexedNegativeStore:
     def __init__(self, bank_path: Path, *, heavy_3cut: bool = True):
-        data = np.load(bank_path, allow_pickle=False)
-        if str(data["schema"].item()) != NEG_BANK_SCHEMA:
-            raise ValueError(f"Mismatched negative bank schema in {bank_path}")
+        data = np.load(bank_path, allow_pickle=True)
+        schema = str(data["schema"].item())
+        if schema not in NEG_BANK_SCHEMAS_OK:
+            raise ValueError(f"Mismatched negative bank schema in {bank_path}: {schema!r}")
+        self.schema = schema
         self.neg_cache_rows = np.asarray(data["neg_cache_rows"], dtype=np.int64)
+        self.neg_strata = np.asarray(data["neg_strata"], dtype=np.int8) if "neg_strata" in data.files else None
+        self.neg_ik14_hash = np.asarray(data["neg_ik14_hash"], dtype=np.uint64) if "neg_ik14_hash" in data.files else None
+        if "uniq_cache_rows" in data.files:
+            ucr = np.asarray(data["uniq_cache_rows"], dtype=np.int64)
+            self.cache_row_to_pos = {int(r): i for i, r in enumerate(ucr.tolist())}
+        else:
+            self.cache_row_to_pos = {}
         self.cache = mol_cache()
         self.store = (
             Heavy3CutMolStore(self.cache, persistent=True, max_cache_bytes=64 << 20)
@@ -936,18 +995,74 @@ class IndexedNegativeStore:
             else MolStore(self.cache)
         )
 
-    def sample_records(self, mol_id: int, n_neg: int, rng: np.random.Generator) -> list[MolRecord]:
+    def _pick_indices(self, mol_id: int, n_neg: int, rng: np.random.Generator, stratified: bool) -> np.ndarray:
         row = self.neg_cache_rows[mol_id]
-        valid = row[row >= 0]
-        if len(valid) == 0:
+        valid_pos = np.flatnonzero(row >= 0)
+        if len(valid_pos) == 0:
+            return valid_pos
+        if len(valid_pos) <= n_neg:
+            return valid_pos
+        if (not stratified) or (self.neg_strata is None):
+            return rng.choice(valid_pos, size=n_neg, replace=False)
+        st = self.neg_strata[mol_id, valid_pos]
+        s0 = valid_pos[st == 0]
+        s1 = valid_pos[st == 1]
+        s23 = valid_pos[st >= 2]
+        n0 = min(len(s0), max(1, int(round(n_neg * 0.55))))
+        n1 = min(len(s1), max(0, int(round(n_neg * 0.25))))
+        n23 = min(len(s23), max(0, n_neg - n0 - n1))
+        parts: list[np.ndarray] = []
+        if n0 > 0:
+            parts.append(rng.choice(s0, size=n0, replace=False))
+        if n1 > 0:
+            parts.append(rng.choice(s1, size=n1, replace=False))
+        if n23 > 0:
+            parts.append(rng.choice(s23, size=n23, replace=False))
+        picked = np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
+        if len(picked) < n_neg:
+            rem = np.setdiff1d(valid_pos, picked, assume_unique=True)
+            if len(rem) > 0:
+                extra = rng.choice(rem, size=min(len(rem), n_neg - len(picked)), replace=False)
+                picked = np.concatenate((picked, extra))
+        return picked[:n_neg]
+
+    def sample_records(
+        self,
+        mol_id: int,
+        n_neg: int,
+        rng: np.random.Generator,
+        *,
+        stratified: bool = False,
+    ) -> list[MolRecord]:
+        picks = self._pick_indices(mol_id, n_neg, rng, stratified)
+        if len(picks) == 0:
             return []
-        if len(valid) > n_neg:
-            pick = rng.choice(valid, size=n_neg, replace=False)
-        else:
-            pick = valid
+        row = self.neg_cache_rows[mol_id]
         out: list[MolRecord] = []
-        for c_row in pick.tolist():
-            rec = mol_record_from_store(self.store, int(c_row))
+        for idx in picks.tolist():
+            rec = mol_record_from_store(self.store, int(row[idx]))
             if len(rec.atom_feat) > 0 and len(rec.frag_lo) > 0:
                 out.append(rec)
+        return out
+
+    def sample_records_with_meta(
+        self,
+        mol_id: int,
+        n_neg: int,
+        rng: np.random.Generator,
+        *,
+        stratified: bool = True,
+    ) -> list[tuple[MolRecord, int, int]]:
+        picks = self._pick_indices(mol_id, n_neg, rng, stratified)
+        if len(picks) == 0:
+            return []
+        row = self.neg_cache_rows[mol_id]
+        ikh_row = self.neg_ik14_hash[mol_id] if self.neg_ik14_hash is not None else None
+        out: list[tuple[MolRecord, int, int]] = []
+        for idx in picks.tolist():
+            c_row = int(row[idx])
+            rec = mol_record_from_store(self.store, c_row)
+            if len(rec.atom_feat) > 0 and len(rec.frag_lo) > 0:
+                ikh = int(ikh_row[idx]) if ikh_row is not None else 0
+                out.append((rec, c_row, ikh))
         return out
