@@ -620,7 +620,7 @@ def test_smiles_score_single_parse_parity_and_ensemble_u_precomputed(monkeypatch
     dummy_mem = bag_smi_score.InMemoryMolecules.from_smiles(["CCO"], workers=1, need_graphs=False)
     u_pre: list[dict[str, torch.Tensor | np.ndarray]] = []
     for idx_m, bm in enumerate([m0, m1]):
-        eng = bag_serve.ServeEngine(bm, dummy_mem, spectra, dev, eval_units=4, eval_rows=4)
+        eng = bag_serve.ServeEngine(bm, dummy_mem, spectra, dev, eval_units=2, eval_rows=4)
         try:
             u_m = eng.encode_units(scans, mass)
         finally:
