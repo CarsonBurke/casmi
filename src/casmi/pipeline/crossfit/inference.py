@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import importlib
 import inspect
 import json
@@ -1767,20 +1768,25 @@ def _wrap_writer_cuda_graph_fallback(
     device: torch.device,
 ):
     def _safe_extra_fn(bag_ctx: dict, seeds_ctx: dict) -> list[dict]:
+        should_retry = False
         try:
             return extra_fn(bag_ctx, seeds_ctx)
         except RuntimeError as exc:
             if not getattr(provider, "use_cuda_graph", False):
                 raise
             msg = str(exc).lower()
-            if "cuda" not in msg and "graph" not in msg and "capture" not in msg:
+            if "cuda" not in msg and "graph" not in msg and "captur" not in msg:
                 raise
+            should_retry = True
+        if should_retry:
             clear_ws = getattr(provider, "clear_workspaces", None)
             if callable(clear_ws):
                 clear_ws()
             provider.use_cuda_graph = False
+            gc.collect()
             _clear_cuda_cache(device)
             return extra_fn(bag_ctx, seeds_ctx)
+        return []
 
     clear_ws = getattr(extra_fn, "clear_workspaces", None)
     if callable(clear_ws):

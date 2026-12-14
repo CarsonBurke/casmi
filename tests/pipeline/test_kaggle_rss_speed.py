@@ -342,7 +342,8 @@ def test_writer_cuda_graph_fallback_wrapper() -> None:
         del bag_ctx, seeds_ctx
         calls.append(prov.use_cuda_graph)
         if prov.use_cuda_graph:
-            raise RuntimeError("CUDA graph capture failed on stream")
+            raise RuntimeError("operation not permitted when stream is capturing")
+        assert sys.exc_info()[1] is None
         return [{"smiles": "CCO", "route": "c3_writer"}]
 
     _flaky_extra.clear_workspaces = prov.clear_workspaces
@@ -366,6 +367,7 @@ def test_writer_cuda_graph_fallback_wrapper() -> None:
     assert prov2.use_cuda_graph is True
 
 
+@pytest.mark.gpu
 def test_writer_cuda_graph_gpu_stage_and_fp_cond_parity() -> None:
     if not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
@@ -679,6 +681,20 @@ def test_submit_per_shard_triton_and_inductor_cache_dirs(tmp_path: Path) -> None
     assert (work / "inductor_cache_smoke").is_dir()
     assert "TRITON_CACHE_DIR" not in env_none
     assert "TORCHINDUCTOR_CACHE_DIR" not in env_none
+
+    submit._clean_stale_shards(work)
+    for dname in (
+        "numba_cache_0",
+        "numba_cache_1",
+        "numba_cache_smoke",
+        "triton_cache_0",
+        "triton_cache_1",
+        "triton_cache_smoke",
+        "inductor_cache_0",
+        "inductor_cache_1",
+        "inductor_cache_smoke",
+    ):
+        assert not (work / dname).exists()
 
 
 def test_stage_release_strip_preserves_writer_use_synth(tmp_path: Path) -> None:

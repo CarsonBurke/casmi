@@ -766,9 +766,10 @@ def _clean_stale_shards(work_dir: Path) -> None:
         for p in work_dir.glob(pat):
             with contextlib.suppress(OSError):
                 p.unlink()
-    for p in work_dir.glob("numba_cache_*"):
-        if p.is_dir():
-            shutil.rmtree(p, ignore_errors=True)
+    for pat in ("numba_cache_*", "triton_cache_*", "inductor_cache_*"):
+        for p in work_dir.glob(pat):
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
 
 
 def _project_wall_s(
@@ -860,9 +861,10 @@ def run(
         for stale in (smoke_parquet, smoke_out, smoke_report, smoke_log):
             with contextlib.suppress(OSError):
                 stale.unlink()
-        smoke_numba = work_dir / "numba_cache_smoke"
-        if smoke_numba.is_dir():
-            shutil.rmtree(smoke_numba, ignore_errors=True)
+        for cache_name in ("numba_cache_smoke", "triton_cache_smoke", "inductor_cache_smoke"):
+            stale_cache = work_dir / cache_name
+            if stale_cache.is_dir():
+                shutil.rmtree(stale_cache, ignore_errors=True)
         test_df.filter(pl.col("molecule_id").cast(pl.String).is_in(smoke_ids)).write_parquet(smoke_parquet)
         del test_df
         smoke_gpus = _visible_gpus(gpus)
