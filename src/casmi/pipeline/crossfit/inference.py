@@ -3124,6 +3124,7 @@ def predict_dataframe(
 
     online_c3_cands: dict[str, list[dict]] = {}
     c3_online_stats: dict | None = None
+    c3_cat_ll_gen: dict[str, float | None] = {}
     if c3_mode == "online" and cfg.c3_max_inject > 0 and assets.c3_online_engine is not None:
         c3_active_idx = [i for i in range(n_mols) if not degraded_flags[i] and i not in error_msgs]
         if c3_active_idx:
@@ -3151,7 +3152,6 @@ def predict_dataframe(
             c3_q_mass = {mol_ids[i]: query_mass[i] for i in c3_active_idx}
             c3_c1_s1: dict[str, float] = {}
             c3_cat_iso: dict[str, float | None] = {}
-            c3_cat_ll_gen: dict[str, float | None] = {}
             c3_cat_top_smis: dict[str, list[str]] = {}
             c3_cat_keys: dict[str, set[str]] = {}
             for i in c3_active_idx:
@@ -3352,20 +3352,36 @@ def predict_dataframe(
                     if (top_cat_idx >= 0 and len(cand_prior[i]) == n_c)
                     else 0.0
                 )
+                cat_top1_ll_gen: float | None = c3_cat_ll_gen.get(mid)
+                if (
+                    cat_top1_ll_gen is None
+                    and top_cat_idx >= 0
+                    and has_iso_i
+                    and len(cand_iso_gen[i]) == n_c
+                ):
+                    lg_c = float(cand_iso_gen[i][top_cat_idx])
+                    if math.isfinite(lg_c):
+                        cat_top1_ll_gen = lg_c
                 g_keys: list[str] = []
                 g_s1: list[float] = []
                 g_cr: list[float] = []
                 g_iso: list[float] = []
+                g_ll_gen: list[float] = []
                 g_an: list[float] = []
                 g_pms3: list[float] = []
                 g_prior: list[float] = []
                 g_iso_ok: list[bool] = []
                 cat_anchor_iso_joint: float | None = None
+                cat_anchor_ll_gen_joint: float | None = None
                 for gc in gen_cands:
                     if cat_anchor_iso_joint is None and gc.get("cat_anchor_iso_joint") is not None:
                         anc_v = _safe_float(gc.get("cat_anchor_iso_joint"), float("nan"))
                         if math.isfinite(anc_v):
                             cat_anchor_iso_joint = anc_v
+                    if cat_anchor_ll_gen_joint is None and gc.get("cat_anchor_ll_gen_joint") is not None:
+                        anc_lg = _safe_float(gc.get("cat_anchor_ll_gen_joint"), float("nan"))
+                        if math.isfinite(anc_lg):
+                            cat_anchor_ll_gen_joint = anc_lg
                     gsmi = str(gc.get("smiles") or "")
                     if not gsmi:
                         continue
@@ -3374,6 +3390,8 @@ def predict_dataframe(
                     cr_v = _safe_float(gc.get("cross"), 0.0)
                     isok_v = bool(gc.get("iso_valid", True))
                     iso_v = _safe_float(gc.get("iso"), 0.0) if isok_v else 0.0
+                    lg_raw = gc.get("ll_gen")
+                    lg_v = _safe_float(lg_raw, float("nan")) if (isok_v and lg_raw is not None) else float("nan")
                     an_v = _safe_float(gc.get("an"), 0.0)
                     pms3_v = _safe_float(gc.get("pms3"), 0.0)
                     pr_v = _safe_float(gc.get("prior"), 0.0)
@@ -3395,6 +3413,7 @@ def predict_dataframe(
                     g_s1.append(s1_v)
                     g_cr.append(cr_v)
                     g_iso.append(iso_v)
+                    g_ll_gen.append(lg_v)
                     g_an.append(an_v)
                     g_pms3.append(pms3_v)
                     g_prior.append(pr_v)
@@ -3418,6 +3437,9 @@ def predict_dataframe(
                     cat_i_b = np.array([cat_best_by_k[k][1] for k in cat_k_b], dtype=np.float64)
                     g_pms3_arr = np.asarray(g_pms3, dtype=np.float64) if any(v != 0.0 for v in g_pms3) else None
                     g_prior_arr = np.asarray(g_prior, dtype=np.float64) if any(v != 0.0 for v in g_prior) else None
+                    g_ll_gen_arr = (
+                        np.asarray(g_ll_gen, dtype=np.float64) if any(math.isfinite(v) for v in g_ll_gen) else None
+                    )
                     need_c1_fuse = bool(cfg.use_c1_gate and assets.c1_gate_model is not None and ghits)
                     c2c3_max_rank = max(MAX_RANK, len(cat_k_b) + len(g_keys)) if need_c1_fuse else MAX_RANK
                     c2c3_probs = c3_gate.interleave_c3_bayesian_probs(
@@ -3434,6 +3456,9 @@ def predict_dataframe(
                         c1_prob=c1_prob,
                         cat_top1_prior=cat_top1_prior,
                         cat_anchor_iso_joint=cat_anchor_iso_joint,
+                        cat_top1_ll_gen=cat_top1_ll_gen,
+                        gen_ll_gen=g_ll_gen_arr,
+                        cat_anchor_ll_gen=cat_anchor_ll_gen_joint,
                         has_iso=c3_has_iso,
                         max_inject=cfg.c3_max_inject,
                         max_rank=c2c3_max_rank,

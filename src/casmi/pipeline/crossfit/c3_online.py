@@ -1352,6 +1352,7 @@ class OnlineC3Engine:
                     "cross": [0.0] * len(s_sel),
                     "iso": [0.0] * len(s_sel),
                     "iso_valid": [False] * len(s_sel),
+                    "ll_gen": [None] * len(s_sel),
                 }
                 added += len(s_sel)
             return [m for m in c_mids if m in sel_out], added
@@ -1920,6 +1921,15 @@ class OnlineC3Engine:
                             clean = np.where(valid_i, arr, fill)
                             sel_by_mid[m]["iso"] = [float(v) for v in clean.tolist()]
                             sel_by_mid[m]["iso_valid"] = [bool(v) for v in valid_i.tolist()]
+                        raw_ll_gen = res.get("ll_gen")
+                        if raw_ll_gen is not None:
+                            lg_all = np.asarray(raw_ll_gen, dtype=np.float64)
+                            lg_gen = lg_all[:n_g]
+                            valid_lg = valid_i & np.isfinite(lg_gen) & (lg_gen > -1e8)
+                            sel_by_mid[m]["ll_gen"] = [
+                                float(v) if bool(ok_v) else None
+                                for v, ok_v in zip(lg_gen.tolist(), valid_lg.tolist(), strict=True)
+                            ]
                         arr_anc = arr_all[n_g:]
                         if has_r1 and len(arr_anc) > 0:
                             anc_valid = (
@@ -1930,18 +1940,29 @@ class OnlineC3Engine:
                             valid_a = anc_valid & np.isfinite(arr_anc) & (arr_anc > -1e8)
                             if bool(valid_a[0]):
                                 sel_by_mid[m]["cat_anchor_iso_joint"] = float(arr_anc[0])
+                            if raw_ll_gen is not None:
+                                lg_anc = np.asarray(raw_ll_gen, dtype=np.float64)[n_g:]
+                                if (
+                                    len(lg_anc) > 0
+                                    and bool(valid_a[0])
+                                    and math.isfinite(float(lg_anc[0]))
+                                    and float(lg_anc[0]) > -1e8
+                                ):
+                                    sel_by_mid[m]["cat_anchor_ll_gen_joint"] = float(lg_anc[0])
 
                 for m in sc_mids:
                     rec = sel_by_mid[m]
                     anc_joint = rec.get("cat_anchor_iso_joint")
+                    anc_ll_gen_joint = rec.get("cat_anchor_ll_gen_joint")
                     cands_out: list[dict] = []
-                    for ck, smi, s1v, crv, isov, isok, anv, pmv, prv, rt, wlpv, wcv in zip(
+                    for ck, smi, s1v, crv, isov, isok, lgv, anv, pmv, prv, rt, wlpv, wcv in zip(
                         rec["keys"],
                         rec["smiles"],
                         rec["s1"],
                         rec["cross"],
                         rec["iso"],
                         rec["iso_valid"],
+                        rec["ll_gen"],
                         rec["an"],
                         rec["pms3"],
                         rec["prior"],
@@ -1959,6 +1980,7 @@ class OnlineC3Engine:
                             "cross": float(crv) if math.isfinite(crv) else 0.0,
                             "iso": float(isov) if (isok and math.isfinite(isov)) else 0.0,
                             "iso_valid": bool(isok),
+                            "ll_gen": float(lgv) if (lgv is not None and math.isfinite(float(lgv))) else None,
                             "an": float(anv) if math.isfinite(anv) else 0.0,
                             "pms3": float(pmv) if math.isfinite(pmv) else 0.0,
                             "prior": float(prv) if math.isfinite(prv) else 0.0,
@@ -1968,6 +1990,8 @@ class OnlineC3Engine:
                         }
                         if anc_joint is not None and math.isfinite(float(anc_joint)):
                             item["cat_anchor_iso_joint"] = float(anc_joint)
+                        if anc_ll_gen_joint is not None and math.isfinite(float(anc_ll_gen_joint)):
+                            item["cat_anchor_ll_gen_joint"] = float(anc_ll_gen_joint)
                         cands_out.append(item)
                     if cands_out:
                         out_by_mid[m] = cands_out

@@ -55,6 +55,11 @@ PORTFOLIO_PRESETS: dict[str, tuple[tuple[str, ...], tuple[float, ...], tuple[str
         (0.90, 1.00, 1.10, 1.05),
         ("lib", "lib", "lib", "blind"),
     ),
+    "fp_balanced": (
+        ("lib_t090", "lib_t105", "blind_t085", "blind_t100"),
+        (0.90, 1.05, 0.85, 1.00),
+        ("lib", "lib", "blind", "blind"),
+    ),
     "blind": (
         ("blind_t100", "blind_t115"),
         (1.00, 1.15),
@@ -70,6 +75,7 @@ def resolve_portfolio_preset(
     has_lib: bool,
     has_db: bool,
     trained_db: bool = False,
+    has_fp: bool = False,
 ) -> str:
     if preset != "auto" and preset not in PORTFOLIO_PRESETS:
         raise ValueError(f"unknown portfolio preset {preset!r}")
@@ -78,9 +84,13 @@ def resolve_portfolio_preset(
     if preset == "auto":
         if trained_db and has_db:
             return "v2"
-        return "lib_only" if has_lib else "blind"
+        if has_lib:
+            return "fp_balanced" if has_fp else "lib_only"
+        return "blind"
     if preset in ("v1", "v2") and not has_db:
-        return "lib_only" if has_lib else "blind"
+        if has_lib:
+            return "fp_balanced" if has_fp else "lib_only"
+        return "blind"
     return preset
 
 
@@ -796,6 +806,7 @@ def decode_portfolio(
     t_scale = float(temp_scale)
     if not (t_scale > 0.0) or not math.isfinite(t_scale):
         raise ValueError(f"temp_scale must be finite and positive, got {temp_scale!r}")
+    has_fp_eff = bool(c.fp_cond) and query_fp_probs is not None
     eff_preset = (
         resolve_portfolio_preset(
             preset,
@@ -803,6 +814,7 @@ def decode_portfolio(
             has_lib=bool(spectral_analogs and any(spectral_analogs)),
             has_db=bool(db_seeds and any(db_seeds)),
             trained_db=False,
+            has_fp=has_fp_eff,
         )
         if preset == "auto"
         else preset
@@ -1069,12 +1081,14 @@ class WriterCandidateProvider:
             if raw_preset == "auto"
             else bool(db_seeds)
         )
+        has_fp_eff = bool(self.model.config.fp_cond) and query_fp_probs is not None
         eff_preset = resolve_portfolio_preset(
             raw_preset,
             context_slots=self.model.config.context,
             has_lib=bool(spectral_analogs),
             has_db=has_db_eff,
             trained_db=self.trained_db,
+            has_fp=has_fp_eff,
         )
         if draws_per_slice is not None:
             eff_draws = int(draws_per_slice)

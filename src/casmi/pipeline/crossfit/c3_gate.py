@@ -184,6 +184,9 @@ class BayesianInterleaveParams:
     w_pms3_rank: float = 20.0
     w_prior_rank: float = 1.5
     margin_scale: float = 1.0
+    w_cat_ll_deficit: float = 0.0
+    w_delta_ll_gen: float = 0.0
+    ll_gen_ref: float = 0.75
 
 
 DEFAULT_BAYESIAN_INTERLEAVE = BayesianInterleaveParams()
@@ -229,6 +232,9 @@ def scale_bayesian_params(
         w_pms3_rank=float(params.w_pms3_rank) * scale,
         w_prior_rank=float(params.w_prior_rank) * scale,
         margin_scale=float(params.margin_scale) / scale,
+        w_cat_ll_deficit=params.w_cat_ll_deficit,
+        w_delta_ll_gen=params.w_delta_ll_gen,
+        ll_gen_ref=params.ll_gen_ref,
     )
 
 
@@ -256,6 +262,9 @@ def interleave_c3_bayesian_probs(
     c1_prob: float = 0.0,
     cat_top1_prior: float = 0.0,
     cat_anchor_iso_joint: float | None = None,
+    cat_top1_ll_gen: float | None = None,
+    gen_ll_gen: np.ndarray | None = None,
+    cat_anchor_ll_gen: float | None = None,
     has_iso: bool = True,
     max_inject: int | None = None,
     max_rank: int = 25,
@@ -334,6 +343,20 @@ def interleave_c3_bayesian_probs(
         - params.w_cat_prior * max(float(cat_top1_prior), 0.0)
         + params.w_pms3_top1 * float(np.clip(pm[top_g], 0.0, 1.0))
     )
+    ref_ll_gen: float | None = None
+    if cat_anchor_ll_gen is not None and math.isfinite(float(cat_anchor_ll_gen)):
+        ref_ll_gen = float(cat_anchor_ll_gen)
+    elif cat_top1_ll_gen is not None and math.isfinite(float(cat_top1_ll_gen)):
+        ref_ll_gen = float(cat_top1_ll_gen)
+    if ref_ll_gen is not None and math.isfinite(ref_ll_gen):
+        if params.w_cat_ll_deficit != 0.0:
+            ll_deficit = min(max(0.0, float(params.ll_gen_ref) - ref_ll_gen), 6.0)
+            logit += float(params.w_cat_ll_deficit) * ll_deficit
+        if params.w_delta_ll_gen != 0.0 and gen_ll_gen is not None:
+            ll_g = np.asarray(gen_ll_gen, dtype=np.float64)
+            if top_g < len(ll_g) and math.isfinite(float(ll_g[top_g])):
+                delta_ll_gen = float(np.clip(float(ll_g[top_g]) - ref_ll_gen, -6.0, 6.0))
+                logit += float(params.w_delta_ll_gen) * delta_ll_gen
     pi_c3 = float(np.clip(1.0 / (1.0 + np.exp(-float(np.clip(logit, -30.0, 30.0)))), params.min_pi, params.max_pi))
 
     p_cat = _softmax(cat_s[cat_ord], params.temp_cat)
@@ -377,6 +400,9 @@ def interleave_c3_bayesian(
     c1_prob: float = 0.0,
     cat_top1_prior: float = 0.0,
     cat_anchor_iso_joint: float | None = None,
+    cat_top1_ll_gen: float | None = None,
+    gen_ll_gen: np.ndarray | None = None,
+    cat_anchor_ll_gen: float | None = None,
     has_iso: bool = True,
     max_inject: int | None = None,
     max_rank: int = 25,
@@ -398,6 +424,9 @@ def interleave_c3_bayesian(
             c1_prob=c1_prob,
             cat_top1_prior=cat_top1_prior,
             cat_anchor_iso_joint=cat_anchor_iso_joint,
+            cat_top1_ll_gen=cat_top1_ll_gen,
+            gen_ll_gen=gen_ll_gen,
+            cat_anchor_ll_gen=cat_anchor_ll_gen,
             has_iso=has_iso,
             max_inject=max_inject,
             max_rank=max_rank,
