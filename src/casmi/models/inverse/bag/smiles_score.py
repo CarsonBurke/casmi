@@ -35,7 +35,9 @@ def _encode_chunk(smiles_list: list[str], *, need_graphs: bool = True) -> tuple:
     g_lens = np.zeros(n, dtype=np.int64)
     forms = np.zeros((n, 16), dtype=np.int16)
     masses = np.zeros(n, dtype=np.float64)
+    charges = np.zeros(n, dtype=np.int16)
     valid = np.zeros(n, dtype=np.bool_)
+    has_graph = np.zeros(n, dtype=np.bool_)
     empty_u16 = np.zeros(0, dtype=np.uint16)
     empty_u8 = np.zeros(0, dtype=np.uint8)
     for i, smi in enumerate(smiles_list):
@@ -62,14 +64,16 @@ def _encode_chunk(smiles_list: list[str], *, need_graphs: bool = True) -> tuple:
             has_g = True
         with contextlib.suppress(Exception):
             forms[i] = formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol)))
-            masses[i] = float(Descriptors.ExactMolWt(mol)) - float(Chem.GetFormalCharge(mol)) * PROTON
-        valid[i] = has_g and (mol.GetNumHeavyAtoms() <= MAX_ATOMS) and (masses[i] > 0.0)
+            masses[i] = float(Descriptors.ExactMolWt(mol))
+            charges[i] = int(Chem.GetFormalCharge(mol))
+        valid[i] = masses[i] > 0.0
+        has_graph[i] = valid[i] and has_g and (mol.GetNumHeavyAtoms() <= MAX_ATOMS)
     fp_off = np.r_[0, np.cumsum(fp_lens)].astype(np.int64)
     fp_idx = np.concatenate(fp_idx_parts) if fp_off[-1] else empty_u16
     fp_val = np.concatenate(fp_val_parts) if fp_off[-1] else empty_u8
     g_off = np.r_[0, np.cumsum(g_lens)].astype(np.int64)
     g_data = np.concatenate(g_parts) if g_off[-1] else empty_u8
-    return morgan, fp_off, fp_idx, fp_val, g_off, g_data, forms, masses, valid
+    return morgan, fp_off, fp_idx, fp_val, g_off, g_data, forms, masses, charges, valid, has_graph
 
 
 class InMemoryMolecules:
@@ -83,7 +87,9 @@ class InMemoryMolecules:
         g_data: np.ndarray,
         forms: np.ndarray,
         masses: np.ndarray,
+        charges: np.ndarray,
         valid: np.ndarray,
+        has_graph: np.ndarray,
     ):
         self._morgan = morgan
         self._fp_off = fp_off
@@ -93,7 +99,9 @@ class InMemoryMolecules:
         self._g_data = g_data
         self._forms = forms
         self._masses = masses
+        self._charges = charges
         self.valid = valid
+        self.has_graph = has_graph
 
     @classmethod
     def from_smiles(cls, smiles_list: list[str], workers: int = 4, *, need_graphs: bool = True) -> InMemoryMolecules:
@@ -108,6 +116,8 @@ class InMemoryMolecules:
                 np.zeros(0, np.uint8),
                 np.zeros((0, 16), np.int16),
                 np.zeros(0, np.float64),
+                np.zeros(0, np.int16),
+                np.zeros(0, np.bool_),
                 np.zeros(0, np.bool_),
             )
         if workers <= 1 or n < 256:
@@ -126,8 +136,10 @@ class InMemoryMolecules:
         g_data = np.concatenate([p[5] for p in parts], axis=0) if g_off[-1] else np.zeros(0, np.uint8)
         forms = np.concatenate([p[6] for p in parts], axis=0)
         masses = np.concatenate([p[7] for p in parts], axis=0)
-        valid = np.concatenate([p[8] for p in parts], axis=0)
-        return cls(morgan, fp_off, fp_idx, fp_val, g_off, g_data, forms, masses, valid)
+        charges = np.concatenate([p[8] for p in parts], axis=0)
+        valid = np.concatenate([p[9] for p in parts], axis=0)
+        has_graph = np.concatenate([p[10] for p in parts], axis=0)
+        return cls(morgan, fp_off, fp_idx, fp_val, g_off, g_data, forms, masses, charges, valid, has_graph)
 
     def prefetch(self, ids: np.ndarray, graphs: bool = True, want_val: bool = True, threaded: bool = False) -> None:
         return None
@@ -268,6 +280,23 @@ def _score_smiles_with_mem(
                     iso_ll=iso_ll,
                 )
                 scores_flat[a:z] = sc.cpu().numpy().astype(np.float64)
+            if model.cfg.formula:
+                chg_p = mem._charges[pc]
+                nz = np.flatnonzero(chg_p != 0)
+                if len(nz):
+                    qm_nz = mass[pb[nz]]
+                    m_raw = mem._masses[pc[nz]]
+                    m_alt = m_raw - chg_p[nz].astype(np.float64) * PROTON
+                    use_alt = (m_alt > 1.0) & (np.abs(qm_nz - m_alt) < np.abs(qm_nz - m_raw))
+                    if use_alt.any():
+                        idx_u = nz[use_alt]
+                        qm_u = qm_nz[use_alt]
+                        mr_u = m_raw[use_alt]
+                        ma_u = m_alt[use_alt]
+                        ppm_r = torch.from_numpy((qm_u - mr_u) / np.maximum(mr_u, 1.0) * 1e6).to(dev)
+                        ppm_a = torch.from_numpy((qm_u - ma_u) / np.maximum(ma_u, 1.0) * 1e6).to(dev)
+                        delta_m = (model.mass_term(ppm_a) - model.mass_term(ppm_r)).float().cpu().numpy()
+                        scores_flat[idx_u] += delta_m.astype(np.float64)
             off = 0
             for i, vp in enumerate(valid_pos):
                 if len(vp):
@@ -279,15 +308,16 @@ def _score_smiles_with_mem(
             chunk_bags: list[int] = []
             chunk_pos: list[np.ndarray] = []
             chunk_cands: list[np.ndarray] = []
-            for i, vp in enumerate(valid_pos):
-                if len(vp) == 0:
+            for i, ids in enumerate(bag_ids):
+                if len(ids) == 0:
                     continue
-                x_out[i] = np.full(len(bag_ids[i]), -1e9, dtype=np.float64)
-                for a in range(0, len(vp), 256):
-                    sl = vp[a : a + 256]
+                x_out[i] = np.where(mem.valid[ids], 0.0, -1e9).astype(np.float64)
+                gp = np.flatnonzero(mem.has_graph[ids])
+                for a in range(0, len(gp), 256):
+                    sl = gp[a : a + 256]
                     chunk_bags.append(i)
                     chunk_pos.append(sl)
-                    chunk_cands.append(bag_ids[i][sl])
+                    chunk_cands.append(ids[sl])
             if chunk_bags:
                 ne_scans = scans[chunk_bags]
                 ne_mass = mass[chunk_bags]

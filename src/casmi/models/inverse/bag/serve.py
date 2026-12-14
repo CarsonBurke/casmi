@@ -457,10 +457,21 @@ class ServeEngine:
             take = todo[:MOL_CHUNK]
             buf = self.mol_shape.empty()
             v = self.mol_shape.views(buf)
-            ok, _ = fill_molecules(v, self.mols, ids[take], np.arange(len(take)), count_bits=self.count_bits)
-            assert ok.any()
-            out.append((buf, take[ok], np.flatnonzero(ok)))
-            todo = np.r_[take[~ok], todo[MOL_CHUNK:]]
+            ok, graphs = fill_molecules(v, self.mols, ids[take], np.arange(len(take)), count_bits=self.count_bits)
+            if ok.any():
+                out.append((buf, take[ok], np.flatnonzero(ok)))
+            retry = ~ok
+            if graphs[0] is not None and graphs[1] is not None:
+                g_data, g_off = graphs
+                glens = np.diff(g_off)
+                heads = (
+                    np.asarray(g_data[np.minimum(g_off[:-1], max(len(g_data) - 1, 0))], np.int64)
+                    if len(g_data)
+                    else np.zeros(len(take), np.int64)
+                )
+                retry &= (glens > 0) & (heads > 0)
+            assert ok.any() or not retry.any()
+            todo = np.r_[take[retry], todo[MOL_CHUNK:]]
         return out
 
     def _words_chunk(self, ids: np.ndarray) -> np.ndarray:
@@ -617,6 +628,8 @@ class ServeEngine:
         return packed
 
     def _cross_pair_chunk(self) -> int:
+        if os.environ.get("CASMI_SIMULATE_T4") == "1" or os.environ.get("CASMI_FORCE_STAGE_GPU") == "1":
+            return 256
         if self.dev.type == "cuda" and torch.cuda.get_device_properties(self.dev).total_memory <= 18 * (1024**3):
             return 256
         return 512

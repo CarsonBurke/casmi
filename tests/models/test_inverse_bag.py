@@ -1534,13 +1534,16 @@ def test_v10_s1_hard_sampling_and_cross_upgrades():
     from rdkit import Chem
     from rdkit.Chem import Descriptors
 
-    from casmi.core.chem import PROTON
     from casmi.models.inverse.bag.smiles_score import InMemoryMolecules
 
     smi_q = "C[N+](C)(C)C"
     imm = InMemoryMolecules.from_smiles([smi_q], workers=1, need_graphs=False)
-    want_m = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(smi_q))) - PROTON
+    want_m = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(smi_q)))
     assert abs(float(imm._masses[0]) - want_m) < 1e-6
+    assert int(imm._charges[0]) == 1 and bool(imm.valid[0])
+    big_smi = "C" * 140
+    imm_big = InMemoryMolecules.from_smiles([big_smi], workers=1, need_graphs=True)
+    assert bool(imm_big.valid[0]) and not bool(imm_big.has_graph[0])
 
     import polars as pl
 

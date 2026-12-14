@@ -98,7 +98,6 @@ class Engine:
         return self.model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long(), u=u).float()
 
     def mol_buffers(self, ids: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-        """Host buffers covering molecules `ids`, each with the positions of `ids` it holds and their slots."""
         out = []
         self.mols.prefetch(ids, not self.sparse)
         todo = np.arange(len(ids))
@@ -106,10 +105,21 @@ class Engine:
             take = todo[:MOL_CHUNK]
             buf = self.mol_shape.empty()
             v = self.mol_shape.views(buf)
-            ok, _ = fill_molecules(v, self.mols, ids[take], np.arange(len(take)), count_bits=self.count_bits)
-            assert ok.any()
-            out.append((buf, take[ok], np.flatnonzero(ok)))
-            todo = np.r_[take[~ok], todo[MOL_CHUNK:]]
+            ok, graphs = fill_molecules(v, self.mols, ids[take], np.arange(len(take)), count_bits=self.count_bits)
+            if ok.any():
+                out.append((buf, take[ok], np.flatnonzero(ok)))
+            retry = ~ok
+            if graphs[0] is not None and graphs[1] is not None:
+                g_data, g_off = graphs
+                glens = np.diff(g_off)
+                heads = (
+                    np.asarray(g_data[np.minimum(g_off[:-1], max(len(g_data) - 1, 0))], np.int64)
+                    if len(g_data)
+                    else np.zeros(len(take), np.int64)
+                )
+                retry &= (glens > 0) & (heads > 0)
+            assert ok.any() or not retry.any()
+            todo = np.r_[take[retry], todo[MOL_CHUNK:]]
         return out
 
     def _words_chunk(self, ids: np.ndarray) -> np.ndarray:
