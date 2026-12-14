@@ -6,12 +6,14 @@ import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
+from casmi.core.chem import metric_key
 from casmi.core.metric import MAX_RANK, expected_rr
-from casmi.pipeline.crossfit import lb_calibrate, panel
+from casmi.pipeline.crossfit import ROOT, c1_gate, lb_calibrate, panel
 
 C2_BENCH_DIR = panel.RUNS / "c2_np_bench_f0"
 EXT_BENCH_DIR = panel.RUNS / "ext_bench_f0"
 C3_BENCH_DIR = panel.RUNS / "c3_bench_f0"
+DB_STRUCTURES_PATH = ROOT / "data/db/structures.parquet"
 SEED = 20261213
 
 
@@ -21,18 +23,27 @@ def _top_ranked(iss: pl.DataFrame) -> pl.DataFrame:
     return iss.join(counts, on=["molecule_id", "rank"], how="left").filter(pl.col("better") < MAX_RANK)
 
 
-def _judge_against_bags(issued: pl.DataFrame, bags_df: pl.DataFrame) -> tuple[pl.DataFrame, list[str]]:
-    if bags_df.is_empty():
-        raise ValueError("bags_df is empty")
-    want_ids = bags_df["molecule_id"].cast(pl.String)
+def _validate_issued(issued: pl.DataFrame, want_ids: pl.Series) -> pl.DataFrame:
     iss = issued.select(
         pl.col("molecule_id").cast(pl.String),
         pl.col("rank").cast(pl.Int32),
         pl.col("key").cast(pl.String),
     )
+    if iss["molecule_id"].null_count() > 0:
+        raise ValueError(f"issued contains {iss['molecule_id'].null_count()} null molecule_id rows")
+    if iss["rank"].null_count() > 0:
+        raise ValueError(f"issued contains {iss['rank'].null_count()} null rank rows")
     bad = iss.filter(~pl.col("molecule_id").is_in(want_ids.implode()))
     if bad.height:
         raise ValueError(f"issued contains {bad['molecule_id'].n_unique()} molecule_ids outside bench")
+    return iss
+
+
+def _judge_against_bags(issued: pl.DataFrame, bags_df: pl.DataFrame) -> tuple[pl.DataFrame, list[str]]:
+    if bags_df.is_empty():
+        raise ValueError("bags_df is empty")
+    want_ids = bags_df["molecule_id"].cast(pl.String)
+    iss = _validate_issued(issued, want_ids)
     flags: list[str] = []
     n_uniq_pairs = iss.unique(["molecule_id", "key"]).height
     if n_uniq_pairs < iss.height:
@@ -49,17 +60,19 @@ def _judge_against_bags(issued: pl.DataFrame, bags_df: pl.DataFrame) -> tuple[pl
         .unique("bag", keep="first")
     )
     if hits.height:
-        rr_vals = expected_rr(
-            hits["better"].to_numpy(),
-            hits["n_at_rank"].to_numpy().astype(np.int64) - 1,
-        )
-        top1_vals = (hits["better"].to_numpy() == 0).astype(np.float64)
-        top5_vals = (hits["better"].to_numpy() < 5).astype(np.float64)
+        better_i = hits["better"].to_numpy()
+        n_at = hits["n_at_rank"].to_numpy().astype(np.int64)
+        rr_vals = expected_rr(better_i, n_at - 1)
+        better_f = better_i.astype(np.float64)
+        n_f = n_at.astype(np.float64)
+        top1_vals = np.clip(1.0 - better_f, 0.0, n_f) / n_f
+        top5_vals = np.clip(5.0 - better_f, 0.0, n_f) / n_f
+        hit25_vals = np.clip(float(MAX_RANK) - better_f, 0.0, n_f) / n_f
         hits = hits.select("bag").with_columns(
             rr=pl.Series(rr_vals, dtype=pl.Float64),
             top1=pl.Series(top1_vals, dtype=pl.Float64),
             top5=pl.Series(top5_vals, dtype=pl.Float64),
-            hit25=pl.lit(1.0, dtype=pl.Float64),
+            hit25=pl.Series(hit25_vals, dtype=pl.Float64),
         )
     else:
         hits = pl.DataFrame(
@@ -109,6 +122,13 @@ def _read_query_slice_cols(path: Path) -> pl.DataFrame:
     )
 
 
+def _scan_polarity(mode: str | None, adduct: str | None) -> int | None:
+    if (mode is None or not str(mode).strip()) and (adduct is None or not str(adduct).strip()):
+        return None
+    p = c1_gate.polarity_code(mode, adduct)
+    return int(p) if p in (-1, 1) else None
+
+
 def _query_slice_meta(test_paths: Path | list[Path]) -> pl.DataFrame:
     paths = [test_paths] if isinstance(test_paths, Path) else list(test_paths)
     frames = [_read_query_slice_cols(p) for p in paths if p.is_file()]
@@ -125,28 +145,31 @@ def _query_slice_meta(test_paths: Path | list[Path]) -> pl.DataFrame:
             }
         )
     q = pl.concat(frames, how="vertical")
-    q = q.with_columns(
-        _pol=pl.when(
-            pl.col("ionization_mode").str.to_uppercase().str.starts_with("NEG").fill_null(False)
-            | pl.col("adduct").str.ends_with("-").fill_null(False)
-        )
-        .then(pl.lit(-1))
-        .otherwise(pl.lit(1))
-    )
+    pols = [
+        _scan_polarity(m, a)
+        for m, a in zip(q["ionization_mode"].to_list(), q["adduct"].to_list(), strict=True)
+    ]
+    q = q.with_columns(pl.Series("_pol", pols, dtype=pl.Int8))
     return (
         q.group_by("molecule_id")
         .agg(
             primary_adduct=pl.col("adduct").drop_nulls().mode().sort().first(),
-            n_pol=pl.col("_pol").n_unique(),
-            med_pmz=pl.col("precursor_mz").median(),
+            n_pol=pl.col("_pol").drop_nulls().n_unique(),
+            med_pmz=pl.col("precursor_mz").drop_nans().drop_nulls().median(),
         )
         .with_columns(
             adduct_grp=pl.when(pl.col("primary_adduct") == "[M+H]+")
             .then(pl.lit("[M+H]+"))
             .when(pl.col("primary_adduct") == "[M-H]-")
             .then(pl.lit("[M-H]-"))
+            .when(pl.col("primary_adduct").is_null())
+            .then(pl.lit("unknown"))
             .otherwise(pl.lit("other_add")),
-            pol_grp=pl.when(pl.col("n_pol") > 1).then(pl.lit("multi_pol")).otherwise(pl.lit("single_pol")),
+            pol_grp=pl.when(pl.col("n_pol") > 1)
+            .then(pl.lit("multi_pol"))
+            .when(pl.col("n_pol") == 1)
+            .then(pl.lit("single_pol"))
+            .otherwise(pl.lit("unknown")),
             mass_bin=pl.when(pl.col("med_pmz").is_null() | pl.col("med_pmz").is_nan())
             .then(pl.lit("unknown"))
             .when(pl.col("med_pmz") < 250.0)
@@ -174,7 +197,15 @@ def slice_diagnostics(
     draws: int = 0,
     seed: int = SEED,
 ) -> dict[str, dict[str, dict]]:
-    j = scored.with_columns(pl.col("molecule_id").cast(pl.String)).join(query_meta, on="molecule_id", how="left")
+    j = (
+        scored.with_columns(pl.col("molecule_id").cast(pl.String))
+        .join(query_meta, on="molecule_id", how="left")
+        .with_columns(
+            pl.col("adduct_grp").fill_null("unknown"),
+            pl.col("pol_grp").fill_null("unknown"),
+            pl.col("mass_bin").fill_null("unknown"),
+        )
+    )
     if "ppm" in j.columns:
         abs_ppm = pl.col("ppm").cast(pl.Float64).abs()
         j = j.with_columns(
@@ -190,8 +221,8 @@ def slice_diagnostics(
         )
     out: dict[str, dict[str, dict]] = {}
     groups = [
-        ("adduct", "adduct_grp", ("[M+H]+", "[M-H]-", "other_add")),
-        ("polarity", "pol_grp", ("single_pol", "multi_pol")),
+        ("adduct", "adduct_grp", ("[M+H]+", "[M-H]-", "other_add", "unknown")),
+        ("polarity", "pol_grp", ("single_pol", "multi_pol", "unknown")),
         ("mass_bin", "mass_bin", ("<250", "250-350", "350-450", "450-600", ">600", "unknown")),
     ]
     if "ppm_bin" in j.columns:
@@ -271,11 +302,44 @@ def judge_ext_bench(
     }
 
 
+def _resolve_ik14_metric_keys(iks: set[str], db_path: Path | None = DB_STRUCTURES_PATH) -> dict[str, set[str]]:
+    if not iks or db_path is None or not db_path.is_file():
+        return {}
+    df = (
+        pl.scan_parquet(db_path)
+        .filter(pl.col("ik14").is_in(list(iks)))
+        .select("ik14", "smiles")
+        .collect()
+    )
+    out: dict[str, set[str]] = {}
+    for ik, smi in zip(df["ik14"].to_list(), df["smiles"].to_list(), strict=True):
+        if not ik or not smi:
+            continue
+        mk = metric_key(smi)
+        if mk:
+            out.setdefault(str(ik), set()).add(str(mk))
+    return out
+
+
+def _expand_mask_keys(raw_iks, alias_map: dict[str, set[str]], truth_k: str) -> set[str]:
+    out: set[str] = set()
+    for ik in raw_iks or ():
+        s = str(ik)
+        out.add(s)
+        mapped = alias_map.get(s)
+        if mapped:
+            out |= mapped
+    out.discard(truth_k)
+    return out
+
+
 def judge_c3_bench(
     issued: pl.DataFrame | Path,
     subset: str,
     *,
     bench_dir: Path | None = None,
+    db_structures_path: Path | None = DB_STRUCTURES_PATH,
+    ik14_to_mk: dict[str, set[str]] | None = None,
     draws: int = 1000,
     seed: int = SEED,
 ) -> dict:
@@ -296,51 +360,52 @@ def judge_c3_bench(
     j = bags.join(rr_df, on="bag", how="inner")
     overall = _boot_mean(j, draws=draws, seed=seed)
 
-    lib_lookup = {
-        str(mid): set(iks or []) - {str(truth_k)}
-        for mid, truth_k, iks in zip(
-            bags["molecule_id"].to_list(),
-            bags["key"].to_list(),
-            bags[lib_col].to_list(),
-            strict=True,
-        )
-    }
-    db_lookup = (
-        {
-            str(mid): set(iks or []) - {str(truth_k)}
-            for mid, truth_k, iks in zip(
-                bags["molecule_id"].to_list(),
-                bags["key"].to_list(),
-                bags[db_col].to_list(),
-                strict=True,
-            )
-        }
-        if db_col in bags.columns
-        else {}
-    )
-    top_iss = _top_ranked(
-        iss.select(
-            pl.col("molecule_id").cast(pl.String),
-            pl.col("rank").cast(pl.Int32),
-            pl.col("key").cast(pl.String),
-        )
-    )
+    has_db = db_col in bags.columns
+    if ik14_to_mk is not None:
+        alias_map = ik14_to_mk
+    else:
+        all_iks: set[str] = set()
+        for lst in bags[lib_col].to_list():
+            if lst:
+                all_iks.update(str(x) for x in lst)
+        if has_db:
+            for lst in bags[db_col].to_list():
+                if lst:
+                    all_iks.update(str(x) for x in lst)
+        alias_map = _resolve_ik14_metric_keys(all_iks, db_path=db_structures_path)
+
+    lib_lookup: dict[str, set[str]] = {}
+    db_only_lookup: dict[str, set[str]] = {}
+    db_lists = bags[db_col].to_list() if has_db else [None] * bags.height
+    for mid, truth_k, lib_iks, db_iks in zip(
+        bags["molecule_id"].to_list(),
+        bags["key"].to_list(),
+        bags[lib_col].to_list(),
+        db_lists,
+        strict=True,
+    ):
+        mid_s = str(mid)
+        tk = str(truth_k)
+        lib_set = _expand_mask_keys(lib_iks, alias_map, tk)
+        db_set = _expand_mask_keys(db_iks, alias_map, tk) if has_db else set()
+        lib_lookup[mid_s] = lib_set
+        db_only_lookup[mid_s] = db_set - lib_set
+
+    top_iss = _top_ranked(_validate_issued(iss, bags["molecule_id"].cast(pl.String)))
     lib_hits = 0
-    db_hits = 0
+    db_only_hits = 0
     hit_mols: set[str] = set()
-    for mid, k in top_iss.select(pl.col("molecule_id").cast(pl.String), pl.col("key").cast(pl.String)).iter_rows():
-        in_lib = k in lib_lookup.get(mid, ())
-        in_db = k in db_lookup.get(mid, ())
-        if in_lib:
+    for mid, k in top_iss.select("molecule_id", "key").iter_rows():
+        if k in lib_lookup.get(mid, ()):
             lib_hits += 1
             hit_mols.add(mid)
-        if in_db:
-            db_hits += 1
+        elif k in db_only_lookup.get(mid, ()):
+            db_only_hits += 1
             hit_mols.add(mid)
     if lib_hits > 0:
         flags.append(f"C3_LIB_MASK_HIT={lib_hits}")
-    if db_hits > 0:
-        flags.append(f"C3_DB_MASK_HIT={db_hits}")
+    if db_only_hits > 0:
+        flags.append(f"C3_DB_MASK_HIT={db_only_hits}")
     return {
         "bench": subset,
         "overall": overall,
@@ -348,8 +413,8 @@ def judge_c3_bench(
         "top5": float(j["top5"].mean()),
         "hit25": float(j["hit25"].mean()),
         "lib_mask_hits": lib_hits,
-        "db_mask_hits": db_hits,
-        "masked_decoy_hits": lib_hits + db_hits,
+        "db_mask_hits": db_only_hits,
+        "masked_decoy_hits": lib_hits + db_only_hits,
         "masked_decoy_queries": len(hit_mols),
         "flags": flags,
         "rr_df": rr_df,

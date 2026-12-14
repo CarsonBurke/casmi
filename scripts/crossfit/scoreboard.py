@@ -7,10 +7,18 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.pipeline.crossfit import bench_f0, lb_calibrate, panel, roster
+from casmi.pipeline.crossfit import bench_f0, lb_calibrate, panel, perturb, roster
 
 HELD = panel.RUNS / "heldout"
 C3_SUBSETS = ("c3b_tan85", "c3b_tan65", "c3a_tan85", "c3a_fold_disjoint")
+TIMS_GAP_DROP_THRESHOLD = -0.06
+
+
+def _sort_desc(val: float | None) -> float:
+    if val is None:
+        return -1e9
+    f = float(val)
+    return f if np.isfinite(f) else -1e9
 
 
 def _resolve_path(raw: str) -> str:
@@ -79,14 +87,25 @@ def _discover_bench_files(
                         c3_list.append((sys_name, sub, p))
                         break
     for name, raw_p in c2_args:
-        c2_map[name] = Path(_resolve_path(raw_p))
+        p = Path(_resolve_path(raw_p))
+        if not p.is_file():
+            raise FileNotFoundError(f"--c2-bench {name}: file not found: {p}")
+        c2_map[name] = p
     for name, raw_p in ext_args:
-        ext_map[name] = Path(_resolve_path(raw_p))
+        p = Path(_resolve_path(raw_p))
+        if not p.is_file():
+            raise FileNotFoundError(f"--ext-bench {name}: file not found: {p}")
+        ext_map[name] = p
     for name, sub, raw_p in c3_args:
+        if sub not in C3_SUBSETS:
+            raise ValueError(f"--c3-bench {name}: unknown subset {sub!r}; expected one of {C3_SUBSETS}")
+        p = Path(_resolve_path(raw_p))
+        if not p.is_file():
+            raise FileNotFoundError(f"--c3-bench {name} {sub}: file not found: {p}")
         if (name, sub) in seen_c3:
             c3_list = [x for x in c3_list if (x[0], x[1]) != (name, sub)]
         seen_c3.add((name, sub))
-        c3_list.append((name, sub, Path(_resolve_path(raw_p))))
+        c3_list.append((name, sub, p))
     return c2_map, ext_map, c3_list
 
 
@@ -140,36 +159,40 @@ def evaluate_supplementary_benches(
     c2_rr_by_name: dict[str, float] = {}
     for name, p in c2_map.items():
         if not p.is_file():
-            continue
+            raise FileNotFoundError(f"c2_np_bench_f0 file not found for {name}: {p}")
         res = bench_f0.judge_c2_np_bench(p, bench_dir=c2_bench_dir, draws=draws, seed=seed)
         c2_rr_by_name[name] = float(res["overall"]["rr"])
         c2_rows.append({"name": name, **_strip_rr_df(res)})
-    c2_rows.sort(key=lambda r: float(r["overall"]["rr"]), reverse=True)
+    c2_rows.sort(key=lambda r: _sort_desc(r["overall"]["rr"]), reverse=True)
 
     ext_rows: list[dict] = []
     for name, p in ext_map.items():
         if not p.is_file():
-            continue
+            raise FileNotFoundError(f"ext_bench_f0 file not found for {name}: {p}")
         res = bench_f0.judge_ext_bench(p, bench_dir=ext_bench_dir, draws=draws, seed=seed)
         ext_rr = float(res["overall"]["rr"])
         ref_rr = c2_rr_by_name.get(name)
-        if ref_rr is None and panel_ref_by_name is not None:
-            ref_rr = panel_ref_by_name.get(name)
+        ref_source: str | None = "c2_np_bench_f0" if ref_rr is not None else None
+        if ref_rr is None and panel_ref_by_name is not None and name in panel_ref_by_name:
+            ref_rr = panel_ref_by_name[name]
+            ref_source = "panel_n_npc"
         flags = list(res["flags"])
         if ref_rr is not None and np.isfinite(ref_rr) and ref_rr >= 0.30 and (ext_rr < 0.15 or ext_rr < 0.5 * ref_rr):
             flags.append("EXT_PRIOR_COLLAPSE")
-        elif ref_rr is None and np.isfinite(ext_rr) and ext_rr < 0.15:
+        elif np.isfinite(ext_rr) and ext_rr < 0.15:
             flags.append("EXT_LOW_RR")
-        ext_rows.append({"name": name, **{**_strip_rr_df(res), "flags": flags, "ref_rr": ref_rr}})
-    ext_rows.sort(key=lambda r: float(r["overall"]["rr"]), reverse=True)
+        ext_rows.append(
+            {"name": name, **{**_strip_rr_df(res), "flags": flags, "ref_rr": ref_rr, "ref_source": ref_source}}
+        )
+    ext_rows.sort(key=lambda r: _sort_desc(r["overall"]["rr"]), reverse=True)
 
     c3_rows: list[dict] = []
     for name, sub, p in c3_list:
         if not p.is_file():
-            continue
+            raise FileNotFoundError(f"c3_bench_f0 file not found for {name} ({sub}): {p}")
         res = bench_f0.judge_c3_bench(p, sub, bench_dir=c3_bench_dir, draws=draws, seed=seed)
         c3_rows.append({"name": name, "subset": sub, **_strip_rr_df(res)})
-    c3_rows.sort(key=lambda r: (r["subset"], -float(r["overall"]["rr"])))
+    c3_rows.sort(key=lambda r: (r["subset"], -_sort_desc(r["overall"]["rr"])))
 
     return {"c2_np_bench_f0": c2_rows, "ext_bench_f0": ext_rows, "c3_bench_f0": c3_rows}
 
@@ -191,6 +214,9 @@ def build_scoreboard(
     f0_mols = set(f0_annotated["molecule_id"].to_list())
     f0_absent_c1_bags = set(
         f0_annotated.filter((pl.col("class") == 1) & pl.col("absent"))["bag"].to_list()
+    )
+    f0_primary_present = f0_annotated.filter(
+        (~pl.col("absent")) & (pl.col("population").is_null() | (pl.col("population") != panel.PAIRED_OTHER))
     )
     q_meta = bench_f0.panel_query_meta() if include_slices else None
 
@@ -225,6 +251,12 @@ def build_scoreboard(
         "timstof_primary": lb_calibrate.evaluate_calibration(vecs, scores, families, se_vectors=ses, constraints=cons),
         "discounted_tight": lb_calibrate.evaluate_discounted_calibration(vecs, scores, learned, constraints=tight_cons),
     }
+
+    base_gap = None
+    if baseline in summaries_f0:
+        g_b = summaries_f0[baseline]["paired_np_tims_gap"]["gap"]
+        if np.isfinite(g_b):
+            base_gap = float(g_b)
 
     f0_names = [k for k in loaded_rr if entries[k].get("fold") == 0]
     rows_out: list[dict] = []
@@ -263,10 +295,17 @@ def build_scoreboard(
             flags.append("FAME_DRIVEN")
         if tgap.get("tims_synth_bias"):
             flags.append("TIMS_SYNTH_BIAS")
+        if (
+            base_gap is not None
+            and name != baseline
+            and np.isfinite(tgap["gap"])
+            and (float(tgap["gap"]) - base_gap) < TIMS_GAP_DROP_THRESHOLD
+        ):
+            flags.append("TIMS_GAP_DROP")
         bal_c12 = float(sp["scores"]["balanced"])
         c3_sens = {k: round(v, 4) for k, v in lb_calibrate.c3_sensitivity_scores(bal_c12, c3_np_rr).items()}
         if include_slices and q_meta is not None and not q_meta.is_empty():
-            f0_present = f0_annotated.filter(~pl.col("absent")).join(ra.select("bag", "rr"), on="bag", how="inner")
+            f0_present = f0_primary_present.join(ra.select("bag", "rr"), on="bag", how="inner")
             slices_out[name] = bench_f0.slice_diagnostics(f0_present, q_meta, draws=0)
         rows_out.append({
             "name": name,
@@ -291,6 +330,8 @@ def build_scoreboard(
                 "rr_other": round(float(tgap["rr_other"]), 4) if np.isfinite(tgap["rr_other"]) else None,
                 "gap": round(float(tgap["gap"]), 4) if np.isfinite(tgap["gap"]) else None,
                 "se": round(float(tgap["se"]), 4) if np.isfinite(tgap["se"]) else None,
+                "lo": round(float(tgap["lo"]), 4) if np.isfinite(tgap["lo"]) else None,
+                "hi": round(float(tgap["hi"]), 4) if np.isfinite(tgap["hi"]) else None,
                 "tims_synth_bias": bool(tgap["tims_synth_bias"]),
             },
             "priors": {k: round(float(v), 4) for k, v in sp["scores"].items()},
@@ -301,7 +342,7 @@ def build_scoreboard(
             "flags": flags,
         })
 
-    rows_out.sort(key=lambda r: (r["min_prior"], r["priors"]["balanced"]), reverse=True)
+    rows_out.sort(key=lambda r: (_sort_desc(r["min_prior"]), _sort_desc(r["priors"]["balanced"])), reverse=True)
     return rows_out, cal_diag, slices_out
 
 
@@ -331,7 +372,7 @@ def _print_benches(benches: dict[str, list[dict]]) -> None:
         print("-" * len(hdr))
         for r in ext_rows:
             ov = r["overall"]
-            ref_s = f"{r['ref_rr']:6.4f}" if r.get("ref_rr") is not None else "   n/a"
+            ref_s = f"{r['ref_rr']:6.4f}" if (r.get("ref_rr") is not None and np.isfinite(r["ref_rr"])) else "   n/a"
             fl = ",".join(r["flags"]) if r["flags"] else "-"
             print(f"{r['name']:24s} | {ov['rr']:6.4f} {ov['se']:6.4f} {r['top1']:5.3f} {r['hit25']:5.3f} | {ref_s} | {fl}")
 
@@ -353,25 +394,27 @@ def _print_benches(benches: dict[str, list[dict]]) -> None:
 def _print_slices(rows_out: list[dict], slices_out: dict[str, dict]) -> None:
     if not slices_out:
         return
-    print("\nFold-0 panel_s2 present all-arm slice diagnostics (RR@25):")
+    print("\nFold-0 panel_s2 primary present all-arm slice diagnostics (RR@25, excluding PAIRED_OTHER):")
     for group_name, keys in (
-        ("adduct", ("[M+H]+", "[M-H]-", "other_add")),
-        ("polarity", ("single_pol", "multi_pol")),
-        ("mass_bin", ("<250", "250-350", "350-450", "450-600", ">600")),
-        ("ppm_bin", ("<2ppm", "2-5ppm", "5-10ppm", ">10ppm")),
+        ("adduct", ("[M+H]+", "[M-H]-", "other_add", "unknown")),
+        ("polarity", ("single_pol", "multi_pol", "unknown")),
+        ("mass_bin", ("<250", "250-350", "350-450", "450-600", ">600", "unknown")),
+        ("ppm_bin", ("<2ppm", "2-5ppm", "5-10ppm", ">10ppm", "unknown")),
     ):
         present_keys = [
             k for k in keys if any(k in slices_out.get(r["name"], {}).get(group_name, {}) for r in rows_out)
         ]
         if not present_keys:
             continue
-        first_sys = next((r["name"] for r in rows_out if r["name"] in slices_out), None)
-        counts = (
-            {k: slices_out[first_sys].get(group_name, {}).get(k, {}).get("bags", 0) for k in present_keys}
-            if first_sys
-            else {}
-        )
-        cols = " ".join(f"{k + '(' + str(counts.get(k, 0)) + ')':>12s}" for k in present_keys)
+        col_labels: dict[str, str] = {}
+        for k in present_keys:
+            cnts = {
+                slices_out[r["name"]][group_name][k]["bags"]
+                for r in rows_out
+                if r["name"] in slices_out and k in slices_out[r["name"]].get(group_name, {})
+            }
+            col_labels[k] = f"{k}({next(iter(cnts))})" if len(cnts) == 1 else k
+        cols = " ".join(f"{col_labels[k]:>12s}" for k in present_keys)
         hdr = f"{'system':24s} | {cols}"
         print(f"  [{group_name}]")
         print("  " + hdr)
@@ -500,7 +543,7 @@ def main() -> None:
         payload = {"rows": rows_out, "calibrations": cal_diag, "benches": benches}
         if args.slices:
             payload["slices"] = slices_out
-        args.out.write_text(json.dumps(payload, indent=2) + "\n")
+        args.out.write_text(json.dumps(perturb.json_sanitize(payload), indent=2, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":

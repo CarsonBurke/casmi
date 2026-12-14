@@ -413,7 +413,13 @@ def c3_sensitivity_scores(
     out: dict[str, float] = {}
     for w in weights:
         key = f"w{int(round(w * 100)):02d}"
-        out[key] = float((1.0 - w) * c12_score + w * c3_score)
+        if w == 0.0:
+            val = float(c12_score)
+        elif w == 1.0:
+            val = float(c3_score)
+        else:
+            val = float((1.0 - w) * c12_score + w * c3_score)
+        out[key] = val
     return out
 
 
@@ -476,6 +482,7 @@ def paired_np_tims_gap(
     mean_o = float(ro.mean())
     gap = float(mean_t - mean_o)
     st = _cluster_boot(diff, np.ones(len(diff), dtype=np.float64), clu, draws=draws, seed=seed)
+    hi = float(st["hi"])
     return {
         "pairs": paired.height,
         "clusters": int(st["clusters"]),
@@ -484,8 +491,8 @@ def paired_np_tims_gap(
         "gap": gap,
         "se": float(st["se"]),
         "lo": float(st["lo"]),
-        "hi": float(st["hi"]),
-        "tims_synth_bias": bool(paired.height >= 10 and gap < TIMS_SYNTH_BIAS_THRESHOLD),
+        "hi": hi,
+        "tims_synth_bias": bool(paired.height >= 10 and gap < TIMS_SYNTH_BIAS_THRESHOLD and (not np.isfinite(hi) or hi < 0.0)),
     }
 
 

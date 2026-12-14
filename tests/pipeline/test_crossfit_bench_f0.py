@@ -58,6 +58,8 @@ def test_paired_np_tims_gap_and_c3_sensitivity():
     assert sens["w00"] == pytest.approx(0.70)
     assert sens["w20"] == pytest.approx(0.60)
     assert sens["w30"] == pytest.approx(0.55)
+    sens_nan = lb_calibrate.c3_sensitivity_scores(0.70, float("nan"))
+    assert sens_nan["w00"] == pytest.approx(0.70)
 
     rows = []
     rr_rows = []
@@ -131,7 +133,8 @@ def test_bench_f0_judges_and_slice_edge_cases(tmp_path: Path):
         [
             {"molecule_id": "m0", "adduct": "[M+H]+", "ionization_mode": "positive", "precursor_mz": 200.0},
             {"molecule_id": "m0", "adduct": "[M-H]-", "ionization_mode": "negative", "precursor_mz": 198.0},
-            {"molecule_id": "m1", "adduct": "[M-H]-", "ionization_mode": "negative", "precursor_mz": 300.0},
+            {"molecule_id": "m1", "adduct": "[M-H]-", "ionization_mode": "-", "precursor_mz": 300.0},
+            {"molecule_id": "m1", "adduct": None, "ionization_mode": None, "precursor_mz": float("nan")},
             {"molecule_id": "m2", "adduct": "[M+Na]+", "ionization_mode": "positive", "precursor_mz": 500.0},
             {"molecule_id": "m3", "adduct": None, "ionization_mode": None, "precursor_mz": None},
         ]
@@ -156,7 +159,30 @@ def test_bench_f0_judges_and_slice_edge_cases(tmp_path: Path):
     assert "unknown" in res_c2["slices"]["mass_bin"]
     assert ">10ppm" in res_c2["slices"]["ppm_bin"]
     assert res_c2["slices"]["polarity"]["multi_pol"]["bags"] == 1
+    assert res_c2["slices"]["polarity"]["single_pol"]["bags"] == 2
+    assert res_c2["slices"]["polarity"]["unknown"]["bags"] == 1
     assert res_c2["slices"]["adduct"]["[M+H]+"]["bags"] == 1
+
+    tie_iss = pl.DataFrame(
+        [{"molecule_id": "m0", "rank": 0, "key": "K0"}]
+        + [{"molecule_id": "m0", "rank": 0, "key": f"D{i}"} for i in range(24)],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    tie_rr, _ = bench_f0._judge_against_bags(tie_iss, bags_c2.head(1))
+    assert tie_rr["top1"][0] == pytest.approx(1.0 / 25.0)
+    assert tie_rr["top5"][0] == pytest.approx(5.0 / 25.0)
+    assert tie_rr["hit25"][0] == pytest.approx(1.0)
+
+    with pytest.raises(ValueError, match="null rank"):
+        bench_f0._judge_against_bags(
+            pl.DataFrame({"molecule_id": ["m0"], "rank": [None], "key": ["K0"]}, schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String}),
+            bags_c2.head(1),
+        )
+    with pytest.raises(ValueError, match="null molecule_id"):
+        bench_f0._judge_against_bags(
+            pl.DataFrame({"molecule_id": [None], "rank": [0], "key": ["K0"]}, schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String}),
+            bags_c2.head(1),
+        )
 
     c3_dir = tmp_path / "c3"
     c3_dir.mkdir()
@@ -166,11 +192,11 @@ def test_bench_f0_judges_and_slice_edge_cases(tmp_path: Path):
                 "bag": 0,
                 "mol_id": 100,
                 "molecule_id": "c3_0",
-                "key": "TRUTH0",
+                "key": "TRUTH0_MK",
                 "cluster": 0,
                 "fold": 0,
-                "remove_ik14s_tan85": ["TRUTH0", "LIB_DECOY"],
-                "remove_db_ik14s_tan85": ["TRUTH0", "DB_DECOY"],
+                "remove_ik14s_tan85": ["TRUTH0_RAW", "LIB_DECOY"],
+                "remove_db_ik14s_tan85": ["TRUTH0_RAW", "LIB_DECOY", "DB_DECOY_RAW"],
             },
             {
                 "bag": 1,
@@ -184,31 +210,48 @@ def test_bench_f0_judges_and_slice_edge_cases(tmp_path: Path):
             },
         ]
     ).write_parquet(c3_dir / "c3b_timstof_f0_masks.parquet")
+    alias_map = {
+        "TRUTH0_RAW": {"TRUTH0_MK"},
+        "DB_DECOY_RAW": {"DB_DECOY_MK"},
+    }
 
     iss_c3_clean = pl.DataFrame(
         [
-            {"molecule_id": "c3_0", "rank": 0, "key": "TRUTH0"},
+            {"molecule_id": "c3_0", "rank": 0, "key": "TRUTH0_MK"},
             {"molecule_id": "c3_1", "rank": 0, "key": "OTHER"},
         ],
         schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
     )
-    res_c3_clean = bench_f0.judge_c3_bench(iss_c3_clean, "c3b_tan85", bench_dir=c3_dir, draws=100)
+    res_c3_clean = bench_f0.judge_c3_bench(iss_c3_clean, "c3b_tan85", bench_dir=c3_dir, ik14_to_mk=alias_map, draws=100)
     assert res_c3_clean["overall"]["rr"] == pytest.approx(0.5)
     assert res_c3_clean["lib_mask_hits"] == 0
     assert res_c3_clean["db_mask_hits"] == 0
     assert res_c3_clean["flags"] == []
 
-    iss_c3_leak = pl.DataFrame(
+    iss_c3_lib_only = pl.DataFrame(
         [
             {"molecule_id": "c3_0", "rank": 0, "key": "LIB_DECOY"},
-            {"molecule_id": "c3_0", "rank": 1, "key": "DB_DECOY"},
             {"molecule_id": "c3_1", "rank": 0, "key": "TRUTH1"},
         ],
         schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
     )
-    res_c3_leak = bench_f0.judge_c3_bench(iss_c3_leak, "c3b_tan85", bench_dir=c3_dir, draws=100)
+    res_c3_lib = bench_f0.judge_c3_bench(iss_c3_lib_only, "c3b_tan85", bench_dir=c3_dir, ik14_to_mk=alias_map, draws=100)
+    assert res_c3_lib["lib_mask_hits"] == 1
+    assert res_c3_lib["db_mask_hits"] == 0
+    assert res_c3_lib["masked_decoy_hits"] == 1
+
+    iss_c3_leak = pl.DataFrame(
+        [
+            {"molecule_id": "c3_0", "rank": 0, "key": "LIB_DECOY"},
+            {"molecule_id": "c3_0", "rank": 1, "key": "DB_DECOY_MK"},
+            {"molecule_id": "c3_1", "rank": 0, "key": "TRUTH1"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    res_c3_leak = bench_f0.judge_c3_bench(iss_c3_leak, "c3b_tan85", bench_dir=c3_dir, ik14_to_mk=alias_map, draws=100)
     assert res_c3_leak["lib_mask_hits"] == 1
     assert res_c3_leak["db_mask_hits"] == 1
+    assert res_c3_leak["masked_decoy_hits"] == 2
     assert "C3_LIB_MASK_HIT=1" in res_c3_leak["flags"]
     assert "C3_DB_MASK_HIT=1" in res_c3_leak["flags"]
 
@@ -238,6 +281,15 @@ def test_bench_f0_judges_and_slice_edge_cases(tmp_path: Path):
         draws=50,
     )
     assert "EXT_PRIOR_COLLAPSE" in b_out["ext_bench_f0"][0]["flags"]
+    b_low = sb.evaluate_supplementary_benches(
+        {},
+        {"sysA": ext_iss_p},
+        [],
+        panel_ref_by_name={"sysA": 0.20},
+        ext_bench_dir=ext_dir,
+        draws=50,
+    )
+    assert "EXT_LOW_RR" in b_low["ext_bench_f0"][0]["flags"]
 
 
 def _build_synthetic_bundle_and_static(tmp_path: Path) -> tuple[Path, Path, PipelineConfig]:
