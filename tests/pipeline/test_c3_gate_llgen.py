@@ -30,7 +30,7 @@ from casmi.models.writer.decode import (
 )
 from casmi.models.writer.model import FP_BITS, AnalogWriter, WriterConfig
 from casmi.models.writer.vocab import Vocab
-from casmi.pipeline.crossfit import c3_gate, c3_online, catalogue, scorer
+from casmi.pipeline.crossfit import c1_gate, c3_gate, c3_online, catalogue, scorer
 from casmi.pipeline.crossfit.inference import InferenceAssets, predict_dataframe
 from casmi.pipeline.crossfit.pipeline_cfg import PipelineConfig
 from casmi.pipeline.crossfit.serve import _load_smiles_lookup
@@ -994,6 +994,330 @@ def test_red_team_fixes_pipeline_cfg_has_iso_and_orig_j_alignment(tmp_path: Path
     assert pq_no_iso.has_delta_ll is False
     assert pq_no_iso.ll_deficit == 0.0
     assert pq_no_iso.delta_ll_gen == 0.0
+
+
+def test_c3_gate_softmax_topk_parity_and_new_fields() -> None:
+    base = c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
+    assert base.w_cat_explained == 0.0
+    assert base.w_delta_bag == 0.0
+    assert base.w_delta_an == 0.0
+    assert base.w_gen_margin == 0.0
+    assert base.softmax_topk == 25
+
+    n_cat = 120
+    cat_k = [f"CK_{i:03d}" for i in range(n_cat)]
+    cat_s = np.linspace(10.0, -5.0, n_cat, dtype=np.float64)
+    cat_s[40:45] = cat_s[40]
+    cat_s[90:] = -80.0
+    cat_i = np.linspace(1.0, -3.0, n_cat, dtype=np.float64)
+    gen_k = [f"GK_{j:02d}" for j in range(10)]
+    gen_s1 = np.linspace(8.0, 2.0, 10, dtype=np.float64)
+    gen_cr = np.zeros(10, dtype=np.float64)
+    gen_i = np.linspace(2.2, -1.0, 10, dtype=np.float64)
+    gen_an = np.linspace(0.2, 0.0, 10, dtype=np.float64)
+
+    p_25 = c3_gate.interleave_c3_bayesian_probs(
+        cat_k, cat_s, cat_i, gen_k, gen_s1, gen_cr, gen_i, gen_an, max_inject=12, max_rank=25, params=base
+    )
+    p_150 = c3_gate.interleave_c3_bayesian_probs(
+        cat_k, cat_s, cat_i, gen_k, gen_s1, gen_cr, gen_i, gen_an, max_inject=12, max_rank=150, params=base
+    )
+    assert len(p_25) == 25
+    assert len(p_150) == n_cat + 10
+    assert [k for k, _ in p_150[:25]] == [k for k, _ in p_25]
+    for (_, v1), (_, v2) in zip(p_25, p_150[:25], strict=True):
+        assert v1 == pytest.approx(v2, rel=1e-12, abs=1e-15)
+
+    p_cat_only_150 = c3_gate.interleave_c3_bayesian_probs(
+        cat_k, cat_s, cat_i, [], np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), max_rank=150, params=base
+    )
+    assert [k for k, _ in p_cat_only_150] == cat_k
+    probs_arr = np.array([v for _, v in p_cat_only_150], dtype=np.float64)
+    assert np.all(np.isfinite(probs_arr))
+    assert np.all(probs_arr > 0.0)
+    assert float(np.sum(probs_arr[:25])) == pytest.approx(1.0, abs=1e-12)
+    assert np.all(probs_arr[25:] < probs_arr[24])
+    assert np.all(np.diff(probs_arr[25:]) < 0.0)
+
+    p_full_supp = c3_gate.BayesianInterleaveParams(softmax_topk=0)
+    r_full = c3_gate.interleave_c3_bayesian_probs(
+        cat_k, cat_s, cat_i, [], np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), max_rank=150, params=p_full_supp
+    )
+    assert sum(v for _, v in r_full) == pytest.approx(1.0, abs=1e-12)
+    assert r_full[0][1] < p_cat_only_150[0][1]
+
+    ck3 = ["C1", "C2", "C3"]
+    cs3 = np.array([6.0, 5.2, 4.0], dtype=np.float64)
+    ci3 = np.array([0.5, 0.0, -1.0], dtype=np.float64)
+    gk2 = ["G1", "G2"]
+    gs1 = np.array([6.0, 4.0], dtype=np.float64)
+    gcr = np.array([0.5, 0.0], dtype=np.float64)
+    gi2 = np.array([0.8, -0.4], dtype=np.float64)
+    gan = np.array([0.35, 0.05], dtype=np.float64)
+
+    r_base = c3_gate.interleave_c3_bayesian_probs(ck3, cs3, ci3, gk2, gs1, gcr, gi2, gan, params=base)
+    r_noop = c3_gate.interleave_c3_bayesian_probs(
+        ck3,
+        cs3,
+        ci3,
+        gk2,
+        gs1,
+        gcr,
+        gi2,
+        gan,
+        cat_top1_explained=0.9,
+        cat_top1_bag=2.0,
+        cat_top1_an=0.05,
+        params=base,
+    )
+    assert r_noop == r_base
+
+    p_ext = c3_gate.BayesianInterleaveParams(
+        bias=-2.0,
+        w_cat_explained=2.5,
+        w_delta_bag=0.4,
+        w_delta_an=4.0,
+        w_gen_margin=1.2,
+        softmax_topk=20,
+    )
+    p_sc = c3_gate.scale_bayesian_params(p_ext, w_bag=0.25, w_iso=1.0, w_an=6.0)
+    assert p_sc.w_cat_explained == p_ext.w_cat_explained
+    assert p_sc.w_delta_bag == p_ext.w_delta_bag
+    assert p_sc.w_delta_an == p_ext.w_delta_an
+    assert p_sc.w_gen_margin == p_ext.w_gen_margin
+    assert p_sc.softmax_topk == 20
+
+    d_exp_hi = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            ck3, cs3, ci3, gk2, gs1, gcr, gi2, gan, cat_top1_explained=0.95, params=p_ext
+        )
+    )
+    d_exp_lo = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            ck3, cs3, ci3, gk2, gs1, gcr, gi2, gan, cat_top1_explained=0.05, params=p_ext
+        )
+    )
+    assert d_exp_lo["G1"] > d_exp_hi["G1"]
+
+    r_no_iso_exp1 = c3_gate.interleave_c3_bayesian_probs(
+        ck3, cs3, ci3, gk2, gs1, gcr, gi2, gan, cat_top1_explained=0.95, has_iso=False, params=p_ext
+    )
+    r_no_iso_exp2 = c3_gate.interleave_c3_bayesian_probs(
+        ck3, cs3, ci3, gk2, gs1, gcr, gi2, gan, cat_top1_explained=0.05, has_iso=False, params=p_ext
+    )
+    assert r_no_iso_exp1 == r_no_iso_exp2
+
+    d_bag_hi = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            ck3, cs3, ci3, gk2, gs1, gcr, gi2, gan, cat_top1_bag=1.0, params=p_ext
+        )
+    )
+    d_bag_lo = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            ck3, cs3, ci3, gk2, gs1, gcr, gi2, gan, cat_top1_bag=9.0, params=p_ext
+        )
+    )
+    assert d_bag_hi["G1"] > d_bag_lo["G1"]
+
+    d_an_hi = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            ck3, cs3, ci3, gk2, gs1, gcr, gi2, gan, cat_top1_an=0.0, params=p_ext
+        )
+    )
+    d_an_lo = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            ck3, cs3, ci3, gk2, gs1, gcr, gi2, gan, cat_top1_an=0.8, params=p_ext
+        )
+    )
+    assert d_an_hi["G1"] > d_an_lo["G1"]
+
+    d_gm_hi = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            ck3, cs3, ci3, gk2, np.array([6.0, 0.0]), gcr, np.array([2.0, -2.0]), gan, params=p_ext
+        )
+    )
+    d_gm_lo = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            ck3, cs3, ci3, gk2, np.array([6.0, 6.0]), gcr, np.array([2.0, 2.0]), np.array([0.35, 0.35]), params=p_ext
+        )
+    )
+    assert d_gm_hi["G1"] > d_gm_lo["G1"]
+
+    r_nan_ext = c3_gate.interleave_c3_bayesian_probs(
+        ck3,
+        cs3,
+        ci3,
+        gk2,
+        gs1,
+        gcr,
+        gi2,
+        gan,
+        cat_top1_explained=float("nan"),
+        cat_top1_bag=float("inf"),
+        cat_top1_an=float("-inf"),
+        params=p_ext,
+    )
+    assert all(np.isfinite(p) and p > 0.0 for _, p in r_nan_ext)
+
+
+def test_fit_c3_gate_v2_unfrozen_serving_scale_and_c1_replay(tmp_path: Path) -> None:
+    fit_mod = _load_script("fit_c3_gate_v2", "scripts/crossfit/fit_c3_gate_v2.py")
+    assert len(fit_mod.PARAM_NAMES) == 14
+    assert set(fit_mod.PARAM_NAMES) == {
+        "bias",
+        "w_c1_prob",
+        "w_delta_iso",
+        "w_cat_ll_deficit",
+        "w_delta_ll_gen",
+        "w_cat_margin",
+        "w_cat_prior",
+        "w_cat_explained",
+        "w_delta_bag",
+        "w_delta_an",
+        "w_gen_margin",
+        "temp_cat",
+        "temp_gen",
+        "max_pi",
+    }
+
+    aligned = fit_mod.align_gen_rank_weights(
+        c3_gate.DEFAULT_BAYESIAN_INTERLEAVE, w_bag=0.25, w_cross=1.0, w_iso=1.0, w_an=6.0
+    )
+    assert aligned.w_s1_rank == pytest.approx(0.25)
+    assert aligned.w_cross_rank == pytest.approx(0.25)
+    assert aligned.w_iso_rank == pytest.approx(1.0)
+    assert aligned.w_an_rank == pytest.approx(6.0)
+
+    c1_path = tmp_path / "c1_gate.json"
+    gate_obj = c1_gate.C1Gate(
+        feature_names=("s1",),
+        mean=(0.5,),
+        spread=(0.2,),
+        weight=(2.0,),
+        bias=0.0,
+        neural_temp=1.0,
+        max_lib_prob=0.95,
+        absent_floor=0.15,
+    )
+    gate_obj.save(c1_path)
+
+    rng = np.random.default_rng(77)
+    rows: list[dict] = []
+    idx = 0
+    for stratum, n_mols in (("c1", 20), ("c2", 40), ("c3_np", 30), ("c3_ot", 15)):
+        for j in range(n_mols):
+            idx += 1
+            mid = f"R_{stratum}_{j:03d}"
+            cluster = f"RCLU_{stratum}_{j // 2:03d}"
+            cat_keys = [f"RCK_{idx}_{k}" for k in range(30)]
+            gen_keys = [f"RGK_{idx}_{k}" for k in range(3)]
+            cat_scores = np.linspace(4.5, 0.5, 30, dtype=np.float64).tolist()
+            cat_iso = np.linspace(0.6, -1.5, 30, dtype=np.float64).tolist()
+            cat_s1 = np.linspace(5.0, 1.0, 30, dtype=np.float64).tolist()
+            cat_cross = [0.2] * 30
+            cat_an = [0.25 if stratum == "c2" else 0.02] + [0.0] * 29
+            cat_exp = [0.85 if stratum != "c3_np" and stratum != "c3_ot" else 0.15] + [0.1] * 29
+            c1_hits: list[dict] = []
+            if stratum == "c1":
+                truth_key = f"LIB_HIT_{idx}"
+                c1_prob = float(rng.uniform(0.18, 0.30))
+                c1_hits = [{"key": truth_key, "s1": 0.92, "prob": 0.90}]
+                cat_ll = float(rng.uniform(0.9, 1.6))
+                gen_s1 = [3.5, 2.5, 2.0]
+                gen_iso = [0.9, 0.1, -0.5]
+                gen_ll = [0.1, -0.4, -0.8]
+                gen_an = [0.05, 0.0, 0.0]
+            elif stratum == "c2":
+                truth_key = cat_keys[0]
+                c1_prob = 0.01
+                cat_ll = float(rng.uniform(1.0, 1.8))
+                gen_s1 = [3.5, 2.5, 2.0]
+                gen_iso = [1.4, 0.1, -0.5]
+                gen_ll = [0.0, -0.5, -1.0]
+                gen_an = [0.02, 0.0, 0.0]
+            else:
+                truth_key = gen_keys[0]
+                c1_prob = 0.01
+                cat_ll = float(rng.uniform(-1.2, -0.1))
+                gen_s1 = [8.0, 3.0, 2.0]
+                gen_iso = [1.8, -0.2, -0.8]
+                gen_ll = [1.8, -0.2, -0.8]
+                gen_an = [0.45, 0.05, 0.0]
+
+            gen_cands = [
+                {
+                    "key": gen_keys[k],
+                    "s1": gen_s1[k],
+                    "cross": 0.2,
+                    "iso": gen_iso[k],
+                    "iso_valid": True,
+                    "an": gen_an[k],
+                    "pms3": 0.0,
+                    "prior": 0.0,
+                    "ll_gen": gen_ll[k],
+                    "cat_anchor_iso_joint": cat_iso[0],
+                    "cat_anchor_ll_gen_joint": cat_ll,
+                }
+                for k in range(3)
+            ]
+            rows.append(
+                {
+                    "molecule_id": mid,
+                    "truth_key": truth_key,
+                    "stratum": stratum,
+                    "cluster": cluster,
+                    "cat_keys": cat_keys,
+                    "cat_scores": cat_scores,
+                    "cat_iso": cat_iso,
+                    "cat_iso_explained": cat_exp,
+                    "cat_s1": cat_s1,
+                    "cat_cross": cat_cross,
+                    "cat_an": cat_an,
+                    "cat_top1_ll_gen": cat_ll,
+                    "cat_top1_prior": 0.0,
+                    "c1_prob": c1_prob,
+                    "c1_hits_json": json.dumps(c1_hits),
+                    "gen_cands": json.dumps(gen_cands),
+                }
+            )
+
+    in_p = tmp_path / "oof_v2.parquet"
+    out_gate = tmp_path / "c3_gate_v2.json"
+    pl.DataFrame(rows).write_parquet(in_p)
+
+    qs = fit_mod.load_oof_queries([in_p])
+    with pytest.raises(ValueError, match="max_c12_tax"):
+        fit_mod.calibrate_c3_gate(qs, max_c12_tax=0.01)
+
+    report = fit_mod.main(
+        [
+            "--input",
+            str(in_p),
+            "--out",
+            str(out_gate),
+            "--c1-gate",
+            str(c1_path),
+            "--n-folds",
+            "3",
+            "--max-c12-tax",
+            "0.002",
+            "--max-nm-iter",
+            "60",
+        ]
+    )
+    assert report["c1_replay_enabled"] is True
+    assert report["parity_max_diff"] == pytest.approx(0.0, abs=1e-12)
+    assert report["cat_only"]["by_stratum"]["c1"] > 0.90
+    assert report["oof_cv"]["delta_c12"] >= -0.002 - 1e-12
+    assert report["full_fit"]["delta_c12"] >= -0.002 - 1e-12
+    assert report["oof_cv"]["lb_prb"] > report["cat_only"]["lb_prb"] + 0.10
+
+    loaded = json.loads(out_gate.read_text(encoding="utf-8"))
+    assert loaded["w_s1_rank"] == pytest.approx(0.25)
+    assert loaded["w_cross_rank"] == pytest.approx(0.25)
+    assert loaded["w_iso_rank"] == pytest.approx(1.0)
+    assert loaded["w_an_rank"] == pytest.approx(6.0)
+    assert loaded["softmax_topk"] == 25
 
 
 def test_zero_comments_and_zero_docstrings_in_leap4_files() -> None:

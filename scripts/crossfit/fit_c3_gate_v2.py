@@ -13,7 +13,7 @@ import polars as pl
 from scipy.optimize import minimize
 
 from casmi.core.metric import MAX_RANK
-from casmi.pipeline.crossfit import c3_gate, lb_calibrate
+from casmi.pipeline.crossfit import c1_gate, c3_gate, lb_calibrate
 
 COARSE_LB_WEIGHTS: dict[str, float] = {
     "c1": 0.18,
@@ -31,17 +31,65 @@ PARAM_NAMES: tuple[str, ...] = (
     "w_delta_iso",
     "w_cat_ll_deficit",
     "w_delta_ll_gen",
+    "w_cat_margin",
+    "w_cat_prior",
+    "w_cat_explained",
+    "w_delta_bag",
+    "w_delta_an",
+    "w_gen_margin",
+    "temp_cat",
+    "temp_gen",
     "max_pi",
 )
+PARAM_INDEX: dict[str, int] = {name: i for i, name in enumerate(PARAM_NAMES)}
 DEFAULT_BOUNDS: tuple[tuple[float, float], ...] = (
-    (-8.0, 2.0),
+    (-8.0, 3.0),
     (2.0, 30.0),
     (0.0, 4.0),
     (0.0, 4.0),
     (0.0, 4.0),
+    (0.0, 4.0),
+    (0.0, 3.0),
+    (0.0, 5.0),
+    (0.0, 2.0),
+    (0.0, 12.0),
+    (0.0, 4.0),
+    (0.2, 6.0),
+    (0.2, 6.0),
     (0.10, 0.95),
 )
 DEFAULT_MAX_C12_TAX = 0.002
+
+
+class _ReplayC1Gate:
+    def __init__(self, gate: c1_gate.C1Gate) -> None:
+        self._gate = gate
+        self.neural_temp = float(gate.neural_temp)
+        self.max_lib_prob = float(gate.max_lib_prob)
+        self.absent_floor = float(gate.absent_floor)
+        self.is_v3 = bool(gate.is_v3)
+        self.min_s1 = float(gate.min_s1)
+        self.feature_names = tuple(gate.feature_names)
+
+    def predict_prob(self, hit: dict) -> float:
+        p_raw = hit.get("prob")
+        if p_raw is not None:
+            try:
+                p = float(p_raw)
+            except (TypeError, ValueError):
+                return 0.0
+            if not math.isfinite(p) or p <= 0.0:
+                return 0.0
+            return float(min(p, self.max_lib_prob))
+        return float(self._gate.predict_prob(hit))
+
+
+@dataclass(frozen=True)
+class C1ReplayConfig:
+    gate: _ReplayC1Gate
+    mode: str = "bayes_odds"
+    eps_cat: float = 0.25
+    top_lib_hits: int = 10
 
 
 @dataclass(frozen=True)
@@ -67,6 +115,11 @@ class OOFQuery:
     gen_prior: np.ndarray | None
     gen_ll_gen: np.ndarray | None
     has_iso: bool = True
+    cat_explained: np.ndarray | None = None
+    cat_s1: np.ndarray | None = None
+    cat_cross: np.ndarray | None = None
+    cat_an: np.ndarray | None = None
+    c1_hits: list[dict] | None = None
 
 
 @dataclass(frozen=True)
@@ -78,20 +131,34 @@ class PreparedQuery:
     fixed_rr: float
     active: bool
     cat_keys_ord: list[str]
-    p_cat: np.ndarray
+    cat_s_ord: np.ndarray
     cat_key_set: frozenset[str]
     gen_keys_ord: list[str]
-    p_gen: np.ndarray
+    gen_sc_ord: np.ndarray
     c1_clipped: float
     delta_iso: float
-    fixed_logit: float
+    cat_margin_log: float
+    cat_top1_prior_pos: float
+    pms3_top1_term: float
     ll_deficit: float
     delta_ll_gen: float
     has_ref_ll: bool
     has_delta_ll: bool
+    cat_explained_val: float
+    has_explained: bool
+    delta_bag: float
+    has_delta_bag: bool
+    delta_an: float
+    has_delta_an: bool
+    gen_margin_log: float
+    has_gen_margin: bool
+    softmax_topk: int
     max_inject: int | None
     max_rank: int
+    c2c3_max_rank: int
     min_pi: float
+    c1_hits: list[dict] | None = None
+    c1_replay: C1ReplayConfig | None = None
 
 
 def _opt_float(val: object) -> float | None:
@@ -178,6 +245,74 @@ def _rr_of_keys(keys: Sequence[str], truth_key: str, max_rank: int = MAX_RANK) -
     return 0.0
 
 
+def align_gen_rank_weights(
+    params: c3_gate.BayesianInterleaveParams,
+    *,
+    w_bag: float = 0.25,
+    w_cross: float = 1.0,
+    w_iso: float = 1.0,
+    w_an: float = 6.0,
+) -> c3_gate.BayesianInterleaveParams:
+    return replace(
+        params,
+        w_s1_rank=float(w_bag),
+        w_cross_rank=float(w_bag) * float(w_cross),
+        w_iso_rank=float(w_iso),
+        w_an_rank=float(w_an),
+    )
+
+
+def load_c1_replay_config(
+    path: Path | str | None,
+    *,
+    mode: str = "bayes_odds",
+    eps_cat: float = 0.25,
+    top_lib_hits: int = 10,
+) -> C1ReplayConfig | None:
+    if path is None:
+        return None
+    gate = c1_gate.C1Gate.load(Path(path))
+    return C1ReplayConfig(
+        gate=_ReplayC1Gate(gate),
+        mode=str(mode),
+        eps_cat=float(eps_cat),
+        top_lib_hits=int(top_lib_hits),
+    )
+
+
+def _has_active_c1_hits(hits: list[dict] | None, replay: C1ReplayConfig | None) -> bool:
+    if replay is None or not hits:
+        return False
+    return any(replay.gate.predict_prob(h) > 0.0 for h in hits[: replay.top_lib_hits])
+
+
+def _replay_fuse_c1(
+    keys: list[str],
+    scores_or_probs: np.ndarray,
+    hits: list[dict],
+    replay: C1ReplayConfig,
+    *,
+    from_probs: bool,
+    max_rank: int,
+) -> list[str]:
+    if from_probs:
+        nt = max(float(replay.gate.neural_temp), 1e-12)
+        sc = np.log(np.maximum(np.asarray(scores_or_probs, dtype=np.float64), 1e-30)) / nt
+    else:
+        sc = np.asarray(scores_or_probs, dtype=np.float64)
+    fused = c1_gate.fuse_bayes(
+        keys,
+        sc,
+        hits,
+        replay.gate,
+        max_rank=max_rank,
+        top_lib_hits=replay.top_lib_hits,
+        mode=replay.mode,
+        eps_cat=replay.eps_cat,
+    )
+    return [k for k, _, _ in fused]
+
+
 def load_oof_queries(
     paths: Sequence[Path | str],
     *,
@@ -211,6 +346,7 @@ def load_oof_queries(
             cat_keys = [str(d.get("key") or "") for d in cat_scores_raw]
             cat_scores = np.array([_safe_float(d.get("score"), 0.0) for d in cat_scores_raw], dtype=np.float64)
             cat_iso = np.array([_safe_float(d.get("iso"), 0.0) for d in cat_scores_raw], dtype=np.float64)
+            n_cat = len(cat_keys)
         else:
             cat_keys = [str(k or "") for k in cat_keys_raw]
             cat_scores = np.array([_safe_float(v, 0.0) for v in cat_scores_raw], dtype=np.float64)
@@ -221,6 +357,34 @@ def load_oof_queries(
                 cat_iso = np.array([_safe_float(v, 0.0) for v in cat_iso_raw[:n_cat]], dtype=np.float64)
             else:
                 cat_iso = np.zeros(n_cat, dtype=np.float64)
+
+        cat_exp_raw = _parse_seq(row.get("cat_iso_explained")) if "cat_iso_explained" in cols else []
+        cat_explained = (
+            np.array([_safe_float(v, float("nan")) for v in cat_exp_raw[:n_cat]], dtype=np.float64)
+            if (n_cat > 0 and len(cat_exp_raw) >= n_cat)
+            else None
+        )
+        cat_s1_raw = _parse_seq(row.get("cat_s1")) if "cat_s1" in cols else []
+        cat_s1 = (
+            np.array([_safe_float(v, 0.0) for v in cat_s1_raw[:n_cat]], dtype=np.float64)
+            if (n_cat > 0 and len(cat_s1_raw) >= n_cat)
+            else None
+        )
+        cat_cr_raw = _parse_seq(row.get("cat_cross")) if "cat_cross" in cols else []
+        cat_cross = (
+            np.array([_safe_float(v, 0.0) for v in cat_cr_raw[:n_cat]], dtype=np.float64)
+            if (n_cat > 0 and len(cat_cr_raw) >= n_cat)
+            else None
+        )
+        cat_an_raw = _parse_seq(row.get("cat_an")) if "cat_an" in cols else []
+        cat_an = (
+            np.array([_safe_float(v, 0.0) for v in cat_an_raw[:n_cat]], dtype=np.float64)
+            if (n_cat > 0 and len(cat_an_raw) >= n_cat)
+            else None
+        )
+
+        c1_hits_raw = _parse_seq(row.get("c1_hits_json")) if "c1_hits_json" in cols else []
+        c1_hits = [dict(h) for h in c1_hits_raw if isinstance(h, dict) and str(h.get("key") or "")] or None
 
         cat_top1_prior = _safe_float(row.get("cat_top1_prior"), 0.0)
         cat_top1_ll_gen = _opt_float(row.get("cat_top1_ll_gen"))
@@ -332,9 +496,46 @@ def load_oof_queries(
                 gen_prior=gen_prior,
                 gen_ll_gen=gen_ll_gen,
                 has_iso=has_iso,
+                cat_explained=cat_explained,
+                cat_s1=cat_s1,
+                cat_cross=cat_cross,
+                cat_an=cat_an,
+                c1_hits=c1_hits,
             )
         )
     return queries
+
+
+def _query_top1_extras(q: OOFQuery) -> tuple[float | None, float | None, float | None]:
+    if len(q.cat_keys) == 0 or len(q.cat_scores) == 0:
+        return None, None, None
+    raw_ord = np.argsort(-q.cat_scores, kind="stable")
+    top_c = -1
+    for ci in raw_ord.tolist():
+        if q.cat_keys[ci]:
+            top_c = int(ci)
+            break
+    if top_c < 0:
+        return None, None, None
+    cat_exp = (
+        float(q.cat_explained[top_c])
+        if (q.cat_explained is not None and top_c < len(q.cat_explained) and math.isfinite(float(q.cat_explained[top_c])))
+        else None
+    )
+    cat_bag: float | None = None
+    if q.cat_s1 is not None and top_c < len(q.cat_s1) and math.isfinite(float(q.cat_s1[top_c])):
+        cr_v = (
+            float(q.cat_cross[top_c])
+            if (q.cat_cross is not None and top_c < len(q.cat_cross) and math.isfinite(float(q.cat_cross[top_c])))
+            else 0.0
+        )
+        cat_bag = float(q.cat_s1[top_c]) + cr_v
+    cat_an = (
+        float(q.cat_an[top_c])
+        if (q.cat_an is not None and top_c < len(q.cat_an) and math.isfinite(float(q.cat_an[top_c])))
+        else None
+    )
+    return cat_exp, cat_bag, cat_an
 
 
 def prepare_query(
@@ -343,10 +544,13 @@ def prepare_query(
     *,
     max_inject: int | None = 12,
     max_rank: int = MAX_RANK,
+    c1_replay: C1ReplayConfig | None = None,
 ) -> PreparedQuery:
+    use_c1 = _has_active_c1_hits(q.c1_hits, c1_replay)
     cat_s = q.cat_scores
     cat_i = q.cat_iso
     cat_raw_ord = np.argsort(-cat_s, kind="stable") if len(q.cat_keys) else np.zeros(0, dtype=np.int64)
+    c2c3_max_rank = max(max_rank, len(q.cat_keys) + len(q.gen_keys)) if use_c1 else max_rank
     cat_dedup: list[int] = []
     seen_ck: set[str] = set()
     for ci in cat_raw_ord.tolist():
@@ -354,36 +558,65 @@ def prepare_query(
         if k and k not in seen_ck:
             seen_ck.add(k)
             cat_dedup.append(ci)
-            if len(cat_dedup) >= max_rank:
+            if len(cat_dedup) >= c2c3_max_rank:
                 break
     cat_ord = np.asarray(cat_dedup, dtype=np.int64)
     cat_keys_ord = [q.cat_keys[int(ci)] for ci in cat_ord.tolist()]
-    cat_only_rr = _rr_of_keys(cat_keys_ord, q.truth_key, max_rank)
+    cat_s_ord = cat_s[cat_ord] if len(cat_ord) else np.zeros(0, dtype=np.float64)
+    if use_c1 and c1_replay is not None and q.c1_hits is not None:
+        cat_only_keys = _replay_fuse_c1(
+            cat_keys_ord,
+            cat_s_ord,
+            q.c1_hits,
+            c1_replay,
+            from_probs=False,
+            max_rank=max_rank,
+        )
+        cat_only_rr = _rr_of_keys(cat_only_keys, q.truth_key, max_rank)
+    else:
+        cat_only_rr = _rr_of_keys(cat_keys_ord, q.truth_key, max_rank)
 
-    if not q.gen_keys or float(q.c1_prob) >= base_params.c1_veto or (max_inject is not None and max_inject <= 0):
+    def _inactive(fixed_rr_val: float, gen_ks: list[str] | None = None) -> PreparedQuery:
         return PreparedQuery(
             stratum=q.stratum,
             cluster=q.cluster,
             truth_key=q.truth_key,
             cat_only_rr=cat_only_rr,
-            fixed_rr=cat_only_rr,
+            fixed_rr=fixed_rr_val,
             active=False,
             cat_keys_ord=cat_keys_ord,
-            p_cat=np.zeros(0, dtype=np.float64),
+            cat_s_ord=np.zeros(0, dtype=np.float64),
             cat_key_set=frozenset(cat_keys_ord),
-            gen_keys_ord=[],
-            p_gen=np.zeros(0, dtype=np.float64),
+            gen_keys_ord=[] if gen_ks is None else gen_ks,
+            gen_sc_ord=np.zeros(0, dtype=np.float64),
             c1_clipped=float(np.clip(q.c1_prob, 0.0, 1.0)),
             delta_iso=0.0,
-            fixed_logit=0.0,
+            cat_margin_log=0.0,
+            cat_top1_prior_pos=0.0,
+            pms3_top1_term=0.0,
             ll_deficit=0.0,
             delta_ll_gen=0.0,
             has_ref_ll=False,
             has_delta_ll=False,
+            cat_explained_val=0.0,
+            has_explained=False,
+            delta_bag=0.0,
+            has_delta_bag=False,
+            delta_an=0.0,
+            has_delta_an=False,
+            gen_margin_log=0.0,
+            has_gen_margin=False,
+            softmax_topk=int(base_params.softmax_topk),
             max_inject=max_inject,
             max_rank=max_rank,
+            c2c3_max_rank=c2c3_max_rank,
             min_pi=float(base_params.min_pi),
+            c1_hits=q.c1_hits if use_c1 else None,
+            c1_replay=c1_replay if use_c1 else None,
         )
+
+    if not q.gen_keys or float(q.c1_prob) >= base_params.c1_veto or (max_inject is not None and max_inject <= 0):
+        return _inactive(cat_only_rr)
 
     pm = np.zeros(len(q.gen_s1), dtype=np.float64) if q.gen_pms3 is None else q.gen_pms3
     pr = np.zeros(len(q.gen_s1), dtype=np.float64) if q.gen_prior is None else q.gen_prior
@@ -396,7 +629,7 @@ def prepare_query(
         + base_params.w_pms3_rank * pm
         + base_params.w_prior_rank * pr
     )
-    gen_cap = max_rank if max_inject is None else min(max_rank, int(max_inject))
+    gen_cap = c2c3_max_rank if max_inject is None else min(c2c3_max_rank, int(max_inject))
     gen_raw_ord = np.argsort(-gen_sc, kind="stable")
     gen_dedup: list[int] = []
     seen_gk: set[str] = set()
@@ -409,88 +642,38 @@ def prepare_query(
                 break
     gen_ord = np.asarray(gen_dedup, dtype=np.int64)
     gen_keys_ord = [q.gen_keys[int(gi)] for gi in gen_ord.tolist()]
+    gen_sc_ord = gen_sc[gen_ord] if len(gen_ord) else np.zeros(0, dtype=np.float64)
 
     if len(gen_ord) == 0:
-        return PreparedQuery(
-            stratum=q.stratum,
-            cluster=q.cluster,
-            truth_key=q.truth_key,
-            cat_only_rr=cat_only_rr,
-            fixed_rr=cat_only_rr,
-            active=False,
-            cat_keys_ord=cat_keys_ord,
-            p_cat=np.zeros(0, dtype=np.float64),
-            cat_key_set=frozenset(cat_keys_ord),
-            gen_keys_ord=[],
-            p_gen=np.zeros(0, dtype=np.float64),
-            c1_clipped=float(np.clip(q.c1_prob, 0.0, 1.0)),
-            delta_iso=0.0,
-            fixed_logit=0.0,
-            ll_deficit=0.0,
-            delta_ll_gen=0.0,
-            has_ref_ll=False,
-            has_delta_ll=False,
-            max_inject=max_inject,
-            max_rank=max_rank,
-            min_pi=float(base_params.min_pi),
-        )
+        return _inactive(cat_only_rr)
 
     if len(cat_ord) == 0:
-        gen_only_rr = _rr_of_keys(gen_keys_ord, q.truth_key, max_rank)
-        return PreparedQuery(
-            stratum=q.stratum,
-            cluster=q.cluster,
-            truth_key=q.truth_key,
-            cat_only_rr=0.0,
-            fixed_rr=gen_only_rr,
-            active=False,
-            cat_keys_ord=[],
-            p_cat=np.zeros(0, dtype=np.float64),
-            cat_key_set=frozenset(),
-            gen_keys_ord=gen_keys_ord,
-            p_gen=np.zeros(0, dtype=np.float64),
-            c1_clipped=float(np.clip(q.c1_prob, 0.0, 1.0)),
-            delta_iso=0.0,
-            fixed_logit=0.0,
-            ll_deficit=0.0,
-            delta_ll_gen=0.0,
-            has_ref_ll=False,
-            has_delta_ll=False,
-            max_inject=max_inject,
-            max_rank=max_rank,
-            min_pi=float(base_params.min_pi),
-        )
+        if use_c1 and c1_replay is not None and q.c1_hits is not None:
+            p_g0 = c3_gate._softmax(gen_sc_ord, base_params.temp_gen)
+            g_fused = _replay_fuse_c1(gen_keys_ord, p_g0, q.c1_hits, c1_replay, from_probs=True, max_rank=max_rank)
+            gen_only_rr = _rr_of_keys(g_fused, q.truth_key, max_rank)
+        else:
+            gen_only_rr = _rr_of_keys(gen_keys_ord, q.truth_key, max_rank)
+        return _inactive(gen_only_rr, gen_ks=gen_keys_ord)
 
     cat_key_set = frozenset(cat_keys_ord)
-    truth_present = bool(q.truth_key and (q.truth_key in cat_key_set or q.truth_key in seen_gk))
+    c1_hit_keys = (
+        {str(h.get("key") or "") for h in q.c1_hits[: c1_replay.top_lib_hits]}
+        if (use_c1 and c1_replay is not None and q.c1_hits is not None)
+        else set()
+    )
+    truth_present = bool(q.truth_key and (q.truth_key in cat_key_set or q.truth_key in seen_gk or q.truth_key in c1_hit_keys))
     if not truth_present:
-        return PreparedQuery(
-            stratum=q.stratum,
-            cluster=q.cluster,
-            truth_key=q.truth_key,
-            cat_only_rr=0.0,
-            fixed_rr=0.0,
-            active=False,
-            cat_keys_ord=cat_keys_ord,
-            p_cat=np.zeros(0, dtype=np.float64),
-            cat_key_set=cat_key_set,
-            gen_keys_ord=gen_keys_ord,
-            p_gen=np.zeros(0, dtype=np.float64),
-            c1_clipped=float(np.clip(q.c1_prob, 0.0, 1.0)),
-            delta_iso=0.0,
-            fixed_logit=0.0,
-            ll_deficit=0.0,
-            delta_ll_gen=0.0,
-            has_ref_ll=False,
-            has_delta_ll=False,
-            max_inject=max_inject,
-            max_rank=max_rank,
-            min_pi=float(base_params.min_pi),
-        )
+        return _inactive(0.0, gen_ks=gen_keys_ord)
 
     top_c = int(cat_ord[0])
     top_g = int(gen_ord[0])
+    m_scale = max(float(base_params.margin_scale), 1e-6)
     cat_margin = float(cat_s[top_c] - cat_s[int(cat_ord[1])]) if len(cat_ord) >= 2 else 0.0
+    cat_margin_log = float(np.log1p(max(cat_margin, 0.0) * m_scale))
+    cat_top1_prior_pos = max(float(q.cat_top1_prior), 0.0)
+    pms3_top1_term = float(base_params.w_pms3_top1) * float(np.clip(pm[top_g], 0.0, 1.0))
+
     ref_cat_iso = (
         float(q.cat_anchor_iso_joint)
         if (q.cat_anchor_iso_joint is not None and math.isfinite(float(q.cat_anchor_iso_joint)))
@@ -501,11 +684,7 @@ def prepare_query(
         if (q.has_iso and math.isfinite(float(q.gen_iso[top_g])) and math.isfinite(ref_cat_iso))
         else 0.0
     )
-    fixed_logit = (
-        -base_params.w_cat_margin * float(np.log1p(max(cat_margin, 0.0) * max(float(base_params.margin_scale), 1e-6)))
-        - base_params.w_cat_prior * max(float(q.cat_top1_prior), 0.0)
-        + base_params.w_pms3_top1 * float(np.clip(pm[top_g], 0.0, 1.0))
-    )
+
     ref_ll_gen: float | None = None
     if q.has_iso:
         if q.cat_anchor_ll_gen is not None and math.isfinite(float(q.cat_anchor_ll_gen)):
@@ -514,7 +693,11 @@ def prepare_query(
             ref_ll_gen = float(q.cat_top1_ll_gen)
 
     has_ref_ll = bool(q.has_iso and ref_ll_gen is not None and math.isfinite(ref_ll_gen))
-    ll_deficit = min(max(0.0, float(base_params.ll_gen_ref) - ref_ll_gen), 6.0) if (has_ref_ll and ref_ll_gen is not None) else 0.0
+    ll_deficit = (
+        min(max(0.0, float(base_params.ll_gen_ref) - ref_ll_gen), 6.0)
+        if (has_ref_ll and ref_ll_gen is not None)
+        else 0.0
+    )
     has_delta_ll = bool(
         has_ref_ll
         and ref_ll_gen is not None
@@ -528,8 +711,25 @@ def prepare_query(
         else 0.0
     )
 
-    p_cat = c3_gate._softmax(cat_s[cat_ord], base_params.temp_cat)
-    p_gen = c3_gate._softmax(gen_sc[gen_ord], base_params.temp_gen)
+    cat_exp, cat_bag, cat_an = _query_top1_extras(q)
+    has_explained = bool(q.has_iso and cat_exp is not None and math.isfinite(cat_exp))
+    cat_explained_val = float(np.clip(cat_exp, 0.0, 1.0)) if (has_explained and cat_exp is not None) else 0.0
+
+    gen_bag = float(q.gen_s1[top_g] + q.gen_cross[top_g])
+    has_delta_bag = bool(cat_bag is not None and math.isfinite(cat_bag) and math.isfinite(gen_bag))
+    delta_bag = float(np.clip(gen_bag - float(cat_bag), -12.0, 12.0)) if (has_delta_bag and cat_bag is not None) else 0.0
+
+    gen_an_v = float(q.gen_an[top_g])
+    has_delta_an = bool(cat_an is not None and math.isfinite(cat_an) and math.isfinite(gen_an_v))
+    delta_an = float(np.clip(gen_an_v - float(cat_an), -2.0, 2.0)) if (has_delta_an and cat_an is not None) else 0.0
+
+    has_gen_margin = len(gen_ord) >= 2 and math.isfinite(float(gen_sc[top_g] - gen_sc[int(gen_ord[1])]))
+    gen_margin_log = (
+        float(np.log1p(max(float(gen_sc[top_g] - gen_sc[int(gen_ord[1])]), 0.0) * m_scale))
+        if has_gen_margin
+        else 0.0
+    )
+
     return PreparedQuery(
         stratum=q.stratum,
         cluster=q.cluster,
@@ -538,74 +738,127 @@ def prepare_query(
         fixed_rr=cat_only_rr,
         active=True,
         cat_keys_ord=cat_keys_ord,
-        p_cat=p_cat,
+        cat_s_ord=cat_s_ord,
         cat_key_set=cat_key_set,
         gen_keys_ord=gen_keys_ord,
-        p_gen=p_gen,
+        gen_sc_ord=gen_sc_ord,
         c1_clipped=float(np.clip(q.c1_prob, 0.0, 1.0)),
         delta_iso=delta_iso,
-        fixed_logit=fixed_logit,
+        cat_margin_log=cat_margin_log,
+        cat_top1_prior_pos=cat_top1_prior_pos,
+        pms3_top1_term=pms3_top1_term,
         ll_deficit=ll_deficit,
         delta_ll_gen=delta_ll_gen,
         has_ref_ll=has_ref_ll,
         has_delta_ll=has_delta_ll,
+        cat_explained_val=cat_explained_val,
+        has_explained=has_explained,
+        delta_bag=delta_bag,
+        has_delta_bag=has_delta_bag,
+        delta_an=delta_an,
+        has_delta_an=has_delta_an,
+        gen_margin_log=gen_margin_log,
+        has_gen_margin=has_gen_margin,
+        softmax_topk=int(base_params.softmax_topk),
         max_inject=max_inject,
         max_rank=max_rank,
+        c2c3_max_rank=c2c3_max_rank,
         min_pi=float(base_params.min_pi),
+        c1_hits=q.c1_hits if use_c1 else None,
+        c1_replay=c1_replay if use_c1 else None,
     )
 
 
 def _score_and_margin(pq: PreparedQuery, x: np.ndarray, is_c12: bool) -> tuple[float, float]:
     if not pq.active:
         return pq.fixed_rr, 0.0
-    bias, w_c1_prob, w_delta_iso, w_cat_ll_deficit, w_delta_ll_gen, max_pi = (
-        float(x[0]),
-        float(x[1]),
-        float(x[2]),
-        float(x[3]),
-        float(x[4]),
-        float(x[5]),
+    bias = float(x[0])
+    w_c1_prob = float(x[1])
+    w_delta_iso = float(x[2])
+    w_cat_ll_deficit = float(x[3])
+    w_delta_ll_gen = float(x[4])
+    w_cat_margin = float(x[5])
+    w_cat_prior = float(x[6])
+    w_cat_explained = float(x[7])
+    w_delta_bag = float(x[8])
+    w_delta_an = float(x[9])
+    w_gen_margin = float(x[10])
+    temp_cat = float(x[11])
+    temp_gen = float(x[12])
+    max_pi = float(x[13])
+
+    logit = (
+        bias
+        + w_delta_iso * pq.delta_iso
+        - w_c1_prob * pq.c1_clipped
+        - w_cat_margin * pq.cat_margin_log
+        - w_cat_prior * pq.cat_top1_prior_pos
+        + pq.pms3_top1_term
     )
-    logit = bias + w_delta_iso * pq.delta_iso - w_c1_prob * pq.c1_clipped + pq.fixed_logit
     if pq.has_ref_ll and w_cat_ll_deficit != 0.0:
         logit += w_cat_ll_deficit * pq.ll_deficit
     if pq.has_delta_ll and w_delta_ll_gen != 0.0:
         logit += w_delta_ll_gen * pq.delta_ll_gen
+    if pq.has_explained and w_cat_explained != 0.0:
+        logit -= w_cat_explained * pq.cat_explained_val
+    if pq.has_delta_bag and w_delta_bag != 0.0:
+        logit += w_delta_bag * pq.delta_bag
+    if pq.has_delta_an and w_delta_an != 0.0:
+        logit += w_delta_an * pq.delta_an
+    if pq.has_gen_margin and w_gen_margin != 0.0:
+        logit += w_gen_margin * pq.gen_margin_log
+
     clamped = -30.0 if logit < -30.0 else (30.0 if logit > 30.0 else logit)
     sig = 1.0 / (1.0 + math.exp(-clamped))
     pi_c3 = pq.min_pi if sig < pq.min_pi else (max_pi if sig > max_pi else sig)
 
+    p_cat = c3_gate._softmax_topk(pq.cat_s_ord, temp_cat, pq.softmax_topk)
+    p_gen = c3_gate._softmax(pq.gen_sc_ord, temp_gen)
+
     one_m = 1.0 - pi_c3
-    cat_top_p = float(pq.p_cat[0]) * one_m
-    gen_top_p = float(pq.p_gen[0]) * pi_c3
+    cat_top_p = float(p_cat[0]) * one_m
+    gen_top_p = float(p_gen[0]) * pi_c3
     raw_m = (cat_top_p - gen_top_p) if is_c12 else (gen_top_p - cat_top_p)
     margin = -0.5 if raw_m < -0.5 else (0.25 if raw_m > 0.25 else raw_m)
 
     comb: dict[str, float] = {}
-    for k, p in zip(pq.cat_keys_ord, pq.p_cat.tolist(), strict=True):
+    for k, p in zip(pq.cat_keys_ord, p_cat.tolist(), strict=True):
         comb[k] = comb.get(k, 0.0) + one_m * p
-    for k, p in zip(pq.gen_keys_ord, pq.p_gen.tolist(), strict=True):
+    for k, p in zip(pq.gen_keys_ord, p_gen.tolist(), strict=True):
         comb[k] = comb.get(k, 0.0) + pi_c3 * p
     ranked = sorted(comb.items(), key=lambda kv: (-kv[1], kv[0]))
 
-    truth = pq.truth_key
     if pq.max_inject is None:
-        for pos, (k, _) in enumerate(ranked[: pq.max_rank], 1):
-            if k == truth:
-                return 1.0 / float(pos), margin
-        return 0.0, margin
-    rank_pos = 0
-    n_inj = 0
-    for k, _ in ranked:
-        if rank_pos >= pq.max_rank:
-            break
-        if k not in pq.cat_key_set:
-            if n_inj >= pq.max_inject:
-                continue
-            n_inj += 1
-        rank_pos += 1
+        c2c3_out = ranked[: pq.c2c3_max_rank]
+    else:
+        c2c3_out = []
+        n_inj = 0
+        for k, p in ranked:
+            if len(c2c3_out) >= pq.c2c3_max_rank:
+                break
+            if k not in pq.cat_key_set:
+                if n_inj >= pq.max_inject:
+                    continue
+                n_inj += 1
+            c2c3_out.append((k, p))
+
+    if pq.c1_replay is not None and pq.c1_hits is not None:
+        k_c2c3 = [k for k, _ in c2c3_out]
+        p_c2c3 = np.array([p for _, p in c2c3_out], dtype=np.float64)
+        final_keys = _replay_fuse_c1(
+            k_c2c3,
+            p_c2c3,
+            pq.c1_hits,
+            pq.c1_replay,
+            from_probs=True,
+            max_rank=pq.max_rank,
+        )
+        return _rr_of_keys(final_keys, pq.truth_key, pq.max_rank), margin
+
+    truth = pq.truth_key
+    for pos, (k, _) in enumerate(c2c3_out[: pq.max_rank], 1):
         if k == truth:
-            return 1.0 / float(rank_pos), margin
+            return 1.0 / float(pos), margin
     return 0.0, margin
 
 
@@ -668,17 +921,7 @@ def evaluate_prepared(
 
 
 def params_to_vec(params: c3_gate.BayesianInterleaveParams) -> np.ndarray:
-    return np.array(
-        [
-            float(params.bias),
-            float(params.w_c1_prob),
-            float(params.w_delta_iso),
-            float(params.w_cat_ll_deficit),
-            float(params.w_delta_ll_gen),
-            float(params.max_pi),
-        ],
-        dtype=np.float64,
-    )
+    return np.array([float(getattr(params, name)) for name in PARAM_NAMES], dtype=np.float64)
 
 
 def clamp_vec(
@@ -688,8 +931,9 @@ def clamp_vec(
     min_pi: float,
 ) -> np.ndarray:
     out = np.asarray(x, dtype=np.float64).copy()
+    max_pi_idx = PARAM_INDEX["max_pi"]
     for j, (lo, hi) in enumerate(bounds):
-        eff_lo = max(lo, min_pi + 0.05) if j == 5 else lo
+        eff_lo = max(lo, min_pi + 0.05) if j == max_pi_idx else lo
         out[j] = float(np.clip(out[j], eff_lo, hi))
     return out
 
@@ -700,15 +944,8 @@ def vec_to_params(
     bounds: Sequence[tuple[float, float]] = DEFAULT_BOUNDS,
 ) -> c3_gate.BayesianInterleaveParams:
     c = clamp_vec(x, bounds, min_pi=float(base_params.min_pi))
-    return replace(
-        base_params,
-        bias=float(c[0]),
-        w_c1_prob=float(c[1]),
-        w_delta_iso=float(c[2]),
-        w_cat_ll_deficit=float(c[3]),
-        w_delta_ll_gen=float(c[4]),
-        max_pi=float(c[5]),
-    )
+    updates = {name: float(c[j]) for j, name in enumerate(PARAM_NAMES)}
+    return replace(base_params, **updates)
 
 
 def assign_cluster_folds(queries: Sequence[OOFQuery | PreparedQuery], n_folds: int = 5) -> np.ndarray:
@@ -738,6 +975,41 @@ def assign_cluster_folds(queries: Sequence[OOFQuery | PreparedQuery], n_folds: i
     return fold_ids
 
 
+def _active_dim_indices(prepared: Sequence[PreparedQuery]) -> list[int]:
+    act_q = [pq for pq in prepared if pq.active]
+    if not act_q:
+        return []
+    dims: list[int] = [PARAM_INDEX["bias"], PARAM_INDEX["max_pi"], PARAM_INDEX["temp_cat"], PARAM_INDEX["temp_gen"]]
+    if any(pq.c1_clipped > 0.0 for pq in act_q):
+        dims.append(PARAM_INDEX["w_c1_prob"])
+    if any(pq.delta_iso != 0.0 for pq in act_q):
+        dims.append(PARAM_INDEX["w_delta_iso"])
+    if any(pq.has_ref_ll for pq in act_q):
+        dims.append(PARAM_INDEX["w_cat_ll_deficit"])
+    if any(pq.has_delta_ll for pq in act_q):
+        dims.append(PARAM_INDEX["w_delta_ll_gen"])
+    if any(pq.cat_margin_log > 0.0 for pq in act_q):
+        dims.append(PARAM_INDEX["w_cat_margin"])
+    if any(pq.cat_top1_prior_pos > 0.0 for pq in act_q):
+        dims.append(PARAM_INDEX["w_cat_prior"])
+    if any(pq.has_explained for pq in act_q):
+        dims.append(PARAM_INDEX["w_cat_explained"])
+    if any(pq.has_delta_bag for pq in act_q):
+        dims.append(PARAM_INDEX["w_delta_bag"])
+    if any(pq.has_delta_an for pq in act_q):
+        dims.append(PARAM_INDEX["w_delta_an"])
+    if any(pq.has_gen_margin for pq in act_q):
+        dims.append(PARAM_INDEX["w_gen_margin"])
+    return sorted(set(dims))
+
+
+def _validate_max_c12_tax(max_c12_tax: float) -> float:
+    val = float(max_c12_tax)
+    if not math.isfinite(val) or val < 0.0 or val > DEFAULT_MAX_C12_TAX + 1e-12:
+        raise ValueError(f"max_c12_tax must be in [0.0, {DEFAULT_MAX_C12_TAX}], got {max_c12_tax!r}")
+    return min(val, DEFAULT_MAX_C12_TAX)
+
+
 def fit_params_on_prepared(
     prepared: Sequence[PreparedQuery],
     base_params: c3_gate.BayesianInterleaveParams,
@@ -748,40 +1020,60 @@ def fit_params_on_prepared(
     bounds: Sequence[tuple[float, float]] = DEFAULT_BOUNDS,
     max_nm_iter: int = 220,
 ) -> tuple[c3_gate.BayesianInterleaveParams, dict[str, object]]:
+    tax_lim = _validate_max_c12_tax(max_c12_tax)
     base_cat = evaluate_prepared(prepared, None, weights, c12_set)
     cat_only_c12 = float(base_cat["c12_rr"])
     x_base = clamp_vec(params_to_vec(base_params), bounds, min_pi=float(base_params.min_pi))
     spans = np.array([hi - lo for lo, hi in bounds], dtype=np.float64)
+    active_dims = _active_dim_indices(prepared)
+    active_set = set(active_dims)
+    max_pi_idx = PARAM_INDEX["max_pi"]
+
+    def _mask_inactive(vec: np.ndarray) -> np.ndarray:
+        out = clamp_vec(vec, bounds, min_pi=float(base_params.min_pi))
+        for j in range(len(out)):
+            if j not in active_set:
+                out[j] = x_base[j]
+        return out
 
     def _eval(vec: np.ndarray) -> tuple[float, float, float, float, float, np.ndarray]:
-        xc = clamp_vec(vec, bounds, min_pi=float(base_params.min_pi))
+        xc = _mask_inactive(vec)
         res = evaluate_prepared(prepared, xc, weights, c12_set, cat_only_c12=cat_only_c12)
         lb = float(res["lb_prb"])
         dc12 = float(res["delta_c12"])
         margin = float(res["margin"])
-        viol = max(0.0, -float(max_c12_tax) - dc12)
+        viol = max(0.0, -tax_lim - dc12)
         reg = 1e-6 * float(np.sum(((xc - x_base) / np.maximum(spans, 1e-6)) ** 2))
         pen = 50.0 * viol + 500.0 * (viol * viol)
         score = lb - pen + 1e-4 * min(dc12, 0.0) + 2e-4 * margin - reg
         return score, lb, dc12, margin, viol, xc
 
+    def _seed(**overrides: float) -> np.ndarray:
+        v = x_base.copy()
+        for k, val in overrides.items():
+            if k in PARAM_INDEX:
+                v[PARAM_INDEX[k]] = float(val)
+        return _mask_inactive(v)
+
+    t_c0 = float(x_base[PARAM_INDEX["temp_cat"]])
+    t_g0 = float(x_base[PARAM_INDEX["temp_gen"]])
     starts_raw: list[np.ndarray] = [
         x_base.copy(),
-        np.array([-5.0, 18.0, 0.9, 0.0, 0.0, 0.65], dtype=np.float64),
-        np.array([-3.0, 12.0, 0.9, 1.0, 0.5, 0.75], dtype=np.float64),
-        np.array([-3.5, 14.0, 0.9, 1.5, 1.0, 0.85], dtype=np.float64),
-        np.array([-4.0, 16.0, 0.9, 2.0, 1.5, 0.85], dtype=np.float64),
-        np.array([-2.5, 10.0, 0.9, 1.5, 1.5, 0.85], dtype=np.float64),
-        np.array([-2.0, 12.0, 1.2, 2.0, 1.0, 0.85], dtype=np.float64),
-        np.array([-3.5, 15.0, 0.5, 2.5, 2.0, 0.90], dtype=np.float64),
-        np.array([-4.5, 20.0, 0.5, 3.0, 1.5, 0.85], dtype=np.float64),
-        np.array([-1.5, 14.0, 0.9, 0.5, 1.5, 0.80], dtype=np.float64),
-        np.array([-3.0, 10.0, 1.5, 0.0, 2.0, 0.85], dtype=np.float64),
-        np.array([-6.0, 20.0, 0.9, 2.5, 1.0, 0.75], dtype=np.float64),
-        np.array([-2.2, 10.0, 0.9, 0.5, 0.5, 0.60], dtype=np.float64),
-        np.array([-3.5, 12.0, 0.9, 2.0, 0.0, 0.80], dtype=np.float64),
-        np.array([-3.5, 12.0, 0.9, 0.0, 2.0, 0.80], dtype=np.float64),
-        np.array([-4.0, 18.0, 0.3, 1.8, 1.8, 0.85], dtype=np.float64),
+        _seed(bias=-8.0, w_c1_prob=28.0, w_delta_iso=0.0, w_cat_ll_deficit=0.0, w_delta_ll_gen=0.0, max_pi=0.10),
+        _seed(bias=-5.0, w_c1_prob=18.0, w_delta_iso=0.9, w_cat_ll_deficit=0.0, w_delta_ll_gen=0.0, max_pi=0.65),
+        _seed(bias=-3.0, w_c1_prob=12.0, w_delta_iso=0.9, w_cat_ll_deficit=1.0, w_delta_ll_gen=0.5, max_pi=0.75),
+        _seed(bias=-3.5, w_c1_prob=14.0, w_delta_iso=0.9, w_cat_ll_deficit=1.5, w_delta_ll_gen=1.0, max_pi=0.85),
+        _seed(bias=-4.0, w_c1_prob=16.0, w_delta_iso=0.9, w_cat_ll_deficit=2.0, w_delta_ll_gen=1.5, max_pi=0.85),
+        _seed(bias=-2.5, w_c1_prob=10.0, w_delta_iso=0.9, w_cat_ll_deficit=1.5, w_delta_ll_gen=1.5, max_pi=0.85),
+        _seed(bias=-2.0, w_c1_prob=12.0, w_delta_iso=1.2, w_cat_ll_deficit=2.0, w_delta_ll_gen=1.0, max_pi=0.85),
+        _seed(bias=-3.5, w_c1_prob=15.0, w_delta_iso=0.5, w_cat_ll_deficit=2.5, w_delta_ll_gen=2.0, max_pi=0.90),
+        _seed(bias=-4.5, w_c1_prob=20.0, w_delta_iso=0.5, w_cat_ll_deficit=3.0, w_delta_ll_gen=1.5, max_pi=0.85),
+        _seed(bias=-3.0, w_c1_prob=14.0, w_delta_iso=0.5, w_cat_ll_deficit=1.5, w_delta_ll_gen=1.5, w_cat_explained=2.0, w_delta_bag=0.3, w_delta_an=2.0, w_gen_margin=0.5, max_pi=0.85),
+        _seed(bias=-2.5, w_c1_prob=14.0, w_delta_iso=0.5, w_cat_ll_deficit=1.5, w_delta_ll_gen=1.5, w_cat_explained=3.0, w_cat_margin=1.0, temp_cat=max(0.5, t_c0 * 0.7), temp_gen=max(0.5, t_g0 * 0.7), max_pi=0.85),
+        _seed(bias=-3.5, w_c1_prob=12.0, w_delta_iso=0.9, w_cat_ll_deficit=2.0, w_delta_ll_gen=0.0, temp_cat=1.0, temp_gen=1.0, max_pi=0.80),
+        _seed(bias=-3.5, w_c1_prob=12.0, w_delta_iso=0.9, w_cat_ll_deficit=0.0, w_delta_ll_gen=2.0, temp_cat=1.5, temp_gen=1.5, max_pi=0.80),
+        _seed(bias=-4.0, w_c1_prob=18.0, w_delta_iso=0.3, w_cat_ll_deficit=1.8, w_delta_ll_gen=1.8, w_delta_bag=0.5, w_delta_an=4.0, max_pi=0.85),
+        _seed(bias=-2.2, w_c1_prob=10.0, w_delta_iso=0.9, w_cat_ll_deficit=0.5, w_delta_ll_gen=0.5, max_pi=0.60),
     ]
 
     best_feas: tuple[float, float, float, float, np.ndarray] | None = None
@@ -789,6 +1081,7 @@ def fit_params_on_prepared(
 
     def _record(score: float, lb: float, dc12: float, margin: float, viol: float, xc: np.ndarray) -> None:
         nonlocal best_feas, best_any
+        del score
         reg = 1e-6 * float(np.sum(((xc - x_base) / np.maximum(spans, 1e-6)) ** 2))
         if viol <= 1e-12:
             key = (lb, dc12, margin, -reg)
@@ -811,7 +1104,7 @@ def fit_params_on_prepared(
         for frac in step_fracs:
             for _ in range(2):
                 improved = False
-                for j in range(len(cur_x)):
+                for j in active_dims:
                     delta = frac * spans[j]
                     for sgn in (1.0, -1.0):
                         cand = cur_x.copy()
@@ -838,29 +1131,38 @@ def fit_params_on_prepared(
         refined.append((sc_c, x_c))
     refined.sort(key=lambda t: -t[0])
 
-    for _, x_init in refined[:2]:
-        simplex = np.tile(x_init, (len(x_init) + 1, 1))
-        for j in range(len(x_init)):
-            step = 0.08 * spans[j]
-            lo, hi = bounds[j]
-            eff_lo = max(lo, float(base_params.min_pi) + 0.05) if j == 5 else lo
-            cand_j = x_init[j] + step
-            if cand_j > hi:
-                cand_j = max(eff_lo, x_init[j] - step)
-            simplex[j + 1, j] = cand_j
+    if active_dims:
+        k_act = len(active_dims)
+        for _, x_init in refined[:2]:
+            sub_init = np.array([x_init[j] for j in active_dims], dtype=np.float64)
+            simplex = np.tile(sub_init, (k_act + 1, 1))
+            for pos, j in enumerate(active_dims):
+                step = 0.08 * spans[j]
+                lo, hi = bounds[j]
+                eff_lo = max(lo, float(base_params.min_pi) + 0.05) if j == max_pi_idx else lo
+                cand_j = sub_init[pos] + step
+                if cand_j > hi:
+                    cand_j = max(eff_lo, sub_init[pos] - step)
+                simplex[pos + 1, pos] = cand_j
 
-        def _nm_obj(v: np.ndarray) -> float:
-            sc, lb, dc12, margin, viol, xc = _eval(v)
-            _record(sc, lb, dc12, margin, viol, xc)
-            return -sc
+            def _nm_obj(sub_v: np.ndarray, base_full: np.ndarray = x_init) -> float:
+                full_v = base_full.copy()
+                for pos_i, dim_j in enumerate(active_dims):
+                    full_v[dim_j] = float(sub_v[pos_i])
+                sc, lb, dc12, margin, viol, xc = _eval(full_v)
+                _record(sc, lb, dc12, margin, viol, xc)
+                return -sc
 
-        nm_res = minimize(
-            _nm_obj,
-            x_init,
-            method="Nelder-Mead",
-            options={"initial_simplex": simplex, "maxiter": int(max_nm_iter), "xatol": 1e-3, "fatol": 1e-5},
-        )
-        _coord_search(np.asarray(nm_res.x, dtype=np.float64), (0.03, 0.01))
+            nm_res = minimize(
+                _nm_obj,
+                sub_init,
+                method="Nelder-Mead",
+                options={"initial_simplex": simplex, "maxiter": int(max_nm_iter), "xatol": 1e-3, "fatol": 1e-5},
+            )
+            full_nm = x_init.copy()
+            for pos_i, dim_j in enumerate(active_dims):
+                full_nm[dim_j] = float(nm_res.x[pos_i])
+            _coord_search(full_nm, (0.03, 0.01))
 
     if best_feas is not None:
         best_x = best_feas[4]
@@ -894,11 +1196,16 @@ def calibrate_c3_gate(
     max_rank: int = MAX_RANK,
     bounds: Sequence[tuple[float, float]] = DEFAULT_BOUNDS,
     max_nm_iter: int = 220,
+    c1_replay: C1ReplayConfig | None = None,
 ) -> tuple[c3_gate.BayesianInterleaveParams, dict[str, object]]:
     if not queries:
         raise ValueError("queries must be non-empty")
+    tax_lim = _validate_max_c12_tax(max_c12_tax)
     weights, c12_set, use_fine = resolve_stratum_weights([q.stratum for q in queries], c3_weight=c3_weight)
-    prepared = [prepare_query(q, base_params, max_inject=max_inject, max_rank=max_rank) for q in queries]
+    prepared = [
+        prepare_query(q, base_params, max_inject=max_inject, max_rank=max_rank, c1_replay=c1_replay)
+        for q in queries
+    ]
     cat_eval = evaluate_prepared(prepared, None, weights, c12_set)
     cat_only_c12 = float(cat_eval["c12_rr"])
     def_vec = clamp_vec(params_to_vec(base_params), bounds, min_pi=float(base_params.min_pi))
@@ -919,7 +1226,7 @@ def calibrate_c3_gate(
                 base_params,
                 weights,
                 c12_set,
-                max_c12_tax=max_c12_tax,
+                max_c12_tax=tax_lim,
                 bounds=bounds,
                 max_nm_iter=max_nm_iter,
             )
@@ -947,7 +1254,7 @@ def calibrate_c3_gate(
             base_params,
             weights,
             c12_set,
-            max_c12_tax=max_c12_tax,
+            max_c12_tax=tax_lim,
             bounds=bounds,
             max_nm_iter=max_nm_iter,
         )
@@ -992,13 +1299,16 @@ def calibrate_c3_gate(
         base_params,
         weights,
         c12_set,
-        max_c12_tax=max_c12_tax,
+        max_c12_tax=tax_lim,
         bounds=bounds,
         max_nm_iter=max_nm_iter,
     )
 
     direct_rrs = np.zeros(len(queries), dtype=np.float64)
     for i, q in enumerate(queries):
+        use_c1 = _has_active_c1_hits(q.c1_hits, c1_replay)
+        c2c3_max_rank = max(max_rank, len(q.cat_keys) + len(q.gen_keys)) if use_c1 else max_rank
+        cat_exp, cat_bag, cat_an = _query_top1_extras(q)
         probs = c3_gate.interleave_c3_bayesian_probs(
             q.cat_keys,
             q.cat_scores,
@@ -1016,12 +1326,21 @@ def calibrate_c3_gate(
             cat_top1_ll_gen=q.cat_top1_ll_gen,
             gen_ll_gen=q.gen_ll_gen,
             cat_anchor_ll_gen=q.cat_anchor_ll_gen,
+            cat_top1_explained=cat_exp,
+            cat_top1_bag=cat_bag,
+            cat_top1_an=cat_an,
             has_iso=q.has_iso,
             max_inject=max_inject,
-            max_rank=max_rank,
+            max_rank=c2c3_max_rank,
             params=final_params,
         )
-        direct_rrs[i] = _rr_of_keys([k for k, _ in probs], q.truth_key, max_rank)
+        if use_c1 and c1_replay is not None and q.c1_hits is not None:
+            k_c = [k for k, _ in probs]
+            p_c = np.array([p for _, p in probs], dtype=np.float64)
+            fused_keys = _replay_fuse_c1(k_c, p_c, q.c1_hits, c1_replay, from_probs=True, max_rank=max_rank)
+            direct_rrs[i] = _rr_of_keys(fused_keys, q.truth_key, max_rank)
+        else:
+            direct_rrs[i] = _rr_of_keys([k for k, _ in probs], q.truth_key, max_rank)
     fast_final = evaluate_prepared(prepared, params_to_vec(final_params), weights, c12_set, cat_only_c12=cat_only_c12)
     parity_max_diff = float(np.max(np.abs(direct_rrs - fast_final["rrs"])))
 
@@ -1030,8 +1349,9 @@ def calibrate_c3_gate(
         "n_clusters": len({q.cluster for q in queries}),
         "n_folds": len(uniq_folds),
         "use_fine_strata": use_fine,
+        "c1_replay_enabled": c1_replay is not None,
         "c3_weight": float(c3_weight),
-        "max_c12_tax": float(max_c12_tax),
+        "max_c12_tax": tax_lim,
         "counts": cat_eval["counts"],
         "cat_only": {
             "lb_prb": float(cat_eval["lb_prb"]),
@@ -1072,10 +1392,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--report-out", type=Path, default=None)
     ap.add_argument("--base-params", type=Path, default=None)
-    ap.add_argument("--w-bag", type=float, default=1.0)
-    ap.add_argument("--w-iso", type=float, default=4.0)
+    ap.add_argument("--c1-gate", type=Path, default=None)
+    ap.add_argument("--c1-mode", choices=("mixture", "bayes_odds", "bayes_product"), default="bayes_odds")
+    ap.add_argument("--c1-eps-cat", type=float, default=0.25)
+    ap.add_argument("--c1-top-lib", type=int, default=10)
+    ap.add_argument("--w-bag", type=float, default=0.25)
+    ap.add_argument("--w-cross", type=float, default=1.0)
+    ap.add_argument("--w-iso", type=float, default=1.0)
+    ap.add_argument("--w-an", type=float, default=6.0)
     ap.add_argument("--neural-temp", type=float, default=None)
     ap.add_argument("--ll-gen-ref", type=float, default=None)
+    ap.add_argument("--softmax-topk", type=int, default=25)
     ap.add_argument("--n-folds", type=int, default=5)
     ap.add_argument("--max-c12-tax", type=float, default=DEFAULT_MAX_C12_TAX)
     ap.add_argument("--c3-weight", type=float, default=0.28)
@@ -1091,14 +1418,30 @@ def main(argv: Sequence[str] | None = None) -> dict[str, object]:
         raw = json.loads(args.base_params.read_text(encoding="utf-8"))
         base_params = c3_gate.BayesianInterleaveParams(**raw)
     else:
-        base_params = c3_gate.scale_bayesian_params(
+        scaled = c3_gate.scale_bayesian_params(
             c3_gate.DEFAULT_BAYESIAN_INTERLEAVE,
             w_bag=float(args.w_bag),
             w_iso=float(args.w_iso),
+            w_an=float(args.w_an),
             neural_temp=args.neural_temp,
+        )
+        base_params = align_gen_rank_weights(
+            scaled,
+            w_bag=float(args.w_bag),
+            w_cross=float(args.w_cross),
+            w_iso=float(args.w_iso),
+            w_an=float(args.w_an),
         )
     if args.ll_gen_ref is not None:
         base_params = replace(base_params, ll_gen_ref=float(args.ll_gen_ref))
+    base_params = replace(base_params, softmax_topk=int(args.softmax_topk))
+
+    c1_replay = load_c1_replay_config(
+        args.c1_gate,
+        mode=str(args.c1_mode),
+        eps_cat=float(args.c1_eps_cat),
+        top_lib_hits=int(args.c1_top_lib),
+    )
 
     queries = load_oof_queries(args.input, gen_cands_path=args.gen_cands)
     final_params, report = calibrate_c3_gate(
@@ -1110,6 +1453,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, object]:
         max_inject=int(args.max_inject) if args.max_inject > 0 else None,
         max_rank=int(args.max_rank),
         max_nm_iter=int(args.max_nm_iter),
+        c1_replay=c1_replay,
     )
     write_c3_gate_json(final_params, args.out)
     if args.report_out is not None:
