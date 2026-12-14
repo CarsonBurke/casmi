@@ -2489,7 +2489,7 @@ class OnlineC3Engine:
                     raw_coco_by_mid[m] = raw_coco_m
 
                     db_keys = cat_keys_map.get(m, set())
-                    extra_excl_m = (excl_m | db_keys) if db_keys else excl_m
+                    extra_excl_m = set(db_keys) if db_keys else set()
                     prep_by_mid[m] = {
                         "qm": qm,
                         "q_scans": q_scans,

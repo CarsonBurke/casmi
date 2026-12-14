@@ -1200,3 +1200,189 @@ def test_spectral_lib_ext_eval_mask_and_c3_leak_audit(tmp_path: Path, monkeypatc
     )
     assert any(f.startswith("class:C3_SPEC_EXT_LEAK=3/4(") for f in sb_flags)
     assert not any(f.startswith("all:C3_SPEC_EXT_LEAK") for f in sb_flags)
+
+
+def test_lists_structure_db_ext_ok_and_eval_panel1012(tmp_path: Path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    from casmi.pipeline.crossfit import lists
+    from casmi.pipeline.crossfit.inference import PredictionResult
+
+    ext_df = pl.DataFrame(
+        [
+            {"metric_key": "K_COCO", "primary_source": "coconut_2026"},
+            {"metric_key": "K_MSG", "primary_source": "massspecgym_15"},
+            {"metric_key": "K_LIB", "primary_source": "library_open_v2"},
+            {"metric_key": "K_COCO11", "primary_source": "coconut_2026_11"},
+        ]
+    )
+    fake_cat = SimpleNamespace(x=4, ext=ext_df, ext_ok=np.array([True, True, True, True], dtype=np.bool_))
+    assert lists._structure_db_ext_ok(fake_cat).tolist() == [True, False, False, True]
+
+    mod = _load_script("eval_panel1012_test", "scripts/crossfit/eval_panel1012_f0.py")
+    mk_a = str(metric_key("CCO"))
+    mk_b = str(metric_key("CCCO"))
+    mk_c = str(metric_key("CCCCO"))
+
+    ev_path = tmp_path / "evalsets.parquet"
+    pl.DataFrame(
+        [
+            {"evalset": "panel_1012", "qid": "w1:1", "mol_id": 1, "key": mk_a, "cell": "np", "is_np": True, "instrument": "timstof", "cls": "C1", "spec_ids": [0, 5], "spec_rows": [0, 5], "n_spectra": 2, "subset": "", "family": "famA", "fold": 0, "absent": False},
+            {"evalset": "panel_1012", "qid": "w1:2", "mol_id": 2, "key": mk_b, "cell": "np", "is_np": True, "instrument": "orbitrap", "cls": "C2", "spec_ids": [2], "spec_rows": [2], "n_spectra": 1, "subset": "", "family": "famB", "fold": 0, "absent": False},
+            {"evalset": "panel_1012", "qid": "w1:3", "mol_id": 3, "key": mk_c, "cell": "np", "is_np": True, "instrument": "timstof", "cls": "C3", "spec_ids": [3], "spec_rows": [3], "n_spectra": 1, "subset": "masked_c3", "family": "famC", "fold": 0, "absent": True},
+        ]
+    ).write_parquet(ev_path)
+
+    meta_path = tmp_path / "panel_meta.json"
+    meta_path.write_text(
+        json.dumps(
+            {
+                "slices_uids": {
+                    "c2_no_c3_queries": ["w1:1", "w1:2"],
+                    "strict_db_c2": ["w1:1", "w1:2"],
+                    "c1_48q": ["w1:1"],
+                    "timstof_np_250": ["w1:1"],
+                },
+                "c3_slices_uids": {"combined_c3": ["w1:3"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    train_path = tmp_path / "train.parquet"
+    pl.DataFrame(
+        [
+            {"ms2_mzs": [31.0], "ms2_normalized_intensities": [1.0], "base_peak_intensity": 100.0, "adduct": "[M+H]+", "ionization_mode": "positive", "instrument_type": "timsTOF", "precursor_mz": 47.05, "collision_energy_orig": "20", "collision_energy_ev": 20.0, "collision_energy_orig_units": "eV", "inchikey14": mk_a},
+            {"ms2_mzs": [31.0], "ms2_normalized_intensities": [1.0], "base_peak_intensity": 100.0, "adduct": "[M+H]+", "ionization_mode": "positive", "instrument_type": "Orbitrap", "precursor_mz": 47.05, "collision_energy_orig": "20", "collision_energy_ev": 20.0, "collision_energy_orig_units": "eV", "inchikey14": mk_a},
+            {"ms2_mzs": [43.0], "ms2_normalized_intensities": [1.0], "base_peak_intensity": 100.0, "adduct": "[M+H]+", "ionization_mode": "positive", "instrument_type": "Orbitrap", "precursor_mz": 61.06, "collision_energy_orig": "20", "collision_energy_ev": 20.0, "collision_energy_orig_units": "eV", "inchikey14": mk_b},
+            {"ms2_mzs": [55.0], "ms2_normalized_intensities": [1.0], "base_peak_intensity": 100.0, "adduct": "[M+H]+", "ionization_mode": "positive", "instrument_type": "timsTOF", "precursor_mz": 75.08, "collision_energy_orig": "20", "collision_energy_ev": 20.0, "collision_energy_orig_units": "eV", "inchikey14": mk_c},
+            {"ms2_mzs": [43.0], "ms2_normalized_intensities": [1.0], "base_peak_intensity": 100.0, "adduct": "[M+H]+", "ionization_mode": "positive", "instrument_type": "qTof", "precursor_mz": 61.06, "collision_energy_orig": "20", "collision_energy_ev": 20.0, "collision_energy_orig_units": "eV", "inchikey14": "ALIASKEYB00000"},
+            {"ms2_mzs": [31.0], "ms2_normalized_intensities": [1.0], "base_peak_intensity": 100.0, "adduct": "[M+H]+", "ionization_mode": "positive", "instrument_type": "LC-ESI-QTOF", "precursor_mz": 47.05, "collision_energy_orig": "20", "collision_energy_ev": 20.0, "collision_energy_orig_units": "eV", "inchikey14": mk_a},
+            {"ms2_mzs": [31.0], "ms2_normalized_intensities": [1.0], "base_peak_intensity": 100.0, "adduct": "[M+H]+", "ionization_mode": "positive", "instrument_type": "qTof", "precursor_mz": 47.05, "collision_energy_orig": "20", "collision_energy_ev": 20.0, "collision_energy_orig_units": "eV", "inchikey14": mk_a},
+            {"ms2_mzs": [31.0], "ms2_normalized_intensities": [1.0], "base_peak_intensity": 100.0, "adduct": "[M+H]+", "ionization_mode": "positive", "instrument_type": "", "precursor_mz": 47.05, "collision_energy_orig": "20", "collision_energy_ev": 20.0, "collision_energy_orig_units": "eV", "inchikey14": mk_a},
+        ]
+    ).write_parquet(train_path)
+
+    struct_path = tmp_path / "structures.parquet"
+    pl.DataFrame(
+        [
+            {"mol_id": 1, "key": mk_a, "train_ik14s": [mk_a]},
+            {"mol_id": 2, "key": mk_b, "train_ik14s": [mk_b, "ALIASKEYB00000"]},
+        ],
+        schema={"mol_id": pl.UInt32, "key": pl.String, "train_ik14s": pl.List(pl.String)},
+    ).write_parquet(struct_path)
+
+    batches, bags_df, slices_map = mod.load_panel1012_queries(
+        fold=0,
+        evalsets_path=ev_path,
+        panel_meta_path=meta_path,
+        train_path=train_path,
+        struct_path=struct_path,
+    )
+    assert bags_df["qid"].to_list() == ["w1:1", "w1:2"]
+    assert len(batches) == 2
+    b_map = {name: (df_b, m_b) for name, df_b, m_b in batches}
+    assert b_map["c1_48q"][1].removed_rows.tolist() == [0, 5, 6, 7]
+    assert b_map["c1_48q"][1].removed_keys is None
+    assert b_map["c2_pool"][1].removed_rows.tolist() == [2, 4]
+    assert b_map["c2_pool"][1].removed_keys == {mk_b, "ALIASKEYB00000"}
+
+    scores_dir = tmp_path / "scores"
+    scores_dir.mkdir()
+    pl.DataFrame(
+        [
+            {"evalset": "panel_1012", "qid": "w1:1", "score": 1.0, "writer_exposure": "structure", "top1": True},
+            {"evalset": "panel_1012", "qid": "w1:2", "score": 0.5, "writer_exposure": "unseen", "top1": False},
+        ]
+    ).write_parquet(scores_dir / "panel_1012__v13_shipped_raw_mass_emulated.parquet")
+    pl.DataFrame(
+        [
+            {"evalset": "panel_1012", "qid": "w1:1", "score": 1.0, "writer_exposure": "structure", "top1": True},
+            {"evalset": "panel_1012", "qid": "w1:2", "score": 0.25, "writer_exposure": "unseen", "top1": False},
+        ]
+    ).write_parquet(scores_dir / "panel_1012__v13_nowrites_raw_mass_emulated.parquet")
+    pl.DataFrame(
+        [
+            {"evalset": "panel_1012", "qid": "w1:1", "score": 0.5, "top1": False},
+            {"evalset": "panel_1012", "qid": "w1:2", "score": 0.5, "top1": False},
+        ]
+    ).write_parquet(scores_dir / "panel_1012__v32.parquet")
+
+    issued = pl.DataFrame(
+        [
+            {"molecule_id": "w1:1", "rank": 0, "key": mk_a, "smiles": "CCO"},
+            {"molecule_id": "w1:2", "rank": 0, "key": mk_b, "smiles": "CCCO"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String, "smiles": pl.String},
+    )
+    summary = mod.judge_panel1012(issued, bags_df, slices_map, scores_dir=scores_dir, draws=50)
+    assert summary["flags"] == []
+    assert summary["overall"]["rr"] == pytest.approx(1.0)
+    assert summary["slices"]["c2_no_c3_queries"]["vs_v13_nowr"]["delta"] == pytest.approx(0.375)
+    assert summary["slices"]["pure_c2_no_c3"]["vs_v13_ship"]["delta"] == pytest.approx(0.5)
+    table_txt = mod.format_panel1012_table(summary)
+    assert "c2_no_c3_queries" in table_txt
+    assert "pure_c2_no_c3" in table_txt
+
+    bundle = tmp_path / "bundle"
+    (bundle / "artifacts").mkdir(parents=True)
+    PipelineConfig(alpha_prior=0.5, prior_margin_scale=0.1).save(bundle / "artifacts" / "pipeline_config.json")
+    seen_cli: dict[str, object] = {}
+
+    def _fake_load_assets(b_root, s_root, cfg_in, *, device_name="auto", strict=True):
+        seen_cli["device_name"] = device_name
+        seen_cli["alpha_prior"] = cfg_in.alpha_prior
+        seen_cli["prior_margin_scale"] = cfg_in.prior_margin_scale
+        return SimpleNamespace()
+
+    def _fake_predict(df_b, assets_in, cfg_in, *, mask=None, strict=True):
+        mids = sorted(df_b["molecule_id"].unique().to_list())
+        rk = {m: ([mk_a] if m == "w1:1" else [mk_b]) for m in mids}
+        rs = {m: (["CCO"] if m == "w1:1" else ["CCCO"]) for m in mids}
+        return PredictionResult(ranked_smiles=rs, ranked_keys=rk, report={"n_queries": len(mids)})
+
+    monkeypatch.delenv("CASMI_FORCE_FP16", raising=False)
+    monkeypatch.setattr(mod, "EVALSETS_PATH", ev_path)
+    monkeypatch.setattr(mod, "PANEL_META_PATH", meta_path)
+    monkeypatch.setattr(mod, "V13_SCORES_DIR", scores_dir)
+    monkeypatch.setattr(mod.panel, "TRAIN", train_path)
+    monkeypatch.setattr(
+        mod,
+        "load_panel1012_queries",
+        lambda fold=0, limit=None: (batches, bags_df, slices_map),
+    )
+    monkeypatch.setattr(mod.InferenceAssets, "load", staticmethod(_fake_load_assets))
+    monkeypatch.setattr(mod, "predict_dataframe", _fake_predict)
+    monkeypatch.setattr(
+        mod,
+        "judge_panel1012",
+        lambda iss, b, sm, draws=1000: summary,
+    )
+    out_dir = tmp_path / "out_p1012"
+    mod.main(
+        [
+            "--bundle",
+            str(bundle),
+            "--static-root",
+            str(tmp_path),
+            "--tag",
+            "smoke_t",
+            "--zero-prior",
+            "--force-fp16",
+            "--limit",
+            "2",
+            "--draws",
+            "20",
+            "--out-dir",
+            str(out_dir),
+        ]
+    )
+    assert os.environ.get("CASMI_FORCE_FP16") == "1"
+    assert seen_cli == {"device_name": "auto", "alpha_prior": 0.0, "prior_margin_scale": 0.0}
+    out_json = out_dir / "_smoke" / "smoke_t__f0_zp_fp16.json"
+    assert out_json.is_file()
+    parsed = json.loads(out_json.read_text(encoding="utf-8"))
+    assert parsed["limit"] == 2
+    assert parsed["zero_prior"] is True
+    assert parsed["force_fp16"] is True

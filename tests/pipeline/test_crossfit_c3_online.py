@@ -534,10 +534,13 @@ def test_online_c3_engine_gate_interleave_and_extra_hook(tmp_path: Path, monkeyp
     assert bool(assets.c3_online_engine.vocab)
     assert bool(assets.c3_online_engine.bank)
 
-    hook_seen: list[tuple[str, set[str], set[str]]] = []
+    hook_seen: list[tuple[str, set[str], set[str], set[str]]] = []
 
     def _extra_hook(bag: dict, seeds: dict) -> list[dict]:
-        hook_seen.append((str(bag["molecule_id"]), set(bag.keys()), set(seeds.keys())))
+        excl = set(seeds.get("exclude_keys") or ())
+        hook_seen.append((str(bag["molecule_id"]), set(bag.keys()), set(seeds.keys()), excl))
+        if novel_key in excl:
+            return []
         return [{"smiles": novel_smi, "route": "analog_v5:beam", "pms3": 0.95}]
 
     assets.c3_online_engine.extra_candidates_fn = _extra_hook
@@ -595,6 +598,18 @@ def test_online_c3_engine_gate_interleave_and_extra_hook(tmp_path: Path, monkeyp
     assert novel_key not in res.ranked_keys["Q_CONF_C1"]
     assert novel_key not in res.ranked_keys["Q_CONF_ISO"]
     assert res.ranked_keys["Q_UNCERTAIN"][0] == novel_key
+
+    hook_seen.clear()
+    res_masked = predict_dataframe(
+        q_df,
+        assets,
+        cfg,
+        mask=ReferenceMask(removed_keys={novel_key}),
+        strict=True,
+    )
+    assert len(hook_seen) == 1
+    assert novel_key not in hook_seen[0][3]
+    assert res_masked.ranked_keys["Q_UNCERTAIN"][0] == novel_key
 
 
 def test_online_c3_engine_bag_prescore_and_crosshead(tmp_path: Path, monkeypatch) -> None:

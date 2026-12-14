@@ -99,10 +99,21 @@ def instrument_ppm(table: pl.DataFrame, bags: np.ndarray) -> np.ndarray:
     return ((t["query_mass"] - t["mass"]) / t["mass"] * 1e6).to_numpy()
 
 
+def _structure_db_ext_ok(cat: catalogue.Catalogue) -> np.ndarray:
+    ok = np.asarray(cat.ext_ok, dtype=bool).copy()
+    if cat.x > 0 and "primary_source" in cat.ext.columns:
+        srcs = cat.ext["primary_source"].to_list()
+        for ei, src in enumerate(srcs):
+            if ei < len(ok) and catalogue.is_spectral_lib_ext_source(src):
+                ok[ei] = False
+    return ok
+
+
 class Lists:
     def __init__(self, test_instrument_ppm: np.ndarray, table: pl.DataFrame | None = None):
         self.test_instrument_ppm = np.asarray(test_instrument_ppm, np.float64)
         self.cat = c = catalogue.Catalogue()
+        self.ext_ok = _structure_db_ext_ok(c)
         self.table = t = roster.load() if table is None else table
         p = pack.load()
         self.row_of, self.neutral = np.asarray(p["row_of"]), np.asarray(p["neutral"])
@@ -221,7 +232,7 @@ class Lists:
         prior = np.concatenate([read(c.prior, np.float16), np.asarray(c.prior[c.n + ext])])
         formula = np.concatenate([c.group_formula[group], c.ext_formula[ext]])
         row_mass = np.concatenate([c.group_mass[group], c.ext_mass[ext]])
-        valid = np.concatenate([read(c.ident, np.uint32) == store, c.ext_ok[ext]])
+        valid = np.concatenate([read(c.ident, np.uint32) == store, self.ext_ok[ext]])
         skel = np.concatenate([self._skel_bit(read(self.store_skel, np.uint64)), self.ext_skel_bit[ext]])
         rows = np.concatenate([store, c.n + ext])
         lo = np.stack([_locate(s_lo, *merged[0], 0), _locate(e_lo, *merged[1], len(store))], axis=1)
