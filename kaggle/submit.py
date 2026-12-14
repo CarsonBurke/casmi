@@ -8,6 +8,7 @@ import importlib.util
 import json
 import keyword
 import math
+import multiprocessing as mp
 import os
 import resource
 import shutil
@@ -19,7 +20,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 MANIFEST_NAME = "casmi-release.json"
@@ -506,40 +507,196 @@ def _load_metric_key_fns(src_dir: Path | None = None):
                 sys.path.remove(added_path)
 
 
+def _rd_skel_chunk(smis: list[str]) -> list[object]:
+    skel_fn = _make_rd_skel()
+    if skel_fn is None:
+        return [0] * len(smis)
+    out: list[object] = []
+    for s in smis:
+        try:
+            sk = skel_fn(s)
+        except Exception:
+            sk = 0
+        out.append(sk if sk else 0)
+    return out
+
+
+def _rd_mk_chunk(smis: list[str]) -> list[str | None]:
+    try:
+        from rdkit import Chem, RDLogger
+        from rdkit.Chem.MolStandardize import rdMolStandardize
+    except Exception:
+        return [None] * len(smis)
+    RDLogger.DisableLog("rdApp.*")
+    taut = rdMolStandardize.TautomerEnumerator()
+    out: list[str | None] = []
+    for smi in smis:
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None:
+            out.append(None)
+            continue
+        Chem.RemoveStereochemistry(mol)
+        try:
+            out.append(Chem.MolToInchiKey(taut.Canonicalize(mol))[:14] or None)
+        except (ValueError, RuntimeError):
+            out.append(None)
+    return out
+
+
+@contextlib.contextmanager
+def _with_src_dir(src_dir: Path | None):
+    added_sys: str | None = None
+    prev_pypath: str | None = None
+    changed_env = False
+    if src_dir is not None:
+        sd = str(src_dir)
+        if sd not in sys.path:
+            added_sys = sd
+            sys.path.insert(0, sd)
+        prev_pypath = os.environ.get("PYTHONPATH")
+        cur_parts = prev_pypath.split(os.pathsep) if prev_pypath else []
+        if sd not in cur_parts:
+            os.environ["PYTHONPATH"] = f"{sd}{os.pathsep}{prev_pypath}" if prev_pypath else sd
+            changed_env = True
+    try:
+        yield
+    finally:
+        if changed_env:
+            if prev_pypath is None:
+                os.environ.pop("PYTHONPATH", None)
+            else:
+                os.environ["PYTHONPATH"] = prev_pypath
+        if added_sys is not None:
+            with contextlib.suppress(ValueError):
+                sys.path.remove(added_sys)
+
+
+def _batch_skeletons(uniq_smis: list[str], skel_fn, src_dir: Path | None, workers: int) -> dict[str, object]:
+    n = len(uniq_smis)
+    if n >= 512 and workers > 1:
+        chunk_fn = None
+        use_u64 = False
+        with _with_src_dir(src_dir):
+            if getattr(skel_fn, "__module__", "") == "casmi.core.structure.skeleton":
+                try:
+                    from casmi.core.chem import _skeleton_column
+
+                    chunk_fn = _skeleton_column
+                    use_u64 = True
+                except Exception:
+                    chunk_fn = None
+            elif getattr(skel_fn, "__name__", "") == "_rd_skel":
+                chunk_fn = _rd_skel_chunk
+            if chunk_fn is not None:
+                try:
+                    step = max(128, (n + workers * 4 - 1) // (workers * 4))
+                    chunks = [uniq_smis[i : i + step] for i in range(0, n, step)]
+                    ctx = mp.get_context("forkserver")
+                    with ProcessPoolExecutor(max_workers=min(workers, len(chunks)), mp_context=ctx) as ex:
+                        parts = list(ex.map(chunk_fn, chunks))
+                    vals: list[object] = []
+                    if use_u64:
+                        for arr in parts:
+                            vals.extend(int(v) for v in arr.tolist())
+                    else:
+                        for part in parts:
+                            vals.extend(part)
+                    return dict(zip(uniq_smis, vals, strict=True))
+                except Exception:
+                    pass
+    out: dict[str, object] = {}
+    for s in uniq_smis:
+        try:
+            sk = skel_fn(s)
+        except Exception:
+            sk = 0
+        out[s] = sk if sk else 0
+    return out
+
+
+def _batch_metric_keys(uniq_smis: list[str], mk_fn, src_dir: Path | None, workers: int) -> dict[str, str | None]:
+    n = len(uniq_smis)
+    if n >= 512 and workers > 1:
+        chunk_fn = None
+        use_bytes = False
+        with _with_src_dir(src_dir):
+            if getattr(mk_fn, "__module__", "") == "casmi.core.chem":
+                try:
+                    from casmi.core.chem import _key_column
+
+                    chunk_fn = _key_column
+                    use_bytes = True
+                except Exception:
+                    chunk_fn = None
+            elif getattr(mk_fn, "__name__", "") == "_rd_mk":
+                chunk_fn = _rd_mk_chunk
+            if chunk_fn is not None:
+                try:
+                    step = max(128, (n + workers * 4 - 1) // (workers * 4))
+                    chunks = [uniq_smis[i : i + step] for i in range(0, n, step)]
+                    ctx = mp.get_context("forkserver")
+                    with ProcessPoolExecutor(max_workers=min(workers, len(chunks)), mp_context=ctx) as ex:
+                        parts = list(ex.map(chunk_fn, chunks))
+                    vals: list[str | None] = []
+                    if use_bytes:
+                        for arr in parts:
+                            for raw in arr.tolist():
+                                dec = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+                                vals.append(dec or None)
+                    else:
+                        for part in parts:
+                            vals.extend(part)
+                    return dict(zip(uniq_smis, vals, strict=True))
+                except Exception:
+                    pass
+    out: dict[str, str | None] = {}
+    for s in uniq_smis:
+        raw_mk = mk_fn(s)
+        out[s] = raw_mk.decode("utf-8") if isinstance(raw_mk, bytes) else raw_mk
+    return out
+
+
 def _check_duplicate_metric_keys(rows: list[tuple[str, str]], src_dir: Path | None = None) -> int | None:
     fns = _load_metric_key_fns(src_dir)
     if fns is None:
         return None
     mk_fn, skel_fn = fns
-    skel_cache: dict[str, object] = {}
-    mk_cache: dict[str, str | None] = {}
-    dup_count = 0
-    first_dup: tuple[str, str, str] | None = None
+    row_parts: list[tuple[str, list[str]]] = []
+    uniq_smis_d: dict[str, None] = {}
     for mid, smi_str in rows:
         parts = smi_str.split(";")
         if len(parts) <= 1:
             continue
+        row_parts.append((mid, parts))
+        for s in parts:
+            uniq_smis_d[s] = None
+    if not row_parts:
+        return 0
+    uniq_smis = list(uniq_smis_d.keys())
+    n_workers = min(8, max(1, os.cpu_count() or 1))
+    skel_cache = _batch_skeletons(uniq_smis, skel_fn, src_dir, n_workers) if skel_fn is not None else {}
+    row_candidates: list[tuple[str, list[list[str]]]] = []
+    collide_smis_d: dict[str, None] = {}
+    for mid, parts in row_parts:
         if skel_fn is not None:
             buckets: dict[object, list[str]] = {}
             for s in parts:
-                if s not in skel_cache:
-                    try:
-                        sk = skel_fn(s)
-                    except Exception:
-                        sk = 0
-                    skel_cache[s] = sk if sk else 0
                 buckets.setdefault(skel_cache[s], []).append(s)
             candidates = [b for b in buckets.values() if len(b) > 1]
         else:
             candidates = [parts]
-        if not candidates:
-            continue
+        if candidates:
+            row_candidates.append((mid, candidates))
+            for grp in candidates:
+                for s in grp:
+                    collide_smis_d[s] = None
+    mk_cache = _batch_metric_keys(list(collide_smis_d.keys()), mk_fn, src_dir, n_workers) if collide_smis_d else {}
+    dup_count = 0
+    first_dup: tuple[str, str, str] | None = None
+    for mid, candidates in row_candidates:
         seen_keys: set[str] = set()
         for grp in candidates:
             for s in grp:
-                if s not in mk_cache:
-                    raw_mk = mk_fn(s)
-                    mk_cache[s] = raw_mk.decode("utf-8") if isinstance(raw_mk, bytes) else raw_mk
                 mk = mk_cache[s]
                 if not mk:
                     continue
