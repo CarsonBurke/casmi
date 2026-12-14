@@ -993,9 +993,9 @@ def make_extra_candidates_fn(
                     if got is not None:
                         mz = got.get("mz")
                         w = got.get("w")
-                        if "carrier" not in nb and got.get("carrier") is not None:
+                        if nb.get("carrier") is None and got.get("carrier") is not None:
                             nb = {**nb, "carrier": got["carrier"]}
-                        if "adduct" not in nb and got.get("adduct") is not None:
+                        if not nb.get("adduct") and got.get("adduct"):
                             nb = {**nb, "adduct": got["adduct"]}
                 if mz is None or w is None:
                     mz = np.zeros(0, dtype=np.float32)

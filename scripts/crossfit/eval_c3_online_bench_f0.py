@@ -73,6 +73,8 @@ DEFAULT_CORPUS_STRUCT = DATA_ROOT / "data/corpus/structures.parquet"
 DEFAULT_TRAIN_PATH = DATA_ROOT / "data/raw/competition/train.parquet"
 DEFAULT_ADDUCTS_PATH = DATA_ROOT / "data/corpus/spectra_store/adducts.txt"
 DEFAULT_STORE_DIR = DATA_ROOT / "data/e2s/isomers"
+DEFAULT_CAT_DIR = DATA_ROOT / "data/tmp/crossfit_20261212/catalogue"
+DEFAULT_DB_STRUCTURES = DATA_ROOT / "data/db/structures.parquet"
 DEFAULT_BAG_CKPT = DATA_ROOT / "runs/inverse_base/v6-s2-f0/last.pt"
 DEFAULT_ISO_CKPT = DATA_ROOT / "runs/isophys/v4_1_on_v3_p2/final.pt"
 DEFAULT_VOCAB_DIR = DATA_ROOT / "data/tmp/crossfit_20261212"
@@ -353,7 +355,7 @@ class MaskedPubChemFormulaIndex:
     def _filter_hits(self, hits: list[dict], exclude_ik14s: set[str] | None, top_k: int) -> list[dict]:
         mid = _extract_bench_mid(exclude_ik14s)
         if not mid:
-            return hits[:top_k]
+            raise ValueError(f"missing {BENCH_MID_PREFIX} molecule tag in exclude_ik14s")
         out: list[dict] = []
         for h in hits:
             smi = str(h.get("smiles") or "")
@@ -794,24 +796,60 @@ def _raw_ce_list(val: object) -> list[float]:
     return out
 
 
+def _build_own_groups(analog_index: object | None) -> dict[str, set[str]]:
+    own_map = getattr(analog_index, "own_map", None) if analog_index is not None else None
+    if not isinstance(own_map, dict) or not own_map:
+        return {}
+    by_ck: dict[str, set[str]] = {}
+    for ik, ck in own_map.items():
+        grp = by_ck.get(ck)
+        if grp is None:
+            grp = {ck}
+            by_ck[ck] = grp
+        grp.add(ik)
+    groups: dict[str, set[str]] = {}
+    for ck, grp in by_ck.items():
+        groups[ck] = grp
+        for member in grp:
+            prev = groups.get(member)
+            if prev is None:
+                groups[member] = grp
+            elif prev is not grp:
+                merged = prev | grp
+                for item in merged:
+                    groups[item] = merged
+    return groups
+
+
 def _expand_analog_keys(
-    analog_index: object | None,
     raw_keys: set[str],
     mk_aliases: dict[str, set[str]],
+    own_groups: dict[str, set[str]] | None = None,
+    *,
+    analog_index: object | None = None,
 ) -> set[str]:
     if not raw_keys:
         return set()
+    eff_own = own_groups if own_groups is not None else _build_own_groups(analog_index)
     out = set(raw_keys)
-    for k in list(raw_keys):
-        als = mk_aliases.get(k)
-        if als:
-            out.update(als)
-    own_map = getattr(analog_index, "own_map", None) if analog_index is not None else None
-    if isinstance(own_map, dict) and own_map:
-        for ik, ck in own_map.items():
-            if ik in out or ck in out:
-                out.add(ik)
-                out.add(ck)
+    frontier = set(raw_keys)
+    while frontier:
+        nxt: set[str] = set()
+        for k in frontier:
+            if eff_own:
+                grp = eff_own.get(k)
+                if grp:
+                    for m in grp:
+                        if m not in out:
+                            out.add(m)
+                            nxt.add(m)
+            als = mk_aliases.get(k)
+            if als:
+                for m in als:
+                    if m not in out:
+                        out.add(m)
+                        nxt.add(m)
+        frontier = nxt
     return out
 
 
@@ -831,20 +869,44 @@ def _build_analog_mk_aliases(analog_index: object | None) -> dict[str, set[str]]
     return aliases
 
 
-def _resolve_cat_dir() -> Path:
-    v2 = DATA_ROOT / "data/tmp/crossfit_20261212/catalogue_v2"
-    if (v2 / "manifest.json").is_file():
-        return v2
-    return DATA_ROOT / "data/tmp/crossfit_20261212/catalogue"
+def resolve_output_dirs(
+    bench_dir: Path,
+    tag: str,
+    *,
+    limit: int | None = None,
+    out_dir: Path | None = None,
+) -> tuple[Path, Path]:
+    if out_dir is not None:
+        return out_dir, out_dir / tag
+    if limit is not None and int(limit) > 0:
+        smoke_dir = bench_dir / "issued" / "_smoke" / tag
+        return smoke_dir, smoke_dir
+    iss_dir = bench_dir / "issued"
+    return iss_dir, iss_dir / tag
+
+
+def write_issued_if_clean(
+    iss_df: pl.DataFrame,
+    iss_path: Path,
+    leak_report: dict[str, int],
+    subset: str,
+) -> None:
+    if int(leak_report.get("total_leaks", 0)) != 0:
+        raise AssertionError(f"mask leak detected on {subset}: {leak_report}")
+    iss_path.parent.mkdir(parents=True, exist_ok=True)
+    iss_df.write_parquet(iss_path)
 
 
 def _load_raw_top_candidates(
     raw_top_path: Path | None,
     all_mids: list[str],
-    cat: catalogue.Catalogue,
+    cat: object,
     store_smi: tuple[np.ndarray, np.ndarray] | None,
     ext_smi: list[str],
     store_dir: Path,
+    *,
+    qm_map: dict[str, float] | None = None,
+    max_ext_ppm: float = 500.0,
 ) -> dict[str, list[tuple[str, str]]]:
     if raw_top_path is None or not raw_top_path.is_file():
         return {}
@@ -853,11 +915,15 @@ def _load_raw_top_candidates(
         return {}
     store_ik_p = store_dir / "ik14.npy"
     store_ik = np.load(store_ik_p, mmap_mode="r") if store_ik_p.is_file() else None
-    ext_ik = cat.ext["ik14"].fill_null("").to_list() if cat.x else []
+    cat_n = int(getattr(cat, "n", 0))
+    cat_x = int(getattr(cat, "x", len(ext_smi)))
+    ext_df = getattr(cat, "ext", None)
+    ext_ik = ext_df["ik14"].fill_null("").to_list() if (cat_x > 0 and ext_df is not None and "ik14" in ext_df.columns) else []
+    ext_mass = getattr(cat, "ext_mass", None)
     heap, off = store_smi if store_smi is not None else (None, None)
 
-    def _row_key_smi(row_i: int) -> tuple[str, str]:
-        if 0 <= row_i < cat.n and heap is not None and off is not None:
+    def _row_key_smi(row_i: int) -> tuple[str, str, float | None]:
+        if 0 <= row_i < cat_n and heap is not None and off is not None:
             a = int(off[row_i])
             b = int(off[row_i + 1])
             smi = bytes(heap[a:b]).decode("ascii", errors="ignore")
@@ -865,15 +931,22 @@ def _load_raw_top_candidates(
             if store_ik is not None:
                 raw_ik = store_ik[row_i]
                 ik = raw_ik.decode("ascii", errors="ignore") if isinstance(raw_ik, (bytes, np.bytes_)) else str(raw_ik)
-            return ik, smi
-        if cat.n <= row_i < cat.n + cat.x:
-            ei = row_i - cat.n
-            return (str(ext_ik[ei]) if ei < len(ext_ik) else ""), str(ext_smi[ei])
-        return "", ""
+            return ik, smi, None
+        if cat_n <= row_i < cat_n + cat_x:
+            ei = row_i - cat_n
+            em = float(ext_mass[ei]) if (ext_mass is not None and ei < len(ext_mass)) else None
+            return (str(ext_ik[ei]) if ei < len(ext_ik) else ""), str(ext_smi[ei]), em
+        if row_i >= cat_n + cat_x:
+            raise ValueError(
+                f"raw_top row {row_i} out of bounds for catalogue (n={cat_n}, x={cat_x}); check --cat-dir vs --raw-top"
+            )
+        return "", "", None
 
+    ext_ppms: list[float] = []
     out: dict[str, list[tuple[str, str]]] = {}
     for mid_t, grp in df.group_by("molecule_id", maintain_order=True):
         mid = str(mid_t[0])
+        qm_val = float(qm_map[mid]) if (qm_map is not None and mid in qm_map and qm_map[mid] is not None) else float("nan")
         sc = (
             grp["s1"].to_numpy().astype(np.float64)
             + grp["cross"].to_numpy().astype(np.float64)
@@ -884,10 +957,19 @@ def _load_raw_top_candidates(
         ord_g = np.argsort(-sc, kind="stable")[:64]
         pairs: list[tuple[str, str]] = []
         for idx in ord_g.tolist():
-            ik, smi = _row_key_smi(int(rows[idx]))
+            ik, smi, em = _row_key_smi(int(rows[idx]))
+            if em is not None and math.isfinite(em) and math.isfinite(qm_val) and qm_val > 0.0:
+                ext_ppms.append(abs(em - qm_val) / qm_val * 1e6)
             if smi:
                 pairs.append((ik, smi))
         out[mid] = pairs
+    if ext_ppms:
+        med_ppm = float(np.median(ext_ppms))
+        if med_ppm > float(max_ext_ppm):
+            raise ValueError(
+                f"raw_top extension rows mismatch catalogue: median |ext_mass - qm| = {med_ppm:.1f} ppm > {max_ext_ppm:.1f} ppm "
+                f"(n_ext={len(ext_ppms)}); pass matching --cat-dir for --raw-top"
+            )
     return out
 
 
@@ -965,6 +1047,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--stage-gpu", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--bench-dir", type=Path, default=DEFAULT_BENCH_DIR)
+    ap.add_argument("--out-dir", type=Path, default=None)
+    ap.add_argument("--cat-dir", type=Path, default=DEFAULT_CAT_DIR)
     ap.add_argument("--raw-top", type=Path, default=DEFAULT_RAW_TOP)
     ap.add_argument("--max-iso-cands", type=int, default=48)
     ap.add_argument("--batch-size", type=int, default=64)
@@ -1135,15 +1219,22 @@ def main(argv: list[str] | None = None) -> int:
 
     iso_model = load_isophys_checkpoint(args.iso_ckpt, load_dev, use_ema=True)
 
-    cat_dir = _resolve_cat_dir()
-    cat = catalogue.Catalogue(store=DEFAULT_STORE_DIR, directory=cat_dir)
+    cat = catalogue.Catalogue(store=DEFAULT_STORE_DIR, directory=args.cat_dir)
     store_smi, ext_smi = _load_smiles_lookup(DEFAULT_STORE_DIR, cat)
     base_pc_index = (
         None
         if args.no_pubchem
         else c3_pubchem_guided.PubChemFormulaIndex.from_catalogue(cat, store_smi=store_smi)
     )
-    raw_top_pairs = _load_raw_top_candidates(args.raw_top, all_mids, cat, store_smi, ext_smi, DEFAULT_STORE_DIR)
+    raw_top_pairs = _load_raw_top_candidates(
+        args.raw_top,
+        all_mids,
+        cat,
+        store_smi,
+        ext_smi,
+        DEFAULT_STORE_DIR,
+        qm_map=qm_map,
+    )
 
     ext_gnps = None if args.no_extlib else (DEFAULT_GNPS_DIR if (DEFAULT_GNPS_DIR / "ext_meta.parquet").is_file() else None)
     ext_mb = None if args.no_extlib else (DEFAULT_MASSBANK_PATH if DEFAULT_MASSBANK_PATH.is_file() else None)
@@ -1159,6 +1250,7 @@ def main(argv: list[str] | None = None) -> int:
         use_own_map=True,
     )
     mk_aliases = _build_analog_mk_aliases(analog_index)
+    own_groups = _build_own_groups(analog_index)
 
     vocab_p, bank_p = c3_online.resolve_c3_vocab_paths([args.vocab_dir, DATA_ROOT / "data/tmp/crossfit_20261212"], args.vocab_dir)
     vocab = c3_online.load_rgroup_vocab_parquet(vocab_p) if vocab_p is not None else {}
@@ -1197,9 +1289,8 @@ def main(argv: list[str] | None = None) -> int:
         store_smi=store_smi,
     )
 
-    iss_dir = bench_dir / "issued"
+    iss_dir, tag_dir = resolve_output_dirs(bench_dir, args.tag, limit=args.limit, out_dir=args.out_dir)
     iss_dir.mkdir(parents=True, exist_ok=True)
-    tag_dir = iss_dir / args.tag
     tag_dir.mkdir(parents=True, exist_ok=True)
 
     all_summaries: dict[str, dict] = {}
@@ -1218,7 +1309,7 @@ def main(argv: list[str] | None = None) -> int:
             base_rem_keys |= f0_panel_keys
         if spec.exclude_fold_disjoint:
             base_rem_keys |= fold0_buf_keys
-        rem_keys_eff = _expand_analog_keys(analog_index, base_rem_keys, mk_aliases)
+        rem_keys_eff = _expand_analog_keys(base_rem_keys, mk_aliases, own_groups)
 
         rem_row_parts: list[np.ndarray] = []
         for lb in spec.exclude_ingest_libs:
@@ -1245,7 +1336,7 @@ def main(argv: list[str] | None = None) -> int:
             if spec.exclude_gnps_sub and "gnps_sub" in row:
                 for g_name in row["gnps_sub"] or ():
                     raw_pm |= gnps_sub_keys.get(str(g_name), set())
-            per_mol_rem[mid] = _expand_analog_keys(analog_index, raw_pm, mk_aliases)
+            per_mol_rem[mid] = _expand_analog_keys(raw_pm, mk_aliases, own_groups)
 
         policy = SeedMaskPolicy(
             tan_cap=spec.tan_cap,
@@ -1334,7 +1425,6 @@ def main(argv: list[str] | None = None) -> int:
         ranked_by_mid = {m: rank_c3_candidates(raw_out.get(m, []), max_rank=MAX_RANK) for m in mids}
         iss_df = build_issued_dataframe(ranked_by_mid, mids)
         iss_path = iss_dir / f"{args.tag}__{sub}.parquet"
-        iss_df.write_parquet(iss_path)
 
         expand_sum = sum(engine.expand_times.get(m, 0.0) for m in mids)
         shared_per_q = max(0.0, gen_elapsed_s - expand_sum) / max(len(mids), 1)
@@ -1366,6 +1456,8 @@ def main(argv: list[str] | None = None) -> int:
             "cat_filtered_skel": int(cat_drops["skel"]),
         }
 
+        write_issued_if_clean(iss_df, iss_path, leak_report, sub)
+
         res = summarize_subset_results(
             mids,
             {m: truth_key[m] for m in mids if m in truth_key},
@@ -1378,7 +1470,13 @@ def main(argv: list[str] | None = None) -> int:
         res["issued_path"] = str(iss_path)
         res["engine_stats"] = engine_stats
         if args.limit is None:
-            judged = bench_f0.judge_c3_bench(iss_path, sub, bench_dir=bench_dir, draws=0)
+            judged = bench_f0.judge_c3_bench(
+                iss_path,
+                sub,
+                bench_dir=bench_dir,
+                db_structures_path=DEFAULT_DB_STRUCTURES,
+                draws=0,
+            )
             res["scoreboard_judge"] = {
                 "rr": round(float(judged["overall"]["rr"]), 4),
                 "top1": round(float(judged["top1"]), 4),
@@ -1404,13 +1502,12 @@ def main(argv: list[str] | None = None) -> int:
             f"hit25_routes={rb['hit25_routes']} top1_routes={rb['top1_routes']}",
             flush=True,
         )
-        if leak_report["total_leaks"] != 0:
-            raise AssertionError(f"mask leak detected on {sub}: {leak_report}")
 
     payload = {
         "tag": args.tag,
         "bag_ckpt": str(args.bag_ckpt),
         "iso_ckpt": str(args.iso_ckpt),
+        "cat_dir": str(args.cat_dir),
         "writer_ckpt": str(args.writer_ckpt) if args.writer_ckpt is not None else None,
         "writer_draws": int(args.writer_draws),
         "writer_temp": float(args.writer_temp),

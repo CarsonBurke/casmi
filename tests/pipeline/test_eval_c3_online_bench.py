@@ -411,7 +411,14 @@ def test_writer_adapter_hookup_tiny_config_masks_seeds_and_preserves_truth(tmp_p
     seeds_ctx = {
         "analog_neighbors": [
             {"ref_key": blocked_k, "ref_ik14": blocked_k, "ref_smiles": blocked_smi, "sim_joint": 0.95},
-            {"ref_key": allowed_k, "ref_ik14": allowed_k, "ref_smiles": allowed_smi, "sim_joint": 0.60},
+            {
+                "ref_key": allowed_k,
+                "ref_ik14": allowed_k,
+                "ref_smiles": allowed_smi,
+                "sim_joint": 0.60,
+                "carrier": None,
+                "adduct": None,
+            },
         ],
         "spec_seeds": [(blocked_k, blocked_smi, 254.05, 0.95), (allowed_k, allowed_smi, 60.02, 0.60)],
         "exclude_keys": {truth_k, blocked_k},
@@ -425,6 +432,7 @@ def test_writer_adapter_hookup_tiny_config_masks_seeds_and_preserves_truth(tmp_p
     assert len(seen_calls) == 1
     assert seen_calls[0]["exclude_keys"] is None
     assert [s.smiles for s in seen_calls[0]["spectral_analogs"]] == [allowed_smi]
+    assert seen_calls[0]["spectral_analogs"][0].carrier == got_ok["carrier"]
     assert [s.smiles for s in seen_calls[0]["db_seeds"]] == [allowed_smi]
 
     real_audit: Counter[str] = Counter()
@@ -640,6 +648,8 @@ def test_parse_args_defaults_and_overrides() -> None:
     assert args.limit is None
     assert args.subsets == "c3a_fold_disjoint,c3a_tan85,c3b_tan65,c3b_tan85"
     assert args.vocab_dir.name == "crossfit_20261212"
+    assert args.cat_dir.name == "catalogue"
+    assert args.out_dir is None
 
     args2 = mod.parse_args(
         [
@@ -656,6 +666,10 @@ def test_parse_args_defaults_and_overrides() -> None:
             "--no-stage-gpu",
             "--limit",
             "5",
+            "--cat-dir",
+            "data/tmp/crossfit_20261212/catalogue_v2",
+            "--out-dir",
+            "tmp/out",
             "--subsets",
             "c3b_tan85,c3a_tan85",
         ]
@@ -667,4 +681,104 @@ def test_parse_args_defaults_and_overrides() -> None:
     assert args2.writer_top_k == 32
     assert args2.stage_gpu is False
     assert args2.limit == 5
+    assert args2.cat_dir == Path("data/tmp/crossfit_20261212/catalogue_v2")
+    assert args2.out_dir == Path("tmp/out")
     assert args2.subsets == "c3b_tan85,c3a_tan85"
+
+
+def test_raw_top_ext_mass_alignment_and_bounds(tmp_path: Path) -> None:
+    mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
+
+    raw_p = tmp_path / "raw_top.parquet"
+    pl.DataFrame(
+        {
+            "molecule_id": ["M1", "M2"],
+            "row": [100, 101],
+            "s1": [1.0, 1.2],
+            "cross": [0.2, 0.1],
+            "prior": [0.0, 0.0],
+            "isophys_score": [1.5, 1.8],
+        }
+    ).write_parquet(raw_p)
+
+    ext_df = pl.DataFrame({"ik14": ["EXTKEY00000001", "EXTKEY00000002"]})
+    ext_smi = ["CCO", "CCCO"]
+    good_cat = SimpleNamespace(n=100, x=2, ext=ext_df, ext_mass=np.array([250.0005, 300.0006], dtype=np.float64))
+    qm_map = {"M1": 250.0, "M2": 300.0}
+    pairs = mod._load_raw_top_candidates(raw_p, ["M1", "M2"], good_cat, None, ext_smi, tmp_path, qm_map=qm_map)
+    assert pairs["M1"] == [("EXTKEY00000001", "CCO")]
+    assert pairs["M2"] == [("EXTKEY00000002", "CCCO")]
+
+    bad_cat = SimpleNamespace(n=100, x=2, ext=ext_df, ext_mass=np.array([410.0, 180.0], dtype=np.float64))
+    with pytest.raises(ValueError, match="mismatch catalogue"):
+        mod._load_raw_top_candidates(raw_p, ["M1", "M2"], bad_cat, None, ext_smi, tmp_path, qm_map=qm_map)
+
+    oob_cat = SimpleNamespace(n=100, x=1, ext=ext_df.head(1), ext_mass=np.array([250.0], dtype=np.float64))
+    with pytest.raises(ValueError, match="out of bounds"):
+        mod._load_raw_top_candidates(raw_p, ["M1", "M2"], oob_cat, None, ["CCO"], tmp_path, qm_map=qm_map)
+
+
+def test_expand_analog_keys_transitive_equivalence_classes() -> None:
+    mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
+
+    own_map = {
+        "IK_SIBLING_2": "CK_SHARED",
+        "IK_SEED_1": "CK_SHARED",
+        "IK_EXT_SIB": "EXT_CANON",
+    }
+    an_stub = SimpleNamespace(own_map=own_map)
+    mk_aliases = {
+        "CK_SHARED": {"EXT_CANON"},
+        "EXT_CANON": {"CK_SHARED"},
+    }
+    own_groups = mod._build_own_groups(an_stub)
+    expanded = mod._expand_analog_keys({"IK_SEED_1"}, mk_aliases, own_groups)
+    assert expanded == {"IK_SEED_1", "CK_SHARED", "IK_SIBLING_2", "EXT_CANON", "IK_EXT_SIB"}
+
+
+def test_fail_closed_pubchem_tag_write_ordering_and_limit_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
+    sb = _load_script("scoreboard", "scripts/crossfit/scoreboard.py")
+
+    policy = mod.SeedMaskPolicy(
+        tan_cap=0.65,
+        removed_keys=set(),
+        per_mol_removed_keys={"Q1": set()},
+        truth_fp_skel={"Q1": (None, "")},
+    )
+
+    class _StubPC:
+        def select_parents(self, *args, **kwargs):
+            return [{"smiles": "CCO", "ik14": "LFQSCWFLJHTTHZ", "edit_name": "add_methyl"}]
+
+    masked_pc = mod.MaskedPubChemFormulaIndex(_StubPC(), policy)
+    with pytest.raises(ValueError, match="molecule tag"):
+        masked_pc.select_parents(exclude_ik14s={"LFQSCWFLJHTTHZ"}, top_k=4)
+
+    iss_df = mod.build_issued_dataframe({"Q1": [{"key": "LFQSCWFLJHTTHZ"}]}, ["Q1"])
+    leaky_path = tmp_path / "issued" / "leaky__c3b_tan85.parquet"
+    with pytest.raises(AssertionError, match="mask leak"):
+        mod.write_issued_if_clean(iss_df, leaky_path, {"total_leaks": 1}, "c3b_tan85")
+    assert not leaky_path.exists()
+
+    smoke_iss_dir, smoke_tag_dir = mod.resolve_output_dirs(tmp_path, "smoke_tag", limit=5, out_dir=None)
+    assert smoke_iss_dir == tmp_path / "issued" / "_smoke" / "smoke_tag"
+    assert smoke_tag_dir == smoke_iss_dir
+    smoke_path = smoke_iss_dir / "smoke_tag__c3b_tan85.parquet"
+    mod.write_issued_if_clean(iss_df, smoke_path, {"total_leaks": 0}, "c3b_tan85")
+    assert smoke_path.is_file()
+
+    monkeypatch.setattr(bench_f0, "C3_BENCH_DIR", tmp_path)
+    _, _, discovered = sb._discover_bench_files([], [], [], auto_discover=True)
+    assert discovered == []
+
+    full_iss_dir, full_tag_dir = mod.resolve_output_dirs(tmp_path, "full_tag", limit=None, out_dir=None)
+    assert full_iss_dir == tmp_path / "issued"
+    assert full_tag_dir == tmp_path / "issued" / "full_tag"
+
+    custom_iss_dir, custom_tag_dir = mod.resolve_output_dirs(tmp_path, "custom_tag", limit=5, out_dir=tmp_path / "custom")
+    assert custom_iss_dir == tmp_path / "custom"
+    assert custom_tag_dir == tmp_path / "custom" / "custom_tag"
