@@ -464,7 +464,7 @@ def test_bayesian_ll_gen_compat_deficit_delta_nan_and_scale_invariance() -> None
         gen_cr,
         gen_i,
         gen_an,
-        c1_prob=0.50,
+        c1_prob=0.90,
         cat_top1_ll_gen=-1.0,
         gen_ll_gen=np.array([2.0, 0.0]),
         params=p_ll,
