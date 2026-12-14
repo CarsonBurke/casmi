@@ -153,3 +153,37 @@ def test_judge_issued_handles_empty_predictions_and_rank_ties():
     assert abs(rr[0] - 0.75) < 1e-6
     assert abs(rr[1] - 0.5) < 1e-6
     assert rr[2] == 0.0
+
+
+def test_in_pubchem_lower_bound_enforced_and_feasible():
+    cons = lb_calibrate.default_probe_constraints()
+    assert "in_pubchem_total_lower_0.447" in cons.labels
+    x0 = lb_calibrate._feasible_point(len(lb_calibrate.STRATA), cons)
+    assert lb_calibrate._is_feasible(x0, cons)
+    in_pc_idx = [lb_calibrate.STRATUM_IDX[s] for s in ("c1_np", "c1_other", "c2_np_highlit", "c2_np_lowlit", "c2_other_highlit", "c2_other_lowlit")]
+    assert float(np.sum(x0[in_pc_idx])) >= 0.447 - 1e-6
+
+
+def test_annotate_panel_filters_bad_mass_bags():
+    class _FakeCat:
+        n = 2
+        manifest = {"prior": ["in_pubchem", "in_coconut", "in_lotus", "log1p_pc_literature"]}
+        prior = np.array([[0.0, 1.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]], dtype=np.float32)
+
+    panel_bags = pl.DataFrame({
+        "bag": pl.Series([1, 2], dtype=pl.UInt32),
+        "mol_id": pl.Series([10, 20], dtype=pl.Int64),
+        "cell": ["present|np|qtof", "present|np|timstof"],
+        "domain": ["qtof", "timstof"],
+    })
+    table = pl.DataFrame({
+        "bag": pl.Series([1, 2], dtype=pl.UInt32),
+        "truth_row": pl.Series([0, 1], dtype=pl.Int64),
+        "absent": [False, False],
+        "ppm": [150000.0, 1.0],
+        "mass_ok": [False, True],
+    })
+    clean = lb_calibrate.annotate_panel(panel_bags, table=table, cat=_FakeCat(), fame_table=pl.DataFrame(), mass_ok_only=True)
+    raw = lb_calibrate.annotate_panel(panel_bags, table=table, cat=_FakeCat(), fame_table=pl.DataFrame(), mass_ok_only=False)
+    assert clean["bag"].to_list() == [2]
+    assert raw["bag"].to_list() == [1, 2]

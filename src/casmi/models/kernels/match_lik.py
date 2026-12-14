@@ -1403,9 +1403,9 @@ def _match_column_reduce(LO, BITS, COUNT, Q: tl.constexpr, HIT: tl.constexpr, B:
     else:
         lo = tl.load(LO + j * Q + p, mask, other=0)
         over = (lo < 0).to(tl.uint32)
-    n = tl.inline_asm_elementwise(
-        "popc.b32 $0, $1;", constraints="=r,r", args=[bits], dtype=tl.int32, is_pure=True, pack=1
-    )
+    x = bits - ((bits >> 1) & 0x55555555)
+    x = (x & 0x33333333) + ((x >> 2) & 0x33333333)
+    n = ((((x + (x >> 4)) & 0x0F0F0F0F) * 0x01010101) >> 24).to(tl.int32)
     count = tl.sum(n, 0)
     over = tl.sum(over.to(tl.int32), 0)
     pp = tl.reshape(p, (B,))

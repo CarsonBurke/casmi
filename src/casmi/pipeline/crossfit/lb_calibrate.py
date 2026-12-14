@@ -80,6 +80,20 @@ def default_probe_constraints() -> LinearConstraints:
     add("c2_np_lowlit_upper_0.08", {"c2_np_lowlit": 1.0}, 0.08, ("W1/.510/v13",), ())
     add("not_pubchem_total_lower_0.038", {"c2_np_not_pc": -1.0, "c3_np": -1.0, "c3_other": -1.0}, -0.038, ("W1/.510/v13",), ())
     add(
+        "in_pubchem_total_lower_0.447",
+        {
+            "c1_np": -1.0,
+            "c1_other": -1.0,
+            "c2_np_highlit": -1.0,
+            "c2_np_lowlit": -1.0,
+            "c2_other_highlit": -1.0,
+            "c2_other_lowlit": -1.0,
+        },
+        -0.447,
+        ("W1/.510/v13",),
+        (),
+    )
+    add(
         "other_present_upper_0.35",
         {"c1_other": 1.0, "c2_other_highlit": 1.0, "c2_other_lowlit": 1.0},
         0.35,
@@ -100,12 +114,17 @@ def annotate_panel(
     table: pl.DataFrame | None = None,
     cat: catalogue.Catalogue | None = None,
     fame_table: pl.DataFrame | None = None,
+    *,
+    mass_ok_only: bool = True,
 ) -> pl.DataFrame:
     table = roster.load() if table is None else table
     b = panel.bags(table) if panel_bags is None else panel_bags
-    need = [c for c in ("truth_row", "absent", "ppm") if c not in b.columns]
+    want_cols = ["truth_row", "absent", "ppm"] + (["mass_ok"] if "mass_ok" in table.columns else [])
+    need = [c for c in want_cols if c not in b.columns]
     if need:
         b = b.join(table.select("bag", *need), on="bag", how="left")
+    if mass_ok_only and "mass_ok" in b.columns:
+        b = b.filter(pl.col("mass_ok").fill_null(False))
     cat = catalogue.Catalogue() if cat is None else cat
     names = cat.manifest["prior"]
     tr = b["truth_row"].to_numpy()
