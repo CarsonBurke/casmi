@@ -939,7 +939,9 @@ def build_negative_bank(
             kept_ikh = []
             n_wf_cap = max(1, int(round(k_pool * wrong_formula_frac))) if wrong_formula_frac > 0.0 else 0
             n_sf_cap = k_pool - n_wf_cap
-            st_caps = {0: max(2, (n_sf_cap * 55) // 100), 1: max(1, (n_sf_cap * 28) // 100), 2: n_sf_cap, 3: n_wf_cap}
+            n_s0 = max(2, (n_sf_cap * 55) // 100)
+            n_s1 = max(1, (n_sf_cap * 28) // 100)
+            st_caps = {0: n_s0, 1: n_s1, 2: max(1, n_sf_cap - n_s0 - n_s1), 3: n_wf_cap}
             st_cnt = {0: 0, 1: 0, 2: 0, 3: 0}
             overflow: list[tuple[int, int, int, np.uint64]] = []
             for r_val, st_val, u_idx in zip(valid_r.tolist(), valid_st.tolist(), idxs.tolist(), strict=True):

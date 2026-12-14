@@ -1329,7 +1329,11 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 p_sig_c = peak_u.float() + F.logsigmoid(-t.float())
                 p_noi_c = F.logsigmoid(t.float()) - full["log_range"].float()[ps_c]
                 p_exp_c = torch.sigmoid(p_sig_c - p_noi_c).detach()
-                obs_amp = torch.where(frag_p, w_safe.float() * p_exp_c, torch.zeros_like(w_safe, dtype=torch.float32))
+                obs_amp = torch.where(
+                    frag_p,
+                    torch.sqrt(w_safe.float().clamp(min=1e-12)) * p_exp_c,
+                    torch.zeros_like(w_safe, dtype=torch.float32),
+                )
                 pred_amp = torch.where(
                     frag_p & pk_has,
                     torch.exp(0.5 * pk_lp) * p_exp_c,
