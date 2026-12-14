@@ -1213,6 +1213,9 @@ class OnlineC3Engine:
         workers: int | None = None,
         extra_candidates_fn: Callable[[dict, dict], list] | None = None,
         extra_candidates_model: object | None = None,
+        extra_provider: object | None = None,
+        extra_batch_fn: Callable[[list[dict], list[dict]], list[list]] | None = None,
+        writer_batch_q: int = 16,
     ) -> None:
         if gate_iso_metric not in ("ll_gen", "score"):
             raise ValueError(f"gate_iso_metric must be 'll_gen' or 'score', got {gate_iso_metric!r}")
@@ -1228,7 +1231,15 @@ class OnlineC3Engine:
         self.use_pubchem_2edit = bool(use_pubchem_2edit)
         self.pubchem_large_group_limit = int(pubchem_large_group_limit)
         self.extra_candidates_fn = extra_candidates_fn
-        self.extra_candidates_model = extra_candidates_model
+        self.extra_provider = extra_provider
+        self.extra_batch_fn = extra_batch_fn
+        self.writer_batch_q = max(int(writer_batch_q), 1)
+        self.extra_candidates_model = (
+            extra_candidates_model
+            if extra_candidates_model is not None
+            else (getattr(extra_provider, "model", None) if extra_provider is not None else None)
+        )
+        self._chunk_pre_wref: dict[str, tuple[list[list[tuple[str, str]]], list[tuple[str, str]]]] | None = None
 
         if vocab is not None:
             self.vocab = vocab
@@ -1513,6 +1524,7 @@ class OnlineC3Engine:
                     else:
                         by_smi[gs] = (prev[0], prev[1], merged_wlp, merged_wc)
             if extra_items:
+                pre_raw_wref = self._chunk_pre_wref.pop(mid, None) if self._chunk_pre_wref is not None else None
                 refined = _refine_writer_candidates(
                     extra_items,
                     q_m2,
@@ -1523,6 +1535,8 @@ class OnlineC3Engine:
                     max_ref_seeds=12,
                     max_ref_cands=48,
                     time_budget_s=0.025,
+                    workers=self.workers,
+                    pre_raw=pre_raw_wref,
                 )
                 for gs, route in refined:
                     if gs not in by_smi:
@@ -1571,6 +1585,21 @@ class OnlineC3Engine:
         uniq_smis = list(uniq_set.keys())
         fp_workers = 1 if len(uniq_smis) < 512 else self.workers
         packed, forms, _ = analog_score.compute_multi_fp(uniq_smis, workers=fp_workers)
+        miss_ref_smis: list[str] = []
+        for m in chunk_mids:
+            if not gen_raw_by_mid[m]:
+                continue
+            for nb in analog_neighbors_by_mid.get(m, ()):
+                if nb.get("ref_metric_key"):
+                    continue
+                rs = str(nb.get("ref_smiles") or self._ref_smiles.get(str(nb.get("ref_key") or ""), ""))
+                if rs and rs in uniq_set:
+                    miss_ref_smis.append(rs)
+        ref_mk_cache = (
+            _resolve_canon_metric_keys(miss_ref_smis, workers=self.workers)
+            if miss_ref_smis
+            else _CANON_MK_CACHE
+        )
         for m in chunk_mids:
             g_list = gen_raw_by_mid[m]
             nbs_all = analog_neighbors_by_mid.get(m, [])
@@ -1604,7 +1633,9 @@ class OnlineC3Engine:
                 f_cons,
                 [x[0] for x in g_list],
                 [
-                    str(nb.get("ref_metric_key") or "") or _canon_metric_key(rs) or str(nb.get("ref_key") or "")
+                    str(nb.get("ref_metric_key") or "")
+                    or (ref_mk_cache.get(rs) or _canon_metric_key(rs))
+                    or str(nb.get("ref_key") or "")
                     for nb, rs in zip(nbs, r_smis, strict=True)
                 ],
                 np.array([float(nb["sim_joint"]) for nb in nbs], dtype=np.float32),
@@ -1653,6 +1684,9 @@ class OnlineC3Engine:
         cat_keys_map = cat_keys_by_mid or {}
         an_map = analog_neighbors_by_mid or {}
         eff_extra_fn = extra_candidates_fn if extra_candidates_fn is not None else self.extra_candidates_fn
+        use_self_extra = extra_candidates_fn is None
+        eff_extra_provider = self.extra_provider if use_self_extra else None
+        eff_extra_batch_fn = self.extra_batch_fn if use_self_extra else None
 
         gated_mids: list[str] = []
         n_skipped_c1 = 0
@@ -1731,6 +1765,43 @@ class OnlineC3Engine:
         n_scored_total = 0
         fadvise_start = self.pubchem_index._fadvise_count if self.pubchem_index is not None else 0
         extra_clear_ws = getattr(eff_extra_fn, "clear_workspaces", None) if eff_extra_fn is not None else None
+        if extra_clear_ws is None and eff_extra_provider is not None:
+            extra_clear_ws = getattr(eff_extra_provider, "clear_workspaces", None)
+        extra_batch_runner = _resolve_extra_batch_runner(
+            eff_extra_fn,
+            eff_extra_provider,
+            eff_extra_batch_fn,
+            batch_q=self.writer_batch_q,
+            device=self.device,
+        )
+        extra_stage_model = (
+            self.extra_candidates_model
+            if (
+                (eff_extra_fn is not None or eff_extra_provider is not None or eff_extra_batch_fn is not None)
+                and use_self_extra
+            )
+            else None
+        )
+        bag_ens_fn = getattr(bag_smi_score, "score_smiles_candidates_ensemble", None) if bag_smi_score is not None else None
+        bag_ens_has_u_pre = bool(
+            callable(bag_ens_fn) and "u_precomputed" in inspect.signature(bag_ens_fn).parameters
+        )
+        prior_batch_fn = getattr(c3_prior, "score_chemical_priors_batch", None)
+        writer_retained_on_gpu = False
+        allow_retain_writer_ws = True
+
+        def _release_retained_writer(clear_always: bool = False) -> None:
+            nonlocal writer_retained_on_gpu
+            if not writer_retained_on_gpu and not clear_always:
+                return
+            if callable(extra_clear_ws):
+                extra_clear_ws()
+            if extra_stage_model is not None and self.device.type == "cuda":
+                to_fn = getattr(extra_stage_model, "to", None)
+                if callable(to_fn):
+                    to_fn(torch.device("cpu"))
+            _clear_cuda_cache(self.device)
+            writer_retained_on_gpu = False
         iso_fn = (
             (
                 iso_score.score_raw_bags_candidates
@@ -1779,6 +1850,8 @@ class OnlineC3Engine:
         ) -> tuple[list[str], int]:
             added = 0
             min_grp = max(4, min(28, self.max_iso_cands // 3))
+            pre_entries: list[tuple[str, list, list[int], np.ndarray, np.ndarray, np.ndarray, list[str], list[str], list[float | None], np.ndarray, set[str]]] = []
+            all_keep_smis: list[str] = []
             for m in c_mids:
                 g_list = g_raw[m]
                 if not g_list:
@@ -1804,7 +1877,15 @@ class OnlineC3Engine:
                 keep_smis = [g_list[j][1] for j in keep_idx]
                 wlp_keep = [g_list[j][4] for j in keep_idx]
                 wc_keep = np.array([g_list[j][5] for j in keep_idx], dtype=np.float64)
+                all_keep_smis.extend(keep_smis)
+                pre_entries.append((m, g_list, keep_idx, ga, gp, s1_arr, routes, keep_smis, wlp_keep, wc_keep, db_keys))
 
+            if callable(prior_batch_fn) and all_keep_smis:
+                prior_batch_fn(all_keep_smis, workers=self.workers)
+
+            ranked_entries: list[tuple[str, list, list[int], np.ndarray, np.ndarray, np.ndarray, list[str], list[float | None], np.ndarray, np.ndarray, set[str], np.ndarray]] = []
+            all_sel_smis: list[str] = []
+            for m, g_list, keep_idx, ga, gp, s1_arr, routes, keep_smis, wlp_keep, wc_keep, db_keys in pre_entries:
                 q_np_est = c3_prior.estimate_query_np(list(top_smis_map.get(m, ()))[:8])
                 pr_all, _, hyg_all = c3_prior.score_chemical_prior(keep_smis, query_np_est=q_np_est)
                 hyg_arr = hyg_all.astype(np.float64)
@@ -1832,6 +1913,15 @@ class OnlineC3Engine:
                     min_per_group=min_grp,
                     group_scores={"pms3": pms_rank, "c3_writer": writer_rank},
                 )
+                for loc_j in ord_local.tolist():
+                    all_sel_smis.append(g_list[keep_idx[loc_j]][1])
+                ranked_entries.append(
+                    (m, g_list, keep_idx, ga, gp, s1_arr, routes, wlp_keep, wc_keep, pr_all, db_keys, ord_local)
+                )
+
+            sel_mk_cache = _resolve_canon_metric_keys(all_sel_smis, workers=self.workers)
+
+            for m, g_list, keep_idx, ga, gp, s1_arr, routes, wlp_keep, wc_keep, pr_all, db_keys, ord_local in ranked_entries:
                 seen_ck: set[str] = set()
                 k_sel: list[str] = []
                 s_sel: list[str] = []
@@ -1845,7 +1935,7 @@ class OnlineC3Engine:
                 for loc_j in ord_local.tolist():
                     orig_j = keep_idx[loc_j]
                     smi_j = g_list[orig_j][1]
-                    ck = _canon_metric_key(smi_j) or g_list[orig_j][0]
+                    ck = sel_mk_cache.get(smi_j) or _canon_metric_key(smi_j) or g_list[orig_j][0]
                     if not ck or ck in db_keys or ck in seen_ck:
                         continue
                     seen_ck.add(ck)
@@ -1885,8 +1975,10 @@ class OnlineC3Engine:
                     break
                 chunk_mids = gated_mids[start : start + self.batch_size]
                 n_ch = len(chunk_mids)
+                has_more_chunks = (start + self.batch_size) < len(gated_mids)
 
                 u_chunk: dict[str, torch.Tensor] | None = None
+                u_chunk_ens: list[dict[str, torch.Tensor]] | None = None
                 bq_np: np.ndarray | None = None
                 bq_full_np: np.ndarray | None = None
                 fp_probs_np: np.ndarray | None = None
@@ -1902,173 +1994,201 @@ class OnlineC3Engine:
                     scans_rows = [bag_scans_by_mid[m] for m in chunk_mids if m in bag_scans_by_mid]
                     bag_mids = [m for m in chunk_mids if m in bag_scans_by_mid]
                     if len(bag_models) == 1:
-                        with _staged_model(bag_model, self.device, stage_gpu):
-                            formula_u_all: torch.Tensor | None = None
-                            formula_mod = None
-                            formula_w = 0.0
-                            if bag_mids:
-                                scans_arr = np.stack(scans_rows, axis=0).astype(np.int32, copy=False)
-                                bag_mass_arr = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in bag_mids], dtype=np.float64)
-                                dummy_mem = bag_smi_score.InMemoryMolecules.from_smiles(["CCO"], workers=1, need_graphs=False)
-                                eng = bag_serve.ServeEngine(
-                                    bag_model,
-                                    dummy_mem,
-                                    bag_spectra,
-                                    self.device,
-                                    eval_units=min(64, max(len(bag_mids), 1)),
-                                    eval_rows=min(64, max(len(bag_mids), 4)),
-                                )
-                                try:
-                                    u_chunk = eng.encode_units(scans_arr, bag_mass_arr)
-                                finally:
-                                    eng.pool.shutdown(wait=True)
-                                bq_t = u_chunk.get("bit_query", u_chunk.get("bits"))
-                                if bq_t is not None:
-                                    bq_full_np = bq_t.float().cpu().numpy().astype(np.float32, copy=False)
-                                    if bq_t.shape[-1] >= 2048:
-                                        bq_np = bq_full_np[:, :2048]
-                                fp_logits_t = u_chunk.get("bits", bq_t)
-                                if fp_logits_t is not None:
-                                    fp_probs_np = torch.sigmoid(fp_logits_t.float()).cpu().numpy().astype(np.float32, copy=False)
-                                bs_fn = getattr(bag_model, "bit_scale", None)
-                                if bq_t is not None and hasattr(bag_model, "log_bit_scale") and callable(bs_fn):
-                                    bit_scale_val = float(bs_fn().float().item())
-                                if getattr(getattr(bag_model, "cfg", None), "formula", False):
-                                    formula_u_all = u_chunk.get("formula")
-                                    if formula_u_all is not None:
-                                        formula_u_np_all = formula_u_all.float().cpu().numpy()
-                                    formula_mod = getattr(bag_model, "formula", None)
-                                    formula_w = float(bag_model.formula_w().float().item())
-                                valid_bag_idx = {m: j for j, m in enumerate(bag_mids)}
-                            eff_mass_model = (
-                                bag_model
-                                if (
-                                    getattr(getattr(bag_model, "cfg", None), "formula", False)
-                                    and hasattr(bag_model, "mass_weight")
-                                )
-                                else None
-                            )
-                            for m in chunk_mids:
-                                qm = float(q_mass_by_mid.get(m, float("nan")))
-                                guided_smis = list(top_smis_map.get(m, ()))[:16]
-                                bi = valid_bag_idx.get(m)
-                                f_u = formula_u_all[bi] if (formula_u_all is not None and bi is not None) else None
-                                top_f_by_mid[m] = _select_candidate_formulas(
-                                    qm,
-                                    f_u,
-                                    formula_mod,
-                                    formula_w,
-                                    self._group_mass_sorted,
-                                    self._group_mass_ord,
-                                    self._group_formula,
-                                    guided_smis,
-                                    self.device,
-                                    top_k=6,
-                                    mass_model=eff_mass_model,
-                                    group_size=self._group_size,
-                                    q_scans=q_scans_by_mid.get(m, []),
-                                )
-                            if u_chunk is not None and stage_gpu:
-                                u_chunk = {
-                                    k: (v.cpu() if torch.is_tensor(v) else v) for k, v in u_chunk.items()
-                                }
-                            formula_u_all = None
-                        _clear_cuda_cache(self.device)
-                    else:
-                        bq_full_list: list[np.ndarray] = []
-                        bq_m2_list: list[np.ndarray] = []
-                        fp_bits_list: list[np.ndarray] = []
-                        fp_fallback_list: list[np.ndarray] = []
-                        bit_scales: list[float] = []
-                        formula_heads: list[tuple[torch.Tensor, object, float]] = []
-                        mass_head_models: list[object] = []
-                        if bag_mids:
-                            scans_arr = np.stack(scans_rows, axis=0).astype(np.int32, copy=False)
-                            bag_mass_arr = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in bag_mids], dtype=np.float64)
-                            dummy_mem = bag_smi_score.InMemoryMolecules.from_smiles(["CCO"], workers=1, need_graphs=False)
-                            valid_bag_idx = {m: j for j, m in enumerate(bag_mids)}
-                            for bm in bag_models:
-                                with _staged_model(bm, self.device, stage_gpu):
-                                    eng = bag_serve.ServeEngine(
-                                        bm,
-                                        dummy_mem,
-                                        bag_spectra,
-                                        self.device,
-                                        eval_units=min(64, max(len(bag_mids), 1)),
-                                        eval_rows=min(64, max(len(bag_mids), 4)),
+                        for _attempt in range(2):
+                            try:
+                                with _staged_model(bag_model, self.device, stage_gpu):
+                                    formula_u_all: torch.Tensor | None = None
+                                    formula_mod = None
+                                    formula_w = 0.0
+                                    if bag_mids:
+                                        scans_arr = np.stack(scans_rows, axis=0).astype(np.int32, copy=False)
+                                        bag_mass_arr = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in bag_mids], dtype=np.float64)
+                                        dummy_mem = bag_smi_score.InMemoryMolecules.from_smiles(["CCO"], workers=1, need_graphs=False)
+                                        eng = bag_serve.ServeEngine(
+                                            bag_model,
+                                            dummy_mem,
+                                            bag_spectra,
+                                            self.device,
+                                            eval_units=min(64, max(len(bag_mids), 1)),
+                                            eval_rows=min(64, max(len(bag_mids), 4)),
+                                        )
+                                        try:
+                                            u_chunk = eng.encode_units(scans_arr, bag_mass_arr)
+                                        finally:
+                                            eng.pool.shutdown(wait=True)
+                                        bq_t = u_chunk.get("bit_query", u_chunk.get("bits"))
+                                        if bq_t is not None:
+                                            bq_full_np = bq_t.float().cpu().numpy().astype(np.float32, copy=False)
+                                            if bq_t.shape[-1] >= 2048:
+                                                bq_np = bq_full_np[:, :2048]
+                                        fp_logits_t = u_chunk.get("bits", bq_t)
+                                        if fp_logits_t is not None:
+                                            fp_probs_np = torch.sigmoid(fp_logits_t.float()).cpu().numpy().astype(np.float32, copy=False)
+                                        bs_fn = getattr(bag_model, "bit_scale", None)
+                                        if bq_t is not None and hasattr(bag_model, "log_bit_scale") and callable(bs_fn):
+                                            bit_scale_val = float(bs_fn().float().item())
+                                        if getattr(getattr(bag_model, "cfg", None), "formula", False):
+                                            formula_u_all = u_chunk.get("formula")
+                                            if formula_u_all is not None:
+                                                formula_u_np_all = formula_u_all.float().cpu().numpy()
+                                            formula_mod = getattr(bag_model, "formula", None)
+                                            formula_w = float(bag_model.formula_w().float().item())
+                                        valid_bag_idx = {m: j for j, m in enumerate(bag_mids)}
+                                    eff_mass_model = (
+                                        bag_model
+                                        if (
+                                            getattr(getattr(bag_model, "cfg", None), "formula", False)
+                                            and hasattr(bag_model, "mass_weight")
+                                        )
+                                        else None
                                     )
-                                    try:
-                                        u_m = eng.encode_units(scans_arr, bag_mass_arr)
-                                    finally:
-                                        eng.pool.shutdown(wait=True)
-                                    bq_t = u_m.get("bit_query", u_m.get("bits"))
-                                    if bq_t is not None:
-                                        bq_m = bq_t.float().cpu().numpy().astype(np.float32, copy=False)
-                                        bq_full_list.append(bq_m)
-                                        if bq_m.shape[-1] >= 2048:
-                                            bq_m2_list.append(bq_m[:, :2048])
-                                        bs_fn = getattr(bm, "bit_scale", None)
-                                        if hasattr(bm, "log_bit_scale") and callable(bs_fn):
-                                            bit_scales.append(float(bs_fn().float().item()))
-                                    bits_t = u_m.get("bits")
-                                    if bits_t is not None:
-                                        fp_bits_list.append(
-                                            torch.sigmoid(bits_t.float()).cpu().numpy().astype(np.float32, copy=False)
+                                    for m in chunk_mids:
+                                        qm = float(q_mass_by_mid.get(m, float("nan")))
+                                        guided_smis = list(top_smis_map.get(m, ()))[:16]
+                                        bi = valid_bag_idx.get(m)
+                                        f_u = formula_u_all[bi] if (formula_u_all is not None and bi is not None) else None
+                                        top_f_by_mid[m] = _select_candidate_formulas(
+                                            qm,
+                                            f_u,
+                                            formula_mod,
+                                            formula_w,
+                                            self._group_mass_sorted,
+                                            self._group_mass_ord,
+                                            self._group_formula,
+                                            guided_smis,
+                                            self.device,
+                                            top_k=6,
+                                            mass_model=eff_mass_model,
+                                            group_size=self._group_size,
+                                            q_scans=q_scans_by_mid.get(m, []),
                                         )
-                                    elif bq_t is not None:
-                                        fp_fallback_list.append(
-                                            torch.sigmoid(bq_t.float()).cpu().numpy().astype(np.float32, copy=False)
-                                        )
-                                    if getattr(getattr(bm, "cfg", None), "formula", False):
-                                        fu_t = u_m.get("formula")
-                                        fmod_m = getattr(bm, "formula", None)
-                                        fw_m = float(bm.formula_w().float().item())
-                                        if fu_t is not None and fmod_m is not None:
-                                            formula_heads.append((fu_t.float().cpu(), fmod_m, fw_m))
-                                        if hasattr(bm, "mass_weight"):
-                                            mass_head_models.append(bm)
-                                    bq_t = bits_t = fu_t = u_m = None
+                                    if u_chunk is not None and stage_gpu:
+                                        u_chunk = {
+                                            k: (v.cpu() if torch.is_tensor(v) else v) for k, v in u_chunk.items()
+                                        }
+                                    formula_u_all = None
                                 _clear_cuda_cache(self.device)
-                            if bq_full_list:
-                                bq_full_np = _average_l2_normalized(bq_full_list)
-                            if bq_m2_list:
-                                bq_np = _average_l2_normalized(bq_m2_list)
-                            fp_src = fp_bits_list if fp_bits_list else fp_fallback_list
-                            if fp_src:
-                                fp_probs_np = _average_prob_arrays(fp_src)
-                            if bit_scales:
-                                bit_scale_val = float(np.mean(bit_scales))
-                            if formula_heads:
-                                f0_shape = formula_heads[0][0].shape
-                                same_f = [fu.numpy() for fu, _, _ in formula_heads if fu.shape == f0_shape]
-                                formula_u_np_all = np.mean(same_f, axis=0).astype(np.float32, copy=False)
-                        for m in chunk_mids:
-                            qm = float(q_mass_by_mid.get(m, float("nan")))
-                            guided_smis = list(top_smis_map.get(m, ()))[:16]
-                            bi = valid_bag_idx.get(m)
-                            m_f_scorers = (
-                                [(fu_m[bi], fmod_m, fw_m) for fu_m, fmod_m, fw_m in formula_heads]
-                                if (bi is not None and formula_heads)
-                                else None
-                            )
-                            top_f_by_mid[m] = _select_candidate_formulas(
-                                qm,
-                                None,
-                                None,
-                                0.0,
-                                self._group_mass_sorted,
-                                self._group_mass_ord,
-                                self._group_formula,
-                                guided_smis,
-                                self.device,
-                                top_k=6,
-                                formula_scorers=m_f_scorers,
-                                mass_models=mass_head_models or None,
-                                group_size=self._group_size,
-                                q_scans=q_scans_by_mid.get(m, []),
-                            )
-                        formula_heads = []
-                        _clear_cuda_cache(self.device)
+                                break
+                            except RuntimeError as exc:
+                                if _attempt == 0 and writer_retained_on_gpu and _is_cuda_oom(exc):
+                                    allow_retain_writer_ws = False
+                                    _release_retained_writer()
+                                    continue
+                                raise
+                    else:
+                        for _attempt in range(2):
+                            try:
+                                bq_full_list: list[np.ndarray] = []
+                                bq_m2_list: list[np.ndarray] = []
+                                fp_bits_list: list[np.ndarray] = []
+                                fp_fallback_list: list[np.ndarray] = []
+                                bit_scales: list[float] = []
+                                formula_heads: list[tuple[torch.Tensor, object, float]] = []
+                                mass_head_models: list[object] = []
+                                ens_u_acc: list[dict[str, torch.Tensor]] = []
+                                if bag_mids:
+                                    scans_arr = np.stack(scans_rows, axis=0).astype(np.int32, copy=False)
+                                    bag_mass_arr = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in bag_mids], dtype=np.float64)
+                                    dummy_mem = bag_smi_score.InMemoryMolecules.from_smiles(["CCO"], workers=1, need_graphs=False)
+                                    valid_bag_idx = {m: j for j, m in enumerate(bag_mids)}
+                                    for bm in bag_models:
+                                        with _staged_model(bm, self.device, stage_gpu):
+                                            eng = bag_serve.ServeEngine(
+                                                bm,
+                                                dummy_mem,
+                                                bag_spectra,
+                                                self.device,
+                                                eval_units=min(64, max(len(bag_mids), 1)),
+                                                eval_rows=min(64, max(len(bag_mids), 4)),
+                                            )
+                                            try:
+                                                u_m = eng.encode_units(scans_arr, bag_mass_arr)
+                                            finally:
+                                                eng.pool.shutdown(wait=True)
+                                            bq_t = u_m.get("bit_query", u_m.get("bits"))
+                                            if bq_t is not None:
+                                                bq_m = bq_t.float().cpu().numpy().astype(np.float32, copy=False)
+                                                bq_full_list.append(bq_m)
+                                                if bq_m.shape[-1] >= 2048:
+                                                    bq_m2_list.append(bq_m[:, :2048])
+                                                bs_fn = getattr(bm, "bit_scale", None)
+                                                if hasattr(bm, "log_bit_scale") and callable(bs_fn):
+                                                    bit_scales.append(float(bs_fn().float().item()))
+                                            bits_t = u_m.get("bits")
+                                            if bits_t is not None:
+                                                fp_bits_list.append(
+                                                    torch.sigmoid(bits_t.float()).cpu().numpy().astype(np.float32, copy=False)
+                                                )
+                                            elif bq_t is not None:
+                                                fp_fallback_list.append(
+                                                    torch.sigmoid(bq_t.float()).cpu().numpy().astype(np.float32, copy=False)
+                                                )
+                                            if getattr(getattr(bm, "cfg", None), "formula", False):
+                                                fu_t = u_m.get("formula")
+                                                fmod_m = getattr(bm, "formula", None)
+                                                fw_m = float(bm.formula_w().float().item())
+                                                if fu_t is not None and fmod_m is not None:
+                                                    formula_heads.append((fu_t.float().cpu(), fmod_m, fw_m))
+                                                if hasattr(bm, "mass_weight"):
+                                                    mass_head_models.append(bm)
+                                            if bag_ens_has_u_pre:
+                                                ens_u_acc.append(
+                                                    {
+                                                        k: (v.detach().cpu() if torch.is_tensor(v) else v)
+                                                        for k, v in u_m.items()
+                                                    }
+                                                )
+                                            bq_t = bits_t = fu_t = u_m = None
+                                        _clear_cuda_cache(self.device)
+                                    if bq_full_list:
+                                        bq_full_np = _average_l2_normalized(bq_full_list)
+                                    if bq_m2_list:
+                                        bq_np = _average_l2_normalized(bq_m2_list)
+                                    fp_src = fp_bits_list if fp_bits_list else fp_fallback_list
+                                    if fp_src:
+                                        fp_probs_np = _average_prob_arrays(fp_src)
+                                    if bit_scales:
+                                        bit_scale_val = float(np.mean(bit_scales))
+                                    if formula_heads:
+                                        f0_shape = formula_heads[0][0].shape
+                                        same_f = [fu.numpy() for fu, _, _ in formula_heads if fu.shape == f0_shape]
+                                        formula_u_np_all = np.mean(same_f, axis=0).astype(np.float32, copy=False)
+                                    if bag_ens_has_u_pre and len(ens_u_acc) == len(bag_models):
+                                        u_chunk_ens = ens_u_acc
+                                for m in chunk_mids:
+                                    qm = float(q_mass_by_mid.get(m, float("nan")))
+                                    guided_smis = list(top_smis_map.get(m, ()))[:16]
+                                    bi = valid_bag_idx.get(m)
+                                    m_f_scorers = (
+                                        [(fu_m[bi], fmod_m, fw_m) for fu_m, fmod_m, fw_m in formula_heads]
+                                        if (bi is not None and formula_heads)
+                                        else None
+                                    )
+                                    top_f_by_mid[m] = _select_candidate_formulas(
+                                        qm,
+                                        None,
+                                        None,
+                                        0.0,
+                                        self._group_mass_sorted,
+                                        self._group_mass_ord,
+                                        self._group_formula,
+                                        guided_smis,
+                                        self.device,
+                                        top_k=6,
+                                        formula_scorers=m_f_scorers,
+                                        mass_models=mass_head_models or None,
+                                        group_size=self._group_size,
+                                        q_scans=q_scans_by_mid.get(m, []),
+                                    )
+                                formula_heads = []
+                                _clear_cuda_cache(self.device)
+                                break
+                            except RuntimeError as exc:
+                                if _attempt == 0 and writer_retained_on_gpu and _is_cuda_oom(exc):
+                                    allow_retain_writer_ws = False
+                                    _release_retained_writer()
+                                    continue
+                                raise
                 else:
                     for m in chunk_mids:
                         qm = float(q_mass_by_mid.get(m, float("nan")))
@@ -2115,190 +2235,416 @@ class OnlineC3Engine:
                                 pms3_cores_by_mid[m] = [(smi_c, pr, pf, sim_c) for _rk, smi_c, pr, pf, sim_c in lst]
 
                 gen_raw_by_mid: dict[str, list[tuple[str, str, str, float, float | None, int]]] = {}
-                extra_stage_model = (
-                    self.extra_candidates_model
-                    if (eff_extra_fn is not None and extra_candidates_fn is None)
-                    else None
-                )
-                with _staged_model(extra_stage_model, self.device, stage_gpu):
-                    try:
-                        for m in chunk_mids:
-                            qm = float(q_mass_by_mid.get(m, float("nan")))
-                            q_scans = q_scans_by_mid.get(m, [])
-                            guided_smis = list(top_smis_map.get(m, ()))[:16]
-                            rlist = an_map.get(m, [])
-                            excl_m = excl_by_mid[m]
-                            bi = valid_bag_idx.get(m)
-                            q_m2 = bq_np[bi] if (bq_np is not None and bi is not None) else None
-                            q_fp_probs = fp_probs_np[bi] if (fp_probs_np is not None and bi is not None) else None
-                            f_u_np = formula_u_np_all[bi] if (formula_u_np_all is not None and bi is not None) else None
+                prep_by_mid: dict[str, dict[str, object]] = {}
+                raw_coco_by_mid: dict[str, list[tuple[str, str, analog_edits.Edit]]] = {}
+                all_coco_smis: list[str] = []
 
-                            t_fvecs_arr, t_flls_arr = top_f_by_mid[m]
-                            top_fvecs = [t_fvecs_arr[j] for j in range(len(t_fvecs_arr))]
-                            top_formulas = [c3_guided.formula_vec_to_hill(fv) for fv in top_fvecs]
+                for m in chunk_mids:
+                    qm = float(q_mass_by_mid.get(m, float("nan")))
+                    q_scans = q_scans_by_mid.get(m, [])
+                    guided_smis = list(top_smis_map.get(m, ()))[:16]
+                    rlist = an_map.get(m, [])
+                    excl_m = excl_by_mid[m]
+                    bi = valid_bag_idx.get(m)
+                    q_m2 = bq_np[bi] if (bq_np is not None and bi is not None) else None
+                    q_fp_probs = fp_probs_np[bi] if (fp_probs_np is not None and bi is not None) else None
+                    f_u_np = formula_u_np_all[bi] if (formula_u_np_all is not None and bi is not None) else None
 
-                            spec_seeds: list[tuple[str, str, float, float]] = []
-                            for nb in rlist:
-                                sim_j = float(nb.get("sim_joint", 0.0))
-                                if sim_j < 0.12:
-                                    continue
-                                rk = str(nb.get("ref_key") or "")
-                                rs = str(nb.get("ref_smiles") or self._ref_smiles.get(rk, ""))
-                                if not rs:
-                                    continue
-                                ref_nm = float(nb.get("ref_nm", float("nan")))
-                                if not np.isfinite(ref_nm) and np.isfinite(qm):
-                                    ref_nm = qm - float(nb.get("delta_mass", 0.0))
-                                if np.isfinite(ref_nm):
-                                    spec_seeds.append((rk, rs, ref_nm, sim_j))
+                    t_fvecs_arr, t_flls_arr = top_f_by_mid[m]
+                    top_fvecs = [t_fvecs_arr[j] for j in range(len(t_fvecs_arr))]
+                    top_formulas = [c3_guided.formula_vec_to_hill(fv) for fv in top_fvecs]
 
-                            pc_seeds: list[tuple[str, str, analog_edits.Edit]] = []
-                            pc_seeds2: list[tuple[str, str, str, str]] = []
-                            pc_scafs: list[str] = []
-                            pc_cores: list[tuple[str, str, str, float]] = []
-                            coco_seeds: list[tuple[str, str, analog_edits.Edit]] = []
+                    spec_seeds: list[tuple[str, str, float, float]] = []
+                    for nb in rlist:
+                        sim_j = float(nb.get("sim_joint", 0.0))
+                        if sim_j < 0.12:
+                            continue
+                        rk = str(nb.get("ref_key") or "")
+                        rs = str(nb.get("ref_smiles") or self._ref_smiles.get(rk, ""))
+                        if not rs:
+                            continue
+                        ref_nm = float(nb.get("ref_nm", float("nan")))
+                        if not np.isfinite(ref_nm) and np.isfinite(qm):
+                            ref_nm = qm - float(nb.get("delta_mass", 0.0))
+                        if np.isfinite(ref_nm):
+                            spec_seeds.append((rk, rs, ref_nm, sim_j))
 
-                            g_m2_u64 = _pack_m2_u64(guided_smis[:12]) if guided_smis else None
-                            a_smis = [s[1] for s in spec_seeds[:12]]
-                            a_m2_u64 = _pack_m2_u64(a_smis) if a_smis else None
-                            a_w = (
-                                np.power(np.clip(np.array([s[3] for s in spec_seeds[:12]], dtype=np.float32), 0.0, 1.0), 2.0)
+                    pc_seeds: list[tuple[str, str, analog_edits.Edit]] = []
+                    pc_seeds2: list[tuple[str, str, str, str]] = []
+                    pc_scafs: list[str] = []
+                    pc_cores: list[tuple[str, str, str, float]] = []
+
+                    g_m2_u64 = _pack_m2_u64(guided_smis[:12]) if guided_smis else None
+                    a_smis = [s[1] for s in spec_seeds[:12]]
+                    a_m2_u64 = _pack_m2_u64(a_smis) if a_smis else None
+                    a_w = (
+                        np.power(np.clip(np.array([s[3] for s in spec_seeds[:12]], dtype=np.float32), 0.0, 1.0), 2.0)
+                        if a_smis
+                        else None
+                    )
+
+                    if self.pubchem_index is not None and len(t_fvecs_arr) > 0:
+                        p1_hits = self.pubchem_index.select_parents(
+                            t_fvecs_arr,
+                            t_flls_arr,
+                            q_m2=q_m2,
+                            guided_m2_u64=g_m2_u64,
+                            analog_m2_u64=a_m2_u64,
+                            analog_w=a_w,
+                            exclude_ik14s=excl_m,
+                            top_k=48,
+                            large_group_limit=self.pubchem_large_group_limit,
+                        )
+                        for h in p1_hits:
+                            e_obj = self._edit_by_name.get(str(h["edit_name"]))
+                            if e_obj is not None and h["smiles"]:
+                                pc_seeds.append((str(h["smiles"]), str(h["ik14"]), e_obj))
+
+                        if self.use_pubchem_2edit:
+                            p2_hits = self.pubchem_index.select_parents_2edit(
+                                t_fvecs_arr[:3],
+                                t_flls_arr[:3],
+                                q_m2=q_m2,
+                                guided_m2_u64=g_m2_u64,
+                                analog_m2_u64=a_m2_u64,
+                                analog_w=a_w,
+                                exclude_ik14s=excl_m,
+                                top_k=16,
+                                large_group_limit=min(self.pubchem_large_group_limit, 2_000),
+                            )
+                            for h in p2_hits:
+                                if h["smiles"]:
+                                    pc_seeds2.append((str(h["smiles"]), str(h["ik14"]), str(h["edit1"]), str(h["edit2"])))
+
+                        sc_hits = self.pubchem_index.select_same_formula_scaffolds(
+                            t_fvecs_arr[:4],
+                            t_flls_arr[:4],
+                            q_m2=q_m2,
+                            guided_m2_u64=g_m2_u64,
+                            analog_m2_u64=a_m2_u64,
+                            analog_w=a_w,
+                            exclude_ik14s=excl_m,
+                            top_k=12,
+                            large_group_limit=self.pubchem_large_group_limit,
+                        )
+                        pc_scafs = [str(h["smiles"]) for h in sc_hits if h["smiles"]]
+
+                        if self._pc_partner_specs:
+                            cr_hits = self.pubchem_index.select_retrosynthetic_cores(
+                                t_fvecs_arr[:4],
+                                t_flls_arr[:4],
+                                self._pc_partner_specs,
+                                q_m2=q_m2,
+                                guided_m2_u64=g_m2_u64,
+                                analog_m2_u64=a_m2_u64,
+                                analog_w=a_w,
+                                exclude_ik14s=excl_m,
+                                top_k=24,
+                                large_group_limit=self.pubchem_large_group_limit,
+                            )
+                            pc_cores = [
+                                (str(h["smiles"]), str(h["partner_role"]), str(h["partner_formula"]), 0.0)
+                                for h in cr_hits
+                                if h["smiles"]
+                            ]
+
+                    raw_coco_m: list[tuple[str, str, analog_edits.Edit]] = []
+                    if self.coco_index is not None and bq_full_np is not None and bi is not None and np.isfinite(qm):
+                        coco_bits = int(self.coco_index.words.shape[1]) * 64
+                        if bq_full_np.shape[-1] >= coco_bits:
+                            g_m2_u8 = g_m2_u64.view(np.uint8) if g_m2_u64 is not None else None
+                            a_m2_u8 = a_m2_u64.view(np.uint8) if a_m2_u64 is not None else None
+                            a_sim = (
+                                np.array([s[3] for s in spec_seeds[:12]], dtype=np.float32)
                                 if a_smis
                                 else None
                             )
+                            coco_q = F.normalize(
+                                torch.from_numpy(bq_full_np[bi, :coco_bits]).float(), dim=-1
+                            )
+                            c_hits = self.coco_index.select_guided_parents(
+                                qm,
+                                coco_q,
+                                bit_scale_val,
+                                None,
+                                None,
+                                0.0,
+                                guided_m2=g_m2_u8,
+                                analog_m2=a_m2_u8,
+                                analog_sim=a_sim,
+                                exclude_ik14s=excl_m,
+                                top_k=24,
+                                device=self.device,
+                            )
+                            for c_smi, c_ik, c_edit, _, _, _ in c_hits:
+                                if not c_smi or c_ik in excl_m:
+                                    continue
+                                raw_coco_m.append((c_smi, c_ik, c_edit))
+                                all_coco_smis.append(c_smi)
+                    raw_coco_by_mid[m] = raw_coco_m
 
-                            if self.pubchem_index is not None and len(t_fvecs_arr) > 0:
-                                p1_hits = self.pubchem_index.select_parents(
-                                    t_fvecs_arr,
-                                    t_flls_arr,
-                                    q_m2=q_m2,
-                                    guided_m2_u64=g_m2_u64,
-                                    analog_m2_u64=a_m2_u64,
-                                    analog_w=a_w,
-                                    exclude_ik14s=excl_m,
-                                    top_k=48,
-                                    large_group_limit=self.pubchem_large_group_limit,
-                                )
-                                for h in p1_hits:
-                                    e_obj = self._edit_by_name.get(str(h["edit_name"]))
-                                    if e_obj is not None and h["smiles"]:
-                                        pc_seeds.append((str(h["smiles"]), str(h["ik14"]), e_obj))
+                    db_keys = cat_keys_map.get(m, set())
+                    extra_excl_m = (excl_m | db_keys) if db_keys else excl_m
+                    prep_by_mid[m] = {
+                        "qm": qm,
+                        "q_scans": q_scans,
+                        "guided_smis": guided_smis,
+                        "rlist": rlist,
+                        "excl_m": excl_m,
+                        "q_m2": q_m2,
+                        "q_fp_probs": q_fp_probs,
+                        "f_u_np": f_u_np,
+                        "top_fvecs": top_fvecs,
+                        "top_formulas": top_formulas,
+                        "spec_seeds": spec_seeds,
+                        "pc_seeds": pc_seeds,
+                        "pc_seeds2": pc_seeds2,
+                        "pc_scafs": pc_scafs,
+                        "pc_cores": pc_cores,
+                        "db_keys": db_keys,
+                        "extra_excl_m": extra_excl_m,
+                    }
 
-                                if self.use_pubchem_2edit:
-                                    p2_hits = self.pubchem_index.select_parents_2edit(
-                                        t_fvecs_arr[:3],
-                                        t_flls_arr[:3],
-                                        q_m2=q_m2,
-                                        guided_m2_u64=g_m2_u64,
-                                        analog_m2_u64=a_m2_u64,
-                                        analog_w=a_w,
-                                        exclude_ik14s=excl_m,
-                                        top_k=16,
-                                        large_group_limit=min(self.pubchem_large_group_limit, 2_000),
-                                    )
-                                    for h in p2_hits:
-                                        if h["smiles"]:
-                                            pc_seeds2.append((str(h["smiles"]), str(h["ik14"]), str(h["edit1"]), str(h["edit2"])))
+                coco_mk_cache = (
+                    _resolve_canon_metric_keys(all_coco_smis, workers=self.workers)
+                    if all_coco_smis
+                    else _CANON_MK_CACHE
+                )
+                coco_seeds_by_mid: dict[str, list[tuple[str, str, analog_edits.Edit]]] = {}
+                for m in chunk_mids:
+                    excl_m = prep_by_mid[m]["excl_m"]
+                    c_out: list[tuple[str, str, analog_edits.Edit]] = []
+                    for c_smi, c_ik, c_edit in raw_coco_by_mid[m]:
+                        c_mk = coco_mk_cache.get(c_smi) or _canon_metric_key(c_smi)
+                        if c_mk and c_mk in excl_m:
+                            continue
+                        c_out.append((c_smi, c_ik, c_edit))
+                    coco_seeds_by_mid[m] = c_out
 
-                                sc_hits = self.pubchem_index.select_same_formula_scaffolds(
-                                    t_fvecs_arr[:4],
-                                    t_flls_arr[:4],
-                                    q_m2=q_m2,
-                                    guided_m2_u64=g_m2_u64,
-                                    analog_m2_u64=a_m2_u64,
-                                    analog_w=a_w,
-                                    exclude_ik14s=excl_m,
-                                    top_k=12,
-                                    large_group_limit=self.pubchem_large_group_limit,
-                                )
-                                pc_scafs = [str(h["smiles"]) for h in sc_hits if h["smiles"]]
+                retain_candidate = (
+                    stage_gpu
+                    and has_more_chunks
+                    and allow_retain_writer_ws
+                    and self.device.type == "cuda"
+                )
+                if extra_batch_runner is not None:
+                    bag_ctxs: list[dict] = []
+                    seeds_ctxs: list[dict] = []
+                    for m in chunk_mids:
+                        pm = prep_by_mid[m]
+                        bag_ctxs.append(
+                            {
+                                "molecule_id": m,
+                                "query_mass": pm["qm"],
+                                "scans": pm["q_scans"],
+                                "top_formulas": pm["top_formulas"],
+                                "top_formula_vecs": pm["top_fvecs"],
+                                "cat_top_smiles": pm["guided_smis"],
+                                "bit_query": pm["q_m2"],
+                                "query_fp_probs": pm["q_fp_probs"],
+                                "formula_u": pm["f_u_np"],
+                            }
+                        )
+                        seeds_ctxs.append(
+                            {
+                                "spec_seeds": pm["spec_seeds"],
+                                "pms3_cores": pms3_cores_by_mid.get(m, []),
+                                "pc_seeds": pm["pc_seeds"],
+                                "pc_seeds2": pm["pc_seeds2"],
+                                "pc_scafs": pm["pc_scafs"],
+                                "pc_cores": pm["pc_cores"],
+                                "analog_neighbors": pm["rlist"],
+                                "exclude_keys": pm["extra_excl_m"],
+                            }
+                        )
 
-                                if self._pc_partner_specs:
-                                    cr_hits = self.pubchem_index.select_retrosynthetic_cores(
-                                        t_fvecs_arr[:4],
-                                        t_flls_arr[:4],
-                                        self._pc_partner_specs,
-                                        q_m2=q_m2,
-                                        guided_m2_u64=g_m2_u64,
-                                        analog_m2_u64=a_m2_u64,
-                                        analog_w=a_w,
-                                        exclude_ik14s=excl_m,
-                                        top_k=24,
-                                        large_group_limit=self.pubchem_large_group_limit,
-                                    )
-                                    pc_cores = [
-                                        (str(h["smiles"]), str(h["partner_role"]), str(h["partner_formula"]), 0.0)
-                                        for h in cr_hits
-                                        if h["smiles"]
-                                    ]
+                    writer_failed = False
+                    if retain_candidate or writer_retained_on_gpu:
+                        if (
+                            not writer_retained_on_gpu
+                            and stage_gpu
+                            and self.device.type == "cuda"
+                            and extra_stage_model is not None
+                        ):
+                            to_fn = getattr(extra_stage_model, "to", None)
+                            if callable(to_fn):
+                                to_fn(self.device)
+                        with _staged_model(extra_stage_model, self.device, False):
+                            try:
+                                extra_out_list = extra_batch_runner(bag_ctxs, seeds_ctxs)
+                            except Exception:
+                                writer_failed = True
+                                raise
+                            finally:
+                                if (
+                                    not writer_failed
+                                    and retain_candidate
+                                    and _cuda_can_retain_writer_ws(self.device)
+                                ):
+                                    writer_retained_on_gpu = True
+                                else:
+                                    _release_retained_writer(clear_always=stage_gpu)
+                    else:
+                        with _staged_model(extra_stage_model, self.device, stage_gpu):
+                            try:
+                                extra_out_list = extra_batch_runner(bag_ctxs, seeds_ctxs)
+                            finally:
+                                if stage_gpu and callable(extra_clear_ws):
+                                    extra_clear_ws()
+                                    if extra_stage_model is None:
+                                        _clear_cuda_cache(self.device)
 
-                            if self.coco_index is not None and bq_full_np is not None and bi is not None and np.isfinite(qm):
-                                coco_bits = int(self.coco_index.words.shape[1]) * 64
-                                if bq_full_np.shape[-1] >= coco_bits:
-                                    g_m2_u8 = g_m2_u64.view(np.uint8) if g_m2_u64 is not None else None
-                                    a_m2_u8 = a_m2_u64.view(np.uint8) if a_m2_u64 is not None else None
-                                    a_sim = (
-                                        np.array([s[3] for s in spec_seeds[:12]], dtype=np.float32)
-                                        if a_smis
-                                        else None
-                                    )
-                                    coco_q = F.normalize(
-                                        torch.from_numpy(bq_full_np[bi, :coco_bits]).float(), dim=-1
-                                    )
-                                    c_hits = self.coco_index.select_guided_parents(
-                                        qm,
-                                        coco_q,
-                                        bit_scale_val,
-                                        None,
-                                        None,
-                                        0.0,
-                                        guided_m2=g_m2_u8,
-                                        analog_m2=a_m2_u8,
-                                        analog_sim=a_sim,
-                                        exclude_ik14s=excl_m,
-                                        top_k=24,
-                                        device=self.device,
-                                    )
-                                    for c_smi, c_ik, c_edit, _, _, _ in c_hits:
-                                        if not c_smi or c_ik in excl_m:
-                                            continue
-                                        c_mk = _canon_metric_key(c_smi)
-                                        if c_mk and c_mk in excl_m:
-                                            continue
-                                        coco_seeds.append((c_smi, c_ik, c_edit))
+                    pre_wref_by_mid: dict[str, tuple[list[list[tuple[str, str]]], list[tuple[str, str]]]] = {}
+                    all_wref_smis: list[str] = []
+                    for m, raw_extra_m in zip(chunk_mids, extra_out_list, strict=True):
+                        if not raw_extra_m:
+                            continue
+                        norm_items = _normalize_extra_candidates(raw_extra_m)
+                        if not norm_items:
+                            continue
+                        pm = prep_by_mid[m]
+                        sw_refs_m = list(dict.fromkeys(pm["pc_scafs"][:8] + pm["guided_smis"][:6]))
+                        move_g, sw_c = _collect_raw_writer_refinements(
+                            norm_items,
+                            pm["q_m2"],
+                            pm["top_formulas"],
+                            {x[0] for x in norm_items},
+                            sw_refs_m,
+                            max_ref_seeds=12,
+                            max_ref_cands=48,
+                            time_budget_s=0.025,
+                        )
+                        pre_wref_by_mid[m] = (move_g, sw_c)
+                        for grp in move_g:
+                            for gs, _ in grp:
+                                all_wref_smis.append(gs)
+                        for gs, _ in sw_c:
+                            all_wref_smis.append(gs)
+                    if all_wref_smis:
+                        _resolve_canon_metric_keys(all_wref_smis, workers=self.workers)
 
-                            db_keys = cat_keys_map.get(m, set())
-                            extra_excl_m = (excl_m | db_keys) if db_keys else excl_m
+                    self._chunk_pre_wref = pre_wref_by_mid
+                    try:
+                        for m, raw_extra_m in zip(chunk_mids, extra_out_list, strict=True):
+                            pm = prep_by_mid[m]
+                            db_keys = pm["db_keys"]
                             raw_cands = self._expand_single(
                                 m,
-                                qm,
-                                q_scans,
-                                guided_smis,
-                                top_formulas,
-                                top_fvecs,
+                                pm["qm"],
+                                pm["q_scans"],
+                                pm["guided_smis"],
+                                pm["top_formulas"],
+                                pm["top_fvecs"],
                                 pms3_cores_by_mid.get(m, []),
-                                pc_seeds,
-                                pc_seeds2,
-                                pc_scafs,
-                                pc_cores,
-                                spec_seeds,
-                                rlist,
-                                extra_excl_m,
-                                q_m2,
-                                f_u_np,
-                                eff_extra_fn,
-                                query_fp_probs=q_fp_probs,
-                                coco_seeds=coco_seeds,
+                                pm["pc_seeds"],
+                                pm["pc_seeds2"],
+                                pm["pc_scafs"],
+                                pm["pc_cores"],
+                                pm["spec_seeds"],
+                                pm["rlist"],
+                                pm["extra_excl_m"],
+                                pm["q_m2"],
+                                pm["f_u_np"],
+                                (lambda _b, _s, _items=raw_extra_m: _items),
+                                query_fp_probs=pm["q_fp_probs"],
+                                coco_seeds=coco_seeds_by_mid[m],
                                 db_keys=db_keys,
                             )
                             filtered = [x for x in raw_cands if x[0] not in db_keys]
                             gen_raw_by_mid[m] = filtered
                             n_gen_total += len(filtered)
                     finally:
-                        if stage_gpu and callable(extra_clear_ws):
-                            extra_clear_ws()
-                            if extra_stage_model is None:
-                                _clear_cuda_cache(self.device)
+                        self._chunk_pre_wref = None
+                else:
+                    writer_failed = False
+                    if retain_candidate or writer_retained_on_gpu:
+                        if (
+                            not writer_retained_on_gpu
+                            and stage_gpu
+                            and self.device.type == "cuda"
+                            and extra_stage_model is not None
+                        ):
+                            to_fn = getattr(extra_stage_model, "to", None)
+                            if callable(to_fn):
+                                to_fn(self.device)
+                        with _staged_model(extra_stage_model, self.device, False):
+                            try:
+                                for m in chunk_mids:
+                                    pm = prep_by_mid[m]
+                                    db_keys = pm["db_keys"]
+                                    raw_cands = self._expand_single(
+                                        m,
+                                        pm["qm"],
+                                        pm["q_scans"],
+                                        pm["guided_smis"],
+                                        pm["top_formulas"],
+                                        pm["top_fvecs"],
+                                        pms3_cores_by_mid.get(m, []),
+                                        pm["pc_seeds"],
+                                        pm["pc_seeds2"],
+                                        pm["pc_scafs"],
+                                        pm["pc_cores"],
+                                        pm["spec_seeds"],
+                                        pm["rlist"],
+                                        pm["extra_excl_m"],
+                                        pm["q_m2"],
+                                        pm["f_u_np"],
+                                        eff_extra_fn,
+                                        query_fp_probs=pm["q_fp_probs"],
+                                        coco_seeds=coco_seeds_by_mid[m],
+                                        db_keys=db_keys,
+                                    )
+                                    filtered = [x for x in raw_cands if x[0] not in db_keys]
+                                    gen_raw_by_mid[m] = filtered
+                                    n_gen_total += len(filtered)
+                            except Exception:
+                                writer_failed = True
+                                raise
+                            finally:
+                                if (
+                                    not writer_failed
+                                    and retain_candidate
+                                    and _cuda_can_retain_writer_ws(self.device)
+                                ):
+                                    writer_retained_on_gpu = True
+                                else:
+                                    _release_retained_writer(clear_always=stage_gpu)
+                    else:
+                        with _staged_model(extra_stage_model, self.device, stage_gpu):
+                            try:
+                                for m in chunk_mids:
+                                    pm = prep_by_mid[m]
+                                    db_keys = pm["db_keys"]
+                                    raw_cands = self._expand_single(
+                                        m,
+                                        pm["qm"],
+                                        pm["q_scans"],
+                                        pm["guided_smis"],
+                                        pm["top_formulas"],
+                                        pm["top_fvecs"],
+                                        pms3_cores_by_mid.get(m, []),
+                                        pm["pc_seeds"],
+                                        pm["pc_seeds2"],
+                                        pm["pc_scafs"],
+                                        pm["pc_cores"],
+                                        pm["spec_seeds"],
+                                        pm["rlist"],
+                                        pm["extra_excl_m"],
+                                        pm["q_m2"],
+                                        pm["f_u_np"],
+                                        eff_extra_fn,
+                                        query_fp_probs=pm["q_fp_probs"],
+                                        coco_seeds=coco_seeds_by_mid[m],
+                                        db_keys=db_keys,
+                                    )
+                                    filtered = [x for x in raw_cands if x[0] not in db_keys]
+                                    gen_raw_by_mid[m] = filtered
+                                    n_gen_total += len(filtered)
+                            finally:
+                                if stage_gpu and callable(extra_clear_ws):
+                                    extra_clear_ws()
+                                    if extra_stage_model is None:
+                                        _clear_cuda_cache(self.device)
 
                 ga_by_mid = self._score_analog_chunk(chunk_mids, gen_raw_by_mid, an_map, q_mass_by_mid)
 
@@ -2309,80 +2655,106 @@ class OnlineC3Engine:
                 if use_bag and bag_smi_score is not None and scans_arr is not None:
                     pre_mids = [m for m in chunk_mids if gen_raw_by_mid[m] and m in valid_bag_idx]
                     if len(bag_models) == 1:
-                        with _staged_model(bag_model, self.device, stage_gpu):
-                            u_dev = (
-                                {k: (v.to(self.device) if torch.is_tensor(v) else v) for k, v in u_chunk.items()}
-                                if u_chunk is not None
-                                else None
-                            )
-                            if pre_mids and u_dev is not None:
-                                pre_idxs = np.array([valid_bag_idx[m] for m in pre_mids], dtype=np.int64)
-                                pre_s_lists = [[x[1] for x in gen_raw_by_mid[m]] for m in pre_mids]
-                                u_pre = {
-                                    k: v[pre_idxs]
-                                    for k, v in u_dev.items()
-                                    if torch.is_tensor(v) and v.shape[0] == len(valid_bag_idx)
-                                }
-                                pre_masses = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in pre_mids], dtype=np.float64)
-                                bag_s1_pre, _ = bag_smi_score.score_smiles_candidates(
-                                    bag_model,
-                                    bag_spectra,
-                                    scans_arr[pre_idxs],
-                                    pre_masses,
-                                    pre_s_lists,
-                                    self.device,
-                                    workers=1 if sum(len(s) for s in pre_s_lists) < 256 else self.workers,
-                                    score_cross=False,
-                                    u_precomputed=u_pre,
-                                )
-                                for m, sc_arr in zip(pre_mids, bag_s1_pre, strict=True):
-                                    s1_pre_by_mid[m] = sc_arr
-                            sc_mids, n_added = _select_top_for_chunk(
-                                chunk_mids, gen_raw_by_mid, ga_by_mid, s1_pre_by_mid, sel_by_mid
-                            )
-                            n_scored_total += n_added
-                            if sc_mids and u_dev is not None:
-                                bag_sc_mids = [m for m in sc_mids if m in valid_bag_idx]
-                                if bag_sc_mids:
-                                    sc_idxs = np.array([valid_bag_idx[m] for m in bag_sc_mids], dtype=np.int64)
-                                    sc_s_lists = [sel_by_mid[m]["smiles"] for m in bag_sc_mids]
-                                    u_sc = {
-                                        k: v[sc_idxs]
-                                        for k, v in u_dev.items()
-                                        if torch.is_tensor(v) and v.shape[0] == len(valid_bag_idx)
-                                    }
-                                    sc_masses = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in bag_sc_mids], dtype=np.float64)
-                                    bag_s1_top, bag_x_top = bag_smi_score.score_smiles_candidates(
-                                        bag_model,
-                                        bag_spectra,
-                                        scans_arr[sc_idxs],
-                                        sc_masses,
-                                        sc_s_lists,
-                                        self.device,
-                                        workers=1 if sum(len(s) for s in sc_s_lists) < 256 else self.workers,
-                                        score_cross=True,
-                                        u_precomputed=u_sc,
+                        for _attempt in range(2):
+                            try:
+                                with _staged_model(bag_model, self.device, stage_gpu):
+                                    u_dev = (
+                                        {k: (v.to(self.device) if torch.is_tensor(v) else v) for k, v in u_chunk.items()}
+                                        if u_chunk is not None
+                                        else None
                                     )
-                                    for m, s1_a, x_a in zip(bag_sc_mids, bag_s1_top, bag_x_top, strict=True):
-                                        sel_by_mid[m]["s1"] = [float(v) for v in s1_a.tolist()]
-                                        sel_by_mid[m]["cross"] = [float(v) for v in x_a.tolist()]
-                            u_dev = None
+                                    if pre_mids and u_dev is not None:
+                                        pre_idxs = np.array([valid_bag_idx[m] for m in pre_mids], dtype=np.int64)
+                                        pre_s_lists = [[x[1] for x in gen_raw_by_mid[m]] for m in pre_mids]
+                                        u_pre = {
+                                            k: v[pre_idxs]
+                                            for k, v in u_dev.items()
+                                            if torch.is_tensor(v) and v.shape[0] == len(valid_bag_idx)
+                                        }
+                                        pre_masses = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in pre_mids], dtype=np.float64)
+                                        bag_s1_pre, _ = bag_smi_score.score_smiles_candidates(
+                                            bag_model,
+                                            bag_spectra,
+                                            scans_arr[pre_idxs],
+                                            pre_masses,
+                                            pre_s_lists,
+                                            self.device,
+                                            workers=1 if sum(len(s) for s in pre_s_lists) < 256 else self.workers,
+                                            score_cross=False,
+                                            u_precomputed=u_pre,
+                                        )
+                                        for m, sc_arr in zip(pre_mids, bag_s1_pre, strict=True):
+                                            s1_pre_by_mid[m] = sc_arr
+                                    sc_mids_loc, n_added_loc = _select_top_for_chunk(
+                                        chunk_mids, gen_raw_by_mid, ga_by_mid, s1_pre_by_mid, sel_by_mid
+                                    )
+                                    sc_mids = sc_mids_loc
+                                    if sc_mids and u_dev is not None:
+                                        bag_sc_mids = [m for m in sc_mids if m in valid_bag_idx]
+                                        if bag_sc_mids:
+                                            sc_idxs = np.array([valid_bag_idx[m] for m in bag_sc_mids], dtype=np.int64)
+                                            sc_s_lists = [sel_by_mid[m]["smiles"] for m in bag_sc_mids]
+                                            u_sc = {
+                                                k: v[sc_idxs]
+                                                for k, v in u_dev.items()
+                                                if torch.is_tensor(v) and v.shape[0] == len(valid_bag_idx)
+                                            }
+                                            sc_masses = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in bag_sc_mids], dtype=np.float64)
+                                            bag_s1_top, bag_x_top = bag_smi_score.score_smiles_candidates(
+                                                bag_model,
+                                                bag_spectra,
+                                                scans_arr[sc_idxs],
+                                                sc_masses,
+                                                sc_s_lists,
+                                                self.device,
+                                                workers=1 if sum(len(s) for s in sc_s_lists) < 256 else self.workers,
+                                                score_cross=True,
+                                                u_precomputed=u_sc,
+                                            )
+                                            for m, s1_a, x_a in zip(bag_sc_mids, bag_s1_top, bag_x_top, strict=True):
+                                                sel_by_mid[m]["s1"] = [float(v) for v in s1_a.tolist()]
+                                                sel_by_mid[m]["cross"] = [float(v) for v in x_a.tolist()]
+                                    n_scored_total += n_added_loc
+                                    u_dev = None
+                                break
+                            except RuntimeError as exc:
+                                if _attempt == 0 and writer_retained_on_gpu and _is_cuda_oom(exc):
+                                    allow_retain_writer_ws = False
+                                    _release_retained_writer()
+                                    continue
+                                raise
                     else:
                         if pre_mids:
                             pre_idxs = np.array([valid_bag_idx[m] for m in pre_mids], dtype=np.int64)
                             pre_s_lists = [[x[1] for x in gen_raw_by_mid[m]] for m in pre_mids]
                             pre_masses = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in pre_mids], dtype=np.float64)
-                            bag_s1_pre, _ = bag_smi_score.score_smiles_candidates_ensemble(
-                                bag_models,
-                                bag_spectra,
-                                scans_arr[pre_idxs],
-                                pre_masses,
-                                pre_s_lists,
-                                self.device,
-                                workers=1 if sum(len(s) for s in pre_s_lists) < 256 else self.workers,
-                                score_cross=False,
-                                stage_gpu=stage_gpu,
-                            )
+                            pre_ens_kw: dict[str, object] = {
+                                "workers": 1 if sum(len(s) for s in pre_s_lists) < 256 else self.workers,
+                                "score_cross": False,
+                                "stage_gpu": stage_gpu,
+                            }
+                            if bag_ens_has_u_pre and u_chunk_ens is not None and len(u_chunk_ens) == len(bag_models):
+                                pre_ens_kw["u_precomputed"] = [
+                                    _slice_u_dict(u_m, pre_idxs, len(valid_bag_idx)) for u_m in u_chunk_ens
+                                ]
+                            for _attempt in range(2):
+                                try:
+                                    bag_s1_pre, _ = bag_smi_score.score_smiles_candidates_ensemble(
+                                        bag_models,
+                                        bag_spectra,
+                                        scans_arr[pre_idxs],
+                                        pre_masses,
+                                        pre_s_lists,
+                                        self.device,
+                                        **pre_ens_kw,
+                                    )
+                                    break
+                                except RuntimeError as exc:
+                                    if _attempt == 0 and writer_retained_on_gpu and _is_cuda_oom(exc):
+                                        allow_retain_writer_ws = False
+                                        _release_retained_writer()
+                                        continue
+                                    raise
                             for m, sc_arr in zip(pre_mids, bag_s1_pre, strict=True):
                                 s1_pre_by_mid[m] = sc_arr
                         sc_mids, n_added = _select_top_for_chunk(
@@ -2395,17 +2767,33 @@ class OnlineC3Engine:
                                 sc_idxs = np.array([valid_bag_idx[m] for m in bag_sc_mids], dtype=np.int64)
                                 sc_s_lists = [sel_by_mid[m]["smiles"] for m in bag_sc_mids]
                                 sc_masses = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in bag_sc_mids], dtype=np.float64)
-                                bag_s1_top, bag_x_top = bag_smi_score.score_smiles_candidates_ensemble(
-                                    bag_models,
-                                    bag_spectra,
-                                    scans_arr[sc_idxs],
-                                    sc_masses,
-                                    sc_s_lists,
-                                    self.device,
-                                    workers=1 if sum(len(s) for s in sc_s_lists) < 256 else self.workers,
-                                    score_cross=True,
-                                    stage_gpu=stage_gpu,
-                                )
+                                sc_ens_kw: dict[str, object] = {
+                                    "workers": 1 if sum(len(s) for s in sc_s_lists) < 256 else self.workers,
+                                    "score_cross": True,
+                                    "stage_gpu": stage_gpu,
+                                }
+                                if bag_ens_has_u_pre and u_chunk_ens is not None and len(u_chunk_ens) == len(bag_models):
+                                    sc_ens_kw["u_precomputed"] = [
+                                        _slice_u_dict(u_m, sc_idxs, len(valid_bag_idx)) for u_m in u_chunk_ens
+                                    ]
+                                for _attempt in range(2):
+                                    try:
+                                        bag_s1_top, bag_x_top = bag_smi_score.score_smiles_candidates_ensemble(
+                                            bag_models,
+                                            bag_spectra,
+                                            scans_arr[sc_idxs],
+                                            sc_masses,
+                                            sc_s_lists,
+                                            self.device,
+                                            **sc_ens_kw,
+                                        )
+                                        break
+                                    except RuntimeError as exc:
+                                        if _attempt == 0 and writer_retained_on_gpu and _is_cuda_oom(exc):
+                                            allow_retain_writer_ws = False
+                                            _release_retained_writer()
+                                            continue
+                                        raise
                                 for m, s1_a, x_a in zip(bag_sc_mids, bag_s1_top, bag_x_top, strict=True):
                                     sel_by_mid[m]["s1"] = [float(v) for v in s1_a.tolist()]
                                     sel_by_mid[m]["cross"] = [float(v) for v in x_a.tolist()]
@@ -2416,6 +2804,7 @@ class OnlineC3Engine:
                     n_scored_total += n_added
 
                 u_chunk = None
+                u_chunk_ens = None
                 _clear_cuda_cache(self.device)
 
                 if not sc_mids:
@@ -2504,24 +2893,33 @@ class OnlineC3Engine:
                                 iso_kw["per_bag_excl_ik14_hashes"] = excl_per_bag
                             if shared_an_gpu_tbls is not None and "analog_gpu_tables" in sig_p:
                                 iso_kw["analog_gpu_tables"] = shared_an_gpu_tbls
-                    if len(iso_models) == 1:
-                        with _staged_model(iso_models[0], self.device, stage_gpu):
-                            iso_out = iso_score.score_raw_bags_candidates(
-                                iso_models[0],
-                                iso_bags,
-                                iso_smis,
-                                self.device,
-                                **iso_kw,
-                            )
-                    else:
-                        iso_out = iso_score.score_raw_bags_candidates_ensemble(
-                            iso_models,
-                            iso_bags,
-                            iso_smis,
-                            self.device,
-                            stage_gpu=stage_gpu,
-                            **iso_kw,
-                        )
+                    for _attempt in range(2):
+                        try:
+                            if len(iso_models) == 1:
+                                with _staged_model(iso_models[0], self.device, stage_gpu):
+                                    iso_out = iso_score.score_raw_bags_candidates(
+                                        iso_models[0],
+                                        iso_bags,
+                                        iso_smis,
+                                        self.device,
+                                        **iso_kw,
+                                    )
+                            else:
+                                iso_out = iso_score.score_raw_bags_candidates_ensemble(
+                                    iso_models,
+                                    iso_bags,
+                                    iso_smis,
+                                    self.device,
+                                    stage_gpu=stage_gpu,
+                                    **iso_kw,
+                                )
+                            break
+                        except RuntimeError as exc:
+                            if _attempt == 0 and writer_retained_on_gpu and _is_cuda_oom(exc):
+                                allow_retain_writer_ws = False
+                                _release_retained_writer()
+                                continue
+                            raise
                     _clear_cuda_cache(self.device)
                     for m, n_g, has_r1, res in zip(sc_mids, iso_n_gen, iso_has_rank1_anc, iso_out, strict=True):
                         arr_all = np.asarray(res["score"], dtype=np.float64)
@@ -2623,7 +3021,9 @@ class OnlineC3Engine:
                 iso_resolver._mem.clear()
             if self.coco_index is not None:
                 self.coco_index.release_gpu()
-            if stage_gpu and callable(extra_clear_ws):
+            if writer_retained_on_gpu:
+                _release_retained_writer()
+            elif stage_gpu and callable(extra_clear_ws):
                 extra_clear_ws()
                 _clear_cuda_cache(self.device)
 

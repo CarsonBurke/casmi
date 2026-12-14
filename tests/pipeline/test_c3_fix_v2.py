@@ -1129,3 +1129,400 @@ def test_unscored_top1_ll_gen_passes_iso_gate_and_oov_adduct_carrier_fallback(tm
     assert got_b is not None and got_i is not None
     assert got_b["carrier"] == 3
     assert got_b["carrier"] == got_i["carrier"]
+
+
+def test_c3_online_batched_writer_decode_and_workspace_retention(tmp_path: Path, monkeypatch) -> None:
+    adduct_names = ["[M+H]+", "[M-H]-", "[M+Na]+"]
+    model, vocab, adduct_vocab = _tiny_writer(adduct_names, context=2, max_len=28, seed=31)
+    provider = WriterCandidateProvider(
+        model,
+        vocab,
+        adduct_vocab,
+        preset="lib_only",
+        draws_per_slice=4,
+        width=4,
+        max_candidates=8,
+        seed=11,
+        fp32=True,
+        use_compile=False,
+        use_cuda_graph=False,
+    )
+    raw_extra = make_extra_candidates_fn(provider, max_formulas=2, max_candidates=8)
+    wrapped_extra = cf_inf._wrap_writer_cuda_graph_fallback(raw_extra, provider, torch.device("cpu"))
+
+    batch_calls: list[tuple[int, int]] = []
+    single_calls = 0
+    orig_gen_batch = provider.generate_for_queries
+    orig_gen_single = provider.generate_for_query
+
+    def _spy_gen_batch(queries, *, batch_q=16):
+        batch_calls.append((len(queries), int(batch_q)))
+        return orig_gen_batch(queries, batch_q=batch_q)
+
+    def _spy_gen_single(*args, **kwargs):
+        nonlocal single_calls
+        single_calls += 1
+        return orig_gen_single(*args, **kwargs)
+
+    monkeypatch.setattr(provider, "generate_for_queries", _spy_gen_batch)
+    monkeypatch.setattr(provider, "generate_for_query", _spy_gen_single)
+
+    _, _, store_dir, cat_dir = _write_tiny_crossfit_env(tmp_path / "batched_w", ["CCCO", "CC(C)O", "CCOC"])
+    cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=store_dir / "fp.npy")
+    store_smi, ext_smi = _load_smiles_lookup(store_dir, cat)
+    assets = InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="crossfit",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+    )
+    mids = ["Q1", "Q2", "Q3", "Q4"]
+    prop_mass = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCO")))
+    scans = [{"adduct": "[M+H]+", "precursor_mz": prop_mass + PROTON, "mz": [43.02, 59.05], "intensity": [0.7, 1.0]}]
+    q_scans = {m: scans for m in mids}
+    q_mass = {m: prop_mass for m in mids}
+    top_smis = {m: ["CCCO"] for m in mids}
+
+    engine_batched = c3_online.OnlineC3Engine(
+        assets,
+        use_pubchem=False,
+        use_coco=False,
+        max_iso_cands=8,
+        batch_size=16,
+        workers=1,
+        extra_candidates_fn=wrapped_extra,
+        writer_batch_q=16,
+    )
+    out_batched, _ = engine_batched.generate_and_score(
+        mids,
+        q_scans,
+        q_mass,
+        cat_top_smis_by_mid=top_smis,
+        strict=True,
+        stage_gpu=False,
+    )
+    assert batch_calls == [(4, 16)]
+    assert single_calls == 0
+    for m in mids:
+        assert len(out_batched.get(m, [])) >= 1
+        assert all(r["smiles"] and r["key"] for r in out_batched[m])
+
+    batch_calls.clear()
+    engine_batched_q1 = c3_online.OnlineC3Engine(
+        assets,
+        use_pubchem=False,
+        use_coco=False,
+        max_iso_cands=8,
+        batch_size=16,
+        workers=1,
+        extra_candidates_fn=wrapped_extra,
+        writer_batch_q=1,
+    )
+    out_batched_q1, _ = engine_batched_q1.generate_and_score(
+        mids,
+        q_scans,
+        q_mass,
+        cat_top_smis_by_mid=top_smis,
+        strict=True,
+        stage_gpu=False,
+    )
+    assert batch_calls == [(4, 1)]
+    assert single_calls == 0
+
+    def _legacy_single_wrapper(bag_ctx: dict, seeds_ctx: dict) -> list[dict]:
+        return raw_extra(bag_ctx, seeds_ctx)
+
+    engine_legacy = c3_online.OnlineC3Engine(
+        assets,
+        use_pubchem=False,
+        use_coco=False,
+        max_iso_cands=8,
+        batch_size=16,
+        workers=1,
+        extra_candidates_fn=_legacy_single_wrapper,
+    )
+    out_legacy, _ = engine_legacy.generate_and_score(
+        mids,
+        q_scans,
+        q_mass,
+        cat_top_smis_by_mid=top_smis,
+        strict=True,
+        stage_gpu=False,
+    )
+    assert single_calls == 4
+    for m in mids:
+        assert [r["smiles"] for r in out_batched_q1.get(m, [])] == [r["smiles"] for r in out_legacy.get(m, [])]
+
+    batch_calls.clear()
+    engine_prov = c3_online.OnlineC3Engine(
+        assets,
+        use_pubchem=False,
+        use_coco=False,
+        max_iso_cands=8,
+        batch_size=16,
+        workers=1,
+        extra_provider=provider,
+        writer_batch_q=16,
+    )
+    engine_prov.generate_and_score(
+        mids[:2],
+        {m: scans for m in mids[:2]},
+        {m: prop_mass for m in mids[:2]},
+        cat_top_smis_by_mid={m: ["CCCO"] for m in mids[:2]},
+        strict=True,
+        stage_gpu=False,
+    )
+    assert batch_calls == [(2, 16)]
+
+    oom_attempts: list[int] = []
+    oom_clears = 0
+
+    class _OomFallbackProvider:
+        use_cuda_graph = True
+
+        def clear_workspaces(self) -> None:
+            nonlocal oom_clears
+            oom_clears += 1
+
+        def generate_for_queries(self, queries, *, batch_q=16):
+            oom_attempts.append(int(batch_q))
+            if int(batch_q) > 4:
+                raise RuntimeError("CUDA out of memory")
+            if self.use_cuda_graph:
+                raise RuntimeError("CUDA graph capture failed")
+            return [[{"smiles": "CCCCO", "route": "c3_writer"}] for _ in queries]
+
+    oom_prov = _OomFallbackProvider()
+    oom_res = c3_online._run_provider_generate_for_queries(
+        oom_prov,
+        [{"scans": scans, "target_formulas": ["C4H10O"]}],
+        batch_q=16,
+        device=torch.device("cpu"),
+        cuda_graph_fallback=True,
+    )
+    assert oom_attempts == [16, 8, 4, 4]
+    assert oom_clears == 3
+    assert oom_prov.use_cuda_graph is False
+    assert oom_res == [[{"smiles": "CCCCO", "route": "c3_writer"}]]
+
+    ws_events: list[str] = []
+
+    class _DummyCudaModel:
+        def to(self, dev):
+            ws_events.append(f"to:{dev.type}")
+            return self
+
+    class _RetainProvider:
+        def clear_workspaces(self) -> None:
+            ws_events.append("clear_ws")
+
+        def generate_for_queries(self, queries, *, batch_q=16):
+            ws_events.append(f"decode:{len(queries)}:{batch_q}")
+            return [[{"smiles": "CCCCO", "route": "c3_writer", "writer_count": 2}] for _ in queries]
+
+    monkeypatch.setattr(c3_online, "_cuda_can_retain_writer_ws", lambda dev: True)
+    monkeypatch.setattr(c3_online, "_clear_cuda_cache", lambda dev: ws_events.append(f"empty:{dev.type}"))
+    assets_cuda_sim = InferenceAssets(
+        device=torch.device("cuda"),
+        stage1_kind="crossfit",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+    )
+    engine_ret = c3_online.OnlineC3Engine(
+        assets_cuda_sim,
+        use_pubchem=False,
+        use_coco=False,
+        max_iso_cands=8,
+        batch_size=2,
+        workers=1,
+        extra_provider=_RetainProvider(),
+        extra_candidates_model=_DummyCudaModel(),
+        writer_batch_q=16,
+    )
+    engine_ret.generate_and_score(
+        mids,
+        q_scans,
+        q_mass,
+        cat_top_smis_by_mid=top_smis,
+        strict=True,
+        stage_gpu=True,
+    )
+    decode_idxs = [i for i, e in enumerate(ws_events) if e.startswith("decode:")]
+    assert len(decode_idxs) == 2
+    between_decodes = ws_events[decode_idxs[0] : decode_idxs[1]]
+    assert "clear_ws" not in between_decodes
+    assert "to:cpu" not in between_decodes
+    after_last_decode = ws_events[decode_idxs[1] :]
+    assert "clear_ws" in after_last_decode
+    assert "to:cpu" in after_last_decode
+
+    oom_ws_events: list[str] = []
+    iso_score_mod = __import__("casmi.models.isophys.score", fromlist=["score"])
+    iso_calls = 0
+
+    def _oom_once_iso(model, raw_bags, smis_list, device, **kw):
+        nonlocal iso_calls
+        iso_calls += 1
+        if iso_calls == 1:
+            raise RuntimeError("CUDA out of memory")
+        return [
+            {"score": np.ones(len(smis), dtype=np.float32), "valid": np.ones(len(smis), dtype=np.bool_)}
+            for smis in smis_list
+        ]
+
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _oom_once_iso)
+
+    class _DummyCudaModel2:
+        def to(self, dev):
+            oom_ws_events.append(f"w_to:{dev.type}")
+            return self
+
+    class _RetainProvider2:
+        def clear_workspaces(self) -> None:
+            oom_ws_events.append("w_clear_ws")
+
+        def generate_for_queries(self, queries, *, batch_q=16):
+            oom_ws_events.append(f"w_decode:{len(queries)}")
+            return [[{"smiles": "CCCCO", "route": "c3_writer", "writer_count": 2}] for _ in queries]
+
+    assets_oom = InferenceAssets(
+        device=torch.device("cuda"),
+        stage1_kind="crossfit",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+        isophys_model=SimpleNamespace(cfg=SimpleNamespace(eval_max_peaks=96), to=lambda dev: None),
+    )
+    engine_oom = c3_online.OnlineC3Engine(
+        assets_oom,
+        use_pubchem=False,
+        use_coco=False,
+        max_iso_cands=8,
+        batch_size=2,
+        workers=1,
+        extra_provider=_RetainProvider2(),
+        extra_candidates_model=_DummyCudaModel2(),
+    )
+    out_oom, _ = engine_oom.generate_and_score(
+        mids,
+        q_scans,
+        q_mass,
+        cat_top_smis_by_mid=top_smis,
+        strict=True,
+        stage_gpu=True,
+    )
+    assert iso_calls == 3
+    assert "w_clear_ws" in oom_ws_events
+    assert "w_to:cpu" in oom_ws_events
+    assert len(out_oom) == 4
+
+
+def test_c3_online_parallel_metric_keys_and_prior_batch_and_ens_u_precomputed(monkeypatch) -> None:
+    import casmi.core.chem as core_chem
+    from casmi.pipeline.crossfit import c3_prior
+
+    def _forbid_disk_mk(*args, **kwargs):
+        raise AssertionError("disk MetricKeys must not be instantiated")
+
+    monkeypatch.setattr(core_chem, "MetricKeys", _forbid_disk_mk)
+    base_smis = [f"{'C' * (i % 12 + 2)}{'O' if i % 3 == 0 else ''}" + ("C" * (i // 12)) for i in range(280)]
+    unique_smis = list(dict.fromkeys(base_smis))
+    while len(unique_smis) < 260:
+        n = len(unique_smis)
+        s = f"CC(C){'C' * (n % 20)}({ 'C' * ((n // 20) + 1) })O"
+        if s not in unique_smis:
+            unique_smis.append(s)
+
+    local_cache: dict[str, str] = {}
+    resolved = c3_online._resolve_canon_metric_keys(unique_smis, workers=2, cache=local_cache)
+    assert len(resolved) == len(unique_smis)
+    for smi in unique_smis[:10]:
+        assert resolved[smi] == _mk(smi)
+
+    bag_serve = __import__("casmi.models.inverse.bag.serve", fromlist=["serve"])
+    bag_smi_score = __import__("casmi.models.inverse.bag.smiles_score", fromlist=["smiles_score"])
+
+    prior_batch_calls: list[int] = []
+    orig_prior_batch = c3_prior.score_chemical_priors_batch
+
+    def _spy_prior_batch(smis, workers=0, pool=None):
+        prior_batch_calls.append(len(smis))
+        return orig_prior_batch(smis, workers=workers, pool=pool)
+
+    monkeypatch.setattr(c3_prior, "score_chemical_priors_batch", _spy_prior_batch)
+
+    seen_u_pre: list[object] = []
+
+    def _spy_ens_score(models, spectra, scans, mass, s_lists, dev, *, workers=4, score_cross=True, stage_gpu=False, u_precomputed=None):
+        seen_u_pre.append((score_cross, u_precomputed))
+        return [np.ones(len(sl), dtype=np.float64) for sl in s_lists], [
+            np.zeros(len(sl), dtype=np.float64) for sl in s_lists
+        ]
+
+    class _ToyBagM:
+        def __init__(self, tag: float):
+            self.cfg = SimpleNamespace(formula=False)
+            self._tag = tag
+
+    class _FakeSE:
+        def __init__(self, model, dummy_mem, spectra, device, **kw):
+            self.model = model
+            self.pool = SimpleNamespace(shutdown=lambda wait=True: None)
+
+        def encode_units(self, scans_arr, mass_arr):
+            n = len(scans_arr)
+            return {
+                "bits": torch.full((n, 2048), self.model._tag, dtype=torch.float32),
+                "bit_query": torch.full((n, 2048), self.model._tag, dtype=torch.float32),
+            }
+
+    monkeypatch.setattr(bag_serve, "ServeEngine", _FakeSE)
+    monkeypatch.setattr(bag_smi_score, "score_smiles_candidates_ensemble", _spy_ens_score)
+
+    bm0 = _ToyBagM(1.0)
+    bm1 = _ToyBagM(2.0)
+    assets = SimpleNamespace(
+        device=torch.device("cpu"),
+        bag_model=bm0,
+        effective_bag_models=lambda: [bm0, bm1],
+        isophys_model=None,
+        effective_iso_models=lambda: [],
+        analog_index=None,
+        cat=None,
+        store_smi=None,
+    )
+    eng = c3_online.OnlineC3Engine(
+        assets,
+        use_pubchem=False,
+        use_coco=False,
+        gate_c1_max=1e9,
+        gate_iso_max=1e9,
+        max_iso_cands=8,
+        workers=1,
+        extra_candidates_fn=lambda b, s: [
+            {"smiles": "CCCCO", "route": "c3_writer", "writer_count": 2},
+            {"smiles": "CCC(C)O", "route": "c3_writer", "writer_count": 1},
+        ],
+    )
+    m_but = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCCO")))
+    eng.generate_and_score(
+        ["Q1", "Q2"],
+        {"Q1": [], "Q2": []},
+        {"Q1": m_but, "Q2": m_but},
+        bag_spectra=SimpleNamespace(),
+        bag_scans_by_mid={"Q1": np.array([0, -1], dtype=np.int32), "Q2": np.array([1, -1], dtype=np.int32)},
+        strict=True,
+        stage_gpu=False,
+    )
+    assert len(prior_batch_calls) >= 1
+    assert prior_batch_calls[0] >= 4
+    assert len(seen_u_pre) == 2
+    assert seen_u_pre[0][0] is False
+    assert seen_u_pre[1][0] is True
+    for _sc, u_list in seen_u_pre:
+        assert isinstance(u_list, list) and len(u_list) == 2
+        assert u_list[0]["bits"].shape == (2, 2048)
+        assert float(u_list[0]["bits"][0, 0]) == pytest.approx(1.0)
+        assert float(u_list[1]["bits"][0, 0]) == pytest.approx(2.0)
