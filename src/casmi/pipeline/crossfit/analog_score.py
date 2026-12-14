@@ -439,12 +439,20 @@ def neighbor_propagation_scores(
         exact_sim = np.array([ref_key_to_best.get(ck, 0.0) for ck in cand_keys], dtype=np.float32)
     s_joint_chem_c1 = np.where(exact_sim >= 0.35, s_joint_chem + 2.0 * exact_sim, s_joint_chem).astype(np.float32)
 
+    if withhold_own:
+        non_self = ~same
+        has_non_self = non_self.any(axis=1)
+        first_j = np.argmax(non_self, axis=1)
+        top1_tan = np.where(has_non_self, t_multi[np.arange(n_c), first_j], 0.0).astype(np.float32)
+    else:
+        top1_tan = t_multi[:, 0].astype(np.float32)
+
     return {
         "classic_max": s_classic,
         "joint_m2": s_joint_m2,
         "joint_multi": s_joint_multi,
         "joint_chem": s_joint_chem,
         "joint_chem_c1": s_joint_chem_c1,
-        "top1_tanimoto": t_multi[:, 0].astype(np.float32),
+        "top1_tanimoto": top1_tan,
         "exact_lib_sim": exact_sim,
     }

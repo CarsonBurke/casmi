@@ -103,6 +103,20 @@ def test_select_iso_topk_analog_boost_and_reserve() -> None:
     assert 0 in sel_both.tolist()
     assert 2 in sel_both.tolist()
 
+    an_nan = np.array([float("nan"), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.85], dtype=np.float64)
+    sel_nan = cf_inf._select_iso_topk(
+        base_sc,
+        prior_sc,
+        w_bag=1.0,
+        alpha_prior=0.0,
+        iso_topk=3,
+        both_top=False,
+        an_scores=an_nan,
+        w_an=15.0,
+        an_topk_reserve=1,
+    )
+    assert sel_nan.tolist() == [7, 0, 1]
+
 
 def test_analog_runs_before_isophys_and_prevents_false_c3_trigger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -274,6 +288,30 @@ def test_analog_runs_before_isophys_and_prevents_false_c3_trigger(
     assert row["cat_iso_slate"][0] == pytest.approx(0.4)
     assert row["cat_iso_explained"][0] == pytest.approx(0.82)
     assert row["cat_an_tan"][0] == pytest.approx(0.85)
+
+    unselected_pos = [idx for idx, k in enumerate(row["cat_keys"]) if k not in {_mk(s) for s in seen_iso_smis[0]}]
+    assert len(unselected_pos) > 0
+    for u_idx in unselected_pos:
+        assert row["cat_iso_ll_gen"][u_idx] == pytest.approx(0.4 - 2.0, abs=1e-5)
+        assert row["cat_iso_bilat"][u_idx] == pytest.approx(0.0, abs=1e-5)
+        assert row["cat_iso_slate"][u_idx] == pytest.approx(0.0, abs=1e-5)
+        assert row["cat_iso_explained"][u_idx] == pytest.approx(0.0, abs=1e-5)
+
+    seen_iso_smis.clear()
+    cfg_w_an_zero = PipelineConfig(
+        stage1_kind="bag",
+        use_isophys=True,
+        use_analog=True,
+        w_bag=1.0,
+        w_iso=1.0,
+        w_an=0.0,
+        iso_topk=3,
+        hidden_electron_shift="false",
+    )
+    predict_dataframe(df_q, assets, cfg_w_an_zero, strict=True)
+    assert len(seen_iso_smis) == 1
+    assert target_smi not in seen_iso_smis[0]
+    assert set(seen_iso_smis[0]) == {smis_ord[0], smis_ord[1], smis_ord[2]}
     bag_mols.close()
 
 
@@ -296,8 +334,8 @@ def test_component_fusion_bit_exact_default_and_margin_damped_prior() -> None:
     base_i = np.array([1.23456789, -0.45678912, 3.14159265, 0.00012345], dtype=np.float64)
     prior_i = np.array([0.85, 2.35, -0.42, 1.11], dtype=np.float64)
     ll_i = np.array([1.2, -0.5, 0.9, -2.5], dtype=np.float64)
-    bil_i = np.array([0.4, 0.1, -0.2, -2.2], dtype=np.float64)
-    sl_i = np.array([0.3, -0.1, 0.2, -2.1], dtype=np.float64)
+    bil_i = np.array([0.4, 0.1, -0.2, 0.0], dtype=np.float64)
+    sl_i = np.array([0.3, -0.1, 0.2, 0.0], dtype=np.float64)
     iso_i = np.array([1.9, -0.5, 0.9, -2.5], dtype=np.float64)
     iso_valid = np.array([True, True, True, False], dtype=np.bool_)
     an_i = np.array([0.11, 0.0, 0.55, 0.02], dtype=np.float64)
@@ -325,6 +363,34 @@ def test_component_fusion_bit_exact_default_and_margin_damped_prior() -> None:
     )
     assert np.array_equal(got, expected)
 
+    cfg_parity = PipelineConfig(
+        stage1_kind="bag",
+        use_isophys=True,
+        use_analog=True,
+        w_bag=1.3,
+        w_iso=4.0,
+        w_iso_ll_gen=4.0,
+        w_iso_bilat=4.0,
+        w_iso_slate=4.0,
+        w_an=8.5,
+        alpha_prior=1.7,
+    )
+    got_parity = cf_inf._compute_candidate_scores(
+        cfg_parity,
+        base_i,
+        prior_i,
+        iso_i,
+        an_i,
+        has_iso_i=True,
+        has_an_i=True,
+        cand_iso_ll_gen_i=ll_i,
+        cand_iso_bilat_i=bil_i,
+        cand_iso_slate_i=sl_i,
+        cand_iso_valid_i=iso_valid,
+        cat_keys=keys,
+    )
+    assert np.allclose(got_parity, expected, rtol=0.0, atol=1e-12)
+
     cfg_comp = PipelineConfig(
         stage1_kind="bag",
         use_isophys=True,
@@ -351,7 +417,7 @@ def test_component_fusion_bit_exact_default_and_margin_damped_prior() -> None:
         cat_keys=keys,
     )
     valid_terms = 2.0 * ll_i[:3] + 0.5 * bil_i[:3] + 4.0 * sl_i[:3]
-    unselected_fill = float(np.min(valid_terms)) - 2.0
+    unselected_fill = float(np.min(valid_terms)) - 2.0 * 4.0
     exp_comp = base_i + np.array([valid_terms[0], valid_terms[1], valid_terms[2], unselected_fill], dtype=np.float64)
     assert np.allclose(got_comp, exp_comp, rtol=0.0, atol=1e-12)
 
@@ -445,6 +511,31 @@ def test_component_fusion_bit_exact_default_and_margin_damped_prior() -> None:
     )
     assert np.allclose(sc_dup, dup_base + expected_eff_alpha * dup_prior)
     assert int(np.argmax(sc_dup)) == 0
+
+    nan_base = np.array([11.0, 5.0, float("nan")], dtype=np.float64)
+    nan_prior = np.array([0.0, 4.0, 1.0], dtype=np.float64)
+    sc_nan_k = cf_inf._compute_candidate_scores(
+        cfg_damp,
+        nan_base,
+        nan_prior,
+        z3,
+        z3,
+        has_iso_i=False,
+        has_an_i=False,
+        cat_keys=["A", "B", "C"],
+    )
+    assert np.allclose(sc_nan_k[:2], nan_base[:2] + expected_eff_alpha * nan_prior[:2])
+    sc_nan_nok = cf_inf._compute_candidate_scores(
+        cfg_damp,
+        nan_base,
+        nan_prior,
+        z3,
+        z3,
+        has_iso_i=False,
+        has_an_i=False,
+        cat_keys=None,
+    )
+    assert np.allclose(sc_nan_nok[:2], nan_base[:2] + expected_eff_alpha * nan_prior[:2])
 
 
 def test_pipeline_cfg_and_stage_release_overrides(tmp_path: Path) -> None:
@@ -750,10 +841,55 @@ def test_c3_oof_dump_additive_columns_and_fit_c3_gate_v2_compat(
     bag_mols.close()
 
 
+def test_analog_top1_tanimoto_withhold_own() -> None:
+    t_m2 = np.array([[1.0, 0.72, 0.30], [0.61, 1.0, 0.25]], dtype=np.float32)
+    t_multi = np.array([[1.0, 0.78, 0.35], [0.64, 1.0, 0.28]], dtype=np.float32)
+    f_cons = np.ones((2, 3), dtype=np.float32)
+    c_keys = ["K_SELF", "K_OTHER"]
+    r_keys = ["K_SELF", "K_OTHER", "K_THIRD"]
+    sim_j = np.array([0.95, 0.80, 0.60], dtype=np.float32)
+    sim_u = np.array([0.90, 0.75, 0.55], dtype=np.float32)
+    sim_s = np.array([0.85, 0.70, 0.50], dtype=np.float32)
+    n_u = np.array([5, 4, 3], dtype=np.int32)
+    n_s = np.array([4, 3, 2], dtype=np.int32)
+    plaus = np.array([True, True, False], dtype=np.bool_)
+    hits = np.array([2, 1, 1], dtype=np.int32)
+
+    res_keep = analog_score.neighbor_propagation_scores(
+        t_m2, t_multi, f_cons, c_keys, r_keys, sim_j, sim_u, sim_s, n_u, n_s, plaus, hits, withhold_own=False
+    )
+    assert res_keep["top1_tanimoto"][0] == pytest.approx(1.0)
+    assert res_keep["top1_tanimoto"][1] == pytest.approx(0.64)
+
+    res_withhold = analog_score.neighbor_propagation_scores(
+        t_m2, t_multi, f_cons, c_keys, r_keys, sim_j, sim_u, sim_s, n_u, n_s, plaus, hits, withhold_own=True
+    )
+    assert res_withhold["top1_tanimoto"][0] == pytest.approx(0.78)
+    assert res_withhold["top1_tanimoto"][1] == pytest.approx(0.64)
+
+    res_only_self = analog_score.neighbor_propagation_scores(
+        np.array([[1.0]], dtype=np.float32),
+        np.array([[1.0]], dtype=np.float32),
+        np.array([[1.0]], dtype=np.float32),
+        ["K_SELF"],
+        ["K_SELF"],
+        np.array([0.95], dtype=np.float32),
+        np.array([0.90], dtype=np.float32),
+        np.array([0.85], dtype=np.float32),
+        np.array([5], dtype=np.int32),
+        np.array([4], dtype=np.int32),
+        np.array([True], dtype=np.bool_),
+        np.array([1], dtype=np.int32),
+        withhold_own=True,
+    )
+    assert res_only_self["top1_tanimoto"][0] == pytest.approx(0.0)
+
+
 def test_zero_comments_and_docstrings_in_edited_files() -> None:
     targets = [
         REPO_ROOT / "src/casmi/pipeline/crossfit/pipeline_cfg.py",
         REPO_ROOT / "src/casmi/pipeline/crossfit/inference.py",
+        REPO_ROOT / "src/casmi/pipeline/crossfit/analog_score.py",
         REPO_ROOT / "scripts/kaggle/stage_release.py",
         REPO_ROOT / "scripts/crossfit/eval_unified_bundle.py",
         REPO_ROOT / "tests/pipeline/test_serve_analog_before_iso.py",

@@ -251,7 +251,7 @@ def _select_iso_topk(
         else None
     )
     if an_arr is not None and float(w_an) != 0.0:
-        pre_sc = pre_sc + float(w_an) * an_arr
+        pre_sc = pre_sc + float(w_an) * np.where(np.isfinite(an_arr), an_arr, 0.0)
     ord_pre = np.argsort(-pre_sc, kind="stable")
     an_reserved: list[int] = []
     if an_arr is not None and int(an_topk_reserve) > 0:
@@ -351,13 +351,14 @@ def _compute_iso_fusion_term(
     sl = cand_iso_slate_i if has_sl else np.zeros(n_c, dtype=np.float64)
     assert ll is not None and bil is not None and sl is not None
     term = w_ll * ll + w_bil * bil + w_sl * sl
+    w_scale = max(abs(w_ll), abs(w_bil), abs(w_sl))
     if (
         cand_iso_valid_i is not None
         and len(cand_iso_valid_i) == n_c
         and bool(cand_iso_valid_i.any())
         and not bool(cand_iso_valid_i.all())
     ):
-        fill = float(np.min(term[cand_iso_valid_i])) - 2.0
+        fill = float(np.min(term[cand_iso_valid_i])) - 2.0 * w_scale
         term = np.where(cand_iso_valid_i, term, fill)
     return term
 
@@ -405,13 +406,14 @@ def _compute_candidate_scores(
         if cat_keys is not None and len(cat_keys) == n_c:
             best_by_k: dict[str, float] = {}
             for k_c, s_c in zip(cat_keys, spec_sc.tolist(), strict=True):
-                if not k_c:
+                if not k_c or not math.isfinite(s_c):
                     continue
                 prev = best_by_k.get(k_c)
                 if prev is None or s_c > prev:
                     best_by_k[k_c] = s_c
             if best_by_k:
                 vals = np.fromiter(best_by_k.values(), dtype=np.float64, count=len(best_by_k))
+        vals = vals[np.isfinite(vals)]
         if len(vals) >= 2:
             top2 = np.partition(vals, -2)[-2:]
             spec_margin = float(max(top2[0], top2[1]) - min(top2[0], top2[1]))
@@ -3686,6 +3688,7 @@ def predict_dataframe(
                         pre_frac=cfg.iso_pre_frac,
                         an_scores=cand_an[q_i] if has_an_q else None,
                         w_an=cfg.w_an if has_an_q else 0.0,
+                        an_topk_reserve=8 if cfg.w_an > 0.0 else 0,
                     )
                     inj_p = c1_injected_pos.get(q_i)
                     if inj_p:
@@ -3830,10 +3833,10 @@ def predict_dataframe(
                     ll_full = _unpack_iso_component(res, "ll_gen", sel, n_c, valid_iso, impute_minus_two=True)
                     if ll_full is not None:
                         cand_iso_ll_gen[q_i] = ll_full
-                    bil_full = _unpack_iso_component(res, "r_bilat", sel, n_c, valid_iso, impute_minus_two=True)
+                    bil_full = _unpack_iso_component(res, "r_bilat", sel, n_c, valid_iso, impute_minus_two=False)
                     if bil_full is not None:
                         cand_iso_bilat[q_i] = bil_full
-                    sl_full = _unpack_iso_component(res, "r_slate", sel, n_c, valid_iso, impute_minus_two=True)
+                    sl_full = _unpack_iso_component(res, "r_slate", sel, n_c, valid_iso, impute_minus_two=False)
                     if sl_full is not None:
                         cand_iso_slate[q_i] = sl_full
                     exp_full = _unpack_iso_component(res, "explained", sel, n_c, valid_iso, impute_minus_two=False)
