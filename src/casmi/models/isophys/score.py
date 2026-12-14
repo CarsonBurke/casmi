@@ -408,7 +408,7 @@ def _score_prepared_bags(
         nonlocal recs, sds, im, is_, ib, ip, iw, pair_targets
         nonlocal tot_m, tot_a, tot_b, tot_u, tot_f, tot_c, tot_us, tot_up, tot_i, tot_r, tot_p, tot_pk, local_bag
         if pair_targets:
-            _run_packed(recs, sds, im, is_, ib, ip, iw, pair_targets, max(local_bag, 1), use_static=hasattr(model, "_orig_mod"))
+            _run_packed(recs, sds, im, is_, ib, ip, iw, pair_targets, max(local_bag, 1), True)
         recs, sds, im, is_, ib, ip, iw, pair_targets = [], [], [], [], [], [], [], []
         tot_m = tot_a = tot_b = tot_u = tot_f = tot_c = tot_us = tot_up = tot_i = tot_r = tot_p = tot_pk = 0
         local_bag = 0

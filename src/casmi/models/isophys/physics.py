@@ -1027,7 +1027,7 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 return segment_lse_2d(capped, pr_, R, presorted=presorted, all_finite=True)
 
         use_ckpt = self.isophys_cfg.checkpoint_energies and train_grad
-        if (not use_ckpt) and h_in.is_cuda and presorted and (train_grad or h_in.shape[0] <= 65536):
+        if (not use_ckpt) and h_in.is_cuda and presorted:
             P = h_in.shape[0]
             u = fused_film_gelu_multi_k(h_in.to(act), eff_scale, eff_beta, pair_spec, presorted=True)
             with torch.autocast(dev, enabled=False):
