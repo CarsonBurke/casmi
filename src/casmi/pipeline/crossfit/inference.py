@@ -1508,14 +1508,14 @@ def _decode_row_keys_batch(
     if miss_smis:
         unique_misses = list(miss_smis.keys())
         n_miss = len(unique_misses)
-        eff_w = shard_workers(min(4, os.cpu_count() or 1)) if workers is None else max(1, int(workers))
+        eff_w = shard_workers(8) if workers is None else max(1, int(workers))
         if eff_w > 1 and n_miss >= 64:
-            chunk = max(32, min(512, (n_miss + eff_w * 4 - 1) // (eff_w * 4)))
+            from casmi.core._rdkit_workers import get_rdkit_pool
+
+            chunk = max(32, min(256, (n_miss + eff_w * 4 - 1) // (eff_w * 4)))
             chunks = [unique_misses[i : i + chunk] for i in range(0, n_miss, chunk)]
-            with ProcessPoolExecutor(
-                max_workers=min(eff_w, len(chunks)), mp_context=mp.get_context("forkserver")
-            ) as ex:
-                parts = list(ex.map(_metric_keys_chunk, chunks))
+            ex = get_rdkit_pool(min(eff_w, len(chunks)))
+            parts = list(ex.map(_metric_keys_chunk, chunks))
             resolved_keys = [k for part in parts for k in part]
         else:
             resolved_keys = _metric_keys_chunk(unique_misses)
