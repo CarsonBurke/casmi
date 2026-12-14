@@ -663,7 +663,7 @@ class Editor:
                 for f, n in zip(FAIL_RES, n_fail, strict=True):
                     if len(fails := list(f.finditer(text))) > n:
                         fm = fails[-1]
-                        ctx = text[max(0, fm.start() - 1500): fm.end() + 500]
+                        ctx = text[max(0, fm.start() - 1500): fm.end() + 4000]
                         raise Abort(f"kernel output matched failure pattern {f.pattern!r}:\n{ctx}")
                 chip = self.toolbar_status()
                 status = f"{self.session_status(text) or '-'} | toolbar: {chip or '-'}"

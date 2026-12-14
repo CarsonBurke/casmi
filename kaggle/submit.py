@@ -1067,11 +1067,13 @@ def run(
         smoke_env = _apply_shard_env(
             env,
             n_shards=1,
-            soft_deadline_s=None,
+            soft_deadline_s=max(float(commit_timeout_s), 3600.0),
             gpu_id=smoke_gpu,
             work_dir=work_dir,
             shard_idx="smoke",
         )
+        smoke_env.setdefault("CASMI_C1_PEAK_MMAP", "0")
+        smoke_env.setdefault("CASMI_ANALOG_INDEX_CACHE_WRITE", "0")
         cmd = [
             sys.executable, "-m", entrypoint,
             "--bundle", str(bundle_dir),
@@ -1453,6 +1455,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    rc = main()
+    try:
+        rc = main()
+    except Exception:
+        import traceback
+
+        traceback.print_exc(file=sys.stdout)
+        sys.stdout.flush()
+        raise
     if rc:
         raise SystemExit(rc)
