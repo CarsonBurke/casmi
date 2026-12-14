@@ -1,0 +1,995 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from rdkit import Chem, RDLogger
+from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, formula_vector, metric_key, parse_formula
+from casmi.core.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
+from casmi.core.spectra import AdductVocab
+from casmi.models.inverse.annotate import ion_deltas
+from casmi.models.writer.annotate import (
+    ABSENT,
+    adduct_carrier_table,
+    align_peaks_lossless,
+    annotate_row_iso,
+    fill_peak_analog_slot,
+)
+from casmi.models.writer.grammar import FormulaConstrainedGrammar
+from casmi.models.writer.model import (
+    N_ELEMENTS,
+    AnalogWriter,
+    DecodeCache,
+    WriterConfig,
+    c_feat_dim,
+    config_of,
+    context_len,
+    evidence_fields,
+)
+from casmi.models.writer.vocab import Vocab, canonical_smiles, stereo_free
+from casmi.nn.cuda_graph import compiled
+
+RDLogger.DisableLog("rdApp.*")
+
+I_H = ELEMENT_INDEX["H"]
+
+PORTFOLIO_PRESETS: dict[str, tuple[tuple[str, ...], tuple[float, ...], tuple[str, ...]]] = {
+    "v2": (
+        ("lib_t100_a", "lib_t100_b", "lib_t100_c", "db1_lib", "db2_lib", "db3_lib", "db4_lib", "db_all4"),
+        (1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00),
+        ("lib", "lib", "lib", "db1", "db2", "db3", "db4", "db_all4"),
+    ),
+    "v1": (
+        ("lib_t100", "lib_t115", "db1_lib", "db2_lib", "db3_lib", "db4_lib", "db_all4", "blind_t115"),
+        (1.00, 1.15, 1.00, 1.00, 1.00, 1.00, 1.00, 1.15),
+        ("lib", "lib", "db1", "db2", "db3", "db4", "db_all4", "blind"),
+    ),
+    "lib_only": (
+        ("lib_t090", "lib_t100", "lib_t110", "blind_t105"),
+        (0.90, 1.00, 1.10, 1.05),
+        ("lib", "lib", "lib", "blind"),
+    ),
+    "blind": (
+        ("blind_t100", "blind_t115"),
+        (1.00, 1.15),
+        ("blind", "blind"),
+    ),
+}
+
+
+@dataclass(frozen=True)
+class AnalogSeed:
+    smiles: str
+    formula: np.ndarray
+    mass: float
+    sim: float
+    mz: np.ndarray
+    w: np.ndarray
+    carrier: int = -1
+    kind: float = 0.0
+
+
+@dataclass(frozen=True)
+class GeneratedCandidate:
+    smiles: str
+    key: str
+    formula: str
+    logp: float
+    count: int
+    source: str = "c3_writer"
+
+
+def _validate_graph_chunk(graph_chunk: int, length: int) -> None:
+    if type(graph_chunk) is not int or not 1 <= graph_chunk < length:
+        raise ValueError("graph chunk must be an integer from one to decode length minus one")
+
+
+class WriterDecodeWorkspace:
+    def __init__(
+        self,
+        model: AnalogWriter,
+        vocab: Vocab,
+        memory: torch.Tensor,
+        mask: torch.Tensor,
+        atoms: torch.Tensor,
+        width: int,
+        length: int,
+        *,
+        temperature: float = 1.0,
+        graph_chunk: int = 1,
+        fp32: bool = False,
+        autocast_dtype: torch.dtype | None = None,
+        ctx_mem: torch.Tensor | None = None,
+        ctx_mask: torch.Tensor | None = None,
+        compact_cross: bool = False,
+        grouped_cross: bool = False,
+        strict_smiles: bool | str = "constrained",
+        use_compile: bool | None = None,
+        use_cuda_graph: bool | None = None,
+    ):
+        _validate_graph_chunk(graph_chunk, length)
+        t_init = float(temperature)
+        if not (t_init > 0.0):
+            raise ValueError(f"temperature must be positive, got {temperature!r}")
+        self.model = model
+        self.vocab = vocab
+        self.q_batch = int(memory.shape[0])
+        self.width = int(width)
+        self.length = int(length)
+        self.total = self.q_batch * self.width
+        self.graph_chunk = int(graph_chunk)
+        self.compact_cross = bool(compact_cross) and self.q_batch > 1
+        if grouped_cross and not self.compact_cross:
+            raise ValueError("grouped cross-attention needs query-owned KV")
+        self.grouped_cross = bool(grouped_cross)
+        device = memory.device
+        self.device = device
+        self.temperature = torch.tensor(t_init, device=device, dtype=torch.float32)
+        self.rng = torch.Generator(device=device)
+        self.dtype = (
+            autocast_dtype
+            if (autocast_dtype is not None and not fp32)
+            else inference_autocast_dtype(device, fp32=fp32)
+        )
+        is_cuda = device.type == "cuda"
+        self.use_compile = is_cuda if use_compile is None else (bool(use_compile) and is_cuda)
+        self.use_cuda_graph = is_cuda if use_cuda_graph is None else (bool(use_cuda_graph) and is_cuda)
+
+        self.project = (
+            compiled(self._project_memory, variants=8, fullgraph=True, dynamic=None)
+            if self.use_compile
+            else self._project_memory
+        )
+        self.project_ctx = (
+            (
+                compiled(self._project_context, variants=8, fullgraph=True, dynamic=None)
+                if self.use_compile
+                else self._project_context
+            )
+            if ctx_mem is not None
+            else None
+        )
+        with cuda_autocast(device, self.dtype):
+            cross = self.project(memory)
+            ctx_kv = self.project_ctx(ctx_mem) if ctx_mem is not None else None
+
+        self.cond_pad = (-mask.shape[-1]) % 8 if self.grouped_cross else 0
+        self.ctx_pad = (-ctx_mask.shape[-1]) % 8 if (self.grouped_cross and ctx_mask is not None) else 0
+        shape = (self.total, model.config.heads, length, model.config.d // model.config.heads)
+
+        def _padded(t: torch.Tensor, pad: int) -> torch.Tensor:
+            return F.pad(t, (0, 0, 0, pad) if t.ndim == 4 else (0, pad)) if pad else t
+
+        def _tile(t: torch.Tensor, pad: int = 0) -> torch.Tensor:
+            t = _padded(t, pad)
+            if self.compact_cross:
+                return t.clone()
+            if self.q_batch == 1:
+                return t.clone().expand(self.total, *t.shape[1:])
+            return (
+                t[:, None]
+                .expand(self.q_batch, self.width, *t.shape[1:])
+                .reshape(self.total, *t.shape[1:])
+                .contiguous()
+            )
+
+        if ctx_kv is not None and ctx_mask is not None:
+            ctx_some = ctx_mask.any(1)
+            ctx_safe_mask = _tile(ctx_mask | ~ctx_some[:, None], self.ctx_pad)
+            ctx_some_exp = _tile(ctx_some)
+            ctx_kv_exp = [(_tile(k, self.ctx_pad), _tile(v, self.ctx_pad)) for k, v in ctx_kv]
+        else:
+            ctx_kv_exp = ctx_safe_mask = ctx_some_exp = None
+
+        cross_draws = self.width if self.compact_cross else 1
+        self.cache = DecodeCache(
+            [k.new_zeros(shape) for k, _ in cross],
+            [v.new_zeros(shape) for _, v in cross],
+            [(_tile(k, self.cond_pad), _tile(v, self.cond_pad)) for k, v in cross],
+            _tile(mask, self.cond_pad),
+            torch.zeros((), device=device, dtype=torch.long),
+            ctx=ctx_kv_exp,
+            ctx_mask=ctx_safe_mask,
+            ctx_some=ctx_some_exp,
+            cross_draws=cross_draws,
+            grouped_cross=self.grouped_cross,
+        )
+        self.atoms = atoms.to(device=device, dtype=torch.float32)
+        self.token = torch.full((self.total,), vocab.bos, device=device, dtype=torch.long)
+        self.remaining = torch.zeros(self.total, atoms.shape[-1], device=device, dtype=torch.float32)
+        self.done = torch.zeros(self.total, device=device, dtype=torch.bool)
+        self.score = torch.zeros(self.total, device=device, dtype=torch.float32)
+        self.ids = torch.full((self.total, length), vocab.pad, device=device, dtype=torch.long)
+
+        if strict_smiles in (True, "constrained"):
+            self.grammar: FormulaConstrainedGrammar | None = FormulaConstrainedGrammar(vocab, self.total, length, device)
+        elif strict_smiles in (False, "none", None):
+            self.grammar = None
+        else:
+            raise ValueError(f"unknown strict_smiles mode: {strict_smiles!r}")
+
+        self.forward_step = (
+            compiled(model.step, variants=8, fullgraph=True, dynamic=None) if self.use_compile else model.step
+        )
+        self.step_probs = (
+            compiled(self._step_probs, variants=8, fullgraph=True, dynamic=None)
+            if self.use_compile
+            else self._step_probs
+        )
+        self.finish_sample = (
+            compiled(self._finish_sample, variants=8, fullgraph=True, dynamic=None)
+            if self.use_compile
+            else self._finish_sample
+        )
+        self.graph: torch.cuda.CUDAGraph | None = None
+        self.remainder_graph: torch.cuda.CUDAGraph | None = None
+
+    def _project_memory(self, memory: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        return [block.project_cached_memory(memory) for block in self.model.decoder]
+
+    def _project_context(self, ctx_mem: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        return [attn.project_context(ctx_mem) for attn in self.model.ctx_attn]
+
+    def _legal(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        allowed = (self.atoms[None] <= self.remaining[:, None]).all(-1)
+        heavy_complete = (self.remaining == 0).all(-1)
+        inactive = self.done | ~self.score.isfinite()
+        if self.grammar is None:
+            allowed[:, self.vocab.pad] = False
+            allowed[:, self.vocab.bos] = False
+            allowed[:, self.vocab.eos] = heavy_complete
+            failed = torch.zeros_like(inactive)
+        else:
+            allowed = self.grammar.mask(allowed, heavy_complete, self.remaining, self.cache.position)
+            failed = ~allowed.any(-1) & ~inactive
+        return allowed, inactive | failed, failed
+
+    def _step_probs(self, logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        allowed, inactive, failed = self._legal()
+        invalid = ~allowed | inactive[:, None]
+        lc = logits.float().masked_fill(invalid, -torch.inf)
+        lc[:, self.vocab.eos] = torch.where(inactive, 0.0, lc[:, self.vocab.eos])
+        logp = F.log_softmax(lc, -1)
+        probs = F.softmax(lc / self.temperature, -1)
+        if self.grammar is not None:
+            logp = logp.masked_fill(failed[:, None], -torch.inf)
+        return logp, probs
+
+    def _finish_sample(self, logp: torch.Tensor, next_token: torch.Tensor) -> None:
+        idx = next_token[:, None]
+        chosen = logp.gather(1, idx)[:, 0]
+        if self.grammar is not None:
+            active = ~self.done & self.score.isfinite() & chosen.isfinite()
+            self.grammar.advance(next_token, active)
+            self.done.logical_or_(active & (next_token == self.vocab.eos))
+        else:
+            self.done.logical_or_(next_token == self.vocab.eos)
+        self.score.add_(chosen)
+        self.token.copy_(next_token)
+        self.ids.index_copy_(1, self.cache.position.reshape(1), idx)
+        self.remaining.sub_(self.atoms[next_token])
+
+    def _body(self) -> None:
+        with cuda_autocast(self.device, self.dtype, cache_enabled=False):
+            logits = self.forward_step(self.token, self.remaining, self.cache)
+            logp, probs = self.step_probs(logits)
+            next_token = torch.multinomial(probs, 1, generator=self.rng)[:, 0]
+            self.finish_sample(logp, next_token)
+
+    def set_temperature(self, temperature: float) -> None:
+        t = float(temperature)
+        if not (t > 0.0):
+            raise ValueError(f"temperature must be positive, got {temperature!r}")
+        self.temperature.fill_(t)
+
+    def seed(self, seed: int) -> None:
+        self.rng.manual_seed(int(seed))
+
+    def reset(
+        self,
+        heavy: torch.Tensor,
+        hydrogens: torch.Tensor | None = None,
+        target_charge: torch.Tensor | None = None,
+    ) -> None:
+        self.cache.position.zero_()
+        self.token.fill_(self.vocab.bos)
+        if self.q_batch == 1:
+            self.remaining.copy_(heavy.expand(self.total, -1))
+        else:
+            self.remaining.view(self.q_batch, self.width, -1).copy_(heavy[:, None, :])
+        self.done.zero_()
+        self.score.zero_()
+        if self.grammar is not None:
+            if hydrogens is None:
+                raise ValueError("strict SMILES sampling requires one hydrogen count per query")
+            h_rep = hydrogens[:, None].expand(self.q_batch, self.width).reshape(-1)
+            q_rep = (
+                None
+                if target_charge is None
+                else target_charge[:, None].expand(self.q_batch, self.width).reshape(-1)
+            )
+            self.grammar.reset(h_rep, q_rep)
+        self.ids.fill_(self.vocab.pad)
+        self.ids[:, 0] = self.vocab.bos
+
+    def _new_graph(self) -> torch.cuda.CUDAGraph:
+        graph = torch.cuda.CUDAGraph()
+        graph.register_generator_state(self.rng)
+        return graph
+
+    def capture(
+        self,
+        heavy: torch.Tensor,
+        hydrogens: torch.Tensor | None = None,
+        target_charge: torch.Tensor | None = None,
+    ) -> None:
+        if not self.use_cuda_graph or self.graph is not None:
+            return
+        if self.dtype is None:
+            require_fp32_matmul(self.device)
+        rng_state = self.rng.get_state()
+        side = torch.cuda.Stream(device=self.device)
+        side.wait_stream(torch.cuda.current_stream(self.device))
+        try:
+            with torch.cuda.stream(side):
+                for _ in range(2):
+                    self.reset(heavy, hydrogens, target_charge)
+                    self._body()
+            torch.cuda.current_stream(self.device).wait_stream(side)
+            self.reset(heavy, hydrogens, target_charge)
+            graph = self._new_graph()
+            with torch.cuda.graph(graph, capture_error_mode="thread_local"):
+                for _ in range(self.graph_chunk):
+                    self._body()
+            remainder = (self.length - 1) % self.graph_chunk
+            remainder_graph = None
+            if remainder:
+                self.reset(heavy, hydrogens, target_charge)
+                remainder_graph = self._new_graph()
+                with torch.cuda.graph(remainder_graph, capture_error_mode="thread_local"):
+                    for _ in range(remainder):
+                        self._body()
+            self.graph, self.remainder_graph = graph, remainder_graph
+        finally:
+            self.rng.set_state(rng_state)
+            self.reset(heavy, hydrogens, target_charge)
+
+    def _copy_tiled(self, dst: torch.Tensor, src: torch.Tensor, pad: int = 0) -> None:
+        if pad:
+            dst = dst[..., :-pad, :] if dst.ndim == 4 else dst[..., :-pad]
+        if self.compact_cross:
+            dst.copy_(src)
+        elif self.q_batch == 1:
+            dst[:1].copy_(src)
+        else:
+            dst.view(self.q_batch, self.width, *src.shape[1:]).copy_(src[:, None])
+
+    def update_memory(
+        self,
+        memory: torch.Tensor,
+        mask: torch.Tensor,
+        *,
+        ctx_mem: torch.Tensor | None = None,
+        ctx_mask: torch.Tensor | None = None,
+    ) -> None:
+        if self.dtype is None and self.device.type == "cuda":
+            require_fp32_matmul(self.device)
+        with cuda_autocast(self.device, self.dtype):
+            for (new_k, new_v), (k, v) in zip(self.project(memory), self.cache.cross, strict=True):
+                self._copy_tiled(k, new_k, self.cond_pad)
+                self._copy_tiled(v, new_v, self.cond_pad)
+            if ctx_mem is not None and ctx_mask is not None and self.cache.ctx is not None:
+                for (new_k, new_v), (k, v) in zip(self.project_ctx(ctx_mem), self.cache.ctx, strict=True):
+                    self._copy_tiled(k, new_k, self.ctx_pad)
+                    self._copy_tiled(v, new_v, self.ctx_pad)
+                some = ctx_mask.any(1)
+                self._copy_tiled(self.cache.ctx_mask, ctx_mask | ~some[:, None], self.ctx_pad)
+                self._copy_tiled(self.cache.ctx_some, some)
+        self._copy_tiled(self.cache.mask, mask, self.cond_pad)
+
+    def _enough_finished(self, frac: float) -> bool:
+        finished = self.done if self.grammar is None else (self.done | ~self.score.isfinite())
+        if frac >= 1.0:
+            return bool(finished.all())
+        target = max(1, math.ceil(float(frac) * self.total))
+        return int(finished.sum().item()) >= target
+
+    @torch.inference_mode()
+    def sample_rounds(
+        self,
+        heavy: torch.Tensor,
+        rounds: int,
+        *,
+        hydrogens: torch.Tensor | None = None,
+        target_charge: torch.Tensor | None = None,
+        max_steps: int | None = None,
+        early_exit_frac: float = 1.0,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if self.grammar is not None and (hydrogens is None or hydrogens.shape != (self.q_batch,)):
+            raise ValueError("strict SMILES sampling requires one hydrogen count per query")
+        full_steps = self.length - 1
+        eff_steps = full_steps if max_steps is None else max(1, min(int(max_steps), full_steps))
+        if self.use_cuda_graph:
+            self.capture(heavy, hydrogens, target_charge)
+        n_full_chunks = full_steps // self.graph_chunk
+        max_chunks = min(n_full_chunks, (eff_steps + self.graph_chunk - 1) // self.graph_chunk)
+        run_remainder = (self.remainder_graph is not None) and (eff_steps >= full_steps)
+        ids_out, sc_out, done_out = [], [], []
+        for _ in range(rounds):
+            self.reset(heavy, hydrogens, target_charge)
+            if self.use_cuda_graph and self.graph is not None:
+                for _ in range(max_chunks):
+                    self.graph.replay()
+                    if self._enough_finished(early_exit_frac):
+                        break
+                if run_remainder and not self._enough_finished(early_exit_frac):
+                    self.remainder_graph.replay()
+            else:
+                for _ in range(eff_steps):
+                    self._body()
+                    if self._enough_finished(early_exit_frac):
+                        break
+            ids_out.append(self.ids.view(self.q_batch, self.width, self.length).to(torch.uint8).cpu())
+            sc_out.append(self.score.view(self.q_batch, self.width).cpu())
+            done_out.append(self.done.view(self.q_batch, self.width).cpu())
+        return torch.cat(ids_out, dim=1), torch.cat(sc_out, dim=1), torch.cat(done_out, dim=1)
+
+    def close(self) -> None:
+        self.graph = None
+        self.remainder_graph = None
+        self.cache = None
+        self.model = None
+
+
+def build_evidence_rows(
+    scans_batch: list[list[dict]],
+    formulas: np.ndarray,
+    adduct_vocab: AdductVocab,
+    config: WriterConfig,
+) -> dict[str, np.ndarray]:
+    b = len(scans_batch)
+    s_max = config.spectra
+    t_max = config.peaks
+    a_max = config.alts
+    out = {
+        "source": np.zeros(b, dtype=np.uint8),
+        "s_adduct": np.full((b, s_max), -1, dtype=np.int16),
+        "s_ce": np.full((b, s_max, config.energies), np.nan, dtype=np.float32),
+        "s_pmz": np.zeros((b, s_max), dtype=np.float32),
+        "p_slot": np.full((b, t_max), ABSENT, dtype=np.uint8),
+        "p_mz": np.zeros((b, t_max), dtype=np.float32),
+        "p_w": np.zeros((b, t_max), dtype=np.float32),
+        "p_sw": np.zeros((b, t_max, s_max), dtype=np.float32),
+        "p_n": np.zeros((b, t_max), dtype=np.uint8),
+        "p_alt": np.zeros((b, t_max, a_max, N_ELEMENTS), dtype=np.uint8),
+        "p_err": np.zeros((b, t_max, a_max), dtype=np.int16),
+        "p_kind": np.zeros((b, t_max, a_max), dtype=np.uint8),
+    }
+    deltas = np.stack(
+        [ion_deltas(int(adduct_vocab.charge[i]), float(adduct_vocab.carrier_mass[i])) for i in range(len(adduct_vocab))],
+        axis=0,
+    )
+    ad_index = adduct_vocab.index
+    for i, scans in enumerate(scans_batch):
+        use = scans[:s_max]
+        k = len(use)
+        if k == 0:
+            continue
+        cand_slot_parts: list[np.ndarray] = []
+        cand_mz_parts: list[np.ndarray] = []
+        cand_w_parts: list[np.ndarray] = []
+        valid_slots = 0
+        for sc in use:
+            if "adduct_id" in sc and sc["adduct_id"] is not None:
+                ad_id = int(sc["adduct_id"])
+            else:
+                ad_id = int(ad_index.get(str(sc.get("adduct") or "[M+H]+"), -1))
+            if ad_id < 0 or ad_id >= config.adducts:
+                continue
+            sl = valid_slots
+            valid_slots += 1
+            out["s_adduct"][i, sl] = ad_id
+            out["s_pmz"][i, sl] = float(sc.get("precursor_mz") or 0.0)
+            ce_vals = sc.get("ce")
+            if ce_vals is not None:
+                ce_arr = np.asarray(ce_vals, dtype=np.float32).reshape(-1)[: config.energies]
+                out["s_ce"][i, sl, : len(ce_arr)] = ce_arr
+            mz = np.asarray(sc.get("mz", ()), dtype=np.float64).reshape(-1)
+            inten = np.asarray(sc.get("intensity", ()), dtype=np.float32).reshape(-1)
+            ok = np.isfinite(mz) & np.isfinite(inten) & (mz > 0.0) & (inten > 0.0)
+            mz, inten = mz[ok], inten[ok]
+            if len(mz) == 0:
+                continue
+            if len(mz) > 128:
+                keep = np.argsort(-inten, kind="mergesort")[:128]
+                mz, inten = mz[keep], inten[keep]
+            top = float(inten.max())
+            w = np.sqrt(inten / max(top, 1e-12)).astype(np.float32)
+            cand_slot_parts.append(np.full(len(mz), sl, dtype=np.int64))
+            cand_mz_parts.append(mz)
+            cand_w_parts.append(w)
+        if cand_mz_parts:
+            cand_slot = np.concatenate(cand_slot_parts)
+            cand_mz = np.concatenate(cand_mz_parts)
+            cand_w = np.concatenate(cand_w_parts)
+            align_peaks_lossless(
+                i,
+                valid_slots,
+                out["s_adduct"],
+                cand_slot,
+                cand_mz,
+                cand_w,
+                len(cand_mz),
+                out["p_slot"],
+                out["p_mz"],
+                out["p_w"],
+                out["p_sw"],
+            )
+            if config.annotated:
+                annotate_row_iso(
+                    i,
+                    np.asarray(formulas[i], dtype=np.int64),
+                    deltas,
+                    out["s_adduct"],
+                    out["p_slot"],
+                    out["p_mz"],
+                    out["p_n"],
+                    out["p_alt"],
+                    out["p_err"],
+                    out["p_kind"],
+                )
+    return out
+
+
+def build_context_rows(
+    evidence: dict[str, np.ndarray],
+    formulas: np.ndarray,
+    config: WriterConfig,
+    vocab: Vocab,
+    adduct_carrier: np.ndarray,
+    *,
+    spectral_analogs: list[list[AnalogSeed]] | None = None,
+    db_seeds: list[list[AnalogSeed]] | None = None,
+    slice_kind: str = "lib",
+) -> dict[str, np.ndarray]:
+    n = len(formulas)
+    k_slots = config.context
+    la = min(context_len(config.max_len), config.max_len)
+    is_v2 = bool(config.context_v2)
+    ctx = {
+        "c_tok": np.full((n, k_slots, la), config.pad, dtype=np.uint8),
+        "c_formula": np.zeros((n, k_slots, N_ELEMENTS), dtype=np.int16),
+        "c_feat": np.zeros((n, k_slots, c_feat_dim(config)), dtype=np.float32),
+        "p_analog": np.zeros((n, config.peaks, k_slots, 4), dtype=np.float32),
+    }
+    if k_slots <= 0 or slice_kind == "blind":
+        return ctx
+    el_mass = np.asarray(ELEMENT_MASSES, dtype=np.float64)
+    for i in range(n):
+        q_mass = float(formulas[i].astype(np.float64) @ el_mass)
+        q_peaks = int((evidence["p_slot"][i] != ABSENT).sum())
+        libs = spectral_analogs[i] if spectral_analogs is not None else []
+        dbs = db_seeds[i] if db_seeds is not None else []
+        chosen: list[tuple[AnalogSeed, float]] = []
+        if slice_kind == "lib":
+            chosen = [(s, 0.0) for s in libs[:k_slots]]
+        elif slice_kind in ("db1", "db2", "db3", "db4"):
+            idx = int(slice_kind[2:]) - 1
+            if idx < len(dbs):
+                chosen.append((dbs[idx], 1.0))
+            need = k_slots - len(chosen)
+            chosen.extend((s, 0.0) for s in libs[:need])
+        elif slice_kind == "db_all4":
+            chosen = [(s, 1.0) for s in dbs[:k_slots]]
+        else:
+            raise ValueError(f"unknown slice_kind {slice_kind!r}")
+        for slot_r, (seed, kind_val) in enumerate(chosen[:k_slots]):
+            ids = vocab.encode(seed.smiles)
+            if ids is None or len(ids) > la:
+                continue
+            ctx["c_tok"][i, slot_r, : len(ids)] = ids.astype(np.uint8)
+            ctx["c_formula"][i, slot_r] = seed.formula.astype(np.int16)
+            if q_peaks > 0 and len(seed.mz) > 0:
+                mz_a = np.asarray(seed.mz, dtype=np.float32)
+                w_a = np.asarray(seed.w, dtype=np.float32)
+                if len(mz_a) > 1 and (mz_a[1:] < mz_a[:-1]).any():
+                    ord_m = np.argsort(mz_a, kind="mergesort")
+                    mz_a, w_a = mz_a[ord_m], w_a[ord_m]
+                cos, fd, fs, fabs = fill_peak_analog_slot(
+                    i,
+                    i,
+                    slot_r,
+                    q_peaks,
+                    evidence["p_slot"],
+                    evidence["p_mz"],
+                    evidence["p_w"],
+                    evidence["s_adduct"],
+                    adduct_carrier,
+                    q_mass,
+                    float(seed.mass),
+                    int(seed.carrier),
+                    mz_a,
+                    w_a,
+                    len(mz_a),
+                    ctx["p_analog"],
+                )
+            else:
+                cos, fd, fs, fabs = 0.0, 0.0, 0.0, 0.0
+            if kind_val >= 0.5:
+                ctx["c_feat"][i, slot_r, 0] = cos
+                ctx["c_feat"][i, slot_r, 1] = cos
+                ctx["c_feat"][i, slot_r, 2] = fd
+                ctx["c_feat"][i, slot_r, 3] = 0.0
+            else:
+                ctx["c_feat"][i, slot_r, 0] = float(seed.sim)
+                ctx["c_feat"][i, slot_r, 1] = cos
+                ctx["c_feat"][i, slot_r, 2] = fd
+                ctx["c_feat"][i, slot_r, 3] = fs
+            if is_v2:
+                ctx["c_feat"][i, slot_r, 4] = fabs
+                ctx["c_feat"][i, slot_r, 5] = kind_val
+    return ctx
+
+
+def deduplicate_valid_smiles(
+    ids: np.ndarray,
+    logp: np.ndarray,
+    done: np.ndarray,
+    vocab: Vocab,
+    target_formula: np.ndarray,
+    *,
+    exclude_keys: set[str] | None = None,
+    max_candidates: int = 256,
+) -> list[GeneratedCandidate]:
+    excl = exclude_keys or set()
+    target_vec = np.asarray(target_formula, dtype=np.int16)
+    by_key: dict[str, tuple[str, str, float, int]] = {}
+    for row_ids, lp, is_done in zip(ids, logp.tolist(), done.tolist(), strict=True):
+        if not is_done or not math.isfinite(lp):
+            continue
+        raw = vocab.decode(row_ids)
+        if not raw:
+            continue
+        mol = Chem.MolFromSmiles(raw)
+        if mol is None or mol.GetNumAtoms() == 0:
+            continue
+        f_str = CalcMolFormula(mol)
+        try:
+            f_vec = formula_vector(parse_formula(f_str))
+        except (KeyError, ValueError):
+            continue
+        if not np.array_equal(f_vec, target_vec):
+            continue
+        canon = Chem.MolToSmiles(stereo_free(mol))
+        mk = metric_key(canon)
+        if not mk:
+            continue
+        key = mk.decode("utf-8") if isinstance(mk, bytes) else str(mk)
+        if key in excl:
+            continue
+        prev = by_key.get(key)
+        if prev is None:
+            by_key[key] = (canon, f_str, float(lp), 1)
+        else:
+            by_key[key] = (prev[0], prev[1], max(prev[2], float(lp)), prev[3] + 1)
+    ranked = sorted(by_key.items(), key=lambda kv: (-kv[1][3], -kv[1][2], kv[0]))[:max_candidates]
+    return [
+        GeneratedCandidate(smiles=smi, key=k, formula=f_str, logp=lp, count=cnt)
+        for k, (smi, f_str, lp, cnt) in ranked
+    ]
+
+
+@torch.inference_mode()
+def decode_portfolio(
+    model: AnalogWriter,
+    vocab: Vocab,
+    evidence: dict[str, np.ndarray],
+    formulas: np.ndarray,
+    adduct_carrier: np.ndarray,
+    *,
+    spectral_analogs: list[list[AnalogSeed]] | None = None,
+    db_seeds: list[list[AnalogSeed]] | None = None,
+    exclude_keys: list[set[str]] | None = None,
+    preset: str = "v2",
+    draws_per_slice: int = 64,
+    width: int = 64,
+    max_candidates: int = 256,
+    seed: int = 0,
+    fp32: bool = False,
+    use_compile: bool | None = None,
+    use_cuda_graph: bool | None = None,
+    early_exit_frac: float = 0.98,
+) -> list[list[GeneratedCandidate]]:
+    device = next(model.parameters()).device
+    dtype = inference_autocast_dtype(device, fp32=fp32)
+    c = model.config
+    n = len(formulas)
+    slice_names, slice_temps, slice_kinds = PORTFOLIO_PRESETS[preset]
+    if draws_per_slice % width != 0:
+        width = min(width, draws_per_slice)
+        rounds = max(1, (draws_per_slice + width - 1) // width)
+    else:
+        rounds = draws_per_slice // width
+    fields = evidence_fields(c)
+    ev_t = {k: torch.as_tensor(evidence[k], device=device) for k in fields}
+    counts = torch.as_tensor(formulas, device=device)
+    heavy = model.heavy(counts)
+    hydrogens = counts[:, I_H].to(torch.int32)
+    peaks_start = 1 + c.spectra
+
+    all_ids: list[np.ndarray] = []
+    all_lp: list[np.ndarray] = []
+    all_done: list[np.ndarray] = []
+
+    encoded_cache: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]] = {}
+    ws: WriterDecodeWorkspace | None = None
+    try:
+        for sid, (_, temp, kind) in enumerate(zip(slice_names, slice_temps, slice_kinds, strict=True)):
+            if kind not in encoded_cache:
+                if c.context > 0:
+                    ctx_np = build_context_rows(
+                        evidence,
+                        formulas,
+                        c,
+                        vocab,
+                        adduct_carrier,
+                        spectral_analogs=spectral_analogs,
+                        db_seeds=db_seeds,
+                        slice_kind=kind,
+                    )
+                    c_tok = torch.as_tensor(ctx_np["c_tok"], device=device)
+                    c_f = torch.as_tensor(ctx_np["c_formula"], device=device)
+                    c_feat = torch.as_tensor(ctx_np["c_feat"], device=device)
+                    p_an = torch.as_tensor(ctx_np["p_analog"], device=device)
+                    c_present = (c_tok != c.pad).any(-1)
+                    with cuda_autocast(device, dtype):
+                        mem, msk = model.encode(counts, **ev_t, p_analog=p_an, c_present=c_present)
+                        cm, cmk = model.encode_context(
+                            counts, mem[:, peaks_start:], c_tok, c_f, c_feat, p_an, p_w=ev_t["p_w"]
+                        )
+                else:
+                    with cuda_autocast(device, dtype):
+                        mem, msk = model.encode(counts, **ev_t)
+                    cm = cmk = None
+                encoded_cache[kind] = (mem, msk, cm, cmk)
+
+            mem, msk, cm, cmk = encoded_cache[kind]
+            if ws is None:
+                ws = WriterDecodeWorkspace(
+                    model,
+                    vocab,
+                    mem,
+                    msk,
+                    model.token_atoms,
+                    width=width,
+                    length=c.max_len,
+                    temperature=temp,
+                    fp32=fp32,
+                    ctx_mem=cm,
+                    ctx_mask=cmk,
+                    compact_cross=(n > 1 and device.type == "cuda"),
+                    grouped_cross=(n > 1 and device.type == "cuda"),
+                    strict_smiles="constrained",
+                    use_compile=use_compile,
+                    use_cuda_graph=use_cuda_graph,
+                )
+            else:
+                ws.update_memory(mem, msk, ctx_mem=cm, ctx_mask=cmk)
+                ws.set_temperature(temp)
+            ws.seed(seed + 1009 * sid)
+            ids_s, lp_s, done_s = ws.sample_rounds(
+                heavy, rounds, hydrogens=hydrogens, early_exit_frac=early_exit_frac
+            )
+            all_ids.append(ids_s[:, :draws_per_slice].numpy())
+            all_lp.append(lp_s[:, :draws_per_slice].numpy())
+            all_done.append(done_s[:, :draws_per_slice].numpy())
+    finally:
+        if ws is not None:
+            ws.close()
+
+    cat_ids = np.concatenate(all_ids, axis=1)
+    cat_lp = np.concatenate(all_lp, axis=1)
+    cat_done = np.concatenate(all_done, axis=1)
+    out: list[list[GeneratedCandidate]] = []
+    for i in range(n):
+        excl = exclude_keys[i] if exclude_keys is not None else None
+        out.append(
+            deduplicate_valid_smiles(
+                cat_ids[i],
+                cat_lp[i],
+                cat_done[i],
+                vocab,
+                formulas[i],
+                exclude_keys=excl,
+                max_candidates=max_candidates,
+            )
+        )
+    return out
+
+
+class WriterCandidateProvider:
+    def __init__(
+        self,
+        model: AnalogWriter,
+        vocab: Vocab,
+        adduct_vocab: AdductVocab,
+        *,
+        preset: str = "v2",
+        draws_per_slice: int = 64,
+        width: int = 64,
+        max_candidates: int = 128,
+        seed: int = 0,
+        fp32: bool = False,
+        use_compile: bool | None = None,
+        use_cuda_graph: bool | None = None,
+    ):
+        self.model = model.eval()
+        self.vocab = vocab
+        self.adduct_vocab = adduct_vocab
+        self.adduct_carrier = adduct_carrier_table(adduct_vocab.names)
+        self.preset = preset
+        self.draws_per_slice = int(draws_per_slice)
+        self.width = int(width)
+        self.max_candidates = int(max_candidates)
+        self.seed = int(seed)
+        self.fp32 = bool(fp32)
+        self.use_compile = use_compile
+        self.use_cuda_graph = use_cuda_graph
+
+    @classmethod
+    def from_checkpoint(
+        cls,
+        ckpt_path: Path | str,
+        adduct_vocab: AdductVocab,
+        device: torch.device | str = "cuda",
+        **kwargs,
+    ) -> WriterCandidateProvider:
+        saved = torch.load(Path(ckpt_path), map_location="cpu", weights_only=False)
+        vocab = Vocab(tuple(saved["vocab"]))
+        cfg = config_of(saved["config"])
+        model = AnalogWriter(cfg, vocab)
+        state = saved.get("ema_model") or saved["model"]
+        model.load_state_dict(state, strict=True)
+        model.to(device).eval()
+        return cls(model, vocab, adduct_vocab, **kwargs)
+
+    def generate_for_query(
+        self,
+        scans: list[dict],
+        target_formulas: list[str | np.ndarray],
+        *,
+        spectral_analogs: list[AnalogSeed] | None = None,
+        db_seeds: list[AnalogSeed] | None = None,
+        exclude_keys: set[str] | None = None,
+        preset: str | None = None,
+        draws_per_slice: int | None = None,
+        max_candidates: int | None = None,
+    ) -> list[GeneratedCandidate]:
+        f_vecs: list[np.ndarray] = []
+        for f in target_formulas:
+            if isinstance(f, str):
+                f_vecs.append(formula_vector(parse_formula(f)))
+            else:
+                f_vecs.append(np.asarray(f, dtype=np.int16))
+        if not f_vecs:
+            return []
+        formulas = np.stack(f_vecs, axis=0)
+        n = len(formulas)
+        ev = build_evidence_rows([scans] * n, formulas, self.adduct_vocab, self.model.config)
+        eff_preset = preset or self.preset
+        if eff_preset in ("v1", "v2") and not db_seeds:
+            eff_preset = "lib_only" if spectral_analogs else "blind"
+        per_f = decode_portfolio(
+            self.model,
+            self.vocab,
+            ev,
+            formulas,
+            self.adduct_carrier,
+            spectral_analogs=[spectral_analogs or []] * n,
+            db_seeds=[db_seeds or []] * n,
+            exclude_keys=[exclude_keys or set()] * n,
+            preset=eff_preset,
+            draws_per_slice=draws_per_slice or self.draws_per_slice,
+            width=self.width,
+            max_candidates=max_candidates or self.max_candidates,
+            seed=self.seed,
+            fp32=self.fp32,
+            use_compile=self.use_compile,
+            use_cuda_graph=self.use_cuda_graph,
+        )
+        merged: dict[str, GeneratedCandidate] = {}
+        for cands in per_f:
+            for c in cands:
+                prev = merged.get(c.key)
+                if prev is None or (c.count, c.logp) > (prev.count, prev.logp):
+                    merged[c.key] = c
+        limit = max_candidates or self.max_candidates
+        return sorted(merged.values(), key=lambda c: (-c.count, -c.logp, c.key))[:limit]
+
+    def __call__(
+        self,
+        *,
+        scans: list[dict],
+        target_formulas: list[str | np.ndarray],
+        spectral_analogs: list[AnalogSeed] | None = None,
+        db_seeds: list[AnalogSeed] | None = None,
+        exclude_keys: set[str] | None = None,
+        max_candidates: int | None = None,
+    ) -> list[dict]:
+        cands = self.generate_for_query(
+            scans,
+            target_formulas,
+            spectral_analogs=spectral_analogs,
+            db_seeds=db_seeds,
+            exclude_keys=exclude_keys,
+            max_candidates=max_candidates,
+        )
+        return [
+            {
+                "smiles": c.smiles,
+                "key": c.key,
+                "formula": c.formula,
+                "source": c.source,
+                "writer_logp": c.logp,
+                "writer_count": c.count,
+            }
+            for c in cands
+        ]
+
+
+def make_extra_candidates_fn(provider: WriterCandidateProvider):
+    def _extra_candidates_fn(
+        scans: list[dict],
+        target_formulas: list[str | np.ndarray],
+        *,
+        spectral_analogs: list[AnalogSeed] | None = None,
+        db_seeds: list[AnalogSeed] | None = None,
+        exclude_keys: set[str] | None = None,
+        max_candidates: int | None = None,
+    ) -> list[dict]:
+        return provider(
+            scans=scans,
+            target_formulas=target_formulas,
+            spectral_analogs=spectral_analogs,
+            db_seeds=db_seeds,
+            exclude_keys=exclude_keys,
+            max_candidates=max_candidates,
+        )
+
+    return _extra_candidates_fn
+
+
+def make_analog_seed(
+    smiles: str,
+    mz: np.ndarray,
+    w: np.ndarray,
+    *,
+    sim: float = 0.5,
+    carrier: int = -1,
+    kind: float = 0.0,
+) -> AnalogSeed | None:
+    canon = canonical_smiles(smiles)
+    if canon is None:
+        return None
+    mol = Chem.MolFromSmiles(canon)
+    if mol is None:
+        return None
+    try:
+        fv = formula_vector(parse_formula(CalcMolFormula(mol)))
+    except (KeyError, ValueError):
+        return None
+    mass = float(fv.astype(np.float64) @ np.asarray(ELEMENT_MASSES, dtype=np.float64))
+    mz_a = np.asarray(mz, dtype=np.float32).reshape(-1)
+    w_a = np.asarray(w, dtype=np.float32).reshape(-1)
+    ok = np.isfinite(mz_a) & np.isfinite(w_a) & (mz_a > 0.0) & (w_a > 0.0)
+    mz_a, w_a = mz_a[ok], w_a[ok]
+    if len(mz_a) > 1:
+        ord_m = np.argsort(mz_a, kind="mergesort")
+        mz_a, w_a = mz_a[ord_m], w_a[ord_m]
+    return AnalogSeed(smiles=canon, formula=fv, mass=mass, sim=float(sim), mz=mz_a, w=w_a, carrier=int(carrier), kind=float(kind))
