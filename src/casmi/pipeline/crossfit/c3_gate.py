@@ -183,6 +183,8 @@ class BayesianInterleaveParams:
     w_an_rank: float = 18.0
     w_pms3_rank: float = 20.0
     w_prior_rank: float = 1.5
+    w_writer_logp_rank: float = 0.0
+    w_writer_count_rank: float = 0.0
     margin_scale: float = 1.0
     w_cat_ll_deficit: float = 0.0
     w_delta_ll_gen: float = 0.0
@@ -236,6 +238,8 @@ def scale_bayesian_params(
         w_an_rank=float(params.w_an_rank) * scale,
         w_pms3_rank=float(params.w_pms3_rank) * scale,
         w_prior_rank=float(params.w_prior_rank) * scale,
+        w_writer_logp_rank=float(params.w_writer_logp_rank) * scale,
+        w_writer_count_rank=float(params.w_writer_count_rank) * scale,
         margin_scale=float(params.margin_scale) / scale,
         w_cat_ll_deficit=params.w_cat_ll_deficit,
         w_delta_ll_gen=params.w_delta_ll_gen,
@@ -293,6 +297,8 @@ def interleave_c3_bayesian_probs(
     *,
     gen_pms3: np.ndarray | None = None,
     gen_prior: np.ndarray | None = None,
+    gen_writer_logp: np.ndarray | None = None,
+    gen_writer_count: np.ndarray | None = None,
     c1_prob: float = 0.0,
     cat_top1_prior: float = 0.0,
     cat_anchor_iso_joint: float | None = None,
@@ -336,6 +342,20 @@ def interleave_c3_bayesian_probs(
     an = np.asarray(gen_an, dtype=np.float64)
     pm = np.zeros(len(s1), dtype=np.float64) if gen_pms3 is None else np.asarray(gen_pms3, dtype=np.float64)
     pr = np.zeros(len(s1), dtype=np.float64) if gen_prior is None else np.asarray(gen_prior, dtype=np.float64)
+    wlp_z = np.zeros(len(s1), dtype=np.float64)
+    if gen_writer_logp is not None and params.w_writer_logp_rank != 0.0:
+        wlp_raw = np.asarray(gen_writer_logp, dtype=np.float64)
+        wlp_ok = np.isfinite(wlp_raw)
+        if int(wlp_ok.sum()) >= 2:
+            wlp_m = float(np.mean(wlp_raw[wlp_ok]))
+            wlp_sd = float(np.std(wlp_raw[wlp_ok]))
+            if wlp_sd > 1e-6:
+                wlp_z = np.where(wlp_ok, np.clip((wlp_raw - wlp_m) / wlp_sd, -4.0, 4.0), 0.0)
+    wc_t = (
+        np.log1p(np.maximum(np.asarray(gen_writer_count, dtype=np.float64), 0.0))
+        if (gen_writer_count is not None and params.w_writer_count_rank != 0.0)
+        else np.zeros(len(s1), dtype=np.float64)
+    )
     w_iso_eff = params.w_iso_rank if has_iso else 0.0
     gen_sc = (
         params.w_s1_rank * s1
@@ -344,6 +364,8 @@ def interleave_c3_bayesian_probs(
         + params.w_an_rank * an
         + params.w_pms3_rank * pm
         + params.w_prior_rank * pr
+        + params.w_writer_logp_rank * wlp_z
+        + params.w_writer_count_rank * wc_t
     )
     gen_cap = max_rank if max_inject is None else min(max_rank, int(max_inject))
     gen_raw_ord = np.argsort(-gen_sc, kind="stable")
@@ -461,6 +483,8 @@ def interleave_c3_bayesian(
     *,
     gen_pms3: np.ndarray | None = None,
     gen_prior: np.ndarray | None = None,
+    gen_writer_logp: np.ndarray | None = None,
+    gen_writer_count: np.ndarray | None = None,
     c1_prob: float = 0.0,
     cat_top1_prior: float = 0.0,
     cat_anchor_iso_joint: float | None = None,
@@ -488,6 +512,8 @@ def interleave_c3_bayesian(
             gen_an,
             gen_pms3=gen_pms3,
             gen_prior=gen_prior,
+            gen_writer_logp=gen_writer_logp,
+            gen_writer_count=gen_writer_count,
             c1_prob=c1_prob,
             cat_top1_prior=cat_top1_prior,
             cat_anchor_iso_joint=cat_anchor_iso_joint,
