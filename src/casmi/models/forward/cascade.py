@@ -996,7 +996,7 @@ class FragmentCascadeBlock(nn.Module):
 
         h = self.ln1(x).to(act)
         local_feat = _local_competition(h, ctx, dev, act)
-        x = x + self.local_out(F.gelu(self.local_in(local_feat))).float()
+        x = x + self.local_out(F.gelu(self.local_in(local_feat))).to(x.dtype)
         del h, local_feat
 
         h2 = self.ln2(x).to(act)
@@ -1121,13 +1121,13 @@ class FragmentCascadeBlock(nn.Module):
                 else:
                     a = _cpu_run_attention(q, k, v, ctx.run, valid=ctx.valid, plan=ctx.sdpa_plan)
             del q, k, v
-        x = x + self.out(a[0].transpose(0, 1).reshape(N, d)).float()
+        x = x + self.out(a[0].transpose(0, 1).reshape(N, d)).to(x.dtype)
         del a
 
         if not torch.compiler.is_compiling() and N > 262144:
             if not torch.is_grad_enabled():
                 for xs in x.split(262144):
-                    xs.add_(self.ffn(self.ln3(xs).to(act)).float())
+                    xs.add_(self.ffn(self.ln3(xs).to(act)).to(xs.dtype))
                 return x
             chunks = []
             use_ckpt = torch.is_grad_enabled() and x.requires_grad
@@ -1136,16 +1136,16 @@ class FragmentCascadeBlock(nn.Module):
                 if use_ckpt:
                     chunks.append(
                         rematerialize(
-                            lambda t: t + self.ffn(self.ln3(t).to(act)).float(),
+                            lambda t: t + self.ffn(self.ln3(t).to(act)).to(t.dtype),
                             xs,
                             use_reentrant=False,
                             preserve_rng_state=False,
                         )
                     )
                 else:
-                    chunks.append(xs + self.ffn(self.ln3(xs).to(act)).float())
+                    chunks.append(xs + self.ffn(self.ln3(xs).to(act)).to(xs.dtype))
             return torch.cat(chunks, dim=0)
-        return x + self.ffn(self.ln3(x).to(act)).float()
+        return x + self.ffn(self.ln3(x).to(act)).to(x.dtype)
 
 
 class IonModeCascadeHead(nn.Module):
@@ -1166,5 +1166,5 @@ class IonModeCascadeHead(nn.Module):
         act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else x.dtype
         h = self.ln(x).to(act)
         feat = _local_competition(h, ctx, dev, act)
-        delta = self.mlp_out(F.gelu(self.mlp_in(feat))).view(N, self.n_modes, d).float()
+        delta = self.mlp_out(F.gelu(self.mlp_in(feat))).view(N, self.n_modes, d).to(x.dtype)
         return x[:, None, :] + delta

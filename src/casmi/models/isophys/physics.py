@@ -764,10 +764,13 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
     def _encode_mol_graph(self, indexed: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         pair_code = indexed["pair_code"]
         rows, L, _ = pair_code.shape
+        dev = pair_code.device.type
         x = embed_sum(indexed["tok_feat"], self.mol.atom_emb)
-        g = self.mol.global_tok.view(1, -1)
-        x = torch.where((indexed["tok_kind"] == 1)[:, None], g.to(x.dtype), x).view(rows, L, -1)
-        bias = self._fast_attention_bias(pair_code, x.dtype)
+        act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else x.dtype
+        x = x.to(act)
+        g = self.mol.global_tok.view(1, -1).to(act)
+        x = torch.where((indexed["tok_kind"] == 1)[:, None], g, x).view(rows, L, -1)
+        bias = self._fast_attention_bias(pair_code, act)
 
         if self.rich_bond_bias is not None:
             bt = indexed["bond_tok"]
@@ -943,7 +946,7 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
         projected = self.frag_proj(frag)
         if self.isophys_cfg.frag_layers > 0 or self.ion_mode_head is not None:
             chunk_len = lo.shape[0] // chunk_row.shape[0]
-            px = projected.float()
+            px = projected.to(act)
             ctx = CascadeContext.build(
                 fm,
                 lo,
@@ -1070,6 +1073,7 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
         *,
         presorted: bool = True,
         return_pair_scores: bool = False,
+        live_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         dev = projected.device.type
         act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else projected.dtype
@@ -1152,7 +1156,14 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 ).view(K, P, self.n_items)
                 if fgs_flat is not None:
                     capped = capped + gather(fgs_flat, pf_idx).unsqueeze(0)
-                pair_scores = capped.detach().float().amax(dim=(0, 2)) if return_pair_scores else None
+                if return_pair_scores:
+                    ps_k_all = capped.detach().float().amax(dim=-1)
+                    if live_mask is not None:
+                        lm_p = live_mask.transpose(0, 1)[:, pair_spec]
+                        ps_k_all = torch.where(lm_p, ps_k_all, torch.full_like(ps_k_all, -1e9))
+                    pair_scores = ps_k_all.amax(dim=0)
+                else:
+                    pair_scores = None
                 row_logits_k = fused_segment_lse_nd(capped, pair_row, R, presorted=True)
             return row_logits_k, cond_base, pair_scores
 
@@ -1168,7 +1179,9 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
             else:
                 rk, ps_k = _eval_k(h_in, gk, bk, pair_spec, pair_row, fgs_flat, pf_idx)
             per_k.append(rk)
-            if return_pair_scores:
+            if return_pair_scores and ps_k is not None:
+                if live_mask is not None:
+                    ps_k = torch.where(live_mask[pair_spec, k], ps_k, torch.full_like(ps_k, -1e9))
                 pair_scores_acc = ps_k if pair_scores_acc is None else torch.maximum(pair_scores_acc, ps_k)
         return torch.stack(per_k, dim=0), cond_base, pair_scores_acc
 
@@ -1328,6 +1341,7 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
             has_ce,
             presorted=presorted,
             return_pair_scores=need_prob_attr,
+            live_mask=live if need_prob_attr else None,
         )
 
         with torch.autocast(dev.type, enabled=False):
@@ -1337,7 +1351,7 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
             e_mean = torch.where(live, e_f, torch.zeros_like(e_f)).sum(dim=1) / live.sum(dim=1).clamp(min=1).float()
             ce_noise_f = torch.stack((has_ce, e_min / 100.0, e_max / 100.0, (e_max - e_min).clamp(min=0.0) / 100.0, torch.log1p(e_mean.clamp(min=0.0)) / 5.0), dim=-1)
             cond_noise = cond_base.float() + self.ce_noise_proj(ce_noise_f)
-            t = NOISE_GATE_BOUND * torch.tanh(self.peak_noise(batch["peak_feat"], batch["peak_spec"].long(), cond_noise) / NOISE_GATE_BOUND)
+            t = NOISE_GATE_BOUND * torch.tanh(self.peak_noise(batch["peak_feat"], batch["peak_spec"].long(), cond_noise, presorted=presorted) / NOISE_GATE_BOUND)
 
             use_iso = self.isophys_cfg.use_isotope_envelope
             R_base = full["row_spec"].shape[0]
@@ -1448,14 +1462,15 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 observable_mask=obs_mask_miss,
             )
 
-            need_cos = bool(self.isophys_cfg.cos_loss_weight > 0.0 and (not return_bilateral_inputs) and peak_u is not None)
-            need_fkl = bool((self.isophys_cfg.frag_kl_weight > 0.0) or return_frag_cal)
+            need_cos = bool(self.isophys_cfg.cos_loss_weight > 0.0 and self.training and (not return_bilateral_inputs) and peak_u is not None)
+            need_fkl = bool((self.isophys_cfg.frag_kl_weight > 0.0 and self.training) or return_frag_cal)
             if need_cos or need_fkl:
                 ps_c = full["peak_spec"].long()
                 Q_c = full["peak_mz"].shape[0]
                 E_c = ep.shape[0]
                 valid_ec = torch.arange(E_c, device=dev, dtype=torch.int64) < n_edges.long()
-                ep_c = torch.where(valid_ec, ep.long().clamp(0, max(Q_c - 1, 0)), torch.zeros_like(ep, dtype=torch.int64))
+                q_tail = max(Q_c - 1, 0)
+                ep_c = torch.where(valid_ec, ep.long().clamp(0, q_tail), torch.full_like(ep, q_tail, dtype=torch.int64))
                 ei_c = torch.where(valid_ec, ei.long().clamp(0, max(log_p_use.numel() - 1, 0)), torch.zeros_like(ei, dtype=torch.int64))
                 e_lp = log_p_use.reshape(-1)[ei_c]
                 e_lp_m = torch.where(valid_ec & torch.isfinite(e_lp), e_lp, torch.full_like(e_lp, -torch.inf))
@@ -1463,7 +1478,7 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 pk_safe = torch.where(torch.isfinite(pk_max), pk_max, torch.zeros_like(pk_max))
                 e_sh = torch.where(valid_ec & torch.isfinite(e_lp_m), e_lp_m - pk_safe[ep_c], torch.full_like(e_lp_m, -100.0))
                 e_w = torch.where(valid_ec & torch.isfinite(e_lp_m), torch.exp(e_sh.clamp(max=0.0)), torch.zeros_like(e_lp_m))
-                e_sum_raw = segment_pool(e_w[:, None], ep_c, Q_c, presorted=False)[:, 0]
+                e_sum_raw = segment_pool(e_w[:, None], ep_c, Q_c, presorted=(dev.type == "cuda"))[:, 0]
                 pk_has = e_sum_raw > 0.5
                 e_sum = e_sum_raw.clamp(min=1e-12)
                 pk_lp = torch.where(pk_has, (torch.log(e_sum) + pk_safe).clamp(min=-20.0, max=0.0), torch.full_like(pk_safe, -20.0))

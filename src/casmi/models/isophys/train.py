@@ -136,7 +136,7 @@ class Phase1Dataset(IterableDataset):
             tot_a = tot_b = tot_u = tot_f = tot_c = tot_us = tot_up = tot_i = tot_r = tot_p = tot_pk = 0
             b_idx = 0
 
-            draw = np.searchsorted(cdf, rng.random(256)).tolist()
+            draw = np.searchsorted(cdf, rng.random(max(256, int(sh.mols * 1.4)))).tolist()
             cand_stream: list[tuple] = []
             if pending is not None:
                 cand_stream.append(pending)
@@ -1298,10 +1298,21 @@ def train(cfg: TrainConfig) -> dict:
                 fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_{an_idx_path.stem}.npz"
                 neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_{an_idx_path.stem}.npz"
 
+            an_st = an_idx_path.stat()
+            an_sig = (int(n_an_ref), int(an_st.st_size), int(an_st.st_mtime_ns))
+
+            def _nbr_meta_path(p_nbr: Path) -> Path:
+                return p_nbr.with_suffix(".an_meta.json")
+
             def _nbr_valid(p_nbr: Path, expected_n: int) -> bool:
                 if not p_nbr.is_file():
                     return False
                 try:
+                    mp_f = _nbr_meta_path(p_nbr)
+                    if mp_f.is_file():
+                        md = json.loads(mp_f.read_text())
+                        if (int(md.get("n_ref", -1)), int(md.get("size", -1)), int(md.get("mtime_ns", -1))) != an_sig:
+                            return False
                     nc = AnalogNeighborCache.load(p_nbr)
                     if nc.pos_idx.shape[0] != expected_n or nc.neg_idx.shape[0] != expected_n:
                         return False
@@ -1310,6 +1321,8 @@ def train(cfg: TrainConfig) -> dict:
                     if nc.neg_idx.size > 0 and int(nc.neg_idx.max()) >= n_an_ref:
                         return False
                     nc.ensure_mmap(p_nbr)
+                    if not mp_f.is_file():
+                        mp_f.write_text(json.dumps({"n_ref": an_sig[0], "size": an_sig[1], "mtime_ns": an_sig[2]}))
                     return True
                 except Exception:
                     return False
@@ -1320,6 +1333,7 @@ def train(cfg: TrainConfig) -> dict:
                 t_a = time.monotonic()
                 fn_c = build_neighbor_cache_for_smiles(an_idx_obj, fold.mol_smiles, fit_nbr_path, k=24, device=device)
                 fn_c.ensure_mmap(fit_nbr_path)
+                _nbr_meta_path(fit_nbr_path).write_text(json.dumps({"n_ref": an_sig[0], "size": an_sig[1], "mtime_ns": an_sig[2]}))
                 print(f"fit neighbors built in {time.monotonic()-t_a:.1f}s", flush=True)
             nb_d = np.load(bank_path, allow_pickle=True)
             uniq_smis = [str(s) for s in nb_d["uniq_smiles"].tolist()]
@@ -1329,6 +1343,7 @@ def train(cfg: TrainConfig) -> dict:
                 t_a = time.monotonic()
                 nn_c = build_neighbor_cache_for_smiles(an_idx_obj, uniq_smis, neg_nbr_path, k=24, device=device)
                 nn_c.ensure_mmap(neg_nbr_path)
+                _nbr_meta_path(neg_nbr_path).write_text(json.dumps({"n_ref": an_sig[0], "size": an_sig[1], "mtime_ns": an_sig[2]}))
                 print(f"neg neighbors ({len(uniq_smis)} mols) built in {time.monotonic()-t_a:.1f}s", flush=True)
             analog_gpu_tables = an_idx_obj.to_gpu_tables(device)
             val_pack = _prepare_inloop_val(fold, cfg, device, an_idx_obj, analog_gpu_tables)

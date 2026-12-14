@@ -477,6 +477,49 @@ def _pack_prepared_bags(
         if not valid_idx:
             continue
 
+        if pair_targets:
+            b_m = len(valid_idx)
+            b_a = sum(len(c_recs[k].atom_feat) for k in valid_idx)
+            b_b = sum(len(c_recs[k].bonds) for k in valid_idx)
+            b_u = sum(len(c_recs[k].formulas) for k in valid_idx)
+            b_f = sum(len(c_recs[k].frag_lo) for k in valid_idx)
+            b_c = sum(len(c_recs[k].atom_feat) ** 2 for k in valid_idx)
+            b_i = b_m * ns
+            b_r = b_u * ns
+            b_p = b_f * ns
+            b_pk = b_m * npk
+            fits_cur = fits_shape(
+                static_shape,
+                tot_m + b_m,
+                tot_a + b_a,
+                tot_b + b_b,
+                tot_u + b_u,
+                tot_f + b_f,
+                tot_c + b_c,
+                tot_us + ns,
+                tot_up + npk,
+                tot_i + b_i,
+                tot_r + b_r,
+                tot_p + b_p,
+                tot_pk + b_pk,
+            )
+            if (not fits_cur) and fits_shape(
+                static_shape,
+                b_m,
+                b_a,
+                b_b,
+                b_u,
+                b_f,
+                b_c,
+                ns,
+                npk,
+                b_i,
+                b_r,
+                b_p,
+                b_pk,
+            ):
+                _flush()
+
         pos = 0
         while pos < len(valid_idx):
             sd_added = False

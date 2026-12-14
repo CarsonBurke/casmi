@@ -338,28 +338,29 @@ class PeakNoise(nn.Module):
         cond: torch.Tensor,
         *,
         peak_valid: torch.Tensor | None = None,
+        presorted: bool = False,
     ) -> torch.Tensor:
         with torch.autocast(peak_feat.device.type, enabled=False):
             S = cond.shape[0]
-            h = self.peak_in(peak_feat.float()) + gather(self.cond_in(cond.float()), peak_spec)
+            h = self.peak_in(peak_feat.float()) + gather(self.cond_in(cond.float()), peak_spec, presorted=presorted)
             if peak_valid is None:
-                count = segment_pool(h.new_ones(peak_spec.shape[0], 1), peak_spec, S)[:, 0]
+                count = segment_pool(h.new_ones(peak_spec.shape[0], 1), peak_spec, S, presorted=presorted)[:, 0]
             else:
                 pv = peak_valid.bool()
-                count = segment_pool(pv.to(h.dtype)[:, None], peak_spec, S)[:, 0]
+                count = segment_pool(pv.to(h.dtype)[:, None], peak_spec, S, presorted=presorted)[:, 0]
             for norm, mlp in zip(self.norms, self.mlps, strict=True):
                 x = norm(h)
                 if peak_valid is None:
-                    mean = segment_pool(x, peak_spec, S) / count.clamp(min=1)[:, None]
+                    mean = segment_pool(x, peak_spec, S, presorted=presorted) / count.clamp(min=1)[:, None]
                     x_top = x
                 else:
                     pv = peak_valid.bool()[:, None]
-                    mean = segment_pool(torch.where(pv, x, torch.zeros_like(x)), peak_spec, S) / count.clamp(min=1)[:, None]
+                    mean = segment_pool(torch.where(pv, x, torch.zeros_like(x)), peak_spec, S, presorted=presorted) / count.clamp(min=1)[:, None]
                     x_top = torch.where(pv, x, torch.full_like(x, -torch.inf))
                 top = x.new_full((S, x.shape[1]), -torch.inf).scatter_reduce(
                     0, peak_spec[:, None].expand_as(x_top), x_top, reduce="amax", include_self=True)
                 top = torch.where(torch.isfinite(top), top, torch.zeros_like(top))
-                h = h + mlp(torch.cat([x, gather(mean, peak_spec), gather(top, peak_spec)], -1))
+                h = h + mlp(torch.cat([x, gather(mean, peak_spec, presorted=presorted), gather(top, peak_spec, presorted=presorted)], -1))
             return self.out(self.ln(h)).squeeze(-1)
 
 

@@ -290,8 +290,10 @@ def extract_peak_edge_features(
     R_use = log_p_use.shape[0]
 
     valid_e = torch.arange(E, device=dev, dtype=torch.int64) < n_edges.long()
-    ep_safe = torch.where(valid_e, ep.clamp(0, max(Q - 1, 0)), torch.zeros_like(ep))
+    q_tail = max(Q - 1, 0)
+    ep_safe = torch.where(valid_e, ep.clamp(0, q_tail), torch.full_like(ep, q_tail))
     ei_safe = torch.where(valid_e, ei.clamp(0, max(R_use * n_items - 1, 0)), torch.zeros_like(ei))
+    ep_presorted = dev.type == "cuda"
 
     edge_lp_raw = log_p_raw_full.reshape(-1)[ei_safe]
     edge_lp_raw_m = torch.where(valid_e & torch.isfinite(edge_lp_raw), edge_lp_raw, torch.full_like(edge_lp_raw, -torch.inf))
@@ -300,16 +302,21 @@ def extract_peak_edge_features(
     safe_max = torch.where(peak_has, peak_max_lp, torch.zeros_like(peak_max_lp))
     shifted_raw = torch.where(valid_e & torch.isfinite(edge_lp_raw_m), edge_lp_raw_m - safe_max[ep_safe], torch.full_like(edge_lp_raw_m, -100.0))
     ew_raw = torch.where(valid_e & torch.isfinite(edge_lp_raw_m), torch.exp(shifted_raw.clamp(max=0.0)), torch.zeros_like(edge_lp_raw_m))
-    ew_sum_raw = segment_pool(ew_raw[:, None], ep_safe, Q, presorted=False)[:, 0].clamp(min=1e-12)
+    ew_sum_raw = segment_pool(ew_raw[:, None], ep_safe, Q, presorted=ep_presorted)[:, 0].clamp(min=1e-12)
     peak_log_p_raw = torch.where(peak_has, torch.log(ew_sum_raw) + safe_max, torch.full_like(safe_max, -20.0))
     peak_log_p = scale_grad(peak_log_p_raw, grad_scale)
 
-    edge_lp = log_p_use.reshape(-1)[ei_safe]
-    edge_lp_m = torch.where(valid_e & torch.isfinite(edge_lp), edge_lp, torch.full_like(edge_lp, -torch.inf))
-    safe_max_s = scale_grad(safe_max, grad_scale)
-    shifted = torch.where(valid_e & torch.isfinite(edge_lp_m), edge_lp_m - safe_max_s[ep_safe], torch.full_like(edge_lp_m, -100.0))
-    ew = torch.where(valid_e & torch.isfinite(edge_lp_m), torch.exp(shifted.clamp(max=0.0)), torch.zeros_like(edge_lp_m))
-    ew_sum = segment_pool(ew[:, None], ep_safe, Q, presorted=False)[:, 0].clamp(min=1e-12)
+    if grad_scale == 0.0:
+        edge_lp_m = edge_lp_raw_m
+        ew = ew_raw
+        ew_sum = ew_sum_raw
+    else:
+        edge_lp = log_p_use.reshape(-1)[ei_safe]
+        edge_lp_m = torch.where(valid_e & torch.isfinite(edge_lp), edge_lp, torch.full_like(edge_lp, -torch.inf))
+        safe_max_s = scale_grad(safe_max, grad_scale)
+        shifted = torch.where(valid_e & torch.isfinite(edge_lp_m), edge_lp_m - safe_max_s[ep_safe], torch.full_like(edge_lp_m, -100.0))
+        ew = torch.where(valid_e & torch.isfinite(edge_lp_m), torch.exp(shifted.clamp(max=0.0)), torch.zeros_like(edge_lp_m))
+        ew_sum = segment_pool(ew[:, None], ep_safe, Q, presorted=ep_presorted)[:, 0].clamp(min=1e-12)
 
     q_e = ew / ew_sum[ep_safe]
     dmz_ppm_e = (dm / emz.clamp(min=50.0) * 1e6 - float(delta_ppm)).clamp(-30.0, 30.0)
@@ -355,7 +362,7 @@ def extract_peak_edge_features(
         ),
         dim=-1,
     )
-    agg = segment_pool(weighted, ep_safe, Q, presorted=False)
+    agg = segment_pool(weighted, ep_safe, Q, presorted=ep_presorted)
     peak_dmz_ppm = torch.where(peak_has, agg[:, 0], torch.zeros_like(agg[:, 0]))
     peak_dmz_da = torch.where(peak_has, agg[:, 1], torch.zeros_like(agg[:, 1]))
     peak_carrier = torch.where(peak_has, agg[:, 2], torch.zeros_like(agg[:, 2]))
@@ -500,12 +507,18 @@ def pack_bilateral_bag_tokens(
     q_lp_raw = torch.where(q_has, peak_edge["peak_log_p_raw"][q_idx].clamp(-20.0, 0.0), torch.full_like(q_w, -20.0))
     with torch.no_grad():
         m_frag_all = peak_edge["peak_has"] & pv & (mz < (pmz_s[ps] - 0.5))
-        n_m_frag_s = segment_pool(m_frag_all.float()[:, None], ps, S, presorted=False)[:, 0]
-        obs_w_sum_s = segment_pool(torch.where(m_frag_all, w_safe, torch.zeros_like(w_safe))[:, None], ps, S, presorted=False)[:, 0].clamp(min=1e-6)
-        obs_log_rel_all = torch.log((w_safe / obs_w_sum_s[ps]).clamp(min=1e-6))
         lp_raw_all = peak_edge["peak_log_p_raw"].detach().float().clamp(-20.0, 0.0)
         p_prob_m_all = torch.where(m_frag_all, torch.exp(lp_raw_all), torch.zeros_like(w_safe))
-        p_prob_sum_s = segment_pool(p_prob_m_all[:, None], ps, S, presorted=False)[:, 0].clamp(min=1e-12)
+        frag_s_agg = segment_pool(
+            torch.stack((m_frag_all.float(), torch.where(m_frag_all, w_safe, torch.zeros_like(w_safe)), p_prob_m_all), dim=-1),
+            ps,
+            S,
+            presorted=True,
+        )
+        n_m_frag_s = frag_s_agg[:, 0]
+        obs_w_sum_s = frag_s_agg[:, 1].clamp(min=1e-6)
+        p_prob_sum_s = frag_s_agg[:, 2].clamp(min=1e-12)
+        obs_log_rel_all = torch.log((w_safe / obs_w_sum_s[ps]).clamp(min=1e-6))
         pred_log_rel_all = (lp_raw_all - torch.log(p_prob_sum_s[ps])).clamp(-15.0, 0.0)
         cal_raw = -F.smooth_l1_loss(pred_log_rel_all, obs_log_rel_all, beta=0.5, reduction="none").clamp(max=10.0)
         cal_all = torch.where(
@@ -527,9 +540,15 @@ def pack_bilateral_bag_tokens(
         bag_regime = torch.zeros((n_pairs, 4), device=dev, dtype=torch.float32).index_add_(0, ip, reg_stack) / sw_pair_den[:, None]
     if bilat_v4_norm:
         m_all_b = peak_edge["peak_has"] & pv
-        obs_ws_all = segment_pool(torch.where(m_all_b, w_safe, torch.zeros_like(w_safe))[:, None], ps, S, presorted=False)[:, 0].clamp(min=1e-6)
         p_all_g = torch.where(m_all_b, torch.exp(peak_edge["peak_log_p"].clamp(-20.0, 0.0)), torch.zeros_like(w_safe))
-        p_sum_g = segment_pool(p_all_g[:, None], ps, S, presorted=False)[:, 0].clamp(min=1e-12)
+        v4_agg = segment_pool(
+            torch.stack((torch.where(m_all_b, w_safe, torch.zeros_like(w_safe)), p_all_g), dim=-1),
+            ps,
+            S,
+            presorted=True,
+        )
+        obs_ws_all = v4_agg[:, 0].clamp(min=1e-6)
+        p_sum_g = v4_agg[:, 1].clamp(min=1e-12)
         q_log_w_rel = torch.log((q_w / obs_ws_all[q_s]).clamp(min=1e-6))
         q_lp_rel = (q_lp - torch.log(p_sum_g[q_s])).clamp(-15.0, 0.0)
         q_res = torch.where(q_has, (q_log_w_rel - q_lp_rel).clamp(-15.0, 15.0), torch.zeros_like(q_w))
@@ -713,11 +732,25 @@ def pack_bilateral_bag_tokens(
 
     if bilat_v4_norm:
         w_m_s = torch.where(m_all_b, w_safe, torch.zeros_like(w_safe))
-        has_m_s = segment_pool(m_all_b.float()[:, None], ps, S, presorted=False)[:, 0] > 0.5
         w_n_s = w_m_s / obs_ws_all[ps]
         p_n_s = p_all_g / p_sum_g[ps]
-        cos_s = segment_pool((torch.sqrt(w_n_s.clamp(min=1e-12)) * torch.sqrt(p_n_s.clamp(min=1e-12)) * m_all_b.float())[:, None], ps, S, presorted=False)[:, 0].clamp(0.0, 1.0)
-        l1_raw_s = segment_pool(((w_n_s - p_n_s).abs() * m_all_b.float())[:, None], ps, S, presorted=False)[:, 0].clamp(0.0, 2.0)
+        m_all_f = m_all_b.float()
+        s_metrics = segment_pool(
+            torch.stack(
+                (
+                    m_all_f,
+                    torch.sqrt(w_n_s.clamp(min=1e-12)) * torch.sqrt(p_n_s.clamp(min=1e-12)) * m_all_f,
+                    (w_n_s - p_n_s).abs() * m_all_f,
+                ),
+                dim=-1,
+            ),
+            ps,
+            S,
+            presorted=True,
+        )
+        has_m_s = s_metrics[:, 0] > 0.5
+        cos_s = s_metrics[:, 1].clamp(0.0, 1.0)
+        l1_raw_s = s_metrics[:, 2].clamp(0.0, 2.0)
         l1_s = torch.where(has_m_s, l1_raw_s, torch.full_like(l1_raw_s, 2.0))
         sw_v_b = sw_s * sv.float()
         sw_den_b = torch.zeros((n_pairs,), device=dev, dtype=torch.float32).index_add_(0, ip, sw_v_b).clamp(min=1e-6)
@@ -990,8 +1023,9 @@ class BilateralBagHead(nn.Module):
         obs_add = torch.where((obs_add_in >= 0) & (obs_add_in < self.add_emb.num_embeddings), obs_add_in, unk)
         miss_add = torch.where((packed["miss_add"] >= 0) & (packed["miss_add"] < self.add_emb.num_embeddings), packed["miss_add"], unk)
 
-        x_obs = self.obs_in(obs_f) + self.add_emb(obs_add) + self.type_emb.weight[0]
-        x_miss = self.miss_in(miss_f) + self.add_emb(miss_add) + self.type_emb.weight[1]
+        act = torch.get_autocast_dtype(dev.type) if torch.is_autocast_enabled(dev.type) else obs_f.dtype
+        x_obs = self.obs_in(obs_f) + self.add_emb(obs_add).to(act) + self.type_emb.weight[0].to(act)
+        x_miss = self.miss_in(miss_f) + self.add_emb(miss_add).to(act) + self.type_emb.weight[1].to(act)
 
         has_tmpl = self.tmpl_in is not None
         if has_tmpl:
@@ -1003,7 +1037,7 @@ class BilateralBagHead(nn.Module):
             else:
                 tmpl_f = torch.zeros((B, T, N_TMPL_FEAT), device=dev, dtype=obs_f.dtype)
                 tmpl_v = torch.zeros((B, T), device=dev, dtype=torch.bool)
-            x_tmpl = (self.tmpl_in(tmpl_f) + self.type_emb.weight[2]) * tmpl_v[..., None].to(x_obs.dtype)
+            x_tmpl = (self.tmpl_in(tmpl_f) + self.type_emb.weight[2].to(act)) * tmpl_v[..., None].to(x_obs.dtype)
             x = torch.cat((x_obs, x_miss, x_tmpl), dim=1)
             valid = torch.cat((obs_v, miss_v, tmpl_v), dim=1)
         else:

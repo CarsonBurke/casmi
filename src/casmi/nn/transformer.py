@@ -11,7 +11,10 @@ from torch.nn.attention.flex_attention import BlockMask, flex_attention
 
 class ReLU2(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return F.relu(x).square()
+        y = F.relu(x)
+        if y.dtype == torch.float16:
+            y = y.clamp(max=250.0)
+        return y.square()
 
 
 def _apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
