@@ -6,6 +6,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import torch
+from numba import njit
 from rdkit import Chem, RDLogger
 from rdkit.Chem import MACCSkeys, rdFingerprintGenerator, rdMolDescriptors
 
@@ -19,7 +20,9 @@ FP_NBITS_M2 = 2048
 FP_NBITS_M3 = 2048
 FP_NBITS_RDK = 2048
 FP_NBITS_MACCS = 167
-FP_TOTAL_BYTES = (FP_NBITS_M2 + FP_NBITS_M3 + FP_NBITS_RDK) // 8 + (FP_NBITS_MACCS + 7) // 8
+FP_NBITS_AP = 2048
+FP_LEGACY_BYTES = (FP_NBITS_M2 + FP_NBITS_M3 + FP_NBITS_RDK) // 8 + (FP_NBITS_MACCS + 7) // 8
+FP_TOTAL_BYTES = FP_LEGACY_BYTES + FP_NBITS_AP // 8
 
 EDIT_FORMULA_DELTAS: np.ndarray = np.unique(
     np.vstack(
@@ -43,17 +46,42 @@ EDIT_FORMULA_DELTAS: np.ndarray = np.unique(
     axis=0,
 )
 
+_EDIT_LO = EDIT_FORMULA_DELTAS.min(axis=0).astype(np.int16)
+_EDIT_HI = EDIT_FORMULA_DELTAS.max(axis=0).astype(np.int16)
+_EDIT_ACTIVE = np.flatnonzero(_EDIT_HI > _EDIT_LO).astype(np.int64)
+_EDIT_LO_ACTIVE = _EDIT_LO[_EDIT_ACTIVE].astype(np.int64)
+_EDIT_SPANS = _EDIT_HI[_EDIT_ACTIVE].astype(np.int64) - _EDIT_LO_ACTIVE + 1
+_EDIT_STRIDES_ACTIVE = np.ones(len(_EDIT_ACTIVE), dtype=np.int64)
+for _k in range(len(_EDIT_ACTIVE) - 2, -1, -1):
+    _EDIT_STRIDES_ACTIVE[_k] = _EDIT_STRIDES_ACTIVE[_k + 1] * _EDIT_SPANS[_k + 1]
+_EDIT_FULL_STRIDES = np.zeros(EDIT_FORMULA_DELTAS.shape[1], dtype=np.int64)
+for _ia, _col in enumerate(_EDIT_ACTIVE):
+    _EDIT_FULL_STRIDES[_col] = _EDIT_STRIDES_ACTIVE[_ia]
+_EDIT_CODES = np.sort(
+    (EDIT_FORMULA_DELTAS[:, _EDIT_ACTIVE].astype(np.int64) - _EDIT_LO_ACTIVE) @ _EDIT_STRIDES_ACTIVE
+)
+_ELEM_MASSES_F64 = np.asarray(ELEMENT_MASSES, dtype=np.float64)
+_L1_LUT_N = 2048
+_L1_LUT_IDX = np.arange(_L1_LUT_N, dtype=np.float32)
+_LUT_DM_HET = (np.exp(-_L1_LUT_IDX / 20.0) * 0.82).astype(np.float32)
+_LUT_DM_OTH = (np.exp(-_L1_LUT_IDX / 14.0) * 0.65).astype(np.float32)
+_LUT_DM_BAD = (np.exp(-_L1_LUT_IDX / 10.0) * 0.25).astype(np.float32)
+_LUT_NO_HET = (np.exp(-_L1_LUT_IDX / 18.0) * 0.72).astype(np.float32)
+_LUT_NO_OTH = (np.exp(-_L1_LUT_IDX / 10.0) * 0.35).astype(np.float32)
+
 
 def _featurize_chunk(smiles_list: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     RDLogger.DisableLog("rdApp.*")
     g_m2 = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=FP_NBITS_M2)
     g_m3 = rdFingerprintGenerator.GetMorganGenerator(radius=3, fpSize=FP_NBITS_M3)
     g_rdk = rdFingerprintGenerator.GetRDKitFPGenerator(maxPath=6, fpSize=FP_NBITS_RDK)
+    g_ap = rdFingerprintGenerator.GetAtomPairGenerator(fpSize=FP_NBITS_AP, countSimulation=False)
     n = len(smiles_list)
     b_m2 = np.zeros((n, FP_NBITS_M2 // 8), dtype=np.uint8)
     b_m3 = np.zeros((n, FP_NBITS_M3 // 8), dtype=np.uint8)
     b_rdk = np.zeros((n, FP_NBITS_RDK // 8), dtype=np.uint8)
     b_maccs = np.zeros((n, (FP_NBITS_MACCS + 7) // 8), dtype=np.uint8)
+    b_ap = np.zeros((n, FP_NBITS_AP // 8), dtype=np.uint8)
     forms = np.zeros((n, 16), dtype=np.int16)
     valid = np.zeros(n, dtype=np.bool_)
 
@@ -72,10 +100,11 @@ def _featurize_chunk(smiles_list: list[str]) -> tuple[np.ndarray, np.ndarray, np
             if bit < len(mac):
                 mac[bit] = 1
         b_maccs[i] = np.packbits(mac[:168])
+        b_ap[i] = np.packbits(g_ap.GetFingerprintAsNumPy(mol).astype(np.uint8))
         with contextlib.suppress(Exception):
             forms[i] = formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol)))
 
-    packed = np.concatenate([b_m2, b_m3, b_rdk, b_maccs], axis=1)
+    packed = np.concatenate([b_m2, b_m3, b_rdk, b_maccs, b_ap], axis=1)
     return packed, forms, valid
 
 
@@ -123,25 +152,158 @@ def multi_fp_tanimoto(
     packed_cand: np.ndarray,
     packed_ref: np.ndarray,
     *,
-    weights: tuple[float, float, float, float] = (0.45, 0.25, 0.20, 0.10),
+    weights: tuple[float, ...] = (0.40, 0.22, 0.16, 0.07, 0.15),
     device: torch.device,
 ) -> tuple[np.ndarray, np.ndarray]:
     if len(packed_cand) == 0 or len(packed_ref) == 0:
         z = np.zeros((len(packed_cand), len(packed_ref)), dtype=np.float32)
         return z, z
-    slices = ((0, 256), (256, 512), (512, 768), (768, 789))
+    has_ap = packed_cand.shape[1] >= FP_TOTAL_BYTES and packed_ref.shape[1] >= FP_TOTAL_BYTES and len(weights) >= 5
+    if has_ap:
+        slices = ((0, 256), (256, 512), (512, 768), (768, 789), (789, 1045))
+        eff_w = tuple(float(x) for x in weights[:5])
+    else:
+        slices = ((0, 256), (256, 512), (512, 768), (768, 789))
+        raw_w = tuple(float(x) for x in weights[:4])
+        w_sum = sum(raw_w)
+        eff_w = tuple(x / w_sum for x in raw_w) if w_sum > 0.0 else (0.45, 0.25, 0.20, 0.10)
     t_m2 = tanimoto_matrix(
         unpack_fp_slice(packed_cand, 0, 256, device),
         unpack_fp_slice(packed_ref, 0, 256, device),
     )
-    total = weights[0] * t_m2
-    for (lo, hi), w in zip(slices[1:], weights[1:], strict=True):
+    total = eff_w[0] * t_m2
+    for (lo, hi), w in zip(slices[1:], eff_w[1:], strict=True):
         if w > 0.0:
             total = total + w * tanimoto_matrix(
                 unpack_fp_slice(packed_cand, lo, hi, device),
                 unpack_fp_slice(packed_ref, lo, hi, device),
             )
     return t_m2.cpu().numpy().astype(np.float32), total.cpu().numpy().astype(np.float32)
+
+
+@njit(cache=True)
+def _formula_consistency_kernel(
+    fc: np.ndarray,
+    fr: np.ndarray,
+    lo_v: np.ndarray,
+    hi_v: np.ndarray,
+    f_strides: np.ndarray,
+    e_codes: np.ndarray,
+    e_masses: np.ndarray,
+    exp_dm: np.ndarray,
+    use_dm: bool,
+    lut_dm_het: np.ndarray,
+    lut_dm_oth: np.ndarray,
+    lut_dm_bad: np.ndarray,
+    lut_no_het: np.ndarray,
+    lut_no_oth: np.ndarray,
+) -> np.ndarray:
+    nc = fc.shape[0]
+    nr = fr.shape[0]
+    n_el = fc.shape[1]
+    out = np.zeros((nc, nr), dtype=np.float32)
+    cand_ok = np.zeros(nc, dtype=np.bool_)
+    cand_m = np.zeros(nc, dtype=np.float64)
+    for i in range(nc):
+        s = 0
+        ms = 0.0
+        for k in range(n_el):
+            v = int(fc[i, k])
+            s += v
+            if use_dm:
+                ms += float(v) * e_masses[k]
+        cand_ok[i] = s > 0
+        cand_m[i] = ms
+    ref_ok = np.zeros(nr, dtype=np.bool_)
+    ref_m = np.zeros(nr, dtype=np.float64)
+    ref_tol = np.zeros(nr, dtype=np.float64)
+    ref_has_dm = np.zeros(nr, dtype=np.bool_)
+    for j in range(nr):
+        s = 0
+        ms = 0.0
+        for k in range(n_el):
+            v = int(fr[j, k])
+            s += v
+            if use_dm:
+                ms += float(v) * e_masses[k]
+        ref_ok[j] = s > 0
+        ref_m[j] = ms
+        if use_dm:
+            edm = exp_dm[j]
+            if np.isfinite(edm):
+                ref_has_dm[j] = True
+                ab = -edm if edm < 0.0 else edm
+                if ab < 200.0:
+                    ab = 200.0
+                tol = 25e-6 * ab
+                if tol < 0.025:
+                    tol = 0.025
+                ref_tol[j] = tol
+    n_ec = len(e_codes)
+    lut_n = len(lut_dm_het)
+    for i in range(nc):
+        if not cand_ok[i]:
+            continue
+        cm = cand_m[i]
+        for j in range(nr):
+            if not ref_ok[j]:
+                continue
+            l1 = 0
+            same_het = True
+            in_box = True
+            code = np.int64(0)
+            for k in range(n_el):
+                d = int(fc[i, k]) - int(fr[j, k])
+                l1 += -d if d < 0 else d
+                if (k == 2 or k >= 4) and d != 0:
+                    same_het = False
+                if in_box:
+                    if d < lo_v[k] or d > hi_v[k]:
+                        in_box = False
+                    elif f_strides[k] != 0:
+                        code += (d - lo_v[k]) * f_strides[k]
+            is_exact = False
+            if in_box and l1 > 0:
+                l_idx = 0
+                r_idx = n_ec - 1
+                while l_idx <= r_idx:
+                    mid = (l_idx + r_idx) >> 1
+                    v = e_codes[mid]
+                    if v == code:
+                        is_exact = True
+                        break
+                    if v < code:
+                        l_idx = mid + 1
+                    else:
+                        r_idx = mid - 1
+            if use_dm:
+                if ref_has_dm[j]:
+                    diff_m = (cm - ref_m[j]) - exp_dm[j]
+                    if diff_m < 0.0:
+                        diff_m = -diff_m
+                    mass_ok = diff_m <= ref_tol[j]
+                else:
+                    mass_ok = True
+                if l1 == 0 and mass_ok:
+                    out[i, j] = np.float32(1.0)
+                elif is_exact and mass_ok:
+                    out[i, j] = np.float32(0.95)
+                elif mass_ok and same_het:
+                    out[i, j] = lut_dm_het[l1] if l1 < lut_n else np.float32(0.0)
+                elif mass_ok:
+                    out[i, j] = lut_dm_oth[l1] if l1 < lut_n else np.float32(0.0)
+                else:
+                    out[i, j] = lut_dm_bad[l1] if l1 < lut_n else np.float32(0.0)
+            else:
+                if l1 == 0:
+                    out[i, j] = np.float32(1.0)
+                elif is_exact:
+                    out[i, j] = np.float32(0.92)
+                elif same_het:
+                    out[i, j] = lut_no_het[l1] if l1 < lut_n else np.float32(0.0)
+                else:
+                    out[i, j] = lut_no_oth[l1] if l1 < lut_n else np.float32(0.0)
+    return out
 
 
 def formula_consistency_matrix(
@@ -151,57 +313,26 @@ def formula_consistency_matrix(
 ) -> np.ndarray:
     if len(forms_cand) == 0 or len(forms_ref) == 0:
         return np.zeros((len(forms_cand), len(forms_ref)), dtype=np.float32)
-    cand_ok = forms_cand.sum(axis=1) > 0
-    ref_ok = forms_ref.sum(axis=1) > 0
-    both_ok = cand_ok[:, None] & ref_ok[None, :]
-    diff = forms_cand[:, None, :] - forms_ref[None, :, :]
-    l1 = np.abs(diff).sum(axis=2).astype(np.float32)
-    same_het = (diff[:, :, 2] == 0) & np.all(diff[:, :, 4:] == 0, axis=2)
-    is_exact_edit = np.zeros(l1.shape, dtype=np.bool_)
-    for d in EDIT_FORMULA_DELTAS:
-        is_exact_edit |= np.all(diff == d[None, None, :], axis=2)
-    if expected_delta_mass is not None and len(expected_delta_mass) == len(forms_ref):
-        exp_dm = np.asarray(expected_delta_mass, dtype=np.float64)[None, :]
-        has_dm = np.isfinite(exp_dm)
-        dm_cand = np.tensordot(diff.astype(np.float64), ELEMENT_MASSES, axes=([2], [0]))
-        tol = np.maximum(0.025, 25e-6 * np.maximum(np.abs(exp_dm), 200.0))
-        mass_ok = (~has_dm) | (np.abs(dm_cand - exp_dm) <= tol)
-        score = np.where(
-            ~both_ok,
-            0.0,
-            np.where(
-                (l1 == 0) & mass_ok,
-                1.0,
-                np.where(
-                    is_exact_edit & mass_ok,
-                    0.95,
-                    np.where(
-                        mass_ok & same_het,
-                        np.exp(-l1 / 20.0) * 0.82,
-                        np.where(
-                            mass_ok,
-                            np.exp(-l1 / 14.0) * 0.65,
-                            np.exp(-l1 / 10.0) * 0.25,
-                        ),
-                    ),
-                ),
-            ),
-        )
-        return score.astype(np.float32)
-    score = np.where(
-        ~both_ok,
-        0.0,
-        np.where(
-            l1 == 0,
-            1.0,
-            np.where(
-                is_exact_edit,
-                0.92,
-                np.where(same_het, np.exp(-l1 / 18.0) * 0.72, np.exp(-l1 / 10.0) * 0.35),
-            ),
-        ),
+    fc = np.ascontiguousarray(forms_cand, dtype=np.int16)
+    fr = np.ascontiguousarray(forms_ref, dtype=np.int16)
+    use_dm = expected_delta_mass is not None and len(expected_delta_mass) == len(fr)
+    exp_dm = np.ascontiguousarray(expected_delta_mass, dtype=np.float64) if use_dm else np.empty(0, dtype=np.float64)
+    return _formula_consistency_kernel(
+        fc,
+        fr,
+        _EDIT_LO,
+        _EDIT_HI,
+        _EDIT_FULL_STRIDES,
+        _EDIT_CODES,
+        _ELEM_MASSES_F64,
+        exp_dm,
+        bool(use_dm),
+        _LUT_DM_HET,
+        _LUT_DM_OTH,
+        _LUT_DM_BAD,
+        _LUT_NO_HET,
+        _LUT_NO_OTH,
     )
-    return score.astype(np.float32)
 
 
 def neighbor_propagation_scores(
@@ -218,7 +349,7 @@ def neighbor_propagation_scores(
     is_plaus: np.ndarray,
     n_spec_hits: np.ndarray,
     *,
-    power: float = 2.0,
+    power: float = 3.0,
     top_m: int = 5,
     withhold_own: bool = False,
 ) -> dict[str, np.ndarray]:
@@ -235,13 +366,16 @@ def neighbor_propagation_scores(
             "exact_lib_sim": z,
         }
 
+    n_tot = np.maximum(np.asarray(n_unsh, dtype=np.float32) + np.asarray(n_sh, dtype=np.float32), 0.0)
+    pk_w = np.square(n_tot / (n_tot + 3.0)).astype(np.float32)
+
     sim_classic = np.maximum(sim_unsh, sim_sh).astype(np.float32)
-    w_classic = np.power(np.clip(sim_classic, 0.0, 1.0), power)
-    w_joint = np.power(np.clip(sim_joint, 0.0, 1.0), power)
+    w_classic = (np.power(np.clip(sim_classic, 0.0, 1.0), power) * pk_w).astype(np.float32)
+    w_joint = (np.power(np.clip(sim_joint, 0.0, 1.0), power) * pk_w).astype(np.float32)
 
     dual_bonus = np.where((n_unsh >= 1) & (n_sh >= 1), 1.15, 1.0).astype(np.float32)
     dual_strong = np.where((n_unsh >= 2) & (n_sh >= 2), 1.10, 1.0).astype(np.float32)
-    edit_bonus = np.where(is_plaus, 1.15, 0.90).astype(np.float32)
+    edit_bonus = np.where(is_plaus, 1.08, 1.0).astype(np.float32)
     spec_bonus = (1.0 + 0.12 * np.log1p(np.maximum(n_spec_hits - 1, 0))).astype(np.float32)
     w_rich = w_joint * dual_bonus * dual_strong * edit_bonus * spec_bonus
 
