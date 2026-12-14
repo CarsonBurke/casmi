@@ -116,15 +116,8 @@ def select_bench_bags(
     return out.with_columns(molecule_id=pl.Series(mids, dtype=pl.String))
 
 
-def stage_bench(out_dir: Path = OUT, *, per_bin: int = PER_BIN, seed: int = SEED) -> dict:
-    t0 = time.time()
-    table = roster.load()
-    p_bags = panel.bags(table)
-    chosen = select_bench_bags(table, p_bags, per_bin=per_bin, seed=seed)
-
+def _stage_selected(chosen: pl.DataFrame, out_dir: Path, tag: str, table: pl.DataFrame, t0: float) -> dict:
     assert (chosen["fold"] == 0).all()
-    assert chosen["cluster"].n_unique() == chosen.height
-    assert chosen["mol_id"].n_unique() == chosen.height
     fit_clusters = set(table.filter(pl.Series(folds.fit_mask(table["fold"].to_numpy(), table["buffer"].to_numpy(), (0,))))["cluster"].to_list())
     assert not (set(chosen["cluster"].to_list()) & fit_clusters)
 
@@ -150,7 +143,7 @@ def stage_bench(out_dir: Path = OUT, *, per_bin: int = PER_BIN, seed: int = SEED
                 )
             )
         base += n
-    salt = hashlib.sha256(f"c2_np_bench_f0-{folds.generation()}-spec".encode()).digest()[:16]
+    salt = hashlib.sha256(f"{tag}-{folds.generation()}-spec".encode()).digest()[:16]
     spectra = (
         pl.concat(got)
         .join(scan_rows.select("bag", "molecule_id", "spec_id"), on="spec_id", validate="1:m")
@@ -193,17 +186,13 @@ def stage_bench(out_dir: Path = OUT, *, per_bin: int = PER_BIN, seed: int = SEED
     rem_rows = np.unique(np.concatenate([rem_ik, copy_rows]))
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    chosen.select(
-        "bag", "mol_id", "molecule_id", "key", "cluster", "fold", "domain", "source", "lit_bin", "literature", "truth_row", "ppm"
-    ).write_parquet(out_dir / "bags.parquet")
+    keep_cols = [c for c in ("bag", "mol_id", "molecule_id", "key", "cluster", "fold", "domain", "source", "lit_bin", "literature", "truth_row", "ppm") if c in chosen.columns]
+    chosen.select(keep_cols).write_parquet(out_dir / "bags.parquet")
     spectra.select("molecule_id", "spectrum_id", *panel.QUERY_COLUMNS).write_parquet(out_dir / "test.parquet")
     np.save(out_dir / "remove_rows_all.npy", rem_rows)
 
-    counts = {
-        f"{b}|{d}": int(c)
-        for b, d, c in chosen.group_by("lit_bin", "domain").len().sort("lit_bin", "domain").iter_rows()
-    }
     summary = {
+        "tag": tag,
         "fold_generation": folds.generation(),
         "fold": 0,
         "bags": chosen.height,
@@ -211,16 +200,56 @@ def stage_bench(out_dir: Path = OUT, *, per_bin: int = PER_BIN, seed: int = SEED
         "spectra": spectra.height,
         "removed_train_rows": int(len(rem_rows)),
         "removed_copy_rows": int(len(np.unique(copy_rows))),
-        "counts_by_lit_domain": counts,
         "elapsed_s": round(time.time() - t0, 2),
     }
+    if "lit_bin" in chosen.columns:
+        summary["counts_by_lit_domain"] = {
+            f"{b}|{d}": int(c)
+            for b, d, c in chosen.group_by("lit_bin", "domain").len().sort("lit_bin", "domain").iter_rows()
+        }
+    else:
+        summary["counts_by_domain_source"] = {
+            f"{d}|{s}": int(c)
+            for d, s, c in chosen.group_by("domain", "source").len().sort("domain", "source").iter_rows()
+        }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
 
 
+def stage_bench(out_dir: Path = OUT, *, per_bin: int = PER_BIN, seed: int = SEED) -> dict:
+    t0 = time.time()
+    table = roster.load()
+    p_bags = panel.bags(table)
+    chosen = select_bench_bags(table, p_bags, per_bin=per_bin, seed=seed)
+    assert chosen["cluster"].n_unique() == chosen.height
+    assert chosen["mol_id"].n_unique() == chosen.height
+    return _stage_selected(chosen, out_dir, "c2_np_bench_f0", table, t0)
+
+
+def stage_ext_bench(out_dir: Path = panel.RUNS / "ext_bench_f0") -> dict:
+    t0 = time.time()
+    table = roster.load()
+    cat = catalogue.Catalogue()
+    chosen = table.filter(
+        (pl.col("fold") == 0)
+        & (pl.col("truth_row") >= cat.n)
+        & (~pl.col("absent"))
+        & pl.col("mass_ok").fill_null(False)
+        & (~pl.col("store_dropped").fill_null(False))
+    ).sort("bag")
+    salt = hashlib.sha256(f"ext_bench_f0-{folds.generation()}".encode()).digest()[:16]
+    mids = [
+        "m_ext_" + hashlib.sha256(salt + int(b).to_bytes(8, "little")).hexdigest()[:10]
+        for b in chosen["bag"].to_list()
+    ]
+    chosen = chosen.with_columns(molecule_id=pl.Series(mids, dtype=pl.String))
+    return _stage_selected(chosen, out_dir, "ext_bench_f0", table, t0)
+
+
 def main() -> None:
-    rep = stage_bench()
-    print(json.dumps(rep, indent=2), flush=True)
+    rep_c2 = stage_bench()
+    rep_ext = stage_ext_bench()
+    print(json.dumps({"c2_np_bench_f0": rep_c2, "ext_bench_f0": rep_ext}, indent=2), flush=True)
 
 
 if __name__ == "__main__":
