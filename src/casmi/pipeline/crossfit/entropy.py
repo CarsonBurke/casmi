@@ -160,7 +160,7 @@ def _similarity_weighted(m1, a, m2, b, tol, tol_ppm=0.0):
         else:
             lo_tol = tol
             hi_mz = mx + tol
-        while start < n2 and float(m2[start]) < mx - lo_tol:
+        while start < n2 and (not np.isfinite(m2[start]) or float(m2[start]) < mx - lo_tol):
             start += 1
         y = start
         while y < n2 and float(m2[y]) <= hi_mz:

@@ -1155,6 +1155,83 @@ def _search_c1_masked(
     return out
 
 
+def _score_c1_slate_chunked(
+    bag_model: object,
+    bag_spectra_ref: object,
+    bag_scans_by_mid: dict[str, np.ndarray],
+    mol_ids: list[str],
+    query_mass: list[float],
+    inj_q_idx: list[int],
+    inj_smis_list: list[list[str]],
+    inj_keys_list: list[list[str]],
+    valid_inj: list[int],
+    cand_smis: list[list[str]],
+    cand_keys: list[list[str]],
+    cand_base: list[np.ndarray],
+    cand_prior: list[np.ndarray],
+    c1_injected_pos: dict[int, list[int]],
+    errors: list[str],
+    device: torch.device,
+    *,
+    stage_gpu: bool,
+    w_cross: float,
+    strict: bool,
+    chunk_size: int = 256,
+    score_fn: object | None = None,
+) -> None:
+    if not valid_inj:
+        return
+    if score_fn is None:
+        bag_smi_score = importlib.import_module("casmi.models.inverse.bag.smiles_score")
+        score_fn = bag_smi_score.score_smiles_candidates
+    use_cross = bool(w_cross != 0.0 and getattr(bag_model, "cross", None) is not None)
+    n_workers = shard_workers(4)
+    with _staged_on_device([bag_model], device, stage_gpu):
+        for ch_a in range(0, len(valid_inj), chunk_size):
+            ch_pos = valid_inj[ch_a : ch_a + chunk_size]
+            ch_scans = np.stack([bag_scans_by_mid[mol_ids[inj_q_idx[pos]]] for pos in ch_pos], axis=0)
+            ch_mass = np.array([query_mass[inj_q_idx[pos]] for pos in ch_pos], dtype=np.float64)
+            ch_smis = [inj_smis_list[pos] for pos in ch_pos]
+            try:
+                s1_inj, x_inj = score_fn(
+                    bag_model,
+                    bag_spectra_ref,
+                    ch_scans,
+                    ch_mass,
+                    ch_smis,
+                    device,
+                    workers=n_workers,
+                    score_cross=use_cross,
+                )
+            except Exception as exc:
+                if strict:
+                    raise
+                errors.append(f"c1_slate: {exc}")
+                _clear_cuda_cache(device)
+                continue
+            for out_j, pos in enumerate(ch_pos):
+                q_i = inj_q_idx[pos]
+                s1_a = np.asarray(s1_inj[out_j], dtype=np.float64)
+                x_a = np.asarray(x_inj[out_j], dtype=np.float64)
+                keep_smis: list[str] = []
+                keep_keys: list[str] = []
+                keep_base: list[float] = []
+                for p_j, (smi_j, key_j) in enumerate(zip(inj_smis_list[pos], inj_keys_list[pos], strict=True)):
+                    if p_j < len(s1_a) and np.isfinite(s1_a[p_j]) and s1_a[p_j] > -1e8:
+                        xv = float(x_a[p_j]) if (p_j < len(x_a) and np.isfinite(x_a[p_j]) and x_a[p_j] > -1e8) else 0.0
+                        keep_smis.append(smi_j)
+                        keep_keys.append(key_j)
+                        keep_base.append(float(s1_a[p_j]) + (w_cross * xv if w_cross != 0.0 else 0.0))
+                if keep_smis:
+                    start_p = len(cand_smis[q_i])
+                    cand_smis[q_i] = cand_smis[q_i] + keep_smis
+                    cand_keys[q_i] = cand_keys[q_i] + keep_keys
+                    cand_base[q_i] = np.concatenate([cand_base[q_i], np.asarray(keep_base, dtype=np.float64)])
+                    cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.zeros(len(keep_smis), dtype=np.float64)])
+                    c1_injected_pos[q_i] = list(range(start_p, start_p + len(keep_smis)))
+            _clear_cuda_cache(device)
+
+
 def _prepare_analog_frame(df: pl.DataFrame) -> pl.DataFrame:
     if "ionization_mode" not in df.columns:
         df = df.with_columns(pl.lit(None, dtype=pl.String).alias("ionization_mode"))
@@ -1587,6 +1664,8 @@ def predict_dataframe(
             "has_c1_extlib": bool(
                 cfg.use_c1_gate and cfg.use_c1_extlib and assets.c1_lib is not None and assets.has_c1_extlib
             ),
+            "has_c1_massbank2026": bool(assets.c1_lib is not None and getattr(assets.c1_lib, "n_extra", 0) > 0),
+            "c1_n_extra": int(getattr(assets.c1_lib, "n_extra", 0)) if assets.c1_lib is not None else 0,
             "has_analog": bool(cfg.use_analog and assets.analog_index is not None),
             "has_analog_extlib": bool(
                 cfg.use_analog and cfg.use_analog_extlib and assets.analog_index is not None and assets.has_analog_extlib
@@ -1819,6 +1898,7 @@ def predict_dataframe(
                 )
                 cand_prior[q_i] = np.asarray(r_pr[k_pos], dtype=np.float64)
 
+    errors: list[str] = []
     c1_is_v3 = bool(assets.c1_gate_model is not None and assets.c1_gate_model.is_v3)
     c1_rank_mode = "v2" if c1_is_v3 else "v1"
     c1_top_lib = (
@@ -1883,49 +1963,34 @@ def predict_dataframe(
                 cfg.stage1_kind == "bag"
                 and assets.bag_model is not None
                 and bag_spectra_ref is not None
+                and bag_scans_by_mid is not None
             ):
-                bag_smi_score = importlib.import_module("casmi.models.inverse.bag.smiles_score")
                 valid_inj = [
                     pos
                     for pos, q_i in enumerate(inj_q_idx)
                     if mol_ids[q_i] in bag_scans_by_mid and np.isfinite(query_mass[q_i]) and query_mass[q_i] > 0.0
                 ]
-                if valid_inj:
-                    inj_scans = np.stack([bag_scans_by_mid[mol_ids[inj_q_idx[pos]]] for pos in valid_inj], axis=0)
-                    inj_mass = np.array([query_mass[inj_q_idx[pos]] for pos in valid_inj], dtype=np.float64)
-                    inj_smis_v = [inj_smis_list[pos] for pos in valid_inj]
-                    with _staged_on_device([assets.bag_model], device, stage_gpu):
-                        s1_inj, x_inj = bag_smi_score.score_smiles_candidates(
-                            assets.bag_model,
-                            bag_spectra_ref,
-                            inj_scans,
-                            inj_mass,
-                            inj_smis_v,
-                            device,
-                            workers=shard_workers(4),
-                            score_cross=bool(cfg.w_cross != 0.0 and assets.bag_model.cross is not None),
-                        )
-                    _clear_cuda_cache(device)
-                    for out_j, pos in enumerate(valid_inj):
-                        q_i = inj_q_idx[pos]
-                        s1_a = np.asarray(s1_inj[out_j], dtype=np.float64)
-                        x_a = np.asarray(x_inj[out_j], dtype=np.float64)
-                        keep_smis: list[str] = []
-                        keep_keys: list[str] = []
-                        keep_base: list[float] = []
-                        for p_j, (smi_j, key_j) in enumerate(zip(inj_smis_list[pos], inj_keys_list[pos], strict=True)):
-                            if p_j < len(s1_a) and np.isfinite(s1_a[p_j]) and s1_a[p_j] > -1e8:
-                                xv = float(x_a[p_j]) if (p_j < len(x_a) and np.isfinite(x_a[p_j]) and x_a[p_j] > -1e8) else 0.0
-                                keep_smis.append(smi_j)
-                                keep_keys.append(key_j)
-                                keep_base.append(float(s1_a[p_j]) + (cfg.w_cross * xv if cfg.w_cross != 0.0 else 0.0))
-                        if keep_smis:
-                            start_p = len(cand_smis[q_i])
-                            cand_smis[q_i] = cand_smis[q_i] + keep_smis
-                            cand_keys[q_i] = cand_keys[q_i] + keep_keys
-                            cand_base[q_i] = np.concatenate([cand_base[q_i], np.asarray(keep_base, dtype=np.float64)])
-                            cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.zeros(len(keep_smis), dtype=np.float64)])
-                            c1_injected_pos[q_i] = list(range(start_p, start_p + len(keep_smis)))
+                _score_c1_slate_chunked(
+                    assets.bag_model,
+                    bag_spectra_ref,
+                    bag_scans_by_mid,
+                    mol_ids,
+                    query_mass,
+                    inj_q_idx,
+                    inj_smis_list,
+                    inj_keys_list,
+                    valid_inj,
+                    cand_smis,
+                    cand_keys,
+                    cand_base,
+                    cand_prior,
+                    c1_injected_pos,
+                    errors,
+                    device,
+                    stage_gpu=stage_gpu,
+                    w_cross=cfg.w_cross,
+                    strict=strict,
+                )
             else:
                 for q_i, add_smis, add_keys in zip(inj_q_idx, inj_smis_list, inj_keys_list, strict=True):
                     start_p = len(cand_smis[q_i])
@@ -2152,7 +2217,6 @@ def predict_dataframe(
                 cand_an[i] = full_an
         _clear_cuda_cache(device)
 
-    errors: list[str] = []
     online_c3_cands: dict[str, list[dict]] = {}
     c3_online_stats: dict | None = None
     if c3_mode == "online" and cfg.c3_max_inject > 0 and assets.c3_online_engine is not None:
@@ -2462,7 +2526,7 @@ def predict_dataframe(
                             top_lib_hits=c1_top_lib,
                             mode=cfg.c1_mode,
                             eps_cat=cfg.c1_eps_cat,
-                            scored_in_slate=c1_inject,
+                            scored_in_slate=False,
                         )
                         for k_f, s_f, _p_f in fused:
                             if s_f:
@@ -2490,7 +2554,7 @@ def predict_dataframe(
                         top_lib_hits=c1_top_lib,
                         mode=cfg.c1_mode,
                         eps_cat=cfg.c1_eps_cat,
-                        scored_in_slate=c1_inject,
+                        scored_in_slate=False,
                     )
                     for k_f, s_f, _p_f in fused:
                         if s_f:
@@ -2636,6 +2700,8 @@ def predict_dataframe(
         "has_c1_extlib": bool(
             cfg.use_c1_gate and cfg.use_c1_extlib and assets.c1_lib is not None and assets.has_c1_extlib
         ),
+        "has_c1_massbank2026": bool(assets.c1_lib is not None and getattr(assets.c1_lib, "n_extra", 0) > 0),
+        "c1_n_extra": int(getattr(assets.c1_lib, "n_extra", 0)) if assets.c1_lib is not None else 0,
         "has_analog": bool(cfg.use_analog and assets.analog_index is not None),
         "has_analog_extlib": bool(
             cfg.use_analog and cfg.use_analog_extlib and assets.analog_index is not None and assets.has_analog_extlib

@@ -585,7 +585,9 @@ def _score_bag_hits(
         st = bucket.get(k)
         nf = nfd if nfd >= nfnl else nfnl
         best_f = sn if sn >= mc else mc
-        rep_key = (1 if best_f > 0.0 else 0, 0.55 * sn + 0.45 * mc, best_f, sa)
+        base_rep = 0.55 * sn + 0.45 * mc
+        nl_rep = 0.90 * mc
+        rep_key = (1 if best_f > 0.0 else 0, base_rep if base_rep >= nl_rep else nl_rep, best_f, sa)
         frag_key = (best_f, nf, sn, mc, sa)
         if st is None:
             bucket[k] = {
@@ -954,7 +956,6 @@ def search_library(
                     "n_ge70": int(n_ge70),
                     "n_ge80": int(n_ge80),
                     "gap_to_best": float(max(0.0, best_overall - sim)),
-                    "rank_score": float(0.45 * s_noprec_v + 0.25 * s_noprec_v + 0.30 * mc_v + 0.03 * same_add),
                 })
             out_v1[mid] = hits_out_v1
         return out_v1
@@ -1055,7 +1056,7 @@ def search_library(
     return out
 
 
-def _feature_map(hit: dict) -> dict[str, float]:
+def _feature_map(hit: dict, *, is_v3: bool | None = None) -> dict[str, float]:
     s1 = float(np.clip(float(hit["s1"]), 0.0, 1.0))
     s1_mean = float(np.clip(float(hit.get("s1_mean", s1)), 0.0, 1.0))
     sn = float(np.clip(float(hit["s_noprec"]), 0.0, 1.0))
@@ -1070,7 +1071,8 @@ def _feature_map(hit: dict) -> dict[str, float]:
     ppm = min(max(raw_ppm, 0.0), 50.0) if np.isfinite(raw_ppm) else 50.0
     ppm_excess = (min(max(ppm - 5.0, 0.0), 45.0) / 10.0) ** 1.5
     n_ge70 = max(0, int(hit["n_ge70"]))
-    self_ge70 = (best_frag >= 0.70) if "rank_score" in hit else (s1 >= 0.70)
+    use_v3 = ("rank_score" in hit) if is_v3 is None else bool(is_v3)
+    self_ge70 = (best_frag >= 0.70) if use_v3 else (s1 >= 0.70)
     n_comp = max(0, n_ge70 - (1 if self_ge70 else 0))
     margin = float(hit["margin"])
     sn_margin = float(hit.get("s_noprec_margin", margin))
@@ -1107,8 +1109,13 @@ def _feature_map(hit: dict) -> dict[str, float]:
     }
 
 
-def hit_features(hit: dict, feature_names: tuple[str, ...] = FEATURE_NAMES) -> np.ndarray:
-    fm = _feature_map(hit)
+def hit_features(
+    hit: dict,
+    feature_names: tuple[str, ...] = FEATURE_NAMES,
+    *,
+    is_v3: bool | None = None,
+) -> np.ndarray:
+    fm = _feature_map(hit, is_v3=is_v3)
     return np.array([fm[name] for name in feature_names], dtype=np.float64)
 
 
@@ -1152,7 +1159,7 @@ class C1Gate:
         return logit
 
     def raw_logit(self, hit: dict) -> float:
-        return self.raw_logit_from_vec(hit_features(hit, self.feature_names))
+        return self.raw_logit_from_vec(hit_features(hit, self.feature_names, is_v3=self.is_v3))
 
     def predict_prob(self, hit: dict) -> float:
         if self.is_v3:

@@ -668,5 +668,214 @@ def test_inference_c1_v2_massbank2026_discovery_and_unified_slate(tmp_path):
     res = inference.predict_dataframe(q_df, assets, cfg, strict=True, return_intermediates=True)
     assert res.ranked_keys["Q_MB26"][0] == mb_mk
     assert res.ranked_smiles["Q_MB26"][0] == mb_smi
+    assert res.report["has_c1_massbank2026"] is True
+    assert res.report["c1_n_extra"] == 1
     assert res.intermediates is not None and len(res.intermediates["Q_MB26"]["c1_hits"]) >= 1
+
+    empty_res = inference.predict_dataframe(q_df.head(0), assets, cfg, strict=True)
+    assert empty_res.report["has_c1_massbank2026"] is True
+    assert empty_res.report["c1_n_extra"] == 1
+
+
+def test_c1_slate_chunked_scoring_over_256_and_error_guard():
+    import torch
+
+    n = 300
+    mol_ids = [f"M{i}" for i in range(n)]
+    query_mass = [200.0] * n
+    bag_scans_by_mid = {m: np.zeros(7, dtype=np.int32) for m in mol_ids}
+    inj_q_idx = list(range(n))
+    inj_smis_list = [["CCO"] for _ in range(n)]
+    inj_keys_list = [[f"K{i}"] for i in range(n)]
+    valid_inj = list(range(n))
+    cand_smis = [[] for _ in range(n)]
+    cand_keys = [[] for _ in range(n)]
+    cand_base = [np.zeros(0, dtype=np.float64) for _ in range(n)]
+    cand_prior = [np.zeros(0, dtype=np.float64) for _ in range(n)]
+    c1_injected_pos: dict[int, list[int]] = {}
+    errors: list[str] = []
+    seen_chunks: list[int] = []
+
+    class _DummyModel(torch.nn.Module):
+        cross = None
+
+    def _fake_score(model, spec, scans, mass, smis_v, dev, *, workers, score_cross):
+        seen_chunks.append(len(smis_v))
+        return [np.array([2.5]) for _ in smis_v], [np.array([0.0]) for _ in smis_v]
+
+    inference._score_c1_slate_chunked(
+        _DummyModel(),
+        object(),
+        bag_scans_by_mid,
+        mol_ids,
+        query_mass,
+        inj_q_idx,
+        inj_smis_list,
+        inj_keys_list,
+        valid_inj,
+        cand_smis,
+        cand_keys,
+        cand_base,
+        cand_prior,
+        c1_injected_pos,
+        errors,
+        torch.device("cpu"),
+        stage_gpu=False,
+        w_cross=0.0,
+        strict=True,
+        score_fn=_fake_score,
+    )
+    assert seen_chunks == [256, 44]
+    assert len(c1_injected_pos) == n
+    assert not errors
+    assert cand_keys[0] == ["K0"] and cand_keys[299] == ["K299"]
+    assert abs(float(cand_base[299][0]) - 2.5) < 1e-12
+
+    cand_smis2 = [[] for _ in range(n)]
+    cand_keys2 = [[] for _ in range(n)]
+    cand_base2 = [np.zeros(0, dtype=np.float64) for _ in range(n)]
+    cand_prior2 = [np.zeros(0, dtype=np.float64) for _ in range(n)]
+    c1_inj2: dict[int, list[int]] = {}
+    errors2: list[str] = []
+    call_idx = [0]
+
+    def _flaky_score(model, spec, scans, mass, smis_v, dev, *, workers, score_cross):
+        call_idx[0] += 1
+        if call_idx[0] == 1:
+            raise RuntimeError("oom")
+        return [np.array([1.5]) for _ in smis_v], [np.array([0.0]) for _ in smis_v]
+
+    inference._score_c1_slate_chunked(
+        _DummyModel(),
+        object(),
+        bag_scans_by_mid,
+        mol_ids,
+        query_mass,
+        inj_q_idx,
+        inj_smis_list,
+        inj_keys_list,
+        valid_inj,
+        cand_smis2,
+        cand_keys2,
+        cand_base2,
+        cand_prior2,
+        c1_inj2,
+        errors2,
+        torch.device("cpu"),
+        stage_gpu=False,
+        w_cross=0.0,
+        strict=False,
+        score_fn=_flaky_score,
+    )
+    assert errors2 == ["c1_slate: oom"]
+    assert 0 not in c1_inj2 and 255 not in c1_inj2
+    assert len(c1_inj2) == 44 and 256 in c1_inj2 and 299 in c1_inj2
+
+    call_idx[0] = 0
+    with pytest.raises(RuntimeError, match="oom"):
+        inference._score_c1_slate_chunked(
+            _DummyModel(),
+            object(),
+            bag_scans_by_mid,
+            mol_ids,
+            query_mass,
+            inj_q_idx,
+            inj_smis_list,
+            inj_keys_list,
+            valid_inj,
+            cand_smis2,
+            cand_keys2,
+            cand_base2,
+            cand_prior2,
+            {},
+            [],
+            torch.device("cpu"),
+            stage_gpu=False,
+            w_cross=0.0,
+            strict=True,
+            score_fn=_flaky_score,
+        )
+
+
+def test_v1_log1p_n_comp_ge70_parity_and_guards(tmp_path):
+    hit_v1 = {
+        "s1": 0.80,
+        "margin": 0.20,
+        "s_noprec": 0.40,
+        "modcos_nl": 0.40,
+        "n_matched_frag": 5,
+        "same_adduct": 1.0,
+        "pmz_err_ppm": 1.0,
+        "n_ge70": 1,
+    }
+    feat = c1_gate.hit_features(hit_v1, c1_gate.FEATURE_NAMES)
+    assert feat[c1_gate.FEATURE_NAMES.index("log1p_n_comp_ge70")] == 0.0
+
+    g_v1 = c1_gate.C1Gate(
+        feature_names=c1_gate.FEATURE_NAMES,
+        mean=(0.0,) * 7,
+        spread=(1.0,) * 7,
+        weight=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -2.0),
+        bias=0.0,
+        schema_version=c1_gate.C1_GATE_SCHEMA_V1,
+        rank_aware=False,
+    )
+    hit_with_rk = {**hit_v1, "rank_score": 0.40}
+    assert abs(g_v1.predict_prob(hit_v1) - g_v1.predict_prob(hit_with_rk)) < 1e-12
+    assert abs(g_v1.predict_prob(hit_with_rk) - 0.5) < 1e-12
+
+    m_eth = c1_gate.formula_mass("C2H6O")
+    train_p = tmp_path / "train.parquet"
+    pl.DataFrame({
+        "inchikey14": [metric_key("CCO")],
+        "normalized_smiles": ["CCO"],
+        "molecular_formula": ["C2H6O"],
+        "precursor_mz": [m_eth + PROTON],
+        "ionization_mode": ["POSITIVE"],
+        "adduct": ["[M+H]+"],
+        "ms2_mzs": [[29.01, 31.02, 45.03]],
+        "ms2_normalized_intensities": [[0.3, 0.7, 1.0]],
+    }).write_parquet(train_p)
+    lib = c1_gate.LibraryIndex(train_p)
+    q_df = pl.DataFrame({
+        "molecule_id": ["Q1"],
+        "precursor_mz": [m_eth + PROTON],
+        "ionization_mode": ["POSITIVE"],
+        "adduct": ["[M+H]+"],
+        "ms2_mzs": [[29.01, 31.02, 45.03]],
+        "ms2_normalized_intensities": [[0.3, 0.7, 1.0]],
+    })
+    hits_v1 = c1_gate.search_library(q_df, lib, hidden_electron_shift=False, rank_mode="v1")
+    assert "rank_score" not in hits_v1["Q1"][0]
+
+    sim_nan = entropy._similarity_weighted(
+        np.array([100.0], dtype=np.float32),
+        np.array([1.0], dtype=np.float64),
+        np.array([np.nan, 100.0], dtype=np.float32),
+        np.array([0.0, 1.0], dtype=np.float64),
+        0.01,
+        0.0,
+    )
+    assert sim_nan > 0.99
+
+    agg = c1_gate._score_bag_hits(
+        [0, 1],
+        [0, 0],
+        np.array([0.40, 0.00], dtype=np.float64),
+        np.array([0.40, 0.00], dtype=np.float64),
+        np.array([3, 0], dtype=np.int32),
+        np.array([0.40, 0.95], dtype=np.float64),
+        np.array([3, 18], dtype=np.int32),
+        {0: True, 1: True},
+        ["BAGX", "BAGX"],
+        ["[M+H]+", "[M+Na]+"],
+        np.array([m_eth, m_eth], dtype=np.float64),
+        lib,
+        None,
+    )
+    rec = next(iter(agg["BAGX"].values()))
+    assert rec["qi"] == 1
+    assert rec["same_adduct"] == 0.0
+    assert rec["n_frag"] == 18
+
 
