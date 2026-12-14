@@ -84,6 +84,20 @@ def _require_relpath_tuple(name: str, val: object) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _require_path_tuple(name: str, val: object) -> tuple[str, ...]:
+    if not isinstance(val, (tuple, list)):
+        raise ValueError(f"{name} must be a sequence of path strings, got {val!r}")
+    out: list[str] = []
+    for item in val:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{name} elements must be non-empty strings, got {item!r}")
+        p = Path(item)
+        if not p.parts or ".." in p.parts:
+            raise ValueError(f"{name} elements must not contain '..', got {item!r}")
+        out.append(p.as_posix())
+    return tuple(out)
+
+
 @dataclass(frozen=True)
 class PipelineConfig:
     schema: str = PIPELINE_CONFIG_SCHEMA
@@ -153,6 +167,7 @@ class PipelineConfig:
     c3_gate_iso_metric: str = "ll_gen"
     c3_gate_ll_gen_max: float = 0.75
     c3_gate_trigger_min: float = 0.0
+    c3_gate_s2_absent_min: float | None = None
     c3_max_iso_cands: int = 96
     c3_vocab_dir: str | None = None
     c3_splice_score: float | None = None
@@ -167,6 +182,7 @@ class PipelineConfig:
     c3_round2_draws: int = 64
     c3_round2_max_cands: int = 48
     s2v6_ckpt: str = ""
+    s2v6_ckpts: tuple[str, ...] = ()
     s2v6_alpha_bio: float = 1.0
     s2v6_zero_prior: bool = False
     s2v6_max_cands: int = 64
@@ -274,6 +290,8 @@ class PipelineConfig:
             )
         _require_float("c3_gate_ll_gen_max", self.c3_gate_ll_gen_max)
         _require_float("c3_gate_trigger_min", self.c3_gate_trigger_min, min_val=0.0, max_val=1.0)
+        if self.c3_gate_s2_absent_min is not None:
+            _require_float("c3_gate_s2_absent_min", self.c3_gate_s2_absent_min)
         _require_int("c3_max_iso_cands", self.c3_max_iso_cands, min_val=0)
         if self.c3_vocab_dir is not None and (not isinstance(self.c3_vocab_dir, str) or not self.c3_vocab_dir.strip()):
             raise ValueError(f"c3_vocab_dir must be a non-empty string or None, got {self.c3_vocab_dir!r}")
@@ -305,6 +323,7 @@ class PipelineConfig:
                 raise ValueError(f"s2v6_ckpt must not be whitespace-only, got {self.s2v6_ckpt!r}")
             if ".." in Path(self.s2v6_ckpt).parts:
                 raise ValueError(f"s2v6_ckpt must not contain '..', got {self.s2v6_ckpt!r}")
+        object.__setattr__(self, "s2v6_ckpts", _require_path_tuple("s2v6_ckpts", self.s2v6_ckpts))
         _require_float("s2v6_alpha_bio", self.s2v6_alpha_bio, min_val=0.0)
         _require_bool("s2v6_zero_prior", self.s2v6_zero_prior)
         _require_int("s2v6_max_cands", self.s2v6_max_cands, min_val=1)
@@ -334,6 +353,11 @@ class PipelineConfig:
             or self.w_iso_slate is not None
         )
 
+    def effective_s2v6_ckpts(self) -> tuple[str, ...]:
+        if self.s2v6_ckpts:
+            return self.s2v6_ckpts
+        return (self.s2v6_ckpt,) if self.s2v6_ckpt else ()
+
     def to_dict(self) -> dict:
         return asdict(self)
 
@@ -354,6 +378,8 @@ class PipelineConfig:
         for key in ("bag_ckpts", "iso_ckpts"):
             if key in parsed:
                 parsed[key] = _require_relpath_tuple(key, parsed[key])
+        if "s2v6_ckpts" in parsed:
+            parsed["s2v6_ckpts"] = _require_path_tuple("s2v6_ckpts", parsed["s2v6_ckpts"])
         return cls(**parsed)
 
     def save(self, path: Path) -> None:

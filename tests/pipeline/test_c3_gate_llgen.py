@@ -1163,7 +1163,7 @@ def test_c3_gate_softmax_topk_parity_and_new_fields() -> None:
 
 def test_fit_c3_gate_v2_unfrozen_serving_scale_and_c1_replay(tmp_path: Path) -> None:
     fit_mod = _load_script("fit_c3_gate_v2", "scripts/crossfit/fit_c3_gate_v2.py")
-    assert len(fit_mod.PARAM_NAMES) == 14
+    assert len(fit_mod.PARAM_NAMES) == 15
     assert set(fit_mod.PARAM_NAMES) == {
         "bias",
         "w_c1_prob",
@@ -1179,6 +1179,7 @@ def test_fit_c3_gate_v2_unfrozen_serving_scale_and_c1_replay(tmp_path: Path) -> 
         "temp_cat",
         "temp_gen",
         "max_pi",
+        "w_s2_absent",
     }
 
     aligned = fit_mod.align_gen_rank_weights(

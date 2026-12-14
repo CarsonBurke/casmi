@@ -3040,6 +3040,7 @@ class InferenceAssets:
     c3_online_engine: object | None = None
     c3_writer_model: object | None = None
     s2v6_model: object | None = None
+    s2v6_models: tuple[object, ...] = ()
     iso_resolver: object | None = None
     iso_analog_gpu_tables: dict[str, torch.Tensor] | None = None
     iso_analog_lookup_cache: dict[tuple[int, int], dict] | None = None
@@ -3059,6 +3060,11 @@ class InferenceAssets:
         if self.iso_models:
             return list(self.iso_models)
         return [self.isophys_model] if self.isophys_model is not None else []
+
+    def effective_s2v6_models(self) -> list[object]:
+        if self.s2v6_models:
+            return list(self.s2v6_models)
+        return [self.s2v6_model] if self.s2v6_model is not None else []
 
     @classmethod
     def load(
@@ -3585,17 +3591,24 @@ class InferenceAssets:
                 c3_writer_extra_fn = _wrap_writer_cuda_graph_fallback(raw_writer_extra_fn, provider, device)
 
         s2v6_model: object | None = None
-        if cfg.s2v6_ckpt:
-            s2_in = Path(cfg.s2v6_ckpt)
-            s2_path = s2_in if s2_in.is_absolute() else (art_dir / s2_in)
-            if not s2_path.is_file():
-                s2_alt = static_root / s2_in
-                if s2_alt.is_file():
-                    s2_path = s2_alt
-            if not s2_path.is_file():
-                raise FileNotFoundError(f"cfg.s2v6_ckpt={cfg.s2v6_ckpt!r} not found: {s2_path}")
+        s2v6_models: tuple[object, ...] = ()
+        s2_ckpt_rels = cfg.effective_s2v6_ckpts()
+        if s2_ckpt_rels:
             s2_serve = importlib.import_module("casmi.models.s2v6.serve")
-            s2v6_model, _ = s2_serve.load_s2v6_checkpoint(s2_path, load_dev, use_ema=True)
+            loaded_s2: list[object] = []
+            for s2_rel in s2_ckpt_rels:
+                s2_in = Path(s2_rel)
+                s2_path = s2_in if s2_in.is_absolute() else (art_dir / s2_in)
+                if not s2_path.is_file():
+                    s2_alt = static_root / s2_in
+                    if s2_alt.is_file():
+                        s2_path = s2_alt
+                if not s2_path.is_file():
+                    raise FileNotFoundError(f"s2v6 checkpoint {s2_rel!r} not found: {s2_path}")
+                m_s2, _ = s2_serve.load_s2v6_checkpoint(s2_path, load_dev, use_ema=True)
+                loaded_s2.append(m_s2)
+            s2v6_models = tuple(loaded_s2)
+            s2v6_model = s2v6_models[0]
 
         assets_obj = cls(
             device=device,
@@ -3627,6 +3640,7 @@ class InferenceAssets:
             c3_trigger_gate=c3_trigger_gate,
             c3_writer_model=c3_writer_model,
             s2v6_model=s2v6_model,
+            s2v6_models=s2v6_models,
             store_ik14=store_ik14,
             store_key_rows=store_key_rows,
             store_key=store_key,
@@ -3647,6 +3661,7 @@ class InferenceAssets:
                 gate_ll_gen_max=cfg.c3_gate_ll_gen_max,
                 gate_iso_metric=cfg.c3_gate_iso_metric,
                 gate_trigger_min=cfg.c3_gate_trigger_min,
+                gate_s2_absent_min=cfg.c3_gate_s2_absent_min,
                 max_iso_cands=cfg.c3_max_iso_cands,
                 extra_candidates_fn=c3_writer_extra_fn,
                 extra_candidates_model=c3_writer_model,
@@ -3804,6 +3819,7 @@ def _empty_c3_oof_row(mid: str) -> dict[str, object]:
         "cat_anchor_ll_gen": None,
         "c1_prob": 0.0,
         "c1_hits_json": "[]",
+        "s2_absent_logit": None,
         "has_iso": False,
         "gen_cands": "[]",
     }
@@ -3838,6 +3854,7 @@ def _build_c3_oof_row(
     cand_iso_slate_i: np.ndarray | None = None,
     cand_iso_explained_i: np.ndarray | None = None,
     cand_an_tan_i: np.ndarray | None = None,
+    s2_absent_logit: float | None = None,
 ) -> dict[str, object]:
     n_c = len(cat_keys)
     cat_best_by_k: dict[str, tuple[float, int]] = {}
@@ -4053,6 +4070,11 @@ def _build_c3_oof_row(
         "cat_anchor_ll_gen": cat_anchor_ll_gen,
         "c1_prob": _safe_float(c1_prob, 0.0),
         "c1_hits_json": json.dumps(c1_hits_summary, allow_nan=False, separators=(",", ":")),
+        "s2_absent_logit": (
+            float(s2_absent_logit)
+            if (s2_absent_logit is not None and math.isfinite(float(s2_absent_logit)))
+            else None
+        ),
         "has_iso": oof_has_iso,
         "gen_cands": json.dumps(oof_gen_cands, allow_nan=False, separators=(",", ":")),
     }
@@ -4295,7 +4317,9 @@ def predict_dataframe(
     no_shift_mask = np.zeros(df_cal.height, dtype=np.bool_)
 
     eff_w_cross_post = cfg.effective_w_cross_post()
-    need_s2 = bool(return_s2_pack or (assets.s2v6_model is not None and cfg.s2v6_ckpt))
+    s2_models = assets.effective_s2v6_models()
+    has_s2_cfg = bool(cfg.effective_s2v6_ckpts())
+    need_s2 = bool(return_s2_pack or (s2_models and has_s2_cfg))
     cand_smis: list[list[str]] = [[] for _ in range(n_mols)]
     cand_keys: list[list[str]] = [[] for _ in range(n_mols)]
     cand_key_exact: list[list[bool]] = [[] for _ in range(n_mols)]
@@ -6819,7 +6843,7 @@ def predict_dataframe(
 
     s2_packs_out: dict[str, dict] | None = {} if return_s2_pack else None
     cand_s2_score: list[np.ndarray | None] = [None] * n_mols
-    s2_absent_logit: np.ndarray = np.zeros(n_mols, dtype=np.float64)
+    s2_absent_logit: np.ndarray = np.full(n_mols, np.nan, dtype=np.float64)
     s2_skip_deadline = (not return_s2_pack) and (
         (cfg.use_isophys and iso_skipped_deadline) or ((not strict) and deadline_exceeded(margin_s=180.0))
     )
@@ -6849,7 +6873,7 @@ def predict_dataframe(
             s2_stream_chunk = 512
             s2_serve_mod = (
                 importlib.import_module("casmi.models.s2v6.serve")
-                if (assets.s2v6_model is not None and cfg.s2v6_ckpt)
+                if (s2_models and has_s2_cfg)
                 else None
             )
             for st_lo in range(0, len(s2_active), s2_stream_chunk):
@@ -7120,40 +7144,53 @@ def predict_dataframe(
                             "sel_pos": sel,
                         }
 
-                if s2_serve_mod is not None and assets.s2v6_model is not None and built_packs:
-                    s2_scored = False
-                    s2_j: list[np.ndarray] = []
-                    s2_ab = np.zeros(len(built_packs), dtype=np.float64)
-                    for try_bs in (0, 16):
-                        try:
-                            with _staged_on_device([assets.s2v6_model], device, stage_gpu):
-                                s2_j, _, s2_ab = s2_serve_mod.score_s2v6_packs(
-                                    assets.s2v6_model,
-                                    built_packs,
-                                    device,
-                                    batch_bags=try_bs,
-                                    alpha_bio=cfg.s2v6_alpha_bio,
-                                    zero_prior=cfg.s2v6_zero_prior,
-                                )
-                            s2_scored = True
-                            break
-                        except torch.cuda.OutOfMemoryError as exc:
-                            _clear_cuda_cache(device)
-                            if try_bs == 16:
-                                if strict:
-                                    raise
-                                errors.append(f"s2v6_oom: {type(exc).__name__}: {exc}")
-                    _clear_cuda_cache(device)
-                    if s2_scored:
+                if s2_serve_mod is not None and s2_models and built_packs:
+                    s2_j_sum: list[np.ndarray] | None = None
+                    s2_ab_sum = np.zeros(len(built_packs), dtype=np.float64)
+                    n_s2_ok = 0
+                    for m_s2 in s2_models:
+                        m_scored = False
+                        m_j: list[np.ndarray] = []
+                        m_ab = np.zeros(len(built_packs), dtype=np.float64)
+                        for try_bs in (0, 16):
+                            try:
+                                with _staged_on_device([m_s2], device, stage_gpu):
+                                    m_j, _, m_ab = s2_serve_mod.score_s2v6_packs(
+                                        m_s2,
+                                        built_packs,
+                                        device,
+                                        batch_bags=try_bs,
+                                        alpha_bio=cfg.s2v6_alpha_bio,
+                                        zero_prior=cfg.s2v6_zero_prior,
+                                    )
+                                m_scored = True
+                                break
+                            except torch.cuda.OutOfMemoryError as exc:
+                                _clear_cuda_cache(device)
+                                if try_bs == 16:
+                                    if strict:
+                                        raise
+                                    errors.append(f"s2v6_oom: {type(exc).__name__}: {exc}")
+                        _clear_cuda_cache(device)
+                        if m_scored:
+                            if s2_j_sum is None:
+                                s2_j_sum = [np.asarray(arr, dtype=np.float64).copy() for arr in m_j]
+                            else:
+                                for loc_i in range(len(built_packs)):
+                                    s2_j_sum[loc_i] += np.asarray(m_j[loc_i], dtype=np.float64)
+                            s2_ab_sum += np.asarray(m_ab, dtype=np.float64)
+                            n_s2_ok += 1
+                    if n_s2_ok > 0 and s2_j_sum is not None:
+                        inv_s2 = 1.0 / float(n_s2_ok)
                         for loc_i, q_i in enumerate(ch_active):
                             sel = sel_idx_list[loc_i]
                             n_c = len(cand_smis[q_i])
-                            sc_sel = np.asarray(s2_j[loc_i], dtype=np.float64)
+                            sc_sel = s2_j_sum[loc_i] * inv_s2
                             fill_v = (float(np.min(sc_sel)) - 20.0) if len(sc_sel) > 0 else -40.0
                             full_s2 = np.full(n_c, fill_v, dtype=np.float64)
                             full_s2[sel] = sc_sel
                             cand_s2_score[q_i] = full_s2
-                            s2_absent_logit[q_i] = float(s2_ab[loc_i])
+                            s2_absent_logit[q_i] = float(s2_ab_sum[loc_i] * inv_s2)
                 del bag_rich_list, built_packs, words_for_tan, tan7_list
     cand_bag_rich.clear()
     iso_res_by_mol.clear()
@@ -7199,9 +7236,14 @@ def predict_dataframe(
             c3_cat_top_smis: dict[str, list[str]] = {}
             c3_cat_keys: dict[str, set[str]] = {}
             c3_cat_smi_to_key: dict[str, str] = {}
+            c3_s2_absent: dict[str, float] = {}
             c3_trig_probs: dict[str, float] | None = {} if assets.c3_trigger_gate is not None else None
             for i in c3_active_idx:
                 mid = mol_ids[i]
+                s2_ab_i = float(s2_absent_logit[i])
+                s2_ab_opt: float | None = s2_ab_i if math.isfinite(s2_ab_i) else None
+                if s2_ab_opt is not None:
+                    c3_s2_absent[mid] = s2_ab_opt
                 gh = c1_hits_map.get(mid)
                 if gh:
                     if cfg.use_c1_gate and assets.c1_gate_model is not None:
@@ -7298,6 +7340,7 @@ def predict_dataframe(
                             ),
                             "margin": margin_i,
                             "log_n_cands": math.log1p(n_c),
+                            "s2_absent_logit": s2_ab_opt,
                         }
                         c3_trig_probs[mid] = assets.c3_trigger_gate.predict_prob(t_feats)
                 else:
@@ -7307,12 +7350,14 @@ def predict_dataframe(
                     c3_cat_keys[mid] = set()
                     if c3_trig_probs is not None and assets.c3_trigger_gate is not None:
                         c3_trig_probs[mid] = assets.c3_trigger_gate.predict_prob(
-                            {"c1_prob": c3_c1_s1[mid], "log_n_cands": 0.0}
+                            {"c1_prob": c3_c1_s1[mid], "log_n_cands": 0.0, "s2_absent_logit": s2_ab_opt}
                         )
             c3_mat_targets: list[tuple[int, int]] = []
             c3_eng = assets.c3_online_engine
             c3_gate_c1_max = float(getattr(c3_eng, "gate_c1_max", 1.0))
             c3_gate_trig_min = float(getattr(c3_eng, "gate_trigger_min", 0.0))
+            c3_gate_s2_ab_min_raw = getattr(c3_eng, "gate_s2_absent_min", None)
+            c3_gate_s2_ab_min = None if c3_gate_s2_ab_min_raw is None else float(c3_gate_s2_ab_min_raw)
             c3_gate_iso_max = float(getattr(c3_eng, "gate_iso_max", 1e9))
             c3_gate_lg_max = float(getattr(c3_eng, "gate_ll_gen_max", 1e9))
             c3_gate_metric = str(getattr(c3_eng, "gate_iso_metric", "iso"))
@@ -7327,8 +7372,15 @@ def predict_dataframe(
                 if math.isfinite(c1_v) and c1_v >= c3_gate_c1_max:
                     continue
                 tp_v = c3_trig_probs.get(mid) if c3_trig_probs is not None else None
+                s2_ab_v = c3_s2_absent.get(mid)
+                has_s2_ab_v = s2_ab_v is not None and math.isfinite(float(s2_ab_v))
                 if c3_gate_trig_min > 0.0 and tp_v is not None and math.isfinite(float(tp_v)):
                     if float(tp_v) < c3_gate_trig_min:
+                        continue
+                    if c3_gate_s2_ab_min is not None and has_s2_ab_v and float(s2_ab_v) < c3_gate_s2_ab_min:
+                        continue
+                elif c3_gate_s2_ab_min is not None and has_s2_ab_v:
+                    if float(s2_ab_v) < c3_gate_s2_ab_min:
                         continue
                 elif (
                     c3_should_run is not None
@@ -7390,8 +7442,11 @@ def predict_dataframe(
                     "stage_gpu": stage_gpu,
                 }
                 c3_gen_sig = inspect.signature(assets.c3_online_engine.generate_and_score).parameters
-                if c3_cat_smi_to_key and "cat_smi_to_key" in c3_gen_sig:
+                c3_has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in c3_gen_sig.values())
+                if c3_cat_smi_to_key and (c3_has_varkw or "cat_smi_to_key" in c3_gen_sig):
                     c3_gen_kw["cat_smi_to_key"] = c3_cat_smi_to_key
+                if c3_s2_absent and (c3_has_varkw or "s2_absent_logit_by_mid" in c3_gen_sig):
+                    c3_gen_kw["s2_absent_logit_by_mid"] = c3_s2_absent
                 online_c3_cands, c3_online_stats = assets.c3_online_engine.generate_and_score(
                     c3_mids,
                     c3_q_scans,
@@ -7613,6 +7668,11 @@ def predict_dataframe(
                     cand_iso_slate_i=cand_iso_slate[i],
                     cand_iso_explained_i=cand_iso_explained[i],
                     cand_an_tan_i=cand_an_tan[i],
+                    s2_absent_logit=(
+                        float(s2_absent_logit[i])
+                        if (cand_s2_score[i] is not None and math.isfinite(float(s2_absent_logit[i])))
+                        else None
+                    ),
                 )
                 if return_c3_oof
                 else None
@@ -7831,6 +7891,11 @@ def predict_dataframe(
                         cat_anchor_r_bilat=cat_anchor_r_bilat_joint,
                         cat_anchor_explained=cat_anchor_explained_joint,
                         cat_anchor_ll_obs=cat_anchor_ll_obs_joint,
+                        s2_absent_logit=(
+                            float(s2_absent_logit[i])
+                            if (cand_s2_score[i] is not None and math.isfinite(float(s2_absent_logit[i])))
+                            else None
+                        ),
                         has_iso=c3_has_iso,
                         max_inject=cfg.c3_max_inject,
                         max_rank=c2c3_max_rank,
@@ -8056,7 +8121,8 @@ def predict_dataframe(
         "n_bag_models": len(bag_models) if cfg.stage1_kind == "bag" else 0,
         "n_iso_models": len(iso_models) if cfg.use_isophys else 0,
         "has_c3_writer": bool(c3_mode == "online" and assets.c3_writer_model is not None),
-        "has_s2v6": bool(assets.s2v6_model is not None and cfg.s2v6_ckpt),
+        "has_s2v6": bool(s2_models and has_s2_cfg),
+        "n_s2v6_models": len(s2_models) if has_s2_cfg else 0,
         "ppm": float(cfg.ppm),
         "ppm_fallback": float(cfg.ppm_fallback),
         "iso_skipped_deadline": bool(iso_skipped_deadline),

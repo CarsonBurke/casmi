@@ -225,13 +225,17 @@ def should_run_c3(
     cat_top1_iso: float | None,
     *,
     cat_top1_ll_gen: float | None = None,
+    s2_absent_logit: float | None = None,
     gate_c1_max: float = 0.75,
     gate_iso_max: float = 2.0,
     gate_ll_gen_max: float = 0.75,
     gate_iso_metric: str = "ll_gen",
+    gate_s2_absent_min: float | None = None,
 ) -> bool:
     if math.isfinite(float(c1_s1)) and float(c1_s1) >= float(gate_c1_max):
         return False
+    if gate_s2_absent_min is not None and s2_absent_logit is not None and math.isfinite(float(s2_absent_logit)):
+        return float(s2_absent_logit) >= float(gate_s2_absent_min)
     if (
         gate_iso_metric == "ll_gen"
         and cat_top1_ll_gen is not None
@@ -1426,6 +1430,7 @@ class OnlineC3Engine:
         gate_ll_gen_max: float = 0.75,
         gate_iso_metric: str = "ll_gen",
         gate_trigger_min: float = 0.0,
+        gate_s2_absent_min: float | None = None,
         max_iso_cands: int = 96,
         batch_size: int = 256,
         workers: int | None = None,
@@ -1447,6 +1452,7 @@ class OnlineC3Engine:
         self.gate_ll_gen_max = float(gate_ll_gen_max)
         self.gate_iso_metric = str(gate_iso_metric)
         self.gate_trigger_min = float(gate_trigger_min)
+        self.gate_s2_absent_min = None if gate_s2_absent_min is None else float(gate_s2_absent_min)
         self.max_iso_cands = int(max_iso_cands)
         self.batch_size = max(int(batch_size), 1)
         self.workers = shard_workers(4) if workers is None else max(int(workers), 1)
@@ -1896,6 +1902,7 @@ class OnlineC3Engine:
         cat_top1_iso_by_mid: dict[str, float | None] | None = None,
         cat_top1_ll_gen_by_mid: dict[str, float | None] | None = None,
         trigger_prob_by_mid: dict[str, float] | None = None,
+        s2_absent_logit_by_mid: dict[str, float] | None = None,
         cat_top_smis_by_mid: dict[str, list[str]] | None = None,
         cat_keys_by_mid: dict[str, set[str]] | None = None,
         analog_neighbors_by_mid: dict[str, list[dict]] | None = None,
@@ -1917,6 +1924,7 @@ class OnlineC3Engine:
         iso_map_in = cat_top1_iso_by_mid or {}
         ll_gen_map_in = cat_top1_ll_gen_by_mid or {}
         trig_map_in = trigger_prob_by_mid or {}
+        s2_abs_map_in = s2_absent_logit_by_mid or {}
         top_smis_map = cat_top_smis_by_mid or {}
         cat_keys_map = cat_keys_by_mid or {}
         an_map = analog_neighbors_by_mid or {}
@@ -1937,8 +1945,19 @@ class OnlineC3Engine:
                 n_skipped_c1 += 1
                 continue
             tp_v = trig_map_in.get(mid)
+            s2_ab_v = s2_abs_map_in.get(mid)
+            has_s2_ab = s2_ab_v is not None and math.isfinite(float(s2_ab_v))
             if self.gate_trigger_min > 0.0 and tp_v is not None and math.isfinite(float(tp_v)):
                 if float(tp_v) < self.gate_trigger_min:
+                    n_skipped_iso += 1
+                    continue
+                if self.gate_s2_absent_min is not None and has_s2_ab and float(s2_ab_v) < self.gate_s2_absent_min:
+                    n_skipped_iso += 1
+                    continue
+                gated_mids.append(mid)
+                continue
+            if self.gate_s2_absent_min is not None and has_s2_ab:
+                if float(s2_ab_v) < self.gate_s2_absent_min:
                     n_skipped_iso += 1
                     continue
                 gated_mids.append(mid)
@@ -1966,6 +1985,14 @@ class OnlineC3Engine:
                         m_id,
                     )
                 )
+            elif s2_abs_map_in:
+                def _s2_prio_key(m_id: str) -> tuple[float, float, str]:
+                    ab_v = s2_abs_map_in.get(m_id)
+                    p0 = -float(ab_v) if (ab_v is not None and math.isfinite(float(ab_v))) else 1e9
+                    c1v = float(c1_map.get(m_id, 0.0))
+                    return (p0, c1v if math.isfinite(c1v) else 0.0, m_id)
+
+                gated_mids.sort(key=_s2_prio_key)
             else:
                 def _prio_key(m_id: str) -> tuple[float, float, str]:
                     lg = ll_gen_map_in.get(m_id)

@@ -164,6 +164,7 @@ _C3_OOF_ROW_SCHEMA: dict[str, pl.DataType] = {
     "cat_anchor_ll_gen": pl.Float64,
     "c1_prob": pl.Float64,
     "c1_hits_json": pl.String,
+    "s2_absent_logit": pl.Float64,
     "has_iso": pl.Boolean,
     "gen_cands": pl.String,
 }
@@ -197,6 +198,7 @@ _C3_OOF_COLS: tuple[str, ...] = (
     "cat_anchor_ll_gen",
     "c1_prob",
     "c1_hits_json",
+    "s2_absent_logit",
     "has_iso",
     "gen_cands",
 )
@@ -835,8 +837,12 @@ def c3_oof_rows_to_frame(
     if oof_rows:
         norm_rows = [
             (
-                {**r, **{k: [] for k in _C3_OOF_OPT_LIST_COLS if k not in r}}
-                if any(k not in r for k in _C3_OOF_OPT_LIST_COLS)
+                {
+                    **r,
+                    **{k: [] for k in _C3_OOF_OPT_LIST_COLS if k not in r},
+                    **({"s2_absent_logit": None} if "s2_absent_logit" not in r else {}),
+                }
+                if ("s2_absent_logit" not in r or any(k not in r for k in _C3_OOF_OPT_LIST_COLS))
                 else r
             )
             for r in oof_rows

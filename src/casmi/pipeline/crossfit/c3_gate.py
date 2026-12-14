@@ -199,6 +199,7 @@ class BayesianInterleaveParams:
     w_delta_r_bilat: float = 0.0
     w_delta_explained: float = 0.0
     w_delta_ll_obs: float = 0.0
+    w_s2_absent: float = 0.0
     w_an_rank_cap: float = 0.0
     phys_veto_min_delta_iso: float = -1e9
     phys_veto_min_delta_ll_gen: float = -1e9
@@ -265,6 +266,7 @@ def scale_bayesian_params(
         w_delta_r_bilat=params.w_delta_r_bilat,
         w_delta_explained=params.w_delta_explained,
         w_delta_ll_obs=params.w_delta_ll_obs,
+        w_s2_absent=params.w_s2_absent,
         w_an_rank_cap=float(params.w_an_rank_cap) * scale if params.w_an_rank_cap > 0.0 else 0.0,
         phys_veto_min_delta_iso=params.phys_veto_min_delta_iso,
         phys_veto_min_delta_ll_gen=params.phys_veto_min_delta_ll_gen,
@@ -340,6 +342,7 @@ def interleave_c3_bayesian_probs(
     cat_anchor_r_bilat: float | None = None,
     cat_anchor_explained: float | None = None,
     cat_anchor_ll_obs: float | None = None,
+    s2_absent_logit: float | None = None,
     has_iso: bool = True,
     max_inject: int | None = None,
     max_rank: int = 25,
@@ -543,6 +546,10 @@ def interleave_c3_bayesian_probs(
             logit += float(params.w_gen_margin) * float(
                 np.log1p(max(gen_margin, 0.0) * max(float(params.margin_scale), 1e-6))
             )
+    if params.w_s2_absent != 0.0 and s2_absent_logit is not None:
+        s2_ab_v = float(s2_absent_logit)
+        if math.isfinite(s2_ab_v):
+            logit += float(params.w_s2_absent) * float(np.clip(s2_ab_v, -12.0, 12.0))
     pi_c3 = float(np.clip(1.0 / (1.0 + np.exp(-float(np.clip(logit, -30.0, 30.0)))), params.min_pi, params.max_pi))
 
     p_cat = _softmax_topk(cat_s[cat_ord], params.temp_cat, params.softmax_topk)
@@ -623,6 +630,7 @@ def interleave_c3_bayesian(
     cat_anchor_r_bilat: float | None = None,
     cat_anchor_explained: float | None = None,
     cat_anchor_ll_obs: float | None = None,
+    s2_absent_logit: float | None = None,
     has_iso: bool = True,
     max_inject: int | None = None,
     max_rank: int = 25,
@@ -660,6 +668,7 @@ def interleave_c3_bayesian(
             cat_anchor_r_bilat=cat_anchor_r_bilat,
             cat_anchor_explained=cat_anchor_explained,
             cat_anchor_ll_obs=cat_anchor_ll_obs,
+            s2_absent_logit=s2_absent_logit,
             has_iso=has_iso,
             max_inject=max_inject,
             max_rank=max_rank,
@@ -681,6 +690,7 @@ C3_TRIGGER_FEATURES: tuple[str, ...] = (
     "r_slate",
     "margin",
     "log_n_cands",
+    "s2_absent_logit",
 )
 
 

@@ -40,6 +40,7 @@ PARAM_NAMES: tuple[str, ...] = (
     "temp_cat",
     "temp_gen",
     "max_pi",
+    "w_s2_absent",
 )
 PARAM_INDEX: dict[str, int] = {name: i for i, name in enumerate(PARAM_NAMES)}
 DEFAULT_BOUNDS: tuple[tuple[float, float], ...] = (
@@ -57,6 +58,7 @@ DEFAULT_BOUNDS: tuple[tuple[float, float], ...] = (
     (0.2, 6.0),
     (0.2, 6.0),
     (0.10, 0.95),
+    (0.0, 4.0),
 )
 DEFAULT_MAX_C12_TAX = 0.002
 
@@ -134,6 +136,7 @@ class OOFQuery:
     cat_cross: np.ndarray | None = None
     cat_an: np.ndarray | None = None
     c1_hits: list[dict] | None = None
+    s2_absent_logit: float | None = None
 
 
 @dataclass(frozen=True)
@@ -176,6 +179,8 @@ class PreparedQuery:
     phys_veto_protect_top_k: int = 0
     c1_hits: list[dict] | None = None
     c1_replay: C1ReplayConfig | None = None
+    s2_absent_val: float = 0.0
+    has_s2_absent: bool = False
 
 
 def _opt_float(val: object) -> float | None:
@@ -426,6 +431,7 @@ def load_oof_queries(
         cat_anchor_explained = _opt_float(row.get("cat_anchor_explained_joint"))
         cat_anchor_ll_obs = _opt_float(row.get("cat_anchor_ll_obs_joint"))
         c1_prob = _safe_float(row.get("c1_prob"), 0.0)
+        s2_absent_logit = _opt_float(row.get("s2_absent_logit")) if "s2_absent_logit" in cols else None
 
         gen_cands_raw = _parse_seq(row.get("gen_cands"))
         g_keys: list[str] = []
@@ -580,6 +586,7 @@ def load_oof_queries(
                 cat_cross=cat_cross,
                 cat_an=cat_an,
                 c1_hits=c1_hits,
+                s2_absent_logit=s2_absent_logit,
             )
         )
     return queries
@@ -914,6 +921,12 @@ def prepare_query(
         if has_gen_margin
         else 0.0
     )
+    has_s2_absent = bool(q.s2_absent_logit is not None and math.isfinite(float(q.s2_absent_logit)))
+    s2_absent_val = (
+        float(np.clip(float(q.s2_absent_logit), -12.0, 12.0))
+        if (has_s2_absent and q.s2_absent_logit is not None)
+        else 0.0
+    )
 
     return PreparedQuery(
         stratum=q.stratum,
@@ -954,6 +967,8 @@ def prepare_query(
         phys_veto_protect_top_k=int(base_params.phys_veto_protect_top_k),
         c1_hits=q.c1_hits if use_c1 else None,
         c1_replay=c1_replay if use_c1 else None,
+        s2_absent_val=s2_absent_val,
+        has_s2_absent=has_s2_absent,
     )
 
 
@@ -974,6 +989,7 @@ def _score_and_margin(pq: PreparedQuery, x: np.ndarray, is_c12: bool) -> tuple[f
     temp_cat = float(x[11])
     temp_gen = float(x[12])
     max_pi = float(x[13])
+    w_s2_absent = float(x[14])
 
     logit = (
         bias
@@ -996,6 +1012,8 @@ def _score_and_margin(pq: PreparedQuery, x: np.ndarray, is_c12: bool) -> tuple[f
         logit += w_delta_an * pq.delta_an
     if pq.has_gen_margin and w_gen_margin != 0.0:
         logit += w_gen_margin * pq.gen_margin_log
+    if pq.has_s2_absent and w_s2_absent != 0.0:
+        logit += w_s2_absent * pq.s2_absent_val
 
     clamped = -30.0 if logit < -30.0 else (30.0 if logit > 30.0 else logit)
     sig = 1.0 / (1.0 + math.exp(-clamped))
@@ -1210,6 +1228,8 @@ def _active_dim_indices(prepared: Sequence[PreparedQuery]) -> list[int]:
         dims.append(PARAM_INDEX["w_delta_an"])
     if any(pq.has_gen_margin for pq in act_q):
         dims.append(PARAM_INDEX["w_gen_margin"])
+    if any(pq.has_s2_absent for pq in act_q):
+        dims.append(PARAM_INDEX["w_s2_absent"])
     return sorted(set(dims))
 
 
@@ -1284,6 +1304,8 @@ def fit_params_on_prepared(
         _seed(bias=-3.5, w_c1_prob=12.0, w_delta_iso=0.9, w_cat_ll_deficit=0.0, w_delta_ll_gen=2.0, temp_cat=1.5, temp_gen=1.5, max_pi=0.80),
         _seed(bias=-4.0, w_c1_prob=18.0, w_delta_iso=0.3, w_cat_ll_deficit=1.8, w_delta_ll_gen=1.8, w_delta_bag=0.5, w_delta_an=4.0, max_pi=0.85),
         _seed(bias=-2.2, w_c1_prob=10.0, w_delta_iso=0.9, w_cat_ll_deficit=0.5, w_delta_ll_gen=0.5, max_pi=0.60),
+        _seed(bias=-2.5, w_c1_prob=14.0, w_delta_iso=0.5, w_cat_ll_deficit=1.0, w_delta_ll_gen=1.0, w_s2_absent=0.8, max_pi=0.85),
+        _seed(bias=-1.5, w_c1_prob=14.0, w_delta_iso=0.3, w_cat_ll_deficit=0.5, w_delta_ll_gen=0.5, w_s2_absent=1.5, max_pi=0.90),
     ]
 
     best_feas: tuple[float, float, float, float, np.ndarray] | None = None
@@ -1549,6 +1571,7 @@ def calibrate_c3_gate(
             cat_anchor_r_bilat=q.cat_anchor_r_bilat,
             cat_anchor_explained=q.cat_anchor_explained,
             cat_anchor_ll_obs=q.cat_anchor_ll_obs,
+            s2_absent_logit=q.s2_absent_logit,
             has_iso=q.has_iso,
             max_inject=max_inject,
             max_rank=c2c3_max_rank,
@@ -1670,6 +1693,7 @@ def fit_trigger_gate_from_oof(
                 _top_arr("cat_iso_slate"),
                 margin_v,
                 math.log1p(len(cat_keys)),
+                _safe_float(row.get("s2_absent_logit"), float("nan")) if "s2_absent_logit" in cols else float("nan"),
             ]
         )
         y_list.append(is_c3)

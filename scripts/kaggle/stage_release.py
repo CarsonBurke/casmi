@@ -154,8 +154,12 @@ def _checkpoint_strip_kind(rel: str, cfg) -> str | None:
                 return "writer"
             if writer_rel == "auto" and rel == "c3_writer.pt":
                 return "writer"
-        s2_rel = str(getattr(cfg, "s2v6_ckpt", "") or "")
-        if s2_rel and rel == s2_rel:
+        s2_rels = (
+            cfg.effective_s2v6_ckpts()
+            if hasattr(cfg, "effective_s2v6_ckpts")
+            else ((str(cfg.s2v6_ckpt),) if getattr(cfg, "s2v6_ckpt", "") else ())
+        )
+        if s2_rels and rel in s2_rels:
             return "s2v6"
         return None
     name = p.name
@@ -281,10 +285,14 @@ def _validate_pipeline_artifacts(
                     missing.append(rel)
         elif not _has_file("isophys.pt"):
             missing.append("isophys.pt")
-    s2_rel = str(getattr(cfg, "s2v6_ckpt", "") or "")
-    if s2_rel:
+    s2_rels = (
+        cfg.effective_s2v6_ckpts()
+        if hasattr(cfg, "effective_s2v6_ckpts")
+        else ((str(cfg.s2v6_ckpt),) if getattr(cfg, "s2v6_ckpt", "") else ())
+    )
+    for s2_rel in s2_rels:
         if Path(s2_rel).is_absolute():
-            raise ValueError(f"s2v6_ckpt must be a relative artifact path for release staging, got {s2_rel!r}")
+            raise ValueError(f"s2v6 checkpoint must be a relative artifact path for release staging, got {s2_rel!r}")
         if not _has_file(s2_rel):
             missing.append(s2_rel)
     if cfg.use_c1_gate:
@@ -409,6 +417,7 @@ def _apply_pipeline_ckpt_overrides(
     writer_rel: str,
     *,
     s2v6_rel: str = "",
+    s2v6_rels: tuple[str, ...] = (),
     has_iso_analog: bool = False,
     pipeline_overrides: dict[str, object] | None = None,
 ) -> tuple[object, bool]:
@@ -438,8 +447,12 @@ def _apply_pipeline_ckpt_overrides(
         ckpt_updates["iso_ckpts"] = iso_rels
     if writer_rel:
         ckpt_updates["c3_writer_ckpt"] = writer_rel
-    if s2v6_rel:
+    if s2v6_rels:
+        ckpt_updates["s2v6_ckpts"] = s2v6_rels
+        ckpt_updates["s2v6_ckpt"] = ""
+    elif s2v6_rel:
         ckpt_updates["s2v6_ckpt"] = s2v6_rel
+        ckpt_updates["s2v6_ckpts"] = ()
     if ckpt_updates:
         cfg = replace(cfg, **ckpt_updates)
         changed = True
@@ -462,6 +475,7 @@ def stage_release(
     c3_writer_ckpt: Path | None = None,
     c3_trigger_gate: Path | None = None,
     s2v6_ckpt: Path | None = None,
+    s2v6_ckpts: Sequence[Path] | None = None,
     catalogue_dir: Path | None = None,
     c3_vocab_dir: Path | None = None,
     allow_missing_c3_vocab: bool = False,
@@ -587,8 +601,22 @@ def stage_release(
         norm_keys.add(rel)
         staged_artifacts[rel] = Path(c3_trigger_gate)
 
+    if s2v6_ckpt is not None and s2v6_ckpts:
+        raise ValueError("pass either s2v6_ckpt or s2v6_ckpts, not both")
     s2v6_rel = ""
-    if s2v6_ckpt is not None:
+    s2v6_rels: tuple[str, ...] = ()
+    if s2v6_ckpts:
+        s2_list = [Path(p) for p in s2v6_ckpts]
+        s2_rels_l: list[str] = []
+        for idx, p in enumerate(s2_list):
+            rel = f"s2v6_f{idx}.pt"
+            if rel in norm_keys:
+                raise ValueError(f"duplicate artifact key {rel!r}: provided via both s2v6_ckpts and artifacts")
+            norm_keys.add(rel)
+            staged_artifacts[rel] = p
+            s2_rels_l.append(rel)
+        s2v6_rels = tuple(s2_rels_l)
+    elif s2v6_ckpt is not None:
         rel = "s2v6_ranker.pt"
         if rel in norm_keys:
             raise ValueError(f"duplicate artifact key {rel!r}: provided via both s2v6_ckpt and artifacts")
@@ -610,6 +638,7 @@ def stage_release(
             iso_rels,
             writer_rel,
             s2v6_rel=s2v6_rel,
+            s2v6_rels=s2v6_rels,
             has_iso_analog=has_iso_analog,
             pipeline_overrides=pipeline_overrides,
         )
@@ -638,6 +667,7 @@ def stage_release(
             iso_rels,
             writer_rel,
             s2v6_rel=s2v6_rel,
+            s2v6_rels=s2v6_rels,
             has_iso_analog=has_iso_analog,
             pipeline_overrides=pipeline_overrides,
         )
@@ -749,7 +779,9 @@ def main() -> int:
     ap.add_argument("--c3-writer-ckpt", type=Path, default=None)
     ap.add_argument("--c3-trigger-gate", type=Path, default=None)
     ap.add_argument("--s2v6-ckpt", type=Path, default=None)
+    ap.add_argument("--s2v6-ckpts", action="extend", nargs="+", type=Path, default=[])
     ap.add_argument("--s2v6-alpha-bio", type=float, default=None)
+    ap.add_argument("--c3-gate-s2-absent-min", type=float, default=None)
     ap.add_argument("--catalogue-dir", type=Path, default=None)
     ap.add_argument("--c3-vocab-dir", type=Path, default=None)
     ap.add_argument("--allow-missing-c3-vocab", action="store_true")
@@ -818,6 +850,7 @@ def main() -> int:
         "alpha_prior",
         "prior_margin_scale",
         "s2v6_alpha_bio",
+        "c3_gate_s2_absent_min",
     ):
         val = getattr(a, field_name)
         if val is not None:
@@ -839,6 +872,7 @@ def main() -> int:
         c3_writer_ckpt=a.c3_writer_ckpt,
         c3_trigger_gate=a.c3_trigger_gate,
         s2v6_ckpt=a.s2v6_ckpt,
+        s2v6_ckpts=a.s2v6_ckpts or None,
         catalogue_dir=a.catalogue_dir,
         c3_vocab_dir=a.c3_vocab_dir,
         allow_missing_c3_vocab=a.allow_missing_c3_vocab,
