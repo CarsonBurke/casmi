@@ -17,7 +17,7 @@ from rdkit import Chem, DataStructs, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
-from casmi.core.chem import metric_key, normalize_adduct_alias
+from casmi.core.chem import metric_key, metric_keys, normalize_adduct_alias
 from casmi.core.metric import MAX_RANK
 from casmi.core.spectra import AdductVocab
 from casmi.models.inverse.bag.serve import _pack_test_spectra, load_bag_checkpoint
@@ -909,16 +909,27 @@ def _expand_analog_keys(
     return out
 
 
-def _build_analog_mk_aliases(analog_index: object | None) -> dict[str, set[str]]:
+def _build_analog_mk_aliases(analog_index: object | None, workers: int = 1) -> dict[str, set[str]]:
     if analog_index is None:
         return {}
     aliases: dict[str, set[str]] = {}
     ref_smiles: dict[str, str] = getattr(analog_index, "ref_smiles", {})
-    mk_cache: dict[str, str] = {}
-    for rk, rsmi in ref_smiles.items():
-        if not rsmi:
-            continue
-        mk = _canon_key_cached(rsmi, mk_cache)
+    if not ref_smiles:
+        return {}
+    pairs = [(rk, rsmi) for rk, rsmi in ref_smiles.items() if rsmi]
+    if not pairs:
+        return {}
+    uniq_smis = list(dict.fromkeys(rsmi for _, rsmi in pairs))
+    if len(uniq_smis) >= 64:
+        arr = metric_keys(uniq_smis, workers=max(1, int(workers)))
+        mk_cache = {
+            smi: (v.decode("utf-8") if isinstance(v, (bytes, bytearray)) else str(v))
+            for smi, v in zip(uniq_smis, arr.tolist(), strict=True)
+        }
+    else:
+        mk_cache = {}
+    for rk, rsmi in pairs:
+        mk = mk_cache.get(rsmi) if rsmi in mk_cache else _canon_key_cached(rsmi, mk_cache)
         if mk and mk != rk:
             aliases.setdefault(mk, set()).add(rk)
             aliases.setdefault(rk, set()).add(mk)
@@ -1305,7 +1316,7 @@ def main(argv: list[str] | None = None) -> int:
         offload_coo=bool(args.stage_gpu and device.type == "cuda"),
         use_own_map=True,
     )
-    mk_aliases = _build_analog_mk_aliases(analog_index)
+    mk_aliases = _build_analog_mk_aliases(analog_index, workers=int(args.workers))
     own_groups = _build_own_groups(analog_index)
 
     vocab_p, bank_p = c3_online.resolve_c3_vocab_paths([args.vocab_dir, DATA_ROOT / "data/tmp/crossfit_20261212"], args.vocab_dir)
