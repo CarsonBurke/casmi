@@ -779,6 +779,7 @@ def score_raw_bags_candidates(
 
 
 _ISO_AVG_COLS = ("ll_gen", "ll_obs", "ll_miss", "r_bilat", "r_slate", "score", "w_matched_frag", "explained")
+_ISO_IMPUTE_MIN_COLS = frozenset(("ll_gen", "ll_obs", "ll_miss", "score"))
 
 
 @torch.no_grad()
@@ -864,9 +865,13 @@ def score_raw_bags_candidates_ensemble(
                 {col: np.zeros(len(sub_smis[b]), dtype=np.float64) for col in _ISO_AVG_COLS}
                 for b in range(n_sub)
             ]
-            acc_cnt: list[np.ndarray] = [np.zeros(len(sub_smis[b]), dtype=np.int64) for b in range(n_sub)]
+            bag_models_cnt = [0] * n_sub
+            any_valid: list[np.ndarray] = [np.zeros(len(sub_smis[b]), dtype=np.bool_) for b in range(n_sub)]
 
+            deadline_hit = False
             for (mpk_g, rw_g, pre_dn_g, add_g), grp_models in cfg_groups.items():
+                if deadline_hit:
+                    break
                 sds: list[dict | None] = [
                     extract_bag_from_raw_scans(
                         raw_s, add_g, max_peaks=mpk_g, richness_weight=rw_g, pre_denoise_abc_iso=pre_dn_g
@@ -886,6 +891,9 @@ def score_raw_bags_candidates_ensemble(
                 )
                 an_cache_g: dict[tuple[int, int], dict[str, np.ndarray]] = {}
                 for m in grp_models:
+                    if deadline_exceeded(margin_s=deadline_margin_s):
+                        deadline_hit = True
+                        break
                     with _staged_iso_model(m, device, stage_gpu):
                         sub_m = _score_packed_batches(
                             m,
@@ -909,27 +917,43 @@ def score_raw_bags_candidates_ensemble(
                         v_b = np.asarray(r_b["valid"], dtype=np.bool_) & np.isfinite(r_b["score"])
                         if not v_b.any():
                             continue
+                        bag_models_cnt[b] += 1
+                        any_valid[b] |= v_b
+                        all_ok = bool(v_b.all())
                         for col in _ISO_AVG_COLS:
-                            acc_sums[b][col] += np.where(v_b, r_b[col].astype(np.float64), 0.0)
-                        acc_cnt[b] += v_b.astype(np.int64)
+                            arr_c = np.asarray(r_b[col], dtype=np.float64)
+                            if all_ok and bool(np.isfinite(arr_c).all()):
+                                acc_sums[b][col] += arr_c
+                            else:
+                                ok_c = v_b & np.isfinite(arr_c)
+                                if col in _ISO_IMPUTE_MIN_COLS:
+                                    fill_c = (float(arr_c[ok_c].min()) - 2.0) if ok_c.any() else 0.0
+                                else:
+                                    fill_c = 0.0
+                                acc_sums[b][col] += np.where(ok_c, arr_c, fill_c)
 
             for b in range(n_sub):
                 out_b = _empty_bag_result(len(sub_smis[b]))
-                cnt_b = acc_cnt[b]
-                v_any = cnt_b > 0
-                if v_any.any():
-                    denom = np.maximum(cnt_b, 1).astype(np.float64)
+                n_m = bag_models_cnt[b]
+                v_any = any_valid[b]
+                if n_m > 0 and v_any.any():
+                    inv_m = 1.0 / float(n_m)
                     for col in _ISO_AVG_COLS:
-                        out_b[col] = np.where(v_any, acc_sums[b][col] / denom, 0.0).astype(np.float32)
+                        out_b[col] = (acc_sums[b][col] * inv_m).astype(np.float32)
                     out_b["valid"] = v_any
                     _finalize_abstain(out_b)
                 results[lo + b] = out_b
 
-    if res.workers > 1 and n_bags > 1:
-        with ProcessPoolExecutor(res.workers, mp_context=mp.get_context("forkserver")) as ex:
-            _run_chunks(ex)
-    else:
-        _run_chunks(None)
+    try:
+        if res.workers > 1 and n_bags > 1:
+            with ProcessPoolExecutor(res.workers, mp_context=mp.get_context("forkserver")) as ex:
+                _run_chunks(ex)
+        else:
+            _run_chunks(None)
+    finally:
+        an_gpu_tbls = None
+        if device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
     return results
 
 

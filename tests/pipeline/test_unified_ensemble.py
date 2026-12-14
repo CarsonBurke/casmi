@@ -21,9 +21,10 @@ from casmi.models.inverse.bag.model import BagConfig, BagModel
 from casmi.models.isophys import score as iso_score
 from casmi.models.isophys.config import IsoPhysConfig
 from casmi.models.isophys.model import IsoPhysModel
+from casmi.models.writer import decode as writer_decode
 from casmi.models.writer.model import AnalogWriter, WriterConfig
 from casmi.models.writer.vocab import Vocab
-from casmi.pipeline.crossfit import catalogue, scorer
+from casmi.pipeline.crossfit import c3_online, c3_site_score, catalogue, scorer
 from casmi.pipeline.crossfit import inference as cf_inf
 from casmi.pipeline.crossfit.inference import InferenceAssets, _pack_bag_scans, predict_dataframe
 from casmi.pipeline.crossfit.pipeline_cfg import PIPELINE_CONFIG_NAME, PipelineConfig
@@ -182,7 +183,13 @@ def _make_tiny_isophys_model(seed: int) -> tuple[IsoPhysModel, dict]:
     return model, payload
 
 
-def _make_tiny_writer_checkpoint(path: Path, *, seed: int = 13, adduct_names: list[str] | None = None) -> WriterConfig:
+def _make_tiny_writer_checkpoint(
+    path: Path,
+    *,
+    seed: int = 13,
+    adduct_names: list[str] | None = None,
+    context: int = 0,
+) -> WriterConfig:
     torch.manual_seed(seed)
     vocab = Vocab.default()
     adds = adduct_names or ["[M+H]+", "[M-H]-"]
@@ -197,7 +204,8 @@ def _make_tiny_writer_checkpoint(path: Path, *, seed: int = 13, adduct_names: li
         ffn_mult=2,
         spectra=2,
         peaks=16,
-        context=0,
+        context=context,
+        context_layers=1,
         max_len=24,
         annotated=False,
     )
@@ -524,6 +532,10 @@ def test_bag_score_queries_ensemble_equivalence_and_staging(tmp_path: Path, monk
         "empty_cache",
     ]
 
+    m_bad, _ = _make_tiny_bag_model(99, ["[M+H]+", "[M-H]-", "[M+Na]+"])
+    with pytest.raises(ValueError, match="n_adducts mismatch"):
+        bag_serve.score_queries_ensemble([m0, m_bad], mols, spectra, cat, scans, mass, dev, ppm=15.0)
+
 
 @pytest.mark.filterwarnings(r"ignore:index_reduce\(\) is in beta:UserWarning")
 def test_isophys_ensemble_packs_once_and_matches_exact_mean(monkeypatch) -> None:
@@ -628,51 +640,158 @@ def test_isophys_ensemble_packs_once_and_matches_exact_mean(monkeypatch) -> None
             np.testing.assert_allclose(re[b][col], 0.5 * (r0[b][col] + r1[b][col]), rtol=1e-5, atol=1e-5)
 
 
+def test_isophys_ensemble_partial_valid_no_bias(monkeypatch) -> None:
+    iso0, _ = _make_tiny_isophys_model(37)
+    iso1, _ = _make_tiny_isophys_model(41)
+    dev = torch.device("cpu")
+    m_c4 = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCCO")))
+    raw_bags = [
+        [
+            {
+                "mz": np.array([29.01, 41.04, 57.07, 73.06], dtype=np.float64),
+                "intensity": np.array([0.2, 0.5, 0.9, 1.0], dtype=np.float32),
+                "precursor_mz": m_c4 + PROTON,
+                "adduct": "[M+H]+",
+                "ce": [20.0],
+            }
+        ]
+    ]
+    cand_smis = [["CCCCO", "CCC(C)O", "CC(C)CO"]]
+
+    def _fake_score_packed(model, packed_batches, bag_sds_list, cand_records_list, device, **kw):
+        res = iso_score._empty_bag_result(3)
+        if model is iso0:
+            res["score"] = np.array([-5.0, -1.0, 0.0], dtype=np.float32)
+            res["ll_gen"] = np.array([-5.0, -1.0, 0.0], dtype=np.float32)
+            res["valid"] = np.array([True, True, False], dtype=np.bool_)
+        else:
+            res["score"] = np.array([0.0, -10.0, 0.0], dtype=np.float32)
+            res["ll_gen"] = np.array([0.0, -10.0, 0.0], dtype=np.float32)
+            res["valid"] = np.array([False, True, False], dtype=np.bool_)
+        return [res]
+
+    monkeypatch.setattr(iso_score, "_score_packed_batches", _fake_score_packed)
+    out = iso_score.score_raw_bags_candidates_ensemble(
+        [iso0, iso1],
+        raw_bags,
+        cand_smis,
+        dev,
+        use_cache=False,
+        workers=1,
+        pair_budget=50_000,
+    )
+    assert out[0]["valid"].tolist() == [True, True, False]
+    assert float(out[0]["score"][1]) > float(out[0]["score"][0])
+    np.testing.assert_allclose(out[0]["score"][0], 0.5 * (-5.0 + -12.0), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(out[0]["score"][1], 0.5 * (-1.0 + -10.0), rtol=1e-5, atol=1e-5)
+
+
+def test_c3_writer_quota_in_stratified_topk() -> None:
+    prefixes_without = ["pms3:a", "pc1:a", "pc2:a+b", "spec:a"]
+    routes_without = [p for p in prefixes_without for _ in range(25)]
+    scores_without = np.array([50.0 - 0.1 * i for i in range(len(routes_without))], dtype=np.float64)
+    sel_without = c3_site_score.select_stratified_topk(scores_without, routes_without, max_gen=48, min_per_group=12)
+    assert len(sel_without) == 48
+    assert all(c3_site_score.route_group(routes_without[i]) != "c3_writer" for i in sel_without.tolist())
+
+    routes_with = routes_without + ["c3_writer"] * 25
+    scores_with = np.concatenate([scores_without, np.array([-5.0 - 0.1 * i for i in range(25)], dtype=np.float64)])
+    sel_with = c3_site_score.select_stratified_topk(scores_with, routes_with, max_gen=48, min_per_group=12)
+    assert len(sel_with) == 48
+    n_writer = sum(1 for i in sel_with.tolist() if c3_site_score.route_group(routes_with[i]) == "c3_writer")
+    assert n_writer >= 6
+
+
 def test_analog_writer_integration_and_staged_offload(tmp_path: Path, monkeypatch) -> None:
     adduct_names = ["[M+H]+", "[M-H]-"]
     smis_cat = ["CCCO", "CC(C)O", "CCOC"]
     static = tmp_path / "static_writer"
     _build_full_bag_static(static, smis_cat)
 
+    prop_mass = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCO")))
+    but_mass = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCCO")))
+    but_key = str(metric_key("CCCCO"))
+    pl.DataFrame(
+        [
+            {
+                "inchikey14": but_key,
+                "normalized_smiles": "CCCCO",
+                "molecular_formula": "C4H10O",
+                "precursor_mz": but_mass + PROTON,
+                "ionization_mode": "positive",
+                "adduct": "[M+H]+",
+                "instrument_type": "timsTOF",
+                "collision_energy_ev": 20.0,
+                "ms2_mzs": [29.01, 31.02, 43.02, 57.07, 59.05],
+                "ms2_normalized_intensities": [0.3, 0.7, 0.8, 0.9, 1.0],
+            }
+        ]
+    ).write_parquet(static / "train.parquet")
+
     bundle = tmp_path / "bundle_writer"
     art = bundle / "artifacts"
     art.mkdir(parents=True)
     _, bag_p0 = _make_tiny_bag_model(71, adduct_names)
     torch.save(bag_p0, art / "bag_model.pt")
-    _make_tiny_writer_checkpoint(art / "c3_writer.pt", seed=19, adduct_names=adduct_names)
+    _make_tiny_writer_checkpoint(art / "c3_writer.pt", seed=19, adduct_names=adduct_names, context=2)
 
     cfg = PipelineConfig(
         stage1_kind="bag",
+        use_analog=True,
         c3_mode="online",
         c3_interleave="bayesian",
         c3_writer_ckpt="auto",
         c3_writer_draws=8,
-        c3_writer_temp=0.9,
+        c3_writer_temp=0.85,
         c3_writer_top_k=16,
         c3_max_iso_cands=8,
         hidden_electron_shift="false",
     )
 
-    writer_stage_calls: list[bool] = []
-    orig_staged_on_dev = cf_inf._staged_on_device
+    seen_temp_scales: list[float] = []
+    seen_analog_seeds: list[list] = []
+    orig_decode_portfolio = writer_decode.decode_portfolio
+
+    def _spy_decode_portfolio(*args, **kwargs):
+        seen_temp_scales.append(float(kwargs.get("temp_scale", 1.0)))
+        if kwargs.get("spectral_analogs") is not None:
+            seen_analog_seeds.append(list(kwargs["spectral_analogs"]))
+        return orig_decode_portfolio(*args, **kwargs)
+
+    monkeypatch.setattr(writer_decode, "decode_portfolio", _spy_decode_portfolio)
+
+    stage_trace: list[tuple[str, str]] = []
+    active_c3: set[str] = set()
+    orig_c3_staged = c3_online._staged_model
 
     @contextlib.contextmanager
-    def _spy_staged(models, dev, stage_flag):
-        for m in models:
-            if isinstance(m, AnalogWriter):
-                writer_stage_calls.append(bool(stage_flag))
-        with orig_staged_on_dev(models, dev, stage_flag):
-            yield
+    def _spy_c3_staged(model, dev, stage_flag):
+        tag = None
+        if isinstance(model, AnalogWriter):
+            tag = "writer"
+        elif isinstance(model, BagModel):
+            tag = "bag"
+        if tag is not None:
+            assert not active_c3
+            active_c3.add(tag)
+            stage_trace.append(("enter", tag))
+        try:
+            with orig_c3_staged(model, dev, stage_flag) as yielded:
+                yield yielded
+        finally:
+            if tag is not None:
+                active_c3.discard(tag)
+                stage_trace.append(("exit", tag))
 
-    monkeypatch.setattr(cf_inf, "_staged_on_device", _spy_staged)
+    monkeypatch.setattr(c3_online, "_staged_model", _spy_c3_staged)
 
     assets = InferenceAssets.load(bundle, static, cfg, device_name="cpu", strict=True)
     assert assets.c3_writer_model is not None
     assert isinstance(assets.c3_writer_model, AnalogWriter)
     assert assets.c3_online_engine is not None
     assert assets.c3_online_engine.extra_candidates_fn is not None
+    assert assets.c3_online_engine.extra_candidates_model is assets.c3_writer_model
 
-    prop_mass = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCO")))
     q_df = pl.DataFrame(
         [
             {
@@ -683,7 +802,16 @@ def test_analog_writer_integration_and_staged_offload(tmp_path: Path, monkeypatc
                 "ms2_mzs": [29.01, 31.02, 43.02, 59.05],
                 "ms2_normalized_intensities": [0.3, 0.7, 0.8, 1.0],
                 "collision_energy_ev": 20.0,
-            }
+            },
+            {
+                "molecule_id": "Q_W2",
+                "precursor_mz": prop_mass + PROTON,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [29.01, 31.02, 43.02, 59.05],
+                "ms2_normalized_intensities": [0.3, 0.6, 0.9, 1.0],
+                "collision_energy_ev": 20.0,
+            },
         ]
     )
 
@@ -693,7 +821,18 @@ def test_analog_writer_integration_and_staged_offload(tmp_path: Path, monkeypatc
     assert res.report["n_iso_models"] == 0
     assert res.report["ppm"] == cfg.ppm
     assert res.report["ppm_fallback"] == cfg.ppm_fallback
-    assert len(writer_stage_calls) == 1
+    assert seen_temp_scales and all(ts == pytest.approx(0.85) for ts in seen_temp_scales)
+    non_empty_seeds = [
+        seed
+        for batch_s in seen_analog_seeds
+        for seed_l in batch_s
+        for seed in seed_l
+        if len(seed.mz) > 0 and len(seed.w) > 0 and seed.carrier >= 0
+    ]
+    assert len(non_empty_seeds) >= 1
+    writer_entries = [ev for ev in stage_trace if ev == ("enter", "writer")]
+    assert len(writer_entries) == 1
+    assert stage_trace[:4] == [("enter", "bag"), ("exit", "bag"), ("enter", "writer"), ("exit", "writer")]
     assert next(assets.c3_writer_model.parameters()).device.type == "cpu"
 
     empty_df = q_df.head(0)
@@ -714,7 +853,7 @@ def test_analog_writer_integration_and_staged_offload(tmp_path: Path, monkeypatc
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: cuda_events.append("empty_cache"))
     fw = _FakeWriter()
-    with orig_staged_on_dev([fw], torch.device("cuda"), True):
+    with cf_inf._staged_on_device([fw], torch.device("cuda"), True):
         cuda_events.append("generate")
     assert cuda_events == ["writer:cuda", "generate", "writer:cpu", "empty_cache"]
 
@@ -832,6 +971,58 @@ def test_stage_release_multickpt_writer_massbank_and_catalogue(tmp_path: Path) -
             name="missing-bag-ckpt",
             artifacts={"bag_f0.pt": bag0},
             pipeline_config=cfg_missing_p,
+            repo=repo,
+            live_tree=True,
+        )
+
+    cfg_abs_writer_p = tmp_path / "abs_writer_cfg.json"
+    PipelineConfig(stage1_kind="bag", c3_mode="online", c3_writer_ckpt=str(writer_p)).save(cfg_abs_writer_p)
+    with pytest.raises(ValueError, match="relative artifact path"):
+        stage_release(
+            out_dir=tmp_path / "staged_abs_writer",
+            name="abs-writer",
+            artifacts={"bag_model.pt": bag0},
+            pipeline_config=cfg_abs_writer_p,
+            allow_missing_c3_vocab=True,
+            repo=repo,
+            live_tree=True,
+        )
+
+    cfg_no_iso_p = tmp_path / "no_iso_cfg.json"
+    PipelineConfig(stage1_kind="bag", use_isophys=False).save(cfg_no_iso_p)
+    with pytest.raises(ValueError, match="use_isophys=False"):
+        stage_release(
+            out_dir=tmp_path / "staged_unused_iso",
+            name="unused-iso",
+            artifacts={"bag_model.pt": bag0},
+            pipeline_config=cfg_no_iso_p,
+            iso_ckpts=[iso0],
+            repo=repo,
+            live_tree=True,
+        )
+
+    cfg_no_c3_p = tmp_path / "no_c3_cfg.json"
+    PipelineConfig(stage1_kind="bag", c3_mode="off").save(cfg_no_c3_p)
+    with pytest.raises(ValueError, match="c3_mode"):
+        stage_release(
+            out_dir=tmp_path / "staged_unused_writer",
+            name="unused-writer",
+            artifacts={"bag_model.pt": bag0},
+            pipeline_config=cfg_no_c3_p,
+            c3_writer_ckpt=writer_p,
+            repo=repo,
+            live_tree=True,
+        )
+
+    cfg_cf_p = tmp_path / "cf_cfg.json"
+    PipelineConfig(stage1_kind="crossfit").save(cfg_cf_p)
+    with pytest.raises(ValueError, match="stage1_kind"):
+        stage_release(
+            out_dir=tmp_path / "staged_unused_bag",
+            name="unused-bag",
+            artifacts={"scorer.pt": bag0},
+            pipeline_config=cfg_cf_p,
+            bag_ckpts=[bag0],
             repo=repo,
             live_tree=True,
         )

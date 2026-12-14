@@ -1381,6 +1381,58 @@ def _resolve_writer_adduct_vocab(
     return AdductVocab([pool[i % len(pool)] for i in range(n_adducts)])
 
 
+def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: AdductVocab):
+    by_pol = getattr(analog_index, "by_pol", None)
+    if not by_pol:
+        return None
+    writer_ann = importlib.import_module("casmi.models.writer.annotate")
+    ad_carrier = writer_ann.adduct_carrier_table(writer_adduct_vocab.names)
+    ad_index = writer_adduct_vocab.index
+    ref_smiles: dict[str, str] = getattr(analog_index, "ref_smiles", {})
+    best_by_key: dict[str, tuple[int, dict]] = {}
+    for pidx in by_pol.values():
+        n_rep = len(pidx.keys)
+        for j in range(n_rep):
+            rk = str(pidx.keys[j])
+            ik = str(pidx.ik14s[j])
+            smi = ref_smiles.get(rk) or ref_smiles.get(ik, "")
+            if not smi:
+                continue
+            a = int(pidx.off[j])
+            b = int(pidx.off[j + 1])
+            n_pk = b - a
+            if n_pk <= 0:
+                continue
+            add_raw = str(pidx.adducts[j] or "")
+            add_norm = normalize_adduct_alias(add_raw) or add_raw
+            if add_norm in ad_index:
+                add = add_norm
+                carrier = int(ad_carrier[ad_index[add_norm]])
+            elif add_raw in ad_index:
+                add = add_raw
+                carrier = int(ad_carrier[ad_index[add_raw]])
+            else:
+                add = add_norm
+                carrier = -1
+            prev = best_by_key.get(rk)
+            if prev is None or n_pk > prev[0]:
+                mz_a = np.asarray(pidx.mz[a:b], dtype=np.float32)
+                in_a = np.asarray(pidx.inten[a:b], dtype=np.float32)
+                mx = float(in_a.max()) if len(in_a) else 0.0
+                w_a = np.sqrt(np.maximum(in_a, 0.0) / max(mx, 1e-12)).astype(np.float32)
+                rec = {"smiles": smi, "mz": mz_a, "w": w_a, "adduct": add, "carrier": carrier}
+                best_by_key[rk] = (n_pk, rec)
+                if ik and ik != rk and ik not in best_by_key:
+                    best_by_key[ik] = (n_pk, rec)
+    lookup_map = {k: v[1] for k, v in best_by_key.items()}
+
+    def _lookup(key_or_smi: str) -> dict | None:
+        got = lookup_map.get(key_or_smi)
+        return dict(got) if got is not None else None
+
+    return _lookup
+
+
 @dataclass
 class InferenceAssets:
     device: torch.device
@@ -1727,20 +1779,21 @@ class InferenceAssets:
                     writer_vocab,
                     writer_adduct_vocab,
                     total_draws=cfg.c3_writer_draws,
-                    temperature=cfg.c3_writer_temp,
+                    temp_scale=cfg.c3_writer_temp,
                     max_candidates=cfg.c3_writer_top_k,
                     use_compile=False,
                     use_cuda_graph=False,
                 )
-                raw_extra_fn = writer_decode.make_extra_candidates_fn(
-                    provider, max_candidates=cfg.c3_writer_top_k
+                writer_analog_lookup = (
+                    _build_writer_analog_lookup(analog_index, writer_adduct_vocab)
+                    if analog_index is not None
+                    else None
                 )
-
-                def _staged_writer_fn(bag_ctx: dict, seeds_ctx: dict) -> list[dict]:
-                    with _staged_on_device([c3_writer_model], device, stage_gpu):
-                        return raw_extra_fn(bag_ctx, seeds_ctx)
-
-                c3_writer_extra_fn = _staged_writer_fn
+                c3_writer_extra_fn = writer_decode.make_extra_candidates_fn(
+                    provider,
+                    analog_lookup=writer_analog_lookup,
+                    max_candidates=cfg.c3_writer_top_k,
+                )
 
         assets_obj = cls(
             device=device,
@@ -1783,6 +1836,7 @@ class InferenceAssets:
                 gate_iso_max=cfg.c3_gate_iso_max,
                 max_iso_cands=cfg.c3_max_iso_cands,
                 extra_candidates_fn=c3_writer_extra_fn,
+                extra_candidates_model=c3_writer_model,
             )
         return assets_obj
 
@@ -2510,8 +2564,8 @@ def predict_dataframe(
             missing_rb_idx = [i for i in c3_active_idx if i not in raw_bags_by_idx]
             if missing_rb_idx:
                 c3_mpk = (
-                    int(getattr(getattr(assets.isophys_model, "cfg", None), "eval_max_peaks", cfg.max_peaks))
-                    if assets.isophys_model is not None
+                    max(int(getattr(getattr(m, "cfg", None), "eval_max_peaks", cfg.max_peaks)) for m in iso_models)
+                    if iso_models
                     else cfg.max_peaks
                 )
                 extra_rb = _extract_raw_scans_clean(

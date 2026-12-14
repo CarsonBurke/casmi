@@ -142,6 +142,7 @@ def route_group(route: str) -> str:
 _GROUP_QUOTA_ORDER: tuple[tuple[str, int], ...] = (
     ("pms3", 28),
     ("pc1", 28),
+    ("c3_writer", 14),
     ("pc2", 14),
     ("spec", 12),
     ("dcpl", 10),

@@ -138,8 +138,13 @@ def _validate_pipeline_artifacts(
         missing.append("c3_candidates.parquet|c3_candidates.json")
     if c3_mode == "online":
         writer_rel = str(getattr(cfg, "c3_writer_ckpt", "") or "")
-        if writer_rel and writer_rel != "auto" and not Path(writer_rel).is_absolute() and not _has_file(writer_rel):
-            missing.append(writer_rel)
+        if writer_rel and writer_rel != "auto":
+            if Path(writer_rel).is_absolute():
+                raise ValueError(
+                    f"c3_writer_ckpt must be a relative artifact path for release staging, got {writer_rel!r}"
+                )
+            if not _has_file(writer_rel):
+                missing.append(writer_rel)
         if not allow_missing_c3_vocab:
             if not _has_any(
                 (
@@ -216,6 +221,31 @@ def _stage_optional_c3_vocab(cfg, staged_artifacts: dict[str, Path], c3_vocab_di
                 break
 
 
+def _apply_pipeline_ckpt_overrides(
+    cfg,
+    bag_rels: tuple[str, ...],
+    iso_rels: tuple[str, ...],
+    writer_rel: str,
+) -> tuple[object, bool]:
+    c3_mode = cfg.effective_c3_mode() if hasattr(cfg, "effective_c3_mode") else ("static" if cfg.use_c3 else "off")
+    if bag_rels and cfg.stage1_kind != "bag":
+        raise ValueError(f"bag_ckpts cannot be staged when stage1_kind={cfg.stage1_kind!r}")
+    if iso_rels and not cfg.use_isophys:
+        raise ValueError("iso_ckpts cannot be staged when use_isophys=False")
+    if writer_rel and c3_mode != "online":
+        raise ValueError(f"c3_writer_ckpt cannot be staged when c3_mode={c3_mode!r}")
+    cfg_updates: dict[str, object] = {}
+    if bag_rels:
+        cfg_updates["bag_ckpts"] = bag_rels
+    if iso_rels:
+        cfg_updates["iso_ckpts"] = iso_rels
+    if writer_rel:
+        cfg_updates["c3_writer_ckpt"] = writer_rel
+    if not cfg_updates:
+        return cfg, False
+    return replace(cfg, **cfg_updates), True
+
+
 def stage_release(
     *,
     out_dir: Path,
@@ -290,15 +320,8 @@ def stage_release(
         if PIPELINE_CONFIG_NAME in norm_keys:
             raise ValueError(f"duplicate {PIPELINE_CONFIG_NAME}: provided via both pipeline_config and artifacts")
         cfg = _load_pipeline_config(Path(pipeline_config), repo)
-        cfg_updates: dict[str, object] = {}
-        if bag_rels:
-            cfg_updates["bag_ckpts"] = bag_rels
-        if iso_rels:
-            cfg_updates["iso_ckpts"] = iso_rels
-        if writer_rel:
-            cfg_updates["c3_writer_ckpt"] = writer_rel
-        if cfg_updates:
-            cfg = replace(cfg, **cfg_updates)
+        cfg, changed = _apply_pipeline_ckpt_overrides(cfg, bag_rels, iso_rels, writer_rel)
+        if changed:
             cfg_override = cfg
         if entrypoint is None:
             entrypoint = UNIFIED_ENTRYPOINT
@@ -316,15 +339,8 @@ def stage_release(
         if cfg_src is None or not cfg_src.is_file():
             raise ValueError(f"{UNIFIED_ENTRYPOINT} requires {PIPELINE_CONFIG_NAME} artifact")
         cfg = _load_pipeline_config(cfg_src, repo)
-        cfg_updates = {}
-        if bag_rels:
-            cfg_updates["bag_ckpts"] = bag_rels
-        if iso_rels:
-            cfg_updates["iso_ckpts"] = iso_rels
-        if writer_rel:
-            cfg_updates["c3_writer_ckpt"] = writer_rel
-        if cfg_updates:
-            cfg = replace(cfg, **cfg_updates)
+        cfg, changed = _apply_pipeline_ckpt_overrides(cfg, bag_rels, iso_rels, writer_rel)
+        if changed:
             cfg_override = cfg
             del staged_artifacts[PIPELINE_CONFIG_NAME]
         _stage_optional_c3_vocab(cfg, staged_artifacts, c3_vocab_dir)

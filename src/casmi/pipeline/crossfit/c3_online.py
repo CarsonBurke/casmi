@@ -270,6 +270,7 @@ class OnlineC3Engine:
         batch_size: int = 64,
         workers: int | None = None,
         extra_candidates_fn: Callable[[dict, dict], list] | None = None,
+        extra_candidates_model: object | None = None,
     ) -> None:
         self.assets = assets
         self.device: torch.device = getattr(assets, "device", torch.device("cpu"))
@@ -281,6 +282,7 @@ class OnlineC3Engine:
         self.use_pubchem_2edit = bool(use_pubchem_2edit)
         self.pubchem_large_group_limit = int(pubchem_large_group_limit)
         self.extra_candidates_fn = extra_candidates_fn
+        self.extra_candidates_model = extra_candidates_model
 
         if vocab is not None:
             self.vocab = vocab
@@ -894,136 +896,142 @@ class OnlineC3Engine:
                             pms3_cores_by_mid[m] = [(smi_c, pr, pf, sim_c) for _rk, smi_c, pr, pf, sim_c in lst]
 
             gen_raw_by_mid: dict[str, list[tuple[str, str, str, float]]] = {}
-            for m in chunk_mids:
-                qm = float(q_mass_by_mid.get(m, float("nan")))
-                q_scans = q_scans_by_mid.get(m, [])
-                guided_smis = list(top_smis_map.get(m, ()))[:16]
-                rlist = an_map.get(m, [])
-                excl_m = excl_by_mid[m]
-                bi = valid_bag_idx.get(m)
-                q_m2 = bq_np[bi] if (bq_np is not None and bi is not None) else None
-                f_u_np = formula_u_np_all[bi] if (formula_u_np_all is not None and bi is not None) else None
+            extra_stage_model = (
+                self.extra_candidates_model
+                if (eff_extra_fn is not None and extra_candidates_fn is None)
+                else None
+            )
+            with _staged_model(extra_stage_model, self.device, stage_gpu):
+                for m in chunk_mids:
+                    qm = float(q_mass_by_mid.get(m, float("nan")))
+                    q_scans = q_scans_by_mid.get(m, [])
+                    guided_smis = list(top_smis_map.get(m, ()))[:16]
+                    rlist = an_map.get(m, [])
+                    excl_m = excl_by_mid[m]
+                    bi = valid_bag_idx.get(m)
+                    q_m2 = bq_np[bi] if (bq_np is not None and bi is not None) else None
+                    f_u_np = formula_u_np_all[bi] if (formula_u_np_all is not None and bi is not None) else None
 
-                t_fvecs_arr, t_flls_arr = top_f_by_mid[m]
-                top_fvecs = [t_fvecs_arr[j] for j in range(len(t_fvecs_arr))]
-                top_formulas = [c3_guided.formula_vec_to_hill(fv) for fv in top_fvecs]
+                    t_fvecs_arr, t_flls_arr = top_f_by_mid[m]
+                    top_fvecs = [t_fvecs_arr[j] for j in range(len(t_fvecs_arr))]
+                    top_formulas = [c3_guided.formula_vec_to_hill(fv) for fv in top_fvecs]
 
-                spec_seeds: list[tuple[str, str, float, float]] = []
-                for nb in rlist:
-                    sim_j = float(nb.get("sim_joint", 0.0))
-                    if sim_j < 0.12:
-                        continue
-                    rk = str(nb.get("ref_key") or "")
-                    rs = str(nb.get("ref_smiles") or self._ref_smiles.get(rk, ""))
-                    if not rs:
-                        continue
-                    ref_nm = float(nb.get("ref_nm", float("nan")))
-                    if not np.isfinite(ref_nm) and np.isfinite(qm):
-                        ref_nm = qm - float(nb.get("delta_mass", 0.0))
-                    if np.isfinite(ref_nm):
-                        spec_seeds.append((rk, rs, ref_nm, sim_j))
+                    spec_seeds: list[tuple[str, str, float, float]] = []
+                    for nb in rlist:
+                        sim_j = float(nb.get("sim_joint", 0.0))
+                        if sim_j < 0.12:
+                            continue
+                        rk = str(nb.get("ref_key") or "")
+                        rs = str(nb.get("ref_smiles") or self._ref_smiles.get(rk, ""))
+                        if not rs:
+                            continue
+                        ref_nm = float(nb.get("ref_nm", float("nan")))
+                        if not np.isfinite(ref_nm) and np.isfinite(qm):
+                            ref_nm = qm - float(nb.get("delta_mass", 0.0))
+                        if np.isfinite(ref_nm):
+                            spec_seeds.append((rk, rs, ref_nm, sim_j))
 
-                pc_seeds: list[tuple[str, str, analog_edits.Edit]] = []
-                pc_seeds2: list[tuple[str, str, str, str]] = []
-                pc_scafs: list[str] = []
-                pc_cores: list[tuple[str, str, str, float]] = []
+                    pc_seeds: list[tuple[str, str, analog_edits.Edit]] = []
+                    pc_seeds2: list[tuple[str, str, str, str]] = []
+                    pc_scafs: list[str] = []
+                    pc_cores: list[tuple[str, str, str, float]] = []
 
-                if self.pubchem_index is not None and len(t_fvecs_arr) > 0:
-                    g_m2_u64 = _pack_m2_u64(guided_smis[:12]) if guided_smis else None
-                    a_smis = [s[1] for s in spec_seeds[:12]]
-                    a_m2_u64 = _pack_m2_u64(a_smis) if a_smis else None
-                    a_w = (
-                        np.power(np.clip(np.array([s[3] for s in spec_seeds[:12]], dtype=np.float32), 0.0, 1.0), 2.0)
-                        if a_smis
-                        else None
-                    )
-                    p1_hits = self.pubchem_index.select_parents(
-                        t_fvecs_arr,
-                        t_flls_arr,
-                        q_m2=q_m2,
-                        guided_m2_u64=g_m2_u64,
-                        analog_m2_u64=a_m2_u64,
-                        analog_w=a_w,
-                        exclude_ik14s=excl_m,
-                        top_k=48,
-                        large_group_limit=self.pubchem_large_group_limit,
-                    )
-                    for h in p1_hits:
-                        e_obj = self._edit_by_name.get(str(h["edit_name"]))
-                        if e_obj is not None and h["smiles"]:
-                            pc_seeds.append((str(h["smiles"]), str(h["ik14"]), e_obj))
-
-                    if self.use_pubchem_2edit:
-                        p2_hits = self.pubchem_index.select_parents_2edit(
-                            t_fvecs_arr[:3],
-                            t_flls_arr[:3],
-                            q_m2=q_m2,
-                            guided_m2_u64=g_m2_u64,
-                            analog_m2_u64=a_m2_u64,
-                            analog_w=a_w,
-                            exclude_ik14s=excl_m,
-                            top_k=16,
-                            large_group_limit=min(self.pubchem_large_group_limit, 2_000),
+                    if self.pubchem_index is not None and len(t_fvecs_arr) > 0:
+                        g_m2_u64 = _pack_m2_u64(guided_smis[:12]) if guided_smis else None
+                        a_smis = [s[1] for s in spec_seeds[:12]]
+                        a_m2_u64 = _pack_m2_u64(a_smis) if a_smis else None
+                        a_w = (
+                            np.power(np.clip(np.array([s[3] for s in spec_seeds[:12]], dtype=np.float32), 0.0, 1.0), 2.0)
+                            if a_smis
+                            else None
                         )
-                        for h in p2_hits:
-                            if h["smiles"]:
-                                pc_seeds2.append((str(h["smiles"]), str(h["ik14"]), str(h["edit1"]), str(h["edit2"])))
-
-                    sc_hits = self.pubchem_index.select_same_formula_scaffolds(
-                        t_fvecs_arr[:4],
-                        t_flls_arr[:4],
-                        q_m2=q_m2,
-                        guided_m2_u64=g_m2_u64,
-                        analog_m2_u64=a_m2_u64,
-                        analog_w=a_w,
-                        exclude_ik14s=excl_m,
-                        top_k=12,
-                        large_group_limit=self.pubchem_large_group_limit,
-                    )
-                    pc_scafs = [str(h["smiles"]) for h in sc_hits if h["smiles"]]
-
-                    if self._pc_partner_specs:
-                        cr_hits = self.pubchem_index.select_retrosynthetic_cores(
-                            t_fvecs_arr[:4],
-                            t_flls_arr[:4],
-                            self._pc_partner_specs,
+                        p1_hits = self.pubchem_index.select_parents(
+                            t_fvecs_arr,
+                            t_flls_arr,
                             q_m2=q_m2,
                             guided_m2_u64=g_m2_u64,
                             analog_m2_u64=a_m2_u64,
                             analog_w=a_w,
                             exclude_ik14s=excl_m,
-                            top_k=24,
+                            top_k=48,
                             large_group_limit=self.pubchem_large_group_limit,
                         )
-                        pc_cores = [
-                            (str(h["smiles"]), str(h["partner_role"]), str(h["partner_formula"]), 0.0)
-                            for h in cr_hits
-                            if h["smiles"]
-                        ]
+                        for h in p1_hits:
+                            e_obj = self._edit_by_name.get(str(h["edit_name"]))
+                            if e_obj is not None and h["smiles"]:
+                                pc_seeds.append((str(h["smiles"]), str(h["ik14"]), e_obj))
 
-                raw_cands = self._expand_single(
-                    m,
-                    qm,
-                    q_scans,
-                    guided_smis,
-                    top_formulas,
-                    top_fvecs,
-                    pms3_cores_by_mid.get(m, []),
-                    pc_seeds,
-                    pc_seeds2,
-                    pc_scafs,
-                    pc_cores,
-                    spec_seeds,
-                    rlist,
-                    excl_m,
-                    q_m2,
-                    f_u_np,
-                    eff_extra_fn,
-                )
-                db_keys = cat_keys_map.get(m, set())
-                filtered = [x for x in raw_cands if x[0] not in db_keys]
-                gen_raw_by_mid[m] = filtered
-                n_gen_total += len(filtered)
+                        if self.use_pubchem_2edit:
+                            p2_hits = self.pubchem_index.select_parents_2edit(
+                                t_fvecs_arr[:3],
+                                t_flls_arr[:3],
+                                q_m2=q_m2,
+                                guided_m2_u64=g_m2_u64,
+                                analog_m2_u64=a_m2_u64,
+                                analog_w=a_w,
+                                exclude_ik14s=excl_m,
+                                top_k=16,
+                                large_group_limit=min(self.pubchem_large_group_limit, 2_000),
+                            )
+                            for h in p2_hits:
+                                if h["smiles"]:
+                                    pc_seeds2.append((str(h["smiles"]), str(h["ik14"]), str(h["edit1"]), str(h["edit2"])))
+
+                        sc_hits = self.pubchem_index.select_same_formula_scaffolds(
+                            t_fvecs_arr[:4],
+                            t_flls_arr[:4],
+                            q_m2=q_m2,
+                            guided_m2_u64=g_m2_u64,
+                            analog_m2_u64=a_m2_u64,
+                            analog_w=a_w,
+                            exclude_ik14s=excl_m,
+                            top_k=12,
+                            large_group_limit=self.pubchem_large_group_limit,
+                        )
+                        pc_scafs = [str(h["smiles"]) for h in sc_hits if h["smiles"]]
+
+                        if self._pc_partner_specs:
+                            cr_hits = self.pubchem_index.select_retrosynthetic_cores(
+                                t_fvecs_arr[:4],
+                                t_flls_arr[:4],
+                                self._pc_partner_specs,
+                                q_m2=q_m2,
+                                guided_m2_u64=g_m2_u64,
+                                analog_m2_u64=a_m2_u64,
+                                analog_w=a_w,
+                                exclude_ik14s=excl_m,
+                                top_k=24,
+                                large_group_limit=self.pubchem_large_group_limit,
+                            )
+                            pc_cores = [
+                                (str(h["smiles"]), str(h["partner_role"]), str(h["partner_formula"]), 0.0)
+                                for h in cr_hits
+                                if h["smiles"]
+                            ]
+
+                    raw_cands = self._expand_single(
+                        m,
+                        qm,
+                        q_scans,
+                        guided_smis,
+                        top_formulas,
+                        top_fvecs,
+                        pms3_cores_by_mid.get(m, []),
+                        pc_seeds,
+                        pc_seeds2,
+                        pc_scafs,
+                        pc_cores,
+                        spec_seeds,
+                        rlist,
+                        excl_m,
+                        q_m2,
+                        f_u_np,
+                        eff_extra_fn,
+                    )
+                    db_keys = cat_keys_map.get(m, set())
+                    filtered = [x for x in raw_cands if x[0] not in db_keys]
+                    gen_raw_by_mid[m] = filtered
+                    n_gen_total += len(filtered)
 
             ga_by_mid = self._score_analog_chunk(chunk_mids, gen_raw_by_mid, an_map, q_mass_by_mid)
 
