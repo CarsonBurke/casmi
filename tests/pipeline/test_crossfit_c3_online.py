@@ -953,7 +953,7 @@ def test_bayesian_c3_preserves_c1_in_and_c1_ab_and_max_inject(tmp_path: Path, mo
         ],
     }
 
-    def _fake_c1_hits(df, c1_lib, cfg_in, mask_in, resolved_shift, peaks_cache):
+    def _fake_c1_hits(df, c1_lib, cfg_in, mask_in, resolved_shift, peaks_cache, rank_mode="v1"):
         hit_in = {
             "key": k_eth,
             "smiles": "CCOC",

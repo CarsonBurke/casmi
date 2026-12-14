@@ -574,3 +574,74 @@ def test_lb_calibrate_excluding_systems_lofo_and_c3_scale():
     with pytest.raises(RuntimeError, match="duplicate canonical metric_key"):
         submit_mod._check_duplicate_metric_keys([("M0", "CC(=O)CC(=O)C;CC(=O)C=C(C)O")])
     assert submit_mod._check_duplicate_metric_keys([("M0", "CCO;CCCO")]) == 0
+
+
+def test_pack_bag_scans_raw_iso_table_pre_truncation():
+    from casmi.core.isotopes import DEFAULT_TOL_DA, DM_C13, DM_C13_2, DM_S34, _extract_scan
+    from casmi.pipeline.crossfit import inference
+
+    pmz1 = 300.1234
+    mzs1 = [120.0, pmz1, pmz1 + DM_C13, pmz1 + DM_S34, pmz1 + DM_C13_2]
+    its1 = [1.0, 0.5, 0.1, 0.04, 0.02]
+
+    pmz2 = 250.25
+    mzs2 = [100.0, pmz2, pmz2 + DM_C13 / 2.0, pmz2 + DM_S34 / 2.0]
+    its2 = [0.8, 0.4, 0.08, 0.02]
+
+    df = pl.DataFrame(
+        [
+            {
+                "molecule_id": "M0",
+                "precursor_mz": pmz1,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": mzs1,
+                "ms2_normalized_intensities": its1,
+            },
+            {
+                "molecule_id": "M1",
+                "precursor_mz": pmz2,
+                "adduct": "[M+2H]2+",
+                "ionization_mode": "positive",
+                "ms2_mzs": mzs2,
+                "ms2_normalized_intensities": its2,
+            },
+            {
+                "molecule_id": "M2",
+                "precursor_mz": 200.0,
+                "adduct": "[M-H]-",
+                "ionization_mode": "negative",
+                "ms2_mzs": None,
+                "ms2_normalized_intensities": None,
+            },
+        ]
+    )
+    adducts = ["[M+H]+", "[M+2H]2+", "[M-H]-"]
+    spec, _ = inference._pack_bag_scans(df, adducts, max_peaks=1, above_precursor_da=2.5, shift_pos=False)
+    assert spec.raw_iso_table.shape == (3, 6)
+    assert spec.raw_iso_table.dtype == np.float32
+    assert int(spec.count[0]) == 1
+    assert int(spec.count[1]) == 1
+    assert int(spec.count[2]) == 0
+
+    exp0 = np.asarray(
+        _extract_scan(pmz1, np.asarray(mzs1, np.float64), np.asarray(its1, np.float64), 0, len(mzs1), DEFAULT_TOL_DA, 1),
+        dtype=np.float32,
+    )
+    exp1 = np.asarray(
+        _extract_scan(pmz2, np.asarray(mzs2, np.float64), np.asarray(its2, np.float64), 0, len(mzs2), DEFAULT_TOL_DA, 2),
+        dtype=np.float32,
+    )
+    assert np.array_equal(spec.raw_iso_table[0], exp0)
+    assert float(spec.raw_iso_table[0, 1]) == pytest.approx(0.2, abs=1e-6)
+    assert float(spec.raw_iso_table[0, 2]) == pytest.approx(0.08, abs=1e-6)
+    assert float(spec.raw_iso_table[0, 3]) == pytest.approx(0.04, abs=1e-6)
+    assert np.array_equal(spec.raw_iso_table[1], exp1)
+    assert float(spec.raw_iso_table[1, 1]) == pytest.approx(0.2, abs=1e-6)
+    assert float(spec.raw_iso_table[1, 2]) == pytest.approx(0.05, abs=1e-6)
+    assert np.all(spec.raw_iso_table[2] == 0.0)
+
+    spec_sh, _ = inference._pack_bag_scans(df, adducts, max_peaks=1, above_precursor_da=2.5, shift_pos=True)
+    assert np.allclose(spec_sh.raw_iso_table[0], exp0, atol=1e-6)
+    assert np.allclose(spec_sh.raw_iso_table[1], exp1, atol=1e-6)
+    assert np.all(spec_sh.raw_iso_table[2] == 0.0)

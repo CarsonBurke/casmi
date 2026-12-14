@@ -21,6 +21,7 @@ import torch
 from casmi.core import device as casmi_device
 from casmi.core.cache import random_access
 from casmi.core.chem import ELECTRON, PROTON, metric_key, normalize_adduct_alias, parse_adduct
+from casmi.core.isotopes import DEFAULT_TOL_DA, _extract_scan
 from casmi.core.metric import MAX_RANK
 from casmi.core.runtime import deadline_exceeded, rss_stats_mb, shard_workers
 from casmi.core.spectra import AdductVocab
@@ -747,7 +748,16 @@ def _pack_bag_scans(
     positive = np.ones(n, np.bool_)
     ce = np.zeros((n, 3), np.float32)
     has_ce = np.zeros(n, np.bool_)
+    raw_iso_table = np.zeros((n, 6), np.float32)
 
+    vocab = AdductVocab(adduct_names)
+    charge = np.array([max(1, abs(int(c))) for c in vocab.charge.tolist()], dtype=np.int64)
+    deltas = np.stack(
+        [
+            np.array([c * PROTON, m - c * ELECTRON if np.isfinite(m) else np.nan])
+            for c, m in zip(vocab.charge.tolist(), vocab.carrier_mass.tolist(), strict=True)
+        ]
+    )
     parsed_vocab = [parse_adduct(a) for a in adduct_names]
     pos_vocab = np.array([bool(p is not None and p.charge > 0) for p in parsed_vocab], np.bool_)
     mzs_col = frame["ms2_mzs"].to_list()
@@ -763,17 +773,7 @@ def _pack_bag_scans(
         pmz_f = _safe_float(pmz_col[i], float("nan"))
         pmz_s = pmz_f - shift_i if (math.isfinite(pmz_f) and pmz_f > 0.0) else float("nan")
         pmz_val = pmz_s if (math.isfinite(pmz_s) and pmz_s > 0.0) else None
-        cmz, cit = clean_ms2_peaks(
-            _shift_mzs_pos(mzs_col[i], shift_i),
-            its_col[i],
-            pmz_val,
-            max_peaks=min(max_peaks, width),
-            above_precursor_da=above_precursor_da,
-        )
-        if len(cmz) > 0:
-            mz[i, : len(cmz)] = cmz.astype(np.float32)
-            inten[i, : len(cit)] = cit
-            count[i] = len(cmz)
+        shifted_mzs = _shift_mzs_pos(mzs_col[i], shift_i)
         if pmz_val is not None:
             precursor[i] = pmz_val
             default_add = "[M-H]-" if pol_i < 0 else "[M+H]+"
@@ -790,18 +790,34 @@ def _pack_bag_scans(
             nm = float(pa.neutral_mass(pmz_val)) if pa is not None else pmz_val
             if math.isfinite(nm) and nm > 0.0:
                 neutral[i] = nm
+            raw_m, raw_i = _safe_peak_pair(shifted_mzs, its_col[i])
+            if len(raw_m) > 0:
+                raw_m = np.ascontiguousarray(raw_m, dtype=np.float64)
+                raw_i = np.ascontiguousarray(raw_i, dtype=np.float64)
+                raw_iso_table[i] = _extract_scan(
+                    pmz_val,
+                    raw_m,
+                    raw_i,
+                    0,
+                    len(raw_m),
+                    DEFAULT_TOL_DA,
+                    int(charge[aid]),
+                )
+        cmz, cit = clean_ms2_peaks(
+            shifted_mzs,
+            its_col[i],
+            pmz_val,
+            max_peaks=min(max_peaks, width),
+            above_precursor_da=above_precursor_da,
+        )
+        if len(cmz) > 0:
+            mz[i, : len(cmz)] = cmz.astype(np.float32)
+            inten[i, : len(cit)] = cit
+            count[i] = len(cmz)
         c0, c1, c2, ok = parse_ce_stats(ce_col[i])
         ce[i] = (c0, c1, c2)
         has_ce[i] = ok
 
-    vocab = AdductVocab(adduct_names)
-    charge = np.array([max(1, abs(int(c))) for c in vocab.charge.tolist()], dtype=np.int64)
-    deltas = np.stack(
-        [
-            np.array([c * PROTON, m - c * ELECTRON if np.isfinite(m) else np.nan])
-            for c, m in zip(vocab.charge.tolist(), vocab.carrier_mass.tolist(), strict=True)
-        ]
-    )
     spectra = SimpleNamespace(
         mz=mz,
         inten=inten,
@@ -815,6 +831,7 @@ def _pack_bag_scans(
         names=adduct_names,
         deltas=deltas,
         charge=charge,
+        raw_iso_table=raw_iso_table,
     )
     return spectra, neutral
 
