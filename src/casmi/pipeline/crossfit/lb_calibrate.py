@@ -121,7 +121,12 @@ class LinearConstraints:
     def excluding_systems(self, held_systems: set[str], held_families: set[str] | None = None) -> LinearConstraints | None:
         if not self.source_systems:
             return self.excluding_families(held_families or held_systems)
-        keep = [i for i, syss in enumerate(self.source_systems) if not (held_systems & set(syss))]
+        hf = held_families or set()
+        keep = [
+            i
+            for i, (syss, fams) in enumerate(zip(self.source_systems, self.source_families, strict=True))
+            if not (held_systems & set(syss)) and (bool(syss) or not (hf & set(fams)))
+        ]
         if not keep:
             return None
         return LinearConstraints(
@@ -1308,6 +1313,7 @@ def evaluate_discounted_calibration(
     scores: dict[str, float],
     learned: dict[str, bool],
     *,
+    families: dict[str, str] | None = None,
     constraints: LinearConstraints | None = None,
     ridge: float = DEFAULT_RIDGE,
     alpha_grid: tuple[float, ...] = tuple(round(0.40 + 0.01 * i, 2) for i in range(61)),
@@ -1318,43 +1324,59 @@ def evaluate_discounted_calibration(
     a_raw = np.array([vectors[k] for k in names], dtype=np.float64)
     y = np.array([scores[k] for k in names], dtype=np.float64)
     is_l = np.array([bool(learned.get(k, False)) for k in names], dtype=bool)
+    fams = {k: str(families.get(k, k)) if families is not None else k for k in names}
     c23_col = np.array([s not in ("c1_np", "c1_other") for s in STRATA], dtype=bool)
-    grid = alpha_grid if bool(is_l.any()) else (1.0,)
 
     def _scale_mat(mat: np.ndarray, l_mask: np.ndarray, alpha: float) -> np.ndarray:
         s_mat = np.ones_like(mat)
         s_mat[np.ix_(l_mask, c23_col)] = float(alpha)
         return mat * s_mat
 
-    best_alpha = 1.0
-    best_slack = float("inf")
-    best_w = np.full(len(STRATA), 1.0 / len(STRATA), dtype=np.float64)
-    for alpha in grid:
-        a_s = _scale_mat(a_raw, is_l, alpha)
-        s_min = min_feasible_slack(a_s, y, constraints=constraints)
-        if s_min < best_slack:
-            best_slack = float(s_min)
-            best_alpha = float(alpha)
-            best_w = fit_simplex(a_s, y, constraints=constraints, ridge=ridge)
+    def _fit_alpha(a_k: np.ndarray, y_k: np.ndarray, l_k: np.ndarray, cons_k: LinearConstraints | None) -> tuple[float, float, np.ndarray]:
+        ba, bs = 1.0, float("inf")
+        bw = np.full(len(STRATA), 1.0 / len(STRATA), dtype=np.float64)
+        grid_k = alpha_grid if bool(l_k.any()) else (1.0,)
+        for alpha in grid_k:
+            a_sk = _scale_mat(a_k, l_k, alpha)
+            sm = min_feasible_slack(a_sk, y_k, constraints=cons_k)
+            if sm < bs:
+                bs = float(sm)
+                ba = float(alpha)
+                bw = fit_simplex(a_sk, y_k, constraints=cons_k, ridge=ridge)
+        return ba, bs, bw
+
+    best_alpha, best_slack, best_w = _fit_alpha(a_raw, y, is_l, constraints)
     a_best = _scale_mat(a_raw, is_l, best_alpha)
     pred = a_best @ best_w
 
     loo_pred = np.zeros(len(names), dtype=np.float64)
     for i, name in enumerate(names):
         keep = np.arange(len(names)) != i
-        cons_i = constraints.excluding_systems({name}) if constraints is not None else None
-        a_k, y_k, l_k = a_raw[keep], y[keep], is_l[keep]
-        ba_i, bs_i, bw_i = 1.0, float("inf"), best_w
-        grid_i = alpha_grid if bool(l_k.any()) else (1.0,)
-        for alpha in grid_i:
-            a_sk = _scale_mat(a_k, l_k, alpha)
-            sm = min_feasible_slack(a_sk, y_k, constraints=cons_i)
-            if sm < bs_i:
-                bs_i = float(sm)
-                ba_i = float(alpha)
-                bw_i = fit_simplex(a_sk, y_k, constraints=cons_i, ridge=ridge)
+        cons_i = constraints.excluding_systems({name}, {fams[name]}) if constraints is not None else None
+        ba_i, _, bw_i = _fit_alpha(a_raw[keep], y[keep], is_l[keep], cons_i)
         a_i = _scale_mat(a_raw[i : i + 1], is_l[i : i + 1], ba_i)[0]
         loo_pred[i] = float(a_i @ bw_i)
+
+    unique_fams = sorted(set(fams.values()))
+    lofo_y: list[float] = []
+    lofo_p: list[float] = []
+    if len(unique_fams) >= 2:
+        fam_fits: dict[str, tuple[float, np.ndarray]] = {}
+        for fam in unique_fams:
+            keep = np.array([fams[n] != fam for n in names], dtype=bool)
+            if int(keep.sum()) < 2:
+                continue
+            cons_f = constraints.excluding_families({fam}) if constraints is not None else None
+            ba_f, _, bw_f = _fit_alpha(a_raw[keep], y[keep], is_l[keep], cons_f)
+            fam_fits[fam] = (ba_f, bw_f)
+        for i, name in enumerate(names):
+            fit = fam_fits.get(fams[name])
+            if fit is None:
+                continue
+            ba_f, bw_f = fit
+            a_i = _scale_mat(a_raw[i : i + 1], is_l[i : i + 1], ba_f)[0]
+            lofo_y.append(float(y[i]))
+            lofo_p.append(float(a_i @ bw_f))
 
     return {
         "systems": names,
@@ -1363,6 +1385,11 @@ def evaluate_discounted_calibration(
         "weights": {s: float(best_w[j]) for j, s in enumerate(STRATA)},
         "in_sample": _regression_metrics(y, pred),
         "loo": _regression_metrics(y, loo_pred),
+        "lofo": (
+            _regression_metrics(np.array(lofo_y), np.array(lofo_p))
+            if len(lofo_y) >= 2
+            else {"skipped": "fewer than 2 leave-one-family-out predictions"}
+        ),
         "residuals": {n: round(float(pred[i] - y[i]), 4) for i, n in enumerate(names)},
     }
 

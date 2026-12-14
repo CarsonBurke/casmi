@@ -1310,7 +1310,12 @@ def test_isophys_tta_analog_forwarding_c3_pms3_and_c1_extlib(tmp_path, monkeypat
         return [{"score": np.zeros(len(sl), dtype=np.float32)} for sl in smis_list]
 
     monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _spy_iso_v4)
-    fake_analog = object()
+    class _IsoAnalogStub:
+        def to_gpu_tables(self, device):
+            return None
+
+    fake_analog_engine = object()
+    fake_iso_analog = _IsoAnalogStub()
     c3_cands = {
         "Q_EXT": [
             {"smiles": "c1ccc2ccccc2c1", "s1": 0.5, "cross": 0.0, "iso": 0.0, "an": 0.0, "pms3": 0.0},
@@ -1327,7 +1332,7 @@ def test_isophys_tta_analog_forwarding_c3_pms3_and_c1_extlib(tmp_path, monkeypat
         crossfit_prior=assets_ext.crossfit_prior,
         adduct_vocab=assets_ext.adduct_vocab,
         isophys_model=SimpleNamespace(cfg=SimpleNamespace(eval_max_peaks=96)),
-        analog_index=fake_analog,
+        analog_index=fake_analog_engine,
         c3_candidates=c3_cands,
     )
     cfg_combo = PipelineConfig(
@@ -1343,6 +1348,32 @@ def test_isophys_tta_analog_forwarding_c3_pms3_and_c1_extlib(tmp_path, monkeypat
     res_combo = predict_dataframe(df_q, assets_combo, cfg_combo, strict=True)
     assert seen_iso_kw["tta_ppm_grid"] == (-3.0, 0.0, 3.0)
     assert seen_iso_kw["tta_ce_grid"] == (-10.0, 0.0, 10.0)
-    assert seen_iso_kw["analog_index"] is fake_analog
+    assert seen_iso_kw["analog_index"] is None
     assert "c1ccc2cc3ccccc3cc2c1" in res_combo.ranked_smiles["Q_EXT"]
     assert "c1ccc2ccccc2c1" not in res_combo.ranked_smiles["Q_EXT"]
+
+    assets_combo.isophys_analog_index = fake_iso_analog
+    seen_iso_kw.clear()
+    predict_dataframe(df_q, assets_combo, cfg_combo, strict=True)
+    assert seen_iso_kw["analog_index"] is fake_iso_analog
+
+    seen_iso_kw.clear()
+    predict_dataframe(df_q, assets_combo, cfg_combo, mask=ReferenceMask(), strict=True)
+    assert seen_iso_kw["analog_index"] is fake_iso_analog
+
+    seen_iso_kw.clear()
+    predict_dataframe(df_q, assets_combo, cfg_combo, mask=ReferenceMask(removed_keys={ext_mk}), strict=True)
+    assert seen_iso_kw["analog_index"] is None
+
+    def _spy_iso_empty(model, raw_bags, smis_list, device, **kw):
+        return [{"score": np.zeros(len(sl), dtype=np.float32), "valid": np.zeros(len(sl), dtype=np.bool_)} for sl in smis_list]
+
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _spy_iso_empty)
+    res_empty_iso = predict_dataframe(df_q, assets_combo, cfg_combo, strict=True)
+    assert res_empty_iso.report["iso_partial_deadline_queries"] == 1
+
+    res_ext_masked = predict_dataframe(
+        df_q, assets_ext, cfg_c1_ext, mask=ReferenceMask(removed_keys={ext_mk}), strict=True, return_intermediates=True
+    )
+    assert res_ext_masked.intermediates is not None
+    assert not any(h["key"] == ext_mk for h in res_ext_masked.intermediates["Q_EXT"]["c1_hits"])

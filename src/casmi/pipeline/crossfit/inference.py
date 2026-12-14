@@ -684,6 +684,7 @@ def _pack_bag_scans(
         has_ce[i] = ok
 
     vocab = AdductVocab(adduct_names)
+    charge = np.array([max(1, abs(int(c))) for c in vocab.charge.tolist()], dtype=np.int64)
     deltas = np.stack(
         [
             np.array([c * PROTON, m - c * ELECTRON if np.isfinite(m) else np.nan])
@@ -702,6 +703,7 @@ def _pack_bag_scans(
         has_ce=has_ce,
         names=adduct_names,
         deltas=deltas,
+        charge=charge,
     )
     return spectra, neutral
 
@@ -989,6 +991,7 @@ class InferenceAssets:
     bag_prior: dict | None = None
     bag_mols: object | None = None
     isophys_model: object | None = None
+    isophys_analog_index: object | None = None
     c1_gate_model: c1_gate.C1Gate | None = None
     c1_lib: c1_gate.LibraryIndex | None = None
     has_c1_extlib: bool = False
@@ -1073,6 +1076,16 @@ class InferenceAssets:
                 )
             store_dir, cat_dir, fp_path, db_row_path, shard_root = bag_serve._resolve_assets(static_root, bundle)
             cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path)
+            if cfg.alpha_prior != 0.0 and bag_prior is not None:
+                if len(bag_prior["weight"]) != cat.prior.shape[1]:
+                    raise ValueError(
+                        f"bag prior weight dim {len(bag_prior['weight'])} != catalogue prior dim {cat.prior.shape[1]}"
+                    )
+                pr_names = bag_prior.get("prior_names")
+                if pr_names is not None and list(pr_names) != list(cat.manifest["prior"]):
+                    raise ValueError(
+                        f"bag prior_names {list(pr_names)} != catalogue prior {list(cat.manifest['prior'])}"
+                    )
             bag_mols = bag_serve.ShardMolecules(cat, db_row_path, shard_root)
             store_smi, ext_smi = _load_smiles_lookup(store_dir, cat)
         else:
@@ -1542,8 +1555,23 @@ def predict_dataframe(
                     iso_kwargs["tta_ppm_grid"] = cfg.iso_tta_ppm
                 if "tta_ce_grid" in sig_params:
                     iso_kwargs["tta_ce_grid"] = cfg.iso_tta_ce
-                if "analog_index" in sig_params and assets.analog_index is not None:
-                    iso_kwargs["analog_index"] = assets.analog_index
+                has_mask = mask is not None and (
+                    (mask.removed_rows is not None and len(mask.removed_rows) > 0)
+                    or bool(mask.removed_keys)
+                    or bool(mask.per_mol_removed_keys)
+                )
+                if "analog_index" in sig_params and not has_mask:
+                    iso_an = (
+                        assets.isophys_analog_index
+                        if assets.isophys_analog_index is not None
+                        else (
+                            assets.analog_index
+                            if (assets.analog_index is not None and hasattr(assets.analog_index, "to_gpu_tables"))
+                            else None
+                        )
+                    )
+                    if iso_an is not None:
+                        iso_kwargs["analog_index"] = iso_an
                 iso_out = iso_score.score_raw_bags_candidates(
                     assets.isophys_model,
                     raw_bags,
@@ -1554,7 +1582,13 @@ def predict_dataframe(
                 for q_i, sel, res in zip(active_idx, iso_sel, iso_out, strict=True):
                     n_c = len(cand_smis[q_i])
                     arr = np.asarray(res["score"], dtype=np.float64)
-                    valid_iso = np.isfinite(arr) & (arr > -1e8)
+                    raw_valid = res.get("valid")
+                    res_valid = (
+                        np.asarray(raw_valid, dtype=np.bool_)
+                        if raw_valid is not None
+                        else np.ones(len(arr), dtype=np.bool_)
+                    )
+                    valid_iso = res_valid & np.isfinite(arr) & (arr > -1e8)
                     if not valid_iso.any():
                         iso_partial_deadline += 1
                         continue
@@ -1734,7 +1768,8 @@ def predict_dataframe(
             has_iso_i = cfg.use_isophys and not iso_skipped_deadline and len(cand_iso[i]) == n_c and n_c > 0
             if has_iso_i:
                 sc = sc + cfg.w_iso * cand_iso[i]
-            if cfg.use_analog and len(cand_an[i]) == n_c and n_c > 0:
+            has_an_i = cfg.use_analog and len(cand_an[i]) == n_c and n_c > 0
+            if has_an_i:
                 sc = sc + cfg.w_an * cand_an[i]
 
             cat_keys = [_cached_metric_key(s) for s in smis]
@@ -1793,7 +1828,9 @@ def predict_dataframe(
                 g_iso: list[float] = []
                 g_an: list[float] = []
                 g_pms3: list[float] = []
+                g_prior: list[float] = []
                 w_pms3 = float(getattr(c3_params_eff, "w_pms3_rank", 0.0))
+                w_prior_r = float(getattr(c3_params_eff, "w_prior_rank", 0.0))
                 for gc in gen_cands:
                     gsmi = str(gc.get("smiles") or "")
                     if not gsmi:
@@ -1804,6 +1841,7 @@ def predict_dataframe(
                     iso_v = _safe_float(gc.get("iso"), 0.0)
                     an_v = _safe_float(gc.get("an"), 0.0)
                     pms3_v = _safe_float(gc.get("pms3"), 0.0)
+                    pr_v = _safe_float(gc.get("prior"), 0.0)
                     if cfg.c3_splice_score is not None:
                         rank_sc = (
                             s1_v
@@ -1811,6 +1849,7 @@ def predict_dataframe(
                             + c3_params_eff.w_iso_rank * iso_v
                             + c3_params_eff.w_an_rank * an_v
                             + w_pms3 * pms3_v
+                            + w_prior_r * pr_v
                         )
                         if rank_sc < cfg.c3_splice_score:
                             continue
@@ -1821,14 +1860,21 @@ def predict_dataframe(
                     g_iso.append(iso_v)
                     g_an.append(an_v)
                     g_pms3.append(pms3_v)
+                    g_prior.append(pr_v)
                 if g_keys:
                     splice_kw: dict[str, object] = {
+                        "w_bag": cfg.w_bag,
+                        "w_cross": cfg.w_cross,
+                        "w_iso": cfg.w_iso if has_iso_i else 0.0,
+                        "w_an": cfg.w_an if has_an_i else 0.0,
                         "c1_prob": c1_prob,
                         "max_rank": MAX_RANK,
                         "params": c3_params_eff,
                     }
                     if any(v != 0.0 for v in g_pms3):
                         splice_kw["gen_pms3"] = np.asarray(g_pms3, dtype=np.float64)
+                    if any(v != 0.0 for v in g_prior):
+                        splice_kw["gen_prior"] = np.asarray(g_prior, dtype=np.float64)
                     spliced_keys = c3_gate.splice_c3_post_fusion(
                         ranked_keys_pre,
                         cat_top1_sc,

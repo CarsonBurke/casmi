@@ -16,7 +16,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundle", type=Path, required=True)
     ap.add_argument("--static-root", type=Path, required=True)
-    ap.add_argument("--subset", choices=("panel_f0_tims_np", "c2_np_bench_f0", "ext_bench_f0"), default="panel_f0_tims_np")
+    ap.add_argument("--subset", choices=("panel_f0_tims_np", "panel_f1_tims_np", "c2_np_bench_f0", "ext_bench_f0"), default="panel_f0_tims_np")
     ap.add_argument("--arm", choices=("all", "class"), default=None)
     ap.add_argument("--test", type=Path, default=None)
     ap.add_argument("--bags", type=Path, default=None)
@@ -40,14 +40,20 @@ def main() -> int:
     if a.test is not None and a.bags is not None:
         bags_df = pl.read_parquet(a.bags)
         df = pl.read_parquet(a.test)
+        if a.remove_rows is not None or a.arm is not None:
+            rem_rows = np.load(a.remove_rows) if a.remove_rows is not None else None
+            eff_arm_custom = a.arm if a.arm is not None else "all"
+            rem_keys = perturb.removed_keys_for_bags(bags_df, arm=eff_arm_custom)
+            mask = ReferenceMask(removed_rows=rem_rows, removed_keys=rem_keys or None)
+        else:
+            mask = None
         if a.max_bags is not None and a.max_bags < bags_df.height:
             bags_df = bags_df.head(a.max_bags)
             want = set(bags_df["molecule_id"].cast(pl.String).to_list())
             df = df.filter(pl.col("molecule_id").cast(pl.String).is_in(list(want)))
-        mask = ReferenceMask(removed_rows=np.load(a.remove_rows)) if a.remove_rows is not None else None
         batches = [(df, mask)]
     else:
-        eff_arm = a.arm if a.arm is not None else ("class" if a.subset == "panel_f0_tims_np" else "all")
+        eff_arm = a.arm if a.arm is not None else ("class" if a.subset in ("panel_f0_tims_np", "panel_f1_tims_np") else "all")
         batches, bags_df = perturb.load_subset(a.subset, arm=eff_arm, max_bags=a.max_bags)
 
     ref_issued = pl.read_parquet(a.ref_issued) if a.ref_issued is not None else None

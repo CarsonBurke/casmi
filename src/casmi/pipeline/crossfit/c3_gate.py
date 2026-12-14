@@ -82,6 +82,10 @@ def splice_c3_post_fusion(
     *,
     gen_pms3: np.ndarray | None = None,
     gen_prior: np.ndarray | None = None,
+    w_bag: float = 1.0,
+    w_cross: float = 1.0,
+    w_iso: float = 4.0,
+    w_an: float | None = None,
     c1_prob: float = 0.0,
     max_rank: int = 25,
     params: PostFusionSpliceParams = DEFAULT_SPLICE_PARAMS,
@@ -102,7 +106,14 @@ def splice_c3_post_fusion(
         + params.w_pms3_rank * pm
         + params.w_prior_rank * pr
     )
-    gen_raw = s1 + cr + 4.0 * iso + params.w_an_rank * an + params.w_pms3_rank * pm + params.w_prior_rank * pr
+    eff_w_an = params.w_an_rank if w_an is None else float(w_an)
+    gen_raw = (
+        float(w_bag) * (s1 + float(w_cross) * cr)
+        + float(w_iso) * iso
+        + eff_w_an * an
+        + params.w_pms3_rank * pm
+        + params.w_prior_rank * pr
+    )
     order = np.argsort(-gen_rank_sc)
     protected = set(cat_ranked[: params.protect_slots])
     can_promote = (float(c1_prob) < params.promote_c1_max) and (float(cat_top1_iso) <= params.promote_cat_iso_max)

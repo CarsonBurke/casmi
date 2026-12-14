@@ -4,7 +4,6 @@ import argparse
 import csv
 import io
 import json
-import mmap
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +15,8 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi.core import device as casmi_device
+from casmi.core.cache import random_access
 from casmi.core.chem import (
     ELECTRON,
     PROTON,
@@ -127,6 +128,7 @@ class ShardMolecules:
         self.cat = cat
         self.n, self.x = cat.n, cat.x
         self.db_row = np.load(db_row_path, mmap_mode="r")
+        random_access(self.db_row)
         self.shard_root = shard_root
         self._shard_dirs: dict[int, Path] = {}
         for dirpath, dirnames, _ in os.walk(shard_root, followlinks=True):
@@ -164,9 +166,8 @@ class ShardMolecules:
             fp_val = np.load(d / "fp_val.npy", mmap_mode="r")
             g_off = np.load(d / "graph_off.npy", mmap_mode="r")
             g_idx = np.load(d / "graph_idx.npy", mmap_mode="r")
-            for arr in (fp_idx, fp_val, g_idx):
-                if hasattr(arr, "_mmap") and arr._mmap is not None:
-                    arr._mmap.madvise(mmap.MADV_RANDOM)
+            for arr in (fp_off, fp_idx, fp_val, g_off, g_idx):
+                random_access(arr)
             got = (np.asarray(fp_off), np.asarray(fp_idx), np.asarray(fp_val), np.asarray(g_off), np.asarray(g_idx))
             self._shards[sid] = got
             return got
@@ -329,7 +330,7 @@ class ServeEngine:
         self.mols = mols
         self.spectra = spectra
         self.dev = dev
-        self.amp_dtype = torch.bfloat16 if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
+        self.amp_dtype = casmi_device.amp_dtype(dev) if dev.type == "cuda" else torch.float32
         self.multi = model.cfg.multi
         self.total = total_peaks
         self.cuts = model.cfg.fragment_cuts if cuts is None else cuts
@@ -384,7 +385,8 @@ class ServeEngine:
         for a, f in zip(range(0, n, 4 * MOL_CHUNK), futures, strict=True):
             for buf, at, slot in f.result():
                 v = _device(buf, self.mol_shape, self.dev)
-                with torch.autocast(self.dev.type, dtype=self.amp_dtype, enabled=self.dev.type == "cuda"):
+                use_amp = self.dev.type == "cuda" and self.amp_dtype in (torch.float16, torch.bfloat16)
+                with torch.autocast(self.dev.type, dtype=self.amp_dtype if use_amp else torch.float32, enabled=use_amp):
                     e, _, _ = self.model.molecules(v)
                 pos = torch.from_numpy(a + at).to(self.dev)
                 sl = torch.from_numpy(slot).to(self.dev)
@@ -406,7 +408,8 @@ class ServeEngine:
             ok = info["fit"]
             assert ok.any()
             d = _device(buf, self.unit_shape, self.dev)
-            with torch.autocast(self.dev.type, dtype=self.amp_dtype, enabled=self.dev.type == "cuda"):
+            use_amp = self.dev.type == "cuda" and self.amp_dtype in (torch.float16, torch.bfloat16)
+            with torch.autocast(self.dev.type, dtype=self.amp_dtype if use_amp else torch.float32, enabled=use_amp):
                 u, _ = self.model.units(d)
             for k, t in u.items():
                 outs.setdefault(k, []).append(t[: len(take)][torch.from_numpy(ok).to(self.dev)].float())
@@ -472,7 +475,8 @@ class ServeEngine:
                 continue
             buf, splits, P = got
             v = _device(buf, self.cross_shape, self.dev)
-            with torch.autocast(self.dev.type, dtype=self.amp_dtype, enabled=self.dev.type == "cuda"):
+            use_amp = self.dev.type == "cuda" and self.amp_dtype in (torch.float16, torch.bfloat16)
+            with torch.autocast(self.dev.type, dtype=self.amp_dtype if use_amp else torch.float32, enabled=use_amp):
                 _, x = self.model.units(v)
                 _, states, valid = self.model.molecules(v)
                 logits = self.model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long())[:P].float().cpu().numpy().astype(np.float64)
@@ -482,14 +486,19 @@ class ServeEngine:
         return out
 
 
+_UNSET = object()
+
+
 def _stage1_chunk(
     model: BagModel, u: dict[str, torch.Tensor], emb_r: torch.Tensor | None,
     words_r: torch.Tensor, mass_t: torch.Tensor, row_mass: torch.Tensor, formula_ll: torch.Tensor | None,
     f_of: torch.Tensor, cols: torch.Tensor, bags_sl: slice | torch.Tensor, pairs: bool = False,
+    amp_dtype: torch.dtype | None | object = _UNSET,
 ) -> torch.Tensor:
     dev = words_r.device
-    amp_dtype = torch.bfloat16 if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
-    with torch.autocast(dev.type, dtype=amp_dtype, enabled=dev.type == "cuda"):
+    eff_amp = (casmi_device.amp_dtype(dev) if dev.type == "cuda" else None) if amp_dtype is _UNSET else amp_dtype
+    use_amp = dev.type == "cuda" and eff_amp in (torch.float16, torch.bfloat16)
+    with torch.autocast(dev.type, dtype=eff_amp if use_amp else torch.float32, enabled=use_amp):
         terms = None
         if model.cfg.use_ret:
             e = emb_r[cols].float()
@@ -623,7 +632,9 @@ def score_queries(
             cols = torch.arange(a, z, device=dev)
             rpos = enc_t[cols]
             inside = ((rpos[None, None] >= lo_t[bags_sl, :, None]) & (rpos[None, None] < hi_t[bags_sl, :, None])).any(1)
-            s = _stage1_chunk(model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl).masked_fill(~inside, neg)
+            s = _stage1_chunk(
+                model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl, amp_dtype=engine.amp_dtype
+            ).masked_fill(~inside, neg)
             cidx = cols[None].expand(i1 - i0, -1)
             if ptop_s is not None:
                 k_s, k = torch.cat([top_s[bags_sl], s], 1).topk(topk, dim=1)
@@ -659,7 +670,7 @@ def score_queries(
             pc = torch.from_numpy(np.concatenate(cand_pos)).to(dev)
             s1_parts = [
                 _stage1_chunk(model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of,
-                              pc[a : a + ROW_CHUNK], pu[a : a + ROW_CHUNK], pairs=True).cpu().numpy().astype(np.float64)
+                              pc[a : a + ROW_CHUNK], pu[a : a + ROW_CHUNK], pairs=True, amp_dtype=engine.amp_dtype).cpu().numpy().astype(np.float64)
                 for a in range(0, len(pc), ROW_CHUNK)
             ]
             s1_flat = np.concatenate(s1_parts) if s1_parts else np.zeros(0, np.float64)

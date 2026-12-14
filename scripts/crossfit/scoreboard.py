@@ -40,6 +40,10 @@ def _default_registry() -> dict[str, dict]:
         "v4_full": ("bag_v4_f0", "inverse_bag_v4_f0/full"),
         "v4_1_spectral": ("bag_v4_1_f0", "inverse_bag_v4_1_f0/spectral"),
         "v4_1_full": ("bag_v4_1_f0", "inverse_bag_v4_1_f0/full"),
+        "v5_spectral": ("bag_v5_f0", "inverse_bag_v5_f0/spectral"),
+        "v5_full": ("bag_v5_f0", "inverse_bag_v5_f0/full"),
+        "v5_1_spectral": ("bag_v5_1_f0", "inverse_bag_v5_1_f0/spectral"),
+        "v5_1_full": ("bag_v5_1_f0", "inverse_bag_v5_1_f0/full"),
         "anchor4_v3_iso_gated": ("anchor4_v3_iso_gated_s2_f0", "anchor4_v3_isophys/v3_spec+iso4+prior+c1gate"),
     }
     for name, (fam, prefix) in cand.items():
@@ -200,6 +204,7 @@ def evaluate_supplementary_benches(
 def build_scoreboard(
     entries: dict[str, dict],
     *,
+    fold: int = 0,
     baseline: str = "anchor4_v3_iso_gated",
     draws: int = 1000,
     mass_ok_only: bool = True,
@@ -210,17 +215,17 @@ def build_scoreboard(
     panel_bags_all = panel.bags(table)
     annotated = lb_calibrate.annotate_panel(panel_bags=panel_bags_all, table=table, mass_ok_only=mass_ok_only)
     rr_dir = HELD / "rr/all"
-    f0_annotated = annotated.filter(pl.col("fold") == 0)
-    f0_mols = set(f0_annotated["molecule_id"].to_list())
-    f0_absent_c1_bags = set(
-        f0_annotated.filter((pl.col("class") == 1) & pl.col("absent"))["bag"].to_list()
+    fk_annotated = annotated.filter(pl.col("fold") == fold)
+    fk_mols = set(fk_annotated["molecule_id"].to_list())
+    fk_absent_c1_bags = set(
+        fk_annotated.filter((pl.col("class") == 1) & pl.col("absent"))["bag"].to_list()
     )
-    f0_primary_present = f0_annotated.filter(
+    fk_primary_present = fk_annotated.filter(
         (~pl.col("absent")) & (pl.col("population").is_null() | (pl.col("population") != panel.PAIRED_OTHER))
     )
     q_meta = bench_f0.panel_query_meta() if include_slices else None
 
-    summaries_f0: dict[str, dict] = {}
+    summaries_fk: dict[str, dict] = {}
     loaded_rr: dict[str, tuple[pl.DataFrame, pl.DataFrame]] = {}
     hygiene: dict[str, list[str]] = {}
     for name, entry in entries.items():
@@ -228,9 +233,9 @@ def build_scoreboard(
         if rr_cls is None or rr_all is None:
             continue
         loaded_rr[name] = (rr_cls, rr_all)
-        if entry.get("fold") == 0:
-            hygiene[name] = audit_issued_files(entry, f0_mols)
-        summaries_f0[name] = lb_calibrate.summarize_system(
+        if entry.get("fold") == fold:
+            hygiene[name] = audit_issued_files(entry, fk_mols)
+        summaries_fk[name] = lb_calibrate.summarize_system(
             annotated,
             rr_cls,
             rr_all,
@@ -245,32 +250,34 @@ def build_scoreboard(
     learned = {k: bool(entries[k].get("learned", entries[k].get("fold") is not None)) for k in loaded_rr}
     cons = lb_calibrate.default_probe_constraints()
     tight_cons = lb_calibrate.tight_probe_constraints()
-    vecs = {k: summaries_f0[k]["vector"] for k in loaded_rr}
-    ses = {k: summaries_f0[k]["se_vector"] for k in loaded_rr}
+    vecs = {k: summaries_fk[k]["vector"] for k in loaded_rr}
+    ses = {k: summaries_fk[k]["se_vector"] for k in loaded_rr}
     cal_diag = {
         "timstof_primary": lb_calibrate.evaluate_calibration(vecs, scores, families, se_vectors=ses, constraints=cons),
-        "discounted_tight": lb_calibrate.evaluate_discounted_calibration(vecs, scores, learned, constraints=tight_cons),
+        "discounted_tight": lb_calibrate.evaluate_discounted_calibration(
+            vecs, scores, learned, families=families, constraints=tight_cons
+        ),
     }
 
     base_gap = None
-    if baseline in summaries_f0:
-        g_b = summaries_f0[baseline]["paired_np_tims_gap"]["gap"]
+    if baseline in summaries_fk and entries[baseline].get("fold") in (None, fold):
+        g_b = summaries_fk[baseline]["paired_np_tims_gap"]["gap"]
         if np.isfinite(g_b):
             base_gap = float(g_b)
 
-    f0_names = [k for k in loaded_rr if entries[k].get("fold") == 0]
+    fk_names = [k for k in loaded_rr if entries[k].get("fold") == fold]
     rows_out: list[dict] = []
     slices_out: dict[str, dict] = {}
-    for name in f0_names:
+    for name in fk_names:
         rc, ra = loaded_rr[name]
-        st_obj = summaries_f0[name]
+        st_obj = summaries_fk[name]
         st = st_obj["strata"]
         rw = st_obj["raw"]
         tgap = st_obj["paired_np_tims_gap"]
-        sp = lb_calibrate.score_sensitivity_priors(annotated, rc, ra, fold=0)
+        sp = lb_calibrate.score_sensitivity_priors(annotated, rc, ra, fold=fold)
         sp_st = sp["strata"]
         comp = None
-        if baseline in loaded_rr and name != baseline:
+        if baseline in loaded_rr and name != baseline and entries[baseline].get("fold") in (None, fold):
             r_ac, r_aa = loaded_rr[baseline]
             comp = lb_calibrate.compare_sensitivity_priors(
                 annotated,
@@ -278,15 +285,15 @@ def build_scoreboard(
                 r_aa,
                 rc,
                 ra,
-                fold=0,
+                fold=fold,
                 draws=draws,
                 seed=seed,
             )
         flags = list(hygiene.get(name, []))
         c3_np_rr = float(st["c3_np"]["rr"])
         c3_ot_rr = float(st["c3_other"]["rr"])
-        if f0_absent_c1_bags:
-            leak_all = float(ra.filter(pl.col("bag").is_in(list(f0_absent_c1_bags)))["rr"].max() or 0.0)
+        if fk_absent_c1_bags:
+            leak_all = float(ra.filter(pl.col("bag").is_in(list(fk_absent_c1_bags)))["rr"].max() or 0.0)
             if leak_all > 0.0:
                 flags.append("ALL_ARM_ABSENT_LEAK" if (c3_np_rr == 0.0 and c3_ot_rr == 0.0) else "ALL_ARM_ABSENT_HIT(c3)")
         if comp is not None and (c3_np_rr > 0.0 or c3_ot_rr > 0.0) and comp["min_delta"] < -0.005:
@@ -305,8 +312,8 @@ def build_scoreboard(
         bal_c12 = float(sp["scores"]["balanced"])
         c3_sens = {k: round(v, 4) for k, v in lb_calibrate.c3_sensitivity_scores(bal_c12, c3_np_rr).items()}
         if include_slices and q_meta is not None and not q_meta.is_empty():
-            f0_present = f0_primary_present.join(ra.select("bag", "rr"), on="bag", how="inner")
-            slices_out[name] = bench_f0.slice_diagnostics(f0_present, q_meta, draws=0)
+            fk_present = fk_primary_present.join(ra.select("bag", "rr"), on="bag", how="inner")
+            slices_out[name] = bench_f0.slice_diagnostics(fk_present, q_meta, draws=0)
         rows_out.append({
             "name": name,
             "lb_true": scores.get(name),
@@ -438,6 +445,7 @@ def main() -> None:
     parser.add_argument("--c3-bench", nargs=3, action="append", metavar=("NAME", "SUBSET", "PQ"), default=[])
     parser.add_argument("--no-auto-benches", action="store_true")
     parser.add_argument("--slices", action="store_true")
+    parser.add_argument("--fold", type=int, default=0)
     parser.add_argument("--baseline", default="anchor4_v3_iso_gated")
     parser.add_argument("--draws", type=int, default=1000)
     parser.add_argument("--include-bad-mass", action="store_true")
@@ -454,7 +462,7 @@ def main() -> None:
     for name, cls_p, all_p in args.arm:
         entries[name] = {
             "family": name,
-            "fold": 0,
+            "fold": args.fold,
             "learned": True,
             "score": None,
             "panel_issued": {"class": _resolve_path(cls_p), "all": _resolve_path(all_p)},
@@ -462,6 +470,7 @@ def main() -> None:
 
     rows_out, cal_diag, slices_out = build_scoreboard(
         entries,
+        fold=args.fold,
         baseline=args.baseline,
         draws=args.draws,
         mass_ok_only=not args.include_bad_mass,
@@ -532,10 +541,12 @@ def main() -> None:
 
     dt = cal_diag["discounted_tight"]
     if "best_alpha" in dt:
+        lofo = dt.get("lofo", {})
+        lofo_s = f" LOFO R2={lofo['r2']:.4f} RMSE={lofo['rmse']:.4f}" if "r2" in lofo else ""
         print(
             f"\nLB-anchor diagnostic (5-fold weight-free + f0 learned, tight bounds): "
             f"alpha={dt['best_alpha']:.2f} s_min={dt['min_feasible_slack']:.4f} "
-            f"in_sample R2={dt['in_sample']['r2']:.4f} LOO R2={dt['loo']['r2']:.4f} RMSE={dt['loo']['rmse']:.4f}"
+            f"in_sample R2={dt['in_sample']['r2']:.4f} LOO R2={dt['loo']['r2']:.4f} RMSE={dt['loo']['rmse']:.4f}{lofo_s}"
         )
 
     if args.out is not None:

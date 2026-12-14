@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from casmi.core.chem import ELECTRON
 from casmi.core.metric import MAX_RANK
-from casmi.pipeline.crossfit import bench_f0, c1_gate, panel
+from casmi.pipeline.crossfit import ROOT, bench_f0, c1_gate, panel, roster
 from casmi.pipeline.crossfit.inference import InferenceAssets, ReferenceMask, predict_dataframe
 from casmi.pipeline.crossfit.pipeline_cfg import PipelineConfig
 
@@ -440,6 +441,44 @@ def run_perturbation_suite(
     })
 
 
+def removed_keys_for_bags(
+    bags_df: pl.DataFrame,
+    arm: str = "all",
+    *,
+    struct_path: Path | None = None,
+) -> set[str]:
+    if bags_df.is_empty() or arm == "served":
+        return set()
+    sub = bags_df.filter(pl.col("class").ne_missing(1)) if arm == "class" and "class" in bags_df.columns else bags_df
+    if sub.is_empty():
+        return set()
+    keys: set[str] = set()
+    if "key" in sub.columns:
+        keys.update(str(k) for k in sub["key"].drop_nulls().to_list() if k)
+    sp = (ROOT / "data/corpus/structures.parquet") if struct_path is None else Path(struct_path)
+    if sp.is_file() and ("mol_id" in sub.columns or keys):
+        struct = pl.read_parquet(sp, columns=["mol_id", "key", "train_ik14s"])
+        mk = struct.select("mol_id", pl.concat_list("key", "train_ik14s").list.unique().alias("k")).explode(
+            "k", keep_nulls=False, empty_as_null=False
+        )
+        mids_list: list[pl.Series] = []
+        if "mol_id" in sub.columns:
+            mids = sub["mol_id"].cast(struct.schema["mol_id"], strict=False).drop_nulls().unique()
+            if len(mids):
+                mids_list.append(mids)
+        if keys:
+            key_mids = mk.filter(pl.col("k").is_in(list(keys)))["mol_id"].unique()
+            if len(key_mids):
+                mids_list.append(key_mids)
+        if mids_list:
+            seed_mids = pl.concat(mids_list).unique()
+            own_k = mk.filter(pl.col("mol_id").is_in(seed_mids.implode()))["k"].unique()
+            partner_mids = mk.filter(pl.col("k").is_in(own_k.implode()))["mol_id"].unique()
+            all_k = mk.filter(pl.col("mol_id").is_in(partner_mids.implode()))["k"].unique().drop_nulls().to_list()
+            keys.update(str(k) for k in all_k if k)
+    return keys
+
+
 def load_subset(
     subset: str,
     *,
@@ -454,13 +493,14 @@ def load_subset(
         bags_df = pl.read_parquet(d / "bags.parquet")
         df = pl.read_parquet(d / "test.parquet")
         rem = np.load(d / "remove_rows_all.npy")
+        rem_keys = removed_keys_for_bags(bags_df, arm="all")
         if max_bags is not None and max_bags < bags_df.height:
             rng = np.random.default_rng(seed)
             sel = np.sort(rng.choice(bags_df.height, size=max_bags, replace=False))
             bags_df = bags_df[sel.tolist()]
             want = set(bags_df["molecule_id"].cast(pl.String).to_list())
             df = df.filter(pl.col("molecule_id").cast(pl.String).is_in(list(want)))
-        return [(df, ReferenceMask(removed_rows=rem))], bags_df
+        return [(df, ReferenceMask(removed_rows=rem, removed_keys=rem_keys or None))], bags_df
 
     if subset == "ext_bench_f0":
         if arm != "all":
@@ -469,29 +509,45 @@ def load_subset(
         bags_df = pl.read_parquet(d / "bags.parquet")
         df = pl.read_parquet(d / "test.parquet")
         rem = np.load(d / "remove_rows_all.npy")
+        rem_keys = removed_keys_for_bags(bags_df, arm="all")
         if max_bags is not None and max_bags < bags_df.height:
             bags_df = bags_df.head(max_bags)
             want = set(bags_df["molecule_id"].cast(pl.String).to_list())
             df = df.filter(pl.col("molecule_id").cast(pl.String).is_in(list(want)))
-        return [(df, ReferenceMask(removed_rows=rem))], bags_df
+        return [(df, ReferenceMask(removed_rows=rem, removed_keys=rem_keys or None))], bags_df
 
-    if subset == "panel_f0_tims_np":
-        all_bags = panel.bags()
+    if subset in ("panel_f0_tims_np", "panel_f1_tims_np"):
+        fold_id = 0 if subset == "panel_f0_tims_np" else 1
+        table = roster.load()
+        all_bags = panel.bags(table)
+        if "mass_ok" in table.columns and "mass_ok" not in all_bags.columns:
+            all_bags = all_bags.join(table.select("bag", "mass_ok"), on="bag", how="left")
         bags_df = all_bags.filter(
-            (pl.col("fold") == 0)
+            (pl.col("fold") == fold_id)
             & (pl.col("domain") == "timstof")
             & (pl.col("cell").str.split("|").list.get(1) == "np")
             & (pl.col("class").is_in([1, 2]))
+            & (pl.col("mass_ok").fill_null(False) if "mass_ok" in all_bags.columns else pl.lit(True))
         )
         if max_bags is not None and max_bags < bags_df.height:
             bags_df = bags_df.head(max_bags)
         batches: list[tuple[pl.DataFrame, ReferenceMask | None]] = []
+        mol_col = panel.MOLECULE_ARMS.get(arm)
+        rbb = pl.read_parquet(panel.PANEL / "removal_by_batch.parquet") if mol_col is not None else None
         for b_id in sorted(bags_df["batch"].unique().to_list()):
-            sub_mids = set(bags_df.filter(pl.col("batch") == b_id)["molecule_id"].cast(pl.String).to_list())
+            sub_bags = bags_df.filter(pl.col("batch") == b_id)
+            sub_mids = set(sub_bags["molecule_id"].cast(pl.String).to_list())
             test_p = panel.QUERIES / f"batch{int(b_id):02d}/test.parquet"
             df_b = pl.read_parquet(test_p).filter(pl.col("molecule_id").cast(pl.String).is_in(list(sub_mids)))
             rem = panel.removed(int(b_id), arm)
-            batches.append((df_b, ReferenceMask(removed_rows=rem)))
+            rem_keys = removed_keys_for_bags(sub_bags, arm=arm)
+            if rbb is not None and mol_col is not None:
+                row_b = rbb.filter(pl.col("batch") == int(b_id))
+                if row_b.height == 1:
+                    b_mols = row_b[mol_col][0]
+                    if b_mols is not None and len(b_mols):
+                        rem_keys.update(removed_keys_for_bags(pl.DataFrame({"mol_id": b_mols}), arm="all"))
+            batches.append((df_b, ReferenceMask(removed_rows=rem, removed_keys=rem_keys or None)))
         return batches, bags_df
 
     raise ValueError(f"unknown subset: {subset!r}")

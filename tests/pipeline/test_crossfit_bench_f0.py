@@ -458,3 +458,106 @@ def test_perturb_transforms_and_suite_end_to_end(tmp_path: Path):
     assert p_miss["parity_ok"] is False
     sanitized = perturb.json_sanitize({"a": float("nan"), "b": [float("inf"), 1.5]})
     assert json.loads(json.dumps(sanitized, allow_nan=False)) == {"a": None, "b": [None, 1.5]}
+
+
+def test_removed_keys_for_bags_and_cache_random_access(tmp_path):
+    from casmi.core import cache
+
+    struct_p = tmp_path / "structures.parquet"
+    pl.DataFrame(
+        [
+            {"mol_id": 0, "key": "K_C1", "train_ik14s": ["ALT_C1"]},
+            {"mol_id": 1, "key": "K_C2", "train_ik14s": ["ALT_C2A", "ALT_C2B"]},
+            {"mol_id": 2, "key": "K_C3", "train_ik14s": []},
+            {"mol_id": 3, "key": "K_PARTNER", "train_ik14s": ["ALT_C2A"]},
+        ],
+        schema={"mol_id": pl.UInt32, "key": pl.String, "train_ik14s": pl.List(pl.String)},
+    ).write_parquet(struct_p)
+    bags = pl.DataFrame(
+        [
+            {"bag": 0, "mol_id": 0, "molecule_id": "M0", "key": "K_C1", "class": 1},
+            {"bag": 1, "mol_id": 1, "molecule_id": "M1", "key": "K_C2", "class": 2},
+            {"bag": 2, "mol_id": -1, "molecule_id": "M2", "key": "K_C3", "class": None},
+        ]
+    )
+    all_k = perturb.removed_keys_for_bags(bags, arm="all", struct_path=struct_p)
+    assert all_k == {"K_C1", "ALT_C1", "K_C2", "ALT_C2A", "ALT_C2B", "K_PARTNER", "K_C3"}
+    cls_k = perturb.removed_keys_for_bags(bags, arm="class", struct_path=struct_p)
+    assert cls_k == {"K_C2", "ALT_C2A", "ALT_C2B", "K_PARTNER", "K_C3"}
+    assert perturb.removed_keys_for_bags(bags, arm="served", struct_path=struct_p) == set()
+
+    arr_p = tmp_path / "test_mm.npy"
+    np.save(arr_p, np.arange(1024, dtype=np.float32))
+    mm = np.load(arr_p, mmap_mode="r")
+    sliced_view = np.asarray(mm)[10:100]
+    cache.random_access(sliced_view)
+    assert mm._mmap in cache._RANDOM
+    mm._mmap.close()
+    cache.random_access(sliced_view)
+
+
+def test_lb_calibrate_excluding_systems_lofo_and_c3_scale():
+    from casmi.pipeline.crossfit import c3_gate, inference, lb_calibrate
+
+    cons = lb_calibrate.tight_probe_constraints()
+    rem_w1 = cons.excluding_systems({"release510"}, {"W1/.510/v13"})
+    assert rem_w1 is not None
+    assert "c2_np_lowlit_upper_0.03" not in rem_w1.labels
+    assert "c1_upper_0.22" in rem_w1.labels
+
+    vecs = {
+        "a1": [0.8, 0.7, 0.5, 0.4, 0.3, 0.3, 0.4, 0.5, 0.0, 0.0],
+        "a2": [0.81, 0.71, 0.51, 0.41, 0.31, 0.31, 0.41, 0.51, 0.0, 0.0],
+        "b1": [0.2, 0.2, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.0, 0.0],
+        "c1": [0.9, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+    scores = {"a1": 0.30, "a2": 0.31, "b1": 0.10, "c1": 0.16}
+    learned = {"a1": True, "a2": True, "b1": False, "c1": False}
+    fams = {"a1": "famA", "a2": "famA", "b1": "famB", "c1": "famC"}
+    dt = lb_calibrate.evaluate_discounted_calibration(vecs, scores, learned, families=fams, constraints=cons)
+    assert "lofo" in dt and "r2" in dt["lofo"]
+
+    params = c3_gate.PostFusionSpliceParams(protect_slots=2, promote_max=1, promote_tot_margin=5.0, promote_iso_margin=2.0)
+    cat_ranked = ["C0", "C1", "C2"]
+    sp_default = c3_gate.splice_c3_post_fusion(
+        cat_ranked,
+        cat_top1_sc=10.0,
+        cat_top1_iso=0.0,
+        gen_keys=["G0"],
+        gen_s1=np.array([1.0]),
+        gen_cross=np.array([0.0]),
+        gen_iso=np.array([4.0]),
+        gen_an=np.array([0.0]),
+        w_iso=4.0,
+        params=params,
+    )
+    assert sp_default[0] == "G0"
+    sp_no_iso = c3_gate.splice_c3_post_fusion(
+        cat_ranked,
+        cat_top1_sc=10.0,
+        cat_top1_iso=0.0,
+        gen_keys=["G0"],
+        gen_s1=np.array([1.0]),
+        gen_cross=np.array([0.0]),
+        gen_iso=np.array([4.0]),
+        gen_an=np.array([0.0]),
+        w_iso=0.0,
+        params=params,
+    )
+    assert sp_no_iso[0] == "C0"
+
+    df_bag = pl.DataFrame(
+        [
+            {
+                "molecule_id": "M0",
+                "precursor_mz": 201.1,
+                "adduct": "[M+2H]2+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [100.0, 150.0],
+                "ms2_normalized_intensities": [0.5, 1.0],
+            }
+        ]
+    )
+    spec_bag, _ = inference._pack_bag_scans(df_bag, ["[M+H]+", "[M+2H]2+"], max_peaks=32, above_precursor_da=2.0)
+    assert hasattr(spec_bag, "charge")
+    assert spec_bag.charge.tolist() == [1, 2]
