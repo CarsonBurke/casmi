@@ -625,12 +625,16 @@ class ServeEngine:
         scans, mass, ids, bag_of, graphs, formula = aux
         sh = self.cross_shape
         v = sh.views(buf)
-        for k in sh.units.fields():
+        u_fields = tuple(sh.units.fields().keys())
+        saved_u = {k: v[k].copy() for k in u_fields}
+        for k in u_fields:
             v[k].fill(0)
         info = units(self.spectra, sh.units, v, scans, mass, self.multi, self.total,
                      raw_iso=self.raw_iso, raw_iso_m2=self.raw_iso_m2,
                      balanced_cross_pool=self.balanced_cross_pool)
         if not info["fit"].all():
+            for k in u_fields:
+                v[k][:] = saved_u[k]
             return False
         pair_mol = np.arange(len(ids))
         fill_pairs(v, self.mols, graphs, pair_mol, bag_of, pair_mol, formula, info, self.cuts,
@@ -2119,6 +2123,7 @@ def score_queries_ensemble(
                                         if not f.result():
                                             repacked_ok = False
                                 if not repacked_ok:
+                                    can_repack = False
                                     cur_chunks = []
                                     for ch_lo in range(0, len(non_empty), chunk_bags):
                                         ch_hi = min(ch_lo + chunk_bags, len(non_empty))

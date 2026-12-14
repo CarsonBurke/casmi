@@ -391,3 +391,134 @@ def test_bag_ensemble_shared_mol_packing_parity() -> None:
     finally:
         e0.close()
         e1.close()
+
+
+def test_rdkit_worker_chunks_match_chem_and_analog_bit_exact() -> None:
+    from casmi.core._rdkit_workers import canon_ik_worker_chunk, metric_keys_worker_chunk
+
+    smis = [
+        "C[C@H](N)C(=O)O",
+        "C[C@@H](N)C(=O)O",
+        "C/C=C/C(=O)O",
+        "C/C=C\\C(=O)O",
+        "CC(=O)CC(=O)C",
+        "CC(O)=CC(=O)C",
+        "Oc1ccc(C=O)cc1",
+        "",
+        "not_a_smiles",
+    ]
+    ref_mks = [metric_key(s) or s if s else "" for s in smis]
+    got_mks = metric_keys_worker_chunk(smis)
+    assert got_mks == ref_mks
+    assert got_mks[0] == got_mks[1]
+    assert got_mks[2] == got_mks[3]
+
+    pairs = [(f"RAWKEY{i:08d}", s) for i, s in enumerate(smis)]
+    ref_canon = analog_engine._canon_ik_chunk(pairs)
+    got_canon = canon_ik_worker_chunk(pairs)
+    assert got_canon == ref_canon
+
+
+def test_isophys_skel_guard_zero_skel_computes_exact_key(monkeypatch) -> None:
+    smi = "CC(=O)Oc1ccccc1C(=O)O"
+    sk = int(skeleton_digest(smi))
+    dummy_idx = SimpleNamespace(
+        skel=np.array([0], dtype=np.uint64),
+        to_gpu_tables=lambda dev: {},
+    )
+    monkeypatch.setattr(
+        iso_score,
+        "smiles_to_fp_u64",
+        lambda smis, **kw: (np.zeros((len(smis), 32), dtype=np.uint64), np.ones(len(smis), dtype=np.float32)),
+    )
+    monkeypatch.setattr(
+        iso_score,
+        "retrieve_analogs_for_smiles",
+        lambda idx, smis, pol, **kw: (
+            np.zeros((len(smis), 1), dtype=np.int64),
+            np.ones((len(smis), 1), dtype=np.float32),
+        ),
+    )
+    lookup, _ = iso_score._prepare_eval_analog_lookup(
+        dummy_idx,
+        [[smi]],
+        torch.device("cpu"),
+        cand_keys_map={},
+        cand_skels_map={smi: sk},
+        analog_gpu_tables={},
+        workers=1,
+    )
+    assert lookup is not None
+    assert lookup[smi][4] != 0
+
+
+def test_repack_cross_units_inplace_restores_on_fit_failure(monkeypatch) -> None:
+    torch.manual_seed(0)
+    cfg = BagConfig(
+        n_adducts=2,
+        d_model=32,
+        n_heads=2,
+        n_layers=1,
+        d_embed=32,
+        cross_layers=1,
+        cross_heads=2,
+        fragment_cuts=0,
+        balanced_cross_pool=False,
+        bits=False,
+        formula=False,
+        use_ret=True,
+    )
+    m = BagModel(cfg).eval()
+    df = pl.DataFrame(
+        {
+            "molecule_id": ["m0"],
+            "precursor_mz": [181.0709],
+            "adduct": ["[M+H]+"],
+            "ionization_mode": ["positive"],
+            "collision_energy_ev": [[20.0]],
+            "ms2_mzs": [[70.05, 110.08]],
+            "ms2_normalized_intensities": [[0.4, 1.0]],
+        }
+    )
+    spectra, _neu, _mids, scan_groups = bag_serve._pack_test_spectra(df, ["[M+H]+", "[M-H]-"])
+    scans = np.full((1, 7), -1, dtype=np.int32)
+    scans[0, 0] = scan_groups[0][0]
+    mass = np.array([180.0636], dtype=np.float64)
+
+    class _MinMols:
+        n = 1
+
+        def prefetch(self, *args, **kwargs) -> None:
+            return None
+
+        def formula(self, ids: np.ndarray) -> np.ndarray:
+            return np.zeros((len(ids), 16), dtype=np.int16)
+
+        def morgan(self, ids: np.ndarray) -> np.ndarray:
+            return np.zeros((len(ids), 32), dtype=np.uint64)
+
+        def fingerprints(self, ids: np.ndarray):
+            from casmi.models.inverse.fingerprint import fingerprint
+
+            fi, fv = fingerprint("CC(=O)Oc1ccccc1C(=O)O")
+            return np.array([0, len(fi)], dtype=np.int64), np.asarray(fi, np.uint16), np.asarray(fv, np.uint8)
+
+        def graphs(self, ids: np.ndarray):
+            from casmi.core.molgraph import encode as encode_graph
+
+            g = np.asarray(encode_graph("CC(=O)Oc1ccccc1C(=O)O"), np.uint8)
+            return g, np.array([0, len(g)], dtype=np.int64)
+
+    eng = bag_serve.ServeEngine(
+        m, _MinMols(), spectra, torch.device("cpu"), eval_units=4, eval_rows=2, cross_units=2, cross_mols=8, cross_graph_rows=16
+    )
+    try:
+        packed = eng._pack_cross_items(scans, mass, [np.array([0], dtype=np.int64)], return_aux=True)
+        buf = packed[0][1]
+        aux = packed[0][5]
+        before = buf.copy()
+        monkeypatch.setattr(bag_serve, "units", lambda *args, **kwargs: {"fit": np.array([False], dtype=np.bool_)})
+        assert eng._repack_cross_units_inplace(buf, aux) is False
+        np.testing.assert_array_equal(buf, before)
+    finally:
+        eng.close()

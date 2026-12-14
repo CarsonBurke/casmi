@@ -317,11 +317,11 @@ def _prepare_eval_analog_lookup(
                         ni_row = n_idx[i]
                         hit_sk = False
                         vp = pi_row[pi_row >= 0]
-                        if len(vp) > 0 and bool((idx_skels[vp] == sk_u).any()):
+                        if len(vp) > 0 and bool(((idx_skels[vp] == sk_u) | (idx_skels[vp] == 0)).any()):
                             hit_sk = True
                         if not hit_sk:
                             vn = ni_row[ni_row >= 0]
-                            if len(vn) > 0 and bool((idx_skels[vn] == sk_u).any()):
+                            if len(vn) > 0 and bool(((idx_skels[vn] == sk_u) | (idx_skels[vn] == 0)).any()):
                                 hit_sk = True
                         if not hit_sk:
                             skip_exact.add(s)

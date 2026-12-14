@@ -4481,7 +4481,10 @@ def predict_dataframe(
                 cf_key_ext,
                 cf_key_smis,
                 assets,
-                eager=bool(return_intermediates or return_s2_pack or keep_present_keys_by_mid is not None),
+                eager=bool(
+                    return_intermediates
+                    or (keep_present_keys_by_mid is not None and not (cfg.use_isophys and iso_models))
+                ),
             )
             for q_i, ks, ex_f, sk_a in zip(cf_key_q, cf_decoded, cf_exact, cf_skels, strict=True):
                 cand_keys[q_i] = ks
@@ -4953,7 +4956,10 @@ def predict_dataframe(
                     bag_key_ext,
                     bag_key_smis,
                     assets,
-                    eager=bool(return_intermediates or return_s2_pack or keep_present_keys_by_mid is not None),
+                    eager=bool(
+                        return_intermediates
+                        or (keep_present_keys_by_mid is not None and not (cfg.use_isophys and iso_models))
+                    ),
                 )
                 for q_i, ks, ex_f, sk_a in zip(bag_key_q, bag_decoded, bag_exact, bag_skels, strict=True):
                     cand_keys[q_i] = ks
@@ -5374,7 +5380,7 @@ def predict_dataframe(
             finally:
                 if eff_release_transient and assets.analog_neural_bank is not None:
                     assets.analog_neural_bank = None
-                    gc.collect()
+                    _gc_collect()
 
         if (
             cfg.w_an > 0.0
@@ -5574,14 +5580,16 @@ def predict_dataframe(
                     continue
                 sk_s: set[int] | None = set()
                 for nb in nbs:
-                    if abs(float(nb["delta_mass"])) < 2.5:
-                        rs = nb["ref_smiles"]
-                        if rs:
-                            d_r = _cached_skeleton_digest(rs)
-                            if d_r == 0:
-                                sk_s = None
-                                break
-                            sk_s.add(d_r)
+                    rs = nb["ref_smiles"]
+                    if rs:
+                        d_r = _cached_skeleton_digest(rs)
+                        if d_r == 0:
+                            sk_s = None
+                            break
+                        sk_s.add(d_r)
+                    elif nb.get("ref_metric_key"):
+                        sk_s = None
+                        break
                 if sk_s is None or sk_s:
                     an_q_skels[i] = sk_s
             _materialize_by_target_skels(an_q_skels, cand_smis, cand_keys, cand_key_exact, cand_skel)
@@ -5688,8 +5696,7 @@ def predict_dataframe(
             iso_score = importlib.import_module("casmi.models.isophys.score")
             active_idx = [i for i in range(n_mols) if not degraded_flags[i] and i not in error_msgs and len(cand_smis[i]) > 0]
             if active_idx:
-                iso_sel_pre: list[np.ndarray] = []
-                kept_active: list[int] = []
+                raw_iso_sels: list[tuple[int, np.ndarray]] = []
                 for q_i in active_idx:
                     cand_base_pre = cand_s1[q_i] + cfg.w_cross * cand_cross[q_i]
                     has_an_q = cfg.use_analog and len(cand_an[q_i]) == len(cand_smis[q_i])
@@ -5712,6 +5719,21 @@ def predict_dataframe(
                     extra_c1_p = [*(inj_p or ()), *(prot_p or ())]
                     if extra_c1_p:
                         sel = np.unique(np.concatenate([sel, np.asarray(extra_c1_p, dtype=np.int64)]))
+                    raw_iso_sels.append((q_i, sel))
+                if keep_present_keys_by_mid is not None:
+                    kp_targets: list[tuple[int, int]] = []
+                    for q_i, sel in raw_iso_sels:
+                        if keep_present_keys_by_mid.get(mol_ids[q_i]) is not None:
+                            ex_q = cand_key_exact[q_i]
+                            for p in sel.tolist():
+                                p_i = int(p)
+                                if p_i < len(ex_q) and not ex_q[p_i]:
+                                    kp_targets.append((q_i, p_i))
+                    if kp_targets:
+                        _materialize_cand_keys(kp_targets, cand_smis, cand_keys, cand_key_exact)
+                iso_sel_pre: list[np.ndarray] = []
+                kept_active: list[int] = []
+                for q_i, sel in raw_iso_sels:
                     if keep_present_keys_by_mid is not None:
                         tk_req = keep_present_keys_by_mid.get(mol_ids[q_i])
                         if tk_req is not None:
@@ -6689,6 +6711,24 @@ def predict_dataframe(
                         sel = np.argsort(-rank_q, kind="stable")[:max_c_s2]
                         iso_keep_loc.append(None)
                     sel_idx_list.append(sel)
+
+                s2_mat_targets: list[tuple[int, int]] = []
+                for q_i, sel in zip(ch_active, sel_idx_list, strict=True):
+                    ex_q = cand_key_exact[q_i]
+                    for p in sel.tolist():
+                        p_i = int(p)
+                        if p_i < len(ex_q) and not ex_q[p_i]:
+                            s2_mat_targets.append((q_i, p_i))
+                if s2_mat_targets:
+                    _materialize_cand_keys(s2_mat_targets, cand_smis, cand_keys, cand_key_exact)
+
+                for q_i, sel in zip(ch_active, sel_idx_list, strict=True):
+                    n_c = len(cand_smis[q_i])
+                    ks_q = (
+                        cand_keys[q_i]
+                        if len(cand_keys[q_i]) == n_c
+                        else [_cached_metric_key(s) for s in cand_smis[q_i]]
+                    )
                     s_smis = [cand_smis[q_i][int(p)] for p in sel.tolist()]
                     sel_smis_list.append(s_smis)
                     s_keys = [ks_q[int(p)] for p in sel.tolist()]

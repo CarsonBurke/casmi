@@ -26,6 +26,7 @@ _NP_FSCORE = None
 _NP_MOD = None
 _SA_MOD = None
 _TAUT_ENUM = None
+_TAUT_ENUM_16 = None
 
 _RDKIT_POOL: ProcessPoolExecutor | None = None
 _RDKIT_POOL_WORKERS: int = 0
@@ -34,11 +35,18 @@ _RDKIT_POOL_WORKERS: int = 0
 def _get_tautomer_enumerator():
     global _TAUT_ENUM
     if _TAUT_ENUM is None:
-        te = rdMolStandardize.TautomerEnumerator()
-        te.SetMaxTautomers(1000)
-        te.SetMaxTransforms(1000)
-        _TAUT_ENUM = te
+        _TAUT_ENUM = rdMolStandardize.TautomerEnumerator()
     return _TAUT_ENUM
+
+
+def _get_tautomer_enumerator_16():
+    global _TAUT_ENUM_16
+    if _TAUT_ENUM_16 is None:
+        te = rdMolStandardize.TautomerEnumerator()
+        te.SetMaxTautomers(16)
+        te.SetMaxTransforms(1000)
+        _TAUT_ENUM_16 = te
+    return _TAUT_ENUM_16
 
 
 def metric_keys_worker_chunk(smiles_list: list[str]) -> list[str]:
@@ -54,6 +62,7 @@ def metric_keys_worker_chunk(smiles_list: list[str]) -> list[str]:
             if mol is None:
                 out.append(smi)
                 continue
+            Chem.RemoveStereochemistry(mol)
             canon = te.Canonicalize(mol)
             ik = Chem.MolToInchiKey(canon)
             out.append(ik[:14] if ik else smi)
@@ -62,24 +71,24 @@ def metric_keys_worker_chunk(smiles_list: list[str]) -> list[str]:
     return out
 
 
-def canon_ik_worker_chunk(smiles_list: list[str]) -> list[str]:
+def canon_ik_worker_chunk(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
     RDLogger.DisableLog("rdApp.*")
-    te = _get_tautomer_enumerator()
-    out: list[str] = []
-    for smi in smiles_list:
+    te = _get_tautomer_enumerator_16()
+    out: list[tuple[str, str]] = []
+    for ik, smi in pairs:
         if not smi:
-            out.append("")
+            out.append((ik, ik))
             continue
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None:
+            out.append((ik, ik))
+            continue
+        Chem.RemoveStereochemistry(mol)
         try:
-            mol = Chem.MolFromSmiles(smi)
-            if mol is None:
-                out.append("")
-                continue
-            canon = te.Canonicalize(mol)
-            ik = Chem.MolToInchiKey(canon)
-            out.append(ik[:14] if ik else "")
-        except Exception:
-            out.append("")
+            ck = Chem.MolToInchiKey(te.Canonicalize(mol))[:14] or ik
+        except (ValueError, RuntimeError):
+            ck = ik
+        out.append((ik, ck))
     return out
 
 
