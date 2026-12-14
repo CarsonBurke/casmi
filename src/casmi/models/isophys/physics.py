@@ -9,9 +9,8 @@ from torch.utils.checkpoint import checkpoint as rematerialize
 
 from casmi.core.chem import ELEMENT_INDEX, ELEMENTS
 from casmi.core.molgraph import N_BOND_CODES, SPD_MASKED, SPD_SELF
-from casmi.models.e2s.gpumatch import COL_ALL, COL_CARRIER, COL_EITHER, COL_PLAIN, SCALE, columns, match
+from casmi.models.e2s.gpumatch import COL_ALL, COL_CARRIER, match
 from casmi.models.forward.cascade import (
-    ION_MODES,
     CascadeContext,
     FragmentCascadeBlock,
     IonModeCascadeHead,
@@ -20,13 +19,11 @@ from casmi.models.forward.cascade import (
 )
 from casmi.models.forward.data import (
     ITEMS_V8,
-    ITEMS_V10,
     LANE64_CARRIER,
     LANE64_DC,
     LANE64_DH_LOSS,
     LANE64_DN,
     LANE64_DO,
-    LANE64_NL_MASS_DELTA,
     M_H,
 )
 from casmi.models.forward.isotopes import C13_DELTA, ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights

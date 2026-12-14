@@ -10,7 +10,7 @@ from torch.utils.checkpoint import checkpoint as rematerialize
 from casmi.models.forward.data import ITEMS_V8, M_H
 from casmi.models.isophys.analog import N_PEAK_ANALOG_FEAT, N_TMPL_FEAT
 from casmi.models.isophys.config import IsoPhysConfig
-from casmi.models.kernels.gather import gather, segment_amax, segment_pool
+from casmi.models.kernels.gather import segment_amax, segment_pool
 from casmi.nn.transformer import ReLU2
 
 N_OBS_FEAT = 16
@@ -449,7 +449,6 @@ def pack_bilateral_bag_tokens(
     w_safe = trunk_out["peak_w_safe"].float()
     mz = matching["peak_mz"].float()
     pmz_s = matching["spec_pmz"].float().clamp(min=50.0)
-    pmz_p = pmz_s[ps]
     pv = sv[ps] & (w_safe > 0.0)
     p_pair = ip[ps]
 

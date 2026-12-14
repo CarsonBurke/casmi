@@ -852,7 +852,6 @@ def listwise_loss(
     bag_weight: torch.Tensor | None = None,
     label_smoothing: float = 0.0,
 ) -> torch.Tensor:
-    B = scores.shape[0]
     neg = -1e9
     valid = cand_valid.bool()
     bag_ok = valid[:, 0] & (valid.sum(dim=1) >= 2)

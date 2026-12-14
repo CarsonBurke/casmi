@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,7 +10,7 @@ import polars as pl
 import torch
 
 from casmi.core.cache import random_access
-from casmi.core.chem import ELECTRON, adduct_carrier, formula_mass, metric_keys, parse_adduct
+from casmi.core.chem import ELECTRON, adduct_carrier, formula_mass, parse_adduct
 from casmi.core.molstore import (
     MAX_K,
     N_ATOM_FEAT,
@@ -18,7 +19,6 @@ from casmi.core.molstore import (
     MolRecord,
     MolStore,
     mol_cache,
-    process_smiles_3cut_deduped,
 )
 from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
 from casmi.models.e2s.isomers import IsomerStore

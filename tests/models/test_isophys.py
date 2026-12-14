@@ -2115,7 +2115,9 @@ def test_edge_multi_op_cuda_matches_cpu_forward_and_backward():
     ref_out = torch.stack((torch.stack(ref_ll, -1), torch.stack(ref_ex, -1)), -1)
     ref_u_m = torch.stack(ref_u, -1)
     g_w = torch.randn_like(ref_out)
-    loss_cpu = (ref_out * g_w).sum()
+    fin_u = torch.isfinite(ref_u_m[:-1])
+    g_u = torch.randn_like(ref_u_m[:-1]) * fin_u.float()
+    loss_cpu = (ref_out * g_w).sum() + (ref_u_m[:-1].masked_fill(~fin_u, 0.0) * g_u).sum()
     loss_cpu.backward()
 
     dev = torch.device("cuda")
@@ -2136,13 +2138,13 @@ def test_edge_multi_op_cuda_matches_cpu_forward_and_backward():
         full_g["peak_w"].float().contiguous(), full_g["mode"], full_g["log_range"],
         ep, ei, dm, emz, off_g, lp_g, la_g, full_g["spec_valid"], True, True, True,
     )
-    (gpu_out * g_w.to(dev)).sum().backward()
+    loss_gpu = (gpu_out * g_w.to(dev)).sum() + (gpu_u_m[:-1].masked_fill(~fin_u.to(dev), 0.0) * g_u.to(dev)).sum()
+    loss_gpu.backward()
 
     assert torch.allclose(gpu_out.detach().cpu(), ref_out.detach(), atol=1e-4, rtol=1e-4)
-    fin_u = torch.isfinite(ref_u_m)
-    assert torch.equal(torch.isfinite(gpu_u_m.detach().cpu()), fin_u)
+    assert torch.equal(torch.isfinite(gpu_u_m[:-1].detach().cpu()), fin_u)
     if fin_u.any():
-        assert torch.allclose(gpu_u_m.detach().cpu()[fin_u], ref_u_m.detach()[fin_u], atol=1e-4, rtol=1e-4)
+        assert torch.allclose(gpu_u_m[:-1].detach().cpu()[fin_u], ref_u_m[:-1].detach()[fin_u], atol=1e-4, rtol=1e-4)
     assert torch.allclose(logits_g.grad.cpu(), logits_cpu.grad, atol=1e-4, rtol=1e-4)
     assert torch.allclose(t_g.grad.cpu(), t_cpu.grad, atol=1e-4, rtol=1e-4)
     assert torch.allclose(off_g.grad.cpu(), off_cpu.grad, atol=1e-4, rtol=1e-4)

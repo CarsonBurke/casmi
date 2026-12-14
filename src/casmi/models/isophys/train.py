@@ -19,8 +19,6 @@ from casmi.core.spectra import SpectrumStore
 from casmi.models.e2s.gpumatch import expand
 from casmi.models.forward.data import BatchOverflow
 from casmi.models.isophys.analog import (
-    ANALOG_INDEX_SCHEMA,
-    ANALOG_NBR_SCHEMA,
     AnalogIndex,
     AnalogNeighborCache,
     build_neighbor_cache_for_smiles,
@@ -44,7 +42,7 @@ from casmi.models.isophys.data import (
 from casmi.models.isophys.model import IsoPhysModel, listwise_loss, peak_contrast_loss, swap_variance_loss
 from casmi.nn.checkpoint import Checkpointer, save_atomic
 from casmi.nn.cuda_graph import compiled, use_expandable_segments
-from casmi.nn.training import EMA, GraphedUpdate, freeze_gc, lr_at, make_optimizers, set_lr_scale
+from casmi.nn.training import EMA, GraphedUpdate, freeze_gc, lr_at, make_optimizers
 from casmi.pipeline.crossfit import ROOT
 
 
@@ -1115,6 +1113,7 @@ def _prepare_inloop_val(
     if cfg.val_every_steps < 0 or (not cfg.val_lists_path and not cfg.val_raw_top_path):
         return None
     import polars as pl
+    from casmi.models.e2s.isomers import IsomerStore
     from casmi.models.isophys.score import SmilesRecordResolver
     from casmi.pipeline.crossfit import catalogue, roster
 
