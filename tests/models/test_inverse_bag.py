@@ -1339,3 +1339,6 @@ def test_v9_balanced_cross_pool_and_dual_ssl():
     assert all(k in own and own[k].shape == t.shape for k, t in ssl_sd.items())
     with torch.no_grad():
         m_v9.load_state_dict(ssl_sd, strict=False)
+    cfg_v9_1 = arm_config("v9_1", 0)
+    assert cfg_v9_1.cross_spec_grad_scale == 0.25 and cfg_v9_1.cross_z_reg == 7e-4
+    assert cfg_v9_1.model.balanced_cross_pool and cfg_v9_1.recipe.p_rare_adduct == 0.40

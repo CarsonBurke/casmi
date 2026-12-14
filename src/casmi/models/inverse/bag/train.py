@@ -64,6 +64,7 @@ class TrainConfig:
     swapguard_weight: float = 0.0
     cross_only_weight: float = 0.0
     cross_z_reg: float = 0.0
+    cross_spec_grad_scale: float = 1.0
     s1_linear_weight: float = 0.0
     cross_unweighted: bool = False
     detach_s1_in_joint: bool = False
@@ -303,6 +304,15 @@ def arm_config(arm: str, held: int) -> TrainConfig:
             recipe=replace(v8_1.recipe, balanced_cross_pool=True, p_rare_adduct=0.35),
             cross_z_reg=5e-4,
         )
+    if arm == "v9_1":
+        v9 = arm_config("v9", held)
+        return replace(
+            v9,
+            arm="v9_1",
+            recipe=replace(v9.recipe, p_rare_adduct=0.40),
+            cross_z_reg=7e-4,
+            cross_spec_grad_scale=0.25,
+        )
     if arm == "pretrain_v5":
         return replace(base,
                        model=replace(base.model, n_layers=10, pretrain=True, attn_dropout=0.0,
@@ -360,7 +370,9 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
     K = cfg.recipe.cross_cands or C
     cross = None
     if model.cross is not None:
-        logits = model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long()).float()
+        s_g = cfg.cross_spec_grad_scale
+        x_c = x if s_g >= 1.0 else (s_g * x + (1.0 - s_g) * x.detach())
+        logits = model.cross_logits(x_c, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long()).float()
         cross = torch.zeros(U * K + 1, device=dev).index_copy(0, v["pair_mol"].long(), logits)[: U * K].view(U, K)
     if cfg.objective == "inbatch":
         ret = model.scale() * (u["emb"] @ mol[: U * C].T).float()
@@ -853,8 +865,8 @@ def main() -> None:
     init: dict[str, torch.Tensor] | None = None
     if a.init_pretrain:
         init = load_pretrain_init(a.init_pretrain, a.held)
-    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9"):
-        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9") else "pretrain", a.held)
+    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9", "v9_1"):
+        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9", "v9_1") else "pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
         print(json.dumps(pinfo), flush=True)
