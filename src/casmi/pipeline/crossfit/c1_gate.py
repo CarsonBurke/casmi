@@ -11,7 +11,7 @@ import pyarrow.parquet as pq
 from numba import njit
 from scipy.optimize import minimize
 
-from casmi.core.chem import ELECTRON, PROTON, metric_key, parse_adduct
+from casmi.core.chem import ELECTRON, PROTON, metric_key, normalize_adduct_alias, parse_adduct
 from casmi.pipeline.crossfit import entropy
 
 MONO = {
@@ -59,7 +59,7 @@ def formula_mass(formula: str | None) -> float:
 def is_dimer_adduct(adduct: str | None) -> bool:
     if not adduct:
         return False
-    return bool(DIMER_RE.match(str(adduct).strip()))
+    return bool(DIMER_RE.match(normalize_adduct_alias(str(adduct))))
 
 
 def polarity_code(ionization_mode: str | None, adduct: str | None = None) -> int:
@@ -70,11 +70,14 @@ def polarity_code(ionization_mode: str | None, adduct: str | None = None) -> int
         if low.startswith("neg") or low == "-":
             return -1
     if adduct:
-        s = str(adduct).strip()
+        s = normalize_adduct_alias(str(adduct))
         if s.endswith("+"):
             return 1
         if s.endswith("-"):
             return -1
+        pa = parse_adduct(s)
+        if pa is not None:
+            return 1 if pa.charge > 0 else (-1 if pa.charge < 0 else 0)
     return 0
 
 
@@ -86,7 +89,8 @@ def query_neutral_mass(precursor_mz: float | None, adduct: str | None, *, hidden
         return float("nan")
     if hidden_electron_shift and pol > 0:
         pmz -= ELECTRON
-    pa = parse_adduct(str(adduct or "[M+H]+"))
+    default_add = "[M-H]-" if pol < 0 else "[M+H]+"
+    pa = parse_adduct(normalize_adduct_alias(str(adduct or default_add)))
     if pa is not None:
         return float(pa.neutral_mass(pmz))
     if pol < 0:
@@ -95,7 +99,16 @@ def query_neutral_mass(precursor_mz: float | None, adduct: str | None, *, hidden
 
 
 @njit(cache=True)
-def _noprec_stats(m1: np.ndarray, i1: np.ndarray, p1: float, m2: np.ndarray, i2: np.ndarray, p2: float, tol: float) -> tuple[float, int]:
+def _noprec_stats(
+    m1: np.ndarray,
+    i1: np.ndarray,
+    p1: float,
+    m2: np.ndarray,
+    i2: np.ndarray,
+    p2: float,
+    tol: float,
+    tol_ppm: float = 0.0,
+) -> tuple[float, int]:
     cut1 = p1 - 0.5 if np.isfinite(p1) else 1e9
     cut2 = p2 - 0.5 if np.isfinite(p2) else 1e9
     k1 = m1 < cut1
@@ -105,38 +118,233 @@ def _noprec_stats(m1: np.ndarray, i1: np.ndarray, p1: float, m2: np.ndarray, i2:
     n1, n2 = len(a_m), len(b_m)
     if n1 == 0 or n2 == 0:
         return 0.0, 0
-    sim = entropy.similarity(a_m, a_i, b_m, b_i, tol)
+    sim = entropy.similarity(a_m, a_i, b_m, b_i, tol, tol_ppm)
+    ppm_frac = tol_ppm * 1e-6 if tol_ppm > 0.0 else 0.0
+    if ppm_frac >= 0.5:
+        ppm_frac = 0.5
     matched = 0
     start = 0
     for x in range(n1):
-        while start < n2 and b_m[start] < a_m[x] - tol:
+        mx = a_m[x]
+        if ppm_frac > 0.0:
+            pm_tol = mx * ppm_frac
+            lo_tol = tol if tol >= pm_tol else pm_tol
+            hi_ppm = mx / (1.0 - ppm_frac)
+            hi_da = mx + tol
+            hi_mz = hi_da if hi_da >= hi_ppm else hi_ppm
+        else:
+            lo_tol = tol
+            hi_mz = mx + tol
+        while start < n2 and b_m[start] < mx - lo_tol:
             start += 1
-        if start < n2 and b_m[start] <= a_m[x] + tol:
+        if start < n2 and b_m[start] <= hi_mz:
             matched += 1
             start += 1
     return sim, matched
 
 
 class LibraryIndex:
-    def __init__(self, train_path: Path) -> None:
+    def __init__(self, train_path: Path, *, ext_lib_dir: Path | None = None) -> None:
         self.train_path = Path(train_path)
         cols = ["inchikey14", "normalized_smiles", "molecular_formula", "precursor_mz", "ionization_mode", "adduct"]
         meta = pl.scan_parquet(self.train_path).select(cols).collect()
         formulas = meta["molecular_formula"].unique().to_list()
         f_mass = {f: formula_mass(f) for f in formulas}
-        self.n = meta.height
-        self.mass = np.array([f_mass.get(f, np.nan) for f in meta["molecular_formula"].to_list()], dtype=np.float64)
-        self.precursor = meta["precursor_mz"].fill_null(np.nan).to_numpy().astype(np.float64)
-        self.ik14 = meta["inchikey14"].fill_null("").to_list()
-        self.smiles = meta["normalized_smiles"].fill_null("").to_list()
-        adducts = meta["adduct"].fill_null("").to_list()
-        modes = meta["ionization_mode"].fill_null("").to_list()
-        self.adduct = adducts
-        self.pol = np.array([polarity_code(m, a) for m, a in zip(modes, adducts, strict=True)], dtype=np.int8)
-        self.dimer = np.array([is_dimer_adduct(a) for a in adducts], dtype=np.bool_)
+        self.n_train = meta.height
+        self.n_ext = 0
+        self.ext_spectra_path: Path | None = None
+        self.ext_parquet_rows = np.zeros(0, dtype=np.int64)
+        self.alt_ik14s: dict[int, tuple[str, ...]] = {}
+
+        tr_mass = np.array([f_mass.get(f, np.nan) for f in meta["molecular_formula"].to_list()], dtype=np.float64)
+        tr_prec = meta["precursor_mz"].fill_null(np.nan).to_numpy().astype(np.float64)
+        tr_ik14 = meta["inchikey14"].fill_null("").to_list()
+        tr_key = [""] * self.n_train
+        tr_smiles = meta["normalized_smiles"].fill_null("").to_list()
+        tr_adducts = meta["adduct"].fill_null("").to_list()
+        tr_modes = meta["ionization_mode"].fill_null("").to_list()
+        tr_pol = np.array([polarity_code(m, a) for m, a in zip(tr_modes, tr_adducts, strict=True)], dtype=np.int8)
+        tr_dimer = np.array([is_dimer_adduct(a) for a in tr_adducts], dtype=np.bool_)
+
+        if ext_lib_dir is not None:
+            ext_dir = Path(ext_lib_dir)
+            sp_path = ext_dir / "spectra.parquet"
+            st_path = ext_dir / "structures.parquet"
+            if not sp_path.is_file():
+                raise FileNotFoundError(f"missing external C1 spectra parquet: {sp_path}")
+            if not st_path.is_file():
+                raise FileNotFoundError(f"missing external C1 structures parquet: {st_path}")
+            self.ext_spectra_path = sp_path
+            sp_schema = set(pq.read_schema(sp_path).names)
+            st_schema = set(pq.read_schema(st_path).names)
+            sp_cols = ["mol_id", "adduct", "precursor_mz"]
+            if "high_res" in sp_schema:
+                sp_cols.append("high_res")
+            if "mode" in sp_schema:
+                sp_cols.append("mode")
+            st_cols = ["mol_id", "key", "smiles"]
+            if "mass" in st_schema:
+                st_cols.append("mass")
+            if "formula" in st_schema:
+                st_cols.append("formula")
+            if "train_ik14s" in st_schema:
+                st_cols.append("train_ik14s")
+
+            sp_df = pl.scan_parquet(sp_path).select(sp_cols).with_row_index("_ext_row")
+            if "high_res" in sp_schema:
+                sp_df = sp_df.filter(pl.col("high_res").fill_null(False))
+            st_df = pl.scan_parquet(st_path).select(st_cols)
+            joined = (
+                sp_df.join(st_df, on="mol_id", how="inner")
+                .filter(
+                    pl.col("smiles").is_not_null()
+                    & (pl.col("smiles").cast(pl.String).str.len_chars() > 0)
+                    & pl.col("key").is_not_null()
+                    & (pl.col("key").cast(pl.String).str.len_chars() > 0)
+                    & pl.col("adduct").is_not_null()
+                    & (pl.col("adduct").cast(pl.String).str.len_chars() > 0)
+                    & pl.col("precursor_mz").is_not_null()
+                    & pl.col("precursor_mz").cast(pl.Float64).is_finite()
+                    & (pl.col("precursor_mz").cast(pl.Float64) > 0.0)
+                )
+                .collect()
+            )
+            if joined.height > 0:
+                ext_adds = joined["adduct"].cast(pl.String).to_list()
+                ext_modes = joined["mode"].cast(pl.String).fill_null("").to_list() if "mode" in joined.columns else [""] * joined.height
+                ext_pol = np.array([polarity_code(m, a) for m, a in zip(ext_modes, ext_adds, strict=True)], dtype=np.int8)
+                ext_prec = joined["precursor_mz"].cast(pl.Float64).to_numpy()
+                if "mass" in joined.columns:
+                    ext_mass = joined["mass"].cast(pl.Float64).fill_null(np.nan).to_numpy().copy()
+                else:
+                    ext_mass = np.full(joined.height, np.nan, dtype=np.float64)
+                bad_m = (~np.isfinite(ext_mass)) | (ext_mass <= 0.0)
+                if bad_m.any() and "formula" in joined.columns:
+                    ext_forms = joined["formula"].cast(pl.String).fill_null("").to_list()
+                    ext_f_cache = {f: formula_mass(f) for f in set(ext_forms[i] for i in np.flatnonzero(bad_m).tolist())}
+                    for idx_b in np.flatnonzero(bad_m).tolist():
+                        ext_mass[idx_b] = ext_f_cache.get(ext_forms[idx_b], np.nan)
+                    bad_m = (~np.isfinite(ext_mass)) | (ext_mass <= 0.0)
+                if bad_m.any():
+                    for idx_b in np.flatnonzero(bad_m).tolist():
+                        ext_mass[idx_b] = query_neutral_mass(float(ext_prec[idx_b]), ext_adds[idx_b], pol=int(ext_pol[idx_b]))
+                valid_m = np.isfinite(ext_mass) & (ext_mass > 0.0)
+                if not valid_m.all():
+                    keep_idx = np.flatnonzero(valid_m).tolist()
+                    joined = joined[keep_idx]
+                    ext_adds = [ext_adds[i] for i in keep_idx]
+                    ext_pol = ext_pol[valid_m]
+                    ext_prec = ext_prec[valid_m]
+                    ext_mass = ext_mass[valid_m]
+                if joined.height > 0:
+                    self.n_ext = joined.height
+                    self.ext_parquet_rows = joined["_ext_row"].to_numpy().astype(np.int64)
+                    ext_keys = joined["key"].cast(pl.String).to_list()
+                    ext_smis = joined["smiles"].cast(pl.String).to_list()
+                    ext_dimer = np.array([is_dimer_adduct(a) for a in ext_adds], dtype=np.bool_)
+                    if "train_ik14s" in joined.columns:
+                        for j, (ek, iks_j) in enumerate(zip(ext_keys, joined["train_ik14s"].to_list(), strict=True)):
+                            if iks_j:
+                                extras = tuple(str(x) for x in iks_j if x and str(x) != ek)
+                                if extras:
+                                    self.alt_ik14s[self.n_train + j] = extras
+                    tr_mass = np.concatenate([tr_mass, ext_mass])
+                    tr_prec = np.concatenate([tr_prec, ext_prec])
+                    tr_ik14.extend(ext_keys)
+                    tr_key.extend(ext_keys)
+                    tr_smiles.extend(ext_smis)
+                    tr_adducts.extend(ext_adds)
+                    tr_pol = np.concatenate([tr_pol, ext_pol])
+                    tr_dimer = np.concatenate([tr_dimer, ext_dimer])
+
+        self.n = self.n_train + self.n_ext
+        self.row_ids = (
+            np.concatenate([np.arange(self.n_train, dtype=np.int64), -np.arange(1, self.n_ext + 1, dtype=np.int64)])
+            if self.n_ext > 0
+            else np.arange(self.n_train, dtype=np.int64)
+        )
+        self.mass = tr_mass
+        self.precursor = tr_prec
+        self.ik14 = tr_ik14
+        self.key = tr_key
+        self.smiles = tr_smiles
+        self.adduct = tr_adducts
+        self.pol = tr_pol
+        self.dimer = tr_dimer
         known = np.flatnonzero(np.isfinite(self.mass))
         self.order = known[np.argsort(self.mass[known], kind="stable")]
         self.mass_sorted = self.mass[self.order]
+
+    def row_matches_keys(self, r: int, keys: set[str]) -> bool:
+        ik = self.ik14[r]
+        if ik and ik in keys:
+            return True
+        k = self.key[r]
+        if k and k in keys:
+            return True
+        alts = self.alt_ik14s.get(r)
+        return bool(alts and any(a in keys for a in alts))
+
+    def indices_for_keys(self, keys: set[str]) -> np.ndarray:
+        if not keys:
+            return np.zeros(0, dtype=np.int64)
+        hits = [
+            i
+            for i in range(self.n)
+            if (self.ik14[i] and self.ik14[i] in keys)
+            or (self.key[i] and self.key[i] in keys)
+        ]
+        if self.alt_ik14s:
+            for r, alts in self.alt_ik14s.items():
+                if any(a in keys for a in alts):
+                    hits.append(r)
+        if not hits:
+            return np.zeros(0, dtype=np.int64)
+        return np.unique(np.asarray(hits, dtype=np.int64))
+
+    def load_peaks(self, need: set[int] | np.ndarray, peaks: dict[int, tuple[np.ndarray, np.ndarray]]) -> None:
+        missing = np.array(
+            sorted(int(r) for r in need if 0 <= int(r) < self.n and int(r) not in peaks),
+            dtype=np.int64,
+        )
+        if not len(missing):
+            return
+        miss_train = missing[missing < self.n_train]
+        if len(miss_train):
+            raw = pq.ParquetFile(self.train_path)
+            base = 0
+            for g in range(raw.num_row_groups):
+                n = raw.metadata.row_group(g).num_rows
+                sel = miss_train[(miss_train >= base) & (miss_train < base + n)]
+                if len(sel):
+                    got = pl.from_arrow(raw.read_row_group(g, columns=["ms2_mzs", "ms2_normalized_intensities"]))[sel - base]
+                    for r, a, b in zip(sel.tolist(), got["ms2_mzs"].to_list(), got["ms2_normalized_intensities"].to_list(), strict=True):
+                        ma = np.asarray(a if a is not None else (), dtype=np.float32)
+                        ib = np.asarray(b if b is not None else (), dtype=np.float32)
+                        k = min(len(ma), len(ib))
+                        peaks[r] = (ma[:k], ib[:k])
+                base += n
+        miss_ext = missing[missing >= self.n_train]
+        if len(miss_ext) and self.ext_spectra_path is not None:
+            pq_rows = self.ext_parquet_rows[miss_ext - self.n_train]
+            ord_e = np.argsort(pq_rows, kind="stable")
+            pq_sorted = pq_rows[ord_e]
+            idx_sorted = miss_ext[ord_e]
+            raw_ext = pq.ParquetFile(self.ext_spectra_path)
+            base = 0
+            for g in range(raw_ext.num_row_groups):
+                n = raw_ext.metadata.row_group(g).num_rows
+                mask_g = (pq_sorted >= base) & (pq_sorted < base + n)
+                if mask_g.any():
+                    sel_pq = pq_sorted[mask_g]
+                    sel_idx = idx_sorted[mask_g]
+                    got = pl.from_arrow(raw_ext.read_row_group(g, columns=["mz", "intensity"]))[sel_pq - base]
+                    for r, a, b in zip(sel_idx.tolist(), got["mz"].to_list(), got["intensity"].to_list(), strict=True):
+                        ma = np.asarray(a if a is not None else (), dtype=np.float32)
+                        ib = np.asarray(b if b is not None else (), dtype=np.float32)
+                        k = min(len(ma), len(ib))
+                        peaks[r] = (ma[:k], ib[:k])
+                base += n
 
     def candidates(self, neutral_mass: float, pol: int, dimer: bool, window_da: float = WINDOW_DA, ok: np.ndarray | None = None) -> np.ndarray:
         if not np.isfinite(neutral_mass):
@@ -162,16 +370,31 @@ def search_library(
     lib: LibraryIndex,
     *,
     removed_rows: np.ndarray | None = None,
+    removed_keys: set[str] | None = None,
+    per_mol_removed_keys: dict[str, set[str]] | None = None,
     own_map: dict[str, str] | None = None,
     window_da: float = WINDOW_DA,
     top_k: int = 25,
     hidden_electron_shift: bool | str = "auto",
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+    tol: float = entropy.TOL,
+    tol_ppm: float = 0.0,
+    centroid_da: float = 0.0,
 ) -> dict[str, list[dict]]:
     ok: np.ndarray | None = None
+    rem_parts: list[np.ndarray] = []
     if removed_rows is not None and len(removed_rows):
+        arr = np.asarray(removed_rows, dtype=np.int64).reshape(-1)
+        arr = arr[(arr >= 0) & (arr < lib.n_train)]
+        if len(arr):
+            rem_parts.append(arr)
+    if removed_keys:
+        key_idx = lib.indices_for_keys(removed_keys)
+        if len(key_idx):
+            rem_parts.append(key_idx)
+    if rem_parts:
         ok = np.ones(lib.n, dtype=np.bool_)
-        ok[np.asarray(removed_rows, dtype=np.int64)] = False
+        ok[np.unique(np.concatenate(rem_parts))] = False
 
     has_mode = "ionization_mode" in test_df.columns
     mids_col = test_df["molecule_id"].cast(pl.String).to_list()
@@ -203,18 +426,35 @@ def search_library(
         return {}
 
     peaks = peaks_cache if peaks_cache is not None else {}
-    missing = np.array(sorted(r for r in need if r not in peaks), dtype=np.int64)
-    if len(missing):
-        raw = pq.ParquetFile(lib.train_path)
-        base = 0
-        for g in range(raw.num_row_groups):
-            n = raw.metadata.row_group(g).num_rows
-            sel = missing[(missing >= base) & (missing < base + n)]
-            if len(sel):
-                got = pl.from_arrow(raw.read_row_group(g, columns=["ms2_mzs", "ms2_normalized_intensities"]))[sel - base]
-                for r, a, b in zip(sel.tolist(), got["ms2_mzs"].to_list(), got["ms2_normalized_intensities"].to_list(), strict=True):
-                    peaks[r] = (np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32))
-            base += n
+    lib.load_peaks(need, peaks)
+
+    mk_cache: dict[str, str | None] = {}
+
+    def _smi_mk(smi: str) -> str | None:
+        if not smi:
+            return None
+        if smi not in mk_cache:
+            mk = metric_key(smi)
+            mk_cache[smi] = mk.decode() if isinstance(mk, bytes) else mk
+        return mk_cache[smi]
+
+    def _is_banned(ri: int, mid: str) -> bool:
+        mol_ban = per_mol_removed_keys.get(mid) if per_mol_removed_keys else None
+        if not removed_keys and not mol_ban:
+            return False
+        if removed_keys and lib.row_matches_keys(ri, removed_keys):
+            return True
+        if mol_ban and lib.row_matches_keys(ri, mol_ban):
+            return True
+        smi_r = lib.smiles[ri]
+        if smi_r:
+            mk_r = _smi_mk(smi_r)
+            if mk_r:
+                if removed_keys and mk_r in removed_keys:
+                    return True
+                if mol_ban and mk_r in mol_ban:
+                    return True
+        return False
 
     def _score_all(shift_pos: bool, neutral_arr: np.ndarray, strict_window: float) -> tuple[dict[str, dict[str, tuple[float, int, int, int, int]]], np.ndarray, np.ndarray, np.ndarray]:
         mzs_l: list[np.ndarray] = []
@@ -226,7 +466,7 @@ def search_library(
             got = where.get(tag)
             if got is not None:
                 return got
-            a, b = entropy.clean(mz_a, it_a, pmz_val)
+            a, b = entropy.clean(mz_a, it_a, pmz_val, centroid_da=centroid_da)
             idx = len(lens_l)
             where[tag] = idx
             mzs_l.append(a)
@@ -250,11 +490,16 @@ def search_library(
             refs_use = refs[np.abs(lib.mass[refs] - qn_i) <= strict_window]
             if not len(refs_use):
                 continue
+            mid_i = mids_col[i]
             pmz_f = float(pmz_raw) - (ELECTRON if (shift_pos and q_pol[i] > 0) else 0.0)
             mz_q = np.asarray(mzs_col[i] or [], dtype=np.float64) - (ELECTRON if (shift_pos and q_pol[i] > 0) else 0.0)
             it_q = np.asarray(its_col[i] or [], dtype=np.float64)
-            q_s = slot(("q", i), mz_q, it_q, pmz_f)
+            q_s: int | None = None
             for r in refs_use.tolist():
+                if _is_banned(r, mid_i):
+                    continue
+                if q_s is None:
+                    q_s = slot(("q", i), mz_q, it_q, pmz_f)
                 r_s = slot(("r", r), *peaks[r], float(lib.precursor[r]))
                 qs.append(q_s)
                 rs.append(r_s)
@@ -267,7 +512,15 @@ def search_library(
         off_a = np.concatenate([[0], np.cumsum(lens_l)]).astype(np.int64)
         mz_a = np.concatenate(mzs_l) if mzs_l else np.zeros(0, dtype=np.float32)
         it_a = np.concatenate(its_l) if its_l else np.zeros(0, dtype=np.float32)
-        sims_a = entropy.score_pairs(np.array(qs, dtype=np.int64), np.array(rs, dtype=np.int64), mz_a, it_a, off_a, entropy.TOL)
+        sims_a = entropy.score_pairs(
+            np.array(qs, dtype=np.int64),
+            np.array(rs, dtype=np.int64),
+            mz_a,
+            it_a,
+            off_a,
+            tol,
+            tol_ppm,
+        )
         best: dict[str, dict[str, tuple[float, int, int, int, int]]] = {}
         for qi, ri, q_s, r_s, sim in zip(q_row_idx, r_row_idx, qs, rs, sims_a.tolist(), strict=True):
             ik = lib.ik14[ri]
@@ -317,8 +570,8 @@ def search_library(
             dedup: dict[str, tuple[str, tuple[float, int, int, int, int]]] = {}
             for ik_key, rec in ranked[: max(top_k * 3, 64)]:
                 smi = lib.smiles[rec[2]]
-                mk = metric_key(smi) if smi else None
-                key_s = mk.decode() if isinstance(mk, bytes) else (mk or ik_key)
+                mk = _smi_mk(smi) if smi else None
+                key_s = mk or lib.key[rec[2]] or ik_key
                 if key_s not in dedup:
                     dedup[key_s] = (ik_key, rec)
                 if len(dedup) >= top_k:
@@ -348,14 +601,17 @@ def search_library(
                     mz_cat[off[r_s] : off[r_s + 1]],
                     it_cat[off[r_s] : off[r_s + 1]],
                     pmz_r,
-                    entropy.TOL,
+                    tol,
+                    tol_ppm,
                 )
             else:
                 s_noprec, n_frag = 0.0, 0
             qn = float(q_neutral[qi])
             rm = float(lib.mass[ri])
             ppm_err = float(abs(qn - rm) / max(qn, 1.0) * 1e6) if (np.isfinite(qn) and np.isfinite(rm)) else 50.0
-            same_add = 1.0 if (str(add_col[qi] or "").strip() == str(lib.adduct[ri] or "").strip() and add_col[qi]) else 0.0
+            q_add_norm = normalize_adduct_alias(str(add_col[qi] or ""))
+            r_add_norm = normalize_adduct_alias(str(lib.adduct[ri] or ""))
+            same_add = 1.0 if (q_add_norm == r_add_norm and q_add_norm) else 0.0
             hits_out.append({
                 "key": key_s,
                 "ik14": ik_s,

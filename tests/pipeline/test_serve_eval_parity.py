@@ -946,3 +946,403 @@ def test_w_cross_c3_splice_none_and_analog_extlib_offload(tmp_path, monkeypatch)
     ).write_parquet(empty_mb_static / "ext_massbank.parquet")
     with pytest.raises(ValueError, match="0 valid spectra"):
         InferenceAssets.load(bundle, empty_mb_static, cfg_ext, device_name="cpu", strict=True)
+
+
+def test_resolved_electron_shift_full_invariance_and_adduct_aliases(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from casmi.core.chem import normalize_adduct_alias, parse_adduct
+    from casmi.pipeline.crossfit import perturb
+    from casmi.pipeline.crossfit.inference import _pack_bag_scans, _pack_crossfit_scans
+
+    assert normalize_adduct_alias("[M+FA-H]-") == "[M+CH2O2-H]-"
+    assert normalize_adduct_alias("[M+2FA-H]-") == "[M+2CH2O2-H]-"
+    assert normalize_adduct_alias("[M+HAc-H]-") == "[M+C2H4O2-H]-"
+    assert normalize_adduct_alias("[M+ACN+H]+") == "[M+C2H3N+H]+"
+    assert normalize_adduct_alias("[M+2ACN+H]+") == "[M+2C2H3N+H]+"
+    assert normalize_adduct_alias("M+H") == "[M+H]+"
+    assert normalize_adduct_alias("M-H") == "[M-H]-"
+    assert normalize_adduct_alias("M+2H2+") == "[M+2H]2+"
+    assert normalize_adduct_alias("M-2H2-") == "[M-2H]2-"
+    assert normalize_adduct_alias("M+H+Na2+") == "[M+H+Na]2+"
+    assert normalize_adduct_alias("M+NH42+") == "M+NH42+"
+    assert parse_adduct(normalize_adduct_alias("M+NH42+")) is None
+    assert normalize_adduct_alias("foo") == "foo"
+    assert parse_adduct("foo") is None
+    assert parse_adduct(normalize_adduct_alias("[M+FA-H]-")) is not None
+    assert parse_adduct(normalize_adduct_alias("[M+2FA-H]-")) is not None
+
+    m_fa = 100.0
+    pmz_fa = parse_adduct("[M+CH2O2-H]-").ion_mz(m_fa)
+    df_alias = pl.DataFrame(
+        [
+            {
+                "molecule_id": "A0",
+                "precursor_mz": pmz_fa,
+                "adduct": "[M+FA-H]-",
+                "ionization_mode": "negative",
+                "ms2_mzs": [50.0, 99.0],
+                "ms2_normalized_intensities": [0.5, 1.0],
+            },
+            {
+                "molecule_id": "A1",
+                "precursor_mz": 60.057515 + PROTON,
+                "adduct": "M+H",
+                "ionization_mode": None,
+                "ms2_mzs": [43.02, 59.05],
+                "ms2_normalized_intensities": [0.8, 1.0],
+            },
+            {
+                "molecule_id": "A2",
+                "precursor_mz": 60.057515 - PROTON,
+                "adduct": None,
+                "ionization_mode": "negative",
+                "ms2_mzs": [43.02, 59.05],
+                "ms2_normalized_intensities": [0.8, 1.0],
+            },
+        ]
+    )
+    packed_cf, neut_cf = _pack_crossfit_scans(
+        df_alias,
+        {"[M+H]+": 6, "[M-H]-": 19, "[M+CH2O2-H]-": 12},
+        max_peaks=32,
+        above_precursor_da=2.5,
+    )
+    assert packed_cf["adduct"].tolist() == [12, 6, 19]
+    assert neut_cf[0] == pytest.approx(m_fa, abs=1e-6)
+    assert neut_cf[1] == pytest.approx(60.057515, abs=1e-6)
+    assert neut_cf[2] == pytest.approx(60.057515, abs=1e-6)
+
+    spec_bag, neut_bag = _pack_bag_scans(
+        df_alias,
+        ["[M+H]+", "[M-H]-", "[M+CH2O2-H]-"],
+        max_peaks=32,
+        above_precursor_da=2.5,
+    )
+    assert spec_bag.adduct.tolist() == [2, 0, 1]
+    assert spec_bag.positive.tolist() == [False, True, False]
+    assert neut_bag[0] == pytest.approx(m_fa, abs=1e-6)
+    assert neut_bag[1] == pytest.approx(60.057515, abs=1e-6)
+    assert neut_bag[2] == pytest.approx(60.057515, abs=1e-6)
+
+    static = tmp_path / "static"
+    _build_synthetic_static(static)
+    train_p = static / "train.parquet"
+    _write_synthetic_train_lib(train_p)
+
+    bundle = tmp_path / "bundle"
+    (bundle / "artifacts").mkdir(parents=True)
+    _write_tiny_scorer(bundle / "artifacts/scorer.pt")
+    _write_synthetic_c1_gate(bundle / "artifacts/c1_gate.json")
+
+    cfg = PipelineConfig(
+        stage1_kind="crossfit",
+        use_c1_gate=True,
+        use_analog=True,
+        w_an=2.0,
+        hidden_electron_shift="auto",
+    )
+    assets = InferenceAssets.load(bundle, static, cfg, device_name="cpu", strict=True)
+
+    rows = [
+        ("S1", 46.041865 + PROTON, "[M+H]+", "positive", [29.01, 31.02, 45.03], [0.3, 0.7, 1.0]),
+        ("S2", 46.041865 + PROTON, "[M+H]+", "positive", [15.02, 29.01, 45.03], [0.5, 0.6, 1.0]),
+        ("S3", 60.057515 + PROTON, "[M+H]+", "positive", [29.01, 31.02, 43.02, 59.05], [0.3, 0.7, 0.8, 1.0]),
+        ("S4", 74.073165 + PROTON, "[M+H]+", "positive", [29.01, 31.02, 41.04, 57.07, 73.06], [0.2, 0.6, 0.5, 0.8, 1.0]),
+        ("S5", 100.052430 + PROTON, "[M+H]+", "positive", [43.02, 58.04, 69.03, 85.03, 101.06], [0.3, 0.5, 0.8, 0.9, 1.0]),
+        ("S6_NEG", 60.057515 - PROTON, "[M-H]-", "negative", [29.01, 43.02, 59.05], [0.4, 0.7, 1.0]),
+    ]
+    df_clean = pl.DataFrame(
+        [
+            {
+                "molecule_id": mid,
+                "precursor_mz": pmz,
+                "adduct": add,
+                "ionization_mode": mode,
+                "ms2_mzs": mzs,
+                "ms2_normalized_intensities": its,
+                "collision_energy_ev": 20.0,
+                "instrument_type": "timsTOF",
+            }
+            for mid, pmz, add, mode, mzs, its in rows
+        ]
+    )
+    df_pos_e = perturb.apply_pos_electron_shift(df_clean, 1.0, shift_ms2=True)
+
+    captured_raw: list[list[list[dict]]] = []
+    from casmi.models.isophys import score as iso_score_mod
+
+    def _spy_iso(model, raw_bags, smis_list, device, *, tta_ppm_grid=(0.0,), tta_ce_grid=(0.0,), analog_index=None, **kw):
+        captured_raw.append(raw_bags)
+        return [{"score": np.zeros(len(sl), dtype=np.float32)} for sl in smis_list]
+
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _spy_iso)
+    assets_iso = InferenceAssets(
+        device=assets.device,
+        stage1_kind=assets.stage1_kind,
+        cat=assets.cat,
+        store_smi=assets.store_smi,
+        ext_smi=assets.ext_smi,
+        crossfit_model=assets.crossfit_model,
+        crossfit_prior=assets.crossfit_prior,
+        adduct_vocab=assets.adduct_vocab,
+        isophys_model=SimpleNamespace(cfg=SimpleNamespace(eval_max_peaks=96)),
+        c1_gate_model=assets.c1_gate_model,
+        c1_lib=assets.c1_lib,
+        analog_index=assets.analog_index,
+    )
+    cfg_iso = PipelineConfig(
+        stage1_kind="crossfit",
+        use_isophys=True,
+        use_c1_gate=True,
+        use_analog=True,
+        w_iso=1.0,
+        w_an=2.0,
+        hidden_electron_shift="auto",
+    )
+    res_clean = predict_dataframe(df_clean, assets_iso, cfg_iso, strict=True, return_intermediates=True)
+    res_shift = predict_dataframe(df_pos_e, assets_iso, cfg_iso, strict=True, return_intermediates=True)
+
+    assert res_clean.report["resolved_electron_shift"] is False
+    assert res_shift.report["resolved_electron_shift"] is True
+    assert res_clean.ranked_smiles == res_shift.ranked_smiles
+    assert res_clean.ranked_keys == res_shift.ranked_keys
+    assert res_clean.intermediates is not None and res_shift.intermediates is not None
+    for mid in ("S1", "S2", "S3", "S4", "S5", "S6_NEG"):
+        assert res_clean.intermediates[mid]["cand_keys"] == res_shift.intermediates[mid]["cand_keys"]
+        assert np.allclose(
+            res_clean.intermediates[mid]["cand_scores"],
+            res_shift.intermediates[mid]["cand_scores"],
+            atol=1e-6,
+        )
+    assert len(captured_raw) == 2
+    for bag_c, bag_s in zip(captured_raw[0], captured_raw[1], strict=True):
+        for sc_c, sc_s in zip(bag_c, bag_s, strict=True):
+            assert sc_c["precursor_mz"] == pytest.approx(sc_s["precursor_mz"], abs=1e-12)
+            assert np.allclose(sc_c["mz"], sc_s["mz"], atol=1e-12)
+
+
+def test_isotope_preservation_smart_scan_selection_and_fallbacks():
+    from casmi.pipeline.crossfit.inference import _select_bag_scans
+    from casmi.pipeline.crossfit.serve import FALLBACK_SMILES
+
+    assert PipelineConfig().above_precursor_da == 2.5
+    assert PipelineConfig.from_dict({"schema": PIPELINE_CONFIG_SCHEMA, "above_precursor_da": 2.0}).above_precursor_da == 2.0
+
+    pmz = 300.1234
+    frag_mzs = np.linspace(50.0, 290.0, 120)
+    frag_its = np.linspace(0.5, 1.0, 120)
+    iso_mzs = np.array([pmz, pmz + 1.00335, pmz + 2.00671])
+    iso_its = np.array([0.05, 0.01, 0.002])
+    cmz, _cit = clean_ms2_peaks(
+        np.concatenate([frag_mzs, iso_mzs]),
+        np.concatenate([frag_its, iso_its]),
+        pmz,
+        max_peaks=96,
+    )
+    assert len(cmz) == 96
+    for target in iso_mzs:
+        assert np.any(np.isclose(cmz, target, atol=1e-6))
+
+    ring_mzs = np.linspace(pmz - 0.04, pmz + 2.4, 110)
+    ring_its = np.linspace(0.001, 0.05, 110)
+    cmz_ring, _ = clean_ms2_peaks(
+        np.concatenate([frag_mzs, ring_mzs]),
+        np.concatenate([frag_its, ring_its]),
+        pmz,
+        max_peaks=96,
+    )
+    assert len(cmz_ring) == 96
+    assert int(np.count_nonzero(cmz_ring >= pmz - 0.05)) == 12
+    assert int(np.count_nonzero(cmz_ring < pmz - 0.05)) == 84
+
+    df_scans = pl.DataFrame(
+        [
+            {"molecule_id": "M", "adduct": "[M+H]+", "ionization_mode": "positive", "collision_energy_ev": "20;40;60 eV", "ms2_mzs": [50.0, 60.0], "ms2_normalized_intensities": [0.5, 1.0], "base_peak_intensity": 100.0},
+            {"molecule_id": "M", "adduct": "[M+H]+", "ionization_mode": "positive", "collision_energy_ev": 20.0, "ms2_mzs": [50.0, 60.0, 70.0], "ms2_normalized_intensities": [0.4, 0.8, 1.0], "base_peak_intensity": 500.0},
+            {"molecule_id": "M", "adduct": "[M+H]+", "ionization_mode": "positive", "collision_energy_ev": 40.0, "ms2_mzs": [50.0, 60.0], "ms2_normalized_intensities": [0.4, 1.0], "base_peak_intensity": 400.0},
+            {"molecule_id": "M", "adduct": "[M+H]+", "ionization_mode": "positive", "collision_energy_ev": 60.0, "ms2_mzs": [50.0], "ms2_normalized_intensities": [1.0], "base_peak_intensity": 300.0},
+            {"molecule_id": "M", "adduct": "[M+H]+", "ionization_mode": "positive", "collision_energy_ev": "20;80 eV", "ms2_mzs": [50.0, 80.0], "ms2_normalized_intensities": [0.5, 1.0], "base_peak_intensity": 200.0},
+            {"molecule_id": "M", "adduct": "[M+Na]+", "ionization_mode": "positive", "collision_energy_ev": 20.0, "ms2_mzs": [50.0, 90.0], "ms2_normalized_intensities": [0.5, 1.0], "base_peak_intensity": 150.0},
+            {"molecule_id": "M", "adduct": "[M-H]-", "ionization_mode": "negative", "collision_energy_ev": 20.0, "ms2_mzs": [45.0, 85.0], "ms2_normalized_intensities": [0.5, 1.0], "base_peak_intensity": 120.0},
+        ]
+    )
+    all_idx = list(range(df_scans.height))
+    assert _select_bag_scans(df_scans, all_idx, 7) == all_idx
+    sel_6 = _select_bag_scans(df_scans, all_idx, 6)
+    assert sel_6 == [1, 2, 3, 4, 5, 6]
+    sel_3 = _select_bag_scans(df_scans, all_idx, 3)
+    assert len(sel_3) == 3
+    assert 6 in sel_3
+    assert 5 in sel_3
+    assert 1 in sel_3
+
+    df_empty_ce = pl.DataFrame(
+        [
+            {"molecule_id": "M", "adduct": "[M+H]+", "ionization_mode": "positive", "collision_energy_ev": "20;40 eV", "ms2_mzs": [50.0, 60.0], "ms2_normalized_intensities": [0.5, 1.0]},
+            {"molecule_id": "M", "adduct": "[M+H]+", "ionization_mode": "positive", "collision_energy_ev": 20.0, "ms2_mzs": [50.0], "ms2_normalized_intensities": [1.0]},
+            {"molecule_id": "M", "adduct": "[M+H]+", "ionization_mode": "positive", "collision_energy_ev": 40.0, "ms2_mzs": [], "ms2_normalized_intensities": []},
+        ]
+    )
+    assert 0 in _select_bag_scans(df_empty_ce, [0, 1, 2], 2)
+
+    assert len(FALLBACK_SMILES) == 30
+    fb_keys = []
+    for smi in FALLBACK_SMILES:
+        assert Chem.MolFromSmiles(smi) is not None
+        mk = metric_key(smi)
+        assert mk is not None
+        fb_keys.append(mk)
+    assert len(set(fb_keys)) == 30
+
+
+def test_isophys_tta_analog_forwarding_c3_pms3_and_c1_extlib(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    cfg_tta = PipelineConfig(
+        use_c1_gate=True,
+        use_c1_extlib=True,
+        iso_tta_ppm=[-2.0, 0.0, 2.0],
+        iso_tta_ce=[-5.0, 0.0, 5.0],
+        c1_tol_ppm=10.0,
+        c1_centroid_da=0.005,
+    )
+    assert cfg_tta.iso_tta_ppm == (-2.0, 0.0, 2.0)
+    assert cfg_tta.iso_tta_ce == (-5.0, 0.0, 5.0)
+    cfg_p = tmp_path / "cfg_tta.json"
+    cfg_tta.save(cfg_p)
+    assert PipelineConfig.load(cfg_p) == cfg_tta
+
+    for bad_kw in (
+        {"iso_tta_ppm": ()},
+        {"iso_tta_ppm": (float("nan"),)},
+        {"iso_tta_ce": (True,)},
+        {"use_c1_gate": False, "use_c1_extlib": True},
+        {"c1_tol_ppm": -1.0},
+        {"c1_centroid_da": -0.01},
+    ):
+        with pytest.raises(ValueError):
+            PipelineConfig(**bad_kw)
+
+    static = tmp_path / "static"
+    _build_synthetic_static(static)
+    _write_synthetic_train_lib(static / "train.parquet")
+    bundle = tmp_path / "bundle"
+    (bundle / "artifacts").mkdir(parents=True)
+    _write_tiny_scorer(bundle / "artifacts/scorer.pt")
+    _write_synthetic_c1_gate(bundle / "artifacts/c1_gate.json")
+
+    cfg_c1_ext = PipelineConfig(stage1_kind="crossfit", use_c1_gate=True, use_c1_extlib=True, hidden_electron_shift="false")
+    with pytest.raises(FileNotFoundError, match="C1 external library"):
+        InferenceAssets.load(bundle, static, cfg_c1_ext, device_name="cpu", strict=True)
+
+    ext_dir = static / "library_open_v2"
+    ext_dir.mkdir()
+    (ext_dir / "library.json").write_text(json.dumps({"format": 3}), encoding="utf-8")
+    ext_smi = "CCC(C)O"
+    ext_mk = metric_key(ext_smi)
+    m_ext = c1_gate.formula_mass("C4H10O")
+    pl.DataFrame({
+        "mol_id": pl.Series([1], dtype=pl.UInt32),
+        "key": [ext_mk],
+        "smiles": [ext_smi],
+        "formula": ["C4H10O"],
+        "mass": [m_ext],
+    }).write_parquet(ext_dir / "structures.parquet")
+    pl.DataFrame({
+        "spec_id": pl.Series([1], dtype=pl.UInt32),
+        "mol_id": pl.Series([1], dtype=pl.UInt32),
+        "high_res": [False],
+        "adduct": ["[M+H]+"],
+        "mode": ["positive"],
+        "precursor_mz": [m_ext + PROTON],
+        "mz": [[31.02, 45.03, 59.05]],
+        "intensity": [[0.4, 0.8, 1.0]],
+    }).write_parquet(ext_dir / "spectra.parquet")
+    with pytest.raises(ValueError, match="0 valid spectra"):
+        InferenceAssets.load(bundle, static, cfg_c1_ext, device_name="cpu", strict=True)
+
+    pl.DataFrame({
+        "spec_id": pl.Series([1], dtype=pl.UInt32),
+        "mol_id": pl.Series([1], dtype=pl.UInt32),
+        "high_res": [True],
+        "adduct": ["[M+H]+"],
+        "mode": ["positive"],
+        "precursor_mz": [m_ext + PROTON],
+        "mz": [[31.02, 45.03, 59.05]],
+        "intensity": [[0.4, 0.8, 1.0]],
+    }).write_parquet(ext_dir / "spectra.parquet")
+
+    other_lib = static / "library"
+    other_lib.mkdir()
+    (other_lib / "library.json").write_text(json.dumps({"format": 1}), encoding="utf-8")
+    pl.DataFrame({"mol_id": pl.Series([], dtype=pl.UInt32), "key": [], "smiles": []}).write_parquet(other_lib / "structures.parquet")
+    pl.DataFrame({"mol_id": pl.Series([], dtype=pl.UInt32), "adduct": [], "precursor_mz": []}).write_parquet(other_lib / "spectra.parquet")
+
+    assets_ext = InferenceAssets.load(bundle, static, cfg_c1_ext, device_name="cpu", strict=True)
+    assert assets_ext.has_c1_extlib is True
+    assert assets_ext.c1_lib is not None and assets_ext.c1_lib.n_ext == 1
+
+    df_q = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q_EXT",
+                "precursor_mz": m_ext + PROTON,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [31.02, 45.03, 59.05],
+                "ms2_normalized_intensities": [0.4, 0.8, 1.0],
+            }
+        ]
+    )
+    res_ext = predict_dataframe(df_q, assets_ext, cfg_c1_ext, strict=True, return_intermediates=True)
+    assert res_ext.report["has_c1_extlib"] is True
+    assert res_ext.intermediates is not None
+    assert any(h["key"] == ext_mk for h in res_ext.intermediates["Q_EXT"]["c1_hits"])
+
+    seen_iso_kw: dict[str, object] = {}
+    from casmi.models.isophys import score as iso_score_mod
+
+    def _spy_iso_v4(model, raw_bags, smis_list, device, *, tta_ppm_grid=(0.0,), tta_ce_grid=(0.0,), analog_index=None, **kw):
+        seen_iso_kw["tta_ppm_grid"] = tta_ppm_grid
+        seen_iso_kw["tta_ce_grid"] = tta_ce_grid
+        seen_iso_kw["analog_index"] = analog_index
+        return [{"score": np.zeros(len(sl), dtype=np.float32)} for sl in smis_list]
+
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _spy_iso_v4)
+    fake_analog = object()
+    c3_cands = {
+        "Q_EXT": [
+            {"smiles": "c1ccc2ccccc2c1", "s1": 0.5, "cross": 0.0, "iso": 0.0, "an": 0.0, "pms3": 0.0},
+            {"smiles": "c1ccc2cc3ccccc3cc2c1", "s1": 0.5, "cross": 0.0, "iso": 0.0, "an": 0.0, "pms3": 1.0},
+        ]
+    }
+    assets_combo = InferenceAssets(
+        device=assets_ext.device,
+        stage1_kind=assets_ext.stage1_kind,
+        cat=assets_ext.cat,
+        store_smi=assets_ext.store_smi,
+        ext_smi=assets_ext.ext_smi,
+        crossfit_model=assets_ext.crossfit_model,
+        crossfit_prior=assets_ext.crossfit_prior,
+        adduct_vocab=assets_ext.adduct_vocab,
+        isophys_model=SimpleNamespace(cfg=SimpleNamespace(eval_max_peaks=96)),
+        analog_index=fake_analog,
+        c3_candidates=c3_cands,
+    )
+    cfg_combo = PipelineConfig(
+        stage1_kind="crossfit",
+        use_isophys=True,
+        iso_tta_ppm=(-3.0, 0.0, 3.0),
+        iso_tta_ce=(-10.0, 0.0, 10.0),
+        use_c3=True,
+        c3_splice_score=5.0,
+        c3_max_inject=4,
+        hidden_electron_shift="false",
+    )
+    res_combo = predict_dataframe(df_q, assets_combo, cfg_combo, strict=True)
+    assert seen_iso_kw["tta_ppm_grid"] == (-3.0, 0.0, 3.0)
+    assert seen_iso_kw["tta_ce_grid"] == (-10.0, 0.0, 10.0)
+    assert seen_iso_kw["analog_index"] is fake_analog
+    assert "c1ccc2cc3ccccc3cc2c1" in res_combo.ranked_smiles["Q_EXT"]
+    assert "c1ccc2ccccc2c1" not in res_combo.ranked_smiles["Q_EXT"]

@@ -1109,3 +1109,127 @@ def test_stage_release_pipeline_config_defaults_and_fail_closed(tmp_path):
             repo=ROOT,
             live_tree=True,
         )
+
+
+def test_submit_duplicate_metric_keys_and_c1_extlib_consistency(tmp_path, monkeypatch):
+    submit = _load_submit()
+
+    assert submit._check_duplicate_metric_keys([("M1", "CCO;CCCO;CCCCO")]) == 0
+    with pytest.raises(RuntimeError, match="duplicate canonical metric_key"):
+        submit._check_duplicate_metric_keys([("M1", "CC(O)=CC(=O)C;CC(=O)CC(=O)C")])
+    with pytest.raises(RuntimeError, match="duplicate canonical metric_key"):
+        submit._check_duplicate_metric_keys([("M1", "C[C@H](O)F;C[C@@H](O)F")])
+    rd_skel = submit._make_rd_skel()
+    assert rd_skel is not None
+    assert rd_skel("[Na]OC(=O)C") == rd_skel("[Na+].[O-]C(=O)C")
+    with pytest.raises(RuntimeError, match="duplicate canonical metric_key"):
+        submit._check_duplicate_metric_keys([("M1", "[Na]OC(=O)C;[Na+].[O-]C(=O)C")])
+
+    mod_dir = tmp_path / "fake_dup_pkg"
+    mod_dir.mkdir()
+    (mod_dir / "fake_dup_serve.py").write_text(
+        "\n".join(
+            [
+                "import argparse, csv, json",
+                "from pathlib import Path",
+                "import polars as pl",
+                "ap = argparse.ArgumentParser()",
+                "ap.add_argument('--bundle', type=Path, required=True)",
+                "ap.add_argument('--static-root', type=Path, required=True)",
+                "ap.add_argument('--test', type=Path, required=True)",
+                "ap.add_argument('--out', type=Path, required=True)",
+                "ap.add_argument('--report', type=Path, required=True)",
+                "ap.add_argument('--strict', action='store_true')",
+                "ap.add_argument('--mode', default='dup')",
+                "a = ap.parse_args()",
+                "mids = list(dict.fromkeys(str(x) for x in pl.read_parquet(a.test)['molecule_id'].to_list()))",
+                "with a.out.open('w', encoding='utf-8', newline='') as f:",
+                "    w = csv.writer(f, lineterminator='\\n')",
+                "    w.writerow(['molecule_id', 'smiles'])",
+                "    for m in mids:",
+                "        smi = 'CC(O)=CC(=O)C;CC(=O)CC(=O)C' if a.mode == 'dup' else 'CCO;CCCO'",
+                "        w.writerow([m, smi])",
+                "rep = {'n_queries': len(mids), 'n_fallbacks': 0}",
+                "if a.mode == 'c1ext':",
+                "    rep['has_c1_extlib'] = ('shard_0' in str(a.report))",
+                "a.report.write_text(json.dumps(rep), encoding='utf-8')",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", f"{mod_dir}:{ROOT / 'src'}")
+    inp = tmp_path / "inp"
+    inp.mkdir()
+    test_p, sample_p = _write_test_and_sample(tmp_path)
+
+    b_dup = inp / "rel_dup"
+    stage_release(
+        out_dir=b_dup,
+        name="dup-mk",
+        entrypoint="fake_dup_serve",
+        artifacts={},
+        serve_args=["--mode", "dup"],
+        repo=ROOT,
+        live_tree=True,
+    )
+    out_dup = tmp_path / "out_dup.csv"
+    with pytest.raises(RuntimeError, match="duplicate canonical metric_key"):
+        submit.run(
+            input_root=inp,
+            bundle=b_dup,
+            test_path=test_p,
+            sample_csv=sample_p,
+            out_csv=out_dup,
+            work_dir=tmp_path / "work_dup",
+            full_rerun=True,
+            gpus=0,
+            shards=1,
+        )
+    assert not out_dup.exists()
+
+    b_c1ext = inp / "rel_c1ext"
+    stage_release(
+        out_dir=b_c1ext,
+        name="c1ext-mis",
+        entrypoint="fake_dup_serve",
+        artifacts={},
+        serve_args=["--mode", "c1ext"],
+        repo=ROOT,
+        live_tree=True,
+    )
+    with pytest.raises(RuntimeError, match="inconsistent has_c1_extlib across shards"):
+        submit.run(
+            input_root=inp,
+            bundle=b_c1ext,
+            test_path=test_p,
+            sample_csv=sample_p,
+            out_csv=tmp_path / "out_c1ext.csv",
+            work_dir=tmp_path / "work_c1ext",
+            full_rerun=True,
+            gpus=0,
+            shards=2,
+        )
+
+    b_ok = inp / "rel_ok"
+    stage_release(
+        out_dir=b_ok,
+        name="ok-mk",
+        entrypoint="fake_dup_serve",
+        artifacts={},
+        serve_args=["--mode", "ok"],
+        repo=ROOT,
+        live_tree=True,
+    )
+    rep_ok = submit.run(
+        input_root=inp,
+        bundle=b_ok,
+        test_path=test_p,
+        sample_csv=sample_p,
+        out_csv=tmp_path / "out_ok.csv",
+        work_dir=tmp_path / "work_ok",
+        full_rerun=True,
+        gpus=0,
+        shards=1,
+    )
+    assert rep_ok["duplicate_metric_keys"] == 0

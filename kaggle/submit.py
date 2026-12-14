@@ -426,6 +426,137 @@ def _read_pred_csv(path: Path) -> dict[str, str]:
     return out
 
 
+_NONMETAL_Z = frozenset({1, 2, 5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 32, 33, 34, 35, 36, 51, 52, 53, 54, 85, 86})
+
+
+def _make_rd_skel():
+    try:
+        from rdkit import Chem, RDLogger
+        from rdkit.Chem import rdMolHash
+    except Exception:
+        return None
+    RDLogger.DisableLog("rdApp.*")
+
+    def _rd_skel(smi: str) -> str | int:
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None:
+            return 0
+        Chem.RemoveStereochemistry(mol)
+        metal_bonds = [
+            (b.GetBeginAtomIdx(), b.GetEndAtomIdx())
+            for b in mol.GetBonds()
+            if b.GetBeginAtom().GetAtomicNum() not in _NONMETAL_Z or b.GetEndAtom().GetAtomicNum() not in _NONMETAL_Z
+        ]
+        if metal_bonds:
+            rw = Chem.RWMol(mol)
+            for i, j in metal_bonds:
+                rw.RemoveBond(i, j)
+            mol = rw.GetMol()
+        if any(a.GetIsotope() for a in mol.GetAtoms()):
+            rw = Chem.RWMol(mol)
+            for a in rw.GetAtoms():
+                a.SetIsotope(0)
+            mol = Chem.RemoveHs(rw.GetMol(), sanitize=False)
+        return rdMolHash.MolHash(mol, rdMolHash.HashFunction.ElementGraph)
+
+    return _rd_skel
+
+
+def _load_metric_key_fns(src_dir: Path | None = None):
+    added_path: str | None = None
+    try:
+        try:
+            from casmi.core.chem import metric_key as mk_fn
+        except Exception:
+            if src_dir is not None and str(src_dir) not in sys.path:
+                added_path = str(src_dir)
+                sys.path.insert(0, added_path)
+                from casmi.core.chem import metric_key as mk_fn
+            else:
+                raise
+        try:
+            from casmi.core.structure.skeleton import skeleton_digest as skel_fn
+        except Exception:
+            skel_fn = _make_rd_skel()
+        return mk_fn, skel_fn
+    except Exception:
+        try:
+            from rdkit import Chem, RDLogger
+            from rdkit.Chem.MolStandardize import rdMolStandardize
+
+            RDLogger.DisableLog("rdApp.*")
+            taut = rdMolStandardize.TautomerEnumerator()
+
+            def _rd_mk(smi: str) -> str | None:
+                mol = Chem.MolFromSmiles(smi)
+                if mol is None:
+                    return None
+                Chem.RemoveStereochemistry(mol)
+                try:
+                    return Chem.MolToInchiKey(taut.Canonicalize(mol))[:14] or None
+                except (ValueError, RuntimeError):
+                    return None
+
+            return _rd_mk, _make_rd_skel()
+        except Exception:
+            return None
+    finally:
+        if added_path is not None:
+            with contextlib.suppress(ValueError):
+                sys.path.remove(added_path)
+
+
+def _check_duplicate_metric_keys(rows: list[tuple[str, str]], src_dir: Path | None = None) -> int | None:
+    fns = _load_metric_key_fns(src_dir)
+    if fns is None:
+        return None
+    mk_fn, skel_fn = fns
+    skel_cache: dict[str, object] = {}
+    mk_cache: dict[str, str | None] = {}
+    dup_count = 0
+    first_dup: tuple[str, str, str] | None = None
+    for mid, smi_str in rows:
+        parts = smi_str.split(";")
+        if len(parts) <= 1:
+            continue
+        if skel_fn is not None:
+            buckets: dict[object, list[str]] = {}
+            for s in parts:
+                if s not in skel_cache:
+                    try:
+                        sk = skel_fn(s)
+                    except Exception:
+                        sk = 0
+                    skel_cache[s] = sk if sk else 0
+                buckets.setdefault(skel_cache[s], []).append(s)
+            candidates = [b for b in buckets.values() if len(b) > 1]
+        else:
+            candidates = [parts]
+        if not candidates:
+            continue
+        seen_keys: set[str] = set()
+        for grp in candidates:
+            for s in grp:
+                if s not in mk_cache:
+                    raw_mk = mk_fn(s)
+                    mk_cache[s] = raw_mk.decode("utf-8") if isinstance(raw_mk, bytes) else raw_mk
+                mk = mk_cache[s]
+                if not mk:
+                    continue
+                if mk in seen_keys:
+                    dup_count += 1
+                    if first_dup is None:
+                        first_dup = (mid, s, mk)
+                else:
+                    seen_keys.add(mk)
+    if dup_count > 0 and first_dup is not None:
+        raise RuntimeError(
+            f"duplicate canonical metric_key(s) in submission: {dup_count} "
+            f"(first: {first_dup[0]} {first_dup[1]!r} -> {first_dup[2]})"
+        )
+    return dup_count
+
+
 def _atomic_write_csv(path: Path, rows: list[tuple[str, str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -720,11 +851,13 @@ def run(
         if missing_smoke:
             raise RuntimeError(f"commit smoke missing predictions for {missing_smoke}")
         rows = [(mid, preds.get(mid, fallback_smiles)) for mid in sample_ids]
+        dup_metric_keys = _check_duplicate_metric_keys(rows, src_dir=src_dir)
         _atomic_write_csv(out_csv, rows)
         total_elapsed_s = time.monotonic() - t_run0
         return {
             "mode": "commit_smoke",
             "smoke_queries": len(smoke_ids),
+            "duplicate_metric_keys": dup_metric_keys,
             "setup_s": round(setup_s, 3),
             "smoke_elapsed_s": round(smoke_elapsed_s, 3),
             "smoke_peak_rss_mb": round(max(smoke_os_rss_mb, _rep_rss_mb(rep.get("rss_mb"))), 1),
@@ -821,7 +954,7 @@ def run(
         shard_deg = int(rep.get("deadline_degraded_queries", rep.get("degraded_queries", 0)))
         total_fallbacks += shard_fb
         total_degraded += shard_deg
-        for flag in ("has_isophys", "has_c1_gate", "has_analog", "has_analog_extlib", "has_c3"):
+        for flag in ("has_isophys", "has_c1_gate", "has_c1_extlib", "has_analog", "has_analog_extlib", "has_c3"):
             if flag in rep:
                 consistency.setdefault(flag, set()).add(bool(rep[flag]))
         if "amp_dtype" in rep and rep["amp_dtype"] is not None:
@@ -877,7 +1010,9 @@ def run(
     if missing:
         raise RuntimeError(f"missing predictions for {len(missing)} sample_submission IDs (first: {missing[0]})")
 
-    _atomic_write_csv(out_csv, [(mid, merged[mid]) for mid in sample_ids])
+    out_rows = [(mid, merged[mid]) for mid in sample_ids]
+    dup_metric_keys = _check_duplicate_metric_keys(out_rows, src_dir=src_dir)
+    _atomic_write_csv(out_csv, out_rows)
     max_shard_s = max(shard_elapsed.values(), default=0.0)
     total_elapsed_s = time.monotonic() - t_run0
     return {
@@ -890,6 +1025,7 @@ def run(
         "total_fallbacks": total_fallbacks,
         "fallback_rate": rate,
         "degraded_queries": total_degraded,
+        "duplicate_metric_keys": dup_metric_keys,
         "setup_s": round(setup_s, 3),
         "max_shard_elapsed_s": round(max_shard_s, 3),
         "elapsed_s": round(total_elapsed_s, 3),
