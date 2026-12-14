@@ -968,3 +968,23 @@ def test_isophys_v4_full_forward_backward_slate_permutation_and_abstain():
         r_dedup = model.bilateral(pk_dedup)
         r_nod = model.bilateral(pk_nod)
         assert torch.allclose(r_dedup, r_nod, atol=1e-5, rtol=1e-5)
+
+        sd_nn = SlateDiffHead(d=16, tau=2.0, bound=3.0, nonneg_gate=True).eval()
+        torch.nn.init.normal_(sd_nn.out_head[-1].weight, std=5.0)
+        torch.nn.init.constant_(sd_nn.out_head[-1].bias, -20.0)
+        h_mix = h.clone()
+        h_mix[:, 2, :] = False
+        o_nn = sd_nn(u, h_mix, an, pw, pv, ip, ll, torch.ones((1, 3), dtype=torch.bool))
+        assert float(o_nn[0, 2]) == 0.0
+        assert float(o_nn[0, 0]) >= 0.0 and float(o_nn[0, 0]) <= 3.0 + 1e-5
+        assert float(o_nn[0, 1]) >= 0.0 and float(o_nn[0, 1]) <= 3.0 + 1e-5
+
+        cfg_nn = _tiny_cfg(bilat_bound=3.0, bilat_nonneg_gate=True, bilat_cut_feats=True, bilat_rel_ppm=True, bilat_analog=True, bilat_m_tmpl=4, bilat_v3_pair_bias=True, bilat_scan_veto=True)
+        bh_nn = BilateralBagHead(cfg_nn).eval()
+        torch.nn.init.constant_(bh_nn.head[-1].bias, -20.0)
+        pk_nn = dict(pk_dedup)
+        pk_nn["w_matched_frag"] = torch.tensor([0.8, 0.5, 0.0])
+        out_nn, raw_nn = bh_nn(pk_nn, return_raw=True)
+        assert float(out_nn[2]) == 0.0
+        assert float(out_nn[0]) >= 0.0 and float(out_nn[0]) <= 3.0 + 1e-5
+        assert float(raw_nn[0]) < 0.0

@@ -711,7 +711,12 @@ def _build_phase2_stitched_steps(
         loss_mle = -(ll_gen_mat[:, 0] * truth_ok).sum() / truth_ok.sum().clamp(min=1.0)
         loss_list_gen = listwise_loss(ll_gen_mat, cand_valid, label_smoothing=cfg.list_label_smoothing)
         loss_list_joint = listwise_loss(score_mat, cand_valid, label_smoothing=cfg.list_label_smoothing)
-        loss_bilat_l2 = ((r_bilat_mat + r_slate_mat).square() * cand_valid.float()).sum() / cand_valid.float().sum().clamp(min=1.0)
+        r_bilat_l2 = out["r_bilat_raw"].view(max_bags, K) if cfg.model.bilat_nonneg_gate else r_bilat_mat
+        if cfg.model.slate_nonneg_gate and cfg.model.slate_diff_bound > 0.0 and model.slate_diff is not None:
+            r_slate_l2 = r_slate_mat - 0.5 * model.slate_diff.slate_scale.float().abs() * float(cfg.model.slate_diff_bound)
+        else:
+            r_slate_l2 = r_slate_mat
+        loss_bilat_l2 = ((r_bilat_l2.square() + r_slate_l2.square()) * cand_valid.float()).sum() / cand_valid.float().sum().clamp(min=1.0)
         if do_peak_contrast:
             loss_pk_con = peak_contrast_loss(
                 out["obs_q_lp_raw"],
@@ -1265,10 +1270,13 @@ def main() -> None:
     p.add_argument("--bilat-analog", action="store_true")
     p.add_argument("--bilat-m-tmpl", type=int, default=8)
     p.add_argument("--bilat-bound", type=float, default=0.0)
+    p.add_argument("--bilat-nonneg-gate", action="store_true")
     p.add_argument("--bilat-trunk-grad-scale", type=float, default=0.1)
     p.add_argument("--slate-diff", action="store_true")
     p.add_argument("--slate-diff-d", type=int, default=64)
     p.add_argument("--slate-diff-tau", type=float, default=2.0)
+    p.add_argument("--slate-diff-bound", type=float, default=0.0)
+    p.add_argument("--slate-nonneg-gate", action="store_true")
     p.add_argument("--no-checkpoint-energies", action="store_true")
     p.add_argument("--no-bilat-checkpoint", action="store_true")
     p.add_argument("--swap-every-steps", type=int, default=1)
@@ -1321,10 +1329,13 @@ def main() -> None:
         bilat_analog=args.bilat_analog,
         bilat_m_tmpl=args.bilat_m_tmpl,
         bilat_bound=args.bilat_bound,
+        bilat_nonneg_gate=args.bilat_nonneg_gate,
         bilat_trunk_grad_scale=args.bilat_trunk_grad_scale,
         slate_diff_enabled=args.slate_diff,
         slate_diff_d=args.slate_diff_d,
         slate_diff_tau=args.slate_diff_tau,
+        slate_diff_bound=args.slate_diff_bound,
+        slate_nonneg_gate=args.slate_nonneg_gate,
         checkpoint_energies=not args.no_checkpoint_energies,
         bilat_checkpoint=not args.no_bilat_checkpoint,
     )

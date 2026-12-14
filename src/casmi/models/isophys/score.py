@@ -12,6 +12,7 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi.core.chem import metric_keys
 from casmi.core.device import amp_dtype as device_amp_dtype
 from casmi.core.metric import expected_rr
 from casmi.core.molstore import Heavy3CutMolStore, MolRecord, MolStore, mol_cache, process_smiles_3cut_deduped
@@ -22,6 +23,7 @@ from casmi.models.e2s.isomers import IsomerStore
 from casmi.models.forward.data import BatchOverflow
 from casmi.models.isophys.analog import (
     AnalogIndex,
+    hash_ik14_bytes,
     retrieve_analogs_for_smiles,
     select_dual_polarity_analogs,
     smiles_to_fp_u64,
@@ -159,8 +161,9 @@ def _prepare_eval_analog_lookup(
     fps, bits = smiles_to_fp_u64(uniq)
     p_idx, p_sim = retrieve_analogs_for_smiles(analog_index, uniq, 1, k=16, device=device, cand_fps=(fps, bits))
     n_idx, n_sim = retrieve_analogs_for_smiles(analog_index, uniq, -1, k=16, device=device, cand_fps=(fps, bits))
+    mks = metric_keys(uniq)
     lookup = {
-        s: (p_idx[i], p_sim[i], n_idx[i], n_sim[i])
+        s: (p_idx[i], p_sim[i], n_idx[i], n_sim[i], int(hash_ik14_bytes(mks[i].encode("ascii"))) if mks[i] else 0)
         for i, s in enumerate(uniq)
     }
     return lookup, analog_index.to_gpu_tables(device)
@@ -238,7 +241,9 @@ def _score_prepared_bags(
             if sd is not None and nbr is not None:
                 has_pos = bool((sd["charge"] > 0).any())
                 has_neg = bool((sd["charge"] < 0).any())
-                p_i, p_s, n_i, n_s = nbr
+                p_i, p_s, n_i, n_s = nbr[0], nbr[1], nbr[2], nbr[3]
+                cand_ikh = int(nbr[4]) if len(nbr) >= 5 else 0
+                excl_iks = {cand_ikh} if cand_ikh != 0 else None
                 r_ref, r_tan, r_ulo, r_uhi, r_nun = select_dual_polarity_analogs(
                     analog_index,
                     p_i,
@@ -249,6 +254,7 @@ def _score_prepared_bags(
                     has_pos,
                     has_neg,
                     m_tmpl=m_tmpl,
+                    excl_ik14_hashes=excl_iks,
                     max_tan=0.995,
                 )
                 t_ref[j] = r_ref
@@ -363,7 +369,8 @@ def _score_prepared_bags(
             wf = (w_tta * wf_s).sum(dim=0).cpu().numpy()
             ex_b = (w_tta * ex_s).sum(dim=0).cpu().numpy()
             sc = lg + rb
-            best_out = outs[len(outs) // 2]
+            zero_idx = tta_pairs.index((0.0, 0.0)) if (0.0, 0.0) in tta_pairs else (len(outs) // 2)
+            best_out = outs[zero_idx]
 
         if use_slate and "obs_u_cp" in best_out:
             u_np = best_out["obs_u_cp"].float().cpu().numpy()

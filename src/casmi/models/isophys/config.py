@@ -103,10 +103,13 @@ class IsoPhysConfig:
     bilat_x0_resid: bool = False
     bilat_analog: bool = False
     bilat_m_tmpl: int = 8
+    bilat_nonneg_gate: bool = False
     bilat_checkpoint: bool = True
     slate_diff_enabled: bool = False
     slate_diff_d: int = 64
     slate_diff_tau: float = 2.0
+    slate_diff_bound: float = 0.0
+    slate_nonneg_gate: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.adducts, list):
