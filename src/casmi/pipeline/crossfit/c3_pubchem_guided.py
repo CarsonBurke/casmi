@@ -18,7 +18,7 @@ from casmi.pipeline.crossfit import ROOT, analog_bridge, analog_edits
 
 DEFAULT_ISOMERS_DIR = ROOT / "data/e2s/isomers"
 DEFAULT_ONLINE_LARGE_GROUP_LIMIT = 3_000
-DEFAULT_FADVISE_EVERY = 32
+DEFAULT_FADVISE_EVERY = 512
 NONZERO_EDITS: tuple[analog_edits.Edit, ...] = analog_bridge.NONZERO_EDITS
 EDIT_DELTA_VECS: np.ndarray = np.vstack(
     [np.asarray(formula_vector(analog_edits.edit_delta_counts(e)), dtype=np.int16)[None, :] for e in NONZERO_EDITS]
@@ -417,7 +417,7 @@ class PubChemFormulaIndex:
 
     def release_page_cache(self) -> int:
         n_ok = 0
-        for arr in (self.fp, self.smiles_heap, self.smiles_off, self.ik14, self.flags, self.np_likeness, self._prior_base):
+        for arr in (self.fp, self.smiles_heap, self.smiles_off, self.ik14, self.np_likeness, self._prior_base):
             if arr is not None and advise_dontneed(arr):
                 n_ok += 1
         self._fadvise_count += 1

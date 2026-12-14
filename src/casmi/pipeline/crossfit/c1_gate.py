@@ -18,7 +18,7 @@ from scipy.optimize import minimize
 
 from casmi.core.chem import ELECTRON, PROTON, metric_key, normalize_adduct_alias, parse_adduct
 from casmi.core.data.domains import instrument_domain
-from casmi.pipeline.crossfit import entropy
+from casmi.pipeline.crossfit import ROOT, entropy
 
 MONO = {
     "C": 12.0, "H": 1.00782503207, "D": 2.01410177812, "N": 14.0030740048, "O": 15.99491461956,
@@ -215,6 +215,29 @@ def _read_parquet_rows(
         base += n
 
 
+def _load_structures_canon_map(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    schema = set(pq.read_schema(path).names)
+    if "key" not in schema:
+        return {}
+    cols = ["key", "train_ik14s"] if "train_ik14s" in schema else ["key"]
+    df = pl.read_parquet(path, columns=cols)
+    out: dict[str, str] = {}
+    keys_l = df["key"].cast(pl.String).fill_null("").to_list()
+    tiks_l = df["train_ik14s"].to_list() if "train_ik14s" in df.columns else [None] * df.height
+    for sk, tiks in zip(keys_l, tiks_l, strict=True):
+        if not sk:
+            continue
+        sk_i = sys.intern(sk)
+        out[sk_i] = sk_i
+        if tiks:
+            for x in tiks:
+                if x:
+                    out[sys.intern(str(x))] = sk_i
+    return out
+
+
 class LibraryIndex:
     def __init__(
         self,
@@ -222,6 +245,7 @@ class LibraryIndex:
         *,
         ext_lib_dir: Path | None = None,
         extra_ms2_parquets: Sequence[Path] | None = None,
+        own_map: Mapping[str, str] | None = None,
     ) -> None:
         self.train_path = Path(train_path)
         cols = ["inchikey14", "normalized_smiles", "molecular_formula", "precursor_mz", "ionization_mode", "adduct"]
@@ -235,11 +259,19 @@ class LibraryIndex:
         self.ext_parquet_rows = np.zeros(0, dtype=np.int64)
         self._extra_sources: list[tuple[int, int, Path, np.ndarray, str, str]] = []
         self.alt_ik14s: dict[int, tuple[str, ...]] = {}
+        self.ik14_to_canon: dict[str, str] = {}
+        if own_map:
+            for rk, ck in own_map.items():
+                if rk and ck:
+                    ck_i = sys.intern(str(ck))
+                    self.ik14_to_canon[sys.intern(str(rk))] = ck_i
+                    self.ik14_to_canon.setdefault(ck_i, ck_i)
 
         tr_mass = np.array([f_mass.get(f, np.nan) for f in meta["molecular_formula"].to_list()], dtype=np.float64)
         tr_prec = meta["precursor_mz"].fill_null(np.nan).to_numpy().astype(np.float64)
         tr_ik14 = [sys.intern(s) for s in meta["inchikey14"].fill_null("").to_list()]
         tr_key = [""] * self.n_train
+        tr_has_canon = np.zeros(self.n_train, dtype=np.bool_)
         tr_smiles = [sys.intern(s) for s in meta["normalized_smiles"].fill_null("").to_list()]
         tr_adducts = [sys.intern(s) for s in meta["adduct"].fill_null("").to_list()]
         tr_modes = meta["ionization_mode"].fill_null("").to_list()
@@ -273,9 +305,20 @@ class LibraryIndex:
             sp_df = pl.scan_parquet(sp_path).select(sp_cols).with_row_index("_ext_row")
             if "high_res" in sp_schema:
                 sp_df = sp_df.filter(pl.col("high_res").fill_null(False))
-            st_df = pl.scan_parquet(st_path).select(st_cols)
+            st_df = pl.scan_parquet(st_path).select(st_cols).collect()
+            st_keys_all = st_df["key"].cast(pl.String).fill_null("").to_list()
+            st_tiks_all = st_df["train_ik14s"].to_list() if "train_ik14s" in st_df.columns else [None] * st_df.height
+            for sk, tiks in zip(st_keys_all, st_tiks_all, strict=True):
+                if not sk:
+                    continue
+                sk_i = sys.intern(sk)
+                self.ik14_to_canon[sk_i] = sk_i
+                if tiks:
+                    for x in tiks:
+                        if x:
+                            self.ik14_to_canon[sys.intern(str(x))] = sk_i
             joined = (
-                sp_df.join(st_df, on="mol_id", how="inner")
+                sp_df.join(st_df.lazy(), on="mol_id", how="inner")
                 .filter(
                     pl.col("smiles").is_not_null()
                     & (pl.col("smiles").cast(pl.String).str.len_chars() > 0)
@@ -332,10 +375,30 @@ class LibraryIndex:
                     tr_prec = np.concatenate([tr_prec, ext_prec])
                     tr_ik14.extend(ext_keys)
                     tr_key.extend(ext_keys)
+                    tr_has_canon = np.concatenate([tr_has_canon, np.ones(self.n_ext, dtype=np.bool_)])
                     tr_smiles.extend(ext_smis)
                     tr_adducts.extend(ext_adds)
                     tr_pol = np.concatenate([tr_pol, ext_pol])
                     tr_dimer = np.concatenate([tr_dimer, ext_dimer])
+        elif not self.ik14_to_canon:
+            default_train = ROOT / "data/raw/competition/train.parquet"
+            default_struct = ROOT / "data/corpus/structures.parquet"
+            if default_struct.is_file() and default_train.is_file():
+                try:
+                    if self.train_path.resolve() == default_train.resolve():
+                        self.ik14_to_canon = _load_structures_canon_map(default_struct)
+                except OSError:
+                    pass
+
+        if self.ik14_to_canon:
+            ik_to_c = self.ik14_to_canon
+            for i in range(self.n_train):
+                ik = tr_ik14[i]
+                if ik:
+                    ck = ik_to_c.get(ik)
+                    if ck:
+                        tr_key[i] = ck
+                        tr_has_canon[i] = True
 
         smi_mass_cache: dict[str, float] = {}
         for extra_p in extra_ms2_parquets or ():
@@ -438,6 +501,7 @@ class LibraryIndex:
             src_rows = ex_df["_src_row"].to_numpy().astype(np.int64)
             self._extra_sources.append((start_idx, end_idx, p, src_rows, mz_col, int_col))
             self.n_extra += ex_df.height
+            ex_is_canon = key_col in ("metric_key", "key")
             ex_keys = [sys.intern(s) for s in ex_df[key_col].cast(pl.String).to_list()]
             ex_dimer = np.array([is_dimer_adduct(a) for a in ex_adds], dtype=np.bool_)
             ex_ik = ex_df["inchikey14"].cast(pl.String).fill_null("").to_list() if "inchikey14" in ex_df.columns else [""] * ex_df.height
@@ -445,22 +509,31 @@ class LibraryIndex:
             ex_train_iks = ex_df["train_ik14s"].to_list() if "train_ik14s" in ex_df.columns else [None] * ex_df.height
             for j in range(ex_df.height):
                 ek = ex_keys[j]
+                if ex_is_canon and ek:
+                    self.ik14_to_canon.setdefault(ek, ek)
                 alts: list[str] = []
                 for cand_a in (ex_ik[j], ex_raw_ik[j]):
                     if cand_a and cand_a != ek and cand_a not in alts:
-                        alts.append(sys.intern(cand_a))
+                        ca_i = sys.intern(cand_a)
+                        alts.append(ca_i)
+                        if ex_is_canon and ek:
+                            self.ik14_to_canon.setdefault(ca_i, ek)
                 t_iks = ex_train_iks[j]
                 if t_iks:
                     for x in t_iks:
                         sx = str(x)
                         if sx and sx != ek and sx not in alts:
-                            alts.append(sys.intern(sx))
+                            sx_i = sys.intern(sx)
+                            alts.append(sx_i)
+                            if ex_is_canon and ek:
+                                self.ik14_to_canon.setdefault(sx_i, ek)
                 if alts:
                     self.alt_ik14s[start_idx + j] = tuple(alts)
             tr_mass = np.concatenate([tr_mass, ex_mass])
             tr_prec = np.concatenate([tr_prec, ex_prec])
             tr_ik14.extend(ex_keys)
             tr_key.extend(ex_keys)
+            tr_has_canon = np.concatenate([tr_has_canon, np.full(ex_df.height, ex_is_canon, dtype=np.bool_)])
             tr_smiles.extend(ex_smis_all)
             tr_adducts.extend(ex_adds)
             tr_pol = np.concatenate([tr_pol, ex_pol])
@@ -477,6 +550,7 @@ class LibraryIndex:
         self.precursor = tr_prec
         self.ik14 = tr_ik14
         self.key = tr_key
+        self.has_canon_key = tr_has_canon
         self.smiles = tr_smiles
         self.adduct = tr_adducts
         self.pol = tr_pol
@@ -484,6 +558,22 @@ class LibraryIndex:
         known = np.flatnonzero(np.isfinite(self.mass))
         self.order = known[np.argsort(self.mass[known], kind="stable")]
         self.mass_sorted = self.mass[self.order]
+        rows_by_key: dict[str, list[int]] = {}
+        rows_by_ik14: dict[str, list[int]] = {}
+        for i in range(self.n):
+            ik = self.ik14[i]
+            if ik:
+                rows_by_ik14.setdefault(ik, []).append(i)
+            k = self.key[i]
+            if k:
+                rows_by_key.setdefault(k, []).append(i)
+        for r, alts in self.alt_ik14s.items():
+            for a in alts:
+                if a:
+                    rows_by_ik14.setdefault(a, []).append(r)
+        self._rows_by_key = rows_by_key
+        self._rows_by_ik14 = rows_by_ik14
+        self._smi_mk_cache: dict[str, str | None] = {}
 
     def row_matches_keys(self, r: int, keys: set[str]) -> bool:
         ik = self.ik14[r]
@@ -498,16 +588,16 @@ class LibraryIndex:
     def indices_for_keys(self, keys: set[str]) -> np.ndarray:
         if not keys:
             return np.zeros(0, dtype=np.int64)
-        hits = [
-            i
-            for i in range(self.n)
-            if (self.ik14[i] and self.ik14[i] in keys)
-            or (self.key[i] and self.key[i] in keys)
-        ]
-        if self.alt_ik14s:
-            for r, alts in self.alt_ik14s.items():
-                if any(a in keys for a in alts):
-                    hits.append(r)
+        hits: list[int] = []
+        rbk = self._rows_by_key
+        rbi = self._rows_by_ik14
+        for k in keys:
+            r1 = rbi.get(k)
+            if r1:
+                hits.extend(r1)
+            r2 = rbk.get(k)
+            if r2:
+                hits.extend(r2)
         if not hits:
             return np.zeros(0, dtype=np.int64)
         return np.unique(np.asarray(hits, dtype=np.int64))
@@ -759,6 +849,20 @@ def search_library(
     eff_tol = (TOL_V2 if rank_mode == "v2" else entropy.TOL) if tol is None else float(tol)
     eff_tol_ppm = (TOL_PPM_V2 if rank_mode == "v2" else 0.0) if tol_ppm is None else float(tol_ppm)
 
+    eff_removed_keys = removed_keys
+    if removed_keys and lib.ik14_to_canon:
+        extra_rk = {lib.ik14_to_canon[k] for k in removed_keys if k in lib.ik14_to_canon}
+        if extra_rk - removed_keys:
+            eff_removed_keys = removed_keys | extra_rk
+
+    eff_per_mol = per_mol_removed_keys
+    if per_mol_removed_keys and lib.ik14_to_canon:
+        ik_c = lib.ik14_to_canon
+        eff_per_mol = {
+            m: (ks | {ik_c[k] for k in ks if k in ik_c})
+            for m, ks in per_mol_removed_keys.items()
+        }
+
     ok: np.ndarray | None = None
     rem_parts: list[np.ndarray] = []
     if removed_rows is not None and len(removed_rows):
@@ -766,8 +870,8 @@ def search_library(
         arr = arr[(arr >= 0) & (arr < lib.n_train)]
         if len(arr):
             rem_parts.append(arr)
-    if removed_keys:
-        key_idx = lib.indices_for_keys(removed_keys)
+    if eff_removed_keys:
+        key_idx = lib.indices_for_keys(eff_removed_keys)
         if len(key_idx):
             rem_parts.append(key_idx)
     if rem_parts:
@@ -841,7 +945,7 @@ def search_library(
     peaks = peaks_cache if peaks_cache is not None else {}
     lib.load_peaks(need, peaks)
 
-    mk_cache: dict[str, str | None] = {}
+    mk_cache = lib._smi_mk_cache
 
     def _smi_mk(smi: str) -> str | None:
         if not smi:
@@ -852,18 +956,20 @@ def search_library(
         return mk_cache[smi]
 
     def _is_banned(ri: int, mid: str) -> bool:
-        mol_ban = per_mol_removed_keys.get(mid) if per_mol_removed_keys else None
-        if not removed_keys and not mol_ban:
+        mol_ban = eff_per_mol.get(mid) if eff_per_mol else None
+        if not eff_removed_keys and not mol_ban:
             return False
-        if removed_keys and lib.row_matches_keys(ri, removed_keys):
+        if eff_removed_keys and lib.row_matches_keys(ri, eff_removed_keys):
             return True
         if mol_ban and lib.row_matches_keys(ri, mol_ban):
             return True
+        if lib.has_canon_key[ri] and lib.key[ri]:
+            return False
         smi_r = lib.smiles[ri]
         if smi_r:
             mk_r = _smi_mk(smi_r)
             if mk_r:
-                if removed_keys and mk_r in removed_keys:
+                if eff_removed_keys and mk_r in eff_removed_keys:
                     return True
                 if mol_ban and mk_r in mol_ban:
                     return True
@@ -1033,9 +1139,13 @@ def search_library(
             if own_map is None:
                 dedup_v1: dict[str, tuple[str, tuple[float, int, int, int, int]]] = {}
                 for ik_key, rec in ranked[: max(top_k * 3, 64)]:
-                    smi = lib.smiles[rec[2]]
-                    mk = _smi_mk(smi) if smi else None
-                    key_s = mk or lib.key[rec[2]] or ik_key
+                    ri_v1 = rec[2]
+                    if lib.has_canon_key[ri_v1] and lib.key[ri_v1]:
+                        key_s = lib.key[ri_v1]
+                    else:
+                        smi = lib.smiles[ri_v1]
+                        mk = _smi_mk(smi) if smi else None
+                        key_s = mk or lib.key[ri_v1] or ik_key
                     if key_s not in dedup_v1:
                         dedup_v1[key_s] = (ik_key, rec)
                     if len(dedup_v1) >= top_k:
@@ -1149,9 +1259,12 @@ def search_library(
             dedup: dict[str, tuple[str, dict]] = {}
             for ik_key, rec in ranked[: max(top_k * 3, 64)]:
                 ri = rec["ri"]
-                smi = lib.smiles[ri]
-                mk = _smi_mk(smi) if smi else None
-                key_s = mk or lib.key[ri] or ik_key
+                if lib.has_canon_key[ri] and lib.key[ri]:
+                    key_s = lib.key[ri]
+                else:
+                    smi = lib.smiles[ri]
+                    mk = _smi_mk(smi) if smi else None
+                    key_s = mk or lib.key[ri] or ik_key
                 if key_s not in dedup:
                     dedup[key_s] = (lib.ik14[ri] or ik_key, rec)
                 if len(dedup) >= top_k:

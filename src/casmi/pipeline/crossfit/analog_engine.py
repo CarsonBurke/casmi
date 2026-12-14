@@ -1103,6 +1103,7 @@ class AnalogIndex:
         req_dev = torch.device(device)
         self.device = req_dev if (req_dev.type == "cuda" and torch.cuda.is_available()) else torch.device("cpu")
         self.offload_coo = bool(offload_coo) and self.device.type == "cuda"
+        self.use_own_map = bool(use_own_map)
         self.own_map = _load_own_map() if use_own_map else {}
         self.ext_smiles: dict[str, str] = {}
         self.ref_smiles: dict[str, str] = {}

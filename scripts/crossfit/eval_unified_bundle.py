@@ -363,6 +363,10 @@ def predict_batches(
         else:
             res = fn(df_b, assets, cfg, mask=mask_b, strict=strict)
         wall_s = time.perf_counter() - t0
+        print(
+            f"[eval_unified_bundle] batch {n_batches}/{len(batches)}: q={len(res.ranked_keys)} wall={wall_s:.1f}s",
+            flush=True,
+        )
         overlap = set(merged_keys.keys()) & set(res.ranked_keys.keys())
         if overlap:
             raise ValueError(f"duplicate molecule_id across batches: {sorted(overlap)[:5]}")

@@ -1200,7 +1200,7 @@ class OnlineC3Engine:
                 t_m2,
                 t_multi,
                 f_cons,
-                [_canon_metric_key(x[1]) for x in g_list],
+                [x[0] for x in g_list],
                 [
                     str(nb.get("ref_metric_key") or "") or _canon_metric_key(rs) or str(nb.get("ref_key") or "")
                     for nb, rs in zip(nbs, r_smis, strict=True)

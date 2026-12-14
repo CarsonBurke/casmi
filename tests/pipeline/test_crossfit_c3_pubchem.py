@@ -182,3 +182,44 @@ def test_branch_bound_matches_bruteforce() -> None:
         ord_k = np.argsort(-tot_k)
         np.testing.assert_allclose(tot_k[ord_k], tot_all[ord_all], atol=1e-5, rtol=1e-5)
         assert set(idx_k[ord_k].tolist()) == set(idx_all[ord_all].tolist())
+
+
+def test_fadvise_default_and_release_page_cache_skips_flags(tmp_path: Path, monkeypatch) -> None:
+    assert c3_pubchem_guided.DEFAULT_FADVISE_EVERY == 512
+
+    smis = ["c1ccccc1", "Cc1ccccc1"]
+    iks = [b"UHOVQNZJYSORNB", b"YXFVVABEGXRONW"]
+    vecs = [formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(Chem.MolFromSmiles(s)))) for s in smis]
+    g_form = np.vstack(vecs).astype(np.int16)
+    g_off = np.arange(len(smis) + 1, dtype=np.int64)
+    f_keys = formula_keys(g_form)
+    order = np.argsort(f_keys)
+    fp_u64 = np.vstack([_pack_smi(s) for s in smis]).astype(np.uint64)
+    heap_parts = [s.encode("ascii") for s in smis]
+    s_off = np.r_[0, np.cumsum([len(p) for p in heap_parts])].astype(np.int64)
+    s_heap = np.frombuffer(b"".join(heap_parts), dtype=np.uint8)
+
+    np.save(tmp_path / "group_formula.npy", g_form)
+    np.save(tmp_path / "group_off.npy", g_off)
+    np.save(tmp_path / "formula_key.npy", f_keys[order])
+    np.save(tmp_path / "formula_group.npy", order.astype(np.int32))
+    np.save(tmp_path / "fp.npy", fp_u64)
+    np.save(tmp_path / "smiles_heap.npy", s_heap)
+    np.save(tmp_path / "smiles_off.npy", s_off)
+    np.save(tmp_path / "ik14.npy", np.array(iks, dtype="|S14"))
+    np.save(tmp_path / "flags.npy", np.array([2, 1], dtype=np.uint8))
+    np.save(tmp_path / "np_likeness.npy", np.zeros(len(smis), dtype=np.float32))
+
+    idx = c3_pubchem_guided.PubChemFormulaIndex(tmp_path)
+    advised_ids: list[int] = []
+
+    def _spy_dontneed(arr: np.ndarray) -> bool:
+        advised_ids.append(id(arr))
+        return True
+
+    monkeypatch.setattr(c3_pubchem_guided, "advise_dontneed", _spy_dontneed)
+    n_ok = idx.release_page_cache()
+    assert n_ok == 5
+    assert id(idx.fp) in advised_ids
+    assert id(idx.smiles_heap) in advised_ids
+    assert id(idx.flags) not in advised_ids
