@@ -485,10 +485,10 @@ def expand_rgroup_exchange(
     seen_smi: set[str] = set()
     out: list[tuple[str, str, str]] = []
     for smi in seed_smiles:
-        if not smi or len(smi) > 130:
+        if not smi or len(smi) > 220:
             continue
         mol = Chem.MolFromSmiles(smi)
-        if mol is None or mol.GetNumHeavyAtoms() > 55:
+        if mol is None or mol.GetNumHeavyAtoms() > 85:
             continue
         bonds, _ = gen_cuts.sites(mol)
         raw_cuts = [c for b in bonds for c in gen_cuts.cut(mol, bonds=(b,))]
@@ -530,7 +530,7 @@ def expand_isomer_moves(
     seen_smi: set[str] = set()
     out: list[tuple[str, str]] = []
     for smi in seed_smiles:
-        if not smi or len(smi) > 120:
+        if not smi or len(smi) > 200:
             continue
         for e in MOVE_EDITS:
             outs = analog_edits.apply_extended_edit(smi, e)
@@ -673,7 +673,7 @@ def expand_retrosynthetic_couple(
     out: list[tuple[str, str, str]] = []
     t_vecs = [np.asarray(v, dtype=np.int16) for v in target_formula_vecs]
     for smi in seed_smiles:
-        if not smi or len(smi) > 150:
+        if not smi or len(smi) > 220:
             continue
         discs = gen_couple.hydrolyse(smi)
         if not discs:
@@ -759,10 +759,10 @@ def expand_direct_couple(
     out: list[tuple[str, str, str]] = []
     t_vecs = [np.asarray(v, dtype=np.int16) for v in target_formula_vecs]
     for smi in seed_smiles:
-        if not smi or len(smi) > 160:
+        if not smi or len(smi) > 220:
             continue
         mol = Chem.MolFromSmiles(smi)
-        if mol is None or mol.GetNumHeavyAtoms() > 64:
+        if mol is None or mol.GetNumHeavyAtoms() > 85:
             continue
         try:
             fs = np.asarray(formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol))), dtype=np.int16)

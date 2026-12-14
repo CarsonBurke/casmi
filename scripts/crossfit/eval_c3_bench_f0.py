@@ -31,13 +31,14 @@ from casmi.pipeline.crossfit import (
     analog_edits,
     analog_score,
     c3_guided,
+    c3_prior,
     c3_pseudo_ms3,
     c3_site_score,
     panel,
 )
 
 BAG_V41_CKPT = ROOT / "runs/inverse_base/v4_1-s2-f0/last.pt"
-ISO_CKPT = ROOT / "runs/isophys/f0_p2/last.pt"
+ISO_CKPT = ROOT / "runs/isophys/v3_f0_p2/last.pt" if (ROOT / "runs/isophys/v3_f0_p2/last.pt").is_file() else ROOT / "runs/isophys/f0_p2/last.pt"
 ISO_RAW_F0 = ROOT / "runs/isophys/f0_p2/panel_s2_v3_raw_top_f0.parquet"
 ISO_LUT_F0 = ROOT / "runs/isophys/f0_p2/panel_s2_v3_raw_top_f0_lut.parquet"
 C3_BENCH = panel.RUNS / "c3_bench_f0"
@@ -230,6 +231,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=panel.RUNS / "c3_bench_f0_eval")
     ap.add_argument("--bag-ckpt", type=Path, default=BAG_V41_CKPT)
+    ap.add_argument("--iso-ckpt", type=Path, default=ISO_CKPT)
     ap.add_argument("--max-gen", type=int, default=96)
     ap.add_argument("--min-per-group", type=int, default=14)
     ap.add_argument("--coco-top-k", type=int, default=48)
@@ -364,8 +366,8 @@ def main() -> None:
 
     vocab = c3_guided.load_or_build_rgroup_vocab(held_fold=0, workers=args.workers)
     bank = c3_guided.load_or_build_partner_bank(held_fold=0, workers=args.workers)
-    pms3_specs = c3_pseudo_ms3.clean_partner_specs(bank)
-    pms3_det_all = {m: c3_pseudo_ms3.detect_neutral_losses(q_scans.get(m, []), pms3_specs) for m in all_mids}
+    pms3_specs = c3_pseudo_ms3.clean_partner_specs(bank) + c3_pseudo_ms3.composite_partner_specs(bank)
+    pms3_det_all = {m: c3_pseudo_ms3.detect_neutral_losses(q_scans.get(m, []), pms3_specs, top_k=8) for m in all_mids}
 
     regimes = [
         ("c3a_absent_np_f0", "c3a_absent_np_f0", c3a_df["molecule_id"].to_list(), nb_noabs, c3a_excl),
@@ -480,8 +482,9 @@ def main() -> None:
     ref_spectra = c3_site_score.load_ref_spectra_by_key(spec_parent_keys)
     print(f"[c3-bench] loaded {len(ref_spectra):,} donor spectra for {len(spec_parent_keys):,} spec parent keys", flush=True)
 
-    iso_model = load_isophys_checkpoint(ISO_CKPT, device, use_ema=True)
+    iso_model = load_isophys_checkpoint(args.iso_ckpt, device, use_ema=True)
     resolver = SmilesRecordResolver(heavy_3cut=True, workers=8, use_cache=False)
+    print(f"[c3-bench] loaded IsoPhys from {args.iso_ckpt}", flush=True)
 
     summary = {}
     for rname, _pc_tag, mids, nbm, exm in regimes:
@@ -541,6 +544,7 @@ def main() -> None:
         kept_s: list[list[str]] = []
         kept_a: list[np.ndarray] = []
         kept_pms: list[np.ndarray] = []
+        kept_pr: list[np.ndarray] = []
         kept_site: list[np.ndarray] = []
         kept_r: list[list[str]] = []
         kept_nd: list[list[bool]] = []
@@ -585,6 +589,10 @@ def main() -> None:
             kept_s.append(ss)
             kept_a.append(np.asarray(aa, dtype=np.float32))
             kept_pms.append(np.asarray(pm_l, dtype=np.float32))
+            excl_m = exm.get(m, set())
+            q_np_est = c3_prior.estimate_query_np([s for k_c, s in raw_top_smis.get(m, []) if k_c not in excl_m])
+            pr_arr, _, _ = c3_prior.score_chemical_prior(ss, query_np_est=q_np_est)
+            kept_pr.append(pr_arr)
             kept_site.append(c3_site_score.score_bag_shift_sites(q_scans.get(m, []), ss, ps_l, pk_l, pdm_l, ref_spectra))
             kept_r.append(rr)
             kept_nd.append(nd)
@@ -622,30 +630,30 @@ def main() -> None:
             if hit_rt:
                 raw_routes[hit_rt] += 1
         r_kept = sum(truth_key[m] in ks for m, ks in zip(valid_mids, kept_k, strict=True))
-        for mname, wx, w_iso, w_an, w_pms, w_site in (
-            ("bag_only", 1.0, 0.0, 0.0, 0.0, 0.0),
-            ("bag_iso", 1.0, 4.0, 0.0, 0.0, 0.0),
-            ("bag_bal_iso", 0.3, 2.0, 0.0, 0.0, 0.0),
-            ("bag_bal_an24", 0.3, 2.0, 24.0, 0.0, 0.0),
-            ("bag_bal_an24_pms4", 0.3, 2.0, 24.0, 4.0, 0.0),
-            ("bag_bal_an24_pms8", 0.3, 2.0, 24.0, 8.0, 0.0),
-            ("bag_bal_an24_pms14", 0.3, 2.0, 24.0, 14.0, 0.0),
-            ("bag_bal_an24_pms8_site15", 0.3, 2.0, 24.0, 8.0, 1.5),
-            ("bag_iso_an24_pms8", 1.0, 4.0, 24.0, 8.0, 0.0),
+        for mname, ws1, wx, w_iso, w_an, w_pms, w_pr, w_site in (
+            ("bag_only", 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            ("bag_bal_an24_pms14", 1.0, 0.3, 2.0, 24.0, 14.0, 0.0, 0.0),
+            ("phys_lead", 0.25, 0.05, 4.0, 12.0, 14.0, 0.0, 0.0),
+            ("phys_lead_pr10", 0.25, 0.05, 4.0, 12.0, 14.0, 1.0, 0.0),
+            ("phys_lead_pr20", 0.25, 0.05, 4.0, 12.0, 14.0, 2.0, 0.0),
+            ("phys_mid_pr15", 0.40, 0.10, 4.0, 16.0, 14.0, 1.5, 0.0),
+            ("phys_mid_pr15_site15", 0.40, 0.10, 4.0, 16.0, 14.0, 1.5, 1.5),
+            ("iso_pure", 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0),
         ):
             rrs = []
             rrs_nd = []
             t1 = t5 = t1_nd = 0
             hit_routes: Counter[str] = Counter()
-            for m, ks, aa, pmv, st, rts, nds, s1v, xv, ir in zip(
-                valid_mids, kept_k, kept_a, kept_pms, kept_site, kept_r, kept_nd, bag_s1, bag_x, iso_res, strict=True
+            for m, ks, aa, pmv, prv, st, rts, nds, s1v, xv, ir in zip(
+                valid_mids, kept_k, kept_a, kept_pms, kept_pr, kept_site, kept_r, kept_nd, bag_s1, bag_x, iso_res, strict=True
             ):
                 sc = (
-                    s1v.astype(np.float64)
+                    ws1 * s1v.astype(np.float64)
                     + wx * xv.astype(np.float64)
                     + w_iso * ir["score"].astype(np.float64)
                     + w_an * aa.astype(np.float64)
                     + w_pms * pmv.astype(np.float64)
+                    + w_pr * prv.astype(np.float64)
                     + w_site * st.astype(np.float64)
                 )
                 ord_v = np.argsort(-sc)[:25]

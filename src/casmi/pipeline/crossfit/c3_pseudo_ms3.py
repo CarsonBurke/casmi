@@ -22,6 +22,36 @@ _PARTNER_TO_SEED_ROLES: dict[str, tuple[tuple[str, str], ...]] = {
     "amine": (("acid", "amide"),),
 }
 
+COMPOSITE_PARTNER_PAIRS: tuple[tuple[tuple[str, str], tuple[str, str]], ...] = (
+    (("glycosyl", "C5H10O5"), ("glycosyl", "C5H10O5")),
+    (("glycosyl", "C6H12O6"), ("glycosyl", "C6H12O6")),
+    (("glycosyl", "C6H12O6"), ("glycosyl", "C5H10O5")),
+    (("glycosyl", "C6H12O6"), ("glycosyl", "C6H12O5")),
+    (("glycosyl", "C6H12O6"), ("glycosyl", "C6H10O7")),
+    (("glycosyl", "C6H12O5"), ("glycosyl", "C6H12O5")),
+    (("glycosyl", "C6H12O6"), ("acid", "C2H4O2")),
+    (("glycosyl", "C5H10O5"), ("acid", "C2H4O2")),
+    (("glycosyl", "C6H12O6"), ("acid", "C9H8O3")),
+    (("glycosyl", "C6H12O6"), ("acid", "C3H4O4")),
+)
+
+
+def composite_partner_specs(
+    bank: dict[tuple[str, str], list[tuple[str, int, int]]],
+) -> list[tuple[str, str, np.ndarray, float]]:
+    out: list[tuple[str, str, np.ndarray, float]] = []
+    for (r1, f1), (r2, f2) in COMPOSITE_PARTNER_PAIRS:
+        if (r1, f1) not in bank or (r2, f2) not in bank:
+            continue
+        try:
+            v1 = np.asarray(formula_vector(parse_formula(f1)), dtype=np.int16)
+            v2 = np.asarray(formula_vector(parse_formula(f2)), dtype=np.int16)
+        except Exception:
+            continue
+        nl = float(((v1 + v2).astype(np.float64) * ELEMENT_MASSES).sum()) - 2.0 * M_H2O
+        out.append((f"comp:{r1}+{r2}", f"{f1}+{f2}", v1 + v2, nl))
+    return out
+
 
 def clean_partner_specs(
     bank: dict[tuple[str, str], list[tuple[str, int, int]]],
@@ -309,7 +339,44 @@ def couple_targeted_cores(
     seen_smi: set[str] = set()
     out: list[tuple[str, str, str, float]] = []
     for core_smi, p_role, p_form, p_sim in core_tuples:
-        if not core_smi or len(core_smi) > 160:
+        if not core_smi or len(core_smi) > 220:
+            continue
+        if p_role.startswith("comp:") and "+" in p_form:
+            r_pair = p_role[5:].split("+", 1)
+            f_pair = p_form.split("+", 1)
+            if len(r_pair) != 2 or len(f_pair) != 2:
+                continue
+            r1, r2 = r_pair
+            f1, f2 = f_pair
+            step1 = couple_targeted_cores(
+                [(core_smi, r1, f1, p_sim)],
+                bank,
+                max_out=6,
+                max_per_core=6,
+                max_partners=2,
+                max_sites=4,
+            )
+            emitted_c = 0
+            for mid_smi, _cs, _tg, _ps in step1:
+                step2 = couple_targeted_cores(
+                    [(mid_smi, r2, f2, p_sim)],
+                    bank,
+                    max_out=6,
+                    max_per_core=6,
+                    max_partners=2,
+                    max_sites=5,
+                )
+                for prod, _ms, _t2, _p2 in step2:
+                    if prod and prod not in seen_smi:
+                        seen_smi.add(prod)
+                        out.append((prod, core_smi, f"pms3:comp:{p_form}", float(p_sim)))
+                        emitted_c += 1
+                        if emitted_c >= max_per_core or len(out) >= max_out:
+                            break
+                if emitted_c >= max_per_core or len(out) >= max_out:
+                    break
+            if len(out) >= max_out:
+                break
             continue
         partners = bank.get((p_role, p_form), ())[:max_partners]
         if not partners:

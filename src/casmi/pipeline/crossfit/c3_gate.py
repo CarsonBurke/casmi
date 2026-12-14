@@ -58,10 +58,12 @@ class PostFusionSpliceParams:
     promote_tot_margin: float = 12.0
     promote_iso_margin: float = 3.5
     promote_cat_iso_max: float = 5.0
+    w_s1_rank: float = 1.0
     w_cross_rank: float = 0.30
     w_iso_rank: float = 2.0
     w_an_rank: float = 24.0
     w_pms3_rank: float = 12.0
+    w_prior_rank: float = 0.0
     interleave_cap: int = 8
 
 
@@ -79,6 +81,7 @@ def splice_c3_post_fusion(
     gen_an: np.ndarray,
     *,
     gen_pms3: np.ndarray | None = None,
+    gen_prior: np.ndarray | None = None,
     c1_prob: float = 0.0,
     max_rank: int = 25,
     params: PostFusionSpliceParams = DEFAULT_SPLICE_PARAMS,
@@ -90,8 +93,16 @@ def splice_c3_post_fusion(
     iso = np.asarray(gen_iso, dtype=np.float64)
     an = np.asarray(gen_an, dtype=np.float64)
     pm = np.zeros(len(s1), dtype=np.float64) if gen_pms3 is None else np.asarray(gen_pms3, dtype=np.float64)
-    gen_rank_sc = s1 + params.w_cross_rank * cr + params.w_iso_rank * iso + params.w_an_rank * an + params.w_pms3_rank * pm
-    gen_raw = s1 + cr + 4.0 * iso + params.w_an_rank * an + params.w_pms3_rank * pm
+    pr = np.zeros(len(s1), dtype=np.float64) if gen_prior is None else np.asarray(gen_prior, dtype=np.float64)
+    gen_rank_sc = (
+        params.w_s1_rank * s1
+        + params.w_cross_rank * cr
+        + params.w_iso_rank * iso
+        + params.w_an_rank * an
+        + params.w_pms3_rank * pm
+        + params.w_prior_rank * pr
+    )
+    gen_raw = s1 + cr + 4.0 * iso + params.w_an_rank * an + params.w_pms3_rank * pm + params.w_prior_rank * pr
     order = np.argsort(-gen_rank_sc)
     protected = set(cat_ranked[: params.protect_slots])
     can_promote = (float(c1_prob) < params.promote_c1_max) and (float(cat_top1_iso) <= params.promote_cat_iso_max)

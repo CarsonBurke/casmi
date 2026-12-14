@@ -25,6 +25,7 @@ from casmi.pipeline.crossfit import (
     c1_gate,
     c3_gate,
     c3_guided,
+    c3_prior,
     c3_pseudo_ms3,
     c3_site_score,
     panel,
@@ -322,6 +323,7 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--tag", required=True)
     ap.add_argument("--bag-ckpt", type=Path, default=BAG_CKPT)
+    ap.add_argument("--iso-ckpt", type=Path, default=ROOT / "runs/isophys/v3_f0_p2/last.pt" if (ROOT / "runs/isophys/v3_f0_p2/last.pt").is_file() else ISO_CKPT)
     ap.add_argument("--pubchem-parents", type=Path, default=None)
     ap.add_argument("--pubchem-scaffolds", type=Path, default=None)
     ap.add_argument("--pubchem-cores", type=Path, default=None)
@@ -466,8 +468,8 @@ def main() -> None:
 
     pms3_cores_by_mid: dict[str, list[tuple[str, str, str, float]]] = {}
     if bank:
-        pms3_specs = c3_pseudo_ms3.clean_partner_specs(bank)
-        pms3_det = {m: c3_pseudo_ms3.detect_neutral_losses(q_scans.get(m, []), pms3_specs) for m in f0_mids}
+        pms3_specs = c3_pseudo_ms3.clean_partner_specs(bank) + c3_pseudo_ms3.composite_partner_specs(bank)
+        pms3_det = {m: c3_pseudo_ms3.detect_neutral_losses(q_scans.get(m, []), pms3_specs, top_k=8) for m in f0_mids}
         pms3_raw = c3_pseudo_ms3.search_pseudo_ms3_cores(q_scans, pms3_det, {m: global_excl for m in f0_mids})
         for m, lst in pms3_raw.items():
             if lst:
@@ -743,9 +745,12 @@ def main() -> None:
                     top_gen_by_mid[mid][ck] = smi_j
                 a_sel = np.asarray(a_sel_list, dtype=np.float32)
                 p_sel = np.asarray(p_sel_list, dtype=np.float32)
+                rec_m = raw_by_mol.get(mid)
+                q_np_est = c3_prior.estimate_query_np(rec_m["top16_smis"] if rec_m is not None else [])
+                pr_sel, _, _ = c3_prior.score_chemical_prior(s_sel, query_np_est=q_np_est)
             else:
-                k_sel, s_sel, a_sel, p_sel = [], [], np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.float32)
-            kept_pool[(arm, mid)] = {"a4_an": cp["a4_an"], "gen_ks": k_sel, "gen_smis": s_sel, "gen_an": a_sel, "gen_pms": p_sel}
+                k_sel, s_sel, a_sel, p_sel, pr_sel = [], [], np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.float32)
+            kept_pool[(arm, mid)] = {"a4_an": cp["a4_an"], "gen_ks": k_sel, "gen_smis": s_sel, "gen_an": a_sel, "gen_pms": p_sel, "gen_pr": pr_sel}
 
     score_mids = [m for m in f0_mids if top_gen_by_mid[m] and m in mid_to_qi]
     sc_qis = np.array([mid_to_qi[m] for m in score_mids], dtype=np.int64)
@@ -781,8 +786,9 @@ def main() -> None:
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    iso_model = load_isophys_checkpoint(ISO_CKPT, device, use_ema=True)
+    iso_model = load_isophys_checkpoint(args.iso_ckpt, device, use_ema=True)
     resolver = SmilesRecordResolver(heavy_3cut=True, workers=args.iso_workers, use_cache=False)
+    print(f"[c3-guided] loaded IsoPhys from {args.iso_ckpt}", flush=True)
     t_iso = time.time()
     iso_res = score_raw_bags_candidates(
         iso_model, [q_scans.get(m, []) for m in score_mids], sc_s_lists, device, resolver=resolver, use_bilateral=True
@@ -798,11 +804,11 @@ def main() -> None:
     ):
         ms_s = ann_f0.filter(flt)["molecule_id"].to_list()
         standalone[sname] = {}
-        for mname, wx, w_iso, w_an, w_pm in (
-            ("bag_iso_only", 1.0, 4.0, 0.0, 0.0),
-            ("bag_iso_an24", 1.0, 4.0, 24.0, 0.0),
-            ("bag_bal_an24", 0.3, 2.0, 24.0, 0.0),
-            ("bag_bal_an24_pms8", 0.3, 2.0, 24.0, 8.0),
+        for mname, ws1, wx, w_iso, w_an, w_pm, w_pr in (
+            ("bag_bal_an24_pms14", 1.0, 0.3, 2.0, 24.0, 14.0, 0.0),
+            ("phys_lead", 0.25, 0.05, 4.0, 12.0, 14.0, 0.0),
+            ("phys_lead_pr15", 0.25, 0.05, 4.0, 12.0, 14.0, 1.5),
+            ("phys_mid_pr15", 0.40, 0.10, 4.0, 16.0, 14.0, 1.5),
         ):
             rrs, t1, t5, r_kept = [], 0, 0, 0
             for m in ms_s:
@@ -818,8 +824,13 @@ def main() -> None:
                 im = iso_map.get(m, {})
                 sc_v = np.array(
                     [
-                        s1m.get(k, -1e9) + wx * xm.get(k, 0.0) + w_iso * im.get(k, -1e9) + w_an * float(an_v) + w_pm * float(pm_v)
-                        for k, an_v, pm_v in zip(gks, kp["gen_an"], kp["gen_pms"], strict=True)
+                        ws1 * s1m.get(k, -1e9)
+                        + wx * xm.get(k, 0.0)
+                        + w_iso * im.get(k, -1e9)
+                        + w_an * float(an_v)
+                        + w_pm * float(pm_v)
+                        + w_pr * float(pr_v)
+                        for k, an_v, pm_v, pr_v in zip(gks, kp["gen_an"], kp["gen_pms"], kp["gen_pr"], strict=True)
                     ],
                     dtype=np.float64,
                 )
@@ -950,15 +961,15 @@ def main() -> None:
                 for k, s1v, xv, pv, iv, anv in zip(
                     rec["keys"], rec["s1"].tolist(), rec["cross"].tolist(), rec["prior"].tolist(), rec["iso"].tolist(), kp["a4_an"].tolist(), strict=True
                 ):
-                    score_rows.append({"arm": arm, "molecule_id": mid, "key": k, "is_gen": False, "s1": s1v, "cross": xv, "prior": pv, "iso": iv, "an": anv, "pms3": 0.0, "c1_prob": c1_p})
+                    score_rows.append({"arm": arm, "molecule_id": mid, "key": k, "is_gen": False, "s1": s1v, "cross": xv, "prior": pv, "iso": iv, "an": anv, "pms3": 0.0, "chem_prior": 0.0, "c1_prob": c1_p})
             s1m = bag_s1_map.get(mid, {})
             xm = bag_x_map.get(mid, {})
             im = iso_map.get(mid, {})
-            for k, anv, pmv in zip(kp["gen_ks"], kp["gen_an"].tolist(), kp["gen_pms"].tolist(), strict=True):
+            for k, anv, pmv, prv in zip(kp["gen_ks"], kp["gen_an"].tolist(), kp["gen_pms"].tolist(), kp["gen_pr"].tolist(), strict=True):
                 s1v = s1m.get(k, -1e9)
                 iv = im.get(k, -1e9)
                 if s1v > -1e6 and iv > -1e6:
-                    score_rows.append({"arm": arm, "molecule_id": mid, "key": k, "is_gen": True, "s1": s1v, "cross": xm.get(k, 0.0), "prior": 0.0, "iso": iv, "an": float(anv), "pms3": float(pmv), "c1_prob": c1_p})
+                    score_rows.append({"arm": arm, "molecule_id": mid, "key": k, "is_gen": True, "s1": s1v, "cross": xm.get(k, 0.0), "prior": 0.0, "iso": iv, "an": float(anv), "pms3": float(pmv), "chem_prior": float(prv), "c1_prob": c1_p})
     if score_rows:
         pl.DataFrame(score_rows).write_parquet(args.out_dir / f"c3g_{args.tag}_scores.parquet")
     print(f"done in {time.time() - t0:.1f}s", flush=True)

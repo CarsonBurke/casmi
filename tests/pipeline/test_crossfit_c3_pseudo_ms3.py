@@ -56,3 +56,16 @@ def test_detect_neutral_losses_and_couple_targeted_cores() -> None:
     tk = metric_key(truth)
     assert any(metric_key(p[0]) == tk for p in prods)
     assert all(p[2] == "pms3:acetal:C5H10O5" and abs(p[3] - 0.855) < 1e-5 for p in prods)
+
+
+def test_composite_pseudo_ms3_reaches_dipentoside() -> None:
+    baicalein = "O=c1cc(-c2ccccc2)oc2cc(O)c(O)c(O)c12"
+    pentose = "OC1COC(O)C(O)C1O"
+    truth = "O=c1cc(-c2ccccc2)oc2cc(OC3OCC(O)C(O)C3O)c(OC3OCC(O)C(O)C3O)c(O)c12"
+    p_site = gen_couple.role_sites(pentose, "glycosyl")[0]
+    bank = {("glycosyl", "C5H10O5"): [(pentose, p_site, 293)]}
+    cspecs = c3_pseudo_ms3.composite_partner_specs(bank)
+    assert any(r == "comp:glycosyl+glycosyl" and f == "C5H10O5+C5H10O5" for r, f, _, _ in cspecs)
+    prods = c3_pseudo_ms3.couple_targeted_cores([(baicalein, "comp:glycosyl+glycosyl", "C5H10O5+C5H10O5", 0.706)], bank, max_out=32, max_per_core=16)
+    tk = metric_key(truth)
+    assert any(metric_key(p[0]) == tk for p in prods)

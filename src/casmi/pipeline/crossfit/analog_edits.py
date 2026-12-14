@@ -32,6 +32,15 @@ EXTRA_GROUPS: tuple[gen_edits.Group, ...] = (
     gen_edits.Group("cyano", "C#N", frozenset({"C"}), "CN"),
     gen_edits.Group("hydroxymethyl", "CO", frozenset({"C"}), "CH2O"),
     gen_edits.Group("trifluoromethyl", "C(F)(F)F", frozenset({"C"}), "CF3"),
+    gen_edits.Group("phosphate", "P(=O)(O)O", frozenset({"O", "N"}), "HPO3"),
+    gen_edits.Group("phosphoethanolamine", "P(=O)(O)OCCN", frozenset({"O"}), "C2H6NO3P"),
+    gen_edits.Group("phosphocholine", "P(=O)([O-])OCC[N+](C)(C)C", frozenset({"O"}), "C5H12NO3P"),
+    gen_edits.Group("tiglyl", "C(=O)C(C)=CC", frozenset({"O", "N"}), "C5H6O"),
+    gen_edits.Group("isovaleryl", "C(=O)CC(C)C", frozenset({"O", "N"}), "C5H8O"),
+    gen_edits.Group("benzoyl", "C(=O)c1ccccc1", frozenset({"O", "N"}), "C7H4O"),
+    gen_edits.Group("feruloyl", "C(=O)C=Cc1ccc(O)c(OC)c1", frozenset({"O", "N"}), "C10H8O3"),
+    gen_edits.Group("sinapoyl", "C(=O)C=Cc1cc(OC)c(O)c(OC)c1", frozenset({"O", "N"}), "C11H10O4"),
+    gen_edits.Group("glcnac", "C1OC(CO)C(O)C(O)C1NC(C)=O", frozenset({"O", "N"}), "C8H13NO5"),
 )
 
 _EXTRA_GROUP_COUNTS: dict[str, dict[str, int]] = {
@@ -45,6 +54,15 @@ _EXTRA_GROUP_COUNTS: dict[str, dict[str, int]] = {
     "cyano": {"C": 1, "N": 1, "H": -1},
     "hydroxymethyl": {"C": 1, "H": 2, "O": 1},
     "trifluoromethyl": {"C": 1, "F": 3, "H": -1},
+    "phosphate": {"H": 1, "O": 3, "P": 1},
+    "phosphoethanolamine": {"C": 2, "H": 6, "N": 1, "O": 3, "P": 1},
+    "phosphocholine": {"C": 5, "H": 12, "N": 1, "O": 3, "P": 1},
+    "tiglyl": {"C": 5, "H": 6, "O": 1},
+    "isovaleryl": {"C": 5, "H": 8, "O": 1},
+    "benzoyl": {"C": 7, "H": 4, "O": 1},
+    "feruloyl": {"C": 10, "H": 8, "O": 3},
+    "sinapoyl": {"C": 11, "H": 10, "O": 4},
+    "glcnac": {"C": 8, "H": 13, "N": 1, "O": 5},
 }
 
 _EXTRA_GROUP_MASS: dict[str, float] = {k: _fmass(v) for k, v in _EXTRA_GROUP_COUNTS.items()}
@@ -408,7 +426,7 @@ def apply_targeted_2edits(
     *,
     max_mid: int = 16,
     max_out: int = 64,
-    max_smi_len: int = 180,
+    max_smi_len: int = 220,
 ) -> list[tuple[str, str]]:
     if len(smiles) > max_smi_len:
         return []
