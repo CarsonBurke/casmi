@@ -671,6 +671,12 @@ def _pack_prepared_bags(
     return packed_batches
 
 
+def _prioritize_denoise_abc_iso(cfg_obj: object) -> bool:
+    if cfg_obj is None or bool(getattr(cfg_obj, "pre_denoise_abc_iso", False)):
+        return False
+    return str(getattr(cfg_obj, "denoise_mode", "") or "").strip().lower() == "abc_iso"
+
+
 def _dedup_bag_rich_peaks(
     mz_ref: np.ndarray,
     pmz_ref: np.ndarray,
@@ -682,6 +688,9 @@ def _dedup_bag_rich_peaks(
     obs_cand: np.ndarray,
     max_peaks: int = 64,
     tol_da: float = 0.01,
+    *,
+    charge_ref: np.ndarray | None = None,
+    add_ref: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     K = obs_cand.shape[0]
     C = obs_cand.shape[2]
@@ -690,16 +699,33 @@ def _dedup_bag_rich_peaks(
         return np.zeros((0, 7), dtype=np.float16), np.zeros((K, 0, C), dtype=np.float16)
     mz_v = mz_ref[v_idx].astype(np.float64)
     prec_v = (prec_ref[v_idx] > 0.5).astype(np.int8)
-    ord_l = np.lexsort((mz_v, prec_v))
+    pol_v = (
+        np.sign(charge_ref[v_idx]).astype(np.int8)
+        if charge_ref is not None
+        else np.zeros(len(v_idx), dtype=np.int8)
+    )
+    add_v = (
+        add_ref[v_idx].astype(np.int32)
+        if add_ref is not None
+        else np.zeros(len(v_idx), dtype=np.int32)
+    )
+    ord_l = np.lexsort((mz_v, prec_v, add_v, pol_v))
     v_ord = v_idx[ord_l]
     mz_o = mz_v[ord_l]
     pr_o = prec_v[ord_l]
+    pol_o = pol_v[ord_l]
+    add_o = add_v[ord_l]
     pw_o = np.maximum(pw_ref[v_ord].astype(np.float64), 1e-8)
 
     clusters: list[tuple[int, int]] = []
     start = 0
     for i in range(1, len(v_ord)):
-        if pr_o[i] != pr_o[start] or (mz_o[i] - mz_o[i - 1]) > tol_da:
+        if (
+            pol_o[i] != pol_o[start]
+            or add_o[i] != add_o[start]
+            or pr_o[i] != pr_o[start]
+            or (mz_o[i] - mz_o[i - 1]) > tol_da
+        ):
             clusters.append((start, i))
             start = i
     clusters.append((start, len(v_ord)))
@@ -719,7 +745,7 @@ def _dedup_bag_rich_peaks(
         w_tot = float(w_seg.sum())
         w_norm = w_seg / max(w_tot, 1e-12)
         W[out_p, a:b] = w_norm.astype(np.float32)
-        rep_pmz = float(pmz_o[a])
+        rep_pmz = float(np.dot(pmz_o[a:b], w_norm))
         rep_mz = float(np.dot(mz_o[a:b], w_norm))
         rep_nl = float(np.dot(nl_o[a:b], w_norm))
         rep_ce = float(np.dot(ce_o[a:b], w_norm))
@@ -1011,6 +1037,16 @@ def _score_packed_batches(
                         r_pw_s = bo["rich_obs_pw"].index_select(0, rep_idx_t).float().cpu().numpy()
                         r_pr_s = bo["rich_obs_is_prec"].index_select(0, rep_idx_t).float().cpu().numpy()
                         r_ov_s = bo["rich_obs_valid"].index_select(0, rep_idx_t).bool().cpu().numpy()
+                        r_ch_s = (
+                            bo["rich_obs_charge"].index_select(0, rep_idx_t).long().cpu().numpy()
+                            if "rich_obs_charge" in bo
+                            else None
+                        )
+                        r_ad_s = (
+                            bo["rich_obs_add"].index_select(0, rep_idx_t).long().cpu().numpy()
+                            if "rich_obs_add" in bo
+                            else None
+                        )
                         for r_loc, rb_id in enumerate(rep_b_ids):
                             if r_ov_s[r_loc].any():
                                 rep_meta[rb_id] = (
@@ -1021,6 +1057,8 @@ def _score_packed_batches(
                                     r_pw_s[r_loc],
                                     r_pr_s[r_loc],
                                     r_ov_s[r_loc],
+                                    r_ch_s[r_loc] if r_ch_s is not None else None,
+                                    r_ad_s[r_loc] if r_ad_s is not None else None,
                                 )
                     r_pk_t = (
                         bo["rich_summary"].float().cpu().numpy(),
@@ -1139,7 +1177,13 @@ def _score_packed_batches(
                 continue
             ref_t = rc["ref_set"]
             if ref_t is not None:
-                pk_bag, pk_cand = _dedup_bag_rich_peaks(*ref_t, rc["obs_raw"], max_peaks=rich_max_peaks)
+                pk_bag, pk_cand = _dedup_bag_rich_peaks(
+                    *ref_t[:7],
+                    rc["obs_raw"],
+                    max_peaks=rich_max_peaks,
+                    charge_ref=ref_t[7] if len(ref_t) > 7 else None,
+                    add_ref=ref_t[8] if len(ref_t) > 8 else None,
+                )
             else:
                 K_b = rc["obs_raw"].shape[0]
                 pk_bag = np.zeros((0, 7), dtype=np.float16)
@@ -1395,9 +1439,17 @@ def score_bags_candidates(
     mpk = int(model.cfg.eval_max_peaks) if max_peaks is None else int(max_peaks)
     rw = bool(model.cfg.richness_scan_weight)
     pre_dn = bool(model.cfg.pre_denoise_abc_iso)
+    prio_dn = _prioritize_denoise_abc_iso(model.cfg)
     sds: list[dict | None] = [
         extract_and_augment_bag(
-            spectra, sids, None, max_peaks=mpk, training=False, richness_weight=rw, pre_denoise_abc_iso=pre_dn
+            spectra,
+            sids,
+            None,
+            max_peaks=mpk,
+            training=False,
+            richness_weight=rw,
+            pre_denoise_abc_iso=pre_dn,
+            prioritize_denoise_abc_iso=prio_dn,
         )
         if len(sids) > 0
         else None
@@ -1515,6 +1567,7 @@ def score_raw_bags_candidates(
     mpk = int(model.cfg.eval_max_peaks) if max_peaks is None else int(max_peaks)
     rw = bool(model.cfg.richness_scan_weight)
     pre_dn = bool(model.cfg.pre_denoise_abc_iso)
+    prio_dn = _prioritize_denoise_abc_iso(model.cfg)
     use_static = bool(hasattr(model, "_orig_mod"))
     eff_workers = shard_workers(default=2) if workers is None else max(1, int(workers))
     res = resolver if resolver is not None else SmilesRecordResolver(heavy_3cut=True, workers=eff_workers, use_cache=use_cache)
@@ -1548,7 +1601,12 @@ def score_raw_bags_candidates(
                 cand_recs = _resolve_bag_smiles(res, sub_smis, pool if res.workers > 1 else None)
                 sds: list[dict | None] = [
                     extract_bag_from_raw_scans(
-                        raw_s, model.cfg.adducts, max_peaks=mpk, richness_weight=rw, pre_denoise_abc_iso=pre_dn
+                        raw_s,
+                        model.cfg.adducts,
+                        max_peaks=mpk,
+                        richness_weight=rw,
+                        pre_denoise_abc_iso=pre_dn,
+                        prioritize_denoise_abc_iso=prio_dn,
                     )
                     if len(raw_s) > 0
                     else None
@@ -1700,10 +1758,16 @@ def score_raw_bags_candidates_ensemble(
     any_analog = bool(use_bilateral and analog_index is not None and any(m.cfg.bilat_analog for m in model_list))
     has_excl = bool(excl_ik14_hashes) or bool(per_bag_excl_ik14_hashes and any(per_bag_excl_ik14_hashes))
 
-    cfg_groups: dict[tuple[int, bool, bool, tuple[str, ...]], list[IsoPhysModel]] = {}
+    cfg_groups: dict[tuple[int, bool, bool, bool, tuple[str, ...]], list[IsoPhysModel]] = {}
     for m in model_list:
         mpk_m = int(m.cfg.eval_max_peaks) if max_peaks is None else int(max_peaks)
-        key_m = (mpk_m, bool(m.cfg.richness_scan_weight), bool(m.cfg.pre_denoise_abc_iso), tuple(m.cfg.adducts))
+        key_m = (
+            mpk_m,
+            bool(m.cfg.richness_scan_weight),
+            bool(m.cfg.pre_denoise_abc_iso),
+            _prioritize_denoise_abc_iso(m.cfg),
+            tuple(m.cfg.adducts),
+        )
         cfg_groups.setdefault(key_m, []).append(m)
 
     an_lookup = None
@@ -1787,7 +1851,7 @@ def score_raw_bags_candidates_ensemble(
                         macro_cand_recs: list[list[list[MolRecord]] | None] = [None] * n_micro
 
                         deadline_hit = False
-                        for (mpk_g, rw_g, pre_dn_g, add_g), grp_models in cfg_groups.items():
+                        for (mpk_g, rw_g, pre_dn_g, prio_dn_g, add_g), grp_models in cfg_groups.items():
                             if deadline_hit:
                                 break
                             use_static_g = any(hasattr(m, "_orig_mod") for m in grp_models)
@@ -1803,6 +1867,7 @@ def score_raw_bags_candidates_ensemble(
                                 _mpk: int = mpk_g,
                                 _rw: bool = rw_g,
                                 _pre_dn: bool = pre_dn_g,
+                                _prio_dn: bool = prio_dn_g,
                                 _add: tuple[str, ...] = add_g,
                                 _use_static: bool = use_static_g,
                                 _n_micro: int = n_micro,
@@ -1824,7 +1889,12 @@ def score_raw_bags_candidates_ensemble(
                                 if sds is None:
                                     sds = [
                                         extract_bag_from_raw_scans(
-                                            raw_s, _add, max_peaks=_mpk, richness_weight=_rw, pre_denoise_abc_iso=_pre_dn
+                                            raw_s,
+                                            _add,
+                                            max_peaks=_mpk,
+                                            richness_weight=_rw,
+                                            pre_denoise_abc_iso=_pre_dn,
+                                            prioritize_denoise_abc_iso=_prio_dn,
                                         )
                                         if len(raw_s) > 0
                                         else None
@@ -1952,10 +2022,15 @@ def score_raw_bags_candidates_ensemble(
                     cand_recs = _resolve_bag_smiles(res, sub_smis, ex_arg)
                     sub_raw = bag_raw_scans_list[lo:hi]
                     grp_prepped = []
-                    for (mpk_g, rw_g, pre_dn_g, add_g), grp_models in grp_items:
+                    for (mpk_g, rw_g, pre_dn_g, prio_dn_g, add_g), grp_models in grp_items:
                         sds: list[dict | None] = [
                             extract_bag_from_raw_scans(
-                                raw_s, add_g, max_peaks=mpk_g, richness_weight=rw_g, pre_denoise_abc_iso=pre_dn_g
+                                raw_s,
+                                add_g,
+                                max_peaks=mpk_g,
+                                richness_weight=rw_g,
+                                pre_denoise_abc_iso=pre_dn_g,
+                                prioritize_denoise_abc_iso=prio_dn_g,
                             )
                             if len(raw_s) > 0
                             else None

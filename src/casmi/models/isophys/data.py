@@ -24,7 +24,11 @@ from casmi.core.spectra import MAX_CE_VALUES, SpectrumStore
 from casmi.models.e2s.isomers import IsomerStore
 from casmi.models.e2s.kpack import RaggedShape, _pair_codes, _sort_formulas
 from casmi.models.forward.data import MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES, pack_rows, peak_features
-from casmi.models.isophys.analog import denoise_peaks_abc_iso_np, hash_ik14_bytes
+from casmi.models.isophys.analog import (
+    denoise_keep_mask_abc_iso_np,
+    denoise_peaks_abc_iso_np,
+    hash_ik14_bytes,
+)
 from casmi.pipeline.crossfit import ROOT, folds, pack, roster
 
 NEG_BANK_SCHEMA = "isophys_negbank_s2_v3"
@@ -365,6 +369,7 @@ def extract_and_augment_bag(
     training: bool = True,
     richness_weight: bool = False,
     pre_denoise_abc_iso: bool = False,
+    prioritize_denoise_abc_iso: bool = False,
 ) -> dict[str, list | np.ndarray]:
     n = len(scan_ids)
     apply_floor = bool(training and rng is not None and rng.random() < p_floor)
@@ -422,7 +427,22 @@ def extract_and_augment_bag(
                     top2 = np.sort(np.argpartition(-it_arr, min(2, len(it_arr) - 1))[:2])
                     mz_arr, it_arr = mz_arr[top2], it_arr[top2]
             if len(mz_arr) > max_peaks:
-                top_k = np.sort(np.argpartition(-it_arr, max_peaks)[:max_peaks])
+                if prioritize_denoise_abc_iso and not pre_denoise_abc_iso:
+                    keep_dn = denoise_keep_mask_abc_iso_np(mz_arr, it_arr, p_m, ch_i)
+                    k_idx = np.flatnonzero(keep_dn)
+                    if len(k_idx) > max_peaks:
+                        top_k = np.sort(k_idx[np.argpartition(-it_arr[k_idx], max_peaks)[:max_peaks]])
+                    elif len(k_idx) == max_peaks:
+                        top_k = np.sort(k_idx)
+                    elif len(k_idx) >= 2:
+                        d_idx = np.flatnonzero(~keep_dn)
+                        rem = max_peaks - len(k_idx)
+                        sel_d = d_idx if len(d_idx) <= rem else d_idx[np.argpartition(-it_arr[d_idx], rem)[:rem]]
+                        top_k = np.sort(np.concatenate([k_idx, sel_d]))
+                    else:
+                        top_k = np.sort(np.argpartition(-it_arr, max_peaks)[:max_peaks])
+                else:
+                    top_k = np.sort(np.argpartition(-it_arr, max_peaks)[:max_peaks])
                 mz_arr, it_arr = mz_arr[top_k], it_arr[top_k]
             order = np.argsort(mz_arr, kind="mergesort")
             mz_arr, it_arr = mz_arr[order], it_arr[order]
@@ -473,6 +493,7 @@ def extract_bag_from_raw_scans(
     max_peaks: int = 128,
     richness_weight: bool = False,
     pre_denoise_abc_iso: bool = False,
+    prioritize_denoise_abc_iso: bool = False,
 ) -> dict[str, list | np.ndarray]:
     n = len(raw_scans)
     ad_map = {name: i for i, name in enumerate(adduct_names)}
@@ -516,7 +537,22 @@ def extract_bag_from_raw_scans(
             if pre_denoise_abc_iso:
                 mz_arr, it_arr = denoise_peaks_abc_iso_np(mz_arr, it_arr, p_m_raw, ch_i)
             if len(mz_arr) > max_peaks:
-                top_k = np.sort(np.argpartition(-it_arr, max_peaks)[:max_peaks])
+                if prioritize_denoise_abc_iso and not pre_denoise_abc_iso:
+                    keep_dn = denoise_keep_mask_abc_iso_np(mz_arr, it_arr, p_m_raw, ch_i)
+                    k_idx = np.flatnonzero(keep_dn)
+                    if len(k_idx) > max_peaks:
+                        top_k = np.sort(k_idx[np.argpartition(-it_arr[k_idx], max_peaks)[:max_peaks]])
+                    elif len(k_idx) == max_peaks:
+                        top_k = np.sort(k_idx)
+                    elif len(k_idx) >= 2:
+                        d_idx = np.flatnonzero(~keep_dn)
+                        rem = max_peaks - len(k_idx)
+                        sel_d = d_idx if len(d_idx) <= rem else d_idx[np.argpartition(-it_arr[d_idx], rem)[:rem]]
+                        top_k = np.sort(np.concatenate([k_idx, sel_d]))
+                    else:
+                        top_k = np.sort(np.argpartition(-it_arr, max_peaks)[:max_peaks])
+                else:
+                    top_k = np.sort(np.argpartition(-it_arr, max_peaks)[:max_peaks])
                 mz_arr, it_arr = mz_arr[top_k], it_arr[top_k]
             order = np.argsort(mz_arr, kind="mergesort")
             mz_arr, it_arr = mz_arr[order], it_arr[order]

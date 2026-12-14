@@ -175,7 +175,7 @@ class SlateDiffHead(nn.Module):
                 mz_s = mz_cp.detach().float() if (self.v4 and mz_cp is not None) else None
                 sc_s = scan_cp.detach().long() if (self.v4 and scan_cp is not None) else None
 
-                if self.v4 and self.peak_blocks is not None and P > self.p_max:
+                if self.v4 and self.peak_blocks is not None and self.p_max < P:
                     pw_bag = torch.where(cv[..., None], pw, torch.zeros_like(pw)).amax(dim=1)
                     fv_bag = (frag_valid & cv[..., None]).any(dim=1)
                     top_idx = torch.topk(pw_bag.masked_fill(~fv_bag, -1.0), k=self.p_max, dim=-1, sorted=True).indices
@@ -768,6 +768,8 @@ class IsoPhysModel(nn.Module):
                 out_d["rich_obs_pw"] = packed["obs_pw_eff"]
                 out_d["rich_obs_is_prec"] = packed["obs_q_is_prec"]
                 out_d["rich_obs_valid"] = packed["obs_valid"]
+                out_d["rich_obs_charge"] = packed["obs_charge"]
+                out_d["rich_obs_add"] = packed["obs_add"]
                 if "tmpl_feat" in packed and "tmpl_valid" in packed:
                     out_d["rich_tmpl_feat"] = packed["tmpl_feat"]
                     out_d["rich_tmpl_valid"] = packed["tmpl_valid"]

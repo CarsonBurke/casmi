@@ -543,6 +543,7 @@ def clean_ms2_peaks(
     *,
     max_peaks: int | None = 96,
     above_precursor_da: float = 2.5,
+    charge: int = 1,
 ) -> tuple[np.ndarray, np.ndarray]:
     if max_peaks is not None and max_peaks < 1:
         raise ValueError(f"max_peaks must be >= 1, got {max_peaks}")
@@ -557,16 +558,35 @@ def clean_ms2_peaks(
     m_arr, i_arr = m_arr[valid], i_arr[valid]
     pmz_f = _safe_float(pmz, float("nan")) if pmz is not None else float("nan")
     has_pmz = math.isfinite(pmz_f) and pmz_f > 0.0
+    z_abs = max(1, abs(int(charge)))
     if has_pmz:
         under = m_arr <= (pmz_f + float(above_precursor_da))
         if under.any():
             m_arr, i_arr = m_arr[under], i_arr[under]
+        if max_peaks is not None and z_abs == 1:
+            dm_ring = np.abs(m_arr - pmz_f)
+            non_ring = ~((dm_ring > 0.05) & (dm_ring < 0.55))
+            if non_ring.any():
+                m_arr, i_arr = m_arr[non_ring], i_arr[non_ring]
     if max_peaks is not None and len(m_arr) > max_peaks:
         if has_pmz:
-            iso_mask = (m_arr >= (pmz_f - 0.05)) & (m_arr <= (pmz_f + float(above_precursor_da)))
+            dm = m_arr - pmz_f
+            if z_abs == 1:
+                iso_mask = (
+                    (np.abs(dm) <= 0.02)
+                    | (np.abs(dm - 1.0034) <= 0.02)
+                    | ((dm >= 1.985) & (dm <= 2.015))
+                )
+            else:
+                step = 1.0034 / float(z_abs)
+                iso_mask = (
+                    (np.abs(dm) <= 0.02)
+                    | (np.abs(dm - step) <= 0.02)
+                    | (np.abs(dm - 2.0 * step) <= 0.02)
+                )
             iso_idx = np.flatnonzero(iso_mask)
             if len(iso_idx) > 0:
-                max_iso = min(12, max(1, max_peaks // 4))
+                max_iso = min(4, max(1, max_peaks // 4))
                 iso_keep = (
                     iso_idx
                     if len(iso_idx) <= max_iso
@@ -642,6 +662,15 @@ class PredictionResult:
     s2_packs: dict[str, dict] | None = None
 
 
+def _iso_needs_unclipped_peaks(model: object) -> bool:
+    cfg_m = getattr(model, "cfg", None)
+    if cfg_m is None:
+        return False
+    if bool(getattr(cfg_m, "pre_denoise_abc_iso", False)):
+        return True
+    return str(getattr(cfg_m, "denoise_mode", "") or "").strip().lower() == "abc_iso"
+
+
 def _extract_scan_selection_cols(df: pl.DataFrame) -> dict[str, list]:
     n = df.height
     return {
@@ -707,7 +736,7 @@ def _select_bag_scans(
         if mono_grp:
             eff_grp = mono_grp
 
-    if len(eff_grp) <= max_scans:
+    if len(eff_grp) <= 1:
         return list(eff_grp)
 
     items: list[tuple[int, int, str, int, tuple[float, ...], int, float]] = []
@@ -1593,6 +1622,7 @@ def _pack_crossfit_scans(
             pmz_val,
             max_peaks=max_peaks,
             above_precursor_da=above_precursor_da,
+            charge=int(pa.charge) if pa is not None else 1,
         )
         if len(cmz) > 0:
             mz[i, : len(cmz)] = cmz.astype(np.float32)
@@ -1715,6 +1745,7 @@ def _pack_bag_scans(
             pmz_val,
             max_peaks=min(max_peaks, width),
             above_precursor_da=above_precursor_da,
+            charge=int(pa.charge) if pa is not None else 1,
         )
         if len(cmz) > 0:
             mz[i, : len(cmz)] = cmz.astype(np.float32)
@@ -1781,6 +1812,7 @@ def _extract_raw_scans_clean(
                 pmz_s,
                 max_peaks=max_peaks,
                 above_precursor_da=above_precursor_da,
+                charge=int(_pa.charge) if _pa is not None else 1,
             )
             ce_vals = parse_ce_list(ce_col[r])
             bag_s.append(
@@ -5860,9 +5892,7 @@ def predict_dataframe(
                     iso_sel_pre.append(sel)
                 active_idx = kept_active
             if active_idx:
-                iso_any_pre_dn = any(
-                    bool(getattr(getattr(m, "cfg", None), "pre_denoise_abc_iso", False)) for m in iso_models
-                )
+                iso_any_pre_dn = any(_iso_needs_unclipped_peaks(m) for m in iso_models)
                 iso_mpk = (
                     None
                     if iso_any_pre_dn
@@ -6598,9 +6628,7 @@ def predict_dataframe(
                 fb_x_l = [np.zeros(0, dtype=np.float64) for _ in fb_tasks]
                 fb_pr_l = [np.zeros(0, dtype=np.float64) for _ in fb_tasks]
             fb_sel_cols = _extract_scan_selection_cols(df_fb)
-            fb_iso_any_dn = any(
-                bool(getattr(getattr(m, "cfg", None), "pre_denoise_abc_iso", False)) for m in iso_models
-            )
+            fb_iso_any_dn = any(_iso_needs_unclipped_peaks(m) for m in iso_models)
             fb_iso_mpk = (
                 None
                 if fb_iso_any_dn
@@ -7375,9 +7403,7 @@ def predict_dataframe(
         if c3_active_idx:
             missing_rb_idx = [i for i in c3_active_idx if i not in raw_bags_by_idx]
             if missing_rb_idx:
-                c3_any_pre_dn = any(
-                    bool(getattr(getattr(m, "cfg", None), "pre_denoise_abc_iso", False)) for m in iso_models
-                )
+                c3_any_pre_dn = any(_iso_needs_unclipped_peaks(m) for m in iso_models)
                 c3_mpk = (
                     None
                     if c3_any_pre_dn

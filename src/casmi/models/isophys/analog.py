@@ -45,15 +45,15 @@ def hash_ik14_bytes(ik: bytes) -> np.uint64:
     return np.uint64(int.from_bytes(d, "little", signed=False))
 
 
-def denoise_peaks_abc_iso_np(
+def denoise_keep_mask_abc_iso_np(
     mz: np.ndarray,
     it: np.ndarray,
     pmz: float,
     charge: int,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> np.ndarray:
     n = len(mz)
     if n <= 2:
-        return mz, it
+        return np.ones(n, dtype=np.bool_)
     has_pmz = np.isfinite(pmz) and pmz > 0.0
     if has_pmz:
         delta = np.abs(mz - pmz)
@@ -69,8 +69,20 @@ def denoise_peaks_abc_iso_np(
         max_neg = 0.00105 * mz + 0.04
         keep &= (frac <= max_pos) | (frac >= (1.0 - max_neg))
     if int(keep.sum()) >= 2:
-        return mz[keep], it[keep]
-    return mz, it
+        return keep
+    return np.ones(n, dtype=np.bool_)
+
+
+def denoise_peaks_abc_iso_np(
+    mz: np.ndarray,
+    it: np.ndarray,
+    pmz: float,
+    charge: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    keep = denoise_keep_mask_abc_iso_np(mz, it, pmz, charge)
+    if keep.all():
+        return mz, it
+    return mz[keep], it[keep]
 
 
 @njit(cache=True, nogil=True)

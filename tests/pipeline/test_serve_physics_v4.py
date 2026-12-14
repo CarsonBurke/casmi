@@ -467,7 +467,7 @@ def test_online_calibration_separates_ppm_drift_and_signed_electron_shifts() -> 
     dp_i, pm_i, dp_a, pm_a = collect_self_calibration_signals(
         df_sig, ["timstof"] * df_sig.height, grps_sig
     )
-    assert len(dp_a) == 6 and float(np.median(dp_a)) == pytest.approx(-ELECTRON, abs=2e-5)
+    assert len(dp_a) == 7 and float(np.median(dp_a)) == pytest.approx(-ELECTRON, abs=2e-5)
     assert len(pm_a) == 7 and float(np.median(pm_a)) == pytest.approx(6.0, abs=0.2)
     assert "timstof" in dp_i and "timstof" in pm_i
 

@@ -442,13 +442,13 @@ def collect_self_calibration_signals(
                         if math.isfinite(d_ppm) and abs(d_ppm) <= 35.0:
                             pm_mol_by_i.setdefault(g, []).append(d_ppm)
             norm = normalize_adduct_alias(str(add_col[r] or ""))
-            if norm not in PRIMARY_ADDUCTS:
+            pa = parse_adduct(norm) if norm else None
+            if pa is None or is_multimer_adduct(norm, pa) or abs(int(pa.charge)) != 1:
                 continue
-            pa = parse_adduct(norm)
             pol = _scan_polarity(mode_col[r], norm, pa)
-            if pol == 0:
+            if pol == 0 or (1 if int(pa.charge) > 0 else -1) != pol:
                 continue
-            nm = _neutral_from_pmz(pf, norm, pol)
+            nm = float(pa.neutral_mass(pf))
             if not math.isfinite(nm) or nm <= 0.0:
                 continue
             if pol > 0:

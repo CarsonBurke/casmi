@@ -1153,8 +1153,8 @@ def test_isotope_preservation_smart_scan_selection_and_fallbacks():
         max_peaks=96,
     )
     assert len(cmz_ring) == 96
-    assert int(np.count_nonzero(cmz_ring >= pmz - 0.05)) == 12
-    assert int(np.count_nonzero(cmz_ring < pmz - 0.05)) == 84
+    assert int(np.count_nonzero(cmz_ring >= pmz - 0.05)) == 4
+    assert int(np.count_nonzero(cmz_ring < pmz - 0.05)) == 92
 
     df_scans = pl.DataFrame(
         [
@@ -1168,7 +1168,7 @@ def test_isotope_preservation_smart_scan_selection_and_fallbacks():
         ]
     )
     all_idx = list(range(df_scans.height))
-    assert _select_bag_scans(df_scans, all_idx, 7) == all_idx
+    assert _select_bag_scans(df_scans, all_idx, 7) == [1, 2, 3, 4, 5, 6]
     sel_6 = _select_bag_scans(df_scans, all_idx, 6)
     assert sel_6 == [1, 2, 3, 4, 5, 6]
     sel_3 = _select_bag_scans(df_scans, all_idx, 3)
