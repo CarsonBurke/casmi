@@ -37,7 +37,7 @@ FEATURE_NAMES = (
     "log1p_n_frag",
     "same_adduct",
     "pmz_err_ppm_scaled",
-    "log1p_n_ge70",
+    "log1p_n_comp_ge70",
 )
 
 
@@ -165,7 +165,7 @@ def search_library(
     own_map: dict[str, str] | None = None,
     window_da: float = WINDOW_DA,
     top_k: int = 25,
-    hidden_electron_shift: bool = False,
+    hidden_electron_shift: bool | str = "auto",
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> dict[str, list[dict]]:
     ok: np.ndarray | None = None
@@ -181,10 +181,12 @@ def search_library(
     mzs_col = test_df["ms2_mzs"].to_list()
     its_col = test_df["ms2_normalized_intensities"].to_list()
 
+    auto_shift = hidden_electron_shift == "auto"
+    init_shift = bool(hidden_electron_shift) if not auto_shift else False
     q_pol = np.array([polarity_code(m, a) for m, a in zip(mode_col, add_col, strict=True)], dtype=np.int8)
     q_dimer = np.array([is_dimer_adduct(a) for a in add_col], dtype=np.bool_)
     q_neutral = np.array(
-        [query_neutral_mass(p, a, hidden_electron_shift=hidden_electron_shift, pol=int(pl_)) for p, a, pl_ in zip(pmz_col, add_col, q_pol.tolist(), strict=True)],
+        [query_neutral_mass(p, a, hidden_electron_shift=init_shift, pol=int(pl_)) for p, a, pl_ in zip(pmz_col, add_col, q_pol.tolist(), strict=True)],
         dtype=np.float64,
     )
 
@@ -240,8 +242,8 @@ def search_library(
         pmz_raw = pmz_col[i]
         if pmz_raw is None or not np.isfinite(float(pmz_raw)):
             continue
-        pmz_f = float(pmz_raw) - (ELECTRON if (hidden_electron_shift and q_pol[i] > 0) else 0.0)
-        mz_q = np.asarray(mzs_col[i] or [], dtype=np.float64) - (ELECTRON if (hidden_electron_shift and q_pol[i] > 0) else 0.0)
+        pmz_f = float(pmz_raw) - (ELECTRON if (init_shift and q_pol[i] > 0) else 0.0)
+        mz_q = np.asarray(mzs_col[i] or [], dtype=np.float64) - (ELECTRON if (init_shift and q_pol[i] > 0) else 0.0)
         it_q = np.asarray(its_col[i] or [], dtype=np.float64)
         q_s = slot(("q", i), mz_q, it_q, pmz_f)
         for r in refs.tolist():
@@ -270,6 +272,24 @@ def search_library(
         prev = bucket.get(k)
         if prev is None or sim > prev[0]:
             bucket[k] = (float(sim), qi, ri, q_s, r_s)
+
+    eff_shift = init_shift
+    if auto_shift and best_by_mol:
+        err_raw: list[float] = []
+        err_sh: list[float] = []
+        for bucket in best_by_mol.values():
+            best_rec = max(bucket.values(), key=lambda x: x[0])
+            sim_b, qi_b, ri_b, _, _ = best_rec
+            if sim_b < 0.80 or q_pol[qi_b] <= 0:
+                continue
+            qn_b = float(q_neutral[qi_b])
+            rm_b = float(lib.mass[ri_b])
+            if np.isfinite(qn_b) and np.isfinite(rm_b):
+                err_raw.append(abs(qn_b - rm_b))
+                err_sh.append(abs((qn_b - ELECTRON) - rm_b))
+        if len(err_raw) >= 5 and float(np.median(err_sh)) < float(np.median(err_raw)) - 1.5e-4:
+            eff_shift = True
+            q_neutral = np.where(q_pol > 0, q_neutral - ELECTRON, q_neutral)
 
     out: dict[str, list[dict]] = {}
     for mid, bucket in best_by_mol.items():
@@ -300,7 +320,7 @@ def search_library(
             other_best = second_overall if idx_h == 0 else best_overall
             margin = float(sim - other_best)
             if sim >= 0.30:
-                pmz_q = float(pmz_col[qi]) - (ELECTRON if (hidden_electron_shift and q_pol[qi] > 0) else 0.0)
+                pmz_q = float(pmz_col[qi]) - (ELECTRON if (eff_shift and q_pol[qi] > 0) else 0.0)
                 pmz_r = float(lib.precursor[ri])
                 s_noprec, n_frag = _noprec_stats(
                     mz_cat[off[q_s] : off[q_s + 1]],
@@ -336,19 +356,30 @@ def search_library(
     return out
 
 
-def hit_features(hit: dict) -> np.ndarray:
-    return np.array(
-        [
-            float(hit["s1"]),
-            float(hit["margin"]),
-            float(hit["s_noprec"]),
-            float(np.log1p(max(0, int(hit["n_matched_frag"])))),
-            float(hit["same_adduct"]),
-            float(min(float(hit["pmz_err_ppm"]), 50.0) / 10.0),
-            float(np.log1p(max(0, int(hit["n_ge70"])))),
-        ],
-        dtype=np.float64,
-    )
+def _feature_map(hit: dict) -> dict[str, float]:
+    s1 = float(np.clip(float(hit["s1"]), 0.0, 1.0))
+    sn = float(np.clip(float(hit["s_noprec"]), 0.0, 1.0))
+    ppm = min(max(float(hit["pmz_err_ppm"]), 0.0), 50.0)
+    n_ge70 = max(0, int(hit["n_ge70"]))
+    n_comp = max(0, n_ge70 - (1 if s1 >= 0.70 else 0))
+    return {
+        "s1": s1,
+        "s1_logodds": float(np.log((s1 + 0.02) / (1.02 - s1))),
+        "margin": float(hit["margin"]),
+        "s_noprec": sn,
+        "s_noprec_logodds": float(np.log((sn + 0.02) / (1.02 - sn))),
+        "log1p_n_frag": float(np.log1p(max(0, int(hit["n_matched_frag"])))),
+        "same_adduct": float(hit["same_adduct"]),
+        "pmz_err_ppm_scaled": float(ppm / 10.0),
+        "log1p_pmz_err_ppm": float(np.log1p(ppm)),
+        "log1p_n_ge70": float(np.log1p(n_ge70)),
+        "log1p_n_comp_ge70": float(np.log1p(n_comp)),
+    }
+
+
+def hit_features(hit: dict, feature_names: tuple[str, ...] = FEATURE_NAMES) -> np.ndarray:
+    fm = _feature_map(hit)
+    return np.array([fm[name] for name in feature_names], dtype=np.float64)
 
 
 @dataclass(frozen=True)
@@ -364,12 +395,12 @@ class C1Gate:
     neural_temp: float = 1.0
     prior_odds_scale: float = 1.0
     max_lib_prob: float = 0.98
-    absent_floor: float = 0.25
+    absent_floor: float = 0.15
 
     def predict_prob(self, hit: dict) -> float:
         if float(hit["s1"]) < self.min_s1:
             return 0.0
-        x = hit_features(hit)
+        x = hit_features(hit, self.feature_names)
         mean = np.asarray(self.mean, dtype=np.float64)
         spread = np.asarray(self.spread, dtype=np.float64)
         w = np.asarray(self.weight, dtype=np.float64)
@@ -409,7 +440,7 @@ class C1Gate:
             neural_temp=float(d.get("neural_temp", 1.0)),
             prior_odds_scale=float(d.get("prior_odds_scale", 1.0)),
             max_lib_prob=float(d.get("max_lib_prob", 0.98)),
-            absent_floor=float(d.get("absent_floor", 0.25)),
+            absent_floor=float(d.get("absent_floor", 0.15)),
         )
 
     def save(self, path: Path) -> None:

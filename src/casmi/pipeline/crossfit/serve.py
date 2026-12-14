@@ -6,6 +6,7 @@ import io
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +15,7 @@ import torch
 
 from casmi.core.chem import metric_key, parse_adduct
 from casmi.core.metric import MAX_RANK
+from casmi.core.runtime import deadline_exceeded, rss_stats_mb
 from casmi.pipeline.crossfit import catalogue, lists, pack, scorer
 
 FALLBACK_SMILES = (
@@ -277,6 +279,7 @@ def serve(
     ppm: float = lists.WINDOW_PPM,
     chunk_size: int = 16384,
 ) -> dict:
+    t0 = time.perf_counter()
     device = torch.device(
         "cuda" if (device_name == "auto" and torch.cuda.is_available()) else ("cpu" if device_name == "auto" else device_name)
     )
@@ -321,10 +324,15 @@ def serve(
 
     predictions: list[tuple[str, str]] = []
     n_fallbacks = 0
+    deadline_degraded = 0
     errors: list[str] = []
 
     with torch.no_grad():
         for mid, scan_idxs in by_mol.items():
+            if not strict and deadline_exceeded():
+                deadline_degraded += 1
+                predictions.append((mid, ";".join(_dedup_top_k(()))))
+                continue
             try:
                 use = scan_idxs[: lists.MAX_SCANS]
                 padded = np.full(lists.MAX_SCANS, -1, dtype=np.int64)
@@ -380,6 +388,9 @@ def serve(
         "n_queries": len(by_mol),
         "n_fallbacks": n_fallbacks,
         "fallback_rate": n_fallbacks / max(len(by_mol), 1),
+        "deadline_degraded_queries": deadline_degraded,
+        "elapsed_s": round(time.perf_counter() - t0, 3),
+        "rss_mb": rss_stats_mb(),
         "errors": errors[:20],
         "device": str(device),
     }

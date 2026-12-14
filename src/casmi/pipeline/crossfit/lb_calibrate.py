@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 from scipy.optimize import linprog, minimize
 
+from casmi.core.metric import MAX_RANK, expected_rr
 from casmi.pipeline.crossfit import catalogue, fame, panel, roster
 
 STRATA = (
     "c1_np",
     "c1_other",
     "c2_np_highlit",
+    "c2_np_modlit",
     "c2_np_lowlit",
     "c2_np_not_pc",
     "c2_other_highlit",
@@ -19,8 +22,19 @@ STRATA = (
     "c3_np",
     "c3_other",
 )
+C12_STRATA = (
+    "c1_np",
+    "c1_other",
+    "c2_np_highlit",
+    "c2_np_modlit",
+    "c2_np_lowlit",
+    "c2_np_not_pc",
+    "c2_other_highlit",
+    "c2_other_lowlit",
+)
 STRATUM_IDX = {name: i for i, name in enumerate(STRATA)}
 LOWLIT_THRESHOLD = 10.5
+MODLIT_THRESHOLD = 1000.0
 SEED = 20261212
 DEFAULT_SLACK = 0.015
 DEFAULT_RIDGE = 1e-4
@@ -85,6 +99,7 @@ def default_probe_constraints() -> LinearConstraints:
             "c1_np": -1.0,
             "c1_other": -1.0,
             "c2_np_highlit": -1.0,
+            "c2_np_modlit": -1.0,
             "c2_np_lowlit": -1.0,
             "c2_other_highlit": -1.0,
             "c2_other_lowlit": -1.0,
@@ -256,13 +271,13 @@ def _paired_inst_ratio(
         .join(rr_all.select("bag", rr_other=pl.col("rr")), on="bag", how="inner")
     )
     if not tims.height or not other_rows.height:
-        return {"pairs": 0, "clusters": 0, "rr_tims": float("nan"), "rr_other": float("nan"), "ratio": float("nan"), "delta": float("nan"), "se": float("nan")}
+        return {"pairs": 0, "clusters": 0, "rr_tims": float("nan"), "rr_other": float("nan"), "ratio": float("nan"), "delta": float("nan"), "se": float("nan"), "se_delta": float("nan")}
     if domain_shares:
         other_rows = other_rows.with_columns(
             _dw=pl.col("domain").replace_strict(domain_shares, default=0.0, return_dtype=pl.Float64),
         ).filter(pl.col("_dw") > 0.0)
         if not other_rows.height:
-            return {"pairs": 0, "clusters": 0, "rr_tims": float("nan"), "rr_other": float("nan"), "ratio": float("nan"), "delta": float("nan"), "se": float("nan")}
+            return {"pairs": 0, "clusters": 0, "rr_tims": float("nan"), "rr_other": float("nan"), "ratio": float("nan"), "delta": float("nan"), "se": float("nan"), "se_delta": float("nan")}
         other = other_rows.group_by("mol_id").agg(
             ((pl.col("rr_other") * pl.col("_dw")).sum() / pl.col("_dw").sum()).alias("rr_other"),
         )
@@ -270,7 +285,7 @@ def _paired_inst_ratio(
         other = other_rows.group_by("mol_id").agg(pl.col("rr_other").mean().alias("rr_other"))
     paired = tims.join(other, on="mol_id", how="inner")
     if not paired.height:
-        return {"pairs": 0, "clusters": 0, "rr_tims": float("nan"), "rr_other": float("nan"), "ratio": float("nan"), "delta": float("nan"), "se": float("nan")}
+        return {"pairs": 0, "clusters": 0, "rr_tims": float("nan"), "rr_other": float("nan"), "ratio": float("nan"), "delta": float("nan"), "se": float("nan"), "se_delta": float("nan")}
     rt = paired["rr_tims"].to_numpy().astype(np.float64)
     ro = paired["rr_other"].to_numpy().astype(np.float64)
     clu = paired["cluster"].to_numpy()
@@ -282,6 +297,7 @@ def _paired_inst_ratio(
     m = int(inv.max()) + 1
     if m < 2 or draws <= 0:
         se = float("nan")
+        se_delta = float("nan")
     else:
         rng = np.random.default_rng(seed)
         cn = np.bincount(inv, minlength=m).astype(np.float64)
@@ -293,7 +309,8 @@ def _paired_inst_ratio(
         bo = co[idx].sum(axis=1) / den
         br = (bt + shrink) / (bo + shrink)
         se = float(br.std(ddof=1))
-    return {"pairs": paired.height, "clusters": m, "rr_tims": mean_t, "rr_other": mean_o, "ratio": ratio, "delta": delta, "se": se}
+        se_delta = float((bt - bo).std(ddof=1))
+    return {"pairs": paired.height, "clusters": m, "rr_tims": mean_t, "rr_other": mean_o, "ratio": ratio, "delta": delta, "se": se, "se_delta": se_delta}
 
 
 def _ivw_combine(parts: list[tuple[float, float, int, int]]) -> dict:
@@ -315,16 +332,17 @@ def _ivw_combine(parts: list[tuple[float, float, int, int]]) -> dict:
     return {"bags": sum(p[2] for p in valid), "clusters": sum(p[3] for p in valid), "rr": mean, "se": se}
 
 
-def _apply_ratio(stat: dict, ratio_info: dict) -> dict:
+def _apply_delta(stat: dict, offset_info: dict) -> dict:
     if stat["bags"] == 0 or not np.isfinite(stat["rr"]):
         return stat
-    r = ratio_info["ratio"]
-    if not np.isfinite(r):
+    d = offset_info.get("delta", float("nan"))
+    if not np.isfinite(d):
         return stat
-    rr = float(np.clip(stat["rr"] * r, 0.0, 1.0))
+    rr = float(np.clip(stat["rr"] + d, 0.0, 1.0))
     se_s = 0.0 if not np.isfinite(stat["se"]) else stat["se"]
-    se_r = 0.0 if not np.isfinite(ratio_info["se"]) else ratio_info["se"]
-    se = float(np.hypot(r * se_s, stat["rr"] * se_r))
+    se_d = offset_info.get("se_delta", float("nan"))
+    se_d = 0.0 if not np.isfinite(se_d) else se_d
+    se = float(np.hypot(se_s, se_d))
     return {"bags": stat["bags"], "clusters": stat["clusters"], "rr": rr, "se": se}
 
 
@@ -367,15 +385,22 @@ def summarize_system(
     c1_other_in_cat = _stat_from_frame(f_c1_other.filter(~pl.col("absent")), draws, seed + 14)
     c1_other_absent = _stat_from_frame(f_c1_other.filter(pl.col("absent")), draws, seed + 15)
 
-    c2_np_hi_tims = _stat_from_frame(
-        j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit")),
-        draws,
-        seed + 3,
+    f_np_hi_tims = j_all.filter(
+        (pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit") & (pl.col("literature") > MODLIT_THRESHOLD)
     )
+    f_np_mod_tims = j_all.filter(
+        (pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit") & (pl.col("literature") <= MODLIT_THRESHOLD)
+    )
+    c2_np_hi_tims = _stat_from_frame(f_np_hi_tims, draws, seed + 3)
+    c2_np_mod_tims = _stat_from_frame(f_np_mod_tims, draws, seed + 17)
     f_np_hi_pub = j_all.filter(
-        (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_highlit")
+        (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_highlit") & (pl.col("literature") > MODLIT_THRESHOLD)
+    )
+    f_np_mod_pub = j_all.filter(
+        (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_highlit") & (pl.col("literature") <= MODLIT_THRESHOLD)
     )
     c2_np_hi_pub = _stat_from_frame(f_np_hi_pub, draws, seed + 4, equal_cell_weights=True)
+    c2_np_mod_pub = _stat_from_frame(f_np_mod_pub, draws, seed + 18, equal_cell_weights=True)
     f_np_lo_unpaired = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims"))
     f_np_lo_removed = j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit"))
     c2_np_lo_unpaired = _stat_from_frame(f_np_lo_unpaired, draws, seed + 5)
@@ -403,19 +428,21 @@ def summarize_system(
 
     if mode == "timstof_primary":
         c2_np_hi = c2_np_hi_tims
+        c2_np_mod = c2_np_mod_tims
         c2_np_lo = c2_np_lo_tims
         c2_np_not_pc = c2_np_not_pc_raw
         c2_other_hi = c2_other_hi_raw
     elif mode == "inst_adjusted":
         c2_np_hi = c2_np_hi_tims
+        c2_np_mod = c2_np_mod_tims
         use_off_lo = off_lo if off_lo["pairs"] >= 10 else off_not_pc
-        pub_lo_adj = _apply_ratio(c2_np_lo_pub, use_off_lo)
+        pub_lo_adj = _apply_delta(c2_np_lo_pub, use_off_lo)
         c2_np_lo = _ivw_combine([
             (c2_np_lo_tims["rr"], c2_np_lo_tims["se"], c2_np_lo_tims["bags"], c2_np_lo_tims["clusters"]),
             (pub_lo_adj["rr"], pub_lo_adj["se"], pub_lo_adj["bags"], pub_lo_adj["clusters"]),
         ])
-        c2_np_not_pc = _apply_ratio(c2_np_not_pc_raw, off_not_pc)
-        c2_other_hi = _apply_ratio(c2_other_hi_raw, off_other_hi)
+        c2_np_not_pc = _apply_delta(c2_np_not_pc_raw, off_not_pc)
+        c2_other_hi = _apply_delta(c2_other_hi_raw, off_other_hi)
     else:
         raise ValueError(f"unknown mode: {mode}")
 
@@ -423,6 +450,7 @@ def summarize_system(
         "c1_np": c1_np,
         "c1_other": c1_other,
         "c2_np_highlit": c2_np_hi,
+        "c2_np_modlit": c2_np_mod,
         "c2_np_lowlit": c2_np_lo,
         "c2_np_not_pc": c2_np_not_pc,
         "c2_other_highlit": c2_other_hi,
@@ -447,6 +475,8 @@ def summarize_system(
             "c1_other_absent": c1_other_absent,
             "c2_np_hi_tims": c2_np_hi_tims,
             "c2_np_hi_pub": c2_np_hi_pub,
+            "c2_np_mod_tims": c2_np_mod_tims,
+            "c2_np_mod_pub": c2_np_mod_pub,
             "c2_np_lo_unpaired": c2_np_lo_unpaired,
             "c2_np_lo_removed": c2_np_lo_removed,
             "c2_np_lo_tims": c2_np_lo_tims,
@@ -733,7 +763,12 @@ def _stratum_frames(
 ) -> dict[str, tuple[pl.DataFrame, bool, bool]]:
     f_c1_np = j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims"))
     f_c1_other = j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "other") & pl.col("tims"))
-    f_c2_np_hi = j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit"))
+    f_c2_np_hi = j_all.filter(
+        (pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit") & (pl.col("literature") > MODLIT_THRESHOLD)
+    )
+    f_c2_np_mod = j_all.filter(
+        (pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit") & (pl.col("literature") <= MODLIT_THRESHOLD)
+    )
     f_c2_np_lo = pl.concat(
         [
             j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims")),
@@ -750,6 +785,7 @@ def _stratum_frames(
         "c1_np": (f_c1_np, False, c1_fame_reweight),
         "c1_other": (f_c1_other, False, False),
         "c2_np_highlit": (f_c2_np_hi, False, False),
+        "c2_np_modlit": (f_c2_np_mod, False, False),
         "c2_np_lowlit": (f_c2_np_lo, False, False),
         "c2_np_not_pc": (f_not_pc, False, False),
         "c2_other_highlit": (f_other_hi, True, False),
@@ -819,7 +855,9 @@ def compare_systems(
 
     per_stratum: dict[str, dict] = {}
     diff_vec = np.zeros(len(STRATA), dtype=np.float64)
+    c12_mask = np.array([s in C12_STRATA for s in STRATA], dtype=bool)
     boot_total = np.zeros(draws, dtype=np.float64) if boot_idx is not None else None
+    boot_c12 = np.zeros(draws, dtype=np.float64) if boot_idx is not None else None
 
     for j, name in enumerate(STRATA):
         frame, eq_cell, eq_f3 = sframes[name]
@@ -847,10 +885,14 @@ def compare_systems(
             lo, hi = np.quantile(bd, (0.025, 0.975))
             se = float(bd.std(ddof=1))
             boot_total += w_vec[j] * bd
+            if c12_mask[j]:
+                boot_c12 += w_vec[j] * bd
         else:
             se, lo, hi = float("nan"), delta, delta
             if boot_total is not None:
                 boot_total += w_vec[j] * delta
+                if c12_mask[j]:
+                    boot_c12 += w_vec[j] * delta
         per_stratum[name] = {
             "bags": frame.height,
             "clusters": n_clu,
@@ -863,11 +905,15 @@ def compare_systems(
         }
 
     total_delta = float(w_vec @ diff_vec)
+    c12_delta = float((w_vec * c12_mask) @ diff_vec)
     if boot_total is not None:
         t_lo, t_hi = np.quantile(boot_total, (0.025, 0.975))
         t_se = float(boot_total.std(ddof=1))
+        c12_lo, c12_hi = np.quantile(boot_c12, (0.025, 0.975))
+        c12_se = float(boot_c12.std(ddof=1))
     else:
         t_se, t_lo, t_hi = float("nan"), total_delta, total_delta
+        c12_se, c12_lo, c12_hi = float("nan"), c12_delta, c12_delta
 
     adm_lo = adm_hi = float("nan")
     if a_fit is not None and y_fit is not None:
@@ -880,8 +926,73 @@ def compare_systems(
         "delta": total_delta,
         "se": t_se,
         "ci95": [float(t_lo), float(t_hi)],
+        "delta_c12": c12_delta,
+        "se_c12": c12_se,
+        "ci95_c12": [float(c12_lo), float(c12_hi)],
         "admissible_delta": [float(adm_lo), float(adm_hi)],
         "timstof_vs_pub_c2_gap": float(per_stratum["c2_other_lowlit"]["delta"] - per_stratum["c2_np_not_pc"]["delta"]),
         "diff_vector": [float(x) for x in diff_vec],
         "per_stratum": per_stratum,
     }
+
+
+def judge_issued(issued: pl.DataFrame, table: pl.DataFrame, wanted: pl.DataFrame) -> pl.DataFrame:
+    if wanted.is_empty():
+        raise ValueError("wanted panel bag set is empty")
+    if issued.schema["key"] != table.schema["key"] or issued.schema["molecule_id"] != wanted.schema["molecule_id"]:
+        raise TypeError(f"issued schema {issued.schema} mismatches roster/panel key or molecule_id")
+    bad = issued.filter(~pl.col("molecule_id").is_in(wanted["molecule_id"].implode()))
+    if bad.height:
+        raise ValueError(f"issued contains {bad['molecule_id'].n_unique()} molecule_ids outside wanted panel bags")
+    truth = wanted.select("bag", "molecule_id").join(table.select("bag", truth=pl.col("key")), on="bag")
+    counts = issued.group_by("molecule_id", "rank").agg(pl.len().alias("n_at_rank")).sort("molecule_id", "rank")
+    counts = counts.with_columns(better=(pl.col("n_at_rank").cum_sum().over("molecule_id") - pl.col("n_at_rank")).cast(pl.Int64))
+    ranked = issued.join(counts, on=["molecule_id", "rank"], how="left").filter(pl.col("better") < MAX_RANK)
+    hits = (
+        ranked.join(truth, on="molecule_id")
+        .filter(pl.col("key") == pl.col("truth"))
+        .sort("bag", "better")
+        .unique("bag", keep="first")
+    )
+    if hits.height:
+        rr_vals = expected_rr(
+            hits["better"].to_numpy(),
+            hits["n_at_rank"].to_numpy().astype(np.int64) - 1,
+        )
+        hits = hits.select("bag").with_columns(rr=pl.Series(rr_vals, dtype=pl.Float64))
+    else:
+        hits = pl.DataFrame(schema={"bag": truth.schema["bag"], "rr": pl.Float64})
+    return truth.select("bag").join(hits, on="bag", how="left").with_columns(pl.col("rr").fill_null(0.0))
+
+
+def load_rr(
+    rr_dir: Path,
+    name: str,
+    entry: dict,
+    table: pl.DataFrame,
+    panel_bags: pl.DataFrame,
+) -> tuple[pl.DataFrame | None, pl.DataFrame | None]:
+    p_cls = rr_dir / f"{name}__class.parquet"
+    p_all = rr_dir / f"{name}__all.parquet"
+    if p_cls.exists() and p_all.exists():
+        rr_cls = pl.read_parquet(p_cls)
+        rr_all = pl.read_parquet(p_all)
+    else:
+        extra = entry.get("panel_issued")
+        if not extra or "class" not in extra or "all" not in extra:
+            return None, None
+        fold_arg = entry.get("fold")
+        wanted = panel_bags.filter(pl.col("fold") == fold_arg) if fold_arg is not None else panel_bags
+        out = {}
+        for arm in ("class", "all"):
+            p = Path(extra[arm])
+            if not p.is_absolute():
+                p = panel.RUNS / p
+            if not p.exists():
+                return None, None
+            issued = pl.read_parquet(p).select("molecule_id", "rank", "key")
+            out[arm] = judge_issued(issued, table, wanted)
+        rr_cls, rr_all = out["class"], out["all"]
+    if set(rr_cls["bag"].to_list()) != set(rr_all["bag"].to_list()):
+        raise ValueError(f"{name}: class ({rr_cls.height}) and all ({rr_all.height}) bag sets differ")
+    return rr_cls, rr_all

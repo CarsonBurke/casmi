@@ -7,7 +7,9 @@ import hashlib
 import importlib.util
 import json
 import keyword
+import math
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -15,12 +17,18 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 MANIFEST_NAME = "casmi-release.json"
 SCHEMA = "casmi.release.v1"
 FALLBACK_SMILES = "CCO"
+DEFAULT_SHARD_TIMEOUT_S = 28800.0
+DEFAULT_SOFT_DEADLINE_S = 23400.0
+DEFAULT_COMMIT_TIMEOUT_S = 900.0
+BAD_SMILES_TOKENS = frozenset({"nan", "none", "null", "inf", "-inf"})
 
 
 def _sha256(path: Path) -> tuple[int, str]:
@@ -131,9 +139,18 @@ def prepare_runtime(bundle: Path, work: Path) -> tuple[Path, Path | None]:
         wheels_site.mkdir(parents=True, exist_ok=True)
         wheel_args = [str(w) for w in wheels]
         if importlib.util.find_spec("pip") is not None:
-            cmd = [sys.executable, "-m", "pip", "install", "--no-deps", "--no-index", "--target", str(wheels_site), *wheel_args]
+            cmd = [
+                sys.executable, "-m", "pip", "install",
+                "--no-deps", "--no-index", "--no-compile", "--no-cache-dir",
+                "--disable-pip-version-check", "--quiet",
+                "--target", str(wheels_site), *wheel_args,
+            ]
         elif shutil.which("uv"):
-            cmd = ["uv", "pip", "install", "--python", sys.executable, "--no-deps", "--no-index", "--target", str(wheels_site), *wheel_args]
+            cmd = [
+                "uv", "pip", "install",
+                "--python", sys.executable, "--no-deps", "--no-index",
+                "--target", str(wheels_site), *wheel_args,
+            ]
         else:
             raise RuntimeError("neither pip nor uv available to install staged wheels")
         subprocess.run(cmd, check=True)
@@ -141,9 +158,15 @@ def prepare_runtime(bundle: Path, work: Path) -> tuple[Path, Path | None]:
 
 
 def _visible_gpus(gpus: int | None) -> list[str]:
-    if gpus is not None:
-        return [str(i) for i in range(max(0, gpus))]
     env_vis = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if gpus is not None:
+        if gpus <= 0:
+            return []
+        if env_vis is not None:
+            avail = [d.strip() for d in env_vis.split(",") if d.strip()]
+            if avail:
+                return avail[:gpus]
+        return [str(i) for i in range(gpus)]
     if env_vis is not None:
         return [d.strip() for d in env_vis.split(",") if d.strip()]
     try:
@@ -162,30 +185,155 @@ def _kill_group(proc: subprocess.Popen) -> None:
             proc.kill()
 
 
+def _format_rc(rc: int) -> str:
+    if rc < 0:
+        try:
+            name = signal.Signals(-rc).name
+            return f"signal {-rc} ({name})"
+        except ValueError:
+            return f"signal {-rc}"
+    return f"code {rc}"
+
+
+def _wait_proc_rusage(proc: subprocess.Popen, timeout_s: float | None) -> tuple[int, float]:
+    scale = 1.0 / (1024.0 * 1024.0) if sys.platform == "darwin" else 1.0 / 1024.0
+    if not hasattr(os, "wait4"):
+        rc = proc.wait(timeout=timeout_s)
+        return rc, 0.0
+    if timeout_s is None:
+        _, status, ru = os.wait4(proc.pid, 0)
+        rc = os.waitstatus_to_exitcode(status)
+        proc.returncode = rc
+        return rc, round(float(ru.ru_maxrss) * scale, 1)
+    deadline = time.monotonic() + timeout_s
+    step = 0.01
+    while True:
+        pid, status, ru = os.wait4(proc.pid, os.WNOHANG)
+        if pid != 0:
+            rc = os.waitstatus_to_exitcode(status)
+            proc.returncode = rc
+            return rc, round(float(ru.ru_maxrss) * scale, 1)
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            raise subprocess.TimeoutExpired(proc.args, timeout_s)
+        time.sleep(min(step, rem))
+        step = min(0.05, step * 1.5)
+
+
 class _ShardTracker:
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._active: set[subprocess.Popen] = set()
         self._cancelled = False
 
-    def run(self, cmd: list[str], env: dict[str, str], timeout_s: float) -> None:
+    def run(
+        self,
+        cmd: list[str],
+        env: dict[str, str],
+        timeout_s: float | None,
+        *,
+        log_path: Path | None = None,
+        label: str = "shard",
+    ) -> tuple[float, float]:
+        t0 = time.monotonic()
         with self._lock:
             if self._cancelled:
-                raise RuntimeError("cancelled before shard start")
-            proc = subprocess.Popen(cmd, env=env, start_new_session=True)
-            self._active.add(proc)
+                raise RuntimeError(f"{label} cancelled before start")
+
+        io_lock = threading.Lock()
+        tail: deque[str] = deque(maxlen=60)
+        log_fh = log_path.open("w", encoding="utf-8") if log_path is not None else None
+        proc: subprocess.Popen | None = None
+        reader: threading.Thread | None = None
+
         try:
-            rc = proc.wait(timeout=timeout_s)
+            proc = subprocess.Popen(
+                cmd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                bufsize=1,
+                start_new_session=True,
+            )
+            with self._lock:
+                if self._cancelled:
+                    _kill_group(proc)
+                    with contextlib.suppress(Exception):
+                        proc.wait(timeout=5)
+                    raise RuntimeError(f"{label} cancelled during start")
+                self._active.add(proc)
+
+            def _pump() -> None:
+                nonlocal log_fh
+                assert proc is not None and proc.stdout is not None
+                try:
+                    for line in proc.stdout:
+                        with io_lock:
+                            tail.append(line.rstrip("\n"))
+                            if log_fh is not None:
+                                try:
+                                    log_fh.write(line)
+                                except OSError:
+                                    with contextlib.suppress(OSError):
+                                        log_fh.close()
+                                    log_fh = None
+                        with contextlib.suppress(OSError):
+                            sys.stderr.write(f"[{label}] {line}")
+                            sys.stderr.flush()
+                finally:
+                    with contextlib.suppress(Exception):
+                        proc.stdout.close()
+
+            reader = threading.Thread(target=_pump, daemon=True)
+            reader.start()
+
+            rc, os_rss_mb = _wait_proc_rusage(proc, timeout_s)
+            reader.join(timeout=5.0)
+            elapsed = time.monotonic() - t0
             if rc != 0:
-                raise RuntimeError(f"shard exited with code {rc}: {' '.join(cmd)}")
+                with io_lock:
+                    excerpt = "\n".join(list(tail)[-40:])
+                raise RuntimeError(
+                    f"{label} exited with {_format_rc(rc)} after {elapsed:.1f}s: {' '.join(cmd)}"
+                    + (f"\n--- {label} tail ---\n{excerpt}" if excerpt else "")
+                )
+            return elapsed, os_rss_mb
+        except subprocess.TimeoutExpired as exc:
+            if proc is not None:
+                _kill_group(proc)
+                with contextlib.suppress(Exception):
+                    proc.wait(timeout=5)
+            if reader is not None:
+                reader.join(timeout=2.0)
+            elapsed = time.monotonic() - t0
+            with io_lock:
+                excerpt = "\n".join(list(tail)[-40:])
+            raise RuntimeError(
+                f"{label} timed out after {elapsed:.1f}s (limit {timeout_s}s): {' '.join(cmd)}"
+                + (f"\n--- {label} tail ---\n{excerpt}" if excerpt else "")
+            ) from exc
         except BaseException:
-            _kill_group(proc)
-            with contextlib.suppress(Exception):
-                proc.wait(timeout=5)
+            if proc is not None and proc.returncode is None:
+                _kill_group(proc)
+                with contextlib.suppress(Exception):
+                    proc.wait(timeout=5)
+            if reader is not None:
+                reader.join(timeout=2.0)
             raise
         finally:
-            with self._lock:
-                self._active.discard(proc)
+            if proc is not None:
+                if proc.stdout is not None and reader is None:
+                    with contextlib.suppress(Exception):
+                        proc.stdout.close()
+                with self._lock:
+                    self._active.discard(proc)
+            with io_lock:
+                if log_fh is not None:
+                    with contextlib.suppress(OSError):
+                        log_fh.close()
+                    log_fh = None
 
     def cancel_all(self) -> None:
         with self._lock:
@@ -195,21 +343,73 @@ class _ShardTracker:
             _kill_group(proc)
 
 
+@contextlib.contextmanager
+def _install_signal_cleanup(tracker: _ShardTracker):
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    prev_term = signal.getsignal(signal.SIGTERM)
+    prev_int = signal.getsignal(signal.SIGINT)
+
+    def _handler(signum, _frame):
+        tracker.cancel_all()
+        raise RuntimeError(f"interrupted by signal {signum}")
+
+    signal.signal(signal.SIGTERM, _handler)
+    signal.signal(signal.SIGINT, _handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
+
+
 def _read_sample_ids(sample_csv: Path) -> list[str]:
-    with sample_csv.open("r", encoding="utf-8", newline="") as f:
+    with sample_csv.open("r", encoding="utf-8-sig", newline="") as f:
         reader = csv.reader(f)
         header = next(reader)
         if header[:2] != ["molecule_id", "smiles"]:
             raise ValueError(f"unexpected sample header: {header}")
-        ids = [row[0] for row in reader if row]
+        ids: list[str] = []
+        seen: set[str] = set()
+        for row in reader:
+            if not row:
+                continue
+            if len(row) < 2:
+                raise ValueError(f"malformed sample row in {sample_csv}: {row!r}")
+            mid = row[0]
+            if not mid:
+                raise ValueError(f"empty molecule_id in {sample_csv}")
+            if mid in seen:
+                raise ValueError(f"duplicate molecule_id in {sample_csv}: {mid!r}")
+            seen.add(mid)
+            ids.append(mid)
     if not ids:
         raise ValueError(f"empty sample submission: {sample_csv}")
     return ids
 
 
+def _validate_smiles_field(mid: str, raw: str) -> str:
+    if not raw or not raw.strip():
+        raise ValueError(f"empty prediction for {mid}")
+    parts = raw.split(";")
+    if not (1 <= len(parts) <= 25):
+        raise ValueError(f"invalid prediction count ({len(parts)}) for {mid}")
+    seen: set[str] = set()
+    for p in parts:
+        if not p or p != p.strip() or any(ch.isspace() for ch in p) or "," in p:
+            raise ValueError(f"malformed SMILES token {p!r} for {mid}")
+        if p.lower() in BAD_SMILES_TOKENS:
+            raise ValueError(f"invalid sentinel SMILES token {p!r} for {mid}")
+        if p in seen:
+            raise ValueError(f"duplicate SMILES token {p!r} for {mid}")
+        seen.add(p)
+    return ";".join(parts)
+
+
 def _read_pred_csv(path: Path) -> dict[str, str]:
     out: dict[str, str] = {}
-    with path.open("r", encoding="utf-8", newline="") as f:
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
         reader = csv.reader(f)
         header = next(reader)
         if header[:2] != ["molecule_id", "smiles"]:
@@ -217,13 +417,12 @@ def _read_pred_csv(path: Path) -> dict[str, str]:
         for row in reader:
             if not row:
                 continue
+            if len(row) < 2:
+                raise ValueError(f"malformed prediction row in {path}: {row!r}")
             mid, smi = row[0], row[1]
-            if not smi.strip():
-                raise ValueError(f"empty prediction for {mid}")
-            parts = [p for p in smi.split(";") if p]
-            if not (1 <= len(parts) <= 25):
-                raise ValueError(f"invalid prediction count ({len(parts)}) for {mid}")
-            out[mid] = ";".join(parts)
+            if mid in out:
+                raise ValueError(f"duplicate molecule_id {mid!r} in {path}")
+            out[mid] = _validate_smiles_field(mid, smi)
     return out
 
 
@@ -244,25 +443,56 @@ def _atomic_write_csv(path: Path, rows: list[tuple[str, str]]) -> None:
 
 def prepare_torch_site(input_root: Path, work: Path) -> Path | None:
     hits = _find_all(input_root, "casmi-torch.json")
-    if not hits:
+    valid: list[tuple[Path, str]] = []
+    for manifest_path in hits:
+        try:
+            runtime = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        site = runtime.get("site") if isinstance(runtime, dict) else None
+        if isinstance(site, str) and site.strip():
+            valid.append((manifest_path, site.strip()))
+    if not valid:
         return None
-    manifest_path = hits[0]
-    runtime = json.loads(manifest_path.read_text(encoding="utf-8"))
-    site = runtime.get("site")
-    if not site:
-        return None
+    if len(valid) > 1:
+        raise FileNotFoundError(
+            f"expected at most 1 casmi-torch.json with 'site' under {input_root}, found {len(valid)}: {[str(p) for p, _ in valid]}"
+        )
+    manifest_path, site = valid[0]
     archive = manifest_path.parent / site
     if not archive.is_file():
         raise FileNotFoundError(f"missing torch runtime archive: {archive}")
+    rel_manifest = manifest_path.parent / MANIFEST_NAME
+    if rel_manifest.is_file():
+        try:
+            rel_data = json.loads(rel_manifest.read_text(encoding="utf-8"))
+            spec = (rel_data.get("files") or {}).get(site)
+            if isinstance(spec, dict) and "bytes" in spec:
+                expected_bytes = int(spec["bytes"])
+                actual_bytes = archive.stat().st_size
+                if actual_bytes != expected_bytes:
+                    raise ValueError(
+                        f"torch runtime archive size mismatch for {archive}: {actual_bytes} != {expected_bytes}"
+                    )
+        except ValueError:
+            raise
+        except Exception:
+            pass
     out = work / "torch_site"
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["tar", "-x", "-C", str(out), "-f", str(archive)], check=True)
+    subprocess.run(["tar", "-x", "--no-same-owner", "-C", str(out), "-f", str(archive)], check=True)
     return out
 
 
-def _base_env(src_dir: Path, wheels_site: Path | None, torch_site: Path | None = None) -> dict[str, str]:
+def _base_env(
+    src_dir: Path,
+    wheels_site: Path | None,
+    torch_site: Path | None = None,
+    *,
+    force_fp16: bool = False,
+) -> dict[str, str]:
     env = dict(os.environ)
     paths = [str(src_dir)]
     if torch_site is not None:
@@ -274,7 +504,137 @@ def _base_env(src_dir: Path, wheels_site: Path | None, torch_site: Path | None =
     env["PYTHONPATH"] = os.pathsep.join(paths)
     env["CASMI_SRC"] = str(src_dir)
     env.pop("CASMI_PARENT_SRC", None)
+    if force_fp16:
+        env["CASMI_FORCE_FP16"] = "1"
     return env
+
+
+def _available_cpus() -> int:
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            n = len(os.sched_getaffinity(0))
+            if n > 0:
+                return n
+        except OSError:
+            pass
+    return os.cpu_count() or 4
+
+
+def _apply_shard_env(
+    env: dict[str, str],
+    *,
+    n_shards: int,
+    soft_deadline_s: float | None = None,
+    gpu_id: str | None = None,
+) -> dict[str, str]:
+    out = dict(env)
+    threads = max(1, _available_cpus() // max(1, n_shards))
+    t_str = str(threads)
+    out["CASMI_SHARD_WORKERS"] = t_str
+    out["OMP_NUM_THREADS"] = t_str
+    out["OPENBLAS_NUM_THREADS"] = t_str
+    out["MKL_NUM_THREADS"] = t_str
+    out["NUMBA_NUM_THREADS"] = t_str
+    out["POLARS_MAX_THREADS"] = t_str
+    out["TORCH_NUM_THREADS"] = t_str
+    if soft_deadline_s is not None and soft_deadline_s > 0.0:
+        out["CASMI_DEADLINE_EPOCH"] = f"{time.time() + soft_deadline_s:.3f}"
+        out["CASMI_SOFT_DEADLINE_S"] = f"{soft_deadline_s:.3f}"
+    else:
+        out.pop("CASMI_DEADLINE_EPOCH", None)
+        out.pop("CASMI_SOFT_DEADLINE_S", None)
+    if gpu_id is not None:
+        out["CUDA_VISIBLE_DEVICES"] = gpu_id
+    return out
+
+
+def _resolve_timeouts(serve: dict) -> tuple[float | None, float | None, float]:
+    raw_shard = serve.get("shard_timeout_s", DEFAULT_SHARD_TIMEOUT_S)
+    shard_timeout_s = None if (raw_shard is None or float(raw_shard) <= 0.0) else float(raw_shard)
+    if "soft_deadline_s" in serve:
+        raw_soft = serve["soft_deadline_s"]
+        soft_deadline_s = None if (raw_soft is None or float(raw_soft) <= 0.0) else float(raw_soft)
+    elif shard_timeout_s is None:
+        soft_deadline_s = DEFAULT_SOFT_DEADLINE_S
+    elif shard_timeout_s > 1800.0:
+        soft_deadline_s = min(DEFAULT_SOFT_DEADLINE_S, shard_timeout_s - 900.0)
+    else:
+        soft_deadline_s = shard_timeout_s * 0.85
+    commit_timeout_s = max(float(serve.get("commit_timeout_s", DEFAULT_COMMIT_TIMEOUT_S)), DEFAULT_COMMIT_TIMEOUT_S)
+    return shard_timeout_s, soft_deadline_s, commit_timeout_s
+
+
+def _build_shard_groups(test_df, sample_ids: list[str], n_shards: int) -> tuple[list[list[str]], list[str]]:
+    import polars as pl
+
+    mol_col = pl.col("molecule_id").cast(pl.String)
+    if "precursor_mz" in test_df.columns:
+        agg = (
+            test_df.select(
+                mol_col.alias("_mid"),
+                pl.col("precursor_mz").cast(pl.Float64, strict=False).alias("_pmz"),
+            )
+            .group_by("_mid")
+            .agg(pl.col("_pmz").drop_nans().median().alias("_med"))
+        )
+        mass_map = {
+            str(mid): (float(med) if (med is not None and math.isfinite(float(med))) else 0.0)
+            for mid, med in zip(agg["_mid"].to_list(), agg["_med"].to_list(), strict=True)
+        }
+    else:
+        uniq = test_df.select(mol_col.unique().alias("_mid"))["_mid"].to_list()
+        mass_map = {str(mid): 0.0 for mid in uniq}
+
+    present_ids = [mid for mid in sample_ids if mid in mass_map]
+    missing_in_test = [mid for mid in sample_ids if mid not in mass_map]
+    if not present_ids:
+        return [], missing_in_test
+    present_ids.sort(key=lambda mid: (mass_map[mid], mid))
+    k = max(1, min(n_shards, len(present_ids)))
+    if k == 1:
+        return [present_ids], missing_in_test
+
+    n_blocks = min(len(present_ids), max(k, k * 8))
+    groups: list[list[str]] = [[] for _ in range(k)]
+    n_tot = len(present_ids)
+    for b in range(n_blocks):
+        lo = (b * n_tot) // n_blocks
+        hi = ((b + 1) * n_tot) // n_blocks
+        block = present_ids[lo:hi]
+        if not block:
+            continue
+        cyc = b // k
+        slot = (b % k) if (cyc % 2 == 0) else (k - 1 - (b % k))
+        groups[slot].extend(block)
+    return [g for g in groups if g], missing_in_test
+
+
+def _clean_stale_shards(work_dir: Path) -> None:
+    for pat in ("shard_*.parquet", "shard_*.csv", "shard_*.json", "shard_*.log"):
+        for p in work_dir.glob(pat):
+            with contextlib.suppress(OSError):
+                p.unlink()
+
+
+def _project_wall_s(setup_s: float, max_shard_s: float, total_queries: int) -> dict[str, float]:
+    denom = max(total_queries, 1)
+    return {
+        str(n): round(setup_s + max_shard_s * (n / denom), 1)
+        for n in (400, 2000, 5000, 10000)
+    }
+
+
+def _parent_rss_mb() -> float:
+    scale = 1.0 / (1024.0 * 1024.0) if sys.platform == "darwin" else 1.0 / 1024.0
+    return round(float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * scale, 1)
+
+
+def _rep_rss_mb(rss_info) -> float:
+    if isinstance(rss_info, dict):
+        return max(float(rss_info.get("self_mb", 0.0)), float(rss_info.get("children_max_mb", 0.0)))
+    if isinstance(rss_info, (int, float)):
+        return float(rss_info)
+    return 0.0
 
 
 def run(
@@ -287,7 +647,10 @@ def run(
     work_dir: Path,
     full_rerun: bool,
     gpus: int | None = None,
+    shards: int | None = None,
+    force_fp16: bool = False,
 ) -> dict:
+    t_run0 = time.monotonic()
     bundle_dir = discover_bundle(input_root) if bundle is None else bundle
     manifest = verify_bundle(bundle_dir)
     serve = manifest["serve"]
@@ -295,30 +658,45 @@ def run(
     extra_args = [str(x) for x in serve.get("args", [])]
     max_fallback_rate = float(serve.get("max_fallback_rate", 0.05))
     commit_smoke_n = int(serve.get("commit_smoke_n", 5))
-    shard_timeout_s = float(serve.get("shard_timeout_s", 7200.0))
-    commit_timeout_s = max(float(serve.get("commit_timeout_s", 300.0)), 900.0)
-    fallback_smiles = str(serve.get("fallback_smiles", FALLBACK_SMILES))
+    shard_timeout_s, soft_deadline_s, commit_timeout_s = _resolve_timeouts(serve)
+    fallback_smiles = _validate_smiles_field("fallback", str(serve.get("fallback_smiles", FALLBACK_SMILES)))
 
     work_dir.mkdir(parents=True, exist_ok=True)
     src_dir, wheels_site = prepare_runtime(bundle_dir, work_dir)
     torch_site = prepare_torch_site(input_root, work_dir)
+    setup_s = time.monotonic() - t_run0
     if wheels_site is not None and str(wheels_site) not in sys.path:
         sys.path.insert(0, str(wheels_site))
     import polars as pl
 
-    env = _base_env(src_dir, wheels_site, torch_site)
+    env = _base_env(src_dir, wheels_site, torch_site, force_fp16=force_fp16)
     sample_ids = _read_sample_ids(sample_csv)
+    sample_set = set(sample_ids)
     test_df = pl.read_parquet(test_path)
 
     if not full_rerun:
-        counts = test_df.group_by("molecule_id").len().sort("len", descending=True)
-        smoke_ids = [str(x) for x in counts["molecule_id"].head(commit_smoke_n).to_list()]
+        counts = (
+            test_df.with_columns(pl.col("molecule_id").cast(pl.String).alias("_mid"))
+            .filter(pl.col("_mid").is_in(list(sample_set)))
+            .group_by("_mid")
+            .len()
+            .sort(["len", "_mid"], descending=[True, False])
+        )
+        smoke_ids = [str(x) for x in counts["_mid"].head(commit_smoke_n).to_list()]
         if not smoke_ids:
-            raise ValueError("test parquet has no molecules for commit smoke")
+            raise ValueError("test parquet has no molecules matching sample_submission for commit smoke")
         smoke_parquet = work_dir / "smoke_test.parquet"
-        test_df.filter(pl.col("molecule_id").cast(pl.String).is_in(smoke_ids)).write_parquet(smoke_parquet)
         smoke_out = work_dir / "smoke_pred.csv"
         smoke_report = work_dir / "smoke_report.json"
+        smoke_log = work_dir / "smoke.log"
+        for stale in (smoke_parquet, smoke_out, smoke_report, smoke_log):
+            with contextlib.suppress(OSError):
+                stale.unlink()
+        test_df.filter(pl.col("molecule_id").cast(pl.String).is_in(smoke_ids)).write_parquet(smoke_parquet)
+        del test_df
+        smoke_gpus = _visible_gpus(gpus)
+        smoke_gpu = "" if (gpus is not None and gpus <= 0) else (smoke_gpus[0] if (gpus is not None and smoke_gpus) else None)
+        smoke_env = _apply_shard_env(env, n_shards=1, soft_deadline_s=None, gpu_id=smoke_gpu)
         cmd = [
             sys.executable, "-m", entrypoint,
             "--bundle", str(bundle_dir),
@@ -329,7 +707,9 @@ def run(
             "--strict",
             *extra_args,
         ]
-        _ShardTracker().run(cmd, env, commit_timeout_s)
+        tracker = _ShardTracker()
+        with _install_signal_cleanup(tracker):
+            smoke_elapsed_s, smoke_os_rss_mb = tracker.run(cmd, smoke_env, commit_timeout_s, log_path=smoke_log, label="smoke")
         rep = json.loads(smoke_report.read_text(encoding="utf-8"))
         if int(rep.get("n_queries", 0)) != len(smoke_ids):
             raise RuntimeError(f"commit smoke query count mismatch: {rep.get('n_queries')} != {len(smoke_ids)}")
@@ -341,23 +721,47 @@ def run(
             raise RuntimeError(f"commit smoke missing predictions for {missing_smoke}")
         rows = [(mid, preds.get(mid, fallback_smiles)) for mid in sample_ids]
         _atomic_write_csv(out_csv, rows)
-        return {"mode": "commit_smoke", "smoke_queries": len(smoke_ids), "report": rep}
+        total_elapsed_s = time.monotonic() - t_run0
+        return {
+            "mode": "commit_smoke",
+            "smoke_queries": len(smoke_ids),
+            "setup_s": round(setup_s, 3),
+            "smoke_elapsed_s": round(smoke_elapsed_s, 3),
+            "smoke_peak_rss_mb": round(max(smoke_os_rss_mb, _rep_rss_mb(rep.get("rss_mb"))), 1),
+            "elapsed_s": round(total_elapsed_s, 3),
+            "projected_1gpu_s": _project_wall_s(setup_s, smoke_elapsed_s, len(smoke_ids)),
+            "report": rep,
+        }
 
     gpu_ids = _visible_gpus(gpus)
-    n_shards = max(1, min(len(gpu_ids) if gpu_ids else 1, len(sample_ids)))
-    shard_groups = [sample_ids[i::n_shards] for i in range(n_shards)]
+    requested_shards = shards if shards is not None else (len(gpu_ids) if gpu_ids else 1)
+    n_target_shards = max(1, min(requested_shards, len(sample_ids)))
+    shard_groups, missing_in_test = _build_shard_groups(test_df, sample_ids, n_target_shards)
 
-    tracker = _ShardTracker()
-    shard_outputs: list[tuple[Path, Path]] = []
-    jobs: list[tuple[list[str], dict[str, str]]] = []
+    pre_fallback_rate = len(missing_in_test) / len(sample_ids)
+    if pre_fallback_rate > max_fallback_rate:
+        raise RuntimeError(
+            f"missing_in_test fallback rate {pre_fallback_rate:.4f} ({len(missing_in_test)}/{len(sample_ids)}) "
+            f"exceeded limit {max_fallback_rate:.4f} before shard launch"
+        )
+
+    _clean_stale_shards(work_dir)
+    n_shards = len(shard_groups)
+    shard_outputs: list[tuple[int, int, Path, Path]] = []
+    jobs: list[tuple[int, list[str], dict[str, str], Path]] = []
     for shard_idx, ids in enumerate(shard_groups):
         shard_parquet = work_dir / f"shard_{shard_idx}.parquet"
         shard_out = work_dir / f"shard_{shard_idx}.csv"
         shard_report = work_dir / f"shard_{shard_idx}.json"
+        shard_log = work_dir / f"shard_{shard_idx}.log"
         test_df.filter(pl.col("molecule_id").cast(pl.String).is_in(ids)).write_parquet(shard_parquet)
-        shard_env = dict(env)
-        if gpu_ids:
-            shard_env["CUDA_VISIBLE_DEVICES"] = gpu_ids[shard_idx]
+        gpu_id = gpu_ids[shard_idx % len(gpu_ids)] if gpu_ids else ("" if (gpus is not None and gpus <= 0) else None)
+        shard_env = _apply_shard_env(
+            env,
+            n_shards=n_shards,
+            soft_deadline_s=soft_deadline_s,
+            gpu_id=gpu_id,
+        )
         cmd = [
             sys.executable, "-m", entrypoint,
             "--bundle", str(bundle_dir),
@@ -367,45 +771,122 @@ def run(
             "--report", str(shard_report),
             *extra_args,
         ]
-        jobs.append((cmd, shard_env))
-        shard_outputs.append((shard_out, shard_report))
+        jobs.append((shard_idx, cmd, shard_env, shard_log))
+        shard_outputs.append((shard_idx, len(ids), shard_out, shard_report))
 
-    with ThreadPoolExecutor(max_workers=n_shards) as pool:
-        futs = [pool.submit(tracker.run, cmd, senv, shard_timeout_s) for cmd, senv in jobs]
-        try:
-            for fut in as_completed(futs):
-                fut.result()
-        except BaseException:
-            tracker.cancel_all()
-            raise
+    del test_df
+
+    shard_elapsed: dict[int, float] = {}
+    shard_os_rss: dict[int, float] = {}
+    if jobs:
+        tracker = _ShardTracker()
+        with _install_signal_cleanup(tracker), ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futs = {
+                pool.submit(
+                    tracker.run,
+                    cmd,
+                    senv,
+                    shard_timeout_s,
+                    log_path=slog,
+                    label=f"shard-{sidx}",
+                ): sidx
+                for sidx, cmd, senv, slog in jobs
+            }
+            try:
+                for fut in as_completed(futs):
+                    sidx = futs[fut]
+                    el_s, os_rss_mb = fut.result()
+                    shard_elapsed[sidx] = el_s
+                    shard_os_rss[sidx] = os_rss_mb
+            except BaseException:
+                tracker.cancel_all()
+                raise
 
     merged: dict[str, str] = {}
     total_queries = 0
-    total_fallbacks = 0
-    for shard_out, shard_report in shard_outputs:
-        rep = json.loads(shard_report.read_text(encoding="utf-8"))
-        total_queries += int(rep.get("n_queries", 0))
-        total_fallbacks += int(rep.get("n_fallbacks", 0))
-        merged.update(_read_pred_csv(shard_out))
+    total_fallbacks = len(missing_in_test)
+    total_degraded = 0
+    shard_reports: list[dict] = []
+    consistency: dict[str, set[bool]] = {}
+    peak_shard_rss_mb = 0.0
 
-    if total_queries != len(sample_ids):
-        raise RuntimeError(f"query count mismatch: shards reported {total_queries}, sample has {len(sample_ids)}")
+    for shard_idx, expected_n, shard_out, shard_report in shard_outputs:
+        rep = json.loads(shard_report.read_text(encoding="utf-8"))
+        n_q = int(rep.get("n_queries", 0))
+        if n_q != expected_n:
+            raise RuntimeError(f"shard-{shard_idx} query count mismatch: reported {n_q}, expected {expected_n}")
+        total_queries += n_q
+        shard_fb = int(rep.get("n_fallbacks", 0))
+        shard_deg = int(rep.get("deadline_degraded_queries", rep.get("degraded_queries", 0)))
+        total_fallbacks += shard_fb
+        total_degraded += shard_deg
+        for flag in ("has_isophys", "has_c1_gate"):
+            if flag in rep:
+                consistency.setdefault(flag, set()).add(bool(rep[flag]))
+        rss_info = rep.get("rss_mb")
+        shard_rss = max(shard_os_rss.get(shard_idx, 0.0), _rep_rss_mb(rss_info))
+        peak_shard_rss_mb = max(peak_shard_rss_mb, shard_rss)
+        shard_preds = _read_pred_csv(shard_out)
+        for mid, val in shard_preds.items():
+            if mid in merged:
+                raise RuntimeError(f"duplicate molecule_id across shards: {mid!r}")
+            merged[mid] = val
+        shard_reports.append(
+            {
+                "shard": shard_idx,
+                "n_queries": n_q,
+                "n_fallbacks": shard_fb,
+                "deadline_degraded_queries": shard_deg,
+                "elapsed_s": round(shard_elapsed.get(shard_idx, 0.0), 3),
+                "peak_rss_mb": round(shard_rss, 1),
+                "rss_mb": rss_info,
+            }
+        )
+
+    for flag, vals in consistency.items():
+        if len(vals) > 1:
+            raise RuntimeError(f"inconsistent {flag} across shards: {sorted(vals)}")
+
+    for mid in missing_in_test:
+        merged[mid] = fallback_smiles
+
+    if total_queries + len(missing_in_test) != len(sample_ids):
+        raise RuntimeError(
+            f"query count mismatch: shards reported {total_queries} + {len(missing_in_test)} missing, "
+            f"sample has {len(sample_ids)}"
+        )
 
     rate = total_fallbacks / len(sample_ids)
     if rate > max_fallback_rate:
         raise RuntimeError(f"fallback rate {rate:.4f} ({total_fallbacks}/{len(sample_ids)}) exceeded limit {max_fallback_rate:.4f}")
+
+    if total_queries > 0 and total_degraded >= total_queries:
+        raise RuntimeError(f"all {total_degraded}/{total_queries} scored queries were deadline-degraded")
 
     missing = [mid for mid in sample_ids if mid not in merged]
     if missing:
         raise RuntimeError(f"missing predictions for {len(missing)} sample_submission IDs (first: {missing[0]})")
 
     _atomic_write_csv(out_csv, [(mid, merged[mid]) for mid in sample_ids])
+    max_shard_s = max(shard_elapsed.values(), default=0.0)
+    total_elapsed_s = time.monotonic() - t_run0
     return {
         "mode": "full_rerun",
         "shards": n_shards,
-        "total_queries": total_queries,
+        "visible_gpus": len(gpu_ids),
+        "total_queries": len(sample_ids),
+        "scored_queries": total_queries,
+        "missing_in_test": len(missing_in_test),
         "total_fallbacks": total_fallbacks,
         "fallback_rate": rate,
+        "degraded_queries": total_degraded,
+        "setup_s": round(setup_s, 3),
+        "max_shard_elapsed_s": round(max_shard_s, 3),
+        "elapsed_s": round(total_elapsed_s, 3),
+        "parent_rss_mb": _parent_rss_mb(),
+        "peak_shard_rss_mb": round(peak_shard_rss_mb, 1),
+        "projected_s": _project_wall_s(setup_s, max_shard_s, max(total_queries, 1)),
+        "shard_reports": shard_reports,
     }
 
 
@@ -423,6 +904,8 @@ def main() -> int:
     ap.add_argument("--work", type=Path, default=Path("/tmp/_casmi_work"))
     ap.add_argument("--full", action="store_true")
     ap.add_argument("--gpus", type=int, default=None)
+    ap.add_argument("--shards", type=int, default=None)
+    ap.add_argument("--force-fp16", action="store_true")
     a = ap.parse_args()
 
     test_path = a.test or _find_unique(a.input_root, "test.parquet")
@@ -436,8 +919,12 @@ def main() -> int:
         work_dir=a.work,
         full_rerun=a.full or _is_rerun(),
         gpus=a.gpus,
+        shards=a.shards,
+        force_fp16=a.force_fp16,
     )
-    print(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2), flush=True)
+    if report.get("mode") == "commit_smoke":
+        print(f"commit-stub preflight PASS in {float(report.get('elapsed_s', 0.0)):.1f}s", flush=True)
     return 0
 
 
