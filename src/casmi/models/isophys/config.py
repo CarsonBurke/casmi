@@ -222,7 +222,7 @@ class TrainConfig:
     swap_raw_weight: float = 0.0
     swap_gen_weight: float = 0.25
     swap_every_steps: int = 1
-    graphed_update: bool = False
+    graphed_update: bool = True
     p_floor: float = 0.5
     floor_lo: float = 0.002
     floor_hi: float = 0.03

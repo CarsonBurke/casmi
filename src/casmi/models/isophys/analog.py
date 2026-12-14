@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
+import multiprocessing as mp
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 import torch
 from numba import njit, prange
-from rdkit import Chem
+from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 
 from casmi.core.cache import random_access
-from casmi.core.molstore import MolRecord, MolStore
+from casmi.core.molstore import MolRecord, MolStore, atom_features, bond_features
 from casmi.core.spectra import SpectrumStore
+from casmi.core.structure.skeleton import skeleton_of
 from casmi.models.forward.reference import wl_hashes
 from casmi.pipeline.crossfit import ROOT
 
@@ -422,12 +427,79 @@ class AnalogIndex:
         }
 
 
+def _featurise_ext_smiles_chunk(args: tuple[list[str], bool]) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[np.ndarray]]:
+    smiles_chunk, fp_only = args
+    RDLogger.DisableLog("rdApp.*")
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    n = len(smiles_chunk)
+    fps = np.zeros((n, 32), dtype=np.uint64)
+    bits = np.zeros(n, dtype=np.int16)
+    skels = np.zeros(n, dtype=np.uint64)
+    wl2_list: list[np.ndarray] = []
+    for i, smi in enumerate(smiles_chunk):
+        if not smi:
+            if not fp_only:
+                wl2_list.append(np.zeros(0, dtype=np.uint64))
+            continue
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None or mol.GetNumAtoms() == 0:
+            if not fp_only:
+                wl2_list.append(np.zeros(0, dtype=np.uint64))
+            continue
+        arr = np.zeros((2048,), dtype=np.uint8)
+        fp = gen.GetFingerprint(mol)
+        on = list(fp.GetOnBits())
+        if on:
+            arr[on] = 1
+            fps[i] = np.packbits(arr, bitorder="little").view(np.uint64)
+            bits[i] = len(on)
+        if not fp_only:
+            skels[i] = np.uint64(int(skeleton_of(mol)) & ((1 << 64) - 1))
+            af = atom_features(mol)
+            bonds, bf = bond_features(mol)
+            if len(af) > 0:
+                b_type = bf[:, 0].astype(np.int64) if len(bf) > 0 else np.zeros(0, dtype=np.int64)
+                wl2_list.append(np.sort(wl2_atom_hashes_from_record(af, bonds.astype(np.int64), b_type)))
+            else:
+                wl2_list.append(np.zeros(0, dtype=np.uint64))
+    return fps, bits, skels, wl2_list
+
+
+def _featurise_ext_smiles(
+    smiles_list: list[str],
+    workers: int = 8,
+    chunk: int = 2048,
+    *,
+    fp_only: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[np.ndarray]]:
+    if not smiles_list:
+        return np.zeros((0, 32), dtype=np.uint64), np.zeros(0, dtype=np.int16), np.zeros(0, dtype=np.uint64), []
+    chunks = [(smiles_list[i : i + chunk], fp_only) for i in range(0, len(smiles_list), chunk)]
+    if workers < 2 or len(chunks) == 1:
+        parts = [_featurise_ext_smiles_chunk(c) for c in chunks]
+    else:
+        with mp.get_context("forkserver").Pool(workers) as pool:
+            parts = list(pool.map(_featurise_ext_smiles_chunk, chunks))
+    fps = np.concatenate([p[0] for p in parts], axis=0)
+    bits = np.concatenate([p[1] for p in parts], axis=0)
+    skels = np.concatenate([p[2] for p in parts], axis=0)
+    wl2: list[np.ndarray] = []
+    if not fp_only:
+        for p in parts:
+            wl2.extend(p[3])
+    return fps, bits, skels, wl2
+
+
 def build_s2_analog_index(
     fold,
     out_path: Path,
     *,
     fit_only: bool = True,
     use_all_scans: bool = True,
+    include_open_lib: bool = False,
+    open_lib_dir: Path | None = None,
+    workers: int = 8,
+    tanimoto_cutoff: float = 0.65,
 ) -> AnalogIndex:
     spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
     store = MolStore(ROOT / "data/molstore/corpus")
@@ -491,7 +563,118 @@ def build_s2_analog_index(
         else:
             mid_wl2[m] = np.zeros(0, dtype=np.uint64)
 
-    n_e = len(entries)
+    ext_entries: list[tuple[tuple[int, int], tuple[int, list[int]]]] = []
+    ext_spectra: SpectrumStore | None = None
+    ext_info: dict[int, tuple[bytes, float, np.uint64, np.ndarray, int, np.ndarray]] = {}
+    if include_open_lib:
+        lib_root = open_lib_dir if open_lib_dir is not None else (ROOT / "data/library_open_v2")
+        meta_j = json.loads((lib_root / "library.json").read_text())
+        first_added_row = int(meta_j["first_added_row"])
+        first_new_mol = int(meta_j["first_new_mol_id"])
+        ext_spectra = SpectrumStore(lib_root / "spectra_store")
+        if tuple(ext_spectra.adducts.names) != tuple(ad_names):
+            raise ValueError("open_lib adducts do not match corpus adducts")
+        ext_st = pl.read_parquet(lib_root / "structures.parquet", columns=["mol_id", "key", "smiles", "mass", "train_ik14s"]).sort("mol_id")
+        ext_sq = pl.read_parquet(lib_root / "spectra.parquet", columns=["mol_id", "store_row", "ppm"])
+        ext_sq = ext_sq.filter(
+            (pl.col("store_row") >= first_added_row)
+            & (pl.col("ppm").is_null() | (pl.col("ppm").abs() <= 12.0))
+        )
+        seen_ik_pol = {(bytes(fold.mol_ik14[mid]), pol) for (mid, pol), _ in entries}
+        ext_by_mpa: dict[tuple[int, int, int], list[int]] = {}
+        ext_aids = np.asarray(ext_spectra.adduct_id, dtype=np.int32)
+        for mid_e, srow_e in zip(ext_sq["mol_id"].to_list(), ext_sq["store_row"].to_list(), strict=True):
+            aid = int(ext_aids[int(srow_e)])
+            if aid < 0:
+                continue
+            ch = int(ad_charge[aid])
+            if ch == 0:
+                continue
+            pol = 1 if ch > 0 else -1
+            ext_by_mpa.setdefault((int(mid_e), pol, aid), []).append(int(srow_e))
+
+        ext_best: dict[tuple[int, int], tuple[int, list[int]]] = {}
+        for (mid_e, pol, aid), sids in ext_by_mpa.items():
+            pref = pref_pos if pol > 0 else pref_neg
+            p_rank = pref.get(ad_names[aid], 99)
+            k_mp = (mid_e, pol)
+            if k_mp not in ext_best:
+                ext_best[k_mp] = (aid, sids)
+            else:
+                cur_aid, cur_sids = ext_best[k_mp]
+                cur_rank = pref.get(ad_names[cur_aid], 99)
+                if (len(sids) > len(cur_sids)) or (len(sids) == len(cur_sids) and p_rank < cur_rank):
+                    ext_best[k_mp] = (aid, sids)
+
+        ext_mid_to_row = {int(m): i for i, m in enumerate(ext_st["mol_id"].to_list())}
+        ext_keys_all = ext_st["key"].to_list()
+        ext_smis_all = ext_st["smiles"].to_list()
+        ext_mass_all = ext_st["mass"].to_numpy().astype(np.float64)
+        ext_aliases_all = ext_st["train_ik14s"].to_list()
+        held_ik = fold.held_ik14_set
+        held_sk = fold.held_skel_set
+
+        cand_mids_set: set[int] = set()
+        kept_ext_pairs: list[tuple[tuple[int, int], tuple[int, list[int]]]] = []
+        for (mid_e, pol), val in sorted(ext_best.items()):
+            row_e = ext_mid_to_row.get(mid_e)
+            if row_e is None:
+                continue
+            key_s = ext_keys_all[row_e]
+            key_b = key_s.encode("ascii") if isinstance(key_s, str) else bytes(key_s or b"")
+            if not key_b or (key_b, pol) in seen_ik_pol:
+                continue
+            if fit_only:
+                if mid_e < first_new_mol and not fold.fit_mol_mask[mid_e]:
+                    continue
+                if key_b in held_ik:
+                    continue
+                als = ext_aliases_all[row_e]
+                if als and any((a.encode("ascii") if isinstance(a, str) else bytes(a)) in held_ik for a in als if a):
+                    continue
+            kept_ext_pairs.append(((mid_e, pol), val))
+            cand_mids_set.add(mid_e)
+
+        ext_mids_uniq = sorted(cand_mids_set)
+        ext_smis_uniq = [ext_smis_all[ext_mid_to_row[m]] or "" for m in ext_mids_uniq]
+        ext_fps, ext_bits, ext_skels, ext_wl2 = _featurise_ext_smiles(ext_smis_uniq, workers=workers)
+
+        ext_ok_mask = ext_bits > 0
+        if fit_only and len(ext_mids_uniq) > 0:
+            for idx_u, sk_val in enumerate(ext_skels.tolist()):
+                if sk_val != 0 and int(sk_val) in held_sk:
+                    ext_ok_mask[idx_u] = False
+            held_mids = np.flatnonzero(fold.held_mol_mask)
+            if len(held_mids) > 0 and ext_ok_mask.any():
+                held_smis = [fold.mol_smiles[int(m)] for m in held_mids.tolist()]
+                held_fps_h, held_bits_h, _, _ = _featurise_ext_smiles(held_smis, workers=workers, fp_only=True)
+                ok_idx = np.flatnonzero(ext_ok_mask)
+                _, max_sim = topk_tanimoto_cpu(ext_fps[ok_idx], ext_bits[ok_idx], held_fps_h, held_bits_h, 1)
+                bad_tan = max_sim[:, 0] >= float(tanimoto_cutoff)
+                ext_ok_mask[ok_idx[bad_tan]] = False
+
+        for idx_u, mid_e in enumerate(ext_mids_uniq):
+            if not ext_ok_mask[idx_u]:
+                continue
+            row_e = ext_mid_to_row[mid_e]
+            key_s = ext_keys_all[row_e]
+            key_b = key_s.encode("ascii") if isinstance(key_s, str) else bytes(key_s or b"")
+            ext_info[mid_e] = (
+                key_b,
+                float(ext_mass_all[row_e]),
+                np.uint64(ext_skels[idx_u]),
+                ext_fps[idx_u],
+                int(ext_bits[idx_u]),
+                ext_wl2[idx_u],
+            )
+        for (mid_e, pol), val in kept_ext_pairs:
+            if mid_e in ext_info:
+                key_b = ext_info[mid_e][0]
+                if (key_b, pol) not in seen_ik_pol:
+                    seen_ik_pol.add((key_b, pol))
+                    ext_entries.append(((mid_e, pol), val))
+
+    n_e = len(entries) + len(ext_entries)
     mol_id = np.empty(n_e, dtype=np.int64)
     pol_arr = np.empty(n_e, dtype=np.int8)
     adduct_id = np.empty(n_e, dtype=np.int32)
@@ -531,6 +714,28 @@ def build_s2_analog_index(
         wl2_list.append(w2)
         wl2_off[kept + 1] = wl2_off[kept] + len(w2)
         kept += 1
+
+    if ext_entries and ext_spectra is not None:
+        for (mid_e, pol), (aid, sids) in ext_entries:
+            key_b, mass_e, sk_e, fp_e, bits_e, w2_e = ext_info[mid_e]
+            rmz, rw, rpmz = _merge_ref_scans(ext_spectra, sids, pol, max_peaks=REF_MAX_PEAKS)
+            if rpmz <= 0.0 or float(rw.sum()) <= 0.0:
+                continue
+            mol_id[kept] = -(1 + mid_e)
+            pol_arr[kept] = pol
+            adduct_id[kept] = aid
+            pmz_arr[kept] = rpmz
+            mass_arr[kept] = mass_e
+            ik14_arr[kept] = hash_ik14_bytes(key_b)
+            cl_arr[kept] = -(1 + mid_e)
+            skel_arr[kept] = sk_e
+            fp_u64[kept] = fp_e
+            fp_bits[kept] = bits_e
+            ref_mz[kept] = rmz
+            ref_w[kept] = rw
+            wl2_list.append(w2_e)
+            wl2_off[kept + 1] = wl2_off[kept] + len(w2_e)
+            kept += 1
 
     wl2_cat = np.concatenate(wl2_list) if wl2_list else np.zeros(0, dtype=np.uint64)
     idx = AnalogIndex(
@@ -1028,3 +1233,38 @@ def compute_analog_alignment_gpu(
     tmpl_feat = torch.stack(tmpl_feats, dim=1)
     tmpl_active = torch.stack(tmpl_actives, dim=1)
     return peak_an_feat, tmpl_feat, tmpl_active, an_scalar
+
+
+def main() -> None:
+    from casmi.models.isophys.data import load_s2_fold
+
+    p = argparse.ArgumentParser()
+    p.add_argument("--held", type=int, default=0)
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--include-open-lib", action="store_true")
+    p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--tanimoto-cutoff", type=float, default=0.65)
+    p.add_argument("--out", type=str, required=True)
+    args = p.parse_args()
+
+    fold = load_s2_fold(args.held, "np3_v4", filter_mass_ok=True)
+    out_p = Path(args.out)
+    idx = build_s2_analog_index(
+        fold,
+        out_p,
+        fit_only=not args.all,
+        use_all_scans=True,
+        include_open_lib=args.include_open_lib,
+        workers=args.workers,
+        tanimoto_cutoff=args.tanimoto_cutoff,
+    )
+    AnalogIndex.ensure_mmap(out_p)
+    n_ext = int((idx.mol_id < 0).sum())
+    print(
+        f"built {out_p}: entries={len(idx.mol_id)} (pos={len(idx.pos_indices)}, neg={len(idx.neg_indices)}, ext={n_ext})",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    main()

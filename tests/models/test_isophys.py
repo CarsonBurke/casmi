@@ -1219,3 +1219,40 @@ def test_aprotic_carrier_nl_cuda_matches_cpu():
         )
         assert torch.allclose(oc["ll_gen_bag"], og["ll_gen_bag"].cpu(), atol=1e-3, rtol=1e-3)
         assert torch.allclose(oc["r_bilat"], og["r_bilat"].cpu(), atol=1e-3, rtol=1e-3)
+
+
+def test_featurise_ext_smiles_parity():
+    from rdkit import Chem
+
+    from casmi.core.structure.skeleton import skeleton_of
+    from casmi.models.isophys.analog import (
+        _featurise_ext_smiles,
+        smiles_to_fp_u64,
+        wl2_atom_hashes_from_record,
+    )
+
+    smis = [
+        "COc1ccc(C(=O)O)cc1",
+        "CC(=O)Oc1ccccc1C(=O)O",
+        "CN1C=NC2=C1C(=O)N(C(=O)N2C)C",
+        "",
+        "INVALID_SMILES_XYZ",
+    ]
+    fps, bits, skels, wl2 = _featurise_ext_smiles(smis, workers=1)
+    fps_fp, bits_fp, _, wl2_fp = _featurise_ext_smiles(smis, workers=1, fp_only=True)
+    ref_fps, ref_bits = smiles_to_fp_u64(smis)
+    assert np.array_equal(fps, ref_fps)
+    assert np.array_equal(bits, ref_bits)
+    assert np.array_equal(fps_fp, ref_fps)
+    assert np.array_equal(bits_fp, ref_bits)
+    assert wl2_fp == []
+    assert len(wl2) == len(smis)
+    for i in range(3):
+        mol = Chem.MolFromSmiles(smis[i])
+        assert int(skels[i]) == (int(skeleton_of(mol)) & ((1 << 64) - 1))
+        rec = process_smiles_3cut_deduped(smis[i])
+        b_type = np.asarray(rec.bond_feat[:, 0], dtype=np.int64) if len(rec.bond_feat) > 0 else np.zeros(0, dtype=np.int64)
+        ref_w2 = np.sort(wl2_atom_hashes_from_record(np.asarray(rec.atom_feat), np.asarray(rec.bonds, dtype=np.int64), b_type))
+        assert np.array_equal(wl2[i], ref_w2)
+    assert int(bits[3]) == 0 and len(wl2[3]) == 0
+    assert int(bits[4]) == 0 and len(wl2[4]) == 0

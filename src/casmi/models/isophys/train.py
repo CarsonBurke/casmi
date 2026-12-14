@@ -41,7 +41,7 @@ from casmi.models.isophys.data import (
     sample_bag_view,
 )
 from casmi.models.isophys.model import IsoPhysModel, listwise_loss, peak_contrast_loss, swap_variance_loss
-from casmi.nn.checkpoint import save_atomic
+from casmi.nn.checkpoint import Checkpointer, save_atomic
 from casmi.nn.cuda_graph import compiled, use_expandable_segments
 from casmi.nn.training import EMA, GraphedUpdate, freeze_gc, lr_at, make_optimizers, set_lr_scale
 from casmi.pipeline.crossfit import ROOT
@@ -496,62 +496,78 @@ class Phase2Dataset(IterableDataset):
             except (ValueError, BatchOverflow):
                 continue
 
-            swap_inst_mol = []
-            swap_inst_spec = []
-            swap_inst_bag = []
-            swap_inst_pair = []
-            swap_inst_weight = []
-            swap_scale = np.ones(sh.spectra, dtype=np.float64)
-            for b in range(B):
-                partner = b ^ 1 if (b ^ 1) < B else (b - 1)
-                rescale = bool(rng.random() < 0.5)
-                ratio = (bag_entries[b][1] / max(bag_entries[partner][1], 50.0)) if rescale else 1.0
-                p_start = int(bag_s_start[partner])
-                p_len = int(bag_s_len[partner])
-                p_eff = scans_data[partner]["eff_w"]
-                for k in range(K):
-                    if not cand_valid[b, k]:
-                        continue
-                    m_idx = int(cand_mol_idx[b, k])
-                    pair_id = b * K + k
-                    for j in range(p_len):
-                        idx_sw = len(swap_inst_mol)
-                        swap_inst_mol.append(m_idx)
-                        swap_inst_spec.append(p_start + j)
-                        swap_inst_bag.append(b)
-                        swap_inst_pair.append(pair_id)
-                        swap_inst_weight.append(float(p_eff[j]))
-                        if idx_sw < sh.spectra:
-                            swap_scale[idx_sw] = ratio
-
-            swap_n_inst = len(swap_inst_mol)
-            swap_i_mol = np.zeros(sh.spectra, dtype=np.int32)
-            swap_i_spec = np.zeros(sh.spectra, dtype=np.int32)
-            swap_i_bag = np.zeros(sh.spectra, dtype=np.int32)
-            swap_i_pair = np.zeros(sh.spectra, dtype=np.int32)
-            swap_i_weight = np.zeros(sh.spectra, dtype=np.float32)
-            s_peaks_np = tensors["s_peaks"].numpy()
-            sw_item_rows = int(sum(len(records[m].formulas) for m in swap_inst_mol)) if swap_n_inst else 0
-            sw_pairs = int(sum(len(records[m].frag_lo) for m in swap_inst_mol)) if swap_n_inst else 0
-            sw_peaks = int(s_peaks_np[np.asarray(swap_inst_spec, dtype=np.int64)].sum()) if swap_n_inst else 0
-            swap_ok = (
-                swap_n_inst > 0
-                and swap_n_inst <= sh.spectra - 1
-                and sw_item_rows <= sh.item_rows - 1
-                and sw_pairs <= sh.pairs - 1
-                and sw_peaks <= sh.peaks - 1
+            do_swap_ds = bool(
+                self.cfg.swap_var_weight > 0.0
+                or self.cfg.swap_slate_weight > 0.0
+                or self.cfg.swap_raw_weight > 0.0
+                or self.cfg.swap_gen_weight > 0.0
             )
-            if swap_ok:
-                swap_i_mol[:swap_n_inst] = np.asarray(swap_inst_mol, np.int32)
-                swap_i_spec[:swap_n_inst] = np.asarray(swap_inst_spec, np.int32)
-                swap_i_bag[:swap_n_inst] = np.asarray(swap_inst_bag, np.int32)
-                swap_i_pair[:swap_n_inst] = np.asarray(swap_inst_pair, np.int32)
-                swap_i_weight[:swap_n_inst] = np.asarray(swap_inst_weight, np.float32)
-                swap_n = np.array([len(records), swap_n_inst], dtype=np.int32)
+            if do_swap_ds:
+                swap_inst_mol = []
+                swap_inst_spec = []
+                swap_inst_bag = []
+                swap_inst_pair = []
+                swap_inst_weight = []
+                swap_scale = np.ones(sh.spectra, dtype=np.float64)
+                for b in range(B):
+                    partner = b ^ 1 if (b ^ 1) < B else (b - 1)
+                    rescale = bool(rng.random() < 0.5)
+                    ratio = (bag_entries[b][1] / max(bag_entries[partner][1], 50.0)) if rescale else 1.0
+                    p_start = int(bag_s_start[partner])
+                    p_len = int(bag_s_len[partner])
+                    p_eff = scans_data[partner]["eff_w"]
+                    for k in range(K):
+                        if not cand_valid[b, k]:
+                            continue
+                        m_idx = int(cand_mol_idx[b, k])
+                        pair_id = b * K + k
+                        for j in range(p_len):
+                            idx_sw = len(swap_inst_mol)
+                            swap_inst_mol.append(m_idx)
+                            swap_inst_spec.append(p_start + j)
+                            swap_inst_bag.append(b)
+                            swap_inst_pair.append(pair_id)
+                            swap_inst_weight.append(float(p_eff[j]))
+                            if idx_sw < sh.spectra:
+                                swap_scale[idx_sw] = ratio
+
+                swap_n_inst = len(swap_inst_mol)
+                swap_i_mol = np.zeros(sh.spectra, dtype=np.int32)
+                swap_i_spec = np.zeros(sh.spectra, dtype=np.int32)
+                swap_i_bag = np.zeros(sh.spectra, dtype=np.int32)
+                swap_i_pair = np.zeros(sh.spectra, dtype=np.int32)
+                swap_i_weight = np.zeros(sh.spectra, dtype=np.float32)
+                s_peaks_np = tensors["s_peaks"].numpy()
+                sw_item_rows = int(sum(len(records[m].formulas) for m in swap_inst_mol)) if swap_n_inst else 0
+                sw_pairs = int(sum(len(records[m].frag_lo) for m in swap_inst_mol)) if swap_n_inst else 0
+                sw_peaks = int(s_peaks_np[np.asarray(swap_inst_spec, dtype=np.int64)].sum()) if swap_n_inst else 0
+                swap_ok = (
+                    swap_n_inst > 0
+                    and swap_n_inst <= sh.spectra - 1
+                    and sw_item_rows <= sh.item_rows - 1
+                    and sw_pairs <= sh.pairs - 1
+                    and sw_peaks <= sh.peaks - 1
+                )
+                if swap_ok:
+                    swap_i_mol[:swap_n_inst] = np.asarray(swap_inst_mol, np.int32)
+                    swap_i_spec[:swap_n_inst] = np.asarray(swap_inst_spec, np.int32)
+                    swap_i_bag[:swap_n_inst] = np.asarray(swap_inst_bag, np.int32)
+                    swap_i_pair[:swap_n_inst] = np.asarray(swap_inst_pair, np.int32)
+                    swap_i_weight[:swap_n_inst] = np.asarray(swap_inst_weight, np.float32)
+                    swap_n = np.array([len(records), swap_n_inst], dtype=np.int32)
+                else:
+                    swap_n = np.array([len(records), 1], dtype=np.int32)
+                    swap_i_weight[0] = 1.0
+                    swap_scale[:] = 1.0
             else:
-                swap_n = np.array([len(records), 1], dtype=np.int32)
-                swap_i_weight[0] = 1.0
-                swap_scale[:] = 1.0
+                swap_ok = False
+                swap_n = np.zeros(2, dtype=np.int32)
+                swap_i_mol = np.zeros(1, dtype=np.int32)
+                swap_i_spec = np.zeros(1, dtype=np.int32)
+                swap_i_bag = np.zeros(1, dtype=np.int32)
+                swap_i_pair = np.zeros(1, dtype=np.int32)
+                swap_i_weight = np.zeros(1, dtype=np.float32)
+                swap_scale = np.ones(1, dtype=np.float64)
 
             yielded_p2 += 1
             if yielded_p2 % 48 == 0:
@@ -1170,99 +1186,115 @@ def train(cfg: TrainConfig) -> dict:
     for opt in opts:
         opt.zero_grad(set_to_none=True)
 
-    with freeze_gc():
-        for item in loader:
-            v = _to_device(item["tensors"], device)
-            if cfg.phase == 1:
-                assert step_fn is not None
-                with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                    loss, m_vec = step_fn(v)
-                (loss / cfg.grad_accum).backward()
-            else:
-                assert p2_fns is not None
-                enc_fn, real_fn, swap_fn = p2_fns
-                cand_valid = item["cand_valid"].to(device, non_blocking=True)
-                v_sw = dict(v)
-                v_sw["n"] = item["swap_n"].to(device, non_blocking=True)
-                v_sw["i_mol"] = item["swap_i_mol"].to(device, non_blocking=True)
-                v_sw["i_spec"] = item["swap_i_spec"].to(device, non_blocking=True)
-                sw_bag = item["swap_i_bag"].to(device, non_blocking=True).long()
-                sw_pair = item["swap_i_pair"].to(device, non_blocking=True).long()
-                sw_w = item["swap_i_weight"].to(device, non_blocking=True).float()
-                sw_scale = item["swap_scale"].to(device, non_blocking=True)
-                swap_ok = item["swap_ok"].to(device, non_blocking=True)
-                an_args = (
-                    item["an_cand_mass"].to(device, non_blocking=True),
-                    item["an_tmpl_ref_idx"].to(device, non_blocking=True),
-                    item["an_tmpl_tan"].to(device, non_blocking=True),
-                    item["an_tmpl_unmap_lo"].to(device, non_blocking=True),
-                    item["an_tmpl_unmap_hi"].to(device, non_blocking=True),
-                    item["an_tmpl_n_unmap"].to(device, non_blocking=True),
-                )
-                do_swap_this = do_swap_any and (micro_step % swap_every == 0)
-                m_vec = _run_phase2_stitched_backward(
-                    enc_fn,
-                    real_fn,
-                    swap_fn,
-                    v,
-                    cand_valid,
-                    v_sw,
-                    sw_bag,
-                    sw_pair,
-                    sw_w,
-                    sw_scale,
-                    swap_ok,
-                    an_args,
-                    do_swap_this=do_swap_this,
-                    swap_mult=float(swap_every),
-                    grad_accum=cfg.grad_accum,
-                    use_atom_h=bool(cfg.model.bilat_peak_atom),
-                    amp_device_type=device.type,
-                    freeze_trunk=freeze_trunk,
-                )
+    ckpter = Checkpointer(out_dir / "last.pt", lambda: {}, minutes=0.0)
+    try:
+        with freeze_gc():
+            for item in loader:
+                v = _to_device(item["tensors"], device)
+                if cfg.phase == 1:
+                    assert step_fn is not None
+                    with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                        loss, m_vec = step_fn(v)
+                    (loss / cfg.grad_accum).backward()
+                else:
+                    assert p2_fns is not None
+                    enc_fn, real_fn, swap_fn = p2_fns
+                    cand_valid = item["cand_valid"].to(device, non_blocking=True)
+                    do_swap_this = do_swap_any and (micro_step % swap_every == 0)
+                    if do_swap_this:
+                        v_sw = dict(v)
+                        v_sw["n"] = item["swap_n"].to(device, non_blocking=True)
+                        v_sw["i_mol"] = item["swap_i_mol"].to(device, non_blocking=True)
+                        v_sw["i_spec"] = item["swap_i_spec"].to(device, non_blocking=True)
+                        sw_bag = item["swap_i_bag"].to(device, non_blocking=True).long()
+                        sw_pair = item["swap_i_pair"].to(device, non_blocking=True).long()
+                        sw_w = item["swap_i_weight"].to(device, non_blocking=True).float()
+                        sw_scale = item["swap_scale"].to(device, non_blocking=True)
+                        swap_ok = item["swap_ok"].to(device, non_blocking=True)
+                    else:
+                        v_sw = v
+                        sw_bag = cand_valid
+                        sw_pair = cand_valid
+                        sw_w = cand_valid
+                        sw_scale = cand_valid
+                        swap_ok = cand_valid
+                    an_args = (
+                        item["an_cand_mass"].to(device, non_blocking=True),
+                        item["an_tmpl_ref_idx"].to(device, non_blocking=True),
+                        item["an_tmpl_tan"].to(device, non_blocking=True),
+                        item["an_tmpl_unmap_lo"].to(device, non_blocking=True),
+                        item["an_tmpl_unmap_hi"].to(device, non_blocking=True),
+                        item["an_tmpl_n_unmap"].to(device, non_blocking=True),
+                    )
+                    m_vec = _run_phase2_stitched_backward(
+                        enc_fn,
+                        real_fn,
+                        swap_fn,
+                        v,
+                        cand_valid,
+                        v_sw,
+                        sw_bag,
+                        sw_pair,
+                        sw_w,
+                        sw_scale,
+                        swap_ok,
+                        an_args,
+                        do_swap_this=do_swap_this,
+                        swap_mult=float(swap_every),
+                        grad_accum=cfg.grad_accum,
+                        use_atom_h=bool(cfg.model.bilat_peak_atom),
+                        amp_device_type=device.type,
+                        freeze_trunk=freeze_trunk,
+                    )
 
-            micro_step += 1
-            accum += 1
-            running.add_(m_vec.double())
-            running_n += 1
+                micro_step += 1
+                accum += 1
+                running.add_(m_vec.double())
+                running_n += 1
 
-            if accum < cfg.grad_accum:
-                continue
+                if accum < cfg.grad_accum:
+                    continue
 
-            scale = lr_at(step, total_steps, warmup_steps, cfg) / max(cfg.lr, 1e-12)
-            updater(scale)
-            step += 1
-            accum = 0
+                scale = lr_at(step, total_steps, warmup_steps, cfg) / max(cfg.lr, 1e-12)
+                updater(scale)
+                step += 1
+                accum = 0
 
-            if step % cfg.log_every_steps == 0 or step == 1 or step == total_steps:
-                avg = (running / max(running_n, 1)).cpu().numpy()
-                now = time.monotonic()
-                dt = max(now - last_log, 1e-6)
-                last_log = now
-                msg = " ".join(f"{k}={v_:.4f}" for k, v_ in zip(metric_names, avg.tolist(), strict=True))
-                print(f"step={step}/{total_steps} lr_s={scale:.3f} s/it={dt/max(running_n,1):.3f} {msg}", flush=True)
-                running.zero_()
-                running_n = 0
+                if step % cfg.log_every_steps == 0 or step == 1 or step == total_steps:
+                    avg = (running / max(running_n, 1)).cpu().numpy()
+                    now = time.monotonic()
+                    dt = max(now - last_log, 1e-6)
+                    last_log = now
+                    msg = " ".join(f"{k}={v_:.4f}" for k, v_ in zip(metric_names, avg.tolist(), strict=True))
+                    print(f"step={step}/{total_steps} lr_s={scale:.3f} s/it={dt/max(running_n,1):.3f} {msg}", flush=True)
+                    running.zero_()
+                    running_n = 0
 
-            if step % cfg.eval_every_steps == 0 or step == total_steps:
-                model_sd = {k: v_.detach().cpu() for k, v_ in model.state_dict().items()}
-                with ema.applied(decontract=True):
-                    ema_sd = {k: v_.detach().cpu() for k, v_ in model.state_dict().items()}
-                rec = {
-                    "schema": SCHEMA_VERSION,
-                    "fold_generation": fold.generation,
-                    "held": cfg.held,
-                    "phase": cfg.phase,
-                    "step": step,
-                    "config": asdict(cfg.model),
-                    "model": model_sd,
-                    "ema": ema_sd,
-                }
-                save_atomic(rec, out_dir / "last.pt")
-                if step == total_steps:
-                    save_atomic(rec, out_dir / "final.pt")
-            if step >= total_steps:
-                break
+                do_ckpt = (cfg.eval_every_steps > 0 and step % cfg.eval_every_steps == 0) or step == total_steps
+                if do_ckpt:
+                    model_sd = {k: v_.detach().cpu() for k, v_ in model.state_dict().items()}
+                    with ema.applied(decontract=True):
+                        ema_sd = {k: v_.detach().cpu() for k, v_ in model.state_dict().items()}
+                    rec = {
+                        "schema": SCHEMA_VERSION,
+                        "fold_generation": fold.generation,
+                        "held": cfg.held,
+                        "phase": cfg.phase,
+                        "step": step,
+                        "config": asdict(cfg.model),
+                        "model": model_sd,
+                        "ema": ema_sd,
+                    }
+                    if step == total_steps:
+                        ckpter.close()
+                        save_atomic(rec, out_dir / "last.pt")
+                        save_atomic(rec, out_dir / "final.pt")
+                    else:
+                        ckpter.save(rec, out_dir / "last.pt")
+                if step >= total_steps:
+                    break
+    finally:
+        ckpter.close()
 
     elapsed = time.monotonic() - t0
     summary = {"steps": step, "elapsed_s": elapsed, "fold_generation": fold.generation, "held": cfg.held, "phase": cfg.phase}
@@ -1354,7 +1386,7 @@ def main() -> None:
     p.add_argument("--swap-raw-weight", type=float, default=0.0)
     p.add_argument("--hard-neg-strata", action="store_true")
     p.add_argument("--analog-index-path", type=str, default="")
-    p.add_argument("--graphed-update", action="store_true")
+    p.add_argument("--graphed-update", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--peak-contrast-weight", type=float, default=0.0)
     p.add_argument("--peak-contrast-margin", type=float, default=1.0)
     p.add_argument("--list-label-smoothing", type=float, default=0.0)

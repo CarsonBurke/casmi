@@ -1252,6 +1252,7 @@ def evaluate_forward_panel_s2(
     out_parquet: Path | None = None,
     tta_ppm_grid: tuple[float, ...] = (0.0,),
     tta_ce_grid: tuple[float, ...] = (0.0,),
+    analog_index_path: Path | None = None,
 ) -> dict:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_isophys_checkpoint(ckpt_path, device, use_ema=True)
@@ -1306,7 +1307,7 @@ def evaluate_forward_panel_s2(
     an_lookup = None
     an_gpu_tbls = None
     if use_bilateral and model.cfg.bilat_analog:
-        an_path = ROOT / f"data/tmp/isophys_analog_idx_f{held}_s2_v1.npz"
+        an_path = analog_index_path if analog_index_path is not None else (ROOT / f"data/tmp/isophys_analog_idx_f{held}_s2_v1.npz")
         if an_path.is_file():
             an_idx = AnalogIndex.load(an_path)
             an_lookup, an_gpu_tbls = _prepare_eval_analog_lookup(an_idx, cand_smis, device)
@@ -1426,6 +1427,7 @@ def evaluate_inverse_slates(
     out_parquet: Path | None = None,
     tta_ppm_grid: tuple[float, ...] = (0.0,),
     tta_ce_grid: tuple[float, ...] = (0.0,),
+    analog_index_path: Path | None = None,
 ) -> dict:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_isophys_checkpoint(ckpt_path, device, use_ema=True)
@@ -1514,7 +1516,7 @@ def evaluate_inverse_slates(
     an_lookup = None
     an_gpu_tbls = None
     if use_bilateral and model.cfg.bilat_analog:
-        an_path = ROOT / f"data/tmp/isophys_analog_idx_f{held}_s2_v1.npz"
+        an_path = analog_index_path if analog_index_path is not None else (ROOT / f"data/tmp/isophys_analog_idx_f{held}_s2_v1.npz")
         if an_path.is_file():
             an_idx = AnalogIndex.load(an_path)
             an_lookup, an_gpu_tbls = _prepare_eval_analog_lookup(an_idx, cand_smis, device)
@@ -1638,6 +1640,7 @@ def evaluate_panel_raw_top(
     out_parquet: Path | None = None,
     tta_ppm_grid: tuple[float, ...] = (0.0,),
     tta_ce_grid: tuple[float, ...] = (0.0,),
+    analog_index_path: Path | None = None,
 ) -> dict:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = load_isophys_checkpoint(ckpt_path, device, use_ema=True)
@@ -1708,7 +1711,7 @@ def evaluate_panel_raw_top(
     an_lookup = None
     an_gpu_tbls = None
     if use_bilateral and model.cfg.bilat_analog:
-        an_path = ROOT / f"data/tmp/isophys_analog_idx_f{held}_s2_v1.npz"
+        an_path = analog_index_path if analog_index_path is not None else (ROOT / f"data/tmp/isophys_analog_idx_f{held}_s2_v1.npz")
         if an_path.is_file():
             an_idx = AnalogIndex.load(an_path)
             an_lookup, an_gpu_tbls = _prepare_eval_analog_lookup(an_idx, cand_smis, device)
@@ -1795,6 +1798,7 @@ def main() -> None:
     p.add_argument("--no-bilateral", action="store_true")
     p.add_argument("--tta-ppm", action="store_true")
     p.add_argument("--tta-ce", action="store_true")
+    p.add_argument("--analog-index", type=Path, default=None)
     p.add_argument("--out", type=Path, default=None)
     args = p.parse_args()
     tta_ppm = (-3.0, -1.5, 0.0, 1.5, 3.0) if args.tta_ppm else (0.0,)
@@ -1808,6 +1812,7 @@ def main() -> None:
             out_parquet=args.out_parquet,
             tta_ppm_grid=tta_ppm,
             tta_ce_grid=tta_ce,
+            analog_index_path=args.analog_index,
         )
     elif args.panel_lists is not None:
         rep = evaluate_forward_panel_s2(
@@ -1818,6 +1823,7 @@ def main() -> None:
             out_parquet=args.out_parquet,
             tta_ppm_grid=tta_ppm,
             tta_ce_grid=tta_ce,
+            analog_index_path=args.analog_index,
         )
     elif args.inverse_slates is not None:
         rep = evaluate_inverse_slates(
@@ -1829,6 +1835,7 @@ def main() -> None:
             out_parquet=args.out_parquet,
             tta_ppm_grid=tta_ppm,
             tta_ce_grid=tta_ce,
+            analog_index_path=args.analog_index,
         )
     else:
         rep = evaluate_fold_neighbours_and_swapguard(
