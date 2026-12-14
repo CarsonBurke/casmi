@@ -795,3 +795,49 @@ def test_fail_closed_pubchem_tag_write_ordering_and_limit_isolation(
     custom_iss_dir, custom_tag_dir = mod.resolve_output_dirs(tmp_path, "custom_tag", limit=5, out_dir=tmp_path / "custom")
     assert custom_iss_dir == tmp_path / "custom"
     assert custom_tag_dir == tmp_path / "custom" / "custom_tag"
+
+
+def test_gnps_sub_mode_none_writes_false_meta_and_flags_unmasked(tmp_path: Path) -> None:
+    mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
+
+    truth_k = "KEYTRUTH000001"
+    decoy_k = "KEYDECOY000001"
+    masks_df = pl.DataFrame(
+        {
+            "bag": [1],
+            "molecule_id": ["Q1"],
+            "key": [truth_k],
+            "cluster": [1],
+            "formula": ["C10H10O2"],
+            "mass": [162.068],
+            "remove_ik14s_tan85": [[decoy_k]],
+            "remove_db_ik14s_tan85": [[]],
+        }
+    )
+    masks_df.write_parquet(tmp_path / "c3a_absent_np_f0_masks.parquet")
+    db_path = tmp_path / "db_structures.parquet"
+    pl.DataFrame(
+        {"ik14": [truth_k, decoy_k], "formula": ["C10H10O2", "C10H10O2"], "smiles": ["CCO", "CCCO"]}
+    ).write_parquet(db_path)
+
+    iss_df = mod.build_issued_dataframe({"Q1": [{"key": truth_k}]}, ["Q1"])
+    spec = mod.SUBSET_SPECS["c3a_tan85"]
+
+    meta_none = mod.build_issued_meta(spec, "none", {"total_leaks": 0})
+    assert meta_none["exclude_gnps_sub"] is False
+    assert meta_none["gnps_sub_mode"] == "none"
+    p_none = tmp_path / "run_none__c3a_tan85.parquet"
+    mod.write_issued_if_clean(iss_df, p_none, {"total_leaks": 0}, "c3a_tan85", meta=meta_none)
+    judged_none = bench_f0.judge_c3_bench(p_none, "c3a_tan85", bench_dir=tmp_path, db_structures_path=db_path, draws=0)
+    assert "C3_GNPS_SUB_UNMASKED" in judged_none["flags"]
+
+    meta_strict = mod.build_issued_meta(spec, "strict", {"total_leaks": 0})
+    assert meta_strict["exclude_gnps_sub"] is True
+    assert meta_strict["gnps_sub_mode"] == "strict"
+    p_strict = tmp_path / "run_strict__c3a_tan85.parquet"
+    mod.write_issued_if_clean(iss_df, p_strict, {"total_leaks": 0}, "c3a_tan85", meta=meta_strict)
+    judged_strict = bench_f0.judge_c3_bench(
+        p_strict, "c3a_tan85", bench_dir=tmp_path, db_structures_path=db_path, draws=0
+    )
+    assert "C3_GNPS_SUB_UNMASKED" not in judged_strict["flags"]
+    assert "C3_MASK_UNVERIFIED" not in judged_strict["flags"]

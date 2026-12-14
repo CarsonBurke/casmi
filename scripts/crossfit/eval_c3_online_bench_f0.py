@@ -947,6 +947,18 @@ def resolve_output_dirs(
     return iss_dir, iss_dir / tag
 
 
+def build_issued_meta(spec: SubsetSpec, gnps_sub_mode: str, leak_report: dict[str, int]) -> dict[str, object]:
+    return {
+        "subset": spec.name,
+        "exclude_gnps_sub": bool(spec.exclude_gnps_sub and gnps_sub_mode == "strict"),
+        "gnps_sub_mode": str(gnps_sub_mode),
+        "exclude_f0_panel": bool(spec.exclude_f0_panel),
+        "exclude_enveda_only": bool(spec.exclude_enveda_only),
+        "tan_cap": float(spec.tan_cap),
+        "total_leaks": int(leak_report.get("total_leaks", 0)),
+    }
+
+
 def write_issued_if_clean(
     iss_df: pl.DataFrame,
     iss_path: Path,
@@ -1534,14 +1546,7 @@ def main(argv: list[str] | None = None) -> int:
             iss_path,
             leak_report,
             sub,
-            meta={
-                "subset": sub,
-                "exclude_gnps_sub": bool(spec.exclude_gnps_sub),
-                "exclude_f0_panel": bool(spec.exclude_f0_panel),
-                "exclude_enveda_only": bool(spec.exclude_enveda_only),
-                "tan_cap": float(spec.tan_cap),
-                "total_leaks": int(leak_report.get("total_leaks", 0)),
-            },
+            meta=build_issued_meta(spec, str(args.gnps_sub_mode), leak_report),
         )
 
         res = summarize_subset_results(

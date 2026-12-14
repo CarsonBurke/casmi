@@ -1625,7 +1625,7 @@ class OnlineC3Engine:
                                             formula_heads.append((fu_t.float().cpu(), fmod_m, fw_m))
                                         if hasattr(bm, "mass_weight"):
                                             mass_head_models.append(bm)
-                                    u_m = None
+                                    bq_t = bits_t = fu_t = u_m = None
                                 _clear_cuda_cache(self.device)
                             if bq_full_list:
                                 bq_full_np = _average_l2_normalized(bq_full_list)

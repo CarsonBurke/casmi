@@ -384,6 +384,7 @@ class WriterConfig:
     fp_tokens: int = 16
     fp_bit_dropout: float = 0.0
     fp_gate_init: float | None = None
+    fp_mask_invalid: bool = False
 
     @property
     def memory(self) -> int:
@@ -589,7 +590,15 @@ class AnalogWriter(nn.Module):
             return memory, mask
         b = memory.shape[0]
         fp_mem = self.fp_encoder(fp_probs, fp_valid, batch_size=b, device=memory.device, dtype=memory.dtype)
-        fp_mask = torch.ones((b, self.config.fp_tokens), dtype=torch.bool, device=memory.device)
+        if self.config.fp_mask_invalid:
+            if fp_probs is None:
+                fp_mask = torch.zeros((b, self.config.fp_tokens), dtype=torch.bool, device=memory.device)
+            elif fp_valid is None:
+                fp_mask = torch.ones((b, self.config.fp_tokens), dtype=torch.bool, device=memory.device)
+            else:
+                fp_mask = fp_valid.to(device=memory.device, dtype=torch.bool).view(b, 1).expand(b, self.config.fp_tokens)
+        else:
+            fp_mask = torch.ones((b, self.config.fp_tokens), dtype=torch.bool, device=memory.device)
         return torch.cat([memory, fp_mem], 1), torch.cat([mask, fp_mask], 1)
 
     def encode_formula(

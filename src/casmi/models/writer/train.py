@@ -44,14 +44,14 @@ from casmi.nn.checkpoint import Checkpointer, save_atomic
 from casmi.nn.cuda_graph import compiled, use_expandable_segments
 from casmi.nn.training import EMA, Waited, lr_at, make_optimizers, set_lr_scale
 
-FP_BANK_SPECS: tuple[tuple[str, int, int, float, float], ...] = (
-    ("M2", 0, 2048, 0.20, 0.65),
-    ("M3", 2048, 6144, 0.18, 0.55),
-    ("AP", 6144, 8192, 0.55, 0.85),
-    ("TT", 8192, 9216, 0.20, 0.60),
-    ("c2_M3", 9216, 13312, 0.35, 0.70),
-    ("c2_AP", 13312, 15360, 0.55, 0.85),
-    ("c2_TT", 15360, 16384, 0.25, 0.65),
+FP_BANK_SPECS: tuple[tuple[str, int, int, float, float, float], ...] = (
+    ("M2", 0, 2048, 0.20, 0.65, -4.7),
+    ("M3", 2048, 6144, 0.18, 0.55, -5.1),
+    ("AP", 6144, 8192, 0.55, 0.85, -3.7),
+    ("TT", 8192, 9216, 0.20, 0.60, -4.2),
+    ("c2_M3", 9216, 13312, 0.50, 0.80, -6.9),
+    ("c2_AP", 13312, 15360, 0.55, 0.85, -4.5),
+    ("c2_TT", 15360, 16384, 0.25, 0.65, -5.3),
 )
 
 
@@ -229,7 +229,7 @@ def sample_correlated_fp_probs(
             ctx_has = ctx_y[:n_c, :k_use].any(dim=-1)
             y_conf[:n_c, :k_use] = torch.where(ctx_has[..., None], ctx_y[:n_c, :k_use], y_conf[:n_c, :k_use])
 
-    w_true = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(0.30, 0.78, generator=generator)
+    w_true = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(0.35, 0.80, generator=generator)
     n_conf = torch.randint(1, 4, (b, 1), device=dev, generator=generator)
     slot_mask = (torch.arange(3, device=dev, dtype=torch.long)[None, :] < n_conf).float()
     raw_w = torch.empty((b, 3), device=dev, dtype=torch.float32).uniform_(0.15, 1.0, generator=generator) * slot_mask
@@ -238,9 +238,11 @@ def sample_correlated_fp_probs(
 
     q = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(0.0, 1.0, generator=generator)
     keep_mask = torch.ones((b, d), device=dev, dtype=torch.float32)
-    banks = FP_BANK_SPECS if d == FP_BITS else (("all", 0, d, 0.25, 0.70),)
+    bias = torch.empty((b, d), device=dev, dtype=torch.float32)
+    bias_jit = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(-0.30, 0.30, generator=generator)
+    banks = FP_BANK_SPECS if d == FP_BITS else (("all", 0, d, 0.25, 0.70, -4.6),)
     c1_chunks: dict[str, torch.Tensor] = {}
-    for name, lo, hi, rec_lo, rec_hi in banks:
+    for name, lo, hi, rec_lo, rec_hi, neg_bias in banks:
         blen = hi - lo
         u_b = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(0.0, 1.0, generator=generator)
         rec = (rec_lo + (rec_hi - rec_lo) * (0.70 * q + 0.30 * u_b)).clamp(rec_lo, rec_hi)
@@ -254,13 +256,14 @@ def sample_correlated_fp_probs(
         p_bit = (rec / ck_rate).clamp(0.05, 0.99)
         bit_keep = torch.rand((b, blen), device=dev, dtype=torch.float32, generator=generator) < p_bit
         keep_mask[:, lo:hi] = (ck & bit_keep).float()
+        bias[:, lo:hi] = float(neg_bias) + bias_jit
 
     y_eff = y_mix * keep_mask
-    bias = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(-4.6, -3.5, generator=generator)
-    slope = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(7.0, 9.0, generator=generator)
-    noise_std = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(0.90, 1.40, generator=generator)
+    top_logit = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(2.7, 4.3, generator=generator)
+    slope = (top_logit - bias).clamp(min=2.0)
+    noise_std = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(0.50, 0.80, generator=generator)
     g = torch.randn((b, d), device=dev, dtype=torch.float32, generator=generator)
-    logits = bias + slope * torch.pow(y_eff.clamp(0.0, 1.0), 0.50) + noise_std * g
+    logits = bias + slope * torch.pow(y_eff.clamp(0.0, 1.0), 0.58) + noise_std * g
     p_hat = torch.sigmoid(logits)
     valid = _apply_fp_dropout(
         fp_bits_u8,
@@ -329,14 +332,20 @@ def load_init_checkpoint(
     model: AnalogWriter,
     init_ckpt: Path | str,
     device: torch.device,
+    *,
+    vocab: Vocab | None = None,
 ) -> dict[str, object]:
     saved = torch.load(Path(init_ckpt), map_location="cpu", weights_only=False)
+    if vocab is not None and "vocab" in saved and tuple(saved["vocab"]) != tuple(vocab.tokens):
+        raise ValueError("init_ckpt vocab does not match model vocab")
     src_state = saved.get("ema_model") if saved.get("ema_model") is not None else saved["model"]
     incompat = model.load_state_dict(src_state, strict=False)
+    if incompat.unexpected_keys:
+        raise ValueError(f"init_ckpt has unexpected keys: {list(incompat.unexpected_keys)}")
     model.to(device)
     return {
         "init_ckpt": str(init_ckpt),
-        "loaded_keys": len(src_state) - len(incompat.unexpected_keys),
+        "loaded_keys": len(src_state),
         "missing_keys": list(incompat.missing_keys),
         "unexpected_keys": list(incompat.unexpected_keys),
     }
@@ -473,7 +482,7 @@ def precompute_val_real_fp_batches(
         if bool(getattr(bag_model.cfg, "raw_iso_m2", False)) and "row_of" in pk:
             side_p = bag_spectra_mod.ISO_SIDECAR_PATH
             if not side_p.is_file():
-                alt_p = DATA_ROOT / "data/corpus/spectra_store/iso_sidecar.npy"
+                alt_p = DATA_ROOT / "data/corpus/precursor_iso_sidecar_v1.npy"
                 if alt_p.is_file():
                     side_p = alt_p
             if side_p.is_file():
@@ -698,7 +707,7 @@ def train_writer(
     best_eval = math.inf
     last_ckpt = out_dir / "last.pt"
     if not last_ckpt.is_file() and recipe.init_ckpt:
-        init_info = load_init_checkpoint(model, recipe.init_ckpt, dev)
+        init_info = load_init_checkpoint(model, recipe.init_ckpt, dev, vocab=vocab)
         print(json.dumps(init_info), flush=True)
     params = [p for p in model.parameters() if p.requires_grad]
     hidden = model.hidden_matrices()
@@ -938,7 +947,9 @@ def train_writer(
                 last_eval_real_fp = val_real_fp
                 last_eval_ctx_real_fp = val_ctx_real_fp
                 if real_fp_batches is not None and math.isfinite(val_real_fp):
-                    if math.isfinite(val_ctx_real_fp):
+                    if math.isfinite(val_ctx_real_fp) and math.isfinite(val_blind):
+                        sel_val = 0.4 * val_real_fp + 0.4 * val_ctx_real_fp + 0.2 * val_blind
+                    elif math.isfinite(val_ctx_real_fp):
                         sel_val = 0.5 * val_real_fp + 0.5 * val_ctx_real_fp
                     elif math.isfinite(val_blind):
                         sel_val = 0.5 * val_real_fp + 0.5 * val_blind

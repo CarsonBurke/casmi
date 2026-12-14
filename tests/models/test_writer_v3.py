@@ -15,7 +15,7 @@ from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
 import casmi.models.writer.decode as writer_decode
-from casmi.core.chem import ELEMENT_INDEX, formula_vector, metric_key, parse_formula
+from casmi.core.chem import ELEMENT_INDEX, formula_vector, parse_formula
 from casmi.core.spectra import AdductVocab
 from casmi.models.writer.annotate import adduct_carrier_table
 from casmi.models.writer.data import (
@@ -25,6 +25,7 @@ from casmi.models.writer.data import (
 )
 from casmi.models.writer.decode import (
     PORTFOLIO_PRESETS,
+    WriterDecodeWorkspace,
     build_evidence_rows,
     decode_portfolio,
     deduplicate_valid_smiles,
@@ -166,15 +167,20 @@ def test_sample_correlated_fp_probs_mix_banks_and_dropout() -> None:
     assert bool(valid.all())
 
     pred = (p_hat >= 0.5).float()
-    for name, lo, hi, rlo, rhi in FP_BANK_SPECS:
+    for name, lo, hi, rlo, rhi, _ in FP_BANK_SPECS:
         yb = y[:, lo:hi]
         pb = pred[:, lo:hi]
         rec = float(((pb * yb).sum(-1) / yb.sum(-1).clamp(min=1.0)).mean().item())
-        assert rlo - 0.08 <= rec <= rhi + 0.08, (name, rec, rlo, rhi)
+        assert rlo - 0.12 <= rec <= rhi + 0.10, (name, rec, rlo, rhi)
+
+    mean_p0 = float(p_hat[y < 0.5].mean().item())
+    c2m3_p0 = float(p_hat[:, 9216:13312][y[:, 9216:13312] < 0.5].mean().item())
+    assert mean_p0 <= 0.020, mean_p0
+    assert c2m3_p0 <= 0.004, c2m3_p0
 
     fp_count = float(((pred == 1.0) & (y == 0.0)).sum(-1).float().mean().item())
     fn_count = float(((pred == 0.0) & (y == 1.0)).sum(-1).float().mean().item())
-    assert fp_count > 15.0, fp_count
+    assert fp_count > 10.0, fp_count
     assert fn_count > 30.0, fn_count
 
     ctx_smi = DIVERSE_SMILES[0]
@@ -240,15 +246,28 @@ def test_fp_gate_zero_init_bit_exact_and_v1_warm_start_and_real_val(tmp_path: Pa
         v1_path,
     )
 
-    cfg_v3 = _tiny_cfg(fp_cond=True, fp_bit_dropout=0.25, fp_gate_init=0.0)
+    cfg_v3 = _tiny_cfg(fp_cond=True, fp_bit_dropout=0.25, fp_gate_init=0.0, fp_mask_invalid=False)
     model_v3 = AnalogWriter(cfg_v3, vocab)
-    info = load_init_checkpoint(model_v3, v1_path, torch.device("cpu"))
+    info = load_init_checkpoint(model_v3, v1_path, torch.device("cpu"), vocab=vocab)
     assert int(info["loaded_keys"]) == len(model_v1.state_dict())
     assert info["unexpected_keys"] == []
     assert all(k.startswith("fp_encoder.") for k in info["missing_keys"])
     assert "fp_encoder.fp_gate" in info["missing_keys"]
     for k, v in model_v1.state_dict().items():
         assert torch.equal(model_v3.state_dict()[k], v)
+
+    bad_vocab_path = tmp_path / "bad_vocab.pt"
+    torch.save({"model": model_v1.state_dict(), "vocab": ("<pad>", "<bos>", "<eos>")}, bad_vocab_path)
+    with pytest.raises(ValueError, match="vocab"):
+        load_init_checkpoint(model_v3, bad_vocab_path, torch.device("cpu"), vocab=vocab)
+
+    bad_key_path = tmp_path / "bad_key.pt"
+    torch.save(
+        {"model": {**model_v1.state_dict(), "stray_param": torch.zeros(1)}, "vocab": vocab.tokens},
+        bad_key_path,
+    )
+    with pytest.raises(ValueError, match="unexpected keys"):
+        load_init_checkpoint(model_v3, bad_key_path, torch.device("cpu"), vocab=vocab)
 
     smis = ["CCO", "c1ccccc1O", "CC(=O)O"]
     bkt, buf, (tokens, formula, ev) = _make_batch(cfg_v3, vocab, smis)
@@ -265,6 +284,54 @@ def test_fp_gate_zero_init_bit_exact_and_v1_warm_start_and_real_val(tmp_path: Pa
         logits_none = model_v3(tokens[:, :-1], formula, ev_none)
         assert float((logits_on - logits_off).abs().max().item()) == 0.0
         assert float((logits_on - logits_none).abs().max().item()) == 0.0
+
+    cfg_v3_masked = _tiny_cfg(fp_cond=True, fp_bit_dropout=0.25, fp_gate_init=0.0, fp_mask_invalid=True)
+    model_v3m = AnalogWriter(cfg_v3_masked, vocab)
+    load_init_checkpoint(model_v3m, v1_path, torch.device("cpu"), vocab=vocab)
+    model_v3m.eval()
+    with torch.no_grad():
+        logits_v1 = model_v1(tokens[:, :-1], formula, ev)
+        logits_v3m_off = model_v3m(tokens[:, :-1], formula, ev_off)
+        logits_v3m_none = model_v3m(tokens[:, :-1], formula, ev_none)
+        assert float((logits_v3m_off - logits_v1).abs().max().item()) < 1e-6
+        assert float((logits_v3m_none - logits_v1).abs().max().item()) < 1e-6
+
+        ev_only = {k: ev[k] for k in ev if k not in ("c_idx", "p_analog", "c_tok", "c_formula", "c_feat")}
+        mem_on, msk_on = model_v3m.encode(
+            formula[:1],
+            **{k: v[:1] for k, v in ev_only.items()},
+            fp_probs=fp_probs[:1],
+            fp_valid=torch.ones(1, dtype=torch.bool),
+        )
+        mem_off, msk_off = model_v3m.encode(
+            formula[:1],
+            **{k: v[:1] for k, v in ev_only.items()},
+            fp_probs=None,
+            fp_valid=torch.zeros(1, dtype=torch.bool),
+        )
+        assert bool(msk_on[0, -cfg_v3_masked.fp_tokens :].all().item())
+        assert not bool(msk_off[0, -cfg_v3_masked.fp_tokens :].any().item())
+        ws = WriterDecodeWorkspace(
+            model_v3m,
+            vocab,
+            mem_on,
+            msk_on,
+            model_v3m.token_atoms,
+            width=2,
+            length=16,
+            fp32=True,
+            strict_smiles="none",
+            use_compile=False,
+            use_cuda_graph=False,
+        )
+        try:
+            assert bool(ws.cache.mask[0, -cfg_v3_masked.fp_tokens :].all().item())
+            ws.update_memory(mem_off, msk_off)
+            assert not bool(ws.cache.mask[0, -cfg_v3_masked.fp_tokens :].any().item())
+            ws.update_memory(mem_on, msk_on)
+            assert bool(ws.cache.mask[0, -cfg_v3_masked.fp_tokens :].all().item())
+        finally:
+            ws.close()
 
     model_v3.train()
     ev_tr = {**ev, "fp_probs": fp_probs, "fp_valid": torch.ones(len(smis), dtype=torch.bool)}
@@ -365,6 +432,40 @@ def test_fp_balanced_slices_and_deduplicate_valid_smiles_single_metric_key(monke
     )
     assert encode_calls == [(True, True), (True, False), (False, True), (False, False)]
 
+    cfg_nofp = _tiny_cfg(adducts=len(adduct_vocab), max_len=36, peaks=16, fp_cond=False, fp_gate_init=None)
+    model_nofp = AnalogWriter(cfg_nofp, vocab).eval()
+    nofp_calls: list[bool] = []
+    orig_nofp_encode = model_nofp.encode
+
+    def _spy_nofp_encode(*args, **kwargs):
+        c_pres = kwargs.get("c_present")
+        nofp_calls.append(bool(c_pres is not None and c_pres.any().item()))
+        return orig_nofp_encode(*args, **kwargs)
+
+    monkeypatch.setattr(model_nofp, "encode", _spy_nofp_encode)
+    decode_portfolio(
+        model_nofp,
+        vocab,
+        ev,
+        formulas,
+        ad_carrier,
+        spectral_analogs=[[seed_lib]],
+        query_fp_probs=q_fp,
+        preset="fp_balanced",
+        draws_per_slice=4,
+        width=4,
+        max_candidates=16,
+        seed=5,
+        fp32=True,
+        use_compile=False,
+        use_cuda_graph=False,
+    )
+    assert nofp_calls == [True, False]
+
+    assert writer_decode._FAST_TAUT.GetMaxTautomers() == 64
+    assert writer_decode._FAST_TAUT.GetMaxTransforms() == 64
+    assert writer_decode._FAST_TAUT.GetReassignStereo() is False
+
     raw_smis = [
         "CCC(=O)O",
         "O=C(O)CC",
@@ -386,12 +487,13 @@ def test_fp_balanced_slices_and_deduplicate_valid_smiles_single_metric_key(monke
         ids[i, : len(enc)] = enc
 
     mk_calls: list[str] = []
+    orig_fast_mk = writer_decode._fast_metric_key
 
     def _counting_mk(smi: str):
         mk_calls.append(smi)
-        return metric_key(smi)
+        return orig_fast_mk(smi)
 
-    monkeypatch.setattr(writer_decode, "metric_key", _counting_mk)
+    monkeypatch.setattr(writer_decode, "_fast_metric_key", _counting_mk)
     cands = deduplicate_valid_smiles(ids, logps, done, vocab, f_vec, max_candidates=16)
 
     expected_canons = []

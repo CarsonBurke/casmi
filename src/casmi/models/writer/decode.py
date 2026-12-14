@@ -8,9 +8,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from rdkit import Chem, RDLogger
+from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, formula_vector, metric_key, parse_formula
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, formula_vector, parse_formula
 from casmi.core.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
 from casmi.core.spectra import AdductVocab
 from casmi.models.inverse.annotate import ion_deltas
@@ -36,6 +37,11 @@ from casmi.models.writer.vocab import Vocab, canonical_smiles, stereo_free
 from casmi.nn.cuda_graph import compiled
 
 RDLogger.DisableLog("rdApp.*")
+
+_FAST_TAUT = rdMolStandardize.TautomerEnumerator()
+_FAST_TAUT.SetMaxTautomers(64)
+_FAST_TAUT.SetMaxTransforms(64)
+_FAST_TAUT.SetReassignStereo(False)
 
 I_H = ELEMENT_INDEX["H"]
 
@@ -697,6 +703,24 @@ def build_context_rows(
     return ctx
 
 
+def _fast_metric_key(canon: str) -> str | None:
+    mol = Chem.MolFromSmiles(canon)
+    if mol is None:
+        return None
+    Chem.RemoveStereochemistry(mol)
+    try:
+        can = _FAST_TAUT.Canonicalize(mol)
+        mk = str(Chem.MolToInchiKey(can))[:14]
+        if mk:
+            return mk
+    except (ValueError, RuntimeError):
+        pass
+    try:
+        return str(Chem.MolToInchiKey(mol))[:14] or None
+    except (ValueError, RuntimeError):
+        return None
+
+
 def deduplicate_valid_smiles(
     ids: np.ndarray,
     logp: np.ndarray,
@@ -749,7 +773,7 @@ def deduplicate_valid_smiles(
 
     by_key: dict[str, tuple[str, str, float, int]] = {}
     for canon, (f_str, c_lp, c_cnt) in by_canon.items():
-        mk = metric_key(canon)
+        mk = _fast_metric_key(canon)
         if not mk:
             continue
         key = mk.decode("utf-8") if isinstance(mk, bytes) else str(mk)
@@ -891,7 +915,7 @@ def decode_portfolio(
         for sid, (_, temp, kind, use_fp_slice) in enumerate(
             zip(slice_names, slice_temps, slice_kinds, slice_use_fps, strict=True)
         ):
-            eff_use_fp = bool(use_fp_slice) and (query_fp_probs is not None)
+            eff_use_fp = bool(use_fp_slice) and (query_fp_probs is not None) and bool(c.fp_cond)
             cache_key = (kind, eff_use_fp)
             if cache_key not in encoded_cache:
                 sl_fp_t, sl_fp_v = (fp_t_on, fp_v_on) if eff_use_fp else (fp_t_off, fp_v_off)

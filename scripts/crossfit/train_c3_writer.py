@@ -30,6 +30,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--fp-tokens", type=int, default=16)
     ap.add_argument("--fp-bit-dropout", type=float, default=None)
     ap.add_argument("--fp-gate-init", type=float, default=None)
+    ap.add_argument("--fp-mask-invalid", action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument("--fp-noise-mode", choices=("correlated", "iid"), default="correlated")
     ap.add_argument("--dropout", type=float, default=None)
     ap.add_argument("--hard-analog-curriculum", action="store_true")
@@ -60,6 +61,9 @@ def main(argv: list[str] | None = None) -> int:
         float(args.fp_gate_init)
         if args.fp_gate_init is not None
         else (0.0 if (args.fp_cond and args.init_ckpt) else None)
+    )
+    cfg_dict["fp_mask_invalid"] = (
+        bool(args.fp_mask_invalid) if args.fp_mask_invalid is not None else bool(args.fp_cond)
     )
     cfg_dict["dropout"] = float(args.dropout) if args.dropout is not None else (0.05 if args.fp_cond else 0.0)
     if args.config_json:
