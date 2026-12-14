@@ -1198,20 +1198,73 @@ def _score_c1_slate_chunked(
 ) -> None:
     if not valid_inj:
         return
-    if score_fn is None:
-        bag_smi_score = importlib.import_module("casmi.models.inverse.bag.smiles_score")
-        score_fn = bag_smi_score.score_smiles_candidates
-    use_cross = bool(w_cross != 0.0 and getattr(bag_model, "cross", None) is not None)
+    models = list(bag_model) if isinstance(bag_model, (list, tuple)) else [bag_model]
+    if not models:
+        return
+    bag_smi_score = importlib.import_module("casmi.models.inverse.bag.smiles_score") if score_fn is None else None
+    use_cross = bool(w_cross != 0.0 and any(getattr(m, "cross", None) is not None for m in models))
     n_workers = shard_workers(4)
-    with _staged_on_device([bag_model], device, stage_gpu):
-        for ch_a in range(0, len(valid_inj), chunk_size):
-            ch_pos = valid_inj[ch_a : ch_a + chunk_size]
-            ch_scans = np.stack([bag_scans_by_mid[mol_ids[inj_q_idx[pos]]] for pos in ch_pos], axis=0)
-            ch_mass = np.array([query_mass[inj_q_idx[pos]] for pos in ch_pos], dtype=np.float64)
-            ch_smis = [inj_smis_list[pos] for pos in ch_pos]
-            try:
-                s1_inj, x_inj = score_fn(
-                    bag_model,
+
+    def _apply_chunk_results(ch_pos: list[int], s1_inj: list[np.ndarray], x_inj: list[np.ndarray]) -> None:
+        for out_j, pos in enumerate(ch_pos):
+            q_i = inj_q_idx[pos]
+            s1_a = np.asarray(s1_inj[out_j], dtype=np.float64)
+            x_a = np.asarray(x_inj[out_j], dtype=np.float64)
+            keep_smis: list[str] = []
+            keep_keys: list[str] = []
+            keep_base: list[float] = []
+            for p_j, (smi_j, key_j) in enumerate(zip(inj_smis_list[pos], inj_keys_list[pos], strict=True)):
+                if p_j < len(s1_a) and np.isfinite(s1_a[p_j]) and s1_a[p_j] > -1e8:
+                    xv = float(x_a[p_j]) if (p_j < len(x_a) and np.isfinite(x_a[p_j]) and x_a[p_j] > -1e8) else 0.0
+                    keep_smis.append(smi_j)
+                    keep_keys.append(key_j)
+                    keep_base.append(float(s1_a[p_j]) + (w_cross * xv if w_cross != 0.0 else 0.0))
+            if keep_smis:
+                start_p = len(cand_smis[q_i])
+                cand_smis[q_i] = cand_smis[q_i] + keep_smis
+                cand_keys[q_i] = cand_keys[q_i] + keep_keys
+                cand_base[q_i] = np.concatenate([cand_base[q_i], np.asarray(keep_base, dtype=np.float64)])
+                cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.zeros(len(keep_smis), dtype=np.float64)])
+                c1_injected_pos[q_i] = list(range(start_p, start_p + len(keep_smis)))
+
+    if len(models) == 1:
+        single_fn = score_fn if score_fn is not None else bag_smi_score.score_smiles_candidates
+        with _staged_on_device([models[0]], device, stage_gpu):
+            for ch_a in range(0, len(valid_inj), chunk_size):
+                ch_pos = valid_inj[ch_a : ch_a + chunk_size]
+                ch_scans = np.stack([bag_scans_by_mid[mol_ids[inj_q_idx[pos]]] for pos in ch_pos], axis=0)
+                ch_mass = np.array([query_mass[inj_q_idx[pos]] for pos in ch_pos], dtype=np.float64)
+                ch_smis = [inj_smis_list[pos] for pos in ch_pos]
+                try:
+                    s1_inj, x_inj = single_fn(
+                        models[0],
+                        bag_spectra_ref,
+                        ch_scans,
+                        ch_mass,
+                        ch_smis,
+                        device,
+                        workers=n_workers,
+                        score_cross=use_cross,
+                    )
+                except Exception as exc:
+                    if strict:
+                        raise
+                    errors.append(f"c1_slate: {exc}")
+                    _clear_cuda_cache(device)
+                    continue
+                _apply_chunk_results(ch_pos, s1_inj, x_inj)
+                _clear_cuda_cache(device)
+        return
+
+    for ch_a in range(0, len(valid_inj), chunk_size):
+        ch_pos = valid_inj[ch_a : ch_a + chunk_size]
+        ch_scans = np.stack([bag_scans_by_mid[mol_ids[inj_q_idx[pos]]] for pos in ch_pos], axis=0)
+        ch_mass = np.array([query_mass[inj_q_idx[pos]] for pos in ch_pos], dtype=np.float64)
+        ch_smis = [inj_smis_list[pos] for pos in ch_pos]
+        try:
+            if score_fn is None:
+                s1_inj, x_inj = bag_smi_score.score_smiles_candidates_ensemble(
+                    models,
                     bag_spectra_ref,
                     ch_scans,
                     ch_mass,
@@ -1219,34 +1272,52 @@ def _score_c1_slate_chunked(
                     device,
                     workers=n_workers,
                     score_cross=use_cross,
+                    stage_gpu=stage_gpu,
                 )
-            except Exception as exc:
-                if strict:
-                    raise
-                errors.append(f"c1_slate: {exc}")
-                _clear_cuda_cache(device)
-                continue
-            for out_j, pos in enumerate(ch_pos):
-                q_i = inj_q_idx[pos]
-                s1_a = np.asarray(s1_inj[out_j], dtype=np.float64)
-                x_a = np.asarray(x_inj[out_j], dtype=np.float64)
-                keep_smis: list[str] = []
-                keep_keys: list[str] = []
-                keep_base: list[float] = []
-                for p_j, (smi_j, key_j) in enumerate(zip(inj_smis_list[pos], inj_keys_list[pos], strict=True)):
-                    if p_j < len(s1_a) and np.isfinite(s1_a[p_j]) and s1_a[p_j] > -1e8:
-                        xv = float(x_a[p_j]) if (p_j < len(x_a) and np.isfinite(x_a[p_j]) and x_a[p_j] > -1e8) else 0.0
-                        keep_smis.append(smi_j)
-                        keep_keys.append(key_j)
-                        keep_base.append(float(s1_a[p_j]) + (w_cross * xv if w_cross != 0.0 else 0.0))
-                if keep_smis:
-                    start_p = len(cand_smis[q_i])
-                    cand_smis[q_i] = cand_smis[q_i] + keep_smis
-                    cand_keys[q_i] = cand_keys[q_i] + keep_keys
-                    cand_base[q_i] = np.concatenate([cand_base[q_i], np.asarray(keep_base, dtype=np.float64)])
-                    cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.zeros(len(keep_smis), dtype=np.float64)])
-                    c1_injected_pos[q_i] = list(range(start_p, start_p + len(keep_smis)))
+            else:
+                s1_sum = [np.zeros(len(sl), dtype=np.float64) for sl in ch_smis]
+                s1_cnt = [np.zeros(len(sl), dtype=np.int64) for sl in ch_smis]
+                x_sum = [np.zeros(len(sl), dtype=np.float64) for sl in ch_smis]
+                x_cnt = [np.zeros(len(sl), dtype=np.int64) for sl in ch_smis]
+                for m in models:
+                    has_x = bool(use_cross and getattr(m, "cross", None) is not None)
+                    with _staged_on_device([m], device, stage_gpu):
+                        s1_m, x_m = score_fn(
+                            m,
+                            bag_spectra_ref,
+                            ch_scans,
+                            ch_mass,
+                            ch_smis,
+                            device,
+                            workers=n_workers,
+                            score_cross=has_x,
+                        )
+                    for j_c in range(len(ch_smis)):
+                        a1 = np.asarray(s1_m[j_c], dtype=np.float64)
+                        v1 = np.isfinite(a1) & (a1 > -1e8)
+                        s1_sum[j_c] += np.where(v1, a1, 0.0)
+                        s1_cnt[j_c] += v1.astype(np.int64)
+                        if has_x:
+                            ax = np.asarray(x_m[j_c], dtype=np.float64)
+                            vx = np.isfinite(ax) & (ax > -1e8)
+                            x_sum[j_c] += np.where(vx, ax, 0.0)
+                            x_cnt[j_c] += vx.astype(np.int64)
+                s1_inj = [
+                    np.where(s1_cnt[j_c] > 0, s1_sum[j_c] / np.maximum(s1_cnt[j_c], 1), -1e9)
+                    for j_c in range(len(ch_smis))
+                ]
+                x_inj = [
+                    np.where(x_cnt[j_c] > 0, x_sum[j_c] / np.maximum(x_cnt[j_c], 1), 0.0)
+                    for j_c in range(len(ch_smis))
+                ]
+        except Exception as exc:
+            if strict:
+                raise
+            errors.append(f"c1_slate: {exc}")
             _clear_cuda_cache(device)
+            continue
+        _apply_chunk_results(ch_pos, s1_inj, x_inj)
+        _clear_cuda_cache(device)
 
 
 def _prepare_analog_frame(df: pl.DataFrame) -> pl.DataFrame:
@@ -1278,6 +1349,38 @@ def _expand_analog_removed_keys(analog_index, removed_keys: set[str] | None, mk_
     return expanded
 
 
+def _resolve_writer_adduct_vocab(
+    writer_model: object,
+    writer_saved: dict,
+    bag_adduct_names: list[str] | None,
+    isophys_model: object | None,
+    adduct_vocab: dict[str, int] | None,
+) -> AdductVocab:
+    n_adducts = int(getattr(getattr(writer_model, "config", None), "adducts", 22))
+    saved_names = writer_saved.get("adduct_names") or writer_saved.get("adducts")
+    if isinstance(saved_names, (list, tuple)) and len(saved_names) == n_adducts:
+        return AdductVocab([str(x) for x in saved_names])
+    if bag_adduct_names is not None and len(bag_adduct_names) == n_adducts:
+        return AdductVocab(list(bag_adduct_names))
+    if isophys_model is not None:
+        iso_adds = getattr(getattr(isophys_model, "cfg", None), "adducts", None)
+        if iso_adds is not None and len(iso_adds) == n_adducts:
+            return AdductVocab(list(iso_adds))
+    iso_cfg_mod = importlib.import_module("casmi.models.isophys.config")
+    default_adducts = list(iso_cfg_mod.DEFAULT_ADDUCTS)
+    if len(default_adducts) == n_adducts:
+        return AdductVocab(default_adducts)
+    if adduct_vocab:
+        inv = {int(v): str(k) for k, v in adduct_vocab.items() if 0 <= int(v) < n_adducts}
+        if inv:
+            base = ["[M+H]+", "[M-H]-", "[M+Na]+", "[M+NH4]+", "[M+K]+", "[M+Cl]-"]
+            names = [inv.get(i, base[i % len(base)]) for i in range(n_adducts)]
+            return AdductVocab(names)
+    priority = ["[M+H]+", "[M-H]-", "[M+Na]+", "[M+NH4]+", "[M+K]+", "[M+Cl]-"]
+    pool = priority + [a for a in default_adducts if a not in priority]
+    return AdductVocab([pool[i % len(pool)] for i in range(n_adducts)])
+
+
 @dataclass
 class InferenceAssets:
     device: torch.device
@@ -1289,10 +1392,12 @@ class InferenceAssets:
     crossfit_prior: scorer.Prior | None = None
     adduct_vocab: dict[str, int] | None = None
     bag_model: object | None = None
+    bag_models: tuple[object, ...] = ()
     bag_adduct_names: list[str] | None = None
     bag_prior: dict | None = None
     bag_mols: object | None = None
     isophys_model: object | None = None
+    iso_models: tuple[object, ...] = ()
     isophys_analog_index: object | None = None
     c1_gate_model: c1_gate.C1Gate | None = None
     c1_lib: c1_gate.LibraryIndex | None = None
@@ -1304,10 +1409,21 @@ class InferenceAssets:
     c3_params: c3_gate.PostFusionSpliceParams = c3_gate.DEFAULT_SPLICE_PARAMS
     c3_bayesian_params: c3_gate.BayesianInterleaveParams = c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
     c3_online_engine: object | None = None
+    c3_writer_model: object | None = None
     store_ik14: np.ndarray | None = None
     store_key_rows: np.ndarray | None = None
     store_key: np.ndarray | None = None
     ext_keys: list[str] | None = None
+
+    def effective_bag_models(self) -> list[object]:
+        if self.bag_models:
+            return list(self.bag_models)
+        return [self.bag_model] if self.bag_model is not None else []
+
+    def effective_iso_models(self) -> list[object]:
+        if self.iso_models:
+            return list(self.iso_models)
+        return [self.isophys_model] if self.isophys_model is not None else []
 
     @classmethod
     def load(
@@ -1334,6 +1450,7 @@ class InferenceAssets:
         crossfit_prior = None
         adduct_vocab = None
         bag_model = None
+        bag_models: tuple[object, ...] = ()
         bag_adduct_names = None
         bag_prior = None
         bag_mols = None
@@ -1374,16 +1491,27 @@ class InferenceAssets:
             store_ik14, store_key_rows, store_key, ext_keys = _load_store_key_lookup(store_dir, cat)
         elif cfg.stage1_kind == "bag":
             bag_serve = importlib.import_module("casmi.models.inverse.bag.serve")
-            ckpt_path = art_dir / "bag_model.pt"
-            if not ckpt_path.is_file():
-                raise FileNotFoundError(f"missing bag checkpoint: {ckpt_path}")
-            bag_model, _rec, bag_adduct_names, bag_prior = bag_serve.load_bag_checkpoint(ckpt_path, load_dev)
+            ckpt_paths = [art_dir / rel for rel in cfg.bag_ckpts] if cfg.bag_ckpts else [art_dir / "bag_model.pt"]
+            loaded_bags: list[object] = []
+            for cp in ckpt_paths:
+                if not cp.is_file():
+                    raise FileNotFoundError(f"missing bag checkpoint: {cp}")
+                bm, _rec, bm_adds, bm_prior = bag_serve.load_bag_checkpoint(cp, load_dev)
+                if bag_adduct_names is None:
+                    bag_adduct_names = bm_adds
+                elif bm_adds != bag_adduct_names:
+                    raise ValueError(f"bag checkpoint {cp} adduct_names mismatch with {ckpt_paths[0]}")
+                if bag_prior is None and bm_prior is not None:
+                    bag_prior = bm_prior
+                loaded_bags.append(bm)
+            bag_models = tuple(loaded_bags)
+            bag_model = bag_models[0]
             prior_json = art_dir / "prior_f0.json"
             if bag_prior is None and prior_json.is_file():
                 bag_prior = json.loads(prior_json.read_text(encoding="utf-8"))
             if cfg.alpha_prior != 0.0 and bag_prior is None:
                 raise FileNotFoundError(
-                    f"cfg.alpha_prior={cfg.alpha_prior} requires prior in {ckpt_path} or {prior_json}"
+                    f"cfg.alpha_prior={cfg.alpha_prior} requires prior in {ckpt_paths[0]} or {prior_json}"
                 )
             store_dir, cat_dir, fp_path, db_row_path, shard_root = bag_serve._resolve_assets(static_root, bundle)
             cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path)
@@ -1404,12 +1532,17 @@ class InferenceAssets:
             raise ValueError(f"unsupported stage1_kind: {cfg.stage1_kind!r}")
 
         isophys_model = None
+        iso_models: tuple[object, ...] = ()
         if cfg.use_isophys:
-            iso_path = art_dir / "isophys.pt"
-            if not iso_path.is_file():
-                raise FileNotFoundError(f"cfg.use_isophys=True but missing artifact: {iso_path}")
+            iso_paths = [art_dir / rel for rel in cfg.iso_ckpts] if cfg.iso_ckpts else [art_dir / "isophys.pt"]
             iso_score = importlib.import_module("casmi.models.isophys.score")
-            isophys_model = iso_score.load_isophys_checkpoint(iso_path, load_dev, use_ema=True)
+            loaded_isos: list[object] = []
+            for ip in iso_paths:
+                if not ip.is_file():
+                    raise FileNotFoundError(f"cfg.use_isophys=True but missing artifact: {ip}")
+                loaded_isos.append(iso_score.load_isophys_checkpoint(ip, load_dev, use_ema=True))
+            iso_models = tuple(loaded_isos)
+            isophys_model = iso_models[0]
 
         train_path: Path | None = None
         if cfg.use_c1_gate or cfg.use_analog:
@@ -1458,10 +1591,16 @@ class InferenceAssets:
             extra_ms2_parquets: list[Path] = []
             if cfg.use_c1_extlib and cfg.use_c1_massbank2026:
                 mb26 = _find_optional_unique(
-                    [art_dir, static_root],
+                    [art_dir],
                     lambda p: p.is_file() and p.name == "massbank_2026_11_netnew_ms2_hr.parquet",
                     "MassBank 2026 net-new HR MS2 parquet",
                 )
+                if mb26 is None:
+                    mb26 = _find_optional_unique(
+                        [static_root],
+                        lambda p: p.is_file() and p.name == "massbank_2026_11_netnew_ms2_hr.parquet",
+                        "MassBank 2026 net-new HR MS2 parquet",
+                    )
                 if mb26 is None:
                     for fallback_mb in (
                         static_root / "external/massbank_2026_11/massbank_2026_11_netnew_ms2_hr.parquet",
@@ -1562,6 +1701,47 @@ class InferenceAssets:
                         )
                     c3_params = replace(c3_gate.PostFusionSpliceParams(**p_dict), interleave_cap=int(cfg.c3_max_inject))
 
+        c3_writer_model = None
+        c3_writer_extra_fn = None
+        if c3_mode == "online" and cfg.c3_writer_ckpt:
+            writer_path: Path | None = None
+            if cfg.c3_writer_ckpt == "auto":
+                cand_wp = art_dir / "c3_writer.pt"
+                if cand_wp.is_file():
+                    writer_path = cand_wp
+            else:
+                wp_in = Path(cfg.c3_writer_ckpt)
+                writer_path = wp_in if wp_in.is_absolute() else (art_dir / wp_in)
+                if not writer_path.is_file():
+                    raise FileNotFoundError(f"cfg.c3_writer_ckpt={cfg.c3_writer_ckpt!r} not found: {writer_path}")
+            if writer_path is not None:
+                writer_decode = importlib.import_module("casmi.models.writer.decode")
+                c3_writer_model, writer_vocab, writer_saved = writer_decode.load_writer_checkpoint(
+                    writer_path, device=load_dev
+                )
+                writer_adduct_vocab = _resolve_writer_adduct_vocab(
+                    c3_writer_model, writer_saved, bag_adduct_names, isophys_model, adduct_vocab
+                )
+                provider = writer_decode.WriterCandidateProvider(
+                    c3_writer_model,
+                    writer_vocab,
+                    writer_adduct_vocab,
+                    total_draws=cfg.c3_writer_draws,
+                    temperature=cfg.c3_writer_temp,
+                    max_candidates=cfg.c3_writer_top_k,
+                    use_compile=False,
+                    use_cuda_graph=False,
+                )
+                raw_extra_fn = writer_decode.make_extra_candidates_fn(
+                    provider, max_candidates=cfg.c3_writer_top_k
+                )
+
+                def _staged_writer_fn(bag_ctx: dict, seeds_ctx: dict) -> list[dict]:
+                    with _staged_on_device([c3_writer_model], device, stage_gpu):
+                        return raw_extra_fn(bag_ctx, seeds_ctx)
+
+                c3_writer_extra_fn = _staged_writer_fn
+
         assets_obj = cls(
             device=device,
             stage1_kind=cfg.stage1_kind,
@@ -1572,10 +1752,12 @@ class InferenceAssets:
             crossfit_prior=crossfit_prior,
             adduct_vocab=adduct_vocab,
             bag_model=bag_model,
+            bag_models=bag_models,
             bag_adduct_names=bag_adduct_names,
             bag_prior=bag_prior,
             bag_mols=bag_mols,
             isophys_model=isophys_model,
+            iso_models=iso_models,
             c1_gate_model=c1_gate_model,
             c1_lib=c1_lib,
             has_c1_extlib=has_c1_extlib,
@@ -1584,6 +1766,7 @@ class InferenceAssets:
             c3_candidates=c3_candidates,
             c3_params=c3_params,
             c3_bayesian_params=c3_bayesian_params,
+            c3_writer_model=c3_writer_model,
             store_ik14=store_ik14,
             store_key_rows=store_key_rows,
             store_key=store_key,
@@ -1599,6 +1782,7 @@ class InferenceAssets:
                 gate_c1_max=cfg.c3_gate_c1_max,
                 gate_iso_max=cfg.c3_gate_iso_max,
                 max_iso_cands=cfg.c3_max_iso_cands,
+                extra_candidates_fn=c3_writer_extra_fn,
             )
         return assets_obj
 
@@ -1629,7 +1813,9 @@ def predict_dataframe(
     t0 = time.perf_counter()
     if assets.stage1_kind != cfg.stage1_kind:
         raise ValueError(f"assets.stage1_kind={assets.stage1_kind!r} != cfg.stage1_kind={cfg.stage1_kind!r}")
-    if cfg.use_isophys and assets.isophys_model is None:
+    bag_models = assets.effective_bag_models()
+    iso_models = assets.effective_iso_models()
+    if cfg.use_isophys and not iso_models:
         raise ValueError("cfg.use_isophys=True but assets.isophys_model is None")
     if cfg.use_c1_gate and (assets.c1_gate_model is None or assets.c1_lib is None):
         raise ValueError("cfg.use_c1_gate=True but assets.c1_gate_model or assets.c1_lib is None")
@@ -1674,7 +1860,12 @@ def predict_dataframe(
             "n_fallbacks": 0,
             "fallback_rate": 0.0,
             "deadline_degraded_queries": 0,
-            "has_isophys": bool(cfg.use_isophys and assets.isophys_model is not None),
+            "has_isophys": bool(cfg.use_isophys and iso_models),
+            "n_bag_models": len(bag_models) if cfg.stage1_kind == "bag" else 0,
+            "n_iso_models": len(iso_models) if cfg.use_isophys else 0,
+            "has_c3_writer": bool(c3_mode == "online" and assets.c3_writer_model is not None),
+            "ppm": float(cfg.ppm),
+            "ppm_fallback": float(cfg.ppm_fallback),
             "iso_skipped_deadline": False,
             "iso_partial_deadline_queries": 0,
             "has_c1_gate": bool(cfg.use_c1_gate and assets.c1_gate_model is not None),
@@ -1795,6 +1986,23 @@ def predict_dataframe(
                         ext_rows = np.arange(ea, eb, dtype=np.int64)[ok_e]
                     else:
                         ext_rows = np.zeros(0, dtype=np.int64)
+                    if (
+                        cfg.ppm_fallback > cfg.ppm
+                        and cfg.ppm_fallback_min_cands > 0
+                        and (len(store_rows) + len(ext_rows)) < cfg.ppm_fallback_min_cands
+                    ):
+                        s_lo, s_hi, e_lo, e_hi = assets.cat.window(np.array([mass_val]), cfg.ppm_fallback)
+                        a, b, ea, eb = int(s_lo[0]), int(s_hi[0]), int(e_lo[0]), int(e_hi[0])
+                        if b > a:
+                            raw_rows = np.arange(a, b, dtype=np.int64)
+                            store_rows = raw_rows[np.asarray(assets.cat.ident[a:b]) == raw_rows]
+                        else:
+                            store_rows = np.zeros(0, dtype=np.int64)
+                        if eb > ea:
+                            ok_e = np.asarray(assets.cat.ext_ok[ea:eb], dtype=bool)
+                            ext_rows = np.arange(ea, eb, dtype=np.int64)[ok_e]
+                        else:
+                            ext_rows = np.zeros(0, dtype=np.int64)
                     if len(store_rows) == 0 and len(ext_rows) == 0:
                         continue
 
@@ -1836,7 +2044,7 @@ def predict_dataframe(
         _clear_cuda_cache(device)
     else:
         bag_serve = importlib.import_module("casmi.models.inverse.bag.serve")
-        assert assets.bag_model is not None and assets.bag_adduct_names is not None and assets.bag_mols is not None
+        assert bag_models and assets.bag_adduct_names is not None and assets.bag_mols is not None
         spectra_bag, neutral = _pack_bag_scans(
             df,
             assets.bag_adduct_names,
@@ -1868,20 +2076,55 @@ def predict_dataframe(
         if len(v_idx):
             use_prior = assets.bag_prior if cfg.alpha_prior != 0.0 else None
             eff_alpha = (cfg.alpha_prior / cfg.w_bag) if (cfg.w_bag > 0.0 and cfg.alpha_prior != 0.0) else cfg.alpha_prior
-            with _staged_on_device([assets.bag_model], device, stage_gpu):
-                engine = bag_serve.ServeEngine(assets.bag_model, assets.bag_mols, spectra_bag, device)
-                engine.amp_dtype = resolved_amp_dtype if device.type == "cuda" else torch.float32
+            bag_amp = resolved_amp_dtype if device.type == "cuda" else torch.float32
+            if len(bag_models) == 1:
+                with _staged_on_device([bag_models[0]], device, stage_gpu):
+                    engine = bag_serve.ServeEngine(bag_models[0], assets.bag_mols, spectra_bag, device)
+                    engine.amp_dtype = bag_amp
+                    try:
+                        r_rows, r_s1, r_x, r_pr = bag_serve.score_queries(
+                            engine,
+                            assets.cat,
+                            scans[v_idx],
+                            mass[v_idx],
+                            ppm=cfg.ppm,
+                            ppm_fallback=cfg.ppm_fallback,
+                            ppm_fallback_min_cands=cfg.ppm_fallback_min_cands,
+                            prior_model=use_prior,
+                            alpha_prior=eff_alpha,
+                            both_top=cfg.both_top,
+                            topk=cfg.topk,
+                        )
+                    except Exception as exc:
+                        if strict:
+                            raise
+                        for q_i in v_idx.tolist():
+                            error_msgs[q_i] = f"{mol_ids[q_i]}: {exc}"
+                        r_rows = []
+                        r_s1 = []
+                        r_x = []
+                        r_pr = []
+                    finally:
+                        engine.pool.shutdown(wait=True)
+            else:
                 try:
-                    r_rows, r_s1, r_x, r_pr = bag_serve.score_queries(
-                        engine,
+                    r_rows, r_s1, r_x, r_pr = bag_serve.score_queries_ensemble(
+                        bag_models,
+                        assets.bag_mols,
+                        spectra_bag,
                         assets.cat,
                         scans[v_idx],
                         mass[v_idx],
+                        device,
                         ppm=cfg.ppm,
+                        ppm_fallback=cfg.ppm_fallback,
+                        ppm_fallback_min_cands=cfg.ppm_fallback_min_cands,
                         prior_model=use_prior,
                         alpha_prior=eff_alpha,
                         both_top=cfg.both_top,
                         topk=cfg.topk,
+                        stage_gpu=stage_gpu,
+                        amp_dtype=bag_amp,
                     )
                 except Exception as exc:
                     if strict:
@@ -1892,8 +2135,6 @@ def predict_dataframe(
                     r_s1 = []
                     r_x = []
                     r_pr = []
-                finally:
-                    engine.pool.shutdown(wait=True)
             _clear_cuda_cache(device)
             heap, off = assets.store_smi if assets.store_smi is not None else (None, None)
             for k_pos, q_i in enumerate(v_idx.tolist()):
@@ -1930,15 +2171,25 @@ def predict_dataframe(
     )
     c1_hits_map: dict[str, list[dict]] = {}
     if cfg.use_c1_gate and assets.c1_gate_model is not None and assets.c1_lib is not None:
-        c1_hits_map = _search_c1_masked(
-            df,
-            assets.c1_lib,
-            cfg,
-            mask,
-            resolved_shift,
-            peaks_cache,
-            rank_mode=c1_rank_mode,
-        )
+        if c1_rank_mode == "v1":
+            c1_hits_map = _search_c1_masked(
+                df,
+                assets.c1_lib,
+                cfg,
+                mask,
+                resolved_shift,
+                peaks_cache,
+            )
+        else:
+            c1_hits_map = _search_c1_masked(
+                df,
+                assets.c1_lib,
+                cfg,
+                mask,
+                resolved_shift,
+                peaks_cache,
+                rank_mode=c1_rank_mode,
+            )
 
     c1_injected_pos: dict[int, list[int]] = {}
     if c1_inject and c1_hits_map:
@@ -1978,7 +2229,7 @@ def predict_dataframe(
         if inj_q_idx:
             if (
                 cfg.stage1_kind == "bag"
-                and assets.bag_model is not None
+                and bag_models
                 and bag_spectra_ref is not None
                 and bag_scans_by_mid is not None
             ):
@@ -1988,7 +2239,7 @@ def predict_dataframe(
                     if mol_ids[q_i] in bag_scans_by_mid and np.isfinite(query_mass[q_i]) and query_mass[q_i] > 0.0
                 ]
                 _score_c1_slate_chunked(
-                    assets.bag_model,
+                    bag_models,
                     bag_spectra_ref,
                     bag_scans_by_mid,
                     mol_ids,
@@ -2020,14 +2271,14 @@ def predict_dataframe(
 
     iso_skipped_deadline = False
     iso_partial_deadline = 0
-    if cfg.use_isophys and assets.isophys_model is not None:
+    if cfg.use_isophys and iso_models:
         if not strict and deadline_exceeded(margin_s=300.0):
             iso_skipped_deadline = True
         else:
             iso_score = importlib.import_module("casmi.models.isophys.score")
             active_idx = [i for i in range(n_mols) if not degraded_flags[i] and i not in error_msgs and len(cand_smis[i]) > 0]
             if active_idx:
-                iso_mpk = int(getattr(assets.isophys_model.cfg, "eval_max_peaks", cfg.max_peaks))
+                iso_mpk = max(int(getattr(getattr(m, "cfg", None), "eval_max_peaks", cfg.max_peaks)) for m in iso_models)
                 raw_bags = _extract_raw_scans_clean(
                     df,
                     selected_groups,
@@ -2062,11 +2313,18 @@ def predict_dataframe(
                     "pair_budget": eff_iso_pair_budget,
                     "use_bilateral": True,
                 }
-                sig_params = inspect.signature(iso_score.score_raw_bags_candidates).parameters
+                iso_fn = (
+                    iso_score.score_raw_bags_candidates
+                    if len(iso_models) == 1
+                    else iso_score.score_raw_bags_candidates_ensemble
+                )
+                sig_params = inspect.signature(iso_fn).parameters
                 if strict and "deadline_margin_s" in sig_params:
                     iso_kwargs["deadline_margin_s"] = -1e9
                 if "pre_denoise_abc_iso" in sig_params:
-                    iso_kwargs["pre_denoise_abc_iso"] = bool(getattr(assets.isophys_model.cfg, "pre_denoise_abc_iso", False))
+                    iso_kwargs["pre_denoise_abc_iso"] = bool(
+                        getattr(getattr(iso_models[0], "cfg", None), "pre_denoise_abc_iso", False)
+                    )
                 if "tta_ppm_grid" in sig_params:
                     iso_kwargs["tta_ppm_grid"] = cfg.iso_tta_ppm
                 if "tta_ce_grid" in sig_params:
@@ -2088,12 +2346,22 @@ def predict_dataframe(
                     )
                     if iso_an is not None:
                         iso_kwargs["analog_index"] = iso_an
-                with _staged_on_device([assets.isophys_model], device, stage_gpu):
-                    iso_out = iso_score.score_raw_bags_candidates(
-                        assets.isophys_model,
+                if len(iso_models) == 1:
+                    with _staged_on_device([iso_models[0]], device, stage_gpu):
+                        iso_out = iso_score.score_raw_bags_candidates(
+                            iso_models[0],
+                            raw_bags,
+                            iso_smis,
+                            device,
+                            **iso_kwargs,
+                        )
+                else:
+                    iso_out = iso_score.score_raw_bags_candidates_ensemble(
+                        iso_models,
                         raw_bags,
                         iso_smis,
                         device,
+                        stage_gpu=stage_gpu,
                         **iso_kwargs,
                     )
                 _clear_cuda_cache(device)
@@ -2710,7 +2978,12 @@ def predict_dataframe(
         "n_fallbacks": n_fallbacks,
         "fallback_rate": n_fallbacks / max(n_mols, 1),
         "deadline_degraded_queries": deadline_degraded,
-        "has_isophys": bool(cfg.use_isophys and assets.isophys_model is not None),
+        "has_isophys": bool(cfg.use_isophys and iso_models),
+        "n_bag_models": len(bag_models) if cfg.stage1_kind == "bag" else 0,
+        "n_iso_models": len(iso_models) if cfg.use_isophys else 0,
+        "has_c3_writer": bool(c3_mode == "online" and assets.c3_writer_model is not None),
+        "ppm": float(cfg.ppm),
+        "ppm_fallback": float(cfg.ppm_fallback),
         "iso_skipped_deadline": bool(iso_skipped_deadline),
         "iso_partial_deadline_queries": int(iso_partial_deadline),
         "has_c1_gate": bool(cfg.use_c1_gate and assets.c1_gate_model is not None),

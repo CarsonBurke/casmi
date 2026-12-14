@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import io
 import json
@@ -198,17 +199,23 @@ def _find_unique(roots: list[Path], predicate, label: str) -> Path:
 
 
 def _resolve_catalogue(static_root: Path, bundle: Path) -> tuple[Path, Path, Path]:
-    roots = [static_root, bundle / "artifacts"]
+    art_root = bundle / "artifacts"
+    roots = [static_root, art_root]
     store_dir = _find_unique(
         roots,
         lambda p: p.is_file() and p.name == "group_mass.npy" and (p.parent / "meta.json").is_file(),
         "isomers store (group_mass.npy + meta.json)",
     ).parent
-    cat_dir = _find_unique(
-        roots,
-        lambda p: p.is_file() and p.name == "prior.npy" and (p.parent / "manifest.json").is_file(),
-        "catalogue dir (prior.npy + manifest.json)",
-    ).parent
+
+    def _cat_pred(p: Path) -> bool:
+        return p.is_file() and p.name == "prior.npy" and (p.parent / "manifest.json").is_file()
+
+    cat_dir: Path | None = None
+    if art_root.is_dir():
+        with contextlib.suppress(FileNotFoundError):
+            cat_dir = _find_unique([art_root], _cat_pred, "catalogue dir (prior.npy + manifest.json)").parent
+    if cat_dir is None:
+        cat_dir = _find_unique(roots, _cat_pred, "catalogue dir (prior.npy + manifest.json)").parent
     fp_path = (
         store_dir / "fp.npy"
         if (store_dir / "fp.npy").is_file()

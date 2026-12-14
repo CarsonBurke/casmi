@@ -67,11 +67,29 @@ def _require_float_tuple(name: str, val: object) -> tuple[float, ...]:
     return tuple(out)
 
 
+def _require_relpath_tuple(name: str, val: object) -> tuple[str, ...]:
+    if not isinstance(val, (tuple, list)):
+        raise ValueError(f"{name} must be a sequence of relative path strings, got {val!r}")
+    out: list[str] = []
+    for item in val:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{name} elements must be non-empty strings, got {item!r}")
+        p = Path(item)
+        if p.is_absolute() or not p.parts or ".." in p.parts:
+            raise ValueError(f"{name} elements must be relative paths without '..', got {item!r}")
+        out.append(p.as_posix())
+    return tuple(out)
+
+
 @dataclass(frozen=True)
 class PipelineConfig:
     schema: str = PIPELINE_CONFIG_SCHEMA
     stage1_kind: str = "crossfit"
     ppm: float = lists.WINDOW_PPM
+    ppm_fallback: float = 45.0
+    ppm_fallback_min_cands: int = 8
+    bag_ckpts: tuple[str, ...] = ()
+    iso_ckpts: tuple[str, ...] = ()
     max_scans: int = 7
     max_peaks: int = 96
     above_precursor_da: float = 2.5
@@ -114,6 +132,10 @@ class PipelineConfig:
     c3_vocab_dir: str | None = None
     c3_splice_score: float | None = None
     c3_max_inject: int = 12
+    c3_writer_ckpt: str = ""
+    c3_writer_draws: int = 128
+    c3_writer_temp: float = 0.9
+    c3_writer_top_k: int = 48
     stage_gpu_models: str = "auto"
     chunk_size: int = 16384
 
@@ -129,6 +151,10 @@ class PipelineConfig:
                 f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {self.hidden_electron_shift!r}"
             )
         _require_float("ppm", self.ppm, gt_val=0.0)
+        _require_float("ppm_fallback", self.ppm_fallback, min_val=0.0)
+        _require_int("ppm_fallback_min_cands", self.ppm_fallback_min_cands, min_val=0)
+        object.__setattr__(self, "bag_ckpts", _require_relpath_tuple("bag_ckpts", self.bag_ckpts))
+        object.__setattr__(self, "iso_ckpts", _require_relpath_tuple("iso_ckpts", self.iso_ckpts))
         _require_int("max_scans", self.max_scans, min_val=1, max_val=BAG_MAX_SCANS if self.stage1_kind == "bag" else None)
         _require_int("max_peaks", self.max_peaks, min_val=1, max_val=BAG_MAX_PEAKS if self.stage1_kind == "bag" else None)
         _require_float("above_precursor_da", self.above_precursor_da, min_val=0.0)
@@ -185,6 +211,16 @@ class PipelineConfig:
         if self.c3_splice_score is not None:
             _require_float("c3_splice_score", self.c3_splice_score)
         _require_int("c3_max_inject", self.c3_max_inject, min_val=0)
+        if not isinstance(self.c3_writer_ckpt, str):
+            raise ValueError(f"c3_writer_ckpt must be a string, got {self.c3_writer_ckpt!r}")
+        if self.c3_writer_ckpt != "":
+            if not self.c3_writer_ckpt.strip():
+                raise ValueError(f"c3_writer_ckpt must not be whitespace-only, got {self.c3_writer_ckpt!r}")
+            if self.c3_writer_ckpt != "auto" and ".." in Path(self.c3_writer_ckpt).parts:
+                raise ValueError(f"c3_writer_ckpt must not contain '..', got {self.c3_writer_ckpt!r}")
+        _require_int("c3_writer_draws", self.c3_writer_draws, min_val=1)
+        _require_float("c3_writer_temp", self.c3_writer_temp, gt_val=0.0)
+        _require_int("c3_writer_top_k", self.c3_writer_top_k, min_val=1)
         _require_int("chunk_size", self.chunk_size, min_val=1)
 
     def effective_c3_mode(self) -> str:
@@ -214,6 +250,9 @@ class PipelineConfig:
         for key in ("iso_tta_ppm", "iso_tta_ce"):
             if key in parsed:
                 parsed[key] = _require_float_tuple(key, parsed[key])
+        for key in ("bag_ckpts", "iso_ckpts"):
+            if key in parsed:
+                parsed[key] = _require_relpath_tuple(key, parsed[key])
         return cls(**parsed)
 
     def save(self, path: Path) -> None:

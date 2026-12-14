@@ -41,6 +41,7 @@ from casmi.models.writer.decode import (
     build_evidence_rows,
     decode_portfolio,
     deduplicate_valid_smiles,
+    load_writer_checkpoint,
     make_analog_seed,
     make_extra_candidates_fn,
 )
@@ -151,6 +152,7 @@ __all__ = [
     "filter_analog_edges",
     "formula_heavy_and_h",
     "heavy_counts",
+    "load_writer_checkpoint",
     "make_analog_seed",
     "make_extra_candidates_fn",
     "random_smiles",

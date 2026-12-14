@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -111,36 +113,81 @@ def _validate_pipeline_artifacts(
         return any(_has_file(k) for k in keys)
 
     missing: list[str] = []
-    if cfg.stage1_kind == "bag" and not _has_file("bag_model.pt"):
-        missing.append("bag_model.pt")
+    if cfg.stage1_kind == "bag":
+        bag_rels = tuple(getattr(cfg, "bag_ckpts", ()))
+        if bag_rels:
+            for rel in bag_rels:
+                if not _has_file(rel):
+                    missing.append(rel)
+        elif not _has_file("bag_model.pt"):
+            missing.append("bag_model.pt")
     elif cfg.stage1_kind == "crossfit" and not _has_file("scorer.pt"):
         missing.append("scorer.pt")
-    if cfg.use_isophys and not _has_file("isophys.pt"):
-        missing.append("isophys.pt")
+    if cfg.use_isophys:
+        iso_rels = tuple(getattr(cfg, "iso_ckpts", ()))
+        if iso_rels:
+            for rel in iso_rels:
+                if not _has_file(rel):
+                    missing.append(rel)
+        elif not _has_file("isophys.pt"):
+            missing.append("isophys.pt")
     if cfg.use_c1_gate and not _has_file("c1_gate.json"):
         missing.append("c1_gate.json")
     c3_mode = cfg.effective_c3_mode() if hasattr(cfg, "effective_c3_mode") else ("static" if cfg.use_c3 else "off")
     if c3_mode == "static" and not (_has_file("c3_candidates.parquet") or _has_file("c3_candidates.json")):
         missing.append("c3_candidates.parquet|c3_candidates.json")
-    if c3_mode == "online" and not allow_missing_c3_vocab:
-        if not _has_any(
-            (
-                "c3_vocab/rgroup_vocab.parquet",
-                "rgroup_vocab.parquet",
-                "rgroup_vocab_f0clean_v2.parquet",
-            )
-        ):
-            missing.append("c3_vocab/rgroup_vocab.parquet")
-        if not _has_any(
-            (
-                "c3_vocab/partner_bank.parquet",
-                "partner_bank.parquet",
-                "couple_partner_bank_f0clean_v2.parquet",
-            )
-        ):
-            missing.append("c3_vocab/partner_bank.parquet")
+    if c3_mode == "online":
+        writer_rel = str(getattr(cfg, "c3_writer_ckpt", "") or "")
+        if writer_rel and writer_rel != "auto" and not Path(writer_rel).is_absolute() and not _has_file(writer_rel):
+            missing.append(writer_rel)
+        if not allow_missing_c3_vocab:
+            if not _has_any(
+                (
+                    "c3_vocab/rgroup_vocab.parquet",
+                    "rgroup_vocab.parquet",
+                    "rgroup_vocab_f0clean_v2.parquet",
+                )
+            ):
+                missing.append("c3_vocab/rgroup_vocab.parquet")
+            if not _has_any(
+                (
+                    "c3_vocab/partner_bank.parquet",
+                    "partner_bank.parquet",
+                    "couple_partner_bank_f0clean_v2.parquet",
+                )
+            ):
+                missing.append("c3_vocab/partner_bank.parquet")
     if missing:
         raise ValueError(f"missing required artifacts for pipeline_config: {', '.join(missing)}")
+
+
+def _stage_optional_massbank2026(cfg, staged_artifacts: dict[str, Path], repo: Path) -> None:
+    if not (
+        getattr(cfg, "use_c1_gate", False)
+        and getattr(cfg, "use_c1_extlib", False)
+        and getattr(cfg, "use_c1_massbank2026", True)
+    ):
+        return
+    target_name = "massbank_2026_11_netnew_ms2_hr.parquet"
+    if any(Path(k).name == target_name for k in staged_artifacts):
+        return
+    src = Path(repo) / "data/external/massbank_2026_11" / target_name
+    if src.is_file():
+        staged_artifacts[target_name] = src
+
+
+def _stage_catalogue_dir(staged_artifacts: dict[str, Path], catalogue_dir: Path | None) -> None:
+    if catalogue_dir is None:
+        return
+    cdir = Path(catalogue_dir)
+    if not cdir.is_dir():
+        raise FileNotFoundError(f"catalogue_dir not found: {cdir}")
+    for req in ("prior.npy", "manifest.json"):
+        if not (cdir / req).is_file():
+            raise FileNotFoundError(f"catalogue_dir missing required file {req}: {cdir}")
+    if "catalogue" in staged_artifacts or any(k.startswith("catalogue/") for k in staged_artifacts):
+        raise ValueError("duplicate catalogue artifact: provided via both catalogue_dir and artifacts")
+    staged_artifacts["catalogue"] = cdir
 
 
 def _stage_optional_c3_vocab(cfg, staged_artifacts: dict[str, Path], c3_vocab_dir: Path | None) -> None:
@@ -176,6 +223,10 @@ def stage_release(
     entrypoint: str | None = None,
     artifacts: dict[str, Path],
     pipeline_config: Path | None = None,
+    bag_ckpts: Sequence[Path] | None = None,
+    iso_ckpts: Sequence[Path] | None = None,
+    c3_writer_ckpt: Path | None = None,
+    catalogue_dir: Path | None = None,
     c3_vocab_dir: Path | None = None,
     allow_missing_c3_vocab: bool = False,
     wheels_dir: Path | None = None,
@@ -197,16 +248,66 @@ def stage_release(
         norm_keys.add(norm_rel)
         staged_artifacts[norm_rel] = Path(src)
 
+    bag_rels: tuple[str, ...] = ()
+    if bag_ckpts:
+        bag_list = [Path(p) for p in bag_ckpts]
+        bag_rels_l: list[str] = []
+        for idx, p in enumerate(bag_list):
+            rel = f"bag_f{idx}.pt"
+            if rel in norm_keys:
+                raise ValueError(f"duplicate artifact key {rel!r}: provided via both bag_ckpts and artifacts")
+            norm_keys.add(rel)
+            staged_artifacts[rel] = p
+            bag_rels_l.append(rel)
+        bag_rels = tuple(bag_rels_l)
+
+    iso_rels: tuple[str, ...] = ()
+    if iso_ckpts:
+        iso_list = [Path(p) for p in iso_ckpts]
+        iso_rels_l: list[str] = []
+        for idx, p in enumerate(iso_list):
+            rel = f"iso_f{idx}.pt"
+            if rel in norm_keys:
+                raise ValueError(f"duplicate artifact key {rel!r}: provided via both iso_ckpts and artifacts")
+            norm_keys.add(rel)
+            staged_artifacts[rel] = p
+            iso_rels_l.append(rel)
+        iso_rels = tuple(iso_rels_l)
+
+    writer_rel = ""
+    if c3_writer_ckpt is not None:
+        rel = "c3_writer.pt"
+        if rel in norm_keys:
+            raise ValueError(f"duplicate artifact key {rel!r}: provided via both c3_writer_ckpt and artifacts")
+        norm_keys.add(rel)
+        staged_artifacts[rel] = Path(c3_writer_ckpt)
+        writer_rel = rel
+
+    _stage_catalogue_dir(staged_artifacts, catalogue_dir)
+
+    cfg_override = None
     if pipeline_config is not None:
         if PIPELINE_CONFIG_NAME in norm_keys:
             raise ValueError(f"duplicate {PIPELINE_CONFIG_NAME}: provided via both pipeline_config and artifacts")
         cfg = _load_pipeline_config(Path(pipeline_config), repo)
+        cfg_updates: dict[str, object] = {}
+        if bag_rels:
+            cfg_updates["bag_ckpts"] = bag_rels
+        if iso_rels:
+            cfg_updates["iso_ckpts"] = iso_rels
+        if writer_rel:
+            cfg_updates["c3_writer_ckpt"] = writer_rel
+        if cfg_updates:
+            cfg = replace(cfg, **cfg_updates)
+            cfg_override = cfg
         if entrypoint is None:
             entrypoint = UNIFIED_ENTRYPOINT
         elif entrypoint != UNIFIED_ENTRYPOINT:
             raise ValueError(f"pipeline_config requires entrypoint {UNIFIED_ENTRYPOINT!r}, got {entrypoint!r}")
-        staged_artifacts[PIPELINE_CONFIG_NAME] = Path(pipeline_config)
+        if cfg_override is None:
+            staged_artifacts[PIPELINE_CONFIG_NAME] = Path(pipeline_config)
         _stage_optional_c3_vocab(cfg, staged_artifacts, c3_vocab_dir)
+        _stage_optional_massbank2026(cfg, staged_artifacts, repo)
         _validate_pipeline_artifacts(cfg, staged_artifacts, allow_missing_c3_vocab=allow_missing_c3_vocab)
     elif entrypoint is None:
         raise ValueError("entrypoint is required when pipeline_config is not provided")
@@ -215,7 +316,19 @@ def stage_release(
         if cfg_src is None or not cfg_src.is_file():
             raise ValueError(f"{UNIFIED_ENTRYPOINT} requires {PIPELINE_CONFIG_NAME} artifact")
         cfg = _load_pipeline_config(cfg_src, repo)
+        cfg_updates = {}
+        if bag_rels:
+            cfg_updates["bag_ckpts"] = bag_rels
+        if iso_rels:
+            cfg_updates["iso_ckpts"] = iso_rels
+        if writer_rel:
+            cfg_updates["c3_writer_ckpt"] = writer_rel
+        if cfg_updates:
+            cfg = replace(cfg, **cfg_updates)
+            cfg_override = cfg
+            del staged_artifacts[PIPELINE_CONFIG_NAME]
         _stage_optional_c3_vocab(cfg, staged_artifacts, c3_vocab_dir)
+        _stage_optional_massbank2026(cfg, staged_artifacts, repo)
         _validate_pipeline_artifacts(cfg, staged_artifacts, allow_missing_c3_vocab=allow_missing_c3_vocab)
 
     parts = entrypoint.split(".")
@@ -259,6 +372,8 @@ def stage_release(
             shutil.copytree(src, dst)
         else:
             shutil.copy2(src, dst)
+    if cfg_override is not None:
+        cfg_override.save(art_dir / PIPELINE_CONFIG_NAME)
 
     if wheels:
         dst_wheels = out_dir / "wheels"
@@ -301,6 +416,10 @@ def main() -> int:
     ap.add_argument("--name", required=True)
     ap.add_argument("--entrypoint", default=None)
     ap.add_argument("--pipeline-config", type=Path, default=None)
+    ap.add_argument("--bag-ckpts", action="extend", nargs="+", type=Path, default=[])
+    ap.add_argument("--iso-ckpts", action="extend", nargs="+", type=Path, default=[])
+    ap.add_argument("--c3-writer-ckpt", type=Path, default=None)
+    ap.add_argument("--catalogue-dir", type=Path, default=None)
     ap.add_argument("--c3-vocab-dir", type=Path, default=None)
     ap.add_argument("--allow-missing-c3-vocab", action="store_true")
     ap.add_argument("--artifact", action="append", default=[], help="relpath=srcpath")
@@ -335,6 +454,10 @@ def main() -> int:
         entrypoint=a.entrypoint,
         artifacts=artifacts,
         pipeline_config=a.pipeline_config,
+        bag_ckpts=a.bag_ckpts or None,
+        iso_ckpts=a.iso_ckpts or None,
+        c3_writer_ckpt=a.c3_writer_ckpt,
+        catalogue_dir=a.catalogue_dir,
         c3_vocab_dir=a.c3_vocab_dir,
         allow_missing_c3_vocab=a.allow_missing_c3_vocab,
         wheels_dir=wheels_dir,

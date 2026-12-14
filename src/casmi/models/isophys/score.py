@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import argparse
-from collections import OrderedDict
-from concurrent.futures import ProcessPoolExecutor
+import contextlib
 import json
 import multiprocessing as mp
 import time
+from collections import OrderedDict
+from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -39,7 +41,7 @@ from casmi.models.isophys.data import (
     pack_records_and_scans,
 )
 from casmi.models.isophys.model import IsoPhysModel
-from casmi.pipeline.crossfit import ROOT, catalogue, folds, roster
+from casmi.pipeline.crossfit import ROOT, catalogue, roster
 
 
 def load_isophys_checkpoint(path: Path | str, device: torch.device, *, use_ema: bool = True) -> IsoPhysModel:
@@ -175,17 +177,256 @@ def _prepare_eval_analog_lookup(
     return lookup, analog_index.to_gpu_tables(device)
 
 
+@contextlib.contextmanager
+def _staged_iso_model(model: object | None, device: torch.device, stage_gpu: bool):
+    if model is None or not stage_gpu or device.type != "cuda":
+        yield
+        return
+    to_fn = getattr(model, "to", None)
+    if callable(to_fn):
+        to_fn(device)
+    try:
+        yield
+    finally:
+        if callable(to_fn):
+            to_fn(torch.device("cpu"))
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+def _build_analog_arrays(
+    pair_targets: list[tuple[int, int]],
+    recs_in: list[MolRecord],
+    bag_sds_list: list[dict | None],
+    cand_smiles_list: list[list[str]],
+    analog_index: AnalogIndex,
+    analog_lookup: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+    m_tmpl: int,
+) -> dict[str, np.ndarray]:
+    np_ = len(pair_targets)
+    c_mass = np.zeros(np_, dtype=np.float64)
+    t_ref = np.full((np_, m_tmpl), -1, dtype=np.int32)
+    t_tan = np.zeros((np_, m_tmpl), dtype=np.float32)
+    t_ulo = np.zeros((np_, m_tmpl), dtype=np.int64)
+    t_uhi = np.zeros((np_, m_tmpl), dtype=np.int64)
+    t_nun = np.zeros((np_, m_tmpl), dtype=np.int16)
+    for j, (b_id, k_id) in enumerate(pair_targets):
+        rec = recs_in[j]
+        c_mass[j] = float(rec.formula_mass[-1]) if len(rec.formula_mass) > 0 else 0.0
+        sd = bag_sds_list[b_id]
+        smi = cand_smiles_list[b_id][k_id] if k_id < len(cand_smiles_list[b_id]) else ""
+        nbr = analog_lookup.get(smi)
+        if sd is not None and nbr is not None:
+            has_pos = bool((sd["charge"] > 0).any())
+            has_neg = bool((sd["charge"] < 0).any())
+            p_i, p_s, n_i, n_s = nbr[0], nbr[1], nbr[2], nbr[3]
+            cand_ikh = int(nbr[4]) if len(nbr) >= 5 else 0
+            excl_iks = {cand_ikh} if cand_ikh != 0 else None
+            r_ref, r_tan, r_ulo, r_uhi, r_nun = select_dual_polarity_analogs(
+                analog_index,
+                p_i,
+                p_s,
+                n_i,
+                n_s,
+                rec,
+                has_pos,
+                has_neg,
+                m_tmpl=m_tmpl,
+                excl_ik14_hashes=excl_iks,
+                max_tan=0.995,
+            )
+            t_ref[j] = r_ref
+            t_tan[j] = r_tan
+            t_ulo[j] = r_ulo
+            t_uhi[j] = r_uhi
+            t_nun[j] = r_nun
+    return {
+        "cand_mass": c_mass,
+        "tmpl_ref_idx": t_ref,
+        "tmpl_tan": t_tan,
+        "tmpl_unmap_lo": t_ulo,
+        "tmpl_unmap_hi": t_uhi,
+        "tmpl_n_unmap": t_nun,
+    }
+
+
+def _pack_prepared_bags(
+    bag_sds_list: list[dict | None],
+    cand_records_list: list[list[MolRecord]],
+    *,
+    pair_budget: int = 800_000,
+    edges_per_peak: float = 28.0,
+    max_peaks: int = 128,
+    use_static: bool = False,
+) -> list[tuple[dict[str, torch.Tensor], object, list[tuple[int, int]], int, list[MolRecord]]]:
+    n_bags = len(bag_sds_list)
+    if n_bags == 0:
+        return []
+    static_shape = make_static_shape(
+        phase=1, pair_budget=pair_budget, edges_per_peak=edges_per_peak, max_peaks_per_scan=max_peaks
+    )
+    packed_batches: list[tuple[dict[str, torch.Tensor], object, list[tuple[int, int]], int, list[MolRecord]]] = []
+
+    def _emit_packed(
+        recs_in: list[MolRecord],
+        sds_in: list[dict],
+        im_in: list[int],
+        is_in: list[int],
+        ib_in: list[int],
+        ip_in: list[int],
+        iw_in: list[float],
+        pt_in: list[tuple[int, int]],
+        n_b_act: int,
+        static_flag: bool,
+    ) -> None:
+        if not pt_in:
+            return
+        sh_arg = static_shape if static_flag else None
+        try:
+            tensors, shape = pack_records_and_scans(
+                recs_in,
+                sds_in,
+                np.asarray(im_in, np.int64),
+                np.asarray(is_in, np.int64),
+                np.asarray(ib_in, np.int64),
+                np.asarray(ip_in, np.int64),
+                np.asarray(iw_in, np.float32),
+                edges_per_peak=edges_per_peak,
+                shape=sh_arg,
+            )
+        except (ValueError, BatchOverflow):
+            tensors, shape = pack_records_and_scans(
+                recs_in,
+                sds_in,
+                np.asarray(im_in, np.int64),
+                np.asarray(is_in, np.int64),
+                np.asarray(ib_in, np.int64),
+                np.asarray(ip_in, np.int64),
+                np.asarray(iw_in, np.float32),
+                edges_per_peak=edges_per_peak,
+                shape=None,
+            )
+        packed_batches.append((tensors, shape, list(pt_in), n_b_act, list(recs_in)))
+
+    recs: list[MolRecord] = []
+    sds: list[dict] = []
+    im: list[int] = []
+    is_: list[int] = []
+    ib: list[int] = []
+    ip: list[int] = []
+    iw: list[float] = []
+    pair_targets: list[tuple[int, int]] = []
+    tot_m = tot_a = tot_b = tot_u = tot_f = tot_c = tot_us = tot_up = tot_i = tot_r = tot_p = tot_pk = 0
+    local_bag = 0
+
+    def _flush() -> None:
+        nonlocal recs, sds, im, is_, ib, ip, iw, pair_targets
+        nonlocal tot_m, tot_a, tot_b, tot_u, tot_f, tot_c, tot_us, tot_up, tot_i, tot_r, tot_p, tot_pk, local_bag
+        if pair_targets:
+            _emit_packed(recs, sds, im, is_, ib, ip, iw, pair_targets, max(local_bag, 1), use_static)
+        recs, sds, im, is_, ib, ip, iw, pair_targets = [], [], [], [], [], [], [], []
+        tot_m = tot_a = tot_b = tot_u = tot_f = tot_c = tot_us = tot_up = tot_i = tot_r = tot_p = tot_pk = 0
+        local_bag = 0
+
+    for b in range(n_bags):
+        sd = bag_sds_list[b]
+        c_recs = cand_records_list[b]
+        if sd is None or len(c_recs) == 0 or len(sd["mzs"]) == 0:
+            continue
+        ns = len(sd["mzs"])
+        npk = sum(len(m) for m in sd["mzs"])
+        valid_idx = [k for k, r in enumerate(c_recs) if len(r.atom_feat) > 0 and len(r.frag_lo) > 0]
+        if not valid_idx:
+            continue
+
+        pos = 0
+        while pos < len(valid_idx):
+            sd_added = False
+            b_slot = local_bag
+            s_base = tot_us
+            while pos < len(valid_idx):
+                k = valid_idx[pos]
+                rec = c_recs[k]
+                na, nb_, nf, nu = len(rec.atom_feat), len(rec.bonds), len(rec.frag_lo), len(rec.formulas)
+                d_us = 0 if sd_added else ns
+                d_up = 0 if sd_added else npk
+                if not fits_shape(
+                    static_shape,
+                    tot_m + 1,
+                    tot_a + na,
+                    tot_b + nb_,
+                    tot_u + nu,
+                    tot_f + nf,
+                    tot_c + na * na,
+                    tot_us + d_us,
+                    tot_up + d_up,
+                    tot_i + ns,
+                    tot_r + nu * ns,
+                    tot_p + nf * ns,
+                    tot_pk + npk,
+                ):
+                    if pair_targets:
+                        _flush()
+                        sd_added = False
+                        b_slot = local_bag
+                        s_base = tot_us
+                        continue
+                    _emit_packed(
+                        [rec],
+                        [sd],
+                        [0] * ns,
+                        list(range(ns)),
+                        [0] * ns,
+                        [0] * ns,
+                        [float(x) for x in sd["eff_w"]],
+                        [(b, k)],
+                        1,
+                        static_flag=False,
+                    )
+                    pos += 1
+                    continue
+                if not sd_added:
+                    sds.append(sd)
+                    s_base = tot_us
+                    tot_us += ns
+                    tot_up += npk
+                    b_slot = local_bag
+                    local_bag += 1
+                    sd_added = True
+                m_idx = tot_m
+                p_idx = len(pair_targets)
+                recs.append(rec)
+                pair_targets.append((b, k))
+                for j in range(ns):
+                    im.append(m_idx)
+                    is_.append(s_base + j)
+                    ib.append(b_slot)
+                    ip.append(p_idx)
+                    iw.append(float(sd["eff_w"][j]))
+                tot_m += 1
+                tot_a += na
+                tot_b += nb_
+                tot_u += nu
+                tot_f += nf
+                tot_c += na * na
+                tot_i += ns
+                tot_r += nu * ns
+                tot_p += nf * ns
+                tot_pk += npk
+                pos += 1
+    _flush()
+    return packed_batches
+
+
 @torch.no_grad()
-def _score_prepared_bags(
+def _score_packed_batches(
     model: IsoPhysModel,
+    packed_batches: list[tuple[dict[str, torch.Tensor], object, list[tuple[int, int]], int, list[MolRecord]]],
     bag_sds_list: list[dict | None],
     cand_records_list: list[list[MolRecord]],
     device: torch.device,
     *,
-    pair_budget: int = 800_000,
     hits: int = 32,
-    edges_per_peak: float = 28.0,
-    max_peaks: int = 128,
     use_bilateral: bool = True,
     tta_ppm_grid: tuple[float, ...] = (0.0,),
     tta_ce_grid: tuple[float, ...] = (0.0,),
@@ -193,6 +434,8 @@ def _score_prepared_bags(
     analog_index: AnalogIndex | None = None,
     analog_lookup: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
+    analog_arrays_cache: dict[tuple[int, int], dict[str, np.ndarray]] | None = None,
+    finalize_abstain: bool = True,
 ) -> list[dict[str, np.ndarray]]:
     n_bags = len(bag_sds_list)
     results: list[dict[str, np.ndarray]] = [_empty_bag_result(len(cand_records_list[b])) for b in range(n_bags)]
@@ -220,105 +463,24 @@ def _score_prepared_bags(
             }
 
     amp_dtype = device_amp_dtype(device)
-    static_shape = make_static_shape(
-        phase=1, pair_budget=pair_budget, edges_per_peak=edges_per_peak, max_peaks_per_scan=max_peaks
-    )
     tta_pairs = [(float(dp), float(dc)) for dp in tta_ppm_grid for dc in tta_ce_grid]
 
-    def _build_analog_tensors(
-        pair_targets: list[tuple[int, int]],
-        recs_in: list[MolRecord],
-    ) -> dict[str, torch.Tensor] | None:
-        if not (use_analog and analog_index is not None and analog_lookup is not None and cand_smiles_list is not None):
-            return None
-        np_ = len(pair_targets)
-        c_mass = np.zeros(np_, dtype=np.float64)
-        t_ref = np.full((np_, m_tmpl), -1, dtype=np.int32)
-        t_tan = np.zeros((np_, m_tmpl), dtype=np.float32)
-        t_ulo = np.zeros((np_, m_tmpl), dtype=np.int64)
-        t_uhi = np.zeros((np_, m_tmpl), dtype=np.int64)
-        t_nun = np.zeros((np_, m_tmpl), dtype=np.int16)
-        for j, (b_id, k_id) in enumerate(pair_targets):
-            rec = recs_in[j]
-            c_mass[j] = float(rec.formula_mass[-1]) if len(rec.formula_mass) > 0 else 0.0
-            sd = bag_sds_list[b_id]
-            smi = cand_smiles_list[b_id][k_id] if k_id < len(cand_smiles_list[b_id]) else ""
-            nbr = analog_lookup.get(smi)
-            if sd is not None and nbr is not None:
-                has_pos = bool((sd["charge"] > 0).any())
-                has_neg = bool((sd["charge"] < 0).any())
-                p_i, p_s, n_i, n_s = nbr[0], nbr[1], nbr[2], nbr[3]
-                cand_ikh = int(nbr[4]) if len(nbr) >= 5 else 0
-                excl_iks = {cand_ikh} if cand_ikh != 0 else None
-                r_ref, r_tan, r_ulo, r_uhi, r_nun = select_dual_polarity_analogs(
-                    analog_index,
-                    p_i,
-                    p_s,
-                    n_i,
-                    n_s,
-                    rec,
-                    has_pos,
-                    has_neg,
-                    m_tmpl=m_tmpl,
-                    excl_ik14_hashes=excl_iks,
-                    max_tan=0.995,
-                )
-                t_ref[j] = r_ref
-                t_tan[j] = r_tan
-                t_ulo[j] = r_ulo
-                t_uhi[j] = r_uhi
-                t_nun[j] = r_nun
-        return {
-            "cand_mass": torch.from_numpy(c_mass).to(device=device, non_blocking=True),
-            "tmpl_ref_idx": torch.from_numpy(t_ref).to(device=device, non_blocking=True),
-            "tmpl_tan": torch.from_numpy(t_tan).to(device=device, non_blocking=True),
-            "tmpl_unmap_lo": torch.from_numpy(t_ulo).to(device=device, non_blocking=True),
-            "tmpl_unmap_hi": torch.from_numpy(t_uhi).to(device=device, non_blocking=True),
-            "tmpl_n_unmap": torch.from_numpy(t_nun).to(device=device, non_blocking=True),
-        }
-
-    def _run_packed(
-        recs: list[MolRecord],
-        sds: list[dict],
-        im: list[int],
-        is_: list[int],
-        ib: list[int],
-        ip: list[int],
-        iw: list[float],
-        pair_targets: list[tuple[int, int]],
-        n_b_act: int,
-        use_static: bool,
-    ) -> None:
+    for batch_idx, (tensors, shape, pair_targets, n_b_act, recs_in) in enumerate(packed_batches):
         n_p_act = len(pair_targets)
         if n_p_act == 0:
-            return
-        sh_arg = static_shape if use_static else None
-        try:
-            tensors, shape = pack_records_and_scans(
-                recs,
-                sds,
-                np.asarray(im, np.int64),
-                np.asarray(is_, np.int64),
-                np.asarray(ib, np.int64),
-                np.asarray(ip, np.int64),
-                np.asarray(iw, np.float32),
-                edges_per_peak=edges_per_peak,
-                shape=sh_arg,
-            )
-        except (ValueError, BatchOverflow):
-            tensors, shape = pack_records_and_scans(
-                recs,
-                sds,
-                np.asarray(im, np.int64),
-                np.asarray(is_, np.int64),
-                np.asarray(ib, np.int64),
-                np.asarray(ip, np.int64),
-                np.asarray(iw, np.float32),
-                edges_per_peak=edges_per_peak,
-                shape=None,
-            )
+            continue
         v = {k_: t_.to(device, non_blocking=True) for k_, t_ in tensors.items()}
-        an_in = _build_analog_tensors(pair_targets, recs)
+        an_in: dict[str, torch.Tensor] | None = None
+        if use_analog and analog_index is not None and analog_lookup is not None and cand_smiles_list is not None:
+            cache_k = (batch_idx, m_tmpl)
+            an_np_dict = analog_arrays_cache.get(cache_k) if analog_arrays_cache is not None else None
+            if an_np_dict is None:
+                an_np_dict = _build_analog_arrays(
+                    pair_targets, recs_in, bag_sds_list, cand_smiles_list, analog_index, analog_lookup, m_tmpl
+                )
+                if analog_arrays_cache is not None:
+                    analog_arrays_cache[cache_k] = an_np_dict
+            an_in = {k_: torch.from_numpy(arr_).to(device=device, non_blocking=True) for k_, arr_ in an_np_dict.items()}
         with torch.autocast(device.type, dtype=amp_dtype, enabled=device.type == "cuda"):
             batch, matching = expand(v, shape)
             enc = model.encode_molecules_full(batch)
@@ -407,134 +569,79 @@ def _score_prepared_bags(
                 sc_b["peak_valid"][k_id] = pv_np[j]
                 sc_b["is_prec"][k_id] = ip_np[j]
 
-    recs: list[MolRecord] = []
-    sds: list[dict] = []
-    im: list[int] = []
-    is_: list[int] = []
-    ib: list[int] = []
-    ip: list[int] = []
-    iw: list[float] = []
-    pair_targets: list[tuple[int, int]] = []
-    tot_m = tot_a = tot_b = tot_u = tot_f = tot_c = tot_us = tot_up = tot_i = tot_r = tot_p = tot_pk = 0
-    local_bag = 0
-
-    def _flush() -> None:
-        nonlocal recs, sds, im, is_, ib, ip, iw, pair_targets
-        nonlocal tot_m, tot_a, tot_b, tot_u, tot_f, tot_c, tot_us, tot_up, tot_i, tot_r, tot_p, tot_pk, local_bag
-        if pair_targets:
-            _run_packed(recs, sds, im, is_, ib, ip, iw, pair_targets, max(local_bag, 1), bool(hasattr(model, "_orig_mod")))
-        recs, sds, im, is_, ib, ip, iw, pair_targets = [], [], [], [], [], [], [], []
-        tot_m = tot_a = tot_b = tot_u = tot_f = tot_c = tot_us = tot_up = tot_i = tot_r = tot_p = tot_pk = 0
-        local_bag = 0
-
-    for b in range(n_bags):
-        sd = bag_sds_list[b]
-        c_recs = cand_records_list[b]
-        if sd is None or len(c_recs) == 0 or len(sd["mzs"]) == 0:
-            continue
-        ns = len(sd["mzs"])
-        npk = sum(len(m) for m in sd["mzs"])
-        valid_idx = [k for k, r in enumerate(c_recs) if len(r.atom_feat) > 0 and len(r.frag_lo) > 0]
-        if not valid_idx:
-            continue
-
-        pos = 0
-        while pos < len(valid_idx):
-            sd_added = False
-            b_slot = local_bag
-            s_base = tot_us
-            while pos < len(valid_idx):
-                k = valid_idx[pos]
-                rec = c_recs[k]
-                na, nb_, nf, nu = len(rec.atom_feat), len(rec.bonds), len(rec.frag_lo), len(rec.formulas)
-                d_us = 0 if sd_added else ns
-                d_up = 0 if sd_added else npk
-                if not fits_shape(
-                    static_shape,
-                    tot_m + 1,
-                    tot_a + na,
-                    tot_b + nb_,
-                    tot_u + nu,
-                    tot_f + nf,
-                    tot_c + na * na,
-                    tot_us + d_us,
-                    tot_up + d_up,
-                    tot_i + ns,
-                    tot_r + nu * ns,
-                    tot_p + nf * ns,
-                    tot_pk + npk,
-                ):
-                    if pair_targets:
-                        _flush()
-                        sd_added = False
-                        b_slot = local_bag
-                        s_base = tot_us
-                        continue
-                    _run_packed(
-                        [rec],
-                        [sd],
-                        [0] * ns,
-                        list(range(ns)),
-                        [0] * ns,
-                        [0] * ns,
-                        [float(x) for x in sd["eff_w"]],
-                        [(b, k)],
-                        1,
-                        use_static=False,
-                    )
-                    pos += 1
-                    continue
-                if not sd_added:
-                    sds.append(sd)
-                    s_base = tot_us
-                    tot_us += ns
-                    tot_up += npk
-                    b_slot = local_bag
-                    local_bag += 1
-                    sd_added = True
-                m_idx = tot_m
-                p_idx = len(pair_targets)
-                recs.append(rec)
-                pair_targets.append((b, k))
-                for j in range(ns):
-                    im.append(m_idx)
-                    is_.append(s_base + j)
-                    ib.append(b_slot)
-                    ip.append(p_idx)
-                    iw.append(float(sd["eff_w"][j]))
-                tot_m += 1
-                tot_a += na
-                tot_b += nb_
-                tot_u += nu
-                tot_f += nf
-                tot_c += na * na
-                tot_i += ns
-                tot_r += nu * ns
-                tot_p += nf * ns
-                tot_pk += npk
-                pos += 1
-    _flush()
     if use_slate:
         for b in range(n_bags):
             sc_b = slate_cache[b]
             v_b = results[b]["valid"]
             if sc_b is None or int(v_b.sum()) < 2:
                 continue
-            r_sl = model.score_slate_diff(
-                torch.from_numpy(sc_b["u_cp"]).unsqueeze(0).to(device),
-                torch.from_numpy(sc_b["has_cp"]).unsqueeze(0).to(device),
-                torch.from_numpy(sc_b["an_cp"]).unsqueeze(0).to(device),
-                torch.from_numpy(sc_b["peak_w"]).unsqueeze(0).to(device),
-                torch.from_numpy(sc_b["peak_valid"]).unsqueeze(0).to(device),
-                torch.from_numpy(sc_b["is_prec"]).unsqueeze(0).to(device),
-                torch.from_numpy(results[b]["ll_gen"]).unsqueeze(0).to(device),
-                torch.from_numpy(v_b).unsqueeze(0).to(device),
-            ).squeeze(0).float().cpu().numpy()
+            r_sl = (
+                model.score_slate_diff(
+                    torch.from_numpy(sc_b["u_cp"]).unsqueeze(0).to(device),
+                    torch.from_numpy(sc_b["has_cp"]).unsqueeze(0).to(device),
+                    torch.from_numpy(sc_b["an_cp"]).unsqueeze(0).to(device),
+                    torch.from_numpy(sc_b["peak_w"]).unsqueeze(0).to(device),
+                    torch.from_numpy(sc_b["peak_valid"]).unsqueeze(0).to(device),
+                    torch.from_numpy(sc_b["is_prec"]).unsqueeze(0).to(device),
+                    torch.from_numpy(results[b]["ll_gen"]).unsqueeze(0).to(device),
+                    torch.from_numpy(v_b).unsqueeze(0).to(device),
+                )
+                .squeeze(0)
+                .float()
+                .cpu()
+                .numpy()
+            )
             results[b]["r_slate"] = r_sl
             results[b]["score"] = results[b]["ll_gen"] + results[b]["r_bilat"] + r_sl
-    for b in range(n_bags):
-        _finalize_abstain(results[b])
+    if finalize_abstain:
+        for b in range(n_bags):
+            _finalize_abstain(results[b])
     return results
+
+
+@torch.no_grad()
+def _score_prepared_bags(
+    model: IsoPhysModel,
+    bag_sds_list: list[dict | None],
+    cand_records_list: list[list[MolRecord]],
+    device: torch.device,
+    *,
+    pair_budget: int = 800_000,
+    hits: int = 32,
+    edges_per_peak: float = 28.0,
+    max_peaks: int = 128,
+    use_bilateral: bool = True,
+    tta_ppm_grid: tuple[float, ...] = (0.0,),
+    tta_ce_grid: tuple[float, ...] = (0.0,),
+    cand_smiles_list: list[list[str]] | None = None,
+    analog_index: AnalogIndex | None = None,
+    analog_lookup: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] | None = None,
+    analog_gpu_tables: dict[str, torch.Tensor] | None = None,
+) -> list[dict[str, np.ndarray]]:
+    packed_batches = _pack_prepared_bags(
+        bag_sds_list,
+        cand_records_list,
+        pair_budget=pair_budget,
+        edges_per_peak=edges_per_peak,
+        max_peaks=max_peaks,
+        use_static=bool(hasattr(model, "_orig_mod")),
+    )
+    return _score_packed_batches(
+        model,
+        packed_batches,
+        bag_sds_list,
+        cand_records_list,
+        device,
+        hits=hits,
+        use_bilateral=use_bilateral,
+        tta_ppm_grid=tta_ppm_grid,
+        tta_ce_grid=tta_ce_grid,
+        cand_smiles_list=cand_smiles_list,
+        analog_index=analog_index,
+        analog_lookup=analog_lookup,
+        analog_gpu_tables=analog_gpu_tables,
+        finalize_abstain=True,
+    )
 
 
 @torch.no_grad()
@@ -662,6 +769,161 @@ def score_raw_bags_candidates(
             )
             for off_i, r_dict in enumerate(sub_res):
                 results[lo + off_i] = r_dict
+
+    if res.workers > 1 and n_bags > 1:
+        with ProcessPoolExecutor(res.workers, mp_context=mp.get_context("forkserver")) as ex:
+            _run_chunks(ex)
+    else:
+        _run_chunks(None)
+    return results
+
+
+_ISO_AVG_COLS = ("ll_gen", "ll_obs", "ll_miss", "r_bilat", "r_slate", "score", "w_matched_frag", "explained")
+
+
+@torch.no_grad()
+def score_raw_bags_candidates_ensemble(
+    models: Sequence[IsoPhysModel],
+    bag_raw_scans_list: list[list[dict]],
+    cand_smiles_list: list[list[str]],
+    device: torch.device,
+    *,
+    resolver: SmilesRecordResolver | None = None,
+    use_cache: bool = False,
+    workers: int | None = None,
+    pair_budget: int = 800_000,
+    hits: int = 32,
+    edges_per_peak: float = 28.0,
+    max_peaks: int | None = None,
+    use_bilateral: bool = True,
+    tta_ppm_grid: tuple[float, ...] = (0.0,),
+    tta_ce_grid: tuple[float, ...] = (0.0,),
+    chunk_bags: int = 64,
+    deadline_margin_s: float = 120.0,
+    analog_index: AnalogIndex | None = None,
+    stage_gpu: bool = False,
+) -> list[dict[str, np.ndarray]]:
+    model_list = list(models)
+    if not model_list:
+        raise ValueError("models must be non-empty")
+    if len(model_list) == 1:
+        with _staged_iso_model(model_list[0], device, stage_gpu):
+            return score_raw_bags_candidates(
+                model_list[0],
+                bag_raw_scans_list,
+                cand_smiles_list,
+                device,
+                resolver=resolver,
+                use_cache=use_cache,
+                workers=workers,
+                pair_budget=pair_budget,
+                hits=hits,
+                edges_per_peak=edges_per_peak,
+                max_peaks=max_peaks,
+                use_bilateral=use_bilateral,
+                tta_ppm_grid=tta_ppm_grid,
+                tta_ce_grid=tta_ce_grid,
+                chunk_bags=chunk_bags,
+                deadline_margin_s=deadline_margin_s,
+                analog_index=analog_index,
+            )
+
+    n_bags = len(bag_raw_scans_list)
+    results: list[dict[str, np.ndarray]] = [_empty_bag_result(len(cand_smiles_list[b])) for b in range(n_bags)]
+    if n_bags == 0:
+        return results
+
+    eff_workers = shard_workers(default=2) if workers is None else max(1, int(workers))
+    res = resolver if resolver is not None else SmilesRecordResolver(heavy_3cut=True, workers=eff_workers, use_cache=use_cache)
+    step_b = max(1, int(chunk_bags))
+    any_analog = bool(use_bilateral and analog_index is not None and any(m.cfg.bilat_analog for m in model_list))
+    an_lookup, an_gpu_tbls = (
+        _prepare_eval_analog_lookup(analog_index, cand_smiles_list, device) if any_analog else (None, None)
+    )
+
+    cfg_groups: dict[tuple[int, bool, bool, tuple[str, ...]], list[IsoPhysModel]] = {}
+    for m in model_list:
+        mpk_m = int(m.cfg.eval_max_peaks) if max_peaks is None else int(max_peaks)
+        key_m = (mpk_m, bool(m.cfg.richness_scan_weight), bool(m.cfg.pre_denoise_abc_iso), tuple(m.cfg.adducts))
+        cfg_groups.setdefault(key_m, []).append(m)
+
+    def _run_chunks(ex: ProcessPoolExecutor | None) -> None:
+        for lo in range(0, n_bags, step_b):
+            if deadline_exceeded(margin_s=deadline_margin_s):
+                break
+            hi = min(lo + step_b, n_bags)
+            sub_smis = cand_smiles_list[lo:hi]
+            flat_smis = [s for sl in sub_smis for s in sl]
+            if flat_smis:
+                res.resolve(flat_smis, executor=ex)
+            cand_recs = [res.resolve(sl, executor=ex) if sl else [] for sl in sub_smis]
+            sub_raw = bag_raw_scans_list[lo:hi]
+            n_sub = hi - lo
+
+            acc_sums: list[dict[str, np.ndarray]] = [
+                {col: np.zeros(len(sub_smis[b]), dtype=np.float64) for col in _ISO_AVG_COLS}
+                for b in range(n_sub)
+            ]
+            acc_cnt: list[np.ndarray] = [np.zeros(len(sub_smis[b]), dtype=np.int64) for b in range(n_sub)]
+
+            for (mpk_g, rw_g, pre_dn_g, add_g), grp_models in cfg_groups.items():
+                sds: list[dict | None] = [
+                    extract_bag_from_raw_scans(
+                        raw_s, add_g, max_peaks=mpk_g, richness_weight=rw_g, pre_denoise_abc_iso=pre_dn_g
+                    )
+                    if len(raw_s) > 0
+                    else None
+                    for raw_s in sub_raw
+                ]
+                use_static_g = any(hasattr(m, "_orig_mod") for m in grp_models)
+                packed_batches = _pack_prepared_bags(
+                    sds,
+                    cand_recs,
+                    pair_budget=pair_budget,
+                    edges_per_peak=edges_per_peak,
+                    max_peaks=mpk_g,
+                    use_static=use_static_g,
+                )
+                an_cache_g: dict[tuple[int, int], dict[str, np.ndarray]] = {}
+                for m in grp_models:
+                    with _staged_iso_model(m, device, stage_gpu):
+                        sub_m = _score_packed_batches(
+                            m,
+                            packed_batches,
+                            sds,
+                            cand_recs,
+                            device,
+                            hits=hits,
+                            use_bilateral=use_bilateral,
+                            tta_ppm_grid=tta_ppm_grid,
+                            tta_ce_grid=tta_ce_grid,
+                            cand_smiles_list=sub_smis,
+                            analog_index=analog_index,
+                            analog_lookup=an_lookup,
+                            analog_gpu_tables=an_gpu_tbls,
+                            analog_arrays_cache=an_cache_g,
+                            finalize_abstain=False,
+                        )
+                    for b in range(n_sub):
+                        r_b = sub_m[b]
+                        v_b = np.asarray(r_b["valid"], dtype=np.bool_) & np.isfinite(r_b["score"])
+                        if not v_b.any():
+                            continue
+                        for col in _ISO_AVG_COLS:
+                            acc_sums[b][col] += np.where(v_b, r_b[col].astype(np.float64), 0.0)
+                        acc_cnt[b] += v_b.astype(np.int64)
+
+            for b in range(n_sub):
+                out_b = _empty_bag_result(len(sub_smis[b]))
+                cnt_b = acc_cnt[b]
+                v_any = cnt_b > 0
+                if v_any.any():
+                    denom = np.maximum(cnt_b, 1).astype(np.float64)
+                    for col in _ISO_AVG_COLS:
+                        out_b[col] = np.where(v_any, acc_sums[b][col] / denom, 0.0).astype(np.float32)
+                    out_b["valid"] = v_any
+                    _finalize_abstain(out_b)
+                results[lo + b] = out_b
 
     if res.workers > 1 and n_bags > 1:
         with ProcessPoolExecutor(res.workers, mp_context=mp.get_context("forkserver")) as ex:

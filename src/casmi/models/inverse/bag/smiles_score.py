@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import multiprocessing as mp
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
@@ -15,7 +16,7 @@ from casmi.models.inverse.fingerprint import fingerprint
 
 from .model import BagModel
 from .molecules import _gather_csr
-from .serve import ROW_CHUNK, ServeEngine, _stage1_chunk
+from .serve import ROW_CHUNK, ServeEngine, _stage1_chunk, _staged_bag_model
 
 
 def _encode_chunk_args(args: tuple[list[str], bool]) -> tuple:
@@ -152,38 +153,20 @@ class InMemoryMolecules:
 
 
 @torch.no_grad()
-def score_smiles_candidates(
+def _score_smiles_with_mem(
     model: BagModel,
+    mem: InMemoryMolecules,
+    bag_ids: list[np.ndarray],
+    n_uniq: int,
     spectra,
     scans: np.ndarray,
     mass: np.ndarray,
-    smiles_per_bag: list[list[str]],
     dev: torch.device,
     *,
-    workers: int = 4,
     score_cross: bool = True,
     u_precomputed: dict[str, torch.Tensor] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    n_bags = len(smiles_per_bag)
-    uniq_smis: list[str] = []
-    smi_to_id: dict[str, int] = {}
-    bag_ids: list[np.ndarray] = []
-    for smis in smiles_per_bag:
-        arr = np.empty(len(smis), dtype=np.int64)
-        for j, s in enumerate(smis):
-            idx = smi_to_id.get(s)
-            if idx is None:
-                idx = len(uniq_smis)
-                smi_to_id[s] = idx
-                uniq_smis.append(s)
-            arr[j] = idx
-        bag_ids.append(arr)
-
-    if len(uniq_smis) == 0:
-        empty = [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
-        return empty, [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
-
-    mem = InMemoryMolecules.from_smiles(uniq_smis, workers=workers, need_graphs=bool(score_cross or model.cfg.use_ret))
+    n_bags = len(bag_ids)
     eu = min(256, max(n_bags, 1))
     er = min(144, max(eu, 4))
     tot_pairs = sum(len(ids) for ids in bag_ids)
@@ -202,15 +185,15 @@ def score_smiles_candidates(
                 for ids in bag_ids
             ]
             return s1_empty, x_empty
-        if len(valid_rows) == len(uniq_smis):
+        if len(valid_rows) == n_uniq:
             emb_r, words_r = engine.embed_rows(valid_rows)
         else:
             emb_v, words_v = engine.embed_rows(valid_rows)
             v_idx_t = torch.from_numpy(valid_rows).to(dev)
-            words_r = torch.zeros(len(uniq_smis), words_v.shape[1], device=dev, dtype=words_v.dtype)
+            words_r = torch.zeros(n_uniq, words_v.shape[1], device=dev, dtype=words_v.dtype)
             words_r[v_idx_t] = words_v
             if emb_v is not None:
-                emb_r = torch.zeros(len(uniq_smis), emb_v.shape[1], device=dev, dtype=emb_v.dtype)
+                emb_r = torch.zeros(n_uniq, emb_v.shape[1], device=dev, dtype=emb_v.dtype)
                 emb_r[v_idx_t] = emb_v
             else:
                 emb_r = None
@@ -289,3 +272,145 @@ def score_smiles_candidates(
         return s1_out, x_out
     finally:
         engine.pool.shutdown(wait=True)
+
+
+@torch.no_grad()
+def score_smiles_candidates(
+    model: BagModel,
+    spectra,
+    scans: np.ndarray,
+    mass: np.ndarray,
+    smiles_per_bag: list[list[str]],
+    dev: torch.device,
+    *,
+    workers: int = 4,
+    score_cross: bool = True,
+    u_precomputed: dict[str, torch.Tensor] | None = None,
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    n_bags = len(smiles_per_bag)
+    uniq_smis: list[str] = []
+    smi_to_id: dict[str, int] = {}
+    bag_ids: list[np.ndarray] = []
+    for smis in smiles_per_bag:
+        arr = np.empty(len(smis), dtype=np.int64)
+        for j, s in enumerate(smis):
+            idx = smi_to_id.get(s)
+            if idx is None:
+                idx = len(uniq_smis)
+                smi_to_id[s] = idx
+                uniq_smis.append(s)
+            arr[j] = idx
+        bag_ids.append(arr)
+
+    if len(uniq_smis) == 0:
+        empty = [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
+        return empty, [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
+
+    mem = InMemoryMolecules.from_smiles(uniq_smis, workers=workers, need_graphs=bool(score_cross or model.cfg.use_ret))
+    return _score_smiles_with_mem(
+        model,
+        mem,
+        bag_ids,
+        len(uniq_smis),
+        spectra,
+        scans,
+        mass,
+        dev,
+        score_cross=score_cross,
+        u_precomputed=u_precomputed,
+    )
+
+
+@torch.no_grad()
+def score_smiles_candidates_ensemble(
+    models: Sequence[BagModel],
+    spectra,
+    scans: np.ndarray,
+    mass: np.ndarray,
+    smiles_per_bag: list[list[str]],
+    dev: torch.device,
+    *,
+    workers: int = 4,
+    score_cross: bool = True,
+    stage_gpu: bool = False,
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    model_list = list(models)
+    if not model_list:
+        raise ValueError("models must be non-empty")
+    if len(model_list) == 1:
+        with _staged_bag_model(model_list[0], dev, stage_gpu):
+            return score_smiles_candidates(
+                model_list[0],
+                spectra,
+                scans,
+                mass,
+                smiles_per_bag,
+                dev,
+                workers=workers,
+                score_cross=score_cross,
+            )
+
+    n_bags = len(smiles_per_bag)
+    uniq_smis: list[str] = []
+    smi_to_id: dict[str, int] = {}
+    bag_ids: list[np.ndarray] = []
+    for smis in smiles_per_bag:
+        arr = np.empty(len(smis), dtype=np.int64)
+        for j, s in enumerate(smis):
+            idx = smi_to_id.get(s)
+            if idx is None:
+                idx = len(uniq_smis)
+                smi_to_id[s] = idx
+                uniq_smis.append(s)
+            arr[j] = idx
+        bag_ids.append(arr)
+
+    if len(uniq_smis) == 0:
+        empty = [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
+        return empty, [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
+
+    need_graphs = bool(score_cross or any(m.cfg.use_ret for m in model_list))
+    mem = InMemoryMolecules.from_smiles(uniq_smis, workers=workers, need_graphs=need_graphs)
+    s1_sum = [np.zeros(len(ids), dtype=np.float64) for ids in bag_ids]
+    s1_cnt = [np.zeros(len(ids), dtype=np.int64) for ids in bag_ids]
+    x_sum = [np.zeros(len(ids), dtype=np.float64) for ids in bag_ids]
+    x_cnt = [np.zeros(len(ids), dtype=np.int64) for ids in bag_ids]
+    any_cross = bool(score_cross and any(m.cross is not None for m in model_list))
+
+    for m in model_list:
+        has_x = bool(score_cross and m.cross is not None)
+        with _staged_bag_model(m, dev, stage_gpu):
+            s1_m, x_m = _score_smiles_with_mem(
+                m,
+                mem,
+                bag_ids,
+                len(uniq_smis),
+                spectra,
+                scans,
+                mass,
+                dev,
+                score_cross=has_x,
+            )
+        for i in range(n_bags):
+            if len(bag_ids[i]) == 0:
+                continue
+            v1 = np.isfinite(s1_m[i]) & (s1_m[i] > -1e8)
+            s1_sum[i] += np.where(v1, s1_m[i], 0.0)
+            s1_cnt[i] += v1.astype(np.int64)
+            if has_x:
+                vx = np.isfinite(x_m[i]) & (x_m[i] > -1e8)
+                x_sum[i] += np.where(vx, x_m[i], 0.0)
+                x_cnt[i] += vx.astype(np.int64)
+
+    s1_out = [
+        np.where(s1_cnt[i] > 0, s1_sum[i] / np.maximum(s1_cnt[i], 1), -1e9).astype(np.float64)
+        for i in range(n_bags)
+    ]
+    if any_cross:
+        x_out = [
+            np.where(x_cnt[i] > 0, x_sum[i] / np.maximum(x_cnt[i], 1), -1e9).astype(np.float64)
+            for i in range(n_bags)
+        ]
+    else:
+        x_out = [np.zeros(len(bag_ids[i]), dtype=np.float64) for i in range(n_bags)]
+    return s1_out, x_out

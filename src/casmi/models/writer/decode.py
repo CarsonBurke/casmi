@@ -684,6 +684,22 @@ def deduplicate_valid_smiles(
     ]
 
 
+def load_writer_checkpoint(
+    ckpt_path: Path | str,
+    device: torch.device | str = "cpu",
+    *,
+    use_ema: bool = True,
+) -> tuple[AnalogWriter, Vocab, dict]:
+    saved = torch.load(Path(ckpt_path), map_location="cpu", weights_only=False)
+    vocab = Vocab(tuple(saved["vocab"]))
+    cfg = config_of(saved["config"])
+    model = AnalogWriter(cfg, vocab)
+    state = saved.get("ema_model") if (use_ema and saved.get("ema_model") is not None) else saved["model"]
+    model.load_state_dict(state, strict=True)
+    model.to(device).eval()
+    return model, vocab, saved
+
+
 @torch.inference_mode()
 def decode_portfolio(
     model: AnalogWriter,
@@ -837,10 +853,13 @@ class WriterCandidateProvider:
         fp32: bool = False,
         use_compile: bool | None = None,
         use_cuda_graph: bool | None = None,
+        total_draws: int | None = None,
     ):
         t_scale = float(temp_scale)
         if not (t_scale > 0.0) or not math.isfinite(t_scale):
             raise ValueError(f"temp_scale must be finite and positive, got {temp_scale!r}")
+        if total_draws is not None and int(total_draws) <= 0:
+            raise ValueError(f"total_draws must be positive, got {total_draws!r}")
         self.model = model.eval()
         self.vocab = vocab
         self.adduct_vocab = adduct_vocab
@@ -854,6 +873,7 @@ class WriterCandidateProvider:
         self.fp32 = bool(fp32)
         self.use_compile = use_compile
         self.use_cuda_graph = use_cuda_graph
+        self.total_draws = int(total_draws) if total_draws is not None else None
 
     @classmethod
     def from_checkpoint(
@@ -863,13 +883,7 @@ class WriterCandidateProvider:
         device: torch.device | str = "cuda",
         **kwargs,
     ) -> WriterCandidateProvider:
-        saved = torch.load(Path(ckpt_path), map_location="cpu", weights_only=False)
-        vocab = Vocab(tuple(saved["vocab"]))
-        cfg = config_of(saved["config"])
-        model = AnalogWriter(cfg, vocab)
-        state = saved.get("ema_model") or saved["model"]
-        model.load_state_dict(state, strict=True)
-        model.to(device).eval()
+        model, vocab, _ = load_writer_checkpoint(ckpt_path, device=device)
         return cls(model, vocab, adduct_vocab, **kwargs)
 
     def generate_for_query(
@@ -896,8 +910,17 @@ class WriterCandidateProvider:
         n = len(formulas)
         ev = build_evidence_rows([scans] * n, formulas, self.adduct_vocab, self.model.config)
         eff_preset = preset or self.preset
-        if eff_preset in ("v1", "v2") and not db_seeds:
+        if self.model.config.context <= 0:
+            eff_preset = "blind"
+        elif eff_preset in ("v1", "v2") and not db_seeds:
             eff_preset = "lib_only" if spectral_analogs else "blind"
+        if draws_per_slice is not None:
+            eff_draws = int(draws_per_slice)
+        elif self.total_draws is not None:
+            n_slices = len(PORTFOLIO_PRESETS[eff_preset][0])
+            eff_draws = max(1, (self.total_draws + n_slices - 1) // n_slices)
+        else:
+            eff_draws = self.draws_per_slice
         per_f = decode_portfolio(
             self.model,
             self.vocab,
@@ -908,8 +931,8 @@ class WriterCandidateProvider:
             db_seeds=[db_seeds or []] * n,
             exclude_keys=[exclude_keys or set()] * n,
             preset=eff_preset,
-            draws_per_slice=draws_per_slice or self.draws_per_slice,
-            width=self.width,
+            draws_per_slice=eff_draws,
+            width=min(self.width, eff_draws),
             max_candidates=max_candidates or self.max_candidates,
             seed=self.seed,
             temp_scale=self.temp_scale,

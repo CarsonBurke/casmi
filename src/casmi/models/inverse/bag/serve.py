@@ -7,6 +7,7 @@ import io
 import json
 import os
 import threading
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -555,6 +556,96 @@ class ServeEngine:
         splits = np.cumsum([len(c) for c in cand])[:-1]
         return buf, splits, len(ids), active_r
 
+    def _pack_cross_items(
+        self,
+        scans: np.ndarray,
+        mass: np.ndarray,
+        cand: list[np.ndarray],
+    ) -> list[tuple[list[tuple[int, int, int]], np.ndarray, np.ndarray, int, int]]:
+        items: list[tuple[int, int, int, np.ndarray]] = [
+            (i, 0, len(c), c) for i, c in enumerate(cand) if len(c) > 0
+        ]
+        if not items:
+            return []
+        groups: list[list[tuple[int, int, int, np.ndarray]]] = []
+        cur: list[tuple[int, int, int, np.ndarray]] = []
+        size = 0
+        for it in items:
+            clen = len(it[3])
+            if cur and (len(cur) == self.cross_units or size + clen > self.cross_mols):
+                groups.append(cur)
+                cur = []
+                size = 0
+            cur.append(it)
+            size += clen
+        if cur:
+            groups.append(cur)
+
+        def _submit(grp: list[tuple[int, int, int, np.ndarray]]):
+            b_idx = np.asarray([x[0] for x in grp], dtype=np.int64)
+            return grp, self.pool.submit(self._cross_buffer, scans[b_idx], mass[b_idx], [x[3] for x in grp])
+
+        packed: list[tuple[list[tuple[int, int, int]], np.ndarray, np.ndarray, int, int]] = []
+        todo = [_submit(g) for g in groups]
+        while todo:
+            grp, fut = todo.pop(0)
+            got = fut.result()
+            if got is None:
+                if len(grp) > 1:
+                    h = len(grp) // 2
+                    todo = [_submit(grp[:h]), _submit(grp[h:])] + todo
+                    continue
+                bi, lo, hi, c0 = grp[0]
+                if len(c0) <= 1:
+                    continue
+                half = max(1, len(c0) // 2)
+                left_it = (bi, lo, lo + half, c0[:half])
+                right_it = (bi, lo + half, hi, c0[half:])
+                todo = [_submit([left_it]), _submit([right_it])] + todo
+                continue
+            buf, splits, P, active_r = got
+            meta = [(x[0], x[1], x[2]) for x in grp]
+            packed.append((meta, buf, splits, P, active_r))
+        return packed
+
+    @torch.no_grad()
+    def score_cross_packed(
+        self,
+        model: BagModel,
+        packed: list[tuple[list[tuple[int, int, int]], np.ndarray, np.ndarray, int, int]],
+        cand_lens: list[int],
+        *,
+        amp_dtype: torch.dtype | None = None,
+    ) -> list[np.ndarray]:
+        out = [np.zeros(n, dtype=np.float64) for n in cand_lens]
+        eff_amp = self.amp_dtype if amp_dtype is None else amp_dtype
+        use_amp = self.dev.type == "cuda" and eff_amp in (torch.float16, torch.bfloat16)
+        for meta, buf, splits, P, active_r in packed:
+            v = _device(buf, self.cross_shape, self.dev)
+            v_mol = v
+            if active_r < self.cross_shape.graph_rows:
+                n_tok = active_r * GRAPH_ROW
+                v_mol = dict(v)
+                v_mol["g_feat"] = v["g_feat"][:n_tok]
+                v_mol["g_kind"] = v["g_kind"][:n_tok]
+                v_mol["g_mol"] = v["g_mol"][:n_tok]
+                v_mol["g_bond"] = v["g_bond"][:active_r]
+                v_mol["g_bond_pos"] = v["g_bond_pos"][:active_r]
+            with torch.autocast(self.dev.type, dtype=eff_amp if use_amp else torch.float32, enabled=use_amp):
+                _, x = model.units(v)
+                _, states, valid = model.molecules(v_mol)
+                logits = (
+                    model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long())[:P]
+                    .float()
+                    .cpu()
+                    .numpy()
+                    .astype(np.float64)
+                )
+            parts = np.split(logits, splits)
+            for (bi, lo, hi), part in zip(meta, parts, strict=True):
+                out[bi][lo:hi] = part
+        return out
+
     @torch.no_grad()
     def cross_scores(self, scans: np.ndarray, mass: np.ndarray, cand: list[np.ndarray]) -> list[np.ndarray]:
         groups, at, size = [], 0, 0
@@ -640,6 +731,213 @@ def _stage1_chunk(
         return terms.float()
 
 
+@contextlib.contextmanager
+def _staged_bag_model(model: object | None, dev: torch.device, stage_gpu: bool):
+    if model is None or not stage_gpu or dev.type != "cuda":
+        yield
+        return
+    to_fn = getattr(model, "to", None)
+    if callable(to_fn):
+        to_fn(dev)
+    try:
+        yield
+    finally:
+        if callable(to_fn):
+            to_fn(torch.device("cpu"))
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+def _count_unique_window(
+    cat: catalogue.Catalogue,
+    s_lo: int,
+    s_hi: int,
+    e_lo: int,
+    e_hi: int,
+    min_cands: int,
+) -> int:
+    n_ext = int(np.count_nonzero(cat.ext_ok[e_lo:e_hi])) if e_hi > e_lo else 0
+    if n_ext >= min_cands:
+        return n_ext
+    n_store_raw = s_hi - s_lo
+    if n_store_raw <= 0:
+        return n_ext
+    need = min_cands - n_ext
+    if n_store_raw < need:
+        return n_ext + n_store_raw
+    step = max(64, need * 4)
+    found = 0
+    pos = s_lo
+    while pos < s_hi:
+        end = min(pos + step, s_hi)
+        ids = np.arange(pos, end, dtype=np.int64)
+        found += int(np.count_nonzero(np.asarray(cat.ident[pos:end]) == ids))
+        if found >= need:
+            return n_ext + found
+        pos = end
+        step = min(step * 4, 8192)
+    return n_ext + found
+
+
+def _adaptive_windows(
+    cat: catalogue.Catalogue,
+    mass: np.ndarray,
+    ppm: float,
+    ppm_fallback: float = 0.0,
+    ppm_fallback_min_cands: int = 0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
+    s_lo, s_hi, e_lo, e_hi = cat.window(mass, ppm)
+    if ppm_fallback <= ppm or ppm_fallback_min_cands <= 0 or len(mass) == 0:
+        return s_lo, s_hi, e_lo, e_hi, False
+    widen_idx: list[int] = []
+    for i in range(len(mass)):
+        if (
+            _count_unique_window(cat, int(s_lo[i]), int(s_hi[i]), int(e_lo[i]), int(e_hi[i]), ppm_fallback_min_cands)
+            < ppm_fallback_min_cands
+        ):
+            widen_idx.append(i)
+    if not widen_idx:
+        return s_lo, s_hi, e_lo, e_hi, False
+    w_arr = np.asarray(widen_idx, dtype=np.int64)
+    ws_lo, ws_hi, we_lo, we_hi = cat.window(mass[w_arr], ppm_fallback)
+    s_lo = s_lo.copy()
+    s_hi = s_hi.copy()
+    e_lo = e_lo.copy()
+    e_hi = e_hi.copy()
+    s_lo[w_arr] = ws_lo
+    s_hi[w_arr] = ws_hi
+    e_lo[w_arr] = we_lo
+    e_hi[w_arr] = we_hi
+    return s_lo, s_hi, e_lo, e_hi, True
+
+
+def _merge_intervals(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    ne = hi > lo
+    if not ne.any():
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+    lo_ne = lo[ne]
+    hi_ne = hi[ne]
+    if len(lo_ne) > 1 and not bool((lo_ne[1:] >= lo_ne[:-1]).all()):
+        ord_l = np.argsort(lo_ne, kind="mergesort")
+        lo_ne = lo_ne[ord_l]
+        hi_ne = hi_ne[ord_l]
+    return lists._merge(lo_ne, hi_ne)
+
+
+def _locate_intervals(
+    lo: np.ndarray,
+    hi: np.ndarray,
+    m_lo: np.ndarray,
+    m_hi: np.ndarray,
+    base: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    n = len(lo)
+    if len(m_lo) == 0:
+        z = np.full(n, base, dtype=np.int64)
+        return z, z.copy()
+    loc_lo = lists._locate(lo, m_lo, m_hi, base)
+    ne = hi > lo
+    loc_lo = np.where(ne, loc_lo, base)
+    loc_hi = np.where(ne, loc_lo + (hi - lo), base)
+    return loc_lo, loc_hi
+
+
+def _plan_batches(
+    cat: catalogue.Catalogue,
+    mass: np.ndarray,
+    ppm: float,
+    ppm_fallback: float = 0.0,
+    ppm_fallback_min_cands: int = 0,
+) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    N = len(mass)
+    order = np.argsort(mass, kind="stable")
+    s_lo_all, s_hi_all, e_lo_all, e_hi_all, widened = _adaptive_windows(
+        cat, mass[order], ppm, ppm_fallback=ppm_fallback, ppm_fallback_min_cands=ppm_fallback_min_cands
+    )
+    if widened and N > 1 and not bool((s_lo_all[1:] >= s_lo_all[:-1]).all()):
+        re_ord = np.argsort(s_lo_all, kind="mergesort")
+        order = order[re_ord]
+        s_lo_all = s_lo_all[re_ord]
+        s_hi_all = s_hi_all[re_ord]
+        e_lo_all = e_lo_all[re_ord]
+        e_hi_all = e_hi_all[re_ord]
+    plan: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    start = 0
+    while start < N:
+        stop = min(start + MAX_BAGS, N)
+        reach = np.maximum.accumulate(s_hi_all[start:stop])
+        gap = np.r_[0, np.maximum(s_lo_all[start + 1 : stop] - reach[:-1], 0)]
+        size = reach - s_lo_all[start] - np.cumsum(gap)
+        stop = start + max(1, int(np.searchsorted(size, MAX_ROWS, "right")))
+        plan.append(
+            (
+                order[start:stop],
+                s_lo_all[start:stop],
+                s_hi_all[start:stop],
+                e_lo_all[start:stop],
+                e_hi_all[start:stop],
+            )
+        )
+        start = stop
+    return plan
+
+
+def _prepare_batch_rows(
+    cat: catalogue.Catalogue,
+    s_lo: np.ndarray,
+    s_hi: np.ndarray,
+    e_lo: np.ndarray,
+    e_hi: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[tuple[int, int, int, int]]]:
+    B = len(s_lo)
+    m_slo, m_shi = _merge_intervals(s_lo, s_hi)
+    m_elo, m_ehi = _merge_intervals(e_lo, e_hi)
+    store = (
+        np.concatenate([np.arange(a, b, dtype=np.int64) for a, b in zip(m_slo, m_shi, strict=True)])
+        if len(m_slo)
+        else np.zeros(0, np.int64)
+    )
+    ext = (
+        np.concatenate([np.arange(a, b, dtype=np.int64) for a, b in zip(m_elo, m_ehi, strict=True)])
+        if len(m_elo)
+        else np.zeros(0, np.int64)
+    )
+    store_spans = list(zip(m_slo.tolist(), m_shi.tolist(), strict=True))
+    ident_s = (
+        np.concatenate([np.asarray(cat.ident[a:b]) for a, b in store_spans])
+        if store_spans
+        else np.zeros(0, np.uint32)
+    )
+    valid_s = ident_s == store
+    valid_e = cat.ext_ok[ext] if len(ext) else np.zeros(0, np.bool_)
+    rows = np.concatenate([store, cat.n + ext])
+    valid = np.concatenate([valid_s, valid_e])
+    lo_s, hi_s = _locate_intervals(s_lo, s_hi, m_slo, m_shi, 0)
+    lo_e, hi_e = _locate_intervals(e_lo, e_hi, m_elo, m_ehi, len(store))
+    lo = np.stack([lo_s, lo_e], axis=1)
+    hi = np.stack([hi_s, hi_e], axis=1)
+    enc = np.flatnonzero(valid)
+    spans: list[tuple[int, int, int, int]] = []
+    if len(enc) > 0:
+        n_store_enc = int(np.searchsorted(enc, len(store)))
+        is_mono = bool(B <= 1 or ((lo[1:, 0] >= lo[:-1, 0]).all() and (hi[1:, 0] >= hi[:-1, 0]).all()))
+        for a in range(0, n_store_enc, ROW_CHUNK):
+            z = min(a + ROW_CHUNK, n_store_enc)
+            if is_mono:
+                i0 = int(np.searchsorted(hi[:, 0], enc[a], "right"))
+                i1 = int(np.searchsorted(lo[:, 0], enc[z - 1], "right"))
+            else:
+                active = np.flatnonzero((hi[:, 0] > enc[a]) & (lo[:, 0] <= enc[z - 1]))
+                if len(active) == 0:
+                    continue
+                i0, i1 = int(active[0]), int(active[-1]) + 1
+            if i0 < i1:
+                spans.append((a, z, i0, i1))
+        for a in range(n_store_enc, len(enc), ROW_CHUNK):
+            spans.append((a, min(a + ROW_CHUNK, len(enc)), 0, B))
+    return rows, enc, lo, hi, spans
+
+
 @torch.no_grad()
 def score_queries(
     engine: ServeEngine,
@@ -648,6 +946,8 @@ def score_queries(
     mass: np.ndarray,
     *,
     ppm: float = lists.WINDOW_PPM,
+    ppm_fallback: float = 0.0,
+    ppm_fallback_min_cands: int = 0,
     prior_model: dict | None = None,
     alpha_prior: float = 0.0,
     both_top: bool = False,
@@ -656,19 +956,7 @@ def score_queries(
     dev = engine.dev
     model = engine.model
     N = len(mass)
-    order = np.argsort(mass, kind="stable")
-    s_lo_all, s_hi_all, e_lo_all, e_hi_all = cat.window(mass[order], ppm)
-
-    plan = []
-    start = 0
-    while start < N:
-        stop = min(start + MAX_BAGS, N)
-        reach = np.maximum.accumulate(s_hi_all[start:stop])
-        gap = np.r_[0, np.maximum(s_lo_all[start + 1:stop] - reach[:-1], 0)]
-        size = reach - s_lo_all[start] - np.cumsum(gap)
-        stop = start + max(1, int(np.searchsorted(size, MAX_ROWS, "right")))
-        plan.append(order[start:stop])
-        start = stop
+    plan = _plan_batches(cat, mass, ppm, ppm_fallback=ppm_fallback, ppm_fallback_min_cands=ppm_fallback_min_cands)
 
     p_mean = p_spread = p_weight = None
     if prior_model is not None:
@@ -681,24 +969,11 @@ def score_queries(
     out_x: list[np.ndarray | None] = [None] * N
     out_pr: list[np.ndarray | None] = [None] * N
 
-    for idx in plan:
+    for idx, s_lo, s_hi, e_lo, e_hi in plan:
         B = len(idx)
         b_scans, b_mass = scans[idx], mass[idx]
-        s_lo, s_hi, e_lo, e_hi = cat.window(b_mass, ppm)
-        m_slo, m_shi = lists._merge(s_lo, s_hi)
-        m_elo, m_ehi = lists._merge(e_lo, e_hi)
-        store = np.concatenate([np.arange(a, b, dtype=np.int64) for a, b in zip(m_slo, m_shi, strict=True)]) if len(m_slo) else np.zeros(0, np.int64)
-        ext = np.concatenate([np.arange(a, b, dtype=np.int64) for a, b in zip(m_elo, m_ehi, strict=True)]) if len(m_elo) else np.zeros(0, np.int64)
-        store_spans = list(zip(m_slo.tolist(), m_shi.tolist(), strict=True))
-        ident_s = np.concatenate([np.asarray(cat.ident[a:b]) for a, b in store_spans]) if store_spans else np.zeros(0, np.uint32)
-        valid_s = ident_s == store
-        valid_e = cat.ext_ok[ext] if len(ext) else np.zeros(0, np.bool_)
-        rows = np.concatenate([store, cat.n + ext])
-        valid = np.concatenate([valid_s, valid_e])
-        lo = np.stack([lists._locate(s_lo, m_slo, m_shi, 0), lists._locate(e_lo, m_elo, m_ehi, len(store))], axis=1)
-        hi = lo + np.stack([s_hi - s_lo, e_hi - e_lo], axis=1)
+        rows, enc, lo, hi, spans = _prepare_batch_rows(cat, s_lo, s_hi, e_lo, e_hi)
 
-        enc = np.flatnonzero(valid)
         if len(enc) == 0:
             for q_i in idx.tolist():
                 out_rows[q_i] = np.zeros(0, np.int64)
@@ -739,17 +1014,6 @@ def score_queries(
         top_i = torch.full((B, topk), -1, dtype=torch.long, device=dev)
         ptop_s = torch.full((B, topk), neg, device=dev) if (both_top and pr_scores_all is not None) else None
         ptop_i = torch.full((B, topk), -1, dtype=torch.long, device=dev) if ptop_s is not None else None
-
-        n_store_enc = int(np.searchsorted(enc, len(store)))
-        spans = []
-        for a in range(0, n_store_enc, ROW_CHUNK):
-            z = min(a + ROW_CHUNK, n_store_enc)
-            i0 = int(np.searchsorted(hi[:, 0], enc[a], "right"))
-            i1 = int(np.searchsorted(lo[:, 0], enc[z - 1], "right"))
-            if i0 < i1:
-                spans.append((a, z, i0, i1))
-        for a in range(n_store_enc, len(enc), ROW_CHUNK):
-            spans.append((a, min(a + ROW_CHUNK, len(enc)), 0, B))
 
         for a, z, i0, i1 in spans:
             bags_sl = slice(i0, i1)
@@ -825,18 +1089,286 @@ def score_queries(
     return out_rows, out_s1, out_x, out_pr
 
 
+@torch.no_grad()
+def score_queries_ensemble(
+    models: Sequence[BagModel],
+    mols,
+    spectra,
+    cat: catalogue.Catalogue,
+    scans: np.ndarray,
+    mass: np.ndarray,
+    dev: torch.device,
+    *,
+    ppm: float = lists.WINDOW_PPM,
+    ppm_fallback: float = 0.0,
+    ppm_fallback_min_cands: int = 0,
+    prior_model: dict | None = None,
+    alpha_prior: float = 0.0,
+    both_top: bool = False,
+    topk: int = TOPK,
+    stage_gpu: bool = False,
+    amp_dtype: torch.dtype | None = None,
+) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    model_list = list(models)
+    if not model_list:
+        raise ValueError("models must be non-empty")
+    eff_amp = (
+        amp_dtype
+        if amp_dtype is not None
+        else (casmi_device.amp_dtype(dev) if dev.type == "cuda" else torch.float32)
+    )
+    if len(model_list) == 1:
+        with _staged_bag_model(model_list[0], dev, stage_gpu):
+            engine = ServeEngine(model_list[0], mols, spectra, dev)
+            engine.amp_dtype = eff_amp
+            try:
+                return score_queries(
+                    engine,
+                    cat,
+                    scans,
+                    mass,
+                    ppm=ppm,
+                    ppm_fallback=ppm_fallback,
+                    ppm_fallback_min_cands=ppm_fallback_min_cands,
+                    prior_model=prior_model,
+                    alpha_prior=alpha_prior,
+                    both_top=both_top,
+                    topk=topk,
+                )
+            finally:
+                engine.pool.shutdown(wait=True)
+
+    N = len(mass)
+    n_models = len(model_list)
+    plan = _plan_batches(cat, mass, ppm, ppm_fallback=ppm_fallback, ppm_fallback_min_cands=ppm_fallback_min_cands)
+
+    p_mean = p_spread = p_weight = None
+    if prior_model is not None:
+        p_mean = torch.tensor(prior_model["mean"], dtype=torch.float32, device=dev)
+        p_spread = torch.tensor(prior_model["spread"], dtype=torch.float32, device=dev)
+        p_weight = torch.tensor(prior_model["weight"], dtype=torch.float32, device=dev)
+
+    out_rows: list[np.ndarray | None] = [None] * N
+    out_s1: list[np.ndarray | None] = [None] * N
+    out_x: list[np.ndarray | None] = [None] * N
+    out_pr: list[np.ndarray | None] = [None] * N
+
+    for idx, s_lo, s_hi, e_lo, e_hi in plan:
+        B = len(idx)
+        b_scans, b_mass = scans[idx], mass[idx]
+        rows, enc, lo, hi, spans = _prepare_batch_rows(cat, s_lo, s_hi, e_lo, e_hi)
+
+        if len(enc) == 0:
+            for q_i in idx.tolist():
+                out_rows[q_i] = np.zeros(0, np.int64)
+                out_s1[q_i] = np.zeros(0, np.float64)
+                out_x[q_i] = np.zeros(0, np.float64)
+                out_pr[q_i] = np.zeros(0, np.float64)
+            continue
+
+        enc_rows = rows[enc]
+        form_np = mols.formula(enc_rows)
+        mass_np = mols.mass(enc_rows)
+        uniq_f, f_of_np = np.unique(form_np, axis=0, return_inverse=True)
+
+        span_inside_np: list[np.ndarray] = []
+        span_s1_sum: list[np.ndarray] = []
+        for a, z, i0, i1 in spans:
+            rpos = enc[a:z]
+            ins = ((rpos[None, None] >= lo[i0:i1, :, None]) & (rpos[None, None] < hi[i0:i1, :, None])).any(1)
+            span_inside_np.append(ins)
+            span_s1_sum.append(np.zeros(int(np.count_nonzero(ins)), dtype=np.float64))
+
+        words_cpu_cache: dict[bool, np.ndarray] = {}
+        f_of = torch.from_numpy(f_of_np.ravel()).to(dev)
+        row_mass = torch.from_numpy(mass_np).to(dev)
+        mass_t = torch.from_numpy(b_mass).to(dev)
+        uniq_f_t = torch.from_numpy(uniq_f).to(dev)[None]
+
+        for m in model_list:
+            with _staged_bag_model(m, dev, stage_gpu):
+                eng = ServeEngine(m, mols, spectra, dev)
+                eng.amp_dtype = eff_amp
+                try:
+                    if not m.cfg.use_ret:
+                        cb = bool(getattr(m.cfg, "count_bits", False))
+                        w_cpu = words_cpu_cache.get(cb)
+                        if w_cpu is None:
+                            _, words_r = eng.embed_rows(enc_rows)
+                            words_cpu_cache[cb] = words_r.cpu().numpy()
+                        else:
+                            words_r = torch.from_numpy(w_cpu).to(dev)
+                        emb_r = None
+                    else:
+                        emb_r, words_r = eng.embed_rows(enc_rows)
+                    u = eng.encode_units(b_scans, b_mass)
+                    formula_ll = m.formula.loglik(u["formula"][:, None], uniq_f_t).float() if m.cfg.formula else None
+                    for sp_i, (a, z, i0, i1) in enumerate(spans):
+                        if len(span_s1_sum[sp_i]) == 0:
+                            continue
+                        bags_sl = slice(i0, i1)
+                        cols = torch.arange(a, z, device=dev)
+                        s = _stage1_chunk(
+                            m, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl, amp_dtype=eff_amp
+                        )
+                        ins_t = torch.from_numpy(span_inside_np[sp_i]).to(dev)
+                        span_s1_sum[sp_i] += s[ins_t].float().cpu().numpy().astype(np.float64)
+                    del emb_r, words_r, u, formula_ll
+                finally:
+                    eng.pool.shutdown(wait=True)
+
+        inv_k = 1.0 / float(n_models)
+        for sp_i in range(len(span_s1_sum)):
+            span_s1_sum[sp_i] *= inv_k
+
+        pr_scores_all = None
+        if p_weight is not None:
+            pr_np = np.empty((len(enc_rows), len(p_weight)), np.float32)
+            st_m = enc_rows < cat.n
+            if st_m.any():
+                pr_np[st_m] = np.asarray(cat.prior[enc_rows[st_m]], np.float32)
+            if (~st_m).any():
+                pr_np[~st_m] = np.asarray(cat.prior[enc_rows[~st_m]], np.float32)
+            pr_t = torch.from_numpy(pr_np).to(dev)
+            pr_scores_all = ((pr_t - p_mean) / p_spread) @ p_weight
+
+        neg = -torch.inf
+        top_s = torch.full((B, topk), neg, device=dev)
+        top_i = torch.full((B, topk), -1, dtype=torch.long, device=dev)
+        ptop_s = torch.full((B, topk), neg, device=dev) if (both_top and pr_scores_all is not None) else None
+        ptop_i = torch.full((B, topk), -1, dtype=torch.long, device=dev) if ptop_s is not None else None
+
+        for sp_i, (a, z, i0, i1) in enumerate(spans):
+            if len(span_s1_sum[sp_i]) == 0:
+                continue
+            bags_sl = slice(i0, i1)
+            cols = torch.arange(a, z, device=dev)
+            ins_t = torch.from_numpy(span_inside_np[sp_i]).to(dev)
+            s = torch.full((i1 - i0, z - a), neg, device=dev, dtype=torch.float32)
+            s[ins_t] = torch.from_numpy(span_s1_sum[sp_i].astype(np.float32)).to(dev)
+            cidx = cols[None].expand(i1 - i0, -1)
+            if ptop_s is not None:
+                k_s, k = torch.cat([top_s[bags_sl], s], 1).topk(topk, dim=1)
+                top_i[bags_sl] = torch.cat([top_i[bags_sl], cidx], 1).gather(1, k)
+                top_s[bags_sl] = k_s
+                sp = (s + alpha_prior * pr_scores_all[cols][None]).masked_fill(~ins_t, neg)
+                pk_s, pk = torch.cat([ptop_s[bags_sl], sp], 1).topk(topk, dim=1)
+                ptop_i[bags_sl] = torch.cat([ptop_i[bags_sl], cidx], 1).gather(1, pk)
+                ptop_s[bags_sl] = pk_s
+            else:
+                sc = (
+                    (s + alpha_prior * pr_scores_all[cols][None]).masked_fill(~ins_t, neg)
+                    if (pr_scores_all is not None and alpha_prior != 0.0)
+                    else s
+                )
+                k_s, k = torch.cat([top_s[bags_sl], sc], 1).topk(topk, dim=1)
+                top_i[bags_sl] = torch.cat([top_i[bags_sl], cidx], 1).gather(1, k)
+                top_s[bags_sl] = k_s
+
+        ti_np = top_i.cpu().numpy()
+        tok_np = np.isfinite(top_s.cpu().numpy())
+        if ptop_i is not None:
+            pti_np = ptop_i.cpu().numpy()
+            ptok_np = np.isfinite(ptop_s.cpu().numpy())
+            cand_pos = [np.unique(np.r_[ti_np[i][tok_np[i]], pti_np[i][ptok_np[i]]]).astype(np.int64) for i in range(B)]
+        else:
+            cand_pos = [ti_np[i][tok_np[i]].astype(np.int64) for i in range(B)]
+
+        lens_c = [len(c) for c in cand_pos]
+        total_c = sum(lens_c)
+        if total_c == 0:
+            s1_list = [np.zeros(0, np.float64) for _ in range(B)]
+            x_list = [np.zeros(0, np.float64) for _ in range(B)]
+            pr_list = [np.zeros(0, np.float64) for _ in range(B)]
+        else:
+            s1_list = [np.zeros(len(c), np.float64) for c in cand_pos]
+            for sp_i, (a, z, i0, i1) in enumerate(spans):
+                if len(span_s1_sum[sp_i]) == 0:
+                    continue
+                need_bags = [i for i in range(i0, i1) if len(cand_pos[i]) > 0]
+                if not need_bags:
+                    continue
+                sub_s = np.full((i1 - i0, z - a), np.nan, dtype=np.float64)
+                sub_s[span_inside_np[sp_i]] = span_s1_sum[sp_i]
+                for i in need_bags:
+                    cp = cand_pos[i]
+                    m_sp = (cp >= a) & (cp < z)
+                    if m_sp.any():
+                        s1_list[i][m_sp] = sub_s[i - i0, cp[m_sp] - a]
+            splits = np.cumsum(lens_c)[:-1]
+            if pr_scores_all is not None:
+                pc = torch.from_numpy(np.concatenate(cand_pos)).to(dev)
+                pr_flat = pr_scores_all[pc].cpu().numpy().astype(np.float64)
+                pr_list = np.split(pr_flat, splits)
+            else:
+                pr_list = [np.zeros(len(c), np.float64) for c in cand_pos]
+
+            cross_models = [m for m in model_list if m.cross is not None]
+            non_empty = [i for i, c in enumerate(cand_pos) if len(c) > 0]
+            x_list = [np.zeros(len(c), np.float64) for c in cand_pos]
+            if cross_models and non_empty:
+                x_accum = [np.zeros(len(cand_pos[i]), np.float64) for i in non_empty]
+                ne_arr = np.asarray(non_empty, np.int64)
+                ne_cands = [enc_rows[cand_pos[i]] for i in non_empty]
+                pack_groups: dict[tuple, list[BagModel]] = {}
+                for cm in cross_models:
+                    pkey = (
+                        bool(cm.cfg.multi),
+                        bool(getattr(cm.cfg, "raw_iso", False)),
+                        int(cm.cfg.fragment_cuts),
+                        bool(getattr(cm.cfg, "count_bits", False)),
+                        int(getattr(cm.cfg, "cross_peaks", CROSS_PEAKS)),
+                    )
+                    pack_groups.setdefault(pkey, []).append(cm)
+                chunk_bags = 4 * CROSS_UNITS
+                for grp_models in pack_groups.values():
+                    packer = ServeEngine(grp_models[0], mols, spectra, dev)
+                    packer.amp_dtype = eff_amp
+                    try:
+                        for ch_lo in range(0, len(non_empty), chunk_bags):
+                            ch_hi = min(ch_lo + chunk_bags, len(non_empty))
+                            ch_idx = ne_arr[ch_lo:ch_hi]
+                            ch_cands = ne_cands[ch_lo:ch_hi]
+                            ch_lens = [len(c) for c in ch_cands]
+                            packed = packer._pack_cross_items(b_scans[ch_idx], b_mass[ch_idx], ch_cands)
+                            for cm in grp_models:
+                                with _staged_bag_model(cm, dev, stage_gpu):
+                                    xs_ch = packer.score_cross_packed(cm, packed, ch_lens, amp_dtype=eff_amp)
+                                for off_j, xv in enumerate(xs_ch):
+                                    x_accum[ch_lo + off_j] += xv
+                            del packed
+                    finally:
+                        packer.pool.shutdown(wait=True)
+                inv_cm = 1.0 / float(len(cross_models))
+                for pos_j, bag_i in enumerate(non_empty):
+                    x_list[bag_i] = x_accum[pos_j] * inv_cm
+
+        for i, q_i in enumerate(idx.tolist()):
+            out_rows[q_i] = enc_rows[cand_pos[i]]
+            out_s1[q_i] = s1_list[i]
+            out_x[q_i] = x_list[i]
+            out_pr[q_i] = pr_list[i]
+
+    return out_rows, out_s1, out_x, out_pr
+
+
 def _resolve_assets(static_root: Path, bundle: Path):
-    roots = [static_root, bundle / "artifacts"]
+    art_root = bundle / "artifacts"
+    roots = [static_root, art_root]
     store_dir = _find_unique(
         roots,
         lambda p: p.is_file() and p.name == "group_mass.npy" and (p.parent / "meta.json").is_file(),
         "isomers store",
     ).parent
-    cat_dir = _find_unique(
-        roots,
-        lambda p: p.is_file() and p.name == "prior.npy" and (p.parent / "manifest.json").is_file(),
-        "catalogue dir",
-    ).parent
+    def _cat_pred(p: Path) -> bool:
+        return p.is_file() and p.name == "prior.npy" and (p.parent / "manifest.json").is_file()
+
+    cat_dir: Path | None = None
+    if art_root.is_dir():
+        with contextlib.suppress(FileNotFoundError):
+            cat_dir = _find_unique([art_root], _cat_pred, "catalogue dir").parent
+    if cat_dir is None:
+        cat_dir = _find_unique(roots, _cat_pred, "catalogue dir").parent
     fp_path = (
         store_dir / "fp.npy"
         if (store_dir / "fp.npy").is_file()
