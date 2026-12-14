@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor
 import json
 import multiprocessing as mp
@@ -13,6 +14,7 @@ import torch
 
 from casmi.core.metric import expected_rr
 from casmi.core.molstore import Heavy3CutMolStore, MolRecord, MolStore, mol_cache, process_smiles_3cut_deduped
+from casmi.core.runtime import deadline_exceeded, shard_workers
 from casmi.core.spectra import SpectrumStore
 from casmi.models.e2s.gpumatch import expand
 from casmi.models.e2s.isomers import IsomerStore
@@ -42,7 +44,7 @@ def load_isophys_checkpoint(path: Path | str, device: torch.device, *, use_ema: 
 
 
 class SmilesRecordResolver:
-    def __init__(self, *, heavy_3cut: bool = True, workers: int = 4, use_cache: bool = True):
+    def __init__(self, *, heavy_3cut: bool = True, workers: int | None = None, use_cache: bool = True, max_mem: int = 8192):
         self.use_cache = bool(use_cache)
         if self.use_cache:
             self.cache = mol_cache()
@@ -54,12 +56,27 @@ class SmilesRecordResolver:
         else:
             self.cache = None
             self.store = None
-        self.workers = int(workers)
-        self._mem: dict[str, MolRecord] = {}
+        self.workers = shard_workers(default=2) if workers is None else max(1, int(workers))
+        self.max_mem = max(256, int(max_mem))
+        self._mem: OrderedDict[str, MolRecord] = OrderedDict()
 
-    def resolve(self, smiles: list[str]) -> list[MolRecord]:
+    def _put(self, s: str, rec: MolRecord) -> None:
+        self._mem[s] = rec
+        self._mem.move_to_end(s)
+        while len(self._mem) > self.max_mem:
+            self._mem.popitem(last=False)
+
+    def resolve(self, smiles: list[str], *, executor: ProcessPoolExecutor | None = None) -> list[MolRecord]:
         uniq = list(dict.fromkeys(smiles))
-        missing = [s for s in uniq if s not in self._mem]
+        local: dict[str, MolRecord] = {}
+        missing = []
+        for s in uniq:
+            rec = self._mem.get(s)
+            if rec is not None:
+                self._mem.move_to_end(s)
+                local[s] = rec
+            else:
+                missing.append(s)
         if missing:
             uncached = []
             if self.use_cache and self.cache is not None and self.store is not None:
@@ -68,21 +85,31 @@ class SmilesRecordResolver:
                 for s in missing:
                     r = s2r.get(s, -1)
                     if r >= 0:
-                        self._mem[s] = mol_record_from_store(self.store, int(r))
+                        rec = mol_record_from_store(self.store, int(r))
+                        local[s] = rec
+                        self._put(s, rec)
                     else:
                         uncached.append(s)
             else:
                 uncached = list(missing)
             if uncached:
-                if self.workers > 1 and len(uncached) >= 16:
+                if executor is not None and len(uncached) >= 16:
+                    recs_u = list(executor.map(process_smiles_3cut_deduped, uncached, chunksize=16))
+                    for s, rec in zip(uncached, recs_u, strict=True):
+                        local[s] = rec
+                        self._put(s, rec)
+                elif self.workers > 1 and len(uncached) >= 16:
                     with ProcessPoolExecutor(self.workers, mp_context=mp.get_context("forkserver")) as ex:
                         recs_u = list(ex.map(process_smiles_3cut_deduped, uncached, chunksize=16))
                     for s, rec in zip(uncached, recs_u, strict=True):
-                        self._mem[s] = rec
+                        local[s] = rec
+                        self._put(s, rec)
                 else:
                     for s in uncached:
-                        self._mem[s] = process_smiles_3cut_deduped(s)
-        return [self._mem[s] for s in smiles]
+                        rec = process_smiles_3cut_deduped(s)
+                        local[s] = rec
+                        self._put(s, rec)
+        return [local[s] for s in smiles]
 
 
 @torch.no_grad()
@@ -374,7 +401,7 @@ def score_raw_bags_candidates(
     *,
     resolver: SmilesRecordResolver | None = None,
     use_cache: bool = False,
-    workers: int = 4,
+    workers: int | None = None,
     pair_budget: int = 800_000,
     hits: int = 24,
     edges_per_peak: float = 28.0,
@@ -382,33 +409,69 @@ def score_raw_bags_candidates(
     use_bilateral: bool = True,
     tta_ppm_grid: tuple[float, ...] = (0.0,),
     tta_ce_grid: tuple[float, ...] = (0.0,),
+    chunk_bags: int = 64,
+    deadline_margin_s: float = 120.0,
 ) -> list[dict[str, np.ndarray]]:
+    n_bags = len(bag_raw_scans_list)
+    results: list[dict[str, np.ndarray]] = []
+    for b in range(n_bags):
+        K = len(cand_smiles_list[b])
+        results.append(
+            {
+                "ll_gen": np.full(K, -1e9, dtype=np.float32),
+                "ll_obs": np.full(K, -1e9, dtype=np.float32),
+                "ll_miss": np.full(K, -1e9, dtype=np.float32),
+                "r_bilat": np.zeros(K, dtype=np.float32),
+                "score": np.full(K, -1e9, dtype=np.float32),
+            }
+        )
+    if n_bags == 0:
+        return results
+
     mpk = int(model.cfg.eval_max_peaks) if max_peaks is None else int(max_peaks)
     rw = bool(model.cfg.richness_scan_weight)
-    res = resolver if resolver is not None else SmilesRecordResolver(heavy_3cut=True, workers=workers, use_cache=use_cache)
-    all_smis = [s for sl in cand_smiles_list for s in sl]
-    if all_smis:
-        res.resolve(all_smis)
-    cand_recs = [res.resolve(sl) if sl else [] for sl in cand_smiles_list]
-    sds: list[dict | None] = [
-        extract_bag_from_raw_scans(raw_s, model.cfg.adducts, max_peaks=mpk, richness_weight=rw)
-        if len(raw_s) > 0
-        else None
-        for raw_s in bag_raw_scans_list
-    ]
-    return _score_prepared_bags(
-        model,
-        sds,
-        cand_recs,
-        device,
-        pair_budget=pair_budget,
-        hits=hits,
-        edges_per_peak=edges_per_peak,
-        max_peaks=mpk,
-        use_bilateral=use_bilateral,
-        tta_ppm_grid=tta_ppm_grid,
-        tta_ce_grid=tta_ce_grid,
-    )
+    eff_workers = shard_workers(default=2) if workers is None else max(1, int(workers))
+    res = resolver if resolver is not None else SmilesRecordResolver(heavy_3cut=True, workers=eff_workers, use_cache=use_cache)
+    step_b = max(1, int(chunk_bags))
+
+    def _run_chunks(ex: ProcessPoolExecutor | None) -> None:
+        for lo in range(0, n_bags, step_b):
+            if deadline_exceeded(margin_s=deadline_margin_s):
+                break
+            hi = min(lo + step_b, n_bags)
+            sub_smis = cand_smiles_list[lo:hi]
+            flat_smis = [s for sl in sub_smis for s in sl]
+            if flat_smis:
+                res.resolve(flat_smis, executor=ex)
+            cand_recs = [res.resolve(sl, executor=ex) if sl else [] for sl in sub_smis]
+            sds: list[dict | None] = [
+                extract_bag_from_raw_scans(raw_s, model.cfg.adducts, max_peaks=mpk, richness_weight=rw)
+                if len(raw_s) > 0
+                else None
+                for raw_s in bag_raw_scans_list[lo:hi]
+            ]
+            sub_res = _score_prepared_bags(
+                model,
+                sds,
+                cand_recs,
+                device,
+                pair_budget=pair_budget,
+                hits=hits,
+                edges_per_peak=edges_per_peak,
+                max_peaks=mpk,
+                use_bilateral=use_bilateral,
+                tta_ppm_grid=tta_ppm_grid,
+                tta_ce_grid=tta_ce_grid,
+            )
+            for off_i, r_dict in enumerate(sub_res):
+                results[lo + off_i] = r_dict
+
+    if res.workers > 1 and n_bags > 1:
+        with ProcessPoolExecutor(res.workers, mp_context=mp.get_context("forkserver")) as ex:
+            _run_chunks(ex)
+    else:
+        _run_chunks(None)
+    return results
 
 
 def _cluster_safe_swap_scans(
