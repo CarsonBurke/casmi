@@ -4,6 +4,7 @@ import contextlib
 import gc
 import hashlib
 import json
+import math
 import mmap
 import multiprocessing as mp
 import os
@@ -15,12 +16,14 @@ import numpy as np
 import polars as pl
 import torch
 from rdkit import Chem, RDLogger
+from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
 from casmi.core.cache import CACHE, locked, random_access, release_random
 from casmi.core.chem import MetricKeys, formula_vector, metric_key_mol, parse_formula
 from casmi.core.spectra import AdductVocab
+from casmi.core.structure.fingerprint import fingerprint_mol
 from casmi.core.structure.skeleton import skeleton_digest
 from casmi.models.inverse.annotate import ion_deltas
 from casmi.models.writer.annotate import (
@@ -31,6 +34,8 @@ from casmi.models.writer.annotate import (
     fill_peak_analog_slot,
 )
 from casmi.models.writer.model import (
+    FP_BITS,
+    FP_BYTES,
     N_ELEMENTS,
     WriterConfig,
     c_feat_dim,
@@ -44,10 +49,17 @@ from casmi.pipeline.crossfit import ROOT, folds, pack, roster
 RDLogger.DisableLog("rdApp.*")
 
 WRITER_DATA_SCHEMA = "c3_writer_s2_v1"
+WRITER_DATA_SCHEMA_V2 = "c3_writer_s2_v2"
 WRITER_TOKEN_CACHE_SCHEMA = "c3_writer_tok_v1"
 WRITER_DISTILL_CACHE_SCHEMA = "c3_writer_distill_tok_v1"
 WRITER_NP_PRIOR_SCHEMA = "c3_writer_np_prior_v1"
 WRITER_CORPUS_SCAF_SCHEMA = "c3_writer_corpus_scaf2_v1"
+WRITER_CORPUS_FP_SCHEMA = "c3_writer_corpus_fp16k_v1"
+WRITER_NP_PRIOR_FP_SCHEMA = "c3_writer_np_prior_fp16k_v1"
+WRITER_DISTILL_FP_SCHEMA = "c3_writer_distill_fp16k_v1"
+HARD_ANALOG_MAX_TAN = 0.65
+
+_M2_GEN = None
 
 _UNSET = "__UNSET__"
 
@@ -145,7 +157,31 @@ class Bucket:
                 "c_formula": (np.int16, (bc, c.context, N_ELEMENTS)),
                 "c_feat": (np.float32, (bc, c.context, c_feat_dim(c))),
             }
+        if c.fp_cond:
+            out["fp_bits"] = (np.uint8, (self.rows, c.fp_bits // 8))
         return out
+
+
+def make_buckets(base_buckets: tuple[Bucket, ...], alone_weight: float = -1.0) -> tuple[Bucket, ...]:
+    if alone_weight < 0.0:
+        return base_buckets
+    if not (0.0 <= alone_weight < 1.0):
+        raise ValueError(f"alone_weight must be in [0.0, 1.0), got {alone_weight!r}")
+    out: list[Bucket] = []
+    for b in base_buckets:
+        total = b.rows
+        alone = int(round(total * alone_weight))
+        ev = max(1, total - alone)
+        alone = total - ev
+        if b.synth > 0:
+            synth = max(1, int(round(ev * b.synth / max(b.evidence, 1))))
+            queries = max(1, ev - synth)
+            synth = ev - queries
+        else:
+            queries = ev
+            synth = 0
+        out.append(Bucket(b.length, queries, alone, synth))
+    return tuple(out)
 
 
 MEASURED_BUCKETS: tuple[Bucket, ...] = (
@@ -238,6 +274,8 @@ def filter_analog_edges(
     guard: FoldGuard,
     mol_all_keys: list[frozenset[str]],
     max_k: int,
+    *,
+    max_sim: float | None = None,
 ) -> tuple[list[int], list[int], list[float]]:
     out_idx: list[int] = []
     out_mol: list[int] = []
@@ -247,6 +285,9 @@ def filter_analog_edges(
     for raw_i, raw_s in zip(candidate_nb_indices.tolist(), candidate_nb_sims.tolist(), strict=True):
         ci = int(raw_i)
         if ci < 0 or ci >= n_idx:
+            continue
+        sim = float(raw_s)
+        if max_sim is not None and (not math.isfinite(sim) or sim >= max_sim):
             continue
         m = int(idx_mol_id[ci])
         if m < 0 or m >= len(guard.fit_mask):
@@ -262,7 +303,7 @@ def filter_analog_edges(
         seen_mols.add(m)
         out_idx.append(ci)
         out_mol.append(m)
-        out_sim.append(float(raw_s))
+        out_sim.append(sim)
         if len(out_idx) >= max_k:
             break
     return out_idx, out_mol, out_sim
@@ -318,6 +359,226 @@ def _fadvise_dontneed(arr: np.ndarray) -> None:
                 os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
             finally:
                 os.close(fd)
+
+
+def _m2_gen():
+    global _M2_GEN
+    if _M2_GEN is None:
+        _M2_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    return _M2_GEN
+
+
+def pack_fp16384_mol(mol: Chem.Mol | None) -> np.ndarray:
+    out = np.zeros(FP_BYTES, dtype=np.uint8)
+    if mol is None or mol.GetNumAtoms() == 0:
+        return out
+    out[:256] = np.packbits(_m2_gen().GetFingerprintAsNumPy(mol).astype(np.uint8))
+    fi, fv = fingerprint_mol(mol)
+    if len(fi) > 0:
+        b1 = 2048 + fi.astype(np.int32)
+        np.bitwise_or.at(out, b1 >> 3, (1 << (b1 & 7)).astype(np.uint8))
+        c2 = fi[fv >= 2]
+        if len(c2) > 0:
+            b2 = 9216 + c2.astype(np.int32)
+            np.bitwise_or.at(out, b2 >> 3, (1 << (b2 & 7)).astype(np.uint8))
+    return out
+
+
+def pack_fp16384_smiles(smiles: str) -> np.ndarray:
+    if not smiles:
+        return np.zeros(FP_BYTES, dtype=np.uint8)
+    return pack_fp16384_mol(Chem.MolFromSmiles(smiles))
+
+
+def _fp16k_smiles_chunk(smiles_list: list[str]) -> np.ndarray:
+    RDLogger.DisableLog("rdApp.*")
+    n = len(smiles_list)
+    out = np.zeros((n, FP_BYTES), dtype=np.uint8)
+    for i, smi in enumerate(smiles_list):
+        if smi:
+            out[i] = pack_fp16384_smiles(smi)
+    return out
+
+
+def _fp16k_tok_chunk(args: tuple[np.ndarray, np.ndarray, tuple[str, ...]]) -> np.ndarray:
+    RDLogger.DisableLog("rdApp.*")
+    tok_slice, local_off, tokens = args
+    vocab = Vocab(tokens)
+    n = len(local_off) - 1
+    out = np.zeros((n, FP_BYTES), dtype=np.uint8)
+    for i in range(n):
+        a = int(local_off[i])
+        b = int(local_off[i + 1])
+        if b > a:
+            smi = vocab.decode(tok_slice[a:b])
+            if smi:
+                out[i] = pack_fp16384_smiles(smi)
+    return out
+
+
+def _write_fp16k_memmap(
+    fp_p: Path,
+    meta_p: Path,
+    n_total: int,
+    chunk_iter,
+    schema: str,
+    extra_meta: dict[str, object] | None = None,
+) -> None:
+    tmp_p = fp_p.with_name(f".{fp_p.name}.{os.getpid()}.tmp.npy")
+    t0 = time.monotonic()
+    try:
+        mm = np.lib.format.open_memmap(tmp_p, mode="w+", dtype=np.uint8, shape=(n_total, FP_BYTES))
+        pos = 0
+        for part in chunk_iter:
+            k = len(part)
+            if k > 0:
+                mm[pos : pos + k] = part
+                pos += k
+        if pos != n_total:
+            raise RuntimeError(f"fp16k build count mismatch: wrote {pos}, expected {n_total}")
+        mm.flush()
+        _fadvise_dontneed(mm)
+        del mm
+        fd = os.open(tmp_p, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_p, fp_p)
+        _fsync_dir(fp_p.parent)
+    except BaseException:
+        tmp_p.unlink(missing_ok=True)
+        raise
+    payload: dict[str, object] = {
+        "schema": schema,
+        "count": int(n_total),
+        "fp_bits": FP_BITS,
+        "build_s": round(time.monotonic() - t0, 3),
+    }
+    if extra_meta:
+        payload.update(extra_meta)
+    _atomic_write_json(meta_p, payload)
+
+
+def load_or_build_smiles_fp16k_cache(
+    smiles_list: list[str],
+    source_path: Path,
+    *,
+    schema: str = WRITER_CORPUS_FP_SCHEMA,
+    cache_dir: Path = DEFAULT_WRITER_CACHE,
+    workers: int = 8,
+) -> np.ndarray:
+    stat = source_path.stat()
+    tag = f"{schema}.{source_path.stem}.{stat.st_size}.{stat.st_mtime_ns}"
+    fp_p = cache_dir / f"{tag}.fp16k.npy"
+    meta_p = cache_dir / f"{tag}.meta.json"
+    n_total = len(smiles_list)
+
+    def _is_valid() -> bool:
+        if not (fp_p.is_file() and meta_p.is_file()):
+            return False
+        try:
+            meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return (
+            meta.get("schema") == schema
+            and int(meta.get("count", -1)) == n_total
+            and int(meta.get("fp_bits", -1)) == FP_BITS
+        )
+
+    if _is_valid():
+        arr = np.load(fp_p, mmap_mode="r")
+        random_access(arr)
+        return arr
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    with locked(cache_dir / f".{tag}.lock"):
+        if not _is_valid():
+            chunk = 4096
+            tasks = [smiles_list[i : i + chunk] for i in range(0, n_total, chunk)]
+            eff_workers = min(max(1, int(workers)), 12, max(1, len(tasks)))
+            if not tasks:
+                _write_fp16k_memmap(fp_p, meta_p, 0, (), schema)
+            elif eff_workers <= 1 or len(tasks) <= 1:
+                _write_fp16k_memmap(fp_p, meta_p, n_total, map(_fp16k_smiles_chunk, tasks), schema)
+            else:
+                with mp.get_context("forkserver").Pool(eff_workers) as pool:
+                    _write_fp16k_memmap(fp_p, meta_p, n_total, pool.imap(_fp16k_smiles_chunk, tasks), schema)
+    arr = np.load(fp_p, mmap_mode="r")
+    random_access(arr)
+    return arr
+
+
+def load_or_build_tok_fp16k_cache(
+    tok: np.ndarray,
+    tok_off: np.ndarray,
+    vocab: Vocab,
+    *,
+    source_dir: Path,
+    schema: str = WRITER_NP_PRIOR_FP_SCHEMA,
+    cache_dir: Path = DEFAULT_WRITER_CACHE,
+    workers: int = 8,
+) -> np.ndarray:
+    n_total = max(0, len(tok_off) - 1)
+    tag = f"{schema}.{source_dir.name}.n{n_total}.v{len(vocab)}"
+    fp_p = cache_dir / f"{tag}.fp16k.npy"
+    meta_p = cache_dir / f"{tag}.meta.json"
+
+    def _is_valid() -> bool:
+        if not (fp_p.is_file() and meta_p.is_file()):
+            return False
+        try:
+            meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return (
+            meta.get("schema") == schema
+            and int(meta.get("count", -1)) == n_total
+            and int(meta.get("fp_bits", -1)) == FP_BITS
+        )
+
+    if _is_valid():
+        arr = np.load(fp_p, mmap_mode="r")
+        random_access(arr)
+        return arr
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    with locked(cache_dir / f".{tag}.lock"):
+        if not _is_valid():
+            chunk = 4096
+            n_tasks = (n_total + chunk - 1) // chunk if n_total > 0 else 0
+            eff_workers = min(max(1, int(workers)), 12, max(1, n_tasks))
+            off_arr = np.asarray(tok_off, dtype=np.int64)
+
+            def _task_iter():
+                for start in range(0, n_total, chunk):
+                    stop = min(start + chunk, n_total)
+                    a0 = int(off_arr[start])
+                    b0 = int(off_arr[stop])
+                    yield (
+                        np.asarray(tok[a0:b0], dtype=np.uint8).copy(),
+                        (off_arr[start : stop + 1] - a0).copy(),
+                        vocab.tokens,
+                    )
+
+            if n_tasks == 0:
+                _write_fp16k_memmap(fp_p, meta_p, 0, (), schema, {"source_dir": source_dir.name})
+            elif eff_workers <= 1 or n_tasks <= 1:
+                _write_fp16k_memmap(
+                    fp_p, meta_p, n_total, map(_fp16k_tok_chunk, _task_iter()), schema, {"source_dir": source_dir.name}
+                )
+            else:
+                with mp.get_context("forkserver").Pool(eff_workers) as pool:
+                    _write_fp16k_memmap(
+                        fp_p,
+                        meta_p,
+                        n_total,
+                        pool.imap(_fp16k_tok_chunk, _task_iter()),
+                        schema,
+                        {"source_dir": source_dir.name},
+                    )
+    arr = np.load(fp_p, mmap_mode="r")
+    random_access(arr)
+    return arr
 
 
 def _encode_smiles_chunk(args: tuple[list[str], tuple[str, ...], int]) -> tuple[list[bytes], list[int]]:
@@ -461,6 +722,7 @@ class DistillSynthStore:
         max_len: int = 162,
         cache_dir: Path = DEFAULT_WRITER_CACHE,
         workers: int = 8,
+        use_fp: bool = False,
     ):
         self.path = Path(path)
         if any(h >= 0 for h in held):
@@ -525,11 +787,24 @@ class DistillSynthStore:
             dtype=np.int16,
         )
         self.ch_ce = np.array([20.0, 40.0, 60.0, 20.0, 40.0, 60.0], dtype=np.float32)
+        self.fp: np.ndarray | None = (
+            load_or_build_smiles_fp16k_cache(
+                self.smiles,
+                meta_p,
+                schema=WRITER_DISTILL_FP_SCHEMA,
+                cache_dir=cache_dir,
+                workers=workers,
+            )
+            if use_fp
+            else None
+        )
 
     def release_cache(self) -> None:
         _fadvise_dontneed(self.top_mz)
         _fadvise_dontneed(self.top_prob)
         _fadvise_dontneed(self.tok)
+        if self.fp is not None:
+            _fadvise_dontneed(self.fp)
 
 
 def _fsync_dir(path: Path) -> None:
@@ -1199,6 +1474,7 @@ class NpPriorStore:
         cache_dir: Path = DEFAULT_WRITER_CACHE,
         workers: int = 8,
         use_global_metric_keys: bool | None = None,
+        use_fp: bool = False,
     ):
         built = load_or_build_np_prior_cache(
             structures_db_path=structures_db_path,
@@ -1220,7 +1496,20 @@ class NpPriorStore:
         self.scaf: np.ndarray = built["scaf"]
         self.meta: dict = built["meta"]
         self.cache_dir: Path = built["cache_dir"]
-        self._mmaps = (
+        self.fp: np.ndarray | None = (
+            load_or_build_tok_fp16k_cache(
+                self.tok,
+                self.tok_off,
+                vocab,
+                source_dir=self.cache_dir,
+                schema=WRITER_NP_PRIOR_FP_SCHEMA,
+                cache_dir=cache_dir,
+                workers=workers,
+            )
+            if use_fp
+            else None
+        )
+        mmaps: list[np.ndarray] = [
             self.tok,
             self.tok_off,
             self.formulas,
@@ -1228,7 +1517,10 @@ class NpPriorStore:
             self.metric_key,
             self.skel,
             self.scaf,
-        )
+        ]
+        if self.fp is not None:
+            mmaps.append(self.fp)
+        self._mmaps = tuple(mmaps)
         self.tok_len = np.diff(np.asarray(self.tok_off))
         held_t = (int(held),) if isinstance(held, (int, np.integer)) else tuple(int(x) for x in held)
         active_held = tuple(h for h in held_t if h >= 0)
@@ -1467,6 +1759,7 @@ class CrossfitWriterCorpus:
         distill_dir: Path | None = DEFAULT_DISTILL_DIR,
         use_synth: bool = False,
         use_np_prior: bool = False,
+        use_fp: bool = False,
         np_prior_db_path: Path = DEFAULT_DB_STRUCTURES,
         np_prior_ext_path: Path | None | object = _UNSET,
         np_prior_isomers_dir: Path | None | object = _UNSET,
@@ -1529,6 +1822,17 @@ class CrossfitWriterCorpus:
             workers=workers,
         )
         self.mol_tok_len = np.diff(np.asarray(self.mol_tok_off))
+        self.mol_fp: np.ndarray | None = (
+            load_or_build_smiles_fp16k_cache(
+                self.mol_smiles,
+                structures_path,
+                schema=WRITER_CORPUS_FP_SCHEMA,
+                cache_dir=cache_dir,
+                workers=workers,
+            )
+            if use_fp
+            else None
+        )
 
         if DATA_ROOT == ROOT:
             self.pk = pack.load(mmap=True)
@@ -1604,6 +1908,7 @@ class CrossfitWriterCorpus:
                 max_len=max_len,
                 cache_dir=cache_dir,
                 workers=workers,
+                use_fp=use_fp,
             )
 
         self._corpus_scaf: np.ndarray | None = None
@@ -1655,6 +1960,7 @@ class CrossfitWriterCorpus:
                 isomers_dir=np_prior_isomers_dir,
                 cache_dir=cache_dir,
                 workers=workers,
+                use_fp=use_fp,
             )
 
         assert_no_fold_leakage(
@@ -1672,6 +1978,8 @@ class CrossfitWriterCorpus:
             if isinstance(arr, np.ndarray):
                 _fadvise_dontneed(arr)
         _fadvise_dontneed(self.mol_tok)
+        if self.mol_fp is not None:
+            _fadvise_dontneed(self.mol_fp)
         if self._corpus_scaf is not None:
             _fadvise_dontneed(self._corpus_scaf)
         if self.analog is not None:
@@ -1691,12 +1999,22 @@ def _fill_analog_context_row(
     rng: np.random.Generator | None,
     *,
     ctx_drop_p: float = 0.0,
+    hard_analog_curriculum: bool = False,
+    hard_max_tan: float = HARD_ANALOG_MAX_TAN,
 ) -> None:
     an = corpus.analog
     if an is None or config.context <= 0:
         return
-    if rng is not None and ctx_drop_p > 0.0 and rng.random() < ctx_drop_p:
-        return
+    max_sim: float | None = None
+    if rng is not None:
+        if hard_analog_curriculum:
+            mode = rng.random()
+            if mode < 0.30:
+                return
+            if mode < 0.75:
+                max_sim = float(hard_max_tan)
+        elif ctx_drop_p > 0.0 and rng.random() < ctx_drop_p:
+            return
     k_slots = config.context
     la = v["c_tok"].shape[2]
     ad0 = int(v["s_adduct"][ev_i, 0])
@@ -1713,6 +2031,7 @@ def _fill_analog_context_row(
         corpus.guard,
         corpus.mol_all_keys,
         k_slots * 2,
+        max_sim=max_sim,
     )
     if not c_idxs:
         return
@@ -1874,6 +2193,7 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
         random_smiles_p: float = 0.50,
         np_prior_alone_frac: float = 0.80,
         np_random_smiles_p: float = 0.0,
+        hard_analog_curriculum: bool = False,
     ):
         if corpus is None and corpus_kwargs is None:
             raise ValueError("either corpus or corpus_kwargs must be provided")
@@ -1888,6 +2208,7 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
         self.random_smiles_p = float(random_smiles_p)
         self.np_prior_alone_frac = float(np_prior_alone_frac)
         self.np_random_smiles_p = float(np_random_smiles_p)
+        self.hard_analog_curriculum = bool(hard_analog_curriculum)
         self._ready = False
         if corpus is not None:
             self._prepare()
@@ -1907,6 +2228,7 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
             "random_smiles_p": self.random_smiles_p,
             "np_prior_alone_frac": self.np_prior_alone_frac,
             "np_random_smiles_p": self.np_random_smiles_p,
+            "hard_analog_curriculum": self.hard_analog_curriculum,
             "_ready": False,
         }
 
@@ -2003,6 +2325,7 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
         b = self.buckets[bucket_id]
         sh = BatchShape(b, self.config)
         buf, v = sh.empty(c.vocab.pad)
+        use_fp = bool(self.config.fp_cond and "fp_bits" in v)
         pool = self.fit_by_bucket[bucket_id]
         cdf = self.fit_cdf_by_bucket[bucket_id]
         picks = pool[np.searchsorted(cdf, rng.random(b.queries))]
@@ -2011,6 +2334,8 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
             tok = self._encode_target_tokens(mol_id, b.length, rng)
             v["tokens"][i, : len(tok)] = tok
             v["formula"][i] = c.mol_formula[mol_id]
+            if use_fp and c.mol_fp is not None:
+                v["fp_bits"][i] = c.mol_fp[mol_id]
             scans = c.fit_scans[bag_idx]
             if len(scans) > 1 and rng.random() < 0.25:
                 k_take = int(rng.integers(1, min(len(scans), self.config.spectra) + 1))
@@ -2029,7 +2354,16 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                 aug_rate=self.aug_rate,
                 ce_drop_p=self.ce_drop_p,
             )
-            _fill_analog_context_row(v, i, mol_id, c, self.config, rng, ctx_drop_p=self.ctx_drop_p)
+            _fill_analog_context_row(
+                v,
+                i,
+                mol_id,
+                c,
+                self.config,
+                rng,
+                ctx_drop_p=self.ctx_drop_p,
+                hard_analog_curriculum=self.hard_analog_curriculum,
+            )
 
         if b.synth > 0 and c.distill is not None and len(self.synth_by_bucket[bucket_id]) > 0:
             spool = self.synth_by_bucket[bucket_id]
@@ -2039,6 +2373,8 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                 a0, b0 = int(c.distill.tok_off[row_id]), int(c.distill.tok_off[row_id + 1])
                 v["tokens"][ev_i, : b0 - a0] = c.distill.tok[a0:b0]
                 v["formula"][ev_i] = c.distill.formulas[row_id]
+                if use_fp and c.distill.fp is not None:
+                    v["fp_bits"][ev_i] = c.distill.fp[row_id]
                 _fill_synth_row(v, ev_i, row_id, c.distill, c.deltas, self.config, rng, ce_drop_p=self.ce_drop_p)
                 _fill_synth_isomer_context_row(v, ev_i, row_id, c, self.config, rng, ctx_drop_p=self.ctx_drop_p)
 
@@ -2053,18 +2389,24 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                     tok = self._encode_np_prior_tokens(rid, b.length, rng)
                     v["tokens"][row_i, : len(tok)] = tok
                     v["formula"][row_i] = c.np_prior.formulas[rid]
+                    if use_fp and c.np_prior.fp is not None:
+                        v["fp_bits"][row_i] = c.np_prior.fp[rid]
                 elif use_synth_alone and (use_np_alone or rng.random() < 0.5):
                     spool = self.synth_by_bucket[bucket_id]
                     rid = int(spool[int(rng.integers(0, len(spool)))])
                     a0, b0 = int(c.distill.tok_off[rid]), int(c.distill.tok_off[rid + 1])
                     v["tokens"][row_i, : b0 - a0] = c.distill.tok[a0:b0]
                     v["formula"][row_i] = c.distill.formulas[rid]
+                    if use_fp and c.distill.fp is not None:
+                        v["fp_bits"][row_i] = c.distill.fp[rid]
                 else:
                     bag_idx = int(pool[int(rng.integers(0, len(pool)))])
                     mol_id = int(c.fit_mols[bag_idx])
                     tok = self._encode_target_tokens(mol_id, b.length, rng)
                     v["tokens"][row_i, : len(tok)] = tok
                     v["formula"][row_i] = c.mol_formula[mol_id]
+                    if use_fp and c.mol_fp is not None:
+                        v["fp_bits"][row_i] = c.mol_fp[mol_id]
         return bucket_id, torch.from_numpy(buf)
 
     def __iter__(self):
@@ -2109,6 +2451,8 @@ def build_eval_batches(
             a0, b0 = int(corpus.mol_tok_off[mol_id]), int(corpus.mol_tok_off[mol_id + 1])
             v["tokens"][i, : b0 - a0] = corpus.mol_tok[a0:b0]
             v["formula"][i] = corpus.mol_formula[mol_id]
+            if config.fp_cond and "fp_bits" in v and corpus.mol_fp is not None:
+                v["fp_bits"][i] = corpus.mol_fp[mol_id]
             _fill_measured_row(
                 v,
                 i,

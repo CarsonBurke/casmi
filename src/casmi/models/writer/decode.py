@@ -734,6 +734,34 @@ def load_writer_checkpoint(
     return model, vocab, saved
 
 
+def _prepare_query_fp(
+    query_fp_probs: np.ndarray | torch.Tensor | None,
+    n: int,
+    config: WriterConfig,
+    device: torch.device,
+) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    if not config.fp_cond:
+        return None, None
+    if query_fp_probs is None:
+        return None, torch.zeros((n,), device=device, dtype=torch.bool)
+    fp_t = torch.as_tensor(query_fp_probs, device=device, dtype=torch.float32)
+    if fp_t.ndim == 1:
+        if fp_t.shape[0] != config.fp_bits:
+            raise ValueError(f"query_fp_probs expected length {config.fp_bits}, got {tuple(fp_t.shape)}")
+        fp_t = fp_t[None, :].expand(n, config.fp_bits).contiguous()
+    elif fp_t.ndim == 2:
+        if fp_t.shape[1] != config.fp_bits:
+            raise ValueError(f"query_fp_probs expected last dim {config.fp_bits}, got {tuple(fp_t.shape)}")
+        if fp_t.shape[0] == 1 and n > 1:
+            fp_t = fp_t.expand(n, config.fp_bits).contiguous()
+        elif fp_t.shape[0] != n:
+            raise ValueError(f"query_fp_probs batch size {fp_t.shape[0]} does not match formulas ({n})")
+    else:
+        raise ValueError(f"query_fp_probs must be 1D or 2D, got shape {tuple(fp_t.shape)}")
+    fp_t = torch.nan_to_num(fp_t, nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+    return fp_t, torch.ones((n,), device=device, dtype=torch.bool)
+
+
 @torch.inference_mode()
 def decode_portfolio(
     model: AnalogWriter,
@@ -744,6 +772,7 @@ def decode_portfolio(
     *,
     spectral_analogs: list[list[AnalogSeed]] | None = None,
     db_seeds: list[list[AnalogSeed]] | None = None,
+    query_fp_probs: np.ndarray | torch.Tensor | None = None,
     exclude_keys: list[set[str]] | None = None,
     preset: str = "lib_only",
     draws_per_slice: int = 64,
@@ -794,6 +823,8 @@ def decode_portfolio(
     heavy = model.heavy(counts)
     hydrogens = counts[:, I_H].to(torch.int32)
     peaks_start = 1 + c.spectra
+    peaks_end = peaks_start + c.peaks
+    fp_t, fp_v = _prepare_query_fp(query_fp_probs, n, c, device)
 
     all_ids: list[np.ndarray] = []
     all_lp: list[np.ndarray] = []
@@ -822,13 +853,20 @@ def decode_portfolio(
                     p_an = torch.as_tensor(ctx_np["p_analog"], device=device)
                     c_present = (c_tok != c.pad).any(-1)
                     with cuda_autocast(device, dtype):
-                        mem, msk = model.encode(counts, **ev_t, p_analog=p_an, c_present=c_present)
+                        mem, msk = model.encode(
+                            counts,
+                            **ev_t,
+                            p_analog=p_an,
+                            c_present=c_present,
+                            fp_probs=fp_t,
+                            fp_valid=fp_v,
+                        )
                         cm, cmk = model.encode_context(
-                            counts, mem[:, peaks_start:], c_tok, c_f, c_feat, p_an, p_w=ev_t["p_w"]
+                            counts, mem[:, peaks_start:peaks_end], c_tok, c_f, c_feat, p_an, p_w=ev_t["p_w"]
                         )
                 else:
                     with cuda_autocast(device, dtype):
-                        mem, msk = model.encode(counts, **ev_t)
+                        mem, msk = model.encode(counts, **ev_t, fp_probs=fp_t, fp_valid=fp_v)
                     cm = cmk = None
                 encoded_cache[kind] = (mem, msk, cm, cmk)
 
@@ -1008,6 +1046,7 @@ class WriterCandidateProvider:
         *,
         spectral_analogs: list[AnalogSeed] | None = None,
         db_seeds: list[AnalogSeed] | None = None,
+        query_fp_probs: np.ndarray | torch.Tensor | None = None,
         exclude_keys: set[str] | None = None,
         preset: str | None = None,
         draws_per_slice: int | None = None,
@@ -1052,6 +1091,7 @@ class WriterCandidateProvider:
             self.adduct_carrier,
             spectral_analogs=[spectral_analogs or []] * n,
             db_seeds=[db_seeds or []] * n,
+            query_fp_probs=query_fp_probs,
             exclude_keys=[exclude_keys or set()] * n,
             preset=eff_preset,
             draws_per_slice=eff_draws,
@@ -1081,6 +1121,7 @@ class WriterCandidateProvider:
         target_formulas: list[str | np.ndarray],
         spectral_analogs: list[AnalogSeed] | None = None,
         db_seeds: list[AnalogSeed] | None = None,
+        query_fp_probs: np.ndarray | torch.Tensor | None = None,
         exclude_keys: set[str] | None = None,
         max_candidates: int | None = None,
     ) -> list[dict]:
@@ -1089,6 +1130,7 @@ class WriterCandidateProvider:
             target_formulas,
             spectral_analogs=spectral_analogs,
             db_seeds=db_seeds,
+            query_fp_probs=query_fp_probs,
             exclude_keys=exclude_keys,
             max_candidates=max_candidates,
         )
@@ -1270,6 +1312,12 @@ def make_extra_candidates_fn(
             return []
         spec_seeds, db_seeds = _seeds_from_ctx(bag_ctx, seeds_ctx)
         excl = set(seeds_ctx.get("exclude_keys") or ())
+        q_fp = bag_ctx.get("query_fp_probs")
+        if q_fp is None:
+            q_fp = seeds_ctx.get("query_fp_probs")
+        extra_kw: dict[str, object] = {}
+        if q_fp is not None:
+            extra_kw["query_fp_probs"] = q_fp
         return provider(
             scans=scans,
             target_formulas=target_formulas,
@@ -1277,6 +1325,7 @@ def make_extra_candidates_fn(
             db_seeds=db_seeds or None,
             exclude_keys=excl or None,
             max_candidates=max_candidates,
+            **extra_kw,
         )
 
     clear_ws = getattr(provider, "clear_workspaces", None)

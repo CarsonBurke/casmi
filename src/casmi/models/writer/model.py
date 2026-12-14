@@ -20,6 +20,8 @@ HEAVY_COLUMNS = tuple(ELEMENTS.index(e) for e in HEAVY)
 ENERGY_BANDS = 8
 EVIDENCE = ("source", "s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind")
 CONTEXT_FIELDS = ("c_idx", "p_analog", "c_tok", "c_formula", "c_feat")
+FP_BITS = 16384
+FP_BYTES = FP_BITS // 8
 LOSSLESS_PEAKS = 182
 ROTARY_PERIODS = (5e-3, 2000.0)
 PHASE_MASSES = 8192
@@ -39,6 +41,10 @@ def evidence_fields(config: WriterConfig) -> tuple[str, ...]:
 
 def context_fields(config: WriterConfig) -> tuple[str, ...]:
     return CONTEXT_FIELDS if config.context > 0 else ()
+
+
+def fp_fields(config: WriterConfig) -> tuple[str, ...]:
+    return ("fp_bits",) if config.fp_cond else ()
 
 
 def c_feat_dim(config: WriterConfig) -> int:
@@ -287,6 +293,43 @@ class MassFeatures(nn.Module):
             return torch.cat([phase.sin(), phase.cos()], -1).float()
 
 
+class FpPrefixEncoder(nn.Module):
+    def __init__(self, fp_bits: int, fp_tokens: int, d: int, hidden: int = 1024, dropout: float = 0.0):
+        super().__init__()
+        self.fp_bits = int(fp_bits)
+        self.fp_tokens = int(fp_tokens)
+        self.d = int(d)
+        self.fc1 = nn.Linear(self.fp_bits, int(hidden))
+        self.ln1 = nn.LayerNorm(int(hidden))
+        self.drop = nn.Dropout(float(dropout))
+        self.fc2 = nn.Linear(int(hidden), self.fp_tokens * self.d)
+        self.pos = nn.Parameter(torch.empty(1, self.fp_tokens, self.d))
+        nn.init.normal_(self.pos, std=self.d ** -0.5)
+        self.ln2 = nn.LayerNorm(self.d)
+        self.missing = nn.Parameter(torch.empty(1, self.fp_tokens, self.d))
+        nn.init.normal_(self.missing, std=self.d ** -0.5)
+
+    def forward(
+        self,
+        fp_probs: torch.Tensor | None,
+        fp_valid: torch.Tensor | None,
+        *,
+        batch_size: int,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        miss = self.missing.to(device=device, dtype=dtype).expand(batch_size, -1, -1)
+        if fp_probs is None:
+            return miss
+        x = fp_probs.to(device=device, dtype=self.fc1.weight.dtype)
+        h = self.drop(F.silu(self.ln1(self.fc1(x))))
+        toks = self.ln2(self.fc2(h).view(batch_size, self.fp_tokens, self.d) + self.pos.to(h.dtype)).to(dtype)
+        if fp_valid is None:
+            return toks
+        valid = fp_valid.to(device=device, dtype=torch.bool).view(batch_size, 1, 1)
+        return torch.where(valid, toks, miss)
+
+
 @dataclass
 class WriterConfig:
     vocab: int = 52
@@ -311,10 +354,13 @@ class WriterConfig:
     context: int = 4
     context_layers: int = 2
     context_v2: bool = True
+    fp_cond: bool = False
+    fp_bits: int = FP_BITS
+    fp_tokens: int = 16
 
     @property
     def memory(self) -> int:
-        return 1 + self.spectra + self.peaks
+        return 1 + self.spectra + self.peaks + (self.fp_tokens if self.fp_cond else 0)
 
 
 class AnalogWriter(nn.Module):
@@ -426,6 +472,17 @@ class AnalogWriter(nn.Module):
             self.d_ctx = 0
             self.ctx_attn = None
 
+        if c.fp_cond:
+            if c.fp_bits <= 0 or c.fp_bits % 8 != 0:
+                raise ValueError("fp_bits must be a positive multiple of 8")
+            if c.fp_tokens <= 0:
+                raise ValueError("fp_tokens must be positive")
+            self.fp_encoder: FpPrefixEncoder | None = FpPrefixEncoder(
+                c.fp_bits, c.fp_tokens, c.d, hidden=1024, dropout=c.dropout
+            )
+        else:
+            self.fp_encoder = None
+
     def _apply(self, fn, recurse: bool = True):
         em_f64 = self.element_mass
         has_rot = hasattr(self, "rot_phase") and hasattr(self, "rot_cycles")
@@ -483,10 +540,34 @@ class AnalogWriter(nn.Module):
             x = block(x, attn_mask, cos, sin) if cos is not None else block(x, attn_mask)
         return self.encoder_norm(x)
 
-    def encode_formula(self, formula: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def _encode_formula_only(self, formula: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         x = self._formula_token(formula)[:, None]
         mask = torch.ones(x.shape[:2], dtype=torch.bool, device=x.device)
         return self._run(x, mask), mask
+
+    def append_fp_memory(
+        self,
+        memory: torch.Tensor,
+        mask: torch.Tensor,
+        fp_probs: torch.Tensor | None = None,
+        fp_valid: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if not self.config.fp_cond or self.fp_encoder is None:
+            return memory, mask
+        b = memory.shape[0]
+        fp_mem = self.fp_encoder(fp_probs, fp_valid, batch_size=b, device=memory.device, dtype=memory.dtype)
+        fp_mask = torch.ones((b, self.config.fp_tokens), dtype=torch.bool, device=memory.device)
+        return torch.cat([memory, fp_mem], 1), torch.cat([mask, fp_mask], 1)
+
+    def encode_formula(
+        self,
+        formula: torch.Tensor,
+        *,
+        fp_probs: torch.Tensor | None = None,
+        fp_valid: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        mem, mask = self._encode_formula_only(formula)
+        return self.append_fp_memory(mem, mask, fp_probs, fp_valid)
 
     def _energies(self, s_ce: torch.Tensor) -> torch.Tensor:
         with torch.autocast(s_ce.device.type, enabled=False):
@@ -498,7 +579,7 @@ class AnalogWriter(nn.Module):
             n = known.sum(-1, keepdim=True).float()
             return torch.cat([each.sum(-2) / n.clamp(min=1.0), (n > 0).float(), n / self.config.energies], -1)
 
-    def encode(
+    def _encode_spectrum(
         self,
         formula: torch.Tensor,
         source: torch.Tensor,
@@ -607,6 +688,47 @@ class AnalogWriter(nn.Module):
             cos, sin = self._rotary(mz_all, rot_all)
             return self._run(memory, mask, cos, sin), mask
         return self._run(memory, mask), mask
+
+    def encode(
+        self,
+        formula: torch.Tensor,
+        source: torch.Tensor,
+        s_adduct: torch.Tensor,
+        s_ce: torch.Tensor,
+        s_pmz: torch.Tensor,
+        p_slot: torch.Tensor,
+        p_mz: torch.Tensor,
+        p_w: torch.Tensor,
+        p_n: torch.Tensor,
+        p_alt: torch.Tensor,
+        p_err: torch.Tensor,
+        p_kind: torch.Tensor,
+        p_sw: torch.Tensor | None = None,
+        p_analog: torch.Tensor | None = None,
+        c_idx: torch.Tensor | None = None,
+        c_present: torch.Tensor | None = None,
+        fp_probs: torch.Tensor | None = None,
+        fp_valid: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        mem, mask = self._encode_spectrum(
+            formula,
+            source,
+            s_adduct,
+            s_ce,
+            s_pmz,
+            p_slot,
+            p_mz,
+            p_w,
+            p_n,
+            p_alt,
+            p_err,
+            p_kind,
+            p_sw=p_sw,
+            p_analog=p_analog,
+            c_idx=c_idx,
+            c_present=c_present,
+        )
+        return self.append_fp_memory(mem, mask, fp_probs, fp_valid)
 
     def encode_context(
         self,
@@ -745,39 +867,49 @@ class AnalogWriter(nn.Module):
         evidence: dict[str, torch.Tensor],
     ) -> torch.Tensor:
         c = self.config
-        queries = evidence["p_slot"].shape[0]
+        queries = evidence["p_slot"].shape[0] if "p_slot" in evidence else 0
         tokens = tokens.long()
-        has_ctx = c.context > 0 and "c_tok" in evidence
-        ev = {k: evidence[k] for k in evidence_fields(c)}
+        fp_probs = evidence.get("fp_probs")
+        fp_valid = evidence.get("fp_valid")
+        has_ctx = c.context > 0 and queries > 0 and "c_tok" in evidence
         ctx_mem = ctx_mask = ctx_idx = None
-        if has_ctx:
-            c_idx = evidence.get("c_idx")
-            c_tok = evidence["c_tok"]
-            p_analog = evidence["p_analog"]
-            c_present = (c_tok != c.pad).any(-1)
-            memory, mask = self.encode(formula[:queries], **ev, p_analog=p_analog, c_idx=c_idx, c_present=c_present)
-            peaks_start = 1 + c.spectra
-            if c_idx is not None:
-                ctx_idx = c_idx.long()
-                fq = formula[ctx_idx]
-                mp = memory[ctx_idx, peaks_start:]
-                pw = evidence["p_w"][ctx_idx]
+        if queries > 0:
+            ev = {k: evidence[k] for k in evidence_fields(c)}
+            if has_ctx:
+                c_idx = evidence.get("c_idx")
+                c_tok = evidence["c_tok"]
+                p_analog = evidence["p_analog"]
+                c_present = (c_tok != c.pad).any(-1)
+                memory, mask = self._encode_spectrum(
+                    formula[:queries], **ev, p_analog=p_analog, c_idx=c_idx, c_present=c_present
+                )
+                peaks_start = 1 + c.spectra
+                peaks_end = peaks_start + c.peaks
+                if c_idx is not None:
+                    ctx_idx = c_idx.long()
+                    fq = formula[ctx_idx]
+                    mp = memory[ctx_idx, peaks_start:peaks_end]
+                    pw = evidence["p_w"][ctx_idx]
+                else:
+                    fq = formula[:queries]
+                    mp = memory[:, peaks_start:peaks_end]
+                    pw = evidence["p_w"][:queries]
+                    if queries < tokens.shape[0]:
+                        ctx_idx = torch.arange(queries, device=tokens.device, dtype=torch.long)
+                ctx_mem, ctx_mask = self.encode_context(
+                    fq, mp, c_tok, evidence["c_formula"], evidence["c_feat"], p_analog, p_w=pw
+                )
             else:
-                fq = formula[:queries]
-                mp = memory[:, peaks_start:]
-                pw = evidence["p_w"][:queries]
-                if queries < tokens.shape[0]:
-                    ctx_idx = torch.arange(queries, device=tokens.device, dtype=torch.long)
-            ctx_mem, ctx_mask = self.encode_context(
-                fq, mp, c_tok, evidence["c_formula"], evidence["c_feat"], p_analog, p_w=pw
-            )
+                memory, mask = self._encode_spectrum(formula[:queries], **ev)
+            if queries < tokens.shape[0]:
+                alone, _ = self._encode_formula_only(formula[queries:])
+                pad = memory.shape[1] - 1
+                memory = torch.cat([memory, F.pad(alone.to(memory.dtype), (0, 0, 0, pad))], 0)
+                mask = torch.cat([mask, F.pad(mask.new_ones(alone.shape[0], 1), (0, pad))], 0)
         else:
-            memory, mask = self.encode(formula[:queries], **ev)
-        if queries < tokens.shape[0]:
-            alone, _ = self.encode_formula(formula[queries:])
-            pad = memory.shape[1] - 1
-            memory = torch.cat([memory, F.pad(alone.to(memory.dtype), (0, 0, 0, pad))], 0)
-            mask = torch.cat([mask, F.pad(mask.new_ones(alone.shape[0], 1), (0, pad))], 0)
+            memory, mask = self._encode_formula_only(formula)
+        if c.fp_cond:
+            memory, mask = self.append_fp_memory(memory, mask, fp_probs, fp_valid)
         remaining = self.heavy(formula)[:, None] - self.token_atoms[tokens].cumsum(1)
         return self.decode(tokens, remaining, memory, mask, ctx_mem, ctx_mask, ctx_idx)
 

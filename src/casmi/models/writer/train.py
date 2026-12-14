@@ -16,17 +16,20 @@ from casmi.models.writer.data import (
     MEASURED_BUCKETS,
     SYNTH_BUCKETS,
     WRITER_DATA_SCHEMA,
+    WRITER_DATA_SCHEMA_V2,
     BatchShape,
     Bucket,
     CrossfitWriterCorpus,
     WriterBatchDataset,
     build_eval_batches,
+    make_buckets,
 )
 from casmi.models.writer.model import (
     AnalogWriter,
     WriterConfig,
     context_fields,
     evidence_fields,
+    fp_fields,
     teacher_sums,
 )
 from casmi.models.writer.vocab import Vocab
@@ -58,6 +61,10 @@ class TrainRecipe:
     workers: int = 4
     use_synth: bool = False
     use_np_prior: bool = False
+    hard_analog_curriculum: bool = False
+    fp_drop_p: float = 0.15
+    alone_fp_drop_p: float = 0.05
+    alone_weight: float = -1.0
     aug_rate: float = 0.5
     ce_drop_p: float = 0.15
     ctx_drop_p: float = 0.20
@@ -70,10 +77,76 @@ class TrainRecipe:
     cache_dir: str = str(DEFAULT_WRITER_CACHE)
 
 
+def unpack_fp_bits(fp_bits_u8: torch.Tensor) -> torch.Tensor:
+    shifts = torch.arange(8, device=fp_bits_u8.device, dtype=torch.uint8)
+    return ((fp_bits_u8[..., None] >> shifts) & 1).flatten(-2).float()
+
+
+def sample_noisy_fp_probs(
+    fp_bits_u8: torch.Tensor,
+    *,
+    queries: int | None = None,
+    fp_drop_p: float = 0.15,
+    alone_fp_drop_p: float = 0.05,
+    generator: torch.Generator | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    dev = fp_bits_u8.device
+    y = unpack_fp_bits(fp_bits_u8)
+    b, d = y.shape
+    q = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(0.25, 1.0, generator=generator)
+    g = torch.randn((b, d), device=dev, dtype=torch.float32, generator=generator)
+    u = torch.rand((b, d), device=dev, dtype=torch.float32, generator=generator)
+    p_fn = 0.50 - 0.34 * q
+    z_pos = torch.where(u < p_fn, -3.5 + 1.2 * g, 2.4 * q + 1.8 * g)
+    fp_rate = 0.017 - 0.012 * q
+    z_neg = torch.where(u < fp_rate, -0.1 + 1.4 * g, -4.7 + 1.3 * g)
+    p_hat = torch.sigmoid(torch.where(y > 0.5, z_pos, z_neg))
+    has_bits = fp_bits_u8.any(dim=-1).bool()
+    if fp_drop_p <= 0.0 and alone_fp_drop_p <= 0.0:
+        return p_hat, has_bits
+    q_n = b if queries is None else max(0, min(int(queries), b))
+    drop_p = torch.full((b,), float(alone_fp_drop_p), device=dev, dtype=torch.float32)
+    if q_n > 0:
+        drop_p[:q_n] = float(fp_drop_p)
+    keep = torch.rand((b,), device=dev, dtype=torch.float32, generator=generator) >= drop_p
+    return p_hat, has_bits & keep
+
+
 def _split_views(v: dict[str, torch.Tensor], config: WriterConfig) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
-    ev_keys = (*evidence_fields(config), *context_fields(config))
+    ev_keys = (*evidence_fields(config), *context_fields(config), *fp_fields(config))
     ev = {k: v[k] for k in ev_keys if k in v}
     return v["tokens"], v["formula"], ev
+
+
+def _attach_fp_evidence(
+    ev: dict[str, torch.Tensor],
+    config: WriterConfig,
+    *,
+    use_fp: bool,
+    fp_drop_p: float,
+    alone_fp_drop_p: float,
+    generator: torch.Generator | None = None,
+) -> dict[str, torch.Tensor]:
+    if not config.fp_cond:
+        return ev
+    fp_bits = ev.pop("fp_bits", None)
+    if not use_fp or fp_bits is None:
+        n = int(fp_bits.shape[0]) if fp_bits is not None else int(ev["p_slot"].shape[0])
+        dev = fp_bits.device if fp_bits is not None else ev["p_slot"].device
+        ev["fp_probs"] = torch.zeros((n, config.fp_bits), device=dev, dtype=torch.float32)
+        ev["fp_valid"] = torch.zeros((n,), device=dev, dtype=torch.bool)
+        return ev
+    q_n = int(ev["p_slot"].shape[0]) if "p_slot" in ev else int(fp_bits.shape[0])
+    fp_probs, fp_valid = sample_noisy_fp_probs(
+        fp_bits,
+        queries=q_n,
+        fp_drop_p=fp_drop_p,
+        alone_fp_drop_p=alone_fp_drop_p,
+        generator=generator,
+    )
+    ev["fp_probs"] = fp_probs
+    ev["fp_valid"] = fp_valid
+    return ev
 
 
 def _batch_nll(
@@ -97,6 +170,9 @@ def evaluate_nll(
     config: WriterConfig,
     device: torch.device,
     dtype: torch.dtype | None,
+    *,
+    use_fp: bool = False,
+    fp_seed: int = 20261214,
 ) -> float:
     if not eval_batches:
         return float("nan")
@@ -105,11 +181,21 @@ def evaluate_nll(
     tot_nll = 0.0
     tot_tok = 0.0
     try:
-        for b, buf in eval_batches:
+        for bi, (b, buf) in enumerate(eval_batches):
             sh = BatchShape(b, config)
             dev_buf = buf.to(device, non_blocking=(device.type == "cuda"))
             v = sh.views(dev_buf)
             tokens, formula, ev = _split_views(v, config)
+            if config.fp_cond:
+                gen = torch.Generator(device=device).manual_seed(int(fp_seed) + bi) if use_fp else None
+                _attach_fp_evidence(
+                    ev,
+                    config,
+                    use_fp=use_fp,
+                    fp_drop_p=0.0,
+                    alone_fp_drop_p=0.0,
+                    generator=gen,
+                )
             with cuda_autocast(device, dtype):
                 _, sums = _batch_nll(model, tokens, formula, ev, config.pad)
             tot_nll += float(sums[:, 0].sum().item())
@@ -145,6 +231,7 @@ def train_writer(
 
     vocab = Vocab.default()
     max_len = config.max_len if config is not None else WriterConfig().max_len
+    use_fp = bool(config.fp_cond) if config is not None else False
     corpus_kwargs = {
         "held": recipe.held,
         "vocab": vocab,
@@ -154,6 +241,7 @@ def train_writer(
         "distill_dir": Path(recipe.distill_dir) if recipe.distill_dir else None,
         "use_synth": recipe.use_synth,
         "use_np_prior": recipe.use_np_prior,
+        "use_fp": use_fp,
         "cache_dir": Path(recipe.cache_dir),
         "workers": max(1, recipe.workers),
     }
@@ -162,7 +250,8 @@ def train_writer(
     if cfg.adducts != len(corpus.adduct_vocab):
         cfg = WriterConfig(**(asdict(cfg) | {"adducts": len(corpus.adduct_vocab)}))
 
-    buckets = SYNTH_BUCKETS if (recipe.use_synth and corpus.distill is not None) else MEASURED_BUCKETS
+    base_buckets = SYNTH_BUCKETS if (recipe.use_synth and corpus.distill is not None) else MEASURED_BUCKETS
+    buckets = make_buckets(base_buckets, recipe.alone_weight)
     shapes = [BatchShape(b, cfg) for b in buckets]
 
     eval_batches_blind = build_eval_batches(
@@ -253,6 +342,7 @@ def train_writer(
         ce_drop_p=recipe.ce_drop_p,
         ctx_drop_p=recipe.ctx_drop_p,
         random_smiles_p=recipe.random_smiles_p,
+        hard_analog_curriculum=recipe.hard_analog_curriculum,
     )
     loader = DataLoader(
         ds,
@@ -265,11 +355,13 @@ def train_writer(
         multiprocessing_context="forkserver" if recipe.workers > 0 else None,
     )
 
+    schema_tag = WRITER_DATA_SCHEMA_V2 if cfg.fp_cond else WRITER_DATA_SCHEMA
+
     def _weights_state() -> dict:
         with ema.applied():
             ema_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         return {
-            "schema": WRITER_DATA_SCHEMA,
+            "schema": schema_tag,
             "model": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
             "ema_model": ema_state,
             "config": asdict(cfg),
@@ -295,6 +387,7 @@ def train_writer(
     waited = Waited(loader)
     model.train()
     last_eval_blind = math.inf
+    last_eval_fp = math.inf
     last_eval_ctx = math.inf
 
     try:
@@ -306,6 +399,14 @@ def train_writer(
             dev_buf = cpu_buf.to(dev, non_blocking=(dev.type == "cuda"))
             v = shapes[b_id].views(dev_buf)
             tokens, formula, ev = _split_views(v, cfg)
+            if cfg.fp_cond:
+                _attach_fp_evidence(
+                    ev,
+                    cfg,
+                    use_fp=True,
+                    fp_drop_p=recipe.fp_drop_p,
+                    alone_fp_drop_p=recipe.alone_fp_drop_p,
+                )
 
             scale = lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr
             set_lr_scale(opts, scale)
@@ -357,30 +458,47 @@ def train_writer(
                 logged_step = step
 
             if step % recipe.eval_every == 0 or step == recipe.steps:
+                fp_eval_seed = recipe.seed + 77773
                 with ema.applied():
-                    val_blind = evaluate_nll(model, eval_batches_blind, cfg, dev, dtype)
+                    val_blind = evaluate_nll(model, eval_batches_blind, cfg, dev, dtype, use_fp=False)
+                    val_fp = (
+                        evaluate_nll(model, eval_batches_blind, cfg, dev, dtype, use_fp=True, fp_seed=fp_eval_seed)
+                        if cfg.fp_cond
+                        else float("nan")
+                    )
                     val_ctx = (
-                        evaluate_nll(model, eval_batches_ctx, cfg, dev, dtype)
+                        evaluate_nll(
+                            model,
+                            eval_batches_ctx,
+                            cfg,
+                            dev,
+                            dtype,
+                            use_fp=bool(cfg.fp_cond),
+                            fp_seed=fp_eval_seed,
+                        )
                         if eval_batches_ctx
                         else float("nan")
                     )
                 last_eval_blind = val_blind
+                last_eval_fp = val_fp
                 last_eval_ctx = val_ctx
-                sel_val = val_ctx if math.isfinite(val_ctx) else val_blind
+                sel_val = (
+                    val_ctx
+                    if math.isfinite(val_ctx)
+                    else (val_fp if math.isfinite(val_fp) else val_blind)
+                )
                 if math.isfinite(sel_val) and sel_val < best_eval:
                     best_eval = sel_val
                     save_atomic(_weights_state(), out_dir / "best.pt")
-                print(
-                    json.dumps(
-                        {
-                            "step": step,
-                            "val_nll_blind": round(val_blind, 5) if math.isfinite(val_blind) else None,
-                            "val_nll_ctx": round(val_ctx, 5) if math.isfinite(val_ctx) else None,
-                            "best_val_nll": round(best_eval, 5) if math.isfinite(best_eval) else None,
-                        }
-                    ),
-                    flush=True,
-                )
+                eval_rec: dict[str, object] = {
+                    "step": step,
+                    "val_nll_blind": round(val_blind, 5) if math.isfinite(val_blind) else None,
+                    "val_nll_ctx": round(val_ctx, 5) if math.isfinite(val_ctx) else None,
+                    "best_val_nll": round(best_eval, 5) if math.isfinite(best_eval) else None,
+                }
+                if cfg.fp_cond:
+                    eval_rec["val_nll_fp"] = round(val_fp, 5) if math.isfinite(val_fp) else None
+                print(json.dumps(eval_rec), flush=True)
                 ckpt.maybe_save(force=True)
             else:
                 ckpt.maybe_save()
@@ -394,11 +512,12 @@ def train_writer(
         save_atomic(_weights_state(), out_dir / "final.pt")
 
     summary = {
-        "schema": WRITER_DATA_SCHEMA,
+        "schema": schema_tag,
         "step": step,
         "target_steps": recipe.steps,
         "held": list(recipe.held),
         "val_nll_blind": last_eval_blind,
+        "val_nll_fp": last_eval_fp,
         "val_nll_ctx": last_eval_ctx,
         "best_val_nll": best_eval,
         "params": sum(p.numel() for p in model.parameters()),

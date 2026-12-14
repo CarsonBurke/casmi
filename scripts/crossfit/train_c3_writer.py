@@ -26,6 +26,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--log-every", type=int, default=100)
     ap.add_argument("--use-synth", action="store_true")
     ap.add_argument("--use-np-prior", action="store_true")
+    ap.add_argument("--fp-cond", action="store_true")
+    ap.add_argument("--fp-tokens", type=int, default=16)
+    ap.add_argument("--dropout", type=float, default=None)
+    ap.add_argument("--hard-analog-curriculum", action="store_true")
+    ap.add_argument("--fp-drop-p", type=float, default=0.15)
+    ap.add_argument("--alone-fp-drop-p", type=float, default=0.05)
+    ap.add_argument("--alone-weight", type=float, default=-1.0)
     ap.add_argument("--analog-idx-dir", default="")
     ap.add_argument("--analog-nbrs-dir", default="")
     ap.add_argument("--no-compile", action="store_true")
@@ -38,6 +45,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     cfg_dict = asdict(WriterConfig())
+    cfg_dict["fp_cond"] = bool(args.fp_cond)
+    cfg_dict["fp_tokens"] = int(args.fp_tokens)
+    cfg_dict["dropout"] = float(args.dropout) if args.dropout is not None else (0.05 if args.fp_cond else 0.0)
     if args.config_json:
         cfg_dict.update(json.loads(args.config_json))
     cfg = WriterConfig(**cfg_dict)
@@ -58,6 +68,10 @@ def main(argv: list[str] | None = None) -> int:
             log_every=args.log_every,
             use_synth=args.use_synth,
             use_np_prior=args.use_np_prior,
+            hard_analog_curriculum=args.hard_analog_curriculum,
+            fp_drop_p=args.fp_drop_p,
+            alone_fp_drop_p=args.alone_fp_drop_p,
+            alone_weight=args.alone_weight,
             analog_idx_dir=args.analog_idx_dir,
             analog_nbrs_dir=args.analog_nbrs_dir,
             compile_model=not args.no_compile,
