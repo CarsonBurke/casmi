@@ -597,7 +597,7 @@ def test_bayesian_scale_matching_and_joint_slate_delta_iso(tmp_path: Path, monke
     def _spy_iso(model, raw_bags, smis_list, device, **kw):
         out = []
         for smis in smis_list:
-            vals = [1.5 if s == "CCCCO" else (0.5 if s == "CCCO" else -0.5) for s in smis]
+            vals = [1.5 if s == "CCCCO" else (0.5 if s == "CCCO" else (3.5 if s == "CC(C)O" else -0.5)) for s in smis]
             out.append({"score": np.asarray(vals, dtype=np.float32), "valid": np.ones(len(vals), dtype=np.bool_)})
         return out
 
@@ -631,6 +631,25 @@ def test_bayesian_scale_matching_and_joint_slate_delta_iso(tmp_path: Path, monke
     assert "CCCCO" in by_s
     assert all(r["cat_anchor_iso_joint"] == pytest.approx(0.5) for r in cands_out["Q_J"])
 
+    def _spy_iso_invalid_r1(model, raw_bags, smis_list, device, **kw):
+        out = []
+        for smis in smis_list:
+            vals = [1.5 if s == "CCCCO" else (0.5 if s == "CCCO" else 3.5) for s in smis]
+            valid = [s != "CCCO" for s in smis]
+            out.append({"score": np.asarray(vals, dtype=np.float32), "valid": np.asarray(valid, dtype=np.bool_)})
+        return out
+
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _spy_iso_invalid_r1)
+    cands_inv, _ = engine.generate_and_score(
+        ["Q_J"],
+        {"Q_J": [{"mz": np.array([41.04]), "intensity": np.array([1.0]), "precursor_mz": but_mass + PROTON, "adduct": "[M+H]+"}]},
+        {"Q_J": but_mass},
+        cat_top_smis_by_mid={"Q_J": ["CCCO", "CC(C)O"]},
+        cat_keys_by_mid={"Q_J": {_mk("CCCO"), _mk("CC(C)O")}},
+        strict=True,
+    )
+    assert all("cat_anchor_iso_joint" not in r for r in cands_inv["Q_J"])
+
     bundle_g, static_g, _, _ = _write_tiny_crossfit_env(tmp_path / "custom_gate", ["CCCO", "CC(C)O"])
     custom_gate_p = bundle_g / "artifacts/c3_gate.json"
     custom_gate_p.write_text('{"temp_cat": 2.5, "temp_gen": 2.5}\n', encoding="utf-8")
@@ -647,6 +666,7 @@ def test_bayesian_scale_matching_and_joint_slate_delta_iso(tmp_path: Path, monke
     assert assets_custom.c3_bayesian_params_custom is True
     assert assets_custom.c3_bayesian_params.temp_cat == pytest.approx(2.5)
     assert assets_custom.c3_bayesian_params.temp_gen == pytest.approx(2.5)
+    assert cf_inf._resolve_bayesian_params(assets_custom, PipelineConfig(w_bag=1.0, w_iso=4.0)).temp_cat == pytest.approx(2.5)
 
     custom_gate_p.unlink()
     assets_auto = InferenceAssets.load(bundle_g, static_g, cfg_custom, device_name="cpu", strict=True)
@@ -655,6 +675,54 @@ def test_bayesian_scale_matching_and_joint_slate_delta_iso(tmp_path: Path, monke
     assert assets_auto.c3_bayesian_params.temp_gen == pytest.approx(0.75)
     assert assets_auto.c3_bayesian_params.w_iso_rank == pytest.approx(1.0)
     assert assets_auto.c3_bayesian_params.margin_scale == pytest.approx(4.0)
+
+    cfg_no_iso = PipelineConfig(
+        stage1_kind="crossfit",
+        use_isophys=False,
+        w_bag=0.25,
+        w_iso=4.0,
+        c3_mode="online",
+        c3_interleave="bayesian",
+        hidden_electron_shift="false",
+    )
+    p_no_iso = cf_inf._resolve_bayesian_params(assets_auto, cfg_no_iso)
+    assert p_no_iso.temp_cat == pytest.approx(0.75)
+    assert p_no_iso.margin_scale == pytest.approx(4.0)
+
+    cfg_a4 = PipelineConfig(
+        stage1_kind="crossfit",
+        use_isophys=True,
+        w_bag=1.0,
+        w_iso=4.0,
+        c3_mode="online",
+        c3_interleave="bayesian",
+        hidden_electron_shift="false",
+    )
+    assert cf_inf._resolve_bayesian_params(assets_auto, cfg_a4) == c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
+
+    assets_auto.c1_gate_model = SimpleNamespace(neural_temp=1.25)
+    cfg_with_c1 = PipelineConfig(
+        stage1_kind="crossfit",
+        use_isophys=True,
+        use_c1_gate=True,
+        w_bag=0.25,
+        w_iso=1.0,
+        c3_mode="online",
+        c3_interleave="bayesian",
+        hidden_electron_shift="false",
+    )
+    cfg_without_c1 = PipelineConfig(
+        stage1_kind="crossfit",
+        use_isophys=True,
+        use_c1_gate=False,
+        w_bag=0.25,
+        w_iso=1.0,
+        c3_mode="online",
+        c3_interleave="bayesian",
+        hidden_electron_shift="false",
+    )
+    assert cf_inf._resolve_bayesian_params(assets_auto, cfg_with_c1).temp_cat == pytest.approx(0.8)
+    assert cf_inf._resolve_bayesian_params(assets_auto, cfg_without_c1).temp_cat == pytest.approx(0.75)
 
 
 def test_dual_polarity_writer_analog_lookup_and_make_extra_fn() -> None:
@@ -835,3 +903,229 @@ def test_gmove_route_group_writer_quota_and_cat_key_exclusion(tmp_path: Path) ->
     )
     assert seen_excls[-1] == set()
     assert [r["smiles"] for r in out_bench["Q_BENCH"]] == ["CCCO"]
+
+
+def test_stage_gpu_clears_writer_workspaces_before_offload_and_empty_cache(tmp_path: Path, monkeypatch) -> None:
+    adduct_names = ["[M+H]+", "[M-H]-", "[M+Na]+"]
+    model, vocab, adduct_vocab = _tiny_writer(adduct_names, context=2, max_len=28, seed=29)
+    provider = WriterCandidateProvider(
+        model,
+        vocab,
+        adduct_vocab,
+        preset="lib_only",
+        draws_per_slice=4,
+        width=4,
+        max_candidates=8,
+        seed=5,
+        fp32=True,
+        use_compile=False,
+        use_cuda_graph=False,
+    )
+    extra_fn = make_extra_candidates_fn(provider, max_formulas=2, max_candidates=8)
+    assert callable(getattr(extra_fn, "clear_workspaces", None))
+
+    events: list[str] = []
+    orig_clear = provider.clear_workspaces
+
+    def _spy_clear() -> None:
+        events.append(f"clear_workspaces:{len(provider._workspaces)}")
+        orig_clear()
+
+    provider.clear_workspaces = _spy_clear
+    extra_fn.clear_workspaces = _spy_clear
+
+    class _DummyModel:
+        def to(self, dev):
+            events.append(f"model_to:{dev.type}")
+            return self
+
+    monkeypatch.setattr(c3_online, "_clear_cuda_cache", lambda dev: events.append(f"empty_cache:{dev.type}"))
+
+    _, _, store_dir, cat_dir = _write_tiny_crossfit_env(tmp_path / "ws_clear", ["CCCO", "CC(C)O", "CCOC"])
+    cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=store_dir / "fp.npy")
+    store_smi, ext_smi = _load_smiles_lookup(store_dir, cat)
+    assets = InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="crossfit",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+    )
+    engine = c3_online.OnlineC3Engine(
+        assets,
+        use_pubchem=False,
+        max_iso_cands=8,
+        workers=1,
+        extra_candidates_fn=extra_fn,
+        extra_candidates_model=_DummyModel(),
+    )
+    prop_mass = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCO")))
+    scans = [{"adduct": "[M+H]+", "precursor_mz": prop_mass + PROTON, "mz": [43.02, 59.05], "intensity": [0.7, 1.0]}]
+    engine.generate_and_score(
+        ["Q1"],
+        {"Q1": scans},
+        {"Q1": prop_mass},
+        cat_top_smis_by_mid={"Q1": ["CCCO"]},
+        strict=True,
+        stage_gpu=True,
+    )
+    assert provider._workspaces == {}
+    assert any(ev.startswith("clear_workspaces:1") for ev in events)
+    first_clear = next(idx for idx, ev in enumerate(events) if ev.startswith("clear_workspaces:1"))
+    first_empty = next(idx for idx, ev in enumerate(events) if ev.startswith("empty_cache:"))
+    assert first_clear < first_empty
+
+    bench_mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
+    policy = bench_mod.SeedMaskPolicy(
+        tan_cap=None,
+        removed_keys=set(),
+        per_mol_removed_keys={},
+        truth_fp_skel={},
+    )
+    bench_events: list[str] = []
+
+    class _FakeStageProvider:
+        adduct_carrier = provider.adduct_carrier
+        adduct_vocab = provider.adduct_vocab
+
+        def __init__(self):
+            self.model = SimpleNamespace(to=lambda dev: bench_events.append(f"bench_to:{dev.type}") or self)
+
+        def clear_workspaces(self) -> None:
+            bench_events.append("bench_clear_workspaces")
+
+        def __call__(self, **kwargs):
+            bench_events.append("bench_decode")
+            return []
+
+    fake_p = _FakeStageProvider()
+    masked_extra = bench_mod.make_masked_writer_extra_fn(
+        fake_p,
+        policy,
+        max_formulas=2,
+        device=torch.device("cuda"),
+        stage_gpu=True,
+    )
+    assert callable(getattr(masked_extra, "clear_workspaces", None))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: bench_events.append("bench_empty_cache"))
+    masked_extra(
+        {"molecule_id": "Q1", "scans": scans, "top_formulas": ["C3H8O"], "cat_top_smiles": []},
+        {"analog_neighbors": [], "spec_seeds": [], "exclude_keys": set()},
+    )
+    assert bench_events == [
+        "bench_to:cuda",
+        "bench_decode",
+        "bench_clear_workspaces",
+        "bench_to:cpu",
+        "bench_empty_cache",
+    ]
+
+
+def test_unscored_top1_ll_gen_passes_iso_gate_and_oov_adduct_carrier_fallback(tmp_path: Path, monkeypatch) -> None:
+    bundle, static, _, _ = _write_tiny_crossfit_env(tmp_path / "unscored_llgen", ["CCCO", "CC(C)O", "CCOC"])
+    (bundle / "artifacts/isophys.pt").write_bytes(b"stub")
+    iso_score_mod = __import__("casmi.models.isophys.score", fromlist=["score"])
+    novel_smi = "c1ccc2ccccc2c1"
+
+    monkeypatch.setattr(
+        iso_score_mod,
+        "load_isophys_checkpoint",
+        lambda path, device, use_ema=True: SimpleNamespace(cfg=SimpleNamespace(eval_max_peaks=96)),
+    )
+
+    def _fake_crossfit_scores(*args, **kwargs):
+        ids = np.array([0, 1, 2], dtype=np.int64)
+        is_ext = np.zeros(3, dtype=np.bool_)
+        base = np.array([10.0, 2.0, 1.0], dtype=np.float64)
+        pr = np.zeros(3, dtype=np.float64)
+        return base, pr, is_ext, ids
+
+    monkeypatch.setattr(cf_inf, "_score_crossfit_candidates", _fake_crossfit_scores)
+
+    def _fake_iso_high_llgen(model, raw_bags, smis_list, device, **kw):
+        out = []
+        for smis in smis_list:
+            n_s = len(smis)
+            if n_s == 1:
+                out.append(
+                    {
+                        "score": np.array([6.0], dtype=np.float32),
+                        "ll_gen": np.array([3.5], dtype=np.float32),
+                        "valid": np.array([True], dtype=np.bool_),
+                    }
+                )
+            else:
+                out.append(
+                    {
+                        "score": np.full(n_s, 1.0, dtype=np.float32),
+                        "ll_gen": np.full(n_s, 0.2, dtype=np.float32),
+                        "valid": np.ones(n_s, dtype=np.bool_),
+                    }
+                )
+        return out
+
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _fake_iso_high_llgen)
+
+    cfg = PipelineConfig(
+        stage1_kind="crossfit",
+        use_isophys=True,
+        iso_topk=1,
+        w_bag=1.0,
+        w_iso=1.0,
+        c3_mode="online",
+        c3_gate_iso_metric="ll_gen",
+        c3_gate_ll_gen_max=0.75,
+        c3_gate_iso_max=2.0,
+        c3_max_iso_cands=8,
+        hidden_electron_shift="false",
+    )
+    assets = InferenceAssets.load(bundle, static, cfg, device_name="cpu", strict=True)
+    assert assets.c3_online_engine is not None
+    assets.c3_online_engine.extra_candidates_fn = lambda b, s: [{"smiles": novel_smi, "route": "c3_writer", "pms3": 0.0}]
+
+    orig_select = cf_inf._select_iso_topk
+    monkeypatch.setattr(cf_inf, "_select_iso_topk", lambda *args, **kwargs: np.array([2], dtype=np.int64))
+    prop_mass = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCO")))
+    q_df = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q_UNSCORED_TOP1",
+                "precursor_mz": prop_mass + PROTON,
+                "adduct": "[M+H]+",
+                "ms2_mzs": [28.05, 43.02],
+                "ms2_normalized_intensities": [0.5, 1.0],
+            }
+        ]
+    )
+    res = predict_dataframe(q_df, assets, cfg, strict=True)
+    monkeypatch.setattr(cf_inf, "_select_iso_topk", orig_select)
+    assert res.report["c3_online_stats"]["n_gated"] == 1
+    assert res.report["c3_online_stats"]["n_skipped_iso"] == 0
+
+    bench_mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
+    small_vocab = AdductVocab(["[M+H]+", "[M-H]-"])
+    smi = "CC(=O)O"
+    rk = _mk(smi)
+    fake_oov = SimpleNamespace(
+        ref_smiles={rk: smi},
+        by_pol={
+            -1: SimpleNamespace(
+                keys=[rk],
+                ik14s=[rk],
+                adducts=["[M+FA-H]-"],
+                row_ids=np.array([0], dtype=np.int64),
+                off=np.array([0, 3], dtype=np.int64),
+                mz=np.array([41.0, 59.01, 105.02], dtype=np.float32),
+                inten=np.array([0.3, 1.0, 0.5], dtype=np.float32),
+            )
+        },
+    )
+    bench_lookup = bench_mod.build_analog_lookup(fake_oov, small_vocab)
+    inf_lookup = cf_inf._build_writer_analog_lookup(fake_oov, small_vocab)
+    assert bench_lookup is not None and inf_lookup is not None
+    got_b = bench_lookup(rk, True)
+    got_i = inf_lookup(rk, True)
+    assert got_b is not None and got_i is not None
+    assert got_b["carrier"] == 3
+    assert got_b["carrier"] == got_i["carrier"]

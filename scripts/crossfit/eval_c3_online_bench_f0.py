@@ -17,13 +17,13 @@ from rdkit import Chem, DataStructs, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
-from casmi.core.chem import metric_key
+from casmi.core.chem import metric_key, normalize_adduct_alias
 from casmi.core.metric import MAX_RANK
 from casmi.core.spectra import AdductVocab
 from casmi.models.inverse.bag.serve import _pack_test_spectra, load_bag_checkpoint
 from casmi.models.inverse.bag.spectra import MAX_SCANS
 from casmi.models.isophys.score import load_isophys_checkpoint
-from casmi.models.writer.annotate import adduct_carrier_table
+from casmi.models.writer.annotate import adduct_carrier_table, carrier_of_adduct
 from casmi.models.writer.decode import (
     PORTFOLIO_PRESETS,
     WriterCandidateProvider,
@@ -542,8 +542,17 @@ def build_analog_lookup(
             n_pk = b - a
             if n_pk <= 0:
                 continue
-            add = str(pidx.adducts[j] or "")
-            carrier = int(ad_carrier[ad_index[add]]) if add in ad_index else -1
+            add_raw = str(pidx.adducts[j] or "")
+            add_norm = normalize_adduct_alias(add_raw) or add_raw
+            if add_norm in ad_index:
+                add = add_norm
+                carrier = int(ad_carrier[ad_index[add_norm]])
+            elif add_raw in ad_index:
+                add = add_raw
+                carrier = int(ad_carrier[ad_index[add_raw]])
+            else:
+                add = add_norm
+                carrier = int(carrier_of_adduct(add_norm)) if add_norm else -1
             is_neg = _is_neg_pol(pol, add)
             prev_pol = best_by_key_pol.get((rk, is_neg))
             prev_any = best_any.get(rk)
@@ -656,6 +665,9 @@ def make_masked_writer_extra_fn(
             try:
                 rows = inner(clean_bag_ctx, clean_seeds_ctx)
             finally:
+                clear_ws = getattr(provider, "clear_workspaces", None)
+                if callable(clear_ws):
+                    clear_ws()
                 provider.model.to(torch.device("cpu"))
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
@@ -665,6 +677,9 @@ def make_masked_writer_extra_fn(
         audit_c["writer_emitted"] += len(rows)
         return rows
 
+    clear_ws = getattr(inner, "clear_workspaces", None) or getattr(provider, "clear_workspaces", None)
+    if callable(clear_ws):
+        _masked_extra.clear_workspaces = clear_ws
     return _masked_extra
 
 

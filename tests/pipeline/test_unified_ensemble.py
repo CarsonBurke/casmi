@@ -1093,6 +1093,7 @@ def test_end_to_end_ensemble_predict_and_online_c3(tmp_path: Path) -> None:
         c3_mode="online",
         c3_interleave="bayesian",
         c3_gate_iso_max=1e9,
+        c3_gate_ll_gen_max=1e9,
         c3_max_iso_cands=4,
         hidden_electron_shift="false",
     )

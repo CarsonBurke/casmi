@@ -1279,6 +1279,9 @@ def make_extra_candidates_fn(
             max_candidates=max_candidates,
         )
 
+    clear_ws = getattr(provider, "clear_workspaces", None)
+    if callable(clear_ws):
+        _extra_candidates_fn.clear_workspaces = clear_ws
     return _extra_candidates_fn
 
 

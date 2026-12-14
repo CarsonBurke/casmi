@@ -1539,7 +1539,7 @@ class InferenceAssets:
     c3_candidates: dict[str, list[dict]] | None = None
     c3_params: c3_gate.PostFusionSpliceParams = c3_gate.DEFAULT_SPLICE_PARAMS
     c3_bayesian_params: c3_gate.BayesianInterleaveParams = c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
-    c3_bayesian_params_custom: bool = False
+    c3_bayesian_params_custom: bool | None = None
     c3_online_engine: object | None = None
     c3_writer_model: object | None = None
     store_ik14: np.ndarray | None = None
@@ -1845,15 +1845,8 @@ class InferenceAssets:
                         )
                     c3_params = replace(c3_gate.PostFusionSpliceParams(**p_dict), interleave_cap=int(cfg.c3_max_inject))
             elif c3_interleave == "bayesian":
-                is_anchor4 = cfg.w_iso == 4.0 or (cfg.w_iso == 0.0 and cfg.w_bag == 1.0)
-                nt_val = float(c1_gate_model.neural_temp) if (c1_gate_model is not None and not is_anchor4) else None
-                c3_bayesian_params = c3_gate.scale_bayesian_params(
-                    c3_bayesian_params,
-                    w_bag=cfg.w_bag,
-                    w_iso=cfg.w_iso,
-                    w_an=cfg.w_an,
-                    alpha_prior=cfg.alpha_prior,
-                    neural_temp=nt_val,
+                c3_bayesian_params = _scale_bayesian_for_cfg(
+                    c3_gate.DEFAULT_BAYESIAN_INTERLEAVE, cfg, c1_gate_model
                 )
 
         c3_writer_model = None
@@ -1952,6 +1945,39 @@ class InferenceAssets:
                 extra_candidates_model=c3_writer_model,
             )
         return assets_obj
+
+
+def _scale_bayesian_for_cfg(
+    base: c3_gate.BayesianInterleaveParams,
+    cfg: PipelineConfig,
+    c1_gate_model: object | None,
+) -> c3_gate.BayesianInterleaveParams:
+    eff_w_iso = float(cfg.w_iso) if cfg.use_isophys else 0.0
+    is_anchor4 = eff_w_iso == 4.0 or (eff_w_iso == 0.0 and float(cfg.w_bag) == 1.0)
+    nt_val = (
+        float(c1_gate_model.neural_temp)
+        if (cfg.use_c1_gate and c1_gate_model is not None and not is_anchor4)
+        else None
+    )
+    return c3_gate.scale_bayesian_params(
+        base,
+        w_bag=cfg.w_bag,
+        w_iso=eff_w_iso,
+        w_an=cfg.w_an,
+        alpha_prior=cfg.alpha_prior,
+        neural_temp=nt_val,
+    )
+
+
+def _resolve_bayesian_params(
+    assets: InferenceAssets,
+    cfg: PipelineConfig,
+) -> c3_gate.BayesianInterleaveParams:
+    if assets.c3_bayesian_params_custom is True:
+        return assets.c3_bayesian_params
+    if assets.c3_bayesian_params_custom is None and assets.c3_bayesian_params != c3_gate.DEFAULT_BAYESIAN_INTERLEAVE:
+        return assets.c3_bayesian_params
+    return _scale_bayesian_for_cfg(c3_gate.DEFAULT_BAYESIAN_INTERLEAVE, cfg, assets.c1_gate_model)
 
 
 def _get_analog_mk_aliases(assets: InferenceAssets) -> dict[str, set[str]]:
@@ -2559,14 +2585,13 @@ def predict_dataframe(
                         arr_g = np.asarray(raw_ll_gen, dtype=np.float64)
                         valid_g = valid_iso & np.isfinite(arr_g) & (arr_g > -1e8)
                         if valid_g.any():
-                            fill_g = float(np.min(arr_g[valid_g])) - 2.0
-                            clean_g = np.where(valid_g, arr_g, fill_g)
+                            full_g = np.full(n_c, -np.inf, dtype=np.float32)
+                            clean_g = np.where(valid_g, arr_g, -np.inf).astype(np.float32)
                             if len(sel) == n_c:
-                                cand_iso_gen[q_i] = clean_g
+                                full_g[:] = clean_g
                             else:
-                                full_g = np.full(n_c, fill_g, dtype=np.float64)
                                 full_g[sel] = clean_g
-                                cand_iso_gen[q_i] = full_g
+                            cand_iso_gen[q_i] = full_g
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
@@ -2744,9 +2769,18 @@ def predict_dataframe(
                         sc_i = sc_i + cfg.w_an * cand_an[i]
                     ord_i = np.argsort(-sc_i, kind="stable")
                     top_i = int(ord_i[0])
-                    c3_cat_iso[mid] = float(cand_iso[i][top_i]) if has_iso_i else None
                     has_iso_gen_i = has_iso_i and len(cand_iso_gen[i]) == n_c
-                    c3_cat_ll_gen[mid] = float(cand_iso_gen[i][top_i]) if has_iso_gen_i else None
+                    if has_iso_gen_i:
+                        top_lg = float(cand_iso_gen[i][top_i])
+                        if math.isfinite(top_lg):
+                            c3_cat_ll_gen[mid] = top_lg
+                            c3_cat_iso[mid] = float(cand_iso[i][top_i])
+                        else:
+                            c3_cat_ll_gen[mid] = None
+                            c3_cat_iso[mid] = None
+                    else:
+                        c3_cat_ll_gen[mid] = None
+                        c3_cat_iso[mid] = float(cand_iso[i][top_i]) if has_iso_i else None
                     c3_cat_top_smis[mid] = [smis_i[int(p)] for p in ord_i[:16].tolist() if smis_i[int(p)]]
                     c3_cat_keys[mid] = {k for k in keys_i if k}
                 else:
@@ -2886,12 +2920,13 @@ def predict_dataframe(
             ranked_keys_pre: list[str] = []
             ranked_smis_pre: list[str] = []
 
+            b_params = _resolve_bayesian_params(assets, cfg) if use_bayesian else assets.c3_bayesian_params
             if (
                 c3_mode != "off"
                 and cfg.c3_max_inject > 0
                 and gen_cands
                 and use_bayesian
-                and float(c1_prob) < assets.c3_bayesian_params.c1_veto
+                and float(c1_prob) < b_params.c1_veto
             ):
                 top_cat_idx = int(np.argmax(sc)) if n_c > 0 else -1
                 cat_top1_prior = (
@@ -2899,22 +2934,6 @@ def predict_dataframe(
                     if (top_cat_idx >= 0 and len(cand_prior[i]) == n_c)
                     else 0.0
                 )
-                b_params = assets.c3_bayesian_params
-                if not assets.c3_bayesian_params_custom and b_params == c3_gate.DEFAULT_BAYESIAN_INTERLEAVE:
-                    is_anchor4 = cfg.w_iso == 4.0 or (cfg.w_iso == 0.0 and cfg.w_bag == 1.0)
-                    nt_val = (
-                        float(assets.c1_gate_model.neural_temp)
-                        if (cfg.use_c1_gate and assets.c1_gate_model is not None and not is_anchor4)
-                        else None
-                    )
-                    b_params = c3_gate.scale_bayesian_params(
-                        b_params,
-                        w_bag=cfg.w_bag,
-                        w_iso=cfg.w_iso,
-                        w_an=cfg.w_an,
-                        alpha_prior=cfg.alpha_prior,
-                        neural_temp=nt_val,
-                    )
                 g_keys: list[str] = []
                 g_s1: list[float] = []
                 g_cr: list[float] = []
