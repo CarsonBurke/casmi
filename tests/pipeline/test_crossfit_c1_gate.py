@@ -173,8 +173,13 @@ def test_search_library_auto_electron_shift(tmp_path):
         })
 
     hits_shifted = c1_gate.search_library(_make_q(ELECTRON), lib, own_map=own_map, hidden_electron_shift="auto", top_k=1)
+    hits_true = c1_gate.search_library(_make_q(ELECTRON), lib, own_map=own_map, hidden_electron_shift=True, top_k=1)
     hits_unshifted = c1_gate.search_library(_make_q(0.0), lib, own_map=own_map, hidden_electron_shift="auto", top_k=1)
+    hits_false = c1_gate.search_library(_make_q(0.0), lib, own_map=own_map, hidden_electron_shift=False, top_k=1)
     ppm_sh = [v[0]["pmz_err_ppm"] for v in hits_shifted.values()]
     ppm_un = [v[0]["pmz_err_ppm"] for v in hits_unshifted.values()]
     assert len(ppm_sh) == n_ref and max(ppm_sh) < 0.1
     assert len(ppm_un) == n_ref and max(ppm_un) < 0.1
+    for qid in hits_shifted:
+        assert abs(hits_shifted[qid][0]["s1"] - hits_true[qid][0]["s1"]) < 1e-9
+        assert abs(hits_unshifted[qid][0]["s1"] - hits_false[qid][0]["s1"]) < 1e-9

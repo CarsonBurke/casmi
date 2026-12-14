@@ -190,10 +190,11 @@ def search_library(
         dtype=np.float64,
     )
 
+    fetch_window = window_da + ELECTRON if auto_shift else window_da
     q_refs: list[np.ndarray] = []
     need: set[int] = set()
     for i in range(test_df.height):
-        refs = lib.candidates(float(q_neutral[i]), int(q_pol[i]), bool(q_dimer[i]), window_da=window_da, ok=ok)
+        refs = lib.candidates(float(q_neutral[i]), int(q_pol[i]), bool(q_dimer[i]), window_da=fetch_window, ok=ok)
         q_refs.append(refs)
         if len(refs):
             need.update(refs.tolist())
@@ -215,66 +216,77 @@ def search_library(
                     peaks[r] = (np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32))
             base += n
 
-    mzs_l: list[np.ndarray] = []
-    its_l: list[np.ndarray] = []
-    lens_l: list[int] = []
-    where: dict[tuple[str, int], int] = {}
+    def _score_all(shift_pos: bool, neutral_arr: np.ndarray, strict_window: float) -> tuple[dict[str, dict[str, tuple[float, int, int, int, int]]], np.ndarray, np.ndarray, np.ndarray]:
+        mzs_l: list[np.ndarray] = []
+        its_l: list[np.ndarray] = []
+        lens_l: list[int] = []
+        where: dict[tuple[str, int], int] = {}
 
-    def slot(tag: tuple[str, int], mz_a: np.ndarray, it_a: np.ndarray, pmz_val: float) -> int:
-        got = where.get(tag)
-        if got is not None:
-            return got
-        a, b = entropy.clean(mz_a, it_a, pmz_val)
-        idx = len(lens_l)
-        where[tag] = idx
-        mzs_l.append(a)
-        its_l.append(b)
-        lens_l.append(len(a))
-        return idx
+        def slot(tag: tuple[str, int], mz_a: np.ndarray, it_a: np.ndarray, pmz_val: float) -> int:
+            got = where.get(tag)
+            if got is not None:
+                return got
+            a, b = entropy.clean(mz_a, it_a, pmz_val)
+            idx = len(lens_l)
+            where[tag] = idx
+            mzs_l.append(a)
+            its_l.append(b)
+            lens_l.append(len(a))
+            return idx
 
-    qs: list[int] = []
-    rs: list[int] = []
-    q_row_idx: list[int] = []
-    r_row_idx: list[int] = []
-    for i, refs in enumerate(q_refs):
-        if not len(refs):
-            continue
-        pmz_raw = pmz_col[i]
-        if pmz_raw is None or not np.isfinite(float(pmz_raw)):
-            continue
-        pmz_f = float(pmz_raw) - (ELECTRON if (init_shift and q_pol[i] > 0) else 0.0)
-        mz_q = np.asarray(mzs_col[i] or [], dtype=np.float64) - (ELECTRON if (init_shift and q_pol[i] > 0) else 0.0)
-        it_q = np.asarray(its_col[i] or [], dtype=np.float64)
-        q_s = slot(("q", i), mz_q, it_q, pmz_f)
-        for r in refs.tolist():
-            r_s = slot(("r", r), *peaks[r], float(lib.precursor[r]))
-            qs.append(q_s)
-            rs.append(r_s)
-            q_row_idx.append(i)
-            r_row_idx.append(r)
+        qs: list[int] = []
+        rs: list[int] = []
+        q_row_idx: list[int] = []
+        r_row_idx: list[int] = []
+        for i, refs in enumerate(q_refs):
+            if not len(refs):
+                continue
+            pmz_raw = pmz_col[i]
+            if pmz_raw is None or not np.isfinite(float(pmz_raw)):
+                continue
+            qn_i = float(neutral_arr[i])
+            if not np.isfinite(qn_i):
+                continue
+            refs_use = refs[np.abs(lib.mass[refs] - qn_i) <= strict_window]
+            if not len(refs_use):
+                continue
+            pmz_f = float(pmz_raw) - (ELECTRON if (shift_pos and q_pol[i] > 0) else 0.0)
+            mz_q = np.asarray(mzs_col[i] or [], dtype=np.float64) - (ELECTRON if (shift_pos and q_pol[i] > 0) else 0.0)
+            it_q = np.asarray(its_col[i] or [], dtype=np.float64)
+            q_s = slot(("q", i), mz_q, it_q, pmz_f)
+            for r in refs_use.tolist():
+                r_s = slot(("r", r), *peaks[r], float(lib.precursor[r]))
+                qs.append(q_s)
+                rs.append(r_s)
+                q_row_idx.append(i)
+                r_row_idx.append(r)
 
-    if not qs:
+        if not qs:
+            return {}, np.zeros(1, dtype=np.int64), np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.float32)
+
+        off_a = np.concatenate([[0], np.cumsum(lens_l)]).astype(np.int64)
+        mz_a = np.concatenate(mzs_l) if mzs_l else np.zeros(0, dtype=np.float32)
+        it_a = np.concatenate(its_l) if its_l else np.zeros(0, dtype=np.float32)
+        sims_a = entropy.score_pairs(np.array(qs, dtype=np.int64), np.array(rs, dtype=np.int64), mz_a, it_a, off_a, entropy.TOL)
+        best: dict[str, dict[str, tuple[float, int, int, int, int]]] = {}
+        for qi, ri, q_s, r_s, sim in zip(q_row_idx, r_row_idx, qs, rs, sims_a.tolist(), strict=True):
+            ik = lib.ik14[ri]
+            if not ik:
+                continue
+            mid = mids_col[qi]
+            k = own_map.get(ik, ik) if own_map is not None else ik
+            bucket = best.setdefault(mid, {})
+            prev = bucket.get(k)
+            if prev is None or sim > prev[0]:
+                bucket[k] = (float(sim), qi, ri, q_s, r_s)
+        return best, off_a, mz_a, it_a
+
+    best_by_mol, off, mz_cat, it_cat = _score_all(init_shift, q_neutral, fetch_window)
+    if not best_by_mol:
         return {}
 
-    off = np.concatenate([[0], np.cumsum(lens_l)]).astype(np.int64)
-    mz_cat = np.concatenate(mzs_l) if mzs_l else np.zeros(0, dtype=np.float32)
-    it_cat = np.concatenate(its_l) if its_l else np.zeros(0, dtype=np.float32)
-    sims = entropy.score_pairs(np.array(qs, dtype=np.int64), np.array(rs, dtype=np.int64), mz_cat, it_cat, off, entropy.TOL)
-
-    best_by_mol: dict[str, dict[str, tuple[float, int, int, int, int]]] = {}
-    for qi, ri, q_s, r_s, sim in zip(q_row_idx, r_row_idx, qs, rs, sims.tolist(), strict=True):
-        ik = lib.ik14[ri]
-        if not ik:
-            continue
-        mid = mids_col[qi]
-        k = own_map.get(ik, ik) if own_map is not None else ik
-        bucket = best_by_mol.setdefault(mid, {})
-        prev = bucket.get(k)
-        if prev is None or sim > prev[0]:
-            bucket[k] = (float(sim), qi, ri, q_s, r_s)
-
     eff_shift = init_shift
-    if auto_shift and best_by_mol:
+    if auto_shift:
         err_raw: list[float] = []
         err_sh: list[float] = []
         for bucket in best_by_mol.values():
@@ -290,6 +302,9 @@ def search_library(
         if len(err_raw) >= 5 and float(np.median(err_sh)) < float(np.median(err_raw)) - 1.5e-4:
             eff_shift = True
             q_neutral = np.where(q_pol > 0, q_neutral - ELECTRON, q_neutral)
+        best_by_mol, off, mz_cat, it_cat = _score_all(eff_shift, q_neutral, window_da)
+        if not best_by_mol:
+            return {}
 
     out: dict[str, list[dict]] = {}
     for mid, bucket in best_by_mol.items():

@@ -103,7 +103,8 @@ def fit_gate_on_fit_folds(
     l2: float = 2.0,
     timstof_only: bool = True,
 ) -> tuple[c1_gate.C1Gate, dict]:
-    flt = (pl.col("fold") != held_fold) & pl.col("population").is_null()
+    fit_m = folds.fit_mask(annotated["fold"].to_numpy(), annotated["buffer"].to_numpy(), (held_fold,))
+    flt = pl.Series(fit_m) & pl.col("population").is_null()
     if timstof_only:
         flt = flt & pl.col("tims")
     fit_bags = annotated.filter(flt).select(
