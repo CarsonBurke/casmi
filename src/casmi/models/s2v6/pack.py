@@ -12,6 +12,7 @@ from casmi.core._rdkit_workers import (
 from casmi.core._rdkit_workers import (
     get_rdkit_pool as _get_desc_pool,
 )
+from casmi.core.chem import parse_formula
 
 from .model import (
     D_AN_EDGE,
@@ -234,6 +235,28 @@ def _compact_formula_ids(fids: np.ndarray) -> np.ndarray:
     return inv.astype(np.int16)
 
 
+_ELEM_ORDER: tuple[str, ...] = ("C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I")
+_HET_FLAGS: tuple[str, ...] = ("F", "Cl", "Br", "I", "P", "S")
+
+
+def _formula_elem_features(formulas: list[str] | None, k_n: int) -> np.ndarray:
+    out = np.zeros((k_n, 16), dtype=np.float32)
+    if not formulas or len(formulas) != k_n:
+        return out
+    for i, fs in enumerate(formulas):
+        if not fs:
+            continue
+        cnt = parse_formula(fs)
+        for j, el in enumerate(_ELEM_ORDER):
+            c = cnt.get(el, 0)
+            if c > 0:
+                out[i, j] = np.clip(np.log1p(float(c)) / 3.0, 0.0, 2.0)
+        for j, el in enumerate(_HET_FLAGS):
+            if cnt.get(el, 0) > 0:
+                out[i, 10 + j] = 1.0
+    return out
+
+
 def pack_bag_s2v6(
     *,
     cand_keys: list[str],
@@ -255,6 +278,7 @@ def pack_bag_s2v6(
     tan7_precomputed: np.ndarray | None = None,
     query_mass: float = 0.0,
     n_cands_raw: int = 0,
+    formulas: list[str] | None = None,
 ) -> dict[str, np.ndarray]:
     k_n = len(cand_keys)
     fids = _compact_formula_ids(np.asarray(formula_ids, dtype=np.int64))
@@ -354,6 +378,8 @@ def pack_bag_s2v6(
     o_md = o_an + 5
     if k_n > 0 and mol_desc.shape == (k_n, 12):
         cand_x[:, o_md : o_md + 10] = _safe_clip(mol_desc[:, 2:12], -5.0, 5.0)
+    if k_n > 0 and formulas is not None:
+        cand_x[:, o_md + 10 : o_md + 26] = _formula_elem_features(formulas, k_n)
     n_forms_u = int(len(np.unique(fids))) if k_n > 0 else 0
     bag_regime[4] = float(np.clip(np.log1p(max(int(n_cands_raw) if n_cands_raw > 0 else k_n, 0)) / 5.0, 0.0, 2.0))
     bag_regime[5] = float(np.clip(np.log1p(n_forms_u) / 4.0, 0.0, 2.0))

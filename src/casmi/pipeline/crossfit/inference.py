@@ -4669,6 +4669,7 @@ def predict_dataframe(
                         tan7_precomputed=tan7_list[loc_i],
                         query_mass=float(query_mass[q_i]),
                         n_cands_raw=len(cand_smis[q_i]),
+                        formulas=forms_i,
                     )
                     built_packs.append(pk)
                     if s2_packs_out is not None:
