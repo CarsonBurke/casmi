@@ -14,10 +14,8 @@ negative is never the truth's identity (`ident`); tautomer duplicates are never 
 
 from __future__ import annotations
 
-import multiprocessing as mp
-import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from multiprocessing import shared_memory
 
 import numpy as np
 import polars as pl
@@ -102,7 +100,7 @@ class Sampler:
         self.cat = self.mols.cat
         self.seed = seed
         self.hard_bank = hard.HardBank(fit.held, min_k=recipe.hard) if recipe.hard > 0 else None
-        self.frag_cache = FragmentCache(49152) if (recipe.cross and recipe.cuts) else None
+        self.frag_cache = FragmentCache(65536) if (recipe.cross and recipe.cuts) else None
         assert np.array_equal(self.mols.lib_mol, fit.lib_mol), "library order differs from the molecule index"
         self.lib_ok = fit.lib_ok & self.mols.mol_formula[fit.lib_mol].any(axis=1)
 
@@ -364,10 +362,10 @@ class Sampler:
         if K:
             x_ids = ids[:, :K]
             s_ids = ids[:, K:]
-            self.mols.prefetch(x_ids[x_ids >= 0], sh.graph_rows > 0, want_val=True)
-            self.mols.prefetch(s_ids[s_ids >= 0], False, want_val=False)
+            self.mols.prefetch(x_ids[x_ids >= 0], sh.graph_rows > 0, want_val=True, threaded=False)
+            self.mols.prefetch(s_ids[s_ids >= 0], False, want_val=False, threaded=False)
         else:
-            self.mols.prefetch(ids[ids >= 0], sh.graph_rows > 0)
+            self.mols.prefetch(ids[ids >= 0], sh.graph_rows > 0, threaded=False)
         if sh.sparse:
             cross = sparse.fill(self.spectra, v, scans)
         else:
@@ -420,38 +418,24 @@ class Sampler:
         return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
 
 
-_WORKER: dict = {}
-
-
-def _init(held: int, recipe: Recipe, shape: Shape, seed: int, names: list[str]) -> None:
-    _WORKER["sampler"] = Sampler(Fit(held), recipe, shape, seed)
-    _WORKER["slots"] = [shared_memory.SharedMemory(name=n) for n in names]
-
-
-def _work(task):
-    step, slot, items = task
-    buf = np.ndarray(_WORKER["slots"][slot].size, np.uint8, _WORKER["slots"][slot].buf)
-    stats = _WORKER["sampler"].batch(items, step, buf[: _WORKER["sampler"].shape.layout()[1]])
-    return step, slot, stats
-
-
 class Loader:
-    """Training batches built by worker processes into shared-memory slots, yielded in step order."""
-
-    def __init__(self, held: int, recipe: Recipe, shape: Shape, seed: int, workers: int, depth: int | None = None):
+    def __init__(self, held: int, recipe: Recipe, shape: Shape, seed: int, workers: int,
+                 depth: int | None = None, fit: Fit | None = None):
         self.shape = shape
         nbytes = shape.layout()[1]
         self.depth = depth or 2 * workers
-        self.shm = [shared_memory.SharedMemory(create=True, size=nbytes) for _ in range(self.depth)]
-        os.environ["NUMBA_NUM_THREADS"] = "1"
-        ctx = mp.get_context("forkserver")
-        self.pool = ctx.Pool(workers, _init, (held, recipe, shape, seed, [s.name for s in self.shm]))
+        self.bufs = [np.zeros(nbytes, np.uint8) for _ in range(self.depth)]
+        self.sampler = Sampler(Fit(held) if fit is None else fit, recipe, shape, seed)
+        self.pool = ThreadPoolExecutor(max_workers=workers)
+
+    def _work(self, step: int, slot: int, items: np.ndarray):
+        stats = self.sampler.batch(items, step, self.bufs[slot])
+        return step, slot, stats
 
     def __call__(self, plan: list[np.ndarray], start: int = 0):
         free = list(range(self.depth))
         pending = {}
         tasks = iter(enumerate(plan[start:], start))
-        results = {}
         nxt = start
 
         def submit():
@@ -460,21 +444,17 @@ class Loader:
             except StopIteration:
                 return False
             slot = free.pop()
-            pending[step] = self.pool.apply_async(_work, ((step, slot, items),))
+            pending[step] = self.pool.submit(self._work, step, slot, items)
             return True
 
         while free and submit():
             pass
         while pending:
-            step, slot, stats = pending.pop(nxt).get()
-            results[step] = stats
-            yield step, np.ndarray(self.shm[slot].size, np.uint8, self.shm[slot].buf)[: self.shape.layout()[1]], stats
+            step, slot, stats = pending.pop(nxt).result()
+            yield step, self.bufs[slot], stats
             free.append(slot)
             submit()
             nxt += 1
 
     def close(self) -> None:
-        self.pool.terminate()
-        for s in self.shm:
-            s.close()
-            s.unlink()
+        self.pool.shutdown(wait=True, cancel_futures=True)

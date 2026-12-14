@@ -6,6 +6,7 @@ its count fingerprint and graph record (shared caches, read at random), packed M
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import mmap
 import os
 import threading
@@ -13,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import polars as pl
-from numba import njit, prange
+from numba import njit
 
 from casmi.core.chem import formula_vector, parse_formula
 from casmi.models.inverse.annotate import A_KIND, KIND_PRECURSOR, N_ANN, TOL_ABS, TOL_PPM, annotate
@@ -38,6 +39,19 @@ def _corpus_formula(formulas: list[str]) -> np.ndarray:
     return out
 
 
+_POSIX_FADVISE = ctypes.CDLL(None).posix_fadvise
+_POSIX_FADVISE.argtypes = [ctypes.c_int, ctypes.c_longlong, ctypes.c_longlong, ctypes.c_int]
+_POSIX_FADVISE.restype = ctypes.c_int
+
+
+@njit(nogil=True)
+def _want_nogil(fd: int, start: np.ndarray, stop: np.ndarray, item: int, advice: int) -> None:
+    for i in range(len(start)):
+        n = (stop[i] - start[i]) * item
+        if n > 0:
+            _POSIX_FADVISE(fd, start[i] * item, n, advice)
+
+
 class _Random:
     """A read-only cache file read at random: mapped without readahead (a row costs its own pages), and asked for
     ahead of reading (`want`) so a batch's page reads are in flight together rather than one fault at a time."""
@@ -50,8 +64,7 @@ class _Random:
         self.item = self.a.itemsize
 
     def want(self, start: np.ndarray, stop: np.ndarray) -> None:
-        for a, n in zip((start * self.item).tolist(), ((stop - start) * self.item).tolist(), strict=True):
-            os.posix_fadvise(self.fd, a, n, os.POSIX_FADV_WILLNEED)
+        _want_nogil(self.fd, np.asarray(start, np.int64), np.asarray(stop, np.int64), self.item, os.POSIX_FADV_WILLNEED)
 
 
 def build_index(lib_mol: np.ndarray) -> None:
@@ -131,11 +144,14 @@ class Molecules:
         out[m >= 0] = self.mol_mass[m[m >= 0]]
         return out
 
-    def prefetch(self, ids: np.ndarray, graphs: bool = True, want_val: bool = True) -> None:
+    def prefetch(self, ids: np.ndarray, graphs: bool = True, want_val: bool = True, threaded: bool = True) -> None:
         if self.pack is not None:
             return
         ids = np.unique(np.asarray(ids, np.int64))
         if len(ids) == 0:
+            return
+        if not threaded or PREFETCH_THREADS <= 1:
+            self._prefetch(ids, graphs, want_val)
             return
         if self._pool is None:
             with self._pool_lock:
@@ -205,7 +221,7 @@ class Molecules:
         return data, off
 
 
-@njit(cache=True, parallel=True, nogil=True)
+@njit(cache=True, nogil=True)
 def _gather_csr(off, idx, val, rows, with_val=True):
     n = len(rows)
     out_off = np.zeros(n + 1, np.int64)
@@ -213,7 +229,7 @@ def _gather_csr(off, idx, val, rows, with_val=True):
         out_off[i + 1] = out_off[i] + off[rows[i] + 1] - off[rows[i]]
     out_idx = np.empty(out_off[-1], idx.dtype)
     out_val = np.empty(out_off[-1] if with_val else 0, val.dtype)
-    for i in prange(n):
+    for i in range(n):
         a = off[rows[i]]
         o = out_off[i]
         for k in range(out_off[i + 1] - o):
@@ -237,11 +253,11 @@ def bit_words(morgan, off, idx, out):
             out[i, b >> 6] |= np.uint64(1) << np.uint64(b & 63)
 
 
-@njit(cache=True, parallel=True)
+@njit(cache=True, nogil=True)
 def annotate_keys(formulas, key_unit, key_formula, x_mz, x_delta, x_len, out):
     """Annotation of unit key_unit[k]'s cross queries (`spectra.units`: query 0 the neutral query mass) against
     formulas[key_formula[k]] into out[k] (zeroed), each query with its own scan's ion deltas."""
-    for k in prange(len(key_unit)):
+    for k in range(len(key_unit)):
         u, f = key_unit[k], key_formula[k]
         formula = formulas[f].astype(np.int64)
         n = x_len[u]
@@ -274,10 +290,10 @@ def annotate_keys(formulas, key_unit, key_formula, x_mz, x_delta, x_len, out):
         out[k, 0, A_KIND] = KIND_PRECURSOR
 
 
-@njit(cache=True, parallel=True)
+@njit(cache=True, nogil=True)
 def match_keys(frag_off, masses, cuts, masks, pair_mol, pair_unit, x_mz, x_len, x_delta, out_code, out_mask, out_stat):
     """`casmi.models.inverse.fragments.match_fragments` with ion deltas per query (x_delta (U, Q, 2))."""
-    for p in prange(len(pair_mol)):
+    for p in range(len(pair_mol)):
         i, s = pair_mol[p], pair_unit[p]
         lo, hi = frag_off[i], frag_off[i + 1]
         if lo == hi:
@@ -314,10 +330,10 @@ def match_keys(frag_off, masses, cuts, masks, pair_mol, pair_unit, x_mz, x_len, 
                 out_stat[p, q, 2] = best_err / tol
 
 
-@njit(cache=True, parallel=True)
+@njit(cache=True, nogil=True)
 def match_keys_core(frag_off, masses, cuts, masks, pair_mol, pair_unit, x_mz, x_len, x_delta, out_code, out_mask,
                     out_core, out_stat):
-    for p in prange(len(pair_mol)):
+    for p in range(len(pair_mol)):
         i, s = pair_mol[p], pair_unit[p]
         lo, hi = frag_off[i], frag_off[i + 1]
         if lo == hi:

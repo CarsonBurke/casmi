@@ -43,7 +43,7 @@ def ion_deltas(charge: int, carrier_mass: float) -> np.ndarray:
     return np.array([charge * PROTON, carrier_mass - charge * ELECTRON if np.isfinite(carrier_mass) else np.nan])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def annotate(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray, out: np.ndarray, tol_ppm: float = TOL_PPM,
              tol_abs: float = TOL_ABS) -> None:
     Q = len(mz)

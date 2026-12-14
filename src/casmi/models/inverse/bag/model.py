@@ -473,11 +473,12 @@ class BagModel(nn.Module):
         return self.cross(queries, x_valid, st, va, atoms, physics=physics)
 
 
-def unpack_bits(words: torch.Tensor) -> torch.Tensor:
-    """(..., WORDS) int64 packed bits to (..., BITS) bfloat16 0/1."""
+def unpack_bits(words: torch.Tensor, dtype: torch.dtype | None = None) -> torch.Tensor:
     shift = torch.arange(64, device=words.device)
     bits = torch.bitwise_right_shift(words[..., None], shift) & 1
-    return bits.flatten(-2).to(torch.bfloat16)
+    if dtype is None:
+        dtype = torch.get_autocast_dtype(words.device.type) if torch.is_autocast_enabled(words.device.type) else torch.bfloat16
+    return bits.flatten(-2).to(dtype)
 
 
 assert WORDS * 64 == BITS

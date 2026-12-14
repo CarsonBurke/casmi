@@ -8,6 +8,7 @@ import mmap
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -93,10 +94,11 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
             pmz = float(pmz_raw)
             precursor[i] = pmz
             add_name = str(add_col[i] or "[M+H]+")
-            aid = adduct_vocab.get(add_name, adduct_vocab.get("[M+H]+", 0))
+            pa = parse_adduct(add_name)
+            fallback_add = "[M-H]-" if ((pa is not None and pa.charge < 0) or add_name.endswith("-")) else "[M+H]+"
+            aid = adduct_vocab.get(add_name, adduct_vocab.get(fallback_add, adduct_vocab.get("[M+H]+", 0)))
             adduct[i] = aid
             positive[i] = bool(pos_vocab[aid])
-            pa = parse_adduct(add_name)
             neutral[i] = pa.neutral_mass(pmz) if pa is not None else pmz
         c0, c1, c2, ok = _parse_ce(ce_col[i])
         ce[i] = (c0, c1, c2)
@@ -706,6 +708,16 @@ def load_bag_checkpoint(ckpt_path: Path, device: torch.device) -> tuple[BagModel
     return model, rec, list(adduct_names), prior_model
 
 
+@lru_cache(maxsize=65536)
+def _cached_metric_key(smi: str) -> str:
+    from casmi.core.chem import metric_key
+
+    mk = metric_key(smi)
+    if isinstance(mk, bytes):
+        return mk.decode()
+    return mk or smi
+
+
 def _smiles_of_rows(rows: np.ndarray, cat: catalogue.Catalogue, heap: np.ndarray, off: np.ndarray, ext_smi: list[str]) -> list[str]:
     out = []
     for r in rows.tolist():
@@ -1014,13 +1026,9 @@ def serve(
             if use_prior is not None:
                 sc = sc + ap * r_pr[k]
             if mode == "gated" and c1_gate is not None:
-                from casmi.core.chem import metric_key
                 from casmi.pipeline.crossfit.c1_gate import fuse_bayes
 
-                cat_keys = []
-                for s in smis:
-                    mk = metric_key(s)
-                    cat_keys.append(mk.decode() if isinstance(mk, bytes) else (mk or s))
+                cat_keys = [_cached_metric_key(s) for s in smis]
                 ranked = fuse_bayes(
                     cat_keys, sc, ghits, c1_gate,
                     max_rank=25, cat_smiles=smis, mode=c1_mode, eps_cat=c1_eps_cat,
@@ -1028,18 +1036,16 @@ def serve(
                 ranked_smis = [s for _k, s, _p in ranked if s]
                 predictions.append((mid, ";".join(_dedup_top_k(ranked_smis))))
             elif mode == "full" and hits:
-                from casmi.core.chem import metric_key
-
                 best: dict[str, tuple[str, float]] = {}
                 for smi, val in zip(smis, sc.tolist(), strict=True):
-                    mk = metric_key(smi) or smi
+                    mk = _cached_metric_key(smi)
                     prev = best.get(mk)
                     if prev is None or val > prev[1]:
                         best[mk] = (smi, val)
                 top_cat = max((v[1] for v in best.values()), default=0.0)
                 seen_lib: dict[str, tuple[str, float]] = {}
                 for _ik, lsmi, lscore in hits:
-                    mk = metric_key(lsmi) or lsmi
+                    mk = _cached_metric_key(lsmi)
                     prev = seen_lib.get(mk)
                     if prev is None or lscore > prev[1]:
                         seen_lib[mk] = (lsmi, lscore)

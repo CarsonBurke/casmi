@@ -3,6 +3,7 @@ and pairs of a unit and a slot (annotations against the slot's formula, fragment
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 
 import numpy as np
@@ -89,22 +90,29 @@ def fill_words(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray) -> 
 
 
 class FragmentCache:
-    def __init__(self, cap: int = 49152):
+    def __init__(self, cap: int = 65536):
         self.cap = cap
         self._store: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._lock = threading.Lock()
 
     def fragments(self, mol_ids: np.ndarray, data: np.ndarray, goff: np.ndarray, cuts: int,
                   cache_mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         n = len(mol_ids)
+        ids_list = mol_ids.tolist()
+        hit_entries: list[tuple[np.ndarray, np.ndarray, np.ndarray] | None] = [None] * n
         miss_pos: list[int] = []
         miss_ids: list[int] = []
         seen_miss: dict[int, int] = {}
-        ids_list = mol_ids.tolist()
-        for i, mid in enumerate(ids_list):
-            if mid not in self._store and mid not in seen_miss:
-                seen_miss[mid] = len(miss_pos)
-                miss_pos.append(i)
-                miss_ids.append(mid)
+        with self._lock:
+            store = self._store
+            for i, mid in enumerate(ids_list):
+                e = store.get(mid)
+                if e is not None:
+                    hit_entries[i] = e
+                elif mid not in seen_miss:
+                    seen_miss[mid] = len(miss_pos)
+                    miss_pos.append(i)
+                    miss_ids.append(mid)
         computed: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         if miss_pos:
             m_parts = [data[goff[i] : goff[i + 1]] for i in miss_pos]
@@ -112,16 +120,20 @@ class FragmentCache:
             m_data = np.concatenate(m_parts) if m_parts else np.zeros(0, np.uint8)
             fo, ms, cs, ks = molecule_fragments(m_data, m_off, cuts)
             want_save = cache_mask.tolist() if cache_mask is not None else None
+            to_save: list[tuple[int, tuple[np.ndarray, np.ndarray, np.ndarray]]] = []
             for j, mid in enumerate(miss_ids):
                 a, b = int(fo[j]), int(fo[j + 1])
                 entry = (ms[a:b], cs[a:b], ks[a:b])
+                computed[mid] = entry
                 if want_save is None or want_save[miss_pos[j]]:
-                    self._store[mid] = entry
-                else:
-                    computed[mid] = entry
-        entries = [self._store[mid] if mid in self._store else computed[mid] for mid in ids_list]
-        while len(self._store) > self.cap:
-            self._store.pop(next(iter(self._store)))
+                    to_save.append((mid, entry))
+            if to_save:
+                with self._lock:
+                    for mid, entry in to_save:
+                        self._store[mid] = entry
+                    while len(self._store) > self.cap:
+                        self._store.pop(next(iter(self._store)))
+        entries = [hit_entries[i] if hit_entries[i] is not None else computed[ids_list[i]] for i in range(n)]
         lens = np.array([len(e[0]) for e in entries], np.int64)
         frag_off = np.zeros(n + 1, np.int64)
         np.cumsum(lens, out=frag_off[1:])

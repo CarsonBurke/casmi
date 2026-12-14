@@ -495,7 +495,7 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
     batch = StaticBatch(shape, dev)
     fn = torch.compile(lambda v: objective(model, cfg, v), dynamic=False)
     step = Step(model, cfg, opts, ema, batch, fn)
-    loader = Loader(cfg.held, cfg.recipe, shape, cfg.seed, cfg.workers)
+    loader = Loader(cfg.held, cfg.recipe, shape, cfg.seed, cfg.workers, fit=fit)
     warmup = int(cfg.warmup_epochs * steps_per_epoch)
     pinned = torch.empty(shape.layout()[1], dtype=torch.uint8).pin_memory()
     names = {"window": ["l_stage1", "l_joint", "l_bit", "l_formula", "top1", "units"],
