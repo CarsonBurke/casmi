@@ -163,7 +163,13 @@ def _prepare_eval_analog_lookup(
     n_idx, n_sim = retrieve_analogs_for_smiles(analog_index, uniq, -1, k=16, device=device, cand_fps=(fps, bits))
     mks = metric_keys(uniq)
     lookup = {
-        s: (p_idx[i], p_sim[i], n_idx[i], n_sim[i], int(hash_ik14_bytes(mks[i].encode("ascii"))) if mks[i] else 0)
+        s: (
+            p_idx[i],
+            p_sim[i],
+            n_idx[i],
+            n_sim[i],
+            int(hash_ik14_bytes(mks[i].encode("ascii") if isinstance(mks[i], str) else bytes(mks[i]))) if mks[i] else 0,
+        )
         for i, s in enumerate(uniq)
     }
     return lookup, analog_index.to_gpu_tables(device)
