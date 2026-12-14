@@ -503,21 +503,7 @@ def _pack_prepared_bags(
                 tot_p + b_p,
                 tot_pk + b_pk,
             )
-            if (not fits_cur) and fits_shape(
-                static_shape,
-                b_m,
-                b_a,
-                b_b,
-                b_u,
-                b_f,
-                b_c,
-                ns,
-                npk,
-                b_i,
-                b_r,
-                b_p,
-                b_pk,
-            ):
+            if not fits_cur:
                 _flush()
 
         pos = 0
@@ -646,6 +632,7 @@ def _score_packed_batches(
     p_obs = int(model.cfg.bilat_p_obs)
 
     slate_cache: list[dict[str, np.ndarray] | None] = [None] * n_bags
+    bag_best_t_global: dict[int, int] = {}
     is_slate_v4 = bool(use_slate and model.cfg.slate_diff_v4)
     is_slate_v2 = bool(use_slate and (model.cfg.slate_diff_v2 or model.cfg.slate_diff_v3 or model.cfg.slate_diff_v4))
     if use_slate:
@@ -760,10 +747,15 @@ def _score_packed_batches(
                 bag_to_js.setdefault(b_id, []).append(j)
             bag_best_t: dict[int, int] = {}
             for b_id, js in bag_to_js.items():
-                sub_lg = lg_s_np[:, js]
-                m_t = np.max(sub_lg, axis=1, keepdims=True)
-                lse_t = m_t[:, 0] + np.log(np.sum(np.exp(sub_lg - m_t), axis=1))
-                bag_best_t[b_id] = int(np.argmax(lse_t))
+                if b_id in bag_best_t_global:
+                    bag_best_t[b_id] = bag_best_t_global[b_id]
+                else:
+                    sub_lg = lg_s_np[:, js]
+                    m_t = np.max(sub_lg, axis=1, keepdims=True)
+                    lse_t = m_t[:, 0] + np.log(np.sum(np.exp(sub_lg - m_t), axis=1))
+                    best_t_i = int(np.argmax(lse_t))
+                    bag_best_t[b_id] = best_t_i
+                    bag_best_t_global[b_id] = best_t_i
             slate_out_per_pair = outs
             slate_idx_per_pair = [bag_best_t[b_id] for b_id, _ in pair_targets]
 

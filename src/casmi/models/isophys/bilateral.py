@@ -307,9 +307,9 @@ def extract_peak_edge_features(
     peak_log_p = scale_grad(peak_log_p_raw, grad_scale)
 
     if grad_scale == 0.0:
-        edge_lp_m = edge_lp_raw_m
-        ew = ew_raw
-        ew_sum = ew_sum_raw
+        edge_lp_m = edge_lp_raw_m.detach()
+        ew = ew_raw.detach()
+        ew_sum = ew_sum_raw.detach()
     else:
         edge_lp = log_p_use.reshape(-1)[ei_safe]
         edge_lp_m = torch.where(valid_e & torch.isfinite(edge_lp), edge_lp, torch.full_like(edge_lp, -torch.inf))
