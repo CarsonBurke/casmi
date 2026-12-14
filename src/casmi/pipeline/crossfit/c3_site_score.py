@@ -119,6 +119,8 @@ def route_group(route: str) -> str:
     head = route.split(":", 1)[0]
     if head in ("pc1",):
         return "pc1"
+    if head in ("pc2",):
+        return "pc2"
     if head in ("coco", "coco2", "cocoscaf"):
         return "coco"
     if head in ("spec", "spec2"):
@@ -137,12 +139,13 @@ def route_group(route: str) -> str:
 
 
 _GROUP_QUOTA_ORDER: tuple[tuple[str, int], ...] = (
-    ("pms3", 16),
-    ("pc1", 16),
+    ("pms3", 28),
+    ("pc1", 28),
+    ("pc2", 14),
     ("spec", 12),
     ("dcpl", 10),
-    ("cpl", 10),
-    ("exch", 10),
+    ("cpl", 8),
+    ("exch", 8),
     ("coco", 8),
     ("iso", 6),
 )
@@ -152,8 +155,8 @@ def select_stratified_topk(
     scores: np.ndarray,
     routes: list[str],
     *,
-    max_gen: int = 96,
-    min_per_group: int = 12,
+    max_gen: int = 192,
+    min_per_group: int = 28,
     group_scores: dict[str, np.ndarray] | None = None,
 ) -> np.ndarray:
     n = len(scores)
@@ -167,7 +170,7 @@ def select_stratified_topk(
         grp = route_group(routes[idx])
         by_grp.setdefault(grp, []).append(idx)
     g_ovr = group_scores or {}
-    scale = min(1.0, (0.85 * max_gen) / max(sum(min(q, min_per_group) for g, q in _GROUP_QUOTA_ORDER if g in by_grp), 1))
+    scale = min(1.0, (0.68 * max_gen) / max(sum(min(q, min_per_group) for g, q in _GROUP_QUOTA_ORDER if g in by_grp), 1))
     ordered_grps: list[tuple[str, int]] = []
     seen_g: set[str] = set()
     for g, q in _GROUP_QUOTA_ORDER:
@@ -200,6 +203,7 @@ def load_ref_spectra_by_key(
     keys: set[str],
     *,
     train_path: Path = ROOT / "data/raw/competition/train.parquet",
+    use_extlib: bool = True,
 ) -> dict[tuple[str, str], np.ndarray]:
     if not keys or not train_path.is_file():
         return {}
@@ -212,33 +216,64 @@ def load_ref_spectra_by_key(
             for t in tiks or []:
                 if t:
                     ik_to_key[str(t)] = ks
-    if not ik_to_key:
-        return {}
-    wanted_iks = list(ik_to_key.keys())
-    df = (
-        pl.scan_parquet(train_path)
-        .select(["inchikey", "adduct", "ms2_mzs", "ms2_normalized_intensities"])
-        .with_columns(pl.col("inchikey").str.slice(0, 14).alias("ik14"))
-        .filter(pl.col("ik14").is_in(wanted_iks))
-        .collect()
-    )
     best: dict[tuple[str, str], tuple[int, np.ndarray]] = {}
-    for row in df.iter_rows(named=True):
-        rk = ik_to_key.get(str(row["ik14"]))
-        if rk is None:
-            continue
-        add = str(row["adduct"] or "")
-        mzs = row["ms2_mzs"] or []
-        ints = row["ms2_normalized_intensities"] or []
-        n_pk = min(len(mzs), len(ints))
-        if n_pk < 3:
-            continue
-        prev = best.get((rk, add))
-        if prev is None or n_pk > prev[0]:
-            arr = np.column_stack(
-                [np.asarray(mzs[:n_pk], dtype=np.float64), np.asarray(ints[:n_pk], dtype=np.float64)]
-            )
-            best[(rk, add)] = (n_pk, arr)
+    if ik_to_key:
+        wanted_iks = list(ik_to_key.keys())
+        df = (
+            pl.scan_parquet(train_path)
+            .select(["inchikey", "adduct", "ms2_mzs", "ms2_normalized_intensities"])
+            .with_columns(pl.col("inchikey").str.slice(0, 14).alias("ik14"))
+            .filter(pl.col("ik14").is_in(wanted_iks))
+            .collect()
+        )
+        for row in df.iter_rows(named=True):
+            rk = ik_to_key.get(str(row["ik14"]))
+            if rk is None:
+                continue
+            add = str(row["adduct"] or "")
+            mzs = row["ms2_mzs"] or []
+            ints = row["ms2_normalized_intensities"] or []
+            n_pk = min(len(mzs), len(ints))
+            if n_pk < 3:
+                continue
+            prev = best.get((rk, add))
+            if prev is None or n_pk > prev[0]:
+                arr = np.column_stack(
+                    [np.asarray(mzs[:n_pk], dtype=np.float64), np.asarray(ints[:n_pk], dtype=np.float64)]
+                )
+                best[(rk, add)] = (n_pk, arr)
+
+    if use_extlib:
+        found_keys = {k for k, _ in best}
+        missing = keys - found_keys
+        if missing:
+            canon_cache: dict[str, str] = {}
+            cache_p = ROOT / "data/tmp/crossfit_20261212/extlib_canon_keys_v1.parquet"
+            if cache_p.is_file():
+                cdf = pl.read_parquet(cache_p)
+                canon_cache = dict(zip(cdf["raw_ik14"].to_list(), cdf["canon_key"].to_list(), strict=True))
+            gnps_dir = ROOT / "data/tmp/public_nb532_ds/casmi26-extlib-gnps-full"
+            if (gnps_dir / "ext_meta.parquet").is_file():
+                gmeta = pl.read_parquet(gnps_dir / "ext_meta.parquet", columns=["inchikey14", "adduct"])
+                gmz = np.load(gnps_dir / "ext_mz.npy", mmap_mode="r")
+                gin = np.load(gnps_dir / "ext_in.npy", mmap_mode="r")
+                g_iks = gmeta["inchikey14"].fill_null("").to_list()
+                g_adds = gmeta["adduct"].fill_null("").to_list()
+                for row_i, (ik, add) in enumerate(zip(g_iks, g_adds, strict=True)):
+                    if not ik:
+                        continue
+                    rk = ik_to_key.get(ik) or canon_cache.get(ik, ik)
+                    if rk not in missing:
+                        continue
+                    m_row = np.asarray(gmz[row_i], dtype=np.float64)
+                    i_row = np.asarray(gin[row_i], dtype=np.float64)
+                    nz = (m_row > 0.0) & (i_row > 0.0)
+                    n_pk = int(nz.sum())
+                    if n_pk < 3:
+                        continue
+                    prev = best.get((rk, add))
+                    if prev is None or n_pk > prev[0]:
+                        best[(rk, add)] = (n_pk, np.column_stack([m_row[nz], i_row[nz]]))
     return {k: v[1] for k, v in best.items()}
 
 

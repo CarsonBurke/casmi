@@ -16,6 +16,17 @@ NONZERO_EDITS: tuple[analog_edits.Edit, ...] = analog_bridge.NONZERO_EDITS
 EDIT_DELTA_VECS: np.ndarray = np.vstack(
     [np.asarray(formula_vector(analog_edits.edit_delta_counts(e)), dtype=np.int16)[None, :] for e in NONZERO_EDITS]
 )
+BIO_TWO_STEP_DELTAS: tuple[tuple[str, str, dict[str, int]], ...] = tuple(analog_edits.bio_two_step_delta_counts())
+BIO_TWO_STEP_VECS: np.ndarray = np.vstack(
+    [np.asarray(formula_vector(c), dtype=np.int16)[None, :] for _n1, _n2, c in BIO_TWO_STEP_DELTAS]
+)
+BIO_TWO_STEP_MASSES: np.ndarray = np.array(
+    [
+        float(analog_edits._EDIT_BY_NAME[n1].mass + analog_edits._EDIT_BY_NAME[n2].mass)
+        for n1, n2, _c in BIO_TWO_STEP_DELTAS
+    ],
+    dtype=np.float64,
+)
 
 _POP_LUT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 _BIT_MASK = np.array([[(v >> k) & 1 for k in range(8)] for v in range(256)], dtype=np.float32)
@@ -474,6 +485,219 @@ class PubChemFormulaIndex:
         for rem_bucket in (raw_small, raw_med, raw_glyco):
             if len(out) < top_k:
                 _take(rem_bucket, top_k - len(out))
+        return out
+
+    def select_parents_2edit(
+        self,
+        target_formulas: np.ndarray,
+        formula_lls: np.ndarray | None = None,
+        *,
+        q_m2: np.ndarray | None = None,
+        guided_m2_u64: np.ndarray | None = None,
+        guided_w: np.ndarray | None = None,
+        analog_m2_u64: np.ndarray | None = None,
+        analog_w: np.ndarray | None = None,
+        exclude_ik14s: set[str] | None = None,
+        top_k: int = 24,
+        k_per_group: int = 4,
+        max_pairs_per_parent: int = 2,
+        w_bit: float = 12.0,
+        w_guided: float = 10.0,
+        w_analog: float = 12.0,
+        w_formula: float = 0.5,
+        w_bio: float = 0.8,
+        large_group_limit: int = 2_000,
+    ) -> list[dict]:
+        t_vecs = np.asarray(target_formulas, dtype=np.int16).reshape(-1, 16)[:4]
+        n_f = t_vecs.shape[0]
+        if n_f == 0:
+            return []
+        f_lls = (
+            np.zeros(n_f, dtype=np.float32)
+            if formula_lls is None
+            else np.asarray(formula_lls, dtype=np.float32).reshape(-1)[:n_f]
+        )
+        has_lut = q_m2 is not None and len(q_m2) == 2048 and w_bit > 0.0
+        lut = build_byte_lut(q_m2) if has_lut else np.zeros((256, 256), dtype=np.float32)
+
+        if guided_m2_u64 is not None and len(guided_m2_u64) > 0:
+            g_u64 = np.ascontiguousarray(guided_m2_u64, dtype=np.uint64)
+            g_cnt = popcount_u64_rows(g_u64)
+            g_w = (
+                np.linspace(1.0, 0.5, len(g_u64), dtype=np.float32)
+                if guided_w is None
+                else np.asarray(guided_w, dtype=np.float32)
+            )
+        else:
+            g_u64 = np.zeros((0, 32), dtype=np.uint64)
+            g_cnt = np.zeros(0, dtype=np.int32)
+            g_w = np.zeros(0, dtype=np.float32)
+
+        if analog_m2_u64 is not None and len(analog_m2_u64) > 0:
+            a_u64 = np.ascontiguousarray(analog_m2_u64, dtype=np.uint64)
+            a_cnt = popcount_u64_rows(a_u64)
+            a_w = (
+                np.ones(len(a_u64), dtype=np.float32)
+                if analog_w is None
+                else np.asarray(analog_w, dtype=np.float32)
+            )
+        else:
+            a_u64 = np.zeros((0, 32), dtype=np.uint64)
+            a_cnt = np.zeros(0, dtype=np.int32)
+            a_w = np.zeros(0, dtype=np.float32)
+
+        n_p = len(BIO_TWO_STEP_DELTAS)
+        p_vecs = (t_vecs[:, None, :] - BIO_TWO_STEP_VECS[None, :, :]).reshape(n_f * n_p, 16)
+        valid_p = (p_vecs.min(axis=1) >= 0) & (p_vecs.sum(axis=1) > p_vecs[:, 1]) & (p_vecs[:, 0] > 0)
+        v_pos = np.flatnonzero(valid_p)
+        if len(v_pos) == 0:
+            return []
+        gids = self.lookup_groups(p_vecs[v_pos])
+        hit_mask = gids >= 0
+        if not hit_mask.any():
+            return []
+        v_pos = v_pos[hit_mask]
+        gids = gids[hit_mask]
+
+        group_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        raw_small: list[tuple[float, int, int, float, float, float, float]] = []
+        raw_large: list[tuple[float, int, int, float, float, float, float]] = []
+        for pos, gid in zip(v_pos.tolist(), gids.tolist(), strict=True):
+            fi = pos // n_p
+            pi = pos % n_p
+            emass = float(BIO_TWO_STEP_MASSES[pi])
+            if emass >= 60.0:
+                tv_mode = 1
+                tv_alpha = 0.85
+            elif emass <= -60.0:
+                tv_mode = 2
+                tv_alpha = 0.15
+            else:
+                tv_mode = 0
+                tv_alpha = 0.50
+            ck = (gid, tv_mode)
+            cached = group_cache.get(ck)
+            if cached is None:
+                lo = int(self.group_off[gid])
+                hi = int(self.group_off[gid + 1])
+                sz = hi - lo
+                if sz <= 0:
+                    cached = (
+                        np.zeros(0, dtype=np.int64),
+                        np.zeros(0, dtype=np.float32),
+                        np.zeros(0, dtype=np.float32),
+                        np.zeros(0, dtype=np.float32),
+                        np.zeros(0, dtype=np.float32),
+                    )
+                else:
+                    prio = sz > large_group_limit
+                    cached = _score_slice_topk(
+                        self.fp,
+                        self.fp_u8,
+                        self.flags,
+                        lo,
+                        hi,
+                        lut,
+                        has_lut,
+                        g_u64,
+                        g_cnt,
+                        g_w,
+                        a_u64,
+                        a_cnt,
+                        a_w,
+                        w_bit,
+                        w_guided,
+                        w_analog,
+                        w_bio,
+                        tv_alpha,
+                        k_per_group,
+                        prio,
+                    )
+                    if prio and len(cached[0]) == 0:
+                        cached = _score_slice_topk(
+                            self.fp,
+                            self.fp_u8,
+                            self.flags,
+                            lo,
+                            min(hi, lo + large_group_limit),
+                            lut,
+                            has_lut,
+                            g_u64,
+                            g_cnt,
+                            g_w,
+                            a_u64,
+                            a_cnt,
+                            a_w,
+                            w_bit,
+                            w_guided,
+                            w_analog,
+                            w_bio,
+                            tv_alpha,
+                            k_per_group,
+                            False,
+                        )
+                group_cache[ck] = cached
+            r_idx, r_tot, r_bit, r_gui, r_ana = cached
+            f_bonus = float(w_formula * f_lls[fi])
+            bkt = raw_large if abs(emass) >= 60.0 else raw_small
+            for j in range(len(r_idx)):
+                bkt.append(
+                    (
+                        float(r_tot[j]) + f_bonus,
+                        int(r_idx[j]),
+                        pi,
+                        float(r_bit[j]),
+                        float(r_gui[j]),
+                        float(r_ana[j]),
+                        float(f_lls[fi]),
+                    )
+                )
+
+        raw_small.sort(key=lambda x: -x[0])
+        raw_large.sort(key=lambda x: -x[0])
+        excl = exclude_ik14s or set()
+        per_parent: Counter[str] = Counter()
+        seen_pair: set[tuple[str, int]] = set()
+        out: list[dict] = []
+
+        def _take2(cands: list[tuple[float, int, int, float, float, float, float]], quota: int) -> None:
+            taken = 0
+            for tot, row_i, pi, sb, sg, sa, fll in cands:
+                if taken >= quota or len(out) >= top_k:
+                    break
+                ik = self.ik14_at(row_i)
+                if not ik or ik in excl or per_parent[ik] >= max_pairs_per_parent or (ik, pi) in seen_pair:
+                    continue
+                smi = self.smiles_at(row_i)
+                if not smi:
+                    continue
+                seen_pair.add((ik, pi))
+                per_parent[ik] += 1
+                taken += 1
+                n1, n2, _ = BIO_TWO_STEP_DELTAS[pi]
+                out.append(
+                    {
+                        "row": row_i,
+                        "ik14": ik,
+                        "smiles": smi,
+                        "edit1": n1,
+                        "edit2": n2,
+                        "score": tot,
+                        "s_bit": sb,
+                        "s_guided": sg,
+                        "s_analog": sa,
+                        "formula_ll": fll,
+                        "flags": int(self.flags[row_i]),
+                        "np_likeness": float(self.np_likeness[row_i]),
+                    }
+                )
+
+        q_large = max(top_k // 2, 10)
+        _take2(raw_small, top_k - q_large)
+        _take2(raw_large, q_large)
+        for bkt in (raw_small, raw_large):
+            if len(out) < top_k:
+                _take2(bkt, top_k - len(out))
         return out
 
     def select_same_formula_scaffolds(

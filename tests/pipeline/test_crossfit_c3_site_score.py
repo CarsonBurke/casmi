@@ -63,3 +63,17 @@ def test_select_stratified_topk_never_starves_pms3_or_spec_with_all_eight_groups
     grps = {c3_site_score.route_group(routes[i]) for i in sel.tolist()}
     assert grps == {"coco", "cpl", "dcpl", "exch", "iso", "pc1", "pms3", "spec"}
     assert (6 * 30 + 29) in set(sel.tolist())
+
+
+def test_select_stratified_topk_handles_pc2_and_large_overflow() -> None:
+    prefixes = ["coco:a", "couple:a", "dcouple:a", "exchange:a", "pcmove:a", "pc1:a", "pc2:a+b", "pms3:a", "spec:a"]
+    routes = [p for p in prefixes for _ in range(40)]
+    scores = np.zeros(len(routes), dtype=np.float64)
+    pc1_start = 5 * 40
+    for j in range(40):
+        scores[pc1_start + j] = 100.0 - j
+    sel = c3_site_score.select_stratified_topk(scores, routes, max_gen=192, min_per_group=28)
+    assert len(sel) == 192
+    assert c3_site_score.route_group("pc2:a+b") == "pc2"
+    sel_set = set(sel.tolist())
+    assert all((pc1_start + j) in sel_set for j in range(40))

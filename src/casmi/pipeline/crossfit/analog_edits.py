@@ -41,6 +41,8 @@ EXTRA_GROUPS: tuple[gen_edits.Group, ...] = (
     gen_edits.Group("feruloyl", "C(=O)C=Cc1ccc(O)c(OC)c1", frozenset({"O", "N"}), "C10H8O3"),
     gen_edits.Group("sinapoyl", "C(=O)C=Cc1cc(OC)c(O)c(OC)c1", frozenset({"O", "N"}), "C11H10O4"),
     gen_edits.Group("glcnac", "C1OC(CO)C(O)C(O)C1NC(C)=O", frozenset({"O", "N"}), "C8H13NO5"),
+    gen_edits.Group("oleandrose", "C1CC(OC)C(O)C(C)O1", frozenset({"O"}), "C7H12O3"),
+    gen_edits.Group("dideoxyhexose", "C1CCC(O)C(C)O1", frozenset({"O"}), "C6H10O2"),
 )
 
 _EXTRA_GROUP_COUNTS: dict[str, dict[str, int]] = {
@@ -63,6 +65,8 @@ _EXTRA_GROUP_COUNTS: dict[str, dict[str, int]] = {
     "feruloyl": {"C": 10, "H": 8, "O": 3},
     "sinapoyl": {"C": 11, "H": 10, "O": 4},
     "glcnac": {"C": 8, "H": 13, "N": 1, "O": 5},
+    "oleandrose": {"C": 7, "H": 12, "O": 3},
+    "dideoxyhexose": {"C": 6, "H": 10, "O": 2},
 }
 
 _EXTRA_GROUP_MASS: dict[str, float] = {k: _fmass(v) for k, v in _EXTRA_GROUP_COUNTS.items()}
@@ -83,6 +87,10 @@ _SPECIAL_COUNTS: dict[str, dict[str, int]] = {
     "oxo:CO_to_CH2": {"H": 2, "O": -1},
     "hyd:add_H2O": {"H": 2, "O": 1},
     "hyd:rem_H2O": {"H": -2, "O": -1},
+    "ring:md_to_guaiacol": {"H": 2},
+    "ring:guaiacol_to_md": {"H": -2},
+    "ring:md_to_catechol": {"C": -1},
+    "ring:catechol_to_md": {"C": 1},
 }
 
 _SPECIAL_MASSES: tuple[tuple[str, float, str], ...] = (
@@ -291,6 +299,51 @@ def _apply_oxo_hyd(mol: Chem.Mol, name: str) -> set[str]:
     return out
 
 
+_MD_PAT = Chem.MolFromSmarts("[c;R]1:[c;R]-[O;R]-[CH2;R]-[O;R]-1")
+_GUAIACOL_PAT = Chem.MolFromSmarts("[c]([OH])[c]([O][CH3])")
+_CATECHOL_PAT = Chem.MolFromSmarts("[c]([OH])[c]([OH])")
+
+
+def _apply_ring_md(mol: Chem.Mol, name: str) -> set[str]:
+    out: set[str] = set()
+    if name == "ring:md_to_guaiacol":
+        for match in mol.GetSubstructMatches(_MD_PAT):
+            _c1, _c2, o1, ch2, o2 = match
+            for break_o in (o1, o2):
+                rw = Chem.RWMol(mol)
+                rw.RemoveBond(break_o, ch2)
+                s = _sanitized(rw)
+                if s:
+                    out.add(s)
+    elif name == "ring:md_to_catechol":
+        for match in mol.GetSubstructMatches(_MD_PAT):
+            _c1, _c2, _o1, ch2, _o2 = match
+            rw = Chem.RWMol(mol)
+            rw.RemoveAtom(ch2)
+            s = _sanitized(rw)
+            if s:
+                out.add(s)
+    elif name == "ring:guaiacol_to_md":
+        for match in mol.GetSubstructMatches(_GUAIACOL_PAT):
+            _c1, oh, _c2, _ome, ch3 = match
+            rw = Chem.RWMol(mol)
+            rw.AddBond(oh, ch3, Chem.BondType.SINGLE)
+            s = _sanitized(rw)
+            if s:
+                out.add(s)
+    elif name == "ring:catechol_to_md":
+        for match in mol.GetSubstructMatches(_CATECHOL_PAT):
+            _c1, o1, _c2, o2 = match
+            rw = Chem.RWMol(mol)
+            ch2 = rw.AddAtom(Chem.Atom(6))
+            rw.AddBond(o1, ch2, Chem.BondType.SINGLE)
+            rw.AddBond(o2, ch2, Chem.BondType.SINGLE)
+            s = _sanitized(rw)
+            if s:
+                out.add(s)
+    return out
+
+
 def _apply_move_ring_n(mol: Chem.Mol) -> set[str]:
     out: set[str] = set()
     ri = mol.GetRingInfo()
@@ -403,6 +456,8 @@ def apply_extended_edit(smiles: str, edit: ExtendedEdit) -> set[str]:
         out = _apply_swap(mol, edit.name)
     elif edit.kind in ("oxo", "hyd"):
         out = _apply_oxo_hyd(mol, edit.name)
+    elif edit.kind == "ring":
+        out = _apply_ring_md(mol, edit.name)
     elif edit.name == "move:ring_N":
         out = _apply_move_ring_n(mol)
     elif edit.kind == "move":
@@ -416,6 +471,112 @@ def apply_extended_edit(smiles: str, edit: ExtendedEdit) -> set[str]:
     else:
         out = set()
     out.discard(orig)
+    return out
+
+
+BIO_TWO_STEP_SPECS: tuple[tuple[str, str], ...] = (
+    ("attach:methyl", "attach:methyl"),
+    ("detach:methyl", "detach:methyl"),
+    ("attach:hydroxyl", "attach:hydroxyl"),
+    ("detach:hydroxyl", "detach:hydroxyl"),
+    ("attach:hydroxyl", "attach:methyl"),
+    ("detach:hydroxyl", "detach:methyl"),
+    ("attach:hydroxyl", "detach:methyl"),
+    ("detach:hydroxyl", "attach:methyl"),
+    ("attach:hydroxyl", "attach:methoxy"),
+    ("detach:hydroxyl", "detach:methoxy"),
+    ("attach:methyl", "attach:methoxy"),
+    ("detach:methyl", "detach:methoxy"),
+    ("redox:oxidise_CC", "redox:oxidise_CC"),
+    ("redox:reduce_CC", "redox:reduce_CC"),
+    ("attach:hydroxyl", "redox:oxidise_CC"),
+    ("attach:hydroxyl", "redox:reduce_CC"),
+    ("detach:hydroxyl", "redox:oxidise_CC"),
+    ("detach:hydroxyl", "redox:reduce_CC"),
+    ("attach:methyl", "redox:oxidise_CC"),
+    ("attach:methyl", "redox:reduce_CC"),
+    ("detach:methyl", "redox:oxidise_CC"),
+    ("detach:methyl", "redox:reduce_CC"),
+    ("attach:methoxy", "redox:oxidise_CC"),
+    ("attach:methoxy", "redox:reduce_CC"),
+    ("ring:md_to_guaiacol", "detach:methyl"),
+    ("ring:md_to_guaiacol", "attach:methyl"),
+    ("ring:md_to_guaiacol", "attach:hydroxyl"),
+    ("ring:md_to_catechol", "attach:methyl"),
+    ("ring:guaiacol_to_md", "attach:methyl"),
+    ("ring:guaiacol_to_md", "detach:methyl"),
+    ("attach:pentose", "attach:pentose"),
+    ("attach:hexose", "attach:hexose"),
+    ("attach:hexose", "attach:pentose"),
+    ("attach:hexose", "attach:deoxyhexose"),
+    ("attach:pentose", "attach:methyl"),
+    ("attach:pentose", "attach:hydroxyl"),
+    ("attach:pentose", "attach:methoxy"),
+    ("attach:hexose", "attach:methyl"),
+    ("attach:hexose", "attach:hydroxyl"),
+    ("attach:hexose", "attach:methoxy"),
+    ("attach:hexose", "attach:acetyl"),
+    ("attach:tiglyl", "attach:hydroxyl"),
+    ("attach:tiglyl", "detach:hydroxyl"),
+    ("attach:tiglyl", "attach:methyl"),
+    ("attach:tiglyl", "redox:oxidise_CC"),
+    ("attach:prenyl", "attach:hydroxyl"),
+    ("attach:prenyl", "attach:methyl"),
+    ("attach:acetyl", "attach:hydroxyl"),
+    ("attach:acetyl", "attach:methyl"),
+    ("attach:oleandrose", "attach:methyl"),
+    ("attach:oleandrose", "attach:hydroxyl"),
+    ("attach:phosphoethanolamine", "redox:oxidise_CC"),
+    ("attach:phosphoethanolamine", "redox:reduce_CC"),
+    ("attach:phosphoethanolamine", "attach:hydroxyl"),
+    ("oxo:CH2_to_CO", "attach:hydroxyl"),
+    ("oxo:CH2_to_CO", "attach:methyl"),
+    ("hyd:add_H2O", "attach:methyl"),
+    ("hyd:rem_H2O", "attach:methyl"),
+)
+
+
+def bio_two_step_delta_counts() -> list[tuple[str, str, dict[str, int]]]:
+    out: list[tuple[str, str, dict[str, int]]] = []
+    for n1, n2 in BIO_TWO_STEP_SPECS:
+        c1 = edit_delta_counts(_EDIT_BY_NAME[n1])
+        c2 = edit_delta_counts(_EDIT_BY_NAME[n2])
+        comb: dict[str, int] = dict(c1)
+        for el, v in c2.items():
+            nv = comb.get(el, 0) + v
+            if nv == 0:
+                comb.pop(el, None)
+            else:
+                comb[el] = nv
+        if comb:
+            out.append((n1, n2, comb))
+    return out
+
+
+def apply_named_2edit(
+    smiles: str,
+    name1: str,
+    name2: str,
+    *,
+    max_mid: int = 12,
+    max_out: int = 32,
+    max_smi_len: int = 220,
+) -> list[str]:
+    if len(smiles) > max_smi_len:
+        return []
+    e1 = _EDIT_BY_NAME.get(name1)
+    e2 = _EDIT_BY_NAME.get(name2)
+    if e1 is None or e2 is None:
+        return []
+    out: list[str] = []
+    seen: set[str] = {smiles}
+    for ms in sorted(apply_extended_edit(smiles, e1))[:max_mid]:
+        for gs in sorted(apply_extended_edit(ms, e2)):
+            if gs not in seen:
+                seen.add(gs)
+                out.append(gs)
+                if len(out) >= max_out:
+                    return out
     return out
 
 

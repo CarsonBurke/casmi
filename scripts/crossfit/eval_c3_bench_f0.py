@@ -13,8 +13,9 @@ import numpy as np
 import polars as pl
 import torch
 import torch.nn.functional as F
-from rdkit import Chem
-from rdkit.Chem import rdMolDescriptors
+from rdkit import Chem, DataStructs
+from rdkit.Chem import rdFingerprintGenerator, rdMolDescriptors
+from rdkit.Chem.Scaffolds import MurckoScaffold
 
 from casmi.core.chem import formula_vector, parse_formula, tautomer_enumerator
 from casmi.models.inverse.bag.serve import ServeEngine, _pack_test_spectra, load_bag_checkpoint
@@ -44,7 +45,60 @@ ISO_LUT_F0 = ROOT / "runs/isophys/f0_p2/panel_s2_v3_raw_top_f0_lut.parquet"
 C3_BENCH = panel.RUNS / "c3_bench_f0"
 PC_DIR = panel.RUNS / "pubchem_c3_parents"
 _FAST_TAUT = tautomer_enumerator(max_tautomers=16)
+_M2_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
 _EDIT_BY_NAME = {e.name: e for e in analog_edits.ALL_EDITS}
+_SUBSET_BY_REGIME = {
+    "c3a_absent_np_f0": "c3a_tan85",
+    "c3a_absent_np_f0_fd": "c3a_fold_disjoint",
+    "c3b_timstof_f0_tan85": "c3b_tan85",
+    "c3b_timstof_f0_tan65": "c3b_tan65",
+}
+_TAN_CAP_BY_REGIME = {
+    "c3a_absent_np_f0": 0.85,
+    "c3a_absent_np_f0_fd": 0.65,
+    "c3b_timstof_f0_tan85": 0.85,
+    "c3b_timstof_f0_tan65": 0.65,
+}
+
+
+def _generic_skel(mol: Chem.Mol | None) -> str:
+    if mol is None:
+        return ""
+    try:
+        sc = MurckoScaffold.GetScaffoldForMol(mol)
+        if sc is None or sc.GetNumHeavyAtoms() < 6:
+            return ""
+        gs = MurckoScaffold.MakeScaffoldGeneric(sc)
+        return Chem.MolToSmiles(gs, isomericSmiles=False) if gs is not None else ""
+    except (ValueError, RuntimeError):
+        return ""
+
+
+def _seed_fp_and_skel(smi: str, cache: dict[str, tuple[object | None, str]]) -> tuple[object | None, str]:
+    hit = cache.get(smi)
+    if hit is not None:
+        return hit
+    m = Chem.MolFromSmiles(smi) if smi else None
+    val = (_M2_GEN.GetFingerprint(m), _generic_skel(m)) if m is not None else (None, "")
+    cache[smi] = val
+    return val
+
+
+def _seed_violates_cap(
+    smi: str,
+    truth_fp: object | None,
+    truth_skel: str,
+    tan_cap: float | None,
+    cache: dict[str, tuple[object | None, str]],
+) -> bool:
+    if tan_cap is None or truth_fp is None or not smi:
+        return False
+    sfp, sskel = _seed_fp_and_skel(smi, cache)
+    if sfp is None:
+        return False
+    if DataStructs.TanimotoSimilarity(truth_fp, sfp) >= tan_cap:
+        return True
+    return bool(truth_skel and sskel and sskel == truth_skel)
 _W_VOCAB: dict[str, list[tuple[str, int, int]]] | None = None
 _W_BANK: dict[tuple[str, str], list[tuple[str, int, int]]] | None = None
 
@@ -96,16 +150,25 @@ def _canon_ik14(smi: str) -> str:
 
 
 def _expand_bench_worker(args: tuple) -> tuple[str, list[tuple[str, str, str, str, str, str, float, float]]]:
-    mid, qm, pc_parents, pc_scafs, pc_cores, pms3_cores, coco_seeds, scaf_seeds, top_forms, spec_seeds = args
+    mid, qm, pc_parents, pc_parents2, pc_scafs, pc_cores, pms3_cores, coco_seeds, scaf_seeds, top_forms, spec_seeds = args
     vocab = _W_VOCAB or {}
     bank = _W_BANK or {}
     by_smi: dict[str, tuple[str, str, str, str, float, float]] = {}
+    spec_rk_by_smi = {s[1]: s[0] for s in spec_seeds if s[0] and s[1]}
 
     if bank and pms3_cores:
-        for gs, csmi, tag, psim in c3_pseudo_ms3.couple_targeted_cores(pms3_cores, bank, max_out=96, max_per_core=8, max_partners=3):
+        pms3_tuples = [(smi_c, pr, pf, sim_c) for _rk, smi_c, pr, pf, sim_c in pms3_cores]
+        rk_dm_by_core: dict[str, tuple[str, float]] = {}
+        for rk_c, smi_c, pr, pf, _sim_c in pms3_cores:
+            if smi_c not in rk_dm_by_core and rk_c:
+                rk_dm_by_core[smi_c] = (rk_c, c3_pseudo_ms3.partner_nl_mass(pr, pf))
+        for gs, csmi, tag, psim in c3_pseudo_ms3.couple_targeted_cores(
+            pms3_tuples, bank, max_out=160, max_per_core=20, max_partners=3
+        ):
             prev = by_smi.get(gs)
             if prev is None or psim > prev[5]:
-                by_smi[gs] = (tag, csmi, "pms3", "", float("nan"), float(psim))
+                rk_c, dm_c = rk_dm_by_core.get(csmi, ("", float("nan")))
+                by_smi[gs] = (tag, csmi, "pms3", rk_c, float(dm_c), float(psim))
 
     if bank and pc_cores:
         for gs, csmi, tag, _psim in c3_pseudo_ms3.couple_targeted_cores(pc_cores, bank, max_out=96, max_per_core=8, max_partners=3):
@@ -116,9 +179,22 @@ def _expand_bench_worker(args: tuple) -> tuple[str, list[tuple[str, str, str, st
         e = _EDIT_BY_NAME.get(ename)
         if e is None or not psmi:
             continue
+        rk_p = spec_rk_by_smi.get(psmi, "")
+        dm_p = float(e.mass) if rk_p else float("nan")
         for gs in sorted(analog_edits.apply_extended_edit(psmi, e))[:20]:
             if gs not in by_smi:
-                by_smi[gs] = (f"pc1:{ename}", psmi, e.kind, "", float("nan"), 0.0)
+                by_smi[gs] = (f"pc1:{ename}", psmi, e.kind, rk_p, dm_p, 0.0)
+
+    n_pc2 = 0
+    for psmi, e1, e2 in pc_parents2:
+        if n_pc2 >= 128 or not psmi:
+            break
+        for gs in analog_edits.apply_named_2edit(psmi, e1, e2, max_mid=10, max_out=16):
+            if gs not in by_smi:
+                by_smi[gs] = (f"pc2:{e1}+{e2}", psmi, "2edit", "", float("nan"), 0.0)
+                n_pc2 += 1
+                if n_pc2 >= 128:
+                    break
 
     n_coco = 0
     for csmi, ename in coco_seeds:
@@ -232,10 +308,12 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, default=panel.RUNS / "c3_bench_f0_eval")
     ap.add_argument("--bag-ckpt", type=Path, default=BAG_V41_CKPT)
     ap.add_argument("--iso-ckpt", type=Path, default=ISO_CKPT)
-    ap.add_argument("--max-gen", type=int, default=96)
-    ap.add_argument("--min-per-group", type=int, default=14)
+    ap.add_argument("--max-gen", type=int, default=192)
+    ap.add_argument("--min-per-group", type=int, default=28)
     ap.add_argument("--coco-top-k", type=int, default=48)
     ap.add_argument("--workers", type=int, default=12)
+    ap.add_argument("--emit-issued", type=str, default="")
+    ap.add_argument("--emit-ranker", type=str, default="adapt_pms24_site15")
     args = ap.parse_args()
 
     t0 = time.time()
@@ -366,8 +444,15 @@ def main() -> None:
 
     vocab = c3_guided.load_or_build_rgroup_vocab(held_fold=0, workers=args.workers)
     bank = c3_guided.load_or_build_partner_bank(held_fold=0, workers=args.workers)
-    pms3_specs = c3_pseudo_ms3.clean_partner_specs(bank) + c3_pseudo_ms3.composite_partner_specs(bank)
-    pms3_det_all = {m: c3_pseudo_ms3.detect_neutral_losses(q_scans.get(m, []), pms3_specs, top_k=8) for m in all_mids}
+    pms3_specs = (
+        c3_pseudo_ms3.clean_partner_specs(bank)
+        + c3_pseudo_ms3.composite_partner_specs(bank)
+        + c3_pseudo_ms3.edit_conjugate_specs()
+    )
+    pms3_det_all = {
+        m: c3_pseudo_ms3.detect_neutral_losses(q_scans.get(m, []), pms3_specs, min_inten=0.015, top_k=12)
+        for m in all_mids
+    }
 
     regimes = [
         ("c3a_absent_np_f0", "c3a_absent_np_f0", c3a_df["molecule_id"].to_list(), nb_noabs, c3a_excl),
@@ -378,56 +463,92 @@ def main() -> None:
         ("c3_other_f0mask", "c3_other_f0mask", c3o_mids, nb_f0mask, {m: {truth_key[m]} for m in c3o_mids}),
     ]
 
+    seed_cache: dict[str, tuple[object | None, str]] = {}
+    truth_fp_skel: dict[str, tuple[object | None, str]] = {
+        m: _seed_fp_and_skel(truth_smi.get(m, ""), seed_cache) for m in all_mids
+    }
     expanded_by_reg: dict[str, dict[str, list[tuple[str, str, str, str, str, str, float, float]]]] = {}
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx, initializer=_init_w, initargs=(vocab, bank)) as ex:
         for rname, pc_tag, mids, nbm, exm in regimes:
+            tan_cap = _TAN_CAP_BY_REGIME.get(rname)
             pms3_cores_reg = c3_pseudo_ms3.search_pseudo_ms3_cores(
                 {m: q_scans.get(m, []) for m in mids},
                 {m: pms3_det_all.get(m, []) for m in mids},
                 exm,
             )
             p_path = PC_DIR / f"pubchem_parents_{pc_tag}.parquet"
-            if not p_path.is_file():
-                p_path = PC_DIR / "pubchem_parents_c3a_absent_np_f0.parquet"
+            p2_path = PC_DIR / f"pubchem_parents2_{pc_tag}.parquet"
             s_path = PC_DIR / f"pubchem_scaffolds_{pc_tag}.parquet"
-            if not s_path.is_file():
-                s_path = PC_DIR / "pubchem_scaffolds_c3a_absent_np_f0.parquet"
             f_path = PC_DIR / f"pubchem_formulas_{pc_tag}.parquet"
-            if not f_path.is_file():
-                f_path = PC_DIR / "pubchem_formulas_c3a_absent_np_f0.parquet"
             c_path = PC_DIR / f"pubchem_cores_{pc_tag}.parquet"
+            for req_p in (p_path, s_path, f_path):
+                if not req_p.is_file():
+                    raise FileNotFoundError(f"missing required PubChem parquet for {rname}: {req_p}")
             p_df = pl.read_parquet(p_path)
             s_df = pl.read_parquet(s_path)
             f_df = pl.read_parquet(f_path)
             p_m: dict[str, list[tuple[str, str]]] = {}
+            p2_m: dict[str, list[tuple[str, str, str]]] = {}
             s_m: dict[str, list[str]] = {}
             c_m: dict[str, list[tuple[str, str, str, float]]] = {}
             f_m: dict[str, list[str]] = {}
+            n_cap_drop = 0
             for r in p_df.iter_rows(named=True):
                 mid_r = str(r["molecule_id"])
-                if str(r["ik14"]) not in exm.get(mid_r, set()):
-                    p_m.setdefault(mid_r, []).append((str(r["smiles"]), str(r["edit_name"])))
+                smi_r = str(r["smiles"])
+                if str(r["ik14"]) in exm.get(mid_r, set()):
+                    continue
+                tfp_r, tsk_r = truth_fp_skel.get(mid_r, (None, ""))
+                if _seed_violates_cap(smi_r, tfp_r, tsk_r, tan_cap, seed_cache):
+                    n_cap_drop += 1
+                    continue
+                p_m.setdefault(mid_r, []).append((smi_r, str(r["edit_name"])))
+            if p2_path.is_file():
+                for r in pl.read_parquet(p2_path).iter_rows(named=True):
+                    mid_r = str(r["molecule_id"])
+                    smi_r = str(r["smiles"])
+                    if str(r["ik14"]) in exm.get(mid_r, set()):
+                        continue
+                    tfp_r, tsk_r = truth_fp_skel.get(mid_r, (None, ""))
+                    if _seed_violates_cap(smi_r, tfp_r, tsk_r, tan_cap, seed_cache):
+                        n_cap_drop += 1
+                        continue
+                    p2_m.setdefault(mid_r, []).append((smi_r, str(r["edit1"]), str(r["edit2"])))
             for r in s_df.iter_rows(named=True):
                 mid_r = str(r["molecule_id"])
-                if str(r["ik14"]) not in exm.get(mid_r, set()):
-                    s_m.setdefault(mid_r, []).append(str(r["smiles"]))
+                smi_r = str(r["smiles"])
+                if str(r["ik14"]) in exm.get(mid_r, set()):
+                    continue
+                tfp_r, tsk_r = truth_fp_skel.get(mid_r, (None, ""))
+                if _seed_violates_cap(smi_r, tfp_r, tsk_r, tan_cap, seed_cache):
+                    n_cap_drop += 1
+                    continue
+                s_m.setdefault(mid_r, []).append(smi_r)
             if c_path.is_file():
                 for r in pl.read_parquet(c_path).iter_rows(named=True):
                     mid_r = str(r["molecule_id"])
-                    if str(r["ik14"]) not in exm.get(mid_r, set()):
-                        c_m.setdefault(mid_r, []).append(
-                            (str(r["smiles"]), str(r["partner_role"]), str(r["partner_formula"]), 0.0)
-                        )
+                    smi_r = str(r["smiles"])
+                    if str(r["ik14"]) in exm.get(mid_r, set()):
+                        continue
+                    tfp_r, tsk_r = truth_fp_skel.get(mid_r, (None, ""))
+                    if _seed_violates_cap(smi_r, tfp_r, tsk_r, tan_cap, seed_cache):
+                        n_cap_drop += 1
+                        continue
+                    c_m.setdefault(mid_r, []).append((smi_r, str(r["partner_role"]), str(r["partner_formula"]), 0.0))
             for r in f_df.iter_rows(named=True):
                 f_m.setdefault(str(r["molecule_id"]), []).append(str(r["formula"]))
             tasks = []
             for m in mids:
                 excl = exm.get(m, set())
+                tfp_m, tsk_m = truth_fp_skel.get(m, (None, ""))
                 specs = [
                     (str(r["ref_key"]), smi_by_key[str(r["ref_key"])], float(r["ref_nm"]), float(r["sim_joint"]))
                     for r in nbm.get(m, [])
-                    if float(r["sim_joint"]) >= 0.12 and str(r["ref_key"]) not in excl and str(r["ref_key"]) in smi_by_key
+                    if float(r["sim_joint"]) >= 0.12
+                    and str(r["ref_key"]) not in excl
+                    and str(r["ref_key"]) in smi_by_key
+                    and not _seed_violates_cap(smi_by_key[str(r["ref_key"])], tfp_m, tsk_m, tan_cap, seed_cache)
                 ]
                 qm = float(qm_map[m]) if qm_map.get(m) is not None else float("nan")
                 qi = mid_to_qi.get(m)
@@ -453,7 +574,11 @@ def main() -> None:
                         top_k=args.coco_top_k,
                         device=device,
                     )
-                    coco_seeds = [(s, e.name) for s, _k, e, _, _, _ in c_raw]
+                    coco_seeds = [
+                        (s, e.name)
+                        for s, _k, e, _, _, _ in c_raw
+                        if not _seed_violates_cap(s, tfp_m, tsk_m, tan_cap, seed_cache)
+                    ]
                     s_raw = coco_idx.select_scaffold_parents(
                         qm,
                         bit_q_all[qi],
@@ -465,11 +590,36 @@ def main() -> None:
                         top_k=16,
                         device=device,
                     )
-                    scaf_seeds = [(s, m_s) for s, _k, m_s, _ in s_raw]
-                pms3_m = [(smi_c, pr, pf, sim_c) for _rk, smi_c, pr, pf, sim_c in pms3_cores_reg.get(m, [])]
-                tasks.append((m, qm, p_m.get(m, []), s_m.get(m, []), c_m.get(m, []), pms3_m, coco_seeds, scaf_seeds, f_m.get(m, []), specs))
+                    scaf_seeds = [
+                        (s, m_s)
+                        for s, _k, m_s, _ in s_raw
+                        if not _seed_violates_cap(s, tfp_m, tsk_m, tan_cap, seed_cache)
+                    ]
+                pms3_m = [
+                    x
+                    for x in pms3_cores_reg.get(m, [])
+                    if not _seed_violates_cap(x[1], tfp_m, tsk_m, tan_cap, seed_cache)
+                ]
+                tasks.append(
+                    (
+                        m,
+                        qm,
+                        p_m.get(m, []),
+                        p2_m.get(m, []),
+                        s_m.get(m, []),
+                        c_m.get(m, []),
+                        pms3_m,
+                        coco_seeds,
+                        scaf_seeds,
+                        f_m.get(m, []),
+                        specs,
+                    )
+                )
             expanded_by_reg[rname] = dict(ex.map(_expand_bench_worker, tasks))
-            print(f"[c3-bench] expanded {rname} ({len(mids)} bags) at {time.time() - t0:.1f}s", flush=True)
+            print(
+                f"[c3-bench] expanded {rname} ({len(mids)} bags, tan_cap={tan_cap}, filtered={n_cap_drop}) at {time.time() - t0:.1f}s",
+                flush=True,
+            )
 
     coco_idx.release_gpu()
     spec_parent_keys = {
@@ -546,6 +696,7 @@ def main() -> None:
         kept_pms: list[np.ndarray] = []
         kept_pr: list[np.ndarray] = []
         kept_site: list[np.ndarray] = []
+        kept_qnp: list[float] = []
         kept_r: list[list[str]] = []
         kept_nd: list[list[bool]] = []
         truth_mols = {m: Chem.MolFromSmiles(truth_smi[m]) if truth_smi.get(m) else None for m in mids}
@@ -557,8 +708,8 @@ def main() -> None:
             lst = exp_m[m]
             an_arr = an_by_m[m]
             pm_arr = np.array([x[7] for x in lst], dtype=np.float64)
-            pre = s1_arr.astype(np.float64) + 20.0 * an_arr.astype(np.float64) + 8.0 * pm_arr
-            pms_rank = 30.0 * pm_arr + 0.25 * s1_arr.astype(np.float64)
+            pre = s1_arr.astype(np.float64) + 20.0 * an_arr.astype(np.float64) + 12.0 * pm_arr
+            pms_rank = 30.0 * pm_arr + 0.35 * s1_arr.astype(np.float64)
             ord_g = c3_site_score.select_stratified_topk(
                 pre,
                 [x[2] for x in lst],
@@ -591,6 +742,7 @@ def main() -> None:
             kept_pms.append(np.asarray(pm_l, dtype=np.float32))
             excl_m = exm.get(m, set())
             q_np_est = c3_prior.estimate_query_np([s for k_c, s in raw_top_smis.get(m, []) if k_c not in excl_m])
+            kept_qnp.append(float(q_np_est))
             pr_arr, _, _ = c3_prior.score_chemical_prior(ss, query_np_est=q_np_est)
             kept_pr.append(pr_arr)
             kept_site.append(c3_site_score.score_bag_shift_sites(q_scans.get(m, []), ss, ps_l, pk_l, pdm_l, ref_spectra))
@@ -630,34 +782,69 @@ def main() -> None:
             if hit_rt:
                 raw_routes[hit_rt] += 1
         r_kept = sum(truth_key[m] in ks for m, ks in zip(valid_mids, kept_k, strict=True))
-        for mname, ws1, wx, w_iso, w_an, w_pms, w_pr, w_site in (
-            ("bag_only", 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-            ("bag_bal_an24_pms14", 1.0, 0.3, 2.0, 24.0, 14.0, 0.0, 0.0),
-            ("phys_lead", 0.25, 0.05, 4.0, 12.0, 14.0, 0.0, 0.0),
-            ("phys_lead_pr10", 0.25, 0.05, 4.0, 12.0, 14.0, 1.0, 0.0),
-            ("phys_lead_pr20", 0.25, 0.05, 4.0, 12.0, 14.0, 2.0, 0.0),
-            ("phys_mid_pr15", 0.40, 0.10, 4.0, 16.0, 14.0, 1.5, 0.0),
-            ("phys_mid_pr15_site15", 0.40, 0.10, 4.0, 16.0, 14.0, 1.5, 1.5),
-            ("iso_pure", 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0),
+        for mname, mode, ws1, wx, w_iso, w_an, w_pms, w_pr, w_site in (
+            ("bag_only", "fixed", 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            ("bag_bal_an24_pms14", "fixed", 1.0, 0.3, 2.0, 24.0, 14.0, 0.0, 0.0),
+            ("phys_lead", "fixed", 0.25, 0.05, 4.0, 12.0, 14.0, 0.0, 0.0),
+            ("phys_lead_pr20", "fixed", 0.25, 0.05, 4.0, 12.0, 14.0, 2.0, 0.0),
+            ("phys_mid_pr15", "fixed", 0.40, 0.10, 4.0, 16.0, 14.0, 1.5, 0.0),
+            ("phys_mid_pr15_site15", "fixed", 0.40, 0.10, 4.0, 16.0, 14.0, 1.5, 1.5),
+            ("phys_pms24_pr20", "fixed", 0.15, 0.0, 4.0, 20.0, 24.0, 2.0, 0.0),
+            ("adapt_phys_pr", "adapt", 0.0, 0.0, 0.0, 0.0, 14.0, 2.0, 0.0),
+            ("adapt_phys_pr_site15", "adapt", 0.0, 0.0, 0.0, 0.0, 14.0, 2.0, 1.5),
+            ("adapt_pms24_site15", "adapt24", 0.0, 0.0, 0.0, 0.0, 24.0, 2.0, 1.5),
+            ("iso_pure", "fixed", 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0),
         ):
             rrs = []
             rrs_nd = []
             t1 = t5 = t1_nd = 0
             hit_routes: Counter[str] = Counter()
-            for m, ks, aa, pmv, prv, st, rts, nds, s1v, xv, ir in zip(
-                valid_mids, kept_k, kept_a, kept_pms, kept_pr, kept_site, kept_r, kept_nd, bag_s1, bag_x, iso_res, strict=True
+            emit_rows: list[dict] = []
+            for m, ks, aa, pmv, prv, st, qnp, rts, nds, s1v, xv, ir in zip(
+                valid_mids,
+                kept_k,
+                kept_a,
+                kept_pms,
+                kept_pr,
+                kept_site,
+                kept_qnp,
+                kept_r,
+                kept_nd,
+                bag_s1,
+                bag_x,
+                iso_res,
+                strict=True,
             ):
+                if mode == "adapt":
+                    alpha = float(np.clip((qnp + 0.5) / 2.0, 0.0, 1.0))
+                    c_s1 = 1.0 - 0.70 * alpha
+                    c_x = 0.30 - 0.25 * alpha
+                    c_iso = 2.0 + 2.0 * alpha
+                    c_an = 24.0 - 10.0 * alpha
+                    c_pr = w_pr * alpha
+                elif mode == "adapt24":
+                    alpha = float(np.clip((qnp + 0.5) / 2.0, 0.0, 1.0))
+                    c_s1 = 1.0 - 0.85 * alpha
+                    c_x = 0.30 * (1.0 - alpha)
+                    c_iso = 2.0 + 2.0 * alpha
+                    c_an = 24.0 - 4.0 * alpha
+                    c_pr = w_pr * alpha
+                else:
+                    c_s1, c_x, c_iso, c_an, c_pr = ws1, wx, w_iso, w_an, w_pr
                 sc = (
-                    ws1 * s1v.astype(np.float64)
-                    + wx * xv.astype(np.float64)
-                    + w_iso * ir["score"].astype(np.float64)
-                    + w_an * aa.astype(np.float64)
+                    c_s1 * s1v.astype(np.float64)
+                    + c_x * xv.astype(np.float64)
+                    + c_iso * ir["score"].astype(np.float64)
+                    + c_an * aa.astype(np.float64)
                     + w_pms * pmv.astype(np.float64)
-                    + w_pr * prv.astype(np.float64)
+                    + c_pr * prv.astype(np.float64)
                     + w_site * st.astype(np.float64)
                 )
                 ord_v = np.argsort(-sc)[:25]
                 ranked = [ks[j] for j in ord_v.tolist()]
+                if args.emit_issued and mname == args.emit_ranker and rname in _SUBSET_BY_REGIME:
+                    for rk_i, k_i in enumerate(ranked, 1):
+                        emit_rows.append({"molecule_id": m, "rank": rk_i, "key": k_i})
                 pos = next((j for j, k in enumerate(ranked) if k == truth_key[m]), -1)
                 rr = 1.0 / (pos + 1) if pos >= 0 else 0.0
                 rrs.append(rr)
@@ -680,6 +867,11 @@ def main() -> None:
                 "top5": f"{t5}/{len(mids)} ({t5 / n:.4f})",
                 "top1_routes": dict(hit_routes.most_common()),
             }
+            if args.emit_issued and mname == args.emit_ranker and rname in _SUBSET_BY_REGIME and emit_rows:
+                iss_dir = C3_BENCH / "issued"
+                iss_dir.mkdir(parents=True, exist_ok=True)
+                sub_name = _SUBSET_BY_REGIME[rname]
+                pl.DataFrame(emit_rows).write_parquet(iss_dir / f"{args.emit_issued}__{sub_name}.parquet")
         summary[rname] = {
             "n": len(mids),
             "elapsed_s": round(time.time() - tr, 1),

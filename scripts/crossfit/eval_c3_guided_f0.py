@@ -110,6 +110,7 @@ def _expand_query_worker(args: tuple) -> tuple[str, list[tuple[str, str, str, st
         mid,
         q_nm,
         pc_seeds,
+        pc_seeds2,
         pc_scafs,
         pc_cores,
         pms3_cores,
@@ -126,7 +127,9 @@ def _expand_query_worker(args: tuple) -> tuple[str, list[tuple[str, str, str, st
     by_smi: dict[str, tuple[str, str, str, str, float]] = {}
 
     if use_exchange and bank and pms3_cores:
-        for gs, csmi, tag, psim in c3_pseudo_ms3.couple_targeted_cores(pms3_cores, bank, max_out=96, max_per_core=8, max_partners=3):
+        for gs, csmi, tag, psim in c3_pseudo_ms3.couple_targeted_cores(
+            pms3_cores, bank, max_out=160, max_per_core=20, max_partners=3
+        ):
             prev = by_smi.get(gs)
             if prev is None or psim > prev[4]:
                 by_smi[gs] = ("pms3", csmi, tag, "pms3", float(psim))
@@ -146,6 +149,17 @@ def _expand_query_worker(args: tuple) -> tuple[str, list[tuple[str, str, str, st
                 by_smi[gs] = (p_ik, smi, f"pc1:{edit.name}", edit.kind, 0.0)
                 n_pc += 1
                 if n_pc >= 240:
+                    break
+
+    n_pc2 = 0
+    for smi, p_ik, e1, e2 in pc_seeds2:
+        if n_pc2 >= 128 or not smi:
+            break
+        for gs in analog_edits.apply_named_2edit(smi, e1, e2, max_mid=10, max_out=16):
+            if gs not in by_smi:
+                by_smi[gs] = (p_ik, smi, f"pc2:{e1}+{e2}", "2edit", 0.0)
+                n_pc2 += 1
+                if n_pc2 >= 128:
                     break
 
     n_coco = 0
@@ -325,12 +339,13 @@ def main() -> None:
     ap.add_argument("--bag-ckpt", type=Path, default=BAG_CKPT)
     ap.add_argument("--iso-ckpt", type=Path, default=ROOT / "runs/isophys/v3_f0_p2/last.pt" if (ROOT / "runs/isophys/v3_f0_p2/last.pt").is_file() else ISO_CKPT)
     ap.add_argument("--pubchem-parents", type=Path, default=None)
+    ap.add_argument("--pubchem-parents2", type=Path, default=None)
     ap.add_argument("--pubchem-scaffolds", type=Path, default=None)
     ap.add_argument("--pubchem-cores", type=Path, default=None)
     ap.add_argument("--pubchem-formulas", type=Path, default=None)
     ap.add_argument("--coco-top-k", type=int, default=48)
-    ap.add_argument("--max-gen-per-bag", type=int, default=96)
-    ap.add_argument("--min-per-group", type=int, default=14)
+    ap.add_argument("--max-gen-per-bag", type=int, default=192)
+    ap.add_argument("--min-per-group", type=int, default=28)
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--iso-workers", type=int, default=8)
     ap.add_argument("--no-exchange", action="store_true")
@@ -448,6 +463,16 @@ def main() -> None:
                 )
         print(f"[c3-guided] loaded PubChem parents for {len(pubchem_by_mid)} bags from {args.pubchem_parents}", flush=True)
 
+    pubchem2_by_mid: dict[str, list[tuple[str, str, str, str]]] = {}
+    if args.pubchem_parents2 is not None and args.pubchem_parents2.is_file():
+        pc2_df = pl.read_parquet(args.pubchem_parents2)
+        for r in pc2_df.iter_rows(named=True):
+            if r["smiles"]:
+                pubchem2_by_mid.setdefault(str(r["molecule_id"]), []).append(
+                    (str(r["smiles"]), str(r["ik14"]), str(r["edit1"]), str(r["edit2"]))
+                )
+        print(f"[c3-guided] loaded PubChem 2-edit parents for {len(pubchem2_by_mid)} bags from {args.pubchem_parents2}", flush=True)
+
     pc_scafs_by_mid: dict[str, list[str]] = {}
     if args.pubchem_scaffolds is not None and args.pubchem_scaffolds.is_file():
         sc_df = pl.read_parquet(args.pubchem_scaffolds)
@@ -468,9 +493,16 @@ def main() -> None:
 
     pms3_cores_by_mid: dict[str, list[tuple[str, str, str, float]]] = {}
     if bank:
-        pms3_specs = c3_pseudo_ms3.clean_partner_specs(bank) + c3_pseudo_ms3.composite_partner_specs(bank)
-        pms3_det = {m: c3_pseudo_ms3.detect_neutral_losses(q_scans.get(m, []), pms3_specs, top_k=8) for m in f0_mids}
-        pms3_raw = c3_pseudo_ms3.search_pseudo_ms3_cores(q_scans, pms3_det, {m: global_excl for m in f0_mids})
+        pms3_specs = (
+            c3_pseudo_ms3.clean_partner_specs(bank)
+            + c3_pseudo_ms3.composite_partner_specs(bank)
+            + c3_pseudo_ms3.edit_conjugate_specs()
+        )
+        pms3_det = {
+            m: c3_pseudo_ms3.detect_neutral_losses(q_scans.get(m, []), pms3_specs, min_inten=0.015, top_k=12)
+            for m in f0_mids
+        }
+        pms3_raw = c3_pseudo_ms3.search_pseudo_ms3_cores(q_scans, pms3_det, {m: global_excl for m in f0_mids}, use_extlib=True)
         for m, lst in pms3_raw.items():
             if lst:
                 pms3_cores_by_mid[m] = [(smi_c, pr, pf, sim_c) for _rk, smi_c, pr, pf, sim_c in lst]
@@ -525,6 +557,7 @@ def main() -> None:
             a_sim = np.array([float(r["sim_joint"]) for r in a_valid], dtype=np.float32) if a_valid else None
 
             pc_seeds: list[tuple[str, str, analog_edits.Edit]] = []
+            pc_seeds2: list[tuple[str, str, str, str]] = []
             pc_scafs = pc_scafs_by_mid.get(mid, [])
             pc_cores = pc_cores_by_mid.get(mid, [])
             coco_seeds = []
@@ -534,6 +567,8 @@ def main() -> None:
             if qi is not None and np.isfinite(qm):
                 if mid in pubchem_by_mid:
                     pc_seeds = [(ps, pk, pe) for ps, pk, pe in pubchem_by_mid[mid] if pk not in global_excl]
+                if mid in pubchem2_by_mid:
+                    pc_seeds2 = [(ps, pk, e1, e2) for ps, pk, e1, e2 in pubchem2_by_mid[mid] if pk not in global_excl]
                 c_raw = coco_idx.select_guided_parents(
                     qm,
                     bit_q_all[qi],
@@ -605,6 +640,7 @@ def main() -> None:
                     mid,
                     qm,
                     pc_seeds,
+                    pc_seeds2,
                     pc_scafs,
                     pc_cores,
                     pms3_cores_by_mid.get(mid, []),
@@ -718,8 +754,8 @@ def main() -> None:
             s1m = s1_pre_map.get(mid, {})
             if gk:
                 s1_arr = np.array([s1m.get(k, -1e9) for k in gk], dtype=np.float64)
-                pre_sc = s1_arr + 20.0 * ga.astype(np.float64) + 8.0 * gp.astype(np.float64)
-                pms_rank = 30.0 * gp.astype(np.float64) + 0.25 * s1_arr
+                pre_sc = s1_arr + 20.0 * ga.astype(np.float64) + 12.0 * gp.astype(np.float64)
+                pms_rank = 30.0 * gp.astype(np.float64) + 0.35 * s1_arr
                 ord_g = c3_site_score.select_stratified_topk(
                     pre_sc,
                     cp["routes"],
@@ -796,6 +832,19 @@ def main() -> None:
     print(f"[c3-guided] IsoPhys scored {sum(len(x) for x in sc_s_lists):,} top C3 cands in {time.time() - t_iso:.1f}s", flush=True)
     iso_map = {m: {k: float(v) for k, v in zip(ks, res["score"].tolist(), strict=True)} for m, ks, res in zip(score_mids, sc_k_lists, iso_res, strict=True)}
 
+    if args.rescore_cat and args.iso_ckpt.resolve() != ISO_CKPT.resolve():
+        cat_mids_i = [m for m in f0_mids if m in raw_by_mol and len(raw_by_mol[m]["smiles"]) > 0]
+        cat_s_i = [raw_by_mol[m]["smiles"] for m in cat_mids_i]
+        t_ci = time.time()
+        cat_iso_res = score_raw_bags_candidates(
+            iso_model, [q_scans.get(m, []) for m in cat_mids_i], cat_s_i, device, resolver=resolver, use_bilateral=True
+        )
+        for m, res in zip(cat_mids_i, cat_iso_res, strict=True):
+            rec = raw_by_mol[m]
+            rec["iso"] = res["score"].astype(np.float64)
+            rec["base"] = rec["s1"] + rec["cross"] + 0.75 * rec["prior"] + 4.0 * rec["iso"]
+        print(f"[c3-guided] IsoPhys rescored {sum(len(x) for x in cat_s_i):,} catalogue cands with {args.iso_ckpt.parent.name} in {time.time() - t_ci:.1f}s", flush=True)
+
     standalone = {}
     for sname, flt in (
         ("c3_np_f0_all", (pl.col("class") == 3) & (pl.col("kind") == "np")),
@@ -809,6 +858,7 @@ def main() -> None:
             ("phys_lead", 0.25, 0.05, 4.0, 12.0, 14.0, 0.0),
             ("phys_lead_pr15", 0.25, 0.05, 4.0, 12.0, 14.0, 1.5),
             ("phys_mid_pr15", 0.40, 0.10, 4.0, 16.0, 14.0, 1.5),
+            ("phys_pms24_pr20", 0.15, 0.0, 4.0, 20.0, 24.0, 2.0),
         ):
             rrs, t1, t5, r_kept = [], 0, 0, 0
             for m in ms_s:

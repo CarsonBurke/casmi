@@ -11,9 +11,11 @@ from rdkit.Chem import rdMolDescriptors
 
 from casmi.core.chem import ELEMENT_MASSES, formula_vector, parse_formula
 from casmi.models.generate import couple as gen_couple
-from casmi.pipeline.crossfit import ROOT
+from casmi.pipeline.crossfit import ROOT, analog_edits, analog_engine
 
 M_H2O = float(gen_couple.M_H2O)
+DEFAULT_GNPS_DIR = ROOT / "data/tmp/public_nb532_ds/casmi26-extlib-gnps-full"
+DEFAULT_MASSBANK_PATH = ROOT / "data/tmp/public_nb532_ds/casmi-2026-spectral-library-massbankharmonized/spectra.parquet"
 
 _PARTNER_TO_SEED_ROLES: dict[str, tuple[tuple[str, str], ...]] = {
     "glycosyl": (("alcohol", "acetal"),),
@@ -29,11 +31,69 @@ COMPOSITE_PARTNER_PAIRS: tuple[tuple[tuple[str, str], tuple[str, str]], ...] = (
     (("glycosyl", "C6H12O6"), ("glycosyl", "C6H12O5")),
     (("glycosyl", "C6H12O6"), ("glycosyl", "C6H10O7")),
     (("glycosyl", "C6H12O5"), ("glycosyl", "C6H12O5")),
+    (("glycosyl", "C6H12O5"), ("glycosyl", "C5H10O5")),
+    (("glycosyl", "C5H10O5"), ("glycosyl", "C6H10O7")),
     (("glycosyl", "C6H12O6"), ("acid", "C2H4O2")),
     (("glycosyl", "C5H10O5"), ("acid", "C2H4O2")),
     (("glycosyl", "C6H12O6"), ("acid", "C9H8O3")),
+    (("glycosyl", "C6H12O6"), ("acid", "C10H10O4")),
+    (("glycosyl", "C6H12O6"), ("acid", "C9H8O4")),
+    (("glycosyl", "C6H12O6"), ("acid", "C7H6O5")),
+    (("glycosyl", "C6H12O6"), ("acid", "C7H6O2")),
     (("glycosyl", "C6H12O6"), ("acid", "C3H4O4")),
 )
+
+EDIT_CONJUGATE_NAMES: tuple[str, ...] = (
+    "attach:phosphoethanolamine",
+    "attach:phosphocholine",
+    "attach:phosphate",
+    "attach:sulfate",
+    "attach:tiglyl",
+    "attach:isovaleryl",
+    "attach:benzoyl",
+    "attach:feruloyl",
+    "attach:sinapoyl",
+    "attach:coumaroyl",
+    "attach:caffeoyl",
+    "attach:galloyl",
+    "attach:glcnac",
+    "attach:oleandrose",
+    "attach:dideoxyhexose",
+    "attach:malonyl",
+)
+
+
+def edit_conjugate_specs() -> list[tuple[str, str, np.ndarray, float]]:
+    out: list[tuple[str, str, np.ndarray, float]] = []
+    for ename in EDIT_CONJUGATE_NAMES:
+        ed = analog_edits._EDIT_BY_NAME.get(ename)
+        if ed is None or ed.mass < 40.0:
+            continue
+        cnts = analog_edits.edit_delta_counts(ed)
+        if not cnts:
+            continue
+        fv = np.asarray(formula_vector(cnts), dtype=np.int16)
+        out.append((f"edit:{ename}", ename, fv, float(ed.mass)))
+    return out
+
+
+def partner_nl_mass(p_role: str, p_form: str) -> float:
+    if p_role.startswith("edit:"):
+        ed = analog_edits._EDIT_BY_NAME.get(p_form)
+        return float(ed.mass) if ed is not None else float("nan")
+    if p_role.startswith("comp:") and "+" in p_form:
+        f1, f2 = p_form.split("+", 1)
+        try:
+            v1 = np.asarray(formula_vector(parse_formula(f1)), dtype=np.float64)
+            v2 = np.asarray(formula_vector(parse_formula(f2)), dtype=np.float64)
+            return float(((v1 + v2) * ELEMENT_MASSES).sum()) - 2.0 * M_H2O
+        except Exception:
+            return float("nan")
+    try:
+        v = np.asarray(formula_vector(parse_formula(p_form)), dtype=np.float64)
+        return float((v * ELEMENT_MASSES).sum()) - M_H2O
+    except Exception:
+        return float("nan")
 
 
 def composite_partner_specs(
@@ -181,6 +241,7 @@ def search_pseudo_ms3_cores(
     exclude_by_mid: dict[str, set[str]],
     *,
     train_path: Path = ROOT / "data/raw/competition/train.parquet",
+    use_extlib: bool = True,
     pmz_tol: float = 0.02,
     peak_tol: float = 0.015,
     min_sim: float = 0.25,
@@ -200,7 +261,7 @@ def search_pseudo_ms3_cores(
         if not scans:
             continue
         for p_role, p_form, _fv, nl_m, _ni in nls:
-            best_by_add: dict[str, tuple[int, float, np.ndarray, np.ndarray]] = {}
+            by_add_scans: dict[str, list[tuple[int, float, np.ndarray, np.ndarray]]] = {}
             for sc in scans:
                 pmz = float(sc.get("precursor_mz", float("nan")))
                 add = str(sc.get("adduct") or "")
@@ -214,12 +275,12 @@ def search_pseudo_ms3_cores(
                 prep = _prep_subspec(np.asarray(mzs, dtype=np.float64), np.asarray(ins, dtype=np.float64), ag_pmz - 0.5)
                 if prep is None:
                     continue
-                prev = best_by_add.get(add)
-                if prev is None or len(prep[0]) > prev[0]:
-                    best_by_add[add] = (len(prep[0]), ag_pmz, prep[0], prep[1])
-            for add, (_npk, ag_pmz, qm, qi) in best_by_add.items():
-                queries.append((mid, p_role, p_form, add, ag_pmz, qm, qi))
-                target_windows.setdefault(add, []).append(ag_pmz)
+                by_add_scans.setdefault(add, []).append((len(prep[0]), ag_pmz, prep[0], prep[1]))
+            for add, slist in by_add_scans.items():
+                slist.sort(key=lambda x: -x[0])
+                for _npk, ag_pmz, qm, qi in slist[:6]:
+                    queries.append((mid, p_role, p_form, add, ag_pmz, qm, qi))
+                    target_windows.setdefault(add, []).append(ag_pmz)
 
     if not queries:
         return out
@@ -248,10 +309,8 @@ def search_pseudo_ms3_cores(
         )
         .collect()
     )
-    if tr_df.height == 0:
-        return out
 
-    by_add_ref: dict[str, tuple[np.ndarray, list[tuple[str, str, str, np.ndarray, np.ndarray]]]] = {}
+    ref_lists_by_add: dict[str, list[tuple[float, str, str, str, np.ndarray, np.ndarray]]] = {}
     for add in adds_needed:
         win_arr = np.sort(np.asarray(target_windows[add], dtype=np.float64))
         sub = tr_df.filter(pl.col("adduct") == add)
@@ -264,7 +323,7 @@ def search_pseudo_ms3_cores(
         if len(keep_rows) == 0:
             continue
         sub = sub[keep_rows.tolist()]
-        ref_list: list[tuple[float, str, str, str, np.ndarray, np.ndarray]] = []
+        rlist = ref_lists_by_add.setdefault(add, [])
         for r in sub.iter_rows(named=True):
             ik = str(r["inchikey"] or "")[:14]
             if not ik:
@@ -281,7 +340,98 @@ def search_pseudo_ms3_cores(
             )
             if prep is None:
                 continue
-            ref_list.append((rpmz, rk, ik, smi, prep[0], prep[1]))
+            rlist.append((rpmz, rk, ik, smi, prep[0], prep[1]))
+
+    if use_extlib:
+        canon_cache: dict[str, str] = {}
+        if analog_engine.EXTLIB_CANON_CACHE.is_file():
+            cdf = pl.read_parquet(analog_engine.EXTLIB_CANON_CACHE)
+            canon_cache = dict(zip(cdf["raw_ik14"].to_list(), cdf["canon_key"].to_list(), strict=True))
+        gnps_dir = DEFAULT_GNPS_DIR
+        if (gnps_dir / "ext_meta.parquet").is_file():
+            gmeta = pl.read_parquet(
+                gnps_dir / "ext_meta.parquet",
+                columns=["inchikey14", "normalized_smiles", "adduct", "precursor_mz"],
+            )
+            gmz = np.load(gnps_dir / "ext_mz.npy", mmap_mode="r")
+            gin = np.load(gnps_dir / "ext_in.npy", mmap_mode="r")
+            g_adds = gmeta["adduct"].fill_null("").to_list()
+            g_pmzs = gmeta["precursor_mz"].to_numpy().astype(np.float64)
+            g_iks = gmeta["inchikey14"].fill_null("").to_list()
+            g_smis = gmeta["normalized_smiles"].fill_null("").to_list()
+            for add in adds_needed:
+                win_arr = np.sort(np.asarray(target_windows[add], dtype=np.float64))
+                add_mask = np.array([a == add for a in g_adds], dtype=np.bool_)
+                cand_idx = np.flatnonzero(add_mask & (g_pmzs >= lo_all) & (g_pmzs <= hi_all))
+                if len(cand_idx) == 0:
+                    continue
+                cp = g_pmzs[cand_idx]
+                il = np.searchsorted(win_arr, cp - pmz_tol, "left")
+                ir = np.searchsorted(win_arr, cp + pmz_tol, "right")
+                keep_idx = cand_idx[ir > il]
+                if len(keep_idx) == 0:
+                    continue
+                rlist = ref_lists_by_add.setdefault(add, [])
+                for row_i in keep_idx.tolist():
+                    ik = g_iks[row_i]
+                    smi = g_smis[row_i]
+                    if not ik or not smi:
+                        continue
+                    rk = ik_to_key.get(ik) or canon_cache.get(ik, ik)
+                    rpmz = float(g_pmzs[row_i])
+                    m_row = np.asarray(gmz[row_i], dtype=np.float64)
+                    i_row = np.asarray(gin[row_i], dtype=np.float64)
+                    nz = (m_row > 0.0) & (i_row > 0.0)
+                    if int(nz.sum()) < 2:
+                        continue
+                    prep = _prep_subspec(m_row[nz], i_row[nz], rpmz - 0.5)
+                    if prep is None:
+                        continue
+                    rlist.append((rpmz, rk, ik, smi_by_key.get(rk, smi), prep[0], prep[1]))
+        mb_path = DEFAULT_MASSBANK_PATH
+        if mb_path.is_file():
+            mb_df = (
+                pl.scan_parquet(mb_path)
+                .select(["inchikey", "smiles", "adduct", "ms_type", "precursor_mz", "mzs", "intensities"])
+                .filter(
+                    (pl.col("ms_type") == "MS2")
+                    & pl.col("adduct").is_in(adds_needed)
+                    & (pl.col("precursor_mz") >= lo_all)
+                    & (pl.col("precursor_mz") <= hi_all)
+                )
+                .collect()
+            )
+            for add in adds_needed:
+                win_arr = np.sort(np.asarray(target_windows[add], dtype=np.float64))
+                sub = mb_df.filter(pl.col("adduct") == add)
+                if sub.height == 0:
+                    continue
+                pmzs = sub["precursor_mz"].to_numpy().astype(np.float64)
+                il = np.searchsorted(win_arr, pmzs - pmz_tol, "left")
+                ir = np.searchsorted(win_arr, pmzs + pmz_tol, "right")
+                keep_rows = np.flatnonzero(ir > il)
+                if len(keep_rows) == 0:
+                    continue
+                sub = sub[keep_rows.tolist()]
+                rlist = ref_lists_by_add.setdefault(add, [])
+                for r in sub.iter_rows(named=True):
+                    ik = str(r["inchikey"] or "")[:14]
+                    smi = str(r["smiles"] or "")
+                    if not ik or not smi:
+                        continue
+                    rk = ik_to_key.get(ik) or canon_cache.get(ik, ik)
+                    rpmz = float(r["precursor_mz"])
+                    prep = _prep_subspec(
+                        np.asarray(r["mzs"] or [], dtype=np.float64),
+                        np.asarray(r["intensities"] or [], dtype=np.float64),
+                        rpmz - 0.5,
+                    )
+                    if prep is None:
+                        continue
+                    rlist.append((rpmz, rk, ik, smi_by_key.get(rk, smi), prep[0], prep[1]))
+
+    by_add_ref: dict[str, tuple[np.ndarray, list[tuple[str, str, str, np.ndarray, np.ndarray]]]] = {}
+    for add, ref_list in ref_lists_by_add.items():
         if ref_list:
             ref_list.sort(key=lambda x: x[0])
             by_add_ref[add] = (
@@ -341,6 +491,21 @@ def couple_targeted_cores(
     for core_smi, p_role, p_form, p_sim in core_tuples:
         if not core_smi or len(core_smi) > 220:
             continue
+        if p_role.startswith("edit:"):
+            ed = analog_edits._EDIT_BY_NAME.get(p_form)
+            if ed is None:
+                continue
+            emitted_e = 0
+            for prod in sorted(analog_edits.apply_extended_edit(core_smi, ed)):
+                if prod and prod not in seen_smi:
+                    seen_smi.add(prod)
+                    out.append((prod, core_smi, f"pms3:{p_form}", float(p_sim)))
+                    emitted_e += 1
+                    if emitted_e >= max_per_core or len(out) >= max_out:
+                        break
+            if len(out) >= max_out:
+                break
+            continue
         if p_role.startswith("comp:") and "+" in p_form:
             r_pair = p_role[5:].split("+", 1)
             f_pair = p_form.split("+", 1)
@@ -351,20 +516,20 @@ def couple_targeted_cores(
             step1 = couple_targeted_cores(
                 [(core_smi, r1, f1, p_sim)],
                 bank,
-                max_out=6,
-                max_per_core=6,
+                max_out=8,
+                max_per_core=8,
                 max_partners=2,
-                max_sites=4,
+                max_sites=5,
             )
             emitted_c = 0
             for mid_smi, _cs, _tg, _ps in step1:
                 step2 = couple_targeted_cores(
                     [(mid_smi, r2, f2, p_sim)],
                     bank,
-                    max_out=6,
-                    max_per_core=6,
+                    max_out=8,
+                    max_per_core=8,
                     max_partners=2,
-                    max_sites=5,
+                    max_sites=6,
                 )
                 for prod, _ms, _t2, _p2 in step2:
                     if prod and prod not in seen_smi:

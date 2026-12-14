@@ -117,6 +117,7 @@ def _eval_one_edit_reach(
         tk = truth_key[mid]
         ts = truth_smi.get(mid, "")
         tmol = Chem.MolFromSmiles(ts) if ts else None
+        tform = rdMolDescriptors.CalcMolFormula(tmol) if tmol is not None else ""
         plist = parents_by_mid.get(mid, [])
         seen_smi: set[str] = set()
         hit_any = False
@@ -135,6 +136,9 @@ def _eval_one_edit_reach(
                 if gs in seen_smi:
                     continue
                 seen_smi.add(gs)
+                gmol = Chem.MolFromSmiles(gs)
+                if gmol is None or (tform and rdMolDescriptors.CalcMolFormula(gmol) != tform):
+                    continue
                 mk = metric_key(gs)
                 if not mk:
                     continue
@@ -168,6 +172,7 @@ def main() -> None:
     ap.add_argument("--f0mask-analog", type=Path, default=None)
     ap.add_argument("--top-formulas", type=int, default=8)
     ap.add_argument("--top-k", type=int, default=96)
+    ap.add_argument("--top-k-2edit", type=int, default=24)
     ap.add_argument("--scaffold-top-k", type=int, default=24)
     ap.add_argument("--core-top-k", type=int, default=48)
     ap.add_argument("--partner-bank", type=Path, default=c3_guided.DEFAULT_PARTNER_CACHE)
@@ -469,6 +474,20 @@ def main() -> None:
                 exclude_ik14s=excl,
                 top_k=args.top_k,
             )
+            hits2 = (
+                pc_idx.select_parents_2edit(
+                    f_vecs,
+                    f_lls,
+                    q_m2=bq_all[qi],
+                    guided_m2_u64=g_m2,
+                    analog_m2_u64=a_m2,
+                    analog_w=a_w,
+                    exclude_ik14s=excl,
+                    top_k=args.top_k_2edit,
+                )
+                if args.top_k_2edit > 0
+                else []
+            )
             scafs = pc_idx.select_same_formula_scaffolds(
                 f_vecs,
                 f_lls,
@@ -503,17 +522,18 @@ def main() -> None:
                 )
                 for fv, ll in zip(f_vecs, f_lls.tolist(), strict=True)
             ]
-            return mid, hits, scafs, cores, f_strs, f_rank
+            return mid, hits, hits2, scafs, cores, f_strs, f_rank
 
         with ThreadPoolExecutor(max_workers=args.threads) as ex:
             results = list(ex.map(_run_one, mids))
 
         parents_by_mid: dict[str, list[dict]] = {}
         rows_out: list[dict] = []
+        rows2_out: list[dict] = []
         scaf_out: list[dict] = []
         core_out: list[dict] = []
         form_out: list[dict] = []
-        for mid, hits, scafs, cores, f_strs, f_rank in results:
+        for mid, hits, hits2, scafs, cores, f_strs, f_rank in results:
             parents_by_mid[mid] = hits
             f_total += 1
             if 0 <= f_rank < 1:
@@ -524,6 +544,8 @@ def main() -> None:
                 f_hit8 += 1
             for rank_i, h in enumerate(hits):
                 rows_out.append({"molecule_id": mid, "rank": rank_i, **h})
+            for rank_i, h in enumerate(hits2):
+                rows2_out.append({"molecule_id": mid, "rank": rank_i, **h})
             for rank_i, h in enumerate(scafs):
                 scaf_out.append({"molecule_id": mid, "rank": rank_i, **h})
             for rank_i, h in enumerate(cores):
@@ -533,6 +555,8 @@ def main() -> None:
 
         if rows_out:
             pl.DataFrame(rows_out).write_parquet(args.out_dir / f"pubchem_parents_{rname}.parquet")
+        if rows2_out:
+            pl.DataFrame(rows2_out).write_parquet(args.out_dir / f"pubchem_parents2_{rname}.parquet")
         if scaf_out:
             pl.DataFrame(scaf_out).write_parquet(args.out_dir / f"pubchem_scaffolds_{rname}.parquet")
         if core_out:

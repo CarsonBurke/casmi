@@ -69,3 +69,18 @@ def test_composite_pseudo_ms3_reaches_dipentoside() -> None:
     prods = c3_pseudo_ms3.couple_targeted_cores([(baicalein, "comp:glycosyl+glycosyl", "C5H10O5+C5H10O5", 0.706)], bank, max_out=32, max_per_core=16)
     tk = metric_key(truth)
     assert any(metric_key(p[0]) == tk for p in prods)
+
+
+def test_edit_conjugate_pseudo_ms3_reaches_phosphoethanolamine() -> None:
+    specs = c3_pseudo_ms3.edit_conjugate_specs()
+    assert any(r == "edit:attach:phosphoethanolamine" for r, _, _, _ in specs)
+    assert abs(c3_pseudo_ms3.partner_nl_mass("edit:attach:phosphoethanolamine", "attach:phosphoethanolamine") - 123.0085) < 0.01
+    prods = c3_pseudo_ms3.couple_targeted_cores(
+        [("CC(C)O", "edit:attach:phosphoethanolamine", "attach:phosphoethanolamine", 0.908)],
+        {},
+        max_out=16,
+        max_per_core=8,
+    )
+    assert len(prods) == 1
+    assert prods[0][2] == "pms3:attach:phosphoethanolamine"
+    assert abs(prods[0][3] - 0.908) < 1e-5
