@@ -240,6 +240,44 @@ def _bridge_component(cut, k, bu, side):
 
 
 @njit(cache=True)
+def _find_val(arr, lo, hi, target):
+    while lo < hi:
+        mid = (lo + hi) >> 1
+        v = arr[mid]
+        if v < target:
+            lo = mid + 1
+        elif v > target:
+            hi = mid
+        else:
+            return mid
+    return -1
+
+
+@njit(cache=True)
+def _upper_bound(arr, lo, hi, val):
+    while lo < hi:
+        mid = (lo + hi) >> 1
+        if arr[mid] <= val:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+@njit(cache=True)
+def _emit_3cut(out_lo, out_hi, out_cuts, out_cut_idx, count, cap, c0, c1, a, b, c):
+    if count >= cap:
+        return count, True
+    out_lo[count], out_hi[count], out_cuts[count] = c0, c1, 3
+    out_cut_idx[count, 0] = a
+    out_cut_idx[count, 1] = b
+    out_cut_idx[count, 2] = c
+    for t in range(3, out_cut_idx.shape[1]):
+        out_cut_idx[count, t] = -1
+    return count + 1, False
+
+
+@njit(cache=True)
 def enumerate_fragments(n, bu, bv, max_k, max_fragments):
     m = len(bu)
     adj = _adjacency(n, bu, bv)
@@ -247,29 +285,68 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
     zero = np.uint64(0)
     cut = np.zeros(max(max_k, 1), np.int64)
     ord_l = np.argsort(label, kind="mergesort")
+    uniq_val = np.empty(m, np.uint64)
+    uniq_start = np.empty(m + 1, np.int64)
+    u = 0
+    i = 0
+    while i < m:
+        v = label[ord_l[i]]
+        uniq_val[u] = v
+        uniq_start[u] = i
+        j = i + 1
+        while j < m and label[ord_l[j]] == v:
+            j += 1
+        u += 1
+        i = j
+    uniq_start[u] = m
+    n_bridges = uniq_start[1] if (u > 0 and uniq_val[0] == zero) else 0
+    start_nz = 1 if n_bridges > 0 else 0
     bound = n
-    if max_k >= 1 and m >= 1:
-        for i in range(m):
-            if label[ord_l[i]] == zero:
-                bound += 2
-            else:
-                break
+    if max_k >= 1 and n_bridges > 0:
+        bound += 2 * n_bridges
     if max_k >= 2 and m >= 2:
-        i = 0
-        while i < m:
-            v = label[ord_l[i]]
-            j = i + 1
-            while j < m and label[ord_l[j]] == v:
-                j += 1
-            run = j - i
+        if n_bridges >= 2:
+            bound += n_bridges * (n_bridges - 1) // 2
+        for r in range(start_nz, u):
+            run = uniq_start[r + 1] - uniq_start[r]
             if run >= 2:
-                bound += (run * (run - 1) // 2) * (1 if v == zero else 3)
-            i = j
-    for k in range(3, min(max_k, m) + 1):
+                bound += (run * (run - 1) // 2) * 3
+    if max_k >= 3 and m >= 3 and bound < max_fragments:
+        if n_bridges >= 3:
+            bound += n_bridges * (n_bridges - 1) * (n_bridges - 2) // 6
+        if n_bridges > 0 and bound < max_fragments:
+            for r in range(start_nz, u):
+                run = uniq_start[r + 1] - uniq_start[r]
+                if run >= 2:
+                    bound += n_bridges * (run * (run - 1) // 2)
+                    if bound >= max_fragments:
+                        break
+        if bound < max_fragments:
+            for r0 in range(start_nz, u):
+                v0 = uniq_val[r0]
+                c0_run = uniq_start[r0 + 1] - uniq_start[r0]
+                for r1 in range(r0 + 1, u):
+                    v1 = uniq_val[r1]
+                    target = v0 ^ v1
+                    if target > v1:
+                        r2 = _find_val(uniq_val, r1 + 1, u, target)
+                        if r2 >= 0:
+                            c1_run = uniq_start[r1 + 1] - uniq_start[r1]
+                            c2_run = uniq_start[r2 + 1] - uniq_start[r2]
+                            bound += 4 * c0_run * c1_run * c2_run
+                            if bound >= max_fragments:
+                                break
+                if bound >= max_fragments:
+                    break
+    for k in range(4, min(max_k, m) + 1):
+        if bound >= max_fragments:
+            break
         _first_subset(cut, k)
         while True:
             if _xor(label, cut, k) == zero:
                 bound += k + 1
+                if bound >= max_fragments:
+                    break
             if not _next_subset(cut, k, m):
                 break
     cap = min(bound, max_fragments)
@@ -277,19 +354,16 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
     out_cuts, out_cut_idx = np.empty(cap, np.int8), np.empty((cap, max(max_k, 1)), np.int16)
     count, over = _cut_components(n, adj, bu, bv, cut, 0, out_lo, out_hi, out_cuts, out_cut_idx, 0)
     side = np.zeros((m, 2, 2), np.uint64)
-    n_bridges = 0
-    while n_bridges < m and label[ord_l[n_bridges]] == zero:
-        n_bridges += 1
     if max_k >= 2 and n_bridges > 0:
         for i in range(n_bridges):
             b = ord_l[i]
-            u, v = bu[b], bv[b]
-            adj[u, v >> 6] &= ~(ONE << np.uint64(v & 63))
-            adj[v, u >> 6] &= ~(ONE << np.uint64(u & 63))
-            side[b, 0, 0], side[b, 0, 1] = _flood(adj, u)
-            side[b, 1, 0], side[b, 1, 1] = _flood(adj, v)
-            adj[u, v >> 6] |= ONE << np.uint64(v & 63)
-            adj[v, u >> 6] |= ONE << np.uint64(u & 63)
+            u0, v0 = bu[b], bv[b]
+            adj[u0, v0 >> 6] &= ~(ONE << np.uint64(v0 & 63))
+            adj[v0, u0 >> 6] &= ~(ONE << np.uint64(u0 & 63))
+            side[b, 0, 0], side[b, 0, 1] = _flood(adj, u0)
+            side[b, 1, 0], side[b, 1, 1] = _flood(adj, v0)
+            adj[u0, v0 >> 6] |= ONE << np.uint64(v0 & 63)
+            adj[v0, u0 >> 6] |= ONE << np.uint64(u0 & 63)
     if max_k >= 1 and m >= 1 and not over:
         for i in range(n_bridges):
             b = ord_l[i]
@@ -310,6 +384,33 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
                 count, over = _cut_components(n, adj, bu, bv, cut, 1, out_lo, out_hi, out_cuts, out_cut_idx, count)
                 if over:
                     break
+    record_pairs = max_k >= 3 and m >= 3 and n_bridges > 0 and not over
+    if max_k >= 3 and m >= 3 and not over:
+        ord_pos = np.empty(m, np.int64)
+        bond_run = np.empty(m, np.int64)
+        for r in range(u):
+            for idx in range(uniq_start[r], uniq_start[r + 1]):
+                e = ord_l[idx]
+                ord_pos[e] = idx
+                bond_run[e] = r
+    else:
+        ord_pos = np.empty(0, np.int64)
+        bond_run = np.empty(0, np.int64)
+    if record_pairs:
+        pair_base = np.empty(u, np.int64)
+        n_pairs = 0
+        for r in range(u):
+            pair_base[r] = n_pairs
+            if r >= start_nz:
+                run = uniq_start[r + 1] - uniq_start[r]
+                if run >= 2:
+                    n_pairs += run * (run - 1) // 2
+        pair_comp = np.empty((n_pairs, 2, 2), np.uint64)
+        pair_ok = np.zeros(n_pairs, np.uint8)
+    else:
+        pair_base = np.empty(0, np.int64)
+        pair_comp = np.empty((0, 2, 2), np.uint64)
+        pair_ok = np.empty(0, np.uint8)
     if max_k >= 2 and m >= 2 and not over:
         for a in range(n_bridges):
             if over:
@@ -330,23 +431,194 @@ def enumerate_fragments(n, bu, bv, max_k, max_fragments):
                     for t in range(2, out_cut_idx.shape[1]):
                         out_cut_idx[count, t] = -1
                     count += 1
-        i = n_bridges
-        while i < m and not over:
-            v = label[ord_l[i]]
-            j = i + 1
-            while j < m and label[ord_l[j]] == v:
-                j += 1
-            for a in range(i, j):
+        pid = 0
+        for r in range(start_nz, u):
+            if over:
+                break
+            s_r = uniq_start[r]
+            e_r = uniq_start[r + 1]
+            for a in range(s_r, e_r):
                 if over:
                     break
                 cut[0] = ord_l[a]
-                for c in range(a + 1, j):
+                for c in range(a + 1, e_r):
                     cut[1] = ord_l[c]
+                    prev = count
                     count, over = _cut_components(n, adj, bu, bv, cut, 2, out_lo, out_hi, out_cuts, out_cut_idx, count)
                     if over:
                         break
-            i = j
-    for k in range(3, min(max_k, m) + 1):
+                    if record_pairs:
+                        if count - prev == 2:
+                            pair_comp[pid, 0, 0] = out_lo[prev]
+                            pair_comp[pid, 0, 1] = out_hi[prev]
+                            pair_comp[pid, 1, 0] = out_lo[prev + 1]
+                            pair_comp[pid, 1, 1] = out_hi[prev + 1]
+                            pair_ok[pid] = 1
+                        pid += 1
+    if max_k >= 3 and m >= 3 and not over:
+        for a in range(m - 2):
+            if over:
+                break
+            la = label[a]
+            cut[0] = a
+            ua = bu[a]
+            ua_w = ua >> 6
+            ua_bit = ONE << np.uint64(ua & 63)
+            for b in range(a + 1, m - 1):
+                if over:
+                    break
+                lb = label[b]
+                cut[1] = b
+                if la == zero and lb == zero:
+                    p = ord_pos[b] + 1
+                    if p >= n_bridges:
+                        continue
+                    ub = bu[b]
+                    wa = 0 if ((side[a, 0, ub >> 6] >> np.uint64(ub & 63)) & ONE) else 1
+                    wb = 0 if (side[b, 0, ua_w] & ua_bit) else 1
+                    sab0 = side[a, wa, 0] & side[b, wb, 0]
+                    sab1 = side[a, wa, 1] & side[b, wb, 1]
+                    if (sab0 | sab1) == zero:
+                        continue
+                    ub_w = ub >> 6
+                    ub_bit = ONE << np.uint64(ub & 63)
+                    for idx in range(p, n_bridges):
+                        c = ord_l[idx]
+                        uc = bu[c]
+                        if not (((sab0 if uc < 64 else sab1) >> np.uint64(uc & 63)) & ONE):
+                            continue
+                        wca = 0 if (side[c, 0, ua_w] & ua_bit) else 1
+                        wcb = 0 if (side[c, 0, ub_w] & ub_bit) else 1
+                        if wca != wcb:
+                            continue
+                        c0 = sab0 & side[c, wca, 0]
+                        c1 = sab1 & side[c, wca, 1]
+                        if c0 | c1:
+                            count, over = _emit_3cut(out_lo, out_hi, out_cuts, out_cut_idx, count, cap, c0, c1, a, b, c)
+                            if over:
+                                break
+                elif la == zero:
+                    r = bond_run[b]
+                    s_r = uniq_start[r]
+                    e_r = uniq_start[r + 1]
+                    p = ord_pos[b] + 1
+                    if p >= e_r:
+                        continue
+                    ub = bu[b]
+                    w = 0 if ((side[a, 0, ub >> 6] >> np.uint64(ub & 63)) & ONE) else 1
+                    sa0, sa1 = side[a, w, 0], side[a, w, 1]
+                    run_len = e_r - s_r
+                    ib = ord_pos[b] - s_r
+                    row_base = pair_base[r] + ib * (2 * run_len - ib - 1) // 2 - ord_pos[b] - 1
+                    for idx in range(p, e_r):
+                        c = ord_l[idx]
+                        pid = row_base + idx
+                        if pair_ok[pid]:
+                            if pair_comp[pid, 0, ua_w] & ua_bit:
+                                c0 = pair_comp[pid, 0, 0] & sa0
+                                c1 = pair_comp[pid, 0, 1] & sa1
+                            elif pair_comp[pid, 1, ua_w] & ua_bit:
+                                c0 = pair_comp[pid, 1, 0] & sa0
+                                c1 = pair_comp[pid, 1, 1] & sa1
+                            else:
+                                continue
+                            if c0 | c1:
+                                count, over = _emit_3cut(out_lo, out_hi, out_cuts, out_cut_idx, count, cap, c0, c1, a, b, c)
+                                if over:
+                                    break
+                        else:
+                            cut[2] = c
+                            count, over = _cut_components(n, adj, bu, bv, cut, 3, out_lo, out_hi, out_cuts, out_cut_idx, count)
+                            if over:
+                                break
+                elif lb == zero:
+                    r = bond_run[a]
+                    s_r = uniq_start[r]
+                    e_r = uniq_start[r + 1]
+                    s_search = ord_pos[a] + 1
+                    if s_search >= e_r or ord_l[e_r - 1] <= b:
+                        continue
+                    p = s_search if ord_l[s_search] > b else _upper_bound(ord_l, s_search, e_r, b)
+                    ub = bu[b]
+                    ub_w = ub >> 6
+                    ub_bit = ONE << np.uint64(ub & 63)
+                    w = 0 if (side[b, 0, ua_w] & ua_bit) else 1
+                    sb0, sb1 = side[b, w, 0], side[b, w, 1]
+                    run_len = e_r - s_r
+                    ia = ord_pos[a] - s_r
+                    row_base = pair_base[r] + ia * (2 * run_len - ia - 1) // 2 - ord_pos[a] - 1
+                    for idx in range(p, e_r):
+                        c = ord_l[idx]
+                        pid = row_base + idx
+                        if pair_ok[pid]:
+                            if pair_comp[pid, 0, ub_w] & ub_bit:
+                                c0 = pair_comp[pid, 0, 0] & sb0
+                                c1 = pair_comp[pid, 0, 1] & sb1
+                            elif pair_comp[pid, 1, ub_w] & ub_bit:
+                                c0 = pair_comp[pid, 1, 0] & sb0
+                                c1 = pair_comp[pid, 1, 1] & sb1
+                            else:
+                                continue
+                            if c0 | c1:
+                                count, over = _emit_3cut(out_lo, out_hi, out_cuts, out_cut_idx, count, cap, c0, c1, a, b, c)
+                                if over:
+                                    break
+                        else:
+                            cut[2] = c
+                            count, over = _cut_components(n, adj, bu, bv, cut, 3, out_lo, out_hi, out_cuts, out_cut_idx, count)
+                            if over:
+                                break
+                elif la == lb:
+                    if n_bridges == 0 or ord_l[n_bridges - 1] <= b:
+                        continue
+                    p = 0 if ord_l[0] > b else _upper_bound(ord_l, 0, n_bridges, b)
+                    r = bond_run[a]
+                    s_r = uniq_start[r]
+                    run_len = uniq_start[r + 1] - s_r
+                    ia = ord_pos[a] - s_r
+                    ib = ord_pos[b] - s_r
+                    pid = pair_base[r] + ia * (2 * run_len - ia - 1) // 2 + (ib - ia - 1)
+                    if pair_ok[pid]:
+                        p00, p01 = pair_comp[pid, 0, 0], pair_comp[pid, 0, 1]
+                        p10, p11 = pair_comp[pid, 1, 0], pair_comp[pid, 1, 1]
+                        for idx in range(p, n_bridges):
+                            c = ord_l[idx]
+                            uc = bu[c]
+                            uc_bit = ONE << np.uint64(uc & 63)
+                            if (p00 if uc < 64 else p01) & uc_bit:
+                                w = 0 if (side[c, 0, ua_w] & ua_bit) else 1
+                                c0, c1 = p00 & side[c, w, 0], p01 & side[c, w, 1]
+                            elif (p10 if uc < 64 else p11) & uc_bit:
+                                w = 0 if (side[c, 0, ua_w] & ua_bit) else 1
+                                c0, c1 = p10 & side[c, w, 0], p11 & side[c, w, 1]
+                            else:
+                                continue
+                            if c0 | c1:
+                                count, over = _emit_3cut(out_lo, out_hi, out_cuts, out_cut_idx, count, cap, c0, c1, a, b, c)
+                                if over:
+                                    break
+                    else:
+                        for idx in range(p, n_bridges):
+                            cut[2] = ord_l[idx]
+                            count, over = _cut_components(n, adj, bu, bv, cut, 3, out_lo, out_hi, out_cuts, out_cut_idx, count)
+                            if over:
+                                break
+                else:
+                    target = la ^ lb
+                    r = _find_val(uniq_val, start_nz, u, target)
+                    if r < 0:
+                        continue
+                    s_r = uniq_start[r]
+                    e_r = uniq_start[r + 1]
+                    if ord_l[e_r - 1] <= b:
+                        continue
+                    p = s_r if ord_l[s_r] > b else _upper_bound(ord_l, s_r, e_r, b)
+                    for idx in range(p, e_r):
+                        cut[2] = ord_l[idx]
+                        count, over = _cut_components(n, adj, bu, bv, cut, 3, out_lo, out_hi, out_cuts, out_cut_idx, count)
+                        if over:
+                            break
+    for k in range(4, min(max_k, m) + 1):
         if over:
             break
         _first_subset(cut, k)
