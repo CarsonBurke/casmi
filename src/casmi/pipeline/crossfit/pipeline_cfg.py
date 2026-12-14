@@ -91,6 +91,8 @@ class PipelineConfig:
     ppm: float = lists.WINDOW_PPM
     ppm_fallback: float = 45.0
     ppm_fallback_min_cands: int = 8
+    mass_soft_ppm: float = 0.0
+    isotope_salt_fallback: bool = True
     bag_ckpts: tuple[str, ...] = ()
     iso_ckpts: tuple[str, ...] = ()
     max_scans: int = 7
@@ -186,6 +188,8 @@ class PipelineConfig:
         _require_float("ppm", self.ppm, gt_val=0.0)
         _require_float("ppm_fallback", self.ppm_fallback, min_val=0.0)
         _require_int("ppm_fallback_min_cands", self.ppm_fallback_min_cands, min_val=0)
+        _require_float("mass_soft_ppm", self.mass_soft_ppm, min_val=0.0, max_val=50.0)
+        _require_bool("isotope_salt_fallback", self.isotope_salt_fallback)
         object.__setattr__(self, "bag_ckpts", _require_relpath_tuple("bag_ckpts", self.bag_ckpts))
         object.__setattr__(self, "iso_ckpts", _require_relpath_tuple("iso_ckpts", self.iso_ckpts))
         _require_int("max_scans", self.max_scans, min_val=1, max_val=BAG_MAX_SCANS if self.stage1_kind == "bag" else None)

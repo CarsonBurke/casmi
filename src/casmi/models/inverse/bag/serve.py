@@ -785,12 +785,21 @@ class ServeEngine:
 _UNSET = object()
 
 
+def _stage1_mass_term(model: BagModel, pp: torch.Tensor, mass_soft_ppm: float = 0.0) -> torch.Tensor:
+    if mass_soft_ppm > 0.0 and not getattr(model.cfg, "mass_student_t", False):
+        w = model.mass_weight.exp().float()
+        s2 = float(mass_soft_ppm) * float(mass_soft_ppm)
+        return -w * s2 * torch.log1p(pp.float().square() / s2)
+    return model.mass_term(pp)
+
+
 def _stage1_chunk(
     model: BagModel, u: dict[str, torch.Tensor], emb_r: torch.Tensor | None,
     words_r: torch.Tensor, mass_t: torch.Tensor, row_mass: torch.Tensor, formula_ll: torch.Tensor | None,
     f_of: torch.Tensor, cols: torch.Tensor, bags_sl: slice | torch.Tensor, pairs: bool = False,
     amp_dtype: torch.dtype | None | object = _UNSET,
     iso_ll: torch.Tensor | None = None,
+    mass_soft_ppm: float = 0.0,
 ) -> torch.Tensor:
     dev = words_r.device
     eff_amp = (casmi_device.amp_dtype(dev) if dev.type == "cuda" else None) if amp_dtype is _UNSET else amp_dtype
@@ -808,7 +817,7 @@ def _stage1_chunk(
             m, rm = (mass_t[bags_sl], row_mass[cols]) if pairs else (mass_t[bags_sl][:, None], row_mass[cols][None])
             ll = formula_ll[bags_sl, f_of[cols]] if pairs else formula_ll[bags_sl][:, f_of[cols]]
             pp = (m - rm) / rm.clamp(min=1) * 1e6
-            fterm = model.formula_w() * ll + model.mass_term(pp)
+            fterm = model.formula_w() * ll + _stage1_mass_term(model, pp, mass_soft_ppm=mass_soft_ppm)
             if iso_ll is not None:
                 il = iso_ll[bags_sl, f_of[cols]] if pairs else iso_ll[bags_sl][:, f_of[cols]]
                 fterm = fterm + model.iso_w() * il
@@ -1141,6 +1150,7 @@ def score_queries(
     alt_masses: Sequence[Sequence[float]] | None = None,
     alt_scans: Sequence[Sequence[np.ndarray]] | None = None,
     w_cross: float = 1.0,
+    mass_soft_ppm: float = 0.0,
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
     exp_scans, exp_mass, groups = _expand_multi_hypothesis_queries(scans, mass, alt_masses, alt_scans=alt_scans)
     if groups is not None:
@@ -1156,6 +1166,7 @@ def score_queries(
             alpha_prior=alpha_prior,
             both_top=both_top,
             topk=topk,
+            mass_soft_ppm=mass_soft_ppm,
         )
         return _merge_multi_hypothesis_results(
             groups, r_e, s_e, x_e, p_e, alpha_prior=alpha_prior, w_cross=w_cross, both_top=both_top, topk=topk
@@ -1235,7 +1246,7 @@ def score_queries(
             inside = ((rpos[None, None] >= lo_t[bags_sl, :, None]) & (rpos[None, None] < hi_t[bags_sl, :, None])).any(1)
             s = _stage1_chunk(
                 model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl,
-                amp_dtype=engine.amp_dtype, iso_ll=iso_ll,
+                amp_dtype=engine.amp_dtype, iso_ll=iso_ll, mass_soft_ppm=mass_soft_ppm,
             ).masked_fill(~inside, neg)
             cidx = cols[None].expand(i1 - i0, -1)
             if ptop_s is not None:
@@ -1273,7 +1284,7 @@ def score_queries(
             s1_parts = [
                 _stage1_chunk(model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of,
                               pc[a : a + ROW_CHUNK], pu[a : a + ROW_CHUNK], pairs=True, amp_dtype=engine.amp_dtype,
-                              iso_ll=iso_ll).cpu().numpy().astype(np.float64)
+                              iso_ll=iso_ll, mass_soft_ppm=mass_soft_ppm).cpu().numpy().astype(np.float64)
                 for a in range(0, len(pc), ROW_CHUNK)
             ]
             s1_flat = np.concatenate(s1_parts) if s1_parts else np.zeros(0, np.float64)
@@ -1342,6 +1353,7 @@ def score_queries_ensemble(
     alt_scans: Sequence[Sequence[np.ndarray]] | None = None,
     w_cross: float = 1.0,
     total_peaks: int = 384,
+    mass_soft_ppm: float = 0.0,
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
     exp_scans, exp_mass, groups = _expand_multi_hypothesis_queries(scans, mass, alt_masses, alt_scans=alt_scans)
     if groups is not None:
@@ -1363,6 +1375,7 @@ def score_queries_ensemble(
             stage_gpu=stage_gpu,
             amp_dtype=amp_dtype,
             total_peaks=total_peaks,
+            mass_soft_ppm=mass_soft_ppm,
         )
         return _merge_multi_hypothesis_results(
             groups, r_e, s_e, x_e, p_e, alpha_prior=alpha_prior, w_cross=w_cross, both_top=both_top, topk=topk
@@ -1392,6 +1405,7 @@ def score_queries_ensemble(
                     alpha_prior=alpha_prior,
                     both_top=both_top,
                     topk=topk,
+                    mass_soft_ppm=mass_soft_ppm,
                 )
             finally:
                 engine.pool.shutdown(wait=True)
@@ -1486,7 +1500,7 @@ def score_queries_ensemble(
                         cols = torch.arange(a, z, device=dev)
                         s = _stage1_chunk(
                             m, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl,
-                            amp_dtype=eff_amp, iso_ll=iso_ll,
+                            amp_dtype=eff_amp, iso_ll=iso_ll, mass_soft_ppm=mass_soft_ppm,
                         )
                         span_s1_sum[sp_i].add_(s[span_inside_t[sp_i]].float())
                         del cols, s
@@ -1642,6 +1656,156 @@ def score_queries_ensemble(
                 out_s1[q_i] = s1_list[i]
                 out_x[q_i] = x_list[i]
                 out_pr[q_i] = pr_list[i]
+    finally:
+        for eng in engines:
+            eng.pool.shutdown(wait=True)
+
+    return out_rows, out_s1, out_x, out_pr
+
+
+@torch.no_grad()
+def score_candidate_rows(
+    models: Sequence[BagModel],
+    mols: ShardMolecules,
+    spectra,
+    cat: catalogue.Catalogue,
+    scans: np.ndarray,
+    mass: np.ndarray,
+    cand_rows_list: Sequence[np.ndarray],
+    dev: torch.device,
+    *,
+    prior_model: dict | None = None,
+    alpha_prior: float = 0.0,
+    both_top: bool = True,
+    topk: int = 32,
+    stage_gpu: bool = False,
+    amp_dtype: torch.dtype | None = None,
+    total_peaks: int = 384,
+    mass_soft_ppm: float = 0.0,
+) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    model_list = list(models)
+    N = len(mass)
+    if not model_list or N == 0:
+        return (
+            [np.zeros(0, np.int64) for _ in range(N)],
+            [np.zeros(0, np.float64) for _ in range(N)],
+            [np.zeros(0, np.float64) for _ in range(N)],
+            [np.zeros(0, np.float64) for _ in range(N)],
+        )
+    eff_amp = (
+        amp_dtype
+        if amp_dtype is not None
+        else (casmi_device.amp_dtype(dev) if dev.type == "cuda" else torch.float32)
+    )
+    p_mean = p_spread = p_weight = None
+    if prior_model is not None:
+        p_mean = torch.tensor(prior_model["mean"], dtype=torch.float32, device=dev)
+        p_spread = torch.tensor(prior_model["spread"], dtype=torch.float32, device=dev)
+        p_weight = torch.tensor(prior_model["weight"], dtype=torch.float32, device=dev)
+
+    out_rows = [np.zeros(0, np.int64) for _ in range(N)]
+    out_s1 = [np.zeros(0, np.float64) for _ in range(N)]
+    out_x = [np.zeros(0, np.float64) for _ in range(N)]
+    out_pr = [np.zeros(0, np.float64) for _ in range(N)]
+
+    non_empty_q = [i for i in range(N) if len(cand_rows_list[i]) > 0]
+    if not non_empty_q:
+        return out_rows, out_s1, out_x, out_pr
+
+    uniq_all = np.unique(np.concatenate([np.asarray(cand_rows_list[i], np.int64) for i in non_empty_q]))
+    form_np = mols.formula(uniq_all)
+    mass_np = mols.mass(uniq_all)
+    uniq_f, f_of_np = np.unique(form_np, axis=0, return_inverse=True)
+
+    pr_all_np = np.zeros(len(uniq_all), np.float64)
+    if p_weight is not None:
+        pr_t = torch.from_numpy(np.asarray(cat.prior[uniq_all], np.float32)).to(dev)
+        pr_all_np = (((pr_t - p_mean) / p_spread) @ p_weight).float().cpu().numpy().astype(np.float64)
+        del pr_t
+
+    q_local_idx = [np.searchsorted(uniq_all, np.asarray(cand_rows_list[i], np.int64)) for i in non_empty_q]
+    q_lens = [len(idx_i) for idx_i in q_local_idx]
+    pu_t = torch.from_numpy(np.repeat(np.arange(len(non_empty_q)), q_lens)).to(dev)
+    pc_t = torch.from_numpy(np.concatenate(q_local_idx)).to(dev)
+
+    ne_arr = np.asarray(non_empty_q, np.int64)
+    b_scans = scans[ne_arr]
+    b_mass = mass[ne_arr]
+    f_of_t = torch.from_numpy(f_of_np.ravel()).to(dev)
+    row_mass_t = torch.from_numpy(mass_np).to(dev)
+    mass_t = torch.from_numpy(b_mass).to(dev)
+    uniq_f_t = torch.from_numpy(uniq_f).to(dev)[None]
+
+    s1_sum = np.zeros(len(pc_t), np.float64)
+    engines = [ServeEngine(m, mols, spectra, dev, total_peaks=total_peaks) for m in model_list]
+    for eng in engines:
+        eng.amp_dtype = eff_amp
+
+    try:
+        for m_i, m in enumerate(model_list):
+            eng = engines[m_i]
+            with _staged_bag_model(m, dev, stage_gpu):
+                emb_r, words_r = eng.embed_rows(uniq_all)
+                u = eng.encode_units(b_scans, b_mass)
+                formula_ll = m.formula.loglik(u["formula"][:, None], uniq_f_t).float() if m.cfg.formula else None
+                iso_ll = (
+                    m.iso_loglik(u["obs_iso"][:, None], uniq_f_t).float()
+                    if getattr(m.cfg, "iso_physics", False)
+                    else None
+                )
+                parts = [
+                    _stage1_chunk(
+                        m, u, emb_r, words_r, mass_t, row_mass_t, formula_ll, f_of_t,
+                        pc_t[a : a + ROW_CHUNK], pu_t[a : a + ROW_CHUNK], pairs=True,
+                        amp_dtype=eff_amp, iso_ll=iso_ll, mass_soft_ppm=mass_soft_ppm,
+                    ).cpu().numpy().astype(np.float64)
+                    for a in range(0, len(pc_t), ROW_CHUNK)
+                ]
+                s1_sum += np.concatenate(parts) if parts else 0.0
+                del emb_r, words_r, u, formula_ll, iso_ll
+        s1_avg = s1_sum / float(len(model_list))
+        splits = np.cumsum(q_lens)[:-1]
+        s1_by_q = np.split(s1_avg, splits)
+
+        sel_rows_ne: list[np.ndarray] = []
+        sel_s1_ne: list[np.ndarray] = []
+        sel_pr_ne: list[np.ndarray] = []
+        for pos_q, idx_loc in enumerate(q_local_idx):
+            s_q = s1_by_q[pos_q]
+            p_q = pr_all_np[idx_loc]
+            comb_q = s_q + float(alpha_prior) * p_q
+            if len(idx_loc) > topk:
+                ord_c = np.argsort(-comb_q, kind="stable")[:topk]
+                if both_top and alpha_prior != 0.0:
+                    ord_s = np.argsort(-s_q, kind="stable")[:topk]
+                    take = np.unique(np.concatenate([ord_c, ord_s]))
+                    take = take[np.argsort(-comb_q[take], kind="stable")][:topk]
+                else:
+                    take = ord_c
+            else:
+                take = np.argsort(-comb_q, kind="stable")
+            sel_rows_ne.append(uniq_all[idx_loc[take]])
+            sel_s1_ne.append(s_q[take])
+            sel_pr_ne.append(p_q[take])
+
+        x_by_q = [np.zeros(len(r), np.float64) for r in sel_rows_ne]
+        cross_models = [(m_i, m) for m_i, m in enumerate(model_list) if m.cross is not None]
+        if cross_models:
+            for m_i, m in cross_models:
+                eng = engines[m_i]
+                with _staged_bag_model(m, dev, stage_gpu):
+                    xs = eng.cross_scores(b_scans, b_mass, sel_rows_ne)
+                    for pos_q, xv in enumerate(xs):
+                        x_by_q[pos_q] += xv
+            inv_cm = 1.0 / float(len(cross_models))
+            for pos_q in range(len(x_by_q)):
+                x_by_q[pos_q] *= inv_cm
+
+        for pos_q, q_i in enumerate(non_empty_q):
+            out_rows[q_i] = sel_rows_ne[pos_q]
+            out_s1[q_i] = sel_s1_ne[pos_q]
+            out_x[q_i] = x_by_q[pos_q]
+            out_pr[q_i] = sel_pr_ne[pos_q]
     finally:
         for eng in engines:
             eng.pool.shutdown(wait=True)

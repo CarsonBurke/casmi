@@ -22,6 +22,12 @@ POS_ALT_ADDUCTS = ("[M+H]+", "[M-H2O+H]+", "[M+NH4]+", "[M+Na]+", "[M+K]+")
 NEG_ALT_ADDUCTS = ("[M-H]-", "[M+CH2O2-H]-", "[M+Cl]-", "[M+C2H4O2-H]-")
 _POS_ALT_PARSED = tuple((a, parse_adduct(a)) for a in POS_ALT_ADDUCTS)
 _NEG_ALT_PARSED = tuple((a, parse_adduct(a)) for a in NEG_ALT_ADDUCTS)
+ISO_M2_BR_DA = 1.997953
+ISO_M2_CL_DA = 1.997050
+ISO_M2_HAL_DA = 1.99750
+ISO_M1_C13_DA = 1.003355
+SALT_HCL_DA = 35.976678
+SALT_CL_DA = 34.968853
 
 
 def is_multimer_adduct(adduct: str | None, parsed=None) -> bool:
@@ -913,3 +919,109 @@ def apply_calibration_to_dataframe(
     if has_ms2:
         cols.append(pl.Series("ms2_mzs", new_ms2, dtype=pl.List(pl.Float64)))
     return df.with_columns(cols)
+
+
+def detect_isotope_precursor_hints(
+    pmzs: list[float | None],
+    mzs_list: list,
+    its_list: list,
+    primary_mass: float,
+) -> tuple[bool, bool]:
+    has_m2 = False
+    has_m1 = False
+    check_m1 = math.isfinite(primary_mass) and primary_mass >= 600.0
+    for p_raw, m_raw, i_raw in zip(pmzs, mzs_list, its_list, strict=True):
+        if p_raw is None or m_raw is None or i_raw is None:
+            continue
+        try:
+            pf = float(p_raw)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(pf) or pf <= 0.0:
+            continue
+        ma = np.asarray(m_raw, dtype=np.float64).reshape(-1)
+        ia = np.asarray(i_raw, dtype=np.float64).reshape(-1)
+        k = min(len(ma), len(ia))
+        if k == 0:
+            continue
+        ma, ia = ma[:k], ia[:k]
+        ok = np.isfinite(ma) & np.isfinite(ia) & (ia > 0.0)
+        if not ok.any():
+            continue
+        ma, ia = ma[ok], ia[ok]
+        dm = ma - pf
+        p_mask = np.abs(dm) <= 0.02
+        p_it = float(ia[p_mask].max()) if p_mask.any() else 0.0
+        ref_it = max(p_it, 0.1)
+        m2_mask = np.abs(dm + ISO_M2_HAL_DA) <= 0.015
+        if m2_mask.any() and float(ia[m2_mask].max()) >= 0.15 * ref_it:
+            has_m2 = True
+        if check_m1:
+            m1_mask = np.abs(dm + ISO_M1_C13_DA) <= 0.012
+            if m1_mask.any() and float(ia[m1_mask].max()) >= 0.20 * ref_it:
+                has_m1 = True
+        if has_m2 and (has_m1 or not check_m1):
+            break
+    return has_m2, has_m1
+
+
+def build_fallback_hypotheses(
+    primary_mass: float,
+    adducts: list[str | None],
+    *,
+    has_m2_hint: bool,
+    has_m1_hint: bool,
+    poor_mono_fit: bool,
+) -> list[tuple[str, float, str, str | None, bool]]:
+    if not (math.isfinite(primary_mass) and primary_mass > 50.0):
+        return []
+    out: list[tuple[str, float, str, str | None, bool]] = []
+    norm_adds = [normalize_adduct_alias(str(a or "")) for a in adducts]
+    has_pos_mh = any(a == "[M+H]+" for a in norm_adds)
+    has_pos = any(a.endswith("+") for a in norm_adds)
+    if (has_m2_hint or poor_mono_fit) and primary_mass > ISO_M2_HAL_DA + 30.0:
+        out.append(("m2_hal", -ISO_M2_HAL_DA, "hal", None, has_m2_hint))
+    if (has_m1_hint or (poor_mono_fit and primary_mass >= 650.0)) and primary_mass > ISO_M1_C13_DA + 30.0:
+        out.append(("m1_c13", -ISO_M1_C13_DA, "c35", None, has_m1_hint))
+    if poor_mono_fit and has_pos and primary_mass > SALT_HCL_DA + 50.0:
+        out.append(("salt_hcl", -SALT_HCL_DA, "none", None, False))
+    if poor_mono_fit and has_pos_mh:
+        out.append(("cat_plus_h", PROTON, "cation", "[M]+", False))
+    return out
+
+
+def filter_fallback_candidate_rows(
+    rows: np.ndarray,
+    cat,
+    mols,
+    store_smi,
+    ext_smi,
+    filter_kind: str,
+) -> np.ndarray:
+    if len(rows) == 0 or filter_kind == "none":
+        return rows
+    if filter_kind == "hal":
+        forms = mols.formula(rows)
+        keep = (forms[:, 8] >= 1) | (forms[:, 7] >= 2)
+        return rows[keep]
+    if filter_kind == "c35":
+        forms = mols.formula(rows)
+        keep = forms[:, 0] >= 35
+        return rows[keep]
+    if filter_kind == "cation":
+        n_cat = int(cat.n)
+        is_ext = rows >= n_cat
+        loc = np.where(is_ext, rows - n_cat, rows)
+        keep_mask = np.zeros(len(rows), dtype=np.bool_)
+        heap, off = store_smi if store_smi is not None else (None, None)
+        for j, (r_l, ex_j) in enumerate(zip(loc.tolist(), is_ext.tolist(), strict=True)):
+            if ex_j:
+                s = ext_smi[r_l] if (ext_smi is not None and 0 <= r_l < len(ext_smi)) else ""
+            elif heap is not None and off is not None and 0 <= r_l + 1 < len(off):
+                s = bytes(heap[int(off[r_l]) : int(off[r_l + 1])]).decode("ascii", errors="ignore")
+            else:
+                s = ""
+            if s and ("+" in s) and ("-" not in s):
+                keep_mask[j] = True
+        return rows[keep_mask]
+    return rows

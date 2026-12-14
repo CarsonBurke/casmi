@@ -53,9 +53,12 @@ from casmi.pipeline.crossfit.serve import (
 from casmi.pipeline.crossfit.serve_physics import (
     InstrumentCalibration,
     apply_calibration_to_dataframe,
+    build_fallback_hypotheses,
     can_reconcile_scan_to_mass,
     collect_self_calibration_signals,
+    detect_isotope_precursor_hints,
     estimate_stage1_mode_ppm,
+    filter_fallback_candidate_rows,
     fit_instrument_calibration,
     ion_mz_from_neutral,
     is_multimer_adduct,
@@ -285,6 +288,8 @@ def _select_iso_topk(
     an_scores: np.ndarray | None = None,
     w_an: float = 0.0,
     an_topk_reserve: int = 8,
+    s1_scores: np.ndarray | None = None,
+    s1_topk_reserve: int = 0,
 ) -> np.ndarray:
     n_c = len(base_sc)
     if iso_topk <= 0 or n_c <= iso_topk:
@@ -305,7 +310,12 @@ def _select_iso_topk(
             k_an = min(int(an_topk_reserve), len(pos_an), iso_topk)
             ord_an_pos = pos_an[np.argsort(-an_arr[pos_an], kind="stable")]
             an_reserved = ord_an_pos[:k_an].tolist()
-    if not an_reserved and not (both_top and alpha_prior != 0.0):
+    s1_arr = (
+        np.asarray(s1_scores, dtype=np.float64)
+        if (s1_scores is not None and len(s1_scores) == n_c and int(s1_topk_reserve) > 0)
+        else None
+    )
+    if not an_reserved and s1_arr is None and not (both_top and alpha_prior != 0.0):
         return ord_pre[:iso_topk]
     chosen: list[int] = []
     seen: set[int] = set()
@@ -315,10 +325,12 @@ def _select_iso_topk(
             chosen.append(p)
     rem = iso_topk - len(chosen)
     if rem > 0:
+        k_s1 = min(int(s1_topk_reserve), max(0, rem // 8)) if s1_arr is not None else 0
+        rem_main = rem - k_s1
         if both_top and alpha_prior != 0.0:
             ord_spec = np.argsort(-base_sc, kind="stable")
-            k_pre = max(0, min(rem, int(math.floor(rem * float(pre_frac) + 0.5))))
-            k_spec = rem - k_pre
+            k_pre = max(0, min(rem_main, int(math.floor(rem_main * float(pre_frac) + 0.5))))
+            k_spec = rem_main - k_pre
             added_pre = 0
             for p in ord_pre.tolist():
                 if added_pre >= k_pre:
@@ -335,6 +347,25 @@ def _select_iso_topk(
                     seen.add(p)
                     chosen.append(p)
                     added_spec += 1
+        elif rem_main > 0:
+            added_pre = 0
+            for p in ord_pre.tolist():
+                if added_pre >= rem_main:
+                    break
+                if p not in seen:
+                    seen.add(p)
+                    chosen.append(p)
+                    added_pre += 1
+        if s1_arr is not None and k_s1 > 0:
+            ord_s1 = np.argsort(-np.nan_to_num(s1_arr, nan=-1e9), kind="stable")
+            added_s1 = 0
+            for p in ord_s1.tolist():
+                if added_s1 >= k_s1:
+                    break
+                if p not in seen:
+                    seen.add(p)
+                    chosen.append(p)
+                    added_s1 += 1
         for p in ord_pre.tolist():
             if len(chosen) >= iso_topk:
                 break
@@ -4294,6 +4325,8 @@ def predict_dataframe(
                                 sq_kw["alt_masses"] = eff_alts
                                 sq_kw["alt_scans"] = eff_alt_sc
                                 sq_kw["w_cross"] = cfg.w_cross
+                            if cfg.mass_soft_ppm > 0.0:
+                                sq_kw["mass_soft_ppm"] = cfg.mass_soft_ppm
                             rr_out, rs1_out, rx_out, rpr_out = bag_serve.score_queries(
                                 engine,
                                 assets.cat,
@@ -4332,6 +4365,8 @@ def predict_dataframe(
                                 sqe_kw["w_cross"] = cfg.w_cross
                             if cfg.bag_total_peaks != 384:
                                 sqe_kw["total_peaks"] = cfg.bag_total_peaks
+                            if cfg.mass_soft_ppm > 0.0:
+                                sqe_kw["mass_soft_ppm"] = cfg.mass_soft_ppm
                             rr_out, rs1_out, rx_out, rpr_out = bag_serve.score_queries_ensemble(
                                 bag_models,
                                 assets.bag_mols,
@@ -5270,6 +5305,8 @@ def predict_dataframe(
                         an_scores=cand_an[q_i] if has_an_q else None,
                         w_an=cfg.w_an if has_an_q else 0.0,
                         an_topk_reserve=8 if cfg.w_an > 0.0 else 0,
+                        s1_scores=cand_s1[q_i] if cfg.w_cross != 0.0 else None,
+                        s1_topk_reserve=12 if (cfg.w_cross != 0.0 and cfg.iso_topk >= 48) else 0,
                     )
                     inj_p = c1_injected_pos.get(q_i)
                     prot_p = c1_protected_pos.get(q_i)
@@ -5568,6 +5605,411 @@ def predict_dataframe(
                         cand_iso_explained[q_i] = exp_full
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
+
+    n_iso_salt_fb_accepted = 0
+    if (
+        cfg.isotope_salt_fallback
+        and cfg.stage1_kind == "bag"
+        and bag_models
+        and assets.bag_adduct_names is not None
+        and assets.bag_mols is not None
+        and cfg.use_isophys
+        and iso_models
+        and not iso_skipped_deadline
+        and (strict or not deadline_exceeded(margin_s=300.0))
+    ):
+        pmz_fb_col = df_cal["precursor_mz"].to_list()
+        add_fb_col = df_cal["adduct"].to_list()
+        mzs_fb_col = df_cal["ms2_mzs"].to_list() if "ms2_mzs" in df_cal.columns else [None] * df_cal.height
+        its_fb_col = (
+            df_cal["ms2_normalized_intensities"].to_list()
+            if "ms2_normalized_intensities" in df_cal.columns
+            else [None] * df_cal.height
+        )
+        fb_tasks: list[tuple[int, str, float, str, str | None, bool, np.ndarray, float]] = []
+        fb_ppm = max(float(cfg.ppm), 20.0)
+        with _masked_spectral_ext_ok(
+            assets.cat, mask_rem_keys_for_ext, spec_ext_map, mask_all=mask_all_spec_ext
+        ):
+            for q_i in range(n_mols):
+                if degraded_flags[q_i] or q_i in error_msgs:
+                    continue
+                grp_i = scan_groups[q_i]
+                if not grp_i:
+                    continue
+                mid_q = mol_ids[q_i]
+                c1_q = c1_hits_map.get(mid_q)
+                if c1_q and _safe_float(c1_q[0].get("s1"), 0.0) >= 0.70:
+                    continue
+                prim_m = float(query_mass[q_i])
+                if not (math.isfinite(prim_m) and prim_m > 50.0):
+                    continue
+                has_m2_h, has_m1_h = detect_isotope_precursor_hints(
+                    [pmz_fb_col[r] for r in grp_i],
+                    [mzs_fb_col[r] for r in grp_i],
+                    [its_fb_col[r] for r in grp_i],
+                    prim_m,
+                )
+                has_mono_v = len(cand_iso_valid[q_i]) > 0 and bool(cand_iso_valid[q_i].any())
+                mono_best_exp = (
+                    float(np.nanmax(cand_iso_explained[q_i][cand_iso_valid[q_i]]))
+                    if (has_mono_v and len(cand_iso_explained[q_i]) == len(cand_iso_valid[q_i]))
+                    else float("nan")
+                )
+                mono_best_ll = (
+                    float(np.nanmax(cand_iso_ll_gen[q_i][cand_iso_valid[q_i]]))
+                    if (has_mono_v and len(cand_iso_ll_gen[q_i]) == len(cand_iso_valid[q_i]))
+                    else float("nan")
+                )
+                poor_mono = (
+                    (not has_mono_v)
+                    or (math.isfinite(mono_best_exp) and mono_best_exp < 0.25)
+                    or (math.isfinite(mono_best_ll) and mono_best_ll < -1.5)
+                )
+                if not (has_m2_h or has_m1_h or poor_mono):
+                    continue
+                hyps_fb = build_fallback_hypotheses(
+                    prim_m,
+                    [add_fb_col[r] for r in grp_i],
+                    has_m2_hint=has_m2_h,
+                    has_m1_hint=has_m1_h,
+                    poor_mono_fit=poor_mono,
+                )
+                pm_ban = (
+                    mask.per_mol_removed_keys.get(mid_q)
+                    if (mask is not None and mask.per_mol_removed_keys)
+                    else None
+                )
+                for tag_h, dm_h, filt_h, add_ov_h, dir_h in hyps_fb:
+                    tgt_m = prim_m + dm_h
+                    if not (math.isfinite(tgt_m) and tgt_m > 30.0):
+                        continue
+                    s_lo_f, s_hi_f, e_lo_f, e_hi_f = assets.cat.window(np.array([tgt_m]), fb_ppm)
+                    a_f, b_f, ea_f, eb_f = int(s_lo_f[0]), int(s_hi_f[0]), int(e_lo_f[0]), int(e_hi_f[0])
+                    s_r = np.arange(a_f, b_f, dtype=np.int64)
+                    if len(s_r):
+                        s_r = s_r[np.asarray(assets.cat.ident[a_f:b_f]) == s_r]
+                    e_r = np.arange(ea_f, eb_f, dtype=np.int64)
+                    if len(e_r):
+                        ok_er = np.asarray(assets.cat.ext_ok[ea_f:eb_f], dtype=np.bool_)
+                        e_r = e_r[ok_er]
+                        if pm_ban and spec_ext_row_keys and len(e_r):
+                            e_r = np.asarray(
+                                [r_e for r_e in e_r.tolist() if spec_ext_row_keys.get(int(r_e), "") not in pm_ban],
+                                dtype=np.int64,
+                            )
+                    cand_r = (
+                        np.concatenate([s_r, e_r + int(assets.cat.n)])
+                        if (len(s_r) and len(e_r))
+                        else (s_r if len(s_r) else (e_r + int(assets.cat.n) if len(e_r) else np.zeros(0, np.int64)))
+                    )
+                    if len(cand_r) == 0:
+                        continue
+                    kept_r = filter_fallback_candidate_rows(
+                        cand_r, assets.cat, assets.bag_mols, assets.store_smi, assets.ext_smi, filt_h
+                    )
+                    if len(kept_r) == 0 or len(kept_r) > 25_000:
+                        continue
+                    fb_tasks.append((q_i, tag_h, dm_h, filt_h, add_ov_h, dir_h, kept_r, tgt_m))
+
+        if fb_tasks:
+            bag_serve = importlib.import_module("casmi.models.inverse.bag.serve")
+            iso_score = importlib.import_module("casmi.models.isophys.score")
+            fb_row_idx: list[int] = []
+            fb_pmz_new: list[float | None] = []
+            fb_add_new: list[str | None] = []
+            fb_bag_grps: list[list[int]] = []
+            fb_iso_grps: list[list[int]] = []
+            for q_i, _tag, dm_h, _flt, add_ov_h, _dir_h, _kr, _tm in fb_tasks:
+                src_bag = selected_groups[q_i]
+                src_iso = iso_selected_groups[q_i]
+                union_src = list(dict.fromkeys([*src_bag, *src_iso]))
+                local_map: dict[int, int] = {}
+                for orig_r in union_src:
+                    new_r = len(fb_row_idx)
+                    local_map[orig_r] = new_r
+                    fb_row_idx.append(orig_r)
+                    p_old = pmz_fb_col[orig_r]
+                    a_old = add_fb_col[orig_r]
+                    if add_ov_h is not None:
+                        fb_pmz_new.append(None if p_old is None else float(p_old))
+                        a_norm = normalize_adduct_alias(str(a_old or ""))
+                        fb_add_new.append(add_ov_h if a_norm == "[M+H]+" else a_old)
+                    else:
+                        pf_o = float(p_old) if (p_old is not None and math.isfinite(float(p_old))) else float("nan")
+                        fb_pmz_new.append((pf_o + dm_h) if (math.isfinite(pf_o) and pf_o + dm_h > 0.0) else p_old)
+                        fb_add_new.append(a_old)
+                fb_bag_grps.append([local_map[r] for r in src_bag])
+                fb_iso_grps.append([local_map[r] for r in src_iso])
+
+            df_fb = df_cal[fb_row_idx].with_columns(
+                [
+                    pl.Series("precursor_mz", fb_pmz_new, dtype=pl.Float64),
+                    pl.Series("adduct", fb_add_new, dtype=pl.String),
+                ]
+            )
+            sp_fb, _ = _pack_bag_scans(
+                df_fb,
+                assets.bag_adduct_names,
+                max_peaks=cfg.max_peaks,
+                above_precursor_da=cfg.above_precursor_da,
+                shift_pos=np.zeros(df_fb.height, dtype=np.bool_),
+            )
+            fb_sc_arr = np.full((len(fb_tasks), BAG_MAX_SCANS), -1, dtype=np.int32)
+            fb_ms_arr = np.zeros(len(fb_tasks), dtype=np.float64)
+            for t_i, g_b in enumerate(fb_bag_grps):
+                fb_sc_arr[t_i, : min(len(g_b), BAG_MAX_SCANS)] = g_b[:BAG_MAX_SCANS]
+                fb_ms_arr[t_i] = fb_tasks[t_i][7]
+            fb_use_pr = assets.bag_prior if cfg.alpha_prior != 0.0 else None
+            fb_eff_al = (
+                (cfg.alpha_prior / cfg.w_bag) if (cfg.w_bag > 0.0 and cfg.alpha_prior != 0.0) else cfg.alpha_prior
+            )
+            fb_b_amp = resolved_amp_dtype if device.type == "cuda" else torch.float32
+            fb_r_l, fb_s1_l, fb_x_l, fb_pr_l = bag_serve.score_candidate_rows(
+                bag_models,
+                assets.bag_mols,
+                sp_fb,
+                assets.cat,
+                fb_sc_arr,
+                fb_ms_arr,
+                [t[6] for t in fb_tasks],
+                device,
+                prior_model=fb_use_pr,
+                alpha_prior=fb_eff_al,
+                both_top=cfg.both_top,
+                topk=32,
+                stage_gpu=stage_gpu,
+                amp_dtype=fb_b_amp,
+                total_peaks=cfg.bag_total_peaks,
+                mass_soft_ppm=cfg.mass_soft_ppm,
+            )
+            fb_sel_cols = _extract_scan_selection_cols(df_fb)
+            fb_iso_any_dn = any(
+                bool(getattr(getattr(m, "cfg", None), "pre_denoise_abc_iso", False)) for m in iso_models
+            )
+            fb_iso_mpk = (
+                None
+                if fb_iso_any_dn
+                else max(int(getattr(getattr(m, "cfg", None), "eval_max_peaks", cfg.max_peaks)) for m in iso_models)
+            )
+            fb_non_empty = [t_i for t_i in range(len(fb_tasks)) if len(fb_r_l[t_i]) > 0]
+            if fb_non_empty:
+                fb_raw_bags = _extract_raw_scans_clean(
+                    df_fb,
+                    fb_iso_grps,
+                    fb_non_empty,
+                    max_scans=eff_iso_max_scans,
+                    max_peaks=fb_iso_mpk,
+                    above_precursor_da=cfg.above_precursor_da,
+                    shift_pos=np.zeros(df_fb.height, dtype=np.bool_),
+                    sel_cols=fb_sel_cols,
+                )
+                fb_smis_l: list[list[str]] = []
+                fb_keys_l: list[list[str]] = []
+                fb_cand_kmap: dict[str, str] = {}
+                for t_i in fb_non_empty:
+                    rr_t = fb_r_l[t_i]
+                    is_e_t = rr_t >= int(assets.cat.n)
+                    loc_t = np.where(is_e_t, rr_t - int(assets.cat.n), rr_t)
+                    sm_t = _decode_row_smiles(loc_t, is_e_t, assets.store_smi, assets.ext_smi)
+                    ks_t = _decode_row_keys_batch([loc_t], [is_e_t], [sm_t], assets)[0]
+                    fb_smis_l.append(sm_t)
+                    fb_keys_l.append(ks_t)
+                    for s_v, k_v in zip(sm_t, ks_t, strict=True):
+                        if s_v and k_v and s_v not in fb_cand_kmap:
+                            fb_cand_kmap[s_v] = k_v
+                fb_iso_kw: dict[str, object] = {
+                    "use_cache": False,
+                    "workers": shard_workers(4),
+                    "pair_budget": eff_iso_pair_budget,
+                    "use_bilateral": True,
+                }
+                fb_iso_fn = (
+                    iso_score.score_raw_bags_candidates
+                    if len(iso_models) == 1
+                    else iso_score.score_raw_bags_candidates_ensemble
+                )
+                fb_sig = inspect.signature(fb_iso_fn).parameters
+                if fb_cand_kmap and "cand_keys_map" in fb_sig:
+                    fb_iso_kw["cand_keys_map"] = fb_cand_kmap
+                if strict and "deadline_margin_s" in fb_sig:
+                    fb_iso_kw["deadline_margin_s"] = -1e9
+                if "pre_denoise_abc_iso" in fb_sig:
+                    fb_iso_kw["pre_denoise_abc_iso"] = bool(
+                        getattr(getattr(iso_models[0], "cfg", None), "pre_denoise_abc_iso", False)
+                    )
+                if "tta_ppm_grid" in fb_sig:
+                    fb_iso_kw["tta_ppm_grid"] = cfg.iso_tta_ppm
+                if "tta_ce_grid" in fb_sig:
+                    fb_iso_kw["tta_ce_grid"] = cfg.iso_tta_ce
+                fb_has_km = mask is not None and (bool(mask.removed_keys) or bool(mask.per_mol_removed_keys))
+                fb_row_only = bool(
+                    mask is not None
+                    and mask.removed_rows is not None
+                    and len(mask.removed_rows) > 0
+                    and not fb_has_km
+                )
+                if "analog_index" in fb_sig and not fb_row_only:
+                    fb_iso_an = (
+                        assets.isophys_analog_index
+                        if assets.isophys_analog_index is not None
+                        else (
+                            assets.analog_index
+                            if (assets.analog_index is not None and hasattr(assets.analog_index, "to_gpu_tables"))
+                            else None
+                        )
+                    )
+                    if fb_iso_an is not None:
+                        if not fb_has_km:
+                            fb_iso_kw["analog_index"] = fb_iso_an
+                        elif "excl_ik14_hashes" in fb_sig:
+                            iso_an_mod = importlib.import_module("casmi.models.isophys.analog")
+                            h_fn = iso_an_mod.hash_ik14_bytes
+                            fb_iso_kw["analog_index"] = fb_iso_an
+                            fb_iso_kw["excl_ik14_hashes"] = (
+                                {int(h_fn(str(k).encode("ascii", errors="ignore"))) for k in mask.removed_keys if k}
+                                if (mask is not None and mask.removed_keys)
+                                else None
+                            )
+                            if "per_bag_excl_ik14_hashes" in fb_sig and mask is not None and mask.per_mol_removed_keys:
+                                fb_iso_kw["per_bag_excl_ik14_hashes"] = [
+                                    (
+                                        {
+                                            int(h_fn(str(k).encode("ascii", errors="ignore")))
+                                            for k in mask.per_mol_removed_keys.get(mol_ids[fb_tasks[t_i][0]], ())
+                                            if k
+                                        }
+                                        or None
+                                    )
+                                    for t_i in fb_non_empty
+                                ]
+                fb_iso_out = None
+                try:
+                    if len(iso_models) == 1:
+                        with _staged_on_device([iso_models[0]], device, stage_gpu):
+                            fb_iso_out = iso_score.score_raw_bags_candidates(
+                                iso_models[0], fb_raw_bags, fb_smis_l, device, **fb_iso_kw
+                            )
+                    else:
+                        fb_iso_out = iso_score.score_raw_bags_candidates_ensemble(
+                            iso_models, fb_raw_bags, fb_smis_l, device, stage_gpu=stage_gpu, **fb_iso_kw
+                        )
+                except Exception as exc:
+                    if strict:
+                        raise
+                    errors.append(f"isotope_salt_fallback: {type(exc).__name__}: {exc}")
+                _clear_cuda_cache(device)
+                if fb_iso_out is not None:
+                    for loc_pos, t_i in enumerate(fb_non_empty):
+                        q_i = fb_tasks[t_i][0]
+                        dir_h = fb_tasks[t_i][5]
+                        res_f = fb_iso_out[loc_pos]
+                        arr_f = np.asarray(res_f["score"], dtype=np.float64)
+                        rv_f = res_f.get("valid")
+                        v_f = (
+                            np.asarray(rv_f, dtype=np.bool_)
+                            if rv_f is not None
+                            else np.ones(len(arr_f), dtype=np.bool_)
+                        )
+                        v_f = v_f & np.isfinite(arr_f) & (arr_f > -1e8)
+                        if not v_f.any():
+                            continue
+                        best_fb_iso = float(np.max(arr_f[v_f]))
+                        exp_f_raw = res_f.get("explained")
+                        exp_f_arr = (
+                            np.asarray(exp_f_raw, dtype=np.float64)
+                            if (exp_f_raw is not None and len(exp_f_raw) == len(arr_f))
+                            else None
+                        )
+                        best_fb_exp = (
+                            float(np.nanmax(exp_f_arr[v_f]))
+                            if (exp_f_arr is not None and np.isfinite(exp_f_arr[v_f]).any())
+                            else float("nan")
+                        )
+                        has_mono_v = len(cand_iso_valid[q_i]) > 0 and bool(cand_iso_valid[q_i].any())
+                        mono_best_iso = float(np.max(cand_iso[q_i][cand_iso_valid[q_i]])) if has_mono_v else -1e9
+                        mono_best_exp = (
+                            float(np.nanmax(cand_iso_explained[q_i][cand_iso_valid[q_i]]))
+                            if (has_mono_v and len(cand_iso_explained[q_i]) == len(cand_iso_valid[q_i]))
+                            else float("nan")
+                        )
+                        if not has_mono_v:
+                            accept = True
+                        elif dir_h:
+                            accept = best_fb_iso >= mono_best_iso - 0.5
+                        else:
+                            exp_ok = (
+                                True
+                                if not (math.isfinite(best_fb_exp) and math.isfinite(mono_best_exp))
+                                else (best_fb_exp >= mono_best_exp + 0.05)
+                            )
+                            accept = (best_fb_iso > mono_best_iso + 1.5) and exp_ok
+                        if not accept:
+                            continue
+                        sm_f = fb_smis_l[loc_pos]
+                        ks_f = fb_keys_l[loc_pos]
+                        s1_f = fb_s1_l[t_i]
+                        x_f = fb_x_l[t_i]
+                        pr_f = fb_pr_l[t_i]
+                        seen_k = set(cand_keys[q_i])
+                        keep_j = [
+                            j
+                            for j in range(len(sm_f))
+                            if bool(v_f[j]) and sm_f[j] and ks_f[j] and ks_f[j] not in seen_k
+                        ]
+                        if not keep_j:
+                            continue
+                        n_iso_salt_fb_accepted += 1
+                        kj = np.asarray(keep_j, dtype=np.int64)
+                        old_n = len(cand_smis[q_i])
+                        cand_smis[q_i] = cand_smis[q_i] + [sm_f[j] for j in keep_j]
+                        cand_keys[q_i] = cand_keys[q_i] + [ks_f[j] for j in keep_j]
+                        if cand_ext_ids[q_i] is not None and len(cand_ext_ids[q_i]) == old_n:
+                            rr_t = fb_r_l[t_i][kj]
+                            fb_ext_ids = np.where(rr_t >= int(assets.cat.n), rr_t - int(assets.cat.n), -1).astype(
+                                np.int64, copy=False
+                            )
+                            cand_ext_ids[q_i] = np.concatenate([cand_ext_ids[q_i], fb_ext_ids])
+                        cand_s1[q_i] = np.concatenate([cand_s1[q_i], s1_f[kj]])
+                        cand_cross[q_i] = np.concatenate([cand_cross[q_i], x_f[kj]])
+                        cand_prior[q_i] = np.concatenate([cand_prior[q_i], pr_f[kj]])
+                        if len(cand_an[q_i]) == old_n:
+                            cand_an[q_i] = np.concatenate([cand_an[q_i], np.zeros(len(kj), dtype=np.float64)])
+                        if len(cand_an_tan[q_i]) == old_n:
+                            cand_an_tan[q_i] = np.concatenate([cand_an_tan[q_i], np.zeros(len(kj), dtype=np.float64)])
+                        if len(cand_iso[q_i]) == old_n:
+                            cand_iso[q_i] = np.concatenate([cand_iso[q_i], arr_f[kj]])
+                            cand_iso_valid[q_i] = np.concatenate([cand_iso_valid[q_i], np.ones(len(kj), dtype=np.bool_)])
+                        else:
+                            cand_iso[q_i] = np.concatenate([np.full(old_n, float(np.min(arr_f[kj])) - 2.0), arr_f[kj]])
+                            cand_iso_valid[q_i] = np.concatenate(
+                                [np.zeros(old_n, dtype=np.bool_), np.ones(len(kj), dtype=np.bool_)]
+                            )
+                        for comp_arrs, comp_k, imp_m2 in (
+                            (cand_iso_ll_gen, "ll_gen", True),
+                            (cand_iso_ll_miss, "ll_miss", False),
+                            (cand_iso_bilat, "r_bilat", False),
+                            (cand_iso_slate, "r_slate", False),
+                            (cand_iso_explained, "explained", False),
+                        ):
+                            raw_c = res_f.get(comp_k)
+                            if raw_c is not None and len(raw_c) == len(arr_f):
+                                vals_c = np.asarray(raw_c, dtype=np.float64)[kj]
+                                fin_c = vals_c[np.isfinite(vals_c)]
+                                fill_c = (float(np.min(fin_c)) - 2.0) if (imp_m2 and len(fin_c)) else 0.0
+                                vals_c = np.where(np.isfinite(vals_c), vals_c, fill_c)
+                                if len(comp_arrs[q_i]) == old_n:
+                                    comp_arrs[q_i] = np.concatenate([comp_arrs[q_i], vals_c])
+                                elif old_n == 0:
+                                    comp_arrs[q_i] = vals_c
+                                else:
+                                    comp_arrs[q_i] = np.concatenate([np.full(old_n, fill_c, dtype=np.float64), vals_c])
+                        if res_f.get("ll_gen") is not None and len(res_f["ll_gen"]) == len(arr_f):
+                            ll_g_k = np.asarray(res_f["ll_gen"], dtype=np.float32)[kj]
+                            if len(cand_iso_gen[q_i]) == old_n:
+                                cand_iso_gen[q_i] = np.concatenate([cand_iso_gen[q_i], ll_g_k])
+                            else:
+                                cand_iso_gen[q_i] = np.concatenate([np.full(old_n, -np.inf, dtype=np.float32), ll_g_k])
 
     if (
         cfg.use_c1_gate
@@ -6384,6 +6826,7 @@ def predict_dataframe(
         "electron_shift_by_instrument": dict(shift_by_inst),
         "electron_shift_support_by_instrument": dict(shift_support_by_inst),
         "online_calibration_by_instrument": {g: c.to_dict() for g, c in cal_by_inst.items()},
+        "n_isotope_salt_fallback_accepted": int(n_iso_salt_fb_accepted),
         "amp_dtype": amp_report,
         "force_fp16": casmi_device.force_fp16(),
         "elapsed_s": round(time.perf_counter() - t0, 3),
