@@ -1,16 +1,25 @@
 from __future__ import annotations
 
+import atexit
 import contextlib
+import multiprocessing as mp
 import os
 import sys
-from functools import lru_cache
+from collections import OrderedDict
+from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
-from rdkit import Chem, RDConfig
+from rdkit import Chem, RDConfig, RDLogger
 
 _NP_MODEL = None
 _NP_MOD = None
 _SA_MOD = None
+_SCORE_CACHE_MAX = 65536
+_SCORE_CACHE: OrderedDict[str, tuple[bool, float, float]] = OrderedDict()
+_PERSISTENT_POOL: ProcessPoolExecutor | None = None
+_PERSISTENT_WORKERS: int = 0
+_PARALLEL_MIN_MISSES = 16
 
 _BAD_SMARTS: tuple[tuple[str, float], ...] = (
     ("[#8]-[#8]", -4.0),
@@ -146,8 +155,12 @@ def _has_excessive_fused_3rings(mol: Chem.Mol) -> bool:
     return False
 
 
-@lru_cache(maxsize=65536)
-def _score_single_smiles(smi: str) -> tuple[bool, float, float]:
+def _worker_init() -> None:
+    RDLogger.DisableLog("rdApp.*")
+    _ensure_models()
+
+
+def _compute_single_smiles(smi: str) -> tuple[bool, float, float]:
     if not smi:
         return False, 0.0, -5.0
     m = Chem.MolFromSmiles(smi)
@@ -172,6 +185,108 @@ def _score_single_smiles(smi: str) -> tuple[bool, float, float]:
     if sasc > sa_thresh:
         pen -= 1.0 * (sasc - sa_thresh)
     return True, npsc, pen
+
+
+def _score_smiles_chunk(smis: list[str]) -> list[tuple[bool, float, float]]:
+    return [_compute_single_smiles(s) for s in smis]
+
+
+def _cache_get(smi: str) -> tuple[bool, float, float] | None:
+    val = _SCORE_CACHE.get(smi)
+    if val is not None:
+        _SCORE_CACHE.move_to_end(smi)
+    return val
+
+
+def _cache_put(smi: str, val: tuple[bool, float, float]) -> None:
+    _SCORE_CACHE[smi] = val
+    _SCORE_CACHE.move_to_end(smi)
+    while len(_SCORE_CACHE) > _SCORE_CACHE_MAX:
+        _SCORE_CACHE.popitem(last=False)
+
+
+def clear_prior_cache() -> None:
+    _SCORE_CACHE.clear()
+
+
+def _score_single_smiles(smi: str) -> tuple[bool, float, float]:
+    cached = _cache_get(smi)
+    if cached is not None:
+        return cached
+    val = _compute_single_smiles(smi)
+    _cache_put(smi, val)
+    return val
+
+
+def make_prior_pool(workers: int) -> ProcessPoolExecutor:
+    return ProcessPoolExecutor(
+        max_workers=max(1, int(workers)),
+        mp_context=mp.get_context("forkserver"),
+        initializer=_worker_init,
+    )
+
+
+def shutdown_prior_pool() -> None:
+    global _PERSISTENT_POOL, _PERSISTENT_WORKERS
+    if _PERSISTENT_POOL is not None:
+        with contextlib.suppress(Exception):
+            _PERSISTENT_POOL.shutdown(wait=True)
+        _PERSISTENT_POOL = None
+        _PERSISTENT_WORKERS = 0
+
+
+atexit.register(shutdown_prior_pool)
+
+
+def _get_persistent_pool(workers: int) -> ProcessPoolExecutor:
+    global _PERSISTENT_POOL, _PERSISTENT_WORKERS
+    eff_w = max(1, int(workers))
+    if _PERSISTENT_POOL is None or eff_w != _PERSISTENT_WORKERS:
+        shutdown_prior_pool()
+        _PERSISTENT_POOL = make_prior_pool(eff_w)
+        _PERSISTENT_WORKERS = eff_w
+    return _PERSISTENT_POOL
+
+
+def score_chemical_priors_batch(
+    smiles_list: Sequence[str],
+    workers: int = 0,
+    pool: ProcessPoolExecutor | None = None,
+) -> dict[str, tuple[bool, float, float]]:
+    out: dict[str, tuple[bool, float, float]] = {}
+    if not smiles_list:
+        return out
+    unique_smis = list(dict.fromkeys(smiles_list))
+    misses: list[str] = []
+    for smi in unique_smis:
+        cached = _cache_get(smi)
+        if cached is not None:
+            out[smi] = cached
+        else:
+            misses.append(smi)
+    if not misses:
+        return out
+    n_miss = len(misses)
+    if pool is not None:
+        eff_w = max(1, int(getattr(pool, "_max_workers", 0) or workers or 2))
+        chunk = max(8, min(256, (n_miss + eff_w * 4 - 1) // (eff_w * 4)))
+        chunks = [misses[i : i + chunk] for i in range(0, n_miss, chunk)]
+        parts = list(pool.map(_score_smiles_chunk, chunks))
+        results = [r for part in parts for r in part]
+    elif int(workers) > 1 and n_miss >= _PARALLEL_MIN_MISSES:
+        eff_w = int(workers)
+        chunk = max(8, min(256, (n_miss + eff_w * 4 - 1) // (eff_w * 4)))
+        chunks = [misses[i : i + chunk] for i in range(0, n_miss, chunk)]
+        ex = _get_persistent_pool(eff_w)
+        parts = list(ex.map(_score_smiles_chunk, chunks))
+        results = [r for part in parts for r in part]
+    else:
+        _ensure_models()
+        results = [_compute_single_smiles(s) for s in misses]
+    for smi, val in zip(misses, results, strict=True):
+        _cache_put(smi, val)
+        out[smi] = val
+    return out
 
 
 def ertl_np_scores(smiles_list: list[str]) -> np.ndarray:
@@ -200,6 +315,8 @@ def score_chemical_prior(
     smiles_list: list[str],
     *,
     query_np_est: float = 0.0,
+    workers: int = 0,
+    pool: ProcessPoolExecutor | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     n = len(smiles_list)
     prior = np.zeros(n, dtype=np.float32)
@@ -207,11 +324,11 @@ def score_chemical_prior(
     hyg_arr = np.zeros(n, dtype=np.float32)
     if n == 0:
         return prior, np_arr, hyg_arr
-    _ensure_models()
+    scored = score_chemical_priors_batch(smiles_list, workers=workers, pool=pool)
     q_np = float(query_np_est)
     np_gate = 1.0 / (1.0 + np.exp(-2.5 * (q_np - 0.15)))
     for i, smi in enumerate(smiles_list):
-        valid, npsc, pen = _score_single_smiles(smi)
+        valid, npsc, pen = scored[smi]
         if not valid:
             hyg_arr[i] = -5.0
             prior[i] = -5.0
