@@ -90,6 +90,7 @@ def rehearse(
     t4_gpu_factor: float = 3.0,
     target_queries: int = 10000,
     max_projected_hours: float = 6.5,
+    min_projection_queries: int = 64,
     max_rss_gb: float = 22.0,
     max_vram_mb: float = 14000.0,
     c3_stress_c1_max: float | None = None,
@@ -168,12 +169,24 @@ def rehearse(
                 for sr in shard_reports
             )
             max_predict_s: float | None = max(float(sr["predict_elapsed_s"]) for sr in shard_reports)
-            projected_target_s = setup_s + load_s + max_predict_s * effective_t4_factor * (target_queries / scored_n)
+            startup_s = setup_s + load_s
+            steady_state_s_per_query = max_predict_s / scored_n
+            projected_target_s = startup_s + max_predict_s * effective_t4_factor * (target_queries / scored_n)
         else:
             load_s = None
             max_predict_s = None
+            startup_s = setup_s
+            steady_state_s_per_query = max_shard_s / scored_n
             projected_target_s = setup_s + max_shard_s * effective_t4_factor * (target_queries / scored_n)
         projected_hours = projected_target_s / 3600.0
+        c3_stress_mode = c3_stress_c1_max is not None
+        projection_skip_reasons: list[str] = []
+        if c3_stress_mode:
+            projection_skip_reasons.append("c3_stress_mode")
+        if max_queries is not None and min_projection_queries > 0 and scored_raw < min_projection_queries:
+            projection_skip_reasons.append(f"cold_smoke_n={scored_raw}<{min_projection_queries}")
+        projection_valid = not projection_skip_reasons
+        projection_skip_reason = "; ".join(projection_skip_reasons) if projection_skip_reasons else None
         peak_shard_rss_mb = float(rep.get("peak_shard_rss_mb", 0.0))
         est_total_rss_gb = (float(rep["parent_rss_mb"]) + peak_shard_rss_mb * actual_shards) / 1024.0
         shard_vrams = [
@@ -213,7 +226,7 @@ def rehearse(
             failures.append("peak_shard_rss_mb was not measured (<= 0.0)")
         if min_c3_triggered > 0 and c3_triggered < min_c3_triggered:
             failures.append(f"c3_triggered {c3_triggered} is below required minimum {min_c3_triggered}")
-        if projected_hours > max_projected_hours:
+        if projection_valid and projected_hours > max_projected_hours:
             failures.append(
                 f"projected {target_queries}-query time {projected_hours:.2f}h (factor={effective_t4_factor:.2f}x) "
                 f"exceeds limit {max_projected_hours:.2f}h"
@@ -236,15 +249,23 @@ def rehearse(
             "degraded_queries": rep["degraded_queries"],
             "c3_triggered": c3_triggered,
             "c3_elapsed_s": round(c3_elapsed_s, 3),
+            "c3_stress_mode": c3_stress_mode,
             "setup_s": setup_s,
             "load_s": round(load_s, 3) if load_s is not None else None,
+            "startup_s": round(startup_s, 3),
             "max_predict_elapsed_s": round(max_predict_s, 3) if max_predict_s is not None else None,
+            "steady_state_s_per_query": round(steady_state_s_per_query, 4),
+            "steady_state_t4_s_per_query": round(steady_state_s_per_query * effective_t4_factor, 4),
             "max_shard_elapsed_s": max_shard_s,
             "t4_gpu_factor": t4_gpu_factor,
             "gpu_contention_factor": round(gpu_contention, 3),
             "effective_t4_factor": round(effective_t4_factor, 3),
             "target_queries": target_queries,
-            "projected_target_hours": round(projected_hours, 3),
+            "min_projection_queries": min_projection_queries,
+            "projection_valid": projection_valid,
+            "projection_skip_reason": projection_skip_reason,
+            "raw_projected_target_hours": round(projected_hours, 3),
+            "projected_target_hours": round(projected_hours, 3) if projection_valid else None,
             "est_total_rss_gb": round(est_total_rss_gb, 3),
             "peak_cuda_allocated_mb": round(peak_cuda_allocated_mb, 1),
             "peak_cuda_reserved_mb": round(peak_cuda_reserved_mb, 1),
@@ -277,6 +298,7 @@ def main() -> int:
     ap.add_argument("--t4-gpu-factor", type=float, default=3.0)
     ap.add_argument("--target-queries", type=int, default=10000)
     ap.add_argument("--max-projected-hours", type=float, default=6.5)
+    ap.add_argument("--min-projection-queries", type=int, default=64)
     ap.add_argument("--max-rss-gb", type=float, default=22.0)
     ap.add_argument("--max-vram-mb", type=float, default=14000.0)
     ap.add_argument("--c3-stress-c1-max", type=float, default=None)
@@ -298,6 +320,7 @@ def main() -> int:
         t4_gpu_factor=a.t4_gpu_factor,
         target_queries=a.target_queries,
         max_projected_hours=a.max_projected_hours,
+        min_projection_queries=a.min_projection_queries,
         max_rss_gb=a.max_rss_gb,
         max_vram_mb=a.max_vram_mb,
         c3_stress_c1_max=a.c3_stress_c1_max,

@@ -473,6 +473,7 @@ def stage_release(
     open_ext_ms2: Path | None = None,
     open_ext_wave2_ms2: Path | None = None,
     c3_writer_ckpt: Path | None = None,
+    c3_gate: Path | None = None,
     c3_trigger_gate: Path | None = None,
     s2v6_ckpt: Path | None = None,
     s2v6_ckpts: Sequence[Path] | None = None,
@@ -593,6 +594,19 @@ def stage_release(
         norm_keys.add(rel)
         staged_artifacts[rel] = Path(c3_writer_ckpt)
         writer_rel = rel
+
+    if c3_gate is not None:
+        cg_p = Path(c3_gate)
+        if not cg_p.is_file():
+            raise FileNotFoundError(f"c3_gate json not found: {cg_p}")
+        cg_obj = json.loads(cg_p.read_text(encoding="utf-8"))
+        if not isinstance(cg_obj, dict):
+            raise ValueError(f"c3_gate must be a JSON object: {cg_p}")
+        rel = "c3_gate.json"
+        if rel in norm_keys:
+            raise ValueError(f"duplicate artifact key {rel!r}: provided via both c3_gate and artifacts")
+        norm_keys.add(rel)
+        staged_artifacts[rel] = cg_p
 
     if c3_trigger_gate is not None:
         rel = "c3_trigger_gate.json"
@@ -777,6 +791,7 @@ def main() -> int:
     ap.add_argument("--open-ext-ms2", type=Path, default=None)
     ap.add_argument("--open-ext-wave2-ms2", type=Path, default=None)
     ap.add_argument("--c3-writer-ckpt", type=Path, default=None)
+    ap.add_argument("--c3-gate", type=Path, default=None)
     ap.add_argument("--c3-trigger-gate", type=Path, default=None)
     ap.add_argument("--s2v6-ckpt", type=Path, default=None)
     ap.add_argument("--s2v6-ckpts", action="extend", nargs="+", type=Path, default=[])
@@ -791,6 +806,7 @@ def main() -> int:
     ap.add_argument("--iso-topk", type=int, default=None)
     ap.add_argument("--iso-pre-frac", type=float, default=None)
     ap.add_argument("--ppm", type=float, default=None)
+    ap.add_argument("--mass-soft-ppm", type=float, default=None)
     ap.add_argument("--topk", type=int, default=None)
     ap.add_argument("--c1-absent-floor", type=float, default=None)
     ap.add_argument("--c1-neural-temp", type=float, default=None)
@@ -837,6 +853,7 @@ def main() -> int:
         "iso_topk",
         "iso_pre_frac",
         "ppm",
+        "mass_soft_ppm",
         "topk",
         "c1_absent_floor",
         "c1_neural_temp",
@@ -870,6 +887,7 @@ def main() -> int:
         open_ext_ms2=a.open_ext_ms2,
         open_ext_wave2_ms2=a.open_ext_wave2_ms2,
         c3_writer_ckpt=a.c3_writer_ckpt,
+        c3_gate=a.c3_gate,
         c3_trigger_gate=a.c3_trigger_gate,
         s2v6_ckpt=a.s2v6_ckpt,
         s2v6_ckpts=a.s2v6_ckpts or None,

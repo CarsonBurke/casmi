@@ -639,6 +639,176 @@ def test_submit_telemetry_consistency_and_rehearse_vram_and_projection(tmp_path:
     assert summary_fb["max_predict_elapsed_s"] is None
     expected_old_s = 12.0 + 120.0 * 3.0 * (10000 / 400)
     assert summary_fb["projected_target_hours"] == pytest.approx(round(expected_old_s / 3600.0, 3))
+    assert summary_fb["projection_valid"] is True
+
+    cold_stress_rep = dict(base_rep)
+    cold_stress_rep["shards"] = 1
+    cold_stress_rep["visible_gpus"] = 1
+    cold_stress_rep["scored_queries"] = 8
+    cold_stress_rep["max_shard_elapsed_s"] = 293.841
+    cold_stress_rep["shard_reports"] = [
+        {
+            "shard": 0,
+            "elapsed_s": 293.841,
+            "load_elapsed_s": 152.983,
+            "predict_elapsed_s": 140.856,
+            "peak_cuda_allocated_mb": 3392.1,
+            "peak_cuda_reserved_mb": 3870.0,
+            "c3_online_stats": {"n_gated": 2, "elapsed_s": 33.461},
+        }
+    ]
+    bundle_stress = tmp_path / "bundle_stress"
+    (bundle_stress / "artifacts").mkdir(parents=True)
+    cfg_s = json.dumps({"schema": "casmi.pipeline.v1", "c3_gate_c1_max": 0.35}) + "\n"
+    (bundle_stress / "artifacts/pipeline_config.json").write_text(cfg_s, encoding="utf-8")
+    (bundle_stress / "casmi-release.json").write_text(
+        json.dumps({"files": {"artifacts/pipeline_config.json": {"bytes": len(cfg_s), "sha256": "0" * 64}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rehearse_release, "_load_submit", lambda: _make_fake_submit(cold_stress_rep))
+    summary_cs = rehearse(
+        input_root=inp,
+        bundle=bundle_stress,
+        test_path=test_p,
+        sample_csv=sample_p,
+        shards=1,
+        gpus=1,
+        cpus=None,
+        max_queries=8,
+        t4_gpu_factor=3.0,
+        target_queries=10000,
+        max_projected_hours=9.0,
+        max_rss_gb=22.0,
+        max_vram_mb=14000.0,
+        c3_stress_c1_max=1.0,
+        min_c3_triggered=1,
+    )
+    assert summary_cs["passed"] is True
+    assert summary_cs["c3_stress_mode"] is True
+    assert summary_cs["projection_valid"] is False
+    assert summary_cs["projected_target_hours"] is None
+    assert summary_cs["raw_projected_target_hours"] > 100.0
+    assert summary_cs["startup_s"] == pytest.approx(12.0 + 152.985, abs=1e-3)
+    assert summary_cs["steady_state_s_per_query"] == pytest.approx(round(140.856 / 8.0, 4))
+    assert "c3_stress_mode" in summary_cs["projection_skip_reason"]
+    assert "cold_smoke_n=8<64" in summary_cs["projection_skip_reason"]
+
+    summary_cold_only = rehearse(
+        input_root=inp,
+        bundle=bundle_ok,
+        test_path=test_p,
+        sample_csv=sample_p,
+        shards=1,
+        gpus=1,
+        cpus=None,
+        max_queries=8,
+        t4_gpu_factor=3.0,
+        target_queries=10000,
+        max_projected_hours=9.0,
+        max_rss_gb=22.0,
+        max_vram_mb=14000.0,
+    )
+    assert summary_cold_only["passed"] is True
+    assert summary_cold_only["projection_valid"] is False
+    assert summary_cold_only["projection_skip_reason"] == "cold_smoke_n=8<64"
+
+    with pytest.raises(RuntimeError, match="c3_triggered 2 is below required minimum 3"):
+        rehearse(
+            input_root=inp,
+            bundle=bundle_stress,
+            test_path=test_p,
+            sample_csv=sample_p,
+            shards=1,
+            gpus=1,
+            cpus=None,
+            c3_stress_c1_max=1.0,
+            min_c3_triggered=3,
+        )
+
+    over_time_rep = dict(base_rep)
+    over_time_rep["shard_reports"] = [
+        {"shard": 0, "elapsed_s": 400.0, "load_elapsed_s": 50.0, "predict_elapsed_s": 350.0, "peak_cuda_reserved_mb": 4000.0},
+        {"shard": 1, "elapsed_s": 400.0, "load_elapsed_s": 50.0, "predict_elapsed_s": 350.0, "peak_cuda_reserved_mb": 4000.0},
+    ]
+    monkeypatch.setattr(rehearse_release, "_load_submit", lambda: _make_fake_submit(over_time_rep))
+    with pytest.raises(RuntimeError, match=r"projected 10000-query time .* exceeds limit 6\.50h"):
+        rehearse(
+            input_root=inp,
+            bundle=bundle_ok,
+            test_path=test_p,
+            sample_csv=sample_p,
+            shards=2,
+            gpus=2,
+            cpus=None,
+            max_projected_hours=6.5,
+        )
+
+
+def test_stage_release_isophys_analog_v3_s2v6_ckpts_and_c3_gate(tmp_path: Path) -> None:
+    from casmi.pipeline.crossfit.pipeline_cfg import PipelineConfig
+    from scripts.kaggle import stage_release as sr
+
+    iso_an_dir = tmp_path / "isophys_analog_v3.mmap"
+    iso_an_dir.mkdir()
+    for fn in sr._ISOPHYS_ANALOG_MMAP_FILES:
+        (iso_an_dir / fn).write_bytes(b"isophys_analog_idx_v1\n" if fn == "schema.txt" else b"\x00")
+    bag_p = tmp_path / "bag.pt"
+    iso_p = tmp_path / "iso.pt"
+    s2_0 = tmp_path / "s2_0.pt"
+    s2_1 = tmp_path / "s2_1.pt"
+    c1_p = tmp_path / "c1_gate.json"
+    c3g_p = tmp_path / "c3_gate.json"
+    pr_p = tmp_path / "prior_f0.json"
+    for p in (bag_p, iso_p, s2_0, s2_1):
+        p.write_bytes(b"ckpt")
+    c1_p.write_text(json.dumps({"feature_names": ["s1"], "mean": [0.5], "spread": [0.1], "weight": [1.0], "bias": 0.0}), encoding="utf-8")
+    c3g_p.write_text(json.dumps({"bias": -1.0, "w_delta_iso": 1.0}), encoding="utf-8")
+    pr_p.write_text(json.dumps({"mean": [0.0], "spread": [1.0], "weight": [1.0]}), encoding="utf-8")
+    cfg_p = tmp_path / "pipeline_config.json"
+    PipelineConfig(
+        stage1_kind="bag",
+        use_isophys=True,
+        use_c1_gate=True,
+        use_c3=False,
+        alpha_prior=0.25,
+    ).save(cfg_p)
+
+    out_dir = tmp_path / "staged_v3"
+    manifest = sr.stage_release(
+        out_dir=out_dir,
+        name="slot3-test",
+        pipeline_config=cfg_p,
+        bag_ckpts=[bag_p],
+        iso_ckpts=[iso_p],
+        isophys_analog_idx=iso_an_dir,
+        s2v6_ckpts=[s2_0, s2_1],
+        c3_gate=c3g_p,
+        artifacts={"c1_gate.json": c1_p, "prior_f0.json": pr_p},
+        pipeline_overrides={"mass_soft_ppm": 5.0},
+        live_tree=True,
+    )
+    files = manifest["files"]
+    assert "artifacts/isophys_analog_idx.mmap/wl2_hashes.npy" in files
+    assert "artifacts/isophys_analog_idx.mmap/skel.npy" in files
+    assert "artifacts/s2v6_f0.pt" in files and "artifacts/s2v6_f1.pt" in files
+    assert "artifacts/c3_gate.json" in files
+    staged_cfg = PipelineConfig.load(out_dir / "artifacts/pipeline_config.json")
+    assert staged_cfg.s2v6_ckpts == ("s2v6_f0.pt", "s2v6_f1.pt")
+    assert staged_cfg.mass_soft_ppm == pytest.approx(5.0)
+
+    bad_c3g = tmp_path / "bad_c3_gate.json"
+    bad_c3g.write_text("[1, 2, 3]", encoding="utf-8")
+    with pytest.raises(ValueError, match="c3_gate must be a JSON object"):
+        sr.stage_release(
+            out_dir=tmp_path / "staged_bad",
+            name="slot3-bad",
+            pipeline_config=cfg_p,
+            bag_ckpts=[bag_p],
+            iso_ckpts=[iso_p],
+            c3_gate=bad_c3g,
+            artifacts={"c1_gate.json": c1_p, "prior_f0.json": pr_p},
+            live_tree=True,
+        )
 
 
 def test_stage_release_strip_checkpoints_massbank_raw_and_prior_validation(tmp_path: Path) -> None:
