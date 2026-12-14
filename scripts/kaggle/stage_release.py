@@ -441,6 +441,7 @@ def stage_release(
     isophys_analog_idx: Path | None = None,
     analog_neural_bank: Path | None = None,
     open_ext_ms2: Path | None = None,
+    open_ext_wave2_ms2: Path | None = None,
     c3_writer_ckpt: Path | None = None,
     c3_trigger_gate: Path | None = None,
     catalogue_dir: Path | None = None,
@@ -536,11 +537,21 @@ def stage_release(
         oe_p = Path(open_ext_ms2)
         if not oe_p.is_file():
             raise FileNotFoundError(f"open_ext_ms2 parquet not found: {oe_p}")
-        rel = "open_ext_netnew_ms2_hr.parquet"
+        rel = "open_ext_v4_ms2_hr.parquet" if oe_p.name == "open_ext_v4_ms2_hr.parquet" else "open_ext_netnew_ms2_hr.parquet"
         if rel in norm_keys:
             raise ValueError(f"duplicate artifact key {rel!r}: provided via both open_ext_ms2 and artifacts")
         norm_keys.add(rel)
         staged_artifacts[rel] = oe_p
+
+    if open_ext_wave2_ms2 is not None:
+        ow_p = Path(open_ext_wave2_ms2)
+        if not ow_p.is_file():
+            raise FileNotFoundError(f"open_ext_wave2_ms2 parquet not found: {ow_p}")
+        rel = "open_ext_wave2_ms2_hr.parquet"
+        if rel in norm_keys:
+            raise ValueError(f"duplicate artifact key {rel!r}: provided via both open_ext_wave2_ms2 and artifacts")
+        norm_keys.add(rel)
+        staged_artifacts[rel] = ow_p
 
     writer_rel = ""
     if c3_writer_ckpt is not None:
@@ -705,6 +716,7 @@ def main() -> int:
     ap.add_argument("--isophys-analog-idx", type=Path, default=None)
     ap.add_argument("--analog-neural-bank", type=Path, default=None)
     ap.add_argument("--open-ext-ms2", type=Path, default=None)
+    ap.add_argument("--open-ext-wave2-ms2", type=Path, default=None)
     ap.add_argument("--c3-writer-ckpt", type=Path, default=None)
     ap.add_argument("--c3-trigger-gate", type=Path, default=None)
     ap.add_argument("--catalogue-dir", type=Path, default=None)
@@ -791,6 +803,7 @@ def main() -> int:
         isophys_analog_idx=a.isophys_analog_idx,
         analog_neural_bank=a.analog_neural_bank,
         open_ext_ms2=a.open_ext_ms2,
+        open_ext_wave2_ms2=a.open_ext_wave2_ms2,
         c3_writer_ckpt=a.c3_writer_ckpt,
         c3_trigger_gate=a.c3_trigger_gate,
         catalogue_dir=a.catalogue_dir,

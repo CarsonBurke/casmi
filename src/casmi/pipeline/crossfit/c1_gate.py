@@ -500,6 +500,19 @@ def _load_structures_canon_map(path: Path) -> dict[str, str]:
     return out
 
 
+def _is_m_ion_query_adduct(adduct: object, pol: int) -> bool:
+    norm = normalize_adduct_alias(str(adduct or ""))
+    if pol > 0:
+        return norm in ("", "[M+H]+", "[M]+")
+    if pol < 0:
+        return norm in ("", "[M-H]-", "[M]-")
+    return norm in ("", "[M+H]+", "[M]+", "[M-H]-", "[M]-")
+
+
+def _is_m_ion_alias_pair(qa: str, ra: str) -> bool:
+    return (qa == "[M+H]+" and ra == "[M]+") or (qa == "[M-H]-" and ra == "[M]-")
+
+
 class LibraryIndex:
     def __init__(
         self,
@@ -693,6 +706,7 @@ class LibraryIndex:
                 "adduct",
                 "high_res",
                 "admissible",
+                "is_dimer",
             ]
             for oc in opt_cols:
                 if oc in schema and oc not in sel_cols:
@@ -769,6 +783,8 @@ class LibraryIndex:
             ex_is_canon = key_col in ("metric_key", "key")
             ex_keys = [sys.intern(s) for s in ex_df[key_col].cast(pl.String).to_list()]
             ex_dimer = np.array([is_dimer_adduct(a) for a in ex_adds], dtype=np.bool_)
+            if "is_dimer" in ex_df.columns:
+                ex_dimer |= ex_df["is_dimer"].cast(pl.Boolean, strict=False).fill_null(False).to_numpy().astype(np.bool_)
             ik_c = "inchikey14" if "inchikey14" in ex_df.columns else ("ik14" if "ik14" in ex_df.columns else None)
             ex_ik = ex_df[ik_c].cast(pl.String).fill_null("").to_list() if ik_c is not None else [""] * ex_df.height
             ex_raw_ik = ex_df["raw_ik14"].cast(pl.String).fill_null("").to_list() if "raw_ik14" in ex_df.columns else [""] * ex_df.height
@@ -824,6 +840,22 @@ class LibraryIndex:
         known = np.flatnonzero(np.isfinite(self.mass))
         self.order = known[np.argsort(self.mass[known], kind="stable")]
         self.mass_sorted = self.mass[self.order]
+        m_ion_flag = np.array(
+            [normalize_adduct_alias(a) in ("[M]+", "[M]-") for a in self.adduct],
+            dtype=np.bool_,
+        )
+        m_ion_idx = np.flatnonzero(m_ion_flag & np.isfinite(self.precursor) & (self.precursor > 0.0))
+        self.m_ion_flag = m_ion_flag
+        self.m_ion_order = (
+            m_ion_idx[np.argsort(self.precursor[m_ion_idx], kind="stable")]
+            if len(m_ion_idx)
+            else np.zeros(0, dtype=np.int64)
+        )
+        self.m_ion_pmz_sorted = (
+            self.precursor[self.m_ion_order]
+            if len(self.m_ion_order)
+            else np.zeros(0, dtype=np.float64)
+        )
         rows_by_key: dict[str, list[int]] = {}
         rows_by_ik14: dict[str, list[int]] = {}
         for i in range(self.n):
@@ -951,6 +983,8 @@ class LibraryIndex:
                 ok=ok,
                 precursor_mz=pmz_v,
                 window_ppm=window_ppm,
+                include_m_ion=True,
+                query_adduct=add_v,
             )
             if len(refs):
                 need.update(refs.tolist())
@@ -965,8 +999,10 @@ class LibraryIndex:
                         dimer_i,
                         window_da=win_sh,
                         ok=ok,
-                        precursor_mz=pmz_v,
+                        precursor_mz=pmz_f - ELECTRON,
                         window_ppm=window_ppm,
+                        include_m_ion=True,
+                        query_adduct=add_v,
                     )
                     if len(refs_sh):
                         need.update(refs_sh.tolist())
@@ -1081,18 +1117,32 @@ class LibraryIndex:
         *,
         precursor_mz: float | None = None,
         window_ppm: float = WINDOW_PPM,
+        include_m_ion: bool = False,
+        query_adduct: str | None = None,
     ) -> np.ndarray:
         if not np.isfinite(neutral_mass):
             return np.zeros(0, dtype=np.int64)
+        pmz_f = float(precursor_mz) if precursor_mz is not None else float("nan")
         ref_m = float(neutral_mass)
-        if precursor_mz is not None:
-            pmz_f = float(precursor_mz)
-            if np.isfinite(pmz_f) and pmz_f > ref_m:
-                ref_m = pmz_f
+        if np.isfinite(pmz_f) and pmz_f > ref_m:
+            ref_m = pmz_f
         eff_win = search_window_da(ref_m, window_da, window_ppm)
         lo = int(np.searchsorted(self.mass_sorted, neutral_mass - eff_win, "left"))
         hi = int(np.searchsorted(self.mass_sorted, neutral_mass + eff_win, "right"))
         refs = self.order[lo:hi]
+        if (
+            include_m_ion
+            and not dimer
+            and len(self.m_ion_order)
+            and np.isfinite(pmz_f)
+            and pmz_f > 0.0
+            and _is_m_ion_query_adduct(query_adduct, pol)
+        ):
+            m_lo = int(np.searchsorted(self.m_ion_pmz_sorted, pmz_f - eff_win, "left"))
+            m_hi = int(np.searchsorted(self.m_ion_pmz_sorted, pmz_f + eff_win, "right"))
+            if m_hi > m_lo:
+                m_refs = self.m_ion_order[m_lo:m_hi]
+                refs = np.union1d(refs, m_refs) if len(refs) else m_refs
         if not len(refs):
             return refs
         keep = np.ones(len(refs), dtype=np.bool_)
@@ -1124,6 +1174,7 @@ def _score_bag_hits(
     s_logcos: np.ndarray | None = None,
     min_expl_int: np.ndarray | None = None,
     max_unm_int: np.ndarray | None = None,
+    q_pmz: np.ndarray | None = None,
 ) -> dict[str, dict[str, dict]]:
     per_mol_cand: dict[str, dict[str, dict]] = {}
     q_add_norm_cache: dict[int, str] = {}
@@ -1146,7 +1197,11 @@ def _score_bag_hits(
     def _same_add(qi: int, ri: int) -> float:
         qa = _q_add(qi)
         ra = _r_add(ri)
-        return 1.0 if (qa == ra and qa) else 0.0
+        if qa == ra and qa:
+            return 1.0
+        if lib.m_ion_flag[ri] and _is_m_ion_alias_pair(qa, ra):
+            return 1.0
+        return 0.0
 
     lc_list = s_logcos.tolist() if s_logcos is not None else s_modcos.tolist()
     me_list = min_expl_int.tolist() if min_expl_int is not None else s_noprec.tolist()
@@ -1251,7 +1306,23 @@ def _score_bag_hits(
             qn_vals = [float(q_neutral[qi_s]) for qi_s in ps if np.isfinite(q_neutral[qi_s])]
             qn = float(np.median(qn_vals)) if qn_vals else float(q_neutral[qi])
             rm = float(lib.mass[ri])
-            ppm_err = float(abs(qn - rm) / max(qn, 1.0) * 1e6) if (np.isfinite(qn) and np.isfinite(rm)) else 50.0
+            use_m_ion_ppm = False
+            if q_pmz is not None and lib.m_ion_flag[ri] and np.isfinite(lib.precursor[ri]):
+                if _is_m_ion_alias_pair(_q_add(qi), _r_add(ri)):
+                    use_m_ion_ppm = True
+                elif np.isfinite(qn) and np.isfinite(rm) and abs(qn - rm) > 0.5 and np.isfinite(q_pmz[qi]):
+                    use_m_ion_ppm = abs(float(q_pmz[qi]) - float(lib.precursor[ri])) <= 0.05
+            if use_m_ion_ppm and q_pmz is not None:
+                rp = float(lib.precursor[ri])
+                qp_vals = [
+                    float(q_pmz[qi_s])
+                    for qi_s in ps
+                    if np.isfinite(q_pmz[qi_s]) and abs(float(q_pmz[qi_s]) - rp) <= 0.05
+                ]
+                qp = float(np.median(qp_vals)) if qp_vals else float(q_pmz[qi])
+                ppm_err = float(abs(qp - rp) / max(qp, 1.0) * 1e6) if (np.isfinite(qp) and np.isfinite(rp)) else 50.0
+            else:
+                ppm_err = float(abs(qn - rm) / max(qn, 1.0) * 1e6) if (np.isfinite(qn) and np.isfinite(rm)) else 50.0
             ppm_exc = (min(max(ppm_err - 5.0, 0.0), 45.0) / 10.0) ** 1.5
             same_add = _same_add(qi, ri)
             base_rk = 0.50 * sn_max + 0.25 * sn_mean + 0.25 * mc_max
@@ -1392,14 +1463,19 @@ def search_library(
     q_refs: list[np.ndarray] = []
     need: set[int] = set()
     for i in range(test_df.height):
+        pmz_i = pmz_col[i]
+        if pmz_i is not None and bool(shift_mask[i]) and int(q_pol[i]) > 0:
+            pmz_i = float(pmz_i) - ELECTRON
         refs = lib.candidates(
             float(q_neutral[i]),
             int(q_pol[i]),
             bool(q_dimer[i]),
             window_da=float(q_fetch_win[i]),
             ok=ok,
-            precursor_mz=pmz_col[i],
+            precursor_mz=pmz_i,
             window_ppm=window_ppm,
+            include_m_ion=True,
+            query_adduct=add_col[i],
         )
         q_refs.append(refs)
         if len(refs):
@@ -1499,12 +1575,20 @@ def search_library(
             qn_i = float(neutral_arr[i])
             if not np.isfinite(qn_i):
                 continue
-            refs_use = refs[np.abs(lib.mass[refs] - qn_i) <= float(strict_windows[i])]
+            e_shift = ELECTRON if (bool(shift_arr[i]) and q_pol[i] > 0) else 0.0
+            pmz_f = float(pmz_raw) - e_shift
+            mass_ok = np.abs(lib.mass[refs] - qn_i) <= float(strict_windows[i])
+            if not bool(q_dimer[i]) and len(lib.m_ion_order) and _is_m_ion_query_adduct(add_col[i], int(q_pol[i])):
+                m_ion_ok = (
+                    lib.m_ion_flag[refs]
+                    & np.isfinite(lib.precursor[refs])
+                    & (np.abs(lib.precursor[refs] - pmz_f) <= float(strict_windows[i]))
+                )
+                mass_ok = mass_ok | m_ion_ok
+            refs_use = refs[mass_ok]
             if not len(refs_use):
                 continue
             mid_i = mids_col[i]
-            e_shift = ELECTRON if (bool(shift_arr[i]) and q_pol[i] > 0) else 0.0
-            pmz_f = float(pmz_raw) - e_shift
             mz_q = np.asarray(mzs_col[i] or [], dtype=np.float64) - e_shift
             it_q = np.asarray(its_col[i] or [], dtype=np.float64)
             q_s: int | None = None
@@ -1569,7 +1653,13 @@ def search_library(
             qn_b = float(q_neutral[qi_b])
             qn_sh_b = query_neutral_mass(pmz_col[qi_b], add_col[qi_b], hidden_electron_shift=True, pol=int(q_pol[qi_b]))
             rm_b = float(lib.mass[ri_b])
-            if np.isfinite(qn_b) and np.isfinite(qn_sh_b) and np.isfinite(rm_b):
+            if lib.m_ion_flag[ri_b] and np.isfinite(qn_b) and np.isfinite(rm_b) and abs(qn_b - rm_b) > 0.05:
+                pmz_b = float(pmz_col[qi_b]) if pmz_col[qi_b] is not None else float("nan")
+                rp_b = float(lib.precursor[ri_b])
+                if np.isfinite(pmz_b) and np.isfinite(rp_b):
+                    err_raw.append(abs(pmz_b - rp_b))
+                    err_sh.append(abs((pmz_b - ELECTRON) - rp_b))
+            elif np.isfinite(qn_b) and np.isfinite(qn_sh_b) and np.isfinite(rm_b):
                 err_raw.append(abs(qn_b - rm_b))
                 err_sh.append(abs(qn_sh_b - rm_b))
         global_shift = bool(len(err_raw) >= 5 and float(np.median(err_sh)) < float(np.median(err_raw)) - 1.5e-4)
@@ -1581,7 +1671,13 @@ def search_library(
             qn_b = float(q_neutral[qi_b])
             qn_sh_b = query_neutral_mass(pmz_col[qi_b], add_col[qi_b], hidden_electron_shift=True, pol=int(q_pol[qi_b]))
             rm_b = float(lib.mass[ri_b])
-            if np.isfinite(qn_b) and np.isfinite(qn_sh_b) and np.isfinite(rm_b):
+            if lib.m_ion_flag[ri_b] and np.isfinite(qn_b) and np.isfinite(rm_b) and abs(qn_b - rm_b) > 0.05:
+                pmz_b = float(pmz_col[qi_b]) if pmz_col[qi_b] is not None else float("nan")
+                rp_b = float(lib.precursor[ri_b])
+                if np.isfinite(pmz_b) and np.isfinite(rp_b):
+                    inst_raw.setdefault(inst_g, []).append(abs(pmz_b - rp_b))
+                    inst_sh.setdefault(inst_g, []).append(abs((pmz_b - ELECTRON) - rp_b))
+            elif np.isfinite(qn_b) and np.isfinite(qn_sh_b) and np.isfinite(rm_b):
                 inst_raw.setdefault(inst_g, []).append(abs(qn_b - rm_b))
                 inst_sh.setdefault(inst_g, []).append(abs(qn_sh_b - rm_b))
         shift_by_inst: dict[str, bool] = {}
@@ -1602,6 +1698,13 @@ def search_library(
                 dtype=np.float64,
             )
 
+    q_pmz = np.array(
+        [
+            (float(p) - (ELECTRON if (bool(sh) and pl_ > 0) else 0.0)) if p is not None else float("nan")
+            for p, pl_, sh in zip(pmz_col, q_pol.tolist(), eff_shift_mask.tolist(), strict=True)
+        ],
+        dtype=np.float64,
+    )
     collected = _collect_pairs(eff_shift_mask, q_neutral, q_strict_win)
     if collected is None:
         return {}
@@ -1679,10 +1782,23 @@ def search_library(
                     s_noprec_v, n_frag_v, mc_v = 0.0, 0, 0.0
                 qn = float(q_neutral[qi])
                 rm = float(lib.mass[ri])
-                ppm_err = float(abs(qn - rm) / max(qn, 1.0) * 1e6) if (np.isfinite(qn) and np.isfinite(rm)) else 50.0
                 q_add_norm = normalize_adduct_alias(str(add_col[qi] or ""))
                 r_add_norm = normalize_adduct_alias(str(lib.adduct[ri] or ""))
-                same_add = 1.0 if (q_add_norm == r_add_norm and q_add_norm) else 0.0
+                m_ion_pair = lib.m_ion_flag[ri] and _is_m_ion_alias_pair(q_add_norm, r_add_norm)
+                if m_ion_pair or (
+                    lib.m_ion_flag[ri]
+                    and np.isfinite(qn)
+                    and np.isfinite(rm)
+                    and abs(qn - rm) > 0.5
+                    and np.isfinite(q_pmz[qi])
+                    and np.isfinite(lib.precursor[ri])
+                ):
+                    qp = float(q_pmz[qi])
+                    rp = float(lib.precursor[ri])
+                    ppm_err = float(abs(qp - rp) / max(qp, 1.0) * 1e6) if (np.isfinite(qp) and np.isfinite(rp)) else 50.0
+                else:
+                    ppm_err = float(abs(qn - rm) / max(qn, 1.0) * 1e6) if (np.isfinite(qn) and np.isfinite(rm)) else 50.0
+                same_add = 1.0 if ((q_add_norm == r_add_norm and q_add_norm) or m_ion_pair) else 0.0
                 hits_out_v1.append({
                     "key": key_s,
                     "ik14": ik_s,
@@ -1737,6 +1853,7 @@ def search_library(
         s_logcos=s_logcos,
         min_expl_int=min_expl_int,
         max_unm_int=max_unm_int,
+        q_pmz=q_pmz,
     )
     if not agg_by_mol:
         return {}

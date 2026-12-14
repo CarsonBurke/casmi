@@ -18,7 +18,9 @@ TRAIN = ROOT / "data/raw/competition/train.parquet"
 EXT_LIB = ROOT / "data/library_open_v2"
 MASSBANK_2026 = ROOT / "data/raw/massbank_2026/massbank_2026_11_netnew_ms2_hr.parquet"
 CLEAN_EXT_V1 = ROOT / "data/cache/clean_ext_spectral_lib_v1.parquet"
+OPEN_EXT_V4 = ROOT / "data/tmp/crossfit_20261212/open_ext_v4_ms2_hr.parquet"
 OPEN_EXT_V3 = ROOT / "data/tmp/crossfit_20261212/open_ext_netnew_ms2_hr.parquet"
+OPEN_EXT_WAVE2 = ROOT / "data/tmp/crossfit_20261212/open_ext_wave2_ms2_hr.parquet"
 OUT = panel.RUNS / "c1_gate"
 FEATURES_SCHEMA_V2 = "c1_lib_features_v2"
 FEATURES_SCHEMA_V4 = "c1_lib_features_v4"
@@ -1090,6 +1092,8 @@ def main() -> None:
     ap.add_argument("--use-massbank2026", action="store_true")
     ap.add_argument("--use-clean-ext-v1", action="store_true")
     ap.add_argument("--use-open-ext-v3", action="store_true")
+    ap.add_argument("--use-open-ext-v4", action="store_true")
+    ap.add_argument("--use-open-ext-wave2", action="store_true")
     ap.add_argument("--tims-only", action="store_true")
     ap.add_argument("--only-oof-folds", action="store_true")
     ap.add_argument("--skip-raw-top", action="store_true")
@@ -1119,8 +1123,12 @@ def main() -> None:
         extras_list.append(MASSBANK_2026)
     if args.use_clean_ext_v1 and CLEAN_EXT_V1.is_file():
         extras_list.append(CLEAN_EXT_V1)
-    if args.use_open_ext_v3 and OPEN_EXT_V3.is_file():
+    if args.use_open_ext_v4 and OPEN_EXT_V4.is_file():
+        extras_list.append(OPEN_EXT_V4)
+    elif args.use_open_ext_v3 and OPEN_EXT_V3.is_file():
         extras_list.append(OPEN_EXT_V3)
+    if args.use_open_ext_wave2 and OPEN_EXT_WAVE2.is_file():
+        extras_list.append(OPEN_EXT_WAVE2)
     extras = extras_list if extras_list else None
     prefix = (
         "lib_features_v6_c1v5_oof"

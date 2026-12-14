@@ -42,6 +42,7 @@ STRUCTURE_DB_EXT_SOURCES: frozenset[str] = frozenset(
         "lipidmaps_2026",
         "npatlas",
         "lotus",
+        "pubchem_charged",
     }
 )
 DIR = OUT / "catalogue"
@@ -465,7 +466,8 @@ class Catalogue:
         self.prior = np.load(cat_dir / "prior.npy", mmap_mode="r")
         for arr in (self.fp, self.ident, self.prior):
             random_access(arr)
-        self.ext_fp = np.load(cat_dir / "ext_fp.npy")
+        self.ext_fp = np.load(cat_dir / "ext_fp.npy", mmap_mode="r")
+        random_access(self.ext_fp)
         self.ext_formula = np.load(cat_dir / "ext_formula.npy")
         self.ext_mass = np.load(cat_dir / "ext_mass.npy")
         self.ext_ok = np.load(cat_dir / "ext_ok.npy")
@@ -498,7 +500,7 @@ def spectral_lib_ext_keys(cat_dir: Path | None = None) -> set[str]:
     targets = (
         [Path(cat_dir)]
         if cat_dir is not None
-        else [VERSIONED_DIR, OUT / "catalogue_v3"]
+        else [VERSIONED_DIR, OUT / "catalogue_v3", OUT / "catalogue_v4"]
     )
     out: set[str] = set()
     struct_srcs = sorted(STRUCTURE_DB_EXT_SOURCES)

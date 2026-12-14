@@ -1627,7 +1627,7 @@ def _load_extra_ms2_parquet(
     if not mz_col or not in_col or not smi_col or not key_col or "precursor_mz" not in schema:
         return empty
     sel_cols = [mz_col, in_col, smi_col, key_col, "precursor_mz"]
-    for oc in ("inchikey14", "ik14", "raw_ik14", "train_ik14s", "source", "adduct", "ionization_mode", "mode", "instrument_type", "instrument", "exact_mass", "mass", "high_res", "admissible"):
+    for oc in ("inchikey14", "ik14", "raw_ik14", "train_ik14s", "source", "adduct", "ionization_mode", "mode", "instrument_type", "instrument", "exact_mass", "mass", "high_res", "admissible", "is_dimer"):
         if oc in schema and oc not in sel_cols:
             sel_cols.append(oc)
     lf = pl.scan_parquet(pq_path).select(sel_cols)
@@ -1664,13 +1664,18 @@ def _load_extra_ms2_parquet(
     pmzs = df["precursor_mz"].cast(pl.Float64).to_numpy()
     mzs_l = df[mz_col].to_list()
     ins_l = df[in_col].to_list()
+    is_dimers = (
+        df["is_dimer"].cast(pl.Boolean, strict=False).fill_null(False).to_list()
+        if "is_dimer" in df.columns
+        else [False] * df.height
+    )
     pols = np.array([c1_gate.polarity_code(m, a) for m, a in zip(modes_raw, adds_raw, strict=True)], dtype=np.int8)
     nms = np.empty(df.height, dtype=np.float64)
     by_grp: dict[tuple[str, int], list[int]] = {}
     for r in range(df.height):
         p = int(pols[r])
         a = adds_raw[r]
-        if p == 0 or _is_multimer_adduct(a) or mzs_l[r] is None or len(mzs_l[r]) < 2:
+        if p == 0 or is_dimers[r] or _is_multimer_adduct(a) or mzs_l[r] is None or len(mzs_l[r]) < 2:
             nms[r] = np.nan
             continue
         mv = float(masses[r])

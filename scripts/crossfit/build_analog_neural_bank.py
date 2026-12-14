@@ -16,7 +16,9 @@ from casmi.pipeline.crossfit import OUT, ROOT, analog_neural, c1_gate, lb_calibr
 TRAIN_PQ = ROOT / "data/raw/competition/train.parquet"
 EXT_LIB = ROOT / "data/library_open_v2"
 MASSBANK_2026 = ROOT / "data/raw/massbank_2026/massbank_2026_11_netnew_ms2_hr.parquet"
+OPEN_EXT_V4 = OUT / "open_ext_v4_ms2_hr.parquet"
 OPEN_EXT_V3 = OUT / "open_ext_netnew_ms2_hr.parquet"
+OPEN_EXT_WAVE2 = OUT / "open_ext_wave2_ms2_hr.parquet"
 
 
 def main() -> None:
@@ -26,6 +28,8 @@ def main() -> None:
     ap.add_argument("--dim", type=int, default=256)
     ap.add_argument("--batch-size", type=int, default=256)
     ap.add_argument("--use-open-ext-v3", action="store_true")
+    ap.add_argument("--use-open-ext-v4", action="store_true")
+    ap.add_argument("--use-open-ext-wave2", action="store_true")
     ap.add_argument("--device", type=str, default="auto")
     args = ap.parse_args()
 
@@ -51,8 +55,12 @@ def main() -> None:
     extras: list[Path] = []
     if MASSBANK_2026.is_file():
         extras.append(MASSBANK_2026)
-    if args.use_open_ext_v3 and OPEN_EXT_V3.is_file():
+    if args.use_open_ext_v4 and OPEN_EXT_V4.is_file():
+        extras.append(OPEN_EXT_V4)
+    elif args.use_open_ext_v3 and OPEN_EXT_V3.is_file():
         extras.append(OPEN_EXT_V3)
+    if args.use_open_ext_wave2 and OPEN_EXT_WAVE2.is_file():
+        extras.append(OPEN_EXT_WAVE2)
 
     own_map = c1_gate._load_structures_canon_map(ROOT / "data/corpus/structures.parquet")
     c1_lib = c1_gate.LibraryIndex(

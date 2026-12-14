@@ -3013,9 +3013,21 @@ class InferenceAssets:
             if cfg.use_c1_extlib:
                 open_ext_p = _find_optional_unique(
                     [art_dir],
-                    lambda p: p.is_file() and p.name == "open_ext_netnew_ms2_hr.parquet",
-                    "open_ext_netnew_ms2_hr.parquet",
+                    lambda p: p.is_file() and p.name == "open_ext_v4_ms2_hr.parquet",
+                    "open_ext_v4_ms2_hr.parquet",
                 )
+                if open_ext_p is None:
+                    open_ext_p = _find_optional_unique(
+                        [art_dir],
+                        lambda p: p.is_file() and p.name == "open_ext_netnew_ms2_hr.parquet",
+                        "open_ext_netnew_ms2_hr.parquet",
+                    )
+                if open_ext_p is None and cfg.use_c1_open_ext:
+                    open_ext_p = _find_optional_unique(
+                        [static_root],
+                        lambda p: p.is_file() and p.name == "open_ext_v4_ms2_hr.parquet",
+                        "open_ext_v4_ms2_hr.parquet",
+                    )
                 if open_ext_p is None and cfg.use_c1_open_ext:
                     open_ext_p = _find_optional_unique(
                         [static_root],
@@ -3024,6 +3036,19 @@ class InferenceAssets:
                     )
                 if open_ext_p is not None and open_ext_p not in extra_ms2_parquets:
                     extra_ms2_parquets.append(open_ext_p)
+                open_ext_w2 = _find_optional_unique(
+                    [art_dir],
+                    lambda p: p.is_file() and p.name == "open_ext_wave2_ms2_hr.parquet",
+                    "open_ext_wave2_ms2_hr.parquet",
+                )
+                if open_ext_w2 is None and cfg.use_c1_open_ext:
+                    open_ext_w2 = _find_optional_unique(
+                        [static_root],
+                        lambda p: p.is_file() and p.name == "open_ext_wave2_ms2_hr.parquet",
+                        "open_ext_wave2_ms2_hr.parquet",
+                    )
+                if open_ext_w2 is not None and open_ext_w2 not in extra_ms2_parquets:
+                    extra_ms2_parquets.append(open_ext_w2)
             shared_extra_ms2 = list(extra_ms2_parquets)
             c1_lib = c1_gate.LibraryIndex(
                 train_path,
