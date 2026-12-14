@@ -17,7 +17,7 @@ from rdkit import Chem, DataStructs, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
-from casmi.core.chem import metric_keys, normalize_adduct_alias
+from casmi.core.chem import normalize_adduct_alias
 from casmi.core.metric import MAX_RANK
 from casmi.core.spectra import AdductVocab
 from casmi.models.inverse.bag.serve import _pack_test_spectra, load_bag_checkpoint
@@ -39,6 +39,7 @@ from casmi.pipeline.crossfit import (
     catalogue,
     panel,
 )
+from casmi.pipeline.crossfit import inference as cf_inference
 from casmi.pipeline.crossfit.serve import _load_smiles_lookup
 
 RDLogger.DisableLog("rdApp.*")
@@ -905,30 +906,11 @@ def _expand_analog_keys(
 
 
 def _build_analog_mk_aliases(analog_index: object | None, workers: int = 1) -> dict[str, set[str]]:
+    del workers
     if analog_index is None:
         return {}
-    aliases: dict[str, set[str]] = {}
-    ref_smiles: dict[str, str] = getattr(analog_index, "ref_smiles", {})
-    if not ref_smiles:
-        return {}
-    pairs = [(rk, rsmi) for rk, rsmi in ref_smiles.items() if rsmi]
-    if not pairs:
-        return {}
-    uniq_smis = list(dict.fromkeys(rsmi for _, rsmi in pairs))
-    if len(uniq_smis) >= 64:
-        arr = metric_keys(uniq_smis, workers=max(1, int(workers)))
-        mk_cache = {
-            smi: (v.decode("utf-8") if isinstance(v, (bytes, bytearray)) else str(v))
-            for smi, v in zip(uniq_smis, arr.tolist(), strict=True)
-        }
-    else:
-        mk_cache = {}
-    for rk, rsmi in pairs:
-        mk = mk_cache.get(rsmi) if rsmi in mk_cache else _canon_key_cached(rsmi, mk_cache)
-        if mk and mk != rk:
-            aliases.setdefault(mk, set()).add(rk)
-            aliases.setdefault(rk, set()).add(mk)
-    return aliases
+    stub = SimpleNamespace(analog_index=analog_index, c1_lib=None, analog_mk_aliases=None)
+    return cf_inference._get_analog_mk_aliases(stub)
 
 
 def resolve_output_dirs(
@@ -1377,6 +1359,19 @@ def main(argv: list[str] | None = None) -> int:
     iss_dir.mkdir(parents=True, exist_ok=True)
     tag_dir.mkdir(parents=True, exist_ok=True)
 
+    shared_ik14_to_mk: dict[str, set[str]] | None = None
+    if args.limit is None:
+        union_iks: set[str] = set()
+        for sub_u in subsets:
+            spec_u = SUBSET_SPECS[sub_u]
+            df_u = mask_dfs[sub_u]
+            for col_u in (spec_u.lib_col, spec_u.db_col):
+                if col_u in df_u.columns:
+                    for lst in df_u[col_u].to_list():
+                        if lst:
+                            union_iks.update(str(x) for x in lst)
+        shared_ik14_to_mk = bench_f0._resolve_ik14_metric_keys(union_iks, db_path=DEFAULT_DB_STRUCTURES)
+
     all_summaries: dict[str, dict] = {}
     for sub in subsets:
         t_sub = time.perf_counter()
@@ -1566,6 +1561,7 @@ def main(argv: list[str] | None = None) -> int:
                 sub,
                 bench_dir=bench_dir,
                 db_structures_path=DEFAULT_DB_STRUCTURES,
+                ik14_to_mk=shared_ik14_to_mk,
                 draws=0,
             )
             res["scoreboard_judge"] = {

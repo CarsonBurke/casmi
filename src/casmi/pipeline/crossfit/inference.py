@@ -3703,9 +3703,7 @@ def predict_dataframe(
             rsmi = ref_smiles_map.get(rkey, "")
             rmk: str | None = own_map_d.get(rik) or c1_canon_d.get(rik)
             if not rmk:
-                if an_already_canon and ext_smiles_d and rkey in ext_smiles_d:
-                    rmk = rkey
-                elif not rsmi:
+                if (an_already_canon and ext_smiles_d and rkey in ext_smiles_d) or not rsmi:
                     rmk = rkey
                 else:
                     rmk = _METRIC_KEY_CACHE.get(rsmi)

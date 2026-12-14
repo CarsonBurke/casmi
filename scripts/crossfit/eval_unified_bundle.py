@@ -22,6 +22,102 @@ from casmi.pipeline.crossfit.pipeline_cfg import PIPELINE_CONFIG_NAME, PipelineC
 
 VALID_BENCHES: tuple[str, ...] = ("panel", "c2", "ext")
 VALID_ARMS: tuple[str, ...] = ("class", "all")
+_ORIG_REMOVED_KEYS_FOR_BAGS = perturb.removed_keys_for_bags
+_STRUCT_KEY_MAPS_CACHE: dict[
+    tuple[str, int, int, int],
+    tuple[dict[int, tuple[str, ...]], dict[str, list[int]], pl.DataType],
+] = {}
+
+
+def _load_struct_key_maps(
+    struct_path: Path | None = None,
+) -> tuple[dict[int, tuple[str, ...]], dict[str, list[int]], pl.DataType] | None:
+    sp = (ROOT / "data/corpus/structures.parquet") if struct_path is None else Path(struct_path)
+    if not sp.is_file():
+        return None
+    st = sp.stat()
+    ckey = (str(sp.resolve()), st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _STRUCT_KEY_MAPS_CACHE.get(ckey)
+    if cached is not None:
+        return cached
+    struct = pl.read_parquet(sp, columns=["mol_id", "key", "train_ik14s"])
+    mid_dtype = struct.schema["mol_id"]
+    mid_to_keys: dict[int, tuple[str, ...]] = {}
+    key_to_mids: dict[str, list[int]] = {}
+    for mid, k, iks in zip(
+        struct["mol_id"].to_list(),
+        struct["key"].to_list(),
+        struct["train_ik14s"].to_list(),
+        strict=True,
+    ):
+        if mid is None:
+            continue
+        mi = int(mid)
+        seen: dict[str, None] = {}
+        if k:
+            seen[str(k)] = None
+        if iks:
+            for x in iks:
+                if x:
+                    seen[str(x)] = None
+        if not seen:
+            continue
+        kt = tuple(seen.keys())
+        prev = mid_to_keys.get(mi)
+        if prev is not None:
+            merged = dict.fromkeys(prev)
+            merged.update(seen)
+            kt = tuple(merged.keys())
+        mid_to_keys[mi] = kt
+        for ks in seen:
+            key_to_mids.setdefault(ks, []).append(mi)
+    val = (mid_to_keys, key_to_mids, mid_dtype)
+    if len(_STRUCT_KEY_MAPS_CACHE) >= 8:
+        _STRUCT_KEY_MAPS_CACHE.clear()
+    _STRUCT_KEY_MAPS_CACHE[ckey] = val
+    return val
+
+
+def _removed_keys_from_maps(
+    bags_df: pl.DataFrame,
+    arm: str,
+    maps: tuple[dict[int, tuple[str, ...]], dict[str, list[int]], pl.DataType] | None,
+) -> set[str]:
+    if bags_df.is_empty() or arm == "served":
+        return set()
+    sub = bags_df.filter(pl.col("class").ne_missing(1)) if arm == "class" and "class" in bags_df.columns else bags_df
+    if sub.is_empty():
+        return set()
+    keys: set[str] = set()
+    if "key" in sub.columns:
+        keys.update(str(k) for k in sub["key"].drop_nulls().to_list() if k)
+    if maps is None:
+        return keys
+    mid_to_keys, key_to_mids, mid_dtype = maps
+    seed_mids: set[int] = set()
+    if "mol_id" in sub.columns:
+        mids = sub["mol_id"].cast(mid_dtype, strict=False).drop_nulls().unique().to_list()
+        seed_mids.update(int(m) for m in mids)
+    for k in keys:
+        ms = key_to_mids.get(k)
+        if ms:
+            seed_mids.update(ms)
+    if seed_mids:
+        own_k: set[str] = set()
+        for m in seed_mids:
+            ks = mid_to_keys.get(m)
+            if ks:
+                own_k.update(ks)
+        partner_mids: set[int] = set()
+        for k in own_k:
+            ms = key_to_mids.get(k)
+            if ms:
+                partner_mids.update(ms)
+        for m in partner_mids:
+            ks = mid_to_keys.get(m)
+            if ks:
+                keys.update(ks)
+    return keys
 
 _STATIC_REPORT_KEYS: tuple[str, ...] = (
     "schema",
@@ -255,6 +351,8 @@ def load_panel_batches(
             if cms:
                 rem_copy_by_batch[int(b_k)] = [int(x) for x in cms]
 
+    use_fast_maps = perturb.removed_keys_for_bags is _ORIG_REMOVED_KEYS_FOR_BAGS
+    struct_maps = _load_struct_key_maps(struct_path) if use_fast_maps else None
     batches: list[tuple[int, pl.DataFrame, ReferenceMask | None]] = []
     for b_id in sorted(bags_df["batch"].unique().to_list()):
         b_int = int(b_id)
@@ -271,20 +369,37 @@ def load_panel_batches(
             if row_b.height != 1:
                 raise KeyError(f"batch {b_int} has no {arm} removal list")
             rem = np.asarray(row_b[row_col][0], np.int64)
-        rem_keys = perturb.removed_keys_for_bags(sub_bags, arm=arm, struct_path=struct_path)
+        if use_fast_maps:
+            rem_keys = _removed_keys_from_maps(sub_bags, arm, struct_maps)
+        else:
+            rem_keys = perturb.removed_keys_for_bags(sub_bags, arm=arm, struct_path=struct_path)
         extra_mols: list[int] = list(rem_copy_by_batch.get(b_int, ()))
         if row_b is not None and mol_col is not None and mol_col in row_b.columns:
             b_mols = row_b[mol_col][0]
             if b_mols is not None and len(b_mols):
                 extra_mols.extend(int(x) for x in b_mols)
         if extra_mols:
-            rem_keys.update(
-                perturb.removed_keys_for_bags(
-                    pl.DataFrame({"mol_id": sorted(set(extra_mols))}),
-                    arm="all",
-                    struct_path=struct_path,
+            if use_fast_maps:
+                if struct_maps is not None:
+                    m2k, k2m, _ = struct_maps
+                    own_k: set[str] = set()
+                    for em in set(extra_mols):
+                        ks = m2k.get(int(em))
+                        if ks:
+                            own_k.update(ks)
+                    for k_o in own_k:
+                        for pm in k2m.get(k_o, ()):
+                            ks_p = m2k.get(pm)
+                            if ks_p:
+                                rem_keys.update(ks_p)
+            else:
+                rem_keys.update(
+                    perturb.removed_keys_for_bags(
+                        pl.DataFrame({"mol_id": sorted(set(extra_mols))}),
+                        arm="all",
+                        struct_path=struct_path,
+                    )
                 )
-            )
         batches.append((b_int, df_b, ReferenceMask(removed_rows=rem, removed_keys=rem_keys or None)))
     return batches, bags_df
 
@@ -307,7 +422,10 @@ def load_f0_bench(
     full_bags = pl.read_parquet(d / "bags.parquet")
     df = pl.read_parquet(d / "test.parquet")
     rem = np.load(d / "remove_rows_all.npy")
-    rem_keys = perturb.removed_keys_for_bags(full_bags, arm="all", struct_path=struct_path)
+    if perturb.removed_keys_for_bags is _ORIG_REMOVED_KEYS_FOR_BAGS:
+        rem_keys = _removed_keys_from_maps(full_bags, "all", _load_struct_key_maps(struct_path))
+    else:
+        rem_keys = perturb.removed_keys_for_bags(full_bags, arm="all", struct_path=struct_path)
     bags_df = full_bags
     if limit is not None and limit < bags_df.height:
         if subset == "c2_np_bench_f0":

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing as mp
 import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -9,7 +10,7 @@ import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
-from casmi.core.chem import metric_key
+from casmi.core.chem import metric_key, metric_keys_chunk
 from casmi.core.metric import MAX_RANK, expected_rr
 from casmi.pipeline.crossfit import ROOT, c1_gate, lb_calibrate, panel
 
@@ -20,6 +21,7 @@ DB_STRUCTURES_PATH = ROOT / "data/db/structures.parquet"
 SEED = 20261213
 _METRIC_KEY_CACHE: dict[str, str] = {}
 _METRIC_KEY_CACHE_MAX = 262_144
+_IK14_MK_CACHE: dict[tuple[str, int, int, int], dict[str, set[str]]] = {}
 
 
 def _key_batch(smis: list[str]) -> list[str]:
@@ -366,20 +368,59 @@ def judge_ext_bench(
 def _resolve_ik14_metric_keys(iks: set[str], db_path: Path | None = DB_STRUCTURES_PATH) -> dict[str, set[str]]:
     if not iks or db_path is None or not db_path.is_file():
         return {}
-    df = (
-        pl.scan_parquet(db_path)
-        .filter(pl.col("ik14").is_in(list(iks)))
-        .select("ik14", "smiles")
-        .collect()
-    )
-    out: dict[str, set[str]] = {}
-    for ik, smi in zip(df["ik14"].to_list(), df["smiles"].to_list(), strict=True):
-        if not ik or not smi:
-            continue
-        mk = metric_key(smi)
-        if mk:
-            out.setdefault(str(ik), set()).add(str(mk))
-    return out
+    st = db_path.stat()
+    cache_key = (str(db_path.resolve()), st.st_ino, st.st_mtime_ns, st.st_size)
+    db_cache = _IK14_MK_CACHE.get(cache_key)
+    if db_cache is None:
+        if len(_IK14_MK_CACHE) >= 8:
+            _IK14_MK_CACHE.clear()
+        db_cache = {}
+        _IK14_MK_CACHE[cache_key] = db_cache
+    missing_iks = [ik for ik in iks if ik not in db_cache]
+    if missing_iks:
+        for ik in missing_iks:
+            db_cache[ik] = set()
+        df = (
+            pl.scan_parquet(db_path)
+            .filter(pl.col("ik14").is_in(missing_iks))
+            .select("ik14", "smiles")
+            .collect()
+        )
+        ik_col = df["ik14"].to_list()
+        smi_col = df["smiles"].to_list()
+        uniq_missing_smis: dict[str, None] = {}
+        for ik, smi in zip(ik_col, smi_col, strict=True):
+            if ik and smi and smi not in _METRIC_KEY_CACHE:
+                uniq_missing_smis[smi] = None
+        if uniq_missing_smis:
+            smis_todo = list(uniq_missing_smis.keys())
+            n_todo = len(smis_todo)
+            workers = min(8, max(1, os.cpu_count() or 1))
+            if workers > 1 and n_todo >= 64:
+                step = max(32, min(512, (n_todo + workers * 4 - 1) // (workers * 4)))
+                chunks = [smis_todo[i : i + step] for i in range(0, n_todo, step)]
+                with ProcessPoolExecutor(
+                    max_workers=min(workers, len(chunks)), mp_context=mp.get_context("forkserver")
+                ) as ex:
+                    parts = list(ex.map(metric_keys_chunk, chunks))
+                vals_raw = [v for part in parts for v in part]
+            else:
+                vals_raw = metric_keys_chunk(smis_todo)
+            if len(_METRIC_KEY_CACHE) + n_todo > _METRIC_KEY_CACHE_MAX:
+                _METRIC_KEY_CACHE.clear()
+            for s, v in zip(smis_todo, vals_raw, strict=True):
+                if v == s:
+                    mk_chk = metric_key(s)
+                    _METRIC_KEY_CACHE[s] = str(mk_chk) if mk_chk else ""
+                else:
+                    _METRIC_KEY_CACHE[s] = str(v) if v else ""
+        for ik, smi in zip(ik_col, smi_col, strict=True):
+            if not ik or not smi:
+                continue
+            mk = _METRIC_KEY_CACHE.get(smi, "")
+            if mk:
+                db_cache[str(ik)].add(mk)
+    return {ik: set(db_cache[ik]) for ik in iks if db_cache.get(ik)}
 
 
 def _expand_mask_keys(raw_iks, alias_map: dict[str, set[str]], truth_k: str) -> set[str]:
