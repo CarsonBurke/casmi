@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import importlib.util
 import json
 import os
@@ -42,6 +43,37 @@ def _subset_inputs(test_path: Path, sample_csv: Path, max_queries: int, tmp_dir:
     return sub_test, sub_sample
 
 
+def _clone_bundle_c3_stress(bundle: Path, tmp_dir: Path, c3_stress_c1_max: float) -> Path:
+    dst = tmp_dir / "bundle_c3_stress"
+    dst.mkdir(parents=True, exist_ok=True)
+    for item in bundle.iterdir():
+        if item.name in ("artifacts", "casmi-release.json"):
+            continue
+        (dst / item.name).symlink_to(item.resolve())
+    src_art = bundle / "artifacts"
+    dst_art = dst / "artifacts"
+    dst_art.mkdir(parents=True, exist_ok=True)
+    for item in src_art.iterdir():
+        if item.name == "pipeline_config.json":
+            continue
+        (dst_art / item.name).symlink_to(item.resolve())
+    cfg_src = src_art / "pipeline_config.json"
+    cfg = json.loads(cfg_src.read_text(encoding="utf-8"))
+    cfg["c3_gate_c1_max"] = float(c3_stress_c1_max)
+    if "c3_gate_trigger_min" in cfg:
+        cfg["c3_gate_trigger_min"] = 0.0
+    cfg_dst = dst_art / "pipeline_config.json"
+    cfg_bytes = (json.dumps(cfg, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    cfg_dst.write_bytes(cfg_bytes)
+    manifest = json.loads((bundle / "casmi-release.json").read_text(encoding="utf-8"))
+    files = manifest.get("files") or {}
+    rel = "artifacts/pipeline_config.json"
+    if rel in files:
+        files[rel] = {"bytes": len(cfg_bytes), "sha256": hashlib.sha256(cfg_bytes).hexdigest()}
+    (dst / "casmi-release.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return dst
+
+
 def rehearse(
     *,
     input_root: Path,
@@ -60,6 +92,8 @@ def rehearse(
     max_projected_hours: float = 6.5,
     max_rss_gb: float = 22.0,
     max_vram_mb: float = 14000.0,
+    c3_stress_c1_max: float | None = None,
+    min_c3_triggered: int = 0,
 ) -> dict:
     submit = _load_submit()
     prev_affinity = None
@@ -83,10 +117,13 @@ def rehearse(
         use_test, use_sample = test_path, sample_csv
         if max_queries is not None and max_queries > 0:
             use_test, use_sample = _subset_inputs(test_path, sample_csv, max_queries, base_dir)
+        use_bundle = bundle
+        if c3_stress_c1_max is not None:
+            use_bundle = _clone_bundle_c3_stress(bundle, base_dir, c3_stress_c1_max)
         out_csv = base_dir / "submission.csv"
         rep = submit.run(
             input_root=input_root,
-            bundle=bundle,
+            bundle=use_bundle,
             test_path=use_test,
             sample_csv=use_sample,
             out_csv=out_csv,
@@ -147,12 +184,35 @@ def rehearse(
         peak_cuda_reserved_mb = (
             max(shard_vrams) if shard_vrams else float(rep.get("peak_cuda_reserved_mb", 0.0) or 0.0)
         )
+        shard_allocs = [
+            float(sr["peak_cuda_allocated_mb"])
+            for sr in shard_reports
+            if isinstance(sr, dict) and sr.get("peak_cuda_allocated_mb") is not None
+        ]
+        peak_cuda_allocated_mb = (
+            max(shard_allocs) if shard_allocs else float(rep.get("peak_cuda_allocated_mb", 0.0) or 0.0)
+        )
+        c3_triggered = sum(
+            int((sr.get("c3_online_stats") or {}).get("n_gated", 0))
+            for sr in shard_reports
+            if isinstance(sr, dict) and isinstance(sr.get("c3_online_stats"), dict)
+        )
+        c3_elapsed_s = max(
+            (
+                float((sr.get("c3_online_stats") or {}).get("elapsed_s", 0.0))
+                for sr in shard_reports
+                if isinstance(sr, dict) and isinstance(sr.get("c3_online_stats"), dict)
+            ),
+            default=0.0,
+        )
 
         failures: list[str] = []
         if scored_raw <= 0:
             failures.append("no queries were scored")
         elif peak_shard_rss_mb <= 0.0:
             failures.append("peak_shard_rss_mb was not measured (<= 0.0)")
+        if min_c3_triggered > 0 and c3_triggered < min_c3_triggered:
+            failures.append(f"c3_triggered {c3_triggered} is below required minimum {min_c3_triggered}")
         if projected_hours > max_projected_hours:
             failures.append(
                 f"projected {target_queries}-query time {projected_hours:.2f}h (factor={effective_t4_factor:.2f}x) "
@@ -174,6 +234,8 @@ def rehearse(
             "scored_queries": rep["scored_queries"],
             "fallback_rate": rep["fallback_rate"],
             "degraded_queries": rep["degraded_queries"],
+            "c3_triggered": c3_triggered,
+            "c3_elapsed_s": round(c3_elapsed_s, 3),
             "setup_s": setup_s,
             "load_s": round(load_s, 3) if load_s is not None else None,
             "max_predict_elapsed_s": round(max_predict_s, 3) if max_predict_s is not None else None,
@@ -184,6 +246,7 @@ def rehearse(
             "target_queries": target_queries,
             "projected_target_hours": round(projected_hours, 3),
             "est_total_rss_gb": round(est_total_rss_gb, 3),
+            "peak_cuda_allocated_mb": round(peak_cuda_allocated_mb, 1),
             "peak_cuda_reserved_mb": round(peak_cuda_reserved_mb, 1),
             "max_vram_mb": max_vram_mb,
             "report": rep,
@@ -216,6 +279,8 @@ def main() -> int:
     ap.add_argument("--max-projected-hours", type=float, default=6.5)
     ap.add_argument("--max-rss-gb", type=float, default=22.0)
     ap.add_argument("--max-vram-mb", type=float, default=14000.0)
+    ap.add_argument("--c3-stress-c1-max", type=float, default=None)
+    ap.add_argument("--min-c3-triggered", type=int, default=0)
     a = ap.parse_args()
 
     summary = rehearse(
@@ -235,6 +300,8 @@ def main() -> int:
         max_projected_hours=a.max_projected_hours,
         max_rss_gb=a.max_rss_gb,
         max_vram_mb=a.max_vram_mb,
+        c3_stress_c1_max=a.c3_stress_c1_max,
+        min_c3_triggered=a.min_c3_triggered,
     )
     print(json.dumps(summary, indent=2), flush=True)
     return 0

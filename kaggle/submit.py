@@ -802,8 +802,10 @@ def _base_env(
         env.pop("CASMI_FORCE_FP16", None)
     if force_stage_gpu:
         env["CASMI_FORCE_STAGE_GPU"] = "1"
+        env["CASMI_SIMULATE_T4"] = "1"
     else:
         env.pop("CASMI_FORCE_STAGE_GPU", None)
+        env.pop("CASMI_SIMULATE_T4", None)
     return env
 
 
