@@ -417,12 +417,63 @@ def _score_formula_candidates(
     return scores
 
 
+def _halogen_tuples(
+    qm: float,
+    formula_u: torch.Tensor | None,
+    formula_mod: object | None,
+    formula_scorers: list[tuple[torch.Tensor, object, float]] | None,
+) -> list[tuple[int, int, int, int]]:
+    tuples: list[tuple[int, int, int, int]] = [(0, 0, 0, 0)]
+    active = {6: False, 7: False, 8: False, 9: False}
+    scorers: list[tuple[torch.Tensor, object]] = []
+    if formula_scorers:
+        for fu_m, fmod_m, fw_m in formula_scorers:
+            if fu_m is not None and fmod_m is not None and fw_m != 0.0:
+                scorers.append((fu_m, fmod_m))
+    elif formula_u is not None and formula_mod is not None:
+        scorers.append((formula_u, formula_mod))
+    if scorers:
+        for fu_m, fmod_m in scorers:
+            h_idx = getattr(fmod_m, "hetero_idx", None)
+            if not h_idx:
+                continue
+            fu_cpu = fu_m.detach().float().cpu().reshape(-1)
+            for pos, el_i in enumerate(h_idx):
+                if el_i in active and pos < len(fu_cpu) and float(fu_cpu[pos].item()) > -3.5:
+                    active[el_i] = True
+    elif qm <= 750.0:
+        active = {6: True, 7: True, 8: True, 9: True}
+    if active[6]:
+        for k in range(1, 7):
+            tuples.append((k, 0, 0, 0))
+    if active[7]:
+        for k in range(1, 5):
+            tuples.append((0, k, 0, 0))
+    if active[8]:
+        for k in range(1, 4):
+            tuples.append((0, 0, k, 0))
+    if active[9]:
+        for k in range(1, 3):
+            tuples.append((0, 0, 0, k))
+    if active[6] and active[7]:
+        for kf in (1, 2, 3):
+            for kcl in (1, 2):
+                tuples.append((kf, kcl, 0, 0))
+    if active[6] and active[8]:
+        tuples.append((1, 0, 1, 0))
+        tuples.append((3, 0, 1, 0))
+    if active[7] and active[8]:
+        tuples.append((0, 1, 1, 0))
+    return tuples
+
+
 def decompose_mass_chnops(
     qm: float,
     tol_da: float,
     *,
     max_out: int = 32,
-    max_raw: int = 2048,
+    max_raw: int = 50_000,
+    allow_halogens: bool = True,
     formula_u: torch.Tensor | None = None,
     formula_mod: object | None = None,
     formula_w: float = 0.0,
@@ -441,66 +492,98 @@ def decompose_mass_chnops(
     m_o = MONOISOTOPIC["O"]
     m_p = MONOISOTOPIC["P"]
     m_s = MONOISOTOPIC["S"]
-    max_n = min(int(qm / 50.0) + 4, 24)
-    max_o = min(int(qm / 32.0) + 4, 36)
-    max_p = 2 if qm >= 150.0 else 1
-    max_s = 2 if qm >= 150.0 else 1
-    g_n, g_o, g_p, g_s = np.meshgrid(
-        np.arange(0, max_n + 1, dtype=np.int32),
-        np.arange(0, max_o + 1, dtype=np.int32),
-        np.arange(0, max_p + 1, dtype=np.int32),
-        np.arange(0, max_s + 1, dtype=np.int32),
-        indexing="ij",
+    m_f = MONOISOTOPIC["F"]
+    m_cl = MONOISOTOPIC["Cl"]
+    m_br = MONOISOTOPIC["Br"]
+    m_i = MONOISOTOPIC["I"]
+    hal_list = (
+        _halogen_tuples(qm, formula_u, formula_mod, formula_scorers)
+        if allow_halogens
+        else [(0, 0, 0, 0)]
     )
-    fn = g_n.ravel()
-    fo = g_o.ravel()
-    fp = g_p.ravel()
-    fs = g_s.ravel()
-    rem = qm - (fn * m_n + fo * m_o + fp * m_p + fs * m_s)
-    keep = rem >= 24.0
-    if not keep.any():
+    parts_out: list[np.ndarray] = []
+    parts_err: list[np.ndarray] = []
+    for nf, ncl, nbr, ni in hal_list:
+        hal_mass = nf * m_f + ncl * m_cl + nbr * m_br + ni * m_i
+        qm_eff = qm - hal_mass
+        if qm_eff < 24.0:
+            continue
+        x_hal = nf + ncl + nbr + ni
+        max_n = min(int(qm_eff / 50.0) + 4, 24)
+        max_o = min(int(qm_eff / 32.0) + 4, 36)
+        max_p = 2 if qm_eff >= 150.0 else 1
+        max_s = 2 if qm_eff >= 150.0 else 1
+        g_n, g_o, g_p, g_s = np.meshgrid(
+            np.arange(0, max_n + 1, dtype=np.int32),
+            np.arange(0, max_o + 1, dtype=np.int32),
+            np.arange(0, max_p + 1, dtype=np.int32),
+            np.arange(0, max_s + 1, dtype=np.int32),
+            indexing="ij",
+        )
+        fn = g_n.ravel()
+        fo = g_o.ravel()
+        fp = g_p.ravel()
+        fs = g_s.ravel()
+        rem = qm_eff - (fn * m_n + fo * m_o + fp * m_p + fs * m_s)
+        keep = rem >= 24.0
+        if not keep.any():
+            continue
+        fn, fo, fp, fs, rem = fn[keep], fo[keep], fp[keep], fs[keep], rem[keep]
+        c_lo = np.maximum(
+            1, np.ceil((rem - m_h * np.maximum(fn + fp + 2 - x_hal, 0) - tol_da) / (m_c + 2.0 * m_h)).astype(np.int32)
+        )
+        c_hi = np.floor((rem + tol_da) / (m_c + (0.0 if x_hal > 0 else 0.2 * m_h))).astype(np.int32)
+        c_lo = np.maximum(c_lo, np.ceil(fn / 1.3).astype(np.int32))
+        c_lo = np.maximum(c_lo, np.ceil(fo / 1.2).astype(np.int32))
+        c_lo = np.maximum(c_lo, np.ceil(fs / 0.3).astype(np.int32))
+        c_lo = np.maximum(c_lo, np.ceil(fp / 0.3).astype(np.int32))
+        if x_hal > 0:
+            c_lo = np.maximum(c_lo, np.int32(max(1, (x_hal + 1) // 3)))
+        valid_c = c_hi >= c_lo
+        if not valid_c.any():
+            continue
+        fn = fn[valid_c]
+        fo = fo[valid_c]
+        fp = fp[valid_c]
+        fs = fs[valid_c]
+        rem = rem[valid_c]
+        c_lo = c_lo[valid_c]
+        c_hi = c_hi[valid_c]
+        max_span = min(int((c_hi - c_lo).max()) + 1, 64)
+        offs = np.arange(max_span, dtype=np.int32)
+        c_mat = c_lo[:, None] + offs[None, :]
+        in_rng = c_mat <= c_hi[:, None]
+        h_int = np.rint((rem[:, None] - c_mat * m_c) / m_h).astype(np.int32)
+        err = np.abs(c_mat * m_c + h_int * m_h - rem[:, None])
+        hx = h_int + x_hal
+        parity_ok = ((hx - fn[:, None] - fp[:, None]) & 1) == 0
+        rdb2 = 2 * c_mat + 2 + fn[:, None] + fp[:, None] - hx
+        hc_ok = (h_int >= 0) & (hx >= 0.2 * c_mat) & (hx <= 2.4 * c_mat + 2) & (rdb2 >= 0)
+        hit = in_rng & (err <= tol_da) & parity_ok & hc_ok
+        ii, jj = np.nonzero(hit)
+        if len(ii) == 0:
+            continue
+        e_hit = err[ii, jj]
+        part = np.zeros((len(ii), 16), dtype=np.int16)
+        part[:, 0] = c_mat[ii, jj]
+        part[:, 1] = h_int[ii, jj]
+        part[:, 2] = fn[ii]
+        part[:, 3] = fo[ii]
+        part[:, 4] = fp[ii]
+        part[:, 5] = fs[ii]
+        part[:, 6] = nf
+        part[:, 7] = ncl
+        part[:, 8] = nbr
+        part[:, 9] = ni
+        parts_out.append(part)
+        parts_err.append(e_hit)
+    if not parts_out:
         return np.zeros((0, 16), dtype=np.int16)
-    fn, fo, fp, fs, rem = fn[keep], fo[keep], fp[keep], fs[keep], rem[keep]
-    c_lo = np.maximum(1, np.ceil((rem - m_h * (fn + fp + 2) - tol_da) / (m_c + 2.0 * m_h)).astype(np.int32))
-    c_hi = np.floor((rem + tol_da) / (m_c + 0.2 * m_h)).astype(np.int32)
-    c_lo = np.maximum(c_lo, np.ceil(fn / 1.3).astype(np.int32))
-    c_lo = np.maximum(c_lo, np.ceil(fo / 1.2).astype(np.int32))
-    c_lo = np.maximum(c_lo, np.ceil(fs / 0.3).astype(np.int32))
-    c_lo = np.maximum(c_lo, np.ceil(fp / 0.3).astype(np.int32))
-    valid_c = c_hi >= c_lo
-    if not valid_c.any():
-        return np.zeros((0, 16), dtype=np.int16)
-    fn = fn[valid_c]
-    fo = fo[valid_c]
-    fp = fp[valid_c]
-    fs = fs[valid_c]
-    rem = rem[valid_c]
-    c_lo = c_lo[valid_c]
-    c_hi = c_hi[valid_c]
-    max_span = min(int((c_hi - c_lo).max()) + 1, 64)
-    offs = np.arange(max_span, dtype=np.int32)
-    c_mat = c_lo[:, None] + offs[None, :]
-    in_rng = c_mat <= c_hi[:, None]
-    h_int = np.rint((rem[:, None] - c_mat * m_c) / m_h).astype(np.int32)
-    err = np.abs(c_mat * m_c + h_int * m_h - rem[:, None])
-    parity_ok = ((h_int - fn[:, None] - fp[:, None]) & 1) == 0
-    rdb2 = 2 * c_mat + 2 + fn[:, None] + fp[:, None] - h_int
-    hc_ok = (h_int >= 0) & (h_int >= 0.2 * c_mat) & (h_int <= 2.4 * c_mat + 2) & (rdb2 >= 0)
-    hit = in_rng & (err <= tol_da) & parity_ok & hc_ok
-    ii, jj = np.nonzero(hit)
-    if len(ii) == 0:
-        return np.zeros((0, 16), dtype=np.int16)
-    e_hit = err[ii, jj]
-    if len(ii) > max_raw:
+    out = np.concatenate(parts_out, axis=0) if len(parts_out) > 1 else parts_out[0]
+    e_hit = np.concatenate(parts_err, axis=0) if len(parts_err) > 1 else parts_err[0]
+    if len(out) > max_raw:
         keep_r = np.argsort(e_hit, kind="mergesort")[:max_raw]
-        ii, jj, e_hit = ii[keep_r], jj[keep_r], e_hit[keep_r]
-    out = np.zeros((len(ii), 16), dtype=np.int16)
-    out[:, 0] = c_mat[ii, jj]
-    out[:, 1] = h_int[ii, jj]
-    out[:, 2] = fn[ii]
-    out[:, 3] = fo[ii]
-    out[:, 4] = fp[ii]
-    out[:, 5] = fs[ii]
+        out, e_hit = out[keep_r], e_hit[keep_r]
     has_model = (
         bool(formula_scorers and any(fu is not None and fm is not None and fw != 0.0 for fu, fm, fw in formula_scorers))
         or (formula_u is not None and formula_mod is not None and formula_w != 0.0)
@@ -1094,8 +1177,8 @@ def _select_candidate_formulas(
                 if group_mass_ord is not None
                 else np.arange(lo, hi, dtype=np.int64)
             )
-            if len(gids) > 256:
-                closest = np.argsort(np.abs(masses_win - qm), kind="mergesort")[:256]
+            if len(gids) > 1024:
+                closest = np.argsort(np.abs(masses_win - qm), kind="mergesort")[:1024]
                 gids = gids[closest]
                 masses_win = masses_win[closest]
             for pos_i, gid in enumerate(gids.tolist()):
@@ -1131,7 +1214,7 @@ def _select_candidate_formulas(
         allow_decomp
         and np.isfinite(qm)
         and 50.0 <= qm <= 2500.0
-        and (qm > 650.0 or len(f_map) == 0 or best_abs_ppm > 8.0)
+        and (qm > 550.0 or len(f_map) < 8 or best_abs_ppm > 6.0)
     ):
         tol_decomp = max(0.010, 12e-6 * max(abs(qm), 200.0))
         decomp_f = decompose_mass_chnops(
