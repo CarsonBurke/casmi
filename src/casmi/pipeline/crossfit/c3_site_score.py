@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 
 import numpy as np
+import polars as pl
 from rdkit import Chem
 from rdkit.Chem import rdFingerprintGenerator
 
 from casmi.models.generate import edit_beam, switch
+from casmi.pipeline.crossfit import ROOT
 
 _M1_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=1, fpSize=2048)
 
@@ -29,7 +32,7 @@ def changed_parent_atoms(parent_mol: Chem.Mol, parent_counts: Counter[int], pare
     cmol = Chem.MolFromSmiles(child_smi)
     if cmol is None:
         return []
-    c_counts, _ = _atom_env_counts(cmol)
+    c_counts = _M1_GEN.GetSparseCountFingerprint(cmol).GetNonzeroElements()
     lost_bits = {b for b, cnt in parent_counts.items() if cnt > c_counts.get(b, 0)}
     if not lost_bits:
         return []
@@ -109,4 +112,196 @@ def expand_graph_switches(
                 break
         if len(out) >= max_out:
             break
+    return out
+
+
+def route_group(route: str) -> str:
+    head = route.split(":", 1)[0]
+    if head in ("pc1",):
+        return "pc1"
+    if head in ("coco", "coco2", "cocoscaf"):
+        return "coco"
+    if head in ("spec", "spec2"):
+        return "spec"
+    if head in ("pcmove", "pcswitch", "move", "switch"):
+        return "iso"
+    if head == "exchange":
+        return "exch"
+    if head == "couple":
+        return "cpl"
+    if head == "dcouple":
+        return "dcpl"
+    if head == "pms3":
+        return "pms3"
+    return head or "other"
+
+
+_GROUP_QUOTA_ORDER: tuple[tuple[str, int], ...] = (
+    ("pms3", 16),
+    ("pc1", 16),
+    ("spec", 12),
+    ("dcpl", 10),
+    ("cpl", 10),
+    ("exch", 10),
+    ("coco", 8),
+    ("iso", 6),
+)
+
+
+def select_stratified_topk(
+    scores: np.ndarray,
+    routes: list[str],
+    *,
+    max_gen: int = 96,
+    min_per_group: int = 12,
+    group_scores: dict[str, np.ndarray] | None = None,
+) -> np.ndarray:
+    n = len(scores)
+    if n <= max_gen:
+        return np.argsort(-scores, kind="stable")
+    order = np.argsort(-scores, kind="stable")
+    selected: list[int] = []
+    chosen: set[int] = set()
+    by_grp: dict[str, list[int]] = {}
+    for idx in order.tolist():
+        grp = route_group(routes[idx])
+        by_grp.setdefault(grp, []).append(idx)
+    g_ovr = group_scores or {}
+    scale = min(1.0, (0.85 * max_gen) / max(sum(min(q, min_per_group) for g, q in _GROUP_QUOTA_ORDER if g in by_grp), 1))
+    ordered_grps: list[tuple[str, int]] = []
+    seen_g: set[str] = set()
+    for g, q in _GROUP_QUOTA_ORDER:
+        if g in by_grp:
+            ordered_grps.append((g, max(1, int(min(q, min_per_group) * scale))))
+            seen_g.add(g)
+    for g in sorted(by_grp):
+        if g not in seen_g:
+            ordered_grps.append((g, max(1, int(min(6, min_per_group) * scale))))
+    for grp, quota in ordered_grps:
+        idxs = by_grp[grp]
+        if grp in g_ovr:
+            gs = g_ovr[grp]
+            idxs = sorted(idxs, key=lambda i: -float(gs[i]))
+        for idx in idxs[:quota]:
+            if idx not in chosen and len(selected) < max_gen:
+                chosen.add(idx)
+                selected.append(idx)
+    for idx in order.tolist():
+        if len(selected) >= max_gen:
+            break
+        if idx not in chosen:
+            chosen.add(idx)
+            selected.append(idx)
+    selected.sort(key=lambda i: -float(scores[i]))
+    return np.asarray(selected, dtype=np.int64)
+
+
+def load_ref_spectra_by_key(
+    keys: set[str],
+    *,
+    train_path: Path = ROOT / "data/raw/competition/train.parquet",
+) -> dict[tuple[str, str], np.ndarray]:
+    if not keys or not train_path.is_file():
+        return {}
+    struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
+    ik_to_key: dict[str, str] = {}
+    for k, tiks in zip(struct["key"].to_list(), struct["train_ik14s"].to_list(), strict=True):
+        ks = str(k)
+        if ks in keys:
+            ik_to_key[ks] = ks
+            for t in tiks or []:
+                if t:
+                    ik_to_key[str(t)] = ks
+    if not ik_to_key:
+        return {}
+    wanted_iks = list(ik_to_key.keys())
+    df = (
+        pl.scan_parquet(train_path)
+        .select(["inchikey", "adduct", "ms2_mzs", "ms2_normalized_intensities"])
+        .with_columns(pl.col("inchikey").str.slice(0, 14).alias("ik14"))
+        .filter(pl.col("ik14").is_in(wanted_iks))
+        .collect()
+    )
+    best: dict[tuple[str, str], tuple[int, np.ndarray]] = {}
+    for row in df.iter_rows(named=True):
+        rk = ik_to_key.get(str(row["ik14"]))
+        if rk is None:
+            continue
+        add = str(row["adduct"] or "")
+        mzs = row["ms2_mzs"] or []
+        ints = row["ms2_normalized_intensities"] or []
+        n_pk = min(len(mzs), len(ints))
+        if n_pk < 3:
+            continue
+        prev = best.get((rk, add))
+        if prev is None or n_pk > prev[0]:
+            arr = np.column_stack(
+                [np.asarray(mzs[:n_pk], dtype=np.float64), np.asarray(ints[:n_pk], dtype=np.float64)]
+            )
+            best[(rk, add)] = (n_pk, arr)
+    return {k: v[1] for k, v in best.items()}
+
+
+def score_bag_shift_sites(
+    q_scans: list[dict],
+    child_smis: list[str],
+    parent_smis: list[str],
+    parent_keys: list[str],
+    parent_dms: list[float],
+    ref_spectra: dict[tuple[str, str], np.ndarray],
+) -> np.ndarray:
+    n = len(child_smis)
+    out = np.zeros(n, dtype=np.float32)
+    if n == 0 or not q_scans or not ref_spectra:
+        return out
+    best_q_by_add: dict[str, tuple[int, np.ndarray, float]] = {}
+    for sc in q_scans:
+        add = str(sc.get("adduct") or "")
+        mzs = sc.get("mz")
+        ints = sc.get("intensity")
+        pmz = float(sc.get("precursor_mz", float("nan")))
+        if mzs is None or ints is None or not np.isfinite(pmz):
+            continue
+        n_pk = min(len(mzs), len(ints))
+        if n_pk < 3:
+            continue
+        prev = best_q_by_add.get(add)
+        if prev is None or n_pk > prev[0]:
+            arr = np.column_stack(
+                [np.asarray(mzs[:n_pk], dtype=np.float64), np.asarray(ints[:n_pk], dtype=np.float64)]
+            )
+            best_q_by_add[add] = (n_pk, arr, pmz)
+    if not best_q_by_add:
+        return out
+
+    groups: dict[tuple[str, str, float], list[int]] = {}
+    for i in range(n):
+        ps = parent_smis[i]
+        pk = parent_keys[i]
+        dm = parent_dms[i]
+        if ps and pk and np.isfinite(dm) and abs(dm) >= 0.5:
+            groups.setdefault((ps, pk, round(float(dm), 4)), []).append(i)
+
+    for (ps, pk, dm), idxs in groups.items():
+        matched_add = ""
+        for add in best_q_by_add:
+            if (pk, add) in ref_spectra:
+                matched_add = add
+                break
+        if not matched_add:
+            continue
+        _, q_peaks, q_pmz = best_q_by_add[matched_add]
+        d_peaks = ref_spectra[(pk, matched_add)]
+        sc_vals = score_children_shift_sites(
+            ps,
+            [child_smis[i] for i in idxs],
+            q_peaks,
+            d_peaks,
+            q_pmz,
+            dm,
+            matched_add,
+            matched_add,
+        )
+        for i, val in zip(idxs, sc_vals.tolist(), strict=True):
+            out[i] = float(val)
     return out

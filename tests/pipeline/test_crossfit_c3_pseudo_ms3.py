@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import numpy as np
+from rdkit import Chem
+from rdkit.Chem import Descriptors
+
+from casmi.core.chem import metric_key
+from casmi.models.generate import couple as gen_couple
+from casmi.pipeline.crossfit import c3_pseudo_ms3
+
+
+def test_clean_partner_specs_filters_tiny_glycosyl_junk() -> None:
+    bank = {
+        ("glycosyl", "CH4O2"): [("OCO", 0, 500)],
+        ("glycosyl", "C2H6O2"): [("COCO", 0, 400)],
+        ("glycosyl", "C5H10O5"): [("OC1COC(O)C(O)C1O", 0, 300)],
+        ("glycosyl", "C6H12O6"): [("OCC1OC(O)C(O)C(O)C1O", 0, 1800)],
+        ("acid", "CH2O2"): [("O=CO", 0, 600)],
+        ("acid", "C5H8O2"): [("CC=C(C)C(=O)O", 0, 1200)],
+    }
+    specs = c3_pseudo_ms3.clean_partner_specs(bank)
+    keys = {(r, f) for r, f, _, _ in specs}
+    assert ("glycosyl", "CH4O2") not in keys
+    assert ("glycosyl", "C2H6O2") not in keys
+    assert ("acid", "CH2O2") not in keys
+    assert ("glycosyl", "C5H10O5") in keys
+    assert ("glycosyl", "C6H12O6") in keys
+    assert ("acid", "C5H8O2") in keys
+
+
+def test_detect_neutral_losses_and_couple_targeted_cores() -> None:
+    baicalein = "O=c1cc(-c2ccccc2)oc2cc(O)c(O)c(O)c12"
+    pentose = "OC1COC(O)C(O)C1O"
+    truth = "O=c1cc(-c2ccccc2)oc2cc(OC3OCC(O)C(O)C3O)c(O)c(O)c12"
+    p_site = gen_couple.role_sites(pentose, "glycosyl")[0]
+    bank = {("glycosyl", "C5H10O5"): [(pentose, p_site, 293)]}
+    specs = c3_pseudo_ms3.clean_partner_specs(bank)
+    nl_pent = specs[0][3]
+    pmz = Descriptors.ExactMolWt(Chem.MolFromSmiles(truth)) + 1.007276
+    ag_pmz = pmz - nl_pent
+    q_scans = [
+        {
+            "precursor_mz": pmz,
+            "adduct": "[M+H]+",
+            "mz": np.array([103.054, 169.013, ag_pmz, pmz], dtype=np.float64),
+            "intensity": np.array([0.2, 0.4, 1.0, 0.3], dtype=np.float32),
+        }
+    ]
+    det = c3_pseudo_ms3.detect_neutral_losses(q_scans, specs)
+    assert len(det) == 1
+    assert det[0][0] == "glycosyl"
+    assert det[0][1] == "C5H10O5"
+    assert det[0][4] == 1.0
+
+    prods = c3_pseudo_ms3.couple_targeted_cores([(baicalein, "glycosyl", "C5H10O5", 0.855)], bank)
+    tk = metric_key(truth)
+    assert any(metric_key(p[0]) == tk for p in prods)
+    assert all(p[2] == "pms3:acetal:C5H10O5" and abs(p[3] - 0.855) < 1e-5 for p in prods)

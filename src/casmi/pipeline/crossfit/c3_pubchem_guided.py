@@ -80,6 +80,22 @@ def _score_slice_topk(
     tv_a = np.float32(tversky_alpha)
     tv_b = np.float32(1.0 - tversky_alpha)
     use_tversky = np.abs(tversky_alpha - 0.5) > 0.01
+    w_bit_f = np.float32(w_bit)
+    w_gui_f = np.float32(w_guided)
+    w_ana_f = np.float32(w_analog)
+    w_bio_f = np.float32(w_bio)
+    max_gw = np.float32(0.0)
+    if n_g > 0 and w_guided > 0.0:
+        for j in range(n_g):
+            if g_w[j] > max_gw:
+                max_gw = g_w[j]
+    max_aw = np.float32(0.0)
+    if n_a > 0 and w_analog > 0.0:
+        for j in range(n_a):
+            if a_w[j] > max_aw:
+                max_aw = a_w[j]
+    ub_g = w_gui_f * max_gw
+    ub_a = w_ana_f * max_aw
 
     for r in range(lo, hi):
         fl = flags[r]
@@ -98,37 +114,6 @@ def _score_slice_topk(
                 dot += lut[b, fp_u8[r, b]]
             s_bit = dot / np.float32(np.sqrt(np.float32(cnt)))
 
-        s_gui = np.float32(0.0)
-        if n_g > 0 and w_guided > 0.0:
-            for j in range(n_g):
-                inter = np.int32(0)
-                for w in range(32):
-                    inter += _popcount64(fp_u64[r, w] & g_u64[j, w])
-                if use_tversky:
-                    denom_f = np.float32(inter) + tv_a * np.float32(cnt - inter) + tv_b * np.float32(g_cnt[j] - inter)
-                    if denom_f > 0.0:
-                        val = np.float32(inter) / denom_f * g_w[j]
-                        if val > s_gui:
-                            s_gui = val
-                else:
-                    denom = cnt + g_cnt[j] - inter
-                    if denom > 0:
-                        val = np.float32(inter) / np.float32(denom) * g_w[j]
-                        if val > s_gui:
-                            s_gui = val
-
-        s_ana = np.float32(0.0)
-        if n_a > 0 and w_analog > 0.0:
-            for j in range(n_a):
-                inter = np.int32(0)
-                for w in range(32):
-                    inter += _popcount64(fp_u64[r, w] & a_u64[j, w])
-                denom = cnt + a_cnt[j] - inter
-                if denom > 0:
-                    val = np.float32(inter) / np.float32(denom) * a_w[j]
-                    if val > s_ana:
-                        s_ana = val
-
         bio = np.float32(0.0)
         if w_bio > 0.0:
             if (fl & np.uint8(6)) != 0:
@@ -138,7 +123,62 @@ def _score_slice_topk(
             elif (fl & np.uint8(16)) != 0:
                 bio = np.float32(0.25)
 
-        tot = np.float32(w_bit) * s_bit + np.float32(w_guided) * s_gui + np.float32(w_analog) * s_ana + np.float32(w_bio) * bio
+        base_sc = w_bit_f * s_bit + w_bio_f * bio
+        if filled == k_keep and base_sc + ub_g + ub_a <= min_val:
+            continue
+
+        s_gui = np.float32(0.0)
+        if n_g > 0 and w_guided > 0.0:
+            for j in range(n_g):
+                gwj = g_w[j]
+                if gwj <= s_gui:
+                    continue
+                gc = g_cnt[j]
+                if not use_tversky:
+                    mn = cnt if cnt < gc else gc
+                    mx = gc if cnt < gc else cnt
+                    if mx > 0 and (np.float32(mn) / np.float32(mx)) * gwj <= s_gui:
+                        continue
+                inter = np.int32(0)
+                for w in range(32):
+                    inter += _popcount64(fp_u64[r, w] & g_u64[j, w])
+                if use_tversky:
+                    denom_f = np.float32(inter) + tv_a * np.float32(cnt - inter) + tv_b * np.float32(gc - inter)
+                    if denom_f > 0.0:
+                        val = np.float32(inter) / denom_f * gwj
+                        if val > s_gui:
+                            s_gui = val
+                else:
+                    denom = cnt + gc - inter
+                    if denom > 0:
+                        val = np.float32(inter) / np.float32(denom) * gwj
+                        if val > s_gui:
+                            s_gui = val
+
+        if filled == k_keep and base_sc + w_gui_f * s_gui + ub_a <= min_val:
+            continue
+
+        s_ana = np.float32(0.0)
+        if n_a > 0 and w_analog > 0.0:
+            for j in range(n_a):
+                awj = a_w[j]
+                if awj <= s_ana:
+                    continue
+                ac = a_cnt[j]
+                mn = cnt if cnt < ac else ac
+                mx = ac if cnt < ac else cnt
+                if mx > 0 and (np.float32(mn) / np.float32(mx)) * awj <= s_ana:
+                    continue
+                inter = np.int32(0)
+                for w in range(32):
+                    inter += _popcount64(fp_u64[r, w] & a_u64[j, w])
+                denom = cnt + ac - inter
+                if denom > 0:
+                    val = np.float32(inter) / np.float32(denom) * awj
+                    if val > s_ana:
+                        s_ana = val
+
+        tot = base_sc + w_gui_f * s_gui + w_ana_f * s_ana
 
         if filled < k_keep:
             top_idx[filled] = r
@@ -576,4 +616,263 @@ class PubChemFormulaIndex:
             )
             if len(out) >= top_k:
                 break
+        return out
+
+    def select_retrosynthetic_cores(
+        self,
+        target_formulas: np.ndarray,
+        formula_lls: np.ndarray | None,
+        partner_specs: list[tuple[str, str, np.ndarray]],
+        *,
+        q_m2: np.ndarray | None = None,
+        guided_m2_u64: np.ndarray | None = None,
+        guided_w: np.ndarray | None = None,
+        analog_m2_u64: np.ndarray | None = None,
+        analog_w: np.ndarray | None = None,
+        pms3_q_m2: dict[tuple[str, str], np.ndarray] | None = None,
+        nl_inten: dict[tuple[str, str], float] | None = None,
+        exclude_ik14s: set[str] | None = None,
+        top_k: int = 48,
+        k_per_group: int = 12,
+        w_bit: float = 12.0,
+        w_guided: float = 10.0,
+        w_analog: float = 12.0,
+        w_formula: float = 0.5,
+        w_bio: float = 1.2,
+        tversky_alpha: float = 0.88,
+        large_group_limit: int = 120_000,
+    ) -> list[dict]:
+        t_vecs = np.asarray(target_formulas, dtype=np.int16).reshape(-1, 16)
+        n_f = t_vecs.shape[0]
+        n_p = len(partner_specs)
+        if n_f == 0 or n_p == 0:
+            return []
+        f_lls = (
+            np.zeros(n_f, dtype=np.float32)
+            if formula_lls is None
+            else np.asarray(formula_lls, dtype=np.float32).reshape(n_f)
+        )
+        has_lut = q_m2 is not None and len(q_m2) == 2048 and w_bit > 0.0
+        lut = build_byte_lut(q_m2) if has_lut else np.zeros((256, 256), dtype=np.float32)
+        if guided_m2_u64 is not None and len(guided_m2_u64) > 0:
+            g_u64 = np.ascontiguousarray(guided_m2_u64, dtype=np.uint64)
+            g_cnt = popcount_u64_rows(g_u64)
+            g_w = (
+                np.linspace(1.0, 0.5, len(g_u64), dtype=np.float32)
+                if guided_w is None
+                else np.asarray(guided_w, dtype=np.float32)
+            )
+        else:
+            g_u64 = np.zeros((0, 32), dtype=np.uint64)
+            g_cnt = np.zeros(0, dtype=np.int32)
+            g_w = np.zeros(0, dtype=np.float32)
+        if analog_m2_u64 is not None and len(analog_m2_u64) > 0:
+            a_u64 = np.ascontiguousarray(analog_m2_u64, dtype=np.uint64)
+            a_cnt = popcount_u64_rows(a_u64)
+            a_w = (
+                np.ones(len(a_u64), dtype=np.float32)
+                if analog_w is None
+                else np.asarray(analog_w, dtype=np.float32)
+            )
+        else:
+            a_u64 = np.zeros((0, 32), dtype=np.uint64)
+            a_cnt = np.zeros(0, dtype=np.int32)
+            a_w = np.zeros(0, dtype=np.float32)
+
+        h2o = np.zeros(16, dtype=np.int16)
+        h2o[1] = 2
+        h2o[3] = 1
+        p_mat = np.vstack([np.asarray(spec[2], dtype=np.int16).reshape(1, 16) for spec in partner_specs])
+        c_vecs = (t_vecs[:, None, :] + h2o[None, None, :] - p_mat[None, :, :]).reshape(n_f * n_p, 16)
+        heavy_c = c_vecs.sum(axis=1) - c_vecs[:, 1]
+        valid_c = (c_vecs.min(axis=1) >= 0) & (c_vecs[:, 0] >= 4) & (heavy_c >= 6)
+        v_pos = np.flatnonzero(valid_c)
+        if len(v_pos) == 0:
+            return []
+        gids = self.lookup_groups(c_vecs[v_pos])
+        hit_mask = gids >= 0
+        if not hit_mask.any():
+            return []
+        v_pos = v_pos[hit_mask]
+        gids = gids[hit_mask]
+
+        pms3_luts: dict[tuple[str, str], np.ndarray] = {}
+        if pms3_q_m2:
+            for pk_t, qv in pms3_q_m2.items():
+                if qv is not None and len(qv) == 2048:
+                    pms3_luts[pk_t] = build_byte_lut(qv)
+        nl_map = nl_inten or {}
+
+        group_cache: dict[tuple[int, str, str], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        buckets: dict[str, list[tuple[float, int, str, str, float, float, float, float]]] = {
+            "pms3": [],
+            "glycosyl": [],
+            "acid": [],
+            "alcohol": [],
+            "amine": [],
+        }
+        empty_u64 = np.zeros((0, 32), dtype=np.uint64)
+        empty_i32 = np.zeros(0, dtype=np.int32)
+        empty_f32 = np.zeros(0, dtype=np.float32)
+        for pos, gid in zip(v_pos.tolist(), gids.tolist(), strict=True):
+            fi = pos // n_p
+            pi = pos % n_p
+            p_role, p_form, _ = partner_specs[pi]
+            p_lut = pms3_luts.get((p_role, p_form))
+            nli = float(nl_map.get((p_role, p_form), 0.0))
+            cache_key = (gid, p_role, p_form) if p_lut is not None else (gid, "", "")
+            cached = group_cache.get(cache_key)
+            if cached is None:
+                lo = int(self.group_off[gid])
+                hi = int(self.group_off[gid + 1])
+                sz = hi - lo
+                if sz <= 0:
+                    cached = (
+                        np.zeros(0, dtype=np.int64),
+                        np.zeros(0, dtype=np.float32),
+                        np.zeros(0, dtype=np.float32),
+                        np.zeros(0, dtype=np.float32),
+                        np.zeros(0, dtype=np.float32),
+                    )
+                else:
+                    prio = sz > large_group_limit
+                    if p_lut is not None:
+                        cached = _score_slice_topk(
+                            self.fp,
+                            self.fp_u8,
+                            self.flags,
+                            lo,
+                            hi,
+                            p_lut,
+                            True,
+                            empty_u64,
+                            empty_i32,
+                            empty_f32,
+                            a_u64,
+                            a_cnt,
+                            a_w,
+                            18.0,
+                            0.0,
+                            w_analog * 0.5,
+                            2.0,
+                            0.50,
+                            max(k_per_group, 16),
+                            prio,
+                        )
+                    else:
+                        cached = _score_slice_topk(
+                            self.fp,
+                            self.fp_u8,
+                            self.flags,
+                            lo,
+                            hi,
+                            lut,
+                            has_lut,
+                            g_u64,
+                            g_cnt,
+                            g_w,
+                            a_u64,
+                            a_cnt,
+                            a_w,
+                            w_bit,
+                            w_guided,
+                            w_analog,
+                            w_bio,
+                            tversky_alpha,
+                            k_per_group,
+                            prio,
+                        )
+                    if prio and len(cached[0]) == 0:
+                        cached = _score_slice_topk(
+                            self.fp,
+                            self.fp_u8,
+                            self.flags,
+                            lo,
+                            min(hi, lo + large_group_limit),
+                            p_lut if p_lut is not None else lut,
+                            True if p_lut is not None else has_lut,
+                            empty_u64 if p_lut is not None else g_u64,
+                            empty_i32 if p_lut is not None else g_cnt,
+                            empty_f32 if p_lut is not None else g_w,
+                            a_u64,
+                            a_cnt,
+                            a_w,
+                            18.0 if p_lut is not None else w_bit,
+                            0.0 if p_lut is not None else w_guided,
+                            (w_analog * 0.5) if p_lut is not None else w_analog,
+                            2.0 if p_lut is not None else w_bio,
+                            0.50 if p_lut is not None else tversky_alpha,
+                            max(k_per_group, 16) if p_lut is not None else k_per_group,
+                            False,
+                        )
+                group_cache[cache_key] = cached
+            r_idx, r_tot, r_bit, r_gui, r_ana = cached
+            f_bonus = float(w_formula * f_lls[fi]) + (float(3.0 * np.log1p(15.0 * nli)) if nli > 0.0 else 0.0)
+            bkt = buckets["pms3"] if p_lut is not None else buckets.setdefault(p_role, [])
+            for j in range(len(r_idx)):
+                bkt.append(
+                    (
+                        float(r_tot[j]) + f_bonus,
+                        int(r_idx[j]),
+                        p_role,
+                        p_form,
+                        float(r_bit[j]),
+                        float(r_gui[j]),
+                        float(r_ana[j]),
+                        float(f_lls[fi]),
+                    )
+                )
+
+        for bkt in buckets.values():
+            bkt.sort(key=lambda x: -x[0])
+
+        excl = exclude_ik14s or set()
+        seen_pair: set[tuple[str, str, str]] = set()
+        out: list[dict] = []
+
+        def _take_core(cands: list[tuple[float, int, str, str, float, float, float, float]], quota: int) -> None:
+            taken = 0
+            for tot, row_i, p_role, p_form, sb, sg, sa, fll in cands:
+                if taken >= quota or len(out) >= top_k:
+                    break
+                ik = self.ik14_at(row_i)
+                if not ik or ik in excl or (ik, p_role, p_form) in seen_pair:
+                    continue
+                smi = self.smiles_at(row_i)
+                if not smi:
+                    continue
+                seen_pair.add((ik, p_role, p_form))
+                taken += 1
+                out.append(
+                    {
+                        "row": row_i,
+                        "ik14": ik,
+                        "smiles": smi,
+                        "partner_role": p_role,
+                        "partner_formula": p_form,
+                        "score": tot,
+                        "s_bit": sb,
+                        "s_guided": sg,
+                        "s_analog": sa,
+                        "formula_ll": fll,
+                        "flags": int(self.flags[row_i]),
+                        "np_likeness": float(self.np_likeness[row_i]),
+                    }
+                )
+
+        q_pms3 = min(len(buckets["pms3"]), max(top_k // 2, 24))
+        rem = max(top_k - q_pms3, 0)
+        q_gly = max(rem // 2, 10)
+        q_acid = max(rem // 4, 6)
+        q_alc = max(rem // 8, 4)
+        q_am = max(rem - q_gly - q_acid - q_alc, 4)
+        if q_pms3 > 0:
+            _take_core(buckets["pms3"], q_pms3)
+        _take_core(buckets["glycosyl"], q_gly)
+        _take_core(buckets["acid"], q_acid)
+        _take_core(buckets["alcohol"], q_alc)
+        _take_core(buckets["amine"], q_am)
+        for role_k in ("pms3", "glycosyl", "acid", "alcohol", "amine"):
+            if len(out) < top_k:
+                _take_core(buckets[role_k], top_k - len(out))
         return out

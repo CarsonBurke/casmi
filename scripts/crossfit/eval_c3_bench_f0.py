@@ -12,7 +12,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
+import torch.nn.functional as F
 from rdkit import Chem
+from rdkit.Chem import rdMolDescriptors
 
 from casmi.core.chem import formula_vector, parse_formula, tautomer_enumerator
 from casmi.models.inverse.bag.serve import ServeEngine, _pack_test_spectra, load_bag_checkpoint
@@ -25,15 +27,19 @@ from casmi.models.isophys.score import (
 )
 from casmi.pipeline.crossfit import (
     ROOT,
+    analog_bridge,
     analog_edits,
     analog_score,
     c3_guided,
+    c3_pseudo_ms3,
     c3_site_score,
     panel,
 )
 
 BAG_V41_CKPT = ROOT / "runs/inverse_base/v4_1-s2-f0/last.pt"
 ISO_CKPT = ROOT / "runs/isophys/f0_p2/last.pt"
+ISO_RAW_F0 = ROOT / "runs/isophys/f0_p2/panel_s2_v3_raw_top_f0.parquet"
+ISO_LUT_F0 = ROOT / "runs/isophys/f0_p2/panel_s2_v3_raw_top_f0_lut.parquet"
 C3_BENCH = panel.RUNS / "c3_bench_f0"
 PC_DIR = panel.RUNS / "pubchem_c3_parents"
 _FAST_TAUT = tautomer_enumerator(max_tautomers=16)
@@ -88,11 +94,22 @@ def _canon_ik14(smi: str) -> str:
         return _fast_ik14(smi)
 
 
-def _expand_bench_worker(args: tuple) -> tuple[str, list[tuple[str, str, str, str, str]]]:
-    mid, qm, pc_parents, pc_scafs, top_forms, spec_seeds = args
+def _expand_bench_worker(args: tuple) -> tuple[str, list[tuple[str, str, str, str, str, str, float, float]]]:
+    mid, qm, pc_parents, pc_scafs, pc_cores, pms3_cores, coco_seeds, scaf_seeds, top_forms, spec_seeds = args
     vocab = _W_VOCAB or {}
     bank = _W_BANK or {}
-    by_smi: dict[str, tuple[str, str, str]] = {}
+    by_smi: dict[str, tuple[str, str, str, str, float, float]] = {}
+
+    if bank and pms3_cores:
+        for gs, csmi, tag, psim in c3_pseudo_ms3.couple_targeted_cores(pms3_cores, bank, max_out=96, max_per_core=8, max_partners=3):
+            prev = by_smi.get(gs)
+            if prev is None or psim > prev[5]:
+                by_smi[gs] = (tag, csmi, "pms3", "", float("nan"), float(psim))
+
+    if bank and pc_cores:
+        for gs, csmi, tag, _psim in c3_pseudo_ms3.couple_targeted_cores(pc_cores, bank, max_out=96, max_per_core=8, max_partners=3):
+            if gs not in by_smi:
+                by_smi[gs] = (f"dcouple:{tag}", csmi, "dcouple", "", float("nan"), 0.0)
 
     for psmi, ename in pc_parents:
         e = _EDIT_BY_NAME.get(ename)
@@ -100,10 +117,24 @@ def _expand_bench_worker(args: tuple) -> tuple[str, list[tuple[str, str, str, st
             continue
         for gs in sorted(analog_edits.apply_extended_edit(psmi, e))[:20]:
             if gs not in by_smi:
-                by_smi[gs] = (f"pc1:{ename}", psmi, e.kind)
+                by_smi[gs] = (f"pc1:{ename}", psmi, e.kind, "", float("nan"), 0.0)
+
+    n_coco = 0
+    for csmi, ename in coco_seeds:
+        if n_coco >= 200:
+            break
+        e = _EDIT_BY_NAME.get(ename)
+        if e is None or not csmi:
+            continue
+        for gs in sorted(analog_edits.apply_extended_edit(csmi, e))[:16]:
+            if gs not in by_smi:
+                by_smi[gs] = (f"coco:{ename}", csmi, e.kind, "", float("nan"), 0.0)
+                n_coco += 1
+                if n_coco >= 200:
+                    break
 
     tol = max(0.015, 15e-6 * max(abs(qm), 200.0)) if np.isfinite(qm) else 0.015
-    for s_idx, (_rk, smi, ref_nm, sim_j) in enumerate(spec_seeds):
+    for s_idx, (rk, smi, ref_nm, sim_j) in enumerate(spec_seeds):
         if not np.isfinite(qm):
             break
         dm = qm - ref_nm
@@ -112,47 +143,79 @@ def _expand_bench_worker(args: tuple) -> tuple[str, list[tuple[str, str, str, st
                 continue
             for gs in sorted(analog_edits.apply_extended_edit(smi, e))[:16]:
                 if gs not in by_smi:
-                    by_smi[gs] = (f"spec:{e.name}", smi, e.kind)
+                    by_smi[gs] = (f"spec:{e.name}", smi, e.kind, rk, float(dm), 0.0)
         if s_idx < 8 and sim_j >= 0.30:
             for gs, tag in analog_edits.apply_targeted_2edits(smi, dm, tol, max_mid=10, max_out=32):
                 if gs not in by_smi:
-                    by_smi[gs] = (f"spec2:{tag}", smi, "2edit")
+                    by_smi[gs] = (f"spec2:{tag}", smi, "2edit", rk, float(dm), 0.0)
+
+    if np.isfinite(qm) and scaf_seeds:
+        n_scaf2 = 0
+        for smi_s, mass_s in scaf_seeds[:12]:
+            if n_scaf2 >= 64:
+                break
+            dm = qm - mass_s
+            for gs, tag in analog_edits.apply_targeted_2edits(smi_s, dm, tol, max_mid=8, max_out=20):
+                if gs not in by_smi:
+                    by_smi[gs] = (f"coco2:{tag}", smi_s, "2edit", "", float("nan"), 0.0)
+                    n_scaf2 += 1
+                    if n_scaf2 >= 64:
+                        break
 
     scaf_smis = [s for s in pc_scafs if s]
     for gs, _, ename in c3_guided.expand_isomer_moves(scaf_smis[:12], max_per_seed=12, max_out=64, compute_keys=False):
         if gs not in by_smi:
-            by_smi[gs] = (f"pcmove:{ename}", "", "move")
+            by_smi[gs] = (f"pcmove:{ename}", "", "move", "", float("nan"), 0.0)
 
     for gs, tag in c3_site_score.expand_graph_switches(scaf_smis[:8], scaf_smis[:12], max_per_seed=10, max_out=48):
         if gs not in by_smi:
-            by_smi[gs] = (f"pcswitch:{tag}", "", "switch")
+            by_smi[gs] = (f"pcswitch:{tag}", "", "switch", "", float("nan"), 0.0)
 
-    ex_seeds = list(dict.fromkeys(scaf_smis[:12] + [p[0] for p in pc_parents[:16]] + [s[1] for s in spec_seeds[:6]]))
+    ex_seeds = list(
+        dict.fromkeys(
+            scaf_smis[:12]
+            + [p[0] for p in pc_parents[:16]]
+            + [c[0] for c in coco_seeds[:8]]
+            + [s[1] for s in spec_seeds[:6]]
+        )
+    )
     if vocab and top_forms:
-        for gs, _, tag in c3_guided.expand_rgroup_exchange(ex_seeds, top_forms[:4], vocab, max_out=96, compute_keys=False):
+        for gs, _, tag in c3_guided.expand_rgroup_exchange(ex_seeds, top_forms[:6], vocab, max_out=96, compute_keys=False):
             if gs not in by_smi:
-                by_smi[gs] = (f"exchange:{tag}", "", "exchange")
+                by_smi[gs] = (f"exchange:{tag}", "", "exchange", "", float("nan"), 0.0)
 
     if bank and top_forms:
         fvecs = []
-        for fs in top_forms[:4]:
+        for fs in top_forms[:6]:
             with contextlib.suppress(Exception):
                 fvecs.append(formula_vector(parse_formula(fs)))
         if fvecs:
-            for gs, _, tag in c3_guided.expand_retrosynthetic_couple(ex_seeds, fvecs, bank, max_out=64, compute_keys=False):
+            for gs, _, tag in c3_guided.expand_retrosynthetic_couple(ex_seeds, fvecs, bank, max_out=96, compute_keys=False):
                 if gs not in by_smi:
-                    by_smi[gs] = (f"couple:{tag}", "", "couple")
-            dc_seeds = list(dict.fromkeys([p[0] for p in pc_parents[:32]] + scaf_smis[:8] + [s[1] for s in spec_seeds[:8]]))
-            for gs, _, tag in c3_guided.expand_direct_couple(dc_seeds, fvecs, bank, max_out=64, compute_keys=False):
+                    by_smi[gs] = (f"couple:{tag}", "", "couple", "", float("nan"), 0.0)
+            dc_seeds = list(
+                dict.fromkeys(
+                    [p[0] for p in pc_parents[:24]]
+                    + [c[0] for c in coco_seeds[:12]]
+                    + scaf_smis[:8]
+                    + [s[1] for s in spec_seeds[:8]]
+                )
+            )
+            for gs, _, tag in c3_guided.expand_direct_couple(
+                dc_seeds, fvecs, bank, max_out=96, max_per_seed=10, compute_keys=False
+            ):
                 if gs not in by_smi:
-                    by_smi[gs] = (f"dcouple:{tag}", "", "dcouple")
+                    by_smi[gs] = (f"dcouple:{tag}", "", "dcouple", "", float("nan"), 0.0)
 
-    by_k: dict[str, tuple[str, str, str, str]] = {}
-    for gs, (route, psmi, ekind) in by_smi.items():
+    by_k: dict[str, tuple[str, str, str, str, str, float, float]] = {}
+    for gs, (route, psmi, ekind, rkey, dm_v, psim) in by_smi.items():
         k = _fast_ik14(gs)
-        if k and k not in by_k:
-            by_k[k] = (gs, route, psmi, ekind)
-    return mid, [(k, v[0], v[1], v[2], v[3]) for k, v in by_k.items()]
+        if not k:
+            continue
+        prev = by_k.get(k)
+        if prev is None or psim > prev[6]:
+            by_k[k] = (gs, route, psmi, ekind, rkey, dm_v, psim)
+    return mid, [(k, v[0], v[1], v[2], v[3], v[4], v[5], v[6]) for k, v in by_k.items()]
 
 
 def _load_nb(path: Path) -> dict[str, list[dict]]:
@@ -167,7 +230,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=panel.RUNS / "c3_bench_f0_eval")
     ap.add_argument("--bag-ckpt", type=Path, default=BAG_V41_CKPT)
-    ap.add_argument("--max-gen", type=int, default=64)
+    ap.add_argument("--max-gen", type=int, default=96)
+    ap.add_argument("--min-per-group", type=int, default=14)
+    ap.add_argument("--coco-top-k", type=int, default=48)
     ap.add_argument("--workers", type=int, default=12)
     args = ap.parse_args()
 
@@ -182,7 +247,7 @@ def main() -> None:
     smi_by_key = dict(zip(struct["key"].to_list(), struct["smiles"].to_list(), strict=True))
     enveda_keys: set[str] = set()
     for k, lbs, tiks in zip(struct["key"].to_list(), struct["libs"].to_list(), struct["train_ik14s"].to_list(), strict=True):
-        if any(str(lb).startswith("enveda") for lb in (lbs or [])):
+        if lbs and all(str(lb).startswith("enveda") for lb in lbs):
             if k:
                 enveda_keys.add(str(k))
             for t in tiks or []:
@@ -229,10 +294,45 @@ def main() -> None:
     mid_to_qi = {m: i for i, m in enumerate(mol_ids_bag)}
     bag_engine = ServeEngine(bag_model, InMemoryMolecules.from_smiles(["CCO"], workers=1), spectra, device, eval_units=min(256, n_q), eval_rows=144)
     u_bag = bag_engine.encode_units(scans, mass_bag)
+    bit_q_all = F.normalize(u_bag.get("bit_query", u_bag.get("bits")), dim=-1).float()
+    bit_scale_val = float(bag_model.bit_scale().float().item())
+    formula_w_val = float(bag_model.formula_w().float().item()) if bag_model.cfg.formula else 0.0
+    formula_mod = bag_model.formula if bag_model.cfg.formula else None
     print(f"[c3-bench] BagModel v4.1 encoded {n_q} bags in {time.time() - t0:.1f}s", flush=True)
+
+    raw_top_smis: dict[str, list[tuple[str, str]]] = {}
+    if ISO_RAW_F0.is_file() and ISO_LUT_F0.is_file():
+        raw_df = pl.read_parquet(ISO_RAW_F0).filter(pl.col("molecule_id").is_in(all_mids)).join(
+            pl.read_parquet(ISO_LUT_F0), on="row", how="left"
+        )
+        for mid_t, grp in raw_df.group_by("molecule_id", maintain_order=True):
+            m_id = str(mid_t[0])
+            ks_g = grp["key"].fill_null("").to_list()
+            ss_g = grp["smiles"].fill_null("").to_list()
+            sc_g = (
+                grp["s1"].to_numpy().astype(np.float64)
+                + grp["cross"].to_numpy().astype(np.float64)
+                + 0.75 * grp["prior"].to_numpy().astype(np.float64)
+                + 4.0 * grp["isophys_score"].to_numpy().astype(np.float64)
+            )
+            ord_g = np.argsort(-sc_g)[:16]
+            raw_top_smis[m_id] = [(ks_g[j], ss_g[j]) for j in ord_g.tolist() if ss_g[j]]
 
     nb_noabs = _load_nb(panel.RUNS / "analog_s2_clean_noabs/analog_neighbors_all.parquet")
     nb_f0mask = _load_nb(panel.RUNS / "analog_s2_clean_f0mask/analog_neighbors_all.parquet")
+    for p_ext in (panel.RUNS / "analog_s2_clean_noabs/ext_smiles.parquet", panel.RUNS / "analog_s2_clean_f0mask/ext_smiles.parquet"):
+        if p_ext.is_file():
+            edf = pl.read_parquet(p_ext)
+            for k, s in zip(edf["key"].to_list(), edf["smiles"].to_list(), strict=True):
+                smi_by_key.setdefault(str(k), str(s))
+
+    guided_pool_smis = sorted(
+        {s for lst in raw_top_smis.values() for _, s in lst}
+        | {smi_by_key[str(r["ref_key"])] for nbm in (nb_noabs, nb_f0mask) for lst in nbm.values() for r in lst if str(r["ref_key"]) in smi_by_key}
+    )
+    gs2i = {s: i for i, s in enumerate(guided_pool_smis)}
+    guided_m2_all = analog_bridge.compute_m2_packed(guided_pool_smis, workers=args.workers)
+    coco_idx = c3_guided.Coco9216Index(workers=args.workers)
     c3a_excl = {
         str(r["molecule_id"]): (
             set(r["remove_ik14s_tan85"]) | set(r["remove_db_ik14s_tan85"]) | {str(r["key"])} | f0_panel_keys | enveda_keys
@@ -264,25 +364,43 @@ def main() -> None:
 
     vocab = c3_guided.load_or_build_rgroup_vocab(held_fold=0, workers=args.workers)
     bank = c3_guided.load_or_build_partner_bank(held_fold=0, workers=args.workers)
+    pms3_specs = c3_pseudo_ms3.clean_partner_specs(bank)
+    pms3_det_all = {m: c3_pseudo_ms3.detect_neutral_losses(q_scans.get(m, []), pms3_specs) for m in all_mids}
 
     regimes = [
         ("c3a_absent_np_f0", "c3a_absent_np_f0", c3a_df["molecule_id"].to_list(), nb_noabs, c3a_excl),
-        ("c3a_absent_np_f0_fd", "c3a_absent_np_f0", c3a_df["molecule_id"].to_list(), nb_f0mask, c3a_excl_fd),
+        ("c3a_absent_np_f0_fd", "c3a_absent_np_f0_fd", c3a_df["molecule_id"].to_list(), nb_f0mask, c3a_excl_fd),
         ("c3b_timstof_f0_tan85", "c3b_timstof_f0_tan85", c3b_df["molecule_id"].to_list(), nb_noabs, c3b_ex85),
         ("c3b_timstof_f0_tan65", "c3b_timstof_f0_tan65", c3b_df["molecule_id"].to_list(), nb_f0mask, c3b_ex65),
         ("c3_other_noabs", "c3_other_noabs", c3o_mids, nb_noabs, {m: {truth_key[m]} for m in c3o_mids}),
         ("c3_other_f0mask", "c3_other_f0mask", c3o_mids, nb_f0mask, {m: {truth_key[m]} for m in c3o_mids}),
     ]
 
-    expanded_by_reg: dict[str, dict[str, list[tuple[str, str, str, str, str]]]] = {}
+    expanded_by_reg: dict[str, dict[str, list[tuple[str, str, str, str, str, str, float, float]]]] = {}
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx, initializer=_init_w, initargs=(vocab, bank)) as ex:
         for rname, pc_tag, mids, nbm, exm in regimes:
-            p_df = pl.read_parquet(PC_DIR / f"pubchem_parents_{pc_tag}.parquet")
-            s_df = pl.read_parquet(PC_DIR / f"pubchem_scaffolds_{pc_tag}.parquet")
-            f_df = pl.read_parquet(PC_DIR / f"pubchem_formulas_{pc_tag}.parquet")
+            pms3_cores_reg = c3_pseudo_ms3.search_pseudo_ms3_cores(
+                {m: q_scans.get(m, []) for m in mids},
+                {m: pms3_det_all.get(m, []) for m in mids},
+                exm,
+            )
+            p_path = PC_DIR / f"pubchem_parents_{pc_tag}.parquet"
+            if not p_path.is_file():
+                p_path = PC_DIR / "pubchem_parents_c3a_absent_np_f0.parquet"
+            s_path = PC_DIR / f"pubchem_scaffolds_{pc_tag}.parquet"
+            if not s_path.is_file():
+                s_path = PC_DIR / "pubchem_scaffolds_c3a_absent_np_f0.parquet"
+            f_path = PC_DIR / f"pubchem_formulas_{pc_tag}.parquet"
+            if not f_path.is_file():
+                f_path = PC_DIR / "pubchem_formulas_c3a_absent_np_f0.parquet"
+            c_path = PC_DIR / f"pubchem_cores_{pc_tag}.parquet"
+            p_df = pl.read_parquet(p_path)
+            s_df = pl.read_parquet(s_path)
+            f_df = pl.read_parquet(f_path)
             p_m: dict[str, list[tuple[str, str]]] = {}
             s_m: dict[str, list[str]] = {}
+            c_m: dict[str, list[tuple[str, str, str, float]]] = {}
             f_m: dict[str, list[str]] = {}
             for r in p_df.iter_rows(named=True):
                 mid_r = str(r["molecule_id"])
@@ -292,6 +410,13 @@ def main() -> None:
                 mid_r = str(r["molecule_id"])
                 if str(r["ik14"]) not in exm.get(mid_r, set()):
                     s_m.setdefault(mid_r, []).append(str(r["smiles"]))
+            if c_path.is_file():
+                for r in pl.read_parquet(c_path).iter_rows(named=True):
+                    mid_r = str(r["molecule_id"])
+                    if str(r["ik14"]) not in exm.get(mid_r, set()):
+                        c_m.setdefault(mid_r, []).append(
+                            (str(r["smiles"]), str(r["partner_role"]), str(r["partner_formula"]), 0.0)
+                        )
             for r in f_df.iter_rows(named=True):
                 f_m.setdefault(str(r["molecule_id"]), []).append(str(r["formula"]))
             tasks = []
@@ -303,12 +428,59 @@ def main() -> None:
                     if float(r["sim_joint"]) >= 0.12 and str(r["ref_key"]) not in excl and str(r["ref_key"]) in smi_by_key
                 ]
                 qm = float(qm_map[m]) if qm_map.get(m) is not None else float("nan")
-                tasks.append((m, qm, p_m.get(m, []), s_m.get(m, []), f_m.get(m, []), specs))
+                qi = mid_to_qi.get(m)
+                coco_seeds: list[tuple[str, str]] = []
+                scaf_seeds: list[tuple[str, float]] = []
+                if qi is not None and np.isfinite(qm):
+                    g_smis = [s for k, s in raw_top_smis.get(m, []) if k not in excl and s in gs2i]
+                    g_m2 = guided_m2_all[np.array([gs2i[s] for s in g_smis], dtype=np.int64)] if g_smis else None
+                    a_smis = [s[1] for s in specs if s[1] in gs2i]
+                    a_m2 = guided_m2_all[np.array([gs2i[s] for s in a_smis], dtype=np.int64)] if a_smis else None
+                    a_sim = np.array([s[3] for s in specs if s[1] in gs2i], dtype=np.float32) if a_smis else None
+                    c_raw = coco_idx.select_guided_parents(
+                        qm,
+                        bit_q_all[qi],
+                        bit_scale_val,
+                        u_bag["formula"][qi] if formula_mod is not None else None,
+                        formula_mod,
+                        formula_w_val,
+                        guided_m2=g_m2,
+                        analog_m2=a_m2,
+                        analog_sim=a_sim,
+                        exclude_ik14s=excl,
+                        top_k=args.coco_top_k,
+                        device=device,
+                    )
+                    coco_seeds = [(s, e.name) for s, _k, e, _, _, _ in c_raw]
+                    s_raw = coco_idx.select_scaffold_parents(
+                        qm,
+                        bit_q_all[qi],
+                        bit_scale_val,
+                        guided_m2=g_m2,
+                        analog_m2=a_m2,
+                        analog_sim=a_sim,
+                        exclude_ik14s=excl,
+                        top_k=16,
+                        device=device,
+                    )
+                    scaf_seeds = [(s, m_s) for s, _k, m_s, _ in s_raw]
+                pms3_m = [(smi_c, pr, pf, sim_c) for _rk, smi_c, pr, pf, sim_c in pms3_cores_reg.get(m, [])]
+                tasks.append((m, qm, p_m.get(m, []), s_m.get(m, []), c_m.get(m, []), pms3_m, coco_seeds, scaf_seeds, f_m.get(m, []), specs))
             expanded_by_reg[rname] = dict(ex.map(_expand_bench_worker, tasks))
             print(f"[c3-bench] expanded {rname} ({len(mids)} bags) at {time.time() - t0:.1f}s", flush=True)
 
+    coco_idx.release_gpu()
+    spec_parent_keys = {
+        x[5]
+        for exp_m in expanded_by_reg.values()
+        for lst in exp_m.values()
+        for x in lst
+        if x[5]
+    }
+    ref_spectra = c3_site_score.load_ref_spectra_by_key(spec_parent_keys)
+    print(f"[c3-bench] loaded {len(ref_spectra):,} donor spectra for {len(spec_parent_keys):,} spec parent keys", flush=True)
+
     iso_model = load_isophys_checkpoint(ISO_CKPT, device, use_ema=True)
-    iso_model._orig_mod = iso_model
     resolver = SmilesRecordResolver(heavy_3cut=True, workers=8, use_cache=False)
 
     summary = {}
@@ -322,7 +494,7 @@ def main() -> None:
                 rk = str(r["ref_key"])
                 if rk not in excl and rk in smi_by_key:
                     all_smis.add(smi_by_key[rk])
-            for _k, s, _rt, _ps, _ek in exp_m.get(m, []):
+            for _k, s, _rt, _ps, _ek, _rk, _dm, _pm in exp_m.get(m, []):
                 all_smis.add(s)
         uniq_s = sorted(all_smis)
         s2i = {s: i for i, s in enumerate(uniq_s)}
@@ -368,16 +540,33 @@ def main() -> None:
         kept_k: list[list[str]] = []
         kept_s: list[list[str]] = []
         kept_a: list[np.ndarray] = []
+        kept_pms: list[np.ndarray] = []
+        kept_site: list[np.ndarray] = []
         kept_r: list[list[str]] = []
         kept_nd: list[list[bool]] = []
+        truth_mols = {m: Chem.MolFromSmiles(truth_smi[m]) if truth_smi.get(m) else None for m in mids}
+        truth_forms = {
+            m: rdMolDescriptors.CalcMolFormula(tm) if tm is not None else ""
+            for m, tm in truth_mols.items()
+        }
         for m, s1_arr in zip(valid_mids, s1_pre, strict=True):
             lst = exp_m[m]
             an_arr = an_by_m[m]
-            pre = s1_arr.astype(np.float64) + 20.0 * an_arr.astype(np.float64)
-            ord_g = np.argsort(-pre)[: args.max_gen]
-            ks, ss, aa, rr, nd = [], [], [], [], []
+            pm_arr = np.array([x[7] for x in lst], dtype=np.float64)
+            pre = s1_arr.astype(np.float64) + 20.0 * an_arr.astype(np.float64) + 8.0 * pm_arr
+            pms_rank = 30.0 * pm_arr + 0.25 * s1_arr.astype(np.float64)
+            ord_g = c3_site_score.select_stratified_topk(
+                pre,
+                [x[2] for x in lst],
+                max_gen=args.max_gen,
+                min_per_group=args.min_per_group,
+                group_scores={"pms3": pms_rank},
+            )
+            ks, ss, aa, pm_l, rr, nd = [], [], [], [], [], []
+            ps_l, pk_l, pdm_l = [], [], []
             seen = set()
             ts_m = truth_smi.get(m, "")
+            tm_m = truth_mols.get(m)
             for j in ord_g.tolist():
                 ck = _canon_ik14(lst[j][1]) or lst[j][0]
                 if ck in seen:
@@ -386,11 +575,17 @@ def main() -> None:
                 ks.append(ck)
                 ss.append(lst[j][1])
                 aa.append(float(an_arr[j]))
+                pm_l.append(float(pm_arr[j]))
                 rr.append(lst[j][2])
-                nd.append(not c3_guided.is_derivative_seed_leak(lst[j][3], ts_m, lst[j][4]))
+                nd.append(not c3_guided.is_derivative_seed_leak(lst[j][3], ts_m, lst[j][4], truth_mol=tm_m))
+                ps_l.append(lst[j][3])
+                pk_l.append(lst[j][5])
+                pdm_l.append(lst[j][6])
             kept_k.append(ks)
             kept_s.append(ss)
             kept_a.append(np.asarray(aa, dtype=np.float32))
+            kept_pms.append(np.asarray(pm_l, dtype=np.float32))
+            kept_site.append(c3_site_score.score_bag_shift_sites(q_scans.get(m, []), ss, ps_l, pk_l, pdm_l, ref_spectra))
             kept_r.append(rr)
             kept_nd.append(nd)
 
@@ -398,29 +593,61 @@ def main() -> None:
         iso_res = score_raw_bags_candidates(iso_model, [q_scans.get(m, []) for m in valid_mids], kept_s, device, resolver=resolver, use_bilateral=True)
 
         metrics = {}
-        r_raw = sum(any((_canon_ik14(x[1]) or x[0]) == truth_key[m] or x[0] == truth_key[m] for x in exp_m.get(m, [])) for m in mids)
-        r_raw_nd = sum(
-            any(
-                ((_canon_ik14(x[1]) or x[0]) == truth_key[m] or x[0] == truth_key[m])
-                and not c3_guided.is_derivative_seed_leak(x[3], truth_smi.get(m, ""), x[4])
-                for x in exp_m.get(m, [])
-            )
-            for m in mids
-        )
+        r_raw = 0
+        r_raw_nd = 0
+        raw_routes: Counter[str] = Counter()
+        for m in mids:
+            tk = truth_key[m]
+            ts_m = truth_smi.get(m, "")
+            tm_m = truth_mols.get(m)
+            tf_m = truth_forms.get(m, "")
+            hit_any = False
+            hit_nd = False
+            hit_rt = ""
+            for x in exp_m.get(m, []):
+                matched = x[0] == tk
+                if not matched and tf_m:
+                    xm = Chem.MolFromSmiles(x[1])
+                    if xm is not None and rdMolDescriptors.CalcMolFormula(xm) == tf_m:
+                        matched = (_canon_ik14(x[1]) or x[0]) == tk
+                if matched:
+                    hit_any = True
+                    if not c3_guided.is_derivative_seed_leak(x[3], ts_m, x[4], truth_mol=tm_m):
+                        hit_nd = True
+                        if not hit_rt:
+                            hit_rt = x[2].split(":", 1)[0]
+                        break
+            r_raw += int(hit_any)
+            r_raw_nd += int(hit_nd)
+            if hit_rt:
+                raw_routes[hit_rt] += 1
         r_kept = sum(truth_key[m] in ks for m, ks in zip(valid_mids, kept_k, strict=True))
-        for mname, wx, w_iso, w_an in (
-            ("bag_only", 1.0, 0.0, 0.0),
-            ("bag_iso", 1.0, 4.0, 0.0),
-            ("bag_bal_iso", 0.3, 2.0, 0.0),
-            ("bag_bal_an24", 0.3, 2.0, 24.0),
-            ("bag_iso_an24", 1.0, 4.0, 24.0),
+        for mname, wx, w_iso, w_an, w_pms, w_site in (
+            ("bag_only", 1.0, 0.0, 0.0, 0.0, 0.0),
+            ("bag_iso", 1.0, 4.0, 0.0, 0.0, 0.0),
+            ("bag_bal_iso", 0.3, 2.0, 0.0, 0.0, 0.0),
+            ("bag_bal_an24", 0.3, 2.0, 24.0, 0.0, 0.0),
+            ("bag_bal_an24_pms4", 0.3, 2.0, 24.0, 4.0, 0.0),
+            ("bag_bal_an24_pms8", 0.3, 2.0, 24.0, 8.0, 0.0),
+            ("bag_bal_an24_pms14", 0.3, 2.0, 24.0, 14.0, 0.0),
+            ("bag_bal_an24_pms8_site15", 0.3, 2.0, 24.0, 8.0, 1.5),
+            ("bag_iso_an24_pms8", 1.0, 4.0, 24.0, 8.0, 0.0),
         ):
             rrs = []
             rrs_nd = []
             t1 = t5 = t1_nd = 0
             hit_routes: Counter[str] = Counter()
-            for m, ks, aa, rts, nds, s1v, xv, ir in zip(valid_mids, kept_k, kept_a, kept_r, kept_nd, bag_s1, bag_x, iso_res, strict=True):
-                sc = s1v.astype(np.float64) + wx * xv.astype(np.float64) + w_iso * ir["score"].astype(np.float64) + w_an * aa.astype(np.float64)
+            for m, ks, aa, pmv, st, rts, nds, s1v, xv, ir in zip(
+                valid_mids, kept_k, kept_a, kept_pms, kept_site, kept_r, kept_nd, bag_s1, bag_x, iso_res, strict=True
+            ):
+                sc = (
+                    s1v.astype(np.float64)
+                    + wx * xv.astype(np.float64)
+                    + w_iso * ir["score"].astype(np.float64)
+                    + w_an * aa.astype(np.float64)
+                    + w_pms * pmv.astype(np.float64)
+                    + w_site * st.astype(np.float64)
+                )
                 ord_v = np.argsort(-sc)[:25]
                 ranked = [ks[j] for j in ord_v.tolist()]
                 pos = next((j for j, k in enumerate(ranked) if k == truth_key[m]), -1)
@@ -450,6 +677,7 @@ def main() -> None:
             "elapsed_s": round(time.time() - tr, 1),
             "raw_reach": f"{r_raw}/{len(mids)} ({r_raw / max(len(mids), 1):.4f})",
             "raw_reach_noderiv": f"{r_raw_nd}/{len(mids)} ({r_raw_nd / max(len(mids), 1):.4f})",
+            "raw_routes_noderiv": dict(raw_routes.most_common()),
             "kept_reach": f"{r_kept}/{len(mids)} ({r_kept / max(len(mids), 1):.4f})",
             "metrics": metrics,
         }

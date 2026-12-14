@@ -247,20 +247,21 @@ class Coco9216Index:
             s_bit[a:z] = (bit_scale * (fb @ bq)).cpu().numpy()
 
         s_guided = np.zeros(n_u, dtype=np.float32)
-        if guided_m2 is not None and len(guided_m2) > 0 and w_guided > 0.0:
-            cand_bits = analog_score.unpack_fp_slice(np.asarray(self.m2[u_idx], dtype=np.uint8), 0, 256, device)
-            g_bits = analog_score.unpack_fp_slice(guided_m2, 0, 256, device)
-            t_g = analog_score.tanimoto_matrix(cand_bits, g_bits).cpu().numpy().astype(np.float32)
-            gw = np.linspace(1.0, 0.5, len(guided_m2), dtype=np.float32)
-            s_guided = (t_g * gw[None, :]).max(axis=1)
-
         s_analog = np.zeros(n_u, dtype=np.float32)
-        if analog_m2 is not None and analog_sim is not None and len(analog_m2) > 0 and w_analog > 0.0:
+        has_g = guided_m2 is not None and len(guided_m2) > 0 and w_guided > 0.0
+        has_a = analog_m2 is not None and analog_sim is not None and len(analog_m2) > 0 and w_analog > 0.0
+        if has_g or has_a:
             cand_bits = analog_score.unpack_fp_slice(np.asarray(self.m2[u_idx], dtype=np.uint8), 0, 256, device)
-            a_bits = analog_score.unpack_fp_slice(analog_m2, 0, 256, device)
-            t_a = analog_score.tanimoto_matrix(cand_bits, a_bits).cpu().numpy().astype(np.float32)
-            aw = np.power(np.clip(analog_sim.astype(np.float32), 0.0, 1.0), 2.0)
-            s_analog = (t_a * aw[None, :]).max(axis=1)
+            if has_g:
+                g_bits = analog_score.unpack_fp_slice(guided_m2, 0, 256, device)
+                t_g = analog_score.tanimoto_matrix(cand_bits, g_bits).cpu().numpy().astype(np.float32)
+                gw = np.linspace(1.0, 0.5, len(guided_m2), dtype=np.float32)
+                s_guided = (t_g * gw[None, :]).max(axis=1)
+            if has_a:
+                a_bits = analog_score.unpack_fp_slice(analog_m2, 0, 256, device)
+                t_a = analog_score.tanimoto_matrix(cand_bits, a_bits).cpu().numpy().astype(np.float32)
+                aw = np.power(np.clip(analog_sim.astype(np.float32), 0.0, 1.0), 2.0)
+                s_analog = (t_a * aw[None, :]).max(axis=1)
 
         parent_base = s_bit + w_guided * s_guided + w_analog * s_analog
         pair_tot = parent_base[inv_p] + pair_f_sc
@@ -557,15 +558,44 @@ def expand_isomer_moves(
     return list(by_key.values())
 
 
-def is_derivative_seed_leak(seed_smiles: str, truth_smiles: str, edit_kind: str) -> bool:
-    if not seed_smiles or not truth_smiles:
+def is_derivative_seed_leak(
+    seed_smiles: str,
+    truth_smiles: str,
+    edit_kind: str,
+    *,
+    truth_mol: Chem.Mol | None = None,
+) -> bool:
+    if not seed_smiles or (truth_mol is None and not truth_smiles):
         return False
     if edit_kind == "detach":
         s_mol = Chem.MolFromSmiles(seed_smiles)
-        t_mol = Chem.MolFromSmiles(truth_smiles)
+        t_mol = truth_mol if truth_mol is not None else Chem.MolFromSmiles(truth_smiles)
         if s_mol is not None and t_mol is not None and s_mol.HasSubstructMatch(t_mol):
             return True
     return False
+
+
+def top_partner_specs(
+    bank: dict[tuple[str, str], list[tuple[str, int, int]]],
+    *,
+    per_role: dict[str, int] | None = None,
+) -> list[tuple[str, str, np.ndarray]]:
+    limits = per_role or {"glycosyl": 32, "acid": 32, "alcohol": 16, "amine": 16}
+    by_role: dict[str, list[tuple[int, str]]] = {}
+    for (role, fstr), entries in bank.items():
+        if role not in limits:
+            continue
+        tot = sum(int(e[2]) for e in entries)
+        by_role.setdefault(role, []).append((tot, fstr))
+    out: list[tuple[str, str, np.ndarray]] = []
+    for role, lim in limits.items():
+        items = sorted(by_role.get(role, ()), key=lambda x: (-x[0], x[1]))[:lim]
+        for _tot, fstr in items:
+            with contextlib.suppress(Exception):
+                fv = np.asarray(formula_vector(parse_formula(fstr)), dtype=np.int16)
+                if int(fv[0]) > 0:
+                    out.append((role, fstr, fv))
+    return out
 
 
 _DISC_ROLES = {d.name: (d.e_role, d.n_role) for d in gen_couple.DISCONNECTIONS}
@@ -711,6 +741,7 @@ _DIRECT_COUPLE_PAIRS = (
     ("amine", "acid", "amide"),
     ("acid", "alcohol", "ester"),
     ("acid", "amine", "amide"),
+    ("glycosyl", "alcohol", "acetal"),
 )
 
 
@@ -719,7 +750,8 @@ def expand_direct_couple(
     target_formula_vecs: list[np.ndarray],
     bank: dict[tuple[str, str], list[tuple[str, int, int]]],
     *,
-    max_out: int = 64,
+    max_out: int = 128,
+    max_per_seed: int = 12,
     compute_keys: bool = True,
 ) -> list[tuple[str, str, str]]:
     h2o = gen_couple.H2O.astype(np.int16)
@@ -727,10 +759,10 @@ def expand_direct_couple(
     out: list[tuple[str, str, str]] = []
     t_vecs = [np.asarray(v, dtype=np.int16) for v in target_formula_vecs]
     for smi in seed_smiles:
-        if not smi or len(smi) > 130:
+        if not smi or len(smi) > 160:
             continue
         mol = Chem.MolFromSmiles(smi)
-        if mol is None or mol.GetNumHeavyAtoms() > 48:
+        if mol is None or mol.GetNumHeavyAtoms() > 64:
             continue
         try:
             fs = np.asarray(formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol))), dtype=np.int16)
@@ -743,6 +775,7 @@ def expand_direct_couple(
                 req_hills.append(formula_vec_to_hill(req))
         if not req_hills:
             continue
+        emitted_seed = 0
         for seed_role, partner_role, kind in _DIRECT_COUPLE_PAIRS:
             has_partner = any((partner_role, fh) in bank for fh in req_hills)
             if not has_partner:
@@ -753,20 +786,21 @@ def expand_direct_couple(
             for fh in req_hills:
                 for p_smi, p_site, _ in bank.get((partner_role, fh), ())[:8]:
                     for s_site in sites[:6]:
-                        if seed_role == "acid":
+                        if seed_role in ("acid", "glycosyl"):
                             prod = gen_couple.couple(smi, s_site, p_smi, p_site)
                         else:
                             prod = gen_couple.couple(p_smi, p_site, smi, s_site)
                         if prod and prod not in seen_smi:
                             seen_smi.add(prod)
                             out.append((prod, prod, f"dcouple:{kind}"))
-                            if len(out) >= max_out:
+                            emitted_seed += 1
+                            if emitted_seed >= max_per_seed or len(out) >= max_out:
                                 break
-                    if len(out) >= max_out:
+                    if emitted_seed >= max_per_seed or len(out) >= max_out:
                         break
-                if len(out) >= max_out:
+                if emitted_seed >= max_per_seed or len(out) >= max_out:
                     break
-            if len(out) >= max_out:
+            if emitted_seed >= max_per_seed or len(out) >= max_out:
                 break
         if len(out) >= max_out:
             break

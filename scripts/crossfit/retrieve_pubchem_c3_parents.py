@@ -18,7 +18,15 @@ from casmi.core.chem import ELEMENTS, formula_vector, hill, metric_key, parse_fo
 from casmi.models.inverse.bag.serve import ServeEngine, _pack_test_spectra, load_bag_checkpoint
 from casmi.models.inverse.bag.smiles_score import InMemoryMolecules
 from casmi.models.inverse.bag.spectra import MAX_SCANS
-from casmi.pipeline.crossfit import ROOT, analog_edits, c3_pubchem_guided, panel, roster
+from casmi.pipeline.crossfit import (
+    ROOT,
+    analog_edits,
+    c3_guided,
+    c3_pseudo_ms3,
+    c3_pubchem_guided,
+    panel,
+    roster,
+)
 
 BAG_V41_CKPT = ROOT / "runs/inverse_base/v4_1-s2-f0/last.pt"
 ISO_RAW_F0 = ROOT / "runs/isophys/f0_p2/panel_s2_v3_raw_top_f0.parquet"
@@ -161,6 +169,8 @@ def main() -> None:
     ap.add_argument("--top-formulas", type=int, default=8)
     ap.add_argument("--top-k", type=int, default=96)
     ap.add_argument("--scaffold-top-k", type=int, default=24)
+    ap.add_argument("--core-top-k", type=int, default=48)
+    ap.add_argument("--partner-bank", type=Path, default=c3_guided.DEFAULT_PARTNER_CACHE)
     ap.add_argument("--threads", type=int, default=12)
     ap.add_argument("--all-f0", action="store_true")
     ap.add_argument("--skip-reach-eval", action="store_true")
@@ -176,7 +186,7 @@ def main() -> None:
     smi_by_key = dict(zip(struct["key"].to_list(), struct["smiles"].to_list(), strict=True))
     enveda_keys: set[str] = set()
     for k, lbs, tiks in zip(struct["key"].to_list(), struct["libs"].to_list(), struct["train_ik14s"].to_list(), strict=True):
-        if any(str(lb).startswith("enveda") for lb in (lbs or [])):
+        if lbs and all(str(lb).startswith("enveda") for lb in lbs):
             if k:
                 enveda_keys.add(str(k))
             for t in tiks or []:
@@ -210,6 +220,17 @@ def main() -> None:
         str(r["molecule_id"]): (
             set(r["remove_ik14s_tan85"])
             | set(r["remove_db_ik14s_tan85"])
+            | {str(r["key"])}
+            | absent_keys
+            | f0_panel_keys
+            | enveda_keys
+        )
+        for r in c3a_df.iter_rows(named=True)
+    }
+    c3a_excl_fd = {
+        str(r["molecule_id"]): (
+            set(r["remove_ik14s_fold_disjoint"])
+            | set(r["remove_db_ik14s_fold_disjoint"])
             | {str(r["key"])}
             | absent_keys
             | f0_panel_keys
@@ -285,10 +306,83 @@ def main() -> None:
     g_mass = np.array(np.load(pc_idx.path / "group_mass.npy", mmap_mode="r"), dtype=np.float64)
     g_mass_ord = np.argsort(g_mass)
     g_mass_sorted = g_mass[g_mass_ord]
-    print(f"[pubchem-c3] loaded 90M PubChem index ({len(pc_idx.fp):,} mols, {len(g_mass):,} groups) in {time.time() - t0:.1f}s", flush=True)
+    partner_specs: list[tuple[str, str, np.ndarray]] = []
+    clean_specs: list[tuple[str, str, np.ndarray, float]] = []
+    pms3_q_by_mid: dict[str, dict[tuple[str, str], np.ndarray]] = {}
+    nl_i_by_mid: dict[str, dict[tuple[str, str], float]] = {}
+    if args.core_top_k > 0 and args.partner_bank.is_file():
+        p_bank = c3_guided.load_or_build_partner_bank(cache_path=args.partner_bank, held_fold=0, workers=args.threads)
+        clean_specs = c3_pseudo_ms3.clean_partner_specs(p_bank)
+        partner_specs = [(r, f, fv) for r, f, fv, _nl in clean_specs]
+        q_scans_all: dict[str, list[dict]] = {}
+        for row in q_df.iter_rows(named=True):
+            q_scans_all.setdefault(str(row["molecule_id"]), []).append(
+                {
+                    "precursor_mz": float(row["precursor_mz"]) if row["precursor_mz"] is not None else float("nan"),
+                    "adduct": str(row["adduct"] or ""),
+                    "mz": np.asarray(row["ms2_mzs"] or [], dtype=np.float64),
+                    "intensity": np.asarray(row["ms2_normalized_intensities"] or [], dtype=np.float32),
+                }
+            )
+        pms3_rows: list[dict] = []
+        v_id_meta: dict[str, tuple[str, str, str]] = {}
+        for mid in bench_mids:
+            det_nls = c3_pseudo_ms3.detect_neutral_losses(q_scans_all.get(mid, []), clean_specs, top_k=3)
+            if not det_nls:
+                continue
+            nl_i_by_mid[mid] = {(pr, pf): ni for pr, pf, _fv, _nlm, ni in det_nls}
+            sub_q = q_df.filter(pl.col("molecule_id") == mid)
+            for pr, pf, _fv, nlm, _ni in det_nls:
+                vid = f"{mid}__{pr}__{pf}"
+                v_id_meta[vid] = (mid, pr, pf)
+                for row in sub_q.iter_rows(named=True):
+                    pmz = float(row["precursor_mz"]) if row["precursor_mz"] is not None else float("nan")
+                    if not np.isfinite(pmz):
+                        continue
+                    ag_pmz = pmz - nlm
+                    if ag_pmz < 70.0:
+                        continue
+                    mzs = row["ms2_mzs"] or []
+                    ins = row["ms2_normalized_intensities"] or []
+                    km = [float(mv) for mv, iv in zip(mzs, ins, strict=False) if float(mv) <= ag_pmz + 0.5]
+                    ki = [float(iv) for mv, iv in zip(mzs, ins, strict=False) if float(mv) <= ag_pmz + 0.5]
+                    if not km:
+                        continue
+                    mx = max(ki)
+                    if mx > 0.0:
+                        ki = [v / mx for v in ki]
+                    r2 = dict(row)
+                    r2["molecule_id"] = vid
+                    r2["precursor_mz"] = ag_pmz
+                    r2["ms2_mzs"] = km
+                    r2["ms2_normalized_intensities"] = ki
+                    pms3_rows.append(r2)
+        if pms3_rows:
+            pms3_df = pl.DataFrame(pms3_rows, schema=q_df.schema)
+            p_spec, p_neut, p_mids, p_grps = _pack_test_spectra(pms3_df, adduct_names)
+            p_n = len(p_mids)
+            p_scans = np.full((p_n, MAX_SCANS), -1, dtype=np.int32)
+            p_mass = np.zeros(p_n, dtype=np.float64)
+            for i, grp in enumerate(p_grps):
+                use = grp[:MAX_SCANS]
+                p_scans[i, : len(use)] = use
+                ms = p_neut[np.asarray(use, dtype=np.int64)]
+                ms = ms[np.isfinite(ms)]
+                p_mass[i] = float(np.median(ms)) if len(ms) else 0.0
+            p_eng = ServeEngine(bag_model, InMemoryMolecules.from_smiles(["CCO"], workers=1), p_spec, torch.device("cpu"), eval_units=32, eval_rows=32)
+            u_pms3 = p_eng.encode_units(p_scans, p_mass)
+            bq_pms3 = u_pms3.get("bit_query", u_pms3.get("bits"))[:, :2048].float().numpy()
+            for i, vid in enumerate(p_mids):
+                orig_mid, pr, pf = v_id_meta[vid]
+                pms3_q_by_mid.setdefault(orig_mid, {})[(pr, pf)] = bq_pms3[i]
+    print(
+        f"[pubchem-c3] loaded 90M PubChem index ({len(pc_idx.fp):,} mols, {len(g_mass):,} groups, {len(partner_specs)} core partners, {len(pms3_q_by_mid)} pms3 bags) in {time.time() - t0:.1f}s",
+        flush=True,
+    )
 
     regimes = [
         ("c3a_absent_np_f0", c3a_mids, c3a_excl, nb_noabs),
+        ("c3a_absent_np_f0_fd", c3a_mids, c3a_excl_fd, nb_f0mask),
         ("c3b_timstof_f0_tan85", c3b_mids, c3b_excl85, nb_noabs),
         ("c3b_timstof_f0_tan65", c3b_mids, c3b_excl65, nb_f0mask),
         ("c3_other_noabs", c3o_mids, {m: absent_keys | {truth_key[m]} for m in c3o_mids}, nb_noabs),
@@ -323,10 +417,10 @@ def main() -> None:
             mid: str,
             _excl_map: dict[str, set[str]] = excl_map,
             _nb_map: dict[str, list[dict]] = nb_map,
-        ) -> tuple[str, list[dict], list[dict], list[tuple[str, float]], int]:
+        ) -> tuple[str, list[dict], list[dict], list[dict], list[tuple[str, float]], int]:
             qi = mid_to_qi.get(mid)
             if qi is None:
-                return mid, [], [], [], -1
+                return mid, [], [], [], [], -1
             excl = _excl_map[mid]
             qm = float(qmass_by_mid[mid]) if qmass_by_mid[mid] is not None else float("nan")
             g_smis = [s for k, s in raw_by_mol.get(mid, []) if k not in excl][:16]
@@ -385,6 +479,23 @@ def main() -> None:
                 exclude_ik14s=excl,
                 top_k=args.scaffold_top_k,
             )
+            cores = (
+                pc_idx.select_retrosynthetic_cores(
+                    f_vecs,
+                    f_lls,
+                    partner_specs,
+                    q_m2=bq_all[qi],
+                    guided_m2_u64=g_m2,
+                    analog_m2_u64=a_m2,
+                    analog_w=a_w,
+                    pms3_q_m2=pms3_q_by_mid.get(mid),
+                    nl_inten=nl_i_by_mid.get(mid),
+                    exclude_ik14s=excl,
+                    top_k=args.core_top_k,
+                )
+                if partner_specs
+                else []
+            )
             f_strs = [
                 (
                     hill({el: int(v) for el, v in zip(ELEMENTS, fv.tolist(), strict=True) if int(v) > 0}),
@@ -392,7 +503,7 @@ def main() -> None:
                 )
                 for fv, ll in zip(f_vecs, f_lls.tolist(), strict=True)
             ]
-            return mid, hits, scafs, f_strs, f_rank
+            return mid, hits, scafs, cores, f_strs, f_rank
 
         with ThreadPoolExecutor(max_workers=args.threads) as ex:
             results = list(ex.map(_run_one, mids))
@@ -400,8 +511,9 @@ def main() -> None:
         parents_by_mid: dict[str, list[dict]] = {}
         rows_out: list[dict] = []
         scaf_out: list[dict] = []
+        core_out: list[dict] = []
         form_out: list[dict] = []
-        for mid, hits, scafs, f_strs, f_rank in results:
+        for mid, hits, scafs, cores, f_strs, f_rank in results:
             parents_by_mid[mid] = hits
             f_total += 1
             if 0 <= f_rank < 1:
@@ -414,6 +526,8 @@ def main() -> None:
                 rows_out.append({"molecule_id": mid, "rank": rank_i, **h})
             for rank_i, h in enumerate(scafs):
                 scaf_out.append({"molecule_id": mid, "rank": rank_i, **h})
+            for rank_i, h in enumerate(cores):
+                core_out.append({"molecule_id": mid, "rank": rank_i, **h})
             for rank_i, (fs, fll) in enumerate(f_strs):
                 form_out.append({"molecule_id": mid, "rank": rank_i, "formula": fs, "formula_ll": fll})
 
@@ -421,6 +535,8 @@ def main() -> None:
             pl.DataFrame(rows_out).write_parquet(args.out_dir / f"pubchem_parents_{rname}.parquet")
         if scaf_out:
             pl.DataFrame(scaf_out).write_parquet(args.out_dir / f"pubchem_scaffolds_{rname}.parquet")
+        if core_out:
+            pl.DataFrame(core_out).write_parquet(args.out_dir / f"pubchem_cores_{rname}.parquet")
         if form_out:
             pl.DataFrame(form_out).write_parquet(args.out_dir / f"pubchem_formulas_{rname}.parquet")
         reach = {} if args.skip_reach_eval else _eval_one_edit_reach(parents_by_mid, mids, truth_key, truth_smi)
