@@ -152,7 +152,7 @@ def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = 
                 np.where(is_sy, 0.3, np.where(is_e180, 0.5, np.where(is_hi, 1.5, 1.0))),
             ),
         )
-    elif balance == "np3_v3":
+    elif balance in ("np3_v3", "np3_v4"):
         is_np = bag_np[fit_bags] & (~bag_synth[fit_bags])
         is_sy = bag_synth[fit_bags]
         is_e180 = np.array([s == "enveda-180" for s in bag_source[fit_bags]], dtype=bool)
@@ -166,6 +166,23 @@ def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = 
                 np.where(is_sy, 0.3, np.where(is_e180, 0.5, np.where(is_hi, 2.0, 1.0))),
             ),
         )
+        if balance == "np3_v4":
+            sp_b = SpectrumStore(ROOT / "data/corpus/spectra_store")
+            sp_aid_b = np.asarray(sp_b.adduct_id, dtype=np.int32)
+            rare_names = {"[M+Na]+", "[M+NH4]+", "[M-H2O+H]+", "[M+K]+"}
+            rare_ids = {i for i, nm in enumerate(sp_b.adducts.names) if nm in rare_names}
+            del sp_b
+            is_riken = np.array([s == "riken" for s in bag_source[fit_bags]], dtype=bool)
+            has_rare = np.zeros(len(fit_bags), dtype=bool)
+            for idx_b, b_id in enumerate(fit_bags):
+                if is_riken[idx_b]:
+                    continue
+                sc_b = bag_scans[int(b_id)]
+                if len(sc_b) > 0:
+                    aids_b = sp_aid_b[sc_b]
+                    if any(int(a) in rare_ids for a in aids_b.tolist()):
+                        has_rare[idx_b] = True
+            w = np.where(has_rare, w * 2.5, w)
     w /= w.sum()
 
     st_tbl = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles", "key", "train_ik14s"]).sort("mol_id")

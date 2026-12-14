@@ -1097,13 +1097,19 @@ class BilateralBagHead(nn.Module):
                 s_softmin = torch.where(sc_active.any(dim=1)[:, None], s_softmin, torch.zeros_like(s_softmin))
                 head_parts.append(torch.cat((s_mean, s_softmin, s_max), dim=-1))
             raw = self.head(torch.cat(head_parts, dim=-1)).squeeze(-1)
-            if self.cfg.bilat_bound > 0.0:
-                b_val = float(self.cfg.bilat_bound)
-                raw = b_val * torch.tanh(raw / b_val)
             w_frag = packed["w_matched_frag"].float()
             gate = torch.sigmoid((w_frag - self.cfg.bilat_gate_center) / self.cfg.bilat_gate_width) * (w_frag > 1e-4).float()
-            raw_sc = self.bilat_scale.float() * raw
-            out_sc = raw_sc * gate
+            if self.cfg.bilat_nonneg_gate and self.cfg.bilat_bound > 0.0:
+                b_val = float(self.cfg.bilat_bound)
+                s_val = self.bilat_scale.float().abs()
+                raw_sc = s_val * (b_val * torch.tanh(raw / b_val))
+                out_sc = (0.5 * (raw_sc + s_val * b_val)) * gate
+            else:
+                if self.cfg.bilat_bound > 0.0:
+                    b_val = float(self.cfg.bilat_bound)
+                    raw = b_val * torch.tanh(raw / b_val)
+                raw_sc = self.bilat_scale.float() * raw
+                out_sc = raw_sc * gate
             if return_raw:
                 return out_sc, raw_sc
             return out_sc

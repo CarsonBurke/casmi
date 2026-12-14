@@ -26,10 +26,12 @@ def aggregate_bag_scores(
 
 
 class SlateDiffHead(nn.Module):
-    def __init__(self, d: int = 64, tau: float = 2.0):
+    def __init__(self, d: int = 64, tau: float = 2.0, bound: float = 0.0, nonneg_gate: bool = False):
         super().__init__()
         self.d = int(d)
         self.tau = float(tau)
+        self.bound = float(bound)
+        self.nonneg_gate = bool(nonneg_gate)
         self.peak_mlp = nn.Sequential(
             nn.Linear(12, self.d),
             nn.GELU(),
@@ -182,7 +184,14 @@ class SlateDiffHead(nn.Module):
             w_att = torch.where(frag_valid.any(dim=2, keepdim=True)[..., None], w_att, torch.zeros_like(w_att))
             pooled = torch.einsum("bcph,bcpd->bchd", w_att, h).reshape(B, K, 2 * self.d)
             raw = self.out_head(torch.cat((pooled, cand_sum), dim=-1)).squeeze(-1)
-            return torch.where(has_rival, self.slate_scale.float() * raw * gate, torch.zeros_like(raw))
+            if self.bound > 0.0:
+                b_s = float(self.bound)
+                s_s = self.slate_scale.float().abs()
+                r_c = s_s * (b_s * torch.tanh(raw / b_s))
+                r_use = 0.5 * (r_c + s_s * b_s) if self.nonneg_gate else r_c
+            else:
+                r_use = self.slate_scale.float() * raw
+            return torch.where(has_rival, r_use * gate, torch.zeros_like(raw))
 
 
 class IsoPhysModel(nn.Module):
@@ -191,7 +200,16 @@ class IsoPhysModel(nn.Module):
         self.cfg = cfg
         self.trunk = ForwardPhysicsTrunk(cfg)
         self.bilateral = BilateralBagHead(cfg) if cfg.bilat_enabled else None
-        self.slate_diff = SlateDiffHead(d=cfg.slate_diff_d, tau=cfg.slate_diff_tau) if cfg.slate_diff_enabled else None
+        self.slate_diff = (
+            SlateDiffHead(
+                d=cfg.slate_diff_d,
+                tau=cfg.slate_diff_tau,
+                bound=cfg.slate_diff_bound,
+                nonneg_gate=cfg.slate_nonneg_gate,
+            )
+            if cfg.slate_diff_enabled
+            else None
+        )
 
     @property
     def output_layers(self) -> tuple[nn.Module, ...]:
