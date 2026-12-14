@@ -1,26 +1,26 @@
 from __future__ import annotations
 
-import contextlib
-import multiprocessing as mp
-from concurrent.futures import ProcessPoolExecutor
-
 import numpy as np
 import torch
 from numba import njit
-from rdkit import Chem, RDLogger
-from rdkit.Chem import MACCSkeys, rdFingerprintGenerator, rdMolDescriptors
 
+from casmi.core._rdkit_workers import (
+    FP_NBITS_AP,
+    FP_NBITS_M2,
+    FP_NBITS_M3,
+    FP_NBITS_MACCS,
+    FP_NBITS_RDK,
+)
+from casmi.core._rdkit_workers import (
+    featurize_multi_fp_chunk as _featurize_chunk,
+)
+from casmi.core._rdkit_workers import (
+    get_rdkit_pool as _get_multi_fp_pool,
+)
 from casmi.core.chem import ELEMENT_MASSES, formula_vector, parse_formula
 from casmi.models.generate import edits as gen_edits
 from casmi.pipeline.crossfit import analog_edits
 
-RDLogger.DisableLog("rdApp.*")
-
-FP_NBITS_M2 = 2048
-FP_NBITS_M3 = 2048
-FP_NBITS_RDK = 2048
-FP_NBITS_MACCS = 167
-FP_NBITS_AP = 2048
 FP_LEGACY_BYTES = (FP_NBITS_M2 + FP_NBITS_M3 + FP_NBITS_RDK) // 8 + (FP_NBITS_MACCS + 7) // 8
 FP_TOTAL_BYTES = FP_LEGACY_BYTES + FP_NBITS_AP // 8
 
@@ -74,42 +74,8 @@ SPEC_HIT_MAX_EXTRA = 3
 JOINT_SCALE_CAL = 1.55
 
 
-def _featurize_chunk(smiles_list: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    RDLogger.DisableLog("rdApp.*")
-    g_m2 = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=FP_NBITS_M2)
-    g_m3 = rdFingerprintGenerator.GetMorganGenerator(radius=3, fpSize=FP_NBITS_M3)
-    g_rdk = rdFingerprintGenerator.GetRDKitFPGenerator(maxPath=6, fpSize=FP_NBITS_RDK)
-    g_ap = rdFingerprintGenerator.GetAtomPairGenerator(fpSize=FP_NBITS_AP, countSimulation=False)
-    n = len(smiles_list)
-    b_m2 = np.zeros((n, FP_NBITS_M2 // 8), dtype=np.uint8)
-    b_m3 = np.zeros((n, FP_NBITS_M3 // 8), dtype=np.uint8)
-    b_rdk = np.zeros((n, FP_NBITS_RDK // 8), dtype=np.uint8)
-    b_maccs = np.zeros((n, (FP_NBITS_MACCS + 7) // 8), dtype=np.uint8)
-    b_ap = np.zeros((n, FP_NBITS_AP // 8), dtype=np.uint8)
-    forms = np.zeros((n, 16), dtype=np.int16)
-    valid = np.zeros(n, dtype=np.bool_)
-
-    for i, smi in enumerate(smiles_list):
-        if not smi:
-            continue
-        mol = Chem.MolFromSmiles(smi)
-        if mol is None:
-            continue
-        valid[i] = True
-        b_m2[i] = np.packbits(g_m2.GetFingerprintAsNumPy(mol).astype(np.uint8))
-        b_m3[i] = np.packbits(g_m3.GetFingerprintAsNumPy(mol).astype(np.uint8))
-        b_rdk[i] = np.packbits(g_rdk.GetFingerprintAsNumPy(mol).astype(np.uint8))
-        mac = np.zeros(FP_NBITS_MACCS + 1, dtype=np.uint8)
-        for bit in MACCSkeys.GenMACCSKeys(mol).GetOnBits():
-            if bit < len(mac):
-                mac[bit] = 1
-        b_maccs[i] = np.packbits(mac[:168])
-        b_ap[i] = np.packbits(g_ap.GetFingerprintAsNumPy(mol).astype(np.uint8))
-        with contextlib.suppress(Exception):
-            forms[i] = formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol)))
-
-    packed = np.concatenate([b_m2, b_m3, b_rdk, b_maccs, b_ap], axis=1)
-    return packed, forms, valid
+_MULTI_FP_CACHE: dict[str, tuple[np.ndarray, np.ndarray, bool]] = {}
+_MULTI_FP_CACHE_MAX = 500_000
 
 
 def compute_multi_fp(smiles_list: list[str], *, workers: int = 12) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -120,16 +86,48 @@ def compute_multi_fp(smiles_list: list[str], *, workers: int = 12) -> tuple[np.n
             np.zeros((0, 16), dtype=np.int16),
             np.zeros(0, dtype=np.bool_),
         )
-    if n < 512 or workers <= 1:
-        return _featurize_chunk(smiles_list)
-    chunk_size = max(256, (n + workers * 4 - 1) // (workers * 4))
-    chunks = [smiles_list[i : i + chunk_size] for i in range(0, n, chunk_size)]
-    ctx = mp.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
-        results = list(ex.map(_featurize_chunk, chunks))
-    packed = np.vstack([r[0] for r in results])
-    forms = np.vstack([r[1] for r in results])
-    valid = np.concatenate([r[2] for r in results])
+    packed = np.zeros((n, FP_TOTAL_BYTES), dtype=np.uint8)
+    forms = np.zeros((n, 16), dtype=np.int16)
+    valid = np.zeros(n, dtype=np.bool_)
+    miss_smis: list[str] = []
+    miss_idx: dict[str, list[int]] = {}
+    for i, s in enumerate(smiles_list):
+        hit = _MULTI_FP_CACHE.get(s)
+        if hit is not None:
+            packed[i] = hit[0]
+            forms[i] = hit[1]
+            valid[i] = hit[2]
+        else:
+            lst = miss_idx.get(s)
+            if lst is None:
+                miss_idx[s] = [i]
+                miss_smis.append(s)
+            else:
+                lst.append(i)
+    n_m = len(miss_smis)
+    if n_m > 0:
+        if n_m < 512 or workers <= 1:
+            m_pk, m_fm, m_va = _featurize_chunk(miss_smis)
+        else:
+            eff_w = max(1, min(int(workers), 12))
+            chunk_size = max(256, (n_m + eff_w * 4 - 1) // (eff_w * 4))
+            chunks = [miss_smis[i : i + chunk_size] for i in range(0, n_m, chunk_size)]
+            pool = _get_multi_fp_pool(eff_w)
+            results = list(pool.map(_featurize_chunk, chunks))
+            m_pk = np.vstack([r[0] for r in results])
+            m_fm = np.vstack([r[1] for r in results])
+            m_va = np.concatenate([r[2] for r in results])
+        if len(_MULTI_FP_CACHE) + n_m > _MULTI_FP_CACHE_MAX:
+            _MULTI_FP_CACHE.clear()
+        for loc, s in enumerate(miss_smis):
+            pk_r = m_pk[loc].copy()
+            fm_r = m_fm[loc].copy()
+            va_r = bool(m_va[loc])
+            _MULTI_FP_CACHE[s] = (pk_r, fm_r, va_r)
+            for pos in miss_idx[s]:
+                packed[pos] = pk_r
+                forms[pos] = fm_r
+                valid[pos] = va_r
     return packed, forms, valid
 
 
@@ -243,6 +241,94 @@ def multi_fp_tanimoto(
         stacked = torch.stack((t_m2, total), dim=0).cpu().numpy().astype(np.float32, copy=False)
         return stacked[0], stacked[1]
     return t_m2.numpy().astype(np.float32, copy=False), total.numpy().astype(np.float32, copy=False)
+
+
+@torch.no_grad()
+def multi_fp_tanimoto_batch(
+    packed_all: np.ndarray | torch.Tensor,
+    c_idx_list: list[np.ndarray],
+    r_idx_list: list[np.ndarray],
+    *,
+    weights: tuple[float, ...] = (0.40, 0.22, 0.16, 0.07, 0.15),
+    device: torch.device,
+    chunk_bags: int = 64,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    nb = len(c_idx_list)
+    if nb == 0:
+        return []
+    if device.type != "cuda":
+        out: list[tuple[np.ndarray, np.ndarray]] = []
+        for ci, ri in zip(c_idx_list, r_idx_list, strict=True):
+            out.append(multi_fp_tanimoto(packed_all[ci], packed_all[ri], weights=weights, device=device))
+        return out
+
+    if isinstance(packed_all, torch.Tensor):
+        p_dev = (
+            packed_all
+            if (packed_all.device.type == device.type and packed_all.dtype == torch.uint8 and (device.index is None or packed_all.device.index == device.index))
+            else packed_all.to(device=device, dtype=torch.uint8)
+        )
+    else:
+        p_dev = torch.from_numpy(np.ascontiguousarray(packed_all, dtype=np.uint8)).to(device)
+    has_ap = p_dev.shape[1] >= FP_TOTAL_BYTES and len(weights) >= 5
+    if has_ap:
+        slices = ((0, 256), (256, 512), (512, 768), (768, 789), (789, 1045))
+        eff_w = tuple(float(x) for x in weights[:5])
+    else:
+        slices = ((0, 256), (256, 512), (512, 768), (768, 789))
+        raw_w = tuple(float(x) for x in weights[:4])
+        w_sum = sum(raw_w)
+        eff_w = tuple(x / w_sum for x in raw_w) if w_sum > 0.0 else (0.45, 0.25, 0.20, 0.10)
+
+    mask_u8 = _gpu_bit_mask(device)
+    out_res: list[tuple[np.ndarray, np.ndarray]] = [
+        (np.zeros((0, 0), dtype=np.float32), np.zeros((0, 0), dtype=np.float32)) for _ in range(nb)
+    ]
+    for lo in range(0, nb, chunk_bags):
+        hi = min(lo + chunk_bags, nb)
+        sub_c = c_idx_list[lo:hi]
+        sub_r = r_idx_list[lo:hi]
+        kc = [len(x) for x in sub_c]
+        kr = [len(x) for x in sub_r]
+        k_max = max(kc, default=0)
+        r_max = max(kr, default=0)
+        if k_max == 0 or r_max == 0:
+            continue
+        b_n = hi - lo
+        ci_pad = np.zeros((b_n, k_max), dtype=np.int64)
+        ri_pad = np.zeros((b_n, r_max), dtype=np.int64)
+        for j, (cx, rx) in enumerate(zip(sub_c, sub_r, strict=True)):
+            if len(cx) > 0:
+                ci_pad[j, : len(cx)] = cx
+            if len(rx) > 0:
+                ri_pad[j, : len(rx)] = rx
+        ci_t = torch.from_numpy(ci_pad).to(device, non_blocking=True)
+        ri_t = torch.from_numpy(ri_pad).to(device, non_blocking=True)
+
+        t_m2_b: torch.Tensor | None = None
+        tot_b: torch.Tensor | None = None
+        for s_i, ((b_lo, b_hi), w_s) in enumerate(zip(slices, eff_w, strict=True)):
+            if s_i > 0 and w_s <= 0.0:
+                continue
+            pc_sub = p_dev[:, b_lo:b_hi][ci_t]
+            pr_sub = p_dev[:, b_lo:b_hi][ri_t]
+            a_f = ((pc_sub.unsqueeze(-1) & mask_u8) != 0).to(torch.float16).reshape(b_n, k_max, -1)
+            b_f = ((pr_sub.unsqueeze(-1) & mask_u8) != 0).to(torch.float16).reshape(b_n, r_max, -1)
+            inter = torch.bmm(a_f, b_f.transpose(1, 2)).float()
+            na = a_f.sum(dim=2, keepdim=True, dtype=torch.float32)
+            nb_s = b_f.sum(dim=2, keepdim=True, dtype=torch.float32).transpose(1, 2)
+            tm = inter / (na + nb_s - inter).clamp_min(1e-6)
+            if s_i == 0:
+                t_m2_b = tm
+                tot_b = w_s * tm
+            else:
+                assert tot_b is not None
+                tot_b = tot_b + w_s * tm
+        assert t_m2_b is not None and tot_b is not None
+        stacked = torch.stack((t_m2_b, tot_b), dim=0).cpu().numpy().astype(np.float32, copy=False)
+        for j, (k_j, r_j) in enumerate(zip(kc, kr, strict=True)):
+            out_res[lo + j] = (stacked[0, j, :k_j, :r_j].copy(), stacked[1, j, :k_j, :r_j].copy())
+    return out_res
 
 
 @njit(cache=True)

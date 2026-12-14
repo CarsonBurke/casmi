@@ -418,7 +418,7 @@ def main(argv: list[str] | None = None) -> None:
     bundle_root, cfg_path = _resolve_bundle_paths(args.bundle, args.config)
     cfg = PipelineConfig.load(cfg_path)
     if args.zero_prior:
-        cfg = replace(cfg, alpha_prior=0.0, prior_margin_scale=0.0)
+        cfg = replace(cfg, alpha_prior=0.0, prior_margin_scale=0.0, s2v6_zero_prior=True)
     if not args.keep_c3:
         cfg = replace(cfg, use_c3=False)
 

@@ -386,10 +386,12 @@ class CrossHead(nn.Module):
     def forward(self, x: torch.Tensor, x_valid: torch.Tensor, kv: torch.Tensor, kv_valid: torch.Tensor,
                 atoms: torch.Tensor | None = None, alternatives: dict[str, torch.Tensor] | None = None,
                 return_state: bool = False,
-                physics: dict[str, torch.Tensor] | None = None) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+                physics: dict[str, torch.Tensor] | None = None,
+                return_physics: bool = False) -> torch.Tensor | tuple[torch.Tensor, ...]:
         assert (atoms is None) == (self.cfg_fragments == 0), "fragment evidence is the model's input iff configured"
         assert (alternatives is None) == (self.cfg_alternatives == 0)
         assert (physics is None) == (not self.cfg_physics)
+        phys_out: dict[str, torch.Tensor] | None = None
         if alternatives is not None:
             atoms = unpack_atom_masks(alternatives["mask"])[..., :kv.shape[1] - 1]
             inside = F.pad(atoms, (1, 0)) & kv_valid[:, None]
@@ -495,6 +497,20 @@ class CrossHead(nn.Module):
                 g_upd = g_upd + self.bit_summary(physics["bit_summary"].to(kv.dtype))
             kv = kv + torch.cat([g_upd[:, None], kv_atom_upd], dim=1)
             x = x + F.pad(g_upd[:, None], (0, 0, 0, x.shape[1] - 1))
+            if return_physics:
+                with torch.no_grad():
+                    av_f = a_valid.float()[..., None]
+                    den = av_f.sum(dim=1).clamp(min=1.0)
+                    af_f = atom_f.float()
+                    af_mean = (af_f * av_f).sum(dim=1) / den
+                    af_var = ((af_f - af_mean[:, None, :]).square() * av_f).sum(dim=1) / den
+                    af_q75 = af_mean + 0.6745 * af_var.clamp(min=0.0).sqrt()
+                    af_max = af_f.masked_fill(~a_valid[..., None], -1e9).amax(dim=1)
+                    af_max = torch.where(a_valid.any(dim=1, keepdim=True), af_max, torch.zeros_like(af_max))
+                    phys_out = {
+                        "pair_f": pair_f.detach().float(),
+                        "atom_f_stats": torch.cat((af_mean, af_max, af_q75), dim=-1).detach().float(),
+                    }
             del (
                 atom_valid, a_valid, inside_u, inside_c, ambig, matched, rest, members, pooled,
                 p_valid, w_raw, w_norm, n_peaks, n_atoms, f_code, f_hit, f_cut, m_c01, m_c2, m_c3,
@@ -532,6 +548,14 @@ class CrossHead(nn.Module):
             logit = self.score(state).squeeze(-1)
             if self.logit_cap > 0.0:
                 logit = self.logit_cap * torch.tanh(logit / self.logit_cap)
+            if return_physics:
+                if phys_out is None:
+                    p_n = logit.shape[0]
+                    phys_out = {
+                        "pair_f": torch.zeros((p_n, 14), device=logit.device, dtype=torch.float32),
+                        "atom_f_stats": torch.zeros((p_n, 36), device=logit.device, dtype=torch.float32),
+                    }
+                return (logit, state, phys_out) if return_state else (logit, phys_out)
             return (logit, state) if return_state else logit
 
 

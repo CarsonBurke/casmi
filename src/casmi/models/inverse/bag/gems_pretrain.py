@@ -875,11 +875,12 @@ def load_or_build_fold_exclude(
     peak_tol: float = EXCLUDE_PEAK_TOL,
     save_cache: bool = True,
 ) -> tuple[np.ndarray, str]:
-    assert held >= 0
+    assert held >= 0 or held == -2
     gen = folds.generation()
     n = len(g_pmz)
-    npy_path = pack_dir / f"fold_exclude_v2_{gen}_f{held}.npy"
-    meta_path = pack_dir / f"fold_exclude_v2_{gen}_f{held}.json"
+    htag = "all" if held == -2 else f"f{held}"
+    npy_path = pack_dir / f"fold_exclude_v2_{gen}_{htag}.npy"
+    meta_path = pack_dir / f"fold_exclude_v2_{gen}_{htag}.json"
 
     def _valid_meta() -> bool:
         if not (npy_path.exists() and meta_path.exists()):
@@ -903,17 +904,20 @@ def load_or_build_fold_exclude(
         from casmi.core.spectra import SpectrumStore
 
         ft = folds.load().sort("mol_id")
-        fit_mol = folds.fit_mask(ft["fold"].to_numpy(), ft["buffer"].to_numpy(), (held,))
         store = SpectrumStore()
         mol_id = store.mol_id
-        in_range = (mol_id >= 0) & (mol_id < len(fit_mol))
-        excl_idx = np.flatnonzero(in_range & (~fit_mol[np.clip(mol_id, 0, len(fit_mol) - 1)])).astype(np.int64)
+        if held == -2:
+            excl_idx = np.flatnonzero(mol_id >= 0).astype(np.int64)
+        else:
+            fit_mol = folds.fit_mask(ft["fold"].to_numpy(), ft["buffer"].to_numpy(), (held,))
+            in_range = (mol_id >= 0) & (mol_id < len(fit_mol))
+            excl_idx = np.flatnonzero(in_range & (~fit_mol[np.clip(mol_id, 0, len(fit_mol) - 1)])).astype(np.int64)
         hp, ht = _extract_held_keys(store.mz, store.intensity, store.peak_off, excl_idx, store.precursor_mz)
         return compute_exclusion_mask(g_mz, g_inten, g_off, g_pmz, hp, ht, pmz_tol=pmz_tol, peak_tol=peak_tol)
 
     if not save_cache:
         return _compute(), gen
-    with locked(pack_dir / f".fold_exclude_v2_{gen}_f{held}.lock"):
+    with locked(pack_dir / f".fold_exclude_v2_{gen}_{htag}.lock"):
         if _valid_meta():
             return np.load(npy_path), gen
         mask = _compute()
@@ -995,7 +999,7 @@ class GemsPack:
                 self.cluster_off, self.cluster_rows, np.int64(self.n_multi), mask
             )
             self.n_multi = int(nm)
-        elif self.held >= 0:
+        elif self.held >= 0 or self.held == -2:
             mask, gen = load_or_build_fold_exclude(
                 self.pack_dir,
                 self.held,

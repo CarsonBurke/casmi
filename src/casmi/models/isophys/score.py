@@ -246,6 +246,7 @@ def _prepare_eval_analog_lookup(
     k_retrieve: int = 16,
     cand_keys_map: dict[str, str] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
+    analog_lookup_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] | None = None,
     workers: int | None = None,
     executor: ProcessPoolExecutor | _LazyProcessPool | None = None,
 ) -> tuple[dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] | None, dict[str, torch.Tensor] | None]:
@@ -255,38 +256,54 @@ def _prepare_eval_analog_lookup(
     if not uniq:
         gpu_tbls = analog_gpu_tables if analog_gpu_tables is not None else analog_index.to_gpu_tables(device)
         return {}, gpu_tbls
-    ex_fp = _unwrap_executor(executor) if (executor is not None and len(uniq) >= 512) else None
-    fps, bits = smiles_to_fp_u64(uniq, workers=workers, executor=ex_fp)
-    p_idx, p_sim = retrieve_analogs_for_smiles(analog_index, uniq, 1, k=k_retrieve, device=device, cand_fps=(fps, bits))
-    n_idx, n_sim = retrieve_analogs_for_smiles(analog_index, uniq, -1, k=k_retrieve, device=device, cand_fps=(fps, bits))
-    if cand_keys_map:
-        missing = [s for s in uniq if not cand_keys_map.get(s)]
-        if missing:
-            miss_vals = (
-                _resolve_analog_mks(missing, executor=executor)
-                if (executor is not None and len(missing) >= 256)
-                else _resolve_analog_mks(missing)
-            )
-            miss_map = dict(zip(missing, miss_vals, strict=True))
+    to_compute = [s for s in uniq if analog_lookup_cache is None or s not in analog_lookup_cache]
+    if to_compute:
+        ex_fp = _unwrap_executor(executor) if (executor is not None and len(to_compute) >= 512) else None
+        fps, bits = smiles_to_fp_u64(to_compute, workers=workers, executor=ex_fp)
+        p_idx, p_sim = retrieve_analogs_for_smiles(
+            analog_index, to_compute, 1, k=k_retrieve, device=device, cand_fps=(fps, bits)
+        )
+        n_idx, n_sim = retrieve_analogs_for_smiles(
+            analog_index, to_compute, -1, k=k_retrieve, device=device, cand_fps=(fps, bits)
+        )
+        if cand_keys_map:
+            missing = [s for s in to_compute if not cand_keys_map.get(s)]
+            if missing:
+                miss_vals = (
+                    _resolve_analog_mks(missing, executor=executor)
+                    if (executor is not None and len(missing) >= 256)
+                    else _resolve_analog_mks(missing)
+                )
+                miss_map = dict(zip(missing, miss_vals, strict=True))
+            else:
+                miss_map = {}
+            mks = [cand_keys_map.get(s) or miss_map[s] for s in to_compute]
         else:
-            miss_map = {}
-        mks = [cand_keys_map.get(s) or miss_map[s] for s in uniq]
+            mks = (
+                _resolve_analog_mks(to_compute, executor=executor)
+                if (executor is not None and len(to_compute) >= 256)
+                else _resolve_analog_mks(to_compute)
+            )
+        fresh = {
+            s: (
+                p_idx[i],
+                p_sim[i],
+                n_idx[i],
+                n_sim[i],
+                int(hash_ik14_bytes(mks[i].encode("ascii", errors="ignore"))) if mks[i] else 0,
+            )
+            for i, s in enumerate(to_compute)
+        }
+        if analog_lookup_cache is not None:
+            if len(analog_lookup_cache) + len(fresh) > 500_000:
+                analog_lookup_cache.clear()
+            analog_lookup_cache.update(fresh)
+            lookup = {s: analog_lookup_cache[s] for s in uniq}
+        else:
+            lookup = fresh
     else:
-        mks = (
-            _resolve_analog_mks(uniq, executor=executor)
-            if (executor is not None and len(uniq) >= 256)
-            else _resolve_analog_mks(uniq)
-        )
-    lookup = {
-        s: (
-            p_idx[i],
-            p_sim[i],
-            n_idx[i],
-            n_sim[i],
-            int(hash_ik14_bytes(mks[i].encode("ascii", errors="ignore"))) if mks[i] else 0,
-        )
-        for i, s in enumerate(uniq)
-    }
+        assert analog_lookup_cache is not None
+        lookup = {s: analog_lookup_cache[s] for s in uniq}
     if device.type == "cuda" and analog_gpu_tables is None:
         torch.cuda.empty_cache()
     gpu_tbls = analog_gpu_tables if analog_gpu_tables is not None else analog_index.to_gpu_tables(device)
@@ -585,6 +602,87 @@ def _pack_prepared_bags(
     return packed_batches
 
 
+def _dedup_bag_rich_peaks(
+    mz_ref: np.ndarray,
+    pmz_ref: np.ndarray,
+    nl_ref: np.ndarray,
+    ce_ref: np.ndarray,
+    pw_ref: np.ndarray,
+    prec_ref: np.ndarray,
+    valid_ref: np.ndarray,
+    obs_cand: np.ndarray,
+    max_peaks: int = 64,
+    tol_da: float = 0.01,
+) -> tuple[np.ndarray, np.ndarray]:
+    K = obs_cand.shape[0]
+    C = obs_cand.shape[2]
+    v_idx = np.flatnonzero(valid_ref)
+    if len(v_idx) == 0 or K == 0:
+        return np.zeros((0, 7), dtype=np.float16), np.zeros((K, 0, C), dtype=np.float16)
+    mz_v = mz_ref[v_idx].astype(np.float64)
+    prec_v = (prec_ref[v_idx] > 0.5).astype(np.int8)
+    ord_l = np.lexsort((mz_v, prec_v))
+    v_ord = v_idx[ord_l]
+    mz_o = mz_v[ord_l]
+    pr_o = prec_v[ord_l]
+    pw_o = np.maximum(pw_ref[v_ord].astype(np.float64), 1e-8)
+
+    clusters: list[tuple[int, int]] = []
+    start = 0
+    for i in range(1, len(v_ord)):
+        if pr_o[i] != pr_o[start] or (mz_o[i] - mz_o[i - 1]) > tol_da:
+            clusters.append((start, i))
+            start = i
+    clusters.append((start, len(v_ord)))
+
+    c_pw = np.array([pw_o[a:b].sum() for a, b in clusters], dtype=np.float64)
+    n_keep = min(len(clusters), max(1, int(max_peaks)))
+    top_c = np.argsort(-c_pw, kind="stable")[:n_keep]
+    L = len(v_ord)
+    W = np.zeros((n_keep, L), dtype=np.float32)
+    peak_bag = np.zeros((n_keep, 7), dtype=np.float32)
+    pmz_o = np.maximum(pmz_ref[v_ord].astype(np.float64), 50.0)
+    nl_o = nl_ref[v_ord].astype(np.float64)
+    ce_o = ce_ref[v_ord].astype(np.float64)
+    for out_p, ci in enumerate(top_c.tolist()):
+        a, b = clusters[ci]
+        w_seg = pw_o[a:b]
+        w_tot = float(w_seg.sum())
+        w_norm = w_seg / max(w_tot, 1e-12)
+        W[out_p, a:b] = w_norm.astype(np.float32)
+        rep_pmz = float(pmz_o[a])
+        rep_mz = float(np.dot(mz_o[a:b], w_norm))
+        rep_nl = float(np.dot(nl_o[a:b], w_norm))
+        rep_ce = float(np.dot(ce_o[a:b], w_norm))
+        peak_bag[out_p, 0] = np.log1p(w_tot * 100.0) / 5.0
+        peak_bag[out_p, 1] = min(w_tot, 10.0)
+        peak_bag[out_p, 2] = np.clip(rep_mz / rep_pmz, 0.0, 1.2)
+        peak_bag[out_p, 3] = np.clip(rep_nl / rep_pmz, -0.1, 1.0)
+        peak_bag[out_p, 4] = float(pr_o[a])
+        peak_bag[out_p, 5] = min(b - a, 8) / 8.0
+        peak_bag[out_p, 6] = np.clip(rep_ce / 100.0, 0.0, 2.0)
+
+    obs_sel = obs_cand[:, v_ord, :].astype(np.float32, copy=False)
+    peak_cand = np.matmul(W[None, :, :], obs_sel)
+    return peak_bag.astype(np.float16), np.clip(peak_cand, -10.0, 10.0).astype(np.float16)
+
+
+def _merge_rich_dicts(rich_list: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    if len(rich_list) == 1:
+        return rich_list[0]
+    r0 = rich_list[0]
+    out: dict[str, np.ndarray] = {}
+    for k, v0 in r0.items():
+        if k in ("peak_bag", "miss", "miss_valid", "tmpl_valid"):
+            out[k] = v0
+        elif all(k in r and r[k].shape == v0.shape for r in rich_list):
+            acc = np.mean([r[k].astype(np.float32) for r in rich_list], axis=0)
+            out[k] = acc.astype(v0.dtype)
+        else:
+            out[k] = v0
+    return out
+
+
 @torch.no_grad()
 def _score_packed_batches(
     model: IsoPhysModel,
@@ -606,6 +704,8 @@ def _score_packed_batches(
     per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
     finalize_abstain: bool = True,
     cand_keys_map: dict[str, str] | None = None,
+    return_rich: bool = False,
+    rich_max_peaks: int = 64,
 ) -> list[dict[str, np.ndarray]]:
     n_bags = len(bag_sds_list)
     results: list[dict[str, np.ndarray]] = [_empty_bag_result(len(cand_records_list[b])) for b in range(n_bags)]
@@ -630,6 +730,25 @@ def _score_packed_batches(
         )
     m_tmpl = int(model.cfg.bilat_m_tmpl)
     p_obs = int(model.cfg.bilat_p_obs)
+    m_miss = int(model.cfg.bilat_m_miss)
+    rich_cache: list[dict[str, np.ndarray | None] | None] = [None] * n_bags
+    if return_rich:
+        for b in range(n_bags):
+            K = len(cand_records_list[b])
+            sd_b = bag_sds_list[b]
+            n_sc = min(len(sd_b["mzs"]), 8) if (sd_b is not None and "mzs" in sd_b) else 1
+            rich_cache[b] = {
+                "scan": np.zeros((K, max(n_sc, 1), 8), dtype=np.float32),
+                "summary": np.zeros((K, 8), dtype=np.float32),
+                "bag_regime": np.zeros((K, 4), dtype=np.float32),
+                "miss": np.zeros((K, m_miss, 4), dtype=np.float16),
+                "miss_valid": np.zeros((K, m_miss), dtype=np.bool_),
+                "tmpl": np.zeros((K, m_tmpl, 12), dtype=np.float16),
+                "tmpl_valid": np.zeros((K, m_tmpl), dtype=np.bool_),
+                "r_bilat_raw": np.zeros((K,), dtype=np.float32),
+                "obs_raw": np.zeros((K, p_obs, 18), dtype=np.float16),
+                "ref_set": None,
+            }
 
     slate_cache: list[dict[str, np.ndarray] | None] = [None] * n_bags
     bag_best_t_global: dict[int, int] = {}
@@ -711,6 +830,7 @@ def _score_packed_batches(
                         delta_ppm=dp,
                         ce_shift=dc,
                         return_slate_inputs=use_slate,
+                        return_rich=return_rich,
                         analog_inputs=an_in,
                         analog_gpu_tables=analog_gpu_tables if use_analog else None,
                     )
@@ -783,6 +903,73 @@ def _score_packed_batches(
                     bo["obs_scan"].long().cpu().numpy() if (is_slate_v4 and "obs_scan" in bo) else None,
                 )
 
+        rich_arrays: dict[int, tuple] = {}
+        if return_rich:
+            s_pair_np = v["i_pair"].cpu().numpy()
+            s_w_np = v["i_weight"].float().cpu().numpy()
+            s_val_np = batch["spec_valid"].bool().cpu().numpy()
+            pair_scan_slots: list[list[int]] = [[] for _ in range(n_p_act)]
+            for s_i in np.flatnonzero(s_val_np).tolist():
+                pj = int(s_pair_np[s_i])
+                if 0 <= pj < n_p_act and len(pair_scan_slots[pj]) < 8:
+                    pair_scan_slots[pj].append(s_i)
+            bag_rep_pairs: dict[int, int] = {}
+            for j, (b_id, _) in enumerate(pair_targets):
+                if b_id not in bag_rep_pairs and rich_cache[b_id] is not None and rich_cache[b_id]["ref_set"] is None:
+                    bag_rep_pairs[b_id] = j
+            rep_js = list(bag_rep_pairs.values())
+            rep_b_ids = list(bag_rep_pairs.keys())
+            rep_idx_t = torch.tensor(rep_js, device=device, dtype=torch.long) if rep_js else None
+            for t_i in sorted(set(slate_idx_per_pair)):
+                bo = slate_out_per_pair[t_i]
+                has_r_pk = "rich_obs" in bo
+                if has_r_pk:
+                    rep_meta: dict[int, tuple] = {}
+                    if rep_idx_t is not None:
+                        r_mz_s = bo["rich_obs_mz"].index_select(0, rep_idx_t).float().cpu().numpy()
+                        r_pmz_s = bo["rich_obs_pmz"].index_select(0, rep_idx_t).float().cpu().numpy()
+                        r_nl_s = bo["rich_obs_nl"].index_select(0, rep_idx_t).float().cpu().numpy()
+                        r_ce_s = bo["rich_obs_ce"].index_select(0, rep_idx_t).float().cpu().numpy()
+                        r_pw_s = bo["rich_obs_pw"].index_select(0, rep_idx_t).float().cpu().numpy()
+                        r_pr_s = bo["rich_obs_is_prec"].index_select(0, rep_idx_t).float().cpu().numpy()
+                        r_ov_s = bo["rich_obs_valid"].index_select(0, rep_idx_t).bool().cpu().numpy()
+                        for r_loc, rb_id in enumerate(rep_b_ids):
+                            if r_ov_s[r_loc].any():
+                                rep_meta[rb_id] = (
+                                    r_mz_s[r_loc],
+                                    r_pmz_s[r_loc],
+                                    r_nl_s[r_loc],
+                                    r_ce_s[r_loc],
+                                    r_pw_s[r_loc],
+                                    r_pr_s[r_loc],
+                                    r_ov_s[r_loc],
+                                )
+                    r_pk_t = (
+                        bo["rich_summary"].float().cpu().numpy(),
+                        bo["rich_bag_regime"].float().cpu().numpy(),
+                        bo["rich_miss_feat"].to(torch.float16).cpu().numpy(),
+                        bo["rich_miss_valid"].bool().cpu().numpy(),
+                        bo["rich_obs"].cpu().numpy(),
+                        rep_meta,
+                        bo["rich_tmpl_feat"].to(torch.float16).cpu().numpy() if "rich_tmpl_feat" in bo else None,
+                        bo["rich_tmpl_valid"].bool().cpu().numpy() if "rich_tmpl_valid" in bo else None,
+                    )
+                else:
+                    r_pk_t = None
+                rich_arrays[t_i] = (
+                    bo["r_bilat_raw"].float().cpu().numpy(),
+                    bo["ll_gen"].float().cpu().numpy(),
+                    bo["spec_ll"].float().cpu().numpy(),
+                    bo["ll_miss"].float().cpu().numpy(),
+                    bo["explained"].float().cpu().numpy(),
+                    bo["unmatched_mass"].float().cpu().numpy(),
+                    bo["ce_hat"].float().cpu().numpy(),
+                    r_pk_t,
+                )
+        else:
+            s_w_np = None
+            pair_scan_slots = []
+
         for j, (b_id, k_id) in enumerate(pair_targets):
             results[b_id]["ll_gen"][k_id] = lg[j]
             results[b_id]["ll_obs"][k_id] = lo[j]
@@ -812,7 +999,44 @@ def _score_packed_batches(
                     sc_b["ppm_cp"][k_id] = ppm_np[j]
                     sc_b["mz_cp"][k_id] = mz_np[j]
                     sc_b["scan_cp"][k_id] = scan_np[j]
-        del v, an_in, batch, matching, enc, projected, fg_slot_bias, atom_h, outs, slate_out_per_pair, slate_arrays
+            if return_rich and t_j in rich_arrays and rich_cache[b_id] is not None:
+                rc = rich_cache[b_id]
+                assert rc is not None and s_w_np is not None
+                rb_raw_np, s_lg_np, s_lo_np, s_lm_np, s_ex_np, s_um_np, s_ce_np, r_pk_t = rich_arrays[t_j]
+                rc["r_bilat_raw"][k_id] = rb_raw_np[j]
+                sc_slots = pair_scan_slots[j]
+                n_cap = rc["scan"].shape[1]
+                for loc_s, s_i in enumerate(sc_slots[:n_cap]):
+                    rc["scan"][k_id, loc_s, 0] = s_lg_np[s_i]
+                    rc["scan"][k_id, loc_s, 1] = s_lo_np[s_i]
+                    rc["scan"][k_id, loc_s, 2] = s_lm_np[s_i]
+                    rc["scan"][k_id, loc_s, 3] = s_ex_np[s_i]
+                    rc["scan"][k_id, loc_s, 4] = s_um_np[s_i]
+                    rc["scan"][k_id, loc_s, 5] = s_ce_np[s_i] / 100.0
+                    rc["scan"][k_id, loc_s, 6] = s_w_np[s_i]
+                    rc["scan"][k_id, loc_s, 7] = 1.0
+                if r_pk_t is not None:
+                    (
+                        r_sum_np,
+                        r_reg_np,
+                        r_mf_np,
+                        r_mv_np,
+                        r_obs_np,
+                        rep_meta,
+                        r_tf_np,
+                        r_tv_np,
+                    ) = r_pk_t
+                    rc["summary"][k_id] = r_sum_np[j]
+                    rc["bag_regime"][k_id] = r_reg_np[j]
+                    rc["miss"][k_id] = r_mf_np[j]
+                    rc["miss_valid"][k_id] = r_mv_np[j]
+                    rc["obs_raw"][k_id] = r_obs_np[j]
+                    if r_tf_np is not None and r_tv_np is not None:
+                        rc["tmpl"][k_id] = r_tf_np[j]
+                        rc["tmpl_valid"][k_id] = r_tv_np[j]
+                    if rc["ref_set"] is None and b_id in rep_meta:
+                        rc["ref_set"] = rep_meta[b_id]
+        del v, an_in, batch, matching, enc, projected, fg_slot_bias, atom_h, outs, slate_out_per_pair, slate_arrays, rich_arrays
 
     if use_slate:
         _run_slate_diff_batched(
@@ -825,6 +1049,30 @@ def _score_packed_batches(
             is_slate_v2,
             is_slate_v4,
         )
+    if return_rich:
+        for b in range(n_bags):
+            rc = rich_cache[b]
+            if rc is None:
+                continue
+            ref_t = rc["ref_set"]
+            if ref_t is not None:
+                pk_bag, pk_cand = _dedup_bag_rich_peaks(*ref_t, rc["obs_raw"], max_peaks=rich_max_peaks)
+            else:
+                K_b = rc["obs_raw"].shape[0]
+                pk_bag = np.zeros((0, 7), dtype=np.float16)
+                pk_cand = np.zeros((K_b, 0, 18), dtype=np.float16)
+            results[b]["rich"] = {
+                "scan": rc["scan"],
+                "summary": rc["summary"],
+                "bag_regime": rc["bag_regime"],
+                "miss": rc["miss"],
+                "miss_valid": rc["miss_valid"],
+                "tmpl": rc["tmpl"],
+                "tmpl_valid": rc["tmpl_valid"],
+                "r_bilat_raw": rc["r_bilat_raw"],
+                "peak_bag": pk_bag,
+                "peak_cand": pk_cand,
+            }
     if finalize_abstain:
         for b in range(n_bags):
             _finalize_abstain(results[b])
@@ -1153,6 +1401,9 @@ def score_raw_bags_candidates(
     per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
     cand_keys_map: dict[str, str] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
+    analog_lookup_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] | None = None,
+    return_rich: bool = False,
+    rich_max_peaks: int = 64,
 ) -> list[dict[str, np.ndarray]]:
     n_bags = len(bag_raw_scans_list)
     results: list[dict[str, np.ndarray]] = [_empty_bag_result(len(cand_smiles_list[b])) for b in range(n_bags)]
@@ -1181,6 +1432,7 @@ def score_raw_bags_candidates(
                     k_retrieve=32 if has_excl else 16,
                     cand_keys_map=cand_keys_map,
                     analog_gpu_tables=analog_gpu_tables,
+                    analog_lookup_cache=analog_lookup_cache,
                     workers=res.workers,
                     executor=pool if res.workers > 1 else None,
                 )
@@ -1228,6 +1480,8 @@ def score_raw_bags_candidates(
                     excl_ik14_hashes=excl_ik14_hashes,
                     per_bag_excl_ik14_hashes=sub_per_bag,
                     finalize_abstain=True,
+                    return_rich=return_rich,
+                    rich_max_peaks=rich_max_peaks,
                 )
                 for off_i, r_dict in enumerate(sub_res):
                     results[lo + off_i] = r_dict
@@ -1294,6 +1548,9 @@ def score_raw_bags_candidates_ensemble(
     stage_gpu: bool = False,
     cand_keys_map: dict[str, str] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
+    analog_lookup_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] | None = None,
+    return_rich: bool = False,
+    rich_max_peaks: int = 64,
 ) -> list[dict[str, np.ndarray]]:
     model_list = list(models)
     if not model_list:
@@ -1322,6 +1579,9 @@ def score_raw_bags_candidates_ensemble(
                 per_bag_excl_ik14_hashes=per_bag_excl_ik14_hashes,
                 cand_keys_map=cand_keys_map,
                 analog_gpu_tables=analog_gpu_tables,
+                analog_lookup_cache=analog_lookup_cache,
+                return_rich=return_rich,
+                rich_max_peaks=rich_max_peaks,
             )
 
     n_bags = len(bag_raw_scans_list)
@@ -1351,6 +1611,9 @@ def score_raw_bags_candidates_ensemble(
         acc_sums: list[dict[str, np.ndarray]],
         bag_models_cnt: list[int],
         any_valid: list[np.ndarray],
+        rich_acc: list[list[dict[str, np.ndarray]]] | None = None,
+        score_models: list[list[np.ndarray]] | None = None,
+        llgen_models: list[list[np.ndarray]] | None = None,
     ) -> None:
         for b in range(n_sub):
             out_b = _empty_bag_result(len(cand_smiles_list[base_lo + b]))
@@ -1362,6 +1625,13 @@ def score_raw_bags_candidates_ensemble(
                     out_b[col] = (acc_sums[b][col] * inv_m).astype(np.float32)
                 out_b["valid"] = v_any
                 _finalize_abstain(out_b)
+                if return_rich and rich_acc is not None and rich_acc[b]:
+                    merged = _merge_rich_dicts(rich_acc[b])
+                    if score_models is not None and score_models[b]:
+                        merged["iso_models_score"] = np.stack(score_models[b], axis=0).astype(np.float32)
+                    if llgen_models is not None and llgen_models[b]:
+                        merged["iso_models_ll_gen"] = np.stack(llgen_models[b], axis=0).astype(np.float32)
+                    out_b["rich"] = merged
             results[base_lo + b] = out_b
 
     try:
@@ -1375,6 +1645,7 @@ def score_raw_bags_candidates_ensemble(
                     k_retrieve=32 if has_excl else 16,
                     cand_keys_map=cand_keys_map,
                     analog_gpu_tables=analog_gpu_tables,
+                    analog_lookup_cache=analog_lookup_cache,
                     workers=res.workers,
                     executor=ex_arg,
                 )
@@ -1398,6 +1669,11 @@ def score_raw_bags_candidates_ensemble(
                         any_valid: list[np.ndarray] = [
                             np.zeros(len(cand_smiles_list[m_lo + b]), dtype=np.bool_) for b in range(n_macro)
                         ]
+                        rich_acc_m: list[list[dict[str, np.ndarray]]] | None = (
+                            [[] for _ in range(n_macro)] if return_rich else None
+                        )
+                        sc_mod_m: list[list[np.ndarray]] | None = [[] for _ in range(n_macro)] if return_rich else None
+                        lg_mod_m: list[list[np.ndarray]] | None = [[] for _ in range(n_macro)] if return_rich else None
                         micro_ranges = [(u_lo, min(u_lo + step_b, m_hi)) for u_lo in range(m_lo, m_hi, step_b)]
                         n_micro = len(micro_ranges)
                         macro_cand_recs: list[list[list[MolRecord]] | None] = [None] * n_micro
@@ -1493,9 +1769,18 @@ def score_raw_bags_candidates_ensemble(
                                             excl_ik14_hashes=excl_ik14_hashes,
                                             per_bag_excl_ik14_hashes=sub_per_bag,
                                             finalize_abstain=False,
+                                            return_rich=return_rich,
+                                            rich_max_peaks=rich_max_peaks,
                                         )
                                         del packed_batches
                                         _accumulate_ensemble_sub(sub_m, acc_sums, bag_models_cnt, any_valid, u_lo - m_lo)
+                                        if return_rich and rich_acc_m is not None and sc_mod_m is not None and lg_mod_m is not None:
+                                            for ib, rm in enumerate(sub_m):
+                                                off_b = (u_lo - m_lo) + ib
+                                                if "rich" in rm:
+                                                    rich_acc_m[off_b].append(rm["rich"])
+                                                sc_mod_m[off_b].append(rm["score"].astype(np.float32))
+                                                lg_mod_m[off_b].append(rm["ll_gen"].astype(np.float32))
                                     else:
                                         next_fut: Future | None = prefetch_ex.submit(_prep_micro, 0)
                                         try:
@@ -1530,16 +1815,25 @@ def score_raw_bags_candidates_ensemble(
                                                     excl_ik14_hashes=excl_ik14_hashes,
                                                     per_bag_excl_ik14_hashes=sub_per_bag,
                                                     finalize_abstain=False,
+                                                    return_rich=return_rich,
+                                                    rich_max_peaks=rich_max_peaks,
                                                 )
                                                 del packed_batches
                                                 _accumulate_ensemble_sub(
                                                     sub_m, acc_sums, bag_models_cnt, any_valid, u_lo - m_lo
                                                 )
+                                                if return_rich and rich_acc_m is not None and sc_mod_m is not None and lg_mod_m is not None:
+                                                    for ib, rm in enumerate(sub_m):
+                                                        off_b = (u_lo - m_lo) + ib
+                                                        if "rich" in rm:
+                                                            rich_acc_m[off_b].append(rm["rich"])
+                                                        sc_mod_m[off_b].append(rm["score"].astype(np.float32))
+                                                        lg_mod_m[off_b].append(rm["ll_gen"].astype(np.float32))
                                         finally:
                                             _drain_future(next_fut)
                             del macro_packed_g, macro_sds_g, macro_an_cache_g
 
-                        _finalize_range(m_lo, n_macro, acc_sums, bag_models_cnt, any_valid)
+                        _finalize_range(m_lo, n_macro, acc_sums, bag_models_cnt, any_valid, rich_acc_m, sc_mod_m, lg_mod_m)
                         del macro_cand_recs, acc_sums, bag_models_cnt, any_valid
             else:
                 ranges = [(lo, min(lo + step_b, n_bags)) for lo in range(0, n_bags, step_b)]
@@ -1580,6 +1874,9 @@ def score_raw_bags_candidates_ensemble(
                     ]
                     bag_models_cnt = [0] * n_sub
                     any_valid: list[np.ndarray] = [np.zeros(len(sub_smis[b]), dtype=np.bool_) for b in range(n_sub)]
+                    rich_acc_s: list[list[dict[str, np.ndarray]]] | None = [[] for _ in range(n_sub)] if return_rich else None
+                    sc_mod_s: list[list[np.ndarray]] | None = [[] for _ in range(n_sub)] if return_rich else None
+                    lg_mod_s: list[list[np.ndarray]] | None = [[] for _ in range(n_sub)] if return_rich else None
                     deadline_hit = False
                     for grp_models, sds, packed_batches in grp_prepped:
                         if deadline_hit:
@@ -1607,10 +1904,18 @@ def score_raw_bags_candidates_ensemble(
                                 excl_ik14_hashes=excl_ik14_hashes,
                                 per_bag_excl_ik14_hashes=sub_per_bag,
                                 finalize_abstain=False,
+                                return_rich=return_rich,
+                                rich_max_peaks=rich_max_peaks,
                             )
                             _accumulate_ensemble_sub(sub_m, acc_sums, bag_models_cnt, any_valid, 0)
+                            if return_rich and rich_acc_s is not None and sc_mod_s is not None and lg_mod_s is not None:
+                                for ib, rm in enumerate(sub_m):
+                                    if "rich" in rm:
+                                        rich_acc_s[ib].append(rm["rich"])
+                                    sc_mod_s[ib].append(rm["score"].astype(np.float32))
+                                    lg_mod_s[ib].append(rm["ll_gen"].astype(np.float32))
                         del an_cache_g
-                    _finalize_range(lo, n_sub, acc_sums, bag_models_cnt, any_valid)
+                    _finalize_range(lo, n_sub, acc_sums, bag_models_cnt, any_valid, rich_acc_s, sc_mod_s, lg_mod_s)
 
                 if len(ranges) == 1:
                     if not deadline_exceeded(margin_s=deadline_margin_s):

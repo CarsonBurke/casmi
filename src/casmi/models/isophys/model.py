@@ -537,6 +537,7 @@ class IsoPhysModel(nn.Module):
         return_peak_contrast: bool = False,
         return_slate_inputs: bool = False,
         return_frag_cal: bool = False,
+        return_rich: bool = False,
         analog_inputs: dict[str, torch.Tensor] | None = None,
         analog_gpu_tables: dict[str, torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
@@ -603,6 +604,7 @@ class IsoPhysModel(nn.Module):
                 n_bags=n_bags,
                 spec_weight=spec_weight,
                 bilat_v4_norm=bool(self.cfg.bilat_v4_norm),
+                return_rich=return_rich,
             )
             r_bilat, r_bilat_raw = self.bilateral(packed, return_raw=True)
             w_matched_frag = packed["w_matched_frag"]
@@ -656,6 +658,24 @@ class IsoPhysModel(nn.Module):
             out_d["obs_scan"] = packed["obs_scan"]
             out_d["obs_pw_eff"] = packed["obs_pw_eff"]
             out_d["bag_regime"] = packed["bag_regime"]
+        if return_rich:
+            out_d["ce_hat"] = t_out["ce_hat"]
+            if packed is not None:
+                out_d["rich_summary"] = packed["summary"]
+                out_d["rich_bag_regime"] = packed["bag_regime"]
+                out_d["rich_miss_feat"] = packed["miss_feat"]
+                out_d["rich_miss_valid"] = packed["miss_valid"]
+                out_d["rich_obs"] = packed["obs_rich"]
+                out_d["rich_obs_mz"] = packed["obs_mz"]
+                out_d["rich_obs_pmz"] = packed["obs_pmz"]
+                out_d["rich_obs_nl"] = packed["obs_nl"]
+                out_d["rich_obs_ce"] = packed["obs_ce"]
+                out_d["rich_obs_pw"] = packed["obs_pw_eff"]
+                out_d["rich_obs_is_prec"] = packed["obs_q_is_prec"]
+                out_d["rich_obs_valid"] = packed["obs_valid"]
+                if "tmpl_feat" in packed and "tmpl_valid" in packed:
+                    out_d["rich_tmpl_feat"] = packed["tmpl_feat"]
+                    out_d["rich_tmpl_valid"] = packed["tmpl_valid"]
         return out_d
 
     def score_slate_diff(

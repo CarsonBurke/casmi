@@ -150,6 +150,11 @@ class PipelineConfig:
     c3_writer_draws: int = 128
     c3_writer_temp: float = 0.9
     c3_writer_top_k: int = 48
+    s2v6_ckpt: str = ""
+    s2v6_alpha_bio: float = 1.0
+    s2v6_zero_prior: bool = False
+    s2v6_max_cands: int = 64
+    s2v6_max_peaks: int = 64
     stage_gpu_models: str = "auto"
     chunk_size: int = 16384
 
@@ -259,6 +264,17 @@ class PipelineConfig:
         _require_int("c3_writer_draws", self.c3_writer_draws, min_val=1)
         _require_float("c3_writer_temp", self.c3_writer_temp, gt_val=0.0)
         _require_int("c3_writer_top_k", self.c3_writer_top_k, min_val=1)
+        if not isinstance(self.s2v6_ckpt, str):
+            raise ValueError(f"s2v6_ckpt must be a string, got {self.s2v6_ckpt!r}")
+        if self.s2v6_ckpt != "":
+            if not self.s2v6_ckpt.strip():
+                raise ValueError(f"s2v6_ckpt must not be whitespace-only, got {self.s2v6_ckpt!r}")
+            if ".." in Path(self.s2v6_ckpt).parts:
+                raise ValueError(f"s2v6_ckpt must not contain '..', got {self.s2v6_ckpt!r}")
+        _require_float("s2v6_alpha_bio", self.s2v6_alpha_bio, min_val=0.0)
+        _require_bool("s2v6_zero_prior", self.s2v6_zero_prior)
+        _require_int("s2v6_max_cands", self.s2v6_max_cands, min_val=1)
+        _require_int("s2v6_max_peaks", self.s2v6_max_peaks, min_val=1)
         _require_int("chunk_size", self.chunk_size, min_val=1)
 
     def effective_c3_mode(self) -> str:

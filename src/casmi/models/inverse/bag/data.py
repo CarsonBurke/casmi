@@ -458,14 +458,21 @@ class Recipe:
 
 
 class Fit:
-    def __init__(self, held: int, table: pl.DataFrame | None = None, clean_scan_ppm: float = 0.0):
+    def __init__(
+        self,
+        held: int,
+        table: pl.DataFrame | None = None,
+        clean_scan_ppm: float = 0.0,
+        held_extra: tuple[int, ...] = (),
+    ):
         from casmi.pipeline.crossfit import pack
 
+        held_tuple = tuple(sorted({int(held), *(int(h) for h in held_extra)}))
         t = roster.load() if table is None else table
         f = folds.load().sort("mol_id")
-        mask = folds.fit_mask(f["fold"].to_numpy(), f["buffer"].to_numpy(), (held,))
+        mask = folds.fit_mask(f["fold"].to_numpy(), f["buffer"].to_numpy(), held_tuple)
         t = t.filter(pl.col("mass_ok") & pl.Series(mask[t["mol_id"].to_numpy()]))
-        assert not t["fold"].is_in([held]).any()
+        assert not t["fold"].is_in(list(held_tuple)).any()
         p = pack.load()
         row_of = np.asarray(p["row_of"])
         clean = ~np.asarray(p["shared"]) if "shared" in p else np.ones(len(p["count"]), bool)
@@ -486,6 +493,7 @@ class Fit:
         t = t.filter(pl.Series(keep))
         self.table = t
         self.held = held
+        self.held_extra = tuple(int(h) for h in held_extra)
         self.bag = t["bag"].to_numpy()
         self.mol_id = t["mol_id"].to_numpy()
         self.timstof = (t["domain"] == "timstof").to_numpy()
