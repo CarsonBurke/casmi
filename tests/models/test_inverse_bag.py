@@ -1046,3 +1046,136 @@ def test_v7_config_and_np1_75_balance():
     loss.backward()
     missing = [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None]
     assert missing == [], f"unused params: {missing}"
+
+
+def test_v8_physics_curve_iso_and_jcov():
+    from dataclasses import replace
+
+    import polars as pl
+    import torch
+
+    from casmi.core.chem import PROTON
+    from casmi.core.isotopes import score_candidate_isotopes
+    from casmi.models.inverse.bag.batch import Shape
+    from casmi.models.inverse.bag.model import BagModel
+    from casmi.models.inverse.bag.molecules import WORDS_COUNT
+    from casmi.models.inverse.bag.serve import _pack_test_spectra, _stage1_chunk
+    from casmi.models.inverse.bag.train import _bag_hidden_matrices, arm_config, objective
+
+    pmz = 301.1000
+    c_target = pmz + PROTON
+    mzs1 = [120.0, c_target - 120.0, 200.0, 200.0 + sp.NL_H2O, 200.0 + sp.C13, pmz, pmz + sp.C13, pmz + 1.9970]
+    int1 = [0.6, 0.5, 1.0, 0.4, 0.15, 0.9, 0.22, 0.30]
+    mzs2 = [200.0, 200.0 + sp.NL_H2O, pmz]
+    int2 = [0.5, 0.8, 0.3]
+    df = pl.DataFrame({
+        "molecule_id": ["b0", "b0"],
+        "precursor_mz": [pmz, pmz],
+        "adduct": ["[M+H]+", "[M+H]+"],
+        "ionization_mode": ["positive", "positive"],
+        "collision_energy_ev": [10.0, 40.0],
+        "ms2_mzs": [mzs1, mzs2],
+        "ms2_normalized_intensities": [int1, int2],
+    })
+    spectra, neu, _, _ = _pack_test_spectra(df, ["[M+H]+", "[M-H]-", "[M+Cl]-"])
+    us = sp.UnitShape(1, 1, 128, cross_peaks=16)
+    v = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    sc = np.full((1, sp.MAX_SCANS), -1, np.int32)
+    sc[0, :2] = [0, 1]
+    sp.units(spectra, us, v, sc, neu[:1], True, 128, raw_iso=True, raw_iso_m2=True)
+    assert v["sc_iso_ok"][0] and v["sc_iso_ok"][1]
+    assert not sp._adduct_iso_ok(spectra)[2]
+    pk = np.flatnonzero(v["tok_kind"] == sp.KIND_PEAK)
+    p120 = pk[np.argmin(np.abs(v["tok_mz"][pk] - 120.0))]
+    p200 = pk[np.argmin(np.abs(v["tok_mz"][pk] - 200.0))]
+    assert v["tok_phys"][p120, 3] == 1.0 and v["tok_phys"][p120, 4] > 0.4
+    assert v["tok_phys"][p200, 5] == 1.0 and abs(v["tok_phys"][p200, 0] - 0.15) < 1e-2
+    assert v["x_curve"][0, 1, 0] == 1.0
+    assert v["x_curve"][0, 1, 1] > 0.15 and v["x_curve"][0, 1, 2] > 0.25
+
+    vd = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    sp.units(spectra, us, vd, sc, neu[:1], True, 128, rng=np.random.default_rng(0),
+             p_ce_drop=1.0, p_iso_drop=1.0, raw_iso=True, raw_iso_m2=True)
+    assert (vd["x_curve"][0, :, 1:3] == 0.0).all()
+    assert (vd["tok_phys"][:, :3] == 0.0).all()
+    assert (vd["tok_phys"][:, 3:] > 0.0).any()
+
+    base_v8 = arm_config("v8", 0)
+    assert base_v8.model.peak_physics and base_v8.model.cross_curve and base_v8.model.iso_physics
+    assert base_v8.model.bit_joint_d == 512 and base_v8.s1_linear_weight == 0.5
+    mcfg = replace(base_v8.model, d_model=32, n_layers=2, n_heads=4, graph_d=32, graph_layers=1, graph_heads=4,
+                   cross_layers=2, cross_heads=4, cross_peaks=8, cross_buckets=((12, 8), (6, 12)),
+                   bit_mlp_hidden=64, bit_joint_d=32, n_pool_queries=2, mol_hidden=64)
+    rcfg = replace(base_v8.recipe, hard=2, same=3, other=2, cross_cands=6)
+    tcfg = replace(base_v8, model=mcfg, recipe=rcfg, units=3, rows=3, row_len=32, entries=64, graph_rows=4)
+    model = BagModel(mcfg)
+    hidden_ids = {id(p) for p in _bag_hidden_matrices(model, True)}
+    assert id(model.spec.peak_phys.weight) not in hidden_ids
+    assert id(model.cross.curve_in.weight) not in hidden_ids
+
+    obs_iso = np.array([[0.22, 0.05, 0.32, 1.0]], dtype=np.float32)
+    obs_core = np.array([[0.9, 0.22, 0.32, 0.05, 0.0, 1.0]], dtype=np.float32)
+    form = np.zeros((2, 16), dtype=np.int16)
+    form[0, [0, 1, 5]] = [18, 20, 1]
+    form[1, [0, 1, 3]] = [20, 24, 2]
+    ref_ll = score_candidate_isotopes(obs_core, form)[:, 6]
+    got_ll = model.iso_loglik(torch.from_numpy(obs_iso), torch.from_numpy(form)).numpy()
+    assert np.allclose(got_ll, ref_ll, atol=1e-4)
+
+    sh = Shape(sp.UnitShape(3, 3, 32, cross_peaks=8), 19, 64, 4, 18, 8, True, False,
+               word_cands=24, cross_cands=6, words=WORDS_COUNT, cross_peaks=8)
+    bv = sh.views(sh.empty())
+    for u_i in range(3):
+        t0 = u_i * 32
+        bv["u_tok"][u_i] = t0
+        bv["u_valid"][u_i] = True
+        bv["u_mass"][u_i] = 300.0
+        bv["u_scans"][u_i] = 1.0
+        bv["tok_kind"][t0] = sp.KIND_BAG
+        bv["tok_unit"][t0:t0 + 6] = u_i
+        bv["tok_kind"][t0 + 1] = sp.KIND_SCAN
+        bv["tok_kind"][t0 + 2:t0 + 6] = sp.KIND_PEAK
+        bv["tok_mz"][t0 + 2:t0 + 6] = [100.0, 150.0, 200.0, 250.0]
+        bv["tok_int"][t0 + 2:t0 + 6] = [1.0, 0.5, 0.3, 0.1]
+        bv["tok_phys"][t0 + 2, 5] = 1.0
+        g = u_i * sp.MAX_SCANS
+        bv["sc_tok"][g] = t0 + 1
+        bv["sc_valid"][g] = True
+        bv["sc_iso_ok"][g] = True
+        bv["sc_prec"][g] = 301.0
+        bv["sc_iso"][g, :5] = [0.22, 0.05, 0.32, 1.0, 1.0]
+        bv["tok_scan"][t0 + 1:t0 + 6] = g
+        bv["x_len"][u_i] = 4
+        bv["x_tok"][u_i, :4] = [t0, t0 + 2, t0 + 3, t0 + 4]
+        bv["x_curve"][u_i, 1:4, 0] = 1.0
+    bv["cand_valid"][:3, :] = True
+    bv["cand_formula"][:, :, 0] = 10
+    bv["cand_formula"][:, 1:, 5] = 1
+    bv["words"][:24, 0] = np.arange(1, 25, dtype=np.int64)
+    bv["words"][:24, 140] = np.arange(1, 25, dtype=np.int64)
+    bv["pair_unit"][:18] = np.repeat(np.arange(3), 6)
+    bv["pair_mol"][:18] = np.arange(18)
+    bv["g_len"][:18] = 5
+    bv["g_kind"][:90] = 2
+    bv["g_kind"][0:90:5] = 1
+    tv = {k: torch.from_numpy(a) for k, a in bv.items()}
+    loss, _ = objective(model, tcfg, tv)
+    assert torch.isfinite(loss)
+    loss.backward()
+    missing = [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None]
+    assert missing == [], f"unused params: {missing}"
+
+    model.eval()
+    with torch.no_grad():
+        u_eval, _ = model.units(tv)
+        w_sh = tv["words"][:8]
+        f_sh = tv["cand_formula"][0]
+        ppm_sh = torch.zeros((3, 8))
+        s_model = sum(model.stage1(u_eval, None, w_sh, f_sh, ppm_sh).values())
+        f_ll = model.formula.loglik(u_eval["formula"][:, None], f_sh[None]).float()
+        i_ll = model.iso_loglik(u_eval["obs_iso"][:, None], f_sh[None]).float()
+        s_chunk = _stage1_chunk(
+            model, u_eval, None, w_sh, torch.full((3,), 300.0), torch.full((8,), 300.0),
+            f_ll, torch.arange(8), torch.arange(8), slice(0, 3), iso_ll=i_ll,
+        )
+        assert torch.allclose(s_model, s_chunk, atol=1e-4)

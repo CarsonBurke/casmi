@@ -203,9 +203,15 @@ def _score_smiles_with_mem(
         f_of = torch.from_numpy(f_of_np.ravel()).to(dev)
         row_mass = torch.from_numpy(mem._masses).to(dev)
         mass_t = torch.from_numpy(mass.astype(np.float64)).to(dev)
+        uniq_f_t = torch.from_numpy(uniq_f).to(dev)
         formula_ll = (
-            model.formula.loglik(u["formula"][:, None], torch.from_numpy(uniq_f).to(dev)[None]).float()
+            model.formula.loglik(u["formula"][:, None], uniq_f_t[None]).float()
             if model.cfg.formula
+            else None
+        )
+        iso_ll = (
+            model.iso_loglik(u["obs_iso"][:, None], uniq_f_t[None]).float()
+            if getattr(model.cfg, "iso_physics", False)
             else None
         )
 
@@ -241,6 +247,7 @@ def _score_smiles_with_mem(
                     torch.from_numpy(pc[a:z]).to(dev),
                     torch.from_numpy(pb[a:z]).to(dev),
                     pairs=True,
+                    iso_ll=iso_ll,
                 )
                 scores_flat[a:z] = sc.cpu().numpy().astype(np.float64)
             off = 0

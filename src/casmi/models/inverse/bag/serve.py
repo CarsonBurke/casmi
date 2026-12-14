@@ -710,6 +710,7 @@ def _stage1_chunk(
     words_r: torch.Tensor, mass_t: torch.Tensor, row_mass: torch.Tensor, formula_ll: torch.Tensor | None,
     f_of: torch.Tensor, cols: torch.Tensor, bags_sl: slice | torch.Tensor, pairs: bool = False,
     amp_dtype: torch.dtype | None | object = _UNSET,
+    iso_ll: torch.Tensor | None = None,
 ) -> torch.Tensor:
     dev = words_r.device
     eff_amp = (casmi_device.amp_dtype(dev) if dev.type == "cuda" else None) if amp_dtype is _UNSET else amp_dtype
@@ -728,6 +729,9 @@ def _stage1_chunk(
             ll = formula_ll[bags_sl, f_of[cols]] if pairs else formula_ll[bags_sl][:, f_of[cols]]
             pp = (m - rm) / rm.clamp(min=1) * 1e6
             fterm = model.formula_w() * ll + model.mass_term(pp)
+            if iso_ll is not None:
+                il = iso_ll[bags_sl, f_of[cols]] if pairs else iso_ll[bags_sl][:, f_of[cols]]
+                fterm = fterm + model.iso_w() * il
             terms = fterm if terms is None else (terms + fterm)
         return terms.float()
 
@@ -993,7 +997,13 @@ def score_queries(
         f_of = torch.from_numpy(f_of_np.ravel()).to(dev)
         row_mass = torch.from_numpy(mass_np).to(dev)
         mass_t = torch.from_numpy(b_mass).to(dev)
-        formula_ll = model.formula.loglik(u["formula"][:, None], torch.from_numpy(uniq_f).to(dev)[None]).float() if model.cfg.formula else None
+        uniq_f_t = torch.from_numpy(uniq_f).to(dev)
+        formula_ll = model.formula.loglik(u["formula"][:, None], uniq_f_t[None]).float() if model.cfg.formula else None
+        iso_ll = (
+            model.iso_loglik(u["obs_iso"][:, None], uniq_f_t[None]).float()
+            if getattr(model.cfg, "iso_physics", False)
+            else None
+        )
 
         pr_scores_all = None
         if p_weight is not None:
@@ -1022,7 +1032,8 @@ def score_queries(
             rpos = enc_t[cols]
             inside = ((rpos[None, None] >= lo_t[bags_sl, :, None]) & (rpos[None, None] < hi_t[bags_sl, :, None])).any(1)
             s = _stage1_chunk(
-                model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl, amp_dtype=engine.amp_dtype
+                model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl,
+                amp_dtype=engine.amp_dtype, iso_ll=iso_ll,
             ).masked_fill(~inside, neg)
             cidx = cols[None].expand(i1 - i0, -1)
             if ptop_s is not None:
@@ -1059,7 +1070,8 @@ def score_queries(
             pc = torch.from_numpy(np.concatenate(cand_pos)).to(dev)
             s1_parts = [
                 _stage1_chunk(model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of,
-                              pc[a : a + ROW_CHUNK], pu[a : a + ROW_CHUNK], pairs=True, amp_dtype=engine.amp_dtype).cpu().numpy().astype(np.float64)
+                              pc[a : a + ROW_CHUNK], pu[a : a + ROW_CHUNK], pairs=True, amp_dtype=engine.amp_dtype,
+                              iso_ll=iso_ll).cpu().numpy().astype(np.float64)
                 for a in range(0, len(pc), ROW_CHUNK)
             ]
             s1_flat = np.concatenate(s1_parts) if s1_parts else np.zeros(0, np.float64)
@@ -1232,18 +1244,24 @@ def score_queries_ensemble(
                         emb_r, words_r = eng.embed_rows(enc_rows)
                     u = eng.encode_units(b_scans, b_mass)
                     formula_ll = m.formula.loglik(u["formula"][:, None], uniq_f_t).float() if m.cfg.formula else None
+                    iso_ll = (
+                        m.iso_loglik(u["obs_iso"][:, None], uniq_f_t).float()
+                        if getattr(m.cfg, "iso_physics", False)
+                        else None
+                    )
                     for sp_i, (a, z, i0, i1) in enumerate(spans):
                         if len(span_s1_sum[sp_i]) == 0:
                             continue
                         bags_sl = slice(i0, i1)
                         cols = torch.arange(a, z, device=dev)
                         s = _stage1_chunk(
-                            m, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl, amp_dtype=eff_amp
+                            m, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of, cols, bags_sl,
+                            amp_dtype=eff_amp, iso_ll=iso_ll,
                         )
                         ins_t = torch.from_numpy(span_inside_np[sp_i]).to(dev)
                         span_s1_sum[sp_i] += s[ins_t].float().cpu().numpy().astype(np.float64)
                         del cols, s, ins_t
-                    del emb_r, words_r, u, formula_ll
+                    del emb_r, words_r, u, formula_ll, iso_ll
 
             inv_k = 1.0 / float(n_models)
             for sp_i in range(len(span_s1_sum)):

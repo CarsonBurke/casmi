@@ -62,6 +62,7 @@ class TrainConfig:
     inbatch_weight: float = 0.0
     swapguard_weight: float = 0.0
     cross_only_weight: float = 0.0
+    s1_linear_weight: float = 0.0
     cross_unweighted: bool = False
     detach_s1_in_joint: bool = False
     muon_parity_opt: bool = False
@@ -253,6 +254,23 @@ def arm_config(arm: str, held: int) -> TrainConfig:
             recipe=replace(v7.recipe, window_ppm=15.0, ppm_jitter_heavy=0.15, unique_adduct_sample=True),
             rows=46,
         )
+    if arm == "v8":
+        v7_1 = arm_config("v7_1", held)
+        return replace(
+            v7_1,
+            arm="v8",
+            model=replace(
+                v7_1.model,
+                peak_iso=False,
+                peak_physics=True,
+                cross_curve=True,
+                iso_physics=True,
+                bit_joint_d=512,
+            ),
+            epochs=10.0,
+            s1_linear_weight=0.5,
+            save_epochs=(7, 8, 9),
+        )
     if arm == "pretrain_v5":
         return replace(base,
                        model=replace(base.model, n_layers=10, pretrain=True, attn_dropout=0.0,
@@ -339,6 +357,10 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         logw = v["cand_logw"]
         zero = torch.zeros(U, dtype=torch.long, device=dev)
         l1 = (F.cross_entropy((s1 + logw).masked_fill(~cand_valid, neg), zero, reduction="none") * unit).sum() / n_units
+        if cfg.s1_linear_weight > 0.0 and "jcov" in terms:
+            s1_lin = sum(val for k, val in terms.items() if k != "jcov")
+            l1_lin = (F.cross_entropy((s1_lin + logw).masked_fill(~cand_valid, neg), zero, reduction="none") * unit).sum() / n_units
+            l1 = (1.0 - cfg.s1_linear_weight) * l1 + cfg.s1_linear_weight * l1_lin
         loss = loss + l1
         stats.append(l1)
         joint = s1
@@ -364,6 +386,7 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         else:
             stats.append(torch.zeros_like(l1))
         pos_bits = s1_cache["bits"][:, 0] if (s1_cache is not None and "bits" in s1_cache) else None
+        pos_zm = s1_cache["zm"][:, 0] if (s1_cache is not None and "zm" in s1_cache) else None
         if model.cfg.bits:
             truth = (pos_bits if pos_bits is not None else unpack_bits(words[:, 0])).float()
             bce = F.binary_cross_entropy_with_logits(u["bits"], truth, reduction="none").mean(-1)
@@ -384,7 +407,8 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         else:
             stats.append(torch.zeros_like(l1))
         if cfg.inbatch_weight:
-            l_ib = _in_batch(model, u, mols[:, 0] if mols is not None else None, words[:, 0], unit, bits_in=pos_bits) / n_units
+            l_ib = _in_batch(model, u, mols[:, 0] if mols is not None else None, words[:, 0], unit,
+                             bits_in=pos_bits, zm_in=pos_zm) / n_units
             loss = loss + cfg.inbatch_weight * l_ib
         if cfg.swapguard_weight:
             u_perm = {k: val.roll(1, 0) for k, val in u.items()}
@@ -426,8 +450,8 @@ def _key(words: torch.Tensor) -> torch.Tensor:
 
 
 def _in_batch(model, u: dict, mol: torch.Tensor, words: torch.Tensor, unit: torch.Tensor,
-              bits_in: torch.Tensor | None = None) -> torch.Tensor:
-    s = sum(model.stage1(u, mol, words, None, None, bits_in=bits_in).values()).float()
+              bits_in: torch.Tensor | None = None, zm_in: torch.Tensor | None = None) -> torch.Tensor:
+    s = sum(model.stage1(u, mol, words, None, None, bits_in=bits_in, zm_in=zm_in).values()).float()
     key = _key(words)
     twin = (key[:, None] == key[None]) & ~torch.eye(len(words), dtype=torch.bool, device=s.device)
     live = unit[None] & unit[:, None] & ~twin
@@ -558,8 +582,12 @@ def _bag_hidden_matrices(model: BagModel, adam_io: bool) -> list[torch.nn.Parame
     exclude.update(id(m[0].weight) for m in (model.spec.peak_in, model.spec.scan_in, model.spec.bag_in))
     if getattr(model.spec, "peak_iso", None) is not None:
         exclude.add(id(model.spec.peak_iso.weight))
+    if getattr(model.spec, "peak_phys", None) is not None:
+        exclude.add(id(model.spec.peak_phys.weight))
     if model.cross is not None:
         exclude.add(id(model.cross.ann_in.weight))
+        if getattr(model.cross, "curve_in", None) is not None:
+            exclude.add(id(model.cross.curve_in.weight))
     if hasattr(model, "bit_head"):
         w = model.bit_head[-1].weight if isinstance(model.bit_head, torch.nn.Sequential) else model.bit_head.weight
         exclude.add(id(w))
@@ -789,8 +817,8 @@ def main() -> None:
     init = None
     if a.init_pretrain:
         init = load_pretrain_init(a.init_pretrain, a.held)
-    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7", "v7_1"):
-        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7", "v7_1") else "pretrain", a.held)
+    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7", "v7_1", "v8"):
+        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7", "v7_1", "v8") else "pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
         print(json.dumps(pinfo), flush=True)

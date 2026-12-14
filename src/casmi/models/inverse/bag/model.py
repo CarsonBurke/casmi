@@ -19,12 +19,23 @@ from torch import nn
 from torch.nn.attention.flex_attention import create_block_mask
 
 from casmi.core import device as casmi_device
+from casmi.core.isotopes import (
+    ISO_EPS,
+    M2_UNOBSERVED_WEIGHT,
+    R1_VEC,
+    R1SQ_VEC,
+    R2_HEAVY_VEC,
+    R2_LIGHT_VEC,
+    SIGMA_M1,
+    SIGMA_M2_C13,
+    SIGMA_M2_HEAVY,
+)
 from casmi.models.inverse.annotate import A_MATCHED
 from casmi.models.inverse.model import CrossHead, Fourier, GraphTower, InverseConfig, fragment_atoms
 from casmi.nn.transformer import TransformerBlock
 
 from .molecules import BITS, BITS_COUNT, WORDS, WORDS_COUNT
-from .spectra import KIND_BAG, KIND_PEAK, KIND_SCAN, MAX_SCANS, N_ISO
+from .spectra import KIND_BAG, KIND_PEAK, KIND_SCAN, MAX_SCANS, N_ISO, N_PEAK_PHYS
 
 ELEMENTS11 = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
 HETERO = (2, 3, 4, 5, 6, 7, 8)
@@ -92,6 +103,7 @@ class BagConfig:
     fragment_cuts: int = 2
     cross_physics: bool = False
     cross_attn_gate: bool = False
+    cross_curve: bool = False
     graph_fp_dropout: float = 0.0
     n_pool_queries: int = 0
     bit_mlp_hidden: int = 0
@@ -107,6 +119,8 @@ class BagConfig:
     raw_iso: bool = False
     raw_iso_m2: bool = False
     peak_iso: bool = False
+    peak_physics: bool = False
+    iso_physics: bool = False
     formula_all_elements: bool = False
     rich_bonds: bool = False
     bits: bool = True
@@ -118,7 +132,9 @@ class BagConfig:
         assert self.multi or not (self.n_pool_queries or self.bit_bank_gate or self.bit_joint_d)
         assert not self.bit_bank_weights or (self.bits and self.bit_bank_norm and not self.bit_bank_gate)
         assert not self.count_bits or (self.bits and not self.bit_bank_gate)
-        assert not (self.pretrain and self.peak_iso)
+        assert not (self.peak_iso and self.peak_physics)
+        assert not (self.pretrain and (self.peak_iso or self.peak_physics))
+        assert not self.iso_physics or self.formula
 
     def inverse(self) -> InverseConfig:
         return InverseConfig(d_model=self.d_model, n_layers=self.n_layers, n_heads=self.n_heads, ffn_mult=self.ffn_mult,
@@ -130,6 +146,7 @@ class BagConfig:
                              fragment_cuts=self.fragment_cuts if self.cross_layers else 0,
                              cross_physics=self.cross_physics if self.cross_layers else False,
                              cross_attn_gate=self.cross_attn_gate if self.cross_layers else False,
+                             cross_curve=self.cross_curve if self.cross_layers else False,
                              graph_fp_dropout=self.graph_fp_dropout,
                              rich_bonds=self.rich_bonds)
 
@@ -148,6 +165,10 @@ class BagEncoder(nn.Module):
         if self.peak_iso is not None:
             nn.init.zeros_(self.peak_iso.weight)
             nn.init.zeros_(self.peak_iso.bias)
+        self.peak_phys = nn.Linear(N_PEAK_PHYS, d) if cfg.peak_physics else None
+        if self.peak_phys is not None:
+            nn.init.zeros_(self.peak_phys.weight)
+            nn.init.zeros_(self.peak_phys.bias)
         self.scan_in = nn.Sequential(nn.Linear(2 * nf + 4 + N_ISO + 1, d), nn.GELU(), nn.Linear(d, d))
         self.bag_in = nn.Sequential(nn.Linear(2 * nf + 1, d), nn.GELU(), nn.Linear(d, d))
         self.adduct = nn.Embedding(cfg.n_adducts + 1, d)
@@ -187,6 +208,8 @@ class BagEncoder(nn.Module):
                                        torch.log(inten.clamp(min=1e-4))[:, None] / 10], -1))
         if self.peak_iso is not None and "tok_iso" in v:
             peak = peak + self.peak_iso(v["tok_iso"].to(peak.dtype))
+        if self.peak_phys is not None and "tok_phys" in v:
+            peak = peak + self.peak_phys(v["tok_phys"].to(peak.dtype))
         cond = self.scan_in(torch.cat([self.fourier(prec), ce, v["sc_iso"], (prec / 1000)[:, None]], -1))
         unit = v["tok_unit"].long().clamp(max=v["u_mass"].shape[0] - 1)
         bag = self.bag_in(torch.cat([self.fourier(v["u_mass"]), (v["u_scans"] / MAX_SCANS)[:, None]], -1))
@@ -303,6 +326,12 @@ class BagModel(nn.Module):
                                        all_elements=cfg.formula_all_elements)
             self.formula_weight = nn.Parameter(torch.tensor(-2.25 if cfg.formula_laplace else 0.1))
             self.mass_weight = nn.Parameter(torch.tensor(-3.0))
+        if cfg.iso_physics:
+            self.register_buffer("iso_r1", torch.tensor(R1_VEC, dtype=torch.float32), persistent=False)
+            self.register_buffer("iso_r1sq", torch.tensor(R1SQ_VEC, dtype=torch.float32), persistent=False)
+            self.register_buffer("iso_r2h", torch.tensor(R2_HEAVY_VEC, dtype=torch.float32), persistent=False)
+            self.register_buffer("iso_r2l", torch.tensor(R2_LIGHT_VEC, dtype=torch.float32), persistent=False)
+            self.iso_weight = nn.Parameter(torch.tensor(-1.5))
         if cfg.pretrain:
             self.peak_head = nn.Sequential(nn.Linear(cfg.d_model, cfg.d_model), nn.GELU(), nn.Linear(cfg.d_model, PEAK_OUT))
         if cfg.n_pool_queries:
@@ -328,6 +357,7 @@ class BagModel(nn.Module):
         scalars = [*([] if self.log_scale is None else [self.log_scale]),
                    *((self.log_bit_scale,) if cfg.bits else ()),
                    *((self.formula_weight, self.mass_weight) if cfg.formula else ()),
+                   *((self.iso_weight,) if cfg.iso_physics else ()),
                    *((self.log_jcov_scale,) if cfg.bit_joint_d else ()),
                    *((self.bank_logits,) if cfg.bit_bank_weights else ())]
         for p in scalars:
@@ -350,6 +380,20 @@ class BagModel(nn.Module):
         z = torch.zeros((U + 1, x.shape[-1]), device=x.device, dtype=torch.float32)
         return torch.cat([z.index_add(0, u, vals * w[:, q : q + 1])[:U] for q in range(Q)], dim=-1)
 
+    def _bag_obs_iso(self, v: dict[str, torch.Tensor], U: int) -> torch.Tensor:
+        sc_iso = v["sc_iso"][: U * MAX_SCANS].view(U, MAX_SCANS, N_ISO).float()
+        sc_valid = v["sc_valid"][: U * MAX_SCANS].view(U, MAX_SCANS)
+        if "sc_iso_ok" in v:
+            sc_valid = sc_valid & v["sc_iso_ok"][: U * MAX_SCANS].view(U, MAX_SCANS)
+        ok = sc_valid & (sc_iso[..., 3] > 0.5) & (sc_iso[..., 4] > 0.5)
+        w1 = ok.float()
+        m1 = (sc_iso[..., 0] * w1).sum(1, keepdim=True) / w1.sum(1, keepdim=True).clamp(min=1.0)
+        ok_m2 = ok & ((sc_iso[..., 1] > 0.0) | (sc_iso[..., 2] > 0.0))
+        w2 = ok_m2.float().unsqueeze(-1)
+        m2 = (sc_iso[..., 1:3] * w2).sum(1) / w2.sum(1).clamp(min=1.0)
+        active = ok.any(dim=1, keepdim=True).float()
+        return torch.cat([m1, m2, active], dim=-1)
+
     def units(self, v: dict[str, torch.Tensor]) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
         x = self.spec(v)
         out = {}
@@ -370,6 +414,8 @@ class BagModel(nn.Module):
                 out["jcov"] = F.normalize(self.spec_joint(rep.to(h.dtype)).float(), dim=-1)
             if self.cfg.formula:
                 out["formula"] = self.formula(rep.to(h.dtype) if self.cfg.n_pool_queries else h)
+            if getattr(self.cfg, "iso_physics", False):
+                out["obs_iso"] = self._bag_obs_iso(v, U)
             return out, x
         U = v["u_tok"].shape[0]
         hs = x[v["sc_tok"].long()]
@@ -388,6 +434,8 @@ class BagModel(nn.Module):
             out["bits"] = evidence + self.bit_prior
         if self.cfg.formula:
             out["formula"] = mean(self.formula(hs))
+        if getattr(self.cfg, "iso_physics", False):
+            out["obs_iso"] = self._bag_obs_iso(v, U)
         return out, x
 
     def molecules(self, v: dict[str, torch.Tensor]) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor]:
@@ -408,6 +456,30 @@ class BagModel(nn.Module):
 
     def formula_w(self) -> torch.Tensor:
         return F.softplus(self.formula_weight) if self.cfg.formula_laplace else self.formula_weight
+
+    def iso_w(self) -> torch.Tensor:
+        return F.softplus(self.iso_weight)
+
+    def iso_loglik(self, obs_iso: torch.Tensor, formula: torch.Tensor) -> torch.Tensor:
+        with torch.amp.autocast(formula.device.type, enabled=False):
+            f = formula.float()
+            r1 = (f @ self.iso_r1).clamp(min=0.0)
+            r1sq = f @ self.iso_r1sq
+            r2c = (0.5 * (r1 * r1 - r1sq)).clamp(min=0.0) + (f @ self.iso_r2l).clamp(min=0.0)
+            r2h = (f @ self.iso_r2h).clamp(min=0.0)
+            obs = obs_iso.float()
+            obs_m1, obs_m2c, obs_m2h, active = obs[..., 0], obs[..., 1], obs[..., 2], obs[..., 3]
+            has_m2 = (obs_m2c > 0.0) | (obs_m2h > 0.0)
+            m2w = torch.where(has_m2, 1.0, M2_UNOBSERVED_WEIGHT)
+            res_m1 = torch.log((obs_m1.clamp(min=0.0) + ISO_EPS) / (r1 + ISO_EPS))
+            res_m2c = torch.log((obs_m2c.clamp(min=0.0) + ISO_EPS) / (r2c + ISO_EPS))
+            res_m2h = torch.log((obs_m2h.clamp(min=0.0) + ISO_EPS) / (r2h + ISO_EPS))
+            ll = (
+                -0.5 * (res_m1 / SIGMA_M1).square()
+                - 0.5 * m2w * (res_m2c / SIGMA_M2_C13).square()
+                - 0.5 * m2w * (res_m2h / SIGMA_M2_HEAVY).square()
+            )
+            return torch.where(active > 0.5, ll, torch.zeros_like(ll))
 
     def jcov_scale(self) -> torch.Tensor:
         s = self.log_jcov_scale.exp()
@@ -493,7 +565,8 @@ class BagModel(nn.Module):
     def stage1(self, u: dict[str, torch.Tensor], mol: torch.Tensor | None, words: torch.Tensor | None,
                formula: torch.Tensor | None, ppm: torch.Tensor | None,
                cache_out: dict[str, torch.Tensor] | None = None,
-               bits_in: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
+               bits_in: torch.Tensor | None = None,
+               zm_in: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
         if mol is not None:
             shared = mol.dim() == 2
         elif bits_in is not None:
@@ -510,10 +583,12 @@ class BagModel(nn.Module):
             else:
                 terms["ret"] = self.scale() * torch.einsum("ue,uce->uc", emb, mol.float())
         if (self.cfg.bits or getattr(self.cfg, "bit_joint_d", 0)) and (words is not None or bits_in is not None):
-            terms |= self.stage1_bits_and_jcov(u, words, bits_in=bits_in, cache_out=cache_out)
+            terms |= self.stage1_bits_and_jcov(u, words, bits_in=bits_in, zm_in=zm_in, cache_out=cache_out)
         if self.cfg.formula and formula is not None:
             f = formula[None] if shared else formula
             terms["formula"] = self.formula_w() * self.formula.loglik(u["formula"][:, None], f)
+            if getattr(self.cfg, "iso_physics", False):
+                terms["iso"] = self.iso_w() * self.iso_loglik(u["obs_iso"][:, None], f)
             terms["mass"] = self.mass_term(ppm)
         return terms
 
@@ -524,7 +599,8 @@ class BagModel(nn.Module):
         q = x[v["x_tok"].long()][pair_unit]
         frag = v["x_frag"] if self.cfg.fragment_cuts else None
         fstat = v["x_fstat"].float() if self.cfg.fragment_cuts else None
-        queries = self.cross.queries(q, v["x_ann"], frag, fstat)
+        curve = v["x_curve"][pair_unit] if getattr(self.cfg, "cross_curve", False) else None
+        queries = self.cross.queries(q, v["x_ann"], frag, fstat, curve=curve)
         Lq = queries.shape[1]
         x_valid = torch.arange(Lq, device=q.device) < v["x_len"].long()[pair_unit][:, None]
         atoms = fragment_atoms(v["x_fmask"]) if self.cfg.fragment_cuts else None

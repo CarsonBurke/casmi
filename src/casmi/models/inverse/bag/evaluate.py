@@ -351,8 +351,12 @@ def score_batch(engine: Engine, b: lists.Batch) -> dict[str, np.ndarray]:
     listed = tpos >= 0
     truth_formula = torch.from_numpy(np.where(b.target[:, None] >= 0, b.formula[np.maximum(b.target, 0)], -1)).to(dev)
     formula_ll = None
+    iso_ll = None
     if model.cfg.formula:
-        formula_ll = model.formula.loglik(u["formula"][:, None], torch.from_numpy(uniq_f).to(dev)[None]).float()
+        uniq_f_t = torch.from_numpy(uniq_f).to(dev)
+        formula_ll = model.formula.loglik(u["formula"][:, None], uniq_f_t[None]).float()
+        if getattr(model.cfg, "iso_physics", False):
+            iso_ll = model.iso_loglik(u["obs_iso"][:, None], uniq_f_t[None]).float()
     form_rows = torch.from_numpy(b.formula[enc]).to(dev)
 
     def stage1(cols: torch.Tensor, bags: slice | torch.Tensor = slice(None), pairs: bool = False) -> torch.Tensor:
@@ -370,6 +374,9 @@ def score_batch(engine: Engine, b: lists.Batch) -> dict[str, np.ndarray]:
                 ll = formula_ll[bags, f_of[cols]] if pairs else formula_ll[bags][:, f_of[cols]]
                 ppm = (m - rm) / rm.clamp(min=1) * 1e6
                 fterm = model.formula_w() * ll + model.mass_term(ppm)
+                if iso_ll is not None:
+                    il = iso_ll[bags, f_of[cols]] if pairs else iso_ll[bags][:, f_of[cols]]
+                    fterm = fterm + model.iso_w() * il
                 terms = fterm if terms is None else (terms + fterm)
             return terms.float()
 

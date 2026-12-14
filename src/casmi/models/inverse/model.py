@@ -50,6 +50,7 @@ class InverseConfig:
     fragment_alternatives: int = 0
     cross_physics: bool = False
     cross_attn_gate: bool = False
+    cross_curve: bool = False
     graph_fp_dropout: float = 0.0
     rich_bonds: bool = False
     source_prior: int = 0
@@ -299,6 +300,10 @@ class CrossHead(nn.Module):
         d = cfg.graph_d
         self.q_in = nn.Linear(cfg.d_model, d)
         self.ann_in = nn.Linear(N_ANN_FEATURES, d)
+        self.curve_in = nn.Linear(5, d) if cfg.cross_curve else None
+        if self.curve_in is not None:
+            nn.init.zeros_(self.curve_in.weight)
+            nn.init.zeros_(self.curve_in.bias)
         self.cfg_fragments = cfg.fragment_cuts
         self.cfg_alternatives = cfg.fragment_alternatives
         self.cfg_physics = cfg.cross_physics
@@ -334,8 +339,10 @@ class CrossHead(nn.Module):
         self.score = nn.Linear(d, 1)
 
     def queries(self, q: torch.Tensor, ann: torch.Tensor, frag: torch.Tensor | None = None,
-                fstat: torch.Tensor | None = None) -> torch.Tensor:
+                fstat: torch.Tensor | None = None, curve: torch.Tensor | None = None) -> torch.Tensor:
         x = self.q_in(q) + self.ann_in(annotation_features(ann))
+        if self.curve_in is not None and curve is not None:
+            x = x + self.curve_in(curve.to(x.dtype))
         assert (frag is None) == (self.cfg_fragments == 0), "fragment evidence is the model's input iff configured"
         return x if frag is None else x + self.frag_in(frag.long()) + self.frag_stat(fstat)
 

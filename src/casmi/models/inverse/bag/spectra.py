@@ -19,7 +19,16 @@ import numpy as np
 from numba import njit
 
 from casmi.core.chem import ELECTRON, PROTON, parse_adduct
-from casmi.core.isotopes import DEFAULT_TOL_DA, M2_HEAVY_LO, M2_SPLIT, SIDECAR_PATH, _extract_scan
+from casmi.core.isotopes import (
+    DEFAULT_TOL_DA,
+    M2_HEAVY_LO,
+    M2_SPLIT,
+    R1_VEC,
+    R2_HEAVY_VEC,
+    SIDECAR_PATH,
+    _extract_scan,
+    adduct_ion_params,
+)
 from casmi.core.spectra import AdductVocab
 from casmi.pipeline.crossfit import pack
 
@@ -28,11 +37,27 @@ PEAKS = pack.PEAKS
 MIN_SCAN_PEAKS = 24
 CROSS_PEAKS = 64
 N_ISO = 8
+N_PEAK_PHYS = 14
+N_CURVE = 5
 POOL_PPM = 10.0
 POOL_ABS = 0.002
 C13 = 1.0033548378
 C13_2 = 2.006709670
 CL37_S34 = 1.99704991
+NL_H2O = 18.010565
+NL_NH3 = 17.026549
+NL_CO = 27.994915
+NL_CO2 = 43.989829
+NL_CH2 = 14.015650
+NL_CH3 = 15.023475
+NL_ACETYL = 42.010565
+NL_HEXOSE = 162.052823
+NL_DEOXYHEX = 146.057909
+NL_PENTOSE = 132.042259
+NL_GLUCURON = 176.032088
+NL_SO3 = 79.956815
+NL_TOL = 0.012
+COMP_TOL = 0.015
 ISO_SIDECAR_PATH = SIDECAR_PATH
 KIND_PAD, KIND_BAG, KIND_SCAN, KIND_PEAK = 0, 1, 2, 3
 
@@ -110,6 +135,7 @@ class UnitShape:
             "tok_mz": (np.float32, (T,)),
             "tok_int": (np.float32, (T,)),
             "tok_iso": (np.float32, (T, 3)),
+            "tok_phys": (np.float32, (T, N_PEAK_PHYS)),
             "tok_kind": (np.uint8, (T,)),
             "tok_unit": (np.int32, (T,)),
             "tok_scan": (np.int32, (T,)),
@@ -120,12 +146,14 @@ class UnitShape:
             "sc_index": (np.int8, (S,)),
             "sc_tok": (np.int32, (S,)),
             "sc_valid": (np.bool_, (S,)),
+            "sc_iso_ok": (np.bool_, (S,)),
             "u_mass": (np.float32, (U,)),
             "u_scans": (np.float32, (U,)),
             "u_tok": (np.int32, (U,)),
             "u_valid": (np.bool_, (U,)),
             "x_tok": (np.int32, (U, self.cross_peaks + 1)),
             "x_len": (np.int16, (U,)),
+            "x_curve": (np.float32, (U, self.cross_peaks + 1, N_CURVE)),
         }
 
 
@@ -260,9 +288,9 @@ def _select(mz, inten, count, scans, caps, floors, keep, drop_mask):
 
 @njit(cache=True, nogil=True)
 def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, multi, row, start, row_len,
-          tok_mz, tok_int, tok_iso, tok_kind, tok_unit, tok_scan, sc_prec, sc_adduct, sc_ce, sc_iso, sc_index, sc_tok, sc_valid,
-          u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_mz, x_delta, x_add, deltas, charge, raw_iso,
-          raw_iso_m2, iso_table):
+          tok_mz, tok_int, tok_iso, tok_phys, tok_kind, tok_unit, tok_scan, sc_prec, sc_adduct, sc_ce, sc_iso, sc_index,
+          sc_tok, sc_valid, sc_iso_ok, u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_curve, x_mz, x_delta, x_add,
+          deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table):
     U, S = scans.shape
     Q = x_tok.shape[1] - 1
     buf_mz = np.empty(PEAKS)
@@ -321,35 +349,84 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
                 cand_s[nc] = s
                 nc += 1
                 t += 1
+            a_r = adduct[r]
+            z_r = charge[a_r] if 0 <= a_r < len(charge) else 1
+            sc_iso_ok[g] = adduct_iso_ok[a_r] if 0 <= a_r < len(adduct_iso_ok) else True
+            d0 = deltas[a_r, 0] if 0 <= a_r < len(deltas) else PROTON
+            d1 = deltas[a_r, 1] if 0 <= a_r < len(deltas) else np.nan
+            comp1 = prec[r] + d0
+            has_comp2 = not math.isnan(d1)
+            comp2 = prec[r] - d1 + 2.0 * d0 if has_comp2 else -1.0
             for j in range(nk):
                 mj = buf_mz[j]
                 wj = buf_w[j]
                 if wj <= 1e-6:
                     continue
+                tj = t_pk0 + j
                 fm1 = 0.0
                 fm2h = 0.0
                 for k in range(j + 1, nk):
-                    dm = buf_mz[k] - mj
-                    if dm > 2.015:
-                        break
-                    if abs(dm - C13) <= 0.015:
-                        rat = buf_w[k] / wj
-                        if rat > fm1:
-                            fm1 = rat
-                    elif M2_HEAVY_LO <= dm < M2_SPLIT:
-                        rat = buf_w[k] / wj
-                        if rat > fm2h:
-                            fm2h = rat
+                    mk = buf_mz[k]
+                    wk = buf_w[k]
+                    dm = mk - mj
+                    if dm <= 2.015:
+                        if abs(dm - C13) <= 0.015:
+                            rat = wk / wj
+                            if rat > fm1:
+                                fm1 = rat
+                        elif M2_HEAVY_LO <= dm < M2_SPLIT:
+                            rat = wk / wj
+                            if rat > fm2h:
+                                fm2h = rat
+                    tk = t_pk0 + k
+                    if z_r == 1 and (abs(mj + mk - comp1) <= COMP_TOL or (has_comp2 and abs(mj + mk - comp2) <= COMP_TOL)):
+                        tok_phys[tj, 3] = 1.0
+                        if wk > tok_phys[tj, 4]:
+                            tok_phys[tj, 4] = min(wk, 1.0)
+                        tok_phys[tk, 3] = 1.0
+                        if wj > tok_phys[tk, 4]:
+                            tok_phys[tk, 4] = min(wj, 1.0)
+                    if dm <= 177.0:
+                        if abs(dm - NL_H2O) <= NL_TOL:
+                            tok_phys[tj, 5] = 1.0
+                            tok_phys[tk, 5] = 1.0
+                        elif abs(dm - NL_NH3) <= NL_TOL:
+                            tok_phys[tj, 6] = 1.0
+                            tok_phys[tk, 6] = 1.0
+                        elif abs(dm - NL_CO) <= NL_TOL:
+                            tok_phys[tj, 7] = 1.0
+                            tok_phys[tk, 7] = 1.0
+                        elif abs(dm - NL_CO2) <= NL_TOL:
+                            tok_phys[tj, 8] = 1.0
+                            tok_phys[tk, 8] = 1.0
+                        elif abs(dm - NL_CH2) <= NL_TOL:
+                            tok_phys[tj, 9] = 1.0
+                            tok_phys[tk, 9] = 1.0
+                        elif abs(dm - NL_CH3) <= NL_TOL:
+                            tok_phys[tj, 10] = 1.0
+                            tok_phys[tk, 10] = 1.0
+                        elif abs(dm - NL_ACETYL) <= NL_TOL:
+                            tok_phys[tj, 11] = 1.0
+                            tok_phys[tk, 11] = 1.0
+                        elif abs(dm - NL_HEXOSE) <= NL_TOL:
+                            tok_phys[tj, 12] = 1.0
+                            tok_phys[tk, 12] = 1.0
+                        elif (abs(dm - NL_DEOXYHEX) <= NL_TOL or abs(dm - NL_PENTOSE) <= NL_TOL
+                              or abs(dm - NL_GLUCURON) <= NL_TOL or abs(dm - NL_SO3) <= NL_TOL):
+                            tok_phys[tj, 13] = 1.0
+                            tok_phys[tk, 13] = 1.0
                 if fm1 > 0.0 or fm2h > 0.0:
-                    tj = t_pk0 + j
-                    tok_iso[tj, 0] = min(fm1, 2.0)
-                    tok_iso[tj, 1] = min(fm2h, 2.0)
+                    c1 = min(fm1, 2.0)
+                    c2 = min(fm2h, 2.0)
+                    tok_iso[tj, 0] = c1
+                    tok_iso[tj, 1] = c2
                     tok_iso[tj, 2] = 1.0
+                    tok_phys[tj, 0] = c1
+                    tok_phys[tj, 1] = c2
+                    tok_phys[tj, 2] = 1.0
             if raw_iso_m2:
                 _iso_from_table(iso_table[r], kept[u, s], prec[r], sc_iso[g])
             elif raw_iso:
-                a_r = adduct[r]
-                z_r = charge[a_r] if 0 <= a_r < len(charge) else 1
                 _iso_raw(mz[r], inten[r], count[r], kept[u, s], prec[r], z_r, sc_iso[g])
             else:
                 _iso(buf_mz, buf_w, kept[u, s], prec[r], sc_iso[g])
@@ -388,6 +465,42 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
             x_delta[u, 1 + m, 1] = deltas[a_i, 1]
             x_add[u, 1 + m] = a_i
             m += 1
+        for k in range(m):
+            xm = x_mz[u, 1 + k]
+            xa = x_add[u, 1 + k]
+            tol = max(POOL_PPM * 1e-6 * xm, POOL_ABS)
+            seen_mask = np.int64(0)
+            n_seen = 0
+            multi_add = 0.0
+            ce_num = 0.0
+            ce_den = 0.0
+            ce_lo = 1e9
+            ce_hi = -1.0
+            for i in range(nc):
+                if abs(cand_mz[i] - xm) <= tol:
+                    s_i = cand_s[i]
+                    r_i = scans[u, s_i]
+                    if adduct[r_i] != xa:
+                        multi_add = 1.0
+                    bit = np.int64(1) << np.int64(s_i)
+                    if (seen_mask & bit) == 0:
+                        seen_mask |= bit
+                        n_seen += 1
+                    if has_ce[r_i]:
+                        cv = float(ce[r_i, 1])
+                        if cv > 0.0:
+                            wi = cand_w[i]
+                            ce_num += wi * cv
+                            ce_den += wi
+                            if cv < ce_lo:
+                                ce_lo = cv
+                            if cv > ce_hi:
+                                ce_hi = cv
+            x_curve[u, 1 + k, 0] = n_seen / max(float(n_scans), 1.0)
+            x_curve[u, 1 + k, 1] = (ce_num / ce_den) / 100.0 if ce_den > 0.0 else 0.0
+            x_curve[u, 1 + k, 2] = (ce_hi - ce_lo) / 100.0 if ce_hi >= ce_lo else 0.0
+            x_curve[u, 1 + k, 3] = math.log1p(float(n_seen)) / 2.0
+            x_curve[u, 1 + k, 4] = multi_add
         for k in range(1 + m, Q + 1):
             x_tok[u, k] = first
         x_len[u] = 1 + m
@@ -407,6 +520,28 @@ def augment(scans: np.ndarray, caps: np.ndarray, rng: np.random.Generator, p_top
     bag_floor = np.exp(rng.uniform(np.log(1e-3), np.log(5e-2), (scans.shape[0], 1)))
     floors = np.broadcast_to(np.where(bag_drop, bag_floor, 0.0), scans.shape).copy()
     return caps, floors
+
+
+def _adduct_iso_ok(spectra) -> np.ndarray:
+    cached = getattr(spectra, "_adduct_iso_ok_arr", None)
+    if cached is not None:
+        return cached
+    names = getattr(spectra, "names", None)
+    if not names:
+        arr = np.ones(len(spectra.deltas), np.bool_)
+    else:
+        arr = np.ones(len(names), np.bool_)
+        for idx, nm in enumerate(names):
+            n_mol, _, delta = adduct_ion_params(nm)
+            if n_mol != 1:
+                arr[idx] = False
+                continue
+            d_arr = np.asarray(delta, np.float64)
+            pos_d = np.maximum(d_arr, 0.0)
+            if float(pos_d @ R2_HEAVY_VEC) >= 0.005 or float(pos_d @ R1_VEC) >= 0.025:
+                arr[idx] = False
+    spectra._adduct_iso_ok_arr = arr
+    return arr
 
 
 def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: np.ndarray, multi: bool, total: int,
@@ -456,12 +591,13 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
             iso_table = np.asarray(iso_table, dtype=np.float32)
     else:
         iso_table = np.zeros((1, 6), np.float32)
+    adduct_iso_ok = _adduct_iso_ok(spectra)
     _fill(spectra.mz, spectra.inten, spectra.count, spectra.precursor, spectra.adduct, spectra.ce, spectra.has_ce,
           scans.astype(np.int64), keep, kept, np.asarray(mass, np.float64), multi, row, start, shape.row_len,
-          v["tok_mz"], v["tok_int"], v["tok_iso"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"], v["sc_adduct"],
-          v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["u_mass"], v["u_scans"], v["u_tok"],
-          v["u_valid"], v["x_tok"], v["x_len"], x_mz, x_delta, x_add, spectra.deltas, charge, raw_iso,
-          raw_iso_m2, iso_table)
+          v["tok_mz"], v["tok_int"], v["tok_iso"], v["tok_phys"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"],
+          v["sc_adduct"], v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["sc_iso_ok"], v["u_mass"],
+          v["u_scans"], v["u_tok"], v["u_valid"], v["x_tok"], v["x_len"], v["x_curve"], x_mz, x_delta, x_add,
+          spectra.deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table)
     if rng is not None and p_iso_drop > 0.0:
         drop_iso = rng.random(U) < p_iso_drop
         if drop_iso.any():
@@ -472,6 +608,7 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
             drop_tok = np.zeros(len(tu), np.bool_)
             drop_tok[in_u] = drop_iso[tu[in_u]]
             v["tok_iso"][drop_tok] = 0.0
+            v["tok_phys"][drop_tok, :3] = 0.0
     if rng is not None and inten_jitter > 0.0:
         pk = v["tok_kind"] == KIND_PEAK
         n_pk = int(pk.sum())
@@ -480,13 +617,17 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
             v["tok_int"][pk] = np.clip(v["tok_int"][pk] * mult, 1e-4, 1.0)
     if rng is not None and (p_ce_drop > 0.0 or ce_jitter > 0.0):
         sc_ce = v["sc_ce"][: U * MAX_SCANS].reshape(U, MAX_SCANS, 4)
+        xc_u = v["x_curve"][:U]
         if ce_jitter > 0.0:
             has = sc_ce[:, :, 3] > 0.5
             if has.any():
                 bag_shift = rng.normal(0.0, ce_jitter * 2.0, (U, 1, 1)).astype(np.float32)
                 scan_shift = rng.normal(0.0, ce_jitter, (U, MAX_SCANS, 1)).astype(np.float32)
                 sc_ce[:, :, :3] = np.where(has[:, :, None], np.maximum(sc_ce[:, :, :3] + bag_shift + scan_shift, 1.0), 0.0)
+                has_xc = xc_u[:, :, 1] > 0.0
+                xc_u[:, :, 1] = np.where(has_xc, np.maximum(xc_u[:, :, 1] + bag_shift[:, :, 0] / 100.0, 0.01), 0.0)
         if p_ce_drop > 0.0:
             drop = rng.random(U) < p_ce_drop
             sc_ce[drop] = 0.0
+            xc_u[drop, :, 1:3] = 0.0
     return {"x_mz": x_mz[:U], "x_delta": x_delta[:U], "x_len": v["x_len"][:U].astype(np.int64), "fit": row >= 0}
