@@ -449,3 +449,103 @@ def test_preclean_indexed_and_readonly_canon_cache(tmp_path) -> None:
     )
     assert cache_p.read_bytes() == before_bytes
     assert raw_enol in shared and shared[raw_enol] == res[raw_enol]
+
+
+def test_polarity_index_prenormalizes_adducts_and_skips_per_pair_calls(monkeypatch) -> None:
+    pidx = ae.PolarityIndex(
+        pol=1,
+        row_ids=np.array([0, 1], dtype=np.int64),
+        keys=np.array(["K1", "K2"], dtype=object),
+        ik14s=np.array(["K1", "K2"], dtype=object),
+        adducts=np.array(["M+H", "[M+Na]+"], dtype=object),
+        pmz=np.array([201.1, 223.1], dtype=np.float64),
+        nm=np.array([200.1, 200.1], dtype=np.float64),
+        mz=np.array([80.0, 120.0, 80.0, 130.0], dtype=np.float32),
+        inten=np.array([0.5, 1.0, 0.5, 1.0], dtype=np.float32),
+        off=np.array([0, 2, 4], dtype=np.int64),
+        coo_frag=None,
+        coo_nl=None,
+    )
+    assert pidx.adducts_norm is not None
+    assert pidx.adducts_norm.tolist() == ["[M+H]+", "[M+Na]+"]
+
+    calls: list[object] = []
+    real_norm = ae.normalize_adduct_alias
+
+    def _spy_norm(name):
+        calls.append(name)
+        return real_norm(name)
+
+    monkeypatch.setattr(ae, "normalize_adduct_alias", _spy_norm)
+    idx = ae.AnalogIndex.__new__(ae.AnalogIndex)
+    idx.device = torch.device("cpu")
+    idx.offload_coo = False
+    idx.by_pol = {
+        1: pidx,
+        -1: ae.PolarityIndex(
+            pol=-1,
+            row_ids=np.zeros(0, dtype=np.int64),
+            keys=np.zeros(0, dtype=object),
+            ik14s=np.zeros(0, dtype=object),
+            adducts=np.zeros(0, dtype=object),
+            pmz=np.zeros(0, dtype=np.float64),
+            nm=np.zeros(0, dtype=np.float64),
+            mz=np.zeros(0, dtype=np.float32),
+            inten=np.zeros(0, dtype=np.float32),
+            off=np.zeros(1, dtype=np.int64),
+            coo_frag=None,
+            coo_nl=None,
+        ),
+    }
+    import polars as pl
+
+    q_df = pl.DataFrame({
+        "molecule_id": ["Q1"],
+        "adduct": ["[M+H]+"],
+        "ionization_mode": ["positive"],
+        "precursor_mz": [201.1],
+        "ms2_mzs": [[80.0, 120.0]],
+        "ms2_normalized_intensities": [[0.5, 1.0]],
+    })
+    rows = idx.search_batch(q_df, np.zeros(0, dtype=np.int64), hidden_electron_shift=False)
+    assert len(calls) == 1
+    by_k = {r["ref_key"]: r for r in rows}
+    assert by_k["K1"]["same_adduct"] == 1
+    assert by_k["K2"]["same_adduct"] == 0
+
+
+def test_neighbor_propagation_withhold_own_vectorized_parity_and_fp16_unpack() -> None:
+    from casmi.pipeline.crossfit import analog_score as asc
+
+    rng = np.random.default_rng(17)
+    n_c, n_r = 24, 10
+    packed_c = rng.integers(0, 256, size=(n_c, asc.FP_TOTAL_BYTES), dtype=np.uint8)
+    packed_r = rng.integers(0, 256, size=(n_r, asc.FP_TOTAL_BYTES), dtype=np.uint8)
+    dev = torch.device("cpu")
+    tm2_np, tmu_np = asc.multi_fp_tanimoto(packed_c, packed_r, device=dev)
+    tm2_t, tmu_t = asc.multi_fp_tanimoto(torch.from_numpy(packed_c), torch.from_numpy(packed_r), device=dev)
+    assert np.array_equal(tm2_np, tm2_t)
+    assert np.array_equal(tmu_np, tmu_t)
+    a32 = asc.unpack_fp_slice(packed_c, 0, 256, dev, dtype=torch.float32)
+    b32 = asc.unpack_fp_slice(packed_r, 0, 256, dev, dtype=torch.float32)
+    a16 = asc.unpack_fp_slice(packed_c, 0, 256, dev, dtype=torch.float16)
+    b16 = asc.unpack_fp_slice(packed_r, 0, 256, dev, dtype=torch.float16)
+    assert torch.equal(asc.tanimoto_matrix(a32, b32), asc.tanimoto_matrix(a16.float(), b16.float()))
+    f_cons = rng.random((n_c, n_r), dtype=np.float32)
+    ref_keys = ["K0", "K1", "K2", "K1", "", "K5", "K6", "K7", "K8", "K9"]
+    cand_keys = ["K1", "", "OTHER", "K0", "K9"] + [f"C{i}" for i in range(n_c - 5)]
+    sj = rng.uniform(0.2, 0.9, size=n_r).astype(np.float32)
+    su = rng.uniform(0.1, 0.8, size=n_r).astype(np.float32)
+    ss = rng.uniform(0.1, 0.8, size=n_r).astype(np.float32)
+    nu = rng.integers(1, 6, size=n_r, dtype=np.int32)
+    ns = rng.integers(1, 6, size=n_r, dtype=np.int32)
+    pl_a = rng.random(n_r) > 0.5
+    nh = rng.integers(1, 4, size=n_r, dtype=np.int32)
+    got = asc.neighbor_propagation_scores(
+        tm2_np, tmu_np, f_cons, cand_keys, ref_keys, sj, su, ss, nu, ns, pl_a, nh, withhold_own=True
+    )
+    same_ref = np.array([[ck == rk for rk in ref_keys] for ck in cand_keys], dtype=np.bool_)
+    non_self = ~same_ref
+    first_j = np.argmax(non_self, axis=1)
+    expected_top1 = np.where(non_self.any(axis=1), tmu_np[np.arange(n_c), first_j], 0.0).astype(np.float32)
+    assert np.array_equal(got["top1_tanimoto"], expected_top1)
