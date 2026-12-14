@@ -441,6 +441,7 @@ class AuditedOnlineC3Engine(c3_online.OnlineC3Engine):
         extra_fn,
         *,
         query_fp_probs: np.ndarray | None = None,
+        top_formula_lls: np.ndarray | None = None,
         coco_seeds: list[tuple[str, str, object]] | None = None,
         db_keys: set[str] | None = None,
     ) -> list[tuple[str, str, str, float, float | None, int]]:
@@ -492,6 +493,7 @@ class AuditedOnlineC3Engine(c3_online.OnlineC3Engine):
             formula_u_np,
             extra_fn,
             query_fp_probs=query_fp_probs,
+            top_formula_lls=top_formula_lls,
             coco_seeds=coco_seeds,
             db_keys=db_keys,
         )

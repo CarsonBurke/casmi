@@ -1274,6 +1274,9 @@ def _select_candidate_formulas(
         )
         ord_f = np.argsort(-ll, kind="stable")[:top_k]
         return f_arr[ord_f], ll[ord_f].astype(np.float32)
+    if np.isfinite(qm) and qm > 0.0:
+        ord_m = np.argsort(np.abs(f_masses - qm), kind="stable")[:top_k]
+        return f_arr[ord_m], np.zeros(len(ord_m), dtype=np.float32)
     return f_arr[:top_k], np.zeros(min(len(f_arr), top_k), dtype=np.float32)
 
 

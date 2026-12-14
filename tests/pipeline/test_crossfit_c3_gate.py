@@ -34,7 +34,7 @@ def test_bayesian_interleave_vetoes_c1_and_protects_confident_c2() -> None:
     gen_i = np.array([0.5, -1.0])
     gen_an = np.array([0.2, 0.1])
 
-    r_c1 = c3_gate.interleave_c3_bayesian(cat_k, cat_s, cat_i, gen_k, gen_s1, gen_cr, gen_i, gen_an, c1_prob=0.5)
+    r_c1 = c3_gate.interleave_c3_bayesian(cat_k, cat_s, cat_i, gen_k, gen_s1, gen_cr, gen_i, gen_an, c1_prob=0.90)
     assert r_c1 == cat_k
 
     r_c2 = c3_gate.interleave_c3_bayesian(

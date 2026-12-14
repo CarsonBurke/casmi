@@ -190,7 +190,8 @@ def test_fp_balanced_preset_and_auto_resolution(monkeypatch) -> None:
 
     assert resolve_portfolio_preset("auto", context_slots=4, has_lib=True, has_db=False, has_fp=True) == "fp_balanced"
     assert resolve_portfolio_preset("auto", context_slots=4, has_lib=True, has_db=False, has_fp=False) == "lib_only"
-    assert resolve_portfolio_preset("auto", context_slots=4, has_lib=False, has_db=False, has_fp=True) == "blind"
+    assert resolve_portfolio_preset("auto", context_slots=4, has_lib=False, has_db=False, has_fp=True) == "blind_fp"
+    assert resolve_portfolio_preset("auto", context_slots=4, has_lib=False, has_db=False, has_fp=False) == "blind"
     assert resolve_portfolio_preset("auto", context_slots=0, has_lib=True, has_db=False, has_fp=True) == "blind"
     assert (
         resolve_portfolio_preset("auto", context_slots=4, has_lib=True, has_db=True, trained_db=True, has_fp=True)

@@ -800,10 +800,12 @@ def deduplicate_valid_smiles(
         else:
             by_canon[canon] = (prev_c[0], raw_lp if raw_lp > prev_c[1] else prev_c[1], prev_c[2] + raw_cnt)
 
-    if max_candidates is not None and not excl and len(by_canon) > max_candidates * 2:
-        canon_items = sorted(by_canon.items(), key=lambda kv: (-kv[1][2], -kv[1][1], kv[0]))[: max_candidates * 2]
-    else:
+    if excl or (max_candidates is not None and len(by_canon) > max_candidates * 2):
         canon_items = sorted(by_canon.items(), key=lambda kv: (-kv[1][2], -kv[1][1], kv[0]))
+        if not excl and max_candidates is not None:
+            canon_items = canon_items[: max_candidates * 2]
+    else:
+        canon_items = list(by_canon.items())
 
     by_key: dict[str, tuple[str, str, float, int]] = {}
     cap_keys = max_candidates * 2 if (max_candidates is not None and excl) else None
