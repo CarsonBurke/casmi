@@ -52,10 +52,15 @@ _C3_OOF_ROW_SCHEMA: dict[str, pl.DataType] = {
     "cat_keys": pl.List(pl.String),
     "cat_scores": pl.List(pl.Float64),
     "cat_iso": pl.List(pl.Float64),
+    "cat_iso_ll_gen": pl.List(pl.Float64),
+    "cat_iso_bilat": pl.List(pl.Float64),
+    "cat_iso_slate": pl.List(pl.Float64),
+    "cat_iso_explained": pl.List(pl.Float64),
     "cat_s1": pl.List(pl.Float64),
     "cat_cross": pl.List(pl.Float64),
     "cat_prior": pl.List(pl.Float64),
     "cat_an": pl.List(pl.Float64),
+    "cat_an_tan": pl.List(pl.Float64),
     "cat_top1_ll_gen": pl.Float64,
     "cat_top1_prior": pl.Float64,
     "cat_anchor_iso_joint": pl.Float64,
@@ -65,6 +70,13 @@ _C3_OOF_ROW_SCHEMA: dict[str, pl.DataType] = {
     "has_iso": pl.Boolean,
     "gen_cands": pl.String,
 }
+_C3_OOF_OPT_LIST_COLS: tuple[str, ...] = (
+    "cat_iso_ll_gen",
+    "cat_iso_bilat",
+    "cat_iso_slate",
+    "cat_iso_explained",
+    "cat_an_tan",
+)
 _C3_OOF_COLS: tuple[str, ...] = (
     "molecule_id",
     "truth_key",
@@ -73,10 +85,15 @@ _C3_OOF_COLS: tuple[str, ...] = (
     "cat_keys",
     "cat_scores",
     "cat_iso",
+    "cat_iso_ll_gen",
+    "cat_iso_bilat",
+    "cat_iso_slate",
+    "cat_iso_explained",
     "cat_s1",
     "cat_cross",
     "cat_prior",
     "cat_an",
+    "cat_an_tan",
     "cat_top1_ll_gen",
     "cat_top1_prior",
     "cat_anchor_iso_joint",
@@ -631,7 +648,15 @@ def c3_oof_rows_to_frame(
         use_fine=use_fine,
     )
     if oof_rows:
-        raw_df = pl.DataFrame(oof_rows, schema=_C3_OOF_ROW_SCHEMA)
+        norm_rows = [
+            (
+                {**r, **{k: [] for k in _C3_OOF_OPT_LIST_COLS if k not in r}}
+                if any(k not in r for k in _C3_OOF_OPT_LIST_COLS)
+                else r
+            )
+            for r in oof_rows
+        ]
+        raw_df = pl.DataFrame(norm_rows, schema=_C3_OOF_ROW_SCHEMA)
     else:
         raw_df = pl.DataFrame(schema=_C3_OOF_ROW_SCHEMA)
     joined = (

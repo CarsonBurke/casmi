@@ -106,8 +106,12 @@ class PipelineConfig:
     w_cross: float = 1.0
     w_cross_post: float | None = None
     w_iso: float = 0.0
+    w_iso_ll_gen: float | None = None
+    w_iso_bilat: float | None = None
+    w_iso_slate: float | None = None
     w_an: float = 0.0
     alpha_prior: float = 0.0
+    prior_margin_scale: float = 0.0
     c1_mode: str = "bayes_odds"
     c1_eps_cat: float = 0.25
     c1_absent_floor: float | None = 0.15
@@ -179,8 +183,15 @@ class PipelineConfig:
         if self.w_cross_post is not None:
             _require_float("w_cross_post", self.w_cross_post)
         _require_float("w_iso", self.w_iso)
+        if self.w_iso_ll_gen is not None:
+            _require_float("w_iso_ll_gen", self.w_iso_ll_gen)
+        if self.w_iso_bilat is not None:
+            _require_float("w_iso_bilat", self.w_iso_bilat)
+        if self.w_iso_slate is not None:
+            _require_float("w_iso_slate", self.w_iso_slate)
         _require_float("w_an", self.w_an)
         _require_float("alpha_prior", self.alpha_prior)
+        _require_float("prior_margin_scale", self.prior_margin_scale, min_val=0.0)
         _require_float("c1_eps_cat", self.c1_eps_cat, min_val=0.0)
         if self.c1_absent_floor is not None:
             _require_float("c1_absent_floor", self.c1_absent_floor, min_val=0.0, max_val=1.0)
@@ -259,6 +270,13 @@ class PipelineConfig:
 
     def effective_w_cross_post(self) -> float:
         return float(self.w_cross if self.w_cross_post is None else self.w_cross_post)
+
+    def has_iso_component_weights(self) -> bool:
+        return (
+            self.w_iso_ll_gen is not None
+            or self.w_iso_bilat is not None
+            or self.w_iso_slate is not None
+        )
 
     def to_dict(self) -> dict:
         return asdict(self)

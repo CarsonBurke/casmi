@@ -664,8 +664,12 @@ def main() -> int:
     ap.add_argument("--c1-neural-rerank-w", type=float, default=None)
     ap.add_argument("--w-bag", type=float, default=None)
     ap.add_argument("--w-iso", type=float, default=None)
+    ap.add_argument("--w-iso-ll-gen", type=float, default=None)
+    ap.add_argument("--w-iso-bilat", type=float, default=None)
+    ap.add_argument("--w-iso-slate", type=float, default=None)
     ap.add_argument("--w-an", type=float, default=None)
     ap.add_argument("--alpha-prior", type=float, default=None)
+    ap.add_argument("--prior-margin-scale", type=float, default=None)
     ap.add_argument("--artifact", action="append", default=[], help="relpath=srcpath")
     ap.add_argument("--wheels-dir", type=Path, default=None)
     ap.add_argument("--include-wheels", action="store_true")
@@ -705,8 +709,12 @@ def main() -> int:
         "c1_neural_rerank_w",
         "w_bag",
         "w_iso",
+        "w_iso_ll_gen",
+        "w_iso_bilat",
+        "w_iso_slate",
         "w_an",
         "alpha_prior",
+        "prior_margin_scale",
     ):
         val = getattr(a, field_name)
         if val is not None:

@@ -237,39 +237,188 @@ def _select_iso_topk(
     iso_topk: int,
     both_top: bool,
     pre_frac: float = 0.5,
+    an_scores: np.ndarray | None = None,
+    w_an: float = 0.0,
+    an_topk_reserve: int = 8,
 ) -> np.ndarray:
     n_c = len(base_sc)
     if iso_topk <= 0 or n_c <= iso_topk:
         return np.arange(n_c, dtype=np.int64)
     pre_sc = float(w_bag) * base_sc + float(alpha_prior) * prior_sc
+    an_arr = (
+        np.asarray(an_scores, dtype=np.float64)
+        if (an_scores is not None and len(an_scores) == n_c)
+        else None
+    )
+    if an_arr is not None and float(w_an) != 0.0:
+        pre_sc = pre_sc + float(w_an) * an_arr
     ord_pre = np.argsort(-pre_sc, kind="stable")
-    if not (both_top and alpha_prior != 0.0):
+    an_reserved: list[int] = []
+    if an_arr is not None and int(an_topk_reserve) > 0:
+        pos_an = np.flatnonzero(np.isfinite(an_arr) & (an_arr > 0.0))
+        if len(pos_an) > 0:
+            k_an = min(int(an_topk_reserve), len(pos_an), iso_topk)
+            ord_an_pos = pos_an[np.argsort(-an_arr[pos_an], kind="stable")]
+            an_reserved = ord_an_pos[:k_an].tolist()
+    if not an_reserved and not (both_top and alpha_prior != 0.0):
         return ord_pre[:iso_topk]
-    ord_spec = np.argsort(-base_sc, kind="stable")
-    k_pre = max(0, min(iso_topk, int(math.floor(iso_topk * float(pre_frac) + 0.5))))
-    k_spec = iso_topk - k_pre
     chosen: list[int] = []
     seen: set[int] = set()
-    for p in ord_pre[:k_pre].tolist():
+    for p in an_reserved:
         if p not in seen:
             seen.add(p)
             chosen.append(p)
-    added_spec = 0
-    for p in ord_spec.tolist():
-        if added_spec >= k_spec:
-            break
-        if p not in seen:
-            seen.add(p)
-            chosen.append(p)
-            added_spec += 1
-    for p in ord_pre.tolist():
-        if len(chosen) >= iso_topk:
-            break
-        if p not in seen:
-            seen.add(p)
-            chosen.append(p)
+    rem = iso_topk - len(chosen)
+    if rem > 0:
+        if both_top and alpha_prior != 0.0:
+            ord_spec = np.argsort(-base_sc, kind="stable")
+            k_pre = max(0, min(rem, int(math.floor(rem * float(pre_frac) + 0.5))))
+            k_spec = rem - k_pre
+            added_pre = 0
+            for p in ord_pre.tolist():
+                if added_pre >= k_pre:
+                    break
+                if p not in seen:
+                    seen.add(p)
+                    chosen.append(p)
+                    added_pre += 1
+            added_spec = 0
+            for p in ord_spec.tolist():
+                if added_spec >= k_spec:
+                    break
+                if p not in seen:
+                    seen.add(p)
+                    chosen.append(p)
+                    added_spec += 1
+        for p in ord_pre.tolist():
+            if len(chosen) >= iso_topk:
+                break
+            if p not in seen:
+                seen.add(p)
+                chosen.append(p)
     sel = np.asarray(chosen[:iso_topk], dtype=np.int64)
     return sel[np.argsort(-pre_sc[sel], kind="stable")]
+
+
+def _unpack_iso_component(
+    res: dict,
+    key: str,
+    sel: np.ndarray,
+    n_c: int,
+    valid_iso: np.ndarray,
+    *,
+    impute_minus_two: bool,
+) -> np.ndarray | None:
+    raw = res.get(key)
+    if raw is None:
+        return None
+    arr = np.asarray(raw, dtype=np.float64)
+    if len(arr) != len(sel):
+        return None
+    valid_k = valid_iso & np.isfinite(arr) & (arr > -1e8)
+    if not valid_k.any():
+        return None
+    fill = (float(np.min(arr[valid_k])) - 2.0) if impute_minus_two else 0.0
+    clean = np.where(valid_k, arr, fill)
+    full = np.full(n_c, fill, dtype=np.float64)
+    full[sel] = clean
+    return full
+
+
+def _compute_iso_fusion_term(
+    cfg: PipelineConfig,
+    cand_iso_i: np.ndarray,
+    cand_iso_ll_gen_i: np.ndarray | None,
+    cand_iso_bilat_i: np.ndarray | None,
+    cand_iso_slate_i: np.ndarray | None,
+    cand_iso_valid_i: np.ndarray | None,
+) -> np.ndarray:
+    if not cfg.has_iso_component_weights():
+        return cfg.w_iso * cand_iso_i
+    n_c = len(cand_iso_i)
+    has_ll = cand_iso_ll_gen_i is not None and len(cand_iso_ll_gen_i) == n_c
+    has_bil = cand_iso_bilat_i is not None and len(cand_iso_bilat_i) == n_c
+    has_sl = cand_iso_slate_i is not None and len(cand_iso_slate_i) == n_c
+    if not (has_ll or has_bil or has_sl):
+        return cfg.w_iso * cand_iso_i
+    w_ll = float(cfg.w_iso if cfg.w_iso_ll_gen is None else cfg.w_iso_ll_gen)
+    w_bil = float(cfg.w_iso if cfg.w_iso_bilat is None else cfg.w_iso_bilat)
+    w_sl = float(cfg.w_iso if cfg.w_iso_slate is None else cfg.w_iso_slate)
+    if w_ll == 0.0 and w_bil == 0.0 and w_sl == 0.0:
+        return np.zeros(n_c, dtype=np.float64)
+    ll = cand_iso_ll_gen_i if has_ll else np.zeros(n_c, dtype=np.float64)
+    bil = cand_iso_bilat_i if has_bil else np.zeros(n_c, dtype=np.float64)
+    sl = cand_iso_slate_i if has_sl else np.zeros(n_c, dtype=np.float64)
+    assert ll is not None and bil is not None and sl is not None
+    term = w_ll * ll + w_bil * bil + w_sl * sl
+    if (
+        cand_iso_valid_i is not None
+        and len(cand_iso_valid_i) == n_c
+        and bool(cand_iso_valid_i.any())
+        and not bool(cand_iso_valid_i.all())
+    ):
+        fill = float(np.min(term[cand_iso_valid_i])) - 2.0
+        term = np.where(cand_iso_valid_i, term, fill)
+    return term
+
+
+def _compute_candidate_scores(
+    cfg: PipelineConfig,
+    base_i: np.ndarray,
+    cand_prior_i: np.ndarray,
+    cand_iso_i: np.ndarray,
+    cand_an_i: np.ndarray,
+    *,
+    has_iso_i: bool,
+    has_an_i: bool,
+    cand_iso_ll_gen_i: np.ndarray | None = None,
+    cand_iso_bilat_i: np.ndarray | None = None,
+    cand_iso_slate_i: np.ndarray | None = None,
+    cand_iso_valid_i: np.ndarray | None = None,
+    cat_keys: list[str] | None = None,
+) -> np.ndarray:
+    n_c = len(base_i)
+    if n_c == 0:
+        return np.zeros(0, dtype=np.float64)
+    if not cfg.has_iso_component_weights() and cfg.prior_margin_scale == 0.0:
+        sc = cfg.w_bag * base_i + cfg.alpha_prior * cand_prior_i
+        if has_iso_i:
+            sc = sc + cfg.w_iso * cand_iso_i
+        if has_an_i:
+            sc = sc + cfg.w_an * cand_an_i
+        return sc
+    spec_sc = cfg.w_bag * base_i
+    if has_iso_i:
+        spec_sc = spec_sc + _compute_iso_fusion_term(
+            cfg,
+            cand_iso_i,
+            cand_iso_ll_gen_i,
+            cand_iso_bilat_i,
+            cand_iso_slate_i,
+            cand_iso_valid_i,
+        )
+    if has_an_i:
+        spec_sc = spec_sc + cfg.w_an * cand_an_i
+    eff_alpha = float(cfg.alpha_prior)
+    if cfg.prior_margin_scale > 0.0 and eff_alpha != 0.0 and n_c >= 2:
+        vals = spec_sc
+        if cat_keys is not None and len(cat_keys) == n_c:
+            best_by_k: dict[str, float] = {}
+            for k_c, s_c in zip(cat_keys, spec_sc.tolist(), strict=True):
+                if not k_c:
+                    continue
+                prev = best_by_k.get(k_c)
+                if prev is None or s_c > prev:
+                    best_by_k[k_c] = s_c
+            if best_by_k:
+                vals = np.fromiter(best_by_k.values(), dtype=np.float64, count=len(best_by_k))
+        if len(vals) >= 2:
+            top2 = np.partition(vals, -2)[-2:]
+            spec_margin = float(max(top2[0], top2[1]) - min(top2[0], top2[1]))
+            if not math.isfinite(spec_margin) or spec_margin < 0.0:
+                spec_margin = 0.0
+            eff_alpha = eff_alpha / (1.0 + spec_margin / float(cfg.prior_margin_scale))
+    return spec_sc + eff_alpha * cand_prior_i
 
 
 def _shift_mzs_pos(mzs, delta: float):
@@ -2494,10 +2643,15 @@ def _empty_c3_oof_row(mid: str) -> dict[str, object]:
         "cat_keys": [],
         "cat_scores": [],
         "cat_iso": [],
+        "cat_iso_ll_gen": [],
+        "cat_iso_bilat": [],
+        "cat_iso_slate": [],
+        "cat_iso_explained": [],
         "cat_s1": [],
         "cat_cross": [],
         "cat_prior": [],
         "cat_an": [],
+        "cat_an_tan": [],
         "cat_top1_ll_gen": None,
         "cat_top1_prior": 0.0,
         "cat_anchor_iso_joint": None,
@@ -2533,6 +2687,11 @@ def _build_c3_oof_row(
     c3_params: c3_gate.PostFusionSpliceParams,
     c3_splice_score: float | None,
     top_k: int = _C3_OOF_CAT_TOPK,
+    cand_iso_ll_gen_i: np.ndarray | None = None,
+    cand_iso_bilat_i: np.ndarray | None = None,
+    cand_iso_slate_i: np.ndarray | None = None,
+    cand_iso_explained_i: np.ndarray | None = None,
+    cand_an_tan_i: np.ndarray | None = None,
 ) -> dict[str, object]:
     n_c = len(cat_keys)
     cat_best_by_k: dict[str, tuple[float, int]] = {}
@@ -2551,31 +2710,63 @@ def _build_c3_oof_row(
         oof_cat_keys: list[str] = []
         oof_cat_scores: list[float] = []
         oof_cat_iso: list[float] = []
+        oof_cat_iso_ll_gen: list[float] = []
+        oof_cat_iso_bilat: list[float] = []
+        oof_cat_iso_slate: list[float] = []
+        oof_cat_iso_explained: list[float] = []
         oof_cat_s1: list[float] = []
         oof_cat_cross: list[float] = []
         oof_cat_prior: list[float] = []
         oof_cat_an: list[float] = []
+        oof_cat_an_tan: list[float] = []
         has_s1_i = len(cand_s1_i) == n_c
         has_cr_i = len(cand_cross_i) == n_c
         has_pr_i = len(cand_prior_i) == n_c
+        has_ll_i = has_iso_i and cand_iso_ll_gen_i is not None and len(cand_iso_ll_gen_i) == n_c
+        has_bil_i = has_iso_i and cand_iso_bilat_i is not None and len(cand_iso_bilat_i) == n_c
+        has_sl_i = has_iso_i and cand_iso_slate_i is not None and len(cand_iso_slate_i) == n_c
+        has_exp_i = has_iso_i and cand_iso_explained_i is not None and len(cand_iso_explained_i) == n_c
+        has_tan_i = has_an_i and cand_an_tan_i is not None and len(cand_an_tan_i) == n_c
         for p in ord_k.tolist():
             k_p = ks_all[p]
             orig_idx = cat_best_by_k[k_p][1]
             oof_cat_keys.append(k_p)
             oof_cat_scores.append(cat_best_by_k[k_p][0])
             oof_cat_iso.append(_safe_float(cand_iso_i[orig_idx], 0.0) if has_iso_i else 0.0)
+            oof_cat_iso_ll_gen.append(
+                _safe_float(cand_iso_ll_gen_i[orig_idx], 0.0) if (has_ll_i and cand_iso_ll_gen_i is not None) else 0.0
+            )
+            oof_cat_iso_bilat.append(
+                _safe_float(cand_iso_bilat_i[orig_idx], 0.0) if (has_bil_i and cand_iso_bilat_i is not None) else 0.0
+            )
+            oof_cat_iso_slate.append(
+                _safe_float(cand_iso_slate_i[orig_idx], 0.0) if (has_sl_i and cand_iso_slate_i is not None) else 0.0
+            )
+            oof_cat_iso_explained.append(
+                _safe_float(cand_iso_explained_i[orig_idx], 0.0)
+                if (has_exp_i and cand_iso_explained_i is not None)
+                else 0.0
+            )
             oof_cat_s1.append(_safe_float(cand_s1_i[orig_idx], 0.0) if has_s1_i else 0.0)
             oof_cat_cross.append(_safe_float(cand_cross_i[orig_idx], 0.0) if has_cr_i else 0.0)
             oof_cat_prior.append(_safe_float(cand_prior_i[orig_idx], 0.0) if has_pr_i else 0.0)
             oof_cat_an.append(_safe_float(cand_an_i[orig_idx], 0.0) if has_an_i else 0.0)
+            oof_cat_an_tan.append(
+                _safe_float(cand_an_tan_i[orig_idx], 0.0) if (has_tan_i and cand_an_tan_i is not None) else 0.0
+            )
     else:
         oof_cat_keys = []
         oof_cat_scores = []
         oof_cat_iso = []
+        oof_cat_iso_ll_gen = []
+        oof_cat_iso_bilat = []
+        oof_cat_iso_slate = []
+        oof_cat_iso_explained = []
         oof_cat_s1 = []
         oof_cat_cross = []
         oof_cat_prior = []
         oof_cat_an = []
+        oof_cat_an_tan = []
 
     top_cat_idx = int(np.argmax(sc)) if n_c > 0 else -1
     cat_top1_prior = (
@@ -2696,10 +2887,15 @@ def _build_c3_oof_row(
         "cat_keys": oof_cat_keys,
         "cat_scores": oof_cat_scores,
         "cat_iso": oof_cat_iso,
+        "cat_iso_ll_gen": oof_cat_iso_ll_gen,
+        "cat_iso_bilat": oof_cat_iso_bilat,
+        "cat_iso_slate": oof_cat_iso_slate,
+        "cat_iso_explained": oof_cat_iso_explained,
         "cat_s1": oof_cat_s1,
         "cat_cross": oof_cat_cross,
         "cat_prior": oof_cat_prior,
         "cat_an": oof_cat_an,
+        "cat_an_tan": oof_cat_an_tan,
         "cat_top1_ll_gen": cat_top1_ll_gen,
         "cat_top1_prior": cat_top1_prior,
         "cat_anchor_iso_joint": cat_anchor_iso_joint,
@@ -2864,7 +3060,13 @@ def predict_dataframe(
     cand_prior: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_iso: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_iso_gen: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
+    cand_iso_valid: list[np.ndarray] = [np.zeros(0, dtype=np.bool_) for _ in range(n_mols)]
+    cand_iso_ll_gen: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
+    cand_iso_bilat: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
+    cand_iso_slate: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
+    cand_iso_explained: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_an: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
+    cand_an_tan: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     query_mass: list[float] = [float("nan")] * n_mols
     bag_spectra_ref: object | None = None
     bag_scans_by_mid: dict[str, np.ndarray] | None = None
@@ -3324,6 +3526,127 @@ def predict_dataframe(
         if kept_abs:
             c1_only_injected_keys[q_i] = kept_abs
 
+    analog_neighbors_by_mol: dict[str, list[dict]] = {}
+    if cfg.use_analog and assets.analog_index is not None:
+        analog_score = importlib.import_module("casmi.pipeline.crossfit.analog_score")
+        q_df_an = _prepare_analog_frame(df)
+        rem_rows = (
+            np.asarray(mask.removed_rows, dtype=np.int64)
+            if (mask is not None and mask.removed_rows is not None)
+            else np.zeros(0, dtype=np.int64)
+        )
+        rem_keys_raw = set(mask.removed_keys) if (mask is not None and mask.removed_keys) else None
+        per_mol_raw = mask.per_mol_removed_keys if (mask is not None and mask.per_mol_removed_keys) else None
+        mk_aliases = _get_analog_mk_aliases(assets) if (rem_keys_raw or per_mol_raw) else None
+        rem_keys_eff = _expand_analog_removed_keys(assets.analog_index, rem_keys_raw, mk_aliases)
+        per_mol = (
+            {
+                m_k: (_expand_analog_removed_keys(assets.analog_index, set(ks), mk_aliases) or set())
+                for m_k, ks in per_mol_raw.items()
+            }
+            if per_mol_raw
+            else None
+        )
+        extra_k = max((len(v) for v in per_mol.values()), default=0) if per_mol else 0
+        raw_an = assets.analog_index.search_batch(
+            q_df_an,
+            rem_rows,
+            removed_keys=rem_keys_eff,
+            top_k=128 + extra_k,
+            hidden_electron_shift=resolved_shift,
+        )
+        if eff_release_transient and hasattr(assets.analog_index, "release_coo"):
+            assets.analog_index.release_coo()
+        ref_smiles_map: dict[str, str] = getattr(assets.analog_index, "ref_smiles", {})
+        dedup_an: dict[str, dict[str, dict]] = {}
+        for row in raw_an:
+            mid = str(row["molecule_id"])
+            rkey = str(row["ref_key"])
+            rik = str(row["ref_ik14"])
+            rsmi = ref_smiles_map.get(rkey, "")
+            rmk = _cached_metric_key(rsmi) if rsmi else rkey
+            mol_ban = per_mol.get(mid) if per_mol else None
+            if (rem_keys_eff and (rkey in rem_keys_eff or rik in rem_keys_eff or rmk in rem_keys_eff)) or (
+                mol_ban and (rkey in mol_ban or rik in mol_ban or rmk in mol_ban)
+            ):
+                continue
+            by_k = dedup_an.setdefault(mid, {})
+            prev = by_k.get(rmk)
+            if prev is None or float(row["sim_joint"]) > float(prev["sim_joint"]):
+                rec = dict(row)
+                rec["ref_smiles"] = rsmi
+                rec["ref_metric_key"] = rmk
+                by_k[rmk] = rec
+        for mid, by_k in dedup_an.items():
+            ranked_nb = sorted(by_k.values(), key=lambda r: -float(r["sim_joint"]))[:128]
+            analog_neighbors_by_mol[mid] = ranked_nb
+
+        uniq_smis_set: dict[str, int] = {}
+        for i, mid in enumerate(mol_ids):
+            if degraded_flags[i] or i in error_msgs or not cand_smis[i]:
+                continue
+            nbs = analog_neighbors_by_mol.get(mid)
+            if not nbs:
+                continue
+            for s in cand_smis[i]:
+                if s and s not in uniq_smis_set:
+                    uniq_smis_set[s] = len(uniq_smis_set)
+            for nb in nbs:
+                rs = nb["ref_smiles"]
+                if rs and rs not in uniq_smis_set:
+                    uniq_smis_set[rs] = len(uniq_smis_set)
+
+        if uniq_smis_set:
+            uniq_smis = list(uniq_smis_set.keys())
+            fp_workers = 1 if len(uniq_smis) < 512 else shard_workers(4)
+            packed_fp, forms_fp, _ = analog_score.compute_multi_fp(uniq_smis, workers=fp_workers)
+            for i, mid in enumerate(mol_ids):
+                if degraded_flags[i] or i in error_msgs or not cand_smis[i]:
+                    continue
+                nbs = [nb for nb in analog_neighbors_by_mol.get(mid, ()) if nb["ref_smiles"] in uniq_smis_set]
+                if not nbs:
+                    continue
+                valid_c_pos = [p for p, s in enumerate(cand_smis[i]) if s in uniq_smis_set]
+                if not valid_c_pos:
+                    continue
+                c_idx = np.array([uniq_smis_set[cand_smis[i][p]] for p in valid_c_pos], dtype=np.int64)
+                r_idx = np.array([uniq_smis_set[nb["ref_smiles"]] for nb in nbs], dtype=np.int64)
+                t_m2, t_multi = analog_score.multi_fp_tanimoto(packed_fp[c_idx], packed_fp[r_idx], device=device)
+                exp_dm = np.array([float(nb["delta_mass"]) for nb in nbs], dtype=np.float64)
+                f_cons = analog_score.formula_consistency_matrix(
+                    forms_fp[c_idx], forms_fp[r_idx], expected_delta_mass=exp_dm
+                )
+                c_keys = [
+                    cand_keys[i][p] if p < len(cand_keys[i]) and cand_keys[i][p] else _cached_metric_key(cand_smis[i][p])
+                    for p in valid_c_pos
+                ]
+                r_keys = [str(nb["ref_metric_key"]) for nb in nbs]
+                an_res = analog_score.neighbor_propagation_scores(
+                    t_m2,
+                    t_multi,
+                    f_cons,
+                    c_keys,
+                    r_keys,
+                    np.array([float(nb["sim_joint"]) for nb in nbs], dtype=np.float32),
+                    np.array([float(nb["sim_unshifted"]) for nb in nbs], dtype=np.float32),
+                    np.array([float(nb["sim_shifted"]) for nb in nbs], dtype=np.float32),
+                    np.array([int(nb["n_unshifted"]) for nb in nbs], dtype=np.int32),
+                    np.array([int(nb["n_shifted"]) for nb in nbs], dtype=np.int32),
+                    np.array([bool(nb["is_plausible_edit"]) for nb in nbs], dtype=np.bool_),
+                    np.array([int(nb["n_spec_hits"]) for nb in nbs], dtype=np.int32),
+                    withhold_own=cfg.analog_withhold_own,
+                )
+                valid_pos_arr = np.asarray(valid_c_pos, dtype=np.int64)
+                full_an = np.zeros(len(cand_smis[i]), dtype=np.float64)
+                full_an[valid_pos_arr] = an_res["joint_chem"].astype(np.float64)
+                cand_an[i] = full_an
+                raw_an_tan = an_res.get("top1_tanimoto")
+                if raw_an_tan is not None:
+                    full_an_tan = np.zeros(len(cand_smis[i]), dtype=np.float64)
+                    full_an_tan[valid_pos_arr] = np.asarray(raw_an_tan, dtype=np.float64)
+                    cand_an_tan[i] = full_an_tan
+        _clear_cuda_cache(device)
+
     iso_skipped_deadline = False
     iso_partial_deadline = 0
     used_isophys_analog = False
@@ -3352,6 +3675,7 @@ def predict_dataframe(
                 iso_cand_keys_map: dict[str, str] = {}
                 for q_i in active_idx:
                     cand_base_pre = cand_s1[q_i] + cfg.w_cross * cand_cross[q_i]
+                    has_an_q = cfg.use_analog and len(cand_an[q_i]) == len(cand_smis[q_i])
                     sel = _select_iso_topk(
                         cand_base_pre,
                         cand_prior[q_i],
@@ -3360,6 +3684,8 @@ def predict_dataframe(
                         iso_topk=cfg.iso_topk,
                         both_top=cfg.both_top,
                         pre_frac=cfg.iso_pre_frac,
+                        an_scores=cand_an[q_i] if has_an_q else None,
+                        w_an=cfg.w_an if has_an_q else 0.0,
                     )
                     inj_p = c1_injected_pos.get(q_i)
                     if inj_p:
@@ -3486,12 +3812,12 @@ def predict_dataframe(
                         continue
                     fill = float(np.min(arr[valid_iso])) - 2.0
                     clean_arr = np.where(valid_iso, arr, fill)
-                    if len(sel) == n_c:
-                        cand_iso[q_i] = clean_arr
-                    else:
-                        full_arr = np.full(n_c, fill, dtype=np.float64)
-                        full_arr[sel] = clean_arr
-                        cand_iso[q_i] = full_arr
+                    full_arr = np.full(n_c, fill, dtype=np.float64)
+                    full_arr[sel] = clean_arr
+                    cand_iso[q_i] = full_arr
+                    full_v = np.zeros(n_c, dtype=np.bool_)
+                    full_v[sel] = valid_iso
+                    cand_iso_valid[q_i] = full_v
                     raw_ll_gen = res.get("ll_gen")
                     if raw_ll_gen is not None:
                         arr_g = np.asarray(raw_ll_gen, dtype=np.float64)
@@ -3499,128 +3825,22 @@ def predict_dataframe(
                         if valid_g.any():
                             full_g = np.full(n_c, -np.inf, dtype=np.float32)
                             clean_g = np.where(valid_g, arr_g, -np.inf).astype(np.float32)
-                            if len(sel) == n_c:
-                                full_g[:] = clean_g
-                            else:
-                                full_g[sel] = clean_g
+                            full_g[sel] = clean_g
                             cand_iso_gen[q_i] = full_g
+                    ll_full = _unpack_iso_component(res, "ll_gen", sel, n_c, valid_iso, impute_minus_two=True)
+                    if ll_full is not None:
+                        cand_iso_ll_gen[q_i] = ll_full
+                    bil_full = _unpack_iso_component(res, "r_bilat", sel, n_c, valid_iso, impute_minus_two=True)
+                    if bil_full is not None:
+                        cand_iso_bilat[q_i] = bil_full
+                    sl_full = _unpack_iso_component(res, "r_slate", sel, n_c, valid_iso, impute_minus_two=True)
+                    if sl_full is not None:
+                        cand_iso_slate[q_i] = sl_full
+                    exp_full = _unpack_iso_component(res, "explained", sel, n_c, valid_iso, impute_minus_two=False)
+                    if exp_full is not None:
+                        cand_iso_explained[q_i] = exp_full
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
-
-    analog_neighbors_by_mol: dict[str, list[dict]] = {}
-    if cfg.use_analog and assets.analog_index is not None:
-        analog_score = importlib.import_module("casmi.pipeline.crossfit.analog_score")
-        q_df_an = _prepare_analog_frame(df)
-        rem_rows = (
-            np.asarray(mask.removed_rows, dtype=np.int64)
-            if (mask is not None and mask.removed_rows is not None)
-            else np.zeros(0, dtype=np.int64)
-        )
-        rem_keys_raw = set(mask.removed_keys) if (mask is not None and mask.removed_keys) else None
-        per_mol_raw = mask.per_mol_removed_keys if (mask is not None and mask.per_mol_removed_keys) else None
-        mk_aliases = _get_analog_mk_aliases(assets) if (rem_keys_raw or per_mol_raw) else None
-        rem_keys_eff = _expand_analog_removed_keys(assets.analog_index, rem_keys_raw, mk_aliases)
-        per_mol = (
-            {
-                m_k: (_expand_analog_removed_keys(assets.analog_index, set(ks), mk_aliases) or set())
-                for m_k, ks in per_mol_raw.items()
-            }
-            if per_mol_raw
-            else None
-        )
-        extra_k = max((len(v) for v in per_mol.values()), default=0) if per_mol else 0
-        raw_an = assets.analog_index.search_batch(
-            q_df_an,
-            rem_rows,
-            removed_keys=rem_keys_eff,
-            top_k=128 + extra_k,
-            hidden_electron_shift=resolved_shift,
-        )
-        if eff_release_transient and hasattr(assets.analog_index, "release_coo"):
-            assets.analog_index.release_coo()
-        ref_smiles_map: dict[str, str] = getattr(assets.analog_index, "ref_smiles", {})
-        dedup_an: dict[str, dict[str, dict]] = {}
-        for row in raw_an:
-            mid = str(row["molecule_id"])
-            rkey = str(row["ref_key"])
-            rik = str(row["ref_ik14"])
-            rsmi = ref_smiles_map.get(rkey, "")
-            rmk = _cached_metric_key(rsmi) if rsmi else rkey
-            mol_ban = per_mol.get(mid) if per_mol else None
-            if (rem_keys_eff and (rkey in rem_keys_eff or rik in rem_keys_eff or rmk in rem_keys_eff)) or (
-                mol_ban and (rkey in mol_ban or rik in mol_ban or rmk in mol_ban)
-            ):
-                continue
-            by_k = dedup_an.setdefault(mid, {})
-            prev = by_k.get(rmk)
-            if prev is None or float(row["sim_joint"]) > float(prev["sim_joint"]):
-                rec = dict(row)
-                rec["ref_smiles"] = rsmi
-                rec["ref_metric_key"] = rmk
-                by_k[rmk] = rec
-        for mid, by_k in dedup_an.items():
-            ranked_nb = sorted(by_k.values(), key=lambda r: -float(r["sim_joint"]))[:128]
-            analog_neighbors_by_mol[mid] = ranked_nb
-
-        uniq_smis_set: dict[str, int] = {}
-        for i, mid in enumerate(mol_ids):
-            if degraded_flags[i] or i in error_msgs or not cand_smis[i]:
-                continue
-            nbs = analog_neighbors_by_mol.get(mid)
-            if not nbs:
-                continue
-            for s in cand_smis[i]:
-                if s and s not in uniq_smis_set:
-                    uniq_smis_set[s] = len(uniq_smis_set)
-            for nb in nbs:
-                rs = nb["ref_smiles"]
-                if rs and rs not in uniq_smis_set:
-                    uniq_smis_set[rs] = len(uniq_smis_set)
-
-        if uniq_smis_set:
-            uniq_smis = list(uniq_smis_set.keys())
-            fp_workers = 1 if len(uniq_smis) < 512 else shard_workers(4)
-            packed_fp, forms_fp, _ = analog_score.compute_multi_fp(uniq_smis, workers=fp_workers)
-            for i, mid in enumerate(mol_ids):
-                if degraded_flags[i] or i in error_msgs or not cand_smis[i]:
-                    continue
-                nbs = [nb for nb in analog_neighbors_by_mol.get(mid, ()) if nb["ref_smiles"] in uniq_smis_set]
-                if not nbs:
-                    continue
-                valid_c_pos = [p for p, s in enumerate(cand_smis[i]) if s in uniq_smis_set]
-                if not valid_c_pos:
-                    continue
-                c_idx = np.array([uniq_smis_set[cand_smis[i][p]] for p in valid_c_pos], dtype=np.int64)
-                r_idx = np.array([uniq_smis_set[nb["ref_smiles"]] for nb in nbs], dtype=np.int64)
-                t_m2, t_multi = analog_score.multi_fp_tanimoto(packed_fp[c_idx], packed_fp[r_idx], device=device)
-                exp_dm = np.array([float(nb["delta_mass"]) for nb in nbs], dtype=np.float64)
-                f_cons = analog_score.formula_consistency_matrix(
-                    forms_fp[c_idx], forms_fp[r_idx], expected_delta_mass=exp_dm
-                )
-                c_keys = [
-                    cand_keys[i][p] if p < len(cand_keys[i]) and cand_keys[i][p] else _cached_metric_key(cand_smis[i][p])
-                    for p in valid_c_pos
-                ]
-                r_keys = [str(nb["ref_metric_key"]) for nb in nbs]
-                an_res = analog_score.neighbor_propagation_scores(
-                    t_m2,
-                    t_multi,
-                    f_cons,
-                    c_keys,
-                    r_keys,
-                    np.array([float(nb["sim_joint"]) for nb in nbs], dtype=np.float32),
-                    np.array([float(nb["sim_unshifted"]) for nb in nbs], dtype=np.float32),
-                    np.array([float(nb["sim_shifted"]) for nb in nbs], dtype=np.float32),
-                    np.array([int(nb["n_unshifted"]) for nb in nbs], dtype=np.int32),
-                    np.array([int(nb["n_shifted"]) for nb in nbs], dtype=np.int32),
-                    np.array([bool(nb["is_plausible_edit"]) for nb in nbs], dtype=np.bool_),
-                    np.array([int(nb["n_spec_hits"]) for nb in nbs], dtype=np.int32),
-                    withhold_own=cfg.analog_withhold_own,
-                )
-                full_an = np.zeros(len(cand_smis[i]), dtype=np.float64)
-                full_an[np.asarray(valid_c_pos, dtype=np.int64)] = an_res["joint_chem"].astype(np.float64)
-                cand_an[i] = full_an
-        _clear_cuda_cache(device)
 
     online_c3_cands: dict[str, list[dict]] = {}
     c3_online_stats: dict | None = None
@@ -3677,13 +3897,23 @@ def predict_dataframe(
                 n_c = len(smis_i)
                 if n_c > 0:
                     has_iso_i = cfg.use_isophys and not iso_skipped_deadline and len(cand_iso[i]) == n_c
+                    has_an_i = cfg.use_analog and len(cand_an[i]) == n_c
                     eff_wx_i = eff_w_cross_post if has_iso_i else cfg.w_cross
                     base_i = cand_s1[i] + eff_wx_i * cand_cross[i]
-                    sc_i = cfg.w_bag * base_i + cfg.alpha_prior * cand_prior[i]
-                    if has_iso_i:
-                        sc_i = sc_i + cfg.w_iso * cand_iso[i]
-                    if cfg.use_analog and len(cand_an[i]) == n_c:
-                        sc_i = sc_i + cfg.w_an * cand_an[i]
+                    sc_i = _compute_candidate_scores(
+                        cfg,
+                        base_i,
+                        cand_prior[i],
+                        cand_iso[i],
+                        cand_an[i],
+                        has_iso_i=has_iso_i,
+                        has_an_i=has_an_i,
+                        cand_iso_ll_gen_i=cand_iso_ll_gen[i],
+                        cand_iso_bilat_i=cand_iso_bilat[i],
+                        cand_iso_slate_i=cand_iso_slate[i],
+                        cand_iso_valid_i=cand_iso_valid[i],
+                        cat_keys=keys_i,
+                    )
                     ord_i = np.argsort(-sc_i, kind="stable")
                     top_i = int(ord_i[0])
                     has_iso_gen_i = has_iso_i and len(cand_iso_gen[i]) == n_c
@@ -3826,17 +4056,25 @@ def predict_dataframe(
                 continue
 
             n_c = len(smis)
+            cat_keys = cand_keys[i] if len(cand_keys[i]) == n_c else [_cached_metric_key(s) for s in smis]
             has_iso_i = cfg.use_isophys and not iso_skipped_deadline and len(cand_iso[i]) == n_c and n_c > 0
+            has_an_i = cfg.use_analog and len(cand_an[i]) == n_c and n_c > 0
             eff_wx_i = eff_w_cross_post if has_iso_i else cfg.w_cross
             base_i = cand_s1[i] + eff_wx_i * cand_cross[i]
-            sc = cfg.w_bag * base_i + cfg.alpha_prior * cand_prior[i]
-            if has_iso_i:
-                sc = sc + cfg.w_iso * cand_iso[i]
-            has_an_i = cfg.use_analog and len(cand_an[i]) == n_c and n_c > 0
-            if has_an_i:
-                sc = sc + cfg.w_an * cand_an[i]
-
-            cat_keys = cand_keys[i] if len(cand_keys[i]) == n_c else [_cached_metric_key(s) for s in smis]
+            sc = _compute_candidate_scores(
+                cfg,
+                base_i,
+                cand_prior[i],
+                cand_iso[i],
+                cand_an[i],
+                has_iso_i=has_iso_i,
+                has_an_i=has_an_i,
+                cand_iso_ll_gen_i=cand_iso_ll_gen[i],
+                cand_iso_bilat_i=cand_iso_bilat[i],
+                cand_iso_slate_i=cand_iso_slate[i],
+                cand_iso_valid_i=cand_iso_valid[i],
+                cat_keys=cat_keys,
+            )
             key_to_smi: dict[str, str] = {}
             smi_to_key: dict[str, str] = {}
             for k_s, s in zip(cat_keys, smis, strict=True):
@@ -3885,6 +4123,11 @@ def predict_dataframe(
                     b_params=b_params,
                     c3_params=assets.c3_params,
                     c3_splice_score=cfg.c3_splice_score,
+                    cand_iso_ll_gen_i=cand_iso_ll_gen[i],
+                    cand_iso_bilat_i=cand_iso_bilat[i],
+                    cand_iso_slate_i=cand_iso_slate[i],
+                    cand_iso_explained_i=cand_iso_explained[i],
+                    cand_an_tan_i=cand_an_tan[i],
                 )
                 if return_c3_oof
                 else None
