@@ -35,30 +35,29 @@ def _ref_formula_consistency(
     if expected_delta_mass is not None and len(expected_delta_mass) == len(forms_ref):
         exp_dm = np.asarray(expected_delta_mass, dtype=np.float64)[None, :]
         has_dm = np.isfinite(exp_dm)
-        dm_cand = np.tensordot(diff.astype(np.float64), ELEMENT_MASSES, axes=([2], [0]))
-        tol = np.maximum(0.025, 25e-6 * np.maximum(np.abs(exp_dm), 200.0))
-        mass_ok = (~has_dm) | (np.abs(dm_cand - exp_dm) <= tol)
-        score = np.where(
-            ~both_ok,
-            0.0,
+        cand_m = np.tensordot(forms_cand.astype(np.float64), ELEMENT_MASSES, axes=([1], [0]))[:, None]
+        ref_m = np.tensordot(forms_ref.astype(np.float64), ELEMENT_MASSES, axes=([1], [0]))[None, :]
+        dm_cand = cand_m - ref_m
+        ref_scale = np.maximum(np.maximum(cand_m, ref_m), np.maximum(np.abs(np.where(has_dm, exp_dm, 0.0)), 200.0))
+        tol = np.maximum(0.025, 25e-6 * ref_scale)
+        diff_m = np.abs(dm_cand - np.where(has_dm, exp_dm, 0.0))
+        z = np.maximum(0.0, diff_m - tol) / tol
+        mass_w = np.where(has_dm, np.where(diff_m <= tol, 1.0, np.exp(-0.5 * z * z)), 1.0)
+        good_v = np.where(
+            l1 == 0,
+            1.0,
             np.where(
-                (l1 == 0) & mass_ok,
-                1.0,
+                is_exact_edit,
+                0.95,
                 np.where(
-                    is_exact_edit & mass_ok,
-                    0.95,
-                    np.where(
-                        mass_ok & same_het,
-                        np.exp(-l1 / 20.0) * 0.82,
-                        np.where(
-                            mass_ok,
-                            np.exp(-l1 / 14.0) * 0.65,
-                            np.exp(-l1 / 10.0) * 0.25,
-                        ),
-                    ),
+                    same_het,
+                    np.exp(-l1 / 20.0) * 0.82,
+                    np.exp(-l1 / 14.0) * 0.65,
                 ),
             ),
         )
+        bad_v = np.exp(-l1 / 10.0) * 0.25
+        score = np.where(~both_ok, 0.0, bad_v + mass_w * (good_v - bad_v))
         return score.astype(np.float32)
     score = np.where(
         ~both_ok,

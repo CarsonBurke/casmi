@@ -345,19 +345,29 @@ def _formula_consistency_kernel(
                     diff_m = (cm - ref_m[j]) - exp_dm[j]
                     if diff_m < 0.0:
                         diff_m = -diff_m
-                    mass_ok = diff_m <= ref_tol[j]
+                    ref_scale = cm if cm > ref_m[j] else ref_m[j]
+                    if ref_scale < 200.0:
+                        ref_scale = 200.0
+                    eff_tol = 25e-6 * ref_scale
+                    if eff_tol < ref_tol[j]:
+                        eff_tol = ref_tol[j]
+                    if diff_m <= eff_tol:
+                        mass_w = 1.0
+                    else:
+                        z = (diff_m - eff_tol) / eff_tol
+                        mass_w = np.exp(-0.5 * z * z)
                 else:
-                    mass_ok = True
-                if l1 == 0 and mass_ok:
-                    out[i, j] = np.float32(1.0)
-                elif is_exact and mass_ok:
-                    out[i, j] = np.float32(0.95)
-                elif mass_ok and same_het:
-                    out[i, j] = lut_dm_het[l1] if l1 < lut_n else np.float32(0.0)
-                elif mass_ok:
-                    out[i, j] = lut_dm_oth[l1] if l1 < lut_n else np.float32(0.0)
+                    mass_w = 1.0
+                if l1 == 0:
+                    good_v = 1.0
+                elif is_exact:
+                    good_v = 0.95
+                elif same_het:
+                    good_v = float(lut_dm_het[l1]) if l1 < lut_n else 0.0
                 else:
-                    out[i, j] = lut_dm_bad[l1] if l1 < lut_n else np.float32(0.0)
+                    good_v = float(lut_dm_oth[l1]) if l1 < lut_n else 0.0
+                bad_v = float(lut_dm_bad[l1]) if l1 < lut_n else 0.0
+                out[i, j] = np.float32(bad_v + mass_w * (good_v - bad_v))
             else:
                 if l1 == 0:
                     out[i, j] = np.float32(1.0)
@@ -422,6 +432,7 @@ def neighbor_propagation_scores(
     top_m: int = 5,
     withhold_own: bool = False,
     sim_joint_raw: np.ndarray | None = None,
+    delta_mass: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     n_c = len(cand_keys)
     if n_c == 0 or len(ref_keys) == 0:
@@ -457,8 +468,13 @@ def neighbor_propagation_scores(
     w_classic = (np.power(sim_classic, power) * scale_cal).astype(np.float32)
     w_joint = (np.power(sj_eff, power) * scale_cal).astype(np.float32)
 
-    dual_bonus = np.where((n_unsh >= 1) & (n_sh >= 1), 1.15, 1.0).astype(np.float32)
-    dual_strong = np.where((n_unsh >= 2) & (n_sh >= 2), 1.10, 1.0).astype(np.float32)
+    if delta_mass is not None and len(delta_mass) == len(n_unsh):
+        is_iso = np.abs(np.asarray(delta_mass, dtype=np.float64)) <= 0.02
+        dual_bonus = np.where(((n_unsh >= 1) & (n_sh >= 1)) | (is_iso & (n_unsh >= 3)), 1.15, 1.0).astype(np.float32)
+        dual_strong = np.where(((n_unsh >= 2) & (n_sh >= 2)) | (is_iso & (n_unsh >= 6)), 1.10, 1.0).astype(np.float32)
+    else:
+        dual_bonus = np.where((n_unsh >= 1) & (n_sh >= 1), 1.15, 1.0).astype(np.float32)
+        dual_strong = np.where((n_unsh >= 2) & (n_sh >= 2), 1.10, 1.0).astype(np.float32)
     edit_bonus = np.where(is_plaus, 1.08, 1.0).astype(np.float32)
     w_rich = (w_joint * dual_bonus * dual_strong * edit_bonus).astype(np.float32)
 

@@ -11,7 +11,7 @@ PIPELINE_CONFIG_SCHEMA = "casmi.pipeline.v1"
 PIPELINE_CONFIG_NAME = "pipeline_config.json"
 
 STAGE1_KINDS = ("crossfit", "bag")
-C1_MODES = ("mixture", "bayes_odds", "bayes_product")
+C1_MODES = ("mixture", "bayes_odds", "bayes_product", "bayes_log_odds")
 C3_MODES = ("off", "static", "online")
 C3_INTERLEAVES = ("auto", "bayesian", "splice")
 C3_GATE_ISO_METRICS = ("ll_gen", "score")
@@ -118,6 +118,10 @@ class PipelineConfig:
     prior_margin_scale: float = 0.0
     c1_mode: str = "bayes_odds"
     c1_eps_cat: float = 0.25
+    c1_log_odds_weight: float = 1.5
+    c1_log_odds_bias: float = 0.0
+    c1_log_odds_gap_scale: float = 1.5
+    c1_log_odds_cap: float = 12.0
     c1_absent_floor: float | None = 0.15
     c1_neural_temp: float | None = None
     c1_top_k: int = 10
@@ -134,6 +138,7 @@ class PipelineConfig:
     use_c1_gate: bool = False
     use_c1_extlib: bool = False
     use_c1_massbank2026: bool = True
+    use_c1_open_ext: bool = False
     use_analog: bool = False
     use_analog_extlib: bool = False
     analog_offload_coo: bool = False
@@ -208,6 +213,10 @@ class PipelineConfig:
         _require_float("alpha_prior", self.alpha_prior)
         _require_float("prior_margin_scale", self.prior_margin_scale, min_val=0.0)
         _require_float("c1_eps_cat", self.c1_eps_cat, min_val=0.0)
+        _require_float("c1_log_odds_weight", self.c1_log_odds_weight, min_val=0.0)
+        _require_float("c1_log_odds_bias", self.c1_log_odds_bias)
+        _require_float("c1_log_odds_gap_scale", self.c1_log_odds_gap_scale, min_val=0.0)
+        _require_float("c1_log_odds_cap", self.c1_log_odds_cap, min_val=0.0)
         if self.c1_absent_floor is not None:
             _require_float("c1_absent_floor", self.c1_absent_floor, min_val=0.0, max_val=1.0)
         if self.c1_neural_temp is not None:
@@ -226,6 +235,7 @@ class PipelineConfig:
         _require_bool("use_c1_gate", self.use_c1_gate)
         _require_bool("use_c1_extlib", self.use_c1_extlib)
         _require_bool("use_c1_massbank2026", self.use_c1_massbank2026)
+        _require_bool("use_c1_open_ext", self.use_c1_open_ext)
         if self.use_c1_extlib and not self.use_c1_gate:
             raise ValueError("use_c1_extlib=True requires use_c1_gate=True")
         _require_bool("use_analog", self.use_analog)

@@ -627,3 +627,301 @@ def score_pairs_v2(qs, rs, mz, intensity, off, pmz, tol, tol_ppm=0.0):
             s_modcos[t] = mc
             n_frag_nl[t] = nf_nl
     return s_all, s_noprec, n_frag_direct, s_modcos, n_frag_nl
+
+
+@njit(cache=True)
+def _precompute_slots_v3(mz, intensity, off, pmz):
+    full_w, np_off, np_mz, np_ent_w, np_mc_w, np_mc_s = _precompute_slots_v2(mz, intensity, off, pmz)
+    n_slots = len(off) - 1
+    tot_np = len(np_mz)
+    np_log_w = np.empty(tot_np, np.float64)
+    np_log_s = np.zeros(n_slots, np.float64)
+    np_sqrt_i = np.empty(tot_np, np.float64)
+    np_sqrt_s = np.zeros(n_slots, np.float64)
+    np_rel_i = np.empty(tot_np, np.float64)
+    for s in range(n_slots):
+        lo, hi = off[s], off[s + 1]
+        nlo, nhi = np_off[s], np_off[s + 1]
+        if nhi > nlo:
+            _, ai = _noprec_sorted(mz[lo:hi], intensity[lo:hi], pmz[s])
+            max_i = 0.0
+            for j in range(len(ai)):
+                if ai[j] > max_i:
+                    max_i = ai[j]
+            inv_max = 1.0 / max_i if max_i > 0.0 else 0.0
+            ls = 0.0
+            ss = 0.0
+            for j in range(len(ai)):
+                ri = ai[j] * inv_max
+                np_rel_i[nlo + j] = ri
+                lw = np.log1p(ri * 100.0)
+                np_log_w[nlo + j] = lw
+                ls += lw * lw
+                sq = np.sqrt(ri) if ri > 0.0 else 0.0
+                np_sqrt_i[nlo + j] = sq
+                ss += sq
+            np_log_s[s] = ls
+            np_sqrt_s[s] = ss
+    return full_w, np_off, np_mz, np_ent_w, np_mc_w, np_mc_s, np_log_w, np_log_s, np_sqrt_i, np_sqrt_s, np_rel_i
+
+
+@njit(cache=True)
+def _modcos_nl_v3_precomputed(
+    a_m: np.ndarray,
+    w1: np.ndarray,
+    s1: float,
+    lw1: np.ndarray,
+    ls1: float,
+    sq1: np.ndarray,
+    ss1: float,
+    ri1: np.ndarray,
+    p1: float,
+    b_m: np.ndarray,
+    w2: np.ndarray,
+    s2: float,
+    lw2: np.ndarray,
+    ls2: float,
+    sq2: np.ndarray,
+    ss2: float,
+    ri2: np.ndarray,
+    p2: float,
+    tol: float,
+    tol_ppm: float = 0.0,
+) -> tuple[float, int, float, float, float]:
+    n1, n2 = len(a_m), len(b_m)
+    if n1 == 0 or n2 == 0:
+        return 0.0, 0, 0.0, 0.0, 1.0
+    denom = np.sqrt(s1 * s2)
+    if not np.isfinite(denom) or denom <= 0.0:
+        return 0.0, 0, 0.0, 0.0, 1.0
+    denom_log = np.sqrt(ls1 * ls2)
+    max_cap = 2 * n1 * n2
+    cap = 64
+    base_cap = 8 * (n1 + n2)
+    if base_cap > cap:
+        cap = base_cap
+    if cap > max_cap:
+        cap = max_cap
+    ps = np.empty(cap, np.float64)
+    pi = np.empty(cap, np.int64)
+    pj = np.empty(cap, np.int64)
+    ppm_frac = tol_ppm * 1e-6 if tol_ppm > 0.0 else 0.0
+    if ppm_frac >= 0.5:
+        ppm_frac = 0.5
+    k = 0
+    start = 0
+    for x in range(n1):
+        mx = a_m[x]
+        if ppm_frac > 0.0:
+            pm_tol = mx * ppm_frac
+            lo_tol = tol if tol >= pm_tol else pm_tol
+            hi_ppm = mx / (1.0 - ppm_frac)
+            hi_da = mx + tol
+            hi_mz = hi_da if hi_da >= hi_ppm else hi_ppm
+        else:
+            lo_tol = tol
+            hi_mz = mx + tol
+        while start < n2 and b_m[start] < mx - lo_tol:
+            start += 1
+        y = start
+        while y < n2 and b_m[y] <= hi_mz:
+            my = b_m[y]
+            eff = tol
+            if ppm_frac > 0.0:
+                mx_max = mx if mx >= my else my
+                pm = mx_max * ppm_frac
+                if pm > eff:
+                    eff = pm
+            if abs(mx - my) <= eff:
+                if k == cap:
+                    new_cap = cap * 2
+                    if new_cap > max_cap:
+                        new_cap = max_cap
+                    nps = np.empty(new_cap, np.float64)
+                    npi = np.empty(new_cap, np.int64)
+                    npj = np.empty(new_cap, np.int64)
+                    nps[:k] = ps[:k]
+                    npi[:k] = pi[:k]
+                    npj[:k] = pj[:k]
+                    ps, pi, pj, cap = nps, npi, npj, new_cap
+                ps[k] = w1[x] * w2[y]
+                pi[k] = x
+                pj[k] = y
+                k += 1
+            y += 1
+    if np.isfinite(p1) and np.isfinite(p2):
+        dm = float(p1) - float(p2)
+        if abs(dm) > 1e-12:
+            start_nl = 0
+            for x in range(n1):
+                mx = a_m[x]
+                target = mx - dm
+                if ppm_frac > 0.0:
+                    lo_da = target - tol
+                    lo_p1 = target - mx * ppm_frac
+                    lo_mz = lo_da if lo_da <= lo_p1 else lo_p1
+                    if target > 0.0:
+                        lo_p2 = target / (1.0 + ppm_frac)
+                        if lo_p2 < lo_mz:
+                            lo_mz = lo_p2
+                    hi_da = target + tol
+                    hi_p1 = target + mx * ppm_frac
+                    hi_mz = hi_da if hi_da >= hi_p1 else hi_p1
+                    if target > 0.0:
+                        hi_p2 = target / (1.0 - ppm_frac)
+                        if hi_p2 > hi_mz:
+                            hi_mz = hi_p2
+                else:
+                    lo_mz = target - tol
+                    hi_mz = target + tol
+                while start_nl < n2 and b_m[start_nl] < lo_mz:
+                    start_nl += 1
+                y = start_nl
+                while y < n2 and b_m[y] <= hi_mz:
+                    my = b_m[y]
+                    eff = tol
+                    if ppm_frac > 0.0:
+                        mx_max = mx if mx >= my else my
+                        pm = mx_max * ppm_frac
+                        if pm > eff:
+                            eff = pm
+                    if abs(target - my) <= eff and abs(mx - my) > eff:
+                        if k == cap:
+                            new_cap = cap * 2
+                            if new_cap > max_cap:
+                                new_cap = max_cap
+                            nps = np.empty(new_cap, np.float64)
+                            npi = np.empty(new_cap, np.int64)
+                            npj = np.empty(new_cap, np.int64)
+                            nps[:k] = ps[:k]
+                            npi[:k] = pi[:k]
+                            npj[:k] = pj[:k]
+                            ps, pi, pj, cap = nps, npi, npj, new_cap
+                        ps[k] = w1[x] * w2[y]
+                        pi[k] = x
+                        pj[k] = y
+                        k += 1
+                    y += 1
+    if k == 0:
+        return 0.0, 0, 0.0, 0.0, 1.0
+    order = np.argsort(-ps[:k])
+    u1 = np.zeros(n1, np.bool_)
+    u2 = np.zeros(n2, np.bool_)
+    total = 0.0
+    total_log = 0.0
+    expl1 = 0.0
+    expl2 = 0.0
+    matched = 0
+    for o in order:
+        ix = pi[o]
+        iy = pj[o]
+        if not u1[ix] and not u2[iy]:
+            total += ps[o]
+            total_log += lw1[ix] * lw2[iy]
+            expl1 += sq1[ix]
+            expl2 += sq2[iy]
+            u1[ix] = True
+            u2[iy] = True
+            matched += 1
+    score = total / denom
+    if score > 1.0:
+        score = 1.0
+    elif score < 0.0:
+        score = 0.0
+    logcos = total_log / denom_log if (np.isfinite(denom_log) and denom_log > 0.0) else 0.0
+    if logcos > 1.0:
+        logcos = 1.0
+    elif logcos < 0.0:
+        logcos = 0.0
+    e1 = expl1 / ss1 if ss1 > 0.0 else 0.0
+    e2 = expl2 / ss2 if ss2 > 0.0 else 0.0
+    min_expl = e1 if e1 <= e2 else e2
+    max_unm = 0.0
+    for x in range(n1):
+        if not u1[x] and ri1[x] > max_unm:
+            max_unm = ri1[x]
+    for y in range(n2):
+        if not u2[y] and ri2[y] > max_unm:
+            max_unm = ri2[y]
+    return score, matched, logcos, min_expl, max_unm
+
+
+@njit(parallel=True, cache=True)
+def score_pairs_v3(qs, rs, mz, intensity, off, pmz, tol, tol_ppm=0.0):
+    (
+        full_w,
+        np_off,
+        np_mz,
+        np_ent_w,
+        np_mc_w,
+        np_mc_s,
+        np_log_w,
+        np_log_s,
+        np_sqrt_i,
+        np_sqrt_s,
+        np_rel_i,
+    ) = _precompute_slots_v3(mz, intensity, off, pmz)
+    n = len(qs)
+    s_all = np.zeros(n, np.float64)
+    s_noprec = np.zeros(n, np.float64)
+    n_frag_direct = np.zeros(n, np.int32)
+    s_modcos = np.zeros(n, np.float64)
+    n_frag_nl = np.zeros(n, np.int32)
+    s_logcos = np.zeros(n, np.float64)
+    min_expl = np.zeros(n, np.float64)
+    max_unm = np.ones(n, np.float64)
+    for t in prange(n):
+        q, r = qs[t], rs[t]
+        qlo, qhi = off[q], off[q + 1]
+        rlo, rhi = off[r], off[r + 1]
+        if qhi > qlo and rhi > rlo:
+            s_all[t] = _similarity_weighted(
+                mz[qlo:qhi],
+                full_w[qlo:qhi],
+                mz[rlo:rhi],
+                full_w[rlo:rhi],
+                tol,
+                tol_ppm,
+            )
+        qnlo, qnhi = np_off[q], np_off[q + 1]
+        rnlo, rnhi = np_off[r], np_off[r + 1]
+        if qnhi > qnlo and rnhi > rnlo:
+            am = np_mz[qnlo:qnhi]
+            bm = np_mz[rnlo:rnhi]
+            s_noprec[t] = _similarity_weighted(
+                am,
+                np_ent_w[qnlo:qnhi],
+                bm,
+                np_ent_w[rnlo:rnhi],
+                tol,
+                tol_ppm,
+            )
+            n_frag_direct[t] = _count_direct_matches(am, bm, tol, tol_ppm)
+            mc, nf_nl, lc, me, mu = _modcos_nl_v3_precomputed(
+                am,
+                np_mc_w[qnlo:qnhi],
+                np_mc_s[q],
+                np_log_w[qnlo:qnhi],
+                np_log_s[q],
+                np_sqrt_i[qnlo:qnhi],
+                np_sqrt_s[q],
+                np_rel_i[qnlo:qnhi],
+                pmz[q],
+                bm,
+                np_mc_w[rnlo:rnhi],
+                np_mc_s[r],
+                np_log_w[rnlo:rnhi],
+                np_log_s[r],
+                np_sqrt_i[rnlo:rnhi],
+                np_sqrt_s[r],
+                np_rel_i[rnlo:rnhi],
+                pmz[r],
+                tol,
+                tol_ppm,
+            )
+            s_modcos[t] = mc
+            n_frag_nl[t] = nf_nl
+            s_logcos[t] = lc
+            min_expl[t] = me
+            max_unm[t] = mu
+    return s_all, s_noprec, n_frag_direct, s_modcos, n_frag_nl, s_logcos, min_expl, max_unm

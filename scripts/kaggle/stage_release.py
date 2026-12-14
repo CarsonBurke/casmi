@@ -421,6 +421,8 @@ def stage_release(
     bag_ckpts: Sequence[Path] | None = None,
     iso_ckpts: Sequence[Path] | None = None,
     isophys_analog_idx: Path | None = None,
+    analog_neural_bank: Path | None = None,
+    open_ext_ms2: Path | None = None,
     c3_writer_ckpt: Path | None = None,
     catalogue_dir: Path | None = None,
     c3_vocab_dir: Path | None = None,
@@ -497,6 +499,29 @@ def stage_release(
         norm_keys.add(rel)
         staged_artifacts[rel] = iso_an_p
         has_iso_analog = True
+
+    if analog_neural_bank is not None:
+        bank_p = Path(analog_neural_bank)
+        if not bank_p.is_dir():
+            raise FileNotFoundError(f"analog_neural_bank dir not found: {bank_p}")
+        for req_f in ("embeddings.npy", "proj_u.npy", "proj_b.npy", "meta.parquet", "manifest.json"):
+            if not (bank_p / req_f).is_file():
+                raise FileNotFoundError(f"analog_neural_bank missing {req_f}: {bank_p}")
+        rel = "analog_neural_bank"
+        if rel in norm_keys or any(k.startswith(f"{rel}/") for k in norm_keys):
+            raise ValueError(f"duplicate artifact key {rel!r}: provided via both analog_neural_bank and artifacts")
+        norm_keys.add(rel)
+        staged_artifacts[rel] = bank_p
+
+    if open_ext_ms2 is not None:
+        oe_p = Path(open_ext_ms2)
+        if not oe_p.is_file():
+            raise FileNotFoundError(f"open_ext_ms2 parquet not found: {oe_p}")
+        rel = "open_ext_netnew_ms2_hr.parquet"
+        if rel in norm_keys:
+            raise ValueError(f"duplicate artifact key {rel!r}: provided via both open_ext_ms2 and artifacts")
+        norm_keys.add(rel)
+        staged_artifacts[rel] = oe_p
 
     writer_rel = ""
     if c3_writer_ckpt is not None:
@@ -652,6 +677,8 @@ def main() -> int:
     ap.add_argument("--bag-ckpts", action="extend", nargs="+", type=Path, default=[])
     ap.add_argument("--iso-ckpts", action="extend", nargs="+", type=Path, default=[])
     ap.add_argument("--isophys-analog-idx", type=Path, default=None)
+    ap.add_argument("--analog-neural-bank", type=Path, default=None)
+    ap.add_argument("--open-ext-ms2", type=Path, default=None)
     ap.add_argument("--c3-writer-ckpt", type=Path, default=None)
     ap.add_argument("--catalogue-dir", type=Path, default=None)
     ap.add_argument("--c3-vocab-dir", type=Path, default=None)
@@ -735,6 +762,8 @@ def main() -> int:
         bag_ckpts=a.bag_ckpts or None,
         iso_ckpts=a.iso_ckpts or None,
         isophys_analog_idx=a.isophys_analog_idx,
+        analog_neural_bank=a.analog_neural_bank,
+        open_ext_ms2=a.open_ext_ms2,
         c3_writer_ckpt=a.c3_writer_ckpt,
         catalogue_dir=a.catalogue_dir,
         c3_vocab_dir=a.c3_vocab_dir,

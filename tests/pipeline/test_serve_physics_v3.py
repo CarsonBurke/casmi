@@ -440,9 +440,9 @@ def test_resolve_electron_shift_mask_mixed_instruments_and_end_to_end_threading(
 
 
 def test_high_mass_c1_search_window_and_ppm_jitter_augmentation(tmp_path: Path) -> None:
-    assert c1_gate.search_window_da(300.0) == pytest.approx(0.01)
-    assert c1_gate.search_window_da(666.0) == pytest.approx(0.01)
-    assert c1_gate.search_window_da(1000.0) == pytest.approx(0.015)
+    assert c1_gate.search_window_da(300.0) == pytest.approx(c1_gate.WINDOW_DA)
+    assert c1_gate.search_window_da(600.0) == pytest.approx(c1_gate.WINDOW_DA)
+    assert c1_gate.search_window_da(1000.0) == pytest.approx(c1_gate.WINDOW_PPM * 1e-6 * 1000.0)
 
     m_hi = c1_gate.formula_mass("C60H100O12")
     assert m_hi > 1000.0
@@ -464,38 +464,38 @@ def test_high_mass_c1_search_window_and_ppm_jitter_augmentation(tmp_path: Path) 
     ).write_parquet(train_p)
     lib = c1_gate.LibraryIndex(train_p)
 
-    drift_13ppm = 13e-6 * m_hi
-    assert drift_13ppm > c1_gate.WINDOW_DA
-    drift_18ppm = 18e-6 * m_hi
+    drift_in = 20e-6 * m_hi
+    assert drift_in > c1_gate.WINDOW_DA
+    drift_out = 28e-6 * m_hi
     q_df = pl.DataFrame(
         [
             {
-                "molecule_id": "HI_13PPM",
-                "precursor_mz": m_hi + PROTON + drift_13ppm,
+                "molecule_id": "HI_IN",
+                "precursor_mz": m_hi + PROTON + drift_in,
                 "adduct": "[M+H]+",
                 "ionization_mode": "positive",
                 "ms2_mzs": [200.1, 400.2, 600.3, 800.4],
                 "ms2_normalized_intensities": [0.3, 0.5, 0.8, 1.0],
             },
             {
-                "molecule_id": "HI_18PPM",
-                "precursor_mz": m_hi + PROTON + drift_18ppm,
+                "molecule_id": "HI_OUT",
+                "precursor_mz": m_hi + PROTON + drift_out,
                 "adduct": "[M+H]+",
                 "ionization_mode": "positive",
                 "ms2_mzs": [200.1, 400.2, 600.3, 800.4],
                 "ms2_normalized_intensities": [0.3, 0.5, 0.8, 1.0],
             },
             {
-                "molecule_id": "LO_9MDA",
-                "precursor_mz": m_lo + PROTON + 0.009,
+                "molecule_id": "LO_IN",
+                "precursor_mz": m_lo + PROTON + 0.012,
                 "adduct": "[M+H]+",
                 "ionization_mode": "positive",
                 "ms2_mzs": [85.1, 145.1, 215.2],
                 "ms2_normalized_intensities": [0.4, 0.7, 1.0],
             },
             {
-                "molecule_id": "LO_12MDA",
-                "precursor_mz": m_lo + PROTON + 0.012,
+                "molecule_id": "LO_OUT",
+                "precursor_mz": m_lo + PROTON + 0.018,
                 "adduct": "[M+H]+",
                 "ionization_mode": "positive",
                 "ms2_mzs": [85.1, 145.1, 215.2],
@@ -504,11 +504,11 @@ def test_high_mass_c1_search_window_and_ppm_jitter_augmentation(tmp_path: Path) 
         ]
     )
     hits = c1_gate.search_library(q_df, lib, hidden_electron_shift=False, rank_mode="v2")
-    assert "HI_13PPM" in hits and hits["HI_13PPM"][0]["ik14"] == "HIMASSKEY00001"
-    assert hits["HI_13PPM"][0]["pmz_err_ppm"] == pytest.approx(13.0, abs=0.5)
-    assert "HI_18PPM" not in hits
-    assert "LO_9MDA" in hits and hits["LO_9MDA"][0]["ik14"] == "LOMASSKEY00001"
-    assert "LO_12MDA" not in hits
+    assert "HI_IN" in hits and hits["HI_IN"][0]["ik14"] == "HIMASSKEY00001"
+    assert hits["HI_IN"][0]["pmz_err_ppm"] == pytest.approx(20.0, abs=0.5)
+    assert "HI_OUT" not in hits
+    assert "LO_IN" in hits and hits["LO_IN"][0]["ik14"] == "LOMASSKEY00001"
+    assert "LO_OUT" not in hits
 
     mod = _load_fit_c1_gate_module()
     rng = np.random.default_rng(17)

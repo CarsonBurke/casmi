@@ -38,17 +38,24 @@ MONO = {
 }
 TOKEN_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
 DIMER_RE = re.compile(r"^\[[2-9]M")
-WINDOW_DA = 0.01
-WINDOW_PPM = 15.0
+WINDOW_DA = 0.015
+WINDOW_PPM = 25.0
 TOL_V2 = entropy.TOL_V2
 TOL_PPM_V2 = 15.0
 C1_GATE_SCHEMA_V1 = "c1_gate_v1"
 C1_GATE_SCHEMA_V3 = "c1_gate_v3"
 C1_GATE_SCHEMA_V4 = "c1_gate_v4"
+C1_GATE_SCHEMA_V5 = "c1_gate_v5"
 NEURAL_FEATURE_NAMES = (
     "bitp_cos",
     "bitq_pearson",
     "bitp_cos_hinge85",
+)
+SPECTRAL_V5_FEATURE_NAMES = (
+    "s_logcos",
+    "s_logcos_mean",
+    "min_expl_int",
+    "max_unm_int",
 )
 FEATURE_NAMES = (
     "s1",
@@ -76,6 +83,7 @@ FEATURE_NAMES_V3 = (
     "best_sim_hinge90",
 )
 FEATURE_NAMES_V4 = FEATURE_NAMES_V3 + NEURAL_FEATURE_NAMES
+FEATURE_NAMES_V5 = FEATURE_NAMES_V4 + SPECTRAL_V5_FEATURE_NAMES
 
 
 def formula_mass(formula: str | None) -> float:
@@ -673,11 +681,13 @@ class LibraryIndex:
             sel_cols = [smi_col, key_col, "precursor_mz"]
             opt_cols = [
                 "inchikey14",
+                "ik14",
                 "raw_ik14",
                 "train_ik14s",
                 "molecular_formula",
                 "formula",
                 "mass",
+                "exact_mass",
                 "ionization_mode",
                 "mode",
                 "adduct",
@@ -713,8 +723,9 @@ class LibraryIndex:
             ex_pol = np.array([polarity_code(m, a) for m, a in zip(ex_modes, ex_adds, strict=True)], dtype=np.int8)
             ex_prec = ex_df["precursor_mz"].cast(pl.Float64).to_numpy()
             ex_smis_all = [sys.intern(s) for s in ex_df[smi_col].cast(pl.String).to_list()]
-            if "mass" in ex_df.columns:
-                ex_mass = ex_df["mass"].cast(pl.Float64).fill_null(np.nan).to_numpy().copy()
+            mass_c = "mass" if "mass" in ex_df.columns else ("exact_mass" if "exact_mass" in ex_df.columns else None)
+            if mass_c is not None:
+                ex_mass = ex_df[mass_c].cast(pl.Float64).fill_null(np.nan).to_numpy().copy()
             else:
                 ex_mass = np.full(ex_df.height, np.nan, dtype=np.float64)
             bad_m = (~np.isfinite(ex_mass)) | (ex_mass <= 0.0)
@@ -758,7 +769,8 @@ class LibraryIndex:
             ex_is_canon = key_col in ("metric_key", "key")
             ex_keys = [sys.intern(s) for s in ex_df[key_col].cast(pl.String).to_list()]
             ex_dimer = np.array([is_dimer_adduct(a) for a in ex_adds], dtype=np.bool_)
-            ex_ik = ex_df["inchikey14"].cast(pl.String).fill_null("").to_list() if "inchikey14" in ex_df.columns else [""] * ex_df.height
+            ik_c = "inchikey14" if "inchikey14" in ex_df.columns else ("ik14" if "ik14" in ex_df.columns else None)
+            ex_ik = ex_df[ik_c].cast(pl.String).fill_null("").to_list() if ik_c is not None else [""] * ex_df.height
             ex_raw_ik = ex_df["raw_ik14"].cast(pl.String).fill_null("").to_list() if "raw_ik14" in ex_df.columns else [""] * ex_df.height
             ex_train_iks = ex_df["train_ik14s"].to_list() if "train_ik14s" in ex_df.columns else [None] * ex_df.height
             for j in range(ex_df.height):
@@ -1108,6 +1120,10 @@ def _score_bag_hits(
     q_neutral: np.ndarray,
     lib: LibraryIndex,
     own_map: dict[str, str] | None,
+    *,
+    s_logcos: np.ndarray | None = None,
+    min_expl_int: np.ndarray | None = None,
+    max_unm_int: np.ndarray | None = None,
 ) -> dict[str, dict[str, dict]]:
     per_mol_cand: dict[str, dict[str, dict]] = {}
     q_add_norm_cache: dict[int, str] = {}
@@ -1132,7 +1148,11 @@ def _score_bag_hits(
         ra = _r_add(ri)
         return 1.0 if (qa == ra and qa) else 0.0
 
-    for qi, ri, sa, sn, nfd, mc, nfnl in zip(
+    lc_list = s_logcos.tolist() if s_logcos is not None else s_modcos.tolist()
+    me_list = min_expl_int.tolist() if min_expl_int is not None else s_noprec.tolist()
+    mu_list = max_unm_int.tolist() if max_unm_int is not None else [1.0 - float(v) for v in s_noprec.tolist()]
+
+    for qi, ri, sa, sn, nfd, mc, nfnl, lc, me, mu in zip(
         q_row_idx,
         r_row_idx,
         s_all.tolist(),
@@ -1140,6 +1160,9 @@ def _score_bag_hits(
         n_frag_direct.tolist(),
         s_modcos.tolist(),
         n_frag_nl.tolist(),
+        lc_list,
+        me_list,
+        mu_list,
         strict=True,
     ):
         ik = lib.ik14[ri]
@@ -1151,15 +1174,15 @@ def _score_bag_hits(
         st = bucket.get(k)
         nf = nfd if nfd >= nfnl else nfnl
         best_f = sn if sn >= mc else mc
-        pair_sim = best_f if best_f >= sa else sa
-        base_rep = 0.55 * sn + 0.45 * mc
-        nl_rep = 0.90 * mc
-        rep_key = (1 if best_f > 0.0 else 0, base_rep if base_rep >= nl_rep else nl_rep, best_f, sa)
-        frag_key = (best_f, nf, sn, mc, sa)
+        ref_rank_key = (float(best_f), float(lc), int(nf), float(sa))
+        base_rep = 0.50 * sn + 0.35 * mc + 0.15 * lc
+        nl_rep = 0.80 * mc + 0.15 * lc
+        rep_key = (1 if best_f > 0.0 else 0, base_rep if base_rep >= nl_rep else nl_rep, best_f, lc, sa)
+        frag_key = (best_f, nf, sn, mc, lc, sa)
         if st is None:
             bucket[k] = {
-                "per_scan": {qi: [sa, sn, mc]},
-                "ref_rows": {int(ri): float(pair_sim)},
+                "per_scan": {qi: [sa, sn, mc, lc, me, mu]},
+                "ref_rows": {int(ri): ref_rank_key},
                 "rep_key": rep_key,
                 "rep_qi": qi,
                 "rep_ri": ri,
@@ -1170,7 +1193,7 @@ def _score_bag_hits(
             ps = st["per_scan"]
             sc_v = ps.get(qi)
             if sc_v is None:
-                ps[qi] = [sa, sn, mc]
+                ps[qi] = [sa, sn, mc, lc, me, mu]
             else:
                 if sa > sc_v[0]:
                     sc_v[0] = sa
@@ -1178,10 +1201,16 @@ def _score_bag_hits(
                     sc_v[1] = sn
                 if mc > sc_v[2]:
                     sc_v[2] = mc
+                if lc > sc_v[3]:
+                    sc_v[3] = lc
+                if me > sc_v[4]:
+                    sc_v[4] = me
+                if mu < sc_v[5]:
+                    sc_v[5] = mu
             rr_map = st["ref_rows"]
             prev_rr = rr_map.get(int(ri))
-            if prev_rr is None or pair_sim > prev_rr:
-                rr_map[int(ri)] = float(pair_sim)
+            if prev_rr is None or ref_rank_key > prev_rr:
+                rr_map[int(ri)] = ref_rank_key
             if rep_key > st["rep_key"]:
                 st["rep_key"] = rep_key
                 st["rep_qi"] = qi
@@ -1214,18 +1243,29 @@ def _score_bag_hits(
             sn_mean = sum(v[1] for v in agg_vals) / n_agg
             mc_max = max(v[2] for v in all_vals)
             mc_mean = sum(v[2] for v in agg_vals) / n_agg
+            lc_max = max(v[3] for v in all_vals)
+            lc_mean = sum(v[3] for v in agg_vals) / n_agg
+            me_max = max(v[4] for v in all_vals)
+            mu_min = min(v[5] for v in all_vals)
             frac50 = sum(1 for v in agg_vals if max(v[1], v[2]) >= 0.50) / n_agg
             qn_vals = [float(q_neutral[qi_s]) for qi_s in ps if np.isfinite(q_neutral[qi_s])]
             qn = float(np.median(qn_vals)) if qn_vals else float(q_neutral[qi])
             rm = float(lib.mass[ri])
             ppm_err = float(abs(qn - rm) / max(qn, 1.0) * 1e6) if (np.isfinite(qn) and np.isfinite(rm)) else 50.0
+            ppm_exc = (min(max(ppm_err - 5.0, 0.0), 45.0) / 10.0) ** 1.5
             same_add = _same_add(qi, ri)
-            base_rk = 0.45 * sn_max + 0.25 * sn_mean + 0.30 * mc_max
+            base_rk = 0.50 * sn_max + 0.25 * sn_mean + 0.25 * mc_max
             nl_rk = 0.70 * mc_max + 0.30 * mc_mean
             blend_rk = 0.40 * base_rk + 0.60 * nl_rk
             core_rk = blend_rk if same_add >= 0.5 else max(blend_rk, 0.90 * nl_rk)
-            rank_score = float(core_rk + 0.03 * same_add)
-            sorted_refs = [int(r) for r, _ in sorted(st["ref_rows"].items(), key=lambda kv: (-kv[1], kv[0]))[:16]]
+            rank_score = float(core_rk + 0.03 * same_add - 0.03 * min(ppm_exc, 15.0))
+            sorted_refs = [
+                int(r)
+                for r, _ in sorted(
+                    st["ref_rows"].items(),
+                    key=lambda kv: (-kv[1][0], -kv[1][1], -kv[1][2], -kv[1][3], kv[0]),
+                )[:16]
+            ]
             if int(ri) not in sorted_refs:
                 sorted_refs = [int(ri)] + sorted_refs[:15]
             mol_out[k] = {
@@ -1238,6 +1278,10 @@ def _score_bag_hits(
                 "s_noprec_mean": float(sn_mean),
                 "modcos_nl": float(mc_max),
                 "modcos_nl_mean": float(mc_mean),
+                "s_logcos": float(lc_max),
+                "s_logcos_mean": float(lc_mean),
+                "min_expl_int": float(me_max),
+                "max_unm_int": float(mu_min),
                 "frac_scans_ge50": float(frac50),
                 "n_frag": int(st["n_frag"]),
                 "same_adduct": float(same_add),
@@ -1666,7 +1710,7 @@ def search_library(
             out_v1[mid] = hits_out_v1
         return out_v1
 
-    s_all, s_noprec, n_frag_d, s_modcos, n_frag_nl = entropy.score_pairs_v2(
+    s_all, s_noprec, n_frag_d, s_modcos, n_frag_nl, s_logcos, min_expl_int, max_unm_int = entropy.score_pairs_v3(
         qs_a,
         rs_a,
         mz_a,
@@ -1690,6 +1734,9 @@ def search_library(
         q_neutral,
         lib,
         own_map,
+        s_logcos=s_logcos,
+        min_expl_int=min_expl_int,
+        max_unm_int=max_unm_int,
     )
     if not agg_by_mol:
         return {}
@@ -1750,6 +1797,10 @@ def search_library(
                 "s_noprec_margin": sn_margin,
                 "modcos_nl": float(rec["modcos_nl"]),
                 "modcos_nl_mean": float(rec["modcos_nl_mean"]),
+                "s_logcos": float(rec["s_logcos"]),
+                "s_logcos_mean": float(rec["s_logcos_mean"]),
+                "min_expl_int": float(rec["min_expl_int"]),
+                "max_unm_int": float(rec["max_unm_int"]),
                 "frac_scans_ge50": float(rec["frac_scans_ge50"]),
                 "n_matched_frag": int(rec["n_frag"]),
                 "n_frag": int(rec["n_frag"]),
@@ -2129,8 +2180,12 @@ def _collect_c1_neural_ref_plan(
         if eligible_mids is not None and mid not in eligible_mids:
             continue
         for idx_h, h in enumerate(hits[:max_hits]):
-            classical_sim = max(float(h.get("s_noprec", 0.0)), float(h.get("modcos_nl", 0.0)))
-            if classical_sim < min_classical_sim:
+            classical_sim = max(
+                float(h.get("s1", 0.0)),
+                float(h.get("s_noprec", 0.0)),
+                float(h.get("modcos_nl", 0.0)),
+            )
+            if min_classical_sim > 0.0 and classical_sim < min_classical_sim:
                 continue
             raw_refs = h.get("ref_rows")
             if not raw_refs:
@@ -2176,14 +2231,14 @@ def _apply_c1_neural_results(
         h = c1_hits_by_q[mid][idx_h]
         h["bitp_cos"] = bp
         h["bitq_pearson"] = bq
-        if bp > 0.0:
+        if np.isfinite(bp):
             updated_mids.add(mid)
     if rerank_w > 0.0 and updated_mids:
         for mid in updated_mids:
             hits = c1_hits_by_q[mid]
             for h in hits:
                 bp = float(h.get("bitp_cos", 0.0))
-                if np.isfinite(bp) and bp > 0.0:
+                if np.isfinite(bp) and bp != 0.0:
                     base_rk = float(h.get("rank_score", h.get("s1", 0.0)))
                     h["rank_score"] = float(base_rk + rerank_w * bp)
             hits.sort(
@@ -2245,8 +2300,8 @@ def compute_c1_neural_similarities(
     c1_hits_by_q: dict[str, list[dict]],
     device: object,
     *,
-    max_hits: int = 8,
-    min_classical_sim: float = 0.40,
+    max_hits: int = 12,
+    min_classical_sim: float = 0.0,
     batch_size: int = 256,
     ref_chunk_size: int = 1024,
     adduct_names: Sequence[str] | None = None,
@@ -2442,8 +2497,8 @@ def score_c1_neural_from_query_spectra(
     c1_hits_by_q: dict[str, list[dict]],
     device: object,
     *,
-    max_hits: int = 8,
-    min_classical_sim: float = 0.40,
+    max_hits: int = 12,
+    min_classical_sim: float = 0.0,
     batch_size: int = 256,
     ref_chunk_size: int = 1024,
     adduct_names: Sequence[str] | None = None,
@@ -2625,6 +2680,18 @@ def _feature_map(hit: dict, *, is_v3: bool | None = None) -> dict[str, float]:
     raw_bitq = hit.get("bitq_pearson", 0.0)
     bitq_f = float(raw_bitq) if raw_bitq is not None else 0.0
     bitq = float(np.clip(bitq_f, -1.0, 1.0)) if np.isfinite(bitq_f) else 0.0
+    raw_lc = hit.get("s_logcos", mc)
+    lc_f = float(raw_lc) if raw_lc is not None else mc
+    lc = float(np.clip(lc_f, 0.0, 1.0)) if np.isfinite(lc_f) else mc
+    raw_lcm = hit.get("s_logcos_mean", lc)
+    lcm_f = float(raw_lcm) if raw_lcm is not None else lc
+    lcm = float(np.clip(lcm_f, 0.0, 1.0)) if np.isfinite(lcm_f) else lc
+    raw_me = hit.get("min_expl_int", sn)
+    me_f = float(raw_me) if raw_me is not None else sn
+    me = float(np.clip(me_f, 0.0, 1.0)) if np.isfinite(me_f) else sn
+    raw_mu = hit.get("max_unm_int", 1.0 - sn)
+    mu_f = float(raw_mu) if raw_mu is not None else (1.0 - sn)
+    mu = float(np.clip(mu_f, 0.0, 1.0)) if np.isfinite(mu_f) else (1.0 - sn)
     return {
         "s1": s1,
         "s1_mean": s1_mean,
@@ -2637,6 +2704,10 @@ def _feature_map(hit: dict, *, is_v3: bool | None = None) -> dict[str, float]:
         "modcos_nl": mc,
         "modcos_nl_mean": mc_mean,
         "modcos_nl_logodds": float(np.log((mc + 0.02) / (1.02 - mc))),
+        "s_logcos": lc,
+        "s_logcos_mean": lcm,
+        "min_expl_int": me,
+        "max_unm_int": mu,
         "frac_scans_ge50": frac50,
         "log1p_n_frag": log_nf,
         "same_adduct": float(hit["same_adduct"]),
@@ -2692,18 +2763,32 @@ class C1Gate:
     mlp_b1: tuple[float, ...] = ()
     mlp_w2: tuple[float, ...] = ()
     neural_rerank_w: float = 0.0
+    iso_w_pos: float = 0.0
+    iso_w_neg: float = 0.0
+    iso_w_hit_gap: float = 0.0
+    neural_min_bitp: float = 0.85
 
     @property
     def is_v3(self) -> bool:
-        return self.schema_version in (C1_GATE_SCHEMA_V3, C1_GATE_SCHEMA_V4) or self.rank_aware
+        return self.schema_version in (C1_GATE_SCHEMA_V3, C1_GATE_SCHEMA_V4, C1_GATE_SCHEMA_V5) or self.rank_aware
 
     @property
     def is_v4(self) -> bool:
-        return self.schema_version == C1_GATE_SCHEMA_V4 or self.needs_neural_c1
+        return self.schema_version in (C1_GATE_SCHEMA_V4, C1_GATE_SCHEMA_V5) or self.needs_neural_c1
+
+    @property
+    def is_v5(self) -> bool:
+        return self.schema_version == C1_GATE_SCHEMA_V5 or any(
+            name in SPECTRAL_V5_FEATURE_NAMES for name in self.feature_names
+        )
 
     @property
     def needs_neural_c1(self) -> bool:
         return any(name in NEURAL_FEATURE_NAMES for name in self.feature_names)
+
+    @property
+    def uses_iso_struct(self) -> bool:
+        return self.iso_w_pos != 0.0 or self.iso_w_neg != 0.0 or self.iso_w_hit_gap != 0.0
 
     def feature_vector(self, hit: dict) -> np.ndarray:
         return hit_features(hit, self.feature_names, is_v3=self.is_v3)
@@ -2736,6 +2821,16 @@ class C1Gate:
         elif float(hit["s1"]) < self.min_s1:
             return 0.0
         logit = self.cal_scale * self.raw_logit(hit) + self.cal_bias
+        if self.uses_iso_struct and float(hit.get("has_iso_struct", 0.0) or 0.0) >= 0.5:
+            im = float(hit.get("iso_margin", 0.0) or 0.0)
+            if np.isfinite(im):
+                if im >= 0.0 and self.iso_w_pos != 0.0:
+                    logit += self.iso_w_pos * min(im, 3.0)
+                elif im < 0.0 and self.iso_w_neg != 0.0:
+                    logit += self.iso_w_neg * max(im, -3.0)
+            ihg = float(hit.get("iso_hit_gap", 0.0) or 0.0)
+            if np.isfinite(ihg) and ihg < 0.0 and self.iso_w_hit_gap != 0.0:
+                logit += self.iso_w_hit_gap * max(ihg, -4.0)
         if self.prior_odds_scale != 1.0:
             logit += float(np.log(max(self.prior_odds_scale, 1e-6)))
         p = float(1.0 / (1.0 + np.exp(-np.clip(logit, -30.0, 30.0))))
@@ -2756,7 +2851,16 @@ class C1Gate:
             "max_lib_prob": float(self.max_lib_prob),
             "absent_floor": float(self.absent_floor),
         }
-        if self.is_v3 or self.is_v4 or self.cal_scale != 1.0 or self.cal_bias != 0.0 or self.mlp_w1 or self.neural_rerank_w != 0.0:
+        if (
+            self.is_v3
+            or self.is_v4
+            or self.is_v5
+            or self.cal_scale != 1.0
+            or self.cal_bias != 0.0
+            or self.mlp_w1
+            or self.neural_rerank_w != 0.0
+            or self.uses_iso_struct
+        ):
             d["schema_version"] = self.schema_version
             d["rank_aware"] = bool(self.rank_aware)
             d["cal_scale"] = float(self.cal_scale)
@@ -2767,6 +2871,11 @@ class C1Gate:
                 d["mlp_w2"] = list(self.mlp_w2)
             if self.is_v4 or self.neural_rerank_w != 0.0:
                 d["neural_rerank_w"] = float(self.neural_rerank_w)
+            if self.is_v5 or self.uses_iso_struct:
+                d["iso_w_pos"] = float(self.iso_w_pos)
+                d["iso_w_neg"] = float(self.iso_w_neg)
+                d["iso_w_hit_gap"] = float(self.iso_w_hit_gap)
+                d["neural_min_bitp"] = float(self.neural_min_bitp)
         return d
 
     @classmethod
@@ -2775,7 +2884,7 @@ class C1Gate:
         mlp_b1 = tuple(float(v) for v in d.get("mlp_b1", ()))
         mlp_w2 = tuple(float(v) for v in d.get("mlp_w2", ()))
         schema_version = str(d.get("schema_version", C1_GATE_SCHEMA_V1))
-        rank_aware = bool(d.get("rank_aware", schema_version in (C1_GATE_SCHEMA_V3, C1_GATE_SCHEMA_V4)))
+        rank_aware = bool(d.get("rank_aware", schema_version in (C1_GATE_SCHEMA_V3, C1_GATE_SCHEMA_V4, C1_GATE_SCHEMA_V5)))
         return cls(
             feature_names=tuple(d["feature_names"]),
             mean=tuple(float(v) for v in d["mean"]),
@@ -2797,6 +2906,10 @@ class C1Gate:
             mlp_b1=mlp_b1,
             mlp_w2=mlp_w2,
             neural_rerank_w=float(d.get("neural_rerank_w", 0.0)),
+            iso_w_pos=float(d.get("iso_w_pos", 0.0)),
+            iso_w_neg=float(d.get("iso_w_neg", 0.0)),
+            iso_w_hit_gap=float(d.get("iso_w_hit_gap", 0.0)),
+            neural_min_bitp=float(d.get("neural_min_bitp", 0.85)),
         )
 
     def save(self, path: Path) -> None:
@@ -3045,6 +3158,57 @@ def fit_c1_gate(
     return gate
 
 
+def attach_iso_struct_features(
+    hits: Sequence[dict] | None,
+    cat_keys: Sequence[str],
+    cat_iso: np.ndarray | Sequence[float],
+    cat_iso_valid: np.ndarray | Sequence[bool] | None = None,
+) -> list[dict]:
+    if not hits:
+        return []
+    iso_arr = np.asarray(cat_iso, dtype=np.float64)
+    val_arr = (
+        np.asarray(cat_iso_valid, dtype=np.bool_)
+        if cat_iso_valid is not None and len(cat_iso_valid) == len(iso_arr)
+        else np.isfinite(iso_arr)
+    )
+    iso_by_k: dict[str, float] = {}
+    for k, iv, ok in zip(cat_keys, iso_arr.tolist(), val_arr.tolist(), strict=True):
+        if k and ok and np.isfinite(iv):
+            prev = iso_by_k.get(k)
+            if prev is None or iv > prev:
+                iso_by_k[k] = float(iv)
+    if not iso_by_k:
+        return [dict(h) for h in hits]
+    vals_sorted = np.sort(np.fromiter(iso_by_k.values(), dtype=np.float64))[::-1]
+    top_vs = vals_sorted[: min(32, len(vals_sorted))]
+    iso_scale = max(float(np.std(top_vs)) if len(top_vs) >= 4 else 1.0, 1.0)
+    best_iso = float(vals_sorted[0])
+    has_other_iso = len(vals_sorted) > 1
+    second_iso = float(vals_sorted[1]) if has_other_iso else best_iso
+    hit_isos = [iso_by_k[str(h["key"])] for h in hits if str(h.get("key") or "") in iso_by_k]
+    best_hit_iso = max(hit_isos) if len(hit_isos) >= 2 else None
+    out: list[dict] = []
+    for h in hits:
+        rec = dict(h)
+        k = str(h.get("key") or "")
+        iv = iso_by_k.get(k)
+        if iv is not None:
+            if has_other_iso:
+                other_iso = second_iso if abs(iv - best_iso) < 1e-12 else best_iso
+                rec["iso_margin"] = float((iv - other_iso) / iso_scale)
+            else:
+                rec["iso_margin"] = 0.0
+            rec["iso_hit_gap"] = float((iv - best_hit_iso) / iso_scale) if best_hit_iso is not None else 0.0
+            rec["has_iso_struct"] = 1.0
+        else:
+            rec["iso_margin"] = 0.0
+            rec["iso_hit_gap"] = 0.0
+            rec["has_iso_struct"] = 0.0
+        out.append(rec)
+    return out
+
+
 def fuse_bayes(
     cat_keys: list[str],
     cat_scores: np.ndarray,
@@ -3058,17 +3222,87 @@ def fuse_bayes(
     eps_cat: float = 1.0,
     scored_in_slate: bool = False,
     c1_only_keys: set[str] | frozenset[str] | None = None,
+    log_odds_weight: float = 1.5,
+    log_odds_bias: float = 0.0,
+    log_odds_gap_scale: float = 1.5,
+    log_odds_cap: float = 12.0,
 ) -> list[tuple[str, str | None, float]]:
     eff_top_lib = (8 if gate.is_v3 else 3) if top_lib_hits is None else int(top_lib_hits)
     c1_only_set = c1_only_keys if c1_only_keys else None
     best_cat: dict[str, tuple[float, str | None]] = {}
     for i, (k, sc) in enumerate(zip(cat_keys, np.asarray(cat_scores, dtype=np.float64).tolist(), strict=True)):
-        if not k:
+        if not k or not np.isfinite(sc):
             continue
         smi = cat_smiles[i] if cat_smiles is not None else None
         prev = best_cat.get(k)
         if prev is None or sc > prev[0]:
             best_cat[k] = (sc, smi)
+
+    if mode == "bayes_log_odds":
+        log_s: dict[str, float] = {}
+        smi_map: dict[str, str | None] = {}
+        sc_max = max(v[0] for v in best_cat.values()) if best_cat else 0.0
+        gs = float(log_odds_gap_scale)
+        nt = float(gate.neural_temp)
+        for k, (sc, smi) in best_cat.items():
+            log_s[k] = -max(0.0, (sc_max - sc) * nt)
+            smi_map[k] = smi
+        present_boost: dict[str, float] = {}
+        abs_raw: dict[str, tuple[float, str | None]] = {}
+        if lib_hits and eff_top_lib > 0:
+            w_lo = float(log_odds_weight)
+            b_lo = float(log_odds_bias)
+            cap_lo = float(log_odds_cap)
+            for idx_h, h in enumerate(lib_hits[:eff_top_lib]):
+                p = gate.predict_prob(h)
+                if p <= 0.0:
+                    continue
+                if not gate.is_v3 and idx_h > 0:
+                    p *= 0.5
+                k = str(h["key"])
+                smi_h = h.get("smiles") or None
+                is_cat_absent = (k not in best_cat) or (c1_only_set is not None and k in c1_only_set)
+                if is_cat_absent:
+                    if p >= gate.absent_floor:
+                        prev_a = abs_raw.get(k)
+                        if prev_a is None or p > prev_a[0]:
+                            abs_raw[k] = (p, smi_h or (prev_a[1] if prev_a else None))
+                else:
+                    if smi_h and not smi_map.get(k):
+                        smi_map[k] = smi_h
+                    p_cl = min(max(p, 1e-6), 1.0 - 1e-6)
+                    lo = math.log(p_cl / (1.0 - p_cl)) - b_lo
+                    if lo > 0.0 and w_lo > 0.0 and cap_lo > 0.0:
+                        boost = min(cap_lo, w_lo * lo)
+                        if boost > present_boost.get(k, 0.0):
+                            present_boost[k] = boost
+        for k, boost in present_boost.items():
+            gap = max(0.0, (sc_max - best_cat[k][0]) * nt)
+            eff_gap = gs * math.log1p(gap / gs) if gs > 0.0 else gap
+            log_s[k] = max(log_s[k], -eff_gap + boost)
+        combined_lo: dict[str, tuple[float, str | None]] = {}
+        p_abs_tot = min(gate.max_lib_prob, max(p for p, _ in abs_raw.values())) if abs_raw else 0.0
+        rem_lo = max(0.0, 1.0 - p_abs_tot)
+        if log_s:
+            ks_lo = list(log_s.keys())
+            vs_lo = np.array([log_s[k] for k in ks_lo], dtype=np.float64)
+            vs_lo = vs_lo - float(vs_lo.max())
+            ex_lo = np.exp(np.clip(vs_lo, -60.0, 0.0))
+            ex_lo = ex_lo / max(float(ex_lo.sum()), 1e-12)
+            for k, q in zip(ks_lo, ex_lo.tolist(), strict=True):
+                combined_lo[k] = (rem_lo * q, smi_map.get(k))
+        if abs_raw:
+            odds_a = {k: p / max(1.0 - min(p, 1.0 - 1e-6), 1e-6) for k, (p, _) in abs_raw.items()}
+            tot_a = sum(odds_a.values())
+            if tot_a > 0.0:
+                for k, (_, smi_a) in abs_raw.items():
+                    pa = p_abs_tot * (odds_a[k] / tot_a)
+                    if k in combined_lo:
+                        combined_lo[k] = (combined_lo[k][0] + pa, combined_lo[k][1] or smi_a)
+                    else:
+                        combined_lo[k] = (pa, smi_a)
+        ordered_lo = sorted(combined_lo.items(), key=lambda kv: -kv[1][0])[:max_rank]
+        return [(k, smi, float(sc)) for k, (sc, smi) in ordered_lo]
 
     q_probs: dict[str, float] = {}
     if best_cat:

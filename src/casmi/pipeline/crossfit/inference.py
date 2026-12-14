@@ -2698,6 +2698,7 @@ class InferenceAssets:
     c1_lib: c1_gate.LibraryIndex | None = None
     has_c1_extlib: bool = False
     analog_index: object | None = None
+    analog_neural_bank: object | None = None
     has_analog_extlib: bool = False
     analog_mk_aliases: dict[str, set[str]] | None = None
     c3_candidates: dict[str, list[dict]] | None = None
@@ -2889,6 +2890,8 @@ class InferenceAssets:
         c1_gate_model = None
         c1_lib = None
         has_c1_extlib = False
+        shared_ext_lib_dir: Path | None = None
+        shared_extra_ms2: list[Path] = []
         if cfg.use_c1_gate:
             gate_path = art_dir / "c1_gate.json"
             if not gate_path.is_file():
@@ -2926,6 +2929,7 @@ class InferenceAssets:
                         "C1 external library (library.json + spectra.parquet + structures.parquet)",
                     )
                 ext_lib_dir = ext_lib_marker.parent
+                shared_ext_lib_dir = ext_lib_dir
             extra_ms2_parquets: list[Path] = []
             if cfg.use_c1_extlib and cfg.use_c1_massbank2026:
                 mb26 = _find_optional_unique(
@@ -2949,6 +2953,21 @@ class InferenceAssets:
                             break
                 if mb26 is not None:
                     extra_ms2_parquets.append(mb26)
+            if cfg.use_c1_extlib:
+                open_ext_p = _find_optional_unique(
+                    [art_dir],
+                    lambda p: p.is_file() and p.name == "open_ext_netnew_ms2_hr.parquet",
+                    "open_ext_netnew_ms2_hr.parquet",
+                )
+                if open_ext_p is None and cfg.use_c1_open_ext:
+                    open_ext_p = _find_optional_unique(
+                        [static_root],
+                        lambda p: p.is_file() and p.name == "open_ext_netnew_ms2_hr.parquet",
+                        "open_ext_netnew_ms2_hr.parquet",
+                    )
+                if open_ext_p is not None and open_ext_p not in extra_ms2_parquets:
+                    extra_ms2_parquets.append(open_ext_p)
+            shared_extra_ms2 = list(extra_ms2_parquets)
             c1_lib = c1_gate.LibraryIndex(
                 train_path,
                 ext_lib_dir=ext_lib_dir,
@@ -2968,6 +2987,8 @@ class InferenceAssets:
             assert train_path is not None
             ext_gnps_dir: Path | None = None
             ext_mb_path: Path | None = None
+            ext_open_lib_dir: Path | None = None
+            ext_extra_ms2: list[Path] = []
             ext_canon_cache: Path | None = None
             if cfg.use_analog_extlib:
                 gnps_meta = _find_optional_unique(
@@ -2985,7 +3006,20 @@ class InferenceAssets:
                     _is_massbank_extlib_parquet,
                     "MassBank extlib (ext_massbank.parquet / spectra.parquet)",
                 )
-                if ext_gnps_dir is None and ext_mb_path is None:
+                ext_open_lib_dir = shared_ext_lib_dir
+                if ext_open_lib_dir is None:
+                    open_marker = _find_optional_unique(
+                        [art_dir, static_root],
+                        lambda p: p.is_file()
+                        and p.name == "library.json"
+                        and (p.parent / "spectra.parquet").is_file()
+                        and (p.parent / "structures.parquet").is_file(),
+                        "library_open_v2",
+                    )
+                    if open_marker is not None:
+                        ext_open_lib_dir = open_marker.parent
+                ext_extra_ms2 = list(shared_extra_ms2)
+                if ext_gnps_dir is None and ext_mb_path is None and ext_open_lib_dir is None:
                     raise FileNotFoundError(
                         f"cfg.use_analog_extlib=True but neither GNPS extlib (ext_meta.parquet + ext_mz.npy + ext_in.npy) "
                         f"nor MassBank extlib (ext_massbank.parquet / spectra.parquet) found under {[art_dir, static_root]}"
@@ -3000,6 +3034,8 @@ class InferenceAssets:
                 device=str(device),
                 ext_gnps_dir=ext_gnps_dir,
                 ext_mb_path=ext_mb_path,
+                ext_open_lib_dir=ext_open_lib_dir,
+                extra_ms2_parquets=ext_extra_ms2 or None,
                 ext_canon_cache=ext_canon_cache,
                 write_ext_canon_cache=False,
                 offload_coo=bool(cfg.analog_offload_coo or stage_gpu),
@@ -3029,6 +3065,23 @@ class InferenceAssets:
             if cfg.use_analog_extlib and getattr(analog_index, "n_ext_reps", 0) <= 0:
                 raise ValueError("cfg.use_analog_extlib=True but external libraries yielded 0 valid spectra")
             has_analog_extlib = bool(cfg.use_analog_extlib and getattr(analog_index, "n_ext_reps", 0) > 0)
+
+        analog_neural_bank = None
+        if cfg.use_analog and cfg.stage1_kind == "bag" and bag_models:
+            def _is_analog_bank_emb(p: Path) -> bool:
+                return (
+                    p.is_file()
+                    and p.name == "embeddings.npy"
+                    and p.parent.name.startswith("analog_neural_bank")
+                    and (p.parent / "proj_u.npy").is_file()
+                    and (p.parent / "proj_b.npy").is_file()
+                    and (p.parent / "meta.parquet").is_file()
+                )
+
+            bank_marker = _find_optional_unique([art_dir], _is_analog_bank_emb, "BagAnalogBank (analog_neural_bank/)")
+            if bank_marker is not None:
+                analog_neural = importlib.import_module("casmi.pipeline.crossfit.analog_neural")
+                analog_neural_bank = analog_neural.BagAnalogBank.load(bank_marker.parent, device="cpu")
 
         c3_mode = cfg.effective_c3_mode()
         c3_interleave = cfg.effective_c3_interleave()
@@ -3139,6 +3192,7 @@ class InferenceAssets:
             c1_lib=c1_lib,
             has_c1_extlib=has_c1_extlib,
             analog_index=analog_index,
+            analog_neural_bank=analog_neural_bank,
             has_analog_extlib=has_analog_extlib,
             c3_candidates=c3_candidates,
             c3_params=c3_params,
@@ -3244,6 +3298,25 @@ def _get_analog_mk_aliases(assets: InferenceAssets) -> dict[str, set[str]]:
         for raw_ik, ck in c1_canon.items():
             if ck != raw_ik and ck and raw_ik:
                 _add_pair(str(ck), str(raw_ik))
+
+    an_alts = getattr(an_idx, "alt_keys_by_key", None)
+    if isinstance(an_alts, dict) and an_alts:
+        for ck, a_set in an_alts.items():
+            if ck and a_set:
+                for ak in a_set:
+                    if ak and ak != ck:
+                        _add_pair(str(ck), str(ak))
+
+    nn_bank = getattr(assets, "analog_neural_bank", None)
+    nn_keys = getattr(nn_bank, "keys", None)
+    nn_aliases = getattr(nn_bank, "alias_keys", None)
+    if nn_keys is not None and nn_aliases is not None and len(nn_keys) == len(nn_aliases):
+        for ck, a_list in zip(nn_keys.tolist(), nn_aliases, strict=True):
+            if ck and a_list:
+                ck_s = str(ck)
+                for ak in a_list:
+                    if ak and str(ak) != ck_s:
+                        _add_pair(ck_s, str(ak))
 
     keys_already_canon = bool(getattr(an_idx, "use_own_map", True)) or has_own_map or has_c1_canon
     if not has_by_pol or not keys_already_canon:
@@ -4386,6 +4459,7 @@ def predict_dataframe(
         if len(v_idx):
             bag_amp = resolved_amp_dtype if device.type == "cuda" else torch.float32
             if c1_needs_neural and c1_hits_map and assets.c1_lib is not None:
+                c1_is_v5 = bool(assets.c1_gate_model is not None and getattr(assets.c1_gate_model, "is_v5", False))
                 try:
                     c1_gate.score_c1_neural_from_query_spectra(
                         bag_models,
@@ -4395,8 +4469,8 @@ def predict_dataframe(
                         assets.c1_lib,
                         c1_hits_map,
                         device,
-                        max_hits=min(c1_top_lib, 8),
-                        min_classical_sim=0.40,
+                        max_hits=max(c1_top_lib, 12) if c1_is_v5 else min(c1_top_lib, 8),
+                        min_classical_sim=0.0 if c1_is_v5 else 0.40,
                         adduct_names=assets.bag_adduct_names,
                         peaks_cache=peaks_cache,
                         max_peaks=cfg.max_peaks,
@@ -4478,6 +4552,7 @@ def predict_dataframe(
                 cand_prior[q_i] = cand_prior[q_i][idx_arr]
 
     c1_injected_pos: dict[int, list[int]] = {}
+    c1_protected_pos: dict[int, list[int]] = {}
     inj_absent_by_q: dict[int, set[str]] = {}
     if c1_inject and c1_hits_map:
         inj_q_idx: list[int] = []
@@ -4489,7 +4564,12 @@ def predict_dataframe(
             gh = c1_hits_map.get(mol_ids[i])
             if not gh:
                 continue
-            existing_ks = set(cand_keys[i])
+            key_to_pos: dict[str, int] = {}
+            for p_k, ck in enumerate(cand_keys[i]):
+                if ck and ck not in key_to_pos:
+                    key_to_pos[ck] = p_k
+            existing_ks = set(key_to_pos.keys())
+            prot_pos: list[int] = []
             add_smis: list[str] = []
             add_keys: list[str] = []
             for h in gh[:c1_top_lib]:
@@ -4504,11 +4584,18 @@ def predict_dataframe(
                 if not smi_h:
                     continue
                 key_h = str(h.get("key") or "") or _cached_metric_key(smi_h)
-                if not key_h or key_h in existing_ks:
+                if not key_h:
+                    continue
+                if key_h in existing_ks:
+                    ep = key_to_pos.get(key_h)
+                    if ep is not None and ep not in prot_pos:
+                        prot_pos.append(ep)
                     continue
                 existing_ks.add(key_h)
                 add_smis.append(smi_h)
                 add_keys.append(key_h)
+            if prot_pos:
+                c1_protected_pos[i] = prot_pos
             if add_smis:
                 inj_q_idx.append(i)
                 inj_smis_list.append(add_smis)
@@ -4682,6 +4769,286 @@ def predict_dataframe(
             ranked_nb = sorted(by_k.values(), key=lambda r: -float(r["sim_joint"]))[:128]
             analog_neighbors_by_mol[mid] = ranked_nb
 
+        if (
+            assets.analog_neural_bank is not None
+            and cfg.stage1_kind == "bag"
+            and bag_models
+            and bag_spectra_ref is not None
+            and bag_scans_by_mid is not None
+        ):
+            try:
+                analog_neural = importlib.import_module("casmi.pipeline.crossfit.analog_neural")
+                analog_engine_mod = importlib.import_module("casmi.pipeline.crossfit.analog_engine")
+                q_mids_nn = [
+                    mol_ids[i]
+                    for i in range(n_mols)
+                    if not degraded_flags[i]
+                    and i not in error_msgs
+                    and mol_ids[i] in bag_scans_by_mid
+                    and np.isfinite(query_mass[i])
+                    and query_mass[i] > 0.0
+                ]
+                if q_mids_nn:
+                    bank_digest = str(getattr(assets.analog_neural_bank, "bit_head_digest", "") or "")
+                    bm_match = None
+                    if not bank_digest:
+                        msg = "analog_neural_bank missing bit_head_digest in manifest.json"
+                        if strict:
+                            raise ValueError(msg)
+                        errors.append(msg)
+                    else:
+                        for bm_cand in bag_models:
+                            if analog_neural.bit_head_digest(bm_cand) == bank_digest:
+                                bm_match = bm_cand
+                                break
+                        if bm_match is None:
+                            msg = f"analog_neural_bank bit_head_digest mismatch ({bank_digest[:12]})"
+                            if strict:
+                                raise ValueError(msg)
+                            errors.append(msg)
+                    if bm_match is not None:
+                        q_scans_nn = np.stack([bag_scans_by_mid[m] for m in q_mids_nn], axis=0)
+                        mid_to_i = {mol_ids[i]: i for i in range(n_mols)}
+                        q_mass_nn = np.array([float(query_mass[mid_to_i[m]]) for m in q_mids_nn], dtype=np.float64)
+                        with _staged_on_device([bm_match], device, stage_gpu):
+                            _, q_bitq_nn = c1_gate.encode_bag_units_bits(
+                                bm_match,
+                                bag_spectra_ref,
+                                q_scans_nn,
+                                q_mass_nn,
+                                device,
+                                amp_dtype=resolved_amp_dtype if device.type == "cuda" else torch.float32,
+                            )
+                        if (
+                            q_bitq_nn.shape[0] == len(q_mids_nn)
+                            and q_bitq_nn.shape[1] > 0
+                            and q_bitq_nn.shape[1] == int(assets.analog_neural_bank.u_k.shape[0])
+                        ):
+                            q_bq_map = {m: q_bitq_nn[j] for j, m in enumerate(q_mids_nn)}
+                            q_nm_map = {m: float(q_mass_nn[j]) for j, m in enumerate(q_mids_nn)}
+                            nn_hits = assets.analog_neural_bank.search_bit_queries(
+                                q_mids_nn,
+                                q_bq_map,
+                                q_nm_map,
+                                removed_rows=rem_rows,
+                                removed_keys=rem_keys_eff,
+                                per_mol_removed_keys=per_mol,
+                                top_k=48,
+                                analog_win=360.0,
+                                min_cos=0.55,
+                                search_device=device,
+                            )
+                            for mid, n_list in nn_hits.items():
+                                by_k = dedup_an.setdefault(mid, {})
+                                ban_mid = per_mol.get(mid) if per_mol else None
+                                for nh in n_list:
+                                    rmk = str(nh["ref_metric_key"])
+                                    rsmi = str(nh["ref_smiles"])
+                                    if not rmk or not rsmi:
+                                        continue
+                                    canon_smi_k = _cached_metric_key(rsmi) or rmk
+                                    if rem_keys_eff and (rmk in rem_keys_eff or canon_smi_k in rem_keys_eff):
+                                        continue
+                                    if ban_mid and (rmk in ban_mid or canon_smi_k in ban_mid):
+                                        continue
+                                    sj_nn = float(np.clip((float(nh["neural_cos"]) - 0.50) / 0.50, 0.0, 1.0) * 0.82)
+                                    prev = by_k.get(canon_smi_k) or by_k.get(rmk)
+                                    if prev is None:
+                                        dm = float(nh["delta_mass"])
+                                        rnm = float(nh["ref_nm"])
+                                        plaus, _ = analog_engine_mod.match_edit(dm, rnm)
+                                        by_k[canon_smi_k] = {
+                                            "molecule_id": mid,
+                                            "ref_key": rmk,
+                                            "ref_ik14": rmk,
+                                            "ref_metric_key": canon_smi_k,
+                                            "ref_smiles": rsmi,
+                                            "sim_joint": sj_nn,
+                                            "sim_unshifted": sj_nn,
+                                            "sim_shifted": 0.0,
+                                            "n_unshifted": 2,
+                                            "n_shifted": 0,
+                                            "is_plausible_edit": bool(plaus),
+                                            "n_spec_hits": 1,
+                                            "delta_mass": dm,
+                                            "ref_nm": rnm,
+                                        }
+                                    elif sj_nn > float(prev["sim_joint"]):
+                                        upd = dict(prev)
+                                        upd["sim_joint"] = sj_nn
+                                        by_k[str(prev.get("ref_metric_key") or canon_smi_k)] = upd
+                                analog_neighbors_by_mol[mid] = sorted(
+                                    by_k.values(), key=lambda r: -float(r["sim_joint"])
+                                )[:128]
+            except Exception as exc:
+                if strict:
+                    raise
+                errors.append(f"analog_neural: {exc}")
+            finally:
+                if eff_release_transient and assets.analog_neural_bank is not None:
+                    assets.analog_neural_bank = None
+                    gc.collect()
+
+        if (
+            cfg.w_an > 0.0
+            and cfg.stage1_kind == "bag"
+            and bag_models
+            and bag_spectra_ref is not None
+            and bag_scans_by_mid is not None
+            and getattr(assets.cat, "fp", None) is not None
+        ):
+            try:
+                from casmi.core.chem import morgan_fingerprints as _cat_morgan_fp
+
+                an_inj_q_idx: list[int] = []
+                an_inj_smis: list[list[str]] = []
+                an_inj_keys: list[list[str]] = []
+                heap_s, off_s = assets.store_smi if assets.store_smi is not None else (None, None)
+                pop_lut = np.array([bin(x).count("1") for x in range(256)], dtype=np.uint8)
+                with _masked_spectral_ext_ok(
+                    assets.cat,
+                    rem_keys_eff if rem_keys_eff is not None else mask_rem_keys_for_ext,
+                    spec_ext_map,
+                    mask_all=mask_all_spec_ext,
+                ):
+                    for i in range(n_mols):
+                        if degraded_flags[i] or i in error_msgs or not cand_smis[i]:
+                            continue
+                        qm = float(query_mass[i])
+                        if not np.isfinite(qm) or qm <= 0.0:
+                            continue
+                        mid = mol_ids[i]
+                        nbs_i = [
+                            nb
+                            for nb in analog_neighbors_by_mol.get(mid, ())[:8]
+                            if float(nb.get("sim_joint", 0.0)) >= 0.55 and nb.get("ref_smiles")
+                        ]
+                        if not nbs_i:
+                            continue
+                        lo_b, hi_b, lo_e, hi_e = assets.cat.window(np.array([qm], dtype=np.float64), cfg.ppm)
+                        lb_i, hb_i, le_i, he_i = int(lo_b[0]), int(hi_b[0]), int(lo_e[0]), int(hi_e[0])
+                        n_win = (hb_i - lb_i) + (he_i - le_i)
+                        if n_win <= len(cand_smis[i]) or n_win > 25000:
+                            continue
+                        ref_fps_u64 = _cat_morgan_fp([str(nb["ref_smiles"]) for nb in nbs_i], 1)
+                        ref_ok = ref_fps_u64.any(axis=1)
+                        if not ref_ok.any():
+                            continue
+                        ref_fps_u64 = ref_fps_u64[ref_ok]
+                        ref_w = np.array(
+                            [float(nb["sim_joint"]) ** 2 for nb, ok_r in zip(nbs_i, ref_ok.tolist(), strict=True) if ok_r],
+                            dtype=np.float32,
+                        )
+                        ref_bits_u8 = np.ascontiguousarray(ref_fps_u64.view(np.uint8))
+                        ref_cnt = pop_lut[ref_bits_u8].sum(axis=1).astype(np.float32)
+
+                        win_parts_fp = []
+                        win_rows_list = []
+                        win_is_ext_list = []
+                        if hb_i > lb_i:
+                            base_rows = np.arange(lb_i, hb_i, dtype=np.int64)
+                            cat_ident = getattr(assets.cat, "ident", None)
+                            if cat_ident is not None:
+                                ids_b = np.asarray(cat_ident[lb_i:hb_i])
+                                _, first_u = np.unique(ids_b, return_index=True)
+                                base_rows = base_rows[np.sort(first_u)]
+                            win_parts_fp.append(np.asarray(assets.cat.fp[base_rows], dtype=np.uint64))
+                            win_rows_list.append(base_rows)
+                            win_is_ext_list.append(np.zeros(len(base_rows), dtype=np.bool_))
+                        if he_i > le_i:
+                            ext_ok_sl = np.asarray(assets.cat.ext_ok[le_i:he_i], dtype=np.bool_).copy()
+                            pm_ban_i = per_mol.get(mid) if per_mol else (mask.per_mol_removed_keys.get(mid) if (mask is not None and mask.per_mol_removed_keys) else None)
+                            if pm_ban_i and spec_ext_row_keys and ext_ok_sl.any():
+                                for loc_e in np.flatnonzero(ext_ok_sl).tolist():
+                                    rk_set = spec_ext_row_keys.get(le_i + loc_e)
+                                    if rk_set and (rk_set & pm_ban_i):
+                                        ext_ok_sl[loc_e] = False
+                            if ext_ok_sl.any():
+                                e_idx = np.flatnonzero(ext_ok_sl)
+                                win_parts_fp.append(np.asarray(assets.cat.ext_fp[le_i:he_i][e_idx], dtype=np.uint64))
+                                win_rows_list.append(le_i + e_idx.astype(np.int64))
+                                win_is_ext_list.append(np.ones(len(e_idx), dtype=np.bool_))
+                        if not win_parts_fp:
+                            continue
+                        w_fp = np.concatenate(win_parts_fp, axis=0)
+                        w_rows = np.concatenate(win_rows_list)
+                        w_ext = np.concatenate(win_is_ext_list)
+                        w_u8 = np.ascontiguousarray(w_fp.view(np.uint8))
+                        w_cnt = pop_lut[w_u8].sum(axis=1).astype(np.float32)
+                        best_sc = np.zeros(len(w_fp), dtype=np.float32)
+                        best_tan = np.zeros(len(w_fp), dtype=np.float32)
+                        for rj in range(len(ref_fps_u64)):
+                            inter = pop_lut[np.bitwise_and(w_u8, ref_bits_u8[rj][None, :])].sum(axis=1).astype(np.float32)
+                            denom = np.maximum(w_cnt + ref_cnt[rj] - inter, 1.0)
+                            tan = inter / denom
+                            sc_r = tan * ref_w[rj]
+                            upd_m = sc_r > best_sc
+                            best_sc = np.where(upd_m, sc_r, best_sc)
+                            best_tan = np.where(tan > best_tan, tan, best_tan)
+                        good_c = np.flatnonzero(best_tan >= 0.50)
+                        if len(good_c) == 0:
+                            continue
+                        top_take = good_c[np.argsort(-best_sc[good_c])[:48]]
+                        cand_rows_sel = w_rows[top_take]
+                        cand_ext_sel = w_ext[top_take]
+                        sel_smis = _decode_row_smiles(
+                            cand_rows_sel, cand_ext_sel, (heap_s, off_s) if heap_s is not None else None, assets.ext_smi
+                        )
+                        sel_keys = _decode_row_keys_batch([cand_rows_sel], [cand_ext_sel], [sel_smis], assets)[0]
+                        existing_k = set(cand_keys[i])
+                        add_s: list[str] = []
+                        add_k: list[str] = []
+                        for s_c, k_c in zip(sel_smis, sel_keys, strict=True):
+                            if s_c and k_c and k_c not in existing_k:
+                                existing_k.add(k_c)
+                                add_s.append(s_c)
+                                add_k.append(k_c)
+                                if len(add_s) >= 16:
+                                    break
+                        if add_s:
+                            an_inj_q_idx.append(i)
+                            an_inj_smis.append(add_s)
+                            an_inj_keys.append(add_k)
+                    if an_inj_q_idx:
+                        an_inj_priors, _ = _lookup_catalogue_prior_scores(
+                            an_inj_q_idx, an_inj_smis, an_inj_keys, query_mass, assets, cfg
+                        )
+                if an_inj_q_idx:
+                    valid_an_inj = [
+                        pos
+                        for pos, q_i in enumerate(an_inj_q_idx)
+                        if mol_ids[q_i] in bag_scans_by_mid and np.isfinite(query_mass[q_i]) and query_mass[q_i] > 0.0
+                    ]
+                    dummy_pos: dict[int, list[int]] = {}
+                    _score_c1_slate_chunked(
+                        bag_models,
+                        bag_spectra_ref,
+                        bag_scans_by_mid,
+                        mol_ids,
+                        query_mass,
+                        an_inj_q_idx,
+                        an_inj_smis,
+                        an_inj_keys,
+                        valid_an_inj,
+                        cand_smis,
+                        cand_keys,
+                        cand_s1,
+                        cand_prior,
+                        dummy_pos,
+                        errors,
+                        device,
+                        stage_gpu=stage_gpu,
+                        w_cross=cfg.w_cross,
+                        w_cross_post=eff_w_cross_post,
+                        cand_cross=cand_cross,
+                        inj_priors_list=an_inj_priors,
+                        strict=strict,
+                    )
+            except Exception as exc:
+                if strict:
+                    raise
+                errors.append(f"analog_cat_inject: {exc}")
+
         uniq_smis_set: dict[str, int] = {}
         for i, mid in enumerate(mol_ids):
             if degraded_flags[i] or i in error_msgs or not cand_smis[i]:
@@ -4747,6 +5114,7 @@ def predict_dataframe(
                     np.array([bool(nb["is_plausible_edit"]) for nb in nbs], dtype=np.bool_),
                     np.array([int(nb["n_spec_hits"]) for nb in nbs], dtype=np.int32),
                     withhold_own=cfg.analog_withhold_own,
+                    delta_mass=exp_dm,
                 )
                 valid_pos_arr = np.asarray(valid_c_pos, dtype=np.int64)
                 full_an = np.zeros(len(cand_smis[i]), dtype=np.float64)
@@ -4809,8 +5177,10 @@ def predict_dataframe(
                         an_topk_reserve=8 if cfg.w_an > 0.0 else 0,
                     )
                     inj_p = c1_injected_pos.get(q_i)
-                    if inj_p:
-                        sel = np.unique(np.concatenate([sel, np.asarray(inj_p, dtype=np.int64)]))
+                    prot_p = c1_protected_pos.get(q_i)
+                    extra_c1_p = [*(inj_p or ()), *(prot_p or ())]
+                    if extra_c1_p:
+                        sel = np.unique(np.concatenate([sel, np.asarray(extra_c1_p, dtype=np.int64)]))
                     iso_sel.append(sel)
                     sm_i = cand_smis[q_i]
                     ks_i = cand_keys[q_i]
@@ -5100,6 +5470,30 @@ def predict_dataframe(
                         cand_iso_explained[q_i] = exp_full
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
+
+    if (
+        cfg.use_c1_gate
+        and assets.c1_gate_model is not None
+        and assets.c1_gate_model.uses_iso_struct
+        and cfg.use_isophys
+        and not iso_skipped_deadline
+        and c1_hits_map
+    ):
+        for i in range(n_mols):
+            if degraded_flags[i] or i in error_msgs:
+                continue
+            mid = mol_ids[i]
+            gh = c1_hits_map.get(mid)
+            smis_i = cand_smis[i]
+            if not gh or not smis_i or len(cand_iso[i]) != len(smis_i):
+                continue
+            cat_keys_i = cand_keys[i] if len(cand_keys[i]) == len(smis_i) else [_cached_metric_key(s) for s in smis_i]
+            c1_hits_map[mid] = c1_gate.attach_iso_struct_features(
+                gh[:c1_top_lib],
+                cat_keys_i,
+                cand_iso[i],
+                cand_iso_valid[i],
+            ) + list(gh[c1_top_lib:])
 
     online_c3_cands: dict[str, list[dict]] = {}
     c3_online_stats: dict | None = None
@@ -5578,6 +5972,10 @@ def predict_dataframe(
                             eps_cat=cfg.c1_eps_cat,
                             scored_in_slate=bool(c1_injected_pos.get(i)),
                             c1_only_keys=c1_only_injected_keys.get(i),
+                            log_odds_weight=cfg.c1_log_odds_weight,
+                            log_odds_bias=cfg.c1_log_odds_bias,
+                            log_odds_gap_scale=cfg.c1_log_odds_gap_scale,
+                            log_odds_cap=cfg.c1_log_odds_cap,
                         )
                         for k_f, s_f, _p_f in fused:
                             if s_f:
@@ -5607,6 +6005,10 @@ def predict_dataframe(
                         eps_cat=cfg.c1_eps_cat,
                         scored_in_slate=bool(c1_injected_pos.get(i)),
                         c1_only_keys=c1_only_injected_keys.get(i),
+                        log_odds_weight=cfg.c1_log_odds_weight,
+                        log_odds_bias=cfg.c1_log_odds_bias,
+                        log_odds_gap_scale=cfg.c1_log_odds_gap_scale,
+                        log_odds_cap=cfg.c1_log_odds_cap,
                     )
                     for k_f, s_f, _p_f in fused:
                         if s_f:

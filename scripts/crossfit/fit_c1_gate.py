@@ -17,11 +17,14 @@ from casmi.pipeline.crossfit import ROOT, c1_gate, catalogue, folds, inference, 
 TRAIN = ROOT / "data/raw/competition/train.parquet"
 EXT_LIB = ROOT / "data/library_open_v2"
 MASSBANK_2026 = ROOT / "data/raw/massbank_2026/massbank_2026_11_netnew_ms2_hr.parquet"
+CLEAN_EXT_V1 = ROOT / "data/cache/clean_ext_spectral_lib_v1.parquet"
+OPEN_EXT_V3 = ROOT / "data/tmp/crossfit_20261212/open_ext_netnew_ms2_hr.parquet"
 OUT = panel.RUNS / "c1_gate"
 FEATURES_SCHEMA_V2 = "c1_lib_features_v2"
 FEATURES_SCHEMA_V4 = "c1_lib_features_v4"
 FEATURES_SCHEMA_V5 = "c1_lib_features_v5_neural"
 FEATURES_SCHEMA_V5_OOF = "c1_lib_features_v5_neural_oof"
+FEATURES_SCHEMA_V6_OOF = "c1_lib_features_v6_c1v5_oof"
 LIB_FEATURE_SCHEMA = {
     "batch": pl.Int64,
     "molecule_id": pl.String,
@@ -38,6 +41,10 @@ LIB_FEATURE_SCHEMA = {
     "s_noprec_margin": pl.Float64,
     "modcos_nl": pl.Float64,
     "modcos_nl_mean": pl.Float64,
+    "s_logcos": pl.Float64,
+    "s_logcos_mean": pl.Float64,
+    "min_expl_int": pl.Float64,
+    "max_unm_int": pl.Float64,
     "frac_scans_ge50": pl.Float64,
     "n_matched_frag": pl.Int64,
     "n_frag": pl.Int64,
@@ -219,6 +226,8 @@ def extract_panel_features(
     fold_by_mid: dict[str, int] | None = None,
     neural_rerank_w: float = 0.0,
     device_name: str = "auto",
+    c1_v5: bool = False,
+    only_mids: set[str] | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     p_cls = out_dir / f"{prefix}_class.parquet"
     p_all = out_dir / f"{prefix}_all.parquet"
@@ -227,9 +236,13 @@ def extract_panel_features(
     if use_by_fold and fold_by_mid is None:
         raise ValueError("bag_ckpt_by_fold requires fold_by_mid mapping")
     schema_tag = (
-        FEATURES_SCHEMA_V5_OOF
-        if use_by_fold
-        else (FEATURES_SCHEMA_V5 if bag_ckpt is not None else (FEATURES_SCHEMA_V4 if rank_mode == "v2" else FEATURES_SCHEMA_V2))
+        FEATURES_SCHEMA_V6_OOF
+        if (c1_v5 and use_by_fold)
+        else (
+            FEATURES_SCHEMA_V5_OOF
+            if use_by_fold
+            else (FEATURES_SCHEMA_V5 if bag_ckpt is not None else (FEATURES_SCHEMA_V4 if rank_mode == "v2" else FEATURES_SCHEMA_V2))
+        )
     )
     eff_tol = (c1_gate.TOL_V2 if rank_mode == "v2" else c1_gate.entropy.TOL) if tol is None else float(tol)
     eff_tol_ppm = (c1_gate.TOL_PPM_V2 if rank_mode == "v2" else 0.0) if tol_ppm is None else float(tol_ppm)
@@ -321,6 +334,10 @@ def extract_panel_features(
         if not q_path.exists():
             continue
         q_df = pl.read_parquet(q_path)
+        if only_mids is not None:
+            q_df = q_df.filter(pl.col("molecule_id").cast(pl.String).is_in(list(only_mids)))
+            if q_df.is_empty():
+                continue
         is_tims = pl.col("instrument_type").eq_missing(panel.TIMSTOF)
         q_parts = [
             (q_df.filter(is_tims), True),
@@ -372,8 +389,8 @@ def extract_panel_features(
                         lib,
                         hits_map,
                         bag_dev,
-                        max_hits=min(top_k, 8),
-                        min_classical_sim=0.40,
+                        max_hits=min(top_k, 12 if c1_v5 else 8),
+                        min_classical_sim=0.0 if c1_v5 else 0.40,
                         adduct_names=bag_adduct_names,
                         peaks_cache=peaks_cache,
                         rerank_w=neural_rerank_w,
@@ -426,8 +443,8 @@ def extract_panel_features(
                                 lib,
                                 sub_h,
                                 bag_dev,
-                                max_hits=min(top_k, 8),
-                                min_classical_sim=0.40,
+                                max_hits=min(top_k, 12 if c1_v5 else 8),
+                                min_classical_sim=0.0 if c1_v5 else 0.40,
                                 adduct_names=adds_f,
                                 peaks_cache=peaks_cache,
                                 rerank_w=neural_rerank_w,
@@ -462,6 +479,10 @@ def extract_panel_features(
                             "s_noprec_margin": h["s_noprec_margin"],
                             "modcos_nl": h["modcos_nl"],
                             "modcos_nl_mean": h["modcos_nl_mean"],
+                            "s_logcos": float(h.get("s_logcos", h["modcos_nl"])),
+                            "s_logcos_mean": float(h.get("s_logcos_mean", h["modcos_nl_mean"])),
+                            "min_expl_int": float(h.get("min_expl_int", h["s_noprec"])),
+                            "max_unm_int": float(h.get("max_unm_int", 1.0 - h["s_noprec"])),
                             "frac_scans_ge50": h["frac_scans_ge50"],
                             "n_matched_frag": h["n_matched_frag"],
                             "n_frag": h["n_frag"],
@@ -809,6 +830,7 @@ def fit_gate_on_fit_folds(
     timstof_only: bool = True,
     v3: bool = False,
     v4: bool = False,
+    v5: bool = False,
     feature_names: tuple[str, ...] | None = None,
     top_train_rank: int = 5,
     calibrate: bool = False,
@@ -816,12 +838,16 @@ def fit_gate_on_fit_folds(
     neural_rerank_w: float = 0.0,
     oof_fit_folds: Sequence[int] | set[int] | None = None,
     ppm_jitter_std: float = 0.0,
+    iso_w_pos: float = 0.0,
+    iso_w_neg: float = 0.0,
+    iso_w_hit_gap: float = 0.0,
 ) -> tuple[c1_gate.C1Gate, dict]:
     if not np.isfinite(ppm_jitter_std) or float(ppm_jitter_std) < 0.0:
         raise ValueError(f"ppm_jitter_std must be finite and >= 0.0, got {ppm_jitter_std!r}")
     eff_jitter_std = float(ppm_jitter_std)
     n_copies = 4 if eff_jitter_std > 0.0 else 1
-    is_v3_like = bool(v3 or v4)
+    is_v3_like = bool(v3 or v4 or v5)
+    is_v4_like = bool(v4 or v5)
     fit_m = folds.fit_mask(annotated["fold"].to_numpy(), annotated["buffer"].to_numpy(), (held_fold,))
     flt = pl.Series(fit_m) & pl.col("population").is_null()
     if timstof_only:
@@ -838,7 +864,11 @@ def fit_gate_on_fit_folds(
     use_fnames = (
         feature_names
         if feature_names is not None
-        else (c1_gate.FEATURE_NAMES_V4 if v4 else (c1_gate.FEATURE_NAMES_V3 if v3 else c1_gate.FEATURE_NAMES))
+        else (
+            c1_gate.FEATURE_NAMES_V5
+            if v5
+            else (c1_gate.FEATURE_NAMES_V4 if v4 else (c1_gate.FEATURE_NAMES_V3 if v3 else c1_gate.FEATURE_NAMES))
+        )
     )
     rank_cap = int(top_train_rank) if is_v3_like else 1
     sub_cls = df_cls.filter(pl.col("rank") < rank_cap)
@@ -925,12 +955,20 @@ def fit_gate_on_fit_folds(
         "gap_near_tie",
     )
     nonneg = (
-        (nonneg_v3 + c1_gate.NEURAL_FEATURE_NAMES)
-        if v4
-        else (nonneg_v3 if v3 else ("same_adduct",))
+        (nonneg_v3 + c1_gate.NEURAL_FEATURE_NAMES + ("s_logcos", "s_logcos_mean", "min_expl_int"))
+        if v5
+        else ((nonneg_v3 + c1_gate.NEURAL_FEATURE_NAMES) if v4 else (nonneg_v3 if v3 else ("same_adduct",)))
     )
-    nonpos = ("pmz_err_ppm_excess", "pmz_err_ppm_scaled", "log1p_n_comp_ge70", "gap_to_best") if is_v3_like else ()
-    schema_v = c1_gate.C1_GATE_SCHEMA_V4 if v4 else (c1_gate.C1_GATE_SCHEMA_V3 if v3 else c1_gate.C1_GATE_SCHEMA_V1)
+    nonpos = (
+        ("pmz_err_ppm_excess", "pmz_err_ppm_scaled", "log1p_n_comp_ge70", "gap_to_best", "max_unm_int")
+        if v5
+        else (("pmz_err_ppm_excess", "pmz_err_ppm_scaled", "log1p_n_comp_ge70", "gap_to_best") if is_v3_like else ())
+    )
+    schema_v = (
+        c1_gate.C1_GATE_SCHEMA_V5
+        if v5
+        else (c1_gate.C1_GATE_SCHEMA_V4 if v4 else (c1_gate.C1_GATE_SCHEMA_V3 if v3 else c1_gate.C1_GATE_SCHEMA_V1))
+    )
     gate = c1_gate.fit_c1_gate(
         x_arr,
         y_arr,
@@ -947,8 +985,15 @@ def fit_gate_on_fit_folds(
         calibrate=calibrate or is_v3_like,
         cv_groups=g_arr,
     )
-    if v4 and neural_rerank_w > 0.0:
+    if is_v4_like and neural_rerank_w > 0.0:
         gate = replace(gate, neural_rerank_w=float(neural_rerank_w))
+    if v5 and (iso_w_pos != 0.0 or iso_w_neg != 0.0 or iso_w_hit_gap != 0.0):
+        gate = replace(
+            gate,
+            iso_w_pos=float(iso_w_pos),
+            iso_w_neg=float(iso_w_neg),
+            iso_w_hit_gap=float(iso_w_hit_gap),
+        )
 
     diag = evaluate_c1_metrics(annotated, df_cls, df_all, gate, held_fold=held_fold, top_k_eval=rank_cap if is_v3_like else 1)
     diag["fit_pos"] = c1_pos.height
@@ -1029,6 +1074,10 @@ def main() -> None:
     ap.add_argument("--fusion-mode", choices=("mixture", "bayes_odds"), default="mixture")
     ap.add_argument("--v3", action="store_true")
     ap.add_argument("--v4", action="store_true")
+    ap.add_argument("--v5", action="store_true")
+    ap.add_argument("--iso-w-pos", type=float, default=0.0)
+    ap.add_argument("--iso-w-neg", type=float, default=0.0)
+    ap.add_argument("--iso-w-hit-gap", type=float, default=0.0)
     ap.add_argument("--bag-ckpt", type=Path, default=None)
     ap.add_argument("--bag-ckpt-by-fold", action="append", default=None)
     ap.add_argument("--allow-insample-bag-fit", action="store_true")
@@ -1039,12 +1088,17 @@ def main() -> None:
     ap.add_argument("--top-train-rank", type=int, default=5)
     ap.add_argument("--use-extlib", action="store_true")
     ap.add_argument("--use-massbank2026", action="store_true")
+    ap.add_argument("--use-clean-ext-v1", action="store_true")
+    ap.add_argument("--use-open-ext-v3", action="store_true")
+    ap.add_argument("--tims-only", action="store_true")
+    ap.add_argument("--only-oof-folds", action="store_true")
     ap.add_argument("--skip-raw-top", action="store_true")
     args = ap.parse_args()
 
-    ckpt_by_fold = parse_bag_ckpt_by_fold(args.bag_ckpt_by_fold) if args.v4 else {}
+    is_v4_like = bool(args.v4 or args.v5)
+    ckpt_by_fold = parse_bag_ckpt_by_fold(args.bag_ckpt_by_fold) if is_v4_like else {}
     oof_fit_folds: list[int] | None = None
-    if args.v4:
+    if is_v4_like:
         if ckpt_by_fold:
             if args.bag_ckpt is not None and args.held_fold not in ckpt_by_fold:
                 ckpt_by_fold[int(args.held_fold)] = args.bag_ckpt
@@ -1052,19 +1106,34 @@ def main() -> None:
             if not oof_fit_folds:
                 raise ValueError("--bag-ckpt-by-fold must include at least one fit fold != --held-fold")
         elif args.bag_ckpt is None:
-            raise ValueError("--v4 requires --bag-ckpt-by-fold FOLD=PATH (or --bag-ckpt PATH with --allow-insample-bag-fit)")
+            raise ValueError("--v4/--v5 requires --bag-ckpt-by-fold FOLD=PATH (or --bag-ckpt PATH with --allow-insample-bag-fit)")
         elif not args.allow_insample_bag_fit:
             raise ValueError(
                 "single --bag-ckpt leaks in-sample BagModel predictions on fit folds; pass --bag-ckpt-by-fold FOLD=PATH or --allow-insample-bag-fit"
             )
-    is_v3_like = bool(args.v3 or args.v4)
+    is_v3_like = bool(args.v3 or args.v4 or args.v5)
     rank_mode = "v2" if is_v3_like else "v1"
     ext_dir = EXT_LIB if args.use_extlib else None
-    extras = [MASSBANK_2026] if args.use_massbank2026 else None
+    extras_list: list[Path] = []
+    if args.use_massbank2026:
+        extras_list.append(MASSBANK_2026)
+    if args.use_clean_ext_v1 and CLEAN_EXT_V1.is_file():
+        extras_list.append(CLEAN_EXT_V1)
+    if args.use_open_ext_v3 and OPEN_EXT_V3.is_file():
+        extras_list.append(OPEN_EXT_V3)
+    extras = extras_list if extras_list else None
     prefix = (
-        "lib_features_v5_neural_oof"
-        if (args.v4 and ckpt_by_fold)
-        else ("lib_features_v5_neural" if args.v4 else ("lib_features_v4" if args.v3 else "lib_features"))
+        "lib_features_v6_c1v5_oof"
+        if (args.v5 and ckpt_by_fold)
+        else (
+            "lib_features_v6_c1v5"
+            if args.v5
+            else (
+                "lib_features_v5_neural_oof"
+                if (args.v4 and ckpt_by_fold)
+                else ("lib_features_v5_neural" if is_v4_like else ("lib_features_v4" if args.v3 else "lib_features"))
+            )
+        )
     )
     table = roster.load()
     annotated = lb_calibrate.annotate_panel(table=table)
@@ -1073,22 +1142,46 @@ def main() -> None:
         if ckpt_by_fold
         else None
     )
+    only_mids: set[str] | None = None
+    sub_tags: list[str] = []
+    if args.tims_only or args.only_oof_folds:
+        sub_ann = annotated.filter(pl.col("population").is_null())
+        if args.tims_only:
+            sub_ann = sub_ann.filter(pl.col("tims"))
+            sub_tags.append("tims")
+        if args.only_oof_folds and ckpt_by_fold:
+            oof_fs = sorted(ckpt_by_fold.keys())
+            sub_ann = sub_ann.filter(pl.col("fold").is_in(oof_fs))
+            sub_tags.append("f" + "".join(str(f) for f in oof_fs))
+        only_mids = set(sub_ann["molecule_id"].cast(pl.String).to_list())
+    eff_top_k = 12 if args.v5 else 10
+    if sub_tags:
+        prefix = f"{prefix}_{'_'.join(sub_tags)}_k{eff_top_k}"
+    elif args.v5:
+        prefix = f"{prefix}_k{eff_top_k}"
     df_cls, df_all = extract_panel_features(
         args.out,
         force=args.force,
+        top_k=eff_top_k,
         rank_mode=rank_mode,
         tol=args.tol,
         tol_ppm=args.tol_ppm,
         ext_lib_dir=ext_dir,
         extra_ms2_parquets=extras,
         prefix=prefix,
-        bag_ckpt=args.bag_ckpt if (args.v4 and not ckpt_by_fold) else None,
+        bag_ckpt=args.bag_ckpt if (is_v4_like and not ckpt_by_fold) else None,
         bag_ckpt_by_fold=ckpt_by_fold if ckpt_by_fold else None,
         fold_by_mid=fold_by_mid,
-        neural_rerank_w=args.neural_rerank_w if args.v4 else 0.0,
+        neural_rerank_w=args.neural_rerank_w if is_v4_like else 0.0,
         device_name=args.device,
+        c1_v5=args.v5,
+        only_mids=only_mids,
     )
-    fnames = c1_gate.FEATURE_NAMES_V4 if args.v4 else (c1_gate.FEATURE_NAMES_V3 if args.v3 else c1_gate.FEATURE_NAMES)
+    fnames = (
+        c1_gate.FEATURE_NAMES_V5
+        if args.v5
+        else (c1_gate.FEATURE_NAMES_V4 if args.v4 else (c1_gate.FEATURE_NAMES_V3 if args.v3 else c1_gate.FEATURE_NAMES))
+    )
 
     gate, diag = fit_gate_on_fit_folds(
         annotated,
@@ -1099,18 +1192,26 @@ def main() -> None:
         l2=args.l2,
         v3=args.v3,
         v4=args.v4,
+        v5=args.v5,
         feature_names=fnames,
         top_train_rank=args.top_train_rank,
         calibrate=is_v3_like,
-        neural_rerank_w=args.neural_rerank_w if args.v4 else 0.0,
+        neural_rerank_w=args.neural_rerank_w if is_v4_like else 0.0,
         oof_fit_folds=oof_fit_folds,
         ppm_jitter_std=args.ppm_jitter_std,
+        iso_w_pos=args.iso_w_pos,
+        iso_w_neg=args.iso_w_neg,
+        iso_w_hit_gap=args.iso_w_hit_gap,
     )
     gate = replace(gate, neural_temp=args.neural_temp, absent_floor=args.absent_floor)
     default_name = (
-        f"c1_gate_f{args.held_fold}_v4.json"
-        if args.v4
-        else (f"c1_gate_f{args.held_fold}_v3.json" if args.v3 else f"c1_gate_f{args.held_fold}.json")
+        f"c1_gate_f{args.held_fold}_v5.json"
+        if args.v5
+        else (
+            f"c1_gate_f{args.held_fold}_v4.json"
+            if args.v4
+            else (f"c1_gate_f{args.held_fold}_v3.json" if args.v3 else f"c1_gate_f{args.held_fold}.json")
+        )
     )
     gate_out = args.gate_out if args.gate_out is not None else (args.out / default_name)
     gate.save(gate_out)
