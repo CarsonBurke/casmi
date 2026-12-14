@@ -14,7 +14,7 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.core.chem import metric_keys
+from casmi.core.chem import metric_keys_chunk
 from casmi.core.device import amp_dtype as device_amp_dtype
 from casmi.core.metric import expected_rr
 from casmi.core.molstore import Heavy3CutMolStore, MolRecord, MolStore, mol_cache, process_smiles_3cut_deduped
@@ -150,6 +150,30 @@ def _finalize_abstain(res: dict[str, np.ndarray]) -> None:
     res["explained"][inv] = 0.0
 
 
+_ANALOG_MK_CACHE: dict[str, str] = {}
+_ANALOG_MK_CACHE_MAX = 262_144
+
+
+def _resolve_analog_mks(uniq: list[str]) -> list[str]:
+    missing = [s for s in uniq if s not in _ANALOG_MK_CACHE]
+    if missing:
+        eff_w = shard_workers(4)
+        if eff_w > 1 and len(missing) >= 256:
+            chunk = max(64, min(512, (len(missing) + eff_w * 4 - 1) // (eff_w * 4)))
+            chunks = [missing[i : i + chunk] for i in range(0, len(missing), chunk)]
+            with ProcessPoolExecutor(
+                max_workers=min(eff_w, len(chunks)), mp_context=mp.get_context("forkserver")
+            ) as ex:
+                vals = [v for part in ex.map(metric_keys_chunk, chunks) for v in part]
+        else:
+            vals = metric_keys_chunk(missing)
+        if len(_ANALOG_MK_CACHE) + len(missing) > _ANALOG_MK_CACHE_MAX:
+            _ANALOG_MK_CACHE.clear()
+        for s, v in zip(missing, vals, strict=True):
+            _ANALOG_MK_CACHE[s] = v
+    return [_ANALOG_MK_CACHE[s] for s in uniq]
+
+
 def _prepare_eval_analog_lookup(
     analog_index: AnalogIndex | None,
     cand_smiles_list: list[list[str]] | None,
@@ -165,14 +189,14 @@ def _prepare_eval_analog_lookup(
     fps, bits = smiles_to_fp_u64(uniq)
     p_idx, p_sim = retrieve_analogs_for_smiles(analog_index, uniq, 1, k=k_retrieve, device=device, cand_fps=(fps, bits))
     n_idx, n_sim = retrieve_analogs_for_smiles(analog_index, uniq, -1, k=k_retrieve, device=device, cand_fps=(fps, bits))
-    mks = metric_keys(uniq)
+    mks = _resolve_analog_mks(uniq)
     lookup = {
         s: (
             p_idx[i],
             p_sim[i],
             n_idx[i],
             n_sim[i],
-            int(hash_ik14_bytes(mks[i].encode("ascii") if isinstance(mks[i], str) else bytes(mks[i]))) if mks[i] else 0,
+            int(hash_ik14_bytes(mks[i].encode("ascii", errors="ignore"))) if mks[i] else 0,
         )
         for i, s in enumerate(uniq)
     }

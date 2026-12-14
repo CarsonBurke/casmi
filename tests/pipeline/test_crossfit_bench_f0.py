@@ -912,3 +912,15 @@ def test_isophys_analog_masked_exclusion_and_chem_metric_keys_chunk(tmp_path: Pa
     assert res_row_mask.report["has_isophys_analog"] is True
     assert res_row_mask.report["used_isophys_analog"] is False
     assert seen["analog_index"] is None
+
+    import casmi.core.chem as core_chem
+
+    def _forbid_disk_cache(*a, **k):
+        raise AssertionError("MetricKeys disk cache must not be opened during serving")
+
+    monkeypatch.setattr(core_chem, "MetricKeys", _forbid_disk_cache)
+    iso_score._ANALOG_MK_CACHE.clear()
+    lookup, gpu_tbls = iso_score._prepare_eval_analog_lookup(idx, [["CCO", "CCCO"]], torch.device("cpu"))
+    assert lookup is not None and gpu_tbls is not None
+    assert lookup["CCO"][4] == int(iso_analog.hash_ik14_bytes(str(metric_key("CCO")).encode("ascii")))
+    assert lookup["CCCO"][4] == int(iso_analog.hash_ik14_bytes(str(metric_key("CCCO")).encode("ascii")))
