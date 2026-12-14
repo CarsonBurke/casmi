@@ -14,6 +14,8 @@ STAGE1_KINDS = ("crossfit", "bag")
 C1_MODES = ("mixture", "bayes_odds", "bayes_product")
 C3_MODES = ("off", "static", "online")
 C3_INTERLEAVES = ("auto", "bayesian", "splice")
+C3_GATE_ISO_METRICS = ("ll_gen", "score")
+C3_WRITER_PRESETS = ("auto", "lib_only", "v2", "v1", "blind")
 GPU_STAGE_POLICIES = ("auto", "true", "false")
 SHIFT_POLICIES = ("auto", "true", "false")
 BAG_MAX_SCANS = 7
@@ -128,11 +130,15 @@ class PipelineConfig:
     c3_interleave: str = "auto"
     c3_gate_c1_max: float = 0.75
     c3_gate_iso_max: float = 2.0
+    c3_gate_iso_metric: str = "ll_gen"
+    c3_gate_ll_gen_max: float = 0.75
     c3_max_iso_cands: int = 48
     c3_vocab_dir: str | None = None
     c3_splice_score: float | None = None
     c3_max_inject: int = 12
     c3_writer_ckpt: str = ""
+    c3_writer_preset: str = "lib_only"
+    c3_writer_max_formulas: int = 2
     c3_writer_draws: int = 128
     c3_writer_temp: float = 0.9
     c3_writer_top_k: int = 48
@@ -205,6 +211,11 @@ class PipelineConfig:
             )
         _require_float("c3_gate_c1_max", self.c3_gate_c1_max, min_val=0.0)
         _require_float("c3_gate_iso_max", self.c3_gate_iso_max)
+        if self.c3_gate_iso_metric not in C3_GATE_ISO_METRICS:
+            raise ValueError(
+                f"c3_gate_iso_metric must be one of {C3_GATE_ISO_METRICS}, got {self.c3_gate_iso_metric!r}"
+            )
+        _require_float("c3_gate_ll_gen_max", self.c3_gate_ll_gen_max)
         _require_int("c3_max_iso_cands", self.c3_max_iso_cands, min_val=0)
         if self.c3_vocab_dir is not None and (not isinstance(self.c3_vocab_dir, str) or not self.c3_vocab_dir.strip()):
             raise ValueError(f"c3_vocab_dir must be a non-empty string or None, got {self.c3_vocab_dir!r}")
@@ -218,6 +229,11 @@ class PipelineConfig:
                 raise ValueError(f"c3_writer_ckpt must not be whitespace-only, got {self.c3_writer_ckpt!r}")
             if self.c3_writer_ckpt != "auto" and ".." in Path(self.c3_writer_ckpt).parts:
                 raise ValueError(f"c3_writer_ckpt must not contain '..', got {self.c3_writer_ckpt!r}")
+        if self.c3_writer_preset not in C3_WRITER_PRESETS:
+            raise ValueError(
+                f"c3_writer_preset must be one of {C3_WRITER_PRESETS}, got {self.c3_writer_preset!r}"
+            )
+        _require_int("c3_writer_max_formulas", self.c3_writer_max_formulas, min_val=1)
         _require_int("c3_writer_draws", self.c3_writer_draws, min_val=1)
         _require_float("c3_writer_temp", self.c3_writer_temp, gt_val=0.0)
         _require_int("c3_writer_top_k", self.c3_writer_top_k, min_val=1)

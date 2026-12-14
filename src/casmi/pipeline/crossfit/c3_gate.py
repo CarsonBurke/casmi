@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -182,9 +183,53 @@ class BayesianInterleaveParams:
     w_an_rank: float = 18.0
     w_pms3_rank: float = 20.0
     w_prior_rank: float = 1.5
+    margin_scale: float = 1.0
 
 
 DEFAULT_BAYESIAN_INTERLEAVE = BayesianInterleaveParams()
+
+
+def scale_bayesian_params(
+    params: BayesianInterleaveParams,
+    *,
+    w_bag: float = 1.0,
+    w_iso: float = 4.0,
+    w_an: float = 24.0,
+    alpha_prior: float = 0.0,
+    neural_temp: float | None = None,
+) -> BayesianInterleaveParams:
+    del w_an, alpha_prior
+    if float(w_iso) > 0.0:
+        scale = float(w_iso) / 4.0
+    elif float(w_bag) > 0.0:
+        scale = float(w_bag)
+    else:
+        scale = 1.0
+    if abs(scale - 1.0) <= 1e-12 and neural_temp is None:
+        return params
+    temp_cat = float(params.temp_cat) * scale
+    if neural_temp is not None and math.isfinite(float(neural_temp)) and float(neural_temp) > 0.0:
+        temp_cat = 1.0 / float(neural_temp)
+    return BayesianInterleaveParams(
+        bias=params.bias,
+        w_delta_iso=params.w_delta_iso,
+        w_c1_prob=params.w_c1_prob,
+        w_cat_margin=params.w_cat_margin,
+        w_cat_prior=params.w_cat_prior,
+        w_pms3_top1=params.w_pms3_top1,
+        c1_veto=params.c1_veto,
+        min_pi=params.min_pi,
+        max_pi=params.max_pi,
+        temp_cat=temp_cat,
+        temp_gen=float(params.temp_gen) * scale,
+        w_s1_rank=float(params.w_s1_rank) * scale,
+        w_cross_rank=float(params.w_cross_rank) * scale,
+        w_iso_rank=float(params.w_iso_rank) * scale,
+        w_an_rank=float(params.w_an_rank) * scale,
+        w_pms3_rank=float(params.w_pms3_rank) * scale,
+        w_prior_rank=float(params.w_prior_rank) * scale,
+        margin_scale=float(params.margin_scale) / scale,
+    )
 
 
 def _softmax(scores: np.ndarray, temp: float) -> np.ndarray:
@@ -210,6 +255,7 @@ def interleave_c3_bayesian_probs(
     gen_prior: np.ndarray | None = None,
     c1_prob: float = 0.0,
     cat_top1_prior: float = 0.0,
+    cat_anchor_iso_joint: float | None = None,
     has_iso: bool = True,
     max_inject: int | None = None,
     max_rank: int = 25,
@@ -270,16 +316,21 @@ def interleave_c3_bayesian_probs(
     top_c = int(cat_ord[0])
     top_g = int(gen_ord[0])
     cat_margin = float(cat_s[top_c] - cat_s[int(cat_ord[1])]) if len(cat_ord) >= 2 else 0.0
+    ref_cat_iso = (
+        float(cat_anchor_iso_joint)
+        if (cat_anchor_iso_joint is not None and np.isfinite(float(cat_anchor_iso_joint)))
+        else float(cat_i[top_c])
+    )
     delta_iso = (
-        float(iso[top_g] - cat_i[top_c])
-        if (has_iso and np.isfinite(iso[top_g]) and np.isfinite(cat_i[top_c]))
+        float(iso[top_g] - ref_cat_iso)
+        if (has_iso and np.isfinite(iso[top_g]) and np.isfinite(ref_cat_iso))
         else 0.0
     )
     logit = (
         params.bias
         + params.w_delta_iso * delta_iso
         - params.w_c1_prob * float(np.clip(c1_prob, 0.0, 1.0))
-        - params.w_cat_margin * float(np.log1p(max(cat_margin, 0.0)))
+        - params.w_cat_margin * float(np.log1p(max(cat_margin, 0.0) * max(float(params.margin_scale), 1e-6)))
         - params.w_cat_prior * max(float(cat_top1_prior), 0.0)
         + params.w_pms3_top1 * float(np.clip(pm[top_g], 0.0, 1.0))
     )
@@ -325,6 +376,7 @@ def interleave_c3_bayesian(
     gen_prior: np.ndarray | None = None,
     c1_prob: float = 0.0,
     cat_top1_prior: float = 0.0,
+    cat_anchor_iso_joint: float | None = None,
     has_iso: bool = True,
     max_inject: int | None = None,
     max_rank: int = 25,
@@ -345,6 +397,7 @@ def interleave_c3_bayesian(
             gen_prior=gen_prior,
             c1_prob=c1_prob,
             cat_top1_prior=cat_top1_prior,
+            cat_anchor_iso_joint=cat_anchor_iso_joint,
             has_iso=has_iso,
             max_inject=max_inject,
             max_rank=max_rank,

@@ -144,11 +144,20 @@ def should_run_c3(
     c1_s1: float,
     cat_top1_iso: float | None,
     *,
+    cat_top1_ll_gen: float | None = None,
     gate_c1_max: float = 0.75,
     gate_iso_max: float = 2.0,
+    gate_ll_gen_max: float = 0.75,
+    gate_iso_metric: str = "ll_gen",
 ) -> bool:
     if math.isfinite(float(c1_s1)) and float(c1_s1) >= float(gate_c1_max):
         return False
+    if (
+        gate_iso_metric == "ll_gen"
+        and cat_top1_ll_gen is not None
+        and math.isfinite(float(cat_top1_ll_gen))
+    ):
+        return float(cat_top1_ll_gen) < float(gate_ll_gen_max)
     return not (
         cat_top1_iso is not None
         and math.isfinite(float(cat_top1_iso))
@@ -266,16 +275,22 @@ class OnlineC3Engine:
         pubchem_large_group_limit: int = c3_pubchem_guided.DEFAULT_ONLINE_LARGE_GROUP_LIMIT,
         gate_c1_max: float = 0.75,
         gate_iso_max: float = 2.0,
+        gate_ll_gen_max: float = 0.75,
+        gate_iso_metric: str = "ll_gen",
         max_iso_cands: int = 48,
         batch_size: int = 64,
         workers: int | None = None,
         extra_candidates_fn: Callable[[dict, dict], list] | None = None,
         extra_candidates_model: object | None = None,
     ) -> None:
+        if gate_iso_metric not in ("ll_gen", "score"):
+            raise ValueError(f"gate_iso_metric must be 'll_gen' or 'score', got {gate_iso_metric!r}")
         self.assets = assets
         self.device: torch.device = getattr(assets, "device", torch.device("cpu"))
         self.gate_c1_max = float(gate_c1_max)
         self.gate_iso_max = float(gate_iso_max)
+        self.gate_ll_gen_max = float(gate_ll_gen_max)
+        self.gate_iso_metric = str(gate_iso_metric)
         self.max_iso_cands = int(max_iso_cands)
         self.batch_size = max(int(batch_size), 1)
         self.workers = shard_workers(4) if workers is None else max(int(workers), 1)
@@ -354,12 +369,21 @@ class OnlineC3Engine:
         else:
             self.pubchem_index = None
 
-    def should_run(self, c1_s1: float, cat_top1_iso: float | None) -> bool:
+    def should_run(
+        self,
+        c1_s1: float,
+        cat_top1_iso: float | None,
+        *,
+        cat_top1_ll_gen: float | None = None,
+    ) -> bool:
         return should_run_c3(
             c1_s1,
             cat_top1_iso,
+            cat_top1_ll_gen=cat_top1_ll_gen,
             gate_c1_max=self.gate_c1_max,
             gate_iso_max=self.gate_iso_max,
+            gate_ll_gen_max=self.gate_ll_gen_max,
+            gate_iso_metric=self.gate_iso_metric,
         )
 
     def _expand_single(
@@ -609,6 +633,7 @@ class OnlineC3Engine:
         *,
         c1_s1_by_mid: dict[str, float] | None = None,
         cat_top1_iso_by_mid: dict[str, float | None] | None = None,
+        cat_top1_ll_gen_by_mid: dict[str, float | None] | None = None,
         cat_top_smis_by_mid: dict[str, list[str]] | None = None,
         cat_keys_by_mid: dict[str, set[str]] | None = None,
         analog_neighbors_by_mid: dict[str, list[dict]] | None = None,
@@ -627,6 +652,7 @@ class OnlineC3Engine:
         t0 = time.perf_counter()
         c1_map = c1_s1_by_mid or {}
         iso_map_in = cat_top1_iso_by_mid or {}
+        ll_gen_map_in = cat_top1_ll_gen_by_mid or {}
         top_smis_map = cat_top_smis_by_mid or {}
         cat_keys_map = cat_keys_by_mid or {}
         an_map = analog_neighbors_by_mid or {}
@@ -638,10 +664,19 @@ class OnlineC3Engine:
         for mid in mol_ids:
             c1_v = float(c1_map.get(mid, 0.0))
             iso_v = iso_map_in.get(mid)
+            lg_v = ll_gen_map_in.get(mid)
             if math.isfinite(c1_v) and c1_v >= self.gate_c1_max:
                 n_skipped_c1 += 1
                 continue
-            if iso_v is not None and math.isfinite(float(iso_v)) and float(iso_v) >= self.gate_iso_max:
+            if not should_run_c3(
+                0.0,
+                iso_v,
+                cat_top1_ll_gen=lg_v,
+                gate_c1_max=1.0,
+                gate_iso_max=self.gate_iso_max,
+                gate_ll_gen_max=self.gate_ll_gen_max,
+                gate_iso_metric=self.gate_iso_metric,
+            ):
                 n_skipped_iso += 1
                 continue
             gated_mids.append(mid)
@@ -707,7 +742,7 @@ class OnlineC3Engine:
             sel_out: dict[str, dict],
         ) -> tuple[list[str], int]:
             added = 0
-            min_grp = max(4, min(12, self.max_iso_cands // 4))
+            min_grp = max(4, min(18, self.max_iso_cands // 3))
             for m in c_mids:
                 g_list = g_raw[m]
                 if not g_list:
@@ -1009,6 +1044,8 @@ class OnlineC3Engine:
                                 if h["smiles"]
                             ]
 
+                    db_keys = cat_keys_map.get(m, set())
+                    extra_excl_m = (excl_m | db_keys) if db_keys else excl_m
                     raw_cands = self._expand_single(
                         m,
                         qm,
@@ -1023,12 +1060,11 @@ class OnlineC3Engine:
                         pc_cores,
                         spec_seeds,
                         rlist,
-                        excl_m,
+                        extra_excl_m,
                         q_m2,
                         f_u_np,
                         eff_extra_fn,
                     )
-                    db_keys = cat_keys_map.get(m, set())
                     filtered = [x for x in raw_cands if x[0] not in db_keys]
                     gen_raw_by_mid[m] = filtered
                     n_gen_total += len(filtered)
@@ -1230,9 +1266,20 @@ class OnlineC3Engine:
                         clean = np.where(valid_i, arr, fill)
                         sel_by_mid[m]["iso"] = [float(v) for v in clean.tolist()]
                         sel_by_mid[m]["iso_valid"] = [bool(v) for v in valid_i.tolist()]
+                    arr_anc = arr_all[n_g:]
+                    if len(arr_anc) > 0:
+                        anc_valid = (
+                            np.asarray(raw_valid, dtype=np.bool_)[n_g:]
+                            if raw_valid is not None
+                            else np.ones(len(arr_anc), dtype=np.bool_)
+                        )
+                        valid_a = anc_valid & np.isfinite(arr_anc) & (arr_anc > -1e8)
+                        if valid_a.any():
+                            sel_by_mid[m]["cat_anchor_iso_joint"] = float(np.max(arr_anc[valid_a]))
 
             for m in sc_mids:
                 rec = sel_by_mid[m]
+                anc_joint = rec.get("cat_anchor_iso_joint")
                 cands_out: list[dict] = []
                 for ck, smi, s1v, crv, isov, isok, anv, pmv, prv, rt in zip(
                     rec["keys"],
@@ -1249,20 +1296,21 @@ class OnlineC3Engine:
                 ):
                     if not math.isfinite(s1v) or s1v <= -1e6:
                         continue
-                    cands_out.append(
-                        {
-                            "smiles": smi,
-                            "key": ck,
-                            "s1": float(s1v),
-                            "cross": float(crv) if math.isfinite(crv) else 0.0,
-                            "iso": float(isov) if (isok and math.isfinite(isov)) else 0.0,
-                            "iso_valid": bool(isok),
-                            "an": float(anv) if math.isfinite(anv) else 0.0,
-                            "pms3": float(pmv) if math.isfinite(pmv) else 0.0,
-                            "prior": float(prv) if math.isfinite(prv) else 0.0,
-                            "route": rt,
-                        }
-                    )
+                    item = {
+                        "smiles": smi,
+                        "key": ck,
+                        "s1": float(s1v),
+                        "cross": float(crv) if math.isfinite(crv) else 0.0,
+                        "iso": float(isov) if (isok and math.isfinite(isov)) else 0.0,
+                        "iso_valid": bool(isok),
+                        "an": float(anv) if math.isfinite(anv) else 0.0,
+                        "pms3": float(pmv) if math.isfinite(pmv) else 0.0,
+                        "prior": float(prv) if math.isfinite(prv) else 0.0,
+                        "route": rt,
+                    }
+                    if anc_joint is not None and math.isfinite(float(anc_joint)):
+                        item["cat_anchor_iso_joint"] = float(anc_joint)
+                    cands_out.append(item)
                 if cands_out:
                     out_by_mid[m] = cands_out
 

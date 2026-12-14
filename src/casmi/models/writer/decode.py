@@ -63,6 +63,27 @@ PORTFOLIO_PRESETS: dict[str, tuple[tuple[str, ...], tuple[float, ...], tuple[str
 }
 
 
+def resolve_portfolio_preset(
+    preset: str,
+    *,
+    context_slots: int,
+    has_lib: bool,
+    has_db: bool,
+    trained_db: bool = False,
+) -> str:
+    if preset != "auto" and preset not in PORTFOLIO_PRESETS:
+        raise ValueError(f"unknown portfolio preset {preset!r}")
+    if context_slots <= 0:
+        return "blind"
+    if preset == "auto":
+        if trained_db and has_db:
+            return "v2"
+        return "lib_only" if has_lib else "blind"
+    if preset in ("v1", "v2") and not has_db:
+        return "lib_only" if has_lib else "blind"
+    return preset
+
+
 @dataclass(frozen=True)
 class AnalogSeed:
     smiles: str
@@ -410,30 +431,43 @@ class WriterDecodeWorkspace:
         target_charge: torch.Tensor | None = None,
         max_steps: int | None = None,
         early_exit_frac: float = 1.0,
+        check_every: int = 8,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         if self.grammar is not None and (hydrogens is None or hydrogens.shape != (self.q_batch,)):
             raise ValueError("strict SMILES sampling requires one hydrogen count per query")
         full_steps = self.length - 1
         eff_steps = full_steps if max_steps is None else max(1, min(int(max_steps), full_steps))
+        eff_check = max(1, int(check_every))
         if self.use_cuda_graph:
             self.capture(heavy, hydrogens, target_charge)
         n_full_chunks = full_steps // self.graph_chunk
         max_chunks = min(n_full_chunks, (eff_steps + self.graph_chunk - 1) // self.graph_chunk)
+        chunk_check = max(1, (eff_check + self.graph_chunk - 1) // self.graph_chunk)
         run_remainder = (self.remainder_graph is not None) and (eff_steps >= full_steps)
         ids_out, sc_out, done_out = [], [], []
         for _ in range(rounds):
             self.reset(heavy, hydrogens, target_charge)
             if self.use_cuda_graph and self.graph is not None:
-                for _ in range(max_chunks):
+                exited = False
+                for chunk_i in range(max_chunks):
                     self.graph.replay()
-                    if self._enough_finished(early_exit_frac):
+                    if (
+                        chunk_i + 1 < max_chunks
+                        and (chunk_i + 1) % chunk_check == 0
+                        and self._enough_finished(early_exit_frac)
+                    ):
+                        exited = True
                         break
-                if run_remainder and not self._enough_finished(early_exit_frac):
+                if run_remainder and not exited and not self._enough_finished(early_exit_frac):
                     self.remainder_graph.replay()
             else:
-                for _ in range(eff_steps):
+                for step in range(eff_steps):
                     self._body()
-                    if self._enough_finished(early_exit_frac):
+                    if (
+                        step + 1 < eff_steps
+                        and (step + 1) % eff_check == 0
+                        and self._enough_finished(early_exit_frac)
+                    ):
                         break
             ids_out.append(self.ids.view(self.q_batch, self.width, self.length).to(torch.uint8).cpu())
             sc_out.append(self.score.view(self.q_batch, self.width).cpu())
@@ -711,7 +745,7 @@ def decode_portfolio(
     spectral_analogs: list[list[AnalogSeed]] | None = None,
     db_seeds: list[list[AnalogSeed]] | None = None,
     exclude_keys: list[set[str]] | None = None,
-    preset: str = "v2",
+    preset: str = "lib_only",
     draws_per_slice: int = 64,
     width: int = 64,
     max_candidates: int = 256,
@@ -721,15 +755,30 @@ def decode_portfolio(
     use_compile: bool | None = None,
     use_cuda_graph: bool | None = None,
     early_exit_frac: float = 0.98,
+    check_every: int = 8,
+    workspace_cache: dict[tuple, WriterDecodeWorkspace] | None = None,
 ) -> list[list[GeneratedCandidate]]:
-    device = next(model.parameters()).device
+    first_param = next(model.parameters(), None)
+    device = first_param.device if first_param is not None else torch.device("cpu")
+    param_ptr = int(first_param.data_ptr()) if first_param is not None else 0
     dtype = inference_autocast_dtype(device, fp32=fp32)
     c = model.config
     n = len(formulas)
     t_scale = float(temp_scale)
     if not (t_scale > 0.0) or not math.isfinite(t_scale):
         raise ValueError(f"temp_scale must be finite and positive, got {temp_scale!r}")
-    slice_names, slice_temps, slice_kinds = PORTFOLIO_PRESETS[preset]
+    eff_preset = (
+        resolve_portfolio_preset(
+            preset,
+            context_slots=c.context,
+            has_lib=bool(spectral_analogs and any(spectral_analogs)),
+            has_db=bool(db_seeds and any(db_seeds)),
+            trained_db=False,
+        )
+        if preset == "auto"
+        else preset
+    )
+    slice_names, slice_temps, slice_kinds = PORTFOLIO_PRESETS[eff_preset]
     if draws_per_slice <= 0:
         raise ValueError(f"draws_per_slice must be positive, got {draws_per_slice}")
     if width <= 0:
@@ -752,6 +801,7 @@ def decode_portfolio(
 
     encoded_cache: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]] = {}
     ws: WriterDecodeWorkspace | None = None
+    ws_owned = workspace_cache is None
     try:
         for sid, (_, temp, kind) in enumerate(zip(slice_names, slice_temps, slice_kinds, strict=True)):
             if kind not in encoded_cache:
@@ -785,36 +835,86 @@ def decode_portfolio(
             mem, msk, cm, cmk = encoded_cache[kind]
             eff_temp = float(temp) * t_scale
             if ws is None:
-                ws = WriterDecodeWorkspace(
-                    model,
-                    vocab,
-                    mem,
-                    msk,
-                    model.token_atoms,
-                    width=width,
-                    length=c.max_len,
-                    temperature=eff_temp,
-                    fp32=fp32,
-                    ctx_mem=cm,
-                    ctx_mask=cmk,
-                    compact_cross=(n > 1 and device.type == "cuda"),
-                    grouped_cross=(n > 1 and device.type == "cuda"),
-                    strict_smiles="constrained",
-                    use_compile=use_compile,
-                    use_cuda_graph=use_cuda_graph,
-                )
+                if workspace_cache is not None:
+                    ws_key = (
+                        c.max_len,
+                        n,
+                        width,
+                        int(msk.shape[-1]),
+                        int(cmk.shape[-1]) if cmk is not None else -1,
+                        str(device),
+                        str(dtype),
+                        bool(fp32),
+                        param_ptr,
+                    )
+                    cached_ws = workspace_cache.get(ws_key)
+                    if cached_ws is not None and cached_ws.model is model:
+                        ws = cached_ws
+                        ws.update_memory(mem, msk, ctx_mem=cm, ctx_mask=cmk)
+                        ws.set_temperature(eff_temp)
+                    else:
+                        stale_keys = [
+                            k for k in workspace_cache if k[5] != str(device) or k[8] != param_ptr
+                        ]
+                        for sk in stale_keys:
+                            workspace_cache.pop(sk).close()
+                        while len(workspace_cache) >= 4:
+                            oldest = next(iter(workspace_cache))
+                            workspace_cache.pop(oldest).close()
+                        ws = WriterDecodeWorkspace(
+                            model,
+                            vocab,
+                            mem,
+                            msk,
+                            model.token_atoms,
+                            width=width,
+                            length=c.max_len,
+                            temperature=eff_temp,
+                            fp32=fp32,
+                            ctx_mem=cm,
+                            ctx_mask=cmk,
+                            compact_cross=(n > 1 and device.type == "cuda"),
+                            grouped_cross=(n > 1 and device.type == "cuda"),
+                            strict_smiles="constrained",
+                            use_compile=use_compile,
+                            use_cuda_graph=use_cuda_graph,
+                        )
+                        workspace_cache[ws_key] = ws
+                else:
+                    ws = WriterDecodeWorkspace(
+                        model,
+                        vocab,
+                        mem,
+                        msk,
+                        model.token_atoms,
+                        width=width,
+                        length=c.max_len,
+                        temperature=eff_temp,
+                        fp32=fp32,
+                        ctx_mem=cm,
+                        ctx_mask=cmk,
+                        compact_cross=(n > 1 and device.type == "cuda"),
+                        grouped_cross=(n > 1 and device.type == "cuda"),
+                        strict_smiles="constrained",
+                        use_compile=use_compile,
+                        use_cuda_graph=use_cuda_graph,
+                    )
             else:
                 ws.update_memory(mem, msk, ctx_mem=cm, ctx_mask=cmk)
                 ws.set_temperature(eff_temp)
             ws.seed(seed + 1009 * sid)
             ids_s, lp_s, done_s = ws.sample_rounds(
-                heavy, rounds, hydrogens=hydrogens, early_exit_frac=early_exit_frac
+                heavy,
+                rounds,
+                hydrogens=hydrogens,
+                early_exit_frac=early_exit_frac,
+                check_every=check_every,
             )
             all_ids.append(ids_s[:, :draws_per_slice].numpy())
             all_lp.append(lp_s[:, :draws_per_slice].numpy())
             all_done.append(done_s[:, :draws_per_slice].numpy())
     finally:
-        if ws is not None:
+        if ws is not None and ws_owned:
             ws.close()
 
     cat_ids = np.concatenate(all_ids, axis=1)
@@ -844,7 +944,7 @@ class WriterCandidateProvider:
         vocab: Vocab,
         adduct_vocab: AdductVocab,
         *,
-        preset: str = "v2",
+        preset: str = "auto",
         draws_per_slice: int = 64,
         width: int = 64,
         max_candidates: int = 128,
@@ -854,12 +954,16 @@ class WriterCandidateProvider:
         use_compile: bool | None = None,
         use_cuda_graph: bool | None = None,
         total_draws: int | None = None,
+        trained_db: bool = False,
+        check_every: int = 8,
     ):
         t_scale = float(temp_scale)
         if not (t_scale > 0.0) or not math.isfinite(t_scale):
             raise ValueError(f"temp_scale must be finite and positive, got {temp_scale!r}")
         if total_draws is not None and int(total_draws) <= 0:
             raise ValueError(f"total_draws must be positive, got {total_draws!r}")
+        if preset != "auto" and preset not in PORTFOLIO_PRESETS:
+            raise ValueError(f"unknown portfolio preset {preset!r}")
         self.model = model.eval()
         self.vocab = vocab
         self.adduct_vocab = adduct_vocab
@@ -874,6 +978,14 @@ class WriterCandidateProvider:
         self.use_compile = use_compile
         self.use_cuda_graph = use_cuda_graph
         self.total_draws = int(total_draws) if total_draws is not None else None
+        self.trained_db = bool(trained_db)
+        self.check_every = max(1, int(check_every))
+        self._workspaces: dict[tuple, WriterDecodeWorkspace] = {}
+
+    def clear_workspaces(self) -> None:
+        for ws in self._workspaces.values():
+            ws.close()
+        self._workspaces.clear()
 
     @classmethod
     def from_checkpoint(
@@ -883,7 +995,10 @@ class WriterCandidateProvider:
         device: torch.device | str = "cuda",
         **kwargs,
     ) -> WriterCandidateProvider:
-        model, vocab, _ = load_writer_checkpoint(ckpt_path, device=device)
+        model, vocab, saved = load_writer_checkpoint(ckpt_path, device=device)
+        if "trained_db" not in kwargs:
+            recipe = saved.get("recipe") if isinstance(saved, dict) else None
+            kwargs["trained_db"] = bool(recipe.get("use_synth", False)) if isinstance(recipe, dict) else False
         return cls(model, vocab, adduct_vocab, **kwargs)
 
     def generate_for_query(
@@ -909,11 +1024,19 @@ class WriterCandidateProvider:
         formulas = np.stack(f_vecs, axis=0)
         n = len(formulas)
         ev = build_evidence_rows([scans] * n, formulas, self.adduct_vocab, self.model.config)
-        eff_preset = preset or self.preset
-        if self.model.config.context <= 0:
-            eff_preset = "blind"
-        elif eff_preset in ("v1", "v2") and not db_seeds:
-            eff_preset = "lib_only" if spectral_analogs else "blind"
+        raw_preset = preset or self.preset
+        has_db_eff = (
+            bool(db_seeds) and any(len(s.mz) > 0 for s in db_seeds)
+            if raw_preset == "auto"
+            else bool(db_seeds)
+        )
+        eff_preset = resolve_portfolio_preset(
+            raw_preset,
+            context_slots=self.model.config.context,
+            has_lib=bool(spectral_analogs),
+            has_db=has_db_eff,
+            trained_db=self.trained_db,
+        )
         if draws_per_slice is not None:
             eff_draws = int(draws_per_slice)
         elif self.total_draws is not None:
@@ -939,6 +1062,8 @@ class WriterCandidateProvider:
             fp32=self.fp32,
             use_compile=self.use_compile,
             use_cuda_graph=self.use_cuda_graph,
+            check_every=self.check_every,
+            workspace_cache=self._workspaces,
         )
         merged: dict[str, GeneratedCandidate] = {}
         for cands in per_f:
@@ -982,18 +1107,68 @@ class WriterCandidateProvider:
         ]
 
 
+def _query_is_neg(scans: list[dict], adduct_vocab: AdductVocab) -> bool | None:
+    n_pos = 0
+    n_neg = 0
+    ad_index = adduct_vocab.index
+    charges = adduct_vocab.charge
+    for sc in scans:
+        aid = sc.get("adduct_id")
+        if aid is not None:
+            aid_i = int(aid)
+            if 0 <= aid_i < len(charges):
+                if int(charges[aid_i]) < 0:
+                    n_neg += 1
+                else:
+                    n_pos += 1
+                continue
+        add = str(sc.get("adduct") or "").strip()
+        if add in ad_index:
+            if int(charges[ad_index[add]]) < 0:
+                n_neg += 1
+            else:
+                n_pos += 1
+            continue
+        if add.endswith("-"):
+            n_neg += 1
+            continue
+        if add.endswith("+"):
+            n_pos += 1
+            continue
+        mode = str(sc.get("ionization_mode") or "").strip().lower()
+        if mode.startswith("neg") or mode == "-":
+            n_neg += 1
+        elif mode.startswith("pos") or mode == "+":
+            n_pos += 1
+    if n_neg == 0 and n_pos == 0:
+        return None
+    return n_neg > n_pos
+
+
+def _call_analog_lookup(lookup, key: str, is_neg: bool | None) -> dict | None:
+    if lookup is None or not key:
+        return None
+    if is_neg is not None:
+        try:
+            return lookup(key, is_neg)
+        except TypeError:
+            return lookup(key)
+    return lookup(key)
+
+
 def make_extra_candidates_fn(
     provider: WriterCandidateProvider,
     *,
     analog_lookup=None,
     db_seed_lookup=None,
-    max_formulas: int = 4,
+    max_formulas: int = 2,
     max_candidates: int | None = None,
 ):
     ad_carrier = provider.adduct_carrier
     ad_index = provider.adduct_vocab.index
 
     def _seeds_from_ctx(bag_ctx: dict, seeds_ctx: dict) -> tuple[list[AnalogSeed], list[AnalogSeed]]:
+        q_is_neg = _query_is_neg(list(bag_ctx.get("scans") or ()), provider.adduct_vocab)
         spec_out: list[AnalogSeed] = []
         seen_spec: set[str] = set()
         for nb in seeds_ctx.get("analog_neighbors") or ():
@@ -1001,8 +1176,14 @@ def make_extra_candidates_fn(
                 break
             smi = str(nb.get("ref_smiles") or "")
             rk = str(nb.get("ref_key") or "")
+            nb_pol = nb.get("polarity")
+            eff_is_neg = (
+                int(nb_pol) < 0
+                if (isinstance(nb_pol, (int, np.integer)) and int(nb_pol) != 0)
+                else q_is_neg
+            )
             if not smi and analog_lookup is not None and rk:
-                got = analog_lookup(rk)
+                got = _call_analog_lookup(analog_lookup, rk, eff_is_neg)
                 if got is not None:
                     smi = str(got.get("smiles") or "")
                     nb = {**nb, **got}
@@ -1012,7 +1193,7 @@ def make_extra_candidates_fn(
             w = nb.get("ref_w") if nb.get("ref_w") is not None else nb.get("w")
             if mz is None or w is None:
                 if analog_lookup is not None and rk:
-                    got = analog_lookup(rk)
+                    got = _call_analog_lookup(analog_lookup, rk, eff_is_neg)
                     if got is not None:
                         mz = got.get("mz")
                         w = got.get("w")
@@ -1048,7 +1229,9 @@ def make_extra_candidates_fn(
                 w = np.zeros(0, dtype=np.float32)
                 carrier = -1
                 if analog_lookup is not None:
-                    got = analog_lookup(rk) or analog_lookup(smi)
+                    got = _call_analog_lookup(analog_lookup, rk, q_is_neg) or _call_analog_lookup(
+                        analog_lookup, smi, q_is_neg
+                    )
                     if got is not None:
                         mz = np.asarray(got.get("mz", ()), dtype=np.float32)
                         w = np.asarray(got.get("w", ()), dtype=np.float32)

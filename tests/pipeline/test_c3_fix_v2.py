@@ -1,0 +1,837 @@
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import polars as pl
+import pytest
+import torch
+from rdkit import Chem
+from rdkit.Chem import Descriptors
+
+from casmi.core.chem import PROTON, formula_vector, metric_key, parse_formula
+from casmi.core.spectra import AdductVocab
+from casmi.models.writer import decode as writer_decode
+from casmi.models.writer.annotate import adduct_carrier_table
+from casmi.models.writer.decode import (
+    PORTFOLIO_PRESETS,
+    WriterCandidateProvider,
+    WriterDecodeWorkspace,
+    build_evidence_rows,
+    decode_portfolio,
+    make_analog_seed,
+    make_extra_candidates_fn,
+    resolve_portfolio_preset,
+)
+from casmi.models.writer.model import AnalogWriter, WriterConfig
+from casmi.models.writer.vocab import Vocab
+from casmi.pipeline.crossfit import c3_gate, c3_online, c3_site_score, catalogue, scorer
+from casmi.pipeline.crossfit import inference as cf_inf
+from casmi.pipeline.crossfit.inference import InferenceAssets, predict_dataframe
+from casmi.pipeline.crossfit.pipeline_cfg import PipelineConfig
+from casmi.pipeline.crossfit.serve import _load_smiles_lookup
+
+
+def _load_script(name: str, rel_path: str):
+    if name in sys.modules:
+        return sys.modules[name]
+    repo = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(name, repo / rel_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _mk(smi: str) -> str:
+    val = metric_key(smi)
+    return val.decode("utf-8") if isinstance(val, bytes) else str(val)
+
+
+def _tiny_writer(adduct_names: list[str], *, context: int = 2, max_len: int = 32, seed: int = 13):
+    vocab = Vocab.default()
+    adduct_vocab = AdductVocab(adduct_names)
+    cfg = WriterConfig(
+        vocab=len(vocab),
+        pad=vocab.pad,
+        d=64,
+        heads=4,
+        enc_layers=1,
+        dec_layers=2,
+        ffn_mult=2,
+        dropout=0.0,
+        max_len=max_len,
+        spectra=2,
+        peaks=16,
+        alts=2,
+        d_alt=16,
+        mass_bands=8,
+        sources=2,
+        energies=3,
+        adducts=len(adduct_vocab),
+        context=context,
+        context_v2=True,
+        annotated=False,
+    )
+    torch.manual_seed(seed)
+    model = AnalogWriter(cfg, vocab).eval()
+    return model, vocab, adduct_vocab
+
+
+def _write_tiny_crossfit_env(root: Path, smis: list[str]):
+    from rdkit.Chem import rdFingerprintGenerator, rdMolDescriptors
+
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    store = root / "static/casmi-isomers-index"
+    cat_dir = root / "static/crossfit/catalogue"
+    store.mkdir(parents=True, exist_ok=True)
+    cat_dir.mkdir(parents=True, exist_ok=True)
+
+    by_f: dict[tuple[int, ...], list[int]] = {}
+    vecs: list[np.ndarray] = []
+    masses: list[float] = []
+    for i, s in enumerate(smis):
+        m = Chem.MolFromSmiles(s)
+        assert m is not None
+        fv = formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(m))).astype(np.int16)
+        vecs.append(fv)
+        masses.append(float(Descriptors.ExactMolWt(m)))
+        by_f.setdefault(tuple(fv.tolist()), []).append(i)
+
+    grouped = sorted(by_f.items(), key=lambda kv: (masses[kv[1][0]], kv[0]))
+    ord_rows: list[int] = []
+    g_forms: list[np.ndarray] = []
+    g_masses: list[float] = []
+    g_off = [0]
+    for _fk, idxs in grouped:
+        ord_rows.extend(idxs)
+        g_forms.append(vecs[idxs[0]])
+        g_masses.append(masses[idxs[0]])
+        g_off.append(len(ord_rows))
+
+    smis_o = [smis[i] for i in ord_rows]
+    n = len(smis_o)
+    fp_arr = np.vstack(
+        [np.packbits(gen.GetFingerprintAsNumPy(Chem.MolFromSmiles(s)).astype(np.uint8)).view(np.uint64) for s in smis_o]
+    ).astype(np.uint64)
+    raw_b = [s.encode("ascii") for s in smis_o]
+    np.save(store / "fp.npy", fp_arr)
+    np.save(store / "ident.npy", np.arange(n, dtype=np.uint64))
+    np.save(store / "group_off.npy", np.asarray(g_off, dtype=np.int64))
+    np.save(store / "group_mass.npy", np.asarray(g_masses, dtype=np.float64))
+    np.save(store / "group_formula.npy", np.vstack(g_forms).astype(np.int16))
+    np.save(store / "smiles_heap.npy", np.frombuffer(b"".join(raw_b), dtype=np.uint8))
+    np.save(store / "smiles_off.npy", np.r_[0, np.cumsum([len(x) for x in raw_b])].astype(np.int64))
+    (store / "meta.json").write_text(f'{{"build": "tiny", "rows": {n}}}', encoding="utf-8")
+
+    np.save(cat_dir / "prior.npy", np.zeros((n, len(catalogue.PRIOR)), dtype=np.float16))
+    np.save(cat_dir / "ext_fp.npy", np.zeros((0, 32), dtype=np.uint64))
+    np.save(cat_dir / "ext_formula.npy", np.zeros((0, 16), dtype=np.int16))
+    np.save(cat_dir / "ext_mass.npy", np.zeros((0,), dtype=np.float64))
+    np.save(cat_dir / "ext_ok.npy", np.zeros((0,), dtype=bool))
+    pl.DataFrame(
+        {"metric_key": [], "ik14": [], "smiles": [], "formula": [], "charge": [], "primary_source": []},
+        schema={
+            "metric_key": pl.String,
+            "ik14": pl.String,
+            "smiles": pl.String,
+            "formula": pl.String,
+            "charge": pl.Int64,
+            "primary_source": pl.String,
+        },
+    ).write_parquet(cat_dir / "ext.parquet")
+    (cat_dir / "manifest.json").write_text(
+        f'{{"store_build": "tiny", "store_rows": {n}, "extension_rows": 0, "prior": {list(catalogue.PRIOR)!r}}}'.replace(
+            "'", '"'
+        ),
+        encoding="utf-8",
+    )
+
+    bundle = root / "bundle"
+    art = bundle / "artifacts"
+    art.mkdir(parents=True, exist_ok=True)
+    torch.manual_seed(5)
+    sc_cfg = scorer.Config(width=32, layers=1, heads=2, embed=16, candidate_width=32, frequencies=8, dropout=0.0)
+    sc_model = scorer.Scorer(sc_cfg)
+    torch.save(
+        {
+            "config": sc_model.describe(),
+            "model": sc_model.state_dict(),
+            "adduct_vocab": {"[M+H]+": 6, "[M-H]-": 19},
+            "prior_names": list(catalogue.PRIOR),
+            "prior": scorer.Prior(len(catalogue.PRIOR)).state_dict(),
+        },
+        art / "scorer.pt",
+    )
+    return bundle, root / "static", store, cat_dir
+
+
+def test_ll_gen_gate_passes_high_r_slate_absent_bags(tmp_path: Path, monkeypatch) -> None:
+    assert c3_online.should_run_c3(
+        0.1, 5.5, cat_top1_ll_gen=0.2, gate_c1_max=0.75, gate_iso_max=2.0, gate_ll_gen_max=0.75, gate_iso_metric="ll_gen"
+    ) is True
+    assert c3_online.should_run_c3(
+        0.1, 5.5, cat_top1_ll_gen=0.2, gate_c1_max=0.75, gate_iso_max=2.0, gate_ll_gen_max=0.75, gate_iso_metric="score"
+    ) is False
+    assert c3_online.should_run_c3(
+        0.1, 5.5, cat_top1_ll_gen=1.2, gate_c1_max=0.75, gate_iso_max=2.0, gate_ll_gen_max=0.75, gate_iso_metric="ll_gen"
+    ) is False
+    assert c3_online.should_run_c3(
+        0.1, 5.5, cat_top1_ll_gen=None, gate_c1_max=0.75, gate_iso_max=2.0, gate_ll_gen_max=0.75, gate_iso_metric="ll_gen"
+    ) is False
+    assert c3_online.should_run_c3(
+        0.85, -1.0, cat_top1_ll_gen=-2.0, gate_c1_max=0.75, gate_iso_max=2.0, gate_ll_gen_max=0.75, gate_iso_metric="ll_gen"
+    ) is False
+
+    for bad_kw in (
+        {"c3_gate_iso_metric": "invalid"},
+        {"c3_gate_ll_gen_max": float("nan")},
+        {"c3_writer_preset": "unknown"},
+        {"c3_writer_max_formulas": 0},
+    ):
+        with pytest.raises(ValueError):
+            PipelineConfig(**bad_kw)
+
+    default_cfg = PipelineConfig()
+    assert default_cfg.c3_gate_iso_metric == "ll_gen"
+    assert default_cfg.c3_gate_ll_gen_max == pytest.approx(0.75)
+    assert default_cfg.c3_writer_preset == "lib_only"
+    assert default_cfg.c3_writer_max_formulas == 2
+
+    bundle, static, _, _ = _write_tiny_crossfit_env(tmp_path, ["CCCO", "CC(C)O", "CCOC"])
+    (bundle / "artifacts/isophys.pt").write_bytes(b"stub")
+    iso_score_mod = __import__("casmi.models.isophys.score", fromlist=["score"])
+    novel_smi = "c1ccc2ccccc2c1"
+
+    monkeypatch.setattr(
+        iso_score_mod,
+        "load_isophys_checkpoint",
+        lambda path, device, use_ema=True: SimpleNamespace(cfg=SimpleNamespace(eval_max_peaks=96)),
+    )
+
+    def _fake_iso_v42(model, raw_bags, smis_list, device, **kw):
+        out = []
+        for bag, smis in zip(raw_bags, smis_list, strict=True):
+            is_conf = len(bag) > 0 and float(bag[0]["mz"][0]) > 29.5
+            n_s = len(smis)
+            if is_conf:
+                scores = np.full(n_s, 6.2, dtype=np.float32)
+                ll_gen = np.full(n_s, 1.4, dtype=np.float32)
+            else:
+                scores = np.array([7.5 if s == novel_smi else 5.5 for s in smis], dtype=np.float32)
+                ll_gen = np.array([2.0 if s == novel_smi else 0.15 for s in smis], dtype=np.float32)
+            out.append({"score": scores, "ll_gen": ll_gen, "valid": np.ones(n_s, dtype=np.bool_)})
+        return out
+
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _fake_iso_v42)
+
+    prop_mass = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCO")))
+    q_df = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q_ABSENT_HIGH_RSLATE",
+                "precursor_mz": prop_mass + PROTON,
+                "adduct": "[M+H]+",
+                "ms2_mzs": [28.05, 43.02],
+                "ms2_normalized_intensities": [0.5, 1.0],
+            },
+            {
+                "molecule_id": "Q_CONF_LLGEN",
+                "precursor_mz": prop_mass + PROTON,
+                "adduct": "[M+H]+",
+                "ms2_mzs": [30.05, 43.02],
+                "ms2_normalized_intensities": [0.5, 1.0],
+            },
+        ]
+    )
+
+    cfg_ll = PipelineConfig(
+        stage1_kind="crossfit",
+        use_isophys=True,
+        w_iso=1.0,
+        w_bag=0.25,
+        c3_mode="online",
+        c3_gate_iso_metric="ll_gen",
+        c3_gate_ll_gen_max=0.75,
+        c3_gate_iso_max=2.0,
+        c3_max_iso_cands=8,
+        hidden_electron_shift="false",
+    )
+    assets_ll = InferenceAssets.load(bundle, static, cfg_ll, device_name="cpu", strict=True)
+    assert assets_ll.c3_online_engine is not None
+    assets_ll.c3_online_engine.extra_candidates_fn = lambda b, s: [{"smiles": novel_smi, "route": "c3_writer", "pms3": 0.0}]
+    res_ll = predict_dataframe(q_df, assets_ll, cfg_ll, strict=True)
+    assert res_ll.report["c3_online_stats"]["n_gated"] == 1
+    assert res_ll.report["c3_online_stats"]["n_skipped_iso"] == 1
+
+    cfg_sc = PipelineConfig(
+        stage1_kind="crossfit",
+        use_isophys=True,
+        w_iso=1.0,
+        w_bag=0.25,
+        c3_mode="online",
+        c3_gate_iso_metric="score",
+        c3_gate_iso_max=2.0,
+        c3_max_iso_cands=8,
+        hidden_electron_shift="false",
+    )
+    assets_sc = InferenceAssets.load(bundle, static, cfg_sc, device_name="cpu", strict=True)
+    assert assets_sc.c3_online_engine is not None
+    assets_sc.c3_online_engine.extra_candidates_fn = lambda b, s: [{"smiles": novel_smi, "route": "c3_writer", "pms3": 0.0}]
+    res_sc = predict_dataframe(q_df, assets_sc, cfg_sc, strict=True)
+    assert res_sc.report["c3_online_stats"]["n_gated"] == 0
+    assert res_sc.report["c3_online_stats"]["n_skipped_iso"] == 2
+
+
+def test_writer_lib_only_preset_sync_stride_and_workspace_reuse(tmp_path: Path, monkeypatch) -> None:
+    names, temps, kinds = PORTFOLIO_PRESETS["lib_only"]
+    assert len(names) == 4
+    assert temps == (0.90, 1.00, 1.10, 1.05)
+    assert kinds == ("lib", "lib", "lib", "blind")
+    assert all(not k.startswith("db") for k in kinds)
+
+    assert resolve_portfolio_preset("auto", context_slots=4, has_lib=True, has_db=True, trained_db=False) == "lib_only"
+    assert resolve_portfolio_preset("auto", context_slots=4, has_lib=True, has_db=True, trained_db=True) == "v2"
+    assert resolve_portfolio_preset("auto", context_slots=4, has_lib=False, has_db=False, trained_db=False) == "blind"
+    assert resolve_portfolio_preset("v2", context_slots=4, has_lib=True, has_db=True, trained_db=False) == "v2"
+    assert resolve_portfolio_preset("lib_only", context_slots=4, has_lib=True, has_db=True, trained_db=True) == "lib_only"
+
+    adduct_names = ["[M+H]+", "[M-H]-", "[M+Na]+"]
+    model, vocab, adduct_vocab = _tiny_writer(adduct_names, context=2, max_len=28, seed=17)
+    ckpt_p = tmp_path / "writer_nosynth.pt"
+    torch.save(
+        {
+            "vocab": list(vocab.tokens),
+            "config": model.config.__dict__,
+            "model": model.state_dict(),
+            "recipe": {"use_synth": False},
+        },
+        ckpt_p,
+    )
+
+    seen_kinds: list[str] = []
+    orig_build_ctx = writer_decode.build_context_rows
+
+    def _spy_build_ctx(*args, **kwargs):
+        seen_kinds.append(str(kwargs.get("slice_kind", "lib")))
+        return orig_build_ctx(*args, **kwargs)
+
+    monkeypatch.setattr(writer_decode, "build_context_rows", _spy_build_ctx)
+
+    provider = WriterCandidateProvider.from_checkpoint(
+        ckpt_p,
+        adduct_vocab,
+        device="cpu",
+        preset="auto",
+        draws_per_slice=4,
+        width=4,
+        max_candidates=16,
+        seed=9,
+        fp32=True,
+        use_compile=False,
+        use_cuda_graph=False,
+    )
+    assert provider.trained_db is False
+
+    scans = [
+        {"adduct": "[M+H]+", "precursor_mz": 75.044, "ce": [20.0], "mz": [45.033, 57.033], "intensity": [1.0, 0.5]}
+    ]
+    seed_lib = make_analog_seed("CC(=O)O", np.array([45.033, 61.028]), np.array([1.0, 0.5]), sim=0.72, carrier=0, kind=0.0)
+    seed_db = make_analog_seed("COC(=O)C", np.array([45.033, 57.033]), np.array([0.9, 0.4]), sim=0.60, carrier=0, kind=1.0)
+    assert seed_lib is not None and seed_db is not None
+
+    ws_inits = 0
+    orig_ws_init = WriterDecodeWorkspace.__init__
+
+    def _spy_ws_init(self, *args, **kwargs):
+        nonlocal ws_inits
+        ws_inits += 1
+        return orig_ws_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(WriterDecodeWorkspace, "__init__", _spy_ws_init)
+
+    out_q1 = provider.generate_for_query(scans, ["C3H6O2", "C4H8O2"], spectral_analogs=[seed_lib], db_seeds=[seed_db])
+    out_q2 = provider.generate_for_query(scans, ["C3H6O2", "C4H8O2"], spectral_analogs=[seed_lib], db_seeds=[seed_db])
+    out_q3 = provider.generate_for_query(scans, ["C3H6O2", "C4H8O2"], spectral_analogs=[seed_lib], db_seeds=[seed_db])
+
+    assert seen_kinds
+    assert all(not k.startswith("db") for k in seen_kinds)
+    assert set(seen_kinds) == {"lib", "blind"}
+    assert ws_inits == 1
+    assert len(provider._workspaces) == 1
+    assert out_q1 == out_q2 == out_q3
+
+    formulas = np.stack([formula_vector(parse_formula("C3H6O2")), formula_vector(parse_formula("C4H8O2"))], axis=0)
+    ev = build_evidence_rows([scans, scans], formulas, adduct_vocab, model.config)
+    ad_carrier = adduct_carrier_table(adduct_vocab.names)
+    fresh = decode_portfolio(
+        model,
+        vocab,
+        ev,
+        formulas,
+        ad_carrier,
+        spectral_analogs=[[seed_lib], [seed_lib]],
+        db_seeds=[[seed_db], [seed_db]],
+        preset="lib_only",
+        draws_per_slice=4,
+        width=4,
+        max_candidates=16,
+        seed=9,
+        fp32=True,
+        use_compile=False,
+        use_cuda_graph=False,
+        workspace_cache=None,
+    )
+    merged_fresh: dict[str, object] = {}
+    for cands in fresh:
+        for c in cands:
+            prev = merged_fresh.get(c.key)
+            if prev is None or (c.count, c.logp) > (prev.count, prev.logp):
+                merged_fresh[c.key] = c
+    expected_fresh = sorted(merged_fresh.values(), key=lambda c: (-c.count, -c.logp, c.key))[:16]
+    assert out_q1 == expected_fresh
+
+    counts_t = torch.as_tensor(formulas[:1])
+    mem, msk = model.encode_formula(counts_t)
+    ws_1 = WriterDecodeWorkspace(
+        model,
+        vocab,
+        mem,
+        msk,
+        model.token_atoms,
+        width=6,
+        length=model.config.max_len,
+        fp32=True,
+        strict_smiles="constrained",
+        use_compile=False,
+        use_cuda_graph=False,
+    )
+    ws_8 = WriterDecodeWorkspace(
+        model,
+        vocab,
+        mem,
+        msk,
+        model.token_atoms,
+        width=6,
+        length=model.config.max_len,
+        fp32=True,
+        strict_smiles="constrained",
+        use_compile=False,
+        use_cuda_graph=False,
+    )
+    checks_1 = 0
+    checks_8 = 0
+    orig_ef_1 = ws_1._enough_finished
+    orig_ef_8 = ws_8._enough_finished
+
+    def _cnt_1(frac):
+        nonlocal checks_1
+        checks_1 += 1
+        return orig_ef_1(frac)
+
+    def _cnt_8(frac):
+        nonlocal checks_8
+        checks_8 += 1
+        return orig_ef_8(frac)
+
+    ws_1._enough_finished = _cnt_1
+    ws_8._enough_finished = _cnt_8
+
+    ws_1.seed(42)
+    ids_1, sc_1, done_1 = ws_1.sample_rounds(
+        model.heavy(counts_t), 1, hydrogens=counts_t[:, writer_decode.I_H].to(torch.int32), early_exit_frac=1.0, check_every=1
+    )
+    ws_8.seed(42)
+    ids_8, sc_8, done_8 = ws_8.sample_rounds(
+        model.heavy(counts_t), 1, hydrogens=counts_t[:, writer_decode.I_H].to(torch.int32), early_exit_frac=1.0, check_every=8
+    )
+    assert torch.equal(done_1, done_8)
+    assert torch.allclose(sc_1, sc_8, atol=1e-6)
+    smis_1 = [vocab.decode(row) for row in ids_1[0].tolist()]
+    smis_8 = [vocab.decode(row) for row in ids_8[0].tolist()]
+    assert smis_1 == smis_8
+    assert checks_8 < checks_1
+    assert checks_8 <= max(1, (checks_1 + 7) // 8)
+    ws_1.close()
+    ws_8.close()
+    provider.clear_workspaces()
+    assert provider._workspaces == {}
+
+    bench_mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
+    args = bench_mod.parse_args(["--tag", "t_v2"])
+    assert args.writer_preset == "lib_only"
+    assert args.writer_max_formulas == 2
+
+
+def test_bayesian_scale_matching_and_joint_slate_delta_iso(tmp_path: Path, monkeypatch) -> None:
+    base_cat = np.array([8.0, 5.5, 4.0, 2.0], dtype=np.float64)
+    iso_cat = np.array([-1.0, -2.0, -2.5, -3.5], dtype=np.float64)
+    an_cat = np.array([0.25, 0.15, 0.10, 0.05], dtype=np.float64)
+    cat_k = ["C1", "C2", "C3", "C4"]
+    gen_k = ["G1", "G2", "G3"]
+    gen_s1 = np.array([9.0, 7.5, 6.0], dtype=np.float64)
+    gen_cr = np.array([1.2, 0.8, 0.3], dtype=np.float64)
+    gen_iso = np.array([0.8, -0.5, -1.5], dtype=np.float64)
+    gen_an = np.array([0.35, 0.20, 0.10], dtype=np.float64)
+    gen_pm = np.array([0.4, 0.1, 0.0], dtype=np.float64)
+    gen_pr = np.array([0.5, 0.2, 0.0], dtype=np.float64)
+
+    cat_s_4 = 1.0 * base_cat + 4.0 * iso_cat + 24.0 * an_cat
+    cat_s_1 = 0.25 * base_cat + 1.0 * iso_cat + 6.0 * an_cat
+
+    p_def = c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
+    assert c3_gate.scale_bayesian_params(p_def, w_bag=1.0, w_iso=4.0, w_an=24.0) == p_def
+
+    p_1 = c3_gate.scale_bayesian_params(p_def, w_bag=0.25, w_iso=1.0, w_an=6.0)
+    assert p_1.temp_cat == pytest.approx(0.75)
+    assert p_1.temp_gen == pytest.approx(0.75)
+    assert p_1.w_iso_rank == pytest.approx(1.0)
+    assert p_1.margin_scale == pytest.approx(4.0)
+
+    probs_4 = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s_4,
+        iso_cat,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_iso,
+        gen_an,
+        gen_pms3=gen_pm,
+        gen_prior=gen_pr,
+        c1_prob=0.05,
+        cat_top1_prior=0.3,
+        params=p_def,
+    )
+    probs_1 = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s_1,
+        iso_cat,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_iso,
+        gen_an,
+        gen_pms3=gen_pm,
+        gen_prior=gen_pr,
+        c1_prob=0.05,
+        cat_top1_prior=0.3,
+        params=p_1,
+    )
+    assert [k for k, _ in probs_1] == [k for k, _ in probs_4]
+    np.testing.assert_allclose([p for _, p in probs_1], [p for _, p in probs_4], rtol=1e-12, atol=1e-12)
+
+    nt = 1.25
+    p_nt = c3_gate.scale_bayesian_params(p_def, w_bag=0.25, w_iso=1.0, w_an=6.0, neural_temp=nt)
+    assert p_nt.temp_cat == pytest.approx(1.0 / nt)
+    probs_nt = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            cat_k,
+            cat_s_1,
+            iso_cat,
+            gen_k,
+            gen_s1,
+            gen_cr,
+            gen_iso,
+            gen_an,
+            params=p_nt,
+        )
+    )
+    z_ref = (cat_s_1 - float(cat_s_1.max())) * nt
+    q_ref = np.exp(z_ref) / float(np.exp(z_ref).sum())
+    assert (probs_nt["C1"] / probs_nt["C2"]) == pytest.approx(float(q_ref[0] / q_ref[1]), rel=1e-10)
+
+    cat_s_uncert = np.array([2.0, 1.9, 1.8, 1.7], dtype=np.float64)
+    probs_biased = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s_uncert,
+        np.array([4.5, 3.0, 2.0, 1.0]),
+        gen_k,
+        gen_s1,
+        gen_cr,
+        np.array([2.5, 0.2, -0.5]),
+        gen_an,
+        params=p_1,
+    )
+    probs_joint = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s_uncert,
+        np.array([4.5, 3.0, 2.0, 1.0]),
+        gen_k,
+        gen_s1,
+        gen_cr,
+        np.array([2.5, 0.2, -0.5]),
+        gen_an,
+        cat_anchor_iso_joint=0.5,
+        params=p_1,
+    )
+    probs_joint_shifted = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s_uncert,
+        np.array([4.5, 3.0, 2.0, 1.0]),
+        gen_k,
+        gen_s1,
+        gen_cr,
+        np.array([2.5 + 3.0, 0.2 + 3.0, -0.5 + 3.0]),
+        gen_an,
+        cat_anchor_iso_joint=0.5 + 3.0,
+        params=p_1,
+    )
+    assert probs_biased[0][0] == "C1"
+    assert probs_joint[0][0] == "G1"
+    assert dict(probs_joint)["G1"] > dict(probs_biased)["G1"] * 5.0
+    assert [k for k, _ in probs_joint] == [k for k, _ in probs_joint_shifted]
+    np.testing.assert_allclose(
+        [p for _, p in probs_joint], [p for _, p in probs_joint_shifted], rtol=1e-12, atol=1e-12
+    )
+
+    _, _, store_dir, cat_dir = _write_tiny_crossfit_env(tmp_path / "slate", ["CCCO", "CC(C)O", "CCOC"])
+    cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=store_dir / "fp.npy")
+    store_smi, ext_smi = _load_smiles_lookup(store_dir, cat)
+    iso_score_mod = __import__("casmi.models.isophys.score", fromlist=["score"])
+
+    def _spy_iso(model, raw_bags, smis_list, device, **kw):
+        out = []
+        for smis in smis_list:
+            vals = [1.5 if s == "CCCCO" else (0.5 if s == "CCCO" else -0.5) for s in smis]
+            out.append({"score": np.asarray(vals, dtype=np.float32), "valid": np.ones(len(vals), dtype=np.bool_)})
+        return out
+
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _spy_iso)
+    assets = InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="crossfit",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+        isophys_model=SimpleNamespace(cfg=SimpleNamespace(eval_max_peaks=96)),
+    )
+    engine = c3_online.OnlineC3Engine(
+        assets,
+        use_pubchem=False,
+        max_iso_cands=8,
+        workers=1,
+        extra_candidates_fn=lambda b, s: [{"smiles": "CCCCO", "route": "c3_writer", "pms3": 0.0}],
+    )
+    but_mass = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCCO")))
+    cands_out, _ = engine.generate_and_score(
+        ["Q_J"],
+        {"Q_J": [{"mz": np.array([41.04]), "intensity": np.array([1.0]), "precursor_mz": but_mass + PROTON, "adduct": "[M+H]+"}]},
+        {"Q_J": but_mass},
+        cat_top_smis_by_mid={"Q_J": ["CCCO", "CC(C)O"]},
+        cat_keys_by_mid={"Q_J": {_mk("CCCO"), _mk("CC(C)O")}},
+        strict=True,
+    )
+    assert len(cands_out["Q_J"]) >= 1
+    by_s = {r["smiles"]: r for r in cands_out["Q_J"]}
+    assert "CCCCO" in by_s
+    assert all(r["cat_anchor_iso_joint"] == pytest.approx(0.5) for r in cands_out["Q_J"])
+
+    bundle_g, static_g, _, _ = _write_tiny_crossfit_env(tmp_path / "custom_gate", ["CCCO", "CC(C)O"])
+    custom_gate_p = bundle_g / "artifacts/c3_gate.json"
+    custom_gate_p.write_text('{"temp_cat": 2.5, "temp_gen": 2.5}\n', encoding="utf-8")
+    cfg_custom = PipelineConfig(
+        stage1_kind="crossfit",
+        w_bag=0.25,
+        w_iso=1.0,
+        w_an=6.0,
+        c3_mode="online",
+        c3_interleave="bayesian",
+        hidden_electron_shift="false",
+    )
+    assets_custom = InferenceAssets.load(bundle_g, static_g, cfg_custom, device_name="cpu", strict=True)
+    assert assets_custom.c3_bayesian_params_custom is True
+    assert assets_custom.c3_bayesian_params.temp_cat == pytest.approx(2.5)
+    assert assets_custom.c3_bayesian_params.temp_gen == pytest.approx(2.5)
+
+    custom_gate_p.unlink()
+    assets_auto = InferenceAssets.load(bundle_g, static_g, cfg_custom, device_name="cpu", strict=True)
+    assert assets_auto.c3_bayesian_params_custom is False
+    assert assets_auto.c3_bayesian_params.temp_cat == pytest.approx(0.75)
+    assert assets_auto.c3_bayesian_params.temp_gen == pytest.approx(0.75)
+    assert assets_auto.c3_bayesian_params.w_iso_rank == pytest.approx(1.0)
+    assert assets_auto.c3_bayesian_params.margin_scale == pytest.approx(4.0)
+
+
+def test_dual_polarity_writer_analog_lookup_and_make_extra_fn() -> None:
+    adduct_vocab = AdductVocab(["[M+H]+", "[M+Na]+", "[M+K]+", "[M-H]-", "[M+Cl]-"])
+    smi_both = "CC(=O)O"
+    rk_both = _mk(smi_both)
+    smi_pos_only = "CCO"
+    rk_pos_only = _mk(smi_pos_only)
+
+    pos_mz = np.linspace(30.0, 120.0, 10, dtype=np.float32)
+    pos_in = np.linspace(0.1, 1.0, 10, dtype=np.float32)
+    pos_only_mz = np.array([31.02, 45.03], dtype=np.float32)
+    pos_only_in = np.array([0.5, 1.0], dtype=np.float32)
+    neg_mz = np.array([41.0, 59.01, 71.0, 89.0], dtype=np.float32)
+    neg_in = np.array([0.2, 1.0, 0.4, 0.8], dtype=np.float32)
+
+    fake_an = SimpleNamespace(
+        ref_smiles={rk_both: smi_both, rk_pos_only: smi_pos_only},
+        by_pol={
+            1: SimpleNamespace(
+                keys=[rk_both, rk_pos_only],
+                ik14s=[rk_both, rk_pos_only],
+                adducts=["[M+H]+", "[M+H]+"],
+                row_ids=np.array([0, 1], dtype=np.int64),
+                off=np.array([0, 10, 12], dtype=np.int64),
+                mz=np.concatenate([pos_mz, pos_only_mz]),
+                inten=np.concatenate([pos_in, pos_only_in]),
+            ),
+            -1: SimpleNamespace(
+                keys=[rk_both],
+                ik14s=[rk_both],
+                adducts=["[M-H]-"],
+                row_ids=np.array([2], dtype=np.int64),
+                off=np.array([0, 4], dtype=np.int64),
+                mz=neg_mz,
+                inten=neg_in,
+            ),
+        },
+    )
+
+    lookup = cf_inf._build_writer_analog_lookup(fake_an, adduct_vocab)
+    assert lookup is not None
+
+    got_neg = lookup(rk_both, True)
+    assert got_neg is not None
+    assert got_neg["adduct"] == "[M-H]-"
+    assert got_neg["carrier"] == 3
+    assert len(got_neg["mz"]) == 4
+    np.testing.assert_allclose(got_neg["mz"], neg_mz)
+
+    got_pos = lookup(rk_both, False)
+    assert got_pos is not None
+    assert got_pos["adduct"] == "[M+H]+"
+    assert got_pos["carrier"] == 0
+    assert len(got_pos["mz"]) == 10
+
+    got_fb = lookup(rk_pos_only, True)
+    assert got_fb is not None
+    assert got_fb["adduct"] == "[M+H]+"
+    assert len(got_fb["mz"]) == 2
+
+    got_legacy = lookup(rk_both)
+    assert got_legacy is not None
+    assert len(got_legacy["mz"]) == 10
+
+    bench_mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
+    bench_lookup = bench_mod.build_analog_lookup(fake_an, adduct_vocab)
+    assert bench_lookup is not None
+    got_bench_neg = bench_lookup(rk_both, True)
+    assert got_bench_neg is not None and got_bench_neg["adduct"] == "[M-H]-" and len(got_bench_neg["mz"]) == 4
+
+    seen_calls: list[dict] = []
+    ad_carrier = adduct_carrier_table(adduct_vocab.names)
+
+    class _SpyProvider:
+        def __init__(self):
+            self.adduct_carrier = ad_carrier
+            self.adduct_vocab = adduct_vocab
+
+        def __call__(self, **kwargs):
+            seen_calls.append(kwargs)
+            return []
+
+    extra_fn = make_extra_candidates_fn(_SpyProvider(), analog_lookup=lookup, max_formulas=2)
+    bag_neg = {
+        "molecule_id": "Q_NEG",
+        "scans": [{"adduct": "[M-H]-", "precursor_mz": 73.029, "mz": [41.0, 59.01], "intensity": [0.5, 1.0]}],
+        "top_formulas": ["C3H6O2", "C4H8O2", "C5H10O2"],
+    }
+    seeds_neg = {
+        "analog_neighbors": [{"ref_key": rk_both, "ref_smiles": smi_both, "sim_joint": 0.75}],
+        "spec_seeds": [],
+        "exclude_keys": set(),
+    }
+    extra_fn(bag_neg, seeds_neg)
+    assert len(seen_calls) == 1
+    assert len(seen_calls[0]["target_formulas"]) == 2
+    assert len(seen_calls[0]["spectral_analogs"]) == 1
+    assert seen_calls[0]["spectral_analogs"][0].carrier == 3
+    assert len(seen_calls[0]["spectral_analogs"][0].mz) == 4
+
+    seen_calls.clear()
+    extra_legacy = make_extra_candidates_fn(
+        _SpyProvider(),
+        analog_lookup=lambda k: {"smiles": smi_both, "mz": neg_mz, "w": neg_in, "adduct": "[M-H]-", "carrier": 3}
+        if k == rk_both
+        else None,
+    )
+    extra_legacy(bag_neg, seeds_neg)
+    assert len(seen_calls) == 1
+    assert seen_calls[0]["spectral_analogs"][0].carrier == 3
+
+
+def test_gmove_route_group_writer_quota_and_cat_key_exclusion(tmp_path: Path) -> None:
+    assert c3_site_score.route_group("gmove:CH2") == "iso"
+    assert c3_site_score.route_group("gmove:CH2") == c3_site_score.route_group("pcmove:CH2")
+    assert c3_site_score.route_group("gmove:CH2") == c3_site_score.route_group("move:CH2")
+
+    quota_dict = dict(c3_site_score._GROUP_QUOTA_ORDER)
+    assert quota_dict["c3_writer"] == 18
+
+    prefixes = ["pms3:a", "pc1:a", "c3_writer", "pc2:a+b", "spec:a", "dcouple:a", "pcmove:a", "gmove:CH2"]
+    routes = [p for p in prefixes for _ in range(25)]
+    scores = np.array([50.0 - 0.1 * i for i in range(len(routes))], dtype=np.float64)
+    w_start = 2 * 25
+    scores[w_start : w_start + 25] = np.array([-10.0 - 0.1 * i for i in range(25)], dtype=np.float64)
+    sel = c3_site_score.select_stratified_topk(scores, routes, max_gen=56, min_per_group=18)
+    assert len(sel) == 56
+    grps = {c3_site_score.route_group(routes[i]) for i in sel.tolist()}
+    assert "gmove" not in grps
+    assert "iso" in grps
+    n_writer = sum(1 for i in sel.tolist() if c3_site_score.route_group(routes[i]) == "c3_writer")
+    assert n_writer >= 6
+
+    _, _, store_dir, cat_dir = _write_tiny_crossfit_env(tmp_path / "cat_excl", ["CCCO", "CC(C)O", "CCOC"])
+    cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=store_dir / "fp.npy")
+    store_smi, ext_smi = _load_smiles_lookup(store_dir, cat)
+    assets = InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="crossfit",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+    )
+    seen_excls: list[set[str]] = []
+
+    def _spy_extra(bag_ctx: dict, seeds_ctx: dict) -> list[dict]:
+        excl = set(seeds_ctx.get("exclude_keys") or ())
+        seen_excls.append(excl)
+        pool = ["CCCO", "CC(C)O", "CCCCO"]
+        return [{"smiles": s, "route": "c3_writer", "pms3": 0.0} for s in pool if _mk(s) not in excl][:1]
+
+    engine = c3_online.OnlineC3Engine(
+        assets,
+        use_pubchem=False,
+        max_iso_cands=8,
+        workers=1,
+        extra_candidates_fn=_spy_extra,
+    )
+    prop_mass = float(Descriptors.ExactMolWt(Chem.MolFromSmiles("CCCO")))
+    cat_keys = {_mk("CCCO"), _mk("CC(C)O")}
+
+    out_serving, _ = engine.generate_and_score(
+        ["Q_SERVE"],
+        {"Q_SERVE": []},
+        {"Q_SERVE": prop_mass},
+        cat_keys_by_mid={"Q_SERVE": cat_keys},
+        strict=True,
+    )
+    assert cat_keys.issubset(seen_excls[-1])
+    assert [r["smiles"] for r in out_serving["Q_SERVE"]] == ["CCCCO"]
+
+    out_bench, _ = engine.generate_and_score(
+        ["Q_BENCH"],
+        {"Q_BENCH": []},
+        {"Q_BENCH": prop_mass},
+        strict=True,
+    )
+    assert seen_excls[-1] == set()
+    assert [r["smiles"] for r in out_bench["Q_BENCH"]] == ["CCCO"]

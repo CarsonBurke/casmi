@@ -1430,6 +1430,18 @@ def _resolve_writer_adduct_vocab(
     return AdductVocab([pool[i % len(pool)] for i in range(n_adducts)])
 
 
+def _is_neg_pol(pol: object, add: str) -> bool:
+    if isinstance(pol, (int, np.integer)) and int(pol) != 0:
+        return int(pol) < 0
+    if isinstance(pol, str):
+        low = pol.strip().lower()
+        if low in ("neg", "negative", "-1", "-"):
+            return True
+        if low in ("pos", "positive", "1", "+1", "+"):
+            return False
+    return add.rstrip().endswith("-")
+
+
 def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: AdductVocab):
     by_pol = getattr(analog_index, "by_pol", None)
     if not by_pol:
@@ -1438,8 +1450,9 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
     ad_carrier = writer_ann.adduct_carrier_table(writer_adduct_vocab.names)
     ad_index = writer_adduct_vocab.index
     ref_smiles: dict[str, str] = getattr(analog_index, "ref_smiles", {})
-    best_by_key: dict[str, tuple[int, dict]] = {}
-    for pidx in by_pol.values():
+    best_by_key_pol: dict[tuple[str, bool], tuple[int, dict]] = {}
+    best_any: dict[str, tuple[int, dict]] = {}
+    for pol, pidx in by_pol.items():
         n_rep = len(pidx.keys)
         for j in range(n_rep):
             rk = str(pidx.keys[j])
@@ -1462,21 +1475,38 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
                 carrier = int(ad_carrier[ad_index[add_raw]])
             else:
                 add = add_norm
-                carrier = -1
-            prev = best_by_key.get(rk)
-            if prev is None or n_pk > prev[0]:
+                carrier = int(writer_ann.carrier_of_adduct(add_norm)) if add_norm else -1
+            is_neg = _is_neg_pol(pol, add)
+            prev_pol = best_by_key_pol.get((rk, is_neg))
+            prev_any = best_any.get(rk)
+            need_pol = prev_pol is None or n_pk > prev_pol[0]
+            need_any = prev_any is None or n_pk > prev_any[0]
+            need_ik_pol = bool(ik and ik != rk and (ik, is_neg) not in best_by_key_pol)
+            need_ik_any = bool(ik and ik != rk and ik not in best_any)
+            if need_pol or need_any or need_ik_pol or need_ik_any:
                 mz_a = np.asarray(pidx.mz[a:b], dtype=np.float32)
                 in_a = np.asarray(pidx.inten[a:b], dtype=np.float32)
                 mx = float(in_a.max()) if len(in_a) else 0.0
                 w_a = np.sqrt(np.maximum(in_a, 0.0) / max(mx, 1e-12)).astype(np.float32)
-                rec = {"smiles": smi, "mz": mz_a, "w": w_a, "adduct": add, "carrier": carrier}
-                best_by_key[rk] = (n_pk, rec)
-                if ik and ik != rk and ik not in best_by_key:
-                    best_by_key[ik] = (n_pk, rec)
-    lookup_map = {k: v[1] for k, v in best_by_key.items()}
+                rec = {"smiles": smi, "mz": mz_a, "w": w_a, "adduct": add, "carrier": carrier, "is_neg": is_neg}
+                if need_pol:
+                    best_by_key_pol[(rk, is_neg)] = (n_pk, rec)
+                if need_ik_pol:
+                    best_by_key_pol[(ik, is_neg)] = (n_pk, rec)
+                if need_any:
+                    best_any[rk] = (n_pk, rec)
+                if need_ik_any:
+                    best_any[ik] = (n_pk, rec)
+    lookup_pol = {k: v[1] for k, v in best_by_key_pol.items()}
+    lookup_any = {k: v[1] for k, v in best_any.items()}
 
-    def _lookup(key_or_smi: str) -> dict | None:
-        got = lookup_map.get(key_or_smi)
+    def _lookup(key_or_smi: str, is_neg: bool | None = None) -> dict | None:
+        if is_neg is not None:
+            got = lookup_pol.get((key_or_smi, bool(is_neg)))
+            if got is None:
+                got = lookup_pol.get((key_or_smi, not bool(is_neg)))
+            return dict(got) if got is not None else None
+        got = lookup_any.get(key_or_smi)
         return dict(got) if got is not None else None
 
     return _lookup
@@ -1509,6 +1539,7 @@ class InferenceAssets:
     c3_candidates: dict[str, list[dict]] | None = None
     c3_params: c3_gate.PostFusionSpliceParams = c3_gate.DEFAULT_SPLICE_PARAMS
     c3_bayesian_params: c3_gate.BayesianInterleaveParams = c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
+    c3_bayesian_params_custom: bool = False
     c3_online_engine: object | None = None
     c3_writer_model: object | None = None
     store_ik14: np.ndarray | None = None
@@ -1787,6 +1818,7 @@ class InferenceAssets:
         c3_candidates = None
         c3_params = replace(c3_gate.DEFAULT_SPLICE_PARAMS, interleave_cap=int(cfg.c3_max_inject))
         c3_bayesian_params = c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
+        c3_bayesian_params_custom = False
         if c3_mode != "off":
             if c3_mode == "static":
                 c3_candidates = _load_c3_candidates(art_dir)
@@ -1803,6 +1835,7 @@ class InferenceAssets:
                             f"c3_gate.json incompatible with c3_interleave='bayesian': unknown fields {unknown}"
                         )
                     c3_bayesian_params = c3_gate.BayesianInterleaveParams(**p_dict)
+                    c3_bayesian_params_custom = True
                 else:
                     splice_keys = set(c3_gate.PostFusionSpliceParams.__dataclass_fields__.keys())
                     unknown = sorted(set(p_dict.keys()) - splice_keys)
@@ -1811,6 +1844,17 @@ class InferenceAssets:
                             f"c3_gate.json incompatible with c3_interleave='splice': unknown fields {unknown}"
                         )
                     c3_params = replace(c3_gate.PostFusionSpliceParams(**p_dict), interleave_cap=int(cfg.c3_max_inject))
+            elif c3_interleave == "bayesian":
+                is_anchor4 = cfg.w_iso == 4.0 or (cfg.w_iso == 0.0 and cfg.w_bag == 1.0)
+                nt_val = float(c1_gate_model.neural_temp) if (c1_gate_model is not None and not is_anchor4) else None
+                c3_bayesian_params = c3_gate.scale_bayesian_params(
+                    c3_bayesian_params,
+                    w_bag=cfg.w_bag,
+                    w_iso=cfg.w_iso,
+                    w_an=cfg.w_an,
+                    alpha_prior=cfg.alpha_prior,
+                    neural_temp=nt_val,
+                )
 
         c3_writer_model = None
         c3_writer_extra_fn = None
@@ -1833,15 +1877,21 @@ class InferenceAssets:
                 writer_adduct_vocab = _resolve_writer_adduct_vocab(
                     c3_writer_model, writer_saved, bag_adduct_names, isophys_model, adduct_vocab
                 )
+                writer_recipe = writer_saved.get("recipe") if isinstance(writer_saved, dict) else None
+                writer_trained_db = (
+                    bool(writer_recipe.get("use_synth", False)) if isinstance(writer_recipe, dict) else False
+                )
                 provider = writer_decode.WriterCandidateProvider(
                     c3_writer_model,
                     writer_vocab,
                     writer_adduct_vocab,
+                    preset=cfg.c3_writer_preset,
                     total_draws=cfg.c3_writer_draws,
                     temp_scale=cfg.c3_writer_temp,
                     max_candidates=cfg.c3_writer_top_k,
                     use_compile=False,
                     use_cuda_graph=False,
+                    trained_db=writer_trained_db,
                 )
                 writer_analog_lookup = (
                     _build_writer_analog_lookup(analog_index, writer_adduct_vocab)
@@ -1851,6 +1901,7 @@ class InferenceAssets:
                 c3_writer_extra_fn = writer_decode.make_extra_candidates_fn(
                     provider,
                     analog_lookup=writer_analog_lookup,
+                    max_formulas=cfg.c3_writer_max_formulas,
                     max_candidates=cfg.c3_writer_top_k,
                 )
 
@@ -1878,6 +1929,7 @@ class InferenceAssets:
             c3_candidates=c3_candidates,
             c3_params=c3_params,
             c3_bayesian_params=c3_bayesian_params,
+            c3_bayesian_params_custom=c3_bayesian_params_custom,
             c3_writer_model=c3_writer_model,
             store_ik14=store_ik14,
             store_key_rows=store_key_rows,
@@ -1893,6 +1945,8 @@ class InferenceAssets:
                 bank_path=bank_p,
                 gate_c1_max=cfg.c3_gate_c1_max,
                 gate_iso_max=cfg.c3_gate_iso_max,
+                gate_ll_gen_max=cfg.c3_gate_ll_gen_max,
+                gate_iso_metric=cfg.c3_gate_iso_metric,
                 max_iso_cands=cfg.c3_max_iso_cands,
                 extra_candidates_fn=c3_writer_extra_fn,
                 extra_candidates_model=c3_writer_model,
@@ -2045,6 +2099,7 @@ def predict_dataframe(
     cand_base: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_prior: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_iso: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
+    cand_iso_gen: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_an: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     query_mass: list[float] = [float("nan")] * n_mols
     bag_spectra_ref: object | None = None
@@ -2499,6 +2554,19 @@ def predict_dataframe(
                         full_arr = np.full(n_c, fill, dtype=np.float64)
                         full_arr[sel] = clean_arr
                         cand_iso[q_i] = full_arr
+                    raw_ll_gen = res.get("ll_gen")
+                    if raw_ll_gen is not None:
+                        arr_g = np.asarray(raw_ll_gen, dtype=np.float64)
+                        valid_g = valid_iso & np.isfinite(arr_g) & (arr_g > -1e8)
+                        if valid_g.any():
+                            fill_g = float(np.min(arr_g[valid_g])) - 2.0
+                            clean_g = np.where(valid_g, arr_g, fill_g)
+                            if len(sel) == n_c:
+                                cand_iso_gen[q_i] = clean_g
+                            else:
+                                full_g = np.full(n_c, fill_g, dtype=np.float64)
+                                full_g[sel] = clean_g
+                                cand_iso_gen[q_i] = full_g
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
@@ -2644,6 +2712,7 @@ def predict_dataframe(
             c3_q_mass = {mol_ids[i]: query_mass[i] for i in c3_active_idx}
             c3_c1_s1: dict[str, float] = {}
             c3_cat_iso: dict[str, float | None] = {}
+            c3_cat_ll_gen: dict[str, float | None] = {}
             c3_cat_top_smis: dict[str, list[str]] = {}
             c3_cat_keys: dict[str, set[str]] = {}
             for i in c3_active_idx:
@@ -2674,11 +2743,15 @@ def predict_dataframe(
                     if cfg.use_analog and len(cand_an[i]) == n_c:
                         sc_i = sc_i + cfg.w_an * cand_an[i]
                     ord_i = np.argsort(-sc_i, kind="stable")
-                    c3_cat_iso[mid] = float(cand_iso[i][int(ord_i[0])]) if has_iso_i else None
+                    top_i = int(ord_i[0])
+                    c3_cat_iso[mid] = float(cand_iso[i][top_i]) if has_iso_i else None
+                    has_iso_gen_i = has_iso_i and len(cand_iso_gen[i]) == n_c
+                    c3_cat_ll_gen[mid] = float(cand_iso_gen[i][top_i]) if has_iso_gen_i else None
                     c3_cat_top_smis[mid] = [smis_i[int(p)] for p in ord_i[:16].tolist() if smis_i[int(p)]]
                     c3_cat_keys[mid] = {k for k in keys_i if k}
                 else:
                     c3_cat_iso[mid] = None
+                    c3_cat_ll_gen[mid] = None
                     c3_cat_top_smis[mid] = []
                     c3_cat_keys[mid] = set()
             c3_rem_rows = mask.removed_rows if mask is not None else None
@@ -2701,6 +2774,7 @@ def predict_dataframe(
                     c3_q_mass,
                     c1_s1_by_mid=c3_c1_s1,
                     cat_top1_iso_by_mid=c3_cat_iso,
+                    cat_top1_ll_gen_by_mid=c3_cat_ll_gen,
                     cat_top_smis_by_mid=c3_cat_top_smis,
                     cat_keys_by_mid=c3_cat_keys,
                     analog_neighbors_by_mid=analog_neighbors_by_mol,
@@ -2826,6 +2900,21 @@ def predict_dataframe(
                     else 0.0
                 )
                 b_params = assets.c3_bayesian_params
+                if not assets.c3_bayesian_params_custom and b_params == c3_gate.DEFAULT_BAYESIAN_INTERLEAVE:
+                    is_anchor4 = cfg.w_iso == 4.0 or (cfg.w_iso == 0.0 and cfg.w_bag == 1.0)
+                    nt_val = (
+                        float(assets.c1_gate_model.neural_temp)
+                        if (cfg.use_c1_gate and assets.c1_gate_model is not None and not is_anchor4)
+                        else None
+                    )
+                    b_params = c3_gate.scale_bayesian_params(
+                        b_params,
+                        w_bag=cfg.w_bag,
+                        w_iso=cfg.w_iso,
+                        w_an=cfg.w_an,
+                        alpha_prior=cfg.alpha_prior,
+                        neural_temp=nt_val,
+                    )
                 g_keys: list[str] = []
                 g_s1: list[float] = []
                 g_cr: list[float] = []
@@ -2834,7 +2923,12 @@ def predict_dataframe(
                 g_pms3: list[float] = []
                 g_prior: list[float] = []
                 g_iso_ok: list[bool] = []
+                cat_anchor_iso_joint: float | None = None
                 for gc in gen_cands:
+                    if cat_anchor_iso_joint is None and gc.get("cat_anchor_iso_joint") is not None:
+                        anc_v = _safe_float(gc.get("cat_anchor_iso_joint"), float("nan"))
+                        if math.isfinite(anc_v):
+                            cat_anchor_iso_joint = anc_v
                     gsmi = str(gc.get("smiles") or "")
                     if not gsmi:
                         continue
@@ -2902,6 +2996,7 @@ def predict_dataframe(
                         gen_prior=g_prior_arr,
                         c1_prob=c1_prob,
                         cat_top1_prior=cat_top1_prior,
+                        cat_anchor_iso_joint=cat_anchor_iso_joint,
                         has_iso=c3_has_iso,
                         max_inject=cfg.c3_max_inject,
                         max_rank=c2c3_max_rank,

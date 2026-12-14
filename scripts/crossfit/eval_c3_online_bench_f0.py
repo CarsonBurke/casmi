@@ -493,6 +493,18 @@ class AuditedOnlineC3Engine(c3_online.OnlineC3Engine):
         return out
 
 
+def _is_neg_pol(pol: object, add: str) -> bool:
+    if isinstance(pol, (int, np.integer)) and int(pol) != 0:
+        return int(pol) < 0
+    if isinstance(pol, str):
+        low = pol.strip().lower()
+        if low in ("neg", "negative", "-1", "-"):
+            return True
+        if low in ("pos", "positive", "1", "+1", "+"):
+            return False
+    return add.rstrip().endswith("-")
+
+
 def build_analog_lookup(
     analog_index: object | None,
     adduct_vocab: AdductVocab,
@@ -511,8 +523,9 @@ def build_analog_lookup(
     )
     rem_keys = set(removed_keys) if removed_keys else set()
     ref_smiles: dict[str, str] = dict(getattr(analog_index, "ref_smiles", {}))
-    best_by_key: dict[str, tuple[int, dict]] = {}
-    for pidx in getattr(analog_index, "by_pol", {}).values():
+    best_by_key_pol: dict[tuple[str, bool], tuple[int, dict]] = {}
+    best_any: dict[str, tuple[int, dict]] = {}
+    for pol, pidx in getattr(analog_index, "by_pol", {}).items():
         n_rep = len(pidx.keys)
         for j in range(n_rep):
             if rem_row_set and int(pidx.row_ids[j]) in rem_row_set:
@@ -531,21 +544,39 @@ def build_analog_lookup(
                 continue
             add = str(pidx.adducts[j] or "")
             carrier = int(ad_carrier[ad_index[add]]) if add in ad_index else -1
-            prev = best_by_key.get(rk)
-            if prev is None or n_pk > prev[0]:
+            is_neg = _is_neg_pol(pol, add)
+            prev_pol = best_by_key_pol.get((rk, is_neg))
+            prev_any = best_any.get(rk)
+            need_pol = prev_pol is None or n_pk > prev_pol[0]
+            need_any = prev_any is None or n_pk > prev_any[0]
+            need_ik_pol = bool(ik and ik != rk and (ik, is_neg) not in best_by_key_pol)
+            need_ik_any = bool(ik and ik != rk and ik not in best_any)
+            if need_pol or need_any or need_ik_pol or need_ik_any:
                 mz_a = np.asarray(pidx.mz[a:b], dtype=np.float32)
                 in_a = np.asarray(pidx.inten[a:b], dtype=np.float32)
                 mx = float(in_a.max()) if len(in_a) else 0.0
                 w_a = np.sqrt(np.maximum(in_a, 0.0) / max(mx, 1e-12)).astype(np.float32)
-                rec = {"smiles": smi, "mz": mz_a, "w": w_a, "adduct": add, "carrier": carrier}
-                best_by_key[rk] = (n_pk, rec)
-                if ik and ik != rk and ik not in best_by_key:
-                    best_by_key[ik] = (n_pk, rec)
+                rec = {"smiles": smi, "mz": mz_a, "w": w_a, "adduct": add, "carrier": carrier, "is_neg": is_neg}
+                if need_pol:
+                    best_by_key_pol[(rk, is_neg)] = (n_pk, rec)
+                if need_ik_pol:
+                    best_by_key_pol[(ik, is_neg)] = (n_pk, rec)
+                if need_any:
+                    best_any[rk] = (n_pk, rec)
+                if need_ik_any:
+                    best_any[ik] = (n_pk, rec)
 
-    lookup_map = {k: v[1] for k, v in best_by_key.items()}
+    lookup_pol = {k: v[1] for k, v in best_by_key_pol.items()}
+    lookup_any = {k: v[1] for k, v in best_any.items()}
 
-    def _lookup(key_or_smi: str) -> dict | None:
-        return lookup_map.get(key_or_smi)
+    def _lookup(key_or_smi: str, is_neg: bool | None = None) -> dict | None:
+        if is_neg is not None:
+            got = lookup_pol.get((key_or_smi, bool(is_neg)))
+            if got is None:
+                got = lookup_pol.get((key_or_smi, not bool(is_neg)))
+            return dict(got) if got is not None else None
+        got = lookup_any.get(key_or_smi)
+        return dict(got) if got is not None else None
 
     return _lookup
 
@@ -1037,8 +1068,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--writer-draws", type=int, default=256)
     ap.add_argument("--writer-temp", type=float, default=0.9)
     ap.add_argument("--writer-top-k", type=int, default=64)
-    ap.add_argument("--writer-preset", type=str, default="v2")
-    ap.add_argument("--writer-max-formulas", type=int, default=4)
+    ap.add_argument("--writer-preset", type=str, default="lib_only")
+    ap.add_argument("--writer-max-formulas", type=int, default=2)
     ap.add_argument("--writer-seed", type=int, default=0)
     ap.add_argument("--writer-compile", action="store_true")
     ap.add_argument("--writer-cuda-graph", action="store_true")
@@ -1260,7 +1291,11 @@ def main(argv: list[str] | None = None) -> int:
     writer_adduct_vocab: AdductVocab | None = None
     if args.writer_ckpt is not None:
         writer_adduct_vocab = AdductVocab(DEFAULT_ADDUCTS_PATH.read_text(encoding="utf-8").splitlines())
-        n_slices = len(PORTFOLIO_PRESETS[args.writer_preset][0])
+        n_slices = (
+            len(PORTFOLIO_PRESETS[args.writer_preset][0])
+            if args.writer_preset in PORTFOLIO_PRESETS
+            else len(PORTFOLIO_PRESETS["lib_only"][0])
+        )
         draws_per_slice = max(1, (int(args.writer_draws) + n_slices - 1) // n_slices)
         width = min(64, draws_per_slice)
         writer_provider = WriterCandidateProvider.from_checkpoint(
@@ -1269,6 +1304,7 @@ def main(argv: list[str] | None = None) -> int:
             device=load_dev,
             preset=args.writer_preset,
             draws_per_slice=draws_per_slice,
+            total_draws=int(args.writer_draws),
             width=width,
             max_candidates=int(args.writer_top_k),
             seed=int(args.writer_seed),
