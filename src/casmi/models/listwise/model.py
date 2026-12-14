@@ -19,6 +19,10 @@ from casmi.models.inverse.fragments import N_DH
 from casmi.models.inverse.model import CrossHead, GraphTower, fragment_atoms
 
 
+def _safe_l2_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+    return x * (x.square().sum(dim=-1, keepdim=True) + eps).rsqrt()
+
+
 def within_group_mask(
     base: torch.Tensor,
     delta: torch.Tensor,
@@ -27,26 +31,31 @@ def within_group_mask(
 ) -> torch.Tensor:
     b_f = base.float()
     d_f = delta.float()
+    zero = torch.zeros_like(b_f)
+    b_s = torch.where(valid, b_f, zero)
+    d_s = torch.where(valid, d_f, zero)
     k = b_f.shape[1]
     eye = torch.eye(k, device=b_f.device, dtype=torch.bool).unsqueeze(0)
     m = (same_f & valid[:, :, None] & valid[:, None, :]) | eye
-    neg = -1e9
-    z0 = b_f[:, None, :].masked_fill(~m, neg).logsumexp(dim=-1)
-    z1 = (b_f + d_f)[:, None, :].masked_fill(~m, neg).logsumexp(dim=-1)
+    neg = float("-inf")
+    z0 = b_s[:, None, :].masked_fill(~m, neg).logsumexp(dim=-1)
+    z1 = (b_s + d_s)[:, None, :].masked_fill(~m, neg).logsumexp(dim=-1)
     return torch.where(valid, b_f + d_f - (z1 - z0), b_f)
 
 
+@torch.no_grad()
 def seven_bank_tanimoto(words: torch.Tensor) -> torch.Tensor:
-    u, k, _ = words.shape
-    bits = unpack_bits(words.reshape(u * k, -1)).reshape(u, k, -1)
-    out = []
-    for a, e in BANKS7:
-        bk = bits[..., a:e].float()
-        inter = torch.bmm(bk, bk.transpose(1, 2))
-        cnt = bk.sum(dim=-1)
-        union = (cnt[:, :, None] + cnt[:, None, :] - inter).clamp(min=1.0)
-        out.append(inter / union)
-    return torch.stack(out, dim=-1)
+    with torch.amp.autocast(words.device.type, enabled=False):
+        u, k, _ = words.shape
+        bits = unpack_bits(words.reshape(u * k, -1)).reshape(u, k, -1)
+        out = []
+        for a, e in BANKS7:
+            bk = bits[..., a:e].float()
+            inter = torch.bmm(bk, bk.transpose(1, 2))
+            cnt = bk.sum(dim=-1)
+            union = (cnt[:, :, None] + cnt[:, None, :] - inter).clamp(min=1.0)
+            out.append(inter / union)
+        return torch.stack(out, dim=-1)
 
 
 @dataclass
@@ -164,35 +173,45 @@ class _SoftMCSDiff(nn.Module):
         top_val, top_idx = torch.topk(tan_sel, k=m_riv, dim=-1)
         riv_ok = top_val > -1.5
 
-        h_n = F.normalize(self.proj(self.ln(atom_h)).float(), dim=-1)
-        u_base = (torch.arange(u, device=dev) * k)[:, None, None]
-        flat_idx = (u_base + top_idx).reshape(-1)
-        h_r = h_n.reshape(u * k, a_len, -1)[flat_idx].reshape(u, k, m_riv, a_len, -1)
-        av_r = atom_valid.reshape(u * k, a_len)[flat_idx].reshape(u, k, m_riv, a_len)
-        el_r = atom_elem.reshape(u * k, a_len)[flat_idx].reshape(u, k, m_riv, a_len)
+        with torch.amp.autocast(dev.type, enabled=False):
+            h_n = _safe_l2_norm(self.proj(self.ln(atom_h)).float())
+            u_base = (torch.arange(u, device=dev) * k)[:, None, None]
+            flat_idx = (u_base + top_idx).reshape(-1)
+            h_r = h_n.reshape(u * k, a_len, -1)[flat_idx].reshape(u, k, m_riv, a_len, -1)
+            av_r = atom_valid.reshape(u * k, a_len)[flat_idx].reshape(u, k, m_riv, a_len)
+            el_r = atom_elem.reshape(u * k, a_len)[flat_idx].reshape(u, k, m_riv, a_len)
 
-        sim = torch.einsum("ukad,ukmbd->ukmab", h_n, h_r)
-        same_el = (
-            (atom_elem[:, :, None, :, None] == el_r[:, :, :, None, :])
-            & atom_valid[:, :, None, :, None]
-            & av_r[:, :, :, None, :]
-        )
-        sim_max = sim.masked_fill(~same_el, -1.0).amax(dim=-1)
-        d_max_r = (1.0 - sim_max).clamp(0.0, 2.0) * 0.5
+            sim = torch.einsum("ukad,ukmbd->ukmab", h_n, h_r)
+            same_el = (
+                (atom_elem[:, :, None, :, None] == el_r[:, :, :, None, :])
+                & atom_valid[:, :, None, :, None]
+                & av_r[:, :, :, None, :]
+            )
+            row_has = same_el.any(dim=-1, keepdim=True)
+            col_has = same_el.any(dim=-2, keepdim=True)
+            sim_max = sim.masked_fill(~same_el, -1.0).amax(dim=-1)
+            d_max_r = (1.0 - sim_max).clamp(0.0, 2.0) * 0.5
 
-        log_p = (sim * 8.0).masked_fill(~same_el, -20.0)
-        for _ in range(self.sinkhorn_iters):
-            log_p = log_p - log_p.logsumexp(dim=-1, keepdim=True)
-            log_p = log_p - log_p.logsumexp(dim=-2, keepdim=True)
-        p_mat = torch.where(same_el, log_p.exp(), torch.zeros_like(log_p))
-        matched_sim = (p_mat * sim.clamp(-1.0, 1.0)).sum(dim=-1)
-        d_sink_r = (1.0 - matched_sim).clamp(0.0, 2.0) * 0.5
+            neg_inf = float("-inf")
+            zero = torch.zeros_like(sim)
+            log_p = torch.where(same_el, sim * 8.0, zero)
+            for _ in range(self.sinkhorn_iters):
+                r_in = torch.where(same_el, log_p, neg_inf)
+                lse_r = torch.where(row_has, r_in, zero).logsumexp(dim=-1, keepdim=True)
+                log_p = torch.where(same_el, log_p - lse_r, zero)
+                c_in = torch.where(same_el, log_p, neg_inf)
+                lse_c = torch.where(col_has, c_in, zero).logsumexp(dim=-2, keepdim=True)
+                log_p = torch.where(same_el, log_p - lse_c, zero)
+            p_mat = torch.where(same_el, log_p.exp(), zero)
+            matched_sim = (p_mat * sim.clamp(-1.0, 1.0)).sum(dim=-1)
+            d_sink_raw = (1.0 - matched_sim).clamp(0.0, 2.0) * 0.5
+            d_sink_r = torch.where(row_has.squeeze(-1), d_sink_raw, torch.ones_like(d_sink_raw))
 
-        w_raw = F.softmax(top_val.masked_fill(~riv_ok, -1e9) / 0.15, dim=-1) * riv_ok.float()
-        w_riv = w_raw / w_raw.sum(dim=-1, keepdim=True).clamp(min=1e-6)
-        gate = atom_valid.float() * has_rival[:, :, None].float()
-        diff_max = (w_riv[..., None] * d_max_r).sum(dim=2) * gate
-        diff_sink = (w_riv[..., None] * d_sink_r).sum(dim=2) * gate
+            w_raw = F.softmax(top_val.float().masked_fill(~riv_ok, -1e9) / 0.15, dim=-1) * riv_ok.float()
+            w_riv = w_raw / w_raw.sum(dim=-1, keepdim=True).clamp(min=1e-6)
+            gate = atom_valid.float() * has_rival[:, :, None].float()
+            diff_max = (w_riv[..., None] * d_max_r).sum(dim=2) * gate
+            diff_sink = (w_riv[..., None] * d_sink_r).sum(dim=2) * gate
         return diff_max, diff_sink, has_rival
 
 
@@ -340,6 +359,10 @@ class ListwiseMolSpecReranker(nn.Module):
         )
         self.final_ln = nn.LayerNorm(d)
         self.final_score = nn.Linear(d, 1)
+        for dead in (self.mol.out, self.cross.ln, self.cross.score):
+            if dead is not None:
+                for p in dead.parameters():
+                    p.requires_grad_(False)
 
     def init_from_ssl(
         self,
@@ -349,16 +372,20 @@ class ListwiseMolSpecReranker(nn.Module):
         own = self.state_dict()
         loaded_g = 0
         loaded_m = 0
-        if gems_sd:
+        if gems_sd is not None:
             for k, v in gems_sd.items():
-                if k in own and own[k].shape == v.shape:
+                if k in own:
+                    assert own[k].shape == v.shape, f"gems shape mismatch on {k}: {own[k].shape} vs {v.shape}"
                     own[k].copy_(v)
                     loaded_g += 1
-        if mol_sd:
+            assert loaded_g > 0, "gems_sd loaded 0 keys"
+        if mol_sd is not None:
             for k, v in mol_sd.items():
-                if k in own and own[k].shape == v.shape:
+                if k in own:
+                    assert own[k].shape == v.shape, f"mol shape mismatch on {k}: {own[k].shape} vs {v.shape}"
                     own[k].copy_(v)
                     loaded_m += 1
+            assert loaded_m > 0, "mol_sd loaded 0 keys"
         self.load_state_dict(own, strict=True)
         return {"gems": loaded_g, "mol": loaded_m}
 
@@ -567,6 +594,8 @@ class ListwiseMolSpecReranker(nn.Module):
         if s_mid is None:
             with torch.autocast(dev.type, enabled=False):
                 s_mid = self.mid_score(self.mid_ln(cls_peak.float())).squeeze(-1)
+                if self.cfg.logit_cap > 0.0:
+                    s_mid = self.cfg.logit_cap * torch.tanh(s_mid / self.cfg.logit_cap)
 
         kv_atoms = self.atom_pool_ln(kv[:, 1:]) + self.atom_f_proj(atom_f.to(kv.dtype))
         kv_atoms_uk = kv_atoms.view(u_n, k_n, a_eff, -1)
@@ -584,9 +613,9 @@ class ListwiseMolSpecReranker(nn.Module):
         cand_in = torch.cat([cls_peak, diff_pool, shared_pool, pair_f_uk, s_mid_c[..., None].to(cls_peak.dtype)], dim=-1)
         z = cls_peak + self.cand_fuse(cand_in)
 
-        dp_n = F.normalize(diff_pool.float(), dim=-1)
-        sp_n = F.normalize(shared_pool.float(), dim=-1)
-        cp_n = F.normalize(cls_peak.float(), dim=-1)
+        dp_n = _safe_l2_norm(diff_pool.float())
+        sp_n = _safe_l2_norm(shared_pool.float())
+        cp_n = _safe_l2_norm(cls_peak.float())
         cos_dp = torch.bmm(dp_n, dp_n.transpose(1, 2))
         cos_sp = torch.bmm(sp_n, sp_n.transpose(1, 2))
         cos_cp = torch.bmm(cp_n, cp_n.transpose(1, 2))

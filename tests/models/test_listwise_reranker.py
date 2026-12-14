@@ -246,3 +246,46 @@ def test_listwise_large_k_serve_scaling() -> None:
         out = model(v, a_eff=32)
     assert out["s_list"].shape == (1, 64)
     assert torch.isfinite(out["s_list"]).all()
+
+
+def test_listwise_softmcs_a_eff_invariance() -> None:
+    torch.manual_seed(4)
+    model = ListwiseMolSpecReranker(_tiny_cfg()).eval()
+    v = _synth_batch(2, 6, a_eff=16, seed=31)
+    with torch.no_grad():
+        s16 = model(v, a_eff=16)["s_list"]
+        s64 = model(v, a_eff=64)["s_list"]
+        s128 = model(v, a_eff=128)["s_list"]
+    assert torch.allclose(s16, s64, atol=1e-5, rtol=1e-5)
+    assert torch.allclose(s16, s128, atol=1e-5, rtol=1e-5)
+
+
+def test_listwise_identical_rivals_finite_backward() -> None:
+    torch.manual_seed(5)
+    model = ListwiseMolSpecReranker(_tiny_cfg())
+    v = _synth_batch(1, 4, a_eff=16, seed=37)
+    for k in ("x_ann", "x_frag", "x_fstat", "x_fmask", "x_fcore"):
+        v[k][1] = v[k][0]
+    v["words"][1] = v["words"][0]
+    v["g_len"][1] = v["g_len"][0]
+    v["g_tok"][1] = v["g_tok"][0]
+    v["g_mol_tok"][1] = v["g_mol_tok"][0]
+    out = model(v, a_eff=16)
+    assert torch.isfinite(out["s_list"]).all()
+    loss = out["s_list"].sum() + out["s_mid"].sum()
+    loss.backward()
+    for name, p in model.named_parameters():
+        if p.grad is not None:
+            assert torch.isfinite(p.grad).all(), f"non-finite grad on {name}"
+
+
+def test_listwise_within_group_mask_invalid_and_extreme() -> None:
+    base = torch.tensor([[2.0, 1.0, -500.0, float("-inf")]])
+    delta = torch.tensor([[1.5, -0.5, -20.0, -20.0]])
+    same_f = torch.ones((1, 4, 4), dtype=torch.bool)
+    valid = torch.tensor([[True, True, False, False]])
+    fused = within_group_mask(base, delta, same_f, valid)
+    assert torch.isfinite(fused[0, :3]).all()
+    assert fused[0, 2].item() == -500.0
+    assert fused[0, 3].item() == float("-inf")
+    assert torch.allclose(torch.logsumexp(base[0, :2], 0), torch.logsumexp(fused[0, :2], 0), atol=1e-5)

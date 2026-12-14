@@ -9,10 +9,10 @@ import polars as pl
 import torch
 
 from casmi.models.inverse.bag.molecules import Molecules
-from casmi.models.inverse.bag.spectra import Spectra
+from casmi.models.inverse.bag.spectra import MAX_SCANS, Spectra
 from casmi.models.listwise.model import within_group_mask
 from casmi.models.listwise.serve import load_listwise_checkpoint, score_whole_bags
-from casmi.pipeline.crossfit import ROOT, roster
+from casmi.pipeline.crossfit import ROOT, pack, roster
 
 
 def _eval_rr(
@@ -35,7 +35,7 @@ def _eval_rr(
         if not use_cls and only_cls_list is not None:
             s_b[only_cls_list[i]] = -1e18
         tp = np.flatnonzero(tr)
-        if len(tp) == 0:
+        if len(tp) == 0 or s_b[int(tp[0])] < -1e17:
             rrs.append(0.0)
             t1s.append(0.0)
             continue
@@ -54,10 +54,11 @@ def _fuse_within_formula(
     base_list: list[np.ndarray],
     delta_list: list[np.ndarray],
     fid_list: list[np.ndarray],
+    valid_list: list[np.ndarray],
     alpha: float,
 ) -> list[np.ndarray]:
     out: list[np.ndarray] = []
-    for b, d, fid in zip(base_list, delta_list, fid_list, strict=True):
+    for b, d, fid, vm in zip(base_list, delta_list, fid_list, valid_list, strict=True):
         n = len(b)
         if n == 0:
             out.append(b.copy())
@@ -66,7 +67,7 @@ def _fuse_within_formula(
         dt = torch.from_numpy((alpha * d)[None, :].astype(np.float32))
         ft = torch.from_numpy(fid[None, :])
         sf = ft[:, :, None] == ft[:, None, :]
-        val = torch.ones((1, n), dtype=torch.bool)
+        val = torch.from_numpy(vm[None, :].astype(np.bool_))
         fused = within_group_mask(bt, dt, sf, val)[0].numpy().astype(np.float64)
         out.append(fused)
     return out
@@ -139,26 +140,32 @@ def eval_on_bundle(
     iso_v = np.load(bundle_dir / "iso_valid.npy").astype(bool)
 
     rost = roster.load()
+    p_data = pack.load()
+    row_of = np.asarray(p_data["row_of"], dtype=np.int32)
     bag_to_scans: dict[int, list[int]] = {}
-    for row in rost.select("bag", "pack_rows").iter_rows():
-        bag_to_scans[int(row[0])] = [int(x) for x in row[1]]
+    for row in rost.select("bag", "scans").iter_rows():
+        s_ids = np.asarray(row[1], dtype=np.int64)
+        mapped = row_of[s_ids] if len(s_ids) else np.zeros(0, dtype=np.int32)
+        bag_to_scans[int(row[0])] = [int(x) for x in mapped[mapped >= 0]]
 
     spectra = Spectra()
     spectra.ensure_iso_sidecar()
     mols = Molecules()
 
     nb = bags.height
-    scans_arr = np.full((nb, 7), -1, dtype=np.int32)
+    scans_arr = np.full((nb, MAX_SCANS), -1, dtype=np.int32)
     mass_arr = bags["query_mass"].to_numpy().astype(np.float64)
     bag_ids = bags["bag"].to_numpy().astype(np.int64)
     for i, bid in enumerate(bag_ids.tolist()):
-        sc_l = bag_to_scans.get(bid, [])[:7]
+        sc_l = bag_to_scans.get(bid, [])[:MAX_SCANS]
         scans_arr[i, : len(sc_l)] = sc_l
 
     cat_rows_all = cands["cat_row"].to_numpy().astype(np.int64)
     keys_all = cands["key"].to_list()
     cand_rows_list: list[np.ndarray] = []
     valid_pos_list: list[np.ndarray] = []
+    valid_cls_list: list[np.ndarray] = []
+    valid_all_list: list[np.ndarray] = []
     bag_sc_list: list[np.ndarray] = []
     bi_cls_list: list[np.ndarray] = []
     bi_all_list: list[np.ndarray] = []
@@ -170,9 +177,12 @@ def eval_on_bundle(
     for i in range(nb):
         lo, hi = int(ptr[i]), int(ptr[i + 1])
         cr = cat_rows_all[lo:hi]
+        oc = only_cls_all[lo:hi]
         vp = np.flatnonzero(cr >= 0)
         cand_rows_list.append(cr[vp])
         valid_pos_list.append(vp)
+        valid_cls_list.append(cr >= 0)
+        valid_all_list.append((cr >= 0) & ~oc)
         b_s = bag_dec[lo:hi, 0].astype(np.float64) + 0.5 * bag_dec[lo:hi, 1].astype(np.float64)
         bag_sc_list.append(b_s)
         iv = iso_v[lo:hi]
@@ -190,37 +200,61 @@ def eval_on_bundle(
         bi_all_list.append(b_s + 4.0 * ia)
         tr_list.append(is_t[lo:hi])
         fid_list.append(fid_all[lo:hi])
-        oc_list.append(only_cls_all[lo:hi])
+        oc_list.append(oc)
         keys_list.append(keys_all[lo:hi])
 
     raw_s = score_whole_bags(model, mols, spectra, scans_arr, mass_arr, cand_rows_list, device, max_pairs_per_batch=max_pairs)
-    list_sc_list: list[np.ndarray] = []
+    list_sc_cls: list[np.ndarray] = []
+    list_sc_all: list[np.ndarray] = []
     for i in range(nb):
         lo, hi = int(ptr[i]), int(ptr[i + 1])
         full = np.full(hi - lo, -20.0, dtype=np.float64)
         vp = valid_pos_list[i]
         if len(vp) > 0:
             full[vp] = raw_s[i]
-        list_sc_list.append(full)
+        list_sc_cls.append(full)
+        list_sc_all.append(full.copy())
+
+    cls_diff_bags = [i for i in range(nb) if oc_list[i].any()]
+    if cls_diff_bags:
+        sub_scans = scans_arr[cls_diff_bags]
+        sub_mass = mass_arr[cls_diff_bags]
+        sub_rows: list[np.ndarray] = []
+        sub_vps: list[np.ndarray] = []
+        for bi in cls_diff_bags:
+            lo, hi = int(ptr[bi]), int(ptr[bi + 1])
+            cr = cat_rows_all[lo:hi]
+            vp_a = np.flatnonzero((cr >= 0) & ~oc_list[bi])
+            sub_rows.append(cr[vp_a])
+            sub_vps.append(vp_a)
+        raw_sub = score_whole_bags(model, mols, spectra, sub_scans, sub_mass, sub_rows, device, max_pairs_per_batch=max_pairs)
+        for j, bi in enumerate(cls_diff_bags):
+            lo, hi = int(ptr[bi]), int(ptr[bi + 1])
+            full_a = np.full(hi - lo, -20.0, dtype=np.float64)
+            if len(sub_vps[j]) > 0:
+                full_a[sub_vps[j]] = raw_sub[j]
+            list_sc_all[bi] = full_a
 
     abs_f = bags["truth_absent"].to_numpy().astype(bool)
     mids = bags["molecule_id"].to_list()
     out_dir.mkdir(parents=True, exist_ok=True)
-    np.save(out_dir / f"{tag}_listwise_scores.npy", np.concatenate(list_sc_list) if nb else np.zeros(0, np.float64))
+    np.save(out_dir / f"{tag}_listwise_scores.npy", np.concatenate(list_sc_cls) if nb else np.zeros(0, np.float64))
+    np.save(out_dir / f"{tag}_listwise_scores_all.npy", np.concatenate(list_sc_all) if nb else np.zeros(0, np.float64))
 
     summary: dict[str, object] = {
         "ckpt": str(ckpt),
         "bundle": str(bundle_dir),
         "bag_only": _eval_rr(bag_sc_list, tr_list, abs_f),
         "bag_plus_iso": _eval_rr(bi_cls_list, tr_list, abs_f),
-        "listwise_only": _eval_rr(list_sc_list, tr_list, abs_f),
+        "listwise_only": _eval_rr(list_sc_cls, tr_list, abs_f),
     }
     for alpha in (0.5, 1.0, 2.0, 3.0):
-        fb = _fuse_within_formula(bag_sc_list, list_sc_list, fid_list, alpha)
-        fbi_c = _fuse_within_formula(bi_cls_list, list_sc_list, fid_list, alpha)
-        fbi_a = _fuse_within_formula(bi_all_list, list_sc_list, fid_list, alpha)
+        fb = _fuse_within_formula(bag_sc_list, list_sc_cls, fid_list, valid_cls_list, alpha)
+        fbi_c = _fuse_within_formula(bi_cls_list, list_sc_cls, fid_list, valid_cls_list, alpha)
+        fbi_a = _fuse_within_formula(bi_all_list, list_sc_all, fid_list, valid_all_list, alpha)
         summary[f"bag_wg_a{alpha}"] = _eval_rr(fb, tr_list, abs_f)
         summary[f"bi_wg_a{alpha}"] = _eval_rr(fbi_c, tr_list, abs_f)
+        summary[f"bi_wg_all_a{alpha}"] = _eval_rr(fbi_a, tr_list, abs_f, oc_list, False)
         if alpha == 1.0:
             _dump_issued(mids, keys_list, fbi_c, oc_list, True, out_dir / f"{tag}_bi_wg_a1__class.parquet")
             _dump_issued(mids, keys_list, fbi_a, oc_list, False, out_dir / f"{tag}_bi_wg_a1__all.parquet")

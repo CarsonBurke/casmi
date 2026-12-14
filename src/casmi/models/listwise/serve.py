@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +9,7 @@ from casmi.core import device as casmi_device
 from casmi.core.molgraph import MAX_ATOMS
 from casmi.models.inverse.bag.batch import fill_molecules
 from casmi.models.inverse.bag.molecules import WORDS_COUNT
-from casmi.models.inverse.bag.spectra import CROSS_PEAKS, UnitShape, units
+from casmi.models.inverse.bag.spectra import UnitShape, units
 
 from .data import ListwiseShape, fill_pairs_aligned
 from .model import ListwiseConfig, ListwiseMolSpecReranker
@@ -87,8 +86,8 @@ def score_whole_bags(
             512,
             cross_peaks=model.cfg.cross_peaks,
         )
-        entries = max(65536, p_tot * 900)
-        g_rows = max(64, int(math.ceil(p_tot * 0.75)) + 16)
+        entries = max(65536, p_tot * 1600)
+        g_rows = max(64, p_tot)
         sh = ListwiseShape(
             units=u_sh,
             mols=p_tot + 1,
@@ -96,7 +95,7 @@ def score_whole_bags(
             graph_rows=g_rows,
             cands=k_n,
             words=WORDS_COUNT,
-            cross_peaks=CROSS_PEAKS,
+            cross_peaks=model.cfg.cross_peaks,
         )
         buf = sh.empty()
         v = sh.views(buf)
@@ -110,7 +109,7 @@ def score_whole_bags(
             b_scans,
             b_mass,
             True,
-            256,
+            384,
             rng,
             0.0,
             0.0,
@@ -132,6 +131,8 @@ def score_whole_bags(
                 continue
             rs = cand_rows_list[bi][:k_n]
             for c_i, r_val in enumerate(rs.tolist()):
+                if int(r_val) < 0:
+                    continue
                 slot_u_l.append(u_i)
                 slot_c_l.append(c_i)
                 flat_l.append(int(r_val))
@@ -142,6 +143,7 @@ def score_whole_bags(
         flat = np.asarray(flat_l, dtype=np.int64)
         slots = slot_u * k_n + slot_c
 
+        mols.prefetch(flat, True, want_val=True)
         ok, graphs = fill_molecules(v, mols, flat, slots, write_words=True, count_bits=True)
         valid = np.zeros((u_n, k_n), dtype=np.bool_)
         valid[slot_u[ok], slot_c[ok]] = True

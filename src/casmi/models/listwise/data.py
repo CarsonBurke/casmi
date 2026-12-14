@@ -13,6 +13,15 @@ from casmi.models.inverse.bag.spectra import CROSS_PEAKS, MAX_SCANS, UnitShape, 
 from casmi.models.inverse.fragments import N_FRAGMENT_STATS, molecule_fragments
 from casmi.nn import batchbuf
 
+A_EFF_BUCKETS: tuple[int, ...] = (32, 48, 80, MAX_ATOMS)
+
+
+def bucket_a_eff(max_a: int) -> int:
+    for b in A_EFF_BUCKETS:
+        if max_a <= b:
+            return b
+    return MAX_ATOMS
+
 
 @dataclass
 class ListwiseShape:
@@ -43,6 +52,7 @@ class ListwiseShape:
     def fields(self) -> dict:
         f = self._base().fields()
         f["target_idx"] = (np.int64, (self.units.units,))
+        f["a_eff"] = (np.int32, (1,))
         return f
 
     def layout(self):
@@ -156,18 +166,27 @@ class ListwiseSampler(Sampler):
         cal_scale = np.ones(n_it, np.float64)
         ids = np.full((n_it, c_n), -1, np.int64)
         logw = np.zeros((n_it, c_n), np.float32)
+        top_cache = np.zeros((n_it, c_n), np.bool_)
         target_idx = np.zeros(u_n, np.int64)
 
         for j, i in enumerate(items.tolist()):
             scans[j], mass[j], cal_scale[j] = self._view_with_cal(i, rng)
             self._draw_cands_into(i, mass[j], rng, 0, ids[j], logw[j], self._empty_xw)
+            top_cache[j, : min(5, c_n)] = True
+            if c_n > 1:
+                neg_perm = 1 + rng.permutation(c_n - 1)
+                ids[j, 1:] = ids[j, neg_perm]
+                logw[j, 1:] = logw[j, neg_perm]
+                top_cache[j, 1:] = top_cache[j, neg_perm]
             if self.min_k_eff < c_n:
                 k_eff = int(rng.integers(self.min_k_eff, c_n + 1))
                 if k_eff < c_n:
                     ids[j, k_eff:] = -1
+                    top_cache[j, k_eff:] = False
             perm = rng.permutation(c_n)
             ids[j] = ids[j, perm]
             logw[j] = logw[j, perm]
+            top_cache[j] = top_cache[j, perm]
             target_idx[j] = int(np.flatnonzero(perm == 0)[0])
 
         self.mols.prefetch(ids[ids >= 0], sh.graph_rows > 0, want_val=True, threaded=False)
@@ -213,7 +232,7 @@ class ListwiseSampler(Sampler):
         v["cand_ppm"][slot_u, slot_c] = (mass[slot_u] - self.mols.mass(flat)) / self.mols.mass(flat).clip(1) * 1e6
 
         pick = np.flatnonzero(valid[slot_u, slot_c])
-        is_truth_pick = slot_c == target_idx[slot_u]
+        cache_m = top_cache[slot_u, slot_c]
         fill_pairs_aligned(
             v,
             graphs,
@@ -225,14 +244,15 @@ class ListwiseSampler(Sampler):
             r.cuts,
             mol_ids=flat,
             frag_cache=self.frag_cache,
-            cache_mask=is_truth_pick,
+            cache_mask=cache_m,
         )
         self._local_batches += 1
         if (self._local_batches & 15) == 0:
             self.mols.release_cache(evict=((step & 31) == 0 and step > 0))
         max_a = int(v["g_len"][: u_n * c_n].max()) if len(pick) else 16
-        a_eff = min(MAX_ATOMS, max(16, ((max_a + 15) // 16) * 16))
+        a_eff = bucket_a_eff(max_a)
+        v["a_eff"][0] = a_eff
         return {"units": int(truth_ok.sum()), "cands": int(valid.sum()), "a_eff": a_eff}
 
 
-__all__ = ["Fit", "ListwiseSampler", "ListwiseShape", "Recipe", "fill_pairs_aligned"]
+__all__ = ["A_EFF_BUCKETS", "Fit", "ListwiseSampler", "ListwiseShape", "Recipe", "bucket_a_eff", "fill_pairs_aligned"]
