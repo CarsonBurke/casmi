@@ -22,6 +22,7 @@ DEFAULT_SHARD_TIMEOUT_S = 28800.0
 DEFAULT_SOFT_DEADLINE_S = 23400.0
 DEFAULT_COMMIT_TIMEOUT_S = 900.0
 _STRIP_CKPT_KEYS = ("ema", "ema_model", "opts", "recipe")
+_C1_NEURAL_FEATURES = frozenset(("bitp_cos", "bitq_pearson", "bitp_cos_hinge85"))
 _ISOPHYS_ANALOG_MMAP_FILES = (
     "schema.txt",
     "mol_id.npy",
@@ -200,6 +201,19 @@ def _strip_checkpoint_file(src: Path, dst: Path, kind: str, repo: Path) -> None:
     torch.save(out, dst)
 
 
+def _c1_gate_needs_neural(path: Path) -> bool:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(raw, dict):
+        return False
+    feats = raw.get("feature_names")
+    if not isinstance(feats, list):
+        return False
+    return any(str(name) in _C1_NEURAL_FEATURES for name in feats)
+
+
 def _validate_pipeline_artifacts(
     cfg,
     staged_artifacts: dict[str, Path],
@@ -248,8 +262,11 @@ def _validate_pipeline_artifacts(
                     missing.append(rel)
         elif not _has_file("isophys.pt"):
             missing.append("isophys.pt")
-    if cfg.use_c1_gate and not _has_file("c1_gate.json"):
-        missing.append("c1_gate.json")
+    if cfg.use_c1_gate:
+        if not _has_file("c1_gate.json"):
+            missing.append("c1_gate.json")
+        elif cfg.stage1_kind != "bag" and _c1_gate_needs_neural(staged_artifacts["c1_gate.json"]):
+            raise ValueError("c1_gate.json requires neural C1 features (stage1_kind='bag')")
     c3_mode = cfg.effective_c3_mode() if hasattr(cfg, "effective_c3_mode") else ("static" if cfg.use_c3 else "off")
     if c3_mode == "static" and not (_has_file("c3_candidates.parquet") or _has_file("c3_candidates.json")):
         missing.append("c3_candidates.parquet|c3_candidates.json")
@@ -636,6 +653,7 @@ def main() -> int:
     ap.add_argument("--topk", type=int, default=None)
     ap.add_argument("--c1-absent-floor", type=float, default=None)
     ap.add_argument("--c1-neural-temp", type=float, default=None)
+    ap.add_argument("--c1-neural-rerank-w", type=float, default=None)
     ap.add_argument("--w-bag", type=float, default=None)
     ap.add_argument("--w-iso", type=float, default=None)
     ap.add_argument("--w-an", type=float, default=None)
@@ -676,6 +694,7 @@ def main() -> int:
         "topk",
         "c1_absent_floor",
         "c1_neural_temp",
+        "c1_neural_rerank_w",
         "w_bag",
         "w_iso",
         "w_an",

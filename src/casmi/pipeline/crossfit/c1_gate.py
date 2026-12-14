@@ -2416,9 +2416,10 @@ def fuse_bayes(
             if not gate.is_v3 and idx_h > 0:
                 p *= 0.5
             k = str(h["key"])
-            if k not in best_cat and p < gate.absent_floor:
+            is_cat_absent = (k not in best_cat) or (c1_only_set is not None and k in c1_only_set)
+            if is_cat_absent and p < gate.absent_floor:
                 continue
-            if mode == "bayes_odds" and k in q_probs and (c1_only_set is None or k not in c1_only_set):
+            if mode == "bayes_odds" and k in q_probs and not is_cat_absent:
                 p *= (q_probs[k] + eps_cat * u) / (q_probs[k] + u)
             prev_l = raw_best.get(k)
             smi_h = h.get("smiles") or None

@@ -483,6 +483,59 @@ def test_fuse_bayes_c1_only_keys_no_eps_cat_slash_and_absent_floor():
     dropped = [k for k, _, _ in c1_gate.fuse_bayes(cat_keys[:3], cat_scores[:3], hit_uninj_low, gate, scored_in_slate=False)]
     assert "UNINJ_LOW" not in dropped
 
+    hit_inj_low = [{**hit_ab[0], "key": "C1_AB", "s1": 0.70, "s_noprec": 0.70, "modcos_nl": 0.70}]
+    assert 0.0 < gate.predict_prob(hit_inj_low[0]) < gate.absent_floor
+    no_lib = dict((k, sc) for k, _, sc in c1_gate.fuse_bayes(cat_keys, cat_scores, [], gate, mode="bayes_odds", eps_cat=0.25))
+    inj_low_res = dict((k, sc) for k, _, sc in c1_gate.fuse_bayes(
+        cat_keys,
+        cat_scores,
+        hit_inj_low,
+        gate,
+        mode="bayes_odds",
+        eps_cat=0.25,
+        scored_in_slate=True,
+        c1_only_keys={"C1_AB"},
+    ))
+    assert inj_low_res["C1_AB"] == pytest.approx(no_lib["C1_AB"], abs=1e-12)
+
+
+def test_stage_release_c1_v4_neural_validation_and_rerank_override(tmp_path: Path):
+    spec = importlib.util.spec_from_file_location(
+        "stage_release_c1v4_test", Path(__file__).resolve().parents[2] / "scripts/kaggle/stage_release.py"
+    )
+    assert spec is not None and spec.loader is not None
+    sr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sr)
+
+    gate_p = tmp_path / "c1_gate.json"
+    n_f = len(c1_gate.FEATURE_NAMES_V4)
+    c1_gate.C1Gate(
+        feature_names=c1_gate.FEATURE_NAMES_V4,
+        mean=(0.0,) * n_f,
+        spread=(1.0,) * n_f,
+        weight=(0.0,) * n_f,
+        bias=0.0,
+        schema_version=c1_gate.C1_GATE_SCHEMA_V4,
+        rank_aware=True,
+        neural_rerank_w=0.30,
+    ).save(gate_p)
+    scorer_p = tmp_path / "scorer.pt"
+    scorer_p.write_bytes(b"scorer")
+    bag_p = tmp_path / "bag_model.pt"
+    bag_p.write_bytes(b"bag")
+
+    cfg_cf = pipeline_cfg.PipelineConfig(stage1_kind="crossfit", use_c1_gate=True)
+    with pytest.raises(ValueError, match="neural C1 features"):
+        sr._validate_pipeline_artifacts(cfg_cf, {"scorer.pt": scorer_p, "c1_gate.json": gate_p})
+
+    cfg_bag = pipeline_cfg.PipelineConfig(stage1_kind="bag", use_c1_gate=True)
+    sr._validate_pipeline_artifacts(cfg_bag, {"bag_model.pt": bag_p, "c1_gate.json": gate_p})
+    cfg_ov, changed = sr._apply_pipeline_ckpt_overrides(
+        cfg_bag, (), (), "", pipeline_overrides={"c1_neural_rerank_w": 0.25}
+    )
+    assert changed is True
+    assert cfg_ov.c1_neural_rerank_w == pytest.approx(0.25)
+
 
 def test_fit_c1_gate_bag_normalized_weights_invariant_to_rank_cap_and_v4_fit():
     mod = _load_fit_c1_gate_module()
