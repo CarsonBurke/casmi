@@ -361,6 +361,29 @@ class PubChemFormulaIndex:
         ik_p = self.path / "ik14.npy"
         self.ik14: np.ndarray | None = np.load(ik_p, mmap_mode="r") if ik_p.is_file() else None
 
+        kr_p = self.path / "key_rows.npy"
+        k_p = self.path / "key.npy"
+        if kr_p.is_file() and k_p.is_file():
+            kr_arr = np.load(kr_p, mmap_mode="r")
+            k_arr = np.load(k_p, mmap_mode="r")
+            if kr_arr.ndim != 1 or k_arr.ndim != 1:
+                raise ValueError(f"key_rows.npy {kr_arr.shape} and key.npy {k_arr.shape} must be 1D")
+            if len(kr_arr) != len(k_arr):
+                raise ValueError(f"key_rows.npy length {len(kr_arr)} != key.npy length {len(k_arr)}")
+            n_store = int(self.fp.shape[0])
+            if len(kr_arr) > n_store:
+                raise ValueError(f"key_rows.npy length {len(kr_arr)} exceeds store_rows {n_store}")
+            if len(kr_arr) > 0:
+                kr_min = int(kr_arr.min())
+                kr_max = int(kr_arr.max())
+                if kr_min < 0 or kr_max >= n_store:
+                    raise ValueError(f"key_rows.npy bounds [{kr_min}, {kr_max}] out of range for store_rows {n_store}")
+            self.key_rows: np.ndarray | None = kr_arr
+            self.key: np.ndarray | None = k_arr
+        else:
+            self.key_rows = None
+            self.key = None
+
         fl_p = self.path / "flags.npy"
         self.flags: np.ndarray | None = np.load(fl_p, mmap_mode="r") if fl_p.is_file() else None
 
@@ -394,7 +417,17 @@ class PubChemFormulaIndex:
             and any(c >= 0 for c in (self._col_coconut, self._col_lotus, self._col_lit, self._col_pat))
         )
 
-        for arr in (self.fp, self.smiles_heap, self.smiles_off, self.ik14, self.flags, self.np_likeness, self._prior_base):
+        for arr in (
+            self.fp,
+            self.smiles_heap,
+            self.smiles_off,
+            self.ik14,
+            self.key_rows,
+            self.key,
+            self.flags,
+            self.np_likeness,
+            self._prior_base,
+        ):
             if arr is not None:
                 random_access(arr)
 
@@ -489,11 +522,30 @@ class PubChemFormulaIndex:
             return str(raw)
         return _smiles_to_ik14(self.smiles_at(row) if smiles is None else smiles)
 
+    def _store_key_at(self, row: int) -> str | None:
+        kr = self.key_rows
+        k = self.key
+        if kr is None or k is None or len(kr) == 0:
+            return None
+        pos = int(np.searchsorted(kr, row))
+        if pos < len(kr) and int(kr[pos]) == row:
+            raw = k[pos]
+            got = raw.decode("ascii", errors="ignore") if isinstance(raw, (bytes, np.bytes_)) else str(raw)
+            return got or None
+        return None
+
     def _row_ik_and_smiles(self, row_i: int, excl: set[str]) -> tuple[str, str] | None:
         if self.ik14 is not None:
             ik = self.ik14_at(row_i)
             if not ik or ik in excl:
                 return None
+            if excl:
+                mk = self._store_key_at(row_i)
+                if mk is not None:
+                    if mk in excl:
+                        return None
+                    smi = self.smiles_at(row_i)
+                    return (ik, smi) if smi else None
             smi = self.smiles_at(row_i)
             if not smi:
                 return None
@@ -506,8 +558,14 @@ class PubChemFormulaIndex:
         ik = self.ik14_at(row_i, smiles=smi)
         if not ik or ik in excl:
             return None
-        if excl and _smiles_to_metric_key(smi) in excl:
-            return None
+        if excl:
+            mk = self._store_key_at(row_i)
+            if mk is not None:
+                if mk in excl:
+                    return None
+                return ik, smi
+            if _smiles_to_metric_key(smi) in excl:
+                return None
         return ik, smi
 
     def _score_group(

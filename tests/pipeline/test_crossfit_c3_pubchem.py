@@ -223,3 +223,80 @@ def test_fadvise_default_and_release_page_cache_skips_flags(tmp_path: Path, monk
     assert id(idx.fp) in advised_ids
     assert id(idx.smiles_heap) in advised_ids
     assert id(idx.flags) not in advised_ids
+
+
+def test_row_ik_and_smiles_uses_key_rows_without_rdkit_and_falls_back(tmp_path: Path, monkeypatch) -> None:
+    taut_smi = "CC/C=C\\C/C=C\\C/C=C\\C/C=C\\CCCCCCCC1C(=O)NC(=O)S1"
+    smis = ["c1ccccc1", "Cc1ccccc1", taut_smi, "CC(=O)O"]
+    iks = [b"UHOVQNZJYSORNB", b"YXFVVABEGXRONW", b"RLMMBUGWROSUNI", b"QTBSBXVTEAMEQO"]
+    vecs = [formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(Chem.MolFromSmiles(s)))) for s in smis]
+    g_form = np.vstack(vecs).astype(np.int16)
+    g_off = np.arange(len(smis) + 1, dtype=np.int64)
+    f_keys = formula_keys(g_form)
+    order = np.argsort(f_keys)
+    fp_u64 = np.vstack([_pack_smi(s) for s in smis]).astype(np.uint64)
+    heap_parts = [s.encode("ascii") for s in smis]
+    s_off = np.r_[0, np.cumsum([len(p) for p in heap_parts])].astype(np.int64)
+    s_heap = np.frombuffer(b"".join(heap_parts), dtype=np.uint8)
+
+    np.save(tmp_path / "group_formula.npy", g_form)
+    np.save(tmp_path / "group_off.npy", g_off)
+    np.save(tmp_path / "formula_key.npy", f_keys[order])
+    np.save(tmp_path / "formula_group.npy", order.astype(np.int32))
+    np.save(tmp_path / "fp.npy", fp_u64)
+    np.save(tmp_path / "smiles_heap.npy", s_heap)
+    np.save(tmp_path / "smiles_off.npy", s_off)
+    np.save(tmp_path / "ik14.npy", np.array(iks, dtype="|S14"))
+    np.save(tmp_path / "flags.npy", np.array([1, 1, 1, 1], dtype=np.uint8))
+    np.save(tmp_path / "np_likeness.npy", np.zeros(len(smis), dtype=np.float32))
+    np.save(tmp_path / "key_rows.npy", np.array([0, 1, 3], dtype=np.int64))
+    np.save(tmp_path / "key.npy", np.array([b"CANONKEYZERO00", b"YXFVVABEGXRONW", b""], dtype="|S14"))
+
+    idx = c3_pubchem_guided.PubChemFormulaIndex(tmp_path)
+    assert idx.key_rows is not None
+    assert idx.key is not None
+
+    c3_pubchem_guided._smiles_to_metric_key.cache_clear()
+    rdkit_calls: list[str] = []
+    orig_mk = c3_pubchem_guided._smiles_to_metric_key
+
+    def _spy_mk(smi: str) -> str:
+        rdkit_calls.append(smi)
+        return orig_mk(smi)
+
+    monkeypatch.setattr(c3_pubchem_guided, "_smiles_to_metric_key", _spy_mk)
+
+    assert idx._row_ik_and_smiles(0, {"CANONKEYZERO00"}) is None
+    assert idx._row_ik_and_smiles(1, {"CANONKEYZERO00"}) == ("YXFVVABEGXRONW", "Cc1ccccc1")
+    assert rdkit_calls == []
+
+    taut_mk = orig_mk(taut_smi)
+    assert taut_mk != "RLMMBUGWROSUNI"
+    assert idx._row_ik_and_smiles(2, {taut_mk}) is None
+    assert rdkit_calls == [taut_smi]
+
+    rdkit_calls.clear()
+    assert idx._row_ik_and_smiles(3, {"SOMETHINGELSE0"}) == ("QTBSBXVTEAMEQO", "CC(=O)O")
+    assert rdkit_calls == ["CC(=O)O"]
+
+    bad_dir = tmp_path / "bad_keys"
+    bad_dir.mkdir()
+    for name in (
+        "group_formula.npy",
+        "group_off.npy",
+        "formula_key.npy",
+        "formula_group.npy",
+        "fp.npy",
+        "smiles_heap.npy",
+        "smiles_off.npy",
+        "ik14.npy",
+    ):
+        np.save(bad_dir / name, np.load(tmp_path / name))
+    np.save(bad_dir / "key_rows.npy", np.array([0, 99], dtype=np.int64))
+    np.save(bad_dir / "key.npy", np.array([b"AAAAAAAAAAAAAA", b"BBBBBBBBBBBBBB"], dtype="|S14"))
+    try:
+        c3_pubchem_guided.PubChemFormulaIndex(bad_dir)
+    except ValueError as exc:
+        assert "bounds" in str(exc)
+    else:
+        raise AssertionError("expected ValueError for out-of-bounds key_rows.npy")
