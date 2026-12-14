@@ -395,3 +395,106 @@ def test_cli_writes_compatible_json(tmp_path, monkeypatch):
         w = payload["weight"][payload["prior_names"].index(c)]
         assert 0.0 <= w <= 0.12
 
+
+def test_drop_duplicate_has_npl_and_max_atoms_w_bounds_and_solve():
+    mod = _load_mod()
+    pnames = list(catalogue.PRIOR)
+    col = {n: i for i, n in enumerate(pnames)}
+    b_fix = dict(
+        zip(
+            pnames,
+            mod.feature_bounds(pnames, mode="capped", max_atoms_w=0.05, drop_duplicate_has_npl=True),
+            strict=True,
+        )
+    )
+    assert b_fix["has_np_likeness"] == (0.0, 0.0)
+    assert b_fix["in_coconut"] == (0.0, None)
+    assert b_fix["atoms"] == (-0.05, 0.05)
+
+    for bad_atoms in (-0.01, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            mod.feature_bounds(pnames, mode="capped", max_atoms_w=bad_atoms)
+
+    rng = np.random.default_rng(19)
+    n_bags, k, dim = 160, 32, len(pnames)
+    x = rng.normal(0.0, 1.0, size=(n_bags, k, dim)).astype(np.float32)
+    coc = (rng.random((n_bags, k)) < 0.05).astype(np.float32)
+    coc[:100, 0] = 1.0
+    x[:, :, col["in_coconut"]] = coc
+    x[:, :, col["has_np_likeness"]] = coc
+    x[:, 0, col["atoms"]] += 3.0
+    mask = np.ones((n_bags, k), dtype=bool)
+    sw = np.ones(n_bags, dtype=np.float64)
+
+    for bad_decay in (-1e-4, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            mod.solve_constrained_prior(x, mask, sw, pnames, decay=bad_decay)
+
+    _, _, w_def, _, info_def = mod.solve_constrained_prior(x, mask, sw, pnames, mode="capped", decay=1e-3)
+    assert info_def["success"]
+    assert w_def[col["in_coconut"]] > 0.05
+    assert w_def[col["has_np_likeness"]] == pytest.approx(w_def[col["in_coconut"]], rel=1e-4, abs=1e-4)
+    assert w_def[col["atoms"]] > 0.05
+
+    _, _, w_fix, _, info_fix = mod.solve_constrained_prior(
+        x,
+        mask,
+        sw,
+        pnames,
+        mode="capped",
+        decay=1e-3,
+        max_atoms_w=0.05,
+        drop_duplicate_has_npl=True,
+    )
+    assert info_fix["success"]
+    assert w_fix[col["has_np_likeness"]] == 0.0
+    assert w_fix[col["in_coconut"]] > 0.05
+    assert abs(w_fix[col["atoms"]]) <= 0.05 + 1e-12
+
+
+def test_cli_drop_duplicate_has_npl_and_max_atoms_w(tmp_path, monkeypatch):
+    mod = _load_mod()
+    store_dir, cat_dir, roster_path, folds_path, folds_meta = _make_synthetic_env(tmp_path)
+    out_path = tmp_path / "out" / "prior_v2_clean_f0.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "fit_prior_v2.py",
+            "--held",
+            "0",
+            "--mode",
+            "capped",
+            "--drop-duplicate-has-npl",
+            "--max-atoms-w",
+            "0.05",
+            "--decay",
+            "0.05",
+            "--n-bags",
+            "64",
+            "--negatives",
+            "16",
+            "--cat-dir",
+            str(cat_dir),
+            "--store-dir",
+            str(store_dir),
+            "--roster",
+            str(roster_path),
+            "--folds",
+            str(folds_path),
+            "--folds-meta",
+            str(folds_meta),
+            "--out",
+            str(out_path),
+        ],
+    )
+    mod.main()
+    assert out_path.is_file()
+    payload = json.loads(out_path.read_text())
+    names = payload["prior_names"]
+    w = payload["weight"]
+    assert payload["drop_duplicate_has_npl"] is True
+    assert payload["max_atoms_w"] == pytest.approx(0.05)
+    assert payload["decay"] == pytest.approx(0.05)
+    assert w[names.index("has_np_likeness")] == 0.0
+    assert abs(w[names.index("atoms")]) <= 0.05 + 1e-12
+

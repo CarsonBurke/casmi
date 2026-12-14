@@ -1259,3 +1259,181 @@ def test_stage_release_validation_mmap_overrides_and_extra_priors(tmp_path: Path
     )
     assert assets_one_pr.bag_prior is not None
     assets_one_pr.bag_mols.close()
+
+
+def test_iso_max_scans_config_decoupling_and_stage_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default_cfg = PipelineConfig()
+    assert default_cfg.max_scans == 7
+    assert default_cfg.iso_max_scans is None
+    assert default_cfg.effective_iso_max_scans() == 7
+
+    legacy = {k: v for k, v in default_cfg.to_dict().items() if k != "iso_max_scans"}
+    restored = PipelineConfig.from_dict(legacy)
+    assert restored.iso_max_scans is None
+    assert restored.effective_iso_max_scans() == 7
+
+    custom_cfg = PipelineConfig(stage1_kind="bag", max_scans=7, iso_max_scans=16)
+    assert custom_cfg.effective_iso_max_scans() == 16
+    assert PipelineConfig.from_dict(custom_cfg.to_dict()) == custom_cfg
+
+    for bad_val in (0, -3, True, 1.5, "16"):
+        with pytest.raises(ValueError):
+            PipelineConfig(iso_max_scans=bad_val)
+
+    smis = ["CCCCO", "CC(C)CO"]
+    m0 = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(smis[0])))
+    adducts = ["[M+H]+", "[M-H]-"]
+    static_root = tmp_path / "static"
+    store_d, cat_d = _build_full_bag_static(static_root, smis)
+    bag_m, bag_payload = _make_tiny_bag_model(13, adducts)
+    iso_m, iso_payload = _make_tiny_isophys_model(17)
+
+    cat = catalogue.Catalogue(store=store_d, directory=cat_d, fp_path=store_d / "fp.npy")
+    store_smi, ext_smi = _load_smiles_lookup(store_d, cat)
+    bag_mols = bag_serve.ShardMolecules(cat, store_d / "db_row.npy", static_root / "inverse_shards")
+
+    rows = []
+    for k in range(12):
+        is_pos = k < 6
+        rows.append(
+            {
+                "molecule_id": "Q12",
+                "precursor_mz": m0 + PROTON if is_pos else m0 - PROTON,
+                "adduct": "[M+H]+" if is_pos else "[M-H]-",
+                "ionization_mode": "positive" if is_pos else "negative",
+                "ms2_mzs": [31.02 + 0.1 * k, 43.02, 57.07],
+                "ms2_normalized_intensities": [0.4, 0.8, 1.0],
+                "collision_energy_ev": 10.0 + 10.0 * (k % 6),
+            }
+        )
+    df_q = pl.DataFrame(rows)
+
+    seen_bag_scans: list[np.ndarray] = []
+
+    def _fake_score_queries(engine, cat_arg, scans, mass, **kw):
+        seen_bag_scans.append(np.asarray(scans, dtype=np.int32).copy())
+        n_q = len(mass)
+        cand_rows = np.arange(len(smis), dtype=np.int64)
+        s1 = np.array([1.0, 0.5], dtype=np.float64)
+        cr = np.zeros(len(smis), dtype=np.float64)
+        pr = np.zeros(len(smis), dtype=np.float64)
+        return [cand_rows] * n_q, [s1] * n_q, [cr] * n_q, [pr] * n_q
+
+    monkeypatch.setattr(bag_serve, "score_queries", _fake_score_queries)
+
+    seen_iso_scan_counts: list[int] = []
+
+    def _fake_iso_score(model, raw_bags, iso_smis, device, **kw):
+        seen_iso_scan_counts.extend(len(rb) for rb in raw_bags)
+        return [
+            {"score": np.zeros(len(sl), dtype=np.float32), "valid": np.ones(len(sl), dtype=np.bool_)}
+            for sl in iso_smis
+        ]
+
+    monkeypatch.setattr(iso_score, "score_raw_bags_candidates", _fake_iso_score)
+
+    seen_c3_scan_counts: list[int] = []
+
+    class _SpyOnlineC3:
+        def generate_and_score(self, mids, q_scans, q_mass, **kw):
+            seen_c3_scan_counts.extend(len(q_scans[m]) for m in mids)
+            return {}, {"n_queries": len(mids)}
+
+    assets = InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="bag",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+        bag_model=bag_m,
+        bag_models=(bag_m,),
+        bag_adduct_names=adducts,
+        bag_mols=bag_mols,
+        isophys_model=iso_m,
+        iso_models=(iso_m,),
+        c3_online_engine=_SpyOnlineC3(),
+    )
+
+    cfg_default = PipelineConfig(
+        stage1_kind="bag",
+        max_scans=7,
+        iso_max_scans=None,
+        use_isophys=True,
+        c3_mode="online",
+        hidden_electron_shift="false",
+    )
+    predict_dataframe(df_q, assets, cfg_default, strict=True)
+    assert seen_bag_scans[-1].shape == (1, 7)
+    assert int((seen_bag_scans[-1][0] >= 0).sum()) == 7
+    assert seen_iso_scan_counts == [7]
+    assert seen_c3_scan_counts == [7]
+
+    seen_bag_scans.clear()
+    seen_iso_scan_counts.clear()
+    seen_c3_scan_counts.clear()
+    cfg_decoupled = PipelineConfig(
+        stage1_kind="bag",
+        max_scans=7,
+        iso_max_scans=16,
+        use_isophys=True,
+        c3_mode="online",
+        hidden_electron_shift="false",
+    )
+    predict_dataframe(df_q, assets, cfg_decoupled, strict=True)
+    assert seen_bag_scans[-1].shape == (1, 7)
+    assert int((seen_bag_scans[-1][0] >= 0).sum()) == 7
+    assert seen_iso_scan_counts == [12]
+    assert seen_c3_scan_counts == [12]
+
+    seen_bag_scans.clear()
+    seen_c3_scan_counts.clear()
+    cfg_c3_only = PipelineConfig(
+        stage1_kind="bag",
+        max_scans=7,
+        iso_max_scans=16,
+        use_isophys=False,
+        c3_mode="online",
+        hidden_electron_shift="false",
+    )
+    predict_dataframe(df_q, assets, cfg_c3_only, strict=True)
+    assert seen_bag_scans[-1].shape == (1, 7)
+    assert int((seen_bag_scans[-1][0] >= 0).sum()) == 7
+    assert seen_c3_scan_counts == [12]
+
+    bag_mols.close()
+
+    src_dir = tmp_path / "stage_src"
+    src_dir.mkdir()
+    bag_p = src_dir / "bag.pt"
+    iso_p = src_dir / "iso.pt"
+    cfg_p = src_dir / "cfg.json"
+    torch.save(bag_payload, bag_p)
+    torch.save(iso_payload, iso_p)
+    PipelineConfig(stage1_kind="bag", use_isophys=True, hidden_electron_shift="false").save(cfg_p)
+
+    out_bundle = tmp_path / "staged_iso_scans"
+    cmd = [
+        sys.executable,
+        str(ROOT / "scripts/kaggle/stage_release.py"),
+        "--out",
+        str(out_bundle),
+        "--name",
+        "test-iso-max-scans",
+        "--pipeline-config",
+        str(cfg_p),
+        "--bag-ckpts",
+        str(bag_p),
+        "--iso-ckpts",
+        str(iso_p),
+        "--iso-max-scans",
+        "16",
+        "--live-tree",
+    ]
+    proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"stage_release failed:\n{proc.stdout}\n{proc.stderr}"
+    staged_cfg = PipelineConfig.load(out_bundle / "artifacts" / PIPELINE_CONFIG_NAME)
+    assert staged_cfg.max_scans == 7
+    assert staged_cfg.iso_max_scans == 16
+    assert staged_cfg.effective_iso_max_scans() == 16

@@ -655,6 +655,7 @@ def main() -> int:
     ap.add_argument("--allow-missing-c3-vocab", action="store_true")
     ap.add_argument("--w-cross", type=float, default=None)
     ap.add_argument("--w-cross-post", type=float, default=None)
+    ap.add_argument("--iso-max-scans", type=int, default=None)
     ap.add_argument("--iso-topk", type=int, default=None)
     ap.add_argument("--iso-pre-frac", type=float, default=None)
     ap.add_argument("--ppm", type=float, default=None)
@@ -700,6 +701,7 @@ def main() -> int:
     for field_name in (
         "w_cross",
         "w_cross_post",
+        "iso_max_scans",
         "iso_topk",
         "iso_pre_frac",
         "ppm",

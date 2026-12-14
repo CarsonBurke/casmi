@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -34,6 +35,7 @@ BIO_NONNEG_FEATURES = (
 )
 MODES = ("capped", "nofame")
 DEFAULT_MAX_FAME_W = 0.12
+DEFAULT_MAX_ATOMS_W = 0.25
 DEFAULT_NP_WEIGHT = 3.0
 DEFAULT_N_BAGS = 12000
 DEFAULT_NEGATIVES = 255
@@ -49,23 +51,29 @@ def feature_bounds(
     prior_names: Sequence[str],
     mode: str = "capped",
     max_fame_w: float = DEFAULT_MAX_FAME_W,
+    max_atoms_w: float = DEFAULT_MAX_ATOMS_W,
+    drop_duplicate_has_npl: bool = False,
 ) -> list[tuple[float | None, float | None]]:
     if mode not in MODES:
         raise ValueError(f"unsupported mode {mode!r}, expected one of {MODES}")
-    if max_fame_w < 0.0:
-        raise ValueError(f"max_fame_w must be >= 0, got {max_fame_w}")
+    if not math.isfinite(max_fame_w) or max_fame_w < 0.0:
+        raise ValueError(f"max_fame_w must be finite and >= 0, got {max_fame_w}")
+    if not math.isfinite(max_atoms_w) or max_atoms_w < 0.0:
+        raise ValueError(f"max_atoms_w must be finite and >= 0, got {max_atoms_w}")
     fame_set = set(FAME_FEATURES)
     bio_set = set(BIO_NONNEG_FEATURES)
     bounds: list[tuple[float | None, float | None]] = []
     for name in prior_names:
-        if name in bio_set:
+        if name == "has_np_likeness" and drop_duplicate_has_npl:
+            bounds.append((0.0, 0.0))
+        elif name in bio_set:
             bounds.append((0.0, None))
         elif name in fame_set:
             bounds.append((0.0, 0.0) if mode == "nofame" else (0.0, float(max_fame_w)))
         elif name == "in_pubchem":
             bounds.append((-0.1, 0.2) if mode == "nofame" else (-0.1, 0.15))
         elif name == "atoms":
-            bounds.append((-0.25, 0.25))
+            bounds.append((-float(max_atoms_w), float(max_atoms_w)))
         else:
             bounds.append((None, None))
     return bounds
@@ -275,7 +283,11 @@ def solve_constrained_prior(
     max_fame_w: float = DEFAULT_MAX_FAME_W,
     decay: float = DEFAULT_DECAY,
     maxiter: int = 500,
+    max_atoms_w: float = DEFAULT_MAX_ATOMS_W,
+    drop_duplicate_has_npl: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, dict]:
+    if not math.isfinite(decay) or decay < 0.0:
+        raise ValueError(f"decay must be finite and >= 0, got {decay}")
     x64 = np.asarray(x, dtype=np.float64)
     m_bool = np.asarray(mask, dtype=bool)
     sw = np.asarray(sample_weights, dtype=np.float64)
@@ -289,7 +301,13 @@ def solve_constrained_prior(
     z = (x64 - mean) / spread
     z[~m_bool] = 0.0
     z_2d = np.ascontiguousarray(z.reshape(n_bags * k_cand, dim))
-    bounds = feature_bounds(prior_names, mode=mode, max_fame_w=max_fame_w)
+    bounds = feature_bounds(
+        prior_names,
+        mode=mode,
+        max_fame_w=max_fame_w,
+        max_atoms_w=max_atoms_w,
+        drop_duplicate_has_npl=drop_duplicate_has_npl,
+    )
 
     def obj_grad(w: np.ndarray) -> tuple[float, np.ndarray]:
         logits = (z_2d @ w).reshape(n_bags, k_cand)
@@ -339,6 +357,8 @@ def fit_prior_v2(
     held: int = 0,
     mode: str = "capped",
     max_fame_w: float = DEFAULT_MAX_FAME_W,
+    max_atoms_w: float = DEFAULT_MAX_ATOMS_W,
+    drop_duplicate_has_npl: bool = False,
     np_weight: float = DEFAULT_NP_WEIGHT,
     n_bags: int = DEFAULT_N_BAGS,
     negatives: int = DEFAULT_NEGATIVES,
@@ -381,6 +401,8 @@ def fit_prior_v2(
         mode=mode,
         max_fame_w=max_fame_w,
         decay=decay,
+        max_atoms_w=max_atoms_w,
+        drop_duplicate_has_npl=drop_duplicate_has_npl,
     )
     return {
         "fold_generation": folds.generation(folds_meta_path),
@@ -396,6 +418,9 @@ def fit_prior_v2(
         "lib_absent_thr": float(lib_absent_thr),
         "mode": str(mode),
         "max_fame_w": float(0.0 if mode == "nofame" else max_fame_w),
+        "max_atoms_w": float(max_atoms_w),
+        "drop_duplicate_has_npl": bool(drop_duplicate_has_npl),
+        "decay": float(decay),
         "np_weight": float(np_weight),
         "n_fit_bags": int(x.shape[0]),
         "n_fit_np": int(np_kept.sum()),
@@ -410,6 +435,8 @@ def main() -> None:
     ap.add_argument("--held", type=int, default=0)
     ap.add_argument("--mode", choices=MODES, default="capped")
     ap.add_argument("--max-fame-w", type=float, default=DEFAULT_MAX_FAME_W)
+    ap.add_argument("--max-atoms-w", type=float, default=DEFAULT_MAX_ATOMS_W)
+    ap.add_argument("--drop-duplicate-has-npl", action="store_true")
     ap.add_argument("--np-weight", type=float, default=DEFAULT_NP_WEIGHT)
     ap.add_argument("--n-bags", type=int, default=DEFAULT_N_BAGS)
     ap.add_argument("--negatives", type=int, default=DEFAULT_NEGATIVES)
@@ -433,6 +460,8 @@ def main() -> None:
         held=args.held,
         mode=args.mode,
         max_fame_w=args.max_fame_w,
+        max_atoms_w=args.max_atoms_w,
+        drop_duplicate_has_npl=args.drop_duplicate_has_npl,
         np_weight=args.np_weight,
         n_bags=args.n_bags,
         negatives=args.negatives,

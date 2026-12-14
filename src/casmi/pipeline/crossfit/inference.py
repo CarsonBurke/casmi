@@ -3039,6 +3039,12 @@ def predict_dataframe(
     scan_groups = [by_mol[m] for m in mol_ids]
     sel_cols = _extract_scan_selection_cols(df)
     selected_groups = [_select_bag_scans(df, grp, cfg.max_scans, _cols=sel_cols) for grp in scan_groups]
+    eff_iso_max_scans = cfg.effective_iso_max_scans()
+    iso_selected_groups = (
+        selected_groups
+        if eff_iso_max_scans == cfg.max_scans
+        else [_select_bag_scans(df, grp, eff_iso_max_scans, _cols=sel_cols) for grp in scan_groups]
+    )
     n_mols = len(mol_ids)
 
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
@@ -3662,9 +3668,9 @@ def predict_dataframe(
                 iso_mpk = max(int(getattr(getattr(m, "cfg", None), "eval_max_peaks", cfg.max_peaks)) for m in iso_models)
                 raw_bags = _extract_raw_scans_clean(
                     df,
-                    selected_groups,
+                    iso_selected_groups,
                     active_idx,
-                    max_scans=cfg.max_scans,
+                    max_scans=eff_iso_max_scans,
                     max_peaks=iso_mpk,
                     above_precursor_da=cfg.above_precursor_da,
                     shift_pos=resolved_shift,
@@ -3860,9 +3866,9 @@ def predict_dataframe(
                 )
                 extra_rb = _extract_raw_scans_clean(
                     df,
-                    selected_groups,
+                    iso_selected_groups,
                     missing_rb_idx,
-                    max_scans=cfg.max_scans,
+                    max_scans=eff_iso_max_scans,
                     max_peaks=c3_mpk,
                     above_precursor_da=cfg.above_precursor_da,
                     shift_pos=resolved_shift,

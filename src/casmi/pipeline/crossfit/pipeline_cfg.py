@@ -97,6 +97,7 @@ class PipelineConfig:
     above_precursor_da: float = 2.5
     topk: int = 96
     both_top: bool = True
+    iso_max_scans: int | None = None
     iso_topk: int = 48
     iso_pre_frac: float = 0.75
     iso_pair_budget: int = 400_000
@@ -173,6 +174,8 @@ class PipelineConfig:
         _require_float("above_precursor_da", self.above_precursor_da, min_val=0.0)
         _require_int("topk", self.topk, min_val=1)
         _require_bool("both_top", self.both_top)
+        if self.iso_max_scans is not None:
+            _require_int("iso_max_scans", self.iso_max_scans, min_val=1)
         _require_int("iso_topk", self.iso_topk, min_val=0)
         _require_float("iso_pre_frac", self.iso_pre_frac, min_val=0.0, max_val=1.0)
         _require_int("iso_pair_budget", self.iso_pair_budget, min_val=1)
@@ -270,6 +273,9 @@ class PipelineConfig:
 
     def effective_w_cross_post(self) -> float:
         return float(self.w_cross if self.w_cross_post is None else self.w_cross_post)
+
+    def effective_iso_max_scans(self) -> int:
+        return int(self.max_scans if self.iso_max_scans is None else self.iso_max_scans)
 
     def has_iso_component_weights(self) -> bool:
         return (
