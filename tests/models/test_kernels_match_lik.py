@@ -1,4 +1,5 @@
 import math
+import time
 
 import pytest
 import torch
@@ -18,6 +19,7 @@ from casmi.models.e2s.gpumatch import (
 )
 from casmi.models.forward.data import ITEMS
 from casmi.models.forward.likelihood import mixture_likelihood
+from casmi.models.kernels.item_presence import item_presence
 from casmi.models.kernels.match_lik import (
     N_ITEMS,
     TOL_ABS,
@@ -903,3 +905,102 @@ def test_gate_free_peak_signal_partition_gradients(ll_weight):
     for a, r in zip(torch.autograd.grad(loss(got), x), torch.autograd.grad(loss(ref), x), strict=True):
         assert torch.isfinite(a).all() and torch.isfinite(r).all()
         torch.testing.assert_close(a, r, atol=3e-4, rtol=4e-4)
+
+
+def _dynamic_fixture(spec_count, seed, device="cuda"):
+    gen = torch.Generator().manual_seed(seed)
+    counts = [int(torch.randint(4, 15, (), generator=gen)) for _ in range(spec_count - 1)] + [11]
+    peaks = [int(torch.randint(3, 12, (), generator=gen)) for _ in range(spec_count - 1)] + [5]
+    S, R, Q = len(counts), sum(counts), sum(peaks)
+    rs = torch.repeat_interleave(torch.arange(S), torch.tensor(counts)).int()
+    ps = torch.repeat_interleave(torch.arange(S), torch.tensor(peaks)).int()
+    masses = torch.cat(
+        [torch.sort(torch.rand(n, generator=gen, dtype=torch.float64) * 300 + 60)[0] for n in counts]
+    )
+    masses[-counts[-1] :] = 0
+    h = torch.full((R,), 12, dtype=torch.int64)
+    o = torch.arange(R) % 4
+    charge = torch.where(torch.arange(S) % 2 == 0, 1, -1)
+    charge[-1] = 0
+    carrier = torch.where(torch.arange(S) % 3 == 0, 22.98977, math.nan).to(torch.float64)
+    carrier[-1] = 0.0
+    ch = torch.zeros(S, dtype=torch.int64)
+    pmz = torch.full((S,), 700.0, dtype=torch.float64)
+    sv = torch.ones(S, dtype=torch.bool)
+    sv[-1] = False
+    m, valid = item_table(masses, h, o, charge[rs], carrier[rs], ch[rs], pmz[rs])
+    mz = []
+    for s, n in enumerate(peaks):
+        values = m[(rs == s)[:, None].expand_as(m) & valid].flatten()
+        if s == S - 1:
+            mz.append(torch.zeros(n, dtype=torch.float64))
+        elif len(values):
+            ix = torch.randint(len(values), (n,), generator=gen)
+            p = values[ix] + torch.randn(n, dtype=torch.float64, generator=gen) * 0.0003
+            mz.append(p.sort().values)
+        else:
+            mz.append(torch.linspace(70, 400, n, dtype=torch.float64))
+    b = dict(
+        row_mass=masses,
+        row_h=h,
+        row_o=o,
+        spec_charge=charge,
+        spec_carrier_mass=carrier,
+        spec_carrier_h=ch,
+        spec_pmz=pmz,
+        spec_valid=sv,
+        row_spec=rs,
+        peak_spec=ps,
+        peak_mz=torch.cat(mz),
+        peak_w=torch.rand(Q, generator=gen),
+        domain_id=torch.arange(S) % 3,
+        mode=(charge > 0).int(),
+        log_range=(pmz + 2).log().float(),
+    )
+    b["peak_w"][ps == S - 1] = 0
+    return {k: x.to(device).contiguous() for k, x in b.items()}
+
+
+def test_dynamic_shapes_zero_recompilation():
+    configs = [(16, 2048, 301), (19, 3075, 302), (32, 4096, 303), (71, 6151, 304), (271, 8192, 305)]
+    cases = []
+    for spec_count, edges, seed in configs:
+        b = _dynamic_fixture(spec_count, seed)
+        x = inputs(b, per_peak=True)
+        w = torch.linspace(-0.7, 0.9, spec_count, device="cuda")
+        cases.append((b, x, w, edges))
+
+    def loss(y, w):
+        return (w * (y["spec_ll"] + 0.37 * y["explained"])).sum()
+
+    elapsed_ms = 0.0
+    compiles = []
+    prev_listener = tr.knobs.compilation.listener
+    try:
+        for idx, (b, x, w, edges) in enumerate(cases):
+            if idx > 0:
+                tr.knobs.compilation.listener = lambda **kw: compiles.append(kw["metadata"].get("name", ""))
+                torch.cuda.synchronize()
+                t0 = time.perf_counter()
+            got = match_likelihood(b, *x, per_peak=True, edges=edges, hits=8, edge_table=True)
+            gg = torch.autograd.grad(loss(got, w), x)
+            pres = item_presence(got["e_item"], got["edges"], len(b["row_mass"]), ITEMS)
+            if idx > 0:
+                torch.cuda.synchronize()
+                elapsed_ms += (time.perf_counter() - t0) * 1000.0
+                tr.knobs.compilation.listener = prev_listener
+            ref = reference(b, x, hits=8, edges=edges, per_peak=True)
+            rg = torch.autograd.grad(loss(ref, w), x)
+            ref_pres = item_presence(got["e_item"].cpu(), got["edges"].cpu(), len(b["row_mass"]), ITEMS)
+            for k in ("spec_ll", "explained"):
+                torch.testing.assert_close(got[k], ref[k], atol=2e-5, rtol=2e-5)
+            for k in ("edges", "edge_overflow", "hit_overflow"):
+                torch.testing.assert_close(got[k], ref[k])
+            for a, r in zip(gg, rg, strict=True):
+                assert torch.isfinite(a).all()
+                torch.testing.assert_close(a, r, atol=2e-4, rtol=3e-4)
+            assert torch.equal(pres.cpu(), ref_pres)
+    finally:
+        tr.knobs.compilation.listener = prev_listener
+    assert not compiles, f"unexpected Triton compilations on shapes 2..5: {compiles}"
+    assert elapsed_ms < 50.0, f"dynamic shapes 2..5 took {elapsed_ms:.1f} ms"

@@ -207,7 +207,7 @@ def test_sensitivity_priors_sum_to_one_and_compare_detects_win():
         assert set(wmap.keys()) == set(lb_calibrate.SENSITIVITY_STRATA), name
         assert abs(sum(wmap.values()) - 1.0) < 1e-9, name
         assert wmap["c1_np"] >= 2.0 * wmap["c1_other"]
-        assert wmap["c1_other"] + wmap["c2_other_lowlit"] <= 0.25 + 1e-9
+        assert wmap["c2_np_highlit_pool"] + wmap["c2_np_modlit_pool"] <= 0.20 + 1e-9
 
     n_bags = 40
     ann = pl.DataFrame({
@@ -226,10 +226,21 @@ def test_sensitivity_priors_sum_to_one_and_compare_detects_win():
         "literature": [500.0] * 20 + [0.0] * 20,
     })
     rr_a = pl.DataFrame({"bag": pl.Series(range(n_bags), dtype=pl.UInt32), "rr": [0.40] * 20 + [0.60] * 20})
-    rr_b = pl.DataFrame({"bag": pl.Series(range(n_bags), dtype=pl.UInt32), "rr": [0.70] * 20 + [0.65] * 20})
+    rr_b = pl.DataFrame({"bag": pl.Series(range(n_bags), dtype=pl.UInt32), "rr": [0.70] * 20 + [0.75] * 20})
     got = lb_calibrate.compare_sensitivity_priors(ann, rr_a, rr_a, rr_b, rr_b, fold=0, draws=400, seed=5)
     assert got["passes_gate"]
-    assert got["min_delta"] > 0.10
+    assert got["min_delta"] > 0.05
+    assert not got["fame_driven"]
+
+    rr_c1_only = pl.DataFrame({"bag": pl.Series(range(n_bags), dtype=pl.UInt32), "rr": [0.90] * 20 + [0.60] * 20})
+    got_c1 = lb_calibrate.compare_sensitivity_priors(ann, rr_a, rr_a, rr_c1_only, rr_a, fold=0, draws=400, seed=5)
+    assert not got_c1["fame_driven"]
+    assert got_c1["passes_gate"]
+
+    rr_fame = pl.DataFrame({"bag": pl.Series(range(n_bags), dtype=pl.UInt32), "rr": [0.90] * 20 + [0.60] * 20})
+    got_f = lb_calibrate.compare_sensitivity_priors(ann, rr_a, rr_a, rr_fame, rr_fame, fold=0, draws=400, seed=5)
+    assert got_f["fame_driven"]
+    assert not got_f["passes_gate"]
 
 
 def test_discounted_calibration_recovers_learned_discount():
@@ -238,6 +249,7 @@ def test_discounted_calibration_recovers_learned_discount():
     assert abs(w_true.sum() - 1.0) < 1e-12
     assert (cons.g @ w_true <= cons.h + 1e-12).all()
     rng = np.random.default_rng(11)
+    c23 = np.array([s not in ("c1_np", "c1_other") for s in lb_calibrate.STRATA], dtype=bool)
     vecs, scores, learned = {}, {}, {}
     for i in range(10):
         v = rng.uniform(0.0, 0.9, size=len(lb_calibrate.STRATA))
@@ -246,10 +258,12 @@ def test_discounted_calibration_recovers_learned_discount():
         name = f"s{i}"
         vecs[name] = v.tolist()
         learned[name] = is_l
-        scores[name] = float((0.70 if is_l else 1.0) * (v @ w_true))
+        v_eff = v * np.where(c23, 0.70, 1.0) if is_l else v
+        scores[name] = float(v_eff @ w_true)
     got = lb_calibrate.evaluate_discounted_calibration(vecs, scores, learned, constraints=cons)
     assert abs(got["best_alpha"] - 0.70) <= 0.02
     assert got["min_feasible_slack"] < 1e-3
+    assert "loo" in got
 
 
 def test_annotate_panel_filters_bad_mass_bags():

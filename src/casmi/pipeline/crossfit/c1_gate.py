@@ -295,13 +295,17 @@ def search_library(
             if sim_b < 0.80 or q_pol[qi_b] <= 0:
                 continue
             qn_b = float(q_neutral[qi_b])
+            qn_sh_b = query_neutral_mass(pmz_col[qi_b], add_col[qi_b], hidden_electron_shift=True, pol=int(q_pol[qi_b]))
             rm_b = float(lib.mass[ri_b])
-            if np.isfinite(qn_b) and np.isfinite(rm_b):
+            if np.isfinite(qn_b) and np.isfinite(qn_sh_b) and np.isfinite(rm_b):
                 err_raw.append(abs(qn_b - rm_b))
-                err_sh.append(abs((qn_b - ELECTRON) - rm_b))
+                err_sh.append(abs(qn_sh_b - rm_b))
         if len(err_raw) >= 5 and float(np.median(err_sh)) < float(np.median(err_raw)) - 1.5e-4:
             eff_shift = True
-            q_neutral = np.where(q_pol > 0, q_neutral - ELECTRON, q_neutral)
+            q_neutral = np.array(
+                [query_neutral_mass(p, a, hidden_electron_shift=True, pol=int(pl_)) for p, a, pl_ in zip(pmz_col, add_col, q_pol.tolist(), strict=True)],
+                dtype=np.float64,
+            )
         best_by_mol, off, mz_cat, it_cat = _score_all(eff_shift, q_neutral, window_da)
         if not best_by_mol:
             return {}

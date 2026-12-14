@@ -182,3 +182,23 @@ def test_neighbor_propagation_withhold_own() -> None:
     assert out_mask["exact_lib_sim"][0] == pytest.approx(0.0)
     assert out_mask["joint_chem"][0] < out_keep["joint_chem"][0]
     assert out_mask["joint_chem_c1"][0] == pytest.approx(out_mask["joint_chem"][0])
+
+
+def test_extlib_canon_map_resolves_tautomers(tmp_path) -> None:
+    from rdkit import Chem
+
+    from casmi.core.chem import metric_key
+
+    enol = "Oc1ccccn1"
+    lactam = "O=c1cccc[nH]1"
+    raw_enol = Chem.MolToInchiKey(Chem.MolFromSmiles(enol))[:14]
+    raw_lactam = Chem.MolToInchiKey(Chem.MolFromSmiles(lactam))[:14]
+    res = ae._resolve_extlib_canon_map(
+        {raw_enol: enol, raw_lactam: lactam},
+        {},
+        cache_path=tmp_path / "ext_canon.parquet",
+        workers=1,
+    )
+    assert res[raw_enol] == metric_key(enol)
+    assert res[raw_lactam] == metric_key(lactam)
+    assert res[raw_enol] == res[raw_lactam]

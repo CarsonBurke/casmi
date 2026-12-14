@@ -1,6 +1,9 @@
+import time
+
 import numpy as np
 import pytest
 import torch
+import triton
 
 from casmi.models.kernels.frag_pool import fragment_pool as packed_pool
 from casmi.models.kernels.frag_pool import fragment_pool_reference as packed_reference
@@ -198,3 +201,38 @@ def test_large_fragment_complement_against_float64():
         actual = fragment_pool(*args)
         exact = reference(*[x.double() if i < 3 else x for i, x in enumerate(args)], output_dtype=torch.float64)
     torch.testing.assert_close(actual[2][0], exact[2][0].float(), rtol=0, atol=8e-5)
+
+
+def test_dynamic_shapes_zero_recompilation():
+    configs = [(144, 16), (153, 19), (176, 32), (185, 37), (224, 43)]
+    cases = []
+    for length, spc in configs:
+        args = make_case(length=length, d=256, p=4, slots_per_chunk=spc)
+        ref_args = [x.detach().clone().requires_grad_(i < 3) for i, x in enumerate(args)]
+        packed_grad = torch.randn((args[3].numel(), 3, 256), device="cuda", dtype=torch.float32) * 0.1
+        cases.append((args, ref_args, list(packed_grad.unbind(1))))
+    elapsed_ms = 0.0
+    compiles = []
+    prev_listener = triton.knobs.compilation.listener
+    try:
+        for i, (args, ref_args, gradients) in enumerate(cases):
+            if i > 0:
+                triton.knobs.compilation.listener = lambda **kw: compiles.append(kw["metadata"].get("name", ""))
+                torch.cuda.synchronize()
+                t0 = time.perf_counter()
+            actual = fragment_pool(*args, output_dtype=torch.float32)
+            grads = torch.autograd.grad(actual, args[:3], gradients)
+            if i > 0:
+                torch.cuda.synchronize()
+                elapsed_ms += (time.perf_counter() - t0) * 1000.0
+                triton.knobs.compilation.listener = prev_listener
+            expected = reference(*ref_args, output_dtype=torch.float32)
+            ref_grads = torch.autograd.grad(expected, ref_args[:3], gradients)
+            for a, e in zip(actual, expected, strict=True):
+                torch.testing.assert_close(a, e, rtol=2e-5, atol=3e-5)
+            for a, e in zip(grads, ref_grads, strict=True):
+                torch.testing.assert_close(a, e, rtol=8e-5, atol=4e-5)
+    finally:
+        triton.knobs.compilation.listener = prev_listener
+    assert not compiles, f"unexpected Triton compilations on shapes 2..5: {compiles}"
+    assert elapsed_ms < 50.0, f"dynamic shapes 2..5 took {elapsed_ms:.1f} ms"

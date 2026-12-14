@@ -4,7 +4,7 @@ import triton.language as tl
 from torch.library import triton_op, wrap_triton
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("capacity",))
 def _mark(items, length, words, capacity, width: tl.constexpr, block: tl.constexpr):
     edge = tl.program_id(0) * block + tl.arange(0, block)
     active = (edge < capacity) & (edge < tl.load(length))

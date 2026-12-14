@@ -807,7 +807,8 @@ def run(
     total_fallbacks = len(missing_in_test)
     total_degraded = 0
     shard_reports: list[dict] = []
-    consistency: dict[str, set[bool]] = {}
+    consistency: dict[str, set[object]] = {}
+    shift_vals: set[bool] = set()
     peak_shard_rss_mb = 0.0
 
     for shard_idx, expected_n, shard_out, shard_report in shard_outputs:
@@ -820,9 +821,13 @@ def run(
         shard_deg = int(rep.get("deadline_degraded_queries", rep.get("degraded_queries", 0)))
         total_fallbacks += shard_fb
         total_degraded += shard_deg
-        for flag in ("has_isophys", "has_c1_gate"):
+        for flag in ("has_isophys", "has_c1_gate", "has_analog", "has_c3"):
             if flag in rep:
                 consistency.setdefault(flag, set()).add(bool(rep[flag]))
+        if "amp_dtype" in rep and rep["amp_dtype"] is not None:
+            consistency.setdefault("amp_dtype", set()).add(str(rep["amp_dtype"]))
+        if "resolved_electron_shift" in rep and rep["resolved_electron_shift"] is not None:
+            shift_vals.add(bool(rep["resolved_electron_shift"]))
         rss_info = rep.get("rss_mb")
         shard_rss = max(shard_os_rss.get(shard_idx, 0.0), _rep_rss_mb(rss_info))
         peak_shard_rss_mb = max(peak_shard_rss_mb, shard_rss)
@@ -831,21 +836,26 @@ def run(
             if mid in merged:
                 raise RuntimeError(f"duplicate molecule_id across shards: {mid!r}")
             merged[mid] = val
-        shard_reports.append(
-            {
-                "shard": shard_idx,
-                "n_queries": n_q,
-                "n_fallbacks": shard_fb,
-                "deadline_degraded_queries": shard_deg,
-                "elapsed_s": round(shard_elapsed.get(shard_idx, 0.0), 3),
-                "peak_rss_mb": round(shard_rss, 1),
-                "rss_mb": rss_info,
-            }
-        )
+        srep: dict[str, object] = {
+            "shard": shard_idx,
+            "n_queries": n_q,
+            "n_fallbacks": shard_fb,
+            "deadline_degraded_queries": shard_deg,
+            "elapsed_s": round(shard_elapsed.get(shard_idx, 0.0), 3),
+            "peak_rss_mb": round(shard_rss, 1),
+            "rss_mb": rss_info,
+        }
+        if "amp_dtype" in rep and rep["amp_dtype"] is not None:
+            srep["amp_dtype"] = str(rep["amp_dtype"])
+        if "resolved_electron_shift" in rep and rep["resolved_electron_shift"] is not None:
+            srep["resolved_electron_shift"] = bool(rep["resolved_electron_shift"])
+        shard_reports.append(srep)
 
     for flag, vals in consistency.items():
         if len(vals) > 1:
-            raise RuntimeError(f"inconsistent {flag} across shards: {sorted(vals)}")
+            raise RuntimeError(f"inconsistent {flag} across shards: {sorted(vals, key=str)}")
+    if total_queries >= 50 and len(shift_vals) > 1:
+        raise RuntimeError(f"inconsistent resolved_electron_shift across shards: {sorted(shift_vals)}")
 
     for mid in missing_in_test:
         merged[mid] = fallback_smiles

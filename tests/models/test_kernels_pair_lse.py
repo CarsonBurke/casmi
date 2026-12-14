@@ -1,7 +1,9 @@
 import math
+import time
 
 import pytest
 import torch
+import triton
 from torch import nn
 
 from casmi.models.forward.likelihood import scatter_lse
@@ -243,4 +245,52 @@ def test_tf32x3_dots_are_at_fp32_rounding_scale():
             print(f"{label} cols={cols}: relative L2={float(relative_l2):.3g}, max abs={float(error.abs().max()):.3g}")
             assert (error.abs() <= bound).all()
             assert relative_l2 < 5e-7
+
+
+@pytest.mark.gpu
+@GPU
+def test_dynamic_shapes_zero_recompilation():
+    configs = [(73, 4201), (112, 5113), (157, 6311), (192, 7703), (263, 9109)]
+    cases = []
+    for n_rows, dummy in configs:
+        g = torch.Generator().manual_seed(872 + n_rows)
+        counts = torch.randint(0, 7, (n_rows,), generator=g)
+        counts[0], counts[1], counts[-1] = 0, 1, dummy
+        rows = torch.repeat_interleave(torch.arange(n_rows), counts)
+        spec = torch.arange(n_rows) // 19
+        frag = torch.randint(0, 550, (len(rows),), generator=g)
+        width, items = 128, 42
+        film = torch.randn(int(spec[-1]) + 1, 2 * width, generator=g) * 0.2
+        gamma, beta = film.chunk(2, -1)
+        floats = [torch.randn(550, width, generator=g), gamma, beta,
+                  torch.randn(width, width, generator=g) / width**0.5,
+                  torch.randn(width, generator=g) * 0.1,
+                  torch.randn(width, generator=g) * 0.1 + 1,
+                  torch.randn(width, generator=g) * 0.1,
+                  torch.randn(items, width, generator=g) / width**0.5,
+                  torch.randn(items, generator=g) * 0.1]
+        floats = [x.cuda() for x in floats]
+        floats[1], floats[2] = film.cuda().chunk(2, -1)
+        cases.append((*floats, frag.cuda(), rows.cuda(), spec.cuda()))
+    elapsed_ms = 0.0
+    compiles = []
+    prev_listener = triton.knobs.compilation.listener
+    try:
+        with torch.no_grad():
+            for i, args in enumerate(cases):
+                if i > 0:
+                    triton.knobs.compilation.listener = lambda **kw: compiles.append(kw["metadata"].get("name", ""))
+                    torch.cuda.synchronize()
+                    t0 = time.perf_counter()
+                out = pair_lse(*args)
+                if i > 0:
+                    torch.cuda.synchronize()
+                    elapsed_ms += (time.perf_counter() - t0) * 1000.0
+                    triton.knobs.compilation.listener = prev_listener
+                ref = pair_lse_reference(*args)
+                _assert_close(out, ref, args, False)
+    finally:
+        triton.knobs.compilation.listener = prev_listener
+    assert not compiles, f"unexpected Triton compilations on shapes 2..5: {compiles}"
+    assert elapsed_ms < 50.0, f"dynamic shapes 2..5 took {elapsed_ms:.1f} ms"
 

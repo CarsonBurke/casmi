@@ -13,7 +13,7 @@ from casmi.pipeline.crossfit import ROOT, c1_gate, catalogue, folds, lb_calibrat
 
 TRAIN = ROOT / "data/raw/competition/train.parquet"
 OUT = panel.RUNS / "c1_gate"
-FEATURES_SCHEMA = "c1_lib_features_v1"
+FEATURES_SCHEMA = "c1_lib_features_v2"
 
 
 def _load_own_map() -> dict[str, str]:
@@ -53,36 +53,44 @@ def extract_panel_features(out_dir: Path, *, force: bool = False, top_k: int = 1
         if not q_path.exists():
             continue
         q_df = pl.read_parquet(q_path)
+        is_tims = pl.col("instrument_type").eq_missing(panel.TIMSTOF)
+        q_parts = [
+            (q_df.filter(is_tims), True),
+            (q_df.filter(~is_tims), False),
+        ]
         peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         for rmap, target in ((rem_cls, rows_cls), (rem_all, rows_all)):
-            hits_map = c1_gate.search_library(
-                q_df,
-                lib,
-                removed_rows=rmap[b_id],
-                own_map=own_map,
-                top_k=top_k,
-                hidden_electron_shift=True,
-                peaks_cache=peaks_cache,
-            )
-            for mid, hits in hits_map.items():
-                for rank_i, h in enumerate(hits):
-                    target.append({
-                        "batch": b_id,
-                        "molecule_id": mid,
-                        "rank": rank_i,
-                        "key": h["key"],
-                        "ik14": h["ik14"],
-                        "s1": h["s1"],
-                        "s2": h["s2"],
-                        "margin": h["margin"],
-                        "s_noprec": h["s_noprec"],
-                        "n_matched_frag": h["n_matched_frag"],
-                        "same_adduct": h["same_adduct"],
-                        "pmz_err_ppm": h["pmz_err_ppm"],
-                        "n_ge50": h["n_ge50"],
-                        "n_ge70": h["n_ge70"],
-                        "n_ge80": h["n_ge80"],
-                    })
+            for q_sub, use_shift in q_parts:
+                if q_sub.is_empty():
+                    continue
+                hits_map = c1_gate.search_library(
+                    q_sub,
+                    lib,
+                    removed_rows=rmap[b_id],
+                    own_map=own_map,
+                    top_k=top_k,
+                    hidden_electron_shift=use_shift,
+                    peaks_cache=peaks_cache,
+                )
+                for mid, hits in hits_map.items():
+                    for rank_i, h in enumerate(hits):
+                        target.append({
+                            "batch": b_id,
+                            "molecule_id": mid,
+                            "rank": rank_i,
+                            "key": h["key"],
+                            "ik14": h["ik14"],
+                            "s1": h["s1"],
+                            "s2": h["s2"],
+                            "margin": h["margin"],
+                            "s_noprec": h["s_noprec"],
+                            "n_matched_frag": h["n_matched_frag"],
+                            "same_adduct": h["same_adduct"],
+                            "pmz_err_ppm": h["pmz_err_ppm"],
+                            "n_ge50": h["n_ge50"],
+                            "n_ge70": h["n_ge70"],
+                            "n_ge80": h["n_ge80"],
+                        })
         print(f"batch{b_id:02d} done in {time.time() - t0:.1f}s (cls={len(rows_cls)}, all={len(rows_all)})", flush=True)
 
     df_cls = pl.DataFrame(rows_cls)

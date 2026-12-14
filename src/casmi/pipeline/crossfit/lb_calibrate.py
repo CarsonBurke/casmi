@@ -49,33 +49,43 @@ SENSITIVITY_PRIORS: dict[str, dict[str, float]] = {
     "np_heavy": {
         "c1_np": 0.16,
         "c1_other": 0.04,
-        "c2_np_highlit_pool": 0.14,
-        "c2_np_modlit_pool": 0.32,
-        "c2_np_lowlit_pool": 0.04,
-        "c2_np_not_pc": 0.12,
+        "c2_np_highlit_pool": 0.04,
+        "c2_np_modlit_pool": 0.14,
+        "c2_np_lowlit_pool": 0.14,
+        "c2_np_not_pc": 0.24,
         "c2_other_highlit": 0.04,
-        "c2_other_lowlit": 0.14,
+        "c2_other_lowlit": 0.20,
     },
     "balanced": {
         "c1_np": 0.15,
         "c1_other": 0.06,
-        "c2_np_highlit_pool": 0.12,
-        "c2_np_modlit_pool": 0.27,
-        "c2_np_lowlit_pool": 0.04,
-        "c2_np_not_pc": 0.10,
+        "c2_np_highlit_pool": 0.04,
+        "c2_np_modlit_pool": 0.14,
+        "c2_np_lowlit_pool": 0.12,
+        "c2_np_not_pc": 0.20,
         "c2_other_highlit": 0.07,
-        "c2_other_lowlit": 0.19,
+        "c2_other_lowlit": 0.22,
     },
-    "conservative": {
-        "c1_np": 0.14,
-        "c1_other": 0.07,
-        "c2_np_highlit_pool": 0.10,
-        "c2_np_modlit_pool": 0.23,
-        "c2_np_lowlit_pool": 0.04,
-        "c2_np_not_pc": 0.09,
-        "c2_other_highlit": 0.15,
-        "c2_other_lowlit": 0.18,
+    "fame_low": {
+        "c1_np": 0.16,
+        "c1_other": 0.06,
+        "c2_np_highlit_pool": 0.02,
+        "c2_np_modlit_pool": 0.08,
+        "c2_np_lowlit_pool": 0.16,
+        "c2_np_not_pc": 0.24,
+        "c2_other_highlit": 0.04,
+        "c2_other_lowlit": 0.24,
     },
+}
+FAME_IMMUNE_WEIGHTS: dict[str, float] = {
+    "c2_np_lowlit_pool": 0.35,
+    "c2_np_not_pc": 0.35,
+    "c2_other_lowlit": 0.30,
+}
+FAME_SENSITIVE_C2_WEIGHTS: dict[str, float] = {
+    "c2_np_highlit_pool": 0.40,
+    "c2_np_modlit_pool": 0.40,
+    "c2_other_highlit": 0.20,
 }
 SEED = 20261212
 DEFAULT_SLACK = 0.015
@@ -1090,7 +1100,8 @@ def score_sensitivity_priors(
     scores: dict[str, float] = {}
     for pname, wmap in priors.items():
         scores[pname] = float(sum(float(wmap[s]) * strata[s]["rr"] for s in SENSITIVITY_STRATA))
-    return {"strata": strata, "scores": scores, "min_score": float(min(scores.values()))}
+    fame_immune = float(sum(float(w) * strata[s]["rr"] for s, w in FAME_IMMUNE_WEIGHTS.items()))
+    return {"strata": strata, "scores": scores, "min_score": float(min(scores.values())), "fame_immune": fame_immune}
 
 
 def compare_sensitivity_priors(
@@ -1166,14 +1177,33 @@ def compare_sensitivity_priors(
             lo, hi, se_p = d_val, d_val, float("nan")
         scenarios[pname] = {"delta": d_val, "se": se_p, "ci95": [float(lo), float(hi)]}
 
+    fi_active = {s: float(w) for s, w in FAME_IMMUNE_WEIGHTS.items() if per_stratum[s]["bags"] > 0}
+    fi_wsum = sum(fi_active.values())
+    if fi_wsum > 0.0:
+        fi_delta = float(sum(w * diff_by_s[s] for s, w in fi_active.items()) / fi_wsum)
+        if boot_idx is not None:
+            bt_fi = sum(w * boot_by_s[s] for s, w in fi_active.items()) / fi_wsum
+            fi_lo, fi_hi = np.quantile(bt_fi, (0.025, 0.975))
+            fi_se = float(bt_fi.std(ddof=1))
+        else:
+            fi_lo, fi_hi, fi_se = fi_delta, fi_delta, float("nan")
+    else:
+        fi_delta, fi_lo, fi_hi, fi_se = 0.0, 0.0, 0.0, float("nan")
+    fc2_active = {s: float(w) for s, w in FAME_SENSITIVE_C2_WEIGHTS.items() if per_stratum[s]["bags"] > 0}
+    fc2_wsum = sum(fc2_active.values())
+    fc2_delta = float(sum(w * diff_by_s[s] for s, w in fc2_active.items()) / fc2_wsum) if fc2_wsum > 0.0 else 0.0
     min_delta = float(min(v["delta"] for v in scenarios.values()))
     min_ci_lo = float(min(v["ci95"][0] for v in scenarios.values()))
+    fame_driven = bool(fc2_delta > 0.025 and fi_delta < 0.35 * fc2_delta)
     return {
         "shared_clusters": m,
         "scenarios": scenarios,
         "min_delta": min_delta,
         "min_ci95_lo": min_ci_lo,
-        "passes_gate": bool(min_ci_lo > 0.0),
+        "fame_immune": {"delta": fi_delta, "se": fi_se, "ci95": [float(fi_lo), float(fi_hi)]},
+        "fame_sensitive_c2_delta": fc2_delta,
+        "fame_driven": fame_driven,
+        "passes_gate": bool(min_ci_lo > 0.0 and fi_delta >= -0.005 and not fame_driven),
         "per_stratum": per_stratum,
     }
 
@@ -1193,26 +1223,51 @@ def evaluate_discounted_calibration(
     a_raw = np.array([vectors[k] for k in names], dtype=np.float64)
     y = np.array([scores[k] for k in names], dtype=np.float64)
     is_l = np.array([bool(learned.get(k, False)) for k in names], dtype=bool)
+    c23_col = np.array([s not in ("c1_np", "c1_other") for s in STRATA], dtype=bool)
     grid = alpha_grid if bool(is_l.any()) else (1.0,)
+
+    def _scale_mat(mat: np.ndarray, l_mask: np.ndarray, alpha: float) -> np.ndarray:
+        s_mat = np.ones_like(mat)
+        s_mat[np.ix_(l_mask, c23_col)] = float(alpha)
+        return mat * s_mat
+
     best_alpha = 1.0
     best_slack = float("inf")
     best_w = np.full(len(STRATA), 1.0 / len(STRATA), dtype=np.float64)
     for alpha in grid:
-        scale = np.where(is_l, float(alpha), 1.0)[:, None]
-        a_s = a_raw * scale
+        a_s = _scale_mat(a_raw, is_l, alpha)
         s_min = min_feasible_slack(a_s, y, constraints=constraints)
         if s_min < best_slack:
             best_slack = float(s_min)
             best_alpha = float(alpha)
             best_w = fit_simplex(a_s, y, constraints=constraints, ridge=ridge)
-    a_best = a_raw * np.where(is_l, best_alpha, 1.0)[:, None]
+    a_best = _scale_mat(a_raw, is_l, best_alpha)
     pred = a_best @ best_w
+
+    loo_pred = np.zeros(len(names), dtype=np.float64)
+    for i, name in enumerate(names):
+        keep = np.arange(len(names)) != i
+        cons_i = constraints.excluding_systems({name}) if constraints is not None else None
+        a_k, y_k, l_k = a_raw[keep], y[keep], is_l[keep]
+        ba_i, bs_i, bw_i = 1.0, float("inf"), best_w
+        grid_i = alpha_grid if bool(l_k.any()) else (1.0,)
+        for alpha in grid_i:
+            a_sk = _scale_mat(a_k, l_k, alpha)
+            sm = min_feasible_slack(a_sk, y_k, constraints=cons_i)
+            if sm < bs_i:
+                bs_i = float(sm)
+                ba_i = float(alpha)
+                bw_i = fit_simplex(a_sk, y_k, constraints=cons_i, ridge=ridge)
+        a_i = _scale_mat(a_raw[i : i + 1], is_l[i : i + 1], ba_i)[0]
+        loo_pred[i] = float(a_i @ bw_i)
+
     return {
         "systems": names,
         "best_alpha": best_alpha,
         "min_feasible_slack": best_slack,
         "weights": {s: float(best_w[j]) for j, s in enumerate(STRATA)},
         "in_sample": _regression_metrics(y, pred),
+        "loo": _regression_metrics(y, loo_pred),
         "residuals": {n: round(float(pred[i] - y[i]), 4) for i, n in enumerate(names)},
     }
 

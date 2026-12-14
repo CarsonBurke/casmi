@@ -698,7 +698,6 @@ def _eval_standalone(
 
     mids = bags["molecule_id"].to_list()
     qmasses = bags["query_mass"].to_numpy().astype(np.float64)
-    truths = dict(zip(mids, bags["key"].to_list(), strict=True))
     nb_cls = _group_neighbors(df_cls, max_k=32)
     nb_all = _group_neighbors(df_all, max_k=32)
 
@@ -735,7 +734,6 @@ def _eval_standalone(
         non_train_keys |= set(ext_df["metric_key"].to_list())
     train_only_keys = train_keys_set - non_train_keys
     batch_by_mid = dict(zip(mids, bags["batch"].to_list(), strict=True))
-    cls_by_mid = dict(zip(mids, bags["class"].to_list(), strict=True))
     del rem_b
 
     variants = ("classic_max", "joint_m2", "joint_multi", "joint_chem", "joint_chem_c1")
@@ -749,7 +747,7 @@ def _eval_standalone(
             if len(idx) == 0:
                 continue
             b_id = batch_by_mid[mid]
-            forb = bags_by_batch[b_id] if arm == "all" else {k for k in bags_by_batch[b_id] if k in train_only_keys and (cls_by_mid[mid] > 1 or k != truths[mid])}
+            forb = bags_by_batch[b_id] if arm == "all" else set()
             keep = [i for i in idx.tolist() if not (p_keys[i] in train_only_keys and p_keys[i] in forb)]
             if not keep:
                 continue
