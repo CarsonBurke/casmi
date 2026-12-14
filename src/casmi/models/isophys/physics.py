@@ -741,14 +741,24 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
         x = self.mol.ln(x).view(rows * L, -1)
         return x, x[indexed["mol_tok"]]
 
-    def encode_molecules_full(
+    def encode_mol_graph_only(
         self,
         batch: dict[str, torch.Tensor],
-    ) -> dict[str, torch.Tensor | None]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in batch.items()}
         atom = indexed["tok_kind"] == 2
         atom_h, glob = self._encode_mol_graph(indexed)
         atom_h = atom_h * atom[:, None].to(atom_h.dtype)
+        return atom_h, glob
+
+    def encode_fragments_from_atoms(
+        self,
+        batch: dict[str, torch.Tensor],
+        atom_h: torch.Tensor,
+        glob: torch.Tensor,
+    ) -> dict[str, torch.Tensor | None]:
+        indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in batch.items()}
+        atom = indexed["tok_kind"] == 2
         T, d = atom_h.shape
         rows, L = indexed["pair_code"].shape[:2]
         lo, hi = batch["frag_lo"], batch["frag_hi"]
@@ -900,6 +910,13 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
             "glob": glob,
             "atom_h": atom_h,
         }
+
+    def encode_molecules_full(
+        self,
+        batch: dict[str, torch.Tensor],
+    ) -> dict[str, torch.Tensor | None]:
+        atom_h, glob = self.encode_mol_graph_only(batch)
+        return self.encode_fragments_from_atoms(batch, atom_h, glob)
 
     def encode_molecules(
         self,
