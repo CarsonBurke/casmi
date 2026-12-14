@@ -25,7 +25,7 @@ def main() -> None:
     parser.add_argument("--slack", type=float, default=lb_calibrate.DEFAULT_SLACK)
     parser.add_argument("--c1-fame-reweight", action="store_true")
     parser.add_argument("--include-bad-mass", action="store_true")
-    parser.add_argument("--align-fold", type=int, default=0)
+    parser.add_argument("--align-fold", type=int, default=-1)
     parser.add_argument("--compare", nargs=2, action="append", metavar=("A", "B"), default=[])
     args = parser.parse_args()
 
@@ -193,7 +193,7 @@ def main() -> None:
         if "best_alpha" in dt:
             print(
                 f"discounted_tight|{mode:15s} alpha={dt['best_alpha']:.2f} s_min={dt['min_feasible_slack']:.4f} "
-                f"in_sample R2={dt['in_sample']['r2']:.4f} RMSE={dt['in_sample']['rmse']:.4f}"
+                f"in_sample R2={dt['in_sample']['r2']:.4f} LOO R2={dt['loo']['r2']:.4f} RMSE={dt['loo']['rmse']:.4f}"
             )
     for label, cmp_res in results["comparisons"].items():
         print(

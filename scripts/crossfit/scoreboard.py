@@ -108,7 +108,7 @@ def build_scoreboard(
             rr_cls,
             rr_all,
             mode="timstof_primary",
-            fold=0,
+            fold=entry.get("fold"),
             draws=draws,
             seed=seed,
         )
@@ -118,11 +118,11 @@ def build_scoreboard(
     learned = {k: bool(entries[k].get("learned", entries[k].get("fold") is not None)) for k in loaded_rr}
     cons = lb_calibrate.default_probe_constraints()
     tight_cons = lb_calibrate.tight_probe_constraints()
-    vecs = {k: [summaries_f0[k]["strata"][s]["rr"] for s in lb_calibrate.STRATA] for k in loaded_rr}
-    ses = {k: [summaries_f0[k]["strata"][s]["se"] for s in lb_calibrate.STRATA] for k in loaded_rr}
+    vecs = {k: summaries_f0[k]["vector"] for k in loaded_rr}
+    ses = {k: summaries_f0[k]["se_vector"] for k in loaded_rr}
     cal_diag = {
-        "timstof_primary_f0": lb_calibrate.evaluate_calibration(vecs, scores, families, se_vectors=ses, constraints=cons),
-        "discounted_tight_f0": lb_calibrate.evaluate_discounted_calibration(vecs, scores, learned, constraints=tight_cons),
+        "timstof_primary": lb_calibrate.evaluate_calibration(vecs, scores, families, se_vectors=ses, constraints=cons),
+        "discounted_tight": lb_calibrate.evaluate_discounted_calibration(vecs, scores, learned, constraints=tight_cons),
     }
 
     f0_names = [k for k in loaded_rr if entries[k].get("fold") == 0]
@@ -150,10 +150,10 @@ def build_scoreboard(
         flags = list(hygiene.get(name, []))
         c3_np_rr = float(st["c3_np"]["rr"])
         c3_ot_rr = float(st["c3_other"]["rr"])
-        if c3_np_rr == 0.0 and c3_ot_rr == 0.0 and f0_absent_c1_bags:
+        if f0_absent_c1_bags:
             leak_all = float(ra.filter(pl.col("bag").is_in(list(f0_absent_c1_bags)))["rr"].max() or 0.0)
             if leak_all > 0.0:
-                flags.append("ALL_ARM_ABSENT_LEAK")
+                flags.append("ALL_ARM_ABSENT_LEAK" if (c3_np_rr == 0.0 and c3_ot_rr == 0.0) else "ALL_ARM_ABSENT_HIT(c3)")
         if comp is not None and (c3_np_rr > 0.0 or c3_ot_rr > 0.0) and comp["min_delta"] < -0.005:
             flags.append("C3_TAXES_C12")
         if comp is not None and comp.get("fame_driven"):
@@ -223,7 +223,7 @@ def main() -> None:
     hdr = (
         f"{'system':24s} | {'c1_np':>5s} {'c1_in':>5s} {'c1_ab':>5s} | "
         f"{'n_hi':>5s} {'n_md':>5s} {'n_lo':>5s} {'n_npc':>5s} {'o_hi':>5s} {'o_lo':>5s} | "
-        f"{'c3_np':>5s} {'c3_ot':>5s} | {'npHvy':>5s} {'Bal':>5s} {'Cons':>5s} {'FmImm':>5s} | "
+        f"{'c3_np':>5s} {'c3_ot':>5s} | {'npHvy':>5s} {'Bal':>5s} {'FmLo':>5s} {'FmImm':>5s} | "
         f"{'minD [minLo] (dFmImm) vs ' + args.baseline}"
     )
     print(hdr)
@@ -246,15 +246,15 @@ def main() -> None:
             f"{r['name']:24s} | {p['c1_np']:5.3f} {p['c1_o_in']:5.3f} {p['c1_o_ab']:5.3f} | "
             f"{p['n_hi']:5.3f} {p['n_md']:5.3f} {p['n_lo']:5.3f} {p['n_npc']:5.3f} {p['o_hi']:5.3f} {p['o_lo']:5.3f} | "
             f"{p['c3_np']:5.3f} {p['c3_ot']:5.3f} | "
-            f"{pr['np_heavy']:5.3f} {pr['balanced']:5.3f} {pr['conservative']:5.3f} {r['fame_immune']:5.3f} | {d_str}"
+            f"{pr['np_heavy']:5.3f} {pr['balanced']:5.3f} {pr['fame_low']:5.3f} {r['fame_immune']:5.3f} | {d_str}"
         )
 
-    dt = cal_diag["discounted_tight_f0"]
+    dt = cal_diag["discounted_tight"]
     if "best_alpha" in dt:
         print(
-            f"\nLB-anchor diagnostic (f0-aligned, tight bounds): "
+            f"\nLB-anchor diagnostic (5-fold weight-free + f0 learned, tight bounds): "
             f"alpha={dt['best_alpha']:.2f} s_min={dt['min_feasible_slack']:.4f} "
-            f"in_sample R2={dt['in_sample']['r2']:.4f} RMSE={dt['in_sample']['rmse']:.4f}"
+            f"in_sample R2={dt['in_sample']['r2']:.4f} LOO R2={dt['loo']['r2']:.4f} RMSE={dt['loo']['rmse']:.4f}"
         )
 
     if args.out is not None:
