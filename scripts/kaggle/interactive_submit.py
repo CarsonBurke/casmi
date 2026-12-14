@@ -783,8 +783,9 @@ class Editor:
                         self.page.get_by_role("dialog").get_by_role(
                             "button", name=re.compile(r"^(Stop|Stop session|Yes)$", re.I)
                         ).first.click(timeout=3000)
-                    while not self.session_is_off() and time.monotonic() < deadline:
-                        self.page.wait_for_timeout(2000)
+                    click_until = min(deadline, time.monotonic() + 15.0)
+                    while not self.session_is_off() and time.monotonic() < click_until:
+                        self.page.wait_for_timeout(1500)
                 if time.monotonic() > deadline:
                     raise Abort(f"session not off after {timeout_s:.0f}s (toolbar: {self.toolbar_status()!r})")
                 self.page.wait_for_timeout(2000)
