@@ -9,10 +9,11 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
+from scipy.stats import fisher_exact
 
 from casmi.core.chem import metric_key, metric_keys_chunk
 from casmi.core.metric import MAX_RANK, expected_rr
-from casmi.pipeline.crossfit import ROOT, c1_gate, lb_calibrate, panel
+from casmi.pipeline.crossfit import ROOT, c1_gate, catalogue, lb_calibrate, panel
 
 C2_BENCH_DIR = panel.RUNS / "c2_np_bench_f0"
 EXT_BENCH_DIR = panel.RUNS / "ext_bench_f0"
@@ -64,6 +65,68 @@ def count_key_smiles_mismatches(issued: pl.DataFrame) -> int:
         if not mk or mk != (k or ""):
             bad += int(cnt)
     return bad
+
+
+def detect_spectral_ext_c3_leak(
+    top_issued: pl.DataFrame,
+    truth_bags: pl.DataFrame,
+    *,
+    spec_ext_keys: set[str] | None = None,
+    cat_dir: Path | None = None,
+    min_hits: int = 2,
+    p_threshold: float = 0.01,
+) -> dict[str, object]:
+    if top_issued.is_empty() or truth_bags.is_empty():
+        return {"leaked": False, "spec_hits": 0, "n_spec": 0, "non_spec_hits": 0, "n_non_spec": 0, "pvalue": 1.0}
+    spec_keys = (
+        catalogue.spectral_lib_ext_keys(cat_dir)
+        if spec_ext_keys is None
+        else spec_ext_keys
+    )
+    if not spec_keys:
+        return {"leaked": False, "spec_hits": 0, "n_spec": 0, "non_spec_hits": 0, "n_non_spec": 0, "pvalue": 1.0}
+    truth = (
+        truth_bags.select(
+            pl.col("molecule_id").cast(pl.String),
+            truth=pl.col("key").cast(pl.String),
+        )
+        .unique("molecule_id", keep="first")
+    )
+    spec_mids: set[str] = set()
+    non_spec_mids: set[str] = set()
+    for mid, tk in truth.iter_rows():
+        if tk in spec_keys:
+            spec_mids.add(str(mid))
+        else:
+            non_spec_mids.add(str(mid))
+    n_spec = len(spec_mids)
+    n_non_spec = len(non_spec_mids)
+    if n_spec == 0:
+        return {"leaked": False, "spec_hits": 0, "n_spec": 0, "non_spec_hits": 0, "n_non_spec": n_non_spec, "pvalue": 1.0}
+    hits = (
+        top_issued.select(
+            pl.col("molecule_id").cast(pl.String),
+            pl.col("key").cast(pl.String),
+        )
+        .join(truth, on="molecule_id", how="inner")
+        .filter(pl.col("key") == pl.col("truth"))
+    )
+    hit_mids = set(hits["molecule_id"].unique().to_list()) if not hits.is_empty() else set()
+    a = len(hit_mids & spec_mids)
+    b = len(hit_mids & non_spec_mids)
+    if a < min_hits:
+        return {"leaked": False, "spec_hits": a, "n_spec": n_spec, "non_spec_hits": b, "n_non_spec": n_non_spec, "pvalue": 1.0}
+    if n_non_spec == 0:
+        return {"leaked": True, "spec_hits": a, "n_spec": n_spec, "non_spec_hits": 0, "n_non_spec": 0, "pvalue": 0.0}
+    pval = float(fisher_exact([[a, n_spec - a], [b, n_non_spec - b]], alternative="greater").pvalue)
+    return {
+        "leaked": bool(pval < p_threshold),
+        "spec_hits": a,
+        "n_spec": n_spec,
+        "non_spec_hits": b,
+        "n_non_spec": n_non_spec,
+        "pvalue": pval,
+    }
 
 
 def _top_ranked(iss: pl.DataFrame) -> pl.DataFrame:
@@ -442,6 +505,7 @@ def judge_c3_bench(
     bench_dir: Path | None = None,
     db_structures_path: Path | None = DB_STRUCTURES_PATH,
     ik14_to_mk: dict[str, set[str]] | None = None,
+    spec_ext_keys: set[str] | None = None,
     draws: int = 1000,
     seed: int = SEED,
 ) -> dict:
@@ -519,6 +583,14 @@ def judge_c3_bench(
                 flags.append("C3_GNPS_SUB_UNMASKED")
         else:
             flags.append("C3_MASK_UNVERIFIED")
+    if subset.startswith("c3a_"):
+        spec_audit = detect_spectral_ext_c3_leak(
+            top_iss, bags, spec_ext_keys=spec_ext_keys
+        )
+        if spec_audit["leaked"]:
+            flags.append(
+                f"C3_SPEC_EXT_LEAK={spec_audit['spec_hits']}/{spec_audit['n_spec']}(p={spec_audit['pvalue']:.1e})"
+            )
     return {
         "bench": subset,
         "overall": overall,

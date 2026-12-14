@@ -456,6 +456,7 @@ def predict_batches(
     total_fallbacks = 0
     total_degraded = 0
     total_iso_partial = 0
+    total_masked_spec_ext = 0
     iso_skipped = False
     resolved_shift = False
     peak_alloc_mb = 0.0
@@ -501,6 +502,7 @@ def predict_batches(
         total_fallbacks += int(rep.get("n_fallbacks", 0))
         total_degraded += int(rep.get("deadline_degraded_queries", 0))
         total_iso_partial += int(rep.get("iso_partial_deadline_queries", 0))
+        total_masked_spec_ext += int(rep.get("masked_spectral_ext_rows", 0))
         iso_skipped = iso_skipped or bool(rep.get("iso_skipped_deadline", False))
         resolved_shift = resolved_shift or bool(rep.get("resolved_electron_shift", False))
         alloc = float(rep.get("cuda_peak_alloc_mb", rep.get("peak_cuda_allocated_mb", 0.0)))
@@ -529,6 +531,7 @@ def predict_batches(
         "deadline_degraded_queries": total_degraded,
         "iso_skipped_deadline": iso_skipped,
         "iso_partial_deadline_queries": total_iso_partial,
+        "masked_spectral_ext_rows": total_masked_spec_ext,
         "resolved_electron_shift": resolved_shift,
         "elapsed_s": round(total_elapsed, 3),
         "ms_per_query": wall["ms_per_query"],

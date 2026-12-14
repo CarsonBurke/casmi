@@ -8,8 +8,7 @@ import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
-from casmi.core.metric import MAX_RANK
-from casmi.pipeline.crossfit import bench_f0, lb_calibrate, panel, perturb, roster
+from casmi.pipeline.crossfit import bench_f0, catalogue, lb_calibrate, panel, perturb, roster
 
 HELD = panel.RUNS / "heldout"
 C3_SUBSETS = ("c3b_tan85", "c3b_tan65", "c3a_tan85", "c3a_fold_disjoint")
@@ -115,7 +114,13 @@ def _discover_bench_files(
     return c2_map, ext_map, c3_list
 
 
-def audit_issued_files(entry: dict, wanted_mols: set[str]) -> list[str]:
+def audit_issued_files(
+    entry: dict,
+    wanted_mols: set[str],
+    *,
+    c3_bags: pl.DataFrame | None = None,
+    spec_ext_keys: set[str] | None = None,
+) -> list[str]:
     extra = entry.get("panel_issued")
     if not extra or "class" not in extra or "all" not in extra:
         return []
@@ -135,10 +140,19 @@ def audit_issued_files(entry: dict, wanted_mols: set[str]) -> list[str]:
         n_uniq = df.unique(["molecule_id", "key"]).height
         if n_uniq < n_total:
             flags.append(f"{arm}:dup_keys={n_total - n_uniq}")
+        top_df = bench_f0._top_ranked(df)
         if "smiles" in df.columns:
-            n_km = bench_f0.count_key_smiles_mismatches(df.filter(pl.col("rank") < MAX_RANK))
+            n_km = bench_f0.count_key_smiles_mismatches(top_df)
             if n_km > 0:
                 flags.append(f"{arm}:KEY_SMILES_MISMATCH={n_km}")
+        if c3_bags is not None and not c3_bags.is_empty():
+            spec_audit = bench_f0.detect_spectral_ext_c3_leak(
+                top_df, c3_bags, spec_ext_keys=spec_ext_keys
+            )
+            if spec_audit["leaked"]:
+                flags.append(
+                    f"{arm}:C3_SPEC_EXT_LEAK={spec_audit['spec_hits']}/{spec_audit['n_spec']}(p={spec_audit['pvalue']:.1e})"
+                )
         seen = set(df["molecule_id"].unique().to_list())
         cov = len(seen & wanted_mols) / max(len(wanted_mols), 1)
         if cov < 0.95:
@@ -199,10 +213,13 @@ def evaluate_supplementary_benches(
     ext_rows.sort(key=lambda r: _sort_desc(r["overall"]["rr"]), reverse=True)
 
     c3_rows: list[dict] = []
+    spec_ext_keys = catalogue.spectral_lib_ext_keys() if any(sub.startswith("c3a_") for _, sub, _ in c3_list) else set()
     for name, sub, p in c3_list:
         if not p.is_file():
             raise FileNotFoundError(f"c3_bench_f0 file not found for {name} ({sub}): {p}")
-        res = bench_f0.judge_c3_bench(p, sub, bench_dir=c3_bench_dir, draws=draws, seed=seed)
+        res = bench_f0.judge_c3_bench(
+            p, sub, bench_dir=c3_bench_dir, spec_ext_keys=spec_ext_keys, draws=draws, seed=seed
+        )
         c3_rows.append({"name": name, "subset": sub, **_strip_rr_df(res)})
     c3_rows.sort(key=lambda r: (r["subset"], -_sort_desc(r["overall"]["rr"])))
 
@@ -231,6 +248,8 @@ def build_scoreboard(
     fk_primary_present = fk_annotated.filter(
         (~pl.col("absent")) & (pl.col("population").is_null() | (pl.col("population") != panel.PAIRED_OTHER))
     )
+    fk_c3_bags = fk_annotated.filter((pl.col("class") == 3) & pl.col("population").is_null())
+    spec_ext_keys = catalogue.spectral_lib_ext_keys()
     q_meta = bench_f0.panel_query_meta() if include_slices else None
 
     summaries_fk: dict[str, dict] = {}
@@ -242,7 +261,12 @@ def build_scoreboard(
             continue
         loaded_rr[name] = (rr_cls, rr_all)
         if entry.get("fold") == fold:
-            hygiene[name] = audit_issued_files(entry, fk_mols)
+            hygiene[name] = audit_issued_files(
+                entry,
+                fk_mols,
+                c3_bags=fk_c3_bags,
+                spec_ext_keys=spec_ext_keys,
+            )
         summaries_fk[name] = lb_calibrate.summarize_system(
             annotated,
             rr_cls,

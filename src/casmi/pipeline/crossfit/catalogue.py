@@ -33,6 +33,17 @@ CATALOGUE_SOURCES = (
     "massbank_2026",
     "massspecgym_15",
 )
+STRUCTURE_DB_EXT_SOURCES: frozenset[str] = frozenset(
+    {
+        "hmdb",
+        "coconut_2026",
+        "coconut_2026_11",
+        "chebi",
+        "lipidmaps_2026",
+        "npatlas",
+        "lotus",
+    }
+)
 DIR = OUT / "catalogue"
 VERSIONED_DIR = OUT / "catalogue_v2"
 
@@ -477,6 +488,30 @@ class Catalogue:
     def ext_row_of(self, metric_keys: list[str]) -> np.ndarray:
         index = {k: i for i, k in enumerate(self.ext["metric_key"].to_list())}
         return np.array([index.get(k, -1) for k in metric_keys], np.int64)
+
+
+def is_spectral_lib_ext_source(source: object) -> bool:
+    return str(source or "").strip() not in STRUCTURE_DB_EXT_SOURCES
+
+
+def spectral_lib_ext_keys(cat_dir: Path | None = None) -> set[str]:
+    targets = (
+        [Path(cat_dir)]
+        if cat_dir is not None
+        else [VERSIONED_DIR, OUT / "catalogue_v3"]
+    )
+    out: set[str] = set()
+    struct_srcs = sorted(STRUCTURE_DB_EXT_SOURCES)
+    for target in targets:
+        ext_path = target / "ext.parquet"
+        if not ext_path.is_file():
+            continue
+        df = pl.read_parquet(ext_path, columns=["metric_key", "primary_source"])
+        sub = df.filter(~pl.col("primary_source").fill_null("").str.strip_chars().is_in(struct_srcs))
+        if sub.is_empty():
+            continue
+        out.update(str(mk) for mk in sub["metric_key"].drop_nulls().to_list() if mk)
+    return out
 
 
 if __name__ == "__main__":

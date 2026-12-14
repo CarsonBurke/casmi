@@ -967,3 +967,236 @@ def test_c3a_mask_provenance_flags_in_judge_and_writer(tmp_path: Path):
     assert p_clean.with_suffix(".meta.json").is_file()
     res_clean = bench_f0.judge_c3_bench(p_clean, "c3a_fold_disjoint", bench_dir=c3_dir, ik14_to_mk={}, draws=20)
     assert res_clean["flags"] == []
+
+
+def test_spectral_lib_ext_eval_mask_and_c3_leak_audit(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    from casmi.pipeline.crossfit import catalogue, inference
+
+    smi_msg = "CCO"
+    smi_mb = "CCCO"
+    smi_coco = "CCCCO"
+    mk_msg = str(metric_key(smi_msg))
+    mk_mb = str(metric_key(smi_mb))
+    mk_coco = str(metric_key(smi_coco))
+
+    ext_df = pl.DataFrame(
+        [
+            {"metric_key": mk_msg, "ik14": "RAWIK14MSG0001", "smiles": smi_msg, "formula": "C2H6O", "charge": 0, "primary_source": "massspecgym_15"},
+            {"metric_key": mk_mb, "ik14": mk_mb, "smiles": smi_mb, "formula": "C3H8O", "charge": 0, "primary_source": "massbank_2026"},
+            {"metric_key": mk_coco, "ik14": mk_coco, "smiles": smi_coco, "formula": "C4H10O", "charge": 0, "primary_source": "coconut_2026"},
+        ]
+    )
+    cat_dir = tmp_path / "cat_v2_mock"
+    cat_dir.mkdir()
+    ext_df.write_parquet(cat_dir / "ext.parquet")
+    spec_keys = catalogue.spectral_lib_ext_keys(cat_dir)
+    assert spec_keys == {mk_msg, mk_mb}
+    assert mk_coco not in spec_keys
+
+    cat = SimpleNamespace(
+        n=10,
+        x=3,
+        ext=ext_df,
+        ext_ok=np.array([True, True, True], dtype=np.bool_),
+        ident=np.arange(10, dtype=np.int64),
+        window=lambda m, ppm: (
+            np.array([0], dtype=np.int64),
+            np.array([0], dtype=np.int64),
+            np.array([0], dtype=np.int64),
+            np.array([3], dtype=np.int64),
+        ),
+    )
+    k2r, r2k = inference._build_spectral_ext_index(cat)
+    assert k2r[mk_msg] == (0,)
+    assert k2r["RAWIK14MSG0001"] == (0,)
+    assert k2r[mk_mb] == (1,)
+    assert mk_coco not in k2r
+    assert r2k == {0: frozenset({mk_msg, "RAWIK14MSG0001"}), 1: frozenset({mk_mb})}
+
+    with inference._masked_spectral_ext_ok(cat, None, k2r) as n_m:
+        assert n_m == 0
+        assert cat.ext_ok.tolist() == [True, True, True]
+
+    with inference._masked_spectral_ext_ok(cat, {"RAWIK14MSG0001", mk_coco}, k2r) as n_m:
+        assert n_m == 1
+        assert cat.ext_ok.tolist() == [False, True, True]
+        fake_assets = SimpleNamespace(cat=cat)
+        ext_km = {mk_msg: 0, mk_mb: 1, mk_coco: 2}
+        assert inference._lookup_catalogue_row_for_smiles(smi_msg, mk_msg, 46.04, fake_assets, PipelineConfig(), ext_km) == -1
+        assert inference._lookup_catalogue_row_for_smiles(smi_mb, mk_mb, 60.06, fake_assets, PipelineConfig(), ext_km) == 11
+        assert inference._lookup_catalogue_row_for_smiles(smi_coco, mk_coco, 74.07, fake_assets, PipelineConfig(), ext_km) == 12
+    assert cat.ext_ok.tolist() == [True, True, True]
+
+    with pytest.raises(RuntimeError), inference._masked_spectral_ext_ok(cat, {mk_mb}, k2r) as n_m:
+        assert n_m == 1
+        assert cat.ext_ok.tolist() == [True, False, True]
+        raise RuntimeError("boom")
+    assert cat.ext_ok.tolist() == [True, True, True]
+
+    ext_v3_df = pl.DataFrame(
+        [
+            {"metric_key": mk_msg, "ik14": mk_msg, "smiles": smi_msg, "formula": "C2H6O", "charge": 0, "primary_source": "library_open_v2"},
+            {"metric_key": mk_coco, "ik14": mk_coco, "smiles": smi_coco, "formula": "C4H10O", "charge": 0, "primary_source": "coconut_2026_11"},
+        ]
+    )
+    cat_v3 = SimpleNamespace(n=10, x=2, ext=ext_v3_df, ext_ok=np.array([True, True], dtype=np.bool_))
+    k2r_v3, _ = inference._build_spectral_ext_index(cat_v3)
+    assert mk_msg in k2r_v3
+    assert mk_coco not in k2r_v3
+
+    def _fake_cf_score(_m, _p, _q, _mt, _cat, s_rows, e_rows, *_a):
+        n_e = len(e_rows)
+        return (
+            np.arange(n_e, 0, -1, dtype=np.float64),
+            np.zeros(n_e, dtype=np.float64),
+            np.ones(n_e, dtype=np.bool_),
+            e_rows.astype(np.int64),
+        )
+
+    monkeypatch.setattr(inference, "_score_crossfit_candidates", _fake_cf_score)
+    fake_cf = SimpleNamespace(
+        adduct_vocab={"[M+H]+": 0},
+        to=lambda d: None,
+        query=lambda *a, **k: (torch.zeros((1, 4)), None, None),
+    )
+    assets = inference.InferenceAssets(
+        stage1_kind="crossfit",
+        device=torch.device("cpu"),
+        cat=cat,
+        store_smi=None,
+        ext_smi=[smi_msg, smi_mb, smi_coco],
+        ext_keys=[mk_msg, mk_mb, mk_coco],
+        crossfit_model=fake_cf,
+        adduct_vocab={"[M+H]+": 0},
+    )
+    cfg = PipelineConfig(stage1_kind="crossfit", use_isophys=False, hidden_electron_shift="false")
+    q_df = pl.DataFrame(
+        [
+            {"molecule_id": "Q0", "precursor_mz": 47.05, "adduct": "[M+H]+", "ionization_mode": "positive", "ms2_mzs": [31.02], "ms2_normalized_intensities": [1.0]},
+            {"molecule_id": "Q1", "precursor_mz": 61.06, "adduct": "[M+H]+", "ionization_mode": "positive", "ms2_mzs": [43.02], "ms2_normalized_intensities": [1.0]},
+        ]
+    )
+
+    res_unmasked = inference.predict_dataframe(q_df, assets, cfg, mask=None, strict=True)
+    assert res_unmasked.report["masked_spectral_ext_rows"] == 0
+    assert mk_msg in res_unmasked.ranked_keys["Q0"]
+    assert mk_mb in res_unmasked.ranked_keys["Q0"]
+    assert mk_coco in res_unmasked.ranked_keys["Q0"]
+
+    res_batch = inference.predict_dataframe(
+        q_df,
+        assets,
+        cfg,
+        mask=inference.ReferenceMask(removed_keys={mk_msg, mk_coco}),
+        strict=True,
+    )
+    assert res_batch.report["masked_spectral_ext_rows"] == 1
+    assert mk_msg not in res_batch.ranked_keys["Q0"]
+    assert mk_mb in res_batch.ranked_keys["Q0"]
+    assert mk_coco in res_batch.ranked_keys["Q0"]
+    assert cat.ext_ok.tolist() == [True, True, True]
+
+    res_per_mol = inference.predict_dataframe(
+        q_df,
+        assets,
+        cfg,
+        mask=inference.ReferenceMask(per_mol_removed_keys={"Q0": {mk_msg}, "Q1": {mk_mb, mk_coco}}),
+        strict=True,
+    )
+    assert res_per_mol.report["masked_spectral_ext_rows"] == 2
+    assert mk_msg not in res_per_mol.ranked_keys["Q0"]
+    assert mk_mb in res_per_mol.ranked_keys["Q0"]
+    assert mk_mb not in res_per_mol.ranked_keys["Q1"]
+    assert mk_msg in res_per_mol.ranked_keys["Q1"]
+    assert mk_coco in res_per_mol.ranked_keys["Q1"]
+
+    res_row_only = inference.predict_dataframe(
+        q_df,
+        assets,
+        cfg,
+        mask=inference.ReferenceMask(removed_rows=np.array([0], dtype=np.int64)),
+        strict=True,
+    )
+    assert res_row_only.report["masked_spectral_ext_rows"] == 2
+    assert mk_msg not in res_row_only.ranked_keys["Q0"]
+    assert mk_mb not in res_row_only.ranked_keys["Q0"]
+    assert mk_coco in res_row_only.ranked_keys["Q0"]
+    assert cat.ext_ok.tolist() == [True, True, True]
+
+    c3_dir = tmp_path / "c3_spec_leak"
+    c3_dir.mkdir()
+    c3_rows = [
+        {"bag": 0, "mol_id": 100, "molecule_id": "c3a_0", "key": mk_msg, "cluster": 0, "fold": 0, "remove_ik14s_fold_disjoint": [mk_msg], "remove_db_ik14s_fold_disjoint": [mk_msg]},
+        {"bag": 1, "mol_id": 101, "molecule_id": "c3a_1", "key": mk_mb, "cluster": 1, "fold": 0, "remove_ik14s_fold_disjoint": [mk_mb], "remove_db_ik14s_fold_disjoint": [mk_mb]},
+        {"bag": 2, "mol_id": 102, "molecule_id": "c3a_2", "key": "SPECKEY0000003", "cluster": 2, "fold": 0, "remove_ik14s_fold_disjoint": ["SPECKEY0000003"], "remove_db_ik14s_fold_disjoint": ["SPECKEY0000003"]},
+        {"bag": 3, "mol_id": 103, "molecule_id": "c3a_3", "key": "SPECKEY0000004", "cluster": 3, "fold": 0, "remove_ik14s_fold_disjoint": ["SPECKEY0000004"], "remove_db_ik14s_fold_disjoint": ["SPECKEY0000004"]},
+    ]
+    for j in range(4, 34):
+        k_ns = f"NONSPEC0000{j:03d}"
+        c3_rows.append(
+            {"bag": j, "mol_id": 100 + j, "molecule_id": f"c3a_{j}", "key": k_ns, "cluster": j, "fold": 0, "remove_ik14s_fold_disjoint": [k_ns], "remove_db_ik14s_fold_disjoint": [k_ns]}
+        )
+    c3_bags = pl.DataFrame(c3_rows)
+    c3_bags.write_parquet(c3_dir / "c3a_absent_np_f0_masks.parquet")
+    spec_keys_big = {mk_msg, mk_mb, "SPECKEY0000003", "SPECKEY0000004"}
+
+    iss_leak = pl.DataFrame(
+        [
+            {"molecule_id": "c3a_0", "rank": 0, "key": mk_msg, "smiles": ""},
+            {"molecule_id": "c3a_1", "rank": 0, "key": mk_mb, "smiles": ""},
+            {"molecule_id": "c3a_2", "rank": 0, "key": "SPECKEY0000003", "smiles": ""},
+            *[
+                {"molecule_id": f"c3a_{j}", "rank": 0, "key": mk_coco, "smiles": smi_coco}
+                for j in range(3, 34)
+            ],
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String, "smiles": pl.String},
+    )
+    res_leak = bench_f0.judge_c3_bench(
+        iss_leak,
+        "c3a_fold_disjoint",
+        bench_dir=c3_dir,
+        ik14_to_mk={},
+        spec_ext_keys=spec_keys_big,
+        draws=20,
+    )
+    assert any(f.startswith("C3_SPEC_EXT_LEAK=3/4(") for f in res_leak["flags"])
+
+    iss_clean_c3 = pl.DataFrame(
+        [
+            {"molecule_id": "c3a_0", "rank": 0, "key": mk_msg, "smiles": smi_msg},
+            {"molecule_id": "c3a_1", "rank": 0, "key": mk_mb, "smiles": smi_mb},
+            {"molecule_id": "c3a_2", "rank": 0, "key": mk_coco, "smiles": smi_coco},
+            {"molecule_id": "c3a_3", "rank": 0, "key": mk_coco, "smiles": smi_coco},
+            *[
+                {"molecule_id": f"c3a_{j}", "rank": 0, "key": f"NONSPEC0000{j:03d}" if j < 19 else mk_coco, "smiles": ""}
+                for j in range(4, 34)
+            ],
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String, "smiles": pl.String},
+    )
+    res_clean_c3 = bench_f0.judge_c3_bench(
+        iss_clean_c3,
+        "c3a_fold_disjoint",
+        bench_dir=c3_dir,
+        ik14_to_mk={},
+        spec_ext_keys=spec_keys_big,
+        draws=20,
+    )
+    assert not any(f.startswith("C3_SPEC_EXT_LEAK") for f in res_clean_c3["flags"])
+
+    sb = _load_script("scoreboard_spec_leak_test", "scripts/crossfit/scoreboard.py")
+    p_cls = tmp_path / "cls_leak.parquet"
+    p_all = tmp_path / "all_clean.parquet"
+    iss_leak.write_parquet(p_cls)
+    iss_clean_c3.write_parquet(p_all)
+    sb_flags = sb.audit_issued_files(
+        {"panel_issued": {"class": str(p_cls), "all": str(p_all)}},
+        {f"c3a_{j}" for j in range(34)},
+        c3_bags=c3_bags,
+        spec_ext_keys=spec_keys_big,
+    )
+    assert any(f.startswith("class:C3_SPEC_EXT_LEAK=3/4(") for f in sb_flags)
+    assert not any(f.startswith("all:C3_SPEC_EXT_LEAK") for f in sb_flags)

@@ -1659,6 +1659,84 @@ def _search_c1_masked(
     return out
 
 
+def _build_spectral_ext_index(
+    cat: object,
+) -> tuple[dict[str, tuple[int, ...]], dict[int, frozenset[str]]]:
+    x = int(getattr(cat, "x", 0) or 0)
+    if x <= 0:
+        return {}, {}
+    ext_df = getattr(cat, "ext", None)
+    if ext_df is None or not isinstance(ext_df, pl.DataFrame) or ext_df.is_empty():
+        return {}, {}
+    if "primary_source" not in ext_df.columns or "metric_key" not in ext_df.columns:
+        return {}, {}
+    srcs = ext_df["primary_source"].to_list()
+    mks = ext_df["metric_key"].to_list()
+    iks = ext_df["ik14"].to_list() if "ik14" in ext_df.columns else [None] * len(mks)
+    key_to_rows_mut: dict[str, list[int]] = {}
+    row_to_keys: dict[int, frozenset[str]] = {}
+    for ei, (src, mk, ik) in enumerate(zip(srcs, mks, iks, strict=True)):
+        if not catalogue.is_spectral_lib_ext_source(src):
+            continue
+        ks: set[str] = set()
+        if mk:
+            ks.add(str(mk))
+        if ik:
+            ks.add(str(ik))
+        if not ks:
+            continue
+        row_to_keys[ei] = frozenset(ks)
+        for k in ks:
+            key_to_rows_mut.setdefault(k, []).append(ei)
+    key_to_rows = {k: tuple(v) for k, v in key_to_rows_mut.items()}
+    return key_to_rows, row_to_keys
+
+
+@contextlib.contextmanager
+def _masked_spectral_ext_ok(
+    cat: object,
+    removed_keys: set[str] | None,
+    spec_ext_map: dict[str, tuple[int, ...]],
+    *,
+    mask_all: bool = False,
+):
+    if (not removed_keys and not mask_all) or not spec_ext_map:
+        yield 0
+        return
+    orig = getattr(cat, "ext_ok", None)
+    if orig is None or len(orig) == 0:
+        yield 0
+        return
+    bad_rows: set[int] = set()
+    if mask_all:
+        for rows in spec_ext_map.values():
+            bad_rows.update(rows)
+    elif removed_keys:
+        for k in removed_keys:
+            rows = spec_ext_map.get(k)
+            if rows:
+                bad_rows.update(rows)
+    if not bad_rows:
+        yield 0
+        return
+    idx = np.fromiter((r for r in bad_rows if 0 <= r < len(orig)), dtype=np.int64)
+    if len(idx) == 0:
+        yield 0
+        return
+    orig_arr = np.asarray(orig, dtype=bool)
+    n_active = int(np.count_nonzero(orig_arr[idx]))
+    if n_active == 0:
+        yield 0
+        return
+    masked = orig_arr.copy()
+    masked[idx] = False
+    cat.ext_ok = masked
+    try:
+        yield n_active
+    finally:
+        cat.ext_ok = orig
+
+
 def _lookup_catalogue_row_for_smiles(
     smi: str,
     key: str,
@@ -1671,7 +1749,9 @@ def _lookup_catalogue_row_for_smiles(
     if key and ext_key_map:
         ext_idx = ext_key_map.get(key)
         if ext_idx is not None:
-            return int(cat.n) + int(ext_idx)
+            ext_ok = getattr(cat, "ext_ok", None)
+            if ext_ok is None or (0 <= int(ext_idx) < len(ext_ok) and bool(ext_ok[int(ext_idx)])):
+                return int(cat.n) + int(ext_idx)
     if getattr(cat, "group_mass", None) is None or getattr(cat, "group_off", None) is None:
         return -1
 
@@ -3122,6 +3202,7 @@ def predict_dataframe(
             "c3_mode": c3_mode,
             "c3_interleave": c3_interleave,
             "staged_gpu_models": stage_gpu,
+            "masked_spectral_ext_rows": 0,
             "effective_iso_pair_budget": eff_iso_pair_budget,
             "peak_cuda_allocated_mb": peak_alloc_mb,
             "peak_cuda_reserved_mb": peak_resv_mb,
@@ -3179,6 +3260,7 @@ def predict_dataframe(
     eff_w_cross_post = cfg.effective_w_cross_post()
     cand_smis: list[list[str]] = [[] for _ in range(n_mols)]
     cand_keys: list[list[str]] = [[] for _ in range(n_mols)]
+    cand_ext_ids: list[np.ndarray | None] = [None] * n_mols
     cand_s1: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_cross: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_prior: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
@@ -3244,6 +3326,19 @@ def predict_dataframe(
     if not c1_needs_neural:
         peaks_cache.clear()
 
+    spec_ext_map, spec_ext_row_keys = (
+        _build_spectral_ext_index(assets.cat) if mask is not None else ({}, {})
+    )
+    mask_rem_keys_for_ext = mask.removed_keys if mask is not None else None
+    mask_all_spec_ext = bool(
+        mask is not None
+        and mask.removed_rows is not None
+        and len(mask.removed_rows) > 0
+        and not mask.removed_keys
+        and not mask.per_mol_removed_keys
+    )
+    n_masked_spec_ext = 0
+
     if cfg.stage1_kind == "crossfit":
         assert assets.crossfit_model is not None and assets.adduct_vocab is not None
         packed, neutral = _pack_crossfit_scans(
@@ -3260,7 +3355,14 @@ def predict_dataframe(
         cf_key_rows: list[np.ndarray] = []
         cf_key_ext: list[np.ndarray] = []
         cf_key_smis: list[list[str]] = []
-        with _staged_on_device([assets.crossfit_model, assets.crossfit_prior], device, stage_gpu), torch.no_grad():
+        with (
+            _staged_on_device([assets.crossfit_model, assets.crossfit_prior], device, stage_gpu),
+            torch.no_grad(),
+            _masked_spectral_ext_ok(
+                assets.cat, mask_rem_keys_for_ext, spec_ext_map, mask_all=mask_all_spec_ext
+            ) as _n_m_ext,
+        ):
+            n_masked_spec_ext = int(_n_m_ext)
             for i, mid in enumerate(mol_ids):
                 if not strict and deadline_exceeded():
                     degraded_flags[i] = True
@@ -3346,6 +3448,8 @@ def predict_dataframe(
                     cf_key_rows.append(sel_ids)
                     cf_key_ext.append(sel_ext)
                     cf_key_smis.append(smis_sel)
+                    if spec_ext_row_keys:
+                        cand_ext_ids[i] = np.where(sel_ext, sel_ids, -1).astype(np.int64, copy=False)
                     cand_s1[i] = base_sc[sel]
                     cand_cross[i] = np.zeros(len(sel), dtype=np.float64)
                     cand_prior[i] = pr_sc[sel]
@@ -3394,7 +3498,13 @@ def predict_dataframe(
             eff_alpha = (cfg.alpha_prior / cfg.w_bag) if (cfg.w_bag > 0.0 and cfg.alpha_prior != 0.0) else cfg.alpha_prior
             bag_amp = resolved_amp_dtype if device.type == "cuda" else torch.float32
             if len(bag_models) == 1:
-                with _staged_on_device([bag_models[0]], device, stage_gpu):
+                with (
+                    _staged_on_device([bag_models[0]], device, stage_gpu),
+                    _masked_spectral_ext_ok(
+                        assets.cat, mask_rem_keys_for_ext, spec_ext_map, mask_all=mask_all_spec_ext
+                    ) as _n_m_ext,
+                ):
+                    n_masked_spec_ext = int(_n_m_ext)
                     engine = bag_serve.ServeEngine(bag_models[0], assets.bag_mols, spectra_bag, device)
                     engine.amp_dtype = bag_amp
                     try:
@@ -3448,24 +3558,28 @@ def predict_dataframe(
                             errors.append(f"c1_neural: {exc}")
             else:
                 try:
-                    r_rows, r_s1, r_x, r_pr = bag_serve.score_queries_ensemble(
-                        bag_models,
-                        assets.bag_mols,
-                        spectra_bag,
-                        assets.cat,
-                        scans[v_idx],
-                        mass[v_idx],
-                        device,
-                        ppm=cfg.ppm,
-                        ppm_fallback=cfg.ppm_fallback,
-                        ppm_fallback_min_cands=cfg.ppm_fallback_min_cands,
-                        prior_model=use_prior,
-                        alpha_prior=eff_alpha,
-                        both_top=cfg.both_top,
-                        topk=cfg.topk,
-                        stage_gpu=stage_gpu,
-                        amp_dtype=bag_amp,
-                    )
+                    with _masked_spectral_ext_ok(
+                        assets.cat, mask_rem_keys_for_ext, spec_ext_map, mask_all=mask_all_spec_ext
+                    ) as _n_m_ext:
+                        n_masked_spec_ext = int(_n_m_ext)
+                        r_rows, r_s1, r_x, r_pr = bag_serve.score_queries_ensemble(
+                            bag_models,
+                            assets.bag_mols,
+                            spectra_bag,
+                            assets.cat,
+                            scans[v_idx],
+                            mass[v_idx],
+                            device,
+                            ppm=cfg.ppm,
+                            ppm_fallback=cfg.ppm_fallback,
+                            ppm_fallback_min_cands=cfg.ppm_fallback_min_cands,
+                            prior_model=use_prior,
+                            alpha_prior=eff_alpha,
+                            both_top=cfg.both_top,
+                            topk=cfg.topk,
+                            stage_gpu=stage_gpu,
+                            amp_dtype=bag_amp,
+                        )
                 except Exception as exc:
                     if strict:
                         raise
@@ -3522,6 +3636,8 @@ def predict_dataframe(
                 bag_key_rows.append(local_ids)
                 bag_key_ext.append(is_ext)
                 bag_key_smis.append(smis_sel)
+                if spec_ext_row_keys:
+                    cand_ext_ids[q_i] = np.where(is_ext, local_ids, -1).astype(np.int64, copy=False)
                 cand_s1[q_i] = np.asarray(r_s1[k_pos], dtype=np.float64)
                 cand_cross[q_i] = np.asarray(r_x[k_pos], dtype=np.float64)
                 cand_prior[q_i] = np.asarray(r_pr[k_pos], dtype=np.float64)
@@ -3532,6 +3648,34 @@ def predict_dataframe(
 
     peaks_cache.clear()
     del peaks_cache
+
+    n_per_mol_masked_spec_ext = 0
+    if mask is not None and mask.per_mol_removed_keys and spec_ext_row_keys:
+        for q_i in range(n_mols):
+            pm_keys = mask.per_mol_removed_keys.get(mol_ids[q_i])
+            if not pm_keys or not cand_smis[q_i]:
+                continue
+            ext_ids_q = cand_ext_ids[q_i]
+            if ext_ids_q is None:
+                continue
+            keep_pos: list[int] = []
+            dropped = 0
+            for pos, eid in enumerate(ext_ids_q.tolist()):
+                if eid >= 0:
+                    row_ks = spec_ext_row_keys.get(eid)
+                    if row_ks is not None and (pm_keys & row_ks):
+                        dropped += 1
+                        continue
+                keep_pos.append(pos)
+            if dropped:
+                n_per_mol_masked_spec_ext += dropped
+                idx_arr = np.asarray(keep_pos, dtype=np.int64)
+                cand_smis[q_i] = [cand_smis[q_i][p] for p in keep_pos]
+                cand_keys[q_i] = [cand_keys[q_i][p] for p in keep_pos]
+                cand_ext_ids[q_i] = ext_ids_q[idx_arr]
+                cand_s1[q_i] = cand_s1[q_i][idx_arr]
+                cand_cross[q_i] = cand_cross[q_i][idx_arr]
+                cand_prior[q_i] = cand_prior[q_i][idx_arr]
 
     c1_injected_pos: dict[int, list[int]] = {}
     inj_absent_by_q: dict[int, set[str]] = {}
@@ -3570,14 +3714,17 @@ def predict_dataframe(
                 inj_smis_list.append(add_smis)
                 inj_keys_list.append(add_keys)
         if inj_q_idx:
-            inj_priors_list, inj_in_cat_list = _lookup_catalogue_prior_scores(
-                inj_q_idx,
-                inj_smis_list,
-                inj_keys_list,
-                query_mass,
-                assets,
-                cfg,
-            )
+            with _masked_spectral_ext_ok(
+                assets.cat, mask_rem_keys_for_ext, spec_ext_map, mask_all=mask_all_spec_ext
+            ):
+                inj_priors_list, inj_in_cat_list = _lookup_catalogue_prior_scores(
+                    inj_q_idx,
+                    inj_smis_list,
+                    inj_keys_list,
+                    query_mass,
+                    assets,
+                    cfg,
+                )
             for pos, q_i in enumerate(inj_q_idx):
                 abs_ks = {
                     key_j
@@ -4657,6 +4804,7 @@ def predict_dataframe(
         "c3_mode": c3_mode,
         "c3_interleave": c3_interleave,
         "staged_gpu_models": stage_gpu,
+        "masked_spectral_ext_rows": int(n_masked_spec_ext + n_per_mol_masked_spec_ext),
         "effective_iso_pair_budget": eff_iso_pair_budget,
         "peak_cuda_allocated_mb": peak_alloc_mb,
         "peak_cuda_reserved_mb": peak_resv_mb,
