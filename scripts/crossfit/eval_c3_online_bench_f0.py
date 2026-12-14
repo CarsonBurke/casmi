@@ -617,8 +617,10 @@ def make_masked_writer_extra_fn(
         max_candidates=max_candidates,
     )
     audit_c = audit if audit is not None else Counter()
+    unwrapped = c3_online._unwrap_writer_extra_fn(inner)
+    seeds_fn = unwrapped[1] if unwrapped is not None else None
 
-    def _masked_extra(bag_ctx: dict, seeds_ctx: dict) -> list[dict]:
+    def _clean_pair(bag_ctx: dict, seeds_ctx: dict) -> tuple[dict, dict]:
         mid = str(bag_ctx.get("molecule_id") or "")
         raw_nbs = list(seeds_ctx.get("analog_neighbors") or ())
         clean_nbs, nb_drops = policy.filter_analog_neighbors(mid, raw_nbs, ref_smiles=ref_smiles)
@@ -665,7 +667,10 @@ def make_masked_writer_extra_fn(
             "spec_seeds": clean_specs,
             "exclude_keys": set(),
         }
+        return clean_bag_ctx, clean_seeds_ctx
 
+    def _masked_extra(bag_ctx: dict, seeds_ctx: dict) -> list[dict]:
+        clean_bag_ctx, clean_seeds_ctx = _clean_pair(bag_ctx, seeds_ctx)
         if stage_gpu and device is not None and device.type == "cuda":
             provider.model.to(device)
             try:
@@ -683,6 +688,74 @@ def make_masked_writer_extra_fn(
         audit_c["writer_emitted"] += len(rows)
         return rows
 
+    def _masked_batch(bag_ctxs: list[dict], seeds_ctxs: list[dict], *, batch_q: int = 16) -> list[list[dict]]:
+        if seeds_fn is None or not callable(getattr(provider, "generate_for_queries", None)):
+            return [_masked_extra(b, s) for b, s in zip(bag_ctxs, seeds_ctxs, strict=True)]
+        out: list[list[dict]] = [[] for _ in range(len(bag_ctxs))]
+        active_pos: list[int] = []
+        writer_queries: list[dict] = []
+        for idx, (b_ctx, s_ctx) in enumerate(zip(bag_ctxs, seeds_ctxs, strict=True)):
+            clean_bag_ctx, clean_seeds_ctx = _clean_pair(b_ctx, s_ctx)
+            scans = list(clean_bag_ctx.get("scans") or ())
+            raw_f = clean_bag_ctx.get("top_formula_vecs") or clean_bag_ctx.get("top_formulas") or ()
+            target_formulas = list(raw_f)[:max_formulas]
+            if not scans or not target_formulas:
+                audit_c["writer_queries"] += 1
+                continue
+            spec_seeds, db_seeds = seeds_fn(clean_bag_ctx, clean_seeds_ctx)
+            q_fp = clean_bag_ctx.get("query_fp_probs")
+            if q_fp is None:
+                q_fp = clean_seeds_ctx.get("query_fp_probs")
+            f_lls = clean_bag_ctx.get("top_formula_lls")
+            q_dict: dict[str, object] = {
+                "scans": scans,
+                "target_formulas": target_formulas,
+                "spectral_analogs": spec_seeds or None,
+                "db_seeds": db_seeds or None,
+                "exclude_keys": None,
+                "max_candidates": max_candidates,
+            }
+            if q_fp is not None:
+                q_dict["query_fp_probs"] = q_fp
+            if f_lls is not None:
+                q_dict["formula_logliks"] = f_lls[: len(target_formulas)]
+            active_pos.append(idx)
+            writer_queries.append(q_dict)
+        if not writer_queries:
+            return out
+        eff_dev = device if device is not None else torch.device("cpu")
+        if stage_gpu and eff_dev.type == "cuda":
+            provider.model.to(eff_dev)
+            try:
+                decoded = c3_online._run_provider_generate_for_queries(
+                    provider,
+                    writer_queries,
+                    batch_q=batch_q,
+                    device=eff_dev,
+                    cuda_graph_fallback=bool(getattr(provider, "use_cuda_graph", False)),
+                )
+            finally:
+                clear_ws = getattr(provider, "clear_workspaces", None)
+                if callable(clear_ws):
+                    clear_ws()
+                provider.model.to(torch.device("cpu"))
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+        else:
+            decoded = c3_online._run_provider_generate_for_queries(
+                provider,
+                writer_queries,
+                batch_q=batch_q,
+                device=eff_dev,
+                cuda_graph_fallback=bool(getattr(provider, "use_cuda_graph", False)),
+            )
+        for pos, rows in zip(active_pos, decoded, strict=True):
+            out[pos] = rows
+            audit_c["writer_queries"] += 1
+            audit_c["writer_emitted"] += len(rows)
+        return out
+
+    _masked_extra.generate_batch = _masked_batch
     clear_ws = getattr(inner, "clear_workspaces", None) or getattr(provider, "clear_workspaces", None)
     if callable(clear_ws):
         _masked_extra.clear_workspaces = clear_ws
@@ -1114,7 +1187,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--writer-temp", type=float, default=0.9)
     ap.add_argument("--writer-top-k", type=int, default=64)
     ap.add_argument("--writer-preset", type=str, default="auto", choices=("auto", *PORTFOLIO_PRESETS.keys()))
-    ap.add_argument("--writer-max-formulas", type=int, default=2)
+    ap.add_argument("--writer-max-formulas", type=int, default=4)
     ap.add_argument("--writer-seed", type=int, default=0)
     ap.add_argument("--writer-compile", action="store_true")
     ap.add_argument("--writer-cuda-graph", action=argparse.BooleanOptionalAction, default=True)

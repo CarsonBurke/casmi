@@ -1028,6 +1028,7 @@ def _resolve_extra_batch_runner(
                 q_fp = b_ctx.get("query_fp_probs")
                 if q_fp is None:
                     q_fp = s_ctx.get("query_fp_probs")
+                f_lls = b_ctx.get("top_formula_lls")
                 q_dict: dict[str, object] = {
                     "scans": scans,
                     "target_formulas": target_formulas,
@@ -1038,6 +1039,8 @@ def _resolve_extra_batch_runner(
                 }
                 if q_fp is not None:
                     q_dict["query_fp_probs"] = q_fp
+                if f_lls is not None:
+                    q_dict["formula_logliks"] = f_lls[: len(target_formulas)]
                 active_pos.append(idx)
                 writer_queries.append(q_dict)
             if not writer_queries:
@@ -1090,6 +1093,7 @@ def _resolve_extra_batch_runner(
                 q_fp = b_ctx.get("query_fp_probs")
                 if q_fp is None:
                     q_fp = s_ctx.get("query_fp_probs")
+                f_lls = b_ctx.get("top_formula_lls")
                 q_dict = {
                     "scans": scans,
                     "target_formulas": target_formulas,
@@ -1098,6 +1102,8 @@ def _resolve_extra_batch_runner(
                 }
                 if q_fp is not None:
                     q_dict["query_fp_probs"] = q_fp
+                if f_lls is not None:
+                    q_dict["formula_logliks"] = f_lls[: len(target_formulas)]
             active_pos.append(idx)
             writer_queries.append(q_dict)
         if not writer_queries:
@@ -1451,6 +1457,7 @@ class OnlineC3Engine:
         extra_fn: Callable[[dict, dict], list] | None,
         *,
         query_fp_probs: np.ndarray | None = None,
+        top_formula_lls: np.ndarray | None = None,
         coco_seeds: list[tuple[str, str, analog_edits.Edit]] | None = None,
         db_keys: set[str] | None = None,
     ) -> list[tuple[str, str, str, float, float | None, int]]:
@@ -1579,6 +1586,7 @@ class OnlineC3Engine:
                 "scans": q_scans,
                 "top_formulas": top_formulas,
                 "top_formula_vecs": top_fvecs,
+                "top_formula_lls": top_formula_lls,
                 "cat_top_smiles": guided_smis,
                 "bit_query": q_m2,
                 "query_fp_probs": query_fp_probs,
@@ -2490,6 +2498,7 @@ class OnlineC3Engine:
                         "f_u_np": f_u_np,
                         "top_fvecs": top_fvecs,
                         "top_formulas": top_formulas,
+                        "top_formula_lls": t_flls_arr,
                         "spec_seeds": spec_seeds,
                         "pc_seeds": pc_seeds,
                         "pc_seeds2": pc_seeds2,
@@ -2533,6 +2542,7 @@ class OnlineC3Engine:
                                 "scans": pm["q_scans"],
                                 "top_formulas": pm["top_formulas"],
                                 "top_formula_vecs": pm["top_fvecs"],
+                                "top_formula_lls": pm["top_formula_lls"],
                                 "cat_top_smiles": pm["guided_smis"],
                                 "bit_query": pm["q_m2"],
                                 "query_fp_probs": pm["q_fp_probs"],
@@ -2641,6 +2651,7 @@ class OnlineC3Engine:
                                 pm["f_u_np"],
                                 (lambda _b, _s, _items=raw_extra_m: _items),
                                 query_fp_probs=pm["q_fp_probs"],
+                                top_formula_lls=pm["top_formula_lls"],
                                 coco_seeds=coco_seeds_by_mid[m],
                                 db_keys=db_keys,
                             )
