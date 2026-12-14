@@ -1110,6 +1110,7 @@ def decode_portfolio(
 class _PreparedQuery:
     scans: list[dict]
     formulas: np.ndarray
+    formula_logliks: np.ndarray | None
     spectral_analogs: list[AnalogSeed]
     db_seeds: list[AnalogSeed]
     query_fp_probs: np.ndarray | torch.Tensor | None
@@ -1142,16 +1143,30 @@ def _expand_query_fp_2d(
     raise ValueError(f"query_fp_probs must be 1D or 2D, got shape {tuple(fp_t.shape)}")
 
 
-def _merge_formula_candidates(per_f: list[list[GeneratedCandidate]], limit: int) -> list[GeneratedCandidate]:
+def _merge_formula_candidates(
+    per_f: list[list[GeneratedCandidate]],
+    limit: int,
+    formula_logliks: np.ndarray | None = None,
+) -> list[GeneratedCandidate]:
     if limit <= 0:
         return []
-    merged: dict[str, GeneratedCandidate] = {}
-    for cands in per_f:
+    log_pf: np.ndarray | None = None
+    if formula_logliks is not None and len(formula_logliks) == len(per_f) and len(per_f) > 1:
+        fll = np.asarray(formula_logliks, dtype=np.float64)
+        if np.isfinite(fll).all():
+            z = fll - float(np.max(fll))
+            log_pf = z - float(np.log(np.sum(np.exp(np.clip(z, -60.0, 0.0)))))
+    merged: dict[str, tuple[float, GeneratedCandidate]] = {}
+    for fi, cands in enumerate(per_f):
+        f_bonus = float(log_pf[fi]) if log_pf is not None else 0.0
         for c in cands:
+            score = math.log1p(max(c.count, 0)) + f_bonus
             prev = merged.get(c.key)
-            if prev is None or (c.count, c.logp) > (prev.count, prev.logp):
-                merged[c.key] = c
-    return sorted(merged.values(), key=lambda c: (-c.count, -c.logp, c.key))[:limit]
+            if prev is None or (score, c.count, c.logp) > (prev[0], prev[1].count, prev[1].logp):
+                merged[c.key] = (score, c)
+    if log_pf is not None:
+        return [item[1] for item in sorted(merged.values(), key=lambda x: (-x[0], -x[1].logp, x[1].key))[:limit]]
+    return [item[1] for item in sorted(merged.values(), key=lambda x: (-x[1].count, -x[1].logp, x[1].key))[:limit]]
 
 
 class WriterCandidateProvider:
@@ -1227,6 +1242,7 @@ class WriterCandidateProvider:
         scans: list[dict],
         target_formulas: list[str | np.ndarray],
         *,
+        formula_logliks: list[float] | np.ndarray | None = None,
         spectral_analogs: list[AnalogSeed] | None = None,
         db_seeds: list[AnalogSeed] | None = None,
         query_fp_probs: np.ndarray | torch.Tensor | None = None,
@@ -1247,6 +1263,11 @@ class WriterCandidateProvider:
         if eff_max <= 0:
             return None
         formulas = np.stack(f_vecs, axis=0)
+        f_lls: np.ndarray | None = None
+        if formula_logliks is not None:
+            raw_lls = np.asarray(formula_logliks, dtype=np.float64).reshape(-1)
+            if len(raw_lls) >= len(f_vecs):
+                f_lls = raw_lls[: len(f_vecs)]
         raw_preset = preset or self.preset
         has_db_eff = (
             bool(db_seeds) and any(len(s.mz) > 0 for s in db_seeds)
@@ -1277,6 +1298,7 @@ class WriterCandidateProvider:
         return _PreparedQuery(
             scans=scans,
             formulas=formulas,
+            formula_logliks=f_lls,
             spectral_analogs=list(spectral_analogs) if spectral_analogs else [],
             db_seeds=list(db_seeds) if db_seeds else [],
             query_fp_probs=eff_fp,
@@ -1341,7 +1363,7 @@ class WriterCandidateProvider:
         )
         out: list[list[GeneratedCandidate]] = []
         for k, p in enumerate(chunk):
-            out.append(_merge_formula_candidates(per_row[k * n_f : (k + 1) * n_f], p.max_candidates))
+            out.append(_merge_formula_candidates(per_row[k * n_f : (k + 1) * n_f], p.max_candidates, p.formula_logliks))
         return out
 
     def generate_for_query(
@@ -1349,6 +1371,7 @@ class WriterCandidateProvider:
         scans: list[dict],
         target_formulas: list[str | np.ndarray],
         *,
+        formula_logliks: list[float] | np.ndarray | None = None,
         spectral_analogs: list[AnalogSeed] | None = None,
         db_seeds: list[AnalogSeed] | None = None,
         query_fp_probs: np.ndarray | torch.Tensor | None = None,
@@ -1360,6 +1383,7 @@ class WriterCandidateProvider:
         prep = self._prepare_query(
             scans,
             target_formulas,
+            formula_logliks=formula_logliks,
             spectral_analogs=spectral_analogs,
             db_seeds=db_seeds,
             query_fp_probs=query_fp_probs,
@@ -1389,6 +1413,7 @@ class WriterCandidateProvider:
             prep = self._prepare_query(
                 list(q.get("scans") or ()),
                 list(q.get("target_formulas") or ()),
+                formula_logliks=q.get("formula_logliks"),
                 spectral_analogs=q.get("spectral_analogs"),
                 db_seeds=q.get("db_seeds"),
                 query_fp_probs=q.get("query_fp_probs"),
@@ -1415,6 +1440,7 @@ class WriterCandidateProvider:
         *,
         scans: list[dict],
         target_formulas: list[str | np.ndarray],
+        formula_logliks: list[float] | np.ndarray | None = None,
         spectral_analogs: list[AnalogSeed] | None = None,
         db_seeds: list[AnalogSeed] | None = None,
         query_fp_probs: np.ndarray | torch.Tensor | None = None,
@@ -1424,6 +1450,7 @@ class WriterCandidateProvider:
         cands = self.generate_for_query(
             scans,
             target_formulas,
+            formula_logliks=formula_logliks,
             spectral_analogs=spectral_analogs,
             db_seeds=db_seeds,
             query_fp_probs=query_fp_probs,
@@ -1499,7 +1526,7 @@ def make_extra_candidates_fn(
     *,
     analog_lookup=None,
     db_seed_lookup=None,
-    max_formulas: int = 2,
+    max_formulas: int = 4,
     max_candidates: int | None = None,
 ):
     ad_carrier = provider.adduct_carrier
@@ -1611,9 +1638,12 @@ def make_extra_candidates_fn(
         q_fp = bag_ctx.get("query_fp_probs")
         if q_fp is None:
             q_fp = seeds_ctx.get("query_fp_probs")
+        f_lls = bag_ctx.get("top_formula_lls")
         extra_kw: dict[str, object] = {}
         if q_fp is not None:
             extra_kw["query_fp_probs"] = q_fp
+        if f_lls is not None:
+            extra_kw["formula_logliks"] = f_lls[: len(target_formulas)]
         return provider(
             scans=scans,
             target_formulas=target_formulas,
