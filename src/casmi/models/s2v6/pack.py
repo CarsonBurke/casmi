@@ -119,8 +119,14 @@ def extract_bio_prior(
             v = np.asarray(cat_prior_rows[:, src], dtype=np.float32)
             out[:, dst] = np.where(hc & np.isfinite(v) & (v > 0.5), 1.0, 0.0)
         out[:, 6] = (out[:, :6].max(axis=1) > 0.5).astype(np.float32)
-    out[:, 7] = np.clip(mol_desc[:, 0], -2.0, 2.0)
-    out[:, 8] = np.clip(-mol_desc[:, 1], -2.0, 0.0)
+        v_pc = np.asarray(cat_prior_rows[:, 7], dtype=np.float32)
+        out[:, 7] = np.where(hc & np.isfinite(v_pc) & (v_pc > 0.5), 1.0, 0.0)
+        v_co = np.asarray(cat_prior_rows[:, 4], dtype=np.float32)
+        out[:, 8] = np.where(hc & np.isfinite(v_co), np.clip(v_co / 4.0, 0.0, 2.0), 0.0)
+        v_lo = np.asarray(cat_prior_rows[:, 6], dtype=np.float32)
+        out[:, 9] = np.where(hc & np.isfinite(v_lo), np.clip(v_lo / 4.0, 0.0, 2.0), 0.0)
+    out[:, 10] = np.clip(mol_desc[:, 0], -2.0, 2.0)
+    out[:, 11] = np.clip(-mol_desc[:, 1], -2.0, 0.0)
     return out
 
 
@@ -247,6 +253,8 @@ def pack_bag_s2v6(
     max_refs: int = 32,
     max_peaks: int = 64,
     tan7_precomputed: np.ndarray | None = None,
+    query_mass: float = 0.0,
+    n_cands_raw: int = 0,
 ) -> dict[str, np.ndarray]:
     k_n = len(cand_keys)
     fids = _compact_formula_ids(np.asarray(formula_ids, dtype=np.int64))
@@ -310,7 +318,7 @@ def pack_bag_s2v6(
             if "summary" in ir and ir["summary"].shape == (k_n, 8):
                 cand_x[:, o_iso + 11 : o_iso + 19] = _safe_clip(ir["summary"], -10.0, 10.0) * iv_f[:, None]
             if "bag_regime" in ir and ir["bag_regime"].shape == (k_n, 4) and iv.any():
-                bag_regime = _safe_clip(ir["bag_regime"][iv][0], -2.0, 2.0)
+                bag_regime[:4] = _safe_clip(ir["bag_regime"][iv][0], -2.0, 2.0)
             if "scan" in ir and ir["scan"].shape[0] == k_n:
                 sc_arr = _safe_clip(ir["scan"], -30.0, 30.0)
                 sc_arr[:, :, :3] /= 5.0
@@ -345,7 +353,12 @@ def pack_bag_s2v6(
 
     o_md = o_an + 5
     if k_n > 0 and mol_desc.shape == (k_n, 12):
-        cand_x[:, o_md : o_md + 12] = _safe_clip(mol_desc, -5.0, 5.0)
+        cand_x[:, o_md : o_md + 10] = _safe_clip(mol_desc[:, 2:12], -5.0, 5.0)
+    n_forms_u = int(len(np.unique(fids))) if k_n > 0 else 0
+    bag_regime[4] = float(np.clip(np.log1p(max(int(n_cands_raw) if n_cands_raw > 0 else k_n, 0)) / 5.0, 0.0, 2.0))
+    bag_regime[5] = float(np.clip(np.log1p(n_forms_u) / 4.0, 0.0, 2.0))
+    bag_regime[6] = float(np.clip(np.log1p(int(peak_bag.shape[0])) / 5.0, 0.0, 2.0))
+    bag_regime[7] = float(np.clip(np.log1p(max(float(query_mass), 0.0)) / 7.0, 0.0, 2.0))
 
     r_n = min(len(analog_refs), max_refs) if analog_refs else 0
     an_ref = np.zeros((r_n, D_AN_REF), dtype=np.float16)
@@ -1086,7 +1099,7 @@ def build_bucket_slabs_from_shards(
                 target[loc] = int(m.get("target_idx", -1))
                 is_absent[loc] = bool(m.get("is_absent", False))
                 weight[loc] = float(m.get("weight", 1.0))
-                weight_b[loc] = float(w_bal_all[gi])
+                weight_b[loc] = float(w_bal_all[gi]) * float(m.get("weight", 1.0))
                 if d.get("schema") == S2V6_SHARD_SCHEMA:
                     ka = int(d["k_off"][bi])
                     kb_i = ka + k_i

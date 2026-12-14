@@ -15,7 +15,7 @@ import torch.nn.functional as F
 from casmi.core import device as casmi_device
 from casmi.pipeline.crossfit import ROOT
 
-from .model import S2V6_SCHEMA, S2V6Config, SpecMolFormerS2V6
+from .model import D_BAG_REGIME, D_BIO_PRIOR, S2V6_SCHEMA, S2V6Config, SpecMolFormerS2V6
 from .pack import S2V6BucketSlab, build_bucket_slabs_from_shards
 
 RUNS = ROOT / "runs/s2v6_ranker"
@@ -35,7 +35,7 @@ class S2V6TrainConfig:
     min_lr_frac: float = 0.05
     ema_decay: float = 0.995
     max_grad_norm: float = 1.0
-    margin_weight: float = 0.30
+    margin_weight: float = 0.0
     margin_tau: float = 1.5
     iso_weight: float = 0.25
     absent_weight: float = 0.35
@@ -69,14 +69,31 @@ def _gpu_augment(
         keep = cand_valid & (~drop)
         cand_valid = torch.where(keep.sum(dim=1, keepdim=True) >= 2, keep, cand_valid)
         out["cand_valid"] = cand_valid
-    if score_jitter > 0.0:
+    cx: torch.Tensor | None = None
+    if cand_drop_p > 0.0 and k_n > 4 and ("formula_id" in batch or "same_f" in batch):
         cx = batch["cand_x"].clone()
+        sf = (
+            batch["same_f"].bool()
+            if "same_f" in batch
+            else (batch["formula_id"][:, :, None] == batch["formula_id"][:, None, :])
+        )
+        n_sf = (sf & cand_valid[:, :, None] & cand_valid[:, None, :]).sum(dim=-1).float()
+        cx[:, :, 90] = (torch.log1p(n_sf) * 0.25).to(cx.dtype)
+    if score_jitter > 0.0:
+        if cx is None:
+            cx = batch["cand_x"].clone()
         dt = cx.dtype
         has_bag = (cx[:, :, 13:14] > 0.5).to(dt)
         noise_b = torch.randn((b_n, k_n, len(_BAG_JITTER_COLS)), device=cx.device, dtype=dt) * (score_jitter * has_bag)
         cx.index_add_(2, bag_cols_t, noise_b)
         has_iso = (cx[:, :, 71:72] > 0.5).to(dt)
-        cx[:, :, 72:78] = cx[:, :, 72:78] + torch.randn((b_n, k_n, 6), device=cx.device, dtype=dt) * (score_jitter * has_iso)
+        noise_i = torch.randn((b_n, k_n, 6), device=cx.device, dtype=dt) * (score_jitter * has_iso)
+        cx[:, :, 72:78] = cx[:, :, 72:78] + noise_i
+        if "iso_score_ref" in batch:
+            iso_r = batch["iso_score_ref"].clone()
+            iso_r = iso_r + (noise_i[:, :, 0] + noise_i[:, :, 3] + noise_i[:, :, 5]).to(iso_r.dtype) * 5.0
+            out["iso_score_ref"] = iso_r
+    if cx is not None:
         out["cand_x"] = cx
     return out
 
@@ -130,7 +147,9 @@ def _stage_a_loss_tensors(
     l_marg = (marg * w_t).sum() / w_den
 
     t_same = (same_f[ar_b, t_safe] | t_eye) & val
-    has_iso = t_val & ((t_same & ~t_eye).any(dim=-1))
+    n_t_same = t_same.sum(dim=-1)
+    n_val_b = val.sum(dim=-1)
+    has_iso = t_val & (n_t_same >= 2) & (n_t_same < n_val_b)
     w_iso = weights * has_iso.float()
     s_iso_m = torch.where(t_same, s_spec, neg)
     ce_iso = F.cross_entropy(torch.where(has_iso[:, None], s_iso_m, torch.zeros_like(s_iso_m)), t_safe, reduction="none")
@@ -375,8 +394,10 @@ def _cache_stage_a_outputs(
     n_tot = sum(s.n for s in slabs)
     k_max = max((s.kb for s in slabs), default=1)
     s_spec = torch.zeros((n_tot, k_max), device=dev, dtype=torch.float32)
-    bio_prior = torch.zeros((n_tot, k_max, 9), device=dev, dtype=torch.float32)
+    bio_prior = torch.zeros((n_tot, k_max, D_BIO_PRIOR), device=dev, dtype=torch.float32)
     cand_valid = torch.zeros((n_tot, k_max), device=dev, dtype=torch.bool)
+    bag_regime = torch.zeros((n_tot, D_BAG_REGIME), device=dev, dtype=torch.float32)
+    same_f = torch.zeros((n_tot, k_max, k_max), device=dev, dtype=torch.bool)
     top_expl = torch.zeros((n_tot,), device=dev, dtype=torch.float32)
     top_llgen = torch.zeros((n_tot,), device=dev, dtype=torch.float32)
     target = torch.full((n_tot,), -1, device=dev, dtype=torch.long)
@@ -398,6 +419,8 @@ def _cache_stage_a_outputs(
             s_spec[off : off + m, : sl.kb] = st["s_spec"].float()
             bio_prior[off : off + m, : sl.kb] = batch["bio_prior"].float()
             cand_valid[off : off + m, : sl.kb] = batch["cand_valid"]
+            bag_regime[off : off + m] = batch["bag_regime"].float()
+            same_f[off : off + m, : sl.kb, : sl.kb] = st["same_f"].bool()
             top_expl[off : off + m] = st["top_expl"].float()
             top_llgen[off : off + m] = st["top_llgen"].float()
             target[off : off + m] = tgt
@@ -409,6 +432,8 @@ def _cache_stage_a_outputs(
         "s_spec": s_spec,
         "bio_prior": bio_prior,
         "cand_valid": cand_valid,
+        "bag_regime": bag_regime,
+        "same_f": same_f,
         "top_expl": top_expl,
         "top_llgen": top_llgen,
         "target": target,
@@ -612,15 +637,19 @@ def train_s2v6(
                 ss = tr_cache["s_spec"].index_select(0, loc)
                 bp = tr_cache["bio_prior"].index_select(0, loc)
                 cv = tr_cache["cand_valid"].index_select(0, loc)
+                br = tr_cache["bag_regime"].index_select(0, loc)
+                sf = tr_cache["same_f"].index_select(0, loc)
                 te = tr_cache["top_expl"].index_select(0, loc)
                 tl = tr_cache["top_llgen"].index_select(0, loc)
                 tg = tr_cache["target"].index_select(0, loc)
                 ia = tr_cache["is_absent"].index_select(0, loc)
                 wb = tr_cache["weight_b"].index_select(0, loc)
 
+                tau = 0.55 + 0.45 * torch.rand((ss.shape[0], 1), device=dev, dtype=ss.dtype)
+                ss_j = ss * tau
                 opt_b.zero_grad(set_to_none=True)
-                db = model.bio_head(bp, ss, te, tl, cv)
-                sj = ss + db
+                db = model.bio_head(bp, ss_j, te, tl, br, sf, cv)
+                sj = ss_j + db
                 loss, st_b = _stage_b_loss_cached(sj, db, cv, tg, ia, wb, cfg.margin_tau)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(bio_params, cfg.max_grad_norm)
@@ -637,6 +666,8 @@ def train_s2v6(
                     va_cache["s_spec"],
                     va_cache["top_expl"],
                     va_cache["top_llgen"],
+                    va_cache["bag_regime"],
+                    va_cache["same_f"],
                     va_cache["cand_valid"],
                 )
                 sj_v = va_cache["s_spec"] + db_v

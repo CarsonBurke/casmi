@@ -4188,15 +4188,18 @@ def predict_dataframe(
                     try:
                         from casmi.core.molstore import mol_cache as _iso_mol_cache
 
-                        mc_dir = _iso_mol_cache()
-                        use_disk_cache = (mc_dir / "status.bin").is_file()
+                        mc_obj = _iso_mol_cache()
+                        mc_root = getattr(mc_obj, "root", mc_obj)
+                        use_disk_cache = bool(
+                            (mc_root / "frag_off.bin").is_file() and (mc_root / "index").is_dir()
+                        )
                     except Exception:
                         use_disk_cache = False
                     assets.iso_resolver = iso_score.SmilesRecordResolver(
                         heavy_3cut=True,
                         workers=eff_iso_workers,
                         use_cache=use_disk_cache,
-                        max_mem=131_072 if not _is_low_vram_cuda(device) else 32_768,
+                        max_mem=8192,
                     )
                 iso_kwargs: dict[str, object] = {
                     "use_cache": bool(getattr(assets.iso_resolver, "use_cache", False)),
@@ -4213,7 +4216,7 @@ def predict_dataframe(
                 if "resolver" in sig_params:
                     iso_kwargs["resolver"] = assets.iso_resolver
                 if "chunk_bags" in sig_params:
-                    iso_kwargs["chunk_bags"] = 256 if not _is_low_vram_cuda(device) else 64
+                    iso_kwargs["chunk_bags"] = 64
                 if iso_cand_keys_map and "cand_keys_map" in sig_params:
                     iso_kwargs["cand_keys_map"] = iso_cand_keys_map
                 if strict and "deadline_margin_s" in sig_params:
@@ -4664,6 +4667,8 @@ def predict_dataframe(
                         withhold_own_analog=cfg.analog_withhold_own,
                         max_peaks=int(cfg.s2v6_max_peaks),
                         tan7_precomputed=tan7_list[loc_i],
+                        query_mass=float(query_mass[q_i]),
+                        n_cands_raw=len(cand_smis[q_i]),
                     )
                     built_packs.append(pk)
                     if s2_packs_out is not None:

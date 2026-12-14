@@ -673,7 +673,7 @@ def _merge_rich_dicts(rich_list: list[dict[str, np.ndarray]]) -> dict[str, np.nd
     r0 = rich_list[0]
     out: dict[str, np.ndarray] = {}
     for k, v0 in r0.items():
-        if k in ("peak_bag", "miss", "miss_valid", "tmpl_valid"):
+        if k in ("peak_bag", "peak_cand", "miss", "miss_valid", "tmpl", "tmpl_valid", "scan"):
             out[k] = v0
         elif all(k in r and r[k].shape == v0.shape for r in rich_list):
             acc = np.mean([r[k].astype(np.float32) for r in rich_list], axis=0)

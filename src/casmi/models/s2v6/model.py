@@ -6,18 +6,18 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-S2V6_SCHEMA = "casmi.s2v6.v2"
-S2V6_SHARD_SCHEMA = "casmi.s2v6.shard.v2"
+S2V6_SCHEMA = "casmi.s2v6.v3"
+S2V6_SHARD_SCHEMA = "casmi.s2v6.shard.v3"
 
 D_BAG_SCALAR = 14
 D_BAG_BANKS = 7
 D_BAG_PHYS = 50
 D_ISO_SCALAR = 20
 D_ANALOG_SCALAR = 5
-D_MOL_INTRINSIC = 12
+D_MOL_INTRINSIC = 10
 D_CAND_IN = D_BAG_SCALAR + D_BAG_BANKS + D_BAG_PHYS + D_ISO_SCALAR + D_ANALOG_SCALAR + D_MOL_INTRINSIC
 
-D_BAG_REGIME = 4
+D_BAG_REGIME = 8
 D_SCAN = 8
 D_PEAK_BAG = 7
 D_PEAK_CAND = 18
@@ -26,7 +26,7 @@ D_TMPL = 12
 D_AN_REF = 10
 D_AN_EDGE = 5
 D_EDGE_PAIR = 13
-D_BIO_PRIOR = 9
+D_BIO_PRIOR = 12
 
 
 @dataclass
@@ -346,16 +346,17 @@ class _BioPriorHead(nn.Module):
     def __init__(self, bio_cap: float = 4.0):
         super().__init__()
         self.bio_cap = float(bio_cap)
-        self.bio_w_raw = nn.Parameter(torch.full((7,), -1.5))
-        self.chem_w = nn.Parameter(torch.zeros(2))
-        self.unc_mlp = nn.Sequential(
-            nn.LayerNorm(6),
-            nn.Linear(6, 24),
+        d_in = 4 * D_BIO_PRIOR + 6 + D_BAG_REGIME
+        self.mlp = nn.Sequential(
+            nn.LayerNorm(d_in),
+            nn.Linear(d_in, 64),
             nn.GELU(),
-            nn.Linear(24, 1),
+            nn.Linear(64, 64),
+            nn.GELU(),
+            nn.Linear(64, 1),
         )
-        nn.init.zeros_(self.unc_mlp[-1].weight)
-        nn.init.constant_(self.unc_mlp[-1].bias, -0.5)
+        nn.init.zeros_(self.mlp[-1].weight)
+        nn.init.zeros_(self.mlp[-1].bias)
 
     def forward(
         self,
@@ -363,16 +364,19 @@ class _BioPriorHead(nn.Module):
         s_spec_det: torch.Tensor,
         top_expl: torch.Tensor,
         top_llgen: torch.Tensor,
+        bag_regime: torch.Tensor,
+        same_f: torch.Tensor,
         cand_valid: torch.Tensor,
     ) -> torch.Tensor:
         with torch.amp.autocast(bio_prior.device.type, enabled=False):
             bp = bio_prior.float()
             ss = s_spec_det.float()
             val = cand_valid.bool()
+            val_f = val.float()
+            b_n, k_n = ss.shape
             neg = float("-inf")
             has_any = val.any(dim=-1, keepdim=True)
             s_m = torch.where(val, ss, neg)
-            k_n = ss.shape[1]
             if k_n >= 2:
                 top2 = torch.topk(torch.where(has_any, s_m, torch.zeros_like(s_m)), k=2, dim=-1).values
                 s_top1 = top2[:, 0:1]
@@ -380,10 +384,29 @@ class _BioPriorHead(nn.Module):
             else:
                 s_top1 = torch.where(has_any, s_m, torch.zeros_like(s_m))
                 margin12 = torch.full_like(s_top1, 20.0)
-            p_s = torch.where(has_any, F.softmax(torch.where(has_any, s_m, torch.zeros_like(s_m)), dim=-1), torch.zeros_like(s_m)) * val.float()
+            p_s = (
+                torch.where(
+                    has_any,
+                    F.softmax(torch.where(has_any, s_m, torch.zeros_like(s_m)), dim=-1),
+                    torch.zeros_like(s_m),
+                )
+                * val_f
+            )
             ent = -(p_s * torch.log(p_s.clamp(min=1e-7))).sum(dim=-1, keepdim=True)
             gap = (s_top1 - ss).clamp(0.0, 20.0)
-            n_val = val.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
+            n_val = val_f.sum(dim=-1, keepdim=True).clamp(min=1.0)
+            bp_bag_mu = (bp * val_f[..., None]).sum(dim=1, keepdim=True) / n_val[..., None]
+            bp_bag_c = (bp - bp_bag_mu) * val_f[..., None]
+
+            eye = torch.eye(k_n, device=bp.device, dtype=torch.bool)[None]
+            sf_m = (same_f.bool() & val[:, :, None] & val[:, None, :]) | eye
+            sf_f = sf_m.float()
+            sf_w = sf_f / sf_f.sum(dim=-1, keepdim=True).clamp(min=1.0)
+            bp_sf_mu = torch.bmm(sf_w, bp)
+            bp_sf_c = (bp - bp_sf_mu) * val_f[..., None]
+            bp_sf_max = bp[:, None, :, :].masked_fill(~sf_m[..., None], -1e4).amax(dim=2)
+            bp_sf_gap = (bp - bp_sf_max) * val_f[..., None]
+
             u_ctx = torch.stack(
                 (
                     margin12.expand_as(ss) / 5.0,
@@ -395,11 +418,11 @@ class _BioPriorHead(nn.Module):
                 ),
                 dim=-1,
             )
-            w_bio = F.softplus(self.bio_w_raw)
-            raw_bio = (bp[..., :7] * w_bio).sum(dim=-1) + (bp[..., 7:9] * self.chem_w).sum(dim=-1)
-            raw_c = raw_bio - (raw_bio * val.float()).sum(dim=-1, keepdim=True) / n_val
-            gate = torch.sigmoid(self.unc_mlp(u_ctx).squeeze(-1))
-            delta = self.bio_cap * torch.tanh((gate * raw_c) / self.bio_cap)
+            reg_e = bag_regime.float()[:, None, :].expand(b_n, k_n, D_BAG_REGIME)
+            feat = torch.cat((bp, bp_bag_c, bp_sf_c, bp_sf_gap, u_ctx, reg_e), dim=-1)
+            raw = self.mlp(feat).squeeze(-1)
+            raw_c = raw - (raw * val_f).sum(dim=-1, keepdim=True) / n_val
+            delta = self.bio_cap * torch.tanh(raw_c / self.bio_cap)
             return torch.where(val, delta, torch.zeros_like(delta))
 
 
@@ -559,11 +582,13 @@ class SpecMolFormerS2V6(nn.Module):
 
             has_any = cand_valid.any(dim=-1)
             neg = float("-inf")
-            s_m = torch.where(cand_valid, s_spec, neg)
+            zf_det = zf.detach()
+            s_det = s_spec.detach()
+            s_m = torch.where(cand_valid, s_det, neg)
             s_safe = torch.where(has_any[:, None], s_m, torch.zeros_like(s_m))
             top1_idx = s_safe.argmax(dim=-1)
             ar_b = torch.arange(b_n, device=dev)
-            z_top1 = zf[ar_b, top1_idx]
+            z_top1 = zf_det[ar_b, top1_idx]
             s_top1 = s_safe[ar_b, top1_idx]
             if k_n >= 2:
                 top2 = torch.topk(s_safe, k=2, dim=-1).values
@@ -573,10 +598,10 @@ class SpecMolFormerS2V6(nn.Module):
             p_s = torch.where(has_any[:, None], F.softmax(s_safe, dim=-1), torch.zeros_like(s_safe)) * cand_valid.float()
             ent = -(p_s * torch.log(p_s.clamp(min=1e-7))).sum(dim=-1)
 
-            aq = self.abs_pool_q(zf).squeeze(-1)
+            aq = self.abs_pool_q(zf_det).squeeze(-1)
             aq_m = torch.where(cand_valid, aq, neg)
             aq_w = torch.where(has_any[:, None], F.softmax(torch.where(has_any[:, None], aq_m, torch.zeros_like(aq_m)), dim=-1), torch.zeros_like(aq_m)) * cand_valid.float()
-            z_pool = (zf * aq_w[..., None]).sum(dim=1)
+            z_pool = (zf_det * aq_w[..., None]).sum(dim=1)
 
             cx_f = cand_x.float()
             top_s1 = cx_f[ar_b, top1_idx, 0]
@@ -620,6 +645,8 @@ class SpecMolFormerS2V6(nn.Module):
             s_spec.detach(),
             st["top_expl"].detach(),
             st["top_llgen"].detach(),
+            batch["bag_regime"],
+            st["same_f"],
             cand_valid,
         )
         s_joint = s_spec.detach() + float(alpha_bio) * delta_bio

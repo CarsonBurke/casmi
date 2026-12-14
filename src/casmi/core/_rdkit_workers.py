@@ -77,7 +77,11 @@ def get_rdkit_pool(workers: int) -> ProcessPoolExecutor:
     if _RDKIT_POOL is not None and eff <= _RDKIT_POOL_WORKERS:
         return _RDKIT_POOL
     shutdown_rdkit_pool()
-    ctx = mp.get_context("forkserver") if "forkserver" in mp.get_all_start_methods() else mp.get_context("spawn")
+    if "forkserver" in mp.get_all_start_methods():
+        ctx = mp.get_context("forkserver")
+        ctx.set_forkserver_preload([])
+    else:
+        ctx = mp.get_context("spawn")
     _RDKIT_POOL = ProcessPoolExecutor(max_workers=eff, mp_context=ctx)
     _RDKIT_POOL_WORKERS = eff
     return _RDKIT_POOL

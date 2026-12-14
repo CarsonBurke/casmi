@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import time
 from pathlib import Path
@@ -82,20 +83,36 @@ def _sample_target_bags(target_fold: int, outer_held: int, max_bags: int, seed: 
     is_np = t["np"].to_numpy().astype(bool) & (~t["synth"].to_numpy().astype(bool))
     is_abs = t["absent"].to_numpy().astype(bool)
     is_tims = (t["domain"] == "timstof").to_numpy().astype(bool)
-    must = np.flatnonzero(is_np | is_abs)
-    if len(must) >= max_bags:
-        sel = rng.choice(must, size=max_bags, replace=False)
-        return t[np.sort(sel)]
-    rem_budget = max_bags - len(must)
-    rest = np.flatnonzero(~(is_np | is_abs))
-    if len(rest) <= rem_budget:
-        sel = np.concatenate([must, rest])
-        return t[np.sort(sel)]
-    w = np.where(is_tims[rest], 2.5, 1.0)
-    w = w / w.sum()
-    pick_r = rng.choice(rest, size=rem_budget, replace=False, p=w)
-    sel = np.concatenate([must, pick_r])
-    return t[np.sort(sel)]
+
+    def _pick(pool: np.ndarray, k: int) -> np.ndarray:
+        if k <= 0 or len(pool) == 0:
+            return np.zeros(0, dtype=np.int64)
+        if len(pool) <= k:
+            return pool.astype(np.int64, copy=True)
+        w = np.where(is_tims[pool], 2.5, 1.0)
+        w = w / w.sum()
+        return rng.choice(pool, size=k, replace=False, p=w).astype(np.int64)
+
+    pres_np = np.flatnonzero((~is_abs) & is_np)
+    pres_oth = np.flatnonzero((~is_abs) & (~is_np))
+    abs_np = np.flatnonzero(is_abs & is_np)
+    abs_oth = np.flatnonzero(is_abs & (~is_np))
+
+    q_abs = int(round(max_bags * 0.20))
+    p_abs_np = abs_np.astype(np.int64, copy=True) if len(abs_np) <= q_abs else _pick(abs_np, q_abs)
+    p_abs_oth = _pick(abs_oth, max(0, q_abs - len(p_abs_np)))
+    rem_pres = max_bags - len(p_abs_np) - len(p_abs_oth)
+    q_pnp = int(round(rem_pres * 0.44))
+    p_np = _pick(pres_np, q_pnp)
+    p_oth = _pick(pres_oth, rem_pres - len(p_np))
+    sel = np.concatenate([p_np, p_oth, p_abs_np, p_abs_oth])
+    if len(sel) < max_bags:
+        taken = np.zeros(t.height, dtype=bool)
+        taken[sel] = True
+        extra = _pick(np.flatnonzero(~taken), max_bags - len(sel))
+        sel = np.concatenate([sel, extra])
+    sel = rng.permutation(sel)
+    return t[sel.tolist()]
 
 
 def _bags_to_query_df(sub: pl.DataFrame, store: SpectrumStore) -> pl.DataFrame:
@@ -176,6 +193,7 @@ def main() -> None:
     ap.add_argument("--max-cands", type=int, default=64)
     ap.add_argument("--max-peaks", type=int, default=64)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--resume", action="store_true")
     a = ap.parse_args()
 
     need_folds = tuple(sorted({int(a.outer_held), int(a.target_fold)}))
@@ -245,7 +263,7 @@ def main() -> None:
         use_c1_gate=False,
         use_analog=True,
         use_analog_extlib=True,
-        analog_offload_coo=True,
+        analog_offload_coo=False,
         analog_withhold_own=True,
         use_c3=False,
         c3_mode="off",
@@ -265,6 +283,10 @@ def main() -> None:
 
     for sh_i, lo in enumerate(range(0, n_total, a.chunk_bags)):
         hi = min(lo + a.chunk_bags, n_total)
+        sp = a.out_dir / f"shard_{sh_i:03d}.pt"
+        if a.resume and sp.is_file() and sp.stat().st_size > 1024:
+            shard_paths.append(str(sp))
+            continue
         sub = sub_all[lo:hi]
         df_q = _bags_to_query_df(sub, store)
         if df_q.is_empty():
@@ -322,10 +344,11 @@ def main() -> None:
                 }
             )
         if packs:
-            sp = a.out_dir / f"shard_{sh_i:03d}.pt"
             save_s2v6_shard(sp, packs, meta)
             shard_paths.append(str(sp))
             n_saved += len(packs)
+        del res, s2_map, packs, meta
+        gc.collect()
         print(
             json.dumps(
                 {

@@ -322,7 +322,7 @@ def test_s2v6_edge_pair_has_bag_zero_and_scan_iweight_and_active_mask(tmp_path: 
         analog_t_multi=None,
         analog_f_cons=None,
         mol_desc=np.zeros((3, 12), dtype=np.float32),
-        bio_prior=np.zeros((3, 9), dtype=np.float32),
+        bio_prior=np.zeros((3, 12), dtype=np.float32),
     )
     assert np.allclose(pk["scan_x"][:, :, 6].astype(np.float32).sum(axis=1), 1.0, atol=1e-2)
     sp = tmp_path / "has_bag0.pt"
@@ -360,7 +360,7 @@ def test_s2v6_edge_pair_has_bag_zero_and_scan_iweight_and_active_mask(tmp_path: 
     src_ckpt = tmp_path / "s2v6_src.pt"
     dst_ckpt = tmp_path / "s2v6_dst.pt"
     ema_sd = {k: v.clone() + 0.1 for k, v in model.state_dict().items()}
-    torch.save({"schema": "casmi.s2v6.v2", "config": {}, "model": model.state_dict(), "ema": ema_sd}, src_ckpt)
+    torch.save({"schema": "casmi.s2v6.v3", "config": {}, "model": model.state_dict(), "ema": ema_sd}, src_ckpt)
     assert stage_release._checkpoint_strip_kind("s2v6_ranker.pt", None) == "s2v6"
     stage_release._strip_checkpoint_file(src_ckpt, dst_ckpt, "s2v6", Path(__file__).resolve().parents[2])
     stripped = torch.load(dst_ckpt, map_location="cpu", weights_only=False)
