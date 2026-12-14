@@ -11,7 +11,7 @@ import numpy as np
 import polars as pl
 
 from casmi.core.metric import MAX_RANK
-from casmi.pipeline.crossfit import ROOT, bench_f0, panel, perturb, roster
+from casmi.pipeline.crossfit import ROOT, bench_f0, fame, lb_calibrate, panel, perturb, roster
 from casmi.pipeline.crossfit.inference import (
     InferenceAssets,
     PredictionResult,
@@ -46,6 +46,45 @@ _STATIC_REPORT_KEYS: tuple[str, ...] = (
     "amp_dtype",
     "force_fp16",
     "device",
+)
+_C3_OOF_ROW_SCHEMA: dict[str, pl.DataType] = {
+    "molecule_id": pl.String,
+    "cat_keys": pl.List(pl.String),
+    "cat_scores": pl.List(pl.Float64),
+    "cat_iso": pl.List(pl.Float64),
+    "cat_s1": pl.List(pl.Float64),
+    "cat_cross": pl.List(pl.Float64),
+    "cat_prior": pl.List(pl.Float64),
+    "cat_an": pl.List(pl.Float64),
+    "cat_top1_ll_gen": pl.Float64,
+    "cat_top1_prior": pl.Float64,
+    "cat_anchor_iso_joint": pl.Float64,
+    "cat_anchor_ll_gen": pl.Float64,
+    "c1_prob": pl.Float64,
+    "c1_hits_json": pl.String,
+    "has_iso": pl.Boolean,
+    "gen_cands": pl.String,
+}
+_C3_OOF_COLS: tuple[str, ...] = (
+    "molecule_id",
+    "truth_key",
+    "cluster",
+    "stratum",
+    "cat_keys",
+    "cat_scores",
+    "cat_iso",
+    "cat_s1",
+    "cat_cross",
+    "cat_prior",
+    "cat_an",
+    "cat_top1_ll_gen",
+    "cat_top1_prior",
+    "cat_anchor_iso_joint",
+    "cat_anchor_ll_gen",
+    "c1_prob",
+    "c1_hits_json",
+    "has_iso",
+    "gen_cands",
 )
 
 
@@ -272,6 +311,7 @@ def predict_batches(
     *,
     strict: bool = True,
     predict_fn: Callable[..., PredictionResult] | None = None,
+    c3_oof_out: list[dict[str, object]] | None = None,
 ) -> tuple[dict[str, list[str]], dict[str, list[str]], dict]:
     fn = predict_dataframe if predict_fn is None else predict_fn
     merged_keys: dict[str, list[str]] = {}
@@ -299,7 +339,12 @@ def predict_batches(
             continue
         n_batches += 1
         t0 = time.perf_counter()
-        res = fn(df_b, assets, cfg, mask=mask_b, strict=strict)
+        if c3_oof_out is not None:
+            res = fn(df_b, assets, cfg, mask=mask_b, strict=strict, return_c3_oof=True)
+            if res.c3_oof_rows is not None:
+                c3_oof_out.extend(res.c3_oof_rows)
+        else:
+            res = fn(df_b, assets, cfg, mask=mask_b, strict=strict)
         wall_s = time.perf_counter() - t0
         overlap = set(merged_keys.keys()) & set(res.ranked_keys.keys())
         if overlap:
@@ -368,6 +413,7 @@ def resolve_output_paths(
     runs_dir: Path | None = None,
     c2_bench_dir: Path | None = None,
     ext_bench_dir: Path | None = None,
+    dump_c3_oof: bool = False,
 ) -> dict[str, Path]:
     clean_tag = _validate_tag(tag)
     base_runs = panel.RUNS if runs_dir is None else Path(runs_dir)
@@ -389,6 +435,8 @@ def resolve_output_paths(
     if "panel" in benches:
         for arm in arms:
             paths[f"panel__{arm}"] = panel_out / f"full__{arm}.parquet"
+            if dump_c3_oof:
+                paths[f"c3_oof__panel__{arm}"] = panel_out / f"c3_oof_panel_{arm}.parquet"
     if "c2" in benches:
         if out_dir is not None:
             paths["c2_np_bench_f0"] = panel_out / "c2_np_bench_f0.parquet"
@@ -396,6 +444,8 @@ def resolve_output_paths(
             paths["c2_np_bench_f0"] = smoke_dir / "c2_np_bench_f0.parquet"
         else:
             paths["c2_np_bench_f0"] = c2_dir / "issued" / f"{clean_tag}.parquet"
+        if dump_c3_oof:
+            paths["c3_oof__c2_np_bench_f0"] = panel_out / "c3_oof_c2_all.parquet"
     if "ext" in benches:
         if out_dir is not None:
             paths["ext_bench_f0"] = panel_out / "ext_bench_f0.parquet"
@@ -403,7 +453,228 @@ def resolve_output_paths(
             paths["ext_bench_f0"] = smoke_dir / "ext_bench_f0.parquet"
         else:
             paths["ext_bench_f0"] = ext_dir / "issued" / f"{clean_tag}.parquet"
+        if dump_c3_oof:
+            paths["c3_oof__ext_bench_f0"] = panel_out / "c3_oof_ext_all.parquet"
     return paths
+
+
+def _resolve_bag_oof_meta(
+    bags_df: pl.DataFrame,
+    *,
+    bench: str,
+    arm: str,
+    assets: object | None = None,
+    panel_dir: Path | None = None,
+    use_fine: bool = True,
+) -> tuple[pl.DataFrame, bool]:
+    meta_schema = {
+        "molecule_id": pl.String,
+        "truth_key": pl.String,
+        "cluster": pl.String,
+        "stratum": pl.String,
+    }
+    if bags_df.is_empty():
+        return pl.DataFrame(schema=meta_schema), bool(use_fine)
+
+    mids = bags_df["molecule_id"].cast(pl.String).to_list()
+    tkeys = (
+        bags_df["key"].cast(pl.String).fill_null("").to_list()
+        if "key" in bags_df.columns
+        else [""] * len(mids)
+    )
+    if "cluster" in bags_df.columns:
+        raw_cl = bags_df["cluster"].cast(pl.String).fill_null("").to_list()
+        clusters = [c if c else m for c, m in zip(raw_cl, mids, strict=True)]
+    else:
+        clusters = list(mids)
+
+    strata: list[str] = []
+    used_fine = False
+    if bench == "panel":
+        cat = getattr(assets, "cat", None)
+        manifest = getattr(cat, "manifest", None) if cat is not None else None
+        prior_names = manifest.get("prior", ()) if isinstance(manifest, dict) else ()
+        can_cat = (
+            cat is not None
+            and hasattr(cat, "prior")
+            and hasattr(cat, "n")
+            and "in_pubchem" in prior_names
+            and "in_coconut" in prior_names
+            and "in_lotus" in prior_names
+            and "log1p_pc_literature" in prior_names
+        )
+        can_cols = {"bag", "cell", "domain", "class"}.issubset(bags_df.columns)
+        has_truth_abs = {"truth_row", "absent"}.issubset(bags_df.columns)
+        if use_fine and can_cat and can_cols and (has_truth_abs or panel_dir is None):
+            b_in = bags_df if "ppm" in bags_df.columns else bags_df.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("ppm"))
+            table_arg = b_in if has_truth_abs else roster.load()
+            fame_df = (
+                pl.read_parquet(fame.PATH)
+                if fame.PATH.is_file()
+                else pl.DataFrame(schema={"mol_id": pl.UInt32, "literature": pl.Float64})
+            )
+            ann = lb_calibrate.annotate_panel(
+                b_in,
+                table=table_arg,
+                cat=cat,
+                fame_table=fame_df,
+                mass_ok_only=False,
+            )
+            mids = ann["molecule_id"].cast(pl.String).to_list()
+            tkeys = (
+                ann["key"].cast(pl.String).fill_null("").to_list()
+                if "key" in ann.columns
+                else [""] * len(mids)
+            )
+            if "cluster" in ann.columns:
+                raw_cl = ann["cluster"].cast(pl.String).fill_null("").to_list()
+                clusters = [c if c else m for c, m in zip(raw_cl, mids, strict=True)]
+            else:
+                clusters = list(mids)
+            pop_col = ann["population"].to_list() if "population" in ann.columns else [None] * ann.height
+            for cls_v, kind_v, cat_s, lit_v, pop_v in zip(
+                ann["class"].to_list(),
+                ann["kind"].to_list(),
+                ann["cat_stratum"].to_list(),
+                ann["literature"].to_list(),
+                pop_col,
+                strict=True,
+            ):
+                cls_i = int(cls_v) if cls_v is not None else 2
+                is_np = str(kind_v or "") == "np"
+                cs = str(cat_s or "")
+                if arm == "class" and cls_i == 1:
+                    strata.append("c1_np" if is_np else "c1_other")
+                elif cls_i == 3 or cs == "absent":
+                    strata.append("c3_np" if is_np else "c3_other")
+                elif pop_v == panel.NOT_PUBCHEM or cs == "np_not_pc":
+                    strata.append("c2_np_not_pc")
+                elif is_np:
+                    if cs == "pc_highlit" and float(lit_v or 0.0) > lb_calibrate.MODLIT_THRESHOLD:
+                        strata.append("c2_np_highlit")
+                    elif cs == "pc_highlit":
+                        strata.append("c2_np_modlit")
+                    elif cs == "ext_or_other":
+                        strata.append("c2_np_not_pc")
+                    else:
+                        strata.append("c2_np_lowlit")
+                else:
+                    if cs == "pc_highlit":
+                        strata.append("c2_other_highlit")
+                    else:
+                        strata.append("c2_other_lowlit")
+            used_fine = True
+        else:
+            cell_col = bags_df["cell"].cast(pl.String).fill_null("").to_list() if "cell" in bags_df.columns else [""] * len(mids)
+            cls_col = bags_df["class"].to_list() if "class" in bags_df.columns else [2] * len(mids)
+            abs_col = bags_df["absent"].to_list() if "absent" in bags_df.columns else [None] * len(mids)
+            for cell_v, cls_v, abs_v in zip(cell_col, cls_col, abs_col, strict=True):
+                parts = str(cell_v or "").split("|")
+                is_np = len(parts) >= 2 and parts[1] == "np"
+                cls_i = int(cls_v) if cls_v is not None else 2
+                is_abs = bool(abs_v) if abs_v is not None else (cls_i == 3)
+                if arm == "class" and cls_i == 1:
+                    strata.append("c1")
+                elif cls_i == 3 or is_abs:
+                    strata.append("c3_np" if is_np else "c3_ot")
+                else:
+                    strata.append("c2")
+            used_fine = False
+    elif bench == "c2":
+        if use_fine and "lit_bin" in bags_df.columns:
+            for lb in bags_df["lit_bin"].cast(pl.String).fill_null("").to_list():
+                if lb == "gt1000":
+                    strata.append("c2_np_highlit")
+                elif lb in ("101_1000", "11_100"):
+                    strata.append("c2_np_modlit")
+                else:
+                    strata.append("c2_np_lowlit")
+            used_fine = True
+        else:
+            strata = ["c2"] * len(mids)
+            used_fine = False
+    elif bench == "ext":
+        strata = ["c2_np_not_pc" if use_fine else "c2"] * len(mids)
+        used_fine = bool(use_fine)
+    else:
+        strata = ["c2"] * len(mids)
+        used_fine = False
+
+    meta_df = pl.DataFrame(
+        {
+            "molecule_id": mids,
+            "truth_key": tkeys,
+            "cluster": clusters,
+            "stratum": strata,
+        },
+        schema=meta_schema,
+    ).unique(subset=["molecule_id"], keep="first")
+    return meta_df, used_fine
+
+
+def c3_oof_rows_to_frame(
+    oof_rows: list[dict[str, object]],
+    bags_df: pl.DataFrame,
+    *,
+    bench: str,
+    arm: str,
+    assets: object | None = None,
+    panel_dir: Path | None = None,
+    use_fine: bool = True,
+) -> tuple[pl.DataFrame, bool]:
+    meta_df, used_fine = _resolve_bag_oof_meta(
+        bags_df,
+        bench=bench,
+        arm=arm,
+        assets=assets,
+        panel_dir=panel_dir,
+        use_fine=use_fine,
+    )
+    if oof_rows:
+        raw_df = pl.DataFrame(oof_rows, schema=_C3_OOF_ROW_SCHEMA)
+    else:
+        raw_df = pl.DataFrame(schema=_C3_OOF_ROW_SCHEMA)
+    joined = (
+        raw_df.join(meta_df, on="molecule_id", how="left")
+        .with_columns(
+            pl.col("truth_key").fill_null(""),
+            pl.col("cluster").fill_null(pl.col("molecule_id")),
+            pl.col("stratum").fill_null("c2"),
+        )
+        .select(list(_C3_OOF_COLS))
+        .sort("molecule_id")
+    )
+    return joined, used_fine
+
+
+def _write_c3_oof_run(
+    run_name: str,
+    oof_path: Path,
+    oof_rows: list[dict[str, object]],
+    bags_df: pl.DataFrame,
+    *,
+    bench: str,
+    arm: str,
+    assets: object | None = None,
+    panel_dir: Path | None = None,
+    use_fine: bool = True,
+) -> tuple[Path, bool, int]:
+    oof_df, used_fine = c3_oof_rows_to_frame(
+        oof_rows,
+        bags_df,
+        bench=bench,
+        arm=arm,
+        assets=assets,
+        panel_dir=panel_dir,
+        use_fine=use_fine,
+    )
+    oof_path.parent.mkdir(parents=True, exist_ok=True)
+    oof_df.write_parquet(oof_path)
+    print(
+        f"[eval_unified_bundle] {run_name} c3_oof: rows={oof_df.height} -> {oof_path}",
+        flush=True,
+    )
+    return oof_path, used_fine, int(oof_df.height)
 
 
 def _write_issued_run(
@@ -472,6 +743,7 @@ def evaluate_bundle(
     ext_bench_dir: Path | None = None,
     all_bags: pl.DataFrame | None = None,
     predict_fn: Callable[..., PredictionResult] | None = None,
+    dump_c3_oof: bool = False,
 ) -> dict:
     t_total = time.perf_counter()
     clean_tag = _validate_tag(tag)
@@ -507,6 +779,7 @@ def evaluate_bundle(
         runs_dir=runs_dir,
         c2_bench_dir=c2_bench_dir,
         ext_bench_dir=ext_bench_dir,
+        dump_c3_oof=dump_c3_oof,
     )
 
     eff_struct = struct_path
@@ -516,6 +789,7 @@ def evaluate_bundle(
             eff_struct = cand_struct
 
     runs_out: dict[str, dict] = {}
+    oof_use_fine = True
     if "panel" in eff_benches:
         shared_bags = _load_panel_bags_table(panel_dir) if all_bags is None else all_bags
         for arm in arms:
@@ -528,9 +802,33 @@ def evaluate_bundle(
                 struct_path=eff_struct,
                 all_bags=shared_bags,
             )
-            rk, rs, rep = predict_batches(batches, eff_assets, eff_cfg, strict=strict, predict_fn=predict_fn)
+            oof_rows: list[dict[str, object]] | None = [] if dump_c3_oof else None
+            rk, rs, rep = predict_batches(
+                batches,
+                eff_assets,
+                eff_cfg,
+                strict=strict,
+                predict_fn=predict_fn,
+                c3_oof_out=oof_rows,
+            )
             run_key = f"panel__{arm}"
-            runs_out[run_key] = _write_issued_run(run_key, out_paths[run_key], bags_df, rk, rs, rep)
+            entry = _write_issued_run(run_key, out_paths[run_key], bags_df, rk, rs, rep)
+            if dump_c3_oof and oof_rows is not None:
+                oof_p, used_fine, n_oof = _write_c3_oof_run(
+                    run_key,
+                    out_paths[f"c3_oof__{run_key}"],
+                    oof_rows,
+                    bags_df,
+                    bench="panel",
+                    arm=arm,
+                    assets=eff_assets,
+                    panel_dir=panel_dir,
+                    use_fine=oof_use_fine,
+                )
+                oof_use_fine = used_fine
+                entry["c3_oof_path"] = str(oof_p)
+                entry["c3_oof_rows"] = n_oof
+            runs_out[run_key] = entry
 
     if "c2" in eff_benches:
         batches_c2, bags_c2 = load_f0_bench(
@@ -539,8 +837,16 @@ def evaluate_bundle(
             bench_dir=c2_bench_dir,
             struct_path=eff_struct,
         )
-        rk, rs, rep = predict_batches(batches_c2, eff_assets, eff_cfg, strict=strict, predict_fn=predict_fn)
-        runs_out["c2_np_bench_f0"] = _write_issued_run(
+        oof_rows_c2: list[dict[str, object]] | None = [] if dump_c3_oof else None
+        rk, rs, rep = predict_batches(
+            batches_c2,
+            eff_assets,
+            eff_cfg,
+            strict=strict,
+            predict_fn=predict_fn,
+            c3_oof_out=oof_rows_c2,
+        )
+        entry_c2 = _write_issued_run(
             "c2_np_bench_f0",
             out_paths["c2_np_bench_f0"],
             bags_c2,
@@ -548,6 +854,21 @@ def evaluate_bundle(
             rs,
             rep,
         )
+        if dump_c3_oof and oof_rows_c2 is not None:
+            oof_p, _, n_oof = _write_c3_oof_run(
+                "c2_np_bench_f0",
+                out_paths["c3_oof__c2_np_bench_f0"],
+                oof_rows_c2,
+                bags_c2,
+                bench="c2",
+                arm="all",
+                assets=eff_assets,
+                panel_dir=panel_dir,
+                use_fine=oof_use_fine,
+            )
+            entry_c2["c3_oof_path"] = str(oof_p)
+            entry_c2["c3_oof_rows"] = n_oof
+        runs_out["c2_np_bench_f0"] = entry_c2
 
     if "ext" in eff_benches:
         batches_ext, bags_ext = load_f0_bench(
@@ -556,8 +877,16 @@ def evaluate_bundle(
             bench_dir=ext_bench_dir,
             struct_path=eff_struct,
         )
-        rk, rs, rep = predict_batches(batches_ext, eff_assets, eff_cfg, strict=strict, predict_fn=predict_fn)
-        runs_out["ext_bench_f0"] = _write_issued_run(
+        oof_rows_ext: list[dict[str, object]] | None = [] if dump_c3_oof else None
+        rk, rs, rep = predict_batches(
+            batches_ext,
+            eff_assets,
+            eff_cfg,
+            strict=strict,
+            predict_fn=predict_fn,
+            c3_oof_out=oof_rows_ext,
+        )
+        entry_ext = _write_issued_run(
             "ext_bench_f0",
             out_paths["ext_bench_f0"],
             bags_ext,
@@ -565,6 +894,21 @@ def evaluate_bundle(
             rs,
             rep,
         )
+        if dump_c3_oof and oof_rows_ext is not None:
+            oof_p, _, n_oof = _write_c3_oof_run(
+                "ext_bench_f0",
+                out_paths["c3_oof__ext_bench_f0"],
+                oof_rows_ext,
+                bags_ext,
+                bench="ext",
+                arm="all",
+                assets=eff_assets,
+                panel_dir=panel_dir,
+                use_fine=oof_use_fine,
+            )
+            entry_ext["c3_oof_path"] = str(oof_p)
+            entry_ext["c3_oof_rows"] = n_oof
+        runs_out["ext_bench_f0"] = entry_ext
 
     total_queries = sum(int(r["n_queries"]) for r in runs_out.values())
     total_fallbacks = sum(int(r["n_fallbacks"]) for r in runs_out.values())
@@ -640,6 +984,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--config", type=Path, default=None)
+    ap.add_argument("--dump-c3-oof", action=argparse.BooleanOptionalAction, default=False)
     return ap
 
 
@@ -660,6 +1005,7 @@ def main(argv: list[str] | None = None) -> int:
         limit=args.limit,
         out_dir=args.out_dir,
         config_path=args.config,
+        dump_c3_oof=args.dump_c3_oof,
     )
     return 0
 

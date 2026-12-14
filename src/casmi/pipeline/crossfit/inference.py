@@ -51,6 +51,7 @@ from casmi.pipeline.crossfit.serve import (
 _CE_NUM_RE = re.compile(r"(?:(?<![0-9A-Za-z.])[-+])?\d+(?:\.\d+)?")
 _LOW_VRAM_BYTES = 20 * (1024**3)
 _LOW_VRAM_ISO_PAIR_BUDGET = 250_000
+_C3_OOF_CAT_TOPK = 64
 _MASSBANK_EXTLIB_COLS = frozenset(
     {
         "inchikey",
@@ -384,6 +385,7 @@ class PredictionResult:
     ranked_keys: dict[str, list[str]]
     report: dict
     intermediates: dict | None = None
+    c3_oof_rows: list[dict[str, object]] | None = None
 
 
 def _extract_scan_selection_cols(df: pl.DataFrame) -> dict[str, list]:
@@ -2239,6 +2241,229 @@ def _get_analog_mk_aliases(assets: InferenceAssets) -> dict[str, set[str]]:
     return aliases
 
 
+def _empty_c3_oof_row(mid: str) -> dict[str, object]:
+    return {
+        "molecule_id": str(mid),
+        "cat_keys": [],
+        "cat_scores": [],
+        "cat_iso": [],
+        "cat_s1": [],
+        "cat_cross": [],
+        "cat_prior": [],
+        "cat_an": [],
+        "cat_top1_ll_gen": None,
+        "cat_top1_prior": 0.0,
+        "cat_anchor_iso_joint": None,
+        "cat_anchor_ll_gen": None,
+        "c1_prob": 0.0,
+        "c1_hits_json": "[]",
+        "has_iso": False,
+        "gen_cands": "[]",
+    }
+
+
+def _build_c3_oof_row(
+    mid: str,
+    cat_keys: list[str],
+    sc: np.ndarray,
+    cand_s1_i: np.ndarray,
+    cand_cross_i: np.ndarray,
+    cand_prior_i: np.ndarray,
+    cand_iso_i: np.ndarray,
+    cand_iso_gen_i: np.ndarray,
+    cand_an_i: np.ndarray,
+    *,
+    has_iso_i: bool,
+    has_an_i: bool,
+    c3_cat_ll_gen_mid: float | None,
+    c1_prob: float,
+    ghits: list[dict] | None,
+    c1_hit_probs: list[float] | None,
+    c1_top_lib: int,
+    gen_cands: list[dict] | None,
+    use_bayesian: bool,
+    b_params: c3_gate.BayesianInterleaveParams,
+    c3_params: c3_gate.PostFusionSpliceParams,
+    c3_splice_score: float | None,
+    top_k: int = _C3_OOF_CAT_TOPK,
+) -> dict[str, object]:
+    n_c = len(cat_keys)
+    cat_best_by_k: dict[str, tuple[float, int]] = {}
+    for idx_c in range(n_c):
+        ck_c = cat_keys[idx_c]
+        if not ck_c:
+            continue
+        sc_c = _safe_float(sc[idx_c], 0.0)
+        prev_c = cat_best_by_k.get(ck_c)
+        if prev_c is None or sc_c > prev_c[0]:
+            cat_best_by_k[ck_c] = (sc_c, idx_c)
+    if cat_best_by_k:
+        ks_all = list(cat_best_by_k.keys())
+        ss_all = np.array([cat_best_by_k[k][0] for k in ks_all], dtype=np.float64)
+        ord_k = np.argsort(-ss_all, kind="stable")[:top_k]
+        oof_cat_keys: list[str] = []
+        oof_cat_scores: list[float] = []
+        oof_cat_iso: list[float] = []
+        oof_cat_s1: list[float] = []
+        oof_cat_cross: list[float] = []
+        oof_cat_prior: list[float] = []
+        oof_cat_an: list[float] = []
+        has_s1_i = len(cand_s1_i) == n_c
+        has_cr_i = len(cand_cross_i) == n_c
+        has_pr_i = len(cand_prior_i) == n_c
+        for p in ord_k.tolist():
+            k_p = ks_all[p]
+            orig_idx = cat_best_by_k[k_p][1]
+            oof_cat_keys.append(k_p)
+            oof_cat_scores.append(cat_best_by_k[k_p][0])
+            oof_cat_iso.append(_safe_float(cand_iso_i[orig_idx], 0.0) if has_iso_i else 0.0)
+            oof_cat_s1.append(_safe_float(cand_s1_i[orig_idx], 0.0) if has_s1_i else 0.0)
+            oof_cat_cross.append(_safe_float(cand_cross_i[orig_idx], 0.0) if has_cr_i else 0.0)
+            oof_cat_prior.append(_safe_float(cand_prior_i[orig_idx], 0.0) if has_pr_i else 0.0)
+            oof_cat_an.append(_safe_float(cand_an_i[orig_idx], 0.0) if has_an_i else 0.0)
+    else:
+        oof_cat_keys = []
+        oof_cat_scores = []
+        oof_cat_iso = []
+        oof_cat_s1 = []
+        oof_cat_cross = []
+        oof_cat_prior = []
+        oof_cat_an = []
+
+    top_cat_idx = int(np.argmax(sc)) if n_c > 0 else -1
+    cat_top1_prior = (
+        _safe_float(cand_prior_i[top_cat_idx], 0.0)
+        if (top_cat_idx >= 0 and len(cand_prior_i) == n_c)
+        else 0.0
+    )
+    cat_top1_ll_gen: float | None = (
+        float(c3_cat_ll_gen_mid)
+        if (c3_cat_ll_gen_mid is not None and math.isfinite(float(c3_cat_ll_gen_mid)))
+        else None
+    )
+    if (
+        cat_top1_ll_gen is None
+        and top_cat_idx >= 0
+        and has_iso_i
+        and len(cand_iso_gen_i) == n_c
+    ):
+        lg_c = float(cand_iso_gen_i[top_cat_idx])
+        if math.isfinite(lg_c):
+            cat_top1_ll_gen = lg_c
+
+    cat_anchor_iso_joint: float | None = None
+    cat_anchor_ll_gen: float | None = None
+    oof_gen_cands: list[dict[str, object]] = []
+    valid_gen_iso = False
+    if gen_cands:
+        w_pms3_sp = float(getattr(c3_params, "w_pms3_rank", 0.0))
+        w_prior_sp = float(getattr(c3_params, "w_prior_rank", 0.0))
+        for gc in gen_cands:
+            if cat_anchor_iso_joint is None and gc.get("cat_anchor_iso_joint") is not None:
+                anc_v = _safe_float(gc.get("cat_anchor_iso_joint"), float("nan"))
+                if math.isfinite(anc_v):
+                    cat_anchor_iso_joint = anc_v
+            if cat_anchor_ll_gen is None:
+                raw_anc_lg = gc.get("cat_anchor_ll_gen_joint")
+                if raw_anc_lg is None:
+                    raw_anc_lg = gc.get("cat_anchor_ll_gen")
+                if raw_anc_lg is not None:
+                    anc_lg = _safe_float(raw_anc_lg, float("nan"))
+                    if math.isfinite(anc_lg):
+                        cat_anchor_ll_gen = anc_lg
+            gsmi = str(gc.get("smiles") or "")
+            if not gsmi:
+                continue
+            gk = str(gc.get("key") or "") or _cached_metric_key(gsmi)
+            s1_v = _safe_float(gc.get("s1"), 0.0)
+            cr_v = _safe_float(gc.get("cross"), 0.0)
+            isok_v = bool(gc.get("iso_valid", True))
+            iso_v = _safe_float(gc.get("iso"), 0.0) if isok_v else 0.0
+            lg_raw = gc.get("ll_gen")
+            lg_v = _safe_float(lg_raw, float("nan")) if (isok_v and lg_raw is not None) else float("nan")
+            an_v = _safe_float(gc.get("an"), 0.0)
+            pms3_v = _safe_float(gc.get("pms3"), 0.0)
+            pr_v = _safe_float(gc.get("prior"), 0.0)
+            if c3_splice_score is not None:
+                if use_bayesian:
+                    w_iso_chk = b_params.w_iso_rank if (has_iso_i and isok_v) else 0.0
+                    rank_sc = (
+                        b_params.w_s1_rank * s1_v
+                        + b_params.w_cross_rank * cr_v
+                        + w_iso_chk * iso_v
+                        + b_params.w_an_rank * an_v
+                        + b_params.w_pms3_rank * pms3_v
+                        + b_params.w_prior_rank * pr_v
+                    )
+                else:
+                    rank_sc = (
+                        s1_v
+                        + c3_params.w_cross_rank * cr_v
+                        + c3_params.w_iso_rank * iso_v
+                        + c3_params.w_an_rank * an_v
+                        + w_pms3_sp * pms3_v
+                        + w_prior_sp * pr_v
+                    )
+                if rank_sc < c3_splice_score:
+                    continue
+            if isok_v and math.isfinite(iso_v):
+                valid_gen_iso = True
+            oof_gen_cands.append(
+                {
+                    "key": gk,
+                    "s1": s1_v,
+                    "cross": cr_v,
+                    "iso": iso_v,
+                    "ll_gen": lg_v if math.isfinite(lg_v) else None,
+                    "an": an_v,
+                    "pms3": pms3_v,
+                    "prior": pr_v,
+                    "iso_valid": isok_v,
+                }
+            )
+    oof_has_iso = bool(has_iso_i and valid_gen_iso) if oof_gen_cands else bool(has_iso_i)
+
+    c1_hits_summary: list[dict[str, object]] = []
+    if ghits:
+        for h_idx, h in enumerate(ghits[:c1_top_lib]):
+            smi_h = str(h.get("smiles") or "")
+            key_h = str(h.get("key") or "") or (_cached_metric_key(smi_h) if smi_h else "")
+            prob_h = (
+                _safe_float(c1_hit_probs[h_idx], 0.0)
+                if (c1_hit_probs is not None and h_idx < len(c1_hit_probs))
+                else 0.0
+            )
+            c1_hits_summary.append(
+                {
+                    "key": key_h,
+                    "s1": _safe_float(h.get("s1"), 0.0),
+                    "s_noprec": _safe_float(h.get("s_noprec"), 0.0),
+                    "modcos_nl": _safe_float(h.get("modcos_nl"), 0.0),
+                    "rank_score": _safe_float(h.get("rank_score"), 0.0),
+                    "prob": prob_h,
+                }
+            )
+
+    return {
+        "molecule_id": str(mid),
+        "cat_keys": oof_cat_keys,
+        "cat_scores": oof_cat_scores,
+        "cat_iso": oof_cat_iso,
+        "cat_s1": oof_cat_s1,
+        "cat_cross": oof_cat_cross,
+        "cat_prior": oof_cat_prior,
+        "cat_an": oof_cat_an,
+        "cat_top1_ll_gen": cat_top1_ll_gen,
+        "cat_top1_prior": cat_top1_prior,
+        "cat_anchor_iso_joint": cat_anchor_iso_joint,
+        "cat_anchor_ll_gen": cat_anchor_ll_gen,
+        "c1_prob": _safe_float(c1_prob, 0.0),
+        "c1_hits_json": json.dumps(c1_hits_summary, allow_nan=False, separators=(",", ":")),
+        "has_iso": oof_has_iso,
+        "gen_cands": json.dumps(oof_gen_cands, allow_nan=False, separators=(",", ":")),
+    }
+
+
 def predict_dataframe(
     df: pl.DataFrame,
     assets: InferenceAssets,
@@ -2247,6 +2472,7 @@ def predict_dataframe(
     mask: ReferenceMask | None = None,
     strict: bool = False,
     return_intermediates: bool = False,
+    return_c3_oof: bool = False,
 ) -> PredictionResult:
     t0 = time.perf_counter()
     if assets.stage1_kind != cfg.stage1_kind:
@@ -2350,6 +2576,7 @@ def predict_dataframe(
             ranked_keys={},
             report=report,
             intermediates={} if return_intermediates else None,
+            c3_oof_rows=[] if return_c3_oof else None,
         )
 
     if df["molecule_id"].null_count() > 0:
@@ -3251,6 +3478,7 @@ def predict_dataframe(
     n_fallbacks = 0
     deadline_degraded = 0
     inter_mols: dict[str, dict] = {}
+    c3_oof_rows: list[dict[str, object]] | None = [] if return_c3_oof else None
 
     for i, mid in enumerate(mol_ids):
         if degraded_flags[i]:
@@ -3266,6 +3494,8 @@ def predict_dataframe(
                     "analog_neighbors": [],
                     "status": "deadline_degraded",
                 }
+            if c3_oof_rows is not None:
+                c3_oof_rows.append(_empty_c3_oof_row(mid))
             continue
         if i in error_msgs:
             n_fallbacks += 1
@@ -3281,6 +3511,8 @@ def predict_dataframe(
                     "analog_neighbors": [],
                     "status": "error",
                 }
+            if c3_oof_rows is not None:
+                c3_oof_rows.append(_empty_c3_oof_row(mid))
             continue
 
         try:
@@ -3305,6 +3537,8 @@ def predict_dataframe(
                         "analog_neighbors": analog_neighbors_by_mol.get(mid, []),
                         "status": "fallback",
                     }
+                if c3_oof_rows is not None:
+                    c3_oof_rows.append(_empty_c3_oof_row(mid))
                 continue
 
             n_c = len(smis)
@@ -3327,11 +3561,16 @@ def predict_dataframe(
                     smi_to_key.setdefault(s, k_s)
 
             c1_prob = 0.0
+            c1_hit_probs: list[float] | None = None
             if cfg.use_c1_gate and assets.c1_gate_model is not None and ghits:
-                c1_prob = max(
-                    (float(assets.c1_gate_model.predict_prob(h)) for h in ghits[:c1_top_lib]),
-                    default=0.0,
-                )
+                if return_c3_oof:
+                    c1_hit_probs = [float(assets.c1_gate_model.predict_prob(h)) for h in ghits[:c1_top_lib]]
+                    c1_prob = max(c1_hit_probs, default=0.0)
+                else:
+                    c1_prob = max(
+                        (float(assets.c1_gate_model.predict_prob(h)) for h in ghits[:c1_top_lib]),
+                        default=0.0,
+                    )
 
             use_bayesian = c3_interleave == "bayesian"
             ran_bayes_c3 = False
@@ -3339,6 +3578,33 @@ def predict_dataframe(
             ranked_smis_pre: list[str] = []
 
             b_params = _resolve_bayesian_params(assets, cfg) if use_bayesian else assets.c3_bayesian_params
+            oof_row = (
+                _build_c3_oof_row(
+                    mid,
+                    cat_keys,
+                    sc,
+                    cand_s1[i],
+                    cand_cross[i],
+                    cand_prior[i],
+                    cand_iso[i],
+                    cand_iso_gen[i],
+                    cand_an[i],
+                    has_iso_i=has_iso_i,
+                    has_an_i=has_an_i,
+                    c3_cat_ll_gen_mid=c3_cat_ll_gen.get(mid),
+                    c1_prob=c1_prob,
+                    ghits=ghits,
+                    c1_hit_probs=c1_hit_probs,
+                    c1_top_lib=c1_top_lib,
+                    gen_cands=gen_cands,
+                    use_bayesian=use_bayesian,
+                    b_params=b_params,
+                    c3_params=assets.c3_params,
+                    c3_splice_score=cfg.c3_splice_score,
+                )
+                if return_c3_oof
+                else None
+            )
             if (
                 c3_mode != "off"
                 and cfg.c3_max_inject > 0
@@ -3625,6 +3891,8 @@ def predict_dataframe(
                     "analog_neighbors": analog_neighbors_by_mol.get(mid, []),
                     "status": "ok" if ranked_smis_pre else "fallback",
                 }
+            if c3_oof_rows is not None and oof_row is not None:
+                c3_oof_rows.append(oof_row)
         except Exception as exc:
             if strict:
                 raise
@@ -3641,6 +3909,8 @@ def predict_dataframe(
                     "analog_neighbors": [],
                     "status": "error",
                 }
+            if c3_oof_rows is not None:
+                c3_oof_rows.append(_empty_c3_oof_row(mid))
 
     peak_alloc_mb, peak_resv_mb = _cuda_peak_mem_mb(device)
     report = {
@@ -3695,4 +3965,5 @@ def predict_dataframe(
         ranked_keys=ranked_keys,
         report=report,
         intermediates=inter_mols if return_intermediates else None,
+        c3_oof_rows=c3_oof_rows,
     )
