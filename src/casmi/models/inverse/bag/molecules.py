@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
-import mmap
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +15,7 @@ import numpy as np
 import polars as pl
 from numba import njit
 
+from casmi.core.cache import random_access, release_random
 from casmi.core.chem import formula_vector, parse_formula
 from casmi.models.inverse.annotate import A_KIND, KIND_PRECURSOR, N_ANN, TOL_ABS, TOL_PPM, annotate
 from casmi.models.inverse.fragments import M_H, MAX_DH, _popcount, fragment_code
@@ -60,10 +60,16 @@ class _Random:
 
     def __init__(self, path, dtype):
         m = np.memmap(path, dtype, "r")
-        m._mmap.madvise(mmap.MADV_RANDOM)
+        random_access(m)
+        self._mm = m
         self.a = np.asarray(m)
         self.fd = os.open(path, os.O_RDONLY)
         self.item = self.a.itemsize
+
+    def release(self) -> None:
+        fd = getattr(self, "fd", -1)
+        if fd >= 0:
+            _POSIX_FADVISE(fd, 0, 0, os.POSIX_FADV_DONTNEED)
 
     def close(self) -> None:
         fd = getattr(self, "fd", -1)
@@ -94,13 +100,15 @@ class Molecules:
         self.cat = c = cat or Catalogue()
         self.n, self.x = c.n, c.x
         assert c.fp.dtype == np.uint64 and c.fp.shape[1] == 32
-        c.fp._mmap.madvise(mmap.MADV_RANDOM)
+        random_access(c.fp)
         self.cat_fp = _Random(c.fp.filename, np.uint8)
         self.cat_fp_offset = c.fp.offset
         self.lib_mol = np.load(DIR / "index_lib_mol.npy")
         self.mol0 = self.n + self.x + len(self.lib_mol)
         self.fp_index = np.load(DIR / "index_fp.npy", mmap_mode="r")
         self.graph_index = np.load(DIR / "index_graph.npy", mmap_mode="r")
+        random_access(self.fp_index)
+        random_access(self.graph_index)
         corpus = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "formula", "mass"]).sort("mol_id")
         self.mol_formula = _corpus_formula(corpus["formula"].to_list())
         self.mol_mass = corpus["mass"].to_numpy()
@@ -118,6 +126,14 @@ class Molecules:
     def use_pack(self, pack, *, fallback: bool = False) -> None:
         self.pack = pack
         self._pack_fallback = fallback
+
+    def release_cache(self, *, evict: bool = False) -> None:
+        release_random()
+        if evict:
+            self.cat_fp.release()
+            self.fp_idx.release()
+            self.fp_val.release()
+            self.g_data.release()
 
     def _pack_pos(self, ids: np.ndarray) -> np.ndarray | None:
         p = self.pack

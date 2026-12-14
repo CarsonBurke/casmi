@@ -49,6 +49,7 @@ class InverseConfig:
     fragment_cuts: int = 0
     fragment_alternatives: int = 0
     cross_physics: bool = False
+    cross_attn_gate: bool = False
     graph_fp_dropout: float = 0.0
     rich_bonds: bool = False
     source_prior: int = 0
@@ -326,7 +327,8 @@ class CrossHead(nn.Module):
         self.cross = nn.ModuleList(CrossAttention(d, cfg.cross_heads, cfg.qk_norm, cfg.zero_init)
                                    for _ in range(cfg.cross_layers))
         self.blocks = nn.ModuleList(TransformerBlock(d, cfg.cross_heads, cfg.ffn_mult, cfg.dropout, cfg.qk_norm,
-                                                     cfg.zero_init, cfg.relu2, attn_dropout=cfg.attn_dropout)
+                                                     cfg.zero_init, cfg.relu2, attn_dropout=cfg.attn_dropout,
+                                                     attn_gate=cfg.cross_attn_gate)
                                     for _ in range(cfg.cross_layers))
         self.ln = nn.LayerNorm(d)
         self.score = nn.Linear(d, 1)

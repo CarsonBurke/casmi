@@ -179,6 +179,7 @@ def main() -> None:
     ap.add_argument("--alpha-prior", type=float, default=0.75)
     ap.add_argument("--w-lib", type=float, default=12.0)
     ap.add_argument("--topk", type=int, default=64)
+    ap.add_argument("--ppm", type=float, default=lists.WINDOW_PPM)
     ap.add_argument("--use-shards", action="store_true")
     a = ap.parse_args()
 
@@ -241,7 +242,7 @@ def main() -> None:
     t1 = time.time()
     engine = ServeEngine(model, mols, spectra, dev)
     r_rows, r_s1, r_x, r_pr = score_queries(
-        engine, cat, scans, mass, ppm=lists.WINDOW_PPM, prior_model=prior_model, alpha_prior=a.alpha_prior,
+        engine, cat, scans, mass, ppm=a.ppm, prior_model=prior_model, alpha_prior=a.alpha_prior,
         both_top=True, topk=a.topk,
     )
     print(f"Scored {N} bags on GPU in {time.time() - t1:.1f}s", flush=True)

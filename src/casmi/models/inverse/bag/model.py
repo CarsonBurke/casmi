@@ -18,6 +18,7 @@ import torch.nn.functional as F
 from torch import nn
 from torch.nn.attention.flex_attention import create_block_mask
 
+from casmi.core import device as casmi_device
 from casmi.models.inverse.annotate import A_MATCHED
 from casmi.models.inverse.model import CrossHead, Fourier, GraphTower, InverseConfig, fragment_atoms
 from casmi.nn.transformer import TransformerBlock
@@ -90,6 +91,7 @@ class BagConfig:
     graph_attn_dropout: float | None = None
     fragment_cuts: int = 2
     cross_physics: bool = False
+    cross_attn_gate: bool = False
     graph_fp_dropout: float = 0.0
     n_pool_queries: int = 0
     bit_mlp_hidden: int = 0
@@ -103,6 +105,8 @@ class BagConfig:
     attn_gate: bool = False
     v0_res: bool = False
     raw_iso: bool = False
+    raw_iso_m2: bool = False
+    peak_iso: bool = False
     formula_all_elements: bool = False
     rich_bonds: bool = False
     bits: bool = True
@@ -114,6 +118,7 @@ class BagConfig:
         assert self.multi or not (self.n_pool_queries or self.bit_bank_gate or self.bit_joint_d)
         assert not self.bit_bank_weights or (self.bits and self.bit_bank_norm and not self.bit_bank_gate)
         assert not self.count_bits or (self.bits and not self.bit_bank_gate)
+        assert not (self.pretrain and self.peak_iso)
 
     def inverse(self) -> InverseConfig:
         return InverseConfig(d_model=self.d_model, n_layers=self.n_layers, n_heads=self.n_heads, ffn_mult=self.ffn_mult,
@@ -124,6 +129,7 @@ class BagConfig:
                              cross_layers=self.cross_layers, cross_peaks=self.cross_peaks, cross_heads=self.cross_heads,
                              fragment_cuts=self.fragment_cuts if self.cross_layers else 0,
                              cross_physics=self.cross_physics if self.cross_layers else False,
+                             cross_attn_gate=self.cross_attn_gate if self.cross_layers else False,
                              graph_fp_dropout=self.graph_fp_dropout,
                              rich_bonds=self.rich_bonds)
 
@@ -138,6 +144,10 @@ class BagEncoder(nn.Module):
         self.multi = cfg.multi
         self.fourier = Fourier(nf)
         self.peak_in = nn.Sequential(nn.Linear(4 * nf + 2, d), nn.GELU(), nn.Linear(d, d))
+        self.peak_iso = nn.Linear(3, d) if cfg.peak_iso else None
+        if self.peak_iso is not None:
+            nn.init.zeros_(self.peak_iso.weight)
+            nn.init.zeros_(self.peak_iso.bias)
         self.scan_in = nn.Sequential(nn.Linear(2 * nf + 4 + N_ISO + 1, d), nn.GELU(), nn.Linear(d, d))
         self.bag_in = nn.Sequential(nn.Linear(2 * nf + 1, d), nn.GELU(), nn.Linear(d, d))
         self.adduct = nn.Embedding(cfg.n_adducts + 1, d)
@@ -175,6 +185,8 @@ class BagEncoder(nn.Module):
         context = self.scan_index(v["sc_index"].long()) + self.scan_ce(ce) + self.adduct(adduct)
         peak = self.peak_in(torch.cat([self.fourier(mz), self.fourier(prec[own] - mz), inten[:, None],
                                        torch.log(inten.clamp(min=1e-4))[:, None] / 10], -1))
+        if self.peak_iso is not None and "tok_iso" in v:
+            peak = peak + self.peak_iso(v["tok_iso"].to(peak.dtype))
         cond = self.scan_in(torch.cat([self.fourier(prec), ce, v["sc_iso"], (prec / 1000)[:, None]], -1))
         unit = v["tok_unit"].long().clamp(max=v["u_mass"].shape[0] - 1)
         bag = self.bag_in(torch.cat([self.fourier(v["u_mass"]), (v["u_scans"] / MAX_SCANS)[:, None]], -1))
@@ -579,7 +591,12 @@ def unpack_bits(words: torch.Tensor, dtype: torch.dtype | None = None) -> torch.
     shift = torch.arange(64, device=words.device)
     bits = torch.bitwise_right_shift(words[..., None], shift) & 1
     if dtype is None:
-        dtype = torch.get_autocast_dtype(words.device.type) if torch.is_autocast_enabled(words.device.type) else torch.bfloat16
+        if torch.is_autocast_enabled(words.device.type):
+            dtype = torch.get_autocast_dtype(words.device.type)
+        elif words.device.type == "cuda":
+            dtype = casmi_device.amp_dtype(words.device)
+        else:
+            dtype = torch.float32
     return bits.flatten(-2).to(dtype)
 
 

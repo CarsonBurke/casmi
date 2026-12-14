@@ -23,6 +23,7 @@ from casmi.core.chem import (
     PROTON,
     parse_adduct,
 )
+from casmi.core.isotopes import DEFAULT_TOL_DA, _extract_scan
 from casmi.core.molgraph import encode as encode_graph
 from casmi.core.runtime import deadline_exceeded, shard_workers
 from casmi.core.spectra import AdductVocab
@@ -68,6 +69,7 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
     positive = np.ones(n, np.bool_)
     ce = np.zeros((n, 3), np.float32)
     has_ce = np.zeros(n, np.bool_)
+    raw_iso_table = np.zeros((n, 6), np.float32)
 
     parsed_vocab = [parse_adduct(a) for a in adduct_names]
     pos_vocab = np.array([p.charge > 0 for p in parsed_vocab], np.bool_)
@@ -81,8 +83,8 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
     mids = df["molecule_id"].to_list()
 
     for i in range(n):
-        m_arr = np.asarray(mzs_col[i] or [], dtype=np.float32)
-        it_arr = np.asarray(its_col[i] or [], dtype=np.float32)
+        m_arr64 = np.asarray(mzs_col[i] or [], dtype=np.float64)
+        it_arr64 = np.asarray(its_col[i] or [], dtype=np.float64)
         pmz_raw = pmz_col[i]
         pmz = float("nan")
         z_scan = 1
@@ -100,16 +102,30 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
             adduct[i] = aid
             positive[i] = bool(pos_vocab[aid])
             neutral[i] = pa.neutral_mass(pmz) if pa is not None else pmz
-        k = min(len(m_arr), len(it_arr))
+        k = min(len(m_arr64), len(it_arr64))
         if k > 0:
-            m_arr, it_arr = m_arr[:k], it_arr[:k]
-            valid_p = np.isfinite(m_arr) & (m_arr > 0) & np.isfinite(it_arr) & (it_arr > 0)
-            m_arr, it_arr = m_arr[valid_p], it_arr[valid_p]
-            if len(m_arr) > 0 and np.isfinite(pmz):
-                below = m_arr <= pmz + 2.0
+            m_arr64, it_arr64 = m_arr64[:k], it_arr64[:k]
+            valid_p = np.isfinite(m_arr64) & (m_arr64 > 0) & np.isfinite(it_arr64) & (it_arr64 > 0)
+            m_arr64, it_arr64 = m_arr64[valid_p], it_arr64[valid_p]
+            if len(m_arr64) > 0 and np.isfinite(pmz):
+                r0, r1, r2h, r2c, r3, rh = _extract_scan(
+                    pmz, m_arr64, it_arr64, 0, len(m_arr64), DEFAULT_TOL_DA, z_scan
+                )
+                raw_iso_table[i, 0] = r0
+                raw_iso_table[i, 1] = r1
+                raw_iso_table[i, 2] = r2h
+                raw_iso_table[i, 3] = r2c
+                raw_iso_table[i, 4] = r3
+                raw_iso_table[i, 5] = rh
+                below = m_arr64 <= pmz + 2.0
                 if below.any():
-                    m_arr, it_arr = m_arr[below], it_arr[below]
+                    m_arr64, it_arr64 = m_arr64[below], it_arr64[below]
+            m_arr = m_arr64.astype(np.float32)
+            it_arr = it_arr64.astype(np.float32)
             if len(m_arr) > 0:
+                if len(m_arr) > 1 and not np.all(m_arr[:-1] <= m_arr[1:]):
+                    ord_mz = np.argsort(m_arr, kind="mergesort")
+                    m_arr, it_arr = m_arr[ord_mz], it_arr[ord_mz]
                 if len(m_arr) > pack.PEAKS:
                     top_idx = np.argsort(-it_arr)[: pack.PEAKS]
                     if np.isfinite(pmz):
@@ -139,6 +155,7 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
     spectra = SimpleNamespace(
         mz=mz, inten=inten, count=count, precursor=precursor, neutral=neutral,
         adduct=adduct, positive=positive, ce=ce, has_ce=has_ce, names=adduct_names, deltas=deltas, charge=charge,
+        raw_iso_table=raw_iso_table,
     )
     by_mol: dict[str, list[int]] = {}
     for idx, mid in enumerate(mids):
@@ -408,6 +425,7 @@ class ServeEngine:
         self.total = total_peaks
         self.cuts = model.cfg.fragment_cuts if cuts is None else cuts
         self.raw_iso = bool(getattr(model.cfg, "raw_iso", False))
+        self.raw_iso_m2 = bool(getattr(model.cfg, "raw_iso_m2", False))
         self.count_bits = bool(getattr(model.cfg, "count_bits", False))
         self.cross_peaks = int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS))
         self.words = WORDS_COUNT if self.count_bits else WORDS
@@ -493,7 +511,7 @@ class ServeEngine:
             buf = self.unit_shape.empty()
             v = self.unit_shape.views(buf)
             info = units(self.spectra, self.unit_shape.units, v, scans[take], mass[take], self.multi, self.total,
-                         raw_iso=self.raw_iso)
+                         raw_iso=self.raw_iso, raw_iso_m2=self.raw_iso_m2)
             ok = info["fit"]
             assert ok.any()
             d = _device(buf, self.unit_shape, self.dev)
@@ -514,7 +532,8 @@ class ServeEngine:
             return None
         buf = sh.empty()
         v = sh.views(buf)
-        info = units(self.spectra, sh.units, v, scans, mass, self.multi, self.total, raw_iso=self.raw_iso)
+        info = units(self.spectra, sh.units, v, scans, mass, self.multi, self.total,
+                     raw_iso=self.raw_iso, raw_iso_m2=self.raw_iso_m2)
         if not info["fit"].all():
             return None
         ids = np.concatenate(cand)

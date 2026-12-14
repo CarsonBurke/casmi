@@ -76,6 +76,7 @@ class TrainConfig:
     def __post_init__(self):
         self.save_epochs = tuple(int(e) for e in self.save_epochs)
         assert not hasattr(self.model, "raw_iso") or self.model.raw_iso == self.recipe.raw_iso
+        assert not hasattr(self.model, "raw_iso_m2") or self.model.raw_iso_m2 == self.recipe.raw_iso_m2
         assert not hasattr(self.model, "count_bits") or self.model.count_bits == self.recipe.count_bits
 
     @property
@@ -222,6 +223,28 @@ def arm_config(arm: str, held: int) -> TrainConfig:
                        inbatch_weight=0.15, swapguard_weight=0.0, cross_only_weight=0.20,
                        detach_s1_in_joint=True, muon_parity_opt=True, adam_io=True, head_lr_mult=1.0,
                        save_epochs=(6, 8, 10))
+    if arm == "v7":
+        return replace(base,
+                       model=replace(base.model, n_layers=10, cross_layers=4, cross_tokens=129, cross_peaks=96,
+                                     cross_buckets=((1728, 36), (416, 64), (160, 129)), cross_attn_gate=True,
+                                     fragment_cuts=3, use_ret=False, formula_laplace=True, formula_all_elements=True,
+                                     bit_scale_max=75.0, bit_dropout=0.28, attn_dropout=0.0, graph_attn_dropout=0.0,
+                                     cross_physics=True, graph_fp_dropout=0.25, rich_bonds=True,
+                                     n_pool_queries=6, bit_mlp_hidden=1024, bit_joint_d=0,
+                                     bit_bank_gate=False, bit_bank_norm=True, bit_bank_weights=False,
+                                     count_bits=True, mass_student_t=True, mz_rope=True, attn_gate=True,
+                                     v0_res=True, raw_iso=True, raw_iso_m2=True, peak_iso=True),
+                       recipe=replace(base.recipe, hard=10, same=8, other=5, cuts=3, cross_cands=9,
+                                      p_ce_drop=0.35, p_single_scan=0.25, p_single_adduct=0.25,
+                                      p_peak_drop=0.05, inten_jitter=0.12, raw_iso=True, raw_iso_m2=True,
+                                      p_iso_drop=0.20, ppm_jitter_heavy=0.12, count_bits=True,
+                                      clean_scan_ppm=15.0, sort_by_glen=True),
+                       balance="np1_75",
+                       units=256, rows=44, entries=700_000, graph_rows=576,
+                       lr=6e-4, muon_lr=6e-3, epochs=9.0,
+                       inbatch_weight=0.15, swapguard_weight=0.0, cross_only_weight=0.20,
+                       detach_s1_in_joint=True, muon_parity_opt=True, adam_io=True, head_lr_mult=1.0,
+                       save_epochs=(6, 7, 8))
     if arm == "pretrain_v5":
         return replace(base,
                        model=replace(base.model, n_layers=10, pretrain=True, attn_dropout=0.0,
@@ -481,6 +504,20 @@ def _epoch_indices(fit: Fit, balance: str, epoch_idx: int, rng: np.random.Genera
         part = p[k * q : (k + 1) * q] if k < 3 else p[3 * q :]
         pool = np.concatenate([nat, nat, nat, mid, part])
         return pool[rng.permutation(len(pool))]
+    if balance == "np1_75":
+        nat = np.flatnonzero(fit.natural)
+        mid = np.flatnonzero(~fit.natural & ~fit.synth & ~fit.timstof)
+        half = np.flatnonzero(~fit.natural & (fit.timstof | fit.synth))
+        if epoch_idx % 4 == 0 or not half_perm:
+            half_perm[:] = [rng.permutation(half)]
+        p = half_perm[0]
+        q = len(p) // 4
+        k = epoch_idx % 4
+        skip_a = k * q
+        skip_b = (k + 1) * q if k < 3 else len(p)
+        part = np.concatenate([p[:skip_a], p[skip_b:]])
+        pool = np.concatenate([nat, mid, part])
+        return pool[rng.permutation(len(pool))]
     raise ValueError(balance)
 
 
@@ -497,6 +534,11 @@ def _steps_per_epoch(fit: Fit, balance: str, units: int) -> int:
         n_mid = int((~fit.natural & ~fit.synth & ~fit.timstof).sum())
         n_half = int((~fit.natural & (fit.timstof | fit.synth)).sum())
         return (3 * n_nat + n_mid + n_half // 4) // units
+    if balance == "np1_75":
+        n_nat = int(fit.natural.sum())
+        n_mid = int((~fit.natural & ~fit.synth & ~fit.timstof).sum())
+        n_half = int((~fit.natural & (fit.timstof | fit.synth)).sum())
+        return (n_nat + n_mid + n_half - n_half // 4) // units
     raise ValueError(balance)
 
 
@@ -506,6 +548,8 @@ def _bag_hidden_matrices(model: BagModel, adam_io: bool) -> list[torch.nn.Parame
         return hidden
     exclude: set[int] = set()
     exclude.update(id(m[0].weight) for m in (model.spec.peak_in, model.spec.scan_in, model.spec.bag_in))
+    if getattr(model.spec, "peak_iso", None) is not None:
+        exclude.add(id(model.spec.peak_iso.weight))
     if model.cross is not None:
         exclude.add(id(model.cross.ann_in.weight))
     if hasattr(model, "bit_head"):
@@ -522,6 +566,12 @@ def _bag_hidden_matrices(model: BagModel, adam_io: bool) -> list[torch.nn.Parame
     for layer in model.spec.layers:
         if getattr(layer, "attn_gate", None) is not None:
             exclude.add(id(layer.attn_gate.weight))
+    if model.cross is not None:
+        for layer in model.cross.blocks:
+            if getattr(layer, "attn_gate", None) is not None:
+                exclude.add(id(layer.attn_gate.weight))
+    if getattr(model, "peak_head", None) is not None:
+        exclude.add(id(model.peak_head[-1].weight))
     if model.out is not None:
         exclude.add(id(model.out.weight))
     if isinstance(model.mol.out, torch.nn.Linear):
@@ -544,7 +594,7 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
     steps_per_epoch = _steps_per_epoch(fit, cfg.balance, cfg.units)
     total = int(cfg.epochs * steps_per_epoch) if not cfg.max_steps else cfg.max_steps
     rng = np.random.default_rng(cfg.seed)
-    plan = []
+    plan: list[np.ndarray] = []
     half_perm: list[np.ndarray] = []
     ep = 0
     while len(plan) < total:
@@ -731,8 +781,8 @@ def main() -> None:
     init = None
     if a.init_pretrain:
         init = load_pretrain_init(a.init_pretrain, a.held)
-    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6"):
-        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6") else "pretrain", a.held)
+    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7"):
+        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7") else "pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
         print(json.dumps(pinfo), flush=True)

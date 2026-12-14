@@ -883,3 +883,164 @@ def test_v5_architecture_pretrain_nonleak_and_rich_bonds():
     assert abs(bv["sc_iso"][0, 0] - 0.30) < 1e-4
     assert abs(bv["sc_iso"][0, 1] - 0.08) < 1e-4
     assert abs(bv["sc_iso"][0, 2] - 0.02) < 1e-4
+
+
+def test_raw_iso_m2_serve_and_units_parity():
+    import polars as pl
+
+    from casmi.models.inverse.bag.serve import _pack_test_spectra
+
+    pmz = 300.1234
+    mzs = [100.0, pmz, pmz + sp.C13, pmz + 1.9970, pmz + 2.0067, pmz + 3.005]
+    ints = [0.5, 1.0, 0.25, 0.32, 0.06, 0.04]
+    df = pl.DataFrame({
+        "molecule_id": ["m0"],
+        "precursor_mz": [pmz],
+        "adduct": ["[M+H]+"],
+        "ionization_mode": ["positive"],
+        "collision_energy_ev": [20.0],
+        "ms2_mzs": [mzs],
+        "ms2_normalized_intensities": [ints],
+    })
+    spectra, neutral, _, _ = _pack_test_spectra(df, ["[M+H]+", "[M-H]-"])
+    assert (spectra.mz[0, : spectra.count[0]] <= pmz + 2.0).all()
+    assert spectra.raw_iso_table.shape == (1, 6)
+    us = sp.UnitShape(1, 1, 128)
+    v = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    sc = np.full((1, sp.MAX_SCANS), -1, np.int32)
+    sc[0, 0] = 0
+    sp.units(spectra, us, v, sc, neutral, True, 128, raw_iso=True, raw_iso_m2=True)
+    assert abs(v["sc_iso"][0, 0] - 0.25) < 1e-3
+    assert abs(v["sc_iso"][0, 1] - 0.06) < 1e-3
+    assert abs(v["sc_iso"][0, 2] - 0.32) < 1e-3
+    assert v["sc_iso"][0, 3] == 1.0
+    assert v["sc_iso"][0, 4] == 1.0
+
+    v_drop = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    sp.units(spectra, us, v_drop, sc, neutral, True, 128, rng=np.random.default_rng(0),
+             raw_iso=True, raw_iso_m2=True, p_iso_drop=1.0)
+    assert (v_drop["sc_iso"][0, :5] == 0.0).all()
+    assert v_drop["sc_iso"][0, 5] > 0.0
+    mzs_frag = [pmz, 150.0 + sp.C13_2, 150.0, 150.0 + sp.CL37_S34, 150.0 + sp.C13, 100.0]
+    ints_frag = [0.8, 0.20, 1.0, 0.33, 0.12, 0.4]
+    df_f = pl.DataFrame({
+        "molecule_id": ["m1"],
+        "precursor_mz": [pmz],
+        "adduct": ["[M+H]+"],
+        "ionization_mode": ["positive"],
+        "collision_energy_ev": [20.0],
+        "ms2_mzs": [mzs_frag],
+        "ms2_normalized_intensities": [ints_frag],
+    })
+    sp_f, neu_f, _, _ = _pack_test_spectra(df_f, ["[M+H]+", "[M-H]-"])
+    vf = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    sp.units(sp_f, us, vf, sc, neu_f, True, 128, raw_iso=True, raw_iso_m2=True)
+    pk_idx = np.flatnonzero(vf["tok_kind"] == sp.KIND_PEAK)
+    p150 = pk_idx[np.argmin(np.abs(vf["tok_mz"][pk_idx] - 150.0))]
+    assert abs(float(vf["tok_iso"][p150, 0]) - 0.12) < 1e-2
+    assert abs(float(vf["tok_iso"][p150, 1]) - 0.33) < 1e-2
+    assert float(vf["tok_iso"][p150, 2]) == 1.0
+    mzs_c2 = [150.0, 150.0 + sp.C13_2, pmz]
+    ints_c2 = [1.0, 0.25, 0.8]
+    df_c2 = pl.DataFrame({
+        "molecule_id": ["m2"],
+        "precursor_mz": [pmz],
+        "adduct": ["[M+H]+"],
+        "ionization_mode": ["positive"],
+        "collision_energy_ev": [20.0],
+        "ms2_mzs": [mzs_c2],
+        "ms2_normalized_intensities": [ints_c2],
+    })
+    sp_c2, neu_c2, _, _ = _pack_test_spectra(df_c2, ["[M+H]+", "[M-H]-"])
+    vc2 = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    sp.units(sp_c2, us, vc2, sc, neu_c2, True, 128, raw_iso=True, raw_iso_m2=True)
+    pk_c2 = np.flatnonzero(vc2["tok_kind"] == sp.KIND_PEAK)
+    p150_c2 = pk_c2[np.argmin(np.abs(vc2["tok_mz"][pk_c2] - 150.0))]
+    assert float(vc2["tok_iso"][p150_c2, 1]) == 0.0
+
+
+def test_v7_config_and_np1_75_balance():
+    from dataclasses import replace
+
+    import torch
+
+    from casmi.models.inverse.bag.batch import Shape
+    from casmi.models.inverse.bag.model import BagModel
+    from casmi.models.inverse.bag.molecules import WORDS_COUNT
+    from casmi.models.inverse.bag.train import (
+        _bag_hidden_matrices,
+        _epoch_indices,
+        _steps_per_epoch,
+        arm_config,
+        objective,
+    )
+
+    fit = SimpleNamespace(
+        bag=np.arange(100),
+        natural=np.r_[np.ones(20, bool), np.zeros(80, bool)],
+        synth=np.r_[np.zeros(90, bool), np.ones(10, bool)],
+        timstof=np.r_[np.zeros(40, bool), np.ones(50, bool), np.zeros(10, bool)],
+    )
+    rng = np.random.default_rng(5)
+    hp: list[np.ndarray] = []
+    counts = np.zeros(100, np.int64)
+    for ep in range(4):
+        idx = _epoch_indices(fit, "np1_75", ep, rng, hp)
+        assert len(idx) == 20 + 20 + 45
+        for x in idx:
+            counts[x] += 1
+    assert (counts[:20] == 4).all()
+    assert (counts[20:40] == 4).all()
+    assert (counts[40:] == 3).all()
+    assert _steps_per_epoch(fit, "np1_75", 10) == 8
+
+    base_v7 = arm_config("v7", 0)
+    assert base_v7.model.raw_iso_m2 and base_v7.model.cross_attn_gate and base_v7.model.count_bits
+    assert sum(b[0] for b in base_v7.model.cross_buckets) == base_v7.units * base_v7.recipe.cross_cands
+    mcfg = replace(base_v7.model, d_model=32, n_layers=2, n_heads=4, graph_d=32, graph_layers=1, graph_heads=4,
+                   cross_layers=2, cross_heads=4, cross_peaks=8, cross_buckets=((12, 8), (6, 12)),
+                   bit_mlp_hidden=64, n_pool_queries=2, mol_hidden=64)
+    rcfg = replace(base_v7.recipe, hard=2, same=3, other=2, cross_cands=6)
+    tcfg = replace(base_v7, model=mcfg, recipe=rcfg, units=3, rows=3, row_len=32, entries=64, graph_rows=4)
+    model = BagModel(mcfg)
+    hidden_ids = {id(p) for p in _bag_hidden_matrices(model, True)}
+    for blk in model.cross.blocks:
+        assert blk.attn_gate is not None
+        assert id(blk.attn_gate.weight) not in hidden_ids
+    sh = Shape(sp.UnitShape(3, 3, 32, cross_peaks=8), 19, 64, 4, 18, 8, True, False,
+               word_cands=24, cross_cands=6, words=WORDS_COUNT, cross_peaks=8)
+    v = sh.views(sh.empty())
+    for u in range(3):
+        t0 = u * 32
+        v["u_tok"][u] = t0
+        v["u_valid"][u] = True
+        v["u_mass"][u] = 300.0
+        v["u_scans"][u] = 1.0
+        v["tok_kind"][t0] = sp.KIND_BAG
+        v["tok_unit"][t0:t0 + 6] = u
+        v["tok_kind"][t0 + 1] = sp.KIND_SCAN
+        v["tok_kind"][t0 + 2:t0 + 6] = sp.KIND_PEAK
+        v["tok_mz"][t0 + 2:t0 + 6] = [100.0, 150.0, 200.0, 250.0]
+        v["tok_int"][t0 + 2:t0 + 6] = [1.0, 0.5, 0.3, 0.1]
+        g = u * sp.MAX_SCANS
+        v["sc_tok"][g] = t0 + 1
+        v["sc_valid"][g] = True
+        v["sc_prec"][g] = 301.0
+        v["tok_scan"][t0 + 1:t0 + 6] = g
+        v["x_len"][u] = 4
+        v["x_tok"][u, :4] = [t0, t0 + 2, t0 + 3, t0 + 4]
+    v["cand_valid"][:3, :] = True
+    v["cand_formula"][:, :, 0] = 10
+    v["words"][:24, 0] = np.arange(1, 25, dtype=np.int64)
+    v["words"][:24, 140] = np.arange(1, 25, dtype=np.int64)
+    v["pair_unit"][:18] = np.repeat(np.arange(3), 6)
+    v["pair_mol"][:18] = np.arange(18)
+    v["g_len"][:18] = 5
+    v["g_kind"][:90] = 2
+    v["g_kind"][0:90:5] = 1
+    tv = {k: torch.from_numpy(a) for k, a in v.items()}
+    loss, _ = objective(model, tcfg, tv)
+    assert torch.isfinite(loss)
+    loss.backward()
+    missing = [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None]
+    assert missing == [], f"unused params: {missing}"

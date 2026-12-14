@@ -19,6 +19,7 @@ import numpy as np
 from numba import njit
 
 from casmi.core.chem import ELECTRON, PROTON, parse_adduct
+from casmi.core.isotopes import DEFAULT_TOL_DA, M2_HEAVY_LO, M2_SPLIT, SIDECAR_PATH, _extract_scan
 from casmi.core.spectra import AdductVocab
 from casmi.pipeline.crossfit import pack
 
@@ -32,6 +33,7 @@ POOL_ABS = 0.002
 C13 = 1.0033548378
 C13_2 = 2.006709670
 CL37_S34 = 1.99704991
+ISO_SIDECAR_PATH = SIDECAR_PATH
 KIND_PAD, KIND_BAG, KIND_SCAN, KIND_PEAK = 0, 1, 2, 3
 
 
@@ -58,7 +60,19 @@ class Spectra:
         self.deltas = np.stack([np.array([c * PROTON, m - c * ELECTRON if np.isfinite(m) else np.nan])
                                 for c, m in zip(vocab.charge.tolist(), vocab.carrier_mass.tolist(), strict=True)])
         self.charge = np.maximum(np.abs(vocab.charge), 1).astype(np.int64)
+        self._row_of = np.asarray(p["row_of"])
+        self.raw_iso_table: np.ndarray | None = None
         assert all(parse_adduct(n) is not None for n in self.names)
+
+    def ensure_iso_sidecar(self) -> np.ndarray:
+        if self.raw_iso_table is None:
+            side = np.load(ISO_SIDECAR_PATH, mmap_mode="r")
+            assert len(side) == len(self._row_of), f"sidecar len {len(side)} != row_of {len(self._row_of)}"
+            table = np.zeros((len(self.count), 6), np.float32)
+            ok = self._row_of >= 0
+            table[self._row_of[ok]] = side[ok].astype(np.float32)
+            self.raw_iso_table = table
+        return self.raw_iso_table
 
 
 def _float32(inten: np.ndarray) -> np.ndarray:
@@ -95,6 +109,7 @@ class UnitShape:
             "rows": (np.uint8, (self.rows,)),
             "tok_mz": (np.float32, (T,)),
             "tok_int": (np.float32, (T,)),
+            "tok_iso": (np.float32, (T, 3)),
             "tok_kind": (np.uint8, (T,)),
             "tok_unit": (np.int32, (T,)),
             "tok_scan": (np.int32, (T,)),
@@ -202,6 +217,25 @@ def _iso_raw(mz, w, n, n_kept, pmz, z, out):
 
 
 @njit(cache=True, nogil=True)
+def _iso_from_table(iso_row, n_kept, pmz, out):
+    out[:] = 0.0
+    out[5] = min(max(pmz / 1000.0, 0.0), 5.0)
+    out[7] = math.log1p(n_kept) / 5.0
+    if pmz <= 10.0:
+        return
+    i_m0 = float(iso_row[0])
+    i_m1 = float(iso_row[1])
+    i_m2h = float(iso_row[2])
+    i_m2c = float(iso_row[3])
+    has_iso = float(iso_row[5])
+    out[0] = min(max(i_m1, 0.0), 2.0)
+    out[1] = min(max(i_m2c, 0.0), 2.0)
+    out[2] = min(max(i_m2h, 0.0), 2.0)
+    out[3] = 1.0 if i_m0 >= 0.01 else 0.0
+    out[4] = 1.0 if has_iso > 0.5 else 0.0
+
+
+@njit(cache=True, nogil=True)
 def _select(mz, inten, count, scans, caps, floors, keep, drop_mask):
     U = scans.shape[0]
     kept = np.zeros(scans.shape, np.int64)
@@ -226,8 +260,9 @@ def _select(mz, inten, count, scans, caps, floors, keep, drop_mask):
 
 @njit(cache=True, nogil=True)
 def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, multi, row, start, row_len,
-          tok_mz, tok_int, tok_kind, tok_unit, tok_scan, sc_prec, sc_adduct, sc_ce, sc_iso, sc_index, sc_tok, sc_valid,
-          u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_mz, x_delta, x_add, deltas, charge, raw_iso):
+          tok_mz, tok_int, tok_iso, tok_kind, tok_unit, tok_scan, sc_prec, sc_adduct, sc_ce, sc_iso, sc_index, sc_tok, sc_valid,
+          u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_mz, x_delta, x_add, deltas, charge, raw_iso,
+          raw_iso_m2, iso_table):
     U, S = scans.shape
     Q = x_tok.shape[1] - 1
     buf_mz = np.empty(PEAKS)
@@ -269,7 +304,9 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
             tok_scan[t] = g
             tok_mz[t] = prec[r]
             t += 1
-            for j in range(kept[u, s]):
+            nk = kept[u, s]
+            t_pk0 = t
+            for j in range(nk):
                 c = keep[u, s, j]
                 buf_mz[j] = mz[r, c]
                 buf_w[j] = inten[r, c]
@@ -284,7 +321,33 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
                 cand_s[nc] = s
                 nc += 1
                 t += 1
-            if raw_iso:
+            for j in range(nk):
+                mj = buf_mz[j]
+                wj = buf_w[j]
+                if wj <= 1e-6:
+                    continue
+                fm1 = 0.0
+                fm2h = 0.0
+                for k in range(j + 1, nk):
+                    dm = buf_mz[k] - mj
+                    if dm > 2.015:
+                        break
+                    if abs(dm - C13) <= 0.015:
+                        rat = buf_w[k] / wj
+                        if rat > fm1:
+                            fm1 = rat
+                    elif M2_HEAVY_LO <= dm < M2_SPLIT:
+                        rat = buf_w[k] / wj
+                        if rat > fm2h:
+                            fm2h = rat
+                if fm1 > 0.0 or fm2h > 0.0:
+                    tj = t_pk0 + j
+                    tok_iso[tj, 0] = min(fm1, 2.0)
+                    tok_iso[tj, 1] = min(fm2h, 2.0)
+                    tok_iso[tj, 2] = 1.0
+            if raw_iso_m2:
+                _iso_from_table(iso_table[r], kept[u, s], prec[r], sc_iso[g])
+            elif raw_iso:
                 a_r = adduct[r]
                 z_r = charge[a_r] if 0 <= a_r < len(charge) else 1
                 _iso_raw(mz[r], inten[r], count[r], kept[u, s], prec[r], z_r, sc_iso[g])
@@ -349,7 +412,8 @@ def augment(scans: np.ndarray, caps: np.ndarray, rng: np.random.Generator, p_top
 def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: np.ndarray, multi: bool, total: int,
           rng: np.random.Generator | None = None, p_top: float = 0.0, p_floor: float = 0.0,
           p_ce_drop: float = 0.0, ce_jitter: float = 0.0, p_peak_drop: float = 0.0,
-          inten_jitter: float = 0.0, raw_iso: bool = False) -> dict:
+          inten_jitter: float = 0.0, raw_iso: bool = False, raw_iso_m2: bool = False,
+          p_iso_drop: float = 0.0) -> dict:
     U = len(scans)
     assert shape.units >= U
     caps = caps_of(scans, total)
@@ -370,11 +434,44 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
     x_delta = np.full((shape.units, q1, 2), np.nan)
     x_add = np.full((shape.units, q1), -1, np.int16)
     charge = getattr(spectra, "charge", np.ones(len(spectra.deltas), np.int64))
+    if raw_iso_m2:
+        iso_table = spectra.ensure_iso_sidecar() if hasattr(spectra, "ensure_iso_sidecar") else getattr(spectra, "raw_iso_table", None)
+        if iso_table is None:
+            n_sp = len(spectra.count)
+            iso_table = np.zeros((n_sp, 6), np.float32)
+            for idx_s in range(n_sp):
+                cnt_s = int(spectra.count[idx_s])
+                if cnt_s > 0:
+                    a_s = int(spectra.adduct[idx_s])
+                    z_s = int(charge[a_s]) if 0 <= a_s < len(charge) else 1
+                    r0, r1, r2h, r2c, r3, rh = _extract_scan(
+                        float(spectra.precursor[idx_s]),
+                        np.asarray(spectra.mz[idx_s, :cnt_s], np.float64),
+                        np.asarray(spectra.inten[idx_s, :cnt_s], np.float64),
+                        0, cnt_s, DEFAULT_TOL_DA, z_s,
+                    )
+                    iso_table[idx_s] = (r0, r1, r2h, r2c, r3, rh)
+            spectra.raw_iso_table = iso_table
+        elif iso_table.dtype != np.float32:
+            iso_table = np.asarray(iso_table, dtype=np.float32)
+    else:
+        iso_table = np.zeros((1, 6), np.float32)
     _fill(spectra.mz, spectra.inten, spectra.count, spectra.precursor, spectra.adduct, spectra.ce, spectra.has_ce,
           scans.astype(np.int64), keep, kept, np.asarray(mass, np.float64), multi, row, start, shape.row_len,
-          v["tok_mz"], v["tok_int"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"], v["sc_adduct"],
+          v["tok_mz"], v["tok_int"], v["tok_iso"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"], v["sc_adduct"],
           v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["u_mass"], v["u_scans"], v["u_tok"],
-          v["u_valid"], v["x_tok"], v["x_len"], x_mz, x_delta, x_add, spectra.deltas, charge, raw_iso)
+          v["u_valid"], v["x_tok"], v["x_len"], x_mz, x_delta, x_add, spectra.deltas, charge, raw_iso,
+          raw_iso_m2, iso_table)
+    if rng is not None and p_iso_drop > 0.0:
+        drop_iso = rng.random(U) < p_iso_drop
+        if drop_iso.any():
+            sc_iso_u = v["sc_iso"][: U * MAX_SCANS].reshape(U, MAX_SCANS, N_ISO)
+            sc_iso_u[drop_iso, :, :5] = 0.0
+            tu = v["tok_unit"]
+            in_u = (tu >= 0) & (tu < U)
+            drop_tok = np.zeros(len(tu), np.bool_)
+            drop_tok[in_u] = drop_iso[tu[in_u]]
+            v["tok_iso"][drop_tok] = 0.0
     if rng is not None and inten_jitter > 0.0:
         pk = v["tok_kind"] == KIND_PEAK
         n_pk = int(pk.sum())

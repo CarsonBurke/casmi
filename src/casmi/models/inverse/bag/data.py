@@ -372,6 +372,9 @@ class Recipe:
     cross: bool = True
     cross_cands: int = 0
     raw_iso: bool = False
+    raw_iso_m2: bool = False
+    p_iso_drop: float = 0.0
+    ppm_jitter_heavy: float = 0.0
     count_bits: bool = False
     clean_scan_ppm: float = 0.0
     sort_by_glen: bool = False
@@ -431,8 +434,11 @@ class Sampler:
     def __init__(self, fit: Fit, recipe: Recipe, shape: Shape, seed: int, frag_cache_cap: int = 32768):
         self.fit, self.recipe, self.shape = fit, recipe, shape
         self.spectra = Spectra()
+        if recipe.raw_iso_m2:
+            self.spectra.ensure_iso_sidecar()
         self.mols = Molecules()
         self.cat = self.mols.cat
+        self._ident = np.asarray(self.cat.ident)
         self.seed = seed
         self.hard_bank = hard.HardBank(fit.held, min_k=recipe.hard) if recipe.hard > 0 else None
         self.frag_cache = FragmentCache(frag_cache_cap) if (recipe.cross and recipe.cuts) else None
@@ -440,6 +446,7 @@ class Sampler:
         self.lib_ok = fit.lib_ok & self.mols.mol_formula[fit.lib_mol].any(axis=1)
         self._empty_h = np.zeros(0, np.int64)
         self._empty_xw = np.zeros(0, np.float32)
+        self._local_batches = 0
 
     def view(self, i: int, rng: np.random.Generator) -> tuple[np.ndarray, float]:
         f = self.fit
@@ -463,7 +470,11 @@ class Sampler:
         if f.timstof[i]:
             mass = float(np.median(self.spectra.neutral[rows]))
         else:
-            mass = float(f.true_mass[i] * (1 + f.ppm_pool[rng.integers(len(f.ppm_pool))] * 1e-6))
+            if self.recipe.ppm_jitter_heavy > 0.0 and rng.random() < self.recipe.ppm_jitter_heavy:
+                ppm_e = float(np.clip(rng.standard_t(3.0) * 3.0, -9.5, 9.5))
+            else:
+                ppm_e = float(f.ppm_pool[rng.integers(len(f.ppm_pool))])
+            mass = float(f.true_mass[i] * (1 + ppm_e * 1e-6))
         return out, mass
 
     def _draw_cands_into(self, i: int, mass: float, rng: np.random.Generator, K: int,
@@ -487,7 +498,7 @@ class Sampler:
             formula = c.ext_formula[id0 - c.n]
         else:
             formula = m.mol_formula[self.fit.mol_id[i]]
-        truth_ident = int(c.ident[truth]) if 0 <= truth < c.n else -1
+        truth_ident = int(self._ident[truth]) if 0 <= truth < c.n else -1
         h_rows = (
             self.hard_bank.get(truth)
             if (r.hard > 0 and self.hard_bank is not None and 0 <= truth < c.n and s_hi > s_lo)
@@ -498,7 +509,7 @@ class Sampler:
         sub_seed = np.uint64(rng.integers(1, (1 << 63) - 1, dtype=np.int64))
         _sample_window_cands(
             s_lo, s_hi, g_lo, g_hi, e_lo, e_hi, c.n, c.x, truth, truth_ident,
-            formula, c.group_off, c.group_formula, c.ident, c.ext_ok, c.ext_formula,
+            formula, c.group_off, c.group_formula, self._ident, c.ext_ok, c.ext_formula,
             h_rows, lib_lo, lib_hi, self.lib_ok, self.fit.lib_hide, self.fit.lib_mol,
             m.mol_formula, int(self.fit.fold[i]), r.hard, r.same, r.other, K, id0, sub_seed,
             ids_out, logw_out, xlogw_out,
@@ -551,7 +562,7 @@ class Sampler:
         else:
             cross = units(self.spectra, sh.units, v, scans, mass, r.multi, r.total_peaks, rng,
                           r.p_top, r.p_floor, r.p_ce_drop, r.ce_jitter, r.p_peak_drop, r.inten_jitter,
-                          raw_iso=r.raw_iso)
+                          raw_iso=r.raw_iso, raw_iso_m2=r.raw_iso_m2, p_iso_drop=r.p_iso_drop)
         present = ids >= 0
         present[~cross["fit"]] = False
         slot_u, slot_c = np.nonzero(present)
@@ -585,6 +596,9 @@ class Sampler:
                            mol_ids=x_flat, frag_cache=self.frag_cache, cache_mask=(xc <= 4),
                            sort_by_glen=r.sort_by_glen)
                 assert len(pick) <= sh.pairs
+            self._local_batches += 1
+            if (self._local_batches & 15) == 0:
+                self.mols.release_cache(evict=((step & 63) == 0 and step > 0))
             return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
         slots = slot_u * C + slot_c
         ok, graphs = fill_molecules(v, self.mols, flat, slots, count_bits=r.count_bits)
@@ -602,6 +616,9 @@ class Sampler:
             fill_pairs(v, self.mols, graphs, pick, slot_u[pick], slots[pick], formula[pick], cross, r.cuts,
                        sort_by_glen=r.sort_by_glen)
             assert len(pick) <= sh.pairs
+        self._local_batches += 1
+        if (self._local_batches & 15) == 0:
+            self.mols.release_cache(evict=((step & 63) == 0 and step > 0))
         return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
 
 

@@ -53,6 +53,7 @@ class Engine:
         self.total = cfg.recipe.total_peaks
         self.cuts = cfg.recipe.cuts
         self.raw_iso = bool(getattr(model.cfg, "raw_iso", False))
+        self.raw_iso_m2 = bool(getattr(model.cfg, "raw_iso_m2", False))
         self.count_bits = bool(getattr(model.cfg, "count_bits", False))
         self.cross_peaks = int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS))
         self.words = WORDS_COUNT if self.count_bits else WORDS
@@ -63,6 +64,8 @@ class Engine:
         if listpack.is_current(cfg.held):
             self.mols.use_pack(listpack.ListPack(cfg.held))
         self.spectra = Spectra()
+        if self.raw_iso_m2:
+            self.spectra.ensure_iso_sidecar()
         self.mol_shape = Shape(UnitShape(1, 1, 8, cross_peaks=self.cross_peaks), MOL_CHUNK + 1, MOL_CHUNK * 420,
                                0 if self.sparse else 1500, 0, 0, False, words=self.words, cross_peaks=self.cross_peaks)
         self.unit_shape = Shape(UnitShape(EVAL_UNITS, EVAL_ROWS, cfg.row_len, cross_peaks=self.cross_peaks), 2, 64,
@@ -172,7 +175,7 @@ class Engine:
                 info = sparse.fill(self.spectra, v, scans[take])
             else:
                 info = units(self.spectra, self.unit_shape.units, v, scans[take], mass[take], self.multi, self.total,
-                             raw_iso=self.raw_iso)
+                             raw_iso=self.raw_iso, raw_iso_m2=self.raw_iso_m2)
             ok = info["fit"]
             assert ok.any()
             d = _device(buf, self.unit_shape, self.dev)
@@ -246,7 +249,8 @@ class Engine:
             unit_scans, unit_mass, owner = np.stack(unit_scans), np.array(unit_mass), np.array(owner)
         else:
             unit_scans, unit_mass, owner = scans, mass, np.arange(len(scans))
-        info = units(self.spectra, sh.units, v, unit_scans, unit_mass, self.multi, self.total, raw_iso=self.raw_iso)
+        info = units(self.spectra, sh.units, v, unit_scans, unit_mass, self.multi, self.total,
+                     raw_iso=self.raw_iso, raw_iso_m2=self.raw_iso_m2)
         if not info["fit"].all():
             return None
         ids = np.concatenate(cand)
