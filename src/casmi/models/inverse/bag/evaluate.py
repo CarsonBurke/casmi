@@ -26,8 +26,8 @@ from casmi.pipeline.crossfit import folds, judge, lists, roster
 from . import listpack, sparse
 from .batch import FragmentCache, Shape, fill_molecules, fill_pairs
 from .model import BagModel
-from .molecules import WORDS, Molecules, bit_words
-from .spectra import MAX_SCANS, Spectra, UnitShape, units
+from .molecules import WORDS, WORDS_COUNT, Molecules, bit_words, bit_words_count
+from .spectra import CROSS_PEAKS, MAX_SCANS, Spectra, UnitShape, units
 
 TOPK = 64
 MOL_CHUNK = 4096
@@ -47,11 +47,15 @@ def _device(buf: np.ndarray, shape: Shape, dev) -> dict[str, torch.Tensor]:
 class Engine:
     def __init__(self, model: BagModel, cfg, dev: str = "cuda"):
         self.model, self.cfg, self.dev = model, cfg, torch.device(dev)
+        self.amp_dtype = device_amp_dtype(self.dev)
         self.single = cfg.recipe.single_scan
         self.multi = cfg.recipe.multi
         self.total = cfg.recipe.total_peaks
         self.cuts = cfg.recipe.cuts
         self.raw_iso = bool(getattr(model.cfg, "raw_iso", False))
+        self.count_bits = bool(getattr(model.cfg, "count_bits", False))
+        self.cross_peaks = int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS))
+        self.words = WORDS_COUNT if self.count_bits else WORDS
         self.cross = model.cross is not None
         self.sparse = cfg.structure
         self.frag_cache = FragmentCache(32768) if (self.cross and self.cuts) else None
@@ -59,14 +63,18 @@ class Engine:
         if listpack.is_current(cfg.held):
             self.mols.use_pack(listpack.ListPack(cfg.held))
         self.spectra = Spectra()
-        self.mol_shape = Shape(UnitShape(1, 1, 8), MOL_CHUNK + 1, MOL_CHUNK * 420, 0 if self.sparse else 1500, 0, 0, False)
-        self.unit_shape = Shape(UnitShape(EVAL_UNITS, EVAL_ROWS, cfg.row_len), 2, 64, 0 if self.sparse else 2, 0, 0, False,
-                                self.sparse)
+        self.mol_shape = Shape(UnitShape(1, 1, 8, cross_peaks=self.cross_peaks), MOL_CHUNK + 1, MOL_CHUNK * 420,
+                               0 if self.sparse else 1500, 0, 0, False, words=self.words, cross_peaks=self.cross_peaks)
+        self.unit_shape = Shape(UnitShape(EVAL_UNITS, EVAL_ROWS, cfg.row_len, cross_peaks=self.cross_peaks), 2, 64,
+                                0 if self.sparse else 2, 0, 0, False, self.sparse,
+                                words=self.words, cross_peaks=self.cross_peaks)
         cu = CROSS_UNITS * (MAX_SCANS if self.single else 1)
         self.cross_mols = CROSS_UNITS * (2 * TOPK + 1)
-        self.cross_shape = Shape(UnitShape(cu, cu if self.single else CROSS_UNITS * 400 // cfg.row_len + 8, cfg.row_len),
+        self.cross_shape = Shape(UnitShape(cu, cu if self.single else CROSS_UNITS * 400 // cfg.row_len + 8,
+                                           cfg.row_len, cross_peaks=self.cross_peaks),
                                  self.cross_mols + 1, (self.cross_mols + 1) * 420, CROSS_GRAPH_ROWS,
-                                 self.cross_mols * (MAX_SCANS if self.single else 1), 0, True)
+                                 self.cross_mols * (MAX_SCANS if self.single else 1), 0, True,
+                                 words=self.words, cross_peaks=self.cross_peaks)
         self._enc = torch.compile(self._encode_mols, dynamic=False)
         self._units = torch.compile(self._encode_units, dynamic=False)
         self._cross = torch.compile(self._cross_logits, dynamic=False)
@@ -94,17 +102,22 @@ class Engine:
             take = todo[:MOL_CHUNK]
             buf = self.mol_shape.empty()
             v = self.mol_shape.views(buf)
-            ok, _ = fill_molecules(v, self.mols, ids[take], np.arange(len(take)))
+            ok, _ = fill_molecules(v, self.mols, ids[take], np.arange(len(take)), count_bits=self.count_bits)
             assert ok.any()
             out.append((buf, take[ok], np.flatnonzero(ok)))
             todo = np.r_[take[~ok], todo[MOL_CHUNK:]]
         return out
 
     def _words_chunk(self, ids: np.ndarray) -> np.ndarray:
-        self.mols.prefetch(ids, False, want_val=False, threaded=False)
-        off, idx = self.mols.fingerprint_indices(ids)
-        words = np.zeros((len(ids), WORDS), np.uint64)
-        bit_words(self.mols.morgan(ids), off, idx, words)
+        self.mols.prefetch(ids, False, want_val=self.count_bits, threaded=False)
+        if self.count_bits:
+            off, idx, val = self.mols.fingerprints(ids)
+            words = np.zeros((len(ids), WORDS_COUNT), np.uint64)
+            bit_words_count(self.mols.morgan(ids), off, idx, val, words)
+        else:
+            off, idx = self.mols.fingerprint_indices(ids)
+            words = np.zeros((len(ids), WORDS), np.uint64)
+            bit_words(self.mols.morgan(ids), off, idx, words)
         return words.view(np.int64)
 
     @torch.no_grad()
@@ -118,16 +131,16 @@ class Engine:
                 w = f.result()
                 words[a:a + len(w)] = torch.from_numpy(w).to(self.dev)
             return None, words
-        emb = torch.zeros(n, self.cfg.model.d_embed, device=self.dev, dtype=torch.bfloat16)
+        emb = torch.zeros(n, self.cfg.model.d_embed, device=self.dev, dtype=self.amp_dtype)
         futures = [self.pool.submit(self.mol_buffers, ids[a:a + 8 * MOL_CHUNK]) for a in range(0, n, 8 * MOL_CHUNK)]
         for a, f in zip(range(0, n, 8 * MOL_CHUNK), futures, strict=True):
             for buf, at, slot in f.result():
                 v = _device(buf, self.mol_shape, self.dev)
-                with torch.autocast("cuda", dtype=torch.bfloat16):
+                with torch.autocast(self.dev.type, dtype=self.amp_dtype, enabled=self.dev.type == "cuda"):
                     e = self._enc(v)
                 pos = torch.from_numpy(a + at).to(self.dev)
                 slot = torch.from_numpy(slot).to(self.dev)
-                emb[pos] = e[slot].to(torch.bfloat16)
+                emb[pos] = e[slot].to(self.amp_dtype)
                 words[pos] = v["words"][slot]
         return emb, words
 
@@ -163,7 +176,7 @@ class Engine:
             ok = info["fit"]
             assert ok.any()
             d = _device(buf, self.unit_shape, self.dev)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast(self.dev.type, dtype=self.amp_dtype, enabled=self.dev.type == "cuda"):
                 u = self._units(d)
             for k, t in u.items():
                 outs.setdefault(k, []).append(t[: len(take)][torch.from_numpy(ok).to(self.dev)].float())
@@ -188,14 +201,27 @@ class Engine:
             g, f = todo.pop(0)
             got = f.result()
             if got is None:
-                assert len(g) > 1, "one bag's cross candidates overflow the cross batch"
-                h = len(g) // 2
-                todo = [(p, self.pool.submit(self._cross_buffer, scans[p], mass[p], [cand[i] for i in p]))
-                        for p in (g[:h], g[h:])] + todo
+                if len(g) > 1:
+                    h = len(g) // 2
+                    todo = [(p, self.pool.submit(self._cross_buffer, scans[p], mass[p], [cand[i] for i in p]))
+                            for p in (g[:h], g[h:])] + todo
+                    continue
+                idx0 = int(g[0])
+                c0 = cand[idx0]
+                if len(c0) <= 1:
+                    out[idx0] = np.zeros(len(c0), dtype=np.float64)
+                    continue
+                half = max(1, len(c0) // 2)
+                sub_parts = self.cross_scores(
+                    np.repeat(scans[idx0 : idx0 + 1], 2, axis=0),
+                    np.repeat(mass[idx0 : idx0 + 1], 2, axis=0),
+                    [c0[:half], c0[half:]],
+                )
+                out[idx0] = np.concatenate(sub_parts)
                 continue
             buf, per_bag, P = got
             v = _device(buf, self.cross_shape, self.dev)
-            with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.no_grad(), torch.autocast(self.dev.type, dtype=self.amp_dtype, enabled=self.dev.type == "cuda"):
                 logits = self._cross(v)[:P].float().cpu().numpy().astype(np.float64)
             for i, rows in zip(g.tolist(), per_bag, strict=True):
                 out[i] = logits[rows].mean(0)
@@ -511,10 +537,13 @@ def evaluate(model: BagModel, cfg, run_dir: Path, limit: int = 0) -> pl.DataFram
 
 def main() -> None:
     import argparse
+    from dataclasses import replace
 
     from casmi.nn.training import EMA
 
-    from .structure import StructureModel
+    from .data import Recipe
+    from .model import BagConfig
+    from .structure import StructureConfig, StructureModel
     from .train import RUNS, arm_config
 
     ap = argparse.ArgumentParser()
@@ -528,6 +557,14 @@ def main() -> None:
     assert gen is None or gen == folds.generation(), f"{a.run} generation {gen!r} != {folds.generation()!r}"
     rec = ckpt["config"]
     cfg = arm_config(rec["arm"], rec["held"])
+    m_cls = StructureConfig if cfg.structure else BagConfig
+    m_rec = rec.get("model", {})
+    r_rec = rec.get("recipe", {})
+    cfg = replace(
+        cfg,
+        model=m_cls(**{k: v for k, v in m_rec.items() if k in m_cls.__dataclass_fields__}),
+        recipe=Recipe(**{k: v for k, v in r_rec.items() if k in Recipe.__dataclass_fields__}),
+    )
     model = (StructureModel if cfg.structure else BagModel)(cfg.model).to("cuda")
     model.load_state_dict(ckpt["model"])
     ema = EMA([p for p in model.parameters() if p.requires_grad], 0.999)

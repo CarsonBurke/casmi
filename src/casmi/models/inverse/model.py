@@ -29,6 +29,7 @@ class InverseConfig:
     d_embed: int = 512
     mol_hidden: int = 2048
     dropout: float = 0.1
+    attn_dropout: float | None = None
     condition: str = "domain"
     lib_dropout: float = 0.1
     domain_dropout: float = 0.0
@@ -223,8 +224,9 @@ class GraphTower(nn.Module):
         self.fp = MoleculeEncoder(cfg, cfg.graph_d)
         self.fp.fp_bit_dropout = cfg.graph_fp_dropout
         self.graph = GraphEncoder(ForwardConfig(d_model=cfg.graph_d, n_layers=cfg.graph_layers, n_heads=cfg.graph_heads,
-                                                ffn_mult=cfg.ffn_mult, dropout=cfg.dropout, qk_norm=cfg.qk_norm,
-                                                zero_init=cfg.zero_init, relu2=cfg.relu2), global_input=True)
+                                                ffn_mult=cfg.ffn_mult, dropout=cfg.dropout, attn_dropout=cfg.attn_dropout,
+                                                qk_norm=cfg.qk_norm, zero_init=cfg.zero_init, relu2=cfg.relu2),
+                                  global_input=True)
         self.bond_extra = nn.Embedding(5, cfg.graph_heads, padding_idx=0) if cfg.rich_bonds else None
         if self.bond_extra is not None:
             nn.init.zeros_(self.bond_extra.weight)
@@ -324,7 +326,8 @@ class CrossHead(nn.Module):
         self.cross = nn.ModuleList(CrossAttention(d, cfg.cross_heads, cfg.qk_norm, cfg.zero_init)
                                    for _ in range(cfg.cross_layers))
         self.blocks = nn.ModuleList(TransformerBlock(d, cfg.cross_heads, cfg.ffn_mult, cfg.dropout, cfg.qk_norm,
-                                                     cfg.zero_init, cfg.relu2) for _ in range(cfg.cross_layers))
+                                                     cfg.zero_init, cfg.relu2, attn_dropout=cfg.attn_dropout)
+                                    for _ in range(cfg.cross_layers))
         self.ln = nn.LayerNorm(d)
         self.score = nn.Linear(d, 1)
 

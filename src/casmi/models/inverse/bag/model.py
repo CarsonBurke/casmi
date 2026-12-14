@@ -22,7 +22,7 @@ from casmi.models.inverse.annotate import A_MATCHED
 from casmi.models.inverse.model import CrossHead, Fourier, GraphTower, InverseConfig, fragment_atoms
 from casmi.nn.transformer import TransformerBlock
 
-from .molecules import BITS, WORDS
+from .molecules import BITS, BITS_COUNT, WORDS, WORDS_COUNT
 from .spectra import KIND_BAG, KIND_PEAK, KIND_SCAN, MAX_SCANS, N_ISO
 
 ELEMENTS11 = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
@@ -36,6 +36,8 @@ PEAK_OUT = NOMINAL + 2
 RDBE = torch.tensor([1.0, -0.5, 0.5, 0.0, 0.5, 0.0, -0.5, -0.5, -0.5, -0.5])
 RDBE16 = torch.tensor([1.0, -0.5, 0.5, 0.0, 0.5, 0.0, -0.5, -0.5, -0.5, -0.5, 1.0, 0.5, 0.0, -0.5, -0.5, 0.5])
 BANKS = ((0, 2048), (2048, 6144), (6144, 8192), (8192, 9216))
+BANKS7 = ((0, 2048), (2048, 6144), (6144, 8192), (8192, 9216), (9216, 13312), (13312, 15360), (15360, 16384))
+BANK7_WEIGHTS = (1.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5)
 NB_LOGIT_CLAMP = 9.21
 
 
@@ -83,6 +85,9 @@ class BagConfig:
     cross_layers: int = 2
     cross_heads: int = 8
     cross_tokens: int = 129
+    cross_peaks: int = 64
+    cross_buckets: tuple[tuple[int, int], ...] = ()
+    graph_attn_dropout: float | None = None
     fragment_cuts: int = 2
     cross_physics: bool = False
     graph_fp_dropout: float = 0.0
@@ -92,6 +97,7 @@ class BagConfig:
     bit_bank_gate: bool = False
     bit_bank_norm: bool = False
     bit_bank_weights: bool = False
+    count_bits: bool = False
     mass_student_t: bool = False
     mz_rope: bool = False
     attn_gate: bool = False
@@ -104,15 +110,18 @@ class BagConfig:
     pretrain: bool = False
 
     def __post_init__(self):
+        self.cross_buckets = tuple(tuple(int(x) for x in b) for b in self.cross_buckets)
         assert self.multi or not (self.n_pool_queries or self.bit_bank_gate or self.bit_joint_d)
         assert not self.bit_bank_weights or (self.bits and self.bit_bank_norm and not self.bit_bank_gate)
+        assert not self.count_bits or (self.bits and not self.bit_bank_gate)
 
     def inverse(self) -> InverseConfig:
         return InverseConfig(d_model=self.d_model, n_layers=self.n_layers, n_heads=self.n_heads, ffn_mult=self.ffn_mult,
-                             d_embed=self.d_embed, mol_hidden=self.mol_hidden, dropout=self.dropout, condition="physics",
+                             d_embed=self.d_embed, mol_hidden=self.mol_hidden, dropout=self.dropout,
+                             attn_dropout=self.graph_attn_dropout, condition="physics",
                              lib_dropout=0.0, n_adducts=self.n_adducts, n_fourier=self.n_fourier, mol_tower="graph",
                              graph_d=self.graph_d, graph_layers=self.graph_layers, graph_heads=self.graph_heads,
-                             cross_layers=self.cross_layers, cross_heads=self.cross_heads,
+                             cross_layers=self.cross_layers, cross_peaks=self.cross_peaks, cross_heads=self.cross_heads,
                              fragment_cuts=self.fragment_cuts if self.cross_layers else 0,
                              cross_physics=self.cross_physics if self.cross_layers else False,
                              graph_fp_dropout=self.graph_fp_dropout,
@@ -256,6 +265,13 @@ class BagModel(nn.Module):
         self.cross = CrossHead(icfg) if cfg.cross_layers else None
         self.log_scale = nn.Parameter(torch.tensor(math.log(20.0))) if cfg.use_ret else None
         rep_d = cfg.d_model * (1 + cfg.n_pool_queries)
+        self.n_bits = BITS_COUNT if cfg.count_bits else BITS
+        self.banks = BANKS7 if cfg.count_bits else BANKS
+        if cfg.count_bits:
+            w = torch.tensor(BANK7_WEIGHTS, dtype=torch.float32)
+            self.register_buffer("fixed_bank_w", w / w.mean(), persistent=False)
+        else:
+            self.fixed_bank_w = None
         if cfg.bits:
             if cfg.bit_mlp_hidden:
                 self.bit_head = nn.Sequential(
@@ -263,11 +279,11 @@ class BagModel(nn.Module):
                     nn.Linear(rep_d, cfg.bit_mlp_hidden),
                     nn.GELU(),
                     nn.Dropout(cfg.bit_dropout or cfg.dropout),
-                    nn.Linear(cfg.bit_mlp_hidden, BITS),
+                    nn.Linear(cfg.bit_mlp_hidden, self.n_bits),
                 )
             else:
-                self.bit_head = nn.Linear(rep_d, BITS)
-            self.bit_prior = nn.Parameter(torch.full((BITS,), -3.0))
+                self.bit_head = nn.Linear(rep_d, self.n_bits)
+            self.bit_prior = nn.Parameter(torch.full((self.n_bits,), -3.0))
             self.log_bit_scale = nn.Parameter(torch.tensor(math.log(40.0)))
         if cfg.formula:
             f_hidden = 512 if cfg.n_pool_queries else 0
@@ -282,11 +298,11 @@ class BagModel(nn.Module):
             self.pool_gate = nn.Linear(cfg.d_model, cfg.n_pool_queries)
             self.pool_proj = nn.Linear(cfg.d_model, cfg.d_model)
         if cfg.bit_bank_gate:
-            self.bank_gate = nn.Sequential(nn.LayerNorm(rep_d), nn.Linear(rep_d, len(BANKS)))
+            self.bank_gate = nn.Sequential(nn.LayerNorm(rep_d), nn.Linear(rep_d, len(self.banks)))
             nn.init.zeros_(self.bank_gate[-1].weight)
             nn.init.zeros_(self.bank_gate[-1].bias)
         if cfg.bit_bank_weights:
-            self.bank_logits = nn.Parameter(torch.zeros(len(BANKS)))
+            self.bank_logits = nn.Parameter(torch.zeros(len(self.banks)))
         if cfg.bit_joint_d:
             self.spec_joint = nn.Sequential(
                 nn.LayerNorm(rep_d),
@@ -295,7 +311,7 @@ class BagModel(nn.Module):
                 nn.Dropout(cfg.dropout),
                 nn.Linear(1024, cfg.bit_joint_d),
             )
-            self.mol_joint = BitResidualEncoder(BITS, cfg.bit_joint_d, cfg.dropout)
+            self.mol_joint = BitResidualEncoder(self.n_bits, cfg.bit_joint_d, cfg.dropout)
             self.log_jcov_scale = nn.Parameter(torch.tensor(math.log(20.0)))
         scalars = [*([] if self.log_scale is None else [self.log_scale]),
                    *((self.log_bit_scale,) if cfg.bits else ()),
@@ -337,7 +353,7 @@ class BagModel(nn.Module):
                 out["bit_query"] = evidence
                 out["bits"] = evidence + self.bit_prior
             if self.cfg.bit_bank_gate:
-                out["bank_w"] = F.softmax(self.bank_gate(rep.to(h.dtype)).float(), dim=-1) * len(BANKS)
+                out["bank_w"] = F.softmax(self.bank_gate(rep.to(h.dtype)).float(), dim=-1) * len(self.banks)
             if self.cfg.bit_joint_d:
                 out["jcov"] = F.normalize(self.spec_joint(rep.to(h.dtype)).float(), dim=-1)
             if self.cfg.formula:
@@ -416,9 +432,11 @@ class BagModel(nn.Module):
                 if use_bw:
                     raw_w = 0.5 + 1.5 * torch.sigmoid(self.bank_logits.float())
                     gw = raw_w / raw_w.mean()
+                elif self.fixed_bank_w is not None:
+                    gw = self.fixed_bank_w
                 acc = None
-                inv_nb = 1.0 / len(BANKS)
-                for b_idx, (a, e) in enumerate(BANKS):
+                inv_nb = 1.0 / len(self.banks)
+                for b_idx, (a, e) in enumerate(self.banks):
                     qb = F.normalize(ev_c[..., a:e], dim=-1)
                     bb = bits[..., a:e]
                     nb = bb.sum(-1, dtype=torch.float32).clamp(min=1).rsqrt()
@@ -501,14 +519,6 @@ class BagModel(nn.Module):
         core = fragment_atoms(v["x_fcore"]) if (self.cfg.fragment_cuts and self.cfg.cross_physics) else None
         st = states[pair_mol]
         va = valid[pair_mol]
-        kt = self.cfg.cross_tokens
-        if self.training and kt < st.shape[1]:
-            st = st[:, :kt]
-            va = va[:, :kt]
-            if atoms is not None:
-                atoms = atoms[:, :, : kt - 1]
-            if core is not None:
-                core = core[:, :, : kt - 1]
         physics = None
         if self.cfg.cross_physics:
             physics = {
@@ -518,6 +528,50 @@ class BagModel(nn.Module):
                 "ann_matched": v["x_ann"][..., A_MATCHED] > 0,
                 "inten": v["tok_int"][v["x_tok"].long()][pair_unit],
             }
+        buckets = getattr(self.cfg, "cross_buckets", ())
+        if self.training and buckets and sum(b[0] for b in buckets) == queries.shape[0]:
+            parts = []
+            off = 0
+            for count, kt_b in buckets:
+                end = off + count
+                sl = slice(off, end)
+                kt_c = min(kt_b, st.shape[1])
+                p_sub = None
+                if physics is not None:
+                    p_sub = {
+                        "core": None if physics["core"] is None else physics["core"][sl, :, : kt_c - 1],
+                        "frag": physics["frag"][sl],
+                        "fstat": physics["fstat"][sl],
+                        "ann_matched": physics["ann_matched"][sl],
+                        "inten": physics["inten"][sl],
+                    }
+                parts.append(
+                    self.cross(
+                        queries[sl], x_valid[sl], st[sl, :kt_c], va[sl, :kt_c],
+                        None if atoms is None else atoms[sl, :, : kt_c - 1],
+                        physics=p_sub,
+                    )
+                )
+                off = end
+            return torch.cat(parts, dim=0)
+        kt = self.cfg.cross_tokens
+        if self.training and kt < st.shape[1]:
+            st = st[:, :kt]
+            va = va[:, :kt]
+            if atoms is not None:
+                atoms = atoms[:, :, : kt - 1]
+            if physics is not None and physics["core"] is not None:
+                physics["core"] = physics["core"][:, :, : kt - 1]
+        elif not self.training and not torch.compiler.is_compiling() and va.numel() > 0:
+            max_k = int(va.sum(-1).max().item())
+            kt_d = min(st.shape[1], max(2, ((max_k + 7) // 8) * 8))
+            if kt_d < st.shape[1]:
+                st = st[:, :kt_d]
+                va = va[:, :kt_d]
+                if atoms is not None:
+                    atoms = atoms[:, :, : kt_d - 1]
+                if physics is not None and physics["core"] is not None:
+                    physics["core"] = physics["core"][:, :, : kt_d - 1]
         return self.cross(queries, x_valid, st, va, atoms, physics=physics)
 
 
@@ -530,3 +584,4 @@ def unpack_bits(words: torch.Tensor, dtype: torch.dtype | None = None) -> torch.
 
 
 assert WORDS * 64 == BITS
+assert WORDS_COUNT * 64 == BITS_COUNT

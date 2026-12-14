@@ -367,10 +367,14 @@ class Recipe:
     p_peak_drop: float = 0.0
     inten_jitter: float = 0.0
     p_single_scan: float = 0.25
+    p_single_adduct: float = 0.50
     cuts: int = 2
     cross: bool = True
     cross_cands: int = 0
     raw_iso: bool = False
+    count_bits: bool = False
+    clean_scan_ppm: float = 0.0
+    sort_by_glen: bool = False
 
     @property
     def cands(self) -> int:
@@ -378,9 +382,7 @@ class Recipe:
 
 
 class Fit:
-    """The fit bags of a held-out fold and their sampling."""
-
-    def __init__(self, held: int, table: pl.DataFrame | None = None):
+    def __init__(self, held: int, table: pl.DataFrame | None = None, clean_scan_ppm: float = 0.0):
         from casmi.pipeline.crossfit import pack
 
         t = roster.load() if table is None else table
@@ -393,6 +395,17 @@ class Fit:
         clean = ~np.asarray(p["shared"]) if "shared" in p else np.ones(len(p["count"]), bool)
         raw_scans = [row_of[np.asarray(s)] for s in t["all_scans"].to_list()]
         clean_rows = [r[clean[r]] for r in raw_scans]
+        if clean_scan_ppm > 0.0:
+            neutral_all = np.asarray(p["neutral"], np.float64)
+            tm_all = t["mass"].to_numpy()
+            filtered = []
+            for r, tm in zip(clean_rows, tm_all.tolist(), strict=True):
+                if len(r) > 1 and tm > 1.0:
+                    ok_ppm = np.abs(neutral_all[r] - tm) / tm * 1e6 <= clean_scan_ppm
+                    filtered.append(r[ok_ppm] if ok_ppm.any() else r)
+                else:
+                    filtered.append(r)
+            clean_rows = filtered
         keep = np.array([len(r) > 0 for r in clean_rows], bool)
         t = t.filter(pl.Series(keep))
         self.table = t
@@ -438,7 +451,7 @@ class Sampler:
             draw = rng.random()
             if draw < self.recipe.p_single_scan:
                 rows = all_r[rng.integers(len(all_r)) :][:1]
-            elif draw < 0.75:
+            elif draw < self.recipe.p_single_scan + self.recipe.p_single_adduct:
                 adds = self.spectra.adduct[all_r]
                 chosen = adds[rng.integers(len(adds))]
                 pool = all_r[adds == chosen]
@@ -530,7 +543,7 @@ class Sampler:
             x_ids = ids[:, :K]
             s_ids = ids[:, K:]
             self.mols.prefetch(x_ids[x_ids >= 0], sh.graph_rows > 0, want_val=True, threaded=False)
-            self.mols.prefetch(s_ids[s_ids >= 0], False, want_val=False, threaded=False)
+            self.mols.prefetch(s_ids[s_ids >= 0], False, want_val=r.count_bits, threaded=False)
         else:
             self.mols.prefetch(ids[ids >= 0], sh.graph_rows > 0, threaded=False)
         if sh.sparse:
@@ -549,10 +562,10 @@ class Sampler:
             x_flat = flat[is_x]
             x_slots = xu * K + xc
             x_fp = self.mols.fingerprints(x_flat)
-            fill_words(v, self.mols, x_flat, xu * C + xc, fp_idx_in=(x_fp[0], x_fp[1]))
+            fill_words(v, self.mols, x_flat, xu * C + xc, fp_in=x_fp, count_bits=r.count_bits)
             s_mask = ~is_x
             if s_mask.any():
-                fill_words(v, self.mols, flat[s_mask], slot_u[s_mask] * C + slot_c[s_mask])
+                fill_words(v, self.mols, flat[s_mask], slot_u[s_mask] * C + slot_c[s_mask], count_bits=r.count_bits)
             ok_x, graphs = fill_molecules(v, self.mols, x_flat, x_slots, fp_in=x_fp, write_words=False)
             valid = np.zeros((U, C), bool)
             valid[slot_u, slot_c] = True
@@ -569,11 +582,12 @@ class Sampler:
                 x_formula = formula[is_x]
                 pick = np.flatnonzero(valid[xu, xc])
                 fill_pairs(v, self.mols, graphs, pick, xu[pick], x_slots[pick], x_formula[pick], cross, r.cuts,
-                           mol_ids=x_flat, frag_cache=self.frag_cache, cache_mask=(xc <= 4))
+                           mol_ids=x_flat, frag_cache=self.frag_cache, cache_mask=(xc <= 4),
+                           sort_by_glen=r.sort_by_glen)
                 assert len(pick) <= sh.pairs
             return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
         slots = slot_u * C + slot_c
-        ok, graphs = fill_molecules(v, self.mols, flat, slots)
+        ok, graphs = fill_molecules(v, self.mols, flat, slots, count_bits=r.count_bits)
         valid = np.zeros((U, C), bool)
         valid[slot_u[ok], slot_c[ok]] = True
         valid[~valid[:, 0]] = False
@@ -585,7 +599,8 @@ class Sampler:
         v["cand_ppm"][slot_u, slot_c] = (mass[slot_u] - self.mols.mass(flat)) / self.mols.mass(flat).clip(1) * 1e6
         if r.cross:
             pick = np.flatnonzero(valid[slot_u, slot_c])
-            fill_pairs(v, self.mols, graphs, pick, slot_u[pick], slots[pick], formula[pick], cross, r.cuts)
+            fill_pairs(v, self.mols, graphs, pick, slot_u[pick], slots[pick], formula[pick], cross, r.cuts,
+                       sort_by_glen=r.sort_by_glen)
             assert len(pick) <= sh.pairs
         return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
 
@@ -597,7 +612,7 @@ class Loader:
         nbytes = shape.layout()[1]
         self.depth = depth or 2 * workers
         self.bufs = [np.zeros(nbytes, np.uint8) for _ in range(self.depth)]
-        self.sampler = Sampler(Fit(held) if fit is None else fit, recipe, shape, seed)
+        self.sampler = Sampler(Fit(held, clean_scan_ppm=recipe.clean_scan_ppm) if fit is None else fit, recipe, shape, seed)
         self.pool = ThreadPoolExecutor(max_workers=workers)
 
     def _work(self, step: int, slot: int, items: np.ndarray):

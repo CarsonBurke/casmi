@@ -86,6 +86,7 @@ class UnitShape:
     units: int
     rows: int
     row_len: int
+    cross_peaks: int = CROSS_PEAKS
 
     def fields(self) -> dict:
         U, T = self.units, self.rows * self.row_len
@@ -108,7 +109,7 @@ class UnitShape:
             "u_scans": (np.float32, (U,)),
             "u_tok": (np.int32, (U,)),
             "u_valid": (np.bool_, (U,)),
-            "x_tok": (np.int32, (U, CROSS_PEAKS + 1)),
+            "x_tok": (np.int32, (U, self.cross_peaks + 1)),
             "x_len": (np.int16, (U,)),
         }
 
@@ -364,9 +365,10 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
     row, start = _first_fit(sizes.astype(np.int64), shape.row_len, shape.rows)
     v["tok_unit"][:] = shape.units
     v["tok_scan"][:] = -1 - np.arange(shape.rows * shape.row_len) - shape.units
-    x_mz = np.zeros((shape.units, CROSS_PEAKS + 1))
-    x_delta = np.full((shape.units, CROSS_PEAKS + 1, 2), np.nan)
-    x_add = np.full((shape.units, CROSS_PEAKS + 1), -1, np.int16)
+    q1 = shape.cross_peaks + 1
+    x_mz = np.zeros((shape.units, q1))
+    x_delta = np.full((shape.units, q1, 2), np.nan)
+    x_add = np.full((shape.units, q1), -1, np.int16)
     charge = getattr(spectra, "charge", np.ones(len(spectra.deltas), np.int64))
     _fill(spectra.mz, spectra.inten, spectra.count, spectra.precursor, spectra.adduct, spectra.ce, spectra.has_ce,
           scans.astype(np.int64), keep, kept, np.asarray(mass, np.float64), multi, row, start, shape.row_len,

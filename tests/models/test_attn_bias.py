@@ -139,3 +139,85 @@ def test_fused_attention_bias_cuda_fwd_bwd_and_compile(with_extra: bool, dtype: 
     if with_extra:
         assert (be_w2.grad[0] == 0).all()
         assert torch.allclose(be_w2.grad.float(), g_extra_ref.float(), atol=bwd_tol, rtol=bwd_tol)
+
+
+def test_v6_count_bits_buckets_and_m1_preservation() -> None:
+    from dataclasses import replace
+
+    import numpy as np
+    import polars as pl
+
+    from casmi.models.inverse.bag.model import BagConfig, BagModel
+    from casmi.models.inverse.bag.molecules import WORDS_COUNT, bit_words_count
+    from casmi.models.inverse.bag.serve import _pack_test_spectra
+    from casmi.models.inverse.bag.spectra import C13
+
+    morgan = np.zeros((2, 32), np.uint64)
+    morgan[0, 0] = np.uint64(1 << 5)
+    off = np.array([0, 3, 4], np.int64)
+    idx = np.array([10, 4100, 6200, 7167], np.uint16)
+    val = np.array([1, 2, 5, 3], np.uint8)
+    out = np.zeros((2, WORDS_COUNT), np.uint64)
+    bit_words_count(morgan, off, idx, val, out)
+    bits = np.unpackbits(out.view(np.uint8), axis=1, bitorder="little")
+    assert bits[0, 5] == 1
+    assert bits[0, 2048 + 10] == 1 and bits[0, 9216 + 10] == 0
+    assert bits[0, 2048 + 4100] == 1 and bits[0, 9216 + 4100] == 1
+    assert bits[0, 2048 + 6200] == 1 and bits[0, 9216 + 6200] == 1
+    assert bits[1, 2048 + 7167] == 1 and bits[1, 9216 + 7167] == 1
+
+    torch.manual_seed(0)
+    base_cfg = BagConfig(
+        d_model=32, n_layers=1, n_heads=4, graph_d=32, graph_layers=1, graph_heads=4,
+        cross_layers=2, cross_heads=4, cross_tokens=129, cross_peaks=16, fragment_cuts=3,
+        cross_physics=True, use_ret=False, bit_mlp_hidden=64, bit_bank_norm=True,
+        count_bits=True, formula_all_elements=True, rich_bonds=True, dropout=0.0,
+        attn_dropout=0.0, graph_attn_dropout=0.0,
+    )
+    bkt_cfg = replace(base_cfg, cross_buckets=((2, 16), (2, 32)))
+    m_ref = BagModel(base_cfg)
+    m_bkt = BagModel(bkt_cfg)
+    m_bkt.load_state_dict(m_ref.state_dict())
+
+    P, Q1, L_tok = 4, 17, 129
+    x = torch.randn(32, 32)
+    states = torch.randn(4, L_tok, 32)
+    g_lens = torch.tensor([10, 14, 20, 28])
+    valid = torch.arange(L_tok)[None] < g_lens[:, None]
+    pair_unit = torch.tensor([0, 0, 1, 1])
+    pair_mol = torch.tensor([0, 1, 2, 3])
+    v = {
+        "x_tok": torch.randint(0, 32, (2, Q1)),
+        "x_len": torch.tensor([8, 12]),
+        "x_ann": torch.zeros(P, Q1, 38, dtype=torch.int16),
+        "x_frag": torch.zeros(P, Q1, dtype=torch.uint8),
+        "x_fstat": torch.zeros(P, Q1, 3, dtype=torch.float32),
+        "x_fmask": torch.zeros(P, Q1, 2, dtype=torch.int64),
+        "x_fcore": torch.zeros(P, Q1, 2, dtype=torch.int64),
+        "tok_int": torch.rand(32),
+    }
+    m_ref.train()
+    m_bkt.train()
+    y_ref = m_ref.cross_logits(x, v, states, valid, pair_unit, pair_mol)
+    y_bkt = m_bkt.cross_logits(x, v, states, valid, pair_unit, pair_mol)
+    assert torch.allclose(y_ref, y_bkt, atol=1e-5, rtol=1e-5)
+
+    m_ref.eval()
+    m_bkt.eval()
+    y_eval_ref = m_ref.cross_logits(x, v, states, valid, pair_unit, pair_mol)
+    assert torch.allclose(y_ref, y_eval_ref, atol=1e-5, rtol=1e-5)
+
+    pmz = 300.1234
+    mzs = [100.0 + i for i in range(110)] + [pmz + C13]
+    ints = [1.0 - 0.005 * i for i in range(110)] + [0.001]
+    df = pl.DataFrame({
+        "molecule_id": ["m0"],
+        "precursor_mz": [pmz],
+        "adduct": ["[M+H]+"],
+        "ms2_mzs": [mzs],
+        "ms2_normalized_intensities": [ints],
+    })
+    sp_out, _, _, _ = _pack_test_spectra(df, ["[M+H]+"])
+    kept_mzs = sp_out.mz[0, : sp_out.count[0]]
+    assert np.any(np.abs(kept_mzs - (pmz + C13)) < 1e-3)
+

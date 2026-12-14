@@ -28,6 +28,8 @@ FP_CACHE = ROOT / "data/cache/rdkit-2026.03.3/fp_morgan3-4096_ap2048_tt1024"
 GRAPH_CACHE = ROOT / "data/cache/rdkit-2026.03.3/molgraph_a9_b3_max128"
 BITS = 2048 + 7168
 WORDS = BITS // 64
+BITS_COUNT = 2048 + 2 * 7168
+WORDS_COUNT = BITS_COUNT // 64
 PREFETCH_THREADS = int(os.environ.get("CASMI_PREFETCH_THREADS", "4"))
 
 
@@ -62,6 +64,16 @@ class _Random:
         self.a = np.asarray(m)
         self.fd = os.open(path, os.O_RDONLY)
         self.item = self.a.itemsize
+
+    def close(self) -> None:
+        fd = getattr(self, "fd", -1)
+        if fd >= 0:
+            self.fd = -1
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    def __del__(self) -> None:
+        self.close()
 
     def want(self, start: np.ndarray, stop: np.ndarray) -> None:
         _want_nogil(self.fd, np.asarray(start, np.int64), np.asarray(stop, np.int64), self.item, os.POSIX_FADV_WILLNEED)
@@ -261,8 +273,6 @@ def _gather_csr(off, idx, val, rows, with_val=True):
 
 @njit(cache=True, nogil=True)
 def bit_words(morgan, off, idx, out):
-    """Packed 9,216-bit fingerprints: Morgan2-2048, then the count fingerprint's support (Morgan3-4096, atom
-    pairs 2048, torsions 1024)."""
     for i in range(len(morgan)):
         for w in range(32):
             out[i, w] = morgan[i, w]
@@ -271,6 +281,22 @@ def bit_words(morgan, off, idx, out):
         for k in range(off[i], off[i + 1]):
             b = 2048 + np.int64(idx[k])
             out[i, b >> 6] |= np.uint64(1) << np.uint64(b & 63)
+
+
+@njit(cache=True, nogil=True)
+def bit_words_count(morgan, off, idx, val, out):
+    for i in range(len(morgan)):
+        for w in range(32):
+            out[i, w] = morgan[i, w]
+        for w in range(32, out.shape[1]):
+            out[i, w] = 0
+        for k in range(off[i], off[i + 1]):
+            j = np.int64(idx[k])
+            b = 2048 + j
+            out[i, b >> 6] |= np.uint64(1) << np.uint64(b & 63)
+            if val[k] >= 2:
+                b2 = 9216 + j
+                out[i, b2 >> 6] |= np.uint64(1) << np.uint64(b2 & 63)
 
 
 @njit(cache=True, nogil=True)
@@ -396,5 +422,5 @@ def match_keys_core(frag_off, masses, cuts, masks, pair_mol, pair_unit, x_mz, x_
                 out_stat[p, q, 2] = best_err / tol
 
 
-__all__ = ["BITS", "N_ANN", "WORDS", "Molecules", "annotate_keys", "bit_words", "build_index", "match_keys",
-           "match_keys_core"]
+__all__ = ["BITS", "BITS_COUNT", "N_ANN", "WORDS", "WORDS_COUNT", "Molecules", "annotate_keys", "bit_words",
+           "bit_words_count", "build_index", "match_keys", "match_keys_core"]

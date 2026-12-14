@@ -23,7 +23,6 @@ from casmi.core.chem import (
     PROTON,
     parse_adduct,
 )
-from casmi.core.device import amp_dtype
 from casmi.core.molgraph import encode as encode_graph
 from casmi.core.runtime import deadline_exceeded, shard_workers
 from casmi.core.spectra import AdductVocab
@@ -42,8 +41,8 @@ from casmi.pipeline.crossfit.serve import (
 
 from .batch import GRAPH_ROW, FragmentCache, Shape, fill_molecules, fill_pairs
 from .model import BagConfig, BagModel
-from .molecules import WORDS, _gather_csr, _want_nogil, bit_words
-from .spectra import MAX_SCANS, UnitShape, units
+from .molecules import WORDS, WORDS_COUNT, _gather_csr, _want_nogil, bit_words, bit_words_count
+from .spectra import C13, CROSS_PEAKS, MAX_SCANS, UnitShape, units
 
 TOPK = 64
 MOL_CHUNK = 4096
@@ -72,10 +71,12 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
 
     parsed_vocab = [parse_adduct(a) for a in adduct_names]
     pos_vocab = np.array([p.charge > 0 for p in parsed_vocab], np.bool_)
+    charge_vocab = np.array([max(abs(p.charge), 1) for p in parsed_vocab], np.int64)
     mzs_col = df["ms2_mzs"].to_list()
     its_col = df["ms2_normalized_intensities"].to_list()
     pmz_col = df["precursor_mz"].to_list()
     add_col = df["adduct"].to_list()
+    ion_col = df["ionization_mode"].to_list() if "ionization_mode" in df.columns else [None] * n
     ce_col = df["collision_energy_ev"].to_list() if "collision_energy_ev" in df.columns else [None] * n
     mids = df["molecule_id"].to_list()
 
@@ -84,13 +85,18 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
         it_arr = np.asarray(its_col[i] or [], dtype=np.float32)
         pmz_raw = pmz_col[i]
         pmz = float("nan")
+        z_scan = 1
         if pmz_raw is not None and np.isfinite(float(pmz_raw)):
             pmz = float(pmz_raw)
             precursor[i] = pmz
-            add_name = str(add_col[i] or "[M+H]+")
+            ion_str = str(ion_col[i] or "").strip().lower()
+            is_neg_ion = ion_str.startswith("neg") or ion_str == "-"
+            raw_add = add_col[i]
+            add_name = str(raw_add) if raw_add else ("[M-H]-" if is_neg_ion else "[M+H]+")
             pa = parse_adduct(add_name)
-            fallback_add = "[M-H]-" if ((pa is not None and pa.charge < 0) or add_name.endswith("-")) else "[M+H]+"
+            fallback_add = "[M-H]-" if ((pa is not None and pa.charge < 0) or add_name.endswith("-") or is_neg_ion) else "[M+H]+"
             aid = adduct_vocab.get(add_name, adduct_vocab.get(fallback_add, adduct_vocab.get("[M+H]+", 0)))
+            z_scan = int(charge_vocab[aid])
             adduct[i] = aid
             positive[i] = bool(pos_vocab[aid])
             neutral[i] = pa.neutral_mass(pmz) if pa is not None else pmz
@@ -104,7 +110,18 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
                 if below.any():
                     m_arr, it_arr = m_arr[below], it_arr[below]
             if len(m_arr) > 0:
-                keep = np.sort(np.argsort(-it_arr)[: pack.PEAKS]) if len(m_arr) > pack.PEAKS else np.arange(len(m_arr))
+                if len(m_arr) > pack.PEAKS:
+                    top_idx = np.argsort(-it_arr)[: pack.PEAKS]
+                    if np.isfinite(pmz):
+                        m1_mask = np.abs(m_arr - (pmz + C13 / z_scan)) <= 0.015
+                        if m1_mask.any():
+                            cand_m1 = np.flatnonzero(m1_mask)
+                            best_m1 = int(cand_m1[int(np.argmax(it_arr[cand_m1]))])
+                            if not (top_idx == best_m1).any():
+                                top_idx[-1] = best_m1
+                    keep = np.sort(top_idx)
+                else:
+                    keep = np.arange(len(m_arr))
                 top = float(it_arr.max())
                 mz[i, : len(keep)] = m_arr[keep]
                 inten[i, : len(keep)] = np.clip(it_arr[keep] / top, 0.0, 1.0)
@@ -391,16 +408,22 @@ class ServeEngine:
         self.total = total_peaks
         self.cuts = model.cfg.fragment_cuts if cuts is None else cuts
         self.raw_iso = bool(getattr(model.cfg, "raw_iso", False))
+        self.count_bits = bool(getattr(model.cfg, "count_bits", False))
+        self.cross_peaks = int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS))
+        self.words = WORDS_COUNT if self.count_bits else WORDS
         self.cross = model.cross is not None
         self.frag_cache = FragmentCache(32768) if (self.cross and self.cuts) else None
         self.eval_units = eval_units
         self.cross_units = cross_units
-        self.mol_shape = Shape(UnitShape(1, 1, 8), MOL_CHUNK + 1, MOL_CHUNK * 420, 1500, 0, 0, False)
-        self.unit_shape = Shape(UnitShape(eval_units, eval_rows, row_len), 2, 64, 2, 0, 0, False, False)
+        self.mol_shape = Shape(UnitShape(1, 1, 8, cross_peaks=self.cross_peaks), MOL_CHUNK + 1, MOL_CHUNK * 420,
+                               1500, 0, 0, False, words=self.words, cross_peaks=self.cross_peaks)
+        self.unit_shape = Shape(UnitShape(eval_units, eval_rows, row_len, cross_peaks=self.cross_peaks), 2, 64, 2,
+                                0, 0, False, False, words=self.words, cross_peaks=self.cross_peaks)
         self.cross_mols = cross_units * (2 * TOPK + 1) if cross_mols is None else cross_mols
         self.cross_shape = Shape(
-            UnitShape(cross_units, max(cross_units * 400 // row_len + 8, 4), row_len),
+            UnitShape(cross_units, max(cross_units * 400 // row_len + 8, 4), row_len, cross_peaks=self.cross_peaks),
             self.cross_mols + 1, (self.cross_mols + 1) * 420, cross_graph_rows, self.cross_mols, 0, True,
+            words=self.words, cross_peaks=self.cross_peaks,
         )
         self.pool = ThreadPoolExecutor(4)
 
@@ -412,7 +435,7 @@ class ServeEngine:
             take = todo[:MOL_CHUNK]
             buf = self.mol_shape.empty()
             v = self.mol_shape.views(buf)
-            ok, _ = fill_molecules(v, self.mols, ids[take], np.arange(len(take)))
+            ok, _ = fill_molecules(v, self.mols, ids[take], np.arange(len(take)), count_bits=self.count_bits)
             assert ok.any()
             out.append((buf, take[ok], np.flatnonzero(ok)))
             todo = np.r_[take[~ok], todo[MOL_CHUNK:]]
@@ -420,19 +443,24 @@ class ServeEngine:
 
     def _words_chunk(self, ids: np.ndarray) -> np.ndarray:
         if hasattr(self.mols, "prefetch"):
-            self.mols.prefetch(ids, False, want_val=False, threaded=False)
-        if hasattr(self.mols, "fingerprint_indices"):
-            off, idx = self.mols.fingerprint_indices(ids)
+            self.mols.prefetch(ids, False, want_val=self.count_bits, threaded=False)
+        if self.count_bits:
+            off, idx, val = self.mols.fingerprints(ids)
+            words = np.zeros((len(ids), WORDS_COUNT), np.uint64)
+            bit_words_count(self.mols.morgan(ids), off, idx, val, words)
         else:
-            off, idx, _ = self.mols.fingerprints(ids)
-        words = np.zeros((len(ids), WORDS), np.uint64)
-        bit_words(self.mols.morgan(ids), off, idx, words)
+            if hasattr(self.mols, "fingerprint_indices"):
+                off, idx = self.mols.fingerprint_indices(ids)
+            else:
+                off, idx, _ = self.mols.fingerprints(ids)
+            words = np.zeros((len(ids), WORDS), np.uint64)
+            bit_words(self.mols.morgan(ids), off, idx, words)
         return words.view(np.int64)
 
     @torch.no_grad()
     def embed_rows(self, ids: np.ndarray) -> tuple[torch.Tensor | None, torch.Tensor]:
         n = len(ids)
-        words = torch.zeros(n, WORDS, device=self.dev, dtype=torch.int64)
+        words = torch.zeros(n, self.words, device=self.dev, dtype=torch.int64)
         if not self.model.cfg.use_ret:
             chunk = 4 * MOL_CHUNK
             futures = [self.pool.submit(self._words_chunk, ids[a:a + chunk]) for a in range(0, n, chunk)]

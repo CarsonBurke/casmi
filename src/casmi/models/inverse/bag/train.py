@@ -27,8 +27,8 @@ from . import hard
 from .batch import Shape
 from .data import Fit, Loader, Recipe, Sampler
 from .model import NOMINAL, BagConfig, BagModel, unpack_bits
-from .molecules import BITS, WORDS, Molecules, bit_words
-from .spectra import KIND_PEAK, UnitShape
+from .molecules import BITS, BITS_COUNT, WORDS, WORDS_COUNT, Molecules, bit_words, bit_words_count
+from .spectra import CROSS_PEAKS, KIND_PEAK, UnitShape
 from .structure import StructureConfig, StructureModel
 
 RUNS = ROOT / "runs/inverse_base"
@@ -63,6 +63,7 @@ class TrainConfig:
     swapguard_weight: float = 0.0
     cross_only_weight: float = 0.0
     cross_unweighted: bool = False
+    detach_s1_in_joint: bool = False
     muon_parity_opt: bool = False
     adam_io: bool = False
     head_lr_mult: float = 1.0
@@ -70,9 +71,12 @@ class TrainConfig:
     workers: int = 8
     seed: int = 0
     max_steps: int = 0
+    save_epochs: tuple[int, ...] = ()
 
     def __post_init__(self):
+        self.save_epochs = tuple(int(e) for e in self.save_epochs)
         assert not hasattr(self.model, "raw_iso") or self.model.raw_iso == self.recipe.raw_iso
+        assert not hasattr(self.model, "count_bits") or self.model.count_bits == self.recipe.count_bits
 
     @property
     def structure(self) -> bool:
@@ -81,15 +85,19 @@ class TrainConfig:
     def shape(self) -> Shape:
         C = self.recipe.cands
         K = self.recipe.cross_cands
+        cp = getattr(self.model, "cross_peaks", CROSS_PEAKS)
+        ws = WORDS_COUNT if getattr(self.model, "count_bits", False) else WORDS
+        us = UnitShape(self.units, self.rows, self.row_len, cross_peaks=cp)
         if K:
             assert not self.model.use_ret
             M = self.units * K + 1
-            return Shape(UnitShape(self.units, self.rows, self.row_len), M, self.entries, self.graph_rows,
+            return Shape(us, M, self.entries, self.graph_rows,
                          self.units * K if self.recipe.cross else 0, C, self.recipe.cross, self.structure,
-                         word_cands=self.units * C, cross_cands=K)
+                         word_cands=self.units * C, cross_cands=K, words=ws, cross_peaks=cp)
         M = self.units * C + 1
-        return Shape(UnitShape(self.units, self.rows, self.row_len), M, self.entries, self.graph_rows,
-                     self.units * C if self.recipe.cross else 0, C, self.recipe.cross, self.structure)
+        return Shape(us, M, self.entries, self.graph_rows,
+                     self.units * C if self.recipe.cross else 0, C, self.recipe.cross, self.structure,
+                     words=ws, cross_peaks=cp)
 
     def record(self) -> dict:
         return asdict(self)
@@ -193,6 +201,27 @@ def arm_config(arm: str, held: int) -> TrainConfig:
                        lr=6e-4, muon_lr=6e-3, epochs=12.0,
                        inbatch_weight=0.15, swapguard_weight=0.0, cross_only_weight=0.20,
                        muon_parity_opt=True, adam_io=True, head_lr_mult=1.0)
+    if arm == "v6":
+        return replace(base,
+                       model=replace(base.model, n_layers=10, cross_layers=4, cross_tokens=129, cross_peaks=96,
+                                     cross_buckets=((1344, 36), (320, 64), (128, 129)),
+                                     fragment_cuts=3, use_ret=False, formula_laplace=True, formula_all_elements=True,
+                                     bit_scale_max=100.0, bit_dropout=0.20, attn_dropout=0.0, graph_attn_dropout=0.0,
+                                     cross_physics=True, graph_fp_dropout=0.25, rich_bonds=True,
+                                     n_pool_queries=6, bit_mlp_hidden=1024, bit_joint_d=0,
+                                     bit_bank_gate=False, bit_bank_norm=True, bit_bank_weights=False,
+                                     count_bits=True, mass_student_t=True, mz_rope=True, attn_gate=True,
+                                     v0_res=True, raw_iso=True),
+                       recipe=replace(base.recipe, hard=8, same=8, other=7, cuts=3, cross_cands=7,
+                                      p_ce_drop=0.35, p_single_scan=0.25, p_single_adduct=0.25,
+                                      p_peak_drop=0.05, inten_jitter=0.12, raw_iso=True, count_bits=True,
+                                      clean_scan_ppm=15.0, sort_by_glen=True),
+                       balance="np2",
+                       units=256, rows=44, entries=520_000, graph_rows=416,
+                       lr=6e-4, muon_lr=6e-3, epochs=12.0,
+                       inbatch_weight=0.15, swapguard_weight=0.0, cross_only_weight=0.20,
+                       detach_s1_in_joint=True, muon_parity_opt=True, adam_io=True, head_lr_mult=1.0,
+                       save_epochs=(6, 8, 10))
     if arm == "pretrain_v5":
         return replace(base,
                        model=replace(base.model, n_layers=10, pretrain=True, attn_dropout=0.0,
@@ -288,7 +317,12 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
             cv_j = cand_valid[:, :K]
             lw_x = v["cand_cross_logw"] if cfg.recipe.cross_cands else logw
             joint = s1_x + cross
-            j_logits = (s1_x.detach() + cross) if cfg.cross_unweighted else (joint + lw_x)
+            if cfg.cross_unweighted:
+                j_logits = s1_x.detach() + cross
+            elif cfg.detach_s1_in_joint:
+                j_logits = s1_x.detach() + cross + lw_x
+            else:
+                j_logits = joint + lw_x
             l2 = (F.cross_entropy(j_logits.masked_fill(~cv_j, neg), zero, reduction="none") * unit).sum() / n_units
             loss = loss + l2
             if cfg.cross_only_weight:
@@ -347,15 +381,16 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
     return loss, torch.stack([s.detach().float() for s in stats])
 
 
-KEY_MULT = torch.from_numpy(np.random.default_rng(0).integers(1 << 62, size=WORDS, dtype=np.int64) * 2 + 1)
-_KEY_MULTS: dict[torch.device, torch.Tensor] = {}
+KEY_MULT = torch.from_numpy(np.random.default_rng(0).integers(1 << 62, size=WORDS_COUNT, dtype=np.int64) * 2 + 1)
+_KEY_MULTS: dict[tuple[torch.device, int], torch.Tensor] = {}
 
 
 def _key(words: torch.Tensor) -> torch.Tensor:
-    """A 64-bit digest of each row of packed bits: equal bits, equal keys (and unequal ones collide ~never)."""
-    mult = _KEY_MULTS.get(words.device)
+    w = words.shape[-1]
+    k = (words.device, w)
+    mult = _KEY_MULTS.get(k)
     if mult is None:
-        mult = _KEY_MULTS[words.device] = KEY_MULT.to(words.device)
+        mult = _KEY_MULTS[k] = KEY_MULT[:w].to(words.device)
     return (words * mult).sum(-1)
 
 
@@ -371,16 +406,20 @@ def _in_batch(model, u: dict, mol: torch.Tensor, words: torch.Tensor, unit: torc
     return torch.where(unit, 0.5 * (rows + cols) - s.diagonal(), 0.0).sum()
 
 
-def bit_prior(fit: Fit) -> torch.Tensor:
-    """Log-odds of each of the 9,216 bits over the fit's molecules."""
+def bit_prior(fit: Fit, count_bits: bool = False) -> torch.Tensor:
     m = Molecules()
     ids = m.mol0 + np.unique(fit.mol_id)
-    total = np.zeros(BITS, np.float64)
+    nb = BITS_COUNT if count_bits else BITS
+    nw = WORDS_COUNT if count_bits else WORDS
+    total = np.zeros(nb, np.float64)
     for a in range(0, len(ids), 8192):
         part = ids[a:a + 8192]
-        off, idx, _ = m.fingerprints(part)
-        words = np.zeros((len(part), WORDS), np.uint64)
-        bit_words(m.morgan(part), off, idx, words)
+        off, idx, val = m.fingerprints(part)
+        words = np.zeros((len(part), nw), np.uint64)
+        if count_bits:
+            bit_words_count(m.morgan(part), off, idx, val, words)
+        else:
+            bit_words(m.morgan(part), off, idx, words)
         total += np.unpackbits(words.view(np.uint8), axis=1, bitorder="little").sum(0)
     return torch.logit(torch.tensor((total + 0.5) / (len(ids) + 1), dtype=torch.float32))
 
@@ -500,7 +539,7 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
     dev = torch.device("cuda")
     if cfg.recipe.hard > 0 and not hard.is_current(cfg.held, cfg.recipe.hard):
         hard.build(cfg.held)
-    fit = Fit(cfg.held)
+    fit = Fit(cfg.held, clean_scan_ppm=cfg.recipe.clean_scan_ppm)
     n = len(fit.bag)
     steps_per_epoch = _steps_per_epoch(fit, cfg.balance, cfg.units)
     total = int(cfg.epochs * steps_per_epoch) if not cfg.max_steps else cfg.max_steps
@@ -519,7 +558,7 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
             model.net.prior.copy_(bit_prior(fit).to(dev))
     elif cfg.model.bits and cfg.objective != "pretrain":
         with torch.no_grad():
-            model.bit_prior.copy_(bit_prior(fit).to(dev))
+            model.bit_prior.copy_(bit_prior(fit, count_bits=cfg.model.count_bits).to(dev))
     if init is not None:
         own = model.state_dict()
         assert init and all(k in own and own[k].shape == t.shape for k, t in init.items())
@@ -550,6 +589,7 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
     use_ring = cfg.workers >= 2 and dev.type == "cuda"
     if use_ring:
         sampler = Sampler(fit, cfg.recipe, shape, cfg.seed, frag_cache_cap=16384)
+        adduct_names = list(sampler.spectra.names)
         nbytes = shape.layout()[1]
         sizes = np.full(len(plan), nbytes, np.int64)
         ring = BatchRing(sizes, lambda j, b: sampler.batch(plan[j], j, b, zero=False),
@@ -559,7 +599,9 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
     else:
         ring = None
         loader = Loader(cfg.held, cfg.recipe, shape, cfg.seed, max(cfg.workers, 1), fit=fit)
+        adduct_names = list(loader.sampler.spectra.names)
         pinned = torch.empty(shape.layout()[1], dtype=torch.uint8).pin_memory()
+    save_at = {int(ep * steps_per_epoch): ep for ep in cfg.save_epochs if 0 < int(ep * steps_per_epoch) < total}
     with open(run_dir / "train.jsonl", "a") as log:
         start = time.time()
         model.train()
@@ -584,6 +626,15 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
                             log.write(json.dumps(rec) + "\n")
                             log.flush()
                             print(json.dumps(rec), flush=True)
+                        if (i + 1) in save_at:
+                            ep_s = save_at[i + 1]
+                            torch.cuda.synchronize()
+                            info_ep = {"steps": i + 1, "steps_per_epoch": steps_per_epoch, "fit_bags": n,
+                                       "fold_generation": fold_gen, "epoch": ep_s,
+                                       "train_seconds": time.time() - start, "waited_seconds": ring.waited}
+                            torch.save({"model": model.state_dict(), "ema": ema.state_dict(),
+                                        "config": cfg.record(), "info": info_ep, "adduct_names": adduct_names},
+                                       run_dir / f"ep{ep_s:02d}.pt")
             finally:
                 uploads.close()
             waited = ring.waited
@@ -608,14 +659,24 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
                             log.write(json.dumps(rec) + "\n")
                             log.flush()
                             print(json.dumps(rec), flush=True)
+                        if (i + 1) in save_at:
+                            ep_s = save_at[i + 1]
+                            if dev.type == "cuda":
+                                torch.cuda.synchronize()
+                            info_ep = {"steps": i + 1, "steps_per_epoch": steps_per_epoch, "fit_bags": n,
+                                       "fold_generation": fold_gen, "epoch": ep_s,
+                                       "train_seconds": time.time() - start, "waited_seconds": waited}
+                            torch.save({"model": model.state_dict(), "ema": ema.state_dict(),
+                                        "config": cfg.record(), "info": info_ep, "adduct_names": adduct_names},
+                                       run_dir / f"ep{ep_s:02d}.pt")
                         t_wait = time.time()
             finally:
                 loader.close()
     torch.cuda.synchronize()
     info = {"steps": total, "steps_per_epoch": steps_per_epoch, "fit_bags": n, "fold_generation": fold_gen,
             "train_seconds": time.time() - start, "waited_seconds": waited}
-    torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "config": cfg.record(), "info": info},
-               run_dir / "last.pt")
+    torch.save({"model": model.state_dict(), "ema": ema.state_dict(), "config": cfg.record(), "info": info,
+                "adduct_names": adduct_names}, run_dir / "last.pt")
     return model, ema, info
 
 
@@ -658,8 +719,8 @@ def main() -> None:
         init = {k: t.detach().clone() for k, t in pmodel.state_dict().items()
                 if k.startswith("spec.") and k != "spec.mask_token"}
         del pmodel, ckpt
-    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1"):
-        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1") else "pretrain", a.held)
+    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6"):
+        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6") else "pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
         print(json.dumps(pinfo), flush=True)

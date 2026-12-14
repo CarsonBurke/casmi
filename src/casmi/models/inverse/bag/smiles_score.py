@@ -54,7 +54,7 @@ def _encode_chunk(smiles_list: list[str], *, need_graphs: bool = True) -> tuple:
             g_rec = np.asarray(encode(smi), dtype=np.uint8)
             g_parts.append(g_rec)
             g_lens[i] = len(g_rec)
-            has_g = len(g_rec) > 0
+            has_g = (len(g_rec) > 0) and (int(g_rec[0]) > 0)
         else:
             g_parts.append(empty_u8)
             has_g = True

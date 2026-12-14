@@ -47,6 +47,7 @@ class ForwardConfig:
     n_heads: int = 8
     ffn_mult: int = 4
     dropout: float = 0.0
+    attn_dropout: float | None = None
     n_adducts: int = 64
     attn_pool_heads: int = 4
     fragment_query_pooling: bool = False
@@ -207,7 +208,8 @@ class MoleculeEncoder(nn.Module):
         self.virtual_bias = nn.Parameter(torch.zeros(2, h))
         self.global_tok = None if global_input else nn.Parameter(torch.zeros(1, 1, d))
         self.layers = nn.ModuleList(
-            TransformerBlock(d, h, cfg.ffn_mult, cfg.dropout, cfg.qk_norm, cfg.zero_init, cfg.relu2)
+            TransformerBlock(d, h, cfg.ffn_mult, cfg.dropout, cfg.qk_norm, cfg.zero_init, cfg.relu2,
+                             attn_dropout=cfg.attn_dropout)
             for _ in range(cfg.n_layers))
         self.attn_res = AttnRes(d, cfg.n_layers) if cfg.attn_res else None
         self.ln = nn.LayerNorm(d)
@@ -237,7 +239,9 @@ class MoleculeEncoder(nn.Module):
             x = x + extra.to(x.dtype)
         g = self.global_tok.view(1, -1) if glob is None else glob[tok_mol]
         x = torch.where((tok_kind == 1)[:, None], g.to(x.dtype), x).view(rows, L, -1)
-        bias = self.attention_bias(pair_code, x.dtype, bond_extra_weight=bond_extra_weight,
+        dev_type = pair_code.device.type
+        bias_dtype = torch.get_autocast_dtype(dev_type) if torch.is_autocast_enabled(dev_type) else x.dtype
+        bias = self.attention_bias(pair_code, bias_dtype, bond_extra_weight=bond_extra_weight,
                                    bond_extra_code=bond_extra_code)
         if pair_bias is not None:
             bias = bias + pair_bias.to(bias.dtype)

@@ -178,6 +178,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=OUT_DIR)
     ap.add_argument("--alpha-prior", type=float, default=0.75)
     ap.add_argument("--w-lib", type=float, default=12.0)
+    ap.add_argument("--topk", type=int, default=64)
     ap.add_argument("--use-shards", action="store_true")
     a = ap.parse_args()
 
@@ -203,6 +204,11 @@ def main() -> None:
     print(f"Loaded {q_df.height} scans across {q_df['molecule_id'].n_unique()} fold-0 panel_s2 bags", flush=True)
 
     dev = torch.device("cuda")
+    ckpt_meta = torch.load(a.ckpt, map_location="cpu", weights_only=False)
+    ckpt_gen = ckpt_meta.get("info", {}).get("fold_generation")
+    assert ckpt_meta["config"].get("held") == 0, f"expected held=0 checkpoint, got {ckpt_meta['config'].get('held')}"
+    assert ckpt_gen is None or ckpt_gen == folds.generation(), f"fold_generation mismatch: {ckpt_gen!r} != {folds.generation()!r}"
+    del ckpt_meta
     model, rec, adduct_names, _ = load_bag_checkpoint(a.ckpt, dev)
     held = rec.get("held")
     if held is None or int(held) != 0:
@@ -235,7 +241,8 @@ def main() -> None:
     t1 = time.time()
     engine = ServeEngine(model, mols, spectra, dev)
     r_rows, r_s1, r_x, r_pr = score_queries(
-        engine, cat, scans, mass, ppm=lists.WINDOW_PPM, prior_model=prior_model, alpha_prior=a.alpha_prior, both_top=True,
+        engine, cat, scans, mass, ppm=lists.WINDOW_PPM, prior_model=prior_model, alpha_prior=a.alpha_prior,
+        both_top=True, topk=a.topk,
     )
     print(f"Scored {N} bags on GPU in {time.time() - t1:.1f}s", flush=True)
 
@@ -248,12 +255,10 @@ def main() -> None:
     own_df = struct.select(pl.concat_list("key", "train_ik14s").alias("ik14"), "key").explode("ik14", empty_as_null=True).unique(["ik14", "key"])
     own_map = dict(zip(own_df["ik14"].to_list(), own_df["key"].to_list(), strict=True))
 
-    from casmi.models.inverse.bag.serve import TOPK
-
     spec_mids, spec_ranks, spec_keys = [], [], []
     for mid, rows, s1, x in zip(mol_ids, r_rows, r_s1, r_x, strict=True):
-        if len(rows) > TOPK:
-            sp_idx = np.argsort(-s1, kind="stable")[:TOPK]
+        if len(rows) > a.topk:
+            sp_idx = np.argsort(-s1, kind="stable")[: a.topk]
             rows_s, s1_s, x_s = rows[sp_idx], s1[sp_idx], x[sp_idx]
         else:
             rows_s, s1_s, x_s = rows, s1, x
@@ -267,6 +272,33 @@ def main() -> None:
     for arm in ARMS:
         spec_df.write_parquet(a.out / f"spectral__{arm}.parquet")
     print_breakdown("spectral (pure full-s2-f0, zero prior, zero libsearch)", rr_of_issued(spec_df, sb), sb)
+
+    pnames = list(cat.manifest["prior"])
+    np_cols = [pnames.index(c) for c in ("in_coconut", "in_lotus", "in_npatlas") if c in pnames]
+    bio_cols = [pnames.index(c) for c in ("in_chebi", "in_hmdb", "in_lipidmaps") if c in pnames]
+    bio_mids, bio_ranks, bio_keys = [], [], []
+    for mid, rows, s1, x in zip(mol_ids, r_rows, r_s1, r_x, strict=True):
+        if len(rows) == 0:
+            continue
+        if len(rows) > a.topk:
+            sp_idx = np.argsort(-s1, kind="stable")[: a.topk]
+            rows_b, s1_b, x_b = rows[sp_idx], s1[sp_idx], x[sp_idx]
+        else:
+            rows_b, s1_b, x_b = rows, s1, x
+        pr_mat = np.asarray(cat.prior[rows_b], np.float32)
+        in_npdb = (pr_mat[:, np_cols] > 0.5).any(axis=1).astype(np.float64) if np_cols else np.zeros(len(rows_b))
+        in_bio = (pr_mat[:, bio_cols] > 0.5).any(axis=1).astype(np.float64) if bio_cols else np.zeros(len(rows_b))
+        bio_sc = s1_b + x_b + 1.5 * in_npdb + 0.8 * in_bio
+        ks = [row_to_key[int(r)] for r in rows_b.tolist()]
+        top = rank_top25(ks, bio_sc, None, 0.0, 0.5, 1.0)
+        for rnk, k in enumerate(top):
+            bio_mids.append(mid)
+            bio_ranks.append(rnk)
+            bio_keys.append(k)
+    bio_df = pl.DataFrame({"molecule_id": bio_mids, "rank": pl.Series(bio_ranks, dtype=pl.Int32), "key": bio_keys})
+    for arm in ARMS:
+        bio_df.write_parquet(a.out / f"bio_occ__{arm}.parquet")
+    print_breakdown("bio_occ (zero-fame NP/bio DB membership prior)", rr_of_issued(bio_df, sb), sb)
 
     mirror_mids = set(sb.filter(pl.col("batch").is_in([8, 9, 10]))["molecule_id"].to_list())
     w_lib = a.w_lib
