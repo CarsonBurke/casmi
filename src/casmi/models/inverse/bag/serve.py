@@ -111,9 +111,10 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
         np.array([c * PROTON, m - c * ELECTRON if np.isfinite(m) else np.nan])
         for c, m in zip(vocab.charge.tolist(), vocab.carrier_mass.tolist(), strict=True)
     ])
+    charge = np.maximum(np.abs(vocab.charge), 1).astype(np.int64)
     spectra = SimpleNamespace(
         mz=mz, inten=inten, count=count, precursor=precursor, neutral=neutral,
-        adduct=adduct, positive=positive, ce=ce, has_ce=has_ce, names=adduct_names, deltas=deltas,
+        adduct=adduct, positive=positive, ce=ce, has_ce=has_ce, names=adduct_names, deltas=deltas, charge=charge,
     )
     by_mol: dict[str, list[int]] = {}
     for idx, mid in enumerate(mids):
@@ -334,6 +335,7 @@ class ServeEngine:
         self.multi = model.cfg.multi
         self.total = total_peaks
         self.cuts = model.cfg.fragment_cuts if cuts is None else cuts
+        self.raw_iso = bool(getattr(model.cfg, "raw_iso", False))
         self.cross = model.cross is not None
         self.eval_units = eval_units
         self.cross_units = cross_units
@@ -404,7 +406,8 @@ class ServeEngine:
             take = todo[: self.eval_units]
             buf = self.unit_shape.empty()
             v = self.unit_shape.views(buf)
-            info = units(self.spectra, self.unit_shape.units, v, scans[take], mass[take], self.multi, self.total)
+            info = units(self.spectra, self.unit_shape.units, v, scans[take], mass[take], self.multi, self.total,
+                         raw_iso=self.raw_iso)
             ok = info["fit"]
             assert ok.any()
             d = _device(buf, self.unit_shape, self.dev)
@@ -425,7 +428,7 @@ class ServeEngine:
             return None
         buf = sh.empty()
         v = sh.views(buf)
-        info = units(self.spectra, sh.units, v, scans, mass, self.multi, self.total)
+        info = units(self.spectra, sh.units, v, scans, mass, self.multi, self.total, raw_iso=self.raw_iso)
         if not info["fit"].all():
             return None
         ids = np.concatenate(cand)

@@ -49,6 +49,7 @@ class Recipe:
     cuts: int = 2
     cross: bool = True
     cross_cands: int = 0
+    raw_iso: bool = False
 
     @property
     def cands(self) -> int:
@@ -370,7 +371,8 @@ class Sampler:
             cross = sparse.fill(self.spectra, v, scans)
         else:
             cross = units(self.spectra, sh.units, v, scans, mass, r.multi, r.total_peaks, rng,
-                          r.p_top, r.p_floor, r.p_ce_drop, r.ce_jitter, r.p_peak_drop, r.inten_jitter)
+                          r.p_top, r.p_floor, r.p_ce_drop, r.ce_jitter, r.p_peak_drop, r.inten_jitter,
+                          raw_iso=r.raw_iso)
         present = ids >= 0
         present[~cross["fit"]] = False
         slot_u, slot_c = np.nonzero(present)

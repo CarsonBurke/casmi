@@ -9,14 +9,14 @@ import torch.nn.functional as F
 from torch import nn
 
 from casmi.core.data.domains import DOMAIN_INDEX, DOMAINS
+from casmi.core.molgraph import MAX_ATOMS, graph_bond_extra, graph_pairs
+from casmi.core.spectra import LIB_INDEX, LIBS
 from casmi.models.forward.model import ForwardConfig
 from casmi.models.forward.model import MoleculeEncoder as GraphEncoder
 from casmi.models.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ELEMENTS
 from casmi.models.inverse.atom_masks import unpack_atom_masks
 from casmi.models.inverse.fingerprint import FP_DIM
 from casmi.models.inverse.fragments import MAX_CUTS, N_DH, N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.core.molgraph import MAX_ATOMS, graph_pairs
-from casmi.core.spectra import LIB_INDEX, LIBS
 from casmi.nn.transformer import TransformerBlock
 
 
@@ -49,6 +49,7 @@ class InverseConfig:
     fragment_alternatives: int = 0
     cross_physics: bool = False
     graph_fp_dropout: float = 0.0
+    rich_bonds: bool = False
     source_prior: int = 0
     prior_hidden: int = 512
 
@@ -224,6 +225,9 @@ class GraphTower(nn.Module):
         self.graph = GraphEncoder(ForwardConfig(d_model=cfg.graph_d, n_layers=cfg.graph_layers, n_heads=cfg.graph_heads,
                                                 ffn_mult=cfg.ffn_mult, dropout=cfg.dropout, qk_norm=cfg.qk_norm,
                                                 zero_init=cfg.zero_init, relu2=cfg.relu2), global_input=True)
+        self.bond_extra = nn.Embedding(5, cfg.graph_heads, padding_idx=0) if cfg.rich_bonds else None
+        if self.bond_extra is not None:
+            nn.init.zeros_(self.bond_extra.weight)
         self.out = nn.Linear(cfg.graph_d, cfg.d_embed)
 
     def tokens(self, batch: dict[str, torch.Tensor], fp_n: int, fingerprint: bool = True,
@@ -234,8 +238,9 @@ class GraphTower(nn.Module):
         else:
             glob = self.fp.net(self.fp.bias[None]).expand(fp_n, -1)
         pair = graph_pairs(batch) if pair is None else pair
+        pair_bias = self.bond_extra(graph_bond_extra(batch)).permute(0, 3, 1, 2) if self.bond_extra is not None else None
         return self.graph(batch["g_feat"].long(), batch["g_kind"].long(), pair.long(), batch["g_mol_tok"].long(), glob,
-                          batch["g_mol"].long(), hide, unknown)
+                          batch["g_mol"].long(), hide, unknown, pair_bias=pair_bias)
 
     def forward(self, batch: dict[str, torch.Tensor], fp_n: int, *, return_raw: bool = False):
         x, g = self.tokens(batch, fp_n)

@@ -104,7 +104,10 @@ def _fill(data, off, slot, row, start, row_len, feat, kind, tok_mol, bond_pos, b
             e = used[r] + b
             bond_pos[r, e, 0] = o + 1 + data[bd + 2 * b]
             bond_pos[r, e, 1] = o + 1 + data[bd + 2 * b + 1]
-            bond[r, e] = data[bf + b * N_BOND_FEAT]
+            bt = data[bf + b * N_BOND_FEAT] & np.uint8(7)
+            conj = data[bf + b * N_BOND_FEAT + 1] & np.uint8(1)
+            ring = data[bf + b * N_BOND_FEAT + 2] & np.uint8(1)
+            bond[r, e] = bt | (conj << np.uint8(3)) | (ring << np.uint8(4))
         used[r] += m
     return -1
 
@@ -131,7 +134,7 @@ def reset_graphs(out: dict, dummy: int) -> None:
 
 
 def graph_pairs(batch: dict[str, torch.Tensor]) -> torch.Tensor:
-    pos, bond = batch["g_bond_pos"].long(), batch["g_bond"].long()
+    pos, bond = batch["g_bond_pos"].long(), batch["g_bond"].long() & 7
     R, B = bond.shape
     L = batch["g_kind"].shape[0] // R
     kind, mol = batch["g_kind"].view(R, L), batch["g_mol"].view(R, L)
@@ -159,4 +162,18 @@ def graph_pairs(batch: dict[str, torch.Tensor]) -> torch.Tensor:
     b32 = bond.to(torch.int32).view(-1)
     code = code.view(-1).index_add(0, uv, b32).index_add(0, vu, b32).view(R, L, L)
     return code.to(torch.uint8)
+
+
+def graph_bond_extra(batch: dict[str, torch.Tensor]) -> torch.Tensor:
+    pos, raw = batch["g_bond_pos"].long(), batch["g_bond"].long()
+    R = raw.shape[0]
+    L = batch["g_kind"].shape[0] // R
+    base = torch.arange(R, device=raw.device)[:, None] * (L * L)
+    uv = (base + pos[..., 0] * L + pos[..., 1]).view(-1)
+    vu = (base + pos[..., 1] * L + pos[..., 0]).view(-1)
+    bonded = (raw & 7) > 0
+    extra = torch.where(bonded, 1 + ((raw >> 3) & 3), torch.zeros_like(raw)).view(-1)
+    out = torch.zeros(R * L * L, dtype=torch.long, device=raw.device)
+    out = out.index_add(0, uv, extra).index_add(0, vu, extra).view(R, L, L)
+    return out.clamp(0, 4)
 

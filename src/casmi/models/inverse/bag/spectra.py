@@ -57,6 +57,7 @@ class Spectra:
         vocab = AdductVocab(self.names)
         self.deltas = np.stack([np.array([c * PROTON, m - c * ELECTRON if np.isfinite(m) else np.nan])
                                 for c, m in zip(vocab.charge.tolist(), vocab.carrier_mass.tolist(), strict=True)])
+        self.charge = np.maximum(np.abs(vocab.charge), 1).astype(np.int64)
         assert all(parse_adduct(n) is not None for n in self.names)
 
 
@@ -159,6 +160,47 @@ def _iso(mz, w, n, pmz, out):
 
 
 @njit(cache=True, nogil=True)
+def _iso_raw(mz, w, n, pmz, z, out):
+    out[:] = 0.0
+    out[5] = min(max(pmz / 1000.0, 0.0), 5.0)
+    out[7] = math.log1p(n) / 5.0
+    if pmz <= 10.0 or n <= 0:
+        return
+    inv_z = 1.0 / max(z, 1)
+    m0 = 0.0
+    m0_mz = pmz
+    wmax = 1e-6
+    for j in range(n):
+        wj = w[j]
+        if wj > wmax:
+            wmax = wj
+        if abs(mz[j] - pmz) <= 0.015 and wj > m0:
+            m0 = wj
+            m0_mz = mz[j]
+    m1 = m2c = m2h = 0.0
+    d1 = C13 * inv_z
+    d2c = C13_2 * inv_z
+    d2h = CL37_S34 * inv_z
+    t1 = 0.012 * inv_z
+    t2 = 0.0045 * inv_z
+    for j in range(n):
+        wj = w[j]
+        dm = mz[j] - m0_mz
+        if abs(dm - d1) <= t1 and wj > m1:
+            m1 = wj
+        if abs(dm - d2c) <= t2 and wj > m2c:
+            m2c = wj
+        if abs(dm - d2h) <= t2 and wj > m2h:
+            m2h = wj
+    denom = m0 if m0 > 1e-6 else wmax
+    out[3] = 1.0 if m0 > 1e-6 else 0.0
+    out[4] = 1.0 if (m1 > 0 or m2c > 0 or m2h > 0) else 0.0
+    out[0] = min(m1 / denom, 2.0)
+    out[1] = min(m2c / denom, 2.0)
+    out[2] = min(m2h / denom, 2.0)
+
+
+@njit(cache=True, nogil=True)
 def _select(mz, inten, count, scans, caps, floors, keep, drop_mask):
     U = scans.shape[0]
     kept = np.zeros(scans.shape, np.int64)
@@ -182,9 +224,9 @@ def _select(mz, inten, count, scans, caps, floors, keep, drop_mask):
 
 
 @njit(cache=True, nogil=True)
-def _fill(mz, inten, prec, adduct, ce, has_ce, scans, keep, kept, mass, multi, row, start, row_len,
+def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, multi, row, start, row_len,
           tok_mz, tok_int, tok_kind, tok_unit, tok_scan, sc_prec, sc_adduct, sc_ce, sc_iso, sc_index, sc_tok, sc_valid,
-          u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_mz, x_delta, x_add, deltas):
+          u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_mz, x_delta, x_add, deltas, charge, raw_iso):
     U, S = scans.shape
     Q = x_tok.shape[1] - 1
     buf_mz = np.empty(PEAKS)
@@ -241,7 +283,12 @@ def _fill(mz, inten, prec, adduct, ce, has_ce, scans, keep, kept, mass, multi, r
                 cand_s[nc] = s
                 nc += 1
                 t += 1
-            _iso(buf_mz, buf_w, kept[u, s], prec[r], sc_iso[g])
+            if raw_iso:
+                a_r = adduct[r]
+                z_r = charge[a_r] if 0 <= a_r < len(charge) else 1
+                _iso_raw(mz[r], inten[r], count[r], prec[r], z_r, sc_iso[g])
+            else:
+                _iso(buf_mz, buf_w, kept[u, s], prec[r], sc_iso[g])
         u_scans[u] = n_scans
         for s in range(S):
             if scans[u, s] >= 0:
@@ -301,7 +348,7 @@ def augment(scans: np.ndarray, caps: np.ndarray, rng: np.random.Generator, p_top
 def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: np.ndarray, multi: bool, total: int,
           rng: np.random.Generator | None = None, p_top: float = 0.0, p_floor: float = 0.0,
           p_ce_drop: float = 0.0, ce_jitter: float = 0.0, p_peak_drop: float = 0.0,
-          inten_jitter: float = 0.0) -> dict:
+          inten_jitter: float = 0.0, raw_iso: bool = False) -> dict:
     U = len(scans)
     assert shape.units >= U
     caps = caps_of(scans, total)
@@ -320,11 +367,12 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
     x_mz = np.zeros((shape.units, CROSS_PEAKS + 1))
     x_delta = np.full((shape.units, CROSS_PEAKS + 1, 2), np.nan)
     x_add = np.full((shape.units, CROSS_PEAKS + 1), -1, np.int16)
-    _fill(spectra.mz, spectra.inten, spectra.precursor, spectra.adduct, spectra.ce, spectra.has_ce,
+    charge = getattr(spectra, "charge", np.ones(len(spectra.deltas), np.int64))
+    _fill(spectra.mz, spectra.inten, spectra.count, spectra.precursor, spectra.adduct, spectra.ce, spectra.has_ce,
           scans.astype(np.int64), keep, kept, np.asarray(mass, np.float64), multi, row, start, shape.row_len,
           v["tok_mz"], v["tok_int"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"], v["sc_adduct"],
           v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["u_mass"], v["u_scans"], v["u_tok"],
-          v["u_valid"], v["x_tok"], v["x_len"], x_mz, x_delta, x_add, spectra.deltas)
+          v["u_valid"], v["x_tok"], v["x_len"], x_mz, x_delta, x_add, spectra.deltas, charge, raw_iso)
     if rng is not None and inten_jitter > 0.0:
         pk = v["tok_kind"] == KIND_PEAK
         n_pk = int(pk.sum())

@@ -14,6 +14,15 @@ class ReLU2(nn.Module):
         return F.relu(x).square()
 
 
+def _apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    r = cos.shape[-1] * 2
+    xr, xu = x[..., :r], x[..., r:]
+    x0, x1 = xr[..., 0::2], xr[..., 1::2]
+    y0 = x0 * cos - x1 * sin
+    y1 = x0 * sin + x1 * cos
+    return torch.cat([torch.stack((y0, y1), dim=-1).flatten(-2), xu], dim=-1)
+
+
 class TransformerBlock(nn.Module):
     def __init__(self, d: int, heads: int, ffn_mult: int, dropout: float = 0.0, qk_norm: bool = True,
                  zero_init: bool = True, relu2: bool = True, attn_dropout: float | None = None, *,
@@ -66,15 +75,17 @@ class TransformerBlock(nn.Module):
         return F.linear(h, w[2 * d:], None if b is None else b[2 * d:]).view(B, N, self.heads, d // self.heads).transpose(1, 2)
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor | BlockMask, queries: int | None = None,
-                v0: torch.Tensor | None = None) -> torch.Tensor:
-        attn = self.attn_branch(x, mask, queries=queries, v0=v0)
+                v0: torch.Tensor | None = None,
+                rope: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
+        attn = self.attn_branch(x, mask, queries=queries, v0=v0, rope=rope)
         if queries is not None:
             x = x[:, :queries]
         x = self._resid(x, attn, 0)
         return self._resid(x, self.mlp_branch(x), 1)
 
     def attn_branch(self, x: torch.Tensor, mask: torch.Tensor | BlockMask, queries: int | None = None,
-                    v0: torch.Tensor | None = None) -> torch.Tensor:
+                    v0: torch.Tensor | None = None,
+                    rope: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
         B, N, d = x.shape
         p = self.dropout if self.training else 0.0
         ap = self.attn_dropout if self.training else 0.0
@@ -85,6 +96,7 @@ class TransformerBlock(nn.Module):
             q_len = N
         else:
             assert not isinstance(mask, BlockMask)
+            assert rope is None
             h_q = h[:, :queries]
             w, b = self.qkv.weight, self.qkv.bias
             q = F.linear(h_q, w[:d], None if b is None else b[:d]).view(B, queries, self.heads, d // self.heads).transpose(1, 2)
@@ -95,6 +107,12 @@ class TransformerBlock(nn.Module):
             v = (1.0 - lam) * v + lam * v0.to(v.dtype)
         if self.qk_norm:
             q, k = F.rms_norm(q, (q.shape[-1],)), F.rms_norm(k, (k.shape[-1],))
+        if rope is not None:
+            cos, sin = rope
+            cos = cos.to(q.dtype)[:, None]
+            sin = sin.to(q.dtype)[:, None]
+            q = _apply_rope(q, cos, sin)
+            k = _apply_rope(k, cos, sin)
         if isinstance(mask, BlockMask):
             assert ap == 0.0
             a = flex_attention(q, k, v, block_mask=mask)

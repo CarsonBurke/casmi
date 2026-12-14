@@ -781,3 +781,105 @@ def test_inmemory_smiles_score_matches_catalogue_parity():
     finally:
         eng.pool.shutdown(wait=True)
     assert np.allclose(x_out[0][:3], x_ref, atol=1e-4)
+
+
+def test_v5_architecture_pretrain_nonleak_and_rich_bonds():
+    from dataclasses import replace
+
+    import torch
+
+    from casmi.models.inverse.bag.model import BagModel
+    from casmi.models.inverse.bag.train import arm_config, objective
+
+    tcfg = replace(arm_config("v5", 0), units=4, rows=4, row_len=16, entries=64, graph_rows=8)
+    mcfg = replace(tcfg.model, d_model=32, n_layers=2, n_heads=4, graph_d=32, graph_layers=2, graph_heads=4,
+                   cross_layers=2, cross_heads=4, bit_mlp_hidden=64)
+    tcfg = replace(tcfg, model=mcfg, recipe=replace(tcfg.recipe, hard=2, same=3, other=2, cross_cands=6))
+    model = BagModel(mcfg)
+    sh = tcfg.shape()
+    buf = sh.empty()
+    v = sh.views(buf)
+    v["u_valid"][:3] = True
+    v["u_tok"][:3] = [0, 16, 32]
+    v["tok_kind"][0] = 1
+    v["tok_kind"][1] = 2
+    v["tok_kind"][2:5] = 3
+    v["tok_kind"][16] = 1
+    v["tok_kind"][17] = 2
+    v["tok_kind"][18:21] = 3
+    v["tok_kind"][32] = 1
+    v["tok_kind"][33] = 2
+    v["tok_kind"][34:37] = 3
+    v["tok_mz"][1:5] = [300.1, 100.05, 150.07, 220.11]
+    v["tok_mz"][17:21] = [400.2, 120.04, 180.08, 250.12]
+    v["tok_mz"][33:37] = [500.3, 140.06, 200.09, 310.15]
+    v["tok_unit"][0:16] = 0
+    v["tok_unit"][16:32] = 1
+    v["tok_unit"][32:48] = 2
+    v["tok_unit"][48:] = 4
+    v["sc_valid"][:3] = True
+    v["cand_valid"][:3, :] = True
+    v["cand_formula"][:, :, 0] = 10
+    v["cand_formula"][:, :, 9] = 1
+    v["cand_formula"][:, :, 10] = 1
+    v["words"][:32, 0] = np.arange(1, 33, dtype=np.int64)
+    v["words"][:32, 40] = np.arange(1, 33, dtype=np.int64)
+    v["words"][:32, 100] = np.arange(1, 33, dtype=np.int64)
+    v["words"][:32, 130] = np.arange(1, 33, dtype=np.int64)
+    v["pair_unit"][:18] = np.repeat(np.arange(3), 6)
+    v["pair_mol"][:18] = np.arange(18)
+    v["pair_unit"][18:] = 3
+    v["pair_mol"][18:] = 24
+    v["x_len"][:3] = 4
+    v["x_tok"][0, :4] = [0, 2, 3, 4]
+    v["x_tok"][1, :4] = [16, 18, 19, 20]
+    v["x_tok"][2, :4] = [32, 34, 35, 36]
+    v["tok_int"][2:5] = [0.9, 0.5, 0.2]
+    v["g_len"][:18] = 5
+    v["g_kind"][:90] = 2
+    v["g_kind"][0:90:5] = 1
+    v["g_bond"][0, 0] = 1 | (1 << 3) | (1 << 4)
+    v["g_bond_pos"][0, 0] = [1, 2]
+    tv = {k: torch.from_numpy(a) for k, a in v.items()}
+    loss, _ = objective(model, tcfg, tv)
+    assert torch.isfinite(loss)
+    loss.backward()
+    missing = [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None]
+    assert missing == [], f"unused params: {missing}"
+    model.eval()
+    with torch.no_grad():
+        u_eval, _ = model.units(tv)
+        s_shared = model.stage1_bits_and_jcov(u_eval, tv["words"][:8], bags=slice(0, 3))["bit"]
+        s_pairs = model.stage1_bits_and_jcov(u_eval, tv["words"][:3], bags=torch.arange(3), pairs=True)["bit"]
+        s_batch = model.stage1_bits_and_jcov(u_eval, tv["words"][:12].view(3, 4, -1), bags=slice(0, 3))["bit"]
+        assert torch.allclose(s_shared[torch.arange(3), torch.arange(3)], s_pairs, atol=1e-4)
+        assert torch.allclose(s_batch[0], s_shared[0, :4], atol=1e-4)
+
+    pcfg = replace(arm_config("pretrain_v5", 0).model, d_model=32, n_layers=2, n_heads=4)
+    pmodel = BagModel(pcfg).eval()
+    masked = torch.zeros_like(tv["tok_kind"], dtype=torch.bool)
+    masked[2] = True
+    tv2 = {k: (t.clone() if k == "tok_mz" else t) for k, t in tv.items()}
+    tv2["tok_mz"][2] = 999.99
+    with torch.no_grad():
+        h1 = pmodel.spec(tv, masked=masked)
+        h2 = pmodel.spec(tv2, masked=masked)
+    assert torch.allclose(h1, h2, atol=1e-6)
+
+    rng = np.random.default_rng(7)
+    fake = _fake_spectra(6, rng)
+    fake.charge = np.array([1, 1, 2], dtype=np.int64)
+    fake.adduct[:] = 2
+    fake.mz[0, :4] = [200.0, 200.0 + sp.C13 / 2.0, 200.0 + sp.C13_2 / 2.0, 200.0 + sp.CL37_S34 / 2.0]
+    fake.inten[0, :4] = [1.0, 0.30, 0.08, 0.02]
+    fake.count[0] = 4
+    fake.precursor[0] = 200.002
+    us = sp.UnitShape(2, 2, 128)
+    bv = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    sc = np.full((2, sp.MAX_SCANS), -1, np.int32)
+    sc[0, 0] = 0
+    sc[1, 0] = 1
+    sp.units(fake, us, bv, sc, np.array([400.0, 400.0]), True, 128, rng=rng, p_top=1.0, p_floor=1.0, raw_iso=True)
+    assert abs(bv["sc_iso"][0, 0] - 0.30) < 1e-4
+    assert abs(bv["sc_iso"][0, 1] - 0.08) < 1e-4
+    assert abs(bv["sc_iso"][0, 2] - 0.02) < 1e-4

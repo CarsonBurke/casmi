@@ -231,7 +231,7 @@ class MoleculeEncoder(nn.Module):
     def forward(self, tok_feat: torch.Tensor, tok_kind: torch.Tensor, pair_code: torch.Tensor, mol_tok: torch.Tensor,
                 glob: torch.Tensor | None = None, tok_mol: torch.Tensor | None = None,
                 hide: torch.Tensor | None = None, unknown: torch.Tensor | None = None,
-                extra: torch.Tensor | None = None):
+                extra: torch.Tensor | None = None, pair_bias: torch.Tensor | None = None):
         rows, L, _ = pair_code.shape
         x = embed_sum(tok_feat, self.atom_emb, hide, unknown)
         if extra is not None:
@@ -239,6 +239,8 @@ class MoleculeEncoder(nn.Module):
         g = self.global_tok.view(1, -1) if glob is None else glob[tok_mol]
         x = torch.where((tok_kind == 1)[:, None], g.to(x.dtype), x).view(rows, L, -1)
         bias = self.attention_bias(pair_code, x.dtype)
+        if pair_bias is not None:
+            bias = bias + pair_bias.to(bias.dtype)
         if self.attn_res is None:
             for layer in self.layers:
                 x = layer(x, bias)

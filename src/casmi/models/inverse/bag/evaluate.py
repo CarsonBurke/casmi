@@ -50,6 +50,7 @@ class Engine:
         self.multi = cfg.recipe.multi
         self.total = cfg.recipe.total_peaks
         self.cuts = cfg.recipe.cuts
+        self.raw_iso = bool(getattr(model.cfg, "raw_iso", False))
         self.cross = model.cross is not None
         self.sparse = cfg.structure
         self.mols = Molecules()
@@ -155,7 +156,8 @@ class Engine:
             if self.sparse:
                 info = sparse.fill(self.spectra, v, scans[take])
             else:
-                info = units(self.spectra, self.unit_shape.units, v, scans[take], mass[take], self.multi, self.total)
+                info = units(self.spectra, self.unit_shape.units, v, scans[take], mass[take], self.multi, self.total,
+                             raw_iso=self.raw_iso)
             ok = info["fit"]
             assert ok.any()
             d = _device(buf, self.unit_shape, self.dev)
@@ -216,7 +218,7 @@ class Engine:
             unit_scans, unit_mass, owner = np.stack(unit_scans), np.array(unit_mass), np.array(owner)
         else:
             unit_scans, unit_mass, owner = scans, mass, np.arange(len(scans))
-        info = units(self.spectra, sh.units, v, unit_scans, unit_mass, self.multi, self.total)
+        info = units(self.spectra, sh.units, v, unit_scans, unit_mass, self.multi, self.total, raw_iso=self.raw_iso)
         if not info["fit"].all():
             return None
         ids = np.concatenate(cand)

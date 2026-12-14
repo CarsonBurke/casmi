@@ -70,6 +70,9 @@ class TrainConfig:
     seed: int = 0
     max_steps: int = 0
 
+    def __post_init__(self):
+        assert not hasattr(self.model, "raw_iso") or self.model.raw_iso == self.recipe.raw_iso
+
     @property
     def structure(self) -> bool:
         return isinstance(self.model, StructureConfig)
@@ -155,6 +158,29 @@ def arm_config(arm: str, held: int) -> TrainConfig:
                        lr=6e-4, muon_lr=6e-3, epochs=12.0,
                        inbatch_weight=0.15, swapguard_weight=0.0, cross_only_weight=0.20,
                        muon_parity_opt=True, adam_io=True, head_lr_mult=1.0)
+    if arm == "v5":
+        return replace(base,
+                       model=replace(base.model, n_layers=10, cross_layers=4, cross_tokens=96, fragment_cuts=3,
+                                     use_ret=False, formula_laplace=True, formula_all_elements=True,
+                                     bit_scale_max=100.0, bit_dropout=0.20, attn_dropout=0.0,
+                                     cross_physics=True, graph_fp_dropout=0.25, rich_bonds=True,
+                                     n_pool_queries=6, bit_mlp_hidden=768, bit_joint_d=0,
+                                     bit_bank_gate=False, bit_bank_norm=True, bit_bank_weights=True,
+                                     mass_student_t=True, mz_rope=True, attn_gate=True, v0_res=True, raw_iso=True),
+                       recipe=replace(base.recipe, hard=8, same=8, other=7, cuts=3, cross_cands=7,
+                                      p_ce_drop=0.35, p_single_scan=0.25, p_peak_drop=0.05, inten_jitter=0.12,
+                                      raw_iso=True),
+                       balance="np2",
+                       units=256, rows=44, entries=520_000, graph_rows=416,
+                       lr=6e-4, muon_lr=6e-3, epochs=14.0,
+                       inbatch_weight=0.15, swapguard_weight=0.0, cross_only_weight=0.20,
+                       muon_parity_opt=True, adam_io=True, head_lr_mult=1.0)
+    if arm == "pretrain_v5":
+        return replace(base,
+                       model=replace(base.model, n_layers=10, pretrain=True, attn_dropout=0.0,
+                                     mz_rope=True, attn_gate=True, v0_res=True, raw_iso=True),
+                       recipe=Recipe(same=0, other=0, cuts=0, cross=False, raw_iso=True),
+                       entries=64_000, graph_rows=0, objective="pretrain", epochs=4.0, warmup_epochs=0.25)
     if arm == "pretrain":
         return replace(base, model=replace(base.model, pretrain=True, attn_dropout=0.0),
                        recipe=Recipe(same=0, other=0, cuts=0, cross=False),
@@ -436,6 +462,9 @@ def _bag_hidden_matrices(model: BagModel, adam_io: bool) -> list[torch.nn.Parame
         exclude.add(id(model.spec_joint[-1].weight))
     if hasattr(model, "bank_gate"):
         exclude.add(id(model.bank_gate[-1].weight))
+    for layer in model.spec.layers:
+        if getattr(layer, "attn_gate", None) is not None:
+            exclude.add(id(layer.attn_gate.weight))
     if model.out is not None:
         exclude.add(id(model.out.weight))
     if isinstance(model.mol.out, torch.nn.Linear):
@@ -573,8 +602,8 @@ def main() -> None:
         init = {k: t.detach().clone() for k, t in pmodel.state_dict().items()
                 if k.startswith("spec.") and k != "spec.mask_token"}
         del pmodel, ckpt
-    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1"):
-        pcfg = arm_config("pretrain", a.held)
+    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5"):
+        pcfg = arm_config("pretrain_v5" if a.arm == "v5" else "pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
         print(json.dumps(pinfo), flush=True)

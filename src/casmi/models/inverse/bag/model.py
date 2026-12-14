@@ -27,10 +27,14 @@ from .spectra import KIND_BAG, KIND_PEAK, KIND_SCAN, MAX_SCANS, N_ISO
 
 ELEMENTS11 = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
 HETERO = (2, 3, 4, 5, 6, 7, 8)
+ELEMENTS16 = tuple(range(16))
+HETERO14 = tuple(range(2, 16))
 N_FORMULA = len(HETERO) + 2 * (len(ELEMENTS11) + 1)
+N_FORMULA16 = len(HETERO14) + 2 * (len(ELEMENTS16) + 1)
 NOMINAL = 2048
 PEAK_OUT = NOMINAL + 2
 RDBE = torch.tensor([1.0, -0.5, 0.5, 0.0, 0.5, 0.0, -0.5, -0.5, -0.5, -0.5])
+RDBE16 = torch.tensor([1.0, -0.5, 0.5, 0.0, 0.5, 0.0, -0.5, -0.5, -0.5, -0.5, 1.0, 0.5, 0.0, -0.5, -0.5, 0.5])
 BANKS = ((0, 2048), (2048, 6144), (6144, 8192), (8192, 9216))
 NB_LOGIT_CLAMP = 9.21
 
@@ -87,13 +91,21 @@ class BagConfig:
     bit_joint_d: int = 0
     bit_bank_gate: bool = False
     bit_bank_norm: bool = False
+    bit_bank_weights: bool = False
     mass_student_t: bool = False
+    mz_rope: bool = False
+    attn_gate: bool = False
+    v0_res: bool = False
+    raw_iso: bool = False
+    formula_all_elements: bool = False
+    rich_bonds: bool = False
     bits: bool = True
     formula: bool = True
     pretrain: bool = False
 
     def __post_init__(self):
         assert self.multi or not (self.n_pool_queries or self.bit_bank_gate or self.bit_joint_d)
+        assert not self.bit_bank_weights or (self.bits and self.bit_bank_norm and not self.bit_bank_gate)
 
     def inverse(self) -> InverseConfig:
         return InverseConfig(d_model=self.d_model, n_layers=self.n_layers, n_heads=self.n_heads, ffn_mult=self.ffn_mult,
@@ -103,7 +115,8 @@ class BagConfig:
                              cross_layers=self.cross_layers, cross_heads=self.cross_heads,
                              fragment_cuts=self.fragment_cuts if self.cross_layers else 0,
                              cross_physics=self.cross_physics if self.cross_layers else False,
-                             graph_fp_dropout=self.graph_fp_dropout)
+                             graph_fp_dropout=self.graph_fp_dropout,
+                             rich_bonds=self.rich_bonds)
 
     def record(self) -> dict:
         return asdict(self)
@@ -122,9 +135,16 @@ class BagEncoder(nn.Module):
         self.scan_index = nn.Embedding(MAX_SCANS, d)
         self.scan_ce = nn.Linear(4, d)
         self.attn_dropout = cfg.dropout if cfg.attn_dropout is None else cfg.attn_dropout
+        self.mz_rope = cfg.mz_rope
+        self.v0_res = cfg.v0_res
+        if cfg.mz_rope:
+            n_freq = (d // cfg.n_heads) // 4
+            lambdas = torch.logspace(math.log10(0.02), math.log10(1000.0), n_freq, dtype=torch.float32)
+            self.register_buffer("rope_omega", (2.0 * math.pi) / lambdas, persistent=False)
         self.layers = nn.ModuleList(
-            TransformerBlock(d, cfg.n_heads, cfg.ffn_mult, cfg.dropout, True, True, True, self.attn_dropout)
-            for _ in range(cfg.n_layers)
+            TransformerBlock(d, cfg.n_heads, cfg.ffn_mult, cfg.dropout, True, True, True, self.attn_dropout,
+                             attn_gate=cfg.attn_gate, v_res=(cfg.v0_res and i > 0))
+            for i in range(cfg.n_layers)
         )
         self.ln = nn.LayerNorm(d)
         if cfg.pretrain:
@@ -171,36 +191,51 @@ class BagEncoder(nn.Module):
             allowed = create_block_mask(_same_seg, B=R, H=None, Q_LEN=L, KV_LEN=L, device=x.device, BLOCK_SIZE=64)
         else:
             allowed = (seg[:, :, None] == seg[:, None, :])[:, None]
-        for layer in self.layers:
-            x = layer(x, allowed)
+        rope = None
+        if self.mz_rope:
+            unmasked_peak = (kind == KIND_PEAK) if masked is None else ((kind == KIND_PEAK) & ~masked)
+            pos_mz = torch.where(unmasked_peak | (kind == KIND_SCAN), mz.float(), torch.zeros_like(mz.float()))
+            ang = torch.remainder(
+                pos_mz.view(R, L, 1).double() * self.rope_omega[None, None, :].double(),
+                2.0 * math.pi,
+            ).float()
+            rope = (torch.cos(ang), torch.sin(ang))
+        v0 = self.layers[0].value_embed(x) if self.v0_res else None
+        for i, layer in enumerate(self.layers):
+            x = layer(x, allowed, v0=(v0 if i > 0 else None), rope=rope)
         return self.ln(x).flatten(0, 1)
 
 
 class FormulaHead(nn.Module):
-    def __init__(self, d: int, laplace: bool = False, hidden: int = 0, dropout: float = 0.0):
+    def __init__(self, d: int, laplace: bool = False, hidden: int = 0, dropout: float = 0.0, all_elements: bool = False):
         super().__init__()
         self.laplace = laplace
+        self.all_elements = all_elements
+        self.elems = ELEMENTS16 if all_elements else ELEMENTS11
+        self.hetero_idx = HETERO14 if all_elements else HETERO
+        n_out = N_FORMULA16 if all_elements else N_FORMULA
         if hidden:
             self.net = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, hidden), nn.GELU(), nn.Dropout(dropout),
-                                     nn.Linear(hidden, N_FORMULA))
+                                     nn.Linear(hidden, n_out))
         else:
-            self.net = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, N_FORMULA))
-        self.register_buffer("rdbe", RDBE, persistent=False)
+            self.net = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, n_out))
+        self.register_buffer("rdbe", RDBE16 if all_elements else RDBE, persistent=False)
 
     def forward(self, h: torch.Tensor) -> torch.Tensor:
         return self.net(h).float()
 
     def loglik(self, out: torch.Tensor, formula: torch.Tensor) -> torch.Tensor:
-        nh = len(HETERO)
+        nh = len(self.hetero_idx)
+        ne = len(self.elems) + 1
         f = formula.float()
         shape = torch.broadcast_shapes(out.shape[:-1], f.shape[:-1])
         out, f = out.expand(*shape, out.shape[-1]), f.expand(*shape, f.shape[-1])
         lo = -2.0
-        hetero, mu, log_sigma = out[..., :nh], out[..., nh:nh + 11], out[..., nh + 11:].clamp(lo, 4.0)
-        counts = f[..., list(ELEMENTS11)]
+        hetero, mu, log_sigma = out[..., :nh], out[..., nh:nh + ne], out[..., nh + ne:].clamp(lo, 4.0)
+        counts = f[..., list(self.elems)]
         rdbe = 1 + (counts * self.rdbe).sum(-1, keepdim=True)
         x = torch.cat([torch.log1p(counts), rdbe / 10], -1)
-        present = (f[..., list(HETERO)] > 0).float()
+        present = (f[..., list(self.hetero_idx)] > 0).float()
         bern = -F.binary_cross_entropy_with_logits(hetero, present, reduction="none").sum(-1)
         z = (x - mu) * torch.exp(-log_sigma)
         tail = (-z.abs() - log_sigma).sum(-1) if self.laplace else (-0.5 * z * z - log_sigma).sum(-1)
@@ -235,7 +270,8 @@ class BagModel(nn.Module):
             self.log_bit_scale = nn.Parameter(torch.tensor(math.log(40.0)))
         if cfg.formula:
             f_hidden = 512 if cfg.n_pool_queries else 0
-            self.formula = FormulaHead(rep_d, laplace=cfg.formula_laplace, hidden=f_hidden, dropout=cfg.dropout)
+            self.formula = FormulaHead(rep_d, laplace=cfg.formula_laplace, hidden=f_hidden, dropout=cfg.dropout,
+                                       all_elements=cfg.formula_all_elements)
             self.formula_weight = nn.Parameter(torch.tensor(-2.25 if cfg.formula_laplace else 0.1))
             self.mass_weight = nn.Parameter(torch.tensor(-3.0))
         if cfg.pretrain:
@@ -248,6 +284,8 @@ class BagModel(nn.Module):
             self.bank_gate = nn.Sequential(nn.LayerNorm(rep_d), nn.Linear(rep_d, len(BANKS)))
             nn.init.zeros_(self.bank_gate[-1].weight)
             nn.init.zeros_(self.bank_gate[-1].bias)
+        if cfg.bit_bank_weights:
+            self.bank_logits = nn.Parameter(torch.zeros(len(BANKS)))
         if cfg.bit_joint_d:
             self.spec_joint = nn.Sequential(
                 nn.LayerNorm(rep_d),
@@ -261,7 +299,8 @@ class BagModel(nn.Module):
         scalars = [*([] if self.log_scale is None else [self.log_scale]),
                    *((self.log_bit_scale,) if cfg.bits else ()),
                    *((self.formula_weight, self.mass_weight) if cfg.formula else ()),
-                   *((self.log_jcov_scale,) if cfg.bit_joint_d else ())]
+                   *((self.log_jcov_scale,) if cfg.bit_joint_d else ()),
+                   *((self.bank_logits,) if cfg.bit_bank_weights else ())]
         for p in scalars:
             p.scalar = True
 
@@ -369,8 +408,13 @@ class BagModel(nn.Module):
             scale = self.bit_scale()
             if getattr(self.cfg, "bit_bank_gate", False) or getattr(self.cfg, "bit_bank_norm", False):
                 use_gate = getattr(self.cfg, "bit_bank_gate", False)
+                use_bw = getattr(self.cfg, "bit_bank_weights", False) and not use_gate
                 ev_c = ev.float().clamp(-NB_LOGIT_CLAMP, NB_LOGIT_CLAMP) if use_gate else ev.float()
                 bw = (u["bank_w"][bags] if bags is not None else u["bank_w"]) if use_gate else None
+                gw = None
+                if use_bw:
+                    raw_w = 0.5 + 1.5 * torch.sigmoid(self.bank_logits.float())
+                    gw = raw_w / raw_w.mean()
                 acc = None
                 inv_nb = 1.0 / len(BANKS)
                 for b_idx, (a, e) in enumerate(BANKS):
@@ -379,13 +423,13 @@ class BagModel(nn.Module):
                     nb = bb.sum(-1, dtype=torch.float32).clamp(min=1).rsqrt()
                     if pairs:
                         dot = (qb.to(bb.dtype) * bb).sum(-1).float() * nb
-                        contrib = bw[:, b_idx] * dot if bw is not None else dot
+                        contrib = bw[:, b_idx] * dot if bw is not None else (gw[b_idx] * dot if gw is not None else dot)
                     elif shared:
                         dot = (qb.to(bb.dtype) @ bb.T).float() * nb[None]
-                        contrib = bw[:, b_idx : b_idx + 1] * dot if bw is not None else dot
+                        contrib = bw[:, b_idx : b_idx + 1] * dot if bw is not None else (gw[b_idx] * dot if gw is not None else dot)
                     else:
                         dot = torch.einsum("ub,ucb->uc", qb.to(bb.dtype), bb).float() * nb
-                        contrib = bw[:, b_idx : b_idx + 1] * dot if bw is not None else dot
+                        contrib = bw[:, b_idx : b_idx + 1] * dot if bw is not None else (gw[b_idx] * dot if gw is not None else dot)
                     acc = contrib if acc is None else (acc + contrib)
                 terms["bit"] = scale * inv_nb * acc
             else:
