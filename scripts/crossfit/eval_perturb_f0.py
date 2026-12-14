@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.pipeline.crossfit import perturb
+from casmi.pipeline.crossfit import bench_f0, perturb
 from casmi.pipeline.crossfit.inference import InferenceAssets, ReferenceMask
 from casmi.pipeline.crossfit.pipeline_cfg import PIPELINE_CONFIG_NAME, PipelineConfig
 
@@ -28,6 +28,7 @@ def main() -> int:
     ap.add_argument("--draws", type=int, default=500)
     ap.add_argument("--budget-minutes", type=float, default=180.0)
     ap.add_argument("--non-strict", action="store_true")
+    ap.add_argument("--allow-fold-mismatch", action="store_true")
     ap.add_argument("--out", type=Path, default=None)
     a = ap.parse_args()
 
@@ -35,6 +36,12 @@ def main() -> int:
         raise ValueError("--test and --bags must be provided together")
 
     cfg = PipelineConfig.load(a.bundle / "artifacts" / PIPELINE_CONFIG_NAME)
+    fold_audit_flags: list[str] = []
+    if a.test is None:
+        inferred_fold = 1 if a.subset == "panel_f1_tims_np" else 0
+        fold_audit_flags = bench_f0.enforce_bundle_fold(
+            a.bundle, inferred_fold, cfg, allow_mismatch=a.allow_fold_mismatch
+        )
     assets = InferenceAssets.load(a.bundle, a.static_root, cfg, device_name=a.device, strict=not a.non_strict)
 
     if a.test is not None and a.bags is not None:
@@ -68,6 +75,8 @@ def main() -> int:
         draws=a.draws,
         budget_minutes=a.budget_minutes,
     )
+    if fold_audit_flags:
+        out["flags"] = list(out.get("flags", [])) + list(fold_audit_flags)
 
     hdr = f"{'perturbation':18s} | {'RR':>6s} {'SE':>6s} {'top1':>5s} {'h25':>5s} | {'dClean':>7s} {'CI95':>17s} | {'ms/q':>7s} {'eSh':>3s} {'fb':>2s}"
     print(hdr)

@@ -1389,3 +1389,102 @@ def test_lists_structure_db_ext_ok_and_eval_panel1012(tmp_path: Path, monkeypatc
     assert parsed["limit"] == 2
     assert parsed["zero_prior"] is True
     assert parsed["force_fp16"] is True
+
+
+def test_audit_bundle_fold_catches_all_artifact_mismatches(tmp_path: Path):
+    bundle = tmp_path / "b_fold"
+    art = bundle / "artifacts"
+    (art / "analog_neural_bank").mkdir(parents=True)
+
+    (art / "prior_f0.json").write_text(json.dumps({"held": -1}), encoding="utf-8")
+    (art / "c1_gate.json").write_text(json.dumps({"held_fold": 0}), encoding="utf-8")
+    (art / "analog_neural_bank/manifest.json").write_text(json.dumps({"held_fold": 0}), encoding="utf-8")
+    torch.save({"config": {"held": 0}}, art / "bag_f0.pt")
+    torch.save({"held": 1}, art / "iso_f1.pt")
+
+    cfg = PipelineConfig(
+        stage1_kind="bag",
+        bag_ckpts=("bag_f0.pt",),
+        use_isophys=True,
+        iso_ckpts=("iso_f1.pt",),
+        use_c1_gate=True,
+        use_analog=True,
+        alpha_prior=0.25,
+    )
+
+    issues_f0 = bench_f0.audit_bundle_fold(bundle, 0, cfg=cfg)
+    assert any(x.startswith("PRIOR_FOLD_MISMATCH:prior_f0.json:held=-1:want=0") for x in issues_f0)
+    assert any(x.startswith("ISO_CKPT_FOLD_MISMATCH:iso_f1.pt:held=1:want=0") for x in issues_f0)
+    assert not any("BAG_CKPT_FOLD_MISMATCH" in x for x in issues_f0)
+    assert not any("C1_GATE_FOLD_MISMATCH" in x for x in issues_f0)
+    assert not any("ANALOG_BANK_FOLD_MISMATCH" in x for x in issues_f0)
+
+    with pytest.raises(ValueError, match="bundle fold audit failed"):
+        bench_f0.enforce_bundle_fold(bundle, 0, cfg=cfg, allow_mismatch=False)
+    allowed = bench_f0.enforce_bundle_fold(bundle, 0, cfg=cfg, allow_mismatch=True)
+    assert allowed == issues_f0
+
+    (art / "prior_f0.json").write_text(json.dumps({"held": 0}), encoding="utf-8")
+    torch.save({"held": 0}, art / "iso_f1.pt")
+    assert bench_f0.audit_bundle_fold(bundle, 0, cfg=cfg) == []
+
+    issues_f1 = bench_f0.audit_bundle_fold(bundle, 1, cfg=cfg)
+    assert len(issues_f1) == 5
+
+    cfg_zp = PipelineConfig(stage1_kind="bag", bag_ckpts=("bag_f0.pt",), use_c1_gate=False, use_analog=False, alpha_prior=0.0)
+    (art / "prior_f0.json").write_text(json.dumps({"held": -1}), encoding="utf-8")
+    (art / "analog_neural_bank/manifest.json").write_text(json.dumps({"held_fold": 1}), encoding="utf-8")
+    assert bench_f0.audit_bundle_fold(bundle, 0, cfg=cfg_zp) == []
+
+    torch.save({"recipe": {"held": [0]}}, art / "c3_writer.pt")
+    cfg_c3 = PipelineConfig(
+        stage1_kind="bag",
+        bag_ckpts=("bag_f0.pt",),
+        use_c1_gate=False,
+        use_analog=False,
+        alpha_prior=0.0,
+        use_c3=True,
+        c3_mode="online",
+        c3_writer_ckpt="c3_writer.pt",
+    )
+    assert bench_f0.audit_bundle_fold(bundle, 0, cfg=cfg_c3) == []
+    issues_wr = bench_f0.audit_bundle_fold(bundle, 1, cfg=cfg_c3)
+    assert any(x.startswith("WRITER_CKPT_FOLD_MISMATCH:c3_writer.pt:held=0:want=1") for x in issues_wr)
+
+
+def test_scoreboard_discover_panel1012_runs(tmp_path: Path):
+    sb = _load_script("scoreboard_p1012_test", "scripts/crossfit/scoreboard.py")
+    d_ok = {
+        "tag": "cand_a",
+        "fold": 0,
+        "zero_prior": False,
+        "force_fp16": True,
+        "limit": None,
+        "flags": [],
+        "slices": {
+            "strict_db_c2": {
+                "n": 109,
+                "rr": 0.8177,
+                "top1": 0.743,
+                "hit25": 0.945,
+                "vs_v13_nowr": {"delta": 0.0010},
+                "vs_v13_ship": {"delta": -0.0074},
+                "vs_v32": {"delta": 0.0},
+            },
+            "pure_c2_strict": {"rr": 0.7983},
+            "e180_clean": {"rr": 0.8944},
+            "writer_unexposed_pub": {"rr": 0.6839},
+            "timstof_np_250": {"rr": 0.9157},
+            "c1_48q": {"rr": 0.9615},
+        },
+    }
+    (tmp_path / "cand_a__f0_fp16.json").write_text(json.dumps(d_ok), encoding="utf-8")
+    (tmp_path / "cand_smoke__f0.json").write_text(json.dumps({**d_ok, "tag": "sm", "limit": 5}), encoding="utf-8")
+    (tmp_path / "cand_f1__f1.json").write_text(json.dumps({**d_ok, "tag": "f1", "fold": 1}), encoding="utf-8")
+
+    rows = sb._discover_panel1012_runs(fold=0, root_dir=tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["name"] == "cand_a[fp16]"
+    assert rows[0]["strict_rr"] == pytest.approx(0.8177)
+    assert rows[0]["d_v13nw"] == pytest.approx(0.0010)
+    assert rows[0]["e180"] == pytest.approx(0.8944)

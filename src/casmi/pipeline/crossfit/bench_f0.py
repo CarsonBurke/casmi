@@ -129,6 +129,188 @@ def detect_spectral_ext_c3_leak(
     }
 
 
+def _extract_held_set(obj: object) -> tuple[int, ...] | None:
+    if isinstance(obj, dict):
+        for k in ("held_fold", "held"):
+            v = obj.get(k)
+            if v is None or isinstance(v, bool):
+                continue
+            if isinstance(v, (list, tuple)):
+                vals: list[int] = []
+                ok = True
+                for item in v:
+                    if isinstance(item, bool):
+                        ok = False
+                        break
+                    try:
+                        vals.append(int(item))
+                    except (TypeError, ValueError):
+                        ok = False
+                        break
+                if ok:
+                    return tuple(vals)
+                continue
+            try:
+                return (int(v),)
+            except (TypeError, ValueError):
+                pass
+        for sub_k in ("config", "recipe", "cfg"):
+            sub = obj.get(sub_k)
+            if isinstance(sub, dict):
+                got = _extract_held_set(sub)
+                if got is not None:
+                    return got
+            elif sub is not None:
+                v = getattr(sub, "held", None)
+                if v is not None and not isinstance(v, bool):
+                    if isinstance(v, (list, tuple)):
+                        try:
+                            return tuple(int(x) for x in v if not isinstance(x, bool))
+                        except (TypeError, ValueError):
+                            pass
+                    else:
+                        try:
+                            return (int(v),)
+                        except (TypeError, ValueError):
+                            pass
+    return None
+
+
+def _held_matches(held_vals: tuple[int, ...] | None, want: int) -> bool:
+    if held_vals is None:
+        return True
+    return len(held_vals) > 0 and want in held_vals
+
+
+def _fmt_held(held_vals: tuple[int, ...]) -> str:
+    return str(held_vals[0]) if len(held_vals) == 1 else str(list(held_vals))
+
+
+def audit_bundle_fold(
+    bundle: Path,
+    fold: int,
+    cfg: object | None = None,
+    *,
+    check_ckpts: bool = True,
+) -> list[str]:
+    want = int(fold)
+    b = Path(bundle)
+    art = b / "artifacts" if (b / "artifacts").is_dir() else b
+    if not art.is_dir():
+        return []
+    issues: list[str] = []
+
+    alpha_prior = float(getattr(cfg, "alpha_prior", 1.0)) if cfg is not None else 1.0
+    prior_p: Path | None = None
+    if alpha_prior != 0.0:
+        for pname in ("prior_f0.json", "prior.json"):
+            cand = art / pname
+            if cand.is_file():
+                prior_p = cand
+                break
+        if prior_p is None:
+            extra_p = sorted(p for p in art.glob("prior*.json") if p.is_file())
+            if len(extra_p) == 1:
+                prior_p = extra_p[0]
+        if prior_p is not None:
+            try:
+                h_pr = _extract_held_set(json.loads(prior_p.read_text(encoding="utf-8")))
+            except Exception:
+                h_pr = None
+            if h_pr is not None and not _held_matches(h_pr, want):
+                issues.append(f"PRIOR_FOLD_MISMATCH:{prior_p.name}:held={_fmt_held(h_pr)}:want={want}")
+
+    use_c1 = bool(getattr(cfg, "use_c1_gate", True)) if cfg is not None else True
+    if use_c1:
+        c1_p = art / "c1_gate.json"
+        if c1_p.is_file():
+            try:
+                h_c1 = _extract_held_set(json.loads(c1_p.read_text(encoding="utf-8")))
+            except Exception:
+                h_c1 = None
+            if h_c1 is not None and not _held_matches(h_c1, want):
+                issues.append(f"C1_GATE_FOLD_MISMATCH:{c1_p.name}:held={_fmt_held(h_c1)}:want={want}")
+
+    want_an_bank = cfg is None or (
+        bool(getattr(cfg, "use_analog", True)) and str(getattr(cfg, "stage1_kind", "bag")) == "bag"
+    )
+    if want_an_bank:
+        for mf in sorted(art.rglob("manifest.json")):
+            if not mf.is_file() or not mf.parent.name.startswith("analog_neural_bank"):
+                continue
+            try:
+                h_bk = _extract_held_set(json.loads(mf.read_text(encoding="utf-8")))
+            except Exception:
+                h_bk = None
+            if h_bk is not None and not _held_matches(h_bk, want):
+                issues.append(f"ANALOG_BANK_FOLD_MISMATCH:{mf.parent.name}:held={_fmt_held(h_bk)}:want={want}")
+
+    if check_ckpts and cfg is not None:
+        import torch
+
+        if str(getattr(cfg, "stage1_kind", "")) == "bag":
+            raw_bags = getattr(cfg, "bag_ckpts", ()) or ()
+            bag_paths = [art / rel for rel in raw_bags] if raw_bags else [art / "bag_model.pt"]
+            for cp in bag_paths:
+                if not cp.is_file():
+                    continue
+                try:
+                    ck = torch.load(cp, map_location="cpu", weights_only=False)
+                except Exception:
+                    continue
+                h_b = _extract_held_set(ck)
+                if h_b is not None and not _held_matches(h_b, want):
+                    issues.append(f"BAG_CKPT_FOLD_MISMATCH:{cp.name}:held={_fmt_held(h_b)}:want={want}")
+                if alpha_prior != 0.0 and prior_p is None and isinstance(ck, dict) and isinstance(ck.get("prior"), dict):
+                    h_ep = _extract_held_set(ck["prior"])
+                    if h_ep is not None and not _held_matches(h_ep, want):
+                        issues.append(f"PRIOR_FOLD_MISMATCH:{cp.name}#prior:held={_fmt_held(h_ep)}:want={want}")
+
+        if bool(getattr(cfg, "use_isophys", False)):
+            raw_isos = getattr(cfg, "iso_ckpts", ()) or ()
+            iso_paths = [art / rel for rel in raw_isos] if raw_isos else [art / "isophys.pt"]
+            for ip in iso_paths:
+                if not ip.is_file():
+                    continue
+                try:
+                    h_i = _extract_held_set(torch.load(ip, map_location="cpu", weights_only=False))
+                except Exception:
+                    h_i = None
+                if h_i is not None and not _held_matches(h_i, want):
+                    issues.append(f"ISO_CKPT_FOLD_MISMATCH:{ip.name}:held={_fmt_held(h_i)}:want={want}")
+
+        if bool(getattr(cfg, "use_c3", False)) and str(getattr(cfg, "c3_mode", "off")) == "online":
+            raw_wr = getattr(cfg, "c3_writer_ckpt", None)
+            wr_p: Path | None = None
+            if raw_wr is not None:
+                wr_s = str(raw_wr).strip()
+                if wr_s and wr_s.lower() != "none":
+                    wr_p = (art / "c3_writer.pt") if wr_s.lower() == "auto" else (art / wr_s)
+            if wr_p is not None and wr_p.is_file():
+                try:
+                    h_w = _extract_held_set(torch.load(wr_p, map_location="cpu", weights_only=False))
+                except Exception:
+                    h_w = None
+                if h_w is not None and not _held_matches(h_w, want):
+                    issues.append(f"WRITER_CKPT_FOLD_MISMATCH:{wr_p.name}:held={_fmt_held(h_w)}:want={want}")
+
+    return issues
+
+
+def enforce_bundle_fold(
+    bundle: Path,
+    fold: int,
+    cfg: object | None = None,
+    *,
+    allow_mismatch: bool = False,
+    check_ckpts: bool = True,
+) -> list[str]:
+    issues = audit_bundle_fold(bundle, fold, cfg=cfg, check_ckpts=check_ckpts)
+    if issues and not allow_mismatch:
+        raise ValueError(f"bundle fold audit failed for fold={int(fold)}: {issues}")
+    return issues
+
+
 def _top_ranked(iss: pl.DataFrame) -> pl.DataFrame:
     counts = iss.group_by("molecule_id", "rank").agg(pl.len().alias("n_at_rank")).sort("molecule_id", "rank")
     counts = counts.with_columns(better=(pl.col("n_at_rank").cum_sum().over("molecule_id") - pl.col("n_at_rank")).cast(pl.Int64))

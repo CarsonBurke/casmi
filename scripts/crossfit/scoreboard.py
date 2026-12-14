@@ -402,6 +402,84 @@ def build_scoreboard(
     return rows_out, cal_diag, slices_out
 
 
+def _discover_panel1012_runs(fold: int = 0, root_dir: Path | None = None) -> list[dict]:
+    base = (panel.RUNS / "panel1012_f0") if root_dir is None else Path(root_dir)
+    if not base.is_dir():
+        return []
+    out: list[dict] = []
+    for p in sorted(base.glob("*.json")):
+        if "_smoke" in p.stem:
+            continue
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(d, dict) or d.get("limit") is not None:
+            continue
+        raw_fold = d.get("fold", 0)
+        if raw_fold is None or isinstance(raw_fold, bool):
+            continue
+        try:
+            if int(raw_fold) != int(fold):
+                continue
+        except (TypeError, ValueError):
+            continue
+        sl = d.get("slices")
+        sd = sl.get("strict_db_c2") if isinstance(sl, dict) else None
+        if not isinstance(sd, dict):
+            continue
+        label = str(d.get("tag") or p.stem)
+        if d.get("zero_prior"):
+            label += "[zp]"
+        if d.get("force_fp16"):
+            label += "[fp16]"
+        out.append({
+            "name": label,
+            "path": str(p),
+            "n": int(sd.get("n") or 0),
+            "strict_rr": float(sd["rr"]) if sd.get("rr") is not None else None,
+            "top1": float(sd["top1"]) if sd.get("top1") is not None else None,
+            "hit25": float(sd["hit25"]) if sd.get("hit25") is not None else None,
+            "d_v13nw": float(sd["vs_v13_nowr"]["delta"]) if isinstance(sd.get("vs_v13_nowr"), dict) and sd["vs_v13_nowr"].get("delta") is not None else None,
+            "d_v13sh": float(sd["vs_v13_ship"]["delta"]) if isinstance(sd.get("vs_v13_ship"), dict) and sd["vs_v13_ship"].get("delta") is not None else None,
+            "d_v32": float(sd["vs_v32"]["delta"]) if isinstance(sd.get("vs_v32"), dict) and sd["vs_v32"].get("delta") is not None else None,
+            "pure_c2": float(sl["pure_c2_strict"]["rr"]) if isinstance(sl.get("pure_c2_strict"), dict) and sl["pure_c2_strict"].get("rr") is not None else None,
+            "e180": float(sl["e180_clean"]["rr"]) if isinstance(sl.get("e180_clean"), dict) and sl["e180_clean"].get("rr") is not None else None,
+            "w_unexp": float(sl["writer_unexposed_pub"]["rr"]) if isinstance(sl.get("writer_unexposed_pub"), dict) and sl["writer_unexposed_pub"].get("rr") is not None else None,
+            "tims250": float(sl["timstof_np_250"]["rr"]) if isinstance(sl.get("timstof_np_250"), dict) and sl["timstof_np_250"].get("rr") is not None else None,
+            "c1_48q": float(sl["c1_48q"]["rr"]) if isinstance(sl.get("c1_48q"), dict) and sl["c1_48q"].get("rr") is not None else None,
+            "flags": list(d.get("flags") or []),
+        })
+    out.sort(key=lambda r: _sort_desc(r["strict_rr"]), reverse=True)
+    return out
+
+
+def _print_panel1012(rows: list[dict], fold: int) -> None:
+    if not rows:
+        return
+    print(f"\nApples-to-apples panel_1012 Fold-{fold} vs v13 (0.529 LB) / v32 (strict_db_c2):")
+    hdr = (
+        f"{'system':30s} | {'n':>3s} {'strC2':>6s} {'top1':>5s} {'h25':>5s} | "
+        f"{'d_v13nw':>7s} {'d_v13sh':>7s} {'d_v32':>7s} | "
+        f"{'e180':>6s} {'wUnexp':>6s} {'tim250':>6s} {'c1_48':>6s} | flags"
+    )
+    print(hdr)
+    print("-" * len(hdr))
+    def _f(val: float | None, w: int = 6, signed: bool = False) -> str:
+        if val is None or not np.isfinite(val):
+            return f"{'n/a':>{w}s}"
+        return f"{val:+{w}.4f}" if signed else f"{val:{w}.4f}"
+    for r in rows:
+        fl = ",".join(r["flags"]) if r["flags"] else "-"
+        t1_s = f"{r['top1']:5.3f}" if (r["top1"] is not None and np.isfinite(r["top1"])) else "  n/a"
+        h25_s = f"{r['hit25']:5.3f}" if (r["hit25"] is not None and np.isfinite(r["hit25"])) else "  n/a"
+        print(
+            f"{r['name'][:30]:30s} | {r['n']:3d} {_f(r['strict_rr'])} {t1_s} {h25_s} | "
+            f"{_f(r['d_v13nw'], 7, True)} {_f(r['d_v13sh'], 7, True)} {_f(r['d_v32'], 7, True)} | "
+            f"{_f(r['e180'])} {_f(r['w_unexp'])} {_f(r['tims250'])} {_f(r['c1_48q'])} | {fl}"
+        )
+
+
 def _print_benches(benches: dict[str, list[dict]]) -> None:
     c2_rows = benches.get("c2_np_bench_f0", [])
     if c2_rows:
@@ -587,6 +665,8 @@ def main() -> None:
             )
 
     _print_benches(benches)
+    p1012_rows = [] if args.no_auto_benches else _discover_panel1012_runs(fold=args.fold)
+    _print_panel1012(p1012_rows, fold=args.fold)
     if args.slices:
         _print_slices(rows_out, slices_out)
 
@@ -602,7 +682,7 @@ def main() -> None:
 
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"rows": rows_out, "calibrations": cal_diag, "benches": benches}
+        payload = {"rows": rows_out, "calibrations": cal_diag, "benches": benches, "panel1012": p1012_rows}
         if args.slices:
             payload["slices"] = slices_out
         args.out.write_text(json.dumps(perturb.json_sanitize(payload), indent=2, allow_nan=False) + "\n")

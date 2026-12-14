@@ -406,6 +406,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--keep-c3", action="store_true")
     ap.add_argument("--include-v13-masked-c3", action="store_true")
     ap.add_argument("--force-fp16", action="store_true")
+    ap.add_argument("--allow-fold-mismatch", action="store_true")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--draws", type=int, default=1000)
     ap.add_argument("--device", type=str, default="auto")
@@ -422,6 +423,9 @@ def main(argv: list[str] | None = None) -> None:
     if not args.keep_c3:
         cfg = replace(cfg, use_c3=False)
 
+    fold_audit_flags = bench_f0.enforce_bundle_fold(
+        bundle_root, int(args.fold), cfg, allow_mismatch=args.allow_fold_mismatch
+    )
     batches, bags_df, slices_map = load_panel1012_queries(
         fold=args.fold,
         strict_db_only=not args.include_v13_masked_c3,
@@ -442,6 +446,8 @@ def main(argv: list[str] | None = None) -> None:
 
     issued = _predictions_to_issued(merged_keys, merged_smiles)
     summary = judge_panel1012(issued, bags_df, slices_map, draws=args.draws)
+    if fold_audit_flags:
+        summary["flags"] = list(summary.get("flags", [])) + list(fold_audit_flags)
     summary["tag"] = args.tag
     summary["fold"] = int(args.fold)
     summary["zero_prior"] = bool(args.zero_prior)

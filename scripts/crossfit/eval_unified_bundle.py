@@ -954,6 +954,7 @@ def evaluate_bundle(
     all_bags: pl.DataFrame | None = None,
     predict_fn: Callable[..., PredictionResult] | None = None,
     dump_c3_oof: bool = False,
+    allow_fold_mismatch: bool = False,
 ) -> dict:
     t_total = time.perf_counter()
     clean_tag = _validate_tag(tag)
@@ -974,6 +975,11 @@ def evaluate_bundle(
     eff_static = resolve_static_root(static_root)
     base_cfg = PipelineConfig.load(cfg_p) if cfg is None else cfg
     eff_cfg, parsed_override = apply_config_overrides(base_cfg, override_json)
+    fold_audit_flags = (
+        bench_f0.enforce_bundle_fold(bundle_root, int(fold), eff_cfg, allow_mismatch=allow_fold_mismatch)
+        if assets is None
+        else []
+    )
     eff_assets = (
         InferenceAssets.load(bundle_root, eff_static, eff_cfg, device_name=device, strict=strict)
         if assets is None
@@ -1174,6 +1180,7 @@ def evaluate_bundle(
             "config_path": str(cfg_p),
             "static_root": str(eff_static),
             "fold": int(fold),
+            "fold_audit_flags": fold_audit_flags,
             "benches": list(eff_benches),
             "arms": list(arms),
             "smoke": limit is not None,
@@ -1216,6 +1223,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--config", type=Path, default=None)
     ap.add_argument("--dump-c3-oof", action=argparse.BooleanOptionalAction, default=False)
+    ap.add_argument("--allow-fold-mismatch", action="store_true", default=False)
     return ap
 
 
@@ -1237,6 +1245,7 @@ def main(argv: list[str] | None = None) -> int:
         out_dir=args.out_dir,
         config_path=args.config,
         dump_c3_oof=args.dump_c3_oof,
+        allow_fold_mismatch=args.allow_fold_mismatch,
     )
     return 0
 
