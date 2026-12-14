@@ -172,7 +172,7 @@ class BayesianInterleaveParams:
     w_cat_margin: float = 0.65
     w_cat_prior: float = 0.45
     w_pms3_top1: float = 3.0
-    c1_veto: float = 0.35
+    c1_veto: float = 0.85
     min_pi: float = 0.02
     max_pi: float = 0.85
     temp_cat: float = 3.0
