@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import polars as pl
+from numba import njit
 
 from casmi.pipeline.crossfit import folds, roster
 
@@ -29,6 +30,326 @@ from .spectra import MAX_SCANS, Spectra, units
 
 WINDOW_PPM = roster.WINDOW_PPM
 TAKE = np.repeat(list(roster.TEST_SPECTRA_COUNTS), list(roster.TEST_SPECTRA_COUNTS.values()))
+
+
+@njit(cache=True, nogil=True)
+def _rng_next(state: np.uint64) -> tuple[np.uint64, np.uint64]:
+    x = state
+    x ^= x >> np.uint64(12)
+    x ^= x << np.uint64(25)
+    x ^= x >> np.uint64(27)
+    return x, x * np.uint64(2685821657736338717)
+
+
+@njit(cache=True, nogil=True)
+def _rng_int(state: np.uint64, bound: np.int64) -> tuple[np.uint64, np.int64]:
+    state, r = _rng_next(state)
+    return state, np.int64(((r >> np.uint64(32)) * np.uint64(bound)) >> np.uint64(32))
+
+
+@njit(cache=True, nogil=True)
+def _shuffle_small(arr: np.ndarray, n: np.int64, state: np.uint64) -> np.uint64:
+    for i in range(n - 1, 0, -1):
+        state, j = _rng_int(state, i + 1)
+        tmp = arr[i]
+        arr[i] = arr[j]
+        arr[j] = tmp
+    return state
+
+
+@njit(cache=True, nogil=True)
+def _formula_eq(a: np.ndarray, b: np.ndarray) -> bool:
+    eq = True
+    for k in range(16):
+        if a[k] != b[k]:
+            eq = False
+            break
+    return eq
+
+
+@njit(cache=True, nogil=True)
+def _in_small(val: np.int64, arr: np.ndarray, n: np.int64) -> bool:
+    found = False
+    for i in range(n):
+        if arr[i] == val:
+            found = True
+            break
+    return found
+
+
+@njit(cache=True, nogil=True)
+def _sample_window_cands(
+    s_lo: np.int64,
+    s_hi: np.int64,
+    g_lo: np.int64,
+    g_hi: np.int64,
+    e_lo: np.int64,
+    e_hi: np.int64,
+    cat_n: np.int64,
+    cat_x: np.int64,
+    truth: np.int64,
+    truth_ident: np.int64,
+    formula: np.ndarray,
+    group_off: np.ndarray,
+    group_formula: np.ndarray,
+    ident: np.ndarray,
+    ext_ok: np.ndarray,
+    ext_formula: np.ndarray,
+    h_rows: np.ndarray,
+    lib_lo: np.int64,
+    lib_hi: np.int64,
+    lib_ok: np.ndarray,
+    lib_hide: np.ndarray,
+    lib_mol: np.ndarray,
+    mol_formula: np.ndarray,
+    bag_fold: np.int64,
+    r_hard: np.int64,
+    r_same: np.int64,
+    r_other: np.int64,
+    K: np.int64,
+    id0: np.int64,
+    seed: np.uint64,
+    ids_out: np.ndarray,
+    logw_out: np.ndarray,
+    xlogw_out: np.ndarray,
+) -> np.uint64:
+    state = seed if seed != np.uint64(0) else np.uint64(0x9E3779B97F4A7C15)
+    C = len(ids_out)
+    for j in range(C):
+        ids_out[j] = -1
+        logw_out[j] = 0.0
+    for j in range(len(xlogw_out)):
+        xlogw_out[j] = 0.0
+    ids_out[0] = id0
+
+    n_g = g_hi - g_lo
+    g_same = np.zeros(n_g, np.bool_)
+    for gi in range(n_g):
+        if _formula_eq(group_formula[g_lo + gi], formula):
+            g_same[gi] = True
+
+    n_h_valid = np.int64(0)
+    h_valid = np.empty(len(h_rows), np.int64)
+    if r_hard > 0 and len(h_rows) > 0 and 0 <= truth < cat_n and s_hi > s_lo:
+        for i in range(len(h_rows)):
+            hr = h_rows[i]
+            if hr < s_lo or hr >= s_hi or hr in (truth, truth_ident):
+                continue
+            if np.int64(ident[hr]) != hr:
+                continue
+            lo_g = np.int64(0)
+            hi_g = n_g
+            while lo_g + 1 < hi_g:
+                mid = (lo_g + hi_g) >> 1
+                if np.int64(group_off[g_lo + mid]) <= hr:
+                    lo_g = mid
+                else:
+                    hi_g = mid
+            if g_same[lo_g] and not _in_small(hr, h_valid, n_h_valid):
+                h_valid[n_h_valid] = hr
+                n_h_valid += 1
+
+    n_lib_s = np.int64(0)
+    n_lib_o = np.int64(0)
+    lib_s_cap = max(r_same, np.int64(1))
+    lib_o_cap = max(r_other, np.int64(1))
+    lib_s_res = np.empty(lib_s_cap, np.int64)
+    lib_o_res = np.empty(lib_o_cap, np.int64)
+    for l_idx in range(lib_lo, lib_hi):
+        if not lib_ok[l_idx]:
+            continue
+        if ((lib_hide[l_idx] >> bag_fold) & np.int64(1)) != 0:
+            continue
+        row_id = cat_n + cat_x + l_idx
+        if _formula_eq(mol_formula[lib_mol[l_idx]], formula):
+            if n_lib_s < lib_s_cap:
+                lib_s_res[n_lib_s] = row_id
+            else:
+                state, pos = _rng_int(state, n_lib_s + 1)
+                if pos < lib_s_cap:
+                    lib_s_res[pos] = row_id
+            n_lib_s += 1
+        else:
+            if n_lib_o < lib_o_cap:
+                lib_o_res[n_lib_o] = row_id
+            else:
+                state, pos = _rng_int(state, n_lib_o + 1)
+                if pos < lib_o_cap:
+                    lib_o_res[pos] = row_id
+            n_lib_o += 1
+
+    k_h = n_h_valid if n_h_valid < r_hard else r_hard
+    h_pick = np.empty(max(k_h, np.int64(1)), np.int64)
+    if k_h > 0:
+        if n_h_valid <= k_h:
+            for i in range(k_h):
+                h_pick[i] = h_valid[i]
+        else:
+            for i in range(n_h_valid):
+                if i < k_h:
+                    h_pick[i] = h_valid[i]
+                else:
+                    state, pos = _rng_int(state, i + 1)
+                    if pos < k_h:
+                        h_pick[pos] = h_valid[i]
+        state = _shuffle_small(h_pick, k_h, state)
+
+    max_same_draw = r_same + r_hard - k_h
+    max_other_draw = r_other
+    same_res = np.empty(max(max_same_draw, np.int64(1)), np.int64)
+    other_res = np.empty(max(max_other_draw, np.int64(1)), np.int64)
+    n_same = np.int64(0)
+    n_other = np.int64(0)
+
+    for gi in range(n_g):
+        a = np.int64(group_off[g_lo + gi])
+        b = np.int64(group_off[g_lo + gi + 1])
+        if g_same[gi]:
+            for r in range(a, b):
+                if r in (truth, truth_ident) or np.int64(ident[r]) != r:
+                    continue
+                if n_h_valid > 0 and _in_small(r, h_valid, n_h_valid):
+                    continue
+                if max_same_draw > 0:
+                    if n_same < max_same_draw:
+                        same_res[n_same] = r
+                    else:
+                        state, pos = _rng_int(state, n_same + 1)
+                        if pos < max_same_draw:
+                            same_res[pos] = r
+                n_same += 1
+        else:
+            for r in range(a, b):
+                if r in (truth, truth_ident) or np.int64(ident[r]) != r:
+                    continue
+                if max_other_draw > 0:
+                    if n_other < max_other_draw:
+                        other_res[n_other] = r
+                    else:
+                        state, pos = _rng_int(state, n_other + 1)
+                        if pos < max_other_draw:
+                            other_res[pos] = r
+                n_other += 1
+
+    for e in range(e_lo, e_hi):
+        if not ext_ok[e]:
+            continue
+        row_id = cat_n + e
+        if row_id == truth:
+            continue
+        if _formula_eq(ext_formula[e], formula):
+            if max_same_draw > 0:
+                if n_same < max_same_draw:
+                    same_res[n_same] = row_id
+                else:
+                    state, pos = _rng_int(state, n_same + 1)
+                    if pos < max_same_draw:
+                        same_res[pos] = row_id
+            n_same += 1
+        else:
+            if max_other_draw > 0:
+                if n_other < max_other_draw:
+                    other_res[n_other] = row_id
+                else:
+                    state, pos = _rng_int(state, n_other + 1)
+                    if pos < max_other_draw:
+                        other_res[pos] = row_id
+            n_other += 1
+
+    cap_ls = max(np.int64(0), r_same - (np.int64(1) if n_same > 0 else np.int64(0))) if r_hard > 0 else r_same
+    cap_lo = max(np.int64(0), r_other - (np.int64(1) if n_other > 0 else np.int64(0))) if r_hard > 0 else r_other
+    n_ls = n_lib_s if n_lib_s < cap_ls else cap_ls
+    n_lo = n_lib_o if n_lib_o < cap_lo else cap_lo
+    rem_same = r_same - n_ls + r_hard - k_h
+    n_s_draw = n_same if n_same < rem_same else rem_same
+    rem_other = r_other - n_lo
+    n_o_draw = n_other if n_other < rem_other else rem_other
+
+    if n_s_draw > 0:
+        same_avail = n_same if n_same < max_same_draw else max_same_draw
+        state = _shuffle_small(same_res, same_avail, state)
+    if n_ls > 0:
+        lib_s_avail = n_lib_s if n_lib_s < lib_s_cap else lib_s_cap
+        state = _shuffle_small(lib_s_res, lib_s_avail, state)
+    if n_o_draw > 0:
+        other_avail = n_other if n_other < max_other_draw else max_other_draw
+        state = _shuffle_small(other_res, other_avail, state)
+    if n_lo > 0:
+        lib_o_avail = n_lib_o if n_lib_o < lib_o_cap else lib_o_cap
+        state = _shuffle_small(lib_o_res, lib_o_avail, state)
+
+    if K > 0:
+        totals = np.array([n_h_valid, n_same, n_lib_s, n_other, n_lib_o], np.int64)
+        draws = np.array([k_h, n_s_draw, n_ls, n_o_draw, n_lo], np.int64)
+        alloc = np.zeros(5, np.int64)
+        used = np.int64(0)
+        for s_idx in range(5):
+            if draws[s_idx] > 0:
+                alloc[s_idx] = 1
+                used += 1
+        rem_x = (K - 1) - used
+        for s_idx in range(5):
+            if rem_x <= 0:
+                break
+            add = draws[s_idx] - alloc[s_idx]
+            if add > rem_x:
+                add = rem_x
+            if add > 0:
+                alloc[s_idx] += add
+                rem_x -= add
+        ax = np.int64(1)
+        as1 = K
+        for s_idx in range(5):
+            ns_d = draws[s_idx]
+            if ns_d == 0:
+                continue
+            nx = alloc[s_idx]
+            tot_n = totals[s_idx]
+            lw_s1 = np.float32(np.log(np.float64(tot_n) / np.float64(ns_d)))
+            lw_x = np.float32(np.log(np.float64(tot_n) / np.float64(nx))) if nx > 0 else np.float32(0.0)
+            src = h_pick if s_idx == 0 else (same_res if s_idx == 1 else (lib_s_res if s_idx == 2 else (other_res if s_idx == 3 else lib_o_res)))
+            for j in range(nx):
+                ids_out[ax] = src[j]
+                logw_out[ax] = lw_s1
+                xlogw_out[ax] = lw_x
+                ax += 1
+            for j in range(nx, ns_d):
+                ids_out[as1] = src[j]
+                logw_out[as1] = lw_s1
+                as1 += 1
+    else:
+        at = np.int64(1)
+        if n_ls > 0:
+            lw = np.float32(np.log(np.float64(n_lib_s) / np.float64(n_ls)))
+            for j in range(n_ls):
+                ids_out[at] = lib_s_res[j]
+                logw_out[at] = lw
+                at += 1
+        if n_lo > 0:
+            lw = np.float32(np.log(np.float64(n_lib_o) / np.float64(n_lo)))
+            for j in range(n_lo):
+                ids_out[at] = lib_o_res[j]
+                logw_out[at] = lw
+                at += 1
+        if k_h > 0:
+            lw = np.float32(np.log(np.float64(n_h_valid) / np.float64(k_h)))
+            for j in range(k_h):
+                ids_out[at] = h_pick[j]
+                logw_out[at] = lw
+                at += 1
+        if n_s_draw > 0:
+            lw = np.float32(np.log(np.float64(n_same) / np.float64(n_s_draw)))
+            for j in range(n_s_draw):
+                ids_out[at] = same_res[j]
+                logw_out[at] = lw
+                at += 1
+        if n_o_draw > 0:
+            lw = np.float32(np.log(np.float64(n_other) / np.float64(n_o_draw)))
+            for j in range(n_o_draw):
+                ids_out[at] = other_res[j]
+                logw_out[at] = lw
+                at += 1
+    return state
 
 
 @dataclass
@@ -94,16 +415,18 @@ class Fit:
 
 
 class Sampler:
-    def __init__(self, fit: Fit, recipe: Recipe, shape: Shape, seed: int):
+    def __init__(self, fit: Fit, recipe: Recipe, shape: Shape, seed: int, frag_cache_cap: int = 32768):
         self.fit, self.recipe, self.shape = fit, recipe, shape
         self.spectra = Spectra()
         self.mols = Molecules()
         self.cat = self.mols.cat
         self.seed = seed
         self.hard_bank = hard.HardBank(fit.held, min_k=recipe.hard) if recipe.hard > 0 else None
-        self.frag_cache = FragmentCache(65536) if (recipe.cross and recipe.cuts) else None
+        self.frag_cache = FragmentCache(frag_cache_cap) if (recipe.cross and recipe.cuts) else None
         assert np.array_equal(self.mols.lib_mol, fit.lib_mol), "library order differs from the molecule index"
         self.lib_ok = fit.lib_ok & self.mols.mol_formula[fit.lib_mol].any(axis=1)
+        self._empty_h = np.zeros(0, np.int64)
+        self._empty_xw = np.zeros(0, np.float32)
 
     def view(self, i: int, rng: np.random.Generator) -> tuple[np.ndarray, float]:
         f = self.fit
@@ -130,222 +453,65 @@ class Sampler:
             mass = float(f.true_mass[i] * (1 + f.ppm_pool[rng.integers(len(f.ppm_pool))] * 1e-6))
         return out, mass
 
-    def candidates(self, i: int, mass: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    def _draw_cands_into(self, i: int, mass: float, rng: np.random.Generator, K: int,
+                         ids_out: np.ndarray, logw_out: np.ndarray, xlogw_out: np.ndarray) -> None:
         r, c, m = self.recipe, self.cat, self.mols
-        C = r.cands
-        ids = np.full(C, -1, np.int64)
-        logw = np.zeros(C, np.float32)
+        assert len(ids_out) >= r.cands and len(logw_out) >= r.cands
+        assert K == 0 or (6 <= K <= len(ids_out) and len(xlogw_out) >= K)
         lo_m, hi_m = mass * (1 - WINDOW_PPM * 1e-6), mass * (1 + WINDOW_PPM * 1e-6)
         g_lo = int(np.searchsorted(c.group_mass, lo_m, "left"))
         g_hi = int(np.searchsorted(c.group_mass, hi_m, "right"))
         s_lo, s_hi = int(c.group_off[g_lo]), int(c.group_off[g_hi])
         e_lo = int(np.searchsorted(c.ext_mass, lo_m, "left"))
         e_hi = int(np.searchsorted(c.ext_mass, hi_m, "right"))
-        ns = s_hi - s_lo
-        ne = e_hi - e_lo
         truth = int(self.fit.truth_row[i])
         listed = truth >= 0 and (s_lo <= truth < s_hi or c.n + e_lo <= truth < c.n + e_hi)
-        ids[0] = truth if listed else m.mol0 + self.fit.mol_id[i]
-        formula = m.formula(np.array([ids[0]]))[0]
-        rows = np.empty(ns + ne, np.int64)
-        valid = np.empty(ns + ne, np.bool_)
-        same = np.zeros(ns + ne, np.bool_)
-        if ns:
-            s_rows = np.arange(s_lo, s_hi, dtype=np.int64)
-            rows[:ns] = s_rows
-            valid[:ns] = np.asarray(c.ident[s_lo:s_hi]) == s_rows
-            if g_lo < g_hi:
-                match = np.flatnonzero((c.group_formula[g_lo:g_hi] == formula).all(1))
-                for k_g in match.tolist():
-                    g = g_lo + k_g
-                    a = int(c.group_off[g]) - s_lo
-                    b = int(c.group_off[g + 1]) - s_lo
-                    same[a:b] = True
-        if ne:
-            rows[ns:] = c.n + np.arange(e_lo, e_hi, dtype=np.int64)
-            valid[ns:] = c.ext_ok[e_lo:e_hi]
-            same[ns:] = (c.ext_formula[e_lo:e_hi] == formula).all(1)
-        if 0 <= truth < c.n:
-            if s_lo <= truth < s_hi:
-                valid[truth - s_lo] = False
-            ti = int(c.ident[truth])
-            if s_lo <= ti < s_hi:
-                valid[ti - s_lo] = False
-        elif truth >= c.n:
-            if c.n + e_lo <= truth < c.n + e_hi:
-                valid[ns + truth - c.n - e_lo] = False
-        same_mask = valid & same
-        other_mask = valid & ~same
-        h_pos = np.zeros(0, np.int64)
-        if r.hard > 0 and self.hard_bank is not None and 0 <= truth < c.n and ns:
-            h_rows = self.hard_bank.get(truth)
-            if len(h_rows):
-                h_in = h_rows[(h_rows >= s_lo) & (h_rows < s_hi)]
-                cand_h = h_in - s_lo
-                h_pos = cand_h[same_mask[cand_h]]
-                if len(h_pos):
-                    same_mask[h_pos] = False
-        lib = np.arange(np.searchsorted(self.fit.lib_mass, lo_m, "left"),
-                        np.searchsorted(self.fit.lib_mass, hi_m, "right"))
-        lib = lib[self.lib_ok[lib] & ((self.fit.lib_hide[lib] >> self.fit.fold[i]) & 1 == 0)]
-        lib_same = (self.mols.mol_formula[self.fit.lib_mol[lib]] == formula).all(1) if len(lib) else np.zeros(0, bool)
-        lib_s_pool = lib[lib_same]
-        lib_o_pool = lib[~lib_same]
-        cap_ls = max(0, r.same - (1 if same_mask.any() else 0)) if r.hard > 0 else r.same
-        cap_lo = max(0, r.other - (1 if other_mask.any() else 0)) if r.hard > 0 else r.other
-        at = 1
-        n_ls = 0
-        if len(lib_s_pool) and cap_ls:
-            pick_ls = lib_s_pool if len(lib_s_pool) <= cap_ls else rng.choice(lib_s_pool, cap_ls, replace=False)
-            n_ls = len(pick_ls)
-            ids[at:at + n_ls] = c.n + c.x + pick_ls
-            if len(lib_s_pool) > n_ls:
-                logw[at:at + n_ls] = np.log(len(lib_s_pool) / n_ls)
-            at += n_ls
-        n_lo = 0
-        if len(lib_o_pool) and cap_lo:
-            pick_lo = lib_o_pool if len(lib_o_pool) <= cap_lo else rng.choice(lib_o_pool, cap_lo, replace=False)
-            n_lo = len(pick_lo)
-            ids[at:at + n_lo] = c.n + c.x + pick_lo
-            if len(lib_o_pool) > n_lo:
-                logw[at:at + n_lo] = np.log(len(lib_o_pool) / n_lo)
-            at += n_lo
-        rem_same = r.same - n_ls + r.hard
-        if len(h_pos):
-            k_h = min(r.hard, len(h_pos))
-            pick_h = h_pos if len(h_pos) <= k_h else rng.choice(h_pos, k_h, replace=False)
-            ids[at:at + len(pick_h)] = rows[pick_h]
-            logw[at:at + len(pick_h)] = np.log(len(h_pos) / len(pick_h))
-            at += len(pick_h)
-            rem_same -= len(pick_h)
-        for pool, k in ((np.flatnonzero(same_mask), rem_same), (np.flatnonzero(other_mask), r.other - n_lo)):
-            if k == 0 or len(pool) == 0:
-                continue
-            pick = pool if len(pool) <= k else rng.choice(pool, k, replace=False)
-            ids[at:at + len(pick)] = rows[pick]
-            logw[at:at + len(pick)] = np.log(len(pool) / len(pick))
-            at += len(pick)
+        id0 = truth if listed else m.mol0 + int(self.fit.mol_id[i])
+        if id0 < c.n:
+            g0 = int(np.searchsorted(c.group_off, id0, "right")) - 1
+            formula = c.group_formula[g0]
+        elif id0 < c.n + c.x:
+            formula = c.ext_formula[id0 - c.n]
+        else:
+            formula = m.mol_formula[self.fit.mol_id[i]]
+        truth_ident = int(c.ident[truth]) if 0 <= truth < c.n else -1
+        h_rows = (
+            self.hard_bank.get(truth)
+            if (r.hard > 0 and self.hard_bank is not None and 0 <= truth < c.n and s_hi > s_lo)
+            else self._empty_h
+        )
+        lib_lo = int(np.searchsorted(self.fit.lib_mass, lo_m, "left"))
+        lib_hi = int(np.searchsorted(self.fit.lib_mass, hi_m, "right"))
+        sub_seed = np.uint64(rng.integers(1, (1 << 63) - 1, dtype=np.int64))
+        _sample_window_cands(
+            s_lo, s_hi, g_lo, g_hi, e_lo, e_hi, c.n, c.x, truth, truth_ident,
+            formula, c.group_off, c.group_formula, c.ident, c.ext_ok, c.ext_formula,
+            h_rows, lib_lo, lib_hi, self.lib_ok, self.fit.lib_hide, self.fit.lib_mol,
+            m.mol_formula, int(self.fit.fold[i]), r.hard, r.same, r.other, K, id0, sub_seed,
+            ids_out, logw_out, xlogw_out,
+        )
+
+    def candidates(self, i: int, mass: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+        C = self.recipe.cands
+        ids = np.empty(C, np.int64)
+        logw = np.empty(C, np.float32)
+        self._draw_cands_into(i, mass, rng, 0, ids, logw, self._empty_xw)
         return ids, logw
 
     def candidates_with_cross(self, i: int, mass: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        r, c, m = self.recipe, self.cat, self.mols
-        C, K = r.cands, r.cross_cands
+        C, K = self.recipe.cands, self.recipe.cross_cands
         assert 6 <= K <= C
-        ids = np.full(C, -1, np.int64)
-        logw = np.zeros(C, np.float32)
-        xlogw = np.zeros(K, np.float32)
-        lo_m, hi_m = mass * (1 - WINDOW_PPM * 1e-6), mass * (1 + WINDOW_PPM * 1e-6)
-        g_lo = int(np.searchsorted(c.group_mass, lo_m, "left"))
-        g_hi = int(np.searchsorted(c.group_mass, hi_m, "right"))
-        s_lo, s_hi = int(c.group_off[g_lo]), int(c.group_off[g_hi])
-        e_lo = int(np.searchsorted(c.ext_mass, lo_m, "left"))
-        e_hi = int(np.searchsorted(c.ext_mass, hi_m, "right"))
-        ns = s_hi - s_lo
-        ne = e_hi - e_lo
-        truth = int(self.fit.truth_row[i])
-        listed = truth >= 0 and (s_lo <= truth < s_hi or c.n + e_lo <= truth < c.n + e_hi)
-        ids[0] = truth if listed else m.mol0 + self.fit.mol_id[i]
-        formula = m.formula(np.array([ids[0]]))[0]
-        rows = np.empty(ns + ne, np.int64)
-        valid = np.empty(ns + ne, np.bool_)
-        same = np.zeros(ns + ne, np.bool_)
-        if ns:
-            s_rows = np.arange(s_lo, s_hi, dtype=np.int64)
-            rows[:ns] = s_rows
-            valid[:ns] = np.asarray(c.ident[s_lo:s_hi]) == s_rows
-            if g_lo < g_hi:
-                match = np.flatnonzero((c.group_formula[g_lo:g_hi] == formula).all(1))
-                for k_g in match.tolist():
-                    g = g_lo + k_g
-                    a = int(c.group_off[g]) - s_lo
-                    b = int(c.group_off[g + 1]) - s_lo
-                    same[a:b] = True
-        if ne:
-            rows[ns:] = c.n + np.arange(e_lo, e_hi, dtype=np.int64)
-            valid[ns:] = c.ext_ok[e_lo:e_hi]
-            same[ns:] = (c.ext_formula[e_lo:e_hi] == formula).all(1)
-        if 0 <= truth < c.n:
-            if s_lo <= truth < s_hi:
-                valid[truth - s_lo] = False
-            ti = int(c.ident[truth])
-            if s_lo <= ti < s_hi:
-                valid[ti - s_lo] = False
-        elif truth >= c.n:
-            if c.n + e_lo <= truth < c.n + e_hi:
-                valid[ns + truth - c.n - e_lo] = False
-        same_mask = valid & same
-        other_mask = valid & ~same
-        h_pos = np.zeros(0, np.int64)
-        if r.hard > 0 and self.hard_bank is not None and 0 <= truth < c.n and ns:
-            h_rows = self.hard_bank.get(truth)
-            if len(h_rows):
-                h_in = h_rows[(h_rows >= s_lo) & (h_rows < s_hi)]
-                cand_h = h_in - s_lo
-                h_pos = cand_h[same_mask[cand_h]]
-                if len(h_pos):
-                    same_mask[h_pos] = False
-        lib = np.arange(np.searchsorted(self.fit.lib_mass, lo_m, "left"),
-                        np.searchsorted(self.fit.lib_mass, hi_m, "right"))
-        lib = lib[self.lib_ok[lib] & ((self.fit.lib_hide[lib] >> self.fit.fold[i]) & 1 == 0)]
-        lib_same = (self.mols.mol_formula[self.fit.lib_mol[lib]] == formula).all(1) if len(lib) else np.zeros(0, bool)
-        lib_s_pool = lib[lib_same]
-        lib_o_pool = lib[~lib_same]
-        cap_ls = max(0, r.same - (1 if same_mask.any() else 0)) if r.hard > 0 else r.same
-        cap_lo = max(0, r.other - (1 if other_mask.any() else 0)) if r.hard > 0 else r.other
-        n_ls = min(len(lib_s_pool), cap_ls)
-        n_lo = min(len(lib_o_pool), cap_lo)
-        k_h = min(len(h_pos), r.hard)
-        rem_same = r.same - n_ls + r.hard - k_h
-        same_idx = np.flatnonzero(same_mask)
-        other_idx = np.flatnonzero(other_mask)
-
-        def _draw(pool_ids: np.ndarray, k: int) -> np.ndarray:
-            if k <= 0 or len(pool_ids) == 0:
-                return np.zeros(0, np.int64)
-            if len(pool_ids) <= k:
-                return rng.permutation(pool_ids)
-            return rng.choice(pool_ids, k, replace=False)
-
-        strata = [
-            ("hard", len(h_pos), _draw(rows[h_pos], k_h)),
-            ("same", len(same_idx), _draw(rows[same_idx], rem_same)),
-            ("lib_s", len(lib_s_pool), _draw(c.n + c.x + lib_s_pool, n_ls)),
-            ("other", len(other_idx), _draw(rows[other_idx], r.other - n_lo)),
-            ("lib_o", len(lib_o_pool), _draw(c.n + c.x + lib_o_pool, n_lo)),
-        ]
-        alloc = [1 if len(pick) > 0 else 0 for _, _, pick in strata]
-        rem_x = (K - 1) - sum(alloc)
-        for s_idx, (_, _, pick) in enumerate(strata):
-            if rem_x <= 0:
-                break
-            add = min(rem_x, len(pick) - alloc[s_idx])
-            if add > 0:
-                alloc[s_idx] += add
-                rem_x -= add
-        ax = 1
-        as1 = K
-        for s_idx, (_, total_n, pick) in enumerate(strata):
-            ns_d = len(pick)
-            if ns_d == 0:
-                continue
-            nx = alloc[s_idx]
-            lw_s1 = float(np.log(total_n / ns_d))
-            lw_x = float(np.log(total_n / nx))
-            ids[ax : ax + nx] = pick[:nx]
-            logw[ax : ax + nx] = lw_s1
-            xlogw[ax : ax + nx] = lw_x
-            ax += nx
-            tail = ns_d - nx
-            if tail > 0:
-                ids[as1 : as1 + tail] = pick[nx:]
-                logw[as1 : as1 + tail] = lw_s1
-                as1 += tail
+        ids = np.empty(C, np.int64)
+        logw = np.empty(C, np.float32)
+        xlogw = np.empty(K, np.float32)
+        self._draw_cands_into(i, mass, rng, K, ids, logw, xlogw)
         return ids, logw, xlogw
 
-    def batch(self, items: np.ndarray, step: int, out: np.ndarray) -> dict:
+    def batch(self, items: np.ndarray, step: int, out: np.ndarray, *, zero: bool = True) -> dict:
         rng = np.random.default_rng((self.seed, step))
         r, sh = self.recipe, self.shape
-        out[:] = 0
+        if zero:
+            out[:] = 0
         v = sh.views(out)
         U, C = sh.units.units, r.cands
         K = r.cross_cands
@@ -357,9 +523,9 @@ class Sampler:
         for j, i in enumerate(items.tolist()):
             scans[j], mass[j] = self.view(i, rng)
             if K:
-                ids[j], logw[j], xlogw[j] = self.candidates_with_cross(i, mass[j], rng)
+                self._draw_cands_into(i, mass[j], rng, K, ids[j], logw[j], xlogw[j])
             else:
-                ids[j], logw[j] = self.candidates(i, mass[j], rng)
+                self._draw_cands_into(i, mass[j], rng, 0, ids[j], logw[j], self._empty_xw)
         if K:
             x_ids = ids[:, :K]
             s_ids = ids[:, K:]
@@ -378,12 +544,16 @@ class Sampler:
         slot_u, slot_c = np.nonzero(present)
         flat = ids[slot_u, slot_c]
         if K:
-            fill_words(v, self.mols, flat, slot_u * C + slot_c)
             is_x = slot_c < K
             xu, xc = slot_u[is_x], slot_c[is_x]
             x_flat = flat[is_x]
             x_slots = xu * K + xc
-            ok_x, graphs = fill_molecules(v, self.mols, x_flat, x_slots, write_words=False)
+            x_fp = self.mols.fingerprints(x_flat)
+            fill_words(v, self.mols, x_flat, xu * C + xc, fp_idx_in=(x_fp[0], x_fp[1]))
+            s_mask = ~is_x
+            if s_mask.any():
+                fill_words(v, self.mols, flat[s_mask], slot_u[s_mask] * C + slot_c[s_mask])
+            ok_x, graphs = fill_molecules(v, self.mols, x_flat, x_slots, fp_in=x_fp, write_words=False)
             valid = np.zeros((U, C), bool)
             valid[slot_u, slot_c] = True
             valid[xu[~ok_x], xc[~ok_x]] = False
@@ -399,7 +569,7 @@ class Sampler:
                 x_formula = formula[is_x]
                 pick = np.flatnonzero(valid[xu, xc])
                 fill_pairs(v, self.mols, graphs, pick, xu[pick], x_slots[pick], x_formula[pick], cross, r.cuts,
-                           mol_ids=x_flat, frag_cache=self.frag_cache, cache_mask=(xc <= 2))
+                           mol_ids=x_flat, frag_cache=self.frag_cache, cache_mask=(xc <= 4))
                 assert len(pick) <= sh.pairs
             return {"units": int(valid[:, 0].sum()), "cands": int(valid.sum())}
         slots = slot_u * C + slot_c

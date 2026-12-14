@@ -21,11 +21,7 @@ from casmi.models.forward.cascade import (
 from casmi.models.forward.data import (
     ITEMS,
     MAX_SPD,
-    N_BOND_CODES,
     N_PEAK_FEATURES,
-    N_SPD_CODES,
-    SPD_MASKED,
-    SPD_SELF,
 )
 from casmi.models.forward.fragset import FragmentContext, FragmentSetBlock, atom_counts, runs
 from casmi.models.forward.likelihood import mixture_likelihood, scatter_lse  # noqa: F401  (re-exported)
@@ -35,6 +31,7 @@ from casmi.models.forward.reductions import (
     dense_segment_lse,
     require_segment_inference,
 )
+from casmi.models.kernels.attn_bias import fused_attention_bias
 from casmi.models.kernels.frag_mlp import fragment_mlp
 from casmi.models.kernels.frag_pool import fragment_pool
 from casmi.models.kernels.gather import gather, segment_pool
@@ -216,29 +213,32 @@ class MoleculeEncoder(nn.Module):
         self.ln = nn.LayerNorm(d)
         self.heads = h
 
-    def attention_bias(self, pair_code: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
-        rows, L, _ = pair_code.shape
-        spd, bond = pair_code // N_BOND_CODES, pair_code % N_BOND_CODES
+    def attention_bias(self, pair_code: torch.Tensor, dtype: torch.dtype,
+                       bond_extra_weight: torch.Tensor | None = None,
+                       bond_extra_code: torch.Tensor | None = None) -> torch.Tensor:
         zero = self.virtual_bias.new_zeros(1, self.heads)
-        table = torch.cat([self.spd_bias.weight, self.virtual_bias, zero, self.bond_bias.weight, zero])
-        codes = torch.arange(N_SPD_CODES + N_BOND_CODES, device=pair_code.device)[:, None, None]
-        masked = spd == SPD_MASKED
-        spd = torch.where(masked, SPD_SELF, spd)
-        onehot = ((spd[:, None] == codes) | (bond[:, None] + N_SPD_CODES == codes)).to(dtype)
-        bias = torch.bmm(table.T.to(dtype).expand(rows, -1, -1), onehot.flatten(2)).view(rows, self.heads, L, L)
-        return bias.masked_fill(masked[:, None], -torch.inf)
+        parts = [self.spd_bias.weight, self.virtual_bias, zero, self.bond_bias.weight, zero]
+        if bond_extra_weight is not None and bond_extra_code is not None:
+            parts.extend([zero, bond_extra_weight[1:]])
+            extra = bond_extra_code
+        else:
+            extra = None
+        table = torch.cat(parts).to(dtype)
+        return fused_attention_bias(pair_code, table, extra)
 
     def forward(self, tok_feat: torch.Tensor, tok_kind: torch.Tensor, pair_code: torch.Tensor, mol_tok: torch.Tensor,
                 glob: torch.Tensor | None = None, tok_mol: torch.Tensor | None = None,
                 hide: torch.Tensor | None = None, unknown: torch.Tensor | None = None,
-                extra: torch.Tensor | None = None, pair_bias: torch.Tensor | None = None):
+                extra: torch.Tensor | None = None, pair_bias: torch.Tensor | None = None,
+                bond_extra_weight: torch.Tensor | None = None, bond_extra_code: torch.Tensor | None = None):
         rows, L, _ = pair_code.shape
         x = embed_sum(tok_feat, self.atom_emb, hide, unknown)
         if extra is not None:
             x = x + extra.to(x.dtype)
         g = self.global_tok.view(1, -1) if glob is None else glob[tok_mol]
         x = torch.where((tok_kind == 1)[:, None], g.to(x.dtype), x).view(rows, L, -1)
-        bias = self.attention_bias(pair_code, x.dtype)
+        bias = self.attention_bias(pair_code, x.dtype, bond_extra_weight=bond_extra_weight,
+                                   bond_extra_code=bond_extra_code)
         if pair_bias is not None:
             bias = bias + pair_bias.to(bias.dtype)
         if self.attn_res is None:

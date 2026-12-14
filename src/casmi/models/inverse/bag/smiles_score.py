@@ -127,7 +127,7 @@ class InMemoryMolecules:
         valid = np.concatenate([p[8] for p in parts], axis=0)
         return cls(morgan, fp_off, fp_idx, fp_val, g_off, g_data, forms, masses, valid)
 
-    def prefetch(self, ids: np.ndarray, graphs: bool = True, want_val: bool = True) -> None:
+    def prefetch(self, ids: np.ndarray, graphs: bool = True, want_val: bool = True, threaded: bool = False) -> None:
         return None
 
     def morgan(self, ids: np.ndarray) -> np.ndarray:

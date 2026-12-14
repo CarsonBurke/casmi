@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import io
 import json
@@ -22,6 +23,7 @@ from casmi.core.chem import (
     PROTON,
     parse_adduct,
 )
+from casmi.core.device import amp_dtype
 from casmi.core.molgraph import encode as encode_graph
 from casmi.core.runtime import deadline_exceeded, shard_workers
 from casmi.core.spectra import AdductVocab
@@ -38,9 +40,9 @@ from casmi.pipeline.crossfit.serve import (
     _parse_ce,
 )
 
-from .batch import Shape, fill_molecules, fill_pairs
+from .batch import GRAPH_ROW, FragmentCache, Shape, fill_molecules, fill_pairs
 from .model import BagConfig, BagModel
-from .molecules import WORDS, _gather_csr, bit_words
+from .molecules import WORDS, _gather_csr, _want_nogil, bit_words
 from .spectra import MAX_SCANS, UnitShape, units
 
 TOPK = 64
@@ -131,6 +133,9 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
 
 class ShardMolecules:
     def __init__(self, cat: catalogue.Catalogue, db_row_path: Path, shard_root: Path):
+        self._shards: dict[int, tuple] = {}
+        self._shard_fds: dict[int, tuple[int, int, int, int, int, int]] = {}
+        self._shard_lock = threading.Lock()
         self.cat = cat
         self.n, self.x = cat.n, cat.x
         self.db_row = np.load(db_row_path, mmap_mode="r")
@@ -149,12 +154,21 @@ class ShardMolecules:
             dirnames[:] = keep
         if not self._shard_dirs:
             raise FileNotFoundError(f"no shards found under {shard_root}")
-        self._shards: dict[int, tuple] = {}
-        self._shard_lock = threading.Lock()
         self._ext_smi = cat.ext["smiles"].to_list() if cat.x else []
         self._ext_fp_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self._ext_g_cache: dict[int, np.ndarray] = {}
         self._ext_lock = threading.Lock()
+
+    def close(self) -> None:
+        with self._shard_lock:
+            for fds in self._shard_fds.values():
+                for fd in (fds[0], fds[2], fds[4]):
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+            self._shard_fds.clear()
+
+    def __del__(self) -> None:
+        self.close()
 
     def _shard(self, sid: int):
         got = self._shards.get(sid)
@@ -174,6 +188,19 @@ class ShardMolecules:
             g_idx = np.load(d / "graph_idx.npy", mmap_mode="r")
             for arr in (fp_off, fp_idx, fp_val, g_off, g_idx):
                 random_access(arr)
+            opened: list[int] = []
+            try:
+                fd_fi = os.open(d / "fp_idx.npy", os.O_RDONLY)
+                opened.append(fd_fi)
+                fd_fv = os.open(d / "fp_val.npy", os.O_RDONLY)
+                opened.append(fd_fv)
+                fd_gi = os.open(d / "graph_idx.npy", os.O_RDONLY)
+                opened.append(fd_gi)
+                self._shard_fds[sid] = (fd_fi, int(fp_idx.offset), fd_fv, int(fp_val.offset), fd_gi, int(g_idx.offset))
+            except OSError:
+                for fd in opened:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
             got = (np.asarray(fp_off), np.asarray(fp_idx), np.asarray(fp_val), np.asarray(g_off), np.asarray(g_idx))
             self._shards[sid] = got
             return got
@@ -202,8 +229,31 @@ class ShardMolecules:
                 self._ext_g_cache[idx] = got
             return got
 
-    def prefetch(self, ids: np.ndarray, graphs: bool = True) -> None:
-        return
+    def prefetch(self, ids: np.ndarray, graphs: bool = True, want_val: bool = True, threaded: bool = False) -> None:
+        ids = np.asarray(ids, np.int64)
+        st = ids[ids < self.n]
+        if len(st) == 0:
+            return
+        drs = np.asarray(self.db_row[st], np.int64)
+        sids = drs // SHARD_SIZE
+        locs = drs % SHARD_SIZE
+        advice = os.POSIX_FADV_WILLNEED
+        for sid in np.unique(sids).tolist():
+            fp_off, _, _, g_off, _ = self._shard(sid)
+            fds = self._shard_fds.get(sid)
+            if fds is None:
+                continue
+            fd_fi, off_fi, fd_fv, off_fv, fd_gi, off_gi = fds
+            loc = locs[sids == sid]
+            a = np.asarray(fp_off[loc], np.int64)
+            b = np.asarray(fp_off[loc + 1], np.int64)
+            _want_nogil(fd_fi, off_fi + a * 2, off_fi + b * 2, 1, advice)
+            if want_val:
+                _want_nogil(fd_fv, off_fv + a, off_fv + b, 1, advice)
+            if graphs:
+                ga = np.asarray(g_off[loc], np.int64)
+                gb = np.asarray(g_off[loc + 1], np.int64)
+                _want_nogil(fd_gi, off_gi + ga, off_gi + gb, 1, advice)
 
     def formula(self, ids: np.ndarray) -> np.ndarray:
         ids = np.asarray(ids, np.int64)
@@ -342,6 +392,7 @@ class ServeEngine:
         self.cuts = model.cfg.fragment_cuts if cuts is None else cuts
         self.raw_iso = bool(getattr(model.cfg, "raw_iso", False))
         self.cross = model.cross is not None
+        self.frag_cache = FragmentCache(32768) if (self.cross and self.cuts) else None
         self.eval_units = eval_units
         self.cross_units = cross_units
         self.mol_shape = Shape(UnitShape(1, 1, 8), MOL_CHUNK + 1, MOL_CHUNK * 420, 1500, 0, 0, False)
@@ -368,6 +419,8 @@ class ServeEngine:
         return out
 
     def _words_chunk(self, ids: np.ndarray) -> np.ndarray:
+        if hasattr(self.mols, "prefetch"):
+            self.mols.prefetch(ids, False, want_val=False, threaded=False)
         if hasattr(self.mols, "fingerprint_indices"):
             off, idx = self.mols.fingerprint_indices(ids)
         else:
@@ -438,15 +491,22 @@ class ServeEngine:
             return None
         ids = np.concatenate(cand)
         bag_of = np.repeat(np.arange(len(cand)), [len(c) for c in cand])
-        ok, graphs = fill_molecules(v, self.mols, ids, np.arange(len(ids)))
+        if hasattr(self.mols, "prefetch"):
+            self.mols.prefetch(ids, True, want_val=True, threaded=False)
+        ok, graphs = fill_molecules(v, self.mols, ids, np.arange(len(ids)), write_words=False)
         if not ok.all():
             return None
+        g_kind_r = v["g_kind"].reshape(sh.graph_rows, GRAPH_ROW)
+        used = np.flatnonzero(g_kind_r.any(axis=1))
+        active_r = int(used[-1]) + 1 if len(used) else 1
+        active_r = min(sh.graph_rows, ((active_r + 63) // 64) * 64)
         pair_unit = bag_of
         pair_mol = np.arange(len(ids))
         formula = self.mols.formula(ids)
-        fill_pairs(v, self.mols, graphs, pair_mol, pair_unit, pair_mol, formula, info, self.cuts)
+        fill_pairs(v, self.mols, graphs, pair_mol, pair_unit, pair_mol, formula, info, self.cuts,
+                   mol_ids=ids, frag_cache=self.frag_cache)
         splits = np.cumsum([len(c) for c in cand])[:-1]
-        return buf, splits, len(ids)
+        return buf, splits, len(ids), active_r
 
     @torch.no_grad()
     def cross_scores(self, scans: np.ndarray, mass: np.ndarray, cand: list[np.ndarray]) -> list[np.ndarray]:
@@ -481,12 +541,21 @@ class ServeEngine:
                 )
                 out[idx0] = np.concatenate(sub_parts)
                 continue
-            buf, splits, P = got
+            buf, splits, P, active_r = got
             v = _device(buf, self.cross_shape, self.dev)
+            v_mol = v
+            if active_r < self.cross_shape.graph_rows:
+                n_tok = active_r * GRAPH_ROW
+                v_mol = dict(v)
+                v_mol["g_feat"] = v["g_feat"][:n_tok]
+                v_mol["g_kind"] = v["g_kind"][:n_tok]
+                v_mol["g_mol"] = v["g_mol"][:n_tok]
+                v_mol["g_bond"] = v["g_bond"][:active_r]
+                v_mol["g_bond_pos"] = v["g_bond_pos"][:active_r]
             use_amp = self.dev.type == "cuda" and self.amp_dtype in (torch.float16, torch.bfloat16)
             with torch.autocast(self.dev.type, dtype=self.amp_dtype if use_amp else torch.float32, enabled=use_amp):
                 _, x = self.model.units(v)
-                _, states, valid = self.model.molecules(v)
+                _, states, valid = self.model.molecules(v_mol)
                 logits = self.model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long())[:P].float().cpu().numpy().astype(np.float64)
             parts = np.split(logits, splits)
             for i, p in zip(g.tolist(), parts, strict=True):
@@ -1037,7 +1106,7 @@ def serve(
             if c1_absent_floor is not None:
                 c1_gate = replace(c1_gate, absent_floor=float(c1_absent_floor))
             lib_idx = LibraryIndex(tp)
-            gated_hits_map = search_library(df, lib_idx, hidden_electron_shift=c1_hidden_electron_shift)
+            gated_hits_map = search_library(df, lib_idx, top_k=10, hidden_electron_shift=c1_hidden_electron_shift)
 
     engine = ServeEngine(model, mols, spectra, device)
     v_idx = np.flatnonzero(valid_q)

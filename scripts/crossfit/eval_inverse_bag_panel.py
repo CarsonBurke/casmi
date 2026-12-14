@@ -12,6 +12,8 @@ import torch
 from casmi.core.cache import random_access
 from casmi.core.chem import metric_keys
 from casmi.core.metric import MAX_RANK
+from casmi.models.inverse.bag import listpack
+from casmi.models.inverse.bag.molecules import Molecules
 from casmi.models.inverse.bag.serve import (
     ServeEngine,
     ShardMolecules,
@@ -176,6 +178,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=OUT_DIR)
     ap.add_argument("--alpha-prior", type=float, default=0.75)
     ap.add_argument("--w-lib", type=float, default=12.0)
+    ap.add_argument("--use-shards", action="store_true")
     a = ap.parse_args()
 
     t0 = time.time()
@@ -206,7 +209,12 @@ def main() -> None:
         raise ValueError(f"checkpoint held fold {held!r} != 0")
     cat = catalogue.Catalogue()
     store_dir = catalogue.STORE
-    mols = ShardMolecules(cat, store_dir / "db_row.npy", SHARD_ROOT)
+    if a.use_shards:
+        mols = ShardMolecules(cat, store_dir / "db_row.npy", SHARD_ROOT)
+    else:
+        mols = Molecules(cat)
+        if listpack.is_current(0):
+            mols.use_pack(listpack.ListPack(0), fallback=True)
     heap = np.load(store_dir / "smiles_heap.npy", mmap_mode="r")
     off = np.load(store_dir / "smiles_off.npy", mmap_mode="r")
     random_access(heap)

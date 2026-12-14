@@ -195,14 +195,15 @@ class BagEncoder(nn.Module):
         if self.mz_rope:
             unmasked_peak = (kind == KIND_PEAK) if masked is None else ((kind == KIND_PEAK) & ~masked)
             pos_mz = torch.where(unmasked_peak | (kind == KIND_SCAN), mz.float(), torch.zeros_like(mz.float()))
-            ang = torch.remainder(
-                pos_mz.view(R, L, 1).double() * self.rope_omega[None, None, :].double(),
-                2.0 * math.pi,
-            ).float()
+            frac = pos_mz.view(R, L, 1).double() * (self.rope_omega[None, None, :].double() * (0.5 / math.pi))
+            ang = ((frac - frac.floor()) * (2.0 * math.pi)).float()
             rope = (torch.cos(ang), torch.sin(ang))
-        v0 = self.layers[0].value_embed(x) if self.v0_res else None
+        v0 = None
         for i, layer in enumerate(self.layers):
-            x = layer(x, allowed, v0=(v0 if i > 0 else None), rope=rope)
+            if i == 0 and self.v0_res:
+                x, v0 = layer(x, allowed, rope=rope, return_v=True)
+            else:
+                x = layer(x, allowed, v0=v0, rope=rope)
         return self.ln(x).flatten(0, 1)
 
 
@@ -461,9 +462,12 @@ class BagModel(nn.Module):
 
     def stage1(self, u: dict[str, torch.Tensor], mol: torch.Tensor | None, words: torch.Tensor | None,
                formula: torch.Tensor | None, ppm: torch.Tensor | None,
-               cache_out: dict[str, torch.Tensor] | None = None) -> dict[str, torch.Tensor]:
+               cache_out: dict[str, torch.Tensor] | None = None,
+               bits_in: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
         if mol is not None:
             shared = mol.dim() == 2
+        elif bits_in is not None:
+            shared = bits_in.dim() == 2
         elif words is not None:
             shared = words.dim() == 2
         else:
@@ -475,8 +479,8 @@ class BagModel(nn.Module):
                 terms["ret"] = self.scale() * (emb @ mol.float().T)
             else:
                 terms["ret"] = self.scale() * torch.einsum("ue,uce->uc", emb, mol.float())
-        if (self.cfg.bits or getattr(self.cfg, "bit_joint_d", 0)) and words is not None:
-            terms |= self.stage1_bits_and_jcov(u, words, cache_out=cache_out)
+        if (self.cfg.bits or getattr(self.cfg, "bit_joint_d", 0)) and (words is not None or bits_in is not None):
+            terms |= self.stage1_bits_and_jcov(u, words, bits_in=bits_in, cache_out=cache_out)
         if self.cfg.formula and formula is not None:
             f = formula[None] if shared else formula
             terms["formula"] = self.formula_w() * self.formula.loglik(u["formula"][:, None], f)

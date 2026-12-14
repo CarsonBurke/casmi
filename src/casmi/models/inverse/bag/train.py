@@ -18,13 +18,14 @@ import torch.nn.functional as F
 
 from casmi.models.inverse.model import hidden_matrices
 from casmi.models.inverse.regularization import muon_parity
+from casmi.nn.batchring import BatchRing
 from casmi.nn.cuda_graph import GraphedStep, StaticBatch, use_blocking_sync, use_expandable_segments
-from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
+from casmi.nn.training import EMA, freeze_gc, lr_at, make_optimizers, set_lr_scale
 from casmi.pipeline.crossfit import ROOT, folds
 
 from . import hard
 from .batch import Shape
-from .data import Fit, Loader, Recipe
+from .data import Fit, Loader, Recipe, Sampler
 from .model import NOMINAL, BagConfig, BagModel, unpack_bits
 from .molecules import BITS, WORDS, Molecules, bit_words
 from .spectra import KIND_PEAK, UnitShape
@@ -175,6 +176,23 @@ def arm_config(arm: str, held: int) -> TrainConfig:
                        lr=6e-4, muon_lr=6e-3, epochs=14.0,
                        inbatch_weight=0.15, swapguard_weight=0.0, cross_only_weight=0.20,
                        muon_parity_opt=True, adam_io=True, head_lr_mult=1.0)
+    if arm == "v5_1":
+        return replace(base,
+                       model=replace(base.model, n_layers=10, cross_layers=4, cross_tokens=96, fragment_cuts=3,
+                                     use_ret=False, formula_laplace=True, formula_all_elements=True,
+                                     bit_scale_max=100.0, bit_dropout=0.20, attn_dropout=0.0,
+                                     cross_physics=True, graph_fp_dropout=0.25, rich_bonds=True,
+                                     n_pool_queries=6, bit_mlp_hidden=768, bit_joint_d=0,
+                                     bit_bank_gate=False, bit_bank_norm=True, bit_bank_weights=False,
+                                     mass_student_t=True, mz_rope=True, attn_gate=True, v0_res=True, raw_iso=True),
+                       recipe=replace(base.recipe, hard=8, same=8, other=7, cuts=3, cross_cands=7,
+                                      p_ce_drop=0.35, p_single_scan=0.25, p_peak_drop=0.05, inten_jitter=0.12,
+                                      raw_iso=True),
+                       balance="np2",
+                       units=256, rows=44, entries=520_000, graph_rows=416,
+                       lr=6e-4, muon_lr=6e-3, epochs=12.0,
+                       inbatch_weight=0.15, swapguard_weight=0.0, cross_only_weight=0.20,
+                       muon_parity_opt=True, adam_io=True, head_lr_mult=1.0)
     if arm == "pretrain_v5":
         return replace(base,
                        model=replace(base.model, n_layers=10, pretrain=True, attn_dropout=0.0,
@@ -255,7 +273,7 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         joint = own.masked_fill(~cand_valid, neg)
     else:
         words = v["words"][: U * C].view(U, C, -1)
-        s1_cache: dict[str, torch.Tensor] | None = {} if cfg.swapguard_weight else None
+        s1_cache: dict[str, torch.Tensor] | None = {} if (cfg.swapguard_weight or model.cfg.bits) else None
         terms = model.stage1(u, mols, words, v["cand_formula"], v["cand_ppm"], cache_out=s1_cache)
         s1 = sum(terms.values())
         logw = v["cand_logw"]
@@ -280,8 +298,9 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
             stats.append(l2)
         else:
             stats.append(torch.zeros_like(l1))
+        pos_bits = s1_cache["bits"][:, 0] if (s1_cache is not None and "bits" in s1_cache) else None
         if model.cfg.bits:
-            truth = unpack_bits(words[:, 0]).float()
+            truth = (pos_bits if pos_bits is not None else unpack_bits(words[:, 0])).float()
             bce = F.binary_cross_entropy_with_logits(u["bits"], truth, reduction="none").mean(-1)
             l_bit = (bce * unit).sum() / n_units
             loss = loss + cfg.bit_weight * l_bit
@@ -294,13 +313,13 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
             loss = loss + cfg.formula_loss_weight * l_f
             stats.append(l_f)
         elif cfg.objective == "structure":
-            l_r = _in_batch(model, u, mols[:, 0], words[:, 0], unit) / n_units
+            l_r = _in_batch(model, u, mols[:, 0], words[:, 0], unit, bits_in=pos_bits) / n_units
             loss = loss + l_r
             stats.append(l_r)
         else:
             stats.append(torch.zeros_like(l1))
         if cfg.inbatch_weight:
-            l_ib = _in_batch(model, u, mols[:, 0] if mols is not None else None, words[:, 0], unit) / n_units
+            l_ib = _in_batch(model, u, mols[:, 0] if mols is not None else None, words[:, 0], unit, bits_in=pos_bits) / n_units
             loss = loss + cfg.inbatch_weight * l_ib
         if cfg.swapguard_weight:
             u_perm = {k: val.roll(1, 0) for k, val in u.items()}
@@ -340,10 +359,9 @@ def _key(words: torch.Tensor) -> torch.Tensor:
     return (words * mult).sum(-1)
 
 
-def _in_batch(model, u: dict, mol: torch.Tensor, words: torch.Tensor, unit: torch.Tensor) -> torch.Tensor:
-    """Symmetric retrieval among the batch's units and their positives (`casmi.models.inverse.refit.ranking_loss`),
-    a positive with another unit's bits never that unit's negative."""
-    s = sum(model.stage1(u, mol, words, None, None).values()).float()
+def _in_batch(model, u: dict, mol: torch.Tensor, words: torch.Tensor, unit: torch.Tensor,
+              bits_in: torch.Tensor | None = None) -> torch.Tensor:
+    s = sum(model.stage1(u, mol, words, None, None, bits_in=bits_in).values()).float()
     key = _key(words)
     twin = (key[:, None] == key[None]) & ~torch.eye(len(words), dtype=torch.bool, device=s.device)
     live = unit[None] & unit[:, None] & ~twin
@@ -524,37 +542,75 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
     batch = StaticBatch(shape, dev)
     fn = torch.compile(lambda v: objective(model, cfg, v), dynamic=False)
     step = Step(model, cfg, opts, ema, batch, fn)
-    loader = Loader(cfg.held, cfg.recipe, shape, cfg.seed, cfg.workers, fit=fit)
     warmup = int(cfg.warmup_epochs * steps_per_epoch)
-    pinned = torch.empty(shape.layout()[1], dtype=torch.uint8).pin_memory()
     names = {"window": ["l_stage1", "l_joint", "l_bit", "l_formula", "top1", "units"],
              "structure": ["l_stage1", "-", "l_bit", "l_in_batch", "top1", "units"],
              "inbatch": ["l_ret", "l_cross", "-", "-", "top1", "units"],
              "pretrain": ["l_nominal", "l_defect", "l_intensity", "accuracy", "-", "masked"]}[cfg.objective]
+    use_ring = cfg.workers >= 2 and dev.type == "cuda"
+    if use_ring:
+        sampler = Sampler(fit, cfg.recipe, shape, cfg.seed, frag_cache_cap=16384)
+        nbytes = shape.layout()[1]
+        sizes = np.full(len(plan), nbytes, np.int64)
+        ring = BatchRing(sizes, lambda j, b: sampler.batch(plan[j], j, b, zero=False),
+                         cfg.workers, dev, slots=2 * cfg.workers)
+        loader = None
+        pinned = None
+    else:
+        ring = None
+        loader = Loader(cfg.held, cfg.recipe, shape, cfg.seed, max(cfg.workers, 1), fit=fit)
+        pinned = torch.empty(shape.layout()[1], dtype=torch.uint8).pin_memory()
     with open(run_dir / "train.jsonl", "a") as log:
         start = time.time()
         model.train()
         waited = 0.0
-        t_wait = time.time()
-        for i, buf, _ in loader(plan):
-            waited += time.time() - t_wait
-            set_lr_scale(opts, lr_at(i, total, warmup, cfg) / cfg.lr)
-            pinned.copy_(torch.from_numpy(buf))
-            step(pinned)
-            if (i + 1) % 100 == 0 or i + 1 == total:
-                t = step.totals.cpu().numpy()
-                step.totals.zero_()
-                k = max(t[-1], 1)
-                rec = {"step": i + 1, "of": total, "epoch": (i + 1) / steps_per_epoch, "seconds": time.time() - start,
-                       "waited": waited, "grad_norm": float(step.grad_norm), "lr_scale": lr_at(i, total, warmup, cfg) / cfg.lr}
-                rec |= {nm: float(t[j] / k) for j, nm in enumerate(names) if nm != "-"}
-                if not all(math.isfinite(x) for x in rec.values() if isinstance(x, float)):
-                    raise FloatingPointError(rec)
-                log.write(json.dumps(rec) + "\n")
-                log.flush()
-                print(json.dumps(rec), flush=True)
-            t_wait = time.time()
-    loader.close()
+        if ring is not None:
+            uploads = ring.uploads()
+            try:
+                with freeze_gc():
+                    for i, _, dev_buf in uploads:
+                        waited = ring.waited
+                        set_lr_scale(opts, lr_at(i, total, warmup, cfg) / cfg.lr)
+                        step(dev_buf)
+                        if (i + 1) % 100 == 0 or i + 1 == total:
+                            t = step.totals.cpu().numpy()
+                            step.totals.zero_()
+                            k = max(t[-1], 1)
+                            rec = {"step": i + 1, "of": total, "epoch": (i + 1) / steps_per_epoch, "seconds": time.time() - start,
+                                   "waited": waited, "grad_norm": float(step.grad_norm), "lr_scale": lr_at(i, total, warmup, cfg) / cfg.lr}
+                            rec |= {nm: float(t[j] / k) for j, nm in enumerate(names) if nm != "-"}
+                            if not all(math.isfinite(x) for x in rec.values() if isinstance(x, float)):
+                                raise FloatingPointError(rec)
+                            log.write(json.dumps(rec) + "\n")
+                            log.flush()
+                            print(json.dumps(rec), flush=True)
+            finally:
+                uploads.close()
+            waited = ring.waited
+        else:
+            try:
+                with freeze_gc():
+                    t_wait = time.time()
+                    for i, buf, _ in loader(plan):
+                        waited += time.time() - t_wait
+                        set_lr_scale(opts, lr_at(i, total, warmup, cfg) / cfg.lr)
+                        pinned.copy_(torch.from_numpy(buf))
+                        step(pinned)
+                        if (i + 1) % 100 == 0 or i + 1 == total:
+                            t = step.totals.cpu().numpy()
+                            step.totals.zero_()
+                            k = max(t[-1], 1)
+                            rec = {"step": i + 1, "of": total, "epoch": (i + 1) / steps_per_epoch, "seconds": time.time() - start,
+                                   "waited": waited, "grad_norm": float(step.grad_norm), "lr_scale": lr_at(i, total, warmup, cfg) / cfg.lr}
+                            rec |= {nm: float(t[j] / k) for j, nm in enumerate(names) if nm != "-"}
+                            if not all(math.isfinite(x) for x in rec.values() if isinstance(x, float)):
+                                raise FloatingPointError(rec)
+                            log.write(json.dumps(rec) + "\n")
+                            log.flush()
+                            print(json.dumps(rec), flush=True)
+                        t_wait = time.time()
+            finally:
+                loader.close()
     torch.cuda.synchronize()
     info = {"steps": total, "steps_per_epoch": steps_per_epoch, "fit_bags": n, "fold_generation": fold_gen,
             "train_seconds": time.time() - start, "waited_seconds": waited}
@@ -602,8 +658,8 @@ def main() -> None:
         init = {k: t.detach().clone() for k, t in pmodel.state_dict().items()
                 if k.startswith("spec.") and k != "spec.mask_token"}
         del pmodel, ckpt
-    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5"):
-        pcfg = arm_config("pretrain_v5" if a.arm == "v5" else "pretrain", a.held)
+    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1"):
+        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1") else "pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
         print(json.dumps(pinfo), flush=True)

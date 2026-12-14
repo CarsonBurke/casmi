@@ -76,16 +76,22 @@ class TransformerBlock(nn.Module):
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor | BlockMask, queries: int | None = None,
                 v0: torch.Tensor | None = None,
-                rope: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
-        attn = self.attn_branch(x, mask, queries=queries, v0=v0, rope=rope)
+                rope: tuple[torch.Tensor, torch.Tensor] | None = None,
+                return_v: bool = False):
+        if return_v:
+            attn, v_out = self.attn_branch(x, mask, queries=queries, v0=v0, rope=rope, return_v=True)
+        else:
+            attn = self.attn_branch(x, mask, queries=queries, v0=v0, rope=rope)
         if queries is not None:
             x = x[:, :queries]
         x = self._resid(x, attn, 0)
-        return self._resid(x, self.mlp_branch(x), 1)
+        out = self._resid(x, self.mlp_branch(x), 1)
+        return (out, v_out) if return_v else out
 
     def attn_branch(self, x: torch.Tensor, mask: torch.Tensor | BlockMask, queries: int | None = None,
                     v0: torch.Tensor | None = None,
-                    rope: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
+                    rope: tuple[torch.Tensor, torch.Tensor] | None = None,
+                    return_v: bool = False):
         B, N, d = x.shape
         p = self.dropout if self.training else 0.0
         ap = self.attn_dropout if self.training else 0.0
@@ -102,6 +108,7 @@ class TransformerBlock(nn.Module):
             q = F.linear(h_q, w[:d], None if b is None else b[:d]).view(B, queries, self.heads, d // self.heads).transpose(1, 2)
             k, v = F.linear(h, w[d:], None if b is None else b[d:]).view(B, N, 2, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
             q_len = queries
+        v_raw = v if return_v else None
         if self.v_lambda is not None and v0 is not None:
             lam = self.v_lambda.to(v.dtype)
             v = (1.0 - lam) * v + lam * v0.to(v.dtype)
@@ -127,7 +134,8 @@ class TransformerBlock(nn.Module):
             a = (a_acc - torch.tanh(self.xsa_alpha.to(acc)) * proj).to(a.dtype)
         if self.attn_gate is not None:
             a = a * (2.0 * torch.sigmoid(self.attn_gate(h_q))).to(a.dtype).transpose(1, 2).unsqueeze(-1)
-        return self._drop(self.out(a.transpose(1, 2).reshape(B, q_len, d)), p)
+        out = self._drop(self.out(a.transpose(1, 2).reshape(B, q_len, d)), p)
+        return (out, v_raw) if return_v else out
 
     def mlp_branch(self, x: torch.Tensor) -> torch.Tensor:
         return self._drop(self.ffn(self._norm(x, self.ln2)), self.dropout if self.training else 0.0)

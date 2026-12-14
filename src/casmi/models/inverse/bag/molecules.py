@@ -99,12 +99,25 @@ class Molecules:
         self.g_off = _Random(GRAPH_CACHE / "off.bin", np.int64)
         self.g_data = _Random(GRAPH_CACHE / "idx.bin", np.uint8)
         self.pack = None
+        self._pack_fallback = False
         self._pool = None
         self._pool_lock = threading.Lock()
 
-    def use_pack(self, pack) -> None:
-        """Read molecules from `pack` (`listpack.ListPack`), which must hold every id asked for, from now on."""
+    def use_pack(self, pack, *, fallback: bool = False) -> None:
         self.pack = pack
+        self._pack_fallback = fallback
+
+    def _pack_pos(self, ids: np.ndarray) -> np.ndarray | None:
+        p = self.pack
+        if p is None:
+            return None
+        if not self._pack_fallback:
+            return p.find(ids)
+        if len(p.ids) == 0:
+            return None
+        pos = np.searchsorted(p.ids, ids)
+        ok = (pos < len(p.ids)) & (p.ids[np.minimum(pos, len(p.ids) - 1)] == ids)
+        return pos if ok.all() else None
 
     def __len__(self) -> int:
         return self.mol0 + len(self.mol_mass)
@@ -145,10 +158,12 @@ class Molecules:
         return out
 
     def prefetch(self, ids: np.ndarray, graphs: bool = True, want_val: bool = True, threaded: bool = True) -> None:
-        if self.pack is not None:
+        if self.pack is not None and not self._pack_fallback:
             return
         ids = np.unique(np.asarray(ids, np.int64))
         if len(ids) == 0:
+            return
+        if self.pack is not None and self._pack_pos(ids) is not None:
             return
         if not threaded or PREFETCH_THREADS <= 1:
             self._prefetch(ids, graphs, want_val)
@@ -179,10 +194,10 @@ class Molecules:
             self.g_data.want(self.g_off.a[g], self.g_off.a[g + 1])
 
     def morgan(self, ids: np.ndarray) -> np.ndarray:
-        """(n, 32) uint64 packed Morgan2-2048 bits."""
         ids = np.asarray(ids, np.int64)
-        if self.pack is not None:
-            return np.asarray(self.pack.morgan[self.pack.find(ids)])
+        pos = self._pack_pos(ids)
+        if pos is not None:
+            return np.asarray(self.pack.morgan[pos])
         out = np.zeros((len(ids), 32), np.uint64)
         store, ext, _, _ = self._split(ids)
         if store.any():
@@ -195,28 +210,33 @@ class Molecules:
         return out
 
     def fingerprints(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        if self.pack is not None:
+        ids = np.asarray(ids, np.int64)
+        pos = self._pack_pos(ids)
+        if pos is not None:
             p = self.pack
-            return _gather_csr(p.fp_off, p.fp_idx, p.fp_val, p.find(np.asarray(ids, np.int64)))
-        rows = np.asarray(self.fp_index[np.asarray(ids, np.int64)], np.int64)
+            return _gather_csr(p.fp_off, p.fp_idx, p.fp_val, pos)
+        rows = np.asarray(self.fp_index[ids], np.int64)
         return _gather_csr(self.fp_off.a, self.fp_idx.a, self.fp_val.a, rows)
 
     def fingerprint_indices(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        if self.pack is not None:
+        ids = np.asarray(ids, np.int64)
+        pos = self._pack_pos(ids)
+        if pos is not None:
             p = self.pack
-            off, idx, _ = _gather_csr(p.fp_off, p.fp_idx, p.fp_idx, p.find(np.asarray(ids, np.int64)), False)
+            off, idx, _ = _gather_csr(p.fp_off, p.fp_idx, p.fp_idx, pos, False)
             return off, idx
-        rows = np.asarray(self.fp_index[np.asarray(ids, np.int64)], np.int64)
+        rows = np.asarray(self.fp_index[ids], np.int64)
         off, idx, _ = _gather_csr(self.fp_off.a, self.fp_idx.a, self.fp_idx.a, rows, False)
         return off, idx
 
     def graphs(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Graph records of `ids` (`casmi.core.molgraph` layout): (bytes, offsets)."""
-        if self.pack is not None:
+        ids = np.asarray(ids, np.int64)
+        pos = self._pack_pos(ids)
+        if pos is not None:
             p = self.pack
-            off, data, _ = _gather_csr(p.g_off, p.g_data, p.g_data, p.find(np.asarray(ids, np.int64)), False)
+            off, data, _ = _gather_csr(p.g_off, p.g_data, p.g_data, pos, False)
             return data, off
-        rows = np.asarray(self.graph_index[np.asarray(ids, np.int64)], np.int64)
+        rows = np.asarray(self.graph_index[ids], np.int64)
         off, data, _ = _gather_csr(self.g_off.a, self.g_data.a, self.g_data.a, rows, False)
         return data, off
 

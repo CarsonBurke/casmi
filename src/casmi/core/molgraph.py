@@ -172,8 +172,8 @@ def graph_bond_extra(batch: dict[str, torch.Tensor]) -> torch.Tensor:
     uv = (base + pos[..., 0] * L + pos[..., 1]).view(-1)
     vu = (base + pos[..., 1] * L + pos[..., 0]).view(-1)
     bonded = (raw & 7) > 0
-    extra = torch.where(bonded, 1 + ((raw >> 3) & 3), torch.zeros_like(raw)).view(-1)
-    out = torch.zeros(R * L * L, dtype=torch.long, device=raw.device)
+    extra = torch.where(bonded, 1 + ((raw >> 3) & 3), torch.zeros_like(raw)).to(torch.int32).view(-1)
+    out = torch.zeros(R * L * L, dtype=torch.int32, device=raw.device)
     out = out.index_add(0, uv, extra).index_add(0, vu, extra).view(R, L, L)
-    return out.clamp(0, 4)
+    return out.clamp(0, 4).to(torch.uint8)
 

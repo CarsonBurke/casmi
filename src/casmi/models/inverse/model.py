@@ -79,8 +79,8 @@ class Fourier(nn.Module):
         self.register_buffer("freq", 2 * math.pi / periods, persistent=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        ang = x.double()[..., None] * self.freq.double()
-        ang = torch.remainder(ang, 2 * math.pi).float()
+        frac = x.double()[..., None] * (self.freq.double() * (0.5 / math.pi))
+        ang = ((frac - frac.floor()) * (2.0 * math.pi)).float()
         return torch.cat([ang.sin(), ang.cos()], -1)
 
 
@@ -238,9 +238,10 @@ class GraphTower(nn.Module):
         else:
             glob = self.fp.net(self.fp.bias[None]).expand(fp_n, -1)
         pair = graph_pairs(batch) if pair is None else pair
-        pair_bias = self.bond_extra(graph_bond_extra(batch)).permute(0, 3, 1, 2) if self.bond_extra is not None else None
-        return self.graph(batch["g_feat"].long(), batch["g_kind"].long(), pair.long(), batch["g_mol_tok"].long(), glob,
-                          batch["g_mol"].long(), hide, unknown, pair_bias=pair_bias)
+        be_w = self.bond_extra.weight if self.bond_extra is not None else None
+        be_c = graph_bond_extra(batch) if self.bond_extra is not None else None
+        return self.graph(batch["g_feat"].long(), batch["g_kind"].long(), pair, batch["g_mol_tok"].long(), glob,
+                          batch["g_mol"].long(), hide, unknown, bond_extra_weight=be_w, bond_extra_code=be_c)
 
     def forward(self, batch: dict[str, torch.Tensor], fp_n: int, *, return_raw: bool = False):
         x, g = self.tokens(batch, fp_n)

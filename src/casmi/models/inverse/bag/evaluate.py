@@ -17,13 +17,14 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi.core.device import amp_dtype as device_amp_dtype
 from casmi.core.metric import TIE_RTOL
 from casmi.nn import batchbuf
 from casmi.nn.cuda_graph import use_expandable_segments
 from casmi.pipeline.crossfit import folds, judge, lists, roster
 
 from . import listpack, sparse
-from .batch import Shape, fill_molecules, fill_pairs
+from .batch import FragmentCache, Shape, fill_molecules, fill_pairs
 from .model import BagModel
 from .molecules import WORDS, Molecules, bit_words
 from .spectra import MAX_SCANS, Spectra, UnitShape, units
@@ -53,6 +54,7 @@ class Engine:
         self.raw_iso = bool(getattr(model.cfg, "raw_iso", False))
         self.cross = model.cross is not None
         self.sparse = cfg.structure
+        self.frag_cache = FragmentCache(32768) if (self.cross and self.cuts) else None
         self.mols = Molecules()
         if listpack.is_current(cfg.held):
             self.mols.use_pack(listpack.ListPack(cfg.held))
@@ -99,8 +101,8 @@ class Engine:
         return out
 
     def _words_chunk(self, ids: np.ndarray) -> np.ndarray:
-        self.mols.prefetch(ids, False)
-        off, idx, _ = self.mols.fingerprints(ids)
+        self.mols.prefetch(ids, False, want_val=False, threaded=False)
+        off, idx = self.mols.fingerprint_indices(ids)
         words = np.zeros((len(ids), WORDS), np.uint64)
         bit_words(self.mols.morgan(ids), off, idx, words)
         return words.view(np.int64)
@@ -223,7 +225,7 @@ class Engine:
             return None
         ids = np.concatenate(cand)
         bag_of = np.repeat(np.arange(len(cand)), [len(c) for c in cand])
-        ok, graphs = fill_molecules(v, self.mols, ids, np.arange(len(ids)))
+        ok, graphs = fill_molecules(v, self.mols, ids, np.arange(len(ids)), write_words=False)
         if not ok.all():
             return None
         pair_unit, pair_mol = [], []
@@ -233,7 +235,8 @@ class Engine:
             pair_mol.append(m)
         pair_unit, pair_mol = np.concatenate(pair_unit), np.concatenate(pair_mol)
         formula = self.mols.formula(ids[pair_mol])
-        fill_pairs(v, self.mols, graphs, pair_mol, pair_unit, pair_mol, formula, info, self.cuts)
+        fill_pairs(v, self.mols, graphs, pair_mol, pair_unit, pair_mol, formula, info, self.cuts,
+                   mol_ids=ids, frag_cache=self.frag_cache)
         off = 0
         per_bag_pairs = [[] for _ in cand]
         for u in range(len(owner)):
@@ -307,7 +310,7 @@ def score_batch(engine: Engine, b: lists.Batch) -> dict[str, np.ndarray]:
     pos = torch.full((R,), -1, dtype=torch.long, device=dev)
     pos[torch.from_numpy(enc).to(dev)] = torch.arange(len(enc), device=dev)
     u = engine.unit_outputs(b.scans, b.mass)
-    amp_dtype = torch.bfloat16 if (dev.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = device_amp_dtype(dev)
     uniq_f, f_of = np.unique(b.formula[enc], axis=0, return_inverse=True)
     f_of = torch.from_numpy(f_of.ravel()).to(dev)
     row_mass = torch.from_numpy(b.row_mass[enc]).to(dev)

@@ -82,8 +82,11 @@ class Shape:
         return np.zeros(self.layout()[1], np.uint8)
 
 
-def fill_words(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray) -> None:
-    off, idx = mols.fingerprint_indices(ids)
+def fill_words(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray,
+               fp_idx_in: tuple[np.ndarray, np.ndarray] | None = None) -> None:
+    if len(ids) == 0:
+        return
+    off, idx = mols.fingerprint_indices(ids) if fp_idx_in is None else fp_idx_in
     words = np.zeros((len(ids), WORDS), np.uint64)
     bit_words(mols.morgan(ids), off, idx, words)
     v["words"][slots] = words.view(np.int64)
