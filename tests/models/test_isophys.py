@@ -14,7 +14,12 @@ from casmi.core.spectra import SpectrumStore
 from casmi.models.e2s.gpumatch import expand
 from casmi.models.forward.data import MATCH_ABS, MATCH_PPM, peak_features
 from casmi.models.forward.isotopes import isotopologue_reference
-from casmi.models.isophys.bilateral import BilateralBagHead, _unpack_frag_mask
+from casmi.models.isophys.bilateral import (
+    BilateralBagHead,
+    _unpack_frag_mask,
+    extract_peak_edge_features,
+    pack_bilateral_bag_tokens,
+)
 from casmi.models.isophys.config import DEFAULT_ADDUCTS, SCHEMA_VERSION, IsoPhysConfig, TrainConfig
 from casmi.models.isophys.data import compute_eff_scan_weights, extract_bag_from_raw_scans, pack_records_and_scans
 from casmi.models.isophys.model import IsoPhysModel, listwise_loss, peak_contrast_loss, swap_variance_loss
@@ -934,3 +939,32 @@ def test_isophys_v4_full_forward_backward_slate_permutation_and_abstain():
         o_dup = sd_head(u_dup, h_dup, an_dup, pw_dup, pv_dup, ip_dup, ll_dup, torch.ones((1, 7), dtype=torch.bool))
         assert torch.allclose(o1[:, 0], o_dup[:, 0], atol=1e-5)
         assert torch.allclose(o1[:, 2], o_dup[:, 2], atol=1e-5)
+
+    with torch.no_grad():
+        torch.nn.init.normal_(model.bilateral.pair_bias[-1].weight, std=0.1)
+        torch.nn.init.normal_(model.bilateral.head[-1].weight, std=0.1)
+        batch_eq, matching_eq = expand(tensors, shape)
+        enc_eq = model.encode_molecules_full(batch_eq)
+        t_eq = model.trunk.score_from_projected(
+            enc_eq["projected"],
+            enc_eq["fg_slot_bias"],
+            batch_eq,
+            matching_eq,
+            tensors["i_pair"].long(),
+            3,
+            edges=shape.edges,
+            hits=16,
+            presorted=True,
+            return_bilateral_inputs=True,
+        )
+        pe_eq = extract_peak_edge_features(t_eq, batch_eq, matching_eq, model.trunk.n_items, model.trunk.lane_carrier, grad_scale=0.0)
+        pk_dedup = pack_bilateral_bag_tokens(
+            t_eq, pe_eq, batch_eq, matching_eq, tensors["i_pair"].long(), 3, 24, 6, 4,
+            grad_scale=0.0, use_cut_feats=True, use_rel_ppm=True, use_analog=True, m_tmpl=4,
+            need_frag_masks=True, need_scan_veto=True, inst_bag=tensors["i_bag"].long(), n_bags=1,
+        )
+        assert "pair_bag" in pk_dedup and "bag_rep" in pk_dedup
+        pk_nod = {k: v for k, v in pk_dedup.items() if k not in ("pair_bag", "bag_rep")}
+        r_dedup = model.bilateral(pk_dedup)
+        r_nod = model.bilateral(pk_nod)
+        assert torch.allclose(r_dedup, r_nod, atol=1e-5, rtol=1e-5)

@@ -403,6 +403,8 @@ def pack_bilateral_bag_tokens(
     atom_max: int = 96,
     need_frag_masks: bool = False,
     need_scan_veto: bool = False,
+    inst_bag: torch.Tensor | None = None,
+    n_bags: int | None = None,
 ) -> dict[str, torch.Tensor]:
     dev = batch["peak_w"].device
     S = batch["spec_valid"].shape[0]
@@ -690,6 +692,17 @@ def pack_bilateral_bag_tokens(
     if tmpl_feat is not None and tmpl_valid is not None:
         out_pack["tmpl_feat"] = tmpl_feat
         out_pack["tmpl_valid"] = tmpl_valid
+    if inst_bag is not None and n_bags is not None and n_bags > 0 and n_bags < n_pairs:
+        with torch.no_grad():
+            ib = inst_bag.long().clamp(0, n_bags - 1)
+            pb_buf = torch.zeros((n_pairs + 1,), device=dev, dtype=torch.int64)
+            dst_p_b = torch.where(sv, ip, torch.full_like(ip, n_pairs))
+            pb_buf.scatter_(0, dst_p_b, ib)
+            br_buf = torch.zeros((n_bags + 1,), device=dev, dtype=torch.int64)
+            dst_b_p = torch.where(sv, ib, torch.full_like(ib, n_bags))
+            br_buf.scatter_(0, dst_b_p, ip)
+            out_pack["pair_bag"] = pb_buf[:n_pairs]
+            out_pack["bag_rep"] = br_buf[:n_bags]
 
     if need_frag_masks and "peak_lo_1" in peak_edge:
         with torch.no_grad():
@@ -909,17 +922,36 @@ class BilateralBagHead(nn.Module):
                 ),
                 dim=-1,
             )
+            use_bag_dedup = False
+            nl_rbf_src: torch.Tensor | None = None
+            both_obs_p = obs_v[:, :, None] & obs_v[:, None, :]
             if self.cfg.bilat_v3_pair_bias:
-                dmz_abs = (mz_all[:, :, None] - mz_all[:, None, :]).abs()
-                nl_rbf = torch.exp(-0.5 * ((dmz_abs[..., None] - self.nl_masses[None, None, None, :]) / 0.012).square())
-                nl_rbf = (nl_rbf * both_obs[..., None].float()).to(x.dtype)
+                if "pair_bag" in packed and "bag_rep" in packed and packed["bag_rep"].shape[0] < B:
+                    use_bag_dedup = True
+                    bag_rep = packed["bag_rep"]
+                    pair_bag = packed["pair_bag"]
+                    rep_mz = packed["obs_mz"][bag_rep]
+                    rep_v = obs_v[bag_rep]
+                    dmz_rep = (rep_mz[:, :, None] - rep_mz[:, None, :]).abs()
+                    nl_rbf_src = (
+                        torch.exp(-0.5 * ((dmz_rep[..., None] - self.nl_masses[None, None, None, :]) / 0.012).square())
+                        * (rep_v[:, :, None] & rep_v[:, None, :])[..., None].float()
+                    ).to(x.dtype)
+                else:
+                    obs_mz_p = packed["obs_mz"]
+                    dmz_p = (obs_mz_p[:, :, None] - obs_mz_p[:, None, :]).abs()
+                    nl_rbf_src = (
+                        torch.exp(-0.5 * ((dmz_p[..., None] - self.nl_masses[None, None, None, :]) / 0.012).square())
+                        * both_obs_p[..., None].float()
+                    ).to(x.dtype)
 
-                pmz_all = torch.cat((packed["obs_pmz"], torch.zeros((B, M + T), device=dev, dtype=torch.float32)), dim=1)
-                chg_all = torch.cat((packed["obs_charge"], torch.zeros((B, M + T), device=dev, dtype=torch.float32)), dim=1)
-                comp_target = pmz_all + chg_all * float(M_H)
-                comp_err = (mz_all[:, :, None] + mz_all[:, None, :] - comp_target[:, :, None]) / 0.015
-                off_diag = ~torch.eye(L, device=dev, dtype=torch.bool)[None, :, :]
-                is_comp = (torch.exp(-0.5 * comp_err.square()) * (both_obs & same_scan & off_diag).float()).to(x.dtype)
+                obs_mz_p = packed["obs_mz"]
+                comp_target_p = packed["obs_pmz"] + packed["obs_charge"] * float(M_H)
+                comp_err_p = (obs_mz_p[:, :, None] + obs_mz_p[:, None, :] - comp_target_p[:, :, None]) / 0.015
+                off_diag_p = ~torch.eye(P, device=dev, dtype=torch.bool)[None, :, :]
+                same_scan_p = same_scan[:, :P, :P]
+                is_comp_p = (torch.exp(-0.5 * comp_err_p.square()) * (both_obs_p & same_scan_p & off_diag_p).float()).to(x.dtype)
+                is_comp = F.pad(is_comp_p, (0, M + T, 0, M + T)) if (M + T) > 0 else is_comp_p
 
                 if "p_in_frag" in packed and "tok_has_frag" in packed:
                     p_f = packed["p_in_frag"].float()
@@ -940,7 +972,6 @@ class BilateralBagHead(nn.Module):
                 pair_f = torch.cat(
                     (
                         pair_f.to(x.dtype),
-                        nl_rbf,
                         is_comp[..., None],
                         j_in_i[..., None],
                         i_in_j[..., None],
@@ -950,15 +981,41 @@ class BilateralBagHead(nn.Module):
                 )
 
         use_ckpt = bool(self.cfg.bilat_checkpoint and self.training and torch.is_grad_enabled())
-        if use_ckpt:
-            bias = rematerialize(
-                lambda pf: self.pair_bias(pf).permute(0, 3, 1, 2),
-                pair_f.to(x.dtype),
-                use_reentrant=False,
-                preserve_rng_state=False,
-            )
+        if self.cfg.bilat_v3_pair_bias:
+            assert nl_rbf_src is not None
+            def _run_v3_pair_bias(pf_rest: torch.Tensor, nl_src: torch.Tensor) -> torch.Tensor:
+                w0 = self.pair_bias[0].weight
+                b0 = self.pair_bias[0].bias
+                w_rest = torch.cat((w0[:, :8], w0[:, 40:]), dim=1)
+                w_nl = w0[:, 8:40]
+                h_rest = F.linear(pf_rest, w_rest, b0)
+                h_nl_src = F.linear(nl_src, w_nl)
+                if use_bag_dedup:
+                    h_nl = h_nl_src[pair_bag] * both_obs_p[..., None].to(h_nl_src.dtype)
+                else:
+                    h_nl = h_nl_src
+                h_pair = h_rest + (F.pad(h_nl, (0, 0, 0, M + T, 0, M + T)) if (M + T) > 0 else h_nl)
+                return self.pair_bias[2](self.pair_bias[1](h_pair)).permute(0, 3, 1, 2)
+            if use_ckpt:
+                bias = rematerialize(
+                    _run_v3_pair_bias,
+                    pair_f.to(x.dtype),
+                    nl_rbf_src,
+                    use_reentrant=False,
+                    preserve_rng_state=False,
+                )
+            else:
+                bias = _run_v3_pair_bias(pair_f.to(x.dtype), nl_rbf_src)
         else:
-            bias = self.pair_bias(pair_f.to(x.dtype)).permute(0, 3, 1, 2)
+            if use_ckpt:
+                bias = rematerialize(
+                    lambda pf: self.pair_bias(pf).permute(0, 3, 1, 2),
+                    pair_f.to(x.dtype),
+                    use_reentrant=False,
+                    preserve_rng_state=False,
+                )
+            else:
+                bias = self.pair_bias(pair_f.to(x.dtype)).permute(0, 3, 1, 2)
         key_ok = valid[:, None, None, :]
         diag_eye = torch.eye(L, device=dev, dtype=torch.bool)[None, None, :, :]
         attn_bias = torch.where(key_ok | diag_eye, bias, torch.full_like(bias, -1e4))

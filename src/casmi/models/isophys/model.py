@@ -291,6 +291,8 @@ class IsoPhysModel(nn.Module):
                 atom_max=self.cfg.bilat_atom_max,
                 need_frag_masks=(self.cfg.bilat_peak_atom or self.cfg.bilat_v3_pair_bias or self.cfg.bilat_analog),
                 need_scan_veto=self.cfg.bilat_scan_veto,
+                inst_bag=spec_bag,
+                n_bags=n_bags,
             )
             r_bilat, r_bilat_raw = self.bilateral(packed, return_raw=True)
             w_matched_frag = packed["w_matched_frag"]

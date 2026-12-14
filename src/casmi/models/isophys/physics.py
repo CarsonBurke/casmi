@@ -510,7 +510,8 @@ def isotope_rows_64(
 
     mass = full["row_mass"].repeat(ISOTOPE_ORDERS) + shift
     spec = full["row_spec"].long().repeat(ISOTOPE_ORDERS)
-    perm = torch.sort(spec.to(torch.float64) * SCALE + mass, stable=True).indices
+    mass_q = torch.round(mass.clamp(min=0.0, max=65535.0) * 1.0e6).to(torch.int64)
+    perm = torch.sort((spec << 36) | mass_q, stable=True).indices
     inv = torch.empty_like(perm).scatter_(0, perm, torch.arange(perm.shape[0], device=perm.device))
     out = {
         "row_mass": mass[perm],
@@ -1293,14 +1294,15 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
 
             obs_mask_miss = None
             if self.isophys_cfg.miss_low_mz_cutoff:
-                rs_m = m_rs.long()
-                cut_s = torch.minimum(bag_min_mz.float() - 2.0, torch.clamp(0.30 * full["spec_pmz"].float(), min=55.0))
-                sign_s = torch.sign(full["spec_charge"].float())
-                car_s = torch.where(torch.isfinite(full["spec_carrier_mass"]), full["spec_carrier_mass"].float(), torch.zeros_like(sign_s))
-                k_f = self.lane_carrier[None, :]
-                ad_delta = torch.where(k_f < 0.5, sign_s[rs_m, None] * float(M_H), car_s[rs_m, None])
-                ion_mz_est = m_mass.float()[:, None] + self.lane_neutral_delta[None, :] + ad_delta
-                obs_mask_miss = ion_mz_est >= cut_s[rs_m, None]
+                with torch.no_grad():
+                    rs_m = m_rs.long()
+                    cut_s = torch.minimum(bag_min_mz.float() - 2.0, torch.clamp(0.30 * full["spec_pmz"].float(), min=55.0))
+                    sign_s = torch.sign(full["spec_charge"].float())
+                    car_s = torch.where(torch.isfinite(full["spec_carrier_mass"]), full["spec_carrier_mass"].float(), torch.zeros_like(sign_s))
+                    k_f = self.lane_carrier[None, :]
+                    ad_delta = torch.where(k_f < 0.5, sign_s[rs_m, None] * float(M_H), car_s[rs_m, None])
+                    ion_mz_est = m_mass.float()[:, None] + self.lane_neutral_delta[None, :] + ad_delta
+                    obs_mask_miss = ion_mz_est >= cut_s[rs_m, None]
 
             ll_miss, row_unmatched_lp, matched_mask = bernoulli_missing_score(
                 log_p_use, iv_use_mask, ei, n_edges, m_rs, full["spec_valid"], log_f_eff, sigma_det,
