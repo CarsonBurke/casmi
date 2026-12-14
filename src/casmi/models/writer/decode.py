@@ -800,12 +800,13 @@ def deduplicate_valid_smiles(
         else:
             by_canon[canon] = (prev_c[0], raw_lp if raw_lp > prev_c[1] else prev_c[1], prev_c[2] + raw_cnt)
 
-    if max_candidates is not None and len(by_canon) > max_candidates * 2:
+    if max_candidates is not None and not excl and len(by_canon) > max_candidates * 2:
         canon_items = sorted(by_canon.items(), key=lambda kv: (-kv[1][2], -kv[1][1], kv[0]))[: max_candidates * 2]
     else:
-        canon_items = list(by_canon.items())
+        canon_items = sorted(by_canon.items(), key=lambda kv: (-kv[1][2], -kv[1][1], kv[0]))
 
     by_key: dict[str, tuple[str, str, float, int]] = {}
+    cap_keys = max_candidates * 2 if (max_candidates is not None and excl) else None
     for canon, (f_str, c_lp, c_cnt) in canon_items:
         mk = _fast_metric_key(canon)
         if not mk:
@@ -816,6 +817,8 @@ def deduplicate_valid_smiles(
         prev = by_key.get(key)
         if prev is None:
             by_key[key] = (canon, f_str, c_lp, c_cnt)
+            if cap_keys is not None and len(by_key) >= cap_keys:
+                break
         else:
             by_key[key] = (prev[0], prev[1], c_lp if c_lp > prev[2] else prev[2], prev[3] + c_cnt)
     ranked = sorted(by_key.items(), key=lambda kv: (-kv[1][3], -kv[1][2], kv[0]))
