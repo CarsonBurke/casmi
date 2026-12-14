@@ -190,6 +190,8 @@ class FormulaConstrainedGrammar:
         self.net_charge = vec(batch)
         self.target_h = vec(batch)
         self.target_charge = vec(batch)
+        self._zero_i32 = vec(())
+        self._zero_i64 = vec((), torch.int64)
 
     def reset(self, target_h: torch.Tensor, target_charge: torch.Tensor | None = None) -> None:
         self.target_h.copy_(target_h)
@@ -627,9 +629,9 @@ class FormulaConstrainedGrammar:
         new_atom = torch.where(is_atom, new, 0)
         i = (self.row, new_atom)
         self.atom_token[i] = torch.where(is_atom, token, 0)
-        self.ordinary[i] = 0
-        self.arom[i] = 0
-        self.edge_bits[i] = 0
+        self.ordinary[i] = self._zero_i32
+        self.arom[i] = self._zero_i32
+        self.edge_bits[i] = self._zero_i64
         self.ref_count[i] = torch.where(is_atom, 1, self.ref_count[i])
 
         ia = is_atom.int()

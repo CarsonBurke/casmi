@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -221,10 +222,10 @@ class LibraryIndex:
 
         tr_mass = np.array([f_mass.get(f, np.nan) for f in meta["molecular_formula"].to_list()], dtype=np.float64)
         tr_prec = meta["precursor_mz"].fill_null(np.nan).to_numpy().astype(np.float64)
-        tr_ik14 = meta["inchikey14"].fill_null("").to_list()
+        tr_ik14 = [sys.intern(s) for s in meta["inchikey14"].fill_null("").to_list()]
         tr_key = [""] * self.n_train
-        tr_smiles = meta["normalized_smiles"].fill_null("").to_list()
-        tr_adducts = meta["adduct"].fill_null("").to_list()
+        tr_smiles = [sys.intern(s) for s in meta["normalized_smiles"].fill_null("").to_list()]
+        tr_adducts = [sys.intern(s) for s in meta["adduct"].fill_null("").to_list()]
         tr_modes = meta["ionization_mode"].fill_null("").to_list()
         tr_pol = np.array([polarity_code(m, a) for m, a in zip(tr_modes, tr_adducts, strict=True)], dtype=np.int8)
         tr_dimer = np.array([is_dimer_adduct(a) for a in tr_adducts], dtype=np.bool_)
@@ -273,7 +274,7 @@ class LibraryIndex:
                 .collect()
             )
             if joined.height > 0:
-                ext_adds = joined["adduct"].cast(pl.String).to_list()
+                ext_adds = [sys.intern(s) for s in joined["adduct"].cast(pl.String).to_list()]
                 ext_modes = joined["mode"].cast(pl.String).fill_null("").to_list() if "mode" in joined.columns else [""] * joined.height
                 ext_pol = np.array([polarity_code(m, a) for m, a in zip(ext_modes, ext_adds, strict=True)], dtype=np.int8)
                 ext_prec = joined["precursor_mz"].cast(pl.Float64).to_numpy()
@@ -302,13 +303,13 @@ class LibraryIndex:
                 if joined.height > 0:
                     self.n_ext = joined.height
                     self.ext_parquet_rows = joined["_ext_row"].to_numpy().astype(np.int64)
-                    ext_keys = joined["key"].cast(pl.String).to_list()
-                    ext_smis = joined["smiles"].cast(pl.String).to_list()
+                    ext_keys = [sys.intern(s) for s in joined["key"].cast(pl.String).to_list()]
+                    ext_smis = [sys.intern(s) for s in joined["smiles"].cast(pl.String).to_list()]
                     ext_dimer = np.array([is_dimer_adduct(a) for a in ext_adds], dtype=np.bool_)
                     if "train_ik14s" in joined.columns:
                         for j, (ek, iks_j) in enumerate(zip(ext_keys, joined["train_ik14s"].to_list(), strict=True)):
                             if iks_j:
-                                extras = tuple(str(x) for x in iks_j if x and str(x) != ek)
+                                extras = tuple(sys.intern(str(x)) for x in iks_j if x and str(x) != ek)
                                 if extras:
                                     self.alt_ik14s[self.n_train + j] = extras
                     tr_mass = np.concatenate([tr_mass, ext_mass])
@@ -369,12 +370,16 @@ class LibraryIndex:
             ).collect()
             if ex_df.height == 0:
                 continue
-            ex_adds = ex_df["adduct"].cast(pl.String).fill_null("").to_list() if "adduct" in ex_df.columns else [""] * ex_df.height
+            ex_adds = (
+                [sys.intern(s) for s in ex_df["adduct"].cast(pl.String).fill_null("").to_list()]
+                if "adduct" in ex_df.columns
+                else [""] * ex_df.height
+            )
             mode_c = "ionization_mode" if "ionization_mode" in ex_df.columns else ("mode" if "mode" in ex_df.columns else None)
             ex_modes = ex_df[mode_c].cast(pl.String).fill_null("").to_list() if mode_c is not None else [""] * ex_df.height
             ex_pol = np.array([polarity_code(m, a) for m, a in zip(ex_modes, ex_adds, strict=True)], dtype=np.int8)
             ex_prec = ex_df["precursor_mz"].cast(pl.Float64).to_numpy()
-            ex_smis_all = ex_df[smi_col].cast(pl.String).to_list()
+            ex_smis_all = [sys.intern(s) for s in ex_df[smi_col].cast(pl.String).to_list()]
             if "mass" in ex_df.columns:
                 ex_mass = ex_df["mass"].cast(pl.Float64).fill_null(np.nan).to_numpy().copy()
             else:
@@ -417,7 +422,7 @@ class LibraryIndex:
             src_rows = ex_df["_src_row"].to_numpy().astype(np.int64)
             self._extra_sources.append((start_idx, end_idx, p, src_rows, mz_col, int_col))
             self.n_extra += ex_df.height
-            ex_keys = ex_df[key_col].cast(pl.String).to_list()
+            ex_keys = [sys.intern(s) for s in ex_df[key_col].cast(pl.String).to_list()]
             ex_dimer = np.array([is_dimer_adduct(a) for a in ex_adds], dtype=np.bool_)
             ex_ik = ex_df["inchikey14"].cast(pl.String).fill_null("").to_list() if "inchikey14" in ex_df.columns else [""] * ex_df.height
             ex_raw_ik = ex_df["raw_ik14"].cast(pl.String).fill_null("").to_list() if "raw_ik14" in ex_df.columns else [""] * ex_df.height
@@ -427,13 +432,13 @@ class LibraryIndex:
                 alts: list[str] = []
                 for cand_a in (ex_ik[j], ex_raw_ik[j]):
                     if cand_a and cand_a != ek and cand_a not in alts:
-                        alts.append(cand_a)
+                        alts.append(sys.intern(cand_a))
                 t_iks = ex_train_iks[j]
                 if t_iks:
                     for x in t_iks:
                         sx = str(x)
                         if sx and sx != ek and sx not in alts:
-                            alts.append(sx)
+                            alts.append(sys.intern(sx))
                 if alts:
                     self.alt_ik14s[start_idx + j] = tuple(alts)
             tr_mass = np.concatenate([tr_mass, ex_mass])

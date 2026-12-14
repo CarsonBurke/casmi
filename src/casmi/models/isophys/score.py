@@ -180,16 +180,24 @@ def _prepare_eval_analog_lookup(
     device: torch.device,
     *,
     k_retrieve: int = 16,
-) -> tuple[dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] | None, dict[str, torch.Tensor] | None]:
+    cand_keys_map: dict[str, str] | None = None,
+    analog_gpu_tables: dict[str, torch.Tensor] | None = None,
+) -> tuple[dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] | None, dict[str, torch.Tensor] | None]:
     if analog_index is None or cand_smiles_list is None:
         return None, None
     uniq = list(dict.fromkeys(s for sl in cand_smiles_list for s in sl if s))
     if not uniq:
-        return {}, analog_index.to_gpu_tables(device)
+        gpu_tbls = analog_gpu_tables if analog_gpu_tables is not None else analog_index.to_gpu_tables(device)
+        return {}, gpu_tbls
     fps, bits = smiles_to_fp_u64(uniq)
     p_idx, p_sim = retrieve_analogs_for_smiles(analog_index, uniq, 1, k=k_retrieve, device=device, cand_fps=(fps, bits))
     n_idx, n_sim = retrieve_analogs_for_smiles(analog_index, uniq, -1, k=k_retrieve, device=device, cand_fps=(fps, bits))
-    mks = _resolve_analog_mks(uniq)
+    if cand_keys_map:
+        missing = [s for s in uniq if not cand_keys_map.get(s)]
+        miss_map = dict(zip(missing, _resolve_analog_mks(missing), strict=True)) if missing else {}
+        mks = [cand_keys_map.get(s) or miss_map[s] for s in uniq]
+    else:
+        mks = _resolve_analog_mks(uniq)
     lookup = {
         s: (
             p_idx[i],
@@ -200,7 +208,8 @@ def _prepare_eval_analog_lookup(
         )
         for i, s in enumerate(uniq)
     }
-    return lookup, analog_index.to_gpu_tables(device)
+    gpu_tbls = analog_gpu_tables if analog_gpu_tables is not None else analog_index.to_gpu_tables(device)
+    return lookup, gpu_tbls
 
 
 @contextlib.contextmanager
@@ -476,6 +485,7 @@ def _score_packed_batches(
     excl_ik14_hashes: set[int] | None = None,
     per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
     finalize_abstain: bool = True,
+    cand_keys_map: dict[str, str] | None = None,
 ) -> list[dict[str, np.ndarray]]:
     n_bags = len(bag_sds_list)
     results: list[dict[str, np.ndarray]] = [_empty_bag_result(len(cand_records_list[b])) for b in range(n_bags)]
@@ -487,7 +497,12 @@ def _score_packed_batches(
     if use_analog and (analog_lookup is None or analog_gpu_tables is None):
         has_excl = bool(excl_ik14_hashes) or bool(per_bag_excl_ik14_hashes and any(per_bag_excl_ik14_hashes))
         analog_lookup, analog_gpu_tables = _prepare_eval_analog_lookup(
-            analog_index, cand_smiles_list, device, k_retrieve=32 if has_excl else 16
+            analog_index,
+            cand_smiles_list,
+            device,
+            k_retrieve=32 if has_excl else 16,
+            cand_keys_map=cand_keys_map,
+            analog_gpu_tables=analog_gpu_tables,
         )
     m_tmpl = int(model.cfg.bilat_m_tmpl)
     p_obs = int(model.cfg.bilat_p_obs)
@@ -771,6 +786,8 @@ def score_raw_bags_candidates(
     analog_index: AnalogIndex | None = None,
     excl_ik14_hashes: set[int] | None = None,
     per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
+    cand_keys_map: dict[str, str] | None = None,
+    analog_gpu_tables: dict[str, torch.Tensor] | None = None,
 ) -> list[dict[str, np.ndarray]]:
     n_bags = len(bag_raw_scans_list)
     results: list[dict[str, np.ndarray]] = [_empty_bag_result(len(cand_smiles_list[b])) for b in range(n_bags)]
@@ -785,10 +802,18 @@ def score_raw_bags_candidates(
     step_b = max(1, int(chunk_bags))
     has_excl = bool(excl_ik14_hashes) or bool(per_bag_excl_ik14_hashes and any(per_bag_excl_ik14_hashes))
     an_lookup, an_gpu_tbls = (
-        _prepare_eval_analog_lookup(analog_index, cand_smiles_list, device, k_retrieve=32 if has_excl else 16)
+        _prepare_eval_analog_lookup(
+            analog_index,
+            cand_smiles_list,
+            device,
+            k_retrieve=32 if has_excl else 16,
+            cand_keys_map=cand_keys_map,
+            analog_gpu_tables=analog_gpu_tables,
+        )
         if (use_bilateral and model.cfg.bilat_analog and analog_index is not None)
         else (None, None)
     )
+    owns_an_gpu_tbls = an_gpu_tbls is not None and analog_gpu_tables is None
 
     def _run_chunks(ex: ProcessPoolExecutor | None) -> None:
         for lo in range(0, n_bags, step_b):
@@ -831,11 +856,17 @@ def score_raw_bags_candidates(
             for off_i, r_dict in enumerate(sub_res):
                 results[lo + off_i] = r_dict
 
-    if res.workers > 1 and n_bags > 1:
-        with ProcessPoolExecutor(res.workers, mp_context=mp.get_context("forkserver")) as ex:
-            _run_chunks(ex)
-    else:
-        _run_chunks(None)
+    try:
+        if res.workers > 1 and n_bags > 1:
+            with ProcessPoolExecutor(res.workers, mp_context=mp.get_context("forkserver")) as ex:
+                _run_chunks(ex)
+        else:
+            _run_chunks(None)
+    finally:
+        if owns_an_gpu_tbls:
+            an_gpu_tbls = None
+            if device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
     return results
 
 
@@ -866,6 +897,8 @@ def score_raw_bags_candidates_ensemble(
     excl_ik14_hashes: set[int] | None = None,
     per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
     stage_gpu: bool = False,
+    cand_keys_map: dict[str, str] | None = None,
+    analog_gpu_tables: dict[str, torch.Tensor] | None = None,
 ) -> list[dict[str, np.ndarray]]:
     model_list = list(models)
     if not model_list:
@@ -892,6 +925,8 @@ def score_raw_bags_candidates_ensemble(
                 analog_index=analog_index,
                 excl_ik14_hashes=excl_ik14_hashes,
                 per_bag_excl_ik14_hashes=per_bag_excl_ik14_hashes,
+                cand_keys_map=cand_keys_map,
+                analog_gpu_tables=analog_gpu_tables,
             )
 
     n_bags = len(bag_raw_scans_list)
@@ -905,10 +940,18 @@ def score_raw_bags_candidates_ensemble(
     any_analog = bool(use_bilateral and analog_index is not None and any(m.cfg.bilat_analog for m in model_list))
     has_excl = bool(excl_ik14_hashes) or bool(per_bag_excl_ik14_hashes and any(per_bag_excl_ik14_hashes))
     an_lookup, an_gpu_tbls = (
-        _prepare_eval_analog_lookup(analog_index, cand_smiles_list, device, k_retrieve=32 if has_excl else 16)
+        _prepare_eval_analog_lookup(
+            analog_index,
+            cand_smiles_list,
+            device,
+            k_retrieve=32 if has_excl else 16,
+            cand_keys_map=cand_keys_map,
+            analog_gpu_tables=analog_gpu_tables,
+        )
         if any_analog
         else (None, None)
     )
+    owns_an_gpu_tbls = an_gpu_tbls is not None and analog_gpu_tables is None
 
     cfg_groups: dict[tuple[int, bool, bool, tuple[str, ...]], list[IsoPhysModel]] = {}
     for m in model_list:
@@ -1022,9 +1065,10 @@ def score_raw_bags_candidates_ensemble(
         else:
             _run_chunks(None)
     finally:
-        an_gpu_tbls = None
-        if device.type == "cuda" and torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        if owns_an_gpu_tbls:
+            an_gpu_tbls = None
+            if device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
     return results
 
 

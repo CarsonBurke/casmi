@@ -691,6 +691,12 @@ def _apply_shard_env(
         numba_dir.mkdir(parents=True, exist_ok=True)
         out["NUMBA_CACHE_DIR"] = str(numba_dir)
         out["CASMI_NUMBA_CACHE"] = str(numba_dir)
+        triton_dir = Path(work_dir) / f"triton_cache_{tag}"
+        triton_dir.mkdir(parents=True, exist_ok=True)
+        out["TRITON_CACHE_DIR"] = str(triton_dir)
+        inductor_dir = Path(work_dir) / f"inductor_cache_{tag}"
+        inductor_dir.mkdir(parents=True, exist_ok=True)
+        out["TORCHINDUCTOR_CACHE_DIR"] = str(inductor_dir)
     return out
 
 

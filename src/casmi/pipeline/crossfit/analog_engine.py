@@ -745,8 +745,8 @@ class PolarityIndex:
     mz: np.ndarray
     inten: np.ndarray
     off: np.ndarray
-    coo_frag: torch.Tensor
-    coo_nl: torch.Tensor
+    coo_frag: torch.Tensor | None
+    coo_nl: torch.Tensor | None
 
 
 def _canon_ik_chunk(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -1393,6 +1393,14 @@ class AnalogIndex:
             flush=True,
         )
 
+    def release_coo(self) -> None:
+        for pidx in self.by_pol.values():
+            pidx.coo_frag = None
+            pidx.coo_nl = None
+        gc.collect()
+        if self.device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     @torch.no_grad()
     def search_batch(
         self,
@@ -1454,6 +1462,15 @@ class AnalogIndex:
                 allowed_ref = allowed_ref & (~key_masked)
             allowed_t = torch.from_numpy(allowed_ref).to(self.device)
             ref_nm_t = torch.from_numpy(pidx.nm.astype(np.float32)).to(self.device)
+            coo_dev = torch.device("cpu") if self.offload_coo else self.device
+            if pidx.coo_frag is None:
+                pidx.coo_frag = _build_sparse_coo(
+                    pidx.mz, pidx.inten, pidx.off, pidx.pmz, neutral_loss=False, device=coo_dev
+                )
+            if pidx.coo_nl is None:
+                pidx.coo_nl = _build_sparse_coo(
+                    pidx.mz, pidx.inten, pidx.off, pidx.pmz, neutral_loss=True, device=coo_dev
+                )
             coo_f_dev = pidx.coo_frag.to(self.device) if self.offload_coo else pidx.coo_frag
             coo_n_dev = pidx.coo_nl.to(self.device) if self.offload_coo else pidx.coo_nl
 

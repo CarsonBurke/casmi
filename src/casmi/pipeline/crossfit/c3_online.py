@@ -736,7 +736,7 @@ class OnlineC3Engine:
         gate_ll_gen_max: float = 0.75,
         gate_iso_metric: str = "ll_gen",
         max_iso_cands: int = 96,
-        batch_size: int = 64,
+        batch_size: int = 256,
         workers: int | None = None,
         extra_candidates_fn: Callable[[dict, dict], list] | None = None,
         extra_candidates_model: object | None = None,
@@ -1170,6 +1170,7 @@ class OnlineC3Engine:
         iso_tta_ce: tuple[float, ...] = (0.0,),
         iso_pair_budget: int = 400_000,
         stage_gpu: bool = False,
+        cat_smi_to_key: dict[str, str] | None = None,
     ) -> tuple[dict[str, list[dict]], dict]:
         t0 = time.perf_counter()
         c1_map = c1_s1_by_mid or {}
@@ -1257,6 +1258,44 @@ class OnlineC3Engine:
         n_scored_total = 0
         fadvise_start = self.pubchem_index._fadvise_count if self.pubchem_index is not None else 0
         extra_clear_ws = getattr(eff_extra_fn, "clear_workspaces", None) if eff_extra_fn is not None else None
+        iso_fn = (
+            (
+                iso_score.score_raw_bags_candidates
+                if len(iso_models) == 1
+                else iso_score.score_raw_bags_candidates_ensemble
+            )
+            if (iso_models and iso_score is not None)
+            else None
+        )
+        iso_sig_p = inspect.signature(iso_fn).parameters if iso_fn is not None else {}
+        iso_resolver = (
+            iso_score.SmilesRecordResolver(heavy_3cut=True, workers=self.workers, use_cache=False)
+            if (iso_fn is not None and "resolver" in iso_sig_p and hasattr(iso_score, "SmilesRecordResolver"))
+            else None
+        )
+        has_key_mask = bool(removed_keys) or bool(per_mol_removed_keys)
+        row_only_mask = bool(removed_rows is not None and len(removed_rows) > 0 and not has_key_mask)
+        iso_an = None
+        if iso_fn is not None and "analog_index" in iso_sig_p and not row_only_mask:
+            iso_an = getattr(self.assets, "isophys_analog_index", None)
+            if iso_an is None:
+                cand_an = getattr(self.assets, "analog_index", None)
+                if cand_an is not None and hasattr(cand_an, "to_gpu_tables"):
+                    iso_an = cand_an
+        any_iso_analog = bool(
+            iso_an is not None
+            and any(bool(getattr(getattr(m, "cfg", None), "bilat_analog", False)) for m in iso_models)
+        )
+        shared_an_gpu_tbls = (
+            iso_an.to_gpu_tables(self.device)
+            if (
+                not stage_gpu
+                and any_iso_analog
+                and "analog_gpu_tables" in iso_sig_p
+                and (not has_mask or "excl_ik14_hashes" in iso_sig_p)
+            )
+            else None
+        )
 
         def _select_top_for_chunk(
             c_mids: list[str],
@@ -1818,17 +1857,27 @@ class OnlineC3Engine:
                         self.pubchem_index.release_page_cache()
                     continue
 
-                if iso_models and iso_score is not None and (strict or not deadline_exceeded(margin_s=300.0)):
+                if iso_models and iso_score is not None and iso_fn is not None and (strict or not deadline_exceeded(margin_s=300.0)):
                     iso_bags = [q_scans_by_mid.get(m, []) for m in sc_mids]
                     iso_smis: list[list[str]] = []
                     iso_n_gen: list[int] = []
                     iso_has_rank1_anc: list[bool] = []
+                    c3_cand_keys_map: dict[str, str] = {}
                     for m in sc_mids:
                         g_smis = sel_by_mid[m]["smiles"]
+                        g_keys = sel_by_mid[m]["keys"]
+                        for s_g, k_g in zip(g_smis, g_keys, strict=True):
+                            if s_g and k_g and s_g not in c3_cand_keys_map:
+                                c3_cand_keys_map[s_g] = k_g
                         g_set = set(g_smis)
                         top_list = top_smis_map.get(m, ())[:16]
                         rank1_smi = next((s for s in top_list if s), "")
                         anchors = [s for s in top_list if s and s not in g_set]
+                        if cat_smi_to_key:
+                            for s_a in anchors:
+                                k_a = cat_smi_to_key.get(s_a)
+                                if k_a and s_a not in c3_cand_keys_map:
+                                    c3_cand_keys_map[s_a] = k_a
                         iso_n_gen.append(len(g_smis))
                         iso_has_rank1_anc.append(bool(rank1_smi and anchors and anchors[0] == rank1_smi))
                         iso_smis.append(g_smis + anchors)
@@ -1838,12 +1887,11 @@ class OnlineC3Engine:
                         "pair_budget": iso_pair_budget,
                         "use_bilateral": True,
                     }
-                    iso_fn = (
-                        iso_score.score_raw_bags_candidates
-                        if len(iso_models) == 1
-                        else iso_score.score_raw_bags_candidates_ensemble
-                    )
-                    sig_p = inspect.signature(iso_fn).parameters
+                    sig_p = iso_sig_p
+                    if iso_resolver is not None and "resolver" in sig_p:
+                        iso_kw["resolver"] = iso_resolver
+                    if c3_cand_keys_map and "cand_keys_map" in sig_p:
+                        iso_kw["cand_keys_map"] = c3_cand_keys_map
                     if strict and "deadline_margin_s" in sig_p:
                         iso_kw["deadline_margin_s"] = -1e9
                     if "pre_denoise_abc_iso" in sig_p:
@@ -1854,48 +1902,42 @@ class OnlineC3Engine:
                         iso_kw["tta_ppm_grid"] = iso_tta_ppm
                     if "tta_ce_grid" in sig_p:
                         iso_kw["tta_ce_grid"] = iso_tta_ce
-                    has_key_mask = bool(removed_keys) or bool(per_mol_removed_keys)
-                    row_only_mask = bool(
-                        removed_rows is not None and len(removed_rows) > 0 and not has_key_mask
-                    )
-                    if "analog_index" in sig_p and not row_only_mask:
-                        iso_an = getattr(self.assets, "isophys_analog_index", None)
-                        if iso_an is None:
-                            cand_an = getattr(self.assets, "analog_index", None)
-                            if cand_an is not None and hasattr(cand_an, "to_gpu_tables"):
-                                iso_an = cand_an
-                        if iso_an is not None:
-                            if not has_mask:
-                                iso_kw["analog_index"] = iso_an
-                            elif "excl_ik14_hashes" in sig_p:
-                                iso_an_mod = importlib.import_module("casmi.models.isophys.analog")
-                                hash_fn = iso_an_mod.hash_ik14_bytes
-                                excl_glob = (
-                                    {
-                                        int(hash_fn(str(k).encode("ascii", errors="ignore")))
-                                        for k in removed_keys
-                                        if k
-                                    }
-                                    if removed_keys
-                                    else None
-                                )
-                                excl_per_bag: list[set[int] | None] | None = None
-                                if per_mol_removed_keys:
-                                    excl_per_bag = [
-                                        (
-                                            {
-                                                int(hash_fn(str(k).encode("ascii", errors="ignore")))
-                                                for k in per_mol_removed_keys.get(m, ())
-                                                if k
-                                            }
-                                            or None
-                                        )
-                                        for m in sc_mids
-                                    ]
-                                iso_kw["analog_index"] = iso_an
-                                iso_kw["excl_ik14_hashes"] = excl_glob or None
-                                if "per_bag_excl_ik14_hashes" in sig_p and excl_per_bag is not None:
-                                    iso_kw["per_bag_excl_ik14_hashes"] = excl_per_bag
+                    if "analog_index" in sig_p and not row_only_mask and iso_an is not None:
+                        if not has_mask:
+                            iso_kw["analog_index"] = iso_an
+                            if shared_an_gpu_tbls is not None and "analog_gpu_tables" in sig_p:
+                                iso_kw["analog_gpu_tables"] = shared_an_gpu_tbls
+                        elif "excl_ik14_hashes" in sig_p:
+                            iso_an_mod = importlib.import_module("casmi.models.isophys.analog")
+                            hash_fn = iso_an_mod.hash_ik14_bytes
+                            excl_glob = (
+                                {
+                                    int(hash_fn(str(k).encode("ascii", errors="ignore")))
+                                    for k in removed_keys
+                                    if k
+                                }
+                                if removed_keys
+                                else None
+                            )
+                            excl_per_bag: list[set[int] | None] | None = None
+                            if per_mol_removed_keys:
+                                excl_per_bag = [
+                                    (
+                                        {
+                                            int(hash_fn(str(k).encode("ascii", errors="ignore")))
+                                            for k in per_mol_removed_keys.get(m, ())
+                                            if k
+                                        }
+                                        or None
+                                    )
+                                    for m in sc_mids
+                                ]
+                            iso_kw["analog_index"] = iso_an
+                            iso_kw["excl_ik14_hashes"] = excl_glob or None
+                            if "per_bag_excl_ik14_hashes" in sig_p and excl_per_bag is not None:
+                                iso_kw["per_bag_excl_ik14_hashes"] = excl_per_bag
+                            if shared_an_gpu_tbls is not None and "analog_gpu_tables" in sig_p:
+                                iso_kw["analog_gpu_tables"] = shared_an_gpu_tbls
                     if len(iso_models) == 1:
                         with _staged_model(iso_models[0], self.device, stage_gpu):
                             iso_out = iso_score.score_raw_bags_candidates(
@@ -2008,6 +2050,11 @@ class OnlineC3Engine:
                 if self.pubchem_index is not None and n_ch > 0:
                     self.pubchem_index.release_page_cache()
         finally:
+            if shared_an_gpu_tbls is not None:
+                shared_an_gpu_tbls = None
+                _clear_cuda_cache(self.device)
+            if iso_resolver is not None:
+                iso_resolver._mem.clear()
             if self.coco_index is not None:
                 self.coco_index.release_gpu()
             if stage_gpu and callable(extra_clear_ws):

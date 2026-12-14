@@ -196,8 +196,16 @@ def _strip_checkpoint_file(src: Path, dst: Path, kind: str, repo: Path) -> None:
     elif kind == "writer":
         if ckpt.get("ema_model") is not None:
             out["model"] = ckpt["ema_model"]
+    recipe = ckpt.get("recipe")
+    preserve_use_synth = (
+        (kind == "writer" or str(ckpt.get("schema", "")).startswith("c3_writer"))
+        and isinstance(recipe, dict)
+        and "use_synth" in recipe
+    )
     for k in _STRIP_CKPT_KEYS:
         out.pop(k, None)
+    if preserve_use_synth:
+        out["recipe"] = {"use_synth": bool(recipe["use_synth"])}
     torch.save(out, dst)
 
 

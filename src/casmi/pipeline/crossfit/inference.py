@@ -8,6 +8,7 @@ import math
 import multiprocessing as mp
 import os
 import re
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
@@ -1680,8 +1681,9 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
     ad_carrier = writer_ann.adduct_carrier_table(writer_adduct_vocab.names)
     ad_index = writer_adduct_vocab.index
     ref_smiles: dict[str, str] = getattr(analog_index, "ref_smiles", {})
-    best_by_key_pol: dict[tuple[str, bool], tuple[int, dict]] = {}
-    best_any: dict[str, tuple[int, dict]] = {}
+    add_cache: dict[str, tuple[str, int]] = {}
+    best_by_key_pol: dict[tuple[str, bool], tuple[int, tuple[object, int, int, str, bool]]] = {}
+    best_any: dict[str, tuple[int, tuple[object, int, int, str, bool]]] = {}
     for pol, pidx in by_pol.items():
         n_rep = len(pidx.keys)
         for j in range(n_rep):
@@ -1696,50 +1698,94 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
             if n_pk <= 0:
                 continue
             add_raw = str(pidx.adducts[j] or "")
-            add_norm = normalize_adduct_alias(add_raw) or add_raw
-            if add_norm in ad_index:
-                add = add_norm
-                carrier = int(ad_carrier[ad_index[add_norm]])
-            elif add_raw in ad_index:
-                add = add_raw
-                carrier = int(ad_carrier[ad_index[add_raw]])
-            else:
-                add = add_norm
-                carrier = int(writer_ann.carrier_of_adduct(add_norm)) if add_norm else -1
+            cached_ac = add_cache.get(add_raw)
+            if cached_ac is None:
+                add_norm = normalize_adduct_alias(add_raw) or add_raw
+                if add_norm in ad_index:
+                    add_v = sys.intern(add_norm)
+                    carrier_v = int(ad_carrier[ad_index[add_norm]])
+                elif add_raw in ad_index:
+                    add_v = sys.intern(add_raw)
+                    carrier_v = int(ad_carrier[ad_index[add_raw]])
+                else:
+                    add_v = sys.intern(add_norm)
+                    carrier_v = int(writer_ann.carrier_of_adduct(add_norm)) if add_norm else -1
+                cached_ac = (add_v, carrier_v)
+                add_cache[add_raw] = cached_ac
+            add, carrier = cached_ac
             is_neg = _is_neg_pol(pol, add)
-            prev_pol = best_by_key_pol.get((rk, is_neg))
-            prev_any = best_any.get(rk)
+            rk_i = sys.intern(rk)
+            ik_i = sys.intern(ik) if ik else ""
+            prev_pol = best_by_key_pol.get((rk_i, is_neg))
+            prev_any = best_any.get(rk_i)
             need_pol = prev_pol is None or n_pk > prev_pol[0]
             need_any = prev_any is None or n_pk > prev_any[0]
-            need_ik_pol = bool(ik and ik != rk and (ik, is_neg) not in best_by_key_pol)
-            need_ik_any = bool(ik and ik != rk and ik not in best_any)
+            need_ik_pol = bool(ik_i and ik_i != rk_i and (ik_i, is_neg) not in best_by_key_pol)
+            need_ik_any = bool(ik_i and ik_i != rk_i and ik_i not in best_any)
             if need_pol or need_any or need_ik_pol or need_ik_any:
-                mz_a = np.asarray(pidx.mz[a:b], dtype=np.float32)
-                in_a = np.asarray(pidx.inten[a:b], dtype=np.float32)
-                mx = float(in_a.max()) if len(in_a) else 0.0
-                w_a = np.sqrt(np.maximum(in_a, 0.0) / max(mx, 1e-12)).astype(np.float32)
-                rec = {"smiles": smi, "mz": mz_a, "w": w_a, "adduct": add, "carrier": carrier, "is_neg": is_neg}
+                entry = (pol, j, carrier, add, is_neg)
                 if need_pol:
-                    best_by_key_pol[(rk, is_neg)] = (n_pk, rec)
+                    best_by_key_pol[(rk_i, is_neg)] = (n_pk, entry)
                 if need_ik_pol:
-                    best_by_key_pol[(ik, is_neg)] = (n_pk, rec)
+                    best_by_key_pol[(ik_i, is_neg)] = (n_pk, entry)
                 if need_any:
-                    best_any[rk] = (n_pk, rec)
+                    best_any[rk_i] = (n_pk, entry)
                 if need_ik_any:
-                    best_any[ik] = (n_pk, rec)
+                    best_any[ik_i] = (n_pk, entry)
     lookup_pol = {k: v[1] for k, v in best_by_key_pol.items()}
     lookup_any = {k: v[1] for k, v in best_any.items()}
+
+    def _materialize(entry: tuple[object, int, int, str, bool]) -> dict:
+        pol_e, j_e, carrier_e, add_e, is_neg_e = entry
+        pidx_e = by_pol[pol_e]
+        rk_e = str(pidx_e.keys[j_e])
+        ik_e = str(pidx_e.ik14s[j_e])
+        smi_e = ref_smiles.get(rk_e) or ref_smiles.get(ik_e, "")
+        a_e = int(pidx_e.off[j_e])
+        b_e = int(pidx_e.off[j_e + 1])
+        mz_a = np.array(pidx_e.mz[a_e:b_e], dtype=np.float32, copy=True)
+        in_a = np.asarray(pidx_e.inten[a_e:b_e], dtype=np.float32)
+        mx = float(in_a.max()) if len(in_a) else 0.0
+        w_a = np.sqrt(np.maximum(in_a, 0.0) / max(mx, 1e-12)).astype(np.float32)
+        return {"smiles": smi_e, "mz": mz_a, "w": w_a, "adduct": add_e, "carrier": carrier_e, "is_neg": is_neg_e}
 
     def _lookup(key_or_smi: str, is_neg: bool | None = None) -> dict | None:
         if is_neg is not None:
             got = lookup_pol.get((key_or_smi, bool(is_neg)))
             if got is None:
                 got = lookup_pol.get((key_or_smi, not bool(is_neg)))
-            return dict(got) if got is not None else None
+            return _materialize(got) if got is not None else None
         got = lookup_any.get(key_or_smi)
-        return dict(got) if got is not None else None
+        return _materialize(got) if got is not None else None
 
     return _lookup
+
+
+def _wrap_writer_cuda_graph_fallback(
+    extra_fn,
+    provider: object,
+    device: torch.device,
+):
+    def _safe_extra_fn(bag_ctx: dict, seeds_ctx: dict) -> list[dict]:
+        try:
+            return extra_fn(bag_ctx, seeds_ctx)
+        except RuntimeError as exc:
+            if not getattr(provider, "use_cuda_graph", False):
+                raise
+            msg = str(exc).lower()
+            if "cuda" not in msg and "graph" not in msg and "capture" not in msg:
+                raise
+            clear_ws = getattr(provider, "clear_workspaces", None)
+            if callable(clear_ws):
+                clear_ws()
+            provider.use_cuda_graph = False
+            _clear_cuda_cache(device)
+            return extra_fn(bag_ctx, seeds_ctx)
+
+    clear_ws = getattr(extra_fn, "clear_workspaces", None)
+    if callable(clear_ws):
+        _safe_extra_fn.clear_workspaces = clear_ws
+    return _safe_extra_fn
 
 
 @dataclass
@@ -2129,7 +2175,7 @@ class InferenceAssets:
                     temp_scale=cfg.c3_writer_temp,
                     max_candidates=cfg.c3_writer_top_k,
                     use_compile=False,
-                    use_cuda_graph=False,
+                    use_cuda_graph=True,
                     trained_db=writer_trained_db,
                 )
                 writer_analog_lookup = (
@@ -2137,12 +2183,13 @@ class InferenceAssets:
                     if analog_index is not None
                     else None
                 )
-                c3_writer_extra_fn = writer_decode.make_extra_candidates_fn(
+                raw_writer_extra_fn = writer_decode.make_extra_candidates_fn(
                     provider,
                     analog_lookup=writer_analog_lookup,
                     max_formulas=cfg.c3_writer_max_formulas,
                     max_candidates=cfg.c3_writer_top_k,
                 )
+                c3_writer_extra_fn = _wrap_writer_cuda_graph_fallback(raw_writer_extra_fn, provider, device)
 
         assets_obj = cls(
             device=device,
@@ -2473,8 +2520,10 @@ def predict_dataframe(
     strict: bool = False,
     return_intermediates: bool = False,
     return_c3_oof: bool = False,
+    release_transient_assets: bool | None = None,
 ) -> PredictionResult:
     t0 = time.perf_counter()
+    eff_release_transient = (mask is None) if release_transient_assets is None else bool(release_transient_assets)
     if assets.stage1_kind != cfg.stage1_kind:
         raise ValueError(f"assets.stage1_kind={assets.stage1_kind!r} != cfg.stage1_kind={cfg.stage1_kind!r}")
     bag_models = assets.effective_bag_models()
@@ -2663,6 +2712,8 @@ def predict_dataframe(
                 peaks_cache,
                 rank_mode=c1_rank_mode,
             )
+    if not c1_needs_neural:
+        peaks_cache.clear()
 
     if cfg.stage1_kind == "crossfit":
         assert assets.crossfit_model is not None and assets.adduct_vocab is not None
@@ -2919,6 +2970,7 @@ def predict_dataframe(
                         if strict:
                             raise
                         errors.append(f"c1_neural: {exc}")
+            peaks_cache.clear()
             _clear_cuda_cache(device)
             heap, off = assets.store_smi if assets.store_smi is not None else (None, None)
             bag_key_q: list[int] = []
@@ -2948,6 +3000,9 @@ def predict_dataframe(
                 bag_decoded = _decode_row_keys_batch(bag_key_rows, bag_key_ext, bag_key_smis, assets)
                 for q_i, ks in zip(bag_key_q, bag_decoded, strict=True):
                     cand_keys[q_i] = ks
+
+    peaks_cache.clear()
+    del peaks_cache
 
     c1_injected_pos: dict[int, list[int]] = {}
     inj_absent_by_q: dict[int, set[str]] = {}
@@ -3091,6 +3146,7 @@ def predict_dataframe(
                     raw_bags_by_idx[q_i] = rb
                 iso_sel: list[np.ndarray] = []
                 iso_smis: list[list[str]] = []
+                iso_cand_keys_map: dict[str, str] = {}
                 for q_i in active_idx:
                     cand_base_pre = cand_s1[q_i] + cfg.w_cross * cand_cross[q_i]
                     sel = _select_iso_topk(
@@ -3106,7 +3162,17 @@ def predict_dataframe(
                     if inj_p:
                         sel = np.unique(np.concatenate([sel, np.asarray(inj_p, dtype=np.int64)]))
                     iso_sel.append(sel)
-                    iso_smis.append([cand_smis[q_i][int(p)] for p in sel.tolist()])
+                    sm_i = cand_smis[q_i]
+                    ks_i = cand_keys[q_i]
+                    has_k_i = len(ks_i) == len(sm_i)
+                    sel_smis: list[str] = []
+                    for p in sel.tolist():
+                        p_i = int(p)
+                        s_p = sm_i[p_i]
+                        sel_smis.append(s_p)
+                        if has_k_i and s_p and ks_i[p_i] and s_p not in iso_cand_keys_map:
+                            iso_cand_keys_map[s_p] = ks_i[p_i]
+                    iso_smis.append(sel_smis)
                 iso_kwargs: dict[str, object] = {
                     "use_cache": False,
                     "workers": shard_workers(4),
@@ -3119,6 +3185,8 @@ def predict_dataframe(
                     else iso_score.score_raw_bags_candidates_ensemble
                 )
                 sig_params = inspect.signature(iso_fn).parameters
+                if iso_cand_keys_map and "cand_keys_map" in sig_params:
+                    iso_kwargs["cand_keys_map"] = iso_cand_keys_map
                 if strict and "deadline_margin_s" in sig_params:
                     iso_kwargs["deadline_margin_s"] = -1e9
                 if "pre_denoise_abc_iso" in sig_params:
@@ -3265,6 +3333,8 @@ def predict_dataframe(
             top_k=128 + extra_k,
             hidden_electron_shift=resolved_shift,
         )
+        if eff_release_transient and hasattr(assets.analog_index, "release_coo"):
+            assets.analog_index.release_coo()
         ref_smiles_map: dict[str, str] = getattr(assets.analog_index, "ref_smiles", {})
         dedup_an: dict[str, dict[str, dict]] = {}
         for row in raw_an:
@@ -3381,6 +3451,7 @@ def predict_dataframe(
             c3_cat_iso: dict[str, float | None] = {}
             c3_cat_top_smis: dict[str, list[str]] = {}
             c3_cat_keys: dict[str, set[str]] = {}
+            c3_cat_smi_to_key: dict[str, str] = {}
             for i in c3_active_idx:
                 mid = mol_ids[i]
                 gh = c1_hits_map.get(mid)
@@ -3424,7 +3495,11 @@ def predict_dataframe(
                     else:
                         c3_cat_ll_gen[mid] = None
                         c3_cat_iso[mid] = float(cand_iso[i][top_i]) if has_iso_i else None
-                    c3_cat_top_smis[mid] = [smis_i[int(p)] for p in ord_i[:16].tolist() if smis_i[int(p)]]
+                    top_pos = [int(p) for p in ord_i[:16].tolist() if smis_i[int(p)]]
+                    c3_cat_top_smis[mid] = [smis_i[p] for p in top_pos]
+                    for p in top_pos:
+                        if keys_i[p] and smis_i[p] not in c3_cat_smi_to_key:
+                            c3_cat_smi_to_key[smis_i[p]] = keys_i[p]
                     c3_cat_keys[mid] = {k for k in keys_i if k}
                 else:
                     c3_cat_iso[mid] = None
@@ -3445,26 +3520,32 @@ def predict_dataframe(
                     for m_k, ks in mask.per_mol_removed_keys.items()
                 }
             try:
+                c3_gen_kw: dict[str, object] = {
+                    "c1_s1_by_mid": c3_c1_s1,
+                    "cat_top1_iso_by_mid": c3_cat_iso,
+                    "cat_top1_ll_gen_by_mid": c3_cat_ll_gen,
+                    "cat_top_smis_by_mid": c3_cat_top_smis,
+                    "cat_keys_by_mid": c3_cat_keys,
+                    "analog_neighbors_by_mid": analog_neighbors_by_mol,
+                    "bag_spectra": bag_spectra_ref,
+                    "bag_scans_by_mid": bag_scans_by_mid,
+                    "removed_rows": c3_rem_rows,
+                    "removed_keys": c3_rem_keys,
+                    "per_mol_removed_keys": c3_per_mol,
+                    "strict": strict,
+                    "iso_tta_ppm": cfg.iso_tta_ppm,
+                    "iso_tta_ce": cfg.iso_tta_ce,
+                    "iso_pair_budget": eff_iso_pair_budget,
+                    "stage_gpu": stage_gpu,
+                }
+                c3_gen_sig = inspect.signature(assets.c3_online_engine.generate_and_score).parameters
+                if c3_cat_smi_to_key and "cat_smi_to_key" in c3_gen_sig:
+                    c3_gen_kw["cat_smi_to_key"] = c3_cat_smi_to_key
                 online_c3_cands, c3_online_stats = assets.c3_online_engine.generate_and_score(
                     c3_mids,
                     c3_q_scans,
                     c3_q_mass,
-                    c1_s1_by_mid=c3_c1_s1,
-                    cat_top1_iso_by_mid=c3_cat_iso,
-                    cat_top1_ll_gen_by_mid=c3_cat_ll_gen,
-                    cat_top_smis_by_mid=c3_cat_top_smis,
-                    cat_keys_by_mid=c3_cat_keys,
-                    analog_neighbors_by_mid=analog_neighbors_by_mol,
-                    bag_spectra=bag_spectra_ref,
-                    bag_scans_by_mid=bag_scans_by_mid,
-                    removed_rows=c3_rem_rows,
-                    removed_keys=c3_rem_keys,
-                    per_mol_removed_keys=c3_per_mol,
-                    strict=strict,
-                    iso_tta_ppm=cfg.iso_tta_ppm,
-                    iso_tta_ce=cfg.iso_tta_ce,
-                    iso_pair_budget=eff_iso_pair_budget,
-                    stage_gpu=stage_gpu,
+                    **c3_gen_kw,
                 )
             except Exception as exc:
                 if strict:
