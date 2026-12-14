@@ -333,7 +333,9 @@ def test_perturb_transforms_and_suite_end_to_end(tmp_path: Path):
 
     sh_e = perturb.apply_pos_electron_shift(df, 1.0)
     assert sh_e["precursor_mz"][0] == pytest.approx(pmz_pos + ELECTRON)
+    assert sh_e["ms2_mzs"][0].to_list() == pytest.approx([29.01 + ELECTRON, 45.03 + ELECTRON])
     assert sh_e["precursor_mz"][1] == pytest.approx(pmz_neg)
+    assert sh_e["ms2_mzs"][1].to_list() == pytest.approx([41.02, 59.05])
 
     noisy = perturb.inject_tims_noise_floor(df, seed=123, n_noise=20, max_intensity=0.004)
     assert len(noisy["ms2_mzs"][0]) == 22
@@ -387,3 +389,20 @@ def test_perturb_transforms_and_suite_end_to_end(tmp_path: Path):
     )
     assert "SERVE_EVAL_DRIFT" in out_drift["flags"]
     assert out_drift["parity"]["parity_ok"] is False
+
+    partial_pred = pl.DataFrame(
+        [{"molecule_id": "Q0", "rank": 0, "key": "K0"}],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    full_ref = pl.DataFrame(
+        [
+            {"molecule_id": "Q0", "rank": 0, "key": "K0"},
+            {"molecule_id": "Q1", "rank": 0, "key": "K1"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    p_miss = perturb.compare_issued_parity(partial_pred, full_ref, expected_mols=["Q0", "Q1"])
+    assert p_miss["missing_in_pred"] == 1
+    assert p_miss["parity_ok"] is False
+    sanitized = perturb.json_sanitize({"a": float("nan"), "b": [float("inf"), 1.5]})
+    assert json.loads(json.dumps(sanitized, allow_nan=False)) == {"a": None, "b": [None, 1.5]}

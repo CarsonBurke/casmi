@@ -27,6 +27,21 @@ DEFAULT_PERTURBATIONS: tuple[str, ...] = (
 )
 
 
+def json_sanitize(obj):
+    if isinstance(obj, dict):
+        return {k: json_sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_sanitize(v) for v in obj]
+    if isinstance(obj, (float, np.floating)):
+        f = float(obj)
+        return f if math.isfinite(f) else None
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    return obj
+
+
 def _scale_mz_list(mzs, factor: float) -> list[float] | None:
     if mzs is None:
         return None
@@ -37,6 +52,19 @@ def _scale_mz_list(mzs, factor: float) -> list[float] | None:
         else:
             v = float(x)
             out.append(v * factor if (math.isfinite(v) and v > 0.0) else v)
+    return out
+
+
+def _add_mz_list(mzs, delta: float) -> list[float] | None:
+    if mzs is None:
+        return None
+    out: list[float] = []
+    for x in mzs:
+        if x is None:
+            out.append(float("nan"))
+        else:
+            v = float(x)
+            out.append(v + delta if (math.isfinite(v) and v > 0.0) else v)
     return out
 
 
@@ -56,26 +84,33 @@ def apply_ppm_shift(df: pl.DataFrame, ppm: float, *, shift_ms2: bool = False) ->
     return out
 
 
-def apply_pos_electron_shift(df: pl.DataFrame, sign: float = 1.0) -> pl.DataFrame:
+def apply_pos_electron_shift(df: pl.DataFrame, sign: float = 1.0, *, shift_ms2: bool = True) -> pl.DataFrame:
     if df.is_empty():
         return df
     delta = float(sign) * float(ELECTRON)
     has_mode = "ionization_mode" in df.columns
+    has_ms2 = shift_ms2 and ("ms2_mzs" in df.columns)
     pmz_col = df["precursor_mz"].to_list()
     add_col = df["adduct"].to_list()
     mode_col = df["ionization_mode"].to_list() if has_mode else [None] * df.height
+    ms2_col = df["ms2_mzs"].to_list() if has_ms2 else None
     new_pmz: list[float | None] = []
-    for p, a, m in zip(pmz_col, add_col, mode_col, strict=True):
+    new_ms2: list[list[float] | None] = []
+    for idx, (p, a, m) in enumerate(zip(pmz_col, add_col, mode_col, strict=True)):
+        pol = c1_gate.polarity_code(m, a)
+        is_pos = pol > 0
         if p is None:
             new_pmz.append(None)
-            continue
-        pf = float(p)
-        if not math.isfinite(pf) or pf <= 0.0:
-            new_pmz.append(pf)
-            continue
-        pol = c1_gate.polarity_code(m, a)
-        new_pmz.append(pf + delta if pol > 0 else pf)
-    return df.with_columns(pl.Series("precursor_mz", new_pmz, dtype=pl.Float64))
+        else:
+            pf = float(p)
+            new_pmz.append(pf + delta if (is_pos and math.isfinite(pf) and pf > 0.0) else pf)
+        if has_ms2 and ms2_col is not None:
+            cur_m = ms2_col[idx]
+            new_ms2.append(_add_mz_list(cur_m, delta) if is_pos else (list(cur_m) if cur_m is not None else None))
+    cols = [pl.Series("precursor_mz", new_pmz, dtype=pl.Float64)]
+    if has_ms2:
+        cols.append(pl.Series("ms2_mzs", new_ms2, dtype=pl.List(pl.Float64)))
+    return df.with_columns(cols)
 
 
 def inject_tims_noise_floor(
@@ -141,8 +176,8 @@ def build_perturbation_map(seed: int = SEED) -> dict[str, Callable[[pl.DataFrame
         "ppm_p6": lambda d: apply_ppm_shift(d, 6.0, shift_ms2=False),
         "ppm_m4": lambda d: apply_ppm_shift(d, -4.0, shift_ms2=False),
         "cal_p4": lambda d: apply_ppm_shift(d, 4.0, shift_ms2=True),
-        "pos_plus_e": lambda d: apply_pos_electron_shift(d, 1.0),
-        "pos_minus_e": lambda d: apply_pos_electron_shift(d, -1.0),
+        "pos_plus_e": lambda d: apply_pos_electron_shift(d, 1.0, shift_ms2=True),
+        "pos_minus_e": lambda d: apply_pos_electron_shift(d, -1.0, shift_ms2=True),
         "noise_floor_tims": lambda d: inject_tims_noise_floor(d, seed=seed),
         "drop_ce": drop_collision_energy,
     }
@@ -167,6 +202,7 @@ def compare_issued_parity(
     pred_issued: pl.DataFrame,
     ref_issued: pl.DataFrame,
     *,
+    expected_mols: list[str] | set[str] | None = None,
     top_k: int = MAX_RANK,
 ) -> dict:
     def _to_map(df: pl.DataFrame) -> dict[str, list[str]]:
@@ -184,14 +220,20 @@ def compare_issued_parity(
 
     pm = _to_map(pred_issued)
     rm = _to_map(ref_issued)
-    shared = sorted(set(pm.keys()) & set(rm.keys()))
+    exp_set = {str(m) for m in expected_mols} if expected_mols is not None else (set(pm.keys()) | set(rm.keys()))
+    shared = sorted(exp_set & set(pm.keys()) & set(rm.keys()))
+    missing_pred = len(exp_set - set(pm.keys()))
+    missing_ref = len(exp_set - set(rm.keys()))
     if not shared:
         return {
+            "expected_mols": len(exp_set),
             "shared_mols": 0,
-            "top1_match_rate": float("nan"),
-            "top5_exact_rate": float("nan"),
-            "top25_exact_rate": float("nan"),
-            "mean_jaccard_at_25": float("nan"),
+            "missing_in_pred": missing_pred,
+            "missing_in_ref": missing_ref,
+            "top1_match_rate": None,
+            "top5_exact_rate": None,
+            "top25_exact_rate": None,
+            "mean_jaccard_at_25": None,
             "parity_ok": False,
         }
     t1 = 0
@@ -212,12 +254,15 @@ def compare_issued_parity(
     n = len(shared)
     t25_rate = t25 / n
     return {
+        "expected_mols": len(exp_set),
         "shared_mols": n,
+        "missing_in_pred": missing_pred,
+        "missing_in_ref": missing_ref,
         "top1_match_rate": round(t1 / n, 4),
         "top5_exact_rate": round(t5 / n, 4),
         "top25_exact_rate": round(t25_rate, 4),
         "mean_jaccard_at_25": round(float(np.mean(jacs)), 4),
-        "parity_ok": bool(t25_rate == 1.0),
+        "parity_ok": bool(missing_pred == 0 and missing_ref == 0 and t25_rate == 1.0),
     }
 
 
@@ -232,8 +277,8 @@ def project_wall_time(
         return {
             "elapsed_s": float(elapsed_s),
             "n_queries": 0,
-            "ms_per_query": float("nan"),
-            "projected_5k_minutes": float("nan"),
+            "ms_per_query": None,
+            "projected_5k_minutes": None,
             "timeout_risk": False,
         }
     per_q_s = float(elapsed_s) / float(n_queries)
@@ -320,7 +365,7 @@ def run_perturbation_suite(
         ov = bench_f0._boot_mean(j, draws=draws, seed=seed)
         wall = project_wall_time(rep["elapsed_s"], rep["n_queries"], budget_minutes=budget_minutes)
         entry = {
-            "rr": round(float(ov["rr"]), 4),
+            "rr": round(float(ov["rr"]), 4) if np.isfinite(ov["rr"]) else None,
             "se": round(float(ov["se"]), 4) if np.isfinite(ov["se"]) else None,
             "top1": round(float(j["top1"].mean()), 4),
             "hit25": round(float(j["hit25"].mean()), 4),
@@ -338,10 +383,12 @@ def run_perturbation_suite(
             clean_wall = wall
         elif clean_rr is not None:
             comp = bench_f0.compare_bench_rr(clean_rr, rr_df, bags_df, draws=draws, seed=seed)
+            ci0 = round(float(comp["ci95"][0]), 4) if np.isfinite(comp["ci95"][0]) else None
+            ci1 = round(float(comp["ci95"][1]), 4) if np.isfinite(comp["ci95"][1]) else None
             entry["vs_clean"] = {
-                "delta": round(float(comp["delta"]), 4),
+                "delta": round(float(comp["delta"]), 4) if np.isfinite(comp["delta"]) else None,
                 "se": round(float(comp["se"]), 4) if np.isfinite(comp["se"]) else None,
-                "ci95": [round(float(comp["ci95"][0]), 4), round(float(comp["ci95"][1]), 4)],
+                "ci95": [ci0, ci1],
             }
         results[name] = entry
 
@@ -353,7 +400,7 @@ def run_perturbation_suite(
 
     def _delta(key: str) -> float | None:
         item = results.get(key)
-        if item is None or item["vs_clean"] is None:
+        if item is None or item["vs_clean"] is None or item["vs_clean"]["delta"] is None:
             return None
         return float(item["vs_clean"]["delta"])
 
@@ -377,26 +424,32 @@ def run_perturbation_suite(
 
     parity = None
     if ref_issued is not None and clean_issued is not None:
-        parity = compare_issued_parity(clean_issued, ref_issued)
+        parity = compare_issued_parity(
+            clean_issued,
+            ref_issued,
+            expected_mols=bags_df["molecule_id"].cast(pl.String).to_list(),
+        )
         if not parity["parity_ok"]:
             flags.append("SERVE_EVAL_DRIFT")
 
-    return {
+    return json_sanitize({
         "perturbations": results,
         "wall_clean": clean_wall,
         "parity": parity,
         "flags": flags,
-    }
+    })
 
 
 def load_subset(
     subset: str,
     *,
-    arm: str = "all",
+    arm: str = "class",
     max_bags: int | None = None,
     seed: int = SEED,
 ) -> tuple[list[tuple[pl.DataFrame, ReferenceMask | None]], pl.DataFrame]:
     if subset == "c2_np_bench_f0":
+        if arm != "all":
+            raise ValueError("c2_np_bench_f0 only supports arm='all'")
         d = bench_f0.C2_BENCH_DIR
         bags_df = pl.read_parquet(d / "bags.parquet")
         df = pl.read_parquet(d / "test.parquet")
@@ -410,6 +463,8 @@ def load_subset(
         return [(df, ReferenceMask(removed_rows=rem))], bags_df
 
     if subset == "ext_bench_f0":
+        if arm != "all":
+            raise ValueError("ext_bench_f0 only supports arm='all'")
         d = bench_f0.EXT_BENCH_DIR
         bags_df = pl.read_parquet(d / "bags.parquet")
         df = pl.read_parquet(d / "test.parquet")
