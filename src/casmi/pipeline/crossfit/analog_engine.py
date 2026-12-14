@@ -88,7 +88,7 @@ def _is_gnps_sqrt_scaled(gnps_dir: Path, gmz: np.ndarray, gin: np.ndarray) -> bo
     pos = si[(sm > 0.0) & (si > 0.0)]
     if len(pos) == 0:
         return False
-    return bool(float(pos.max()) <= 1.001 and float(np.median(pos)) > 0.08)
+    return bool(float(pos.max()) <= 1.001 and float(np.median(pos)) > 0.08 and float(np.percentile(pos, 10)) > 0.02)
 
 
 def build_edit_table() -> tuple[np.ndarray, list[str]]:
@@ -921,12 +921,14 @@ def _load_gnps_extlib(
         sub_idx = sel[lo : lo + step]
         sub_m = np.asarray(gmz[sub_idx], dtype=np.float32)
         sub_i = np.asarray(gin[sub_idx], dtype=np.float32)
-        if sqrt_scaled:
-            sub_i = sub_i * sub_i
         mask = (sub_m > 0.0) & (sub_i > 0.0)
         counts = mask.sum(axis=1).astype(np.int64)
         off_b = np.concatenate([[0], np.cumsum(counts, dtype=np.int64)])
-        cmz_b, cin_b, coff_b = preclean_batch(sub_m[mask], sub_i[mask], off_b, pmzs[sub_idx])
+        mz_sel = sub_m[mask]
+        in_sel = sub_i[mask]
+        if sqrt_scaled:
+            in_sel = in_sel * in_sel
+        cmz_b, cin_b, coff_b = preclean_batch(mz_sel, in_sel, off_b, pmzs[sub_idx])
         mz_parts.append(cmz_b)
         in_parts.append(cin_b)
         len_parts.append(np.diff(coff_b).astype(np.int32))
@@ -1711,6 +1713,7 @@ def extract_panel_analogs(
             and bool(meta.get("has_ext", False)) == has_ext
             and meta.get("mask_mode", "batch") == mask_mode
             and meta.get("held_fold") == held_fold
+            and float(meta.get("analog_win", -1.0)) == float(analog_win)
         ):
             return pl.read_parquet(p_cls), pl.read_parquet(p_all)
 

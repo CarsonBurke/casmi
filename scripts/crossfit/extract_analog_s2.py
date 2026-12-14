@@ -15,7 +15,7 @@ def main() -> None:
     ap.add_argument("--ext-max-reps", type=int, default=2)
     ap.add_argument("--mask-mode", choices=("batch", "no_absent", "fold_disjoint"), default="batch")
     ap.add_argument("--held-fold", type=int, default=None)
-    ap.add_argument("--analog-win", type=float, default=200.0)
+    ap.add_argument("--analog-win", type=float, default=300.0)
     ap.add_argument("--k-prefilter", type=int, default=300)
     ap.add_argument("--k-channel", type=int, default=150)
     ap.add_argument("--top-k", type=int, default=128)

@@ -709,3 +709,68 @@ def test_single_smooth_002_bin_width_kernel() -> None:
     assert sm[5] == pytest.approx(1.0)
     assert sm[6] == pytest.approx(0.25)
     assert sm[7] == 0.0
+
+
+def test_gnps_sqrt_heuristic_p10_guard_and_formula_shape_validation(tmp_path: Path) -> None:
+    gmz = np.zeros((1, 128), dtype=np.float32)
+    gin_lin = np.zeros((1, 128), dtype=np.float32)
+    vals_lin = np.array([1.0, 0.6, 0.4, 0.25, 0.15, 0.12, 0.01, 0.005], dtype=np.float32)
+    gmz[0, : len(vals_lin)] = np.linspace(50.0, 190.0, len(vals_lin), dtype=np.float32)
+    gin_lin[0, : len(vals_lin)] = vals_lin
+    assert float(np.median(vals_lin)) > 0.08
+    assert float(np.percentile(vals_lin, 10)) <= 0.02
+    assert ae._is_gnps_sqrt_scaled(tmp_path / "no_build_lin", gmz, gin_lin) is False
+
+    gin_sqrt = np.zeros((1, 128), dtype=np.float32)
+    gin_sqrt[0, : len(vals_lin)] = np.sqrt(vals_lin)
+    assert ae._is_gnps_sqrt_scaled(tmp_path / "no_build_sqrt", gmz, gin_sqrt) is True
+
+    with pytest.raises(ValueError, match="2D arrays with 16 columns"):
+        asc.formula_consistency_matrix(np.zeros((2, 12), dtype=np.int16), np.zeros((2, 16), dtype=np.int16))
+    with pytest.raises(ValueError, match="2D arrays with 16 columns"):
+        asc.formula_consistency_matrix(np.zeros((2, 16), dtype=np.int16), np.zeros((16,), dtype=np.int16))
+
+
+def test_neighbor_propagation_no_double_shrinkage_and_exact_fluke_guard() -> None:
+    t_m2 = np.array([[0.85]], dtype=np.float32)
+    t_multi = np.array([[0.85]], dtype=np.float32)
+    f_cons = np.array([[0.95]], dtype=np.float32)
+    sv_raw = np.array([0.65], dtype=np.float32)
+    nu = np.array([6], dtype=np.int32)
+    ns = np.array([6], dtype=np.int32)
+    nh = np.array([3], dtype=np.int32)
+    plaus = np.array([False], dtype=np.bool_)
+
+    pk = 12.0 / (12.0 + ae.PK_SHRINK_K)
+    sj_v2 = np.minimum(1.0, sv_raw * pk * (1.0 + 0.08 * 2)).astype(np.float32)
+    res_from_v2 = asc.neighbor_propagation_scores(
+        t_m2, t_multi, f_cons, ["C1"], ["R1"], sj_v2, sv_raw * 0.5, sv_raw * 0.5, nu, ns, plaus, nh
+    )
+    res_from_raw = asc.neighbor_propagation_scores(
+        t_m2, t_multi, f_cons, ["C1"], ["R1"], sj_v2, sv_raw * 0.5, sv_raw * 0.5, nu, ns, plaus, nh, sim_joint_raw=sv_raw
+    )
+    assert res_from_v2["joint_chem"][0] == pytest.approx(res_from_raw["joint_chem"][0], rel=1e-5)
+
+    v1_w = (0.65 ** 2) * 1.15 * 1.10 * 0.90 * (1.0 + 0.12 * np.log1p(2.0))
+    v1_jc = 0.85 * (0.65 + 0.35 * 0.95) * v1_w
+    ratio = float(res_from_v2["joint_chem"][0]) / float(v1_jc)
+    assert 0.85 <= ratio <= 1.25
+
+    res_fluke_exact = asc.neighbor_propagation_scores(
+        np.array([[1.0]], dtype=np.float32),
+        np.array([[1.0]], dtype=np.float32),
+        np.array([[1.0]], dtype=np.float32),
+        ["K1"],
+        ["K1"],
+        np.array([0.95 * (1.0 / 3.5)], dtype=np.float32),
+        np.array([0.95], dtype=np.float32),
+        np.array([0.0], dtype=np.float32),
+        np.array([1], dtype=np.int32),
+        np.array([0], dtype=np.int32),
+        np.array([True], dtype=np.bool_),
+        np.array([1], dtype=np.int32),
+        withhold_own=False,
+    )
+    assert res_fluke_exact["exact_lib_sim"][0] < 0.35
+    assert res_fluke_exact["joint_chem_c1"][0] == pytest.approx(res_fluke_exact["joint_chem"][0])
+

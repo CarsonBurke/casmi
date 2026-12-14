@@ -204,7 +204,7 @@ def test_extlib_canon_map_resolves_tautomers(tmp_path) -> None:
     assert res[raw_enol] == res[raw_lactam]
 
 
-def _naive_tripled_sparse_coo(
+def _naive_single_sparse_coo(
     mz: np.ndarray,
     inten: np.ndarray,
     off: np.ndarray,
@@ -220,28 +220,26 @@ def _naive_tripled_sparse_coo(
         return torch.sparse_coo_tensor(idx_t, val_t, size=(n_spec, ae.N_BINS), device=device, check_invariants=False).coalesce()
     counts = np.diff(off)
     row_idx = np.repeat(np.arange(n_spec, dtype=np.int64), counts)
-    vals_x = np.repeat(pmz.astype(np.float32), counts) - mz if neutral_loss else mz
+    mz_f64 = mz.astype(np.float64)
+    vals_x = np.repeat(pmz.astype(np.float64), counts) - mz_f64 if neutral_loss else mz_f64
     ok = (vals_x >= 0.0) & (vals_x < ae.MAX_MZ_BIN) & (inten > 0.0)
     if not ok.any():
         idx_t = torch.zeros((2, 0), dtype=torch.int64, device=device)
         val_t = torch.zeros(0, dtype=torch.float32, device=device)
         return torch.sparse_coo_tensor(idx_t, val_t, size=(n_spec, ae.N_BINS), device=device, check_invariants=False).coalesce()
     r0 = row_idx[ok]
-    b0 = np.floor(vals_x[ok] / ae.BIN_WIDTH).astype(np.int64)
+    b0 = np.clip(np.floor(vals_x[ok] / ae.BIN_WIDTH + 0.5).astype(np.int64), 0, ae.N_BINS - 1)
     w0 = np.sqrt(inten[ok].astype(np.float32))
-    rows_all = np.concatenate([r0, r0, r0])
-    cols_all = np.concatenate([b0, np.clip(b0 - 1, 0, ae.N_BINS - 1), np.clip(b0 + 1, 0, ae.N_BINS - 1)])
-    wts_all = np.concatenate([w0, 0.5 * w0, 0.5 * w0])
     norms = np.zeros(n_spec, dtype=np.float64)
     np.add.at(norms, r0, (w0.astype(np.float64)) ** 2)
     inv_norm = np.divide(1.0, np.sqrt(norms), out=np.zeros_like(norms), where=norms > 1e-12).astype(np.float32)
-    wts_all = wts_all * inv_norm[rows_all]
-    idx_t = torch.from_numpy(np.vstack([rows_all, cols_all])).to(device)
-    val_t = torch.from_numpy(wts_all).to(device)
+    wts = w0 * inv_norm[r0]
+    idx_t = torch.from_numpy(np.vstack([r0, b0])).to(device)
+    val_t = torch.from_numpy(wts).to(device)
     return torch.sparse_coo_tensor(idx_t, val_t, size=(n_spec, ae.N_BINS), device=device, check_invariants=False).coalesce()
 
 
-def _naive_tripled_dense_queries(
+def _naive_smoothed_dense_queries(
     mz: np.ndarray,
     inten: np.ndarray,
     off: np.ndarray,
@@ -256,20 +254,34 @@ def _naive_tripled_dense_queries(
         return out
     counts = np.diff(off)
     col_idx = np.repeat(np.arange(n_spec, dtype=np.int64), counts)
-    vals_x = np.repeat(pmz.astype(np.float32), counts) - mz if neutral_loss else mz
+    mz_f64 = mz.astype(np.float64)
+    vals_x = np.repeat(pmz.astype(np.float64), counts) - mz_f64 if neutral_loss else mz_f64
     ok = (vals_x >= 0.0) & (vals_x < ae.MAX_MZ_BIN) & (inten > 0.0)
     if not ok.any():
         return out
     c0 = col_idx[ok]
-    b0 = np.floor(vals_x[ok] / ae.BIN_WIDTH).astype(np.int64)
+    b0 = np.clip(np.floor(vals_x[ok] / ae.BIN_WIDTH + 0.5).astype(np.int64), 0, ae.N_BINS - 1)
     w0 = np.sqrt(inten[ok].astype(np.float32))
     norms = np.zeros(n_spec, dtype=np.float64)
     np.add.at(norms, c0, (w0.astype(np.float64)) ** 2)
     inv_norm = np.divide(1.0, np.sqrt(norms), out=np.zeros_like(norms), where=norms > 1e-12).astype(np.float32)
     w0 = w0 * inv_norm[c0]
-    cols_all = np.concatenate([c0, c0, c0])
-    bins_all = np.concatenate([b0, np.clip(b0 - 1, 0, ae.N_BINS - 1), np.clip(b0 + 1, 0, ae.N_BINS - 1)])
-    wts_all = np.concatenate([w0, 0.5 * w0, 0.5 * w0])
+    cols_list = [c0]
+    bins_list = [b0]
+    wts_list = [w0]
+    m_lo = b0 > 0
+    if m_lo.any():
+        cols_list.append(c0[m_lo])
+        bins_list.append(b0[m_lo] - 1)
+        wts_list.append(0.25 * w0[m_lo])
+    m_hi = b0 < ae.N_BINS - 1
+    if m_hi.any():
+        cols_list.append(c0[m_hi])
+        bins_list.append(b0[m_hi] + 1)
+        wts_list.append(0.25 * w0[m_hi])
+    cols_all = np.concatenate(cols_list)
+    bins_all = np.concatenate(bins_list)
+    wts_all = np.concatenate(wts_list)
     flat_idx = torch.from_numpy(bins_all * n_spec + cols_all).to(device)
     wts_t = torch.from_numpy(wts_all).to(device)
     out.view(-1).scatter_add_(0, flat_idx, wts_t)
@@ -279,12 +291,12 @@ def _naive_tripled_dense_queries(
 @pytest.mark.parametrize("neutral_loss", [False, True])
 def test_unsmoothed_coo_double_smoothed_query_exact_parity(neutral_loss: bool) -> None:
     dev = torch.device("cpu")
-    high_mz = float(ae.BIN_WIDTH * (ae.N_BINS - 2) + 0.01)
+    high_mz = float(ae.BIN_WIDTH * (ae.N_BINS - 2) + 0.005)
     r_mzs = [
         np.array([0.005, 0.045, 0.055, 100.01, 100.02, high_mz], dtype=np.float32),
         np.array([high_mz, 0.01, 200.05, 50.02], dtype=np.float32),
         np.array([], dtype=np.float32),
-        np.array([0.0, 0.039, 0.04, 0.08, 1499.92, 1499.95], dtype=np.float32),
+        np.array([0.0, 0.019, 0.02, 0.04, 1499.92, 1499.95], dtype=np.float32),
         np.array([500.0, 1600.0], dtype=np.float32),
     ]
     r_ins = [
@@ -300,10 +312,10 @@ def test_unsmoothed_coo_double_smoothed_query_exact_parity(neutral_loss: bool) -
     r_off = np.concatenate([[0], np.cumsum([len(x) for x in r_mzs], dtype=np.int64)])
 
     q_mzs = [
-        np.array([0.01, 0.05, 100.015, high_mz], dtype=np.float32),
-        np.array([0.0, 0.04, 1499.92, 1499.93], dtype=np.float32),
+        np.array([0.008, 0.05, 100.015, high_mz], dtype=np.float32),
+        np.array([0.0, 0.02, 1499.92, 1499.93], dtype=np.float32),
         np.array([], dtype=np.float32),
-        np.array([200.09, 50.06, 0.02], dtype=np.float32),
+        np.array([200.06, 50.03, 0.015], dtype=np.float32),
     ]
     q_ins = [
         np.array([0.25, 0.25, 0.25, 0.25], dtype=np.float32),
@@ -316,8 +328,8 @@ def test_unsmoothed_coo_double_smoothed_query_exact_parity(neutral_loss: bool) -
     q_in = np.concatenate(q_ins)
     q_off = np.concatenate([[0], np.cumsum([len(x) for x in q_mzs], dtype=np.int64)])
 
-    coo_ref = _naive_tripled_sparse_coo(r_mz, r_in, r_off, r_pmz, neutral_loss=neutral_loss, device=dev)
-    q_ref = _naive_tripled_dense_queries(q_mz, q_in, q_off, q_pmz, neutral_loss=neutral_loss, device=dev)
+    coo_ref = _naive_single_sparse_coo(r_mz, r_in, r_off, r_pmz, neutral_loss=neutral_loss, device=dev)
+    q_ref = _naive_smoothed_dense_queries(q_mz, q_in, q_off, q_pmz, neutral_loss=neutral_loss, device=dev)
     expected = torch.sparse.mm(coo_ref, q_ref).numpy()
 
     coo_new = ae._build_sparse_coo(r_mz, r_in, r_off, r_pmz, neutral_loss=neutral_loss, device=dev)
@@ -326,7 +338,7 @@ def test_unsmoothed_coo_double_smoothed_query_exact_parity(neutral_loss: bool) -
 
     assert coo_new.is_coalesced()
     assert coo_new._nnz() <= len(r_mz)
-    assert coo_new._nnz() < coo_ref._nnz()
+    assert coo_new._nnz() == coo_ref._nnz()
     recheck = torch.sparse_coo_tensor(
         coo_new.indices(), coo_new.values(), size=coo_new.size(), check_invariants=True
     ).coalesce()
@@ -347,9 +359,11 @@ def test_apply_bin_smooth_symmetry_and_boundary_bins() -> None:
     n = 12
     s_mat = torch.zeros((n, n), dtype=torch.float32)
     for b in range(n):
-        s_mat[b, b] += 1.0
-        s_mat[max(b - 1, 0), b] += 0.5
-        s_mat[min(b + 1, n - 1), b] += 0.5
+        s_mat[b, b] = 1.0
+        if b > 0:
+            s_mat[b - 1, b] = 0.25
+        if b < n - 1:
+            s_mat[b + 1, b] = 0.25
     assert torch.equal(s_mat, s_mat.T)
 
     rng = np.random.default_rng(7)
@@ -364,8 +378,8 @@ def test_apply_bin_smooth_symmetry_and_boundary_bins() -> None:
     q_raw[n - 2, 2] = 1.5
     q_raw[n - 1, 3] = 2.0
 
-    lhs = (r_raw @ s_mat.T) @ (s_mat @ q_raw)
-    rhs = r_raw @ ae._apply_bin_smooth(ae._apply_bin_smooth(q_raw))
+    lhs = r_raw @ (s_mat @ q_raw)
+    rhs = r_raw @ ae._apply_bin_smooth(q_raw)
     assert float(torch.max(torch.abs(lhs - rhs))) < 1e-5
 
 

@@ -68,6 +68,10 @@ _LUT_DM_OTH = (np.exp(-_L1_LUT_IDX / 14.0) * 0.65).astype(np.float32)
 _LUT_DM_BAD = (np.exp(-_L1_LUT_IDX / 10.0) * 0.25).astype(np.float32)
 _LUT_NO_HET = (np.exp(-_L1_LUT_IDX / 18.0) * 0.72).astype(np.float32)
 _LUT_NO_OTH = (np.exp(-_L1_LUT_IDX / 10.0) * 0.35).astype(np.float32)
+PK_SHRINK_K = 2.5
+SPEC_HIT_BOOST = 0.08
+SPEC_HIT_MAX_EXTRA = 3
+JOINT_SCALE_CAL = 1.55
 
 
 def _featurize_chunk(smiles_list: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -311,10 +315,15 @@ def formula_consistency_matrix(
     forms_ref: np.ndarray,
     expected_delta_mass: np.ndarray | None = None,
 ) -> np.ndarray:
-    if len(forms_cand) == 0 or len(forms_ref) == 0:
-        return np.zeros((len(forms_cand), len(forms_ref)), dtype=np.float32)
     fc = np.ascontiguousarray(forms_cand, dtype=np.int16)
     fr = np.ascontiguousarray(forms_ref, dtype=np.int16)
+    n_el = int(_EDIT_LO.shape[0])
+    if fc.ndim != 2 or fr.ndim != 2 or fc.shape[1] != n_el or fr.shape[1] != n_el:
+        raise ValueError(
+            f"forms_cand and forms_ref must be 2D arrays with {n_el} columns, got {fc.shape} and {fr.shape}"
+        )
+    if len(fc) == 0 or len(fr) == 0:
+        return np.zeros((len(fc), len(fr)), dtype=np.float32)
     use_dm = expected_delta_mass is not None and len(expected_delta_mass) == len(fr)
     exp_dm = np.ascontiguousarray(expected_delta_mass, dtype=np.float64) if use_dm else np.empty(0, dtype=np.float64)
     return _formula_consistency_kernel(
@@ -352,6 +361,7 @@ def neighbor_propagation_scores(
     power: float = 3.0,
     top_m: int = 5,
     withhold_own: bool = False,
+    sim_joint_raw: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     n_c = len(cand_keys)
     if n_c == 0 or len(ref_keys) == 0:
@@ -367,17 +377,30 @@ def neighbor_propagation_scores(
         }
 
     n_tot = np.maximum(np.asarray(n_unsh, dtype=np.float32) + np.asarray(n_sh, dtype=np.float32), 0.0)
-    pk_w = np.square(n_tot / (n_tot + 3.0)).astype(np.float32)
+    pk_shrink = (n_tot / (n_tot + PK_SHRINK_K)).astype(np.float32)
+    spec_mult = (
+        1.0
+        + SPEC_HIT_BOOST
+        * np.minimum(np.maximum(np.asarray(n_spec_hits, dtype=np.float32) - 1.0, 0.0), float(SPEC_HIT_MAX_EXTRA))
+    ).astype(np.float32)
+    max_cal = np.minimum(1.0, pk_shrink * spec_mult).astype(np.float32)
+    if sim_joint_raw is not None:
+        sj_eff = np.minimum(
+            1.0,
+            np.clip(np.asarray(sim_joint_raw, dtype=np.float32), 0.0, 1.0) * pk_shrink * spec_mult,
+        ).astype(np.float32)
+    else:
+        sj_eff = np.minimum(np.clip(np.asarray(sim_joint, dtype=np.float32), 0.0, 1.0), max_cal).astype(np.float32)
 
-    sim_classic = np.maximum(sim_unsh, sim_sh).astype(np.float32)
-    w_classic = (np.power(np.clip(sim_classic, 0.0, 1.0), power) * pk_w).astype(np.float32)
-    w_joint = (np.power(np.clip(sim_joint, 0.0, 1.0), power) * pk_w).astype(np.float32)
+    scale_cal = np.float32(JOINT_SCALE_CAL ** (float(power) - 2.0))
+    sim_classic = np.minimum(1.0, np.clip(np.maximum(sim_unsh, sim_sh).astype(np.float32), 0.0, 1.0) * pk_shrink)
+    w_classic = (np.power(sim_classic, power) * scale_cal).astype(np.float32)
+    w_joint = (np.power(sj_eff, power) * scale_cal).astype(np.float32)
 
     dual_bonus = np.where((n_unsh >= 1) & (n_sh >= 1), 1.15, 1.0).astype(np.float32)
     dual_strong = np.where((n_unsh >= 2) & (n_sh >= 2), 1.10, 1.0).astype(np.float32)
     edit_bonus = np.where(is_plaus, 1.08, 1.0).astype(np.float32)
-    spec_bonus = (1.0 + 0.12 * np.log1p(np.maximum(n_spec_hits - 1, 0))).astype(np.float32)
-    w_rich = w_joint * dual_bonus * dual_strong * edit_bonus * spec_bonus
+    w_rich = (w_joint * dual_bonus * dual_strong * edit_bonus).astype(np.float32)
 
     m_classic = t_m2 * w_classic[None, :]
     m_joint_m2 = t_m2 * w_joint[None, :]
@@ -407,9 +430,10 @@ def neighbor_propagation_scores(
     if withhold_own:
         exact_sim = np.zeros(n_c, dtype=np.float32)
     else:
+        pk_exact = np.where(n_tot < 3.0, pk_shrink, 1.0).astype(np.float32)
         ref_key_to_best: dict[str, float] = {}
-        for rk, su, sj in zip(ref_keys, sim_unsh.tolist(), sim_joint.tolist(), strict=True):
-            val = max(su, sj)
+        for rk, su, sj, pk_e in zip(ref_keys, sim_unsh.tolist(), sj_eff.tolist(), pk_exact.tolist(), strict=True):
+            val = max(su * pk_e, sj)
             if val > ref_key_to_best.get(rk, 0.0):
                 ref_key_to_best[rk] = val
         exact_sim = np.array([ref_key_to_best.get(ck, 0.0) for ck in cand_keys], dtype=np.float32)
