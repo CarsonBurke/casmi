@@ -677,7 +677,8 @@ def _score_packed_batches(
             wf = out["w_matched_frag"].float().cpu().numpy()
             ex_b = out["expl_bag"].float().cpu().numpy()
             sc = out["score"].float().cpu().numpy()
-            best_out = out
+            slate_out_per_pair: list[dict[str, torch.Tensor]] = [out]
+            slate_idx_per_pair = [0] * n_p_act
         else:
             lg_s = torch.stack([o["ll_gen_bag"].float() for o in outs], dim=0)
             lo_s = torch.stack([o["ll_obs_bag"].float() for o in outs], dim=0)
@@ -693,27 +694,42 @@ def _score_packed_batches(
             wf = (w_tta * wf_s).sum(dim=0).cpu().numpy()
             ex_b = (w_tta * ex_s).sum(dim=0).cpu().numpy()
             sc = lg + rb
-            zero_idx = tta_pairs.index((0.0, 0.0)) if (0.0, 0.0) in tta_pairs else (len(outs) // 2)
-            best_out = outs[zero_idx]
+            lg_s_np = lg_s.cpu().numpy()
+            bag_to_js: dict[int, list[int]] = {}
+            for j, (b_id, _) in enumerate(pair_targets):
+                bag_to_js.setdefault(b_id, []).append(j)
+            bag_best_t: dict[int, int] = {}
+            for b_id, js in bag_to_js.items():
+                sub_lg = lg_s_np[:, js]
+                m_t = np.max(sub_lg, axis=1, keepdims=True)
+                lse_t = m_t[:, 0] + np.log(np.sum(np.exp(sub_lg - m_t), axis=1))
+                bag_best_t[b_id] = int(np.argmax(lse_t))
+            slate_out_per_pair = outs
+            slate_idx_per_pair = [bag_best_t[b_id] for b_id, _ in pair_targets]
 
-        if use_slate and "obs_u_cp" in best_out:
-            u_np = best_out["obs_u_cp"].float().cpu().numpy()
-            h_np = best_out["obs_q_has"].bool().cpu().numpy()
-            an_np = best_out["obs_an_cp"].float().cpu().numpy()
-            pw_key = "obs_pw_eff" if is_slate_v2 and "obs_pw_eff" in best_out else "obs_q_w"
-            pw_np = best_out[pw_key].float().cpu().numpy()
-            pv_np = best_out["obs_q_valid"].bool().cpu().numpy()
-            ip_np = best_out["obs_q_is_prec"].float().cpu().numpy()
-            cal_np = best_out["obs_cal_cp"].float().cpu().numpy() if (is_slate_v2 and "obs_cal_cp" in best_out) else None
-            reg_np = best_out["bag_regime"].float().cpu().numpy() if (is_slate_v2 and "bag_regime" in best_out) else None
-            ek_np = best_out["obs_ek_cp"].float().cpu().numpy() if (is_slate_v4 and "obs_ek_cp" in best_out) else None
-            cut_np = best_out["obs_cut_cp"].float().cpu().numpy() if (is_slate_v4 and "obs_cut_cp" in best_out) else None
-            ppm_np = best_out["obs_ppm_cp"].float().cpu().numpy() if (is_slate_v4 and "obs_ppm_cp" in best_out) else None
-            mz_np = best_out["obs_mz"].float().cpu().numpy() if (is_slate_v4 and "obs_mz" in best_out) else None
-            scan_np = best_out["obs_scan"].long().cpu().numpy() if (is_slate_v4 and "obs_scan" in best_out) else None
-        else:
-            u_np = h_np = an_np = pw_np = pv_np = ip_np = cal_np = reg_np = None
-            ek_np = cut_np = ppm_np = mz_np = scan_np = None
+        slate_arrays: dict[int, tuple] = {}
+        if use_slate:
+            used_ts = sorted(set(slate_idx_per_pair))
+            for t_i in used_ts:
+                bo = slate_out_per_pair[t_i]
+                if "obs_u_cp" not in bo:
+                    continue
+                pw_key = "obs_pw_eff" if is_slate_v2 and "obs_pw_eff" in bo else "obs_q_w"
+                slate_arrays[t_i] = (
+                    bo["obs_u_cp"].float().cpu().numpy(),
+                    bo["obs_q_has"].bool().cpu().numpy(),
+                    bo["obs_an_cp"].float().cpu().numpy(),
+                    bo[pw_key].float().cpu().numpy(),
+                    bo["obs_q_valid"].bool().cpu().numpy(),
+                    bo["obs_q_is_prec"].float().cpu().numpy(),
+                    bo["obs_cal_cp"].float().cpu().numpy() if (is_slate_v2 and "obs_cal_cp" in bo) else None,
+                    bo["bag_regime"].float().cpu().numpy() if (is_slate_v2 and "bag_regime" in bo) else None,
+                    bo["obs_ek_cp"].float().cpu().numpy() if (is_slate_v4 and "obs_ek_cp" in bo) else None,
+                    bo["obs_cut_cp"].float().cpu().numpy() if (is_slate_v4 and "obs_cut_cp" in bo) else None,
+                    bo["obs_ppm_cp"].float().cpu().numpy() if (is_slate_v4 and "obs_ppm_cp" in bo) else None,
+                    bo["obs_mz"].float().cpu().numpy() if (is_slate_v4 and "obs_mz" in bo) else None,
+                    bo["obs_scan"].long().cpu().numpy() if (is_slate_v4 and "obs_scan" in bo) else None,
+                )
 
         for j, (b_id, k_id) in enumerate(pair_targets):
             results[b_id]["ll_gen"][k_id] = lg[j]
@@ -724,7 +740,9 @@ def _score_packed_batches(
             results[b_id]["explained"][k_id] = ex_b[j]
             results[b_id]["score"][k_id] = sc[j]
             results[b_id]["valid"][k_id] = True
-            if use_slate and u_np is not None and slate_cache[b_id] is not None:
+            t_j = slate_idx_per_pair[j]
+            if use_slate and t_j in slate_arrays and slate_cache[b_id] is not None:
+                u_np, h_np, an_np, pw_np, pv_np, ip_np, cal_np, reg_np, ek_np, cut_np, ppm_np, mz_np, scan_np = slate_arrays[t_j]
                 sc_b = slate_cache[b_id]
                 assert sc_b is not None
                 sc_b["u_cp"][k_id] = u_np[j]
