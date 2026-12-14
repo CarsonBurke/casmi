@@ -1552,6 +1552,153 @@ def test_zero_tax_physical_comparative_verifier_gate() -> None:
     assert k_capped[0] == "TRUTH"
 
 
+def test_fit_c3_gate_v2_bayes_log_odds_phys_veto_and_trigger_gate_parity(tmp_path) -> None:
+    fit_mod = _load_script("fit_c3_gate_v2", "scripts/crossfit/fit_c3_gate_v2.py")
+    rows: list[dict[str, object]] = []
+    for idx in range(24):
+        is_c3 = idx >= 12
+        cl = f"cl_{idx}"
+        if is_c3:
+            rows.append(
+                {
+                    "molecule_id": f"m_{idx}",
+                    "truth_key": f"G_{idx}",
+                    "stratum": "c3_np",
+                    "cluster": cl,
+                    "cat_keys": [f"C0_{idx}", f"C1_{idx}", f"C2_{idx}"],
+                    "cat_scores": [4.0, 3.8, 3.0],
+                    "cat_iso": [0.1, 0.0, -0.5],
+                    "cat_iso_explained": [0.25, 0.20, 0.10],
+                    "cat_iso_bilat": [0.1, 0.0, -0.2],
+                    "cat_iso_slate": [0.1, 0.0, -0.2],
+                    "cat_s1": [3.5, 3.2, 2.5],
+                    "cat_cross": [0.1, 0.1, 0.0],
+                    "cat_an": [0.1, 0.05, 0.0],
+                    "cat_top1_prior": 0.0,
+                    "cat_top1_ll_gen": -0.6,
+                    "c1_prob": 0.02,
+                    "gen_cands": json.dumps(
+                        [
+                            {
+                                "key": f"G_{idx}",
+                                "s1": 5.2,
+                                "cross": 0.4,
+                                "iso": 1.4,
+                                "ll_gen": 1.1,
+                                "r_slate": 1.8,
+                                "r_bilat": 1.2,
+                                "explained": 0.82,
+                                "ll_obs": 1.0,
+                                "an": 0.20,
+                                "writer_logp": -0.5,
+                                "writer_count": 3,
+                                "cat_anchor_iso_joint": 0.1,
+                                "cat_anchor_ll_gen_joint": -0.6,
+                                "cat_anchor_r_slate_joint": 0.1,
+                                "cat_anchor_r_bilat_joint": 0.1,
+                                "cat_anchor_explained_joint": 0.25,
+                                "cat_anchor_ll_obs_joint": -0.4,
+                            }
+                        ]
+                    ),
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "molecule_id": f"m_{idx}",
+                    "truth_key": f"C0_{idx}",
+                    "stratum": "c2_np" if idx >= 6 else "c1",
+                    "cluster": cl,
+                    "cat_keys": [f"C0_{idx}", f"C1_{idx}", f"C2_{idx}"],
+                    "cat_scores": [7.5, 5.0, 3.0],
+                    "cat_iso": [1.5, 0.2, -0.5],
+                    "cat_iso_explained": [0.88, 0.40, 0.20],
+                    "cat_iso_bilat": [1.5, 0.3, -0.2],
+                    "cat_iso_slate": [1.6, 0.2, -0.2],
+                    "cat_s1": [6.5, 4.5, 2.5],
+                    "cat_cross": [0.5, 0.2, 0.0],
+                    "cat_an": [0.5, 0.1, 0.0],
+                    "cat_top1_prior": 0.8,
+                    "cat_top1_ll_gen": 1.4,
+                    "c1_prob": 0.85 if idx < 6 else 0.05,
+                    "gen_cands": json.dumps(
+                        [
+                            {
+                                "key": f"GDEC_{idx}",
+                                "s1": 5.0,
+                                "cross": 0.1,
+                                "iso": 0.5,
+                                "ll_gen": 0.2,
+                                "r_slate": 0.1,
+                                "r_bilat": 0.1,
+                                "explained": 0.40,
+                                "ll_obs": 0.0,
+                                "an": 0.45,
+                                "writer_logp": -1.5,
+                                "writer_count": 1,
+                                "cat_anchor_iso_joint": 1.5,
+                                "cat_anchor_ll_gen_joint": 1.4,
+                                "cat_anchor_r_slate_joint": 1.6,
+                                "cat_anchor_r_bilat_joint": 1.5,
+                                "cat_anchor_explained_joint": 0.88,
+                                "cat_anchor_ll_obs_joint": 1.2,
+                            }
+                        ]
+                    ),
+                }
+            )
+    in_p = tmp_path / "oof.parquet"
+    pl.DataFrame(rows).write_parquet(in_p)
+    out_gate = tmp_path / "c3_gate.json"
+    out_trig = tmp_path / "c3_trigger_gate.json"
+    report = fit_mod.main(
+        [
+            "--input",
+            str(in_p),
+            "--out",
+            str(out_gate),
+            "--out-trigger-gate",
+            str(out_trig),
+            "--c1-mode",
+            "bayes_log_odds",
+            "--c1-veto",
+            "0.85",
+            "--w-an-rank-cap",
+            "2.0",
+            "--w-delta-explained",
+            "2.0",
+            "--phys-veto-min-delta-ll-gen",
+            "0.0",
+            "--phys-veto-min-delta-bag",
+            "0.0",
+            "--phys-veto-protect-top-k",
+            "2",
+            "--max-c12-tax",
+            "0.0",
+            "--n-folds",
+            "3",
+            "--max-nm-iter",
+            "40",
+        ]
+    )
+    assert report["parity_max_diff"] == pytest.approx(0.0, abs=1e-12)
+    assert report["oof_cv"]["delta_c12"] >= -1e-12
+    assert report["full_fit"]["delta_c12"] >= -1e-12
+    assert report["oof_cv"]["lb_prb"] > report["cat_only"]["lb_prb"] + 0.10
+    loaded_g = json.loads(out_gate.read_text(encoding="utf-8"))
+    assert loaded_g["c1_veto"] == pytest.approx(0.85)
+    assert loaded_g["w_an_rank_cap"] == pytest.approx(2.0)
+    assert loaded_g["phys_veto_min_delta_ll_gen"] == pytest.approx(0.0)
+    assert loaded_g["phys_veto_min_delta_bag"] == pytest.approx(0.0)
+    assert loaded_g["phys_veto_protect_top_k"] == 2
+    trig = c3_gate.load_c3_trigger_gate(out_trig)
+    assert report["trigger_gate"]["oof_auroc"] > 0.90
+    assert trig.predict_prob({"c1_prob": 0.02, "ll_gen": -0.6, "explained": 0.25}) > trig.predict_prob(
+        {"c1_prob": 0.85, "ll_gen": 1.4, "explained": 0.88}
+    )
+
+
 def test_zero_comments_and_zero_docstrings_in_leap4_files() -> None:
     repo = Path(__file__).resolve().parents[2]
     targets = [
