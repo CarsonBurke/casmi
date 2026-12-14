@@ -29,15 +29,15 @@ DEFAULT_OUT_DIR = panel.RUNS / "panel1012_f0"
 SEED = 20261213
 
 SLICE_ORDER: tuple[str, ...] = (
-    "c2_no_c3_queries",
     "strict_db_c2",
-    "pure_c2_no_c3",
+    "pure_c2_strict",
     "c1_48q",
     "timstof_np_250",
     "low_lit_low_fam_np_c2",
     "writer_unexposed_pub",
     "non_mh_and_heavy550",
     "e180_clean",
+    "c2_no_c3_queries",
 )
 
 
@@ -143,18 +143,20 @@ def load_panel1012_queries(
     panel_meta_path: Path = PANEL_META_PATH,
     train_path: Path = panel.TRAIN,
     struct_path: Path | None = None,
+    strict_db_only: bool = True,
     limit: int | None = None,
 ) -> tuple[list[tuple[str, pl.DataFrame, ReferenceMask]], pl.DataFrame, dict[str, set[str]]]:
     ev = pl.read_parquet(evalsets_path)
     meta = json.loads(Path(panel_meta_path).read_text(encoding="utf-8"))
-    c2_no_c3_uids = set(meta["slices_uids"]["c2_no_c3_queries"])
+    base_slice = "strict_db_c2" if strict_db_only else "c2_no_c3_queries"
+    base_uids = set(meta["slices_uids"][base_slice])
     c1_uids = set(meta["slices_uids"]["c1_48q"])
 
     sub = (
         ev.filter(
             (pl.col("evalset") == "panel_1012")
             & (pl.col("fold") == int(fold))
-            & pl.col("qid").is_in(sorted(c2_no_c3_uids))
+            & pl.col("qid").is_in(sorted(base_uids))
         )
         .sort("qid")
         .with_row_index("bag")
@@ -169,13 +171,13 @@ def load_panel1012_queries(
             raise ValueError(f"limit must be >= 1, got {limit}")
         sub = sub.head(int(limit))
     if sub.is_empty():
-        raise ValueError(f"no panel_1012 c2_no_c3_queries found for fold={fold}")
+        raise ValueError(f"no panel_1012 {base_slice} queries found for fold={fold}")
 
     want_qids = set(sub["qid"].to_list())
     slices_map: dict[str, set[str]] = {
         k: (set(v) & want_qids) for k, v in meta["slices_uids"].items() if (set(v) & want_qids)
     }
-    slices_map["pure_c2_no_c3"] = want_qids - (c1_uids & want_qids)
+    slices_map["pure_c2_strict"] = (set(meta["slices_uids"]["strict_db_c2"]) & want_qids) - (c1_uids & want_qids)
 
     row_map = (
         sub.select("molecule_id", "spec_ids")
@@ -401,6 +403,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--tag", type=str, required=True)
     ap.add_argument("--fold", type=int, default=0)
     ap.add_argument("--zero-prior", action="store_true")
+    ap.add_argument("--keep-c3", action="store_true")
+    ap.add_argument("--include-v13-masked-c3", action="store_true")
     ap.add_argument("--force-fp16", action="store_true")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--draws", type=int, default=1000)
@@ -415,8 +419,14 @@ def main(argv: list[str] | None = None) -> None:
     cfg = PipelineConfig.load(cfg_path)
     if args.zero_prior:
         cfg = replace(cfg, alpha_prior=0.0, prior_margin_scale=0.0)
+    if not args.keep_c3:
+        cfg = replace(cfg, use_c3=False)
 
-    batches, bags_df, slices_map = load_panel1012_queries(fold=args.fold, limit=args.limit)
+    batches, bags_df, slices_map = load_panel1012_queries(
+        fold=args.fold,
+        strict_db_only=not args.include_v13_masked_c3,
+        limit=args.limit,
+    )
     assets = InferenceAssets.load(bundle_root, args.static_root, cfg, device_name=args.device, strict=True)
 
     merged_keys: dict[str, list[str]] = {}
@@ -435,6 +445,8 @@ def main(argv: list[str] | None = None) -> None:
     summary["tag"] = args.tag
     summary["fold"] = int(args.fold)
     summary["zero_prior"] = bool(args.zero_prior)
+    summary["keep_c3"] = bool(args.keep_c3)
+    summary["strict_db_only"] = bool(not args.include_v13_masked_c3)
     summary["force_fp16"] = bool(args.force_fp16)
     summary["limit"] = int(args.limit) if args.limit is not None else None
     summary["elapsed_s"] = elapsed_s

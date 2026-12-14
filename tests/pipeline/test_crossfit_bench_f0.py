@@ -1319,21 +1319,24 @@ def test_lists_structure_db_ext_ok_and_eval_panel1012(tmp_path: Path, monkeypatc
     summary = mod.judge_panel1012(issued, bags_df, slices_map, scores_dir=scores_dir, draws=50)
     assert summary["flags"] == []
     assert summary["overall"]["rr"] == pytest.approx(1.0)
-    assert summary["slices"]["c2_no_c3_queries"]["vs_v13_nowr"]["delta"] == pytest.approx(0.375)
-    assert summary["slices"]["pure_c2_no_c3"]["vs_v13_ship"]["delta"] == pytest.approx(0.5)
+    assert summary["slices"]["strict_db_c2"]["vs_v13_nowr"]["delta"] == pytest.approx(0.375)
+    assert summary["slices"]["pure_c2_strict"]["vs_v13_ship"]["delta"] == pytest.approx(0.5)
     table_txt = mod.format_panel1012_table(summary)
-    assert "c2_no_c3_queries" in table_txt
-    assert "pure_c2_no_c3" in table_txt
+    assert "strict_db_c2" in table_txt
+    assert "pure_c2_strict" in table_txt
 
     bundle = tmp_path / "bundle"
     (bundle / "artifacts").mkdir(parents=True)
-    PipelineConfig(alpha_prior=0.5, prior_margin_scale=0.1).save(bundle / "artifacts" / "pipeline_config.json")
+    PipelineConfig(alpha_prior=0.5, prior_margin_scale=0.1, use_c3=True).save(
+        bundle / "artifacts" / "pipeline_config.json"
+    )
     seen_cli: dict[str, object] = {}
 
     def _fake_load_assets(b_root, s_root, cfg_in, *, device_name="auto", strict=True):
         seen_cli["device_name"] = device_name
         seen_cli["alpha_prior"] = cfg_in.alpha_prior
         seen_cli["prior_margin_scale"] = cfg_in.prior_margin_scale
+        seen_cli["use_c3"] = cfg_in.use_c3
         return SimpleNamespace()
 
     def _fake_predict(df_b, assets_in, cfg_in, *, mask=None, strict=True):
@@ -1350,7 +1353,7 @@ def test_lists_structure_db_ext_ok_and_eval_panel1012(tmp_path: Path, monkeypatc
     monkeypatch.setattr(
         mod,
         "load_panel1012_queries",
-        lambda fold=0, limit=None: (batches, bags_df, slices_map),
+        lambda fold=0, strict_db_only=True, limit=None: (batches, bags_df, slices_map),
     )
     monkeypatch.setattr(mod.InferenceAssets, "load", staticmethod(_fake_load_assets))
     monkeypatch.setattr(mod, "predict_dataframe", _fake_predict)
@@ -1379,7 +1382,7 @@ def test_lists_structure_db_ext_ok_and_eval_panel1012(tmp_path: Path, monkeypatc
         ]
     )
     assert os.environ.get("CASMI_FORCE_FP16") == "1"
-    assert seen_cli == {"device_name": "auto", "alpha_prior": 0.0, "prior_margin_scale": 0.0}
+    assert seen_cli == {"device_name": "auto", "alpha_prior": 0.0, "prior_margin_scale": 0.0, "use_c3": False}
     out_json = out_dir / "_smoke" / "smoke_t__f0_zp_fp16.json"
     assert out_json.is_file()
     parsed = json.loads(out_json.read_text(encoding="utf-8"))
