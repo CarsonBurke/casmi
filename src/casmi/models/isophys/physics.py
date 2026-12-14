@@ -735,6 +735,7 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 add_flat.index_add_(0, idx_vu, b_val)
                 bias = bias + add_flat.view(rows, L, L, self.mol.heads).permute(0, 3, 1, 2)
 
+        bias = bias.contiguous()
         for layer in self.mol.layers:
             x = layer(x, bias)
         x = self.mol.ln(x).view(rows * L, -1)
