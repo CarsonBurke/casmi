@@ -858,8 +858,10 @@ def compute_analog_alignment_gpu(
 
     q_frag_ok = obs_valid & (obs_is_prec < 0.5) & (obs_mz < (obs_pmz - 1.6))
     qw = torch.where(q_frag_ok, obs_w.float(), torch.zeros_like(obs_w, dtype=torch.float32))
-    qw_norm = torch.sqrt((qw * qw).sum(dim=1, keepdim=True).clamp(min=1e-12))
-    qw_l2 = qw / qw_norm
+    qw_pos = torch.where(obs_charge.float() > 0.0, qw, torch.zeros_like(qw))
+    qw_neg = torch.where(obs_charge.float() < 0.0, qw, torch.zeros_like(qw))
+    qw_pos_l2 = qw_pos / torch.sqrt((qw_pos * qw_pos).sum(dim=1, keepdim=True).clamp(min=1e-12))
+    qw_neg_l2 = qw_neg / torch.sqrt((qw_neg * qw_neg).sum(dim=1, keepdim=True).clamp(min=1e-12))
 
     mz_f = obs_mz.float()
     tol_p = torch.clamp(mz_f * (tol_ppm * 1e-6), min=tol_abs)
@@ -915,6 +917,18 @@ def compute_analog_alignment_gpu(
         best_ws, best_js = w_s_mat.max(dim=-1)
         has_hs = best_ws > 0.0
         best_es = diff_s.gather(-1, best_js.unsqueeze(-1)).squeeze(-1)
+
+        can_sh2 = (~same_ad) & (dm_same.abs() >= 0.05) & ((dm_same - dm_diff).abs() >= 0.05)
+        mz_sh2 = mz_f - dm_same
+        diff_s2 = (mz_sh2[:, :, None] - rmz[:, None, :]).abs()
+        hit_s2 = (diff_s2 <= tol_p[:, :, None]) & pol_match[:, :, None] & can_sh2[:, :, None] & r_ok[:, None, :]
+        w_s2_mat = torch.where(hit_s2, rw[:, None, :], torch.zeros_like(diff_s2))
+        best_ws2, best_js2 = w_s2_mat.max(dim=-1)
+        best_es2 = diff_s2.gather(-1, best_js2.unsqueeze(-1)).squeeze(-1)
+        use_s2 = best_ws2 > best_ws
+        best_ws = torch.where(use_s2, best_ws2, best_ws)
+        best_es = torch.where(use_s2, best_es2, best_es)
+        has_hs = best_ws > 0.0
         prec_s = torch.where(has_hs, torch.exp((-best_es / tol_abs).clamp(min=-20.0)), torch.zeros_like(best_es))
 
         ulo = tmpl_unmap_lo[:, m : m + 1]
@@ -931,8 +945,9 @@ def compute_analog_alignment_gpu(
         reg_s_ok_m = best_ws * frac_unm * has_unmap
         reg_s_bad_m = best_ws * (1.0 - frac_unm) * has_unmap
 
-        q_hit_u = qw_l2 * best_wu
-        q_hit_s = qw_l2 * torch.where(has_hu, torch.zeros_like(best_ws), best_ws)
+        qw_pol = torch.where(rpol[:, None] > 0.0, qw_pos_l2, qw_neg_l2)
+        q_hit_u = qw_pol * best_wu
+        q_hit_s = qw_pol * torch.where(has_hu, torch.zeros_like(best_ws), best_ws)
         mc_unsh = q_hit_u.sum(dim=1)
         mc_sh = q_hit_s.sum(dim=1)
         mc_tot = (mc_unsh + mc_sh).clamp(0.0, 1.0)

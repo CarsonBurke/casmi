@@ -213,22 +213,24 @@ def compute_bag_breakdown_features(
         ce_spread = (ce_max - ce_min).clamp(min=0.0) * has_ce
 
         sb = spec_bag.long().clamp(0, max(n_bags - 1, 0))
+        sb_pol = sb * 2 + (spec_charge < 0).long()
+        n_bp = 2 * n_bags
         sv = spec_valid.float()
-        bag_cnt = torch.zeros((n_bags,), device=dev, dtype=torch.float32).index_add_(0, sb, sv).clamp(min=1.0)
-        bag_prec_mean = torch.zeros((n_bags,), device=dev, dtype=torch.float32).index_add_(0, sb, prec_surv * sv) / bag_cnt
-        bag_wmean_mean = torch.zeros((n_bags,), device=dev, dtype=torch.float32).index_add_(0, sb, w_mean_ratio * sv) / bag_cnt
-        bag_ce_cnt = torch.zeros((n_bags,), device=dev, dtype=torch.float32).index_add_(0, sb, has_ce * sv).clamp(min=1.0)
-        bag_ce_mean = torch.zeros((n_bags,), device=dev, dtype=torch.float32).index_add_(0, sb, ce_mean * has_ce * sv) / bag_ce_cnt
+        bag_cnt = torch.zeros((n_bp,), device=dev, dtype=torch.float32).index_add_(0, sb_pol, sv).clamp(min=1.0)
+        bag_prec_mean = torch.zeros((n_bp,), device=dev, dtype=torch.float32).index_add_(0, sb_pol, prec_surv * sv) / bag_cnt
+        bag_wmean_mean = torch.zeros((n_bp,), device=dev, dtype=torch.float32).index_add_(0, sb_pol, w_mean_ratio * sv) / bag_cnt
+        bag_ce_cnt = torch.zeros((n_bp,), device=dev, dtype=torch.float32).index_add_(0, sb_pol, has_ce * sv).clamp(min=1.0)
+        bag_ce_mean = torch.zeros((n_bp,), device=dev, dtype=torch.float32).index_add_(0, sb_pol, ce_mean * has_ce * sv) / bag_ce_cnt
 
-        bag_min_mz = torch.full((n_bags,), 1e6, device=dev, dtype=torch.float32)
-        bag_min_mz.scatter_reduce_(0, sb, torch.where(spec_valid, spec_min_mz, torch.full_like(spec_min_mz, 1e6)), reduce="amin", include_self=True)
+        bag_min_mz = torch.full((n_bp,), 1e6, device=dev, dtype=torch.float32)
+        bag_min_mz.scatter_reduce_(0, sb_pol, torch.where(spec_valid, spec_min_mz, torch.full_like(spec_min_mz, 1e6)), reduce="amin", include_self=True)
         bag_min_mz = torch.where(bag_min_mz < 1e5, bag_min_mz, torch.full_like(bag_min_mz, 50.0)).clamp(min=20.0, max=150.0)
-        spec_bag_min_mz = bag_min_mz[sb]
+        spec_bag_min_mz = bag_min_mz[sb_pol]
 
-        rel_prec = prec_surv - bag_prec_mean[sb]
-        rel_wmean = w_mean_ratio - bag_wmean_mean[sb]
-        rel_ce = (ce_mean - bag_ce_mean[sb]) * has_ce / 50.0
-        log_n_scans = torch.log1p(bag_cnt[sb]) / 3.0
+        rel_prec = prec_surv - bag_prec_mean[sb_pol]
+        rel_wmean = w_mean_ratio - bag_wmean_mean[sb_pol]
+        rel_ce = (ce_mean - bag_ce_mean[sb_pol]) * has_ce / 50.0
+        log_n_scans = torch.log1p(bag_cnt[sb_pol]) / 3.0
 
         bd = torch.stack(
             (

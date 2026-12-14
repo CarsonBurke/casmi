@@ -758,6 +758,7 @@ def pack_bilateral_bag_tokens(
         "obs_mz": q_mz,
         "obs_pmz": q_pmz,
         "obs_charge": q_charge,
+        "obs_car_mass": matching["spec_carrier_mass"].float()[q_s],
         "obs_nl": q_nl,
         "obs_scan": q_s,
         "obs_ce": q_ce,
@@ -1038,9 +1039,20 @@ class BilateralBagHead(nn.Module):
                 obs_mz_p = packed["obs_mz"]
                 comp_target_p = packed["obs_pmz"] + packed["obs_charge"] * float(M_H)
                 comp_err_p = (obs_mz_p[:, :, None] + obs_mz_p[:, None, :] - comp_target_p[:, :, None]) / 0.015
+                comp_g1 = torch.exp(-0.5 * comp_err_p.square())
+                if "obs_car_mass" in packed:
+                    car_p = packed["obs_car_mass"]
+                    has_car_p = torch.isfinite(car_p) & (car_p.abs() > 0.5)
+                    safe_car_p = torch.where(has_car_p, car_p, torch.zeros_like(car_p))
+                    comp_target2 = packed["obs_pmz"] - safe_car_p + 2.0 * packed["obs_charge"] * float(M_H)
+                    comp_err2 = (obs_mz_p[:, :, None] + obs_mz_p[:, None, :] - comp_target2[:, :, None]) / 0.015
+                    comp_g2 = torch.exp(-0.5 * comp_err2.square()) * has_car_p[:, :, None].float()
+                    comp_g = torch.maximum(comp_g1, comp_g2)
+                else:
+                    comp_g = comp_g1
                 off_diag_p = ~torch.eye(P, device=dev, dtype=torch.bool)[None, :, :]
                 same_scan_p = same_scan[:, :P, :P]
-                is_comp_p = (torch.exp(-0.5 * comp_err_p.square()) * (both_obs_p & same_scan_p & off_diag_p).float()).to(x.dtype)
+                is_comp_p = (comp_g * (both_obs_p & same_scan_p & off_diag_p).float()).to(x.dtype)
                 is_comp = F.pad(is_comp_p, (0, M + T, 0, M + T)) if (M + T) > 0 else is_comp_p
 
                 if "p_in_frag" in packed and "tok_has_frag" in packed:
