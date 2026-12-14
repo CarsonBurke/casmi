@@ -57,15 +57,23 @@ class FoldData:
     held_skel_set: set[int]
 
 
-def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = False) -> FoldData:
+def load_s2_fold(
+    held: int = 0,
+    balance: str = "np2",
+    *,
+    filter_mass_ok: bool = False,
+    held_extra: tuple[int, ...] = (),
+) -> FoldData:
     gen = folds.generation()
     if gen != "s2":
         raise RuntimeError(f"Expected crossfit fold generation 's2', got {gen!r}")
+    held_set = tuple(sorted({int(held), *(int(h) for h in held_extra)}))
     ft = folds.load().sort("mol_id")
     fold_arr = ft["fold"].to_numpy()
     buf_arr = ft["buffer"].to_numpy()
-    held_mol_mask = fold_arr == int(held)
-    buf_mol_mask = (buf_arr & (1 << int(held))) != 0
+    held_mol_mask = np.isin(fold_arr, held_set)
+    buf_bits = sum(1 << h for h in held_set)
+    buf_mol_mask = (buf_arr & buf_bits) != 0
     fit_mol_mask = (~held_mol_mask) & (~buf_mol_mask)
 
     rt = roster.load().sort("bag")

@@ -161,6 +161,10 @@ def topk_tanimoto_gpu(
         return out_idx, out_sim
     k_eff = min(k, nr)
     step_r = max(1, int(chunk_r))
+    if device.type == "cuda" and step_r == 32768 and torch.cuda.is_available():
+        tot_mem = int(torch.cuda.get_device_properties(device).total_memory)
+        if tot_mem >= 20 * 1024**3:
+            step_r = 262144
     step_q = max(1, int(chunk_q))
     if nr <= step_r:
         r_mat = unpack_fp_u64_to_f16(ref_fps, device)
@@ -1104,6 +1108,62 @@ class AnalogNeighborCache:
         return mm_dir
 
 
+_BITREV_LUT = np.array([int(f"{i:08b}"[::-1], 2) for i in range(256)], dtype=np.uint8)
+
+
+def fp_u64_from_isomer_rows(iso_rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    from casmi.models.e2s.isomers import IsomerStore
+
+    n = len(iso_rows)
+    if n == 0:
+        return np.zeros((0, 32), dtype=np.uint64), np.zeros(0, dtype=np.int16)
+    iso = IsomerStore(unmasked=True)
+    raw = np.ascontiguousarray(iso.fp[iso_rows], dtype=np.uint64)
+    fps = np.ascontiguousarray(_BITREV_LUT[raw.view(np.uint8)]).view(np.uint64)
+    bits = np.bitwise_count(fps).sum(axis=1, dtype=np.int16)
+    return fps, bits
+
+
+def subset_analog_index_by_fit_mask(
+    src: AnalogIndex,
+    fit_mol_mask: np.ndarray,
+    out_path: Path,
+) -> AnalogIndex:
+    mid = np.asarray(src.mol_id, dtype=np.int64)
+    n_m = len(fit_mol_mask)
+    keep = (mid >= 0) & (mid < n_m) & fit_mol_mask[np.clip(mid, 0, max(n_m - 1, 0))]
+    k_idx = np.flatnonzero(keep)
+    wl2_off_src = np.asarray(src.wl2_off, dtype=np.int64)
+    wl2_src = np.asarray(src.wl2_hashes, dtype=np.uint64)
+    lens = wl2_off_src[k_idx + 1] - wl2_off_src[k_idx]
+    wl2_off = np.zeros(len(k_idx) + 1, dtype=np.int64)
+    np.cumsum(lens, out=wl2_off[1:])
+    wl2_parts = [wl2_src[int(wl2_off_src[i]) : int(wl2_off_src[i + 1])] for i in k_idx.tolist()]
+    wl2_hashes = np.concatenate(wl2_parts) if wl2_parts else np.zeros(0, dtype=np.uint64)
+    pol = np.asarray(src.pol[k_idx], dtype=np.int8)
+    idx_obj = AnalogIndex(
+        schema=ANALOG_INDEX_SCHEMA,
+        mol_id=mid[k_idx],
+        pol=pol,
+        adduct_id=np.asarray(src.adduct_id[k_idx], dtype=np.int32),
+        pmz=np.asarray(src.pmz[k_idx], dtype=np.float64),
+        mass=np.asarray(src.mass[k_idx], dtype=np.float64),
+        ik14_hash=np.asarray(src.ik14_hash[k_idx], dtype=np.uint64),
+        cluster=np.asarray(src.cluster[k_idx], dtype=np.int64),
+        skel=np.asarray(src.skel[k_idx], dtype=np.uint64),
+        fp_u64=np.asarray(src.fp_u64[k_idx], dtype=np.uint64),
+        fp_bits=np.asarray(src.fp_bits[k_idx], dtype=np.int16),
+        ref_mz=np.asarray(src.ref_mz[k_idx], dtype=np.float32),
+        ref_w=np.asarray(src.ref_w[k_idx], dtype=np.float16),
+        wl2_hashes=wl2_hashes,
+        wl2_off=wl2_off,
+        pos_indices=np.flatnonzero(pol == 1).astype(np.int32),
+        neg_indices=np.flatnonzero(pol == -1).astype(np.int32),
+    )
+    idx_obj.save(out_path)
+    return idx_obj
+
+
 def build_neighbor_cache_for_smiles(
     index: AnalogIndex,
     smiles_list: list[str],
@@ -1111,8 +1171,9 @@ def build_neighbor_cache_for_smiles(
     *,
     k: int = 24,
     device: torch.device | None = None,
+    cand_fps: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> AnalogNeighborCache:
-    fps, bits = smiles_to_fp_u64(smiles_list)
+    fps, bits = smiles_to_fp_u64(smiles_list) if cand_fps is None else cand_fps
     p_idx, p_sim = retrieve_analogs_for_smiles(index, smiles_list, 1, k=k, device=device, cand_fps=(fps, bits))
     n_idx, n_sim = retrieve_analogs_for_smiles(index, smiles_list, -1, k=k, device=device, cand_fps=(fps, bits))
     cache = AnalogNeighborCache(

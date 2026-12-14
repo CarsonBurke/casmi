@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -40,6 +41,7 @@ MASK_RATE = 0.15
 class TrainConfig:
     arm: str = "full"
     held: int = 0
+    held_extra: tuple[int, ...] = ()
     model: BagConfig = field(default_factory=BagConfig)
     recipe: Recipe = field(default_factory=Recipe)
     objective: str = "window"
@@ -79,6 +81,7 @@ class TrainConfig:
 
     def __post_init__(self):
         self.save_epochs = tuple(int(e) for e in self.save_epochs)
+        self.held_extra = tuple(int(h) for h in self.held_extra)
         assert not hasattr(self.model, "raw_iso") or self.model.raw_iso == self.recipe.raw_iso
         assert not hasattr(self.model, "raw_iso_m2") or self.model.raw_iso_m2 == self.recipe.raw_iso_m2
         assert not hasattr(self.model, "balanced_cross_pool") or self.model.balanced_cross_pool == self.recipe.balanced_cross_pool
@@ -705,7 +708,7 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
         assert mine_s1_hard.is_current(cfg.held, min_s1_k, path=s1_path), (
             f"missing or stale s1_hard bank for held={cfg.held}; run python -m casmi.models.inverse.bag.mine_s1_hard"
         )
-    fit = Fit(cfg.held, clean_scan_ppm=cfg.recipe.clean_scan_ppm)
+    fit = Fit(cfg.held, clean_scan_ppm=cfg.recipe.clean_scan_ppm, held_extra=cfg.held_extra)
     n = len(fit.bag)
     steps_per_epoch = _steps_per_epoch(fit, cfg.balance, cfg.units)
     total = int(cfg.epochs * steps_per_epoch) if not cfg.max_steps else cfg.max_steps
@@ -849,7 +852,7 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
 def load_pretrain_init(path: str | Path, held: int) -> dict[str, torch.Tensor]:
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     held_pre = ckpt["config"]["held"]
-    assert held_pre == held, f"pretrain held {held_pre} != {held}"
+    assert held_pre in (held, -2), f"pretrain held {held_pre} != {held} (and != -2 all-excluded)"
     if held != -1:
         assert ckpt.get("info", {}).get("fold_generation") == folds.generation(), "pretrain fold_generation mismatch"
     sd = ckpt["model"]
@@ -875,6 +878,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", required=True)
     ap.add_argument("--held", type=int, default=0)
+    ap.add_argument("--held-extra", type=str, default="")
     ap.add_argument("--max-steps", type=int, default=0)
     ap.add_argument("--epochs", type=float, default=0)
     ap.add_argument("--workers", type=int, default=0)
@@ -885,8 +889,14 @@ def main() -> None:
     ap.add_argument("--init-pretrain", default="")
     ap.add_argument("--init-mol-pretrain", default="")
     ap.add_argument("--s1-hard-dir", default="")
+    ap.add_argument("--save-epochs", default=None)
     a = ap.parse_args()
+    os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+    os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(ROOT / "data/cache/inductor"))
+    held_extra = tuple(int(x) for x in a.held_extra.split(",") if x.strip())
     cfg = arm_config(a.arm, a.held)
+    if held_extra:
+        cfg = replace(cfg, held_extra=held_extra)
     if a.max_steps:
         cfg = replace(cfg, max_steps=a.max_steps)
     if a.epochs:
@@ -897,13 +907,19 @@ def main() -> None:
         cfg = replace(cfg, balance=a.balance)
     if a.s1_hard_dir:
         cfg = replace(cfg, recipe=replace(cfg.recipe, s1_hard_dir=a.s1_hard_dir))
-    run_dir = RUNS / (a.name or f"{a.arm}-f{a.held}")
+    if a.save_epochs is not None:
+        if a.save_epochs.strip().lower() in ("", "none"):
+            cfg = replace(cfg, save_epochs=())
+        else:
+            cfg = replace(cfg, save_epochs=tuple(int(x) for x in a.save_epochs.split(",") if x.strip()))
+    tag = "_".join(str(h) for h in sorted({a.held, *held_extra}))
+    run_dir = RUNS / (a.name or f"{a.arm}-f{tag}")
     init: dict[str, torch.Tensor] | None = None
     if a.init_pretrain:
-        init = load_pretrain_init(a.init_pretrain, a.held)
+        init = load_pretrain_init(a.init_pretrain, -2 if held_extra else a.held)
     elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9", "v9_1", "v10"):
         pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9", "v9_1", "v10") else "pretrain", a.held)
-        pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
+        pcfg = replace(pcfg, held_extra=held_extra, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
         print(json.dumps(pinfo), flush=True)
         with pema.applied():
@@ -912,7 +928,7 @@ def main() -> None:
         del pmodel, pema
         torch.cuda.empty_cache()
     if a.init_mol_pretrain:
-        mol_init = load_mol_pretrain_init(a.init_mol_pretrain, a.held)
+        mol_init = load_mol_pretrain_init(a.init_mol_pretrain, -2 if held_extra else a.held)
         init = dict(mol_init) if init is None else {**init, **mol_init}
     model, ema, info = train(cfg, run_dir, init)
     print(json.dumps(info), flush=True)

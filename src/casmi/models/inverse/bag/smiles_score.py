@@ -17,7 +17,7 @@ from casmi.models.inverse.fingerprint import fingerprint_mol
 
 from .model import BagModel
 from .molecules import _gather_csr
-from .serve import ROW_CHUNK, ServeEngine, _stage1_chunk, _staged_bag_model
+from .serve import ROW_CHUNK, ServeEngine, _stage1_chunk, _stage1_rich_pairs, _staged_bag_model
 
 
 def _encode_chunk_args(args: tuple[list[str], bool]) -> tuple:
@@ -195,7 +195,8 @@ def _score_smiles_with_mem(
     *,
     score_cross: bool = True,
     u_precomputed: dict[str, torch.Tensor | np.ndarray] | None = None,
-) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    return_rich: bool = False,
+) -> tuple[list[np.ndarray], list[np.ndarray]] | tuple[list[np.ndarray], list[np.ndarray], list[dict[str, np.ndarray]]]:
     n_bags = len(bag_ids)
     eu = min(256, max(n_bags, 1))
     er = min(144, max(eu, 4))
@@ -214,6 +215,21 @@ def _score_smiles_with_mem(
                 else np.zeros(len(ids), dtype=np.float64)
                 for ids in bag_ids
             ]
+            if return_rich:
+                w_dim = 256 if getattr(model.cfg, "count_bits", False) else 144
+                r_empty = [
+                    {
+                        "s1_terms": np.zeros((len(ids), 5), dtype=np.float32),
+                        "s_bit_bank": np.zeros((len(ids), 7), dtype=np.float32),
+                        "ppm": np.zeros(len(ids), dtype=np.float32),
+                        "iso_ll": np.zeros(len(ids), dtype=np.float32),
+                        "pair_f": np.zeros((len(ids), 14), dtype=np.float32),
+                        "atom_f_stats": np.zeros((len(ids), 36), dtype=np.float32),
+                        "words": np.zeros((len(ids), w_dim), dtype=np.uint64),
+                    }
+                    for ids in bag_ids
+                ]
+                return s1_empty, x_empty, r_empty
             return s1_empty, x_empty
         if len(valid_rows) == n_uniq:
             emb_r, words_r = engine.embed_rows(valid_rows)
@@ -259,27 +275,67 @@ def _score_smiles_with_mem(
                 pair_cols.append(ids[vp])
 
         s1_out = [np.full(len(ids), -1e9, dtype=np.float64) for ids in bag_ids]
+        rich_out: list[dict[str, np.ndarray]] | None = None
+        if return_rich:
+            w_np = words_r.cpu().numpy().view(np.uint64)
+            rich_out = [
+                {
+                    "s1_terms": np.zeros((len(ids), 5), dtype=np.float32),
+                    "s_bit_bank": np.zeros((len(ids), 7), dtype=np.float32),
+                    "ppm": np.zeros(len(ids), dtype=np.float32),
+                    "iso_ll": np.zeros(len(ids), dtype=np.float32),
+                    "pair_f": np.zeros((len(ids), 14), dtype=np.float32),
+                    "atom_f_stats": np.zeros((len(ids), 36), dtype=np.float32),
+                    "words": w_np[ids] if len(ids) else np.zeros((0, w_np.shape[1]), dtype=np.uint64),
+                }
+                for ids in bag_ids
+            ]
         if pair_bags:
             pb = np.concatenate(pair_bags)
             pc = np.concatenate(pair_cols)
             scores_flat = np.empty(len(pb), dtype=np.float64)
+            terms_flat = np.empty((len(pb), 5), dtype=np.float32) if return_rich else None
+            banks_flat = np.empty((len(pb), 7), dtype=np.float32) if return_rich else None
+            ppm_flat = np.empty(len(pb), dtype=np.float32) if return_rich else None
+            isoll_flat = np.empty(len(pb), dtype=np.float32) if return_rich else None
             for a in range(0, len(pb), ROW_CHUNK):
                 z = min(a + ROW_CHUNK, len(pb))
-                sc = _stage1_chunk(
-                    model,
-                    u,
-                    emb_r,
-                    words_r,
-                    mass_t,
-                    row_mass,
-                    formula_ll,
-                    f_of,
-                    torch.from_numpy(pc[a:z]).to(dev),
-                    torch.from_numpy(pb[a:z]).to(dev),
-                    pairs=True,
-                    iso_ll=iso_ll,
-                )
-                scores_flat[a:z] = sc.cpu().numpy().astype(np.float64)
+                if return_rich:
+                    rd = _stage1_rich_pairs(
+                        model,
+                        u,
+                        emb_r,
+                        words_r,
+                        mass_t,
+                        row_mass,
+                        formula_ll,
+                        f_of,
+                        torch.from_numpy(pc[a:z]).to(dev),
+                        torch.from_numpy(pb[a:z]).to(dev),
+                        iso_ll=iso_ll,
+                    )
+                    scores_flat[a:z] = rd["s1"].cpu().numpy().astype(np.float64)
+                    assert terms_flat is not None and banks_flat is not None and ppm_flat is not None and isoll_flat is not None
+                    terms_flat[a:z] = rd["s1_terms"].cpu().numpy()
+                    banks_flat[a:z] = rd["s_bit_bank"].cpu().numpy()
+                    ppm_flat[a:z] = rd["ppm"].cpu().numpy()
+                    isoll_flat[a:z] = rd["iso_ll"].cpu().numpy()
+                else:
+                    sc = _stage1_chunk(
+                        model,
+                        u,
+                        emb_r,
+                        words_r,
+                        mass_t,
+                        row_mass,
+                        formula_ll,
+                        f_of,
+                        torch.from_numpy(pc[a:z]).to(dev),
+                        torch.from_numpy(pb[a:z]).to(dev),
+                        pairs=True,
+                        iso_ll=iso_ll,
+                    )
+                    scores_flat[a:z] = sc.cpu().numpy().astype(np.float64)
             if model.cfg.formula:
                 chg_p = mem._charges[pc]
                 nz = np.flatnonzero(chg_p != 0)
@@ -297,10 +353,19 @@ def _score_smiles_with_mem(
                         ppm_a = torch.from_numpy((qm_u - ma_u) / np.maximum(ma_u, 1.0) * 1e6).to(dev)
                         delta_m = (model.mass_term(ppm_a) - model.mass_term(ppm_r)).float().cpu().numpy()
                         scores_flat[idx_u] += delta_m.astype(np.float64)
+                        if return_rich and terms_flat is not None and ppm_flat is not None:
+                            terms_flat[idx_u, 4] += delta_m.astype(np.float32)
+                            ppm_flat[idx_u] = ppm_a.float().cpu().numpy().astype(np.float32)
             off = 0
             for i, vp in enumerate(valid_pos):
                 if len(vp):
                     s1_out[i][vp] = scores_flat[off : off + len(vp)]
+                    if return_rich and rich_out is not None:
+                        assert terms_flat is not None and banks_flat is not None and ppm_flat is not None and isoll_flat is not None
+                        rich_out[i]["s1_terms"][vp] = terms_flat[off : off + len(vp)]
+                        rich_out[i]["s_bit_bank"][vp] = banks_flat[off : off + len(vp)]
+                        rich_out[i]["ppm"][vp] = ppm_flat[off : off + len(vp)]
+                        rich_out[i]["iso_ll"][vp] = isoll_flat[off : off + len(vp)]
                     off += len(vp)
 
         x_out = [np.zeros(len(ids), dtype=np.float64) for ids in bag_ids]
@@ -321,9 +386,22 @@ def _score_smiles_with_mem(
             if chunk_bags:
                 ne_scans = scans[chunk_bags]
                 ne_mass = mass[chunk_bags]
-                x_parts = engine.cross_scores(ne_scans, ne_mass, chunk_cands)
-                for i_b, sl, xp in zip(chunk_bags, chunk_pos, x_parts, strict=True):
-                    x_out[i_b][sl] = xp
+                if return_rich:
+                    x_parts, pf_parts, af_parts = engine.cross_scores(
+                        ne_scans, ne_mass, chunk_cands, return_physics=True
+                    )
+                    for i_b, sl, xp, pfp, afp in zip(chunk_bags, chunk_pos, x_parts, pf_parts, af_parts, strict=True):
+                        x_out[i_b][sl] = xp
+                        assert rich_out is not None
+                        rich_out[i_b]["pair_f"][sl] = pfp
+                        rich_out[i_b]["atom_f_stats"][sl] = afp
+                else:
+                    x_parts = engine.cross_scores(ne_scans, ne_mass, chunk_cands)
+                    for i_b, sl, xp in zip(chunk_bags, chunk_pos, x_parts, strict=True):
+                        x_out[i_b][sl] = xp
+        if return_rich:
+            assert rich_out is not None
+            return s1_out, x_out, rich_out
         return s1_out, x_out
     finally:
         engine.pool.shutdown(wait=True)
@@ -341,7 +419,8 @@ def score_smiles_candidates(
     workers: int = 4,
     score_cross: bool = True,
     u_precomputed: dict[str, torch.Tensor | np.ndarray] | None = None,
-) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    return_rich: bool = False,
+) -> tuple[list[np.ndarray], list[np.ndarray]] | tuple[list[np.ndarray], list[np.ndarray], list[dict[str, np.ndarray]]]:
     n_bags = len(smiles_per_bag)
     uniq_smis: list[str] = []
     smi_to_id: dict[str, int] = {}
@@ -359,6 +438,21 @@ def score_smiles_candidates(
 
     if len(uniq_smis) == 0:
         empty = [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
+        if return_rich:
+            w_dim = 256 if getattr(model.cfg, "count_bits", False) else 144
+            r_empty = [
+                {
+                    "s1_terms": np.zeros((0, 5), dtype=np.float32),
+                    "s_bit_bank": np.zeros((0, 7), dtype=np.float32),
+                    "ppm": np.zeros(0, dtype=np.float32),
+                    "iso_ll": np.zeros(0, dtype=np.float32),
+                    "pair_f": np.zeros((0, 14), dtype=np.float32),
+                    "atom_f_stats": np.zeros((0, 36), dtype=np.float32),
+                    "words": np.zeros((0, w_dim), dtype=np.uint64),
+                }
+                for _ in range(n_bags)
+            ]
+            return empty, [np.zeros(0, dtype=np.float64) for _ in range(n_bags)], r_empty
         return empty, [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
 
     mem = InMemoryMolecules.from_smiles(uniq_smis, workers=workers, need_graphs=bool(score_cross or model.cfg.use_ret))
@@ -373,6 +467,7 @@ def score_smiles_candidates(
         dev,
         score_cross=score_cross,
         u_precomputed=u_precomputed,
+        return_rich=return_rich,
     )
 
 
@@ -389,7 +484,8 @@ def score_smiles_candidates_ensemble(
     score_cross: bool = True,
     stage_gpu: bool = False,
     u_precomputed: Sequence[dict[str, torch.Tensor | np.ndarray] | None] | None = None,
-) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    return_rich: bool = False,
+) -> tuple[list[np.ndarray], list[np.ndarray]] | tuple[list[np.ndarray], list[np.ndarray], list[dict[str, np.ndarray]]]:
     model_list = list(models)
     if not model_list:
         raise ValueError("models must be non-empty")
@@ -400,7 +496,7 @@ def score_smiles_candidates_ensemble(
             raise ValueError(f"u_precomputed length {len(u_list)} != models length {len(model_list)}")
     if len(model_list) == 1:
         with _staged_bag_model(model_list[0], dev, stage_gpu):
-            return score_smiles_candidates(
+            res1 = score_smiles_candidates(
                 model_list[0],
                 spectra,
                 scans,
@@ -410,7 +506,15 @@ def score_smiles_candidates_ensemble(
                 workers=workers,
                 score_cross=score_cross,
                 u_precomputed=u_list[0] if u_list is not None else None,
+                return_rich=return_rich,
             )
+            if return_rich:
+                s1_1, x_1, r_1 = res1
+                for i in range(len(s1_1)):
+                    r_1[i]["s1_std"] = np.zeros(len(s1_1[i]), dtype=np.float32)
+                    r_1[i]["x_std"] = np.zeros(len(x_1[i]), dtype=np.float32)
+                return s1_1, x_1, r_1
+            return res1
 
     n_bags = len(smiles_per_bag)
     uniq_smis: list[str] = []
@@ -429,20 +533,53 @@ def score_smiles_candidates_ensemble(
 
     if len(uniq_smis) == 0:
         empty = [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
+        if return_rich:
+            w_dim = 256 if any(getattr(m.cfg, "count_bits", False) for m in model_list) else 144
+            r_empty = [
+                {
+                    "s1_terms": np.zeros((0, 5), dtype=np.float32),
+                    "s_bit_bank": np.zeros((0, 7), dtype=np.float32),
+                    "ppm": np.zeros(0, dtype=np.float32),
+                    "iso_ll": np.zeros(0, dtype=np.float32),
+                    "pair_f": np.zeros((0, 14), dtype=np.float32),
+                    "atom_f_stats": np.zeros((0, 36), dtype=np.float32),
+                    "words": np.zeros((0, w_dim), dtype=np.uint64),
+                    "s1_std": np.zeros(0, dtype=np.float32),
+                    "x_std": np.zeros(0, dtype=np.float32),
+                }
+                for _ in range(n_bags)
+            ]
+            return empty, [np.zeros(0, dtype=np.float64) for _ in range(n_bags)], r_empty
         return empty, [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
 
     need_graphs = bool(score_cross or any(m.cfg.use_ret for m in model_list))
     mem = InMemoryMolecules.from_smiles(uniq_smis, workers=workers, need_graphs=need_graphs)
     s1_sum = [np.zeros(len(ids), dtype=np.float64) for ids in bag_ids]
+    s1_sq = [np.zeros(len(ids), dtype=np.float64) for ids in bag_ids] if return_rich else None
     s1_cnt = [np.zeros(len(ids), dtype=np.int64) for ids in bag_ids]
     x_sum = [np.zeros(len(ids), dtype=np.float64) for ids in bag_ids]
+    x_sq = [np.zeros(len(ids), dtype=np.float64) for ids in bag_ids] if return_rich else None
     x_cnt = [np.zeros(len(ids), dtype=np.int64) for ids in bag_ids]
+    r_acc: list[dict[str, np.ndarray | None]] | None = None
+    if return_rich:
+        r_acc = [
+            {
+                "s1_terms": np.zeros((len(ids), 5), dtype=np.float64),
+                "s_bit_bank": np.zeros((len(ids), 7), dtype=np.float64),
+                "ppm": np.zeros(len(ids), dtype=np.float64),
+                "iso_ll": np.zeros(len(ids), dtype=np.float64),
+                "pair_f": np.zeros((len(ids), 14), dtype=np.float64),
+                "atom_f_stats": np.zeros((len(ids), 36), dtype=np.float64),
+                "words": None,
+            }
+            for ids in bag_ids
+        ]
     any_cross = bool(score_cross and any(m.cross is not None for m in model_list))
 
     for m_i, m in enumerate(model_list):
         has_x = bool(score_cross and m.cross is not None)
         with _staged_bag_model(m, dev, stage_gpu):
-            s1_m, x_m = _score_smiles_with_mem(
+            res_m = _score_smiles_with_mem(
                 m,
                 mem,
                 bag_ids,
@@ -453,17 +590,41 @@ def score_smiles_candidates_ensemble(
                 dev,
                 score_cross=has_x,
                 u_precomputed=u_list[m_i] if u_list is not None else None,
+                return_rich=return_rich,
             )
+        if return_rich:
+            s1_m, x_m, r_m = res_m
+        else:
+            s1_m, x_m = res_m
+            r_m = None
         for i in range(n_bags):
             if len(bag_ids[i]) == 0:
                 continue
             v1 = np.isfinite(s1_m[i]) & (s1_m[i] > -1e8)
-            s1_sum[i] += np.where(v1, s1_m[i], 0.0)
+            s1_v = np.where(v1, s1_m[i], 0.0)
+            s1_sum[i] += s1_v
+            if s1_sq is not None:
+                s1_sq[i] += s1_v * s1_v
             s1_cnt[i] += v1.astype(np.int64)
+            if return_rich and r_acc is not None and r_m is not None:
+                v1_f = v1[:, None].astype(np.float64)
+                r_acc[i]["s1_terms"] += r_m[i]["s1_terms"] * v1_f
+                r_acc[i]["s_bit_bank"] += r_m[i]["s_bit_bank"] * v1_f
+                r_acc[i]["ppm"] += r_m[i]["ppm"] * v1.astype(np.float64)
+                r_acc[i]["iso_ll"] += r_m[i]["iso_ll"] * v1.astype(np.float64)
+                if r_acc[i]["words"] is None or r_m[i]["words"].shape[1] > r_acc[i]["words"].shape[1]:
+                    r_acc[i]["words"] = r_m[i]["words"]
             if has_x:
                 vx = np.isfinite(x_m[i]) & (x_m[i] > -1e8)
-                x_sum[i] += np.where(vx, x_m[i], 0.0)
+                xv = np.where(vx, x_m[i], 0.0)
+                x_sum[i] += xv
+                if x_sq is not None:
+                    x_sq[i] += xv * xv
                 x_cnt[i] += vx.astype(np.int64)
+                if return_rich and r_acc is not None and r_m is not None:
+                    vx_f = vx[:, None].astype(np.float64)
+                    r_acc[i]["pair_f"] += r_m[i]["pair_f"] * vx_f
+                    r_acc[i]["atom_f_stats"] += r_m[i]["atom_f_stats"] * vx_f
 
     s1_out = [
         np.where(s1_cnt[i] > 0, s1_sum[i] / np.maximum(s1_cnt[i], 1), -1e9).astype(np.float64)
@@ -476,4 +637,31 @@ def score_smiles_candidates_ensemble(
         ]
     else:
         x_out = [np.zeros(len(bag_ids[i]), dtype=np.float64) for i in range(n_bags)]
+    if return_rich:
+        assert r_acc is not None and s1_sq is not None and x_sq is not None
+        rich_final: list[dict[str, np.ndarray]] = []
+        for i in range(n_bags):
+            d1 = np.maximum(s1_cnt[i], 1).astype(np.float64)
+            dx = np.maximum(x_cnt[i], 1).astype(np.float64)
+            s1_mu = np.where(s1_cnt[i] > 0, s1_sum[i] / d1, 0.0)
+            s1_var = np.where(s1_cnt[i] > 1, np.maximum(s1_sq[i] / d1 - s1_mu * s1_mu, 0.0), 0.0)
+            x_mu = np.where(x_cnt[i] > 0, x_sum[i] / dx, 0.0)
+            x_var = np.where(x_cnt[i] > 1, np.maximum(x_sq[i] / dx - x_mu * x_mu, 0.0), 0.0)
+            w_arr = r_acc[i]["words"]
+            if w_arr is None:
+                w_arr = np.zeros((len(bag_ids[i]), 256), dtype=np.uint64)
+            rich_final.append(
+                {
+                    "s1_terms": (r_acc[i]["s1_terms"] / d1[:, None]).astype(np.float32),
+                    "s_bit_bank": (r_acc[i]["s_bit_bank"] / d1[:, None]).astype(np.float32),
+                    "ppm": (r_acc[i]["ppm"] / d1).astype(np.float32),
+                    "iso_ll": (r_acc[i]["iso_ll"] / d1).astype(np.float32),
+                    "pair_f": (r_acc[i]["pair_f"] / dx[:, None]).astype(np.float32),
+                    "atom_f_stats": (r_acc[i]["atom_f_stats"] / dx[:, None]).astype(np.float32),
+                    "words": w_arr,
+                    "s1_std": np.sqrt(s1_var).astype(np.float32),
+                    "x_std": np.sqrt(x_var).astype(np.float32),
+                }
+            )
+        return s1_out, x_out, rich_final
     return s1_out, x_out

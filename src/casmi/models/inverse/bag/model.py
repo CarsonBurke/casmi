@@ -528,7 +528,8 @@ class BagModel(nn.Module):
                              pairs: bool = False, *,
                              bits_in: torch.Tensor | None = None,
                              zm_in: torch.Tensor | None = None,
-                             cache_out: dict[str, torch.Tensor] | None = None) -> dict[str, torch.Tensor]:
+                             cache_out: dict[str, torch.Tensor] | None = None,
+                             return_banks: bool = False) -> dict[str, torch.Tensor]:
         terms = {}
         bits = unpack_bits(words) if bits_in is None else bits_in
         if cache_out is not None:
@@ -552,6 +553,7 @@ class BagModel(nn.Module):
                     gw = self.fixed_bank_w
                 acc = None
                 inv_nb = 1.0 / len(self.banks)
+                bank_dots: list[torch.Tensor] | None = [] if return_banks else None
                 for b_idx, (a, e) in enumerate(self.banks):
                     qb = F.normalize(ev_c[..., a:e], dim=-1)
                     bb = bits[..., a:e]
@@ -565,8 +567,14 @@ class BagModel(nn.Module):
                     else:
                         dot = torch.einsum("ub,ucb->uc", qb.to(bb.dtype), bb).float() * nb
                         contrib = bw[:, b_idx : b_idx + 1] * dot if bw is not None else (gw[b_idx] * dot if gw is not None else dot)
+                    if bank_dots is not None:
+                        bank_dots.append(dot)
                     acc = contrib if acc is None else (acc + contrib)
                 terms["bit"] = scale * inv_nb * acc
+                if bank_dots is not None:
+                    while len(bank_dots) < len(BANKS7):
+                        bank_dots.append(torch.zeros_like(bank_dots[0]))
+                    terms["bit_banks"] = torch.stack(bank_dots, dim=-1)
             else:
                 logits = F.normalize(ev, dim=-1)
                 norm = bits.sum(-1, dtype=torch.float32).clamp(min=1).rsqrt()
@@ -576,6 +584,8 @@ class BagModel(nn.Module):
                     terms["bit"] = scale * (logits.to(bits.dtype) @ bits.T).float() * norm[None]
                 else:
                     terms["bit"] = scale * torch.einsum("ub,ucb->uc", logits.to(bits.dtype), bits).float() * norm
+                if return_banks:
+                    terms["bit_banks"] = torch.zeros((*terms["bit"].shape, len(BANKS7)), device=bits.device, dtype=torch.float32)
         if getattr(self.cfg, "bit_joint_d", 0):
             z_s = u["jcov"][bags] if bags is not None else u["jcov"]
             if zm_in is None:
@@ -651,10 +661,19 @@ class BagModel(nn.Module):
             feats.append(torch.log1p(tot_p) / 7.0)
             return torch.stack(feats, dim=-1)
 
-    def cross_logits(self, x: torch.Tensor, v: dict[str, torch.Tensor], states: torch.Tensor, valid: torch.Tensor,
-                     pair_unit: torch.Tensor, pair_mol: torch.Tensor,
-                     u: dict[str, torch.Tensor] | None = None,
-                     pair_bits: torch.Tensor | None = None) -> torch.Tensor:
+    def cross_logits(
+        self,
+        x: torch.Tensor,
+        v: dict[str, torch.Tensor],
+        states: torch.Tensor,
+        valid: torch.Tensor,
+        pair_unit: torch.Tensor,
+        pair_mol: torch.Tensor,
+        u: dict[str, torch.Tensor] | None = None,
+        pair_bits: torch.Tensor | None = None,
+        *,
+        return_physics: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, dict[str, torch.Tensor]]:
         q = x[v["x_tok"].long()][pair_unit]
         frag = v["x_frag"] if self.cfg.fragment_cuts else None
         fstat = v["x_fstat"].float() if self.cfg.fragment_cuts else None
@@ -727,7 +746,7 @@ class BagModel(nn.Module):
                     atoms = atoms[:, :, : kt_d - 1]
                 if physics is not None and physics["core"] is not None:
                     physics["core"] = physics["core"][:, :, : kt_d - 1]
-        return self.cross(queries, x_valid, st, va, atoms, physics=physics)
+        return self.cross(queries, x_valid, st, va, atoms, physics=physics, return_physics=return_physics)
 
 
 def unpack_bits(words: torch.Tensor, dtype: torch.dtype | None = None) -> torch.Tensor:

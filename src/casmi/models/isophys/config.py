@@ -198,6 +198,7 @@ class IsoPhysConfig:
 class TrainConfig:
     model: IsoPhysConfig = field(default_factory=IsoPhysConfig)
     held: int = 0
+    held_extra: tuple[int, ...] = ()
     phase: int = 1
     run_dir: str = "runs/isophys/f0_p1"
     init: str = ""

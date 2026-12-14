@@ -438,6 +438,7 @@ def pack_bilateral_bag_tokens(
     bilat_v4_norm: bool = False,
     skip_miss_sort: bool = False,
     need_slate_v5: bool = False,
+    return_rich: bool = False,
 ) -> dict[str, torch.Tensor]:
     dev = batch["peak_w"].device
     S = batch["spec_valid"].shape[0]
@@ -584,11 +585,15 @@ def pack_bilateral_bag_tokens(
         q_car[..., None],
         q_ek_rel[..., :4],
     ]
+    q_cuts_save: torch.Tensor | None = None
     if use_cut_feats:
         q_cuts = torch.where(q_has[..., None], peak_edge["peak_cuts"][q_idx], torch.zeros((*q_idx.shape, 4), device=dev, dtype=torch.float32))
+        q_cuts_save = q_cuts
         obs_parts.append(q_cuts)
     obs_cut_cp = torch.where(q_has, peak_edge["peak_cuts"][q_idx, 0].detach().float(), torch.ones_like(q_w))
     obs_ppm_cp = torch.where(q_has, q_dmz.detach().float().abs().clamp(0.0, 30.0), torch.full_like(q_w, 10.0))
+    rel_ppm_save: torch.Tensor | None = None
+    hr_f_save: torch.Tensor | None = None
     if use_rel_ppm:
         with torch.no_grad():
             mh_all = (peak_edge["peak_has"] & pv).float()
@@ -616,6 +621,8 @@ def pack_bilateral_bag_tokens(
             rel_da = torch.where(has_rel, (q_dmz_da.detach() - loo_da).clamp(-0.02, 0.02), torch.zeros_like(q_dmz))
             obs_ppm_cp = torch.where(has_rel, rel_ppm.abs(), obs_ppm_cp)
             hr_f = has_rel.float()
+            rel_ppm_save = rel_ppm
+            hr_f_save = hr_f
             rel_feat = torch.stack(
                 (
                     (rel_ppm / 10.0) * hr_f,
@@ -640,6 +647,7 @@ def pack_bilateral_bag_tokens(
 
     tmpl_feat: torch.Tensor | None = None
     tmpl_valid: torch.Tensor | None = None
+    peak_an_save: torch.Tensor | None = None
     obs_an_scalar = torch.zeros((n_pairs, p_obs), device=dev, dtype=torch.float32)
     if use_analog:
         from casmi.models.isophys.analog import compute_analog_alignment_gpu
@@ -671,6 +679,7 @@ def pack_bilateral_bag_tokens(
             peak_an_f = torch.zeros((n_pairs, p_obs, N_PEAK_ANALOG_FEAT), device=dev, dtype=torch.float32)
             tmpl_feat = torch.zeros((n_pairs, m_tmpl, N_TMPL_FEAT), device=dev, dtype=torch.float32)
             tmpl_valid = torch.zeros((n_pairs, m_tmpl), device=dev, dtype=torch.bool)
+        peak_an_save = peak_an_f
         obs_parts.append(peak_an_f)
 
     obs_feat = torch.cat(obs_parts, dim=-1)
@@ -854,6 +863,36 @@ def pack_bilateral_bag_tokens(
     if tmpl_feat is not None and tmpl_valid is not None:
         out_pack["tmpl_feat"] = tmpl_feat
         out_pack["tmpl_valid"] = tmpl_valid
+    if return_rich:
+        with torch.no_grad():
+            z_p = torch.zeros_like(q_w)
+            r_ppm = (rel_ppm_save / 10.0) if rel_ppm_save is not None else z_p
+            r_hr = hr_f_save if hr_f_save is not None else z_p
+            c_min = q_cuts_save[..., 0] if q_cuts_save is not None else z_p
+            an_u = peak_an_save[..., 0] if peak_an_save is not None else z_p
+            an_s = peak_an_save[..., 5] if peak_an_save is not None else z_p
+            rich_t = torch.cat(
+                (
+                    (q_lp_raw.detach() / 10.0)[..., None],
+                    q_has_f[..., None],
+                    q_ek_rel[..., :4].detach(),
+                    q_car.detach()[..., None],
+                    (q_dmz.detach() / 10.0)[..., None],
+                    r_ppm[..., None],
+                    r_hr[..., None],
+                    c_min.detach()[..., None],
+                    (q_res.detach() / 5.0)[..., None],
+                    q_expl.detach()[..., None],
+                    (obs_u_logit.detach() / 15.0)[..., None],
+                    (obs_cal_cp.detach() / 5.0)[..., None],
+                    (obs_an_scalar.detach() / 5.0)[..., None],
+                    an_u.detach()[..., None],
+                    an_s.detach()[..., None],
+                ),
+                dim=-1,
+            )
+            rich_t = torch.where(obs_valid[..., None], rich_t, torch.zeros_like(rich_t))
+            out_pack["obs_rich"] = rich_t.clamp(-10.0, 10.0).to(torch.float16)
     if inst_bag is not None and n_bags is not None and n_bags > 0 and n_bags < n_pairs:
         with torch.no_grad():
             ib = inst_bag.long().clamp(0, n_bags - 1)

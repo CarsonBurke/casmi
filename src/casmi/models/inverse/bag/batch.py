@@ -4,6 +4,7 @@ and pairs of a unit and a slot (annotations against the slot's formula, fragment
 from __future__ import annotations
 
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 
 import numpy as np
@@ -117,7 +118,7 @@ def fill_words(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray,
 class FragmentCache:
     def __init__(self, cap: int = 65536):
         self.cap = cap
-        self._store: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._store: OrderedDict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = OrderedDict()
         self._lock = threading.Lock()
 
     def fragments(self, mol_ids: np.ndarray, data: np.ndarray, goff: np.ndarray, cuts: int,
@@ -133,6 +134,7 @@ class FragmentCache:
             for i, mid in enumerate(ids_list):
                 e = store.get(mid)
                 if e is not None:
+                    store.move_to_end(mid)
                     hit_entries[i] = e
                 elif mid not in seen_miss:
                     seen_miss[mid] = len(miss_pos)
@@ -156,8 +158,9 @@ class FragmentCache:
                 with self._lock:
                     for mid, entry in to_save:
                         self._store[mid] = entry
+                        self._store.move_to_end(mid)
                     while len(self._store) > self.cap:
-                        self._store.pop(next(iter(self._store)))
+                        self._store.popitem(last=False)
         entries = [hit_entries[i] if hit_entries[i] is not None else computed[ids_list[i]] for i in range(n)]
         lens = np.array([len(e[0]) for e in entries], np.int64)
         frag_off = np.zeros(n + 1, np.int64)

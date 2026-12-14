@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import multiprocessing as mp
+import os
 import shutil
 import time
 from dataclasses import asdict, dataclass
@@ -23,8 +24,11 @@ from casmi.models.isophys.analog import (
     AnalogNeighborCache,
     build_neighbor_cache_for_smiles,
     build_s2_analog_index,
+    fp_u64_from_isomer_rows,
     hash_ik14_bytes,
     select_dual_polarity_analogs,
+    smiles_to_fp_u64,
+    subset_analog_index_by_fit_mask,
 )
 from casmi.models.isophys.config import SCHEMA_VERSION, IsoPhysConfig, TrainConfig
 from casmi.models.isophys.data import (
@@ -1314,7 +1318,10 @@ def train(cfg: TrainConfig) -> dict:
         raise ValueError("IsoPhysConfig.adducts does not match SpectrumStore adducts.txt")
     del spectra_check
 
-    fold = load_s2_fold(cfg.held, cfg.balance, filter_mass_ok=cfg.filter_mass_ok)
+    held_extra = tuple(int(h) for h in cfg.held_extra)
+    held_set = tuple(sorted({int(cfg.held), *held_extra}))
+    ftag = "_".join(str(h) for h in held_set)
+    fold = load_s2_fold(cfg.held, cfg.balance, filter_mass_ok=cfg.filter_mass_ok, held_extra=held_extra)
     model = IsoPhysModel(cfg.model).to(device)
     if cfg.mol_ssl_init and not cfg.init:
         ssl_ckpt = torch.load(cfg.mol_ssl_init, map_location="cpu", weights_only=False)
@@ -1347,6 +1354,12 @@ def train(cfg: TrainConfig) -> dict:
 
     if cfg.init:
         ckpt = torch.load(cfg.init, map_location="cpu", weights_only=False)
+        if "fold_generation" in ckpt and ckpt["fold_generation"] != fold.generation:
+            raise ValueError(f"init fold_generation {ckpt['fold_generation']!r} != {fold.generation!r}")
+        if "held" in ckpt:
+            init_held = {int(ckpt["held"]), *(int(h) for h in (ckpt.get("held_extra") or ()))}
+            if not set(held_set).issubset(init_held):
+                raise ValueError(f"init {cfg.init} held={sorted(init_held)} does not cover required held_set={held_set}")
         state = ckpt.get("ema", ckpt.get("model", ckpt))
         cur = model.state_dict()
         filtered = {k: v for k, v in state.items() if k in cur and cur[k].shape == v.shape}
@@ -1402,11 +1415,11 @@ def train(cfg: TrainConfig) -> dict:
             s1_meta = json.loads(s1_meta_p.read_text())
             if s1_meta.get("fold_generation") != fold.generation or int(s1_meta.get("held", -999)) != int(fold.held):
                 raise ValueError(f"s1_hard meta mismatch: {s1_meta} vs fold {fold.held}/{fold.generation}")
-            bank_name = f"isophys_negbank_f{cfg.held}_{fold.generation}_v4_{s1_h_path.name}.npz"
+            bank_name = f"isophys_negbank_f{ftag}_{fold.generation}_v4_{s1_h_path.name}.npz"
         elif use_v3_bank:
-            bank_name = f"isophys_negbank_f{cfg.held}_s2_v3.npz"
+            bank_name = f"isophys_negbank_f{ftag}_s2_v3.npz"
         else:
-            bank_name = f"isophys_negbank_f{cfg.held}_s2_v2.npz"
+            bank_name = f"isophys_negbank_f{ftag}_s2_v2.npz"
         bank_path = ROOT / "data/tmp" / bank_name
         if not bank_path.is_file():
             print(f"building s2 negative bank at {bank_path}...", flush=True)
@@ -1430,26 +1443,33 @@ def train(cfg: TrainConfig) -> dict:
             an_idx_path = (
                 Path(cfg.analog_index_path)
                 if cfg.analog_index_path
-                else (ROOT / f"data/tmp/isophys_analog_idx_f{cfg.held}_s2_v1.npz")
+                else (ROOT / f"data/tmp/isophys_analog_idx_f{ftag}_s2_v1.npz")
             )
             if not an_idx_path.is_file():
-                print(f"building s2 fit-only AnalogIndex at {an_idx_path}...", flush=True)
-                t_a = time.monotonic()
-                an_idx_obj = build_s2_analog_index(fold, an_idx_path, fit_only=True, use_all_scans=True)
-                print(f"AnalogIndex built ({len(an_idx_obj.mol_id)} entries) in {time.monotonic()-t_a:.1f}s", flush=True)
+                base_an_path = ROOT / f"data/tmp/isophys_analog_idx_f{cfg.held}_s2_v1.npz"
+                if cfg.held_extra and not cfg.analog_index_path and base_an_path.is_file():
+                    print(f"subsetting AnalogIndex from {base_an_path} -> {an_idx_path}...", flush=True)
+                    t_a = time.monotonic()
+                    an_idx_obj = subset_analog_index_by_fit_mask(AnalogIndex.load(base_an_path), fold.fit_mol_mask, an_idx_path)
+                    print(f"AnalogIndex subset ({len(an_idx_obj.mol_id)} entries) in {time.monotonic()-t_a:.1f}s", flush=True)
+                else:
+                    print(f"building s2 fit-only AnalogIndex at {an_idx_path}...", flush=True)
+                    t_a = time.monotonic()
+                    an_idx_obj = build_s2_analog_index(fold, an_idx_path, fit_only=True, use_all_scans=True)
+                    print(f"AnalogIndex built ({len(an_idx_obj.mol_id)} entries) in {time.monotonic()-t_a:.1f}s", flush=True)
             else:
                 an_idx_obj = AnalogIndex.load(an_idx_path)
             an_idx_obj.ensure_mmap(an_idx_path)
             n_an_ref = len(an_idx_obj.mol_id)
-            default_an_stem = f"isophys_analog_idx_f{cfg.held}_s2_v1"
-            default_bank_stem = f"isophys_negbank_f{cfg.held}_s2_v3"
+            default_an_stem = f"isophys_analog_idx_f{ftag}_s2_v1"
+            default_bank_stem = f"isophys_negbank_f{ftag}_s2_v3"
             bank_tag = "" if bank_path.stem == default_bank_stem else f"_{bank_path.stem}"
             if an_idx_path.stem == default_an_stem:
-                fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_f{cfg.held}_s2_v1.npz"
-                neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_s2_v1{bank_tag}.npz"
+                fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_f{ftag}_s2_v1.npz"
+                neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{ftag}_s2_v1{bank_tag}.npz"
             else:
                 fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_{an_idx_path.stem}.npz"
-                neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_{an_idx_path.stem}{bank_tag}.npz"
+                neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{ftag}_{an_idx_path.stem}{bank_tag}.npz"
 
             an_st = an_idx_path.stat()
             an_sig = (int(n_an_ref), int(an_st.st_size), int(an_st.st_mtime_ns))
@@ -1494,7 +1514,30 @@ def train(cfg: TrainConfig) -> dict:
                 shutil.rmtree(neg_nbr_path.with_suffix(".mmap"), ignore_errors=True)
                 print(f"building neg AnalogNeighborCache at {neg_nbr_path}...", flush=True)
                 t_a = time.monotonic()
-                nn_c = build_neighbor_cache_for_smiles(an_idx_obj, uniq_smis, neg_nbr_path, k=24, device=device)
+                neg_cand_fps = None
+                if "uniq_cache_rows" in nb_d and "neg_cache_rows" in nb_d and "neg_iso_rows" in nb_d:
+                    ucr = np.asarray(nb_d["uniq_cache_rows"], dtype=np.int64)
+                    ncr = np.asarray(nb_d["neg_cache_rows"], dtype=np.int64).ravel()
+                    nir = np.asarray(nb_d["neg_iso_rows"], dtype=np.int64).ravel()
+                    v_m = (ncr >= 0) & (nir >= 0)
+                    c2i: dict[int, int] = dict(zip(ncr[v_m].tolist(), nir[v_m].tolist(), strict=True))
+                    iso_for_u = np.array([c2i.get(int(c), -1) for c in ucr.tolist()], dtype=np.int64)
+                    hit_pos = np.flatnonzero(iso_for_u >= 0)
+                    miss_pos = np.flatnonzero(iso_for_u < 0)
+                    fps_all = np.zeros((len(uniq_smis), 32), dtype=np.uint64)
+                    bits_all = np.zeros(len(uniq_smis), dtype=np.int16)
+                    if len(hit_pos) > 0:
+                        f_h, b_h = fp_u64_from_isomer_rows(iso_for_u[hit_pos])
+                        fps_all[hit_pos] = f_h
+                        bits_all[hit_pos] = b_h
+                    if len(miss_pos) > 0:
+                        f_m, b_m = smiles_to_fp_u64([uniq_smis[int(i)] for i in miss_pos.tolist()])
+                        fps_all[miss_pos] = f_m
+                        bits_all[miss_pos] = b_m
+                    neg_cand_fps = (fps_all, bits_all)
+                nn_c = build_neighbor_cache_for_smiles(
+                    an_idx_obj, uniq_smis, neg_nbr_path, k=24, device=device, cand_fps=neg_cand_fps
+                )
                 nn_c.ensure_mmap(neg_nbr_path)
                 _nbr_meta_path(neg_nbr_path).write_text(json.dumps({"n_ref": an_sig[0], "size": an_sig[1], "mtime_ns": an_sig[2]}))
                 print(f"neg neighbors ({len(uniq_smis)} mols) built in {time.monotonic()-t_a:.1f}s", flush=True)
@@ -1643,6 +1686,7 @@ def train(cfg: TrainConfig) -> dict:
             "schema": SCHEMA_VERSION,
             "fold_generation": fold.generation,
             "held": cfg.held,
+            "held_extra": list(held_extra),
             "phase": cfg.phase,
             "step": cur_step,
             "config": asdict(cfg.model),
@@ -1795,6 +1839,7 @@ def train(cfg: TrainConfig) -> dict:
         "elapsed_s": elapsed,
         "fold_generation": fold.generation,
         "held": cfg.held,
+        "held_extra": list(held_extra),
         "phase": cfg.phase,
         "best_val_np_mean": best_val,
         "best_step": best_step,
@@ -1806,6 +1851,7 @@ def train(cfg: TrainConfig) -> dict:
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--held", type=int, default=0)
+    p.add_argument("--held-extra", type=str, default="")
     p.add_argument("--phase", type=int, choices=(1, 2), default=1)
     p.add_argument("--run-dir", type=str, required=True)
     p.add_argument("--init", type=str, default="")
@@ -1993,6 +2039,7 @@ def main() -> None:
     cfg = TrainConfig(
         model=m_cfg,
         held=args.held,
+        held_extra=tuple(int(x) for x in args.held_extra.split(",") if x.strip()),
         phase=args.phase,
         run_dir=args.run_dir,
         init=args.init,
@@ -2041,6 +2088,8 @@ def main() -> None:
         compile_mode=args.compile_mode,
         seed=args.seed,
     )
+    os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+    os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(ROOT / "data/cache/inductor"))
     train(cfg)
 
 

@@ -173,9 +173,10 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
                         keep = np.sort(np.argsort(-it_arr, kind="stable")[: pack.PEAKS])
                 else:
                     keep = np.arange(len(m_arr))
-                top = float(it_arr.max())
+                it_keep = it_arr[keep]
+                top = float(it_keep.max())
                 mz[i, : len(keep)] = m_arr[keep]
-                inten[i, : len(keep)] = np.clip(it_arr[keep] / top, 0.0, 1.0)
+                inten[i, : len(keep)] = np.clip(it_keep / top, 0.0, 1.0)
                 count[i] = len(keep)
         c0, c1, c2, ok = _parse_ce(ce_col[i])
         ce[i] = (c0, c1, c2)
@@ -674,9 +675,14 @@ class ServeEngine:
         v_mol: dict[str, torch.Tensor],
         P: int,
         eff_amp: torch.dtype,
-    ) -> np.ndarray:
+        *,
+        return_physics: bool = False,
+    ) -> np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]:
         if P <= 0:
-            return np.zeros(0, dtype=np.float64)
+            z = np.zeros(0, dtype=np.float64)
+            if return_physics:
+                return z, np.zeros((0, 14), dtype=np.float32), np.zeros((0, 36), dtype=np.float32)
+            return z
         use_amp = self.dev.type == "cuda" and eff_amp in (torch.float16, torch.bfloat16)
         p_chunk = self._cross_pair_chunk()
         pair_keys = tuple(k for k in ("x_ann", "x_frag", "x_fstat", "x_fmask", "x_fcore") if k in v)
@@ -689,9 +695,19 @@ class ServeEngine:
                     v_sub[k] = v[k][:P]
                 pu = v["pair_unit"][:P].long()
                 pm = v["pair_mol"][:P].long()
-                out_t = model.cross_logits(x, v_sub, states, valid, pu, pm, u=u).float()
+                res = model.cross_logits(x, v_sub, states, valid, pu, pm, u=u, return_physics=return_physics)
+                if return_physics:
+                    out_t, phys_d = res
+                    out_t = out_t.float()
+                    pf_t = phys_d["pair_f"].float()
+                    af_t = phys_d["atom_f_stats"].float()
+                else:
+                    out_t = res.float()
+                    pf_t = af_t = None
             else:
                 chunks: list[torch.Tensor] = []
+                pf_chunks: list[torch.Tensor] = []
+                af_chunks: list[torch.Tensor] = []
                 for a in range(0, P, p_chunk):
                     b = min(a + p_chunk, P)
                     v_sub = dict(v)
@@ -699,9 +715,22 @@ class ServeEngine:
                         v_sub[k] = v[k][a:b]
                     pu = v["pair_unit"][a:b].long()
                     pm = v["pair_mol"][a:b].long()
-                    chunks.append(model.cross_logits(x, v_sub, states, valid, pu, pm, u=u).float())
+                    res = model.cross_logits(x, v_sub, states, valid, pu, pm, u=u, return_physics=return_physics)
+                    if return_physics:
+                        lt, pd = res
+                        chunks.append(lt.float())
+                        pf_chunks.append(pd["pair_f"].float())
+                        af_chunks.append(pd["atom_f_stats"].float())
+                    else:
+                        chunks.append(res.float())
                 out_t = torch.cat(chunks, dim=0)
-        return out_t.cpu().numpy().astype(np.float64)
+                pf_t = torch.cat(pf_chunks, dim=0) if return_physics else None
+                af_t = torch.cat(af_chunks, dim=0) if return_physics else None
+        logits_np = out_t.cpu().numpy().astype(np.float64)
+        if return_physics:
+            assert pf_t is not None and af_t is not None
+            return logits_np, pf_t.cpu().numpy().astype(np.float32), af_t.cpu().numpy().astype(np.float32)
+        return logits_np
 
     @torch.no_grad()
     def score_cross_packed(
@@ -711,8 +740,11 @@ class ServeEngine:
         cand_lens: list[int],
         *,
         amp_dtype: torch.dtype | None = None,
-    ) -> list[np.ndarray]:
+        return_physics: bool = False,
+    ) -> list[np.ndarray] | tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
         out = [np.zeros(n, dtype=np.float64) for n in cand_lens]
+        out_pf = [np.zeros((n, 14), dtype=np.float32) for n in cand_lens] if return_physics else None
+        out_af = [np.zeros((n, 36), dtype=np.float32) for n in cand_lens] if return_physics else None
         eff_amp = self.amp_dtype if amp_dtype is None else amp_dtype
         for meta, buf, splits, P, active_r in packed:
             v = _device(buf, self.cross_shape, self.dev)
@@ -725,14 +757,34 @@ class ServeEngine:
                 v_mol["g_mol"] = v["g_mol"][:n_tok]
                 v_mol["g_bond"] = v["g_bond"][:active_r]
                 v_mol["g_bond_pos"] = v["g_bond_pos"][:active_r]
-            logits = self._run_cross_microbatched(model, v, v_mol, P, eff_amp)
-            parts = np.split(logits, splits)
-            for (bi, lo, hi), part in zip(meta, parts, strict=True):
-                out[bi][lo:hi] = part
+            res = self._run_cross_microbatched(model, v, v_mol, P, eff_amp, return_physics=return_physics)
+            if return_physics:
+                logits, pf_np, af_np = res
+                for (bi, lo, hi), part, pf_p, af_p in zip(
+                    meta, np.split(logits, splits), np.split(pf_np, splits), np.split(af_np, splits), strict=True
+                ):
+                    out[bi][lo:hi] = part
+                    assert out_pf is not None and out_af is not None
+                    out_pf[bi][lo:hi] = pf_p
+                    out_af[bi][lo:hi] = af_p
+            else:
+                parts = np.split(res, splits)
+                for (bi, lo, hi), part in zip(meta, parts, strict=True):
+                    out[bi][lo:hi] = part
+        if return_physics:
+            assert out_pf is not None and out_af is not None
+            return out, out_pf, out_af
         return out
 
     @torch.no_grad()
-    def cross_scores(self, scans: np.ndarray, mass: np.ndarray, cand: list[np.ndarray]) -> list[np.ndarray]:
+    def cross_scores(
+        self,
+        scans: np.ndarray,
+        mass: np.ndarray,
+        cand: list[np.ndarray],
+        *,
+        return_physics: bool = False,
+    ) -> list[np.ndarray] | tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
         groups, at, size = [], 0, 0
         for i, c in enumerate(cand):
             if i > at and (i - at == self.cross_units or size + len(c) > self.cross_mols):
@@ -741,6 +793,8 @@ class ServeEngine:
             size += len(c)
         groups.append(np.arange(at, len(cand)))
         out: list[np.ndarray | None] = [None] * len(cand)
+        out_pf: list[np.ndarray | None] = [None] * len(cand)
+        out_af: list[np.ndarray | None] = [None] * len(cand)
         todo = [(g, self.pool.submit(self._cross_buffer, scans[g], mass[g], [cand[i] for i in g])) for g in groups]
         while todo:
             g, f = todo.pop(0)
@@ -755,14 +809,23 @@ class ServeEngine:
                 c0 = cand[idx0]
                 if len(c0) <= 1:
                     out[idx0] = np.zeros(len(c0), dtype=np.float64)
+                    if return_physics:
+                        out_pf[idx0] = np.zeros((len(c0), 14), dtype=np.float32)
+                        out_af[idx0] = np.zeros((len(c0), 36), dtype=np.float32)
                     continue
                 half = max(1, len(c0) // 2)
-                sub_parts = self.cross_scores(
+                sub = self.cross_scores(
                     np.repeat(scans[idx0 : idx0 + 1], 2, axis=0),
                     np.repeat(mass[idx0 : idx0 + 1], 2, axis=0),
                     [c0[:half], c0[half:]],
+                    return_physics=return_physics,
                 )
-                out[idx0] = np.concatenate(sub_parts)
+                if return_physics:
+                    out[idx0] = np.concatenate(sub[0])
+                    out_pf[idx0] = np.concatenate(sub[1], axis=0)
+                    out_af[idx0] = np.concatenate(sub[2], axis=0)
+                else:
+                    out[idx0] = np.concatenate(sub)
                 continue
             buf, splits, P, active_r = got
             v = _device(buf, self.cross_shape, self.dev)
@@ -775,10 +838,21 @@ class ServeEngine:
                 v_mol["g_mol"] = v["g_mol"][:n_tok]
                 v_mol["g_bond"] = v["g_bond"][:active_r]
                 v_mol["g_bond_pos"] = v["g_bond_pos"][:active_r]
-            logits = self._run_cross_microbatched(self.model, v, v_mol, P, self.amp_dtype)
-            parts = np.split(logits, splits)
-            for i, p in zip(g.tolist(), parts, strict=True):
-                out[i] = p
+            res = self._run_cross_microbatched(self.model, v, v_mol, P, self.amp_dtype, return_physics=return_physics)
+            if return_physics:
+                logits, pf_np, af_np = res
+                for i, p, pf_p, af_p in zip(
+                    g.tolist(), np.split(logits, splits), np.split(pf_np, splits), np.split(af_np, splits), strict=True
+                ):
+                    out[i] = p
+                    out_pf[i] = pf_p
+                    out_af[i] = af_p
+            else:
+                parts = np.split(res, splits)
+                for i, p in zip(g.tolist(), parts, strict=True):
+                    out[i] = p
+        if return_physics:
+            return out, out_pf, out_af
         return out
 
 
@@ -823,6 +897,69 @@ def _stage1_chunk(
                 fterm = fterm + model.iso_w() * il
             terms = fterm if terms is None else (terms + fterm)
         return terms.float()
+
+
+@torch.no_grad()
+def _stage1_rich_pairs(
+    model: BagModel,
+    u: dict[str, torch.Tensor],
+    emb_r: torch.Tensor | None,
+    words_r: torch.Tensor,
+    mass_t: torch.Tensor,
+    row_mass: torch.Tensor,
+    formula_ll: torch.Tensor | None,
+    f_of: torch.Tensor,
+    cols: torch.Tensor,
+    bags_sl: torch.Tensor,
+    amp_dtype: torch.dtype | None | object = _UNSET,
+    iso_ll: torch.Tensor | None = None,
+    mass_soft_ppm: float = 0.0,
+) -> dict[str, torch.Tensor]:
+    dev = words_r.device
+    n_p = int(cols.shape[0])
+    eff_amp = (casmi_device.amp_dtype(dev) if dev.type == "cuda" else None) if amp_dtype is _UNSET else amp_dtype
+    use_amp = dev.type == "cuda" and eff_amp in (torch.float16, torch.bfloat16)
+    z0 = torch.zeros(n_p, device=dev, dtype=torch.float32)
+    with torch.autocast(dev.type, dtype=eff_amp if use_amp else torch.float32, enabled=use_amp):
+        s_ret = (
+            (model.scale() * (u["emb"][bags_sl].float() * emb_r[cols].float()).sum(-1)).float()
+            if (model.cfg.use_ret and emb_r is not None)
+            else z0
+        )
+        if model.cfg.bits or getattr(model.cfg, "bit_joint_d", 0):
+            bt = model.stage1_bits_and_jcov(u, words_r[cols], bags=bags_sl, pairs=True, return_banks=True)
+            s_bit = (bt.get("bit", z0) + bt.get("jcov", z0)).float()
+            bit_banks = bt.get("bit_banks", torch.zeros((n_p, 7), device=dev, dtype=torch.float32)).float()
+        else:
+            s_bit = z0
+            bit_banks = torch.zeros((n_p, 7), device=dev, dtype=torch.float32)
+        m = mass_t[bags_sl]
+        rm = row_mass[cols]
+        ppm = ((m - rm) / rm.clamp(min=1.0) * 1e6).float()
+        if model.cfg.formula and formula_ll is not None:
+            ll_f = formula_ll[bags_sl, f_of[cols]].float()
+            s_form = (model.formula_w() * ll_f).float()
+            s_mass = _stage1_mass_term(model, ppm, mass_soft_ppm=mass_soft_ppm).float()
+            if iso_ll is not None:
+                il = iso_ll[bags_sl, f_of[cols]].float()
+                s_iso = (model.iso_w() * il).float()
+            else:
+                il = z0
+                s_iso = z0
+        else:
+            s_form = z0
+            s_mass = z0
+            il = z0
+            s_iso = z0
+        s1_terms = torch.stack((s_ret, s_bit, s_form, s_mass, s_iso), dim=-1)
+        s1_tot = s1_terms.sum(dim=-1)
+    return {
+        "s1": s1_tot,
+        "s1_terms": s1_terms,
+        "s_bit_bank": bit_banks,
+        "ppm": ppm,
+        "iso_ll": il,
+    }
 
 
 @contextlib.contextmanager
@@ -1151,7 +1288,11 @@ def score_queries(
     alt_scans: Sequence[Sequence[np.ndarray]] | None = None,
     w_cross: float = 1.0,
     mass_soft_ppm: float = 0.0,
-) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    return_rich: bool = False,
+) -> (
+    tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]
+    | tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray], list[dict[str, np.ndarray] | None]]
+):
     exp_scans, exp_mass, groups = _expand_multi_hypothesis_queries(scans, mass, alt_masses, alt_scans=alt_scans)
     if groups is not None:
         r_e, s_e, x_e, p_e = score_queries(
@@ -1167,10 +1308,14 @@ def score_queries(
             both_top=both_top,
             topk=topk,
             mass_soft_ppm=mass_soft_ppm,
+            return_rich=False,
         )
-        return _merge_multi_hypothesis_results(
+        mr = _merge_multi_hypothesis_results(
             groups, r_e, s_e, x_e, p_e, alpha_prior=alpha_prior, w_cross=w_cross, both_top=both_top, topk=topk
         )
+        if return_rich:
+            return (*mr, [None] * len(mass))
+        return mr
     dev = engine.dev
     model = engine.model
     N = len(mass)
@@ -1186,6 +1331,7 @@ def score_queries(
     out_s1: list[np.ndarray | None] = [None] * N
     out_x: list[np.ndarray | None] = [None] * N
     out_pr: list[np.ndarray | None] = [None] * N
+    out_rich: list[dict[str, np.ndarray] | None] | None = [None] * N if return_rich else None
 
     for idx, s_lo, s_hi, e_lo, e_hi in plan:
         B = len(idx)
@@ -1198,6 +1344,18 @@ def score_queries(
                 out_s1[q_i] = np.zeros(0, np.float64)
                 out_x[q_i] = np.zeros(0, np.float64)
                 out_pr[q_i] = np.zeros(0, np.float64)
+                if out_rich is not None:
+                    out_rich[q_i] = {
+                        "s1_std": np.zeros(0, np.float32),
+                        "x_std": np.zeros(0, np.float32),
+                        "s1_terms": np.zeros((0, 5), np.float32),
+                        "s_bit_bank": np.zeros((0, 7), np.float32),
+                        "ppm": np.zeros(0, np.float32),
+                        "iso_ll": np.zeros(0, np.float32),
+                        "pair_f": np.zeros((0, 14), np.float32),
+                        "atom_f_stats": np.zeros((0, 36), np.float32),
+                        "words": np.zeros((0, engine.words), np.uint64),
+                    }
             continue
 
         emb_r, words_r = engine.embed_rows(rows[enc])
@@ -1274,44 +1432,114 @@ def score_queries(
 
         lens_c = [len(c) for c in cand_pos]
         total_c = sum(lens_c)
+        rich_list: list[dict[str, np.ndarray]] | None = None
         if total_c == 0:
             s1_list = [np.zeros(0, np.float64) for _ in range(B)]
             x_list = [np.zeros(0, np.float64) for _ in range(B)]
             pr_list = [np.zeros(0, np.float64) for _ in range(B)]
+            if return_rich:
+                rich_list = [
+                    {
+                        "s1_std": np.zeros(0, np.float32),
+                        "x_std": np.zeros(0, np.float32),
+                        "s1_terms": np.zeros((0, 5), np.float32),
+                        "s_bit_bank": np.zeros((0, 7), np.float32),
+                        "ppm": np.zeros(0, np.float32),
+                        "iso_ll": np.zeros(0, np.float32),
+                        "pair_f": np.zeros((0, 14), np.float32),
+                        "atom_f_stats": np.zeros((0, 36), np.float32),
+                        "words": np.zeros((0, engine.words), np.uint64),
+                    }
+                    for _ in range(B)
+                ]
         else:
             pu = torch.from_numpy(np.repeat(np.arange(B), lens_c)).to(dev)
             pc = torch.from_numpy(np.concatenate(cand_pos)).to(dev)
-            s1_parts = [
-                _stage1_chunk(model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of,
-                              pc[a : a + ROW_CHUNK], pu[a : a + ROW_CHUNK], pairs=True, amp_dtype=engine.amp_dtype,
-                              iso_ll=iso_ll, mass_soft_ppm=mass_soft_ppm).cpu().numpy().astype(np.float64)
-                for a in range(0, len(pc), ROW_CHUNK)
-            ]
-            s1_flat = np.concatenate(s1_parts) if s1_parts else np.zeros(0, np.float64)
             splits = np.cumsum(lens_c)[:-1]
-            s1_list = np.split(s1_flat, splits)
+            if return_rich:
+                s1_p, st_p, sb_p, pp_p, il_p = [], [], [], [], []
+                for a in range(0, len(pc), ROW_CHUNK):
+                    rd = _stage1_rich_pairs(
+                        model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of,
+                        pc[a : a + ROW_CHUNK], pu[a : a + ROW_CHUNK], amp_dtype=engine.amp_dtype, iso_ll=iso_ll,
+                        mass_soft_ppm=mass_soft_ppm,
+                    )
+                    s1_p.append(rd["s1"].cpu().numpy().astype(np.float64))
+                    st_p.append(rd["s1_terms"].cpu().numpy().astype(np.float32))
+                    sb_p.append(rd["s_bit_bank"].cpu().numpy().astype(np.float32))
+                    pp_p.append(rd["ppm"].cpu().numpy().astype(np.float32))
+                    il_p.append(rd["iso_ll"].cpu().numpy().astype(np.float32))
+                s1_list = np.split(np.concatenate(s1_p), splits)
+                st_list = np.split(np.concatenate(st_p, axis=0), splits)
+                sb_list = np.split(np.concatenate(sb_p, axis=0), splits)
+                pp_list = np.split(np.concatenate(pp_p), splits)
+                il_list = np.split(np.concatenate(il_p), splits)
+                w_flat = words_r[pc].cpu().numpy().view(np.uint64)
+                w_list = np.split(w_flat, splits)
+            else:
+                s1_parts = [
+                    _stage1_chunk(model, u, emb_r, words_r, mass_t, row_mass, formula_ll, f_of,
+                                  pc[a : a + ROW_CHUNK], pu[a : a + ROW_CHUNK], pairs=True, amp_dtype=engine.amp_dtype,
+                                  iso_ll=iso_ll, mass_soft_ppm=mass_soft_ppm).cpu().numpy().astype(np.float64)
+                    for a in range(0, len(pc), ROW_CHUNK)
+                ]
+                s1_flat = np.concatenate(s1_parts) if s1_parts else np.zeros(0, np.float64)
+                s1_list = np.split(s1_flat, splits)
             if pr_scores_all is not None:
                 pr_flat = pr_scores_all[pc].cpu().numpy().astype(np.float64)
                 pr_list = np.split(pr_flat, splits)
             else:
                 pr_list = [np.zeros(len(c), np.float64) for c in cand_pos]
+            pf_list = [np.zeros((len(c), 14), np.float32) for c in cand_pos]
+            af_list = [np.zeros((len(c), 36), np.float32) for c in cand_pos]
             if engine.cross:
                 non_empty = [i for i, c in enumerate(cand_pos) if len(c) > 0]
                 x_list = [np.zeros(0, np.float64) for _ in range(B)]
                 if non_empty:
                     ne_arr = np.asarray(non_empty, np.int64)
-                    xs = engine.cross_scores(b_scans[ne_arr], b_mass[ne_arr], [enc_rows[cand_pos[i]] for i in non_empty])
-                    for i, xval in zip(non_empty, xs, strict=True):
-                        x_list[i] = xval
+                    c_res = engine.cross_scores(
+                        b_scans[ne_arr],
+                        b_mass[ne_arr],
+                        [enc_rows[cand_pos[i]] for i in non_empty],
+                        return_physics=return_rich,
+                    )
+                    if return_rich:
+                        xs, pfs, afs = c_res
+                        for i, xval, pfv, afv in zip(non_empty, xs, pfs, afs, strict=True):
+                            x_list[i] = xval
+                            pf_list[i] = pfv
+                            af_list[i] = afv
+                    else:
+                        for i, xval in zip(non_empty, c_res, strict=True):
+                            x_list[i] = xval
             else:
                 x_list = [np.zeros(len(c), np.float64) for c in cand_pos]
+            if return_rich:
+                rich_list = [
+                    {
+                        "s1_std": np.zeros(len(cand_pos[i]), np.float32),
+                        "x_std": np.zeros(len(cand_pos[i]), np.float32),
+                        "s1_terms": st_list[i],
+                        "s_bit_bank": sb_list[i],
+                        "ppm": pp_list[i],
+                        "iso_ll": il_list[i],
+                        "pair_f": pf_list[i],
+                        "atom_f_stats": af_list[i],
+                        "words": w_list[i],
+                    }
+                    for i in range(B)
+                ]
 
         for i, q_i in enumerate(idx.tolist()):
             out_rows[q_i] = enc_rows[cand_pos[i]]
             out_s1[q_i] = s1_list[i]
             out_x[q_i] = x_list[i]
             out_pr[q_i] = pr_list[i]
+            if out_rich is not None and rich_list is not None:
+                out_rich[q_i] = rich_list[i]
 
+    if out_rich is not None:
+        return out_rows, out_s1, out_x, out_pr, out_rich
     return out_rows, out_s1, out_x, out_pr
 
 
@@ -1354,7 +1582,11 @@ def score_queries_ensemble(
     w_cross: float = 1.0,
     total_peaks: int = 384,
     mass_soft_ppm: float = 0.0,
-) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    return_rich: bool = False,
+) -> (
+    tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]
+    | tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray], list[dict[str, np.ndarray] | None]]
+):
     exp_scans, exp_mass, groups = _expand_multi_hypothesis_queries(scans, mass, alt_masses, alt_scans=alt_scans)
     if groups is not None:
         r_e, s_e, x_e, p_e = score_queries_ensemble(
@@ -1376,10 +1608,14 @@ def score_queries_ensemble(
             amp_dtype=amp_dtype,
             total_peaks=total_peaks,
             mass_soft_ppm=mass_soft_ppm,
+            return_rich=False,
         )
-        return _merge_multi_hypothesis_results(
+        mr = _merge_multi_hypothesis_results(
             groups, r_e, s_e, x_e, p_e, alpha_prior=alpha_prior, w_cross=w_cross, both_top=both_top, topk=topk
         )
+        if return_rich:
+            return (*mr, [None] * len(mass))
+        return mr
     model_list = list(models)
     if not model_list:
         raise ValueError("models must be non-empty")
@@ -1406,6 +1642,7 @@ def score_queries_ensemble(
                     both_top=both_top,
                     topk=topk,
                     mass_soft_ppm=mass_soft_ppm,
+                    return_rich=return_rich,
                 )
             finally:
                 engine.pool.shutdown(wait=True)
@@ -1429,8 +1666,10 @@ def score_queries_ensemble(
     out_s1: list[np.ndarray | None] = [None] * N
     out_x: list[np.ndarray | None] = [None] * N
     out_pr: list[np.ndarray | None] = [None] * N
+    out_rich: list[dict[str, np.ndarray] | None] | None = [None] * N if return_rich else None
 
     engines = [ServeEngine(m, mols, spectra, dev, total_peaks=total_peaks) for m in model_list]
+    max_words = max(eng.words for eng in engines)
     for eng in engines:
         eng.amp_dtype = eff_amp
 
@@ -1453,6 +1692,18 @@ def score_queries_ensemble(
                     out_s1[q_i] = np.zeros(0, np.float64)
                     out_x[q_i] = np.zeros(0, np.float64)
                     out_pr[q_i] = np.zeros(0, np.float64)
+                    if out_rich is not None:
+                        out_rich[q_i] = {
+                            "s1_std": np.zeros(0, np.float32),
+                            "x_std": np.zeros(0, np.float32),
+                            "s1_terms": np.zeros((0, 5), np.float32),
+                            "s_bit_bank": np.zeros((0, 7), np.float32),
+                            "ppm": np.zeros(0, np.float32),
+                            "iso_ll": np.zeros(0, np.float32),
+                            "pair_f": np.zeros((0, 14), np.float32),
+                            "atom_f_stats": np.zeros((0, 36), np.float32),
+                            "words": np.zeros((0, max_words), np.uint64),
+                        }
                 continue
 
             enc_rows = rows[enc]
@@ -1571,6 +1822,7 @@ def score_queries_ensemble(
 
             lens_c = [len(c) for c in cand_pos]
             total_c = sum(lens_c)
+            rich_list_e: list[dict[str, np.ndarray]] | None = None
             if total_c == 0:
                 span_s1_sum.clear()
                 span_inside_t.clear()
@@ -1578,6 +1830,21 @@ def score_queries_ensemble(
                 s1_list = [np.zeros(0, np.float64) for _ in range(B)]
                 x_list = [np.zeros(0, np.float64) for _ in range(B)]
                 pr_list = [np.zeros(0, np.float64) for _ in range(B)]
+                if return_rich:
+                    rich_list_e = [
+                        {
+                            "s1_std": np.zeros(0, np.float32),
+                            "x_std": np.zeros(0, np.float32),
+                            "s1_terms": np.zeros((0, 5), np.float32),
+                            "s_bit_bank": np.zeros((0, 7), np.float32),
+                            "ppm": np.zeros(0, np.float32),
+                            "iso_ll": np.zeros(0, np.float32),
+                            "pair_f": np.zeros((0, 14), np.float32),
+                            "atom_f_stats": np.zeros((0, 36), np.float32),
+                            "words": np.zeros((0, max_words), np.uint64),
+                        }
+                        for _ in range(B)
+                    ]
             else:
                 s1_list = [np.zeros(len(c), np.float64) for c in cand_pos]
                 for sp_i, (a, z, i0, i1) in enumerate(spans):
@@ -1623,10 +1890,78 @@ def score_queries_ensemble(
                     pr_list = [np.zeros(len(c), np.float64) for c in cand_pos]
                 del pr_scores_all
 
+                s1_std_l = [np.zeros(len(c), np.float32) for c in cand_pos]
+                st_l = [np.zeros((len(c), 5), np.float32) for c in cand_pos]
+                sb_l = [np.zeros((len(c), 7), np.float32) for c in cand_pos]
+                pp_l = [np.zeros(len(c), np.float32) for c in cand_pos]
+                il_l = [np.zeros(len(c), np.float32) for c in cand_pos]
+                w_l = [np.zeros((len(c), max_words), np.uint64) for c in cand_pos]
+                if return_rich:
+                    cat_cp = np.concatenate(cand_pos)
+                    uniq_cp, inv_cp = np.unique(cat_cp, return_inverse=True)
+                    sel_rows_u = enc_rows[uniq_cp]
+                    sel_form_u = form_np[uniq_cp]
+                    sel_mass_u = mass_np[uniq_cp]
+                    uf_s, f_of_s_np = np.unique(sel_form_u, axis=0, return_inverse=True)
+                    f_of_s = torch.from_numpy(f_of_s_np.ravel()).to(dev)
+                    rm_s = torch.from_numpy(sel_mass_u).to(dev)
+                    mt_s = torch.from_numpy(b_mass).to(dev)
+                    uf_s_t = torch.from_numpy(uf_s).to(dev)[None]
+                    pu_s = torch.from_numpy(np.repeat(np.arange(B), lens_c)).to(dev)
+                    pc_s = torch.from_numpy(inv_cp).to(dev)
+
+                    s1_m_all = np.zeros((n_models, total_c), np.float32)
+                    st_acc = np.zeros((total_c, 5), np.float32)
+                    sb_acc = np.zeros((total_c, 7), np.float32)
+                    pp_acc = np.zeros(total_c, np.float32)
+                    il_acc = np.zeros(total_c, np.float32)
+                    words_u_np: np.ndarray | None = None
+                    for m_i, m in enumerate(model_list):
+                        eng = engines[m_i]
+                        with _staged_bag_model(m, dev, stage_gpu):
+                            emb_u, words_u = eng.embed_rows(sel_rows_u)
+                            if words_u_np is None or words_u.shape[1] > words_u_np.shape[1]:
+                                words_u_np = words_u.cpu().numpy().view(np.uint64)
+                            u_s = eng.encode_units(b_scans, b_mass)
+                            fll_s = m.formula.loglik(u_s["formula"][:, None], uf_s_t).float() if m.cfg.formula else None
+                            ill_s = (
+                                m.iso_loglik(u_s["obs_iso"][:, None], uf_s_t).float()
+                                if getattr(m.cfg, "iso_physics", False)
+                                else None
+                            )
+                            for a_c in range(0, total_c, ROW_CHUNK):
+                                b_c = min(a_c + ROW_CHUNK, total_c)
+                                rd = _stage1_rich_pairs(
+                                    m, u_s, emb_u, words_u, mt_s, rm_s, fll_s, f_of_s,
+                                    pc_s[a_c:b_c], pu_s[a_c:b_c], amp_dtype=eff_amp, iso_ll=ill_s,
+                                    mass_soft_ppm=mass_soft_ppm,
+                                )
+                                s1_m_all[m_i, a_c:b_c] = rd["s1"].cpu().numpy().astype(np.float32)
+                                st_acc[a_c:b_c] += rd["s1_terms"].cpu().numpy().astype(np.float32)
+                                sb_acc[a_c:b_c] += rd["s_bit_bank"].cpu().numpy().astype(np.float32)
+                                pp_acc[a_c:b_c] += rd["ppm"].cpu().numpy().astype(np.float32)
+                                il_acc[a_c:b_c] += rd["iso_ll"].cpu().numpy().astype(np.float32)
+                                del rd
+                            del emb_u, words_u, u_s, fll_s, ill_s
+                    del f_of_s, rm_s, mt_s, uf_s_t, pu_s, pc_s
+                    s1_std_l = np.split(np.std(s1_m_all, axis=0).astype(np.float32), splits)
+                    st_l = np.split((st_acc * inv_k).astype(np.float32), splits)
+                    sb_l = np.split((sb_acc * inv_k).astype(np.float32), splits)
+                    pp_l = np.split((pp_acc * inv_k).astype(np.float32), splits)
+                    il_l = np.split((il_acc * inv_k).astype(np.float32), splits)
+                    if words_u_np is not None:
+                        w_l = np.split(words_u_np[inv_cp], splits)
+
                 non_empty = [i for i, c in enumerate(cand_pos) if len(c) > 0]
                 x_list = [np.zeros(len(c), np.float64) for c in cand_pos]
+                x_std_l = [np.zeros(len(c), np.float32) for c in cand_pos]
+                pf_l = [np.zeros((len(c), 14), np.float32) for c in cand_pos]
+                af_l = [np.zeros((len(c), 36), np.float32) for c in cand_pos]
                 if n_cross_models > 0 and non_empty:
                     x_accum = [np.zeros(len(cand_pos[i]), np.float64) for i in non_empty]
+                    x_per_m: list[list[np.ndarray]] | None = [[] for _ in non_empty] if return_rich else None
+                    pf_acc = [np.zeros((len(cand_pos[i]), 14), np.float32) for i in non_empty] if return_rich else None
+                    af_acc = [np.zeros((len(cand_pos[i]), 36), np.float32) for i in non_empty] if return_rich else None
                     ne_arr = np.asarray(non_empty, np.int64)
                     ne_cands = [enc_rows[cand_pos[i]] for i in non_empty]
                     chunk_bags = 4 * CROSS_UNITS
@@ -1643,23 +1978,61 @@ def score_queries_ensemble(
                         for _, cm in grp_models:
                             with _staged_bag_model(cm, dev, stage_gpu):
                                 for ch_lo, ch_lens, packed in packed_chunks:
-                                    xs_ch = packer.score_cross_packed(cm, packed, ch_lens, amp_dtype=eff_amp)
-                                    for off_j, xv in enumerate(xs_ch):
-                                        x_accum[ch_lo + off_j] += xv
+                                    c_out = packer.score_cross_packed(
+                                        cm, packed, ch_lens, amp_dtype=eff_amp, return_physics=return_rich
+                                    )
+                                    if return_rich:
+                                        xs_ch, pfs_ch, afs_ch = c_out
+                                        assert x_per_m is not None and pf_acc is not None and af_acc is not None
+                                        for off_j, (xv, pfv, afv) in enumerate(zip(xs_ch, pfs_ch, afs_ch, strict=True)):
+                                            x_accum[ch_lo + off_j] += xv
+                                            x_per_m[ch_lo + off_j].append(xv.astype(np.float32))
+                                            pf_acc[ch_lo + off_j] += pfv
+                                            af_acc[ch_lo + off_j] += afv
+                                    else:
+                                        for off_j, xv in enumerate(c_out):
+                                            x_accum[ch_lo + off_j] += xv
                         del packed_chunks
                     inv_cm = 1.0 / float(n_cross_models)
                     for pos_j, bag_i in enumerate(non_empty):
                         x_list[bag_i] = x_accum[pos_j] * inv_cm
+                        if return_rich and x_per_m is not None and pf_acc is not None and af_acc is not None:
+                            x_std_l[bag_i] = (
+                                np.std(np.stack(x_per_m[pos_j], axis=0), axis=0).astype(np.float32)
+                                if len(x_per_m[pos_j]) > 1
+                                else np.zeros(len(cand_pos[bag_i]), np.float32)
+                            )
+                            pf_l[bag_i] = (pf_acc[pos_j] * inv_cm).astype(np.float32)
+                            af_l[bag_i] = (af_acc[pos_j] * inv_cm).astype(np.float32)
+                if return_rich:
+                    rich_list_e = [
+                        {
+                            "s1_std": s1_std_l[i],
+                            "x_std": x_std_l[i],
+                            "s1_terms": st_l[i],
+                            "s_bit_bank": sb_l[i],
+                            "ppm": pp_l[i],
+                            "iso_ll": il_l[i],
+                            "pair_f": pf_l[i],
+                            "atom_f_stats": af_l[i],
+                            "words": w_l[i],
+                        }
+                        for i in range(B)
+                    ]
 
             for i, q_i in enumerate(idx.tolist()):
                 out_rows[q_i] = enc_rows[cand_pos[i]]
                 out_s1[q_i] = s1_list[i]
                 out_x[q_i] = x_list[i]
                 out_pr[q_i] = pr_list[i]
+                if out_rich is not None and rich_list_e is not None:
+                    out_rich[q_i] = rich_list_e[i]
     finally:
         for eng in engines:
             eng.pool.shutdown(wait=True)
 
+    if out_rich is not None:
+        return out_rows, out_s1, out_x, out_pr, out_rich
     return out_rows, out_s1, out_x, out_pr
 
 
