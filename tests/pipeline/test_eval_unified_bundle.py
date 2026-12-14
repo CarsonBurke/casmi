@@ -430,10 +430,10 @@ def test_end_to_end_cli_mocked_predict_panel_c2_ext_and_scoreboard_compat(tmp_pa
             is_masked = mask is not None and mask.removed_keys is not None and tk in mask.removed_keys
             if m == "m_f0_b0_c1" and not is_masked:
                 rk[m] = [tk, "ALT_KEY"]
-                rs[m] = ["CCO", "COC"]
+                rs[m] = ["", ""]
             else:
                 rk[m] = [f"PRED_{m}", tk]
-                rs[m] = ["CCC", "CCO"]
+                rs[m] = ["", ""]
         return PredictionResult(
             ranked_smiles=rs,
             ranked_keys=rk,

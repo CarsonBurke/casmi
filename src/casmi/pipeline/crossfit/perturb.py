@@ -185,15 +185,28 @@ def build_perturbation_map(seed: int = SEED) -> dict[str, Callable[[pl.DataFrame
     }
 
 
-def predictions_to_issued(ranked_keys: dict[str, list[str]]) -> pl.DataFrame:
+def predictions_to_issued(
+    ranked_keys: dict[str, list[str]],
+    ranked_smiles: dict[str, list[str]] | None = None,
+) -> pl.DataFrame:
     mids: list[str] = []
     ranks: list[int] = []
     keys: list[str] = []
+    smiles_out: list[str] = []
     for mid, ks in ranked_keys.items():
+        smis = ranked_smiles.get(mid, ()) if ranked_smiles is not None else ()
         for r, k in enumerate(ks[:MAX_RANK]):
             mids.append(str(mid))
             ranks.append(r)
             keys.append(str(k))
+            if ranked_smiles is not None:
+                smi = smis[r] if r < len(smis) and smis[r] is not None else ""
+                smiles_out.append(str(smi))
+    if ranked_smiles is not None:
+        return pl.DataFrame(
+            {"molecule_id": mids, "rank": ranks, "key": keys, "smiles": smiles_out},
+            schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String, "smiles": pl.String},
+        )
     return pl.DataFrame(
         {"molecule_id": mids, "rank": ranks, "key": keys},
         schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
@@ -300,8 +313,9 @@ def _predict_batches(
     cfg: PipelineConfig,
     *,
     strict: bool = True,
-) -> tuple[dict[str, list[str]], dict]:
+) -> tuple[dict[str, list[str]], dict[str, list[str]], dict]:
     merged_keys: dict[str, list[str]] = {}
+    merged_smiles: dict[str, list[str]] = {}
     total_elapsed = 0.0
     total_queries = 0
     total_fallbacks = 0
@@ -316,6 +330,7 @@ def _predict_batches(
             continue
         res = predict_dataframe(df_b, assets, cfg, mask=mask_b, strict=strict)
         merged_keys.update(res.ranked_keys)
+        merged_smiles.update(res.ranked_smiles)
         total_elapsed += float(res.report.get("elapsed_s", 0.0))
         total_queries += int(res.report.get("n_queries", 0))
         total_fallbacks += int(res.report.get("n_fallbacks", 0))
@@ -336,7 +351,7 @@ def _predict_batches(
         "cuda_peak_reserved_mb": round(peak_reserved_mb, 1),
         "errors": errors[:20],
     }
-    return merged_keys, rep
+    return merged_keys, merged_smiles, rep
 
 
 def run_perturbation_suite(
@@ -366,9 +381,10 @@ def run_perturbation_suite(
     for name in order:
         fn = pmap[name]
         p_batches = [(fn(df_b), mask_b) for df_b, mask_b in batches]
-        ranked_keys, rep = _predict_batches(p_batches, assets, cfg, strict=strict)
-        issued = predictions_to_issued(ranked_keys)
+        ranked_keys, ranked_smiles, rep = _predict_batches(p_batches, assets, cfg, strict=strict)
+        issued = predictions_to_issued(ranked_keys, ranked_smiles)
         rr_df, hygiene = bench_f0._judge_against_bags(issued, bags_df)
+        n_km = bench_f0.count_key_smiles_mismatches(issued)
         j = bags_df.join(rr_df, on="bag", how="inner")
         ov = bench_f0._boot_mean(j, draws=draws, seed=seed)
         wall = project_wall_time(rep["elapsed_s"], rep["n_queries"], budget_minutes=budget_minutes)
@@ -380,6 +396,7 @@ def run_perturbation_suite(
             "bags": int(ov["bags"]),
             "clusters": int(ov["clusters"]),
             "n_fallbacks": int(rep["n_fallbacks"]),
+            "key_smiles_mismatches": int(n_km),
             "resolved_electron_shift": bool(rep["resolved_electron_shift"]),
             "cuda_peak_alloc_mb": float(rep.get("cuda_peak_alloc_mb", 0.0)),
             "cuda_peak_reserved_mb": float(rep.get("cuda_peak_reserved_mb", 0.0)),
@@ -405,6 +422,9 @@ def run_perturbation_suite(
     flags: list[str] = []
     if results["clean"]["n_fallbacks"] > 0:
         flags.append(f"FALLBACKS_NONZERO={results['clean']['n_fallbacks']}")
+    max_km = max((int(st.get("key_smiles_mismatches", 0)) for st in results.values()), default=0)
+    if max_km > 0:
+        flags.append(f"KEY_SMILES_MISMATCH={max_km}")
     if clean_wall is not None and clean_wall["timeout_risk"]:
         flags.append(f"TIMEOUT_RISK>{int(budget_minutes)}m")
 

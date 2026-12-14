@@ -645,3 +645,97 @@ def test_pack_bag_scans_raw_iso_table_pre_truncation():
     assert np.allclose(spec_sh.raw_iso_table[0], exp0, atol=1e-6)
     assert np.allclose(spec_sh.raw_iso_table[1], exp1, atol=1e-6)
     assert np.all(spec_sh.raw_iso_table[2] == 0.0)
+
+
+def test_key_smiles_mismatch_gate_across_bench_perturb_and_scoreboard(tmp_path: Path, monkeypatch):
+    from casmi.pipeline.crossfit.inference import PredictionResult
+
+    keto = "CC(=O)CC(=O)C"
+    enol = "CC(=O)C=C(C)O"
+    mk_taut = str(metric_key(keto))
+    assert mk_taut == str(metric_key(enol))
+    mk_eth = str(metric_key("CCO"))
+
+    bags = pl.DataFrame(
+        [
+            {"bag": 0, "molecule_id": "m0", "key": mk_taut, "cluster": 0},
+            {"bag": 1, "molecule_id": "m1", "key": mk_eth, "cluster": 1},
+        ]
+    )
+    iss_ok = pl.DataFrame(
+        [
+            {"molecule_id": "m0", "rank": 0, "key": mk_taut, "smiles": enol},
+            {"molecule_id": "m1", "rank": 0, "key": mk_eth, "smiles": "CCO"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String, "smiles": pl.String},
+    )
+    assert bench_f0.count_key_smiles_mismatches(iss_ok) == 0
+    rr_ok, flags_ok = bench_f0._judge_against_bags(iss_ok, bags)
+    assert flags_ok == []
+    assert rr_ok["rr"].to_list() == pytest.approx([1.0, 1.0])
+
+    iss_bad = pl.DataFrame(
+        [
+            {"molecule_id": "m0", "rank": 0, "key": "WRONGIK14KEY00", "smiles": enol},
+            {"molecule_id": "m1", "rank": 0, "key": mk_eth, "smiles": "not_a_valid_smiles"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String, "smiles": pl.String},
+    )
+    assert bench_f0.count_key_smiles_mismatches(iss_bad) == 2
+    _, flags_bad = bench_f0._judge_against_bags(iss_bad, bags)
+    assert "KEY_SMILES_MISMATCH=2" in flags_bad
+
+    q_df = pl.DataFrame(
+        [
+            {"molecule_id": "m0", "precursor_mz": 101.06, "adduct": "[M+H]+", "ms2_mzs": [43.02], "ms2_normalized_intensities": [1.0]},
+            {"molecule_id": "m1", "precursor_mz": 47.05, "adduct": "[M+H]+", "ms2_mzs": [31.02], "ms2_normalized_intensities": [1.0]},
+        ]
+    )
+    cfg = PipelineConfig(stage1_kind="crossfit")
+
+    def _fake_predict_bad(df_in, assets_in, cfg_in, *, mask=None, strict=True):
+        return PredictionResult(
+            ranked_smiles={"m0": [enol], "m1": ["CCO"]},
+            ranked_keys={"m0": ["WRONGIK14KEY00"], "m1": [mk_eth]},
+            report={"n_queries": 2, "n_fallbacks": 0, "elapsed_s": 0.01, "resolved_electron_shift": False},
+        )
+
+    monkeypatch.setattr(perturb, "predict_dataframe", _fake_predict_bad)
+    out_bad = perturb.run_perturbation_suite(
+        [(q_df, None)],
+        bags,
+        object(),
+        cfg,
+        perturbations=("clean",),
+        draws=20,
+    )
+    assert out_bad["perturbations"]["clean"]["key_smiles_mismatches"] == 1
+    assert "KEY_SMILES_MISMATCH=1" in out_bad["flags"]
+
+    def _fake_predict_ok(df_in, assets_in, cfg_in, *, mask=None, strict=True):
+        return PredictionResult(
+            ranked_smiles={"m0": [enol], "m1": ["CCO"]},
+            ranked_keys={"m0": [mk_taut], "m1": [mk_eth]},
+            report={"n_queries": 2, "n_fallbacks": 0, "elapsed_s": 0.01, "resolved_electron_shift": False},
+        )
+
+    monkeypatch.setattr(perturb, "predict_dataframe", _fake_predict_ok)
+    out_ok = perturb.run_perturbation_suite(
+        [(q_df, None)],
+        bags,
+        object(),
+        cfg,
+        perturbations=("clean",),
+        draws=20,
+    )
+    assert out_ok["perturbations"]["clean"]["key_smiles_mismatches"] == 0
+    assert not any(f.startswith("KEY_SMILES_MISMATCH") for f in out_ok["flags"])
+
+    sb = _load_script("scoreboard_km_test", "scripts/crossfit/scoreboard.py")
+    p_cls = tmp_path / "cls.parquet"
+    p_all = tmp_path / "all.parquet"
+    iss_bad.write_parquet(p_cls)
+    iss_ok.write_parquet(p_all)
+    sb_flags = sb.audit_issued_files({"panel_issued": {"class": str(p_cls), "all": str(p_all)}}, {"m0", "m1"})
+    assert "class:KEY_SMILES_MISMATCH=2" in sb_flags
+    assert not any(f.startswith("all:KEY_SMILES_MISMATCH") for f in sb_flags)

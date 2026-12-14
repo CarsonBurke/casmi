@@ -6,7 +6,9 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pyarrow.parquet as pq
 
+from casmi.core.metric import MAX_RANK
 from casmi.pipeline.crossfit import bench_f0, lb_calibrate, panel, perturb, roster
 
 HELD = panel.RUNS / "heldout"
@@ -125,12 +127,18 @@ def audit_issued_files(entry: dict, wanted_mols: set[str]) -> list[str]:
             p = panel.RUNS / p
         if not p.is_file():
             continue
-        df = pl.read_parquet(p, columns=["molecule_id", "rank", "key"])
+        schema_cols = set(pq.read_schema(p).names)
+        read_cols = ["molecule_id", "rank", "key"] + (["smiles"] if "smiles" in schema_cols else [])
+        df = pl.read_parquet(p, columns=read_cols)
         dfs[arm] = df
         n_total = df.height
         n_uniq = df.unique(["molecule_id", "key"]).height
         if n_uniq < n_total:
             flags.append(f"{arm}:dup_keys={n_total - n_uniq}")
+        if "smiles" in df.columns:
+            n_km = bench_f0.count_key_smiles_mismatches(df.filter(pl.col("rank") < MAX_RANK))
+            if n_km > 0:
+                flags.append(f"{arm}:KEY_SMILES_MISMATCH={n_km}")
         seen = set(df["molecule_id"].unique().to_list())
         cov = len(seen & wanted_mols) / max(len(wanted_mols), 1)
         if cov < 0.95:

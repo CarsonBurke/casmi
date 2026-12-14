@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +17,50 @@ EXT_BENCH_DIR = panel.RUNS / "ext_bench_f0"
 C3_BENCH_DIR = panel.RUNS / "c3_bench_f0"
 DB_STRUCTURES_PATH = ROOT / "data/db/structures.parquet"
 SEED = 20261213
+_METRIC_KEY_CACHE: dict[str, str] = {}
+_METRIC_KEY_CACHE_MAX = 262_144
+
+
+def _key_batch(smis: list[str]) -> list[str]:
+    return [str(metric_key(s) or "") for s in smis]
+
+
+def _resolve_metric_keys_cached(smis: list[str]) -> dict[str, str]:
+    missing = [s for s in smis if s not in _METRIC_KEY_CACHE]
+    if missing:
+        if len(missing) > 4096:
+            workers = min(8, os.cpu_count() or 1)
+            chunk = max(256, (len(missing) + workers * 4 - 1) // (workers * 4))
+            chunks = [missing[i : i + chunk] for i in range(0, len(missing), chunk)]
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                vals = [v for part in ex.map(_key_batch, chunks) for v in part]
+        else:
+            vals = _key_batch(missing)
+        if len(_METRIC_KEY_CACHE) + len(missing) > _METRIC_KEY_CACHE_MAX:
+            _METRIC_KEY_CACHE.clear()
+        for s, v in zip(missing, vals, strict=True):
+            _METRIC_KEY_CACHE[s] = v
+    return {s: _METRIC_KEY_CACHE[s] for s in smis}
+
+
+def count_key_smiles_mismatches(issued: pl.DataFrame) -> int:
+    if "smiles" not in issued.columns or issued.is_empty():
+        return 0
+    sub = issued.select(
+        pl.col("key").cast(pl.String),
+        pl.col("smiles").cast(pl.String),
+    ).filter(pl.col("smiles").is_not_null() & (pl.col("smiles") != ""))
+    if sub.is_empty():
+        return 0
+    pairs = sub.group_by(["key", "smiles"]).agg(pl.len().alias("_n"))
+    uniq_smis = pairs["smiles"].unique().to_list()
+    mk_map = _resolve_metric_keys_cached(uniq_smis)
+    bad = 0
+    for k, smi, cnt in pairs.iter_rows():
+        mk = mk_map.get(smi, "")
+        if not mk or mk != (k or ""):
+            bad += int(cnt)
+    return bad
 
 
 def _top_ranked(iss: pl.DataFrame) -> pl.DataFrame:
@@ -24,11 +70,14 @@ def _top_ranked(iss: pl.DataFrame) -> pl.DataFrame:
 
 
 def _validate_issued(issued: pl.DataFrame, want_ids: pl.Series) -> pl.DataFrame:
-    iss = issued.select(
+    cols = [
         pl.col("molecule_id").cast(pl.String),
         pl.col("rank").cast(pl.Int32),
         pl.col("key").cast(pl.String),
-    )
+    ]
+    if "smiles" in issued.columns:
+        cols.append(pl.col("smiles").cast(pl.String))
+    iss = issued.select(cols)
     if iss["molecule_id"].null_count() > 0:
         raise ValueError(f"issued contains {iss['molecule_id'].null_count()} null molecule_id rows")
     if iss["rank"].null_count() > 0:
@@ -53,6 +102,9 @@ def _judge_against_bags(issued: pl.DataFrame, bags_df: pl.DataFrame) -> tuple[pl
         flags.append(f"cov={cov:.2f}")
     truth = bags_df.select("bag", pl.col("molecule_id").cast(pl.String), truth=pl.col("key").cast(pl.String))
     ranked = _top_ranked(iss)
+    n_km = count_key_smiles_mismatches(ranked)
+    if n_km > 0:
+        flags.append(f"KEY_SMILES_MISMATCH={n_km}")
     hits = (
         ranked.join(truth, on="molecule_id")
         .filter(pl.col("key") == pl.col("truth"))

@@ -415,6 +415,7 @@ def _write_issued_run(
     rep: dict,
 ) -> dict:
     issued = predictions_to_issued(ranked_keys, ranked_smiles)
+    n_km = bench_f0.count_key_smiles_mismatches(issued)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     issued.write_parquet(out_path)
     entry = {
@@ -429,16 +430,18 @@ def _write_issued_run(
         "projected_5k_minutes": rep["projected_5k_minutes"],
         "n_fallbacks": int(rep["n_fallbacks"]),
         "fallback_rate": float(rep["fallback_rate"]),
+        "key_smiles_mismatches": int(n_km),
         "cuda_peak_alloc_mb": float(rep["cuda_peak_alloc_mb"]),
         "cuda_peak_reserved_mb": float(rep["cuda_peak_reserved_mb"]),
         "resolved_electron_shift": bool(rep["resolved_electron_shift"]),
         "report": rep,
     }
     ms_s = f"{entry['ms_per_query']:.1f}" if entry["ms_per_query"] is not None else "n/a"
+    km_s = f" km={n_km}" if n_km > 0 else ""
     print(
         f"[eval_unified_bundle] {run_name}: bags={entry['n_predicted']}/{entry['n_bags']} "
         f"rows={entry['n_rows']} elapsed={entry['elapsed_s']:.2f}s ({ms_s} ms/q) "
-        f"fb={entry['n_fallbacks']} vram={entry['cuda_peak_alloc_mb']:.0f}/{entry['cuda_peak_reserved_mb']:.0f}MB "
+        f"fb={entry['n_fallbacks']}{km_s} vram={entry['cuda_peak_alloc_mb']:.0f}/{entry['cuda_peak_reserved_mb']:.0f}MB "
         f"-> {out_path}",
         flush=True,
     )
