@@ -242,7 +242,8 @@ def load_oof_queries(
         g_iso_ok: list[bool] = []
 
         if gen_cands_raw and isinstance(gen_cands_raw[0], dict):
-            for gc in gen_cands_raw:
+            kept_orig_idx: list[int] = []
+            for orig_j, gc in enumerate(gen_cands_raw):
                 if cat_anchor_iso_joint is None:
                     cat_anchor_iso_joint = _opt_float(gc.get("cat_anchor_iso_joint"))
                 if cat_anchor_ll_gen is None:
@@ -253,6 +254,7 @@ def load_oof_queries(
                 if not gk:
                     continue
                 isok = bool(gc.get("iso_valid", True))
+                kept_orig_idx.append(orig_j)
                 g_keys.append(gk)
                 g_s1_l.append(_safe_float(gc.get("s1"), 0.0))
                 g_cr_l.append(_safe_float(gc.get("cross"), 0.0))
@@ -265,9 +267,10 @@ def load_oof_queries(
                 g_iso_ok.append(isok)
             row_gen_ll = _parse_seq(row.get("gen_ll_gen"))
             if row_gen_ll and not any(math.isfinite(v) for v in g_lg_l):
-                for j in range(min(len(g_lg_l), len(row_gen_ll))):
-                    lg_v = _opt_float(row_gen_ll[j])
-                    g_lg_l[j] = float("nan") if lg_v is None else lg_v
+                for j, orig_j in enumerate(kept_orig_idx):
+                    if orig_j < len(row_gen_ll) and g_iso_ok[j]:
+                        lg_v = _opt_float(row_gen_ll[orig_j])
+                        g_lg_l[j] = float("nan") if lg_v is None else lg_v
         else:
             gk_raw = _parse_seq(row.get("gen_keys"))
             if not gk_raw and gen_cands_raw and isinstance(gen_cands_raw[0], str):
@@ -504,12 +507,13 @@ def prepare_query(
         + base_params.w_pms3_top1 * float(np.clip(pm[top_g], 0.0, 1.0))
     )
     ref_ll_gen: float | None = None
-    if q.cat_anchor_ll_gen is not None and math.isfinite(float(q.cat_anchor_ll_gen)):
-        ref_ll_gen = float(q.cat_anchor_ll_gen)
-    elif q.cat_top1_ll_gen is not None and math.isfinite(float(q.cat_top1_ll_gen)):
-        ref_ll_gen = float(q.cat_top1_ll_gen)
+    if q.has_iso:
+        if q.cat_anchor_ll_gen is not None and math.isfinite(float(q.cat_anchor_ll_gen)):
+            ref_ll_gen = float(q.cat_anchor_ll_gen)
+        elif q.cat_top1_ll_gen is not None and math.isfinite(float(q.cat_top1_ll_gen)):
+            ref_ll_gen = float(q.cat_top1_ll_gen)
 
-    has_ref_ll = ref_ll_gen is not None and math.isfinite(ref_ll_gen)
+    has_ref_ll = bool(q.has_iso and ref_ll_gen is not None and math.isfinite(ref_ll_gen))
     ll_deficit = min(max(0.0, float(base_params.ll_gen_ref) - ref_ll_gen), 6.0) if (has_ref_ll and ref_ll_gen is not None) else 0.0
     has_delta_ll = bool(
         has_ref_ll

@@ -1093,7 +1093,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--writer-draws", type=int, default=256)
     ap.add_argument("--writer-temp", type=float, default=0.9)
     ap.add_argument("--writer-top-k", type=int, default=64)
-    ap.add_argument("--writer-preset", type=str, default="lib_only")
+    ap.add_argument("--writer-preset", type=str, default="auto", choices=("auto", *PORTFOLIO_PRESETS.keys()))
     ap.add_argument("--writer-max-formulas", type=int, default=2)
     ap.add_argument("--writer-seed", type=int, default=0)
     ap.add_argument("--writer-compile", action="store_true")

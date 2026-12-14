@@ -15,7 +15,7 @@ C1_MODES = ("mixture", "bayes_odds", "bayes_product")
 C3_MODES = ("off", "static", "online")
 C3_INTERLEAVES = ("auto", "bayesian", "splice")
 C3_GATE_ISO_METRICS = ("ll_gen", "score")
-C3_WRITER_PRESETS = ("auto", "lib_only", "v2", "v1", "blind")
+C3_WRITER_PRESETS = ("auto", "fp_balanced", "lib_only", "v2", "v1", "blind")
 GPU_STAGE_POLICIES = ("auto", "true", "false")
 SHIFT_POLICIES = ("auto", "true", "false")
 BAG_MAX_SCANS = 7
@@ -140,7 +140,7 @@ class PipelineConfig:
     c3_splice_score: float | None = None
     c3_max_inject: int = 12
     c3_writer_ckpt: str = ""
-    c3_writer_preset: str = "lib_only"
+    c3_writer_preset: str = "auto"
     c3_writer_max_formulas: int = 2
     c3_writer_draws: int = 128
     c3_writer_temp: float = 0.9

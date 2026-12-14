@@ -344,11 +344,12 @@ def interleave_c3_bayesian_probs(
         + params.w_pms3_top1 * float(np.clip(pm[top_g], 0.0, 1.0))
     )
     ref_ll_gen: float | None = None
-    if cat_anchor_ll_gen is not None and math.isfinite(float(cat_anchor_ll_gen)):
-        ref_ll_gen = float(cat_anchor_ll_gen)
-    elif cat_top1_ll_gen is not None and math.isfinite(float(cat_top1_ll_gen)):
-        ref_ll_gen = float(cat_top1_ll_gen)
-    if ref_ll_gen is not None and math.isfinite(ref_ll_gen):
+    if has_iso:
+        if cat_anchor_ll_gen is not None and math.isfinite(float(cat_anchor_ll_gen)):
+            ref_ll_gen = float(cat_anchor_ll_gen)
+        elif cat_top1_ll_gen is not None and math.isfinite(float(cat_top1_ll_gen)):
+            ref_ll_gen = float(cat_top1_ll_gen)
+    if has_iso and ref_ll_gen is not None and math.isfinite(ref_ll_gen):
         if params.w_cat_ll_deficit != 0.0:
             ll_deficit = min(max(0.0, float(params.ll_gen_ref) - ref_ll_gen), 6.0)
             logit += float(params.w_cat_ll_deficit) * ll_deficit

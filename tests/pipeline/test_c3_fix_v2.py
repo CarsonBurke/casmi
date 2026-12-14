@@ -199,7 +199,7 @@ def test_ll_gen_gate_passes_high_r_slate_absent_bags(tmp_path: Path, monkeypatch
     default_cfg = PipelineConfig()
     assert default_cfg.c3_gate_iso_metric == "ll_gen"
     assert default_cfg.c3_gate_ll_gen_max == pytest.approx(0.75)
-    assert default_cfg.c3_writer_preset == "lib_only"
+    assert default_cfg.c3_writer_preset == "auto"
     assert default_cfg.c3_writer_max_formulas == 2
 
     bundle, static, _, _ = _write_tiny_crossfit_env(tmp_path, ["CCCO", "CC(C)O", "CCOC"])
@@ -463,7 +463,7 @@ def test_writer_lib_only_preset_sync_stride_and_workspace_reuse(tmp_path: Path, 
 
     bench_mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
     args = bench_mod.parse_args(["--tag", "t_v2"])
-    assert args.writer_preset == "lib_only"
+    assert args.writer_preset == "auto"
     assert args.writer_max_formulas == 2
 
 

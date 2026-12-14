@@ -831,6 +831,170 @@ def test_fit_c3_gate_v2_synthetic_oof_and_bundle_load(tmp_path: Path) -> None:
     assert assets.c3_bayesian_params == c3_gate.BayesianInterleaveParams(**loaded_dict)
 
 
+def test_red_team_fixes_pipeline_cfg_has_iso_and_orig_j_alignment(tmp_path: Path, monkeypatch) -> None:
+    cfg_fp = PipelineConfig(c3_writer_preset="fp_balanced")
+    assert cfg_fp.c3_writer_preset == "fp_balanced"
+    cfg_def = PipelineConfig()
+    assert cfg_def.c3_writer_preset == "auto"
+
+    bench_mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
+    assert bench_mod.parse_args(["--tag", "t_def"]).writer_preset == "auto"
+    assert bench_mod.parse_args(["--tag", "t_fp", "--writer-preset", "fp_balanced"]).writer_preset == "fp_balanced"
+
+    adduct_names = ["[M+H]+", "[M-H]-"]
+    scans = [
+        {"adduct": "[M+H]+", "precursor_mz": 75.044, "ce": [20.0], "mz": [45.033, 57.033], "intensity": [1.0, 0.5]}
+    ]
+    q_fp = np.full(FP_BITS, 0.3, dtype=np.float32)
+    seeds_ctx = {
+        "analog_neighbors": [
+            {
+                "ref_key": "QTBSBXVTEAMEQO",
+                "ref_smiles": "CC(=O)O",
+                "ref_mz": np.array([45.033, 61.028], dtype=np.float32),
+                "ref_w": np.array([1.0, 0.5], dtype=np.float32),
+                "sim": 0.7,
+                "adduct": "[M+H]+",
+            }
+        ]
+    }
+    seen_presets: list[str] = []
+    orig_resolve = writer_decode.resolve_portfolio_preset
+
+    def _spy_resolve(*args, **kwargs):
+        res = orig_resolve(*args, **kwargs)
+        seen_presets.append(res)
+        return res
+
+    monkeypatch.setattr(writer_decode, "resolve_portfolio_preset", _spy_resolve)
+
+    for fp_flag, expected_preset in ((False, "lib_only"), (True, "fp_balanced")):
+        sub = tmp_path / f"cfg_v_{int(fp_flag)}"
+        bundle, static, _, _ = _write_tiny_env(sub, ["CCCO", "CC(C)O"])
+        w_model, w_vocab, _ = _tiny_writer(adduct_names, fp_cond=fp_flag, seed=31)
+        torch.save(
+            {
+                "vocab": list(w_vocab.tokens),
+                "config": w_model.config.__dict__,
+                "model": w_model.state_dict(),
+                "adduct_names": adduct_names,
+                "recipe": {"use_synth": False},
+            },
+            bundle / "artifacts/c3_writer.pt",
+        )
+        cfg = PipelineConfig(
+            stage1_kind="crossfit",
+            c3_mode="online",
+            c3_writer_ckpt="auto",
+            c3_writer_draws=8,
+            c3_writer_top_k=8,
+            hidden_electron_shift="false",
+        )
+        assets = InferenceAssets.load(bundle, static, cfg, device_name="cpu", strict=True)
+        assert assets.c3_online_engine is not None
+        assert assets.c3_online_engine.extra_candidates_fn is not None
+        seen_presets.clear()
+        assets.c3_online_engine.extra_candidates_fn(
+            {"scans": scans, "top_formulas": ["C3H6O2"], "query_fp_probs": q_fp},
+            seeds_ctx,
+        )
+        assert seen_presets[-1] == expected_preset
+
+    cat_k = ["C1", "C2", "C3"]
+    cat_s = np.array([6.0, 5.2, 4.0], dtype=np.float64)
+    cat_i = np.array([0.5, 0.0, -1.0], dtype=np.float64)
+    gen_k = ["G1", "G2"]
+    gen_s1 = np.array([5.0, 4.0], dtype=np.float64)
+    gen_cr = np.array([0.2, 0.1], dtype=np.float64)
+    gen_i = np.array([0.6, -0.5], dtype=np.float64)
+    gen_an = np.array([0.1, 0.05], dtype=np.float64)
+    p_ll = c3_gate.BayesianInterleaveParams(bias=-2.5, w_cat_ll_deficit=2.0, w_delta_ll_gen=1.5, ll_gen_ref=0.75)
+    p_no_ll = c3_gate.BayesianInterleaveParams(bias=-2.5, w_cat_ll_deficit=0.0, w_delta_ll_gen=0.0, ll_gen_ref=0.75)
+    r_no_iso_ll = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s,
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        cat_top1_ll_gen=-2.0,
+        gen_ll_gen=np.array([2.5, 0.0]),
+        has_iso=False,
+        params=p_ll,
+    )
+    r_no_iso_base = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s,
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        cat_top1_ll_gen=-2.0,
+        gen_ll_gen=np.array([2.5, 0.0]),
+        has_iso=False,
+        params=p_no_ll,
+    )
+    assert r_no_iso_ll == r_no_iso_base
+
+    fit_mod = _load_script("fit_c3_gate_v2", "scripts/crossfit/fit_c3_gate_v2.py")
+    align_p = tmp_path / "align_oof.parquet"
+    pl.DataFrame(
+        [
+            {
+                "molecule_id": "M_ALIGN",
+                "truth_key": "G_VALID",
+                "stratum": "c3_np",
+                "cluster": "CLU_A",
+                "cat_keys": ["C1", "C2"],
+                "cat_scores": [5.0, 4.0],
+                "cat_iso": [0.0, -1.0],
+                "cat_top1_ll_gen": -1.0,
+                "c1_prob": 0.0,
+                "gen_cands": json.dumps(
+                    [
+                        {"key": "", "s1": 9.0, "iso": 3.0, "iso_valid": True},
+                        {"key": "G_INV", "s1": 8.0, "iso": 2.0, "iso_valid": False},
+                        {"key": "G_VALID", "s1": 7.0, "iso": 1.5, "iso_valid": True},
+                    ]
+                ),
+                "gen_ll_gen": [9.9, 8.8, 1.75],
+            },
+            {
+                "molecule_id": "M_NO_ISO",
+                "truth_key": "C1",
+                "stratum": "c2",
+                "cluster": "CLU_B",
+                "cat_keys": ["C1", "C2"],
+                "cat_scores": [5.0, 4.0],
+                "cat_iso": [0.0, -1.0],
+                "cat_top1_ll_gen": -2.0,
+                "c1_prob": 0.0,
+                "has_iso": False,
+                "gen_cands": json.dumps([{"key": "G1", "s1": 7.0, "iso": 1.5, "iso_valid": False}]),
+                "gen_ll_gen": [2.5],
+            },
+        ]
+    ).write_parquet(align_p)
+    qs = fit_mod.load_oof_queries([align_p])
+    q_align = qs[0]
+    assert q_align.gen_keys == ["G_INV", "G_VALID"]
+    assert q_align.gen_ll_gen is not None
+    assert np.isnan(q_align.gen_ll_gen[0])
+    assert q_align.gen_ll_gen[1] == pytest.approx(1.75)
+
+    q_no_iso = qs[1]
+    assert q_no_iso.has_iso is False
+    pq_no_iso = fit_mod.prepare_query(q_no_iso, p_ll, max_inject=12)
+    assert pq_no_iso.has_ref_ll is False
+    assert pq_no_iso.has_delta_ll is False
+    assert pq_no_iso.ll_deficit == 0.0
+    assert pq_no_iso.delta_ll_gen == 0.0
+
+
 def test_zero_comments_and_zero_docstrings_in_leap4_files() -> None:
     repo = Path(__file__).resolve().parents[2]
     targets = [
@@ -838,7 +1002,10 @@ def test_zero_comments_and_zero_docstrings_in_leap4_files() -> None:
         repo / "src/casmi/pipeline/crossfit/c3_gate.py",
         repo / "src/casmi/pipeline/crossfit/c3_online.py",
         repo / "src/casmi/pipeline/crossfit/inference.py",
+        repo / "src/casmi/pipeline/crossfit/pipeline_cfg.py",
+        repo / "scripts/crossfit/eval_c3_online_bench_f0.py",
         repo / "scripts/crossfit/fit_c3_gate_v2.py",
+        repo / "tests/pipeline/test_c3_fix_v2.py",
         repo / "tests/pipeline/test_c3_gate_llgen.py",
     ]
     for path in targets:
