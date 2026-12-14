@@ -47,8 +47,11 @@ class IsoPhysConfig:
     frag_layers: int = 3
     frag_heads: int = 4
     frag_cascade_dag: bool | str = "hybrid"
+    frag_cascade_modes: int = 0
     frag_ssmax: bool = False
     frag_scale_invariant: bool = False
+    adduct_energy_film: bool = False
+    prob_subgraph_attr: bool = False
     qk_norm: bool = True
     zero_init: bool = True
     relu2: bool = True
@@ -78,6 +81,7 @@ class IsoPhysConfig:
     freeze_floor_shift: bool = False
     miss_low_mz_cutoff: bool = False
     cos_loss_weight: float = 0.0
+    frag_kl_weight: float = 0.0
     absence_weight: float = 0.5
     absence_floor_nats: float = -6.0
     bernoulli_miss_weight: float = 0.5
@@ -113,6 +117,9 @@ class IsoPhysConfig:
     slate_diff_enabled: bool = False
     slate_diff_v2: bool = False
     slate_diff_v3: bool = False
+    slate_diff_v4: bool = False
+    slate_diff_attn_layers: int = 1
+    slate_diff_p_max: int = 64
     slate_diff_d: int = 64
     slate_diff_tau: float = 2.0
     slate_diff_bound: float = 0.0
@@ -143,6 +150,8 @@ class IsoPhysConfig:
             raise ValueError(f"bilat_atom_max must be in 1..128, got {self.bilat_atom_max}")
         if self.frag_ssmax and not self.frag_scale_invariant:
             raise ValueError("frag_ssmax=True requires frag_scale_invariant=True")
+        if self.frag_cascade_modes not in (0, 3):
+            raise ValueError(f"frag_cascade_modes must be 0 or 3, got {self.frag_cascade_modes}")
 
     @property
     def n_items(self) -> int:
@@ -189,6 +198,8 @@ class TrainConfig:
     lr: float = 4e-4
     muon_lr: float = 5e-3
     trunk_lr_scale: float = 1.0
+    mol_lr_scale: float = -1.0
+    mol_anchor_wd: float = 0.0
     freeze_mol_encoder: bool = False
     weight_decay: float = 0.05
     muon_wd: float = 0.05
@@ -212,6 +223,7 @@ class TrainConfig:
     analog_index_path: str = ""
     mle_weight: float = 1.0
     list_gen_weight: float = 0.5
+    list_cal_weight: float = 0.0
     list_joint_weight: float = 1.0
     peak_contrast_weight: float = 0.0
     peak_contrast_margin: float = 1.0

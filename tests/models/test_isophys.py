@@ -1258,6 +1258,241 @@ def test_featurise_ext_smiles_parity():
     assert int(bits[4]) == 0 and len(wl2[4]) == 0
 
 
+def test_isophys_v7_ion_mode_adduct_film_frag_kl_and_prob_attr():
+    from casmi.core.chem import ELECTRON, MONOISOTOPIC
+
+    cfg = _tiny_cfg(
+        mol_attn_gate=True,
+        mol_resid_lambdas=True,
+        mol_v_res=True,
+        frag_cascade_modes=3,
+        frag_scale_invariant=True,
+        frag_ssmax=True,
+        adduct_energy_film=True,
+        prob_subgraph_attr=True,
+        aprotic_carrier_nl=True,
+        frag_kl_weight=0.5,
+        miss_low_mz_cutoff=True,
+        post_isotope_censor=True,
+        bilat_cut_feats=True,
+        bilat_rel_ppm=True,
+        bilat_v3_pair_bias=True,
+        bilat_scan_veto=True,
+        bilat_v4_norm=True,
+        bilat_bound=2.5,
+        bilat_nonneg_gate=True,
+        slate_diff_enabled=True,
+        slate_diff_v4=True,
+        slate_diff_attn_layers=1,
+        slate_diff_p_max=16,
+        slate_diff_d=16,
+        slate_diff_bound=2.0,
+        slate_nonneg_gate=True,
+    )
+    model = IsoPhysModel(cfg).train()
+    rec1 = process_smiles_3cut_deduped("COc1ccc(C(=O)O)cc1")
+    rec2 = process_smiles_3cut_deduped("CC(=O)Oc1ccccc1")
+    fm1 = sorted({float(m) for m in rec1.formula_mass if float(m) > 40.0 and float(m) < float(rec1.formula_mass[-1]) - 5.0})
+    assert len(fm1) >= 3
+    mzs_pos = [fm1[0] + MONOISOTOPIC["H"] - ELECTRON, fm1[1] + MONOISOTOPIC["H"] - ELECTRON, fm1[2] + MONOISOTOPIC["H"] - ELECTRON, float(rec1.formula_mass[-1]) + MONOISOTOPIC["H"] - ELECTRON]
+    mzs_na = [fm1[0] + MONOISOTOPIC["Na"] - ELECTRON, fm1[1] + MONOISOTOPIC["Na"] - ELECTRON, float(rec1.formula_mass[-1]) + MONOISOTOPIC["Na"] - ELECTRON]
+    mzs_neg = [fm1[0] - MONOISOTOPIC["H"] + ELECTRON, fm1[1] - MONOISOTOPIC["H"] + ELECTRON, float(rec1.formula_mass[-1]) - MONOISOTOPIC["H"] + ELECTRON]
+    scans = [
+        {"mz": mzs_pos, "intensity": [0.5, 0.8, 0.4, 1.0], "precursor_mz": mzs_pos[-1], "adduct": "[M+H]+", "ce": 30.0},
+        {"mz": mzs_na, "intensity": [0.6, 0.7, 1.0], "precursor_mz": mzs_na[-1], "adduct": "[M+Na]+", "ce": 35.0},
+        {"mz": mzs_neg, "intensity": [0.5, 0.9, 1.0], "precursor_mz": mzs_neg[-1], "adduct": "[M-H]-", "ce": 25.0},
+    ]
+    sd = extract_bag_from_raw_scans(scans, DEFAULT_ADDUCTS, max_peaks=64, richness_weight=True)
+    t, sh = pack_records_and_scans(
+        [rec1, rec2],
+        [sd],
+        np.array([0, 0, 0, 1, 1, 1]),
+        np.array([0, 1, 2, 0, 1, 2]),
+        np.array([0, 0, 0, 0, 0, 0]),
+        np.array([0, 0, 0, 1, 1, 1]),
+        np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0], np.float32),
+    )
+    b, m = expand(t, sh)
+    enc = model.encode_molecules_full(b)
+    assert enc["projected"].ndim == 3 and enc["projected"].shape[1] == 3
+    assert enc["fg_slot_bias"].ndim == 3 and enc["fg_slot_bias"].shape[1] == 3
+    out = model.score_projected_bags(
+        enc["projected"],
+        enc["fg_slot_bias"],
+        b,
+        m,
+        t["i_bag"].long(),
+        t["i_pair"].long(),
+        t["i_weight"].float(),
+        1,
+        2,
+        edges=sh.edges,
+        hits=32,
+        presorted=True,
+        use_bilateral=True,
+        return_slate_inputs=True,
+        return_frag_cal=True,
+    )
+    assert out["frag_kl_valid"][:3].any()
+    assert torch.isfinite(out["frag_kl"]).all()
+    assert (out["frag_kl"] >= 0.0).all()
+    assert out["frag_cal_valid"][0].item()
+    P_obs = cfg.bilat_p_obs
+    r_sl = model.score_slate_diff(
+        out["obs_u_cp"].view(1, 2, P_obs),
+        out["obs_q_has"].view(1, 2, P_obs),
+        out["obs_an_cp"].view(1, 2, P_obs),
+        out["obs_pw_eff"].view(1, 2, P_obs),
+        out["obs_q_valid"].view(1, 2, P_obs),
+        out["obs_q_is_prec"].view(1, 2, P_obs),
+        out["ll_obs_bag"].view(1, 2),
+        torch.ones((1, 2), dtype=torch.bool),
+        cal_cp=out["obs_cal_cp"].view(1, 2, P_obs),
+        bag_regime=out["bag_regime"].view(1, 2, 4),
+        ek_cp=out["obs_ek_cp"].view(1, 2, P_obs, 4),
+        cut_cp=out["obs_cut_cp"].view(1, 2, P_obs),
+        ppm_cp=out["obs_ppm_cp"].view(1, 2, P_obs),
+        mz_cp=out["obs_mz"].view(1, 2, P_obs),
+        scan_cp=out["obs_scan"].view(1, 2, P_obs),
+    )
+    loss = out["frag_kl"].sum() - out["frag_cal_bag"][0] - out["score"][0] + r_sl.square().sum()
+    loss.backward()
+    assert model.trunk.ion_mode_head is not None and model.trunk.ion_mode_head.mlp_out.weight.grad is not None
+    assert model.trunk.ion_mode_head.mlp_out.weight.grad.abs().sum() > 0
+    assert model.trunk.adduct_energy_film is not None and model.trunk.adduct_energy_film.out.weight.grad is not None
+    assert model.trunk.adduct_energy_film.out.weight.grad.abs().sum() > 0
+
+    scans_nomatch = [
+        {"mz": [77.1234, 91.2345, 113.3456, float(rec1.formula_mass[-1]) + MONOISOTOPIC["H"] - ELECTRON], "intensity": [0.5, 0.8, 0.4, 1.0], "precursor_mz": float(rec1.formula_mass[-1]) + MONOISOTOPIC["H"] - ELECTRON, "adduct": "[M+H]+", "ce": 30.0},
+    ]
+    sd_nm = extract_bag_from_raw_scans(scans_nomatch, DEFAULT_ADDUCTS, max_peaks=64, richness_weight=True)
+    t_nm, sh_nm = pack_records_and_scans([rec1], [sd_nm], np.array([0]), np.array([0]), np.array([0]), np.array([0]), np.array([1.0], np.float32))
+    b_nm, m_nm = expand(t_nm, sh_nm)
+    with torch.no_grad():
+        enc_nm = model.encode_molecules_full(b_nm)
+        out_nm = model.score_projected_bags(
+            enc_nm["projected"], enc_nm["fg_slot_bias"], b_nm, m_nm,
+            t_nm["i_bag"].long(), t_nm["i_pair"].long(), t_nm["i_weight"].float(),
+            1, 1, edges=sh_nm.edges, hits=32, presorted=True, use_bilateral=False, return_frag_cal=True,
+        )
+        assert not bool(out_nm["frag_kl_valid"][0].item())
+        assert float(out_nm["frag_kl"][0].item()) == 0.0
+        assert not bool(out_nm["frag_cal_valid"][0].item())
+
+
+def test_slate_diff_v4_invariants():
+    from casmi.models.isophys.model import SlateDiffHead
+
+    torch.manual_seed(7)
+    sd4 = SlateDiffHead(d=16, tau=2.0, bound=2.0, nonneg_gate=True, v4=True, attn_layers=1, p_max=4).eval()
+    for p_ in sd4.parameters():
+        if p_.ndim >= 2:
+            torch.nn.init.normal_(p_, std=0.25)
+    B, K, P = 1, 3, 6
+    u = torch.tensor([[[8.0, 2.0, -5.0, 4.0, 1.0, 0.5], [1.0, 6.0, 3.0, -2.0, 2.0, -1.0], [18.0, 0.0, 2.0, 5.0, -3.0, 2.0]]])
+    cal = torch.tensor([[[-0.2, -1.1, -3.0, -0.5, -1.0, -2.0], [-1.5, -0.3, -0.8, -2.5, -0.4, -3.0], [-0.1, -2.0, -1.0, -0.4, -2.5, -0.9]]])
+    h = torch.tensor([[[True, True, False, True, True, True], [True, True, True, False, True, False], [True, True, True, True, False, True]]])
+    an = torch.tensor([[[0.5, -0.1, 0.0, 0.3, 0.1, 0.0], [0.1, 0.4, 0.2, 0.0, -0.2, 0.0], [0.8, 0.0, -0.2, 0.4, 0.0, 0.2]]])
+    ek = torch.randn(B, K, P, 4) * 0.5
+    cut = torch.tensor([[[0.33, 0.67, 1.0, 0.33, 0.67, 1.0], [0.67, 0.33, 0.67, 1.0, 0.33, 1.0], [0.33, 1.0, 0.67, 0.33, 1.0, 0.67]]])
+    ppm = torch.tensor([[[0.5, 1.2, 10.0, 0.8, 1.5, 2.0], [1.8, 0.4, 0.9, 10.0, 0.6, 10.0], [0.3, 2.1, 1.1, 0.4, 10.0, 0.7]]])
+    mz_row = torch.tensor([121.05, 139.06, 165.07, 183.08, 211.09, 250.10])
+    sc_row = torch.tensor([0, 0, 1, 1, 0, 1])
+    mz = mz_row.view(1, 1, P).expand(B, K, P).clone()
+    sc = sc_row.view(1, 1, P).expand(B, K, P).clone()
+    pw = torch.tensor([[0.25, 0.20, 0.18, 0.17, 0.12, 0.08]]).unsqueeze(1).expand(B, K, P).clone()
+    pv = torch.ones((B, K, P), dtype=torch.bool)
+    ip = torch.zeros((B, K, P))
+    ll = torch.tensor([[-2.0, -2.5, -1.8]])
+    cv = torch.ones((B, K), dtype=torch.bool)
+    reg = torch.tensor([[[1.0, 0.0, 1.0, 0.0]]]).expand(B, K, 4).clone()
+
+    with torch.no_grad():
+        o1 = sd4(u, h, an, pw, pv, ip, ll, cv, cal_cp=cal, bag_regime=reg, ek_cp=ek, cut_cp=cut, ppm_cp=ppm, mz_cp=mz, scan_cp=sc)
+        o_scale = sd4(u, h, an, pw * 4.0, pv, ip, ll, cv, cal_cp=cal, bag_regime=reg, ek_cp=ek, cut_cp=cut, ppm_cp=ppm, mz_cp=mz, scan_cp=sc)
+        assert torch.allclose(o1, o_scale, atol=1e-5)
+
+        o_prec = sd4(u, h, an, pw, pv, torch.ones_like(ip), ll, cv, cal_cp=cal, bag_regime=reg, ek_cp=ek, cut_cp=cut, ppm_cp=ppm, mz_cp=mz, scan_cp=sc)
+        assert torch.allclose(o_prec, torch.zeros(1, 3), atol=1e-6)
+
+        o_same = sd4(
+            u[:, :1].repeat(1, 3, 1), h[:, :1].repeat(1, 3, 1), an[:, :1].repeat(1, 3, 1), pw, pv, ip, ll[:, :1].repeat(1, 3), cv,
+            cal_cp=cal[:, :1].repeat(1, 3, 1), bag_regime=reg, ek_cp=ek[:, :1].repeat(1, 3, 1, 1),
+            cut_cp=cut[:, :1].repeat(1, 3, 1), ppm_cp=ppm[:, :1].repeat(1, 3, 1), mz_cp=mz, scan_cp=sc,
+        )
+        assert torch.allclose(o_same, torch.zeros(1, 3), atol=1e-6)
+
+        u_dup = torch.cat([u, u[:, 1:2].repeat(1, 4, 1)], dim=1)
+        cal_dup = torch.cat([cal, cal[:, 1:2].repeat(1, 4, 1)], dim=1)
+        h_dup = torch.cat([h, h[:, 1:2].repeat(1, 4, 1)], dim=1)
+        an_dup = torch.cat([an, an[:, 1:2].repeat(1, 4, 1)], dim=1)
+        ek_dup = torch.cat([ek, ek[:, 1:2].repeat(1, 4, 1, 1)], dim=1)
+        cut_dup = torch.cat([cut, cut[:, 1:2].repeat(1, 4, 1)], dim=1)
+        ppm_dup = torch.cat([ppm, ppm[:, 1:2].repeat(1, 4, 1)], dim=1)
+        mz_dup = torch.cat([mz, mz[:, 1:2].repeat(1, 4, 1)], dim=1)
+        sc_dup = torch.cat([sc, sc[:, 1:2].repeat(1, 4, 1)], dim=1)
+        pw_dup = torch.cat([pw, pw[:, 1:2].repeat(1, 4, 1)], dim=1)
+        pv_dup = torch.cat([pv, pv[:, 1:2].repeat(1, 4, 1)], dim=1)
+        ip_dup = torch.cat([ip, ip[:, 1:2].repeat(1, 4, 1)], dim=1)
+        ll_dup = torch.cat([ll, ll[:, 1:2].repeat(1, 4)], dim=1)
+        reg_dup = torch.cat([reg, reg[:, 1:2].repeat(1, 4, 1)], dim=1)
+        o_dup = sd4(u_dup, h_dup, an_dup, pw_dup, pv_dup, ip_dup, ll_dup, torch.ones((1, 7), dtype=torch.bool), cal_cp=cal_dup, bag_regime=reg_dup, ek_cp=ek_dup, cut_cp=cut_dup, ppm_cp=ppm_dup, mz_cp=mz_dup, scan_cp=sc_dup)
+        assert torch.allclose(o1[:, 0], o_dup[:, 0], atol=1e-5)
+        assert torch.allclose(o1[:, 2], o_dup[:, 2], atol=1e-5)
+
+        u_pad = torch.cat([u, torch.zeros(1, 2, P)], dim=1)
+        cal_pad = torch.cat([cal, torch.zeros(1, 2, P)], dim=1)
+        h_pad = torch.cat([h, torch.zeros((1, 2, P), dtype=torch.bool)], dim=1)
+        an_pad = torch.cat([an, torch.zeros(1, 2, P)], dim=1)
+        ek_pad = torch.cat([ek, torch.zeros(1, 2, P, 4)], dim=1)
+        cut_pad = torch.cat([cut, torch.ones(1, 2, P)], dim=1)
+        ppm_pad = torch.cat([ppm, torch.full((1, 2, P), 10.0)], dim=1)
+        mz_pad = torch.cat([mz, torch.zeros(1, 2, P)], dim=1)
+        sc_pad = torch.cat([sc, torch.zeros((1, 2, P), dtype=torch.long)], dim=1)
+        pw_pad = torch.cat([pw, torch.zeros(1, 2, P)], dim=1)
+        pv_pad = torch.cat([pv, torch.zeros((1, 2, P), dtype=torch.bool)], dim=1)
+        ip_pad = torch.cat([ip, torch.zeros(1, 2, P)], dim=1)
+        ll_pad = torch.cat([ll, torch.zeros(1, 2)], dim=1)
+        reg_pad = torch.cat([reg, torch.zeros(1, 2, 4)], dim=1)
+        o_pad = sd4(u_pad, h_pad, an_pad, pw_pad, pv_pad, ip_pad, ll_pad, torch.tensor([[True, True, True, False, False]]), cal_cp=cal_pad, bag_regime=reg_pad, ek_cp=ek_pad, cut_cp=cut_pad, ppm_cp=ppm_pad, mz_cp=mz_pad, scan_cp=sc_pad)
+        assert torch.allclose(o1, o_pad[:, :3], atol=1e-5)
+        assert torch.allclose(o_pad[:, 3:], torch.zeros(1, 2), atol=1e-6)
+
+        perm = [2, 0, 1]
+        o_perm = sd4(u[:, perm], h[:, perm], an[:, perm], pw[:, perm], pv[:, perm], ip[:, perm], ll[:, perm], cv, cal_cp=cal[:, perm], bag_regime=reg[:, perm], ek_cp=ek[:, perm], cut_cp=cut[:, perm], ppm_cp=ppm[:, perm], mz_cp=mz[:, perm], scan_cp=sc[:, perm])
+        assert torch.allclose(o_perm, o1[:, perm], atol=1e-5)
+
+        sd4_full = SlateDiffHead(d=16, tau=2.0, bound=2.0, nonneg_gate=True, v4=True, attn_layers=1, p_max=64).eval()
+        for p_ in sd4_full.parameters():
+            if p_.ndim >= 2:
+                torch.nn.init.normal_(p_, std=0.25)
+        ip0 = torch.zeros((B, K, P))
+        ip0[:, :, 0] = 1.0
+        p_swap = [1, 0, 2, 3, 4, 5]
+        o_p0 = sd4_full(u, h, an, pw, pv, ip0, ll, cv, cal_cp=cal, bag_regime=reg, ek_cp=ek, cut_cp=cut, ppm_cp=ppm, mz_cp=mz, scan_cp=sc)
+        o_p1 = sd4_full(
+            u[:, :, p_swap], h[:, :, p_swap], an[:, :, p_swap], pw[:, :, p_swap], pv[:, :, p_swap], ip0[:, :, p_swap],
+            ll, cv, cal_cp=cal[:, :, p_swap], bag_regime=reg, ek_cp=ek[:, :, p_swap], cut_cp=cut[:, :, p_swap],
+            ppm_cp=ppm[:, :, p_swap], mz_cp=mz[:, :, p_swap], scan_cp=sc[:, :, p_swap],
+        )
+        assert torch.allclose(o_p0, o_p1, atol=1e-5)
+
+
+def test_graphed_update_decoupled_anchors():
+    from casmi.nn.training import EMA, GraphedUpdate, device_lrs
+
+    p = torch.nn.Parameter(torch.tensor([2.0, -3.0]))
+    p0 = torch.tensor([0.5, 0.5])
+    opt = torch.optim.SGD([p], lr=0.1)
+    device_lrs([opt])
+    ema = EMA([p], decay=0.9, fused=False)
+    upd = GraphedUpdate([p], [opt], ema, 10.0, enabled=False, anchors=[(p, p0, opt.param_groups[0]["lr"], 0.5)])
+    p.grad = torch.zeros_like(p)
+    upd(1.0)
+    expected = torch.tensor([2.0, -3.0]) + 0.1 * 0.5 * (p0 - torch.tensor([2.0, -3.0]))
+    assert torch.allclose(p.detach(), expected, atol=1e-6)
+
+
 @pytest.mark.parametrize(
     ("v2_flag", "v3_flag"),
     [(False, False), (True, False), (False, True)],

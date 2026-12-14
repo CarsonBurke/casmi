@@ -152,7 +152,7 @@ def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = 
                 np.where(is_sy, 0.3, np.where(is_e180, 0.5, np.where(is_hi, 1.5, 1.0))),
             ),
         )
-    elif balance in ("np3_v3", "np3_v4"):
+    elif balance in ("np3_v3", "np3_v4", "np3_v5"):
         is_np = bag_np[fit_bags] & (~bag_synth[fit_bags])
         is_sy = bag_synth[fit_bags]
         is_e180 = np.array([s == "enveda-180" for s in bag_source[fit_bags]], dtype=bool)
@@ -166,22 +166,50 @@ def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = 
                 np.where(is_sy, 0.3, np.where(is_e180, 0.5, np.where(is_hi, 2.0, 1.0))),
             ),
         )
-        if balance == "np3_v4":
+        if balance in ("np3_v4", "np3_v5"):
             sp_b = SpectrumStore(ROOT / "data/corpus/spectra_store")
             sp_aid_b = np.asarray(sp_b.adduct_id, dtype=np.int32)
             rare_names = {"[M+Na]+", "[M+NH4]+", "[M-H2O+H]+", "[M+K]+"}
             rare_ids = {i for i, nm in enumerate(sp_b.adducts.names) if nm in rare_names}
-            del sp_b
             is_riken = np.array([s == "riken" for s in bag_source[fit_bags]], dtype=bool)
             has_rare = np.zeros(len(fit_bags), dtype=bool)
-            for idx_b, b_id in enumerate(fit_bags):
-                if is_riken[idx_b]:
-                    continue
-                sc_b = bag_scans[int(b_id)]
-                if len(sc_b) > 0:
-                    aids_b = sp_aid_b[sc_b]
-                    if any(int(a) in rare_ids for a in aids_b.tolist()):
-                        has_rare[idx_b] = True
+            if balance == "np3_v4":
+                del sp_b
+                for idx_b, b_id in enumerate(fit_bags):
+                    if is_riken[idx_b]:
+                        continue
+                    sc_b = bag_scans[int(b_id)]
+                    if len(sc_b) > 0:
+                        aids_b = sp_aid_b[sc_b]
+                        if any(int(a) in rare_ids for a in aids_b.tolist()):
+                            has_rare[idx_b] = True
+            else:
+                sp_pmz_b = np.asarray(sp_b.precursor_mz, dtype=np.float64)
+                sp_off_b = np.asarray(sp_b.peak_off, dtype=np.int64)
+                sp_mz_b = sp_b.mz
+                sp_in_b = sp_b.intensity
+                for idx_b, b_id in enumerate(fit_bags):
+                    if is_riken[idx_b]:
+                        continue
+                    sc_b = bag_train_scans[int(b_id)]
+                    if len(sc_b) == 0:
+                        sc_b = bag_scans[int(b_id)]
+                    for sid in sc_b.tolist():
+                        if int(sp_aid_b[sid]) not in rare_ids:
+                            continue
+                        lo_s = int(sp_off_b[sid])
+                        hi_s = int(sp_off_b[sid + 1])
+                        if hi_s - lo_s < 3:
+                            continue
+                        mz_s = sp_mz_b[lo_s:hi_s]
+                        in_s = sp_in_b[lo_s:hi_s]
+                        frag_m = mz_s < (float(sp_pmz_b[sid]) - 1.5)
+                        if int(frag_m.sum()) >= 3:
+                            tot_i = float(in_s.sum())
+                            if tot_i > 0.0 and float(in_s[frag_m].sum()) / tot_i >= 0.25:
+                                has_rare[idx_b] = True
+                                break
+                del sp_b
             w = np.where(has_rare, w * 2.5, w)
     w /= w.sum()
 

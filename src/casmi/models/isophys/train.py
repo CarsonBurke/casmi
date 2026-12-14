@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import multiprocessing as mp
+import shutil
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -617,7 +618,17 @@ def _build_phase1_step(model: IsoPhysModel, shape, cfg: TrainConfig):
         loss_gen = -(out["ll_gen"] * w).sum() / w_sum
         loss_ce = (out["ce_aux_loss"] * w).sum() / w_sum
         loss_cos = (out["cos_loss"] * w).sum() / w_sum
-        loss = loss_gen + cfg.model.ce_aux_weight * loss_ce + cfg.model.cos_loss_weight * loss_cos
+        if cfg.model.frag_kl_weight > 0.0:
+            w_fkl = w * out["frag_kl_valid"].float()
+            loss_fkl = (out["frag_kl"] * w_fkl).sum() / w_fkl.sum().clamp(min=1.0)
+        else:
+            loss_fkl = torch.zeros((), device=v["n"].device, dtype=torch.float32)
+        loss = (
+            loss_gen
+            + cfg.model.ce_aux_weight * loss_ce
+            + cfg.model.cos_loss_weight * loss_cos
+            + cfg.model.frag_kl_weight * loss_fkl
+        )
         metrics = torch.stack(
             (
                 loss.detach(),
@@ -626,6 +637,7 @@ def _build_phase1_step(model: IsoPhysModel, shape, cfg: TrainConfig):
                 ((out["ll_miss"] * w).sum() / w_sum).detach(),
                 ((out["explained"] * w).sum() / w_sum).detach(),
                 loss_cos.detach(),
+                loss_fkl.detach(),
                 out["edge_overflow"].float().detach(),
                 out["hit_overflow"].float().detach(),
             )
@@ -647,6 +659,7 @@ def _build_phase2_stitched_steps(
     do_slate = bool(cfg.model.slate_diff_enabled and cfg.model.bilat_enabled)
     use_analog = bool(cfg.model.bilat_analog and analog_gpu_tables is not None)
     freeze_trunk = bool(float(cfg.trunk_lr_scale) == 0.0)
+    do_list_cal = bool(cfg.list_cal_weight > 0.0 and not freeze_trunk)
     freeze_mol = bool(cfg.freeze_mol_encoder and not freeze_trunk)
 
     def _mol_only_fn(v: dict[str, torch.Tensor]):
@@ -714,6 +727,7 @@ def _build_phase2_stitched_steps(
             atom_h=atom_h,
             return_peak_contrast=do_peak_contrast,
             return_slate_inputs=do_slate,
+            return_frag_cal=do_list_cal,
             analog_inputs=an_in,
             analog_gpu_tables=analog_gpu_tables if use_analog else None,
         )
@@ -722,7 +736,8 @@ def _build_phase2_stitched_steps(
         r_bilat_mat = out["r_bilat"].view(max_bags, K)
         if do_slate:
             P_obs = cfg.model.bilat_p_obs
-            is_v2 = bool(cfg.model.slate_diff_v2 or cfg.model.slate_diff_v3)
+            is_v4 = bool(cfg.model.slate_diff_v4)
+            is_v2 = bool(cfg.model.slate_diff_v2 or cfg.model.slate_diff_v3 or is_v4)
             pw_t = out["obs_pw_eff"] if (is_v2 and "obs_pw_eff" in out) else out["obs_q_w"]
             r_slate_mat = model.score_slate_diff(
                 out["obs_u_cp"].view(max_bags, K, P_obs),
@@ -735,6 +750,11 @@ def _build_phase2_stitched_steps(
                 cand_valid,
                 cal_cp=out["obs_cal_cp"].view(max_bags, K, P_obs) if is_v2 else None,
                 bag_regime=out["bag_regime"].view(max_bags, K, 4) if is_v2 else None,
+                ek_cp=out["obs_ek_cp"].view(max_bags, K, P_obs, 4) if is_v4 else None,
+                cut_cp=out["obs_cut_cp"].view(max_bags, K, P_obs) if is_v4 else None,
+                ppm_cp=out["obs_ppm_cp"].view(max_bags, K, P_obs) if is_v4 else None,
+                mz_cp=out["obs_mz"].view(max_bags, K, P_obs) if is_v4 else None,
+                scan_cp=out["obs_scan"].view(max_bags, K, P_obs) if is_v4 else None,
             )
         else:
             r_slate_mat = torch.zeros_like(ll_gen_mat)
@@ -743,6 +763,12 @@ def _build_phase2_stitched_steps(
         loss_mle = -(ll_gen_mat[:, 0] * truth_ok).sum() / truth_ok.sum().clamp(min=1.0)
         loss_list_gen = listwise_loss(ll_gen_mat, cand_valid, label_smoothing=cfg.list_label_smoothing)
         loss_list_joint = listwise_loss(score_mat, cand_valid, label_smoothing=cfg.list_label_smoothing)
+        if do_list_cal:
+            cal_mat = out["frag_cal_bag"].view(max_bags, K)
+            cal_cv = cand_valid & out["frag_cal_valid"].view(max_bags, K)
+            loss_list_cal = listwise_loss(cal_mat, cal_cv, label_smoothing=cfg.list_label_smoothing)
+        else:
+            loss_list_cal = torch.zeros((), device=v["n"].device, dtype=torch.float32)
         r_bilat_l2 = out["r_bilat_raw"].view(max_bags, K) if cfg.model.bilat_nonneg_gate else r_bilat_mat
         if cfg.model.slate_nonneg_gate and cfg.model.slate_diff_bound > 0.0 and model.slate_diff is not None:
             r_slate_l2 = r_slate_mat - 0.5 * model.slate_diff.slate_scale.float().abs() * float(cfg.model.slate_diff_bound)
@@ -769,6 +795,7 @@ def _build_phase2_stitched_steps(
         loss = (
             (0.0 if freeze_trunk else cfg.mle_weight) * loss_mle
             + (0.0 if freeze_trunk else cfg.list_gen_weight) * loss_list_gen
+            + (0.0 if freeze_trunk else cfg.list_cal_weight) * loss_list_cal
             + cfg.list_joint_weight * loss_list_joint
             + cfg.peak_contrast_weight * loss_pk_con
             + cfg.bilat_l2_weight * loss_bilat_l2
@@ -852,7 +879,8 @@ def _build_phase2_stitched_steps(
         rb_raw_sw = out_sw["r_bilat_raw"].view(max_bags, K)
         if do_slate:
             P_obs = cfg.model.bilat_p_obs
-            is_v2 = bool(cfg.model.slate_diff_v2 or cfg.model.slate_diff_v3)
+            is_v4 = bool(cfg.model.slate_diff_v4)
+            is_v2 = bool(cfg.model.slate_diff_v2 or cfg.model.slate_diff_v3 or is_v4)
             pw_sw = out_sw["obs_pw_eff"] if (is_v2 and "obs_pw_eff" in out_sw) else out_sw["obs_q_w"]
             rs_sw = model.score_slate_diff(
                 out_sw["obs_u_cp"].view(max_bags, K, P_obs),
@@ -865,6 +893,11 @@ def _build_phase2_stitched_steps(
                 cand_valid,
                 cal_cp=out_sw["obs_cal_cp"].view(max_bags, K, P_obs) if is_v2 else None,
                 bag_regime=out_sw["bag_regime"].view(max_bags, K, 4) if is_v2 else None,
+                ek_cp=out_sw["obs_ek_cp"].view(max_bags, K, P_obs, 4) if is_v4 else None,
+                cut_cp=out_sw["obs_cut_cp"].view(max_bags, K, P_obs) if is_v4 else None,
+                ppm_cp=out_sw["obs_ppm_cp"].view(max_bags, K, P_obs) if is_v4 else None,
+                mz_cp=out_sw["obs_mz"].view(max_bags, K, P_obs) if is_v4 else None,
+                scan_cp=out_sw["obs_scan"].view(max_bags, K, P_obs) if is_v4 else None,
             )
         else:
             rs_sw = torch.zeros_like(ll_sw)
@@ -1045,7 +1078,7 @@ def train(cfg: TrainConfig) -> dict:
         ds = Phase1Dataset(fold, cfg, shape, seed=cfg.seed)
         step_fn = _build_phase1_step(model, shape, cfg)
         p2_fns = None
-        metric_names = ("loss", "ll_gen", "ll_obs", "ll_miss", "expl", "cos", "edge_ovf", "hit_ovf")
+        metric_names = ("loss", "ll_gen", "ll_obs", "ll_miss", "expl", "cos", "fkl", "edge_ovf", "hit_ovf")
         est_bags_per_step = shape.mols
     else:
         use_v3_bank = bool(cfg.hard_neg_strata or cfg.model.bilat_analog)
@@ -1082,26 +1115,47 @@ def train(cfg: TrainConfig) -> dict:
             else:
                 an_idx_obj = AnalogIndex.load(an_idx_path)
             an_idx_obj.ensure_mmap(an_idx_path)
-            fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_f{cfg.held}_s2_v1.npz"
-            if not fit_nbr_path.is_file():
+            n_an_ref = len(an_idx_obj.mol_id)
+            default_an_stem = f"isophys_analog_idx_f{cfg.held}_s2_v1"
+            if an_idx_path.stem == default_an_stem:
+                fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_f{cfg.held}_s2_v1.npz"
+                neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_s2_v1.npz"
+            else:
+                fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_{an_idx_path.stem}.npz"
+                neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_{an_idx_path.stem}.npz"
+
+            def _nbr_valid(p_nbr: Path, expected_n: int) -> bool:
+                if not p_nbr.is_file():
+                    return False
+                try:
+                    nc = AnalogNeighborCache.load(p_nbr)
+                    if nc.pos_idx.shape[0] != expected_n or nc.neg_idx.shape[0] != expected_n:
+                        return False
+                    if nc.pos_idx.size > 0 and int(nc.pos_idx.max()) >= n_an_ref:
+                        return False
+                    if nc.neg_idx.size > 0 and int(nc.neg_idx.max()) >= n_an_ref:
+                        return False
+                    nc.ensure_mmap(p_nbr)
+                    return True
+                except Exception:
+                    return False
+
+            if not _nbr_valid(fit_nbr_path, len(fold.mol_smiles)):
+                shutil.rmtree(fit_nbr_path.with_suffix(".mmap"), ignore_errors=True)
                 print(f"building fit AnalogNeighborCache at {fit_nbr_path}...", flush=True)
                 t_a = time.monotonic()
                 fn_c = build_neighbor_cache_for_smiles(an_idx_obj, fold.mol_smiles, fit_nbr_path, k=24, device=device)
                 fn_c.ensure_mmap(fit_nbr_path)
                 print(f"fit neighbors built in {time.monotonic()-t_a:.1f}s", flush=True)
-            else:
-                AnalogNeighborCache.load(fit_nbr_path).ensure_mmap(fit_nbr_path)
-            neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_s2_v1.npz"
-            if not neg_nbr_path.is_file():
+            nb_d = np.load(bank_path, allow_pickle=True)
+            uniq_smis = [str(s) for s in nb_d["uniq_smiles"].tolist()]
+            if not _nbr_valid(neg_nbr_path, len(uniq_smis)):
+                shutil.rmtree(neg_nbr_path.with_suffix(".mmap"), ignore_errors=True)
                 print(f"building neg AnalogNeighborCache at {neg_nbr_path}...", flush=True)
                 t_a = time.monotonic()
-                nb_d = np.load(bank_path, allow_pickle=True)
-                uniq_smis = [str(s) for s in nb_d["uniq_smiles"].tolist()]
                 nn_c = build_neighbor_cache_for_smiles(an_idx_obj, uniq_smis, neg_nbr_path, k=24, device=device)
                 nn_c.ensure_mmap(neg_nbr_path)
                 print(f"neg neighbors ({len(uniq_smis)} mols) built in {time.monotonic()-t_a:.1f}s", flush=True)
-            else:
-                AnalogNeighborCache.load(neg_nbr_path).ensure_mmap(neg_nbr_path)
             analog_gpu_tables = an_idx_obj.to_gpu_tables(device)
             del an_idx_obj
 
@@ -1150,13 +1204,53 @@ def train(cfg: TrainConfig) -> dict:
             for p_rb in model.trunk.rich_bond_bias.parameters():
                 p_rb.requires_grad_(False)
 
-    lr_scale = (
-        {id(p): float(cfg.trunk_lr_scale) for p in model.trunk.parameters() if p.requires_grad}
-        if (float(cfg.trunk_lr_scale) != 1.0 and not freeze_trunk)
-        else None
-    )
+    mol_param_ids: set[int] = set()
+    if cfg.phase == 2 and (not freeze_trunk):
+        mol_param_ids = {id(p) for p in model.trunk.mol.parameters() if p.requires_grad}
+        if model.trunk.rich_bond_bias is not None:
+            mol_param_ids.update(id(p) for p in model.trunk.rich_bond_bias.parameters() if p.requires_grad)
+
+    lr_scale: dict[int, float] | None = None
+    if not freeze_trunk:
+        eff_mol_s = float(cfg.mol_lr_scale) if float(cfg.mol_lr_scale) >= 0.0 else float(cfg.trunk_lr_scale)
+        if float(cfg.trunk_lr_scale) != 1.0 or (not cfg.freeze_mol_encoder and eff_mol_s != 1.0):
+            lr_scale = {}
+            for p in model.trunk.parameters():
+                if not p.requires_grad:
+                    continue
+                if id(p) in mol_param_ids:
+                    lr_scale[id(p)] = eff_mol_s
+                else:
+                    lr_scale[id(p)] = float(cfg.trunk_lr_scale)
+
     hidden_mats, muon_blocks = _hidden_matrices_and_blocks(model)
     opts = make_optimizers(model, hidden_mats, cfg, lr_scale=lr_scale, blocks=muon_blocks)
+    anchors: list[tuple[torch.nn.Parameter, torch.Tensor, torch.Tensor, float]] = []
+    if cfg.phase == 2 and (not freeze_trunk) and (not cfg.freeze_mol_encoder) and cfg.mol_anchor_wd > 0.0 and mol_param_ids:
+        for opt in opts:
+            new_groups: list[dict] = []
+            for g in opt.param_groups:
+                mol_ps = [p for p in g["params"] if id(p) in mol_param_ids]
+                oth_ps = [p for p in g["params"] if id(p) not in mol_param_ids]
+                if mol_ps and oth_ps:
+                    g["params"] = oth_ps
+                    new_groups.append(g)
+                    g_m = dict(g)
+                    g_m["params"] = mol_ps
+                    g_m["weight_decay"] = 0.0
+                    g_m["lr"] = g["lr"].clone()
+                    new_groups.append(g_m)
+                    for p in mol_ps:
+                        anchors.append((p, p.detach().clone(), g_m["lr"], float(cfg.mol_anchor_wd)))
+                elif mol_ps:
+                    g["weight_decay"] = 0.0
+                    new_groups.append(g)
+                    for p in mol_ps:
+                        anchors.append((p, p.detach().clone(), g["lr"], float(cfg.mol_anchor_wd)))
+                else:
+                    new_groups.append(g)
+            opt.param_groups = new_groups
+
     ema_half = min(max(10, int(round(cfg.ema_epochs * steps_per_epoch))), max(10, total_steps // 10))
     ema_params = [p for p in model.parameters() if p.requires_grad]
     ema = EMA(ema_params, decay=math.exp(-math.log(2.0) / ema_half), fused=(device.type == "cuda"))
@@ -1166,6 +1260,7 @@ def train(cfg: TrainConfig) -> dict:
         ema,
         cfg.max_grad_norm if cfg.max_grad_norm > 0.0 else 1e9,
         enabled=(cfg.graphed_update and device.type == "cuda"),
+        anchors=anchors or None,
     )
 
     step = 0
@@ -1320,9 +1415,12 @@ def main() -> None:
     p.add_argument("--muon-lr", type=float, default=5e-3)
     p.add_argument("--warmup-epochs", type=float, default=0.5)
     p.add_argument("--trunk-lr-scale", type=float, default=1.0)
+    p.add_argument("--mol-lr-scale", type=float, default=-1.0)
+    p.add_argument("--mol-anchor-wd", type=float, default=0.0)
     p.add_argument("--freeze-mol-encoder", action="store_true")
     p.add_argument("--mle-weight", type=float, default=1.0)
     p.add_argument("--list-gen-weight", type=float, default=0.5)
+    p.add_argument("--list-cal-weight", type=float, default=0.0)
     p.add_argument("--swap-gen-weight", type=float, default=0.25)
     p.add_argument("--balance", type=str, default="np2")
     p.add_argument("--use-all-scans", action="store_true")
@@ -1343,8 +1441,11 @@ def main() -> None:
     p.add_argument("--d-pair", type=int, default=128)
     p.add_argument("--frag-layers", type=int, default=3)
     p.add_argument("--frag-heads", type=int, default=4)
+    p.add_argument("--frag-cascade-modes", type=int, default=0)
     p.add_argument("--frag-ssmax", action="store_true")
     p.add_argument("--frag-scale-invariant", action="store_true")
+    p.add_argument("--adduct-energy-film", action="store_true")
+    p.add_argument("--prob-subgraph-attr", action="store_true")
     p.add_argument("--checkpoint-cascade", action="store_true")
     p.add_argument("--grass-tau", type=float, default=0.01)
     p.add_argument("--denoise-mode", type=str, default="raw")
@@ -1353,6 +1454,7 @@ def main() -> None:
     p.add_argument("--miss-low-mz-cutoff", action="store_true")
     p.add_argument("--post-isotope-censor", action="store_true")
     p.add_argument("--cos-loss-weight", type=float, default=0.0)
+    p.add_argument("--frag-kl-weight", type=float, default=0.0)
     p.add_argument("--rich-bond-bias", action="store_true")
     p.add_argument("--richness-scan-weight", action="store_true")
     p.add_argument("--bilat-d", type=int, default=192)
@@ -1375,6 +1477,9 @@ def main() -> None:
     p.add_argument("--slate-diff", action="store_true")
     p.add_argument("--slate-diff-v2", action="store_true")
     p.add_argument("--slate-diff-v3", action="store_true")
+    p.add_argument("--slate-diff-v4", action="store_true")
+    p.add_argument("--slate-diff-attn-layers", type=int, default=1)
+    p.add_argument("--slate-diff-p-max", type=int, default=64)
     p.add_argument("--slate-diff-d", type=int, default=64)
     p.add_argument("--slate-diff-tau", type=float, default=2.0)
     p.add_argument("--slate-diff-bound", type=float, default=0.0)
@@ -1412,8 +1517,11 @@ def main() -> None:
         d_pair=args.d_pair,
         frag_layers=args.frag_layers,
         frag_heads=args.frag_heads,
+        frag_cascade_modes=args.frag_cascade_modes,
         frag_ssmax=args.frag_ssmax,
         frag_scale_invariant=args.frag_scale_invariant,
+        adduct_energy_film=args.adduct_energy_film,
+        prob_subgraph_attr=args.prob_subgraph_attr,
         checkpoint_cascade=args.checkpoint_cascade,
         grass_tau=args.grass_tau,
         denoise_mode=args.denoise_mode,
@@ -1422,6 +1530,7 @@ def main() -> None:
         miss_low_mz_cutoff=args.miss_low_mz_cutoff,
         post_isotope_censor=args.post_isotope_censor,
         cos_loss_weight=args.cos_loss_weight,
+        frag_kl_weight=args.frag_kl_weight,
         use_rich_bond_bias=args.rich_bond_bias,
         richness_scan_weight=args.richness_scan_weight,
         eval_max_peaks=args.max_peaks_per_scan,
@@ -1445,6 +1554,9 @@ def main() -> None:
         slate_diff_enabled=args.slate_diff,
         slate_diff_v2=args.slate_diff_v2,
         slate_diff_v3=args.slate_diff_v3,
+        slate_diff_v4=args.slate_diff_v4,
+        slate_diff_attn_layers=args.slate_diff_attn_layers,
+        slate_diff_p_max=args.slate_diff_p_max,
         slate_diff_d=args.slate_diff_d,
         slate_diff_tau=args.slate_diff_tau,
         slate_diff_bound=args.slate_diff_bound,
@@ -1471,9 +1583,12 @@ def main() -> None:
         muon_lr=args.muon_lr,
         warmup_epochs=args.warmup_epochs,
         trunk_lr_scale=args.trunk_lr_scale,
+        mol_lr_scale=args.mol_lr_scale,
+        mol_anchor_wd=args.mol_anchor_wd,
         freeze_mol_encoder=args.freeze_mol_encoder,
         mle_weight=args.mle_weight,
         list_gen_weight=args.list_gen_weight,
+        list_cal_weight=args.list_cal_weight,
         swap_gen_weight=args.swap_gen_weight,
         balance=args.balance,
         use_all_scans=args.use_all_scans,

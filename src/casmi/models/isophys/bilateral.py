@@ -371,7 +371,7 @@ def extract_peak_edge_features(
         "peak_ek": peak_ek,
         "peak_has": peak_has,
     }
-    if "form_lo_1" in trunk_out:
+    if "row_lo_1" in trunk_out or "form_lo_1" in trunk_out:
         with torch.no_grad():
             ew_q = (q_e.detach().clamp(0.0, 1.0) * 1e9).long().clamp(0, (1 << 30) - 1)
             ekey = torch.where(
@@ -383,12 +383,19 @@ def extract_peak_edge_features(
             peak_top_ekey.scatter_reduce_(0, ep_safe, ekey, reduce="amax", include_self=True)
             top_ok = (peak_top_ekey >= 0) & peak_has
             top_e = (peak_top_ekey & ((1 << 32) - 1)).clamp(0, max(E - 1, 0))
-            top_form = matching["row_formula"].long()[base_row[top_e]]
             z_q = torch.zeros((Q,), device=dev, dtype=torch.int64)
-            res["peak_lo_1"] = torch.where(top_ok, trunk_out["form_lo_1"][top_form], z_q)
-            res["peak_hi_1"] = torch.where(top_ok, trunk_out["form_hi_1"][top_form], z_q)
-            res["peak_lo_2"] = torch.where(top_ok, trunk_out["form_lo_2"][top_form], z_q)
-            res["peak_hi_2"] = torch.where(top_ok, trunk_out["form_hi_2"][top_form], z_q)
+            if "row_lo_1" in trunk_out:
+                top_r = base_row[top_e]
+                res["peak_lo_1"] = torch.where(top_ok, trunk_out["row_lo_1"][top_r], z_q)
+                res["peak_hi_1"] = torch.where(top_ok, trunk_out["row_hi_1"][top_r], z_q)
+                res["peak_lo_2"] = torch.where(top_ok, trunk_out["row_lo_2"][top_r], z_q)
+                res["peak_hi_2"] = torch.where(top_ok, trunk_out["row_hi_2"][top_r], z_q)
+            else:
+                top_form = matching["row_formula"].long()[base_row[top_e]]
+                res["peak_lo_1"] = torch.where(top_ok, trunk_out["form_lo_1"][top_form], z_q)
+                res["peak_hi_1"] = torch.where(top_ok, trunk_out["form_hi_1"][top_form], z_q)
+                res["peak_lo_2"] = torch.where(top_ok, trunk_out["form_lo_2"][top_form], z_q)
+                res["peak_hi_2"] = torch.where(top_ok, trunk_out["form_hi_2"][top_form], z_q)
     return res
 
 
@@ -556,6 +563,8 @@ def pack_bilateral_bag_tokens(
     if use_cut_feats:
         q_cuts = torch.where(q_has[..., None], peak_edge["peak_cuts"][q_idx], torch.zeros((*q_idx.shape, 4), device=dev, dtype=torch.float32))
         obs_parts.append(q_cuts)
+    obs_cut_cp = torch.where(q_has, peak_edge["peak_cuts"][q_idx, 0].detach().float(), torch.ones_like(q_w))
+    obs_ppm_cp = torch.where(q_has, q_dmz.detach().float().abs().clamp(0.0, 30.0), torch.full_like(q_w, 10.0))
     if use_rel_ppm:
         with torch.no_grad():
             mh_all = (peak_edge["peak_has"] & pv).float()
@@ -581,6 +590,7 @@ def pack_bilateral_bag_tokens(
             loo_da = (s_agg[q_s, 3] - qw_m * q_dmz_da.detach()) / w_other
             rel_ppm = torch.where(has_rel, (q_dmz.detach() - loo_ppm).clamp(-30.0, 30.0), torch.zeros_like(q_dmz))
             rel_da = torch.where(has_rel, (q_dmz_da.detach() - loo_da).clamp(-0.02, 0.02), torch.zeros_like(q_dmz))
+            obs_ppm_cp = torch.where(has_rel, rel_ppm.abs(), obs_ppm_cp)
             hr_f = has_rel.float()
             rel_feat = torch.stack(
                 (
@@ -770,6 +780,9 @@ def pack_bilateral_bag_tokens(
         "obs_u_cp": obs_u_logit,
         "obs_an_cp": obs_an_scalar,
         "obs_cal_cp": obs_cal_cp,
+        "obs_ek_cp": q_ek_rel[..., :4].detach().float(),
+        "obs_cut_cp": obs_cut_cp,
+        "obs_ppm_cp": obs_ppm_cp,
         "obs_pw_eff": obs_pw_eff,
         "bag_regime": bag_regime,
         "miss_feat": miss_feat,
@@ -805,11 +818,17 @@ def pack_bilateral_bag_tokens(
             iso_perm = trunk_out["iso_perm"]
             R_base = trunk_out["row_logits_k"].shape[1]
             miss_base_row = (iso_perm[miss_r] % R_base) if iso_perm is not None else miss_r
-            miss_form = matching["row_formula"].long()[miss_base_row]
-            m_lo1 = torch.where(miss_valid, trunk_out["form_lo_1"][miss_form], torch.zeros_like(miss_r))
-            m_hi1 = torch.where(miss_valid, trunk_out["form_hi_1"][miss_form], torch.zeros_like(miss_r))
-            m_lo2 = torch.where(miss_valid, trunk_out["form_lo_2"][miss_form], torch.zeros_like(miss_r))
-            m_hi2 = torch.where(miss_valid, trunk_out["form_hi_2"][miss_form], torch.zeros_like(miss_r))
+            if "row_lo_1" in trunk_out:
+                m_lo1 = torch.where(miss_valid, trunk_out["row_lo_1"][miss_base_row], torch.zeros_like(miss_r))
+                m_hi1 = torch.where(miss_valid, trunk_out["row_hi_1"][miss_base_row], torch.zeros_like(miss_r))
+                m_lo2 = torch.where(miss_valid, trunk_out["row_lo_2"][miss_base_row], torch.zeros_like(miss_r))
+                m_hi2 = torch.where(miss_valid, trunk_out["row_hi_2"][miss_base_row], torch.zeros_like(miss_r))
+            else:
+                miss_form = matching["row_formula"].long()[miss_base_row]
+                m_lo1 = torch.where(miss_valid, trunk_out["form_lo_1"][miss_form], torch.zeros_like(miss_r))
+                m_hi1 = torch.where(miss_valid, trunk_out["form_hi_1"][miss_form], torch.zeros_like(miss_r))
+                m_lo2 = torch.where(miss_valid, trunk_out["form_lo_2"][miss_form], torch.zeros_like(miss_r))
+                m_hi2 = torch.where(miss_valid, trunk_out["form_hi_2"][miss_form], torch.zeros_like(miss_r))
 
             all_lo1 = torch.cat((o_lo1, m_lo1), dim=1)
             all_hi1 = torch.cat((o_hi1, m_hi1), dim=1)

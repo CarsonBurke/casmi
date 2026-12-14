@@ -337,10 +337,12 @@ class GraphedUpdate:
     def __init__(
         self, params: list[torch.nn.Parameter], opts: list[torch.optim.Optimizer],
         ema: EMA, max_grad_norm: float, *, enabled: bool = True,
+        anchors: list[tuple[torch.nn.Parameter, torch.Tensor, torch.Tensor, float]] | None = None,
     ):
         self.params, self.opts, self.ema = params, opts, ema
         self.max_grad_norm = max_grad_norm
         self.enabled = enabled and params[0].is_cuda
+        self._anchors = list(anchors) if anchors else []
         self._pattern: tuple[int, ...] | None = None
         self._graph: torch.cuda.CUDAGraph | None = None
         self._grads: list[torch.Tensor] = []
@@ -352,6 +354,8 @@ class GraphedUpdate:
         torch._assert_async(torch.isfinite(norm), "nonfinite IsoFormer gradient")
         for opt in self.opts:
             opt.step()
+        for p, p0, lr_t, awd in self._anchors:
+            p.addcmul_(p0 - p, lr_t, value=awd)
         self.ema.update()
         return norm
 
