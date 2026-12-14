@@ -120,8 +120,7 @@ def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = 
                 exp_m = (ad_nmol[aids_c] * bag_mass[i] + ad_delta[aids_c]) / ad_absz[aids_c]
                 ppm_e = np.abs(sp_pmz[a_kept] - exp_m) / np.maximum(exp_m, 50.0) * 1.0e6
                 a_good = a_kept[aid_ok & np.isfinite(ppm_e) & (ppm_e <= 12.0)]
-                if len(a_good) > 0:
-                    a_kept = a_good
+                a_kept = a_good if len(a_good) > 0 else kept
             bag_train_scans.append(a_kept if len(a_kept) > 0 else kept)
         else:
             bag_train_scans.append(kept)
@@ -439,7 +438,7 @@ def extract_bag_from_raw_scans(
         p_m = p_m_raw if has_pmz else 100.0
         ok = np.isfinite(mz_arr) & np.isfinite(it_arr) & (it_arr > 0.0) & (mz_arr > 1.0)
         if has_pmz:
-            ok = ok & (mz_arr <= p_m_raw + 2.5)
+            ok = ok & (mz_arr <= p_m_raw + 2.0)
         mz_arr, it_arr = mz_arr[ok], it_arr[ok]
         pmz[idx] = p_m
         if len(mz_arr) > 0:

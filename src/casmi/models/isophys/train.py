@@ -998,6 +998,7 @@ def train(cfg: TrainConfig) -> dict:
             )
             print(f"negative bank built in {time.monotonic()-t_b:.1f}s", flush=True)
 
+        IndexedNegativeStore.ensure_mmap(bank_path)
         an_idx_path: Path | None = None
         fit_nbr_path: Path | None = None
         neg_nbr_path: Path | None = None
@@ -1016,7 +1017,6 @@ def train(cfg: TrainConfig) -> dict:
             else:
                 an_idx_obj = AnalogIndex.load(an_idx_path)
             an_idx_obj.ensure_mmap(an_idx_path)
-            IndexedNegativeStore.ensure_mmap(bank_path)
             fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_f{cfg.held}_s2_v1.npz"
             if not fit_nbr_path.is_file():
                 print(f"building fit AnalogNeighborCache at {fit_nbr_path}...", flush=True)

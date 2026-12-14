@@ -66,7 +66,7 @@ class SlateDiffHead(nn.Module):
             return torch.zeros((B, K), device=dev, dtype=torch.float32)
 
         with torch.no_grad():
-            u = u_cp.detach().float().clamp(-15.0, 15.0)
+            u = u_cp.detach().float().clamp(-15.0, 30.0)
             an = an_cp.detach().float().clamp(-5.0, 5.0)
             is_frag = (1.0 - is_prec.detach().float()).clamp(0.0, 1.0)
             frag_valid = peak_valid & (is_frag > 0.5)
