@@ -1349,7 +1349,7 @@ def main() -> None:
         workers=args.workers,
         tanimoto_cutoff=args.tanimoto_cutoff,
     )
-    AnalogIndex.ensure_mmap(out_p)
+    idx.ensure_mmap(out_p)
     n_ext = int((idx.mol_id < 0).sum())
     print(
         f"built {out_p}: entries={len(idx.mol_id)} (pos={len(idx.pos_indices)}, neg={len(idx.neg_indices)}, ext={n_ext})",
