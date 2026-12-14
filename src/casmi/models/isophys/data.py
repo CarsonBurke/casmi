@@ -991,25 +991,71 @@ def build_negative_bank(
 
 class IndexedNegativeStore:
     def __init__(self, bank_path: Path, *, heavy_3cut: bool = True):
-        data = np.load(bank_path, allow_pickle=True)
-        schema = str(data["schema"].item())
-        if schema not in NEG_BANK_SCHEMAS_OK:
-            raise ValueError(f"Mismatched negative bank schema in {bank_path}: {schema!r}")
-        self.schema = schema
-        self.neg_cache_rows = np.asarray(data["neg_cache_rows"], dtype=np.int64)
-        self.neg_strata = np.asarray(data["neg_strata"], dtype=np.int8) if "neg_strata" in data.files else None
-        self.neg_ik14_hash = np.asarray(data["neg_ik14_hash"], dtype=np.uint64) if "neg_ik14_hash" in data.files else None
-        if "uniq_cache_rows" in data.files:
-            ucr = np.asarray(data["uniq_cache_rows"], dtype=np.int64)
-            self.cache_row_to_pos = {int(r): i for i, r in enumerate(ucr.tolist())}
+        mm_dir = bank_path.with_suffix(".mmap")
+        if mm_dir.is_dir() and (mm_dir / "schema.txt").is_file():
+            schema = (mm_dir / "schema.txt").read_text().strip()
+            if schema not in NEG_BANK_SCHEMAS_OK:
+                raise ValueError(f"Mismatched negative bank schema in {mm_dir}: {schema!r}")
+            self.schema = schema
+            self.neg_cache_rows = np.load(mm_dir / "neg_cache_rows.npy", mmap_mode="r")
+            self.neg_strata = np.load(mm_dir / "neg_strata.npy", mmap_mode="r") if (mm_dir / "neg_strata.npy").is_file() else None
+            self.neg_ik14_hash = np.load(mm_dir / "neg_ik14_hash.npy", mmap_mode="r") if (mm_dir / "neg_ik14_hash.npy").is_file() else None
+            self.uniq_cache_rows_sorted = np.load(mm_dir / "uniq_cache_rows_sorted.npy", mmap_mode="r") if (mm_dir / "uniq_cache_rows_sorted.npy").is_file() else None
+            self.uniq_cache_rows_orig = np.load(mm_dir / "uniq_cache_rows_orig.npy", mmap_mode="r") if (mm_dir / "uniq_cache_rows_orig.npy").is_file() else None
         else:
-            self.cache_row_to_pos = {}
+            data = np.load(bank_path, allow_pickle=True)
+            schema = str(data["schema"].item())
+            if schema not in NEG_BANK_SCHEMAS_OK:
+                raise ValueError(f"Mismatched negative bank schema in {bank_path}: {schema!r}")
+            self.schema = schema
+            self.neg_cache_rows = np.asarray(data["neg_cache_rows"], dtype=np.int64)
+            self.neg_strata = np.asarray(data["neg_strata"], dtype=np.int8) if "neg_strata" in data.files else None
+            self.neg_ik14_hash = np.asarray(data["neg_ik14_hash"], dtype=np.uint64) if "neg_ik14_hash" in data.files else None
+            if "uniq_cache_rows" in data.files:
+                ucr = np.asarray(data["uniq_cache_rows"], dtype=np.int64)
+                ord_ = np.argsort(ucr, kind="mergesort")
+                self.uniq_cache_rows_sorted = ucr[ord_]
+                self.uniq_cache_rows_orig = ord_.astype(np.int32)
+            else:
+                self.uniq_cache_rows_sorted = None
+                self.uniq_cache_rows_orig = None
         self.cache = mol_cache()
         self.store = (
             Heavy3CutMolStore(self.cache, persistent=True, max_cache_bytes=64 << 20)
             if heavy_3cut
             else MolStore(self.cache)
         )
+
+    def lookup_cache_row_pos(self, c_row: int) -> int:
+        if self.uniq_cache_rows_sorted is None or self.uniq_cache_rows_orig is None or len(self.uniq_cache_rows_sorted) == 0:
+            return -1
+        pos = int(np.searchsorted(self.uniq_cache_rows_sorted, c_row))
+        if pos < len(self.uniq_cache_rows_sorted) and int(self.uniq_cache_rows_sorted[pos]) == c_row:
+            return int(self.uniq_cache_rows_orig[pos])
+        return -1
+
+    @staticmethod
+    def ensure_mmap(bank_path: Path) -> Path:
+        mm_dir = bank_path.with_suffix(".mmap")
+        if mm_dir.is_dir() and (mm_dir / "schema.txt").is_file():
+            return mm_dir
+        data = np.load(bank_path, allow_pickle=True)
+        schema = str(data["schema"].item())
+        tmp_dir = bank_path.with_suffix(".mmap.tmp")
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        np.save(tmp_dir / "neg_cache_rows.npy", np.asarray(data["neg_cache_rows"], dtype=np.int64))
+        if "neg_strata" in data.files:
+            np.save(tmp_dir / "neg_strata.npy", np.asarray(data["neg_strata"], dtype=np.int8))
+        if "neg_ik14_hash" in data.files:
+            np.save(tmp_dir / "neg_ik14_hash.npy", np.asarray(data["neg_ik14_hash"], dtype=np.uint64))
+        if "uniq_cache_rows" in data.files:
+            ucr = np.asarray(data["uniq_cache_rows"], dtype=np.int64)
+            ord_ = np.argsort(ucr, kind="mergesort")
+            np.save(tmp_dir / "uniq_cache_rows_sorted.npy", ucr[ord_])
+            np.save(tmp_dir / "uniq_cache_rows_orig.npy", ord_.astype(np.int32))
+        (tmp_dir / "schema.txt").write_text(schema + "\n")
+        tmp_dir.replace(mm_dir)
+        return mm_dir
 
     def _pick_indices(self, mol_id: int, n_neg: int, rng: np.random.Generator, stratified: bool) -> np.ndarray:
         row = self.neg_cache_rows[mol_id]

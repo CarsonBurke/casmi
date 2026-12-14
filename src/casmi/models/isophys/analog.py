@@ -334,6 +334,31 @@ class AnalogIndex:
 
     @classmethod
     def load(cls, path: Path) -> AnalogIndex:
+        mm_dir = path.with_suffix(".mmap")
+        if mm_dir.is_dir() and (mm_dir / "schema.txt").is_file():
+            schema = (mm_dir / "schema.txt").read_text().strip()
+            if schema != ANALOG_INDEX_SCHEMA:
+                raise ValueError(f"AnalogIndex schema mismatch: {schema!r} != {ANALOG_INDEX_SCHEMA!r}")
+            pol = np.load(mm_dir / "pol.npy", mmap_mode="r")
+            return cls(
+                schema=schema,
+                mol_id=np.load(mm_dir / "mol_id.npy", mmap_mode="r"),
+                pol=pol,
+                adduct_id=np.load(mm_dir / "adduct_id.npy", mmap_mode="r"),
+                pmz=np.load(mm_dir / "pmz.npy", mmap_mode="r"),
+                mass=np.load(mm_dir / "mass.npy", mmap_mode="r"),
+                ik14_hash=np.load(mm_dir / "ik14_hash.npy", mmap_mode="r"),
+                cluster=np.load(mm_dir / "cluster.npy", mmap_mode="r"),
+                skel=np.load(mm_dir / "skel.npy", mmap_mode="r"),
+                fp_u64=np.load(mm_dir / "fp_u64.npy", mmap_mode="r"),
+                fp_bits=np.load(mm_dir / "fp_bits.npy", mmap_mode="r"),
+                ref_mz=np.load(mm_dir / "ref_mz.npy", mmap_mode="r"),
+                ref_w=np.load(mm_dir / "ref_w.npy", mmap_mode="r"),
+                wl2_hashes=np.load(mm_dir / "wl2_hashes.npy", mmap_mode="r"),
+                wl2_off=np.load(mm_dir / "wl2_off.npy", mmap_mode="r"),
+                pos_indices=np.load(mm_dir / "pos_indices.npy", mmap_mode="r"),
+                neg_indices=np.load(mm_dir / "neg_indices.npy", mmap_mode="r"),
+            )
         d = np.load(path, allow_pickle=False)
         schema = str(d["schema"].item())
         if schema != ANALOG_INDEX_SCHEMA:
@@ -358,6 +383,21 @@ class AnalogIndex:
             pos_indices=np.flatnonzero(pol > 0).astype(np.int32),
             neg_indices=np.flatnonzero(pol < 0).astype(np.int32),
         )
+
+    def ensure_mmap(self, path: Path) -> Path:
+        mm_dir = path.with_suffix(".mmap")
+        if mm_dir.is_dir() and (mm_dir / "schema.txt").is_file():
+            return mm_dir
+        tmp_dir = path.with_suffix(".mmap.tmp")
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        for name in (
+            "mol_id", "pol", "adduct_id", "pmz", "mass", "ik14_hash", "cluster", "skel",
+            "fp_u64", "fp_bits", "ref_mz", "ref_w", "wl2_hashes", "wl2_off", "pos_indices", "neg_indices",
+        ):
+            np.save(tmp_dir / f"{name}.npy", np.asarray(getattr(self, name)))
+        (tmp_dir / "schema.txt").write_text(self.schema + "\n")
+        tmp_dir.replace(mm_dir)
+        return mm_dir
 
     def ref_wl2(self, ref_idx: int) -> np.ndarray:
         lo = int(self.wl2_off[ref_idx])
@@ -696,6 +736,18 @@ class AnalogNeighborCache:
 
     @classmethod
     def load(cls, path: Path) -> AnalogNeighborCache:
+        mm_dir = path.with_suffix(".mmap")
+        if mm_dir.is_dir() and (mm_dir / "schema.txt").is_file():
+            schema = (mm_dir / "schema.txt").read_text().strip()
+            if schema != ANALOG_NBR_SCHEMA:
+                raise ValueError(f"AnalogNeighborCache schema mismatch: {schema!r} != {ANALOG_NBR_SCHEMA!r}")
+            return cls(
+                schema=schema,
+                pos_idx=np.load(mm_dir / "pos_idx.npy", mmap_mode="r"),
+                pos_sim=np.load(mm_dir / "pos_sim.npy", mmap_mode="r"),
+                neg_idx=np.load(mm_dir / "neg_idx.npy", mmap_mode="r"),
+                neg_sim=np.load(mm_dir / "neg_sim.npy", mmap_mode="r"),
+            )
         d = np.load(path, allow_pickle=False)
         schema = str(d["schema"].item())
         if schema != ANALOG_NBR_SCHEMA:
@@ -707,6 +759,18 @@ class AnalogNeighborCache:
             neg_idx=d["neg_idx"].astype(np.int32),
             neg_sim=d["neg_sim"].astype(np.float16),
         )
+
+    def ensure_mmap(self, path: Path) -> Path:
+        mm_dir = path.with_suffix(".mmap")
+        if mm_dir.is_dir() and (mm_dir / "schema.txt").is_file():
+            return mm_dir
+        tmp_dir = path.with_suffix(".mmap.tmp")
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("pos_idx", "pos_sim", "neg_idx", "neg_sim"):
+            np.save(tmp_dir / f"{name}.npy", np.asarray(getattr(self, name)))
+        (tmp_dir / "schema.txt").write_text(self.schema + "\n")
+        tmp_dir.replace(mm_dir)
+        return mm_dir
 
 
 def build_neighbor_cache_for_smiles(

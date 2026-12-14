@@ -432,7 +432,7 @@ class Phase2Dataset(IterableDataset):
                             n_s = fit_nbrs.neg_sim[id_c]
                             excl_iks = bag_ik_excl
                         else:
-                            pos_c = neg_store.cache_row_to_pos.get(id_c, -1)
+                            pos_c = neg_store.lookup_cache_row_pos(id_c)
                             if pos_c >= 0:
                                 p_i = neg_nbrs.pos_idx[pos_c]
                                 p_s = neg_nbrs.pos_sim[pos_c]
@@ -998,20 +998,28 @@ def train(cfg: TrainConfig) -> dict:
                 print(f"AnalogIndex built ({len(an_idx_obj.mol_id)} entries) in {time.monotonic()-t_a:.1f}s", flush=True)
             else:
                 an_idx_obj = AnalogIndex.load(an_idx_path)
+            an_idx_obj.ensure_mmap(an_idx_path)
+            IndexedNegativeStore.ensure_mmap(bank_path)
             fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_f{cfg.held}_s2_v1.npz"
             if not fit_nbr_path.is_file():
                 print(f"building fit AnalogNeighborCache at {fit_nbr_path}...", flush=True)
                 t_a = time.monotonic()
-                build_neighbor_cache_for_smiles(an_idx_obj, fold.mol_smiles, fit_nbr_path, k=24, device=device)
+                fn_c = build_neighbor_cache_for_smiles(an_idx_obj, fold.mol_smiles, fit_nbr_path, k=24, device=device)
+                fn_c.ensure_mmap(fit_nbr_path)
                 print(f"fit neighbors built in {time.monotonic()-t_a:.1f}s", flush=True)
+            else:
+                AnalogNeighborCache.load(fit_nbr_path).ensure_mmap(fit_nbr_path)
             neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_s2_v1.npz"
             if not neg_nbr_path.is_file():
                 print(f"building neg AnalogNeighborCache at {neg_nbr_path}...", flush=True)
                 t_a = time.monotonic()
                 nb_d = np.load(bank_path, allow_pickle=True)
                 uniq_smis = [str(s) for s in nb_d["uniq_smiles"].tolist()]
-                build_neighbor_cache_for_smiles(an_idx_obj, uniq_smis, neg_nbr_path, k=24, device=device)
+                nn_c = build_neighbor_cache_for_smiles(an_idx_obj, uniq_smis, neg_nbr_path, k=24, device=device)
+                nn_c.ensure_mmap(neg_nbr_path)
                 print(f"neg neighbors ({len(uniq_smis)} mols) built in {time.monotonic()-t_a:.1f}s", flush=True)
+            else:
+                AnalogNeighborCache.load(neg_nbr_path).ensure_mmap(neg_nbr_path)
             analog_gpu_tables = an_idx_obj.to_gpu_tables(device)
             del an_idx_obj
 
