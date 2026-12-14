@@ -1227,7 +1227,7 @@ def test_withhold_own_and_masking_tautomer_and_extlib(tmp_path: Path, monkeypatc
         },
         {"QT": mass_e},
     )
-    assert seen_ckeys == [([canon_mk], [canon_mk])]
+    assert seen_ckeys == [([enol_ik], [canon_mk])]
 
     aliases = cf_inf._get_analog_mk_aliases(assets)
     assert canon_mk in aliases
@@ -1754,3 +1754,98 @@ def test_online_c3_ensembles_all_bag_models_fp_bitquery_and_formula(monkeypatch)
     assert seen_single[0]["top_formulas"][0] == "C2H6N2O"
     assert float(seen_single[0]["bit_query"][0]) == pytest.approx(3.0, abs=1e-5)
     assert float(seen_single[0]["query_fp_probs"][0]) == pytest.approx(float(torch.sigmoid(torch.tensor(2.0))), abs=1e-5)
+
+
+def test_get_analog_mk_aliases_zero_rdkit_when_by_pol_populated(monkeypatch) -> None:
+    enol = "CC(O)=CC(=O)C"
+    enol_ik = Chem.MolToInchiKey(Chem.MolFromSmiles(enol))[:14]
+    canon_mk = str(metric_key(enol))
+    assert enol_ik != canon_mk
+
+    mk_calls: list[str] = []
+
+    def _spy_mk(smi: str) -> str:
+        mk_calls.append(smi)
+        return str(metric_key(smi))
+
+    monkeypatch.setattr(cf_inf, "_cached_metric_key", _spy_mk)
+
+    an_idx = SimpleNamespace(
+        by_pol={
+            1: SimpleNamespace(
+                keys=np.asarray([canon_mk, "OTHERCANON0001"], dtype=object),
+                ik14s=np.asarray([enol_ik, "OTHERCANON0001"], dtype=object),
+            ),
+            -1: SimpleNamespace(
+                keys=np.asarray(["NEGCANON000001"], dtype=object),
+                ik14s=np.asarray(["NEGRAWALIAS001"], dtype=object),
+            ),
+        },
+        own_map={"OWNRAWALIAS001": "OWNCANON000001"},
+        ref_smiles={canon_mk: enol, "OTHERCANON0001": "CCO"},
+    )
+    c1_stub = SimpleNamespace(ik14_to_canon={"C1RAWALIAS0001": "C1CANON0000001"})
+    assets = SimpleNamespace(analog_index=an_idx, c1_lib=c1_stub, analog_mk_aliases=None)
+
+    aliases = cf_inf._get_analog_mk_aliases(assets)
+    assert mk_calls == []
+    assert enol_ik in aliases[canon_mk]
+    assert canon_mk in aliases[enol_ik]
+    assert "NEGRAWALIAS001" in aliases["NEGCANON000001"]
+    assert "OWNRAWALIAS001" in aliases["OWNCANON000001"]
+    assert "C1RAWALIAS0001" in aliases["C1CANON0000001"]
+    assert "OTHERCANON0001" not in aliases
+
+    an_no_pol = SimpleNamespace(ref_smiles={enol_ik: enol})
+    assets_fb = SimpleNamespace(analog_index=an_no_pol, c1_lib=None, analog_mk_aliases=None)
+    aliases_fb = cf_inf._get_analog_mk_aliases(assets_fb)
+    assert len(mk_calls) == 1
+    assert enol_ik in aliases_fb[canon_mk]
+
+
+def test_score_analog_chunk_skips_canon_metric_key_on_raw_candidates(monkeypatch) -> None:
+    enol = "CC(O)=CC(=O)C"
+    keto = "CC(=O)CC(=O)C"
+    enol_ik = Chem.MolToInchiKey(Chem.MolFromSmiles(enol))[:14]
+    canon_mk = str(metric_key(enol))
+    mass_e = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(enol)))
+
+    canon_calls: list[str] = []
+
+    def _spy_canon(smi: str) -> str:
+        canon_calls.append(smi)
+        return str(metric_key(smi))
+
+    monkeypatch.setattr(c3_online, "_canon_metric_key", _spy_canon)
+    cat_stub = SimpleNamespace(group_formula=np.zeros((0, 16), dtype=np.int16))
+    assets = SimpleNamespace(
+        device=torch.device("cpu"),
+        cat=cat_stub,
+        store_smi=None,
+        analog_index=None,
+    )
+    engine = c3_online.OnlineC3Engine(assets, use_pubchem=False, use_coco=False, workers=1)
+    scores = engine._score_analog_chunk(
+        ["Q1"],
+        {"Q1": [(enol_ik, enol, "test", 0.0, None, 0), ("LFQSCWFLJHTTHZ", "CCO", "test", 0.0, None, 0)]},
+        {
+            "Q1": [
+                {
+                    "ref_key": canon_mk,
+                    "ref_metric_key": canon_mk,
+                    "ref_smiles": keto,
+                    "sim_joint": 0.85,
+                    "sim_unshifted": 0.85,
+                    "sim_shifted": 0.85,
+                    "n_unshifted": 4,
+                    "n_shifted": 0,
+                    "is_plausible_edit": True,
+                    "n_spec_hits": 1,
+                    "delta_mass": 0.0,
+                }
+            ]
+        },
+        {"Q1": mass_e},
+    )
+    assert canon_calls == []
+    assert scores["Q1"].shape == (2,)

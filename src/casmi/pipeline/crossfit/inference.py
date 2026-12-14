@@ -29,6 +29,7 @@ from casmi.core.chem import (
     formula_mass,
     formula_vector,
     metric_key,
+    metric_keys,
     metric_keys_chunk,
     mol_formula_and_mass,
     normalize_adduct_alias,
@@ -40,7 +41,7 @@ from casmi.core.isotopes import DEFAULT_TOL_DA, _extract_scan
 from casmi.core.metric import MAX_RANK
 from casmi.core.runtime import deadline_exceeded, rss_stats_mb, shard_workers
 from casmi.core.spectra import AdductVocab
-from casmi.pipeline.crossfit import c1_gate, c3_gate, catalogue, entropy, pack, scorer
+from casmi.pipeline.crossfit import ROOT, c1_gate, c3_gate, catalogue, entropy, pack, scorer
 from casmi.pipeline.crossfit.pipeline_cfg import BAG_MAX_SCANS, SHIFT_POLICIES, PipelineConfig
 from casmi.pipeline.crossfit.serve import (
     FALLBACK_SMILES,
@@ -2452,6 +2453,27 @@ class InferenceAssets:
                 offload_coo=bool(cfg.analog_offload_coo or stage_gpu),
                 use_own_map=False,
             )
+            if not getattr(analog_index, "own_map", None) and not (c1_lib is not None and getattr(c1_lib, "ik14_to_canon", None)):
+                st_cand: Path | None = None
+                for base_d in (art_dir, static_root):
+                    for rel_p in ("library_open_v2/structures.parquet", "corpus/structures.parquet"):
+                        cand_p = base_d / rel_p
+                        if cand_p.is_file():
+                            st_cand = cand_p
+                            break
+                    if st_cand is not None:
+                        break
+                if st_cand is None:
+                    def_tr = ROOT / "data/raw/competition/train.parquet"
+                    def_st = ROOT / "data/corpus/structures.parquet"
+                    if def_st.is_file() and def_tr.is_file():
+                        try:
+                            if Path(train_path).resolve() == def_tr.resolve():
+                                st_cand = def_st
+                        except OSError:
+                            pass
+                if st_cand is not None:
+                    analog_index.own_map = c1_gate._load_structures_canon_map(st_cand)
             if cfg.use_analog_extlib and getattr(analog_index, "n_ext_reps", 0) <= 0:
                 raise ValueError("cfg.use_analog_extlib=True but external libraries yielded 0 valid spectra")
             has_analog_extlib = bool(cfg.use_analog_extlib and getattr(analog_index, "n_ext_reps", 0) > 0)
@@ -2628,13 +2650,73 @@ def _resolve_bayesian_params(
 def _get_analog_mk_aliases(assets: InferenceAssets) -> dict[str, set[str]]:
     if assets.analog_mk_aliases is not None:
         return assets.analog_mk_aliases
+    an_idx = assets.analog_index
+    if an_idx is None:
+        assets.analog_mk_aliases = {}
+        return assets.analog_mk_aliases
+
+    by_canon: dict[str, set[str]] = {}
+
+    def _add_pair(canon_k: str, raw_k: str) -> None:
+        if canon_k and raw_k and canon_k != raw_k:
+            grp = by_canon.setdefault(canon_k, {canon_k})
+            grp.add(raw_k)
+
+    by_pol = getattr(an_idx, "by_pol", None)
+    has_by_pol = False
+    if isinstance(by_pol, dict) and by_pol:
+        for pidx in by_pol.values():
+            ks = getattr(pidx, "keys", None)
+            iks = getattr(pidx, "ik14s", None)
+            if ks is None or iks is None or len(ks) == 0:
+                continue
+            has_by_pol = True
+            ks_l = ks.tolist() if isinstance(ks, np.ndarray) else ks
+            iks_l = iks.tolist() if isinstance(iks, np.ndarray) else iks
+            for k, ik in zip(ks_l, iks_l, strict=True):
+                if k != ik and k and ik:
+                    _add_pair(str(k), str(ik))
+
+    own_map = getattr(an_idx, "own_map", None)
+    has_own_map = bool(isinstance(own_map, dict) and own_map)
+    if has_own_map:
+        for raw_ik, ck in own_map.items():
+            if ck != raw_ik and ck and raw_ik:
+                _add_pair(str(ck), str(raw_ik))
+
+    c1_canon = getattr(assets.c1_lib, "ik14_to_canon", None)
+    has_c1_canon = bool(isinstance(c1_canon, dict) and c1_canon)
+    if has_c1_canon:
+        for raw_ik, ck in c1_canon.items():
+            if ck != raw_ik and ck and raw_ik:
+                _add_pair(str(ck), str(raw_ik))
+
+    keys_already_canon = bool(getattr(an_idx, "use_own_map", True)) or has_own_map or has_c1_canon
+    if not has_by_pol or not keys_already_canon:
+        ref_smiles_map: dict[str, str] = getattr(an_idx, "ref_smiles", {})
+        items = [(str(rk), str(rs)) for rk, rs in ref_smiles_map.items() if rs]
+        if len(items) <= 10_000:
+            for rkey, rsmi in items:
+                mk = _cached_metric_key(rsmi)
+                if mk and mk != rkey:
+                    _add_pair(mk, rkey)
+        else:
+            smis = [rs for _, rs in items]
+            mks = metric_keys(smis, workers=shard_workers(8))
+            for (rkey, _), mk_raw in zip(items, mks.tolist(), strict=True):
+                mk = mk_raw.decode("utf-8") if isinstance(mk_raw, (bytes, bytearray)) else str(mk_raw or "")
+                if mk and mk != rkey:
+                    _add_pair(mk, rkey)
+
     aliases: dict[str, set[str]] = {}
-    ref_smiles_map: dict[str, str] = getattr(assets.analog_index, "ref_smiles", {})
-    for rkey, rsmi in ref_smiles_map.items():
-        if rsmi:
-            mk = _cached_metric_key(rsmi)
-            if mk != rkey:
-                aliases.setdefault(mk, set()).add(rkey)
+    for grp in by_canon.values():
+        if len(grp) <= 1:
+            continue
+        for member in grp:
+            others = grp - {member}
+            if others:
+                aliases.setdefault(member, set()).update(others)
+
     assets.analog_mk_aliases = aliases
     return aliases
 

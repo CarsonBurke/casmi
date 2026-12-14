@@ -394,8 +394,6 @@ def search_pseudo_ms3_cores(
                 smi = pms3_idx.ref_smiles.get(rk) or pms3_idx.ref_smiles.get(ik, "")
                 if not smi:
                     continue
-                if excl and _cached_metric_key(smi) in excl:
-                    continue
                 ck = (pol_j, rj)
                 if ck in prep_cache:
                     prep = prep_cache[ck]
@@ -412,6 +410,8 @@ def search_pseudo_ms3_cores(
                     continue
                 sim = float(_sqrt_cosine(qm, qi, prep[0], prep[1], peak_tol))
                 if sim < min_sim:
+                    continue
+                if excl and _cached_metric_key(smi) in excl:
                     continue
                 prev = per_nl.get(rk)
                 if prev is None or sim > prev[1]:

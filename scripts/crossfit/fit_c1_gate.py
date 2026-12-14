@@ -286,12 +286,13 @@ def extract_panel_features(
         elif bag_ckpt is not None:
             bag_model, _rec, bag_adduct_names, _pr = bag_serve.load_bag_checkpoint(Path(bag_ckpt), bag_dev)
 
+    own_map, mol_keys = _load_own_map_and_mol_keys()
     lib = c1_gate.LibraryIndex(
         TRAIN,
         ext_lib_dir=ext_lib_dir,
         extra_ms2_parquets=extra_ms2_parquets,
+        own_map=own_map,
     )
-    own_map, mol_keys = _load_own_map_and_mol_keys()
     rem = pl.read_parquet(panel.PANEL / "removal_by_batch.parquet")
     rem_cls = {int(b): np.asarray(r, dtype=np.int64) for b, r in zip(rem["batch"].to_list(), rem["remove_rows"].to_list(), strict=True)}
     rem_all = {int(b): np.asarray(r, dtype=np.int64) for b, r in zip(rem["batch"].to_list(), rem["remove_rows_all"].to_list(), strict=True)}
@@ -314,6 +315,7 @@ def extract_panel_features(
     rows_all: list[dict] = []
     batches = sorted(rem_cls.keys())
     stage_fold_models = bool(bag_models_by_fold and len(bag_models_by_fold) > 1 and bag_dev is not None and bag_dev.type == "cuda")
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
     for b_id in batches:
         q_path = panel.QUERIES / f"batch{b_id:02d}/test.parquet"
         if not q_path.exists():
@@ -337,7 +339,10 @@ def extract_panel_features(
                         amp_dtype=bag_amp,
                     )
                 )
-        peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        if len(peaks_cache) > 200_000:
+            n_evict = len(peaks_cache) - 200_000
+            for old_k in list(peaks_cache.keys())[:n_evict]:
+                peaks_cache.pop(old_k, None)
         arm_hits_by_part: list[tuple[list[dict], list[dict[str, list[dict]]]]] = []
         for rmap, kmap, target in ((rem_cls, rem_k_cls, rows_cls), (rem_all, rem_k_all, rows_all)):
             part_maps: list[dict[str, list[dict]]] = []

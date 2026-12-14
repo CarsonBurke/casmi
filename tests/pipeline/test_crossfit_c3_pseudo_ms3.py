@@ -118,3 +118,76 @@ def test_detect_neutral_losses_cross_adduct_and_dehydrated() -> None:
     ]
     det_d = c3_pseudo_ms3.detect_neutral_losses(q_dehyd, specs)
     assert len(det_d) == 1 and det_d[0][1] == "C5H10O5"
+
+
+def test_search_pseudo_ms3_cores_checks_sim_before_metric_key(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    enol = "CC(O)=CC(=O)C"
+    enol_ik = Chem.MolToInchiKey(Chem.MolFromSmiles(enol))[:14]
+    canon_mk = str(metric_key(enol))
+    assert enol_ik != canon_mk
+    mass_e = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(enol)))
+    ag_pmz = mass_e + 1.007276
+
+    pentose = "OC1COC(O)C(O)C1O"
+    p_site = gen_couple.role_sites(pentose, "glycosyl")[0]
+    specs = c3_pseudo_ms3.clean_partner_specs({("glycosyl", "C5H10O5"): [(pentose, p_site, 300)]})
+    nl_da = float(specs[0][3])
+
+    fake_pidx = SimpleNamespace(
+        row_ids=np.array([0, 1, 2], dtype=np.int64),
+        keys=np.asarray(["DEC_KEY_1", "DEC_KEY_2", enol_ik], dtype=object),
+        ik14s=np.asarray(["DEC_KEY_1", "DEC_KEY_2", enol_ik], dtype=object),
+        adducts=np.asarray(["[M+H]+", "[M+H]+", "[M+H]+"], dtype=object),
+        pmz=np.array([ag_pmz, ag_pmz + 0.002, ag_pmz - 0.001], dtype=np.float64),
+        mz=np.array(
+            [
+                55.05, 67.05, 79.05,
+                53.04, 65.04, 77.04,
+                43.02, 85.03, 99.04,
+            ],
+            dtype=np.float32,
+        ),
+        inten=np.array([0.4, 0.7, 1.0, 0.4, 0.7, 1.0, 0.5, 0.8, 1.0], dtype=np.float32),
+        off=np.array([0, 3, 6, 9], dtype=np.int64),
+    )
+    fake_an = SimpleNamespace(
+        by_pol={1: fake_pidx},
+        ref_smiles={
+            "DEC_KEY_1": "CCC(=O)CC",
+            "DEC_KEY_2": "CCCC(=O)C",
+            enol_ik: enol,
+        },
+    )
+    pms3_idx = c3_pseudo_ms3.AnalogPseudoMS3Index(fake_an)
+
+    q_scans = {
+        "Q1": [
+            {
+                "precursor_mz": ag_pmz + nl_da,
+                "adduct": "[M+H]+",
+                "mz": np.array([43.02, 85.03, 99.04, ag_pmz], dtype=np.float64),
+                "intensity": np.array([0.5, 0.8, 1.0, 1.0], dtype=np.float32),
+            }
+        ]
+    }
+    det = {"Q1": c3_pseudo_ms3.detect_neutral_losses(q_scans["Q1"], specs)}
+    assert len(det["Q1"]) == 1
+
+    mk_calls: list[str] = []
+
+    def _spy_mk(smi: str) -> str:
+        mk_calls.append(smi)
+        return str(metric_key(smi))
+
+    monkeypatch.setattr(c3_pseudo_ms3, "_cached_metric_key", _spy_mk)
+
+    hits_open = c3_pseudo_ms3.search_pseudo_ms3_cores(q_scans, det, {}, analog_index=pms3_idx)
+    assert len(hits_open["Q1"]) == 1
+    assert hits_open["Q1"][0][0] == enol_ik
+    assert mk_calls == []
+
+    hits_excl = c3_pseudo_ms3.search_pseudo_ms3_cores(q_scans, det, {"Q1": {canon_mk}}, analog_index=pms3_idx)
+    assert hits_excl["Q1"] == []
+    assert mk_calls == [enol]

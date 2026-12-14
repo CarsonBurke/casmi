@@ -296,3 +296,121 @@ def test_library_index_ext_lib_dir_and_masking(tmp_path):
     assert "Q_ETH" in hits_masked
     assert "Q_PROP" not in hits_masked
     assert "Q_BUT" not in hits_masked
+
+
+def test_library_index_inverted_index_and_zero_rdkit_tautomer_ban(tmp_path, monkeypatch):
+    from rdkit import Chem
+
+    from casmi.core.chem import metric_key
+
+    enol = "CC(O)=CC(=O)C"
+    keto = "CC(=O)CC(=O)C"
+    enol_ik = Chem.MolToInchiKey(Chem.MolFromSmiles(enol))[:14]
+    canon_mk = str(metric_key(enol))
+    assert enol_ik != canon_mk
+    assert str(metric_key(keto)) == canon_mk
+
+    m_acac = c1_gate.formula_mass("C5H8O2")
+    m_eth = c1_gate.formula_mass("C2H6O")
+    mk_eth = str(metric_key("CCO"))
+
+    train_p = tmp_path / "train.parquet"
+    pl.DataFrame({
+        "inchikey14": [enol_ik, mk_eth],
+        "normalized_smiles": [enol, "CCO"],
+        "molecular_formula": ["C5H8O2", "C2H6O"],
+        "precursor_mz": [m_acac + PROTON, m_eth + PROTON],
+        "ionization_mode": ["POSITIVE", "POSITIVE"],
+        "adduct": ["[M+H]+", "[M+H]+"],
+        "ms2_mzs": [[43.02, 85.03, 101.06], [29.01, 31.02, 45.03]],
+        "ms2_normalized_intensities": [[0.4, 0.8, 1.0], [0.3, 0.7, 1.0]],
+    }).write_parquet(train_p)
+
+    ext_dir = tmp_path / "library_open_v2"
+    ext_dir.mkdir()
+    pl.DataFrame({
+        "mol_id": pl.Series([1, 2], dtype=pl.UInt32),
+        "key": [canon_mk, mk_eth],
+        "smiles": [keto, "CCO"],
+        "formula": ["C5H8O2", "C2H6O"],
+        "mass": [m_acac, m_eth],
+        "train_ik14s": [[canon_mk, enol_ik], [mk_eth]],
+    }).write_parquet(ext_dir / "structures.parquet")
+    pl.DataFrame({
+        "spec_id": pl.Series([1], dtype=pl.UInt32),
+        "mol_id": pl.Series([1], dtype=pl.UInt32),
+        "high_res": [True],
+        "adduct": ["[M+H]+"],
+        "mode": ["positive"],
+        "precursor_mz": [m_acac + PROTON],
+        "mz": [[43.02, 85.03, 101.06]],
+        "intensity": [[0.4, 0.8, 1.0]],
+    }).write_parquet(ext_dir / "spectra.parquet")
+
+    lib = c1_gate.LibraryIndex(train_p, ext_lib_dir=ext_dir)
+    assert lib.has_canon_key.tolist() == [True, True, True]
+    assert lib.key[0] == canon_mk
+    assert set(lib._rows_by_key[canon_mk]) == {0, 2}
+    assert set(lib._rows_by_ik14[enol_ik]) == {0, 2}
+    assert lib.indices_for_keys({canon_mk}).tolist() == [0, 2]
+    assert lib.indices_for_keys({enol_ik}).tolist() == [0, 2]
+
+    mk_calls: list[str] = []
+
+    def _spy_mk(smi: str) -> str:
+        mk_calls.append(smi)
+        return str(metric_key(smi))
+
+    monkeypatch.setattr(c1_gate, "metric_key", _spy_mk)
+
+    q_df = pl.DataFrame({
+        "molecule_id": ["Q_TAUT", "Q_ETH"],
+        "precursor_mz": [m_acac + PROTON, m_eth + PROTON],
+        "ionization_mode": ["positive", "positive"],
+        "adduct": ["[M+H]+", "[M+H]+"],
+        "ms2_mzs": [[43.02, 85.03, 101.06], [29.01, 31.02, 45.03]],
+        "ms2_normalized_intensities": [[0.4, 0.8, 1.0], [0.3, 0.7, 1.0]],
+    })
+    h_pm = c1_gate.search_library(
+        q_df,
+        lib,
+        per_mol_removed_keys={"Q_TAUT": {canon_mk}},
+        hidden_electron_shift=False,
+        top_k=5,
+    )
+    assert "Q_TAUT" not in h_pm
+    assert "Q_ETH" in h_pm
+    assert mk_calls == []
+
+    h_raw = c1_gate.search_library(
+        q_df,
+        lib,
+        removed_keys={enol_ik},
+        hidden_electron_shift=False,
+        top_k=5,
+    )
+    assert "Q_TAUT" not in h_raw
+    assert "Q_ETH" in h_raw
+    assert mk_calls == []
+
+    lib_uncanon = c1_gate.LibraryIndex(train_p)
+    assert lib_uncanon.has_canon_key.tolist() == [False, False]
+    h_u1 = c1_gate.search_library(
+        q_df,
+        lib_uncanon,
+        per_mol_removed_keys={"Q_TAUT": {canon_mk}},
+        hidden_electron_shift=False,
+        top_k=5,
+    )
+    assert "Q_TAUT" not in h_u1
+    assert set(mk_calls) == {enol, "CCO"}
+    assert len(mk_calls) == 2
+    h_u2 = c1_gate.search_library(
+        q_df,
+        lib_uncanon,
+        per_mol_removed_keys={"Q_TAUT": {canon_mk}},
+        hidden_electron_shift=False,
+        top_k=5,
+    )
+    assert "Q_TAUT" not in h_u2
+    assert len(mk_calls) == 2
