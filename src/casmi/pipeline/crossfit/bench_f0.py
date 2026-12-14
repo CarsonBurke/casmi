@@ -13,7 +13,7 @@ from scipy.stats import fisher_exact
 
 from casmi.core.chem import metric_key, metric_keys_chunk
 from casmi.core.metric import MAX_RANK, expected_rr
-from casmi.pipeline.crossfit import ROOT, c1_gate, catalogue, lb_calibrate, panel
+from casmi.pipeline.crossfit import OUT, ROOT, c1_gate, catalogue, folds, lb_calibrate, panel
 
 C2_BENCH_DIR = panel.RUNS / "c2_np_bench_f0"
 EXT_BENCH_DIR = panel.RUNS / "ext_bench_f0"
@@ -129,50 +129,89 @@ def detect_spectral_ext_c3_leak(
     }
 
 
+def _parse_int_tuple(v: object) -> tuple[int, ...] | None:
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (list, tuple, set)):
+        vals: list[int] = []
+        for item in v:
+            if isinstance(item, bool):
+                return None
+            try:
+                vals.append(int(item))
+            except (TypeError, ValueError):
+                return None
+        return tuple(vals)
+    try:
+        return (int(v),)
+    except (TypeError, ValueError):
+        return None
+
+
 def _extract_held_set(obj: object) -> tuple[int, ...] | None:
     if isinstance(obj, dict):
-        for k in ("held_fold", "held"):
-            v = obj.get(k)
-            if v is None or isinstance(v, bool):
-                continue
-            if isinstance(v, (list, tuple)):
-                vals: list[int] = []
-                ok = True
-                for item in v:
-                    if isinstance(item, bool):
-                        ok = False
-                        break
-                    try:
-                        vals.append(int(item))
-                    except (TypeError, ValueError):
-                        ok = False
-                        break
-                if ok:
-                    return tuple(vals)
-                continue
-            try:
-                return (int(v),)
-            except (TypeError, ValueError):
-                pass
-        for sub_k in ("config", "recipe", "cfg"):
+        primary: tuple[int, ...] | None = None
+        for k in ("outer_held", "held_fold", "held"):
+            got = _parse_int_tuple(obj.get(k))
+            if got is not None:
+                primary = got
+                break
+        if primary is not None:
+            extra = _parse_int_tuple(obj.get("held_extra"))
+            if extra:
+                merged = list(primary)
+                for x in extra:
+                    if x not in merged:
+                        merged.append(x)
+                return tuple(merged)
+            return primary
+        for sub_k in ("config", "recipe", "cfg", "info"):
             sub = obj.get(sub_k)
             if isinstance(sub, dict):
                 got = _extract_held_set(sub)
                 if got is not None:
                     return got
             elif sub is not None:
-                v = getattr(sub, "held", None)
-                if v is not None and not isinstance(v, bool):
-                    if isinstance(v, (list, tuple)):
-                        try:
-                            return tuple(int(x) for x in v if not isinstance(x, bool))
-                        except (TypeError, ValueError):
-                            pass
-                    else:
-                        try:
-                            return (int(v),)
-                        except (TypeError, ValueError):
-                            pass
+                for attr_k in ("outer_held", "held_fold", "held"):
+                    got = _parse_int_tuple(getattr(sub, attr_k, None))
+                    if got is not None:
+                        extra = _parse_int_tuple(getattr(sub, "held_extra", None))
+                        if extra:
+                            merged = list(got)
+                            for x in extra:
+                                if x not in merged:
+                                    merged.append(x)
+                            return tuple(merged)
+                        return got
+    return None
+
+
+def _extract_target_folds(obj: object) -> tuple[int, ...] | None:
+    if isinstance(obj, dict):
+        for k in ("target_folds", "target_fold"):
+            got = _parse_int_tuple(obj.get(k))
+            if got is not None:
+                return got
+        for sub_k in ("config", "recipe", "cfg", "info"):
+            sub = obj.get(sub_k)
+            if isinstance(sub, dict):
+                got = _extract_target_folds(sub)
+                if got is not None:
+                    return got
+    return None
+
+
+def _load_iso_analog_mol_ids(path: Path) -> np.ndarray | None:
+    if path.is_dir():
+        mp = path / "mol_id.npy"
+        if not mp.is_file():
+            return None
+        return np.asarray(np.load(mp, mmap_mode="r"), dtype=np.int64)
+    if path.is_file() and path.suffix == ".npz":
+        with np.load(path) as data:
+            if "mol_id" not in data:
+                return None
+            return np.asarray(data["mol_id"], dtype=np.int64)
     return None
 
 
@@ -186,12 +225,27 @@ def _fmt_held(held_vals: tuple[int, ...]) -> str:
     return str(held_vals[0]) if len(held_vals) == 1 else str(list(held_vals))
 
 
+def novel_scaf_absent_np_ids(fold: int = 0) -> set[int]:
+    audit_p = OUT / "inputs/absent_np_audit.parquet"
+    if not audit_p.is_file():
+        return set()
+    audit = (
+        pl.read_parquet(audit_p)
+        .filter((pl.col("np_score") >= 1.0) & (~pl.col("np_scaf").fill_null(False)))
+        .select(pl.col("mol_id").cast(pl.Int64))
+    )
+    f_df = folds.load().filter(pl.col("fold") == int(fold)).select(pl.col("mol_id").cast(pl.Int64))
+    joined = audit.join(f_df, on="mol_id", how="inner")
+    return {int(x) for x in joined["mol_id"].to_list()}
+
+
 def audit_bundle_fold(
     bundle: Path,
     fold: int,
     cfg: object | None = None,
     *,
     check_ckpts: bool = True,
+    folds_df: pl.DataFrame | None = None,
 ) -> list[str]:
     want = int(fold)
     b = Path(bundle)
@@ -245,6 +299,58 @@ def audit_bundle_fold(
             if h_bk is not None and not _held_matches(h_bk, want):
                 issues.append(f"ANALOG_BANK_FOLD_MISMATCH:{mf.parent.name}:held={_fmt_held(h_bk)}:want={want}")
 
+    c3_mode_eff = str(getattr(cfg, "c3_mode", "off")).strip().lower() if cfg is not None else "online"
+    use_c3_any = cfg is None or (bool(getattr(cfg, "use_c3", False)) and c3_mode_eff != "off")
+    if use_c3_any:
+        for gname in ("c3_gate.json", "c3_trigger_gate.json"):
+            c3g_p = art / gname
+            if c3g_p.is_file():
+                try:
+                    h_c3g = _extract_held_set(json.loads(c3g_p.read_text(encoding="utf-8")))
+                except Exception:
+                    h_c3g = None
+                if h_c3g is not None and not _held_matches(h_c3g, want):
+                    issues.append(f"C3_GATE_FOLD_MISMATCH:{c3g_p.name}:held={_fmt_held(h_c3g)}:want={want}")
+
+    want_iso_an = cfg is None or bool(getattr(cfg, "use_isophys", False))
+    if want_iso_an:
+        iso_an_targets: list[Path] = []
+        mmap_p = art / "isophys_analog_idx.mmap"
+        npz_p = art / "isophys_analog_idx.npz"
+        if mmap_p.is_dir() and (mmap_p / "mol_id.npy").is_file():
+            iso_an_targets.append(mmap_p)
+        elif npz_p.is_file():
+            iso_an_targets.append(npz_p)
+        if not iso_an_targets:
+            for cand_p in sorted(art.iterdir()):
+                if cand_p.name.startswith("isophys_analog_idx") and (
+                    (cand_p.is_dir() and (cand_p / "mol_id.npy").is_file()) or (cand_p.is_file() and cand_p.suffix == ".npz")
+                ):
+                    iso_an_targets.append(cand_p)
+        if iso_an_targets:
+            f_tbl = folds_df
+            if f_tbl is None:
+                try:
+                    f_tbl = folds.load()
+                except Exception:
+                    f_tbl = None
+            if f_tbl is not None and "mol_id" in f_tbl.columns and "fold" in f_tbl.columns:
+                mask_expr = pl.col("fold") == want
+                if "buffer" in f_tbl.columns:
+                    mask_expr = mask_expr | ((pl.col("buffer") & (1 << want)) != 0)
+                bad_mids = np.unique(f_tbl.filter(mask_expr)["mol_id"].to_numpy().astype(np.int64))
+                if len(bad_mids):
+                    for ia_p in iso_an_targets:
+                        mids = _load_iso_analog_mol_ids(ia_p)
+                        if mids is None or not len(mids):
+                            continue
+                        pos_mids = mids[mids >= 0]
+                        if not len(pos_mids):
+                            continue
+                        n_leak = int(np.isin(pos_mids, bad_mids).sum())
+                        if n_leak > 0:
+                            issues.append(f"ISO_ANALOG_IDX_FOLD_LEAK:{ia_p.name}:leaked={n_leak}:want={want}")
+
     if check_ckpts and cfg is not None:
         import torch
 
@@ -279,7 +385,33 @@ def audit_bundle_fold(
                 if h_i is not None and not _held_matches(h_i, want):
                     issues.append(f"ISO_CKPT_FOLD_MISMATCH:{ip.name}:held={_fmt_held(h_i)}:want={want}")
 
-        if bool(getattr(cfg, "use_c3", False)) and str(getattr(cfg, "c3_mode", "off")) == "online":
+        eff_s2_fn = getattr(cfg, "effective_s2v6_ckpts", None)
+        if callable(eff_s2_fn):
+            s2_rels = list(eff_s2_fn())
+        else:
+            s2_rels = list(getattr(cfg, "s2v6_ckpts", ()) or ())
+            raw_s2 = getattr(cfg, "s2v6_ckpt", None)
+            if not s2_rels and raw_s2 is not None:
+                s2_s = str(raw_s2).strip()
+                if s2_s and s2_s.lower() != "none":
+                    s2_rels = [s2_s]
+        for s2_rel in s2_rels:
+            s2_p = art / s2_rel
+            if not s2_p.is_file():
+                continue
+            try:
+                ck_s2 = torch.load(s2_p, map_location="cpu", weights_only=False)
+            except Exception:
+                ck_s2 = None
+            if ck_s2 is not None:
+                h_s2 = _extract_held_set(ck_s2)
+                if h_s2 is not None and not _held_matches(h_s2, want):
+                    issues.append(f"S2V6_CKPT_FOLD_MISMATCH:{s2_p.name}:held={_fmt_held(h_s2)}:want={want}")
+                t_s2 = _extract_target_folds(ck_s2)
+                if t_s2 is not None and want in t_s2:
+                    issues.append(f"S2V6_CKPT_TARGET_LEAK:{s2_p.name}:target={_fmt_held(t_s2)}:want={want}")
+
+        if bool(getattr(cfg, "use_c3", False)) and c3_mode_eff == "online":
             raw_wr = getattr(cfg, "c3_writer_ckpt", None)
             wr_p: Path | None = None
             if raw_wr is not None:

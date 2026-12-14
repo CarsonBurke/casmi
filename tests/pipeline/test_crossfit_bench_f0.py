@@ -1488,3 +1488,163 @@ def test_scoreboard_discover_panel1012_runs(tmp_path: Path):
     assert rows[0]["strict_rr"] == pytest.approx(0.8177)
     assert rows[0]["d_v13nw"] == pytest.approx(0.0010)
     assert rows[0]["e180"] == pytest.approx(0.8944)
+
+
+def test_audit_bundle_fold_catches_iso_analog_s2v6_and_c3_gate(tmp_path: Path):
+    bundle = tmp_path / "b_deep"
+    art = bundle / "artifacts"
+    ia_dir = art / "isophys_analog_idx.mmap"
+    ia_dir.mkdir(parents=True)
+
+    folds_df = pl.DataFrame(
+        {
+            "mol_id": [10, 20, 30, 40],
+            "fold": [0, 1, 2, 2],
+            "buffer": [0, 0, 1, 2],
+        },
+        schema={"mol_id": pl.Int64, "fold": pl.Int8, "buffer": pl.UInt8},
+    )
+
+    np.save(ia_dir / "mol_id.npy", np.array([-1, 10, 30, 40], dtype=np.int32))
+    (art / "c3_gate.json").write_text(json.dumps({"held_fold": 1}), encoding="utf-8")
+    torch.save({"info": {"outer_held": 1, "target_fold": 0}}, art / "s2v6_ranker.pt")
+
+    cfg = PipelineConfig(
+        stage1_kind="bag",
+        bag_ckpts=(),
+        use_isophys=True,
+        iso_ckpts=(),
+        use_c1_gate=False,
+        use_analog=False,
+        alpha_prior=0.0,
+        use_c3=True,
+        c3_mode="online",
+        s2v6_ckpt="s2v6_ranker.pt",
+    )
+
+    issues_f0 = bench_f0.audit_bundle_fold(bundle, 0, cfg=cfg, folds_df=folds_df)
+    assert any(x.startswith("ISO_ANALOG_IDX_FOLD_LEAK:isophys_analog_idx.mmap:leaked=2:want=0") for x in issues_f0)
+    assert any(x.startswith("C3_GATE_FOLD_MISMATCH:c3_gate.json:held=1:want=0") for x in issues_f0)
+    assert any(x.startswith("S2V6_CKPT_FOLD_MISMATCH:s2v6_ranker.pt:held=1:want=0") for x in issues_f0)
+    assert any(x.startswith("S2V6_CKPT_TARGET_LEAK:s2v6_ranker.pt:target=0:want=0") for x in issues_f0)
+
+    np.save(ia_dir / "mol_id.npy", np.array([-1, 20, 40], dtype=np.int32))
+    (art / "c3_gate.json").write_text(json.dumps({"held_fold": 0}), encoding="utf-8")
+    torch.save({"info": {"outer_held": 0, "target_fold": 1}}, art / "s2v6_ranker.pt")
+    assert bench_f0.audit_bundle_fold(bundle, 0, cfg=cfg, folds_df=folds_df) == []
+
+    (ia_dir / "mol_id.npy").unlink()
+    np.savez(art / "isophys_analog_idx.npz", mol_id=np.array([-1, 30], dtype=np.int32))
+    issues_npz = bench_f0.audit_bundle_fold(bundle, 0, cfg=cfg, folds_df=folds_df)
+    assert any(x.startswith("ISO_ANALOG_IDX_FOLD_LEAK:isophys_analog_idx.npz:leaked=1:want=0") for x in issues_npz)
+
+    (art / "isophys_analog_idx.npz").unlink()
+    torch.save({"config": {"held": 0, "held_extra": [1]}}, art / "bag_multi.pt")
+    torch.save({"info": {"outer_held": 0, "target_fold": 1}}, art / "s2v6_a.pt")
+    torch.save({"info": {"outer_held": 2, "target_fold": 1}}, art / "s2v6_b.pt")
+    (art / "c3_trigger_gate.json").write_text(json.dumps({"held_fold": 2}), encoding="utf-8")
+    cfg_m = PipelineConfig(
+        stage1_kind="bag",
+        bag_ckpts=("bag_multi.pt",),
+        use_isophys=False,
+        use_c1_gate=False,
+        use_analog=False,
+        alpha_prior=0.0,
+        use_c3=True,
+        c3_mode="static",
+        s2v6_ckpts=("s2v6_a.pt", "s2v6_b.pt"),
+    )
+    issues_m0 = bench_f0.audit_bundle_fold(bundle, 0, cfg=cfg_m, folds_df=folds_df)
+    assert not any("BAG_CKPT_FOLD_MISMATCH" in x for x in issues_m0)
+    assert any("S2V6_CKPT_FOLD_MISMATCH:s2v6_b.pt" in x for x in issues_m0)
+    assert any("C3_GATE_FOLD_MISMATCH:c3_trigger_gate.json" in x for x in issues_m0)
+    issues_m1 = bench_f0.audit_bundle_fold(bundle, 1, cfg=cfg_m, folds_df=folds_df)
+    assert not any("BAG_CKPT_FOLD_MISMATCH" in x for x in issues_m1)
+    issues_m2 = bench_f0.audit_bundle_fold(bundle, 2, cfg=cfg_m, folds_df=folds_df)
+    assert any("BAG_CKPT_FOLD_MISMATCH:bag_multi.pt" in x for x in issues_m2)
+
+
+def test_analog_only_open_ext_mutual_exclusion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    bundle, static, base_cfg = _build_synthetic_bundle_and_static(tmp_path)
+    tr_p = static / "train.parquet"
+    pl.DataFrame(
+        {
+            "inchikey14": ["AAAAAAAAAAAAAA"],
+            "normalized_smiles": ["CCO"],
+            "molecular_formula": ["C2H6O"],
+            "ionization_mode": ["positive"],
+            "instrument_type": ["Orbitrap"],
+            "adduct": ["[M+H]+"],
+            "precursor_mz": [47.049141],
+            "ms2_mzs": [[29.01, 45.03]],
+            "ms2_normalized_intensities": [[0.5, 1.0]],
+        }
+    ).write_parquet(tr_p)
+    empty_ext = pl.DataFrame(
+        {
+            "metric_key": [],
+            "inchikey14": [],
+            "normalized_smiles": [],
+            "mass": [],
+            "ionization_mode": [],
+            "adduct": [],
+            "precursor_mz": [],
+            "ms2_mzs": [],
+            "ms2_normalized_intensities": [],
+        },
+        schema={
+            "metric_key": pl.String,
+            "inchikey14": pl.String,
+            "normalized_smiles": pl.String,
+            "mass": pl.Float64,
+            "ionization_mode": pl.String,
+            "adduct": pl.String,
+            "precursor_mz": pl.Float64,
+            "ms2_mzs": pl.List(pl.Float64),
+            "ms2_normalized_intensities": pl.List(pl.Float64),
+        },
+    )
+    empty_ext.write_parquet(static / "open_ext_v4_ms2_hr.parquet")
+    empty_ext.write_parquet(static / "open_ext_netnew_ms2_hr.parquet")
+    empty_ext.write_parquet(static / "open_ext_wave2_ms2_hr.parquet")
+
+    seen: dict[str, list[str]] = {}
+
+    class _DummyAnalog:
+        n_ext_reps = 1
+
+        def __init__(self, _train, **kw):
+            seen["extra"] = [Path(p).name for p in (kw.get("extra_ms2_parquets") or ())]
+
+    import casmi.pipeline.crossfit.analog_engine as an_mod
+
+    monkeypatch.setattr(an_mod, "AnalogIndex", _DummyAnalog)
+    cfg = PipelineConfig(
+        stage1_kind="crossfit",
+        max_scans=4,
+        max_peaks=64,
+        chunk_size=2,
+        use_c1_gate=False,
+        use_analog=True,
+        use_analog_extlib=True,
+        use_c1_open_ext=True,
+    )
+    InferenceAssets.load(bundle, static, cfg, device_name="cpu", strict=True)
+    assert seen["extra"] == ["open_ext_v4_ms2_hr.parquet", "open_ext_wave2_ms2_hr.parquet"]
+
+    empty_ext.write_parquet(bundle / "artifacts/open_ext_netnew_ms2_hr.parquet")
+    InferenceAssets.load(bundle, static, cfg, device_name="cpu", strict=True)
+    assert seen["extra"] == ["open_ext_netnew_ms2_hr.parquet", "open_ext_wave2_ms2_hr.parquet"]
+
+    cfg_off = PipelineConfig(
+        stage1_kind="crossfit",
+        max_scans=4,
+        max_peaks=64,
+        chunk_size=2,
+        use_c1_gate=False,
+        use_analog=True,
+        use_analog_extlib=True,
+        use_c1_open_ext=False,
+    )
+    InferenceAssets.load(bundle, static, cfg_off, device_name="cpu", strict=True)
+    assert seen["extra"] == ["open_ext_netnew_ms2_hr.parquet"]

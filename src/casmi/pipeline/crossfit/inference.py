@@ -3413,20 +3413,41 @@ class InferenceAssets:
                             )
                         if mb26_a is not None:
                             ext_extra_ms2.append(mb26_a)
-                    for ex_name in ("open_ext_v4_ms2_hr.parquet", "open_ext_netnew_ms2_hr.parquet", "open_ext_wave2_ms2_hr.parquet"):
-                        ex_a = _find_optional_unique(
+                    open_ext_a: Path | None = None
+                    for ex_name in ("open_ext_v4_ms2_hr.parquet", "open_ext_netnew_ms2_hr.parquet"):
+                        cand_ex = _find_optional_unique(
                             [art_dir],
                             lambda p, _n=ex_name: p.is_file() and p.name == _n,
                             ex_name,
                         )
-                        if ex_a is None and cfg.use_c1_open_ext:
-                            ex_a = _find_optional_unique(
+                        if cand_ex is not None:
+                            open_ext_a = cand_ex
+                            break
+                    if open_ext_a is None and cfg.use_c1_open_ext:
+                        for ex_name in ("open_ext_v4_ms2_hr.parquet", "open_ext_netnew_ms2_hr.parquet"):
+                            cand_ex = _find_optional_unique(
                                 [static_root],
                                 lambda p, _n=ex_name: p.is_file() and p.name == _n,
                                 ex_name,
                             )
-                        if ex_a is not None and ex_a not in ext_extra_ms2:
-                            ext_extra_ms2.append(ex_a)
+                            if cand_ex is not None:
+                                open_ext_a = cand_ex
+                                break
+                    if open_ext_a is not None and open_ext_a not in ext_extra_ms2:
+                        ext_extra_ms2.append(open_ext_a)
+                    w2_a = _find_optional_unique(
+                        [art_dir],
+                        lambda p: p.is_file() and p.name == "open_ext_wave2_ms2_hr.parquet",
+                        "open_ext_wave2_ms2_hr.parquet",
+                    )
+                    if w2_a is None and cfg.use_c1_open_ext:
+                        w2_a = _find_optional_unique(
+                            [static_root],
+                            lambda p: p.is_file() and p.name == "open_ext_wave2_ms2_hr.parquet",
+                            "open_ext_wave2_ms2_hr.parquet",
+                        )
+                    if w2_a is not None and w2_a not in ext_extra_ms2:
+                        ext_extra_ms2.append(w2_a)
                 if (
                     ext_gnps_dir is None
                     and ext_mb_path is None
