@@ -51,6 +51,7 @@ class InverseConfig:
     cross_physics: bool = False
     cross_attn_gate: bool = False
     cross_curve: bool = False
+    cross_logit_cap: float = 0.0
     graph_fp_dropout: float = 0.0
     rich_bonds: bool = False
     source_prior: int = 0
@@ -337,6 +338,7 @@ class CrossHead(nn.Module):
                                     for _ in range(cfg.cross_layers))
         self.ln = nn.LayerNorm(d)
         self.score = nn.Linear(d, 1)
+        self.logit_cap = float(cfg.cross_logit_cap)
 
     def queries(self, q: torch.Tensor, ann: torch.Tensor, frag: torch.Tensor | None = None,
                 fstat: torch.Tensor | None = None, curve: torch.Tensor | None = None) -> torch.Tensor:
@@ -479,6 +481,8 @@ class CrossHead(nn.Module):
         with torch.autocast(x.device.type, enabled=False):
             state = self.ln(x[:, 0].float())
             logit = self.score(state).squeeze(-1)
+            if self.logit_cap > 0.0:
+                logit = self.logit_cap * torch.tanh(logit / self.logit_cap)
             return (logit, state) if return_state else logit
 
 

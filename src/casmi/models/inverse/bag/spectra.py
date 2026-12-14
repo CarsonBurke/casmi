@@ -290,7 +290,7 @@ def _select(mz, inten, count, scans, caps, floors, keep, drop_mask):
 def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, multi, row, start, row_len,
           tok_mz, tok_int, tok_iso, tok_phys, tok_kind, tok_unit, tok_scan, sc_prec, sc_adduct, sc_ce, sc_iso, sc_index,
           sc_tok, sc_valid, sc_iso_ok, u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_curve, x_mz, x_delta, x_add,
-          deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table):
+          deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table, cal_scale):
     U, S = scans.shape
     Q = x_tok.shape[1] - 1
     buf_mz = np.empty(PEAKS)
@@ -298,6 +298,7 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
     for u in range(U):
         if row[u] < 0:
             continue
+        cs = cal_scale[u]
         t = row[u] * row_len + start[u]
         u_tok[u] = t
         u_valid[u] = True
@@ -318,9 +319,10 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
                 continue
             g = u * S + s
             n_scans += 1
+            p_r = prec[r] * cs
             sc_tok[g] = t
             sc_valid[g] = True
-            sc_prec[g] = prec[r]
+            sc_prec[g] = p_r
             sc_adduct[g] = adduct[r]
             sc_index[g] = s
             sc_ce[g, 0] = ce[r, 0]
@@ -330,22 +332,23 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
             tok_kind[t] = KIND_SCAN
             tok_unit[t] = u
             tok_scan[t] = g
-            tok_mz[t] = prec[r]
+            tok_mz[t] = p_r
             t += 1
             nk = kept[u, s]
             t_pk0 = t
             for j in range(nk):
                 c = keep[u, s, j]
-                buf_mz[j] = mz[r, c]
+                mj_s = mz[r, c] * cs
+                buf_mz[j] = mj_s
                 buf_w[j] = inten[r, c]
                 tok_kind[t] = KIND_PEAK
                 tok_unit[t] = u
                 tok_scan[t] = g
-                tok_mz[t] = mz[r, c]
+                tok_mz[t] = mj_s
                 tok_int[t] = inten[r, c]
                 cand_t[nc] = t
                 cand_w[nc] = inten[r, c]
-                cand_mz[nc] = mz[r, c]
+                cand_mz[nc] = mj_s
                 cand_s[nc] = s
                 nc += 1
                 t += 1
@@ -354,9 +357,9 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
             sc_iso_ok[g] = adduct_iso_ok[a_r] if 0 <= a_r < len(adduct_iso_ok) else True
             d0 = deltas[a_r, 0] if 0 <= a_r < len(deltas) else PROTON
             d1 = deltas[a_r, 1] if 0 <= a_r < len(deltas) else np.nan
-            comp1 = prec[r] + d0
+            comp1 = p_r + d0
             has_comp2 = not math.isnan(d1)
-            comp2 = prec[r] - d1 + 2.0 * d0 if has_comp2 else -1.0
+            comp2 = p_r - d1 + 2.0 * d0 if has_comp2 else -1.0
             for j in range(nk):
                 mj = buf_mz[j]
                 wj = buf_w[j]
@@ -425,11 +428,11 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
                     tok_phys[tj, 1] = c2
                     tok_phys[tj, 2] = 1.0
             if raw_iso_m2:
-                _iso_from_table(iso_table[r], kept[u, s], prec[r], sc_iso[g])
+                _iso_from_table(iso_table[r], kept[u, s], p_r, sc_iso[g])
             elif raw_iso:
                 _iso_raw(mz[r], inten[r], count[r], kept[u, s], prec[r], z_r, sc_iso[g])
             else:
-                _iso(buf_mz, buf_w, kept[u, s], prec[r], sc_iso[g])
+                _iso(buf_mz, buf_w, kept[u, s], p_r, sc_iso[g])
         u_scans[u] = n_scans
         for s in range(S):
             if scans[u, s] >= 0:
@@ -548,7 +551,7 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
           rng: np.random.Generator | None = None, p_top: float = 0.0, p_floor: float = 0.0,
           p_ce_drop: float = 0.0, ce_jitter: float = 0.0, p_peak_drop: float = 0.0,
           inten_jitter: float = 0.0, raw_iso: bool = False, raw_iso_m2: bool = False,
-          p_iso_drop: float = 0.0) -> dict:
+          p_iso_drop: float = 0.0, cal_scale: np.ndarray | None = None) -> dict:
     U = len(scans)
     assert shape.units >= U
     caps = caps_of(scans, total)
@@ -592,12 +595,13 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
     else:
         iso_table = np.zeros((1, 6), np.float32)
     adduct_iso_ok = _adduct_iso_ok(spectra)
+    cs_arr = np.ones(U, np.float64) if cal_scale is None else np.asarray(cal_scale, np.float64)
     _fill(spectra.mz, spectra.inten, spectra.count, spectra.precursor, spectra.adduct, spectra.ce, spectra.has_ce,
           scans.astype(np.int64), keep, kept, np.asarray(mass, np.float64), multi, row, start, shape.row_len,
           v["tok_mz"], v["tok_int"], v["tok_iso"], v["tok_phys"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"],
           v["sc_adduct"], v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["sc_iso_ok"], v["u_mass"],
           v["u_scans"], v["u_tok"], v["u_valid"], v["x_tok"], v["x_len"], v["x_curve"], x_mz, x_delta, x_add,
-          spectra.deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table)
+          spectra.deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table, cs_arr)
     if rng is not None and p_iso_drop > 0.0:
         drop_iso = rng.random(U) < p_iso_drop
         if drop_iso.any():

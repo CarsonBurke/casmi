@@ -1179,3 +1179,104 @@ def test_v8_physics_curve_iso_and_jcov():
             f_ll, torch.arange(8), torch.arange(8), slice(0, 3), iso_ll=i_ll,
         )
         assert torch.allclose(s_model, s_chunk, atol=1e-4)
+
+
+def test_v8_1_logit_cap_cal_jitter_and_rare_adduct():
+    from dataclasses import replace
+
+    import polars as pl
+    import torch
+
+    from casmi.models.inverse.bag.batch import Shape
+    from casmi.models.inverse.bag.model import BagModel
+    from casmi.models.inverse.bag.molecules import WORDS_COUNT
+    from casmi.models.inverse.bag.serve import _pack_test_spectra
+    from casmi.models.inverse.bag.train import arm_config, objective
+
+    base = arm_config("v8_1", 0)
+    assert base.model.peak_physics and base.model.cross_curve and base.model.iso_physics
+    assert base.model.bit_joint_d == 0 and base.model.cross_logit_cap == 15.0
+    assert base.recipe.p_cal_jitter == 0.25 and base.recipe.p_rare_adduct == 0.5
+    assert base.cross_z_reg == 2e-3
+
+    pmz = 301.1000
+    df = pl.DataFrame({
+        "molecule_id": ["c0"],
+        "precursor_mz": [pmz],
+        "adduct": ["[M+H]+"],
+        "ionization_mode": ["positive"],
+        "collision_energy_ev": [20.0],
+        "ms2_mzs": [[120.0, 200.0, pmz]],
+        "ms2_normalized_intensities": [[0.5, 1.0, 0.8]],
+    })
+    spectra, neu, _, _ = _pack_test_spectra(df, ["[M+H]+", "[M-H]-", "[M+Na]+"])
+    us = sp.UnitShape(1, 1, 64, cross_peaks=8)
+    v0 = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    v1 = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    sc = np.full((1, sp.MAX_SCANS), -1, np.int32)
+    sc[0, 0] = 0
+    scale = 1.0 + 8e-6
+    c0 = sp.units(spectra, us, v0, sc, neu[:1], True, 64, raw_iso=True, raw_iso_m2=True)
+    c1 = sp.units(spectra, us, v1, sc, neu[:1] * scale, True, 64, raw_iso=True, raw_iso_m2=True,
+                  cal_scale=np.array([scale], np.float64))
+    assert np.isclose(v1["sc_prec"][0], v0["sc_prec"][0] * scale, rtol=1e-6)
+    assert np.isclose(c1["x_mz"][0, 1], c0["x_mz"][0, 1] * scale, rtol=1e-6)
+    pk = np.flatnonzero(v0["tok_kind"] == sp.KIND_PEAK)
+    assert np.allclose(v1["tok_mz"][pk], v0["tok_mz"][pk] * scale, rtol=1e-6)
+
+    mcfg = replace(base.model, d_model=32, n_layers=2, n_heads=4, graph_d=32, graph_layers=1, graph_heads=4,
+                   cross_layers=2, cross_heads=4, cross_peaks=8, cross_buckets=((12, 8), (6, 12)),
+                   bit_mlp_hidden=64, n_pool_queries=2, mol_hidden=64, cross_logit_cap=5.0)
+    rcfg = replace(base.recipe, hard=2, same=3, other=2, cross_cands=6)
+    tcfg = replace(base, model=mcfg, recipe=rcfg, units=3, rows=3, row_len=32, entries=64, graph_rows=4)
+    model = BagModel(mcfg)
+    with torch.no_grad():
+        model.cross.score.weight.fill_(10.0)
+        model.cross.score.bias.fill_(50.0)
+    sh = Shape(sp.UnitShape(3, 3, 32, cross_peaks=8), 19, 64, 4, 18, 8, True, False,
+               word_cands=24, cross_cands=6, words=WORDS_COUNT, cross_peaks=8)
+    bv = sh.views(sh.empty())
+    for u_i in range(3):
+        t0 = u_i * 32
+        bv["u_tok"][u_i] = t0
+        bv["u_valid"][u_i] = True
+        bv["u_mass"][u_i] = 300.0
+        bv["u_scans"][u_i] = 1.0
+        bv["tok_kind"][t0] = sp.KIND_BAG
+        bv["tok_unit"][t0:t0 + 6] = u_i
+        bv["tok_kind"][t0 + 1] = sp.KIND_SCAN
+        bv["tok_kind"][t0 + 2:t0 + 6] = sp.KIND_PEAK
+        bv["tok_mz"][t0 + 2:t0 + 6] = [100.0, 150.0, 200.0, 250.0]
+        bv["tok_int"][t0 + 2:t0 + 6] = [1.0, 0.5, 0.3, 0.1]
+        g = u_i * sp.MAX_SCANS
+        bv["sc_tok"][g] = t0 + 1
+        bv["sc_valid"][g] = True
+        bv["sc_iso_ok"][g] = True
+        bv["sc_prec"][g] = 301.0
+        bv["sc_iso"][g, :5] = [0.22, 0.05, 0.32, 1.0, 1.0]
+        bv["tok_scan"][t0 + 1:t0 + 6] = g
+        bv["x_len"][u_i] = 4
+        bv["x_tok"][u_i, :4] = [t0, t0 + 2, t0 + 3, t0 + 4]
+        bv["x_curve"][u_i, 1:4, 0] = 1.0
+    bv["cand_valid"][:3, :] = True
+    bv["cand_formula"][:, :, 0] = 10
+    bv["words"][:24, 0] = np.arange(1, 25, dtype=np.int64)
+    bv["pair_unit"][:18] = np.repeat(np.arange(3), 6)
+    bv["pair_mol"][:18] = np.arange(18)
+    bv["g_len"][:18] = 5
+    bv["g_kind"][:90] = 2
+    bv["g_kind"][0:90:5] = 1
+    tv = {k: torch.from_numpy(a) for k, a in bv.items()}
+    u, x = model.units(tv)
+    _, states, valid = model.molecules(tv)
+    cl = model.cross_logits(x, tv, states, valid, tv["pair_unit"].long(), tv["pair_mol"].long())
+    assert torch.isfinite(cl).all() and (cl.abs() <= 5.0).all()
+    with torch.no_grad():
+        model.cross.score.weight.fill_(0.05)
+        model.cross.score.bias.fill_(1.0)
+    loss, _ = objective(model, tcfg, tv)
+    assert torch.isfinite(loss)
+    loss.backward()
+    missing = [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None]
+    assert missing == [], f"unused params: {missing}"
+    assert float(model.cross.score.weight.grad.abs().sum()) > 0.0

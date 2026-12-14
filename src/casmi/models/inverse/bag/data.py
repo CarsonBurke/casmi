@@ -375,11 +375,16 @@ class Recipe:
     raw_iso_m2: bool = False
     p_iso_drop: float = 0.0
     ppm_jitter_heavy: float = 0.0
+    p_cal_jitter: float = 0.0
     window_ppm: float = WINDOW_PPM
     unique_adduct_sample: bool = False
+    p_rare_adduct: float = 0.0
     count_bits: bool = False
     clean_scan_ppm: float = 0.0
     sort_by_glen: bool = False
+
+    def __post_init__(self):
+        assert not self.p_rare_adduct or self.unique_adduct_sample
 
     @property
     def cands(self) -> int:
@@ -449,8 +454,25 @@ class Sampler:
         self._empty_h = np.zeros(0, np.int64)
         self._empty_xw = np.zeros(0, np.float32)
         self._local_batches = 0
+        self._rare_adduct = np.array([n not in ("[M+H]+", "[M-H]-") for n in self.spectra.names], dtype=np.bool_)
 
-    def view(self, i: int, rng: np.random.Generator) -> tuple[np.ndarray, float]:
+    def _pick_adduct_pool(self, all_r: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        adds = self.spectra.adduct[all_r]
+        u_adds = np.unique(adds)
+        if self.recipe.p_rare_adduct > 0.0 and len(u_adds) > 1:
+            is_rare = self._rare_adduct[u_adds]
+            rare = u_adds[is_rare]
+            if 0 < len(rare) < len(u_adds):
+                if rng.random() < self.recipe.p_rare_adduct:
+                    chosen = rare[rng.integers(len(rare))]
+                else:
+                    common = u_adds[~is_rare]
+                    chosen = common[rng.integers(len(common))]
+                return all_r[adds == chosen]
+        chosen = u_adds[rng.integers(len(u_adds))]
+        return all_r[adds == chosen]
+
+    def _view_with_cal(self, i: int, rng: np.random.Generator) -> tuple[np.ndarray, float, float]:
         f = self.fit
         all_r = f.all_rows[i]
         if self.recipe.single_scan or len(all_r) == 1:
@@ -459,29 +481,50 @@ class Sampler:
             k = int(TAKE[rng.integers(len(TAKE))])
             draw = rng.random()
             if draw < self.recipe.p_single_scan:
-                rows = all_r[rng.integers(len(all_r)) :][:1]
+                pool = self._pick_adduct_pool(all_r, rng) if self.recipe.p_rare_adduct > 0.0 else all_r
+                rows = pool[rng.integers(len(pool)) :][:1]
             elif draw < self.recipe.p_single_scan + self.recipe.p_single_adduct:
-                adds = self.spectra.adduct[all_r]
                 if self.recipe.unique_adduct_sample:
-                    u_adds = np.unique(adds)
-                    chosen = u_adds[rng.integers(len(u_adds))]
+                    pool = self._pick_adduct_pool(all_r, rng)
                 else:
+                    adds = self.spectra.adduct[all_r]
                     chosen = adds[rng.integers(len(adds))]
-                pool = all_r[adds == chosen]
+                    pool = all_r[adds == chosen]
                 rows = rng.permutation(pool)[: min(k, MAX_SCANS)]
             else:
                 rows = rng.permutation(all_r)[: min(k, MAX_SCANS)]
         out = np.full(MAX_SCANS, -1, np.int32)
         out[: len(rows)] = rows
-        if f.timstof[i]:
+        cal_scale = 1.0
+        win_cap = max(self.recipe.window_ppm - 0.5, 1.0)
+        if self.recipe.p_cal_jitter > 0.0 and rng.random() < self.recipe.p_cal_jitter:
+            cap_ppm = min(10.0, win_cap)
+            raw_ppm = float(rng.standard_t(3.0) * 2.5)
+            if f.timstof[i]:
+                base_mass = float(np.median(self.spectra.neutral[rows]))
+                base_ppm = (base_mass - float(f.true_mass[i])) / max(float(f.true_mass[i]), 1.0) * 1e6
+                if abs(base_ppm) < win_cap:
+                    lo_ppm = max(-cap_ppm, -win_cap - base_ppm)
+                    hi_ppm = min(cap_ppm, win_cap - base_ppm)
+                    cal_ppm = float(np.clip(raw_ppm, lo_ppm, hi_ppm))
+                    cal_scale = 1.0 + cal_ppm * 1e-6
+                mass = float(base_mass * cal_scale)
+            else:
+                cal_ppm = float(np.clip(raw_ppm, -cap_ppm, cap_ppm))
+                cal_scale = 1.0 + cal_ppm * 1e-6
+                mass = float(f.true_mass[i] * cal_scale)
+        elif f.timstof[i]:
             mass = float(np.median(self.spectra.neutral[rows]))
         else:
             if self.recipe.ppm_jitter_heavy > 0.0 and rng.random() < self.recipe.ppm_jitter_heavy:
-                cap_ppm = max(self.recipe.window_ppm - 0.5, 1.0)
-                ppm_e = float(np.clip(rng.standard_t(3.0) * 3.5, -cap_ppm, cap_ppm))
+                ppm_e = float(np.clip(rng.standard_t(3.0) * 3.5, -win_cap, win_cap))
             else:
                 ppm_e = float(f.ppm_pool[rng.integers(len(f.ppm_pool))])
             mass = float(f.true_mass[i] * (1 + ppm_e * 1e-6))
+        return out, mass, cal_scale
+
+    def view(self, i: int, rng: np.random.Generator) -> tuple[np.ndarray, float]:
+        out, mass, _ = self._view_with_cal(i, rng)
         return out, mass
 
     def _draw_cands_into(self, i: int, mass: float, rng: np.random.Generator, K: int,
@@ -549,11 +592,12 @@ class Sampler:
         K = r.cross_cands
         scans = np.full((len(items), MAX_SCANS), -1, np.int32)
         mass = np.zeros(len(items))
+        cal_scale = np.ones(len(items), np.float64)
         ids = np.full((len(items), C), -1, np.int64)
         logw = np.zeros((len(items), C), np.float32)
         xlogw = np.zeros((len(items), K), np.float32) if K else None
         for j, i in enumerate(items.tolist()):
-            scans[j], mass[j] = self.view(i, rng)
+            scans[j], mass[j], cal_scale[j] = self._view_with_cal(i, rng)
             if K:
                 self._draw_cands_into(i, mass[j], rng, K, ids[j], logw[j], xlogw[j])
             else:
@@ -570,7 +614,8 @@ class Sampler:
         else:
             cross = units(self.spectra, sh.units, v, scans, mass, r.multi, r.total_peaks, rng,
                           r.p_top, r.p_floor, r.p_ce_drop, r.ce_jitter, r.p_peak_drop, r.inten_jitter,
-                          raw_iso=r.raw_iso, raw_iso_m2=r.raw_iso_m2, p_iso_drop=r.p_iso_drop)
+                          raw_iso=r.raw_iso, raw_iso_m2=r.raw_iso_m2, p_iso_drop=r.p_iso_drop,
+                          cal_scale=cal_scale)
         present = ids >= 0
         present[~cross["fit"]] = False
         slot_u, slot_c = np.nonzero(present)

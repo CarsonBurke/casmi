@@ -104,6 +104,7 @@ class BagConfig:
     cross_physics: bool = False
     cross_attn_gate: bool = False
     cross_curve: bool = False
+    cross_logit_cap: float = 0.0
     graph_fp_dropout: float = 0.0
     n_pool_queries: int = 0
     bit_mlp_hidden: int = 0
@@ -147,6 +148,7 @@ class BagConfig:
                              cross_physics=self.cross_physics if self.cross_layers else False,
                              cross_attn_gate=self.cross_attn_gate if self.cross_layers else False,
                              cross_curve=self.cross_curve if self.cross_layers else False,
+                             cross_logit_cap=self.cross_logit_cap if self.cross_layers else 0.0,
                              graph_fp_dropout=self.graph_fp_dropout,
                              rich_bonds=self.rich_bonds)
 
