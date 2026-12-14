@@ -118,13 +118,13 @@ def _mask_shard_dir(sd: Path, blocked_skels: np.ndarray, b0: np.ndarray, b1: np.
 
 
 def build_mol_fold_exclude(pack_dir: Path, held: int) -> tuple[np.ndarray, np.ndarray, dict]:
-    assert held == -1 or 0 <= held < folds.FOLDS, f"invalid held fold {held}"
+    assert held in (-2, -1) or 0 <= held < folds.FOLDS, f"invalid held fold {held}"
     fgen = folds.generation()
     shards = _shard_dirs(pack_dir)
     expected_train = sum(int(json.loads((s / "meta.json").read_text())["n_mols"]) for s in shards)
     val_dir = pack_dir / "val"
     expected_val = int(json.loads((val_dir / "meta.json").read_text())["n_mols"]) if val_dir.is_dir() else 0
-    if held < 0:
+    if held == -1:
         mask = np.zeros(expected_train, np.bool_)
         val_mask = np.zeros(expected_val, np.bool_)
         return mask, val_mask, {
@@ -137,9 +137,10 @@ def build_mol_fold_exclude(pack_dir: Path, held: int) -> tuple[np.ndarray, np.nd
             "n_val_excluded": 0,
             "exclude_sha256": "",
         }
-    cache_npy = pack_dir / f"exclude_s2_{fgen}_f{held}.npy"
-    cache_val = pack_dir / f"exclude_s2_{fgen}_f{held}_val.npy"
-    cache_meta = pack_dir / f"exclude_s2_{fgen}_f{held}.json"
+    tag = "all" if held == -2 else f"f{held}"
+    cache_npy = pack_dir / f"exclude_s2_{fgen}_{tag}.npy"
+    cache_val = pack_dir / f"exclude_s2_{fgen}_{tag}_val.npy"
+    cache_meta = pack_dir / f"exclude_s2_{fgen}_{tag}.json"
     with locked(cache_npy):
         if cache_npy.exists() and cache_val.exists() and cache_meta.exists():
             meta = json.loads(cache_meta.read_text())
@@ -156,7 +157,7 @@ def build_mol_fold_exclude(pack_dir: Path, held: int) -> tuple[np.ndarray, np.nd
                     return mask, val_mask, meta
         f = folds.load()
         st = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles"])
-        blocked_f = f.filter((pl.col("fold") == held) | ((pl.col("buffer") & (1 << held)) != 0))
+        blocked_f = f if held == -2 else f.filter((pl.col("fold") == held) | ((pl.col("buffer") & (1 << held)) != 0))
         blocked = blocked_f.join(st, on="mol_id", how="inner")
         assert len(blocked) == len(blocked_f), f"blocked join lost rows: {len(blocked)} != {len(blocked_f)}"
         smis = [s for s in blocked["smiles"].to_list() if s]
@@ -585,7 +586,7 @@ def load_mol_pretrain_init(path: str | Path, held: int) -> dict[str, torch.Tenso
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     assert ckpt.get("schema") == MOL_CHECKPOINT_SCHEMA, f"unexpected schema {ckpt.get('schema')}"
     held_pre = int(ckpt["held"])
-    assert held_pre == held, f"mol pretrain held {held_pre} != {held}"
+    assert held_pre in (held, -2), f"mol pretrain held {held_pre} != {held}"
     if held != -1:
         assert ckpt.get("fold_generation") == folds.generation(), "mol pretrain fold_generation mismatch"
     sd = ckpt["model"]
@@ -771,7 +772,7 @@ def train_mol_ssl(cfg: MolTrainConfig, run_dir: Path, pack_dir: Path | None = No
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--held", type=int, default=0)
+    ap.add_argument("--held", type=str, default="0")
     ap.add_argument("--steps", type=int, default=8000)
     ap.add_argument("--rows", type=int, default=288)
     ap.add_argument("--batch-mols", type=int, default=1024)
@@ -782,9 +783,10 @@ def main() -> None:
     ap.add_argument("--pack-dir", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=None)
     a = ap.parse_args()
-    out = a.out or (ROOT / f"runs/mol_pretrain/mol-f{a.held}")
+    held_val = -2 if a.held.strip().lower() == "all" else int(a.held)
+    out = a.out or (ROOT / ("runs/mol_pretrain/mol-all-excl" if held_val == -2 else f"runs/mol_pretrain/mol-f{held_val}"))
     cfg = MolTrainConfig(
-        held=a.held,
+        held=held_val,
         steps=a.steps,
         rows=a.rows,
         batch_mols=a.batch_mols,
