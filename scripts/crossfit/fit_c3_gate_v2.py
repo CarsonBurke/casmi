@@ -822,11 +822,16 @@ def prepare_query(
 
     comp_phys_term = 0.0
     delta_explained_v: float | None = None
-    if q.has_iso and ref_explained_v is not None and q.gen_explained is not None:
-        if top_g < len(q.gen_explained) and math.isfinite(float(q.gen_explained[top_g])):
-            delta_explained_v = float(np.clip(float(q.gen_explained[top_g]) - ref_explained_v, -1.0, 1.0))
-            if base_params.w_delta_explained != 0.0:
-                comp_phys_term += float(base_params.w_delta_explained) * delta_explained_v
+    if (
+        q.has_iso
+        and ref_explained_v is not None
+        and q.gen_explained is not None
+        and top_g < len(q.gen_explained)
+        and math.isfinite(float(q.gen_explained[top_g]))
+    ):
+        delta_explained_v = float(np.clip(float(q.gen_explained[top_g]) - ref_explained_v, -1.0, 1.0))
+        if base_params.w_delta_explained != 0.0:
+            comp_phys_term += float(base_params.w_delta_explained) * delta_explained_v
     if (
         q.has_iso
         and base_params.w_delta_r_slate != 0.0
@@ -1637,12 +1642,12 @@ def fit_trigger_gate_from_oof(
         else:
             margin_v = float("nan")
 
-        def _top_arr(col_name: str) -> float:
+        def _top_arr(col_name: str, _row: dict = row, _top_idx: int = top_idx) -> float:
             if col_name not in cols:
                 return float("nan")
-            seq = _parse_seq(row.get(col_name))
-            if top_idx < len(seq):
-                got = _opt_float(seq[top_idx])
+            seq = _parse_seq(_row.get(col_name))
+            if _top_idx < len(seq):
+                got = _opt_float(seq[_top_idx])
                 return float("nan") if got is None else got
             return float("nan")
 
