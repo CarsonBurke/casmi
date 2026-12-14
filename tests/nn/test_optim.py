@@ -63,7 +63,8 @@ def test_normuon_step_matches_reference(shape):
     Muon([w], lr=lr, momentum=m, beta2=b2, weight_decay=wd, normuon=True).step()
     buf = (1 - m) * g
     v = polar_express(g.lerp(buf, m)).float()
-    second = (1 - b2) * v.square().mean(-1, keepdim=True)
+    red_dim = -1 if shape[0] >= shape[1] else -2
+    second = (1 - b2) * v.square().mean(red_dim, keepdim=True)
     scaled = v * second.rsqrt()
     v = scaled * v.norm() / scaled.norm()
     mask = (v * p0) >= 0
@@ -98,12 +99,12 @@ def test_row_blocks_step_as_separate_matrices(normuon, stacked):
     kw = dict(lr=0.02, momentum=0.95, weight_decay=0.1, normuon=normuon)
     opt, ref = Muon(fused, blocks=3, stacked=stacked, **kw), Muon(parts, **kw)
     for gs in grads:
-        for p, g in zip(fused, gs):
+        for p, g in zip(fused, gs, strict=True):
             if stacked:
                 p.grad.copy_(g)
             else:
                 p.grad = g.clone()
-        for p, g in zip(parts, (g[k * d : (k + 1) * d] for g in gs for k in range(3))):
+        for p, g in zip(parts, (g[k * d : (k + 1) * d] for g in gs for k in range(3)), strict=True):
             p.grad = g.clone()
         opt.step()
         ref.step()
@@ -295,4 +296,115 @@ def test_autotuned_normuon_is_the_exact_one_to_rounding():
     exact, tuned, eager = update(False), update(True), update(False, eager=True)
     scale = (eager - exact).norm() / exact.norm()
     assert (tuned - exact).norm() / exact.norm() < max(1e-3, 3 * scale)
+
+
+@pytest.mark.parametrize("shape,expected_second_shape", [((48, 96), (1, 1, 1, 96)), ((96, 48), (1, 96, 1))])
+def test_normuon_tracks_variance_along_longer_dimension_cpu(shape, expected_second_shape):
+    import casmi.nn.optim as O
+
+    torch.manual_seed(0)
+    p0, g = torch.randn(*shape), torch.randn(*shape)
+    w = torch.nn.Parameter(p0.clone())
+    w.grad = g.clone()
+    lr, wd, m, b2 = 0.02, 0.25, 0.95, 0.95
+    opt = Muon([w], lr=lr, momentum=m, beta2=b2, weight_decay=wd, normuon=True)
+    opt._normuon_step = O._normuon_update
+    opt.step()
+    assert tuple(opt.state[w]["second"].shape) == expected_second_shape
+    buf = (1 - m) * g
+    v = polar_express(g.lerp(buf, m)).float()
+    red_dim = -1 if shape[0] >= shape[1] else -2
+    second = (1 - b2) * v.square().mean(red_dim, keepdim=True)
+    scaled = v * second.clamp_min(1e-10).rsqrt()
+    v = scaled * (v.norm() / scaled.norm().clamp_min(1e-10))
+    mask = (v * p0) >= 0
+    expected = p0 - lr * max(1.0, shape[0] / shape[1]) ** 0.5 * v - lr * wd * p0 * mask
+    torch.testing.assert_close(w.detach(), expected, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("stacked", [False, True])
+def test_wide_row_blocks_step_as_separate_matrices_cpu(stacked):
+    import casmi.nn.optim as O
+
+    torch.manual_seed(0)
+    rows, cols = 32, 128
+    p0 = [torch.randn(3 * rows, cols) for _ in range(2)]
+    grads = [[torch.randn(3 * rows, cols) for _ in range(2)] for _ in range(3)]
+    fused = [torch.nn.Parameter(w.clone()) for w in p0]
+    parts = [torch.nn.Parameter(w[k * rows : (k + 1) * rows].clone()) for w in p0 for k in range(3)]
+    kw = dict(lr=0.02, momentum=0.95, weight_decay=0.1, normuon=True)
+    opt, ref = Muon(fused, blocks=3, stacked=stacked, **kw), Muon(parts, **kw)
+    opt._normuon_step = O._normuon_update
+    ref._normuon_step = O._normuon_update
+    for gs in grads:
+        for p, g in zip(fused, gs, strict=True):
+            if stacked:
+                p.grad.copy_(g)
+            else:
+                p.grad = g.clone()
+        for p, g in zip(parts, (g[k * rows : (k + 1) * rows] for g in gs for k in range(3)), strict=True):
+            p.grad = g.clone()
+        opt.step()
+        ref.step()
+    assert tuple(opt.state[fused[0]]["second"].shape) == (2, 3, 1, cols)
+    assert torch.equal(torch.cat([p.detach() for p in fused]), torch.cat([p.detach() for p in parts]))
+
+
+@cuda
+@pytest.mark.parametrize("stacked", [False, True])
+def test_wide_row_blocks_step_as_separate_matrices_cuda(stacked):
+    torch.manual_seed(0)
+    rows, cols = 32, 128
+    p0 = [torch.randn(3 * rows, cols, device="cuda") for _ in range(2)]
+    grads = [[torch.randn(3 * rows, cols, device="cuda") for _ in range(2)] for _ in range(3)]
+    fused = [torch.nn.Parameter(w.clone()) for w in p0]
+    parts = [torch.nn.Parameter(w[k * rows : (k + 1) * rows].clone()) for w in p0 for k in range(3)]
+    kw = dict(lr=0.02, momentum=0.95, weight_decay=0.1, normuon=True)
+    opt, ref = Muon(fused, blocks=3, stacked=stacked, **kw), Muon(parts, **kw)
+    for gs in grads:
+        for p, g in zip(fused, gs, strict=True):
+            if stacked:
+                p.grad.copy_(g)
+            else:
+                p.grad = g.clone()
+        for p, g in zip(parts, (g[k * rows : (k + 1) * rows] for g in gs for k in range(3)), strict=True):
+            p.grad = g.clone()
+        opt.step()
+        ref.step()
+    assert tuple(opt.state[fused[0]]["second"].shape) == (2, 3, 1, cols)
+    assert torch.equal(torch.cat([p.detach() for p in fused]), torch.cat([p.detach() for p in parts]))
+
+
+@pytest.mark.parametrize("scale", [1e-4, 1.0, 1e3])
+@pytest.mark.parametrize("shape", [(48, 96), (96, 48)])
+def test_polar_express_handles_extreme_gradient_scales(scale, shape):
+    torch.manual_seed(0)
+    g = torch.randn(*shape) * scale
+    out = polar_express(g).float()
+    assert torch.isfinite(out).all()
+    s = torch.linalg.svdvals(out)
+    assert ((s > 0.7) & (s < 1.25)).float().mean() > 0.95 and s.max() < 1.25
+
+
+def test_polar_express_zero_gradient_is_zero():
+    from casmi.nn.optim import newton_schulz
+
+    g = torch.zeros(32, 64)
+    for fn in (polar_express, newton_schulz):
+        out = fn(g)
+        assert torch.isfinite(out).all() and (out == 0).all()
+
+
+def test_normuon_rejects_mismatched_legacy_second_shape():
+    import casmi.nn.optim as O
+
+    w = torch.nn.Parameter(torch.randn(16, 64))
+    w.grad = torch.randn_like(w)
+    opt = Muon([w], lr=0.02, normuon=True)
+    opt._normuon_step = O._normuon_update
+    opt.state[w] = {"momentum_buffer": torch.zeros(1, 16, 64), "second": torch.zeros(1, 16, 1)}
+    with pytest.raises(RuntimeError, match="NorMuon state\\['second'\\]"):
+        opt.step()
+
+
 

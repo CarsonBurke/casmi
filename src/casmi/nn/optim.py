@@ -21,10 +21,15 @@ def _orthogonalise(g: torch.Tensor, coefficients, polar: bool) -> torch.Tensor:
     tall = x.size(-2) > x.size(-1)
     if tall:
         x = x.mT
-    norm = x.norm(dim=(-2, -1), keepdim=True)
-    x = x / (norm * (1 + 2e-2) + 1e-6) if polar else x / norm.clamp_min(1e-7)
-    for a, b, c in coefficients:
-        s = x @ x.mT
+    s = x @ x.mT
+    m = s.size(-1)
+    norm = s.flatten(-2)[..., :: m + 1].float().sum(dim=-1, keepdim=True).unsqueeze(-1).clamp_min(0.0).sqrt()
+    inv = 1.0 / (norm * (1 + 2e-2) + 1e-6) if polar else 1.0 / norm.clamp_min(1e-7)
+    x = (x.float() * inv).bfloat16()
+    s = (s.float() * (inv * inv)).bfloat16()
+    for i, (a, b, c) in enumerate(coefficients):
+        if i > 0:
+            s = x @ x.mT
         x = a * x + (b * s + c * (s @ s)) @ x
     return x.mT if tall else x
 
@@ -44,14 +49,23 @@ def _muon_update(p, buf, grad, lr, momentum: float, scale: float, weight_decay: 
 
 
 def _normuon_update(p, buf, second, grad, lr, momentum: float, beta2: float, scale: float, weight_decay: float) -> None:
+    red_dim, keep_dim = (-1, -2) if p.size(-2) >= p.size(-1) else (-2, -1)
     buf.lerp_(grad, 1 - momentum)
     g = grad.lerp(buf, momentum)
     v = polar_express(g).float()
-    second.lerp_(v.square().mean(dim=-1, keepdim=True), 1 - beta2)
-    scaled = v * second.clamp_min(1e-10).rsqrt()
-    v = scaled * (v.norm(dim=(-2, -1), keepdim=True) / scaled.norm(dim=(-2, -1), keepdim=True).clamp_min(1e-10))
+    v_mean = v.square().mean(dim=red_dim, keepdim=True)
+    second.lerp_(v_mean, 1 - beta2)
+    gain = second.clamp_min(1e-10).rsqrt()
+    v_norm_sq = v_mean.sum(dim=keep_dim, keepdim=True)
+    s_norm_sq = (v_mean * gain.square()).sum(dim=keep_dim, keepdim=True)
+    v = v * (gain * (v_norm_sq / s_norm_sq.clamp_min(1e-20)).sqrt())
     mask = (v * p) >= 0
     p.sub_(lr * scale * v.to(p.dtype) + lr * weight_decay * p * mask)
+
+
+def _second_shape(n: int, shape: torch.Size, blocks: int) -> tuple[int, ...]:
+    rows, cols = shape[0] // blocks, shape[1]
+    return (n, shape[0], 1) if rows >= cols else (n, blocks, 1, cols)
 
 
 @functools.cache
@@ -112,15 +126,20 @@ class Muon(torch.optim.Optimizer):
             if not state:
                 state["momentum_buffer"] = torch.zeros_like(weights)
                 if group["normuon"]:
-                    state["second"] = torch.zeros(len(ps), shape[0], 1, device=weights.device, dtype=torch.float32)
+                    state["second"] = torch.zeros(_second_shape(len(ps), shape, group["blocks"]),
+                                                  device=weights.device, dtype=torch.float32)
             self._update(group, shape, weights, state, grads)
 
     def _update(self, group, shape: torch.Size, weights: torch.Tensor, state: dict, grads: torch.Tensor) -> None:
-        rows = shape[0] // group["blocks"]
-        scale = max(1.0, rows / shape[1]) ** 0.5
-        w, buf, g = (t.view(-1, rows, shape[1]) for t in (weights, state["momentum_buffer"], grads))
+        rows, cols = shape[0] // group["blocks"], shape[1]
+        scale = max(1.0, rows / cols) ** 0.5
+        w, buf, g = (t.view(-1, rows, cols) for t in (weights, state["momentum_buffer"], grads))
         if group["normuon"]:
-            self._normuon_step(w, buf, state["second"].view(-1, rows, 1), g, group["lr"], group["momentum"],
+            expected = _second_shape(weights.shape[0], shape, group["blocks"])
+            if tuple(state["second"].shape) != expected:
+                raise RuntimeError(f"NorMuon state['second'] has shape {tuple(state['second'].shape)}, expected {expected}")
+            second = state["second"].view(-1, rows, 1) if rows >= cols else state["second"].view(-1, 1, cols)
+            self._normuon_step(w, buf, second, g, group["lr"], group["momentum"],
                                group["beta2"], scale, group["weight_decay"])
         else:
             self._muon_step(w, buf, g, group["lr"], group["momentum"], scale, group["weight_decay"])
@@ -150,7 +169,8 @@ class Muon(torch.optim.Optimizer):
                 if not state:
                     state["momentum_buffer"] = torch.zeros(len(ps), *shape, device=ps[0].device, dtype=ps[0].dtype)
                     if group["normuon"]:
-                        state["second"] = torch.zeros(len(ps), shape[0], 1, device=ps[0].device, dtype=torch.float32)
+                        state["second"] = torch.zeros(_second_shape(len(ps), shape, group["blocks"]),
+                                                      device=ps[0].device, dtype=torch.float32)
                 stacked, grads = torch.stack(ps), torch.stack([p.grad for p in ps])
                 self._update(group, shape, stacked, state, grads)
                 torch._foreach_copy_(ps, list(stacked.unbind(0)))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import math
 import time
 from collections.abc import Iterable, Iterator
@@ -10,8 +11,8 @@ import polars as pl
 import torch
 
 from casmi.core.molstore import MolStore
-from casmi.nn.optim import Muon
 from casmi.core.spectra import SpectrumStore
+from casmi.nn.optim import Muon
 
 OPTIMIZERS = ("muon", "normuon")
 
@@ -125,8 +126,11 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
     rest = [p for p in rest if not getattr(p, "scalar", False)]
     adam_groups = [g | {"lr": cfg.lr * k} for k, ps in by_scale(rest).items() for g in param_groups(ps, model, cfg.weight_decay)]
     if scalars:
-        adam_groups.append({"params": scalars, "lr": cfg.lr * getattr(cfg, "scalar_lr_mult", 1.0), "weight_decay": 0.0,
-                            "betas": (0.9, 0.99)})
+        scalar_mult = getattr(cfg, "scalar_lr_mult", 1.0)
+        adam_groups.extend(
+            {"params": ps, "lr": cfg.lr * scalar_mult * k, "weight_decay": 0.0, "betas": (0.9, 0.99)}
+            for k, ps in by_scale(scalars).items()
+        )
     opts = []
     if muon_groups:
         opts.append(Muon(muon_groups, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd,
@@ -260,11 +264,22 @@ class EMA:
         self.n += 1
 
     @contextmanager
-    def applied(self):
+    def applied(self, decontract: bool = False):
         with torch.no_grad():
             backup = [p.detach().clone() for p in self.params]
-            torch._foreach_copy_(self.params, self.avg)
         try:
+            with torch.no_grad():
+                torch._foreach_copy_(self.params, self.avg)
+                if decontract:
+                    mats = [(p, b) for p, b in zip(self.params, backup, strict=True) if p.ndim >= 2]
+                    if mats:
+                        avg_norms = torch._foreach_norm([p for p, _ in mats])
+                        live_norms = torch._foreach_norm([b for _, b in mats])
+                        for (p, _), avg_n, live_n in zip(mats, avg_norms, live_norms, strict=True):
+                            acc = torch.promote_types(p.dtype, torch.float32)
+                            avg_f, live_f = avg_n.to(acc), live_n.to(acc)
+                            scale = torch.where(avg_f > 1e-12, live_f / avg_f.clamp_min(1e-12), torch.ones_like(avg_f))
+                            p.copy_((p.to(acc) * scale).to(p.dtype))
             yield
         finally:
             with torch.no_grad():
@@ -277,6 +292,23 @@ class EMA:
         with torch.no_grad():
             torch._foreach_copy_(self.avg, state["avg"])
             self.n.fill_(float(state["n"]))
+
+
+@contextmanager
+def freeze_gc():
+    was_enabled = gc.isenabled()
+    was_frozen = gc.get_freeze_count() > 0
+    try:
+        if not was_frozen:
+            gc.collect()
+            gc.freeze()
+        gc.disable()
+        yield
+    finally:
+        if not was_frozen:
+            gc.unfreeze()
+        if was_enabled:
+            gc.enable()
 
 
 class _AnchoredL2(torch.autograd.Function):

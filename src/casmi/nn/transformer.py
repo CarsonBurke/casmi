@@ -16,44 +16,83 @@ class ReLU2(nn.Module):
 
 class TransformerBlock(nn.Module):
     def __init__(self, d: int, heads: int, ffn_mult: int, dropout: float = 0.0, qk_norm: bool = True,
-                 zero_init: bool = True, relu2: bool = True, attn_dropout: float | None = None):
+                 zero_init: bool = True, relu2: bool = True, attn_dropout: float | None = None, *,
+                 attn_gate: bool = False, xsa: bool = False, resid_lambdas: bool = False,
+                 rms_norm: bool = False, bias: bool = True, v_res: bool = False):
         super().__init__()
         self.heads, self.qk_norm, self.dropout = heads, qk_norm, dropout
         self.attn_dropout = dropout if attn_dropout is None else attn_dropout
-        self.ln1 = nn.LayerNorm(d)
-        self.qkv = nn.Linear(d, 3 * d)
-        self.out = nn.Linear(d, d)
-        self.ln2 = nn.LayerNorm(d)
-        self.ffn = nn.Sequential(nn.Linear(d, ffn_mult * d), ReLU2() if relu2 else nn.GELU(), nn.Linear(ffn_mult * d, d))
+        self.ln1 = None if rms_norm else nn.LayerNorm(d)
+        self.qkv = nn.Linear(d, 3 * d, bias=bias)
+        self.out = nn.Linear(d, d, bias=bias)
+        self.ln2 = None if rms_norm else nn.LayerNorm(d)
+        self.ffn = nn.Sequential(
+            nn.Linear(d, ffn_mult * d, bias=bias),
+            ReLU2() if relu2 else nn.GELU(),
+            nn.Linear(ffn_mult * d, d, bias=bias),
+        )
         if zero_init:
             for lin in (self.out, self.ffn[-1]):
                 nn.init.zeros_(lin.weight)
-                nn.init.zeros_(lin.bias)
+                if lin.bias is not None:
+                    nn.init.zeros_(lin.bias)
+        self.attn_gate = nn.Linear(d, heads, bias=True) if attn_gate else None
+        if self.attn_gate is not None:
+            nn.init.zeros_(self.attn_gate.weight)
+            nn.init.zeros_(self.attn_gate.bias)
+        if xsa:
+            self.xsa_alpha = nn.Parameter(torch.zeros(1, heads, 1, 1))
+            self.xsa_alpha.scalar = True
+        else:
+            self.xsa_alpha = None
+        if resid_lambdas:
+            self.resid_lambda = nn.Parameter(torch.ones(2))
+            self.post_lambda = nn.Parameter(torch.ones(2))
+            self.resid_lambda.scalar = True
+            self.post_lambda.scalar = True
+        else:
+            self.resid_lambda = None
+            self.post_lambda = None
+        if v_res:
+            self.v_lambda = nn.Parameter(torch.tensor(0.5))
+            self.v_lambda.scalar = True
+        else:
+            self.v_lambda = None
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor | BlockMask, queries: int | None = None) -> torch.Tensor:
-        if queries is None:
-            x = x + self.attn_branch(x, mask)
-            return x + self.mlp_branch(x)
-        assert not isinstance(mask, BlockMask)
+    def value_embed(self, x: torch.Tensor) -> torch.Tensor:
         B, N, d = x.shape
-        p = self.dropout if self.training else 0.0
-        ap = self.attn_dropout if self.training else 0.0
-        h = self.ln1(x)
+        h = self._norm(x, self.ln1)
         w, b = self.qkv.weight, self.qkv.bias
-        q = F.linear(h[:, :queries], w[:d], b[:d]).view(B, queries, self.heads, d // self.heads).transpose(1, 2)
-        k, v = F.linear(h, w[d:], b[d:]).view(B, N, 2, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
-        x = x[:, :queries]
-        if self.qk_norm:
-            q, k = F.rms_norm(q, (q.shape[-1],)), F.rms_norm(k, (k.shape[-1],))
-        a = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=ap)
-        x = x + self._drop(self.out(a.transpose(1, 2).reshape(B, queries, d)), p)
-        return x + self.mlp_branch(x)
+        return F.linear(h, w[2 * d:], None if b is None else b[2 * d:]).view(B, N, self.heads, d // self.heads).transpose(1, 2)
 
-    def attn_branch(self, x: torch.Tensor, mask: torch.Tensor | BlockMask) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | BlockMask, queries: int | None = None,
+                v0: torch.Tensor | None = None) -> torch.Tensor:
+        attn = self.attn_branch(x, mask, queries=queries, v0=v0)
+        if queries is not None:
+            x = x[:, :queries]
+        x = self._resid(x, attn, 0)
+        return self._resid(x, self.mlp_branch(x), 1)
+
+    def attn_branch(self, x: torch.Tensor, mask: torch.Tensor | BlockMask, queries: int | None = None,
+                    v0: torch.Tensor | None = None) -> torch.Tensor:
         B, N, d = x.shape
         p = self.dropout if self.training else 0.0
         ap = self.attn_dropout if self.training else 0.0
-        q, k, v = self.qkv(self.ln1(x)).view(B, N, 3, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
+        h = self._norm(x, self.ln1)
+        if queries is None:
+            h_q = h
+            q, k, v = self.qkv(h).view(B, N, 3, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
+            q_len = N
+        else:
+            assert not isinstance(mask, BlockMask)
+            h_q = h[:, :queries]
+            w, b = self.qkv.weight, self.qkv.bias
+            q = F.linear(h_q, w[:d], None if b is None else b[:d]).view(B, queries, self.heads, d // self.heads).transpose(1, 2)
+            k, v = F.linear(h, w[d:], None if b is None else b[d:]).view(B, N, 2, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
+            q_len = queries
+        if self.v_lambda is not None and v0 is not None:
+            lam = self.v_lambda.to(v.dtype)
+            v = (1.0 - lam) * v + lam * v0.to(v.dtype)
         if self.qk_norm:
             q, k = F.rms_norm(q, (q.shape[-1],)), F.rms_norm(k, (k.shape[-1],))
         if isinstance(mask, BlockMask):
@@ -61,10 +100,28 @@ class TransformerBlock(nn.Module):
             a = flex_attention(q, k, v, block_mask=mask)
         else:
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=ap)
-        return self._drop(self.out(a.transpose(1, 2).reshape(B, N, d)), p)
+        if self.xsa_alpha is not None:
+            v_q = v if queries is None else v[:, :, :queries]
+            acc = torch.promote_types(a.dtype, torch.float32)
+            a_acc = a.to(acc)
+            v_unit = F.normalize(v_q.to(acc), dim=-1, eps=1e-6)
+            proj = (a_acc * v_unit).sum(dim=-1, keepdim=True) * v_unit
+            a = (a_acc - torch.tanh(self.xsa_alpha.to(acc)) * proj).to(a.dtype)
+        if self.attn_gate is not None:
+            a = a * (2.0 * torch.sigmoid(self.attn_gate(h_q))).to(a.dtype).transpose(1, 2).unsqueeze(-1)
+        return self._drop(self.out(a.transpose(1, 2).reshape(B, q_len, d)), p)
 
     def mlp_branch(self, x: torch.Tensor) -> torch.Tensor:
-        return self._drop(self.ffn(self.ln2(x)), self.dropout if self.training else 0.0)
+        return self._drop(self.ffn(self._norm(x, self.ln2)), self.dropout if self.training else 0.0)
+
+    def _resid(self, x: torch.Tensor, delta: torch.Tensor, idx: int) -> torch.Tensor:
+        if self.resid_lambda is None:
+            return x + delta
+        return self.resid_lambda[idx].to(x.dtype) * x + self.post_lambda[idx].to(delta.dtype) * delta
+
+    @staticmethod
+    def _norm(x: torch.Tensor, ln: nn.Module | None) -> torch.Tensor:
+        return F.rms_norm(x, (x.shape[-1],)) if ln is None else ln(x)
 
     @staticmethod
     def _drop(x: torch.Tensor, p: float) -> torch.Tensor:

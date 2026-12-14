@@ -152,3 +152,115 @@ def test_uniform_lr_scale_scales_every_group_and_the_step():
             continue
         assert torch.count_nonzero(p) > 0 and torch.count_nonzero(q) > 0, n
         torch.testing.assert_close(p, k * q, rtol=0, atol=0, msg=n)
+
+
+def test_default_transformer_block_keeps_exact_parameter_names_and_shapes():
+    block = TransformerBlock(D, H, 2)
+    names = [n for n, _ in block.named_parameters()]
+    assert names == [
+        "ln1.weight", "ln1.bias", "qkv.weight", "qkv.bias", "out.weight", "out.bias",
+        "ln2.weight", "ln2.bias", "ffn.0.weight", "ffn.0.bias", "ffn.2.weight", "ffn.2.bias",
+    ]
+
+
+def test_opt_in_primitives_are_exact_identities_at_init():
+    torch.manual_seed(0)
+    base = TransformerBlock(D, H, 2, zero_init=False).double().eval()
+    gated = TransformerBlock(D, H, 2, zero_init=False, attn_gate=True, xsa=True, resid_lambdas=True).double().eval()
+    missing, unexpected = gated.load_state_dict(base.state_dict(), strict=False)
+    assert set(missing) == {"attn_gate.weight", "attn_gate.bias", "xsa_alpha", "resid_lambda", "post_lambda"}
+    assert not unexpected
+    x = torch.randn(B, N, D, generator=torch.Generator().manual_seed(9), dtype=torch.float64)
+    mask, _ = _masks()["additive"]
+    with torch.no_grad():
+        torch.testing.assert_close(gated(x, mask), base(x, mask), rtol=0, atol=1e-12)
+        torch.testing.assert_close(gated(x, mask[:, :, :4], queries=4), base(x, mask[:, :, :4], queries=4), rtol=0, atol=1e-12)
+
+
+def test_xsa_removes_self_value_projection():
+    block = _block(xsa=True)
+    with torch.no_grad():
+        block.xsa_alpha.fill_(20.0)
+        block.out.weight.copy_(torch.eye(D, dtype=torch.float64))
+        block.out.bias.zero_()
+    x = torch.randn(B, N, D, generator=torch.Generator().manual_seed(11), dtype=torch.float64)
+    with torch.no_grad():
+        v = block.value_embed(x)
+        out = block.attn_branch(x, None).view(B, N, H, D // H).transpose(1, 2)
+        v_unit = torch.nn.functional.normalize(v, dim=-1, eps=1e-6)
+        dot = (out * v_unit).sum(dim=-1)
+    assert dot.abs().max().item() < 1e-10
+
+
+def test_rms_norm_and_bias_false_have_no_ln_or_bias_params():
+    block = TransformerBlock(D, H, 2, zero_init=True, rms_norm=True, bias=False)
+    names = [n for n, _ in block.named_parameters()]
+    assert block.ln1 is None and block.ln2 is None
+    assert names == ["qkv.weight", "out.weight", "ffn.0.weight", "ffn.2.weight"]
+    x = torch.randn(B, N, D)
+    assert torch.equal(block(x, None), x)
+    assert torch.equal(block(x, None, queries=3), x[:, :3])
+
+
+def test_value_residual_mixes_values_and_preserves_queries_parity():
+    block = _block(v_res=True)
+    assert getattr(block.v_lambda, "scalar", False) is True
+    assert block.v_lambda.item() == pytest.approx(0.5)
+    x = torch.randn(B, N, D, generator=torch.Generator().manual_seed(12), dtype=torch.float64)
+    v0 = torch.randn(B, H, N, D // H, generator=torch.Generator().manual_seed(13), dtype=torch.float64)
+    with torch.no_grad():
+        v_emb = block.value_embed(x)
+        _, _, v_full = block.qkv(block.ln1(x)).view(B, N, 3, H, D // H).permute(2, 0, 3, 1, 4)
+        torch.testing.assert_close(v_emb, v_full, rtol=1e-12, atol=1e-12)
+        without_v0 = block(x, None)
+        with_v0 = block(x, None, v0=v0)
+        assert not torch.allclose(without_v0, with_v0)
+        sliced = block(x, None, queries=4, v0=v0)
+        torch.testing.assert_close(sliced, with_v0[:, :4], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("mask_kind", ["none", "key_padding", "block_diagonal", "additive"])
+def test_all_new_primitives_combined_match_full_and_sliced_outputs_and_grads(mask_kind):
+    block = _block(attn_gate=True, xsa=True, resid_lambdas=True, rms_norm=True, bias=False, v_res=True)
+    with torch.no_grad():
+        g = torch.Generator().manual_seed(21)
+        block.attn_gate.weight.normal_(generator=g).mul_(0.5)
+        block.attn_gate.bias.normal_(generator=g).mul_(0.5)
+        block.xsa_alpha.normal_(generator=g).mul_(0.7)
+        block.resid_lambda.copy_(torch.tensor([0.9, 1.1], dtype=torch.float64))
+        block.post_lambda.copy_(torch.tensor([0.8, 1.2], dtype=torch.float64))
+        block.v_lambda.fill_(0.35)
+    ref = copy.deepcopy(block)
+    x = torch.randn(B, N, D, generator=torch.Generator().manual_seed(22), dtype=torch.float64, requires_grad=True)
+    x_ref = x.detach().clone().requires_grad_()
+    v0 = torch.randn(B, H, N, D // H, generator=torch.Generator().manual_seed(23), dtype=torch.float64, requires_grad=True)
+    v0_ref = v0.detach().clone().requires_grad_()
+    mask, query_dim = _masks()[mask_kind]
+    k = 4
+    q_mask = mask if query_dim < 0 else mask.narrow(query_dim, 0, k)
+    w = torch.randn(B, k, D, generator=torch.Generator().manual_seed(24), dtype=torch.float64)
+    got = block(x, q_mask, queries=k, v0=v0)
+    full = ref(x_ref, mask, v0=v0_ref)[:, :k]
+    torch.testing.assert_close(got, full, rtol=1e-12, atol=1e-12)
+    (got * w).sum().backward()
+    (full * w).sum().backward()
+    torch.testing.assert_close(x.grad, x_ref.grad, rtol=1e-10, atol=1e-12)
+    torch.testing.assert_close(v0.grad, v0_ref.grad, rtol=1e-10, atol=1e-12)
+    for (name, p), q in zip(block.named_parameters(), ref.parameters(), strict=True):
+        assert p.grad is not None, name
+        torch.testing.assert_close(p.grad, q.grad, rtol=1e-10, atol=1e-12, msg=name)
+
+
+def test_scalar_tagged_primitives_route_to_zero_wd_scalar_group():
+    block = TransformerBlock(D, H, 2, xsa=True, resid_lambdas=True, v_res=True)
+    cfg = SimpleNamespace(optimizer="muon", lr=3e-3, muon_lr=0.02, weight_decay=0.1, muon_wd=0.0, scalar_lr_mult=2.0)
+    hidden = [block.qkv.weight, block.out.weight, block.ffn[0].weight, block.ffn[2].weight]
+    opts = make_optimizers(block, hidden, cfg)
+    got = _groups(opts)
+    for p in (block.xsa_alpha, block.resid_lambda, block.post_lambda, block.v_lambda):
+        opt_name, lr, wd = got[id(p)]
+        assert opt_name == "AdamW" and wd == 0.0 and lr == pytest.approx(6e-3, rel=1e-6)
+    scaled = _groups(make_optimizers(block, hidden, cfg, lr_scale={id(block.xsa_alpha): 0.25}))
+    assert scaled[id(block.xsa_alpha)] == ("AdamW", pytest.approx(1.5e-3, rel=1e-6), 0.0)
+    assert scaled[id(block.v_lambda)] == ("AdamW", pytest.approx(6e-3, rel=1e-6), 0.0)
+
