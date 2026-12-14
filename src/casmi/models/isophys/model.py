@@ -212,7 +212,10 @@ class SlateDiffHead(nn.Module):
                         assert ek is not None and cut is not None and ppm is not None
                         cut_diff = (cut[:, :, None, :] - cut[:, None, :, :]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
                         ppm_diff = (ppm[:, :, None, :] - ppm[:, None, :, :]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
-                        ek_diff = (ek[:, :, None, :, :] - ek[:, None, :, :, :]).abs().amax(dim=-1).masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
+                        ek_diff = torch.zeros((B, K, K), device=dev, dtype=torch.float32)
+                        for f_i in range(4):
+                            ek_i = (ek[:, :, None, :, f_i] - ek[:, None, :, :, f_i]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
+                            ek_diff = torch.maximum(ek_diff, ek_i)
                         is_clone = is_clone & (cut_diff < 1e-3) & (ppm_diff < 1e-3) & (ek_diff < 1e-3)
                     clone_cnt = (is_clone & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
                 else:
@@ -232,7 +235,10 @@ class SlateDiffHead(nn.Module):
                             assert ek is not None and cut is not None and ppm is not None
                             cut_dc = (cut[:, c0:c1, None, :] - cut[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
                             ppm_dc = (ppm[:, c0:c1, None, :] - ppm[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
-                            ek_dc = (ek[:, c0:c1, None, :, :] - ek[:, None, :, :, :]).abs().amax(dim=-1).masked_fill(~pv_c, 0.0).amax(dim=-1)
+                            ek_dc = torch.zeros((B, c1 - c0, K), device=dev, dtype=torch.float32)
+                            for f_i in range(4):
+                                ek_ic = (ek[:, c0:c1, None, :, f_i] - ek[:, None, :, :, f_i]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
+                                ek_dc = torch.maximum(ek_dc, ek_ic)
                             cl_c = cl_c & (cut_dc < 1e-3) & (ppm_dc < 1e-3) & (ek_dc < 1e-3)
                         clone_cnt[:, c0:c1] = (cl_c & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
                 log_mult = torch.log(clone_cnt)

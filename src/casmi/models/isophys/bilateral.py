@@ -954,12 +954,40 @@ class BilateralBagHead(nn.Module):
         obs_v = packed["obs_valid"]
         miss_f = packed["miss_feat"]
         miss_v = packed["miss_valid"]
-        B, P = obs_v.shape
+        B, P_orig = obs_v.shape
         M = miss_v.shape[1]
         dev = obs_f.device
 
+        p_eff = P_orig
+        if (not self.training) and (not torch.is_grad_enabled()) and P_orig > 1:
+            nz_p = torch.nonzero(obs_v.any(dim=0), as_tuple=False)
+            p_eff = int(nz_p[-1].item()) + 1 if nz_p.numel() > 0 else 1
+        if p_eff < P_orig:
+            obs_f = obs_f[:, :p_eff]
+            obs_v = obs_v[:, :p_eff]
+            obs_add_in = packed["obs_add"][:, :p_eff]
+            obs_mz_in = packed["obs_mz"][:, :p_eff]
+            obs_pmz_in = packed["obs_pmz"][:, :p_eff]
+            obs_charge_in = packed["obs_charge"][:, :p_eff]
+            obs_nl_in = packed["obs_nl"][:, :p_eff]
+            obs_scan_in = packed["obs_scan"][:, :p_eff]
+            obs_ce_in = packed["obs_ce"][:, :p_eff]
+            obs_car_in = packed["obs_car_mass"][:, :p_eff] if "obs_car_mass" in packed else None
+            obs_prec_in = packed["obs_q_is_prec"][:, :p_eff] if "obs_q_is_prec" in packed else None
+        else:
+            obs_add_in = packed["obs_add"]
+            obs_mz_in = packed["obs_mz"]
+            obs_pmz_in = packed["obs_pmz"]
+            obs_charge_in = packed["obs_charge"]
+            obs_nl_in = packed["obs_nl"]
+            obs_scan_in = packed["obs_scan"]
+            obs_ce_in = packed["obs_ce"]
+            obs_car_in = packed["obs_car_mass"] if "obs_car_mass" in packed else None
+            obs_prec_in = packed["obs_q_is_prec"] if "obs_q_is_prec" in packed else None
+        P = p_eff
+
         unk = self.add_emb.num_embeddings - 1
-        obs_add = torch.where((packed["obs_add"] >= 0) & (packed["obs_add"] < self.add_emb.num_embeddings), packed["obs_add"], unk)
+        obs_add = torch.where((obs_add_in >= 0) & (obs_add_in < self.add_emb.num_embeddings), obs_add_in, unk)
         miss_add = torch.where((packed["miss_add"] >= 0) & (packed["miss_add"] < self.add_emb.num_embeddings), packed["miss_add"], unk)
 
         x_obs = self.obs_in(obs_f) + self.add_emb(obs_add) + self.type_emb.weight[0]
@@ -985,7 +1013,7 @@ class BilateralBagHead(nn.Module):
         L = P + M + T
         x0 = x
 
-        mz_all = torch.cat((packed["obs_mz"], torch.zeros((B, M + T), device=dev, dtype=torch.float32)), dim=1)
+        mz_all = torch.cat((obs_mz_in, torch.zeros((B, M + T), device=dev, dtype=torch.float32)), dim=1)
         is_obs_tok = torch.cat((obs_v, torch.zeros((B, M + T), device=dev, dtype=torch.bool)), dim=1)
         is_miss_tok = torch.cat(
             (
@@ -1000,16 +1028,16 @@ class BilateralBagHead(nn.Module):
 
         with torch.no_grad():
             if T > 0:
-                z_ti = torch.full((B, T), -1, device=dev, dtype=packed["obs_scan"].dtype)
+                z_ti = torch.full((B, T), -1, device=dev, dtype=obs_scan_in.dtype)
                 z_tf = torch.zeros((B, T), device=dev, dtype=torch.float32)
-                scan_all = torch.cat((packed["obs_scan"], packed["miss_scan"], z_ti), dim=1)
-                ce_all = torch.cat((packed["obs_ce"], packed["miss_ce"], z_tf), dim=1)
+                scan_all = torch.cat((obs_scan_in, packed["miss_scan"], z_ti), dim=1)
+                ce_all = torch.cat((obs_ce_in, packed["miss_ce"], z_tf), dim=1)
                 add_all = torch.cat((obs_add, miss_add, torch.full((B, T), unk, device=dev, dtype=obs_add.dtype)), dim=1)
             else:
-                scan_all = torch.cat((packed["obs_scan"], packed["miss_scan"]), dim=1)
-                ce_all = torch.cat((packed["obs_ce"], packed["miss_ce"]), dim=1)
+                scan_all = torch.cat((obs_scan_in, packed["miss_scan"]), dim=1)
+                ce_all = torch.cat((obs_ce_in, packed["miss_ce"]), dim=1)
                 add_all = torch.cat((obs_add, miss_add), dim=1)
-            nl_all = torch.cat((packed["obs_nl"], torch.zeros((B, M + T), device=dev, dtype=torch.float32)), dim=1)
+            nl_all = torch.cat((obs_nl_in, torch.zeros((B, M + T), device=dev, dtype=torch.float32)), dim=1)
             both_obs = is_obs_tok[:, :, None] & is_obs_tok[:, None, :]
             both_sm = is_sm_tok[:, :, None] & is_sm_tok[:, None, :]
             same_scan = both_sm & (scan_all[:, :, None] == scan_all[:, None, :])
@@ -1040,7 +1068,7 @@ class BilateralBagHead(nn.Module):
                     use_bag_dedup = True
                     bag_rep = packed["bag_rep"]
                     pair_bag = packed["pair_bag"]
-                    rep_mz = packed["obs_mz"][bag_rep]
+                    rep_mz = obs_mz_in[bag_rep]
                     rep_v = obs_v[bag_rep]
                     dmz_rep = (rep_mz[:, :, None] - rep_mz[:, None, :]).abs()
                     nl_rbf_src = (
@@ -1048,22 +1076,22 @@ class BilateralBagHead(nn.Module):
                         * (rep_v[:, :, None] & rep_v[:, None, :])[..., None].float()
                     ).to(x.dtype)
                 else:
-                    obs_mz_p = packed["obs_mz"]
+                    obs_mz_p = obs_mz_in
                     dmz_p = (obs_mz_p[:, :, None] - obs_mz_p[:, None, :]).abs()
                     nl_rbf_src = (
                         torch.exp(-0.5 * ((dmz_p[..., None] - self.nl_masses[None, None, None, :]) / 0.012).square())
                         * both_obs_p[..., None].float()
                     ).to(x.dtype)
 
-                obs_mz_p = packed["obs_mz"]
-                comp_target_p = packed["obs_pmz"] + packed["obs_charge"] * float(M_H)
+                obs_mz_p = obs_mz_in
+                comp_target_p = obs_pmz_in + obs_charge_in * float(M_H)
                 comp_err_p = (obs_mz_p[:, :, None] + obs_mz_p[:, None, :] - comp_target_p[:, :, None]) / 0.015
                 comp_g1 = torch.exp(-0.5 * comp_err_p.square())
-                if "obs_car_mass" in packed:
-                    car_p = packed["obs_car_mass"]
+                if obs_car_in is not None:
+                    car_p = obs_car_in
                     has_car_p = torch.isfinite(car_p) & (car_p.abs() > 0.5)
                     safe_car_p = torch.where(has_car_p, car_p, torch.zeros_like(car_p))
-                    comp_target2 = packed["obs_pmz"] - safe_car_p + 2.0 * packed["obs_charge"] * float(M_H)
+                    comp_target2 = obs_pmz_in - safe_car_p + 2.0 * obs_charge_in * float(M_H)
                     comp_err2 = (obs_mz_p[:, :, None] + obs_mz_p[:, None, :] - comp_target2[:, :, None]) / 0.015
                     comp_g2 = torch.exp(-0.5 * comp_err2.square()) * has_car_p[:, :, None].float()
                     comp_g = torch.maximum(comp_g1, comp_g2)
@@ -1077,6 +1105,9 @@ class BilateralBagHead(nn.Module):
                 if "p_in_frag" in packed and "tok_has_frag" in packed:
                     p_f = packed["p_in_frag"].float()
                     h_f = packed["tok_has_frag"]
+                    if p_eff < P_orig:
+                        p_f = torch.cat((p_f[:, :p_eff], p_f[:, P_orig:]), dim=1)
+                        h_f = torch.cat((h_f[:, :p_eff], h_f[:, P_orig:]), dim=1)
                     if T > 0:
                         p_f = F.pad(p_f, (0, 0, 0, T))
                         h_f = F.pad(h_f, (0, T), value=False)
@@ -1125,6 +1156,26 @@ class BilateralBagHead(nn.Module):
                     use_reentrant=False,
                     preserve_rng_state=False,
                 )
+            elif (not self.training) and (not torch.is_grad_enabled()) and B > 8:
+                w0 = self.pair_bias[0].weight
+                b0 = self.pair_bias[0].bias
+                w_rest = torch.cat((w0[:, :8], w0[:, 40:]), dim=1)
+                w_nl = w0[:, 8:40]
+                h_nl_src = F.linear(nl_rbf_src, w_nl)
+                pf_cast = pair_f.to(x.dtype)
+                bias = torch.empty((B, self.cfg.bilat_heads, L, L), device=dev, dtype=x.dtype)
+                for b0_i in range(0, B, 8):
+                    b1_i = min(b0_i + 8, B)
+                    h_b = F.linear(pf_cast[b0_i:b1_i], w_rest, b0)
+                    if use_bag_dedup:
+                        h_nl_b = h_nl_src[pair_bag[b0_i:b1_i]] * both_obs_p[b0_i:b1_i, ..., None].to(h_nl_src.dtype)
+                    else:
+                        h_nl_b = h_nl_src[b0_i:b1_i]
+                    h_b[:, :P, :P].add_(h_nl_b)
+                    h_b = self.pair_bias[1](h_b)
+                    bias[b0_i:b1_i] = self.pair_bias[2](h_b).permute(0, 3, 1, 2)
+                    del h_b, h_nl_b
+                del h_nl_src, pf_cast
             else:
                 bias = _run_v3_pair_bias(pair_f.to(x.dtype), nl_rbf_src)
         else:
@@ -1147,10 +1198,14 @@ class BilateralBagHead(nn.Module):
             atom_valid = packed["atom_valid"]
             p_in_frag = packed["p_in_frag"]
             tok_has_frag = packed["tok_has_frag"]
+            if p_eff < P_orig:
+                p_in_frag = torch.cat((p_in_frag[:, :p_eff], p_in_frag[:, P_orig:]), dim=1)
+                tok_has_frag = torch.cat((tok_has_frag[:, :p_eff], tok_has_frag[:, P_orig:]), dim=1)
             if T > 0:
                 p_in_frag = F.pad(p_in_frag, (0, 0, 0, T))
                 tok_has_frag = F.pad(tok_has_frag, (0, T), value=False)
-            obs_non_prec = obs_v & (packed["obs_q_is_prec"] < 0.5)
+            assert obs_prec_in is not None
+            obs_non_prec = obs_v & (obs_prec_in < 0.5)
             tok_free_ok = torch.cat((obs_non_prec, torch.zeros((B, M + T), device=dev, dtype=torch.bool)), dim=1)
 
         for idx_l, layer in enumerate(self.layers):
@@ -1195,6 +1250,8 @@ class BilateralBagHead(nn.Module):
             if self.scan_veto_proj is not None and "tok_local_scan" in packed:
                 sc_tok = self.scan_veto_proj(xf[:, : P + M])
                 ls = packed["tok_local_scan"].long()
+                if p_eff < P_orig:
+                    ls = torch.cat((ls[:, :p_eff], ls[:, P_orig:]), dim=1)
                 sm_valid = is_sm_tok[:, : P + M]
                 oh = F.one_hot(ls, num_classes=MAX_SCANS_VETO).float() * sm_valid[..., None].float()
                 sc_cnt = oh.sum(dim=1)

@@ -152,7 +152,7 @@ class SmilesRecordResolver:
                 if executor is not None and len(uncached) >= 16:
                     ex_use = _unwrap_executor(executor)
                     if ex_use is not None:
-                        recs_u = list(ex_use.map(process_smiles_3cut_deduped, uncached, chunksize=16))
+                        recs_u = list(ex_use.map(process_smiles_3cut_deduped, uncached, chunksize=4))
                         for s, rec in zip(uncached, recs_u, strict=True):
                             local[s] = rec
                             self._put(s, rec)
@@ -163,7 +163,7 @@ class SmilesRecordResolver:
                             self._put(s, rec)
                 elif self.workers > 1 and len(uncached) >= 16:
                     with ProcessPoolExecutor(self.workers, mp_context=mp.get_context("forkserver")) as ex:
-                        recs_u = list(ex.map(process_smiles_3cut_deduped, uncached, chunksize=16))
+                        recs_u = list(ex.map(process_smiles_3cut_deduped, uncached, chunksize=4))
                     for s, rec in zip(uncached, recs_u, strict=True):
                         local[s] = rec
                         self._put(s, rec)
@@ -287,6 +287,8 @@ def _prepare_eval_analog_lookup(
         )
         for i, s in enumerate(uniq)
     }
+    if device.type == "cuda" and analog_gpu_tables is None:
+        torch.cuda.empty_cache()
     gpu_tbls = analog_gpu_tables if analog_gpu_tables is not None else analog_index.to_gpu_tables(device)
     return lookup, gpu_tbls
 
@@ -391,6 +393,16 @@ def _pack_prepared_bags(
     static_shape = make_static_shape(
         phase=1, pair_budget=pair_budget, edges_per_peak=edges_per_peak, max_peaks_per_scan=max_peaks
     )
+    if not use_static:
+        from dataclasses import replace as _dc_replace
+
+        static_shape = _dc_replace(
+            static_shape,
+            mols=max(static_shape.mols, 64),
+            spectra=max(static_shape.spectra, 384),
+            peaks=max(static_shape.peaks, 24_000),
+            edges=max(static_shape.edges, int(24_000 * edges_per_peak)),
+        )
     packed_batches: list[tuple[dict[str, torch.Tensor], object, list[tuple[int, int]], int, list[MolRecord]]] = []
 
     def _emit_packed(
@@ -572,8 +584,12 @@ def _score_packed_batches(
         return results
 
     use_slate = bool(use_bilateral and model.slate_diff is not None and model.bilateral is not None)
-    use_analog = bool(use_bilateral and model.cfg.bilat_analog and analog_index is not None)
-    if use_analog and (analog_lookup is None or analog_gpu_tables is None):
+    use_analog = bool(
+        use_bilateral
+        and model.cfg.bilat_analog
+        and (analog_index is not None or (analog_arrays_cache is not None and analog_gpu_tables is not None))
+    )
+    if use_analog and (analog_lookup is None or analog_gpu_tables is None) and analog_index is not None:
         has_excl = bool(excl_ik14_hashes) or bool(per_bag_excl_ik14_hashes and any(per_bag_excl_ik14_hashes))
         analog_lookup, analog_gpu_tables = _prepare_eval_analog_lookup(
             analog_index,
@@ -620,10 +636,10 @@ def _score_packed_batches(
             continue
         v = {k_: t_.to(device, non_blocking=True) for k_, t_ in tensors.items()}
         an_in: dict[str, torch.Tensor] | None = None
-        if use_analog and analog_index is not None and analog_lookup is not None and cand_smiles_list is not None:
+        if use_analog and cand_smiles_list is not None:
             cache_k = (batch_idx, m_tmpl)
             an_np_dict = analog_arrays_cache.get(cache_k) if analog_arrays_cache is not None else None
-            if an_np_dict is None:
+            if an_np_dict is None and analog_index is not None and analog_lookup is not None:
                 an_np_dict = _build_analog_arrays(
                     pair_targets,
                     recs_in,
@@ -761,6 +777,7 @@ def _score_packed_batches(
                     sc_b["ppm_cp"][k_id] = ppm_np[j]
                     sc_b["mz_cp"][k_id] = mz_np[j]
                     sc_b["scan_cp"][k_id] = scan_np[j]
+        del v, an_in, batch, matching, enc, projected, fg_slot_bias, atom_h, outs, slate_out_per_pair, slate_arrays
 
     if use_slate:
         _run_slate_diff_batched(
@@ -779,7 +796,7 @@ def _score_packed_batches(
     return results
 
 
-_SLATE_BATCH_ELEM_BUDGET = 134_217_728
+_SLATE_BATCH_ELEM_BUDGET = 16_777_216
 
 
 def _run_slate_diff_batched(
@@ -1094,7 +1111,7 @@ def score_raw_bags_candidates(
     use_bilateral: bool = True,
     tta_ppm_grid: tuple[float, ...] = (0.0,),
     tta_ce_grid: tuple[float, ...] = (0.0,),
-    chunk_bags: int = 64,
+    chunk_bags: int = 16,
     deadline_margin_s: float = 120.0,
     analog_index: AnalogIndex | None = None,
     excl_ik14_hashes: set[int] | None = None,
@@ -1233,7 +1250,7 @@ def score_raw_bags_candidates_ensemble(
     use_bilateral: bool = True,
     tta_ppm_grid: tuple[float, ...] = (0.0,),
     tta_ce_grid: tuple[float, ...] = (0.0,),
-    chunk_bags: int = 64,
+    chunk_bags: int = 16,
     macro_chunk_bags: int = 512,
     deadline_margin_s: float = 120.0,
     analog_index: AnalogIndex | None = None,

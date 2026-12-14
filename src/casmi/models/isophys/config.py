@@ -248,6 +248,8 @@ class TrainConfig:
     seed: int = 0
     compile_mode: str = "default"
     eval_every_steps: int = 1000
+    val_every_steps: int = 0
+    val_lists_path: str = "data/tmp/crossfit_20261212/forward_panel_s2/lists.parquet"
     log_every_steps: int = 50
     max_steps: int = 0
     heavy_3cut: bool = True

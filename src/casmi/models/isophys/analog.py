@@ -150,8 +150,8 @@ def topk_tanimoto_gpu(
     ref_bits: np.ndarray,
     k: int,
     device: torch.device,
-    chunk_q: int = 2048,
-    chunk_r: int = 32768,
+    chunk_q: int = 512,
+    chunk_r: int = 16384,
 ) -> tuple[np.ndarray, np.ndarray]:
     nq = q_fps.shape[0]
     nr = ref_fps.shape[0]
@@ -165,18 +165,22 @@ def topk_tanimoto_gpu(
     if nr <= step_r:
         r_mat = unpack_fp_u64_to_f16(ref_fps, device)
         r_b = torch.from_numpy(ref_bits.astype(np.float32, copy=False)).to(device, non_blocking=True)[None, :]
+        r_zero = r_b <= 0.0
         for s in range(0, nq, step_q):
             e = min(s + step_q, nq)
             q_mat = unpack_fp_u64_to_f16(q_fps[s:e], device)
             q_b = torch.from_numpy(q_bits[s:e].astype(np.float32, copy=False)).to(device, non_blocking=True)[:, None]
-            inter = (q_mat @ r_mat.T).float()
-            denom = (q_b + r_b - inter).clamp(min=1.0)
-            sim = torch.where((q_b > 0.0) & (r_b > 0.0), inter / denom, torch.zeros_like(inter))
+            sim = (q_mat @ r_mat.T).float()
+            denom = q_b + r_b
+            denom.sub_(sim).clamp_(min=1.0)
+            sim.div_(denom)
+            sim.masked_fill_((q_b <= 0.0) | r_zero, 0.0)
             vals, idxs = torch.topk(sim, k_eff, dim=1, largest=True, sorted=True)
             idxs_i32 = torch.where(vals > 0.0, idxs.to(torch.int32), torch.full_like(idxs, -1, dtype=torch.int32))
             out_sim[s:e, :k_eff] = vals.cpu().numpy()
             out_idx[s:e, :k_eff] = idxs_i32.cpu().numpy()
-        del r_mat, r_b
+            del q_mat, q_b, sim, denom, vals, idxs, idxs_i32
+        del r_mat, r_b, r_zero
         return out_idx, out_sim
     best_vals = torch.zeros((nq, k_eff), device=device, dtype=torch.float32)
     best_idxs = torch.full((nq, k_eff), -1, device=device, dtype=torch.int32)
@@ -185,13 +189,16 @@ def topk_tanimoto_gpu(
         k_c = min(k_eff, re - rs)
         r_mat = unpack_fp_u64_to_f16(ref_fps[rs:re], device)
         r_b = torch.from_numpy(ref_bits[rs:re].astype(np.float32, copy=False)).to(device, non_blocking=True)[None, :]
+        r_zero = r_b <= 0.0
         for qs in range(0, nq, step_q):
             qe = min(qs + step_q, nq)
             q_mat = unpack_fp_u64_to_f16(q_fps[qs:qe], device)
             q_b = torch.from_numpy(q_bits[qs:qe].astype(np.float32, copy=False)).to(device, non_blocking=True)[:, None]
-            inter = (q_mat @ r_mat.T).float()
-            denom = (q_b + r_b - inter).clamp(min=1.0)
-            sim = torch.where((q_b > 0.0) & (r_b > 0.0), inter / denom, torch.zeros_like(inter))
+            sim = (q_mat @ r_mat.T).float()
+            denom = q_b + r_b
+            denom.sub_(sim).clamp_(min=1.0)
+            sim.div_(denom)
+            sim.masked_fill_((q_b <= 0.0) | r_zero, 0.0)
             c_vals, c_idxs = torch.topk(sim, k_c, dim=1, largest=True, sorted=True)
             c_idxs_i32 = torch.where(
                 c_vals > 0.0,
@@ -207,7 +214,8 @@ def topk_tanimoto_gpu(
                 t_vals, t_pos = torch.topk(m_vals, k_eff, dim=1, largest=True, sorted=True)
                 best_vals[qs:qe] = t_vals
                 best_idxs[qs:qe] = torch.gather(m_idxs, 1, t_pos)
-        del r_mat, r_b
+            del q_mat, q_b, sim, denom, c_vals, c_idxs, c_idxs_i32
+        del r_mat, r_b, r_zero
     out_sim[:, :k_eff] = best_vals.cpu().numpy()
     out_idx[:, :k_eff] = best_idxs.cpu().numpy()
     del best_vals, best_idxs
@@ -887,6 +895,7 @@ def select_clean_analogs_for_pair(
     excl_cluster: int = -1,
     excl_skel: int = -1,
     max_tan: float = 1.0,
+    cand_wl2: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     out_ref = np.full(m_tmpl, -1, dtype=np.int32)
     out_tan = np.zeros(m_tmpl, dtype=np.float32)
@@ -896,15 +905,16 @@ def select_clean_analogs_for_pair(
     if max_tan <= 0.0 or len(nbr_idx) == 0:
         return out_ref, out_tan, out_ulo, out_uhi, out_nun
 
-    cand_wl2 = (
-        wl2_atom_hashes_from_record(
-            np.asarray(cand_rec.atom_feat),
-            np.asarray(cand_rec.bonds, dtype=np.int64),
-            np.asarray(cand_rec.bond_feat[:, 0], dtype=np.int64),
+    if cand_wl2 is None:
+        cand_wl2 = (
+            wl2_atom_hashes_from_record(
+                np.asarray(cand_rec.atom_feat),
+                np.asarray(cand_rec.bonds, dtype=np.int64),
+                np.asarray(cand_rec.bond_feat[:, 0], dtype=np.int64),
+            )
+            if len(cand_rec.atom_feat) > 0
+            else np.zeros(0, dtype=np.uint64)
         )
-        if len(cand_rec.atom_feat) > 0
-        else np.zeros(0, dtype=np.uint64)
-    )
     ex_sk = np.uint64(excl_skel & ((1 << 64) - 1)) if excl_skel > 0 else None
     used_mols: set[int] = set()
     pos = 0
@@ -956,7 +966,18 @@ def select_dual_polarity_analogs(
     excl_cluster: int = -1,
     excl_skel: int = -1,
     max_tan: float = 1.0,
+    cand_wl2: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    if cand_wl2 is None:
+        cand_wl2 = (
+            wl2_atom_hashes_from_record(
+                np.asarray(cand_rec.atom_feat),
+                np.asarray(cand_rec.bonds, dtype=np.int64),
+                np.asarray(cand_rec.bond_feat[:, 0], dtype=np.int64),
+            )
+            if len(cand_rec.atom_feat) > 0
+            else np.zeros(0, dtype=np.uint64)
+        )
     if has_pos and has_neg:
         m_pos = m_tmpl // 2
         m_neg = m_tmpl - m_pos
@@ -971,6 +992,7 @@ def select_dual_polarity_analogs(
             excl_cluster=excl_cluster,
             excl_skel=excl_skel,
             max_tan=max_tan,
+            cand_wl2=cand_wl2,
         )
         r2, t2, u2, h2, n2 = select_clean_analogs_for_pair(
             index,
@@ -983,6 +1005,7 @@ def select_dual_polarity_analogs(
             excl_cluster=excl_cluster,
             excl_skel=excl_skel,
             max_tan=max_tan,
+            cand_wl2=cand_wl2,
         )
         return (
             np.concatenate((r1, r2)),
@@ -1003,6 +1026,7 @@ def select_dual_polarity_analogs(
             excl_cluster=excl_cluster,
             excl_skel=excl_skel,
             max_tan=max_tan,
+            cand_wl2=cand_wl2,
         )
     return select_clean_analogs_for_pair(
         index,
@@ -1015,6 +1039,7 @@ def select_dual_polarity_analogs(
         excl_cluster=excl_cluster,
         excl_skel=excl_skel,
         max_tan=max_tan,
+        cand_wl2=cand_wl2,
     )
 
 

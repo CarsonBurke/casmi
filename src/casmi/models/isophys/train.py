@@ -1026,6 +1026,178 @@ def _run_phase2_stitched_backward(
     )
 
 
+def _prepare_inloop_val(
+    fold: FoldData,
+    cfg: TrainConfig,
+    device: torch.device,
+    an_idx_obj: AnalogIndex | None,
+    analog_gpu_tables: dict[str, torch.Tensor] | None,
+) -> dict | None:
+    if cfg.val_every_steps < 0 or not cfg.val_lists_path:
+        return None
+    lists_p = Path(cfg.val_lists_path)
+    if not lists_p.is_absolute():
+        lists_p = ROOT / lists_p
+    if not lists_p.is_file():
+        return None
+    import polars as pl
+    from casmi.models.isophys.score import (
+        SmilesRecordResolver,
+        _build_analog_arrays,
+        _pack_prepared_bags,
+        _prepare_eval_analog_lookup,
+    )
+    from casmi.pipeline.crossfit import roster
+
+    t_v = time.monotonic()
+    rt = roster.load().sort("bag")
+    rt = rt.with_columns(roster.cell(rt))
+    target_cells = ("present|np|timstof", "present|np|orbitrap", "present|np|qtof")
+    rt_f = rt.filter((pl.col("fold") == int(cfg.held)) & pl.col("cell").is_in(list(target_cells))).select(["bag", "cell"])
+    bag_to_cell = dict(zip(rt_f["bag"].to_list(), rt_f["cell"].to_list(), strict=True))
+    if not bag_to_cell:
+        return None
+    df = pl.read_parquet(lists_p).filter(pl.col("bag").is_in(list(bag_to_cell.keys())) & pl.col("neighbour"))
+    if df.height == 0:
+        return None
+    uniq_smis = df["smiles"].unique().to_list()
+    resolver = SmilesRecordResolver(heavy_3cut=True, max_mem=200_000, workers=min(max(1, cfg.workers), 6))
+    smi_to_rec = dict(zip(uniq_smis, resolver.resolve(uniq_smis), strict=True))
+    spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
+    mpk = int(cfg.model.eval_max_peaks)
+    rw = bool(cfg.model.richness_scan_weight)
+    pre_dn = bool(cfg.model.pre_denoise_abc_iso)
+
+    sds: list[dict | None] = []
+    cand_recs: list[list] = []
+    cand_smis: list[list[str]] = []
+    cand_truth: list[np.ndarray] = []
+    cells_order: list[str] = []
+    for (bag_id,), part in df.group_by(["bag"], maintain_order=True):
+        b = int(bag_id)
+        sids = fold.bag_scans[b]
+        if len(sids) == 0:
+            continue
+        smis = part["smiles"].to_list()
+        recs = [smi_to_rec[s] for s in smis]
+        sds.append(
+            extract_and_augment_bag(
+                spectra,
+                sids,
+                None,
+                max_peaks=mpk,
+                p_floor=0.0,
+                p_ce_drop=0.0,
+                ce_bag_std=0.0,
+                ce_scan_std=0.0,
+                training=False,
+                richness_weight=rw,
+                pre_denoise_abc_iso=pre_dn,
+            )
+        )
+        cand_recs.append(recs)
+        cand_smis.append(smis)
+        cand_truth.append(part["is_truth"].to_numpy().astype(bool))
+        cells_order.append(bag_to_cell[b])
+    if not sds:
+        return None
+    packed_batches = _pack_prepared_bags(
+        sds,
+        cand_recs,
+        pair_budget=500_000,
+        edges_per_peak=28.0,
+        max_peaks=mpk,
+        use_static=False,
+    )
+    an_arrays_cache: dict[tuple[int, int], dict[str, np.ndarray]] | None = None
+    an_gpu_tbls = analog_gpu_tables
+    if cfg.phase == 2 and cfg.model.bilat_enabled and cfg.model.bilat_analog and an_idx_obj is not None:
+        an_lookup, an_gpu_tbls = _prepare_eval_analog_lookup(
+            an_idx_obj,
+            cand_smis,
+            device,
+            k_retrieve=16,
+            analog_gpu_tables=analog_gpu_tables,
+            workers=min(max(1, cfg.workers), 6),
+        )
+        m_tmpl = int(cfg.model.bilat_m_tmpl)
+        an_arrays_cache = {}
+        if an_lookup is not None:
+            for b_i, (_, _, pt_in, _, recs_in) in enumerate(packed_batches):
+                an_arrays_cache[(b_i, m_tmpl)] = _build_analog_arrays(
+                    pt_in,
+                    recs_in,
+                    sds,
+                    cand_smis,
+                    an_idx_obj,
+                    an_lookup,
+                    m_tmpl,
+                )
+    print(f"prepared in-loop val ({len(sds)} NP bags, {len(packed_batches)} batches) in {time.monotonic()-t_v:.1f}s", flush=True)
+    return {
+        "sds": sds,
+        "cand_recs": cand_recs,
+        "cand_smis": cand_smis,
+        "cand_truth": cand_truth,
+        "cells": cells_order,
+        "packed_batches": packed_batches,
+        "an_arrays_cache": an_arrays_cache,
+        "an_gpu_tbls": an_gpu_tbls,
+    }
+
+
+@torch.no_grad()
+def _run_inloop_val(
+    model: IsoPhysModel,
+    val_pack: dict,
+    device: torch.device,
+    *,
+    use_bilateral: bool,
+    hits: int,
+) -> dict[str, float]:
+    from casmi.models.isophys.score import _score_packed_batches
+
+    t0 = time.monotonic()
+    res = _score_packed_batches(
+        model,
+        val_pack["packed_batches"],
+        val_pack["sds"],
+        val_pack["cand_recs"],
+        device,
+        hits=hits,
+        use_bilateral=use_bilateral,
+        cand_smiles_list=val_pack["cand_smis"],
+        analog_index=None,
+        analog_lookup=None,
+        analog_gpu_tables=val_pack["an_gpu_tbls"] if use_bilateral else None,
+        analog_arrays_cache=val_pack["an_arrays_cache"] if use_bilateral else None,
+        finalize_abstain=True,
+    )
+    key = "score" if use_bilateral else "ll_gen"
+    by_cell: dict[str, list[float]] = {}
+    for b_i, r_b in enumerate(res):
+        tm = val_pack["cand_truth"][b_i]
+        if not tm.any():
+            continue
+        sc = r_b[key]
+        t_sc = float(sc[tm].max())
+        oth = sc[~tm]
+        better = int((oth > t_sc).sum())
+        tied = int((oth == t_sc).sum())
+        rr = float(np.mean([1.0 / (better + 1 + j) for j in range(tied + 1)]))
+        by_cell.setdefault(val_pack["cells"][b_i], []).append(rr)
+    out: dict[str, float] = {}
+    vals_for_mean: list[float] = []
+    for c_nm, short in (("present|np|timstof", "np_ts"), ("present|np|orbitrap", "np_orb"), ("present|np|qtof", "np_qtof")):
+        if c_nm in by_cell and by_cell[c_nm]:
+            m_v = float(np.mean(by_cell[c_nm]))
+            out[short] = m_v
+            vals_for_mean.append(m_v)
+    out["np_mean"] = float(np.mean(vals_for_mean)) if vals_for_mean else 0.0
+    out["elapsed_s"] = float(time.monotonic() - t0)
+    return out
+
+
 def train(cfg: TrainConfig) -> dict:
     use_expandable_segments()
     torch.manual_seed(cfg.seed)
@@ -1074,7 +1246,9 @@ def train(cfg: TrainConfig) -> dict:
         json.dumps({"schema": SCHEMA_VERSION, "train": asdict(cfg), "shape": asdict(shape)}, indent=2) + "\n"
     )
 
+    val_pack: dict | None = None
     if cfg.phase == 1:
+        val_pack = _prepare_inloop_val(fold, cfg, device, None, None)
         ds = Phase1Dataset(fold, cfg, shape, seed=cfg.seed)
         step_fn = _build_phase1_step(model, shape, cfg)
         p2_fns = None
@@ -1157,7 +1331,10 @@ def train(cfg: TrainConfig) -> dict:
                 nn_c.ensure_mmap(neg_nbr_path)
                 print(f"neg neighbors ({len(uniq_smis)} mols) built in {time.monotonic()-t_a:.1f}s", flush=True)
             analog_gpu_tables = an_idx_obj.to_gpu_tables(device)
+            val_pack = _prepare_inloop_val(fold, cfg, device, an_idx_obj, analog_gpu_tables)
             del an_idx_obj
+        else:
+            val_pack = _prepare_inloop_val(fold, cfg, device, None, None)
 
         ds = Phase2Dataset(
             fold,
@@ -1281,6 +1458,37 @@ def train(cfg: TrainConfig) -> dict:
     for opt in opts:
         opt.zero_grad(set_to_none=True)
 
+    val_every = (
+        int(cfg.val_every_steps)
+        if cfg.val_every_steps > 0
+        else (500 if cfg.phase == 2 else 2000)
+    )
+    best_val = -1.0
+    best_step = 0
+    val_hist_path = out_dir / "val_history.jsonl"
+
+    def _make_ckpt_rec(cur_step: int) -> dict:
+        model_sd = {k: v_.detach().cpu() for k, v_ in model.state_dict().items()}
+        with ema.applied(decontract=True):
+            ema_sd = {k: v_.detach().cpu() for k, v_ in model.state_dict().items()}
+        return {
+            "schema": SCHEMA_VERSION,
+            "fold_generation": fold.generation,
+            "held": cfg.held,
+            "phase": cfg.phase,
+            "step": cur_step,
+            "config": asdict(cfg.model),
+            "model": model_sd,
+            "ema": ema_sd,
+        }
+
+    def _restore_train_mode() -> None:
+        model.train()
+        if freeze_trunk:
+            model.trunk.eval()
+        elif cfg.phase == 2 and cfg.freeze_mol_encoder:
+            model.trunk.mol.eval()
+
     ckpter = Checkpointer(out_dir / "last.pt", lambda: {}, minutes=0.0)
     try:
         with freeze_gc():
@@ -1365,34 +1573,64 @@ def train(cfg: TrainConfig) -> dict:
                     running.zero_()
                     running_n = 0
 
+                do_val = (val_pack is not None and val_every > 0 and (step % val_every == 0 or step == total_steps))
                 do_ckpt = (cfg.eval_every_steps > 0 and step % cfg.eval_every_steps == 0) or step == total_steps
-                if do_ckpt:
-                    model_sd = {k: v_.detach().cpu() for k, v_ in model.state_dict().items()}
+                is_new_best = False
+                if do_val:
+                    assert val_pack is not None
+                    model.eval()
                     with ema.applied(decontract=True):
-                        ema_sd = {k: v_.detach().cpu() for k, v_ in model.state_dict().items()}
-                    rec = {
-                        "schema": SCHEMA_VERSION,
-                        "fold_generation": fold.generation,
-                        "held": cfg.held,
-                        "phase": cfg.phase,
-                        "step": step,
-                        "config": asdict(cfg.model),
-                        "model": model_sd,
-                        "ema": ema_sd,
-                    }
+                        vm = _run_inloop_val(
+                            model,
+                            val_pack,
+                            device,
+                            use_bilateral=bool(cfg.phase == 2 and cfg.model.bilat_enabled),
+                            hits=cfg.hits,
+                        )
+                    _restore_train_mode()
+                    cur_v = float(vm["np_mean"])
+                    if cur_v > best_val:
+                        best_val = cur_v
+                        best_step = step
+                        is_new_best = True
+                    vm_row = {"step": step, **vm, "best_np_mean": best_val, "best_step": best_step}
+                    with open(val_hist_path, "a", encoding="utf-8") as vf:
+                        vf.write(json.dumps(vm_row) + "\n")
+                    print(
+                        f"val step={step}/{total_steps} np_ts={vm.get('np_ts', 0.0):.4f} "
+                        f"np_orb={vm.get('np_orb', 0.0):.4f} np_qtof={vm.get('np_qtof', 0.0):.4f} "
+                        f"np_mean={cur_v:.4f} best={best_val:.4f}@{best_step} ({vm['elapsed_s']:.1f}s)",
+                        flush=True,
+                    )
+                    last_log = time.monotonic()
+                if do_ckpt or is_new_best:
+                    rec = _make_ckpt_rec(step)
                     if step == total_steps:
                         ckpter.close()
                         save_atomic(rec, out_dir / "last.pt")
                         save_atomic(rec, out_dir / "final.pt")
+                        if is_new_best or not (out_dir / "best.pt").is_file():
+                            save_atomic(rec, out_dir / "best.pt")
                     else:
-                        ckpter.save(rec, out_dir / "last.pt")
+                        if is_new_best:
+                            ckpter.save(rec, out_dir / "best.pt")
+                        if do_ckpt:
+                            ckpter.save(rec, out_dir / "last.pt")
                 if step >= total_steps:
                     break
     finally:
         ckpter.close()
 
     elapsed = time.monotonic() - t0
-    summary = {"steps": step, "elapsed_s": elapsed, "fold_generation": fold.generation, "held": cfg.held, "phase": cfg.phase}
+    summary = {
+        "steps": step,
+        "elapsed_s": elapsed,
+        "fold_generation": fold.generation,
+        "held": cfg.held,
+        "phase": cfg.phase,
+        "best_val_np_mean": best_val,
+        "best_step": best_step,
+    }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return summary
 
@@ -1498,6 +1736,8 @@ def main() -> None:
     p.add_argument("--bilat-l2-weight", type=float, default=0.0)
     p.add_argument("--log-every-steps", type=int, default=50)
     p.add_argument("--eval-every-steps", type=int, default=2000)
+    p.add_argument("--val-every-steps", type=int, default=0)
+    p.add_argument("--val-lists-path", type=str, default="data/tmp/crossfit_20261212/forward_panel_s2/lists.parquet")
     p.add_argument("--compile-mode", type=str, default="default")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
@@ -1606,6 +1846,8 @@ def main() -> None:
         graphed_update=args.graphed_update,
         log_every_steps=args.log_every_steps,
         eval_every_steps=args.eval_every_steps,
+        val_every_steps=args.val_every_steps,
+        val_lists_path=args.val_lists_path,
         compile_mode=args.compile_mode,
         seed=args.seed,
     )

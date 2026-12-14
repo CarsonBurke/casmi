@@ -902,21 +902,21 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
         else:
             w_pool = torch.cat(first_m.weight.split(d, 1)[:3], 1).to(act)
             n_sl = pooled.shape[0]
-            if pooled.is_cuda and n_sl > 65536:
+            if pooled.is_cuda and n_sl > 8192:
                 frag = torch.empty((n_sl, d), device=pooled.device, dtype=act)
                 ff_all = indexed["frag_formula"]
                 fc_all = indexed["frag_cuts"]
-                for s0 in range(0, n_sl, 65536):
-                    s1 = min(s0 + 65536, n_sl)
-                    hc = F.linear(pooled[s0:s1], w_pool, first_m.bias.to(act))
+                n_cut_cols = directed.shape[1]
+                for s0 in range(0, n_sl, 8192):
+                    s1 = min(s0 + 8192, n_sl)
+                    hc = F.linear(pooled[s0:s1], w_pool, first_m.bias.to(act)).float()
                     with torch.autocast(dev, enabled=False):
-                        hc = (
-                            hc.float()
-                            + gather(per_cut, directed[s0:s1])
-                            + gather(per_form, ff_all[s0:s1]).float()
-                            + gather(per_mol, fm[s0:s1])
-                            + gather(cuts_table, fc_all[s0:s1])
-                        )
+                        d_sl = directed[s0:s1]
+                        for c_i in range(n_cut_cols):
+                            hc.add_(per_cut[d_sl[:, c_i]])
+                        hc.add_(per_form[ff_all[s0:s1]].float())
+                        hc.add_(per_mol[fm[s0:s1]])
+                        hc.add_(cuts_table[fc_all[s0:s1]])
                     frag[s0:s1] = self.frag_mlp[1:](hc.to(act))
             else:
                 h = F.linear(pooled, w_pool, first_m.bias.to(act))
@@ -1121,7 +1121,10 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                     )
                     if fgs_ is not None:
                         fg_b = gather(fgs_, pf_)
-                        capped = capped + fg_b.to(capped.dtype)
+                        if train_grad:
+                            capped = capped + fg_b.to(capped.dtype)
+                        else:
+                            capped.add_(fg_b.to(capped.dtype))
                     ps_out = capped.detach().float().amax(dim=-1) if return_pair_scores else None
                     return fused_segment_lse_nd(capped.unsqueeze(0), pr_, R, presorted=True).squeeze(0), ps_out
             mod = h_.to(act) * gather(g_.to(act), ps_, presorted=presorted) + gather(b_.to(act), ps_, presorted=presorted)
@@ -1130,12 +1133,15 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 raw = self.item_out(F.gelu(pre.float()))
                 capped = LOGIT_CAP * torch.tanh(raw / LOGIT_CAP)
                 if fgs_ is not None:
-                    capped = capped + gather(fgs_, pf_)
+                    if train_grad:
+                        capped = capped + gather(fgs_, pf_)
+                    else:
+                        capped.add_(gather(fgs_, pf_))
                 ps_out = capped.detach().float().amax(dim=-1) if return_pair_scores else None
                 return segment_lse_2d(capped, pr_, R, presorted=presorted, all_finite=True), ps_out
 
         use_ckpt = self.isophys_cfg.checkpoint_energies and train_grad
-        if (not use_ckpt) and h_in.is_cuda and presorted:
+        if (not use_ckpt) and train_grad and h_in.is_cuda and presorted:
             P = h_in.shape[0]
             u = fused_film_gelu_multi_k(h_in.to(act), eff_scale, eff_beta, pair_spec, presorted=True)
             with torch.autocast(dev, enabled=False):

@@ -1493,6 +1493,66 @@ def test_graphed_update_decoupled_anchors():
     assert torch.allclose(p.detach(), expected, atol=1e-6)
 
 
+def test_bilateral_eval_peff_trim_and_chunked_bias_parity():
+    from casmi.models.isophys.bilateral import BilateralBagHead
+
+    torch.manual_seed(11)
+    cfg = _tiny_cfg(
+        bilat_d=32,
+        bilat_layers=1,
+        bilat_heads=4,
+        bilat_dropout=0.0,
+        bilat_p_obs=32,
+        bilat_m_miss=4,
+        bilat_cut_feats=True,
+        bilat_rel_ppm=True,
+        bilat_v3_pair_bias=True,
+        bilat_scan_veto=True,
+        bilat_v4_norm=True,
+        bilat_bound=2.5,
+        bilat_nonneg_gate=True,
+    )
+    head = BilateralBagHead(cfg)
+    for p_ in head.parameters():
+        if p_.ndim >= 2:
+            torch.nn.init.normal_(p_, std=0.1)
+    B, P, M = 12, 32, 4
+    p_act = 7
+    obs_v = torch.zeros((B, P), dtype=torch.bool)
+    obs_v[:, :p_act] = True
+    miss_v = torch.ones((B, M), dtype=torch.bool)
+    packed = {
+        "obs_feat": torch.randn(B, P, head.obs_in[0].in_features) * obs_v[..., None].float(),
+        "obs_valid": obs_v,
+        "obs_add": torch.zeros((B, P), dtype=torch.long),
+        "obs_mz": torch.linspace(80.0, 260.0, P).view(1, P).expand(B, P).clone() * obs_v.float(),
+        "obs_pmz": torch.full((B, P), 300.0),
+        "obs_charge": torch.ones((B, P)),
+        "obs_car_mass": torch.full((B, P), float("nan")),
+        "obs_nl": (300.0 - torch.linspace(80.0, 260.0, P)).view(1, P).expand(B, P).clone() * obs_v.float(),
+        "obs_scan": torch.arange(B).view(B, 1).expand(B, P).clone(),
+        "obs_ce": torch.full((B, P), 30.0),
+        "obs_q_is_prec": torch.zeros((B, P)),
+        "miss_feat": torch.randn(B, M, 4),
+        "miss_valid": miss_v,
+        "miss_scan": torch.arange(B).view(B, 1).expand(B, M).clone(),
+        "miss_ce": torch.full((B, M), 30.0),
+        "miss_add": torch.zeros((B, M), dtype=torch.long),
+        "tok_local_scan": (torch.arange(P + M) % 3).view(1, P + M).expand(B, P + M).clone(),
+        "summary": torch.randn(B, 8),
+        "w_matched_frag": torch.full((B,), 0.8),
+        "pair_bag": torch.arange(B) // 4,
+        "bag_rep": torch.tensor([0, 4, 8], dtype=torch.long),
+    }
+    head.train()
+    with torch.no_grad():
+        r_ref = head(packed)
+    head.eval()
+    with torch.no_grad():
+        r_opt = head(packed)
+    assert torch.allclose(r_ref, r_opt, atol=1e-5, rtol=1e-5)
+
+
 @pytest.mark.parametrize(
     ("v2_flag", "v3_flag"),
     [(False, False), (True, False), (False, True)],
