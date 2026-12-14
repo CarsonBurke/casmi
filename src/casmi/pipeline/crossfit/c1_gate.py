@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
+from rdkit import Chem
+from rdkit.Chem import Descriptors
 from scipy.optimize import minimize
 
 from casmi.core.chem import ELECTRON, PROTON, metric_key, normalize_adduct_alias, parse_adduct
@@ -31,6 +33,7 @@ TOKEN_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
 DIMER_RE = re.compile(r"^\[[2-9]M")
 WINDOW_DA = 0.01
 TOL_V2 = entropy.TOL_V2
+TOL_PPM_V2 = 15.0
 C1_GATE_SCHEMA_V1 = "c1_gate_v1"
 C1_GATE_SCHEMA_V3 = "c1_gate_v3"
 FEATURE_NAMES = (
@@ -52,20 +55,11 @@ FEATURE_NAMES_V3 = (
     "frac_scans_ge50",
     "log1p_n_frag",
     "same_adduct",
-    "pmz_err_ppm_scaled",
+    "pmz_err_ppm_excess",
     "log1p_n_comp_ge70",
     "gap_to_best",
-)
-FEATURE_NAMES_V3_SPLINE = FEATURE_NAMES_V3 + (
-    "s_noprec_margin",
-    "sn_hinge70",
-    "sn_hinge85",
-    "mc_hinge70",
-    "mc_hinge85",
-    "sn_x_lognf",
-    "mc_x_lognf",
-    "sn_x_mc",
-    "gap_near_tie",
+    "best_sim_hinge80",
+    "best_sim_hinge90",
 )
 
 
@@ -82,6 +76,32 @@ def formula_mass(formula: str | None) -> float:
             return float("nan")
         total += mass * (int(count) if count else 1)
     return total
+
+
+def smiles_exact_mass(smiles: str | None, *, ref_mass: float = float("nan")) -> float:
+    if not smiles:
+        return float("nan")
+    s = str(smiles).strip()
+    if not s:
+        return float("nan")
+    if "." in s:
+        frags = [p for p in s.split(".") if p]
+        cand_masses: list[tuple[int, float]] = []
+        for frag in frags:
+            mol = Chem.MolFromSmiles(frag)
+            if mol is not None:
+                m_val = float(Descriptors.ExactMolWt(mol))
+                if np.isfinite(m_val) and m_val > 0.0:
+                    cand_masses.append((mol.GetNumHeavyAtoms(), m_val))
+        if cand_masses:
+            if np.isfinite(ref_mass) and ref_mass > 0.0:
+                return min(cand_masses, key=lambda t: abs(t[1] - ref_mass))[1]
+            return max(cand_masses, key=lambda t: (t[0], t[1]))[1]
+    mol = Chem.MolFromSmiles(s)
+    if mol is None:
+        return float("nan")
+    m_val = float(Descriptors.ExactMolWt(mol))
+    return m_val if (np.isfinite(m_val) and m_val > 0.0) else float("nan")
 
 
 def is_dimer_adduct(adduct: str | None) -> bool:
@@ -291,6 +311,7 @@ class LibraryIndex:
                     tr_pol = np.concatenate([tr_pol, ext_pol])
                     tr_dimer = np.concatenate([tr_dimer, ext_dimer])
 
+        smi_mass_cache: dict[str, float] = {}
         for extra_p in extra_ms2_parquets or ():
             p = Path(extra_p)
             if not p.is_file():
@@ -344,6 +365,7 @@ class LibraryIndex:
             ex_modes = ex_df[mode_c].cast(pl.String).fill_null("").to_list() if mode_c is not None else [""] * ex_df.height
             ex_pol = np.array([polarity_code(m, a) for m, a in zip(ex_modes, ex_adds, strict=True)], dtype=np.int8)
             ex_prec = ex_df["precursor_mz"].cast(pl.Float64).to_numpy()
+            ex_smis_all = ex_df[smi_col].cast(pl.String).to_list()
             if "mass" in ex_df.columns:
                 ex_mass = ex_df["mass"].cast(pl.Float64).fill_null(np.nan).to_numpy().copy()
             else:
@@ -360,12 +382,22 @@ class LibraryIndex:
                 bad_m = (~np.isfinite(ex_mass)) | (ex_mass <= 0.0)
             if bad_m.any():
                 for idx_b in np.flatnonzero(bad_m).tolist():
-                    ex_mass[idx_b] = query_neutral_mass(float(ex_prec[idx_b]), ex_adds[idx_b] or None, pol=int(ex_pol[idx_b]))
+                    smi_b = ex_smis_all[idx_b]
+                    q_est = query_neutral_mass(float(ex_prec[idx_b]), ex_adds[idx_b] or None, pol=int(ex_pol[idx_b]))
+                    if "." in smi_b:
+                        em = smiles_exact_mass(smi_b, ref_mass=q_est)
+                    else:
+                        em = smi_mass_cache.get(smi_b)
+                        if em is None:
+                            em = smiles_exact_mass(smi_b)
+                            smi_mass_cache[smi_b] = em
+                    ex_mass[idx_b] = em if (np.isfinite(em) and em > 0.0) else q_est
             valid_m = np.isfinite(ex_mass) & (ex_mass > 0.0)
             if not valid_m.all():
                 keep_idx = np.flatnonzero(valid_m).tolist()
                 ex_df = ex_df[keep_idx]
                 ex_adds = [ex_adds[i] for i in keep_idx]
+                ex_smis_all = [ex_smis_all[i] for i in keep_idx]
                 ex_pol = ex_pol[valid_m]
                 ex_prec = ex_prec[valid_m]
                 ex_mass = ex_mass[valid_m]
@@ -377,7 +409,6 @@ class LibraryIndex:
             self._extra_sources.append((start_idx, end_idx, p, src_rows, mz_col, int_col))
             self.n_extra += ex_df.height
             ex_keys = ex_df[key_col].cast(pl.String).to_list()
-            ex_smis = ex_df[smi_col].cast(pl.String).to_list()
             ex_dimer = np.array([is_dimer_adduct(a) for a in ex_adds], dtype=np.bool_)
             ex_ik = ex_df["inchikey14"].cast(pl.String).fill_null("").to_list() if "inchikey14" in ex_df.columns else [""] * ex_df.height
             ex_raw_ik = ex_df["raw_ik14"].cast(pl.String).fill_null("").to_list() if "raw_ik14" in ex_df.columns else [""] * ex_df.height
@@ -400,7 +431,7 @@ class LibraryIndex:
             tr_prec = np.concatenate([tr_prec, ex_prec])
             tr_ik14.extend(ex_keys)
             tr_key.extend(ex_keys)
-            tr_smiles.extend(ex_smis)
+            tr_smiles.extend(ex_smis_all)
             tr_adducts.extend(ex_adds)
             tr_pol = np.concatenate([tr_pol, ex_pol])
             tr_dimer = np.concatenate([tr_dimer, ex_dimer])
@@ -510,14 +541,15 @@ def _score_bag_hits(
     r_row_idx: list[int],
     s_all: np.ndarray,
     s_noprec: np.ndarray,
-    n_frag: np.ndarray,
+    n_frag_direct: np.ndarray,
     s_modcos: np.ndarray,
+    n_frag_nl: np.ndarray,
+    q_informative: dict[int, bool],
     mids_col: list[str],
     add_col: list,
     q_neutral: np.ndarray,
     lib: LibraryIndex,
     own_map: dict[str, str] | None,
-    rank_mode: str,
 ) -> dict[str, dict[str, dict]]:
     per_mol_cand: dict[str, dict[str, dict]] = {}
     q_add_norm_cache: dict[int, str] = {}
@@ -534,13 +566,14 @@ def _score_bag_hits(
             r_add_norm_cache[ri] = ra
         return 1.0 if (qa == ra and qa) else 0.0
 
-    for qi, ri, sa, sn, nf, mc in zip(
+    for qi, ri, sa, sn, nfd, mc, nfnl in zip(
         q_row_idx,
         r_row_idx,
         s_all.tolist(),
         s_noprec.tolist(),
-        n_frag.tolist(),
+        n_frag_direct.tolist(),
         s_modcos.tolist(),
+        n_frag_nl.tolist(),
         strict=True,
     ):
         ik = lib.ik14[ri]
@@ -550,12 +583,10 @@ def _score_bag_hits(
         k = own_map.get(ik, ik) if own_map is not None else (lib.key[ri] or ik)
         bucket = per_mol_cand.setdefault(mid, {})
         st = bucket.get(k)
-        if rank_mode == "v2":
-            rep_key = (1 if (sn > 0.0 or mc > 0.0) else 0, 0.55 * sn + 0.45 * mc, sa)
-            frag_key = (sn, nf, mc, sa)
-        else:
-            rep_key = (sa, sn, mc)
-            frag_key = (sa, sn, nf)
+        nf = nfd if nfd >= nfnl else nfnl
+        best_f = sn if sn >= mc else mc
+        rep_key = (1 if best_f > 0.0 else 0, 0.55 * sn + 0.45 * mc, best_f, sa)
+        frag_key = (best_f, nf, sn, mc, sa)
         if st is None:
             bucket[k] = {
                 "per_scan": {qi: [sa, sn, mc]},
@@ -589,22 +620,27 @@ def _score_bag_hits(
     for mid, bucket in per_mol_cand.items():
         mol_out: dict[str, dict] = {}
         for k, st in bucket.items():
-            vals = list(st["per_scan"].values())
-            n_scans = len(vals)
-            s1 = max(v[0] for v in vals)
-            s1_mean = sum(v[0] for v in vals) / n_scans
-            sn_max = max(v[1] for v in vals)
-            sn_mean = sum(v[1] for v in vals) / n_scans
-            mc_max = max(v[2] for v in vals)
-            mc_mean = sum(v[2] for v in vals) / n_scans
-            frac50 = sum(1 for v in vals if v[1] >= 0.50) / n_scans
+            ps = st["per_scan"]
+            all_vals = list(ps.values())
+            info_vals = [v for qi_s, v in ps.items() if q_informative.get(qi_s, False)]
+            agg_vals = info_vals if info_vals else all_vals
+            n_agg = len(agg_vals)
+            s1 = max(v[0] for v in all_vals)
+            s1_mean = sum(v[0] for v in agg_vals) / n_agg
+            sn_max = max(v[1] for v in all_vals)
+            sn_mean = sum(v[1] for v in agg_vals) / n_agg
+            mc_max = max(v[2] for v in all_vals)
+            mc_mean = sum(v[2] for v in agg_vals) / n_agg
+            frac50 = sum(1 for v in agg_vals if max(v[1], v[2]) >= 0.50) / n_agg
             qi = st["rep_qi"]
             ri = st["rep_ri"]
             qn = float(q_neutral[qi])
             rm = float(lib.mass[ri])
             ppm_err = float(abs(qn - rm) / max(qn, 1.0) * 1e6) if (np.isfinite(qn) and np.isfinite(rm)) else 50.0
             same_add = _same_add(qi, ri)
-            rank_score = float(0.45 * sn_max + 0.25 * sn_mean + 0.30 * mc_max + 0.03 * same_add)
+            base_rk = 0.45 * sn_max + 0.25 * sn_mean + 0.30 * mc_max
+            nl_rk = 0.70 * mc_max + 0.30 * mc_mean
+            rank_score = float((base_rk if base_rk >= nl_rk else nl_rk) + 0.03 * same_add)
             mol_out[k] = {
                 "qi": qi,
                 "ri": ri,
@@ -637,13 +673,14 @@ def search_library(
     hidden_electron_shift: bool | str = "auto",
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
     tol: float | None = None,
-    tol_ppm: float = 0.0,
+    tol_ppm: float | None = None,
     centroid_da: float = 0.0,
     rank_mode: str = "v1",
 ) -> dict[str, list[dict]]:
     if rank_mode not in ("v1", "v2"):
         raise ValueError(f"unsupported rank_mode: {rank_mode!r}")
     eff_tol = (TOL_V2 if rank_mode == "v2" else entropy.TOL) if tol is None else float(tol)
+    eff_tol_ppm = (TOL_PPM_V2 if rank_mode == "v2" else 0.0) if tol_ppm is None else float(tol_ppm)
 
     ok: np.ndarray | None = None
     rem_parts: list[np.ndarray] = []
@@ -726,6 +763,7 @@ def search_library(
         lens_l: list[int] = []
         pmz_l: list[float] = []
         where: dict[tuple[str, int], int] = {}
+        q_informative: dict[int, bool] = {}
 
         def slot(tag: tuple[str, int], mz_a: np.ndarray, it_a: np.ndarray, pmz_val: float) -> int:
             got = where.get(tag)
@@ -738,6 +776,9 @@ def search_library(
             its_l.append(b)
             lens_l.append(len(a))
             pmz_l.append(float(pmz_val))
+            if tag[0] == "q":
+                cut = pmz_val - 0.5 if np.isfinite(pmz_val) else 1e9
+                q_informative[tag[1]] = int(np.sum((a < cut) & (a > 0.0) & (b > 0.0))) >= 2
             return idx
 
         qs: list[int] = []
@@ -781,15 +822,15 @@ def search_library(
         pmz_a = np.asarray(pmz_l, dtype=np.float64)
         qs_a = np.asarray(qs, dtype=np.int64)
         rs_a = np.asarray(rs, dtype=np.int64)
-        return qs_a, rs_a, q_row_idx, r_row_idx, off_a, mz_a, it_a, pmz_a
+        return qs_a, rs_a, q_row_idx, r_row_idx, off_a, mz_a, it_a, pmz_a, q_informative
 
     eff_shift = init_shift
     if auto_shift:
         probe = _collect_pairs(init_shift, q_neutral, fetch_window)
         if probe is None:
             return {}
-        qs_p, rs_p, q_idx_p, r_idx_p, off_p, mz_p, it_p, _ = probe
-        sims_p = entropy.score_pairs(qs_p, rs_p, mz_p, it_p, off_p, eff_tol, tol_ppm)
+        qs_p, rs_p, q_idx_p, r_idx_p, off_p, mz_p, it_p, _, _ = probe
+        sims_p = entropy.score_pairs(qs_p, rs_p, mz_p, it_p, off_p, eff_tol, eff_tol_ppm)
         best_probe: dict[str, tuple[float, int, int]] = {}
         for qi, ri, sim in zip(q_idx_p, r_idx_p, sims_p.tolist(), strict=True):
             mid = mids_col[qi]
@@ -817,8 +858,108 @@ def search_library(
     collected = _collect_pairs(eff_shift, q_neutral, window_da)
     if collected is None:
         return {}
-    qs_a, rs_a, q_row_idx, r_row_idx, off_a, mz_a, it_a, pmz_a = collected
-    s_all, s_noprec, n_frag, s_modcos = entropy.score_pairs_v2(
+    qs_a, rs_a, q_row_idx, r_row_idx, off_a, mz_a, it_a, pmz_a, q_informative = collected
+
+    if rank_mode == "v1":
+        sims_a = entropy.score_pairs(qs_a, rs_a, mz_a, it_a, off_a, eff_tol, eff_tol_ppm)
+        best_v1: dict[str, dict[str, tuple[float, int, int, int, int]]] = {}
+        for qi, ri, q_s, r_s, sim in zip(q_row_idx, r_row_idx, qs_a.tolist(), rs_a.tolist(), sims_a.tolist(), strict=True):
+            ik = lib.ik14[ri]
+            if not ik:
+                continue
+            mid = mids_col[qi]
+            k = own_map.get(ik, ik) if own_map is not None else ik
+            bucket = best_v1.setdefault(mid, {})
+            prev = bucket.get(k)
+            if prev is None or sim > prev[0]:
+                bucket[k] = (float(sim), qi, ri, q_s, r_s)
+        out_v1: dict[str, list[dict]] = {}
+        for mid, bucket in best_v1.items():
+            ranked = sorted(bucket.items(), key=lambda kv: -kv[1][0])
+            if own_map is None:
+                dedup_v1: dict[str, tuple[str, tuple[float, int, int, int, int]]] = {}
+                for ik_key, rec in ranked[: max(top_k * 3, 64)]:
+                    smi = lib.smiles[rec[2]]
+                    mk = _smi_mk(smi) if smi else None
+                    key_s = mk or lib.key[rec[2]] or ik_key
+                    if key_s not in dedup_v1:
+                        dedup_v1[key_s] = (ik_key, rec)
+                    if len(dedup_v1) >= top_k:
+                        break
+                items_v1 = [(key_s, ik_key, rec) for key_s, (ik_key, rec) in dedup_v1.items()]
+            else:
+                items_v1 = [(k, lib.ik14[rec[2]], rec) for k, rec in ranked[:top_k]]
+            if not items_v1:
+                continue
+            scores = [rec[0] for _, _, rec in items_v1]
+            n_ge50 = sum(1 for s in scores if s >= 0.50)
+            n_ge70 = sum(1 for s in scores if s >= 0.70)
+            n_ge80 = sum(1 for s in scores if s >= 0.80)
+            best_overall = scores[0]
+            second_overall = scores[1] if len(scores) > 1 else 0.0
+            hits_out_v1: list[dict] = []
+            for idx_h, (key_s, ik_s, (sim, qi, ri, q_s, r_s)) in enumerate(items_v1):
+                other_best = second_overall if idx_h == 0 else best_overall
+                margin = float(sim - other_best)
+                if sim >= 0.30:
+                    s_noprec_v, n_frag_v = _noprec_stats(
+                        mz_a[off_a[q_s] : off_a[q_s + 1]],
+                        it_a[off_a[q_s] : off_a[q_s + 1]],
+                        float(pmz_a[q_s]),
+                        mz_a[off_a[r_s] : off_a[r_s + 1]],
+                        it_a[off_a[r_s] : off_a[r_s + 1]],
+                        float(pmz_a[r_s]),
+                        eff_tol,
+                        eff_tol_ppm,
+                    )
+                    mc_v = float(
+                        entropy.modcos_nl_noprec(
+                            mz_a[off_a[q_s] : off_a[q_s + 1]],
+                            it_a[off_a[q_s] : off_a[q_s + 1]],
+                            float(pmz_a[q_s]),
+                            mz_a[off_a[r_s] : off_a[r_s + 1]],
+                            it_a[off_a[r_s] : off_a[r_s + 1]],
+                            float(pmz_a[r_s]),
+                            eff_tol,
+                            eff_tol_ppm,
+                        )
+                    )
+                else:
+                    s_noprec_v, n_frag_v, mc_v = 0.0, 0, 0.0
+                qn = float(q_neutral[qi])
+                rm = float(lib.mass[ri])
+                ppm_err = float(abs(qn - rm) / max(qn, 1.0) * 1e6) if (np.isfinite(qn) and np.isfinite(rm)) else 50.0
+                q_add_norm = normalize_adduct_alias(str(add_col[qi] or ""))
+                r_add_norm = normalize_adduct_alias(str(lib.adduct[ri] or ""))
+                same_add = 1.0 if (q_add_norm == r_add_norm and q_add_norm) else 0.0
+                hits_out_v1.append({
+                    "key": key_s,
+                    "ik14": ik_s,
+                    "smiles": str(lib.smiles[ri] or ""),
+                    "s1": float(sim),
+                    "s1_mean": float(sim),
+                    "s2": float(other_best),
+                    "margin": margin,
+                    "s_noprec": float(s_noprec_v),
+                    "s_noprec_mean": float(s_noprec_v),
+                    "s_noprec_margin": margin,
+                    "modcos_nl": mc_v,
+                    "modcos_nl_mean": mc_v,
+                    "frac_scans_ge50": 1.0 if max(s_noprec_v, mc_v) >= 0.50 else 0.0,
+                    "n_matched_frag": int(n_frag_v),
+                    "n_frag": int(n_frag_v),
+                    "same_adduct": same_add,
+                    "pmz_err_ppm": ppm_err,
+                    "n_ge50": int(n_ge50),
+                    "n_ge70": int(n_ge70),
+                    "n_ge80": int(n_ge80),
+                    "gap_to_best": float(max(0.0, best_overall - sim)),
+                    "rank_score": float(0.45 * s_noprec_v + 0.25 * s_noprec_v + 0.30 * mc_v + 0.03 * same_add),
+                })
+            out_v1[mid] = hits_out_v1
+        return out_v1
+
+    s_all, s_noprec, n_frag_d, s_modcos, n_frag_nl = entropy.score_pairs_v2(
         qs_a,
         rs_a,
         mz_a,
@@ -826,31 +967,29 @@ def search_library(
         off_a,
         pmz_a,
         eff_tol,
-        tol_ppm,
+        eff_tol_ppm,
     )
     agg_by_mol = _score_bag_hits(
         q_row_idx,
         r_row_idx,
         s_all,
         s_noprec,
-        n_frag,
+        n_frag_d,
         s_modcos,
+        n_frag_nl,
+        q_informative,
         mids_col,
         add_col,
         q_neutral,
         lib,
         own_map,
-        rank_mode,
     )
     if not agg_by_mol:
         return {}
 
     out: dict[str, list[dict]] = {}
     for mid, bucket in agg_by_mol.items():
-        if rank_mode == "v2":
-            ranked = sorted(bucket.items(), key=lambda kv: (-kv[1]["rank_score"], -kv[1]["s1"]))
-        else:
-            ranked = sorted(bucket.items(), key=lambda kv: (-kv[1]["s1"], -kv[1]["s_noprec"]))
+        ranked = sorted(bucket.items(), key=lambda kv: (-kv[1]["rank_score"], -max(kv[1]["s_noprec"], kv[1]["modcos_nl"]), -kv[1]["s1"]))
 
         if own_map is None:
             dedup: dict[str, tuple[str, dict]] = {}
@@ -869,28 +1008,24 @@ def search_library(
 
         if not items:
             continue
-        s1_scores = [rec["s1"] for _, _, rec in items]
-        sn_scores = [rec["s_noprec"] for _, _, rec in items]
+        eff_sims = [max(rec["s_noprec"], rec["modcos_nl"]) for _, _, rec in items]
         rk_scores = [rec["rank_score"] for _, _, rec in items]
-        n_ge50 = sum(1 for s in s1_scores if s >= 0.50)
-        n_ge70 = sum(1 for s in s1_scores if s >= 0.70)
-        n_ge80 = sum(1 for s in s1_scores if s >= 0.80)
-        best_s1_idx = int(np.argmax(s1_scores))
-        best_s1 = s1_scores[best_s1_idx]
-        second_s1 = max((s for j, s in enumerate(s1_scores) if j != best_s1_idx), default=0.0)
-        best_sn_idx = int(np.argmax(sn_scores))
-        best_sn = sn_scores[best_sn_idx]
-        second_sn = max((s for j, s in enumerate(sn_scores) if j != best_sn_idx), default=0.0)
-        best_primary = rk_scores[0] if rank_mode == "v2" else s1_scores[0]
+        n_ge50 = sum(1 for s in eff_sims if s >= 0.50)
+        n_ge70 = sum(1 for s in eff_sims if s >= 0.70)
+        n_ge80 = sum(1 for s in eff_sims if s >= 0.80)
+        best_rk = rk_scores[0]
+        second_rk = rk_scores[1] if len(rk_scores) > 1 else 0.0
+        best_eff_idx = int(np.argmax(eff_sims))
+        best_eff = eff_sims[best_eff_idx]
+        second_eff = max((s for j, s in enumerate(eff_sims) if j != best_eff_idx), default=0.0)
 
         hits_out: list[dict] = []
         for idx_h, (key_s, ik_s, rec) in enumerate(items):
-            other_s1 = second_s1 if idx_h == best_s1_idx else best_s1
-            margin = float(rec["s1"] - other_s1)
-            other_sn = second_sn if idx_h == best_sn_idx else best_sn
-            sn_margin = float(rec["s_noprec"] - other_sn)
-            cand_primary = rec["rank_score"] if rank_mode == "v2" else rec["s1"]
-            gap_to_best = float(max(0.0, best_primary - cand_primary))
+            other_rk = second_rk if idx_h == 0 else best_rk
+            margin = float(rec["rank_score"] - other_rk)
+            other_eff = second_eff if idx_h == best_eff_idx else best_eff
+            sn_margin = float(max(rec["s_noprec"], rec["modcos_nl"]) - other_eff)
+            gap_to_best = float(max(0.0, best_rk - rec["rank_score"]))
             ri = rec["ri"]
             hits_out.append({
                 "key": key_s,
@@ -898,7 +1033,7 @@ def search_library(
                 "smiles": str(lib.smiles[ri] or ""),
                 "s1": float(rec["s1"]),
                 "s1_mean": float(rec["s1_mean"]),
-                "s2": float(other_s1),
+                "s2": float(other_rk),
                 "margin": margin,
                 "s_noprec": float(rec["s_noprec"]),
                 "s_noprec_mean": float(rec["s_noprec_mean"]),
@@ -927,12 +1062,16 @@ def _feature_map(hit: dict) -> dict[str, float]:
     sn_mean = float(np.clip(float(hit.get("s_noprec_mean", sn)), 0.0, 1.0))
     mc = float(np.clip(float(hit.get("modcos_nl", 0.0)), 0.0, 1.0))
     mc_mean = float(np.clip(float(hit.get("modcos_nl_mean", mc)), 0.0, 1.0))
-    frac50 = float(np.clip(float(hit.get("frac_scans_ge50", 1.0 if sn >= 0.50 else 0.0)), 0.0, 1.0))
+    best_frag = max(sn, mc)
+    frac50 = float(np.clip(float(hit.get("frac_scans_ge50", 1.0 if best_frag >= 0.50 else 0.0)), 0.0, 1.0))
     n_frag = max(0, int(hit.get("n_matched_frag", hit.get("n_frag", 0))))
     log_nf = float(np.log1p(n_frag))
-    ppm = min(max(float(hit["pmz_err_ppm"]), 0.0), 50.0)
+    raw_ppm = float(hit["pmz_err_ppm"])
+    ppm = min(max(raw_ppm, 0.0), 50.0) if np.isfinite(raw_ppm) else 50.0
+    ppm_excess = (min(max(ppm - 5.0, 0.0), 45.0) / 10.0) ** 1.5
     n_ge70 = max(0, int(hit["n_ge70"]))
-    n_comp = max(0, n_ge70 - (1 if s1 >= 0.70 else 0))
+    self_ge70 = (best_frag >= 0.70) if "rank_score" in hit else (s1 >= 0.70)
+    n_comp = max(0, n_ge70 - (1 if self_ge70 else 0))
     margin = float(hit["margin"])
     sn_margin = float(hit.get("s_noprec_margin", margin))
     gap = max(0.0, float(hit.get("gap_to_best", max(0.0, -margin))))
@@ -952,13 +1091,14 @@ def _feature_map(hit: dict) -> dict[str, float]:
         "log1p_n_frag": log_nf,
         "same_adduct": float(hit["same_adduct"]),
         "pmz_err_ppm_scaled": float(ppm / 10.0),
+        "pmz_err_ppm_excess": float(ppm_excess),
         "log1p_pmz_err_ppm": float(np.log1p(ppm)),
         "log1p_n_ge70": float(np.log1p(n_ge70)),
         "log1p_n_comp_ge70": float(np.log1p(n_comp)),
         "gap_to_best": gap,
-        "sn_x_lognf": sn * log_nf,
-        "mc_x_lognf": mc * log_nf,
-        "sn_x_mc": sn * mc,
+        "best_sim_hinge80": max(0.0, best_frag - 0.80),
+        "best_sim_hinge90": max(0.0, best_frag - 0.90),
+        "best_sim_x_lognf": best_frag * log_nf,
         "sn_hinge70": max(0.0, sn - 0.70),
         "sn_hinge85": max(0.0, sn - 0.85),
         "mc_hinge70": max(0.0, mc - 0.70),
@@ -1174,6 +1314,8 @@ def _fit_base_params(
     h = int(hidden_dim)
     constrained_mask = np.array([name in nonneg_set or name in nonpos_set for name in feature_names], dtype=np.bool_)
     col_mask = (~constrained_mask).astype(np.float64)
+    if int(col_mask.sum()) <= 1:
+        raise ValueError(f"hidden_dim={h} requires at least 2 unconstrained features, got {int(col_mask.sum())}")
     rng = np.random.default_rng(seed)
     best_res = None
     n_w1 = h * d
@@ -1217,7 +1359,7 @@ def _fit_base_params(
     px = best_res.x
     w_f = px[:d]
     b_f = float(px[d])
-    w1_f = (px[d + 1 : d + 1 + n_w1].reshape(h, d) * col_mask[None, :])
+    w1_f = px[d + 1 : d + 1 + n_w1].reshape(h, d) * col_mask[None, :]
     b1_f = px[d + 1 + n_w1 : d + 1 + n_w1 + h]
     w2_f = px[d + 1 + n_w1 + h :]
     return (
@@ -1338,11 +1480,12 @@ def fuse_bayes(
     *,
     max_rank: int = 25,
     cat_smiles: list[str] | None = None,
-    top_lib_hits: int = 8,
+    top_lib_hits: int | None = None,
     mode: str = "mixture",
     eps_cat: float = 1.0,
     scored_in_slate: bool = False,
 ) -> list[tuple[str, str | None, float]]:
+    eff_top_lib = (8 if gate.is_v3 else 3) if top_lib_hits is None else int(top_lib_hits)
     best_cat: dict[str, tuple[float, str | None]] = {}
     for i, (k, sc) in enumerate(zip(cat_keys, np.asarray(cat_scores, dtype=np.float64).tolist(), strict=True)):
         if not k:
@@ -1364,9 +1507,9 @@ def fuse_bayes(
 
     u = 1.0 / max(len(q_probs), 1)
     lib_p: dict[str, tuple[float, str | None]] = {}
-    if lib_hits:
+    if lib_hits and eff_top_lib > 0:
         raw_best: dict[str, tuple[float, str | None]] = {}
-        for idx_h, h in enumerate(lib_hits[:top_lib_hits]):
+        for idx_h, h in enumerate(lib_hits[:eff_top_lib]):
             p = gate.predict_prob(h)
             if p <= 0.0:
                 continue
@@ -1381,10 +1524,14 @@ def fuse_bayes(
             smi_h = h.get("smiles") or None
             if prev_l is None or p > prev_l[0]:
                 raw_best[k] = (p, smi_h or (prev_l[1] if prev_l else None))
-        tot_p = sum(p for p, _ in raw_best.values())
-        scale = min(1.0, gate.max_lib_prob / tot_p) if tot_p > 0.0 else 1.0
-        for k, (p, smi) in raw_best.items():
-            lib_p[k] = (p * scale, smi)
+        if raw_best:
+            max_p = max(p for p, _ in raw_best.values())
+            p_bag = min(gate.max_lib_prob, max_p)
+            odds = {k: p / max(1.0 - min(p, 1.0 - 1e-6), 1e-6) for k, (p, _) in raw_best.items()}
+            tot_odds = sum(odds.values())
+            if tot_odds > 0.0:
+                for k, (_, smi) in raw_best.items():
+                    lib_p[k] = (p_bag * (odds[k] / tot_odds), smi)
 
     p_lib_tot = sum(p for p, _ in lib_p.values())
     rem = max(0.0, 1.0 - p_lib_tot)

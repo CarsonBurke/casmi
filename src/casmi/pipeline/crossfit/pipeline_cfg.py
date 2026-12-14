@@ -91,12 +91,16 @@ class PipelineConfig:
     c1_absent_floor: float | None = 0.15
     c1_neural_temp: float | None = None
     c1_top_k: int = 10
+    c1_top_lib_hits: int | None = None
     c1_tol_ppm: float = 0.0
     c1_centroid_da: float = 0.0
+    c1_inject_in_slate: bool | None = None
+    c1_slate_min_sim: float = 0.45
     hidden_electron_shift: str = "auto"
     use_isophys: bool = False
     use_c1_gate: bool = False
     use_c1_extlib: bool = False
+    use_c1_massbank2026: bool = True
     use_analog: bool = False
     use_analog_extlib: bool = False
     analog_offload_coo: bool = False
@@ -145,11 +149,17 @@ class PipelineConfig:
         if self.c1_neural_temp is not None:
             _require_float("c1_neural_temp", self.c1_neural_temp, gt_val=0.0)
         _require_int("c1_top_k", self.c1_top_k, min_val=1)
+        if self.c1_top_lib_hits is not None:
+            _require_int("c1_top_lib_hits", self.c1_top_lib_hits, min_val=1)
         _require_float("c1_tol_ppm", self.c1_tol_ppm, min_val=0.0)
         _require_float("c1_centroid_da", self.c1_centroid_da, min_val=0.0)
+        if self.c1_inject_in_slate is not None:
+            _require_bool("c1_inject_in_slate", self.c1_inject_in_slate)
+        _require_float("c1_slate_min_sim", self.c1_slate_min_sim, min_val=0.0, max_val=1.0)
         _require_bool("use_isophys", self.use_isophys)
         _require_bool("use_c1_gate", self.use_c1_gate)
         _require_bool("use_c1_extlib", self.use_c1_extlib)
+        _require_bool("use_c1_massbank2026", self.use_c1_massbank2026)
         if self.use_c1_extlib and not self.use_c1_gate:
             raise ValueError("use_c1_extlib=True requires use_c1_gate=True")
         _require_bool("use_analog", self.use_analog)

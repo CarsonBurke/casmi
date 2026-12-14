@@ -1045,21 +1045,47 @@ def _score_crossfit_candidates(
     )
 
 
-def _rebuild_c1_hit_stats(hits: list[dict]) -> list[dict]:
+def _rebuild_c1_hit_stats(hits: list[dict], *, rank_mode: str = "v1") -> list[dict]:
     if not hits:
         return []
+    if rank_mode == "v2":
+        eff_sims = [max(float(h.get("s_noprec", 0.0)), float(h.get("modcos_nl", 0.0))) for h in hits]
+        rk_scores = [float(h.get("rank_score", h["s1"])) for h in hits]
+        n_ge50 = sum(1 for s in eff_sims if s >= 0.50)
+        n_ge70 = sum(1 for s in eff_sims if s >= 0.70)
+        n_ge80 = sum(1 for s in eff_sims if s >= 0.80)
+        best_rk = rk_scores[0]
+        second_rk = rk_scores[1] if len(rk_scores) > 1 else 0.0
+        best_eff_idx = int(np.argmax(eff_sims))
+        best_eff = eff_sims[best_eff_idx]
+        second_eff = max((s for j, s in enumerate(eff_sims) if j != best_eff_idx), default=0.0)
+        rebuilt: list[dict] = []
+        for idx_h, h in enumerate(hits):
+            other_rk = second_rk if idx_h == 0 else best_rk
+            other_eff = second_eff if idx_h == best_eff_idx else best_eff
+            rec = dict(h)
+            rec["s2"] = float(other_rk)
+            rec["margin"] = float(rk_scores[idx_h] - other_rk)
+            rec["s_noprec_margin"] = float(eff_sims[idx_h] - other_eff)
+            rec["gap_to_best"] = float(max(0.0, best_rk - rk_scores[idx_h]))
+            rec["n_ge50"] = int(n_ge50)
+            rec["n_ge70"] = int(n_ge70)
+            rec["n_ge80"] = int(n_ge80)
+            rebuilt.append(rec)
+        return rebuilt
     scores = [float(h["s1"]) for h in hits]
     n_ge50 = sum(1 for s in scores if s >= 0.50)
     n_ge70 = sum(1 for s in scores if s >= 0.70)
     n_ge80 = sum(1 for s in scores if s >= 0.80)
     best_overall = scores[0]
     second_overall = scores[1] if len(scores) > 1 else 0.0
-    rebuilt: list[dict] = []
+    rebuilt = []
     for idx_h, h in enumerate(hits):
         other_best = second_overall if idx_h == 0 else best_overall
         rec = dict(h)
         rec["s2"] = float(other_best)
         rec["margin"] = float(float(h["s1"]) - other_best)
+        rec["gap_to_best"] = float(max(0.0, best_overall - float(h["s1"])))
         rec["n_ge50"] = int(n_ge50)
         rec["n_ge70"] = int(n_ge70)
         rec["n_ge80"] = int(n_ge80)
@@ -1074,11 +1100,19 @@ def _search_c1_masked(
     mask: ReferenceMask | None,
     resolved_shift: bool,
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]],
+    *,
+    rank_mode: str = "v1",
 ) -> dict[str, list[dict]]:
     removed_rows = mask.removed_rows if mask is not None else None
     removed_keys = mask.removed_keys if mask is not None else None
     per_mol = mask.per_mol_removed_keys if mask is not None else None
     extra_k = max((len(v) for v in per_mol.values()), default=0) if per_mol else 0
+    eff_tol = c1_gate.TOL_V2 if rank_mode == "v2" else None
+    eff_tol_ppm = (
+        (cfg.c1_tol_ppm if cfg.c1_tol_ppm > 0.0 else c1_gate.TOL_PPM_V2)
+        if rank_mode == "v2"
+        else cfg.c1_tol_ppm
+    )
 
     raw_hits = c1_gate.search_library(
         df,
@@ -1089,8 +1123,10 @@ def _search_c1_masked(
         top_k=cfg.c1_top_k + extra_k,
         hidden_electron_shift=resolved_shift,
         peaks_cache=peaks_cache,
-        tol_ppm=cfg.c1_tol_ppm,
+        tol=eff_tol,
+        tol_ppm=eff_tol_ppm,
         centroid_da=cfg.c1_centroid_da,
+        rank_mode=rank_mode,
     )
     if not removed_keys and not per_mol:
         return {mid: hits[: cfg.c1_top_k] for mid, hits in raw_hits.items()}
@@ -1113,7 +1149,7 @@ def _search_c1_masked(
         if not kept:
             continue
         if len(kept) != len(hits):
-            out[mid] = _rebuild_c1_hit_stats(kept)
+            out[mid] = _rebuild_c1_hit_stats(kept, rank_mode=rank_mode)
         else:
             out[mid] = kept
     return out
@@ -1325,7 +1361,28 @@ class InferenceAssets:
                         "C1 external library (library.json + spectra.parquet + structures.parquet)",
                     )
                 ext_lib_dir = ext_lib_marker.parent
-            c1_lib = c1_gate.LibraryIndex(train_path, ext_lib_dir=ext_lib_dir)
+            extra_ms2_parquets: list[Path] = []
+            if cfg.use_c1_extlib and cfg.use_c1_massbank2026:
+                mb26 = _find_optional_unique(
+                    [art_dir, static_root],
+                    lambda p: p.is_file() and p.name == "massbank_2026_11_netnew_ms2_hr.parquet",
+                    "MassBank 2026 net-new HR MS2 parquet",
+                )
+                if mb26 is None:
+                    for fallback_mb in (
+                        static_root / "external/massbank_2026_11/massbank_2026_11_netnew_ms2_hr.parquet",
+                        static_root / "raw/massbank_2026/massbank_2026_11_netnew_ms2_hr.parquet",
+                    ):
+                        if fallback_mb.is_file():
+                            mb26 = fallback_mb
+                            break
+                if mb26 is not None:
+                    extra_ms2_parquets.append(mb26)
+            c1_lib = c1_gate.LibraryIndex(
+                train_path,
+                ext_lib_dir=ext_lib_dir,
+                extra_ms2_parquets=extra_ms2_parquets or None,
+            )
             if cfg.use_c1_extlib and getattr(c1_lib, "n_ext", 0) <= 0:
                 raise ValueError("cfg.use_c1_extlib=True but external C1 library yielded 0 valid spectra")
             has_c1_extlib = bool(cfg.use_c1_extlib and getattr(c1_lib, "n_ext", 0) > 0)
@@ -1762,6 +1819,123 @@ def predict_dataframe(
                 )
                 cand_prior[q_i] = np.asarray(r_pr[k_pos], dtype=np.float64)
 
+    c1_is_v3 = bool(assets.c1_gate_model is not None and assets.c1_gate_model.is_v3)
+    c1_rank_mode = "v2" if c1_is_v3 else "v1"
+    c1_top_lib = (
+        int(cfg.c1_top_lib_hits)
+        if cfg.c1_top_lib_hits is not None
+        else (8 if c1_is_v3 else 3)
+    )
+    c1_inject = (
+        bool(cfg.c1_inject_in_slate)
+        if cfg.c1_inject_in_slate is not None
+        else c1_is_v3
+    )
+    c1_hits_map: dict[str, list[dict]] = {}
+    if cfg.use_c1_gate and assets.c1_gate_model is not None and assets.c1_lib is not None:
+        c1_hits_map = _search_c1_masked(
+            df,
+            assets.c1_lib,
+            cfg,
+            mask,
+            resolved_shift,
+            peaks_cache,
+            rank_mode=c1_rank_mode,
+        )
+
+    c1_injected_pos: dict[int, list[int]] = {}
+    if c1_inject and c1_hits_map:
+        inj_q_idx: list[int] = []
+        inj_smis_list: list[list[str]] = []
+        inj_keys_list: list[list[str]] = []
+        for i in range(n_mols):
+            if degraded_flags[i] or i in error_msgs:
+                continue
+            gh = c1_hits_map.get(mol_ids[i])
+            if not gh:
+                continue
+            existing_ks = set(cand_keys[i])
+            add_smis: list[str] = []
+            add_keys: list[str] = []
+            for h in gh[:c1_top_lib]:
+                best_sim = max(
+                    float(h["s1"]),
+                    float(h.get("s_noprec", 0.0)),
+                    float(h.get("modcos_nl", 0.0)),
+                )
+                if best_sim < cfg.c1_slate_min_sim:
+                    continue
+                smi_h = str(h.get("smiles") or "").strip()
+                if not smi_h:
+                    continue
+                key_h = str(h.get("key") or "") or _cached_metric_key(smi_h)
+                if not key_h or key_h in existing_ks:
+                    continue
+                existing_ks.add(key_h)
+                add_smis.append(smi_h)
+                add_keys.append(key_h)
+            if add_smis:
+                inj_q_idx.append(i)
+                inj_smis_list.append(add_smis)
+                inj_keys_list.append(add_keys)
+        if inj_q_idx:
+            if (
+                cfg.stage1_kind == "bag"
+                and assets.bag_model is not None
+                and bag_spectra_ref is not None
+            ):
+                bag_smi_score = importlib.import_module("casmi.models.inverse.bag.smiles_score")
+                valid_inj = [
+                    pos
+                    for pos, q_i in enumerate(inj_q_idx)
+                    if mol_ids[q_i] in bag_scans_by_mid and np.isfinite(query_mass[q_i]) and query_mass[q_i] > 0.0
+                ]
+                if valid_inj:
+                    inj_scans = np.stack([bag_scans_by_mid[mol_ids[inj_q_idx[pos]]] for pos in valid_inj], axis=0)
+                    inj_mass = np.array([query_mass[inj_q_idx[pos]] for pos in valid_inj], dtype=np.float64)
+                    inj_smis_v = [inj_smis_list[pos] for pos in valid_inj]
+                    with _staged_on_device([assets.bag_model], device, stage_gpu):
+                        s1_inj, x_inj = bag_smi_score.score_smiles_candidates(
+                            assets.bag_model,
+                            bag_spectra_ref,
+                            inj_scans,
+                            inj_mass,
+                            inj_smis_v,
+                            device,
+                            workers=shard_workers(4),
+                            score_cross=bool(cfg.w_cross != 0.0 and assets.bag_model.cross is not None),
+                        )
+                    _clear_cuda_cache(device)
+                    for out_j, pos in enumerate(valid_inj):
+                        q_i = inj_q_idx[pos]
+                        s1_a = np.asarray(s1_inj[out_j], dtype=np.float64)
+                        x_a = np.asarray(x_inj[out_j], dtype=np.float64)
+                        keep_smis: list[str] = []
+                        keep_keys: list[str] = []
+                        keep_base: list[float] = []
+                        for p_j, (smi_j, key_j) in enumerate(zip(inj_smis_list[pos], inj_keys_list[pos], strict=True)):
+                            if p_j < len(s1_a) and np.isfinite(s1_a[p_j]) and s1_a[p_j] > -1e8:
+                                xv = float(x_a[p_j]) if (p_j < len(x_a) and np.isfinite(x_a[p_j]) and x_a[p_j] > -1e8) else 0.0
+                                keep_smis.append(smi_j)
+                                keep_keys.append(key_j)
+                                keep_base.append(float(s1_a[p_j]) + (cfg.w_cross * xv if cfg.w_cross != 0.0 else 0.0))
+                        if keep_smis:
+                            start_p = len(cand_smis[q_i])
+                            cand_smis[q_i] = cand_smis[q_i] + keep_smis
+                            cand_keys[q_i] = cand_keys[q_i] + keep_keys
+                            cand_base[q_i] = np.concatenate([cand_base[q_i], np.asarray(keep_base, dtype=np.float64)])
+                            cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.zeros(len(keep_smis), dtype=np.float64)])
+                            c1_injected_pos[q_i] = list(range(start_p, start_p + len(keep_smis)))
+            else:
+                for q_i, add_smis, add_keys in zip(inj_q_idx, inj_smis_list, inj_keys_list, strict=True):
+                    start_p = len(cand_smis[q_i])
+                    base_fill = float(np.median(cand_base[q_i])) if len(cand_base[q_i]) > 0 else 0.0
+                    cand_smis[q_i] = cand_smis[q_i] + add_smis
+                    cand_keys[q_i] = cand_keys[q_i] + add_keys
+                    cand_base[q_i] = np.concatenate([cand_base[q_i], np.full(len(add_smis), base_fill, dtype=np.float64)])
+                    cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.zeros(len(add_smis), dtype=np.float64)])
+                    c1_injected_pos[q_i] = list(range(start_p, start_p + len(add_smis)))
+
     iso_skipped_deadline = False
     iso_partial_deadline = 0
     if cfg.use_isophys and assets.isophys_model is not None:
@@ -1795,6 +1969,9 @@ def predict_dataframe(
                         iso_topk=cfg.iso_topk,
                         both_top=cfg.both_top,
                     )
+                    inj_p = c1_injected_pos.get(q_i)
+                    if inj_p:
+                        sel = np.unique(np.concatenate([sel, np.asarray(inj_p, dtype=np.int64)]))
                     iso_sel.append(sel)
                     iso_smis.append([cand_smis[q_i][int(p)] for p in sel.tolist()])
                 iso_kwargs: dict[str, object] = {
@@ -1975,10 +2152,6 @@ def predict_dataframe(
                 cand_an[i] = full_an
         _clear_cuda_cache(device)
 
-    c1_hits_map: dict[str, list[dict]] = {}
-    if cfg.use_c1_gate and assets.c1_gate_model is not None and assets.c1_lib is not None:
-        c1_hits_map = _search_c1_masked(df, assets.c1_lib, cfg, mask, resolved_shift, peaks_cache)
-
     errors: list[str] = []
     online_c3_cands: dict[str, list[dict]] = {}
     c3_online_stats: dict | None = None
@@ -2014,7 +2187,20 @@ def predict_dataframe(
             for i in c3_active_idx:
                 mid = mol_ids[i]
                 gh = c1_hits_map.get(mid)
-                c3_c1_s1[mid] = float(gh[0]["s1"]) if gh else 0.0
+                if gh:
+                    c3_c1_s1[mid] = (
+                        max(
+                            (
+                                max(float(h["s1"]), float(h.get("s_noprec", 0.0)), float(h.get("modcos_nl", 0.0)))
+                                for h in gh[:c1_top_lib]
+                            ),
+                            default=0.0,
+                        )
+                        if c1_is_v3
+                        else float(gh[0]["s1"])
+                    )
+                else:
+                    c3_c1_s1[mid] = 0.0
                 smis_i = cand_smis[i]
                 keys_i = cand_keys[i] if len(cand_keys[i]) == len(smis_i) else [_cached_metric_key(s) for s in smis_i]
                 n_c = len(smis_i)
@@ -2154,7 +2340,10 @@ def predict_dataframe(
 
             c1_prob = 0.0
             if cfg.use_c1_gate and assets.c1_gate_model is not None and ghits:
-                c1_prob = float(assets.c1_gate_model.predict_prob(ghits[0]))
+                c1_prob = max(
+                    (float(assets.c1_gate_model.predict_prob(h)) for h in ghits[:c1_top_lib]),
+                    default=0.0,
+                )
 
             use_bayesian = c3_interleave == "bayesian"
             ran_bayes_c3 = False
@@ -2270,8 +2459,10 @@ def predict_dataframe(
                             assets.c1_gate_model,
                             max_rank=MAX_RANK,
                             cat_smiles=smis_c2c3,
+                            top_lib_hits=c1_top_lib,
                             mode=cfg.c1_mode,
                             eps_cat=cfg.c1_eps_cat,
+                            scored_in_slate=c1_inject,
                         )
                         for k_f, s_f, _p_f in fused:
                             if s_f:
@@ -2296,8 +2487,10 @@ def predict_dataframe(
                         assets.c1_gate_model,
                         max_rank=MAX_RANK,
                         cat_smiles=smis,
+                        top_lib_hits=c1_top_lib,
                         mode=cfg.c1_mode,
                         eps_cat=cfg.c1_eps_cat,
+                        scored_in_slate=c1_inject,
                     )
                     for k_f, s_f, _p_f in fused:
                         if s_f:
