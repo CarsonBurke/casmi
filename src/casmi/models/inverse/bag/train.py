@@ -23,7 +23,7 @@ from casmi.nn.cuda_graph import GraphedStep, StaticBatch, use_blocking_sync, use
 from casmi.nn.training import EMA, freeze_gc, lr_at, make_optimizers, set_lr_scale
 from casmi.pipeline.crossfit import ROOT, folds
 
-from . import hard
+from . import hard, mine_s1_hard
 from .batch import Shape
 from .data import Fit, Loader, Recipe, Sampler
 from .model import NOMINAL, BagConfig, BagEncoder, BagModel, unpack_bits
@@ -313,6 +313,16 @@ def arm_config(arm: str, held: int) -> TrainConfig:
             cross_z_reg=7e-4,
             cross_spec_grad_scale=0.25,
         )
+    if arm == "v10":
+        v9_1 = arm_config("v9_1", held)
+        return replace(
+            v9_1,
+            arm="v10",
+            model=replace(v9_1.model, cross_bit_summary=True, cross_kv_ffn=True),
+            recipe=replace(v9_1.recipe, s1_hard=6, s1_hard_pool=32, hard=5, same=7, other=5, p_rare_adduct=0.40),
+            cross_z_reg=1e-3,
+            cross_spec_grad_scale=0.35,
+        )
     if arm == "pretrain_v5":
         return replace(base,
                        model=replace(base.model, n_layers=10, pretrain=True, attn_dropout=0.0,
@@ -369,12 +379,12 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
     neg = torch.finfo(torch.float32).min
     K = cfg.recipe.cross_cands or C
     cross = None
-    if model.cross is not None:
-        s_g = cfg.cross_spec_grad_scale
-        x_c = x if s_g >= 1.0 else (s_g * x + (1.0 - s_g) * x.detach())
-        logits = model.cross_logits(x_c, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long()).float()
-        cross = torch.zeros(U * K + 1, device=dev).index_copy(0, v["pair_mol"].long(), logits)[: U * K].view(U, K)
     if cfg.objective == "inbatch":
+        if model.cross is not None:
+            s_g = cfg.cross_spec_grad_scale
+            x_c = x if s_g >= 1.0 else (s_g * x + (1.0 - s_g) * x.detach())
+            logits = model.cross_logits(x_c, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long(), u=u).float()
+            cross = torch.zeros(U * K + 1, device=dev).index_copy(0, v["pair_mol"].long(), logits)[: U * K].view(U, K)
         ret = model.scale() * (u["emb"] @ mol[: U * C].T).float()
         target = torch.arange(U, device=mol.device) * C
         key = _key(v["words"][: U * C])
@@ -395,9 +405,22 @@ def objective(model: BagModel, cfg: TrainConfig, v: dict[str, torch.Tensor]) -> 
         joint = own.masked_fill(~cand_valid, neg)
     else:
         words = v["words"][: U * C].view(U, C, -1)
-        s1_cache: dict[str, torch.Tensor] | None = {} if (cfg.swapguard_weight or model.cfg.bits) else None
+        need_s1_cache = bool(cfg.swapguard_weight or model.cfg.bits or getattr(model.cfg, "cross_bit_summary", False))
+        s1_cache: dict[str, torch.Tensor] | None = {} if need_s1_cache else None
         terms = model.stage1(u, mols, words, v["cand_formula"], v["cand_ppm"], cache_out=s1_cache)
         s1 = sum(terms.values())
+        if model.cross is not None:
+            s_g = cfg.cross_spec_grad_scale
+            x_c = x if s_g >= 1.0 else (s_g * x + (1.0 - s_g) * x.detach())
+            p_mol = v["pair_mol"].long()
+            pair_bits = None
+            if getattr(model.cfg, "cross_bit_summary", False) and s1_cache is not None and "bits" in s1_cache:
+                bits_k = s1_cache["bits"][:, :K].reshape(U * K, -1)
+                pair_bits = F.pad(bits_k, (0, 0, 0, 1))[p_mol]
+            logits = model.cross_logits(
+                x_c, v, states, valid, v["pair_unit"].long(), p_mol, u=u, pair_bits=pair_bits
+            ).float()
+            cross = torch.zeros(U * K + 1, device=dev).index_copy(0, p_mol, logits)[: U * K].view(U, K)
         logw = v["cand_logw"]
         zero = torch.zeros(U, dtype=torch.long, device=dev)
         l1 = (F.cross_entropy((s1 + logw).masked_fill(~cand_valid, neg), zero, reduction="none") * unit).sum() / n_units
@@ -635,6 +658,10 @@ def _bag_hidden_matrices(model: BagModel, adam_io: bool) -> list[torch.nn.Parame
         exclude.add(id(model.cross.ann_in.weight))
         if getattr(model.cross, "curve_in", None) is not None:
             exclude.add(id(model.cross.curve_in.weight))
+        if getattr(model.cross, "bit_summary", None) is not None:
+            exclude.add(id(model.cross.bit_summary.weight))
+        if getattr(model.cross, "kv_out_proj", None) is not None:
+            exclude.add(id(model.cross.kv_out_proj.weight))
     if hasattr(model, "bit_head"):
         w = model.bit_head[-1].weight if isinstance(model.bit_head, torch.nn.Sequential) else model.bit_head.weight
         exclude.add(id(w))
@@ -672,6 +699,12 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
     dev = torch.device("cuda")
     if cfg.recipe.hard > 0 and not hard.is_current(cfg.held, cfg.recipe.hard):
         hard.build(cfg.held)
+    if cfg.recipe.s1_hard > 0:
+        s1_path = Path(cfg.recipe.s1_hard_dir) if cfg.recipe.s1_hard_dir else None
+        min_s1_k = max(cfg.recipe.s1_hard, cfg.recipe.s1_hard_pool)
+        assert mine_s1_hard.is_current(cfg.held, min_s1_k, path=s1_path), (
+            f"missing or stale s1_hard bank for held={cfg.held}; run python -m casmi.models.inverse.bag.mine_s1_hard"
+        )
     fit = Fit(cfg.held, clean_scan_ppm=cfg.recipe.clean_scan_ppm)
     n = len(fit.bag)
     steps_per_epoch = _steps_per_epoch(fit, cfg.balance, cfg.units)
@@ -851,6 +884,7 @@ def main() -> None:
     ap.add_argument("--eval-limit", type=int, default=0)
     ap.add_argument("--init-pretrain", default="")
     ap.add_argument("--init-mol-pretrain", default="")
+    ap.add_argument("--s1-hard-dir", default="")
     a = ap.parse_args()
     cfg = arm_config(a.arm, a.held)
     if a.max_steps:
@@ -861,12 +895,14 @@ def main() -> None:
         cfg = replace(cfg, workers=a.workers)
     if a.balance:
         cfg = replace(cfg, balance=a.balance)
+    if a.s1_hard_dir:
+        cfg = replace(cfg, recipe=replace(cfg.recipe, s1_hard_dir=a.s1_hard_dir))
     run_dir = RUNS / (a.name or f"{a.arm}-f{a.held}")
     init: dict[str, torch.Tensor] | None = None
     if a.init_pretrain:
         init = load_pretrain_init(a.init_pretrain, a.held)
-    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9", "v9_1"):
-        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9", "v9_1") else "pretrain", a.held)
+    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9", "v9_1", "v10"):
+        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9", "v9_1", "v10") else "pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
         print(json.dumps(pinfo), flush=True)

@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import torch
 
-from casmi.models.inverse.model import CrossAttention, GraphTower, InverseModel, MoleculeEncoder, hidden_matrices
+from casmi.models.inverse.model import (
+    CrossAttention,
+    CrossHead,
+    GraphTower,
+    InverseModel,
+    MoleculeEncoder,
+    hidden_matrices,
+)
 from casmi.nn.training import make_optimizers
 from casmi.nn.transformer import TransformerBlock
 
@@ -42,6 +49,10 @@ def muon_parity(model: torch.nn.Module) -> tuple[dict[int, float], dict[int, int
             lr_scale[id(proj)] = 2 * shape_scale(fc) / shape_scale(proj)
         elif isinstance(m, CrossAttention):
             blocks[id(m.kv.weight)] = 2
+        elif isinstance(m, CrossHead) and m.kv_ffn is not None:
+            for ffn in m.kv_ffn:
+                fc, proj = ffn[1].weight, ffn[-1].weight
+                lr_scale[id(proj)] = 2 * shape_scale(fc) / shape_scale(proj)
     return lr_scale, blocks
 
 

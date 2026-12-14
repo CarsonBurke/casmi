@@ -1342,3 +1342,190 @@ def test_v9_balanced_cross_pool_and_dual_ssl():
     cfg_v9_1 = arm_config("v9_1", 0)
     assert cfg_v9_1.cross_spec_grad_scale == 0.25 and cfg_v9_1.cross_z_reg == 7e-4
     assert cfg_v9_1.model.balanced_cross_pool and cfg_v9_1.recipe.p_rare_adduct == 0.40
+
+
+def test_v10_s1_hard_sampling_and_cross_upgrades():
+    from dataclasses import replace
+
+    import torch
+
+    from casmi.models.inverse.bag.batch import Shape
+    from casmi.models.inverse.bag.data import _sample_window_cands
+    from casmi.models.inverse.bag.mine_s1_hard import (
+        _normalize_cand_bits,
+        _unpack_bits_fast,
+        _weighted_bank_queries,
+    )
+    from casmi.models.inverse.bag.model import BagConfig, BagModel, unpack_bits
+    from casmi.models.inverse.bag.molecules import WORDS_COUNT
+    from casmi.models.inverse.bag.serve import _cross_pack_key
+    from casmi.models.inverse.bag.train import _bag_hidden_matrices, arm_config, objective
+    from casmi.models.inverse.regularization import muon_parity
+
+    cfg_v10 = arm_config("v10", 0)
+    assert cfg_v10.model.cross_bit_summary and cfg_v10.model.cross_kv_ffn
+    assert cfg_v10.recipe.s1_hard == 6 and cfg_v10.recipe.hard == 5 and cfg_v10.recipe.cands == 24
+    assert cfg_v10.cross_spec_grad_scale == 0.35 and cfg_v10.cross_z_reg == 1e-3
+    assert _cross_pack_key(BagModel(arm_config("v9_1", 0).model)) == _cross_pack_key(BagModel(cfg_v10.model))
+
+    group_off = np.array([0, 40, 70], np.int64)
+    group_formula = np.zeros((2, 16), np.int16)
+    group_formula[0, 0] = 10
+    group_formula[1, 0] = 11
+    ident = np.arange(70, dtype=np.int64)
+    ident[5] = 0
+    ext_ok = np.zeros(0, np.bool_)
+    ext_formula = np.zeros((0, 16), np.int16)
+    lib_ok = np.zeros(0, np.bool_)
+    lib_hide = np.zeros(0, np.int64)
+    lib_mol = np.zeros(0, np.int64)
+    mol_formula = np.zeros((1, 16), np.int16)
+    s1_rows = np.array([0, 5, 1, 2, 3, 4, 6, 7, 8, 9, 45], np.int64)
+    h_rows = np.array([3, 4, 10, 11, 12, 13, 14, 15], np.int64)
+    ids = np.empty(24, np.int64)
+    lw = np.empty(24, np.float32)
+    xlw = np.empty(9, np.float32)
+    _sample_window_cands(
+        0, 70, 0, 2, 0, 0, 70, 0, 0, 0,
+        group_formula[0], group_off, group_formula, ident, ext_ok, ext_formula,
+        s1_rows, h_rows, 0, 0, lib_ok, lib_hide, lib_mol, mol_formula, 0,
+        6, 5, 7, 5, 9, 0, np.uint64(12345), ids, lw, xlw,
+    )
+    valid = ids >= 0
+    assert valid.all()
+    assert ids[0] == 0
+    assert len(set(ids.tolist())) == 24
+    assert 5 not in ids.tolist()
+    negs = ids[1:]
+    same_negs = negs[negs < 40]
+    other_negs = negs[negs >= 40]
+    assert len(same_negs) == 18 and len(other_negs) == 5
+    np.testing.assert_allclose(np.exp(lw[1:][negs < 40]).sum(), 38.0, rtol=1e-4)
+    np.testing.assert_allclose(np.exp(lw[1:][negs >= 40]).sum(), 30.0, rtol=1e-4)
+    x_negs = ids[1:9]
+    np.testing.assert_allclose(np.exp(xlw[1:][x_negs < 40]).sum(), 38.0, rtol=1e-4)
+    np.testing.assert_allclose(np.exp(xlw[1:][x_negs >= 40]).sum(), 30.0, rtol=1e-4)
+
+    torch.manual_seed(0)
+    mcfg_base = BagConfig(
+        d_model=64, n_layers=2, n_heads=4, d_embed=64, mol_hidden=64, graph_d=64, graph_layers=2, graph_heads=4,
+        cross_layers=2, cross_heads=4, cross_peaks=8, cross_tokens=16, fragment_cuts=2, use_ret=False,
+        formula_laplace=True, formula_all_elements=True, bit_mlp_hidden=64, bit_bank_norm=True, count_bits=True,
+        cross_physics=True, cross_attn_gate=True, cross_curve=True, cross_logit_cap=15.0, balanced_cross_pool=True,
+        mz_rope=True, attn_gate=True, v0_res=True, mass_student_t=True, iso_physics=True,
+    )
+    mcfg_v10 = replace(mcfg_base, cross_bit_summary=True, cross_kv_ffn=True)
+    m_base = BagModel(mcfg_base).eval()
+    m_v10 = BagModel(mcfg_v10).eval()
+    m_v10.load_state_dict(m_base.state_dict(), strict=False)
+
+    sh = Shape(sp.UnitShape(2, 2, 16, cross_peaks=8), 7, 64, 4, 6, 4, True, False,
+               word_cands=8, cross_cands=3, words=WORDS_COUNT, cross_peaks=8)
+    buf = sh.empty()
+    v = sh.views(buf)
+    v["u_valid"][:] = True
+    v["u_tok"][:] = [0, 16]
+    v["u_mass"][:] = [300.1, 320.1]
+    v["u_scans"][:] = [1, 1]
+    v["sc_valid"][0] = True
+    v["sc_valid"][sp.MAX_SCANS] = True
+    v["sc_prec"][0] = 301.1
+    v["sc_prec"][sp.MAX_SCANS] = 321.1
+    v["tok_unit"][:16] = 0
+    v["tok_unit"][16:] = 1
+    v["tok_kind"][0] = sp.KIND_BAG
+    v["tok_kind"][1] = sp.KIND_SCAN
+    v["tok_kind"][2:6] = sp.KIND_PEAK
+    v["tok_kind"][16] = sp.KIND_BAG
+    v["tok_kind"][17] = sp.KIND_SCAN
+    v["tok_kind"][18:22] = sp.KIND_PEAK
+    v["tok_scan"][1:6] = 0
+    v["tok_scan"][17:22] = sp.MAX_SCANS
+    v["tok_mz"][2:6] = [100.1, 150.1, 200.1, 250.1]
+    v["tok_mz"][18:22] = [110.1, 160.1, 210.1, 260.1]
+    v["tok_int"][2:6] = [1.0, 0.5, 0.3, 0.2]
+    v["tok_int"][18:22] = [1.0, 0.6, 0.4, 0.1]
+    v["x_len"][:] = 5
+    v["x_tok"][0, :5] = [0, 2, 3, 4, 5]
+    v["x_tok"][1, :5] = [16, 18, 19, 20, 21]
+    v["cand_valid"][:] = True
+    v["cand_formula"][:, :, 0] = 10
+    rng = np.random.default_rng(7)
+    v["words"][:] = rng.integers(0, 1 << 30, size=v["words"].shape, dtype=np.int64)
+    v["mol_valid"][:6] = True
+    v["g_len"][:6] = 4
+    for m_i in range(6):
+        base_t = m_i * 4
+        v["g_mol_tok"][m_i] = base_t
+        v["g_tok"][m_i, :4] = np.arange(base_t, base_t + 4)
+        v["g_kind"][base_t] = 1
+        v["g_kind"][base_t + 1 : base_t + 4] = 2
+        v["g_mol"][base_t : base_t + 4] = m_i
+        v["g_feat"][base_t + 1 : base_t + 4, 0] = 6
+    v["pair_unit"][:] = [0, 0, 0, 1, 1, 1]
+    v["pair_mol"][:] = [0, 1, 2, 3, 4, 5]
+
+    tv = {k: torch.from_numpy(a) for k, a in v.items()}
+    tv_eval = dict(tv)
+    tv_eval["words"] = tv["words"][:7]
+    with torch.no_grad():
+        u0, x0 = m_base.units(tv_eval)
+        _, st0, va0 = m_base.molecules(tv_eval)
+        y_base = m_base.cross_logits(x0, tv_eval, st0, va0, tv_eval["pair_unit"].long(), tv_eval["pair_mol"].long())
+        u1, x1 = m_v10.units(tv_eval)
+        _, st1, va1 = m_v10.molecules(tv_eval)
+        y_v10_words = m_v10.cross_logits(
+            x1, tv_eval, st1, va1, tv_eval["pair_unit"].long(), tv_eval["pair_mol"].long(), u=u1
+        )
+        assert torch.allclose(y_base, y_v10_words, atol=1e-5)
+
+        words_2d = tv_eval["words"][:6]
+        bits_2d = unpack_bits(words_2d, dtype=torch.float32)
+        assert torch.equal(bits_2d, _unpack_bits_fast(words_2d, torch.float32))
+        y_v10_bits = m_v10.cross_logits(
+            x1, tv_eval, st1, va1, tv_eval["pair_unit"].long(), tv_eval["pair_mol"].long(), u=u1, pair_bits=bits_2d
+        )
+        assert torch.allclose(y_v10_words, y_v10_bits, atol=1e-6)
+
+        q_w = _weighted_bank_queries(m_v10, u1["bit_query"])
+        b_n = _normalize_cand_bits(bits_2d.clone(), m_v10.banks, True)
+        fast_s = (q_w @ b_n.T) * (m_v10.bit_scale() / len(m_v10.banks))
+        ref_s = m_v10.stage1_bits_and_jcov(u1, words_2d)["bit"]
+        assert torch.allclose(fast_s, ref_s, atol=1e-4)
+
+    hidden_ids = {id(p) for p in _bag_hidden_matrices(m_v10, adam_io=True)}
+    assert id(m_v10.cross.bit_summary.weight) not in hidden_ids
+    assert id(m_v10.cross.kv_out_proj.weight) not in hidden_ids
+    assert id(m_v10.cross.kv_ffn[0][1].weight) in hidden_ids
+    lr_sc, _ = muon_parity(m_v10)
+    assert id(m_v10.cross.kv_ffn[0][-1].weight) in lr_sc
+
+    m_v10.train()
+    with torch.no_grad():
+        m_v10.cross.bit_summary.weight.normal_(0, 0.05)
+        m_v10.cross.kv_out_proj.weight.normal_(0, 0.05)
+        m_v10.cross.kv_ffn[0][-1].weight.normal_(0, 0.05)
+    tcfg = replace(
+        arm_config("v10", 0),
+        model=replace(mcfg_v10, cross_buckets=((4, 8), (2, 16))),
+        recipe=replace(
+            arm_config("v10", 0).recipe,
+            s1_hard=0, hard=0, same=2, other=1, cross_cands=3, cuts=2, raw_iso=False, raw_iso_m2=False,
+        ),
+        units=2,
+    )
+    loss, _ = objective(m_v10, tcfg, tv)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert float(m_v10.cross.bit_summary.weight.grad.abs().sum()) > 0.0
+    assert float(m_v10.cross.kv_ffn[0][1].weight.grad.abs().sum()) > 0.0
+    assert float(m_v10.cross.kv_out_proj.weight.grad.abs().sum()) > 0.0
+
+    m_v10.zero_grad()
+    u_d, x_d = m_v10.units(tv_eval)
+    _, st_d, va_d = m_v10.molecules(tv_eval)
+    cl = m_v10.cross_logits(
+        x_d.detach(), tv_eval, st_d.detach(), va_d, tv_eval["pair_unit"].long(), tv_eval["pair_mol"].long(), u=u_d
+    )
+    cl.sum().backward()
+    assert m_v10.bit_head[1].weight.grad is None or float(m_v10.bit_head[1].weight.grad.abs().sum()) == 0.0

@@ -105,6 +105,8 @@ class BagConfig:
     cross_attn_gate: bool = False
     cross_curve: bool = False
     cross_logit_cap: float = 0.0
+    cross_bit_summary: bool = False
+    cross_kv_ffn: bool = False
     balanced_cross_pool: bool = False
     graph_fp_dropout: float = 0.0
     n_pool_queries: int = 0
@@ -137,8 +139,11 @@ class BagConfig:
         assert not (self.peak_iso and self.peak_physics)
         assert not (self.pretrain and (self.peak_iso or self.peak_physics))
         assert not self.iso_physics or self.formula
+        assert not self.cross_bit_summary or (self.bits and self.cross_layers and self.cross_physics)
+        assert not self.cross_kv_ffn or (self.cross_layers and self.cross_physics)
 
     def inverse(self) -> InverseConfig:
+        n_banks = len(BANKS7) if self.count_bits else len(BANKS)
         return InverseConfig(d_model=self.d_model, n_layers=self.n_layers, n_heads=self.n_heads, ffn_mult=self.ffn_mult,
                              d_embed=self.d_embed, mol_hidden=self.mol_hidden, dropout=self.dropout,
                              attn_dropout=self.graph_attn_dropout, condition="physics",
@@ -150,6 +155,8 @@ class BagConfig:
                              cross_attn_gate=self.cross_attn_gate if self.cross_layers else False,
                              cross_curve=self.cross_curve if self.cross_layers else False,
                              cross_logit_cap=self.cross_logit_cap if self.cross_layers else 0.0,
+                             cross_bit_dim=(4 * n_banks + 2) if (self.cross_layers and self.cross_bit_summary) else 0,
+                             cross_kv_ffn=self.cross_kv_ffn if self.cross_layers else False,
                              graph_fp_dropout=self.graph_fp_dropout,
                              rich_bonds=self.rich_bonds)
 
@@ -595,10 +602,37 @@ class BagModel(nn.Module):
             terms["mass"] = self.mass_term(ppm)
         return terms
 
+    def _cross_bit_summary(self, u: dict[str, torch.Tensor], pair_bits: torch.Tensor,
+                           pair_unit: torch.Tensor) -> torch.Tensor:
+        with torch.amp.autocast(pair_bits.device.type, enabled=False):
+            ev = u.get("bit_query", u["bits"]).detach()[pair_unit].float()
+            prob = torch.sigmoid(u["bits"].detach()[pair_unit].float())
+            feats: list[torch.Tensor] = []
+            tot_c = torch.zeros(pair_bits.shape[0], device=pair_bits.device, dtype=torch.float32)
+            tot_p = torch.zeros(pair_bits.shape[0], device=pair_bits.device, dtype=torch.float32)
+            for a, e in self.banks:
+                ev_b = ev[:, a:e]
+                pr_b = prob[:, a:e]
+                cb = pair_bits[:, a:e].float()
+                c_sum = cb.sum(-1)
+                p_sum = pr_b.sum(-1)
+                tot_c = tot_c + c_sum
+                tot_p = tot_p + p_sum
+                qb = F.normalize(ev_b, dim=-1)
+                cos_b = (qb * cb).sum(-1) * c_sum.clamp(min=1.0).rsqrt()
+                nb_b = ((ev_b.clamp(-NB_LOGIT_CLAMP, NB_LOGIT_CLAMP) * cb).sum(-1) / c_sum.clamp(min=1.0)) * 0.25
+                pc = (pr_b * cb).sum(-1)
+                prec_b = pc / c_sum.clamp(min=1.0)
+                rec_b = pc / p_sum.clamp(min=1e-3)
+                feats.extend((cos_b, nb_b, prec_b, rec_b))
+            feats.append(torch.log1p(tot_c) / 7.0)
+            feats.append(torch.log1p(tot_p) / 7.0)
+            return torch.stack(feats, dim=-1)
+
     def cross_logits(self, x: torch.Tensor, v: dict[str, torch.Tensor], states: torch.Tensor, valid: torch.Tensor,
-                     pair_unit: torch.Tensor, pair_mol: torch.Tensor) -> torch.Tensor:
-        """Cross-head logits of pairs (unit pair_unit[p], molecule slot pair_mol[p]) with per-pair annotations
-        `x_ann`, fragment codes `x_frag`, statistics `x_fstat` and atom masks `x_fmask` (P, Q, ...)."""
+                     pair_unit: torch.Tensor, pair_mol: torch.Tensor,
+                     u: dict[str, torch.Tensor] | None = None,
+                     pair_bits: torch.Tensor | None = None) -> torch.Tensor:
         q = x[v["x_tok"].long()][pair_unit]
         frag = v["x_frag"] if self.cfg.fragment_cuts else None
         fstat = v["x_fstat"].float() if self.cfg.fragment_cuts else None
@@ -619,6 +653,11 @@ class BagModel(nn.Module):
                 "ann_matched": v["x_ann"][..., A_MATCHED] > 0,
                 "inten": v["tok_int"][v["x_tok"].long()][pair_unit],
             }
+            if getattr(self.cfg, "cross_bit_summary", False):
+                assert u is not None
+                assert pair_bits is not None or v["words"].shape[0] == states.shape[0]
+                pb = unpack_bits(v["words"][pair_mol]) if pair_bits is None else pair_bits
+                physics["bit_summary"] = self._cross_bit_summary(u, pb, pair_unit)
         buckets = getattr(self.cfg, "cross_buckets", ())
         if self.training and buckets and sum(b[0] for b in buckets) == queries.shape[0]:
             parts = []
@@ -636,6 +675,8 @@ class BagModel(nn.Module):
                         "ann_matched": physics["ann_matched"][sl],
                         "inten": physics["inten"][sl],
                     }
+                    if "bit_summary" in physics:
+                        p_sub["bit_summary"] = physics["bit_summary"][sl]
                 parts.append(
                     self.cross(
                         queries[sl], x_valid[sl], st[sl, :kt_c], va[sl, :kt_c],

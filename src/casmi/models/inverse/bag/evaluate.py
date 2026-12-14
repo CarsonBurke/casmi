@@ -93,9 +93,9 @@ class Engine:
         return u
 
     def _cross_logits(self, v):
-        _, x = self.model.units(v)
+        u, x = self.model.units(v)
         _, states, valid = self.model.molecules(v)
-        return self.model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long()).float()
+        return self.model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long(), u=u).float()
 
     def mol_buffers(self, ids: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
         """Host buffers covering molecules `ids`, each with the positions of `ids` it holds and their slots."""
@@ -258,7 +258,11 @@ class Engine:
             return None
         ids = np.concatenate(cand)
         bag_of = np.repeat(np.arange(len(cand)), [len(c) for c in cand])
-        ok, graphs = fill_molecules(v, self.mols, ids, np.arange(len(ids)), write_words=False)
+        ok, graphs = fill_molecules(
+            v, self.mols, ids, np.arange(len(ids)),
+            write_words=bool(getattr(self.model.cfg, "cross_bit_summary", False)),
+            count_bits=self.count_bits,
+        )
         if not ok.all():
             return None
         pair_unit, pair_mol = [], []

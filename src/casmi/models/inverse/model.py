@@ -17,7 +17,7 @@ from casmi.models.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N
 from casmi.models.inverse.atom_masks import unpack_atom_masks
 from casmi.models.inverse.fingerprint import FP_DIM
 from casmi.models.inverse.fragments import MAX_CUTS, N_DH, N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.nn.transformer import TransformerBlock
+from casmi.nn.transformer import ReLU2, TransformerBlock
 
 
 @dataclass
@@ -52,6 +52,8 @@ class InverseConfig:
     cross_attn_gate: bool = False
     cross_curve: bool = False
     cross_logit_cap: float = 0.0
+    cross_bit_dim: int = 0
+    cross_kv_ffn: bool = False
     graph_fp_dropout: float = 0.0
     rich_bonds: bool = False
     source_prior: int = 0
@@ -69,6 +71,8 @@ class InverseConfig:
         assert self.fragment_alternatives == 0 or (
             self.fragment_cuts and self.cross_peaks + 1 <= self.fragment_alternatives <= 32767)
         assert not self.cross_physics or (self.cross_layers and self.fragment_cuts and not self.fragment_alternatives)
+        assert not self.cross_bit_dim or self.cross_physics
+        assert not self.cross_kv_ffn or self.cross_physics
         assert self.source_prior == 0 or (self.lib_dropout == 0 and self.domain_dropout == 0
                                           and self.serve_domain == ""), \
             "a source prior reads every spectrum's own library and domain: no dropout or served domain"
@@ -326,10 +330,41 @@ class CrossHead(nn.Module):
             if cfg.zero_init:
                 for w in (self.atom_cov.weight, self.atom_cov.bias, self.pair_summary.weight, self.pair_summary.bias):
                     nn.init.zeros_(w)
+            self.bit_summary = nn.Linear(cfg.cross_bit_dim, d) if cfg.cross_bit_dim > 0 else None
+            if self.bit_summary is not None:
+                nn.init.zeros_(self.bit_summary.weight)
+                nn.init.zeros_(self.bit_summary.bias)
             self.atom_cross = nn.ModuleList(
                 CrossAttention(d, cfg.cross_heads, cfg.qk_norm, cfg.zero_init)
                 for _ in range(max(cfg.cross_layers - 1, 0))
             )
+            if cfg.cross_kv_ffn:
+                self.kv_ffn = nn.ModuleList(
+                    nn.Sequential(
+                        nn.LayerNorm(d),
+                        nn.Linear(d, 2 * d),
+                        ReLU2() if cfg.relu2 else nn.GELU(),
+                        nn.Linear(2 * d, d),
+                    )
+                    for _ in range(max(cfg.cross_layers - 1, 0))
+                )
+                if cfg.zero_init:
+                    for ffn in self.kv_ffn:
+                        nn.init.zeros_(ffn[-1].weight)
+                        nn.init.zeros_(ffn[-1].bias)
+                self.kv_ln = nn.LayerNorm(d)
+                self.kv_out_proj = nn.Linear(d, d)
+                nn.init.zeros_(self.kv_out_proj.weight)
+                nn.init.zeros_(self.kv_out_proj.bias)
+            else:
+                self.kv_ffn = None
+                self.kv_ln = None
+                self.kv_out_proj = None
+        else:
+            self.bit_summary = None
+            self.kv_ffn = None
+            self.kv_ln = None
+            self.kv_out_proj = None
         self.cross = nn.ModuleList(CrossAttention(d, cfg.cross_heads, cfg.qk_norm, cfg.zero_init)
                                    for _ in range(cfg.cross_layers))
         self.blocks = nn.ModuleList(TransformerBlock(d, cfg.cross_heads, cfg.ffn_mult, cfg.dropout, cfg.qk_norm,
@@ -455,6 +490,9 @@ class CrossHead(nn.Module):
 
             kv_atom_upd = self.atom_cov(atom_f.to(kv.dtype)) * a_valid[..., None].to(kv.dtype)
             g_upd = self.pair_summary(pair_f.to(kv.dtype))
+            if self.bit_summary is not None:
+                assert "bit_summary" in physics
+                g_upd = g_upd + self.bit_summary(physics["bit_summary"].to(kv.dtype))
             kv = kv + torch.cat([g_upd[:, None], kv_atom_upd], dim=1)
             x = x + F.pad(g_upd[:, None], (0, 0, 0, x.shape[1] - 1))
         elif atoms is not None:
@@ -477,9 +515,13 @@ class CrossHead(nn.Module):
             x = x + cross(x, kv, cross_mask)
             if self.cfg_physics and i < last:
                 kv = kv + self.atom_cross[i](kv, x, self_mask)
+                if self.kv_ffn is not None:
+                    kv = kv + self.kv_ffn[i](kv)
             x = block(x, self_mask, queries=1 if i == last else None)
         with torch.autocast(x.device.type, enabled=False):
             state = self.ln(x[:, 0].float())
+            if self.kv_out_proj is not None:
+                state = state + self.kv_out_proj(self.kv_ln(kv[:, 0].float()))
             logit = self.score(state).squeeze(-1)
             if self.logit_cap > 0.0:
                 logit = self.logit_cap * torch.tanh(logit / self.logit_cap)

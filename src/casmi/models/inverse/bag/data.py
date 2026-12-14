@@ -23,7 +23,7 @@ from numba import njit
 
 from casmi.pipeline.crossfit import folds, roster
 
-from . import hard, sparse
+from . import hard, mine_s1_hard, sparse
 from .batch import FragmentCache, Shape, fill_molecules, fill_pairs, fill_words
 from .molecules import Molecules
 from .spectra import MAX_SCANS, Spectra, units
@@ -95,6 +95,7 @@ def _sample_window_cands(
     ident: np.ndarray,
     ext_ok: np.ndarray,
     ext_formula: np.ndarray,
+    s1_rows: np.ndarray,
     h_rows: np.ndarray,
     lib_lo: np.int64,
     lib_hi: np.int64,
@@ -103,6 +104,7 @@ def _sample_window_cands(
     lib_mol: np.ndarray,
     mol_formula: np.ndarray,
     bag_fold: np.int64,
+    r_s1_hard: np.int64,
     r_hard: np.int64,
     r_same: np.int64,
     r_other: np.int64,
@@ -128,6 +130,27 @@ def _sample_window_cands(
         if _formula_eq(group_formula[g_lo + gi], formula):
             g_same[gi] = True
 
+    n_s1_valid = np.int64(0)
+    s1_valid = np.empty(len(s1_rows), np.int64)
+    if r_s1_hard > 0 and len(s1_rows) > 0 and 0 <= truth < cat_n and s_hi > s_lo:
+        for i in range(len(s1_rows)):
+            sr = s1_rows[i]
+            if sr < s_lo or sr >= s_hi or sr in (truth, truth_ident):
+                continue
+            if np.int64(ident[sr]) != sr:
+                continue
+            lo_g = np.int64(0)
+            hi_g = n_g
+            while lo_g + 1 < hi_g:
+                mid = (lo_g + hi_g) >> 1
+                if np.int64(group_off[g_lo + mid]) <= sr:
+                    lo_g = mid
+                else:
+                    hi_g = mid
+            if g_same[lo_g] and not _in_small(sr, s1_valid, n_s1_valid):
+                s1_valid[n_s1_valid] = sr
+                n_s1_valid += 1
+
     n_h_valid = np.int64(0)
     h_valid = np.empty(len(h_rows), np.int64)
     if r_hard > 0 and len(h_rows) > 0 and 0 <= truth < cat_n and s_hi > s_lo:
@@ -136,6 +159,8 @@ def _sample_window_cands(
             if hr < s_lo or hr >= s_hi or hr in (truth, truth_ident):
                 continue
             if np.int64(ident[hr]) != hr:
+                continue
+            if n_s1_valid > 0 and _in_small(hr, s1_valid, n_s1_valid):
                 continue
             lo_g = np.int64(0)
             hi_g = n_g
@@ -178,7 +203,24 @@ def _sample_window_cands(
                     lib_o_res[pos] = row_id
             n_lib_o += 1
 
-    k_h = n_h_valid if n_h_valid < r_hard else r_hard
+    k_s1 = n_s1_valid if n_s1_valid < r_s1_hard else r_s1_hard
+    s1_pick = np.empty(max(k_s1, np.int64(1)), np.int64)
+    if k_s1 > 0:
+        if n_s1_valid <= k_s1:
+            for i in range(k_s1):
+                s1_pick[i] = s1_valid[i]
+        else:
+            for i in range(n_s1_valid):
+                if i < k_s1:
+                    s1_pick[i] = s1_valid[i]
+                else:
+                    state, pos = _rng_int(state, i + 1)
+                    if pos < k_s1:
+                        s1_pick[pos] = s1_valid[i]
+        state = _shuffle_small(s1_pick, k_s1, state)
+
+    h_quota = r_hard + (r_s1_hard - k_s1) if r_hard > 0 else np.int64(0)
+    k_h = n_h_valid if n_h_valid < h_quota else h_quota
     h_pick = np.empty(max(k_h, np.int64(1)), np.int64)
     if k_h > 0:
         if n_h_valid <= k_h:
@@ -194,7 +236,7 @@ def _sample_window_cands(
                         h_pick[pos] = h_valid[i]
         state = _shuffle_small(h_pick, k_h, state)
 
-    max_same_draw = r_same + r_hard - k_h
+    max_same_draw = r_same + r_s1_hard + r_hard - k_s1 - k_h
     max_other_draw = r_other
     same_res = np.empty(max(max_same_draw, np.int64(1)), np.int64)
     other_res = np.empty(max(max_other_draw, np.int64(1)), np.int64)
@@ -207,6 +249,8 @@ def _sample_window_cands(
         if g_same[gi]:
             for r in range(a, b):
                 if r in (truth, truth_ident) or np.int64(ident[r]) != r:
+                    continue
+                if n_s1_valid > 0 and _in_small(r, s1_valid, n_s1_valid):
                     continue
                 if n_h_valid > 0 and _in_small(r, h_valid, n_h_valid):
                     continue
@@ -256,11 +300,12 @@ def _sample_window_cands(
                         other_res[pos] = row_id
             n_other += 1
 
-    cap_ls = max(np.int64(0), r_same - (np.int64(1) if n_same > 0 else np.int64(0))) if r_hard > 0 else r_same
-    cap_lo = max(np.int64(0), r_other - (np.int64(1) if n_other > 0 else np.int64(0))) if r_hard > 0 else r_other
+    any_hard = (r_s1_hard > 0) or (r_hard > 0)
+    cap_ls = max(np.int64(0), r_same - (np.int64(1) if n_same > 0 else np.int64(0))) if any_hard else r_same
+    cap_lo = max(np.int64(0), r_other - (np.int64(1) if n_other > 0 else np.int64(0))) if any_hard else r_other
     n_ls = n_lib_s if n_lib_s < cap_ls else cap_ls
     n_lo = n_lib_o if n_lib_o < cap_lo else cap_lo
-    rem_same = r_same - n_ls + r_hard - k_h
+    rem_same = r_same - n_ls + r_s1_hard + r_hard - k_s1 - k_h
     n_s_draw = n_same if n_same < rem_same else rem_same
     rem_other = r_other - n_lo
     n_o_draw = n_other if n_other < rem_other else rem_other
@@ -279,16 +324,16 @@ def _sample_window_cands(
         state = _shuffle_small(lib_o_res, lib_o_avail, state)
 
     if K > 0:
-        totals = np.array([n_h_valid, n_same, n_lib_s, n_other, n_lib_o], np.int64)
-        draws = np.array([k_h, n_s_draw, n_ls, n_o_draw, n_lo], np.int64)
-        alloc = np.zeros(5, np.int64)
+        totals = np.array([n_s1_valid, n_h_valid, n_same, n_lib_s, n_other, n_lib_o], np.int64)
+        draws = np.array([k_s1, k_h, n_s_draw, n_ls, n_o_draw, n_lo], np.int64)
+        alloc = np.zeros(6, np.int64)
         used = np.int64(0)
-        for s_idx in range(5):
+        for s_idx in range(6):
             if draws[s_idx] > 0:
                 alloc[s_idx] = 1
                 used += 1
         rem_x = (K - 1) - used
-        for s_idx in range(5):
+        for s_idx in range(6):
             if rem_x <= 0:
                 break
             add = draws[s_idx] - alloc[s_idx]
@@ -299,7 +344,7 @@ def _sample_window_cands(
                 rem_x -= add
         ax = np.int64(1)
         as1 = K
-        for s_idx in range(5):
+        for s_idx in range(6):
             ns_d = draws[s_idx]
             if ns_d == 0:
                 continue
@@ -307,7 +352,18 @@ def _sample_window_cands(
             tot_n = totals[s_idx]
             lw_s1 = np.float32(np.log(np.float64(tot_n) / np.float64(ns_d)))
             lw_x = np.float32(np.log(np.float64(tot_n) / np.float64(nx))) if nx > 0 else np.float32(0.0)
-            src = h_pick if s_idx == 0 else (same_res if s_idx == 1 else (lib_s_res if s_idx == 2 else (other_res if s_idx == 3 else lib_o_res)))
+            if s_idx == 0:
+                src = s1_pick
+            elif s_idx == 1:
+                src = h_pick
+            elif s_idx == 2:
+                src = same_res
+            elif s_idx == 3:
+                src = lib_s_res
+            elif s_idx == 4:
+                src = other_res
+            else:
+                src = lib_o_res
             for j in range(nx):
                 ids_out[ax] = src[j]
                 logw_out[ax] = lw_s1
@@ -329,6 +385,12 @@ def _sample_window_cands(
             lw = np.float32(np.log(np.float64(n_lib_o) / np.float64(n_lo)))
             for j in range(n_lo):
                 ids_out[at] = lib_o_res[j]
+                logw_out[at] = lw
+                at += 1
+        if k_s1 > 0:
+            lw = np.float32(np.log(np.float64(n_s1_valid) / np.float64(k_s1)))
+            for j in range(k_s1):
+                ids_out[at] = s1_pick[j]
                 logw_out[at] = lw
                 at += 1
         if k_h > 0:
@@ -357,6 +419,9 @@ class Recipe:
     same: int = 15
     other: int = 16
     hard: int = 0
+    s1_hard: int = 0
+    s1_hard_pool: int = 32
+    s1_hard_dir: str = ""
     single_scan: bool = False
     multi: bool = True
     total_peaks: int = 384
@@ -389,7 +454,7 @@ class Recipe:
 
     @property
     def cands(self) -> int:
-        return 1 + self.hard + self.same + self.other
+        return 1 + self.s1_hard + self.hard + self.same + self.other
 
 
 class Fit:
@@ -449,6 +514,13 @@ class Sampler:
         self._ident = np.asarray(self.cat.ident)
         self.seed = seed
         self.hard_bank = hard.HardBank(fit.held, min_k=recipe.hard) if recipe.hard > 0 else None
+        self.s1_hard_bank = (
+            mine_s1_hard.S1HardBank(
+                fit.held, min_k=max(recipe.s1_hard, recipe.s1_hard_pool), path=recipe.s1_hard_dir or None
+            )
+            if recipe.s1_hard > 0
+            else None
+        )
         self.frag_cache = FragmentCache(frag_cache_cap) if (recipe.cross and recipe.cuts) else None
         assert np.array_equal(self.mols.lib_mol, fit.lib_mol), "library order differs from the molecule index"
         self.lib_ok = fit.lib_ok & self.mols.mol_formula[fit.lib_mol].any(axis=1)
@@ -532,7 +604,8 @@ class Sampler:
                          ids_out: np.ndarray, logw_out: np.ndarray, xlogw_out: np.ndarray) -> None:
         r, c, m = self.recipe, self.cat, self.mols
         assert len(ids_out) >= r.cands and len(logw_out) >= r.cands
-        assert K == 0 or (6 <= K <= len(ids_out) and len(xlogw_out) >= K)
+        min_k = 7 if r.s1_hard > 0 else 6
+        assert K == 0 or (min_k <= K <= len(ids_out) and len(xlogw_out) >= K)
         w_ppm = r.window_ppm
         lo_m, hi_m = mass * (1 - w_ppm * 1e-6), mass * (1 + w_ppm * 1e-6)
         g_lo = int(np.searchsorted(c.group_mass, lo_m, "left"))
@@ -551,6 +624,11 @@ class Sampler:
         else:
             formula = m.mol_formula[self.fit.mol_id[i]]
         truth_ident = int(self._ident[truth]) if 0 <= truth < c.n else -1
+        s1_rows = (
+            self.s1_hard_bank.get(int(self.fit.bag[i]), limit=r.s1_hard_pool)
+            if (r.s1_hard > 0 and self.s1_hard_bank is not None and 0 <= truth < c.n and s_hi > s_lo)
+            else self._empty_h
+        )
         h_rows = (
             self.hard_bank.get(truth)
             if (r.hard > 0 and self.hard_bank is not None and 0 <= truth < c.n and s_hi > s_lo)
@@ -562,8 +640,8 @@ class Sampler:
         _sample_window_cands(
             s_lo, s_hi, g_lo, g_hi, e_lo, e_hi, c.n, c.x, truth, truth_ident,
             formula, c.group_off, c.group_formula, self._ident, c.ext_ok, c.ext_formula,
-            h_rows, lib_lo, lib_hi, self.lib_ok, self.fit.lib_hide, self.fit.lib_mol,
-            m.mol_formula, int(self.fit.fold[i]), r.hard, r.same, r.other, K, id0, sub_seed,
+            s1_rows, h_rows, lib_lo, lib_hi, self.lib_ok, self.fit.lib_hide, self.fit.lib_mol,
+            m.mol_formula, int(self.fit.fold[i]), r.s1_hard, r.hard, r.same, r.other, K, id0, sub_seed,
             ids_out, logw_out, xlogw_out,
         )
 
@@ -576,7 +654,8 @@ class Sampler:
 
     def candidates_with_cross(self, i: int, mass: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         C, K = self.recipe.cands, self.recipe.cross_cands
-        assert 6 <= K <= C
+        min_k = 7 if self.recipe.s1_hard > 0 else 6
+        assert min_k <= K <= C
         ids = np.empty(C, np.int64)
         logw = np.empty(C, np.float32)
         xlogw = np.empty(K, np.float32)
@@ -647,7 +726,7 @@ class Sampler:
                 x_formula = formula[is_x]
                 pick = np.flatnonzero(valid[xu, xc])
                 fill_pairs(v, self.mols, graphs, pick, xu[pick], x_slots[pick], x_formula[pick], cross, r.cuts,
-                           mol_ids=x_flat, frag_cache=self.frag_cache, cache_mask=(xc <= 4),
+                           mol_ids=x_flat, frag_cache=self.frag_cache, cache_mask=(xc <= 5),
                            sort_by_glen=r.sort_by_glen)
                 assert len(pick) <= sh.pairs
             self._local_batches += 1
