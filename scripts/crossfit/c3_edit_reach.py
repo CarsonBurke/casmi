@@ -16,16 +16,19 @@ def main() -> None:
     t0 = time.time()
     OUT.mkdir(parents=True, exist_ok=True)
     table = roster.load()
-    ann = lb_calibrate.annotate_panel(table=table)
-    c3_np = ann.filter((pl.col("class") == 3) & (pl.col("kind") == "np")).join(
-        table.select("bag", "query_mass"), on="bag", how="left"
+    ann = lb_calibrate.annotate_panel(table=table, mass_ok_only=True)
+    struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "smiles", "train_ik14s"])
+    c3_np = (
+        ann.filter((pl.col("class") == 3) & (pl.col("kind") == "np"))
+        .join(table.select("bag", "query_mass"), on="bag", how="left")
+        .join(struct.select("key", "smiles").unique("key"), on="key", how="left")
     )
     masses = c3_np.select(qid=pl.col("molecule_id"), query_mass=pl.col("query_mass"))
-    gen = gen_pipe.generate(masses, ppm=10.0, workers=4)
+    c3_truth = c3_np.select(qid=pl.col("molecule_id"), key=pl.col("key"), smiles=pl.col("smiles")).drop_nulls("smiles")
+    gen = gen_pipe.generate(masses, ppm=10.0, workers=4, c3_truth=c3_truth)
     truth = c3_np.select(qid=pl.col("molecule_id"), truth=pl.col("key"), fold=pl.col("fold"), cluster=pl.col("cluster"))
-    struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
     truth_iks = (
-        truth.join(struct, left_on="truth", right_on="key", how="left")
+        truth.join(struct.select("key", "train_ik14s"), left_on="truth", right_on="key", how="left")
         .select("qid", ik14=pl.concat_list("truth", "train_ik14s"))
         .explode("ik14")
         .drop_nulls("ik14")
