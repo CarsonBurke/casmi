@@ -34,35 +34,41 @@ EXTRA_GROUPS: tuple[gen_edits.Group, ...] = (
     gen_edits.Group("trifluoromethyl", "C(F)(F)F", frozenset({"C"}), "CF3"),
 )
 
-_EXTRA_GROUP_MASS: dict[str, float] = {
-    "fluoro": _fmass({"F": 1, "H": -1}),
-    "chloro": _fmass({"Cl": 1, "H": -1}),
-    "bromo": _fmass({"Br": 1, "H": -1}),
-    "amino": _fmass({"N": 1, "H": 1}),
-    "ethyl": _fmass({"C": 2, "H": 4}),
-    "formyl": _fmass({"C": 1, "O": 1}),
-    "carboxyl": _fmass({"C": 1, "O": 2}),
-    "cyano": _fmass({"C": 1, "N": 1, "H": -1}),
-    "hydroxymethyl": _fmass({"C": 1, "H": 2, "O": 1}),
-    "trifluoromethyl": _fmass({"C": 1, "F": 3, "H": -1}),
+_EXTRA_GROUP_COUNTS: dict[str, dict[str, int]] = {
+    "fluoro": {"F": 1, "H": -1},
+    "chloro": {"Cl": 1, "H": -1},
+    "bromo": {"Br": 1, "H": -1},
+    "amino": {"N": 1, "H": 1},
+    "ethyl": {"C": 2, "H": 4},
+    "formyl": {"C": 1, "O": 1},
+    "carboxyl": {"C": 1, "O": 2},
+    "cyano": {"C": 1, "N": 1, "H": -1},
+    "hydroxymethyl": {"C": 1, "H": 2, "O": 1},
+    "trifluoromethyl": {"C": 1, "F": 3, "H": -1},
 }
+
+_EXTRA_GROUP_MASS: dict[str, float] = {k: _fmass(v) for k, v in _EXTRA_GROUP_COUNTS.items()}
 
 _EXTRA_GROUP_MAP = {g.name: g for g in EXTRA_GROUPS}
 _EXTRA_PATTERNS = {g.name: Chem.MolFromSmiles(g.smiles) for g in EXTRA_GROUPS}
 
+_SPECIAL_COUNTS: dict[str, dict[str, int]] = {
+    "swap:O_to_NH": {"N": 1, "H": 1, "O": -1},
+    "swap:NH_to_O": {"O": 1, "N": -1, "H": -1},
+    "swap:CH_to_N": {"N": 1, "C": -1, "H": -1},
+    "swap:N_to_CH": {"C": 1, "H": 1, "N": -1},
+    "swap:F_to_Cl": {"Cl": 1, "F": -1},
+    "swap:Cl_to_F": {"F": 1, "Cl": -1},
+    "swap:CH2_to_O": {"O": 1, "C": -1, "H": -2},
+    "swap:O_to_CH2": {"C": 1, "H": 2, "O": -1},
+    "oxo:CH2_to_CO": {"O": 1, "H": -2},
+    "oxo:CO_to_CH2": {"H": 2, "O": -1},
+    "hyd:add_H2O": {"H": 2, "O": 1},
+    "hyd:rem_H2O": {"H": -2, "O": -1},
+}
+
 _SPECIAL_MASSES: tuple[tuple[str, float, str], ...] = (
-    ("swap:O_to_NH", _fmass({"N": 1, "H": 1, "O": -1}), "swap"),
-    ("swap:NH_to_O", _fmass({"O": 1, "N": -1, "H": -1}), "swap"),
-    ("swap:CH_to_N", _fmass({"N": 1, "C": -1, "H": -1}), "swap"),
-    ("swap:N_to_CH", _fmass({"C": 1, "H": 1, "N": -1}), "swap"),
-    ("swap:F_to_Cl", _fmass({"Cl": 1, "F": -1}), "swap"),
-    ("swap:Cl_to_F", _fmass({"F": 1, "Cl": -1}), "swap"),
-    ("swap:CH2_to_O", _fmass({"O": 1, "C": -1, "H": -2}), "swap"),
-    ("swap:O_to_CH2", _fmass({"C": 1, "H": 2, "O": -1}), "swap"),
-    ("oxo:CH2_to_CO", _fmass({"O": 1, "H": -2}), "oxo"),
-    ("oxo:CO_to_CH2", _fmass({"H": 2, "O": -1}), "oxo"),
-    ("hyd:add_H2O", _fmass({"H": 2, "O": 1}), "hyd"),
-    ("hyd:rem_H2O", _fmass({"H": -2, "O": -1}), "hyd"),
+    *((name, _fmass(cnt), name.split(":", 1)[0]) for name, cnt in _SPECIAL_COUNTS.items()),
     ("move:ring_N", 0.0, "move"),
     ("move:fluoro", 0.0, "move"),
     ("move:chloro", 0.0, "move"),
@@ -109,9 +115,15 @@ def _detach_extra(mol: Chem.Mol, g: gen_edits.Group) -> set[str]:
             continue
         if mol.GetBondBetweenAtoms(*external[0]).GetBondType() != Chem.BondType.SINGLE:
             continue
+        anchor = external[0][1]
         rw = Chem.RWMol(mol)
         for idx in sorted(mset, reverse=True):
             rw.RemoveAtom(idx)
+        new_anchor = anchor - sum(1 for a in mset if a < anchor)
+        atom = rw.GetAtomWithIdx(new_anchor)
+        atom.SetNoImplicit(False)
+        if atom.GetIsAromatic() and atom.GetSymbol() == "N":
+            atom.SetNumExplicitHs(atom.GetNumExplicitHs() + 1)
         s = _sanitized(rw)
         if s:
             out.add(s)
@@ -330,17 +342,30 @@ TWO_STEP_CORE: tuple[str, ...] = (
 def _build_two_step_pairs() -> tuple[tuple[ExtendedEdit, ExtendedEdit, float], ...]:
     edits = [_EDIT_BY_NAME[n] for n in TWO_STEP_CORE]
     pairs: list[tuple[ExtendedEdit, ExtendedEdit, float]] = []
-    for i, e1 in enumerate(edits):
-        for j in range(i, len(edits)):
-            e2 = edits[j]
+    for e1 in edits:
+        for e2 in edits:
             m = e1.mass + e2.mass
-            if abs(m) < 0.5:
+            if abs(m) < 0.05:
                 continue
             pairs.append((e1, e2, m))
     return tuple(pairs)
 
 
 TWO_STEP_PAIRS: tuple[tuple[ExtendedEdit, ExtendedEdit, float], ...] = _build_two_step_pairs()
+
+
+def edit_delta_counts(edit: ExtendedEdit) -> dict[str, int]:
+    base = _BASE_EDIT_MAP.get(edit.name)
+    if base is not None:
+        return dict(base.delta_counts)
+    if edit.name in _SPECIAL_COUNTS:
+        return dict(_SPECIAL_COUNTS[edit.name])
+    kind, _, target = edit.name.partition(":")
+    if kind == "attach" and target in _EXTRA_GROUP_COUNTS:
+        return dict(_EXTRA_GROUP_COUNTS[target])
+    if kind == "detach" and target in _EXTRA_GROUP_COUNTS:
+        return {k: -v for k, v in _EXTRA_GROUP_COUNTS[target].items()}
+    return {}
 
 
 def apply_extended_edit(smiles: str, edit: ExtendedEdit) -> set[str]:
@@ -366,7 +391,7 @@ def apply_extended_edit(smiles: str, edit: ExtendedEdit) -> set[str]:
         target = edit.name.split(":", 1)[1]
         g = _EXTRA_GROUP_MAP[target]
         out = set()
-        for stripped_s in _detach_extra(mol, g):
+        for stripped_s in sorted(_detach_extra(mol, g))[:6]:
             sm = Chem.MolFromSmiles(stripped_s)
             if sm is not None:
                 out.update(_attach_extra(sm, g))

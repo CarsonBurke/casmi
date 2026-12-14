@@ -9,8 +9,9 @@ import torch
 from rdkit import Chem, RDLogger
 from rdkit.Chem import MACCSkeys, rdFingerprintGenerator, rdMolDescriptors
 
-from casmi.core.chem import formula_vector, parse_formula
+from casmi.core.chem import ELEMENT_MASSES, formula_vector, parse_formula
 from casmi.models.generate import edits as gen_edits
+from casmi.pipeline.crossfit import analog_edits
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -27,6 +28,11 @@ EDIT_FORMULA_DELTAS: np.ndarray = np.unique(
             np.asarray(formula_vector(e.delta_counts), dtype=np.int16)[None, :]
             for e in gen_edits.EDITS
             if e.delta
+        ]
+        + [
+            np.asarray(formula_vector(analog_edits.edit_delta_counts(e)), dtype=np.int16)[None, :]
+            for e in analog_edits.ALL_EDITS
+            if analog_edits.edit_delta_counts(e)
         ]
         + [
             np.asarray(formula_vector(parse_formula(f)), dtype=np.int16)[None, :] * s
@@ -138,7 +144,11 @@ def multi_fp_tanimoto(
     return t_m2.cpu().numpy().astype(np.float32), total.cpu().numpy().astype(np.float32)
 
 
-def formula_consistency_matrix(forms_cand: np.ndarray, forms_ref: np.ndarray) -> np.ndarray:
+def formula_consistency_matrix(
+    forms_cand: np.ndarray,
+    forms_ref: np.ndarray,
+    expected_delta_mass: np.ndarray | None = None,
+) -> np.ndarray:
     if len(forms_cand) == 0 or len(forms_ref) == 0:
         return np.zeros((len(forms_cand), len(forms_ref)), dtype=np.float32)
     cand_ok = forms_cand.sum(axis=1) > 0
@@ -150,6 +160,34 @@ def formula_consistency_matrix(forms_cand: np.ndarray, forms_ref: np.ndarray) ->
     is_exact_edit = np.zeros(l1.shape, dtype=np.bool_)
     for d in EDIT_FORMULA_DELTAS:
         is_exact_edit |= np.all(diff == d[None, None, :], axis=2)
+    if expected_delta_mass is not None and len(expected_delta_mass) == len(forms_ref):
+        exp_dm = np.asarray(expected_delta_mass, dtype=np.float64)[None, :]
+        has_dm = np.isfinite(exp_dm)
+        dm_cand = np.tensordot(diff.astype(np.float64), ELEMENT_MASSES, axes=([2], [0]))
+        tol = np.maximum(0.025, 25e-6 * np.maximum(np.abs(exp_dm), 200.0))
+        mass_ok = (~has_dm) | (np.abs(dm_cand - exp_dm) <= tol)
+        score = np.where(
+            ~both_ok,
+            0.0,
+            np.where(
+                (l1 == 0) & mass_ok,
+                1.0,
+                np.where(
+                    is_exact_edit & mass_ok,
+                    0.95,
+                    np.where(
+                        mass_ok & same_het,
+                        np.exp(-l1 / 20.0) * 0.82,
+                        np.where(
+                            mass_ok,
+                            np.exp(-l1 / 14.0) * 0.65,
+                            np.exp(-l1 / 10.0) * 0.25,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        return score.astype(np.float32)
     score = np.where(
         ~both_ok,
         0.0,

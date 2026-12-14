@@ -13,6 +13,8 @@ def main() -> None:
     ap.add_argument("--ext-gnps-dir", type=Path, default=None)
     ap.add_argument("--ext-mb-path", type=Path, default=None)
     ap.add_argument("--ext-max-reps", type=int, default=2)
+    ap.add_argument("--mask-mode", choices=("batch", "no_absent", "fold_disjoint"), default="batch")
+    ap.add_argument("--held-fold", type=int, default=None)
     ap.add_argument("--analog-win", type=float, default=200.0)
     ap.add_argument("--k-prefilter", type=int, default=300)
     ap.add_argument("--k-channel", type=int, default=150)
@@ -25,6 +27,8 @@ def main() -> None:
         ext_gnps_dir=args.ext_gnps_dir,
         ext_mb_path=args.ext_mb_path,
         ext_max_reps=args.ext_max_reps,
+        mask_mode=args.mask_mode,
+        held_fold=args.held_fold,
         analog_win=args.analog_win,
         k_prefilter=args.k_prefilter,
         k_channel=args.k_channel,

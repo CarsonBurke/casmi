@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import multiprocessing as mp
 import time
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,17 +13,20 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 from numba import njit, prange
+from rdkit import Chem
 
+from casmi.core.chem import tautomer_enumerator
 from casmi.models.generate import edits as gen_edits
 from casmi.pipeline.crossfit import ROOT, c1_gate, panel
 
-SCHEMA_VERSION = "analog_s2_v1"
+SCHEMA_VERSION = "analog_s2_v2"
+EXTLIB_CANON_CACHE = ROOT / "data/tmp/crossfit_20261212/extlib_canon_keys_v1.parquet"
 LN4 = np.log(4.0)
 FLOOR = 0.002
 TOP_PEAKS = 128
 TOL = 0.01
 BIN_WIDTH = 0.04
-N_BINS = 25000
+N_BINS = 37500
 MAX_MZ_BIN = BIN_WIDTH * (N_BINS - 1)
 
 
@@ -442,6 +447,58 @@ class PolarityIndex:
     coo_nl: torch.Tensor
 
 
+def _canon_ik_chunk(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    taut = tautomer_enumerator(max_tautomers=16)
+    out: list[tuple[str, str]] = []
+    for ik, smi in pairs:
+        if not smi:
+            out.append((ik, ik))
+            continue
+        m = Chem.MolFromSmiles(smi)
+        if m is None:
+            out.append((ik, ik))
+            continue
+        Chem.RemoveStereochemistry(m)
+        try:
+            ck = Chem.MolToInchiKey(taut.Canonicalize(m))[:14] or ik
+        except (ValueError, RuntimeError):
+            ck = ik
+        out.append((ik, ck))
+    return out
+
+
+def _resolve_extlib_canon_map(
+    ik_to_smi: dict[str, str],
+    own_map: dict[str, str],
+    cache_path: Path = EXTLIB_CANON_CACHE,
+    workers: int = 8,
+) -> dict[str, str]:
+    cached: dict[str, str] = {}
+    if cache_path.is_file():
+        df = pl.read_parquet(cache_path)
+        cached = dict(zip(df["raw_ik14"].to_list(), df["canon_key"].to_list(), strict=True))
+    missing = [(ik, smi) for ik, smi in ik_to_smi.items() if ik not in own_map and ik not in cached]
+    if missing:
+        if len(missing) < 512 or workers <= 1:
+            resolved = _canon_ik_chunk(missing)
+        else:
+            step = max(256, (len(missing) + workers * 4 - 1) // (workers * 4))
+            chunks = [missing[i : i + step] for i in range(0, len(missing), step)]
+            ctx = mp.get_context("spawn")
+            with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
+                parts = list(ex.map(_canon_ik_chunk, chunks))
+            resolved = [x for p in parts for x in p]
+        for ik, ck in resolved:
+            cached[ik] = ck
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame({"raw_ik14": list(cached.keys()), "canon_key": list(cached.values())}).write_parquet(cache_path)
+    out = dict(own_map)
+    for ik in ik_to_smi:
+        if ik not in out:
+            out[ik] = cached.get(ik, ik)
+    return out
+
+
 def _load_gnps_extlib(
     gnps_dir: Path,
     own_map: dict[str, str],
@@ -456,6 +513,8 @@ def _load_gnps_extlib(
     gin = np.load(gnps_dir / "ext_in.npy", mmap_mode="r")
     iks = meta["inchikey14"].fill_null("").to_list()
     smis = meta["normalized_smiles"].fill_null("").to_list()
+    ik_to_smi = {ik: s for ik, s in zip(iks, smis, strict=True) if ik and s}
+    canon_map = _resolve_extlib_canon_map(ik_to_smi, own_map)
     adds = meta["adduct"].fill_null("").to_list()
     modes = meta["ionization_mode"].fill_null("").to_list()
     pmzs = meta["precursor_mz"].to_numpy().astype(np.float64)
@@ -472,7 +531,7 @@ def _load_gnps_extlib(
         p = int(pols[r])
         if not ik or not s or p == 0 or not np.isfinite(nms[r]) or npk[r] < 2:
             continue
-        k = own_map.get(ik, ik)
+        k = canon_map.get(ik, ik)
         if k not in ext_smiles:
             ext_smiles[k] = s
         by_group.setdefault((k, p), []).append(r)
@@ -518,7 +577,7 @@ def _load_gnps_extlib(
         in_parts.append(cin_b)
         len_parts.append(np.diff(coff_b).astype(np.int32))
     c_ik = np.asarray([iks[r] for r in sel], dtype=object)
-    c_key = np.asarray([own_map.get(iks[r], iks[r]) for r in sel], dtype=object)
+    c_key = np.asarray([canon_map.get(iks[r], iks[r]) for r in sel], dtype=object)
     c_add = np.asarray([adds[r] for r in sel], dtype=object)
     return (
         np.concatenate(mz_parts),
@@ -583,13 +642,15 @@ def _load_massbank_extlib(
 
     by_group: dict[tuple[str, int], list[int]] = {}
     iks = [s[:14] if len(s) >= 14 else "" for s in iks_full]
+    ik_to_smi = {ik: s for ik, s in zip(iks, smis, strict=True) if ik and s}
+    canon_map = _resolve_extlib_canon_map(ik_to_smi, own_map)
     for r in range(mb.height):
         ik = iks[r]
         s = smis[r]
         p = int(pols[r])
         if not ik or not s or p == 0 or not np.isfinite(nms[r]):
             continue
-        k = own_map.get(ik, ik)
+        k = canon_map.get(ik, ik)
         if k not in ext_smiles:
             ext_smiles[k] = s
         by_group.setdefault((k, p), []).append(r)
@@ -634,7 +695,7 @@ def _load_massbank_extlib(
     off_raw = np.concatenate([[0], np.cumsum(lens_raw, dtype=np.int64)])
     cmz, cin, coff = preclean_batch(mz_flat, in_flat, off_raw, pmzs[sel])
     c_ik = np.asarray([iks[r] for r in sel], dtype=object)
-    c_key = np.asarray([own_map.get(iks[r], iks[r]) for r in sel], dtype=object)
+    c_key = np.asarray([canon_map.get(iks[r], iks[r]) for r in sel], dtype=object)
     c_add = np.asarray([adds[r] for r in sel], dtype=object)
     return (
         cmz,
@@ -1107,6 +1168,43 @@ def _mol_ids_to_keys(mol_ids_col: list[list[int]], struct_path: Path = ROOT / "d
     return out
 
 
+def _extra_mask_keys(
+    mask_mode: str,
+    held_fold: int | None = None,
+    struct_path: Path = ROOT / "data/corpus/structures.parquet",
+) -> set[str]:
+    if mask_mode == "batch":
+        return set()
+    struct = pl.read_parquet(struct_path, columns=["mol_id", "key", "train_ik14s"])
+    key_to_all: dict[str, tuple[str, ...]] = {}
+    mid_to_all: dict[int, tuple[str, ...]] = {}
+    for mid, k, iks in zip(struct["mol_id"].to_list(), struct["key"].to_list(), struct["train_ik14s"].to_list(), strict=True):
+        vals = (k, *(x for x in (iks or []) if x))
+        key_to_all[k] = vals
+        mid_to_all[int(mid)] = vals
+    extra: set[str] = set()
+    roster_p = panel.PANEL.parent / "roster.parquet"
+    if mask_mode in ("no_absent", "fold_disjoint") and roster_p.is_file():
+        abs_keys = pl.read_parquet(roster_p, columns=["key", "absent"]).filter(pl.col("absent"))["key"].unique().to_list()
+        for k in abs_keys:
+            extra.add(k)
+            t = key_to_all.get(k)
+            if t:
+                extra.update(t)
+    if mask_mode == "fold_disjoint":
+        if held_fold is None:
+            raise ValueError("held_fold is required when mask_mode='fold_disjoint'")
+        bit = 1 << int(held_fold)
+        folds = pl.read_parquet(panel.PANEL.parent / "folds.parquet", columns=["mol_id", "key", "fold", "buffer"])
+        held = folds.filter((pl.col("fold") == int(held_fold)) | ((pl.col("buffer") & bit) != 0))
+        for mid, k in zip(held["mol_id"].to_list(), held["key"].to_list(), strict=True):
+            extra.add(k)
+            t = mid_to_all.get(int(mid))
+            if t:
+                extra.update(t)
+    return extra
+
+
 def extract_panel_analogs(
     out_dir: Path,
     *,
@@ -1115,6 +1213,8 @@ def extract_panel_analogs(
     ext_gnps_dir: Path | None = None,
     ext_mb_path: Path | None = None,
     ext_max_reps: int = 2,
+    mask_mode: str = "batch",
+    held_fold: int | None = None,
     analog_win: float = 200.0,
     k_prefilter: int = 300,
     k_channel: int = 150,
@@ -1127,7 +1227,13 @@ def extract_panel_analogs(
     has_ext = (ext_gnps_dir is not None) or (ext_mb_path is not None)
     if not force and p_cls.exists() and p_all.exists() and meta_p.exists():
         meta = json.loads(meta_p.read_text())
-        if meta.get("schema") == SCHEMA_VERSION and meta.get("panel") == panel.PANEL.name and bool(meta.get("has_ext", False)) == has_ext:
+        if (
+            meta.get("schema") == SCHEMA_VERSION
+            and meta.get("panel") == panel.PANEL.name
+            and bool(meta.get("has_ext", False)) == has_ext
+            and meta.get("mask_mode", "batch") == mask_mode
+            and meta.get("held_fold") == held_fold
+        ):
             return pl.read_parquet(p_cls), pl.read_parquet(p_all)
 
     t0 = time.time()
@@ -1144,11 +1250,12 @@ def extract_panel_analogs(
     batches = [int(b) for b in rem["batch"].to_list()]
     rem_cls = {b: np.asarray(r, dtype=np.int64) for b, r in zip(batches, rem["remove_rows"].to_list(), strict=True)}
     rem_all = {b: np.asarray(r, dtype=np.int64) for b, r in zip(batches, rem["remove_rows_all"].to_list(), strict=True)}
-    if has_ext:
+    extra_keys = _extra_mask_keys(mask_mode, held_fold=held_fold)
+    if has_ext or extra_keys:
         rk_cls_list = _mol_ids_to_keys(rem["remove_molecules"].to_list())
         rk_all_list = _mol_ids_to_keys(rem["remove_molecules_all"].to_list())
-        rem_keys_cls = dict(zip(batches, rk_cls_list, strict=True))
-        rem_keys_all = dict(zip(batches, rk_all_list, strict=True))
+        rem_keys_cls = {b: (ks | extra_keys) for b, ks in zip(batches, rk_cls_list, strict=True)}
+        rem_keys_all = {b: (ks | extra_keys) for b, ks in zip(batches, rk_all_list, strict=True)}
     else:
         rem_keys_cls = {b: None for b in batches}
         rem_keys_all = {b: None for b in batches}
@@ -1209,6 +1316,9 @@ def extract_panel_analogs(
                 "has_ext": has_ext,
                 "ext_max_reps": ext_max_reps,
                 "ext_smiles": len(idx.ext_smiles),
+                "mask_mode": mask_mode,
+                "held_fold": held_fold,
+                "n_extra_mask_keys": len(extra_keys),
                 "analog_win": analog_win,
                 "k_prefilter": k_prefilter,
                 "top_k": top_k,
