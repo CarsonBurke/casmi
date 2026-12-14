@@ -98,11 +98,13 @@ class PipelineConfig:
     topk: int = 96
     both_top: bool = True
     iso_topk: int = 48
+    iso_pre_frac: float = 0.75
     iso_pair_budget: int = 400_000
     iso_tta_ppm: tuple[float, ...] = (0.0,)
     iso_tta_ce: tuple[float, ...] = (0.0,)
     w_bag: float = 1.0
     w_cross: float = 1.0
+    w_cross_post: float | None = None
     w_iso: float = 0.0
     w_an: float = 0.0
     alpha_prior: float = 0.0
@@ -167,11 +169,14 @@ class PipelineConfig:
         _require_int("topk", self.topk, min_val=1)
         _require_bool("both_top", self.both_top)
         _require_int("iso_topk", self.iso_topk, min_val=0)
+        _require_float("iso_pre_frac", self.iso_pre_frac, min_val=0.0, max_val=1.0)
         _require_int("iso_pair_budget", self.iso_pair_budget, min_val=1)
         object.__setattr__(self, "iso_tta_ppm", _require_float_tuple("iso_tta_ppm", self.iso_tta_ppm))
         object.__setattr__(self, "iso_tta_ce", _require_float_tuple("iso_tta_ce", self.iso_tta_ce))
         _require_float("w_bag", self.w_bag)
         _require_float("w_cross", self.w_cross)
+        if self.w_cross_post is not None:
+            _require_float("w_cross_post", self.w_cross_post)
         _require_float("w_iso", self.w_iso)
         _require_float("w_an", self.w_an)
         _require_float("alpha_prior", self.alpha_prior)
@@ -248,6 +253,9 @@ class PipelineConfig:
         if self.c3_interleave != "auto":
             return self.c3_interleave
         return "bayesian" if self.effective_c3_mode() == "online" else "splice"
+
+    def effective_w_cross_post(self) -> float:
+        return float(self.w_cross if self.w_cross_post is None else self.w_cross_post)
 
     def to_dict(self) -> dict:
         return asdict(self)

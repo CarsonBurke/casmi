@@ -20,7 +20,16 @@ import torch
 
 from casmi.core import device as casmi_device
 from casmi.core.cache import random_access
-from casmi.core.chem import ELECTRON, PROTON, metric_key, normalize_adduct_alias, parse_adduct
+from casmi.core.chem import (
+    ELECTRON,
+    PROTON,
+    formula_vector,
+    metric_key,
+    mol_formula_and_mass,
+    normalize_adduct_alias,
+    parse_adduct,
+    parse_formula,
+)
 from casmi.core.isotopes import DEFAULT_TOL_DA, _extract_scan
 from casmi.core.metric import MAX_RANK
 from casmi.core.runtime import deadline_exceeded, rss_stats_mb, shard_workers
@@ -209,6 +218,7 @@ def _select_iso_topk(
     alpha_prior: float,
     iso_topk: int,
     both_top: bool,
+    pre_frac: float = 0.5,
 ) -> np.ndarray:
     n_c = len(base_sc)
     if iso_topk <= 0 or n_c <= iso_topk:
@@ -218,7 +228,7 @@ def _select_iso_topk(
     if not (both_top and alpha_prior != 0.0):
         return ord_pre[:iso_topk]
     ord_spec = np.argsort(-base_sc, kind="stable")
-    k_pre = (iso_topk + 1) // 2
+    k_pre = max(0, min(iso_topk, int(math.floor(iso_topk * float(pre_frac) + 0.5))))
     k_spec = iso_topk - k_pre
     chosen: list[int] = []
     seen: set[int] = set()
@@ -400,10 +410,7 @@ def _select_bag_scans(
     items: list[tuple[int, int, str, int, tuple[float, ...], int, float]] = []
     single_ces: dict[tuple[str, int], set[float]] = {}
     for pos, r in enumerate(grp):
-        pol = c1_gate.polarity_code(mode_col[r], add_col[r])
-        default_add = "[M-H]-" if pol < 0 else "[M+H]+"
-        add_raw = str(add_col[r] or default_add)
-        add_norm = normalize_adduct_alias(add_raw) or default_add
+        pol, _add_raw, add_norm, _pa, _is_pos = _resolve_scan_adduct_pol(mode_col[r], add_col[r])
         ce_vals = tuple(sorted({round(v, 3) for v in parse_ce_list(ce_col[r])}))
         m_arr, i_arr = _safe_peak_pair(mzs_col[r], its_col[r])
         n_peaks = (
@@ -674,6 +681,21 @@ def _dedup_top_k_with_keys(
     return out_smis, out_keys
 
 
+def _resolve_scan_adduct_pol(mode_val, add_val) -> tuple[int, str, str, object | None, bool]:
+    pol_meta = c1_gate.polarity_code(mode_val, add_val)
+    default_add = "[M-H]-" if pol_meta < 0 else "[M+H]+"
+    add_raw = str(add_val or default_add)
+    add_norm = normalize_adduct_alias(add_raw) or default_add
+    pa = parse_adduct(add_norm)
+    if pa is not None and pa.charge != 0:
+        is_pos = pa.charge > 0
+        pol = 1 if is_pos else -1
+    else:
+        pol = pol_meta
+        is_pos = not (pol < 0 or add_norm.endswith("-"))
+    return pol, add_raw, add_norm, pa, is_pos
+
+
 def _pack_crossfit_scans(
     frame: pl.DataFrame,
     adduct_vocab: dict[str, int],
@@ -700,7 +722,7 @@ def _pack_crossfit_scans(
     ce_col = frame["collision_energy_ev"].to_list() if "collision_energy_ev" in frame.columns else [None] * n
 
     for i in range(n):
-        pol_i = c1_gate.polarity_code(mode_col[i], add_col[i])
+        pol_i, add_raw, add_norm, pa, is_pos = _resolve_scan_adduct_pol(mode_col[i], add_col[i])
         shift_i = ELECTRON if (shift_pos and pol_i > 0) else 0.0
         pmz_f = _safe_float(pmz_col[i], float("nan"))
         pmz_s = pmz_f - shift_i if (math.isfinite(pmz_f) and pmz_f > 0.0) else float("nan")
@@ -718,14 +740,13 @@ def _pack_crossfit_scans(
             count[i] = len(cmz)
         if pmz_val is not None:
             precursor[i] = pmz_val
-            default_add = "[M-H]-" if pol_i < 0 else "[M+H]+"
-            add_raw = str(add_col[i] or default_add)
-            add_norm = normalize_adduct_alias(add_raw) or default_add
+            fallback_add = "[M+H]+" if is_pos else "[M-H]-"
             if add_raw in adduct_vocab:
                 adduct[i] = adduct_vocab[add_raw]
             elif add_norm in adduct_vocab:
                 adduct[i] = adduct_vocab[add_norm]
-            pa = parse_adduct(add_norm)
+            elif fallback_add in adduct_vocab:
+                adduct[i] = adduct_vocab[fallback_add]
             nm = float(pa.neutral_mass(pmz_val)) if pa is not None else pmz_val
             if math.isfinite(nm) and nm > 0.0:
                 neutral[i] = nm
@@ -785,7 +806,7 @@ def _pack_bag_scans(
     ce_col = frame["collision_energy_ev"].to_list() if "collision_energy_ev" in frame.columns else [None] * n
 
     for i in range(n):
-        pol_i = c1_gate.polarity_code(mode_col[i], add_col[i])
+        pol_i, add_raw, add_norm, pa, is_pos = _resolve_scan_adduct_pol(mode_col[i], add_col[i])
         shift_i = ELECTRON if (shift_pos and pol_i > 0) else 0.0
         pmz_f = _safe_float(pmz_col[i], float("nan"))
         pmz_s = pmz_f - shift_i if (math.isfinite(pmz_f) and pmz_f > 0.0) else float("nan")
@@ -793,17 +814,13 @@ def _pack_bag_scans(
         shifted_mzs = _shift_mzs_pos(mzs_col[i], shift_i)
         if pmz_val is not None:
             precursor[i] = pmz_val
-            default_add = "[M-H]-" if pol_i < 0 else "[M+H]+"
-            add_raw = str(add_col[i] or default_add)
-            add_norm = normalize_adduct_alias(add_raw) or default_add
-            pa = parse_adduct(add_norm)
-            fallback_add = "[M-H]-" if (pol_i < 0 or (pa is not None and pa.charge < 0) or add_norm.endswith("-")) else "[M+H]+"
+            fallback_add = "[M+H]+" if is_pos else "[M-H]-"
             aid = adduct_vocab.get(
                 add_raw,
                 adduct_vocab.get(add_norm, adduct_vocab.get(fallback_add, adduct_vocab.get("[M+H]+", 0))),
             )
             adduct[i] = aid
-            positive[i] = bool(pos_vocab[aid])
+            positive[i] = bool(pa.charge > 0) if (pa is not None and pa.charge != 0) else bool(pos_vocab[aid])
             nm = float(pa.neutral_mass(pmz_val)) if pa is not None else pmz_val
             if math.isfinite(nm) and nm > 0.0:
                 neutral[i] = nm
@@ -876,7 +893,7 @@ def _extract_raw_scans_clean(
         grp = _select_bag_scans(df, scan_groups[qi], max_scans, _cols=eff_sel_cols)
         bag_s: list[dict] = []
         for r in grp:
-            pol_r = c1_gate.polarity_code(mode_col[r], add_col[r])
+            pol_r, _add_raw, add_norm, _pa, _is_pos = _resolve_scan_adduct_pol(mode_col[r], add_col[r])
             shift_r = ELECTRON if (shift_pos and pol_r > 0) else 0.0
             pmz_f = _safe_float(pmz_col[r], float("nan"))
             if not math.isfinite(pmz_f) or pmz_f <= 0.0:
@@ -892,9 +909,6 @@ def _extract_raw_scans_clean(
                 above_precursor_da=above_precursor_da,
             )
             ce_vals = parse_ce_list(ce_col[r])
-            default_add = "[M-H]-" if pol_r < 0 else "[M+H]+"
-            add_raw = str(add_col[r] or default_add)
-            add_norm = normalize_adduct_alias(add_raw) or default_add
             bag_s.append(
                 {
                     "mz": cmz,
@@ -1010,10 +1024,9 @@ def _decode_row_keys(
     assets: InferenceAssets,
 ) -> list[str]:
     ext_keys = assets.ext_keys
-    store_ik14 = assets.store_ik14
     store_kr = assets.store_key_rows
     store_k = assets.store_key
-    has_store_keys = store_ik14 is not None and store_kr is not None and store_k is not None
+    has_store_keys = store_kr is not None and store_k is not None and len(store_kr) > 0
     out: list[str] = []
     for rid, ex, smi in zip(rows.tolist(), is_ext.tolist(), smis, strict=True):
         if ex:
@@ -1021,14 +1034,11 @@ def _decode_row_keys(
                 out.append(ext_keys[rid])
             else:
                 out.append(_cached_metric_key(smi) if smi else "")
-        elif has_store_keys and 0 <= rid < len(store_ik14):
+        elif has_store_keys and rid >= 0:
             got = ""
-            if len(store_kr) > 0:
-                pos = int(np.searchsorted(store_kr, rid))
-                if pos < len(store_kr) and int(store_kr[pos]) == rid:
-                    got = _decode_b14(store_k[pos])
-            if not got:
-                got = _decode_b14(store_ik14[rid])
+            pos = int(np.searchsorted(store_kr, rid))
+            if pos < len(store_kr) and int(store_kr[pos]) == rid:
+                got = _decode_b14(store_k[pos])
             out.append(got if got else (_cached_metric_key(smi) if smi else ""))
         else:
             out.append(_cached_metric_key(smi) if smi else "")
@@ -1221,6 +1231,162 @@ def _search_c1_masked(
     return out
 
 
+def _lookup_catalogue_row_for_smiles(
+    smi: str,
+    key: str,
+    q_mass: float,
+    assets: InferenceAssets,
+    cfg: PipelineConfig,
+    ext_key_map: dict[str, int],
+) -> int:
+    cat = assets.cat
+    if key and ext_key_map:
+        ext_idx = ext_key_map.get(key)
+        if ext_idx is not None:
+            return int(cat.n) + int(ext_idx)
+    if getattr(cat, "group_mass", None) is None or getattr(cat, "group_off", None) is None:
+        return -1
+
+    f_vec: np.ndarray | None = None
+    m_smi: float | None = None
+    raw_ik14_b = b""
+    if smi:
+        from rdkit import Chem
+
+        mol = Chem.MolFromSmiles(smi)
+        if mol is not None:
+            try:
+                raw_ik14_b = Chem.MolToInchiKey(mol)[:14].encode("ascii", errors="ignore")
+            except Exception:
+                raw_ik14_b = b""
+            try:
+                form_s, m_val = mol_formula_and_mass(mol)
+                if math.isfinite(m_val) and m_val > 0.0:
+                    m_smi = float(m_val)
+                f_vec = formula_vector(parse_formula(form_s))
+            except Exception:
+                f_vec = None
+
+    group_mass = cat.group_mass
+    group_formula = getattr(cat, "group_formula", None)
+    if m_smi is not None:
+        g_lo = int(np.searchsorted(group_mass, m_smi - 1e-3, "left"))
+        g_hi = int(np.searchsorted(group_mass, m_smi + 1e-3, "right"))
+        if f_vec is not None and group_formula is not None and group_formula.ndim == 2 and group_formula.shape[1] == len(f_vec):
+            groups = [g for g in range(g_lo, g_hi) if bool((group_formula[g] == f_vec).all())]
+        else:
+            groups = list(range(g_lo, g_hi))
+    elif math.isfinite(q_mass) and q_mass > 0.0:
+        w_ppm = max(float(cfg.ppm), float(cfg.ppm_fallback), 15.0)
+        g_lo = int(np.searchsorted(group_mass, q_mass * (1.0 - w_ppm * 1e-6), "left"))
+        g_hi = int(np.searchsorted(group_mass, q_mass * (1.0 + w_ppm * 1e-6), "right"))
+        groups = list(range(g_lo, g_hi))
+    else:
+        groups = []
+
+    key_b = key.encode("ascii", errors="ignore")[:14] if key else b""
+    store_kr = assets.store_key_rows
+    store_k = assets.store_key
+    store_ik14 = assets.store_ik14
+    ident = cat.ident
+    for g in groups:
+        a = int(cat.group_off[g])
+        b = int(cat.group_off[g + 1])
+        if b <= a:
+            continue
+        if store_kr is not None and store_k is not None and len(store_kr) > 0 and key_b:
+            lo_k = int(np.searchsorted(store_kr, a, "left"))
+            hi_k = int(np.searchsorted(store_kr, b, "left"))
+            if hi_k > lo_k:
+                hits_k = np.flatnonzero(store_k[lo_k:hi_k] == key_b)
+                if len(hits_k):
+                    rid = int(store_kr[lo_k + int(hits_k[0])])
+                    return int(ident[rid])
+        if store_ik14 is not None and key_b:
+            sl_ik = store_ik14[a:b]
+            mask_ik = sl_ik == key_b
+            if raw_ik14_b and raw_ik14_b != key_b:
+                mask_ik = mask_ik | (sl_ik == raw_ik14_b)
+            hits_ik = np.flatnonzero(mask_ik)
+            if len(hits_ik):
+                rid = a + int(hits_ik[0])
+                return int(ident[rid])
+        if (store_ik14 is None or (b - a) <= 512) and assets.store_smi is not None:
+            raw_r = np.arange(a, b, dtype=np.int64)
+            rep_r = raw_r[np.asarray(ident[a:b]) == raw_r]
+            heap, off = assets.store_smi
+            for rid in rep_r.tolist():
+                s_r = bytes(heap[int(off[rid]) : int(off[rid + 1])]).decode("utf-8")
+                if s_r and _cached_metric_key(s_r) == key:
+                    return int(rid)
+    return -1
+
+
+def _lookup_catalogue_prior_scores(
+    inj_q_idx: list[int],
+    inj_smis_list: list[list[str]],
+    inj_keys_list: list[list[str]],
+    query_mass: list[float],
+    assets: InferenceAssets,
+    cfg: PipelineConfig,
+) -> list[list[float]]:
+    zeros = [[0.0] * len(sl) for sl in inj_smis_list]
+    if cfg.alpha_prior == 0.0 or getattr(assets.cat, "prior", None) is None:
+        return zeros
+
+    p_mean: np.ndarray | None = None
+    p_spread: np.ndarray | None = None
+    p_weight: np.ndarray | None = None
+    cf_prior: scorer.Prior | None = None
+    cf_dev: torch.device | None = None
+    if cfg.stage1_kind == "bag":
+        if assets.bag_prior is None or "weight" not in assets.bag_prior:
+            return zeros
+        p_weight = np.asarray(assets.bag_prior["weight"], dtype=np.float64)
+        p_mean = np.asarray(assets.bag_prior.get("mean", np.zeros_like(p_weight)), dtype=np.float64)
+        p_spread = np.asarray(assets.bag_prior.get("spread", np.ones_like(p_weight)), dtype=np.float64)
+    elif cfg.stage1_kind == "crossfit":
+        if assets.crossfit_prior is None:
+            return zeros
+        cf_prior = assets.crossfit_prior
+        cf_dev = next(cf_prior.parameters()).device
+    else:
+        return zeros
+
+    ext_key_map: dict[str, int] = {}
+    if getattr(assets.cat, "x", 0) > 0 and assets.ext_keys:
+        ext_key_map = {k: idx for idx, k in enumerate(assets.ext_keys) if k}
+
+    score_cache: dict[tuple[str, str], float] = {}
+    out: list[list[float]] = []
+    for q_i, smis_q, keys_q in zip(inj_q_idx, inj_smis_list, inj_keys_list, strict=True):
+        q_m = query_mass[q_i]
+        row_scores: list[float] = []
+        for smi_j, key_j in zip(smis_q, keys_q, strict=True):
+            ck = (smi_j, key_j)
+            cached = score_cache.get(ck)
+            if cached is not None:
+                row_scores.append(cached)
+                continue
+            cat_row = _lookup_catalogue_row_for_smiles(smi_j, key_j, q_m, assets, cfg, ext_key_map)
+            val = 0.0
+            if 0 <= cat_row < len(assets.cat.prior):
+                feat = np.asarray(assets.cat.prior[cat_row], dtype=np.float32)
+                if p_weight is not None and p_mean is not None and p_spread is not None:
+                    v = float(((feat.astype(np.float64) - p_mean) / p_spread) @ p_weight)
+                    if math.isfinite(v):
+                        val = v
+                elif cf_prior is not None and cf_dev is not None:
+                    with torch.no_grad():
+                        v = float(cf_prior(torch.from_numpy(feat[None, :]).to(cf_dev)).item())
+                    if math.isfinite(v):
+                        val = v
+            score_cache[ck] = val
+            row_scores.append(val)
+        out.append(row_scores)
+    return out
+
+
 def _score_c1_slate_chunked(
     bag_model: object,
     bag_spectra_ref: object,
@@ -1242,6 +1408,9 @@ def _score_c1_slate_chunked(
     stage_gpu: bool,
     w_cross: float,
     strict: bool,
+    w_cross_post: float | None = None,
+    cand_cross: list[np.ndarray] | None = None,
+    inj_priors_list: list[list[float]] | None = None,
     chunk_size: int = 256,
     score_fn: object | None = None,
 ) -> None:
@@ -1251,7 +1420,10 @@ def _score_c1_slate_chunked(
     if not models:
         return
     bag_smi_score = importlib.import_module("casmi.models.inverse.bag.smiles_score") if score_fn is None else None
-    use_cross = bool(w_cross != 0.0 and any(getattr(m, "cross", None) is not None for m in models))
+    eff_w_cross_post = float(w_cross if w_cross_post is None else w_cross_post)
+    use_cross = bool(
+        (w_cross != 0.0 or eff_w_cross_post != 0.0) and any(getattr(m, "cross", None) is not None for m in models)
+    )
     n_workers = shard_workers(4)
 
     def _apply_chunk_results(ch_pos: list[int], s1_inj: list[np.ndarray], x_inj: list[np.ndarray]) -> None:
@@ -1259,21 +1431,31 @@ def _score_c1_slate_chunked(
             q_i = inj_q_idx[pos]
             s1_a = np.asarray(s1_inj[out_j], dtype=np.float64)
             x_a = np.asarray(x_inj[out_j], dtype=np.float64)
+            pr_src = inj_priors_list[pos] if inj_priors_list is not None else None
             keep_smis: list[str] = []
             keep_keys: list[str] = []
             keep_base: list[float] = []
+            keep_cross: list[float] = []
+            keep_prior: list[float] = []
             for p_j, (smi_j, key_j) in enumerate(zip(inj_smis_list[pos], inj_keys_list[pos], strict=True)):
                 if p_j < len(s1_a) and np.isfinite(s1_a[p_j]) and s1_a[p_j] > -1e8:
                     xv = float(x_a[p_j]) if (p_j < len(x_a) and np.isfinite(x_a[p_j]) and x_a[p_j] > -1e8) else 0.0
                     keep_smis.append(smi_j)
                     keep_keys.append(key_j)
-                    keep_base.append(float(s1_a[p_j]) + (w_cross * xv if w_cross != 0.0 else 0.0))
+                    if cand_cross is not None:
+                        keep_base.append(float(s1_a[p_j]))
+                        keep_cross.append(xv)
+                    else:
+                        keep_base.append(float(s1_a[p_j]) + (w_cross * xv if w_cross != 0.0 else 0.0))
+                    keep_prior.append(float(pr_src[p_j]) if (pr_src is not None and p_j < len(pr_src)) else 0.0)
             if keep_smis:
                 start_p = len(cand_smis[q_i])
                 cand_smis[q_i] = cand_smis[q_i] + keep_smis
                 cand_keys[q_i] = cand_keys[q_i] + keep_keys
                 cand_base[q_i] = np.concatenate([cand_base[q_i], np.asarray(keep_base, dtype=np.float64)])
-                cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.zeros(len(keep_smis), dtype=np.float64)])
+                if cand_cross is not None:
+                    cand_cross[q_i] = np.concatenate([cand_cross[q_i], np.asarray(keep_cross, dtype=np.float64)])
+                cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.asarray(keep_prior, dtype=np.float64)])
                 c1_injected_pos[q_i] = list(range(start_p, start_p + len(keep_smis)))
 
     if len(models) == 1:
@@ -1628,6 +1810,7 @@ class InferenceAssets:
             bag_serve = importlib.import_module("casmi.models.inverse.bag.serve")
             ckpt_paths = [art_dir / rel for rel in cfg.bag_ckpts] if cfg.bag_ckpts else [art_dir / "bag_model.pt"]
             loaded_bags: list[object] = []
+            embedded_prior = None
             for cp in ckpt_paths:
                 if not cp.is_file():
                     raise FileNotFoundError(f"missing bag checkpoint: {cp}")
@@ -1636,18 +1819,23 @@ class InferenceAssets:
                     bag_adduct_names = bm_adds
                 elif bm_adds != bag_adduct_names:
                     raise ValueError(f"bag checkpoint {cp} adduct_names mismatch with {ckpt_paths[0]}")
-                if bag_prior is None and bm_prior is not None:
-                    bag_prior = bm_prior
+                if embedded_prior is None and bm_prior is not None:
+                    embedded_prior = bm_prior
                 loaded_bags.append(bm)
             bag_models = tuple(loaded_bags)
             bag_model = bag_models[0]
             prior_json = art_dir / "prior_f0.json"
             for prior_name in ("prior_f0.json", "prior.json"):
-                if bag_prior is not None:
-                    break
                 cand_prior = art_dir / prior_name
                 if cand_prior.is_file():
                     bag_prior = json.loads(cand_prior.read_text(encoding="utf-8"))
+                    break
+            if bag_prior is None and art_dir.is_dir():
+                extra_priors = sorted(p for p in art_dir.glob("prior*.json") if p.is_file())
+                if len(extra_priors) == 1:
+                    bag_prior = json.loads(extra_priors[0].read_text(encoding="utf-8"))
+            if bag_prior is None and embedded_prior is not None:
+                bag_prior = embedded_prior
             if cfg.alpha_prior != 0.0 and bag_prior is None:
                 raise FileNotFoundError(
                     f"cfg.alpha_prior={cfg.alpha_prior} requires prior in {ckpt_paths[0]} or {prior_json}"
@@ -1675,6 +1863,7 @@ class InferenceAssets:
 
         isophys_model = None
         iso_models: tuple[object, ...] = ()
+        isophys_analog_index = None
         if cfg.use_isophys:
             iso_paths = [art_dir / rel for rel in cfg.iso_ckpts] if cfg.iso_ckpts else [art_dir / "isophys.pt"]
             iso_score = importlib.import_module("casmi.models.isophys.score")
@@ -1685,6 +1874,11 @@ class InferenceAssets:
                 loaded_isos.append(iso_score.load_isophys_checkpoint(ip, load_dev, use_ema=True))
             iso_models = tuple(loaded_isos)
             isophys_model = iso_models[0]
+            iso_an_npz = art_dir / "isophys_analog_idx.npz"
+            iso_an_mmap = art_dir / "isophys_analog_idx.mmap"
+            if iso_an_npz.is_file() or (iso_an_mmap.is_dir() and (iso_an_mmap / "schema.txt").is_file()):
+                iso_analog_mod = importlib.import_module("casmi.models.isophys.analog")
+                isophys_analog_index = iso_analog_mod.AnalogIndex.load(iso_an_npz)
 
         train_path: Path | None = None
         if cfg.use_c1_gate or cfg.use_analog:
@@ -1914,6 +2108,7 @@ class InferenceAssets:
             bag_mols=bag_mols,
             isophys_model=isophys_model,
             iso_models=iso_models,
+            isophys_analog_index=isophys_analog_index,
             c1_gate_model=c1_gate_model,
             c1_lib=c1_lib,
             has_c1_extlib=has_c1_extlib,
@@ -2054,6 +2249,7 @@ def predict_dataframe(
             "fallback_rate": 0.0,
             "deadline_degraded_queries": 0,
             "has_isophys": bool(cfg.use_isophys and iso_models),
+            "has_isophys_analog": bool(cfg.use_isophys and iso_models and assets.isophys_analog_index is not None),
             "n_bag_models": len(bag_models) if cfg.stage1_kind == "bag" else 0,
             "n_iso_models": len(iso_models) if cfg.use_isophys else 0,
             "has_c3_writer": bool(c3_mode == "online" and assets.c3_writer_model is not None),
@@ -2120,9 +2316,11 @@ def predict_dataframe(
         centroid_da=cfg.c1_centroid_da,
     )
 
+    eff_w_cross_post = cfg.effective_w_cross_post()
     cand_smis: list[list[str]] = [[] for _ in range(n_mols)]
     cand_keys: list[list[str]] = [[] for _ in range(n_mols)]
-    cand_base: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
+    cand_s1: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
+    cand_cross: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_prior: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_iso: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_iso_gen: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
@@ -2229,7 +2427,8 @@ def predict_dataframe(
                     smis_sel = _decode_row_smiles(sel_ids, sel_ext, assets.store_smi, assets.ext_smi)
                     cand_smis[i] = smis_sel
                     cand_keys[i] = _decode_row_keys(sel_ids, sel_ext, smis_sel, assets)
-                    cand_base[i] = base_sc[sel]
+                    cand_s1[i] = base_sc[sel]
+                    cand_cross[i] = np.zeros(len(sel), dtype=np.float64)
                     cand_prior[i] = pr_sc[sel]
                 except Exception as exc:
                     if strict:
@@ -2344,10 +2543,8 @@ def predict_dataframe(
                 )
                 cand_smis[q_i] = smis_sel
                 cand_keys[q_i] = _decode_row_keys(local_ids, is_ext, smis_sel, assets)
-                cand_base[q_i] = (
-                    np.asarray(r_s1[k_pos], dtype=np.float64)
-                    + cfg.w_cross * np.asarray(r_x[k_pos], dtype=np.float64)
-                )
+                cand_s1[q_i] = np.asarray(r_s1[k_pos], dtype=np.float64)
+                cand_cross[q_i] = np.asarray(r_x[k_pos], dtype=np.float64)
                 cand_prior[q_i] = np.asarray(r_pr[k_pos], dtype=np.float64)
 
     errors: list[str] = []
@@ -2421,6 +2618,14 @@ def predict_dataframe(
                 inj_smis_list.append(add_smis)
                 inj_keys_list.append(add_keys)
         if inj_q_idx:
+            inj_priors_list = _lookup_catalogue_prior_scores(
+                inj_q_idx,
+                inj_smis_list,
+                inj_keys_list,
+                query_mass,
+                assets,
+                cfg,
+            )
             if (
                 cfg.stage1_kind == "bag"
                 and bag_models
@@ -2444,23 +2649,30 @@ def predict_dataframe(
                     valid_inj,
                     cand_smis,
                     cand_keys,
-                    cand_base,
+                    cand_s1,
                     cand_prior,
                     c1_injected_pos,
                     errors,
                     device,
                     stage_gpu=stage_gpu,
                     w_cross=cfg.w_cross,
+                    w_cross_post=eff_w_cross_post,
+                    cand_cross=cand_cross,
+                    inj_priors_list=inj_priors_list,
                     strict=strict,
                 )
             else:
-                for q_i, add_smis, add_keys in zip(inj_q_idx, inj_smis_list, inj_keys_list, strict=True):
+                for q_i, add_smis, add_keys, add_priors in zip(
+                    inj_q_idx, inj_smis_list, inj_keys_list, inj_priors_list, strict=True
+                ):
                     start_p = len(cand_smis[q_i])
-                    base_fill = float(np.median(cand_base[q_i])) if len(cand_base[q_i]) > 0 else 0.0
+                    s1_fill = float(np.median(cand_s1[q_i])) if len(cand_s1[q_i]) > 0 else 0.0
+                    x_fill = float(np.median(cand_cross[q_i])) if len(cand_cross[q_i]) > 0 else 0.0
                     cand_smis[q_i] = cand_smis[q_i] + add_smis
                     cand_keys[q_i] = cand_keys[q_i] + add_keys
-                    cand_base[q_i] = np.concatenate([cand_base[q_i], np.full(len(add_smis), base_fill, dtype=np.float64)])
-                    cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.zeros(len(add_smis), dtype=np.float64)])
+                    cand_s1[q_i] = np.concatenate([cand_s1[q_i], np.full(len(add_smis), s1_fill, dtype=np.float64)])
+                    cand_cross[q_i] = np.concatenate([cand_cross[q_i], np.full(len(add_smis), x_fill, dtype=np.float64)])
+                    cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.asarray(add_priors, dtype=np.float64)])
                     c1_injected_pos[q_i] = list(range(start_p, start_p + len(add_smis)))
 
     iso_skipped_deadline = False
@@ -2488,13 +2700,15 @@ def predict_dataframe(
                 iso_sel: list[np.ndarray] = []
                 iso_smis: list[list[str]] = []
                 for q_i in active_idx:
+                    cand_base_pre = cand_s1[q_i] + cfg.w_cross * cand_cross[q_i]
                     sel = _select_iso_topk(
-                        cand_base[q_i],
+                        cand_base_pre,
                         cand_prior[q_i],
                         w_bag=cfg.w_bag,
                         alpha_prior=cfg.alpha_prior,
                         iso_topk=cfg.iso_topk,
                         both_top=cfg.both_top,
+                        pre_frac=cfg.iso_pre_frac,
                     )
                     inj_p = c1_injected_pos.get(q_i)
                     if inj_p:
@@ -2761,8 +2975,10 @@ def predict_dataframe(
                 keys_i = cand_keys[i] if len(cand_keys[i]) == len(smis_i) else [_cached_metric_key(s) for s in smis_i]
                 n_c = len(smis_i)
                 if n_c > 0:
-                    sc_i = cfg.w_bag * cand_base[i] + cfg.alpha_prior * cand_prior[i]
                     has_iso_i = cfg.use_isophys and not iso_skipped_deadline and len(cand_iso[i]) == n_c
+                    eff_wx_i = eff_w_cross_post if has_iso_i else cfg.w_cross
+                    base_i = cand_s1[i] + eff_wx_i * cand_cross[i]
+                    sc_i = cfg.w_bag * base_i + cfg.alpha_prior * cand_prior[i]
                     if has_iso_i:
                         sc_i = sc_i + cfg.w_iso * cand_iso[i]
                     if cfg.use_analog and len(cand_an[i]) == n_c:
@@ -2892,8 +3108,10 @@ def predict_dataframe(
                 continue
 
             n_c = len(smis)
-            sc = cfg.w_bag * cand_base[i] + cfg.alpha_prior * cand_prior[i]
             has_iso_i = cfg.use_isophys and not iso_skipped_deadline and len(cand_iso[i]) == n_c and n_c > 0
+            eff_wx_i = eff_w_cross_post if has_iso_i else cfg.w_cross
+            base_i = cand_s1[i] + eff_wx_i * cand_cross[i]
+            sc = cfg.w_bag * base_i + cfg.alpha_prior * cand_prior[i]
             if has_iso_i:
                 sc = sc + cfg.w_iso * cand_iso[i]
             has_an_i = cfg.use_analog and len(cand_an[i]) == n_c and n_c > 0
@@ -3143,7 +3361,7 @@ def predict_dataframe(
                         )
                         splice_kw: dict[str, object] = {
                             "w_bag": cfg.w_bag,
-                            "w_cross": cfg.w_cross,
+                            "w_cross": eff_w_cross_post if has_iso_i else cfg.w_cross,
                             "w_iso": cfg.w_iso if c3_has_iso else 0.0,
                             "w_an": cfg.w_an if has_an_i else 0.0,
                             "c1_prob": c1_prob,
@@ -3206,6 +3424,7 @@ def predict_dataframe(
         "fallback_rate": n_fallbacks / max(n_mols, 1),
         "deadline_degraded_queries": deadline_degraded,
         "has_isophys": bool(cfg.use_isophys and iso_models),
+        "has_isophys_analog": bool(cfg.use_isophys and iso_models and assets.isophys_analog_index is not None),
         "n_bag_models": len(bag_models) if cfg.stage1_kind == "bag" else 0,
         "n_iso_models": len(iso_models) if cfg.use_isophys else 0,
         "has_c3_writer": bool(c3_mode == "online" and assets.c3_writer_model is not None),

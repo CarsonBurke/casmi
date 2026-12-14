@@ -205,7 +205,14 @@ def _validate_pipeline_artifacts(
             missing.append("bag_model.pt")
         if float(getattr(cfg, "alpha_prior", 0.0)) != 0.0:
             bag_keys = bag_rels or ("bag_model.pt",)
-            has_prior = _has_any(("prior_f0.json", "prior.json")) or any(
+            has_prior_json = _has_any(("prior_f0.json", "prior.json")) or any(
+                Path(k).parent == Path(".")
+                and Path(k).name.startswith("prior")
+                and Path(k).suffix == ".json"
+                and _has_file(k)
+                for k in staged_artifacts
+            )
+            has_prior = has_prior_json or any(
                 _has_file(rel) and _bag_ckpt_has_prior(staged_artifacts[rel]) for rel in bag_keys
             )
             if not has_prior:
@@ -319,15 +326,28 @@ def _apply_pipeline_ckpt_overrides(
     bag_rels: tuple[str, ...],
     iso_rels: tuple[str, ...],
     writer_rel: str,
+    *,
+    has_iso_analog: bool = False,
+    pipeline_overrides: dict[str, object] | None = None,
 ) -> tuple[object, bool]:
     c3_mode = cfg.effective_c3_mode() if hasattr(cfg, "effective_c3_mode") else ("static" if cfg.use_c3 else "off")
     if bag_rels and cfg.stage1_kind != "bag":
         raise ValueError(f"bag_ckpts cannot be staged when stage1_kind={cfg.stage1_kind!r}")
     if iso_rels and not cfg.use_isophys:
         raise ValueError("iso_ckpts cannot be staged when use_isophys=False")
+    if has_iso_analog and not cfg.use_isophys:
+        raise ValueError("isophys_analog_idx cannot be staged when use_isophys=False")
     if writer_rel and c3_mode != "online":
         raise ValueError(f"c3_writer_ckpt cannot be staged when c3_mode={c3_mode!r}")
     cfg_updates: dict[str, object] = {}
+    if pipeline_overrides:
+        valid_fields = set(type(cfg).__dataclass_fields__.keys())
+        unknown = sorted(set(pipeline_overrides.keys()) - valid_fields)
+        if unknown:
+            raise ValueError(f"unknown PipelineConfig override fields: {unknown}")
+        for k, v in pipeline_overrides.items():
+            if v is not None:
+                cfg_updates[k] = v
     if bag_rels:
         cfg_updates["bag_ckpts"] = bag_rels
     if iso_rels:
@@ -348,10 +368,12 @@ def stage_release(
     pipeline_config: Path | None = None,
     bag_ckpts: Sequence[Path] | None = None,
     iso_ckpts: Sequence[Path] | None = None,
+    isophys_analog_idx: Path | None = None,
     c3_writer_ckpt: Path | None = None,
     catalogue_dir: Path | None = None,
     c3_vocab_dir: Path | None = None,
     allow_missing_c3_vocab: bool = False,
+    pipeline_overrides: dict[str, object] | None = None,
     wheels_dir: Path | None = None,
     serve_args: list[str] | None = None,
     max_fallback_rate: float = 0.05,
@@ -398,6 +420,16 @@ def stage_release(
             iso_rels_l.append(rel)
         iso_rels = tuple(iso_rels_l)
 
+    has_iso_analog = False
+    if isophys_analog_idx is not None:
+        iso_an_p = Path(isophys_analog_idx)
+        rel = "isophys_analog_idx.mmap" if iso_an_p.is_dir() else "isophys_analog_idx.npz"
+        if rel in norm_keys:
+            raise ValueError(f"duplicate artifact key {rel!r}: provided via both isophys_analog_idx and artifacts")
+        norm_keys.add(rel)
+        staged_artifacts[rel] = iso_an_p
+        has_iso_analog = True
+
     writer_rel = ""
     if c3_writer_ckpt is not None:
         rel = "c3_writer.pt"
@@ -415,7 +447,14 @@ def stage_release(
         if PIPELINE_CONFIG_NAME in norm_keys:
             raise ValueError(f"duplicate {PIPELINE_CONFIG_NAME}: provided via both pipeline_config and artifacts")
         cfg = _load_pipeline_config(Path(pipeline_config), repo)
-        cfg, changed = _apply_pipeline_ckpt_overrides(cfg, bag_rels, iso_rels, writer_rel)
+        cfg, changed = _apply_pipeline_ckpt_overrides(
+            cfg,
+            bag_rels,
+            iso_rels,
+            writer_rel,
+            has_iso_analog=has_iso_analog,
+            pipeline_overrides=pipeline_overrides,
+        )
         effective_cfg = cfg
         if changed:
             cfg_override = cfg
@@ -435,7 +474,14 @@ def stage_release(
         if cfg_src is None or not cfg_src.is_file():
             raise ValueError(f"{UNIFIED_ENTRYPOINT} requires {PIPELINE_CONFIG_NAME} artifact")
         cfg = _load_pipeline_config(cfg_src, repo)
-        cfg, changed = _apply_pipeline_ckpt_overrides(cfg, bag_rels, iso_rels, writer_rel)
+        cfg, changed = _apply_pipeline_ckpt_overrides(
+            cfg,
+            bag_rels,
+            iso_rels,
+            writer_rel,
+            has_iso_analog=has_iso_analog,
+            pipeline_overrides=pipeline_overrides,
+        )
         effective_cfg = cfg
         if changed:
             cfg_override = cfg
@@ -443,6 +489,8 @@ def stage_release(
         _stage_optional_c3_vocab(cfg, staged_artifacts, c3_vocab_dir)
         _stage_optional_massbank2026(cfg, staged_artifacts, repo)
         _validate_pipeline_artifacts(cfg, staged_artifacts, allow_missing_c3_vocab=allow_missing_c3_vocab)
+    elif pipeline_overrides and any(v is not None for v in pipeline_overrides.values()):
+        raise ValueError("pipeline_overrides require pipeline_config or unified entrypoint")
 
     parts = entrypoint.split(".")
     if not entrypoint or not all(part.isidentifier() and not keyword.iskeyword(part) for part in parts):
@@ -535,10 +583,23 @@ def main() -> int:
     ap.add_argument("--pipeline-config", type=Path, default=None)
     ap.add_argument("--bag-ckpts", action="extend", nargs="+", type=Path, default=[])
     ap.add_argument("--iso-ckpts", action="extend", nargs="+", type=Path, default=[])
+    ap.add_argument("--isophys-analog-idx", type=Path, default=None)
     ap.add_argument("--c3-writer-ckpt", type=Path, default=None)
     ap.add_argument("--catalogue-dir", type=Path, default=None)
     ap.add_argument("--c3-vocab-dir", type=Path, default=None)
     ap.add_argument("--allow-missing-c3-vocab", action="store_true")
+    ap.add_argument("--w-cross", type=float, default=None)
+    ap.add_argument("--w-cross-post", type=float, default=None)
+    ap.add_argument("--iso-topk", type=int, default=None)
+    ap.add_argument("--iso-pre-frac", type=float, default=None)
+    ap.add_argument("--ppm", type=float, default=None)
+    ap.add_argument("--topk", type=int, default=None)
+    ap.add_argument("--c1-absent-floor", type=float, default=None)
+    ap.add_argument("--c1-neural-temp", type=float, default=None)
+    ap.add_argument("--w-bag", type=float, default=None)
+    ap.add_argument("--w-iso", type=float, default=None)
+    ap.add_argument("--w-an", type=float, default=None)
+    ap.add_argument("--alpha-prior", type=float, default=None)
     ap.add_argument("--artifact", action="append", default=[], help="relpath=srcpath")
     ap.add_argument("--wheels-dir", type=Path, default=None)
     ap.add_argument("--include-wheels", action="store_true")
@@ -565,6 +626,25 @@ def main() -> int:
             raise ValueError(f"duplicate --artifact key: {rel!r}")
         artifacts[rel] = Path(src)
 
+    pipeline_overrides: dict[str, object] = {}
+    for field_name in (
+        "w_cross",
+        "w_cross_post",
+        "iso_topk",
+        "iso_pre_frac",
+        "ppm",
+        "topk",
+        "c1_absent_floor",
+        "c1_neural_temp",
+        "w_bag",
+        "w_iso",
+        "w_an",
+        "alpha_prior",
+    ):
+        val = getattr(a, field_name)
+        if val is not None:
+            pipeline_overrides[field_name] = val
+
     soft_deadline = None if a.soft_deadline_s <= 0.0 else a.soft_deadline_s
     manifest = stage_release(
         out_dir=a.out,
@@ -574,10 +654,12 @@ def main() -> int:
         pipeline_config=a.pipeline_config,
         bag_ckpts=a.bag_ckpts or None,
         iso_ckpts=a.iso_ckpts or None,
+        isophys_analog_idx=a.isophys_analog_idx,
         c3_writer_ckpt=a.c3_writer_ckpt,
         catalogue_dir=a.catalogue_dir,
         c3_vocab_dir=a.c3_vocab_dir,
         allow_missing_c3_vocab=a.allow_missing_c3_vocab,
+        pipeline_overrides=pipeline_overrides or None,
         wheels_dir=wheels_dir,
         serve_args=a.serve_arg,
         max_fallback_rate=a.max_fallback_rate,

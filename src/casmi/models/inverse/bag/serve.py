@@ -1090,6 +1090,19 @@ def score_queries(
     return out_rows, out_s1, out_x, out_pr
 
 
+def _cross_pack_key(model: BagModel) -> tuple:
+    return (
+        bool(model.cfg.multi),
+        bool(getattr(model.cfg, "raw_iso", False)),
+        bool(getattr(model.cfg, "raw_iso_m2", False)),
+        bool(getattr(model.cfg, "peak_iso", False)),
+        bool(getattr(model.cfg, "peak_physics", False)),
+        int(model.cfg.fragment_cuts),
+        bool(getattr(model.cfg, "count_bits", False)),
+        int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS)),
+    )
+
+
 @torch.no_grad()
 def score_queries_ensemble(
     models: Sequence[BagModel],
@@ -1167,14 +1180,7 @@ def score_queries_ensemble(
     for m_i, m in enumerate(model_list):
         if m.cross is None:
             continue
-        pkey = (
-            bool(m.cfg.multi),
-            bool(getattr(m.cfg, "raw_iso", False)),
-            int(m.cfg.fragment_cuts),
-            bool(getattr(m.cfg, "count_bits", False)),
-            int(getattr(m.cfg, "cross_peaks", CROSS_PEAKS)),
-        )
-        cross_pack_groups.setdefault(pkey, []).append((m_i, m))
+        cross_pack_groups.setdefault(_cross_pack_key(m), []).append((m_i, m))
     n_cross_models = sum(len(v) for v in cross_pack_groups.values())
 
     try:
