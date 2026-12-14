@@ -1642,15 +1642,60 @@ def _query_is_neg(scans: list[dict], adduct_vocab: AdductVocab) -> bool | None:
     return n_neg > n_pos
 
 
-def _call_analog_lookup(lookup, key: str, is_neg: bool | None) -> dict | None:
+def _call_analog_lookup(
+    lookup,
+    key: str,
+    is_neg: bool | None,
+    *,
+    exclude_keys: set[str] | frozenset[str] | None = None,
+    removed_rows: set[int] | frozenset[int] | None = None,
+) -> dict | None:
     if lookup is None or not key:
         return None
-    if is_neg is not None:
+    if exclude_keys and key in exclude_keys:
+        return None
+    got: dict | None = None
+    if exclude_keys or removed_rows:
         try:
-            return lookup(key, is_neg)
+            got = (
+                lookup(key, is_neg, exclude_keys=exclude_keys, removed_rows=removed_rows)
+                if is_neg is not None
+                else lookup(key, exclude_keys=exclude_keys, removed_rows=removed_rows)
+            )
         except TypeError:
-            return lookup(key)
-    return lookup(key)
+            got = None
+            if is_neg is not None:
+                try:
+                    got = lookup(key, is_neg)
+                except TypeError:
+                    got = lookup(key)
+            else:
+                got = lookup(key)
+    else:
+        if is_neg is not None:
+            try:
+                got = lookup(key, is_neg)
+            except TypeError:
+                got = lookup(key)
+        else:
+            got = lookup(key)
+    if got is None:
+        return None
+    if exclude_keys:
+        gk = str(got.get("key") or "")
+        gi = str(got.get("ik14") or "")
+        if (gk and gk in exclude_keys) or (gi and gi in exclude_keys):
+            return None
+        if not gk and not gi:
+            smi_c = str(got.get("smiles") or key)
+            mk = _fast_metric_key(smi_c)
+            if mk and mk in exclude_keys:
+                return None
+    if removed_rows:
+        rid = got.get("row_id")
+        if rid is not None and int(rid) in removed_rows:
+            return None
+    return got
 
 
 def make_extra_candidates_fn(
@@ -1666,6 +1711,16 @@ def make_extra_candidates_fn(
 
     def _seeds_from_ctx(bag_ctx: dict, seeds_ctx: dict) -> tuple[list[AnalogSeed], list[AnalogSeed]]:
         q_is_neg = _query_is_neg(list(bag_ctx.get("scans") or ()), provider.adduct_vocab)
+        ref_excl_raw = seeds_ctx.get("ref_exclude_keys")
+        ref_excl: set[str] | frozenset[str] | None = (
+            ref_excl_raw if isinstance(ref_excl_raw, (set, frozenset)) else (set(ref_excl_raw) if ref_excl_raw else None)
+        )
+        rem_rows_raw = seeds_ctx.get("removed_rows")
+        rem_rows: set[int] | frozenset[int] | None = (
+            rem_rows_raw
+            if isinstance(rem_rows_raw, (set, frozenset))
+            else ({int(r) for r in rem_rows_raw} if rem_rows_raw is not None and len(rem_rows_raw) > 0 else None)
+        )
         spec_out: list[AnalogSeed] = []
         seen_spec: set[str] = set()
         for nb in seeds_ctx.get("analog_neighbors") or ():
@@ -1680,7 +1735,9 @@ def make_extra_candidates_fn(
                 else q_is_neg
             )
             if not smi and analog_lookup is not None and rk:
-                got = _call_analog_lookup(analog_lookup, rk, eff_is_neg)
+                got = _call_analog_lookup(
+                    analog_lookup, rk, eff_is_neg, exclude_keys=ref_excl, removed_rows=rem_rows
+                )
                 if got is not None:
                     smi = str(got.get("smiles") or "")
                     nb = {**nb, **got}
@@ -1690,7 +1747,9 @@ def make_extra_candidates_fn(
             w = nb.get("ref_w") if nb.get("ref_w") is not None else nb.get("w")
             if mz is None or w is None:
                 if analog_lookup is not None and rk:
-                    got = _call_analog_lookup(analog_lookup, rk, eff_is_neg)
+                    got = _call_analog_lookup(
+                        analog_lookup, rk, eff_is_neg, exclude_keys=ref_excl, removed_rows=rem_rows
+                    )
                     if got is not None:
                         mz = got.get("mz")
                         w = got.get("w")
@@ -1726,8 +1785,10 @@ def make_extra_candidates_fn(
                 w = np.zeros(0, dtype=np.float32)
                 carrier = -1
                 if analog_lookup is not None:
-                    got = _call_analog_lookup(analog_lookup, rk, q_is_neg) or _call_analog_lookup(
-                        analog_lookup, smi, q_is_neg
+                    got = _call_analog_lookup(
+                        analog_lookup, rk, q_is_neg, exclude_keys=ref_excl, removed_rows=rem_rows
+                    ) or _call_analog_lookup(
+                        analog_lookup, smi, q_is_neg, exclude_keys=ref_excl, removed_rows=rem_rows
                     )
                     if got is not None:
                         mz = np.asarray(got.get("mz", ()), dtype=np.float32)
@@ -1740,6 +1801,7 @@ def make_extra_candidates_fn(
 
         db_out: list[AnalogSeed] = []
         seen_db: set[str] = set()
+        is_r2_self = bool(bag_ctx.get("is_round2_self_seed"))
         raw_pms3 = list(seeds_ctx.get("pms3_cores") or ())
         pms3_smis = [
             str(item[0] or "")
@@ -1753,8 +1815,10 @@ def make_extra_candidates_fn(
             mz = np.zeros(0, dtype=np.float32)
             w = np.zeros(0, dtype=np.float32)
             carrier = -1
-            if db_seed_lookup is not None:
-                got = db_seed_lookup(smi_s)
+            if db_seed_lookup is not None and not is_r2_self:
+                got = _call_analog_lookup(
+                    db_seed_lookup, smi_s, None, exclude_keys=ref_excl, removed_rows=rem_rows
+                )
                 if got is not None:
                     mz = np.asarray(got.get("mz", ()), dtype=np.float32)
                     w = np.asarray(got.get("w", ()), dtype=np.float32)

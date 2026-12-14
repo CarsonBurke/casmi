@@ -1744,6 +1744,8 @@ class OnlineC3Engine:
                 "pc_cores": pc_cores,
                 "analog_neighbors": rlist,
                 "exclude_keys": set(db_keys) if db_keys else set(),
+                "ref_exclude_keys": set(excl_m) if excl_m else set(),
+                "removed_rows": getattr(self, "_active_rem_row_set", None),
             }
             extra_items = _normalize_extra_candidates(extra_fn(bag_ctx, seeds_ctx))
             for gs, route, psim, wlp, wc in extra_items:
@@ -2093,6 +2095,12 @@ class OnlineC3Engine:
         )
         has_key_mask = bool(removed_keys) or bool(per_mol_removed_keys)
         row_only_mask = bool(removed_rows is not None and len(removed_rows) > 0 and not has_key_mask)
+        rem_row_set: frozenset[int] | None = (
+            frozenset(int(r) for r in np.asarray(removed_rows, dtype=np.int64).tolist())
+            if (removed_rows is not None and len(removed_rows) > 0)
+            else None
+        )
+        self._active_rem_row_set = rem_row_set
         iso_an = None
         if iso_fn is not None and "analog_index" in iso_sig_p and not row_only_mask:
             iso_an = getattr(self.assets, "isophys_analog_index", None)
@@ -2766,6 +2774,8 @@ class OnlineC3Engine:
                                     "pc_cores": pm["pc_cores"],
                                     "analog_neighbors": pm["rlist"],
                                     "exclude_keys": pm["db_keys"],
+                                    "ref_exclude_keys": pm["excl_m"],
+                                    "removed_rows": rem_row_set,
                                 }
                             )
 
@@ -3345,6 +3355,8 @@ class OnlineC3Engine:
                                         "pc_cores": [],
                                         "analog_neighbors": [],
                                         "exclude_keys": pm["db_keys"] | r1_keys,
+                                        "ref_exclude_keys": pm["excl_m"],
+                                        "removed_rows": rem_row_set,
                                     }
                                 )
                             r2_writer_failed = False
@@ -3729,6 +3741,7 @@ class OnlineC3Engine:
                         self.pubchem_index.release_page_cache()
                     continue
         finally:
+            self._active_rem_row_set = None
             if shared_an_gpu_tbls is not None:
                 shared_an_gpu_tbls = None
                 _clear_cuda_cache(self.device)

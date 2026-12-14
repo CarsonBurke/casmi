@@ -691,3 +691,73 @@ def test_t4_sim_env_chunk_isolation_coco_dir_and_blind_frag_pms3(monkeypatch, tm
     bhits_excl = c3_pseudo_ms3.search_blind_fragment_cores(q_scans, {"q1": {"COREKEY1"}}, analog_index=pms3_idx)
     assert bhits_excl["q1"] == []
     assert c3_pseudo_ms3.couple_targeted_cores([("O=c1ccc2ccccc2o1", "blind_frag", "", 0.95)], {}) == []
+
+
+def test_db_seed_lookup_skips_r2_self_seed_and_respects_reference_mask(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from casmi.models.writer.decode import make_extra_candidates_fn
+    from casmi.pipeline.crossfit.inference import _build_writer_analog_lookup
+
+    truth_smi = "O=c1ccc2ccccc2o1"
+    clean_smi = "COc1ccccc1O"
+    fake_pidx = SimpleNamespace(
+        keys=["TRUTHKEY", "CLEANKEY"],
+        ik14s=["TRUTHIK14", "CLEANIK14"],
+        row_ids=np.array([10, 20], dtype=np.int64),
+        off=np.array([0, 2, 4], dtype=np.int64),
+        mz=np.array([91.0, 119.0, 65.0, 109.0], dtype=np.float32),
+        inten=np.array([0.8, 1.0, 0.5, 1.0], dtype=np.float32),
+        adducts=["[M+H]+", "[M+H]+"],
+    )
+    fake_an = SimpleNamespace(by_pol={1: fake_pidx}, ref_smiles={"TRUTHKEY": truth_smi, "CLEANKEY": clean_smi})
+    adducts = AdductVocab(["[M+H]+", "[M-H]-", "[M+Na]+", "[M+NH4]+"])
+    lookup = _build_writer_analog_lookup(fake_an, adducts)
+    assert lookup is not None
+    assert lookup(truth_smi) is not None
+    assert lookup(truth_smi, exclude_keys={"TRUTHKEY"}) is None
+    assert lookup(truth_smi, exclude_keys={"TRUTHIK14"}) is None
+    assert lookup(truth_smi, removed_rows={10}) is None
+    assert lookup(clean_smi, exclude_keys={"TRUTHKEY"}, removed_rows={10}) is not None
+
+    vocab = Vocab.default()
+    cfg = _tiny_cfg(fp_cond=False)
+    model = AnalogWriter(cfg, vocab).eval()
+    prov = WriterCandidateProvider(
+        model,
+        vocab,
+        adducts,
+        preset="blind",
+        draws_per_slice=2,
+        width=2,
+        max_candidates=4,
+        use_compile=False,
+        use_cuda_graph=False,
+        fp32=True,
+    )
+    seen_db_peaks: list[list[tuple[str, int]]] = []
+
+    def _spy_gen(scans, target_formulas, *, db_seeds=None, **kwargs):
+        del scans, target_formulas, kwargs
+        seen_db_peaks.append([(s.smiles, int(len(s.mz))) for s in (db_seeds or ())])
+        return []
+
+    monkeypatch.setattr(prov, "generate_for_query", _spy_gen)
+    extra_fn = make_extra_candidates_fn(prov, analog_lookup=lookup, db_seed_lookup=lookup, max_formulas=1)
+    scans = [{"adduct": "[M+H]+", "precursor_mz": 180.06, "mz": [65.0], "intensity": [1.0]}]
+    extra_fn(
+        {"scans": scans, "top_formulas": ["C9H8O4"], "cat_top_smiles": [truth_smi, clean_smi]},
+        {"ref_exclude_keys": {"TRUTHIK14"}, "removed_rows": {10}},
+    )
+    assert seen_db_peaks[-1] == [(truth_smi, 0), (clean_smi, 2)]
+
+    extra_fn(
+        {
+            "scans": scans,
+            "top_formulas": ["C9H8O4"],
+            "cat_top_smiles": [truth_smi, clean_smi],
+            "is_round2_self_seed": True,
+        },
+        {},
+    )
+    assert seen_db_peaks[-1] == [(truth_smi, 0), (clean_smi, 0)]

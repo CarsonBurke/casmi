@@ -2624,29 +2624,77 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
     lookup_any = {k: v[1] for k, v in best_any.items()}
     lookup_smi = {k: v[1] for k, v in best_by_smi.items()}
 
+    def _is_entry_masked(
+        entry: tuple[object, int, int, str, bool],
+        exclude_keys: set[str] | frozenset[str] | None,
+        removed_rows: set[int] | frozenset[int] | None,
+    ) -> bool:
+        if not exclude_keys and not removed_rows:
+            return False
+        pol_e, j_e, _carrier_e, _add_e, _is_neg_e = entry
+        pidx_e = by_pol[pol_e]
+        if exclude_keys:
+            rk_e = str(pidx_e.keys[j_e])
+            ik_e = str(pidx_e.ik14s[j_e])
+            if rk_e in exclude_keys or ik_e in exclude_keys:
+                return True
+        if removed_rows:
+            rids = getattr(pidx_e, "row_ids", None)
+            if rids is not None and int(rids[j_e]) in removed_rows:
+                return True
+        return False
+
     def _materialize(entry: tuple[object, int, int, str, bool]) -> dict:
         pol_e, j_e, carrier_e, add_e, is_neg_e = entry
         pidx_e = by_pol[pol_e]
         rk_e = str(pidx_e.keys[j_e])
         ik_e = str(pidx_e.ik14s[j_e])
         smi_e = ref_smiles.get(rk_e) or ref_smiles.get(ik_e, "")
+        rids = getattr(pidx_e, "row_ids", None)
+        rid_e = int(rids[j_e]) if rids is not None else -1
         a_e = int(pidx_e.off[j_e])
         b_e = int(pidx_e.off[j_e + 1])
         mz_a = np.array(pidx_e.mz[a_e:b_e], dtype=np.float32, copy=True)
         in_a = np.asarray(pidx_e.inten[a_e:b_e], dtype=np.float32)
         mx = float(in_a.max()) if len(in_a) else 0.0
         w_a = np.sqrt(np.maximum(in_a, 0.0) / max(mx, 1e-12)).astype(np.float32)
-        return {"smiles": smi_e, "mz": mz_a, "w": w_a, "adduct": add_e, "carrier": carrier_e, "is_neg": is_neg_e}
+        return {
+            "smiles": smi_e,
+            "key": rk_e,
+            "ik14": ik_e,
+            "row_id": rid_e,
+            "mz": mz_a,
+            "w": w_a,
+            "adduct": add_e,
+            "carrier": carrier_e,
+            "is_neg": is_neg_e,
+        }
 
-    def _lookup(key_or_smi: str, is_neg: bool | None = None) -> dict | None:
+    def _lookup(
+        key_or_smi: str,
+        is_neg: bool | None = None,
+        *,
+        exclude_keys: set[str] | frozenset[str] | None = None,
+        removed_rows: set[int] | frozenset[int] | None = None,
+    ) -> dict | None:
+        if exclude_keys and key_or_smi in exclude_keys:
+            return None
         if is_neg is not None:
             got = lookup_pol.get((key_or_smi, bool(is_neg)))
+            if got is not None and _is_entry_masked(got, exclude_keys, removed_rows):
+                got = None
             if got is None:
                 got = lookup_pol.get((key_or_smi, not bool(is_neg)))
+                if got is not None and _is_entry_masked(got, exclude_keys, removed_rows):
+                    got = None
             return _materialize(got) if got is not None else None
         got = lookup_any.get(key_or_smi)
+        if got is not None and _is_entry_masked(got, exclude_keys, removed_rows):
+            got = None
         if got is None:
             got = lookup_smi.get(key_or_smi)
+            if got is not None and _is_entry_masked(got, exclude_keys, removed_rows):
+                got = None
         return _materialize(got) if got is not None else None
 
     return _lookup
