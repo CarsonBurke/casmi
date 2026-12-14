@@ -1986,9 +1986,20 @@ class OnlineC3Engine:
                     dtype=np.float64,
                 )
 
+                s1_w_ok = np.isfinite(s1_arr) & (s1_arr > -1e6) & (np.array([r == "c3_writer" for r in routes], dtype=bool))
+                if int(s1_w_ok.sum()) >= 2:
+                    s1_wm = float(np.mean(s1_arr[s1_w_ok]))
+                    s1_wsd = float(np.std(s1_arr[s1_w_ok]))
+                    s1_wz = (
+                        np.clip((s1_arr - s1_wm) / s1_wsd, -4.0, 4.0)
+                        if s1_wsd > 1e-6
+                        else np.zeros_like(s1_arr)
+                    )
+                else:
+                    s1_wz = 0.10 * s1_arr
                 pre_sc = s1_arr + 20.0 * ga + 12.0 * gp + hyg_arr
                 pms_rank = 30.0 * gp + 0.25 * s1_arr + hyg_arr
-                writer_rank = 0.8 * np.log1p(wc_keep) + 0.35 * wlp_norm + 0.35 * s1_arr + hyg_arr
+                writer_rank = 1.0 * np.log1p(wc_keep) + 0.50 * wlp_norm + 0.75 * s1_wz + 6.0 * ga + hyg_arr
                 ord_local = c3_site_score.select_stratified_topk(
                     pre_sc,
                     routes,

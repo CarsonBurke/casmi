@@ -706,6 +706,13 @@ def rank_c3_candidates(
     iso_floor = (min(valid_isos) - 1.0) if has_iso else 0.0
     w_iso_eff = float(params.w_iso_rank) if has_iso else 0.0
 
+    valid_wlps = [
+        float(c["writer_logp"])
+        for c in cands
+        if c.get("writer_logp") is not None and math.isfinite(float(c["writer_logp"]))
+    ]
+    wlp_mean = float(np.mean(valid_wlps)) if len(valid_wlps) >= 2 else 0.0
+    wlp_std = float(np.std(valid_wlps)) if len(valid_wlps) >= 2 else 0.0
     scored: list[tuple[float, str, dict]] = []
     for c in cands:
         key = str(c.get("key") or "")
@@ -718,6 +725,13 @@ def rank_c3_candidates(
         an = float(c.get("an", 0.0))
         pm = float(c.get("pms3", 0.0))
         pr = float(c.get("prior", 0.0))
+        wlp_raw = c.get("writer_logp")
+        wlp_z = (
+            float(np.clip((float(wlp_raw) - wlp_mean) / wlp_std, -4.0, 4.0))
+            if (wlp_raw is not None and math.isfinite(float(wlp_raw)) and wlp_std > 1e-6)
+            else 0.0
+        )
+        wc_t = math.log1p(max(float(c.get("writer_count", 0) or 0), 0.0))
         tot = (
             float(params.w_s1_rank) * s1
             + float(params.w_cross_rank) * cr
@@ -725,6 +739,8 @@ def rank_c3_candidates(
             + float(params.w_an_rank) * an
             + float(params.w_pms3_rank) * pm
             + float(params.w_prior_rank) * pr
+            + float(params.w_writer_logp_rank) * wlp_z
+            + float(params.w_writer_count_rank) * wc_t
         )
         scored.append((tot, key, c))
     scored.sort(key=lambda x: (-x[0], x[1]))
