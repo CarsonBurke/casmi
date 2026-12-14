@@ -1026,7 +1026,7 @@ class BilateralBagHead(nn.Module):
                 bias = self.pair_bias(pair_f.to(x.dtype)).permute(0, 3, 1, 2)
         key_ok = valid[:, None, None, :]
         diag_eye = torch.eye(L, device=dev, dtype=torch.bool)[None, None, :, :]
-        attn_bias = torch.where(key_ok | diag_eye, bias, torch.full_like(bias, -1e4))
+        attn_bias = torch.where(key_ok | diag_eye, bias, torch.full_like(bias, -1e4)).contiguous()
 
         atom_kv = None
         if self.atom_proj is not None and self.cross_layers is not None and "atom_h_pair" in packed:
