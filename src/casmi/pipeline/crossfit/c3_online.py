@@ -648,20 +648,20 @@ def _collect_raw_writer_refinements(
     *,
     max_ref_seeds: int = 12,
     max_ref_cands: int = 48,
-    time_budget_s: float = 0.025,
+    time_budget_s: float = 0.15,
 ) -> tuple[list[list[tuple[str, str]]], list[tuple[str, str]]]:
     if not extra_items or max_ref_seeds <= 0 or max_ref_cands <= 0:
         return [], []
     tf_set = set(target_formulas)
     uniq: dict[str, tuple[Chem.Mol, float | None, int, str]] = {}
     for smi, _rt, _ps, wlp, wc in extra_items:
-        if not smi or len(smi) > 200 or smi in uniq:
+        if not smi or len(smi) > 220 or smi in uniq:
             continue
         mol = Chem.MolFromSmiles(smi)
         if mol is None:
             continue
         n_heavy = mol.GetNumHeavyAtoms()
-        if n_heavy < 6 or n_heavy > 60:
+        if n_heavy < 6 or n_heavy > 96:
             continue
         f_str = ""
         with contextlib.suppress(Exception):
@@ -816,7 +816,7 @@ def _refine_writer_candidates(
     *,
     max_ref_seeds: int = 12,
     max_ref_cands: int = 48,
-    time_budget_s: float = 0.025,
+    time_budget_s: float = 0.15,
     workers: int = 1,
     pre_raw: tuple[list[list[tuple[str, str]]], list[tuple[str, str]]] | None = None,
     mk_cache: dict[str, str] | None = None,
@@ -1617,7 +1617,7 @@ class OnlineC3Engine:
                     sw_refs,
                     max_ref_seeds=12,
                     max_ref_cands=48,
-                    time_budget_s=0.025,
+                    time_budget_s=0.15,
                     workers=self.workers,
                     pre_raw=pre_raw_wref,
                 )
@@ -2595,7 +2595,7 @@ class OnlineC3Engine:
                             sw_refs_m,
                             max_ref_seeds=12,
                             max_ref_cands=48,
-                            time_budget_s=0.025,
+                            time_budget_s=0.15,
                         )
                         pre_wref_by_mid[m] = (move_g, sw_c)
                         for grp in move_g:
