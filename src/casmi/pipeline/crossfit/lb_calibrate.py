@@ -87,6 +87,8 @@ FAME_SENSITIVE_C2_WEIGHTS: dict[str, float] = {
     "c2_np_modlit_pool": 0.40,
     "c2_other_highlit": 0.20,
 }
+C3_WEIGHT_SCENARIOS: tuple[float, ...] = (0.0, 0.20, 0.30)
+TIMS_SYNTH_BIAS_THRESHOLD = -0.02
 SEED = 20261212
 DEFAULT_SLACK = 0.015
 DEFAULT_RIDGE = 1e-4
@@ -403,6 +405,90 @@ def _paired_inst_ratio(
     return {"pairs": paired.height, "clusters": m, "rr_tims": mean_t, "rr_other": mean_o, "ratio": ratio, "delta": delta, "se": se, "se_delta": se_delta}
 
 
+def c3_sensitivity_scores(
+    c12_score: float,
+    c3_score: float,
+    weights: tuple[float, ...] = C3_WEIGHT_SCENARIOS,
+) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for w in weights:
+        key = f"w{int(round(w * 100)):02d}"
+        out[key] = float((1.0 - w) * c12_score + w * c3_score)
+    return out
+
+
+def paired_np_tims_gap(
+    annotated: pl.DataFrame,
+    rr_all: pl.DataFrame,
+    *,
+    fold: int | None = None,
+    draws: int = 2000,
+    seed: int = SEED,
+    max_ppm: float | None = PPM_MATCH_MAX,
+) -> dict:
+    base = annotated.filter(pl.col("fold") == fold) if fold is not None else annotated
+    ppm_ok = (pl.col("ppm").abs() <= max_ppm) if (max_ppm is not None and "ppm" in base.columns) else pl.lit(True)
+    tims_rows = (
+        base.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & ppm_ok)
+        .select("bag", "mol_id", "cluster")
+        .join(rr_all.select("bag", rr_tims=pl.col("rr")), on="bag", how="inner")
+    )
+    other_rows = (
+        base.filter((pl.col("population") == panel.PAIRED_OTHER) & ppm_ok)
+        .select("bag", "mol_id")
+        .join(rr_all.select("bag", rr_other=pl.col("rr")), on="bag", how="inner")
+    )
+    if not tims_rows.height or not other_rows.height:
+        return {
+            "pairs": 0,
+            "clusters": 0,
+            "rr_tims": float("nan"),
+            "rr_other": float("nan"),
+            "gap": float("nan"),
+            "se": float("nan"),
+            "lo": float("nan"),
+            "hi": float("nan"),
+            "tims_synth_bias": False,
+        }
+    tims = tims_rows.group_by("mol_id").agg(
+        pl.col("rr_tims").mean().alias("rr_tims"),
+        pl.col("cluster").first().alias("cluster"),
+    )
+    other = other_rows.group_by("mol_id").agg(pl.col("rr_other").mean().alias("rr_other"))
+    paired = tims.join(other, on="mol_id", how="inner").sort("mol_id")
+    if not paired.height:
+        return {
+            "pairs": 0,
+            "clusters": 0,
+            "rr_tims": float("nan"),
+            "rr_other": float("nan"),
+            "gap": float("nan"),
+            "se": float("nan"),
+            "lo": float("nan"),
+            "hi": float("nan"),
+            "tims_synth_bias": False,
+        }
+    rt = paired["rr_tims"].to_numpy().astype(np.float64)
+    ro = paired["rr_other"].to_numpy().astype(np.float64)
+    diff = rt - ro
+    clu = paired["cluster"].to_numpy()
+    mean_t = float(rt.mean())
+    mean_o = float(ro.mean())
+    gap = float(mean_t - mean_o)
+    st = _cluster_boot(diff, np.ones(len(diff), dtype=np.float64), clu, draws=draws, seed=seed)
+    return {
+        "pairs": paired.height,
+        "clusters": int(st["clusters"]),
+        "rr_tims": mean_t,
+        "rr_other": mean_o,
+        "gap": gap,
+        "se": float(st["se"]),
+        "lo": float(st["lo"]),
+        "hi": float(st["hi"]),
+        "tims_synth_bias": bool(paired.height >= 10 and gap < TIMS_SYNTH_BIAS_THRESHOLD),
+    }
+
+
 def _ivw_combine(parts: list[tuple[float, float, int, int]]) -> dict:
     valid = [(m, se, b, c) for m, se, b, c in parts if b > 0 and np.isfinite(m)]
     if not valid:
@@ -515,6 +601,7 @@ def summarize_system(
     off_not_pc = _paired_inst_ratio(base, rr_all, "pc_highlit", domain_shares=_domain_shares(f_not_pc), draws=draws, seed=seed + 20)
     off_other_hi = _paired_inst_ratio(base, rr_all, "pc_highlit", domain_shares=_domain_shares(f_other_hi), draws=draws, seed=seed + 21)
     off_lo = _paired_inst_ratio(base, rr_all, "pc_lowlit", domain_shares=_domain_shares(f_np_lo_pub), draws=draws, seed=seed + 22)
+    tims_gap = paired_np_tims_gap(base, rr_all, fold=None, draws=draws, seed=seed + 23)
 
     if mode == "timstof_primary":
         c2_np_hi = c2_np_hi_tims
@@ -558,6 +645,7 @@ def summarize_system(
         "vector": [float(strata[k]["rr"]) for k in STRATA],
         "se_vector": [0.0 if not np.isfinite(strata[k]["se"]) else float(strata[k]["se"]) for k in STRATA],
         "paired_ratio": {"not_pc_domain": off_not_pc, "other_hi_domain": off_other_hi, "lowlit_domain": off_lo},
+        "paired_np_tims_gap": tims_gap,
         "raw": {
             "c1_np_raw": c1_np_raw,
             "c1_np_eq3": c1_np_eq3,

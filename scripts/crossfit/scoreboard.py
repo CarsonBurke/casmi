@@ -4,11 +4,13 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 
-from casmi.pipeline.crossfit import lb_calibrate, panel, roster
+from casmi.pipeline.crossfit import bench_f0, lb_calibrate, panel, roster
 
 HELD = panel.RUNS / "heldout"
+C3_SUBSETS = ("c3b_tan85", "c3b_tan65", "c3a_tan85", "c3a_fold_disjoint")
 
 
 def _resolve_path(raw: str) -> str:
@@ -46,6 +48,48 @@ def _default_registry() -> dict[str, dict]:
     return reg
 
 
+def _discover_bench_files(
+    c2_args: list[list[str]],
+    ext_args: list[list[str]],
+    c3_args: list[list[str]],
+    *,
+    auto_discover: bool = True,
+) -> tuple[dict[str, Path], dict[str, Path], list[tuple[str, str, Path]]]:
+    c2_map: dict[str, Path] = {}
+    ext_map: dict[str, Path] = {}
+    c3_list: list[tuple[str, str, Path]] = []
+    seen_c3: set[tuple[str, str]] = set()
+    if auto_discover:
+        c2_dir = bench_f0.C2_BENCH_DIR / "issued"
+        if c2_dir.is_dir():
+            for p in sorted(c2_dir.glob("*.parquet")):
+                c2_map[p.stem] = p
+        ext_dir = bench_f0.EXT_BENCH_DIR / "issued"
+        if ext_dir.is_dir():
+            for p in sorted(ext_dir.glob("*.parquet")):
+                ext_map[p.stem] = p
+        c3_dir = bench_f0.C3_BENCH_DIR / "issued"
+        if c3_dir.is_dir():
+            for p in sorted(c3_dir.glob("*.parquet")):
+                for sub in C3_SUBSETS:
+                    suffix = f"__{sub}"
+                    if p.stem.endswith(suffix):
+                        sys_name = p.stem[: -len(suffix)]
+                        seen_c3.add((sys_name, sub))
+                        c3_list.append((sys_name, sub, p))
+                        break
+    for name, raw_p in c2_args:
+        c2_map[name] = Path(_resolve_path(raw_p))
+    for name, raw_p in ext_args:
+        ext_map[name] = Path(_resolve_path(raw_p))
+    for name, sub, raw_p in c3_args:
+        if (name, sub) in seen_c3:
+            c3_list = [x for x in c3_list if (x[0], x[1]) != (name, sub)]
+        seen_c3.add((name, sub))
+        c3_list.append((name, sub, Path(_resolve_path(raw_p))))
+    return c2_map, ext_map, c3_list
+
+
 def audit_issued_files(entry: dict, wanted_mols: set[str]) -> list[str]:
     extra = entry.get("panel_issued")
     if not extra or "class" not in extra or "all" not in extra:
@@ -76,6 +120,60 @@ def audit_issued_files(entry: dict, wanted_mols: set[str]) -> list[str]:
     return flags
 
 
+def _strip_rr_df(d: dict) -> dict:
+    return {k: v for k, v in d.items() if k != "rr_df"}
+
+
+def evaluate_supplementary_benches(
+    c2_map: dict[str, Path],
+    ext_map: dict[str, Path],
+    c3_list: list[tuple[str, str, Path]],
+    *,
+    panel_ref_by_name: dict[str, float] | None = None,
+    c2_bench_dir: Path | None = None,
+    ext_bench_dir: Path | None = None,
+    c3_bench_dir: Path | None = None,
+    draws: int = 1000,
+    seed: int = 20261213,
+) -> dict[str, list[dict]]:
+    c2_rows: list[dict] = []
+    c2_rr_by_name: dict[str, float] = {}
+    for name, p in c2_map.items():
+        if not p.is_file():
+            continue
+        res = bench_f0.judge_c2_np_bench(p, bench_dir=c2_bench_dir, draws=draws, seed=seed)
+        c2_rr_by_name[name] = float(res["overall"]["rr"])
+        c2_rows.append({"name": name, **_strip_rr_df(res)})
+    c2_rows.sort(key=lambda r: float(r["overall"]["rr"]), reverse=True)
+
+    ext_rows: list[dict] = []
+    for name, p in ext_map.items():
+        if not p.is_file():
+            continue
+        res = bench_f0.judge_ext_bench(p, bench_dir=ext_bench_dir, draws=draws, seed=seed)
+        ext_rr = float(res["overall"]["rr"])
+        ref_rr = c2_rr_by_name.get(name)
+        if ref_rr is None and panel_ref_by_name is not None:
+            ref_rr = panel_ref_by_name.get(name)
+        flags = list(res["flags"])
+        if ref_rr is not None and np.isfinite(ref_rr) and ref_rr >= 0.30 and (ext_rr < 0.15 or ext_rr < 0.5 * ref_rr):
+            flags.append("EXT_PRIOR_COLLAPSE")
+        elif ref_rr is None and np.isfinite(ext_rr) and ext_rr < 0.15:
+            flags.append("EXT_LOW_RR")
+        ext_rows.append({"name": name, **{**_strip_rr_df(res), "flags": flags, "ref_rr": ref_rr}})
+    ext_rows.sort(key=lambda r: float(r["overall"]["rr"]), reverse=True)
+
+    c3_rows: list[dict] = []
+    for name, sub, p in c3_list:
+        if not p.is_file():
+            continue
+        res = bench_f0.judge_c3_bench(p, sub, bench_dir=c3_bench_dir, draws=draws, seed=seed)
+        c3_rows.append({"name": name, "subset": sub, **_strip_rr_df(res)})
+    c3_rows.sort(key=lambda r: (r["subset"], -float(r["overall"]["rr"])))
+
+    return {"c2_np_bench_f0": c2_rows, "ext_bench_f0": ext_rows, "c3_bench_f0": c3_rows}
+
+
 def build_scoreboard(
     entries: dict[str, dict],
     *,
@@ -83,15 +181,18 @@ def build_scoreboard(
     draws: int = 1000,
     mass_ok_only: bool = True,
     seed: int = 20261213,
-) -> tuple[list[dict], dict[str, dict]]:
+    include_slices: bool = False,
+) -> tuple[list[dict], dict[str, dict], dict[str, dict]]:
     table = roster.load()
     panel_bags_all = panel.bags(table)
     annotated = lb_calibrate.annotate_panel(panel_bags=panel_bags_all, table=table, mass_ok_only=mass_ok_only)
     rr_dir = HELD / "rr/all"
-    f0_mols = set(annotated.filter(pl.col("fold") == 0)["molecule_id"].to_list())
+    f0_annotated = annotated.filter(pl.col("fold") == 0)
+    f0_mols = set(f0_annotated["molecule_id"].to_list())
     f0_absent_c1_bags = set(
-        annotated.filter((pl.col("fold") == 0) & (pl.col("class") == 1) & pl.col("absent"))["bag"].to_list()
+        f0_annotated.filter((pl.col("class") == 1) & pl.col("absent"))["bag"].to_list()
     )
+    q_meta = bench_f0.panel_query_meta() if include_slices else None
 
     summaries_f0: dict[str, dict] = {}
     loaded_rr: dict[str, tuple[pl.DataFrame, pl.DataFrame]] = {}
@@ -127,11 +228,13 @@ def build_scoreboard(
 
     f0_names = [k for k in loaded_rr if entries[k].get("fold") == 0]
     rows_out: list[dict] = []
+    slices_out: dict[str, dict] = {}
     for name in f0_names:
         rc, ra = loaded_rr[name]
         st_obj = summaries_f0[name]
         st = st_obj["strata"]
         rw = st_obj["raw"]
+        tgap = st_obj["paired_np_tims_gap"]
         sp = lb_calibrate.score_sensitivity_priors(annotated, rc, ra, fold=0)
         sp_st = sp["strata"]
         comp = None
@@ -158,6 +261,13 @@ def build_scoreboard(
             flags.append("C3_TAXES_C12")
         if comp is not None and comp.get("fame_driven"):
             flags.append("FAME_DRIVEN")
+        if tgap.get("tims_synth_bias"):
+            flags.append("TIMS_SYNTH_BIAS")
+        bal_c12 = float(sp["scores"]["balanced"])
+        c3_sens = {k: round(v, 4) for k, v in lb_calibrate.c3_sensitivity_scores(bal_c12, c3_np_rr).items()}
+        if include_slices and q_meta is not None and not q_meta.is_empty():
+            f0_present = f0_annotated.filter(~pl.col("absent")).join(ra.select("bag", "rr"), on="bag", how="inner")
+            slices_out[name] = bench_f0.slice_diagnostics(f0_present, q_meta, draws=0)
         rows_out.append({
             "name": name,
             "lb_true": scores.get(name),
@@ -174,7 +284,17 @@ def build_scoreboard(
                 "c3_np": round(c3_np_rr, 4),
                 "c3_ot": round(c3_ot_rr, 4),
             },
+            "paired_np_tims_gap": {
+                "pairs": int(tgap["pairs"]),
+                "clusters": int(tgap["clusters"]),
+                "rr_tims": round(float(tgap["rr_tims"]), 4) if np.isfinite(tgap["rr_tims"]) else None,
+                "rr_other": round(float(tgap["rr_other"]), 4) if np.isfinite(tgap["rr_other"]) else None,
+                "gap": round(float(tgap["gap"]), 4) if np.isfinite(tgap["gap"]) else None,
+                "se": round(float(tgap["se"]), 4) if np.isfinite(tgap["se"]) else None,
+                "tims_synth_bias": bool(tgap["tims_synth_bias"]),
+            },
             "priors": {k: round(float(v), 4) for k, v in sp["scores"].items()},
+            "c3_sensitivity": c3_sens,
             "fame_immune": round(float(sp["fame_immune"]), 4),
             "min_prior": round(float(sp["min_score"]), 4),
             "vs_baseline": comp,
@@ -182,7 +302,86 @@ def build_scoreboard(
         })
 
     rows_out.sort(key=lambda r: (r["min_prior"], r["priors"]["balanced"]), reverse=True)
-    return rows_out, cal_diag
+    return rows_out, cal_diag, slices_out
+
+
+def _print_benches(benches: dict[str, list[dict]]) -> None:
+    c2_rows = benches.get("c2_np_bench_f0", [])
+    if c2_rows:
+        print("\nSupplementary c2_np_bench_f0 (600 unique Fold-0 clusters, mass_ok):")
+        hdr = f"{'system':24s} | {'RR':>6s} {'SE':>6s} {'top1':>5s} {'h25':>5s} | {'le10':>5s} {'11_100':>6s} {'101_1k':>6s} {'gt1k':>5s} | {'orbi':>5s} {'qtof':>5s} | flags"
+        print(hdr)
+        print("-" * len(hdr))
+        for r in c2_rows:
+            ov = r["overall"]
+            bl = r["by_lit_bin"]
+            bd = r["by_domain"]
+            fl = ",".join(r["flags"]) if r["flags"] else "-"
+            print(
+                f"{r['name']:24s} | {ov['rr']:6.4f} {ov['se']:6.4f} {r['top1']:5.3f} {r['hit25']:5.3f} | "
+                f"{bl['le10']['rr']:5.3f} {bl['11_100']['rr']:6.3f} {bl['101_1000']['rr']:6.3f} {bl['gt1000']['rr']:5.3f} | "
+                f"{bd['orbitrap']['rr']:5.3f} {bd['qtof']['rr']:5.3f} | {fl}"
+            )
+
+    ext_rows = benches.get("ext_bench_f0", [])
+    if ext_rows:
+        print("\nSupplementary ext_bench_f0 (52 Fold-0 curated-extension bags / 35 clusters):")
+        hdr = f"{'system':24s} | {'RR':>6s} {'SE':>6s} {'top1':>5s} {'h25':>5s} | {'refRR':>6s} | flags"
+        print(hdr)
+        print("-" * len(hdr))
+        for r in ext_rows:
+            ov = r["overall"]
+            ref_s = f"{r['ref_rr']:6.4f}" if r.get("ref_rr") is not None else "   n/a"
+            fl = ",".join(r["flags"]) if r["flags"] else "-"
+            print(f"{r['name']:24s} | {ov['rr']:6.4f} {ov['se']:6.4f} {r['top1']:5.3f} {r['hit25']:5.3f} | {ref_s} | {fl}")
+
+    c3_rows = benches.get("c3_bench_f0", [])
+    if c3_rows:
+        print("\nSupplementary c3_bench_f0 (Fold-0 masked C3 benchmarks):")
+        hdr = f"{'system':24s} {'subset':18s} | {'RR':>6s} {'SE':>6s} {'top1':>5s} {'top5':>5s} {'h25':>5s} | {'libH':>4s} {'dbH':>4s} | flags"
+        print(hdr)
+        print("-" * len(hdr))
+        for r in c3_rows:
+            ov = r["overall"]
+            fl = ",".join(r["flags"]) if r["flags"] else "-"
+            print(
+                f"{r['name']:24s} {r['subset']:18s} | {ov['rr']:6.4f} {ov['se']:6.4f} {r['top1']:5.3f} {r['top5']:5.3f} {r['hit25']:5.3f} | "
+                f"{r['lib_mask_hits']:4d} {r['db_mask_hits']:4d} | {fl}"
+            )
+
+
+def _print_slices(rows_out: list[dict], slices_out: dict[str, dict]) -> None:
+    if not slices_out:
+        return
+    print("\nFold-0 panel_s2 present all-arm slice diagnostics (RR@25):")
+    for group_name, keys in (
+        ("adduct", ("[M+H]+", "[M-H]-", "other_add")),
+        ("polarity", ("single_pol", "multi_pol")),
+        ("mass_bin", ("<250", "250-350", "350-450", "450-600", ">600")),
+        ("ppm_bin", ("<2ppm", "2-5ppm", "5-10ppm", ">10ppm")),
+    ):
+        present_keys = [
+            k for k in keys if any(k in slices_out.get(r["name"], {}).get(group_name, {}) for r in rows_out)
+        ]
+        if not present_keys:
+            continue
+        first_sys = next((r["name"] for r in rows_out if r["name"] in slices_out), None)
+        counts = (
+            {k: slices_out[first_sys].get(group_name, {}).get(k, {}).get("bags", 0) for k in present_keys}
+            if first_sys
+            else {}
+        )
+        cols = " ".join(f"{k + '(' + str(counts.get(k, 0)) + ')':>12s}" for k in present_keys)
+        hdr = f"{'system':24s} | {cols}"
+        print(f"  [{group_name}]")
+        print("  " + hdr)
+        print("  " + "-" * len(hdr))
+        for r in rows_out:
+            sd = slices_out.get(r["name"], {}).get(group_name, {})
+            if not sd:
+                continue
+            vals = " ".join(f"{sd[k]['rr']:12.3f}" if k in sd else f"{'-':>12s}" for k in present_keys)
+            print(f"  {r['name']:24s} | {vals}")
 
 
 def main() -> None:
@@ -191,6 +390,11 @@ def main() -> None:
     parser.add_argument("--anchors", type=Path, default=HELD / "anchors_s2_f0.json")
     parser.add_argument("--extra", type=Path, action="append", default=[])
     parser.add_argument("--arm", nargs=3, action="append", metavar=("NAME", "CLASS_PQ", "ALL_PQ"), default=[])
+    parser.add_argument("--c2-bench", nargs=2, action="append", metavar=("NAME", "PQ"), default=[])
+    parser.add_argument("--ext-bench", nargs=2, action="append", metavar=("NAME", "PQ"), default=[])
+    parser.add_argument("--c3-bench", nargs=3, action="append", metavar=("NAME", "SUBSET", "PQ"), default=[])
+    parser.add_argument("--no-auto-benches", action="store_true")
+    parser.add_argument("--slices", action="store_true")
     parser.add_argument("--baseline", default="anchor4_v3_iso_gated")
     parser.add_argument("--draws", type=int, default=1000)
     parser.add_argument("--include-bad-mass", action="store_true")
@@ -213,17 +417,18 @@ def main() -> None:
             "panel_issued": {"class": _resolve_path(cls_p), "all": _resolve_path(all_p)},
         }
 
-    rows_out, cal_diag = build_scoreboard(
+    rows_out, cal_diag, slices_out = build_scoreboard(
         entries,
         baseline=args.baseline,
         draws=args.draws,
         mass_ok_only=not args.include_bad_mass,
+        include_slices=args.slices,
     )
 
     hdr = (
         f"{'system':24s} | {'c1_np':>5s} {'c1_in':>5s} {'c1_ab':>5s} | "
         f"{'n_hi':>5s} {'n_md':>5s} {'n_lo':>5s} {'n_npc':>5s} {'o_hi':>5s} {'o_lo':>5s} | "
-        f"{'c3_np':>5s} {'c3_ot':>5s} | {'npHvy':>5s} {'Bal':>5s} {'FmLo':>5s} {'FmImm':>5s} | "
+        f"{'c3_np':>5s} {'c3_ot':>5s} | {'npHvy':>5s} {'Bal':>5s} {'FmLo':>5s} {'FmImm':>5s} {'tsGap':>6s} | "
         f"{'minD [minLo] (dFmImm) vs ' + args.baseline}"
     )
     print(hdr)
@@ -232,6 +437,8 @@ def main() -> None:
         p = r["pareto"]
         pr = r["priors"]
         comp = r["vs_baseline"]
+        tg = r["paired_np_tims_gap"]["gap"]
+        tg_s = f"{tg:+6.3f}" if tg is not None else "   n/a"
         if comp is not None:
             tag = " PASS" if comp["passes_gate"] else ""
             fi_d = comp["fame_immune"]["delta"]
@@ -246,8 +453,39 @@ def main() -> None:
             f"{r['name']:24s} | {p['c1_np']:5.3f} {p['c1_o_in']:5.3f} {p['c1_o_ab']:5.3f} | "
             f"{p['n_hi']:5.3f} {p['n_md']:5.3f} {p['n_lo']:5.3f} {p['n_npc']:5.3f} {p['o_hi']:5.3f} {p['o_lo']:5.3f} | "
             f"{p['c3_np']:5.3f} {p['c3_ot']:5.3f} | "
-            f"{pr['np_heavy']:5.3f} {pr['balanced']:5.3f} {pr['fame_low']:5.3f} {r['fame_immune']:5.3f} | {d_str}"
+            f"{pr['np_heavy']:5.3f} {pr['balanced']:5.3f} {pr['fame_low']:5.3f} {r['fame_immune']:5.3f} {tg_s} | {d_str}"
         )
+
+    c2_map, ext_map, c3_list = _discover_bench_files(
+        args.c2_bench,
+        args.ext_bench,
+        args.c3_bench,
+        auto_discover=not args.no_auto_benches,
+    )
+    panel_ref_by_name = {r["name"]: float(r["pareto"]["n_npc"]) for r in rows_out}
+    benches = evaluate_supplementary_benches(
+        c2_map,
+        ext_map,
+        c3_list,
+        panel_ref_by_name=panel_ref_by_name,
+        draws=args.draws,
+    )
+
+    if any(r["pareto"]["c3_np"] > 0.0 for r in rows_out) or benches["c3_bench_f0"]:
+        print("\nExplicit C3 weight sensitivity (Bal_C12 vs panel c3_np):")
+        chdr = f"{'system':24s} | {'Bal':>6s} {'c3_np':>6s} | {'wC3=0%':>6s} {'wC3=20%':>7s} {'wC3=30%':>7s}"
+        print(chdr)
+        print("-" * len(chdr))
+        for r in rows_out:
+            cs = r["c3_sensitivity"]
+            print(
+                f"{r['name']:24s} | {r['priors']['balanced']:6.4f} {r['pareto']['c3_np']:6.4f} | "
+                f"{cs['w00']:6.4f} {cs['w20']:7.4f} {cs['w30']:7.4f}"
+            )
+
+    _print_benches(benches)
+    if args.slices:
+        _print_slices(rows_out, slices_out)
 
     dt = cal_diag["discounted_tight"]
     if "best_alpha" in dt:
@@ -259,7 +497,10 @@ def main() -> None:
 
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps({"rows": rows_out, "calibrations": cal_diag}, indent=2) + "\n")
+        payload = {"rows": rows_out, "calibrations": cal_diag, "benches": benches}
+        if args.slices:
+            payload["slices"] = slices_out
+        args.out.write_text(json.dumps(payload, indent=2) + "\n")
 
 
 if __name__ == "__main__":
