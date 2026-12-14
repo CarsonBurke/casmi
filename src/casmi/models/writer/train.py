@@ -163,12 +163,25 @@ def train_writer(
     buckets = SYNTH_BUCKETS if (recipe.use_synth and corpus.distill is not None) else MEASURED_BUCKETS
     shapes = [BatchShape(b, cfg) for b in buckets]
 
-    eval_batches = build_eval_batches(
+    eval_batches_blind = build_eval_batches(
         corpus,
         cfg,
         max_queries=recipe.eval_queries,
         batch_size=32,
         seed=recipe.seed + 99991,
+        with_analog=False,
+    )
+    eval_batches_ctx = (
+        build_eval_batches(
+            corpus,
+            cfg,
+            max_queries=recipe.eval_queries,
+            batch_size=32,
+            seed=recipe.seed + 99991,
+            with_analog=True,
+        )
+        if (cfg.context > 0 and corpus.analog is not None)
+        else []
     )
     if recipe.workers > 0:
         corpus.release_cache()
@@ -190,10 +203,15 @@ def train_writer(
     best_eval = math.inf
     last_ckpt = out_dir / "last.pt"
     if last_ckpt.is_file():
-        saved = torch.load(last_ckpt, map_location="cpu", weights_only=False)
+        saved = torch.load(last_ckpt, map_location=dev, weights_only=False)
         model.load_state_dict(saved["model"], strict=True)
         if "ema" in saved:
-            ema.load_state_dict(saved["ema"])
+            ema_st = saved["ema"]
+            if "avg" in ema_st:
+                ema_st = dict(ema_st, avg=[t.to(dev) for t in ema_st["avg"]])
+            if isinstance(ema_st.get("n"), torch.Tensor):
+                ema_st["n"] = ema_st["n"].to(dev)
+            ema.load_state_dict(ema_st)
         if "opts" in saved:
             for opt, st in zip(opts, saved["opts"], strict=True):
                 opt.load_state_dict(st)
@@ -213,11 +231,12 @@ def train_writer(
         return _batch_nll(model, tok, fm, ev, cfg.pad)
 
     if recipe.compile_model and dev.type == "cuda":
+        torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, len(buckets) + 8)
         forward_loss = compiled(
             _forward_loss,
             variants=len(buckets) + 2,
             fullgraph=False,
-            dynamic=None,
+            dynamic=False,
         )
     else:
         forward_loss = _forward_loss
@@ -244,15 +263,13 @@ def train_writer(
         multiprocessing_context="forkserver" if recipe.workers > 0 else None,
     )
 
-    def _state() -> dict:
+    def _weights_state() -> dict:
         with ema.applied():
             ema_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         return {
             "schema": WRITER_DATA_SCHEMA,
-            "model": model.state_dict(),
+            "model": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
             "ema_model": ema_state,
-            "ema": ema.state_dict(),
-            "opts": [o.state_dict() for o in opts],
             "config": asdict(cfg),
             "recipe": asdict(recipe),
             "vocab": vocab.tokens,
@@ -261,15 +278,22 @@ def train_writer(
             "best_eval": best_eval,
         }
 
+    def _state() -> dict:
+        return _weights_state() | {
+            "ema": ema.state_dict(),
+            "opts": [o.state_dict() for o in opts],
+        }
+
     ckpt = Checkpointer(last_ckpt, _state, minutes=recipe.ckpt_minutes)
     t_start = time.monotonic()
     t_log = t_start
     logged_step = step
-    run_nll = 0.0
-    run_tok = 0.0
+    run_nll = torch.zeros((), device=dev, dtype=torch.float32)
+    run_tok = torch.zeros((), device=dev, dtype=torch.float32)
     waited = Waited(loader)
     model.train()
-    last_eval = best_eval
+    last_eval_blind = math.inf
+    last_eval_ctx = math.inf
 
     try:
         for b_id, cpu_buf in waited:
@@ -307,35 +331,54 @@ def train_writer(
 
             ema.update()
             step += 1
-            run_nll += float(sums[:, 0].sum().item())
-            run_tok += float(sums[:, 1].sum().item())
+            with torch.no_grad():
+                run_nll.add_(sums[:, 0].sum())
+                run_tok.add_(sums[:, 1].sum())
 
             if step % recipe.log_every == 0 or step == recipe.steps:
                 now = time.monotonic()
                 dt = max(now - t_log, 1e-6)
                 rate = (step - logged_step) / dt
                 wait_share = waited.take() / dt
+                nll_val = float((run_nll / run_tok.clamp(min=1.0)).item())
+                run_nll.zero_()
+                run_tok.zero_()
                 rec = {
                     "step": step,
-                    "train_nll": round(run_nll / max(run_tok, 1.0), 5),
+                    "train_nll": round(nll_val, 5),
                     "lr_scale": round(scale, 5),
                     "steps_per_s": round(rate, 3),
                     "wait_share": round(wait_share, 3),
                 }
                 print(json.dumps(rec), flush=True)
-                run_nll = 0.0
-                run_tok = 0.0
                 t_log = now
                 logged_step = step
 
             if step % recipe.eval_every == 0 or step == recipe.steps:
                 with ema.applied():
-                    val_nll = evaluate_nll(model, eval_batches, cfg, dev, dtype)
-                last_eval = val_nll
-                if math.isfinite(val_nll) and val_nll < best_eval:
-                    best_eval = val_nll
-                    save_atomic(_state(), out_dir / "best.pt")
-                print(json.dumps({"step": step, "val_nll": round(val_nll, 5), "best_val_nll": round(best_eval, 5)}), flush=True)
+                    val_blind = evaluate_nll(model, eval_batches_blind, cfg, dev, dtype)
+                    val_ctx = (
+                        evaluate_nll(model, eval_batches_ctx, cfg, dev, dtype)
+                        if eval_batches_ctx
+                        else float("nan")
+                    )
+                last_eval_blind = val_blind
+                last_eval_ctx = val_ctx
+                sel_val = val_ctx if math.isfinite(val_ctx) else val_blind
+                if math.isfinite(sel_val) and sel_val < best_eval:
+                    best_eval = sel_val
+                    save_atomic(_weights_state(), out_dir / "best.pt")
+                print(
+                    json.dumps(
+                        {
+                            "step": step,
+                            "val_nll_blind": round(val_blind, 5) if math.isfinite(val_blind) else None,
+                            "val_nll_ctx": round(val_ctx, 5) if math.isfinite(val_ctx) else None,
+                            "best_val_nll": round(best_eval, 5) if math.isfinite(best_eval) else None,
+                        }
+                    ),
+                    flush=True,
+                )
                 ckpt.maybe_save(force=True)
             else:
                 ckpt.maybe_save()
@@ -346,14 +389,15 @@ def train_writer(
             corpus_ref.release_cache()
 
     if step >= recipe.steps:
-        save_atomic(_state(), out_dir / "final.pt")
+        save_atomic(_weights_state(), out_dir / "final.pt")
 
     summary = {
         "schema": WRITER_DATA_SCHEMA,
         "step": step,
         "target_steps": recipe.steps,
         "held": list(recipe.held),
-        "val_nll": last_eval,
+        "val_nll_blind": last_eval_blind,
+        "val_nll_ctx": last_eval_ctx,
         "best_val_nll": best_eval,
         "params": sum(p.numel() for p in model.parameters()),
         "wall_s": round(time.monotonic() - t_start, 2),

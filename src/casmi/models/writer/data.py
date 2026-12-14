@@ -355,10 +355,15 @@ def load_or_build_token_cache(
             np.save(off_p.with_suffix(".tmp.npy"), off)
             os.replace(tok_p.with_suffix(".tmp.npy"), tok_p)
             os.replace(off_p.with_suffix(".tmp.npy"), off_p)
-            meta_p.write_text(
-                json.dumps({"schema": schema, "count": len(smiles_list), "max_len": max_len, "vocab": len(vocab)}) + "\n",
-                encoding="utf-8",
-            )
+            tmp_meta = meta_p.with_suffix(".tmp.json")
+            with open(tmp_meta, "w", encoding="utf-8") as f:
+                f.write(
+                    json.dumps({"schema": schema, "count": len(smiles_list), "max_len": max_len, "vocab": len(vocab)})
+                    + "\n"
+                )
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_meta, meta_p)
     tok = np.load(tok_p, mmap_mode="r")
     off = np.load(off_p, mmap_mode="r")
     random_access(tok)
@@ -419,11 +424,28 @@ class DistillSynthStore:
         vocab: Vocab,
         adduct_vocab: AdductVocab,
         *,
+        held: tuple[int, ...] = (),
         max_len: int = 162,
         cache_dir: Path = DEFAULT_WRITER_CACHE,
         workers: int = 8,
     ):
         self.path = Path(path)
+        if any(h >= 0 for h in held):
+            man_p = self.path / "manifest.json"
+            if not man_p.is_file():
+                raise ValueError(
+                    f"use_synth=True with held={held} requires an S2 fold-clean distill manifest at {man_p}"
+                )
+            man = json.loads(man_p.read_text(encoding="utf-8"))
+            held_covered = set(int(x) for x in man.get("held_folds", ()))
+            if (
+                man.get("crossfit_generation") != "s2"
+                or not bool(man.get("scaffold_filtered", False))
+                or not set(held).issubset(held_covered)
+            ):
+                raise ValueError(
+                    f"distill store {self.path} is not certified S2 fold/scaffold-clean for held={held}"
+                )
         meta_p = self.path / "meta.parquet"
         df = pl.read_parquet(meta_p, columns=["ik14", "smiles", "formula", "mono", "formula_group_id"])
         self.ik14 = df["ik14"].to_list()
@@ -684,7 +706,7 @@ class CrossfitWriterCorpus:
             axis=0,
         )
 
-        ft = (folds.load() if DEFAULT_FOLDS.parent.parent.parent == ROOT else pl.read_parquet(DEFAULT_FOLDS)).sort("mol_id")
+        ft = (folds.load() if DATA_ROOT == ROOT else pl.read_parquet(DEFAULT_FOLDS)).sort("mol_id")
         self.fold_arr = ft["fold"].to_numpy().astype(np.int8)
         self.buf_arr = ft["buffer"].to_numpy().astype(np.uint8)
         self.cluster_arr = ft["cluster"].to_numpy().astype(np.int64)
@@ -729,7 +751,7 @@ class CrossfitWriterCorpus:
         )
         self.mol_tok_len = np.diff(np.asarray(self.mol_tok_off))
 
-        if DEFAULT_PACK_DIR.parent.parent.parent == ROOT:
+        if DATA_ROOT == ROOT:
             self.pk = pack.load(mmap=True)
         else:
             self.pk = {p.stem: np.load(p, mmap_mode="r") for p in sorted(DEFAULT_PACK_DIR.glob("*.npy"))}
@@ -740,7 +762,7 @@ class CrossfitWriterCorpus:
         row_of = np.asarray(self.pk["row_of"])
         clean_scan = ~np.asarray(self.pk["shared"])
 
-        rt = (roster.load() if DEFAULT_ROSTER.parent.parent.parent == ROOT else pl.read_parquet(DEFAULT_ROSTER)).sort("bag")
+        rt = (roster.load() if DATA_ROOT == ROOT else pl.read_parquet(DEFAULT_ROSTER)).sort("bag")
         bag_mol = rt["mol_id"].to_numpy().astype(np.int64)
         bag_np = rt["np"].to_numpy().astype(bool)
         bag_synth = rt["synth"].to_numpy().astype(bool)
@@ -791,12 +813,15 @@ class CrossfitWriterCorpus:
             self.analog = CrossfitAnalogStore(analog_idx_dir, analog_nbrs_dir, self.guard)
 
         self.distill: DistillSynthStore | None = None
-        if use_synth and distill_dir is not None and Path(distill_dir).is_dir():
+        if use_synth:
+            if distill_dir is None or not Path(distill_dir).is_dir():
+                raise ValueError(f"use_synth=True requires an existing distill_dir, got {distill_dir!r}")
             self.distill = DistillSynthStore(
                 distill_dir,
                 self.blocked_keys,
                 self.vocab,
                 self.adduct_vocab,
+                held=self.guard.held,
                 max_len=max_len,
                 cache_dir=cache_dir,
                 workers=workers,
@@ -821,6 +846,183 @@ class CrossfitWriterCorpus:
             self.analog.release_cache()
         if self.distill is not None:
             self.distill.release_cache()
+
+
+def _fill_analog_context_row(
+    v: dict[str, np.ndarray],
+    ev_i: int,
+    mol_id: int,
+    corpus: CrossfitWriterCorpus,
+    config: WriterConfig,
+    rng: np.random.Generator | None,
+    *,
+    ctx_drop_p: float = 0.0,
+) -> None:
+    an = corpus.analog
+    if an is None or config.context <= 0:
+        return
+    if rng is not None and ctx_drop_p > 0.0 and rng.random() < ctx_drop_p:
+        return
+    k_slots = config.context
+    la = v["c_tok"].shape[2]
+    ad0 = int(v["s_adduct"][ev_i, 0])
+    is_neg = ad0 >= 0 and corpus.adduct_carrier[ad0] == 3
+    nb_idx_row = an.neg_idx[mol_id] if is_neg else an.pos_idx[mol_id]
+    nb_sim_row = an.neg_sim[mol_id] if is_neg else an.pos_sim[mol_id]
+    c_idxs, c_mols, _ = filter_analog_edges(
+        mol_id,
+        corpus.mol_all_keys[mol_id],
+        np.asarray(nb_idx_row),
+        np.asarray(nb_sim_row, dtype=np.float32),
+        an.mol_id,
+        an.cluster,
+        corpus.guard,
+        corpus.mol_all_keys,
+        k_slots * 2,
+    )
+    if not c_idxs:
+        return
+    n_pick = min(len(c_idxs), k_slots)
+    if rng is not None and len(c_idxs) > n_pick and rng.random() < 0.5:
+        perm = rng.choice(len(c_idxs), size=n_pick, replace=False)
+    else:
+        perm = np.arange(n_pick)
+    q_mass = float(corpus.mol_mass[mol_id])
+    q_peaks = int((v["p_slot"][ev_i] != ABSENT).sum())
+    is_v2 = config.context_v2
+    for slot_r, p_i in enumerate(perm.tolist()):
+        ci = c_idxs[p_i]
+        nm = c_mols[p_i]
+        a0, b0 = int(corpus.mol_tok_off[nm]), int(corpus.mol_tok_off[nm + 1])
+        ln = b0 - a0
+        if ln <= 0 or ln > la:
+            continue
+        v["c_tok"][ev_i, slot_r, :ln] = corpus.mol_tok[a0:b0]
+        v["c_formula"][ev_i, slot_r] = corpus.mol_formula[nm]
+        if q_peaks > 0:
+            rmz = np.asarray(an.ref_mz[ci], dtype=np.float32)
+            rw = np.asarray(an.ref_w[ci], dtype=np.float32)
+            ok = (rmz > 0.0) & (rw > 0.0)
+            rmz_k, rw_k = rmz[ok], rw[ok]
+            if len(rw_k) > 0:
+                rw_max = float(rw_k.max())
+                if rw_max > 0.0:
+                    rw_k = rw_k / rw_max
+            if len(rmz_k) > 1 and (rmz_k[1:] < rmz_k[:-1]).any():
+                ord_m = np.argsort(rmz_k, kind="mergesort")
+                rmz_k, rw_k = rmz_k[ord_m], rw_k[ord_m]
+            a_ad = int(an.adduct_id[ci])
+            a_cc = int(corpus.adduct_carrier[a_ad]) if 0 <= a_ad < len(corpus.adduct_carrier) else -1
+            cos_d, cos_m, fd, fs, fabs = fill_peak_analog_slot(
+                ev_i,
+                ev_i,
+                slot_r,
+                q_peaks,
+                v["p_slot"],
+                v["p_mz"],
+                v["p_w"],
+                v["s_adduct"],
+                corpus.adduct_carrier,
+                q_mass,
+                float(an.mass[ci]),
+                a_cc,
+                rmz_k,
+                rw_k,
+                len(rmz_k),
+                v["p_analog"],
+            )
+        else:
+            cos_d, cos_m, fd, fs, fabs = 0.0, 0.0, 0.0, 0.0, 0.0
+        v["c_feat"][ev_i, slot_r, 0] = cos_d
+        v["c_feat"][ev_i, slot_r, 1] = cos_m
+        v["c_feat"][ev_i, slot_r, 2] = fd
+        v["c_feat"][ev_i, slot_r, 3] = fs
+        if is_v2:
+            v["c_feat"][ev_i, slot_r, 4] = fabs
+            v["c_feat"][ev_i, slot_r, 5] = 0.0
+
+
+def _fill_synth_isomer_context_row(
+    v: dict[str, np.ndarray],
+    ev_i: int,
+    row_id: int,
+    corpus: CrossfitWriterCorpus,
+    config: WriterConfig,
+    rng: np.random.Generator,
+    *,
+    ctx_drop_p: float = 0.0,
+) -> None:
+    s = corpus.distill
+    if s is None or config.context <= 0 or (ctx_drop_p > 0.0 and rng.random() < ctx_drop_p):
+        return
+    fg = int(s.fgroup[row_id])
+    lo, hi = int(s.formula_off[fg]), int(s.formula_off[fg + 1])
+    if hi - lo <= 1:
+        return
+    k_slots = config.context
+    la = v["c_tok"].shape[2]
+    q_mass = float(s.mono[row_id])
+    q_peaks = int((v["p_slot"][ev_i] != ABSENT).sum())
+    is_v2 = config.context_v2
+    target_ik = s.ik14[row_id]
+    span = hi - lo
+    trials = min(span, k_slots * 4)
+    picks = lo + rng.choice(span, size=trials, replace=False) if span > trials else np.arange(lo, hi)
+    slot_r = 0
+    ad0 = int(v["s_adduct"][ev_i, 0])
+    ch = 4 if (ad0 >= 0 and corpus.adduct_carrier[ad0] == 3) else 1
+    a_cc = 3 if ch >= 3 else 0
+    for cand in picks.tolist():
+        if slot_r >= k_slots:
+            break
+        if cand == row_id or not bool(s.clean_mask[cand]) or s.ik14[cand] == target_ik:
+            continue
+        a0, b0 = int(s.tok_off[cand]), int(s.tok_off[cand + 1])
+        ln = b0 - a0
+        if ln <= 0 or ln > la:
+            continue
+        v["c_tok"][ev_i, slot_r, :ln] = s.tok[a0:b0]
+        v["c_formula"][ev_i, slot_r] = s.formulas[cand]
+        if q_peaks > 0:
+            mz_r = np.asarray(s.top_mz[cand, ch], dtype=np.float32)
+            pr_r = np.asarray(s.top_prob[cand, ch], dtype=np.float32)
+            ok = (mz_r > 1.0) & (pr_r > 1e-4)
+            mz_k, pr_k = mz_r[ok], pr_r[ok]
+            if len(mz_k) > 0:
+                w_k = np.sqrt(np.clip(pr_k / max(float(pr_k.max()), 1e-12), 0.0, 1.0)).astype(np.float32)
+                if len(mz_k) > 1 and (mz_k[1:] < mz_k[:-1]).any():
+                    ord_m = np.argsort(mz_k, kind="mergesort")
+                    mz_k, w_k = mz_k[ord_m], w_k[ord_m]
+                cos_d, _, fd, _, fabs = fill_peak_analog_slot(
+                    ev_i,
+                    ev_i,
+                    slot_r,
+                    q_peaks,
+                    v["p_slot"],
+                    v["p_mz"],
+                    v["p_w"],
+                    v["s_adduct"],
+                    corpus.adduct_carrier,
+                    q_mass,
+                    float(s.mono[cand]),
+                    a_cc,
+                    mz_k,
+                    w_k,
+                    len(mz_k),
+                    v["p_analog"],
+                )
+            else:
+                cos_d, fd, fabs = 0.0, 0.0, 0.0
+        else:
+            cos_d, fd, fabs = 0.0, 0.0, 0.0
+        v["c_feat"][ev_i, slot_r, 0] = cos_d
+        v["c_feat"][ev_i, slot_r, 1] = cos_d
+        v["c_feat"][ev_i, slot_r, 2] = fd
+        v["c_feat"][ev_i, slot_r, 3] = 0.0
+        if is_v2:
+            v["c_feat"][ev_i, slot_r, 4] = fabs
+            v["c_feat"][ev_i, slot_r, 5] = 1.0
+        slot_r += 1
 
 
 class WriterBatchDataset(torch.utils.data.IterableDataset):
@@ -913,11 +1115,11 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
         if shares.sum() <= 0:
             raise RuntimeError("no usable training molecules in any bucket")
         self.bucket_p = shares / shares.sum()
-        if len(self.bucket_p) >= 3 and len(self.fit_by_bucket[2]) > 0 and self.bucket_p[2] < 0.08:
-            p2 = 0.08
-            rem = self.bucket_p[:2]
-            rem = rem / rem.sum() * (1.0 - p2)
-            self.bucket_p = np.array([rem[0], rem[1], p2], dtype=np.float64)
+        if len(self.bucket_p) >= 2 and len(self.fit_by_bucket[-1]) > 0 and self.bucket_p[-1] < 0.08:
+            p_last = 0.08
+            rem = self.bucket_p[:-1]
+            if rem.sum() > 0:
+                self.bucket_p = np.concatenate([rem / rem.sum() * (1.0 - p_last), [p_last]])
         self._ready = True
 
     def _encode_target_tokens(self, mol_id: int, max_len: int, rng: np.random.Generator) -> np.ndarray:
@@ -931,172 +1133,6 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                     return ids.astype(np.uint8)
         a, b = int(c.mol_tok_off[mol_id]), int(c.mol_tok_off[mol_id + 1])
         return np.asarray(c.mol_tok[a:b], dtype=np.uint8)
-
-    def _fill_measured_context(
-        self,
-        v: dict[str, np.ndarray],
-        ev_i: int,
-        mol_id: int,
-        rng: np.random.Generator,
-    ) -> None:
-        c = self.corpus
-        an = c.analog
-        if an is None or self.config.context <= 0 or rng.random() < self.ctx_drop_p:
-            return
-        k_slots = self.config.context
-        la = v["c_tok"].shape[2]
-        ad0 = int(v["s_adduct"][ev_i, 0])
-        is_neg = ad0 >= 0 and c.adduct_carrier[ad0] == 3
-        nb_idx_row = an.neg_idx[mol_id] if is_neg else an.pos_idx[mol_id]
-        nb_sim_row = an.neg_sim[mol_id] if is_neg else an.pos_sim[mol_id]
-        c_idxs, c_mols, c_sims = filter_analog_edges(
-            mol_id,
-            c.mol_all_keys[mol_id],
-            np.asarray(nb_idx_row),
-            np.asarray(nb_sim_row, dtype=np.float32),
-            an.mol_id,
-            an.cluster,
-            c.guard,
-            c.mol_all_keys,
-            k_slots * 2,
-        )
-        if not c_idxs:
-            return
-        n_pick = min(len(c_idxs), k_slots)
-        if len(c_idxs) > n_pick and rng.random() < 0.5:
-            perm = rng.choice(len(c_idxs), size=n_pick, replace=False)
-        else:
-            perm = np.arange(n_pick)
-        q_mass = float(c.mol_mass[mol_id])
-        q_peaks = int((v["p_slot"][ev_i] != ABSENT).sum())
-        is_v2 = self.config.context_v2
-        for slot_r, p_i in enumerate(perm.tolist()):
-            ci = c_idxs[p_i]
-            nm = c_mols[p_i]
-            sim_v = c_sims[p_i]
-            a0, b0 = int(c.mol_tok_off[nm]), int(c.mol_tok_off[nm + 1])
-            ln = b0 - a0
-            if ln <= 0 or ln > la:
-                continue
-            v["c_tok"][ev_i, slot_r, :ln] = c.mol_tok[a0:b0]
-            v["c_formula"][ev_i, slot_r] = c.mol_formula[nm]
-            if q_peaks > 0:
-                rmz = np.asarray(an.ref_mz[ci], dtype=np.float32)
-                rw = np.asarray(an.ref_w[ci], dtype=np.float32)
-                ok = (rmz > 0.0) & (rw > 0.0)
-                rmz_k, rw_k = rmz[ok], rw[ok]
-                if len(rmz_k) > 1 and (rmz_k[1:] < rmz_k[:-1]).any():
-                    ord_m = np.argsort(rmz_k, kind="mergesort")
-                    rmz_k, rw_k = rmz_k[ord_m], rw_k[ord_m]
-                a_ad = int(an.adduct_id[ci])
-                a_cc = int(c.adduct_carrier[a_ad]) if 0 <= a_ad < len(c.adduct_carrier) else -1
-                cos, fd, fs, fabs = fill_peak_analog_slot(
-                    ev_i,
-                    ev_i,
-                    slot_r,
-                    q_peaks,
-                    v["p_slot"],
-                    v["p_mz"],
-                    v["p_w"],
-                    v["s_adduct"],
-                    c.adduct_carrier,
-                    q_mass,
-                    float(an.mass[ci]),
-                    a_cc,
-                    rmz_k,
-                    rw_k,
-                    len(rmz_k),
-                    v["p_analog"],
-                )
-            else:
-                cos, fd, fs, fabs = 0.0, 0.0, 0.0, 0.0
-            v["c_feat"][ev_i, slot_r, 0] = sim_v
-            v["c_feat"][ev_i, slot_r, 1] = cos
-            v["c_feat"][ev_i, slot_r, 2] = fd
-            v["c_feat"][ev_i, slot_r, 3] = fs
-            if is_v2:
-                v["c_feat"][ev_i, slot_r, 4] = fabs
-                v["c_feat"][ev_i, slot_r, 5] = 0.0
-
-    def _fill_synth_isomer_context(
-        self,
-        v: dict[str, np.ndarray],
-        ev_i: int,
-        row_id: int,
-        rng: np.random.Generator,
-    ) -> None:
-        c = self.corpus
-        s = c.distill
-        if s is None or self.config.context <= 0 or rng.random() < self.ctx_drop_p:
-            return
-        fg = int(s.fgroup[row_id])
-        lo, hi = int(s.formula_off[fg]), int(s.formula_off[fg + 1])
-        if hi - lo <= 1:
-            return
-        k_slots = self.config.context
-        la = v["c_tok"].shape[2]
-        q_mass = float(s.mono[row_id])
-        q_peaks = int((v["p_slot"][ev_i] != ABSENT).sum())
-        is_v2 = self.config.context_v2
-        target_ik = s.ik14[row_id]
-        span = hi - lo
-        trials = min(span, k_slots * 4)
-        picks = lo + rng.choice(span, size=trials, replace=False) if span > trials else np.arange(lo, hi)
-        slot_r = 0
-        ad0 = int(v["s_adduct"][ev_i, 0])
-        ch = 4 if (ad0 >= 0 and c.adduct_carrier[ad0] == 3) else 1
-        a_cc = 3 if ch >= 3 else 0
-        for cand in picks.tolist():
-            if slot_r >= k_slots:
-                break
-            if cand == row_id or not bool(s.clean_mask[cand]) or s.ik14[cand] == target_ik:
-                continue
-            a0, b0 = int(s.tok_off[cand]), int(s.tok_off[cand + 1])
-            ln = b0 - a0
-            if ln <= 0 or ln > la:
-                continue
-            v["c_tok"][ev_i, slot_r, :ln] = s.tok[a0:b0]
-            v["c_formula"][ev_i, slot_r] = s.formulas[cand]
-            if q_peaks > 0:
-                mz_r = np.asarray(s.top_mz[cand, ch], dtype=np.float32)
-                pr_r = np.asarray(s.top_prob[cand, ch], dtype=np.float32)
-                ok = (mz_r > 1.0) & (pr_r > 1e-4)
-                mz_k, pr_k = mz_r[ok], pr_r[ok]
-                if len(mz_k) > 0:
-                    w_k = np.sqrt(np.clip(pr_k / max(float(pr_k.max()), 1e-12), 0.0, 1.0)).astype(np.float32)
-                    if len(mz_k) > 1 and (mz_k[1:] < mz_k[:-1]).any():
-                        ord_m = np.argsort(mz_k, kind="mergesort")
-                        mz_k, w_k = mz_k[ord_m], w_k[ord_m]
-                    cos, fd, _, fabs = fill_peak_analog_slot(
-                        ev_i,
-                        ev_i,
-                        slot_r,
-                        q_peaks,
-                        v["p_slot"],
-                        v["p_mz"],
-                        v["p_w"],
-                        v["s_adduct"],
-                        c.adduct_carrier,
-                        q_mass,
-                        float(s.mono[cand]),
-                        a_cc,
-                        mz_k,
-                        w_k,
-                        len(mz_k),
-                        v["p_analog"],
-                    )
-                else:
-                    cos, fd, fabs = 0.0, 0.0, 0.0
-            else:
-                cos, fd, fabs = 0.0, 0.0, 0.0
-            v["c_feat"][ev_i, slot_r, 0] = cos
-            v["c_feat"][ev_i, slot_r, 1] = cos
-            v["c_feat"][ev_i, slot_r, 2] = fd
-            v["c_feat"][ev_i, slot_r, 3] = 0.0
-            if is_v2:
-                v["c_feat"][ev_i, slot_r, 4] = fabs
-                v["c_feat"][ev_i, slot_r, 5] = 1.0
-            slot_r += 1
 
     def build_batch(self, bucket_id: int, rng: np.random.Generator) -> tuple[int, torch.Tensor]:
         c = self.corpus
@@ -1129,7 +1165,7 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                 aug_rate=self.aug_rate,
                 ce_drop_p=self.ce_drop_p,
             )
-            self._fill_measured_context(v, i, mol_id, rng)
+            _fill_analog_context_row(v, i, mol_id, c, self.config, rng, ctx_drop_p=self.ctx_drop_p)
 
         if b.synth > 0 and c.distill is not None and len(self.synth_by_bucket[bucket_id]) > 0:
             spool = self.synth_by_bucket[bucket_id]
@@ -1140,7 +1176,7 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                 v["tokens"][ev_i, : b0 - a0] = c.distill.tok[a0:b0]
                 v["formula"][ev_i] = c.distill.formulas[row_id]
                 _fill_synth_row(v, ev_i, row_id, c.distill, c.deltas, self.config, rng, ce_drop_p=self.ce_drop_p)
-                self._fill_synth_isomer_context(v, ev_i, row_id, rng)
+                _fill_synth_isomer_context_row(v, ev_i, row_id, c, self.config, rng, ctx_drop_p=self.ctx_drop_p)
 
         if b.alone > 0:
             use_synth_alone = c.distill is not None and len(self.synth_by_bucket[bucket_id]) > 0
@@ -1182,6 +1218,7 @@ def build_eval_batches(
     max_queries: int = 512,
     batch_size: int = 32,
     seed: int = 20261214,
+    with_analog: bool = False,
 ) -> list[tuple[Bucket, torch.Tensor]]:
     rng = np.random.default_rng(seed)
     n_held = len(corpus.held_mols)
@@ -1213,5 +1250,7 @@ def build_eval_batches(
                 aug_rate=0.0,
                 ce_drop_p=0.0,
             )
+            if with_analog:
+                _fill_analog_context_row(v, i, mol_id, corpus, config, None, ctx_drop_p=0.0)
         out.append((b, torch.from_numpy(buf)))
     return out

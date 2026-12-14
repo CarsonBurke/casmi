@@ -11,22 +11,34 @@ import torch
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.core.chem import ELEMENT_INDEX, formula_vector, parse_formula
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, formula_vector, parse_formula
 from casmi.core.spectra import AdductVocab
-from casmi.models.writer.annotate import adduct_carrier_table
+from casmi.models.inverse.annotate import ion_deltas
+from casmi.models.writer.annotate import (
+    ALTS,
+    DM_13C,
+    DM_37CL,
+    adduct_carrier_table,
+    annotate_top_iso,
+    fill_peak_analog_slot,
+)
 from casmi.models.writer.data import (
     DATA_ROOT,
     DEFAULT_ANALOG_IDX_F0,
     DEFAULT_ANALOG_NBRS_F0,
+    DEFAULT_DISTILL_DIR,
     BatchShape,
     Bucket,
     CrossfitAnalogStore,
+    DistillSynthStore,
     assert_no_fold_leakage,
     compute_fold_guard,
     filter_analog_edges,
 )
 from casmi.models.writer.decode import (
     WriterCandidateProvider,
+    WriterDecodeWorkspace,
+    build_context_rows,
     build_evidence_rows,
     decode_portfolio,
     make_analog_seed,
@@ -34,6 +46,7 @@ from casmi.models.writer.decode import (
 )
 from casmi.models.writer.grammar import FormulaConstrainedGrammar
 from casmi.models.writer.model import (
+    N_ELEMENTS,
     AnalogWriter,
     WriterConfig,
     teacher_sums,
@@ -47,7 +60,7 @@ from casmi.models.writer.vocab import (
     random_smiles,
     tokenize,
 )
-from casmi.nn.training import lr_at, make_optimizers, set_lr_scale
+from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
 from casmi.pipeline.crossfit import folds
 
 I_H = ELEMENT_INDEX["H"]
@@ -458,8 +471,6 @@ def test_kv_cache_decode_exact_logit_parity(context_slots: int):
     assert max_diff < 1e-3, f"KV-cache parity diff {max_diff} >= 1e-3"
 
     if context_slots > 0:
-        from casmi.models.writer.decode import WriterDecodeWorkspace
-
         ws = WriterDecodeWorkspace(
             model,
             vocab,
@@ -493,15 +504,28 @@ def test_decode_workspace_portfolio_and_c3_adapter():
     model = AnalogWriter(cfg, vocab).eval()
 
     scans = [
-        {"adduct": "[M+H]+", "precursor_mz": 75.044, "ce": [20.0, 40.0], "mz": [45.033, 57.033], "intensity": [100.0, 40.0]},
+        {"adduct": "[M+H]+", "precursor_mz": 75.044, "ce": [20.0, 0.0, -5.0], "mz": [45.033, 57.033], "intensity": [100.0, 40.0]},
+        {"adduct": "[M+Na]+", "precursor_mz": float("nan"), "collision_energy_ev": [40.0], "mz": [45.033], "intensity": [80.0]},
     ]
     formulas = np.stack([formula_vector(parse_formula("C3H6O2"))], axis=0)
     ev = build_evidence_rows([scans], formulas, adduct_vocab, cfg)
+    assert np.isfinite(ev["s_pmz"]).all()
+    assert ev["s_pmz"][0, 1] == 0.0
+    assert np.isnan(ev["s_ce"][0, 0, 1]) and np.isnan(ev["s_ce"][0, 0, 2])
+    assert ev["s_ce"][0, 1, 0] == 40.0
     ad_carrier = adduct_carrier_table(adduct_vocab.names)
 
     seed_lib = make_analog_seed("CC(=O)O", np.array([45.033, 61.028]), np.array([1.0, 0.5]), sim=0.72, carrier=0, kind=0.0)
     seed_db = make_analog_seed("COC(=O)C", np.array([45.033, 57.033]), np.array([0.9, 0.4]), sim=0.60, carrier=0, kind=1.0)
     assert seed_lib is not None and seed_db is not None
+
+    ctx_lib = build_context_rows(ev, formulas, cfg, vocab, ad_carrier, spectral_analogs=[[seed_lib]], slice_kind="lib")
+    assert ctx_lib["c_feat"][0, 0, 0] > 0.0
+    assert abs(float(ctx_lib["c_feat"][0, 0, 0]) - 0.72) > 1e-4
+    assert ctx_lib["c_feat"][0, 0, 1] >= ctx_lib["c_feat"][0, 0, 0] - 1e-6
+
+    with pytest.raises(ValueError):
+        decode_portfolio(model, vocab, ev, formulas, ad_carrier, preset="blind", draws_per_slice=0, fp32=True, use_compile=False, use_cuda_graph=False)
 
     cands_list = decode_portfolio(
         model,
@@ -532,7 +556,7 @@ def test_decode_workspace_portfolio_and_c3_adapter():
         model,
         vocab,
         adduct_vocab,
-        preset="lib_only",
+        preset="v2",
         draws_per_slice=8,
         width=8,
         max_candidates=16,
@@ -542,12 +566,55 @@ def test_decode_workspace_portfolio_and_c3_adapter():
     )
     extra_fn = make_extra_candidates_fn(provider)
     excl = {c.key for c in cands_list[0][:1]}
-    rows = extra_fn(scans, ["C3H6O2"], spectral_analogs=[seed_lib], exclude_keys=excl)
+    bag_ctx = {
+        "molecule_id": "q0",
+        "query_mass": 74.0368,
+        "scans": scans,
+        "top_formulas": ["C3H6O2"],
+        "top_formula_vecs": [target_vec],
+        "cat_top_smiles": ["COC(=O)C"],
+    }
+    seeds_ctx = {
+        "spec_seeds": [("QTBSBXVTEAMEQO", "CC(=O)O", 60.0211, 0.72)],
+        "analog_neighbors": [
+            {
+                "ref_key": "QTBSBXVTEAMEQO",
+                "ref_smiles": "CC(=O)O",
+                "ref_mz": np.array([45.033, 61.028], dtype=np.float32),
+                "ref_w": np.array([1.0, 0.5], dtype=np.float32),
+                "sim": 0.72,
+                "adduct": "[M+H]+",
+            }
+        ],
+        "exclude_keys": excl,
+    }
+    rows = extra_fn(bag_ctx, seeds_ctx)
     assert all(r["key"] not in excl for r in rows)
     for r in rows:
+        assert r["route"] == "c3_writer"
         mol = Chem.MolFromSmiles(r["smiles"])
         assert mol is not None
         assert np.array_equal(formula_vector(parse_formula(CalcMolFormula(mol))), target_vec)
+
+    mem_b, msk_b = model.encode_formula(torch.as_tensor(np.stack([formula_vector(parse_formula("C2H6Si"))])))
+    ws_oov = WriterDecodeWorkspace(
+        model,
+        vocab,
+        mem_b,
+        msk_b,
+        model.token_atoms,
+        width=2,
+        length=12,
+        fp32=True,
+        strict_smiles=False,
+        use_compile=False,
+        use_cuda_graph=False,
+    )
+    _, sc_oov, done_oov = ws_oov.sample_rounds(
+        model.heavy(torch.as_tensor(np.stack([formula_vector(parse_formula("C2H6Si"))]))), 1
+    )
+    assert not bool(done_oov.any()) and not bool(torch.isfinite(sc_oov).any())
+    ws_oov.close()
 
 
 def test_fold_disjoint_guard_and_leak_assertions():
@@ -634,13 +701,71 @@ def test_real_crossfit_f0_analog_edges_leak_free():
         store.release_cache()
 
 
-def test_supervised_normuon_wsd_smoke_step():
+def test_distill_store_fail_closed_for_held_fold(tmp_path: Path):
+    vocab = Vocab.default()
+    adduct_vocab = AdductVocab(["[M+H]+", "[M-H]-"])
+    if DEFAULT_DISTILL_DIR.is_dir():
+        with pytest.raises(ValueError, match="not certified S2"):
+            DistillSynthStore(DEFAULT_DISTILL_DIR, set(), vocab, adduct_vocab, held=(0,))
+    bad_dir = tmp_path / "unverified_distill"
+    bad_dir.mkdir()
+    with pytest.raises(ValueError, match="requires an S2"):
+        DistillSynthStore(bad_dir, set(), vocab, adduct_vocab, held=(0,))
+
+
+def test_annotate_top_iso_branch_and_bound_and_same_polarity_analog():
+    fvec = formula_vector(parse_formula("C14H18ClNO3")).astype(np.int64)
+    deltas = ion_deltas(1, float("nan"))
+    frag_a = formula_vector(parse_formula("C7H6ClO")).astype(np.float64)
+    m_mono = float(frag_a @ ELEMENT_MASSES) + float(deltas[0])
+    m_c13 = m_mono + DM_13C
+    m_cl37 = m_mono + DM_37CL
+    mz = np.array([m_mono, m_c13, m_cl37, 50.0001], dtype=np.float64)
+    alt = np.zeros((len(mz), ALTS, N_ELEMENTS), dtype=np.uint8)
+    err = np.zeros((len(mz), ALTS), dtype=np.int16)
+    kind = np.zeros((len(mz), ALTS), dtype=np.uint8)
+    fit = np.zeros(len(mz), dtype=np.uint8)
+    annotate_top_iso(fvec, mz, deltas, alt, err, kind, fit)
+    assert int(fit[0]) >= 1 and int(kind[0, 0]) == 0
+    assert int(fit[1]) >= 1 and int(kind[1, 0]) in (0, 2)
+    assert int(fit[2]) >= 1 and int(kind[2, 0]) in (0, 2, 4)
+
+    ad_carrier = adduct_carrier_table(["[M+H]+", "[M+Na]+", "[M-H]-"])
+    p_slot = np.array([[0, 0]], dtype=np.uint8)
+    p_mz = np.array([[100.05, 150.08]], dtype=np.float32)
+    p_w = np.array([[1.0, 0.5]], dtype=np.float32)
+    s_adduct = np.array([[1]], dtype=np.int16)
+    out_pa = np.zeros((1, 2, 1, 4), dtype=np.float32)
+    cos_d, cos_m, fd, fs, _ = fill_peak_analog_slot(
+        0,
+        0,
+        0,
+        2,
+        p_slot,
+        p_mz,
+        p_w,
+        s_adduct,
+        ad_carrier,
+        250.10,
+        236.08435,
+        0,
+        np.array([100.05, 136.06435], dtype=np.float32),
+        np.array([1.0, 0.6], dtype=np.float32),
+        2,
+        out_pa,
+    )
+    assert cos_d > 0.5 and cos_m > cos_d and fd > 0.5 and fs > 0.2
+
+
+def test_supervised_normuon_wsd_smoke_step_and_resume(tmp_path: Path):
     vocab = Vocab.default()
     cfg = _tiny_config()
     recipe = TrainRecipe(steps=10, warmup=2, decay=3, schedule="wsd", optimizer="normuon", lr=1e-3, muon_lr=0.01)
     torch.manual_seed(99)
     model = AnalogWriter(cfg, vocab).train()
+    params = [p for p in model.parameters() if p.requires_grad]
     opts = make_optimizers(model, model.hidden_matrices(), recipe)
+    ema = EMA(params, 0.9)
     tokens, formula, ev = _synthetic_batch(cfg, vocab, ["CCO", "c1ccccc1", "CC(=O)O", "CCN"])
 
     losses: list[float] = []
@@ -655,9 +780,42 @@ def test_supervised_normuon_wsd_smoke_step():
         loss.backward()
         for opt in opts:
             opt.step()
+        ema.update()
         losses.append(float(loss.item()))
     assert all(np.isfinite(x) for x in losses)
     assert losses[-1] < losses[0]
+
+    ckpt_p = tmp_path / "last.pt"
+    torch.save(
+        {"model": model.state_dict(), "ema": ema.state_dict(), "opts": [o.state_dict() for o in opts], "step": 4},
+        ckpt_p,
+    )
+    dev = torch.device("cpu")
+    model2 = AnalogWriter(cfg, vocab).to(dev)
+    params2 = [p for p in model2.parameters() if p.requires_grad]
+    opts2 = make_optimizers(model2, model2.hidden_matrices(), recipe)
+    ema2 = EMA(params2, 0.9)
+    saved = torch.load(ckpt_p, map_location=dev, weights_only=False)
+    model2.load_state_dict(saved["model"], strict=True)
+    ema_st = dict(saved["ema"], avg=[t.to(dev) for t in saved["ema"]["avg"]])
+    if isinstance(ema_st.get("n"), torch.Tensor):
+        ema_st["n"] = ema_st["n"].to(dev)
+    ema2.load_state_dict(ema_st)
+    for opt, st in zip(opts2, saved["opts"], strict=True):
+        opt.load_state_dict(st)
+        for g in opt.param_groups:
+            g["lr"] = g["lr"].to(dev) if isinstance(g["lr"], torch.Tensor) else torch.tensor(float(g["lr"]), device=dev)
+    for p1, p2 in zip(ema.avg, ema2.avg, strict=True):
+        assert torch.allclose(p1, p2)
+    set_lr_scale(opts2, 0.5)
+    for opt in opts2:
+        opt.zero_grad(set_to_none=True)
+    logits2 = model2(tokens[:, :-1], formula, ev)
+    sums2 = teacher_sums(logits2, tokens[:, 1:].long(), cfg.pad)
+    (sums2[:, 0].sum() / sums2[:, 1].sum()).backward()
+    for opt in opts2:
+        opt.step()
+    ema2.update()
 
 
 def test_zero_comments_and_zero_docstrings_in_writer_files():

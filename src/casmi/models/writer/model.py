@@ -414,7 +414,7 @@ class AnalogWriter(nn.Module):
                 self.ctx_unexplained = None
                 self.ctx_kind = None
             self.ctx_encoder = nn.ModuleList(
-                TransformerBlock(self.d_ctx, ctx_heads, ffn_mult=2, dropout=c.dropout)
+                RotaryEncoderBlock(self.d_ctx, ctx_heads, ffn_mult=2, dropout=c.dropout, rot_heads=0)
                 for _ in range(c.context_layers)
             )
             self.ctx_norm = nn.LayerNorm(self.d_ctx)

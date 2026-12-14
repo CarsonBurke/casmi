@@ -201,6 +201,7 @@ class WriterDecodeWorkspace:
             grouped_cross=self.grouped_cross,
         )
         self.atoms = atoms.to(device=device, dtype=torch.float32)
+        self.has_elem_tok = (self.atoms > 0).any(0)
         self.token = torch.full((self.total,), vocab.bos, device=device, dtype=torch.long)
         self.remaining = torch.zeros(self.total, atoms.shape[-1], device=device, dtype=torch.float32)
         self.done = torch.zeros(self.total, device=device, dtype=torch.bool)
@@ -244,7 +245,9 @@ class WriterDecodeWorkspace:
             allowed[:, self.vocab.pad] = False
             allowed[:, self.vocab.bos] = False
             allowed[:, self.vocab.eos] = heavy_complete
-            failed = torch.zeros_like(inactive)
+            oov_elem = ((self.remaining > 0) & (~self.has_elem_tok[None])).any(-1)
+            allowed = allowed & (~oov_elem[:, None])
+            failed = (~allowed.any(-1) | oov_elem) & ~inactive
         else:
             allowed = self.grammar.mask(allowed, heavy_complete, self.remaining, self.cache.position)
             failed = ~allowed.any(-1) & ~inactive
@@ -257,19 +260,16 @@ class WriterDecodeWorkspace:
         lc[:, self.vocab.eos] = torch.where(inactive, 0.0, lc[:, self.vocab.eos])
         logp = F.log_softmax(lc, -1)
         probs = F.softmax(lc / self.temperature, -1)
-        if self.grammar is not None:
-            logp = logp.masked_fill(failed[:, None], -torch.inf)
+        logp = logp.masked_fill(failed[:, None], -torch.inf)
         return logp, probs
 
     def _finish_sample(self, logp: torch.Tensor, next_token: torch.Tensor) -> None:
         idx = next_token[:, None]
         chosen = logp.gather(1, idx)[:, 0]
+        active = ~self.done & self.score.isfinite() & chosen.isfinite()
         if self.grammar is not None:
-            active = ~self.done & self.score.isfinite() & chosen.isfinite()
             self.grammar.advance(next_token, active)
-            self.done.logical_or_(active & (next_token == self.vocab.eos))
-        else:
-            self.done.logical_or_(next_token == self.vocab.eos)
+        self.done.logical_or_(active & (next_token == self.vocab.eos))
         self.score.add_(chosen)
         self.token.copy_(next_token)
         self.ids.index_copy_(1, self.cache.position.reshape(1), idx)
@@ -394,7 +394,7 @@ class WriterDecodeWorkspace:
         self._copy_tiled(self.cache.mask, mask, self.cond_pad)
 
     def _enough_finished(self, frac: float) -> bool:
-        finished = self.done if self.grammar is None else (self.done | ~self.score.isfinite())
+        finished = self.done | ~self.score.isfinite()
         if frac >= 1.0:
             return bool(finished.all())
         target = max(1, math.ceil(float(frac) * self.total))
@@ -495,11 +495,13 @@ def build_evidence_rows(
             sl = valid_slots
             valid_slots += 1
             out["s_adduct"][i, sl] = ad_id
-            out["s_pmz"][i, sl] = float(sc.get("precursor_mz") or 0.0)
-            ce_vals = sc.get("ce")
+            pmz_raw = sc.get("precursor_mz")
+            pmz_val = float(pmz_raw) if pmz_raw is not None else 0.0
+            out["s_pmz"][i, sl] = pmz_val if (math.isfinite(pmz_val) and pmz_val > 0.0) else 0.0
+            ce_vals = sc.get("ce") if sc.get("ce") is not None else sc.get("collision_energy_ev")
             if ce_vals is not None:
                 ce_arr = np.asarray(ce_vals, dtype=np.float32).reshape(-1)[: config.energies]
-                out["s_ce"][i, sl, : len(ce_arr)] = ce_arr
+                out["s_ce"][i, sl, : len(ce_arr)] = np.where(np.isfinite(ce_arr) & (ce_arr > 0.0), ce_arr, np.nan)
             mz = np.asarray(sc.get("mz", ()), dtype=np.float64).reshape(-1)
             inten = np.asarray(sc.get("intensity", ()), dtype=np.float32).reshape(-1)
             ok = np.isfinite(mz) & np.isfinite(inten) & (mz > 0.0) & (inten > 0.0)
@@ -598,10 +600,13 @@ def build_context_rows(
             if q_peaks > 0 and len(seed.mz) > 0:
                 mz_a = np.asarray(seed.mz, dtype=np.float32)
                 w_a = np.asarray(seed.w, dtype=np.float32)
+                w_max = float(w_a.max())
+                if w_max > 0.0:
+                    w_a = w_a / w_max
                 if len(mz_a) > 1 and (mz_a[1:] < mz_a[:-1]).any():
                     ord_m = np.argsort(mz_a, kind="mergesort")
                     mz_a, w_a = mz_a[ord_m], w_a[ord_m]
-                cos, fd, fs, fabs = fill_peak_analog_slot(
+                cos_d, cos_m, fd, fs, fabs = fill_peak_analog_slot(
                     i,
                     i,
                     slot_r,
@@ -620,17 +625,11 @@ def build_context_rows(
                     ctx["p_analog"],
                 )
             else:
-                cos, fd, fs, fabs = 0.0, 0.0, 0.0, 0.0
-            if kind_val >= 0.5:
-                ctx["c_feat"][i, slot_r, 0] = cos
-                ctx["c_feat"][i, slot_r, 1] = cos
-                ctx["c_feat"][i, slot_r, 2] = fd
-                ctx["c_feat"][i, slot_r, 3] = 0.0
-            else:
-                ctx["c_feat"][i, slot_r, 0] = float(seed.sim)
-                ctx["c_feat"][i, slot_r, 1] = cos
-                ctx["c_feat"][i, slot_r, 2] = fd
-                ctx["c_feat"][i, slot_r, 3] = fs
+                cos_d, cos_m, fd, fs, fabs = 0.0, 0.0, 0.0, 0.0, 0.0
+            ctx["c_feat"][i, slot_r, 0] = cos_d
+            ctx["c_feat"][i, slot_r, 1] = cos_d if kind_val >= 0.5 else cos_m
+            ctx["c_feat"][i, slot_r, 2] = fd
+            ctx["c_feat"][i, slot_r, 3] = 0.0 if kind_val >= 0.5 else fs
             if is_v2:
                 ctx["c_feat"][i, slot_r, 4] = fabs
                 ctx["c_feat"][i, slot_r, 5] = kind_val
@@ -711,6 +710,10 @@ def decode_portfolio(
     c = model.config
     n = len(formulas)
     slice_names, slice_temps, slice_kinds = PORTFOLIO_PRESETS[preset]
+    if draws_per_slice <= 0:
+        raise ValueError(f"draws_per_slice must be positive, got {draws_per_slice}")
+    if width <= 0:
+        raise ValueError(f"width must be positive, got {width}")
     if draws_per_slice % width != 0:
         width = min(width, draws_per_slice)
         rounds = max(1, (draws_per_slice + width - 1) // width)
@@ -935,7 +938,9 @@ class WriterCandidateProvider:
                 "smiles": c.smiles,
                 "key": c.key,
                 "formula": c.formula,
+                "route": c.source,
                 "source": c.source,
+                "pms3": 0.0,
                 "writer_logp": c.logp,
                 "writer_count": c.count,
             }
@@ -943,22 +948,108 @@ class WriterCandidateProvider:
         ]
 
 
-def make_extra_candidates_fn(provider: WriterCandidateProvider):
-    def _extra_candidates_fn(
-        scans: list[dict],
-        target_formulas: list[str | np.ndarray],
-        *,
-        spectral_analogs: list[AnalogSeed] | None = None,
-        db_seeds: list[AnalogSeed] | None = None,
-        exclude_keys: set[str] | None = None,
-        max_candidates: int | None = None,
-    ) -> list[dict]:
+def make_extra_candidates_fn(
+    provider: WriterCandidateProvider,
+    *,
+    analog_lookup=None,
+    db_seed_lookup=None,
+    max_formulas: int = 4,
+    max_candidates: int | None = None,
+):
+    ad_carrier = provider.adduct_carrier
+    ad_index = provider.adduct_vocab.index
+
+    def _seeds_from_ctx(bag_ctx: dict, seeds_ctx: dict) -> tuple[list[AnalogSeed], list[AnalogSeed]]:
+        spec_out: list[AnalogSeed] = []
+        seen_spec: set[str] = set()
+        for nb in seeds_ctx.get("analog_neighbors") or ():
+            if len(spec_out) >= 4:
+                break
+            smi = str(nb.get("ref_smiles") or "")
+            rk = str(nb.get("ref_key") or "")
+            if not smi and analog_lookup is not None and rk:
+                got = analog_lookup(rk)
+                if got is not None:
+                    smi = str(got.get("smiles") or "")
+                    nb = {**nb, **got}
+            if not smi or smi in seen_spec:
+                continue
+            mz = nb.get("ref_mz") if nb.get("ref_mz") is not None else nb.get("mz")
+            w = nb.get("ref_w") if nb.get("ref_w") is not None else nb.get("w")
+            if mz is None or w is None:
+                if analog_lookup is not None and rk:
+                    got = analog_lookup(rk)
+                    if got is not None:
+                        mz = got.get("mz")
+                        w = got.get("w")
+                if mz is None or w is None:
+                    mz = np.zeros(0, dtype=np.float32)
+                    w = np.zeros(0, dtype=np.float32)
+            carrier = int(nb["carrier"]) if "carrier" in nb and nb["carrier"] is not None else -1
+            if carrier < 0 and nb.get("adduct") in ad_index:
+                carrier = int(ad_carrier[ad_index[str(nb["adduct"])]])
+            sim = float(nb.get("sim") if nb.get("sim") is not None else (nb.get("score") or 0.5))
+            seed = make_analog_seed(smi, np.asarray(mz), np.asarray(w), sim=sim, carrier=carrier, kind=0.0)
+            if seed is not None:
+                seen_spec.add(smi)
+                spec_out.append(seed)
+        if not spec_out:
+            for item in seeds_ctx.get("spec_seeds") or ():
+                if len(spec_out) >= 4:
+                    break
+                rk, smi = str(item[0]), str(item[1])
+                sim = float(item[3]) if len(item) >= 4 else 0.5
+                if not smi or smi in seen_spec:
+                    continue
+                mz = np.zeros(0, dtype=np.float32)
+                w = np.zeros(0, dtype=np.float32)
+                carrier = -1
+                if analog_lookup is not None:
+                    got = analog_lookup(rk) or analog_lookup(smi)
+                    if got is not None:
+                        mz = np.asarray(got.get("mz", ()), dtype=np.float32)
+                        w = np.asarray(got.get("w", ()), dtype=np.float32)
+                        carrier = int(got.get("carrier", -1))
+                seed = make_analog_seed(smi, mz, w, sim=sim, carrier=carrier, kind=0.0)
+                if seed is not None:
+                    seen_spec.add(smi)
+                    spec_out.append(seed)
+
+        db_out: list[AnalogSeed] = []
+        seen_db: set[str] = set()
+        for smi in (bag_ctx.get("cat_top_smiles") or ())[:4]:
+            smi_s = str(smi or "")
+            if not smi_s or smi_s in seen_db:
+                continue
+            mz = np.zeros(0, dtype=np.float32)
+            w = np.zeros(0, dtype=np.float32)
+            carrier = -1
+            if db_seed_lookup is not None:
+                got = db_seed_lookup(smi_s)
+                if got is not None:
+                    mz = np.asarray(got.get("mz", ()), dtype=np.float32)
+                    w = np.asarray(got.get("w", ()), dtype=np.float32)
+                    carrier = int(got.get("carrier", -1))
+            seed = make_analog_seed(smi_s, mz, w, sim=0.0, carrier=carrier, kind=1.0)
+            if seed is not None:
+                seen_db.add(smi_s)
+                db_out.append(seed)
+        return spec_out, db_out
+
+    def _extra_candidates_fn(bag_ctx: dict, seeds_ctx: dict) -> list[dict]:
+        scans = list(bag_ctx.get("scans") or ())
+        raw_f = bag_ctx.get("top_formula_vecs") or bag_ctx.get("top_formulas") or ()
+        target_formulas = list(raw_f)[:max_formulas]
+        if not scans or not target_formulas:
+            return []
+        spec_seeds, db_seeds = _seeds_from_ctx(bag_ctx, seeds_ctx)
+        excl = set(seeds_ctx.get("exclude_keys") or ())
         return provider(
             scans=scans,
             target_formulas=target_formulas,
-            spectral_analogs=spectral_analogs,
-            db_seeds=db_seeds,
-            exclude_keys=exclude_keys,
+            spectral_analogs=spec_seeds or None,
+            db_seeds=db_seeds or None,
+            exclude_keys=excl or None,
             max_candidates=max_candidates,
         )
 
