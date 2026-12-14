@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import importlib
 import inspect
 import json
 import math
+import multiprocessing as mp
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
@@ -19,7 +22,7 @@ from rdkit.Chem import rdFingerprintGenerator, rdMolDescriptors
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
 from casmi.core import isotopes
-from casmi.core.chem import ELEMENT_MASSES, MONOISOTOPIC, formula_vector, parse_formula
+from casmi.core.chem import ELEMENT_MASSES, MONOISOTOPIC, formula_vector, metric_keys_chunk, parse_formula
 from casmi.core.runtime import deadline_exceeded, shard_workers
 from casmi.pipeline.crossfit import (
     analog_edits,
@@ -55,20 +58,63 @@ def _fast_ik14(smi: str) -> str:
         return ""
 
 
-@lru_cache(maxsize=65536)
+_CANON_MK_CACHE_MAX = 262_144
+_CANON_MK_CACHE: dict[str, str] = {}
+
+
 def _canon_metric_key(smi: str) -> str:
     if not smi:
         return ""
+    cached = _CANON_MK_CACHE.get(smi)
+    if cached is not None:
+        return cached
     mol = Chem.MolFromSmiles(smi)
     if mol is None:
-        return smi
-    Chem.RemoveStereochemistry(mol)
-    try:
-        can = _FAST_TAUT.Canonicalize(mol)
-        mk = str(Chem.MolToInchiKey(can))[:14]
-        return mk or _fast_ik14(smi) or smi
-    except (ValueError, RuntimeError):
-        return _fast_ik14(smi) or smi
+        res = smi
+    else:
+        Chem.RemoveStereochemistry(mol)
+        try:
+            can = _FAST_TAUT.Canonicalize(mol)
+            mk = str(Chem.MolToInchiKey(can))[:14]
+            res = mk or _fast_ik14(smi) or smi
+        except (ValueError, RuntimeError):
+            res = _fast_ik14(smi) or smi
+    if len(_CANON_MK_CACHE) >= _CANON_MK_CACHE_MAX:
+        _CANON_MK_CACHE.clear()
+    _CANON_MK_CACHE[smi] = res
+    return res
+
+
+def _resolve_canon_metric_keys(
+    smiles_list: Sequence[str],
+    *,
+    workers: int = 1,
+    cache: dict[str, str] | None = None,
+) -> dict[str, str]:
+    eff_cache = _CANON_MK_CACHE if cache is None else cache
+    if cache is None and len(eff_cache) >= _CANON_MK_CACHE_MAX:
+        eff_cache.clear()
+    missing: list[str] = []
+    seen_miss: set[str] = set()
+    for smi in smiles_list:
+        if not smi or smi in eff_cache or smi in seen_miss:
+            continue
+        seen_miss.add(smi)
+        missing.append(smi)
+    if not missing:
+        return eff_cache
+    if workers > 1 and len(missing) >= 256:
+        n_w = min(int(workers), max(1, len(missing) // 64))
+        chunk_sz = max(64, (len(missing) + n_w * 4 - 1) // (n_w * 4))
+        chunks = [missing[i : i + chunk_sz] for i in range(0, len(missing), chunk_sz)]
+        with ProcessPoolExecutor(max_workers=n_w, mp_context=mp.get_context("forkserver")) as ex:
+            resolved_parts = list(ex.map(metric_keys_chunk, chunks))
+        keys_out = [k for part in resolved_parts for k in part]
+    else:
+        keys_out = [_canon_metric_key(s) for s in missing]
+    for smi, mk in zip(missing, keys_out, strict=True):
+        eff_cache[smi] = mk
+    return eff_cache
 
 
 def _pack_m2_u64(smiles_list: list[str]) -> np.ndarray:
@@ -510,20 +556,19 @@ def _writer_move_applicable(edit_name: str, atoms_present: frozenset[str]) -> bo
     return True
 
 
-def _refine_writer_candidates(
+def _collect_raw_writer_refinements(
     extra_items: list[tuple[str, str, float, float | None, int]],
     q_m2: np.ndarray | None,
     target_formulas: list[str],
     existing_smis: set[str],
-    skip_keys: set[str],
     sw_refs: list[str],
     *,
     max_ref_seeds: int = 12,
     max_ref_cands: int = 48,
     time_budget_s: float = 0.025,
-) -> list[tuple[str, str]]:
+) -> tuple[list[list[tuple[str, str]]], list[tuple[str, str]]]:
     if not extra_items or max_ref_seeds <= 0 or max_ref_cands <= 0:
-        return []
+        return [], []
     tf_set = set(target_formulas)
     uniq: dict[str, tuple[Chem.Mol, float | None, int, str]] = {}
     for smi, _rt, _ps, wlp, wc in extra_items:
@@ -542,7 +587,7 @@ def _refine_writer_candidates(
             continue
         uniq[smi] = (mol, wlp, wc, f_str)
     if not uniq:
-        return []
+        return [], []
 
     cand_list = list(uniq.items())
     wlps = [v[1] for _, v in cand_list if v[1] is not None and math.isfinite(float(v[1]))]
@@ -572,23 +617,23 @@ def _refine_writer_candidates(
     scored_seeds.sort(key=lambda x: (-x[0], x[1]))
     top_seeds = scored_seeds[:max_ref_seeds]
 
-    seen_smis: set[str] = set(existing_smis)
-    seen_keys: set[str] = set(skip_keys)
+    seen_raw: set[str] = set(existing_smis)
     deadline = time.perf_counter() + float(time_budget_s)
-
-    out: list[tuple[str, str]] = []
+    raw_move_cap = max_ref_cands * 2
+    total_move_raw = 0
+    move_groups: list[list[tuple[str, str]]] = []
     for seed_idx, (_sc, smi, mol) in enumerate(top_seeds):
-        if len(out) >= max_ref_cands:
+        if total_move_raw >= raw_move_cap:
             break
         if seed_idx > 0 and time.perf_counter() > deadline:
             break
         atoms_present = frozenset(a.GetSymbol() for a in mol.GetAtoms())
-        emitted_seed = 0
+        seed_raw: list[tuple[str, str]] = []
         for e in c3_guided.MOVE_EDITS:
             if not _writer_move_applicable(e.name, atoms_present):
                 continue
             for gs in sorted(analog_edits.apply_extended_edit(smi, e))[:6]:
-                if gs in seen_smis:
+                if gs in seen_raw:
                     continue
                 if tf_set:
                     gm = Chem.MolFromSmiles(gs)
@@ -599,25 +644,24 @@ def _refine_writer_candidates(
                         gf = rdMolDescriptors.CalcMolFormula(gm)
                     if gf not in tf_set:
                         continue
-                ck = _canon_metric_key(gs)
-                if not ck or ck in seen_keys:
-                    continue
-                seen_smis.add(gs)
-                seen_keys.add(ck)
-                out.append((gs, f"wref:{e.name}"))
-                emitted_seed += 1
-                if emitted_seed >= 8 or len(out) >= max_ref_cands:
+                seen_raw.add(gs)
+                seed_raw.append((gs, f"wref:{e.name}"))
+                total_move_raw += 1
+                if len(seed_raw) >= 16 or total_move_raw >= raw_move_cap:
                     break
-            if emitted_seed >= 8 or len(out) >= max_ref_cands:
+            if len(seed_raw) >= 16 or total_move_raw >= raw_move_cap:
                 break
+        if seed_raw:
+            move_groups.append(seed_raw)
 
-    if len(out) < max_ref_cands and (len(out) == 0 or time.perf_counter() <= deadline):
+    sw_cands: list[tuple[str, str]] = []
+    if total_move_raw < raw_move_cap and (total_move_raw == 0 or time.perf_counter() <= deadline):
         sw_seeds = [smi for _, smi, _ in top_seeds[:4]]
         refs = list(dict.fromkeys(sw_seeds + list(sw_refs[:8])))
         for gs, tag in c3_site_score.expand_graph_switches(
-            sw_seeds, refs, max_per_seed=4, max_out=min(16, max_ref_cands - len(out))
+            sw_seeds, refs, max_per_seed=4, max_out=min(16, max_ref_cands)
         ):
-            if gs in seen_smis:
+            if gs in seen_raw:
                 continue
             if tf_set:
                 gm = Chem.MolFromSmiles(gs)
@@ -628,20 +672,378 @@ def _refine_writer_candidates(
                     gf = rdMolDescriptors.CalcMolFormula(gm)
                 if gf not in tf_set:
                     continue
-            ck = _canon_metric_key(gs)
+            seen_raw.add(gs)
+            sw_cands.append((gs, f"wref:{tag}"))
+    return move_groups, sw_cands
+
+
+def _finalize_writer_refinements(
+    move_groups: list[list[tuple[str, str]]],
+    sw_cands: list[tuple[str, str]],
+    existing_smis: set[str],
+    skip_keys: set[str],
+    mk_cache: dict[str, str],
+    *,
+    max_ref_cands: int = 48,
+) -> list[tuple[str, str]]:
+    seen_smis: set[str] = set(existing_smis)
+    seen_keys: set[str] = set(skip_keys)
+    out: list[tuple[str, str]] = []
+    for seed_raw in move_groups:
+        if len(out) >= max_ref_cands:
+            break
+        emitted_seed = 0
+        for gs, route in seed_raw:
+            if gs in seen_smis:
+                continue
+            ck = mk_cache.get(gs) or _canon_metric_key(gs)
             if not ck or ck in seen_keys:
                 continue
             seen_smis.add(gs)
             seen_keys.add(ck)
-            out.append((gs, f"wref:{tag}"))
-            if len(out) >= max_ref_cands:
+            out.append((gs, route))
+            emitted_seed += 1
+            if emitted_seed >= 8 or len(out) >= max_ref_cands:
+                break
+    if len(out) < max_ref_cands and sw_cands:
+        sw_limit = min(16, max_ref_cands - len(out))
+        sw_added = 0
+        for gs, route in sw_cands:
+            if gs in seen_smis:
+                continue
+            ck = mk_cache.get(gs) or _canon_metric_key(gs)
+            if not ck or ck in seen_keys:
+                continue
+            seen_smis.add(gs)
+            seen_keys.add(ck)
+            out.append((gs, route))
+            sw_added += 1
+            if sw_added >= sw_limit or len(out) >= max_ref_cands:
                 break
     return out
+
+
+def _refine_writer_candidates(
+    extra_items: list[tuple[str, str, float, float | None, int]],
+    q_m2: np.ndarray | None,
+    target_formulas: list[str],
+    existing_smis: set[str],
+    skip_keys: set[str],
+    sw_refs: list[str],
+    *,
+    max_ref_seeds: int = 12,
+    max_ref_cands: int = 48,
+    time_budget_s: float = 0.025,
+    workers: int = 1,
+    pre_raw: tuple[list[list[tuple[str, str]]], list[tuple[str, str]]] | None = None,
+    mk_cache: dict[str, str] | None = None,
+) -> list[tuple[str, str]]:
+    if not extra_items or max_ref_seeds <= 0 or max_ref_cands <= 0:
+        return []
+    if pre_raw is None:
+        move_groups, sw_cands = _collect_raw_writer_refinements(
+            extra_items,
+            q_m2,
+            target_formulas,
+            existing_smis,
+            sw_refs,
+            max_ref_seeds=max_ref_seeds,
+            max_ref_cands=max_ref_cands,
+            time_budget_s=time_budget_s,
+        )
+    else:
+        move_groups, sw_cands = pre_raw
+    if not move_groups and not sw_cands:
+        return []
+    raw_smis = [gs for grp in move_groups for gs, _ in grp] + [gs for gs, _ in sw_cands]
+    eff_cache = _resolve_canon_metric_keys(raw_smis, workers=workers, cache=mk_cache)
+    return _finalize_writer_refinements(
+        move_groups,
+        sw_cands,
+        existing_smis,
+        skip_keys,
+        eff_cache,
+        max_ref_cands=max_ref_cands,
+    )
 
 
 def _clear_cuda_cache(device: torch.device) -> None:
     if device.type == "cuda" and torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+
+def _is_cuda_oom(exc: BaseException) -> bool:
+    if isinstance(exc, torch.cuda.OutOfMemoryError):
+        return True
+    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+
+
+def _is_cuda_graph_error(exc: BaseException) -> bool:
+    if not isinstance(exc, RuntimeError):
+        return False
+    msg = str(exc).lower()
+    return "cuda" in msg or "graph" in msg or "captur" in msg
+
+
+def _cuda_can_retain_writer_ws(
+    device: torch.device,
+    *,
+    max_retained_bytes: int = 5 * (1024**3),
+    min_free_bytes: int = 7 * (1024**3),
+) -> bool:
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return False
+    try:
+        free_b, total_b = torch.cuda.mem_get_info(device)
+        resv_b = int(torch.cuda.memory_reserved(device))
+    except (RuntimeError, AttributeError):
+        return False
+    return (resv_b <= max_retained_bytes) and (free_b >= min_free_bytes) and (total_b >= 14 * (1024**3))
+
+
+def _writer_cands_to_dicts(cands: object) -> list[dict]:
+    if not cands:
+        return []
+    out: list[dict] = []
+    for c in cands:
+        if isinstance(c, dict):
+            out.append(c)
+        else:
+            src = str(getattr(c, "source", "c3_writer") or "c3_writer")
+            out.append(
+                {
+                    "smiles": str(c.smiles),
+                    "key": str(getattr(c, "key", "")),
+                    "formula": str(getattr(c, "formula", "")),
+                    "route": src,
+                    "source": src,
+                    "pms3": 0.0,
+                    "writer_logp": float(c.logp),
+                    "writer_count": int(c.count),
+                }
+            )
+    return out
+
+
+def _unwrap_writer_extra_fn(
+    fn: object,
+) -> tuple[object, Callable[[dict, dict], tuple[list, list]], int, int | None, bool] | None:
+    if not callable(fn):
+        return None
+    cur = fn
+    cuda_graph_fallback = False
+    mod = getattr(cur, "__module__", "")
+    name = getattr(cur, "__name__", "")
+    if mod == "casmi.pipeline.crossfit.inference" and name == "_safe_extra_fn":
+        try:
+            cv = inspect.getclosurevars(cur).nonlocals
+        except TypeError:
+            return None
+        inner = cv.get("extra_fn")
+        if not callable(inner):
+            return None
+        cur = inner
+        cuda_graph_fallback = True
+        mod = getattr(cur, "__module__", "")
+        name = getattr(cur, "__name__", "")
+    if mod == "casmi.models.writer.decode" and name == "_extra_candidates_fn":
+        try:
+            cv = inspect.getclosurevars(cur).nonlocals
+        except TypeError:
+            return None
+        provider = cv.get("provider")
+        seeds_fn = cv.get("_seeds_from_ctx")
+        max_formulas = cv.get("max_formulas", 2)
+        max_candidates = cv.get("max_candidates", None)
+        if (
+            provider is not None
+            and callable(getattr(provider, "generate_for_queries", None))
+            and callable(seeds_fn)
+        ):
+            return provider, seeds_fn, int(max_formulas), max_candidates, cuda_graph_fallback
+    return None
+
+
+def _run_provider_generate_for_queries(
+    provider: object,
+    queries: list[dict],
+    *,
+    batch_q: int,
+    device: torch.device,
+    cuda_graph_fallback: bool = False,
+) -> list[list[dict]]:
+    if not queries:
+        return []
+    cur_bq = max(1, int(batch_q))
+    clear_ws = getattr(provider, "clear_workspaces", None)
+    while True:
+        try:
+            raw_out = provider.generate_for_queries(queries, batch_q=cur_bq)
+            break
+        except RuntimeError as exc:
+            if _is_cuda_oom(exc) and cur_bq > 1:
+                if callable(clear_ws):
+                    clear_ws()
+                gc.collect()
+                _clear_cuda_cache(device)
+                cur_bq = max(1, cur_bq // 2)
+                continue
+            if cuda_graph_fallback and getattr(provider, "use_cuda_graph", False) and _is_cuda_graph_error(exc):
+                if callable(clear_ws):
+                    clear_ws()
+                provider.use_cuda_graph = False
+                gc.collect()
+                _clear_cuda_cache(device)
+                continue
+            raise
+    return [_writer_cands_to_dicts(cands) for cands in raw_out]
+
+
+def _resolve_extra_batch_runner(
+    eff_extra_fn: object | None,
+    eff_extra_provider: object | None,
+    eff_extra_batch_fn: Callable | None,
+    *,
+    batch_q: int,
+    device: torch.device,
+) -> Callable[[list[dict], list[dict]], list[list[dict]]] | None:
+    explicit_batch = (
+        eff_extra_batch_fn
+        if callable(eff_extra_batch_fn)
+        else (
+            getattr(eff_extra_fn, "generate_batch", None)
+            or getattr(eff_extra_fn, "batch_fn", None)
+            or getattr(eff_extra_fn, "call_batch", None)
+        )
+    )
+    if callable(explicit_batch):
+        b_sig = inspect.signature(explicit_batch).parameters
+
+        def _run_explicit(bag_ctxs: list[dict], seeds_ctxs: list[dict]) -> list[list[dict]]:
+            if "batch_q" in b_sig:
+                return [_writer_cands_to_dicts(x) for x in explicit_batch(bag_ctxs, seeds_ctxs, batch_q=batch_q)]
+            return [_writer_cands_to_dicts(x) for x in explicit_batch(bag_ctxs, seeds_ctxs)]
+
+        return _run_explicit
+
+    unwrapped = _unwrap_writer_extra_fn(eff_extra_fn)
+    if unwrapped is not None:
+        provider, seeds_fn, max_formulas, max_candidates, cg_fallback = unwrapped
+
+        def _run_unwrapped(bag_ctxs: list[dict], seeds_ctxs: list[dict]) -> list[list[dict]]:
+            out: list[list[dict]] = [[] for _ in range(len(bag_ctxs))]
+            active_pos: list[int] = []
+            writer_queries: list[dict] = []
+            for idx, (b_ctx, s_ctx) in enumerate(zip(bag_ctxs, seeds_ctxs, strict=True)):
+                scans = list(b_ctx.get("scans") or ())
+                raw_f = b_ctx.get("top_formula_vecs") or b_ctx.get("top_formulas") or ()
+                target_formulas = list(raw_f)[:max_formulas]
+                if not scans or not target_formulas:
+                    continue
+                spec_seeds, db_seeds = seeds_fn(b_ctx, s_ctx)
+                excl = set(s_ctx.get("exclude_keys") or ())
+                q_fp = b_ctx.get("query_fp_probs")
+                if q_fp is None:
+                    q_fp = s_ctx.get("query_fp_probs")
+                q_dict: dict[str, object] = {
+                    "scans": scans,
+                    "target_formulas": target_formulas,
+                    "spectral_analogs": spec_seeds or None,
+                    "db_seeds": db_seeds or None,
+                    "exclude_keys": excl or None,
+                    "max_candidates": max_candidates,
+                }
+                if q_fp is not None:
+                    q_dict["query_fp_probs"] = q_fp
+                active_pos.append(idx)
+                writer_queries.append(q_dict)
+            if not writer_queries:
+                return out
+            decoded = _run_provider_generate_for_queries(
+                provider,
+                writer_queries,
+                batch_q=batch_q,
+                device=device,
+                cuda_graph_fallback=cg_fallback,
+            )
+            for pos, items in zip(active_pos, decoded, strict=True):
+                out[pos] = items
+            return out
+
+        return _run_unwrapped
+
+    provider = None
+    if eff_extra_fn is not None and callable(getattr(eff_extra_fn, "generate_for_queries", None)):
+        provider = eff_extra_fn
+    elif eff_extra_provider is not None and callable(getattr(eff_extra_provider, "generate_for_queries", None)):
+        provider = eff_extra_provider
+    else:
+        cand_p = getattr(eff_extra_fn, "provider", None) if eff_extra_fn is not None else None
+        if cand_p is not None and callable(getattr(cand_p, "generate_for_queries", None)):
+            provider = cand_p
+    if provider is None:
+        return None
+
+    prep_fn = getattr(eff_extra_fn, "prepare_query", None) or getattr(eff_extra_fn, "build_query", None)
+    max_formulas = int(getattr(eff_extra_fn, "max_formulas", 2))
+    max_candidates = getattr(eff_extra_fn, "max_candidates", None)
+
+    def _run_provider(bag_ctxs: list[dict], seeds_ctxs: list[dict]) -> list[list[dict]]:
+        out: list[list[dict]] = [[] for _ in range(len(bag_ctxs))]
+        active_pos: list[int] = []
+        writer_queries: list[dict] = []
+        for idx, (b_ctx, s_ctx) in enumerate(zip(bag_ctxs, seeds_ctxs, strict=True)):
+            if callable(prep_fn):
+                q_dict = prep_fn(b_ctx, s_ctx)
+                if not q_dict:
+                    continue
+            else:
+                scans = list(b_ctx.get("scans") or ())
+                raw_f = b_ctx.get("top_formula_vecs") or b_ctx.get("top_formulas") or ()
+                target_formulas = list(raw_f)[:max_formulas]
+                if not scans or not target_formulas:
+                    continue
+                excl = set(s_ctx.get("exclude_keys") or ())
+                q_fp = b_ctx.get("query_fp_probs")
+                if q_fp is None:
+                    q_fp = s_ctx.get("query_fp_probs")
+                q_dict = {
+                    "scans": scans,
+                    "target_formulas": target_formulas,
+                    "exclude_keys": excl or None,
+                    "max_candidates": max_candidates,
+                }
+                if q_fp is not None:
+                    q_dict["query_fp_probs"] = q_fp
+            active_pos.append(idx)
+            writer_queries.append(q_dict)
+        if not writer_queries:
+            return out
+        decoded = _run_provider_generate_for_queries(
+            provider,
+            writer_queries,
+            batch_q=batch_q,
+            device=device,
+            cuda_graph_fallback=bool(getattr(provider, "use_cuda_graph", False)),
+        )
+        for pos, items in zip(active_pos, decoded, strict=True):
+            out[pos] = items
+        return out
+
+    return _run_provider
+
+
+def _slice_u_dict(
+    u_dict: dict[str, torch.Tensor],
+    idxs: np.ndarray,
+    n_valid: int,
+) -> dict[str, torch.Tensor]:
+    idx_t = torch.as_tensor(idxs, dtype=torch.long)
+    out: dict[str, torch.Tensor] = {}
+    for k, v in u_dict.items():
+        if torch.is_tensor(v) and v.ndim >= 1 and v.shape[0] == n_valid:
+            out[k] = v[idx_t.to(v.device)] if v.device.type != "cpu" else v[idx_t]
+    return out
 
 
 @contextlib.contextmanager
