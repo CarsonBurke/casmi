@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import mmap
 import multiprocessing as mp
 import os
 import queue
@@ -23,7 +24,7 @@ from casmi.core.chem import PROTON
 from casmi.nn import batchbuf
 from casmi.pipeline.crossfit import ROOT, folds
 
-from .model import NOMINAL, PEAK_OUT, BagConfig, BagEncoder, BagModel
+from .model import NOMINAL, PEAK_OUT, BagConfig, BagEncoder
 from .spectra import (
     CROSS_PEAKS,
     KIND_BAG,
@@ -37,11 +38,13 @@ from .spectra import (
 )
 
 LSH_BAGS_SCHEMA = "gems_lsh_bags_v1"
-FOLD_EXCLUDE_SCHEMA = "gems_fold_exclude_v1"
+FOLD_EXCLUDE_SCHEMA = "gems_fold_exclude_v2"
 CHECKPOINT_SCHEMA = "gems_bag_pretrain_v1"
 LSH_PMZ_TOL = 0.02
-EXCLUDE_TOL = 0.01
-PREC_EXCLUSION_TOL = 0.02
+EXCLUDE_PMZ_TOL = 0.02
+EXCLUDE_PEAK_TOL = 0.015
+PREC_EXCLUSION_TOL = 0.5
+N_EXCL_PEAKS = 3
 ISO_ABOVE_PREC = 2.5
 PEAK_ABOVE_PREC = 2.0
 MH_ADDUCT_IDX = 6
@@ -186,7 +189,7 @@ def gems_hidden_matrices(model: GemsPretrainModel) -> list[torch.nn.Parameter]:
         for m in model.modules()
         if isinstance(m, nn.Linear)
         for p in (m.weight,)
-        if p.ndim == 2 and p.requires_grad and id(p) not in exclude
+        if p.ndim == 2 and min(p.shape) >= 16 and p.requires_grad and id(p) not in exclude
     ]
 
 
@@ -323,30 +326,42 @@ def _extract_held_keys(
 ) -> tuple[np.ndarray, np.ndarray]:
     n = len(idx)
     out_p = np.empty(n, np.float32)
-    out_k = np.empty(n, np.float32)
+    out_k = np.full((n, N_EXCL_PEAKS), -1.0, np.float32)
     for k in prange(n):
         r = idx[k]
-        p = pmz[r]
+        p = float(pmz[r])
         out_p[k] = p
         a = off[r]
         b = off[r + 1]
-        i1 = -1.0
-        fi1 = -1.0
-        m1 = -1.0
-        fm1 = -1.0
+        best_any_i = -1.0
+        best_any_m = -1.0
+        w0 = w1 = w2 = -1.0
+        m0 = m1 = m2 = -1.0
         lim = p + PEAK_ABOVE_PREC
         for j in range(a, b):
             wj = float(inten[j])
             mj = float(mz[j])
             if mj <= 0.0 or mj > lim or not (wj > 0.0):
                 continue
-            if wj > i1:
-                i1 = wj
-                m1 = mj
-            if abs(mj - p) > PREC_EXCLUSION_TOL and wj > fi1:
-                fi1 = wj
-                fm1 = mj
-        out_k[k] = fm1 if fm1 > 0.0 else m1
+            if wj > best_any_i:
+                best_any_i = wj
+                best_any_m = mj
+            if abs(mj - p) > PREC_EXCLUSION_TOL:
+                if wj > w0:
+                    w2, m2 = w1, m1
+                    w1, m1 = w0, m0
+                    w0, m0 = wj, mj
+                elif wj > w1:
+                    w2, m2 = w1, m1
+                    w1, m1 = wj, mj
+                elif wj > w2:
+                    w2, m2 = wj, mj
+        if m0 > 0.0:
+            out_k[k, 0] = m0
+            out_k[k, 1] = m1
+            out_k[k, 2] = m2
+        elif best_any_m > 0.0:
+            out_k[k, 0] = best_any_m
     return out_p, out_k
 
 
@@ -357,9 +372,10 @@ def _match_excluded_rows(
     g_off: np.ndarray,
     g_pmz: np.ndarray,
     h_pmz: np.ndarray,
-    h_key: np.ndarray,
+    h_top: np.ndarray,
     lut: np.ndarray,
-    tol: float,
+    pmz_tol: float,
+    peak_tol: float,
 ) -> np.ndarray:
     n = len(g_pmz)
     m = len(h_pmz)
@@ -368,8 +384,8 @@ def _match_excluded_rows(
         return out
     for i in prange(n):
         p = float(g_pmz[i])
-        lo_v = p - tol
-        hi_v = p + tol
+        lo_v = p - pmz_tol
+        hi_v = p + pmz_tol
         lo = 0
         hi = m
         while lo < hi:
@@ -382,28 +398,52 @@ def _match_excluded_rows(
             continue
         a = g_off[i]
         b = g_off[i + 1]
-        i1 = -1.0
-        fi1 = -1.0
-        m1 = -1.0
-        fm1 = -1.0
+        best_any_i = -1.0
+        best_any_m = -1.0
+        w0 = w1 = w2 = -1.0
+        m0 = m1 = m2 = -1.0
         lim = p + PEAK_ABOVE_PREC
         for j in range(a, b):
             wj = float(lut[g_inten_u16[j]])
             mj = float(g_mz[j])
             if mj <= 0.0 or mj > lim or not (wj > 0.0):
                 continue
-            if wj > i1:
-                i1 = wj
-                m1 = mj
-            if abs(mj - p) > PREC_EXCLUSION_TOL and wj > fi1:
-                fi1 = wj
-                fm1 = mj
-        key = fm1 if fm1 > 0.0 else m1
-        if key <= 0.0:
+            if wj > best_any_i:
+                best_any_i = wj
+                best_any_m = mj
+            if abs(mj - p) > PREC_EXCLUSION_TOL:
+                if wj > w0:
+                    w2, m2 = w1, m1
+                    w1, m1 = w0, m0
+                    w0, m0 = wj, mj
+                elif wj > w1:
+                    w2, m2 = w1, m1
+                    w1, m1 = wj, mj
+                elif wj > w2:
+                    w2, m2 = wj, mj
+        if m0 <= 0.0:
+            m0 = best_any_m
+            m1 = -1.0
+            m2 = -1.0
+        if m0 <= 0.0:
             continue
         k = lo
+        hit = False
         while k < m and h_pmz[k] <= hi_v:
-            if abs(float(h_key[k]) - key) <= tol or abs(float(h_key[k]) - m1) <= tol:
+            for q in range(N_EXCL_PEAKS):
+                hq = float(h_top[k, q])
+                if hq <= 0.0:
+                    break
+                if abs(hq - m0) <= peak_tol:
+                    hit = True
+                    break
+                if m1 > 0.0 and abs(hq - m1) <= peak_tol:
+                    hit = True
+                    break
+                if m2 > 0.0 and abs(hq - m2) <= peak_tol:
+                    hit = True
+                    break
+            if hit:
                 out[i] = True
                 break
             k += 1
@@ -493,6 +533,7 @@ def _pack_gems_batch(
         return np.int64(0), np.int64(0), np.int64(0), np.int64(0)
     state = seed if seed != np.uint64(0) else np.uint64(0x9E3779B97F4A7C15)
     row_fill = np.zeros(rows, np.int64)
+    pick_idx = np.empty(MAX_SCANS, np.int64)
     scan_rows = np.empty(MAX_SCANS, np.int64)
     iso_buf_mz = np.empty((MAX_SCANS, 256), np.float32)
     iso_buf_w = np.empty((MAX_SCANS, 256), np.float32)
@@ -502,6 +543,7 @@ def _pack_gems_batch(
     pk_cnt = np.empty(MAX_SCANS, np.int64)
     scan_pmz = np.empty(MAX_SCANS, np.float32)
     scan_chg = np.empty(MAX_SCANS, np.int8)
+    scan_add = np.empty(MAX_SCANS, np.int16)
     raw_pk_mz = np.empty(256, np.float32)
     raw_pk_w = np.empty(256, np.float32)
     q_cols = x_tok.shape[1]
@@ -527,18 +569,21 @@ def _pack_gems_batch(
             else:
                 state, dk = _rng_int(state, k_max - 1)
                 k = 2 + dk
-            for s in range(k):
-                for _ in range(32):
-                    state, pick = _rng_int(state, csz)
-                    cand = np.int64(cluster_rows[ca + pick])
+            if k == csz:
+                for s in range(k):
+                    scan_rows[s] = np.int64(cluster_rows[ca + s])
+            else:
+                for s in range(k):
+                    bound = csz - k + s + 1
+                    state, pick = _rng_int(state, bound)
                     dup = False
                     for prev in range(s):
-                        if scan_rows[prev] == cand:
+                        if pick_idx[prev] == pick:
                             dup = True
                             break
-                    if not dup:
-                        scan_rows[s] = cand
-                        break
+                    chosen = bound - 1 if dup else pick
+                    pick_idx[s] = chosen
+                    scan_rows[s] = np.int64(cluster_rows[ca + chosen])
         else:
             state, sid = _rng_int(state, n_single)
             cid = n_multi + sid
@@ -551,7 +596,6 @@ def _pack_gems_batch(
             cap = np.int64(PEAKS)
         ns = np.int64(0)
         unit_pk = np.int64(0)
-        mass_sum = 0.0
         for s in range(k):
             r = scan_rows[s]
             p = float(pmz[r])
@@ -625,7 +669,6 @@ def _pack_gems_batch(
             pk_cnt[ns] = kept
             scan_pmz[ns] = p
             scan_chg[ns] = charge[r]
-            mass_sum += p
             unit_pk += kept
             ns += 1
         if ns == 0:
@@ -645,11 +688,22 @@ def _pack_gems_batch(
         if best_r < 0:
             fails += 1
             continue
+        state, ad_bag = _rng_f64(state)
+        drop_bag = ad_bag < adduct_drop
+        mass_sum = 0.0
+        for s in range(ns):
+            p = float(scan_pmz[s])
+            if scan_chg[s] == 1 and not drop_bag:
+                scan_add[s] = mh_adduct
+                mass_sum += p - PROTON
+            else:
+                scan_add[s] = unk_adduct
+                mass_sum += p
         t = best_r * row_len + row_fill[best_r]
         bag_t = t
         u_tok[u] = bag_t
         u_valid[u] = True
-        um = (mass_sum / float(ns)) - PROTON
+        um = mass_sum / float(ns)
         u_mass[u] = um if um > 0.0 else 0.0
         u_scans[u] = float(ns)
         tok_kind[t] = KIND_BAG
@@ -666,11 +720,7 @@ def _pack_gems_batch(
             sc_valid[g] = True
             sc_prec[g] = p
             sc_index[g] = s
-            if scan_chg[s] == 1:
-                state, ad = _rng_f64(state)
-                sc_adduct[g] = mh_adduct if ad >= adduct_drop else unk_adduct
-            else:
-                sc_adduct[g] = unk_adduct
+            sc_adduct[g] = scan_add[s]
             sc_ce[g, 0] = 0.0
             sc_ce[g, 1] = 0.0
             sc_ce[g, 2] = 0.0
@@ -787,25 +837,31 @@ def compute_exclusion_mask(
     g_off: np.ndarray,
     g_pmz: np.ndarray,
     h_pmz: np.ndarray,
-    h_key: np.ndarray,
-    tol: float = EXCLUDE_TOL,
+    h_top: np.ndarray,
+    pmz_tol: float = EXCLUDE_PMZ_TOL,
+    peak_tol: float = EXCLUDE_PEAK_TOL,
 ) -> np.ndarray:
     if len(h_pmz) == 0 or len(g_pmz) == 0:
         return np.zeros(len(g_pmz), np.bool_)
     hp = np.asarray(h_pmz, np.float32)
-    hk = np.asarray(h_key, np.float32)
-    ok = np.isfinite(hp) & (hk > 0.0)
-    hp, hk = hp[ok], hk[ok]
+    ht = np.asarray(h_top, np.float32)
+    if ht.ndim == 1:
+        padded = np.full((len(ht), N_EXCL_PEAKS), -1.0, np.float32)
+        padded[:, 0] = ht
+        ht = padded
+    assert ht.ndim == 2 and ht.shape == (len(hp), N_EXCL_PEAKS)
+    ok = np.isfinite(hp) & (ht[:, 0] > 0.0)
+    hp, ht = hp[ok], ht[ok]
     if len(hp) == 0:
         return np.zeros(len(g_pmz), np.bool_)
     o = np.argsort(hp, kind="mergesort")
     hp = np.ascontiguousarray(hp[o])
-    hk = np.ascontiguousarray(hk[o])
+    ht = np.ascontiguousarray(ht[o])
     if g_inten.dtype == np.float16:
         inten_u16 = g_inten.view(np.uint16)
     else:
         inten_u16 = np.asarray(g_inten, np.float16).view(np.uint16)
-    return _match_excluded_rows(g_mz, inten_u16, g_off, g_pmz, hp, hk, F16_LUT, float(tol))
+    return _match_excluded_rows(g_mz, inten_u16, g_off, g_pmz, hp, ht, F16_LUT, float(pmz_tol), float(peak_tol))
 
 
 def load_or_build_fold_exclude(
@@ -815,14 +871,15 @@ def load_or_build_fold_exclude(
     g_inten: np.ndarray,
     g_off: np.ndarray,
     g_pmz: np.ndarray,
-    tol: float = EXCLUDE_TOL,
+    pmz_tol: float = EXCLUDE_PMZ_TOL,
+    peak_tol: float = EXCLUDE_PEAK_TOL,
     save_cache: bool = True,
 ) -> tuple[np.ndarray, str]:
     assert held >= 0
     gen = folds.generation()
     n = len(g_pmz)
-    npy_path = pack_dir / f"fold_exclude_v1_{gen}_f{held}.npy"
-    meta_path = pack_dir / f"fold_exclude_v1_{gen}_f{held}.json"
+    npy_path = pack_dir / f"fold_exclude_v2_{gen}_f{held}.npy"
+    meta_path = pack_dir / f"fold_exclude_v2_{gen}_f{held}.json"
 
     def _valid_meta() -> bool:
         if not (npy_path.exists() and meta_path.exists()):
@@ -833,7 +890,10 @@ def load_or_build_fold_exclude(
             and m.get("fold_generation") == gen
             and m.get("held") == held
             and m.get("n_rows") == n
-            and abs(float(m.get("tol", -1.0)) - tol) < 1e-9
+            and abs(float(m.get("pmz_tol", -1.0)) - pmz_tol) < 1e-9
+            and abs(float(m.get("peak_tol", -1.0)) - peak_tol) < 1e-9
+            and abs(float(m.get("prec_band", -1.0)) - PREC_EXCLUSION_TOL) < 1e-9
+            and int(m.get("top_k", -1)) == N_EXCL_PEAKS
         )
 
     if save_cache and _valid_meta():
@@ -848,12 +908,12 @@ def load_or_build_fold_exclude(
         mol_id = store.mol_id
         in_range = (mol_id >= 0) & (mol_id < len(fit_mol))
         excl_idx = np.flatnonzero(in_range & (~fit_mol[np.clip(mol_id, 0, len(fit_mol) - 1)])).astype(np.int64)
-        hp, hk = _extract_held_keys(store.mz, store.intensity, store.peak_off, excl_idx, store.precursor_mz)
-        return compute_exclusion_mask(g_mz, g_inten, g_off, g_pmz, hp, hk, tol=tol)
+        hp, ht = _extract_held_keys(store.mz, store.intensity, store.peak_off, excl_idx, store.precursor_mz)
+        return compute_exclusion_mask(g_mz, g_inten, g_off, g_pmz, hp, ht, pmz_tol=pmz_tol, peak_tol=peak_tol)
 
     if not save_cache:
         return _compute(), gen
-    with locked(pack_dir / f".fold_exclude_v1_{gen}_f{held}.lock"):
+    with locked(pack_dir / f".fold_exclude_v2_{gen}_f{held}.lock"):
         if _valid_meta():
             return np.load(npy_path), gen
         mask = _compute()
@@ -866,7 +926,10 @@ def load_or_build_fold_exclude(
                 "held": int(held),
                 "n_rows": int(n),
                 "n_excluded": int(mask.sum()),
-                "tol": float(tol),
+                "pmz_tol": float(pmz_tol),
+                "peak_tol": float(peak_tol),
+                "prec_band": float(PREC_EXCLUSION_TOL),
+                "top_k": int(N_EXCL_PEAKS),
             },
         )
         return mask, gen
@@ -1036,6 +1099,7 @@ def _gems_worker(
     save_cache: bool,
     shape: GemsBatchShape,
     shm_name: str,
+    shm_size: int,
     stride: int,
     nbytes: int,
     base_seed: int,
@@ -1047,11 +1111,21 @@ def _gems_worker(
     done_q,
     err_q,
 ) -> None:
+    mm = None
     shm = None
     pack = None
     try:
-        shm = SharedMemory(name=shm_name, create=False)
-        pool = np.ndarray((shm.size // stride, stride), dtype=np.uint8, buffer=shm.buf)
+        shm_path = Path("/dev/shm") / shm_name
+        if shm_path.exists():
+            fd = os.open(shm_path, os.O_RDWR)
+            try:
+                mm = mmap.mmap(fd, shm_size)
+            finally:
+                os.close(fd)
+            pool = np.ndarray((shm_size // stride, stride), dtype=np.uint8, buffer=mm)
+        else:
+            shm = SharedMemory(name=shm_name, create=False)
+            pool = np.ndarray((shm.size // stride, stride), dtype=np.uint8, buffer=shm.buf)
         pack = GemsPack(pack_dir=pack_dir, held=held, max_rows=max_rows, save_cache=save_cache)
         n_done = 0
         while True:
@@ -1074,13 +1148,24 @@ def _gems_worker(
                 pack.release_pages()
             done_q.put((step, slot, stats))
     except BaseException:
-        err_q.put(traceback.format_exc()[-8192:])
+        with contextlib.suppress(Exception):
+            err_q.put(traceback.format_exc()[-8192:])
         raise SystemExit(1) from None
     finally:
         if pack is not None:
             pack.close()
+        if mm is not None:
+            mm.close()
         if shm is not None:
             shm.close()
+
+
+def _drain_queue(q) -> None:
+    while True:
+        try:
+            q.get_nowait()
+        except Exception:
+            break
 
 
 class GemsLoader:
@@ -1158,54 +1243,54 @@ class GemsLoader:
                 self._pack = None
             return
         slots = max(2 * self.workers, 4)
+        shm_size = slots * self.stride
         ctx = mp.get_context("forkserver")
-        self._shm = SharedMemory(create=True, size=slots * self.stride)
-        pool = np.ndarray((slots, self.stride), dtype=np.uint8, buffer=self._shm.buf)
-        self._task_q = ctx.Queue()
-        self._done_q = ctx.Queue()
-        self._err_q = ctx.Queue()
-        n_workers = min(self.workers, total_steps - start_step)
-        self._procs = [
-            ctx.Process(
-                target=_gems_worker,
-                args=(
-                    str(self.pack_dir),
-                    self.held,
-                    self.max_rows,
-                    self.save_cache,
-                    self.shape,
-                    self._shm.name,
-                    self.stride,
-                    self.nbytes,
-                    self.seed,
-                    self.multi_frac,
-                    self.total_peaks,
-                    self.adduct_drop,
-                    self.release_every,
-                    self._task_q,
-                    self._done_q,
-                    self._err_q,
-                ),
-                daemon=True,
-            )
-            for _ in range(n_workers)
-        ]
         try:
+            self._shm = SharedMemory(create=True, size=shm_size)
+            pool = np.ndarray((slots, self.stride), dtype=np.uint8, buffer=self._shm.buf)
+            self._task_q = ctx.Queue()
+            self._done_q = ctx.Queue()
+            self._err_q = ctx.Queue()
+            n_workers = min(self.workers, total_steps - start_step)
+            self._procs = [
+                ctx.Process(
+                    target=_gems_worker,
+                    args=(
+                        str(self.pack_dir),
+                        self.held,
+                        self.max_rows,
+                        self.save_cache,
+                        self.shape,
+                        self._shm.name,
+                        shm_size,
+                        self.stride,
+                        self.nbytes,
+                        self.seed,
+                        self.multi_frac,
+                        self.total_peaks,
+                        self.adduct_drop,
+                        self.release_every,
+                        self._task_q,
+                        self._done_q,
+                        self._err_q,
+                    ),
+                    daemon=True,
+                )
+                for _ in range(n_workers)
+            ]
             for p in self._procs:
                 p.start()
             free = list(range(slots))
             nxt_submit = start_step
             nxt_yield = start_step
             ready: dict[int, tuple[int, dict[str, int]]] = {}
-            in_flight = 0
 
             def _submit() -> None:
-                nonlocal nxt_submit, in_flight
+                nonlocal nxt_submit
                 while free and nxt_submit < total_steps:
                     slot = free.pop()
                     self._task_q.put((nxt_submit, slot))
                     nxt_submit += 1
-                    in_flight += 1
 
             def _check_err() -> None:
                 if not self._err_q.empty():
@@ -1222,7 +1307,6 @@ class GemsLoader:
                     except queue.Empty:
                         _check_err()
                         continue
-                    in_flight -= 1
                     ready[step] = (slot, stats)
                 slot, stats = ready.pop(nxt_yield)
                 yield nxt_yield, pool[slot, : self.nbytes], stats
@@ -1237,16 +1321,23 @@ class GemsLoader:
             for _ in self._procs:
                 with contextlib.suppress(Exception):
                     self._task_q.put_nowait(None)
+        if self._done_q is not None:
+            _drain_queue(self._done_q)
         for p in self._procs:
-            p.join(timeout=5.0)
+            p.join(timeout=2.0)
+            if self._done_q is not None:
+                _drain_queue(self._done_q)
             if p.is_alive():
                 p.terminate()
-                p.join(timeout=5.0)
+                p.join(timeout=3.0)
         self._procs = []
-        for q in (self._task_q, self._done_q, self._err_q):
+        for q in (self._done_q, self._err_q, self._task_q):
             if q is not None:
-                q.close()
-                q.join_thread()
+                _drain_queue(q)
+                with contextlib.suppress(Exception):
+                    q.cancel_join_thread()
+                with contextlib.suppress(Exception):
+                    q.close()
         self._task_q = self._done_q = self._err_q = None
         if self._shm is not None:
             shm, self._shm = self._shm, None
@@ -1260,19 +1351,13 @@ class GemsLoader:
             self._pack = None
 
 
-def export_bag_state_dict(model: GemsPretrainModel, ema=None) -> dict[str, torch.Tensor]:
-    target = BagModel(model.cfg)
-    sd = target.state_dict()
+def export_spec_state_dict(model: GemsPretrainModel, ema=None) -> dict[str, torch.Tensor]:
     if ema is not None:
         with ema.applied():
             src = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     else:
         src = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-    for k, v in src.items():
-        if k in sd:
-            assert sd[k].shape == v.shape
-            sd[k] = v
-    return sd
+    return {k: v for k, v in src.items() if k.startswith("spec.") and k != "spec.mask_token"}
 
 
 def save_gems_checkpoint(
@@ -1287,7 +1372,7 @@ def save_gems_checkpoint(
     include_resume: bool = False,
 ) -> None:
     payload = {
-        "model": export_bag_state_dict(model, ema=ema),
+        "model": export_spec_state_dict(model, ema=ema),
         "ema": None,
         "config": {
             "arm": "gems_pretrain",

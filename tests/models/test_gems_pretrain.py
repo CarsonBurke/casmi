@@ -46,14 +46,15 @@ def _write_synth_pack(root: Path, n_rows: int = 80, seed: int = 0) -> Path:
     lsh = np.zeros(n_rows, np.int64)
     for i in range(n_rows):
         if i < n_rows // 2:
-            grp = i // 4
+            grp = i // 8
             lsh[i] = 1000 + grp
             p = 250.15 + 17.0 * grp + float(rng.uniform(-0.005, 0.005))
+            charge[i] = 1 if (grp % 2 == 0) else 0
         else:
             lsh[i] = 100000 + i
             p = float(rng.uniform(120.0, 600.0))
+            charge[i] = 1 if (i % 2 == 0) else 0
         pmz[i] = p
-        charge[i] = 1 if (i % 2 == 0) else 0
         n_frag = int(rng.integers(10, 28))
         frags = rng.uniform(50.0, p - 5.0, n_frag).astype(np.float32)
         extras = np.array([-1.0, p, p + C13, p + C13_2, p + 5.0], dtype=np.float32)
@@ -125,18 +126,31 @@ def test_numba_pack_unitshape_iso_m2_and_pretrain_objective_grad(tmp_path: Path)
     adducts = set(v["sc_adduct"][sc_v].tolist())
     assert adducts <= {MH_ADDUCT_IDX, N_ADDUCTS}
     assert N_ADDUCTS in adducts
+    saw_mh = False
+    saw_unk = False
     for u in range(stats["units"]):
         assert v["u_valid"][u]
         assert v["tok_kind"][v["u_tok"][u]] == KIND_BAG
         g0 = u * MAX_SCANS
         g1 = g0 + int(v["u_scans"][u])
         assert v["sc_valid"][g0:g1].all()
-        assert np.isclose(v["u_mass"][u], float(v["sc_prec"][g0:g1].mean()) - PROTON, atol=1e-2)
+        adds = v["sc_adduct"][g0:g1]
+        precs = v["sc_prec"][g0:g1]
+        expected_mass = float(np.where(adds == MH_ADDUCT_IDX, precs - PROTON, precs).mean())
+        assert np.isclose(v["u_mass"][u], expected_mass, atol=1e-2)
+        if (adds == MH_ADDUCT_IDX).all():
+            saw_mh = True
+        if (adds == N_ADDUCTS).all():
+            saw_unk = True
+        scan_sigs = []
         for g in range(g0, g1):
             assert v["tok_kind"][v["sc_tok"][g]] == KIND_SCAN
             s_pk = pk & (v["tok_scan"] == g)
             assert s_pk.any()
             assert np.isclose(float(v["tok_int"][s_pk].max()), 1.0, atol=1e-4)
+            scan_sigs.append((float(v["sc_prec"][g]), int(s_pk.sum()), float(v["tok_mz"][s_pk][0])))
+        assert len(set(scan_sigs)) == len(scan_sigs)
+    assert saw_mh and saw_unk
 
     vt = {k: torch.from_numpy(a) for k, a in v.items()}
     cfg_small = _small_bag_cfg()
@@ -158,7 +172,9 @@ def test_numba_pack_unitshape_iso_m2_and_pretrain_objective_grad(tmp_path: Path)
     g_grads = [p.grad for p in gmodel.spec.parameters() if p.grad is not None]
     assert g_grads and all(torch.isfinite(g).all() for g in g_grads)
     assert any(g.abs().sum().item() > 0.0 for g in g_grads)
-    assert len(gems_hidden_matrices(gmodel)) > 0
+    hidden = gems_hidden_matrices(gmodel)
+    assert hidden and all(min(p.shape) >= 16 for p in hidden)
+    assert id(gmodel.spec.scan_ce.weight) not in {id(p) for p in hidden}
 
 
 def test_real_gems_1000_slice_pack_and_forward():
@@ -211,24 +227,26 @@ def test_fold_exclusion_drops_matching_held_spectra_and_clusters(tmp_path: Path)
     pdir = tmp_path / "excl_pack"
     pdir.mkdir(parents=True, exist_ok=True)
     spectra_mz = [
-        np.array([100.050, 150.075, 200.100], np.float32),
+        np.array([100.050, 150.075, 200.100, 249.800], np.float32),
         np.array([95.040, 180.090, 220.110], np.float32),
         np.array([310.200], np.float32),
-        np.array([100.050, 150.130, 200.100], np.float32),
+        np.array([100.050, 150.130, 200.180], np.float32),
         np.array([100.050, 150.075, 200.100], np.float32),
+        np.array([80.010, 110.020, 175.060, 249.900], np.float32),
         np.array([75.020, 120.060, 190.080], np.float32),
     ]
     spectra_int = [
-        np.array([0.2, 1.0, 0.4], np.float16),
+        np.array([0.2, 0.9, 0.4, 1.0], np.float16),
         np.array([0.3, 1.0, 0.2], np.float16),
         np.array([1.0], np.float16),
         np.array([0.2, 1.0, 0.4], np.float16),
         np.array([0.2, 1.0, 0.4], np.float16),
+        np.array([0.8, 0.6, 0.3, 1.0], np.float16),
         np.array([0.5, 1.0, 0.3], np.float16),
     ]
-    pmz = np.array([250.100, 250.105, 310.200, 250.102, 250.160, 420.300], np.float32)
-    lsh = np.array([77, 77, 88, 99, 101, 102], np.int64)
-    charge = np.ones(6, np.int8)
+    pmz = np.array([250.100, 250.105, 310.200, 250.102, 250.160, 250.115, 420.300], np.float32)
+    lsh = np.array([77, 77, 88, 99, 101, 102, 103], np.int64)
+    charge = np.ones(7, np.int8)
     offsets = np.r_[0, np.cumsum([len(x) for x in spectra_mz])].astype(np.int64)
     g_mz = np.concatenate(spectra_mz)
     g_int = np.concatenate(spectra_int)
@@ -239,17 +257,24 @@ def test_fold_exclusion_drops_matching_held_spectra_and_clusters(tmp_path: Path)
     np.save(pdir / "charge.npy", charge)
     np.save(pdir / "lsh.npy", lsh)
 
-    h_pmz = np.array([250.104, 310.207], np.float32)
-    h_key = np.array([150.070, 310.204], np.float32)
-    excl = compute_exclusion_mask(g_mz, g_int, offsets, pmz, h_pmz, h_key, tol=0.01)
-    assert excl.tolist() == [True, False, True, False, False, False]
+    h_pmz = np.array([250.104, 310.212], np.float32)
+    h_top = np.array(
+        [
+            [150.070, 175.050, -1.0],
+            [310.204, -1.0, -1.0],
+        ],
+        np.float32,
+    )
+    excl = compute_exclusion_mask(g_mz, g_int, offsets, pmz, h_pmz, h_top, pmz_tol=0.02, peak_tol=0.015)
+    assert excl.tolist() == [True, False, True, False, False, True, False]
 
     with GemsPack(pack_dir=pdir, held=-1, save_cache=False, exclude_mask=excl) as pack:
         kept_rows = set(pack.cluster_rows.tolist())
         assert 0 not in kept_rows
         assert 1 not in kept_rows
         assert 2 not in kept_rows
-        assert kept_rows == {3, 4, 5}
+        assert 5 not in kept_rows
+        assert kept_rows == {3, 4, 6}
 
 
 def test_init_pretrain_checkpoint_compat_v6_and_held_enforcement(tmp_path: Path):
@@ -278,6 +303,9 @@ def test_init_pretrain_checkpoint_compat_v6_and_held_enforcement(tmp_path: Path)
         best_loss=1.5,
         include_resume=False,
     )
+    raw_f0 = torch.load(ckpt_f0, map_location="cpu", weights_only=False)
+    assert raw_f0["ema"] is None
+    assert all(k.startswith("spec.") and k != "spec.mask_token" for k in raw_f0["model"])
     init_f0 = load_pretrain_init(ckpt_f0, held=0)
     assert set(init_f0) == set(expected_spec)
     for k, t in expected_spec.items():

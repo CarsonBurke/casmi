@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import signal
 import time
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from casmi.pipeline.crossfit import ROOT
 
 RUNS = ROOT / "runs/gems_pretrain"
 STAT_NAMES = ("l_nominal", "l_defect", "l_intensity", "l_bag", "accuracy", "masked")
+PINNED_SLOTS = 4
 
 
 class PretrainStep(GraphedStep):
@@ -156,13 +158,15 @@ def run_pretrain(
         torch.compile(obj_fn, dynamic=False) if (dev.type == "cuda" and use_compile) else obj_fn
     )
     graphed = None
-    pinned = None
-    if dev.type == "cuda" and use_graph:
-        batch = StaticBatch(shape, dev)
-        graphed = PretrainStep(model, cfg, opts, ema, batch, compiled_fn)
-        pinned = torch.empty(shape.layout()[1], dtype=torch.uint8).pin_memory()
-    elif dev.type == "cuda":
-        pinned = torch.empty(shape.layout()[1], dtype=torch.uint8).pin_memory()
+    pinned_ring: list[torch.Tensor] = []
+    pinned_done: list[torch.cuda.Event | None] = []
+    if dev.type == "cuda":
+        nbytes = shape.layout()[1]
+        pinned_ring = [torch.empty(nbytes, dtype=torch.uint8).pin_memory() for _ in range(PINNED_SLOTS)]
+        pinned_done = [None] * PINNED_SLOTS
+        if use_graph:
+            batch = StaticBatch(shape, dev)
+            graphed = PretrainStep(model, cfg, opts, ema, batch, compiled_fn)
     totals = torch.zeros(len(STAT_NAMES) + 1, device=dev, dtype=torch.float64)
     grad_norm = torch.zeros((), device=dev)
     t_start = time.time()
@@ -193,6 +197,11 @@ def run_pretrain(
             "stopped_by_time": stopped_by_time,
         }
 
+    def _on_sigterm(_signum, _frame):
+        raise SystemExit(143)
+
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, _on_sigterm)
     model.train()
     with open(run_dir / "train.jsonl", "a", encoding="utf-8") as log:
         try:
@@ -203,12 +212,26 @@ def run_pretrain(
                     scale = lr_at(step_idx, cfg.steps, cfg.warmup_steps, cfg) / cfg.lr
                     set_lr_scale(opts, scale)
                     if graphed is not None:
-                        pinned.copy_(torch.from_numpy(buf))
-                        graphed(pinned)
+                        p_slot = step_idx % PINNED_SLOTS
+                        if pinned_done[p_slot] is not None:
+                            pinned_done[p_slot].synchronize()
+                        pin = pinned_ring[p_slot]
+                        pin.copy_(torch.from_numpy(buf))
+                        graphed(pin)
+                        ev = torch.cuda.Event()
+                        ev.record(graphed.batch.copy_stream)
+                        pinned_done[p_slot] = ev
                     else:
                         if dev.type == "cuda":
-                            pinned.copy_(torch.from_numpy(buf))
-                            dev_buf = pinned.to(dev, non_blocking=True)
+                            p_slot = step_idx % PINNED_SLOTS
+                            if pinned_done[p_slot] is not None:
+                                pinned_done[p_slot].synchronize()
+                            pin = pinned_ring[p_slot]
+                            pin.copy_(torch.from_numpy(buf))
+                            dev_buf = pin.to(dev, non_blocking=True)
+                            ev = torch.cuda.Event()
+                            ev.record(torch.cuda.current_stream(dev))
+                            pinned_done[p_slot] = ev
                         else:
                             dev_buf = torch.from_numpy(buf).clone()
                         views = shape.views(dev_buf)
@@ -304,6 +327,7 @@ def run_pretrain(
                     t_wait = time.time()
         finally:
             loader.close()
+            signal.signal(signal.SIGTERM, prev_sigterm)
     if dev.type == "cuda":
         torch.cuda.synchronize()
     info = _make_info(cur_step)

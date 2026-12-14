@@ -26,7 +26,7 @@ from casmi.pipeline.crossfit import ROOT, folds
 from . import hard
 from .batch import Shape
 from .data import Fit, Loader, Recipe, Sampler
-from .model import NOMINAL, BagConfig, BagModel, unpack_bits
+from .model import NOMINAL, BagConfig, BagEncoder, BagModel, unpack_bits
 from .molecules import BITS, BITS_COUNT, WORDS, WORDS_COUNT, Molecules, bit_words, bit_words_count
 from .spectra import CROSS_PEAKS, KIND_PEAK, UnitShape
 from .structure import StructureConfig, StructureModel
@@ -686,10 +686,17 @@ def load_pretrain_init(path: str | Path, held: int) -> dict[str, torch.Tensor]:
     assert held_pre == held, f"pretrain held {held_pre} != {held}"
     if held != -1:
         assert ckpt.get("info", {}).get("fold_generation") == folds.generation(), "pretrain fold_generation mismatch"
+    sd = ckpt["model"]
     valid_fields = set(BagConfig.__dataclass_fields__)
     pcfg = BagConfig(**{k: v for k, v in ckpt["config"]["model"].items() if k in valid_fields})
+    if ckpt.get("ema") is None and sd and all(k.startswith("spec.") for k in sd):
+        spec_sd = BagEncoder(pcfg).state_dict()
+        want = {f"spec.{k}": v.shape for k, v in spec_sd.items() if k != "mask_token"}
+        got = {k: t.detach().clone() for k, t in sd.items() if k != "spec.mask_token"}
+        assert set(got) == set(want) and all(got[k].shape == want[k] for k in want)
+        return got
     pmodel = BagModel(pcfg)
-    pmodel.load_state_dict(ckpt["model"])
+    pmodel.load_state_dict(sd, strict=False)
     if "ema" in ckpt and ckpt["ema"] is not None:
         with torch.no_grad():
             for p, avg in zip((p for p in pmodel.parameters() if p.requires_grad), ckpt["ema"]["avg"], strict=True):
