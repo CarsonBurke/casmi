@@ -1051,9 +1051,8 @@ def train_writer(
             if isinstance(ema_st.get("n"), torch.Tensor):
                 ema_st["n"] = ema_st["n"].to(dev)
             ema.load_state_dict(ema_st)
-        if "opts" in saved:
-            if not _load_optimizer_states(opts, saved["opts"], dev):
-                print(json.dumps({"resume_opts_reset": True}), flush=True)
+        if "opts" in saved and not _load_optimizer_states(opts, saved["opts"], dev):
+            print(json.dumps({"resume_opts_reset": True}), flush=True)
         step = int(saved.get("step", 0))
         best_eval = float(saved.get("best_eval", math.inf))
         del saved
