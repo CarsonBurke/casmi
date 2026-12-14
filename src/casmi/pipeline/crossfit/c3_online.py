@@ -1844,14 +1844,48 @@ class OnlineC3Engine:
                         iso_kw["tta_ppm_grid"] = iso_tta_ppm
                     if "tta_ce_grid" in sig_p:
                         iso_kw["tta_ce_grid"] = iso_tta_ce
-                    if "analog_index" in sig_p and not has_mask:
+                    has_key_mask = bool(removed_keys) or bool(per_mol_removed_keys)
+                    row_only_mask = bool(
+                        removed_rows is not None and len(removed_rows) > 0 and not has_key_mask
+                    )
+                    if "analog_index" in sig_p and not row_only_mask:
                         iso_an = getattr(self.assets, "isophys_analog_index", None)
                         if iso_an is None:
                             cand_an = getattr(self.assets, "analog_index", None)
                             if cand_an is not None and hasattr(cand_an, "to_gpu_tables"):
                                 iso_an = cand_an
                         if iso_an is not None:
-                            iso_kw["analog_index"] = iso_an
+                            if not has_mask:
+                                iso_kw["analog_index"] = iso_an
+                            elif "excl_ik14_hashes" in sig_p:
+                                iso_an_mod = importlib.import_module("casmi.models.isophys.analog")
+                                hash_fn = iso_an_mod.hash_ik14_bytes
+                                excl_glob = (
+                                    {
+                                        int(hash_fn(str(k).encode("ascii", errors="ignore")))
+                                        for k in removed_keys
+                                        if k
+                                    }
+                                    if removed_keys
+                                    else None
+                                )
+                                excl_per_bag: list[set[int] | None] | None = None
+                                if per_mol_removed_keys:
+                                    excl_per_bag = [
+                                        (
+                                            {
+                                                int(hash_fn(str(k).encode("ascii", errors="ignore")))
+                                                for k in per_mol_removed_keys.get(m, ())
+                                                if k
+                                            }
+                                            or None
+                                        )
+                                        for m in sc_mids
+                                    ]
+                                iso_kw["analog_index"] = iso_an
+                                iso_kw["excl_ik14_hashes"] = excl_glob or None
+                                if "per_bag_excl_ik14_hashes" in sig_p and excl_per_bag is not None:
+                                    iso_kw["per_bag_excl_ik14_hashes"] = excl_per_bag
                     if len(iso_models) == 1:
                         with _staged_model(iso_models[0], self.device, stage_gpu):
                             iso_out = iso_score.score_raw_bags_candidates(
