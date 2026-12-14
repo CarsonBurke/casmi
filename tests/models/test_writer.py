@@ -27,13 +27,20 @@ from casmi.models.writer.data import (
     DEFAULT_ANALOG_IDX_F0,
     DEFAULT_ANALOG_NBRS_F0,
     DEFAULT_DISTILL_DIR,
+    WRITER_NP_PRIOR_SCHEMA,
     BatchShape,
     Bucket,
     CrossfitAnalogStore,
     DistillSynthStore,
+    NpPriorStore,
+    WriterBatchDataset,
     assert_no_fold_leakage,
+    assert_np_prior_fold_disjoint,
     compute_fold_guard,
     filter_analog_edges,
+    filter_np_prior_mask,
+    load_or_build_np_prior_cache,
+    murcko_scaffold_hash,
 )
 from casmi.models.writer.decode import (
     WriterCandidateProvider,
@@ -816,6 +823,292 @@ def test_supervised_normuon_wsd_smoke_step_and_resume(tmp_path: Path):
     for opt in opts2:
         opt.step()
     ema2.update()
+
+
+def test_np_prior_filter_and_leakage_assertions(tmp_path: Path):
+    from casmi.core.chem import metric_key
+    from casmi.core.structure.skeleton import skeleton_digest
+
+    ik_arr = np.array(["AAAABBBBCCCCDD", "EEEEFFFFGGGGHH", "IIIIJJJJKKKKLL", "MMMMNNNNOOOOPP", "QQQQRRRRSSSSTT"], dtype="S14")
+    mk_arr = np.array(["AAAABBBBCCCCDD", "BLOCKEDMETKEY1", "IIIIJJJJKKKKLL", "MMMMNNNNOOOOPP", "QQQQRRRRSSSSTT"], dtype="S14")
+    sk_arr = np.array([101, 202, 303, 0, 0], dtype=np.uint64)
+    sc_arr = np.array([0, 0, 0, 0, 999], dtype=np.uint64)
+
+    blocked_keys = {"aaaabbbbccccdd", "BLOCKEDMETKEY1"}
+    blocked_skels = {0, 303}
+    blocked_scafs = {0, 999}
+
+    clean, stats = filter_np_prior_mask(ik_arr, mk_arr, sk_arr, sc_arr, blocked_keys, blocked_skels, blocked_scafs)
+    assert clean.tolist() == [False, False, False, True, False]
+    assert stats["kept"] == 1
+    assert stats["excl_ik14"] == 1
+    assert stats["excl_metric_key"] == 2
+    assert stats["excl_skel"] == 1
+    assert stats["excl_scaf"] == 1
+    assert_np_prior_fold_disjoint(ik_arr, mk_arr, sk_arr, sc_arr, clean, blocked_keys, blocked_skels, blocked_scafs)
+
+    for bad_idx in (0, 1, 2, 4):
+        leaked = clean.copy()
+        leaked[bad_idx] = True
+        with pytest.raises(AssertionError, match="np_prior fold leakage"):
+            assert_np_prior_fold_disjoint(ik_arr, mk_arr, sk_arr, sc_arr, leaked, blocked_keys, blocked_skels, blocked_scafs)
+
+    held_smiles = ["c1ccccc1", "c1ccc2ccccc2c1", "O=c1cccc[nH]1", "CC(=O)CC"]
+    held_keys: set[str] = set()
+    for s in held_smiles:
+        m = Chem.MolFromSmiles(s)
+        assert m is not None
+        held_keys.add(Chem.MolToInchiKey(m)[:14])
+        mk = metric_key(s)
+        if mk:
+            held_keys.add(mk)
+    held_skels = {int(skeleton_digest(s)) for s in held_smiles if int(skeleton_digest(s)) != 0}
+    held_scafs = {int(murcko_scaffold_hash(s, min_rings=2)) for s in held_smiles if int(murcko_scaffold_hash(s, min_rings=2)) != 0}
+
+    def _ik14(smi: str) -> str:
+        return Chem.MolToInchiKey(Chem.MolFromSmiles(smi))[:14]
+
+    def _form(smi: str) -> str:
+        return CalcMolFormula(Chem.MolFromSmiles(smi))
+
+    db_rows = [
+        ("held_exact_acyc", "CC(=O)CC", _ik14("CC(=O)CC"), True, False, 72.0575),
+        ("held_tautomer", "Oc1ccccn1", _ik14("Oc1ccccn1"), True, False, 95.0371),
+        ("held_skel_match", "C1CCCCC1", _ik14("C1CCCCC1"), True, False, 84.0939),
+        ("held_scaf2_match", "Cc1ccc2ccccc2c1", _ik14("Cc1ccc2ccccc2c1"), False, True, 142.0783),
+        ("clean_acyclic", "CCCCCO", _ik14("CCCCCO"), True, False, 88.0888),
+        ("clean_1ring", "CCc1ccccc1", _ik14("CCc1ccccc1"), False, True, 106.0783),
+        ("clean_flavone", "O=c1cc(-c2ccccc2)oc2ccccc12", _ik14("O=c1cc(-c2ccccc2)oc2ccccc12"), True, True, 222.0681),
+        ("non_np_excluded", "CCCCN", _ik14("CCCCN"), False, False, 73.0891),
+        ("too_heavy", "CCCCCCCCCC", _ik14("CCCCCCCCCC"), True, False, 1600.0),
+    ]
+    db_path = tmp_path / "structures.parquet"
+    pl.DataFrame(
+        {
+            "ik14": [r[2] for r in db_rows],
+            "smiles": [r[1] for r in db_rows],
+            "formula": [_form(r[1]) for r in db_rows],
+            "mono": [r[5] for r in db_rows],
+            "in_coconut": [r[3] for r in db_rows],
+            "in_lotus": [r[4] for r in db_rows],
+        }
+    ).write_parquet(db_path)
+
+    ext_clean_smi = "COc1ccc(C=O)cc1"
+    ext_dup_smi = "CCCCCO"
+    ext_path = tmp_path / "ext.parquet"
+    pl.DataFrame(
+        {
+            "metric_key": [metric_key(ext_clean_smi), metric_key(ext_dup_smi)],
+            "ik14": [_ik14(ext_clean_smi), _ik14(ext_dup_smi)],
+            "smiles": [ext_clean_smi, ext_dup_smi],
+            "formula": [_form(ext_clean_smi), _form(ext_dup_smi)],
+            "mono": [136.0524, 88.0888],
+        }
+    ).write_parquet(ext_path)
+
+    vocab = Vocab.default()
+    cache_dir = tmp_path / "cache"
+    built = load_or_build_np_prior_cache(
+        structures_db_path=db_path,
+        ext_path=ext_path,
+        isomers_dir=None,
+        vocab=vocab,
+        max_len=80,
+        cache_dir=cache_dir,
+        workers=1,
+        use_global_metric_keys=False,
+    )
+    assert built["meta"]["schema"] == WRITER_NP_PRIOR_SCHEMA
+    assert built["meta"]["count"] == 8
+
+    store_f0 = NpPriorStore(
+        blocked_keys=held_keys,
+        blocked_skels=held_skels,
+        blocked_scafs=held_scafs,
+        vocab=vocab,
+        held=(0,),
+        max_len=80,
+        structures_db_path=db_path,
+        ext_path=ext_path,
+        isomers_dir=None,
+        cache_dir=cache_dir,
+        workers=1,
+        use_global_metric_keys=False,
+    )
+    kept_iks = {bytes(x).decode() for x in store_f0.ik14[store_f0.clean_mask].tolist()}
+    expected_kept = {
+        _ik14("CCCCCO"),
+        _ik14("CCc1ccccc1"),
+        _ik14("O=c1cc(-c2ccccc2)oc2ccccc12"),
+        _ik14(ext_clean_smi),
+    }
+    assert kept_iks == expected_kept
+    assert _ik14("CC(=O)CC") not in kept_iks
+    assert _ik14("Oc1ccccn1") not in kept_iks
+    assert _ik14("C1CCCCC1") not in kept_iks
+    assert _ik14("Cc1ccc2ccccc2c1") not in kept_iks
+    store_f0.release_cache()
+
+    for full_held in ((), (-1,)):
+        store_full = NpPriorStore(
+            blocked_keys=held_keys,
+            blocked_skels=held_skels,
+            blocked_scafs=held_scafs,
+            vocab=vocab,
+            held=full_held,
+            max_len=80,
+            structures_db_path=db_path,
+            ext_path=ext_path,
+            isomers_dir=None,
+            cache_dir=cache_dir,
+            workers=1,
+            use_global_metric_keys=False,
+        )
+        assert int(store_full.clean_mask.sum()) == 8
+        assert store_full.stats["excl_total"] == 0
+        store_full.release_cache()
+
+    guard_neg = compute_fold_guard(
+        np.array([0, 1, 2], dtype=np.int8),
+        np.array([0, 1, 0], dtype=np.uint8),
+        np.array([10, 20, 30], dtype=np.int64),
+        (-1,),
+    )
+    assert bool(guard_neg.fit_mask.all()) and not bool(guard_neg.held_mask.any())
+
+
+def test_np_prior_alone_bucket_sampling_and_backward_compat(tmp_path: Path):
+    import importlib.util
+
+    vocab = Vocab.default()
+    adduct_vocab = AdductVocab(["[M+H]+", "[M-H]-"])
+    cfg = _tiny_config(adducts=len(adduct_vocab), max_len=64, spectra=2, peaks=8, context=0, context_v2=False)
+
+    fit_smiles = ["CCO", "CCCN", "CC(=O)O"]
+    np_short_smiles = ["c1ccccc1O", "COc1ccccc1", "Cc1ccc(O)cc1"]
+    np_long_smiles = [
+        "O=c1cc(-c2ccc(O)cc2)oc2cc(O)cc(O)c12",
+        "CC1CCC2(C)CCC3(C)C(C=CC4C5(C)CCC(O)C(C)(C)C5CCC43C)C2C1",
+    ]
+    np_all = np_short_smiles + np_long_smiles
+    db_path = tmp_path / "np_db.parquet"
+    pl.DataFrame(
+        {
+            "ik14": [Chem.MolToInchiKey(Chem.MolFromSmiles(s))[:14] for s in np_all],
+            "smiles": np_all,
+            "formula": [CalcMolFormula(Chem.MolFromSmiles(s)) for s in np_all],
+            "mono": [200.0] * len(np_all),
+            "in_coconut": [True] * len(np_all),
+            "in_lotus": [False] * len(np_all),
+        }
+    ).write_parquet(db_path)
+
+    np_store = NpPriorStore(
+        blocked_keys=set(),
+        blocked_skels=set(),
+        blocked_scafs=set(),
+        vocab=vocab,
+        held=(),
+        max_len=64,
+        structures_db_path=db_path,
+        ext_path=None,
+        isomers_dir=None,
+        cache_dir=tmp_path / "cache",
+        workers=1,
+        use_global_metric_keys=False,
+    )
+
+    fit_toks = [vocab.encode(canonical_smiles(s)).astype(np.uint8) for s in fit_smiles]
+    fit_off = np.zeros(len(fit_toks) + 1, dtype=np.int64)
+    np.cumsum([len(t) for t in fit_toks], out=fit_off[1:])
+    fit_tok_flat = np.concatenate(fit_toks)
+    fit_forms = np.stack([formula_vector(parse_formula(CalcMolFormula(Chem.MolFromSmiles(s)))) for s in fit_smiles], axis=0)
+    deltas = np.stack(
+        [ion_deltas(int(adduct_vocab.charge[i]), float(adduct_vocab.carrier_mass[i])) for i in range(len(adduct_vocab))],
+        axis=0,
+    )
+    pk = {
+        "adduct": np.zeros(len(fit_smiles), dtype=np.int16),
+        "precursor": np.full(len(fit_smiles), 100.0, dtype=np.float32),
+        "has_ce": np.ones(len(fit_smiles), dtype=bool),
+        "ce": np.full((len(fit_smiles), cfg.energies), 20.0, dtype=np.float32),
+        "count": np.ones(len(fit_smiles), dtype=np.int32),
+        "mz": np.full((len(fit_smiles), 16), 45.033, dtype=np.float32),
+        "inten": np.full((len(fit_smiles), 16), 1.0, dtype=np.float32),
+    }
+
+    class _StubCorpus:
+        def __init__(self, prior: NpPriorStore | None):
+            self.vocab = vocab
+            self.adduct_vocab = adduct_vocab
+            self.adduct_carrier = adduct_carrier_table(adduct_vocab.names)
+            self.deltas = deltas
+            self.fit_mols = np.arange(len(fit_smiles), dtype=np.int64)
+            self.fit_scans = [np.array([i], dtype=np.int32) for i in range(len(fit_smiles))]
+            self.fit_weights = np.ones(len(fit_smiles), dtype=np.float64)
+            self.mol_smiles = fit_smiles
+            self.mol_tok = fit_tok_flat
+            self.mol_tok_off = fit_off
+            self.mol_tok_len = np.diff(fit_off)
+            self.mol_formula = fit_forms
+            self.pk = pk
+            self.analog = None
+            self.distill = None
+            self.np_prior = prior
+
+        def release_cache(self) -> None:
+            if self.np_prior is not None:
+                self.np_prior.release_cache()
+
+    buckets = (Bucket(24, 4, 20, 0), Bucket(64, 4, 20, 0))
+    ds_np = WriterBatchDataset(_StubCorpus(np_store), cfg, buckets=buckets, seed=7, random_smiles_p=0.0)
+    assert len(ds_np.np_prior_by_bucket[0]) == len(np_short_smiles)
+    assert len(ds_np.np_prior_by_bucket[1]) == len(np_long_smiles)
+
+    np_short_canon = {canonical_smiles(s) for s in np_short_smiles}
+    fit_canon = {canonical_smiles(s) for s in fit_smiles}
+    rng = np.random.default_rng(1234)
+    n_from_np = 0
+    n_from_fit = 0
+    for _ in range(15):
+        b_id, buf = ds_np.build_batch(0, rng)
+        assert b_id == 0
+        sh = BatchShape(buckets[0], cfg)
+        v = sh.views(buf.numpy())
+        for row_i in range(buckets[0].evidence, buckets[0].rows):
+            tok_row = v["tokens"][row_i]
+            smi = vocab.decode(tok_row)
+            mol = Chem.MolFromSmiles(smi)
+            assert mol is not None
+            got_f = formula_vector(parse_formula(CalcMolFormula(mol)))
+            assert np.array_equal(got_f, v["formula"][row_i])
+            if smi in np_short_canon:
+                n_from_np += 1
+            elif smi in fit_canon:
+                n_from_fit += 1
+            else:
+                raise AssertionError(f"unexpected alone SMILES {smi!r}")
+    assert n_from_np + n_from_fit == 300
+    assert 0.70 <= n_from_np / 300.0 <= 0.90
+
+    ds_no_np = WriterBatchDataset(_StubCorpus(None), cfg, buckets=buckets, seed=7, random_smiles_p=0.0)
+    rng2 = np.random.default_rng(5678)
+    _, buf2 = ds_no_np.build_batch(0, rng2)
+    v2 = BatchShape(buckets[0], cfg).views(buf2.numpy())
+    for row_i in range(buckets[0].evidence, buckets[0].rows):
+        smi = vocab.decode(v2["tokens"][row_i])
+        assert smi in fit_canon
+
+    assert TrainRecipe().use_np_prior is False
+    script_p = Path(__file__).resolve().parents[2] / "scripts/crossfit/train_c3_writer.py"
+    spec = importlib.util.spec_from_file_location("train_c3_writer_cli", script_p)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.parse_args(["--out", str(tmp_path)]).use_np_prior is False
+    assert mod.parse_args(["--out", str(tmp_path), "--use-np-prior"]).use_np_prior is True
+    np_store.release_cache()
 
 
 def test_zero_comments_and_zero_docstrings_in_writer_files():

@@ -57,6 +57,7 @@ class TrainRecipe:
     minutes: float = 0.0
     workers: int = 4
     use_synth: bool = False
+    use_np_prior: bool = False
     aug_rate: float = 0.5
     ce_drop_p: float = 0.15
     ctx_drop_p: float = 0.20
@@ -152,6 +153,7 @@ def train_writer(
         "analog_nbrs_dir": Path(recipe.analog_nbrs_dir) if recipe.analog_nbrs_dir else None,
         "distill_dir": Path(recipe.distill_dir) if recipe.distill_dir else None,
         "use_synth": recipe.use_synth,
+        "use_np_prior": recipe.use_np_prior,
         "cache_dir": Path(recipe.cache_dir),
         "workers": max(1, recipe.workers),
     }

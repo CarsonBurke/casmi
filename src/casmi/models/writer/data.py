@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import contextlib
+import gc
+import hashlib
 import json
 import mmap
 import multiprocessing as mp
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,10 +15,13 @@ import numpy as np
 import polars as pl
 import torch
 from rdkit import Chem, RDLogger
+from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+from rdkit.Chem.Scaffolds import MurckoScaffold
 
 from casmi.core.cache import CACHE, locked, random_access, release_random
-from casmi.core.chem import formula_vector, parse_formula
+from casmi.core.chem import MetricKeys, formula_vector, metric_key_mol, parse_formula
 from casmi.core.spectra import AdductVocab
+from casmi.core.structure.skeleton import skeleton_digest
 from casmi.models.inverse.annotate import ion_deltas
 from casmi.models.writer.annotate import (
     ABSENT,
@@ -40,6 +46,10 @@ RDLogger.DisableLog("rdApp.*")
 WRITER_DATA_SCHEMA = "c3_writer_s2_v1"
 WRITER_TOKEN_CACHE_SCHEMA = "c3_writer_tok_v1"
 WRITER_DISTILL_CACHE_SCHEMA = "c3_writer_distill_tok_v1"
+WRITER_NP_PRIOR_SCHEMA = "c3_writer_np_prior_v1"
+WRITER_CORPUS_SCAF_SCHEMA = "c3_writer_corpus_scaf2_v1"
+
+_UNSET = "__UNSET__"
 
 def _data_root() -> Path:
     data_dir = ROOT / "data"
@@ -68,7 +78,23 @@ DEFAULT_ADDUCTS = DATA_ROOT / "data/corpus/spectra_store/adducts.txt"
 DEFAULT_ANALOG_IDX_F0 = DATA_ROOT / "data/tmp/isophys_analog_idx_f0_s2_v1.mmap"
 DEFAULT_ANALOG_NBRS_F0 = DATA_ROOT / "data/tmp/isophys_analog_fit_nbrs_f0_s2_v1.mmap"
 DEFAULT_DISTILL_DIR = DATA_ROOT / "data/cache/distill_coconut_lotus_fwd5_v4clean"
+DEFAULT_DB_STRUCTURES = DATA_ROOT / "data/db/structures.parquet"
+DEFAULT_ISOMERS_DIR = DATA_ROOT / "data/e2s/isomers"
+DEFAULT_RELATIONS = DATA_ROOT / "data/tmp/crossfit_20261212/relations.npz"
+DEFAULT_EXT_CANDIDATES: tuple[Path, ...] = (
+    DATA_ROOT / "data/tmp/crossfit_20261212/catalogue_v2/ext_meta.parquet",
+    DATA_ROOT / "data/tmp/crossfit_20261212/catalogue_v2/ext.parquet",
+    DATA_ROOT / "data/tmp/crossfit_20261212/catalogue/ext_meta.parquet",
+    DATA_ROOT / "data/tmp/crossfit_20261212/catalogue/ext.parquet",
+)
 DEFAULT_WRITER_CACHE = CACHE.parent / "c3_writer"
+
+
+def _resolve_default_ext_path() -> Path | None:
+    for p in DEFAULT_EXT_CANDIDATES:
+        if p.is_file():
+            return p
+    return None
 
 
 @dataclass(frozen=True)
@@ -175,17 +201,24 @@ def compute_fold_guard(
     held: tuple[int, ...] | int,
 ) -> FoldGuard:
     held_t = (int(held),) if isinstance(held, (int, np.integer)) else tuple(int(x) for x in held)
+    active_held = tuple(h for h in held_t if h >= 0)
     f_arr = np.asarray(fold_arr, dtype=np.int8)
     b_arr = np.asarray(buf_arr, dtype=np.uint8)
     c_arr = np.asarray(cluster_arr, dtype=np.int64)
-    fit = folds.fit_mask(f_arr, b_arr, held_t)
-    held_m = np.isin(f_arr, held_t)
-    buf_m = (~held_m) & (~fit)
-    held_clusters = frozenset(int(c) for c in np.unique(c_arr[held_m]).tolist())
-    fit_clusters = set(int(c) for c in np.unique(c_arr[fit]).tolist())
-    overlap = fit_clusters & held_clusters
-    if overlap:
-        raise RuntimeError(f"crossfit fold guard cluster overlap detected: {len(overlap)} clusters")
+    if active_held:
+        fit = folds.fit_mask(f_arr, b_arr, active_held)
+        held_m = np.isin(f_arr, active_held)
+        buf_m = (~held_m) & (~fit)
+        held_clusters = frozenset(int(c) for c in np.unique(c_arr[held_m]).tolist())
+        fit_clusters = set(int(c) for c in np.unique(c_arr[fit]).tolist())
+        overlap = fit_clusters & held_clusters
+        if overlap:
+            raise RuntimeError(f"crossfit fold guard cluster overlap detected: {len(overlap)} clusters")
+    else:
+        fit = np.ones(len(f_arr), dtype=bool)
+        held_m = np.zeros(len(f_arr), dtype=bool)
+        buf_m = np.zeros(len(f_arr), dtype=bool)
+        held_clusters = frozenset()
     return FoldGuard(
         held=held_t,
         fit_mask=fit,
@@ -499,6 +532,747 @@ class DistillSynthStore:
         _fadvise_dontneed(self.tok)
 
 
+def _fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _atomic_save_npy(path: Path, arr: np.ndarray) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "wb") as fh:
+            np.save(fh, arr)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        _fsync_dir(path.parent)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_write_json(path: Path, payload: dict) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        _fsync_dir(path.parent)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _norm_key_bytes(raw: str | bytes | np.bytes_ | None) -> bytes:
+    if raw is None:
+        return b""
+    if isinstance(raw, str):
+        return raw.strip().upper()[:14].encode("ascii", errors="ignore")
+    return bytes(raw).rstrip(b"\x00").strip().upper()[:14]
+
+
+def _as_upper_s14(arr: np.ndarray) -> np.ndarray:
+    a = np.asarray(arr)
+    if len(a) == 0:
+        return np.zeros(0, dtype="S14")
+    if a.dtype == np.dtype("S14"):
+        out = np.ascontiguousarray(a).copy()
+        u8 = out.view(np.uint8)
+        if not bool(((u8 == 32) | (u8 == 9) | (u8 == 10) | (u8 == 13)).any()):
+            lo = (u8 >= 97) & (u8 <= 122)
+            if bool(lo.any()):
+                u8[lo] -= 32
+            return out
+    return np.array([_norm_key_bytes(x) for x in a.reshape(-1).tolist()], dtype="S14")
+
+
+def _sorted_s14_keys(keys: set[str] | frozenset[str] | list[str] | tuple[str, ...]) -> np.ndarray:
+    vals = sorted({_norm_key_bytes(k) for k in keys} - {b""})
+    if not vals:
+        return np.zeros(0, dtype="S14")
+    return np.array(vals, dtype="S14")
+
+
+def _sorted_nonzero_u64(vals: set[int] | frozenset[int] | np.ndarray) -> np.ndarray:
+    if isinstance(vals, np.ndarray):
+        arr = np.asarray(vals, dtype=np.uint64).reshape(-1)
+        arr = arr[arr != np.uint64(0)]
+        return np.unique(arr) if len(arr) else np.zeros(0, dtype=np.uint64)
+    nz = sorted(int(x) for x in vals if int(x) != 0)
+    if not nz:
+        return np.zeros(0, dtype=np.uint64)
+    return np.array(nz, dtype=np.uint64)
+
+
+def _in_sorted_s14(arr: np.ndarray, sorted_keys: np.ndarray) -> np.ndarray:
+    if len(sorted_keys) == 0 or len(arr) == 0:
+        return np.zeros(len(arr), dtype=bool)
+    pos = np.searchsorted(sorted_keys, arr)
+    safe = np.minimum(pos, len(sorted_keys) - 1)
+    return (arr != b"") & (pos < len(sorted_keys)) & (sorted_keys[safe] == arr)
+
+
+def _in_sorted_nonzero_u64(arr: np.ndarray, sorted_u64: np.ndarray) -> np.ndarray:
+    if len(sorted_u64) == 0 or len(arr) == 0:
+        return np.zeros(len(arr), dtype=bool)
+    pos = np.searchsorted(sorted_u64, arr)
+    safe = np.minimum(pos, len(sorted_u64) - 1)
+    return (arr != np.uint64(0)) & (pos < len(sorted_u64)) & (sorted_u64[safe] == arr)
+
+
+def murcko_scaffold_hash_mol(mol: Chem.Mol, *, min_rings: int = 2) -> int:
+    try:
+        m = stereo_free(mol)
+        scaf = MurckoScaffold.GetScaffoldForMol(m)
+        if scaf is None or scaf.GetRingInfo().NumRings() < min_rings:
+            return 0
+        smi = Chem.MolToSmiles(scaf)
+        if not smi:
+            return 0
+        return int.from_bytes(hashlib.blake2b(smi.encode("utf-8"), digest_size=8).digest(), "little") or 1
+    except (ValueError, RuntimeError):
+        return 0
+
+
+def murcko_scaffold_hash(smiles: str, *, min_rings: int = 2) -> int:
+    if not smiles:
+        return 0
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return 0
+    return murcko_scaffold_hash_mol(mol, min_rings=min_rings)
+
+
+def _corpus_scaf_chunk(smiles_list: list[str]) -> np.ndarray:
+    RDLogger.DisableLog("rdApp.*")
+    return np.array([murcko_scaffold_hash(s, min_rings=2) for s in smiles_list], dtype=np.uint64)
+
+
+def load_or_build_corpus_scaf_cache(
+    smiles_list: list[str],
+    source_path: Path,
+    *,
+    schema: str = WRITER_CORPUS_SCAF_SCHEMA,
+    cache_dir: Path = DEFAULT_WRITER_CACHE,
+    workers: int = 8,
+) -> np.ndarray:
+    stat = source_path.stat()
+    tag = f"{schema}.{source_path.stem}.{stat.st_size}.{stat.st_mtime_ns}"
+    scaf_p = cache_dir / f"{tag}.scaf.npy"
+    meta_p = cache_dir / f"{tag}.meta.json"
+
+    def _is_valid_scaf() -> bool:
+        if not (scaf_p.is_file() and meta_p.is_file()):
+            return False
+        try:
+            meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return meta.get("schema") == schema and int(meta.get("count", -1)) == len(smiles_list)
+
+    if _is_valid_scaf():
+        arr = np.load(scaf_p, mmap_mode="r")
+        random_access(arr)
+        return arr
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    with locked(cache_dir / f".{tag}.lock"):
+        if not _is_valid_scaf():
+            chunk = 8192
+            tasks = [smiles_list[i : i + chunk] for i in range(0, len(smiles_list), chunk)]
+            if not tasks:
+                out = np.zeros(0, dtype=np.uint64)
+            elif workers <= 1 or len(tasks) <= 1:
+                out = np.concatenate([_corpus_scaf_chunk(t) for t in tasks])
+            else:
+                with mp.get_context("forkserver").Pool(min(workers, len(tasks))) as pool:
+                    out = np.concatenate(list(pool.imap(_corpus_scaf_chunk, tasks)))
+            _atomic_save_npy(scaf_p, out)
+            _atomic_write_json(meta_p, {"schema": schema, "count": len(smiles_list)})
+    arr = np.load(scaf_p, mmap_mode="r")
+    random_access(arr)
+    return arr
+
+
+def _encode_np_prior_chunk(
+    args: tuple[list[str], list[bytes], list[bytes], np.ndarray, tuple[str, ...], int],
+) -> tuple[bytes, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    RDLogger.DisableLog("rdApp.*")
+    smiles_list, ik_list, mk_list, skel_hints, tokens, max_len = args
+    vocab = Vocab(tokens)
+    tok_parts: list[bytes] = []
+    lens: list[int] = []
+    formulas: list[np.ndarray] = []
+    iks: list[bytes] = []
+    mks: list[bytes] = []
+    skels: list[int] = []
+    scafs: list[int] = []
+    for smi, ik_b, mk_b, sk_h in zip(smiles_list, ik_list, mk_list, skel_hints.tolist(), strict=True):
+        if not smi or "." in smi or not ik_b:
+            continue
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None:
+            continue
+        sf = stereo_free(mol)
+        canon = Chem.MolToSmiles(sf)
+        ids = vocab.encode(canon)
+        if ids is None or len(ids) > max_len:
+            continue
+        try:
+            fvec = formula_vector(parse_formula(CalcMolFormula(sf)))
+        except (KeyError, ValueError):
+            continue
+        sk = int(sk_h) if int(sk_h) != 0 else int(skeleton_digest(canon))
+        mk = mk_b if mk_b else _norm_key_bytes(metric_key_mol(sf))
+        sc = murcko_scaffold_hash_mol(sf, min_rings=2)
+        arr = ids.astype(np.uint8)
+        tok_parts.append(arr.tobytes())
+        lens.append(len(arr))
+        formulas.append(fvec)
+        iks.append(ik_b)
+        mks.append(mk)
+        skels.append(sk)
+        scafs.append(sc)
+    if not lens:
+        return (
+            b"",
+            np.zeros(0, dtype=np.int64),
+            np.zeros((0, N_ELEMENTS), dtype=np.int16),
+            np.zeros(0, dtype="S14"),
+            np.zeros(0, dtype="S14"),
+            np.zeros(0, dtype=np.uint64),
+            np.zeros(0, dtype=np.uint64),
+        )
+    return (
+        b"".join(tok_parts),
+        np.array(lens, dtype=np.int64),
+        np.stack(formulas, axis=0).astype(np.int16, copy=False),
+        np.array(iks, dtype="S14"),
+        np.array(mks, dtype="S14"),
+        np.array(skels, dtype=np.uint64),
+        np.array(scafs, dtype=np.uint64),
+    )
+
+
+def _np_prior_cache_tag(
+    *,
+    schema: str,
+    structures_db_path: Path,
+    ext_path: Path | None,
+    vocab: Vocab,
+    max_len: int,
+    max_mono: float,
+) -> str:
+    db_st = structures_db_path.stat()
+    key_obj: dict[str, object] = {
+        "schema": schema,
+        "db_name": structures_db_path.name,
+        "db_size": db_st.st_size,
+        "db_mtime": db_st.st_mtime_ns,
+        "vocab": len(vocab),
+        "max_len": int(max_len),
+        "max_mono": round(float(max_mono), 3),
+    }
+    if ext_path is not None and ext_path.is_file():
+        ex_st = ext_path.stat()
+        key_obj.update(
+            {
+                "ext_parent": ext_path.parent.name,
+                "ext_name": ext_path.name,
+                "ext_size": ex_st.st_size,
+                "ext_mtime": ex_st.st_mtime_ns,
+            }
+        )
+    else:
+        key_obj["ext_name"] = ""
+    digest = hashlib.sha256(json.dumps(key_obj, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return f"{schema}.{digest}.v{len(vocab)}.l{max_len}"
+
+
+def load_or_build_np_prior_cache(
+    *,
+    structures_db_path: Path = DEFAULT_DB_STRUCTURES,
+    ext_path: Path | None | object = _UNSET,
+    isomers_dir: Path | None | object = _UNSET,
+    vocab: Vocab | None = None,
+    max_len: int = 162,
+    max_mono: float = 1500.0,
+    schema: str = WRITER_NP_PRIOR_SCHEMA,
+    cache_dir: Path = DEFAULT_WRITER_CACHE,
+    workers: int = 8,
+    use_global_metric_keys: bool | None = None,
+) -> dict[str, object]:
+    vocab = vocab or Vocab.default()
+    db_p = Path(structures_db_path)
+    is_default_db = db_p.resolve() == DEFAULT_DB_STRUCTURES.resolve() if db_p.exists() and DEFAULT_DB_STRUCTURES.exists() else (db_p == DEFAULT_DB_STRUCTURES)
+    if ext_path == _UNSET:
+        ext_p: Path | None = _resolve_default_ext_path() if is_default_db else None
+    else:
+        ext_p = Path(ext_path) if ext_path is not None else None
+    if isomers_dir == _UNSET:
+        iso_d: Path | None = DEFAULT_ISOMERS_DIR if is_default_db else None
+    else:
+        iso_d = Path(isomers_dir) if isomers_dir is not None else None
+    if use_global_metric_keys is None:
+        use_global_metric_keys = is_default_db
+
+    tag = _np_prior_cache_tag(
+        schema=schema,
+        structures_db_path=db_p,
+        ext_path=ext_p,
+        vocab=vocab,
+        max_len=max_len,
+        max_mono=max_mono,
+    )
+    out_dir = Path(cache_dir) / tag
+    req_files = ("tok.npy", "off.npy", "formula.npy", "ik14.npy", "metric_key.npy", "skel.npy", "scaf.npy")
+    meta_p = out_dir / "meta.json"
+
+    def _is_valid_cache() -> bool:
+        if not meta_p.is_file() or not all((out_dir / fn).is_file() for fn in req_files):
+            return False
+        try:
+            m = json.loads(meta_p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return (
+            m.get("schema") == schema
+            and int(m.get("vocab", -1)) == len(vocab)
+            and int(m.get("max_len", -1)) == int(max_len)
+        )
+
+    if not _is_valid_cache():
+        Path(cache_dir).mkdir(parents=True, exist_ok=True)
+        with locked(Path(cache_dir) / f".{tag}.lock"):
+            if not _is_valid_cache():
+                t0 = time.monotonic()
+                out_dir.mkdir(parents=True, exist_ok=True)
+                db_schema = pl.read_parquet_schema(db_p)
+                total_db_rows = int(pl.scan_parquet(db_p).select(pl.len()).collect().item())
+                np_expr = pl.lit(False)
+                if "in_coconut" in db_schema:
+                    np_expr = np_expr | pl.col("in_coconut").fill_null(False)
+                if "in_lotus" in db_schema:
+                    np_expr = np_expr | pl.col("in_lotus").fill_null(False)
+                db_cols = ["db_idx", "ik14", "smiles", "formula", "mono"]
+                if "metric_key" in db_schema:
+                    db_cols.append("metric_key")
+                db_df = (
+                    pl.scan_parquet(db_p)
+                    .with_row_index("db_idx")
+                    .filter(
+                        np_expr
+                        & pl.col("ik14").is_not_null()
+                        & (pl.col("ik14") != "")
+                        & pl.col("smiles").is_not_null()
+                        & (pl.col("smiles") != "")
+                        & (~pl.col("smiles").str.contains(".", literal=True))
+                        & pl.col("formula").is_not_null()
+                        & (pl.col("formula") != "")
+                        & pl.col("mono").is_not_null()
+                        & (pl.col("mono") > 0.0)
+                        & (pl.col("mono") <= float(max_mono))
+                    )
+                    .select(db_cols)
+                    .with_columns(pl.col("ik14").str.strip_chars().str.to_uppercase().str.slice(0, 14))
+                    .unique(subset=["ik14"], keep="first", maintain_order=True)
+                    .collect(engine="streaming")
+                )
+                n_db = db_df.height
+                db_idx = db_df["db_idx"].to_numpy().astype(np.int64)
+                db_smiles = db_df["smiles"].to_list()
+                db_ik = [_norm_key_bytes(x) for x in db_df["ik14"].to_list()]
+                db_mk = (
+                    [_norm_key_bytes(x) for x in db_df["metric_key"].to_list()]
+                    if "metric_key" in db_df.columns
+                    else [b""] * n_db
+                )
+                del db_df
+                db_skel = np.zeros(n_db, dtype=np.uint64)
+
+                if iso_d is not None and (iso_d / "db_to_row.npy").is_file() and (iso_d / "skel.npy").is_file():
+                    db_to_row = np.load(iso_d / "db_to_row.npy", mmap_mode="r")
+                    store_skel = np.load(iso_d / "skel.npy", mmap_mode="r")
+                    try:
+                        if len(db_to_row) == total_db_rows and n_db > 0:
+                            srow = np.asarray(db_to_row[db_idx], dtype=np.int64)
+                            in_store = (srow >= 0) & (srow < len(store_skel))
+                            if bool(in_store.any()):
+                                db_skel[in_store] = np.asarray(store_skel[srow[in_store]], dtype=np.uint64)
+                                key_p = iso_d / "key.npy"
+                                kr_p = iso_d / "key_rows.npy"
+                                if key_p.is_file() and kr_p.is_file():
+                                    s_key = np.load(key_p, mmap_mode="r")
+                                    s_kr = np.load(kr_p, mmap_mode="r")
+                                    try:
+                                        if len(s_kr) > 0:
+                                            in_idx = np.flatnonzero(in_store)
+                                            sr_in = srow[in_idx]
+                                            pos = np.searchsorted(s_kr, sr_in)
+                                            safe = np.minimum(pos, len(s_kr) - 1)
+                                            hit = (pos < len(s_kr)) & (s_kr[safe] == sr_in)
+                                            for hi in np.flatnonzero(hit).tolist():
+                                                row_local = int(in_idx[hi])
+                                                if not db_mk[row_local]:
+                                                    db_mk[row_local] = _norm_key_bytes(s_key[int(pos[hi])])
+                                    finally:
+                                        _fadvise_dontneed(s_key)
+                                        _fadvise_dontneed(s_kr)
+                    finally:
+                        _fadvise_dontneed(db_to_row)
+                        _fadvise_dontneed(store_skel)
+
+                if use_global_metric_keys and n_db > 0 and (CACHE / MetricKeys.NAME).is_dir():
+                    miss_idx = [i for i, mk in enumerate(db_mk) if not mk]
+                    if miss_idx:
+                        miss_ser = pl.Series("smiles", [db_smiles[i] for i in miss_idx], dtype=pl.String)
+                        mk_store = MetricKeys()
+                        held_mk = mk_store.held(miss_ser.unique())
+                        if held_mk.height > 0:
+                            mk_map = {
+                                smi: _norm_key_bytes(k)
+                                for smi, k in zip(held_mk["smiles"].to_list(), held_mk["key"].to_list(), strict=True)
+                                if k
+                            }
+                            for i in miss_idx:
+                                got = mk_map.get(db_smiles[i])
+                                if got:
+                                    db_mk[i] = got
+                            del mk_map
+                        del held_mk, miss_ser
+                        for col_arr in mk_store.columns().values():
+                            _fadvise_dontneed(col_arr)
+                        del mk_store
+
+                del db_idx
+                seen_ik = set(db_ik)
+                all_smiles = db_smiles
+                all_ik = db_ik
+                all_mk = db_mk
+                skel_parts = [db_skel]
+                del db_smiles, db_ik, db_mk, db_skel
+                n_ext_added = 0
+
+                if ext_p is not None and ext_p.is_file():
+                    ext_df = pl.read_parquet(ext_p)
+                    n_ext_raw = ext_df.height
+                    if n_ext_raw > 0:
+                        ext_ok_mask = np.ones(n_ext_raw, dtype=bool)
+                        ext_ok_p = ext_p.parent / "ext_ok.npy"
+                        if ext_ok_p.is_file():
+                            ok_arr = np.load(ext_ok_p)
+                            if len(ok_arr) == n_ext_raw:
+                                ext_ok_mask &= np.asarray(ok_arr, dtype=bool)
+                        ext_mass_p = ext_p.parent / "ext_mass.npy"
+                        if ext_mass_p.is_file():
+                            m_arr = np.load(ext_mass_p)
+                            if len(m_arr) == n_ext_raw:
+                                ext_ok_mask &= np.isfinite(m_arr) & (m_arr > 0.0) & (m_arr <= float(max_mono))
+                        elif "mono" in ext_df.columns:
+                            m_arr = ext_df["mono"].fill_null(np.nan).to_numpy().astype(np.float64)
+                            ext_ok_mask &= np.isfinite(m_arr) & (m_arr > 0.0) & (m_arr <= float(max_mono))
+                        elif "charge_adj_mass" in ext_df.columns:
+                            m_arr = ext_df["charge_adj_mass"].fill_null(np.nan).to_numpy().astype(np.float64)
+                            ext_ok_mask &= np.isfinite(m_arr) & (m_arr > 0.0) & (m_arr <= float(max_mono))
+
+                        ext_skel_raw: np.ndarray | None = None
+                        ext_skel_p = ext_p.parent / "ext_skel.npy"
+                        if ext_skel_p.is_file():
+                            es = np.load(ext_skel_p)
+                            if len(es) == n_ext_raw:
+                                ext_skel_raw = np.asarray(es, dtype=np.uint64)
+
+                        ext_ik_col = ext_df["ik14"].to_list() if "ik14" in ext_df.columns else [None] * n_ext_raw
+                        ext_mk_col = ext_df["metric_key"].to_list() if "metric_key" in ext_df.columns else [None] * n_ext_raw
+                        ext_smi_col = ext_df["smiles"].to_list()
+                        has_ext_form = "formula" in ext_df.columns
+                        ext_form_col = ext_df["formula"].to_list() if has_ext_form else None
+                        ext_skels_new: list[int] = []
+                        for ei in np.flatnonzero(ext_ok_mask).tolist():
+                            smi = ext_smi_col[ei]
+                            if not smi or "." in smi or (has_ext_form and not ext_form_col[ei]):
+                                continue
+                            ik_b = _norm_key_bytes(ext_ik_col[ei])
+                            mk_b = _norm_key_bytes(ext_mk_col[ei])
+                            if not ik_b:
+                                ik_b = mk_b
+                            if not ik_b or ik_b in seen_ik:
+                                continue
+                            seen_ik.add(ik_b)
+                            all_smiles.append(smi)
+                            all_ik.append(ik_b)
+                            all_mk.append(mk_b)
+                            ext_skels_new.append(int(ext_skel_raw[ei]) if ext_skel_raw is not None else 0)
+                        n_ext_added = len(ext_skels_new)
+                        if n_ext_added > 0:
+                            skel_parts.append(np.array(ext_skels_new, dtype=np.uint64))
+                    del ext_df
+
+                del seen_ik
+                all_skel_hints = np.concatenate(skel_parts) if skel_parts else np.zeros(0, dtype=np.uint64)
+                del skel_parts
+                gc.collect()
+                chunk = 8192
+                n_total = len(all_smiles)
+                n_tasks = (n_total + chunk - 1) // chunk if n_total > 0 else 0
+                task_iter = (
+                    (
+                        all_smiles[i : i + chunk],
+                        all_ik[i : i + chunk],
+                        all_mk[i : i + chunk],
+                        all_skel_hints[i : i + chunk],
+                        vocab.tokens,
+                        int(max_len),
+                    )
+                    for i in range(0, n_total, chunk)
+                )
+                tok_chunks: list[bytes] = []
+                len_chunks: list[np.ndarray] = []
+                form_chunks: list[np.ndarray] = []
+                ik_chunks: list[np.ndarray] = []
+                mk_chunks: list[np.ndarray] = []
+                sk_chunks: list[np.ndarray] = []
+                sc_chunks: list[np.ndarray] = []
+
+                if n_tasks > 0:
+                    if workers <= 1 or n_tasks <= 1:
+                        for tb, ln, fm, ik_a, mk_a, sk_a, sc_a in map(_encode_np_prior_chunk, task_iter):
+                            if len(ln) > 0:
+                                tok_chunks.append(tb)
+                                len_chunks.append(ln)
+                                form_chunks.append(fm)
+                                ik_chunks.append(ik_a)
+                                mk_chunks.append(mk_a)
+                                sk_chunks.append(sk_a)
+                                sc_chunks.append(sc_a)
+                    else:
+                        with mp.get_context("forkserver").Pool(min(workers, n_tasks)) as pool:
+                            for tb, ln, fm, ik_a, mk_a, sk_a, sc_a in pool.imap(_encode_np_prior_chunk, task_iter):
+                                if len(ln) > 0:
+                                    tok_chunks.append(tb)
+                                    len_chunks.append(ln)
+                                    form_chunks.append(fm)
+                                    ik_chunks.append(ik_a)
+                                    mk_chunks.append(mk_a)
+                                    sk_chunks.append(sk_a)
+                                    sc_chunks.append(sc_a)
+                del all_smiles, all_ik, all_mk, all_skel_hints
+
+                if len_chunks:
+                    lens_all = np.concatenate(len_chunks)
+                    off = np.zeros(len(lens_all) + 1, dtype=np.int64)
+                    np.cumsum(lens_all, out=off[1:])
+                    tok = np.frombuffer(b"".join(tok_chunks), dtype=np.uint8).copy()
+                    formula_arr = np.concatenate(form_chunks, axis=0)
+                    ik_arr = np.concatenate(ik_chunks, axis=0)
+                    mk_arr = np.concatenate(mk_chunks, axis=0)
+                    sk_arr = np.concatenate(sk_chunks, axis=0)
+                    sc_arr = np.concatenate(sc_chunks, axis=0)
+                else:
+                    off = np.zeros(1, dtype=np.int64)
+                    tok = np.zeros(0, dtype=np.uint8)
+                    formula_arr = np.zeros((0, N_ELEMENTS), dtype=np.int16)
+                    ik_arr = np.zeros(0, dtype="S14")
+                    mk_arr = np.zeros(0, dtype="S14")
+                    sk_arr = np.zeros(0, dtype=np.uint64)
+                    sc_arr = np.zeros(0, dtype=np.uint64)
+
+                _atomic_save_npy(out_dir / "tok.npy", tok)
+                _atomic_save_npy(out_dir / "off.npy", off)
+                _atomic_save_npy(out_dir / "formula.npy", formula_arr)
+                _atomic_save_npy(out_dir / "ik14.npy", ik_arr)
+                _atomic_save_npy(out_dir / "metric_key.npy", mk_arr)
+                _atomic_save_npy(out_dir / "skel.npy", sk_arr)
+                _atomic_save_npy(out_dir / "scaf.npy", sc_arr)
+                _atomic_write_json(
+                    meta_p,
+                    {
+                        "schema": schema,
+                        "count": int(len(off) - 1),
+                        "raw_db_count": int(n_db),
+                        "raw_ext_count": int(n_ext_added),
+                        "max_len": int(max_len),
+                        "max_mono": float(max_mono),
+                        "vocab": len(vocab),
+                        "build_s": round(time.monotonic() - t0, 3),
+                        "db_path": str(db_p),
+                        "ext_path": str(ext_p) if ext_p is not None else "",
+                    },
+                )
+
+    out: dict[str, object] = {}
+    for name in ("tok", "off", "formula", "ik14", "metric_key", "skel", "scaf"):
+        arr = np.load(out_dir / f"{name}.npy", mmap_mode="r")
+        random_access(arr)
+        out[name] = arr
+    out["meta"] = json.loads(meta_p.read_text(encoding="utf-8"))
+    out["cache_dir"] = out_dir
+    return out
+
+
+def filter_np_prior_mask(
+    ik14: np.ndarray,
+    metric_key: np.ndarray,
+    skel: np.ndarray,
+    scaf: np.ndarray,
+    blocked_keys: set[str] | frozenset[str],
+    blocked_skels: set[int] | frozenset[int] | np.ndarray,
+    blocked_scafs: set[int] | frozenset[int] | np.ndarray = frozenset(),
+) -> tuple[np.ndarray, dict[str, int]]:
+    ik_u = _as_upper_s14(ik14)
+    mk_u = _as_upper_s14(metric_key)
+    sk_u = np.asarray(skel, dtype=np.uint64).reshape(-1)
+    sc_u = np.asarray(scaf, dtype=np.uint64).reshape(-1)
+    sorted_keys = _sorted_s14_keys(blocked_keys)
+    sorted_skels = _sorted_nonzero_u64(blocked_skels)
+    sorted_scafs = _sorted_nonzero_u64(blocked_scafs)
+    hit_ik = _in_sorted_s14(ik_u, sorted_keys)
+    hit_mk = _in_sorted_s14(mk_u, sorted_keys)
+    hit_sk = _in_sorted_nonzero_u64(sk_u, sorted_skels)
+    hit_sc = _in_sorted_nonzero_u64(sc_u, sorted_scafs)
+    blocked = hit_ik | hit_mk | hit_sk | hit_sc
+    clean = ~blocked
+    stats = {
+        "total": int(len(clean)),
+        "kept": int(clean.sum()),
+        "excl_ik14": int(hit_ik.sum()),
+        "excl_metric_key": int(hit_mk.sum()),
+        "excl_skel": int(hit_sk.sum()),
+        "excl_scaf": int(hit_sc.sum()),
+        "excl_total": int(blocked.sum()),
+    }
+    return clean, stats
+
+
+def assert_np_prior_fold_disjoint(
+    ik14: np.ndarray,
+    metric_key: np.ndarray,
+    skel: np.ndarray,
+    scaf: np.ndarray,
+    keep_mask: np.ndarray,
+    blocked_keys: set[str] | frozenset[str],
+    blocked_skels: set[int] | frozenset[int] | np.ndarray,
+    blocked_scafs: set[int] | frozenset[int] | np.ndarray = frozenset(),
+) -> None:
+    km = np.asarray(keep_mask, dtype=bool).reshape(-1)
+    if not bool(km.any()):
+        return
+    ik_k = _as_upper_s14(ik14[km])
+    mk_k = _as_upper_s14(metric_key[km])
+    sk_k = np.asarray(skel[km], dtype=np.uint64).reshape(-1)
+    sc_k = np.asarray(scaf[km], dtype=np.uint64).reshape(-1)
+    sorted_keys = _sorted_s14_keys(blocked_keys)
+    sorted_skels = _sorted_nonzero_u64(blocked_skels)
+    sorted_scafs = _sorted_nonzero_u64(blocked_scafs)
+    ov_ik = int(_in_sorted_s14(ik_k, sorted_keys).sum())
+    if ov_ik != 0:
+        raise AssertionError(f"np_prior fold leakage: {ov_ik} kept molecules match blocked ik14")
+    ov_mk = int(_in_sorted_s14(mk_k, sorted_keys).sum())
+    if ov_mk != 0:
+        raise AssertionError(f"np_prior fold leakage: {ov_mk} kept molecules match blocked metric_key")
+    ov_sk = int(_in_sorted_nonzero_u64(sk_k, sorted_skels).sum())
+    if ov_sk != 0:
+        raise AssertionError(f"np_prior fold leakage: {ov_sk} kept molecules match blocked non-zero skeleton")
+    ov_sc = int(_in_sorted_nonzero_u64(sc_k, sorted_scafs).sum())
+    if ov_sc != 0:
+        raise AssertionError(f"np_prior fold leakage: {ov_sc} kept molecules match blocked non-zero scaffold")
+
+
+class NpPriorStore:
+    def __init__(
+        self,
+        *,
+        blocked_keys: set[str] | frozenset[str],
+        blocked_skels: set[int] | frozenset[int] | np.ndarray,
+        blocked_scafs: set[int] | frozenset[int] | np.ndarray = frozenset(),
+        vocab: Vocab,
+        held: tuple[int, ...] | int = (),
+        max_len: int = 162,
+        max_mono: float = 1500.0,
+        structures_db_path: Path = DEFAULT_DB_STRUCTURES,
+        ext_path: Path | None | object = _UNSET,
+        isomers_dir: Path | None | object = _UNSET,
+        cache_dir: Path = DEFAULT_WRITER_CACHE,
+        workers: int = 8,
+        use_global_metric_keys: bool | None = None,
+    ):
+        built = load_or_build_np_prior_cache(
+            structures_db_path=structures_db_path,
+            ext_path=ext_path,
+            isomers_dir=isomers_dir,
+            vocab=vocab,
+            max_len=max_len,
+            max_mono=max_mono,
+            cache_dir=cache_dir,
+            workers=workers,
+            use_global_metric_keys=use_global_metric_keys,
+        )
+        self.tok: np.ndarray = built["tok"]
+        self.tok_off: np.ndarray = built["off"]
+        self.formulas: np.ndarray = built["formula"]
+        self.ik14: np.ndarray = built["ik14"]
+        self.metric_key: np.ndarray = built["metric_key"]
+        self.skel: np.ndarray = built["skel"]
+        self.scaf: np.ndarray = built["scaf"]
+        self.meta: dict = built["meta"]
+        self.cache_dir: Path = built["cache_dir"]
+        self._mmaps = (
+            self.tok,
+            self.tok_off,
+            self.formulas,
+            self.ik14,
+            self.metric_key,
+            self.skel,
+            self.scaf,
+        )
+        self.tok_len = np.diff(np.asarray(self.tok_off))
+        held_t = (int(held),) if isinstance(held, (int, np.integer)) else tuple(int(x) for x in held)
+        active_held = tuple(h for h in held_t if h >= 0)
+        if active_held:
+            clean, stats = filter_np_prior_mask(
+                self.ik14,
+                self.metric_key,
+                self.skel,
+                self.scaf,
+                blocked_keys,
+                blocked_skels,
+                blocked_scafs,
+            )
+            clean &= self.tok_len > 0
+            assert_np_prior_fold_disjoint(
+                self.ik14,
+                self.metric_key,
+                self.skel,
+                self.scaf,
+                clean,
+                blocked_keys,
+                blocked_skels,
+                blocked_scafs,
+            )
+            stats["kept"] = int(clean.sum())
+            self.clean_mask = clean
+            self.stats = stats
+        else:
+            self.clean_mask = self.tok_len > 0
+            self.stats = {
+                "total": int(len(self.tok_len)),
+                "kept": int(self.clean_mask.sum()),
+                "excl_ik14": 0,
+                "excl_metric_key": 0,
+                "excl_skel": 0,
+                "excl_scaf": 0,
+                "excl_total": 0,
+            }
+
+    def release_cache(self) -> None:
+        for arr in self._mmaps:
+            _fadvise_dontneed(arr)
+
+
 def bucket_of(lengths: np.ndarray, buckets: tuple[Bucket, ...]) -> np.ndarray:
     return np.searchsorted(np.array([b.length for b in buckets]), lengths, side="left")
 
@@ -692,6 +1466,11 @@ class CrossfitWriterCorpus:
         analog_nbrs_dir: Path | None = None,
         distill_dir: Path | None = DEFAULT_DISTILL_DIR,
         use_synth: bool = False,
+        use_np_prior: bool = False,
+        np_prior_db_path: Path = DEFAULT_DB_STRUCTURES,
+        np_prior_ext_path: Path | None | object = _UNSET,
+        np_prior_isomers_dir: Path | None | object = _UNSET,
+        relations_path: Path | None | object = _UNSET,
         cache_dir: Path = DEFAULT_WRITER_CACHE,
         workers: int = 8,
     ):
@@ -827,6 +1606,57 @@ class CrossfitWriterCorpus:
                 workers=workers,
             )
 
+        self._corpus_scaf: np.ndarray | None = None
+        self.np_prior: NpPriorStore | None = None
+        if use_np_prior:
+            active_held = tuple(h for h in self.guard.held if h >= 0)
+            blocked_skels: set[int] | np.ndarray = set()
+            blocked_scafs: set[int] | np.ndarray = set()
+            if active_held:
+                blocked_mols = np.flatnonzero(~self.guard.fit_mask)
+                is_default_struct = (
+                    Path(structures_path).resolve() == DEFAULT_STRUCTURES.resolve()
+                    if Path(structures_path).exists() and DEFAULT_STRUCTURES.exists()
+                    else (Path(structures_path) == DEFAULT_STRUCTURES)
+                )
+                rel_p = (
+                    (DEFAULT_RELATIONS if is_default_struct else None)
+                    if relations_path == _UNSET
+                    else (Path(relations_path) if relations_path is not None else None)
+                )
+                rel_skel: np.ndarray | None = None
+                if rel_p is not None and rel_p.is_file():
+                    with np.load(rel_p, allow_pickle=False) as rel_z:
+                        if "skeleton" in rel_z.files and len(rel_z["skeleton"]) == len(self.mol_smiles):
+                            rel_skel = np.asarray(rel_z["skeleton"][blocked_mols], dtype=np.uint64)
+                if rel_skel is not None:
+                    blocked_skels = rel_skel
+                else:
+                    blocked_skels = np.array(
+                        [skeleton_digest(self.mol_smiles[m]) for m in blocked_mols.tolist()],
+                        dtype=np.uint64,
+                    )
+                self._corpus_scaf = load_or_build_corpus_scaf_cache(
+                    self.mol_smiles,
+                    structures_path,
+                    cache_dir=cache_dir,
+                    workers=workers,
+                )
+                blocked_scafs = np.asarray(self._corpus_scaf[blocked_mols], dtype=np.uint64)
+            self.np_prior = NpPriorStore(
+                blocked_keys=self.blocked_keys,
+                blocked_skels=blocked_skels,
+                blocked_scafs=blocked_scafs,
+                vocab=self.vocab,
+                held=self.guard.held,
+                max_len=max_len,
+                structures_db_path=np_prior_db_path,
+                ext_path=np_prior_ext_path,
+                isomers_dir=np_prior_isomers_dir,
+                cache_dir=cache_dir,
+                workers=workers,
+            )
+
         assert_no_fold_leakage(
             self.fit_mols,
             np.empty(0, dtype=np.int64),
@@ -842,10 +1672,14 @@ class CrossfitWriterCorpus:
             if isinstance(arr, np.ndarray):
                 _fadvise_dontneed(arr)
         _fadvise_dontneed(self.mol_tok)
+        if self._corpus_scaf is not None:
+            _fadvise_dontneed(self._corpus_scaf)
         if self.analog is not None:
             self.analog.release_cache()
         if self.distill is not None:
             self.distill.release_cache()
+        if self.np_prior is not None:
+            self.np_prior.release_cache()
 
 
 def _fill_analog_context_row(
@@ -1038,6 +1872,8 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
         ce_drop_p: float = 0.15,
         ctx_drop_p: float = 0.20,
         random_smiles_p: float = 0.50,
+        np_prior_alone_frac: float = 0.80,
+        np_random_smiles_p: float = 0.0,
     ):
         if corpus is None and corpus_kwargs is None:
             raise ValueError("either corpus or corpus_kwargs must be provided")
@@ -1050,6 +1886,8 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
         self.ce_drop_p = float(ce_drop_p)
         self.ctx_drop_p = float(ctx_drop_p)
         self.random_smiles_p = float(random_smiles_p)
+        self.np_prior_alone_frac = float(np_prior_alone_frac)
+        self.np_random_smiles_p = float(np_random_smiles_p)
         self._ready = False
         if corpus is not None:
             self._prepare()
@@ -1067,6 +1905,8 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
             "ce_drop_p": self.ce_drop_p,
             "ctx_drop_p": self.ctx_drop_p,
             "random_smiles_p": self.random_smiles_p,
+            "np_prior_alone_frac": self.np_prior_alone_frac,
+            "np_random_smiles_p": self.np_random_smiles_p,
             "_ready": False,
         }
 
@@ -1108,6 +1948,15 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
         else:
             self.synth_by_bucket = [np.zeros(0, dtype=np.int64) for _ in self.buckets]
 
+        self.np_prior_by_bucket: list[np.ndarray] = []
+        if corpus.np_prior is not None:
+            np_clean = np.flatnonzero(corpus.np_prior.clean_mask)
+            nb = bucket_of(corpus.np_prior.tok_len[np_clean], self.buckets)
+            for bi in range(len(self.buckets)):
+                self.np_prior_by_bucket.append(np_clean[nb == bi])
+        else:
+            self.np_prior_by_bucket = [np.zeros(0, dtype=np.int64) for _ in self.buckets]
+
         shares = np.array(
             [len(self.fit_by_bucket[bi]) / max(b.queries, 1) for bi, b in enumerate(self.buckets)],
             dtype=np.float64,
@@ -1133,6 +1982,21 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                     return ids.astype(np.uint8)
         a, b = int(c.mol_tok_off[mol_id]), int(c.mol_tok_off[mol_id + 1])
         return np.asarray(c.mol_tok[a:b], dtype=np.uint8)
+
+    def _encode_np_prior_tokens(self, row_id: int, max_len: int, rng: np.random.Generator) -> np.ndarray:
+        c = self.corpus
+        assert c.np_prior is not None
+        a, b = int(c.np_prior.tok_off[row_id]), int(c.np_prior.tok_off[row_id + 1])
+        canon_tok = np.asarray(c.np_prior.tok[a:b], dtype=np.uint8)
+        if self.np_random_smiles_p > 0.0 and rng.random() < self.np_random_smiles_p:
+            smi = c.vocab.decode(canon_tok)
+            mol = Chem.MolFromSmiles(smi) if smi else None
+            if mol is not None:
+                rs = random_smiles(mol, rng)
+                ids = c.vocab.encode(rs)
+                if ids is not None and len(ids) <= max_len:
+                    return ids.astype(np.uint8)
+        return canon_tok
 
     def build_batch(self, bucket_id: int, rng: np.random.Generator) -> tuple[int, torch.Tensor]:
         c = self.corpus
@@ -1179,10 +2043,17 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                 _fill_synth_isomer_context_row(v, ev_i, row_id, c, self.config, rng, ctx_drop_p=self.ctx_drop_p)
 
         if b.alone > 0:
+            use_np_alone = c.np_prior is not None and len(self.np_prior_by_bucket[bucket_id]) > 0
             use_synth_alone = c.distill is not None and len(self.synth_by_bucket[bucket_id]) > 0
             for j in range(b.alone):
                 row_i = b.evidence + j
-                if use_synth_alone and rng.random() < 0.5:
+                if use_np_alone and rng.random() < self.np_prior_alone_frac:
+                    nppool = self.np_prior_by_bucket[bucket_id]
+                    rid = int(nppool[int(rng.integers(0, len(nppool)))])
+                    tok = self._encode_np_prior_tokens(rid, b.length, rng)
+                    v["tokens"][row_i, : len(tok)] = tok
+                    v["formula"][row_i] = c.np_prior.formulas[rid]
+                elif use_synth_alone and (use_np_alone or rng.random() < 0.5):
                     spool = self.synth_by_bucket[bucket_id]
                     rid = int(spool[int(rng.integers(0, len(spool)))])
                     a0, b0 = int(c.distill.tok_off[rid]), int(c.distill.tok_off[rid + 1])

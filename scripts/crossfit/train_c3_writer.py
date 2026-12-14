@@ -25,6 +25,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--log-every", type=int, default=100)
     ap.add_argument("--use-synth", action="store_true")
+    ap.add_argument("--use-np-prior", action="store_true")
     ap.add_argument("--analog-idx-dir", default="")
     ap.add_argument("--analog-nbrs-dir", default="")
     ap.add_argument("--no-compile", action="store_true")
@@ -56,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
             eval_every=args.eval_every,
             log_every=args.log_every,
             use_synth=args.use_synth,
+            use_np_prior=args.use_np_prior,
             analog_idx_dir=args.analog_idx_dir,
             analog_nbrs_dir=args.analog_nbrs_dir,
             compile_model=not args.no_compile,
