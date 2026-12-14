@@ -1082,6 +1082,13 @@ def train(cfg: TrainConfig) -> dict:
         for p_t in model.trunk.parameters():
             p_t.requires_grad_(False)
         model.trunk.eval()
+    elif cfg.phase == 2 and cfg.freeze_mol_encoder:
+        for p_m in model.trunk.mol.parameters():
+            p_m.requires_grad_(False)
+        model.trunk.mol.eval()
+        if model.trunk.rich_bond_bias is not None:
+            for p_rb in model.trunk.rich_bond_bias.parameters():
+                p_rb.requires_grad_(False)
 
     lr_scale = (
         {id(p): float(cfg.trunk_lr_scale) for p in model.trunk.parameters() if p.requires_grad}
@@ -1232,6 +1239,10 @@ def main() -> None:
     p.add_argument("--muon-lr", type=float, default=5e-3)
     p.add_argument("--warmup-epochs", type=float, default=0.5)
     p.add_argument("--trunk-lr-scale", type=float, default=1.0)
+    p.add_argument("--freeze-mol-encoder", action="store_true")
+    p.add_argument("--mle-weight", type=float, default=1.0)
+    p.add_argument("--list-gen-weight", type=float, default=0.5)
+    p.add_argument("--swap-gen-weight", type=float, default=0.25)
     p.add_argument("--balance", type=str, default="np2")
     p.add_argument("--use-all-scans", action="store_true")
     p.add_argument("--filter-mass-ok", action="store_true")
@@ -1358,6 +1369,10 @@ def main() -> None:
         muon_lr=args.muon_lr,
         warmup_epochs=args.warmup_epochs,
         trunk_lr_scale=args.trunk_lr_scale,
+        freeze_mol_encoder=args.freeze_mol_encoder,
+        mle_weight=args.mle_weight,
+        list_gen_weight=args.list_gen_weight,
+        swap_gen_weight=args.swap_gen_weight,
         balance=args.balance,
         use_all_scans=args.use_all_scans,
         filter_mass_ok=args.filter_mass_ok,

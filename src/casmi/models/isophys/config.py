@@ -179,6 +179,7 @@ class TrainConfig:
     lr: float = 4e-4
     muon_lr: float = 5e-3
     trunk_lr_scale: float = 1.0
+    freeze_mol_encoder: bool = False
     weight_decay: float = 0.05
     muon_wd: float = 0.05
     warmup_epochs: float = 0.5
