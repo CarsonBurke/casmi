@@ -4,6 +4,7 @@ import argparse
 import csv
 import io
 import json
+import time
 from pathlib import Path
 
 import polars as pl
@@ -23,11 +24,18 @@ def serve(
     strict: bool = False,
     device_name: str = "auto",
 ) -> dict:
+    t0 = time.monotonic()
     bundle = Path(bundle)
     cfg = PipelineConfig.load(bundle / "artifacts" / PIPELINE_CONFIG_NAME)
     assets = InferenceAssets.load(bundle, Path(static_root), cfg, device_name=device_name, strict=strict)
+    load_s = time.monotonic() - t0
     df = pl.read_parquet(test_path)
+    t_pred = time.monotonic()
     res = predict_dataframe(df, assets, cfg, mask=None, strict=strict)
+    pred_s = time.monotonic() - t_pred
+    res.report["load_elapsed_s"] = round(load_s, 3)
+    res.report["predict_elapsed_s"] = round(pred_s, 3)
+    res.report["elapsed_s"] = round(time.monotonic() - t0, 3)
 
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
