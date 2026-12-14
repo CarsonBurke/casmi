@@ -180,13 +180,15 @@ def test_paired_max_unm_not_erased_by_trivial_scan(tmp_path: Path) -> None:
 
 
 def test_parse_ce_spec_and_nan_safety() -> None:
-    assert c1_gate._parse_ce_spec([60.0]) == (60.0, 1)
-    assert c1_gate._parse_ce_spec([20.0, "N/A", None, 60.0]) == (40.0, 2)
-    assert c1_gate._parse_ce_spec("40 eV") == (40.0, 1)
-    assert c1_gate._parse_ce_spec("20-40-60 eV") == (40.0, 2)
-    for bad in ("-10", "Orbitrap 2", "N/A", "", None, True, [-5.0]):
-        m, k = c1_gate._parse_ce_spec(bad)
-        assert k == 0 and np.isnan(m)
+    assert c1_gate._parse_ce_spec([60.0]) == (60.0, 0.0, 1)
+    assert c1_gate._parse_ce_spec([20.0, "N/A", None, 60.0]) == (40.0, 40.0, 2)
+    assert c1_gate._parse_ce_spec("40 eV") == (40.0, 0.0, 1)
+    assert c1_gate._parse_ce_spec("20-40-60 eV") == (40.0, 40.0, 2)
+    assert c1_gate._parse_ce_spec("10;60 eV") == (35.0, 50.0, 2)
+    assert c1_gate._parse_ce_spec("30;40 eV") == (35.0, 10.0, 2)
+    for bad in ("-10", "Orbitrap 2", "NCE 30%", "30%", "normalized 30", "N/A", "", None, True, [-5.0]):
+        m, sp, k = c1_gate._parse_ce_spec(bad)
+        assert k == 0 and np.isnan(m) and np.isnan(sp)
     vec = c1_gate.same_ce_feature_vector(
         {
             "same_ce_cos": 0.9,
@@ -197,6 +199,106 @@ def test_parse_ce_spec_and_nan_safety() -> None:
         }
     )
     assert np.isnan(vec[4])
+
+
+def test_same_ce_support_guards_domain_noisy_scan_and_min_cos(tmp_path: Path) -> None:
+    pmz = TEST_PMZ
+    tr = tmp_path / "train_guard.parquet"
+    pl.DataFrame(
+        {
+            "inchikey14": ["ORBIT000000000", "GOOD0000000000", "GOOD0000000000", "RAMP0000000000"],
+            "normalized_smiles": ["CCO", "CCC", "CCC", "CCN"],
+            "molecular_formula": [TEST_FORMULA] * 4,
+            "ionization_mode": ["positive"] * 4,
+            "instrument_type": ["Orbitrap", "timsTOF", "timsTOF", "timsTOF"],
+            "adduct": ["[M+H]+"] * 4,
+            "precursor_mz": [pmz] * 4,
+            "collision_energy_ev": [[60.0], [60.0], [20.0], [10.0, 60.0]],
+            "ms2_mzs": [
+                [100.0, 150.0, 200.0, 250.0, pmz],
+                [100.0, 150.0, 200.0, 250.0, pmz],
+                [110.0, 160.0, 210.0, 260.0, pmz],
+                [100.0, 150.0, 200.0, 250.0, pmz],
+            ],
+            "ms2_normalized_intensities": [
+                [0.2, 0.5, 1.0, 0.3, 0.1],
+                [0.2, 0.5, 1.0, 0.3, 0.1],
+                [0.2, 0.5, 1.0, 0.3, 0.1],
+                [0.2, 0.5, 1.0, 0.3, 0.1],
+            ],
+        }
+    ).write_parquet(tr)
+    lib = c1_gate.LibraryIndex(tr)
+    q_orb = pl.DataFrame(
+        {
+            "molecule_id": ["qo"],
+            "ionization_mode": ["positive"],
+            "instrument_type": ["Orbitrap"],
+            "adduct": ["[M+H]+"],
+            "precursor_mz": [pmz],
+            "collision_energy_ev": [[60.0]],
+            "ms2_mzs": [[100.0, 150.0, 200.0, 250.0, pmz]],
+            "ms2_normalized_intensities": [[0.2, 0.5, 1.0, 0.3, 0.1]],
+        }
+    )
+    hits_o = {h["ik14"]: h for h in c1_gate.search_library(q_orb, lib, rank_mode="v2", hidden_electron_shift=False)["qo"]}
+    assert hits_o["ORBIT000000000"]["same_ce_match"] == pytest.approx(0.0)
+
+    q_mix = pl.DataFrame(
+        {
+            "molecule_id": ["qm", "qm"],
+            "ionization_mode": ["positive", "positive"],
+            "instrument_type": ["timsTOF", "timsTOF"],
+            "adduct": ["[M+H]+", "[M+H]+"],
+            "precursor_mz": [pmz, pmz],
+            "collision_energy_ev": [[60.0], [20.0]],
+            "ms2_mzs": [[100.0, 150.0, 200.0, 250.0, pmz], [100.0, 150.0, 200.0, 250.0, pmz]],
+            "ms2_normalized_intensities": [[0.2, 0.5, 1.0, 0.3, 0.1], [0.2, 0.5, 1.0, 0.3, 0.1]],
+        }
+    )
+    hits_m = {h["ik14"]: h for h in c1_gate.search_library(q_mix, lib, rank_mode="v2", hidden_electron_shift=False)["qm"]}
+    assert hits_m["GOOD0000000000"]["same_ce_match"] == pytest.approx(1.0)
+    assert hits_m["GOOD0000000000"]["same_ce_cos"] > 0.99
+
+    q_ramp = pl.DataFrame(
+        {
+            "molecule_id": ["qr"],
+            "ionization_mode": ["positive"],
+            "instrument_type": ["timsTOF"],
+            "adduct": ["[M+H]+"],
+            "precursor_mz": [pmz],
+            "collision_energy_ev": [[30.0, 40.0]],
+            "ms2_mzs": [[100.0, 150.0, 200.0, 250.0, pmz]],
+            "ms2_normalized_intensities": [[0.2, 0.5, 1.0, 0.3, 0.1]],
+        }
+    )
+    hits_r = {h["ik14"]: h for h in c1_gate.search_library(q_ramp, lib, rank_mode="v2", hidden_electron_shift=False)["qr"]}
+    assert hits_r["RAMP0000000000"]["same_ce_match"] == pytest.approx(0.0)
+
+    base_gate = c1_gate.C1Gate(
+        feature_names=c1_gate.FEATURE_NAMES_V5,
+        mean=(0.5,) * len(c1_gate.FEATURE_NAMES_V5),
+        spread=(0.2,) * len(c1_gate.FEATURE_NAMES_V5),
+        weight=(0.1,) * len(c1_gate.FEATURE_NAMES_V5),
+        bias=1.0,
+        schema_version=c1_gate.C1_GATE_SCHEMA_V5,
+        rank_aware=True,
+    )
+    phys_gate = c1_gate.C1Gate.from_dict(
+        {
+            **base_gate.to_dict(),
+            "same_ce_mean": [0.95, 0.94, 0.04, 0.15, 0.4],
+            "same_ce_spread": [0.05, 0.06, 0.08, 0.20, 0.6],
+            "same_ce_weight": [0.5, 1.0, -0.5, -0.6, -0.3],
+            "same_ce_bias": 0.0,
+            "same_ce_scale": 1.0,
+            "same_ce_min_cos": 0.80,
+        }
+    )
+    low_hit = dict(hits_m["GOOD0000000000"])
+    low_hit["same_ce_best_f"] = 0.65
+    low_hit["same_ce_cos"] = 0.65
+    assert phys_gate.predict_prob(low_hit) == pytest.approx(base_gate.predict_prob(low_hit))
 
 
 def test_fit_same_ce_physics_llr_monotonic_and_leak_free(tmp_path: Path) -> None:

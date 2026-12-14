@@ -1066,7 +1066,10 @@ def _held_fold_excluded_keys(held_fold: int) -> set[str]:
     if int(held_fold) < 0:
         return set()
     fdf = folds.load()
-    sub = fdf.filter(pl.col("fold") == int(held_fold))
+    f_arr = fdf["fold"].to_numpy()
+    b_arr = fdf["buffer"].to_numpy() if "buffer" in fdf.columns else np.zeros(fdf.height, dtype=np.uint8)
+    drop_mask = ~folds.fit_mask(f_arr, b_arr, (int(held_fold),))
+    sub = fdf.filter(pl.Series(drop_mask))
     if sub.is_empty():
         return set()
     ex: set[str] = set()
@@ -1087,6 +1090,14 @@ def _held_fold_excluded_keys(held_fold: int) -> set[str]:
             if iks:
                 ex.update(str(x) for x in iks if x)
     return ex
+
+
+def _load_own_map() -> dict[str, str] | None:
+    sp = ROOT / "data/corpus/structures.parquet"
+    if not sp.is_file():
+        return None
+    m = c1_gate._load_structures_canon_map(sp)
+    return m if m else None
 
 
 def main() -> None:
@@ -1138,6 +1149,7 @@ def main() -> None:
         sc_m, sc_s, sc_w, sc_b, sc_diag = c1_gate.fit_same_ce_physics_llr(
             TRAIN,
             excluded_keys=ex_keys,
+            own_map=_load_own_map(),
             min_cos=args.same_ce_min_cos,
         )
         gate = replace(
@@ -1147,6 +1159,7 @@ def main() -> None:
             same_ce_weight=sc_w,
             same_ce_bias=sc_b,
             same_ce_scale=float(args.same_ce_scale),
+            same_ce_min_cos=float(args.same_ce_min_cos),
         )
         gate_out = args.gate_out if args.gate_out is not None else (args.out / f"c1_gate_f{args.held_fold}_v6.json")
         gate.save(gate_out)
@@ -1274,6 +1287,7 @@ def main() -> None:
         sc_m, sc_s, sc_w, sc_b, sc_diag = c1_gate.fit_same_ce_physics_llr(
             TRAIN,
             excluded_keys=ex_keys,
+            own_map=_load_own_map(),
             min_cos=args.same_ce_min_cos,
         )
         gate = replace(
@@ -1283,6 +1297,7 @@ def main() -> None:
             same_ce_weight=sc_w,
             same_ce_bias=sc_b,
             same_ce_scale=float(args.same_ce_scale),
+            same_ce_min_cos=float(args.same_ce_min_cos),
         )
         diag["same_ce"] = sc_diag
     default_name = (
