@@ -562,7 +562,7 @@ def test_smiles_score_single_parse_parity_and_ensemble_u_precomputed(monkeypatch
         return orig_parse(s, *args, **kwargs)
 
     monkeypatch.setattr(bag_smi_score.Chem, "MolFromSmiles", _spy_parse)
-    morgan, fp_off, fp_idx, fp_val, g_off, g_data, forms, masses, valid = bag_smi_score._encode_chunk(
+    morgan, fp_off, fp_idx, fp_val, g_off, g_data, forms, masses, charges, valid, has_graph = bag_smi_score._encode_chunk(
         test_smis, need_graphs=True
     )
     monkeypatch.setattr(bag_smi_score.Chem, "MolFromSmiles", orig_parse)
