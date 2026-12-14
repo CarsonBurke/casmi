@@ -31,9 +31,9 @@ def _molecule_sum(H, ORDER, START, OUT, D: tl.constexpr, BD: tl.constexpr, BT: t
     tl.store(OUT + m * D + d, acc, d < D)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("L", "F"))
 def _pool_forward(H, W, V, LO, HI, BASE, ROW, FM, NA, MS, OUT, A32, DEN, COUNT,
-                  L: tl.constexpr, D: tl.constexpr, P: tl.constexpr, F: tl.constexpr,
+                  L, D: tl.constexpr, P: tl.constexpr, F,
                   HD: tl.constexpr, BF: tl.constexpr, BD: tl.constexpr, BK: tl.constexpr, SAVE: tl.constexpr):
     chunk, tile, head = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     f = chunk * F + tile * BF + tl.arange(0, BF)
@@ -107,9 +107,9 @@ def _sum_molecule_grad(PARTIAL, OUT, D: tl.constexpr, BD: tl.constexpr, PARTS: t
     tl.store(OUT + m * D + d, tl.sum(partial, 0), d < D)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("L", "F"))
 def _pool_backward(GI, GA, GO, A, DEN, N, LO, HI, BASE, FM, NA, TM, ORDER, START, MG, GH, GW, GV,
-                   L: tl.constexpr, D: tl.constexpr, P: tl.constexpr, F: tl.constexpr,
+                   L, D: tl.constexpr, P: tl.constexpr, F,
                    HD: tl.constexpr, BL: tl.constexpr, BD: tl.constexpr, BF: tl.constexpr,
                    GI0: tl.constexpr, GI1: tl.constexpr, GA0: tl.constexpr, GA1: tl.constexpr,
                    GO0: tl.constexpr, GO1: tl.constexpr):

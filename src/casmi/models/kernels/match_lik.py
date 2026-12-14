@@ -164,11 +164,11 @@ def _bounds(X, value, start, end, RIGHT: tl.constexpr):
     return lo
 
 
-@tr.jit
-def _ranges(RS, PS, RP, PP, R: tl.constexpr, Q: tl.constexpr, S: tl.constexpr, B: tl.constexpr):
+@tr.jit(do_not_specialize=("R", "Q", "S"))
+def _ranges(RS, PS, RP, PP, R, Q, S, B: tl.constexpr):
     s = tl.program_id(0) * B + tl.arange(0, B)
-    r = _bounds(RS, s, tl.full((B,), 0, tl.int32), tl.full((B,), R, tl.int32), False)
-    p = _bounds(PS, s, tl.full((B,), 0, tl.int32), tl.full((B,), Q, tl.int32), False)
+    r = _bounds(RS, s, tl.full((B,), 0, tl.int32), tl.zeros((B,), tl.int32) + R, False)
+    p = _bounds(PS, s, tl.full((B,), 0, tl.int32), tl.zeros((B,), tl.int32) + Q, False)
     tl.store(RP + s, r, s <= S)
     tl.store(PP + s, p, s <= S)
 
@@ -282,25 +282,41 @@ def _sum_segments(X, PTR, OUT, C: tl.constexpr, BC: tl.constexpr, B: tl.constexp
     tl.store(OUT + s * C + tl.arange(0, BC), tl.sum(acc, 0), tl.arange(0, BC) < C)
 
 
-@tr.jit
+@tr.jit(do_not_specialize=("S", "D"))
 def _parameter_backward(
-    SUM, DOM, MODE, DO, DP, DA, S: tl.constexpr, D: tl.constexpr, B: tl.constexpr, ABS_DOMAIN: tl.constexpr
+    SUM, DOM, MODE, DO, DP, DA, S, D, B: tl.constexpr, ABS_DOMAIN: tl.constexpr
 ):
     k = tl.program_id(0)
-    s = tl.arange(0, B)
-    dom, mode = tl.load(DOM + s, s < S, other=-1), tl.load(MODE + s, s < S, other=-1)
+    lane = tl.arange(0, B)
+    acc = tl.zeros((B,), tl.float32)
     if k < D * 2:
-        x = tl.load(SUM + s * 4 + 1, s < S, other=0.0)
-        tl.store(DO + k, tl.sum(tl.where(dom * 2 + mode == k, x, 0.0), 0))
+        for off in range(0, S, B):
+            s = off + lane
+            dom = tl.load(DOM + s, s < S, other=-1)
+            mode = tl.load(MODE + s, s < S, other=-1)
+            x = tl.load(SUM + s * 4 + 1, s < S, other=0.0)
+            acc += tl.where(dom * 2 + mode == k, x, 0.0)
+        tl.store(DO + k, tl.sum(acc, 0))
     elif k < D * 3:
-        x = tl.load(SUM + s * 4 + 2, s < S, other=0.0)
-        tl.store(DP + k - D * 2, tl.sum(tl.where(dom == k - D * 2, x, 0.0), 0))
+        for off in range(0, S, B):
+            s = off + lane
+            dom = tl.load(DOM + s, s < S, other=-1)
+            x = tl.load(SUM + s * 4 + 2, s < S, other=0.0)
+            acc += tl.where(dom == k - D * 2, x, 0.0)
+        tl.store(DP + k - D * 2, tl.sum(acc, 0))
     elif ABS_DOMAIN:
-        x = tl.load(SUM + s * 4 + 3, s < S, other=0.0)
-        tl.store(DA + k - D * 3, tl.sum(tl.where(dom == k - D * 3, x, 0.0), 0))
+        for off in range(0, S, B):
+            s = off + lane
+            dom = tl.load(DOM + s, s < S, other=-1)
+            x = tl.load(SUM + s * 4 + 3, s < S, other=0.0)
+            acc += tl.where(dom == k - D * 3, x, 0.0)
+        tl.store(DA + k - D * 3, tl.sum(acc, 0))
     else:
-        x = tl.load(SUM + s * 4 + 3, s < S, other=0.0)
-        tl.store(DA, tl.sum(x, 0))
+        for off in range(0, S, B):
+            s = off + lane
+            x = tl.load(SUM + s * 4 + 3, s < S, other=0.0)
+            acc += x
+        tl.store(DA, tl.sum(acc, 0))
 
 
 def compact_match(
@@ -714,9 +730,9 @@ def match_likelihood(
     return res
 
 
-@tr.jit
+@tr.jit(do_not_specialize=("R", "S"))
 def _edge_normalizer(
-    L, IV, RP, EXTRA, Z, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr, HAS_EXTRA: tl.constexpr,
+    L, IV, RP, EXTRA, Z, R, S, B: tl.constexpr, HAS_EXTRA: tl.constexpr,
     N_ITEMS_C: tl.constexpr,
 ):
     s = tl.program_id(0)
@@ -747,10 +763,10 @@ def _edge_normalizer(
         tl.store(Z + s, tl.where(z == -float("inf"), 0.0, z))
 
 
-@tr.jit
-def _edge_ranges(EP, PTR, E: tl.constexpr, Q: tl.constexpr, B: tl.constexpr):
+@tr.jit(do_not_specialize=("E", "Q"))
+def _edge_ranges(EP, PTR, E, Q, B: tl.constexpr):
     q = tl.program_id(0) * B + tl.arange(0, B)
-    pos = _bounds(EP, q, tl.full((B,), 0, tl.int32), tl.full((B,), E, tl.int32), False)
+    pos = _bounds(EP, q, tl.full((B,), 0, tl.int32), tl.zeros((B,), tl.int32) + E, False)
     tl.store(PTR + q, pos, q <= Q)
 
 
@@ -774,7 +790,7 @@ def _edge_density(L, EI, DM, MZ, OFFSET, LP, LA, idx, mask, s, dom, mode, z, ABS
     return x, d / var * mz * 1.0e-6, (d * d / var - 1.0) * vp / var, (d * d / var - 1.0) * va / var
 
 
-@tr.jit
+@tr.jit(do_not_specialize=("S",))
 def _edge_peaks(
     L,
     T,
@@ -794,7 +810,7 @@ def _edge_peaks(
     Z,
     U,
     OUT,
-    S: tl.constexpr,
+    S,
     PER_PEAK: tl.constexpr,
     ABS_DOMAIN: tl.constexpr,
     B: tl.constexpr,
@@ -830,7 +846,7 @@ def _edge_peaks(
         tl.store(OUT + p * 2 + 1, 0.0)
 
 
-@tr.jit
+@tr.jit(do_not_specialize=("S",))
 def _edge_peak_backward(
     L,
     T,
@@ -854,7 +870,7 @@ def _edge_peak_backward(
     DE,
     PART,
     DT,
-    S: tl.constexpr,
+    S,
     PER_PEAK: tl.constexpr,
     ABS_DOMAIN: tl.constexpr,
     G0: tl.constexpr,
@@ -897,9 +913,9 @@ def _edge_peak_backward(
         tl.store(PART + p * 4 + tl.arange(0, 4), tl.full((4,), 0.0, tl.float32))
 
 
-@tr.jit
+@tr.jit(do_not_specialize=("R", "S"))
 def _edge_row_backward(
-    L, IV, RS, Z, SUM, KEYS, ORDER, PTR, DE, DL, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr,
+    L, IV, RS, Z, SUM, KEYS, ORDER, PTR, DE, DL, R, S, B: tl.constexpr,
     N_ITEMS_C: tl.constexpr,
 ):
     r = tl.program_id(0) * B + tl.arange(0, B)[:, None]
@@ -1100,7 +1116,7 @@ def _edge_backward_op(
     )
     abs_domain = la.ndim == 1
     wrap_triton(_parameter_backward)[(D * 4 if abs_domain else D * 3 + 1,)](
-        sums, dom, mode, do, dp, da, S, D, tr.next_power_of_2(S), abs_domain
+        sums, dom, mode, do, dp, da, S, D, 256, abs_domain
     )
     if per_peak:
         dt = dtp
@@ -1116,6 +1132,8 @@ def _edge_backward(ctx, grad, _dz, grad_signal, *_):
     *state, extra = ctx.saved_tensors
     if grad is None:
         grad = state[0].new_zeros((state[16].numel(), 2))
+    else:
+        grad = grad.contiguous()
     if grad_signal is not None:
         grad_signal = grad_signal.contiguous()
     dl, dt, do, dp, da, sums = _edge_backward_op(*state, grad, grad_signal, ctx.per_peak)
@@ -1130,14 +1148,14 @@ def _edge_backward(ctx, grad, _dz, grad_signal, *_):
 _edge_op.register_autograd(_edge_backward, setup_context=_edge_setup)
 
 
-@tr.jit
-def _match_ranges(RS, RP, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr):
+@tr.jit(do_not_specialize=("R", "S"))
+def _match_ranges(RS, RP, R, S, B: tl.constexpr):
     s = tl.program_id(0) * B + tl.arange(0, B)
-    r = _bounds(RS, s, tl.full((B,), 0, tl.int32), tl.full((B,), R, tl.int32), False)
+    r = _bounds(RS, s, tl.full((B,), 0, tl.int32), tl.zeros((B,), tl.int32) + R, False)
     tl.store(RP + s, r, s <= S)
 
 
-@tr.jit
+@tr.jit(do_not_specialize=("R", "S"))
 def _match_keys_bits(
     M,
     H,
@@ -1154,8 +1172,8 @@ def _match_keys_bits(
     COLS,
     KEY,
     IV,
-    R: tl.constexpr,
-    S: tl.constexpr,
+    R,
+    S,
     B: tl.constexpr,
     HAS_SHIFT: tl.constexpr,
     N_ITEMS_C: tl.constexpr,
@@ -1217,8 +1235,8 @@ def _window_cutoff(value, stride, UPPER: tl.constexpr):
     return cut, inclusive, safe
 
 
-@tr.jit
-def _match_peak_windows(PS, MZ, SV, WINDOWS, FLAGS, Q: tl.constexpr, S: tl.constexpr, B: tl.constexpr):
+@tr.jit(do_not_specialize=("Q", "S"))
+def _match_peak_windows(PS, MZ, SV, WINDOWS, FLAGS, Q, S, B: tl.constexpr):
     p = tl.program_id(0) * B + tl.arange(0, B)
     s = tl.load(PS + p, p < Q, other=S - 1).to(tl.int32)
     real = (p < Q) & (s < S - 1) & tl.load(SV + s).to(tl.int1)
@@ -1268,7 +1286,7 @@ def _match_column_window(
     ui,
     real,
     j,
-    R: tl.constexpr,
+    R,
     HIT: tl.constexpr,
     BH: tl.constexpr,
     B: tl.constexpr,
@@ -1301,7 +1319,7 @@ def _match_column_window(
     return lo, bits, over
 
 
-@tr.jit
+@tr.jit(do_not_specialize=("R", "Q", "S"))
 def _match_column_counts(
     KEY,
     IV,
@@ -1311,9 +1329,9 @@ def _match_column_counts(
     FLAGS,
     LO,
     BITS,
-    R: tl.constexpr,
-    Q: tl.constexpr,
-    S: tl.constexpr,
+    R,
+    Q,
+    S,
     HIT: tl.constexpr,
     BH: tl.constexpr,
     B: tl.constexpr,
@@ -1391,8 +1409,8 @@ def _match_column_counts(
     tl.store(BITS + j * Q + p, bits, p < Q)
 
 
-@tr.jit
-def _match_column_reduce(LO, BITS, COUNT, Q: tl.constexpr, HIT: tl.constexpr, B: tl.constexpr, N_ITEMS_C: tl.constexpr):
+@tr.jit(do_not_specialize=("Q",))
+def _match_column_reduce(LO, BITS, COUNT, Q, HIT: tl.constexpr, B: tl.constexpr, N_ITEMS_C: tl.constexpr):
     p = tl.program_id(0) * B + tl.arange(0, B)[None, :]
     j = tl.arange(0, ITEM_TILE)[:, None]
     mask = (p < Q) & (j < N_ITEMS_C)
@@ -1413,7 +1431,7 @@ def _match_column_reduce(LO, BITS, COUNT, Q: tl.constexpr, HIT: tl.constexpr, B:
     tl.store(COUNT + pp * 2 + 1, over, pp < Q)
 
 
-@tr.jit
+@tr.jit(do_not_specialize=("R", "Q", "E"))
 def _match_column_emit(
     KEY,
     MZ,
@@ -1425,9 +1443,9 @@ def _match_column_emit(
     EI,
     DM,
     EMZ,
-    R: tl.constexpr,
-    Q: tl.constexpr,
-    E: tl.constexpr,
+    R,
+    Q,
+    E,
     HIT: tl.constexpr,
     BH: tl.constexpr,
     BP: tl.constexpr,

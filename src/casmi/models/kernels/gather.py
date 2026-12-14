@@ -13,7 +13,7 @@ def _segmented_add(seg_a, val_a, seg_b, val_b):
     return seg_b, tl.where(seg_a == seg_b, val_a + val_b, val_b)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("nnz", "rows"))
 def _block_sums_kernel(grad, perm, keys, offsets, out, partial, nnz, rows, F, stride_g, stride_o, K,
                        BLOCK: tl.constexpr, BLOCK_F: tl.constexpr):
     b = tl.program_id(0)
@@ -43,7 +43,7 @@ def _block_sums_kernel(grad, perm, keys, offsets, out, partial, nnz, rows, F, st
              mask=(last & ~complete)[:, None] & m2)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("rows",))
 def _block_finish_kernel(keys, offsets, out, partial, rows, F, stride_o, BLOCK: tl.constexpr, BLOCK_F: tl.constexpr,
                          BLOCK_B: tl.constexpr):
     b = tl.program_id(0)

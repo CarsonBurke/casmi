@@ -10,9 +10,9 @@ from triton.language.extra import libdevice
 from casmi.models.kernels.gather import _BLOCK, _block_finish_kernel, _block_sums_kernel
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("S",))
 def _linear_gather_gelu(X, W, BIAS, C, Fm, M, N, DI, FI, MI, NI, Y, Z,
-                        S: tl.constexpr, D: tl.constexpr, K: tl.constexpr, WS: tl.constexpr,
+                        S, D: tl.constexpr, K: tl.constexpr, WS: tl.constexpr,
                         WK: tl.constexpr, BS: tl.constexpr,
                         SAVE: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):
     pid = tl.program_id(0)
@@ -51,8 +51,8 @@ def _linear_gather_gelu(X, W, BIAS, C, Fm, M, N, DI, FI, MI, NI, Y, Z,
         tl.store(Z + row[:, None] * D + col[None, :], z, mask)
 
 
-@triton.jit
-def _linear_gelu_grad(G, W, Z, OUT, S: tl.constexpr, K: tl.constexpr, D: tl.constexpr,
+@triton.jit(do_not_specialize=("S",))
+def _linear_gelu_grad(G, W, Z, OUT, S, K: tl.constexpr, D: tl.constexpr,
                       W0: tl.constexpr, W1: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr,
                       BK: tl.constexpr):
     pid = tl.program_id(0)
@@ -77,7 +77,7 @@ def _linear_gelu_grad(G, W, Z, OUT, S: tl.constexpr, K: tl.constexpr, D: tl.cons
     tl.store(OUT + row[:, None] * D + col[None, :], g * derivative, mask)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("nnz", "rows"))
 def _uniform_or_segmented(grad, perm, keys, offsets, out, partial, nnz, rows, D: tl.constexpr,
                           K: tl.constexpr, BF: tl.constexpr, BLOCK: tl.constexpr):
     b = tl.program_id(0)
@@ -100,9 +100,9 @@ def _uniform_or_segmented(grad, perm, keys, offsets, out, partial, nnz, rows, D:
                            BLOCK=BLOCK, BLOCK_F=BF)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("S",))
 def _gather_gelu(H, C, Fm, M, N, DI, FI, MI, NI, Y, Z,
-                 S: tl.constexpr, D: tl.constexpr, SAVE: tl.constexpr, B: tl.constexpr):
+                 S, D: tl.constexpr, SAVE: tl.constexpr, B: tl.constexpr):
     x = tl.program_id(0) * B + tl.arange(0, B)
     row, col = x // D, x % D
     mask = row < S
@@ -124,8 +124,8 @@ def _gather_gelu(H, C, Fm, M, N, DI, FI, MI, NI, Y, Z,
         tl.store(Z + x, z, mask)
 
 
-@triton.jit
-def _gelu_grad(G, Z, DZ, ELEMENTS: tl.constexpr, B: tl.constexpr):
+@triton.jit(do_not_specialize=("ELEMENTS",))
+def _gelu_grad(G, Z, DZ, ELEMENTS, B: tl.constexpr):
     x = tl.program_id(0) * B + tl.arange(0, B)
     mask = x < ELEMENTS
     z = tl.load(Z + x, mask, 0).to(tl.float32)

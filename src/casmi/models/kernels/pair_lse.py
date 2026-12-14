@@ -19,8 +19,8 @@ def _segadd(ka, va, kb, vb):
 
 
 @triton.jit
-def _store_segments(keys, values, OUT, NEXT_KEYS, NEXT_VALUES, N: tl.constexpr,
-                    R: tl.constexpr, ITEMS: tl.constexpr, BI: tl.constexpr,
+def _store_segments(keys, values, OUT, NEXT_KEYS, NEXT_VALUES, N,
+                    R, ITEMS: tl.constexpr, BI: tl.constexpr,
                     B: tl.constexpr, FINAL: tl.constexpr):
     block = tl.program_id(0)
     lane, col = tl.arange(0, B), tl.arange(0, BI)
@@ -46,9 +46,9 @@ def _store_segments(keys, values, OUT, NEXT_KEYS, NEXT_VALUES, N: tl.constexpr,
         tl.store(NEXT_KEYS + block * 2 + 1, tl.where(lastkey >= 0, lastkey, R))
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("S",))
 def _prepare(G, W, BIAS, SCALE, CAST_W, CAST_B,
-             S: tl.constexpr, D: tl.constexpr, GS: tl.constexpr, BF16: tl.constexpr, BLOCK: tl.constexpr):
+             S, D: tl.constexpr, GS: tl.constexpr, BF16: tl.constexpr, BLOCK: tl.constexpr):
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     gamma = tl.load(G + (i // D) * GS + i % D, i < S * D, 0)
     tl.store(SCALE + i, 1.0 + libdevice.tanh(gamma), i < S * D)
@@ -59,10 +59,10 @@ def _prepare(G, W, BIAS, SCALE, CAST_W, CAST_B,
         tl.store(CAST_B + i, b, i < D)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("NP", "R"))
 def _pair_head(P, G, BET, W, BIAS, NW, NB, OW, OB, PF, PR, RS,
                OUT, NK, NV, MAXIMUM,
-               NP: tl.constexpr, R: tl.constexpr, ITEMS: tl.constexpr, BI: tl.constexpr,
+               NP, R, ITEMS: tl.constexpr, BI: tl.constexpr,
                D: tl.constexpr, KS: tl.constexpr, GS: tl.constexpr, BS: tl.constexpr,
                EPS: tl.constexpr, CAP: tl.constexpr, BF16: tl.constexpr,
                BLOCK: tl.constexpr, FINAL: tl.constexpr):
@@ -114,9 +114,9 @@ def _pair_head(P, G, BET, W, BIAS, NW, NB, OW, OB, PF, PR, RS,
     _store_segments(row, values, OUT, NK, NV, NP, R, ITEMS, BI, BLOCK, FINAL)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("N", "R"))
 def _finish(KEYS, VALUES, OUT, NEXT_KEYS, NEXT_VALUES,
-            N: tl.constexpr, R: tl.constexpr, ITEMS: tl.constexpr,
+            N, R, ITEMS: tl.constexpr,
             BI: tl.constexpr, BLOCK: tl.constexpr, FINAL: tl.constexpr):
     ix = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     col = tl.arange(0, BI)

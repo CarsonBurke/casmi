@@ -1,6 +1,9 @@
+import time
+
 import pytest
 import torch
 import torch.nn.functional as F
+import triton
 
 from casmi.models.kernels.frag_mlp import _activation, _table_sum, fragment_mlp
 from casmi.models.kernels.gather import gather
@@ -245,3 +248,40 @@ def test_shared_first_parameter_and_table_builders():
     eg = torch.autograd.grad(ref, params, grad)
     for a, e in zip((out, *ag), (ref, *eg), strict=True):
         assert_error(a, e, .015)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_dynamic_shapes_zero_recompilation(dtype):
+    shapes = (64, 89, 128, 211, 317)
+    cases = []
+    for slots in shapes:
+        args, idx = case(d=256, dp=128, dtype=dtype, slots=slots)
+        ref_args = [a.detach().clone().requires_grad_() for a in args]
+        grad = torch.randn((slots, 128), device="cuda", dtype=dtype) * .1
+        cases.append((args, ref_args, idx, grad))
+    tolerance = 5e-5 if dtype == torch.float32 else .015
+    elapsed_ms = 0.0
+    compiles = []
+    prev_listener = triton.knobs.compilation.listener
+    try:
+        for i, (args, ref_args, idx, grad) in enumerate(cases):
+            if i > 0:
+                triton.knobs.compilation.listener = lambda **kw: compiles.append(kw["metadata"].get("name", ""))
+                torch.cuda.synchronize()
+                t0 = time.perf_counter()
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dtype == torch.bfloat16):
+                out = custom(*args, *idx)
+            actual_g = torch.autograd.grad(out, args, grad)
+            if i > 0:
+                torch.cuda.synchronize()
+                elapsed_ms += (time.perf_counter() - t0) * 1000.0
+                triton.knobs.compilation.listener = prev_listener
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dtype == torch.bfloat16):
+                ref = reference(*ref_args, *idx)
+            ref_g = torch.autograd.grad(ref, ref_args, grad)
+            for a, e in zip((out, *actual_g), (ref, *ref_g), strict=True):
+                assert_error(a, e, tolerance)
+    finally:
+        triton.knobs.compilation.listener = prev_listener
+    assert not compiles, f"unexpected Triton compilations on shapes 2..5 ({dtype}): {compiles}"
+    assert elapsed_ms < 50.0, f"dynamic shapes 2..5 ({dtype}) took {elapsed_ms:.1f} ms"
