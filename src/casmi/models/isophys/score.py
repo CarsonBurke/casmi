@@ -960,6 +960,16 @@ def score_bags_candidates(
     )
 
 
+def _packed_batches_nbytes(
+    packed_batches: list[tuple[dict[str, torch.Tensor], object, list[tuple[int, int]], int, list[MolRecord]]],
+) -> int:
+    total = 0
+    for tensors, _, _, _, _ in packed_batches:
+        for t in tensors.values():
+            total += int(t.numel()) * int(t.element_size())
+    return total
+
+
 def _resolve_bag_smiles(
     res: SmilesRecordResolver,
     sub_smis: list[list[str]],
@@ -1260,6 +1270,7 @@ def score_raw_bags_candidates_ensemble(
             if stage_gpu:
                 macro_target = max(step_b, int(macro_chunk_bags))
                 macro_b = ((macro_target + step_b - 1) // step_b) * step_b
+                packed_budget_bytes = 512 << 20
                 with ThreadPoolExecutor(max_workers=1) as prefetch_ex:
                     for m_lo in range(0, n_bags, macro_b):
                         if deadline_exceeded(margin_s=deadline_margin_s):
@@ -1284,6 +1295,10 @@ def score_raw_bags_candidates_ensemble(
                                 break
                             use_static_g = any(hasattr(m, "_orig_mod") for m in grp_models)
                             macro_sds_g: list[list[dict | None] | None] = [None] * n_micro
+                            macro_packed_g: list[
+                                list[tuple[dict[str, torch.Tensor], object, list[tuple[int, int]], int, list[MolRecord]]] | None
+                            ] = [None] * n_micro
+                            packed_bytes_g = [0]
                             macro_an_cache_g: list[dict[tuple[int, int], dict[str, np.ndarray]]] = [{} for _ in range(n_micro)]
 
                             def _prep_micro(
@@ -1293,7 +1308,12 @@ def score_raw_bags_candidates_ensemble(
                                 _pre_dn: bool = pre_dn_g,
                                 _add: tuple[str, ...] = add_g,
                                 _use_static: bool = use_static_g,
+                                _n_micro: int = n_micro,
                                 _macro_sds: list[list[dict | None] | None] = macro_sds_g,
+                                _macro_packed: list[
+                                    list[tuple[dict[str, torch.Tensor], object, list[tuple[int, int]], int, list[MolRecord]]] | None
+                                ] = macro_packed_g,
+                                _packed_bytes: list[int] = packed_bytes_g,
                                 _micro_ranges: list[tuple[int, int]] = micro_ranges,
                                 _macro_cand_recs: list[list[list[MolRecord]] | None] = macro_cand_recs,
                             ):
@@ -1314,14 +1334,20 @@ def score_raw_bags_candidates_ensemble(
                                         for raw_s in bag_raw_scans_list[u_lo:u_hi]
                                     ]
                                     _macro_sds[j] = sds
-                                packed_batches = _pack_prepared_bags(
-                                    sds,
-                                    cand_recs,
-                                    pair_budget=pair_budget,
-                                    edges_per_peak=edges_per_peak,
-                                    max_peaks=_mpk,
-                                    use_static=_use_static,
-                                )
+                                packed_batches = _macro_packed[j]
+                                if packed_batches is None:
+                                    packed_batches = _pack_prepared_bags(
+                                        sds,
+                                        cand_recs,
+                                        pair_budget=pair_budget,
+                                        edges_per_peak=edges_per_peak,
+                                        max_peaks=_mpk,
+                                        use_static=_use_static,
+                                    )
+                                    nb = _packed_batches_nbytes(packed_batches)
+                                    if _n_micro == 1 or (_packed_bytes[0] + nb <= packed_budget_bytes):
+                                        _macro_packed[j] = packed_batches
+                                        _packed_bytes[0] += nb
                                 return j, u_lo, u_hi, sub_smis, cand_recs, sds, packed_batches
 
                             for m in grp_models:
@@ -1398,7 +1424,7 @@ def score_raw_bags_candidates_ensemble(
                                                 )
                                         finally:
                                             _drain_future(next_fut)
-                            del macro_sds_g, macro_an_cache_g
+                            del macro_packed_g, macro_sds_g, macro_an_cache_g
 
                         _finalize_range(m_lo, n_macro, acc_sums, bag_models_cnt, any_valid)
                         del macro_cand_recs, acc_sums, bag_models_cnt, any_valid
