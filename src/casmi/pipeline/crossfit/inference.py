@@ -1210,51 +1210,7 @@ def _score_crossfit_candidates(
 
 
 def _rebuild_c1_hit_stats(hits: list[dict], *, rank_mode: str = "v1") -> list[dict]:
-    if not hits:
-        return []
-    if rank_mode == "v2":
-        eff_sims = [max(float(h.get("s_noprec", 0.0)), float(h.get("modcos_nl", 0.0))) for h in hits]
-        rk_scores = [float(h.get("rank_score", h["s1"])) for h in hits]
-        n_ge50 = sum(1 for s in eff_sims if s >= 0.50)
-        n_ge70 = sum(1 for s in eff_sims if s >= 0.70)
-        n_ge80 = sum(1 for s in eff_sims if s >= 0.80)
-        best_rk = rk_scores[0]
-        second_rk = rk_scores[1] if len(rk_scores) > 1 else 0.0
-        best_eff_idx = int(np.argmax(eff_sims))
-        best_eff = eff_sims[best_eff_idx]
-        second_eff = max((s for j, s in enumerate(eff_sims) if j != best_eff_idx), default=0.0)
-        rebuilt: list[dict] = []
-        for idx_h, h in enumerate(hits):
-            other_rk = second_rk if idx_h == 0 else best_rk
-            other_eff = second_eff if idx_h == best_eff_idx else best_eff
-            rec = dict(h)
-            rec["s2"] = float(other_rk)
-            rec["margin"] = float(rk_scores[idx_h] - other_rk)
-            rec["s_noprec_margin"] = float(eff_sims[idx_h] - other_eff)
-            rec["gap_to_best"] = float(max(0.0, best_rk - rk_scores[idx_h]))
-            rec["n_ge50"] = int(n_ge50)
-            rec["n_ge70"] = int(n_ge70)
-            rec["n_ge80"] = int(n_ge80)
-            rebuilt.append(rec)
-        return rebuilt
-    scores = [float(h["s1"]) for h in hits]
-    n_ge50 = sum(1 for s in scores if s >= 0.50)
-    n_ge70 = sum(1 for s in scores if s >= 0.70)
-    n_ge80 = sum(1 for s in scores if s >= 0.80)
-    best_overall = scores[0]
-    second_overall = scores[1] if len(scores) > 1 else 0.0
-    rebuilt = []
-    for idx_h, h in enumerate(hits):
-        other_best = second_overall if idx_h == 0 else best_overall
-        rec = dict(h)
-        rec["s2"] = float(other_best)
-        rec["margin"] = float(float(h["s1"]) - other_best)
-        rec["gap_to_best"] = float(max(0.0, best_overall - float(h["s1"])))
-        rec["n_ge50"] = int(n_ge50)
-        rec["n_ge70"] = int(n_ge70)
-        rec["n_ge80"] = int(n_ge80)
-        rebuilt.append(rec)
-    return rebuilt
+    return c1_gate.rebuild_hit_rank_stats(hits, rank_mode=rank_mode)
 
 
 def _search_c1_masked(
@@ -2350,6 +2306,9 @@ def predict_dataframe(
             "iso_skipped_deadline": False,
             "iso_partial_deadline_queries": 0,
             "has_c1_gate": bool(cfg.use_c1_gate and assets.c1_gate_model is not None),
+            "has_c1_neural": bool(
+                cfg.use_c1_gate and assets.c1_gate_model is not None and assets.c1_gate_model.needs_neural_c1
+            ),
             "has_c1_extlib": bool(
                 cfg.use_c1_gate and cfg.use_c1_extlib and assets.c1_lib is not None and assets.has_c1_extlib
             ),
@@ -2423,6 +2382,45 @@ def predict_dataframe(
     raw_bags_by_idx: dict[int, list[dict]] = {}
     degraded_flags = [False] * n_mols
     error_msgs: dict[int, str] = {}
+    errors: list[str] = []
+    c1_is_v3 = bool(assets.c1_gate_model is not None and assets.c1_gate_model.is_v3)
+    c1_needs_neural = bool(
+        cfg.use_c1_gate
+        and assets.c1_gate_model is not None
+        and assets.c1_gate_model.needs_neural_c1
+    )
+    c1_rank_mode = "v2" if c1_is_v3 else "v1"
+    c1_top_lib = (
+        int(cfg.c1_top_lib_hits)
+        if cfg.c1_top_lib_hits is not None
+        else (8 if c1_is_v3 else 3)
+    )
+    c1_inject = (
+        bool(cfg.c1_inject_in_slate)
+        if cfg.c1_inject_in_slate is not None
+        else c1_is_v3
+    )
+    c1_hits_map: dict[str, list[dict]] = {}
+    if cfg.use_c1_gate and assets.c1_gate_model is not None and assets.c1_lib is not None:
+        if c1_rank_mode == "v1":
+            c1_hits_map = _search_c1_masked(
+                df,
+                assets.c1_lib,
+                cfg,
+                mask,
+                resolved_shift,
+                peaks_cache,
+            )
+        else:
+            c1_hits_map = _search_c1_masked(
+                df,
+                assets.c1_lib,
+                cfg,
+                mask,
+                resolved_shift,
+                peaks_cache,
+                rank_mode=c1_rank_mode,
+            )
 
     if cfg.stage1_kind == "crossfit":
         assert assets.crossfit_model is not None and assets.adduct_vocab is not None
@@ -2602,6 +2600,30 @@ def predict_dataframe(
                         r_pr = []
                     finally:
                         engine.pool.shutdown(wait=True)
+                    if c1_needs_neural and c1_hits_map and assets.c1_lib is not None:
+                        try:
+                            c1_gate.score_c1_neural_from_query_spectra(
+                                [bag_models[0]],
+                                spectra_bag,
+                                bag_scans_by_mid,
+                                {mol_ids[q_i]: float(mass[q_i]) for q_i in v_idx.tolist()},
+                                assets.c1_lib,
+                                c1_hits_map,
+                                device,
+                                max_hits=min(c1_top_lib, 8),
+                                min_classical_sim=0.40,
+                                adduct_names=assets.bag_adduct_names,
+                                peaks_cache=peaks_cache,
+                                max_peaks=cfg.max_peaks,
+                                above_precursor_da=cfg.above_precursor_da,
+                                rerank_w=cfg.c1_neural_rerank_w,
+                                amp_dtype=bag_amp,
+                                stage_gpu=False,
+                            )
+                        except Exception as exc:
+                            if strict:
+                                raise
+                            errors.append(f"c1_neural: {exc}")
             else:
                 try:
                     r_rows, r_s1, r_x, r_pr = bag_serve.score_queries_ensemble(
@@ -2631,6 +2653,30 @@ def predict_dataframe(
                     r_s1 = []
                     r_x = []
                     r_pr = []
+                if c1_needs_neural and c1_hits_map and assets.c1_lib is not None:
+                    try:
+                        c1_gate.score_c1_neural_from_query_spectra(
+                            bag_models,
+                            spectra_bag,
+                            bag_scans_by_mid,
+                            {mol_ids[q_i]: float(mass[q_i]) for q_i in v_idx.tolist()},
+                            assets.c1_lib,
+                            c1_hits_map,
+                            device,
+                            max_hits=min(c1_top_lib, 8),
+                            min_classical_sim=0.40,
+                            adduct_names=assets.bag_adduct_names,
+                            peaks_cache=peaks_cache,
+                            max_peaks=cfg.max_peaks,
+                            above_precursor_da=cfg.above_precursor_da,
+                            rerank_w=cfg.c1_neural_rerank_w,
+                            amp_dtype=bag_amp,
+                            stage_gpu=stage_gpu,
+                        )
+                    except Exception as exc:
+                        if strict:
+                            raise
+                        errors.append(f"c1_neural: {exc}")
             _clear_cuda_cache(device)
             heap, off = assets.store_smi if assets.store_smi is not None else (None, None)
             bag_key_q: list[int] = []
@@ -2660,41 +2706,6 @@ def predict_dataframe(
                 bag_decoded = _decode_row_keys_batch(bag_key_rows, bag_key_ext, bag_key_smis, assets)
                 for q_i, ks in zip(bag_key_q, bag_decoded, strict=True):
                     cand_keys[q_i] = ks
-
-    errors: list[str] = []
-    c1_is_v3 = bool(assets.c1_gate_model is not None and assets.c1_gate_model.is_v3)
-    c1_rank_mode = "v2" if c1_is_v3 else "v1"
-    c1_top_lib = (
-        int(cfg.c1_top_lib_hits)
-        if cfg.c1_top_lib_hits is not None
-        else (8 if c1_is_v3 else 3)
-    )
-    c1_inject = (
-        bool(cfg.c1_inject_in_slate)
-        if cfg.c1_inject_in_slate is not None
-        else c1_is_v3
-    )
-    c1_hits_map: dict[str, list[dict]] = {}
-    if cfg.use_c1_gate and assets.c1_gate_model is not None and assets.c1_lib is not None:
-        if c1_rank_mode == "v1":
-            c1_hits_map = _search_c1_masked(
-                df,
-                assets.c1_lib,
-                cfg,
-                mask,
-                resolved_shift,
-                peaks_cache,
-            )
-        else:
-            c1_hits_map = _search_c1_masked(
-                df,
-                assets.c1_lib,
-                cfg,
-                mask,
-                resolved_shift,
-                peaks_cache,
-                rank_mode=c1_rank_mode,
-            )
 
     c1_injected_pos: dict[int, list[int]] = {}
     if c1_inject and c1_hits_map:
@@ -2788,6 +2799,12 @@ def predict_dataframe(
                     cand_cross[q_i] = np.concatenate([cand_cross[q_i], np.full(len(add_smis), x_fill, dtype=np.float64)])
                     cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.asarray(add_priors, dtype=np.float64)])
                     c1_injected_pos[q_i] = list(range(start_p, start_p + len(add_smis)))
+
+    c1_only_injected_keys: dict[int, set[str]] = {
+        q_i: {cand_keys[q_i][pos] for pos in pos_list if 0 <= pos < len(cand_keys[q_i]) and cand_keys[q_i][pos]}
+        for q_i, pos_list in c1_injected_pos.items()
+        if pos_list
+    }
 
     iso_skipped_deadline = False
     iso_partial_deadline = 0
@@ -3406,7 +3423,8 @@ def predict_dataframe(
                             top_lib_hits=c1_top_lib,
                             mode=cfg.c1_mode,
                             eps_cat=cfg.c1_eps_cat,
-                            scored_in_slate=False,
+                            scored_in_slate=bool(c1_injected_pos.get(i)),
+                            c1_only_keys=c1_only_injected_keys.get(i),
                         )
                         for k_f, s_f, _p_f in fused:
                             if s_f:
@@ -3434,7 +3452,8 @@ def predict_dataframe(
                         top_lib_hits=c1_top_lib,
                         mode=cfg.c1_mode,
                         eps_cat=cfg.c1_eps_cat,
-                        scored_in_slate=False,
+                        scored_in_slate=bool(c1_injected_pos.get(i)),
+                        c1_only_keys=c1_only_injected_keys.get(i),
                     )
                     for k_f, s_f, _p_f in fused:
                         if s_f:
@@ -3584,6 +3603,7 @@ def predict_dataframe(
         "iso_skipped_deadline": bool(iso_skipped_deadline),
         "iso_partial_deadline_queries": int(iso_partial_deadline),
         "has_c1_gate": bool(cfg.use_c1_gate and assets.c1_gate_model is not None),
+        "has_c1_neural": bool(c1_needs_neural),
         "has_c1_extlib": bool(
             cfg.use_c1_gate and cfg.use_c1_extlib and assets.c1_lib is not None and assets.has_c1_extlib
         ),

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -36,6 +38,12 @@ TOL_V2 = entropy.TOL_V2
 TOL_PPM_V2 = 15.0
 C1_GATE_SCHEMA_V1 = "c1_gate_v1"
 C1_GATE_SCHEMA_V3 = "c1_gate_v3"
+C1_GATE_SCHEMA_V4 = "c1_gate_v4"
+NEURAL_FEATURE_NAMES = (
+    "bitp_cos",
+    "bitq_pearson",
+    "bitp_cos_hinge85",
+)
 FEATURE_NAMES = (
     "s1",
     "margin",
@@ -61,6 +69,7 @@ FEATURE_NAMES_V3 = (
     "best_sim_hinge80",
     "best_sim_hinge90",
 )
+FEATURE_NAMES_V4 = FEATURE_NAMES_V3 + NEURAL_FEATURE_NAMES
 
 
 def formula_mass(formula: str | None) -> float:
@@ -555,15 +564,23 @@ def _score_bag_hits(
     q_add_norm_cache: dict[int, str] = {}
     r_add_norm_cache: dict[int, str] = {}
 
-    def _same_add(qi: int, ri: int) -> float:
+    def _q_add(qi: int) -> str:
         qa = q_add_norm_cache.get(qi)
         if qa is None:
             qa = normalize_adduct_alias(str(add_col[qi] or ""))
             q_add_norm_cache[qi] = qa
+        return qa
+
+    def _r_add(ri: int) -> str:
         ra = r_add_norm_cache.get(ri)
         if ra is None:
             ra = normalize_adduct_alias(str(lib.adduct[ri] or ""))
             r_add_norm_cache[ri] = ra
+        return ra
+
+    def _same_add(qi: int, ri: int) -> float:
+        qa = _q_add(qi)
+        ra = _r_add(ri)
         return 1.0 if (qa == ra and qa) else 0.0
 
     for qi, ri, sa, sn, nfd, mc, nfnl in zip(
@@ -585,6 +602,7 @@ def _score_bag_hits(
         st = bucket.get(k)
         nf = nfd if nfd >= nfnl else nfnl
         best_f = sn if sn >= mc else mc
+        pair_sim = best_f if best_f >= sa else sa
         base_rep = 0.55 * sn + 0.45 * mc
         nl_rep = 0.90 * mc
         rep_key = (1 if best_f > 0.0 else 0, base_rep if base_rep >= nl_rep else nl_rep, best_f, sa)
@@ -592,6 +610,7 @@ def _score_bag_hits(
         if st is None:
             bucket[k] = {
                 "per_scan": {qi: [sa, sn, mc]},
+                "ref_rows": {int(ri): float(pair_sim)},
                 "rep_key": rep_key,
                 "rep_qi": qi,
                 "rep_ri": ri,
@@ -610,6 +629,10 @@ def _score_bag_hits(
                     sc_v[1] = sn
                 if mc > sc_v[2]:
                     sc_v[2] = mc
+            rr_map = st["ref_rows"]
+            prev_rr = rr_map.get(int(ri))
+            if prev_rr is None or pair_sim > prev_rr:
+                rr_map[int(ri)] = float(pair_sim)
             if rep_key > st["rep_key"]:
                 st["rep_key"] = rep_key
                 st["rep_qi"] = qi
@@ -623,9 +646,18 @@ def _score_bag_hits(
         mol_out: dict[str, dict] = {}
         for k, st in bucket.items():
             ps = st["per_scan"]
+            qi = st["rep_qi"]
+            ri = st["rep_ri"]
+            qa_rep = _q_add(qi)
+            if qa_rep:
+                adduct_ps = {qi_s: v for qi_s, v in ps.items() if _q_add(qi_s) == qa_rep}
+                if not adduct_ps:
+                    adduct_ps = ps
+            else:
+                adduct_ps = ps
             all_vals = list(ps.values())
-            info_vals = [v for qi_s, v in ps.items() if q_informative.get(qi_s, False)]
-            agg_vals = info_vals if info_vals else all_vals
+            info_vals = [v for qi_s, v in adduct_ps.items() if q_informative.get(qi_s, False)]
+            agg_vals = info_vals if info_vals else list(adduct_ps.values())
             n_agg = len(agg_vals)
             s1 = max(v[0] for v in all_vals)
             s1_mean = sum(v[0] for v in agg_vals) / n_agg
@@ -634,18 +666,23 @@ def _score_bag_hits(
             mc_max = max(v[2] for v in all_vals)
             mc_mean = sum(v[2] for v in agg_vals) / n_agg
             frac50 = sum(1 for v in agg_vals if max(v[1], v[2]) >= 0.50) / n_agg
-            qi = st["rep_qi"]
-            ri = st["rep_ri"]
-            qn = float(q_neutral[qi])
+            qn_vals = [float(q_neutral[qi_s]) for qi_s in ps if np.isfinite(q_neutral[qi_s])]
+            qn = float(np.median(qn_vals)) if qn_vals else float(q_neutral[qi])
             rm = float(lib.mass[ri])
             ppm_err = float(abs(qn - rm) / max(qn, 1.0) * 1e6) if (np.isfinite(qn) and np.isfinite(rm)) else 50.0
             same_add = _same_add(qi, ri)
             base_rk = 0.45 * sn_max + 0.25 * sn_mean + 0.30 * mc_max
             nl_rk = 0.70 * mc_max + 0.30 * mc_mean
-            rank_score = float((base_rk if base_rk >= nl_rk else nl_rk) + 0.03 * same_add)
+            blend_rk = 0.40 * base_rk + 0.60 * nl_rk
+            core_rk = blend_rk if same_add >= 0.5 else max(blend_rk, 0.90 * nl_rk)
+            rank_score = float(core_rk + 0.03 * same_add)
+            sorted_refs = [int(r) for r, _ in sorted(st["ref_rows"].items(), key=lambda kv: (-kv[1], kv[0]))[:16]]
+            if int(ri) not in sorted_refs:
+                sorted_refs = [int(ri)] + sorted_refs[:15]
             mol_out[k] = {
                 "qi": qi,
                 "ri": ri,
+                "ref_rows": sorted_refs,
                 "s1": float(s1),
                 "s1_mean": float(s1_mean),
                 "s_noprec": float(sn_max),
@@ -956,6 +993,7 @@ def search_library(
                     "n_ge70": int(n_ge70),
                     "n_ge80": int(n_ge80),
                     "gap_to_best": float(max(0.0, best_overall - sim)),
+                    "ref_rows": [int(ri)],
                 })
             out_v1[mid] = hits_out_v1
         return out_v1
@@ -1051,9 +1089,776 @@ def search_library(
                 "n_ge80": int(n_ge80),
                 "gap_to_best": gap_to_best,
                 "rank_score": float(rec["rank_score"]),
+                "ref_rows": list(rec["ref_rows"]),
             })
         out[mid] = hits_out
     return out
+
+
+def rebuild_hit_rank_stats(hits: list[dict], *, rank_mode: str = "v2") -> list[dict]:
+    if not hits:
+        return []
+    if rank_mode == "v2":
+        eff_sims = [max(float(h.get("s_noprec", 0.0)), float(h.get("modcos_nl", 0.0))) for h in hits]
+        rk_scores = [float(h.get("rank_score", h["s1"])) for h in hits]
+        n_ge50 = sum(1 for s in eff_sims if s >= 0.50)
+        n_ge70 = sum(1 for s in eff_sims if s >= 0.70)
+        n_ge80 = sum(1 for s in eff_sims if s >= 0.80)
+        best_rk = rk_scores[0]
+        second_rk = rk_scores[1] if len(rk_scores) > 1 else 0.0
+        best_eff_idx = int(np.argmax(eff_sims))
+        best_eff = eff_sims[best_eff_idx]
+        second_eff = max((s for j, s in enumerate(eff_sims) if j != best_eff_idx), default=0.0)
+        rebuilt: list[dict] = []
+        for idx_h, h in enumerate(hits):
+            other_rk = second_rk if idx_h == 0 else best_rk
+            other_eff = second_eff if idx_h == best_eff_idx else best_eff
+            rec = dict(h)
+            rec["s2"] = float(other_rk)
+            rec["margin"] = float(rk_scores[idx_h] - other_rk)
+            rec["s_noprec_margin"] = float(eff_sims[idx_h] - other_eff)
+            rec["gap_to_best"] = float(max(0.0, best_rk - rk_scores[idx_h]))
+            rec["n_ge50"] = int(n_ge50)
+            rec["n_ge70"] = int(n_ge70)
+            rec["n_ge80"] = int(n_ge80)
+            rebuilt.append(rec)
+        return rebuilt
+    scores = [float(h["s1"]) for h in hits]
+    n_ge50 = sum(1 for s in scores if s >= 0.50)
+    n_ge70 = sum(1 for s in scores if s >= 0.70)
+    n_ge80 = sum(1 for s in scores if s >= 0.80)
+    best_overall = scores[0]
+    second_overall = scores[1] if len(scores) > 1 else 0.0
+    rebuilt = []
+    for idx_h, h in enumerate(hits):
+        other_best = second_overall if idx_h == 0 else best_overall
+        rec = dict(h)
+        rec["s2"] = float(other_best)
+        rec["margin"] = float(float(h["s1"]) - other_best)
+        rec["gap_to_best"] = float(max(0.0, best_overall - float(h["s1"])))
+        rec["n_ge50"] = int(n_ge50)
+        rec["n_ge70"] = int(n_ge70)
+        rec["n_ge80"] = int(n_ge80)
+        rebuilt.append(rec)
+    return rebuilt
+
+
+def _clean_ref_ms2_peaks(
+    mzs: np.ndarray,
+    intens: np.ndarray,
+    pmz: float | None,
+    *,
+    max_peaks: int = 96,
+    above_precursor_da: float = 2.5,
+) -> tuple[np.ndarray, np.ndarray]:
+    k = min(len(mzs), len(intens))
+    if k == 0:
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float32)
+    m_arr = np.asarray(mzs[:k], dtype=np.float64)
+    i_arr = np.asarray(intens[:k], dtype=np.float64)
+    valid = np.isfinite(m_arr) & np.isfinite(i_arr) & (m_arr > 0.0) & (i_arr > 0.0)
+    if not valid.any():
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float32)
+    m_arr, i_arr = m_arr[valid], i_arr[valid]
+    pmz_f = float(pmz) if pmz is not None else float("nan")
+    has_pmz = math.isfinite(pmz_f) and pmz_f > 0.0
+    if has_pmz:
+        under = m_arr <= (pmz_f + float(above_precursor_da))
+        if under.any():
+            m_arr, i_arr = m_arr[under], i_arr[under]
+    if len(m_arr) > max_peaks:
+        if has_pmz:
+            iso_mask = (m_arr >= (pmz_f - 0.05)) & (m_arr <= (pmz_f + float(above_precursor_da)))
+            iso_idx = np.flatnonzero(iso_mask)
+            if len(iso_idx) > 0:
+                max_iso = min(12, max(1, max_peaks // 4))
+                iso_keep = (
+                    iso_idx
+                    if len(iso_idx) <= max_iso
+                    else iso_idx[np.argsort(-i_arr[iso_idx], kind="stable")[:max_iso]]
+                )
+                other_idx = np.flatnonzero(~iso_mask)
+                rem = max_peaks - len(iso_keep)
+                if len(other_idx) >= rem:
+                    other_keep = other_idx[np.argsort(-i_arr[other_idx], kind="stable")[:rem]]
+                    keep = np.concatenate([iso_keep, other_keep])
+                else:
+                    taken = np.zeros(len(m_arr), dtype=np.bool_)
+                    taken[iso_keep] = True
+                    taken[other_idx] = True
+                    extra_idx = np.flatnonzero(~taken)
+                    extra_rem = max_peaks - len(iso_keep) - len(other_idx)
+                    extra_keep = extra_idx[np.argsort(-i_arr[extra_idx], kind="stable")[:extra_rem]]
+                    keep = np.concatenate([iso_keep, other_idx, extra_keep])
+            else:
+                keep = np.argsort(-i_arr, kind="stable")[:max_peaks]
+        else:
+            keep = np.argsort(-i_arr, kind="stable")[:max_peaks]
+        m_arr, i_arr = m_arr[keep], i_arr[keep]
+    order = np.argsort(m_arr, kind="mergesort")
+    m_arr, i_arr = m_arr[order], i_arr[order]
+    top = float(i_arr.max())
+    i_norm = np.clip(i_arr / top, 0.0, 1.0).astype(np.float32)
+    return m_arr.astype(np.float64, copy=False), i_norm
+
+
+def _pack_lib_ref_spectra(
+    lib: LibraryIndex,
+    uniq_ri: list[int],
+    peaks: dict[int, tuple[np.ndarray, np.ndarray]],
+    adduct_names: Sequence[str],
+    *,
+    max_peaks: int = 96,
+    above_precursor_da: float = 2.5,
+) -> tuple[SimpleNamespace, np.ndarray]:
+    from casmi.core.isotopes import DEFAULT_TOL_DA, _extract_scan
+    from casmi.core.spectra import AdductVocab
+    from casmi.pipeline.crossfit import pack
+
+    names = list(adduct_names)
+    n = len(uniq_ri)
+    width = pack.PEAKS
+    adduct_vocab = {name: i for i, name in enumerate(names)}
+    mz = np.zeros((n, width), np.float32)
+    inten = np.zeros((n, width), np.float32)
+    count = np.zeros(n, np.int64)
+    precursor = np.zeros(n, np.float64)
+    neutral = np.full(n, np.nan, np.float64)
+    adduct = np.zeros(n, np.int64)
+    positive = np.ones(n, np.bool_)
+    ce = np.zeros((n, 3), np.float32)
+    has_ce = np.zeros(n, np.bool_)
+    raw_iso_table = np.zeros((n, 6), np.float32)
+
+    vocab = AdductVocab(names)
+    charge = np.array([max(1, abs(int(c))) for c in vocab.charge.tolist()], dtype=np.int64)
+    deltas = np.stack(
+        [
+            np.array([c * PROTON, m - c * ELECTRON if np.isfinite(m) else np.nan])
+            for c, m in zip(vocab.charge.tolist(), vocab.carrier_mass.tolist(), strict=True)
+        ]
+    )
+
+    for j, ri in enumerate(uniq_ri):
+        pol_r = int(lib.pol[ri])
+        default_add = "[M-H]-" if pol_r < 0 else "[M+H]+"
+        add_raw = str(lib.adduct[ri] or default_add)
+        add_norm = normalize_adduct_alias(add_raw) or default_add
+        pa = parse_adduct(add_norm)
+        if pa is not None and pa.charge != 0:
+            is_pos = pa.charge > 0
+        elif add_norm.endswith("-"):
+            is_pos = False
+        elif add_norm.endswith("+"):
+            is_pos = True
+        else:
+            is_pos = pol_r >= 0
+        pmz_f = float(lib.precursor[ri])
+        pmz_val = pmz_f if (math.isfinite(pmz_f) and pmz_f > 0.0) else None
+        raw_pair = peaks.get(ri)
+        raw_m_src = raw_pair[0] if raw_pair is not None else np.zeros(0, dtype=np.float32)
+        raw_i_src = raw_pair[1] if raw_pair is not None else np.zeros(0, dtype=np.float32)
+        if pmz_val is not None:
+            precursor[j] = pmz_val
+            fallback_add = "[M+H]+" if is_pos else "[M-H]-"
+            aid = adduct_vocab.get(
+                add_raw,
+                adduct_vocab.get(add_norm, adduct_vocab.get(fallback_add, adduct_vocab.get("[M+H]+", 0))),
+            )
+            adduct[j] = aid
+            positive[j] = bool(is_pos)
+            lm = float(lib.mass[ri])
+            if math.isfinite(lm) and lm > 0.0:
+                neutral[j] = lm
+            elif pa is not None:
+                nm = float(pa.neutral_mass(pmz_val))
+                if math.isfinite(nm) and nm > 0.0:
+                    neutral[j] = nm
+            else:
+                neutral[j] = pmz_val
+            k_raw = min(len(raw_m_src), len(raw_i_src))
+            if k_raw > 0:
+                rm64 = np.ascontiguousarray(raw_m_src[:k_raw], dtype=np.float64)
+                ri64 = np.ascontiguousarray(raw_i_src[:k_raw], dtype=np.float64)
+                valid_p = np.isfinite(rm64) & (rm64 > 0.0) & np.isfinite(ri64) & (ri64 > 0.0)
+                if valid_p.any():
+                    rm64 = np.ascontiguousarray(rm64[valid_p], dtype=np.float64)
+                    ri64 = np.ascontiguousarray(ri64[valid_p], dtype=np.float64)
+                    raw_iso_table[j] = _extract_scan(
+                        pmz_val,
+                        rm64,
+                        ri64,
+                        0,
+                        len(rm64),
+                        DEFAULT_TOL_DA,
+                        int(charge[aid]),
+                    )
+        cmz, cit = _clean_ref_ms2_peaks(
+            raw_m_src,
+            raw_i_src,
+            pmz_val,
+            max_peaks=min(max_peaks, width),
+            above_precursor_da=above_precursor_da,
+        )
+        if len(cmz) > 0:
+            mz[j, : len(cmz)] = cmz.astype(np.float32)
+            inten[j, : len(cit)] = cit
+            count[j] = len(cmz)
+
+    spectra = SimpleNamespace(
+        mz=mz,
+        inten=inten,
+        count=count,
+        precursor=precursor,
+        neutral=neutral,
+        adduct=adduct,
+        positive=positive,
+        ce=ce,
+        has_ce=has_ce,
+        names=names,
+        deltas=deltas,
+        charge=charge,
+        raw_iso_table=raw_iso_table,
+    )
+    return spectra, neutral
+
+
+def encode_bag_units_bits(
+    model: object,
+    spectra: object,
+    scans: np.ndarray,
+    mass: np.ndarray,
+    device: object,
+    *,
+    batch_size: int = 256,
+    amp_dtype: object | None = None,
+    total_peaks: int = 384,
+    row_len: int = 512,
+) -> tuple[np.ndarray, np.ndarray]:
+    import torch
+
+    from casmi.models.inverse.bag.spectra import CROSS_PEAKS, UnitShape, units
+    from casmi.nn import batchbuf
+
+    n = len(scans)
+    if n == 0 or not bool(getattr(getattr(model, "cfg", None), "bits", False)):
+        return np.zeros((n, 0), dtype=np.float32), np.zeros((n, 0), dtype=np.float32)
+
+    dev = torch.device(device) if not isinstance(device, torch.device) else device
+    cfg = model.cfg
+    multi = bool(getattr(cfg, "multi", True))
+    raw_iso = bool(getattr(cfg, "raw_iso", False))
+    raw_iso_m2 = bool(getattr(cfg, "raw_iso_m2", False))
+    cross_peaks = int(getattr(cfg, "cross_peaks", CROSS_PEAKS))
+    eff_amp = amp_dtype
+    use_amp = dev.type == "cuda" and eff_amp in (torch.float16, torch.bfloat16)
+
+    eu = min(max(int(batch_size), 1), n)
+    er = min(max(eu, 16), 144)
+    us = UnitShape(eu, er, row_len, cross_peaks=cross_peaks)
+    lay, nbytes = batchbuf.layout(us.fields())
+    buf = np.zeros(nbytes, dtype=np.uint8)
+    v = batchbuf.views(buf, lay)
+
+    bits_parts: list[np.ndarray] = []
+    bitq_parts: list[np.ndarray] = []
+    order: list[np.ndarray] = []
+    todo = np.arange(n, dtype=np.int64)
+    with torch.no_grad():
+        while len(todo):
+            take = todo[:eu]
+            buf.fill(0)
+            info = units(
+                spectra,
+                us,
+                v,
+                scans[take],
+                mass[take],
+                multi,
+                total_peaks,
+                raw_iso=raw_iso,
+                raw_iso_m2=raw_iso_m2,
+            )
+            ok = np.asarray(info["fit"], dtype=np.bool_)
+            if not ok.any():
+                raise RuntimeError("failed to pack bag unit for C1 neural encoding")
+            d = batchbuf.views(torch.from_numpy(buf).to(dev, non_blocking=False), lay)
+            with torch.autocast(dev.type, dtype=eff_amp if use_amp else torch.float32, enabled=use_amp):
+                u, _ = model.units(d)
+            ok_t = torch.from_numpy(ok).to(dev)
+            b_t = u["bits"][: len(take)][ok_t].float().cpu().numpy()
+            q_t = u.get("bit_query", u["bits"])[: len(take)][ok_t].float().cpu().numpy()
+            bits_parts.append(np.ascontiguousarray(b_t, dtype=np.float32))
+            bitq_parts.append(np.ascontiguousarray(q_t, dtype=np.float32))
+            order.append(take[ok])
+            todo = np.r_[take[~ok], todo[eu:]]
+
+    at = np.concatenate(order)
+    inv = np.argsort(at)
+    bits_all = np.concatenate(bits_parts, axis=0)[inv]
+    bitq_all = np.concatenate(bitq_parts, axis=0)[inv]
+    return bits_all, bitq_all
+
+
+def _sigmoid_l2_norm_rows(bits: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    arr = np.asarray(bits, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    n = arr.shape[0]
+    if n == 0 or arr.shape[1] == 0:
+        return np.zeros((n, arr.shape[1]), dtype=np.float32), np.zeros(n, dtype=np.bool_)
+    finite = np.isfinite(arr).all(axis=1)
+    safe = np.where(finite[:, None], np.clip(arr, -40.0, 40.0), 0.0)
+    probs = (1.0 / (1.0 + np.exp(-safe))).astype(np.float32, copy=False)
+    norms = np.linalg.norm(probs, axis=1)
+    valid = finite & np.isfinite(norms) & (norms > 1e-12)
+    out = np.zeros_like(probs, dtype=np.float32)
+    if valid.any():
+        out[valid] = probs[valid] / norms[valid, None]
+    return out, valid
+
+
+def _pearson_l2_norm_rows(bitq: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    arr = np.asarray(bitq, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    n = arr.shape[0]
+    if n == 0 or arr.shape[1] == 0:
+        return np.zeros((n, arr.shape[1]), dtype=np.float32), np.zeros(n, dtype=np.bool_)
+    finite = np.isfinite(arr).all(axis=1)
+    safe = np.where(finite[:, None], arr, 0.0)
+    centered = safe - safe.mean(axis=1, keepdims=True)
+    norms = np.linalg.norm(centered, axis=1)
+    valid = finite & np.isfinite(norms) & (norms > 1e-12)
+    out = np.zeros_like(centered, dtype=np.float32)
+    if valid.any():
+        out[valid] = centered[valid] / norms[valid, None]
+    return out, valid
+
+
+def _collect_c1_neural_ref_plan(
+    c1_lib: LibraryIndex,
+    c1_hits_by_q: dict[str, list[dict]],
+    *,
+    eligible_mids: set[str] | None,
+    max_hits: int,
+    min_classical_sim: float,
+    max_scans: int = 7,
+) -> tuple[list[tuple[int, ...]], list[tuple[str, int, int]], list[int]]:
+    uniq_bags: dict[tuple[int, ...], int] = {}
+    bag_list: list[tuple[int, ...]] = []
+    pairs: list[tuple[str, int, int]] = []
+    need_ri_set: set[int] = set()
+    for mid, hits in c1_hits_by_q.items():
+        for h in hits:
+            h.setdefault("bitp_cos", 0.0)
+            h.setdefault("bitq_pearson", 0.0)
+        if eligible_mids is not None and mid not in eligible_mids:
+            continue
+        for idx_h, h in enumerate(hits[:max_hits]):
+            classical_sim = max(float(h.get("s_noprec", 0.0)), float(h.get("modcos_nl", 0.0)))
+            if classical_sim < min_classical_sim:
+                continue
+            raw_refs = h.get("ref_rows")
+            if not raw_refs:
+                continue
+            dedup_r: list[int] = []
+            seen_r: set[int] = set()
+            for r in raw_refs:
+                ri = int(r)
+                if 0 <= ri < c1_lib.n and ri not in seen_r:
+                    seen_r.add(ri)
+                    dedup_r.append(ri)
+                    if len(dedup_r) >= max_scans:
+                        break
+            if not dedup_r:
+                continue
+            r_tuple = tuple(dedup_r)
+            bag_idx = uniq_bags.get(r_tuple)
+            if bag_idx is None:
+                bag_idx = len(bag_list)
+                uniq_bags[r_tuple] = bag_idx
+                bag_list.append(r_tuple)
+                need_ri_set.update(dedup_r)
+            pairs.append((mid, idx_h, bag_idx))
+    return bag_list, pairs, sorted(need_ri_set)
+
+
+def _apply_c1_neural_results(
+    c1_hits_by_q: dict[str, list[dict]],
+    sum_bp: dict[tuple[str, int], float],
+    sum_bq: dict[tuple[str, int], float],
+    cnt_pair: dict[tuple[str, int], int],
+    *,
+    rerank_w: float,
+) -> dict[str, list[dict]]:
+    updated_mids: set[str] = set()
+    for (mid, idx_h), c in cnt_pair.items():
+        if c <= 0:
+            continue
+        bp = sum_bp[(mid, idx_h)] / c
+        bq = sum_bq[(mid, idx_h)] / c
+        bp = float(np.clip(bp, -1.0, 1.0)) if np.isfinite(bp) else 0.0
+        bq = float(np.clip(bq, -1.0, 1.0)) if np.isfinite(bq) else 0.0
+        h = c1_hits_by_q[mid][idx_h]
+        h["bitp_cos"] = bp
+        h["bitq_pearson"] = bq
+        if bp > 0.0:
+            updated_mids.add(mid)
+    if rerank_w > 0.0 and updated_mids:
+        for mid in updated_mids:
+            hits = c1_hits_by_q[mid]
+            for h in hits:
+                bp = float(h.get("bitp_cos", 0.0))
+                if np.isfinite(bp) and bp > 0.0:
+                    base_rk = float(h.get("rank_score", h.get("s1", 0.0)))
+                    h["rank_score"] = float(base_rk + rerank_w * bp)
+            hits.sort(
+                key=lambda h: (
+                    -float(h.get("rank_score", h.get("s1", 0.0))),
+                    -max(float(h.get("s_noprec", 0.0)), float(h.get("modcos_nl", 0.0))),
+                    -float(h.get("s1", 0.0)),
+                )
+            )
+            c1_hits_by_q[mid] = rebuild_hit_rank_stats(hits, rank_mode="v2")
+    return c1_hits_by_q
+
+
+def compute_c1_neural_similarities(
+    bag_models: Sequence[object] | object,
+    query_bits: Mapping[str, np.ndarray] | Sequence[Mapping[str, np.ndarray]] | None,
+    query_bitq: Mapping[str, np.ndarray] | Sequence[Mapping[str, np.ndarray]] | None,
+    c1_lib: LibraryIndex,
+    c1_hits_by_q: dict[str, list[dict]],
+    device: object,
+    *,
+    max_hits: int = 8,
+    min_classical_sim: float = 0.40,
+    batch_size: int = 256,
+    adduct_names: Sequence[str] | None = None,
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+    max_peaks: int = 96,
+    above_precursor_da: float = 2.5,
+    rerank_w: float = 0.0,
+    amp_dtype: object | None = None,
+    stage_gpu: bool = False,
+    ref_encoder: object | None = None,
+) -> dict[str, list[dict]]:
+    import torch
+
+    from casmi.models.inverse.bag.spectra import MAX_SCANS
+
+    models = list(bag_models) if isinstance(bag_models, (list, tuple)) else ([bag_models] if bag_models is not None else [])
+    if not models or not c1_hits_by_q:
+        for hits in c1_hits_by_q.values():
+            for h in hits:
+                h.setdefault("bitp_cos", 0.0)
+                h.setdefault("bitq_pearson", 0.0)
+        return c1_hits_by_q
+
+    q_bits_list: list[Mapping[str, np.ndarray]] = (
+        [query_bits] if isinstance(query_bits, Mapping) else (list(query_bits) if query_bits is not None else [])
+    )
+    q_bitq_list: list[Mapping[str, np.ndarray]] = (
+        [query_bitq] if isinstance(query_bitq, Mapping) else (list(query_bitq) if query_bitq is not None else [])
+    )
+    eligible_mids: set[str] = set()
+    for m_map in q_bits_list:
+        eligible_mids.update(m_map.keys())
+    for m_map in q_bitq_list:
+        eligible_mids.update(m_map.keys())
+
+    bag_list, pairs, uniq_ri = _collect_c1_neural_ref_plan(
+        c1_lib,
+        c1_hits_by_q,
+        eligible_mids=eligible_mids,
+        max_hits=max_hits,
+        min_classical_sim=min_classical_sim,
+        max_scans=MAX_SCANS,
+    )
+    if not pairs or not bag_list:
+        return c1_hits_by_q
+
+    peaks = peaks_cache if peaks_cache is not None else {}
+    c1_lib.load_peaks(set(uniq_ri), peaks)
+
+    eff_adducts = list(adduct_names) if adduct_names is not None else ["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+", "[M+NH4]+"]
+    ref_spectra, ref_neutral = _pack_lib_ref_spectra(
+        c1_lib,
+        uniq_ri,
+        peaks,
+        eff_adducts,
+        max_peaks=max_peaks,
+        above_precursor_da=above_precursor_da,
+    )
+    ri_to_slot = {ri: idx for idx, ri in enumerate(uniq_ri)}
+    n_ref_bags = len(bag_list)
+    ref_scans = np.full((n_ref_bags, MAX_SCANS), -1, dtype=np.int32)
+    ref_mass = np.zeros(n_ref_bags, dtype=np.float64)
+    valid_ref_bag = np.zeros(n_ref_bags, dtype=np.bool_)
+    for b_idx, r_tuple in enumerate(bag_list):
+        slots = [ri_to_slot[r] for r in r_tuple]
+        ref_scans[b_idx, : len(slots)] = slots
+        ms = ref_neutral[np.asarray(slots, dtype=np.int64)]
+        ms = ms[np.isfinite(ms) & (ms > 0.0)]
+        if len(ms):
+            ref_mass[b_idx] = float(np.median(ms))
+            valid_ref_bag[b_idx] = True
+
+    valid_bag_idx = np.flatnonzero(valid_ref_bag)
+    if len(valid_bag_idx) == 0:
+        return c1_hits_by_q
+    bag_to_valid = {int(b): j for j, b in enumerate(valid_bag_idx.tolist())}
+
+    dev = torch.device(device) if not isinstance(device, torch.device) else device
+    sum_bp: dict[tuple[str, int], float] = {}
+    sum_bq: dict[tuple[str, int], float] = {}
+    cnt_pair: dict[tuple[str, int], int] = {}
+
+    for m_idx, model in enumerate(models):
+        qb_map = q_bits_list[m_idx] if m_idx < len(q_bits_list) else None
+        qq_map = q_bitq_list[m_idx] if m_idx < len(q_bitq_list) else None
+        if qb_map is None and qq_map is None:
+            continue
+        moved = False
+        if stage_gpu and dev.type == "cuda" and hasattr(model, "to"):
+            model.to(dev)
+            moved = True
+        try:
+            if ref_encoder is not None:
+                ref_bits, ref_bitq = ref_encoder(
+                    model,
+                    ref_spectra,
+                    ref_scans[valid_bag_idx],
+                    ref_mass[valid_bag_idx],
+                    dev,
+                    batch_size=batch_size,
+                    amp_dtype=amp_dtype,
+                )
+            else:
+                ref_bits, ref_bitq = encode_bag_units_bits(
+                    model,
+                    ref_spectra,
+                    ref_scans[valid_bag_idx],
+                    ref_mass[valid_bag_idx],
+                    dev,
+                    batch_size=batch_size,
+                    amp_dtype=amp_dtype,
+                )
+        finally:
+            if moved and hasattr(model, "to"):
+                model.to(torch.device("cpu"))
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+        if ref_bits.shape[0] != len(valid_bag_idx) or ref_bits.shape[1] == 0:
+            continue
+        r_p_norm, r_p_ok = _sigmoid_l2_norm_rows(ref_bits)
+        r_q_norm, r_q_ok = _pearson_l2_norm_rows(ref_bitq)
+        dim = r_p_norm.shape[1]
+
+        q_p_cache: dict[str, tuple[np.ndarray, bool]] = {}
+        q_q_cache: dict[str, tuple[np.ndarray, bool]] = {}
+        for mid, idx_h, b_idx in pairs:
+            vb = bag_to_valid.get(b_idx)
+            if vb is None:
+                continue
+            bp_val = 0.0
+            has_any = False
+            if qb_map is not None and mid in qb_map and r_p_ok[vb]:
+                qc = q_p_cache.get(mid)
+                if qc is None:
+                    raw_v = qb_map[mid]
+                    vec_np = raw_v.detach().float().cpu().numpy() if isinstance(raw_v, torch.Tensor) else np.asarray(raw_v, dtype=np.float32)
+                    if vec_np.ndim == 1 and vec_np.shape[0] == dim:
+                        pn, pok = _sigmoid_l2_norm_rows(vec_np)
+                        qc = (pn[0], bool(pok[0]))
+                    else:
+                        qc = (np.zeros(0, dtype=np.float32), False)
+                    q_p_cache[mid] = qc
+                if qc[1]:
+                    v_dot = float(np.dot(qc[0], r_p_norm[vb]))
+                    bp_val = float(np.clip(v_dot, -1.0, 1.0)) if np.isfinite(v_dot) else 0.0
+                    has_any = True
+
+            bq_val = 0.0
+            if qq_map is not None and mid in qq_map and r_q_ok[vb]:
+                qcq = q_q_cache.get(mid)
+                if qcq is None:
+                    raw_vq = qq_map[mid]
+                    vec_q = raw_vq.detach().float().cpu().numpy() if isinstance(raw_vq, torch.Tensor) else np.asarray(raw_vq, dtype=np.float32)
+                    if vec_q.ndim == 1 and vec_q.shape[0] == dim:
+                        qn, qok = _pearson_l2_norm_rows(vec_q)
+                        qcq = (qn[0], bool(qok[0]))
+                    else:
+                        qcq = (np.zeros(0, dtype=np.float32), False)
+                    q_q_cache[mid] = qcq
+                if qcq[1]:
+                    v_dot_q = float(np.dot(qcq[0], r_q_norm[vb]))
+                    bq_val = float(np.clip(v_dot_q, -1.0, 1.0)) if np.isfinite(v_dot_q) else 0.0
+                    has_any = True
+
+            if has_any:
+                pk = (mid, idx_h)
+                sum_bp[pk] = sum_bp.get(pk, 0.0) + bp_val
+                sum_bq[pk] = sum_bq.get(pk, 0.0) + bq_val
+                cnt_pair[pk] = cnt_pair.get(pk, 0) + 1
+
+    return _apply_c1_neural_results(c1_hits_by_q, sum_bp, sum_bq, cnt_pair, rerank_w=rerank_w)
+
+
+def score_c1_neural_from_query_spectra(
+    bag_models: Sequence[object] | object,
+    query_spectra: object,
+    query_scans_by_mid: Mapping[str, np.ndarray],
+    query_mass_by_mid: Mapping[str, float],
+    c1_lib: LibraryIndex,
+    c1_hits_by_q: dict[str, list[dict]],
+    device: object,
+    *,
+    max_hits: int = 8,
+    min_classical_sim: float = 0.40,
+    batch_size: int = 256,
+    adduct_names: Sequence[str] | None = None,
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+    max_peaks: int = 96,
+    above_precursor_da: float = 2.5,
+    rerank_w: float = 0.0,
+    amp_dtype: object | None = None,
+    stage_gpu: bool = False,
+) -> dict[str, list[dict]]:
+    import torch
+
+    from casmi.models.inverse.bag.spectra import MAX_SCANS
+
+    models = list(bag_models) if isinstance(bag_models, (list, tuple)) else ([bag_models] if bag_models is not None else [])
+    if not models or not c1_hits_by_q:
+        for hits in c1_hits_by_q.values():
+            for h in hits:
+                h.setdefault("bitp_cos", 0.0)
+                h.setdefault("bitq_pearson", 0.0)
+        return c1_hits_by_q
+
+    eligible_mids = {
+        mid
+        for mid, m_val in query_mass_by_mid.items()
+        if mid in query_scans_by_mid and math.isfinite(float(m_val)) and float(m_val) > 0.0
+    }
+    bag_list, pairs, uniq_ri = _collect_c1_neural_ref_plan(
+        c1_lib,
+        c1_hits_by_q,
+        eligible_mids=eligible_mids,
+        max_hits=max_hits,
+        min_classical_sim=min_classical_sim,
+        max_scans=MAX_SCANS,
+    )
+    if not pairs or not bag_list:
+        return c1_hits_by_q
+
+    q_mids_need = sorted({mid for mid, _, _ in pairs})
+    q_scans = np.stack([query_scans_by_mid[m] for m in q_mids_need], axis=0)
+    q_mass = np.array([float(query_mass_by_mid[m]) for m in q_mids_need], dtype=np.float64)
+    mid_to_qi = {m: i for i, m in enumerate(q_mids_need)}
+
+    peaks = peaks_cache if peaks_cache is not None else {}
+    c1_lib.load_peaks(set(uniq_ri), peaks)
+    eff_adducts = (
+        list(adduct_names)
+        if adduct_names is not None
+        else list(getattr(query_spectra, "names", ["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+", "[M+NH4]+"]))
+    )
+    ref_spectra, ref_neutral = _pack_lib_ref_spectra(
+        c1_lib,
+        uniq_ri,
+        peaks,
+        eff_adducts,
+        max_peaks=max_peaks,
+        above_precursor_da=above_precursor_da,
+    )
+    ri_to_slot = {ri: idx for idx, ri in enumerate(uniq_ri)}
+    n_ref_bags = len(bag_list)
+    ref_scans = np.full((n_ref_bags, MAX_SCANS), -1, dtype=np.int32)
+    ref_mass = np.zeros(n_ref_bags, dtype=np.float64)
+    valid_ref_bag = np.zeros(n_ref_bags, dtype=np.bool_)
+    for b_idx, r_tuple in enumerate(bag_list):
+        slots = [ri_to_slot[r] for r in r_tuple]
+        ref_scans[b_idx, : len(slots)] = slots
+        ms = ref_neutral[np.asarray(slots, dtype=np.int64)]
+        ms = ms[np.isfinite(ms) & (ms > 0.0)]
+        if len(ms):
+            ref_mass[b_idx] = float(np.median(ms))
+            valid_ref_bag[b_idx] = True
+
+    valid_bag_idx = np.flatnonzero(valid_ref_bag)
+    if len(valid_bag_idx) == 0:
+        return c1_hits_by_q
+    bag_to_valid = {int(b): j for j, b in enumerate(valid_bag_idx.tolist())}
+
+    dev = torch.device(device) if not isinstance(device, torch.device) else device
+    sum_bp: dict[tuple[str, int], float] = {}
+    sum_bq: dict[tuple[str, int], float] = {}
+    cnt_pair: dict[tuple[str, int], int] = {}
+
+    for model in models:
+        moved = False
+        if stage_gpu and dev.type == "cuda" and hasattr(model, "to"):
+            model.to(dev)
+            moved = True
+        try:
+            q_bits, q_bitq = encode_bag_units_bits(
+                model,
+                query_spectra,
+                q_scans,
+                q_mass,
+                dev,
+                batch_size=batch_size,
+                amp_dtype=amp_dtype,
+            )
+            r_bits, r_bitq = encode_bag_units_bits(
+                model,
+                ref_spectra,
+                ref_scans[valid_bag_idx],
+                ref_mass[valid_bag_idx],
+                dev,
+                batch_size=batch_size,
+                amp_dtype=amp_dtype,
+            )
+        finally:
+            if moved and hasattr(model, "to"):
+                model.to(torch.device("cpu"))
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+        if q_bits.shape[1] == 0 or r_bits.shape[1] == 0 or q_bits.shape[1] != r_bits.shape[1]:
+            continue
+        q_p_norm, q_p_ok = _sigmoid_l2_norm_rows(q_bits)
+        q_q_norm, q_q_ok = _pearson_l2_norm_rows(q_bitq)
+        r_p_norm, r_p_ok = _sigmoid_l2_norm_rows(r_bits)
+        r_q_norm, r_q_ok = _pearson_l2_norm_rows(r_bitq)
+
+        for mid, idx_h, b_idx in pairs:
+            vb = bag_to_valid.get(b_idx)
+            qi = mid_to_qi.get(mid)
+            if vb is None or qi is None:
+                continue
+            bp_val = 0.0
+            bq_val = 0.0
+            has_any = False
+            if q_p_ok[qi] and r_p_ok[vb]:
+                v_dot = float(np.dot(q_p_norm[qi], r_p_norm[vb]))
+                bp_val = float(np.clip(v_dot, -1.0, 1.0)) if np.isfinite(v_dot) else 0.0
+                has_any = True
+            if q_q_ok[qi] and r_q_ok[vb]:
+                v_dot_q = float(np.dot(q_q_norm[qi], r_q_norm[vb]))
+                bq_val = float(np.clip(v_dot_q, -1.0, 1.0)) if np.isfinite(v_dot_q) else 0.0
+                has_any = True
+            if has_any:
+                pk = (mid, idx_h)
+                sum_bp[pk] = sum_bp.get(pk, 0.0) + bp_val
+                sum_bq[pk] = sum_bq.get(pk, 0.0) + bq_val
+                cnt_pair[pk] = cnt_pair.get(pk, 0) + 1
+
+    return _apply_c1_neural_results(c1_hits_by_q, sum_bp, sum_bq, cnt_pair, rerank_w=rerank_w)
 
 
 def _feature_map(hit: dict, *, is_v3: bool | None = None) -> dict[str, float]:
@@ -1077,6 +1882,12 @@ def _feature_map(hit: dict, *, is_v3: bool | None = None) -> dict[str, float]:
     margin = float(hit["margin"])
     sn_margin = float(hit.get("s_noprec_margin", margin))
     gap = max(0.0, float(hit.get("gap_to_best", max(0.0, -margin))))
+    raw_bitp = hit.get("bitp_cos", 0.0)
+    bitp_f = float(raw_bitp) if raw_bitp is not None else 0.0
+    bitp = float(np.clip(bitp_f, -1.0, 1.0)) if np.isfinite(bitp_f) else 0.0
+    raw_bitq = hit.get("bitq_pearson", 0.0)
+    bitq_f = float(raw_bitq) if raw_bitq is not None else 0.0
+    bitq = float(np.clip(bitq_f, -1.0, 1.0)) if np.isfinite(bitq_f) else 0.0
     return {
         "s1": s1,
         "s1_mean": s1_mean,
@@ -1106,6 +1917,9 @@ def _feature_map(hit: dict, *, is_v3: bool | None = None) -> dict[str, float]:
         "mc_hinge70": max(0.0, mc - 0.70),
         "mc_hinge85": max(0.0, mc - 0.85),
         "gap_near_tie": max(0.0, 0.05 - gap),
+        "bitp_cos": bitp,
+        "bitq_pearson": bitq,
+        "bitp_cos_hinge85": max(0.0, bitp - 0.85),
     }
 
 
@@ -1140,10 +1954,22 @@ class C1Gate:
     mlp_w1: tuple[tuple[float, ...], ...] = ()
     mlp_b1: tuple[float, ...] = ()
     mlp_w2: tuple[float, ...] = ()
+    neural_rerank_w: float = 0.0
 
     @property
     def is_v3(self) -> bool:
-        return self.schema_version == C1_GATE_SCHEMA_V3 or self.rank_aware
+        return self.schema_version in (C1_GATE_SCHEMA_V3, C1_GATE_SCHEMA_V4) or self.rank_aware
+
+    @property
+    def is_v4(self) -> bool:
+        return self.schema_version == C1_GATE_SCHEMA_V4 or self.needs_neural_c1
+
+    @property
+    def needs_neural_c1(self) -> bool:
+        return any(name in NEURAL_FEATURE_NAMES for name in self.feature_names)
+
+    def feature_vector(self, hit: dict) -> np.ndarray:
+        return hit_features(hit, self.feature_names, is_v3=self.is_v3)
 
     def raw_logit_from_vec(self, x: np.ndarray) -> float:
         mean = np.asarray(self.mean, dtype=np.float64)
@@ -1159,7 +1985,7 @@ class C1Gate:
         return logit
 
     def raw_logit(self, hit: dict) -> float:
-        return self.raw_logit_from_vec(hit_features(hit, self.feature_names, is_v3=self.is_v3))
+        return self.raw_logit_from_vec(self.feature_vector(hit))
 
     def predict_prob(self, hit: dict) -> float:
         if self.is_v3:
@@ -1193,7 +2019,7 @@ class C1Gate:
             "max_lib_prob": float(self.max_lib_prob),
             "absent_floor": float(self.absent_floor),
         }
-        if self.is_v3 or self.cal_scale != 1.0 or self.cal_bias != 0.0 or self.mlp_w1:
+        if self.is_v3 or self.is_v4 or self.cal_scale != 1.0 or self.cal_bias != 0.0 or self.mlp_w1 or self.neural_rerank_w != 0.0:
             d["schema_version"] = self.schema_version
             d["rank_aware"] = bool(self.rank_aware)
             d["cal_scale"] = float(self.cal_scale)
@@ -1202,6 +2028,8 @@ class C1Gate:
                 d["mlp_w1"] = [list(row) for row in self.mlp_w1]
                 d["mlp_b1"] = list(self.mlp_b1)
                 d["mlp_w2"] = list(self.mlp_w2)
+            if self.is_v4 or self.neural_rerank_w != 0.0:
+                d["neural_rerank_w"] = float(self.neural_rerank_w)
         return d
 
     @classmethod
@@ -1210,7 +2038,7 @@ class C1Gate:
         mlp_b1 = tuple(float(v) for v in d.get("mlp_b1", ()))
         mlp_w2 = tuple(float(v) for v in d.get("mlp_w2", ()))
         schema_version = str(d.get("schema_version", C1_GATE_SCHEMA_V1))
-        rank_aware = bool(d.get("rank_aware", schema_version == C1_GATE_SCHEMA_V3))
+        rank_aware = bool(d.get("rank_aware", schema_version in (C1_GATE_SCHEMA_V3, C1_GATE_SCHEMA_V4)))
         return cls(
             feature_names=tuple(d["feature_names"]),
             mean=tuple(float(v) for v in d["mean"]),
@@ -1231,6 +2059,7 @@ class C1Gate:
             mlp_w1=mlp_w1,
             mlp_b1=mlp_b1,
             mlp_w2=mlp_w2,
+            neural_rerank_w=float(d.get("neural_rerank_w", 0.0)),
         )
 
     def save(self, path: Path) -> None:
@@ -1491,8 +2320,10 @@ def fuse_bayes(
     mode: str = "mixture",
     eps_cat: float = 1.0,
     scored_in_slate: bool = False,
+    c1_only_keys: set[str] | frozenset[str] | None = None,
 ) -> list[tuple[str, str | None, float]]:
     eff_top_lib = (8 if gate.is_v3 else 3) if top_lib_hits is None else int(top_lib_hits)
+    c1_only_set = c1_only_keys if c1_only_keys else None
     best_cat: dict[str, tuple[float, str | None]] = {}
     for i, (k, sc) in enumerate(zip(cat_keys, np.asarray(cat_scores, dtype=np.float64).tolist(), strict=True)):
         if not k:
@@ -1525,7 +2356,7 @@ def fuse_bayes(
             k = str(h["key"])
             if not scored_in_slate and k not in best_cat and p < gate.absent_floor:
                 continue
-            if mode == "bayes_odds" and k in q_probs:
+            if mode == "bayes_odds" and k in q_probs and (c1_only_set is None or k not in c1_only_set):
                 p *= (q_probs[k] + eps_cat * u) / (q_probs[k] + u)
             prev_l = raw_best.get(k)
             smi_h = h.get("smiles") or None
