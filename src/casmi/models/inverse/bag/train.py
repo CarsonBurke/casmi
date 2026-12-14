@@ -680,6 +680,24 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
     return model, ema, info
 
 
+def load_pretrain_init(path: str | Path, held: int) -> dict[str, torch.Tensor]:
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    held_pre = ckpt["config"]["held"]
+    assert held_pre == held, f"pretrain held {held_pre} != {held}"
+    if held != -1:
+        assert ckpt.get("info", {}).get("fold_generation") == folds.generation(), "pretrain fold_generation mismatch"
+    valid_fields = set(BagConfig.__dataclass_fields__)
+    pcfg = BagConfig(**{k: v for k, v in ckpt["config"]["model"].items() if k in valid_fields})
+    pmodel = BagModel(pcfg)
+    pmodel.load_state_dict(ckpt["model"])
+    if "ema" in ckpt and ckpt["ema"] is not None:
+        with torch.no_grad():
+            for p, avg in zip((p for p in pmodel.parameters() if p.requires_grad), ckpt["ema"]["avg"], strict=True):
+                p.data.copy_(avg)
+    return {k: t.detach().clone() for k, t in pmodel.state_dict().items()
+            if k.startswith("spec.") and k != "spec.mask_token"}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", required=True)
@@ -705,20 +723,7 @@ def main() -> None:
     run_dir = RUNS / (a.name or f"{a.arm}-f{a.held}")
     init = None
     if a.init_pretrain:
-        ckpt = torch.load(a.init_pretrain, map_location="cpu", weights_only=False)
-        assert ckpt["config"]["held"] == a.held, f"pretrain held {ckpt['config']['held']} != {a.held}"
-        assert ckpt.get("info", {}).get("fold_generation") == folds.generation(), "pretrain fold_generation mismatch"
-        valid_fields = set(BagConfig.__dataclass_fields__)
-        pcfg = BagConfig(**{k: v for k, v in ckpt["config"]["model"].items() if k in valid_fields})
-        pmodel = BagModel(pcfg)
-        pmodel.load_state_dict(ckpt["model"])
-        if "ema" in ckpt and ckpt["ema"] is not None:
-            with torch.no_grad():
-                for p, avg in zip((p for p in pmodel.parameters() if p.requires_grad), ckpt["ema"]["avg"], strict=True):
-                    p.data.copy_(avg)
-        init = {k: t.detach().clone() for k, t in pmodel.state_dict().items()
-                if k.startswith("spec.") and k != "spec.mask_token"}
-        del pmodel, ckpt
+        init = load_pretrain_init(a.init_pretrain, a.held)
     elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6"):
         pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6") else "pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
