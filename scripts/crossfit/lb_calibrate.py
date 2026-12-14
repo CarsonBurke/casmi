@@ -235,6 +235,7 @@ def main() -> None:
         print(
             f"COMPARE {label}: delta={cmp_res['delta']:+.4f} +/-{cmp_res['se']:.4f} "
             f"CI95=[{cmp_res['ci95'][0]:+.4f}, {cmp_res['ci95'][1]:+.4f}] "
+            f"c12={cmp_res['delta_c12']:+.4f} [{cmp_res['ci95_c12'][0]:+.4f}, {cmp_res['ci95_c12'][1]:+.4f}] "
             f"adm=[{cmp_res['admissible_delta'][0]:+.4f}, {cmp_res['admissible_delta'][1]:+.4f}] "
             f"tims_vs_pub_c2={cmp_res['timstof_vs_pub_c2_gap']:+.4f}"
         )

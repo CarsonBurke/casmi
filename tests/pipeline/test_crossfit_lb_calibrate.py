@@ -13,7 +13,7 @@ def test_default_probe_constraints_are_feasible_and_enforced():
     rng = np.random.default_rng(7)
     n_sys = 12
     n_col = len(lb_calibrate.STRATA)
-    w_true = np.array([0.15, 0.03, 0.42, 0.01, 0.09, 0.08, 0.05, 0.07, 0.10], dtype=np.float64)
+    w_true = np.array([0.15, 0.03, 0.12, 0.30, 0.01, 0.09, 0.08, 0.05, 0.07, 0.10], dtype=np.float64)
     assert abs(w_true.sum() - 1.0) < 1e-12
     assert (cons.g @ w_true <= cons.h + 1e-12).all()
     a = rng.uniform(0.0, 0.9, size=(n_sys, n_col))
@@ -38,15 +38,15 @@ def test_fit_simplex_ridge_centers_on_uniform_not_lp_vertex():
 
 def test_probe_constraints_tighten_admissible_interval_and_preserve_truth():
     cons = lb_calibrate.default_probe_constraints()
-    w_true = np.array([0.15, 0.02, 0.40, 0.01, 0.10, 0.07, 0.05, 0.10, 0.10], dtype=np.float64)
+    w_true = np.array([0.15, 0.02, 0.12, 0.28, 0.01, 0.10, 0.07, 0.05, 0.10, 0.10], dtype=np.float64)
     a = np.array([
-        [0.93, 0.86, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00],
-        [0.75, 0.01, 0.72, 0.01, 0.00, 0.15, 0.01, 0.00, 0.00],
-        [0.78, 0.00, 0.75, 0.17, 0.11, 0.00, 0.00, 0.00, 0.00],
-        [0.02, 0.05, 0.01, 0.00, 0.00, 0.12, 0.02, 0.00, 0.00],
+        [0.93, 0.86, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00, 0.00],
+        [0.75, 0.01, 0.90, 0.55, 0.01, 0.00, 0.15, 0.01, 0.00, 0.00],
+        [0.78, 0.00, 0.90, 0.62, 0.17, 0.11, 0.00, 0.00, 0.00, 0.00],
+        [0.02, 0.05, 0.05, 0.01, 0.00, 0.00, 0.12, 0.02, 0.00, 0.00],
     ], dtype=np.float64)
     y = a @ w_true
-    probe = np.array([0.93, 0.85, 0.45, 0.35, 0.20, 0.15, 0.10, 0.00, 0.00], dtype=np.float64)
+    probe = np.array([0.93, 0.85, 0.45, 0.40, 0.35, 0.20, 0.15, 0.10, 0.00, 0.00], dtype=np.float64)
     truth = float(probe @ w_true)
     lo_u, hi_u = lb_calibrate.admissible_interval(a, y, probe, slack=0.01, constraints=None)
     lo_c, hi_c = lb_calibrate.admissible_interval(a, y, probe, slack=0.01, constraints=cons)
@@ -57,7 +57,7 @@ def test_probe_constraints_tighten_admissible_interval_and_preserve_truth():
 
 def test_evaluate_calibration_handles_noisy_s_min_without_interval_collapse():
     cons = lb_calibrate.default_probe_constraints()
-    w_true = np.array([0.16, 0.02, 0.38, 0.01, 0.08, 0.08, 0.07, 0.10, 0.10], dtype=np.float64)
+    w_true = np.array([0.16, 0.02, 0.12, 0.26, 0.01, 0.08, 0.08, 0.07, 0.10, 0.10], dtype=np.float64)
     rng = np.random.default_rng(42)
     vecs, scores, fams = {}, {}, {}
     for i in range(12):
@@ -160,8 +160,46 @@ def test_in_pubchem_lower_bound_enforced_and_feasible():
     assert "in_pubchem_total_lower_0.447" in cons.labels
     x0 = lb_calibrate._feasible_point(len(lb_calibrate.STRATA), cons)
     assert lb_calibrate._is_feasible(x0, cons)
-    in_pc_idx = [lb_calibrate.STRATUM_IDX[s] for s in ("c1_np", "c1_other", "c2_np_highlit", "c2_np_lowlit", "c2_other_highlit", "c2_other_lowlit")]
+    in_pc_idx = [
+        lb_calibrate.STRATUM_IDX[s]
+        for s in ("c1_np", "c1_other", "c2_np_highlit", "c2_np_modlit", "c2_np_lowlit", "c2_other_highlit", "c2_other_lowlit")
+    ]
     assert float(np.sum(x0[in_pc_idx])) >= 0.447 - 1e-6
+
+
+def test_apply_delta_is_monotonic_under_uniform_gain():
+    a = lb_calibrate._apply_delta({"bags": 17, "clusters": 8, "rr": 0.581, "se": 0.10}, {"delta": 0.12, "se_delta": 0.04})
+    b = lb_calibrate._apply_delta({"bags": 17, "clusters": 8, "rr": 0.641, "se": 0.10}, {"delta": 0.12, "se_delta": 0.04})
+    assert abs((b["rr"] - a["rr"]) - 0.060) < 1e-9
+    assert b["rr"] > a["rr"]
+
+
+def test_compare_systems_separates_c12_delta_from_c3():
+    n_bags = 30
+    ann = pl.DataFrame({
+        "bag": pl.Series(range(n_bags), dtype=pl.UInt32),
+        "cluster": pl.Series([i % 15 for i in range(n_bags)], dtype=pl.Int64),
+        "fold": pl.Series([0] * n_bags, dtype=pl.Int8),
+        "class": pl.Series([2] * 15 + [3] * 15, dtype=pl.Int8),
+        "kind": ["other"] * 15 + ["np"] * 15,
+        "tims": [True] * 15 + [False] * 15,
+        "cell": ["present|other|timstof"] * 15 + ["absent|np|qtof"] * 15,
+        "domain": ["timstof"] * 15 + ["qtof"] * 15,
+        "population": [None] * n_bags,
+        "cat_stratum": ["pc_lowlit"] * 15 + ["absent"] * 15,
+        "absent": [False] * 15 + [True] * 15,
+        "design_weight": [1.0] * n_bags,
+        "literature": [0.0] * n_bags,
+    })
+    rr_a = pl.DataFrame({"bag": pl.Series(range(n_bags), dtype=pl.UInt32), "rr": [0.70] * 15 + [0.00] * 15})
+    rr_b = pl.DataFrame({"bag": pl.Series(range(n_bags), dtype=pl.UInt32), "rr": [0.60] * 15 + [0.30] * 15})
+    w = {s: 0.0 for s in lb_calibrate.STRATA}
+    w["c2_other_lowlit"] = 0.5
+    w["c3_np"] = 0.5
+    got = lb_calibrate.compare_systems(ann, rr_a, rr_a, rr_b, rr_b, w, draws=400, seed=3)
+    assert abs(got["delta"] - 0.10) < 1e-9
+    assert abs(got["delta_c12"] - (-0.05)) < 1e-9
+    assert got["ci95_c12"][1] < 0.0
 
 
 def test_annotate_panel_filters_bad_mass_bags():
