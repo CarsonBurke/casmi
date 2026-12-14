@@ -591,7 +591,13 @@ def test_scoreboard_c3_bench_auto_discovery_and_parquet_schema_compatibility(
     ):
         df_iss = mod.build_issued_dataframe(rmap, mids)
         assert df_iss.schema == {"molecule_id": pl.String, "rank": pl.Int64, "key": pl.String}
-        df_iss.write_parquet(iss_dir / f"{tag}__{sub}.parquet")
+        mod.write_issued_if_clean(
+            df_iss,
+            iss_dir / f"{tag}__{sub}.parquet",
+            {"total_leaks": 0},
+            sub,
+            meta={"subset": sub, "exclude_gnps_sub": sub.startswith("c3a_")},
+        )
 
     monkeypatch.setattr(bench_f0, "C3_BENCH_DIR", tmp_path)
     monkeypatch.setattr(bench_f0, "DB_STRUCTURES_PATH", tmp_path / "no_db.parquet")

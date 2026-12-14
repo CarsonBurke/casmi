@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,7 @@ def _load_script(name: str, rel_path: str):
     spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -924,3 +926,44 @@ def test_isophys_analog_masked_exclusion_and_chem_metric_keys_chunk(tmp_path: Pa
     assert lookup is not None and gpu_tbls is not None
     assert lookup["CCO"][4] == int(iso_analog.hash_ik14_bytes(str(metric_key("CCO")).encode("ascii")))
     assert lookup["CCCO"][4] == int(iso_analog.hash_ik14_bytes(str(metric_key("CCCO")).encode("ascii")))
+
+
+def test_c3a_mask_provenance_flags_in_judge_and_writer(tmp_path: Path):
+    c3_dir = tmp_path / "c3_meta"
+    c3_dir.mkdir()
+    pl.DataFrame(
+        [
+            {
+                "bag": 0,
+                "mol_id": 100,
+                "molecule_id": "c3a_0",
+                "key": "TRUTH0",
+                "cluster": 0,
+                "fold": 0,
+                "remove_ik14s_fold_disjoint": ["TRUTH0"],
+                "remove_db_ik14s_fold_disjoint": ["TRUTH0"],
+            }
+        ]
+    ).write_parquet(c3_dir / "c3a_absent_np_f0_masks.parquet")
+
+    iss_df = pl.DataFrame(
+        [{"molecule_id": "c3a_0", "rank": 0, "key": "TRUTH0"}],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    p_unver = c3_dir / "legacy__c3a_fold_disjoint.parquet"
+    iss_df.write_parquet(p_unver)
+    res_unver = bench_f0.judge_c3_bench(p_unver, "c3a_fold_disjoint", bench_dir=c3_dir, ik14_to_mk={}, draws=20)
+    assert "C3_MASK_UNVERIFIED" in res_unver["flags"]
+
+    p_unmasked = c3_dir / "unmasked__c3a_fold_disjoint.parquet"
+    iss_df.write_parquet(p_unmasked)
+    p_unmasked.with_suffix(".meta.json").write_text(json.dumps({"exclude_gnps_sub": False}), encoding="utf-8")
+    res_unmasked = bench_f0.judge_c3_bench(p_unmasked, "c3a_fold_disjoint", bench_dir=c3_dir, ik14_to_mk={}, draws=20)
+    assert "C3_GNPS_SUB_UNMASKED" in res_unmasked["flags"]
+
+    mod = _load_script("eval_c3_online_meta_test", "scripts/crossfit/eval_c3_online_bench_f0.py")
+    p_clean = c3_dir / "clean__c3a_fold_disjoint.parquet"
+    mod.write_issued_if_clean(iss_df, p_clean, {"total_leaks": 0}, "c3a_fold_disjoint", meta={"exclude_gnps_sub": True})
+    assert p_clean.with_suffix(".meta.json").is_file()
+    res_clean = bench_f0.judge_c3_bench(p_clean, "c3a_fold_disjoint", bench_dir=c3_dir, ik14_to_mk={}, draws=20)
+    assert res_clean["flags"] == []

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -466,6 +467,17 @@ def judge_c3_bench(
         flags.append(f"C3_LIB_MASK_HIT={lib_hits}")
     if db_only_hits > 0:
         flags.append(f"C3_DB_MASK_HIT={db_only_hits}")
+    if isinstance(issued, Path) and subset.startswith("c3a_"):
+        meta_path = issued.with_suffix(".meta.json")
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                meta = {}
+            if not isinstance(meta, dict) or meta.get("exclude_gnps_sub") is not True:
+                flags.append("C3_GNPS_SUB_UNMASKED")
+        else:
+            flags.append("C3_MASK_UNVERIFIED")
     return {
         "bench": subset,
         "overall": overall,

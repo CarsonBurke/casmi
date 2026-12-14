@@ -323,16 +323,38 @@ def main() -> None:
     ann_f0 = pl.read_parquet(panel.PANEL / "annotated_cal.parquet").filter(pl.col("fold") == 0).join(
         pl.read_parquet(panel.PANEL / "staged_bags.parquet", columns=["molecule_id", "query_mass"]), on="molecule_id", how="left"
     )
-    struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "smiles", "libs", "train_ik14s"])
+    struct = pl.read_parquet(
+        ROOT / "data/corpus/structures.parquet", columns=["mol_id", "key", "smiles", "libs", "train_ik14s"]
+    )
     smi_by_key = dict(zip(struct["key"].to_list(), struct["smiles"].to_list(), strict=True))
+    mol_keys_by_id: dict[int, list[str]] = {}
     enveda_keys: set[str] = set()
-    for k, lbs, tiks in zip(struct["key"].to_list(), struct["libs"].to_list(), struct["train_ik14s"].to_list(), strict=True):
+    for mid_s, k, lbs, tiks in zip(
+        struct["mol_id"].to_list(),
+        struct["key"].to_list(),
+        struct["libs"].to_list(),
+        struct["train_ik14s"].to_list(),
+        strict=True,
+    ):
+        ks_row: list[str] = []
+        if k:
+            ks_row.append(str(k))
+        for t in tiks or []:
+            if t:
+                ks_row.append(str(t))
+        if ks_row:
+            mol_keys_by_id[int(mid_s)] = ks_row
         if lbs and all(str(lb).startswith("enveda") for lb in lbs):
-            if k:
-                enveda_keys.add(str(k))
-            for t in tiks or []:
-                if t:
-                    enveda_keys.add(str(t))
+            enveda_keys.update(ks_row)
+    gnps_sub_keys: dict[str, set[str]] = {}
+    gnps_sub_p = C3_BENCH / "gnps_sub_mol_ids.parquet"
+    if gnps_sub_p.is_file():
+        gdf = pl.read_parquet(gnps_sub_p)
+        for g_name, mids_g in zip(gdf["gnps_sub"].to_list(), gdf["mol_ids"].to_list(), strict=True):
+            ks_g: set[str] = set()
+            for mid_g in mids_g or ():
+                ks_g.update(mol_keys_by_id.get(int(mid_g), ()))
+            gnps_sub_keys[str(g_name)] = ks_g
     f0_panel_keys = set(ann_f0["key"].drop_nulls().to_list())
     truth_key = dict(zip(ann_f0["molecule_id"].to_list(), ann_f0["key"].to_list(), strict=True))
     truth_smi = {m: smi_by_key.get(k, "") for m, k in truth_key.items()}
@@ -413,9 +435,20 @@ def main() -> None:
     gs2i = {s: i for i, s in enumerate(guided_pool_smis)}
     guided_m2_all = analog_bridge.compute_m2_packed(guided_pool_smis, workers=args.workers)
     coco_idx = c3_guided.Coco9216Index(workers=args.workers)
+    def _row_gnps_keys(r: dict) -> set[str]:
+        out_g: set[str] = set()
+        for g_name in r.get("gnps_sub") or ():
+            out_g |= gnps_sub_keys.get(str(g_name), set())
+        return out_g
+
     c3a_excl = {
         str(r["molecule_id"]): (
-            set(r["remove_ik14s_tan85"]) | set(r["remove_db_ik14s_tan85"]) | {str(r["key"])} | f0_panel_keys | enveda_keys
+            set(r["remove_ik14s_tan85"])
+            | set(r["remove_db_ik14s_tan85"])
+            | {str(r["key"])}
+            | f0_panel_keys
+            | enveda_keys
+            | _row_gnps_keys(r)
         )
         for r in c3a_df.iter_rows(named=True)
     }
@@ -426,6 +459,7 @@ def main() -> None:
             | {str(r["key"])}
             | f0_panel_keys
             | enveda_keys
+            | _row_gnps_keys(r)
         )
         for r in c3a_df.iter_rows(named=True)
     }
@@ -871,7 +905,21 @@ def main() -> None:
                 iss_dir = C3_BENCH / "issued"
                 iss_dir.mkdir(parents=True, exist_ok=True)
                 sub_name = _SUBSET_BY_REGIME[rname]
-                pl.DataFrame(emit_rows).write_parquet(iss_dir / f"{args.emit_issued}__{sub_name}.parquet")
+                out_p = iss_dir / f"{args.emit_issued}__{sub_name}.parquet"
+                pl.DataFrame(emit_rows).write_parquet(out_p)
+                out_p.with_suffix(".meta.json").write_text(
+                    json.dumps(
+                        {
+                            "subset": sub_name,
+                            "exclude_gnps_sub": sub_name.startswith("c3a_"),
+                            "exclude_f0_panel": sub_name.startswith("c3a_"),
+                            "exclude_enveda_only": True,
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
         summary[rname] = {
             "n": len(mids),
             "elapsed_s": round(time.time() - tr, 1),

@@ -952,11 +952,15 @@ def write_issued_if_clean(
     iss_path: Path,
     leak_report: dict[str, int],
     subset: str,
+    *,
+    meta: dict[str, object] | None = None,
 ) -> None:
     if int(leak_report.get("total_leaks", 0)) != 0:
         raise AssertionError(f"mask leak detected on {subset}: {leak_report}")
     iss_path.parent.mkdir(parents=True, exist_ok=True)
     iss_df.write_parquet(iss_path)
+    if meta is not None:
+        iss_path.with_suffix(".meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
 def _load_raw_top_candidates(
@@ -1523,7 +1527,20 @@ def main(argv: list[str] | None = None) -> int:
             "cat_filtered_skel": int(cat_drops["skel"]),
         }
 
-        write_issued_if_clean(iss_df, iss_path, leak_report, sub)
+        write_issued_if_clean(
+            iss_df,
+            iss_path,
+            leak_report,
+            sub,
+            meta={
+                "subset": sub,
+                "exclude_gnps_sub": bool(spec.exclude_gnps_sub),
+                "exclude_f0_panel": bool(spec.exclude_f0_panel),
+                "exclude_enveda_only": bool(spec.exclude_enveda_only),
+                "tan_cap": float(spec.tan_cap),
+                "total_leaks": int(leak_report.get("total_leaks", 0)),
+            },
+        )
 
         res = summarize_subset_results(
             mids,
