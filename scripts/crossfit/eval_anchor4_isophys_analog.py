@@ -5,6 +5,7 @@ import json
 import multiprocessing as mp
 import time
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -12,7 +13,15 @@ import torch
 
 import casmi.models
 from casmi.core.chem import metric_key
-from casmi.pipeline.crossfit import ROOT, analog_edits, analog_score, c1_gate, panel
+from casmi.pipeline.crossfit import (
+    ROOT,
+    analog_bridge,
+    analog_edits,
+    analog_engine,
+    analog_score,
+    c1_gate,
+    panel,
+)
 
 ANALOG_DIR = panel.RUNS / "analog_s2"
 ISO_RAW_F0 = ROOT / "runs/isophys/f0_p2/panel_s2_v3_raw_top_f0.parquet"
@@ -99,6 +108,8 @@ def _score_cand_set(
     packed: np.ndarray,
     forms: np.ndarray,
     device: torch.device,
+    *,
+    withhold_own: bool = False,
 ) -> np.ndarray:
     n_c = len(cand_keys)
     if n_c == 0 or not rlist:
@@ -129,19 +140,25 @@ def _score_cand_set(
         np.array([r["n_shifted"] for r in r_sub], dtype=np.int16),
         np.array([r["is_plausible_edit"] for r in r_sub], dtype=np.bool_),
         np.array([r["n_spec_hits"] for r in r_sub], dtype=np.int32),
+        withhold_own=withhold_own,
     )
     return sc_d["joint_chem"]
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--analog-dir", type=Path, default=ANALOG_DIR)
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--iso-workers", type=int, default=8)
-    ap.add_argument("--max-gen-per-bag", type=int, default=48)
+    ap.add_argument("--max-gen-per-bag", type=int, default=64)
     ap.add_argument("--use-2edits", action="store_true")
+    ap.add_argument("--use-bridge", action="store_true")
+    ap.add_argument("--bridge-top-k", type=int, default=24)
+    ap.add_argument("--bridge-min-tani", type=float, default=0.30)
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
     t0 = time.time()
+    analog_dir = args.analog_dir
 
     if str(ISO_SRC) not in casmi.models.__path__:
         casmi.models.__path__.append(str(ISO_SRC))
@@ -176,11 +193,27 @@ def main() -> None:
     raw = pl.read_parquet(ISO_RAW_F0).join(pl.read_parquet(ISO_LUT_F0), on="row", how="left")
     struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "smiles"])
     ref_smi = dict(zip(struct["key"].to_list(), struct["smiles"].to_list(), strict=True))
+    ext_smi_p = analog_dir / "ext_smiles.parquet"
+    if ext_smi_p.exists():
+        ext_df = pl.read_parquet(ext_smi_p)
+        for k, s in zip(ext_df["key"].to_list(), ext_df["smiles"].to_list(), strict=True):
+            ref_smi.setdefault(k, s)
 
     gate_raw = c1_gate.C1Gate.load(C1_GATE_DIR / "c1_gate_f0.json")
-    gate = c1_gate.C1Gate(
-        **{**gate_raw.to_dict(), "feature_names": gate_raw.feature_names, "mean": gate_raw.mean, "spread": gate_raw.spread, "weight": gate_raw.weight, "neural_temp": 1.0, "absent_floor": 0.50}
-    )
+
+    def _make_gate(ntemp: float) -> c1_gate.C1Gate:
+        return c1_gate.C1Gate(
+            **{
+                **gate_raw.to_dict(),
+                "feature_names": gate_raw.feature_names,
+                "mean": gate_raw.mean,
+                "spread": gate_raw.spread,
+                "weight": gate_raw.weight,
+                "neural_temp": ntemp,
+                "absent_floor": 0.50,
+            }
+        )
+
     lib_by_arm: dict[str, dict[str, list[dict]]] = {}
     nb_by_arm: dict[str, dict[str, list[dict]]] = {}
     st_by_arm: dict[str, dict[str, list[str]]] = {}
@@ -190,8 +223,11 @@ def main() -> None:
         for r in df_l.iter_rows(named=True):
             dl.setdefault(r["molecule_id"], []).append(r)
         lib_by_arm[arm] = dl
-        nb_by_arm[arm] = _group_nb(pl.read_parquet(ANALOG_DIR / f"analog_neighbors_{arm}.parquet").filter(pl.col("molecule_id").is_in(f0_mids)), max_k=32)
-        df_st = pl.read_parquet(ANALOG_DIR / f"standalone_joint_chem__{arm}.parquet").filter(pl.col("molecule_id").is_in(f0_mids)).sort(["molecule_id", "rank"])
+        nb_by_arm[arm] = _group_nb(pl.read_parquet(analog_dir / f"analog_neighbors_{arm}.parquet").filter(pl.col("molecule_id").is_in(f0_mids)), max_k=32)
+        st_p = analog_dir / f"standalone_joint_chem__{arm}.parquet"
+        if not st_p.exists():
+            st_p = ANALOG_DIR / f"standalone_joint_chem__{arm}.parquet"
+        df_st = pl.read_parquet(st_p).filter(pl.col("molecule_id").is_in(f0_mids)).sort(["molecule_id", "rank"])
         ds: dict[str, list[str]] = {}
         for m, k in zip(df_st["molecule_id"].to_list(), df_st["key"].to_list(), strict=True):
             ds.setdefault(m, []).append(k)
@@ -214,6 +250,7 @@ def main() -> None:
     for k, s in ref_smi.items():
         pool_smi.setdefault(k, s)
 
+    batch_by_mid = dict(zip(ann_f0["molecule_id"].to_list(), ann_f0["batch"].to_list(), strict=True))
     gen_by_arm: dict[str, dict[str, list[tuple[str, str, str, str, float, int, int]]]] = {}
     ctx = mp.get_context("spawn")
     for arm in ("class", "all"):
@@ -230,7 +267,53 @@ def main() -> None:
             tasks.append((mid, qm, seeds, args.use_2edits))
         with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as ex:
             gen_by_arm[arm] = dict(ex.map(_gen_1edit_worker, tasks))
-        print(f"[iso-analog] generated 1-edit arm={arm} in {time.time() - t0:.1f}s", flush=True)
+        print(f"[iso-analog] generated 1/2-edit arm={arm} in {time.time() - t0:.1f}s", flush=True)
+
+    if args.use_bridge:
+        b_idx = analog_bridge.AnalogBridgeIndex(workers=args.workers)
+        rem_b = pl.read_parquet(panel.PANEL / "removal_by_batch.parquet")
+        batches_r = [int(b) for b in rem_b["batch"].to_list()]
+        rem_keys_by_arm = {
+            "class": dict(zip(batches_r, analog_engine._mol_ids_to_keys(rem_b["remove_molecules"].to_list()), strict=True)),
+            "all": dict(zip(batches_r, analog_engine._mol_ids_to_keys(rem_b["remove_molecules_all"].to_list()), strict=True)),
+        }
+        ref_smis_u = sorted({ref_smi[r["ref_key"]] for arm in ("class", "all") for lst in nb_by_arm[arm].values() for r in lst if r["ref_key"] in ref_smi})
+        rs2i = {s: i for i, s in enumerate(ref_smis_u)}
+        ref_m2 = analog_bridge.compute_m2_packed(ref_smis_u, workers=args.workers)
+        for arm in ("class", "all"):
+            b_tasks = []
+            for mid in f0_mids:
+                qm = float(qmass_by_mid[mid]) if qmass_by_mid[mid] is not None else float("nan")
+                rlist = [r for r in nb_by_arm[arm].get(mid, []) if r["sim_joint"] >= 0.15 and r["ref_key"] in ref_smi and ref_smi[r["ref_key"]] in rs2i]
+                if not np.isfinite(qm) or not rlist:
+                    continue
+                rfp = ref_m2[np.array([rs2i[ref_smi[r["ref_key"]]] for r in rlist], dtype=np.int64)]
+                rsim = np.array([r["sim_joint"] for r in rlist], dtype=np.float32)
+                excl = set(rem_keys_by_arm[arm].get(int(batch_by_mid[mid]), set()))
+                for r in rlist:
+                    excl.add(str(r["ref_key"]))
+                    excl.add(str(r["ref_ik14"]))
+                b_seeds = b_idx.select_seeds(
+                    qm,
+                    rfp,
+                    rsim,
+                    exclude_ik14s=excl,
+                    top_k=args.bridge_top_k,
+                    min_bridge_tanimoto=args.bridge_min_tani,
+                    device=device,
+                )
+                if b_seeds:
+                    b_tasks.append((mid, b_seeds))
+            with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as ex:
+                b_outs = list(ex.map(analog_bridge.expand_bridge_seeds, [t[1] for t in b_tasks]))
+            for (mid, _), bcands in zip(b_tasks, b_outs, strict=True):
+                cur = {x[0]: x for x in gen_by_arm[arm].get(mid, [])}
+                for gs, mk_s, p_ik, ename, b_sc, _, _ in bcands:
+                    eff_p = min(0.95, float(np.sqrt(max(b_sc, 0.0))))
+                    if mk_s not in cur:
+                        cur[mk_s] = (mk_s, gs, p_ik, ename, eff_p, 0, 0)
+                gen_by_arm[arm][mid] = list(cur.values())
+            print(f"[iso-analog] bridge arm={arm} done in {time.time() - t0:.1f}s ({len(b_tasks)} queries)", flush=True)
 
     all_smis: set[str] = set(raw["smiles"].drop_nulls().to_list())
     for arm in ("class", "all"):
@@ -272,13 +355,19 @@ def main() -> None:
             rlist = nb_by_arm[arm].get(mid, [])
             rec = raw_by_mol.get(mid)
             db_set = rec["key_set"] if rec is not None else set()
-            a4_an = _score_cand_set(rec["keys"], rec["c_idx"], rlist, ref_smi, s2i, packed, forms, device) if rec is not None else np.zeros(0, dtype=np.float32)
+            a4_an = _score_cand_set(rec["keys"], rec["c_idx"], rlist, ref_smi, s2i, packed, forms, device, withhold_own=False) if rec is not None else np.zeros(0, dtype=np.float32)
+            a4_an_wo = _score_cand_set(rec["keys"], rec["c_idx"], rlist, ref_smi, s2i, packed, forms, device, withhold_own=True) if rec is not None else np.zeros(0, dtype=np.float32)
 
             st_ks = st_by_arm[arm].get(mid, [])[:10]
             resc_ks = [k for k in st_ks if k not in db_set and k in pool_smi]
             resc_smis = [pool_smi[k] for k in resc_ks]
             resc_an = (
-                _score_cand_set(resc_ks, np.array([s2i[s] for s in resc_smis], dtype=np.int64), rlist, ref_smi, s2i, packed, forms, device)
+                _score_cand_set(resc_ks, np.array([s2i[s] for s in resc_smis], dtype=np.int64), rlist, ref_smi, s2i, packed, forms, device, withhold_own=False)
+                if resc_ks
+                else np.zeros(0, dtype=np.float32)
+            )
+            resc_an_wo = (
+                _score_cand_set(resc_ks, np.array([s2i[s] for s in resc_smis], dtype=np.int64), rlist, ref_smi, s2i, packed, forms, device, withhold_own=True)
                 if resc_ks
                 else np.zeros(0, dtype=np.float32)
             )
@@ -294,7 +383,7 @@ def main() -> None:
                 gk = [x[0] for x in gen_raw]
                 gs = [x[1] for x in gen_raw]
                 gp = np.array([x[4] for x in gen_raw], dtype=np.float32)
-                ga = _score_cand_set(gk, np.array([s2i[s] for s in gs], dtype=np.int64), rlist, ref_smi, s2i, packed, forms, device)
+                ga = _score_cand_set(gk, np.array([s2i[s] for s in gs], dtype=np.int64), rlist, ref_smi, s2i, packed, forms, device, withhold_own=True)
                 ord_g = np.argsort(-(ga + 0.5 * gp))[: args.max_gen_per_bag]
                 gen_ks = [gk[i] for i in ord_g.tolist()]
                 gen_smis = [gs[i] for i in ord_g.tolist()]
@@ -305,8 +394,10 @@ def main() -> None:
 
             precomp[(arm, mid)] = {
                 "a4_an": a4_an,
+                "a4_an_wo": a4_an_wo,
                 "resc_ks": resc_ks,
                 "resc_an": resc_an,
+                "resc_an_wo": resc_an_wo,
                 "gen_ks": gen_ks,
                 "gen_an": gen_an,
                 "gen_psim": gen_psim,
@@ -376,19 +467,22 @@ def main() -> None:
     print(f"[iso-analog] C3 standalone with IsoPhys: {json.dumps(c3_diag, indent=2)}", flush=True)
 
     configs = [
-        ("phys_resc_only", 24.0, 0.0, 999.0, 0.0),
-        ("phys_sym_pen0", 24.0, 0.0, 0.0, 0.0),
-        ("phys_sym_pen2", 24.0, 0.0, 2.0, 0.0),
-        ("phys_sym_pen4", 24.0, 0.0, 4.0, 0.0),
-        ("phys_sym_pen6", 24.0, 0.0, 6.0, 0.0),
-        ("phys_c3_pen2", 24.0, 0.0, 2.0, 4.0),
-        ("phys_c3_pen4", 24.0, 0.0, 4.0, 4.0),
-        ("phys_c3_pen6", 24.0, 0.0, 6.0, 4.0),
+        ("sym_pen2_t100", 24.0, 0.0, 2.0, 0.0, 1.0, False),
+        ("sym_pen2_t025", 24.0, 0.0, 2.0, 0.0, 0.25, False),
+        ("sym_pen2_t018", 24.0, 0.0, 2.0, 0.0, 0.18, False),
+        ("sym_pen2_t012", 24.0, 0.0, 2.0, 0.0, 0.12, False),
+        ("sym_pen2_t018_wo", 24.0, 0.0, 2.0, 0.0, 0.18, True),
+        ("c3_pen2_t100", 24.0, 0.0, 2.0, 4.0, 1.0, False),
+        ("c3_pen2_t025", 24.0, 0.0, 2.0, 4.0, 0.25, False),
+        ("c3_pen2_t018", 24.0, 0.0, 2.0, 4.0, 0.18, False),
+        ("c3_pen2_t012", 24.0, 0.0, 2.0, 4.0, 0.12, False),
+        ("c3_pen2_t018_wo", 24.0, 0.0, 2.0, 4.0, 0.18, True),
     ]
 
     pfx = f"{args.tag}_" if args.tag else ""
     summary = {"parity_max_diff": round(float(max(diffs)), 5), "c3_standalone": c3_diag, "joint": {}}
-    for cname, w_an, resc_pen, c3_pen, ps_w in configs:
+    for cname, w_an, resc_pen, c3_pen, ps_w, ntemp, wo in configs:
+        gate = _make_gate(ntemp)
         summary["joint"][cname] = {}
         for arm in ("class", "all"):
             ms_o, rks_o, ks_o = [], [], []
@@ -398,18 +492,20 @@ def main() -> None:
                 pc = precomp[(arm, mid)]
                 lib_hits = lib_by_arm[arm].get(mid)
                 im = iso_map.get(mid, {})
+                a4_an_use = pc["a4_an_wo"] if wo else pc["a4_an"]
+                resc_an_use = pc["resc_an_wo"] if wo else pc["resc_an"]
 
                 all_ks: list[str] = []
                 all_sc: list[float] = []
                 if rec is not None and len(rec["keys"]):
-                    a4_sc = rec["base"] + w_an * pc["a4_an"].astype(np.float64)
+                    a4_sc = rec["base"] + w_an * a4_an_use.astype(np.float64)
                     all_ks.extend(rec["keys"])
                     all_sc.extend(a4_sc.tolist())
                     bg_anchor = float(np.quantile(rec["s1c"], 0.75))
                 else:
                     bg_anchor = 0.0
 
-                for k, an_v in zip(pc["resc_ks"], pc["resc_an"].tolist(), strict=True):
+                for k, an_v in zip(pc["resc_ks"], resc_an_use.tolist(), strict=True):
                     iv = im.get(k, -1e9)
                     if iv > -1e6:
                         all_ks.append(k)
@@ -438,7 +534,7 @@ def main() -> None:
                     ks_o.append(pk)
 
             pl.DataFrame({"molecule_id": ms_o, "rank": pl.Series(rks_o, dtype=pl.Int32), "key": ks_o}).write_parquet(
-                ANALOG_DIR / f"anchor4_{pfx}{cname}__{arm}.parquet"
+                analog_dir / f"anchor4_{pfx}{cname}__{arm}.parquet"
             )
             rrs = {}
             for lbl, flt in (
@@ -456,7 +552,7 @@ def main() -> None:
             summary["joint"][cname][arm] = rrs
         print(f"[iso-analog:{cname}] cls={summary['joint'][cname]['class']}", flush=True)
 
-    (ANALOG_DIR / f"eval_anchor4_isophys_analog_{pfx}summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (analog_dir / f"eval_anchor4_isophys_analog_{pfx}summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"done in {time.time() - t0:.1f}s", flush=True)
 
 

@@ -88,3 +88,25 @@ def test_targeted_2edits_mass_conservation() -> None:
         for gs, _ in outs:
             m1 = Descriptors.ExactMolWt(Chem.MolFromSmiles(gs))
             assert (m1 - m0) == pytest.approx(dm, abs=0.015)
+
+
+def test_attach_extra_chiral_and_aromatic_nh() -> None:
+    e_fl = EDIT_BY_NAME["attach:fluoro"]
+    chiral_out = ae.apply_extended_edit("C[C@H](O)N", e_fl)
+    assert any("F" in s and Chem.MolFromSmiles(s) is not None for s in chiral_out)
+    assert any(
+        abs(Descriptors.ExactMolWt(Chem.MolFromSmiles(s)) - Descriptors.ExactMolWt(Chem.MolFromSmiles("C[C@H](O)N")) - e_fl.mass) < 1e-4
+        for s in chiral_out
+    )
+    nh_out = ae.apply_extended_edit("c1c[nH]cc1", EDIT_BY_NAME["attach:ethyl"])
+    assert any(Chem.MolToSmiles(Chem.MolFromSmiles(s)) == "CCn1cccc1" for s in nh_out)
+
+
+def test_detach_ethyl_asymmetric_pair() -> None:
+    e_det = EDIT_BY_NAME["detach:ethyl"]
+    ref = "CCc1ccc(O)cc1"
+    outs = ae.apply_extended_edit(ref, e_det)
+    assert metric_key("Oc1ccccc1") in _keys(outs)
+    ref_sym = "CCC(O)CC"
+    outs_b = ae.apply_extended_edit(ref_sym, e_det)
+    assert metric_key("CCCO") in _keys(outs_b)

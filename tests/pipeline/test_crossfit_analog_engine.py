@@ -145,3 +145,40 @@ def test_score_candidates_batch_cross_adduct() -> None:
     )
     assert sj[0] == pytest.approx(1.0, abs=1e-5)
     assert nu[0] == 1 and ns[0] == 1
+
+
+def test_formula_consistency_zero_row_not_matched() -> None:
+    from casmi.pipeline.crossfit import analog_score as asc
+
+    c_f = np.zeros((2, asc.EDIT_FORMULA_DELTAS.shape[1]), dtype=np.int16)
+    c_f[1, 0] = 6
+    c_f[1, 1] = 6
+    mat = asc.formula_consistency_matrix(c_f, c_f.copy())
+    assert mat[0, 0] == pytest.approx(0.0)
+    assert mat[1, 1] == pytest.approx(1.0)
+
+
+def test_neighbor_propagation_withhold_own() -> None:
+    from casmi.pipeline.crossfit import analog_score as asc
+
+    t_m2 = np.array([[1.0, 0.5], [0.5, 1.0]], dtype=np.float32)
+    t_multi = np.array([[1.0, 0.6], [0.6, 1.0]], dtype=np.float32)
+    f_cons = np.array([[1.0, 0.92], [0.92, 1.0]], dtype=np.float32)
+    keys = ["K_BENZ", "K_TOL"]
+    sj = np.array([0.9, 0.6], dtype=np.float32)
+    su = np.array([0.9, 0.3], dtype=np.float32)
+    ss = np.array([0.0, 0.5], dtype=np.float32)
+    nu = np.array([4, 2], dtype=np.int32)
+    ns = np.array([0, 2], dtype=np.int32)
+    plaus = np.array([True, True], dtype=np.bool_)
+    nhits = np.array([2, 1], dtype=np.int32)
+    out_keep = asc.neighbor_propagation_scores(
+        t_m2, t_multi, f_cons, keys, keys, sj, su, ss, nu, ns, plaus, nhits, withhold_own=False
+    )
+    out_mask = asc.neighbor_propagation_scores(
+        t_m2, t_multi, f_cons, keys, keys, sj, su, ss, nu, ns, plaus, nhits, withhold_own=True
+    )
+    assert out_keep["exact_lib_sim"][0] > 0.8
+    assert out_mask["exact_lib_sim"][0] == pytest.approx(0.0)
+    assert out_mask["joint_chem"][0] < out_keep["joint_chem"][0]
+    assert out_mask["joint_chem_c1"][0] == pytest.approx(out_mask["joint_chem"][0])

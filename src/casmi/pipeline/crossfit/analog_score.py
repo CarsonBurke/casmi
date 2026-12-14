@@ -141,6 +141,9 @@ def multi_fp_tanimoto(
 def formula_consistency_matrix(forms_cand: np.ndarray, forms_ref: np.ndarray) -> np.ndarray:
     if len(forms_cand) == 0 or len(forms_ref) == 0:
         return np.zeros((len(forms_cand), len(forms_ref)), dtype=np.float32)
+    cand_ok = forms_cand.sum(axis=1) > 0
+    ref_ok = forms_ref.sum(axis=1) > 0
+    both_ok = cand_ok[:, None] & ref_ok[None, :]
     diff = forms_cand[:, None, :] - forms_ref[None, :, :]
     l1 = np.abs(diff).sum(axis=2).astype(np.float32)
     same_het = (diff[:, :, 2] == 0) & np.all(diff[:, :, 4:] == 0, axis=2)
@@ -148,12 +151,16 @@ def formula_consistency_matrix(forms_cand: np.ndarray, forms_ref: np.ndarray) ->
     for d in EDIT_FORMULA_DELTAS:
         is_exact_edit |= np.all(diff == d[None, None, :], axis=2)
     score = np.where(
-        l1 == 0,
-        1.0,
+        ~both_ok,
+        0.0,
         np.where(
-            is_exact_edit,
-            0.92,
-            np.where(same_het, np.exp(-l1 / 18.0) * 0.72, np.exp(-l1 / 10.0) * 0.35),
+            l1 == 0,
+            1.0,
+            np.where(
+                is_exact_edit,
+                0.92,
+                np.where(same_het, np.exp(-l1 / 18.0) * 0.72, np.exp(-l1 / 10.0) * 0.35),
+            ),
         ),
     )
     return score.astype(np.float32)
@@ -175,6 +182,7 @@ def neighbor_propagation_scores(
     *,
     power: float = 2.0,
     top_m: int = 5,
+    withhold_own: bool = False,
 ) -> dict[str, np.ndarray]:
     n_c = len(cand_keys)
     if n_c == 0 or len(ref_keys) == 0:
@@ -204,6 +212,13 @@ def neighbor_propagation_scores(
     m_joint_multi = t_multi * w_joint[None, :]
     m_chem = (t_multi * (0.65 + 0.35 * f_cons)) * w_rich[None, :]
 
+    if withhold_own:
+        same = np.array([[ck == rk for rk in ref_keys] for ck in cand_keys], dtype=np.bool_)
+        m_classic = np.where(same, 0.0, m_classic)
+        m_joint_m2 = np.where(same, 0.0, m_joint_m2)
+        m_joint_multi = np.where(same, 0.0, m_joint_multi)
+        m_chem = np.where(same, 0.0, m_chem)
+
     def _agg(mat: np.ndarray) -> np.ndarray:
         mx = mat.max(axis=1)
         if mat.shape[1] <= 1:
@@ -217,12 +232,15 @@ def neighbor_propagation_scores(
     s_joint_multi = _agg(m_joint_multi)
     s_joint_chem = _agg(m_chem)
 
-    ref_key_to_best: dict[str, float] = {}
-    for rk, su, sj in zip(ref_keys, sim_unsh.tolist(), sim_joint.tolist(), strict=True):
-        val = max(su, sj)
-        if val > ref_key_to_best.get(rk, 0.0):
-            ref_key_to_best[rk] = val
-    exact_sim = np.array([ref_key_to_best.get(ck, 0.0) for ck in cand_keys], dtype=np.float32)
+    if withhold_own:
+        exact_sim = np.zeros(n_c, dtype=np.float32)
+    else:
+        ref_key_to_best: dict[str, float] = {}
+        for rk, su, sj in zip(ref_keys, sim_unsh.tolist(), sim_joint.tolist(), strict=True):
+            val = max(su, sj)
+            if val > ref_key_to_best.get(rk, 0.0):
+                ref_key_to_best[rk] = val
+        exact_sim = np.array([ref_key_to_best.get(ck, 0.0) for ck in cand_keys], dtype=np.float32)
     s_joint_chem_c1 = np.where(exact_sim >= 0.35, s_joint_chem + 2.0 * exact_sim, s_joint_chem).astype(np.float32)
 
     return {

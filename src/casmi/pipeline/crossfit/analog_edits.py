@@ -86,6 +86,9 @@ def _attach_extra(mol: Chem.Mol, g: gen_edits.Group) -> set[str]:
         if a.GetSymbol() not in g.hosts or a.GetTotalNumHs() == 0 or a.GetFormalCharge() != 0:
             continue
         rw = Chem.RWMol(Chem.CombineMols(mol, frag))
+        host_rw = rw.GetAtomWithIdx(a.GetIdx())
+        if host_rw.GetNumExplicitHs() > 0:
+            host_rw.SetNumExplicitHs(host_rw.GetNumExplicitHs() - 1)
         rw.AddBond(a.GetIdx(), mol.GetNumAtoms(), Chem.BondType.SINGLE)
         s = _sanitized(rw)
         if s:
@@ -96,7 +99,7 @@ def _attach_extra(mol: Chem.Mol, g: gen_edits.Group) -> set[str]:
 def _detach_extra(mol: Chem.Mol, g: gen_edits.Group) -> set[str]:
     pat = _EXTRA_PATTERNS[g.name]
     out: set[str] = set()
-    for match in mol.GetSubstructMatches(pat):
+    for match in mol.GetSubstructMatches(pat, uniquify=False):
         mset = set(match)
         external = [(i, n.GetIdx()) for i in match for n in mol.GetAtomWithIdx(i).GetNeighbors() if n.GetIdx() not in mset]
         if len(external) != 1 or external[0][0] != match[0]:
@@ -380,8 +383,9 @@ def apply_targeted_2edits(
     *,
     max_mid: int = 16,
     max_out: int = 64,
+    max_smi_len: int = 180,
 ) -> list[tuple[str, str]]:
-    if len(smiles) > 110:
+    if len(smiles) > max_smi_len:
         return []
     out: dict[str, str] = {}
     for e1, e2, m in TWO_STEP_PAIRS:

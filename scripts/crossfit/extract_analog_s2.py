@@ -10,6 +10,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, default=panel.RUNS / "analog_s2")
     ap.add_argument("--max-reps", type=int, default=4)
+    ap.add_argument("--ext-gnps-dir", type=Path, default=None)
+    ap.add_argument("--ext-mb-path", type=Path, default=None)
+    ap.add_argument("--ext-max-reps", type=int, default=2)
     ap.add_argument("--analog-win", type=float, default=200.0)
     ap.add_argument("--k-prefilter", type=int, default=300)
     ap.add_argument("--k-channel", type=int, default=150)
@@ -19,6 +22,9 @@ def main() -> None:
     df_cls, df_all = analog_engine.extract_panel_analogs(
         args.out_dir,
         max_reps=args.max_reps,
+        ext_gnps_dir=args.ext_gnps_dir,
+        ext_mb_path=args.ext_mb_path,
+        ext_max_reps=args.ext_max_reps,
         analog_win=args.analog_win,
         k_prefilter=args.k_prefilter,
         k_channel=args.k_channel,

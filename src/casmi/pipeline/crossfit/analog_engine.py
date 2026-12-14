@@ -347,6 +347,10 @@ def _build_sparse_coo(
     device: torch.device,
 ) -> torch.Tensor:
     n_spec = len(off) - 1
+    if n_spec == 0 or len(mz) == 0:
+        idx_t = torch.zeros((2, 0), dtype=torch.int64, device=device)
+        val_t = torch.zeros(0, dtype=torch.float32, device=device)
+        return torch.sparse_coo_tensor(idx_t, val_t, size=(n_spec, N_BINS), device=device, check_invariants=False).coalesce()
     counts = np.diff(off)
     row_idx = np.repeat(np.arange(n_spec, dtype=np.int64), counts)
     vals_x = np.repeat(pmz.astype(np.float32), counts) - mz if neutral_loss else mz
@@ -408,7 +412,10 @@ def _build_dense_queries(
 
 
 def _load_own_map() -> dict[str, str]:
-    struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
+    p = ROOT / "data/corpus/structures.parquet"
+    if not p.is_file():
+        return {}
+    struct = pl.read_parquet(p, columns=["key", "train_ik14s"])
     own = (
         struct.select(pl.concat_list("key", "train_ik14s").alias("ik14"), "key")
         .explode("ik14", empty_as_null=True)
@@ -435,18 +442,242 @@ class PolarityIndex:
     coo_nl: torch.Tensor
 
 
+def _load_gnps_extlib(
+    gnps_dir: Path,
+    own_map: dict[str, str],
+    ext_max_reps: int,
+    ext_smiles: dict[str, str],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    meta = pl.read_parquet(
+        gnps_dir / "ext_meta.parquet",
+        columns=["inchikey14", "normalized_smiles", "adduct", "ionization_mode", "precursor_mz"],
+    )
+    gmz = np.load(gnps_dir / "ext_mz.npy", mmap_mode="r")
+    gin = np.load(gnps_dir / "ext_in.npy", mmap_mode="r")
+    iks = meta["inchikey14"].fill_null("").to_list()
+    smis = meta["normalized_smiles"].fill_null("").to_list()
+    adds = meta["adduct"].fill_null("").to_list()
+    modes = meta["ionization_mode"].fill_null("").to_list()
+    pmzs = meta["precursor_mz"].to_numpy().astype(np.float64)
+    pols = np.array([c1_gate.polarity_code(m, a) for m, a in zip(modes, adds, strict=True)], dtype=np.int8)
+    nms = np.array(
+        [c1_gate.query_neutral_mass(p, a, hidden_electron_shift=False, pol=int(pc)) for p, a, pc in zip(pmzs, adds, pols, strict=True)],
+        dtype=np.float64,
+    )
+    npk = np.sum((gmz > 0.0) & (gin > 0.0), axis=1).astype(np.int32)
+    by_group: dict[tuple[str, int], list[int]] = {}
+    for r in range(meta.height):
+        ik = iks[r]
+        s = smis[r]
+        p = int(pols[r])
+        if not ik or not s or p == 0 or not np.isfinite(nms[r]) or npk[r] < 2:
+            continue
+        k = own_map.get(ik, ik)
+        if k not in ext_smiles:
+            ext_smiles[k] = s
+        by_group.setdefault((k, p), []).append(r)
+    chosen: list[int] = []
+    for rlist in by_group.values():
+        if len(rlist) <= ext_max_reps:
+            chosen.extend(rlist)
+            continue
+        rlist.sort(key=lambda r: -int(npk[r]))
+        picked = [rlist[0]]
+        seen_add = {adds[rlist[0]]}
+        for r in rlist[1:]:
+            if len(picked) >= ext_max_reps:
+                break
+            if adds[r] not in seen_add:
+                picked.append(r)
+                seen_add.add(adds[r])
+        for r in rlist[1:]:
+            if len(picked) >= ext_max_reps:
+                break
+            if r not in picked:
+                picked.append(r)
+        chosen.extend(picked)
+    sel = np.array(sorted(chosen), dtype=np.int64)
+    if len(sel) == 0:
+        empty_f = np.zeros(0, dtype=np.float32)
+        empty_d = np.zeros(0, dtype=np.float64)
+        empty_i = np.zeros(0, dtype=np.int32)
+        empty_p = np.zeros(0, dtype=np.int8)
+        empty_o = np.zeros(0, dtype=object)
+        return empty_f, empty_f, empty_i, empty_p, empty_d, empty_d, empty_o, empty_o, empty_o
+    mz_parts, in_parts, len_parts = [], [], []
+    step = 20_000
+    for lo in range(0, len(sel), step):
+        sub_idx = sel[lo : lo + step]
+        sub_m = np.asarray(gmz[sub_idx], dtype=np.float32)
+        sub_i = np.asarray(gin[sub_idx], dtype=np.float32)
+        mask = (sub_m > 0.0) & (sub_i > 0.0)
+        counts = mask.sum(axis=1).astype(np.int64)
+        off_b = np.concatenate([[0], np.cumsum(counts, dtype=np.int64)])
+        cmz_b, cin_b, coff_b = preclean_batch(sub_m[mask], sub_i[mask], off_b, pmzs[sub_idx])
+        mz_parts.append(cmz_b)
+        in_parts.append(cin_b)
+        len_parts.append(np.diff(coff_b).astype(np.int32))
+    c_ik = np.asarray([iks[r] for r in sel], dtype=object)
+    c_key = np.asarray([own_map.get(iks[r], iks[r]) for r in sel], dtype=object)
+    c_add = np.asarray([adds[r] for r in sel], dtype=object)
+    return (
+        np.concatenate(mz_parts),
+        np.concatenate(in_parts),
+        np.concatenate(len_parts),
+        pols[sel],
+        pmzs[sel],
+        nms[sel],
+        c_ik,
+        c_key,
+        c_add,
+    )
+
+
+def _load_massbank_extlib(
+    mb_path: Path,
+    own_map: dict[str, str],
+    ext_max_reps: int,
+    ext_smiles: dict[str, str],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    mb = pl.read_parquet(
+        mb_path,
+        columns=[
+            "inchikey",
+            "smiles",
+            "precursor_mz",
+            "exact_mass",
+            "adduct",
+            "ion_mode",
+            "ms_type",
+            "instrument_type",
+            "collision_energy",
+            "num_peaks",
+            "mzs",
+            "intensities",
+        ],
+    ).filter(
+        (pl.col("ms_type") == "MS2")
+        & (pl.col("num_peaks") >= 2)
+        & pl.col("precursor_mz").is_not_null()
+        & pl.col("inchikey").is_not_null()
+        & pl.col("smiles").is_not_null()
+    )
+    iks_full = mb["inchikey"].to_list()
+    smis = mb["smiles"].to_list()
+    adds = mb["adduct"].fill_null("").to_list()
+    modes = mb["ion_mode"].fill_null("").to_list()
+    insts = mb["instrument_type"].fill_null("").to_list()
+    ces = mb["collision_energy"].fill_null("").to_list()
+    pmzs = mb["precursor_mz"].to_numpy().astype(np.float64)
+    emass = mb["exact_mass"].fill_null(float("nan")).to_numpy().astype(np.float64)
+    npk = mb["num_peaks"].to_numpy().astype(np.int32)
+    pols = np.array([c1_gate.polarity_code(m, a) for m, a in zip(modes, adds, strict=True)], dtype=np.int8)
+    nms = np.empty(mb.height, dtype=np.float64)
+    for r in range(mb.height):
+        if adds[r]:
+            nms[r] = c1_gate.query_neutral_mass(pmzs[r], adds[r], hidden_electron_shift=False, pol=int(pols[r]))
+        elif np.isfinite(emass[r]):
+            nms[r] = emass[r]
+        else:
+            nms[r] = c1_gate.query_neutral_mass(pmzs[r], "", hidden_electron_shift=False, pol=int(pols[r]))
+
+    by_group: dict[tuple[str, int], list[int]] = {}
+    iks = [s[:14] if len(s) >= 14 else "" for s in iks_full]
+    for r in range(mb.height):
+        ik = iks[r]
+        s = smis[r]
+        p = int(pols[r])
+        if not ik or not s or p == 0 or not np.isfinite(nms[r]):
+            continue
+        k = own_map.get(ik, ik)
+        if k not in ext_smiles:
+            ext_smiles[k] = s
+        by_group.setdefault((k, p), []).append(r)
+
+    chosen: list[int] = []
+    for rlist in by_group.values():
+        if len(rlist) <= ext_max_reps:
+            chosen.extend(rlist)
+            continue
+        rlist.sort(key=lambda r: -int(npk[r]))
+        picked = [rlist[0]]
+        seen_ic = {(insts[rlist[0]], ces[rlist[0]])}
+        for r in rlist[1:]:
+            if len(picked) >= ext_max_reps:
+                break
+            ic = (insts[r], ces[r])
+            if ic not in seen_ic:
+                picked.append(r)
+                seen_ic.add(ic)
+        for r in rlist[1:]:
+            if len(picked) >= ext_max_reps:
+                break
+            if r not in picked:
+                picked.append(r)
+        chosen.extend(picked)
+
+    sel = np.array(sorted(chosen), dtype=np.int64)
+    if len(sel) == 0:
+        empty_f = np.zeros(0, dtype=np.float32)
+        empty_d = np.zeros(0, dtype=np.float64)
+        empty_i = np.zeros(0, dtype=np.int32)
+        empty_p = np.zeros(0, dtype=np.int8)
+        empty_o = np.zeros(0, dtype=object)
+        return empty_f, empty_f, empty_i, empty_p, empty_d, empty_d, empty_o, empty_o, empty_o
+
+    sub_df = mb[sel]
+    mzs_list = sub_df["mzs"].to_list()
+    ins_list = sub_df["intensities"].to_list()
+    mz_flat = np.concatenate([np.asarray(x, dtype=np.float32) for x in mzs_list])
+    in_flat = np.concatenate([np.asarray(x, dtype=np.float32) for x in ins_list])
+    lens_raw = np.array([len(x) for x in mzs_list], dtype=np.int64)
+    off_raw = np.concatenate([[0], np.cumsum(lens_raw, dtype=np.int64)])
+    cmz, cin, coff = preclean_batch(mz_flat, in_flat, off_raw, pmzs[sel])
+    c_ik = np.asarray([iks[r] for r in sel], dtype=object)
+    c_key = np.asarray([own_map.get(iks[r], iks[r]) for r in sel], dtype=object)
+    c_add = np.asarray([adds[r] for r in sel], dtype=object)
+    return (
+        cmz,
+        cin,
+        np.diff(coff).astype(np.int32),
+        pols[sel],
+        pmzs[sel],
+        nms[sel],
+        c_ik,
+        c_key,
+        c_add,
+    )
+
+
 class AnalogIndex:
-    def __init__(self, train_path: Path, *, max_reps: int = 4, device: str = "cuda") -> None:
+    def __init__(
+        self,
+        train_path: Path,
+        *,
+        max_reps: int = 4,
+        device: str = "cuda",
+        ext_gnps_dir: Path | None = None,
+        ext_mb_path: Path | None = None,
+        ext_max_reps: int = 2,
+        offload_coo: bool = False,
+        use_own_map: bool = True,
+    ) -> None:
         t0 = time.time()
         self.device = torch.device(device if (device == "cuda" and torch.cuda.is_available()) else "cpu")
-        self.own_map = _load_own_map()
-
-        meta = pl.scan_parquet(train_path).select(
-            "inchikey14", "adduct", "ionization_mode", "instrument_type", "precursor_mz", "collision_energy_ev"
-        ).with_row_index("row_id").collect()
-        n_total = meta.height
+        self.offload_coo = bool(offload_coo) and self.device.type == "cuda"
+        self.own_map = _load_own_map() if use_own_map else {}
+        self.ext_smiles: dict[str, str] = {}
+        self.ref_smiles: dict[str, str] = {}
 
         pf = pq.ParquetFile(train_path)
+        avail_cols = set(pf.schema_arrow.names)
+        sel_cols = ["inchikey14", "adduct", "ionization_mode", "instrument_type", "precursor_mz", "collision_energy_ev"]
+        has_smi = "normalized_smiles" in avail_cols
+        if has_smi:
+            sel_cols.append("normalized_smiles")
+        meta = pl.scan_parquet(train_path).select(sel_cols).with_row_index("row_id").collect()
+        n_total = meta.height
+
         npk_parts = []
         for batch in pf.iter_batches(batch_size=300_000, columns=["ms2_mzs"]):
             npk_parts.append(np.diff(batch.column("ms2_mzs").offsets.to_numpy()).astype(np.int32))
@@ -464,6 +695,7 @@ class AnalogIndex:
             dtype=np.float64,
         )
         ik_list = meta["inchikey14"].fill_null("").to_list()
+        smi_list = meta["normalized_smiles"].fill_null("").to_list() if has_smi else None
         inst_list = meta["instrument_type"].fill_null("").to_list()
         ce_list = meta["collision_energy_ev"].to_list()
 
@@ -474,6 +706,10 @@ class AnalogIndex:
             p = int(pol_arr[r])
             if not ik or p == 0 or not np.isfinite(nm_arr[r]) or npk[r] < 2:
                 continue
+            if smi_list is not None and smi_list[r]:
+                k = self.own_map.get(ik, ik)
+                if k not in self.ref_smiles:
+                    self.ref_smiles[k] = smi_list[r]
             by_group.setdefault((ik, p), []).append(r)
 
         for _, rlist in by_group.items():
@@ -549,34 +785,72 @@ class AnalogIndex:
                 sel_len_parts.append(np.diff(coff_b).astype(np.int32))
             base += nr
 
-        all_mz = np.concatenate(sel_mz_parts)
-        all_in = np.concatenate(sel_in_parts)
-        all_len = np.concatenate(sel_len_parts)
-        all_off = np.concatenate([[0], np.cumsum(all_len, dtype=np.int64)])
+        all_mz_list = [np.concatenate(sel_mz_parts)]
+        all_in_list = [np.concatenate(sel_in_parts)]
+        all_len_list = [np.concatenate(sel_len_parts)]
         del sel_mz_parts, sel_in_parts, sel_len_parts
 
-        c_pol = pol_arr[chosen]
-        c_pmz = pmz_arr[chosen]
-        c_nm = nm_arr[chosen]
-        c_ik = np.asarray([ik_list[r] for r in chosen], dtype=object)
-        c_key = np.asarray([self.own_map.get(ik_list[r], ik_list[r]) for r in chosen], dtype=object)
-        c_add = np.asarray([add_list[r] or "" for r in chosen], dtype=object)
+        c_row_list = [chosen]
+        c_pol_list = [pol_arr[chosen]]
+        c_pmz_list = [pmz_arr[chosen]]
+        c_nm_list = [nm_arr[chosen]]
+        c_ik_list = [np.asarray([ik_list[r] for r in chosen], dtype=object)]
+        c_key_list = [np.asarray([self.own_map.get(ik_list[r], ik_list[r]) for r in chosen], dtype=object)]
+        c_add_list = [np.asarray([add_list[r] or "" for r in chosen], dtype=object)]
 
+        next_ext_id = -1
+        for loader, path_arg in ((_load_gnps_extlib, ext_gnps_dir), (_load_massbank_extlib, ext_mb_path)):
+            if path_arg is None or not path_arg.exists():
+                continue
+            emz, ein, elen, epol, epmz, enm, eik, ekey, eadd = loader(
+                path_arg, self.own_map, ext_max_reps, self.ext_smiles
+            )
+            if len(elen) == 0:
+                continue
+            erids = np.arange(next_ext_id, next_ext_id - len(elen), -1, dtype=np.int64)
+            next_ext_id -= len(elen)
+            all_mz_list.append(emz)
+            all_in_list.append(ein)
+            all_len_list.append(elen)
+            c_row_list.append(erids)
+            c_pol_list.append(epol)
+            c_pmz_list.append(epmz)
+            c_nm_list.append(enm)
+            c_ik_list.append(eik)
+            c_key_list.append(ekey)
+            c_add_list.append(eadd)
+
+        all_mz = np.concatenate(all_mz_list)
+        all_in = np.concatenate(all_in_list)
+        all_len = np.concatenate(all_len_list)
+        all_off = np.concatenate([[0], np.cumsum(all_len, dtype=np.int64)])
+        c_row = np.concatenate(c_row_list)
+        c_pol = np.concatenate(c_pol_list)
+        c_pmz = np.concatenate(c_pmz_list)
+        c_nm = np.concatenate(c_nm_list)
+        c_ik = np.concatenate(c_ik_list)
+        c_key = np.concatenate(c_key_list)
+        c_add = np.concatenate(c_add_list)
+
+        for k, s in self.ext_smiles.items():
+            self.ref_smiles.setdefault(k, s)
+
+        coo_dev = torch.device("cpu") if self.offload_coo else self.device
         self.by_pol: dict[int, PolarityIndex] = {}
         for pol in (1, -1):
             mask = (c_pol == pol) & (all_len > 0)
             idx_p = np.flatnonzero(mask)
             ord_nm = idx_p[np.argsort(c_nm[idx_p], kind="mergesort")]
-            mz_p = np.concatenate([all_mz[all_off[i] : all_off[i + 1]] for i in ord_nm])
-            in_p = np.concatenate([all_in[all_off[i] : all_off[i + 1]] for i in ord_nm])
+            mz_p = np.concatenate([all_mz[all_off[i] : all_off[i + 1]] for i in ord_nm]) if len(ord_nm) else np.zeros(0, np.float32)
+            in_p = np.concatenate([all_in[all_off[i] : all_off[i + 1]] for i in ord_nm]) if len(ord_nm) else np.zeros(0, np.float32)
             len_p = all_len[ord_nm]
             off_p = np.concatenate([[0], np.cumsum(len_p, dtype=np.int64)])
             pmz_p = c_pmz[ord_nm]
-            coo_f = _build_sparse_coo(mz_p, in_p, off_p, pmz_p, neutral_loss=False, device=self.device)
-            coo_n = _build_sparse_coo(mz_p, in_p, off_p, pmz_p, neutral_loss=True, device=self.device)
+            coo_f = _build_sparse_coo(mz_p, in_p, off_p, pmz_p, neutral_loss=False, device=coo_dev)
+            coo_n = _build_sparse_coo(mz_p, in_p, off_p, pmz_p, neutral_loss=True, device=coo_dev)
             self.by_pol[pol] = PolarityIndex(
                 pol=pol,
-                row_ids=chosen[ord_nm],
+                row_ids=c_row[ord_nm],
                 keys=c_key[ord_nm],
                 ik14s=c_ik[ord_nm],
                 adducts=c_add[ord_nm],
@@ -590,7 +864,8 @@ class AnalogIndex:
             )
         print(
             f"[AnalogIndex] ready in {time.time() - t0:.1f}s on {self.device}: "
-            f"pos={len(self.by_pol[1].row_ids):,}, neg={len(self.by_pol[-1].row_ids):,} reps",
+            f"pos={len(self.by_pol[1].row_ids):,}, neg={len(self.by_pol[-1].row_ids):,} reps, "
+            f"ext_smiles={len(self.ext_smiles):,}",
             flush=True,
         )
 
@@ -600,6 +875,7 @@ class AnalogIndex:
         q_df: pl.DataFrame,
         removed_rows: np.ndarray,
         *,
+        removed_keys: set[str] | None = None,
         analog_win: float = 200.0,
         k_prefilter: int = 300,
         k_channel: int = 150,
@@ -610,16 +886,19 @@ class AnalogIndex:
         q_mids = q_df["molecule_id"].to_list()
         q_adds = q_df["adduct"].to_list()
         q_modes = q_df["ionization_mode"].to_list()
-        q_pmzs = q_df["precursor_mz"].to_numpy().astype(np.float64)
+        q_pmzs_raw = q_df["precursor_mz"].to_numpy().astype(np.float64)
         q_pols = np.array([c1_gate.polarity_code(m, a) for m, a in zip(q_modes, q_adds, strict=True)], dtype=np.int8)
         q_nms = np.array(
-            [c1_gate.query_neutral_mass(p, a, hidden_electron_shift=hidden_electron_shift, pol=int(pc)) for p, a, pc in zip(q_pmzs, q_adds, q_pols, strict=True)],
+            [c1_gate.query_neutral_mass(p, a, hidden_electron_shift=hidden_electron_shift, pol=int(pc)) for p, a, pc in zip(q_pmzs_raw, q_adds, q_pols, strict=True)],
             dtype=np.float64,
         )
+        e_shift = np.where((q_pols > 0) & bool(hidden_electron_shift), c1_gate.ELECTRON, 0.0)
+        q_pmzs = q_pmzs_raw - e_shift
 
         q_mz_list, q_in_list, q_lens = [], [], []
         for i, (m_arr, i_arr) in enumerate(zip(q_df["ms2_mzs"].to_list(), q_df["ms2_normalized_intensities"].to_list(), strict=True)):
-            sm, si = clean_weighted(np.asarray(m_arr, np.float32), np.asarray(i_arr, np.float32), q_pmzs[i])
+            m_shifted = (np.asarray(m_arr, np.float64) - e_shift[i]).astype(np.float32)
+            sm, si = clean_weighted(m_shifted, np.asarray(i_arr, np.float32), q_pmzs[i])
             q_mz_list.append(sm)
             q_in_list.append(si)
             q_lens.append(len(sm))
@@ -642,8 +921,17 @@ class AnalogIndex:
                 allowed_ref = ~in_rem
             else:
                 allowed_ref = np.ones(len(pidx.row_ids), dtype=bool)
+            if removed_keys:
+                key_masked = np.fromiter(
+                    ((k in removed_keys) or (ik in removed_keys) for k, ik in zip(pidx.keys, pidx.ik14s, strict=True)),
+                    dtype=bool,
+                    count=len(pidx.row_ids),
+                )
+                allowed_ref = allowed_ref & (~key_masked)
             allowed_t = torch.from_numpy(allowed_ref).to(self.device)
             ref_nm_t = torch.from_numpy(pidx.nm.astype(np.float32)).to(self.device)
+            coo_f_dev = pidx.coo_frag.to(self.device) if self.offload_coo else pidx.coo_frag
+            coo_n_dev = pidx.coo_nl.to(self.device) if self.offload_coo else pidx.coo_nl
 
             pair_q_list: list[np.ndarray] = []
             pair_r_list: list[np.ndarray] = []
@@ -657,8 +945,8 @@ class AnalogIndex:
                 c_pmz = q_pmzs[c_idx]
                 qf_d = _build_dense_queries(c_mz, c_in, c_off, c_pmz, neutral_loss=False, device=self.device)
                 qn_d = _build_dense_queries(c_mz, c_in, c_off, c_pmz, neutral_loss=True, device=self.device)
-                scores_f = torch.sparse.mm(pidx.coo_frag, qf_d).T
-                scores_n = torch.sparse.mm(pidx.coo_nl, qn_d).T
+                scores_f = torch.sparse.mm(coo_f_dev, qf_d).T
+                scores_n = torch.sparse.mm(coo_n_dev, qn_d).T
                 q_nm_chunk = torch.from_numpy(q_nms[c_idx].astype(np.float32)).to(self.device)
                 in_win = (torch.abs(ref_nm_t[None, :] - q_nm_chunk[:, None]) <= analog_win) & allowed_t[None, :]
                 comb = (scores_f + scores_n).masked_fill(~in_win, -1.0)
@@ -697,6 +985,11 @@ class AnalogIndex:
                         rs = np.unique(np.concatenate(parts)).astype(np.int64)
                         pair_q_list.append(np.full(len(rs), qi_global, dtype=np.int64))
                         pair_r_list.append(rs)
+
+            if self.offload_coo:
+                del coo_f_dev, coo_n_dev, allowed_t, ref_nm_t
+                if self.device.type == "cuda":
+                    torch.cuda.empty_cache()
 
             if not pair_q_list:
                 continue
@@ -795,11 +1088,33 @@ def verify_no_leakage(df_cls: pl.DataFrame, df_all: pl.DataFrame) -> dict[str, i
     return {"all_leaks": all_leaks, "cls_leaks": cls_leaks, "c1_self_hits": c1_self_hits}
 
 
+def _mol_ids_to_keys(mol_ids_col: list[list[int]], struct_path: Path = ROOT / "data/corpus/structures.parquet") -> list[set[str]]:
+    struct = pl.read_parquet(struct_path, columns=["mol_id", "key", "train_ik14s"])
+    mid_to_keys: dict[int, tuple[str, ...]] = {}
+    for mid, k, iks in zip(struct["mol_id"].to_list(), struct["key"].to_list(), struct["train_ik14s"].to_list(), strict=True):
+        vals = [k]
+        if iks:
+            vals.extend(x for x in iks if x)
+        mid_to_keys[int(mid)] = tuple(vals)
+    out: list[set[str]] = []
+    for mlist in mol_ids_col:
+        ks: set[str] = set()
+        for m in mlist:
+            t = mid_to_keys.get(int(m))
+            if t:
+                ks.update(t)
+        out.append(ks)
+    return out
+
+
 def extract_panel_analogs(
     out_dir: Path,
     *,
     train_path: Path = ROOT / "data/raw/competition/train.parquet",
     max_reps: int = 4,
+    ext_gnps_dir: Path | None = None,
+    ext_mb_path: Path | None = None,
+    ext_max_reps: int = 2,
     analog_win: float = 200.0,
     k_prefilter: int = 300,
     k_channel: int = 150,
@@ -809,17 +1124,34 @@ def extract_panel_analogs(
     p_cls = out_dir / "analog_neighbors_class.parquet"
     p_all = out_dir / "analog_neighbors_all.parquet"
     meta_p = out_dir / "analog_neighbors_meta.json"
+    has_ext = (ext_gnps_dir is not None) or (ext_mb_path is not None)
     if not force and p_cls.exists() and p_all.exists() and meta_p.exists():
         meta = json.loads(meta_p.read_text())
-        if meta.get("schema") == SCHEMA_VERSION and meta.get("panel") == panel.PANEL.name:
+        if meta.get("schema") == SCHEMA_VERSION and meta.get("panel") == panel.PANEL.name and bool(meta.get("has_ext", False)) == has_ext:
             return pl.read_parquet(p_cls), pl.read_parquet(p_all)
 
     t0 = time.time()
     out_dir.mkdir(parents=True, exist_ok=True)
-    idx = AnalogIndex(train_path, max_reps=max_reps, device="cuda")
+    idx = AnalogIndex(
+        train_path,
+        max_reps=max_reps,
+        device="cuda",
+        ext_gnps_dir=ext_gnps_dir,
+        ext_mb_path=ext_mb_path,
+        ext_max_reps=ext_max_reps,
+    )
     rem = pl.read_parquet(panel.PANEL / "removal_by_batch.parquet")
-    rem_cls = {int(b): np.asarray(r, dtype=np.int64) for b, r in zip(rem["batch"].to_list(), rem["remove_rows"].to_list(), strict=True)}
-    rem_all = {int(b): np.asarray(r, dtype=np.int64) for b, r in zip(rem["batch"].to_list(), rem["remove_rows_all"].to_list(), strict=True)}
+    batches = [int(b) for b in rem["batch"].to_list()]
+    rem_cls = {b: np.asarray(r, dtype=np.int64) for b, r in zip(batches, rem["remove_rows"].to_list(), strict=True)}
+    rem_all = {b: np.asarray(r, dtype=np.int64) for b, r in zip(batches, rem["remove_rows_all"].to_list(), strict=True)}
+    if has_ext:
+        rk_cls_list = _mol_ids_to_keys(rem["remove_molecules"].to_list())
+        rk_all_list = _mol_ids_to_keys(rem["remove_molecules_all"].to_list())
+        rem_keys_cls = dict(zip(batches, rk_cls_list, strict=True))
+        rem_keys_all = dict(zip(batches, rk_all_list, strict=True))
+    else:
+        rem_keys_cls = {b: None for b in batches}
+        rem_keys_all = {b: None for b in batches}
 
     rows_cls: list[dict] = []
     rows_all: list[dict] = []
@@ -831,6 +1163,7 @@ def extract_panel_analogs(
         rc = idx.search_batch(
             q_df,
             rem_cls[b_id],
+            removed_keys=rem_keys_cls[b_id],
             analog_win=analog_win,
             k_prefilter=k_prefilter,
             k_channel=k_channel,
@@ -839,12 +1172,15 @@ def extract_panel_analogs(
         for row in rc:
             row["batch"] = b_id
         rows_cls.extend(rc)
-        if np.array_equal(np.sort(rem_cls[b_id]), np.sort(rem_all[b_id])):
+        same_rows = np.array_equal(np.sort(rem_cls[b_id]), np.sort(rem_all[b_id]))
+        same_keys = rem_keys_cls[b_id] == rem_keys_all[b_id]
+        if same_rows and same_keys:
             ra = [dict(r) for r in rc]
         else:
             ra = idx.search_batch(
                 q_df,
                 rem_all[b_id],
+                removed_keys=rem_keys_all[b_id],
                 analog_win=analog_win,
                 k_prefilter=k_prefilter,
                 k_channel=k_channel,
@@ -860,12 +1196,19 @@ def extract_panel_analogs(
     leak_check = verify_no_leakage(df_cls, df_all)
     df_cls.write_parquet(p_cls)
     df_all.write_parquet(p_all)
+    if idx.ext_smiles:
+        pl.DataFrame({"key": list(idx.ext_smiles.keys()), "smiles": list(idx.ext_smiles.values())}).write_parquet(
+            out_dir / "ext_smiles.parquet"
+        )
     meta_p.write_text(
         json.dumps(
             {
                 "schema": SCHEMA_VERSION,
                 "panel": panel.PANEL.name,
                 "max_reps": max_reps,
+                "has_ext": has_ext,
+                "ext_max_reps": ext_max_reps,
+                "ext_smiles": len(idx.ext_smiles),
                 "analog_win": analog_win,
                 "k_prefilter": k_prefilter,
                 "top_k": top_k,
