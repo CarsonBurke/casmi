@@ -99,7 +99,7 @@ def _load_np_model() -> dict[int, float]:
         return pickle.load(fh)
 
 
-def _score_np_chunk(smiles: list[str]) -> np.ndarray:
+def _score_np_chunk(smiles: list[str | None]) -> np.ndarray:
     from rdkit import Chem, RDLogger
     from rdkit.Chem import rdFingerprintGenerator
 
@@ -131,7 +131,7 @@ def _score_np_chunk(smiles: list[str]) -> np.ndarray:
     return out
 
 
-def compute_np_likeness(smiles: Sequence[str], workers: int = 1, chunk: int = 4096) -> np.ndarray:
+def compute_np_likeness(smiles: Sequence[str | None], workers: int = 1, chunk: int = 4096) -> np.ndarray:
     items = list(smiles)
     if not items:
         return np.zeros(0, dtype=np.float32)
@@ -214,21 +214,33 @@ def _extension(curated_path: Path | None = None) -> pl.DataFrame:
             pl.col("charge").first(),
             pl.col("charge_adj_mass").first(),
             pl.col("primary_source").first(),
-            *[pl.col(c).fill_null(False).any() for c in flag_cols],
+            *[
+                (pl.col(c).fill_null(False).any() if c in filtered.columns else pl.lit(False).alias(c))
+                for c in flag_cols
+            ],
         )
         .sort("charge_adj_mass", "metric_key")
     )
 
 
-def _curated_bits_for_keys(table: pl.DataFrame, key_col: str, target_keys: np.ndarray) -> np.ndarray:
-    grouped = table.group_by(key_col).agg(pl.col(CURATED_FLAGS).fill_null(False).any())
-    if grouped.is_empty() or not len(target_keys):
+def _curated_bits_for_keys(
+    table: pl.DataFrame,
+    key_col: str,
+    target_keys: np.ndarray,
+    flag_cols: list[str],
+) -> np.ndarray:
+    non_null = table.filter(pl.col(key_col).is_not_null())
+    if non_null.is_empty() or not flag_cols or not len(target_keys):
+        return np.zeros(len(target_keys), dtype=np.uint8)
+    grouped = non_null.group_by(key_col).agg([pl.col(c).fill_null(False).any() for c in flag_cols])
+    if grouped.is_empty():
         return np.zeros(len(target_keys), dtype=np.uint8)
     keys = np.asarray(grouped[key_col].to_numpy().astype("S14"))
     order = np.argsort(keys)
     keys = keys[order]
     packed = np.zeros(len(keys), dtype=np.uint8)
-    for bit, name in enumerate(CURATED_FLAGS):
+    for name in flag_cols:
+        bit = CURATED_FLAGS.index(name)
         packed |= grouped[name].to_numpy()[order].astype(np.uint8) << bit
     out = np.zeros(len(target_keys), dtype=np.uint8)
     for lo in range(0, len(target_keys), 1 << 24):
@@ -244,20 +256,26 @@ def _curated_store_bits(store_dir: Path, curated_prior_path: Path, n: int) -> np
     if not curated_prior_path.is_file():
         return cur_bits
     schema = pl.read_parquet_schema(curated_prior_path)
-    cols = [c for c in ("ik14", "metric_key", *CURATED_FLAGS) if c in schema]
-    cur = pl.read_parquet(curated_prior_path, columns=cols)
+    flag_cols = [c for c in CURATED_FLAGS if c in schema]
+    key_cols = [c for c in ("ik14", "metric_key") if c in schema]
+    if not flag_cols or not key_cols:
+        return cur_bits
+    cur = pl.read_parquet(curated_prior_path, columns=[*key_cols, *flag_cols])
     if cur.is_empty():
         return cur_bits
     ik14_path = store_dir / "ik14.npy"
-    if "ik14" in cur.columns and ik14_path.is_file():
+    if ik14_path.is_file():
         ik14 = np.load(ik14_path, mmap_mode="r")
-        cur_bits |= _curated_bits_for_keys(cur, "ik14", ik14)
+        if "ik14" in cur.columns:
+            cur_bits |= _curated_bits_for_keys(cur, "ik14", ik14, flag_cols)
+        if "metric_key" in cur.columns:
+            cur_bits |= _curated_bits_for_keys(cur, "metric_key", ik14, flag_cols)
     key_path = store_dir / "key.npy"
     key_rows_path = store_dir / "key_rows.npy"
     if "metric_key" in cur.columns and key_path.is_file() and key_rows_path.is_file():
         store_keys = np.load(key_path, mmap_mode="r")
         key_rows = np.asarray(np.load(key_rows_path, mmap_mode="r")[:], dtype=np.int64)
-        mk_bits = _curated_bits_for_keys(cur, "metric_key", store_keys)
+        mk_bits = _curated_bits_for_keys(cur, "metric_key", store_keys, flag_cols)
         if len(key_rows):
             np.bitwise_or.at(cur_bits, key_rows, mk_bits)
     return cur_bits
@@ -330,12 +348,19 @@ def build(
         ok = bits.any(axis=1)
         formula = np.zeros((x, 16), np.int16)
         for i, f in enumerate(ext["formula"].to_list()):
+            if not f:
+                ok[i] = False
+                continue
             try:
                 formula[i] = formula_vector(parse_formula(f.split("+")[0].split("-")[0]))
             except Exception:
                 ok[i] = False
-        ext_npl = compute_np_likeness(smiles, workers)
-        ext_has_npl = np.isfinite(ext_npl) & ok
+        ext_in_coconut = ext["in_coconut"].to_numpy().astype(bool) if x else np.zeros(0, dtype=bool)
+        ext_npl = np.full(x, np.nan, dtype=np.float32)
+        coc_idx = np.flatnonzero(ext_in_coconut & ok)
+        if len(coc_idx):
+            ext_npl[coc_idx] = compute_np_likeness([smiles[i] for i in coc_idx.tolist()], workers)
+        ext_has_npl = ext_in_coconut & np.isfinite(ext_npl) & ok
 
         e = prior[n:]
         e[:] = 0
@@ -345,7 +370,7 @@ def build(
             e[:, col["np_likeness"]] = np.where(ext_has_npl, ext_npl, 0.0)
             e[:, col["has_np_likeness"]] = ext_has_npl
             e[:, col["atoms"]] = (
-                np.array([m.GetNumHeavyAtoms() if (m := Chem.MolFromSmiles(s)) else 0 for s in smiles]) / 32.0
+                np.array([m.GetNumHeavyAtoms() if (s and (m := Chem.MolFromSmiles(s))) else 0 for s in smiles]) / 32.0
             )
         prior.flush()
         del prior

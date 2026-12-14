@@ -64,12 +64,16 @@ def _ranges(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
 
 
 def ext_skeletons(cat: catalogue.Catalogue) -> np.ndarray:
-    path = catalogue.DIR / "ext_skel.npy"
-    if not path.exists():
-        from casmi.core.structure.digests import skeletons
+    path = cat._dir / "ext_skel.npy"
+    if path.exists():
+        arr = np.load(path)
+        if len(arr) == cat.x:
+            return arr
+    from casmi.core.structure.digests import skeletons
 
-        np.save(path, skeletons(cat.ext["smiles"].to_list(), 4, extend=False))
-    return np.load(path)
+    arr = skeletons([s or "" for s in cat.ext["smiles"].to_list()], 4, extend=False) if cat.x else np.zeros(0, dtype=np.uint64)
+    catalogue._atomic_save_npy(path, arr)
+    return arr
 
 
 def formula_vectors(formulas: list[str]) -> tuple[np.ndarray, np.ndarray]:
@@ -81,7 +85,7 @@ def formula_vectors(formulas: list[str]) -> tuple[np.ndarray, np.ndarray]:
         if text not in known:
             try:
                 known[text] = formula_vector(parse_formula(text.split("+")[0].split("-")[0]))
-            except Exception:  # noqa: BLE001
+            except Exception:
                 known[text] = None
         if known[text] is None:
             ok[i] = False
@@ -264,7 +268,7 @@ def prefetch(make, items, workers: int = 3, depth: int = 6):
     def work(item, box):
         try:
             box.append(make(item))
-        except BaseException as e:  # noqa: BLE001
+        except BaseException as e:
             box.append(e)
 
     def feed():
