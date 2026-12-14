@@ -248,7 +248,7 @@ def _score_prepared_bags(
                     has_pos,
                     has_neg,
                     m_tmpl=m_tmpl,
-                    max_tan=1.0,
+                    max_tan=0.995,
                 )
                 t_ref[j] = r_ref
                 t_tan[j] = r_tan

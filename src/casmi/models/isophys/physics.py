@@ -1308,7 +1308,7 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 observable_mask=obs_mask_miss,
             )
 
-            if self.isophys_cfg.cos_loss_weight > 0.0 and peak_u is not None:
+            if self.isophys_cfg.cos_loss_weight > 0.0 and (not return_bilateral_inputs) and peak_u is not None:
                 ps_c = full["peak_spec"].long()
                 Q_c = full["peak_mz"].shape[0]
                 E_c = ep.shape[0]

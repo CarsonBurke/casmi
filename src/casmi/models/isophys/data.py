@@ -937,6 +937,11 @@ def build_negative_bank(
             kept_cache = []
             kept_st = []
             kept_ikh = []
+            n_wf_cap = max(1, int(round(k_pool * wrong_formula_frac))) if wrong_formula_frac > 0.0 else 0
+            n_sf_cap = k_pool - n_wf_cap
+            st_caps = {0: max(2, (n_sf_cap * 55) // 100), 1: max(1, (n_sf_cap * 28) // 100), 2: n_sf_cap, 3: n_wf_cap}
+            st_cnt = {0: 0, 1: 0, 2: 0, 3: 0}
+            overflow: list[tuple[int, int, int, np.uint64]] = []
             for r_val, st_val, u_idx in zip(valid_r.tolist(), valid_st.tolist(), idxs.tolist(), strict=True):
                 c_row = int(iso_to_cache[u_idx])
                 if c_row < 0:
@@ -944,12 +949,21 @@ def build_negative_bank(
                 mk_u = bytes(uniq_mks[u_idx])
                 if mk_u and mk_u in anchor_ks:
                     continue
+                if st_cnt[st_val] < st_caps[st_val] and len(kept_iso) < k_pool:
+                    kept_iso.append(r_val)
+                    kept_cache.append(c_row)
+                    kept_st.append(st_val)
+                    kept_ikh.append(uniq_ik_hash[u_idx])
+                    st_cnt[st_val] += 1
+                else:
+                    overflow.append((r_val, c_row, st_val, uniq_ik_hash[u_idx]))
+            for r_val, c_row, st_val, ikh_u in overflow:
+                if len(kept_iso) >= k_pool:
+                    break
                 kept_iso.append(r_val)
                 kept_cache.append(c_row)
                 kept_st.append(st_val)
-                kept_ikh.append(uniq_ik_hash[u_idx])
-                if len(kept_iso) >= k_pool:
-                    break
+                kept_ikh.append(ikh_u)
             if kept_iso:
                 n_k = len(kept_iso)
                 neg_iso_rows[mid, :n_k] = np.asarray(kept_iso, dtype=np.int64)

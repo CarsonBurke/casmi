@@ -68,61 +68,84 @@ class SlateDiffHead(nn.Module):
         with torch.no_grad():
             u = u_cp.detach().float().clamp(-15.0, 15.0)
             an = an_cp.detach().float().clamp(-5.0, 5.0)
-            hf = (has_cp & peak_valid).float()
-            pw = torch.where(peak_valid, peak_w.detach().float().clamp(min=0.0), torch.zeros_like(peak_w, dtype=torch.float32))
             is_frag = (1.0 - is_prec.detach().float()).clamp(0.0, 1.0)
+            frag_valid = peak_valid & (is_frag > 0.5)
+            hf = (has_cp & frag_valid).float()
+            pw = torch.where(frag_valid, peak_w.detach().float().clamp(min=0.0), torch.zeros_like(peak_w, dtype=torch.float32))
             cv = cand_valid.bool()
             ll = ll_gen.detach().float()
+
+            w_frag_tot = pw.sum(dim=-1).clamp(min=1e-6)
+            w_frag_hit = (pw * hf).sum(dim=-1) / w_frag_tot
+            gate = torch.sigmoid((w_frag_hit - 0.15) / 0.05) * (w_frag_hit > 1e-4).float()
 
             not_self = ~torch.eye(K, device=dev, dtype=torch.bool)[None, :, :]
             base_rival = cv[:, None, :] & not_self
             if K <= 256:
-                u_diff = (u[:, :, None, :] - u[:, None, :, :]).abs().masked_fill(~peak_valid[:, :, None, :], 0.0).amax(dim=-1)
-                an_diff = (an[:, :, None, :] - an[:, None, :, :]).abs().masked_fill(~peak_valid[:, :, None, :], 0.0).amax(dim=-1)
+                u_diff = (u[:, :, None, :] - u[:, None, :, :]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
+                an_diff = (an[:, :, None, :] - an[:, None, :, :]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
                 is_clone = (u_diff < 1e-3) & (an_diff < 1e-3)
+                clone_cnt = (is_clone & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
+                log_mult = torch.log(clone_cnt)
                 rival_nc = base_rival & (~is_clone)
                 has_nc = rival_nc.any(dim=-1, keepdim=True)
                 rival_ok = torch.where(has_nc, rival_nc, base_rival)
                 has_rival = rival_ok.any(dim=-1) & cv
-                ll_r = ll[:, None, :].expand(B, K, K).masked_fill(~rival_ok, -1e9)
-                rw = F.softmax(ll_r / max(self.tau, 0.1), dim=-1) * rival_ok.float()
+                ll_r_base = ll[:, None, :].expand(B, K, K)
+                lm_r = log_mult[:, None, :].expand(B, K, K)
+                rw_logits = (ll_r_base / max(self.tau, 0.1) - lm_r).masked_fill(~rival_ok, -1e9)
+                rw = F.softmax(rw_logits, dim=-1) * rival_ok.float()
                 rw = rw / rw.sum(dim=-1, keepdim=True).clamp(min=1e-6)
+                rwt_logits = (ll_r_base / 0.5 - lm_r).masked_fill(~rival_ok, -1e9)
+                rw_top = F.softmax(rwt_logits, dim=-1) * rival_ok.float()
+                rw_top = rw_top / rw_top.sum(dim=-1, keepdim=True).clamp(min=1e-6)
                 u_r_mean = torch.einsum("bck,bkp->bcp", rw, u)
                 hf_r_mean = torch.einsum("bck,bkp->bcp", rw, hf)
                 an_r_mean = torch.einsum("bck,bkp->bcp", rw, an)
-                u_r_max = u[:, None, :, :].expand(B, K, K, P).masked_fill(~rival_ok[..., None], -15.0).amax(dim=2)
-                an_r_max = an[:, None, :, :].expand(B, K, K, P).masked_fill(~rival_ok[..., None], -5.0).amax(dim=2)
+                u_r_top = torch.einsum("bck,bkp->bcp", rw_top, u)
+                an_r_top = torch.einsum("bck,bkp->bcp", rw_top, an)
             else:
                 has_rival = torch.zeros((B, K), device=dev, dtype=torch.bool)
                 u_r_mean = torch.zeros_like(u)
                 hf_r_mean = torch.zeros_like(hf)
                 an_r_mean = torch.zeros_like(an)
-                u_r_max = torch.full_like(u, -15.0)
-                an_r_max = torch.full_like(an, -5.0)
+                u_r_top = torch.full_like(u, -15.0)
+                an_r_top = torch.full_like(an, -5.0)
+                clone_cnt = torch.ones((B, K), device=dev, dtype=torch.float32)
                 chunk_k = 128
                 for c0 in range(0, K, chunk_k):
                     c1 = min(c0 + chunk_k, K)
-                    pv_c = peak_valid[:, c0:c1, None, :]
+                    pv_c = frag_valid[:, c0:c1, None, :]
+                    u_dc = (u[:, c0:c1, None, :] - u[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
+                    an_dc = (an[:, c0:c1, None, :] - an[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
+                    clone_cnt[:, c0:c1] = (((u_dc < 1e-3) & (an_dc < 1e-3)) & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
+                log_mult = torch.log(clone_cnt)
+                for c0 in range(0, K, chunk_k):
+                    c1 = min(c0 + chunk_k, K)
+                    pv_c = frag_valid[:, c0:c1, None, :]
                     u_dc = (u[:, c0:c1, None, :] - u[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
                     an_dc = (an[:, c0:c1, None, :] - an[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
                     br_c = base_rival[:, c0:c1, :]
                     rnc_c = br_c & ~((u_dc < 1e-3) & (an_dc < 1e-3))
                     rok_c = torch.where(rnc_c.any(dim=-1, keepdim=True), rnc_c, br_c)
                     has_rival[:, c0:c1] = rok_c.any(dim=-1) & cv[:, c0:c1]
-                    ll_rc = ll[:, None, :].expand(B, c1 - c0, K).masked_fill(~rok_c, -1e9)
-                    rw_c = F.softmax(ll_rc / max(self.tau, 0.1), dim=-1) * rok_c.float()
+                    ll_rc = ll[:, None, :].expand(B, c1 - c0, K)
+                    lm_rc = log_mult[:, None, :].expand(B, c1 - c0, K)
+                    rw_c = F.softmax((ll_rc / max(self.tau, 0.1) - lm_rc).masked_fill(~rok_c, -1e9), dim=-1) * rok_c.float()
                     rw_c = rw_c / rw_c.sum(dim=-1, keepdim=True).clamp(min=1e-6)
+                    rwt_c = F.softmax((ll_rc / 0.5 - lm_rc).masked_fill(~rok_c, -1e9), dim=-1) * rok_c.float()
+                    rwt_c = rwt_c / rwt_c.sum(dim=-1, keepdim=True).clamp(min=1e-6)
                     u_r_mean[:, c0:c1] = torch.einsum("bck,bkp->bcp", rw_c, u)
                     hf_r_mean[:, c0:c1] = torch.einsum("bck,bkp->bcp", rw_c, hf)
                     an_r_mean[:, c0:c1] = torch.einsum("bck,bkp->bcp", rw_c, an)
-                    u_r_max[:, c0:c1] = u[:, None, :, :].expand(B, c1 - c0, K, P).masked_fill(~rok_c[..., None], -15.0).amax(dim=2)
-                    an_r_max[:, c0:c1] = an[:, None, :, :].expand(B, c1 - c0, K, P).masked_fill(~rok_c[..., None], -5.0).amax(dim=2)
+                    u_r_top[:, c0:c1] = torch.einsum("bck,bkp->bcp", rwt_c, u)
+                    an_r_top[:, c0:c1] = torch.einsum("bck,bkp->bcp", rwt_c, an)
 
-            m_max = torch.tanh((u - u_r_max) / 3.0)
+            m_max = torch.tanh((u - u_r_top) / 3.0)
             m_mean = torch.tanh((u - u_r_mean) / 3.0)
             uniq_hit = hf * (1.0 - hf_r_mean)
             uniq_miss = (1.0 - hf) * hf_r_mean
-            an_m_max = torch.tanh(an - an_r_max)
+            an_m_max = torch.tanh(an - an_r_top)
             an_m_mean = torch.tanh(an - an_r_mean)
 
             feat = torch.stack(
@@ -142,25 +165,24 @@ class SlateDiffHead(nn.Module):
                 ),
                 dim=-1,
             )
-            pv_f = peak_valid.float()
+            pv_f = frag_valid.float()
             feat = feat * pv_f[..., None]
 
-            pw_frag = pw * is_frag
-            pw_den = pw_frag.sum(dim=-1).clamp(min=1e-6)
-            s_m_mean = (m_mean * pw_frag).sum(dim=-1) / pw_den
-            s_uniq_h = (uniq_hit * pw_frag).sum(dim=-1) / pw_den
-            s_uniq_m = (uniq_miss * pw_frag).sum(dim=-1) / pw_den
-            s_an_m = (an_m_mean * pw_frag).sum(dim=-1) / pw_den
+            pw_den = pw.sum(dim=-1).clamp(min=1e-6)
+            s_m_mean = (m_mean * pw).sum(dim=-1) / pw_den
+            s_uniq_h = (uniq_hit * pw).sum(dim=-1) / pw_den
+            s_uniq_m = (uniq_miss * pw).sum(dim=-1) / pw_den
+            s_an_m = (an_m_mean * pw).sum(dim=-1) / pw_den
             cand_sum = torch.stack((s_m_mean, s_uniq_h, s_uniq_m, s_an_m), dim=-1)
 
         with torch.autocast(dev.type, enabled=False):
             h = self.peak_mlp(feat)
-            att = self.peak_gate(h).masked_fill(~peak_valid[..., None], -1e9)
+            att = self.peak_gate(h).masked_fill(~frag_valid[..., None], -1e9)
             w_att = F.softmax(att, dim=2)
-            w_att = torch.where(peak_valid.any(dim=2, keepdim=True)[..., None], w_att, torch.zeros_like(w_att))
+            w_att = torch.where(frag_valid.any(dim=2, keepdim=True)[..., None], w_att, torch.zeros_like(w_att))
             pooled = torch.einsum("bcph,bcpd->bchd", w_att, h).reshape(B, K, 2 * self.d)
             raw = self.out_head(torch.cat((pooled, cand_sum), dim=-1)).squeeze(-1)
-            return torch.where(has_rival, self.slate_scale.float() * raw, torch.zeros_like(raw))
+            return torch.where(has_rival, self.slate_scale.float() * raw * gate, torch.zeros_like(raw))
 
 
 class IsoPhysModel(nn.Module):

@@ -920,3 +920,17 @@ def test_isophys_v4_full_forward_backward_slate_permutation_and_abstain():
         o2 = sd_head(u_pad, h_pad, an_pad, pw_pad, pv_pad, ip_pad, ll_pad, torch.tensor([[True, True, True, False, False]]))
         assert torch.allclose(o1, o2[:, :3], atol=1e-5)
         assert torch.allclose(o2[:, 3:], torch.zeros(1, 2), atol=1e-6)
+
+        o_prec = sd_head(u, h, an, pw, pv, torch.ones_like(ip), ll, torch.ones((1, 3), dtype=torch.bool))
+        assert torch.allclose(o_prec, torch.zeros(1, 3), atol=1e-6)
+
+        u_dup = torch.cat([u, u[:, 1:2].repeat(1, 4, 1)], dim=1)
+        h_dup = torch.cat([h, h[:, 1:2].repeat(1, 4, 1)], dim=1)
+        an_dup = torch.cat([an, an[:, 1:2].repeat(1, 4, 1)], dim=1)
+        pw_dup = torch.cat([pw, pw[:, 1:2].repeat(1, 4, 1)], dim=1)
+        pv_dup = torch.cat([pv, pv[:, 1:2].repeat(1, 4, 1)], dim=1)
+        ip_dup = torch.cat([ip, ip[:, 1:2].repeat(1, 4, 1)], dim=1)
+        ll_dup = torch.cat([ll, ll[:, 1:2].repeat(1, 4)], dim=1)
+        o_dup = sd_head(u_dup, h_dup, an_dup, pw_dup, pv_dup, ip_dup, ll_dup, torch.ones((1, 7), dtype=torch.bool))
+        assert torch.allclose(o1[:, 0], o_dup[:, 0], atol=1e-5)
+        assert torch.allclose(o1[:, 2], o_dup[:, 2], atol=1e-5)
