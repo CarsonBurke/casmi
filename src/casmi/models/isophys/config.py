@@ -103,7 +103,7 @@ class IsoPhysConfig:
     bilat_cut_feats: bool = False
     bilat_bound: float = 0.0
     bilat_peak_atom: bool = False
-    bilat_atom_max: int = 96
+    bilat_atom_max: int = 128
     bilat_v3_pair_bias: bool = False
     bilat_scan_veto: bool = False
     bilat_rel_ppm: bool = False

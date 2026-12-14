@@ -418,7 +418,7 @@ def pack_bilateral_bag_tokens(
     analog_inputs: dict[str, torch.Tensor] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
     atom_h: torch.Tensor | None = None,
-    atom_max: int = 96,
+    atom_max: int = 128,
     need_frag_masks: bool = False,
     need_scan_veto: bool = False,
     inst_bag: torch.Tensor | None = None,

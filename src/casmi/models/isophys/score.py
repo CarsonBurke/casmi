@@ -48,6 +48,7 @@ from casmi.pipeline.crossfit import ROOT, catalogue, roster
 def load_isophys_checkpoint(path: Path | str, device: torch.device, *, use_ema: bool = True) -> IsoPhysModel:
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     cfg = IsoPhysConfig(**ckpt["config"])
+    cfg.bilat_atom_max = max(int(cfg.bilat_atom_max), 128)
     model = IsoPhysModel(cfg).to(device)
     state = ckpt["ema"] if (use_ema and "ema" in ckpt and ckpt["ema"] is not None) else ckpt["model"]
     model.load_state_dict(state, strict=True)

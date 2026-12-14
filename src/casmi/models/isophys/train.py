@@ -1460,7 +1460,7 @@ def main() -> None:
     p.add_argument("--bilat-d", type=int, default=192)
     p.add_argument("--bilat-layers", type=int, default=3)
     p.add_argument("--bilat-heads", type=int, default=6)
-    p.add_argument("--bilat-atom-max", type=int, default=96)
+    p.add_argument("--bilat-atom-max", type=int, default=128)
     p.add_argument("--bilat-cut-feats", action="store_true")
     p.add_argument("--bilat-peak-atom", action="store_true")
     p.add_argument("--bilat-v3-pair-bias", action="store_true")
