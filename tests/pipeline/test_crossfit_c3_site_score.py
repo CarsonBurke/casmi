@@ -77,3 +77,20 @@ def test_select_stratified_topk_handles_pc2_and_large_overflow() -> None:
     assert c3_site_score.route_group("pc2:a+b") == "pc2"
     sel_set = set(sel.tolist())
     assert all((pc1_start + j) in sel_set for j in range(40))
+
+
+def test_select_stratified_topk_unsorted_preserves_writer_quota_under_oversample() -> None:
+    assert c3_site_score.route_group("wref:move:methyl") == "c3_writer"
+    routes = ["pc1:a"] * 100 + ["c3_writer"] * 24 + ["pms3:a"] * 16
+    scores = np.array([50.0 - 0.1 * i for i in range(100)] + [-5.0 - 0.1 * i for i in range(40)], dtype=np.float64)
+    sel = c3_site_score.select_stratified_topk(
+        scores,
+        routes,
+        max_gen=144,
+        quota_gen=96,
+        min_per_group=28,
+        sort_by_score=False,
+    )
+    top96 = sel[:96].tolist()
+    assert sum(1 for i in top96 if c3_site_score.route_group(routes[i]) == "c3_writer") == 24
+    assert sum(1 for i in top96 if c3_site_score.route_group(routes[i]) == "pms3") == 16

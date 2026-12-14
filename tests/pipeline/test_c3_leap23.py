@@ -266,7 +266,7 @@ def test_writer_metadata_pass1_quotas_hygiene_and_rank_bonus() -> None:
     assert len(sel48) == 48
     n_wr48 = sum(1 for i in sel48.tolist() if c3_site_score.route_group(routes[i]) == "c3_writer")
     n_pm48 = sum(1 for i in sel48.tolist() if c3_site_score.route_group(routes[i]) == "pms3")
-    assert n_wr48 == 12
+    assert n_wr48 == 16
     assert n_pm48 == 10
 
     clean_top = "Cc1ccc(O)cc1"
@@ -376,8 +376,8 @@ def test_c3_prior_relaxes_complex_np_sa_and_penalizes_severe_strain() -> None:
 
 
 def test_round2_writer_edit_refinement_snaps_near_miss_to_exact_truth() -> None:
-    assert c3_site_score.route_group("wref:move:methyl") == "iso"
-    assert c3_site_score.route_group("wref:switch") == "iso"
+    assert c3_site_score.route_group("wref:move:methyl") == "c3_writer"
+    assert c3_site_score.route_group("wref:switch") == "c3_writer"
 
     near_miss = "Cc1ccc(O)cc1"
     truth_meta = "Cc1cccc(O)c1"

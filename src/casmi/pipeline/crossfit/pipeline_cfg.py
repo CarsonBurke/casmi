@@ -15,7 +15,20 @@ C1_MODES = ("mixture", "bayes_odds", "bayes_product", "bayes_log_odds")
 C3_MODES = ("off", "static", "online")
 C3_INTERLEAVES = ("auto", "bayesian", "splice")
 C3_GATE_ISO_METRICS = ("ll_gen", "score")
-C3_WRITER_PRESETS = ("auto", "v4_full", "db_fp", "refine_db", "fp_balanced", "lib_only", "v2", "v1", "blind", "blind_fp")
+C3_WRITER_PRESETS = (
+    "auto",
+    "v4_full",
+    "v4_full_96",
+    "db_fp",
+    "db_fp_96",
+    "refine_db",
+    "fp_balanced",
+    "lib_only",
+    "v2",
+    "v1",
+    "blind",
+    "blind_fp",
+)
 GPU_STAGE_POLICIES = ("auto", "true", "false")
 SHIFT_POLICIES = ("auto", "true", "false")
 PPM_CAL_POLICIES = ("auto", "off")

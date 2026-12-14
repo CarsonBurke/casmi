@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 import torch
-from rdkit import Chem
-from rdkit.Chem import rdFingerprintGenerator
 
 from casmi.core.chem import formula_vector, parse_formula
 from casmi.core.spectra import AdductVocab
@@ -123,7 +122,6 @@ def test_db_seed_fp_feats_parity_train_vs_decode() -> None:
     vocab = Vocab.default()
     cfg = _tiny_cfg()
     adducts = AdductVocab(["[M+H]+", "[M-H]-", "[M+Na]+", "[M+NH4]+"])
-    q_smi = "Cc1ccc(O)cc1"
     s_smi = "Cc1ccccc1O"
     fp_u8 = pack_fp16384_smiles(s_smi)[:256]
     rng = np.random.default_rng(7)
@@ -761,3 +759,205 @@ def test_db_seed_lookup_skips_r2_self_seed_and_respects_reference_mask(monkeypat
         {},
     )
     assert seen_db_peaks[-1] == [(truth_smi, 0), (clean_smi, 0)]
+
+
+def test_v4_p0_preset_96_empty_spec_masking_pms3_polarity_and_logit_avg(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from casmi.models.writer.decode import make_extra_candidates_fn
+    from casmi.pipeline.crossfit import c3_online, pipeline_cfg
+    from casmi.pipeline.crossfit.inference import _build_writer_analog_lookup
+
+    assert "v4_full_96" in pipeline_cfg.C3_WRITER_PRESETS
+    assert "db_fp_96" in pipeline_cfg.C3_WRITER_PRESETS
+    assert (
+        resolve_portfolio_preset(
+            "auto", context_slots=4, has_lib=True, has_db=True, trained_db=True, has_fp=True, total_draws=96
+        )
+        == "v4_full_96"
+    )
+    assert (
+        resolve_portfolio_preset(
+            "auto", context_slots=4, has_lib=False, has_db=True, trained_db=True, has_fp=True, total_draws=96
+        )
+        == "db_fp_96"
+    )
+    assert all(PORTFOLIO_PRESETS["v4_full_96"][3])
+    assert all(PORTFOLIO_PRESETS["db_fp_96"][3])
+    assert (
+        resolve_portfolio_preset(
+            "auto", context_slots=4, has_lib=True, has_db=True, trained_db=True, has_fp=True, total_draws=192
+        )
+        == "v4_full"
+    )
+
+    avg_p = c3_online._average_logit_probs([np.array([4.0, -2.0], dtype=np.float32), np.array([0.0, -2.0], dtype=np.float32)])
+    assert avg_p[0] == pytest.approx(1.0 / (1.0 + np.exp(-2.0)), abs=1e-4)
+    assert avg_p[1] == pytest.approx(1.0 / (1.0 + np.exp(2.0)), abs=1e-4)
+
+    masked_smi = "O=c1ccc2ccccc2o1"
+    clean_empty_smi = "Cc1ccccc1O"
+    pms3_pos_smi = "COc1ccccc1O"
+    pms3_neg_smi = "O=C(O)c1ccccc1O"
+    fake_pos = SimpleNamespace(
+        keys=["MASKKEY", "PMS3POS"],
+        ik14s=["MASKIK14", "PMS3POSIK14"],
+        row_ids=np.array([10, 20], dtype=np.int64),
+        off=np.array([0, 2, 4], dtype=np.int64),
+        mz=np.array([91.0, 119.0, 65.0, 109.0], dtype=np.float32),
+        inten=np.array([0.8, 1.0, 0.5, 1.0], dtype=np.float32),
+        adducts=["[M+H]+", "[M+H]+"],
+    )
+    fake_neg = SimpleNamespace(
+        keys=["PMS3NEG"],
+        ik14s=["PMS3NEGIK14"],
+        row_ids=np.array([30], dtype=np.int64),
+        off=np.array([0, 2], dtype=np.int64),
+        mz=np.array([93.0, 137.0], dtype=np.float32),
+        inten=np.array([0.6, 1.0], dtype=np.float32),
+        adducts=["[M-H]-"],
+    )
+    fake_an = SimpleNamespace(
+        by_pol={1: fake_pos, -1: fake_neg},
+        ref_smiles={"MASKKEY": masked_smi, "PMS3POS": pms3_pos_smi, "PMS3NEG": pms3_neg_smi},
+    )
+    adducts = AdductVocab(["[M+H]+", "[M-H]-", "[M+Na]+", "[M+NH4]+"])
+    lookup = _build_writer_analog_lookup(fake_an, adducts)
+    assert lookup is not None
+
+    vocab = Vocab.default()
+    cfg = _tiny_cfg(fp_cond=False)
+    model = AnalogWriter(cfg, vocab).eval()
+    prov = WriterCandidateProvider(
+        model,
+        vocab,
+        adducts,
+        preset="blind",
+        draws_per_slice=2,
+        width=2,
+        max_candidates=4,
+        use_compile=False,
+        use_cuda_graph=False,
+        fp32=True,
+    )
+    captured: list[tuple[list[str], list[str]]] = []
+
+    def _spy(scans, target_formulas, *, spectral_analogs=None, db_seeds=None, **kwargs):
+        del scans, target_formulas, kwargs
+        captured.append(([s.smiles for s in (spectral_analogs or ())], [s.smiles for s in (db_seeds or ())]))
+        return []
+
+    monkeypatch.setattr(prov, "generate_for_query", _spy)
+    extra_fn = make_extra_candidates_fn(prov, analog_lookup=lookup, db_seed_lookup=None, max_formulas=1)
+    scans_pos = [{"adduct": "[M+H]+", "precursor_mz": 200.06, "mz": [65.0], "intensity": [1.0]}]
+    extra_fn(
+        {"scans": scans_pos, "top_formulas": ["C9H8O4"], "cat_top_smiles": []},
+        {
+            "ref_exclude_keys": {"MASKIK14"},
+            "removed_rows": {10},
+            "analog_neighbors": [
+                {"ref_key": "MASKKEY", "ref_ik14": "MASKIK14", "ref_smiles": masked_smi, "row_id": 10},
+                {"ref_key": "NO_SPEC", "ref_smiles": clean_empty_smi, "ref_mz": [], "ref_w": []},
+            ],
+            "pms3_cores": [
+                (pms3_pos_smi, 124.052, 1, 0.85),
+                (pms3_neg_smi, 138.031, -1, 0.80),
+            ],
+        },
+    )
+    spec_smis, db_smis = captured[-1]
+    assert masked_smi not in spec_smis
+    assert masked_smi not in db_smis
+    assert pms3_pos_smi in spec_smis
+    assert pms3_neg_smi in spec_smis
+    assert clean_empty_smi in db_smis
+
+    extra_fn(
+        {"scans": scans_pos, "top_formulas": ["C9H8O4"], "cat_top_smiles": []},
+        {
+            "pms3_cores": [(pms3_neg_smi, 138.031, 1, 0.80)],
+        },
+    )
+    spec_pol_mismatch, db_pol_mismatch = captured[-1]
+    assert pms3_neg_smi not in spec_pol_mismatch
+    assert any(s in db_pol_mismatch for s in (pms3_neg_smi, "O=C(O)c1ccccc1O"))
+
+
+def test_formula_scoring_caps_size_prior_respects_ppm_and_bag_iso_fallback() -> None:
+    from casmi.pipeline.crossfit import c3_online
+
+    f_true = formula_vector(parse_formula("C10H12O2"))
+    f_huge = formula_vector(parse_formula("C9H8O3"))
+    f_arr = np.stack([f_true, f_huge], axis=0)
+    f_masses = np.array([164.08373, 164.04734], dtype=np.float64)
+    sc_base = c3_online._score_formula_candidates(
+        164.08373,
+        f_arr,
+        f_masses,
+        f_sizes=np.array([1.0, 100000.0], dtype=np.float64),
+    )
+    assert sc_base[1] - sc_base[0] == pytest.approx(0.10 * (np.log1p(500.0) - np.log1p(1.0)), abs=1e-6)
+
+    class _FakeBagIso:
+        def iso_w(self) -> torch.Tensor:
+            return torch.tensor(2.0)
+
+        def iso_loglik(self, obs_iso: torch.Tensor, f_t: torch.Tensor) -> torch.Tensor:
+            del obs_iso
+            return torch.tensor([[1.5, -2.0]], dtype=torch.float32, device=f_t.device)
+
+    sc_iso = c3_online._score_formula_candidates(
+        164.08373,
+        f_arr,
+        f_masses,
+        bag_iso_scorers=[(torch.zeros(4, dtype=torch.float32), _FakeBagIso())],
+    )
+    assert sc_iso[0] == pytest.approx(3.0, abs=1e-5)
+    assert sc_iso[1] == pytest.approx(-4.0, abs=1e-5)
+
+    obs_vec = np.array([1.0, 0.2, 0.05, 0.0], dtype=np.float64)
+    sc_fb = c3_online._score_formula_candidates(
+        164.08373,
+        f_arr,
+        f_masses,
+        obs_iso=obs_vec,
+        bag_iso_scorers=[(None, object())],
+    )
+    sc_direct = c3_online._score_formula_candidates(
+        164.08373,
+        f_arr,
+        f_masses,
+        obs_iso=obs_vec,
+    )
+    assert np.allclose(sc_fb, sc_direct)
+
+    qm_base = 800.4000
+    qm_drift = qm_base * (1.0 + 20e-6)
+    sel_narrow, _ = c3_online._select_candidate_formulas(
+        qm_drift,
+        None,
+        None,
+        0.0,
+        np.array([qm_base], dtype=np.float64),
+        np.array([0], dtype=np.int64),
+        f_true[None, :],
+        [],
+        torch.device("cpu"),
+        allow_decomp=False,
+        ppm=15.0,
+    )
+    sel_wide, _ = c3_online._select_candidate_formulas(
+        qm_drift,
+        None,
+        None,
+        0.0,
+        np.array([qm_base], dtype=np.float64),
+        np.array([0], dtype=np.int64),
+        f_true[None, :],
+        [],
+        torch.device("cpu"),
+        allow_decomp=False,
+        ppm=25.0,
+    )
+    assert sel_narrow.shape[0] == 0
+    assert sel_wide.shape[0] == 1

@@ -2876,6 +2876,7 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
     best_by_key_pol: dict[tuple[str, bool], tuple[int, tuple[object, int, int, str, bool]]] = {}
     best_any: dict[str, tuple[int, tuple[object, int, int, str, bool]]] = {}
     best_by_smi: dict[str, tuple[int, tuple[object, int, int, str, bool]]] = {}
+    best_by_smi_pol: dict[tuple[str, bool], tuple[int, tuple[object, int, int, str, bool]]] = {}
     for pol, pidx in by_pol.items():
         n_rep = len(pidx.keys)
         for j in range(n_rep):
@@ -2916,7 +2917,9 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
             need_ik_any = bool(ik_i and ik_i != rk_i and ik_i not in best_any)
             prev_smi = best_by_smi.get(smi)
             need_smi = prev_smi is None or n_pk > prev_smi[0]
-            if need_pol or need_any or need_ik_pol or need_ik_any or need_smi:
+            prev_smi_pol = best_by_smi_pol.get((smi, is_neg))
+            need_smi_pol = prev_smi_pol is None or n_pk > prev_smi_pol[0]
+            if need_pol or need_any or need_ik_pol or need_ik_any or need_smi or need_smi_pol:
                 entry = (pol, j, carrier, add, is_neg)
                 if need_pol:
                     best_by_key_pol[(rk_i, is_neg)] = (n_pk, entry)
@@ -2928,9 +2931,12 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
                     best_any[ik_i] = (n_pk, entry)
                 if need_smi:
                     best_by_smi[smi] = (n_pk, entry)
+                if need_smi_pol:
+                    best_by_smi_pol[(smi, is_neg)] = (n_pk, entry)
     lookup_pol = {k: v[1] for k, v in best_by_key_pol.items()}
     lookup_any = {k: v[1] for k, v in best_any.items()}
     lookup_smi = {k: v[1] for k, v in best_by_smi.items()}
+    lookup_smi_pol = {k: v[1] for k, v in best_by_smi_pol.items()}
 
     def _is_entry_masked(
         entry: tuple[object, int, int, str, bool],
@@ -2991,6 +2997,10 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
             got = lookup_pol.get((key_or_smi, bool(is_neg)))
             if got is not None and _is_entry_masked(got, exclude_keys, removed_rows):
                 got = None
+            if got is None:
+                got = lookup_smi_pol.get((key_or_smi, bool(is_neg)))
+                if got is not None and _is_entry_masked(got, exclude_keys, removed_rows):
+                    got = None
             if got is None:
                 got = lookup_pol.get((key_or_smi, not bool(is_neg)))
                 if got is not None and _is_entry_masked(got, exclude_keys, removed_rows):
@@ -3620,8 +3630,9 @@ class InferenceAssets:
                     c3_writer_model, writer_saved, bag_adduct_names, isophys_model, adduct_vocab
                 )
                 writer_recipe = writer_saved.get("recipe") if isinstance(writer_saved, dict) else None
+                writer_use_synth = bool(writer_recipe.get("use_synth", False)) if isinstance(writer_recipe, dict) else False
                 writer_trained_db = (
-                    bool(writer_recipe.get("use_synth", False) or writer_recipe.get("use_struct_nbrs", False))
+                    bool(writer_use_synth or writer_recipe.get("use_struct_nbrs", False))
                     if isinstance(writer_recipe, dict)
                     else False
                 )
@@ -3645,7 +3656,7 @@ class InferenceAssets:
                 raw_writer_extra_fn = writer_decode.make_extra_candidates_fn(
                     provider,
                     analog_lookup=writer_analog_lookup,
-                    db_seed_lookup=writer_analog_lookup,
+                    db_seed_lookup=(writer_analog_lookup if writer_use_synth else None),
                     max_formulas=cfg.c3_writer_max_formulas,
                     max_candidates=cfg.c3_writer_top_k,
                 )
@@ -3717,6 +3728,7 @@ class InferenceAssets:
                 vocab_path=vocab_p,
                 bank_path=bank_p,
                 coco_cache_dir=coco_dir,
+                ppm=float(cfg.ppm),
                 gate_c1_max=cfg.c3_gate_c1_max,
                 gate_iso_max=cfg.c3_gate_iso_max,
                 gate_ll_gen_max=cfg.c3_gate_ll_gen_max,
@@ -4052,11 +4064,16 @@ def _build_c3_oof_row(
             if c3_splice_score is not None:
                 if use_bayesian:
                     w_iso_chk = b_params.w_iso_rank if (has_iso_i and isok_v) else 0.0
+                    w_an_chk = (
+                        min(float(b_params.w_an_rank), float(b_params.w_an_rank_cap))
+                        if float(b_params.w_an_rank_cap) > 0.0
+                        else float(b_params.w_an_rank)
+                    )
                     rank_sc = (
                         b_params.w_s1_rank * s1_v
                         + b_params.w_cross_rank * cr_v
                         + w_iso_chk * iso_v
-                        + b_params.w_an_rank * an_v
+                        + w_an_chk * an_v
                         + b_params.w_pms3_rank * pms3_v
                         + b_params.w_prior_rank * pr_v
                     )
@@ -7977,11 +7994,16 @@ def predict_dataframe(
                     wc_v = max(0.0, _safe_float(gc.get("writer_count"), 0.0))
                     if cfg.c3_splice_score is not None:
                         w_iso_chk = b_params.w_iso_rank if (has_iso_i and isok_v) else 0.0
+                        w_an_chk = (
+                            min(float(b_params.w_an_rank), float(b_params.w_an_rank_cap))
+                            if float(b_params.w_an_rank_cap) > 0.0
+                            else float(b_params.w_an_rank)
+                        )
                         rank_sc = (
                             b_params.w_s1_rank * s1_v
                             + b_params.w_cross_rank * cr_v
                             + w_iso_chk * iso_v
-                            + b_params.w_an_rank * an_v
+                            + w_an_chk * an_v
                             + b_params.w_pms3_rank * pms3_v
                             + b_params.w_prior_rank * pr_v
                         )

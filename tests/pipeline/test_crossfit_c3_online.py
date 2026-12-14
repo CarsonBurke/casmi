@@ -1477,12 +1477,28 @@ def test_select_candidate_formulas_centers_on_query_mass_and_pubchem_tiered_cap(
         [],
         torch.device("cpu"),
         top_k=256,
+        allow_decomp=False,
     )
     assert sel_f.shape == (256, 16)
     picked_ids = sel_f[:, 0].astype(np.int64)
     expected_ids = np.argsort(np.abs(masses - qm), kind="stable")[:256]
     assert set(picked_ids.tolist()) == set(expected_ids.tolist())
     assert int(np.argmin(np.abs(masses - qm))) in set(picked_ids.tolist())
+
+    sel_f_decomp, _ = c3_online._select_candidate_formulas(
+        200.08373,
+        None,
+        None,
+        0.0,
+        np.full(12, 200.08373, dtype=np.float64),
+        np.arange(12, dtype=np.int64),
+        np.tile(formula_vector(parse_formula("C13H12O2"))[None, :], (12, 1)),
+        [],
+        torch.device("cpu"),
+        top_k=32,
+        allow_decomp=True,
+    )
+    assert sel_f_decomp.shape[0] > 1
 
     lg_dir = tmp_path / "tiered_cap"
     lg_dir.mkdir(parents=True)
@@ -1930,6 +1946,7 @@ def test_probe_electron_shift_and_analog_aliases_skip_disk_and_canon_rdkit(monke
 
 def test_rank_regioisomers_prefers_query_fp_match_and_early_exit_default() -> None:
     import inspect
+
     from casmi.models.writer.decode import decode_portfolio
 
     sig = inspect.signature(decode_portfolio)

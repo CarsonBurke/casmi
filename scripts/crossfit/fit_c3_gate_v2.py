@@ -762,17 +762,58 @@ def prepare_query(
             gen_only_rr = _rr_of_keys(gen_keys_ord, q.truth_key, max_rank)
         return _inactive(gen_only_rr, gen_ks=gen_keys_ord)
 
+    top_c = int(cat_ord[0])
+    ref_cat_iso = (
+        float(q.cat_anchor_iso_joint)
+        if (q.cat_anchor_iso_joint is not None and math.isfinite(float(q.cat_anchor_iso_joint)))
+        else float(cat_i[top_c])
+    )
+    ref_ll_gen: float | None = None
+    if q.has_iso:
+        if q.cat_anchor_ll_gen is not None and math.isfinite(float(q.cat_anchor_ll_gen)):
+            ref_ll_gen = float(q.cat_anchor_ll_gen)
+        elif q.cat_top1_ll_gen is not None and math.isfinite(float(q.cat_top1_ll_gen)):
+            ref_ll_gen = float(q.cat_top1_ll_gen)
+    cat_exp, cat_bag, cat_an = _query_top1_extras(q)
+    ref_explained_v: float | None = None
+    if q.has_iso:
+        if q.cat_anchor_explained is not None and math.isfinite(float(q.cat_anchor_explained)):
+            ref_explained_v = float(q.cat_anchor_explained)
+        elif cat_exp is not None and math.isfinite(cat_exp):
+            ref_explained_v = float(cat_exp)
+
+    gen_ord, phys_vetoed = c3_gate.filter_phys_veto_gen_indices(
+        gen_ord,
+        q.gen_s1,
+        q.gen_cross,
+        q.gen_iso,
+        gen_ll_gen=q.gen_ll_gen,
+        gen_explained=q.gen_explained,
+        ref_cat_iso=ref_cat_iso,
+        ref_ll_gen=ref_ll_gen,
+        ref_explained_v=ref_explained_v,
+        cat_top1_bag=cat_bag,
+        has_iso=q.has_iso,
+        params=base_params,
+    )
+    gen_keys_ord = [q.gen_keys[int(gi)] for gi in gen_ord.tolist()]
+    gen_sc_ord = gen_sc[gen_ord] if len(gen_ord) else np.zeros(0, dtype=np.float64)
+    if phys_vetoed and int(base_params.phys_veto_protect_top_k) <= 0:
+        return _inactive(cat_only_rr, gen_ks=gen_keys_ord)
+
     cat_key_set = frozenset(cat_keys_ord)
+    gen_key_set = frozenset(gen_keys_ord)
     c1_hit_keys = (
         {str(h.get("key") or "") for h in q.c1_hits[: c1_replay.top_lib_hits]}
         if (use_c1 and c1_replay is not None and q.c1_hits is not None)
         else set()
     )
-    truth_present = bool(q.truth_key and (q.truth_key in cat_key_set or q.truth_key in seen_gk or q.truth_key in c1_hit_keys))
+    truth_present = bool(
+        q.truth_key and (q.truth_key in cat_key_set or q.truth_key in gen_key_set or q.truth_key in c1_hit_keys)
+    )
     if not truth_present:
         return _inactive(0.0, gen_ks=gen_keys_ord)
 
-    top_c = int(cat_ord[0])
     top_g = int(gen_ord[0])
     m_scale = max(float(base_params.margin_scale), 1e-6)
     cat_margin = float(cat_s[top_c] - cat_s[int(cat_ord[1])]) if len(cat_ord) >= 2 else 0.0
@@ -780,23 +821,11 @@ def prepare_query(
     cat_top1_prior_pos = max(float(q.cat_top1_prior), 0.0)
     pms3_top1_term = float(base_params.w_pms3_top1) * float(np.clip(pm[top_g], 0.0, 1.0))
 
-    ref_cat_iso = (
-        float(q.cat_anchor_iso_joint)
-        if (q.cat_anchor_iso_joint is not None and math.isfinite(float(q.cat_anchor_iso_joint)))
-        else float(cat_i[top_c])
-    )
     delta_iso = (
         float(q.gen_iso[top_g] - ref_cat_iso)
         if (q.has_iso and math.isfinite(float(q.gen_iso[top_g])) and math.isfinite(ref_cat_iso))
         else 0.0
     )
-
-    ref_ll_gen: float | None = None
-    if q.has_iso:
-        if q.cat_anchor_ll_gen is not None and math.isfinite(float(q.cat_anchor_ll_gen)):
-            ref_ll_gen = float(q.cat_anchor_ll_gen)
-        elif q.cat_top1_ll_gen is not None and math.isfinite(float(q.cat_top1_ll_gen)):
-            ref_ll_gen = float(q.cat_top1_ll_gen)
 
     has_ref_ll = bool(q.has_iso and ref_ll_gen is not None and math.isfinite(ref_ll_gen))
     ll_deficit = (
@@ -817,18 +846,10 @@ def prepare_query(
         else 0.0
     )
 
-    cat_exp, cat_bag, cat_an = _query_top1_extras(q)
-    ref_explained_v: float | None = None
-    if q.has_iso:
-        if q.cat_anchor_explained is not None and math.isfinite(float(q.cat_anchor_explained)):
-            ref_explained_v = float(q.cat_anchor_explained)
-        elif cat_exp is not None and math.isfinite(cat_exp):
-            ref_explained_v = float(cat_exp)
     has_explained = bool(q.has_iso and ref_explained_v is not None)
     cat_explained_val = float(np.clip(ref_explained_v, 0.0, 1.0)) if (has_explained and ref_explained_v is not None) else 0.0
 
     comp_phys_term = 0.0
-    delta_explained_v: float | None = None
     if (
         q.has_iso
         and ref_explained_v is not None
@@ -879,37 +900,6 @@ def prepare_query(
     gen_bag = float(q.gen_s1[top_g] + q.gen_cross[top_g])
     has_delta_bag = bool(cat_bag is not None and math.isfinite(cat_bag) and math.isfinite(gen_bag))
     delta_bag = float(np.clip(gen_bag - float(cat_bag), -12.0, 12.0)) if (has_delta_bag and cat_bag is not None) else 0.0
-
-    need_delta_iso = float(base_params.phys_veto_min_delta_iso) > -1e8
-    need_delta_ll = float(base_params.phys_veto_min_delta_ll_gen) > -1e8
-    need_delta_exp = float(base_params.phys_veto_min_delta_explained) > -1e8
-    need_max_cat_exp = float(base_params.phys_veto_max_cat_explained) <= 1.0
-    need_delta_bag = float(base_params.phys_veto_min_delta_bag) > -1e8
-    phys_vetoed = False
-    if not q.has_iso:
-        if need_delta_iso or need_delta_ll or need_delta_exp or need_max_cat_exp:
-            phys_vetoed = True
-    else:
-        if need_delta_iso and (
-            not math.isfinite(float(q.gen_iso[top_g]))
-            or not math.isfinite(ref_cat_iso)
-            or delta_iso < float(base_params.phys_veto_min_delta_iso)
-        ):
-            phys_vetoed = True
-        if need_delta_ll and (not has_delta_ll or delta_ll_gen < float(base_params.phys_veto_min_delta_ll_gen)):
-            phys_vetoed = True
-        if need_delta_exp and (
-            delta_explained_v is None or delta_explained_v < float(base_params.phys_veto_min_delta_explained)
-        ):
-            phys_vetoed = True
-        if need_max_cat_exp and (
-            ref_explained_v is None or ref_explained_v >= float(base_params.phys_veto_max_cat_explained)
-        ):
-            phys_vetoed = True
-    if need_delta_bag and (not has_delta_bag or delta_bag < float(base_params.phys_veto_min_delta_bag)):
-        phys_vetoed = True
-    if phys_vetoed and int(base_params.phys_veto_protect_top_k) <= 0:
-        return _inactive(cat_only_rr, gen_ks=gen_keys_ord)
 
     gen_an_v = float(q.gen_an[top_g])
     has_delta_an = bool(cat_an is not None and math.isfinite(cat_an) and math.isfinite(gen_an_v))

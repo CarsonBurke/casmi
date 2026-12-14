@@ -14,7 +14,7 @@ from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
-from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, formula_vector, parse_formula
+from casmi.core.chem import ELEMENT_INDEX, ELEMENT_MASSES, formula_vector, metric_key, parse_formula
 from casmi.core.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
 from casmi.core.spectra import AdductVocab
 from casmi.models.inverse.annotate import ion_deltas
@@ -50,6 +50,16 @@ _M2_SEED_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
 
 
 @lru_cache(maxsize=65536)
+def _seed_metric_key(smiles: str) -> str:
+    if not smiles:
+        return ""
+    try:
+        return str(metric_key(smiles) or "")
+    except Exception:
+        return ""
+
+
+@lru_cache(maxsize=65536)
 def _seed_m2_fp(smiles: str) -> np.ndarray | None:
     if not smiles:
         return None
@@ -73,11 +83,23 @@ PORTFOLIO_PRESETS: dict[
         ("lib", "mix", "db_all4", "db_all4", "blind", "blind"),
         (True, True, True, False, True, False),
     ),
+    "v4_full_96": (
+        ("lib_t090", "mix_t095", "db_t090", "blind_t090"),
+        (0.90, 0.95, 0.90, 0.90),
+        ("lib", "mix", "db_all4", "blind"),
+        (True, True, True, True),
+    ),
     "db_fp": (
         ("db_t090", "db_t105", "blind_t090", "blind_t105"),
         (0.90, 1.05, 0.90, 1.05),
         ("db_all4", "db_all4", "blind", "blind"),
         (True, False, True, False),
+    ),
+    "db_fp_96": (
+        ("db_t090", "db_t105", "blind_t090", "blind_t105"),
+        (0.90, 1.05, 0.90, 1.05),
+        ("db_all4", "db_all4", "blind", "blind"),
+        (True, True, True, True),
     ),
     "refine_db": (
         ("refine_t075", "refine_t092"),
@@ -140,20 +162,24 @@ def resolve_portfolio_preset(
     has_db: bool,
     trained_db: bool = False,
     has_fp: bool = False,
+    total_draws: int | None = None,
 ) -> str:
     if preset != "auto" and preset not in PORTFOLIO_PRESETS:
         raise ValueError(f"unknown portfolio preset {preset!r}")
     if context_slots <= 0:
         return "blind"
+    compact_fp = total_draws is not None and int(total_draws) <= 96
     if preset == "auto":
         if trained_db and has_db:
             if has_fp:
-                return "v4_full" if has_lib else "db_fp"
+                if has_lib:
+                    return "v4_full_96" if compact_fp else "v4_full"
+                return "db_fp_96" if compact_fp else "db_fp"
             return "v2"
         if has_lib:
             return "fp_balanced" if has_fp else "lib_only"
         return "blind_fp" if has_fp else "blind"
-    if preset in ("v1", "v2", "v4_full", "db_fp", "refine_db") and not has_db:
+    if preset in ("v1", "v2", "v4_full", "v4_full_96", "db_fp", "db_fp_96", "refine_db") and not has_db:
         if has_lib:
             return "fp_balanced" if has_fp else "lib_only"
         return "blind_fp" if has_fp else "blind"
@@ -1402,6 +1428,7 @@ class WriterCandidateProvider:
             has_db=has_db_eff,
             trained_db=self.trained_db,
             has_fp=has_fp_eff,
+            total_draws=self.total_draws,
         )
         if draws_per_slice is not None:
             eff_draws = int(draws_per_slice)
@@ -1721,13 +1748,35 @@ def make_extra_candidates_fn(
             if isinstance(rem_rows_raw, (set, frozenset))
             else ({int(r) for r in rem_rows_raw} if rem_rows_raw is not None and len(rem_rows_raw) > 0 else None)
         )
+        def _is_masked_ref(rk_v: str, smi_v: str, nb_v: dict | None = None) -> bool:
+            if ref_excl:
+                if rk_v and rk_v in ref_excl:
+                    return True
+                if nb_v is not None:
+                    for fld in ("ref_ik14", "ik14", "key", "metric_key"):
+                        fv = str(nb_v.get(fld) or "")
+                        if fv and fv in ref_excl:
+                            return True
+                if smi_v:
+                    mk_s = _seed_metric_key(smi_v)
+                    if mk_s and mk_s in ref_excl:
+                        return True
+            if rem_rows and nb_v is not None:
+                rid = nb_v.get("row_id")
+                if rid is not None and int(rid) in rem_rows:
+                    return True
+            return False
+
         spec_out: list[AnalogSeed] = []
         seen_spec: set[str] = set()
+        empty_spec_smis: list[str] = []
         for nb in seeds_ctx.get("analog_neighbors") or ():
             if len(spec_out) >= 4:
                 break
             smi = str(nb.get("ref_smiles") or "")
             rk = str(nb.get("ref_key") or "")
+            if _is_masked_ref(rk, smi, nb):
+                continue
             nb_pol = nb.get("polarity")
             eff_is_neg = (
                 int(nb_pol) < 0
@@ -1741,11 +1790,11 @@ def make_extra_candidates_fn(
                 if got is not None:
                     smi = str(got.get("smiles") or "")
                     nb = {**nb, **got}
-            if not smi or smi in seen_spec:
+            if not smi or smi in seen_spec or _is_masked_ref(rk, smi, nb):
                 continue
             mz = nb.get("ref_mz") if nb.get("ref_mz") is not None else nb.get("mz")
             w = nb.get("ref_w") if nb.get("ref_w") is not None else nb.get("w")
-            if mz is None or w is None:
+            if mz is None or w is None or len(mz) == 0 or len(w) == 0:
                 if analog_lookup is not None and rk:
                     got = _call_analog_lookup(
                         analog_lookup, rk, eff_is_neg, exclude_keys=ref_excl, removed_rows=rem_rows
@@ -1760,6 +1809,12 @@ def make_extra_candidates_fn(
                 if mz is None or w is None:
                     mz = np.zeros(0, dtype=np.float32)
                     w = np.zeros(0, dtype=np.float32)
+            mz_arr = np.asarray(mz)
+            w_arr = np.asarray(w)
+            if len(mz_arr) == 0 or len(w_arr) == 0:
+                if not _is_masked_ref(rk, smi, nb):
+                    empty_spec_smis.append(smi)
+                continue
             carrier = int(nb["carrier"]) if "carrier" in nb and nb["carrier"] is not None else -1
             if carrier < 0 and nb.get("adduct") in ad_index:
                 carrier = int(ad_carrier[ad_index[str(nb["adduct"])]])
@@ -1769,7 +1824,7 @@ def make_extra_candidates_fn(
             if sim_raw is None:
                 sim_raw = nb.get("score")
             sim = float(sim_raw) if sim_raw is not None else 0.5
-            seed = make_analog_seed(smi, np.asarray(mz), np.asarray(w), sim=sim, carrier=carrier, kind=0.0)
+            seed = make_analog_seed(smi, mz_arr, w_arr, sim=sim, carrier=carrier, kind=0.0)
             if seed is not None:
                 seen_spec.add(smi)
                 spec_out.append(seed)
@@ -1779,7 +1834,7 @@ def make_extra_candidates_fn(
                     break
                 rk, smi = str(item[0]), str(item[1])
                 sim = float(item[3]) if len(item) >= 4 else 0.5
-                if not smi or smi in seen_spec:
+                if not smi or smi in seen_spec or _is_masked_ref(rk, smi):
                     continue
                 mz = np.zeros(0, dtype=np.float32)
                 w = np.zeros(0, dtype=np.float32)
@@ -1794,21 +1849,59 @@ def make_extra_candidates_fn(
                         mz = np.asarray(got.get("mz", ()), dtype=np.float32)
                         w = np.asarray(got.get("w", ()), dtype=np.float32)
                         carrier = int(got.get("carrier", -1))
+                if len(mz) == 0 or len(w) == 0:
+                    if not _is_masked_ref(rk, smi):
+                        empty_spec_smis.append(smi)
+                    continue
                 seed = make_analog_seed(smi, mz, w, sim=sim, carrier=carrier, kind=0.0)
                 if seed is not None:
                     seen_spec.add(smi)
                     spec_out.append(seed)
 
-        db_out: list[AnalogSeed] = []
-        seen_db: set[str] = set()
         is_r2_self = bool(bag_ctx.get("is_round2_self_seed"))
         raw_pms3 = list(seeds_ctx.get("pms3_cores") or ())
-        pms3_smis = [
-            str(item[0] or "")
+        pms3_ranked = [
+            (
+                str(item[0] or ""),
+                int(item[2]) if (len(item) >= 3 and isinstance(item[2], (int, np.integer))) else 0,
+                float(item[3]) if len(item) >= 4 else 0.5,
+            )
             for item in sorted(raw_pms3, key=lambda x: -float(x[3]) if len(x) >= 4 else 0.0)
             if item and str(item[0] or "") and (len(item) < 4 or float(item[3]) >= 0.25)
         ]
-        cand_db_smis = list(dict.fromkeys(pms3_smis[:2] + [str(s or "") for s in (bag_ctx.get("cat_top_smiles") or ())[:4]]))[:4]
+        pms3_db_smis: list[str] = []
+        for smi_p, pol_p, sim_p in pms3_ranked:
+            if _is_masked_ref("", smi_p):
+                continue
+            routed_spec = False
+            if analog_lookup is not None and not is_r2_self and len(spec_out) < 4 and smi_p not in seen_spec:
+                eff_p_neg = (pol_p < 0) if pol_p != 0 else q_is_neg
+                got_p = _call_analog_lookup(
+                    analog_lookup, smi_p, eff_p_neg, exclude_keys=ref_excl, removed_rows=rem_rows
+                )
+                if got_p is not None:
+                    mz_p = np.asarray(got_p.get("mz", ()), dtype=np.float32)
+                    w_p = np.asarray(got_p.get("w", ()), dtype=np.float32)
+                    if len(mz_p) > 0 and len(w_p) > 0:
+                        seed_p = make_analog_seed(
+                            smi_p, mz_p, w_p, sim=sim_p, carrier=int(got_p.get("carrier", -1)), kind=0.0
+                        )
+                        if seed_p is not None:
+                            seen_spec.add(smi_p)
+                            spec_out.append(seed_p)
+                            routed_spec = True
+            if not routed_spec:
+                pms3_db_smis.append(smi_p)
+
+        db_out: list[AnalogSeed] = []
+        seen_db: set[str] = set()
+        cand_db_smis = list(
+            dict.fromkeys(
+                pms3_db_smis[:2]
+                + empty_spec_smis[:2]
+                + [str(s or "") for s in (bag_ctx.get("cat_top_smiles") or ())[:4]]
+            )
+        )[:4]
         for smi_s in cand_db_smis:
             if not smi_s or smi_s in seen_db:
                 continue

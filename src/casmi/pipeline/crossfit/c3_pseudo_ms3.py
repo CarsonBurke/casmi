@@ -27,6 +27,10 @@ _CROSS_ADDUCT_SHIFTS: dict[str, tuple[tuple[str, float], ...]] = {
     "[M+C2H4O2-H]-": (("[M-H]-", 60.021129),),
     "[M+Cl]-": (("[M-H]-", 35.976678),),
 }
+_DEHYDRATED_ADDUCT: dict[str, str] = {
+    "[M+H]+": "[M-H2O+H]+",
+    "[M-H]-": "[M-H2O-H]-",
+}
 
 _PARTNER_TO_SEED_ROLES: dict[str, tuple[tuple[str, str], ...]] = {
     "glycosyl": (("alcohol", "acetal"),),
@@ -355,7 +359,15 @@ def search_pseudo_ms3_cores(
                 add = normalize_adduct_alias(add_raw) or add_raw
                 mzs_np = np.asarray(mzs, dtype=np.float64)
                 ins_np = np.asarray(ins, dtype=np.float64)
-                cand_adds = [(add, 0.0), *_CROSS_ADDUCT_SHIFTS.get(add, ())]
+                cand_adds: list[tuple[str, float]] = [(add, 0.0)]
+                dehyd_add = _DEHYDRATED_ADDUCT.get(add)
+                if dehyd_add is not None:
+                    cand_adds.append((dehyd_add, M_H2O))
+                for ra, sh in _CROSS_ADDUCT_SHIFTS.get(add, ()):
+                    cand_adds.append((ra, sh))
+                    dehyd_ra = _DEHYDRATED_ADDUCT.get(ra)
+                    if dehyd_ra is not None and dehyd_ra != add:
+                        cand_adds.append((dehyd_ra, sh + M_H2O))
                 for ref_add, add_sh in cand_adds:
                     ag_pmz = pmz - add_sh - nl_m
                     if ag_pmz < 70.0:

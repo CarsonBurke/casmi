@@ -211,3 +211,46 @@ def test_detect_neutral_losses_scales_tolerance_for_high_mass() -> None:
     det = c3_pseudo_ms3.detect_neutral_losses(q_scans, specs, mz_tol=0.02)
     assert len(det) == 1
     assert det[0][1] == "C5H10O5"
+
+
+def test_search_pseudo_ms3_cores_pairs_h2o_shift_only_with_dehydrated_adduct() -> None:
+    from types import SimpleNamespace
+
+    core_smi = "Oc1ccccc1C(=O)O"
+    core_mass = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(core_smi)))
+    dehyd_pmz = core_mass - c3_pseudo_ms3.M_H2O + 1.007276
+    pentose = "OC1COC(O)C(O)C1O"
+    p_site = gen_couple.role_sites(pentose, "glycosyl")[0]
+    specs = c3_pseudo_ms3.clean_partner_specs({("glycosyl", "C5H10O5"): [(pentose, p_site, 300)]})
+    nl_da = float(specs[0][3])
+
+    fake_pidx = SimpleNamespace(
+        row_ids=np.array([0, 1], dtype=np.int64),
+        keys=np.asarray(["WRONG_MH_KEY", "RIGHT_DEHYD_KEY"], dtype=object),
+        ik14s=np.asarray(["WRONG_MH_KEY", "RIGHT_DEHYD_KEY"], dtype=object),
+        adducts=np.asarray(["[M+H]+", "[M-H2O+H]+"], dtype=object),
+        pmz=np.array([dehyd_pmz, dehyd_pmz], dtype=np.float64),
+        mz=np.array([65.0, 93.0, 121.0, 65.0, 93.0, 121.0], dtype=np.float32),
+        inten=np.array([0.4, 0.8, 1.0, 0.4, 0.8, 1.0], dtype=np.float32),
+        off=np.array([0, 3, 6], dtype=np.int64),
+    )
+    fake_an = SimpleNamespace(
+        by_pol={1: fake_pidx},
+        ref_smiles={"WRONG_MH_KEY": "c1ccccc1O", "RIGHT_DEHYD_KEY": core_smi},
+    )
+    pms3_idx = c3_pseudo_ms3.AnalogPseudoMS3Index(fake_an)
+    q_scans = {
+        "Q1": [
+            {
+                "precursor_mz": core_mass + nl_da + 1.007276,
+                "adduct": "[M+H]+",
+                "mz": np.array([65.0, 93.0, 121.0, dehyd_pmz], dtype=np.float64),
+                "intensity": np.array([0.4, 0.8, 1.0, 0.9], dtype=np.float32),
+            }
+        ]
+    }
+    det = {"Q1": c3_pseudo_ms3.detect_neutral_losses(q_scans["Q1"], specs)}
+    assert len(det["Q1"]) == 1
+    hits = c3_pseudo_ms3.search_pseudo_ms3_cores(q_scans, det, {}, analog_index=pms3_idx)
+    hit_keys = [h[0] for h in hits["Q1"]]
+    assert hit_keys == ["RIGHT_DEHYD_KEY"]

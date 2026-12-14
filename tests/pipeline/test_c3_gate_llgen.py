@@ -1785,6 +1785,76 @@ def test_phys_veto_fail_closed_and_protect_top_k_preserves_tail_cat_ratios() -> 
     assert [k for k, _ in res_zero] == cat_k
 
 
+def test_phys_veto_filters_per_candidate_and_matches_fit_parity() -> None:
+    fit_mod = _load_script("fit_c3_gate_v2", "scripts/crossfit/fit_c3_gate_v2.py")
+    cat_k = ["C1", "C2"]
+    cat_s = np.array([5.0, 4.0], dtype=np.float64)
+    cat_i = np.array([0.2, 0.0], dtype=np.float64)
+    gen_k = ["G_DECOY", "G_TRUTH"]
+    gen_s1 = np.array([6.0, 5.5], dtype=np.float64)
+    gen_cr = np.array([0.2, 0.2], dtype=np.float64)
+    gen_i = np.array([1.0, 0.9], dtype=np.float64)
+    gen_an = np.array([0.1, 0.1], dtype=np.float64)
+    gen_ll = np.array([-1.0, 1.4], dtype=np.float64)
+    p = c3_gate.BayesianInterleaveParams(
+        bias=3.5,
+        w_delta_ll_gen=1.5,
+        phys_veto_min_delta_ll_gen=0.2,
+        phys_veto_min_delta_bag=0.0,
+        phys_veto_protect_top_k=0,
+        max_pi=0.95,
+    )
+    ranked = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s,
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        gen_ll_gen=gen_ll,
+        cat_anchor_ll_gen=0.2,
+        cat_top1_bag=5.0,
+        has_iso=True,
+        params=p,
+    )
+    keys = [k for k, _ in ranked]
+    assert keys[0] == "G_TRUTH"
+    assert "G_DECOY" not in keys
+
+    q = fit_mod.OOFQuery(
+        molecule_id="Q1",
+        truth_key="G_TRUTH",
+        stratum="c3a",
+        cluster="cl1",
+        cat_keys=cat_k,
+        cat_scores=cat_s,
+        cat_iso=cat_i,
+        cat_top1_prior=0.0,
+        cat_top1_ll_gen=0.2,
+        cat_anchor_iso_joint=0.2,
+        cat_anchor_ll_gen=0.2,
+        c1_prob=0.0,
+        gen_keys=gen_k,
+        gen_s1=gen_s1,
+        gen_cross=gen_cr,
+        gen_iso=gen_i,
+        gen_an=gen_an,
+        gen_pms3=np.zeros(2, dtype=np.float64),
+        gen_prior=np.zeros(2, dtype=np.float64),
+        gen_ll_gen=gen_ll,
+        has_iso=True,
+        cat_s1=np.array([4.8, 3.8], dtype=np.float64),
+        cat_cross=np.array([0.2, 0.2], dtype=np.float64),
+    )
+    pq = fit_mod.prepare_query(q, p)
+    x = fit_mod.params_to_vec(p)
+    rr_fit, _ = fit_mod._score_and_margin(pq, x, is_c12=False)
+    rr_srv = 1.0 / (keys.index("G_TRUTH") + 1)
+    assert rr_fit == pytest.approx(rr_srv, abs=1e-12)
+
+
 def test_zero_comments_and_zero_docstrings_in_leap4_files() -> None:
     repo = Path(__file__).resolve().parents[2]
     targets = [

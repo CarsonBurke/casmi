@@ -126,7 +126,9 @@ def route_group(route: str) -> str:
         return "coco"
     if head in ("spec", "spec2"):
         return "spec"
-    if head in ("pcmove", "pcswitch", "move", "switch", "gmove", "wref"):
+    if head in ("c3_writer", "wref"):
+        return "c3_writer"
+    if head in ("pcmove", "pcswitch", "move", "switch", "gmove"):
         return "iso"
     if head == "exchange":
         return "exch"
@@ -159,11 +161,14 @@ def select_stratified_topk(
     routes: list[str],
     *,
     max_gen: int = 192,
+    quota_gen: int | None = None,
     min_per_group: int = 28,
     group_scores: dict[str, np.ndarray] | None = None,
+    sort_by_score: bool = True,
 ) -> np.ndarray:
     n = len(scores)
-    if n <= max_gen:
+    eff_quota_gen = max_gen if quota_gen is None else min(max_gen, max(1, int(quota_gen)))
+    if n <= eff_quota_gen:
         return np.argsort(-scores, kind="stable")
     order = np.argsort(-scores, kind="stable")
     selected: list[int] = []
@@ -173,11 +178,14 @@ def select_stratified_topk(
         grp = route_group(routes[idx])
         by_grp.setdefault(grp, []).append(idx)
     g_ovr = group_scores or {}
-    prot_scale = min(1.0, max_gen / 96.0)
+    prot_scale = min(1.0, eff_quota_gen / 96.0)
     prot_alloc: dict[str, int] = {}
     for g, q in _GROUP_QUOTA_ORDER:
         if g in by_grp and g in _PROTECTED_QUOTAS:
-            prot_alloc[g] = max(1, min(min_per_group, int(round(q * prot_scale))))
+            if g == "c3_writer":
+                prot_alloc[g] = max(1, min(min_per_group, eff_quota_gen // 2, 24))
+            else:
+                prot_alloc[g] = max(1, min(min_per_group, int(round(q * prot_scale))))
     other_grps: list[tuple[str, int]] = []
     seen_g: set[str] = set(prot_alloc.keys())
     for g, q in _GROUP_QUOTA_ORDER:
@@ -189,7 +197,7 @@ def select_stratified_topk(
             other_grps.append((g, min(6, min_per_group)))
     prot_used = sum(min(prot_alloc[g], len(by_grp[g])) for g in prot_alloc)
     other_raw = sum(q for _, q in other_grps)
-    other_cap = max(0, int(0.80 * max_gen) - prot_used)
+    other_cap = max(0, int(0.80 * eff_quota_gen) - prot_used)
     other_scale = min(1.0, other_cap / max(other_raw, 1)) if other_raw > 0 else 1.0
     ordered_grps: list[tuple[str, int]] = []
     for g, _ in _GROUP_QUOTA_ORDER:
@@ -212,7 +220,8 @@ def select_stratified_topk(
         if idx not in chosen:
             chosen.add(idx)
             selected.append(idx)
-    selected.sort(key=lambda i: -float(scores[i]))
+    if sort_by_score:
+        selected.sort(key=lambda i: -float(scores[i]))
     return np.asarray(selected, dtype=np.int64)
 
 

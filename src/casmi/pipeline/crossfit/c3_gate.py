@@ -311,6 +311,71 @@ def _softmax_topk(scores: np.ndarray, temp: float, topk: int) -> np.ndarray:
     return out
 
 
+def filter_phys_veto_gen_indices(
+    gen_ord: np.ndarray,
+    s1: np.ndarray,
+    cr: np.ndarray,
+    iso: np.ndarray,
+    *,
+    gen_ll_gen: np.ndarray | None,
+    gen_explained: np.ndarray | None,
+    ref_cat_iso: float,
+    ref_ll_gen: float | None,
+    ref_explained_v: float | None,
+    cat_top1_bag: float | None,
+    has_iso: bool,
+    params: BayesianInterleaveParams,
+) -> tuple[np.ndarray, bool]:
+    need_delta_iso = float(params.phys_veto_min_delta_iso) > -1e8
+    need_delta_ll = float(params.phys_veto_min_delta_ll_gen) > -1e8
+    need_delta_exp = float(params.phys_veto_min_delta_explained) > -1e8
+    need_max_cat_exp = float(params.phys_veto_max_cat_explained) <= 1.0
+    need_delta_bag = float(params.phys_veto_min_delta_bag) > -1e8
+    any_per_cand = need_delta_iso or need_delta_ll or need_delta_exp or need_delta_bag
+    if not (any_per_cand or need_max_cat_exp):
+        return gen_ord, False
+    if not has_iso and (need_delta_iso or need_delta_ll or need_delta_exp or need_max_cat_exp):
+        return gen_ord, True
+    if need_max_cat_exp and (
+        ref_explained_v is None or ref_explained_v >= float(params.phys_veto_max_cat_explained)
+    ):
+        return gen_ord, True
+    if not any_per_cand:
+        return gen_ord, False
+    ll_g = np.asarray(gen_ll_gen, dtype=np.float64) if gen_ll_gen is not None else None
+    ge_arr = np.asarray(gen_explained, dtype=np.float64) if gen_explained is not None else None
+    bag_c = float(cat_top1_bag) if (cat_top1_bag is not None and math.isfinite(float(cat_top1_bag))) else None
+    passing: list[int] = []
+    for gi in gen_ord.tolist():
+        if need_delta_iso:
+            if not np.isfinite(iso[gi]) or not np.isfinite(ref_cat_iso):
+                continue
+            if float(iso[gi] - ref_cat_iso) < float(params.phys_veto_min_delta_iso):
+                continue
+        if need_delta_ll:
+            if ref_ll_gen is None or ll_g is None or gi >= len(ll_g) or not math.isfinite(float(ll_g[gi])):
+                continue
+            if float(np.clip(float(ll_g[gi]) - ref_ll_gen, -6.0, 6.0)) < float(params.phys_veto_min_delta_ll_gen):
+                continue
+        if need_delta_exp:
+            if ref_explained_v is None or ge_arr is None or gi >= len(ge_arr) or not math.isfinite(float(ge_arr[gi])):
+                continue
+            if float(np.clip(float(ge_arr[gi]) - ref_explained_v, -1.0, 1.0)) < float(
+                params.phys_veto_min_delta_explained
+            ):
+                continue
+        if need_delta_bag:
+            bag_g = float(s1[gi] + cr[gi])
+            if bag_c is None or not math.isfinite(bag_g):
+                continue
+            if float(np.clip(bag_g - bag_c, -12.0, 12.0)) < float(params.phys_veto_min_delta_bag):
+                continue
+        passing.append(gi)
+    if passing:
+        return np.asarray(passing, dtype=np.int64), False
+    return gen_ord, True
+
+
 def interleave_c3_bayesian_probs(
     cat_keys: list[str],
     cat_scores: np.ndarray,
@@ -426,13 +491,41 @@ def interleave_c3_bayesian_probs(
         return [(gen_keys[int(gi)], float(p_g_only[pos])) for pos, gi in enumerate(gen_ord.tolist())]
 
     top_c = int(cat_ord[0])
-    top_g = int(gen_ord[0])
     cat_margin = float(cat_s[top_c] - cat_s[int(cat_ord[1])]) if len(cat_ord) >= 2 else 0.0
     ref_cat_iso = (
         float(cat_anchor_iso_joint)
         if (cat_anchor_iso_joint is not None and np.isfinite(float(cat_anchor_iso_joint)))
         else float(cat_i[top_c])
     )
+    ref_ll_gen: float | None = None
+    if has_iso:
+        if cat_anchor_ll_gen is not None and math.isfinite(float(cat_anchor_ll_gen)):
+            ref_ll_gen = float(cat_anchor_ll_gen)
+        elif cat_top1_ll_gen is not None and math.isfinite(float(cat_top1_ll_gen)):
+            ref_ll_gen = float(cat_top1_ll_gen)
+    ref_explained_v: float | None = None
+    if has_iso:
+        if cat_anchor_explained is not None and math.isfinite(float(cat_anchor_explained)):
+            ref_explained_v = float(cat_anchor_explained)
+        elif cat_top1_explained is not None and math.isfinite(float(cat_top1_explained)):
+            ref_explained_v = float(cat_top1_explained)
+    gen_ord, phys_vetoed = filter_phys_veto_gen_indices(
+        gen_ord,
+        s1,
+        cr,
+        iso,
+        gen_ll_gen=gen_ll_gen,
+        gen_explained=gen_explained,
+        ref_cat_iso=ref_cat_iso,
+        ref_ll_gen=ref_ll_gen,
+        ref_explained_v=ref_explained_v,
+        cat_top1_bag=cat_top1_bag,
+        has_iso=has_iso,
+        params=params,
+    )
+    if phys_vetoed and int(params.phys_veto_protect_top_k) <= 0:
+        return cat_only
+    top_g = int(gen_ord[0])
     delta_iso = (
         float(iso[top_g] - ref_cat_iso)
         if (has_iso and np.isfinite(iso[top_g]) and np.isfinite(ref_cat_iso))
@@ -446,38 +539,22 @@ def interleave_c3_bayesian_probs(
         - params.w_cat_prior * max(float(cat_top1_prior), 0.0)
         + params.w_pms3_top1 * float(np.clip(pm[top_g], 0.0, 1.0))
     )
-    ref_ll_gen: float | None = None
-    if has_iso:
-        if cat_anchor_ll_gen is not None and math.isfinite(float(cat_anchor_ll_gen)):
-            ref_ll_gen = float(cat_anchor_ll_gen)
-        elif cat_top1_ll_gen is not None and math.isfinite(float(cat_top1_ll_gen)):
-            ref_ll_gen = float(cat_top1_ll_gen)
-    delta_ll_gen_v: float | None = None
     if has_iso and ref_ll_gen is not None and math.isfinite(ref_ll_gen):
         if params.w_cat_ll_deficit != 0.0:
             ll_deficit = min(max(0.0, float(params.ll_gen_ref) - ref_ll_gen), 6.0)
             logit += float(params.w_cat_ll_deficit) * ll_deficit
-        if gen_ll_gen is not None:
+        if gen_ll_gen is not None and params.w_delta_ll_gen != 0.0:
             ll_g = np.asarray(gen_ll_gen, dtype=np.float64)
             if top_g < len(ll_g) and math.isfinite(float(ll_g[top_g])):
                 delta_ll_gen_v = float(np.clip(float(ll_g[top_g]) - ref_ll_gen, -6.0, 6.0))
-                if params.w_delta_ll_gen != 0.0:
-                    logit += float(params.w_delta_ll_gen) * delta_ll_gen_v
-    ref_explained_v: float | None = None
-    if has_iso:
-        if cat_anchor_explained is not None and math.isfinite(float(cat_anchor_explained)):
-            ref_explained_v = float(cat_anchor_explained)
-        elif cat_top1_explained is not None and math.isfinite(float(cat_top1_explained)):
-            ref_explained_v = float(cat_top1_explained)
+                logit += float(params.w_delta_ll_gen) * delta_ll_gen_v
     if has_iso and params.w_cat_explained != 0.0 and ref_explained_v is not None:
         logit -= float(params.w_cat_explained) * float(np.clip(ref_explained_v, 0.0, 1.0))
-    delta_explained_v: float | None = None
-    if has_iso and ref_explained_v is not None and gen_explained is not None:
+    if has_iso and ref_explained_v is not None and gen_explained is not None and params.w_delta_explained != 0.0:
         ge_arr = np.asarray(gen_explained, dtype=np.float64)
         if top_g < len(ge_arr) and math.isfinite(float(ge_arr[top_g])):
             delta_explained_v = float(np.clip(float(ge_arr[top_g]) - ref_explained_v, -1.0, 1.0))
-            if params.w_delta_explained != 0.0:
-                logit += float(params.w_delta_explained) * delta_explained_v
+            logit += float(params.w_delta_explained) * delta_explained_v
     if has_iso and params.w_delta_r_slate != 0.0 and gen_r_slate is not None and cat_anchor_r_slate is not None:
         rs_arr = np.asarray(gen_r_slate, dtype=np.float64)
         if top_g < len(rs_arr) and math.isfinite(float(rs_arr[top_g])) and math.isfinite(float(cat_anchor_r_slate)):
@@ -496,44 +573,11 @@ def interleave_c3_bayesian_probs(
             logit += float(params.w_delta_ll_obs) * float(
                 np.clip(float(lo_arr[top_g]) - float(cat_anchor_ll_obs), -6.0, 6.0)
             )
-    delta_bag_v: float | None = None
-    if cat_top1_bag is not None:
+    if cat_top1_bag is not None and params.w_delta_bag != 0.0:
         bag_c = float(cat_top1_bag)
         bag_g = float(s1[top_g] + cr[top_g])
         if math.isfinite(bag_c) and math.isfinite(bag_g):
-            delta_bag_v = float(np.clip(bag_g - bag_c, -12.0, 12.0))
-            if params.w_delta_bag != 0.0:
-                logit += float(params.w_delta_bag) * delta_bag_v
-    need_delta_iso = float(params.phys_veto_min_delta_iso) > -1e8
-    need_delta_ll = float(params.phys_veto_min_delta_ll_gen) > -1e8
-    need_delta_exp = float(params.phys_veto_min_delta_explained) > -1e8
-    need_max_cat_exp = float(params.phys_veto_max_cat_explained) <= 1.0
-    need_delta_bag = float(params.phys_veto_min_delta_bag) > -1e8
-    phys_vetoed = False
-    if not has_iso:
-        if need_delta_iso or need_delta_ll or need_delta_exp or need_max_cat_exp:
-            phys_vetoed = True
-    else:
-        if need_delta_iso and (
-            not np.isfinite(iso[top_g])
-            or not np.isfinite(ref_cat_iso)
-            or delta_iso < float(params.phys_veto_min_delta_iso)
-        ):
-            phys_vetoed = True
-        if need_delta_ll and (delta_ll_gen_v is None or delta_ll_gen_v < float(params.phys_veto_min_delta_ll_gen)):
-            phys_vetoed = True
-        if need_delta_exp and (
-            delta_explained_v is None or delta_explained_v < float(params.phys_veto_min_delta_explained)
-        ):
-            phys_vetoed = True
-        if need_max_cat_exp and (
-            ref_explained_v is None or ref_explained_v >= float(params.phys_veto_max_cat_explained)
-        ):
-            phys_vetoed = True
-    if need_delta_bag and (delta_bag_v is None or delta_bag_v < float(params.phys_veto_min_delta_bag)):
-        phys_vetoed = True
-    if phys_vetoed and int(params.phys_veto_protect_top_k) <= 0:
-        return cat_only
+            logit += float(params.w_delta_bag) * float(np.clip(bag_g - bag_c, -12.0, 12.0))
     if params.w_delta_an != 0.0 and cat_top1_an is not None:
         an_c = float(cat_top1_an)
         an_g = float(an[top_g])

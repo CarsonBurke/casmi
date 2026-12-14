@@ -360,6 +360,15 @@ def _average_prob_arrays(arrs: list[np.ndarray]) -> np.ndarray:
     return (acc / np.maximum(cnt, 1.0)).astype(np.float32)
 
 
+def _average_logit_probs(arrs: list[np.ndarray]) -> np.ndarray:
+    if len(arrs) == 1:
+        x = np.clip(np.asarray(arrs[0], dtype=np.float64), -30.0, 30.0)
+        return (1.0 / (1.0 + np.exp(-x))).astype(np.float32)
+    mean_logits = _average_prob_arrays(arrs)
+    x = np.clip(mean_logits.astype(np.float64), -30.0, 30.0)
+    return (1.0 / (1.0 + np.exp(-x))).astype(np.float32)
+
+
 def _average_l2_normalized(arrs: list[np.ndarray]) -> np.ndarray:
     normed: list[np.ndarray] = []
     for a in arrs:
@@ -380,6 +389,7 @@ def _score_formula_candidates(
     mass_model: object | None = None,
     formula_scorers: list[tuple[torch.Tensor, object, float]] | None = None,
     mass_models: list[object] | None = None,
+    bag_iso_scorers: list[tuple[torch.Tensor, object]] | None = None,
     f_sizes: np.ndarray | None = None,
     obs_iso: np.ndarray | None = None,
     adduct: str | None = None,
@@ -432,8 +442,28 @@ def _score_formula_candidates(
             mt = mass_model.mass_term(torch.from_numpy(ppm.astype(np.float32)).to(m_dev)).float().cpu().numpy()
         scores += np.nan_to_num(mt.astype(np.float64), nan=-1e6, posinf=0.0, neginf=-1e6)
     if f_sizes is not None:
-        scores += 0.30 * np.log1p(np.maximum(f_sizes, 0.0))
-    if obs_iso is not None and float(obs_iso[1]) > 0.0:
+        scores += 0.10 * np.log1p(np.minimum(np.maximum(f_sizes, 0.0), 500.0))
+    used_bag_iso = False
+    if bag_iso_scorers:
+        bi_sum = np.zeros(len(f_arr), dtype=np.float64)
+        n_bi = 0
+        with torch.no_grad():
+            for obs_t, bm in bag_iso_scorers:
+                if obs_t is None or bm is None or not hasattr(bm, "iso_loglik"):
+                    continue
+                with contextlib.suppress(Exception):
+                    b_dev = _model_device(bm, eff_device)
+                    f_t = torch.from_numpy(f_arr).to(b_dev)
+                    o_t = obs_t.to(b_dev)
+                    iso_w_fn = getattr(bm, "iso_w", None)
+                    w_iso_m = float(iso_w_fn().float().item()) if callable(iso_w_fn) else 1.0
+                    il_m = (w_iso_m * bm.iso_loglik(o_t[None, None], f_t[None]).squeeze(0).float()).cpu().numpy()
+                    bi_sum += np.nan_to_num(il_m.astype(np.float64), nan=0.0, posinf=0.0, neginf=-12.0)
+                    n_bi += 1
+        if n_bi > 0:
+            scores += bi_sum / n_bi
+            used_bag_iso = True
+    if not used_bag_iso and obs_iso is not None and float(obs_iso[1]) > 0.0:
         with contextlib.suppress(Exception):
             iso_ll = isotopes.score_candidate_isotopes(obs_iso, f_arr, adduct=adduct)[..., -1]
             iso_clean = np.nan_to_num(iso_ll.astype(np.float64), nan=0.0, posinf=0.0, neginf=-12.0)
@@ -1295,13 +1325,16 @@ def _select_candidate_formulas(
     mass_model: object | None = None,
     formula_scorers: list[tuple[torch.Tensor, object, float]] | None = None,
     mass_models: list[object] | None = None,
+    bag_iso_scorers: list[tuple[torch.Tensor, object]] | None = None,
     group_size: np.ndarray | None = None,
     q_scans: list[dict] | None = None,
+    ppm: float = 15.0,
     allow_decomp: bool = True,
     max_decomp: int = 32,
 ) -> tuple[np.ndarray, np.ndarray]:
     f_map: dict[tuple[int, ...], tuple[np.ndarray, float, float]] = {}
-    tol = max(0.015, 15e-6 * max(abs(qm), 200.0)) if (np.isfinite(qm) and qm > 0.0) else 0.015
+    eff_ppm = max(15.0, float(ppm))
+    tol = max(0.015, eff_ppm * 1e-6 * max(abs(qm), 200.0)) if (np.isfinite(qm) and qm > 0.0) else 0.015
     if np.isfinite(qm) and qm > 0.0 and group_mass_sorted is not None and group_formula is not None and len(group_mass_sorted) > 0:
         lo = int(np.searchsorted(group_mass_sorted, qm - tol, "left"))
         hi = int(np.searchsorted(group_mass_sorted, qm + tol, "right"))
@@ -1340,18 +1373,8 @@ def _select_candidate_formulas(
                         fmass = float(fv.astype(np.float64) @ ELEMENT_MASSES)
                         f_map[fk] = (np.asarray(fv, dtype=np.int16), fmass, 0.0)
     best_obs, best_adduct = _best_query_precursor_isotopes(q_scans)
-    best_abs_ppm = (
-        min(abs(qm - m) / max(m, 1.0) * 1e6 for _, m, _ in f_map.values())
-        if (f_map and np.isfinite(qm) and qm > 0.0)
-        else float("inf")
-    )
-    if (
-        allow_decomp
-        and np.isfinite(qm)
-        and 50.0 <= qm <= 2500.0
-        and (qm > 550.0 or len(f_map) < 8 or best_abs_ppm > 6.0)
-    ):
-        tol_decomp = max(0.015, 20e-6 * max(abs(qm), 200.0))
+    if allow_decomp and np.isfinite(qm) and 50.0 <= qm <= 2500.0:
+        tol_decomp = max(0.015, max(20.0, eff_ppm) * 1e-6 * max(abs(qm), 200.0))
         decomp_f = decompose_mass_chnops(
             qm,
             tol_decomp,
@@ -1382,6 +1405,7 @@ def _select_candidate_formulas(
         or (formula_u is not None and formula_mod is not None and formula_w != 0.0)
         or bool(mass_models and any(_has_mass_term(mm) for mm in mass_models))
         or _has_mass_term(mass_model)
+        or bool(bag_iso_scorers)
         or (group_size is not None)
         or (best_obs is not None and float(best_obs[1]) > 0.0)
     )
@@ -1396,6 +1420,7 @@ def _select_candidate_formulas(
             mass_model=mass_model,
             formula_scorers=formula_scorers,
             mass_models=mass_models,
+            bag_iso_scorers=bag_iso_scorers,
             f_sizes=f_sizes,
             obs_iso=best_obs,
             adduct=best_adduct,
@@ -1425,6 +1450,7 @@ class OnlineC3Engine:
         coco_index: c3_guided.Coco9216Index | None = None,
         coco_cache_dir: Path | None = None,
         use_coco: bool = True,
+        ppm: float = 15.0,
         gate_c1_max: float = 0.75,
         gate_iso_max: float = 2.0,
         gate_ll_gen_max: float = 0.75,
@@ -1447,6 +1473,7 @@ class OnlineC3Engine:
             raise ValueError(f"gate_iso_metric must be 'll_gen' or 'score', got {gate_iso_metric!r}")
         self.assets = assets
         self.device: torch.device = getattr(assets, "device", torch.device("cpu"))
+        self.ppm = max(15.0, float(ppm))
         self.gate_c1_max = float(gate_c1_max)
         self.gate_iso_max = float(gate_iso_max)
         self.gate_ll_gen_max = float(gate_ll_gen_max)
@@ -2158,7 +2185,7 @@ class OnlineC3Engine:
             sel_out: dict[str, dict],
         ) -> tuple[list[str], int]:
             added = 0
-            min_grp = max(4, min(28, self.max_iso_cands // 3))
+            min_grp = max(4, min(28, self.max_iso_cands // 2))
             pre_entries: list[tuple[str, list, list[int], np.ndarray, np.ndarray, np.ndarray, list[str], list[str], list[float | None], np.ndarray, set[str]]] = []
             all_keep_smis: list[str] = []
             for m in c_mids:
@@ -2212,7 +2239,11 @@ class OnlineC3Engine:
                     dtype=np.float64,
                 )
 
-                s1_w_ok = np.isfinite(s1_arr) & (s1_arr > -1e6) & (np.array([r == "c3_writer" for r in routes], dtype=bool))
+                s1_w_ok = (
+                    np.isfinite(s1_arr)
+                    & (s1_arr > -1e6)
+                    & (np.array([r == "c3_writer" or r.startswith("wref:") for r in routes], dtype=bool))
+                )
                 if int(s1_w_ok.sum()) >= 2:
                     s1_wm = float(np.mean(s1_arr[s1_w_ok]))
                     s1_wsd = float(np.std(s1_arr[s1_w_ok]))
@@ -2229,9 +2260,11 @@ class OnlineC3Engine:
                 ord_local = c3_site_score.select_stratified_topk(
                     pre_sc,
                     routes,
-                    max_gen=self.max_iso_cands,
+                    max_gen=max(self.max_iso_cands, int(self.max_iso_cands * 1.5)),
+                    quota_gen=self.max_iso_cands,
                     min_per_group=min_grp,
                     group_scores={"pms3": pms_rank, "c3_writer": writer_rank},
+                    sort_by_score=False,
                 )
                 for loc_j in ord_local.tolist():
                     all_sel_smis.append(g_list[keep_idx[loc_j]][1])
@@ -2268,6 +2301,8 @@ class OnlineC3Engine:
                     s1_sel.append(float(s1_arr[loc_j]))
                     wlp_sel.append(wlp_keep[loc_j])
                     wc_sel.append(int(wc_keep[loc_j]))
+                    if len(s_sel) >= self.max_iso_cands:
+                        break
                 if not s_sel:
                     continue
                 sel_out[m] = {
@@ -2369,11 +2404,20 @@ class OnlineC3Engine:
                                             )
                                             else None
                                         )
+                                        obs_iso_all = u_chunk.get("obs_iso") if u_chunk is not None else None
+                                        has_bag_iso = bool(
+                                            obs_iso_all is not None and hasattr(bag_model, "iso_loglik")
+                                        )
                                         for m in chunk_mids:
                                             qm = float(q_mass_by_mid.get(m, float("nan")))
                                             guided_smis = list(top_smis_map.get(m, ()))[:16]
                                             bi = valid_bag_idx.get(m)
                                             f_u = formula_u_all[bi] if (formula_u_all is not None and bi is not None) else None
+                                            m_bag_iso = (
+                                                [(obs_iso_all[bi], bag_model)]
+                                                if (has_bag_iso and obs_iso_all is not None and bi is not None)
+                                                else None
+                                            )
                                             top_f_by_mid[m] = _select_candidate_formulas(
                                                 qm,
                                                 f_u,
@@ -2386,8 +2430,10 @@ class OnlineC3Engine:
                                                 self.device,
                                                 top_k=6,
                                                 mass_model=eff_mass_model,
+                                                bag_iso_scorers=m_bag_iso,
                                                 group_size=self._group_size,
                                                 q_scans=q_scans_by_mid.get(m, []),
+                                                ppm=self.ppm,
                                             )
                                         if u_chunk is not None and stage_gpu:
                                             u_chunk = {
@@ -2412,6 +2458,7 @@ class OnlineC3Engine:
                                     bit_scales: list[float] = []
                                     formula_heads: list[tuple[torch.Tensor, object, float]] = []
                                     mass_head_models: list[object] = []
+                                    bag_iso_heads: list[tuple[torch.Tensor, object]] = []
                                     ens_u_acc: list[dict[str, torch.Tensor]] = []
                                     if bag_mids:
                                         scans_arr = np.stack(scans_rows, axis=0).astype(np.int32, copy=False)
@@ -2444,11 +2491,11 @@ class OnlineC3Engine:
                                                 bits_t = u_m.get("bits")
                                                 if bits_t is not None:
                                                     fp_bits_list.append(
-                                                        torch.sigmoid(bits_t.float()).cpu().numpy().astype(np.float32, copy=False)
+                                                        bits_t.float().cpu().numpy().astype(np.float32, copy=False)
                                                     )
                                                 elif bq_t is not None:
                                                     fp_fallback_list.append(
-                                                        torch.sigmoid(bq_t.float()).cpu().numpy().astype(np.float32, copy=False)
+                                                        bq_t.float().cpu().numpy().astype(np.float32, copy=False)
                                                     )
                                                 if getattr(getattr(bm, "cfg", None), "formula", False):
                                                     fu_t = u_m.get("formula")
@@ -2458,6 +2505,9 @@ class OnlineC3Engine:
                                                         formula_heads.append((fu_t.float().cpu(), fmod_m, fw_m))
                                                     if hasattr(bm, "mass_weight"):
                                                         mass_head_models.append(bm)
+                                                obs_iso_m = u_m.get("obs_iso")
+                                                if obs_iso_m is not None and hasattr(bm, "iso_loglik"):
+                                                    bag_iso_heads.append((obs_iso_m.detach().cpu(), bm))
                                                 if bag_ens_has_u_pre:
                                                     ens_u_acc.append(
                                                         {
@@ -2473,7 +2523,7 @@ class OnlineC3Engine:
                                             bq_np = _average_l2_normalized(bq_m2_list)
                                         fp_src = fp_bits_list if fp_bits_list else fp_fallback_list
                                         if fp_src:
-                                            fp_probs_np = _average_prob_arrays(fp_src)
+                                            fp_probs_np = _average_logit_probs(fp_src)
                                         if bit_scales:
                                             bit_scale_val = float(np.mean(bit_scales))
                                         if formula_heads:
@@ -2491,6 +2541,11 @@ class OnlineC3Engine:
                                             if (bi is not None and formula_heads)
                                             else None
                                         )
+                                        m_bag_iso = (
+                                            [(oi_m[bi], bm_m) for oi_m, bm_m in bag_iso_heads]
+                                            if (bi is not None and bag_iso_heads)
+                                            else None
+                                        )
                                         top_f_by_mid[m] = _select_candidate_formulas(
                                             qm,
                                             None,
@@ -2504,10 +2559,13 @@ class OnlineC3Engine:
                                             top_k=6,
                                             formula_scorers=m_f_scorers,
                                             mass_models=mass_head_models or None,
+                                            bag_iso_scorers=m_bag_iso,
                                             group_size=self._group_size,
                                             q_scans=q_scans_by_mid.get(m, []),
+                                            ppm=self.ppm,
                                         )
                                     formula_heads = []
+                                    bag_iso_heads = []
                                     _clear_cuda_cache(self.device)
                                     break
                                 except RuntimeError as exc:
@@ -2534,6 +2592,7 @@ class OnlineC3Engine:
                                 mass_model=None,
                                 group_size=self._group_size,
                                 q_scans=q_scans_by_mid.get(m, []),
+                                ppm=self.ppm,
                             )
 
                     excl_by_mid: dict[str, set[str]] = {}
@@ -2940,6 +2999,7 @@ class OnlineC3Engine:
                                             pm["f_u_np"],
                                             eff_extra_fn,
                                             query_fp_probs=pm["q_fp_probs"],
+                                            top_formula_lls=pm["top_formula_lls"],
                                             coco_seeds=coco_seeds_by_mid[m],
                                             db_keys=db_keys,
                                         )
@@ -2983,6 +3043,7 @@ class OnlineC3Engine:
                                             pm["f_u_np"],
                                             eff_extra_fn,
                                             query_fp_probs=pm["q_fp_probs"],
+                                            top_formula_lls=pm["top_formula_lls"],
                                             coco_seeds=coco_seeds_by_mid[m],
                                             db_keys=db_keys,
                                         )
