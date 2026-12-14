@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["playwright>=1.49"]
+# dependencies = ["playwright>=1.49", "secretstorage>=3.3", "cryptography>=42"]
 # ///
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from pathlib import Path
 COMPETITION = "enveda-CASMI26-molecule-id-mass-spectra"
 DEFAULT_OWNER = "marvintmb"
 DEFAULT_SSH_HOST = "amd"
+HELIUM_COOKIES = Path.home() / ".config/net.imput.helium/Default/Cookies"
 DEFAULT_KAGGLE_PYTHON = Path.home() / ".local/share/pipx/venvs/kaggle/bin/python"
 SHM = Path("/dev/shm")
 
@@ -34,9 +35,15 @@ FAIL_RES = (
     re.compile(r"SystemExit\b"),
 )
 CHECK_MARK = "KQ_SUBMISSION_CHECK"
+COMMIT_ERROR_RE = re.compile(r"An error occurred while committing kernel[^\n]*|ConcurrencyViolation[^\n]*")
+CONCURRENCY_RE = re.compile(r"ConcurrencyViolation|Failed to save draft\.")
 
 
 class Abort(RuntimeError):
+    ...
+
+
+class ConcurrencyError(Abort):
     ...
 
 
@@ -60,7 +67,7 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-_REMOTE_DECRYPT_PY = r'''
+_DECRYPT_PY = r'''
 import hashlib, json, sqlite3, sys
 import secretstorage
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -145,21 +152,33 @@ exit
 '''
 
 
-def export_cookies_via_ssh(ssh_host: str, dest: Path) -> None:
-    script = _REMOTE_SH.replace("__DECRYPT_PY__", _REMOTE_DECRYPT_PY.strip())
-    cmd = ["bash", "-s"] if ssh_host == "local" else ["ssh", "-o", "BatchMode=yes", ssh_host, "bash", "-s"]
+def _export_cmd(ssh_host: str, work: Path) -> tuple[list[str], bytes | None]:
+    if ssh_host != "local":
+        script = _REMOTE_SH.replace("__DECRYPT_PY__", _DECRYPT_PY.strip())
+        return ["ssh", "-o", "BatchMode=yes", ssh_host, "bash", "-s"], script.encode()
+    db = work / "Cookies"
+    shutil.copyfile(HELIUM_COOKIES, db)
+    for ext in ("-journal", "-wal"):
+        side = HELIUM_COOKIES.with_name(HELIUM_COOKIES.name + ext)
+        if side.is_file():
+            shutil.copyfile(side, db.with_name(db.name + ext))
+    return [sys.executable, "-I", "-c", _DECRYPT_PY, str(db)], None
+
+
+def export_cookies(ssh_host: str, dest: Path) -> None:
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as fh:
+    with private_shm_dir("kq-cookie-db-") as work, os.fdopen(fd, "wb") as fh:
+        cmd, stdin = _export_cmd(ssh_host, work)
         proc = subprocess.run(
             cmd,
-            input=script.encode(),
+            input=stdin,
             stdout=fh,
             stderr=subprocess.PIPE,
             timeout=300,
         )
     err = proc.stderr.decode(errors="replace").strip()
     if proc.returncode != 0:
-        raise Abort(f"remote cookie export on {ssh_host!r} failed (rc={proc.returncode}): {err[-2000:]}")
+        raise Abort(f"cookie export on {ssh_host!r} failed (rc={proc.returncode}): {err[-2000:]}")
     if err:
         log(f"{ssh_host}: {err.splitlines()[-1]}")
 
@@ -218,8 +237,67 @@ a = KaggleApi(); a.authenticate()
 with a.build_kaggle_client() as k:
     r = ApiGetKernelRequest(); r.user_name = sys.argv[1]; r.kernel_slug = sys.argv[2]
     m = k.kernels.kernels_api_client.get_kernel(r).metadata
-    print(json.dumps({"version": m.current_version_number, "ref": m.ref,
-                      "competitions": list(m.competition_data_sources or [])}))
+    print(json.dumps({
+        "version": m.current_version_number,
+        "ref": m.ref,
+        "competitions": list(m.competition_data_sources or []),
+        "datasets": list(m.dataset_data_sources or []),
+        "models": list(m.model_data_sources or []),
+    }))
+"""
+
+_PUSH_KERNEL_PY = """
+import json, os, sys
+from kaggle.api.kaggle_api_extended import KaggleApi
+from kagglesdk.kernels.types.kernels_api_service import ApiSaveKernelRequest
+from kagglesdk.kernels.types.kernels_enums import KernelExecutionType
+folder = sys.argv[1]
+meta_path = os.path.join(folder, "kernel-metadata.json")
+with open(meta_path, encoding="utf-8") as fh:
+    meta = json.load(fh)
+code_path = os.path.join(folder, meta["code_file"])
+with open(code_path, encoding="utf-8") as fh:
+    body = fh.read()
+if meta.get("kernel_type") == "notebook":
+    nb = json.loads(body)
+    for cell in nb.get("cells", []):
+        if cell.get("cell_type") == "code":
+            cell["outputs"] = []
+        if isinstance(cell.get("source"), list):
+            cell["source"] = "".join(cell["source"])
+    body = json.dumps(nb)
+a = KaggleApi(); a.authenticate()
+with a.build_kaggle_client() as k:
+    req = ApiSaveKernelRequest()
+    req.id = meta.get("id_no")
+    req.slug = meta.get("id")
+    req.new_title = meta.get("title")
+    req.text = body
+    req.language = meta.get("language", "python")
+    req.kernel_type = meta.get("kernel_type", "script")
+    req.is_private = bool(meta.get("is_private", True))
+    req.enable_gpu = bool(meta.get("enable_gpu", False))
+    req.enable_tpu = bool(meta.get("enable_tpu", False))
+    req.enable_internet = bool(meta.get("enable_internet", False))
+    req.dataset_data_sources = list(meta.get("dataset_sources") or [])
+    req.competition_data_sources = list(meta.get("competition_sources") or [])
+    req.kernel_data_sources = list(meta.get("kernel_sources") or [])
+    req.model_data_sources = list(meta.get("model_sources") or [])
+    req.category_ids = list(meta.get("keywords") or [])
+    req.docker_image_pinning_type = meta.get("docker_image_pinning_type")
+    req.docker_image = meta.get("docker_image")
+    req.machine_shape = meta.get("machine_shape")
+    req.kernel_execution_type = KernelExecutionType.QUICK_SAVE
+    resp = k.kernels.kernels_api_client.save_kernel(req)
+    print(json.dumps({
+        "error": getattr(resp, "error", None) or "",
+        "kernel_id": getattr(resp, "kernel_id", None),
+        "version": getattr(resp, "version_number", None),
+        "invalid_models": list(getattr(resp, "invalid_model_sources", None) or []),
+        "invalid_datasets": list(getattr(resp, "invalid_dataset_sources", None) or []),
+        "invalid_competitions": list(getattr(resp, "invalid_competition_sources", None) or []),
+        "invalid_kernels": list(getattr(resp, "invalid_kernel_sources", None) or []),
+    }))
 """
 
 _SUBMIT_PY = """
@@ -238,6 +316,49 @@ with a.build_kaggle_client() as k:
 
 def current_version(kaggle_python: Path, owner: str, slug: str) -> int | None:
     return kaggle_py(kaggle_python, _GET_KERNEL_PY, owner, slug)["version"]
+
+
+def push_kernel_quick_save(kaggle_python: Path, push_dir: Path, owner: str, slug: str) -> dict:
+    meta_path = push_dir / "kernel-metadata.json"
+    if not meta_path.is_file():
+        raise Abort(f"missing {meta_path}")
+    local_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    expected_models = set(local_meta.get("model_sources") or [])
+    expected_datasets = set(local_meta.get("dataset_sources") or [])
+    expected_comps = set(local_meta.get("competition_sources") or [])
+    log(f"pushing {push_dir} as QUICK_SAVE (no batch GPU run)")
+    res = kaggle_py(kaggle_python, _PUSH_KERNEL_PY, str(push_dir.resolve()))
+    bad = []
+    if res.get("error"):
+        bad.append(f"error={res['error']!r}")
+    for field in ("invalid_models", "invalid_datasets", "invalid_competitions", "invalid_kernels"):
+        if res.get(field):
+            bad.append(f"{field}={res[field]!r}")
+    if bad:
+        raise Abort("QUICK_SAVE kernel push failed: " + "; ".join(bad))
+    deadline = time.monotonic() + 30.0
+    last_meta: dict = {}
+    while True:
+        last_meta = kaggle_py(kaggle_python, _GET_KERNEL_PY, owner, slug)
+        got_models = set(last_meta.get("models") or [])
+        got_datasets = set(last_meta.get("datasets") or [])
+        got_comps = set(last_meta.get("competitions") or [])
+        if expected_models <= got_models and expected_datasets <= got_datasets and expected_comps <= got_comps:
+            log(
+                f"QUICK_SAVE push verified: {last_meta['ref']} version {last_meta['version']} "
+                f"(models={len(got_models)}, datasets={len(got_datasets)}, comps={len(got_comps)})"
+            )
+            return last_meta
+        if time.monotonic() >= deadline:
+            missing = []
+            if m := sorted(expected_models - got_models):
+                missing.append(f"models={m}")
+            if d := sorted(expected_datasets - got_datasets):
+                missing.append(f"datasets={d}")
+            if c := sorted(expected_comps - got_comps):
+                missing.append(f"competitions={c}")
+            raise Abort("QUICK_SAVE push verification failed; Kaggle dropped sources: " + ", ".join(missing))
+        pause_s(3)
 
 
 def wait_for_new_version(kaggle_python: Path, owner: str, slug: str, before: int | None, timeout: float) -> int:
@@ -391,6 +512,84 @@ class Editor:
         self.preexisting_session = bool(chip) and not re.search(r"\boff\b", chip)
         if self.preexisting_session:
             log(f"note: a session is already running ({chip})")
+        self.dismiss_cookie_banner()
+
+    def dismiss_cookie_banner(self) -> None:
+        with contextlib.suppress(Exception):
+            ok = self.page.get_by_role("button", name="OK, Got it.")
+            if ok.count() and ok.first.is_visible():
+                ok.first.click(timeout=3000)
+                self.pause(300)
+
+    def reload_editor(self) -> None:
+        log("reloading editor to refresh draft sequence")
+        self.page.reload(wait_until="domcontentloaded", timeout=90_000)
+        self.toolbar_button("Run All", exact=False).first.wait_for(state="visible", timeout=90_000)
+        deadline = time.monotonic() + 120
+        while not (chip := self.toolbar_status()) or re.search(r"\bLoading\b", chip):
+            if time.monotonic() > deadline:
+                raise Abort(f"editor did not become ready after reload (toolbar: {chip!r})")
+            self.pause(1000)
+        self.dismiss_cookie_banner()
+
+    def cancel_batch_runs(self, slug: str) -> int:
+        btn = self.page.locator('button[aria-controls="active-events-panel"]')
+        if btn.count() == 0:
+            return 0
+        self.dismiss_cookie_banner()
+        if btn.first.get_attribute("aria-expanded") != "true":
+            btn.first.click(force=True)
+            self.pause(1200)
+        panel = self.page.locator("#active-events-panel")
+        if panel.count() == 0:
+            return 0
+        cancelled = 0
+        slug_re = re.compile(rf"(?:^|\n){re.escape(slug)}\n")
+        for _ in range(5):
+            rows = panel.locator("xpath=.//*[.//button[contains(., 'more_horiz')]]")
+            target = None
+            for i in range(rows.count()):
+                cand = rows.nth(i)
+                txt = cand.inner_text()
+                if not slug_re.search(txt):
+                    continue
+                if "Interactive Session" in txt:
+                    continue
+                if (
+                    re.search(r"Version #\d+", txt)
+                    and re.search(r"\b(Queued|Running)\b", txt)
+                    and txt.count("more_horiz") == 1
+                ):
+                    target = cand
+                    break
+            if target is None:
+                break
+            label = " ".join(target.inner_text().split())[:120]
+            log(f"cancelling stale batch run: {label}")
+            target.locator("button").filter(has_text="more_horiz").first.click()
+            self.pause(600)
+            stop_item = self.page.get_by_role("menuitem", name=re.compile(r"Stop Session|Cancel", re.I))
+            if stop_item.count() == 0:
+                self.page.keyboard.press("Escape")
+                break
+            stop_item.first.click()
+            self.pause(1200)
+            with contextlib.suppress(Exception):
+                dlg = self.page.get_by_role("dialog").get_by_role(
+                    "button", name=re.compile(r"^(Stop|Stop Session|Cancel|Yes|Confirm)$", re.I)
+                )
+                if dlg.count():
+                    dlg.first.click(timeout=3000)
+            cancelled += 1
+            self.pause(2000)
+        if btn.first.get_attribute("aria-expanded") == "true":
+            with contextlib.suppress(Exception):
+                btn.first.click(force=True)
+                self.pause(300)
+        if cancelled:
+            log(f"cancelled {cancelled} stale batch run(s)")
+            self.reload_editor()
+        return cancelled
 
     def combobox_value(self, label: str) -> str | None:
         box = self.page.get_by_role("combobox", name=re.compile(rf"^Select {re.escape(label)}\b"))
@@ -520,10 +719,19 @@ class Editor:
         title.first.wait_for(state="hidden", timeout=60_000)
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            seen = set(re.findall(r"Version #(\d+)", self.body_text())) - before
+            body = self.body_text()
+            if m := COMMIT_ERROR_RE.search(body):
+                err = m.group(0).strip()
+                if CONCURRENCY_RE.search(body):
+                    raise ConcurrencyError(f"Quick Save hit draft concurrency error: {err}")
+                raise Abort(f"Quick Save failed: {err}")
+            seen = set(re.findall(r"Version #(\d+)", body)) - before
             if seen:
                 return max(int(v) for v in seen)
             self.pause(1000)
+        body = self.body_text()
+        if CONCURRENCY_RE.search(body):
+            raise ConcurrencyError("Quick Save failed to save draft (concurrency/draft error)")
         return None
 
     def close_overlays(self) -> None:
@@ -605,6 +813,8 @@ def run_browser(args: argparse.Namespace, cookies: list[dict], before: int | Non
             page.set_default_timeout(30_000)
             editor = Editor(page, args)
             editor.open(args.owner, args.slug)
+            if args.cancel_queued and not args.check_only:
+                editor.cancel_batch_runs(args.slug)
             editor.check_session_options()
             if args.check_only:
                 return None, True
@@ -615,7 +825,17 @@ def run_browser(args: argparse.Namespace, cookies: list[dict], before: int | Non
                     raise Abort("could not stop the already-running session")
             editor.run_all(args.run_timeout)
             written = editor.check_working_submission()
-            page_version = editor.quick_save(args.version_name)
+            page_version = None
+            for save_attempt in range(2):
+                try:
+                    page_version = editor.quick_save(args.version_name)
+                    break
+                except ConcurrencyError as e:
+                    if save_attempt == 1:
+                        raise
+                    log(f"WARNING: {e}; reloading editor and retrying Quick Save while keeping session alive")
+                    editor.reload_editor()
+                    written = editor.check_working_submission()
             log(f"page shows Version #{page_version}" if page_version else "page did not show a new Version #")
             version = wait_for_new_version(args.kaggle_python, args.owner, args.slug, before, timeout=180)
             if page_version is not None and page_version != version:
@@ -650,8 +870,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             competition: {COMPETITION}"""),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("slug", help="kernel slug, e.g. casmi-arm-v15-clean-5eng")
+    ap.add_argument("slug", nargs="?", default=None, help="kernel slug, e.g. casmi-arm-v15-clean-5eng")
     ap.add_argument("--owner", default=DEFAULT_OWNER, help="kernel owner (default: %(default)s)")
+    ap.add_argument("--push-dir", type=Path, metavar="DIR",
+                    help="push kernel-metadata.json + code from DIR using QUICK_SAVE (no queued batch run)")
+    ap.add_argument("--push-only", action="store_true",
+                    help="push --push-dir using QUICK_SAVE, verify attached sources, and exit")
     ap.add_argument("--submit", action="store_true",
                     help="after Quick Save and output verification, create the competition submission")
     ap.add_argument("-m", "--message", help="submission description (required with --submit)")
@@ -659,7 +883,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="skip the browser; verify version N's output and submit it (implies --submit)")
     ap.add_argument("--version-name", help="optional Version Name for the Quick Save")
     ap.add_argument("--cookies", type=Path, metavar="FILE",
-                    help="Playwright cookie JSON for kaggle.com; skips the SSH/Helium export")
+                    help="Playwright cookie JSON for kaggle.com; skips the Helium export")
     ap.add_argument("--ssh-host", default=DEFAULT_SSH_HOST, help="host with the Helium session, or 'local' for this machine (default: %(default)s)")
     ap.add_argument("--run-timeout", type=float, default=1200,
                     help="seconds to wait for session start + 'commit-stub preflight PASS' (default: %(default)s)")
@@ -671,16 +895,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="required environment text (default: %(default)s)")
     ap.add_argument("--check-only", action="store_true",
                     help="log in, check Session options, exit without starting a session")
+    ap.add_argument("--no-cancel-queued", dest="cancel_queued", action="store_false", default=True,
+                    help="do not cancel queued/running batch versions of this kernel before running")
     ap.add_argument("--chromium", metavar="PATH", help="use this Chromium/Chrome binary instead of Playwright's")
     ap.add_argument("--kaggle-python", type=Path, default=DEFAULT_KAGGLE_PYTHON,
                     help="interpreter with the kaggle SDK + credentials (default: %(default)s)")
     args = ap.parse_args(argv)
+    if args.push_only and not args.push_dir:
+        ap.error("--push-only requires --push-dir")
+    if args.push_dir:
+        meta_path = args.push_dir / "kernel-metadata.json"
+        if not meta_path.is_file():
+            ap.error(f"--push-dir missing kernel-metadata.json: {meta_path}")
+        raw_id = str(json.loads(meta_path.read_text(encoding="utf-8")).get("id") or "")
+        if "/" in raw_id:
+            meta_owner, meta_slug = raw_id.split("/", 1)
+            if args.slug is None:
+                args.owner = meta_owner
+                args.slug = meta_slug
+            elif args.slug != meta_slug or args.owner != meta_owner:
+                ap.error(f"kernel-metadata.json id {raw_id!r} does not match {args.owner}/{args.slug}")
+    if not args.slug:
+        ap.error("slug is required unless --push-dir provides id in kernel-metadata.json")
     if args.submit_version is not None:
-        if args.check_only:
-            ap.error("--check-only and --submit-version are mutually exclusive")
+        if args.check_only or args.push_only:
+            ap.error("--submit-version cannot be combined with --check-only or --push-only")
         args.submit = True
-    if args.submit and args.check_only:
-        ap.error("--check-only and --submit are mutually exclusive")
+    if args.submit and (args.check_only or args.push_only):
+        ap.error("--submit cannot be combined with --check-only or --push-only")
     if args.submit and not args.message:
         ap.error("--submit needs -m/--message")
     return args
@@ -712,7 +954,13 @@ def submit(args: argparse.Namespace, version: int) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    meta = kaggle_py(args.kaggle_python, _GET_KERNEL_PY, args.owner, args.slug)
+    if args.push_dir is not None:
+        meta = push_kernel_quick_save(args.kaggle_python, args.push_dir, args.owner, args.slug)
+        if args.push_only:
+            print(meta["version"])
+            return 0
+    else:
+        meta = kaggle_py(args.kaggle_python, _GET_KERNEL_PY, args.owner, args.slug)
     if COMPETITION not in meta["competitions"]:
         log(f"WARNING: kernel competition sources {meta['competitions']} do not include {COMPETITION}")
     before = meta["version"]
@@ -729,7 +977,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             cfile = cdir / "cookies.json"
             log(f"exporting kaggle.com cookies from Helium on {args.ssh_host}")
-            export_cookies_via_ssh(args.ssh_host, cfile)
+            export_cookies(args.ssh_host, cfile)
             cookies = load_cookies(cfile)
             cfile.unlink()
         log(f"loaded {len(cookies)} cookies")
