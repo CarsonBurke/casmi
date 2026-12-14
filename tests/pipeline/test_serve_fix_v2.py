@@ -645,6 +645,21 @@ def test_prior_json_precedence_and_c1_injected_catalogue_prior_lookup(
     adducts = ["[M+H]+", "[M-H]-"]
     static_root = tmp_path / "static_pr"
     store_d, cat_d = _build_full_bag_static(static_root, smis_store, prior_bias=0.0)
+    cat_tmp = catalogue.Catalogue(store=store_d, directory=cat_d, fp_path=store_d / "fp.npy")
+    s_smi_tmp, e_smi_tmp = _load_smiles_lookup(store_d, cat_tmp)
+    smis_ord_init = cf_inf._decode_row_smiles(
+        np.arange(len(smis_store), dtype=np.int64),
+        np.zeros(len(smis_store), dtype=np.bool_),
+        s_smi_tmp,
+        e_smi_tmp,
+    )
+    np.save(
+        store_d / "ik14.npy",
+        np.asarray(
+            [Chem.MolToInchiKey(Chem.MolFromSmiles(s))[:14].encode("ascii") for s in smis_ord_init],
+            dtype="|S14",
+        ),
+    )
 
     n_feat = len(catalogue.PRIOR)
     prior_store = np.zeros((len(smis_store) + 1, n_feat), dtype=np.float16)
@@ -905,3 +920,342 @@ def test_polarity_adduct_consistency_on_malformed_scans() -> None:
     assert packed_cf["precursor"][1] == pytest.approx(pmz_mna - ELECTRON, abs=1e-9)
     assert packed_cf["precursor"][2] == pytest.approx(pmz_m_h, abs=1e-9)
     assert neut_cf[2] == pytest.approx(m_neut, abs=1e-6)
+
+
+def test_resolve_scan_adduct_pol_unparseable_suffix_never_contradicts() -> None:
+    pol1, _, _, pa1, is_pos1 = cf_inf._resolve_scan_adduct_pol("positive", "[M+?]-")
+    assert pa1 is None
+    assert pol1 == -1 and is_pos1 is False
+
+    pol2, _, _, pa2, is_pos2 = cf_inf._resolve_scan_adduct_pol("negative", "[M+?]+")
+    assert pa2 is None
+    assert pol2 == 1 and is_pos2 is True
+
+    pol3, _, _, pa3, is_pos3 = cf_inf._resolve_scan_adduct_pol("negative", "UNKNOWN")
+    assert pa3 is None
+    assert pol3 == -1 and is_pos3 is False
+
+    pol4, _, _, pa4, is_pos4 = cf_inf._resolve_scan_adduct_pol("positive", "UNKNOWN")
+    assert pa4 is None
+    assert pol4 == 1 and is_pos4 is True
+
+    df_unp = pl.DataFrame(
+        [
+            {
+                "molecule_id": "U0",
+                "precursor_mz": 200.0,
+                "adduct": "[M+?]-",
+                "ionization_mode": "positive",
+                "ms2_mzs": [50.0, 100.0],
+                "ms2_normalized_intensities": [0.5, 1.0],
+                "collision_energy_ev": 20.0,
+            },
+            {
+                "molecule_id": "U1",
+                "precursor_mz": 200.0,
+                "adduct": "[M+?]+",
+                "ionization_mode": "negative",
+                "ms2_mzs": [50.0, 100.0],
+                "ms2_normalized_intensities": [0.5, 1.0],
+                "collision_energy_ev": 20.0,
+            },
+        ]
+    )
+    spec_bag, _ = _pack_bag_scans(df_unp, ["[M+H]+", "[M-H]-"], max_peaks=32, above_precursor_da=2.5, shift_pos=True)
+    assert spec_bag.positive.tolist() == [False, True]
+    assert spec_bag.adduct.tolist() == [1, 0]
+    assert spec_bag.precursor[0] == pytest.approx(200.0, abs=1e-9)
+    assert spec_bag.precursor[1] == pytest.approx(200.0 - ELECTRON, abs=1e-9)
+
+
+def test_decode_row_keys_batch_matches_single_and_parallel_path(tmp_path: Path) -> None:
+    enol = "CC(O)=CC(=O)C"
+    many_smis = [enol] + [f"{'C' * n}O" for n in range(1, 36)] + [f"{'C' * n}N" for n in range(1, 36)]
+    ext_s = "c1ccccc1"
+    store_d, cat_d = _build_full_bag_static(tmp_path / "batch_keys", many_smis)
+    cat = catalogue.Catalogue(store=store_d, directory=cat_d, fp_path=store_d / "fp.npy")
+    store_smi, ext_smi = _load_smiles_lookup(store_d, cat)
+    n_s = len(many_smis)
+    smis_ord = cf_inf._decode_row_smiles(
+        np.arange(n_s, dtype=np.int64), np.zeros(n_s, dtype=np.bool_), store_smi, ext_smi
+    )
+    hit_row = 0 if smis_ord[0] != enol else 1
+    hit_key = str(metric_key(smis_ord[hit_row]))
+    np.save(store_d / "key_rows.npy", np.array([hit_row], dtype=np.int64))
+    np.save(store_d / "key.npy", np.asarray([hit_key.encode("ascii")], dtype="|S14"))
+    s_ik, s_kr, s_k, _ = cf_inf._load_store_key_lookup(store_d, cat)
+
+    assets = InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="bag",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+        store_ik14=s_ik,
+        store_key_rows=s_kr,
+        store_key=s_k,
+        ext_keys=[str(metric_key(ext_s))],
+    )
+
+    mid = n_s // 2
+    rows_q0 = np.concatenate([np.arange(mid, dtype=np.int64), np.array([0], dtype=np.int64)])
+    ext_q0 = np.concatenate([np.zeros(mid, dtype=np.bool_), np.array([True], dtype=np.bool_)])
+    smis_q0 = smis_ord[:mid] + [ext_s]
+    rows_q1 = np.arange(mid, n_s, dtype=np.int64)
+    ext_q1 = np.zeros(n_s - mid, dtype=np.bool_)
+    smis_q1 = smis_ord[mid:]
+
+    cf_inf._METRIC_KEY_CACHE.clear()
+    batch_res = cf_inf._decode_row_keys_batch(
+        [rows_q0, rows_q1], [ext_q0, ext_q1], [smis_q0, smis_q1], assets, workers=2
+    )
+    cf_inf._METRIC_KEY_CACHE.clear()
+    single_q0 = cf_inf._decode_row_keys(rows_q0, ext_q0, smis_q0, assets)
+    single_q1 = cf_inf._decode_row_keys(rows_q1, ext_q1, smis_q1, assets)
+    assert batch_res == [single_q0, single_q1]
+    enol_pos = smis_ord.index(enol)
+    enol_flat = batch_res[0][enol_pos] if enol_pos < mid else batch_res[1][enol_pos - mid]
+    assert enol_flat == str(metric_key(enol))
+
+
+def test_lookup_catalogue_row_bounds_and_multicharge_mass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    enol = "CC(O)=CC(=O)C"
+    keto = "CC(=O)CC(=O)C"
+    dication = "[NH3+]CC[NH3+]"
+    store_d, cat_d = _build_full_bag_static(tmp_path / "lkp_small", [enol, dication])
+    cat = catalogue.Catalogue(store=store_d, directory=cat_d, fp_path=store_d / "fp.npy")
+    store_smi, ext_smi = _load_smiles_lookup(store_d, cat)
+    smis_ord = cf_inf._decode_row_smiles(
+        np.array([0, 1], dtype=np.int64), np.array([False, False], dtype=np.bool_), store_smi, ext_smi
+    )
+    enol_idx = smis_ord.index(enol)
+    dicat_idx = smis_ord.index(dication)
+    raw_iks = np.asarray(
+        [Chem.MolToInchiKey(Chem.MolFromSmiles(s))[:14].encode("ascii") for s in smis_ord], dtype="|S14"
+    )
+    cfg = PipelineConfig(stage1_kind="bag", alpha_prior=1.0)
+
+    assets_no_ik = InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="bag",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+        store_ik14=None,
+    )
+    mk_calls = 0
+
+    def _fail_mk(s: str) -> str:
+        nonlocal mk_calls
+        mk_calls += 1
+        return str(metric_key(s))
+
+    monkeypatch.setattr(cf_inf, "_cached_metric_key", _fail_mk)
+    assert cf_inf._lookup_catalogue_row_for_smiles(keto, str(metric_key(keto)), float("nan"), assets_no_ik, cfg, {}) == -1
+    assert mk_calls == 0
+
+    assets_with_ik = InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="bag",
+        cat=cat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+        store_ik14=raw_iks,
+    )
+    assert cf_inf._lookup_catalogue_row_for_smiles(keto, str(metric_key(keto)), float("nan"), assets_with_ik, cfg, {}) == enol_idx
+    assert mk_calls > 0
+
+    cat_big = SimpleNamespace(
+        n=40,
+        x=0,
+        group_mass=np.array([cat.group_mass[enol_idx]], dtype=np.float64),
+        group_off=np.array([0, 40], dtype=np.int64),
+        group_formula=cat.group_formula[enol_idx : enol_idx + 1],
+        ident=np.arange(40, dtype=np.int64),
+    )
+    assets_big = InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="bag",
+        cat=cat_big,
+        store_smi=store_smi,
+        ext_smi=[],
+        store_ik14=np.asarray([b"ZZZZZZZZZZZZZZ"] * 40, dtype="|S14"),
+    )
+    mk_calls = 0
+    assert cf_inf._lookup_catalogue_row_for_smiles(keto, str(metric_key(keto)), float("nan"), assets_big, cfg, {}) == -1
+    assert mk_calls == 0
+
+    m_neutral_dicat = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(dication))) + 2.0 * ELECTRON
+    cat_dicat = SimpleNamespace(
+        n=2,
+        x=0,
+        group_mass=np.array([cat.group_mass[0], m_neutral_dicat], dtype=np.float64)
+        if dicat_idx == 1
+        else np.array([m_neutral_dicat, cat.group_mass[1]], dtype=np.float64),
+        group_off=cat.group_off,
+        group_formula=cat.group_formula,
+        ident=cat.ident,
+    )
+    assets_dicat = InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="bag",
+        cat=cat_dicat,
+        store_smi=store_smi,
+        ext_smi=ext_smi,
+        store_ik14=raw_iks,
+    )
+    assert (
+        cf_inf._lookup_catalogue_row_for_smiles(
+            dication, str(metric_key(dication)), float("nan"), assets_dicat, cfg, {}
+        )
+        == dicat_idx
+    )
+
+
+def test_stage_release_validation_mmap_overrides_and_extra_priors(tmp_path: Path) -> None:
+    smis = ["CCCCO", "CC(C)CO"]
+    adducts = ["[M+H]+", "[M-H]-"]
+    static_root = tmp_path / "static_sr"
+    _build_full_bag_static(static_root, smis)
+    _, bag_payload = _make_tiny_bag_model(13, adducts)
+    _, iso_payload = _make_tiny_isophys_model(17)
+
+    src = tmp_path / "src_sr"
+    src.mkdir()
+    bag_p = src / "bag.pt"
+    iso_p = src / "iso.pt"
+    torch.save(bag_payload, bag_p)
+    torch.save(iso_payload, iso_p)
+
+    iso_an_npz = src / "an.npz"
+    idx_obj = _make_minimal_isophys_analog_index(iso_an_npz)
+    iso_an_mmap = idx_obj.ensure_mmap(iso_an_npz)
+
+    bad_mmap = src / "bad.mmap"
+    bad_mmap.mkdir()
+    (bad_mmap / "schema.txt").write_text(iso_analog.ANALOG_INDEX_SCHEMA + "\n", encoding="utf-8")
+
+    cfg_iso_p = src / "cfg_iso.json"
+    PipelineConfig(stage1_kind="bag", use_isophys=True, hidden_electron_shift="false").save(cfg_iso_p)
+
+    with pytest.raises(FileNotFoundError, match="missing required file"):
+        stage_release(
+            out_dir=tmp_path / "out_bad_mmap",
+            name="bad-mmap",
+            artifacts={},
+            pipeline_config=cfg_iso_p,
+            bag_ckpts=[bag_p],
+            iso_ckpts=[iso_p],
+            isophys_analog_idx=bad_mmap,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="duplicate isophys_analog_idx"):
+        stage_release(
+            out_dir=tmp_path / "out_dup_an",
+            name="dup-an",
+            artifacts={"isophys_analog_idx.mmap": iso_an_mmap},
+            pipeline_config=cfg_iso_p,
+            bag_ckpts=[bag_p],
+            iso_ckpts=[iso_p],
+            isophys_analog_idx=iso_an_npz,
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    out_mmap = tmp_path / "out_mmap"
+    stage_release(
+        out_dir=out_mmap,
+        name="good-mmap",
+        artifacts={},
+        pipeline_config=cfg_iso_p,
+        bag_ckpts=[bag_p],
+        iso_ckpts=[iso_p],
+        isophys_analog_idx=iso_an_mmap,
+        repo=ROOT,
+        live_tree=True,
+    )
+    staged_cfg_mmap = PipelineConfig.load(out_mmap / "artifacts" / PIPELINE_CONFIG_NAME)
+    assets_mmap = InferenceAssets.load(out_mmap, static_root, staged_cfg_mmap, device_name="cpu", strict=True)
+    assert isinstance(assets_mmap.isophys_analog_index, iso_analog.AnalogIndex)
+    assets_mmap.bag_mols.close()
+
+    with pytest.raises(ValueError, match="iso_ckpts cannot be staged"):
+        stage_release(
+            out_dir=tmp_path / "out_ov_bad",
+            name="ov-bad",
+            artifacts={},
+            pipeline_config=cfg_iso_p,
+            bag_ckpts=[bag_p],
+            iso_ckpts=[iso_p],
+            pipeline_overrides={"use_isophys": False},
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    cfg_no_iso_p = src / "cfg_no_iso.json"
+    PipelineConfig(stage1_kind="bag", use_isophys=False, hidden_electron_shift="false").save(cfg_no_iso_p)
+    out_ov_ok = tmp_path / "out_ov_ok"
+    stage_release(
+        out_dir=out_ov_ok,
+        name="ov-ok",
+        artifacts={},
+        pipeline_config=cfg_no_iso_p,
+        bag_ckpts=[bag_p],
+        iso_ckpts=[iso_p],
+        isophys_analog_idx=iso_an_npz,
+        pipeline_overrides={"use_isophys": True},
+        repo=ROOT,
+        live_tree=True,
+    )
+    assert PipelineConfig.load(out_ov_ok / "artifacts" / PIPELINE_CONFIG_NAME).use_isophys is True
+
+    n_feat = len(catalogue.PRIOR)
+    pr_payload = json.dumps(
+        {
+            "mean": [0.0] * n_feat,
+            "spread": [1.0] * n_feat,
+            "weight": [1.0] * n_feat,
+            "prior_names": list(catalogue.PRIOR),
+        }
+    )
+    pr_a = src / "prior_a.json"
+    pr_b = src / "prior_b.json"
+    pr_a.write_text(pr_payload, encoding="utf-8")
+    pr_b.write_text(pr_payload, encoding="utf-8")
+    cfg_pr_p = src / "cfg_pr.json"
+    PipelineConfig(stage1_kind="bag", alpha_prior=0.5, hidden_electron_shift="false").save(cfg_pr_p)
+
+    with pytest.raises(ValueError, match=r"prior_f0\.json"):
+        stage_release(
+            out_dir=tmp_path / "out_two_priors",
+            name="two-priors",
+            artifacts={"prior_a.json": pr_a, "prior_b.json": pr_b},
+            pipeline_config=cfg_pr_p,
+            bag_ckpts=[bag_p],
+            repo=ROOT,
+            live_tree=True,
+        )
+
+    out_one_prior = tmp_path / "out_one_prior"
+    stage_release(
+        out_dir=out_one_prior,
+        name="one-prior",
+        artifacts={"prior_cal.json": pr_a},
+        pipeline_config=cfg_pr_p,
+        bag_ckpts=[bag_p],
+        repo=ROOT,
+        live_tree=True,
+    )
+    assets_one_pr = InferenceAssets.load(
+        out_one_prior,
+        static_root,
+        PipelineConfig.load(out_one_prior / "artifacts" / PIPELINE_CONFIG_NAME),
+        device_name="cpu",
+        strict=True,
+    )
+    assert assets_one_pr.bag_prior is not None
+    assets_one_pr.bag_mols.close()

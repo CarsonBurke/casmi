@@ -22,6 +22,25 @@ DEFAULT_SHARD_TIMEOUT_S = 28800.0
 DEFAULT_SOFT_DEADLINE_S = 23400.0
 DEFAULT_COMMIT_TIMEOUT_S = 900.0
 _STRIP_CKPT_KEYS = ("ema", "ema_model", "opts", "recipe")
+_ISOPHYS_ANALOG_MMAP_FILES = (
+    "schema.txt",
+    "mol_id.npy",
+    "pol.npy",
+    "adduct_id.npy",
+    "pmz.npy",
+    "mass.npy",
+    "ik14_hash.npy",
+    "cluster.npy",
+    "skel.npy",
+    "fp_u64.npy",
+    "fp_bits.npy",
+    "ref_mz.npy",
+    "ref_w.npy",
+    "wl2_hashes.npy",
+    "wl2_off.npy",
+    "pos_indices.npy",
+    "neg_indices.npy",
+)
 
 
 def _sha256(path: Path) -> tuple[int, str]:
@@ -205,13 +224,15 @@ def _validate_pipeline_artifacts(
             missing.append("bag_model.pt")
         if float(getattr(cfg, "alpha_prior", 0.0)) != 0.0:
             bag_keys = bag_rels or ("bag_model.pt",)
-            has_prior_json = _has_any(("prior_f0.json", "prior.json")) or any(
-                Path(k).parent == Path(".")
+            extra_priors = [
+                k
+                for k in staged_artifacts
+                if Path(k).parent == Path(".")
                 and Path(k).name.startswith("prior")
                 and Path(k).suffix == ".json"
                 and _has_file(k)
-                for k in staged_artifacts
-            )
+            ]
+            has_prior_json = _has_any(("prior_f0.json", "prior.json")) or (len(extra_priors) == 1)
             has_prior = has_prior_json or any(
                 _has_file(rel) and _bag_ckpt_has_prior(staged_artifacts[rel]) for rel in bag_keys
             )
@@ -330,6 +351,16 @@ def _apply_pipeline_ckpt_overrides(
     has_iso_analog: bool = False,
     pipeline_overrides: dict[str, object] | None = None,
 ) -> tuple[object, bool]:
+    changed = False
+    if pipeline_overrides:
+        valid_fields = set(type(cfg).__dataclass_fields__.keys())
+        unknown = sorted(set(pipeline_overrides.keys()) - valid_fields)
+        if unknown:
+            raise ValueError(f"unknown PipelineConfig override fields: {unknown}")
+        ov_updates = {k: v for k, v in pipeline_overrides.items() if v is not None}
+        if ov_updates:
+            cfg = replace(cfg, **ov_updates)
+            changed = True
     c3_mode = cfg.effective_c3_mode() if hasattr(cfg, "effective_c3_mode") else ("static" if cfg.use_c3 else "off")
     if bag_rels and cfg.stage1_kind != "bag":
         raise ValueError(f"bag_ckpts cannot be staged when stage1_kind={cfg.stage1_kind!r}")
@@ -339,24 +370,17 @@ def _apply_pipeline_ckpt_overrides(
         raise ValueError("isophys_analog_idx cannot be staged when use_isophys=False")
     if writer_rel and c3_mode != "online":
         raise ValueError(f"c3_writer_ckpt cannot be staged when c3_mode={c3_mode!r}")
-    cfg_updates: dict[str, object] = {}
-    if pipeline_overrides:
-        valid_fields = set(type(cfg).__dataclass_fields__.keys())
-        unknown = sorted(set(pipeline_overrides.keys()) - valid_fields)
-        if unknown:
-            raise ValueError(f"unknown PipelineConfig override fields: {unknown}")
-        for k, v in pipeline_overrides.items():
-            if v is not None:
-                cfg_updates[k] = v
+    ckpt_updates: dict[str, object] = {}
     if bag_rels:
-        cfg_updates["bag_ckpts"] = bag_rels
+        ckpt_updates["bag_ckpts"] = bag_rels
     if iso_rels:
-        cfg_updates["iso_ckpts"] = iso_rels
+        ckpt_updates["iso_ckpts"] = iso_rels
     if writer_rel:
-        cfg_updates["c3_writer_ckpt"] = writer_rel
-    if not cfg_updates:
-        return cfg, False
-    return replace(cfg, **cfg_updates), True
+        ckpt_updates["c3_writer_ckpt"] = writer_rel
+    if ckpt_updates:
+        cfg = replace(cfg, **ckpt_updates)
+        changed = True
+    return cfg, changed
 
 
 def stage_release(
@@ -423,9 +447,25 @@ def stage_release(
     has_iso_analog = False
     if isophys_analog_idx is not None:
         iso_an_p = Path(isophys_analog_idx)
-        rel = "isophys_analog_idx.mmap" if iso_an_p.is_dir() else "isophys_analog_idx.npz"
-        if rel in norm_keys:
-            raise ValueError(f"duplicate artifact key {rel!r}: provided via both isophys_analog_idx and artifacts")
+        if not iso_an_p.exists():
+            raise FileNotFoundError(f"isophys_analog_idx not found: {iso_an_p}")
+        if iso_an_p.is_dir():
+            for req in _ISOPHYS_ANALOG_MMAP_FILES:
+                if not (iso_an_p / req).is_file():
+                    raise FileNotFoundError(
+                        f"isophys_analog_idx mmap dir missing required file {req}: {iso_an_p}"
+                    )
+            rel = "isophys_analog_idx.mmap"
+        else:
+            rel = "isophys_analog_idx.npz"
+        if (
+            "isophys_analog_idx.npz" in norm_keys
+            or "isophys_analog_idx.mmap" in norm_keys
+            or any(k.startswith("isophys_analog_idx.mmap/") for k in norm_keys)
+        ):
+            raise ValueError(
+                f"duplicate isophys_analog_idx artifact ({rel!r}): provided via both isophys_analog_idx and artifacts"
+            )
         norm_keys.add(rel)
         staged_artifacts[rel] = iso_an_p
         has_iso_analog = True

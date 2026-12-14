@@ -5,11 +5,12 @@ import importlib
 import inspect
 import json
 import math
+import multiprocessing as mp
 import os
 import re
 import time
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
-from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +24,7 @@ from casmi.core.cache import random_access
 from casmi.core.chem import (
     ELECTRON,
     PROTON,
+    formula_mass,
     formula_vector,
     metric_key,
     mol_formula_and_mass,
@@ -111,12 +113,39 @@ def _is_massbank_extlib_parquet(p: Path) -> bool:
     return _MASSBANK_EXTLIB_COLS.issubset(cols)
 
 
-@lru_cache(maxsize=65536)
+_METRIC_KEY_CACHE: dict[str, str] = {}
+_METRIC_KEY_CACHE_MAX = 524_288
+
+
+def _metric_keys_chunk(smis: list[str]) -> list[str]:
+    from rdkit import RDLogger
+
+    RDLogger.DisableLog("rdApp.*")
+    out: list[str] = []
+    for smi in smis:
+        if not smi:
+            out.append("")
+            continue
+        mk = metric_key(smi)
+        if isinstance(mk, bytes):
+            out.append(mk.decode("utf-8"))
+        else:
+            out.append(mk or smi)
+    return out
+
+
 def _cached_metric_key(smi: str) -> str:
+    if not smi:
+        return ""
+    got = _METRIC_KEY_CACHE.get(smi)
+    if got is not None:
+        return got
     mk = metric_key(smi)
-    if isinstance(mk, bytes):
-        return mk.decode("utf-8")
-    return mk or smi
+    val = mk.decode("utf-8") if isinstance(mk, bytes) else (mk or smi)
+    if len(_METRIC_KEY_CACHE) >= _METRIC_KEY_CACHE_MAX:
+        _METRIC_KEY_CACHE.clear()
+    _METRIC_KEY_CACHE[smi] = val
+    return val
 
 
 def _safe_float(val, default: float = 0.0) -> float:
@@ -690,9 +719,13 @@ def _resolve_scan_adduct_pol(mode_val, add_val) -> tuple[int, str, str, object |
     if pa is not None and pa.charge != 0:
         is_pos = pa.charge > 0
         pol = 1 if is_pos else -1
+    elif add_norm.endswith("-"):
+        pol, is_pos = -1, False
+    elif add_norm.endswith("+"):
+        pol, is_pos = 1, True
     else:
         pol = pol_meta
-        is_pos = not (pol < 0 or add_norm.endswith("-"))
+        is_pos = pol >= 0
     return pol, add_raw, add_norm, pa, is_pos
 
 
@@ -796,8 +829,6 @@ def _pack_bag_scans(
             for c, m in zip(vocab.charge.tolist(), vocab.carrier_mass.tolist(), strict=True)
         ]
     )
-    parsed_vocab = [parse_adduct(a) for a in adduct_names]
-    pos_vocab = np.array([bool(p is not None and p.charge > 0) for p in parsed_vocab], np.bool_)
     mzs_col = frame["ms2_mzs"].to_list()
     its_col = frame["ms2_normalized_intensities"].to_list()
     pmz_col = frame["precursor_mz"].to_list()
@@ -820,7 +851,7 @@ def _pack_bag_scans(
                 adduct_vocab.get(add_norm, adduct_vocab.get(fallback_add, adduct_vocab.get("[M+H]+", 0))),
             )
             adduct[i] = aid
-            positive[i] = bool(pa.charge > 0) if (pa is not None and pa.charge != 0) else bool(pos_vocab[aid])
+            positive[i] = bool(is_pos)
             nm = float(pa.neutral_mass(pmz_val)) if pa is not None else pmz_val
             if math.isfinite(nm) and nm > 0.0:
                 neutral[i] = nm
@@ -1017,32 +1048,104 @@ def _decode_b14(raw: object) -> str:
     return str(raw)
 
 
+def _decode_row_keys_batch(
+    rows_list: list[np.ndarray],
+    is_ext_list: list[np.ndarray],
+    smis_list: list[list[str]],
+    assets: InferenceAssets,
+    *,
+    workers: int | None = None,
+) -> list[list[str]]:
+    n_q = len(rows_list)
+    if n_q == 0:
+        return []
+    lens = [len(sl) for sl in smis_list]
+    total = sum(lens)
+    if total == 0:
+        return [[] for _ in range(n_q)]
+
+    ext_keys = assets.ext_keys
+    store_kr = assets.store_key_rows
+    store_k = assets.store_key
+    has_store_keys = store_kr is not None and store_k is not None and len(store_kr) > 0
+
+    flat_rows = np.concatenate([np.asarray(r, dtype=np.int64) for r in rows_list])
+    flat_ext = np.concatenate([np.asarray(e, dtype=np.bool_) for e in is_ext_list])
+    flat_smis = [s for sl in smis_list for s in sl]
+    flat_out = [""] * total
+
+    if has_store_keys:
+        store_pos = np.flatnonzero((~flat_ext) & (flat_rows >= 0))
+        if len(store_pos) > 0:
+            s_rids = flat_rows[store_pos]
+            at = np.searchsorted(store_kr, s_rids)
+            in_bounds = at < len(store_kr)
+            matched = np.zeros(len(s_rids), dtype=np.bool_)
+            if in_bounds.any():
+                matched[in_bounds] = store_kr[at[in_bounds]] == s_rids[in_bounds]
+            for hit_idx in np.flatnonzero(matched).tolist():
+                got = _decode_b14(store_k[int(at[hit_idx])])
+                if got:
+                    flat_out[int(store_pos[hit_idx])] = got
+
+    if ext_keys:
+        n_ek = len(ext_keys)
+        for pos in np.flatnonzero(flat_ext).tolist():
+            rid = int(flat_rows[pos])
+            if 0 <= rid < n_ek and ext_keys[rid]:
+                flat_out[pos] = ext_keys[rid]
+
+    miss_positions: list[int] = []
+    miss_smis: dict[str, None] = {}
+    for pos in range(total):
+        if flat_out[pos]:
+            continue
+        smi = flat_smis[pos]
+        if not smi:
+            continue
+        cached = _METRIC_KEY_CACHE.get(smi)
+        if cached is not None:
+            flat_out[pos] = cached
+        else:
+            miss_positions.append(pos)
+            miss_smis[smi] = None
+
+    if miss_smis:
+        unique_misses = list(miss_smis.keys())
+        n_miss = len(unique_misses)
+        eff_w = shard_workers(min(4, os.cpu_count() or 1)) if workers is None else max(1, int(workers))
+        if eff_w > 1 and n_miss >= 64:
+            chunk = max(32, min(512, (n_miss + eff_w * 4 - 1) // (eff_w * 4)))
+            chunks = [unique_misses[i : i + chunk] for i in range(0, n_miss, chunk)]
+            with ProcessPoolExecutor(
+                max_workers=min(eff_w, len(chunks)), mp_context=mp.get_context("forkserver")
+            ) as ex:
+                parts = list(ex.map(_metric_keys_chunk, chunks))
+            resolved_keys = [k for part in parts for k in part]
+        else:
+            resolved_keys = _metric_keys_chunk(unique_misses)
+        resolved_map = dict(zip(unique_misses, resolved_keys, strict=True))
+        if len(_METRIC_KEY_CACHE) + len(resolved_map) > _METRIC_KEY_CACHE_MAX:
+            _METRIC_KEY_CACHE.clear()
+        _METRIC_KEY_CACHE.update(resolved_map)
+        for pos in miss_positions:
+            flat_out[pos] = resolved_map[flat_smis[pos]]
+
+    out: list[list[str]] = []
+    cursor = 0
+    for ln in lens:
+        out.append(flat_out[cursor : cursor + ln])
+        cursor += ln
+    return out
+
+
 def _decode_row_keys(
     rows: np.ndarray,
     is_ext: np.ndarray,
     smis: list[str],
     assets: InferenceAssets,
 ) -> list[str]:
-    ext_keys = assets.ext_keys
-    store_kr = assets.store_key_rows
-    store_k = assets.store_key
-    has_store_keys = store_kr is not None and store_k is not None and len(store_kr) > 0
-    out: list[str] = []
-    for rid, ex, smi in zip(rows.tolist(), is_ext.tolist(), smis, strict=True):
-        if ex:
-            if ext_keys is not None and 0 <= rid < len(ext_keys) and ext_keys[rid]:
-                out.append(ext_keys[rid])
-            else:
-                out.append(_cached_metric_key(smi) if smi else "")
-        elif has_store_keys and rid >= 0:
-            got = ""
-            pos = int(np.searchsorted(store_kr, rid))
-            if pos < len(store_kr) and int(store_kr[pos]) == rid:
-                got = _decode_b14(store_k[pos])
-            out.append(got if got else (_cached_metric_key(smi) if smi else ""))
-        else:
-            out.append(_cached_metric_key(smi) if smi else "")
-    return out
+    return _decode_row_keys_batch([rows], [is_ext], [smis], assets, workers=1)[0]
 
 
 def _score_crossfit_candidates(
@@ -1250,6 +1353,7 @@ def _lookup_catalogue_row_for_smiles(
     f_vec: np.ndarray | None = None
     m_smi: float | None = None
     raw_ik14_b = b""
+    mol = None
     if smi:
         from rdkit import Chem
 
@@ -1260,18 +1364,20 @@ def _lookup_catalogue_row_for_smiles(
             except Exception:
                 raw_ik14_b = b""
             try:
-                form_s, m_val = mol_formula_and_mass(mol)
+                form_s, _m_val = mol_formula_and_mass(mol)
+                counts = parse_formula(form_s)
+                m_val = formula_mass(counts)
                 if math.isfinite(m_val) and m_val > 0.0:
                     m_smi = float(m_val)
-                f_vec = formula_vector(parse_formula(form_s))
+                f_vec = formula_vector(counts)
             except Exception:
                 f_vec = None
 
     group_mass = cat.group_mass
     group_formula = getattr(cat, "group_formula", None)
     if m_smi is not None:
-        g_lo = int(np.searchsorted(group_mass, m_smi - 1e-3, "left"))
-        g_hi = int(np.searchsorted(group_mass, m_smi + 1e-3, "right"))
+        g_lo = int(np.searchsorted(group_mass, m_smi - 2e-3, "left"))
+        g_hi = int(np.searchsorted(group_mass, m_smi + 2e-3, "right"))
         if f_vec is not None and group_formula is not None and group_formula.ndim == 2 and group_formula.shape[1] == len(f_vec):
             groups = [g for g in range(g_lo, g_hi) if bool((group_formula[g] == f_vec).all())]
         else:
@@ -1311,7 +1417,7 @@ def _lookup_catalogue_row_for_smiles(
             if len(hits_ik):
                 rid = a + int(hits_ik[0])
                 return int(ident[rid])
-        if (store_ik14 is None or (b - a) <= 512) and assets.store_smi is not None:
+        if mol is not None and store_ik14 is not None and (b - a) <= 32 and assets.store_smi is not None:
             raw_r = np.arange(a, b, dtype=np.int64)
             rep_r = raw_r[np.asarray(ident[a:b]) == raw_r]
             heap, off = assets.store_smi
@@ -2344,6 +2450,10 @@ def predict_dataframe(
         spectra = scorer.Spectra(packed, device)
         insts = df["instrument_type"].to_list() if "instrument_type" in df.columns else [None] * df.height
         use_prior = cfg.alpha_prior != 0.0 and assets.crossfit_prior is not None
+        cf_key_q: list[int] = []
+        cf_key_rows: list[np.ndarray] = []
+        cf_key_ext: list[np.ndarray] = []
+        cf_key_smis: list[list[str]] = []
         with _staged_on_device([assets.crossfit_model, assets.crossfit_prior], device, stage_gpu), torch.no_grad():
             for i, mid in enumerate(mol_ids):
                 if not strict and deadline_exceeded():
@@ -2426,7 +2536,10 @@ def predict_dataframe(
                     sel_ext = is_ext[sel]
                     smis_sel = _decode_row_smiles(sel_ids, sel_ext, assets.store_smi, assets.ext_smi)
                     cand_smis[i] = smis_sel
-                    cand_keys[i] = _decode_row_keys(sel_ids, sel_ext, smis_sel, assets)
+                    cf_key_q.append(i)
+                    cf_key_rows.append(sel_ids)
+                    cf_key_ext.append(sel_ext)
+                    cf_key_smis.append(smis_sel)
                     cand_s1[i] = base_sc[sel]
                     cand_cross[i] = np.zeros(len(sel), dtype=np.float64)
                     cand_prior[i] = pr_sc[sel]
@@ -2434,6 +2547,10 @@ def predict_dataframe(
                     if strict:
                         raise
                     error_msgs[i] = f"{mid}: {exc}"
+        if cf_key_q:
+            cf_decoded = _decode_row_keys_batch(cf_key_rows, cf_key_ext, cf_key_smis, assets)
+            for q_i, ks in zip(cf_key_q, cf_decoded, strict=True):
+                cand_keys[q_i] = ks
         _clear_cuda_cache(device)
     else:
         bag_serve = importlib.import_module("casmi.models.inverse.bag.serve")
@@ -2530,6 +2647,10 @@ def predict_dataframe(
                     r_pr = []
             _clear_cuda_cache(device)
             heap, off = assets.store_smi if assets.store_smi is not None else (None, None)
+            bag_key_q: list[int] = []
+            bag_key_rows: list[np.ndarray] = []
+            bag_key_ext: list[np.ndarray] = []
+            bag_key_smis: list[list[str]] = []
             for k_pos, q_i in enumerate(v_idx.tolist()):
                 if k_pos >= len(r_rows):
                     break
@@ -2542,10 +2663,17 @@ def predict_dataframe(
                     local_ids, is_ext, (heap, off) if heap is not None else None, assets.ext_smi
                 )
                 cand_smis[q_i] = smis_sel
-                cand_keys[q_i] = _decode_row_keys(local_ids, is_ext, smis_sel, assets)
+                bag_key_q.append(q_i)
+                bag_key_rows.append(local_ids)
+                bag_key_ext.append(is_ext)
+                bag_key_smis.append(smis_sel)
                 cand_s1[q_i] = np.asarray(r_s1[k_pos], dtype=np.float64)
                 cand_cross[q_i] = np.asarray(r_x[k_pos], dtype=np.float64)
                 cand_prior[q_i] = np.asarray(r_pr[k_pos], dtype=np.float64)
+            if bag_key_q:
+                bag_decoded = _decode_row_keys_batch(bag_key_rows, bag_key_ext, bag_key_smis, assets)
+                for q_i, ks in zip(bag_key_q, bag_decoded, strict=True):
+                    cand_keys[q_i] = ks
 
     errors: list[str] = []
     c1_is_v3 = bool(assets.c1_gate_model is not None and assets.c1_gate_model.is_v3)
