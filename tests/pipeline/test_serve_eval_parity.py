@@ -1377,3 +1377,157 @@ def test_isophys_tta_analog_forwarding_c3_pms3_and_c1_extlib(tmp_path, monkeypat
     )
     assert res_ext_masked.intermediates is not None
     assert not any(h["key"] == ext_mk for h in res_ext_masked.intermediates["Q_EXT"]["c1_hits"])
+
+
+def test_isophys_pre_denoise_skips_pre_truncation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from casmi.models.isophys.analog import denoise_peaks_abc_iso_np
+    from casmi.models.isophys.data import extract_bag_from_raw_scans
+    from casmi.pipeline.crossfit.inference import _extract_raw_scans_clean, clean_ms2_peaks
+
+    with pytest.raises(ValueError, match="max_peaks"):
+        clean_ms2_peaks([100.0], [1.0], 200.0, max_peaks=0)
+
+    pmz = 350.15
+    noise_mzs = np.linspace(120.45, 219.45, 100, dtype=np.float64)
+    noise_its = np.linspace(0.50, 1.00, 100, dtype=np.float32)
+    real_mzs = np.array([100.05 + i * 1.0005 for i in range(128)], dtype=np.float64)
+    real_its = np.linspace(0.05, 0.30, 128, dtype=np.float32)
+    all_mzs = np.concatenate([noise_mzs, real_mzs])
+    all_its = np.concatenate([noise_its, real_its])
+
+    cmz_all, cit_all = clean_ms2_peaks(all_mzs, all_its, pmz, max_peaks=None, above_precursor_da=2.5)
+    assert len(cmz_all) == 228
+
+    df_noisy = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q_NOISY",
+                "precursor_mz": pmz,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": all_mzs.tolist(),
+                "ms2_normalized_intensities": all_its.tolist(),
+            }
+        ]
+    )
+    raw_unclipped = _extract_raw_scans_clean(
+        df_noisy, [[0]], [0], max_scans=8, max_peaks=None, above_precursor_da=2.5
+    )[0]
+    bag_served = extract_bag_from_raw_scans(
+        raw_unclipped, ("[M+H]+",), max_peaks=128, pre_denoise_abc_iso=True
+    )
+    dn_mz, dn_it = denoise_peaks_abc_iso_np(cmz_all, cit_all, pmz, 1)
+    assert len(dn_mz) == 128
+    assert np.allclose(bag_served["mzs"][0], np.sort(dn_mz))
+    assert len(bag_served["mzs"][0]) == 128
+
+    raw_clipped = _extract_raw_scans_clean(
+        df_noisy, [[0]], [0], max_scans=8, max_peaks=128, above_precursor_da=2.5
+    )[0]
+    bag_clipped = extract_bag_from_raw_scans(
+        raw_clipped, ("[M+H]+",), max_peaks=128, pre_denoise_abc_iso=True
+    )
+    assert len(bag_clipped["mzs"][0]) == 28
+
+    static = tmp_path / "static"
+    _build_synthetic_static(static)
+    bundle = tmp_path / "bundle"
+    (bundle / "artifacts").mkdir(parents=True)
+    _write_tiny_scorer(bundle / "artifacts/scorer.pt")
+    cfg_load = PipelineConfig(stage1_kind="crossfit", use_isophys=False, max_peaks=128, hidden_electron_shift="false")
+    cfg_load.save(bundle / "artifacts" / PIPELINE_CONFIG_NAME)
+    assets_base = InferenceAssets.load(bundle, static, cfg_load, device_name="cpu", strict=True)
+    cfg_base = PipelineConfig(stage1_kind="crossfit", use_isophys=True, max_peaks=128, hidden_electron_shift="false")
+
+    iso_score_mod = importlib.import_module("casmi.models.isophys.score")
+    seen_lens: list[int] = []
+
+    def _spy_single(model, raw_bags, smis_list, device, **kw):
+        seen_lens.append(len(raw_bags[0][0]["mz"]))
+        return [{"score": np.zeros(len(sl), dtype=np.float32)} for sl in smis_list]
+
+    def _spy_ens(models, raw_bags, smis_list, device, **kw):
+        seen_lens.append(len(raw_bags[0][0]["mz"]))
+        return [{"score": np.zeros(len(sl), dtype=np.float32)} for sl in smis_list]
+
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _spy_single)
+    monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates_ensemble", _spy_ens)
+
+    df_q = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q_ISO",
+                "precursor_mz": 46.041865 + PROTON,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": np.concatenate(
+                    [
+                        np.linspace(10.45, 35.45, 100, dtype=np.float64),
+                        np.linspace(12.01, 45.01, 120, dtype=np.float64),
+                    ]
+                ).tolist(),
+                "ms2_normalized_intensities": np.concatenate(
+                    [np.linspace(0.5, 1.0, 100), np.linspace(0.05, 0.3, 120)]
+                ).tolist(),
+            }
+        ]
+    )
+
+    m_off = SimpleNamespace(cfg=SimpleNamespace(eval_max_peaks=128, pre_denoise_abc_iso=False))
+    m_on = SimpleNamespace(cfg=SimpleNamespace(eval_max_peaks=128, pre_denoise_abc_iso=True))
+
+    assets_off = InferenceAssets(
+        device=assets_base.device,
+        stage1_kind=assets_base.stage1_kind,
+        cat=assets_base.cat,
+        store_smi=assets_base.store_smi,
+        ext_smi=assets_base.ext_smi,
+        crossfit_model=assets_base.crossfit_model,
+        crossfit_prior=assets_base.crossfit_prior,
+        adduct_vocab=assets_base.adduct_vocab,
+        isophys_model=m_off,
+        iso_models=(m_off,),
+    )
+    predict_dataframe(df_q, assets_off, cfg_base, strict=True)
+    assert seen_lens[-1] == 128
+
+    assets_on = InferenceAssets(
+        device=assets_base.device,
+        stage1_kind=assets_base.stage1_kind,
+        cat=assets_base.cat,
+        store_smi=assets_base.store_smi,
+        ext_smi=assets_base.ext_smi,
+        crossfit_model=assets_base.crossfit_model,
+        crossfit_prior=assets_base.crossfit_prior,
+        adduct_vocab=assets_base.adduct_vocab,
+        isophys_model=m_on,
+        iso_models=(m_on,),
+    )
+    predict_dataframe(df_q, assets_on, cfg_base, strict=True)
+    assert seen_lens[-1] == 220
+
+    assets_mix = InferenceAssets(
+        device=assets_base.device,
+        stage1_kind=assets_base.stage1_kind,
+        cat=assets_base.cat,
+        store_smi=assets_base.store_smi,
+        ext_smi=assets_base.ext_smi,
+        crossfit_model=assets_base.crossfit_model,
+        crossfit_prior=assets_base.crossfit_prior,
+        adduct_vocab=assets_base.adduct_vocab,
+        isophys_model=m_off,
+        iso_models=(m_off, m_on),
+    )
+    predict_dataframe(df_q, assets_mix, cfg_base, strict=True)
+    assert seen_lens[-1] == 220
+
+    from casmi.pipeline.crossfit.c3_pseudo_ms3 import _prep_subspec
+
+    sub_mzs = np.concatenate([np.array([50.0, 80.0, 110.0]), np.linspace(40.1, 140.1, 3000)])
+    sub_ins = np.concatenate([np.array([1.0, 0.8, 0.6]), np.full(3000, 1e-4)])
+    prep = _prep_subspec(sub_mzs, sub_ins, cutoff=150.0)
+    assert prep is not None
+    assert len(prep[0]) == 128
+    assert float(prep[1][np.argmin(np.abs(prep[0] - 50.0))]) > 0.55

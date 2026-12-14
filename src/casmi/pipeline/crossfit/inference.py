@@ -481,10 +481,10 @@ def clean_ms2_peaks(
     intens,
     pmz,
     *,
-    max_peaks: int = 96,
+    max_peaks: int | None = 96,
     above_precursor_da: float = 2.5,
 ) -> tuple[np.ndarray, np.ndarray]:
-    if max_peaks < 1:
+    if max_peaks is not None and max_peaks < 1:
         raise ValueError(f"max_peaks must be >= 1, got {max_peaks}")
     if above_precursor_da < 0.0 or not math.isfinite(float(above_precursor_da)):
         raise ValueError(f"above_precursor_da must be finite >= 0, got {above_precursor_da}")
@@ -501,7 +501,7 @@ def clean_ms2_peaks(
         under = m_arr <= (pmz_f + float(above_precursor_da))
         if under.any():
             m_arr, i_arr = m_arr[under], i_arr[under]
-    if len(m_arr) > max_peaks:
+    if max_peaks is not None and len(m_arr) > max_peaks:
         if has_pmz:
             iso_mask = (m_arr >= (pmz_f - 0.05)) & (m_arr <= (pmz_f + float(above_precursor_da)))
             iso_idx = np.flatnonzero(iso_mask)
@@ -1300,7 +1300,7 @@ def _extract_raw_scans_clean(
     indices: list[int],
     *,
     max_scans: int,
-    max_peaks: int,
+    max_peaks: int | None,
     above_precursor_da: float,
     shift_pos: bool | np.ndarray = False,
     sel_cols: dict[str, list] | None = None,
@@ -4041,7 +4041,14 @@ def predict_dataframe(
             iso_score = importlib.import_module("casmi.models.isophys.score")
             active_idx = [i for i in range(n_mols) if not degraded_flags[i] and i not in error_msgs and len(cand_smis[i]) > 0]
             if active_idx:
-                iso_mpk = max(int(getattr(getattr(m, "cfg", None), "eval_max_peaks", cfg.max_peaks)) for m in iso_models)
+                iso_any_pre_dn = any(
+                    bool(getattr(getattr(m, "cfg", None), "pre_denoise_abc_iso", False)) for m in iso_models
+                )
+                iso_mpk = (
+                    None
+                    if iso_any_pre_dn
+                    else max(int(getattr(getattr(m, "cfg", None), "eval_max_peaks", cfg.max_peaks)) for m in iso_models)
+                )
                 raw_bags = _extract_raw_scans_clean(
                     df,
                     iso_selected_groups,
@@ -4259,10 +4266,17 @@ def predict_dataframe(
         if c3_active_idx:
             missing_rb_idx = [i for i in c3_active_idx if i not in raw_bags_by_idx]
             if missing_rb_idx:
+                c3_any_pre_dn = any(
+                    bool(getattr(getattr(m, "cfg", None), "pre_denoise_abc_iso", False)) for m in iso_models
+                )
                 c3_mpk = (
-                    max(int(getattr(getattr(m, "cfg", None), "eval_max_peaks", cfg.max_peaks)) for m in iso_models)
-                    if iso_models
-                    else cfg.max_peaks
+                    None
+                    if c3_any_pre_dn
+                    else (
+                        max(int(getattr(getattr(m, "cfg", None), "eval_max_peaks", cfg.max_peaks)) for m in iso_models)
+                        if iso_models
+                        else cfg.max_peaks
+                    )
                 )
                 extra_rb = _extract_raw_scans_clean(
                     df,

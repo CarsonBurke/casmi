@@ -241,12 +241,23 @@ def _sqrt_cosine(q_mz: np.ndarray, q_in: np.ndarray, r_mz: np.ndarray, r_in: np.
     return dot
 
 
-def _prep_subspec(mzs: np.ndarray, ins: np.ndarray, cutoff: float) -> tuple[np.ndarray, np.ndarray] | None:
+def _prep_subspec(
+    mzs: np.ndarray,
+    ins: np.ndarray,
+    cutoff: float,
+    *,
+    max_peaks: int = 128,
+) -> tuple[np.ndarray, np.ndarray] | None:
     keep = mzs <= cutoff
     if int(keep.sum()) < 2:
         return None
     km = np.asarray(mzs[keep], dtype=np.float64)
-    ki = np.sqrt(np.maximum(np.asarray(ins[keep], dtype=np.float64), 0.0))
+    raw_i = np.maximum(np.asarray(ins[keep], dtype=np.float64), 0.0)
+    if max_peaks > 0 and len(km) > max_peaks:
+        top_k = np.argpartition(-raw_i, max_peaks)[:max_peaks]
+        km = km[top_k]
+        raw_i = raw_i[top_k]
+    ki = np.sqrt(raw_i)
     nrm = float(np.linalg.norm(ki))
     if nrm <= 1e-12:
         return None
