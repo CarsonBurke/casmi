@@ -14,7 +14,6 @@ from types import SimpleNamespace
 import numpy as np
 import polars as pl
 import torch
-import torch.nn.functional as F
 
 from casmi.core.chem import (
     ELECTRON,
@@ -37,7 +36,7 @@ from casmi.pipeline.crossfit.serve import (
 )
 
 from .batch import Shape, fill_molecules, fill_pairs
-from .model import BagConfig, BagModel, unpack_bits
+from .model import BagConfig, BagModel
 from .molecules import WORDS, _gather_csr, bit_words
 from .spectra import MAX_SCANS, UnitShape, units
 
@@ -866,6 +865,21 @@ def serve(
     c1_eps_cat: float = 0.25,
     c1_absent_floor: float | None = None,
     c1_hidden_electron_shift: bool = False,
+    w_analog: float = 0.0,
+    analog_c3_pen: float = 2.0,
+    analog_resc_pen: float = 0.0,
+    analog_ps_w: float = 0.0,
+    analog_withhold_own: bool = True,
+    analog_max_reps: int = 4,
+    analog_ext_max_reps: int = 2,
+    analog_max_gen: int = 64,
+    analog_max_resc: int = 10,
+    analog_use_2edits: bool = True,
+    analog_use_bridge: bool = True,
+    analog_workers: int = 0,
+    analog_gnps_dir: Path | None = None,
+    analog_mb_path: Path | None = None,
+    analog_bridge_dir: Path | None = None,
 ) -> dict:
     device = torch.device(
         "cuda" if (device_name == "auto" and torch.cuda.is_available()) else ("cpu" if device_name == "auto" else device_name)
@@ -915,7 +929,7 @@ def serve(
     lib_absent_thr = float(prior_model.get("lib_absent_thr", 0.75)) if use_prior is not None else 0.75
 
     tp = train_lib
-    if mode in ("full", "gated") and tp is None:
+    if (mode in ("full", "gated") or w_analog > 0.0) and tp is None:
         try:
             tp = _find_unique(
                 [static_root, test_path.parent],
@@ -957,17 +971,77 @@ def serve(
     )
     smis_all = [_smiles_of_rows(rows, cat, heap, off, ext_smi) if len(rows) else [] for rows in r_rows]
 
-    iso_scores: list[np.ndarray] | None = None
-    if iso_path is not None and iso_path.is_file():
+    use_analog = w_analog > 0.0
+    if use_analog or (iso_path is not None and iso_path.is_file()):
         del engine, model
         if device.type == "cuda":
             torch.cuda.empty_cache()
+
+    analog_bundles = None
+    analog_stats: dict = {}
+    if use_analog:
+        if tp is None or not tp.is_file():
+            if strict:
+                raise FileNotFoundError(f"missing train.parquet for analog mode: {tp}")
+            use_analog = False
+        else:
+            from casmi.pipeline.crossfit.analog_serve import (
+                AnalogServeConfig,
+                discover_analog_assets,
+                run_analog_phase,
+            )
+
+            gnps_p, mb_p, bridge_p = discover_analog_assets(
+                [static_root, bundle / "artifacts"],
+                ext_gnps_dir=analog_gnps_dir,
+                ext_mb_path=analog_mb_path,
+                bridge_dir=analog_bridge_dir,
+            )
+            acfg = AnalogServeConfig(
+                w_analog=w_analog,
+                c3_pen=analog_c3_pen,
+                resc_pen=analog_resc_pen,
+                ps_w=analog_ps_w,
+                withhold_own=analog_withhold_own,
+                max_reps=analog_max_reps,
+                ext_max_reps=analog_ext_max_reps,
+                max_gen_per_bag=analog_max_gen,
+                max_resc_per_bag=analog_max_resc,
+                use_2edits=analog_use_2edits,
+                use_bridge=analog_use_bridge,
+                workers=analog_workers,
+                offload_coo=True,
+                hidden_electron_shift=c1_hidden_electron_shift,
+            )
+            valid_mids = [mol_ids[int(q)] for q in v_idx.tolist()]
+            analog_bundles, analog_stats = run_analog_phase(
+                df,
+                valid_mids,
+                mass[v_idx],
+                smis_all,
+                train_path=tp,
+                device=device,
+                cfg=acfg,
+                ext_gnps_dir=gnps_p,
+                ext_mb_path=mb_p,
+                bridge_dir=bridge_p,
+            )
+
+    iso_scores: list[np.ndarray] | None = None
+    if iso_path is not None and iso_path.is_file():
         from casmi.models.isophys.score import load_isophys_checkpoint, score_raw_bags_candidates
 
         iso_model = load_isophys_checkpoint(iso_path, device, use_ema=True)
         raw_bags = _extract_raw_scans(df, scan_groups, v_idx)
+        if analog_bundles is not None:
+            smis_iso = [
+                smis_all[k] + b.resc_smis + b.gen_smis
+                for k, b in enumerate(analog_bundles)
+            ]
+        else:
+            smis_iso = smis_all
         iso_out = score_raw_bags_candidates(
-            iso_model, raw_bags, smis_all, device,
+            iso_model, raw_bags, smis_iso, device,
             use_cache=False, workers=4, pair_budget=iso_pair_budget, use_bilateral=True,
         )
         iso_scores = [np.asarray(res["score"], dtype=np.float64) for res in iso_out]
@@ -985,18 +1059,50 @@ def serve(
                 raise ValueError("no finite precursor mass")
             k = pos_map[i]
             rows = r_rows[k]
-            smis = smis_all[k]
+            smis = list(smis_all[k])
+            ab = analog_bundles[k] if analog_bundles is not None else None
             hits = lib_hits_map.get(mid)
             ghits = gated_hits_map.get(mid)
-            if len(rows) == 0 and not hits and not ghits:
+            has_extra = ab is not None and (len(ab.resc_smis) > 0 or len(ab.gen_smis) > 0)
+            if len(rows) == 0 and not has_extra and not hits and not ghits:
                 n_fallbacks += 1
                 predictions.append((mid, ";".join(_dedup_top_k(()))))
                 continue
-            sc = w_bag * (r_s1[k] + r_x[k])
-            if iso_scores is not None and len(iso_scores[k]) == len(sc):
-                sc = sc + w_iso * iso_scores[k]
+            n_bag = len(smis)
+            base_bag = w_bag * (r_s1[k] + r_x[k])
             if use_prior is not None:
-                sc = sc + ap * r_pr[k]
+                base_bag = base_bag + ap * r_pr[k]
+            sc = base_bag.copy()
+            iso_k = iso_scores[k] if iso_scores is not None else None
+            if iso_k is not None and len(iso_k) >= n_bag:
+                sc = sc + w_iso * iso_k[:n_bag]
+            if ab is not None:
+                if len(ab.a4_an) == n_bag:
+                    sc = sc + w_analog * ab.a4_an.astype(np.float64)
+                bg_anchor = float(np.quantile(base_bag, 0.75)) if n_bag > 0 else 0.0
+                n_resc = len(ab.resc_smis)
+                n_gen = len(ab.gen_smis)
+                extra_smis: list[str] = []
+                extra_sc: list[float] = []
+                if n_resc > 0:
+                    iso_r = iso_k[n_bag : n_bag + n_resc] if (iso_k is not None and len(iso_k) >= n_bag + n_resc) else np.zeros(n_resc, dtype=np.float64)
+                    for j in range(n_resc):
+                        iv = float(iso_r[j])
+                        if iv > -1e6:
+                            extra_smis.append(ab.resc_smis[j])
+                            extra_sc.append(bg_anchor - analog_resc_pen + w_iso * iv + w_analog * float(ab.resc_an[j]))
+                if n_gen > 0:
+                    iso_g = iso_k[n_bag + n_resc : n_bag + n_resc + n_gen] if (iso_k is not None and len(iso_k) >= n_bag + n_resc + n_gen) else np.zeros(n_gen, dtype=np.float64)
+                    for j in range(n_gen):
+                        iv = float(iso_g[j])
+                        if iv > -1e6:
+                            extra_smis.append(ab.gen_smis[j])
+                            extra_sc.append(
+                                bg_anchor - analog_c3_pen + w_iso * iv + w_analog * float(ab.gen_an[j]) + analog_ps_w * float(ab.gen_psim[j])
+                            )
+                if extra_smis:
+                    smis = smis + extra_smis
+                    sc = np.concatenate([sc, np.asarray(extra_sc, dtype=np.float64)])
             if mode == "gated" and c1_gate is not None:
                 from casmi.core.chem import metric_key
                 from casmi.pipeline.crossfit.c1_gate import fuse_bayes
@@ -1056,8 +1162,10 @@ def serve(
         "topk": int(topk),
         "has_isophys": iso_scores is not None,
         "has_c1_gate": c1_gate is not None,
+        "has_analog": analog_bundles is not None,
         "w_bag": float(w_bag),
         "w_iso": float(w_iso),
+        "w_analog": float(w_analog),
         "alpha_prior": float(ap),
         "n_queries": N,
         "n_fallbacks": n_fallbacks,
@@ -1065,6 +1173,7 @@ def serve(
         "libsearch_queries": len(gated_hits_map) if c1_gate is not None else len(lib_hits_map),
         "errors": errors[:20],
         "device": str(device),
+        **analog_stats,
     }
     _atomic_write_text(report_path, json.dumps(report, indent=2) + "\n")
     return report
@@ -1091,6 +1200,21 @@ def main() -> int:
     ap.add_argument("--c1-eps-cat", type=float, default=0.25)
     ap.add_argument("--c1-absent-floor", type=float, default=None)
     ap.add_argument("--c1-hidden-electron-shift", action="store_true")
+    ap.add_argument("--w-analog", type=float, default=0.0)
+    ap.add_argument("--analog-c3-pen", type=float, default=2.0)
+    ap.add_argument("--analog-resc-pen", type=float, default=0.0)
+    ap.add_argument("--analog-ps-w", type=float, default=0.0)
+    ap.add_argument("--analog-keep-own", action="store_true")
+    ap.add_argument("--analog-max-reps", type=int, default=4)
+    ap.add_argument("--analog-ext-max-reps", type=int, default=2)
+    ap.add_argument("--analog-max-gen", type=int, default=64)
+    ap.add_argument("--analog-max-resc", type=int, default=10)
+    ap.add_argument("--analog-no-2edits", action="store_true")
+    ap.add_argument("--analog-no-bridge", action="store_true")
+    ap.add_argument("--analog-workers", type=int, default=0)
+    ap.add_argument("--analog-gnps-dir", type=Path, default=None)
+    ap.add_argument("--analog-mb-path", type=Path, default=None)
+    ap.add_argument("--analog-bridge-dir", type=Path, default=None)
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--ppm", type=float, default=lists.WINDOW_PPM)
@@ -1104,6 +1228,14 @@ def main() -> int:
         c1_mode=a.c1_mode, c1_neural_temp=a.c1_neural_temp,
         c1_eps_cat=a.c1_eps_cat, c1_absent_floor=a.c1_absent_floor,
         c1_hidden_electron_shift=a.c1_hidden_electron_shift,
+        w_analog=a.w_analog, analog_c3_pen=a.analog_c3_pen,
+        analog_resc_pen=a.analog_resc_pen, analog_ps_w=a.analog_ps_w,
+        analog_withhold_own=not a.analog_keep_own,
+        analog_max_reps=a.analog_max_reps, analog_ext_max_reps=a.analog_ext_max_reps,
+        analog_max_gen=a.analog_max_gen, analog_max_resc=a.analog_max_resc,
+        analog_use_2edits=not a.analog_no_2edits, analog_use_bridge=not a.analog_no_bridge,
+        analog_workers=a.analog_workers, analog_gnps_dir=a.analog_gnps_dir,
+        analog_mb_path=a.analog_mb_path, analog_bridge_dir=a.analog_bridge_dir,
     )
     return 0
 
