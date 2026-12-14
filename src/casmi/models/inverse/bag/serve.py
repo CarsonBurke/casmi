@@ -22,6 +22,7 @@ from casmi.core.cache import random_access
 from casmi.core.chem import (
     ELECTRON,
     PROTON,
+    normalize_adduct_alias,
     parse_adduct,
 )
 from casmi.core.isotopes import DEFAULT_TOL_DA, _extract_scan
@@ -41,11 +42,15 @@ from casmi.pipeline.crossfit.serve import (
     _parse_ce,
     _resolve_ident_path,
 )
+from casmi.pipeline.crossfit.serve_physics import (
+    is_multimer_adduct,
+    reconcile_bag_neutral_mass,
+)
 
 from .batch import GRAPH_ROW, FragmentCache, Shape, fill_molecules, fill_pairs
 from .model import BagConfig, BagModel
 from .molecules import WORDS, WORDS_COUNT, _gather_csr, _want_nogil, bit_words, bit_words_count
-from .spectra import C13, CROSS_PEAKS, MAX_SCANS, UnitShape, units
+from .spectra import CROSS_PEAKS, MAX_SCANS, UnitShape, units
 
 TOPK = 64
 MOL_CHUNK = 4096
@@ -72,6 +77,7 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
     ce = np.zeros((n, 3), np.float32)
     has_ce = np.zeros(n, np.bool_)
     raw_iso_table = np.zeros((n, 6), np.float32)
+    scan_iso_ok = np.ones(n, np.bool_)
 
     parsed_vocab = [parse_adduct(a) for a in adduct_names]
     pos_vocab = np.array([p.charge > 0 for p in parsed_vocab], np.bool_)
@@ -90,6 +96,7 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
         pmz_raw = pmz_col[i]
         pmz = float("nan")
         z_scan = 1
+        is_mult = False
         if pmz_raw is not None and np.isfinite(float(pmz_raw)):
             pmz = float(pmz_raw)
             precursor[i] = pmz
@@ -97,9 +104,16 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
             is_neg_ion = ion_str.startswith("neg") or ion_str == "-"
             raw_add = add_col[i]
             add_name = str(raw_add) if raw_add else ("[M-H]-" if is_neg_ion else "[M+H]+")
-            pa = parse_adduct(add_name)
-            fallback_add = "[M-H]-" if ((pa is not None and pa.charge < 0) or add_name.endswith("-") or is_neg_ion) else "[M+H]+"
-            aid = adduct_vocab.get(add_name, adduct_vocab.get(fallback_add, adduct_vocab.get("[M+H]+", 0)))
+            add_norm = normalize_adduct_alias(add_name) or add_name
+            pa = parse_adduct(add_norm)
+            is_mult = is_multimer_adduct(add_norm, pa)
+            in_vocab = (add_name in adduct_vocab) or (add_norm in adduct_vocab)
+            scan_iso_ok[i] = (not is_mult) and in_vocab
+            fallback_add = "[M-H]-" if ((pa is not None and pa.charge < 0) or add_norm.endswith("-") or is_neg_ion) else "[M+H]+"
+            aid = adduct_vocab.get(
+                add_name,
+                adduct_vocab.get(add_norm, adduct_vocab.get(fallback_add, adduct_vocab.get("[M+H]+", 0))),
+            )
             z_scan = int(charge_vocab[aid])
             adduct[i] = aid
             positive[i] = bool(pos_vocab[aid])
@@ -110,16 +124,17 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
             valid_p = np.isfinite(m_arr64) & (m_arr64 > 0) & np.isfinite(it_arr64) & (it_arr64 > 0)
             m_arr64, it_arr64 = m_arr64[valid_p], it_arr64[valid_p]
             if len(m_arr64) > 0 and np.isfinite(pmz):
-                r0, r1, r2h, r2c, r3, rh = _extract_scan(
-                    pmz, m_arr64, it_arr64, 0, len(m_arr64), DEFAULT_TOL_DA, z_scan
-                )
-                raw_iso_table[i, 0] = r0
-                raw_iso_table[i, 1] = r1
-                raw_iso_table[i, 2] = r2h
-                raw_iso_table[i, 3] = r2c
-                raw_iso_table[i, 4] = r3
-                raw_iso_table[i, 5] = rh
-                below = m_arr64 <= pmz + 2.0
+                if bool(scan_iso_ok[i]):
+                    r0, r1, r2h, r2c, r3, rh = _extract_scan(
+                        pmz, m_arr64, it_arr64, 0, len(m_arr64), DEFAULT_TOL_DA, z_scan
+                    )
+                    raw_iso_table[i, 0] = r0
+                    raw_iso_table[i, 1] = r1
+                    raw_iso_table[i, 2] = r2h
+                    raw_iso_table[i, 3] = r2c
+                    raw_iso_table[i, 4] = r3
+                    raw_iso_table[i, 5] = rh
+                below = m_arr64 <= pmz + 2.5
                 if below.any():
                     m_arr64, it_arr64 = m_arr64[below], it_arr64[below]
             m_arr = m_arr64.astype(np.float32)
@@ -129,15 +144,33 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
                     ord_mz = np.argsort(m_arr, kind="mergesort")
                     m_arr, it_arr = m_arr[ord_mz], it_arr[ord_mz]
                 if len(m_arr) > pack.PEAKS:
-                    top_idx = np.argsort(-it_arr)[: pack.PEAKS]
                     if np.isfinite(pmz):
-                        m1_mask = np.abs(m_arr - (pmz + C13 / z_scan)) <= 0.015
-                        if m1_mask.any():
-                            cand_m1 = np.flatnonzero(m1_mask)
-                            best_m1 = int(cand_m1[int(np.argmax(it_arr[cand_m1]))])
-                            if not (top_idx == best_m1).any():
-                                top_idx[-1] = best_m1
-                    keep = np.sort(top_idx)
+                        iso_mask = (m_arr >= (pmz - 0.05)) & (m_arr <= (pmz + 2.5))
+                        iso_idx = np.flatnonzero(iso_mask)
+                        if len(iso_idx) > 0:
+                            max_iso = min(12, max(1, pack.PEAKS // 4))
+                            iso_keep = (
+                                iso_idx
+                                if len(iso_idx) <= max_iso
+                                else iso_idx[np.argsort(-it_arr[iso_idx], kind="stable")[:max_iso]]
+                            )
+                            other_idx = np.flatnonzero(~iso_mask)
+                            rem = pack.PEAKS - len(iso_keep)
+                            if len(other_idx) >= rem:
+                                other_keep = other_idx[np.argsort(-it_arr[other_idx], kind="stable")[:rem]]
+                                keep = np.sort(np.concatenate([iso_keep, other_keep]))
+                            else:
+                                taken = np.zeros(len(m_arr), dtype=np.bool_)
+                                taken[iso_keep] = True
+                                taken[other_idx] = True
+                                extra_idx = np.flatnonzero(~taken)
+                                extra_rem = pack.PEAKS - len(iso_keep) - len(other_idx)
+                                extra_keep = extra_idx[np.argsort(-it_arr[extra_idx], kind="stable")[:extra_rem]]
+                                keep = np.sort(np.concatenate([iso_keep, other_idx, extra_keep]))
+                        else:
+                            keep = np.sort(np.argsort(-it_arr, kind="stable")[: pack.PEAKS])
+                    else:
+                        keep = np.sort(np.argsort(-it_arr, kind="stable")[: pack.PEAKS])
                 else:
                     keep = np.arange(len(m_arr))
                 top = float(it_arr.max())
@@ -157,7 +190,7 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
     spectra = SimpleNamespace(
         mz=mz, inten=inten, count=count, precursor=precursor, neutral=neutral,
         adduct=adduct, positive=positive, ce=ce, has_ce=has_ce, names=adduct_names, deltas=deltas, charge=charge,
-        raw_iso_table=raw_iso_table,
+        raw_iso_table=raw_iso_table, scan_iso_ok=scan_iso_ok,
     )
     by_mol: dict[str, list[int]] = {}
     for idx, mid in enumerate(mids):
@@ -990,6 +1023,107 @@ def _prepare_batch_rows(
     return rows, enc, lo, hi, spans
 
 
+def _expand_multi_hypothesis_queries(
+    scans: np.ndarray,
+    mass: np.ndarray,
+    alt_masses: Sequence[Sequence[float]] | None,
+    alt_scans: Sequence[Sequence[np.ndarray]] | None = None,
+) -> tuple[np.ndarray, np.ndarray, list[list[int]] | None]:
+    if alt_masses is None or not any(alt_masses):
+        return scans, mass, None
+    n = len(mass)
+    if len(alt_masses) != n:
+        raise ValueError(f"alt_masses length {len(alt_masses)} != mass length {n}")
+    if alt_scans is not None and len(alt_scans) != n:
+        raise ValueError(f"alt_scans length {len(alt_scans)} != mass length {n}")
+    exp_scans: list[np.ndarray] = []
+    exp_mass: list[float] = []
+    groups: list[list[int]] = []
+    for i in range(n):
+        g: list[int] = [len(exp_mass)]
+        exp_scans.append(scans[i])
+        exp_mass.append(float(mass[i]))
+        a_sc_i = alt_scans[i] if alt_scans is not None else None
+        for j, am in enumerate(alt_masses[i]):
+            am_f = float(am)
+            if np.isfinite(am_f) and am_f > 0.0:
+                g.append(len(exp_mass))
+                sc_j = a_sc_i[j] if (a_sc_i is not None and j < len(a_sc_i)) else scans[i]
+                exp_scans.append(np.asarray(sc_j, dtype=scans.dtype))
+                exp_mass.append(am_f)
+        groups.append(g)
+    return np.stack(exp_scans, axis=0), np.asarray(exp_mass, dtype=np.float64), groups
+
+
+def _merge_multi_hypothesis_results(
+    groups: list[list[int]],
+    rows_exp: list[np.ndarray],
+    s1_exp: list[np.ndarray],
+    x_exp: list[np.ndarray],
+    pr_exp: list[np.ndarray],
+    *,
+    alpha_prior: float,
+    w_cross: float = 1.0,
+    both_top: bool,
+    topk: int,
+) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    out_rows: list[np.ndarray] = []
+    out_s1: list[np.ndarray] = []
+    out_x: list[np.ndarray] = []
+    out_pr: list[np.ndarray] = []
+    for g in groups:
+        if len(g) == 1:
+            p0 = g[0]
+            out_rows.append(rows_exp[p0])
+            out_s1.append(s1_exp[p0])
+            out_x.append(x_exp[p0])
+            out_pr.append(pr_exp[p0])
+            continue
+        best: dict[int, tuple[float, float, float, float, float]] = {}
+        for p in g:
+            rr = rows_exp[p]
+            ss = s1_exp[p]
+            xx = x_exp[p]
+            pp = pr_exp[p]
+            for r_id, s_v, x_v, p_v in zip(rr.tolist(), ss.tolist(), xx.tolist(), pp.tolist(), strict=True):
+                sf = float(s_v) if np.isfinite(s_v) else -1e9
+                xf = float(x_v) if np.isfinite(x_v) else 0.0
+                pf = float(p_v) if np.isfinite(p_v) else 0.0
+                spec_sc = sf + float(w_cross) * xf
+                comb = spec_sc + float(alpha_prior) * pf
+                prev = best.get(r_id)
+                if prev is None or comb > prev[0]:
+                    best[r_id] = (comb, spec_sc, sf, xf, pf)
+        if not best:
+            out_rows.append(np.zeros(0, dtype=np.int64))
+            out_s1.append(np.zeros(0, dtype=np.float64))
+            out_x.append(np.zeros(0, dtype=np.float64))
+            out_pr.append(np.zeros(0, dtype=np.float64))
+            continue
+        r_arr = np.fromiter(best.keys(), dtype=np.int64, count=len(best))
+        vals = list(best.values())
+        comb_arr = np.array([v[0] for v in vals], dtype=np.float64)
+        spec_arr = np.array([v[1] for v in vals], dtype=np.float64)
+        s1_arr = np.array([v[2] for v in vals], dtype=np.float64)
+        x_arr = np.array([v[3] for v in vals], dtype=np.float64)
+        pr_arr = np.array([v[4] for v in vals], dtype=np.float64)
+        if len(r_arr) > topk:
+            ord_c = np.argsort(-comb_arr, kind="stable")[:topk]
+            if both_top and alpha_prior != 0.0:
+                ord_s = np.argsort(-spec_arr, kind="stable")[:topk]
+                sel = np.unique(np.concatenate([ord_c, ord_s]))
+                sel = sel[np.argsort(-comb_arr[sel], kind="stable")]
+            else:
+                sel = ord_c
+        else:
+            sel = np.argsort(-comb_arr, kind="stable")
+        out_rows.append(r_arr[sel])
+        out_s1.append(s1_arr[sel])
+        out_x.append(x_arr[sel])
+        out_pr.append(pr_arr[sel])
+    return out_rows, out_s1, out_x, out_pr
+
+
 @torch.no_grad()
 def score_queries(
     engine: ServeEngine,
@@ -1004,7 +1138,28 @@ def score_queries(
     alpha_prior: float = 0.0,
     both_top: bool = False,
     topk: int = TOPK,
+    alt_masses: Sequence[Sequence[float]] | None = None,
+    alt_scans: Sequence[Sequence[np.ndarray]] | None = None,
+    w_cross: float = 1.0,
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    exp_scans, exp_mass, groups = _expand_multi_hypothesis_queries(scans, mass, alt_masses, alt_scans=alt_scans)
+    if groups is not None:
+        r_e, s_e, x_e, p_e = score_queries(
+            engine,
+            cat,
+            exp_scans,
+            exp_mass,
+            ppm=ppm,
+            ppm_fallback=ppm_fallback,
+            ppm_fallback_min_cands=ppm_fallback_min_cands,
+            prior_model=prior_model,
+            alpha_prior=alpha_prior,
+            both_top=both_top,
+            topk=topk,
+        )
+        return _merge_multi_hypothesis_results(
+            groups, r_e, s_e, x_e, p_e, alpha_prior=alpha_prior, w_cross=w_cross, both_top=both_top, topk=topk
+        )
     dev = engine.dev
     model = engine.model
     N = len(mass)
@@ -1183,7 +1338,35 @@ def score_queries_ensemble(
     topk: int = TOPK,
     stage_gpu: bool = False,
     amp_dtype: torch.dtype | None = None,
+    alt_masses: Sequence[Sequence[float]] | None = None,
+    alt_scans: Sequence[Sequence[np.ndarray]] | None = None,
+    w_cross: float = 1.0,
+    total_peaks: int = 384,
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    exp_scans, exp_mass, groups = _expand_multi_hypothesis_queries(scans, mass, alt_masses, alt_scans=alt_scans)
+    if groups is not None:
+        r_e, s_e, x_e, p_e = score_queries_ensemble(
+            models,
+            mols,
+            spectra,
+            cat,
+            exp_scans,
+            exp_mass,
+            dev,
+            ppm=ppm,
+            ppm_fallback=ppm_fallback,
+            ppm_fallback_min_cands=ppm_fallback_min_cands,
+            prior_model=prior_model,
+            alpha_prior=alpha_prior,
+            both_top=both_top,
+            topk=topk,
+            stage_gpu=stage_gpu,
+            amp_dtype=amp_dtype,
+            total_peaks=total_peaks,
+        )
+        return _merge_multi_hypothesis_results(
+            groups, r_e, s_e, x_e, p_e, alpha_prior=alpha_prior, w_cross=w_cross, both_top=both_top, topk=topk
+        )
     model_list = list(models)
     if not model_list:
         raise ValueError("models must be non-empty")
@@ -1194,7 +1377,7 @@ def score_queries_ensemble(
     )
     if len(model_list) == 1:
         with _staged_bag_model(model_list[0], dev, stage_gpu):
-            engine = ServeEngine(model_list[0], mols, spectra, dev)
+            engine = ServeEngine(model_list[0], mols, spectra, dev, total_peaks=total_peaks)
             engine.amp_dtype = eff_amp
             try:
                 return score_queries(
@@ -1233,7 +1416,7 @@ def score_queries_ensemble(
     out_x: list[np.ndarray | None] = [None] * N
     out_pr: list[np.ndarray | None] = [None] * N
 
-    engines = [ServeEngine(m, mols, spectra, dev) for m in model_list]
+    engines = [ServeEngine(m, mols, spectra, dev, total_peaks=total_peaks) for m in model_list]
     for eng in engines:
         eng.amp_dtype = eff_amp
 
@@ -1666,6 +1849,11 @@ def _raw_ce_list(val) -> list[float] | None:
     return nums if nums else None
 
 
+def _prefer_monomer_scans(grp: list[int], add_col: list) -> list[int]:
+    mono = [r for r in grp if not is_multimer_adduct(add_col[r])]
+    return mono if mono else grp
+
+
 def _extract_raw_scans(df: pl.DataFrame, scan_groups: list[list[int]], indices: np.ndarray) -> list[list[dict]]:
     mzs_col = df["ms2_mzs"].to_list()
     its_col = df["ms2_normalized_intensities"].to_list()
@@ -1674,7 +1862,7 @@ def _extract_raw_scans(df: pl.DataFrame, scan_groups: list[list[int]], indices: 
     ce_col = df["collision_energy_ev"].to_list() if "collision_energy_ev" in df.columns else [None] * df.height
     out: list[list[dict]] = []
     for qi in indices.tolist():
-        grp = scan_groups[qi][:MAX_SCANS]
+        grp = _prefer_monomer_scans(scan_groups[qi], add_col)[:MAX_SCANS]
         bag_s: list[dict] = []
         for r in grp:
             pmz = pmz_col[r]
@@ -1684,7 +1872,7 @@ def _extract_raw_scans(df: pl.DataFrame, scan_groups: list[list[int]], indices: 
                 "mz": np.asarray(mzs_col[r] or [], dtype=np.float64),
                 "intensity": np.asarray(its_col[r] or [], dtype=np.float32),
                 "precursor_mz": float(pmz),
-                "adduct": str(add_col[r] or "[M+H]+"),
+                "adduct": normalize_adduct_alias(str(add_col[r] or "[M+H]+")),
                 "ce": _raw_ce_list(ce_col[r]),
             })
         out.append(bag_s)
@@ -1749,14 +1937,24 @@ def serve(
     N = len(mol_ids)
     scans = np.full((N, MAX_SCANS), -1, np.int32)
     mass = np.zeros(N, np.float64)
+    alt_masses: list[list[float]] = [[] for _ in range(N)]
     valid_q = np.zeros(N, np.bool_)
+    pmz_col_s = df["precursor_mz"].to_list()
+    add_col_s = df["adduct"].to_list()
+    mode_col_s = df["ionization_mode"].to_list() if "ionization_mode" in df.columns else [None] * df.height
+    cnt_list_s = spectra.count.tolist()
     for i, grp in enumerate(scan_groups):
-        use = grp[:MAX_SCANS]
+        use = _prefer_monomer_scans(grp, add_col_s)[:MAX_SCANS]
         scans[i, : len(use)] = use
-        ms = neutral[np.asarray(use, np.int64)]
-        ms = ms[np.isfinite(ms)]
-        if len(ms):
-            mass[i] = float(np.median(ms))
+        prim_m, alts_m, _ = reconcile_bag_neutral_mass(
+            [pmz_col_s[r] for r in grp],
+            [add_col_s[r] for r in grp],
+            [mode_col_s[r] for r in grp],
+            [cnt_list_s[r] for r in grp],
+        )
+        if np.isfinite(prim_m) and prim_m > 0.0:
+            mass[i] = prim_m
+            alt_masses[i] = alts_m
             valid_q[i] = True
 
     use_prior = prior_model if mode in ("prior", "full", "gated") else None
@@ -1805,9 +2003,10 @@ def serve(
     engine = ServeEngine(model, mols, spectra, device)
     v_idx = np.flatnonzero(valid_q)
     try:
+        v_alts = [alt_masses[int(qi)] for qi in v_idx.tolist()]
         r_rows, r_s1, r_x, r_pr = score_queries(
             engine, cat, scans[v_idx], mass[v_idx], ppm=ppm, prior_model=use_prior, alpha_prior=ap,
-            both_top=both_top, topk=topk,
+            both_top=both_top, topk=topk, alt_masses=v_alts if any(v_alts) else None,
         )
     finally:
         engine.pool.shutdown(wait=True)

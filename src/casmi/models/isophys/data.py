@@ -501,7 +501,7 @@ def extract_bag_from_raw_scans(
         p_m = p_m_raw if has_pmz else 100.0
         ok = np.isfinite(mz_arr) & np.isfinite(it_arr) & (it_arr > 0.0) & (mz_arr > 1.0)
         if has_pmz:
-            ok = ok & (mz_arr <= p_m_raw + 2.0)
+            ok = ok & (mz_arr <= p_m_raw + 2.5)
         mz_arr, it_arr = mz_arr[ok], it_arr[ok]
         pmz[idx] = p_m
         if len(mz_arr) > 0:

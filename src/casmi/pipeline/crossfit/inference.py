@@ -50,6 +50,17 @@ from casmi.pipeline.crossfit.serve import (
     _resolve_catalogue,
     _resolve_ident_path,
 )
+from casmi.pipeline.crossfit.serve_physics import (
+    InstrumentCalibration,
+    apply_calibration_to_dataframe,
+    can_reconcile_scan_to_mass,
+    collect_self_calibration_signals,
+    estimate_stage1_mode_ppm,
+    fit_instrument_calibration,
+    ion_mz_from_neutral,
+    is_multimer_adduct,
+    reconcile_bag_neutral_mass,
+)
 
 _gc_collect = gc.collect
 _CE_NUM_RE = re.compile(r"(?:(?<![0-9A-Za-z.])[-+])?\d+(?:\.\d+)?")
@@ -601,11 +612,13 @@ def _select_bag_scans(
     max_scans: int,
     *,
     _cols: dict[str, list] | None = None,
+    exclude_multimers: bool = True,
+    target_mass: float | None = None,
 ) -> list[int]:
     if max_scans < 1:
         raise ValueError(f"max_scans must be >= 1, got {max_scans}")
-    if len(grp) <= max_scans:
-        return list(grp)
+    if not grp:
+        return []
     cols = _cols if _cols is not None else _extract_scan_selection_cols(df)
     add_col = cols["adduct"]
     mode_col = cols["mode"]
@@ -616,9 +629,40 @@ def _select_bag_scans(
     its_col = cols["its"]
     bpi_col = cols["bpi"]
 
+    eff_grp = list(grp)
+    if (
+        target_mass is not None
+        and math.isfinite(float(target_mass))
+        and float(target_mass) > 0.0
+        and has_pmz_col
+        and len(eff_grp) > 1
+    ):
+        t_m = float(target_mass)
+        cons_grp = [
+            r
+            for r in eff_grp
+            if can_reconcile_scan_to_mass(
+                _safe_float(pmz_col[r], float("nan")), add_col[r], mode_col[r], t_m, tol_ppm=50.0
+            )
+        ]
+        if cons_grp:
+            eff_grp = cons_grp
+
+    if exclude_multimers and len(eff_grp) > 1:
+        mono_grp: list[int] = []
+        for r in eff_grp:
+            _pol, _raw, add_norm, pa, _is_pos = _resolve_scan_adduct_pol(mode_col[r], add_col[r])
+            if not is_multimer_adduct(add_norm, pa):
+                mono_grp.append(r)
+        if mono_grp:
+            eff_grp = mono_grp
+
+    if len(eff_grp) <= max_scans:
+        return list(eff_grp)
+
     items: list[tuple[int, int, str, int, tuple[float, ...], int, float]] = []
     single_ces: dict[tuple[str, int], set[float]] = {}
-    for pos, r in enumerate(grp):
+    for pos, r in enumerate(eff_grp):
         pol, _add_raw, add_norm, _pa, _is_pos = _resolve_scan_adduct_pol(mode_col[r], add_col[r])
         ce_vals = tuple(sorted({round(v, 3) for v in parse_ce_list(ce_col[r])}))
         m_arr, i_arr = _safe_peak_pair(mzs_col[r], its_col[r])
@@ -934,6 +978,364 @@ def _probe_electron_shift_errors(
     return err_raw, err_sh, inst_raw, inst_sh
 
 
+def _match_fragment_mz_pairs(
+    q_m: np.ndarray,
+    q_i: np.ndarray,
+    q_pmz: float,
+    r_m: np.ndarray,
+    r_i: np.ndarray,
+    r_pmz: float,
+    *,
+    max_pairs: int = 12,
+) -> list[tuple[float, float]]:
+    if len(q_m) == 0 or len(r_m) == 0:
+        return []
+    qm_ok = np.isfinite(q_m) & np.isfinite(q_i) & (q_m > 20.0) & (q_m < q_pmz - 1.5) & (q_i > 0.0)
+    rm_ok = np.isfinite(r_m) & np.isfinite(r_i) & (r_m > 20.0) & (r_m < r_pmz - 1.5) & (r_i > 0.0)
+    if not qm_ok.any() or not rm_ok.any():
+        return []
+    qm, qi = q_m[qm_ok], q_i[qm_ok]
+    rm, ri = r_m[rm_ok], r_i[rm_ok]
+    q_top = float(qi.max())
+    r_top = float(ri.max())
+    if q_top <= 0.0 or r_top <= 0.0:
+        return []
+    q_keep = qi >= 0.05 * q_top
+    r_keep = ri >= 0.05 * r_top
+    qm, qi = qm[q_keep], qi[q_keep]
+    rm, ri = rm[r_keep], ri[r_keep]
+    if len(qm) == 0 or len(rm) == 0:
+        return []
+    r_ord = np.argsort(rm, kind="mergesort")
+    rm, ri = rm[r_ord], ri[r_ord]
+    q_ord = np.argsort(-qi, kind="stable")
+    pairs: list[tuple[float, float]] = []
+    for idx_q in q_ord.tolist():
+        if len(pairs) >= max_pairs:
+            break
+        v = float(qm[idx_q])
+        tol = max(0.01, 25.0e-6 * v)
+        lo = int(np.searchsorted(rm, v - tol, side="left"))
+        hi = int(np.searchsorted(rm, v + tol, side="right"))
+        if hi <= lo:
+            continue
+        best_j = lo + int(np.argmax(ri[lo:hi]))
+        pairs.append((v, float(rm[best_j])))
+    return pairs
+
+
+def _probe_calibration_matches(
+    df: pl.DataFrame,
+    c1_lib: c1_gate.LibraryIndex,
+    row_insts: list[str],
+    *,
+    removed_rows: np.ndarray | None = None,
+    removed_keys: set[str] | None = None,
+    per_mol_removed_keys: dict[str, set[str]] | None = None,
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | c1_gate._PeakStore | None = None,
+    tol_ppm: float = 0.0,
+    centroid_da: float = 0.0,
+) -> tuple[
+    list[tuple[int, float, str | None, float, list[tuple[float, float]]]],
+    dict[str, list[tuple[int, float, str | None, float, list[tuple[float, float]]]]],
+]:
+    eff_rem = _build_c1_removed_rows(c1_lib, removed_rows, removed_keys)
+    ok: np.ndarray | None = None
+    if eff_rem is not None and len(eff_rem):
+        ok = np.ones(c1_lib.n, dtype=np.bool_)
+        ok[eff_rem] = False
+
+    has_mode = "ionization_mode" in df.columns
+    mids_col = df["molecule_id"].cast(pl.String).to_list()
+    pmz_col = df["precursor_mz"].to_list()
+    add_col = df["adduct"].to_list()
+    mode_col = df["ionization_mode"].to_list() if has_mode else [None] * df.height
+    mzs_col = df["ms2_mzs"].to_list()
+    its_col = df["ms2_normalized_intensities"].to_list()
+
+    q_pol = np.array([c1_gate.polarity_code(m, a) for m, a in zip(mode_col, add_col, strict=True)], dtype=np.int8)
+    q_dimer = np.array([is_multimer_adduct(a) for a in add_col], dtype=np.bool_)
+    q_neutral = np.array(
+        [
+            c1_gate.query_neutral_mass(p, a, hidden_electron_shift=False, pol=int(pl_))
+            for p, a, pl_ in zip(pmz_col, add_col, q_pol.tolist(), strict=True)
+        ],
+        dtype=np.float64,
+    )
+
+    q_refs: list[np.ndarray] = []
+    need: set[int] = set()
+    for i in range(df.height):
+        if q_pol[i] == 0 or bool(q_dimer[i]):
+            q_refs.append(np.zeros(0, dtype=np.int64))
+            continue
+        pmz_v = pmz_col[i]
+        pmz_f = float(pmz_v) if pmz_v is not None else float("nan")
+        qn_f = float(q_neutral[i])
+        ref_m = max(pmz_f if np.isfinite(pmz_f) else 0.0, qn_f if np.isfinite(qn_f) else 0.0)
+        fetch_window = max(
+            c1_gate.search_window_da(ref_m if ref_m > 0.0 else None, c1_gate.WINDOW_DA),
+            0.02,
+            25.0e-6 * ref_m,
+        ) + ELECTRON
+        refs = c1_lib.candidates(
+            qn_f,
+            int(q_pol[i]),
+            False,
+            window_da=fetch_window,
+            ok=ok,
+            precursor_mz=pmz_v,
+        )
+        q_refs.append(refs)
+        if len(refs):
+            need.update(refs.tolist())
+
+    if not need:
+        return [], {}
+
+    shared_peaks = getattr(c1_lib, "_peaks_cache", None)
+    peaks = peaks_cache if peaks_cache is not None else (shared_peaks if shared_peaks is not None else {})
+    c1_lib.load_peaks(need, peaks)
+
+    mzs_l: list[np.ndarray] = []
+    its_l: list[np.ndarray] = []
+    lens_l: list[int] = []
+    where: dict[tuple[str, int], int] = {}
+    clean_ref_fn = getattr(c1_lib, "clean_ref_peaks", None)
+
+    def slot(tag: tuple[str, int], mz_a: np.ndarray, it_a: np.ndarray, pmz_val: float) -> int:
+        got = where.get(tag)
+        if got is not None:
+            return got
+        a, b = entropy.clean(mz_a, it_a, pmz_val, centroid_da=centroid_da)
+        idx = len(lens_l)
+        where[tag] = idx
+        mzs_l.append(a)
+        its_l.append(b)
+        lens_l.append(len(a))
+        return idx
+
+    def ref_slot(r: int) -> int:
+        tag = ("r", r)
+        got = where.get(tag)
+        if got is not None:
+            return got
+        if callable(clean_ref_fn):
+            a, b = clean_ref_fn(r, peaks, centroid_da=centroid_da)
+        else:
+            mz_r, it_r = peaks[r]
+            a, b = entropy.clean(mz_r, it_r, float(c1_lib.precursor[r]), centroid_da=centroid_da)
+        idx = len(lens_l)
+        where[tag] = idx
+        mzs_l.append(a)
+        its_l.append(b)
+        lens_l.append(len(a))
+        return idx
+
+    qs: list[int] = []
+    rs: list[int] = []
+    q_row_idx: list[int] = []
+    r_row_idx: list[int] = []
+    has_canon_arr = getattr(c1_lib, "has_canon_key", None)
+    for i, refs in enumerate(q_refs):
+        if not len(refs):
+            continue
+        pmz_raw = pmz_col[i]
+        if pmz_raw is None or not np.isfinite(float(pmz_raw)):
+            continue
+        qn_i = float(q_neutral[i])
+        if not np.isfinite(qn_i):
+            continue
+        mid = str(mids_col[i])
+        mol_ban = per_mol_removed_keys.get(mid) if per_mol_removed_keys else None
+        q_m, q_i = _safe_peak_pair(mzs_col[i], its_col[i])
+        q_s = slot(("q", i), q_m, q_i, float(pmz_raw))
+        for r in refs.tolist():
+            ik_r = c1_lib.ik14[r]
+            if not ik_r:
+                continue
+            if removed_keys or mol_ban:
+                if removed_keys and c1_lib.row_matches_keys(r, removed_keys):
+                    continue
+                if mol_ban and c1_lib.row_matches_keys(r, mol_ban):
+                    continue
+                if not (has_canon_arr is not None and has_canon_arr[r] and c1_lib.key[r]):
+                    smi_r = c1_lib.smiles[r]
+                    mk_r = _cached_metric_key(smi_r) if smi_r else ik_r
+                    if (removed_keys and mk_r in removed_keys) or (mol_ban and mk_r in mol_ban):
+                        continue
+            r_s = ref_slot(r)
+            qs.append(q_s)
+            rs.append(r_s)
+            q_row_idx.append(i)
+            r_row_idx.append(r)
+
+    if not qs:
+        return [], {}
+
+    off_a = np.concatenate([[0], np.cumsum(lens_l)]).astype(np.int64)
+    mz_a = np.concatenate(mzs_l) if mzs_l else np.zeros(0, dtype=np.float32)
+    it_a = np.concatenate(its_l) if its_l else np.zeros(0, dtype=np.float32)
+    eff_tol_ppm = max(float(tol_ppm), 25.0)
+    sims_a = entropy.score_pairs(
+        np.array(qs, dtype=np.int64), np.array(rs, dtype=np.int64), mz_a, it_a, off_a, entropy.TOL, eff_tol_ppm
+    )
+    best_by_mol_pol: dict[tuple[str, int], tuple[float, int, int]] = {}
+    best_by_mol_pol_inst: dict[tuple[str, int, str], tuple[float, int, int]] = {}
+    for qi, ri, sim in zip(q_row_idx, r_row_idx, sims_a.tolist(), strict=True):
+        mid = str(mids_col[qi])
+        pol_q = int(q_pol[qi])
+        kp = (mid, pol_q)
+        prev = best_by_mol_pol.get(kp)
+        if prev is None or sim > prev[0]:
+            best_by_mol_pol[kp] = (float(sim), qi, ri)
+        kpi = (mid, pol_q, row_insts[qi])
+        prev_i = best_by_mol_pol_inst.get(kpi)
+        if prev_i is None or sim > prev_i[0]:
+            best_by_mol_pol_inst[kpi] = (float(sim), qi, ri)
+
+    def _build_entry(qi_b: int, ri_b: int) -> tuple[int, float, str | None, float, list[tuple[float, float]]] | None:
+        pmz_b = float(pmz_col[qi_b])
+        rm_b = float(c1_lib.mass[ri_b])
+        if not (np.isfinite(pmz_b) and pmz_b > 0.0 and np.isfinite(rm_b) and rm_b > 0.0):
+            return None
+        q_m, q_i = _safe_peak_pair(mzs_col[qi_b], its_col[qi_b])
+        r_m, r_i = peaks[ri_b]
+        frags = _match_fragment_mz_pairs(
+            q_m, q_i, pmz_b, np.asarray(r_m, dtype=np.float64), np.asarray(r_i, dtype=np.float64), float(c1_lib.precursor[ri_b])
+        )
+        return (int(q_pol[qi_b]), pmz_b, add_col[qi_b], rm_b, frags)
+
+    global_matches: list[tuple[int, float, str | None, float, list[tuple[float, float]]]] = []
+    for sim_b, qi_b, ri_b in best_by_mol_pol.values():
+        if sim_b < 0.80:
+            continue
+        ent = _build_entry(qi_b, ri_b)
+        if ent is not None:
+            global_matches.append(ent)
+
+    inst_matches: dict[str, list[tuple[int, float, str | None, float, list[tuple[float, float]]]]] = {}
+    for (_, _, inst_g), (sim_b, qi_b, ri_b) in best_by_mol_pol_inst.items():
+        if sim_b < 0.80:
+            continue
+        ent = _build_entry(qi_b, ri_b)
+        if ent is not None:
+            inst_matches.setdefault(inst_g, []).append(ent)
+
+    return global_matches, inst_matches
+
+
+def _parse_shift_policy(policy: str | bool) -> str:
+    if isinstance(policy, (bool, np.bool_)):
+        return "true" if bool(policy) else "false"
+    if isinstance(policy, str):
+        low_p = policy.strip().lower()
+        if low_p in ("true", "on"):
+            return "true"
+        if low_p in ("false", "off"):
+            return "false"
+        if low_p == "auto":
+            return "auto"
+    raise ValueError(f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {policy!r}")
+
+
+def _resolve_online_calibration(
+    e_policy: str | bool,
+    ppm_policy: str,
+    df: pl.DataFrame,
+    c1_lib: c1_gate.LibraryIndex | None,
+    row_insts: list[str],
+    scan_groups: list[list[int]],
+    *,
+    removed_rows: np.ndarray | None = None,
+    removed_keys: set[str] | None = None,
+    per_mol_removed_keys: dict[str, set[str]] | None = None,
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | c1_gate._PeakStore | None = None,
+    tol_ppm: float = 0.0,
+    centroid_da: float = 0.0,
+    ppm_deadzone: float = 1.2,
+) -> tuple[dict[str, InstrumentCalibration], np.ndarray, dict[str, bool], dict[str, int]]:
+    ep = _parse_shift_policy(e_policy)
+    uniq_insts = sorted(set(row_insts))
+    if df.height == 0:
+        cal_empty = {
+            g: InstrumentCalibration(
+                e_shift_pos_da=ELECTRON if ep == "true" else 0.0,
+                source="explicit_e" if ep == "true" else "none",
+            )
+            for g in uniq_insts
+        }
+        return (
+            cal_empty,
+            np.zeros(0, dtype=np.bool_),
+            {g: (ep == "true") for g in uniq_insts},
+            {g: 0 for g in uniq_insts},
+        )
+
+    if ep != "auto" and ppm_policy == "off":
+        val = ep == "true"
+        cal_exp = {
+            g: InstrumentCalibration(
+                e_shift_pos_da=ELECTRON if val else 0.0,
+                source="explicit_e" if val else "none",
+            )
+            for g in uniq_insts
+        }
+        return (
+            cal_exp,
+            np.full(df.height, val, dtype=np.bool_),
+            {g: val for g in uniq_insts},
+            {g: 0 for g in uniq_insts},
+        )
+
+    dp_by_inst, pm_by_inst, _, _ = collect_self_calibration_signals(df, row_insts, scan_groups)
+    inst_matches: dict[str, list[tuple[int, float, str | None, float, list[tuple[float, float]]]]] = {}
+    if c1_lib is not None and callable(getattr(c1_lib, "candidates", None)):
+        _, inst_matches = _probe_calibration_matches(
+            df,
+            c1_lib,
+            row_insts,
+            removed_rows=removed_rows,
+            removed_keys=removed_keys,
+            per_mol_removed_keys=per_mol_removed_keys,
+            peaks_cache=peaks_cache,
+            tol_ppm=tol_ppm,
+            centroid_da=centroid_da,
+        )
+
+    cal_by_inst: dict[str, InstrumentCalibration] = {}
+    shift_by_inst: dict[str, bool] = {}
+    support_by_inst: dict[str, int] = {}
+    for g in uniq_insts:
+        m_g = inst_matches.get(g, [])
+        dp_g = dp_by_inst.get(g, [])
+        pm_g = pm_by_inst.get(g, [])
+        support_by_inst[g] = len(m_g)
+        c_g = fit_instrument_calibration(
+            m_g,
+            dp_g,
+            pm_g,
+            e_policy=ep,
+            ppm_policy=ppm_policy,
+            ppm_deadzone=ppm_deadzone,
+        )
+        cal_by_inst[g] = c_g
+        shift_by_inst[g] = bool(c_g.e_shift_pos_da != 0.0 or c_g.e_shift_neg_da != 0.0)
+    mode_col = df["ionization_mode"].to_list() if "ionization_mode" in df.columns else [None] * df.height
+    add_col = df["adduct"].to_list() if "adduct" in df.columns else [None] * df.height
+    shift_mask = np.zeros(df.height, dtype=np.bool_)
+    for i_r, g in enumerate(row_insts):
+        c_g = cal_by_inst[g]
+        pol_r = c1_gate.polarity_code(mode_col[i_r], add_col[i_r])
+        if pol_r > 0:
+            shift_mask[i_r] = c_g.e_shift_pos_da != 0.0
+        elif pol_r < 0:
+            shift_mask[i_r] = c_g.e_shift_neg_da != 0.0
+        else:
+            shift_mask[i_r] = shift_by_inst[g]
+    return cal_by_inst, shift_mask, shift_by_inst, support_by_inst
+
+
 def _resolve_electron_shift_mask_with_support(
     policy: str | bool,
     df: pl.DataFrame,
@@ -942,29 +1344,15 @@ def _resolve_electron_shift_mask_with_support(
     removed_rows: np.ndarray | None = None,
     removed_keys: set[str] | None = None,
     per_mol_removed_keys: dict[str, set[str]] | None = None,
-    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | c1_gate._PeakStore | None = None,
     tol_ppm: float = 0.0,
     centroid_da: float = 0.0,
 ) -> tuple[np.ndarray, dict[str, bool], dict[str, int]]:
-    explicit: bool | None
-    if isinstance(policy, (bool, np.bool_)):
-        explicit = bool(policy)
-    elif isinstance(policy, str):
-        low_p = policy.strip().lower()
-        if low_p in ("true", "on"):
-            explicit = True
-        elif low_p in ("false", "off"):
-            explicit = False
-        elif low_p == "auto":
-            explicit = None
-        else:
-            raise ValueError(f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {policy!r}")
-    else:
-        raise ValueError(f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {policy!r}")
-
+    ep = _parse_shift_policy(policy)
     row_insts = _row_instrument_groups(df)
     uniq_insts = sorted(set(row_insts))
-    if explicit is not None:
+    if ep != "auto":
+        explicit = ep == "true"
         return (
             np.full(df.height, explicit, dtype=np.bool_),
             {g: explicit for g in uniq_insts},
@@ -976,11 +1364,17 @@ def _resolve_electron_shift_mask_with_support(
             {g: False for g in uniq_insts},
             {g: 0 for g in uniq_insts},
         )
-
-    err_raw, err_sh, inst_raw, inst_sh = _probe_electron_shift_errors(
+    by_mol: dict[str, list[int]] = {}
+    for idx, mid in enumerate(df["molecule_id"].cast(pl.String).to_list()):
+        by_mol.setdefault(mid, []).append(idx)
+    scan_groups = list(by_mol.values())
+    _, mask, by_inst, support_by_inst = _resolve_online_calibration(
+        ep,
+        "auto",
         df,
         c1_lib,
         row_insts,
+        scan_groups,
         removed_rows=removed_rows,
         removed_keys=removed_keys,
         per_mol_removed_keys=per_mol_removed_keys,
@@ -988,16 +1382,6 @@ def _resolve_electron_shift_mask_with_support(
         tol_ppm=tol_ppm,
         centroid_da=centroid_da,
     )
-    global_dec = _decide_electron_shift(err_raw, err_sh)
-    global_fallback = bool(global_dec) if global_dec is not None else False
-    by_inst: dict[str, bool] = {}
-    support_by_inst: dict[str, int] = {}
-    for g in uniq_insts:
-        raw_g = inst_raw.get(g, [])
-        support_by_inst[g] = len(raw_g)
-        dec_g = _decide_electron_shift(raw_g, inst_sh.get(g, []))
-        by_inst[g] = bool(dec_g) if dec_g is not None else global_fallback
-    mask = np.array([by_inst[g] for g in row_insts], dtype=np.bool_)
     return mask, by_inst, support_by_inst
 
 
@@ -1035,7 +1419,7 @@ def resolve_electron_shift(
     removed_rows: np.ndarray | None = None,
     removed_keys: set[str] | None = None,
     per_mol_removed_keys: dict[str, set[str]] | None = None,
-    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | c1_gate._PeakStore | None = None,
     tol_ppm: float = 0.0,
     centroid_da: float = 0.0,
 ) -> bool:
@@ -1048,7 +1432,13 @@ def resolve_electron_shift(
     if c1_lib is None or df.height == 0:
         return False
     row_insts = _row_instrument_groups(df)
-    err_raw, err_sh, _, _ = _probe_electron_shift_errors(
+    by_mol: dict[str, list[int]] = {}
+    for idx, mid in enumerate(df["molecule_id"].cast(pl.String).to_list()):
+        by_mol.setdefault(mid, []).append(idx)
+    scan_groups = list(by_mol.values())
+    dp_by_inst, pm_by_inst, dp_all, pm_all = collect_self_calibration_signals(df, row_insts, scan_groups)
+    del dp_by_inst, pm_by_inst
+    global_matches, _ = _probe_calibration_matches(
         df,
         c1_lib,
         row_insts,
@@ -1059,7 +1449,8 @@ def resolve_electron_shift(
         tol_ppm=tol_ppm,
         centroid_da=centroid_da,
     )
-    return bool(_decide_electron_shift(err_raw, err_sh) or False)
+    cal_g = fit_instrument_calibration(global_matches, dp_all, pm_all, e_policy="auto", ppm_policy="auto")
+    return bool(cal_g.e_shift_pos_da != 0.0 or cal_g.e_shift_neg_da != 0.0)
 
 
 def _dedup_top_k_with_keys(
@@ -1197,7 +1588,7 @@ def _pack_bag_scans(
 ) -> tuple[SimpleNamespace, np.ndarray]:
     n = frame.height
     shift_mask = _as_shift_mask(shift_pos, n)
-    width = pack.PEAKS
+    width = max(pack.PEAKS, int(max_peaks))
     adduct_vocab = {name: i for i, name in enumerate(adduct_names)}
     mz = np.zeros((n, width), np.float32)
     inten = np.zeros((n, width), np.float32)
@@ -1209,6 +1600,7 @@ def _pack_bag_scans(
     ce = np.zeros((n, 3), np.float32)
     has_ce = np.zeros(n, np.bool_)
     raw_iso_table = np.zeros((n, 6), np.float32)
+    scan_iso_ok = np.ones(n, np.bool_)
 
     vocab = AdductVocab(adduct_names)
     charge = np.array([max(1, abs(int(c))) for c in vocab.charge.tolist()], dtype=np.int64)
@@ -1227,6 +1619,9 @@ def _pack_bag_scans(
 
     for i in range(n):
         pol_i, add_raw, add_norm, pa, is_pos = _resolve_scan_adduct_pol(mode_col[i], add_col[i])
+        is_mult = is_multimer_adduct(add_norm, pa)
+        in_vocab = (add_raw in adduct_vocab) or (add_norm in adduct_vocab)
+        scan_iso_ok[i] = (not is_mult) and in_vocab
         shift_i = ELECTRON if (bool(shift_mask[i]) and pol_i > 0) else 0.0
         pmz_f = _safe_float(pmz_col[i], float("nan"))
         pmz_s = pmz_f - shift_i if (math.isfinite(pmz_f) and pmz_f > 0.0) else float("nan")
@@ -1248,19 +1643,20 @@ def _pack_bag_scans(
             )
             if math.isfinite(nm) and nm > 0.0:
                 neutral[i] = nm
-            raw_m, raw_i = _safe_peak_pair(shifted_mzs, its_col[i])
-            if len(raw_m) > 0:
-                raw_m = np.ascontiguousarray(raw_m, dtype=np.float64)
-                raw_i = np.ascontiguousarray(raw_i, dtype=np.float64)
-                raw_iso_table[i] = _extract_scan(
-                    pmz_val,
-                    raw_m,
-                    raw_i,
-                    0,
-                    len(raw_m),
-                    DEFAULT_TOL_DA,
-                    int(charge[aid]),
-                )
+            if bool(scan_iso_ok[i]):
+                raw_m, raw_i = _safe_peak_pair(shifted_mzs, its_col[i])
+                if len(raw_m) > 0:
+                    raw_m = np.ascontiguousarray(raw_m, dtype=np.float64)
+                    raw_i = np.ascontiguousarray(raw_i, dtype=np.float64)
+                    raw_iso_table[i] = _extract_scan(
+                        pmz_val,
+                        raw_m,
+                        raw_i,
+                        0,
+                        len(raw_m),
+                        DEFAULT_TOL_DA,
+                        int(charge[aid]),
+                    )
         cmz, cit = clean_ms2_peaks(
             shifted_mzs,
             its_col[i],
@@ -1290,6 +1686,7 @@ def _pack_bag_scans(
         deltas=deltas,
         charge=charge,
         raw_iso_table=raw_iso_table,
+        scan_iso_ok=scan_iso_ok,
     )
     return spectra, neutral
 
@@ -3063,6 +3460,9 @@ def _build_c3_oof_row(
             an_v = _safe_float(gc.get("an"), 0.0)
             pms3_v = _safe_float(gc.get("pms3"), 0.0)
             pr_v = _safe_float(gc.get("prior"), 0.0)
+            wlp_raw = gc.get("writer_logp")
+            wlp_v = _safe_float(wlp_raw, float("nan")) if wlp_raw is not None else float("nan")
+            wc_v = max(0, int(_safe_float(gc.get("writer_count"), 0.0)))
             if c3_splice_score is not None:
                 if use_bayesian:
                     w_iso_chk = b_params.w_iso_rank if (has_iso_i and isok_v) else 0.0
@@ -3097,6 +3497,8 @@ def _build_c3_oof_row(
                     "an": an_v,
                     "pms3": pms3_v,
                     "prior": pr_v,
+                    "writer_logp": wlp_v if math.isfinite(wlp_v) else None,
+                    "writer_count": wc_v,
                     "iso_valid": isok_v,
                 }
             )
@@ -3252,6 +3654,7 @@ def predict_dataframe(
             "resolved_electron_shift": resolved_shift_flag,
             "electron_shift_by_instrument": dict(shift_by_inst),
             "electron_shift_support_by_instrument": dict(shift_support_by_inst),
+            "online_calibration_by_instrument": {},
             "amp_dtype": amp_report,
             "force_fp16": casmi_device.force_fp16(),
             "elapsed_s": round(time.perf_counter() - t0, 3),
@@ -3277,20 +3680,14 @@ def predict_dataframe(
         by_mol.setdefault(mid, []).append(idx)
     mol_ids = list(by_mol.keys())
     scan_groups = [by_mol[m] for m in mol_ids]
-    sel_cols = _extract_scan_selection_cols(df)
-    selected_groups = [_select_bag_scans(df, grp, cfg.max_scans, _cols=sel_cols) for grp in scan_groups]
-    eff_iso_max_scans = cfg.effective_iso_max_scans()
-    iso_selected_groups = (
-        selected_groups
-        if eff_iso_max_scans == cfg.max_scans
-        else [_select_bag_scans(df, grp, eff_iso_max_scans, _cols=sel_cols) for grp in scan_groups]
-    )
     n_mols = len(mol_ids)
+    row_insts = _row_instrument_groups(df)
 
     shared_peaks = getattr(assets.c1_lib, "_peaks_cache", None) if assets.c1_lib is not None else None
     own_peaks_cache = shared_peaks is None
+    c1_n_rows = getattr(assets.c1_lib, "n", None) if assets.c1_lib is not None else None
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | c1_gate._PeakStore = (
-        (c1_gate._PeakStore(assets.c1_lib.n) if assets.c1_lib is not None else {})
+        (c1_gate._PeakStore(int(c1_n_rows)) if isinstance(c1_n_rows, (int, np.integer)) else {})
         if own_peaks_cache
         else shared_peaks
     )
@@ -3299,8 +3696,10 @@ def predict_dataframe(
         and cfg.use_c1_gate
         and assets.c1_gate_model is not None
         and assets.c1_lib is not None
-        and isinstance(cfg.hidden_electron_shift, str)
-        and cfg.hidden_electron_shift.strip().lower() == "auto"
+        and (
+            (isinstance(cfg.hidden_electron_shift, str) and cfg.hidden_electron_shift.strip().lower() == "auto")
+            or cfg.online_ppm_calibration == "auto"
+        )
     ):
         cand_fn = getattr(assets.c1_lib, "candidate_rows_for_df", None)
         if callable(cand_fn):
@@ -3312,17 +3711,76 @@ def predict_dataframe(
             )
             if pre_need:
                 assets.c1_lib.load_peaks(pre_need, peaks_cache)
-    resolved_shift, shift_by_inst, shift_support_by_inst = _resolve_electron_shift_mask_with_support(
+    cal_by_inst, resolved_shift, shift_by_inst, shift_support_by_inst = _resolve_online_calibration(
         cfg.hidden_electron_shift,
+        cfg.online_ppm_calibration,
         df,
         assets.c1_lib,
+        row_insts,
+        scan_groups,
         removed_rows=mask.removed_rows if mask is not None else None,
         removed_keys=mask.removed_keys if mask is not None else None,
         per_mol_removed_keys=mask.per_mol_removed_keys if mask is not None else None,
         peaks_cache=peaks_cache,
         tol_ppm=cfg.c1_tol_ppm,
         centroid_da=cfg.c1_centroid_da,
+        ppm_deadzone=cfg.ppm_cal_deadzone,
     )
+    df_cal = apply_calibration_to_dataframe(df, row_insts, cal_by_inst)
+
+    pmz_cal_col = df_cal["precursor_mz"].to_list()
+    add_cal_col = df_cal["adduct"].to_list()
+    mode_cal_col = df_cal["ionization_mode"].to_list() if "ionization_mode" in df_cal.columns else [None] * df_cal.height
+    mzs_cal_col = df_cal["ms2_mzs"].to_list() if "ms2_mzs" in df_cal.columns else [None] * df_cal.height
+    bag_primary_mass: list[float] = [float("nan")] * n_mols
+    bag_alt_masses: list[list[float]] = [[] for _ in range(n_mols)]
+    reconciled_add_updates: dict[int, str] = {}
+    for i, grp in enumerate(scan_groups):
+        npk_g = [len(mzs_cal_col[r]) if mzs_cal_col[r] is not None else 0 for r in grp]
+        prim_m, alts_m, rec_adds = reconcile_bag_neutral_mass(
+            [pmz_cal_col[r] for r in grp],
+            [add_cal_col[r] for r in grp],
+            [mode_cal_col[r] for r in grp],
+            npk_g,
+            max_alt=2 if cfg.multi_adduct_window else 0,
+        )
+        bag_primary_mass[i] = prim_m
+        bag_alt_masses[i] = alts_m if cfg.multi_adduct_window else []
+        for r, new_a in zip(grp, rec_adds, strict=True):
+            if new_a is not None:
+                reconciled_add_updates[r] = new_a
+    if reconciled_add_updates:
+        updated_adds = list(add_cal_col)
+        for r_idx, new_a in reconciled_add_updates.items():
+            updated_adds[r_idx] = new_a
+        df_cal = df_cal.with_columns(pl.Series("adduct", updated_adds, dtype=pl.String))
+
+    sel_cols = _extract_scan_selection_cols(df_cal)
+    selected_groups = [
+        _select_bag_scans(df_cal, grp, cfg.max_scans, _cols=sel_cols, exclude_multimers=True, target_mass=bag_primary_mass[i])
+        for i, grp in enumerate(scan_groups)
+    ]
+    bag_alt_scan_groups: list[list[list[int]]] = [
+        [
+            _select_bag_scans(df_cal, scan_groups[i], cfg.max_scans, _cols=sel_cols, exclude_multimers=True, target_mass=am)
+            for am in bag_alt_masses[i]
+        ]
+        if bag_alt_masses[i]
+        else []
+        for i in range(n_mols)
+    ]
+    eff_iso_max_scans = cfg.effective_iso_max_scans()
+    iso_selected_groups = (
+        selected_groups
+        if eff_iso_max_scans == cfg.max_scans
+        else [
+            _select_bag_scans(
+                df_cal, grp, eff_iso_max_scans, _cols=sel_cols, exclude_multimers=True, target_mass=bag_primary_mass[i]
+            )
+            for i, grp in enumerate(scan_groups)
+        ]
+    )
+    no_shift_mask = np.zeros(df_cal.height, dtype=np.bool_)
 
     eff_w_cross_post = cfg.effective_w_cross_post()
     cand_smis: list[list[str]] = [[] for _ in range(n_mols)]
@@ -3373,20 +3831,20 @@ def predict_dataframe(
     if cfg.use_c1_gate and assets.c1_gate_model is not None and assets.c1_lib is not None:
         if c1_rank_mode == "v1":
             c1_hits_map = _search_c1_masked(
-                df,
+                df_cal,
                 assets.c1_lib,
                 cfg,
                 mask,
-                resolved_shift,
+                no_shift_mask,
                 peaks_cache,
             )
         else:
             c1_hits_map = _search_c1_masked(
-                df,
+                df_cal,
                 assets.c1_lib,
                 cfg,
                 mask,
-                resolved_shift,
+                no_shift_mask,
                 peaks_cache,
                 rank_mode=c1_rank_mode,
             )
@@ -3409,14 +3867,14 @@ def predict_dataframe(
     if cfg.stage1_kind == "crossfit":
         assert assets.crossfit_model is not None and assets.adduct_vocab is not None
         packed, neutral = _pack_crossfit_scans(
-            df,
+            df_cal,
             assets.adduct_vocab,
             max_peaks=cfg.max_peaks,
             above_precursor_da=cfg.above_precursor_da,
-            shift_pos=resolved_shift,
+            shift_pos=no_shift_mask,
         )
         spectra = scorer.Spectra(packed, device)
-        insts = df["instrument_type"].to_list() if "instrument_type" in df.columns else [None] * df.height
+        insts = df_cal["instrument_type"].to_list() if "instrument_type" in df_cal.columns else [None] * df_cal.height
         use_prior = cfg.alpha_prior != 0.0 and assets.crossfit_prior is not None
         cf_key_q: list[int] = []
         cf_key_rows: list[np.ndarray] = []
@@ -3436,39 +3894,30 @@ def predict_dataframe(
                     continue
                 try:
                     use = selected_groups[i]
-                    padded = np.full(cfg.max_scans, -1, dtype=np.int64)
-                    padded[: len(use)] = use
-                    masses_in = neutral[np.asarray(use, dtype=np.int64)]
-                    finite_masses = masses_in[np.isfinite(masses_in) & (masses_in > 0.0)]
-                    if len(finite_masses) == 0:
-                        raise ValueError("no finite positive precursor mass")
-                    mass_val = float(np.median(finite_masses))
+                    mass_val = bag_primary_mass[i]
+                    if not (math.isfinite(mass_val) and mass_val > 0.0):
+                        masses_in = neutral[np.asarray(use, dtype=np.int64)]
+                        finite_masses = masses_in[np.isfinite(masses_in) & (masses_in > 0.0)]
+                        if len(finite_masses) == 0:
+                            raise ValueError("no finite positive precursor mass")
+                        mass_val = float(np.median(finite_masses))
                     query_mass[i] = mass_val
-                    dom_val = _domain_of(insts[use[0]])
-                    scans_t = torch.from_numpy(padded[None, :]).to(device)
-                    mass_t = torch.tensor([mass_val], dtype=torch.float64, device=device)
-                    dom_t = torch.tensor([dom_val], dtype=torch.int64, device=device)
-                    with casmi_device.cuda_autocast(device, resolved_amp_dtype):
-                        q, _, _ = assets.crossfit_model.query(spectra, scans_t, mass_t, dom_t)
+                    hyps = [(mass_val, use)] + list(zip(bag_alt_masses[i], bag_alt_scan_groups[i], strict=True))
+                    best_cf: dict[tuple[bool, int], tuple[float, float, float]] = {}
+                    store_rows = np.zeros(0, dtype=np.int64)
+                    ext_rows = np.zeros(0, dtype=np.int64)
+                    for m_h, use_h in hyps:
+                        eff_use = use_h if use_h else use
+                        padded = np.full(cfg.max_scans, -1, dtype=np.int64)
+                        padded[: len(eff_use)] = eff_use
+                        dom_val = _domain_of(insts[eff_use[0]])
+                        scans_t = torch.from_numpy(padded[None, :]).to(device)
+                        mass_t = torch.tensor([m_h], dtype=torch.float64, device=device)
+                        dom_t = torch.tensor([dom_val], dtype=torch.int64, device=device)
+                        with casmi_device.cuda_autocast(device, resolved_amp_dtype):
+                            q, _, _ = assets.crossfit_model.query(spectra, scans_t, mass_t, dom_t)
 
-                    s_lo, s_hi, e_lo, e_hi = assets.cat.window(np.array([mass_val]), cfg.ppm)
-                    a, b, ea, eb = int(s_lo[0]), int(s_hi[0]), int(e_lo[0]), int(e_hi[0])
-                    if b > a:
-                        raw_rows = np.arange(a, b, dtype=np.int64)
-                        store_rows = raw_rows[np.asarray(assets.cat.ident[a:b]) == raw_rows]
-                    else:
-                        store_rows = np.zeros(0, dtype=np.int64)
-                    if eb > ea:
-                        ok_e = np.asarray(assets.cat.ext_ok[ea:eb], dtype=bool)
-                        ext_rows = np.arange(ea, eb, dtype=np.int64)[ok_e]
-                    else:
-                        ext_rows = np.zeros(0, dtype=np.int64)
-                    if (
-                        cfg.ppm_fallback > cfg.ppm
-                        and cfg.ppm_fallback_min_cands > 0
-                        and (len(store_rows) + len(ext_rows)) < cfg.ppm_fallback_min_cands
-                    ):
-                        s_lo, s_hi, e_lo, e_hi = assets.cat.window(np.array([mass_val]), cfg.ppm_fallback)
+                        s_lo, s_hi, e_lo, e_hi = assets.cat.window(np.array([m_h]), cfg.ppm)
                         a, b, ea, eb = int(s_lo[0]), int(s_hi[0]), int(e_lo[0]), int(e_hi[0])
                         if b > a:
                             raw_rows = np.arange(a, b, dtype=np.int64)
@@ -3480,22 +3929,65 @@ def predict_dataframe(
                             ext_rows = np.arange(ea, eb, dtype=np.int64)[ok_e]
                         else:
                             ext_rows = np.zeros(0, dtype=np.int64)
-                    if len(store_rows) == 0 and len(ext_rows) == 0:
+                        if (
+                            cfg.ppm_fallback > cfg.ppm
+                            and cfg.ppm_fallback_min_cands > 0
+                            and (len(store_rows) + len(ext_rows)) < cfg.ppm_fallback_min_cands
+                        ):
+                            s_lo, s_hi, e_lo, e_hi = assets.cat.window(np.array([m_h]), cfg.ppm_fallback)
+                            a, b, ea, eb = int(s_lo[0]), int(s_hi[0]), int(e_lo[0]), int(e_hi[0])
+                            if b > a:
+                                raw_rows = np.arange(a, b, dtype=np.int64)
+                                store_rows = raw_rows[np.asarray(assets.cat.ident[a:b]) == raw_rows]
+                            else:
+                                store_rows = np.zeros(0, dtype=np.int64)
+                            if eb > ea:
+                                ok_e = np.asarray(assets.cat.ext_ok[ea:eb], dtype=bool)
+                                ext_rows = np.arange(ea, eb, dtype=np.int64)[ok_e]
+                            else:
+                                ext_rows = np.zeros(0, dtype=np.int64)
+                        if len(store_rows) == 0 and len(ext_rows) == 0:
+                            continue
+
+                        base_sc_h, pr_sc_h, is_ext_h, ids_h = _score_crossfit_candidates(
+                            assets.crossfit_model,
+                            assets.crossfit_prior,
+                            q,
+                            mass_t,
+                            assets.cat,
+                            store_rows,
+                            ext_rows,
+                            device,
+                            cfg.chunk_size,
+                            resolved_amp_dtype,
+                            use_prior,
+                        )
+                        if len(hyps) == 1:
+                            base_sc, pr_sc, is_ext, ids = base_sc_h, pr_sc_h, is_ext_h, ids_h
+                            best_cf = {}
+                            break
+                        b_clean = np.nan_to_num(base_sc_h, nan=-1e9, posinf=1e9, neginf=-1e9)
+                        p_clean = np.nan_to_num(pr_sc_h, nan=0.0, posinf=0.0, neginf=0.0)
+                        comb_h = cfg.w_bag * b_clean + cfg.alpha_prior * p_clean
+                        for rid_j, ex_j, c_j, b_j, p_j in zip(
+                            ids_h.tolist(), is_ext_h.tolist(), comb_h.tolist(), b_clean.tolist(), p_clean.tolist(), strict=True
+                        ):
+                            k_j = (bool(ex_j), int(rid_j))
+                            prev_j = best_cf.get(k_j)
+                            if prev_j is None or c_j > prev_j[0]:
+                                best_cf[k_j] = (c_j, b_j, p_j)
+                    if len(hyps) > 1:
+                        if not best_cf:
+                            continue
+                        ks_b = list(best_cf.keys())
+                        vs_b = list(best_cf.values())
+                        is_ext = np.array([k[0] for k in ks_b], dtype=np.bool_)
+                        ids = np.array([k[1] for k in ks_b], dtype=np.int64)
+                        base_sc = np.array([v[1] for v in vs_b], dtype=np.float64)
+                        pr_sc = np.array([v[2] for v in vs_b], dtype=np.float64)
+                    elif len(store_rows) == 0 and len(ext_rows) == 0:
                         continue
 
-                    base_sc, pr_sc, is_ext, ids = _score_crossfit_candidates(
-                        assets.crossfit_model,
-                        assets.crossfit_prior,
-                        q,
-                        mass_t,
-                        assets.cat,
-                        store_rows,
-                        ext_rows,
-                        device,
-                        cfg.chunk_size,
-                        resolved_amp_dtype,
-                        use_prior,
-                    )
                     comb_sc = cfg.w_bag * base_sc + cfg.alpha_prior * pr_sc
                     if len(comb_sc) > cfg.topk:
                         ord_comb = np.argsort(-comb_sc, kind="stable")[: cfg.topk]
@@ -3532,154 +4024,391 @@ def predict_dataframe(
     else:
         bag_serve = importlib.import_module("casmi.models.inverse.bag.serve")
         assert bag_models and assets.bag_adduct_names is not None and assets.bag_mols is not None
-        spectra_bag, neutral = _pack_bag_scans(
-            df,
-            assets.bag_adduct_names,
-            max_peaks=cfg.max_peaks,
-            above_precursor_da=cfg.above_precursor_da,
-            shift_pos=resolved_shift,
-        )
-        scans = np.full((n_mols, BAG_MAX_SCANS), -1, np.int32)
-        mass = np.zeros(n_mols, np.float64)
-        valid_q = np.zeros(n_mols, np.bool_)
-        for i, use in enumerate(selected_groups):
-            if not strict and deadline_exceeded():
-                degraded_flags[i] = True
-                continue
-            scans[i, : len(use)] = use
-            ms = neutral[np.asarray(use, np.int64)]
-            ms = ms[np.isfinite(ms) & (ms > 0.0)]
-            if len(ms):
-                mass[i] = float(np.median(ms))
-                query_mass[i] = mass[i]
-                valid_q[i] = True
+
+        def _pad_scan_row(grp_ids: list[int]) -> np.ndarray:
+            arr = np.full(BAG_MAX_SCANS, -1, np.int32)
+            arr[: min(len(grp_ids), BAG_MAX_SCANS)] = grp_ids[:BAG_MAX_SCANS]
+            return arr
+
+        def _run_bag_stage1(
+            frame_in: pl.DataFrame,
+            prim_masses: list[float],
+            alts_list: list[list[float]],
+            alt_scan_grps: list[list[list[int]]],
+            score_subset: list[int] | None = None,
+        ):
+            sp_b, neu_b = _pack_bag_scans(
+                frame_in,
+                assets.bag_adduct_names,
+                max_peaks=cfg.max_peaks,
+                above_precursor_da=cfg.above_precursor_da,
+                shift_pos=no_shift_mask,
+            )
+            sc_arr = np.full((n_mols, BAG_MAX_SCANS), -1, np.int32)
+            ms_arr = np.zeros(n_mols, np.float64)
+            vq = np.zeros(n_mols, np.bool_)
+            subset_set = set(score_subset) if score_subset is not None else None
+            for i_q, use in enumerate(selected_groups):
+                if subset_set is not None and i_q not in subset_set:
+                    sc_arr[i_q, : len(use)] = use
+                    m_prev = query_mass[i_q]
+                    if math.isfinite(m_prev) and m_prev > 0.0 and not degraded_flags[i_q] and i_q not in error_msgs:
+                        ms_arr[i_q] = m_prev
+                        vq[i_q] = True
+                    continue
+                if not strict and deadline_exceeded():
+                    degraded_flags[i_q] = True
+                    continue
+                sc_arr[i_q, : len(use)] = use
+                m_i = prim_masses[i_q]
+                if not (math.isfinite(m_i) and m_i > 0.0):
+                    ms_u = neu_b[np.asarray(use, np.int64)]
+                    ms_u = ms_u[np.isfinite(ms_u) & (ms_u > 0.0)]
+                    m_i = float(np.median(ms_u)) if len(ms_u) else float("nan")
+                if math.isfinite(m_i) and m_i > 0.0:
+                    ms_arr[i_q] = m_i
+                    query_mass[i_q] = m_i
+                    vq[i_q] = True
+                else:
+                    if strict:
+                        raise ValueError(f"{mol_ids[i_q]}: no finite positive precursor mass")
+                    error_msgs[i_q] = f"{mol_ids[i_q]}: no finite positive precursor mass"
+            if score_subset is None:
+                v_i = np.flatnonzero(vq)
             else:
-                if strict:
-                    raise ValueError(f"{mol_ids[i]}: no finite positive precursor mass")
-                error_msgs[i] = f"{mol_ids[i]}: no finite positive precursor mass"
-        bag_spectra_ref = spectra_bag
-        bag_scans_by_mid = {mol_ids[i]: scans[i] for i in range(n_mols) if valid_q[i]}
-        v_idx = np.flatnonzero(valid_q)
-        if len(v_idx):
-            use_prior = assets.bag_prior if cfg.alpha_prior != 0.0 else None
-            eff_alpha = (cfg.alpha_prior / cfg.w_bag) if (cfg.w_bag > 0.0 and cfg.alpha_prior != 0.0) else cfg.alpha_prior
-            bag_amp = resolved_amp_dtype if device.type == "cuda" else torch.float32
-            if len(bag_models) == 1:
-                with (
-                    _staged_on_device([bag_models[0]], device, stage_gpu),
-                    _masked_spectral_ext_ok(
-                        assets.cat, mask_rem_keys_for_ext, spec_ext_map, mask_all=mask_all_spec_ext
-                    ) as _n_m_ext,
-                ):
-                    n_masked_spec_ext = int(_n_m_ext)
-                    engine = bag_serve.ServeEngine(bag_models[0], assets.bag_mols, spectra_bag, device)
-                    engine.amp_dtype = bag_amp
-                    try:
-                        r_rows, r_s1, r_x, r_pr = bag_serve.score_queries(
-                            engine,
-                            assets.cat,
-                            scans[v_idx],
-                            mass[v_idx],
-                            ppm=cfg.ppm,
-                            ppm_fallback=cfg.ppm_fallback,
-                            ppm_fallback_min_cands=cfg.ppm_fallback_min_cands,
-                            prior_model=use_prior,
-                            alpha_prior=eff_alpha,
-                            both_top=cfg.both_top,
-                            topk=cfg.topk,
+                v_i = np.asarray([q_s for q_s in score_subset if vq[q_s]], dtype=np.int64)
+            rr_out: list[np.ndarray] = []
+            rs1_out: list[np.ndarray] = []
+            rx_out: list[np.ndarray] = []
+            rpr_out: list[np.ndarray] = []
+            n_m_ext_local = 0
+            if len(v_i):
+                use_pr = assets.bag_prior if cfg.alpha_prior != 0.0 else None
+                eff_al = (
+                    (cfg.alpha_prior / cfg.w_bag) if (cfg.w_bag > 0.0 and cfg.alpha_prior != 0.0) else cfg.alpha_prior
+                )
+                b_amp = resolved_amp_dtype if device.type == "cuda" else torch.float32
+                v_alts = [alts_list[int(qi)] for qi in v_i.tolist()]
+                has_alts = any(v_alts)
+                eff_alts = v_alts if has_alts else None
+                eff_alt_sc = (
+                    [[_pad_scan_row(g_h) for g_h in alt_scan_grps[int(qi)]] for qi in v_i.tolist()]
+                    if has_alts
+                    else None
+                )
+                if len(bag_models) == 1:
+                    with (
+                        _staged_on_device([bag_models[0]], device, stage_gpu),
+                        _masked_spectral_ext_ok(
+                            assets.cat, mask_rem_keys_for_ext, spec_ext_map, mask_all=mask_all_spec_ext
+                        ) as _n_m_ext,
+                    ):
+                        n_m_ext_local = int(_n_m_ext)
+                        engine = (
+                            bag_serve.ServeEngine(
+                                bag_models[0], assets.bag_mols, sp_b, device, total_peaks=cfg.bag_total_peaks
+                            )
+                            if cfg.bag_total_peaks != 384
+                            else bag_serve.ServeEngine(bag_models[0], assets.bag_mols, sp_b, device)
                         )
-                    except Exception as exc:
-                        if strict:
-                            raise
-                        for q_i in v_idx.tolist():
-                            error_msgs[q_i] = f"{mol_ids[q_i]}: {exc}"
-                        r_rows = []
-                        r_s1 = []
-                        r_x = []
-                        r_pr = []
-                    finally:
-                        engine.pool.shutdown(wait=True)
-                    if c1_needs_neural and c1_hits_map and assets.c1_lib is not None:
+                        engine.amp_dtype = b_amp
                         try:
-                            c1_gate.score_c1_neural_from_query_spectra(
-                                [bag_models[0]],
-                                spectra_bag,
-                                bag_scans_by_mid,
-                                {mol_ids[q_i]: float(mass[q_i]) for q_i in v_idx.tolist()},
-                                assets.c1_lib,
-                                c1_hits_map,
-                                device,
-                                max_hits=min(c1_top_lib, 8),
-                                min_classical_sim=0.40,
-                                adduct_names=assets.bag_adduct_names,
-                                peaks_cache=peaks_cache,
-                                max_peaks=cfg.max_peaks,
-                                above_precursor_da=cfg.above_precursor_da,
-                                rerank_w=eff_c1_neural_rerank_w,
-                                amp_dtype=bag_amp,
-                                stage_gpu=False,
+                            sq_kw: dict[str, object] = {
+                                "ppm": cfg.ppm,
+                                "ppm_fallback": cfg.ppm_fallback,
+                                "ppm_fallback_min_cands": cfg.ppm_fallback_min_cands,
+                                "prior_model": use_pr,
+                                "alpha_prior": eff_al,
+                                "both_top": cfg.both_top,
+                                "topk": cfg.topk,
+                            }
+                            if eff_alts is not None:
+                                sq_kw["alt_masses"] = eff_alts
+                                sq_kw["alt_scans"] = eff_alt_sc
+                                sq_kw["w_cross"] = cfg.w_cross
+                            rr_out, rs1_out, rx_out, rpr_out = bag_serve.score_queries(
+                                engine,
+                                assets.cat,
+                                sc_arr[v_i],
+                                ms_arr[v_i],
+                                **sq_kw,
                             )
                         except Exception as exc:
                             if strict:
                                 raise
-                            errors.append(f"c1_neural: {exc}")
-            else:
-                try:
-                    with _masked_spectral_ext_ok(
-                        assets.cat, mask_rem_keys_for_ext, spec_ext_map, mask_all=mask_all_spec_ext
-                    ) as _n_m_ext:
-                        n_masked_spec_ext = int(_n_m_ext)
-                        r_rows, r_s1, r_x, r_pr = bag_serve.score_queries_ensemble(
-                            bag_models,
-                            assets.bag_mols,
-                            spectra_bag,
-                            assets.cat,
-                            scans[v_idx],
-                            mass[v_idx],
-                            device,
-                            ppm=cfg.ppm,
-                            ppm_fallback=cfg.ppm_fallback,
-                            ppm_fallback_min_cands=cfg.ppm_fallback_min_cands,
-                            prior_model=use_prior,
-                            alpha_prior=eff_alpha,
-                            both_top=cfg.both_top,
-                            topk=cfg.topk,
-                            stage_gpu=stage_gpu,
-                            amp_dtype=bag_amp,
-                        )
-                except Exception as exc:
-                    if strict:
-                        raise
-                    for q_i in v_idx.tolist():
-                        error_msgs[q_i] = f"{mol_ids[q_i]}: {exc}"
-                    r_rows = []
-                    r_s1 = []
-                    r_x = []
-                    r_pr = []
-                if c1_needs_neural and c1_hits_map and assets.c1_lib is not None:
+                            for q_i in v_i.tolist():
+                                error_msgs[q_i] = f"{mol_ids[q_i]}: {exc}"
+                            rr_out, rs1_out, rx_out, rpr_out = [], [], [], []
+                        finally:
+                            engine.pool.shutdown(wait=True)
+                else:
                     try:
-                        c1_gate.score_c1_neural_from_query_spectra(
-                            bag_models,
-                            spectra_bag,
-                            bag_scans_by_mid,
-                            {mol_ids[q_i]: float(mass[q_i]) for q_i in v_idx.tolist()},
-                            assets.c1_lib,
-                            c1_hits_map,
-                            device,
-                            max_hits=min(c1_top_lib, 8),
-                            min_classical_sim=0.40,
-                            adduct_names=assets.bag_adduct_names,
-                            peaks_cache=peaks_cache,
-                            max_peaks=cfg.max_peaks,
-                            above_precursor_da=cfg.above_precursor_da,
-                            rerank_w=eff_c1_neural_rerank_w,
-                            amp_dtype=bag_amp,
-                            stage_gpu=stage_gpu,
-                        )
+                        with _masked_spectral_ext_ok(
+                            assets.cat, mask_rem_keys_for_ext, spec_ext_map, mask_all=mask_all_spec_ext
+                        ) as _n_m_ext:
+                            n_m_ext_local = int(_n_m_ext)
+                            sqe_kw: dict[str, object] = {
+                                "ppm": cfg.ppm,
+                                "ppm_fallback": cfg.ppm_fallback,
+                                "ppm_fallback_min_cands": cfg.ppm_fallback_min_cands,
+                                "prior_model": use_pr,
+                                "alpha_prior": eff_al,
+                                "both_top": cfg.both_top,
+                                "topk": cfg.topk,
+                                "stage_gpu": stage_gpu,
+                                "amp_dtype": b_amp,
+                            }
+                            if eff_alts is not None:
+                                sqe_kw["alt_masses"] = eff_alts
+                                sqe_kw["alt_scans"] = eff_alt_sc
+                                sqe_kw["w_cross"] = cfg.w_cross
+                            if cfg.bag_total_peaks != 384:
+                                sqe_kw["total_peaks"] = cfg.bag_total_peaks
+                            rr_out, rs1_out, rx_out, rpr_out = bag_serve.score_queries_ensemble(
+                                bag_models,
+                                assets.bag_mols,
+                                sp_b,
+                                assets.cat,
+                                sc_arr[v_i],
+                                ms_arr[v_i],
+                                device,
+                                **sqe_kw,
+                            )
                     except Exception as exc:
                         if strict:
                             raise
-                        errors.append(f"c1_neural: {exc}")
+                        for q_i in v_i.tolist():
+                            error_msgs[q_i] = f"{mol_ids[q_i]}: {exc}"
+                        rr_out, rs1_out, rx_out, rpr_out = [], [], [], []
+            return sp_b, sc_arr, ms_arr, vq, v_i, rr_out, rs1_out, rx_out, rpr_out, n_m_ext_local
+
+        (
+            spectra_bag,
+            scans,
+            mass,
+            valid_q,
+            v_idx,
+            r_rows,
+            r_s1,
+            r_x,
+            r_pr,
+            n_masked_spec_ext,
+        ) = _run_bag_stage1(df_cal, bag_primary_mass, bag_alt_masses, bag_alt_scan_groups)
+
+        if (
+            cfg.online_ppm_calibration == "auto"
+            and len(v_idx) >= 15
+            and len(r_rows) == len(v_idx)
+        ):
+            elig_insts = {
+                g
+                for g, c in cal_by_inst.items()
+                if c.support_c1 < 5 and c.eff_prec_ppm(1) == 0.0 and c.eff_prec_ppm(-1) == 0.0
+            }
+            if elig_insts:
+                pmz_cur = df_cal["precursor_mz"].to_list()
+                add_cur = df_cal["adduct"].to_list()
+                mode_cur = df_cal["ionization_mode"].to_list() if "ionization_mode" in df_cal.columns else [None] * df_cal.height
+                s1_res_by_inst: dict[str, list[float]] = {}
+                for k_pos, q_i in enumerate(v_idx.tolist()):
+                    use_q = selected_groups[q_i]
+                    if not use_q:
+                        continue
+                    inst_q = row_insts[use_q[0]]
+                    if inst_q not in elig_insts:
+                        continue
+                    rows_k = r_rows[k_pos]
+                    if len(rows_k) == 0:
+                        continue
+                    sc_k = np.nan_to_num(r_s1[k_pos], nan=-1e9, posinf=1e9, neginf=-1e9) + cfg.w_cross * np.nan_to_num(
+                        r_x[k_pos], nan=0.0, posinf=0.0, neginf=0.0
+                    )
+                    fin_sc = sc_k[np.isfinite(sc_k) & (sc_k > -1e8)]
+                    if len(fin_sc) == 0:
+                        continue
+                    top_k = int(np.argmax(sc_k))
+                    if len(fin_sc) >= 2 and float(sc_k[top_k]) - float(np.median(fin_sc)) < 0.5:
+                        continue
+                    row_top = int(rows_k[top_k])
+                    rm_top = float(assets.bag_mols.mass(np.array([row_top], dtype=np.int64))[0])
+                    if not (math.isfinite(rm_top) and rm_top > 0.0):
+                        continue
+                    scan_ppms: list[float] = []
+                    for r_s in use_q:
+                        pv_s = pmz_cur[r_s]
+                        if pv_s is None:
+                            continue
+                        pf_s = float(pv_s)
+                        if not (math.isfinite(pf_s) and pf_s > 0.0):
+                            continue
+                        pol_s = c1_gate.polarity_code(mode_cur[r_s], add_cur[r_s])
+                        if pol_s == 0:
+                            continue
+                        exp_s = ion_mz_from_neutral(rm_top, add_cur[r_s], pol_s)
+                        if math.isfinite(exp_s) and exp_s > 0.0:
+                            scan_ppms.append((pf_s - exp_s) / exp_s * 1.0e6)
+                    if scan_ppms:
+                        s1_res_by_inst.setdefault(inst_q, []).append(float(np.median(scan_ppms)))
+                s1_cal_by_inst: dict[str, float] = {}
+                for g, res_g in s1_res_by_inst.items():
+                    c_ppm = estimate_stage1_mode_ppm(res_g, min_ppm=max(2.0, cfg.ppm_cal_deadzone))
+                    if c_ppm != 0.0:
+                        s1_cal_by_inst[g] = c_ppm
+                if s1_cal_by_inst:
+                    s1_cal_map = {
+                        g: InstrumentCalibration(
+                            prec_ppm=s1_cal_by_inst.get(g, 0.0),
+                            prec_ppm_pos=s1_cal_by_inst.get(g, 0.0),
+                            prec_ppm_neg=s1_cal_by_inst.get(g, 0.0),
+                            ms2_ppm=0.0,
+                            ms2_ppm_pos=0.0,
+                            ms2_ppm_neg=0.0,
+                            source="stage1_mode",
+                        )
+                        for g in cal_by_inst
+                    }
+                    df_cal = apply_calibration_to_dataframe(df_cal, row_insts, s1_cal_map)
+                    cal_by_inst = {
+                        g: (
+                            replace(
+                                c,
+                                prec_ppm=c.prec_ppm + s1_cal_by_inst[g],
+                                prec_ppm_pos=c.eff_prec_ppm(1) + s1_cal_by_inst[g],
+                                prec_ppm_neg=c.eff_prec_ppm(-1) + s1_cal_by_inst[g],
+                                source=f"{c.source}+stage1_mode" if c.source != "none" else "stage1_mode",
+                            )
+                            if g in s1_cal_by_inst
+                            else c
+                        )
+                        for g, c in cal_by_inst.items()
+                    }
+                    pmz_s1 = df_cal["precursor_mz"].to_list()
+                    add_s1 = df_cal["adduct"].to_list()
+                    mode_s1 = df_cal["ionization_mode"].to_list() if "ionization_mode" in df_cal.columns else [None] * df_cal.height
+                    mzs_s1 = df_cal["ms2_mzs"].to_list() if "ms2_mzs" in df_cal.columns else [None] * df_cal.height
+                    sel_cols = _extract_scan_selection_cols(df_cal)
+                    recal_mols: list[int] = []
+                    recal_rows: list[int] = []
+                    for i_m in range(n_mols):
+                        grp_m = scan_groups[i_m]
+                        if not grp_m or not any(row_insts[r] in s1_cal_by_inst for r in grp_m):
+                            continue
+                        recal_mols.append(i_m)
+                        recal_rows.extend(grp_m)
+                        npk_m = [len(mzs_s1[r]) if mzs_s1[r] is not None else 0 for r in grp_m]
+                        p_new, a_new, _ = reconcile_bag_neutral_mass(
+                            [pmz_s1[r] for r in grp_m],
+                            [add_s1[r] for r in grp_m],
+                            [mode_s1[r] for r in grp_m],
+                            npk_m,
+                            max_alt=2 if cfg.multi_adduct_window else 0,
+                        )
+                        bag_primary_mass[i_m] = p_new
+                        bag_alt_masses[i_m] = a_new if cfg.multi_adduct_window else []
+                        selected_groups[i_m] = _select_bag_scans(
+                            df_cal, grp_m, cfg.max_scans, _cols=sel_cols, exclude_multimers=True, target_mass=p_new
+                        )
+                        bag_alt_scan_groups[i_m] = (
+                            [
+                                _select_bag_scans(
+                                    df_cal, grp_m, cfg.max_scans, _cols=sel_cols, exclude_multimers=True, target_mass=am
+                                )
+                                for am in bag_alt_masses[i_m]
+                            ]
+                            if bag_alt_masses[i_m]
+                            else []
+                        )
+                        if eff_iso_max_scans != cfg.max_scans:
+                            iso_selected_groups[i_m] = _select_bag_scans(
+                                df_cal, grp_m, eff_iso_max_scans, _cols=sel_cols, exclude_multimers=True, target_mass=p_new
+                            )
+                    if recal_mols:
+                        if cfg.use_c1_gate and assets.c1_gate_model is not None and assets.c1_lib is not None and recal_rows:
+                            df_recal_c1 = df_cal[recal_rows]
+                            sub_shift_c1 = np.zeros(df_recal_c1.height, dtype=np.bool_)
+                            if c1_rank_mode == "v1":
+                                c1_sub = _search_c1_masked(
+                                    df_recal_c1, assets.c1_lib, cfg, mask, sub_shift_c1, peaks_cache
+                                )
+                            else:
+                                c1_sub = _search_c1_masked(
+                                    df_recal_c1,
+                                    assets.c1_lib,
+                                    cfg,
+                                    mask,
+                                    sub_shift_c1,
+                                    peaks_cache,
+                                    rank_mode=c1_rank_mode,
+                                )
+                            for i_m in recal_mols:
+                                mid_m = mol_ids[i_m]
+                                if mid_m in c1_sub:
+                                    c1_hits_map[mid_m] = c1_sub[mid_m]
+                                else:
+                                    c1_hits_map.pop(mid_m, None)
+                        (
+                            spectra_bag,
+                            scans,
+                            mass,
+                            valid_q,
+                            v_sub,
+                            sub_rows,
+                            sub_s1,
+                            sub_x,
+                            sub_pr,
+                            n_m_ext_sub,
+                        ) = _run_bag_stage1(
+                            df_cal, bag_primary_mass, bag_alt_masses, bag_alt_scan_groups, score_subset=recal_mols
+                        )
+                        n_masked_spec_ext = max(n_masked_spec_ext, n_m_ext_sub)
+                        if len(sub_rows) == len(v_sub):
+                            pos_by_qi = {int(qi): k_p for k_p, qi in enumerate(v_idx.tolist())}
+                            new_valid_extra = []
+                            for k_s, qi_s in enumerate(v_sub.tolist()):
+                                prev_p = pos_by_qi.get(qi_s)
+                                if prev_p is not None:
+                                    r_rows[prev_p] = sub_rows[k_s]
+                                    r_s1[prev_p] = sub_s1[k_s]
+                                    r_x[prev_p] = sub_x[k_s]
+                                    r_pr[prev_p] = sub_pr[k_s]
+                                else:
+                                    new_valid_extra.append((qi_s, sub_rows[k_s], sub_s1[k_s], sub_x[k_s], sub_pr[k_s]))
+                            if new_valid_extra:
+                                extra_q = [t[0] for t in new_valid_extra]
+                                v_idx = np.concatenate([v_idx, np.asarray(extra_q, dtype=np.int64)])
+                                r_rows.extend(t[1] for t in new_valid_extra)
+                                r_s1.extend(t[2] for t in new_valid_extra)
+                                r_x.extend(t[3] for t in new_valid_extra)
+                                r_pr.extend(t[4] for t in new_valid_extra)
+
+        bag_spectra_ref = spectra_bag
+        bag_scans_by_mid = {mol_ids[i]: scans[i] for i in range(n_mols) if valid_q[i]}
+        if len(v_idx):
+            bag_amp = resolved_amp_dtype if device.type == "cuda" else torch.float32
+            if c1_needs_neural and c1_hits_map and assets.c1_lib is not None:
+                try:
+                    c1_gate.score_c1_neural_from_query_spectra(
+                        bag_models,
+                        spectra_bag,
+                        bag_scans_by_mid,
+                        {mol_ids[q_i]: float(mass[q_i]) for q_i in v_idx.tolist()},
+                        assets.c1_lib,
+                        c1_hits_map,
+                        device,
+                        max_hits=min(c1_top_lib, 8),
+                        min_classical_sim=0.40,
+                        adduct_names=assets.bag_adduct_names,
+                        peaks_cache=peaks_cache,
+                        max_peaks=cfg.max_peaks,
+                        above_precursor_da=cfg.above_precursor_da,
+                        rerank_w=eff_c1_neural_rerank_w,
+                        amp_dtype=bag_amp,
+                        stage_gpu=stage_gpu,
+                    )
+                except Exception as exc:
+                    if strict:
+                        raise
+                    errors.append(f"c1_neural: {exc}")
             if own_peaks_cache:
                 peaks_cache.clear()
                 _gc_collect()
@@ -3871,7 +4600,7 @@ def predict_dataframe(
     analog_neighbors_by_mol: dict[str, list[dict]] = {}
     if cfg.use_analog and assets.analog_index is not None:
         analog_score = importlib.import_module("casmi.pipeline.crossfit.analog_score")
-        q_df_an = _prepare_analog_frame(df)
+        q_df_an = _prepare_analog_frame(df_cal)
         rem_rows = (
             np.asarray(mask.removed_rows, dtype=np.int64)
             if (mask is not None and mask.removed_rows is not None)
@@ -3896,7 +4625,7 @@ def predict_dataframe(
                 rem_rows,
                 removed_keys=rem_keys_eff,
                 top_k=128 + extra_k,
-                hidden_electron_shift=resolved_shift,
+                hidden_electron_shift=no_shift_mask,
             )
         except torch.cuda.OutOfMemoryError as exc:
             _clear_cuda_cache(device)
@@ -4050,13 +4779,13 @@ def predict_dataframe(
                     else max(int(getattr(getattr(m, "cfg", None), "eval_max_peaks", cfg.max_peaks)) for m in iso_models)
                 )
                 raw_bags = _extract_raw_scans_clean(
-                    df,
+                    df_cal,
                     iso_selected_groups,
                     active_idx,
                     max_scans=eff_iso_max_scans,
                     max_peaks=iso_mpk,
                     above_precursor_da=cfg.above_precursor_da,
-                    shift_pos=resolved_shift,
+                    shift_pos=no_shift_mask,
                     sel_cols=sel_cols,
                 )
                 for q_i, rb in zip(active_idx, raw_bags, strict=True):
@@ -4094,6 +4823,87 @@ def predict_dataframe(
                         if has_k_i and s_p and ks_i[p_i] and s_p not in iso_cand_keys_map:
                             iso_cand_keys_map[s_p] = ks_i[p_i]
                     iso_smis.append(sel_smis)
+                has_alt_iso = any(bool(bag_alt_masses[q_i]) for q_i in active_idx)
+                iso_call_bags: list[list[dict]] = []
+                iso_call_smis: list[list[str]] = []
+                iso_call_q: list[int] = []
+                iso_call_local_pos: list[np.ndarray] = []
+                if not has_alt_iso:
+                    iso_call_bags = raw_bags
+                    iso_call_smis = iso_smis
+                    iso_call_q = list(active_idx)
+                else:
+                    from rdkit import Chem as _rd_chem
+                    from rdkit.Chem import Descriptors as _rd_desc
+
+                    smi_mass_cache: dict[str, float] = {}
+                    for pos_a, q_i in enumerate(active_idx):
+                        alts_q = bag_alt_masses[q_i]
+                        sel_smis_q = iso_smis[pos_a]
+                        if not alts_q or not sel_smis_q:
+                            iso_call_bags.append(raw_bags[pos_a])
+                            iso_call_smis.append(sel_smis_q)
+                            iso_call_q.append(q_i)
+                            iso_call_local_pos.append(np.arange(len(sel_smis_q), dtype=np.int64))
+                            continue
+                        hyp_ms = [float(bag_primary_mass[q_i])] + [float(am) for am in alts_q]
+                        alt_iso_grps = [iso_selected_groups[q_i]] + [
+                            _select_bag_scans(
+                                df_cal,
+                                scan_groups[q_i],
+                                eff_iso_max_scans,
+                                _cols=sel_cols,
+                                exclude_multimers=True,
+                                target_mass=am,
+                            )
+                            for am in alts_q
+                        ]
+                        alt_rbs = [raw_bags[pos_a]] + _extract_raw_scans_clean(
+                            df_cal,
+                            alt_iso_grps[1:],
+                            list(range(len(alts_q))),
+                            max_scans=eff_iso_max_scans,
+                            max_peaks=iso_mpk,
+                            above_precursor_da=cfg.above_precursor_da,
+                            shift_pos=no_shift_mask,
+                            sel_cols=sel_cols,
+                        )
+                        part_idx: list[list[int]] = [[] for _ in range(len(hyp_ms))]
+                        for loc_j, sm_j in enumerate(sel_smis_q):
+                            mw_j = smi_mass_cache.get(sm_j)
+                            if mw_j is None:
+                                m_obj = _rd_chem.MolFromSmiles(sm_j) if sm_j else None
+                                mw_j = float(_rd_desc.ExactMolWt(m_obj)) if m_obj is not None else float("nan")
+                                smi_mass_cache[sm_j] = mw_j
+                            if math.isfinite(mw_j) and mw_j > 0.0:
+                                best_h = min(
+                                    range(len(hyp_ms)),
+                                    key=lambda h_k: abs(mw_j - hyp_ms[h_k]) if math.isfinite(hyp_ms[h_k]) else 1e18,
+                                )
+                            else:
+                                best_h = 0
+                            part_idx[best_h].append(loc_j)
+                        for h_k, locs_h in enumerate(part_idx):
+                            if not locs_h:
+                                continue
+                            rb_use = alt_rbs[h_k]
+                            if (
+                                h_k > 0
+                                and math.isfinite(hyp_ms[0])
+                                and abs(hyp_ms[h_k] - (hyp_ms[0] - PROTON)) <= 0.02
+                            ):
+                                rb_use = [
+                                    (
+                                        {**sc_d, "adduct": "[M+H]+"}
+                                        if normalize_adduct_alias(str(sc_d.get("adduct") or "")) == "[M]+"
+                                        else sc_d
+                                    )
+                                    for sc_d in rb_use
+                                ]
+                            iso_call_bags.append(rb_use)
+                            iso_call_smis.append([sel_smis_q[j] for j in locs_h])
+                            iso_call_q.append(q_i)
+                            iso_call_local_pos.append(np.asarray(locs_h, dtype=np.int64))
                 iso_kwargs: dict[str, object] = {
                     "use_cache": False,
                     "workers": shard_workers(4),
@@ -4163,7 +4973,7 @@ def predict_dataframe(
                                         }
                                         or None
                                     )
-                                    for q_i in active_idx
+                                    for q_i in iso_call_q
                                 ]
                             iso_kwargs["analog_index"] = iso_an
                             iso_kwargs["excl_ik14_hashes"] = excl_glob or None
@@ -4177,16 +4987,16 @@ def predict_dataframe(
                             with _staged_on_device([iso_models[0]], device, stage_gpu):
                                 iso_out = iso_score.score_raw_bags_candidates(
                                     iso_models[0],
-                                    raw_bags,
-                                    iso_smis,
+                                    iso_call_bags,
+                                    iso_call_smis,
                                     device,
                                     **iso_kwargs,
                                 )
                         else:
                             iso_out = iso_score.score_raw_bags_candidates_ensemble(
                                 iso_models,
-                                raw_bags,
-                                iso_smis,
+                                iso_call_bags,
+                                iso_call_smis,
                                 device,
                                 stage_gpu=stage_gpu,
                                 **iso_kwargs,
@@ -4211,8 +5021,41 @@ def predict_dataframe(
                 if iso_out is None:
                     iso_partial_deadline += len(active_idx)
                     iso_iter: list = []
-                else:
+                elif not has_alt_iso:
                     iso_iter = list(zip(active_idx, iso_sel, iso_out, strict=True))
+                else:
+                    sub_by_q: dict[int, list[tuple[np.ndarray, dict]]] = {}
+                    for q_c, loc_c, res_c in zip(iso_call_q, iso_call_local_pos, iso_out, strict=True):
+                        sub_by_q.setdefault(q_c, []).append((loc_c, res_c))
+                    iso_iter = []
+                    for pos_a, q_i in enumerate(active_idx):
+                        sel_q = iso_sel[pos_a]
+                        subs = sub_by_q.get(q_i, [])
+                        if len(subs) == 1 and len(subs[0][0]) == len(sel_q):
+                            iso_iter.append((q_i, sel_q, subs[0][1]))
+                            continue
+                        n_s = len(sel_q)
+                        m_score = np.full(n_s, -1e9, dtype=np.float64)
+                        m_valid = np.zeros(n_s, dtype=np.bool_)
+                        merged_d: dict[str, np.ndarray] = {"score": m_score, "valid": m_valid}
+                        opt_keys = ("ll_gen", "r_bilat", "r_slate", "explained")
+                        opt_seen: dict[str, np.ndarray] = {}
+                        for loc_c, res_c in subs:
+                            sc_c = np.asarray(res_c["score"], dtype=np.float64)
+                            m_score[loc_c] = sc_c
+                            rv_c = res_c.get("valid")
+                            m_valid[loc_c] = (
+                                np.asarray(rv_c, dtype=np.bool_)
+                                if rv_c is not None
+                                else np.ones(len(sc_c), dtype=np.bool_)
+                            )
+                            for ok_k in opt_keys:
+                                if ok_k in res_c and res_c[ok_k] is not None:
+                                    if ok_k not in opt_seen:
+                                        opt_seen[ok_k] = np.full(n_s, np.nan, dtype=np.float64)
+                                    opt_seen[ok_k][loc_c] = np.asarray(res_c[ok_k], dtype=np.float64)
+                        merged_d.update(opt_seen)
+                        iso_iter.append((q_i, sel_q, merged_d))
                 for q_i, sel, res in iso_iter:
                     n_c = len(cand_smis[q_i])
                     arr = np.asarray(res["score"], dtype=np.float64)
@@ -4279,13 +5122,13 @@ def predict_dataframe(
                     )
                 )
                 extra_rb = _extract_raw_scans_clean(
-                    df,
+                    df_cal,
                     iso_selected_groups,
                     missing_rb_idx,
                     max_scans=eff_iso_max_scans,
                     max_peaks=c3_mpk,
                     above_precursor_da=cfg.above_precursor_da,
-                    shift_pos=resolved_shift,
+                    shift_pos=no_shift_mask,
                     sel_cols=sel_cols,
                 )
                 for q_i, rb in zip(missing_rb_idx, extra_rb, strict=True):
@@ -4608,6 +5451,8 @@ def predict_dataframe(
                 g_an: list[float] = []
                 g_pms3: list[float] = []
                 g_prior: list[float] = []
+                g_wlp: list[float] = []
+                g_wc: list[float] = []
                 g_iso_ok: list[bool] = []
                 cat_anchor_iso_joint: float | None = None
                 cat_anchor_ll_gen_joint: float | None = None
@@ -4633,6 +5478,9 @@ def predict_dataframe(
                     an_v = _safe_float(gc.get("an"), 0.0)
                     pms3_v = _safe_float(gc.get("pms3"), 0.0)
                     pr_v = _safe_float(gc.get("prior"), 0.0)
+                    wlp_raw = gc.get("writer_logp")
+                    wlp_v = _safe_float(wlp_raw, float("nan")) if wlp_raw is not None else float("nan")
+                    wc_v = max(0.0, _safe_float(gc.get("writer_count"), 0.0))
                     if cfg.c3_splice_score is not None:
                         w_iso_chk = b_params.w_iso_rank if (has_iso_i and isok_v) else 0.0
                         rank_sc = (
@@ -4655,6 +5503,8 @@ def predict_dataframe(
                     g_an.append(an_v)
                     g_pms3.append(pms3_v)
                     g_prior.append(pr_v)
+                    g_wlp.append(wlp_v)
+                    g_wc.append(wc_v)
                     g_iso_ok.append(isok_v)
                 if g_keys:
                     valid_isos = [v for v, ok_v in zip(g_iso, g_iso_ok, strict=True) if ok_v and np.isfinite(v)]
@@ -4675,6 +5525,8 @@ def predict_dataframe(
                     cat_i_b = np.array([cat_best_by_k[k][1] for k in cat_k_b], dtype=np.float64)
                     g_pms3_arr = np.asarray(g_pms3, dtype=np.float64) if any(v != 0.0 for v in g_pms3) else None
                     g_prior_arr = np.asarray(g_prior, dtype=np.float64) if any(v != 0.0 for v in g_prior) else None
+                    g_wlp_arr = np.asarray(g_wlp, dtype=np.float64) if any(math.isfinite(v) for v in g_wlp) else None
+                    g_wc_arr = np.asarray(g_wc, dtype=np.float64) if any(v > 0.0 for v in g_wc) else None
                     g_ll_gen_arr = (
                         np.asarray(g_ll_gen, dtype=np.float64) if any(math.isfinite(v) for v in g_ll_gen) else None
                     )
@@ -4691,6 +5543,8 @@ def predict_dataframe(
                         np.asarray(g_an, dtype=np.float64),
                         gen_pms3=g_pms3_arr,
                         gen_prior=g_prior_arr,
+                        gen_writer_logp=g_wlp_arr,
+                        gen_writer_count=g_wc_arr,
                         c1_prob=c1_prob,
                         cat_top1_prior=cat_top1_prior,
                         cat_anchor_iso_joint=cat_anchor_iso_joint,
@@ -4927,6 +5781,7 @@ def predict_dataframe(
         "resolved_electron_shift": bool(resolved_shift.any()),
         "electron_shift_by_instrument": dict(shift_by_inst),
         "electron_shift_support_by_instrument": dict(shift_support_by_inst),
+        "online_calibration_by_instrument": {g: c.to_dict() for g, c in cal_by_inst.items()},
         "amp_dtype": amp_report,
         "force_fp16": casmi_device.force_fp16(),
         "elapsed_s": round(time.perf_counter() - t0, 3),

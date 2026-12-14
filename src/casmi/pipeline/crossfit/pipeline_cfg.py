@@ -18,6 +18,7 @@ C3_GATE_ISO_METRICS = ("ll_gen", "score")
 C3_WRITER_PRESETS = ("auto", "fp_balanced", "lib_only", "v2", "v1", "blind", "blind_fp")
 GPU_STAGE_POLICIES = ("auto", "true", "false")
 SHIFT_POLICIES = ("auto", "true", "false")
+PPM_CAL_POLICIES = ("auto", "off")
 BAG_MAX_SCANS = 7
 BAG_MAX_PEAKS = pack.PEAKS
 
@@ -94,7 +95,9 @@ class PipelineConfig:
     iso_ckpts: tuple[str, ...] = ()
     max_scans: int = 7
     max_peaks: int = 96
+    bag_total_peaks: int = 384
     above_precursor_da: float = 2.5
+    multi_adduct_window: bool = True
     topk: int = 96
     both_top: bool = True
     iso_max_scans: int | None = None
@@ -125,6 +128,8 @@ class PipelineConfig:
     c1_slate_min_sim: float = 0.45
     c1_neural_rerank_w: float | None = None
     hidden_electron_shift: str = "auto"
+    online_ppm_calibration: str = "auto"
+    ppm_cal_deadzone: float = 1.2
     use_isophys: bool = False
     use_c1_gate: bool = False
     use_c1_extlib: bool = False
@@ -164,6 +169,11 @@ class PipelineConfig:
             raise ValueError(
                 f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {self.hidden_electron_shift!r}"
             )
+        if self.online_ppm_calibration not in PPM_CAL_POLICIES:
+            raise ValueError(
+                f"online_ppm_calibration must be one of {PPM_CAL_POLICIES}, got {self.online_ppm_calibration!r}"
+            )
+        _require_float("ppm_cal_deadzone", self.ppm_cal_deadzone, min_val=0.0, max_val=20.0)
         _require_float("ppm", self.ppm, gt_val=0.0)
         _require_float("ppm_fallback", self.ppm_fallback, min_val=0.0)
         _require_int("ppm_fallback_min_cands", self.ppm_fallback_min_cands, min_val=0)
@@ -171,7 +181,9 @@ class PipelineConfig:
         object.__setattr__(self, "iso_ckpts", _require_relpath_tuple("iso_ckpts", self.iso_ckpts))
         _require_int("max_scans", self.max_scans, min_val=1, max_val=BAG_MAX_SCANS if self.stage1_kind == "bag" else None)
         _require_int("max_peaks", self.max_peaks, min_val=1, max_val=BAG_MAX_PEAKS if self.stage1_kind == "bag" else None)
+        _require_int("bag_total_peaks", self.bag_total_peaks, min_val=24, max_val=496)
         _require_float("above_precursor_da", self.above_precursor_da, min_val=0.0)
+        _require_bool("multi_adduct_window", self.multi_adduct_window)
         _require_int("topk", self.topk, min_val=1)
         _require_bool("both_top", self.both_top)
         if self.iso_max_scans is not None:

@@ -903,7 +903,7 @@ def test_raw_iso_m2_serve_and_units_parity():
         "ms2_normalized_intensities": [ints],
     })
     spectra, neutral, _, _ = _pack_test_spectra(df, ["[M+H]+", "[M-H]-"])
-    assert (spectra.mz[0, : spectra.count[0]] <= pmz + 2.0).all()
+    assert (spectra.mz[0, : spectra.count[0]] <= pmz + 2.5).all()
     assert spectra.raw_iso_table.shape == (1, 6)
     us = sp.UnitShape(1, 1, 128)
     v = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
