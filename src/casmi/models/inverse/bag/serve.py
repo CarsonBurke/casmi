@@ -22,6 +22,7 @@ from casmi.core.chem import (
     parse_adduct,
 )
 from casmi.core.molgraph import encode as encode_graph
+from casmi.core.runtime import deadline_exceeded, shard_workers
 from casmi.core.spectra import AdductVocab
 from casmi.models.inverse.fingerprint import fingerprint
 from casmi.nn import batchbuf
@@ -257,6 +258,29 @@ class ShardMolecules:
         out_val = np.concatenate(val_parts) if out_off[-1] else np.zeros(0, np.uint8)
         return out_off, out_idx, out_val
 
+    def fingerprint_indices(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        ids = np.asarray(ids, np.int64)
+        n = len(ids)
+        idx_parts: list[np.ndarray | None] = [None] * n
+        st_pos = np.flatnonzero(ids < self.n)
+        if len(st_pos):
+            drs = np.asarray(self.db_row[ids[st_pos]], np.int64)
+            sids = drs // SHARD_SIZE
+            locs = drs % SHARD_SIZE
+            for sid in np.unique(sids).tolist():
+                sel = np.flatnonzero(sids == sid)
+                fp_off, fp_idx, _, _, _ = self._shard(sid)
+                off_s, idx_s, _ = _gather_csr(fp_off, fp_idx, fp_idx, locs[sel], False)
+                for j, p in enumerate(st_pos[sel].tolist()):
+                    a, b = int(off_s[j]), int(off_s[j + 1])
+                    idx_parts[p] = idx_s[a:b]
+        for p in np.flatnonzero(ids >= self.n).tolist():
+            idx_parts[p], _ = self._ext_fp(int(ids[p] - self.n))
+        lens = np.array([len(x) for x in idx_parts], np.int64)
+        out_off = np.r_[0, np.cumsum(lens)]
+        out_idx = np.concatenate(idx_parts) if out_off[-1] else np.zeros(0, np.uint16)
+        return out_off, out_idx
+
     def graphs(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         ids = np.asarray(ids, np.int64)
         n = len(ids)
@@ -336,7 +360,10 @@ class ServeEngine:
         return out
 
     def _words_chunk(self, ids: np.ndarray) -> np.ndarray:
-        off, idx, _ = self.mols.fingerprints(ids)
+        if hasattr(self.mols, "fingerprint_indices"):
+            off, idx = self.mols.fingerprint_indices(ids)
+        else:
+            off, idx, _ = self.mols.fingerprints(ids)
         words = np.zeros((len(ids), WORDS), np.uint64)
         bit_words(self.mols.morgan(ids), off, idx, words)
         return words.view(np.int64)
@@ -352,16 +379,16 @@ class ServeEngine:
                 w = f.result()
                 words[a:a + len(w)] = torch.from_numpy(w).to(self.dev)
             return None, words
-        emb = torch.zeros(n, self.model.cfg.d_embed, device=self.dev, dtype=torch.bfloat16)
+        emb = torch.zeros(n, self.model.cfg.d_embed, device=self.dev, dtype=self.amp_dtype)
         futures = [self.pool.submit(self._mol_buffers, ids[a:a + 4 * MOL_CHUNK]) for a in range(0, n, 4 * MOL_CHUNK)]
         for a, f in zip(range(0, n, 4 * MOL_CHUNK), futures, strict=True):
             for buf, at, slot in f.result():
                 v = _device(buf, self.mol_shape, self.dev)
-                with torch.autocast("cuda", dtype=torch.bfloat16):
+                with torch.autocast(self.dev.type, dtype=self.amp_dtype, enabled=self.dev.type == "cuda"):
                     e, _, _ = self.model.molecules(v)
                 pos = torch.from_numpy(a + at).to(self.dev)
                 sl = torch.from_numpy(slot).to(self.dev)
-                emb[pos] = e[sl].to(torch.bfloat16)
+                emb[pos] = e[sl].to(self.amp_dtype)
                 words[pos] = v["words"][sl]
         return emb, words
 
@@ -425,10 +452,23 @@ class ServeEngine:
             g, f = todo.pop(0)
             got = f.result()
             if got is None:
-                assert len(g) > 1
-                h = len(g) // 2
-                todo = [(p, self.pool.submit(self._cross_buffer, scans[p], mass[p], [cand[i] for i in p]))
-                        for p in (g[:h], g[h:])] + todo
+                if len(g) > 1:
+                    h = len(g) // 2
+                    todo = [(p, self.pool.submit(self._cross_buffer, scans[p], mass[p], [cand[i] for i in p]))
+                            for p in (g[:h], g[h:])] + todo
+                    continue
+                idx0 = int(g[0])
+                c0 = cand[idx0]
+                if len(c0) <= 1:
+                    out[idx0] = np.zeros(len(c0), dtype=np.float64)
+                    continue
+                half = max(1, len(c0) // 2)
+                sub_parts = self.cross_scores(
+                    np.repeat(scans[idx0 : idx0 + 1], 2, axis=0),
+                    np.repeat(mass[idx0 : idx0 + 1], 2, axis=0),
+                    [c0[:half], c0[half:]],
+                )
+                out[idx0] = np.concatenate(sub_parts)
                 continue
             buf, splits, P = got
             v = _device(buf, self.cross_shape, self.dev)
@@ -883,7 +923,9 @@ def serve(
     ppm: float = lists.WINDOW_PPM,
     alpha_prior: float | None = None,
     train_lib: Path | None = None,
-    topk: int = TOPK,
+    topk: int = 96,
+    iso_topk: int = 48,
+    both_top: bool = True,
     isophys_ckpt: Path | None = None,
     w_bag: float = 1.0,
     w_iso: float = 1.0,
@@ -892,8 +934,8 @@ def serve(
     c1_mode: str = "bayes_odds",
     c1_neural_temp: float | None = None,
     c1_eps_cat: float = 0.25,
-    c1_absent_floor: float | None = None,
-    c1_hidden_electron_shift: bool = False,
+    c1_absent_floor: float | None = 0.15,
+    c1_hidden_electron_shift: bool | str = "auto",
 ) -> dict:
     device = torch.device(
         "cuda" if (device_name == "auto" and torch.cuda.is_available()) else ("cpu" if device_name == "auto" else device_name)
@@ -980,28 +1022,58 @@ def serve(
 
     engine = ServeEngine(model, mols, spectra, device)
     v_idx = np.flatnonzero(valid_q)
-    r_rows, r_s1, r_x, r_pr = score_queries(
-        engine, cat, scans[v_idx], mass[v_idx], ppm=ppm, prior_model=use_prior, alpha_prior=ap, topk=topk,
-    )
+    try:
+        r_rows, r_s1, r_x, r_pr = score_queries(
+            engine, cat, scans[v_idx], mass[v_idx], ppm=ppm, prior_model=use_prior, alpha_prior=ap,
+            both_top=both_top, topk=topk,
+        )
+    finally:
+        engine.pool.shutdown(wait=True)
     smis_all = [_smiles_of_rows(rows, cat, heap, off, ext_smi) if len(rows) else [] for rows in r_rows]
 
     iso_scores: list[np.ndarray] | None = None
+    iso_skipped_deadline = False
     if iso_path is not None and iso_path.is_file():
-        del engine, model
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
-        from casmi.models.isophys.score import load_isophys_checkpoint, score_raw_bags_candidates
+        if deadline_exceeded(margin_s=300.0):
+            iso_skipped_deadline = True
+        else:
+            del engine, model
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+            from casmi.models.isophys.score import load_isophys_checkpoint, score_raw_bags_candidates
 
-        iso_model = load_isophys_checkpoint(iso_path, device, use_ema=True)
-        raw_bags = _extract_raw_scans(df, scan_groups, v_idx)
-        iso_out = score_raw_bags_candidates(
-            iso_model, raw_bags, smis_all, device,
-            use_cache=False, workers=4, pair_budget=iso_pair_budget, use_bilateral=True,
-        )
-        iso_scores = [np.asarray(res["score"], dtype=np.float64) for res in iso_out]
-        del iso_model
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
+            iso_model = load_isophys_checkpoint(iso_path, device, use_ema=True)
+            raw_bags = _extract_raw_scans(df, scan_groups, v_idx)
+            iso_sel: list[np.ndarray] = []
+            iso_smis: list[list[str]] = []
+            for k in range(len(v_idx)):
+                n_c = len(smis_all[k])
+                if iso_topk > 0 and n_c > iso_topk:
+                    base_sc = w_bag * (r_s1[k] + r_x[k]) + (ap * r_pr[k] if use_prior is not None else 0.0)
+                    sel = np.argsort(-base_sc, kind="stable")[:iso_topk]
+                else:
+                    sel = np.arange(n_c, dtype=np.int64)
+                iso_sel.append(sel)
+                iso_smis.append([smis_all[k][int(p)] for p in sel.tolist()])
+            iso_out = score_raw_bags_candidates(
+                iso_model, raw_bags, iso_smis, device,
+                use_cache=False, workers=shard_workers(4), pair_budget=iso_pair_budget, use_bilateral=True,
+            )
+            iso_scores = []
+            for k, res in enumerate(iso_out):
+                n_c = len(smis_all[k])
+                sel = iso_sel[k]
+                arr = np.asarray(res["score"], dtype=np.float64)
+                if len(sel) == n_c:
+                    iso_scores.append(arr)
+                else:
+                    fill = float(np.min(arr)) - 2.0 if len(arr) else 0.0
+                    full_arr = np.full(n_c, fill, dtype=np.float64)
+                    full_arr[sel] = arr
+                    iso_scores.append(full_arr)
+            del iso_model
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
     predictions: list[tuple[str, str]] = []
     n_fallbacks = 0
@@ -1076,7 +1148,10 @@ def serve(
     report = {
         "mode": mode,
         "topk": int(topk),
+        "iso_topk": int(iso_topk),
+        "both_top": bool(both_top),
         "has_isophys": iso_scores is not None,
+        "iso_skipped_deadline": bool(iso_skipped_deadline),
         "has_c1_gate": c1_gate is not None,
         "w_bag": float(w_bag),
         "w_iso": float(w_iso),
@@ -1092,6 +1167,15 @@ def serve(
     return report
 
 
+def _parse_shift_arg(raw: str) -> bool | str:
+    s = raw.strip().lower()
+    if s in ("true", "1", "yes"):
+        return True
+    if s in ("false", "0", "no"):
+        return False
+    return "auto"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundle", type=Path, required=True)
@@ -1102,7 +1186,9 @@ def main() -> int:
     ap.add_argument("--mode", choices=("spectral", "prior", "full", "gated"), default="spectral")
     ap.add_argument("--alpha-prior", type=float, default=None)
     ap.add_argument("--train-lib", type=Path, default=None)
-    ap.add_argument("--topk", type=int, default=TOPK)
+    ap.add_argument("--topk", type=int, default=96)
+    ap.add_argument("--iso-topk", type=int, default=48)
+    ap.add_argument("--no-both-top", action="store_true")
     ap.add_argument("--isophys-ckpt", type=Path, default=None)
     ap.add_argument("--w-bag", type=float, default=1.0)
     ap.add_argument("--w-iso", type=float, default=1.0)
@@ -1111,8 +1197,8 @@ def main() -> int:
     ap.add_argument("--c1-mode", default="bayes_odds")
     ap.add_argument("--c1-neural-temp", type=float, default=None)
     ap.add_argument("--c1-eps-cat", type=float, default=0.25)
-    ap.add_argument("--c1-absent-floor", type=float, default=None)
-    ap.add_argument("--c1-hidden-electron-shift", action="store_true")
+    ap.add_argument("--c1-absent-floor", type=float, default=0.15)
+    ap.add_argument("--c1-hidden-electron-shift", default="auto")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--ppm", type=float, default=lists.WINDOW_PPM)
@@ -1121,11 +1207,12 @@ def main() -> int:
         a.bundle, a.static_root, a.test, a.out, a.report,
         mode=a.mode, strict=a.strict, device_name=a.device, ppm=a.ppm,
         alpha_prior=a.alpha_prior, train_lib=a.train_lib, topk=a.topk,
+        iso_topk=a.iso_topk, both_top=not a.no_both_top,
         isophys_ckpt=a.isophys_ckpt, w_bag=a.w_bag, w_iso=a.w_iso,
         iso_pair_budget=a.iso_pair_budget, c1_gate_path=a.c1_gate,
         c1_mode=a.c1_mode, c1_neural_temp=a.c1_neural_temp,
         c1_eps_cat=a.c1_eps_cat, c1_absent_floor=a.c1_absent_floor,
-        c1_hidden_electron_shift=a.c1_hidden_electron_shift,
+        c1_hidden_electron_shift=_parse_shift_arg(a.c1_hidden_electron_shift),
     )
     return 0
 
