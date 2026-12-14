@@ -17,6 +17,16 @@ M_H2O = float(gen_couple.M_H2O)
 DEFAULT_GNPS_DIR = ROOT / "data/tmp/public_nb532_ds/casmi26-extlib-gnps-full"
 DEFAULT_MASSBANK_PATH = ROOT / "data/tmp/public_nb532_ds/casmi-2026-spectral-library-massbankharmonized/spectra.parquet"
 
+_CROSS_ADDUCT_SHIFTS: dict[str, tuple[tuple[str, float], ...]] = {
+    "[M+NH4]+": (("[M+H]+", 17.026549),),
+    "[M+Na]+": (("[M+H]+", 21.981943),),
+    "[M+K]+": (("[M+H]+", 37.955882),),
+    "[M-H2O+H]+": (("[M+H]+", -18.010565),),
+    "[M+CH2O2-H]-": (("[M-H]-", 46.005479),),
+    "[M+C2H4O2-H]-": (("[M-H]-", 60.021129),),
+    "[M+Cl]-": (("[M-H]-", 35.976678),),
+}
+
 _PARTNER_TO_SEED_ROLES: dict[str, tuple[tuple[str, str], ...]] = {
     "glycosyl": (("alcohol", "acetal"),),
     "acid": (("alcohol", "ester"), ("amine", "amide")),
@@ -175,19 +185,27 @@ def detect_neutral_losses(
         if len(mzs_a) != len(ins_a):
             n_m = min(len(mzs_a), len(ins_a))
             mzs_a, ins_a = mzs_a[:n_m], ins_a[:n_m]
-        targets = pmz - nl_masses
-        ok_t = targets >= 70.0
-        for idx in np.flatnonzero(ok_t).tolist():
-            t_mz = targets[idx]
-            d = np.abs(mzs_a - t_mz)
-            j = int(d.argmin())
-            if (
-                d[j] <= mz_tol
-                and ins_a[j] >= min_inten
-                and int((mzs_a <= t_mz - 0.5).sum()) >= min_sub_peaks
-                and ins_a[j] > best_i[idx]
-            ):
-                best_i[idx] = float(ins_a[j])
+        add = str(sc.get("adduct") or "")
+        extra_shifts = [0.0, M_H2O]
+        for _ra, sh in _CROSS_ADDUCT_SHIFTS.get(add, ()):
+            extra_shifts.append(sh)
+            extra_shifts.append(sh + M_H2O)
+        for sh_i, sh_val in enumerate(extra_shifts):
+            w_sh = 1.0 if sh_i == 0 else (0.70 if sh_val == M_H2O else 0.85)
+            targets = pmz - sh_val - nl_masses
+            ok_t = targets >= 70.0
+            for idx in np.flatnonzero(ok_t).tolist():
+                t_mz = targets[idx]
+                d = np.abs(mzs_a - t_mz)
+                j = int(d.argmin())
+                sc_i = float(ins_a[j]) * w_sh
+                if (
+                    d[j] <= mz_tol
+                    and ins_a[j] >= min_inten
+                    and int((mzs_a <= t_mz - 0.5).sum()) >= min_sub_peaks
+                    and sc_i > best_i[idx]
+                ):
+                    best_i[idx] = sc_i
     hits = np.flatnonzero(best_i >= min_inten)
     if len(hits) == 0:
         return []
@@ -269,13 +287,17 @@ def search_pseudo_ms3_cores(
                 ins = sc.get("intensity")
                 if not add or not np.isfinite(pmz) or mzs is None or ins is None:
                     continue
-                ag_pmz = pmz - nl_m
-                if ag_pmz < 70.0:
-                    continue
-                prep = _prep_subspec(np.asarray(mzs, dtype=np.float64), np.asarray(ins, dtype=np.float64), ag_pmz - 0.5)
-                if prep is None:
-                    continue
-                by_add_scans.setdefault(add, []).append((len(prep[0]), ag_pmz, prep[0], prep[1]))
+                mzs_np = np.asarray(mzs, dtype=np.float64)
+                ins_np = np.asarray(ins, dtype=np.float64)
+                cand_adds = [(add, 0.0), *_CROSS_ADDUCT_SHIFTS.get(add, ())]
+                for ref_add, add_sh in cand_adds:
+                    ag_pmz = pmz - add_sh - nl_m
+                    if ag_pmz < 70.0:
+                        continue
+                    prep = _prep_subspec(mzs_np, ins_np, ag_pmz - 0.5)
+                    if prep is None:
+                        continue
+                    by_add_scans.setdefault(ref_add, []).append((len(prep[0]), ag_pmz, prep[0], prep[1]))
             for add, slist in by_add_scans.items():
                 slist.sort(key=lambda x: -x[0])
                 for _npk, ag_pmz, qm, qi in slist[:6]:

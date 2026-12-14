@@ -84,3 +84,37 @@ def test_edit_conjugate_pseudo_ms3_reaches_phosphoethanolamine() -> None:
     assert len(prods) == 1
     assert prods[0][2] == "pms3:attach:phosphoethanolamine"
     assert abs(prods[0][3] - 0.908) < 1e-5
+
+
+def test_detect_neutral_losses_cross_adduct_and_dehydrated() -> None:
+    pentose = "OC1COC(O)C(O)C1O"
+    p_site = gen_couple.role_sites(pentose, "glycosyl")[0]
+    bank = {("glycosyl", "C5H10O5"): [(pentose, p_site, 293)]}
+    specs = c3_pseudo_ms3.clean_partner_specs(bank)
+    nl_pent = specs[0][3]
+    base_mass = 402.0951
+    pmz_nh4 = base_mass + 18.034374
+    ag_mh = pmz_nh4 - 17.026549 - nl_pent
+    q_nh4 = [
+        {
+            "precursor_mz": pmz_nh4,
+            "adduct": "[M+NH4]+",
+            "mz": np.array([103.05, 169.01, ag_mh, pmz_nh4], dtype=np.float64),
+            "intensity": np.array([0.2, 0.3, 0.9, 0.2], dtype=np.float32),
+        }
+    ]
+    det_nh4 = c3_pseudo_ms3.detect_neutral_losses(q_nh4, specs)
+    assert len(det_nh4) == 1 and det_nh4[0][1] == "C5H10O5"
+
+    pmz_mh = base_mass + 1.007276
+    ag_dehyd = pmz_mh - nl_pent - c3_pseudo_ms3.M_H2O
+    q_dehyd = [
+        {
+            "precursor_mz": pmz_mh,
+            "adduct": "[M+H]+",
+            "mz": np.array([103.05, 169.01, ag_dehyd, pmz_mh], dtype=np.float64),
+            "intensity": np.array([0.2, 0.3, 0.8, 0.2], dtype=np.float32),
+        }
+    ]
+    det_d = c3_pseudo_ms3.detect_neutral_losses(q_dehyd, specs)
+    assert len(det_d) == 1 and det_d[0][1] == "C5H10O5"
