@@ -52,9 +52,9 @@ def _hidden_matrices_and_blocks(model: IsoPhysModel) -> tuple[list[torch.nn.Para
     hidden: list[torch.nn.Parameter] = []
     blocks: dict[int, int] = {}
     for name, m in model.named_modules():
-        if isinstance(m, torch.nn.Linear) and m.weight.requires_grad and min(m.weight.shape) >= 16 and not any(m is o for o in outs):
+        leaf = name.rsplit(".", 1)[-1]
+        if isinstance(m, torch.nn.Linear) and m.weight.requires_grad and min(m.weight.shape) >= 16 and leaf != "attn_gate" and not any(m is o for o in outs):
             hidden.append(m.weight)
-            leaf = name.rsplit(".", 1)[-1]
             if leaf == "qkv" and m.weight.shape[0] % 3 == 0:
                 blocks[id(m.weight)] = 3
             elif leaf == "kv_proj" and m.weight.shape[0] % 2 == 0:
@@ -702,18 +702,23 @@ def _build_phase2_stitched_steps(
             analog_gpu_tables=analog_gpu_tables if use_analog else None,
         )
         ll_gen_mat = out["ll_gen_bag"].view(max_bags, K)
+        ll_obs_mat = out["ll_obs_bag"].view(max_bags, K)
         r_bilat_mat = out["r_bilat"].view(max_bags, K)
         if do_slate:
             P_obs = cfg.model.bilat_p_obs
+            is_v2 = bool(cfg.model.slate_diff_v2)
+            pw_t = out["obs_pw_eff"] if (is_v2 and "obs_pw_eff" in out) else out["obs_q_w"]
             r_slate_mat = model.score_slate_diff(
                 out["obs_u_cp"].view(max_bags, K, P_obs),
                 out["obs_q_has"].view(max_bags, K, P_obs),
                 out["obs_an_cp"].view(max_bags, K, P_obs),
-                out["obs_q_w"].view(max_bags, K, P_obs),
+                pw_t.view(max_bags, K, P_obs),
                 out["obs_q_valid"].view(max_bags, K, P_obs),
                 out["obs_q_is_prec"].view(max_bags, K, P_obs),
-                ll_gen_mat,
+                ll_obs_mat if is_v2 else ll_gen_mat,
                 cand_valid,
+                cal_cp=out["obs_cal_cp"].view(max_bags, K, P_obs) if is_v2 else None,
+                bag_regime=out["bag_regime"].view(max_bags, K, 4) if is_v2 else None,
             )
         else:
             r_slate_mat = torch.zeros_like(ll_gen_mat)
@@ -826,27 +831,34 @@ def _build_phase2_stitched_steps(
             analog_gpu_tables=analog_gpu_tables if use_analog else None,
         )
         ll_sw = out_sw["ll_gen_bag"].view(max_bags, K)
+        ll_obs_sw = out_sw["ll_obs_bag"].view(max_bags, K)
         rb_sw = out_sw["r_bilat"].view(max_bags, K)
         rb_raw_sw = out_sw["r_bilat_raw"].view(max_bags, K)
         if do_slate:
             P_obs = cfg.model.bilat_p_obs
+            is_v2 = bool(cfg.model.slate_diff_v2)
+            pw_sw = out_sw["obs_pw_eff"] if (is_v2 and "obs_pw_eff" in out_sw) else out_sw["obs_q_w"]
             rs_sw = model.score_slate_diff(
                 out_sw["obs_u_cp"].view(max_bags, K, P_obs),
                 out_sw["obs_q_has"].view(max_bags, K, P_obs),
                 out_sw["obs_an_cp"].view(max_bags, K, P_obs),
-                out_sw["obs_q_w"].view(max_bags, K, P_obs),
+                pw_sw.view(max_bags, K, P_obs),
                 out_sw["obs_q_valid"].view(max_bags, K, P_obs),
                 out_sw["obs_q_is_prec"].view(max_bags, K, P_obs),
-                ll_sw,
+                ll_obs_sw if is_v2 else ll_sw,
                 cand_valid,
+                cal_cp=out_sw["obs_cal_cp"].view(max_bags, K, P_obs) if is_v2 else None,
+                bag_regime=out_sw["bag_regime"].view(max_bags, K, 4) if is_v2 else None,
             )
         else:
             rs_sw = torch.zeros_like(ll_sw)
         loss_swap_bilat = swap_ok * swap_variance_loss(rb_sw + rs_sw, cand_valid)
+        loss_swap_slate = swap_ok * swap_variance_loss(rs_sw, cand_valid)
         loss_swap_raw = swap_ok * swap_variance_loss(rb_raw_sw, cand_valid)
         loss_swap_gen = swap_ok * swap_variance_loss(ll_sw, cand_valid)
         loss_sw = (
             cfg.swap_var_weight * loss_swap_bilat
+            + cfg.swap_slate_weight * loss_swap_slate
             + cfg.swap_raw_weight * loss_swap_raw
             + (0.0 if freeze_trunk else cfg.swap_gen_weight) * loss_swap_gen
         )
@@ -984,6 +996,11 @@ def train(cfg: TrainConfig) -> dict:
         cur = model.state_dict()
         filtered = {k: v for k, v in state.items() if k in cur and cur[k].shape == v.shape}
         skipped = [k for k in state if k not in filtered]
+        if "slate_diff.peak_mlp.0.weight" in skipped or "slate_diff.out_head.0.weight" in skipped:
+            slate_drop = [k for k in filtered if k.startswith("slate_diff.")]
+            for k in slate_drop:
+                del filtered[k]
+                skipped.append(k)
         missing, unexpected = model.load_state_dict(filtered, strict=False)
         if unexpected:
             raise ValueError(f"Unexpected keys loading {cfg.init}: {unexpected[:10]}")
@@ -1142,7 +1159,12 @@ def train(cfg: TrainConfig) -> dict:
     last_log = t0
     running = torch.zeros(len(metric_names), device=device, dtype=torch.float64)
     running_n = 0
-    do_swap_any = bool(cfg.swap_var_weight > 0.0 or cfg.swap_raw_weight > 0.0 or cfg.swap_gen_weight > 0.0)
+    do_swap_any = bool(
+        cfg.swap_var_weight > 0.0
+        or cfg.swap_slate_weight > 0.0
+        or cfg.swap_raw_weight > 0.0
+        or cfg.swap_gen_weight > 0.0
+    )
     swap_every = max(1, int(cfg.swap_every_steps))
 
     for opt in opts:
@@ -1278,6 +1300,13 @@ def main() -> None:
     p.add_argument("--d-model", type=int, default=384)
     p.add_argument("--n-layers", type=int, default=8)
     p.add_argument("--n-heads", type=int, default=6)
+    p.add_argument("--dropout", type=float, default=0.0)
+    p.add_argument("--mol-attn-gate", action="store_true")
+    p.add_argument("--mol-resid-lambdas", action="store_true")
+    p.add_argument("--mol-v-res", action="store_true")
+    p.add_argument("--aprotic-carrier-nl", action="store_true")
+    p.add_argument("--absence-weight", type=float, default=0.5)
+    p.add_argument("--bernoulli-miss-weight", type=float, default=0.5)
     p.add_argument("--attn-pool-heads", type=int, default=6)
     p.add_argument("--d-pair", type=int, default=128)
     p.add_argument("--frag-layers", type=int, default=3)
@@ -1309,8 +1338,10 @@ def main() -> None:
     p.add_argument("--bilat-m-tmpl", type=int, default=8)
     p.add_argument("--bilat-bound", type=float, default=0.0)
     p.add_argument("--bilat-nonneg-gate", action="store_true")
+    p.add_argument("--bilat-v4-norm", action="store_true")
     p.add_argument("--bilat-trunk-grad-scale", type=float, default=0.1)
     p.add_argument("--slate-diff", action="store_true")
+    p.add_argument("--slate-diff-v2", action="store_true")
     p.add_argument("--slate-diff-d", type=int, default=64)
     p.add_argument("--slate-diff-tau", type=float, default=2.0)
     p.add_argument("--slate-diff-bound", type=float, default=0.0)
@@ -1318,6 +1349,7 @@ def main() -> None:
     p.add_argument("--no-checkpoint-energies", action="store_true")
     p.add_argument("--no-bilat-checkpoint", action="store_true")
     p.add_argument("--swap-every-steps", type=int, default=1)
+    p.add_argument("--swap-slate-weight", type=float, default=0.0)
     p.add_argument("--swap-raw-weight", type=float, default=0.0)
     p.add_argument("--hard-neg-strata", action="store_true")
     p.add_argument("--analog-index-path", type=str, default="")
@@ -1336,6 +1368,13 @@ def main() -> None:
         d_model=args.d_model,
         n_layers=args.n_layers,
         n_heads=args.n_heads,
+        dropout=args.dropout,
+        mol_attn_gate=args.mol_attn_gate,
+        mol_resid_lambdas=args.mol_resid_lambdas,
+        mol_v_res=args.mol_v_res,
+        aprotic_carrier_nl=args.aprotic_carrier_nl,
+        absence_weight=args.absence_weight,
+        bernoulli_miss_weight=args.bernoulli_miss_weight,
         attn_pool_heads=args.attn_pool_heads,
         d_pair=args.d_pair,
         frag_layers=args.frag_layers,
@@ -1368,8 +1407,10 @@ def main() -> None:
         bilat_m_tmpl=args.bilat_m_tmpl,
         bilat_bound=args.bilat_bound,
         bilat_nonneg_gate=args.bilat_nonneg_gate,
+        bilat_v4_norm=args.bilat_v4_norm,
         bilat_trunk_grad_scale=args.bilat_trunk_grad_scale,
         slate_diff_enabled=args.slate_diff,
+        slate_diff_v2=args.slate_diff_v2,
         slate_diff_d=args.slate_diff_d,
         slate_diff_tau=args.slate_diff_tau,
         slate_diff_bound=args.slate_diff_bound,
@@ -1411,6 +1452,7 @@ def main() -> None:
         list_label_smoothing=args.list_label_smoothing,
         bilat_l2_weight=args.bilat_l2_weight,
         swap_every_steps=args.swap_every_steps,
+        swap_slate_weight=args.swap_slate_weight,
         swap_raw_weight=args.swap_raw_weight,
         graphed_update=args.graphed_update,
         log_every_steps=args.log_every_steps,

@@ -246,12 +246,19 @@ def _nl64_params(j: tl.constexpr):
 
 
 @tr.jit
-def _mass_nl64(mass, charge, nl_m: tl.constexpr):
+def _mass_nl64(mass, charge, carrier, carrier_h, nl_m: tl.constexpr, APROTIC_CARRIER_NL: tl.constexpr = False):
     charge_f = charge.to(tl.float64)
     sign_f = tl.where(charge_f > 0, 1.0, tl.where(charge_f < 0, -1.0, 0.0)).to(tl.float64)
-    m = mass + nl_m + sign_f * HYDROGEN - charge_f * ELECTRON_MASS
     sign_i = tl.where(charge > 0, 1, tl.where(charge < 0, -1, 0))
-    return m, sign_i
+    if APROTIC_CARRIER_NL:
+        is_aprotic = (charge > 0) & (carrier == carrier) & (carrier > 5.0) & (carrier_h == 0)
+        delta = tl.where(is_aprotic, tl.where(carrier == carrier, carrier, 0.0), sign_f * HYDROGEN)
+        dh_ad = tl.where(is_aprotic, 0, sign_i)
+    else:
+        delta = sign_f * HYDROGEN
+        dh_ad = sign_i
+    m = mass + nl_m + delta - charge_f * ELECTRON_MASS
+    return m, dh_ad
 
 
 @tr.jit
@@ -1177,6 +1184,7 @@ def _match_keys_bits(
     B: tl.constexpr,
     HAS_SHIFT: tl.constexpr,
     N_ITEMS_C: tl.constexpr,
+    APROTIC_CARRIER_NL: tl.constexpr = False,
 ):
     r = tl.program_id(0) * B + tl.arange(0, B)
     s = tl.load(RS + r, r < R, other=S - 1).to(tl.int32)
@@ -1205,12 +1213,16 @@ def _match_keys_bits(
                     valid = _valid(ion, dh, h, o, item, ca, pmz, N_ITEMS_C) & real
             else:
                 nl_m, dc_j, dhl_j, dn_j, do_j = _nl64_params(j)
-                ion, sign_i = _mass_nl64(mass, c, nl_m)
+                ion, sign_i = _mass_nl64(mass, c, ca, ch, nl_m, APROTIC_CARRIER_NL)
                 if HAS_SHIFT:
                     field = cols & 3
                     plain = (cols & 4) == 0
+                    if APROTIC_CARRIER_NL:
+                        k_nl = tl.where((c > 0) & (ca == ca) & (ca > 5.0) & (ch == 0), 1, 0)
+                    else:
+                        k_nl = 0
                     valid = (_valid_nl64(ion - shift, sign_i, carbon, h, nitrogen, o, pmz, dc_j, dhl_j, dn_j, do_j)
-                             & real & ((cols < 0) | (((field == 2) | (field == 0)) & plain)))
+                             & real & ((cols < 0) | (((field == 2) | (field == k_nl)) & plain)))
                 else:
                     valid = _valid_nl64(ion, sign_i, carbon, h, nitrogen, o, pmz, dc_j, dhl_j, dn_j, do_j) & real
             bits |= tl.where(valid, tl.full((), 1, tl.uint64) << j, 0)
@@ -1498,6 +1510,7 @@ def _compact_op(
     n_items: int = ITEMS,
     c: torch.Tensor | None = None,
     n: torch.Tensor | None = None,
+    aprotic_carrier_nl: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     if n_items not in (ITEMS_V8, ITEMS_V10):
         raise ValueError(f"Unsupported n_items={n_items}; expected {ITEMS_V8} or {ITEMS_V10}")
@@ -1539,6 +1552,7 @@ def _compact_op(
         128,
         shift is not None,
         n_items,
+        aprotic_carrier_nl,
         num_warps=4,
         enable_fp_fusion=False,
     )

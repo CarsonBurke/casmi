@@ -52,6 +52,10 @@ class IsoPhysConfig:
     qk_norm: bool = True
     zero_init: bool = True
     relu2: bool = True
+    mol_attn_gate: bool = False
+    mol_resid_lambdas: bool = False
+    mol_v_res: bool = False
+    aprotic_carrier_nl: bool = False
     noise_dim: int = 128
     noise_layers: int = 2
     noise_ffn: int = 4
@@ -104,8 +108,10 @@ class IsoPhysConfig:
     bilat_analog: bool = False
     bilat_m_tmpl: int = 8
     bilat_nonneg_gate: bool = False
+    bilat_v4_norm: bool = False
     bilat_checkpoint: bool = True
     slate_diff_enabled: bool = False
+    slate_diff_v2: bool = False
     slate_diff_d: int = 64
     slate_diff_tau: float = 2.0
     slate_diff_bound: float = 0.0
@@ -154,6 +160,9 @@ class IsoPhysConfig:
             qk_norm=self.qk_norm,
             zero_init=self.zero_init,
             relu2=self.relu2,
+            attn_gate=self.mol_attn_gate,
+            resid_lambdas=self.mol_resid_lambdas,
+            v_res=self.mol_v_res,
             frag_layers=self.frag_layers,
             frag_heads=self.frag_heads,
             frag_cascade=self.frag_layers > 0,
@@ -208,6 +217,7 @@ class TrainConfig:
     list_label_smoothing: float = 0.0
     bilat_l2_weight: float = 0.0
     swap_var_weight: float = 0.5
+    swap_slate_weight: float = 0.0
     swap_raw_weight: float = 0.0
     swap_gen_weight: float = 0.25
     swap_every_steps: int = 1

@@ -26,14 +26,17 @@ def aggregate_bag_scores(
 
 
 class SlateDiffHead(nn.Module):
-    def __init__(self, d: int = 64, tau: float = 2.0, bound: float = 0.0, nonneg_gate: bool = False):
+    def __init__(self, d: int = 64, tau: float = 2.0, bound: float = 0.0, nonneg_gate: bool = False, v2: bool = False):
         super().__init__()
         self.d = int(d)
         self.tau = float(tau)
         self.bound = float(bound)
         self.nonneg_gate = bool(nonneg_gate)
+        self.v2 = bool(v2)
+        in_dim = 14 if self.v2 else 12
+        sum_dim = 9 if self.v2 else 4
         self.peak_mlp = nn.Sequential(
-            nn.Linear(12, self.d),
+            nn.Linear(in_dim, self.d),
             nn.GELU(),
             nn.LayerNorm(self.d),
             nn.Linear(self.d, self.d),
@@ -41,7 +44,7 @@ class SlateDiffHead(nn.Module):
         )
         self.peak_gate = nn.Linear(self.d, 2)
         self.out_head = nn.Sequential(
-            nn.Linear(2 * self.d + 4, self.d),
+            nn.Linear(2 * self.d + sum_dim, self.d),
             nn.GELU(),
             nn.LayerNorm(self.d),
             nn.Linear(self.d, 1),
@@ -61,11 +64,118 @@ class SlateDiffHead(nn.Module):
         is_prec: torch.Tensor,
         ll_gen: torch.Tensor,
         cand_valid: torch.Tensor,
+        cal_cp: torch.Tensor | None = None,
+        bag_regime: torch.Tensor | None = None,
     ) -> torch.Tensor:
         dev = u_cp.device
         B, K, P = u_cp.shape
         if K <= 1:
             return torch.zeros((B, K), device=dev, dtype=torch.float32)
+
+        if self.v2:
+            with torch.no_grad():
+                u = u_cp.detach().float().clamp(-15.0, 30.0)
+                e_cp = F.logsigmoid(u).clamp(-15.0, 0.0)
+                cal = cal_cp.detach().float().clamp(-10.0, 0.0) if cal_cp is not None else torch.full_like(u, -5.0)
+                an = an_cp.detach().float().clamp(-5.0, 5.0)
+                is_frag = (1.0 - is_prec.detach().float()).clamp(0.0, 1.0)
+                frag_valid = peak_valid & (is_frag > 0.5)
+                hf = (has_cp & frag_valid).float()
+                pw_raw = torch.where(frag_valid, peak_w.detach().float().clamp(min=0.0), torch.zeros_like(peak_w, dtype=torch.float32))
+                pw_sum = pw_raw.sum(dim=-1, keepdim=True).clamp(min=1e-6)
+                pw = pw_raw / pw_sum
+                cv = cand_valid.bool()
+                ll = ll_gen.detach().float()
+
+                w_frag_hit = (pw * hf).sum(dim=-1)
+                has_frag = pw_raw.sum(dim=-1) > 1e-6
+                gate = torch.sigmoid((w_frag_hit - 0.15) / 0.05) * ((w_frag_hit > 1e-4) & has_frag).float()
+
+                if K <= 256:
+                    e_diff = (e_cp[:, :, None, :] - e_cp[:, None, :, :]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
+                    cal_diff = (cal[:, :, None, :] - cal[:, None, :, :]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
+                    an_diff = (an[:, :, None, :] - an[:, None, :, :]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
+                    is_clone = (e_diff < 1e-3) & (cal_diff < 1e-3) & (an_diff < 1e-3)
+                    clone_cnt = (is_clone & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
+                else:
+                    clone_cnt = torch.ones((B, K), device=dev, dtype=torch.float32)
+                    chunk_k = 128
+                    for c0 in range(0, K, chunk_k):
+                        c1 = min(c0 + chunk_k, K)
+                        pv_c = frag_valid[:, c0:c1, None, :]
+                        e_dc = (e_cp[:, c0:c1, None, :] - e_cp[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
+                        cal_dc = (cal[:, c0:c1, None, :] - cal[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
+                        an_dc = (an[:, c0:c1, None, :] - an[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
+                        clone_cnt[:, c0:c1] = (((e_dc < 1e-3) & (cal_dc < 1e-3) & (an_dc < 1e-3)) & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
+                log_mult = torch.log(clone_cnt)
+                n_uniq = (cv.float() / clone_cnt).sum(dim=-1, keepdim=True)
+                has_rival = (n_uniq >= 1.5) & cv
+
+                wb = F.softmax((ll / max(self.tau, 0.1) - log_mult).masked_fill(~cv, -1e9), dim=-1) * cv.float()
+                wb = wb / wb.sum(dim=-1, keepdim=True).clamp(min=1e-6)
+                wt = F.softmax((ll / 0.5 - log_mult).masked_fill(~cv, -1e9), dim=-1) * cv.float()
+                wt = wt / wt.sum(dim=-1, keepdim=True).clamp(min=1e-6)
+
+                e_ref_b = torch.einsum("bk,bkp->bp", wb, e_cp)[:, None, :]
+                e_ref_t = torch.einsum("bk,bkp->bp", wt, e_cp)[:, None, :]
+                cal_ref_b = torch.einsum("bk,bkp->bp", wb, cal)[:, None, :]
+                cal_ref_t = torch.einsum("bk,bkp->bp", wt, cal)[:, None, :]
+                hf_ref_b = torch.einsum("bk,bkp->bp", wb, hf)[:, None, :]
+                an_ref_b = torch.einsum("bk,bkp->bp", wb, an)[:, None, :]
+                an_ref_t = torch.einsum("bk,bkp->bp", wt, an)[:, None, :]
+
+                me_top = torch.tanh((e_cp - e_ref_t) / 2.0)
+                me_broad = torch.tanh((e_cp - e_ref_b) / 2.0)
+                mc_top = torch.tanh((cal - cal_ref_t) / 1.5)
+                mc_broad = torch.tanh((cal - cal_ref_b) / 1.5)
+                uniq_hit = hf * (1.0 - hf_ref_b)
+                uniq_miss = (1.0 - hf) * hf_ref_b
+                an_m_top = torch.tanh(an - an_ref_t)
+                an_m_broad = torch.tanh(an - an_ref_b)
+
+                feat = torch.stack(
+                    (
+                        me_top,
+                        me_broad,
+                        mc_top,
+                        mc_broad,
+                        uniq_hit,
+                        uniq_miss,
+                        hf_ref_b.expand_as(hf),
+                        an_m_top,
+                        an_m_broad,
+                        pw,
+                        torch.log(pw.clamp(min=1e-6)) / 5.0,
+                        hf,
+                        e_cp / 10.0,
+                        cal / 5.0,
+                    ),
+                    dim=-1,
+                )
+                feat = feat * frag_valid.float()[..., None]
+                s_me = (me_broad * pw).sum(dim=-1)
+                s_mc = (mc_broad * pw).sum(dim=-1)
+                s_uh = (uniq_hit * pw).sum(dim=-1)
+                s_um = (uniq_miss * pw).sum(dim=-1)
+                s_an = (an_m_broad * pw).sum(dim=-1)
+                reg = bag_regime.detach().float() if bag_regime is not None else torch.zeros((B, K, 4), device=dev, dtype=torch.float32)
+                cand_sum = torch.cat((torch.stack((s_me, s_mc, s_uh, s_um, s_an), dim=-1), reg), dim=-1)
+
+            with torch.autocast(dev.type, enabled=False):
+                h = self.peak_mlp(feat)
+                att = self.peak_gate(h).masked_fill(~frag_valid[..., None], -1e9)
+                w_att = F.softmax(att, dim=2)
+                w_att = torch.where(frag_valid.any(dim=2, keepdim=True)[..., None], w_att, torch.zeros_like(w_att))
+                pooled = torch.einsum("bcph,bcpd->bchd", w_att, h).reshape(B, K, 2 * self.d)
+                raw = self.out_head(torch.cat((pooled, cand_sum), dim=-1)).squeeze(-1)
+                if self.bound > 0.0:
+                    b_s = float(self.bound)
+                    s_s = self.slate_scale.float().abs()
+                    r_c = s_s * (b_s * torch.tanh(raw / b_s))
+                    r_use = 0.5 * (r_c + s_s * b_s) if self.nonneg_gate else r_c
+                else:
+                    r_use = self.slate_scale.float() * raw
+                return torch.where(has_rival, r_use * gate, torch.zeros_like(raw))
 
         with torch.no_grad():
             u = u_cp.detach().float().clamp(-15.0, 30.0)
@@ -206,6 +316,7 @@ class IsoPhysModel(nn.Module):
                 tau=cfg.slate_diff_tau,
                 bound=cfg.slate_diff_bound,
                 nonneg_gate=cfg.slate_nonneg_gate,
+                v2=cfg.slate_diff_v2,
             )
             if cfg.slate_diff_enabled
             else None
@@ -287,6 +398,7 @@ class IsoPhysModel(nn.Module):
                 self.trunk.lane_carrier,
                 grad_scale=g_scale,
                 delta_ppm=delta_ppm,
+                aprotic_carrier_nl=bool(self.cfg.aprotic_carrier_nl),
             )
             packed = pack_bilateral_bag_tokens(
                 t_out,
@@ -311,6 +423,8 @@ class IsoPhysModel(nn.Module):
                 need_scan_veto=self.cfg.bilat_scan_veto,
                 inst_bag=spec_bag,
                 n_bags=n_bags,
+                spec_weight=spec_weight,
+                bilat_v4_norm=bool(self.cfg.bilat_v4_norm),
             )
             r_bilat, r_bilat_raw = self.bilateral(packed, return_raw=True)
             w_matched_frag = packed["w_matched_frag"]
@@ -348,6 +462,9 @@ class IsoPhysModel(nn.Module):
             out_d["obs_q_is_prec"] = packed["obs_q_is_prec"]
             out_d["obs_u_cp"] = packed["obs_u_cp"]
             out_d["obs_an_cp"] = packed["obs_an_cp"]
+            out_d["obs_cal_cp"] = packed["obs_cal_cp"]
+            out_d["obs_pw_eff"] = packed["obs_pw_eff"]
+            out_d["bag_regime"] = packed["bag_regime"]
         return out_d
 
     def score_slate_diff(
@@ -360,10 +477,15 @@ class IsoPhysModel(nn.Module):
         is_prec: torch.Tensor,
         ll_gen: torch.Tensor,
         cand_valid: torch.Tensor,
+        cal_cp: torch.Tensor | None = None,
+        bag_regime: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if self.slate_diff is None:
             return torch.zeros_like(ll_gen)
-        return self.slate_diff(u_cp, has_cp, an_cp, peak_w, peak_valid, is_prec, ll_gen, cand_valid)
+        return self.slate_diff(
+            u_cp, has_cp, an_cp, peak_w, peak_valid, is_prec, ll_gen, cand_valid,
+            cal_cp=cal_cp, bag_regime=bag_regime,
+        )
 
     def forward_ragged(
         self,

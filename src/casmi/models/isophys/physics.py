@@ -736,8 +736,15 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 bias = bias + add_flat.view(rows, L, L, self.mol.heads).permute(0, 3, 1, 2)
 
         bias = bias.contiguous()
-        for layer in self.mol.layers:
-            x = layer(x, bias)
+        use_v_res = bool(self.isophys_cfg.mol_v_res)
+        v0 = None
+        for i, layer in enumerate(self.mol.layers):
+            if use_v_res and i == 0:
+                x, v0 = layer(x, bias, return_v=True)
+            elif use_v_res:
+                x = layer(x, bias, v0=v0)
+            else:
+                x = layer(x, bias)
         x = self.mol.ln(x).view(rows * L, -1)
         return x, x[indexed["mol_tok"]]
 
@@ -952,10 +959,15 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
             + self.adduct_delta[spec_ad].float(),
         )[:, q][rs]
 
-        k = self.lane_carrier
+        k = self.lane_carrier[None, :]
+        if self.isophys_cfg.aprotic_carrier_nl and self.n_items > ITEMS_V8:
+            car_m = full["spec_carrier_mass"][rs]
+            is_ap = (full["spec_charge"][rs] > 0) & torch.isfinite(car_m) & (car_m > 5.0) & (full["spec_carrier_h"][rs] == 0)
+            is_nl = torch.arange(self.n_items, device=rs.device)[None, :] >= ITEMS_V8
+            k = torch.where(is_ap[:, None] & is_nl, torch.ones_like(k), k)
         dh_ad = torch.where(k == 0.0, sign[:, None], carrier_h[:, None])
         n_h = dh_ad - self.lane_dhl[None, :]
-        on = k[None, :] * has[:, None].float()
+        on = k * has[:, None].float()
         ion = [
             s_form[:, i, None]
             - self.lane_dc[None, :] * s_c[i]
@@ -1248,7 +1260,7 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 iv_m, ep, ei, dm, emz, info = _compact_op(
                     m_mass, m_h, m_o, m_rs, full["spec_charge"], full["spec_carrier_mass"], full["spec_carrier_h"],
                     full["spec_pmz"], full["spec_valid"], full["peak_spec"], full["peak_mz"],
-                    edges, hits, m_shift, m_cols, n_items, m_c, m_n,
+                    edges, hits, m_shift, m_cols, n_items, m_c, m_n, bool(self.isophys_cfg.aprotic_carrier_nl),
                 )
                 if use_iso:
                     iv_mono = iv_m[iso["iso_inv"][:R_base]]
@@ -1281,7 +1293,9 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 n_edges, edge_overflow, hit_overflow = info[0], info[1], info[2]
             else:
                 match_in = (full | iso) if use_iso and iso is not None else full
-                fields, info = match(match_in, edges, hits, n_items=n_items)
+                fields, info = match(
+                    match_in, edges, hits, n_items=n_items, aprotic_carrier_nl=bool(self.isophys_cfg.aprotic_carrier_nl)
+                )
                 fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
                 iv_m = fields["item_valid"]
                 if use_iso:
@@ -1318,6 +1332,11 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                     sign_s = torch.sign(full["spec_charge"].float())
                     car_s = torch.where(torch.isfinite(full["spec_carrier_mass"]), full["spec_carrier_mass"].float(), torch.zeros_like(sign_s))
                     k_f = self.lane_carrier[None, :]
+                    if self.isophys_cfg.aprotic_carrier_nl and n_items > ITEMS_V8:
+                        car_m_r = full["spec_carrier_mass"][rs_m]
+                        is_ap_r = (full["spec_charge"][rs_m] > 0) & torch.isfinite(car_m_r) & (car_m_r > 5.0) & (full["spec_carrier_h"][rs_m] == 0)
+                        is_nl_r = torch.arange(n_items, device=dev)[None, :] >= ITEMS_V8
+                        k_f = torch.where(is_ap_r[:, None] & is_nl_r, torch.ones_like(k_f), k_f)
                     ad_delta = torch.where(k_f < 0.5, sign_s[rs_m, None] * float(M_H), car_s[rs_m, None])
                     ion_mz_est = m_mass.float()[:, None] + self.lane_neutral_delta[None, :] + ad_delta
                     obs_mask_miss = ion_mz_est >= cut_s[rs_m, None]

@@ -22,7 +22,7 @@ from casmi.models.isophys.bilateral import (
 )
 from casmi.models.isophys.config import DEFAULT_ADDUCTS, SCHEMA_VERSION, IsoPhysConfig, TrainConfig
 from casmi.models.isophys.data import compute_eff_scan_weights, extract_bag_from_raw_scans, pack_records_and_scans
-from casmi.models.isophys.model import IsoPhysModel, listwise_loss, peak_contrast_loss, swap_variance_loss
+from casmi.models.isophys.model import IsoPhysModel, SlateDiffHead, listwise_loss, peak_contrast_loss, swap_variance_loss
 from casmi.models.isophys.physics import (
     LANE64_CARRIER,
     LANE64_DC,
@@ -33,7 +33,12 @@ from casmi.models.isophys.physics import (
     isophys_denoise_keep_mask,
 )
 from casmi.models.isophys.score import load_isophys_checkpoint, score_raw_bags_candidates
-from casmi.models.isophys.train import _build_phase2_stitched_steps, _hidden_matrices, _run_phase2_stitched_backward
+from casmi.models.isophys.train import (
+    _build_phase2_stitched_steps,
+    _hidden_matrices,
+    _hidden_matrices_and_blocks,
+    _run_phase2_stitched_backward,
+)
 from casmi.nn.checkpoint import save_atomic
 from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
 from casmi.pipeline.crossfit import ROOT
@@ -988,3 +993,215 @@ def test_isophys_v4_full_forward_backward_slate_permutation_and_abstain():
         assert float(out_nn[2]) == 0.0
         assert float(out_nn[0]) >= 0.0 and float(out_nn[0]) <= 3.0 + 1e-5
         assert float(raw_nn[0]) < 0.0
+
+
+def test_isophys_v6_mol_vres_attngate_aprotic_carrier_nl_and_bilat_v4():
+    torch.manual_seed(31)
+    cfg_v6 = _tiny_cfg(
+        zero_init=False,
+        mol_attn_gate=True,
+        mol_resid_lambdas=True,
+        mol_v_res=True,
+        frag_scale_invariant=True,
+        frag_ssmax=True,
+        aprotic_carrier_nl=True,
+        miss_low_mz_cutoff=True,
+        post_isotope_censor=True,
+        freeze_floor_shift=True,
+        bilat_cut_feats=True,
+        bilat_rel_ppm=True,
+        bilat_v3_pair_bias=True,
+        bilat_scan_veto=True,
+        bilat_v4_norm=True,
+        bilat_bound=2.5,
+        bilat_nonneg_gate=True,
+        slate_diff_enabled=True,
+        slate_diff_v2=True,
+        slate_diff_d=16,
+        slate_diff_bound=2.0,
+        slate_nonneg_gate=True,
+    )
+    model = IsoPhysModel(cfg_v6)
+    hidden, blocks = _hidden_matrices_and_blocks(model)
+    hidden_ids = {id(p) for p in hidden}
+    for name, m in model.named_modules():
+        if name.endswith(".attn_gate"):
+            assert id(m.weight) not in hidden_ids
+
+    rec = process_smiles_3cut_deduped("COc1ccc(C(=O)O)cc1")
+    from casmi.core.chem import ELECTRON, MONOISOTOPIC
+    from casmi.models.forward.data import LANE64_NL_MASS_DELTA, ITEMS_V8
+
+    m_co2_loss = float(rec.formula_mass[-1]) + float(LANE64_NL_MASS_DELTA[ITEMS_V8 + 4])
+    mz_na_co2 = m_co2_loss + MONOISOTOPIC["Na"] - ELECTRON
+    pmz_na = float(rec.formula_mass[-1]) + MONOISOTOPIC["Na"] - ELECTRON
+    raw_na = [{"mz": [mz_na_co2, pmz_na], "intensity": [0.7, 1.0], "precursor_mz": pmz_na, "adduct": "[M+Na]+", "ce": 30.0}]
+    sd_na = extract_bag_from_raw_scans(raw_na, DEFAULT_ADDUCTS, max_peaks=64, richness_weight=True)
+    tensors_na, sh_na = pack_records_and_scans(
+        [rec], [sd_na], np.array([0]), np.array([0]), np.array([0]), np.array([0]), np.array([1.0], np.float32)
+    )
+    batch_na, match_na = expand(tensors_na, sh_na)
+    enc = model.encode_molecules_full(batch_na)
+    out_v6 = model.score_projected_bags(
+        enc["projected"], enc["fg_slot_bias"], batch_na, match_na,
+        tensors_na["i_bag"].long(), tensors_na["i_pair"].long(), tensors_na["i_weight"].float(),
+        1, 1, edges=sh_na.edges, hits=32, presorted=True, use_bilateral=True, return_slate_inputs=True,
+    )
+    loss = out_v6["ll_gen_bag"].sum() + out_v6["r_bilat"].sum()
+    loss.backward()
+    v_lams = [p for n, p in model.trunk.mol.named_parameters() if n.endswith("v_lambda")]
+    assert len(v_lams) == cfg_v6.n_layers - 1
+    assert any(p.grad is not None and float(p.grad.abs().sum()) > 0.0 for p in v_lams)
+
+    from casmi.models.e2s.gpumatch import match as cpu_match
+
+    full_na = batch_na | match_na
+    f_on, _ = cpu_match(full_na, sh_na.edges, hits=32, n_items=64, aprotic_carrier_nl=True)
+    f_off, _ = cpu_match(full_na, sh_na.edges, hits=32, n_items=64, aprotic_carrier_nl=False)
+    e_p_on = f_on["e_peak"][f_on["e_peak"] == 0]
+    e_p_off = f_off["e_peak"][f_off["e_peak"] == 0]
+    assert len(e_p_on) > len(e_p_off)
+
+    for ad_str, d_m in [("[M+H]+", MONOISOTOPIC["H"] - ELECTRON), ("[M+Cl]-", MONOISOTOPIC["Cl"] + ELECTRON), ("[M]+", -ELECTRON)]:
+        pmz_x = float(rec.formula_mass[-1]) + d_m
+        raw_x = [{"mz": [pmz_x - 44.0, pmz_x], "intensity": [0.5, 1.0], "precursor_mz": pmz_x, "adduct": ad_str, "ce": 30.0}]
+        sd_x = extract_bag_from_raw_scans(raw_x, DEFAULT_ADDUCTS, max_peaks=64, richness_weight=True)
+        tx, shx = pack_records_and_scans([rec], [sd_x], np.array([0]), np.array([0]), np.array([0]), np.array([0]), np.array([1.0], np.float32))
+        bx, mx = expand(tx, shx)
+        fx = bx | mx
+        a_on, _ = cpu_match(fx, shx.edges, hits=32, n_items=64, aprotic_carrier_nl=True)
+        a_off, _ = cpu_match(fx, shx.edges, hits=32, n_items=64, aprotic_carrier_nl=False)
+        assert torch.equal(a_on["item_valid"], a_off["item_valid"])
+        assert torch.equal(a_on["e_item"], a_off["e_item"])
+
+
+def test_slate_diff_v2_invariants_and_zero_saturation_bias():
+    torch.manual_seed(37)
+    sd2 = SlateDiffHead(d=16, tau=2.0, bound=2.0, nonneg_gate=True, v2=True).eval()
+    with torch.no_grad():
+        torch.nn.init.normal_(sd2.out_head[-1].weight, std=0.5)
+        u = torch.tensor([[[14.14, 9.8, -10.0, 6.0], [14.39, 8.9, -11.0, 5.0], [14.39, 7.0, -12.0, 4.0]]])
+        cal = torch.tensor([[[-0.02, -0.10, -0.50, -0.20], [-0.08, -0.35, -0.90, -0.60], [-0.15, -0.60, -1.20, -0.80]]])
+        h = torch.tensor([[[True, True, True, True], [True, True, True, True], [True, True, True, True]]])
+        an = torch.randn(1, 3, 4) * 0.2
+        pw = torch.tensor([[[0.65, 0.15, 0.10, 0.10]]]).repeat(1, 3, 1)
+        pv = torch.ones((1, 3, 4), dtype=torch.bool)
+        ip = torch.zeros(1, 3, 4)
+        ll = torch.tensor([[-2.0, -2.1, -2.5]])
+        reg = torch.tensor([[[1.0, 0.0, 1.0, 0.0]]]).repeat(1, 3, 1)
+        cv = torch.ones((1, 3), dtype=torch.bool)
+
+        o1 = sd2(u, h, an, pw, pv, ip, ll, cv, cal_cp=cal, bag_regime=reg)
+        o_scale = sd2(u, h, an, pw * 4.0, pv, ip, ll, cv, cal_cp=cal, bag_regime=reg)
+        assert torch.allclose(o1, o_scale, atol=1e-5)
+
+        o_prec = sd2(u, h, an, pw, pv, torch.ones_like(ip), ll, cv, cal_cp=cal, bag_regime=reg)
+        assert torch.allclose(o_prec, torch.zeros(1, 3), atol=1e-6)
+
+        o_same = sd2(u[:, :1].repeat(1, 3, 1), h[:, :1].repeat(1, 3, 1), an[:, :1].repeat(1, 3, 1), pw, pv, ip, ll[:, :1].repeat(1, 3), cv, cal_cp=cal[:, :1].repeat(1, 3, 1), bag_regime=reg)
+        assert torch.allclose(o_same, torch.zeros(1, 3), atol=1e-6)
+
+        u_dup = torch.cat([u, u[:, 1:2].repeat(1, 4, 1)], dim=1)
+        cal_dup = torch.cat([cal, cal[:, 1:2].repeat(1, 4, 1)], dim=1)
+        h_dup = torch.cat([h, h[:, 1:2].repeat(1, 4, 1)], dim=1)
+        an_dup = torch.cat([an, an[:, 1:2].repeat(1, 4, 1)], dim=1)
+        pw_dup = torch.cat([pw, pw[:, 1:2].repeat(1, 4, 1)], dim=1)
+        pv_dup = torch.cat([pv, pv[:, 1:2].repeat(1, 4, 1)], dim=1)
+        ip_dup = torch.cat([ip, ip[:, 1:2].repeat(1, 4, 1)], dim=1)
+        ll_dup = torch.cat([ll, ll[:, 1:2].repeat(1, 4)], dim=1)
+        reg_dup = torch.cat([reg, reg[:, 1:2].repeat(1, 4, 1)], dim=1)
+        o_dup = sd2(u_dup, h_dup, an_dup, pw_dup, pv_dup, ip_dup, ll_dup, torch.ones((1, 7), dtype=torch.bool), cal_cp=cal_dup, bag_regime=reg_dup)
+        assert torch.allclose(o1[:, 0], o_dup[:, 0], atol=1e-5)
+        assert torch.allclose(o1[:, 2], o_dup[:, 2], atol=1e-5)
+
+        u_pad = torch.cat([u, torch.zeros(1, 2, 4)], dim=1)
+        cal_pad = torch.cat([cal, torch.zeros(1, 2, 4)], dim=1)
+        h_pad = torch.cat([h, torch.zeros((1, 2, 4), dtype=torch.bool)], dim=1)
+        an_pad = torch.cat([an, torch.zeros(1, 2, 4)], dim=1)
+        pw_pad = torch.cat([pw, torch.zeros(1, 2, 4)], dim=1)
+        pv_pad = torch.cat([pv, torch.zeros((1, 2, 4), dtype=torch.bool)], dim=1)
+        ip_pad = torch.cat([ip, torch.zeros(1, 2, 4)], dim=1)
+        ll_pad = torch.cat([ll, torch.zeros(1, 2)], dim=1)
+        reg_pad = torch.cat([reg, torch.zeros(1, 2, 4)], dim=1)
+        o_pad = sd2(u_pad, h_pad, an_pad, pw_pad, pv_pad, ip_pad, ll_pad, torch.tensor([[True, True, True, False, False]]), cal_cp=cal_pad, bag_regime=reg_pad)
+        assert torch.allclose(o1, o_pad[:, :3], atol=1e-5)
+        assert torch.allclose(o_pad[:, 3:], torch.zeros(1, 2), atol=1e-6)
+
+        perm = [2, 0, 1]
+        o_perm = sd2(u[:, perm], h[:, perm], an[:, perm], pw[:, perm], pv[:, perm], ip[:, perm], ll[:, perm], cv, cal_cp=cal[:, perm], bag_regime=reg[:, perm])
+        assert torch.allclose(o_perm, o1[:, perm], atol=1e-5)
+
+
+def test_aprotic_carrier_nl_cuda_matches_cpu():
+    import os
+
+    if not torch.cuda.is_available() or not (
+        os.environ.get("CASMI_ALLOW_LOCAL_GPU") == "1"
+        or os.environ.get("MLQ_JOB_ID")
+        or os.environ.get("MLQ_LEASE_ID")
+    ):
+        pytest.skip("GPU test skipped outside mlq/gpuscope")
+
+    from casmi.core.chem import ELECTRON, MONOISOTOPIC
+    from casmi.models.e2s.gpumatch import match as cpu_match
+    from casmi.models.forward.data import ITEMS_V8, LANE64_NL_MASS_DELTA
+    from casmi.models.kernels.match_lik import _compact_op
+
+    rec = process_smiles_3cut_deduped("COc1ccc(C(=O)O)cc1")
+    m_co2_loss = float(rec.formula_mass[-1]) + float(LANE64_NL_MASS_DELTA[ITEMS_V8 + 4])
+    scans = [
+        {"mz": [m_co2_loss + MONOISOTOPIC["Na"] - ELECTRON, float(rec.formula_mass[-1]) + MONOISOTOPIC["Na"] - ELECTRON], "intensity": [0.7, 1.0], "precursor_mz": float(rec.formula_mass[-1]) + MONOISOTOPIC["Na"] - ELECTRON, "adduct": "[M+Na]+", "ce": 30.0},
+        {"mz": [m_co2_loss + MONOISOTOPIC["K"] - ELECTRON, float(rec.formula_mass[-1]) + MONOISOTOPIC["K"] - ELECTRON], "intensity": [0.7, 1.0], "precursor_mz": float(rec.formula_mass[-1]) + MONOISOTOPIC["K"] - ELECTRON, "adduct": "[M+K]+", "ce": 30.0},
+        {"mz": [m_co2_loss + MONOISOTOPIC["H"] - ELECTRON, float(rec.formula_mass[-1]) + MONOISOTOPIC["H"] - ELECTRON], "intensity": [0.7, 1.0], "precursor_mz": float(rec.formula_mass[-1]) + MONOISOTOPIC["H"] - ELECTRON, "adduct": "[M+H]+", "ce": 30.0},
+        {"mz": [float(rec.formula_mass[-1]) + MONOISOTOPIC["Cl"] + ELECTRON - 44.0, float(rec.formula_mass[-1]) + MONOISOTOPIC["Cl"] + ELECTRON], "intensity": [0.5, 1.0], "precursor_mz": float(rec.formula_mass[-1]) + MONOISOTOPIC["Cl"] + ELECTRON, "adduct": "[M+Cl]-", "ce": 30.0},
+    ]
+    sd = extract_bag_from_raw_scans(scans, DEFAULT_ADDUCTS, max_peaks=64, richness_weight=True)
+    t, sh = pack_records_and_scans([rec], [sd], np.array([0]), np.array([0]), np.array([0]), np.array([0]), np.array([1.0], np.float32))
+    b_cpu, m_cpu = expand(t, sh)
+    full_cpu = b_cpu | m_cpu
+    dev = torch.device("cuda")
+    full_gpu = {k: v.to(dev) if isinstance(v, torch.Tensor) else v for k, v in full_cpu.items()}
+
+    for ap_flag in (False, True):
+        f_cpu, info_cpu = cpu_match(full_cpu, sh.edges, hits=32, n_items=64, aprotic_carrier_nl=ap_flag)
+        iv_g, ep_g, ei_g, dm_g, emz_g, info_g = _compact_op(
+            full_gpu["row_mass"], full_gpu["row_h"], full_gpu["row_o"], full_gpu["row_spec"],
+            full_gpu["spec_charge"], full_gpu["spec_carrier_mass"], full_gpu["spec_carrier_h"],
+            full_gpu["spec_pmz"], full_gpu["spec_valid"], full_gpu["peak_spec"], full_gpu["peak_mz"],
+            sh.edges, 32, None, None, 64, full_gpu["row_c"], full_gpu["row_n"], ap_flag,
+        )
+        assert torch.equal(f_cpu["item_valid"], iv_g.cpu())
+        n_e = int(info_cpu["edges"])
+        assert n_e == int(info_g[0].cpu())
+        c_pairs = sorted(zip(f_cpu["e_peak"][:n_e].tolist(), f_cpu["e_item"][:n_e].tolist()))
+        g_pairs = sorted(zip(ep_g[:n_e].cpu().tolist(), ei_g[:n_e].cpu().tolist()))
+        assert c_pairs == g_pairs
+
+    cfg_v6 = _tiny_cfg(
+        mol_attn_gate=True, mol_resid_lambdas=True, mol_v_res=True,
+        frag_scale_invariant=True, frag_ssmax=True, aprotic_carrier_nl=True,
+        miss_low_mz_cutoff=True, post_isotope_censor=True, freeze_floor_shift=True,
+        bilat_cut_feats=True, bilat_rel_ppm=True, bilat_v3_pair_bias=True, bilat_scan_veto=True,
+        bilat_v4_norm=True, bilat_bound=2.5, bilat_nonneg_gate=True,
+        slate_diff_enabled=True, slate_diff_v2=True, slate_diff_d=16, slate_diff_bound=2.0, slate_nonneg_gate=True,
+    )
+    m_cpu_mod = IsoPhysModel(cfg_v6).eval()
+    m_gpu_mod = IsoPhysModel(cfg_v6).to(dev).eval()
+    m_gpu_mod.load_state_dict(m_cpu_mod.state_dict())
+    with torch.no_grad():
+        ec = m_cpu_mod.encode_molecules_full(b_cpu)
+        oc = m_cpu_mod.score_projected_bags(
+            ec["projected"], ec["fg_slot_bias"], b_cpu, m_cpu,
+            t["i_bag"].long(), t["i_pair"].long(), t["i_weight"].float(),
+            1, 1, edges=sh.edges, hits=32, presorted=True, use_bilateral=True, return_slate_inputs=True,
+        )
+        b_gpu = {k: v.to(dev) if isinstance(v, torch.Tensor) else v for k, v in b_cpu.items()}
+        m_gpu = {k: v.to(dev) if isinstance(v, torch.Tensor) else v for k, v in m_cpu.items()}
+        eg = m_gpu_mod.encode_molecules_full(b_gpu)
+        og = m_gpu_mod.score_projected_bags(
+            eg["projected"], eg["fg_slot_bias"], b_gpu, m_gpu,
+            t["i_bag"].long().to(dev), t["i_pair"].long().to(dev), t["i_weight"].float().to(dev),
+            1, 1, edges=sh.edges, hits=32, presorted=True, use_bilateral=True, return_slate_inputs=True,
+        )
+        assert torch.allclose(oc["ll_gen_bag"], og["ll_gen_bag"].cpu(), atol=1e-3, rtol=1e-3)
+        assert torch.allclose(oc["r_bilat"], og["r_bilat"].cpu(), atol=1e-3, rtol=1e-3)

@@ -508,10 +508,11 @@ def _score_packed_batches(
     p_obs = int(model.cfg.bilat_p_obs)
 
     slate_cache: list[dict[str, np.ndarray] | None] = [None] * n_bags
+    is_slate_v2 = bool(use_slate and model.cfg.slate_diff_v2)
     if use_slate:
         for b in range(n_bags):
             K = len(cand_records_list[b])
-            slate_cache[b] = {
+            sc_init = {
                 "u_cp": np.full((K, p_obs), -15.0, dtype=np.float32),
                 "has_cp": np.zeros((K, p_obs), dtype=np.bool_),
                 "an_cp": np.zeros((K, p_obs), dtype=np.float32),
@@ -519,6 +520,10 @@ def _score_packed_batches(
                 "peak_valid": np.zeros((K, p_obs), dtype=np.bool_),
                 "is_prec": np.zeros((K, p_obs), dtype=np.float32),
             }
+            if is_slate_v2:
+                sc_init["cal_cp"] = np.full((K, p_obs), -5.0, dtype=np.float32)
+                sc_init["bag_regime"] = np.zeros((K, 4), dtype=np.float32)
+            slate_cache[b] = sc_init
 
     amp_dtype = device_amp_dtype(device)
     tta_pairs = [(float(dp), float(dc)) for dp in tta_ppm_grid for dc in tta_ce_grid]
@@ -610,11 +615,14 @@ def _score_packed_batches(
             u_np = best_out["obs_u_cp"].float().cpu().numpy()
             h_np = best_out["obs_q_has"].bool().cpu().numpy()
             an_np = best_out["obs_an_cp"].float().cpu().numpy()
-            pw_np = best_out["obs_q_w"].float().cpu().numpy()
+            pw_key = "obs_pw_eff" if is_slate_v2 and "obs_pw_eff" in best_out else "obs_q_w"
+            pw_np = best_out[pw_key].float().cpu().numpy()
             pv_np = best_out["obs_q_valid"].bool().cpu().numpy()
             ip_np = best_out["obs_q_is_prec"].float().cpu().numpy()
+            cal_np = best_out["obs_cal_cp"].float().cpu().numpy() if (is_slate_v2 and "obs_cal_cp" in best_out) else None
+            reg_np = best_out["bag_regime"].float().cpu().numpy() if (is_slate_v2 and "bag_regime" in best_out) else None
         else:
-            u_np = h_np = an_np = pw_np = pv_np = ip_np = None
+            u_np = h_np = an_np = pw_np = pv_np = ip_np = cal_np = reg_np = None
 
         for j, (b_id, k_id) in enumerate(pair_targets):
             results[b_id]["ll_gen"][k_id] = lg[j]
@@ -634,6 +642,9 @@ def _score_packed_batches(
                 sc_b["peak_w"][k_id] = pw_np[j]
                 sc_b["peak_valid"][k_id] = pv_np[j]
                 sc_b["is_prec"][k_id] = ip_np[j]
+                if is_slate_v2 and cal_np is not None and reg_np is not None:
+                    sc_b["cal_cp"][k_id] = cal_np[j]
+                    sc_b["bag_regime"][k_id] = reg_np[j]
 
     if use_slate:
         for b in range(n_bags):
@@ -641,6 +652,7 @@ def _score_packed_batches(
             v_b = results[b]["valid"]
             if sc_b is None or int(v_b.sum()) < 2:
                 continue
+            ll_ref_b = results[b]["ll_obs"] if is_slate_v2 else results[b]["ll_gen"]
             r_sl = (
                 model.score_slate_diff(
                     torch.from_numpy(sc_b["u_cp"]).unsqueeze(0).to(device),
@@ -649,8 +661,10 @@ def _score_packed_batches(
                     torch.from_numpy(sc_b["peak_w"]).unsqueeze(0).to(device),
                     torch.from_numpy(sc_b["peak_valid"]).unsqueeze(0).to(device),
                     torch.from_numpy(sc_b["is_prec"]).unsqueeze(0).to(device),
-                    torch.from_numpy(results[b]["ll_gen"]).unsqueeze(0).to(device),
+                    torch.from_numpy(ll_ref_b).unsqueeze(0).to(device),
                     torch.from_numpy(v_b).unsqueeze(0).to(device),
+                    cal_cp=torch.from_numpy(sc_b["cal_cp"]).unsqueeze(0).to(device) if is_slate_v2 else None,
+                    bag_regime=torch.from_numpy(sc_b["bag_regime"]).unsqueeze(0).to(device) if is_slate_v2 else None,
                 )
                 .squeeze(0)
                 .float()

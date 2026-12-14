@@ -57,6 +57,9 @@ class ForwardConfig:
     zero_init: bool = True
     relu2: bool = True
     attn_res: bool = False
+    attn_gate: bool = False
+    resid_lambdas: bool = False
+    v_res: bool = False
     film_centre: bool = False
     film_centre_decay: float = 0.99
     lib_dropout: float = 0.0
@@ -207,10 +210,23 @@ class MoleculeEncoder(nn.Module):
         self.bond_bias = nn.Embedding(5, h)
         self.virtual_bias = nn.Parameter(torch.zeros(2, h))
         self.global_tok = None if global_input else nn.Parameter(torch.zeros(1, 1, d))
+        self.v_res = bool(cfg.v_res)
         self.layers = nn.ModuleList(
-            TransformerBlock(d, h, cfg.ffn_mult, cfg.dropout, cfg.qk_norm, cfg.zero_init, cfg.relu2,
-                             attn_dropout=cfg.attn_dropout)
-            for _ in range(cfg.n_layers))
+            TransformerBlock(
+                d,
+                h,
+                cfg.ffn_mult,
+                cfg.dropout,
+                cfg.qk_norm,
+                cfg.zero_init,
+                cfg.relu2,
+                attn_dropout=cfg.attn_dropout,
+                attn_gate=cfg.attn_gate,
+                resid_lambdas=cfg.resid_lambdas,
+                v_res=(cfg.v_res and i > 0),
+            )
+            for i in range(cfg.n_layers)
+        )
         self.attn_res = AttnRes(d, cfg.n_layers) if cfg.attn_res else None
         self.ln = nn.LayerNorm(d)
         self.heads = h
@@ -246,8 +262,14 @@ class MoleculeEncoder(nn.Module):
         if pair_bias is not None:
             bias = bias + pair_bias.to(bias.dtype)
         if self.attn_res is None:
-            for layer in self.layers:
-                x = layer(x, bias)
+            v0 = None
+            for i, layer in enumerate(self.layers):
+                if self.v_res and i == 0:
+                    x, v0 = layer(x, bias, return_v=True)
+                elif self.v_res:
+                    x = layer(x, bias, v0=v0)
+                else:
+                    x = layer(x, bias)
         else:
             valid = (tok_kind > 0).view(rows, L) if self.attn_res.trace is not None else None
             x = self.attn_res(self.layers, x, bias, valid)

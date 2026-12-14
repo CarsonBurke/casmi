@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils.checkpoint import checkpoint as rematerialize
 
-from casmi.models.forward.data import M_H
+from casmi.models.forward.data import ITEMS_V8, M_H
 from casmi.models.isophys.analog import N_PEAK_ANALOG_FEAT, N_TMPL_FEAT
 from casmi.models.isophys.config import IsoPhysConfig
 from casmi.models.kernels.gather import gather, segment_amax, segment_pool
@@ -270,6 +270,7 @@ def extract_peak_edge_features(
     lane_carrier: torch.Tensor,
     grad_scale: float = 0.1,
     delta_ppm: float = 0.0,
+    aprotic_carrier_nl: bool = False,
 ) -> dict[str, torch.Tensor]:
     dev = batch["peak_w"].device
     Q = batch["peak_w"].shape[0]
@@ -316,6 +317,16 @@ def extract_peak_edge_features(
     edge_col = ei_safe % n_items
     base_row = (iso_perm[edge_row] % R_base) if iso_perm is not None else edge_row
     car_e = lane_carrier[edge_col]
+    if aprotic_carrier_nl and n_items > ITEMS_V8:
+        ep_spec = batch["peak_spec"].long()[ep_safe]
+        cm_e = matching["spec_carrier_mass"][ep_spec]
+        is_ap_e = (
+            (matching["spec_charge"][ep_spec] > 0)
+            & torch.isfinite(cm_e)
+            & (cm_e > 5.0)
+            & (matching["spec_carrier_h"][ep_spec] == 0)
+        )
+        car_e = torch.where(is_ap_e & (edge_col >= ITEMS_V8), torch.ones_like(car_e), car_e)
 
     ek_raw = row_logits_k[:, base_row, edge_col] + norm_k_bias[:, base_row]
     ek_t = ek_raw.transpose(0, 1)
@@ -405,6 +416,8 @@ def pack_bilateral_bag_tokens(
     need_scan_veto: bool = False,
     inst_bag: torch.Tensor | None = None,
     n_bags: int | None = None,
+    spec_weight: torch.Tensor | None = None,
+    bilat_v4_norm: bool = False,
 ) -> dict[str, torch.Tensor]:
     dev = batch["peak_w"].device
     S = batch["spec_valid"].shape[0]
@@ -478,7 +491,43 @@ def pack_bilateral_bag_tokens(
     q_has_f = q_has.float()
     q_lp = torch.where(q_has, peak_edge["peak_log_p"][q_idx].clamp(-20.0, 0.0), torch.zeros_like(q_w))
     q_lp_raw = torch.where(q_has, peak_edge["peak_log_p_raw"][q_idx].clamp(-20.0, 0.0), torch.full_like(q_w, -20.0))
-    q_res = torch.where(q_has, (q_log_w - q_lp).clamp(-15.0, 15.0), torch.zeros_like(q_w))
+    with torch.no_grad():
+        m_frag_all = peak_edge["peak_has"] & pv & (mz < (pmz_s[ps] - 0.5))
+        n_m_frag_s = segment_pool(m_frag_all.float()[:, None], ps, S, presorted=False)[:, 0]
+        obs_w_sum_s = segment_pool(torch.where(m_frag_all, w_safe, torch.zeros_like(w_safe))[:, None], ps, S, presorted=False)[:, 0].clamp(min=1e-6)
+        obs_log_rel_all = torch.log((w_safe / obs_w_sum_s[ps]).clamp(min=1e-6))
+        lp_raw_all = peak_edge["peak_log_p_raw"].detach().float().clamp(-20.0, 0.0)
+        p_prob_m_all = torch.where(m_frag_all, torch.exp(lp_raw_all), torch.zeros_like(w_safe))
+        p_prob_sum_s = segment_pool(p_prob_m_all[:, None], ps, S, presorted=False)[:, 0].clamp(min=1e-12)
+        pred_log_rel_all = (lp_raw_all - torch.log(p_prob_sum_s[ps])).clamp(-15.0, 0.0)
+        cal_raw = -F.smooth_l1_loss(pred_log_rel_all, obs_log_rel_all, beta=0.5, reduction="none").clamp(max=10.0)
+        cal_all = torch.where(
+            m_frag_all & (n_m_frag_s[ps] >= 1.5),
+            cal_raw,
+            torch.where(m_frag_all, torch.full_like(w_safe, -0.5), torch.full_like(w_safe, -5.0)),
+        )
+        obs_cal_cp = torch.where(q_has & (q_is_prec < 0.5), cal_all[q_idx], torch.full_like(q_w, -5.0))
+        sw_s = spec_weight.detach().float().clamp(min=0.0) if spec_weight is not None else torch.ones((S,), device=dev, dtype=torch.float32)
+        obs_pw_eff = torch.where(obs_valid, q_w * sw_s[q_s], torch.zeros_like(q_w))
+        is_pos_s = (matching["spec_charge"].float() > 0).float()
+        is_neg_s = (matching["spec_charge"].float() < 0).float()
+        car_m_s = matching["spec_carrier_mass"].float()
+        has_car_s = (torch.isfinite(car_m_s) & (car_m_s.abs() > 0.5)).float()
+        is_mh_s = is_pos_s * (1.0 - has_car_s)
+        sw_v = sw_s * sv.float()
+        sw_pair_den = torch.zeros((n_pairs,), device=dev, dtype=torch.float32).index_add_(0, ip, sw_v).clamp(min=1e-6)
+        reg_stack = torch.stack((is_pos_s, is_neg_s, is_mh_s, has_car_s), dim=-1) * sw_v[:, None]
+        bag_regime = torch.zeros((n_pairs, 4), device=dev, dtype=torch.float32).index_add_(0, ip, reg_stack) / sw_pair_den[:, None]
+    if bilat_v4_norm:
+        m_all_b = peak_edge["peak_has"] & pv
+        obs_ws_all = segment_pool(torch.where(m_all_b, w_safe, torch.zeros_like(w_safe))[:, None], ps, S, presorted=False)[:, 0].clamp(min=1e-6)
+        p_all_g = torch.where(m_all_b, torch.exp(peak_edge["peak_log_p"].clamp(-20.0, 0.0)), torch.zeros_like(w_safe))
+        p_sum_g = segment_pool(p_all_g[:, None], ps, S, presorted=False)[:, 0].clamp(min=1e-12)
+        q_log_w_rel = torch.log((q_w / obs_ws_all[q_s]).clamp(min=1e-6))
+        q_lp_rel = (q_lp - torch.log(p_sum_g[q_s])).clamp(-15.0, 0.0)
+        q_res = torch.where(q_has, (q_log_w_rel - q_lp_rel).clamp(-15.0, 15.0), torch.zeros_like(q_w))
+    else:
+        q_res = torch.where(q_has, (q_log_w - q_lp).clamp(-15.0, 15.0), torch.zeros_like(q_w))
     peak_expl_s = scale_grad(trunk_out["peak_explained"].float(), grad_scale)
     q_expl = torch.where(q_has, peak_expl_s[q_idx], torch.zeros_like(q_w))
     q_dmz = torch.where(q_has, peak_edge["peak_dmz_ppm"][q_idx], torch.zeros_like(q_w))
@@ -599,6 +648,23 @@ def pack_bilateral_bag_tokens(
     m_pair = ip[m_rs]
     m_ok = torch.isfinite(unm_lp) & sv[m_rs]
     m_lp_q = torch.round((-unm_lp.detach().float().clamp(-50.0, 0.0)) * 1024.0).long().clamp(0, 65535)
+    if bilat_v4_norm and "row_formula" in matching:
+        with torch.no_grad():
+            iso_perm = trunk_out.get("iso_perm")
+            R_base_m = matching["row_formula"].shape[0]
+            r_base_m = (iso_perm % R_base_m) if iso_perm is not None else torch.arange(R_use, device=dev, dtype=torch.int64)
+            m_form = matching["row_formula"].long()[r_base_m]
+            f_max = int(batch["formula_vec"].shape[0]) + 1
+            pf_key = m_pair * f_max + m_form
+            pf_sort_key = torch.where(m_ok, (pf_key << 16) | m_lp_q, torch.full_like(pf_key, ((n_pairs + 1) * f_max) << 16))
+            pf_ord = torch.argsort(pf_sort_key, stable=True)
+            pf_sorted = pf_key[pf_ord]
+            is_first_pf = torch.ones_like(m_ok)
+            if R_use > 1:
+                is_first_pf[1:] = pf_sorted[1:] != pf_sorted[:-1]
+            dedup_ok = torch.zeros_like(m_ok)
+            dedup_ok.scatter_(0, pf_ord, is_first_pf & m_ok[pf_ord])
+            m_ok = dedup_ok
     m_key = torch.where(m_ok, (m_pair << 16) | m_lp_q, torch.full_like(m_pair, (n_pairs + 1) << 16))
     m_ord = torch.argsort(m_key, stable=True)
     mp_ord = m_pair[m_ord]
@@ -635,13 +701,26 @@ def pack_bilateral_bag_tokens(
     w_matched_frag = (non_prec_w * q_has_f).sum(dim=1) / w_non_prec_tot
     w_expl_frag = (non_prec_w * q_expl).sum(dim=1) / w_non_prec_tot
 
-    p_pred = torch.where(q_has, torch.exp(q_lp.clamp(-20.0, 0.0)), torch.zeros_like(q_w))
-    p_sqrt = torch.where(q_has, torch.exp(0.5 * q_lp.clamp(-20.0, 0.0)), torch.zeros_like(q_w))
-    p_sum_m = p_pred.sum(dim=1, keepdim=True).clamp(min=1e-6)
-    w_norm = q_w_valid / w_tot_pair[:, None]
-    p_norm_m = p_pred / p_sum_m
-    cos_matched = (torch.sqrt(w_norm.clamp(min=1e-12)) * (p_sqrt / torch.sqrt(p_sum_m)) * q_has_f).sum(dim=1).clamp(0.0, 1.0)
-    l1_matched = ((w_norm - p_norm_m).abs() * q_has_f).sum(dim=1).clamp(0.0, 2.0)
+    if bilat_v4_norm:
+        w_m_s = torch.where(m_all_b, w_safe, torch.zeros_like(w_safe))
+        has_m_s = segment_pool(m_all_b.float()[:, None], ps, S, presorted=False)[:, 0] > 0.5
+        w_n_s = w_m_s / obs_ws_all[ps]
+        p_n_s = p_all_g / p_sum_g[ps]
+        cos_s = segment_pool((torch.sqrt(w_n_s.clamp(min=1e-12)) * torch.sqrt(p_n_s.clamp(min=1e-12)) * m_all_b.float())[:, None], ps, S, presorted=False)[:, 0].clamp(0.0, 1.0)
+        l1_raw_s = segment_pool(((w_n_s - p_n_s).abs() * m_all_b.float())[:, None], ps, S, presorted=False)[:, 0].clamp(0.0, 2.0)
+        l1_s = torch.where(has_m_s, l1_raw_s, torch.full_like(l1_raw_s, 2.0))
+        sw_v_b = sw_s * sv.float()
+        sw_den_b = torch.zeros((n_pairs,), device=dev, dtype=torch.float32).index_add_(0, ip, sw_v_b).clamp(min=1e-6)
+        cos_matched = torch.zeros((n_pairs,), device=dev, dtype=torch.float32).index_add_(0, ip, cos_s * sw_v_b) / sw_den_b
+        l1_matched = torch.zeros((n_pairs,), device=dev, dtype=torch.float32).index_add_(0, ip, l1_s * sw_v_b) / sw_den_b
+    else:
+        p_pred = torch.where(q_has, torch.exp(q_lp.clamp(-20.0, 0.0)), torch.zeros_like(q_w))
+        p_sqrt = torch.where(q_has, torch.exp(0.5 * q_lp.clamp(-20.0, 0.0)), torch.zeros_like(q_w))
+        p_sum_m = p_pred.sum(dim=1, keepdim=True).clamp(min=1e-6)
+        w_norm = q_w_valid / w_tot_pair[:, None]
+        p_norm_m = p_pred / p_sum_m
+        cos_matched = (torch.sqrt(w_norm.clamp(min=1e-12)) * (p_sqrt / torch.sqrt(p_sum_m)) * q_has_f).sum(dim=1).clamp(0.0, 1.0)
+        l1_matched = ((w_norm - p_norm_m).abs() * q_has_f).sum(dim=1).clamp(0.0, 2.0)
     mean_abs_dmz = (q_dmz.abs() * q_w_valid * q_has_f).sum(dim=1) / (q_w_valid * q_has_f).sum(dim=1).clamp(min=1e-6)
     mean_abs_res = (q_res.abs() * q_w_valid * q_has_f).sum(dim=1) / (q_w_valid * q_has_f).sum(dim=1).clamp(min=1e-6)
     log_scans = torch.log1p(scans_per_pair.float()) / 3.0
@@ -689,6 +768,9 @@ def pack_bilateral_bag_tokens(
         "obs_q_is_prec": q_is_prec,
         "obs_u_cp": obs_u_logit,
         "obs_an_cp": obs_an_scalar,
+        "obs_cal_cp": obs_cal_cp,
+        "obs_pw_eff": obs_pw_eff,
+        "bag_regime": bag_regime,
         "miss_feat": miss_feat,
         "miss_valid": miss_valid,
         "miss_scan": mr_s,
