@@ -150,15 +150,20 @@ def removal(bags: pl.DataFrame, table: pl.DataFrame | None = None) -> pl.DataFra
     return out.with_columns(**{"class": cls}).with_columns(
         remove_rows=pl.when(pl.col("class") == 1).then(pl.col("timstof_rows")).otherwise(both).list.set_union("copy_rows").list.sort(),
         remove_rows_all=both.list.set_union("copy_rows").list.sort(),
-        remove_molecules=pl.when(pl.col("class") == 1).then(pl.lit([], dtype=pl.List(pl.UInt32))).otherwise(pl.col("molecules")),
+        remove_molecules=pl.when(pl.col("class") == 1).then(pl.col("copy_molecules").list.set_difference("molecules")).otherwise(pl.col("molecules").list.set_union("copy_molecules")).list.sort(),
     ).select("bag", "class", "domain", "absent", "molecules", "query_rows", "timstof_rows", "reference_rows", "copy_rows", "copy_molecules",
              "remove_rows", "remove_rows_all", "remove_molecules")
 
 
 def batch_union(labelled: pl.DataFrame, batch: pl.Series) -> pl.DataFrame:
+    all_mols = (
+        pl.concat_list("molecules", "copy_molecules")
+        if "copy_molecules" in labelled.columns
+        else pl.col("molecules")
+    )
     return labelled.with_columns(batch=batch).group_by("batch").agg(
         pl.col("remove_rows").list.explode(keep_nulls=False, empty_as_null=False).unique().sort(), pl.col("remove_rows_all").list.explode(keep_nulls=False, empty_as_null=False).unique().sort(),
-        pl.col("remove_molecules").list.explode(keep_nulls=False, empty_as_null=False).unique().sort(), pl.col("molecules").list.explode(keep_nulls=False, empty_as_null=False).unique().sort().alias("remove_molecules_all")).sort("batch")
+        pl.col("remove_molecules").list.explode(keep_nulls=False, empty_as_null=False).unique().sort(), all_mols.list.explode(keep_nulls=False, empty_as_null=False).unique().sort().alias("remove_molecules_all")).sort("batch")
 
 
 def verify(full: pl.DataFrame, union: pl.DataFrame, table: pl.DataFrame | None = None) -> dict:

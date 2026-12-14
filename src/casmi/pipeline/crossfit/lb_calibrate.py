@@ -87,6 +87,18 @@ FAME_SENSITIVE_C2_WEIGHTS: dict[str, float] = {
     "c2_np_modlit_pool": 0.40,
     "c2_other_highlit": 0.20,
 }
+PROBE_ALIGNED_WEIGHTS: dict[str, float] = {
+    "c1_np": 0.14,
+    "c1_other": 0.04,
+    "c2_np_highlit": 0.16,
+    "c2_np_modlit": 0.16,
+    "c2_np_lowlit": 0.03,
+    "c2_np_not_pc": 0.06,
+    "c2_other_highlit": 0.04,
+    "c2_other_lowlit": 0.09,
+    "c3_np": 0.22,
+    "c3_other": 0.06,
+}
 C3_WEIGHT_SCENARIOS: tuple[float, ...] = (0.0, 0.20, 0.30)
 TIMS_SYNTH_BIAS_THRESHOLD = -0.02
 SEED = 20261212
@@ -589,7 +601,7 @@ def summarize_system(
     )
     c2_np_hi_pub = _stat_from_frame(f_np_hi_pub, draws, seed + 4, equal_cell_weights=True)
     c2_np_mod_pub = _stat_from_frame(f_np_mod_pub, draws, seed + 18, equal_cell_weights=True)
-    f_np_lo_unpaired = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims"))
+    f_np_lo_unpaired = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit"))
     f_np_lo_removed = j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit"))
     c2_np_lo_unpaired = _stat_from_frame(f_np_lo_unpaired, draws, seed + 5)
     c2_np_lo_removed = _stat_from_frame(f_np_lo_removed, draws, seed + 6)
@@ -603,7 +615,7 @@ def summarize_system(
     f_other_hi = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & (~pl.col("tims")) & (pl.col("cat_stratum") == "pc_highlit"))
     c2_other_hi_raw = _stat_from_frame(f_other_hi, draws, seed + 9, equal_cell_weights=True)
     c2_other_lo = _stat_from_frame(
-        j_all.filter((pl.col("class") == 2) & (pl.col("cell") == "present|other|timstof")),
+        j_all.filter((pl.col("class") == 2) & (pl.col("cell") == "present|other|timstof") & (pl.col("cat_stratum") == "pc_lowlit")),
         draws,
         seed + 10,
     )
@@ -961,14 +973,14 @@ def _stratum_frames(
     )
     f_c2_np_lo = pl.concat(
         [
-            j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims")),
+            j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit")),
             j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit")),
         ],
         how="vertical",
     )
     f_not_pc = j_all.filter(pl.col("population") == panel.NOT_PUBCHEM)
     f_other_hi = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & (~pl.col("tims")) & (pl.col("cat_stratum") == "pc_highlit"))
-    f_other_lo = j_all.filter((pl.col("class") == 2) & (pl.col("cell") == "present|other|timstof"))
+    f_other_lo = j_all.filter((pl.col("class") == 2) & (pl.col("cell") == "present|other|timstof") & (pl.col("cat_stratum") == "pc_lowlit"))
     f_c3_np = j_all.filter((pl.col("class") == 3) & (pl.col("kind") == "np"))
     f_c3_other = j_all.filter((pl.col("class") == 3) & (pl.col("kind") == "other") & pl.col("tims"))
     return {
@@ -1153,7 +1165,7 @@ def _sensitivity_frames(j_class: pl.DataFrame, j_all: pl.DataFrame) -> dict[str,
     )
     f_np_lo = pl.concat(
         [
-            j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims")),
+            j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit")),
             j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit")),
             j_all.filter(
                 (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_lowlit")
@@ -1163,7 +1175,7 @@ def _sensitivity_frames(j_class: pl.DataFrame, j_all: pl.DataFrame) -> dict[str,
     )
     f_not_pc = j_all.filter(pl.col("population") == panel.NOT_PUBCHEM)
     f_other_hi = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & (~pl.col("tims")) & (pl.col("cat_stratum") == "pc_highlit"))
-    f_other_lo = j_all.filter((pl.col("class") == 2) & (pl.col("cell") == "present|other|timstof"))
+    f_other_lo = j_all.filter((pl.col("class") == 2) & (pl.col("cell") == "present|other|timstof") & (pl.col("cat_stratum") == "pc_lowlit"))
     return {
         "c1_np": (f_c1_np, False),
         "c1_other": (f_c1_other, False),

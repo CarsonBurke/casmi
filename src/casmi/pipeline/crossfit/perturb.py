@@ -180,6 +180,7 @@ def build_perturbation_map(seed: int = SEED) -> dict[str, Callable[[pl.DataFrame
         "pos_plus_e": lambda d: apply_pos_electron_shift(d, 1.0, shift_ms2=True),
         "pos_minus_e": lambda d: apply_pos_electron_shift(d, -1.0, shift_ms2=True),
         "noise_floor_tims": lambda d: inject_tims_noise_floor(d, seed=seed),
+        "noise_floor_test": lambda d: inject_tims_noise_floor(d, seed=seed, n_noise=150, max_intensity=0.002),
         "drop_ce": drop_collision_energy,
     }
 
@@ -308,6 +309,8 @@ def _predict_batches(
     errors: list[str] = []
     resolved_shifts: list[bool] = []
     amp_dtype = None
+    peak_alloc_mb = 0.0
+    peak_reserved_mb = 0.0
     for df_b, mask_b in batches:
         if df_b.is_empty():
             continue
@@ -320,6 +323,8 @@ def _predict_batches(
         errors.extend(res.report.get("errors", []))
         resolved_shifts.append(bool(res.report.get("resolved_electron_shift", False)))
         amp_dtype = res.report.get("amp_dtype", amp_dtype)
+        peak_alloc_mb = max(peak_alloc_mb, float(res.report.get("cuda_peak_alloc_mb", 0.0)))
+        peak_reserved_mb = max(peak_reserved_mb, float(res.report.get("cuda_peak_reserved_mb", 0.0)))
     rep = {
         "n_queries": total_queries,
         "n_fallbacks": total_fallbacks,
@@ -327,6 +332,8 @@ def _predict_batches(
         "elapsed_s": round(total_elapsed, 3),
         "resolved_electron_shift": any(resolved_shifts),
         "amp_dtype": amp_dtype,
+        "cuda_peak_alloc_mb": round(peak_alloc_mb, 1),
+        "cuda_peak_reserved_mb": round(peak_reserved_mb, 1),
         "errors": errors[:20],
     }
     return merged_keys, rep
@@ -374,6 +381,8 @@ def run_perturbation_suite(
             "clusters": int(ov["clusters"]),
             "n_fallbacks": int(rep["n_fallbacks"]),
             "resolved_electron_shift": bool(rep["resolved_electron_shift"]),
+            "cuda_peak_alloc_mb": float(rep.get("cuda_peak_alloc_mb", 0.0)),
+            "cuda_peak_reserved_mb": float(rep.get("cuda_peak_reserved_mb", 0.0)),
             "wall": wall,
             "hygiene": hygiene,
             "vs_clean": None,
@@ -417,7 +426,8 @@ def run_perturbation_suite(
     if (d_pe is not None and d_pe < -0.05) or (d_me is not None and d_me < -0.05):
         flags.append("ESHIFT_FRAGILE")
     d_nf = _delta("noise_floor_tims")
-    if d_nf is not None and d_nf < -0.05:
+    d_nt = _delta("noise_floor_test")
+    if (d_nf is not None and d_nf < -0.05) or (d_nt is not None and d_nt < -0.05):
         flags.append("NOISE_FRAGILE")
     d_ce = _delta("drop_ce")
     if d_ce is not None and d_ce < -0.05:
@@ -534,6 +544,26 @@ def load_subset(
         batches: list[tuple[pl.DataFrame, ReferenceMask | None]] = []
         mol_col = panel.MOLECULE_ARMS.get(arm)
         rbb = pl.read_parquet(panel.PANEL / "removal_by_batch.parquet") if mol_col is not None else None
+        rem_full_p = panel.PANEL / "removal.parquet"
+        rem_copy_by_batch: dict[int, list[int]] = {}
+        if mol_col is not None and rem_full_p.is_file():
+            rc_raw = pl.read_parquet(rem_full_p, columns=["bag", "class", "molecules", "copy_molecules"])
+            cm_expr = (
+                pl.when(pl.col("class") == 1)
+                .then(pl.col("copy_molecules").list.set_difference("molecules"))
+                .otherwise(pl.col("copy_molecules"))
+                if arm == "class"
+                else pl.col("copy_molecules")
+            )
+            rc_df = (
+                rc_raw.with_columns(_cm=cm_expr)
+                .join(all_bags.select("bag", "batch"), on="bag", how="inner")
+                .group_by("batch")
+                .agg(pl.col("_cm").list.explode(keep_nulls=False, empty_as_null=False).unique())
+            )
+            for b_k, cms in rc_df.iter_rows():
+                if cms:
+                    rem_copy_by_batch[int(b_k)] = [int(x) for x in cms]
         for b_id in sorted(bags_df["batch"].unique().to_list()):
             sub_bags = bags_df.filter(pl.col("batch") == b_id)
             sub_mids = set(sub_bags["molecule_id"].cast(pl.String).to_list())
@@ -541,12 +571,15 @@ def load_subset(
             df_b = pl.read_parquet(test_p).filter(pl.col("molecule_id").cast(pl.String).is_in(list(sub_mids)))
             rem = panel.removed(int(b_id), arm)
             rem_keys = removed_keys_for_bags(sub_bags, arm=arm)
+            extra_mols: list[int] = list(rem_copy_by_batch.get(int(b_id), ()))
             if rbb is not None and mol_col is not None:
                 row_b = rbb.filter(pl.col("batch") == int(b_id))
                 if row_b.height == 1:
                     b_mols = row_b[mol_col][0]
                     if b_mols is not None and len(b_mols):
-                        rem_keys.update(removed_keys_for_bags(pl.DataFrame({"mol_id": b_mols}), arm="all"))
+                        extra_mols.extend(int(x) for x in b_mols)
+            if extra_mols:
+                rem_keys.update(removed_keys_for_bags(pl.DataFrame({"mol_id": sorted(set(extra_mols))}), arm="all"))
             batches.append((df_b, ReferenceMask(removed_rows=rem, removed_keys=rem_keys or None)))
         return batches, bags_df
 

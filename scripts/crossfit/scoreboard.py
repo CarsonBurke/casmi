@@ -309,8 +309,24 @@ def build_scoreboard(
             and (float(tgap["gap"]) - base_gap) < TIMS_GAP_DROP_THRESHOLD
         ):
             flags.append("TIMS_GAP_DROP")
+        c1_np_rr = float(st["c1_np"]["rr"])
+        c1_ab_rr = float(rw["c1_other_absent"]["rr"])
+        same_rr = rc.sort("bag")["rr"].equals(ra.sort("bag")["rr"])
+        if (
+            "class_eq_all" not in flags
+            and not same_rr
+            and np.isfinite(c1_np_rr)
+            and c1_np_rr >= 0.50
+            and np.isfinite(c1_ab_rr)
+            and c1_ab_rr < 0.25
+        ):
+            flags.append("C1_AB_COLLAPSE")
         bal_c12 = float(sp["scores"]["balanced"])
         c3_sens = {k: round(v, 4) for k, v in lb_calibrate.c3_sensitivity_scores(bal_c12, c3_np_rr).items()}
+        if all(s in st and np.isfinite(st[s]["rr"]) for s in lb_calibrate.PROBE_ALIGNED_WEIGHTS):
+            probe_aligned = float(sum(w * float(st[s]["rr"]) for s, w in lb_calibrate.PROBE_ALIGNED_WEIGHTS.items()))
+        else:
+            probe_aligned = float("nan")
         if include_slices and q_meta is not None and not q_meta.is_empty():
             fk_present = fk_primary_present.join(ra.select("bag", "rr"), on="bag", how="inner")
             slices_out[name] = bench_f0.slice_diagnostics(fk_present, q_meta, draws=0)
@@ -342,6 +358,7 @@ def build_scoreboard(
                 "tims_synth_bias": bool(tgap["tims_synth_bias"]),
             },
             "priors": {k: round(float(v), 4) for k, v in sp["scores"].items()},
+            "probe_aligned": round(probe_aligned, 4) if np.isfinite(probe_aligned) else None,
             "c3_sensitivity": c3_sens,
             "fame_immune": round(float(sp["fame_immune"]), 4),
             "min_prior": round(float(sp["min_score"]), 4),
@@ -406,6 +423,7 @@ def _print_slices(rows_out: list[dict], slices_out: dict[str, dict]) -> None:
         ("adduct", ("[M+H]+", "[M-H]-", "other_add", "unknown")),
         ("polarity", ("single_pol", "multi_pol", "unknown")),
         ("mass_bin", ("<250", "250-350", "350-450", "450-600", ">600", "unknown")),
+        ("test_mass_match", ("245-460", "outside", "unknown")),
         ("ppm_bin", ("<2ppm", "2-5ppm", "5-10ppm", ">10ppm", "unknown")),
     ):
         present_keys = [
@@ -480,7 +498,7 @@ def main() -> None:
     hdr = (
         f"{'system':24s} | {'c1_np':>5s} {'c1_in':>5s} {'c1_ab':>5s} | "
         f"{'n_hi':>5s} {'n_md':>5s} {'n_lo':>5s} {'n_npc':>5s} {'o_hi':>5s} {'o_lo':>5s} | "
-        f"{'c3_np':>5s} {'c3_ot':>5s} | {'npHvy':>5s} {'Bal':>5s} {'FmLo':>5s} {'FmImm':>5s} {'tsGap':>6s} | "
+        f"{'c3_np':>5s} {'c3_ot':>5s} | {'npHvy':>5s} {'Bal':>5s} {'FmLo':>5s} {'FmImm':>5s} {'LbPrb':>5s} {'tsGap':>6s} | "
         f"{'minD [minLo] (dFmImm) vs ' + args.baseline}"
     )
     print(hdr)
@@ -501,11 +519,12 @@ def main() -> None:
             d_str += f" (*LB {r['lb_true']:.3f})"
         if r["flags"]:
             d_str += " [" + ",".join(r["flags"]) + "]"
+        lp_s = f"{r['probe_aligned']:5.3f}" if r.get("probe_aligned") is not None else "  n/a"
         print(
             f"{r['name']:24s} | {p['c1_np']:5.3f} {p['c1_o_in']:5.3f} {p['c1_o_ab']:5.3f} | "
             f"{p['n_hi']:5.3f} {p['n_md']:5.3f} {p['n_lo']:5.3f} {p['n_npc']:5.3f} {p['o_hi']:5.3f} {p['o_lo']:5.3f} | "
             f"{p['c3_np']:5.3f} {p['c3_ot']:5.3f} | "
-            f"{pr['np_heavy']:5.3f} {pr['balanced']:5.3f} {pr['fame_low']:5.3f} {r['fame_immune']:5.3f} {tg_s} | {d_str}"
+            f"{pr['np_heavy']:5.3f} {pr['balanced']:5.3f} {pr['fame_low']:5.3f} {r['fame_immune']:5.3f} {lp_s} {tg_s} | {d_str}"
         )
 
     c2_map, ext_map, c3_list = _discover_bench_files(

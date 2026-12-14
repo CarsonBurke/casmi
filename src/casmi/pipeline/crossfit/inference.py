@@ -1278,6 +1278,8 @@ def predict_dataframe(
         raise ValueError("cfg.use_c3=True but assets.c3_candidates is None")
 
     device = assets.device
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
     resolved_amp_dtype = resolve_amp_dtype(device)
     amp_report = "float32" if device.type != "cuda" else str(resolved_amp_dtype).removeprefix("torch.")
 
@@ -1313,6 +1315,8 @@ def predict_dataframe(
             "force_fp16": casmi_device.force_fp16(),
             "elapsed_s": round(time.perf_counter() - t0, 3),
             "rss_mb": rss_stats_mb(),
+            "cuda_peak_alloc_mb": 0.0,
+            "cuda_peak_reserved_mb": 0.0,
             "errors": [],
             "device": str(device),
         }
@@ -1491,6 +1495,8 @@ def predict_dataframe(
                 r_pr = []
             finally:
                 engine.pool.shutdown(wait=True)
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
             heap, off = assets.store_smi if assets.store_smi is not None else (None, None)
             for k_pos, q_i in enumerate(v_idx.tolist()):
                 if k_pos >= len(r_rows):
@@ -1600,6 +1606,8 @@ def predict_dataframe(
                         full_arr = np.full(n_c, fill, dtype=np.float64)
                         full_arr[sel] = clean_arr
                         cand_iso[q_i] = full_arr
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
 
     analog_neighbors_by_mol: dict[str, list[dict]] = {}
     if cfg.use_analog and assets.analog_index is not None:
@@ -1942,6 +1950,8 @@ def predict_dataframe(
         "force_fp16": casmi_device.force_fp16(),
         "elapsed_s": round(time.perf_counter() - t0, 3),
         "rss_mb": rss_stats_mb(),
+        "cuda_peak_alloc_mb": round(torch.cuda.max_memory_allocated(device) / (1024 * 1024), 1) if device.type == "cuda" else 0.0,
+        "cuda_peak_reserved_mb": round(torch.cuda.max_memory_reserved(device) / (1024 * 1024), 1) if device.type == "cuda" else 0.0,
         "errors": errors[:20],
         "device": str(device),
     }

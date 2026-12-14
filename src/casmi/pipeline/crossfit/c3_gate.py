@@ -213,9 +213,21 @@ def interleave_c3_bayesian(
     max_rank: int = 25,
     params: BayesianInterleaveParams = DEFAULT_BAYESIAN_INTERLEAVE,
 ) -> list[str]:
+    if max_rank <= 0:
+        return []
     cat_s = np.asarray(cat_scores, dtype=np.float64)
     cat_i = np.asarray(cat_iso, dtype=np.float64)
-    cat_ord = np.argsort(-cat_s, kind="stable")[:max_rank] if len(cat_keys) else np.zeros(0, dtype=np.int64)
+    cat_raw_ord = np.argsort(-cat_s, kind="stable") if len(cat_keys) else np.zeros(0, dtype=np.int64)
+    cat_dedup: list[int] = []
+    seen_ck: set[str] = set()
+    for ci in cat_raw_ord.tolist():
+        k = cat_keys[ci]
+        if k and k not in seen_ck:
+            seen_ck.add(k)
+            cat_dedup.append(ci)
+            if len(cat_dedup) >= max_rank:
+                break
+    cat_ord = np.asarray(cat_dedup, dtype=np.int64)
     cat_top_k = [cat_keys[int(i)] for i in cat_ord.tolist()]
     if not gen_keys or float(c1_prob) >= params.c1_veto:
         return cat_top_k
@@ -233,7 +245,19 @@ def interleave_c3_bayesian(
         + params.w_pms3_rank * pm
         + params.w_prior_rank * pr
     )
-    gen_ord = np.argsort(-gen_sc, kind="stable")[:max_rank]
+    gen_raw_ord = np.argsort(-gen_sc, kind="stable")
+    gen_dedup: list[int] = []
+    seen_gk: set[str] = set()
+    for gi in gen_raw_ord.tolist():
+        k = gen_keys[gi]
+        if k and k not in seen_gk:
+            seen_gk.add(k)
+            gen_dedup.append(gi)
+            if len(gen_dedup) >= max_rank:
+                break
+    gen_ord = np.asarray(gen_dedup, dtype=np.int64)
+    if len(gen_ord) == 0:
+        return cat_top_k
     if len(cat_ord) == 0:
         return [gen_keys[int(i)] for i in gen_ord.tolist()]
 

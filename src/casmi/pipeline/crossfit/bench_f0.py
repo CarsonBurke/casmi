@@ -142,6 +142,7 @@ def _query_slice_meta(test_paths: Path | list[Path]) -> pl.DataFrame:
                 "adduct_grp": pl.String,
                 "pol_grp": pl.String,
                 "mass_bin": pl.String,
+                "test_mass_match": pl.String,
             }
         )
     q = pl.concat(frames, how="vertical")
@@ -181,6 +182,11 @@ def _query_slice_meta(test_paths: Path | list[Path]) -> pl.DataFrame:
             .when(pl.col("med_pmz") < 600.0)
             .then(pl.lit("450-600"))
             .otherwise(pl.lit(">600")),
+            test_mass_match=pl.when(pl.col("med_pmz").is_null() | pl.col("med_pmz").is_nan())
+            .then(pl.lit("unknown"))
+            .when((pl.col("med_pmz") >= 245.0) & (pl.col("med_pmz") <= 460.0))
+            .then(pl.lit("245-460"))
+            .otherwise(pl.lit("outside")),
         )
     )
 
@@ -204,6 +210,7 @@ def slice_diagnostics(
             pl.col("adduct_grp").fill_null("unknown"),
             pl.col("pol_grp").fill_null("unknown"),
             pl.col("mass_bin").fill_null("unknown"),
+            (pl.col("test_mass_match").fill_null("unknown") if "test_mass_match" in query_meta.columns else pl.lit("unknown").alias("test_mass_match")),
         )
     )
     if "ppm" in j.columns:
@@ -224,6 +231,7 @@ def slice_diagnostics(
         ("adduct", "adduct_grp", ("[M+H]+", "[M-H]-", "other_add", "unknown")),
         ("polarity", "pol_grp", ("single_pol", "multi_pol", "unknown")),
         ("mass_bin", "mass_bin", ("<250", "250-350", "350-450", "450-600", ">600", "unknown")),
+        ("test_mass_match", "test_mass_match", ("245-460", "outside", "unknown")),
     ]
     if "ppm_bin" in j.columns:
         groups.append(("ppm_bin", "ppm_bin", ("<2ppm", "2-5ppm", "5-10ppm", ">10ppm", "unknown")))

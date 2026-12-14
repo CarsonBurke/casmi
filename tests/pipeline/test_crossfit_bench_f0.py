@@ -561,3 +561,16 @@ def test_lb_calibrate_excluding_systems_lofo_and_c3_scale():
     spec_bag, _ = inference._pack_bag_scans(df_bag, ["[M+H]+", "[M+2H]2+"], max_peaks=32, above_precursor_da=2.0)
     assert hasattr(spec_bag, "charge")
     assert spec_bag.charge.tolist() == [1, 2]
+
+    pw = np.array([lb_calibrate.PROBE_ALIGNED_WEIGHTS[s] for s in lb_calibrate.STRATA], dtype=np.float64)
+    assert float(pw.sum()) == pytest.approx(1.0)
+    assert np.all(cons.g @ pw <= cons.h + 1e-12)
+    pmap = perturb.build_perturbation_map(seed=13)
+    assert "noise_floor_test" in pmap
+    df_nt = pmap["noise_floor_test"](df_bag)
+    assert len(df_nt["ms2_mzs"][0]) == 152
+
+    submit_mod = _load_script("submit_dedup_mod", "kaggle/submit.py")
+    with pytest.raises(RuntimeError, match="duplicate canonical metric_key"):
+        submit_mod._check_duplicate_metric_keys([("M0", "CC(=O)CC(=O)C;CC(=O)C=C(C)O")])
+    assert submit_mod._check_duplicate_metric_keys([("M0", "CCO;CCCO")]) == 0
