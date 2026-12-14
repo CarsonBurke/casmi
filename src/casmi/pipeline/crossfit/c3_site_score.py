@@ -126,7 +126,7 @@ def route_group(route: str) -> str:
         return "coco"
     if head in ("spec", "spec2"):
         return "spec"
-    if head in ("pcmove", "pcswitch", "move", "switch", "gmove"):
+    if head in ("pcmove", "pcswitch", "move", "switch", "gmove", "wref"):
         return "iso"
     if head == "exchange":
         return "exch"
@@ -140,17 +140,18 @@ def route_group(route: str) -> str:
 
 
 _GROUP_QUOTA_ORDER: tuple[tuple[str, int], ...] = (
-    ("pms3", 28),
-    ("pc1", 28),
-    ("c3_writer", 18),
-    ("pc2", 14),
+    ("c3_writer", 24),
+    ("pms3", 20),
+    ("pc1", 20),
+    ("pc2", 12),
     ("spec", 12),
-    ("dcpl", 10),
+    ("dcpl", 8),
     ("cpl", 8),
     ("exch", 8),
     ("coco", 8),
-    ("iso", 6),
+    ("iso", 10),
 )
+_PROTECTED_QUOTAS: frozenset[str] = frozenset(("c3_writer", "pms3"))
 
 
 def select_stratified_topk(
@@ -172,16 +173,30 @@ def select_stratified_topk(
         grp = route_group(routes[idx])
         by_grp.setdefault(grp, []).append(idx)
     g_ovr = group_scores or {}
-    scale = min(1.0, (0.68 * max_gen) / max(sum(min(q, min_per_group) for g, q in _GROUP_QUOTA_ORDER if g in by_grp), 1))
-    ordered_grps: list[tuple[str, int]] = []
-    seen_g: set[str] = set()
+    prot_scale = min(1.0, max_gen / 96.0)
+    prot_alloc: dict[str, int] = {}
     for g, q in _GROUP_QUOTA_ORDER:
-        if g in by_grp:
-            ordered_grps.append((g, max(1, int(min(q, min_per_group) * scale))))
+        if g in by_grp and g in _PROTECTED_QUOTAS:
+            prot_alloc[g] = max(1, min(min_per_group, int(round(q * prot_scale))))
+    other_grps: list[tuple[str, int]] = []
+    seen_g: set[str] = set(prot_alloc.keys())
+    for g, q in _GROUP_QUOTA_ORDER:
+        if g in by_grp and g not in seen_g:
+            other_grps.append((g, min(q, min_per_group)))
             seen_g.add(g)
     for g in sorted(by_grp):
         if g not in seen_g:
-            ordered_grps.append((g, max(1, int(min(6, min_per_group) * scale))))
+            other_grps.append((g, min(6, min_per_group)))
+    prot_used = sum(min(prot_alloc[g], len(by_grp[g])) for g in prot_alloc)
+    other_raw = sum(q for _, q in other_grps)
+    other_cap = max(0, int(0.80 * max_gen) - prot_used)
+    other_scale = min(1.0, other_cap / max(other_raw, 1)) if other_raw > 0 else 1.0
+    ordered_grps: list[tuple[str, int]] = []
+    for g, _ in _GROUP_QUOTA_ORDER:
+        if g in prot_alloc:
+            ordered_grps.append((g, prot_alloc[g]))
+    for g, q in other_grps:
+        ordered_grps.append((g, max(1, int(q * other_scale))))
     for grp, quota in ordered_grps:
         idxs = by_grp[grp]
         if grp in g_ovr:

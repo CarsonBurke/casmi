@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import inspect
+import json
 import math
 import time
 from collections.abc import Callable
@@ -15,7 +16,8 @@ import torch
 from rdkit import Chem
 from rdkit.Chem import rdFingerprintGenerator, rdMolDescriptors
 
-from casmi.core.chem import formula_vector, metric_key, parse_formula
+from casmi.core import isotopes
+from casmi.core.chem import ELEMENT_MASSES, MONOISOTOPIC, formula_vector, metric_key, parse_formula
 from casmi.core.runtime import deadline_exceeded, shard_workers
 from casmi.pipeline.crossfit import (
     analog_edits,
@@ -165,26 +167,386 @@ def should_run_c3(
     )
 
 
-def _normalize_extra_candidates(raw_items: object) -> list[tuple[str, str, float]]:
+def _normalize_extra_candidates(raw_items: object) -> list[tuple[str, str, float, float | None, int]]:
     if not raw_items:
         return []
-    out: list[tuple[str, str, float]] = []
+    out: list[tuple[str, str, float, float | None, int]] = []
     for item in raw_items:
         if isinstance(item, str):
             if item:
-                out.append((item, "extra", 0.0))
+                out.append((item, "extra", 0.0, None, 0))
         elif isinstance(item, dict):
             smi = str(item.get("smiles") or "")
             if smi:
                 route = str(item.get("route") or "extra")
-                pms3 = float(item.get("pms3") or 0.0)
-                out.append((smi, route, pms3 if math.isfinite(pms3) else 0.0))
+                pms3_raw = item.get("pms3")
+                pms3 = float(pms3_raw) if pms3_raw is not None else 0.0
+                wlp_raw = item.get("writer_logp")
+                if wlp_raw is None:
+                    wlp_raw = item.get("logp")
+                wlp: float | None = None
+                if wlp_raw is not None:
+                    wlp_f = float(wlp_raw)
+                    if math.isfinite(wlp_f):
+                        wlp = wlp_f
+                wc_raw = item.get("writer_count")
+                if wc_raw is None:
+                    wc_raw = item.get("count")
+                wc = max(0, int(wc_raw)) if wc_raw is not None else 0
+                out.append((smi, route, pms3 if math.isfinite(pms3) else 0.0, wlp, wc))
         elif isinstance(item, (tuple, list)) and len(item) >= 1:
             smi = str(item[0] or "")
             if smi:
                 route = str(item[1]) if len(item) >= 2 and item[1] else "extra"
                 pms3 = float(item[2]) if len(item) >= 3 and item[2] is not None else 0.0
-                out.append((smi, route, pms3 if math.isfinite(pms3) else 0.0))
+                wlp = None
+                if len(item) >= 4 and item[3] is not None:
+                    wlp_f = float(item[3])
+                    if math.isfinite(wlp_f):
+                        wlp = wlp_f
+                wc = max(0, int(item[4])) if len(item) >= 5 and item[4] is not None else 0
+                out.append((smi, route, pms3 if math.isfinite(pms3) else 0.0, wlp, wc))
+    return out
+
+
+def _model_device(model: object | None, fallback: torch.device) -> torch.device:
+    if model is None:
+        return fallback
+    mw = getattr(model, "mass_weight", None)
+    if torch.is_tensor(mw):
+        return mw.device
+    params_fn = getattr(model, "parameters", None)
+    if callable(params_fn):
+        p = next(params_fn(), None)
+        if p is not None and torch.is_tensor(p):
+            return p.device
+    return fallback
+
+
+def _best_query_precursor_isotopes(q_scans: list[dict] | None) -> tuple[np.ndarray | None, str | None]:
+    if not q_scans:
+        return None, None
+    best_obs: np.ndarray | None = None
+    best_adduct: str | None = None
+    best_m0 = -1.0
+    for sc in q_scans:
+        pmz_raw = sc.get("precursor_mz")
+        mzs = sc.get("mz")
+        intens = sc.get("intensity")
+        if pmz_raw is None or mzs is None or intens is None:
+            continue
+        pmz = float(pmz_raw)
+        if not math.isfinite(pmz) or pmz <= 0.0 or len(mzs) == 0 or len(mzs) != len(intens):
+            continue
+        adduct = str(sc.get("adduct") or "") or None
+        with contextlib.suppress(Exception):
+            obs = isotopes.extract_precursor_isotopes(pmz, mzs, intens, adduct=adduct)
+            if float(obs[5]) > 0.5 and float(obs[0]) >= isotopes.MIN_M0_REL and float(obs[0]) > best_m0:
+                best_m0 = float(obs[0])
+                best_obs = obs
+                best_adduct = adduct
+    return best_obs, best_adduct
+
+
+def _score_formula_candidates(
+    qm: float,
+    f_arr: np.ndarray,
+    f_masses: np.ndarray,
+    *,
+    formula_u: torch.Tensor | None = None,
+    formula_mod: object | None = None,
+    formula_w: float = 0.0,
+    mass_model: object | None = None,
+    f_sizes: np.ndarray | None = None,
+    obs_iso: np.ndarray | None = None,
+    adduct: str | None = None,
+    device: torch.device | None = None,
+) -> np.ndarray:
+    eff_device = device if device is not None else torch.device("cpu")
+    scores = np.zeros(len(f_arr), dtype=np.float64)
+    if len(f_arr) == 0:
+        return scores
+    if formula_u is not None and formula_mod is not None and formula_w != 0.0:
+        with torch.no_grad():
+            f_dev = _model_device(formula_mod, eff_device)
+            f_t = torch.from_numpy(f_arr).to(f_dev)
+            u_t = formula_u.to(f_dev)
+            ll = (formula_w * formula_mod.loglik(u_t[None, None], f_t[None]).squeeze(0).float()).cpu().numpy()
+        scores += np.nan_to_num(ll.astype(np.float64), nan=-1e6, posinf=0.0, neginf=-1e6)
+    mass_term_fn = getattr(mass_model, "mass_term", None) if mass_model is not None else None
+    if callable(mass_term_fn) and np.isfinite(qm) and qm > 0.0:
+        ppm = (qm - f_masses) / np.maximum(f_masses, 1.0) * 1e6
+        with torch.no_grad():
+            m_dev = _model_device(mass_model, eff_device)
+            mt = mass_term_fn(torch.from_numpy(ppm.astype(np.float32)).to(m_dev)).float().cpu().numpy()
+        scores += np.nan_to_num(mt.astype(np.float64), nan=-1e6, posinf=0.0, neginf=-1e6)
+    if f_sizes is not None:
+        scores += 0.30 * np.log1p(np.maximum(f_sizes, 0.0))
+    if obs_iso is not None:
+        with contextlib.suppress(Exception):
+            iso_ll = isotopes.score_candidate_isotopes(obs_iso, f_arr, adduct=adduct)[..., -1]
+            scores += np.nan_to_num(iso_ll.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    return scores
+
+
+def decompose_mass_chnops(
+    qm: float,
+    tol_da: float,
+    *,
+    max_out: int = 32,
+    max_raw: int = 2048,
+    formula_u: torch.Tensor | None = None,
+    formula_mod: object | None = None,
+    formula_w: float = 0.0,
+    mass_model: object | None = None,
+    obs_iso: np.ndarray | None = None,
+    adduct: str | None = None,
+    device: torch.device | None = None,
+) -> np.ndarray:
+    if not np.isfinite(qm) or qm < 50.0 or qm > 2500.0 or tol_da <= 0.0 or max_out <= 0:
+        return np.zeros((0, 16), dtype=np.int16)
+    m_c = MONOISOTOPIC["C"]
+    m_h = MONOISOTOPIC["H"]
+    m_n = MONOISOTOPIC["N"]
+    m_o = MONOISOTOPIC["O"]
+    m_p = MONOISOTOPIC["P"]
+    m_s = MONOISOTOPIC["S"]
+    max_n = min(int(qm / 50.0) + 4, 24)
+    max_o = min(int(qm / 32.0) + 4, 36)
+    max_p = 2 if qm >= 150.0 else 1
+    max_s = 2 if qm >= 150.0 else 1
+    g_n, g_o, g_p, g_s = np.meshgrid(
+        np.arange(0, max_n + 1, dtype=np.int32),
+        np.arange(0, max_o + 1, dtype=np.int32),
+        np.arange(0, max_p + 1, dtype=np.int32),
+        np.arange(0, max_s + 1, dtype=np.int32),
+        indexing="ij",
+    )
+    fn = g_n.ravel()
+    fo = g_o.ravel()
+    fp = g_p.ravel()
+    fs = g_s.ravel()
+    rem = qm - (fn * m_n + fo * m_o + fp * m_p + fs * m_s)
+    keep = rem >= 24.0
+    if not keep.any():
+        return np.zeros((0, 16), dtype=np.int16)
+    fn, fo, fp, fs, rem = fn[keep], fo[keep], fp[keep], fs[keep], rem[keep]
+    c_lo = np.maximum(1, np.ceil((rem - m_h * (fn + fp + 2) - tol_da) / (m_c + 2.0 * m_h)).astype(np.int32))
+    c_hi = np.floor((rem + tol_da) / (m_c + 0.2 * m_h)).astype(np.int32)
+    c_lo = np.maximum(c_lo, np.ceil(fn / 1.3).astype(np.int32))
+    c_lo = np.maximum(c_lo, np.ceil(fo / 1.2).astype(np.int32))
+    c_lo = np.maximum(c_lo, np.ceil(fs / 0.3).astype(np.int32))
+    c_lo = np.maximum(c_lo, np.ceil(fp / 0.3).astype(np.int32))
+    valid_c = c_hi >= c_lo
+    if not valid_c.any():
+        return np.zeros((0, 16), dtype=np.int16)
+    fn = fn[valid_c]
+    fo = fo[valid_c]
+    fp = fp[valid_c]
+    fs = fs[valid_c]
+    rem = rem[valid_c]
+    c_lo = c_lo[valid_c]
+    c_hi = c_hi[valid_c]
+    max_span = min(int((c_hi - c_lo).max()) + 1, 64)
+    offs = np.arange(max_span, dtype=np.int32)
+    c_mat = c_lo[:, None] + offs[None, :]
+    in_rng = c_mat <= c_hi[:, None]
+    h_int = np.rint((rem[:, None] - c_mat * m_c) / m_h).astype(np.int32)
+    err = np.abs(c_mat * m_c + h_int * m_h - rem[:, None])
+    parity_ok = ((h_int - fn[:, None] - fp[:, None]) & 1) == 0
+    rdb2 = 2 * c_mat + 2 + fn[:, None] + fp[:, None] - h_int
+    hc_ok = (h_int >= 0) & (h_int >= 0.2 * c_mat) & (h_int <= 2.4 * c_mat + 2) & (rdb2 >= 0)
+    hit = in_rng & (err <= tol_da) & parity_ok & hc_ok
+    ii, jj = np.nonzero(hit)
+    if len(ii) == 0:
+        return np.zeros((0, 16), dtype=np.int16)
+    e_hit = err[ii, jj]
+    if len(ii) > max_raw:
+        keep_r = np.argsort(e_hit, kind="mergesort")[:max_raw]
+        ii, jj, e_hit = ii[keep_r], jj[keep_r], e_hit[keep_r]
+    out = np.zeros((len(ii), 16), dtype=np.int16)
+    out[:, 0] = c_mat[ii, jj]
+    out[:, 1] = h_int[ii, jj]
+    out[:, 2] = fn[ii]
+    out[:, 3] = fo[ii]
+    out[:, 4] = fp[ii]
+    out[:, 5] = fs[ii]
+    has_model = (
+        (formula_u is not None and formula_mod is not None and formula_w != 0.0)
+        or (mass_model is not None and callable(getattr(mass_model, "mass_term", None)))
+        or (obs_iso is not None)
+    )
+    if has_model:
+        f_masses = out.astype(np.float64) @ ELEMENT_MASSES
+        sc = _score_formula_candidates(
+            qm,
+            out,
+            f_masses,
+            formula_u=formula_u,
+            formula_mod=formula_mod,
+            formula_w=formula_w,
+            mass_model=mass_model,
+            obs_iso=obs_iso,
+            adduct=adduct,
+            device=device,
+        )
+        ord_s = np.argsort(-sc, kind="stable")[:max_out]
+        return out[ord_s]
+    ord_e = np.argsort(e_hit, kind="mergesort")[:max_out]
+    return out[ord_e]
+
+
+def _coco_index_ready(cache_dir: Path, *, max_ram_bytes: int = 200 * 1024 * 1024) -> bool:
+    req = ("meta.json", "seeds.parquet", "words.npy", "forms.npy", "m2.npy", "mass.npy")
+    if not all((cache_dir / f).is_file() for f in req):
+        return False
+    try:
+        meta = json.loads((cache_dir / "meta.json").read_text(encoding="utf-8"))
+        if meta.get("schema") != c3_guided.COCO9216_SCHEMA:
+            return False
+        ram_bytes = sum((cache_dir / f).stat().st_size for f in ("seeds.parquet", "mass.npy", "forms.npy"))
+        return ram_bytes <= max_ram_bytes
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _writer_move_applicable(edit_name: str, atoms_present: frozenset[str]) -> bool:
+    if edit_name == "move:fluoro":
+        return "F" in atoms_present
+    if edit_name == "move:chloro":
+        return "Cl" in atoms_present
+    if edit_name in ("move:amino", "move:ring_N"):
+        return "N" in atoms_present
+    if edit_name in ("move:hydroxyl", "move:methoxy", "move:acetyl", "move:hexose"):
+        return "O" in atoms_present
+    return True
+
+
+def _refine_writer_candidates(
+    extra_items: list[tuple[str, str, float, float | None, int]],
+    q_m2: np.ndarray | None,
+    target_formulas: list[str],
+    existing_smis: set[str],
+    skip_keys: set[str],
+    sw_refs: list[str],
+    *,
+    max_ref_seeds: int = 12,
+    max_ref_cands: int = 48,
+    time_budget_s: float = 0.015,
+) -> list[tuple[str, str]]:
+    if not extra_items or max_ref_seeds <= 0 or max_ref_cands <= 0:
+        return []
+    tf_set = set(target_formulas)
+    uniq: dict[str, tuple[Chem.Mol, float | None, int, str]] = {}
+    for smi, _rt, _ps, wlp, wc in extra_items:
+        if not smi or len(smi) > 200 or smi in uniq:
+            continue
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None:
+            continue
+        n_heavy = mol.GetNumHeavyAtoms()
+        if n_heavy < 6 or n_heavy > 60:
+            continue
+        f_str = ""
+        with contextlib.suppress(Exception):
+            f_str = rdMolDescriptors.CalcMolFormula(mol)
+        if tf_set and f_str not in tf_set:
+            continue
+        uniq[smi] = (mol, wlp, wc, f_str)
+    if not uniq:
+        return []
+
+    cand_list = list(uniq.items())
+    wlps = [v[1] for _, v in cand_list if v[1] is not None and math.isfinite(float(v[1]))]
+    wlp_mean = float(np.mean(wlps)) if len(wlps) >= 2 else 0.0
+    wlp_std = float(np.std(wlps)) if len(wlps) >= 2 else 0.0
+    q_m2_f = np.asarray(q_m2, dtype=np.float32) if (q_m2 is not None and len(q_m2) >= 2048) else None
+
+    scored_seeds: list[tuple[float, str, Chem.Mol]] = []
+    for smi, (mol, wlp, wc, _f_str) in cand_list:
+        wlp_norm = (
+            float(np.clip((float(wlp) - wlp_mean) / wlp_std, -4.0, 4.0))
+            if (wlp is not None and math.isfinite(float(wlp)) and wlp_std > 1e-6)
+            else 0.0
+        )
+        fast_s1 = 0.0
+        if q_m2_f is not None:
+            bits = _M2_GEN.GetFingerprintAsNumPy(mol).astype(np.float32)
+            bnorm = math.sqrt(max(float(bits.sum()), 1.0))
+            fast_s1 = float(np.dot(bits, q_m2_f[:2048]) / bnorm)
+        rank_v = 0.8 * math.log1p(max(wc, 0)) + 0.35 * wlp_norm + 0.35 * fast_s1
+        scored_seeds.append((rank_v, smi, mol))
+    scored_seeds.sort(key=lambda x: (-x[0], x[1]))
+    top_seeds = scored_seeds[:max_ref_seeds]
+
+    deadline = time.perf_counter() + float(time_budget_s)
+    seen_smis: set[str] = set(existing_smis)
+    seen_keys: set[str] = set(skip_keys)
+    for s in existing_smis:
+        ck0 = _canon_metric_key(s)
+        if ck0:
+            seen_keys.add(ck0)
+
+    out: list[tuple[str, str]] = []
+    for seed_idx, (_sc, smi, mol) in enumerate(top_seeds):
+        if len(out) >= max_ref_cands:
+            break
+        if seed_idx > 0 and time.perf_counter() > deadline:
+            break
+        atoms_present = frozenset(a.GetSymbol() for a in mol.GetAtoms())
+        emitted_seed = 0
+        for e in c3_guided.MOVE_EDITS:
+            if not _writer_move_applicable(e.name, atoms_present):
+                continue
+            for gs in sorted(analog_edits.apply_extended_edit(smi, e))[:6]:
+                if gs in seen_smis:
+                    continue
+                if tf_set:
+                    gm = Chem.MolFromSmiles(gs)
+                    if gm is None:
+                        continue
+                    gf = ""
+                    with contextlib.suppress(Exception):
+                        gf = rdMolDescriptors.CalcMolFormula(gm)
+                    if gf not in tf_set:
+                        continue
+                ck = _canon_metric_key(gs)
+                if not ck or ck in seen_keys:
+                    continue
+                seen_smis.add(gs)
+                seen_keys.add(ck)
+                out.append((gs, f"wref:{e.name}"))
+                emitted_seed += 1
+                if emitted_seed >= 8 or len(out) >= max_ref_cands:
+                    break
+            if emitted_seed >= 8 or len(out) >= max_ref_cands:
+                break
+
+    if len(out) < max_ref_cands and (len(out) == 0 or time.perf_counter() <= deadline):
+        sw_seeds = [smi for _, smi, _ in top_seeds[:4]]
+        refs = list(dict.fromkeys(sw_seeds + list(sw_refs[:8])))
+        for gs, tag in c3_site_score.expand_graph_switches(
+            sw_seeds, refs, max_per_seed=4, max_out=min(16, max_ref_cands - len(out))
+        ):
+            if gs in seen_smis:
+                continue
+            if tf_set:
+                gm = Chem.MolFromSmiles(gs)
+                if gm is None:
+                    continue
+                gf = ""
+                with contextlib.suppress(Exception):
+                    gf = rdMolDescriptors.CalcMolFormula(gm)
+                if gf not in tf_set:
+                    continue
+            ck = _canon_metric_key(gs)
+            if not ck or ck in seen_keys:
+                continue
+            seen_smis.add(gs)
+            seen_keys.add(ck)
+            out.append((gs, f"wref:{tag}"))
+            if len(out) >= max_ref_cands:
+                break
     return out
 
 
@@ -221,41 +583,108 @@ def _select_candidate_formulas(
     device: torch.device,
     *,
     top_k: int = 6,
+    mass_model: object | None = None,
+    group_size: np.ndarray | None = None,
+    q_scans: list[dict] | None = None,
+    allow_decomp: bool = True,
+    max_decomp: int = 32,
 ) -> tuple[np.ndarray, np.ndarray]:
-    f_map: dict[tuple[int, ...], np.ndarray] = {}
+    f_map: dict[tuple[int, ...], tuple[np.ndarray, float, float]] = {}
+    tol = max(0.015, 15e-6 * max(abs(qm), 200.0)) if (np.isfinite(qm) and qm > 0.0) else 0.015
     if np.isfinite(qm) and qm > 0.0 and group_mass_sorted is not None and group_formula is not None and len(group_mass_sorted) > 0:
-        tol = max(0.015, 15e-6 * max(abs(qm), 200.0))
         lo = int(np.searchsorted(group_mass_sorted, qm - tol, "left"))
         hi = int(np.searchsorted(group_mass_sorted, qm + tol, "right"))
         if hi > lo:
+            masses_win = group_mass_sorted[lo:hi]
             gids = (
                 group_mass_ord[lo:hi]
                 if group_mass_ord is not None
                 else np.arange(lo, hi, dtype=np.int64)
             )
             if len(gids) > 256:
-                masses_win = group_mass_sorted[lo:hi]
                 closest = np.argsort(np.abs(masses_win - qm), kind="mergesort")[:256]
                 gids = gids[closest]
-            for fv in group_formula[gids]:
+                masses_win = masses_win[closest]
+            for pos_i, gid in enumerate(gids.tolist()):
+                fv = group_formula[gid]
                 if int(fv[0]) > 0 and int(fv.sum()) > int(fv[1]):
-                    f_map[tuple(fv.tolist())] = np.asarray(fv, dtype=np.int16)
+                    fk = tuple(fv.tolist())
+                    gsz = (
+                        float(group_size[gid])
+                        if (group_size is not None and 0 <= gid < len(group_size))
+                        else 0.0
+                    )
+                    gmass = float(masses_win[pos_i])
+                    prev = f_map.get(fk)
+                    if prev is None or gsz > prev[2]:
+                        f_map[fk] = (np.asarray(fv, dtype=np.int16), gmass, gsz)
     for smi in guided_smis[:12]:
         with contextlib.suppress(Exception):
             mol = Chem.MolFromSmiles(smi)
             if mol is not None:
                 fv = formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol)))
                 if int(fv[0]) > 0:
-                    f_map[tuple(fv.tolist())] = np.asarray(fv, dtype=np.int16)
+                    fk = tuple(fv.tolist())
+                    if fk not in f_map:
+                        fmass = float(fv.astype(np.float64) @ ELEMENT_MASSES)
+                        f_map[fk] = (np.asarray(fv, dtype=np.int16), fmass, 0.0)
+    best_obs, best_adduct = _best_query_precursor_isotopes(q_scans)
+    best_abs_ppm = (
+        min(abs(qm - m) / max(m, 1.0) * 1e6 for _, m, _ in f_map.values())
+        if (f_map and np.isfinite(qm) and qm > 0.0)
+        else float("inf")
+    )
+    if (
+        allow_decomp
+        and np.isfinite(qm)
+        and 50.0 <= qm <= 2500.0
+        and (qm > 650.0 or len(f_map) == 0 or best_abs_ppm > 8.0)
+    ):
+        tol_decomp = max(0.010, 12e-6 * max(abs(qm), 200.0))
+        decomp_f = decompose_mass_chnops(
+            qm,
+            tol_decomp,
+            max_out=max_decomp,
+            formula_u=formula_u,
+            formula_mod=formula_mod,
+            formula_w=formula_w,
+            mass_model=mass_model,
+            obs_iso=best_obs,
+            adduct=best_adduct,
+            device=device,
+        )
+        for fv in decomp_f:
+            fk = tuple(fv.tolist())
+            if fk not in f_map:
+                fmass = float(fv.astype(np.float64) @ ELEMENT_MASSES)
+                f_map[fk] = (np.asarray(fv, dtype=np.int16), fmass, 0.0)
     if not f_map:
         return np.zeros((0, 16), dtype=np.int16), np.zeros(0, dtype=np.float32)
-    f_arr = np.vstack(list(f_map.values())).astype(np.int16)
-    if formula_u is not None and formula_mod is not None and formula_w != 0.0:
-        with torch.no_grad():
-            f_t = torch.from_numpy(f_arr).to(device)
-            u_t = formula_u.to(device)
-            ll = (formula_w * formula_mod.loglik(u_t[None, None], f_t[None]).squeeze(0).float()).cpu().numpy()
-        ord_f = np.argsort(-ll)[:top_k]
+    vals = list(f_map.values())
+    f_arr = np.vstack([v[0] for v in vals]).astype(np.int16)
+    f_masses = np.array([v[1] for v in vals], dtype=np.float64)
+    f_sizes = np.array([v[2] for v in vals], dtype=np.float64) if group_size is not None else None
+    has_scorer = (
+        (formula_u is not None and formula_mod is not None and formula_w != 0.0)
+        or (mass_model is not None and callable(getattr(mass_model, "mass_term", None)))
+        or (group_size is not None)
+        or (best_obs is not None)
+    )
+    if has_scorer:
+        ll = _score_formula_candidates(
+            qm,
+            f_arr,
+            f_masses,
+            formula_u=formula_u,
+            formula_mod=formula_mod,
+            formula_w=formula_w,
+            mass_model=mass_model,
+            f_sizes=f_sizes,
+            obs_iso=best_obs,
+            adduct=best_adduct,
+            device=device,
+        )
+        ord_f = np.argsort(-ll, kind="stable")[:top_k]
         return f_arr[ord_f], ll[ord_f].astype(np.float32)
     return f_arr[:top_k], np.zeros(min(len(f_arr), top_k), dtype=np.float32)
 
@@ -273,11 +702,14 @@ class OnlineC3Engine:
         use_pubchem: bool = True,
         use_pubchem_2edit: bool = True,
         pubchem_large_group_limit: int = c3_pubchem_guided.DEFAULT_ONLINE_LARGE_GROUP_LIMIT,
+        coco_index: c3_guided.Coco9216Index | None = None,
+        coco_cache_dir: Path | None = None,
+        use_coco: bool = True,
         gate_c1_max: float = 0.75,
         gate_iso_max: float = 2.0,
         gate_ll_gen_max: float = 0.75,
         gate_iso_metric: str = "ll_gen",
-        max_iso_cands: int = 48,
+        max_iso_cands: int = 96,
         batch_size: int = 64,
         workers: int | None = None,
         extra_candidates_fn: Callable[[dict, dict], list] | None = None,
@@ -340,6 +772,7 @@ class OnlineC3Engine:
         self._group_formula: np.ndarray | None = None
         self._group_mass_sorted: np.ndarray | None = None
         self._group_mass_ord: np.ndarray | None = None
+        self._group_size: np.ndarray | None = None
         if cat is not None and getattr(cat, "group_formula", None) is not None and getattr(cat, "group_mass", None) is not None:
             self._group_formula = np.asarray(cat.group_formula, dtype=np.int16)
             gm = np.asarray(cat.group_mass, dtype=np.float64)
@@ -350,6 +783,13 @@ class OnlineC3Engine:
                 ord_m = np.argsort(gm, kind="mergesort")
                 self._group_mass_sorted = gm[ord_m]
                 self._group_mass_ord = ord_m
+            raw_gs = getattr(cat, "group_size", None)
+            if raw_gs is not None and len(raw_gs) == len(gm):
+                self._group_size = np.asarray(raw_gs, dtype=np.float64)
+            else:
+                raw_goff = getattr(cat, "group_off", None)
+                if raw_goff is not None and len(raw_goff) == len(gm) + 1:
+                    self._group_size = np.diff(np.asarray(raw_goff, dtype=np.int64)).astype(np.float64)
 
         if pubchem_index is not None:
             self.pubchem_index: c3_pubchem_guided.PubChemFormulaIndex | None = pubchem_index
@@ -368,6 +808,17 @@ class OnlineC3Engine:
             )
         else:
             self.pubchem_index = None
+
+        if coco_index is not None:
+            self.coco_index: c3_guided.Coco9216Index | None = coco_index
+        elif use_coco:
+            eff_coco_dir = Path(coco_cache_dir) if coco_cache_dir is not None else c3_guided.DEFAULT_COCO9216_CACHE
+            if _coco_index_ready(eff_coco_dir):
+                self.coco_index = c3_guided.Coco9216Index(cache_dir=eff_coco_dir, workers=1, force_rebuild=False)
+            else:
+                self.coco_index = None
+        else:
+            self.coco_index = None
 
     def should_run(
         self,
@@ -405,8 +856,12 @@ class OnlineC3Engine:
         q_m2: np.ndarray | None,
         formula_u_np: np.ndarray | None,
         extra_fn: Callable[[dict, dict], list] | None,
-    ) -> list[tuple[str, str, str, float]]:
-        by_smi: dict[str, tuple[str, float]] = {}
+        *,
+        query_fp_probs: np.ndarray | None = None,
+        coco_seeds: list[tuple[str, str, analog_edits.Edit]] | None = None,
+        db_keys: set[str] | None = None,
+    ) -> list[tuple[str, str, str, float, float | None, int]]:
+        by_smi: dict[str, tuple[str, float, float | None, int]] = {}
 
         if pms3_cores:
             for gs, _csmi, tag, psim in c3_pseudo_ms3.couple_targeted_cores(
@@ -414,14 +869,14 @@ class OnlineC3Engine:
             ):
                 prev = by_smi.get(gs)
                 if prev is None or psim > prev[1]:
-                    by_smi[gs] = (tag, float(psim))
+                    by_smi[gs] = (tag, float(psim), prev[2] if prev is not None else None, prev[3] if prev is not None else 0)
 
         if self.bank and pc_cores:
             for gs, _csmi, tag, _psim in c3_pseudo_ms3.couple_targeted_cores(
                 pc_cores, self.bank, max_out=64, max_per_core=8, max_partners=3
             ):
                 if gs not in by_smi:
-                    by_smi[gs] = (f"dcouple:{tag}", 0.0)
+                    by_smi[gs] = (f"dcouple:{tag}", 0.0, None, 0)
 
         n_pc = 0
         for smi, _p_ik, edit in pc_seeds:
@@ -429,9 +884,20 @@ class OnlineC3Engine:
                 break
             for gs in sorted(analog_edits.apply_extended_edit(smi, edit))[:12]:
                 if gs not in by_smi:
-                    by_smi[gs] = (f"pc1:{edit.name}", 0.0)
+                    by_smi[gs] = (f"pc1:{edit.name}", 0.0, None, 0)
                     n_pc += 1
                     if n_pc >= 160:
+                        break
+
+        n_coco = 0
+        for smi, _p_ik, edit in coco_seeds or ():
+            if n_coco >= 64:
+                break
+            for gs in sorted(analog_edits.apply_extended_edit(smi, edit))[:8]:
+                if gs not in by_smi:
+                    by_smi[gs] = (f"coco:{edit.name}", 0.0, None, 0)
+                    n_coco += 1
+                    if n_coco >= 64:
                         break
 
         n_pc2 = 0
@@ -440,7 +906,7 @@ class OnlineC3Engine:
                 break
             for gs in analog_edits.apply_named_2edit(smi, e1, e2, max_mid=8, max_out=12):
                 if gs not in by_smi:
-                    by_smi[gs] = (f"pc2:{e1}+{e2}", 0.0)
+                    by_smi[gs] = (f"pc2:{e1}+{e2}", 0.0, None, 0)
                     n_pc2 += 1
                     if n_pc2 >= 96:
                         break
@@ -458,24 +924,24 @@ class OnlineC3Engine:
                     continue
                 for gs in sorted(analog_edits.apply_extended_edit(smi, e))[:12]:
                     if gs not in by_smi:
-                        by_smi[gs] = (f"spec:{e.name}", 0.0)
+                        by_smi[gs] = (f"spec:{e.name}", 0.0, None, 0)
                         n_spec += 1
             if s_idx < 6 and sim_j >= 0.30:
                 for gs, tag in analog_edits.apply_targeted_2edits(smi, dm, tol, max_mid=8, max_out=24):
                     if gs not in by_smi:
-                        by_smi[gs] = (f"spec2:{tag}", 0.0)
+                        by_smi[gs] = (f"spec2:{tag}", 0.0, None, 0)
 
         move_seeds = list(dict.fromkeys(pc_scafs[:8] + guided_smis[:6]))
         for gs, _, ename in c3_guided.expand_isomer_moves(move_seeds, max_per_seed=10, max_out=40, compute_keys=False):
             if gs not in by_smi:
-                by_smi[gs] = (f"gmove:{ename}", 0.0)
+                by_smi[gs] = (f"gmove:{ename}", 0.0, None, 0)
 
         sw_seeds = list(dict.fromkeys(pc_scafs[:4] + guided_smis[:4]))
         sw_refs = list(dict.fromkeys(pc_scafs[:8] + guided_smis[:6]))
         if sw_seeds:
             for gs, tag in c3_site_score.expand_graph_switches(sw_seeds, sw_refs, max_per_seed=6, max_out=32):
                 if gs not in by_smi:
-                    by_smi[gs] = (f"pcswitch:{tag}", 0.0)
+                    by_smi[gs] = (f"pcswitch:{tag}", 0.0, None, 0)
 
         if self.vocab and top_formulas:
             ex_seeds = list(
@@ -490,7 +956,7 @@ class OnlineC3Engine:
                 ex_seeds, top_formulas[:6], self.vocab, max_out=64, compute_keys=False
             ):
                 if gs not in by_smi:
-                    by_smi[gs] = (tag, 0.0)
+                    by_smi[gs] = (tag, 0.0, None, 0)
 
         if self.bank and top_fvecs:
             cp_seeds = list(
@@ -505,13 +971,13 @@ class OnlineC3Engine:
                 cp_seeds, top_fvecs[:6], self.bank, max_out=64, compute_keys=False
             ):
                 if gs not in by_smi:
-                    by_smi[gs] = (tag, 0.0)
+                    by_smi[gs] = (tag, 0.0, None, 0)
             dc_seeds = list(dict.fromkeys([s[0] for s in pc_seeds[:16]] + [s[1] for s in spec_seeds[:6]]))
             for gs, _, tag in c3_guided.expand_direct_couple(
                 dc_seeds, top_fvecs[:6], self.bank, max_out=64, max_per_seed=8, compute_keys=False
             ):
                 if gs not in by_smi:
-                    by_smi[gs] = (tag, 0.0)
+                    by_smi[gs] = (tag, 0.0, None, 0)
 
         if extra_fn is not None:
             bag_ctx = {
@@ -522,6 +988,7 @@ class OnlineC3Engine:
                 "top_formula_vecs": top_fvecs,
                 "cat_top_smiles": guided_smis,
                 "bit_query": q_m2,
+                "query_fp_probs": query_fp_probs,
                 "formula_u": formula_u_np,
             }
             seeds_ctx = {
@@ -534,27 +1001,57 @@ class OnlineC3Engine:
                 "analog_neighbors": rlist,
                 "exclude_keys": excl_m,
             }
-            for gs, route, psim in _normalize_extra_candidates(extra_fn(bag_ctx, seeds_ctx)):
+            extra_items = _normalize_extra_candidates(extra_fn(bag_ctx, seeds_ctx))
+            for gs, route, psim, wlp, wc in extra_items:
                 prev = by_smi.get(gs)
-                if prev is None or psim > prev[1]:
-                    by_smi[gs] = (route, psim)
+                if prev is None:
+                    by_smi[gs] = (route, psim, wlp, wc)
+                else:
+                    merged_wlp = wlp if prev[2] is None else (prev[2] if wlp is None else max(prev[2], wlp))
+                    merged_wc = max(prev[3], wc)
+                    if psim > prev[1] or (prev[1] <= 0.0 and route == "c3_writer" and prev[0] != "c3_writer"):
+                        by_smi[gs] = (route, max(prev[1], psim), merged_wlp, merged_wc)
+                    else:
+                        by_smi[gs] = (prev[0], prev[1], merged_wlp, merged_wc)
+            if extra_items:
+                refined = _refine_writer_candidates(
+                    extra_items,
+                    q_m2,
+                    top_formulas,
+                    set(by_smi.keys()),
+                    db_keys or set(),
+                    sw_refs,
+                    max_ref_seeds=12,
+                    max_ref_cands=48,
+                    time_budget_s=0.015,
+                )
+                for gs, route in refined:
+                    if gs not in by_smi:
+                        by_smi[gs] = (route, 0.0, None, 0)
 
-        by_key: dict[str, tuple[str, str, float]] = {}
-        for gs, (route, psim) in by_smi.items():
+        by_key: dict[str, tuple[str, str, float, float | None, int]] = {}
+        for gs, (route, psim, wlp, wc) in by_smi.items():
             if not _fast_ik14(gs):
                 continue
             ck = _canon_metric_key(gs)
             if not ck:
                 continue
             prev = by_key.get(ck)
-            if prev is None or psim > prev[2]:
-                by_key[ck] = (gs, route, psim)
-        return [(ck, v[0], v[1], v[2]) for ck, v in by_key.items()]
+            if prev is None:
+                by_key[ck] = (gs, route, psim, wlp, wc)
+            else:
+                merged_wlp = wlp if prev[3] is None else (prev[3] if wlp is None else max(prev[3], wlp))
+                merged_wc = max(prev[4], wc)
+                if psim > prev[2] or (prev[2] <= 0.0 and wc > prev[4]):
+                    by_key[ck] = (gs, route, max(prev[2], psim), merged_wlp, merged_wc)
+                else:
+                    by_key[ck] = (prev[0], prev[1], prev[2], merged_wlp, merged_wc)
+        return [(ck, v[0], v[1], v[2], v[3], v[4]) for ck, v in by_key.items()]
 
     def _score_analog_chunk(
         self,
         chunk_mids: list[str],
-        gen_raw_by_mid: dict[str, list[tuple[str, str, str, float]]],
+        gen_raw_by_mid: dict[str, list[tuple[str, str, str, float, float | None, int]]],
         analog_neighbors_by_mid: dict[str, list[dict]],
         q_mass_by_mid: dict[str, float],
     ) -> dict[str, np.ndarray]:
@@ -564,7 +1061,8 @@ class OnlineC3Engine:
             nbs = analog_neighbors_by_mid.get(m)
             if not nbs or not gen_raw_by_mid[m]:
                 continue
-            for _ik, smi, _rt, _ps in gen_raw_by_mid[m]:
+            for cand in gen_raw_by_mid[m]:
+                smi = cand[1]
                 if smi and smi not in uniq_set:
                     uniq_set[smi] = len(uniq_set)
             for nb in nbs:
@@ -691,6 +1189,7 @@ class OnlineC3Engine:
             "n_scored_total": 0,
             "skipped_deadline": False,
             "has_pubchem": self.pubchem_index is not None,
+            "has_coco": self.coco_index is not None,
             "has_vocab": bool(self.vocab),
             "has_partner_bank": bool(self.bank),
             "has_pms3": self._pms3_index is not None,
@@ -737,13 +1236,13 @@ class OnlineC3Engine:
 
         def _select_top_for_chunk(
             c_mids: list[str],
-            g_raw: dict[str, list[tuple[str, str, str, float]]],
+            g_raw: dict[str, list[tuple[str, str, str, float, float | None, int]]],
             ga_map: dict[str, np.ndarray],
             s1_map: dict[str, np.ndarray],
             sel_out: dict[str, dict],
         ) -> tuple[list[str], int]:
             added = 0
-            min_grp = max(4, min(18, self.max_iso_cands // 3))
+            min_grp = max(4, min(28, self.max_iso_cands // 3))
             for m in c_mids:
                 g_list = g_raw[m]
                 if not g_list:
@@ -766,22 +1265,47 @@ class OnlineC3Engine:
                 gp = gp_full[keep_arr]
                 s1_arr = s1_full[keep_arr]
                 routes = [g_list[j][2] for j in keep_idx]
-                pre_sc = s1_arr + 20.0 * ga + 12.0 * gp
-                pms_rank = 30.0 * gp + 0.35 * s1_arr
+                keep_smis = [g_list[j][1] for j in keep_idx]
+                wlp_keep = [g_list[j][4] for j in keep_idx]
+                wc_keep = np.array([g_list[j][5] for j in keep_idx], dtype=np.float64)
+
+                q_np_est = c3_prior.estimate_query_np(list(top_smis_map.get(m, ()))[:8])
+                pr_all, _, hyg_all = c3_prior.score_chemical_prior(keep_smis, query_np_est=q_np_est)
+                hyg_arr = hyg_all.astype(np.float64)
+
+                wlp_vals = [float(v) for v in wlp_keep if v is not None and math.isfinite(float(v))]
+                wlp_mean = float(np.mean(wlp_vals)) if len(wlp_vals) >= 2 else 0.0
+                wlp_std = float(np.std(wlp_vals)) if len(wlp_vals) >= 2 else 0.0
+                wlp_norm = np.array(
+                    [
+                        float(np.clip((float(v) - wlp_mean) / wlp_std, -4.0, 4.0))
+                        if (v is not None and math.isfinite(float(v)) and wlp_std > 1e-6)
+                        else 0.0
+                        for v in wlp_keep
+                    ],
+                    dtype=np.float64,
+                )
+
+                pre_sc = s1_arr + 20.0 * ga + 12.0 * gp + hyg_arr
+                pms_rank = 30.0 * gp + 0.25 * s1_arr + hyg_arr
+                writer_rank = 0.8 * np.log1p(wc_keep) + 0.35 * wlp_norm + 0.35 * s1_arr + hyg_arr
                 ord_local = c3_site_score.select_stratified_topk(
                     pre_sc,
                     routes,
                     max_gen=self.max_iso_cands,
                     min_per_group=min_grp,
-                    group_scores={"pms3": pms_rank},
+                    group_scores={"pms3": pms_rank, "c3_writer": writer_rank},
                 )
                 seen_ck: set[str] = set()
                 k_sel: list[str] = []
                 s_sel: list[str] = []
                 a_sel: list[float] = []
                 p_sel: list[float] = []
+                pr_sel: list[float] = []
                 r_sel: list[str] = []
                 s1_sel: list[float] = []
+                wlp_sel: list[float | None] = []
+                wc_sel: list[int] = []
                 for loc_j in ord_local.tolist():
                     orig_j = keep_idx[loc_j]
                     ck = g_list[orig_j][0]
@@ -793,20 +1317,23 @@ class OnlineC3Engine:
                     s_sel.append(smi_j)
                     a_sel.append(float(ga[loc_j]))
                     p_sel.append(float(gp[loc_j]))
+                    pr_sel.append(float(pr_all[loc_j]))
                     r_sel.append(routes[loc_j])
                     s1_sel.append(float(s1_arr[loc_j]))
+                    wlp_sel.append(wlp_keep[loc_j])
+                    wc_sel.append(int(wc_keep[loc_j]))
                 if not s_sel:
                     continue
-                q_np_est = c3_prior.estimate_query_np(list(top_smis_map.get(m, ()))[:8])
-                pr_sel, _, _ = c3_prior.score_chemical_prior(s_sel, query_np_est=q_np_est)
                 sel_out[m] = {
                     "keys": k_sel,
                     "smiles": s_sel,
                     "an": a_sel,
                     "pms3": p_sel,
-                    "prior": pr_sel.tolist(),
+                    "prior": pr_sel,
                     "routes": r_sel,
                     "s1": s1_sel,
+                    "writer_logp": wlp_sel,
+                    "writer_count": wc_sel,
                     "cross": [0.0] * len(s_sel),
                     "iso": [0.0] * len(s_sel),
                     "iso_valid": [False] * len(s_sel),
@@ -824,6 +1351,9 @@ class OnlineC3Engine:
 
                 u_chunk: dict[str, torch.Tensor] | None = None
                 bq_np: np.ndarray | None = None
+                bq_full_np: np.ndarray | None = None
+                fp_probs_np: np.ndarray | None = None
+                bit_scale_val = 1.0
                 formula_u_np_all: np.ndarray | None = None
                 scans_arr: np.ndarray | None = None
                 valid_bag_idx: dict[str, int] = {}
@@ -855,8 +1385,16 @@ class OnlineC3Engine:
                             finally:
                                 eng.pool.shutdown(wait=True)
                             bq_t = u_chunk.get("bit_query", u_chunk.get("bits"))
-                            if bq_t is not None and bq_t.shape[-1] >= 2048:
-                                bq_np = bq_t[:, :2048].float().cpu().numpy()
+                            if bq_t is not None:
+                                bq_full_np = bq_t.float().cpu().numpy().astype(np.float32, copy=False)
+                                if bq_t.shape[-1] >= 2048:
+                                    bq_np = bq_full_np[:, :2048]
+                            fp_logits_t = u_chunk.get("bits", bq_t)
+                            if fp_logits_t is not None:
+                                fp_probs_np = torch.sigmoid(fp_logits_t.float()).cpu().numpy().astype(np.float32, copy=False)
+                            bs_fn = getattr(bag_model, "bit_scale", None)
+                            if callable(bs_fn):
+                                bit_scale_val = float(bs_fn().float().item())
                             if getattr(getattr(bag_model, "cfg", None), "formula", False):
                                 formula_u_all = u_chunk.get("formula")
                                 if formula_u_all is not None:
@@ -880,6 +1418,9 @@ class OnlineC3Engine:
                                 guided_smis,
                                 self.device,
                                 top_k=6,
+                                mass_model=bag_model,
+                                group_size=self._group_size,
+                                q_scans=q_scans_by_mid.get(m, []),
                             )
                         if u_chunk is not None and (stage_gpu or len(bag_models) > 1):
                             if len(bag_models) > 1:
@@ -905,6 +1446,9 @@ class OnlineC3Engine:
                             guided_smis,
                             self.device,
                             top_k=6,
+                            mass_model=None,
+                            group_size=self._group_size,
+                            q_scans=q_scans_by_mid.get(m, []),
                         )
 
                 excl_by_mid: dict[str, set[str]] = {}
@@ -932,7 +1476,7 @@ class OnlineC3Engine:
                             if lst:
                                 pms3_cores_by_mid[m] = [(smi_c, pr, pf, sim_c) for _rk, smi_c, pr, pf, sim_c in lst]
 
-                gen_raw_by_mid: dict[str, list[tuple[str, str, str, float]]] = {}
+                gen_raw_by_mid: dict[str, list[tuple[str, str, str, float, float | None, int]]] = {}
                 extra_stage_model = (
                     self.extra_candidates_model
                     if (eff_extra_fn is not None and extra_candidates_fn is None)
@@ -948,6 +1492,7 @@ class OnlineC3Engine:
                             excl_m = excl_by_mid[m]
                             bi = valid_bag_idx.get(m)
                             q_m2 = bq_np[bi] if (bq_np is not None and bi is not None) else None
+                            q_fp_probs = fp_probs_np[bi] if (fp_probs_np is not None and bi is not None) else None
                             f_u_np = formula_u_np_all[bi] if (formula_u_np_all is not None and bi is not None) else None
 
                             t_fvecs_arr, t_flls_arr = top_f_by_mid[m]
@@ -973,16 +1518,18 @@ class OnlineC3Engine:
                             pc_seeds2: list[tuple[str, str, str, str]] = []
                             pc_scafs: list[str] = []
                             pc_cores: list[tuple[str, str, str, float]] = []
+                            coco_seeds: list[tuple[str, str, analog_edits.Edit]] = []
+
+                            g_m2_u64 = _pack_m2_u64(guided_smis[:12]) if guided_smis else None
+                            a_smis = [s[1] for s in spec_seeds[:12]]
+                            a_m2_u64 = _pack_m2_u64(a_smis) if a_smis else None
+                            a_w = (
+                                np.power(np.clip(np.array([s[3] for s in spec_seeds[:12]], dtype=np.float32), 0.0, 1.0), 2.0)
+                                if a_smis
+                                else None
+                            )
 
                             if self.pubchem_index is not None and len(t_fvecs_arr) > 0:
-                                g_m2_u64 = _pack_m2_u64(guided_smis[:12]) if guided_smis else None
-                                a_smis = [s[1] for s in spec_seeds[:12]]
-                                a_m2_u64 = _pack_m2_u64(a_smis) if a_smis else None
-                                a_w = (
-                                    np.power(np.clip(np.array([s[3] for s in spec_seeds[:12]], dtype=np.float32), 0.0, 1.0), 2.0)
-                                    if a_smis
-                                    else None
-                                )
                                 p1_hits = self.pubchem_index.select_parents(
                                     t_fvecs_arr,
                                     t_flls_arr,
@@ -1047,6 +1594,38 @@ class OnlineC3Engine:
                                         if h["smiles"]
                                     ]
 
+                            if self.coco_index is not None and bq_full_np is not None and bi is not None and np.isfinite(qm):
+                                coco_bits = int(self.coco_index.words.shape[1]) * 64
+                                if bq_full_np.shape[-1] >= coco_bits:
+                                    g_m2_u8 = g_m2_u64.view(np.uint8) if g_m2_u64 is not None else None
+                                    a_m2_u8 = a_m2_u64.view(np.uint8) if a_m2_u64 is not None else None
+                                    a_sim = (
+                                        np.array([s[3] for s in spec_seeds[:12]], dtype=np.float32)
+                                        if a_smis
+                                        else None
+                                    )
+                                    c_hits = self.coco_index.select_guided_parents(
+                                        qm,
+                                        torch.from_numpy(bq_full_np[bi, :coco_bits]),
+                                        bit_scale_val,
+                                        None,
+                                        None,
+                                        0.0,
+                                        guided_m2=g_m2_u8,
+                                        analog_m2=a_m2_u8,
+                                        analog_sim=a_sim,
+                                        exclude_ik14s=excl_m,
+                                        top_k=24,
+                                        device=self.device,
+                                    )
+                                    for c_smi, c_ik, c_edit, _, _, _ in c_hits:
+                                        if not c_smi or c_ik in excl_m:
+                                            continue
+                                        c_mk = _canon_metric_key(c_smi)
+                                        if c_mk and c_mk in excl_m:
+                                            continue
+                                        coco_seeds.append((c_smi, c_ik, c_edit))
+
                             db_keys = cat_keys_map.get(m, set())
                             extra_excl_m = (excl_m | db_keys) if db_keys else excl_m
                             raw_cands = self._expand_single(
@@ -1067,6 +1646,9 @@ class OnlineC3Engine:
                                 q_m2,
                                 f_u_np,
                                 eff_extra_fn,
+                                query_fp_probs=q_fp_probs,
+                                coco_seeds=coco_seeds,
+                                db_keys=db_keys,
                             )
                             filtered = [x for x in raw_cands if x[0] not in db_keys]
                             gen_raw_by_mid[m] = filtered
@@ -1293,7 +1875,7 @@ class OnlineC3Engine:
                     rec = sel_by_mid[m]
                     anc_joint = rec.get("cat_anchor_iso_joint")
                     cands_out: list[dict] = []
-                    for ck, smi, s1v, crv, isov, isok, anv, pmv, prv, rt in zip(
+                    for ck, smi, s1v, crv, isov, isok, anv, pmv, prv, rt, wlpv, wcv in zip(
                         rec["keys"],
                         rec["smiles"],
                         rec["s1"],
@@ -1304,6 +1886,8 @@ class OnlineC3Engine:
                         rec["pms3"],
                         rec["prior"],
                         rec["routes"],
+                        rec["writer_logp"],
+                        rec["writer_count"],
                         strict=True,
                     ):
                         if not math.isfinite(s1v) or s1v <= -1e6:
@@ -1319,6 +1903,8 @@ class OnlineC3Engine:
                             "pms3": float(pmv) if math.isfinite(pmv) else 0.0,
                             "prior": float(prv) if math.isfinite(prv) else 0.0,
                             "route": rt,
+                            "writer_logp": float(wlpv) if (wlpv is not None and math.isfinite(float(wlpv))) else None,
+                            "writer_count": int(wcv),
                         }
                         if anc_joint is not None and math.isfinite(float(anc_joint)):
                             item["cat_anchor_iso_joint"] = float(anc_joint)
@@ -1329,6 +1915,8 @@ class OnlineC3Engine:
                 if self.pubchem_index is not None and n_ch > 0:
                     self.pubchem_index.release_page_cache()
         finally:
+            if self.coco_index is not None:
+                self.coco_index.release_gpu()
             if stage_gpu and callable(extra_clear_ws):
                 extra_clear_ws()
                 _clear_cuda_cache(self.device)

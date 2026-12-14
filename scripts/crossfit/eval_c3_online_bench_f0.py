@@ -412,6 +412,7 @@ class MaskedPubChemFormulaIndex:
 
 class AuditedOnlineC3Engine(c3_online.OnlineC3Engine):
     def __init__(self, assets: object, *, policy: SeedMaskPolicy, **kwargs) -> None:
+        kwargs.setdefault("use_coco", False)
         super().__init__(assets, **kwargs)
         self._policy = policy
         self.pms3_filtered: Counter[str] = Counter()
@@ -442,7 +443,11 @@ class AuditedOnlineC3Engine(c3_online.OnlineC3Engine):
         q_m2: np.ndarray | None,
         formula_u_np: np.ndarray | None,
         extra_fn,
-    ) -> list[tuple[str, str, str, float]]:
+        *,
+        query_fp_probs: np.ndarray | None = None,
+        coco_seeds: list[tuple[str, str, object]] | None = None,
+        db_keys: set[str] | None = None,
+    ) -> list[tuple[str, str, str, float, float | None, int]]:
         clean_pms3, p_drops = self._policy.filter_pms3_cores(mid, pms3_cores)
         self.pms3_filtered.update(p_drops)
 
@@ -451,6 +456,8 @@ class AuditedOnlineC3Engine(c3_online.OnlineC3Engine):
         for core in clean_pms3:
             self._audit_seed(mid, str(core[0]))
         for smi, ik, _ed in pc_seeds:
+            self._audit_seed(mid, smi, key=ik, ik14=ik)
+        for smi, ik, _ed in coco_seeds or ():
             self._audit_seed(mid, smi, key=ik, ik14=ik)
         for smi, ik, _e1, _e2 in pc_seeds2:
             self._audit_seed(mid, smi, key=ik, ik14=ik)
@@ -488,6 +495,9 @@ class AuditedOnlineC3Engine(c3_online.OnlineC3Engine):
             q_m2,
             formula_u_np,
             extra_fn,
+            query_fp_probs=query_fp_probs,
+            coco_seeds=coco_seeds,
+            db_keys=db_keys,
         )
         self.expand_times[mid] = time.perf_counter() - t0
         return out
@@ -712,6 +722,8 @@ def rank_c3_candidates(
         an = float(c.get("an", 0.0))
         pm = float(c.get("pms3", 0.0))
         pr = float(c.get("prior", 0.0))
+        wc = int(c.get("writer_count") or 0)
+        wc_bonus = min(0.75, 0.15 * math.log1p(wc)) if wc >= 2 else 0.0
         tot = (
             float(params.w_s1_rank) * s1
             + float(params.w_cross_rank) * cr
@@ -719,6 +731,7 @@ def rank_c3_candidates(
             + float(params.w_an_rank) * an
             + float(params.w_pms3_rank) * pm
             + float(params.w_prior_rank) * pr
+            + wc_bonus
         )
         scored.append((tot, key, c))
     scored.sort(key=lambda x: (-x[0], x[1]))
@@ -1096,7 +1109,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--cat-dir", type=Path, default=DEFAULT_CAT_DIR)
     ap.add_argument("--raw-top", type=Path, default=DEFAULT_RAW_TOP)
-    ap.add_argument("--max-iso-cands", type=int, default=48)
+    ap.add_argument("--max-iso-cands", type=int, default=96)
     ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--no-extlib", action="store_true")

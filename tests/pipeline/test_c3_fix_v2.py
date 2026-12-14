@@ -842,7 +842,7 @@ def test_gmove_route_group_writer_quota_and_cat_key_exclusion(tmp_path: Path) ->
     assert c3_site_score.route_group("gmove:CH2") == c3_site_score.route_group("move:CH2")
 
     quota_dict = dict(c3_site_score._GROUP_QUOTA_ORDER)
-    assert quota_dict["c3_writer"] == 18
+    assert quota_dict["c3_writer"] == 24
 
     prefixes = ["pms3:a", "pc1:a", "c3_writer", "pc2:a+b", "spec:a", "dcouple:a", "pcmove:a", "gmove:CH2"]
     routes = [p for p in prefixes for _ in range(25)]

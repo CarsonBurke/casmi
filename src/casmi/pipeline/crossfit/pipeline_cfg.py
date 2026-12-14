@@ -134,7 +134,7 @@ class PipelineConfig:
     c3_gate_iso_max: float = 2.0
     c3_gate_iso_metric: str = "ll_gen"
     c3_gate_ll_gen_max: float = 0.75
-    c3_max_iso_cands: int = 48
+    c3_max_iso_cands: int = 96
     c3_vocab_dir: str | None = None
     c3_splice_score: float | None = None
     c3_max_inject: int = 12
