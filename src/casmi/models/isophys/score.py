@@ -717,7 +717,7 @@ def evaluate_fold_neighbours_and_swapguard(
     if tuple(spectra.adducts.names) != model.cfg.adducts:
         raise ValueError("Checkpoint adducts do not match SpectrumStore adducts.txt")
     corpus_store = Heavy3CutMolStore(ROOT / "data/molstore/corpus", max_cache_bytes=128 << 20)
-    resolver = SmilesRecordResolver(heavy_3cut=True)
+    resolver = SmilesRecordResolver(heavy_3cut=True, max_mem=200_000)
     iso = IsomerStore(unmasked=True)
     knn = np.load(ROOT / "data/e2s/isomers/anchors/knn.npy", mmap_mode="r")
 
@@ -830,7 +830,7 @@ def evaluate_forward_panel_s2(
     spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
     if tuple(spectra.adducts.names) != model.cfg.adducts:
         raise ValueError("Checkpoint adducts do not match SpectrumStore adducts.txt")
-    resolver = SmilesRecordResolver(heavy_3cut=True)
+    resolver = SmilesRecordResolver(heavy_3cut=True, max_mem=200_000)
 
     rt = roster.load().sort("bag")
     rt = rt.with_columns(roster.cell(rt))
@@ -847,8 +847,10 @@ def evaluate_forward_panel_s2(
         .collect()
     )
     t_res = time.monotonic()
-    resolver.resolve(df["smiles"].unique().to_list())
-    print(f"resolved {df['smiles'].n_unique()} unique smiles in {time.monotonic()-t_res:.1f}s", flush=True)
+    uniq_smis_all = df["smiles"].unique().to_list()
+    uniq_recs_all = resolver.resolve(uniq_smis_all)
+    smi_to_rec = dict(zip(uniq_smis_all, uniq_recs_all, strict=True))
+    print(f"resolved {len(uniq_smis_all)} unique smiles in {time.monotonic()-t_res:.1f}s", flush=True)
 
     bags_order: list[int] = []
     bag_scans: list[np.ndarray] = []
@@ -863,7 +865,7 @@ def evaluate_forward_panel_s2(
         if len(sids) == 0:
             continue
         smis = part["smiles"].to_list()
-        recs = resolver.resolve(smis)
+        recs = [smi_to_rec[s] for s in smis]
         bags_order.append(b)
         bag_scans.append(sids)
         cand_recs.append(recs)
@@ -1002,7 +1004,7 @@ def evaluate_inverse_slates(
     spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
     if tuple(spectra.adducts.names) != model.cfg.adducts:
         raise ValueError("Checkpoint adducts do not match SpectrumStore adducts.txt")
-    resolver = SmilesRecordResolver(heavy_3cut=True)
+    resolver = SmilesRecordResolver(heavy_3cut=True, max_mem=200_000)
     iso = IsomerStore(unmasked=True)
     cat = catalogue.Catalogue()
     n_iso = int(cat.n)
@@ -1046,7 +1048,10 @@ def evaluate_inverse_slates(
 
     t_res = time.monotonic()
     uniq_rows = df["row"].unique().to_numpy().astype(np.int64)
-    resolver.resolve(_rows_to_smiles(uniq_rows))
+    uniq_row_smis = _rows_to_smiles(uniq_rows)
+    uniq_row_recs = resolver.resolve(uniq_row_smis)
+    row_to_smi = dict(zip(uniq_rows.tolist(), uniq_row_smis, strict=True))
+    row_to_rec = dict(zip(uniq_rows.tolist(), uniq_row_recs, strict=True))
     print(f"resolved {len(uniq_rows)} unique slate rows in {time.monotonic()-t_res:.1f}s", flush=True)
 
     bags_order: list[int] = []
@@ -1064,8 +1069,9 @@ def evaluate_inverse_slates(
         if len(sids) == 0:
             continue
         rows_np = part["row"].to_numpy().astype(np.int64)
-        smis = _rows_to_smiles(rows_np)
-        recs = resolver.resolve(smis)
+        rows_l = rows_np.tolist()
+        smis = [row_to_smi[r] for r in rows_l]
+        recs = [row_to_rec[r] for r in rows_l]
         bags_order.append(b)
         bag_scans.append(sids)
         cand_recs.append(recs)
@@ -1210,7 +1216,7 @@ def evaluate_panel_raw_top(
     spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
     if tuple(spectra.adducts.names) != model.cfg.adducts:
         raise ValueError("Checkpoint adducts do not match SpectrumStore adducts.txt")
-    resolver = SmilesRecordResolver(heavy_3cut=True)
+    resolver = SmilesRecordResolver(heavy_3cut=True, max_mem=200_000)
     iso = IsomerStore(unmasked=True)
     cat = catalogue.Catalogue()
     n_iso = int(cat.n)
@@ -1241,7 +1247,10 @@ def evaluate_panel_raw_top(
 
     t_res = time.monotonic()
     uniq_rows = df["row"].unique().to_numpy().astype(np.int64)
-    resolver.resolve(_rows_to_smiles(uniq_rows))
+    uniq_row_smis = _rows_to_smiles(uniq_rows)
+    uniq_row_recs = resolver.resolve(uniq_row_smis)
+    row_to_smi = dict(zip(uniq_rows.tolist(), uniq_row_smis, strict=True))
+    row_to_rec = dict(zip(uniq_rows.tolist(), uniq_row_recs, strict=True))
     print(f"resolved {len(uniq_rows)} unique panel rows in {time.monotonic()-t_res:.1f}s", flush=True)
 
     mids_order: list[str] = []
@@ -1257,9 +1266,9 @@ def evaluate_panel_raw_top(
         sids = fold.bag_scans[int(b)]
         if len(sids) == 0:
             continue
-        rows_np = part["row"].to_numpy().astype(np.int64)
-        smis = _rows_to_smiles(rows_np)
-        recs = resolver.resolve(smis)
+        rows_l = part["row"].to_numpy().astype(np.int64).tolist()
+        smis = [row_to_smi[r] for r in rows_l]
+        recs = [row_to_rec[r] for r in rows_l]
         mids_order.append(str(mid_str))
         bag_scans.append(sids)
         cand_recs.append(recs)

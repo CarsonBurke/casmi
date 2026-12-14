@@ -51,7 +51,7 @@ def _hidden_matrices_and_blocks(model: IsoPhysModel) -> tuple[list[torch.nn.Para
     hidden: list[torch.nn.Parameter] = []
     blocks: dict[int, int] = {}
     for name, m in model.named_modules():
-        if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16 and not any(m is o for o in outs):
+        if isinstance(m, torch.nn.Linear) and m.weight.requires_grad and min(m.weight.shape) >= 16 and not any(m is o for o in outs):
             hidden.append(m.weight)
             leaf = name.rsplit(".", 1)[-1]
             if leaf == "qkv" and m.weight.shape[0] % 3 == 0:
@@ -618,13 +618,18 @@ def _build_phase2_stitched_steps(
     K: int,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
 ):
-    do_peak_contrast = bool(cfg.peak_contrast_weight > 0.0 and cfg.model.bilat_enabled)
+    do_peak_contrast = bool(cfg.peak_contrast_weight > 0.0 and cfg.model.bilat_enabled and float(cfg.trunk_lr_scale) > 0.0)
     do_slate = bool(cfg.model.slate_diff_enabled and cfg.model.bilat_enabled)
     use_analog = bool(cfg.model.bilat_analog and analog_gpu_tables is not None)
+    freeze_trunk = bool(float(cfg.trunk_lr_scale) == 0.0)
 
     def _enc_fn(v: dict[str, torch.Tensor]):
         batch, matching = expand(v, shape)
-        enc = model.encode_molecules_full(batch)
+        if freeze_trunk:
+            with torch.no_grad():
+                enc = model.encode_molecules_full(batch)
+        else:
+            enc = model.encode_molecules_full(batch)
         return enc["projected"], enc["fg_slot_bias"], enc["atom_h"], batch, matching
 
     def _real_fn(
@@ -716,12 +721,12 @@ def _build_phase2_stitched_steps(
         loss_ce = (out["ce_aux_loss"] * w_s).sum() / w_s.sum().clamp(min=1.0)
 
         loss = (
-            cfg.mle_weight * loss_mle
-            + cfg.list_gen_weight * loss_list_gen
+            (0.0 if freeze_trunk else cfg.mle_weight) * loss_mle
+            + (0.0 if freeze_trunk else cfg.list_gen_weight) * loss_list_gen
             + cfg.list_joint_weight * loss_list_joint
             + cfg.peak_contrast_weight * loss_pk_con
             + cfg.bilat_l2_weight * loss_bilat_l2
-            + cfg.model.ce_aux_weight * loss_ce
+            + (0.0 if freeze_trunk else cfg.model.ce_aux_weight) * loss_ce
         )
         bag_ok = cand_valid[:, 0] & (cand_valid.sum(dim=1) >= 2)
         top1_num = ((score_mat.masked_fill(~cand_valid, -1e9).argmax(dim=1) == 0) & bag_ok).float().sum()
@@ -818,7 +823,7 @@ def _build_phase2_stitched_steps(
         loss_sw = (
             cfg.swap_var_weight * loss_swap_bilat
             + cfg.swap_raw_weight * loss_swap_raw
-            + cfg.swap_gen_weight * loss_swap_gen
+            + (0.0 if freeze_trunk else cfg.swap_gen_weight) * loss_swap_gen
         )
         return loss_sw, torch.stack((loss_swap_bilat.detach(), loss_swap_gen.detach()))
 
@@ -850,35 +855,37 @@ def _run_phase2_stitched_backward(
     grad_accum: int,
     use_atom_h: bool,
     amp_device_type: str,
+    freeze_trunk: bool = False,
 ) -> torch.Tensor:
     with torch.autocast(amp_device_type, dtype=torch.bfloat16, enabled=amp_device_type == "cuda"):
         projected, fg_slot_bias, atom_h, batch, matching = enc_fn(v)
 
-    p_r = projected.detach().requires_grad_(True)
-    fg_r = fg_slot_bias.detach().requires_grad_(True) if fg_slot_bias is not None else None
-    ah_r = atom_h.detach().requires_grad_(True) if (atom_h is not None and use_atom_h) else None
+    p_r = projected.detach().requires_grad_(not freeze_trunk)
+    fg_r = fg_slot_bias.detach().requires_grad_(not freeze_trunk) if fg_slot_bias is not None else None
+    ah_r = atom_h.detach().requires_grad_(not freeze_trunk) if (atom_h is not None and use_atom_h) else None
 
     with torch.autocast(amp_device_type, dtype=torch.bfloat16, enabled=amp_device_type == "cuda"):
         loss_real, m_real = real_fn(p_r, fg_r, ah_r, batch, matching, v, cand_valid, *an_args)
     (loss_real / float(grad_accum)).backward()
 
-    g_p = p_r.grad
-    g_fg = fg_r.grad if fg_r is not None else None
-    g_ah = ah_r.grad if ah_r is not None else None
+    g_p = p_r.grad if not freeze_trunk else None
+    g_fg = fg_r.grad if (fg_r is not None and not freeze_trunk) else None
+    g_ah = ah_r.grad if (ah_r is not None and not freeze_trunk) else None
 
     if do_swap_this:
-        p_s = projected.detach().requires_grad_(True)
-        fg_s = fg_slot_bias.detach().requires_grad_(True) if fg_slot_bias is not None else None
-        ah_s = atom_h.detach().requires_grad_(True) if (atom_h is not None and use_atom_h) else None
+        p_s = projected.detach().requires_grad_(not freeze_trunk)
+        fg_s = fg_slot_bias.detach().requires_grad_(not freeze_trunk) if fg_slot_bias is not None else None
+        ah_s = atom_h.detach().requires_grad_(not freeze_trunk) if (atom_h is not None and use_atom_h) else None
         with torch.autocast(amp_device_type, dtype=torch.bfloat16, enabled=amp_device_type == "cuda"):
             loss_sw, m_sw = swap_fn(p_s, fg_s, ah_s, v_sw, sw_bag, sw_pair, sw_w, sw_scale, swap_ok, cand_valid, *an_args)
         (float(swap_mult) * loss_sw / float(grad_accum)).backward()
-        if p_s.grad is not None:
-            g_p = p_s.grad if g_p is None else (g_p + p_s.grad)
-        if fg_s is not None and fg_s.grad is not None:
-            g_fg = fg_s.grad if g_fg is None else (g_fg + fg_s.grad)
-        if ah_s is not None and ah_s.grad is not None:
-            g_ah = ah_s.grad if g_ah is None else (g_ah + ah_s.grad)
+        if not freeze_trunk:
+            if p_s.grad is not None:
+                g_p = p_s.grad if g_p is None else (g_p + p_s.grad)
+            if fg_s is not None and fg_s.grad is not None:
+                g_fg = fg_s.grad if g_fg is None else (g_fg + fg_s.grad)
+            if ah_s is not None and ah_s.grad is not None:
+                g_ah = ah_s.grad if g_ah is None else (g_ah + ah_s.grad)
         loss_tot = m_real[0] + loss_sw.detach()
         sw_b, sw_g = m_sw[0], m_sw[1]
     else:
@@ -886,19 +893,20 @@ def _run_phase2_stitched_backward(
         sw_b = torch.zeros_like(loss_tot)
         sw_g = torch.zeros_like(loss_tot)
 
-    outs_t: list[torch.Tensor] = []
-    grads_t: list[torch.Tensor] = []
-    if g_p is not None:
-        outs_t.append(projected)
-        grads_t.append(g_p)
-    if fg_slot_bias is not None and g_fg is not None:
-        outs_t.append(fg_slot_bias)
-        grads_t.append(g_fg)
-    if atom_h is not None and use_atom_h and g_ah is not None:
-        outs_t.append(atom_h)
-        grads_t.append(g_ah)
-    if outs_t:
-        torch.autograd.backward(outs_t, grads_t)
+    if not freeze_trunk:
+        outs_t: list[torch.Tensor] = []
+        grads_t: list[torch.Tensor] = []
+        if g_p is not None:
+            outs_t.append(projected)
+            grads_t.append(g_p)
+        if fg_slot_bias is not None and g_fg is not None:
+            outs_t.append(fg_slot_bias)
+            grads_t.append(g_fg)
+        if atom_h is not None and use_atom_h and g_ah is not None:
+            outs_t.append(atom_h)
+            grads_t.append(g_ah)
+        if outs_t:
+            torch.autograd.backward(outs_t, grads_t)
 
     return torch.stack(
         (
@@ -1055,9 +1063,15 @@ def train(cfg: TrainConfig) -> dict:
     total_steps = cfg.max_steps if cfg.max_steps > 0 else int(round(cfg.epochs * steps_per_epoch))
     warmup_steps = min(max(10, int(round(cfg.warmup_epochs * steps_per_epoch))), max(1, total_steps // 10))
 
+    freeze_trunk = bool(cfg.phase == 2 and float(cfg.trunk_lr_scale) == 0.0)
+    if freeze_trunk:
+        for p_t in model.trunk.parameters():
+            p_t.requires_grad_(False)
+        model.trunk.eval()
+
     lr_scale = (
-        {id(p): float(cfg.trunk_lr_scale) for p in model.trunk.parameters()}
-        if float(cfg.trunk_lr_scale) != 1.0
+        {id(p): float(cfg.trunk_lr_scale) for p in model.trunk.parameters() if p.requires_grad}
+        if (float(cfg.trunk_lr_scale) != 1.0 and not freeze_trunk)
         else None
     )
     hidden_mats, muon_blocks = _hidden_matrices_and_blocks(model)
@@ -1134,6 +1148,7 @@ def train(cfg: TrainConfig) -> dict:
                     grad_accum=cfg.grad_accum,
                     use_atom_h=bool(cfg.model.bilat_peak_atom),
                     amp_device_type=device.type,
+                    freeze_trunk=freeze_trunk,
                 )
 
             micro_step += 1

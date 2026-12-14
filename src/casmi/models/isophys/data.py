@@ -317,7 +317,7 @@ def extract_and_augment_bag(
         mz_arr, it_arr = mz_arr[ok], it_arr[ok]
         if len(mz_arr) > 0:
             if pre_denoise_abc_iso:
-                mz_arr, it_arr = denoise_peaks_abc_iso_np(mz_arr, it_arr, p_m_raw, ch_i)
+                mz_arr, it_arr = denoise_peaks_abc_iso_np(mz_arr, it_arr, p_m, ch_i)
             top = float(it_arr.max())
             if apply_floor and len(mz_arr) > 2:
                 rel = it_arr / max(top, 1e-12)
