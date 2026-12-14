@@ -638,8 +638,12 @@ def _base_env(
     env.pop("CASMI_PARENT_SRC", None)
     if force_fp16:
         env["CASMI_FORCE_FP16"] = "1"
+    else:
+        env.pop("CASMI_FORCE_FP16", None)
     if force_stage_gpu:
         env["CASMI_FORCE_STAGE_GPU"] = "1"
+    else:
+        env.pop("CASMI_FORCE_STAGE_GPU", None)
     return env
 
 
@@ -686,6 +690,7 @@ def _apply_shard_env(
         numba_dir = Path(work_dir) / f"numba_cache_{tag}"
         numba_dir.mkdir(parents=True, exist_ok=True)
         out["NUMBA_CACHE_DIR"] = str(numba_dir)
+        out["CASMI_NUMBA_CACHE"] = str(numba_dir)
     return out
 
 
@@ -849,6 +854,9 @@ def run(
         for stale in (smoke_parquet, smoke_out, smoke_report, smoke_log):
             with contextlib.suppress(OSError):
                 stale.unlink()
+        smoke_numba = work_dir / "numba_cache_smoke"
+        if smoke_numba.is_dir():
+            shutil.rmtree(smoke_numba, ignore_errors=True)
         test_df.filter(pl.col("molecule_id").cast(pl.String).is_in(smoke_ids)).write_parquet(smoke_parquet)
         del test_df
         smoke_gpus = _visible_gpus(gpus)
@@ -1026,8 +1034,16 @@ def run(
         rss_info = rep.get("rss_mb")
         shard_rss = max(shard_os_rss.get(shard_idx, 0.0), _rep_rss_mb(rss_info))
         peak_shard_rss_mb = max(peak_shard_rss_mb, shard_rss)
-        raw_alloc = rep.get("peak_cuda_allocated_mb", rep.get("cuda_peak_alloc_mb"))
-        raw_resv = rep.get("peak_cuda_reserved_mb", rep.get("cuda_peak_reserved_mb"))
+        raw_alloc = (
+            rep.get("peak_cuda_allocated_mb")
+            if rep.get("peak_cuda_allocated_mb") is not None
+            else rep.get("cuda_peak_alloc_mb")
+        )
+        raw_resv = (
+            rep.get("peak_cuda_reserved_mb")
+            if rep.get("peak_cuda_reserved_mb") is not None
+            else rep.get("cuda_peak_reserved_mb")
+        )
         if raw_alloc is not None:
             peak_cuda_alloc_mb = max(peak_cuda_alloc_mb, float(raw_alloc))
         if raw_resv is not None:

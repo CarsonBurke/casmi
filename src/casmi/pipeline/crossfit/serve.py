@@ -229,7 +229,29 @@ def _resolve_ident_path(store_dir: Path, cat_dir: Path, roots: list[Path]) -> Pa
         return store_dir / "ident.npy"
     if (cat_dir / "ident.npy").is_file():
         return cat_dir / "ident.npy"
-    return _find_unique(roots, lambda p: p.is_file() and p.name == "ident.npy", "ident.npy")
+    for root in roots:
+        if not root.is_dir():
+            continue
+        found: dict[Path, Path] = {}
+        seen_dirs: set[tuple[int, int]] = set()
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            st = os.stat(dirpath)
+            key = (st.st_dev, st.st_ino)
+            if key in seen_dirs:
+                dirnames.clear()
+                continue
+            seen_dirs.add(key)
+            dirnames.sort()
+            if "ident.npy" in filenames:
+                p = Path(dirpath) / "ident.npy"
+                if p.is_file():
+                    found.setdefault(p.resolve(), p)
+        hits = list(found.values())
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise FileNotFoundError(f"expected 1 ident.npy under {root}, found {len(hits)}: {hits[:5]}")
+    raise FileNotFoundError(f"expected 1 ident.npy under {roots}, found 0: []")
 
 
 def _load_smiles_lookup(store_dir: Path, cat: catalogue.Catalogue):
@@ -348,7 +370,7 @@ def serve(
         prior_model.load_state_dict(ckpt["prior"])
 
     store_dir, cat_dir, fp_path = _resolve_catalogue(static_root, bundle)
-    ident_path = _resolve_ident_path(store_dir, cat_dir, [static_root, bundle / "artifacts"])
+    ident_path = _resolve_ident_path(store_dir, cat_dir, [bundle / "artifacts", static_root])
     cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path, ident_path=ident_path)
     if prior_model is not None:
         if len(prior_model.weight) != cat.prior.shape[1]:

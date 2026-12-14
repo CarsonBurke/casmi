@@ -951,9 +951,14 @@ def _load_store_key_lookup(
     if ik_p is None and roots:
         ik_p = _find_in_roots_ordered(roots, lambda p: p.is_file() and p.name == "ik14.npy", "ik14.npy")
     store_ik14 = np.load(ik_p, mmap_mode="r") if ik_p is not None else None
-    kr_p: Path | None = (store_dir / "key_rows.npy") if (store_dir / "key_rows.npy").is_file() else None
-    k_p: Path | None = (store_dir / "key.npy") if (store_dir / "key.npy").is_file() else None
-    if (kr_p is None or k_p is None) and roots:
+    if store_ik14 is not None and (store_ik14.ndim != 1 or len(store_ik14) != cat.n):
+        raise ValueError(f"ik14.npy shape {store_ik14.shape} incompatible with store_rows {cat.n}: {ik_p}")
+    kr_p: Path | None = None
+    k_p: Path | None = None
+    if (store_dir / "key_rows.npy").is_file() and (store_dir / "key.npy").is_file():
+        kr_p = store_dir / "key_rows.npy"
+        k_p = store_dir / "key.npy"
+    elif roots:
         pair_kr = _find_in_roots_ordered(
             roots,
             lambda p: p.is_file() and p.name == "key_rows.npy" and (p.parent / "key.npy").is_file(),
@@ -962,16 +967,24 @@ def _load_store_key_lookup(
         if pair_kr is not None:
             kr_p = pair_kr
             k_p = pair_kr.parent / "key.npy"
-        else:
-            if kr_p is None:
-                kr_p = _find_in_roots_ordered(roots, lambda p: p.is_file() and p.name == "key_rows.npy", "key_rows.npy")
-            if k_p is None:
-                k_p = _find_in_roots_ordered(roots, lambda p: p.is_file() and p.name == "key.npy", "key.npy")
     if kr_p is not None and k_p is not None:
         store_key_rows = np.load(kr_p, mmap_mode="r")
         store_key = np.load(k_p, mmap_mode="r")
+        if store_key_rows.ndim != 1 or store_key.ndim != 1:
+            raise ValueError(
+                f"key_rows.npy {store_key_rows.shape} and key.npy {store_key.shape} must be 1D"
+            )
         if len(store_key_rows) != len(store_key):
             raise ValueError(f"key_rows.npy length {len(store_key_rows)} != key.npy length {len(store_key)}")
+        if len(store_key_rows) > cat.n:
+            raise ValueError(f"key_rows.npy length {len(store_key_rows)} exceeds store_rows {cat.n}")
+        if len(store_key_rows) > 0:
+            kr_min = int(store_key_rows.min())
+            kr_max = int(store_key_rows.max())
+            if kr_min < 0 or kr_max >= cat.n:
+                raise ValueError(
+                    f"key_rows.npy bounds [{kr_min}, {kr_max}] out of range for store_rows {cat.n}"
+                )
     else:
         store_key_rows = None
         store_key = None
@@ -1564,7 +1577,7 @@ class InferenceAssets:
             elif cfg.alpha_prior != 0.0:
                 raise ValueError(f"cfg.alpha_prior={cfg.alpha_prior} requires 'prior' weights in {ckpt_path}")
             store_dir, cat_dir, fp_path = _resolve_catalogue(static_root, bundle)
-            ident_path = _resolve_ident_path(store_dir, cat_dir, [static_root, art_dir])
+            ident_path = _resolve_ident_path(store_dir, cat_dir, [art_dir, static_root])
             cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path, ident_path=ident_path)
             if crossfit_prior is not None:
                 if len(crossfit_prior.weight) != cat.prior.shape[1]:
@@ -1609,7 +1622,7 @@ class InferenceAssets:
                     f"cfg.alpha_prior={cfg.alpha_prior} requires prior in {ckpt_paths[0]} or {prior_json}"
                 )
             store_dir, cat_dir, fp_path, db_row_path, shard_root = bag_serve._resolve_assets(static_root, bundle)
-            ident_path = _resolve_ident_path(store_dir, cat_dir, [static_root, art_dir])
+            ident_path = _resolve_ident_path(store_dir, cat_dir, [art_dir, static_root])
             cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path, ident_path=ident_path)
             if cfg.alpha_prior != 0.0 and bag_prior is not None:
                 if len(bag_prior["weight"]) != cat.prior.shape[1]:

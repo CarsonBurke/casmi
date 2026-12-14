@@ -1634,7 +1634,7 @@ def serve(
         gate_path = bundle / "artifacts/c1_gate.json"
 
     store_dir, cat_dir, fp_path, db_row_path, shard_root = _resolve_assets(static_root, bundle)
-    ident_path = _resolve_ident_path(store_dir, cat_dir, [static_root, bundle / "artifacts"])
+    ident_path = _resolve_ident_path(store_dir, cat_dir, [bundle / "artifacts", static_root])
     cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path, ident_path=ident_path)
     mols = ShardMolecules(cat, db_row_path, shard_root)
     heap = np.load(store_dir / "smiles_heap.npy", mmap_mode="r")

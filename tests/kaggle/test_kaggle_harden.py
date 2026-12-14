@@ -29,10 +29,11 @@ from casmi.pipeline.crossfit import catalogue, scorer
 from casmi.pipeline.crossfit import inference as cf_inf
 from casmi.pipeline.crossfit.inference import InferenceAssets
 from casmi.pipeline.crossfit.pipeline_cfg import PipelineConfig
+from casmi.pipeline.crossfit.serve import _resolve_ident_path
 from casmi.pipeline.crossfit.serve import serve as crossfit_serve
 from scripts.kaggle import rehearse_release
 from scripts.kaggle.rehearse_release import rehearse
-from scripts.kaggle.stage_release import stage_release
+from scripts.kaggle.stage_release import _checkpoint_strip_kind, stage_release
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -244,13 +245,29 @@ def test_per_shard_numba_cache_dir_isolation(tmp_path: Path, monkeypatch) -> Non
     env_none = submit._apply_shard_env(base_env, n_shards=2)
 
     assert env0["NUMBA_CACHE_DIR"] == str(work / "numba_cache_0")
+    assert env0["CASMI_NUMBA_CACHE"] == str(work / "numba_cache_0")
     assert env1["NUMBA_CACHE_DIR"] == str(work / "numba_cache_1")
+    assert env1["CASMI_NUMBA_CACHE"] == str(work / "numba_cache_1")
     assert env_smoke["NUMBA_CACHE_DIR"] == str(work / "numba_cache_smoke")
+    assert env_smoke["CASMI_NUMBA_CACHE"] == str(work / "numba_cache_smoke")
     assert env0["NUMBA_CACHE_DIR"] != env1["NUMBA_CACHE_DIR"]
+    assert env0["CASMI_NUMBA_CACHE"] != env1["CASMI_NUMBA_CACHE"]
     assert (work / "numba_cache_0").is_dir()
     assert (work / "numba_cache_1").is_dir()
     assert (work / "numba_cache_smoke").is_dir()
     assert "NUMBA_CACHE_DIR" not in env_none
+    assert "CASMI_NUMBA_CACHE" not in env_none
+
+    monkeypatch.setenv("CASMI_FORCE_FP16", "1")
+    monkeypatch.setenv("CASMI_FORCE_STAGE_GPU", "1")
+    b_off = submit._base_env(tmp_path, None, force_fp16=False, force_stage_gpu=False)
+    assert "CASMI_FORCE_FP16" not in b_off
+    assert "CASMI_FORCE_STAGE_GPU" not in b_off
+    b_on = submit._base_env(tmp_path, None, force_fp16=True, force_stage_gpu=True)
+    assert b_on["CASMI_FORCE_FP16"] == "1"
+    assert b_on["CASMI_FORCE_STAGE_GPU"] == "1"
+    monkeypatch.delenv("CASMI_FORCE_FP16")
+    monkeypatch.delenv("CASMI_FORCE_STAGE_GPU")
 
     mod_dir = tmp_path / "fake_numba_pkg"
     mod_dir.mkdir()
@@ -274,7 +291,12 @@ def test_per_shard_numba_cache_dir_isolation(tmp_path: Path, monkeypatch) -> Non
                 "    w.writerow(['molecule_id', 'smiles'])",
                 "    for m in mids:",
                 "        w.writerow([m, 'CCO'])",
-                "rep = {'n_queries': len(mids), 'n_fallbacks': 0, 'numba_cache_dir': os.environ.get('NUMBA_CACHE_DIR')}",
+                "rep = {",
+                "    'n_queries': len(mids),",
+                "    'n_fallbacks': 0,",
+                "    'numba_cache_dir': os.environ.get('NUMBA_CACHE_DIR'),",
+                "    'casmi_numba_cache': os.environ.get('CASMI_NUMBA_CACHE'),",
+                "}",
                 "a.report.write_text(json.dumps(rep), encoding='utf-8')",
             ]
         )
@@ -309,7 +331,27 @@ def test_per_shard_numba_cache_dir_isolation(tmp_path: Path, monkeypatch) -> Non
     rep0 = json.loads((run_work / "shard_0.json").read_text(encoding="utf-8"))
     rep1 = json.loads((run_work / "shard_1.json").read_text(encoding="utf-8"))
     assert rep0["numba_cache_dir"] == str(run_work / "numba_cache_0")
+    assert rep0["casmi_numba_cache"] == str(run_work / "numba_cache_0")
     assert rep1["numba_cache_dir"] == str(run_work / "numba_cache_1")
+    assert rep1["casmi_numba_cache"] == str(run_work / "numba_cache_1")
+
+    smoke_work = tmp_path / "smoke_work"
+    stale_smoke = smoke_work / "numba_cache_smoke" / "stale.nbc"
+    stale_smoke.parent.mkdir(parents=True)
+    stale_smoke.write_bytes(b"stale")
+    rep_sm = submit.run(
+        input_root=inp,
+        bundle=bundle,
+        test_path=test_p,
+        sample_csv=sample_p,
+        out_csv=tmp_path / "smoke_out.csv",
+        work_dir=smoke_work,
+        full_rerun=False,
+        gpus=0,
+    )
+    assert not stale_smoke.exists()
+    assert rep_sm["report"]["numba_cache_dir"] == str(smoke_work / "numba_cache_smoke")
+    assert rep_sm["report"]["casmi_numba_cache"] == str(smoke_work / "numba_cache_smoke")
 
 
 def test_force_stage_gpu_env_forces_low_vram_mode(monkeypatch) -> None:
@@ -382,8 +424,10 @@ def test_submit_telemetry_consistency_and_rehearse_vram_and_projection(tmp_path:
                 "    'n_iso_models': 2,",
                 "    'c3_mode': 'online',",
                 "    'staged_gpu_models': os.environ.get('CASMI_FORCE_STAGE_GPU') == '1',",
-                "    'peak_cuda_allocated_mb': 5120.5 if is_s0 else 6144.2,",
-                "    'peak_cuda_reserved_mb': 9000.0 if is_s0 else 11200.5,",
+                "    'peak_cuda_allocated_mb': None if is_s0 else 6144.2,",
+                "    'cuda_peak_alloc_mb': 5120.5,",
+                "    'peak_cuda_reserved_mb': None if is_s0 else 11200.5,",
+                "    'cuda_peak_reserved_mb': 9000.0,",
                 "    'elapsed_s': 1.25 if is_s0 else 1.50,",
                 "    'iso_skipped_deadline': False if is_s0 else True,",
                 "    'c3_online_stats': {'n_gated': len(mids), 'n_scored_total': 10},",
@@ -759,6 +803,17 @@ def test_stage_release_strip_checkpoints_massbank_raw_and_prior_validation(tmp_p
     loaded_emb = torch.load(bundle_emb / "artifacts/bag_f0.pt", map_location="cpu", weights_only=False)
     assert "prior" in loaded_emb and loaded_emb["prior"] is not None
 
+    cfg_cf_no_iso = PipelineConfig(stage1_kind="crossfit", use_isophys=False, c3_mode="off")
+    assert _checkpoint_strip_kind("bag_extra.pt", cfg_cf_no_iso) is None
+    assert _checkpoint_strip_kind("iso_extra.pt", cfg_cf_no_iso) is None
+    assert _checkpoint_strip_kind("isophys.pt", cfg_cf_no_iso) is None
+    assert _checkpoint_strip_kind("c3_writer.pt", cfg_cf_no_iso) is None
+    cfg_online_auto = PipelineConfig(stage1_kind="bag", use_isophys=False, c3_mode="online", c3_writer_ckpt="auto")
+    assert _checkpoint_strip_kind("c3_writer.pt", cfg_online_auto) == "writer"
+    assert _checkpoint_strip_kind("iso_unused.pt", cfg_online_auto) is None
+    assert _checkpoint_strip_kind("bag_unused.pt", cfg_online_auto) is None
+    assert _checkpoint_strip_kind("bag_model.pt", cfg_online_auto) == "bag"
+
 
 def test_catalogue_ident_fallback_and_cross_root_store_key_lookup(tmp_path: Path) -> None:
     enol = "CC(O)=CC(=O)C"
@@ -850,6 +905,23 @@ def test_catalogue_ident_fallback_and_cross_root_store_key_lookup(tmp_path: Path
     with pytest.raises(FileNotFoundError):
         catalogue.Catalogue(store=store_dir, directory=staged_cat)
 
+    bad_ident_len = tmp_path / "bad_ident_len.npy"
+    np.save(bad_ident_len, np.arange(len(smis_o) + 1, dtype=np.uint64))
+    with pytest.raises(ValueError, match="ident.npy shape"):
+        catalogue.Catalogue(store=store_dir, directory=staged_cat, ident_path=bad_ident_len)
+
+    bad_ident_2d = tmp_path / "bad_ident_2d.npy"
+    np.save(bad_ident_2d, np.zeros((len(smis_o), 1), dtype=np.uint64))
+    with pytest.raises(ValueError, match="ident.npy shape"):
+        catalogue.Catalogue(store=store_dir, directory=staged_cat, ident_path=bad_ident_2d)
+
+    override_art = tmp_path / "override_art"
+    override_sub = override_art / "nested"
+    override_sub.mkdir(parents=True)
+    np.save(override_sub / "ident.npy", ident_arr)
+    resolved_id = _resolve_ident_path(store_dir, staged_cat, [override_art, static_root])
+    assert resolved_id == override_sub / "ident.npy"
+
     cat_ok = catalogue.Catalogue(store=store_dir, directory=staged_cat, ident_path=old_cat_dir / "ident.npy")
     np.testing.assert_array_equal(cat_ok.ident[:], ident_arr)
 
@@ -859,6 +931,27 @@ def test_catalogue_ident_fallback_and_cross_root_store_key_lookup(tmp_path: Path
     s_ik2, s_kr2, s_k2, _ = cf_inf._load_store_key_lookup(store_dir, cat_ok, roots=[art_dir, static_root])
     assert s_ik2 is not None and s_kr2 is not None and s_k2 is not None
     assert s_kr2.tolist() == [enol_idx]
+
+    split_root = tmp_path / "split_root"
+    (split_root / "dir_a").mkdir(parents=True)
+    (split_root / "dir_b").mkdir(parents=True)
+    np.save(split_root / "dir_a/key_rows.npy", np.array([enol_idx], dtype=np.int64))
+    np.save(split_root / "dir_b/key.npy", np.asarray([enol_mk.encode("ascii")], dtype="|S14"))
+    _, split_kr, split_k, _ = cf_inf._load_store_key_lookup(store_dir, cat_ok, roots=[split_root])
+    assert split_kr is None and split_k is None
+
+    oob_root = tmp_path / "oob_root"
+    oob_root.mkdir()
+    np.save(oob_root / "key_rows.npy", np.array([len(smis_o)], dtype=np.int64))
+    np.save(oob_root / "key.npy", np.asarray([enol_mk.encode("ascii")], dtype="|S14"))
+    with pytest.raises(ValueError, match="out of range"):
+        cf_inf._load_store_key_lookup(store_dir, cat_ok, roots=[oob_root])
+
+    bad_ik_store = tmp_path / "bad_ik_store"
+    bad_ik_store.mkdir()
+    np.save(bad_ik_store / "ik14.npy", np.asarray([b"A" * 14] * (len(smis_o) + 2), dtype="|S14"))
+    with pytest.raises(ValueError, match="ik14.npy shape"):
+        cf_inf._load_store_key_lookup(bad_ik_store, cat_ok)
 
     cfg_s = scorer.Config(width=32, layers=1, heads=2, embed=16, candidate_width=32, frequencies=8, dropout=0.0)
     m_s = scorer.Scorer(cfg_s)

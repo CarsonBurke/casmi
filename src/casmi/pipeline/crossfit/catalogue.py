@@ -446,6 +446,8 @@ class Catalogue:
         else:
             ident_file = (store_dir / "ident.npy") if (store_dir / "ident.npy").is_file() else (cat_dir / "ident.npy")
         self.ident = np.load(ident_file, mmap_mode="r")
+        if self.ident.ndim != 1 or len(self.ident) != self.n:
+            raise ValueError(f"ident.npy shape {self.ident.shape} incompatible with store_rows {self.n}: {ident_file}")
         self.group_off = np.load(store_dir / "group_off.npy")
         self.group_mass = np.load(store_dir / "group_mass.npy")
         self.group_formula = np.load(store_dir / "group_formula.npy")

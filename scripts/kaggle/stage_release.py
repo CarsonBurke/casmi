@@ -127,9 +127,14 @@ def _checkpoint_strip_kind(rel: str, cfg) -> str | None:
             iso_rels = tuple(getattr(cfg, "iso_ckpts", ()))
             if (iso_rels and rel in iso_rels) or (not iso_rels and rel == "isophys.pt"):
                 return "iso"
-        writer_rel = str(getattr(cfg, "c3_writer_ckpt", "") or "")
-        if writer_rel not in ("", "auto") and rel == writer_rel:
-            return "writer"
+        c3_mode = cfg.effective_c3_mode() if hasattr(cfg, "effective_c3_mode") else ("static" if cfg.use_c3 else "off")
+        if c3_mode == "online":
+            writer_rel = str(getattr(cfg, "c3_writer_ckpt", "") or "")
+            if writer_rel not in ("", "auto") and rel == writer_rel:
+                return "writer"
+            if writer_rel == "auto" and rel == "c3_writer.pt":
+                return "writer"
+        return None
     name = p.name
     if name.startswith("bag_"):
         return "bag"
