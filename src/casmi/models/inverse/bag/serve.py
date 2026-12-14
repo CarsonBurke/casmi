@@ -80,18 +80,8 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
     for i in range(n):
         m_arr = np.asarray(mzs_col[i] or [], dtype=np.float32)
         it_arr = np.asarray(its_col[i] or [], dtype=np.float32)
-        k = min(len(m_arr), len(it_arr))
-        if k > 0:
-            m_arr, it_arr = m_arr[:k], it_arr[:k]
-            valid_p = np.isfinite(m_arr) & np.isfinite(it_arr) & (it_arr > 0)
-            m_arr, it_arr = m_arr[valid_p], it_arr[valid_p]
-            if len(m_arr) > 0:
-                keep = np.sort(np.argsort(-it_arr)[: pack.PEAKS]) if len(m_arr) > pack.PEAKS else np.arange(len(m_arr))
-                top = float(it_arr.max())
-                mz[i, : len(keep)] = m_arr[keep]
-                inten[i, : len(keep)] = np.clip(it_arr[keep] / top, 0.0, 1.0)
-                count[i] = len(keep)
         pmz_raw = pmz_col[i]
+        pmz = float("nan")
         if pmz_raw is not None and np.isfinite(float(pmz_raw)):
             pmz = float(pmz_raw)
             precursor[i] = pmz
@@ -102,6 +92,21 @@ def _pack_test_spectra(df: pl.DataFrame, adduct_names: list[str]) -> tuple[Simpl
             adduct[i] = aid
             positive[i] = bool(pos_vocab[aid])
             neutral[i] = pa.neutral_mass(pmz) if pa is not None else pmz
+        k = min(len(m_arr), len(it_arr))
+        if k > 0:
+            m_arr, it_arr = m_arr[:k], it_arr[:k]
+            valid_p = np.isfinite(m_arr) & (m_arr > 0) & np.isfinite(it_arr) & (it_arr > 0)
+            m_arr, it_arr = m_arr[valid_p], it_arr[valid_p]
+            if len(m_arr) > 0 and np.isfinite(pmz):
+                below = m_arr <= pmz + 2.0
+                if below.any():
+                    m_arr, it_arr = m_arr[below], it_arr[below]
+            if len(m_arr) > 0:
+                keep = np.sort(np.argsort(-it_arr)[: pack.PEAKS]) if len(m_arr) > pack.PEAKS else np.arange(len(m_arr))
+                top = float(it_arr.max())
+                mz[i, : len(keep)] = m_arr[keep]
+                inten[i, : len(keep)] = np.clip(it_arr[keep] / top, 0.0, 1.0)
+                count[i] = len(keep)
         c0, c1, c2, ok = _parse_ce(ce_col[i])
         ce[i] = (c0, c1, c2)
         has_ce[i] = ok

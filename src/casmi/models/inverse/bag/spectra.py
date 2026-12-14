@@ -160,10 +160,10 @@ def _iso(mz, w, n, pmz, out):
 
 
 @njit(cache=True, nogil=True)
-def _iso_raw(mz, w, n, pmz, z, out):
+def _iso_raw(mz, w, n, n_kept, pmz, z, out):
     out[:] = 0.0
     out[5] = min(max(pmz / 1000.0, 0.0), 5.0)
-    out[7] = math.log1p(n) / 5.0
+    out[7] = math.log1p(n_kept) / 5.0
     if pmz <= 10.0 or n <= 0:
         return
     inv_z = 1.0 / max(z, 1)
@@ -286,7 +286,7 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
             if raw_iso:
                 a_r = adduct[r]
                 z_r = charge[a_r] if 0 <= a_r < len(charge) else 1
-                _iso_raw(mz[r], inten[r], count[r], prec[r], z_r, sc_iso[g])
+                _iso_raw(mz[r], inten[r], count[r], kept[u, s], prec[r], z_r, sc_iso[g])
             else:
                 _iso(buf_mz, buf_w, kept[u, s], prec[r], sc_iso[g])
         u_scans[u] = n_scans

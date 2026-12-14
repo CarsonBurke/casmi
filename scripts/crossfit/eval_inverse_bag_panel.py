@@ -240,10 +240,17 @@ def main() -> None:
     own_df = struct.select(pl.concat_list("key", "train_ik14s").alias("ik14"), "key").explode("ik14", empty_as_null=True).unique(["ik14", "key"])
     own_map = dict(zip(own_df["ik14"].to_list(), own_df["key"].to_list(), strict=True))
 
+    from casmi.models.inverse.bag.serve import TOPK
+
     spec_mids, spec_ranks, spec_keys = [], [], []
     for mid, rows, s1, x in zip(mol_ids, r_rows, r_s1, r_x, strict=True):
-        ks = [row_to_key[int(r)] for r in rows.tolist()]
-        top = rank_top25(ks, s1 + x, None, 0.0, 0.5, 1.0)
+        if len(rows) > TOPK:
+            sp_idx = np.argsort(-s1, kind="stable")[:TOPK]
+            rows_s, s1_s, x_s = rows[sp_idx], s1[sp_idx], x[sp_idx]
+        else:
+            rows_s, s1_s, x_s = rows, s1, x
+        ks = [row_to_key[int(r)] for r in rows_s.tolist()]
+        top = rank_top25(ks, s1_s + x_s, None, 0.0, 0.5, 1.0)
         for rnk, k in enumerate(top):
             spec_mids.append(mid)
             spec_ranks.append(rnk)
