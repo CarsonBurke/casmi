@@ -414,25 +414,30 @@ def _compute_candidate_scores(
     n_c = len(base_i)
     if n_c == 0:
         return np.zeros(0, dtype=np.float64)
+    base_clean = np.nan_to_num(base_i, nan=0.0, posinf=0.0, neginf=0.0)
+    prior_clean = np.nan_to_num(cand_prior_i, nan=0.0, posinf=0.0, neginf=0.0)
+    iso_clean = np.nan_to_num(cand_iso_i, nan=0.0, posinf=0.0, neginf=0.0) if has_iso_i else cand_iso_i
+    an_clean = np.nan_to_num(cand_an_i, nan=0.0, posinf=0.0, neginf=0.0) if has_an_i else cand_an_i
     if not cfg.has_iso_component_weights() and cfg.prior_margin_scale == 0.0:
-        sc = cfg.w_bag * base_i + cfg.alpha_prior * cand_prior_i
+        sc = cfg.w_bag * base_clean + cfg.alpha_prior * prior_clean
         if has_iso_i:
-            sc = sc + cfg.w_iso * cand_iso_i
+            sc = sc + cfg.w_iso * iso_clean
         if has_an_i:
-            sc = sc + cfg.w_an * cand_an_i
-        return sc
-    spec_sc = cfg.w_bag * base_i
+            sc = sc + cfg.w_an * an_clean
+        return np.nan_to_num(sc, nan=0.0, posinf=0.0, neginf=0.0)
+    spec_sc = cfg.w_bag * base_clean
     if has_iso_i:
         spec_sc = spec_sc + _compute_iso_fusion_term(
             cfg,
-            cand_iso_i,
+            iso_clean,
             cand_iso_ll_gen_i,
             cand_iso_bilat_i,
             cand_iso_slate_i,
             cand_iso_valid_i,
         )
     if has_an_i:
-        spec_sc = spec_sc + cfg.w_an * cand_an_i
+        spec_sc = spec_sc + cfg.w_an * an_clean
+    spec_sc = np.nan_to_num(spec_sc, nan=0.0, posinf=0.0, neginf=0.0)
     eff_alpha = float(cfg.alpha_prior)
     if cfg.prior_margin_scale > 0.0 and eff_alpha != 0.0 and n_c >= 2:
         vals = spec_sc
@@ -453,7 +458,7 @@ def _compute_candidate_scores(
             if not math.isfinite(spec_margin) or spec_margin < 0.0:
                 spec_margin = 0.0
             eff_alpha = eff_alpha / (1.0 + spec_margin / float(cfg.prior_margin_scale))
-    return spec_sc + eff_alpha * cand_prior_i
+    return np.nan_to_num(spec_sc + eff_alpha * prior_clean, nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def _shift_mzs_pos(mzs, delta: float):
@@ -3819,13 +3824,20 @@ def predict_dataframe(
             else None
         )
         extra_k = max((len(v) for v in per_mol.values()), default=0) if per_mol else 0
-        raw_an = assets.analog_index.search_batch(
-            q_df_an,
-            rem_rows,
-            removed_keys=rem_keys_eff,
-            top_k=128 + extra_k,
-            hidden_electron_shift=resolved_shift,
-        )
+        try:
+            raw_an = assets.analog_index.search_batch(
+                q_df_an,
+                rem_rows,
+                removed_keys=rem_keys_eff,
+                top_k=128 + extra_k,
+                hidden_electron_shift=resolved_shift,
+            )
+        except torch.cuda.OutOfMemoryError as exc:
+            _clear_cuda_cache(device)
+            if strict:
+                raise
+            errors.append(f"analog_oom: {type(exc).__name__}: {exc}")
+            raw_an = []
         if eff_release_transient and hasattr(assets.analog_index, "release_coo"):
             assets.analog_index.release_coo()
         ref_smiles_map: dict[str, str] = getattr(assets.analog_index, "ref_smiles", {})
@@ -4085,26 +4097,44 @@ def predict_dataframe(
                             if "per_bag_excl_ik14_hashes" in sig_params and excl_per_bag is not None:
                                 iso_kwargs["per_bag_excl_ik14_hashes"] = excl_per_bag
                             used_isophys_analog = True
-                if len(iso_models) == 1:
-                    with _staged_on_device([iso_models[0]], device, stage_gpu):
-                        iso_out = iso_score.score_raw_bags_candidates(
-                            iso_models[0],
-                            raw_bags,
-                            iso_smis,
-                            device,
-                            **iso_kwargs,
-                        )
-                else:
-                    iso_out = iso_score.score_raw_bags_candidates_ensemble(
-                        iso_models,
-                        raw_bags,
-                        iso_smis,
-                        device,
-                        stage_gpu=stage_gpu,
-                        **iso_kwargs,
-                    )
+                iso_out = None
+                for _iso_try in range(2):
+                    try:
+                        if len(iso_models) == 1:
+                            with _staged_on_device([iso_models[0]], device, stage_gpu):
+                                iso_out = iso_score.score_raw_bags_candidates(
+                                    iso_models[0],
+                                    raw_bags,
+                                    iso_smis,
+                                    device,
+                                    **iso_kwargs,
+                                )
+                        else:
+                            iso_out = iso_score.score_raw_bags_candidates_ensemble(
+                                iso_models,
+                                raw_bags,
+                                iso_smis,
+                                device,
+                                stage_gpu=stage_gpu,
+                                **iso_kwargs,
+                            )
+                        break
+                    except torch.cuda.OutOfMemoryError as exc:
+                        _clear_cuda_cache(device)
+                        if _iso_try == 0 and "pair_budget" in iso_kwargs:
+                            iso_kwargs["pair_budget"] = max(32_000, int(iso_kwargs["pair_budget"]) // 2)
+                            continue
+                        if strict:
+                            raise
+                        errors.append(f"isophys_oom: {type(exc).__name__}: {exc}")
+                        iso_out = None
                 _clear_cuda_cache(device)
-                for q_i, sel, res in zip(active_idx, iso_sel, iso_out, strict=True):
+                if iso_out is None:
+                    iso_partial_deadline += len(active_idx)
+                    iso_iter: list = []
+                else:
+                    iso_iter = list(zip(active_idx, iso_sel, iso_out, strict=True))
+                for q_i, sel, res in iso_iter:
                     n_c = len(cand_smis[q_i])
                     arr = np.asarray(res["score"], dtype=np.float64)
                     raw_valid = res.get("valid")

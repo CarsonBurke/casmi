@@ -793,6 +793,7 @@ def _base_env(
     env["PYTHONPATH"] = os.pathsep.join(paths)
     env["CASMI_SRC"] = str(src_dir)
     env.pop("CASMI_PARENT_SRC", None)
+    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     if force_fp16:
         env["CASMI_FORCE_FP16"] = "1"
     else:
@@ -1380,7 +1381,7 @@ def main() -> int:
     ap.add_argument("--shards", type=int, default=None)
     ap.add_argument("--force-fp16", action="store_true")
     ap.add_argument("--force-stage-gpu", action="store_true")
-    a = ap.parse_args()
+    a, _ = ap.parse_known_args()
 
     test_path = a.test or _find_unique(a.input_root, "test.parquet")
     sample_csv = a.sample or _find_unique(a.input_root, "sample_submission.csv")
@@ -1404,4 +1405,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    rc = main()
+    if rc:
+        raise SystemExit(rc)
