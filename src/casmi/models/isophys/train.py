@@ -32,7 +32,7 @@ from casmi.models.isophys.data import (
 from casmi.models.isophys.model import IsoPhysModel, listwise_loss, peak_contrast_loss, swap_variance_loss
 from casmi.nn.checkpoint import save_atomic
 from casmi.nn.cuda_graph import compiled, use_expandable_segments
-from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
+from casmi.nn.training import EMA, GraphedUpdate, lr_at, make_optimizers, set_lr_scale
 from casmi.pipeline.crossfit import ROOT
 
 
@@ -484,26 +484,24 @@ def _build_phase1_step(model: IsoPhysModel, shape, cfg: TrainConfig):
     return compiled(_fn, variants=4, mode=cfg.compile_mode, fullgraph=False) if cfg.compile_mode != "eager" else _fn
 
 
-def _build_phase2_step(model: IsoPhysModel, shape, cfg: TrainConfig, max_bags: int, K: int):
-    do_swap = bool(cfg.swap_var_weight > 0.0 or cfg.swap_gen_weight > 0.0)
+def _build_phase2_stitched_steps(model: IsoPhysModel, shape, cfg: TrainConfig, max_bags: int, K: int):
     do_peak_contrast = bool(cfg.peak_contrast_weight > 0.0 and cfg.model.bilat_enabled)
 
-    def _fn(
-        v: dict[str, torch.Tensor],
-        cand_valid: torch.Tensor,
-        v_sw: dict[str, torch.Tensor],
-        sw_bag: torch.Tensor,
-        sw_pair: torch.Tensor,
-        sw_w: torch.Tensor,
-        sw_scale: torch.Tensor,
-        swap_ok: torch.Tensor,
-    ):
-        ce_true = v["s_ce_true"][v["i_spec"].long()]
+    def _enc_fn(v: dict[str, torch.Tensor]):
         batch, matching = expand(v, shape)
         enc = model.encode_molecules_full(batch)
-        projected = enc["projected"]
-        fg_slot_bias = enc["fg_slot_bias"]
-        atom_h = enc["atom_h"]
+        return enc["projected"], enc["fg_slot_bias"], enc["atom_h"], batch, matching
+
+    def _real_fn(
+        projected: torch.Tensor,
+        fg_slot_bias: torch.Tensor | None,
+        atom_h: torch.Tensor | None,
+        batch: dict[str, torch.Tensor],
+        matching: dict[str, torch.Tensor],
+        v: dict[str, torch.Tensor],
+        cand_valid: torch.Tensor,
+    ):
+        ce_true = v["s_ce_true"][v["i_spec"].long()]
         out = model.score_projected_bags(
             projected,
             fg_slot_bias,
@@ -522,7 +520,6 @@ def _build_phase2_step(model: IsoPhysModel, shape, cfg: TrainConfig, max_bags: i
             atom_h=atom_h,
             return_peak_contrast=do_peak_contrast,
         )
-
         ll_gen_mat = out["ll_gen_bag"].view(max_bags, K)
         score_mat = out["score"].view(max_bags, K)
         r_bilat_mat = out["r_bilat"].view(max_bags, K)
@@ -548,42 +545,12 @@ def _build_phase2_step(model: IsoPhysModel, shape, cfg: TrainConfig, max_bags: i
         w_s = v["i_weight"].float() * valid_s
         loss_ce = (out["ce_aux_loss"] * w_s).sum() / w_s.sum().clamp(min=1.0)
 
-        loss_swap_bilat = torch.zeros((), device=v["n"].device, dtype=torch.float32)
-        loss_swap_gen = torch.zeros((), device=v["n"].device, dtype=torch.float32)
-        if do_swap:
-            sw_batch, sw_match = expand(v_sw, shape)
-            sw_match["spec_pmz"] = sw_match["spec_pmz"] * sw_scale
-            sw_batch["precursor_mz"] = sw_match["spec_pmz"].float()
-            sw_match["peak_mz"] = sw_match["peak_mz"] * sw_scale[sw_batch["peak_spec"].long()]
-            sw_batch["log_range"] = sw_batch["log_range"] + torch.log(sw_scale.float().clamp(min=0.1))
-            out_sw = model.score_projected_bags(
-                projected,
-                fg_slot_bias,
-                sw_batch,
-                sw_match,
-                sw_bag,
-                sw_pair,
-                sw_w,
-                max_bags,
-                max_bags * K,
-                edges=shape.edges,
-                hits=cfg.hits,
-                presorted=True,
-                ce_true=None,
-                use_bilateral=cfg.model.bilat_enabled,
-                atom_h=atom_h,
-            )
-            loss_swap_bilat = swap_ok * swap_variance_loss(out_sw["r_bilat"].view(max_bags, K), cand_valid)
-            loss_swap_gen = swap_ok * swap_variance_loss(out_sw["ll_gen_bag"].view(max_bags, K), cand_valid)
-
         loss = (
             cfg.mle_weight * loss_mle
             + cfg.list_gen_weight * loss_list_gen
             + cfg.list_joint_weight * loss_list_joint
             + cfg.peak_contrast_weight * loss_pk_con
             + cfg.bilat_l2_weight * loss_bilat_l2
-            + cfg.swap_var_weight * loss_swap_bilat
-            + cfg.swap_gen_weight * loss_swap_gen
             + cfg.model.ce_aux_weight * loss_ce
         )
         bag_ok = cand_valid[:, 0] & (cand_valid.sum(dim=1) >= 2)
@@ -596,8 +563,6 @@ def _build_phase2_step(model: IsoPhysModel, shape, cfg: TrainConfig, max_bags: i
                 loss_list_gen.detach(),
                 loss_list_joint.detach(),
                 loss_pk_con.detach(),
-                loss_swap_bilat.detach(),
-                loss_swap_gen.detach(),
                 top1.detach(),
                 out["edge_overflow"].float().detach(),
                 out["hit_overflow"].float().detach(),
@@ -605,7 +570,136 @@ def _build_phase2_step(model: IsoPhysModel, shape, cfg: TrainConfig, max_bags: i
         )
         return loss, metrics
 
-    return compiled(_fn, variants=4, mode=cfg.compile_mode, fullgraph=False) if cfg.compile_mode != "eager" else _fn
+    def _swap_fn(
+        projected: torch.Tensor,
+        fg_slot_bias: torch.Tensor | None,
+        atom_h: torch.Tensor | None,
+        v_sw: dict[str, torch.Tensor],
+        sw_bag: torch.Tensor,
+        sw_pair: torch.Tensor,
+        sw_w: torch.Tensor,
+        sw_scale: torch.Tensor,
+        swap_ok: torch.Tensor,
+        cand_valid: torch.Tensor,
+    ):
+        sw_batch, sw_match = expand(v_sw, shape)
+        sw_match["spec_pmz"] = sw_match["spec_pmz"] * sw_scale
+        sw_batch["precursor_mz"] = sw_match["spec_pmz"].float()
+        sw_match["peak_mz"] = sw_match["peak_mz"] * sw_scale[sw_batch["peak_spec"].long()]
+        sw_batch["log_range"] = sw_batch["log_range"] + torch.log(sw_scale.float().clamp(min=0.1))
+        out_sw = model.score_projected_bags(
+            projected,
+            fg_slot_bias,
+            sw_batch,
+            sw_match,
+            sw_bag,
+            sw_pair,
+            sw_w,
+            max_bags,
+            max_bags * K,
+            edges=shape.edges,
+            hits=cfg.hits,
+            presorted=True,
+            ce_true=None,
+            use_bilateral=cfg.model.bilat_enabled,
+            atom_h=atom_h,
+        )
+        loss_swap_bilat = swap_ok * swap_variance_loss(out_sw["r_bilat"].view(max_bags, K), cand_valid)
+        loss_swap_gen = swap_ok * swap_variance_loss(out_sw["ll_gen_bag"].view(max_bags, K), cand_valid)
+        loss_sw = cfg.swap_var_weight * loss_swap_bilat + cfg.swap_gen_weight * loss_swap_gen
+        return loss_sw, torch.stack((loss_swap_bilat.detach(), loss_swap_gen.detach()))
+
+    if cfg.compile_mode == "eager":
+        return _enc_fn, _real_fn, _swap_fn
+    return (
+        compiled(_enc_fn, variants=4, mode=cfg.compile_mode, fullgraph=False),
+        compiled(_real_fn, variants=4, mode=cfg.compile_mode, fullgraph=False),
+        compiled(_swap_fn, variants=4, mode=cfg.compile_mode, fullgraph=False),
+    )
+
+
+def _run_phase2_stitched_backward(
+    enc_fn,
+    real_fn,
+    swap_fn,
+    v: dict[str, torch.Tensor],
+    cand_valid: torch.Tensor,
+    v_sw: dict[str, torch.Tensor],
+    sw_bag: torch.Tensor,
+    sw_pair: torch.Tensor,
+    sw_w: torch.Tensor,
+    sw_scale: torch.Tensor,
+    swap_ok: torch.Tensor,
+    *,
+    do_swap_this: bool,
+    swap_mult: float,
+    grad_accum: int,
+    use_atom_h: bool,
+    amp_device_type: str,
+) -> torch.Tensor:
+    with torch.autocast(amp_device_type, dtype=torch.bfloat16, enabled=amp_device_type == "cuda"):
+        projected, fg_slot_bias, atom_h, batch, matching = enc_fn(v)
+
+    p_r = projected.detach().requires_grad_(True)
+    fg_r = fg_slot_bias.detach().requires_grad_(True) if fg_slot_bias is not None else None
+    ah_r = atom_h.detach().requires_grad_(True) if (atom_h is not None and use_atom_h) else None
+
+    with torch.autocast(amp_device_type, dtype=torch.bfloat16, enabled=amp_device_type == "cuda"):
+        loss_real, m_real = real_fn(p_r, fg_r, ah_r, batch, matching, v, cand_valid)
+    (loss_real / float(grad_accum)).backward()
+
+    g_p = p_r.grad
+    g_fg = fg_r.grad if fg_r is not None else None
+    g_ah = ah_r.grad if ah_r is not None else None
+
+    if do_swap_this:
+        p_s = projected.detach().requires_grad_(True)
+        fg_s = fg_slot_bias.detach().requires_grad_(True) if fg_slot_bias is not None else None
+        ah_s = atom_h.detach().requires_grad_(True) if (atom_h is not None and use_atom_h) else None
+        with torch.autocast(amp_device_type, dtype=torch.bfloat16, enabled=amp_device_type == "cuda"):
+            loss_sw, m_sw = swap_fn(p_s, fg_s, ah_s, v_sw, sw_bag, sw_pair, sw_w, sw_scale, swap_ok, cand_valid)
+        (float(swap_mult) * loss_sw / float(grad_accum)).backward()
+        if p_s.grad is not None:
+            g_p = p_s.grad if g_p is None else (g_p + p_s.grad)
+        if fg_s is not None and fg_s.grad is not None:
+            g_fg = fg_s.grad if g_fg is None else (g_fg + fg_s.grad)
+        if ah_s is not None and ah_s.grad is not None:
+            g_ah = ah_s.grad if g_ah is None else (g_ah + ah_s.grad)
+        loss_tot = m_real[0] + loss_sw.detach()
+        sw_b, sw_g = m_sw[0], m_sw[1]
+    else:
+        loss_tot = m_real[0]
+        sw_b = torch.zeros_like(loss_tot)
+        sw_g = torch.zeros_like(loss_tot)
+
+    outs_t: list[torch.Tensor] = []
+    grads_t: list[torch.Tensor] = []
+    if g_p is not None:
+        outs_t.append(projected)
+        grads_t.append(g_p)
+    if fg_slot_bias is not None and g_fg is not None:
+        outs_t.append(fg_slot_bias)
+        grads_t.append(g_fg)
+    if atom_h is not None and use_atom_h and g_ah is not None:
+        outs_t.append(atom_h)
+        grads_t.append(g_ah)
+    if outs_t:
+        torch.autograd.backward(outs_t, grads_t)
+
+    return torch.stack(
+        (
+            loss_tot,
+            m_real[1],
+            m_real[2],
+            m_real[3],
+            m_real[4],
+            sw_b,
+            sw_g,
+            m_real[5],
+            m_real[6],
+            m_real[7],
+        )
+    )
 
 
 def train(cfg: TrainConfig) -> dict:
@@ -652,6 +746,7 @@ def train(cfg: TrainConfig) -> dict:
     if cfg.phase == 1:
         ds = Phase1Dataset(fold, cfg, shape, seed=cfg.seed)
         step_fn = _build_phase1_step(model, shape, cfg)
+        p2_fns = None
         metric_names = ("loss", "ll_gen", "ll_obs", "ll_miss", "expl", "edge_ovf", "hit_ovf")
     else:
         bank_path = ROOT / f"data/tmp/isophys_negbank_f{cfg.held}_s2_v2.npz"
@@ -662,7 +757,8 @@ def train(cfg: TrainConfig) -> dict:
             print(f"negative bank built in {time.monotonic()-t_b:.1f}s", flush=True)
         ds = Phase2Dataset(fold, cfg, shape, bank_path, seed=cfg.seed)
         max_bags = min(12, shape.mols // cfg.cands_per_bag)
-        step_fn = _build_phase2_step(model, shape, cfg, max_bags, cfg.cands_per_bag)
+        step_fn = None
+        p2_fns = _build_phase2_stitched_steps(model, shape, cfg, max_bags, cfg.cands_per_bag)
         metric_names = ("loss", "mle", "list_gen", "list_joint", "pk_con", "swap_bilat", "swap_gen", "top1", "edge_ovf", "hit_ovf")
 
     loader = DataLoader(
@@ -688,63 +784,89 @@ def train(cfg: TrainConfig) -> dict:
     opts = make_optimizers(model, _hidden_matrices(model), cfg, lr_scale=lr_scale)
     ema_half = min(max(10, int(round(cfg.ema_epochs * steps_per_epoch))), max(10, total_steps // 10))
     ema_params = [p for p in model.parameters() if p.requires_grad]
-    ema = EMA(ema_params, decay=math.exp(-math.log(2.0) / ema_half))
+    ema = EMA(ema_params, decay=math.exp(-math.log(2.0) / ema_half), fused=(device.type == "cuda"))
+    updater = GraphedUpdate(
+        ema_params,
+        opts,
+        ema,
+        cfg.max_grad_norm if cfg.max_grad_norm > 0.0 else 1e9,
+        enabled=(cfg.graphed_update and device.type == "cuda"),
+    )
 
     step = 0
     accum = 0
+    micro_step = 0
     t0 = time.monotonic()
     last_log = t0
-    running = np.zeros(len(metric_names), dtype=np.float64)
+    running = torch.zeros(len(metric_names), device=device, dtype=torch.float64)
     running_n = 0
+    do_swap_any = bool(cfg.swap_var_weight > 0.0 or cfg.swap_gen_weight > 0.0)
+    swap_every = max(1, int(cfg.swap_every_steps))
 
     for opt in opts:
         opt.zero_grad(set_to_none=True)
 
     for item in loader:
         v = _to_device(item["tensors"], device)
-        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            if cfg.phase == 1:
+        if cfg.phase == 1:
+            assert step_fn is not None
+            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
                 loss, m_vec = step_fn(v)
-            else:
-                cand_valid = item["cand_valid"].to(device, non_blocking=True)
-                v_sw = dict(v)
-                v_sw["n"] = item["swap_n"].to(device, non_blocking=True)
-                v_sw["i_mol"] = item["swap_i_mol"].to(device, non_blocking=True)
-                v_sw["i_spec"] = item["swap_i_spec"].to(device, non_blocking=True)
-                sw_bag = item["swap_i_bag"].to(device, non_blocking=True).long()
-                sw_pair = item["swap_i_pair"].to(device, non_blocking=True).long()
-                sw_w = item["swap_i_weight"].to(device, non_blocking=True).float()
-                sw_scale = item["swap_scale"].to(device, non_blocking=True)
-                swap_ok = item["swap_ok"].to(device, non_blocking=True)
-                loss, m_vec = step_fn(v, cand_valid, v_sw, sw_bag, sw_pair, sw_w, sw_scale, swap_ok)
+            (loss / cfg.grad_accum).backward()
+        else:
+            assert p2_fns is not None
+            enc_fn, real_fn, swap_fn = p2_fns
+            cand_valid = item["cand_valid"].to(device, non_blocking=True)
+            v_sw = dict(v)
+            v_sw["n"] = item["swap_n"].to(device, non_blocking=True)
+            v_sw["i_mol"] = item["swap_i_mol"].to(device, non_blocking=True)
+            v_sw["i_spec"] = item["swap_i_spec"].to(device, non_blocking=True)
+            sw_bag = item["swap_i_bag"].to(device, non_blocking=True).long()
+            sw_pair = item["swap_i_pair"].to(device, non_blocking=True).long()
+            sw_w = item["swap_i_weight"].to(device, non_blocking=True).float()
+            sw_scale = item["swap_scale"].to(device, non_blocking=True)
+            swap_ok = item["swap_ok"].to(device, non_blocking=True)
+            do_swap_this = do_swap_any and (micro_step % swap_every == 0)
+            m_vec = _run_phase2_stitched_backward(
+                enc_fn,
+                real_fn,
+                swap_fn,
+                v,
+                cand_valid,
+                v_sw,
+                sw_bag,
+                sw_pair,
+                sw_w,
+                sw_scale,
+                swap_ok,
+                do_swap_this=do_swap_this,
+                swap_mult=float(swap_every),
+                grad_accum=cfg.grad_accum,
+                use_atom_h=bool(cfg.model.bilat_peak_atom),
+                amp_device_type=device.type,
+            )
 
-        (loss / cfg.grad_accum).backward()
+        micro_step += 1
         accum += 1
-        running += m_vec.cpu().numpy()
+        running.add_(m_vec.double())
         running_n += 1
 
         if accum < cfg.grad_accum:
             continue
 
         scale = lr_at(step, total_steps, warmup_steps, cfg) / max(cfg.lr, 1e-12)
-        set_lr_scale(opts, scale)
-        if cfg.max_grad_norm > 0.0:
-            torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
-        for opt in opts:
-            opt.step()
-            opt.zero_grad(set_to_none=True)
-        ema.update()
+        updater(scale)
         step += 1
         accum = 0
 
         if step % cfg.log_every_steps == 0 or step == 1 or step == total_steps:
+            avg = (running / max(running_n, 1)).cpu().numpy()
             now = time.monotonic()
             dt = max(now - last_log, 1e-6)
             last_log = now
-            avg = running / max(running_n, 1)
             msg = " ".join(f"{k}={v_:.4f}" for k, v_ in zip(metric_names, avg.tolist(), strict=True))
             print(f"step={step}/{total_steps} lr_s={scale:.3f} s/it={dt/max(running_n,1):.3f} {msg}", flush=True)
-            running.fill(0.0)
+            running.zero_()
             running_n = 0
 
         if step % cfg.eval_every_steps == 0 or step == total_steps:
@@ -800,6 +922,10 @@ def main() -> None:
     p.add_argument("--bilat-v3-pair-bias", action="store_true")
     p.add_argument("--bilat-scan-veto", action="store_true")
     p.add_argument("--bilat-bound", type=float, default=0.0)
+    p.add_argument("--no-checkpoint-energies", action="store_true")
+    p.add_argument("--no-bilat-checkpoint", action="store_true")
+    p.add_argument("--swap-every-steps", type=int, default=1)
+    p.add_argument("--graphed-update", action="store_true")
     p.add_argument("--peak-contrast-weight", type=float, default=0.0)
     p.add_argument("--peak-contrast-margin", type=float, default=1.0)
     p.add_argument("--list-label-smoothing", type=float, default=0.0)
@@ -821,6 +947,8 @@ def main() -> None:
         bilat_v3_pair_bias=args.bilat_v3_pair_bias,
         bilat_scan_veto=args.bilat_scan_veto,
         bilat_bound=args.bilat_bound,
+        checkpoint_energies=not args.no_checkpoint_energies,
+        bilat_checkpoint=not args.no_bilat_checkpoint,
     )
     cfg = TrainConfig(
         model=m_cfg,
@@ -844,6 +972,8 @@ def main() -> None:
         peak_contrast_margin=args.peak_contrast_margin,
         list_label_smoothing=args.list_label_smoothing,
         bilat_l2_weight=args.bilat_l2_weight,
+        swap_every_steps=args.swap_every_steps,
+        graphed_update=args.graphed_update,
         log_every_steps=args.log_every_steps,
         eval_every_steps=args.eval_every_steps,
         compile_mode=args.compile_mode,

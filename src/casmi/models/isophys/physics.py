@@ -8,6 +8,7 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint as rematerialize
 
 from casmi.core.chem import ELEMENT_INDEX, ELEMENTS
+from casmi.core.molgraph import N_BOND_CODES, SPD_MASKED, SPD_SELF
 from casmi.models.e2s.gpumatch import COL_ALL, COL_CARRIER, COL_EITHER, COL_PLAIN, SCALE, columns, match
 from casmi.models.forward.cascade import CascadeContext, FragmentCascadeBlock, _build_byte_table
 from casmi.models.forward.data import (
@@ -667,34 +668,44 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
             return self.formula_lin(feat.to(self.formula_lin.weight.dtype))
         return self.formula_lin(torch.cat((torch.log1p(f_sub), (f_sub > 0).float()), dim=-1).to(self.formula_lin.weight.dtype))
 
+    def _fast_attention_bias(self, pair_code: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+        zero = self.mol.virtual_bias.new_zeros(1, self.mol.heads)
+        spd_tbl = torch.cat([self.mol.spd_bias.weight, self.mol.virtual_bias, zero], dim=0).to(dtype)
+        bond_tbl = torch.cat([self.mol.bond_bias.weight, zero], dim=0).to(dtype)
+        spd = pair_code // N_BOND_CODES
+        bond = pair_code % N_BOND_CODES
+        masked = spd == SPD_MASKED
+        spd_s = torch.where(masked, SPD_SELF, spd)
+        bias = (spd_tbl[spd_s] + bond_tbl[bond]).permute(0, 3, 1, 2)
+        return bias.masked_fill(masked[:, None], -torch.inf)
+
     def _encode_mol_graph(self, indexed: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        if self.rich_bond_bias is None:
-            return self.mol(indexed["tok_feat"], indexed["tok_kind"], indexed["pair_code"], indexed["mol_tok"])
         pair_code = indexed["pair_code"]
         rows, L, _ = pair_code.shape
         x = embed_sum(indexed["tok_feat"], self.mol.atom_emb)
         g = self.mol.global_tok.view(1, -1)
         x = torch.where((indexed["tok_kind"] == 1)[:, None], g.to(x.dtype), x).view(rows, L, -1)
-        bias = self.mol.attention_bias(pair_code, x.dtype)
+        bias = self._fast_attention_bias(pair_code, x.dtype)
 
-        bt = indexed["bond_tok"]
-        if bt.shape[0] > 0:
-            bf = indexed["bond_feat"]
-            u, v = bt[:, 0], bt[:, 1]
-            tk = indexed["tok_kind"]
-            valid_b = (u != v) & (tk[u] == 2) & (tk[v] == 2)
-            b_code = bf[:, 0].clamp(0, 4) * 4 + bf[:, 1].clamp(0, 1) * 2 + bf[:, 2].clamp(0, 1)
-            b_val = self.rich_bond_bias(b_code).to(bias.dtype) * valid_b[:, None].to(bias.dtype)
-            row_i = torch.div(u, L, rounding_mode="floor")
-            lu = torch.remainder(u, L)
-            lv = torch.remainder(v, L)
-            ll = L * L
-            idx_uv = row_i * ll + lu * L + lv
-            idx_vu = row_i * ll + lv * L + lu
-            add_flat = torch.zeros((rows * ll, self.mol.heads), device=bias.device, dtype=bias.dtype)
-            add_flat.index_add_(0, idx_uv, b_val)
-            add_flat.index_add_(0, idx_vu, b_val)
-            bias = bias + add_flat.view(rows, L, L, self.mol.heads).permute(0, 3, 1, 2)
+        if self.rich_bond_bias is not None:
+            bt = indexed["bond_tok"]
+            if bt.shape[0] > 0:
+                bf = indexed["bond_feat"]
+                u, v = bt[:, 0], bt[:, 1]
+                tk = indexed["tok_kind"]
+                valid_b = (u != v) & (tk[u] == 2) & (tk[v] == 2)
+                b_code = bf[:, 0].clamp(0, 4) * 4 + bf[:, 1].clamp(0, 1) * 2 + bf[:, 2].clamp(0, 1)
+                b_val = self.rich_bond_bias(b_code).to(bias.dtype) * valid_b[:, None].to(bias.dtype)
+                row_i = torch.div(u, L, rounding_mode="floor")
+                lu = torch.remainder(u, L)
+                lv = torch.remainder(v, L)
+                ll = L * L
+                idx_uv = row_i * ll + lu * L + lv
+                idx_vu = row_i * ll + lv * L + lu
+                add_flat = torch.zeros((rows * ll, self.mol.heads), device=bias.device, dtype=bias.dtype)
+                add_flat.index_add_(0, idx_uv, b_val)
+                add_flat.index_add_(0, idx_vu, b_val)
+                bias = bias + add_flat.view(rows, L, L, self.mol.heads).permute(0, 3, 1, 2)
 
         for layer in self.mol.layers:
             x = layer(x, bias)

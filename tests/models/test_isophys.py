@@ -28,7 +28,7 @@ from casmi.models.isophys.physics import (
     isophys_denoise_keep_mask,
 )
 from casmi.models.isophys.score import load_isophys_checkpoint, score_raw_bags_candidates
-from casmi.models.isophys.train import _hidden_matrices
+from casmi.models.isophys.train import _build_phase2_stitched_steps, _hidden_matrices, _run_phase2_stitched_backward
 from casmi.nn.checkpoint import save_atomic
 from casmi.nn.training import EMA, lr_at, make_optimizers, set_lr_scale
 from casmi.pipeline.crossfit import ROOT
@@ -632,3 +632,98 @@ def test_extract_bag_from_raw_scans_carrier_mass_and_edge_cases():
     assert np.isnan(sd["carrier_mass"][5])
     assert abs(float(sd["ce"][0, 0]) - 30.0) < 1e-4
     assert math.isfinite(float(sd["pmz"][4])) and float(sd["pmz"][4]) == 100.0
+
+
+def test_fast_attention_bias_matches_molecule_encoder_exact():
+    torch.manual_seed(17)
+    cfg = _tiny_cfg()
+    model = IsoPhysModel(cfg)
+    rec = process_smiles_3cut_deduped("COc1ccc(C(=O)O)cc1")
+    pmz = float(rec.formula_mass[-1]) + 1.007276
+    sd = _synth_scan(pmz, [95.049, 121.028, pmz], [0.2, 0.8, 1.0], ce=[30.0])
+    tensors, shape = pack_records_and_scans(
+        [rec], [sd], np.array([0]), np.array([0]), np.array([0]), np.array([0]), np.array([1.0], np.float32)
+    )
+    batch, _ = expand(tensors, shape)
+    pc = batch["pair_code"].long()
+    ref = model.trunk.mol.attention_bias(pc, torch.float32)
+    got = model.trunk._fast_attention_bias(pc, torch.float32)
+    assert torch.equal(torch.isinf(ref), torch.isinf(got))
+    fin = torch.isfinite(ref)
+    assert torch.allclose(ref[fin], got[fin], atol=1e-6, rtol=1e-6)
+
+
+def test_stitched_phase2_backward_matches_joint_backward():
+    torch.manual_seed(19)
+    m_cfg = _tiny_cfg(
+        use_rich_bond_bias=True,
+        bilat_heads=6,
+        bilat_d=72,
+        bilat_dropout=0.0,
+        bilat_cut_feats=True,
+        bilat_peak_atom=True,
+        bilat_v3_pair_bias=True,
+        bilat_scan_veto=True,
+        bilat_checkpoint=False,
+    )
+    t_cfg = TrainConfig(
+        model=m_cfg,
+        phase=2,
+        cands_per_bag=2,
+        peak_contrast_weight=0.25,
+        swap_var_weight=0.5,
+        swap_gen_weight=0.25,
+        compile_mode="eager",
+    )
+    model = IsoPhysModel(m_cfg)
+    with torch.no_grad():
+        torch.nn.init.normal_(model.bilateral.head[-1].weight, std=0.2)
+        for cl in model.bilateral.cross_layers:
+            torch.nn.init.normal_(cl.proj.weight, std=0.1)
+
+    smis = ["COc1ccc(C(=O)O)cc1", "COc1cccc(C(=O)O)c1"]
+    recs = [process_smiles_3cut_deduped(s) for s in smis]
+    pmz = float(recs[0].formula_mass[-1]) + 1.007276
+    sd = _synth_scan(pmz, [95.049, 109.028, 121.028, 135.044, pmz], [0.2, 0.3, 0.9, 0.5, 1.0], ce=[30.0])
+    tensors, shape = pack_records_and_scans(
+        recs, [sd], np.array([0, 1]), np.array([0, 0]), np.array([0, 0]), np.array([0, 1]), np.array([1.0, 1.0], np.float32)
+    )
+    cv = torch.tensor([[True, True]], dtype=torch.bool)
+    sw_bag = tensors["i_bag"].long()
+    sw_pair = tensors["i_pair"].long()
+    sw_w = tensors["i_weight"].float()
+    sw_scale = torch.ones(shape.spectra, dtype=torch.float64)
+    swap_ok = torch.tensor(1.0, dtype=torch.float32)
+
+    enc_fn, real_fn, swap_fn = _build_phase2_stitched_steps(model, shape, t_cfg, 1, 2)
+    model.zero_grad(set_to_none=True)
+    _run_phase2_stitched_backward(
+        enc_fn,
+        real_fn,
+        swap_fn,
+        tensors,
+        cv,
+        tensors,
+        sw_bag,
+        sw_pair,
+        sw_w,
+        sw_scale,
+        swap_ok,
+        do_swap_this=True,
+        swap_mult=1.0,
+        grad_accum=1,
+        use_atom_h=True,
+        amp_device_type="cpu",
+    )
+    g_stitched = {k: p.grad.detach().clone() for k, p in model.named_parameters() if p.grad is not None}
+
+    model.zero_grad(set_to_none=True)
+    proj, fgb, ah, batch, matching = enc_fn(tensors)
+    l_r, _ = real_fn(proj, fgb, ah, batch, matching, tensors, cv)
+    l_s, _ = swap_fn(proj, fgb, ah, tensors, sw_bag, sw_pair, sw_w, sw_scale, swap_ok, cv)
+    (l_r + l_s).backward()
+    g_joint = {k: p.grad.detach().clone() for k, p in model.named_parameters() if p.grad is not None}
+
+    assert set(g_stitched.keys()) == set(g_joint.keys())
+    for k in g_joint:
+        assert torch.allclose(g_stitched[k], g_joint[k], atol=1e-4, rtol=1e-4), (k, (g_stitched[k] - g_joint[k]).abs().max().item())
