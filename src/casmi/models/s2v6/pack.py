@@ -398,21 +398,36 @@ def pack_bag_s2v6(
             rk = str(rd.get("ref_metric_key") or rd.get("ref_key") or rd.get("ref_ik14") or "")
             if rk:
                 r_key_to_ris.setdefault(rk, []).append(ri)
-            sj = float(rd.get("sim_joint", 0.0))
-            su = float(rd.get("sim_unshifted", 0.0))
-            ss = float(rd.get("sim_shifted", 0.0))
-            r_sim_j[ri] = sj
-            r_sim_s[ri] = ss
-            an_ref[ri, 0] = np.clip(sj, 0.0, 2.0)
+            raw_sj = float(rd.get("sim_joint", 0.0))
+            sj = raw_sj if np.isfinite(raw_sj) else 0.0
+            raw_su = float(rd.get("sim_unshifted", 0.0))
+            su = raw_su if np.isfinite(raw_su) else 0.0
+            raw_ss = float(rd.get("sim_shifted", 0.0))
+            ss = raw_ss if np.isfinite(raw_ss) else 0.0
+            raw_nu = float(rd.get("n_unshifted", 0.0))
+            nu = raw_nu if np.isfinite(raw_nu) else 0.0
+            raw_ns = float(rd.get("n_shifted", 0.0))
+            ns = raw_ns if np.isfinite(raw_ns) else 0.0
+            raw_nh = float(rd.get("n_spec_hits", 1.0))
+            nh = raw_nh if np.isfinite(raw_nh) else 1.0
+            raw_dm = float(rd.get("delta_mass", 0.0))
+            dm = raw_dm if np.isfinite(raw_dm) else 0.0
+            raw_sjr = float(rd.get("sim_joint_raw", sj))
+            sjr = raw_sjr if np.isfinite(raw_sjr) else sj
+            sj_c = float(np.clip(sj, 0.0, 2.0))
+            ss_c = float(np.clip(ss, 0.0, 2.0))
+            r_sim_j[ri] = sj_c
+            r_sim_s[ri] = ss_c
+            an_ref[ri, 0] = sj_c
             an_ref[ri, 1] = np.clip(su, 0.0, 2.0)
-            an_ref[ri, 2] = np.clip(ss, 0.0, 2.0)
-            an_ref[ri, 3] = np.log1p(max(float(rd.get("n_unshifted", 0.0)), 0.0)) / 4.0
-            an_ref[ri, 4] = np.log1p(max(float(rd.get("n_shifted", 0.0)), 0.0)) / 4.0
-            an_ref[ri, 5] = np.log1p(max(float(rd.get("n_spec_hits", 1.0)), 0.0)) / 4.0
-            an_ref[ri, 6] = np.clip(float(rd.get("delta_mass", 0.0)) / 100.0, -5.0, 5.0)
+            an_ref[ri, 2] = ss_c
+            an_ref[ri, 3] = np.log1p(max(nu, 0.0)) / 4.0
+            an_ref[ri, 4] = np.log1p(max(ns, 0.0)) / 4.0
+            an_ref[ri, 5] = np.log1p(max(nh, 0.0)) / 4.0
+            an_ref[ri, 6] = np.clip(dm / 100.0, -5.0, 5.0)
             an_ref[ri, 7] = 1.0 if rd.get("is_plausible_edit", False) else 0.0
             an_ref[ri, 8] = 1.0 if rd.get("same_adduct", False) else 0.0
-            an_ref[ri, 9] = np.clip(float(rd.get("sim_joint_raw", sj)), 0.0, 2.0)
+            an_ref[ri, 9] = np.clip(sjr, 0.0, 2.0)
         if k_n > 0:
             tm2 = _safe_clip(analog_t_m2[:, :r_n], 0.0, 1.0) if (analog_t_m2 is not None and analog_t_m2.shape[0] == k_n) else np.zeros((k_n, r_n), dtype=np.float32)
             tmu = _safe_clip(analog_t_multi[:, :r_n], 0.0, 1.0) if (analog_t_multi is not None and analog_t_multi.shape[0] == k_n) else np.zeros((k_n, r_n), dtype=np.float32)
@@ -505,6 +520,7 @@ def collate_s2v6_bags(
     bio_prior = np.zeros((b_n, k_max, D_BIO_PRIOR), dtype=dt)
     cand_valid = np.zeros((b_n, k_max), dtype=np.bool_)
     bag_regime = np.zeros((b_n, D_BAG_REGIME), dtype=dt)
+    iso_score_ref = np.zeros((b_n, k_max), dtype=dt)
     same_f = np.zeros((b_n, k_max, k_max), dtype=np.bool_)
     edge_pair = np.zeros((b_n, k_max, k_max, D_EDGE_PAIR), dtype=dt)
     scan_x = np.zeros((b_n, k_max, s_max, D_SCAN), dtype=dt)
@@ -527,6 +543,14 @@ def collate_s2v6_bags(
         bio_prior[i, :k_i] = pk["bio_prior"]
         cand_valid[i, :k_i] = True
         bag_regime[i] = pk["bag_regime"]
+        if "iso_score_ref" in pk:
+            iso_score_ref[i, :k_i] = pk["iso_score_ref"]
+        else:
+            iso_score_ref[i, :k_i] = (
+                pk["cand_x"][:, 72].astype(np.float32)
+                + pk["cand_x"][:, 75].astype(np.float32)
+                + pk["cand_x"][:, 77].astype(np.float32)
+            ) * 5.0
         same_f[i, :k_i, :k_i] = pk["same_f"]
         edge_pair[i, :k_i, :k_i] = pk["edge_pair"]
         s_i = int(pk["scan_x"].shape[1])
@@ -551,6 +575,7 @@ def collate_s2v6_bags(
         "bio_prior": torch.from_numpy(bio_prior),
         "cand_valid": torch.from_numpy(cand_valid),
         "bag_regime": torch.from_numpy(bag_regime),
+        "iso_score_ref": torch.from_numpy(iso_score_ref),
         "same_f": torch.from_numpy(same_f),
         "edge_pair": torch.from_numpy(edge_pair),
         "scan_x": torch.from_numpy(scan_x),
@@ -812,7 +837,7 @@ def load_s2v6_shards(paths: list[Path]) -> tuple[list[dict[str, np.ndarray]], li
         if sc == S2V6_SHARD_SCHEMA:
             packs.extend(_unpack_csr_shard(d))
             meta.extend(d["meta"])
-        elif sc in (S2V6_SCHEMA, "casmi.s2v6.v1"):
+        elif sc in (S2V6_SCHEMA, "casmi.s2v6.v3", "casmi.s2v6.v1"):
             packs.extend(d["packs"])
             meta.extend(d["meta"])
         else:
@@ -850,6 +875,8 @@ class S2V6BucketSlab:
     is_absent: torch.Tensor
     weight: torch.Tensor
     weight_b: torch.Tensor
+    cluster: torch.Tensor
+    cell_id: torch.Tensor
 
     def nbytes(self) -> int:
         return sum(
@@ -877,6 +904,8 @@ class S2V6BucketSlab:
                 "is_absent",
                 "weight",
                 "weight_b",
+                "cluster",
+                "cell_id",
             )
         )
 
@@ -906,6 +935,8 @@ class S2V6BucketSlab:
             "is_absent",
             "weight",
             "weight_b",
+            "cluster",
+            "cell_id",
         ):
             setattr(self, nm, getattr(self, nm).to(device, non_blocking=True))
         self.on_gpu = True
@@ -936,6 +967,8 @@ class S2V6BucketSlab:
             "is_absent",
             "weight",
             "weight_b",
+            "cluster",
+            "cell_id",
         ):
             setattr(self, nm, getattr(self, nm).pin_memory())
 
@@ -1018,12 +1051,12 @@ def build_bucket_slabs_from_shards(
     raw_shards: list[dict] = []
     meta: list[dict] = []
     bag_dims: list[tuple[int, int, int, int, int, int]] = []
+    seen_bags: set[int] = set()
     for si, p in enumerate(paths):
         d = torch.load(p, map_location="cpu", weights_only=False)
         sc = d.get("schema")
         raw_shards.append(d)
         m_list = d["meta"]
-        meta.extend(m_list)
         if sc == S2V6_SHARD_SCHEMA:
             n_s = int(d["n_bags"])
             k_off = d["k_off"].numpy()
@@ -1031,6 +1064,14 @@ def build_bucket_slabs_from_shards(
             p_off = d["p_off"].numpy()
             r_off = d["r_off"].numpy()
             for bi in range(n_s):
+                m_row = m_list[bi]
+                bid = m_row.get("bag")
+                if bid is not None:
+                    bid_i = int(bid)
+                    if bid_i in seen_bags:
+                        continue
+                    seen_bags.add(bid_i)
+                meta.append(m_row)
                 bag_dims.append(
                     (
                         si,
@@ -1041,8 +1082,16 @@ def build_bucket_slabs_from_shards(
                         int(r_off[bi + 1] - r_off[bi]),
                     )
                 )
-        elif sc in (S2V6_SCHEMA, "casmi.s2v6.v1"):
+        elif sc in (S2V6_SCHEMA, "casmi.s2v6.v3", "casmi.s2v6.v1"):
             for bi, pk in enumerate(d["packs"]):
+                m_row = m_list[bi]
+                bid = m_row.get("bag")
+                if bid is not None:
+                    bid_i = int(bid)
+                    if bid_i in seen_bags:
+                        continue
+                    seen_bags.add(bid_i)
+                meta.append(m_row)
                 bag_dims.append(
                     (
                         si,
@@ -1072,12 +1121,25 @@ def build_bucket_slabs_from_shards(
         [(not bool(m.get("is_absent", False))) and int(m.get("target_idx", -1)) >= 0 for m in meta],
         dtype=bool,
     )
+    dom_map = {"orbitrap": 0, "qtof": 1, "timstof": 2}
+    dom_ids = np.array([dom_map.get(str(m.get("domain", "")).lower(), 3) for m in meta], dtype=np.int64)
+    cell_ids = dom_ids * 2 + is_np.astype(np.int64)
+
     tr_mask = ~val_mask
-    n_np = max(int((is_np & is_pres & tr_mask).sum()), 1)
-    n_oth = max(int(((~is_np) & is_pres & tr_mask).sum()), 1)
     w_bal_all = np.ones(n_tot, dtype=np.float32)
-    w_bal_all[is_np & is_pres] = 0.5 * (n_np + n_oth) / float(n_np)
-    w_bal_all[(~is_np) & is_pres] = 0.5 * (n_np + n_oth) / float(n_oth)
+    pres_tr = is_pres & tr_mask
+    if pres_tr.any():
+        u_cells = np.unique(cell_ids[pres_tr])
+        n_cells = max(len(u_cells), 1)
+        tot_p = float(pres_tr.sum())
+        for cid in u_cells.tolist():
+            cnt_c = float(((cell_ids == cid) & pres_tr).sum())
+            if cnt_c > 0.0:
+                w_c = float(np.clip(tot_p / (float(n_cells) * cnt_c), 0.35, 3.0))
+                w_bal_all[(cell_ids == cid) & is_pres] = w_c
+        mean_w = float(w_bal_all[pres_tr].mean())
+        if mean_w > 0.0:
+            w_bal_all[is_pres] = w_bal_all[is_pres] / mean_w
 
     store_dt = amp_dt if (device.type == "cuda" and amp_dt in (torch.float16, torch.bfloat16)) else torch.float32
 
@@ -1117,6 +1179,8 @@ def build_bucket_slabs_from_shards(
             is_absent = torch.zeros((n_g,), dtype=torch.bool)
             weight = torch.ones((n_g,), dtype=torch.float32)
             weight_b = torch.ones((n_g,), dtype=torch.float32)
+            cluster_t = torch.zeros((n_g,), dtype=torch.long)
+            cell_t = torch.zeros((n_g,), dtype=torch.long)
 
             for loc, gi in enumerate(g_list):
                 si, bi, k_i, s_i, p_i, r_i = bag_dims[gi]
@@ -1125,7 +1189,9 @@ def build_bucket_slabs_from_shards(
                 target[loc] = int(m.get("target_idx", -1))
                 is_absent[loc] = bool(m.get("is_absent", False))
                 weight[loc] = float(m.get("weight", 1.0))
-                weight_b[loc] = float(w_bal_all[gi]) * float(m.get("weight", 1.0))
+                weight_b[loc] = float(w_bal_all[gi])
+                cluster_t[loc] = int(clusters[gi])
+                cell_t[loc] = int(cell_ids[gi])
                 if d.get("schema") == S2V6_SHARD_SCHEMA:
                     ka = int(d["k_off"][bi])
                     kb_i = ka + k_i
@@ -1227,6 +1293,8 @@ def build_bucket_slabs_from_shards(
                     is_absent=is_absent,
                     weight=weight,
                     weight_b=weight_b,
+                    cluster=cluster_t,
+                    cell_id=cell_t,
                 )
             )
         return slabs
@@ -1237,7 +1305,9 @@ def build_bucket_slabs_from_shards(
 
     if device.type == "cuda":
         tot_bytes = sum(s.nbytes() for s in tr_slabs) + sum(s.nbytes() for s in va_slabs)
-        if tot_bytes <= max_gpu_bytes:
+        dev_total = int(torch.cuda.get_device_properties(device).total_memory)
+        eff_cap = min(int(max_gpu_bytes), int(dev_total * 0.4))
+        if tot_bytes <= eff_cap:
             for s in tr_slabs:
                 s.move_to_gpu(device)
             for s in va_slabs:

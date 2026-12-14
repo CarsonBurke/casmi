@@ -767,9 +767,34 @@ def _merge_rich_dicts(rich_list: list[dict[str, np.ndarray]]) -> dict[str, np.nd
         return rich_list[0]
     r0 = rich_list[0]
     out: dict[str, np.ndarray] = {}
+    pb0 = r0.get("peak_bag")
+    same_pb = pb0 is not None and all(
+        "peak_bag" in r and r["peak_bag"].shape == pb0.shape and np.allclose(r["peak_bag"][:, 2].astype(np.float32), pb0[:, 2].astype(np.float32), atol=2e-3)
+        for r in rich_list[1:]
+    )
     for k, v0 in r0.items():
-        if k in ("peak_bag", "peak_cand", "miss", "miss_valid", "tmpl", "tmpl_valid", "scan"):
+        if k in ("peak_bag", "miss", "miss_valid", "tmpl", "tmpl_valid"):
             out[k] = v0
+        elif k == "peak_cand":
+            if same_pb and all(k in r and r[k].shape == v0.shape for r in rich_list):
+                acc = np.mean([r[k].astype(np.float32) for r in rich_list], axis=0)
+                out[k] = acc.astype(v0.dtype)
+            else:
+                out[k] = v0
+        elif k == "scan":
+            if all(k in r and r[k].shape == v0.shape for r in rich_list):
+                v_sum = np.zeros(v0.shape[:-1], dtype=np.float32)
+                s_acc = np.zeros(v0.shape, dtype=np.float32)
+                for r in rich_list:
+                    ar = r[k].astype(np.float32)
+                    vm = (ar[..., 7] > 0.5).astype(np.float32)
+                    s_acc += ar * vm[..., None]
+                    v_sum += vm
+                avg_s = s_acc / np.maximum(v_sum[..., None], 1.0)
+                avg_s[..., 7] = (v_sum > 0.0).astype(np.float32)
+                out[k] = avg_s.astype(v0.dtype)
+            else:
+                out[k] = v0
         elif all(k in r and r[k].shape == v0.shape for r in rich_list):
             acc = np.mean([r[k].astype(np.float32) for r in rich_list], axis=0)
             out[k] = acc.astype(v0.dtype)

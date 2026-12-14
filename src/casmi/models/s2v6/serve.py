@@ -65,6 +65,8 @@ def score_s2v6_packs(
         ),
         reverse=True,
     )
+    low_vram_gpu = is_cuda and int(torch.cuda.get_device_properties(device).total_memory) <= 18 * 1024**3
+    cell_budget = 131_072 if low_vram_gpu else 524_288
     lo = 0
     while lo < nb:
         if batch_bags > 0:
@@ -75,11 +77,13 @@ def score_s2v6_packs(
             ids = []
             mk = 8
             mp = 8
-            while lo + len(ids) < nb and len(ids) < 1024:
+            while lo + len(ids) < nb and len(ids) < 128:
                 nxt = order[lo + len(ids)]
                 nk = max(mk, max(_ceil8(int(packs[nxt]["cand_x"].shape[0])), 8))
                 np_ = max(mp, max(_ceil8(int(packs[nxt]["peak_bag"].shape[0])), 8))
-                if ids and (len(ids) + 1) * nk * np_ > 524_288:
+                cells = max(nk * np_, (nk * nk) // 2)
+                max_b = 16 if (low_vram_gpu and nk >= 64) else 128
+                if ids and (len(ids) >= max_b or (len(ids) + 1) * cells > cell_budget):
                     break
                 mk, mp = nk, np_
                 ids.append(nxt)

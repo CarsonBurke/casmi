@@ -6343,57 +6343,94 @@ def predict_dataframe(
                                         opt_seen[ok_k] = np.full(n_s, np.nan, dtype=np.float64)
                                     opt_seen[ok_k][loc_c] = np.asarray(res_c[ok_k], dtype=np.float64)
                         merged_d.update(opt_seen)
-                        rich_subs = [s for s in subs if isinstance(s[1].get("rich"), dict)]
+                        rich_subs = [s for s in subs if len(s[0]) > 0 and isinstance(s[1].get("rich"), dict)]
                         if need_s2 and rich_subs:
-                            anchor_loc, anchor_res = max(rich_subs, key=lambda s: len(s[0]))
-                            src_r = anchor_res["rich"]
-                            n_loc0 = len(anchor_loc)
-                            anchor_pb = src_r.get("peak_bag")
-                            anchor_pb_arr = np.asarray(anchor_pb) if anchor_pb is not None else None
+                            loc0, res0 = max(rich_subs, key=lambda s: len(s[0]))
+                            src_r = res0["rich"]
+                            n_loc0 = len(loc0)
                             m_rich: dict[str, np.ndarray] = {}
+                            pbag0 = np.asarray(src_r["peak_bag"]) if "peak_bag" in src_r else None
+                            max_scan_s = max(
+                                (
+                                    int(np.asarray(rc_s[1]["rich"]["scan"]).shape[1])
+                                    for rc_s in rich_subs
+                                    if "scan" in rc_s[1]["rich"] and np.asarray(rc_s[1]["rich"]["scan"]).ndim == 3
+                                ),
+                                default=0,
+                            )
                             for rk, rv in src_r.items():
                                 arr_r = np.asarray(rv)
                                 if rk in ("iso_models_score", "iso_models_ll_gen") and arr_r.ndim == 2 and arr_r.shape[1] == n_loc0:
                                     buf_r = np.full((arr_r.shape[0], n_s), np.nan, dtype=arr_r.dtype)
-                                    for loc_s, res_s in rich_subs:
-                                        sr_s = res_s["rich"]
-                                        if rk in sr_s:
-                                            as_r = np.asarray(sr_s[rk])
-                                            if as_r.ndim == 2 and as_r.shape == (arr_r.shape[0], len(loc_s)):
-                                                buf_r[:, loc_s] = as_r
+                                    for loc_c, res_c in rich_subs:
+                                        rc_d = res_c["rich"]
+                                        if rk in rc_d:
+                                            ar_c = np.asarray(rc_d[rk])
+                                            if ar_c.ndim == 2 and ar_c.shape == (buf_r.shape[0], len(loc_c)):
+                                                buf_r[:, loc_c] = ar_c.astype(buf_r.dtype, copy=False)
+                                    m_rich[rk] = buf_r
+                                elif rk == "peak_cand" and arr_r.ndim == 3 and arr_r.shape[0] == n_loc0:
+                                    buf_r = np.zeros((n_s, *arr_r.shape[1:]), dtype=arr_r.dtype)
+                                    buf_r[loc0] = arr_r
+                                    if pbag0 is not None and pbag0.ndim == 2 and pbag0.shape[0] == arr_r.shape[1]:
+                                        mz0 = pbag0[:, 2].astype(np.float32)
+                                        pr0 = pbag0[:, 4].astype(np.float32)
+                                        for loc_c, res_c in rich_subs:
+                                            if res_c is res0:
+                                                continue
+                                            rc_d = res_c["rich"]
+                                            if "peak_cand" not in rc_d or "peak_bag" not in rc_d:
+                                                continue
+                                            pc_c = np.asarray(rc_d["peak_cand"])
+                                            pb_c = np.asarray(rc_d["peak_bag"])
+                                            if pc_c.ndim != 3 or pc_c.shape[0] != len(loc_c) or pc_c.shape[2] != buf_r.shape[2]:
+                                                continue
+                                            if pb_c.shape == pbag0.shape and np.allclose(pb_c[:, 2].astype(np.float32), mz0, atol=2e-3):
+                                                buf_r[loc_c] = pc_c.astype(buf_r.dtype, copy=False)
+                                            elif pb_c.ndim == 2 and pb_c.shape[0] == pc_c.shape[1] and pb_c.shape[0] > 0:
+                                                mzc = pb_c[:, 2].astype(np.float32)
+                                                prc = pb_c[:, 4].astype(np.float32)
+                                                dm = np.abs(mz0[:, None] - mzc[None, :])
+                                                same_pr = (pr0[:, None] > 0.5) == (prc[None, :] > 0.5)
+                                                dm = np.where(same_pr, dm, 1e9)
+                                                best_j = np.argmin(dm, axis=1)
+                                                best_d = dm[np.arange(len(mz0)), best_j]
+                                                ok_p = best_d <= 0.002
+                                                if ok_p.any():
+                                                    buf_r[np.ix_(loc_c, np.flatnonzero(ok_p))] = pc_c[:, best_j[ok_p], :].astype(
+                                                        buf_r.dtype, copy=False
+                                                    )
+                                    m_rich[rk] = buf_r
+                                elif rk == "scan" and arr_r.ndim == 3 and arr_r.shape[0] == n_loc0 and max_scan_s > 0:
+                                    buf_r = np.zeros((n_s, max_scan_s, arr_r.shape[2]), dtype=arr_r.dtype)
+                                    for loc_c, res_c in rich_subs:
+                                        rc_d = res_c["rich"]
+                                        if rk in rc_d:
+                                            ar_c = np.asarray(rc_d[rk])
+                                            if ar_c.ndim == 3 and ar_c.shape[0] == len(loc_c) and ar_c.shape[2] == buf_r.shape[2]:
+                                                ns_c = min(ar_c.shape[1], max_scan_s)
+                                                buf_r[loc_c, :ns_c, :] = ar_c[:, :ns_c, :].astype(buf_r.dtype, copy=False)
                                     m_rich[rk] = buf_r
                                 elif (
                                     rk
                                     in (
-                                        "peak_cand",
                                         "miss",
                                         "miss_valid",
                                         "tmpl",
                                         "tmpl_valid",
-                                        "scan",
                                         "r_bilat_raw",
                                         "summary",
                                     )
                                     and arr_r.ndim >= 1
                                     and arr_r.shape[0] == n_loc0
-                                ) or rk == "bag_regime" and arr_r.ndim >= 2 and arr_r.shape[0] == n_loc0:
+                                ) or (rk == "bag_regime" and arr_r.ndim >= 2 and arr_r.shape[0] == n_loc0):
                                     buf_r = np.zeros((n_s, *arr_r.shape[1:]), dtype=arr_r.dtype)
-                                    for loc_s, res_s in rich_subs:
-                                        sr_s = res_s["rich"]
-                                        if rk not in sr_s:
-                                            continue
-                                        if rk == "peak_cand" and anchor_pb_arr is not None:
-                                            pb_s = sr_s.get("peak_bag")
-                                            if pb_s is None:
-                                                continue
-                                            pb_s_arr = np.asarray(pb_s)
-                                            if pb_s_arr.shape != anchor_pb_arr.shape or not np.allclose(
-                                                pb_s_arr, anchor_pb_arr, atol=1e-4, equal_nan=True
-                                            ):
-                                                continue
-                                        as_r = np.asarray(sr_s[rk])
-                                        if as_r.shape == (len(loc_s), *arr_r.shape[1:]):
-                                            buf_r[loc_s] = as_r
+                                    for loc_c, res_c in rich_subs:
+                                        rc_d = res_c["rich"]
+                                        if rk in rc_d:
+                                            ar_c = np.asarray(rc_d[rk])
+                                            if ar_c.ndim == arr_r.ndim and ar_c.shape[0] == len(loc_c) and ar_c.shape[1:] == buf_r.shape[1:]:
+                                                buf_r[loc_c] = ar_c.astype(buf_r.dtype, copy=False)
                                     m_rich[rk] = buf_r
                                 else:
                                     m_rich[rk] = arr_r

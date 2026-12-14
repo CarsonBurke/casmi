@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from casmi.models.s2v6.model import S2V6Config, SpecMolFormerS2V6
+from casmi.models.s2v6.model import S2V6_SCHEMA, S2V6Config, SpecMolFormerS2V6
 from casmi.models.s2v6.pack import (
     collate_s2v6_bags,
     compute_intrinsic_mol_desc,
@@ -129,6 +129,7 @@ def test_s2v6_permutation_equivariance_and_self_analog_mask() -> None:
         **pk,
         "cand_x": pk["cand_x"][perm],
         "bio_prior": pk["bio_prior"][perm],
+        "iso_score_ref": pk["iso_score_ref"][perm],
         "same_f": pk["same_f"][np.ix_(perm, perm)],
         "edge_pair": pk["edge_pair"][np.ix_(perm, perm)],
         "scan_x": pk["scan_x"][perm],
@@ -360,9 +361,71 @@ def test_s2v6_edge_pair_has_bag_zero_and_scan_iweight_and_active_mask(tmp_path: 
     src_ckpt = tmp_path / "s2v6_src.pt"
     dst_ckpt = tmp_path / "s2v6_dst.pt"
     ema_sd = {k: v.clone() + 0.1 for k, v in model.state_dict().items()}
-    torch.save({"schema": "casmi.s2v6.v3", "config": {}, "model": model.state_dict(), "ema": ema_sd}, src_ckpt)
+    torch.save({"schema": S2V6_SCHEMA, "config": {}, "model": model.state_dict(), "ema": ema_sd}, src_ckpt)
     assert stage_release._checkpoint_strip_kind("s2v6_ranker.pt", None) == "s2v6"
     stage_release._strip_checkpoint_file(src_ckpt, dst_ckpt, "s2v6", Path(__file__).resolve().parents[2])
     stripped = torch.load(dst_ckpt, map_location="cpu", weights_only=False)
     assert "ema" not in stripped
     assert torch.allclose(stripped["model"]["spec_head.weight"], ema_sd["spec_head.weight"])
+
+
+def test_s2v6_v4_bio_deconfounded_monotonic_and_nan_safe() -> None:
+    model = SpecMolFormerS2V6(
+        S2V6Config(d_model=64, n_heads=4, set_layers=2, d_scan=32, d_peak=32, peak_layers=1, d_sub=32, d_an=32, dropout=0.0)
+    ).eval()
+    for p in model.bio_head.bio_mlp.parameters():
+        torch.nn.init.normal_(p, mean=0.0, std=0.25)
+
+    pk = _synth_pack(12, 16, 4, 19)
+    b0 = collate_s2v6_bags([pk])
+    b1 = {k: (v.clone() if isinstance(v, torch.Tensor) else v) for k, v in b0.items()}
+    b1["bag_regime"].fill_(9.0)
+    with torch.no_grad():
+        st0 = model.forward_stage_a(b0)
+        st1 = model.forward_stage_a(b1)
+        db0 = model.bio_head(b0["bio_prior"], st0["s_spec"], st0["top_expl"], st0["top_llgen"], st0["same_f"], b0["cand_valid"])
+        db1 = model.bio_head(b1["bio_prior"], st1["s_spec"], st1["top_expl"], st1["top_llgen"], st1["same_f"], b1["cand_valid"])
+    assert torch.allclose(st0["s_spec"], st1["s_spec"], atol=1e-7)
+    assert torch.allclose(db0, db1, atol=1e-7)
+
+    s_tie = torch.zeros((1, 6), dtype=torch.float32)
+    s_conf = torch.tensor([[8.0, 0.0, 0.0, 0.0, 0.0, 0.0]], dtype=torch.float32)
+    bp = torch.randn((1, 6, 12), dtype=torch.float32)
+    sf = torch.ones((1, 6, 6), dtype=torch.bool)
+    cv = torch.ones((1, 6), dtype=torch.bool)
+    te = torch.tensor([0.5])
+    tl = torch.tensor([0.5])
+    with torch.no_grad():
+        d_tie = model.bio_head(bp, s_tie, te, tl, sf, cv)
+        d_conf = model.bio_head(bp, s_conf, te, tl, sf, cv)
+    assert float(d_conf.abs().max()) < float(d_tie.abs().max())
+
+    pk_nan = pack_bag_s2v6(
+        cand_keys=["a", "b", "c"],
+        formula_ids=np.array([0, 0, 1], dtype=np.int64),
+        bag_s1=np.array([1.0, 0.5, 0.2], dtype=np.float32),
+        bag_cross=np.array([0.5, 0.2, 0.1], dtype=np.float32),
+        bag_rich=None,
+        iso_res=None,
+        analog_prop=None,
+        analog_refs=[
+            {
+                "ref_metric_key": "r0",
+                "sim_joint": float("nan"),
+                "sim_unshifted": float("inf"),
+                "sim_shifted": float("-inf"),
+                "delta_mass": float("nan"),
+            }
+        ],
+        analog_t_m2=np.zeros((3, 1), dtype=np.float32),
+        analog_t_multi=np.zeros((3, 1), dtype=np.float32),
+        analog_f_cons=np.zeros((3, 1), dtype=np.float32),
+        mol_desc=np.zeros((3, 12), dtype=np.float32),
+        bio_prior=np.zeros((3, 12), dtype=np.float32),
+    )
+    assert np.isfinite(pk_nan["an_ref"]).all()
+    with torch.no_grad():
+        out_nan = model(collate_s2v6_bags([pk_nan]))
+    assert torch.isfinite(out_nan["s_spec"]).all()
+    assert torch.isfinite(out_nan["s_joint"]).all()
+    assert torch.isfinite(out_nan["absent_logit"]).all()

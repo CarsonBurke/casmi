@@ -134,7 +134,7 @@ def _bags_to_query_df(sub: pl.DataFrame, store: SpectrumStore) -> pl.DataFrame:
 
     for bag_id, scans in zip(sub["bag"].to_list(), sub["scans"].to_list(), strict=True):
         mid = f"b_{int(bag_id)}"
-        for s in scans[:7]:
+        for s in scans:
             si = int(s)
             lo = int(store.peak_off[si])
             hi = int(store.peak_off[si + 1])
@@ -190,7 +190,8 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--max-bags", type=int, default=16000)
     ap.add_argument("--chunk-bags", type=int, default=512)
-    ap.add_argument("--max-cands", type=int, default=64)
+    ap.add_argument("--max-cands", type=int, default=96)
+    ap.add_argument("--iso-topk", type=int, default=0)
     ap.add_argument("--max-peaks", type=int, default=64)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", action="store_true")
@@ -241,13 +242,14 @@ def main() -> None:
             if sib_mmap.is_dir():
                 (art_dir / "isophys_analog_idx.mmap").symlink_to(sib_mmap)
 
+    eff_iso_topk = int(a.iso_topk) if int(a.iso_topk) > 0 else int(a.max_cands)
     cfg = PipelineConfig(
         stage1_kind="bag",
         bag_ckpts=tuple(bag_rels),
         iso_ckpts=tuple(iso_rels),
-        topk=max(128, int(a.max_cands)),
+        topk=max(128, eff_iso_topk, int(a.max_cands)),
         both_top=True,
-        iso_topk=int(a.max_cands),
+        iso_topk=eff_iso_topk,
         iso_max_scans=16,
         iso_pre_frac=0.75,
         above_precursor_da=2.5,
@@ -341,6 +343,7 @@ def main() -> None:
                     "cluster": int(cl),
                     "weight": float(w_b),
                     "fold": int(a.target_fold),
+                    "outer_held": int(a.outer_held),
                 }
             )
         if packs:
