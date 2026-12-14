@@ -667,7 +667,12 @@ class PubChemFormulaIndex:
             else:
                 rem2 = rem1 - len(t2)
                 t3 = np.flatnonzero(((fl_sub & np.uint8(14)) == 0) & ((fl_sub & np.uint8(16)) != 0))
-                sel_rel = np.concatenate([t1, t2, t3[:rem2]])
+                if len(t3) >= rem2:
+                    sel_rel = np.concatenate([t1, t2, t3[:rem2]])
+                else:
+                    rem3 = rem2 - len(t3)
+                    t4 = np.flatnonzero((fl_sub & np.uint8(30)) == 0)
+                    sel_rel = np.concatenate([t1, t2, t3, t4[:rem3]])
 
         if len(sel_rel) == 0:
             cap = min(sz, lim)
