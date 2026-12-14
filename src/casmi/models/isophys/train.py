@@ -631,6 +631,17 @@ def _build_phase2_stitched_steps(
     do_slate = bool(cfg.model.slate_diff_enabled and cfg.model.bilat_enabled)
     use_analog = bool(cfg.model.bilat_analog and analog_gpu_tables is not None)
     freeze_trunk = bool(float(cfg.trunk_lr_scale) == 0.0)
+    freeze_mol = bool(cfg.freeze_mol_encoder and not freeze_trunk)
+
+    def _mol_only_fn(v: dict[str, torch.Tensor]):
+        batch, matching = expand(v, shape)
+        with torch.no_grad():
+            atom_h, glob = model.trunk.encode_mol_graph_only(batch)
+        return atom_h, glob, batch, matching
+
+    def _frag_only_fn(atom_h: torch.Tensor, glob: torch.Tensor, batch: dict[str, torch.Tensor]):
+        enc = model.trunk.encode_fragments_from_atoms(batch, atom_h, glob)
+        return enc["projected"], enc["fg_slot_bias"], enc["atom_h"]
 
     def _enc_fn(v: dict[str, torch.Tensor]):
         batch, matching = expand(v, shape)
@@ -842,9 +853,25 @@ def _build_phase2_stitched_steps(
         return loss_sw, torch.stack((loss_swap_bilat.detach(), loss_swap_gen.detach()))
 
     if cfg.compile_mode == "eager":
+        if freeze_mol:
+            def _split_eager(v: dict[str, torch.Tensor]):
+                ah, gl, batch, matching = _mol_only_fn(v)
+                pr, fg, ah2 = _frag_only_fn(ah.detach(), gl.detach(), batch)
+                return pr, fg, ah2, batch, matching
+            return _split_eager, _real_fn, _swap_fn
         return _enc_fn, _real_fn, _swap_fn
+    if freeze_mol:
+        mol_c = compiled(_mol_only_fn, variants=4, mode=cfg.compile_mode, fullgraph=False)
+        frag_c = compiled(_frag_only_fn, variants=4, mode=cfg.compile_mode, fullgraph=False)
+        def _split_compiled(v: dict[str, torch.Tensor]):
+            ah, gl, batch, matching = mol_c(v)
+            pr, fg, ah2 = frag_c(ah.detach(), gl.detach(), batch)
+            return pr, fg, ah2, batch, matching
+        enc_ret = _split_compiled
+    else:
+        enc_ret = compiled(_enc_fn, variants=4, mode=cfg.compile_mode, fullgraph=False)
     return (
-        compiled(_enc_fn, variants=4, mode=cfg.compile_mode, fullgraph=False),
+        enc_ret,
         compiled(_real_fn, variants=4, mode=cfg.compile_mode, fullgraph=False),
         compiled(_swap_fn, variants=4, mode=cfg.compile_mode, fullgraph=False),
     )
