@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -12,12 +13,15 @@ from casmi.core.chem import metric_keys
 from casmi.pipeline.crossfit import ROOT, c1_gate, catalogue, folds, lb_calibrate, panel, roster
 
 TRAIN = ROOT / "data/raw/competition/train.parquet"
+EXT_LIB = ROOT / "data/library_open_v2"
+MASSBANK_2026 = ROOT / "data/raw/massbank_2026/massbank_2026_11_netnew_ms2_hr.parquet"
 OUT = panel.RUNS / "c1_gate"
-FEATURES_SCHEMA = "c1_lib_features_v2"
+FEATURES_SCHEMA_V2 = "c1_lib_features_v2"
+FEATURES_SCHEMA_V3 = "c1_lib_features_v3"
 
 
-def _load_own_map() -> dict[str, str]:
-    struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
+def _load_own_map_and_mol_keys() -> tuple[dict[str, str], dict[int, set[str]]]:
+    struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "key", "train_ik14s"])
     own = (
         struct.select(pl.concat_list("key", "train_ik14s").alias("ik14"), "key")
         .explode("ik14", empty_as_null=True)
@@ -25,25 +29,93 @@ def _load_own_map() -> dict[str, str]:
         .filter(pl.col("ik14") != "")
         .unique(["ik14", "key"])
     )
-    return dict(zip(own["ik14"].to_list(), own["key"].to_list(), strict=True))
+    own_map = dict(zip(own["ik14"].to_list(), own["key"].to_list(), strict=True))
+    mol_keys: dict[int, set[str]] = {}
+    for mid, k, tiks in zip(
+        struct["mol_id"].to_list(),
+        struct["key"].to_list(),
+        struct["train_ik14s"].to_list(),
+        strict=True,
+    ):
+        ks: set[str] = set()
+        if k:
+            ks.add(str(k))
+        if tiks:
+            for x in tiks:
+                if x:
+                    ks.add(str(x))
+        if ks:
+            mol_keys[int(mid)] = ks
+    return own_map, mol_keys
 
 
-def extract_panel_features(out_dir: Path, *, force: bool = False, top_k: int = 10) -> tuple[pl.DataFrame, pl.DataFrame]:
-    p_cls = out_dir / "lib_features_class.parquet"
-    p_all = out_dir / "lib_features_all.parquet"
-    meta_p = out_dir / "lib_features_meta.json"
+def _keys_for_mol_ids(mol_ids: list[int], mol_keys: dict[int, set[str]]) -> set[str]:
+    out: set[str] = set()
+    for mid in mol_ids:
+        ks = mol_keys.get(int(mid))
+        if ks:
+            out.update(ks)
+    return out
+
+
+def extract_panel_features(
+    out_dir: Path,
+    *,
+    force: bool = False,
+    top_k: int = 10,
+    rank_mode: str = "v1",
+    tol: float | None = None,
+    ext_lib_dir: Path | None = None,
+    extra_ms2_parquets: list[Path] | None = None,
+    prefix: str = "lib_features",
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    p_cls = out_dir / f"{prefix}_class.parquet"
+    p_all = out_dir / f"{prefix}_all.parquet"
+    meta_p = out_dir / f"{prefix}_meta.json"
+    schema_tag = FEATURES_SCHEMA_V3 if rank_mode == "v2" else FEATURES_SCHEMA_V2
+    eff_tol = (c1_gate.TOL_V2 if rank_mode == "v2" else c1_gate.entropy.TOL) if tol is None else float(tol)
+    extra_names = [str(p) for p in (extra_ms2_parquets or ())]
+    ext_str = str(ext_lib_dir) if ext_lib_dir is not None else ""
     if not force and p_cls.exists() and p_all.exists() and meta_p.exists():
         meta = json.loads(meta_p.read_text())
-        if meta.get("schema") == FEATURES_SCHEMA and meta.get("panel") == panel.PANEL.name:
+        if (
+            meta.get("schema") == schema_tag
+            and meta.get("panel") == panel.PANEL.name
+            and meta.get("rank_mode", "v1") == rank_mode
+            and abs(float(meta.get("tol", c1_gate.entropy.TOL)) - eff_tol) < 1e-9
+            and meta.get("ext_lib_dir", "") == ext_str
+            and meta.get("extra_ms2_parquets", []) == extra_names
+        ):
             return pl.read_parquet(p_cls), pl.read_parquet(p_all)
 
     t0 = time.time()
     out_dir.mkdir(parents=True, exist_ok=True)
-    lib = c1_gate.LibraryIndex(TRAIN)
-    own_map = _load_own_map()
+    lib = c1_gate.LibraryIndex(
+        TRAIN,
+        ext_lib_dir=ext_lib_dir,
+        extra_ms2_parquets=extra_ms2_parquets,
+    )
+    own_map, mol_keys = _load_own_map_and_mol_keys()
     rem = pl.read_parquet(panel.PANEL / "removal_by_batch.parquet")
     rem_cls = {int(b): np.asarray(r, dtype=np.int64) for b, r in zip(rem["batch"].to_list(), rem["remove_rows"].to_list(), strict=True)}
     rem_all = {int(b): np.asarray(r, dtype=np.int64) for b, r in zip(rem["batch"].to_list(), rem["remove_rows_all"].to_list(), strict=True)}
+    has_ext = ext_lib_dir is not None or bool(extra_ms2_parquets)
+    rem_k_cls = (
+        {
+            int(b): _keys_for_mol_ids(mids, mol_keys)
+            for b, mids in zip(rem["batch"].to_list(), rem["remove_molecules"].to_list(), strict=True)
+        }
+        if has_ext and "remove_molecules" in rem.columns
+        else {}
+    )
+    rem_k_all = (
+        {
+            int(b): _keys_for_mol_ids(mids, mol_keys)
+            for b, mids in zip(rem["batch"].to_list(), rem["remove_molecules_all"].to_list(), strict=True)
+        }
+        if has_ext and "remove_molecules_all" in rem.columns
+        else {}
+    )
 
     rows_cls: list[dict] = []
     rows_all: list[dict] = []
@@ -59,7 +131,7 @@ def extract_panel_features(out_dir: Path, *, force: bool = False, top_k: int = 1
             (q_df.filter(~is_tims), False),
         ]
         peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-        for rmap, target in ((rem_cls, rows_cls), (rem_all, rows_all)):
+        for rmap, kmap, target in ((rem_cls, rem_k_cls, rows_cls), (rem_all, rem_k_all, rows_all)):
             for q_sub, use_shift in q_parts:
                 if q_sub.is_empty():
                     continue
@@ -67,10 +139,13 @@ def extract_panel_features(out_dir: Path, *, force: bool = False, top_k: int = 1
                     q_sub,
                     lib,
                     removed_rows=rmap[b_id],
+                    removed_keys=kmap.get(b_id) if has_ext else None,
                     own_map=own_map,
                     top_k=top_k,
                     hidden_electron_shift=use_shift,
                     peaks_cache=peaks_cache,
+                    tol=eff_tol,
+                    rank_mode=rank_mode,
                 )
                 for mid, hits in hits_map.items():
                     for rank_i, h in enumerate(hits):
@@ -80,16 +155,26 @@ def extract_panel_features(out_dir: Path, *, force: bool = False, top_k: int = 1
                             "rank": rank_i,
                             "key": h["key"],
                             "ik14": h["ik14"],
+                            "smiles": h["smiles"],
                             "s1": h["s1"],
+                            "s1_mean": h["s1_mean"],
                             "s2": h["s2"],
                             "margin": h["margin"],
                             "s_noprec": h["s_noprec"],
+                            "s_noprec_mean": h["s_noprec_mean"],
+                            "s_noprec_margin": h["s_noprec_margin"],
+                            "modcos_nl": h["modcos_nl"],
+                            "modcos_nl_mean": h["modcos_nl_mean"],
+                            "frac_scans_ge50": h["frac_scans_ge50"],
                             "n_matched_frag": h["n_matched_frag"],
+                            "n_frag": h["n_frag"],
                             "same_adduct": h["same_adduct"],
                             "pmz_err_ppm": h["pmz_err_ppm"],
                             "n_ge50": h["n_ge50"],
                             "n_ge70": h["n_ge70"],
                             "n_ge80": h["n_ge80"],
+                            "gap_to_best": h["gap_to_best"],
+                            "rank_score": h["rank_score"],
                         })
         print(f"batch{b_id:02d} done in {time.time() - t0:.1f}s (cls={len(rows_cls)}, all={len(rows_all)})", flush=True)
 
@@ -97,8 +182,214 @@ def extract_panel_features(out_dir: Path, *, force: bool = False, top_k: int = 1
     df_all = pl.DataFrame(rows_all)
     df_cls.write_parquet(p_cls)
     df_all.write_parquet(p_all)
-    meta_p.write_text(json.dumps({"schema": FEATURES_SCHEMA, "panel": panel.PANEL.name, "elapsed_s": round(time.time() - t0, 2)}, indent=2) + "\n")
+    meta_p.write_text(
+        json.dumps(
+            {
+                "schema": schema_tag,
+                "panel": panel.PANEL.name,
+                "rank_mode": rank_mode,
+                "tol": eff_tol,
+                "ext_lib_dir": ext_str,
+                "extra_ms2_parquets": extra_names,
+                "n_lib": lib.n,
+                "elapsed_s": round(time.time() - t0, 2),
+            },
+            indent=2,
+        )
+        + "\n"
+    )
     return df_cls, df_all
+
+
+def _auroc(y_true: np.ndarray, scores: np.ndarray) -> float:
+    y = np.asarray(y_true, dtype=np.int8)
+    s = np.asarray(scores, dtype=np.float64)
+    n_pos = int((y == 1).sum())
+    n_neg = int((y == 0).sum())
+    if n_pos == 0 or n_neg == 0:
+        return float("nan")
+    order = np.argsort(s, kind="mergesort")
+    s_sorted = s[order]
+    y_sorted = y[order]
+    ranks = np.empty(len(s), dtype=np.float64)
+    i = 0
+    n = len(s)
+    while i < n:
+        j = i + 1
+        while j < n and s_sorted[j] == s_sorted[i]:
+            j += 1
+        avg_r = 0.5 * (i + j - 1) + 1.0
+        ranks[i:j] = avg_r
+        i = j
+    sum_pos_r = float(ranks[y_sorted == 1].sum())
+    return float((sum_pos_r - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg))
+
+
+def _pass_min_sim_expr(min_s1: float, is_v3: bool) -> pl.Expr:
+    if is_v3:
+        return pl.max_horizontal("s1", "s_noprec", "modcos_nl") >= min_s1
+    return pl.col("s1") >= min_s1
+
+
+def evaluate_c1_metrics(
+    annotated: pl.DataFrame,
+    df_cls: pl.DataFrame,
+    df_all: pl.DataFrame,
+    gate: c1_gate.C1Gate,
+    *,
+    held_fold: int = 0,
+    top_k_eval: int = 5,
+) -> dict:
+    val_bags = annotated.filter((pl.col("fold") == held_fold) & pl.col("population").is_null()).select(
+        "bag", "molecule_id", "class", "kind", "absent", "tims", truth=pl.col("key")
+    )
+    tims_bags = val_bags.filter(pl.col("tims"))
+    tims_c1 = tims_bags.filter(pl.col("class") == 1)
+    c1_mids = set(tims_c1["molecule_id"].to_list())
+    all_mids = set(tims_bags["molecule_id"].to_list())
+    truth_by_mid = dict(zip(tims_bags["molecule_id"].to_list(), tims_bags["truth"].to_list(), strict=True))
+
+    cls_by_mid: dict[str, list[dict]] = {}
+    for row in df_cls.filter(pl.col("molecule_id").is_in(list(c1_mids))).sort(["molecule_id", "rank"]).iter_rows(named=True):
+        cls_by_mid.setdefault(row["molecule_id"], []).append(row)
+
+    all_by_mid: dict[str, list[dict]] = {}
+    for row in df_all.filter(pl.col("molecule_id").is_in(list(all_mids))).sort(["molecule_id", "rank"]).iter_rows(named=True):
+        all_by_mid.setdefault(row["molecule_id"], []).append(row)
+
+    def _cell_rr(sub_df: pl.DataFrame) -> float:
+        mids_c = sub_df["molecule_id"].to_list()
+        if not mids_c:
+            return float("nan")
+        rrs: list[float] = []
+        for m in mids_c:
+            tr = truth_by_mid[m]
+            hits = cls_by_mid.get(m, [])[:25]
+            rr = 0.0
+            for idx_h, h in enumerate(hits):
+                if h["key"] == tr:
+                    rr = 1.0 / (idx_h + 1)
+                    break
+            rrs.append(rr)
+        return float(np.mean(rrs))
+
+    def _cell_rr_by_gate(sub_df: pl.DataFrame) -> float:
+        mids_c = sub_df["molecule_id"].to_list()
+        if not mids_c:
+            return float("nan")
+        rrs: list[float] = []
+        for m in mids_c:
+            tr = truth_by_mid[m]
+            hits = cls_by_mid.get(m, [])[:25]
+            scored = sorted(
+                [(gate.predict_prob(h), h.get("rank_score", h["s1"]), h["key"]) for h in hits],
+                key=lambda t: (-t[0], -t[1]),
+            )
+            rr = 0.0
+            for idx_h, (_, _, k) in enumerate(scored):
+                if k == tr:
+                    rr = 1.0 / (idx_h + 1)
+                    break
+            rrs.append(rr)
+        return float(np.mean(rrs))
+
+    f_np = tims_c1.filter(pl.col("kind") == "np")
+    f_in = tims_c1.filter((pl.col("kind") == "other") & (~pl.col("absent")))
+    f_ab = tims_c1.filter((pl.col("kind") == "other") & pl.col("absent"))
+
+    bag_pos_p: list[float] = []
+    bag_pos_rank1: list[bool] = []
+    bag_fp_p: list[float] = []
+    tp_hit_p: list[float] = []
+    tp_hit_hi_p: list[float] = []
+    fp_hit_p: list[float] = []
+    hit_y: list[int] = []
+    hit_p: list[float] = []
+
+    for m in tims_c1["molecule_id"].to_list():
+        tr = truth_by_mid[m]
+        hits = cls_by_mid.get(m, [])[:top_k_eval]
+        tp_p = 0.0
+        best_other_p = -1.0
+        for h in hits:
+            p = gate.predict_prob(h)
+            is_tp = h["key"] == tr
+            if is_tp:
+                tp_p = max(tp_p, p)
+                tp_hit_p.append(p)
+                if float(h["s1"]) >= 0.90 and int(h.get("n_matched_frag", h.get("n_frag", 0))) >= 15:
+                    tp_hit_hi_p.append(p)
+            else:
+                best_other_p = max(best_other_p, p)
+            hit_y.append(1 if is_tp else 0)
+            hit_p.append(p)
+        bag_pos_p.append(tp_p)
+        bag_pos_rank1.append(tp_p > 0.0 and tp_p >= best_other_p)
+
+    for m in tims_bags["molecule_id"].to_list():
+        hits = all_by_mid.get(m, [])[:top_k_eval]
+        max_fp = 0.0
+        for idx_h, h in enumerate(hits):
+            p = gate.predict_prob(h)
+            if idx_h == 0:
+                fp_hit_p.append(p)
+            if p > max_fp:
+                max_fp = p
+            hit_y.append(0)
+            hit_p.append(p)
+        bag_fp_p.append(max_fp)
+
+    bag_pos_arr = np.asarray(bag_pos_p, dtype=np.float64)
+    bag_fp_arr = np.asarray(bag_fp_p, dtype=np.float64)
+    bag_y = np.concatenate([np.ones(len(bag_pos_arr), dtype=np.int8), np.zeros(len(bag_fp_arr), dtype=np.int8)])
+    bag_s = np.concatenate([bag_pos_arr, bag_fp_arr])
+    auc_bag = _auroc(bag_y, bag_s)
+    auc_hit = _auroc(np.asarray(hit_y, dtype=np.int8), np.asarray(hit_p, dtype=np.float64))
+
+    thr_10 = float(np.quantile(bag_fp_arr, 0.90)) if len(bag_fp_arr) else 1.0
+    rec_10_fpr = float(np.mean((bag_pos_arr > thr_10) & np.asarray(bag_pos_rank1, dtype=np.bool_))) if len(bag_pos_arr) else float("nan")
+    rec_10_any = float(np.mean(bag_pos_arr > thr_10)) if len(bag_pos_arr) else float("nan")
+
+    probe_hit = {
+        "s1": 0.96,
+        "s1_mean": 0.94,
+        "margin": 0.25,
+        "s_noprec": 0.95,
+        "s_noprec_mean": 0.92,
+        "s_noprec_margin": 0.25,
+        "modcos_nl": 0.96,
+        "modcos_nl_mean": 0.93,
+        "frac_scans_ge50": 1.0,
+        "n_matched_frag": 47,
+        "n_frag": 47,
+        "same_adduct": 1.0,
+        "pmz_err_ppm": 0.8,
+        "n_ge70": 1,
+        "gap_to_best": 0.0,
+    }
+    return {
+        "c1_np": round(_cell_rr(f_np), 4),
+        "c1_in": round(_cell_rr(f_in), 4),
+        "c1_ab": round(_cell_rr(f_ab), 4),
+        "c1_np_gated": round(_cell_rr_by_gate(f_np), 4),
+        "c1_in_gated": round(_cell_rr_by_gate(f_in), 4),
+        "c1_ab_gated": round(_cell_rr_by_gate(f_ab), 4),
+        "auc_bag": round(auc_bag, 4),
+        "auc_hit_top5": round(auc_hit, 4),
+        "rec_at_10pct_fpr": round(rec_10_fpr, 4),
+        "rec_at_10pct_fpr_any": round(rec_10_any, 4),
+        "thr_10pct_fpr": round(thr_10, 4),
+        "val_tims_c1_tp_n": len(tp_hit_p),
+        "val_tims_c1_tp_med_p": round(float(np.median(tp_hit_p)), 4) if tp_hit_p else float("nan"),
+        "val_tims_c1_tp_ge50": round(float(np.mean([p >= 0.50 for p in tp_hit_p])), 4) if tp_hit_p else float("nan"),
+        "val_tims_c1_tp_hi_n": len(tp_hit_hi_p),
+        "val_tims_c1_tp_hi_med_p": round(float(np.median(tp_hit_hi_p)), 4) if tp_hit_hi_p else float("nan"),
+        "val_tims_all_fp_n": len(fp_hit_p),
+        "val_tims_all_fp_med_p": round(float(np.median(fp_hit_p)), 4) if fp_hit_p else float("nan"),
+        "val_tims_all_fp_ge50": round(float(np.mean([p >= 0.50 for p in fp_hit_p])), 4) if fp_hit_p else float("nan"),
+        "val_tims_all_fp_ge25": round(float(np.mean([p >= 0.25 for p in fp_hit_p])), 4) if fp_hit_p else float("nan"),
+        "probe_s96_nf47_p": round(gate.predict_prob(probe_hit), 4),
+    }
 
 
 def fit_gate_on_fit_folds(
@@ -110,28 +401,34 @@ def fit_gate_on_fit_folds(
     target_c1_prior: float = 0.17,
     l2: float = 2.0,
     timstof_only: bool = True,
+    v3: bool = False,
+    feature_names: tuple[str, ...] | None = None,
+    top_train_rank: int = 5,
+    hidden_dim: int = 0,
+    calibrate: bool = False,
+    min_s1: float = 0.45,
+    cal_tims_fp_weight: float = 0.10,
 ) -> tuple[c1_gate.C1Gate, dict]:
     fit_m = folds.fit_mask(annotated["fold"].to_numpy(), annotated["buffer"].to_numpy(), (held_fold,))
     flt = pl.Series(fit_m) & pl.col("population").is_null()
     if timstof_only:
         flt = flt & pl.col("tims")
     fit_bags = annotated.filter(flt).select(
-        "bag", "molecule_id", "class", "kind", "tims", truth=pl.col("key")
+        "bag", "molecule_id", "class", "kind", "tims", "fold", "cluster", truth=pl.col("key")
     )
-    top1_cls = df_cls.filter(pl.col("rank") == 0)
-    top1_all = df_all.filter(pl.col("rank") == 0)
+    use_fnames = feature_names if feature_names is not None else (c1_gate.FEATURE_NAMES_V3 if v3 else c1_gate.FEATURE_NAMES)
+    rank_cap = int(top_train_rank) if v3 else 1
+    sub_cls = df_cls.filter(pl.col("rank") < rank_cap)
+    sub_all = df_all.filter(pl.col("rank") < rank_cap)
 
     c1_all_fit = fit_bags.filter(pl.col("class") == 1)
-    c1_fit = c1_all_fit.join(top1_cls, on="molecule_id", how="inner")
-    c23_fit = fit_bags.join(top1_all, on="molecule_id", how="inner")
+    c1_fit = c1_all_fit.join(sub_cls, on="molecule_id", how="inner")
+    c23_fit = fit_bags.join(sub_all, on="molecule_id", how="inner")
 
-    x_rows: list[np.ndarray] = []
-    y_rows: list[float] = []
-    w_rows: list[float] = []
-
-    c1_pos = c1_fit.filter((pl.col("key") == pl.col("truth")) & (pl.col("s1") >= 0.45))
-    c1_neg = c1_fit.filter((pl.col("key") != pl.col("truth")) & (pl.col("s1") >= 0.45))
-    all_neg = c23_fit.filter(pl.col("s1") >= 0.45)
+    sim_expr = _pass_min_sim_expr(min_s1, v3)
+    c1_pos = c1_fit.filter((pl.col("key") == pl.col("truth")) & sim_expr)
+    c1_neg = c1_fit.filter((pl.col("key") != pl.col("truth")) & sim_expr)
+    all_neg = c23_fit.filter(sim_expr)
 
     n_c1_tot = max(c1_all_fit.height, 1)
     n_all_tot = max(fit_bags.height, 1)
@@ -146,22 +443,68 @@ def fit_gate_on_fit_folds(
     w_neg_c1 = (mass_neg_c1 / mass_tot) / max(c1_neg.height, 1)
     w_neg_nonc1 = (mass_neg_nonc1 / mass_tot) / max(all_neg.height, 1)
 
+    has_tims_iks: set[str] = set()
+    if v3 and cal_tims_fp_weight < 1.0:
+        tr_inst = pl.scan_parquet(TRAIN).select(["inchikey14", "instrument_type"]).filter(
+            pl.col("instrument_type") == panel.TIMSTOF
+        ).select("inchikey14").unique().collect()
+        has_tims_iks = set(tr_inst["inchikey14"].drop_nulls().to_list())
+
+    x_rows: list[np.ndarray] = []
+    y_rows: list[float] = []
+    w_rows: list[float] = []
+    g_rows: list[int] = []
+    is_tims_fp: list[bool] = []
+
     for row in c1_pos.iter_rows(named=True):
-        x_rows.append(c1_gate.hit_features(row))
+        x_rows.append(c1_gate.hit_features(row, use_fnames))
         y_rows.append(1.0)
         w_rows.append(w_pos * (2.0 if row["tims"] else 1.0))
+        g_rows.append(int(row["fold"]))
+        is_tims_fp.append(False)
     for row in c1_neg.iter_rows(named=True):
-        x_rows.append(c1_gate.hit_features(row))
+        x_rows.append(c1_gate.hit_features(row, use_fnames))
         y_rows.append(0.0)
         w_rows.append(w_neg_c1 * (2.0 if row["tims"] else 1.0))
+        g_rows.append(int(row["fold"]))
+        is_tims_fp.append(str(row.get("ik14", "")) in has_tims_iks)
     for row in all_neg.iter_rows(named=True):
-        x_rows.append(c1_gate.hit_features(row))
+        x_rows.append(c1_gate.hit_features(row, use_fnames))
         y_rows.append(0.0)
         w_rows.append(w_neg_nonc1 * (2.0 if row["tims"] else 1.0))
+        g_rows.append(int(row["fold"]))
+        is_tims_fp.append(str(row.get("ik14", "")) in has_tims_iks)
 
     x_arr = np.vstack(x_rows)
     y_arr = np.array(y_rows, dtype=np.float64)
     w_arr = np.array(w_rows, dtype=np.float64)
+    g_arr = np.array(g_rows, dtype=np.int64)
+    tims_fp_arr = np.array(is_tims_fp, dtype=np.bool_)
+
+    nonneg = (
+        (
+            "s1",
+            "s_noprec",
+            "s_noprec_mean",
+            "modcos_nl",
+            "modcos_nl_mean",
+            "frac_scans_ge50",
+            "log1p_n_frag",
+            "same_adduct",
+            "sn_hinge70",
+            "sn_hinge85",
+            "mc_hinge70",
+            "mc_hinge85",
+            "sn_x_lognf",
+            "mc_x_lognf",
+            "sn_x_mc",
+            "gap_near_tie",
+        )
+        if v3
+        else ("same_adduct",)
+    )
+    nonpos = ("pmz_err_ppm_scaled", "log1p_n_comp_ge70", "gap_to_best") if v3 else ()
+    do_cal = calibrate or v3
     gate = c1_gate.fit_c1_gate(
         x_arr,
         y_arr,
@@ -169,27 +512,47 @@ def fit_gate_on_fit_folds(
         l2=l2,
         held_fold=held_fold,
         fold_generation=folds.generation(),
-        min_s1=0.45,
+        min_s1=min_s1,
+        feature_names=use_fnames,
+        schema_version=c1_gate.C1_GATE_SCHEMA_V3 if v3 else c1_gate.C1_GATE_SCHEMA_V1,
+        rank_aware=v3,
+        nonneg_features=nonneg,
+        nonpos_features=nonpos,
+        hidden_dim=hidden_dim if v3 else 0,
+        calibrate=do_cal and not (v3 and cal_tims_fp_weight < 1.0),
+        cv_groups=g_arr,
     )
+    if v3 and do_cal and cal_tims_fp_weight < 1.0:
+        uniq_g = np.unique(g_arr)
+        oof_lg = np.empty(len(y_arr), dtype=np.float64)
+        if len(uniq_g) >= 2:
+            for gf in uniq_g.tolist():
+                vm = g_arr == gf
+                tm = ~vm
+                sub_g = c1_gate.fit_c1_gate(
+                    x_arr[tm],
+                    y_arr[tm],
+                    sample_weights=w_arr[tm],
+                    l2=l2,
+                    min_s1=min_s1,
+                    feature_names=use_fnames,
+                    schema_version=c1_gate.C1_GATE_SCHEMA_V3,
+                    rank_aware=True,
+                    nonneg_features=nonneg,
+                    nonpos_features=nonpos,
+                    hidden_dim=hidden_dim,
+                    calibrate=False,
+                )
+                oof_lg[vm] = np.array([sub_g.raw_logit_from_vec(row) for row in x_arr[vm]], dtype=np.float64)
+        else:
+            oof_lg = np.array([gate.raw_logit_from_vec(row) for row in x_arr], dtype=np.float64)
+        cal_w = np.where((y_arr == 0.0) & tims_fp_arr, w_arr * float(cal_tims_fp_weight), w_arr)
+        cal_scale, cal_bias = c1_gate._fit_platt_calibration(oof_lg, y_arr, cal_w)
+        gate = replace(gate, cal_scale=cal_scale, cal_bias=cal_bias)
 
-    val_bags = annotated.filter((pl.col("fold") == held_fold) & pl.col("population").is_null()).select(
-        "bag", "molecule_id", "class", "kind", "tims", truth=pl.col("key")
-    )
-    v_c1 = val_bags.filter((pl.col("class") == 1) & pl.col("tims")).join(top1_cls, on="molecule_id", how="inner")
-    v_fp = val_bags.filter(pl.col("tims")).join(top1_all, on="molecule_id", how="inner")
-    tp_probs = [gate.predict_prob(r) for r in v_c1.filter(pl.col("key") == pl.col("truth")).iter_rows(named=True)]
-    fp_probs = [gate.predict_prob(r) for r in v_fp.iter_rows(named=True)]
-    diag = {
-        "fit_pos": c1_pos.height,
-        "fit_neg": c1_neg.height + all_neg.height,
-        "val_tims_c1_tp_n": len(tp_probs),
-        "val_tims_c1_tp_med_p": float(np.median(tp_probs)) if tp_probs else float("nan"),
-        "val_tims_c1_tp_ge50": float(np.mean([p >= 0.5 for p in tp_probs])) if tp_probs else float("nan"),
-        "val_tims_all_fp_n": len(fp_probs),
-        "val_tims_all_fp_med_p": float(np.median(fp_probs)) if fp_probs else float("nan"),
-        "val_tims_all_fp_ge50": float(np.mean([p >= 0.5 for p in fp_probs])) if fp_probs else float("nan"),
-        "val_tims_all_fp_ge25": float(np.mean([p >= 0.25 for p in fp_probs])) if fp_probs else float("nan"),
-    }
+    diag = evaluate_c1_metrics(annotated, df_cls, df_all, gate, held_fold=held_fold, top_k_eval=rank_cap if v3 else 1)
+    diag["fit_pos"] = c1_pos.height
+    diag["fit_neg"] = c1_neg.height + all_neg.height
     return gate, diag
 
 
@@ -246,6 +609,7 @@ def eval_gate_on_raw_top(
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=OUT)
+    ap.add_argument("--gate-out", type=Path, default=None)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--held-fold", type=int, default=0)
     ap.add_argument("--target-c1-prior", type=float, default=0.17)
@@ -253,11 +617,46 @@ def main() -> None:
     ap.add_argument("--neural-temp", type=float, default=1.0)
     ap.add_argument("--absent-floor", type=float, default=0.15)
     ap.add_argument("--fusion-mode", choices=("mixture", "bayes_odds"), default="mixture")
+    ap.add_argument("--v3", action="store_true")
+    ap.add_argument("--model-kind", choices=("linear", "spline", "mlp"), default="linear")
+    ap.add_argument("--hidden-dim", type=int, default=8)
+    ap.add_argument("--tol", type=float, default=None)
+    ap.add_argument("--top-train-rank", type=int, default=5)
+    ap.add_argument("--cal-tims-fp-weight", type=float, default=0.10)
+    ap.add_argument("--use-extlib", action="store_true")
+    ap.add_argument("--use-massbank2026", action="store_true")
+    ap.add_argument("--skip-raw-top", action="store_true")
     args = ap.parse_args()
 
-    df_cls, df_all = extract_panel_features(args.out, force=args.force)
+    rank_mode = "v2" if args.v3 else "v1"
+    ext_dir = EXT_LIB if args.use_extlib else None
+    extras = [MASSBANK_2026] if args.use_massbank2026 else None
+    prefix = "lib_features_v3" if args.v3 else "lib_features"
+    df_cls, df_all = extract_panel_features(
+        args.out,
+        force=args.force,
+        rank_mode=rank_mode,
+        tol=args.tol,
+        ext_lib_dir=ext_dir,
+        extra_ms2_parquets=extras,
+        prefix=prefix,
+    )
     table = roster.load()
     annotated = lb_calibrate.annotate_panel(table=table)
+    if args.v3:
+        if args.model_kind == "linear":
+            fnames = c1_gate.FEATURE_NAMES_V3
+            hdim = 0
+        elif args.model_kind == "mlp":
+            fnames = c1_gate.FEATURE_NAMES_V3
+            hdim = args.hidden_dim
+        else:
+            fnames = c1_gate.FEATURE_NAMES_V3_SPLINE
+            hdim = 0
+    else:
+        fnames = c1_gate.FEATURE_NAMES
+        hdim = 0
+
     gate, diag = fit_gate_on_fit_folds(
         annotated,
         df_cls,
@@ -265,22 +664,30 @@ def main() -> None:
         held_fold=args.held_fold,
         target_c1_prior=args.target_c1_prior,
         l2=args.l2,
+        v3=args.v3,
+        feature_names=fnames,
+        top_train_rank=args.top_train_rank,
+        hidden_dim=hdim,
+        calibrate=args.v3,
+        cal_tims_fp_weight=args.cal_tims_fp_weight,
     )
-    gate = c1_gate.C1Gate(
-        **{**gate.to_dict(), "feature_names": gate.feature_names, "mean": gate.mean, "spread": gate.spread, "weight": gate.weight, "neural_temp": args.neural_temp, "absent_floor": args.absent_floor}
-    )
-    gate.save(args.out / f"c1_gate_f{args.held_fold}.json")
-    (args.out / f"c1_gate_f{args.held_fold}_diag.json").write_text(json.dumps(diag, indent=2) + "\n")
+    gate = replace(gate, neural_temp=args.neural_temp, absent_floor=args.absent_floor)
+    gate_out = args.gate_out if args.gate_out is not None else (args.out / (f"c1_gate_f{args.held_fold}_v3.json" if args.v3 else f"c1_gate_f{args.held_fold}.json"))
+    gate.save(gate_out)
+    diag_out = gate_out.with_name(f"{gate_out.stem}_diag.json")
+    diag_out.write_text(json.dumps(diag, indent=2) + "\n")
     print("Fitted C1Gate:", json.dumps(gate.to_dict(), indent=2), flush=True)
     print("Fold-0 diag:", json.dumps(diag, indent=2), flush=True)
 
-    for tag, raw_p in (
-        ("inverse_bag_f0", panel.RUNS / "inverse_bag_f0/raw_top_f0.parquet"),
-        ("inverse_bag_v3_f0", panel.RUNS / "inverse_bag_v3_f0/raw_top_f0.parquet"),
-    ):
-        if raw_p.exists():
-            eval_gate_on_raw_top(raw_p, args.out / f"{tag}_gated", gate, df_cls, df_all, mode=args.fusion_mode)
-            print(f"Wrote gated ({args.fusion_mode}) rankings for {tag}", flush=True)
+    if not args.skip_raw_top:
+        for tag, raw_p in (
+            ("inverse_bag_f0", panel.RUNS / "inverse_bag_f0/raw_top_f0.parquet"),
+            ("inverse_bag_v3_f0", panel.RUNS / "inverse_bag_v3_f0/raw_top_f0.parquet"),
+        ):
+            if raw_p.exists():
+                sfx = "_gated_v3" if args.v3 else "_gated"
+                eval_gate_on_raw_top(raw_p, args.out / f"{tag}{sfx}", gate, df_cls, df_all, mode=args.fusion_mode)
+                print(f"Wrote gated ({args.fusion_mode}) rankings for {tag}", flush=True)
 
 
 if __name__ == "__main__":
