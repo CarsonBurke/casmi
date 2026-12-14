@@ -35,6 +35,48 @@ C12_STRATA = (
 STRATUM_IDX = {name: i for i, name in enumerate(STRATA)}
 LOWLIT_THRESHOLD = 10.5
 MODLIT_THRESHOLD = 1000.0
+SENSITIVITY_STRATA = (
+    "c1_np",
+    "c1_other",
+    "c2_np_highlit_pool",
+    "c2_np_modlit_pool",
+    "c2_np_lowlit_pool",
+    "c2_np_not_pc",
+    "c2_other_highlit",
+    "c2_other_lowlit",
+)
+SENSITIVITY_PRIORS: dict[str, dict[str, float]] = {
+    "np_heavy": {
+        "c1_np": 0.16,
+        "c1_other": 0.04,
+        "c2_np_highlit_pool": 0.14,
+        "c2_np_modlit_pool": 0.32,
+        "c2_np_lowlit_pool": 0.04,
+        "c2_np_not_pc": 0.12,
+        "c2_other_highlit": 0.04,
+        "c2_other_lowlit": 0.14,
+    },
+    "balanced": {
+        "c1_np": 0.15,
+        "c1_other": 0.06,
+        "c2_np_highlit_pool": 0.12,
+        "c2_np_modlit_pool": 0.27,
+        "c2_np_lowlit_pool": 0.04,
+        "c2_np_not_pc": 0.10,
+        "c2_other_highlit": 0.07,
+        "c2_other_lowlit": 0.19,
+    },
+    "conservative": {
+        "c1_np": 0.14,
+        "c1_other": 0.07,
+        "c2_np_highlit_pool": 0.10,
+        "c2_np_modlit_pool": 0.23,
+        "c2_np_lowlit_pool": 0.04,
+        "c2_np_not_pc": 0.09,
+        "c2_other_highlit": 0.15,
+        "c2_other_lowlit": 0.18,
+    },
+}
 SEED = 20261212
 DEFAULT_SLACK = 0.015
 DEFAULT_RIDGE = 1e-4
@@ -121,6 +163,44 @@ def default_probe_constraints() -> LinearConstraints:
         labels=tuple(r[0] for r in rows),
         source_families=tuple(r[3] for r in rows),
         source_systems=tuple(r[4] for r in rows),
+    )
+
+
+def tight_probe_constraints() -> LinearConstraints:
+    base = default_probe_constraints()
+    n = len(STRATA)
+    extra_g: list[np.ndarray] = []
+    extra_h: list[float] = []
+    extra_l: list[str] = []
+    extra_f: list[tuple[str, ...]] = []
+    extra_s: list[tuple[str, ...]] = []
+
+    def add(label: str, coeffs: dict[str, float], rhs: float, fams: tuple[str, ...], syss: tuple[str, ...]) -> None:
+        v = np.zeros(n, dtype=np.float64)
+        for k, val in coeffs.items():
+            v[STRATUM_IDX[k]] = val
+        extra_g.append(v)
+        extra_h.append(float(rhs))
+        extra_l.append(label)
+        extra_f.append(fams)
+        extra_s.append(syss)
+
+    add("c2_np_lowlit_upper_0.03", {"c2_np_lowlit": 1.0}, 0.03, ("W1/.510/v13",), ())
+    add("c1_np_ge_2x_c1_other", {"c1_np": -1.0, "c1_other": 2.0}, 0.0, ("W1/.510/v13",), ())
+    add("c3_upper_0.40", {"c3_np": 1.0, "c3_other": 1.0}, 0.40, ("W1/.510/v13",), ())
+    add(
+        "np_total_lower_0.55",
+        {"c1_np": -1.0, "c2_np_highlit": -1.0, "c2_np_modlit": -1.0, "c2_np_lowlit": -1.0, "c2_np_not_pc": -1.0, "c3_np": -1.0},
+        -0.55,
+        ("W1/.510/v13",),
+        (),
+    )
+    return LinearConstraints(
+        g=np.vstack([base.g, np.vstack(extra_g)]),
+        h=np.concatenate([base.h, np.array(extra_h, dtype=np.float64)]),
+        labels=base.labels + tuple(extra_l),
+        source_families=base.source_families + tuple(extra_f),
+        source_systems=base.source_systems + tuple(extra_s),
     )
 
 
@@ -415,7 +495,7 @@ def summarize_system(
     f_other_hi = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & (~pl.col("tims")) & (pl.col("cat_stratum") == "pc_highlit"))
     c2_other_hi_raw = _stat_from_frame(f_other_hi, draws, seed + 9, equal_cell_weights=True)
     c2_other_lo = _stat_from_frame(
-        j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & pl.col("tims")),
+        j_all.filter((pl.col("class") == 2) & (pl.col("cell") == "present|other|timstof")),
         draws,
         seed + 10,
     )
@@ -778,7 +858,7 @@ def _stratum_frames(
     )
     f_not_pc = j_all.filter(pl.col("population") == panel.NOT_PUBCHEM)
     f_other_hi = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & (~pl.col("tims")) & (pl.col("cat_stratum") == "pc_highlit"))
-    f_other_lo = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & pl.col("tims"))
+    f_other_lo = j_all.filter((pl.col("class") == 2) & (pl.col("cell") == "present|other|timstof"))
     f_c3_np = j_all.filter((pl.col("class") == 3) & (pl.col("kind") == "np"))
     f_c3_other = j_all.filter((pl.col("class") == 3) & (pl.col("kind") == "other") & pl.col("tims"))
     return {
@@ -933,6 +1013,207 @@ def compare_systems(
         "timstof_vs_pub_c2_gap": float(per_stratum["c2_other_lowlit"]["delta"] - per_stratum["c2_np_not_pc"]["delta"]),
         "diff_vector": [float(x) for x in diff_vec],
         "per_stratum": per_stratum,
+    }
+
+
+def _sensitivity_frames(j_class: pl.DataFrame, j_all: pl.DataFrame) -> dict[str, tuple[pl.DataFrame, bool]]:
+    f_c1_np = j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims"))
+    f_c1_other = j_class.filter((pl.col("class") == 1) & (pl.col("kind") == "other") & pl.col("tims"))
+    f_np_hi = pl.concat(
+        [
+            j_all.filter(
+                (pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit") & (pl.col("literature") > MODLIT_THRESHOLD)
+            ),
+            j_all.filter(
+                (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_highlit") & (pl.col("literature") > MODLIT_THRESHOLD)
+            ),
+        ],
+        how="vertical",
+    )
+    f_np_mod = pl.concat(
+        [
+            j_all.filter(
+                (pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_highlit") & (pl.col("literature") <= MODLIT_THRESHOLD)
+            ),
+            j_all.filter(
+                (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_highlit") & (pl.col("literature") <= MODLIT_THRESHOLD)
+            ),
+        ],
+        how="vertical",
+    )
+    f_np_lo = pl.concat(
+        [
+            j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "np") & pl.col("tims")),
+            j_all.filter((pl.col("class") == 1) & (pl.col("kind") == "np") & pl.col("tims") & (pl.col("cat_stratum") == "pc_lowlit")),
+            j_all.filter(
+                (pl.col("class") == 2) & (pl.col("kind") == "np") & (~pl.col("tims")) & pl.col("population").is_null() & (pl.col("cat_stratum") == "pc_lowlit")
+            ),
+        ],
+        how="vertical",
+    )
+    f_not_pc = j_all.filter(pl.col("population") == panel.NOT_PUBCHEM)
+    f_other_hi = j_all.filter((pl.col("class") == 2) & (pl.col("kind") == "other") & (~pl.col("tims")) & (pl.col("cat_stratum") == "pc_highlit"))
+    f_other_lo = j_all.filter((pl.col("class") == 2) & (pl.col("cell") == "present|other|timstof"))
+    return {
+        "c1_np": (f_c1_np, False),
+        "c1_other": (f_c1_other, False),
+        "c2_np_highlit_pool": (f_np_hi, True),
+        "c2_np_modlit_pool": (f_np_mod, True),
+        "c2_np_lowlit_pool": (f_np_lo, True),
+        "c2_np_not_pc": (f_not_pc, False),
+        "c2_other_highlit": (f_other_hi, True),
+        "c2_other_lowlit": (f_other_lo, False),
+    }
+
+
+def score_sensitivity_priors(
+    annotated: pl.DataFrame,
+    rr_class: pl.DataFrame,
+    rr_all: pl.DataFrame,
+    *,
+    fold: int | None = None,
+    priors: dict[str, dict[str, float]] = SENSITIVITY_PRIORS,
+) -> dict:
+    base = annotated.filter(pl.col("fold") == fold) if fold is not None else annotated
+    j_class = base.join(rr_class.select("bag", "rr"), on="bag", how="inner")
+    j_all = base.join(rr_all.select("bag", "rr"), on="bag", how="inner")
+    sframes = _sensitivity_frames(j_class, j_all)
+    strata: dict[str, dict] = {}
+    for name in SENSITIVITY_STRATA:
+        frame, eq_cell = sframes[name]
+        if not frame.height:
+            strata[name] = {"bags": 0, "clusters": 0, "rr": float("nan")}
+            continue
+        fw = _frame_weights(frame, equal_cell_weights=eq_cell, eq_fame3=False)
+        rr = float((fw * frame["rr"].to_numpy().astype(np.float64)).sum() / max(float(fw.sum()), 1e-12))
+        strata[name] = {"bags": frame.height, "clusters": int(frame["cluster"].n_unique()), "rr": rr}
+    scores: dict[str, float] = {}
+    for pname, wmap in priors.items():
+        scores[pname] = float(sum(float(wmap[s]) * strata[s]["rr"] for s in SENSITIVITY_STRATA))
+    return {"strata": strata, "scores": scores, "min_score": float(min(scores.values()))}
+
+
+def compare_sensitivity_priors(
+    annotated: pl.DataFrame,
+    rr_a_class: pl.DataFrame,
+    rr_a_all: pl.DataFrame,
+    rr_b_class: pl.DataFrame,
+    rr_b_all: pl.DataFrame,
+    *,
+    fold: int | None = None,
+    draws: int = 2000,
+    seed: int = SEED,
+    priors: dict[str, dict[str, float]] = SENSITIVITY_PRIORS,
+) -> dict:
+    base = annotated.filter(pl.col("fold") == fold) if fold is not None else annotated
+    j_class = base.join(rr_a_class.select("bag", rr_a=pl.col("rr")), on="bag", how="inner").join(
+        rr_b_class.select("bag", rr_b=pl.col("rr")), on="bag", how="inner"
+    )
+    j_all = base.join(rr_a_all.select("bag", rr_a=pl.col("rr")), on="bag", how="inner").join(
+        rr_b_all.select("bag", rr_b=pl.col("rr")), on="bag", how="inner"
+    )
+    sframes = _sensitivity_frames(j_class, j_all)
+    all_clusters = np.unique(
+        np.concatenate([f["cluster"].to_numpy() for f, _ in sframes.values() if f.height] or [np.zeros(0, dtype=np.int64)])
+    )
+    m = len(all_clusters)
+    rng = np.random.default_rng(seed)
+    boot_idx = rng.integers(0, m, size=(draws, m)) if (m >= 2 and draws > 0) else None
+
+    per_stratum: dict[str, dict] = {}
+    diff_by_s: dict[str, float] = {}
+    boot_by_s: dict[str, np.ndarray] = {}
+    for name in SENSITIVITY_STRATA:
+        frame, eq_cell = sframes[name]
+        if not frame.height:
+            per_stratum[name] = {"bags": 0, "clusters": 0, "rr_a": float("nan"), "rr_b": float("nan"), "delta": 0.0, "se": float("nan")}
+            diff_by_s[name] = 0.0
+            if boot_idx is not None:
+                boot_by_s[name] = np.zeros(draws, dtype=np.float64)
+            continue
+        fw = _frame_weights(frame, equal_cell_weights=eq_cell, eq_fame3=False)
+        ra = frame["rr_a"].to_numpy().astype(np.float64)
+        rb = frame["rr_b"].to_numpy().astype(np.float64)
+        w_sum = max(float(fw.sum()), 1e-12)
+        ma = float((fw * ra).sum() / w_sum)
+        mb = float((fw * rb).sum() / w_sum)
+        delta = mb - ma
+        diff_by_s[name] = delta
+        clu = frame["cluster"].to_numpy()
+        n_clu = int(np.unique(clu).size)
+        if boot_idx is not None and n_clu >= 2:
+            pos = np.searchsorted(all_clusters, clu)
+            cw = np.bincount(pos, weights=fw, minlength=m)
+            cd = np.bincount(pos, weights=fw * (rb - ra), minlength=m)
+            den = cw[boot_idx].sum(axis=1)
+            bd = np.where(den > 1e-12, cd[boot_idx].sum(axis=1) / np.maximum(den, 1e-12), delta)
+            boot_by_s[name] = bd
+            se = float(bd.std(ddof=1))
+        else:
+            if boot_idx is not None:
+                boot_by_s[name] = np.full(draws, delta, dtype=np.float64)
+            se = float("nan")
+        per_stratum[name] = {"bags": frame.height, "clusters": n_clu, "rr_a": ma, "rr_b": mb, "delta": delta, "se": se}
+
+    scenarios: dict[str, dict] = {}
+    for pname, wmap in priors.items():
+        d_val = float(sum(float(wmap[s]) * diff_by_s[s] for s in SENSITIVITY_STRATA))
+        if boot_idx is not None:
+            bt = sum(float(wmap[s]) * boot_by_s[s] for s in SENSITIVITY_STRATA)
+            lo, hi = np.quantile(bt, (0.025, 0.975))
+            se_p = float(bt.std(ddof=1))
+        else:
+            lo, hi, se_p = d_val, d_val, float("nan")
+        scenarios[pname] = {"delta": d_val, "se": se_p, "ci95": [float(lo), float(hi)]}
+
+    min_delta = float(min(v["delta"] for v in scenarios.values()))
+    min_ci_lo = float(min(v["ci95"][0] for v in scenarios.values()))
+    return {
+        "shared_clusters": m,
+        "scenarios": scenarios,
+        "min_delta": min_delta,
+        "min_ci95_lo": min_ci_lo,
+        "passes_gate": bool(min_ci_lo > 0.0),
+        "per_stratum": per_stratum,
+    }
+
+
+def evaluate_discounted_calibration(
+    vectors: dict[str, list[float]],
+    scores: dict[str, float],
+    learned: dict[str, bool],
+    *,
+    constraints: LinearConstraints | None = None,
+    ridge: float = DEFAULT_RIDGE,
+    alpha_grid: tuple[float, ...] = tuple(round(0.40 + 0.01 * i, 2) for i in range(61)),
+) -> dict:
+    names = sorted(k for k in vectors if k in scores and np.all(np.isfinite(vectors[k])))
+    if len(names) < 2:
+        return {"systems": names, "skipped": "fewer than 2 finite systems"}
+    a_raw = np.array([vectors[k] for k in names], dtype=np.float64)
+    y = np.array([scores[k] for k in names], dtype=np.float64)
+    is_l = np.array([bool(learned.get(k, False)) for k in names], dtype=bool)
+    grid = alpha_grid if bool(is_l.any()) else (1.0,)
+    best_alpha = 1.0
+    best_slack = float("inf")
+    best_w = np.full(len(STRATA), 1.0 / len(STRATA), dtype=np.float64)
+    for alpha in grid:
+        scale = np.where(is_l, float(alpha), 1.0)[:, None]
+        a_s = a_raw * scale
+        s_min = min_feasible_slack(a_s, y, constraints=constraints)
+        if s_min < best_slack:
+            best_slack = float(s_min)
+            best_alpha = float(alpha)
+            best_w = fit_simplex(a_s, y, constraints=constraints, ridge=ridge)
+    a_best = a_raw * np.where(is_l, best_alpha, 1.0)[:, None]
+    pred = a_best @ best_w
+    return {
+        "systems": names,
+        "best_alpha": best_alpha,
+        "min_feasible_slack": best_slack,
+        "weights": {s: float(best_w[j]) for j, s in enumerate(STRATA)},
+        "in_sample": _regression_metrics(y, pred),
+        "residuals": {n: round(float(pred[i] - y[i]), 4) for i, n in enumerate(names)},
     }
 
 

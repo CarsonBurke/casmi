@@ -25,6 +25,7 @@ def main() -> None:
     parser.add_argument("--slack", type=float, default=lb_calibrate.DEFAULT_SLACK)
     parser.add_argument("--c1-fame-reweight", action="store_true")
     parser.add_argument("--include-bad-mass", action="store_true")
+    parser.add_argument("--align-fold", type=int, default=0)
     parser.add_argument("--compare", nargs=2, action="append", metavar=("A", "B"), default=[])
     args = parser.parse_args()
 
@@ -36,16 +37,19 @@ def main() -> None:
     panel_bags_all = panel.bags(table)
     annotated = lb_calibrate.annotate_panel(panel_bags=panel_bags_all, table=table, mass_ok_only=not args.include_bad_mass)
     rr_dir = HELD / "rr/all"
+    align_fold = None if args.align_fold < 0 else int(args.align_fold)
 
     system_summaries: dict[str, dict[str, dict]] = {"timstof_primary": {}, "inst_adjusted": {}}
     loaded_rr: dict[str, tuple[pl.DataFrame, pl.DataFrame]] = {}
     fold0_check: dict[str, dict] = {}
+    ann_bags = annotated.select("bag")
     for name, entry in public.items():
         rr_cls, rr_all = _load_rr(rr_dir, name, entry, table, panel_bags_all)
         if rr_cls is None or rr_all is None:
             continue
         loaded_rr[name] = (rr_cls, rr_all)
-        fold_arg = entry.get("fold")
+        raw_fold = entry.get("fold")
+        fold_arg = align_fold if (align_fold is not None and raw_fold is None) else raw_fold
         for mode in ("timstof_primary", "inst_adjusted"):
             system_summaries[mode][name] = lb_calibrate.summarize_system(
                 annotated,
@@ -56,17 +60,25 @@ def main() -> None:
                 draws=args.draws,
                 c1_fame_reweight=args.c1_fame_reweight,
             )
-        if fold_arg is None and rr_cls.height == annotated.height:
+        if raw_fold is None and rr_cls.join(ann_bags, on="bag", how="inner").height == annotated.height:
+            full = lb_calibrate.summarize_system(
+                annotated,
+                rr_cls,
+                rr_all,
+                mode="timstof_primary",
+                fold=None,
+                draws=0,
+                c1_fame_reweight=args.c1_fame_reweight,
+            )
             f0 = lb_calibrate.summarize_system(
                 annotated,
                 rr_cls,
                 rr_all,
                 mode="timstof_primary",
                 fold=0,
-                draws=args.draws,
+                draws=0,
                 c1_fame_reweight=args.c1_fame_reweight,
             )
-            full = system_summaries["timstof_primary"][name]
             diff = np.abs(np.array(f0["vector"]) - np.array(full["vector"]))
             finite = diff[np.isfinite(diff)]
             fold0_check[name] = {
@@ -77,10 +89,13 @@ def main() -> None:
 
     scores = {n: float(public[n]["score"]) for n in public if public[n].get("score") is not None}
     families = {n: str(public[n].get("family", n)) for n in public}
+    learned = {n: bool(public[n].get("learned", public[n].get("fold") is not None)) for n in public}
     probe_cons = lb_calibrate.default_probe_constraints()
+    tight_cons = lb_calibrate.tight_probe_constraints()
 
     results = {
         "panel": panel.PANEL.name,
+        "align_fold": align_fold,
         "strata": list(lb_calibrate.STRATA),
         "constraints": list(probe_cons.labels),
         "systems_loaded": sorted(system_summaries["timstof_primary"]),
@@ -89,6 +104,7 @@ def main() -> None:
         "summaries": system_summaries,
         "fold0_vs_full_check": fold0_check,
         "calibrations": {},
+        "discounted_tight": {},
         "predictions_unsubmitted": {},
         "comparisons": {},
     }
@@ -96,6 +112,9 @@ def main() -> None:
     for mode in ("timstof_primary", "inst_adjusted"):
         vecs = {n: d["vector"] for n, d in system_summaries[mode].items()}
         ses = {n: d["se_vector"] for n, d in system_summaries[mode].items()}
+        results["discounted_tight"][mode] = lb_calibrate.evaluate_discounted_calibration(
+            vecs, scores, learned, constraints=tight_cons, ridge=args.ridge
+        )
         for tag, cons in (("unconstrained", None), ("probe_constrained", probe_cons)):
             key = f"{mode}|{tag}"
             cal = lb_calibrate.evaluate_calibration(
@@ -170,6 +189,12 @@ def main() -> None:
         print("  weights:", {k: round(v, 4) for k, v in cal["weights"].items()})
         if key in results["predictions_unsubmitted"]:
             print("  unsubmitted:", results["predictions_unsubmitted"][key])
+    for mode, dt in results["discounted_tight"].items():
+        if "best_alpha" in dt:
+            print(
+                f"discounted_tight|{mode:15s} alpha={dt['best_alpha']:.2f} s_min={dt['min_feasible_slack']:.4f} "
+                f"in_sample R2={dt['in_sample']['r2']:.4f} RMSE={dt['in_sample']['rmse']:.4f}"
+            )
     for label, cmp_res in results["comparisons"].items():
         print(
             f"COMPARE {label}: delta={cmp_res['delta']:+.4f} +/-{cmp_res['se']:.4f} "
