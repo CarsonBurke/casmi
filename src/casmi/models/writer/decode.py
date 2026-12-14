@@ -139,9 +139,18 @@ class GeneratedCandidate:
     source: str = "c3_writer"
 
 
-def _validate_graph_chunk(graph_chunk: int, length: int) -> None:
-    if type(graph_chunk) is not int or not 1 <= graph_chunk < length:
-        raise ValueError("graph chunk must be an integer from one to decode length minus one")
+_DEFAULT_CUDA_GRAPH_CHUNK = 8
+
+
+def _resolve_graph_chunk(graph_chunk: int | None, length: int, use_cuda_graph: bool) -> int:
+    if isinstance(length, bool) or int(length) < 2:
+        raise ValueError(f"decode length must be an integer >= 2, got {length!r}")
+    max_chunk = int(length) - 1
+    if graph_chunk is None:
+        return min(_DEFAULT_CUDA_GRAPH_CHUNK, max_chunk) if use_cuda_graph else 1
+    if type(graph_chunk) is not int or graph_chunk < 1:
+        raise ValueError("graph chunk must be a positive integer")
+    return min(graph_chunk, max_chunk)
 
 
 class WriterDecodeWorkspace:
@@ -156,7 +165,7 @@ class WriterDecodeWorkspace:
         length: int,
         *,
         temperature: float = 1.0,
-        graph_chunk: int = 1,
+        graph_chunk: int | None = None,
         fp32: bool = False,
         autocast_dtype: torch.dtype | None = None,
         ctx_mem: torch.Tensor | None = None,
@@ -167,7 +176,6 @@ class WriterDecodeWorkspace:
         use_compile: bool | None = None,
         use_cuda_graph: bool | None = None,
     ):
-        _validate_graph_chunk(graph_chunk, length)
         t_init = float(temperature)
         if not (t_init > 0.0):
             raise ValueError(f"temperature must be positive, got {temperature!r}")
@@ -177,7 +185,6 @@ class WriterDecodeWorkspace:
         self.width = int(width)
         self.length = int(length)
         self.total = self.q_batch * self.width
-        self.graph_chunk = int(graph_chunk)
         self.compact_cross = bool(compact_cross) and self.q_batch > 1
         if grouped_cross and not self.compact_cross:
             raise ValueError("grouped cross-attention needs query-owned KV")
@@ -194,6 +201,7 @@ class WriterDecodeWorkspace:
         is_cuda = device.type == "cuda"
         self.use_compile = is_cuda if use_compile is None else (bool(use_compile) and is_cuda)
         self.use_cuda_graph = is_cuda if use_cuda_graph is None else (bool(use_cuda_graph) and is_cuda)
+        self.graph_chunk = _resolve_graph_chunk(graph_chunk, self.length, self.use_cuda_graph)
 
         self.project = (
             compiled(self._project_memory, variants=8, fullgraph=True, dynamic=None)
@@ -406,7 +414,7 @@ class WriterDecodeWorkspace:
             if remainder:
                 self.reset(heavy, hydrogens, target_charge)
                 remainder_graph = self._new_graph()
-                with torch.cuda.graph(remainder_graph, capture_error_mode="thread_local"):
+                with torch.cuda.graph(remainder_graph, pool=graph.pool(), capture_error_mode="thread_local"):
                     for _ in range(remainder):
                         self._body()
             self.graph, self.remainder_graph = graph, remainder_graph
@@ -464,7 +472,7 @@ class WriterDecodeWorkspace:
         target_charge: torch.Tensor | None = None,
         max_steps: int | None = None,
         early_exit_frac: float = 1.0,
-        check_every: int = 8,
+        check_every: int = 16,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         if self.grammar is not None and (hydrogens is None or hydrogens.shape != (self.q_batch,)):
             raise ValueError("strict SMILES sampling requires one hydrogen count per query")
@@ -473,26 +481,39 @@ class WriterDecodeWorkspace:
         eff_check = max(1, int(check_every))
         if self.use_cuda_graph:
             self.capture(heavy, hydrogens, target_charge)
-        n_full_chunks = full_steps // self.graph_chunk
-        max_chunks = min(n_full_chunks, (eff_steps + self.graph_chunk - 1) // self.graph_chunk)
+        n_chunks = eff_steps // self.graph_chunk
+        tail = eff_steps - n_chunks * self.graph_chunk
         chunk_check = max(1, (eff_check + self.graph_chunk - 1) // self.graph_chunk)
-        run_remainder = (self.remainder_graph is not None) and (eff_steps >= full_steps)
+        run_remainder = (self.remainder_graph is not None) and (eff_steps == full_steps)
         ids_out, sc_out, done_out = [], [], []
         for _ in range(rounds):
             self.reset(heavy, hydrogens, target_charge)
             if self.use_cuda_graph and self.graph is not None:
                 exited = False
-                for chunk_i in range(max_chunks):
+                for chunk_i in range(n_chunks):
                     self.graph.replay()
+                    steps_done = (chunk_i + 1) * self.graph_chunk
                     if (
-                        chunk_i + 1 < max_chunks
+                        steps_done < eff_steps
                         and (chunk_i + 1) % chunk_check == 0
                         and self._enough_finished(early_exit_frac)
                     ):
                         exited = True
                         break
-                if run_remainder and not exited and not self._enough_finished(early_exit_frac):
-                    self.remainder_graph.replay()
+                if not exited and tail > 0:
+                    if run_remainder:
+                        self.remainder_graph.replay()
+                    else:
+                        base_step = n_chunks * self.graph_chunk
+                        for t in range(tail):
+                            self._body()
+                            step_num = base_step + t + 1
+                            if (
+                                step_num < eff_steps
+                                and step_num % eff_check == 0
+                                and self._enough_finished(early_exit_frac)
+                            ):
+                                break
             else:
                 for step in range(eff_steps):
                     self._body()
@@ -729,8 +750,10 @@ def deduplicate_valid_smiles(
     target_formula: np.ndarray,
     *,
     exclude_keys: set[str] | None = None,
-    max_candidates: int = 256,
+    max_candidates: int | None = None,
 ) -> list[GeneratedCandidate]:
+    if max_candidates is not None and max_candidates <= 0:
+        return []
     excl = exclude_keys or set()
     target_vec = np.asarray(target_formula, dtype=np.int16)
     by_raw: dict[str, tuple[float, int]] = {}
@@ -771,8 +794,13 @@ def deduplicate_valid_smiles(
         else:
             by_canon[canon] = (prev_c[0], raw_lp if raw_lp > prev_c[1] else prev_c[1], prev_c[2] + raw_cnt)
 
+    if max_candidates is not None and len(by_canon) > max_candidates * 2:
+        canon_items = sorted(by_canon.items(), key=lambda kv: (-kv[1][2], -kv[1][1], kv[0]))[: max_candidates * 2]
+    else:
+        canon_items = list(by_canon.items())
+
     by_key: dict[str, tuple[str, str, float, int]] = {}
-    for canon, (f_str, c_lp, c_cnt) in by_canon.items():
+    for canon, (f_str, c_lp, c_cnt) in canon_items:
         mk = _fast_metric_key(canon)
         if not mk:
             continue
@@ -784,7 +812,9 @@ def deduplicate_valid_smiles(
             by_key[key] = (canon, f_str, c_lp, c_cnt)
         else:
             by_key[key] = (prev[0], prev[1], c_lp if c_lp > prev[2] else prev[2], prev[3] + c_cnt)
-    ranked = sorted(by_key.items(), key=lambda kv: (-kv[1][3], -kv[1][2], kv[0]))[:max_candidates]
+    ranked = sorted(by_key.items(), key=lambda kv: (-kv[1][3], -kv[1][2], kv[0]))
+    if max_candidates is not None:
+        ranked = ranked[:max_candidates]
     return [
         GeneratedCandidate(smiles=smi, key=k, formula=f_str, logp=lp, count=cnt)
         for k, (smi, f_str, lp, cnt) in ranked
@@ -850,14 +880,15 @@ def decode_portfolio(
     preset: str = "lib_only",
     draws_per_slice: int = 64,
     width: int = 64,
-    max_candidates: int = 256,
+    max_candidates: int | None = 256,
     seed: int = 0,
     temp_scale: float = 1.0,
     fp32: bool = False,
     use_compile: bool | None = None,
     use_cuda_graph: bool | None = None,
+    graph_chunk: int | None = None,
     early_exit_frac: float = 0.98,
-    check_every: int = 8,
+    check_every: int = 16,
     workspace_cache: dict[tuple, WriterDecodeWorkspace] | None = None,
 ) -> list[list[GeneratedCandidate]]:
     first_param = next(model.parameters(), None)
@@ -866,6 +897,10 @@ def decode_portfolio(
     dtype = inference_autocast_dtype(device, fp32=fp32)
     c = model.config
     n = len(formulas)
+    eff_use_cuda_graph = (
+        device.type == "cuda" if use_cuda_graph is None else (bool(use_cuda_graph) and device.type == "cuda")
+    )
+    eff_graph_chunk = _resolve_graph_chunk(graph_chunk, c.max_len, eff_use_cuda_graph)
     t_scale = float(temp_scale)
     if not (t_scale > 0.0) or not math.isfinite(t_scale):
         raise ValueError(f"temp_scale must be finite and positive, got {temp_scale!r}")
@@ -967,6 +1002,8 @@ def decode_portfolio(
                         str(dtype),
                         bool(fp32),
                         param_ptr,
+                        eff_use_cuda_graph,
+                        eff_graph_chunk,
                     )
                     cached_ws = workspace_cache.get(ws_key)
                     if cached_ws is not None and cached_ws.model is model:
@@ -991,6 +1028,7 @@ def decode_portfolio(
                             width=width,
                             length=c.max_len,
                             temperature=eff_temp,
+                            graph_chunk=eff_graph_chunk,
                             fp32=fp32,
                             ctx_mem=cm,
                             ctx_mask=cmk,
@@ -1011,6 +1049,7 @@ def decode_portfolio(
                         width=width,
                         length=c.max_len,
                         temperature=eff_temp,
+                        graph_chunk=eff_graph_chunk,
                         fp32=fp32,
                         ctx_mem=cm,
                         ctx_mask=cmk,
@@ -1058,6 +1097,54 @@ def decode_portfolio(
     return out
 
 
+@dataclass(frozen=True)
+class _PreparedQuery:
+    scans: list[dict]
+    formulas: np.ndarray
+    spectral_analogs: list[AnalogSeed]
+    db_seeds: list[AnalogSeed]
+    query_fp_probs: np.ndarray | torch.Tensor | None
+    exclude_keys: set[str]
+    preset: str
+    draws_per_slice: int
+    max_candidates: int
+    has_fp: bool
+
+
+def _expand_query_fp_2d(
+    query_fp_probs: np.ndarray | torch.Tensor,
+    n_rows: int,
+    fp_bits: int,
+    device: torch.device,
+) -> torch.Tensor:
+    fp_t = torch.as_tensor(query_fp_probs, device=device, dtype=torch.float32)
+    if fp_t.ndim == 1:
+        if fp_t.shape[0] != fp_bits:
+            raise ValueError(f"query_fp_probs expected length {fp_bits}, got {tuple(fp_t.shape)}")
+        return fp_t[None, :].expand(n_rows, fp_bits).contiguous()
+    if fp_t.ndim == 2:
+        if fp_t.shape[1] != fp_bits:
+            raise ValueError(f"query_fp_probs expected last dim {fp_bits}, got {tuple(fp_t.shape)}")
+        if fp_t.shape[0] == 1 and n_rows > 1:
+            return fp_t.expand(n_rows, fp_bits).contiguous()
+        if fp_t.shape[0] != n_rows:
+            raise ValueError(f"query_fp_probs batch size {fp_t.shape[0]} does not match formulas ({n_rows})")
+        return fp_t
+    raise ValueError(f"query_fp_probs must be 1D or 2D, got shape {tuple(fp_t.shape)}")
+
+
+def _merge_formula_candidates(per_f: list[list[GeneratedCandidate]], limit: int) -> list[GeneratedCandidate]:
+    if limit <= 0:
+        return []
+    merged: dict[str, GeneratedCandidate] = {}
+    for cands in per_f:
+        for c in cands:
+            prev = merged.get(c.key)
+            if prev is None or (c.count, c.logp) > (prev.count, prev.logp):
+                merged[c.key] = c
+    return sorted(merged.values(), key=lambda c: (-c.count, -c.logp, c.key))[:limit]
+
+
 class WriterCandidateProvider:
     def __init__(
         self,
@@ -1074,9 +1161,10 @@ class WriterCandidateProvider:
         fp32: bool = False,
         use_compile: bool | None = None,
         use_cuda_graph: bool | None = None,
+        graph_chunk: int | None = None,
         total_draws: int | None = None,
         trained_db: bool = False,
-        check_every: int = 8,
+        check_every: int = 16,
     ):
         t_scale = float(temp_scale)
         if not (t_scale > 0.0) or not math.isfinite(t_scale):
@@ -1085,6 +1173,8 @@ class WriterCandidateProvider:
             raise ValueError(f"total_draws must be positive, got {total_draws!r}")
         if preset != "auto" and preset not in PORTFOLIO_PRESETS:
             raise ValueError(f"unknown portfolio preset {preset!r}")
+        if graph_chunk is not None and (type(graph_chunk) is not int or graph_chunk < 1):
+            raise ValueError("graph chunk must be a positive integer")
         self.model = model.eval()
         self.vocab = vocab
         self.adduct_vocab = adduct_vocab
@@ -1098,6 +1188,7 @@ class WriterCandidateProvider:
         self.fp32 = bool(fp32)
         self.use_compile = use_compile
         self.use_cuda_graph = use_cuda_graph
+        self.graph_chunk = graph_chunk
         self.total_draws = int(total_draws) if total_draws is not None else None
         self.trained_db = bool(trained_db)
         self.check_every = max(1, int(check_every))
@@ -1122,7 +1213,7 @@ class WriterCandidateProvider:
             kwargs["trained_db"] = bool(recipe.get("use_synth", False)) if isinstance(recipe, dict) else False
         return cls(model, vocab, adduct_vocab, **kwargs)
 
-    def generate_for_query(
+    def _prepare_query(
         self,
         scans: list[dict],
         target_formulas: list[str | np.ndarray],
@@ -1134,7 +1225,7 @@ class WriterCandidateProvider:
         preset: str | None = None,
         draws_per_slice: int | None = None,
         max_candidates: int | None = None,
-    ) -> list[GeneratedCandidate]:
+    ) -> _PreparedQuery | None:
         f_vecs: list[np.ndarray] = []
         for f in target_formulas:
             if isinstance(f, str):
@@ -1142,10 +1233,11 @@ class WriterCandidateProvider:
             else:
                 f_vecs.append(np.asarray(f, dtype=np.int16))
         if not f_vecs:
-            return []
+            return None
+        eff_max = self.max_candidates if max_candidates is None else int(max_candidates)
+        if eff_max <= 0:
+            return None
         formulas = np.stack(f_vecs, axis=0)
-        n = len(formulas)
-        ev = build_evidence_rows([scans] * n, formulas, self.adduct_vocab, self.model.config)
         raw_preset = preset or self.preset
         has_db_eff = (
             bool(db_seeds) and any(len(s.mz) > 0 for s in db_seeds)
@@ -1168,36 +1260,141 @@ class WriterCandidateProvider:
             eff_draws = max(1, (self.total_draws + n_slices - 1) // n_slices)
         else:
             eff_draws = self.draws_per_slice
-        per_f = decode_portfolio(
+        return _PreparedQuery(
+            scans=scans,
+            formulas=formulas,
+            spectral_analogs=list(spectral_analogs) if spectral_analogs else [],
+            db_seeds=list(db_seeds) if db_seeds else [],
+            query_fp_probs=query_fp_probs,
+            exclude_keys=set(exclude_keys) if exclude_keys else set(),
+            preset=eff_preset,
+            draws_per_slice=eff_draws,
+            max_candidates=eff_max,
+            has_fp=has_fp_eff,
+        )
+
+    def _decode_prepared_chunk(self, chunk: list[_PreparedQuery]) -> list[list[GeneratedCandidate]]:
+        first = chunk[0]
+        n_f = len(first.formulas)
+        eff_preset = first.preset
+        eff_draws = first.draws_per_slice
+        has_fp = first.has_fp
+        all_scans: list[list[dict]] = []
+        spec_batch: list[list[AnalogSeed]] = []
+        db_batch: list[list[AnalogSeed]] = []
+        excl_batch: list[set[str]] = []
+        for p in chunk:
+            all_scans.extend([p.scans] * n_f)
+            spec_batch.extend([p.spectral_analogs] * n_f)
+            db_batch.extend([p.db_seeds] * n_f)
+            excl_batch.extend([p.exclude_keys] * n_f)
+        formulas = first.formulas if len(chunk) == 1 else np.concatenate([p.formulas for p in chunk], axis=0)
+        ev = build_evidence_rows(all_scans, formulas, self.adduct_vocab, self.model.config)
+        if not has_fp:
+            fp_batch: np.ndarray | torch.Tensor | None = None
+        elif len(chunk) == 1:
+            fp_batch = first.query_fp_probs
+        else:
+            first_param = next(self.model.parameters(), None)
+            dev = first_param.device if first_param is not None else torch.device("cpu")
+            fp_bits = self.model.config.fp_bits
+            fp_batch = torch.cat(
+                [_expand_query_fp_2d(p.query_fp_probs, n_f, fp_bits, dev) for p in chunk if p.query_fp_probs is not None],
+                dim=0,
+            )
+        per_row = decode_portfolio(
             self.model,
             self.vocab,
             ev,
             formulas,
             self.adduct_carrier,
-            spectral_analogs=[spectral_analogs or []] * n,
-            db_seeds=[db_seeds or []] * n,
-            query_fp_probs=query_fp_probs,
-            exclude_keys=[exclude_keys or set()] * n,
+            spectral_analogs=spec_batch,
+            db_seeds=db_batch,
+            query_fp_probs=fp_batch,
+            exclude_keys=excl_batch,
             preset=eff_preset,
             draws_per_slice=eff_draws,
             width=min(self.width, eff_draws),
-            max_candidates=max_candidates or self.max_candidates,
+            max_candidates=max(p.max_candidates for p in chunk),
             seed=self.seed,
             temp_scale=self.temp_scale,
             fp32=self.fp32,
             use_compile=self.use_compile,
             use_cuda_graph=self.use_cuda_graph,
+            graph_chunk=self.graph_chunk,
             check_every=self.check_every,
             workspace_cache=self._workspaces,
         )
-        merged: dict[str, GeneratedCandidate] = {}
-        for cands in per_f:
-            for c in cands:
-                prev = merged.get(c.key)
-                if prev is None or (c.count, c.logp) > (prev.count, prev.logp):
-                    merged[c.key] = c
-        limit = max_candidates or self.max_candidates
-        return sorted(merged.values(), key=lambda c: (-c.count, -c.logp, c.key))[:limit]
+        out: list[list[GeneratedCandidate]] = []
+        for k, p in enumerate(chunk):
+            out.append(_merge_formula_candidates(per_row[k * n_f : (k + 1) * n_f], p.max_candidates))
+        return out
+
+    def generate_for_query(
+        self,
+        scans: list[dict],
+        target_formulas: list[str | np.ndarray],
+        *,
+        spectral_analogs: list[AnalogSeed] | None = None,
+        db_seeds: list[AnalogSeed] | None = None,
+        query_fp_probs: np.ndarray | torch.Tensor | None = None,
+        exclude_keys: set[str] | None = None,
+        preset: str | None = None,
+        draws_per_slice: int | None = None,
+        max_candidates: int | None = None,
+    ) -> list[GeneratedCandidate]:
+        prep = self._prepare_query(
+            scans,
+            target_formulas,
+            spectral_analogs=spectral_analogs,
+            db_seeds=db_seeds,
+            query_fp_probs=query_fp_probs,
+            exclude_keys=exclude_keys,
+            preset=preset,
+            draws_per_slice=draws_per_slice,
+            max_candidates=max_candidates,
+        )
+        if prep is None:
+            return []
+        return self._decode_prepared_chunk([prep])[0]
+
+    def generate_for_queries(
+        self,
+        queries: list[dict],
+        *,
+        batch_q: int = 16,
+    ) -> list[list[GeneratedCandidate]]:
+        if isinstance(batch_q, bool) or int(batch_q) < 1:
+            raise ValueError(f"batch_q must be positive, got {batch_q!r}")
+        if not queries:
+            return []
+        q_step = int(batch_q)
+        results: list[list[GeneratedCandidate]] = [[] for _ in range(len(queries))]
+        groups: dict[tuple[str, int, int, bool], list[tuple[int, _PreparedQuery]]] = {}
+        for idx, q in enumerate(queries):
+            prep = self._prepare_query(
+                list(q.get("scans") or ()),
+                list(q.get("target_formulas") or ()),
+                spectral_analogs=q.get("spectral_analogs"),
+                db_seeds=q.get("db_seeds"),
+                query_fp_probs=q.get("query_fp_probs"),
+                exclude_keys=q.get("exclude_keys"),
+                preset=q.get("preset"),
+                draws_per_slice=q.get("draws_per_slice"),
+                max_candidates=q.get("max_candidates"),
+            )
+            if prep is None:
+                continue
+            key = (prep.preset, len(prep.formulas), prep.draws_per_slice, prep.has_fp)
+            groups.setdefault(key, []).append((idx, prep))
+        for items in groups.values():
+            chunk_sz = min(q_step, len(items))
+            for start in range(0, len(items), chunk_sz):
+                sub = items[start : start + chunk_sz]
+                sub_out = self._decode_prepared_chunk([p for _, p in sub])
+                for (orig_idx, _), cands in zip(sub, sub_out, strict=True):
+                    results[orig_idx] = cands
+        return results
 
     def __call__(
         self,

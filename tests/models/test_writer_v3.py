@@ -25,7 +25,9 @@ from casmi.models.writer.data import (
 )
 from casmi.models.writer.decode import (
     PORTFOLIO_PRESETS,
+    WriterCandidateProvider,
     WriterDecodeWorkspace,
+    _resolve_graph_chunk,
     build_evidence_rows,
     decode_portfolio,
     deduplicate_valid_smiles,
@@ -561,6 +563,308 @@ def test_train_c3_writer_v3_cli_flags(tmp_path: Path) -> None:
     assert args_v3.alone_weight == pytest.approx(0.20)
     assert args_v3.init_ckpt == "runs/crossfit/c3_writer_f0_s2_v1/best.pt"
     assert args_v3.val_bag_ckpt == "runs/inverse_base/v7_1/best.pt"
+
+
+def test_cuda_graph_chunking_bit_exact_and_sync_reduction() -> None:
+    assert _resolve_graph_chunk(None, 64, True) == 8
+    assert _resolve_graph_chunk(None, 6, True) == 5
+    assert _resolve_graph_chunk(None, 64, False) == 1
+    assert _resolve_graph_chunk(12, 10, True) == 9
+    assert _resolve_graph_chunk(1, 64, True) == 1
+    for bad in (0, -2, True):
+        with pytest.raises(ValueError):
+            _resolve_graph_chunk(bad, 32, True)
+    with pytest.raises(ValueError):
+        _resolve_graph_chunk(None, 1, True)
+
+    vocab = Vocab.default()
+    cfg = _tiny_cfg(max_len=36, peaks=16, context=0, fp_cond=False, fp_gate_init=None)
+    torch.manual_seed(17)
+    model = AnalogWriter(cfg, vocab).eval()
+    f_vec = formula_vector(parse_formula("C4H8O2"))
+    counts_t = torch.as_tensor(f_vec[None, :])
+    heavy = model.heavy(counts_t)
+    hydrogens = counts_t[:, I_H].to(torch.int32)
+    with torch.no_grad():
+        mem, msk = model.encode_formula(counts_t)
+
+    class _FakeGraph:
+        def __init__(self, ws_ref: WriterDecodeWorkspace, steps: int) -> None:
+            self._ws = ws_ref
+            self._steps = steps
+            self.replays = 0
+
+        def replay(self) -> None:
+            self.replays += 1
+            for _ in range(self._steps):
+                self._ws._body()
+
+    def _run_with_chunk(
+        length: int,
+        graph_chunk: int | None,
+        *,
+        mock_graph: bool,
+        rounds: int,
+        check_every: int,
+        max_steps: int | None = None,
+        early_exit_frac: float = 0.98,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int]:
+        ws = WriterDecodeWorkspace(
+            model,
+            vocab,
+            mem,
+            msk,
+            model.token_atoms,
+            width=4,
+            length=length,
+            graph_chunk=graph_chunk,
+            fp32=True,
+            strict_smiles="constrained",
+            use_compile=False,
+            use_cuda_graph=False,
+        )
+        checks = 0
+        orig_ef = ws._enough_finished
+
+        def _spy_ef(frac: float) -> bool:
+            nonlocal checks
+            checks += 1
+            return orig_ef(frac)
+
+        ws._enough_finished = _spy_ef
+        replays = 0
+        if mock_graph:
+            ws.use_cuda_graph = True
+            ws.capture = lambda *args, **kwargs: None
+            ws.graph = _FakeGraph(ws, ws.graph_chunk)
+            rem = (length - 1) % ws.graph_chunk
+            ws.remainder_graph = _FakeGraph(ws, rem) if rem else None
+        try:
+            ws.seed(123)
+            ids_o, sc_o, done_o = ws.sample_rounds(
+                heavy,
+                rounds,
+                hydrogens=hydrogens,
+                max_steps=max_steps,
+                early_exit_frac=early_exit_frac,
+                check_every=check_every,
+            )
+            if mock_graph:
+                replays = ws.graph.replays + (ws.remainder_graph.replays if ws.remainder_graph is not None else 0)
+            return ids_o, sc_o, done_o, replays, checks
+        finally:
+            ws.close()
+
+    for length in (24, 30, 33):
+        ids_e, sc_e, done_e, _, chk_e = _run_with_chunk(length, 1, mock_graph=False, rounds=2, check_every=16)
+        ids_1, sc_1, done_1, rep_1, chk_1 = _run_with_chunk(length, 1, mock_graph=True, rounds=2, check_every=16)
+        ids_8, sc_8, done_8, rep_8, chk_8 = _run_with_chunk(length, 8, mock_graph=True, rounds=2, check_every=16)
+        assert torch.equal(ids_8, ids_1)
+        assert torch.equal(sc_8, sc_1)
+        assert torch.equal(done_8, done_1)
+        assert torch.equal(ids_8, ids_e)
+        assert torch.equal(sc_8, sc_e)
+        assert torch.equal(done_8, done_e)
+        assert chk_8 == chk_1 == chk_e
+        assert rep_8 < rep_1
+
+    ids_ms1, sc_ms1, done_ms1, _, _ = _run_with_chunk(30, 1, mock_graph=True, rounds=1, check_every=16, max_steps=10)
+    ids_ms8, sc_ms8, done_ms8, rep_ms8, _ = _run_with_chunk(
+        30, 8, mock_graph=True, rounds=1, check_every=16, max_steps=10
+    )
+    assert torch.equal(ids_ms8, ids_ms1)
+    assert torch.equal(sc_ms8, sc_ms1)
+    assert torch.equal(done_ms8, done_ms1)
+    assert rep_ms8 == 1
+
+    _, _, _, _, chk_every8 = _run_with_chunk(33, 8, mock_graph=True, rounds=1, check_every=8, early_exit_frac=1.0)
+    _, _, _, _, chk_every16 = _run_with_chunk(33, 8, mock_graph=True, rounds=1, check_every=16, early_exit_frac=1.0)
+    assert chk_every16 <= chk_every8
+
+    adduct_vocab = AdductVocab(["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+"])
+    provider = WriterCandidateProvider(model, vocab, adduct_vocab, use_compile=False, use_cuda_graph=False)
+    assert provider.check_every == 16
+    assert provider.graph_chunk is None
+    with pytest.raises(ValueError):
+        WriterCandidateProvider(model, vocab, adduct_vocab, graph_chunk=0)
+
+
+def test_deduplicate_valid_smiles_pre_dedup_headroom(monkeypatch: pytest.MonkeyPatch) -> None:
+    vocab = Vocab.default()
+    f_vec = formula_vector(parse_formula("C5H12O"))
+    isomers = [
+        "CCCCCO",
+        "CCCC(C)O",
+        "CCC(O)CC",
+        "CCC(C)CO",
+        "CC(C)CCO",
+        "CC(C)(C)CO",
+        "CC(C)C(C)O",
+        "CCC(C)(C)O",
+        "CCCCOC",
+        "CCC(C)OC",
+        "CC(C)COC",
+        "CCCOC(C)",
+    ]
+    canons = [Chem.MolToSmiles(stereo_free(Chem.MolFromSmiles(s))) for s in isomers]
+    assert len(set(canons)) == len(isomers)
+
+    raw_rows: list[str] = []
+    lp_rows: list[float] = []
+    for idx, smi in enumerate(isomers):
+        repeats = max(1, len(isomers) - idx)
+        for r in range(repeats):
+            raw_rows.append(smi)
+            lp_rows.append(-0.5 - 0.1 * idx - 0.01 * r)
+
+    max_l = 32
+    ids = np.full((len(raw_rows), max_l), vocab.pad, dtype=np.uint8)
+    for i, s in enumerate(raw_rows):
+        enc = vocab.encode(s)
+        assert enc is not None
+        ids[i, : len(enc)] = enc
+    logps = np.array(lp_rows, dtype=np.float32)
+    done = np.ones(len(raw_rows), dtype=bool)
+
+    mk_calls: list[str] = []
+    orig_mk = writer_decode._fast_metric_key
+
+    def _spy_mk(smi: str):
+        mk_calls.append(smi)
+        return orig_mk(smi)
+
+    monkeypatch.setattr(writer_decode, "_fast_metric_key", _spy_mk)
+
+    cands_cap = deduplicate_valid_smiles(ids, logps, done, vocab, f_vec, max_candidates=3)
+    assert len(mk_calls) == 6
+    assert len(cands_cap) == 3
+    assert [c.smiles for c in cands_cap] == canons[:3]
+    assert [c.count for c in cands_cap] == [12, 11, 10]
+
+    mk_calls.clear()
+    cands_all = deduplicate_valid_smiles(ids, logps, done, vocab, f_vec, max_candidates=None)
+    assert len(mk_calls) == len(isomers)
+    assert len(cands_all) == len(isomers)
+    assert [c.smiles for c in cands_all[:3]] == [c.smiles for c in cands_cap]
+
+    mk_calls.clear()
+    assert deduplicate_valid_smiles(ids, logps, done, vocab, f_vec, max_candidates=0) == []
+    assert mk_calls == []
+
+
+def test_generate_for_queries_batched_grouping_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    vocab = Vocab.default()
+    adduct_vocab = AdductVocab(["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+"])
+    cfg = _tiny_cfg(adducts=len(adduct_vocab), max_len=36, peaks=16, fp_gate_init=0.5)
+    torch.manual_seed(29)
+    model = AnalogWriter(cfg, vocab).eval()
+    scans_a = [{"adduct": "[M+H]+", "precursor_mz": 75.044, "ce": [20.0], "mz": [45.033, 57.033], "intensity": [100.0, 40.0]}]
+    scans_b = [{"adduct": "[M+H]+", "precursor_mz": 89.060, "ce": [20.0], "mz": [43.018, 71.049], "intensity": [90.0, 50.0]}]
+    seed_lib = make_analog_seed("CC(=O)O", np.array([45.033, 61.028]), np.array([1.0, 0.5]), sim=0.70, carrier=0, kind=0.0)
+    assert seed_lib is not None
+    fp_a = unpack_fp_bits(torch.from_numpy(pack_fp16384_smiles("CCC(=O)O"))).numpy()
+    fp_b = unpack_fp_bits(torch.from_numpy(pack_fp16384_smiles("CCCC(=O)O"))).numpy()
+
+    provider = WriterCandidateProvider(
+        model,
+        vocab,
+        adduct_vocab,
+        preset="auto",
+        draws_per_slice=4,
+        width=4,
+        max_candidates=12,
+        seed=11,
+        fp32=True,
+        use_compile=False,
+        use_cuda_graph=False,
+    )
+    assert provider.generate_for_queries([]) == []
+    with pytest.raises(ValueError):
+        provider.generate_for_queries([], batch_q=0)
+    with pytest.raises(ValueError):
+        provider.generate_for_queries([], batch_q=True)
+
+    single_q = {
+        "scans": scans_a,
+        "target_formulas": ["C3H6O2", "C4H8O2"],
+        "spectral_analogs": [seed_lib],
+        "query_fp_probs": fp_a,
+    }
+    single_direct = provider.generate_for_query(
+        scans_a,
+        ["C3H6O2", "C4H8O2"],
+        spectral_analogs=[seed_lib],
+        query_fp_probs=fp_a,
+    )
+    single_via_batch = provider.generate_for_queries([single_q])
+    assert len(single_via_batch) == 1
+    assert single_via_batch[0] == single_direct
+
+    excl_q0 = {single_direct[0].key} if single_direct else set()
+    calls: list[tuple[int, str]] = []
+    orig_dp = writer_decode.decode_portfolio
+
+    def _spy_dp(*args, **kwargs):
+        formulas_arg = args[3]
+        calls.append((len(formulas_arg), str(kwargs.get("preset", ""))))
+        return orig_dp(*args, **kwargs)
+
+    monkeypatch.setattr(writer_decode, "decode_portfolio", _spy_dp)
+
+    queries = [
+        {
+            "scans": scans_a,
+            "target_formulas": ["C3H6O2", "C4H8O2"],
+            "spectral_analogs": [seed_lib],
+            "query_fp_probs": fp_a,
+            "exclude_keys": excl_q0,
+        },
+        {
+            "scans": scans_b,
+            "target_formulas": ["C3H6O2"],
+            "spectral_analogs": None,
+            "query_fp_probs": None,
+        },
+        {
+            "scans": scans_b,
+            "target_formulas": ["C4H8O2", "C3H6O2"],
+            "spectral_analogs": [seed_lib],
+            "query_fp_probs": fp_b,
+        },
+        {
+            "scans": scans_a,
+            "target_formulas": [],
+        },
+        {
+            "scans": scans_a,
+            "target_formulas": ["C3H6O2", "C4H8O2"],
+            "spectral_analogs": [seed_lib],
+            "query_fp_probs": fp_a,
+            "max_candidates": 4,
+        },
+    ]
+    batched = provider.generate_for_queries(queries, batch_q=2)
+    assert len(batched) == len(queries)
+    assert batched[3] == []
+    assert calls == [(4, "fp_balanced"), (2, "fp_balanced"), (1, "blind")]
+    assert all(c.key not in excl_q0 for c in batched[0])
+    assert len(batched[4]) <= 4
+    allowed_f = {
+        tuple(formula_vector(parse_formula("C3H6O2")).tolist()),
+        tuple(formula_vector(parse_formula("C4H8O2")).tolist()),
+    }
+    for qi in (0, 2, 4):
+        for c in batched[qi]:
+            mol = Chem.MolFromSmiles(c.smiles)
+            assert mol is not None
+            fv = tuple(formula_vector(parse_formula(CalcMolFormula(mol))).tolist())
+            assert fv in allowed_f
+    f_c3 = tuple(formula_vector(parse_formula("C3H6O2")).tolist())
+    for c in batched[1]:
+        mol = Chem.MolFromSmiles(c.smiles)
+        assert mol is not None
+        assert tuple(formula_vector(parse_formula(CalcMolFormula(mol))).tolist()) == f_c3
+    provider.clear_workspaces()
 
 
 def test_zero_comments_and_zero_docstrings_v3() -> None:
