@@ -626,9 +626,8 @@ def run_browser(args: argparse.Namespace, cookies: list[dict], before: int | Non
                                   timeout=args.output_timeout, expected_bytes=written)
             editor.stop_session()
         except BaseException:
-            if editor is not None:
-                if shot := editor.screenshot("failure"):
-                    log(f"failure screenshot: {shot}")
+            if editor is not None and (shot := editor.screenshot("failure")):
+                log(f"failure screenshot: {shot}")
             raise
         finally:
             if editor is not None and editor.session_maybe_running:
@@ -663,7 +662,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--cookies", type=Path, metavar="FILE",
                     help="Playwright cookie JSON for kaggle.com; skips the SSH/Helium export")
     ap.add_argument("--ssh-host", default=DEFAULT_SSH_HOST, help="host with the Helium session, or 'local' for this machine (default: %(default)s)")
-    ap.add_argument("--run-timeout", type=float, default=600,
+    ap.add_argument("--run-timeout", type=float, default=1200,
                     help="seconds to wait for session start + 'commit-stub preflight PASS' (default: %(default)s)")
     ap.add_argument("--output-timeout", type=float, default=600,
                     help="seconds to wait, session alive, for the saved version to serve submission.csv "

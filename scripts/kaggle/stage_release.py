@@ -13,6 +13,9 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WHEELS = ROOT / "data/kaggle/assets/wheels"
 MANIFEST_NAME = "casmi-release.json"
 SCHEMA = "casmi.release.v1"
+DEFAULT_SHARD_TIMEOUT_S = 28800.0
+DEFAULT_SOFT_DEADLINE_S = 23400.0
+DEFAULT_COMMIT_TIMEOUT_S = 900.0
 
 
 def _sha256(path: Path) -> tuple[int, str]:
@@ -34,8 +37,21 @@ def _git_head(repo: Path) -> str:
     ).stdout.strip()
 
 
+def _check_clean_src(repo: Path) -> None:
+    out = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain", "--", "src/casmi"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    if out:
+        sample = "; ".join(out.splitlines()[:5])
+        raise RuntimeError(f"uncommitted changes under src/casmi ({sample}); commit them or pass --live-tree")
+
+
 def _archive_src(repo: Path, dst_tar: Path, *, live_tree: bool = False) -> None:
     if not live_tree:
+        _check_clean_src(repo)
         subprocess.run(
             ["git", "-C", str(repo), "archive", "--format=tar.gz", "-o", str(dst_tar), "HEAD", "src/casmi"],
             check=True,
@@ -49,6 +65,25 @@ def _archive_src(repo: Path, dst_tar: Path, *, live_tree: bool = False) -> None:
             tf.add(path, arcname=str(path.relative_to(repo)), recursive=False)
 
 
+def _verify_archived_entrypoint(src_tar: Path, entrypoint: str) -> None:
+    parts = entrypoint.split(".")
+    if parts[0] != "casmi":
+        return
+    rel_py = Path("src", *parts).with_suffix(".py").as_posix()
+    rel_pkg = (Path("src", *parts) / "__main__.py").as_posix()
+    with tarfile.open(src_tar, "r:gz") as tf:
+        names = set(tf.getnames())
+    if rel_py not in names and rel_pkg not in names:
+        raise FileNotFoundError(f"entrypoint {entrypoint!r} not found in {src_tar} (checked {rel_py}, {rel_pkg})")
+
+
+def _validate_artifact_rel(rel: str) -> Path:
+    p = Path(rel)
+    if not rel or p.is_absolute() or not p.parts or ".." in p.parts:
+        raise ValueError(f"invalid artifact relative path: {rel!r}")
+    return p
+
+
 def stage_release(
     *,
     out_dir: Path,
@@ -59,23 +94,28 @@ def stage_release(
     serve_args: list[str] | None = None,
     max_fallback_rate: float = 0.05,
     commit_smoke_n: int = 5,
-    shard_timeout_s: float = 7200.0,
-    commit_timeout_s: float = 300.0,
+    shard_timeout_s: float = DEFAULT_SHARD_TIMEOUT_S,
+    soft_deadline_s: float | None = DEFAULT_SOFT_DEADLINE_S,
+    commit_timeout_s: float = DEFAULT_COMMIT_TIMEOUT_S,
     repo: Path = ROOT,
     live_tree: bool = False,
 ) -> dict:
     parts = entrypoint.split(".")
     if not entrypoint or not all(part.isidentifier() and not keyword.iskeyword(part) for part in parts):
         raise ValueError(f"invalid dotted module entrypoint: {entrypoint!r}")
-    if parts[0] == "casmi":
-        rel_mod = repo / "src" / Path(*parts)
-        if not (rel_mod.with_suffix(".py").is_file() or (rel_mod / "__init__.py").is_file()):
-            raise FileNotFoundError(f"entrypoint module not found under {repo / 'src'}: {entrypoint!r}")
+    norm_soft_deadline = None if (soft_deadline_s is None or soft_deadline_s <= 0.0) else float(soft_deadline_s)
+    if shard_timeout_s > 0.0 and norm_soft_deadline is not None and norm_soft_deadline >= shard_timeout_s:
+        raise ValueError(f"soft_deadline_s ({norm_soft_deadline}) must be smaller than shard_timeout_s ({shard_timeout_s})")
+    for rel in artifacts:
+        _validate_artifact_rel(rel)
+
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    _archive_src(repo, out_dir / "src.tar.gz", live_tree=live_tree)
+    src_tar = out_dir / "src.tar.gz"
+    _archive_src(repo, src_tar, live_tree=live_tree)
+    _verify_archived_entrypoint(src_tar, entrypoint)
 
     art_dir = out_dir / "artifacts"
     art_dir.mkdir(parents=True, exist_ok=True)
@@ -83,7 +123,7 @@ def stage_release(
         src = Path(src)
         if not src.exists():
             raise FileNotFoundError(f"artifact not found: {src}")
-        dst = art_dir / rel
+        dst = art_dir / _validate_artifact_rel(rel)
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
             shutil.copytree(src, dst)
@@ -107,18 +147,22 @@ def stage_release(
         size, digest = _sha256(p)
         files[p.relative_to(out_dir).as_posix()] = {"bytes": size, "sha256": digest}
 
+    serve_cfg: dict[str, object] = {
+        "entrypoint": entrypoint,
+        "args": list(serve_args or ()),
+        "max_fallback_rate": max_fallback_rate,
+        "commit_smoke_n": commit_smoke_n,
+        "shard_timeout_s": shard_timeout_s,
+        "soft_deadline_s": norm_soft_deadline,
+        "commit_timeout_s": commit_timeout_s,
+    }
+
     manifest = {
         "schema": SCHEMA,
         "name": name,
         "git_head": _git_head(repo),
-        "serve": {
-            "entrypoint": entrypoint,
-            "args": list(serve_args or ()),
-            "max_fallback_rate": max_fallback_rate,
-            "commit_smoke_n": commit_smoke_n,
-            "shard_timeout_s": shard_timeout_s,
-            "commit_timeout_s": commit_timeout_s,
-        },
+        "live_tree": bool(live_tree),
+        "serve": serve_cfg,
         "files": files,
     }
     (out_dir / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -136,6 +180,9 @@ def main() -> int:
     ap.add_argument("--serve-arg", action="append", default=[])
     ap.add_argument("--max-fallback-rate", type=float, default=0.05)
     ap.add_argument("--commit-smoke-n", type=int, default=5)
+    ap.add_argument("--shard-timeout-s", type=float, default=DEFAULT_SHARD_TIMEOUT_S)
+    ap.add_argument("--soft-deadline-s", type=float, default=DEFAULT_SOFT_DEADLINE_S)
+    ap.add_argument("--commit-timeout-s", type=float, default=DEFAULT_COMMIT_TIMEOUT_S)
     ap.add_argument("--live-tree", action="store_true")
     a = ap.parse_args()
 
@@ -148,8 +195,11 @@ def main() -> int:
         rel, sep, src = item.partition("=")
         if not sep:
             raise ValueError(f"expected rel=src for --artifact, got {item!r}")
+        if rel in artifacts:
+            raise ValueError(f"duplicate --artifact key: {rel!r}")
         artifacts[rel] = Path(src)
 
+    soft_deadline = None if a.soft_deadline_s <= 0.0 else a.soft_deadline_s
     manifest = stage_release(
         out_dir=a.out,
         name=a.name,
@@ -159,9 +209,24 @@ def main() -> int:
         serve_args=a.serve_arg,
         max_fallback_rate=a.max_fallback_rate,
         commit_smoke_n=a.commit_smoke_n,
+        shard_timeout_s=a.shard_timeout_s,
+        soft_deadline_s=soft_deadline,
+        commit_timeout_s=a.commit_timeout_s,
         live_tree=a.live_tree,
     )
-    print(json.dumps({"staged": str(a.out), "files": len(manifest["files"]), "git_head": manifest["git_head"]}, indent=2))
+    print(
+        json.dumps(
+            {
+                "staged": str(a.out),
+                "files": len(manifest["files"]),
+                "git_head": manifest["git_head"],
+                "live_tree": manifest["live_tree"],
+                "shard_timeout_s": manifest["serve"]["shard_timeout_s"],
+                "soft_deadline_s": manifest["serve"].get("soft_deadline_s"),
+            },
+            indent=2,
+        )
+    )
     return 0
 
 

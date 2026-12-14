@@ -3,7 +3,11 @@ from __future__ import annotations
 import csv
 import importlib.util
 import json
+import re
+import subprocess
+import sys
 import tarfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -11,9 +15,17 @@ import polars as pl
 import pytest
 import torch
 
+from casmi.core import device as casmi_device
+from casmi.core import runtime as casmi_runtime
 from casmi.pipeline.crossfit import catalogue, scorer
 from casmi.pipeline.crossfit.serve import serve as crossfit_serve
-from scripts.kaggle.stage_release import stage_release
+from scripts.kaggle.rehearse_release import rehearse
+from scripts.kaggle.stage_release import (
+    DEFAULT_COMMIT_TIMEOUT_S,
+    DEFAULT_SHARD_TIMEOUT_S,
+    DEFAULT_SOFT_DEADLINE_S,
+    stage_release,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -165,7 +177,8 @@ def test_unified_submit_nested_bundle_smoke_and_sharded_rerun(tmp_path):
         gpus=0,
     )
     assert rep_smoke["mode"] == "commit_smoke" and rep_smoke["smoke_queries"] == 2
-    smoke_ids = [r[0] for r in list(csv.reader(out_smoke.open()))[1:]]
+    with out_smoke.open("r", encoding="utf-8", newline="") as f:
+        smoke_ids = [r[0] for r in list(csv.reader(f))[1:]]
     assert smoke_ids == ["M3", "M1", "M2"]
 
     out_full = tmp_path / "full_sub.csv"
@@ -180,7 +193,8 @@ def test_unified_submit_nested_bundle_smoke_and_sharded_rerun(tmp_path):
         gpus=2,
     )
     assert rep_full["mode"] == "full_rerun" and rep_full["total_queries"] == 3 and rep_full["total_fallbacks"] == 0
-    full_rows = list(csv.reader(out_full.open()))[1:]
+    with out_full.open("r", encoding="utf-8", newline="") as f:
+        full_rows = list(csv.reader(f))[1:]
     assert [r[0] for r in full_rows] == ["M3", "M1", "M2"]
     assert full_rows[0][1].startswith("CCCCO;")
     assert full_rows[1][1].startswith("CCO;")
@@ -267,3 +281,666 @@ def test_serve_follows_symlinks_and_checks_prior_names(tmp_path):
 
     with pytest.raises(ValueError, match="prior_names"):
         cf_serve.serve(bundle, linked, test_p, tmp_path / "o.csv", tmp_path / "r.json", device_name="cpu")
+
+
+def test_stage_release_defaults_dirty_guard_and_validation(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "src/casmi").mkdir(parents=True)
+    (repo / "src/casmi/__init__.py").write_text("", encoding="utf-8")
+    (repo / "src/casmi/demo.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+
+    art = tmp_path / "a.bin"
+    art.write_bytes(b"ok")
+
+    manifest = stage_release(
+        out_dir=tmp_path / "rel_clean",
+        name="clean",
+        entrypoint="casmi.demo",
+        artifacts={"a.bin": art},
+        repo=repo,
+        live_tree=False,
+    )
+    assert manifest["live_tree"] is False
+    assert manifest["serve"]["shard_timeout_s"] == DEFAULT_SHARD_TIMEOUT_S
+    assert manifest["serve"]["soft_deadline_s"] == DEFAULT_SOFT_DEADLINE_S
+    assert manifest["serve"]["commit_timeout_s"] == DEFAULT_COMMIT_TIMEOUT_S
+
+    (repo / "src/casmi/demo.py").write_text("x = 2\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="uncommitted changes"):
+        stage_release(
+            out_dir=tmp_path / "rel_dirty",
+            name="dirty",
+            entrypoint="casmi.demo",
+            artifacts={"a.bin": art},
+            repo=repo,
+            live_tree=False,
+        )
+
+    live_manifest = stage_release(
+        out_dir=tmp_path / "rel_live",
+        name="live",
+        entrypoint="casmi.demo",
+        artifacts={"a.bin": art},
+        repo=repo,
+        live_tree=True,
+    )
+    assert live_manifest["live_tree"] is True
+
+    with pytest.raises(ValueError, match="soft_deadline_s"):
+        stage_release(
+            out_dir=tmp_path / "rel_bad_to",
+            name="bad-to",
+            entrypoint="casmi.demo",
+            artifacts={"a.bin": art},
+            shard_timeout_s=100.0,
+            soft_deadline_s=100.0,
+            repo=repo,
+            live_tree=True,
+        )
+
+    with pytest.raises(ValueError, match="artifact relative path"):
+        stage_release(
+            out_dir=tmp_path / "rel_bad_art",
+            name="bad-art",
+            entrypoint="casmi.demo",
+            artifacts={"../escape.bin": art},
+            repo=repo,
+            live_tree=True,
+        )
+
+
+def test_submit_validation_timeouts_and_mass_sharding(tmp_path):
+    submit = _load_submit()
+
+    st, sd, ct = submit._resolve_timeouts({})
+    assert st == submit.DEFAULT_SHARD_TIMEOUT_S
+    assert sd == submit.DEFAULT_SOFT_DEADLINE_S
+    assert ct == submit.DEFAULT_COMMIT_TIMEOUT_S
+
+    st2, sd2, _ = submit._resolve_timeouts({"shard_timeout_s": 0})
+    assert st2 is None and sd2 == submit.DEFAULT_SOFT_DEADLINE_S
+
+    st3, sd3, _ = submit._resolve_timeouts({"shard_timeout_s": 600.0})
+    assert st3 == 600.0 and sd3 == pytest.approx(510.0)
+
+    bad_sample = tmp_path / "dup_sample.csv"
+    bad_sample.write_text("molecule_id,smiles\nM1,CCO\nM1,CCO\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate"):
+        submit._read_sample_ids(bad_sample)
+
+    for bad_smi in ("", " ", "CCO; ;CCC", "CCO;NaN", "CCO;CCO", "CCO,CCC", "CCO;CC O"):
+        with pytest.raises(ValueError):
+            submit._validate_smiles_field("M1", bad_smi)
+    assert submit._validate_smiles_field("M1", "CCO;CCCO") == "CCO;CCCO"
+
+    bad_pred = tmp_path / "dup_pred.csv"
+    bad_pred.write_text("molecule_id,smiles\nM1,CCO\nM1,CCCO\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate"):
+        submit._read_pred_csv(bad_pred)
+
+    df = pl.DataFrame(
+        [
+            {"molecule_id": f"M{i:02d}", "precursor_mz": 100.0 + i * 10.0}
+            for i in range(16)
+        ]
+    )
+    sample_ids = [f"M{i:02d}" for i in range(16)] + ["MISSING_1"]
+    groups, missing = submit._build_shard_groups(df, sample_ids, 2)
+    assert missing == ["MISSING_1"]
+    assert len(groups) == 2
+    assert len(groups[0]) == 8 and len(groups[1]) == 8
+    assert set(groups[0]).isdisjoint(set(groups[1]))
+    assert set(groups[0]) | set(groups[1]) == {f"M{i:02d}" for i in range(16)}
+
+
+def test_prepare_torch_site_filters_non_site_and_checks_size(tmp_path):
+    submit = _load_submit()
+    inp = tmp_path / "input"
+    wheels_only = inp / "casmi-torch"
+    wheels_only.mkdir(parents=True)
+    (wheels_only / "casmi-torch.json").write_text(json.dumps({"wheels": ["torch.whl"]}), encoding="utf-8")
+    assert submit.prepare_torch_site(inp, tmp_path / "w0") is None
+
+    site_dir = inp / "casmi-torch-site"
+    site_dir.mkdir(parents=True)
+    payload_src = tmp_path / "payload"
+    payload_src.mkdir()
+    (payload_src / "marker.txt").write_text("ok", encoding="utf-8")
+    archive = site_dir / "torch-site.bin"
+    with tarfile.open(archive, "w") as tf:
+        tf.add(payload_src / "marker.txt", arcname="marker.txt")
+    (site_dir / "casmi-torch.json").write_text(json.dumps({"site": "torch-site.bin"}), encoding="utf-8")
+    (site_dir / "casmi-release.json").write_text(
+        json.dumps({"files": {"torch-site.bin": {"bytes": archive.stat().st_size}}}),
+        encoding="utf-8",
+    )
+
+    out = submit.prepare_torch_site(inp, tmp_path / "w1")
+    assert out is not None and (out / "marker.txt").read_text(encoding="utf-8") == "ok"
+
+    (site_dir / "casmi-release.json").write_text(
+        json.dumps({"files": {"torch-site.bin": {"bytes": archive.stat().st_size + 1}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="size mismatch"):
+        submit.prepare_torch_site(inp, tmp_path / "w2")
+
+
+def test_runtime_helpers_force_fp16_and_soft_deadline_degradation(tmp_path, monkeypatch):
+    monkeypatch.setenv("CASMI_FORCE_FP16", "1")
+    assert casmi_device.force_fp16() is True
+    assert casmi_device.amp_dtype("cuda") is torch.float16
+    monkeypatch.delenv("CASMI_FORCE_FP16")
+
+    monkeypatch.setenv("CASMI_SHARD_WORKERS", "3")
+    assert casmi_runtime.shard_workers(default=1) == 3
+    monkeypatch.setenv("CASMI_DEADLINE_EPOCH", str(time.time() - 5.0))
+    assert casmi_runtime.deadline_exceeded() is True
+    rss = casmi_runtime.rss_stats_mb()
+    assert rss["self_mb"] > 0.0
+
+    static = tmp_path / "static"
+    _build_synthetic_static(static)
+    bundle = tmp_path / "bundle"
+    (bundle / "artifacts").mkdir(parents=True)
+    _write_tiny_scorer(bundle / "artifacts/scorer.pt")
+    test_p, _ = _write_test_and_sample(tmp_path)
+    out_csv = tmp_path / "pred.csv"
+    rep_json = tmp_path / "rep.json"
+
+    rep = crossfit_serve(bundle, static, test_p, out_csv, rep_json, strict=False, device_name="cpu")
+    assert rep["n_queries"] == 3
+    assert rep["deadline_degraded_queries"] == 3
+    assert rep["n_fallbacks"] == 0
+    assert "elapsed_s" in rep and "rss_mb" in rep
+
+
+def test_commit_smoke_pass_line_and_rehearse_gate(tmp_path):
+    input_root = tmp_path / "input"
+    _build_synthetic_static(input_root, split_fp=True)
+    ckpt = tmp_path / "scorer.pt"
+    _write_tiny_scorer(ckpt)
+    bundle = input_root / "my-release"
+    stage_release(
+        out_dir=bundle,
+        name="test-rehearse",
+        entrypoint="casmi.pipeline.crossfit.serve",
+        artifacts={"scorer.pt": ckpt},
+        serve_args=["--device", "cpu"],
+        commit_smoke_n=2,
+        live_tree=True,
+    )
+    test_p, sample_p = _write_test_and_sample(tmp_path)
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "kaggle/submit.py"),
+            "--input-root",
+            str(input_root),
+            "--bundle",
+            str(bundle),
+            "--test",
+            str(test_p),
+            "--sample",
+            str(sample_p),
+            "--out",
+            str(tmp_path / "smoke.csv"),
+            "--work",
+            str(tmp_path / "work_cli"),
+            "--gpus",
+            "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert re.search(r"commit-stub preflight PASS in [0-9][0-9.]*s", proc.stdout)
+
+    summary = rehearse(
+        input_root=input_root,
+        bundle=bundle,
+        test_path=test_p,
+        sample_csv=sample_p,
+        shards=2,
+        gpus=0,
+        cpus=2,
+        target_queries=100,
+        max_projected_hours=10.0,
+        max_rss_gb=64.0,
+    )
+    assert summary["passed"] is True and summary["shards"] == 2 and summary["scored_queries"] == 3
+
+    with pytest.raises(RuntimeError, match="rehearsal gate FAILED"):
+        rehearse(
+            input_root=input_root,
+            bundle=bundle,
+            test_path=test_p,
+            sample_csv=sample_p,
+            shards=2,
+            gpus=0,
+            cpus=2,
+            target_queries=10000,
+            max_projected_hours=1e-6,
+            max_rss_gb=64.0,
+        )
+
+
+def test_shard_tracker_timeout_and_failure_context(tmp_path):
+    submit = _load_submit()
+    tracker = submit._ShardTracker()
+    log_p = tmp_path / "fail.log"
+    with pytest.raises(RuntimeError, match=r"shard-fail exited with code 2.*boom-marker"):
+        tracker.run(
+            [sys.executable, "-c", "import sys; print('boom-marker', flush=True); sys.exit(2)"],
+            dict(submit.os.environ),
+            10.0,
+            log_path=log_p,
+            label="shard-fail",
+        )
+    assert "boom-marker" in log_p.read_text(encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match=r"shard-to timed out.*before-sleep"):
+        tracker.run(
+            [sys.executable, "-c", "import time; print('before-sleep', flush=True); time.sleep(10)"],
+            dict(submit.os.environ),
+            0.3,
+            log_path=tmp_path / "to.log",
+            label="shard-to",
+        )
+
+
+def test_submit_missing_in_test_and_stage_cli_flags(tmp_path):
+    submit = _load_submit()
+    input_root = tmp_path / "input"
+    _build_synthetic_static(input_root, split_fp=True)
+    ckpt = tmp_path / "scorer.pt"
+    _write_tiny_scorer(ckpt)
+    bundle = input_root / "cli-release"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/kaggle/stage_release.py"),
+            "--out",
+            str(bundle),
+            "--name",
+            "cli-test",
+            "--entrypoint",
+            "casmi.pipeline.crossfit.serve",
+            "--artifact",
+            f"scorer.pt={ckpt}",
+            "--serve-arg=--device",
+            "--serve-arg=cpu",
+            "--max-fallback-rate",
+            "0.4",
+            "--shard-timeout-s",
+            "14400",
+            "--soft-deadline-s",
+            "12000",
+            "--commit-timeout-s",
+            "1000",
+            "--live-tree",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    meta = json.loads(proc.stdout)
+    assert meta["shard_timeout_s"] == 14400.0 and meta["soft_deadline_s"] == 12000.0
+
+    test_p, sample_p = _write_test_and_sample(tmp_path)
+    with sample_p.open("a", encoding="utf-8", newline="") as f:
+        csv.writer(f, lineterminator="\n").writerow(["M_ABSENT", "CCO"])
+
+    out_full = tmp_path / "missing_ok.csv"
+    rep = submit.run(
+        input_root=input_root,
+        bundle=bundle,
+        test_path=test_p,
+        sample_csv=sample_p,
+        out_csv=out_full,
+        work_dir=tmp_path / "work_miss",
+        full_rerun=True,
+        gpus=0,
+        shards=2,
+    )
+    assert rep["total_queries"] == 4
+    assert rep["scored_queries"] == 3
+    assert rep["missing_in_test"] == 1
+    assert rep["total_fallbacks"] == 1
+    assert rep["fallback_rate"] == pytest.approx(0.25)
+
+    with sample_p.open("a", encoding="utf-8", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        for i in range(4):
+            w.writerow([f"M_ABSENT_{i}", "CCO"])
+    with pytest.raises(RuntimeError, match="missing_in_test fallback rate"):
+        submit.run(
+            input_root=input_root,
+            bundle=bundle,
+            test_path=test_p,
+            sample_csv=sample_p,
+            out_csv=tmp_path / "missing_fail.csv",
+            work_dir=tmp_path / "work_miss_fail",
+            full_rerun=True,
+            gpus=0,
+        )
+
+
+def test_soft_deadline_partial_degradation_cuda_env_and_os_rss(tmp_path, monkeypatch):
+    submit = _load_submit()
+    mod_dir = tmp_path / "fake_pkg"
+    mod_dir.mkdir()
+    (mod_dir / "fake_serve.py").write_text(
+        "\n".join(
+            [
+                "import argparse, csv, json, os",
+                "from pathlib import Path",
+                "import polars as pl",
+                "ap = argparse.ArgumentParser()",
+                "ap.add_argument('--bundle', type=Path, required=True)",
+                "ap.add_argument('--static-root', type=Path, required=True)",
+                "ap.add_argument('--test', type=Path, required=True)",
+                "ap.add_argument('--out', type=Path, required=True)",
+                "ap.add_argument('--report', type=Path, required=True)",
+                "ap.add_argument('--strict', action='store_true')",
+                "ap.add_argument('--degrade-count', type=int, default=0)",
+                "a = ap.parse_args()",
+                "mids = list(dict.fromkeys(str(x) for x in pl.read_parquet(a.test)['molecule_id'].to_list()))",
+                "deg = min(a.degrade_count, len(mids))",
+                "with a.out.open('w', encoding='utf-8', newline='') as f:",
+                "    w = csv.writer(f, lineterminator='\\n')",
+                "    w.writerow(['molecule_id', 'smiles'])",
+                "    for m in mids:",
+                "        w.writerow([m, 'CCO'])",
+                "rep = {",
+                "    'n_queries': len(mids),",
+                "    'n_fallbacks': 0,",
+                "    'deadline_degraded_queries': deg,",
+                "    'cuda_visible': os.environ.get('CUDA_VISIBLE_DEVICES'),",
+                "    'has_deadline': 'CASMI_DEADLINE_EPOCH' in os.environ,",
+                "}",
+                "a.report.write_text(json.dumps(rep), encoding='utf-8')",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", f"{mod_dir}:{ROOT / 'src'}")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,3")
+
+    assert submit._visible_gpus(1) == ["2"]
+    assert submit._visible_gpus(2) == ["2", "3"]
+    assert submit._visible_gpus(0) == []
+
+    inp = tmp_path / "input"
+    inp.mkdir()
+    test_p, sample_p = _write_test_and_sample(tmp_path)
+
+    bundle_partial = inp / "rel_partial"
+    stage_release(
+        out_dir=bundle_partial,
+        name="partial-deg",
+        entrypoint="fake_serve",
+        artifacts={},
+        serve_args=["--degrade-count", "1"],
+        max_fallback_rate=0.05,
+        soft_deadline_s=3600.0,
+        live_tree=True,
+    )
+    out_partial = tmp_path / "partial.csv"
+    rep_partial = submit.run(
+        input_root=inp,
+        bundle=bundle_partial,
+        test_path=test_p,
+        sample_csv=sample_p,
+        out_csv=out_partial,
+        work_dir=tmp_path / "work_partial",
+        full_rerun=True,
+        gpus=0,
+        shards=1,
+    )
+    assert rep_partial["degraded_queries"] == 1
+    assert rep_partial["total_fallbacks"] == 0
+    assert rep_partial["peak_shard_rss_mb"] > 0.0
+    assert out_partial.is_file()
+    raw_shard_rep = json.loads((tmp_path / "work_partial/shard_0.json").read_text(encoding="utf-8"))
+    assert raw_shard_rep["cuda_visible"] == ""
+    assert raw_shard_rep["has_deadline"] is True
+
+    work_smoke = tmp_path / "work_smoke"
+    work_smoke.mkdir(parents=True)
+    (work_smoke / "smoke_pred.csv").write_text("stale", encoding="utf-8")
+    (work_smoke / "smoke_report.json").write_text("stale", encoding="utf-8")
+    rep_smoke = submit.run(
+        input_root=inp,
+        bundle=bundle_partial,
+        test_path=test_p,
+        sample_csv=sample_p,
+        out_csv=tmp_path / "smoke_out.csv",
+        work_dir=work_smoke,
+        full_rerun=False,
+        gpus=0,
+    )
+    assert rep_smoke["report"]["cuda_visible"] == ""
+    assert rep_smoke["smoke_peak_rss_mb"] > 0.0
+
+    rep_1gpu = submit.run(
+        input_root=inp,
+        bundle=bundle_partial,
+        test_path=test_p,
+        sample_csv=sample_p,
+        out_csv=tmp_path / "one_gpu.csv",
+        work_dir=tmp_path / "work_1gpu",
+        full_rerun=True,
+        gpus=1,
+        shards=1,
+    )
+    assert rep_1gpu["visible_gpus"] == 1
+    assert json.loads((tmp_path / "work_1gpu/shard_0.json").read_text(encoding="utf-8"))["cuda_visible"] == "2"
+
+    bundle_all_deg = inp / "rel_all_deg"
+    stage_release(
+        out_dir=bundle_all_deg,
+        name="all-deg",
+        entrypoint="fake_serve",
+        artifacts={},
+        serve_args=["--degrade-count", "99"],
+        max_fallback_rate=0.05,
+        live_tree=True,
+    )
+    with pytest.raises(RuntimeError, match="deadline-degraded"):
+        submit.run(
+            input_root=inp,
+            bundle=bundle_all_deg,
+            test_path=test_p,
+            sample_csv=sample_p,
+            out_csv=tmp_path / "all_deg.csv",
+            work_dir=tmp_path / "work_all_deg",
+            full_rerun=True,
+            gpus=0,
+            shards=1,
+        )
+
+
+def test_stage_soft_deadline_zero_entrypoint_and_dot_artifact(tmp_path):
+    submit = _load_submit()
+    repo = tmp_path / "repo"
+    (repo / "src/casmi/pkg_no_main").mkdir(parents=True)
+    (repo / "src/casmi/__init__.py").write_text("", encoding="utf-8")
+    (repo / "src/casmi/pkg_no_main/__init__.py").write_text("", encoding="utf-8")
+    (repo / "src/casmi/pkg_with_main").mkdir(parents=True)
+    (repo / "src/casmi/pkg_with_main/__init__.py").write_text("", encoding="utf-8")
+    (repo / "src/casmi/pkg_with_main/__main__.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+
+    art = tmp_path / "a.bin"
+    art.write_bytes(b"ok")
+
+    with pytest.raises(FileNotFoundError, match="__main__.py"):
+        stage_release(
+            out_dir=tmp_path / "rel_no_main",
+            name="no-main",
+            entrypoint="casmi.pkg_no_main",
+            artifacts={"a.bin": art},
+            repo=repo,
+        )
+
+    with pytest.raises(ValueError, match="artifact relative path"):
+        stage_release(
+            out_dir=tmp_path / "rel_dot",
+            name="dot-art",
+            entrypoint="casmi.pkg_with_main",
+            artifacts={".": art},
+            repo=repo,
+        )
+
+    bundle_zero = tmp_path / "rel_zero"
+    manifest = stage_release(
+        out_dir=bundle_zero,
+        name="zero-soft",
+        entrypoint="casmi.pkg_with_main",
+        artifacts={"a.bin": art},
+        soft_deadline_s=0.0,
+        repo=repo,
+    )
+    assert "soft_deadline_s" in manifest["serve"]
+    assert manifest["serve"]["soft_deadline_s"] is None
+    _, resolved_soft, _ = submit._resolve_timeouts(manifest["serve"])
+    assert resolved_soft is None
+
+    cli_out = tmp_path / "rel_cli_zero"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/kaggle/stage_release.py"),
+            "--out",
+            str(cli_out),
+            "--name",
+            "cli-zero",
+            "--entrypoint",
+            "casmi.pipeline.crossfit.serve",
+            "--soft-deadline-s",
+            "0",
+            "--live-tree",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(proc.stdout)["soft_deadline_s"] is None
+    cli_manifest = json.loads((cli_out / "casmi-release.json").read_text(encoding="utf-8"))
+    assert "soft_deadline_s" in cli_manifest["serve"] and cli_manifest["serve"]["soft_deadline_s"] is None
+    assert submit._resolve_timeouts(cli_manifest["serve"])[1] is None
+
+
+def test_submit_bad_fallback_smiles_tracker_rlock_and_rehearse_edge_cases(tmp_path, monkeypatch):
+    submit = _load_submit()
+    tracker = submit._ShardTracker()
+    with tracker._lock:
+        tracker.cancel_all()
+
+    tracker2 = submit._ShardTracker()
+    elapsed, rss_mb = tracker2.run(
+        [sys.executable, "-c", "print('ok', flush=True)"],
+        dict(submit.os.environ),
+        10.0,
+        log_path=tmp_path / "ok.log",
+        label="ok-shard",
+    )
+    assert elapsed >= 0.0 and rss_mb > 0.0
+
+    inp = tmp_path / "input"
+    _build_synthetic_static(inp, split_fp=True)
+    ckpt = tmp_path / "scorer.pt"
+    _write_tiny_scorer(ckpt)
+    bundle = inp / "bad_fb_release"
+    stage_release(
+        out_dir=bundle,
+        name="bad-fb",
+        entrypoint="casmi.pipeline.crossfit.serve",
+        artifacts={"scorer.pt": ckpt},
+        serve_args=["--device", "cpu"],
+        live_tree=True,
+    )
+    mpath = bundle / "casmi-release.json"
+    mdata = json.loads(mpath.read_text(encoding="utf-8"))
+    mdata["serve"]["fallback_smiles"] = "NaN"
+    mpath.write_text(json.dumps(mdata), encoding="utf-8")
+    test_p, sample_p = _write_test_and_sample(tmp_path)
+    with pytest.raises(ValueError, match="sentinel SMILES"):
+        submit.run(
+            input_root=inp,
+            bundle=bundle,
+            test_path=test_p,
+            sample_csv=sample_p,
+            out_csv=tmp_path / "out.csv",
+            work_dir=tmp_path / "w",
+            full_rerun=True,
+            gpus=0,
+        )
+
+    from scripts.kaggle import rehearse_release
+
+    blank_sample = tmp_path / "blank_sample.csv"
+    blank_sample.write_text("molecule_id,smiles\n\nM3,CCO\n\nM1,CCO\n", encoding="utf-8")
+    sub_dir = tmp_path / "sub"
+    sub_dir.mkdir()
+    sub_test, sub_sample = rehearse_release._subset_inputs(test_p, blank_sample, 2, sub_dir)
+    assert submit._read_sample_ids(sub_sample) == ["M3", "M1"]
+    assert pl.read_parquet(sub_test).height == 2
+
+    mdata["serve"]["fallback_smiles"] = "CCO"
+    mpath.write_text(json.dumps(mdata), encoding="utf-8")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    summary = rehearse(
+        input_root=inp,
+        bundle=bundle,
+        test_path=test_p,
+        sample_csv=sample_p,
+        shards=2,
+        gpus=1,
+        cpus=2,
+        t4_gpu_factor=3.0,
+        target_queries=100,
+        max_projected_hours=10.0,
+        max_rss_gb=64.0,
+    )
+    assert summary["visible_gpus"] == 1
+    assert summary["gpu_contention_factor"] == 2.0
+    assert summary["effective_t4_factor"] == 1.5
+
+    class _FakeSubmit:
+        _read_sample_ids = staticmethod(submit._read_sample_ids)
+        _read_pred_csv = staticmethod(submit._read_pred_csv)
+        _visible_gpus = staticmethod(submit._visible_gpus)
+
+        @staticmethod
+        def run(**kw):
+            rep = submit.run(**kw)
+            rep["peak_shard_rss_mb"] = 0.0
+            return rep
+
+    monkeypatch.setattr(rehearse_release, "_load_submit", lambda: _FakeSubmit)
+    with pytest.raises(RuntimeError, match="peak_shard_rss_mb was not measured"):
+        rehearse(
+            input_root=inp,
+            bundle=bundle,
+            test_path=test_p,
+            sample_csv=sample_p,
+            shards=1,
+            gpus=0,
+            cpus=2,
+            target_queries=100,
+            max_projected_hours=10.0,
+            max_rss_gb=64.0,
+        )

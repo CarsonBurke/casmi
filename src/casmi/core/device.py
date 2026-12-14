@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import os
+
 import torch
 
 
+def force_fp16() -> bool:
+    return os.environ.get("CASMI_FORCE_FP16", "").strip().lower() in ("1", "true", "yes")
+
+
 def amp_dtype(device: torch.device | str = "cuda") -> torch.dtype:
-    if torch.device(device).type == "cuda" and not torch.cuda.is_bf16_supported(including_emulation=False):
+    if torch.device(device).type == "cuda" and (
+        force_fp16() or not torch.cuda.is_bf16_supported(including_emulation=False)
+    ):
         return torch.float16
     return torch.bfloat16
 
