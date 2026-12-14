@@ -354,7 +354,7 @@ def _score_smiles_with_mem(
                         delta_m = (model.mass_term(ppm_a) - model.mass_term(ppm_r)).float().cpu().numpy()
                         scores_flat[idx_u] += delta_m.astype(np.float64)
                         if return_rich and terms_flat is not None and ppm_flat is not None:
-                            terms_flat[idx_u, 4] += delta_m.astype(np.float32)
+                            terms_flat[idx_u, 3] += delta_m.astype(np.float32)
                             ppm_flat[idx_u] = ppm_a.float().cpu().numpy().astype(np.float32)
             off = 0
             for i, vp in enumerate(valid_pos):

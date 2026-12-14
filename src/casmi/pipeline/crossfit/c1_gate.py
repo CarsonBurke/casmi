@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from array import array
 import contextlib
 import json
 import math
 import re
 import sys
+from array import array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -2912,9 +2912,10 @@ class C1Gate:
 
     def raw_logit_from_vec(self, x: np.ndarray) -> float:
         mean = np.asarray(self.mean, dtype=np.float64)
-        spread = np.asarray(self.spread, dtype=np.float64)
+        spread = np.maximum(np.asarray(self.spread, dtype=np.float64), 1e-12)
         w = np.asarray(self.weight, dtype=np.float64)
-        z = (x - mean) / spread
+        xv = np.where(np.isfinite(x), x, mean)
+        z = (xv - mean) / spread
         logit = float(z @ w + self.bias)
         if self.mlp_w1 and self.mlp_b1 and self.mlp_w2:
             w1 = np.asarray(self.mlp_w1, dtype=np.float64)
@@ -2951,6 +2952,8 @@ class C1Gate:
         if self.prior_odds_scale != 1.0:
             logit += float(np.log(max(self.prior_odds_scale, 1e-6)))
         p = float(1.0 / (1.0 + np.exp(-np.clip(logit, -30.0, 30.0))))
+        if not np.isfinite(p):
+            return 0.0
         return float(min(p, self.max_lib_prob))
 
     def to_dict(self) -> dict:
@@ -3360,7 +3363,7 @@ def fuse_bayes(
         smi_map: dict[str, str | None] = {}
         sc_max = max(v[0] for v in best_cat.values()) if best_cat else 0.0
         gs = float(log_odds_gap_scale)
-        nt = float(gate.neural_temp)
+        nt = max(float(gate.neural_temp), 1e-12)
         for k, (sc, smi) in best_cat.items():
             log_s[k] = -max(0.0, (sc_max - sc) * nt)
             smi_map[k] = smi
@@ -3372,7 +3375,7 @@ def fuse_bayes(
             cap_lo = float(log_odds_cap)
             for idx_h, h in enumerate(lib_hits[:eff_top_lib]):
                 p = gate.predict_prob(h)
-                if p <= 0.0:
+                if not np.isfinite(p) or p <= 0.0:
                     continue
                 if not gate.is_v3 and idx_h > 0:
                     p *= 0.5

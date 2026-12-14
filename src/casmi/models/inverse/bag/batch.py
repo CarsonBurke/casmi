@@ -201,10 +201,20 @@ def fill_molecules(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray,
         data, goff = mols.graphs(ids)
         reset_graphs(v, M - 1)
         glens = np.diff(goff)
-        ok &= glens > 0
-        heads = np.asarray(data[np.minimum(goff[:-1], max(len(data) - 1, 0))], np.int64) if len(data) else np.zeros(len(ids), np.int64)
+        ok &= glens >= 3
+        safe_off = np.minimum(goff[:-1], max(len(data) - 3, 0))
+        if len(data) >= 3:
+            heads = np.asarray(data[safe_off], np.int64)
+            bonds = np.asarray(data[safe_off + 1], np.int64) + 256 * np.asarray(data[safe_off + 2], np.int64)
+        else:
+            heads = np.zeros(len(ids), np.int64)
+            bonds = np.zeros(len(ids), np.int64)
         ok &= heads > 0
-        sizes = np.where(ok, 1 + heads, GRAPH_ROW + 1)
+        bond_cap = int(v["g_bond"].shape[1])
+        ok &= bonds <= bond_cap
+        b_div = max(bond_cap // GRAPH_ROW, 1)
+        req_len = np.maximum(1 + heads, (bonds + b_div - 1) // b_div)
+        sizes = np.where(ok, req_len, GRAPH_ROW + 1)
         rows = v["g_bond"].shape[0]
         row, start = _first_fit(sizes, GRAPH_ROW, rows)
         over = fill_graphs(data, goff[:-1].astype(np.int64), np.asarray(slots, np.int64), row, start, GRAPH_ROW,

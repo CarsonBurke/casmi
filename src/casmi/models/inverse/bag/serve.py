@@ -1295,26 +1295,45 @@ def score_queries(
 ):
     exp_scans, exp_mass, groups = _expand_multi_hypothesis_queries(scans, mass, alt_masses, alt_scans=alt_scans)
     if groups is not None:
-        r_e, s_e, x_e, p_e = score_queries(
-            engine,
-            cat,
-            exp_scans,
-            exp_mass,
-            ppm=ppm,
-            ppm_fallback=ppm_fallback,
-            ppm_fallback_min_cands=ppm_fallback_min_cands,
-            prior_model=prior_model,
-            alpha_prior=alpha_prior,
-            both_top=both_top,
-            topk=topk,
-            mass_soft_ppm=mass_soft_ppm,
-            return_rich=False,
-        )
+        if return_rich:
+            r_e, s_e, x_e, p_e, rich_e = score_queries(
+                engine,
+                cat,
+                exp_scans,
+                exp_mass,
+                ppm=ppm,
+                ppm_fallback=ppm_fallback,
+                ppm_fallback_min_cands=ppm_fallback_min_cands,
+                prior_model=prior_model,
+                alpha_prior=alpha_prior,
+                both_top=both_top,
+                topk=topk,
+                mass_soft_ppm=mass_soft_ppm,
+                return_rich=True,
+            )
+        else:
+            r_e, s_e, x_e, p_e = score_queries(
+                engine,
+                cat,
+                exp_scans,
+                exp_mass,
+                ppm=ppm,
+                ppm_fallback=ppm_fallback,
+                ppm_fallback_min_cands=ppm_fallback_min_cands,
+                prior_model=prior_model,
+                alpha_prior=alpha_prior,
+                both_top=both_top,
+                topk=topk,
+                mass_soft_ppm=mass_soft_ppm,
+                return_rich=False,
+            )
+            rich_e = None
         mr = _merge_multi_hypothesis_results(
             groups, r_e, s_e, x_e, p_e, alpha_prior=alpha_prior, w_cross=w_cross, both_top=both_top, topk=topk
         )
         if return_rich:
-            return (*mr, [None] * len(mass))
+            rich_out = [rich_e[g[0]] if (rich_e is not None and len(g) == 1) else None for g in groups]
+            return (*mr, rich_out)
         return mr
     dev = engine.dev
     model = engine.model
@@ -1589,32 +1608,57 @@ def score_queries_ensemble(
 ):
     exp_scans, exp_mass, groups = _expand_multi_hypothesis_queries(scans, mass, alt_masses, alt_scans=alt_scans)
     if groups is not None:
-        r_e, s_e, x_e, p_e = score_queries_ensemble(
-            models,
-            mols,
-            spectra,
-            cat,
-            exp_scans,
-            exp_mass,
-            dev,
-            ppm=ppm,
-            ppm_fallback=ppm_fallback,
-            ppm_fallback_min_cands=ppm_fallback_min_cands,
-            prior_model=prior_model,
-            alpha_prior=alpha_prior,
-            both_top=both_top,
-            topk=topk,
-            stage_gpu=stage_gpu,
-            amp_dtype=amp_dtype,
-            total_peaks=total_peaks,
-            mass_soft_ppm=mass_soft_ppm,
-            return_rich=False,
-        )
+        if return_rich:
+            r_e, s_e, x_e, p_e, rich_e = score_queries_ensemble(
+                models,
+                mols,
+                spectra,
+                cat,
+                exp_scans,
+                exp_mass,
+                dev,
+                ppm=ppm,
+                ppm_fallback=ppm_fallback,
+                ppm_fallback_min_cands=ppm_fallback_min_cands,
+                prior_model=prior_model,
+                alpha_prior=alpha_prior,
+                both_top=both_top,
+                topk=topk,
+                stage_gpu=stage_gpu,
+                amp_dtype=amp_dtype,
+                total_peaks=total_peaks,
+                mass_soft_ppm=mass_soft_ppm,
+                return_rich=True,
+            )
+        else:
+            r_e, s_e, x_e, p_e = score_queries_ensemble(
+                models,
+                mols,
+                spectra,
+                cat,
+                exp_scans,
+                exp_mass,
+                dev,
+                ppm=ppm,
+                ppm_fallback=ppm_fallback,
+                ppm_fallback_min_cands=ppm_fallback_min_cands,
+                prior_model=prior_model,
+                alpha_prior=alpha_prior,
+                both_top=both_top,
+                topk=topk,
+                stage_gpu=stage_gpu,
+                amp_dtype=amp_dtype,
+                total_peaks=total_peaks,
+                mass_soft_ppm=mass_soft_ppm,
+                return_rich=False,
+            )
+            rich_e = None
         mr = _merge_multi_hypothesis_results(
             groups, r_e, s_e, x_e, p_e, alpha_prior=alpha_prior, w_cross=w_cross, both_top=both_top, topk=topk
         )
         if return_rich:
-            return (*mr, [None] * len(mass))
+            rich_out = [rich_e[g[0]] if (rich_e is not None and len(g) == 1) else None for g in groups]
+            return (*mr, rich_out)
         return mr
     model_list = list(models)
     if not model_list:
@@ -2085,100 +2129,116 @@ def score_candidate_rows(
     if not non_empty_q:
         return out_rows, out_s1, out_x, out_pr
 
-    uniq_all = np.unique(np.concatenate([np.asarray(cand_rows_list[i], np.int64) for i in non_empty_q]))
-    form_np = mols.formula(uniq_all)
-    mass_np = mols.mass(uniq_all)
-    uniq_f, f_of_np = np.unique(form_np, axis=0, return_inverse=True)
-
-    pr_all_np = np.zeros(len(uniq_all), np.float64)
-    if p_weight is not None:
-        pr_t = torch.from_numpy(np.asarray(cat.prior[uniq_all], np.float32)).to(dev)
-        pr_all_np = (((pr_t - p_mean) / p_spread) @ p_weight).float().cpu().numpy().astype(np.float64)
-        del pr_t
-
-    q_local_idx = [np.searchsorted(uniq_all, np.asarray(cand_rows_list[i], np.int64)) for i in non_empty_q]
-    q_lens = [len(idx_i) for idx_i in q_local_idx]
-    pu_t = torch.from_numpy(np.repeat(np.arange(len(non_empty_q)), q_lens)).to(dev)
-    pc_t = torch.from_numpy(np.concatenate(q_local_idx)).to(dev)
-
-    ne_arr = np.asarray(non_empty_q, np.int64)
-    b_scans = scans[ne_arr]
-    b_mass = mass[ne_arr]
-    f_of_t = torch.from_numpy(f_of_np.ravel()).to(dev)
-    row_mass_t = torch.from_numpy(mass_np).to(dev)
-    mass_t = torch.from_numpy(b_mass).to(dev)
-    uniq_f_t = torch.from_numpy(uniq_f).to(dev)[None]
-
-    s1_sum = np.zeros(len(pc_t), np.float64)
     engines = [ServeEngine(m, mols, spectra, dev, total_peaks=total_peaks) for m in model_list]
     for eng in engines:
         eng.amp_dtype = eff_amp
 
+    chunks: list[list[int]] = []
+    cur_ch: list[int] = []
+    cur_rows = 0
+    for q_i in non_empty_q:
+        n_r = len(cand_rows_list[q_i])
+        if cur_ch and (len(cur_ch) >= 64 or cur_rows + n_r > 150_000):
+            chunks.append(cur_ch)
+            cur_ch = []
+            cur_rows = 0
+        cur_ch.append(q_i)
+        cur_rows += n_r
+    if cur_ch:
+        chunks.append(cur_ch)
+
     try:
-        for m_i, m in enumerate(model_list):
-            eng = engines[m_i]
-            with _staged_bag_model(m, dev, stage_gpu):
-                emb_r, words_r = eng.embed_rows(uniq_all)
-                u = eng.encode_units(b_scans, b_mass)
-                formula_ll = m.formula.loglik(u["formula"][:, None], uniq_f_t).float() if m.cfg.formula else None
-                iso_ll = (
-                    m.iso_loglik(u["obs_iso"][:, None], uniq_f_t).float()
-                    if getattr(m.cfg, "iso_physics", False)
-                    else None
-                )
-                parts = [
-                    _stage1_chunk(
-                        m, u, emb_r, words_r, mass_t, row_mass_t, formula_ll, f_of_t,
-                        pc_t[a : a + ROW_CHUNK], pu_t[a : a + ROW_CHUNK], pairs=True,
-                        amp_dtype=eff_amp, iso_ll=iso_ll, mass_soft_ppm=mass_soft_ppm,
-                    ).cpu().numpy().astype(np.float64)
-                    for a in range(0, len(pc_t), ROW_CHUNK)
-                ]
-                s1_sum += np.concatenate(parts) if parts else 0.0
-                del emb_r, words_r, u, formula_ll, iso_ll
-        s1_avg = s1_sum / float(len(model_list))
-        splits = np.cumsum(q_lens)[:-1]
-        s1_by_q = np.split(s1_avg, splits)
+        for ch_q in chunks:
+            uniq_all = np.unique(np.concatenate([np.asarray(cand_rows_list[i], np.int64) for i in ch_q]))
+            form_np = mols.formula(uniq_all)
+            mass_np = mols.mass(uniq_all)
+            uniq_f, f_of_np = np.unique(form_np, axis=0, return_inverse=True)
 
-        sel_rows_ne: list[np.ndarray] = []
-        sel_s1_ne: list[np.ndarray] = []
-        sel_pr_ne: list[np.ndarray] = []
-        for pos_q, idx_loc in enumerate(q_local_idx):
-            s_q = s1_by_q[pos_q]
-            p_q = pr_all_np[idx_loc]
-            comb_q = s_q + float(alpha_prior) * p_q
-            if len(idx_loc) > topk:
-                ord_c = np.argsort(-comb_q, kind="stable")[:topk]
-                if both_top and alpha_prior != 0.0:
-                    ord_s = np.argsort(-s_q, kind="stable")[:topk]
-                    take = np.unique(np.concatenate([ord_c, ord_s]))
-                    take = take[np.argsort(-comb_q[take], kind="stable")][:topk]
-                else:
-                    take = ord_c
-            else:
-                take = np.argsort(-comb_q, kind="stable")
-            sel_rows_ne.append(uniq_all[idx_loc[take]])
-            sel_s1_ne.append(s_q[take])
-            sel_pr_ne.append(p_q[take])
+            pr_all_np = np.zeros(len(uniq_all), np.float64)
+            if p_weight is not None:
+                pr_t = torch.from_numpy(np.asarray(cat.prior[uniq_all], np.float32)).to(dev)
+                pr_all_np = (((pr_t - p_mean) / p_spread) @ p_weight).float().cpu().numpy().astype(np.float64)
+                del pr_t
 
-        x_by_q = [np.zeros(len(r), np.float64) for r in sel_rows_ne]
-        cross_models = [(m_i, m) for m_i, m in enumerate(model_list) if m.cross is not None]
-        if cross_models:
-            for m_i, m in cross_models:
+            q_local_idx = [np.searchsorted(uniq_all, np.asarray(cand_rows_list[i], np.int64)) for i in ch_q]
+            q_lens = [len(idx_i) for idx_i in q_local_idx]
+            pu_t = torch.from_numpy(np.repeat(np.arange(len(ch_q)), q_lens)).to(dev)
+            pc_t = torch.from_numpy(np.concatenate(q_local_idx)).to(dev)
+
+            ne_arr = np.asarray(ch_q, np.int64)
+            b_scans = scans[ne_arr]
+            b_mass = mass[ne_arr]
+            f_of_t = torch.from_numpy(f_of_np.ravel()).to(dev)
+            row_mass_t = torch.from_numpy(mass_np).to(dev)
+            mass_t = torch.from_numpy(b_mass).to(dev)
+            uniq_f_t = torch.from_numpy(uniq_f).to(dev)[None]
+
+            s1_sum = np.zeros(len(pc_t), np.float64)
+            for m_i, m in enumerate(model_list):
                 eng = engines[m_i]
                 with _staged_bag_model(m, dev, stage_gpu):
-                    xs = eng.cross_scores(b_scans, b_mass, sel_rows_ne)
-                    for pos_q, xv in enumerate(xs):
-                        x_by_q[pos_q] += xv
-            inv_cm = 1.0 / float(len(cross_models))
-            for pos_q in range(len(x_by_q)):
-                x_by_q[pos_q] *= inv_cm
+                    emb_r, words_r = eng.embed_rows(uniq_all)
+                    u = eng.encode_units(b_scans, b_mass)
+                    formula_ll = m.formula.loglik(u["formula"][:, None], uniq_f_t).float() if m.cfg.formula else None
+                    iso_ll = (
+                        m.iso_loglik(u["obs_iso"][:, None], uniq_f_t).float()
+                        if getattr(m.cfg, "iso_physics", False)
+                        else None
+                    )
+                    parts = [
+                        _stage1_chunk(
+                            m, u, emb_r, words_r, mass_t, row_mass_t, formula_ll, f_of_t,
+                            pc_t[a : a + ROW_CHUNK], pu_t[a : a + ROW_CHUNK], pairs=True,
+                            amp_dtype=eff_amp, iso_ll=iso_ll, mass_soft_ppm=mass_soft_ppm,
+                        ).cpu().numpy().astype(np.float64)
+                        for a in range(0, len(pc_t), ROW_CHUNK)
+                    ]
+                    s1_sum += np.concatenate(parts) if parts else 0.0
+                    del emb_r, words_r, u, formula_ll, iso_ll
+            s1_avg = s1_sum / float(len(model_list))
+            splits = np.cumsum(q_lens)[:-1]
+            s1_by_q = np.split(s1_avg, splits)
 
-        for pos_q, q_i in enumerate(non_empty_q):
-            out_rows[q_i] = sel_rows_ne[pos_q]
-            out_s1[q_i] = sel_s1_ne[pos_q]
-            out_x[q_i] = x_by_q[pos_q]
-            out_pr[q_i] = sel_pr_ne[pos_q]
+            sel_rows_ne: list[np.ndarray] = []
+            sel_s1_ne: list[np.ndarray] = []
+            sel_pr_ne: list[np.ndarray] = []
+            for pos_q, idx_loc in enumerate(q_local_idx):
+                s_q = s1_by_q[pos_q]
+                p_q = pr_all_np[idx_loc]
+                comb_q = s_q + float(alpha_prior) * p_q
+                if len(idx_loc) > topk:
+                    ord_c = np.argsort(-comb_q, kind="stable")[:topk]
+                    if both_top and alpha_prior != 0.0:
+                        ord_s = np.argsort(-s_q, kind="stable")[:topk]
+                        take = np.unique(np.concatenate([ord_c, ord_s]))
+                        take = take[np.argsort(-comb_q[take], kind="stable")][:topk]
+                    else:
+                        take = ord_c
+                else:
+                    take = np.argsort(-comb_q, kind="stable")
+                sel_rows_ne.append(uniq_all[idx_loc[take]])
+                sel_s1_ne.append(s_q[take])
+                sel_pr_ne.append(p_q[take])
+
+            x_by_q = [np.zeros(len(r), np.float64) for r in sel_rows_ne]
+            cross_models = [(m_i, m) for m_i, m in enumerate(model_list) if m.cross is not None]
+            if cross_models:
+                for m_i, m in cross_models:
+                    eng = engines[m_i]
+                    with _staged_bag_model(m, dev, stage_gpu):
+                        xs = eng.cross_scores(b_scans, b_mass, sel_rows_ne)
+                        for pos_q, xv in enumerate(xs):
+                            x_by_q[pos_q] += xv
+                inv_cm = 1.0 / float(len(cross_models))
+                for pos_q in range(len(x_by_q)):
+                    x_by_q[pos_q] *= inv_cm
+
+            for pos_q, q_i in enumerate(ch_q):
+                out_rows[q_i] = sel_rows_ne[pos_q]
+                out_s1[q_i] = sel_s1_ne[pos_q]
+                out_x[q_i] = x_by_q[pos_q]
+                out_pr[q_i] = sel_pr_ne[pos_q]
+            del pu_t, pc_t, f_of_t, row_mass_t, mass_t, uniq_f_t
     finally:
         for eng in engines:
             eng.pool.shutdown(wait=True)

@@ -4692,6 +4692,7 @@ def predict_dataframe(
                 cand_prior[q_i] = np.asarray(r_pr[k_pos], dtype=np.float64)
                 if r_rich is not None and k_pos < len(r_rich):
                     cand_bag_rich[q_i] = r_rich[k_pos]
+            r_rich = None
             if bag_key_q:
                 bag_decoded = _decode_row_keys_batch(bag_key_rows, bag_key_ext, bag_key_smis, assets)
                 for q_i, ks in zip(bag_key_q, bag_decoded, strict=True):
@@ -5714,10 +5715,29 @@ def predict_dataframe(
                         if need_s2 and subs and isinstance(subs[0][1].get("rich"), dict):
                             src_r = subs[0][1]["rich"]
                             loc0 = subs[0][0]
+                            n_loc0 = len(loc0)
                             m_rich: dict[str, np.ndarray] = {}
                             for rk, rv in src_r.items():
                                 arr_r = np.asarray(rv)
-                                if rk in ("peak_cand", "miss", "tmpl", "scan") and arr_r.ndim >= 2:
+                                if rk in ("iso_models_score", "iso_models_ll_gen") and arr_r.ndim == 2 and arr_r.shape[1] == n_loc0:
+                                    buf_r = np.full((arr_r.shape[0], n_s), np.nan, dtype=arr_r.dtype)
+                                    buf_r[:, loc0] = arr_r
+                                    m_rich[rk] = buf_r
+                                elif (
+                                    rk
+                                    in (
+                                        "peak_cand",
+                                        "miss",
+                                        "miss_valid",
+                                        "tmpl",
+                                        "tmpl_valid",
+                                        "scan",
+                                        "r_bilat_raw",
+                                        "summary",
+                                    )
+                                    and arr_r.ndim >= 1
+                                    and arr_r.shape[0] == n_loc0
+                                ) or rk == "bag_regime" and arr_r.ndim >= 2 and arr_r.shape[0] == n_loc0:
                                     buf_r = np.zeros((n_s, *arr_r.shape[1:]), dtype=arr_r.dtype)
                                     buf_r[loc0] = arr_r
                                     m_rich[rk] = buf_r
@@ -5725,6 +5745,7 @@ def predict_dataframe(
                                     m_rich[rk] = arr_r
                             merged_d["rich"] = m_rich
                         iso_iter.append((q_i, sel_q, merged_d))
+                    sub_by_q.clear()
                 for q_i, sel, res in iso_iter:
                     if need_s2:
                         iso_sel_by_mol[q_i] = sel
@@ -5773,6 +5794,8 @@ def predict_dataframe(
                     exp_full = _unpack_iso_component(res, "explained", sel, n_c, valid_iso, impute_minus_two=False)
                     if exp_full is not None:
                         cand_iso_explained[q_i] = exp_full
+                iso_out = None
+                iso_iter = []
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
@@ -5866,7 +5889,11 @@ def predict_dataframe(
                         e_r = e_r[ok_er]
                         if pm_ban and spec_ext_row_keys and len(e_r):
                             e_r = np.asarray(
-                                [r_e for r_e in e_r.tolist() if spec_ext_row_keys.get(int(r_e), "") not in pm_ban],
+                                [
+                                    r_e
+                                    for r_e in e_r.tolist()
+                                    if not ((ks_e := spec_ext_row_keys.get(int(r_e))) and (ks_e & pm_ban))
+                                ],
                                 dtype=np.int64,
                             )
                     cand_r = (
@@ -5936,24 +5963,33 @@ def predict_dataframe(
                 (cfg.alpha_prior / cfg.w_bag) if (cfg.w_bag > 0.0 and cfg.alpha_prior != 0.0) else cfg.alpha_prior
             )
             fb_b_amp = resolved_amp_dtype if device.type == "cuda" else torch.float32
-            fb_r_l, fb_s1_l, fb_x_l, fb_pr_l = bag_serve.score_candidate_rows(
-                bag_models,
-                assets.bag_mols,
-                sp_fb,
-                assets.cat,
-                fb_sc_arr,
-                fb_ms_arr,
-                [t[6] for t in fb_tasks],
-                device,
-                prior_model=fb_use_pr,
-                alpha_prior=fb_eff_al,
-                both_top=cfg.both_top,
-                topk=32,
-                stage_gpu=stage_gpu,
-                amp_dtype=fb_b_amp,
-                total_peaks=cfg.bag_total_peaks,
-                mass_soft_ppm=cfg.mass_soft_ppm,
-            )
+            try:
+                fb_r_l, fb_s1_l, fb_x_l, fb_pr_l = bag_serve.score_candidate_rows(
+                    bag_models,
+                    assets.bag_mols,
+                    sp_fb,
+                    assets.cat,
+                    fb_sc_arr,
+                    fb_ms_arr,
+                    [t[6] for t in fb_tasks],
+                    device,
+                    prior_model=fb_use_pr,
+                    alpha_prior=fb_eff_al,
+                    both_top=cfg.both_top,
+                    topk=32,
+                    stage_gpu=stage_gpu,
+                    amp_dtype=fb_b_amp,
+                    total_peaks=cfg.bag_total_peaks,
+                    mass_soft_ppm=cfg.mass_soft_ppm,
+                )
+            except Exception as exc:
+                if strict:
+                    raise
+                errors.append(f"isotope_salt_fallback_bag: {type(exc).__name__}: {exc}")
+                fb_r_l = [np.zeros(0, dtype=np.int64) for _ in fb_tasks]
+                fb_s1_l = [np.zeros(0, dtype=np.float64) for _ in fb_tasks]
+                fb_x_l = [np.zeros(0, dtype=np.float64) for _ in fb_tasks]
+                fb_pr_l = [np.zeros(0, dtype=np.float64) for _ in fb_tasks]
             fb_sel_cols = _extract_scan_selection_cols(df_fb)
             fb_iso_any_dn = any(
                 bool(getattr(getattr(m, "cfg", None), "pre_denoise_abc_iso", False)) for m in iso_models
