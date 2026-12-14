@@ -297,10 +297,12 @@ class _ShardTracker:
             if rc != 0:
                 with io_lock:
                     excerpt = "\n".join(list(tail)[-40:])
-                raise RuntimeError(
+                msg = (
                     f"{label} exited with {_format_rc(rc)} after {elapsed:.1f}s: {' '.join(cmd)}"
                     + (f"\n--- {label} tail ---\n{excerpt}" if excerpt else "")
                 )
+                print(msg, flush=True)
+                raise RuntimeError(msg)
             return elapsed, os_rss_mb
         except subprocess.TimeoutExpired as exc:
             if proc is not None:

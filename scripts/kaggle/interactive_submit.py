@@ -675,12 +675,31 @@ class Editor:
                 idle_since = (idle_since or time.monotonic()) if idle else None
                 if idle_since and time.monotonic() - idle_since > idle_grace_s:
                     log(f"session idle for {idle_grace_s:.0f}s with no PASS/failure line in the console")
+                    self._dump_console_diag()
                     break
                 if time.monotonic() > deadline:
                     raise Abort(f"timed out after {timeout_s:.0f}s waiting for {PASS_RE.pattern!r} "
                                 f"(last status: {last})")
                 self.pause(2000)
         raise Abort("kernel finished but its PASS line never appeared in the console")
+
+    def _dump_console_diag(self) -> None:
+        with contextlib.suppress(Exception):
+            console = self.page.get_by_placeholder("Enter console command here")
+            if console.count() > 0:
+                console.first.click()
+                console.first.fill(
+                    "import glob, pathlib; "
+                    "logs = sorted(glob.glob('/tmp/**/smoke.log', recursive=True) + glob.glob('/kaggle/working/**/smoke.log', recursive=True)); "
+                    "print('SMOKE_LOGS:', logs); "
+                    "[print('=== ' + p + ' ===\\n' + '\\n'.join(pathlib.Path(p).read_text(errors='replace').splitlines()[-60:])) for p in logs[:2]]"
+                )
+                self.page.keyboard.press("Enter")
+                self.pause(3000)
+                txt = self.body_text()
+                idx = txt.rfind("SMOKE_LOGS:")
+                if idx >= 0:
+                    log("console diag:\n" + txt[idx : idx + 6000])
 
     def check_working_submission(self, timeout_s: float = 120) -> int:
         console = self.page.get_by_placeholder("Enter console command here")
