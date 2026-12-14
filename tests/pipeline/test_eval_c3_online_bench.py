@@ -650,6 +650,8 @@ def test_parse_args_defaults_and_overrides() -> None:
     assert args.writer_draws == 256
     assert args.writer_temp == pytest.approx(0.9)
     assert args.writer_top_k == 64
+    assert args.writer_cuda_graph is True
+    assert args.gnps_sub_mode == "strict"
     assert args.stage_gpu is True
     assert args.limit is None
     assert args.subsets == "c3a_fold_disjoint,c3a_tan85,c3b_tan65,c3b_tan85"
@@ -669,6 +671,9 @@ def test_parse_args_defaults_and_overrides() -> None:
             "0.85",
             "--writer-top-k",
             "32",
+            "--no-writer-cuda-graph",
+            "--gnps-sub-mode",
+            "none",
             "--no-stage-gpu",
             "--limit",
             "5",
@@ -685,6 +690,8 @@ def test_parse_args_defaults_and_overrides() -> None:
     assert args2.writer_draws == 128
     assert args2.writer_temp == pytest.approx(0.85)
     assert args2.writer_top_k == 32
+    assert args2.writer_cuda_graph is False
+    assert args2.gnps_sub_mode == "none"
     assert args2.stage_gpu is False
     assert args2.limit == 5
     assert args2.cat_dir == Path("data/tmp/crossfit_20261212/catalogue_v2")

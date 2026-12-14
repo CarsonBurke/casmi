@@ -273,6 +273,32 @@ def _has_mass_term(mass_model: object | None) -> bool:
     return True
 
 
+def _average_prob_arrays(arrs: list[np.ndarray]) -> np.ndarray:
+    if len(arrs) == 1:
+        return arrs[0].astype(np.float32, copy=False)
+    dims = [int(a.shape[-1]) for a in arrs]
+    if len(set(dims)) == 1:
+        return np.mean(np.stack(arrs, axis=0), axis=0, dtype=np.float64).astype(np.float32)
+    n_rows = int(arrs[0].shape[0])
+    max_d = max(dims)
+    acc = np.zeros((n_rows, max_d), dtype=np.float64)
+    cnt = np.zeros((1, max_d), dtype=np.float64)
+    for a in arrs:
+        d_m = int(a.shape[-1])
+        acc[:, :d_m] += a
+        cnt[:, :d_m] += 1.0
+    return (acc / np.maximum(cnt, 1.0)).astype(np.float32)
+
+
+def _average_l2_normalized(arrs: list[np.ndarray]) -> np.ndarray:
+    normed: list[np.ndarray] = []
+    for a in arrs:
+        af = np.asarray(a, dtype=np.float64)
+        norms = np.linalg.norm(af, axis=-1, keepdims=True)
+        normed.append(af / np.maximum(norms, 1e-8))
+    return _average_prob_arrays(normed)
+
+
 def _score_formula_candidates(
     qm: float,
     f_arr: np.ndarray,
@@ -282,6 +308,8 @@ def _score_formula_candidates(
     formula_mod: object | None = None,
     formula_w: float = 0.0,
     mass_model: object | None = None,
+    formula_scorers: list[tuple[torch.Tensor, object, float]] | None = None,
+    mass_models: list[object] | None = None,
     f_sizes: np.ndarray | None = None,
     obs_iso: np.ndarray | None = None,
     adduct: str | None = None,
@@ -291,14 +319,43 @@ def _score_formula_candidates(
     scores = np.zeros(len(f_arr), dtype=np.float64)
     if len(f_arr) == 0:
         return scores
-    if formula_u is not None and formula_mod is not None and formula_w != 0.0:
+    if formula_scorers:
+        ll_sum = np.zeros(len(f_arr), dtype=np.float64)
+        n_f = 0
+        with torch.no_grad():
+            for fu_m, fmod_m, fw_m in formula_scorers:
+                if fu_m is None or fmod_m is None or fw_m == 0.0:
+                    continue
+                f_dev = _model_device(fmod_m, eff_device)
+                f_t = torch.from_numpy(f_arr).to(f_dev)
+                u_t = fu_m.to(f_dev)
+                ll_m = (fw_m * fmod_m.loglik(u_t[None, None], f_t[None]).squeeze(0).float()).cpu().numpy()
+                ll_sum += np.nan_to_num(ll_m.astype(np.float64), nan=-1e6, posinf=0.0, neginf=-1e6)
+                n_f += 1
+        if n_f > 0:
+            scores += ll_sum / n_f
+    elif formula_u is not None and formula_mod is not None and formula_w != 0.0:
         with torch.no_grad():
             f_dev = _model_device(formula_mod, eff_device)
             f_t = torch.from_numpy(f_arr).to(f_dev)
             u_t = formula_u.to(f_dev)
             ll = (formula_w * formula_mod.loglik(u_t[None, None], f_t[None]).squeeze(0).float()).cpu().numpy()
         scores += np.nan_to_num(ll.astype(np.float64), nan=-1e6, posinf=0.0, neginf=-1e6)
-    if _has_mass_term(mass_model) and np.isfinite(qm) and qm > 0.0:
+    if mass_models and np.isfinite(qm) and qm > 0.0:
+        ppm = (qm - f_masses) / np.maximum(f_masses, 1.0) * 1e6
+        mt_sum = np.zeros(len(f_arr), dtype=np.float64)
+        n_m = 0
+        with torch.no_grad():
+            for mm in mass_models:
+                if not _has_mass_term(mm):
+                    continue
+                m_dev = _model_device(mm, eff_device)
+                mt_m = mm.mass_term(torch.from_numpy(ppm.astype(np.float32)).to(m_dev)).float().cpu().numpy()
+                mt_sum += np.nan_to_num(mt_m.astype(np.float64), nan=-1e6, posinf=0.0, neginf=-1e6)
+                n_m += 1
+        if n_m > 0:
+            scores += mt_sum / n_m
+    elif _has_mass_term(mass_model) and np.isfinite(qm) and qm > 0.0:
         ppm = (qm - f_masses) / np.maximum(f_masses, 1.0) * 1e6
         with torch.no_grad():
             m_dev = _model_device(mass_model, eff_device)
@@ -324,6 +381,8 @@ def decompose_mass_chnops(
     formula_mod: object | None = None,
     formula_w: float = 0.0,
     mass_model: object | None = None,
+    formula_scorers: list[tuple[torch.Tensor, object, float]] | None = None,
+    mass_models: list[object] | None = None,
     obs_iso: np.ndarray | None = None,
     adduct: str | None = None,
     device: torch.device | None = None,
@@ -397,7 +456,9 @@ def decompose_mass_chnops(
     out[:, 4] = fp[ii]
     out[:, 5] = fs[ii]
     has_model = (
-        (formula_u is not None and formula_mod is not None and formula_w != 0.0)
+        bool(formula_scorers and any(fu is not None and fm is not None and fw != 0.0 for fu, fm, fw in formula_scorers))
+        or (formula_u is not None and formula_mod is not None and formula_w != 0.0)
+        or bool(mass_models and any(_has_mass_term(mm) for mm in mass_models))
         or _has_mass_term(mass_model)
         or (obs_iso is not None and float(obs_iso[1]) > 0.0)
     )
@@ -411,6 +472,8 @@ def decompose_mass_chnops(
             formula_mod=formula_mod,
             formula_w=formula_w,
             mass_model=mass_model,
+            formula_scorers=formula_scorers,
+            mass_models=mass_models,
             obs_iso=obs_iso,
             adduct=adduct,
             device=device,
@@ -610,6 +673,8 @@ def _select_candidate_formulas(
     *,
     top_k: int = 6,
     mass_model: object | None = None,
+    formula_scorers: list[tuple[torch.Tensor, object, float]] | None = None,
+    mass_models: list[object] | None = None,
     group_size: np.ndarray | None = None,
     q_scans: list[dict] | None = None,
     allow_decomp: bool = True,
@@ -675,6 +740,8 @@ def _select_candidate_formulas(
             formula_mod=formula_mod,
             formula_w=formula_w,
             mass_model=mass_model,
+            formula_scorers=formula_scorers,
+            mass_models=mass_models,
             obs_iso=best_obs,
             adduct=best_adduct,
             device=device,
@@ -691,7 +758,9 @@ def _select_candidate_formulas(
     f_masses = np.array([v[1] for v in vals], dtype=np.float64)
     f_sizes = np.array([v[2] for v in vals], dtype=np.float64) if group_size is not None else None
     has_scorer = (
-        (formula_u is not None and formula_mod is not None and formula_w != 0.0)
+        bool(formula_scorers and any(fu is not None and fm is not None and fw != 0.0 for fu, fm, fw in formula_scorers))
+        or (formula_u is not None and formula_mod is not None and formula_w != 0.0)
+        or bool(mass_models and any(_has_mass_term(mm) for mm in mass_models))
         or _has_mass_term(mass_model)
         or (group_size is not None)
         or (best_obs is not None and float(best_obs[1]) > 0.0)
@@ -705,6 +774,8 @@ def _select_candidate_formulas(
             formula_mod=formula_mod,
             formula_w=formula_w,
             mass_model=mass_model,
+            formula_scorers=formula_scorers,
+            mass_models=mass_models,
             f_sizes=f_sizes,
             obs_iso=best_obs,
             adduct=best_adduct,
@@ -1426,83 +1497,176 @@ class OnlineC3Engine:
                 sc_mids: list[str] = []
 
                 if use_bag and bag_serve is not None and bag_smi_score is not None:
-                    with _staged_model(bag_model, self.device, stage_gpu):
-                        scans_rows = [bag_scans_by_mid[m] for m in chunk_mids if m in bag_scans_by_mid]
-                        bag_mids = [m for m in chunk_mids if m in bag_scans_by_mid]
-                        formula_u_all: torch.Tensor | None = None
-                        formula_mod = None
-                        formula_w = 0.0
+                    scans_rows = [bag_scans_by_mid[m] for m in chunk_mids if m in bag_scans_by_mid]
+                    bag_mids = [m for m in chunk_mids if m in bag_scans_by_mid]
+                    if len(bag_models) == 1:
+                        with _staged_model(bag_model, self.device, stage_gpu):
+                            formula_u_all: torch.Tensor | None = None
+                            formula_mod = None
+                            formula_w = 0.0
+                            if bag_mids:
+                                scans_arr = np.stack(scans_rows, axis=0).astype(np.int32, copy=False)
+                                bag_mass_arr = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in bag_mids], dtype=np.float64)
+                                dummy_mem = bag_smi_score.InMemoryMolecules.from_smiles(["CCO"], workers=1, need_graphs=False)
+                                eng = bag_serve.ServeEngine(
+                                    bag_model,
+                                    dummy_mem,
+                                    bag_spectra,
+                                    self.device,
+                                    eval_units=min(64, max(len(bag_mids), 1)),
+                                    eval_rows=min(64, max(len(bag_mids), 4)),
+                                )
+                                try:
+                                    u_chunk = eng.encode_units(scans_arr, bag_mass_arr)
+                                finally:
+                                    eng.pool.shutdown(wait=True)
+                                bq_t = u_chunk.get("bit_query", u_chunk.get("bits"))
+                                if bq_t is not None:
+                                    bq_full_np = bq_t.float().cpu().numpy().astype(np.float32, copy=False)
+                                    if bq_t.shape[-1] >= 2048:
+                                        bq_np = bq_full_np[:, :2048]
+                                fp_logits_t = u_chunk.get("bits", bq_t)
+                                if fp_logits_t is not None:
+                                    fp_probs_np = torch.sigmoid(fp_logits_t.float()).cpu().numpy().astype(np.float32, copy=False)
+                                bs_fn = getattr(bag_model, "bit_scale", None)
+                                if bq_t is not None and hasattr(bag_model, "log_bit_scale") and callable(bs_fn):
+                                    bit_scale_val = float(bs_fn().float().item())
+                                if getattr(getattr(bag_model, "cfg", None), "formula", False):
+                                    formula_u_all = u_chunk.get("formula")
+                                    if formula_u_all is not None:
+                                        formula_u_np_all = formula_u_all.float().cpu().numpy()
+                                    formula_mod = getattr(bag_model, "formula", None)
+                                    formula_w = float(bag_model.formula_w().float().item())
+                                valid_bag_idx = {m: j for j, m in enumerate(bag_mids)}
+                            eff_mass_model = (
+                                bag_model
+                                if (
+                                    getattr(getattr(bag_model, "cfg", None), "formula", False)
+                                    and hasattr(bag_model, "mass_weight")
+                                )
+                                else None
+                            )
+                            for m in chunk_mids:
+                                qm = float(q_mass_by_mid.get(m, float("nan")))
+                                guided_smis = list(top_smis_map.get(m, ()))[:16]
+                                bi = valid_bag_idx.get(m)
+                                f_u = formula_u_all[bi] if (formula_u_all is not None and bi is not None) else None
+                                top_f_by_mid[m] = _select_candidate_formulas(
+                                    qm,
+                                    f_u,
+                                    formula_mod,
+                                    formula_w,
+                                    self._group_mass_sorted,
+                                    self._group_mass_ord,
+                                    self._group_formula,
+                                    guided_smis,
+                                    self.device,
+                                    top_k=6,
+                                    mass_model=eff_mass_model,
+                                    group_size=self._group_size,
+                                    q_scans=q_scans_by_mid.get(m, []),
+                                )
+                            if u_chunk is not None and stage_gpu:
+                                u_chunk = {
+                                    k: (v.cpu() if torch.is_tensor(v) else v) for k, v in u_chunk.items()
+                                }
+                            formula_u_all = None
+                        _clear_cuda_cache(self.device)
+                    else:
+                        bq_full_list: list[np.ndarray] = []
+                        bq_m2_list: list[np.ndarray] = []
+                        fp_bits_list: list[np.ndarray] = []
+                        fp_fallback_list: list[np.ndarray] = []
+                        bit_scales: list[float] = []
+                        formula_heads: list[tuple[torch.Tensor, object, float]] = []
+                        mass_head_models: list[object] = []
                         if bag_mids:
                             scans_arr = np.stack(scans_rows, axis=0).astype(np.int32, copy=False)
                             bag_mass_arr = np.array([float(q_mass_by_mid.get(m, 0.0)) for m in bag_mids], dtype=np.float64)
                             dummy_mem = bag_smi_score.InMemoryMolecules.from_smiles(["CCO"], workers=1, need_graphs=False)
-                            eng = bag_serve.ServeEngine(
-                                bag_model,
-                                dummy_mem,
-                                bag_spectra,
-                                self.device,
-                                eval_units=min(64, max(len(bag_mids), 1)),
-                                eval_rows=min(64, max(len(bag_mids), 4)),
-                            )
-                            try:
-                                u_chunk = eng.encode_units(scans_arr, bag_mass_arr)
-                            finally:
-                                eng.pool.shutdown(wait=True)
-                            bq_t = u_chunk.get("bit_query", u_chunk.get("bits"))
-                            if bq_t is not None:
-                                bq_full_np = bq_t.float().cpu().numpy().astype(np.float32, copy=False)
-                                if bq_t.shape[-1] >= 2048:
-                                    bq_np = bq_full_np[:, :2048]
-                            fp_logits_t = u_chunk.get("bits", bq_t)
-                            if fp_logits_t is not None:
-                                fp_probs_np = torch.sigmoid(fp_logits_t.float()).cpu().numpy().astype(np.float32, copy=False)
-                            bs_fn = getattr(bag_model, "bit_scale", None)
-                            if bq_t is not None and hasattr(bag_model, "log_bit_scale") and callable(bs_fn):
-                                bit_scale_val = float(bs_fn().float().item())
-                            if getattr(getattr(bag_model, "cfg", None), "formula", False):
-                                formula_u_all = u_chunk.get("formula")
-                                if formula_u_all is not None:
-                                    formula_u_np_all = formula_u_all.float().cpu().numpy()
-                                formula_mod = getattr(bag_model, "formula", None)
-                                formula_w = float(bag_model.formula_w().float().item())
                             valid_bag_idx = {m: j for j, m in enumerate(bag_mids)}
-                        eff_mass_model = (
-                            bag_model
-                            if (
-                                getattr(getattr(bag_model, "cfg", None), "formula", False)
-                                and hasattr(bag_model, "mass_weight")
-                            )
-                            else None
-                        )
+                            for bm in bag_models:
+                                with _staged_model(bm, self.device, stage_gpu):
+                                    eng = bag_serve.ServeEngine(
+                                        bm,
+                                        dummy_mem,
+                                        bag_spectra,
+                                        self.device,
+                                        eval_units=min(64, max(len(bag_mids), 1)),
+                                        eval_rows=min(64, max(len(bag_mids), 4)),
+                                    )
+                                    try:
+                                        u_m = eng.encode_units(scans_arr, bag_mass_arr)
+                                    finally:
+                                        eng.pool.shutdown(wait=True)
+                                    bq_t = u_m.get("bit_query", u_m.get("bits"))
+                                    if bq_t is not None:
+                                        bq_m = bq_t.float().cpu().numpy().astype(np.float32, copy=False)
+                                        bq_full_list.append(bq_m)
+                                        if bq_m.shape[-1] >= 2048:
+                                            bq_m2_list.append(bq_m[:, :2048])
+                                        bs_fn = getattr(bm, "bit_scale", None)
+                                        if hasattr(bm, "log_bit_scale") and callable(bs_fn):
+                                            bit_scales.append(float(bs_fn().float().item()))
+                                    bits_t = u_m.get("bits")
+                                    if bits_t is not None:
+                                        fp_bits_list.append(
+                                            torch.sigmoid(bits_t.float()).cpu().numpy().astype(np.float32, copy=False)
+                                        )
+                                    elif bq_t is not None:
+                                        fp_fallback_list.append(
+                                            torch.sigmoid(bq_t.float()).cpu().numpy().astype(np.float32, copy=False)
+                                        )
+                                    if getattr(getattr(bm, "cfg", None), "formula", False):
+                                        fu_t = u_m.get("formula")
+                                        fmod_m = getattr(bm, "formula", None)
+                                        fw_m = float(bm.formula_w().float().item())
+                                        if fu_t is not None and fmod_m is not None:
+                                            formula_heads.append((fu_t.float().cpu(), fmod_m, fw_m))
+                                        if hasattr(bm, "mass_weight"):
+                                            mass_head_models.append(bm)
+                                    u_m = None
+                                _clear_cuda_cache(self.device)
+                            if bq_full_list:
+                                bq_full_np = _average_l2_normalized(bq_full_list)
+                            if bq_m2_list:
+                                bq_np = _average_l2_normalized(bq_m2_list)
+                            fp_src = fp_bits_list if fp_bits_list else fp_fallback_list
+                            if fp_src:
+                                fp_probs_np = _average_prob_arrays(fp_src)
+                            if bit_scales:
+                                bit_scale_val = float(np.mean(bit_scales))
+                            if formula_heads:
+                                f0_shape = formula_heads[0][0].shape
+                                same_f = [fu.numpy() for fu, _, _ in formula_heads if fu.shape == f0_shape]
+                                formula_u_np_all = np.mean(same_f, axis=0).astype(np.float32, copy=False)
                         for m in chunk_mids:
                             qm = float(q_mass_by_mid.get(m, float("nan")))
                             guided_smis = list(top_smis_map.get(m, ()))[:16]
                             bi = valid_bag_idx.get(m)
-                            f_u = formula_u_all[bi] if (formula_u_all is not None and bi is not None) else None
+                            m_f_scorers = (
+                                [(fu_m[bi], fmod_m, fw_m) for fu_m, fmod_m, fw_m in formula_heads]
+                                if (bi is not None and formula_heads)
+                                else None
+                            )
                             top_f_by_mid[m] = _select_candidate_formulas(
                                 qm,
-                                f_u,
-                                formula_mod,
-                                formula_w,
+                                None,
+                                None,
+                                0.0,
                                 self._group_mass_sorted,
                                 self._group_mass_ord,
                                 self._group_formula,
                                 guided_smis,
                                 self.device,
                                 top_k=6,
-                                mass_model=eff_mass_model,
+                                formula_scorers=m_f_scorers,
+                                mass_models=mass_head_models or None,
                                 group_size=self._group_size,
                                 q_scans=q_scans_by_mid.get(m, []),
                             )
-                        if u_chunk is not None and (stage_gpu or len(bag_models) > 1):
-                            if len(bag_models) > 1:
-                                u_chunk = None
-                            else:
-                                u_chunk = {
-                                    k: (v.cpu() if torch.is_tensor(v) else v) for k, v in u_chunk.items()
-                                }
-                        formula_u_all = None
-                    _clear_cuda_cache(self.device)
+                        formula_heads = []
+                        _clear_cuda_cache(self.device)
                 else:
                     for m in chunk_mids:
                         qm = float(q_mass_by_mid.get(m, float("nan")))

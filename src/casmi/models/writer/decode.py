@@ -39,7 +39,11 @@ RDLogger.DisableLog("rdApp.*")
 
 I_H = ELEMENT_INDEX["H"]
 
-PORTFOLIO_PRESETS: dict[str, tuple[tuple[str, ...], tuple[float, ...], tuple[str, ...]]] = {
+PORTFOLIO_PRESETS: dict[
+    str,
+    tuple[tuple[str, ...], tuple[float, ...], tuple[str, ...]]
+    | tuple[tuple[str, ...], tuple[float, ...], tuple[str, ...], tuple[bool, ...]],
+] = {
     "v2": (
         ("lib_t100_a", "lib_t100_b", "lib_t100_c", "db1_lib", "db2_lib", "db3_lib", "db4_lib", "db_all4"),
         (1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00),
@@ -59,6 +63,7 @@ PORTFOLIO_PRESETS: dict[str, tuple[tuple[str, ...], tuple[float, ...], tuple[str
         ("lib_t090", "lib_t105", "blind_t085", "blind_t100"),
         (0.90, 1.05, 0.85, 1.00),
         ("lib", "lib", "blind", "blind"),
+        (True, False, True, False),
     ),
     "blind": (
         ("blind_t100", "blind_t115"),
@@ -66,6 +71,18 @@ PORTFOLIO_PRESETS: dict[str, tuple[tuple[str, ...], tuple[float, ...], tuple[str
         ("blind", "blind"),
     ),
 }
+
+
+def _unpack_portfolio_preset(
+    preset_spec: tuple,
+) -> tuple[tuple[str, ...], tuple[float, ...], tuple[str, ...], tuple[bool, ...]]:
+    if len(preset_spec) == 3:
+        names, temps, kinds = preset_spec
+        return names, temps, kinds, (True,) * len(names)
+    if len(preset_spec) == 4:
+        names, temps, kinds, use_fps = preset_spec
+        return names, temps, kinds, tuple(bool(x) for x in use_fps)
+    raise ValueError(f"invalid portfolio preset tuple length: {len(preset_spec)}")
 
 
 def resolve_portfolio_preset(
@@ -692,24 +709,46 @@ def deduplicate_valid_smiles(
 ) -> list[GeneratedCandidate]:
     excl = exclude_keys or set()
     target_vec = np.asarray(target_formula, dtype=np.int16)
-    by_key: dict[str, tuple[str, str, float, int]] = {}
+    by_raw: dict[str, tuple[float, int]] = {}
     for row_ids, lp, is_done in zip(ids, logp.tolist(), done.tolist(), strict=True):
         if not is_done or not math.isfinite(lp):
             continue
         raw = vocab.decode(row_ids)
         if not raw:
             continue
+        lp_f = float(lp)
+        prev_r = by_raw.get(raw)
+        if prev_r is None:
+            by_raw[raw] = (lp_f, 1)
+        else:
+            by_raw[raw] = (lp_f if lp_f > prev_r[0] else prev_r[0], prev_r[1] + 1)
+
+    formula_ok: dict[str, bool] = {}
+    by_canon: dict[str, tuple[str, float, int]] = {}
+    for raw, (raw_lp, raw_cnt) in by_raw.items():
         mol = Chem.MolFromSmiles(raw)
         if mol is None or mol.GetNumAtoms() == 0:
             continue
         f_str = CalcMolFormula(mol)
-        try:
-            f_vec = formula_vector(parse_formula(f_str))
-        except (KeyError, ValueError):
-            continue
-        if not np.array_equal(f_vec, target_vec):
+        ok_f = formula_ok.get(f_str)
+        if ok_f is None:
+            try:
+                f_vec = formula_vector(parse_formula(f_str))
+                ok_f = bool(np.array_equal(f_vec, target_vec))
+            except (KeyError, ValueError):
+                ok_f = False
+            formula_ok[f_str] = ok_f
+        if not ok_f:
             continue
         canon = Chem.MolToSmiles(stereo_free(mol))
+        prev_c = by_canon.get(canon)
+        if prev_c is None:
+            by_canon[canon] = (f_str, raw_lp, raw_cnt)
+        else:
+            by_canon[canon] = (prev_c[0], raw_lp if raw_lp > prev_c[1] else prev_c[1], prev_c[2] + raw_cnt)
+
+    by_key: dict[str, tuple[str, str, float, int]] = {}
+    for canon, (f_str, c_lp, c_cnt) in by_canon.items():
         mk = metric_key(canon)
         if not mk:
             continue
@@ -718,9 +757,9 @@ def deduplicate_valid_smiles(
             continue
         prev = by_key.get(key)
         if prev is None:
-            by_key[key] = (canon, f_str, float(lp), 1)
+            by_key[key] = (canon, f_str, c_lp, c_cnt)
         else:
-            by_key[key] = (prev[0], prev[1], max(prev[2], float(lp)), prev[3] + 1)
+            by_key[key] = (prev[0], prev[1], c_lp if c_lp > prev[2] else prev[2], prev[3] + c_cnt)
     ranked = sorted(by_key.items(), key=lambda kv: (-kv[1][3], -kv[1][2], kv[0]))[:max_candidates]
     return [
         GeneratedCandidate(smiles=smi, key=k, formula=f_str, logp=lp, count=cnt)
@@ -819,7 +858,7 @@ def decode_portfolio(
         if preset == "auto"
         else preset
     )
-    slice_names, slice_temps, slice_kinds = PORTFOLIO_PRESETS[eff_preset]
+    slice_names, slice_temps, slice_kinds, slice_use_fps = _unpack_portfolio_preset(PORTFOLIO_PRESETS[eff_preset])
     if draws_per_slice <= 0:
         raise ValueError(f"draws_per_slice must be positive, got {draws_per_slice}")
     if width <= 0:
@@ -836,18 +875,26 @@ def decode_portfolio(
     hydrogens = counts[:, I_H].to(torch.int32)
     peaks_start = 1 + c.spectra
     peaks_end = peaks_start + c.peaks
-    fp_t, fp_v = _prepare_query_fp(query_fp_probs, n, c, device)
+    fp_t_on, fp_v_on = _prepare_query_fp(query_fp_probs, n, c, device)
+    fp_t_off, fp_v_off = _prepare_query_fp(None, n, c, device)
 
     all_ids: list[np.ndarray] = []
     all_lp: list[np.ndarray] = []
     all_done: list[np.ndarray] = []
 
-    encoded_cache: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]] = {}
+    encoded_cache: dict[
+        tuple[str, bool], tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]
+    ] = {}
     ws: WriterDecodeWorkspace | None = None
     ws_owned = workspace_cache is None
     try:
-        for sid, (_, temp, kind) in enumerate(zip(slice_names, slice_temps, slice_kinds, strict=True)):
-            if kind not in encoded_cache:
+        for sid, (_, temp, kind, use_fp_slice) in enumerate(
+            zip(slice_names, slice_temps, slice_kinds, slice_use_fps, strict=True)
+        ):
+            eff_use_fp = bool(use_fp_slice) and (query_fp_probs is not None)
+            cache_key = (kind, eff_use_fp)
+            if cache_key not in encoded_cache:
+                sl_fp_t, sl_fp_v = (fp_t_on, fp_v_on) if eff_use_fp else (fp_t_off, fp_v_off)
                 if c.context > 0:
                     ctx_np = build_context_rows(
                         evidence,
@@ -870,19 +917,19 @@ def decode_portfolio(
                             **ev_t,
                             p_analog=p_an,
                             c_present=c_present,
-                            fp_probs=fp_t,
-                            fp_valid=fp_v,
+                            fp_probs=sl_fp_t,
+                            fp_valid=sl_fp_v,
                         )
                         cm, cmk = model.encode_context(
                             counts, mem[:, peaks_start:peaks_end], c_tok, c_f, c_feat, p_an, p_w=ev_t["p_w"]
                         )
                 else:
                     with cuda_autocast(device, dtype):
-                        mem, msk = model.encode(counts, **ev_t, fp_probs=fp_t, fp_valid=fp_v)
+                        mem, msk = model.encode(counts, **ev_t, fp_probs=sl_fp_t, fp_valid=sl_fp_v)
                     cm = cmk = None
-                encoded_cache[kind] = (mem, msk, cm, cmk)
+                encoded_cache[cache_key] = (mem, msk, cm, cmk)
 
-            mem, msk, cm, cmk = encoded_cache[kind]
+            mem, msk, cm, cmk = encoded_cache[cache_key]
             eff_temp = float(temp) * t_scale
             if ws is None:
                 if workspace_cache is not None:

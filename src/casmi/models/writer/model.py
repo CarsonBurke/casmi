@@ -294,11 +294,23 @@ class MassFeatures(nn.Module):
 
 
 class FpPrefixEncoder(nn.Module):
-    def __init__(self, fp_bits: int, fp_tokens: int, d: int, hidden: int = 1024, dropout: float = 0.0):
+    def __init__(
+        self,
+        fp_bits: int,
+        fp_tokens: int,
+        d: int,
+        hidden: int = 1024,
+        dropout: float = 0.0,
+        fp_bit_dropout: float = 0.0,
+        fp_gate_init: float | None = None,
+    ):
         super().__init__()
         self.fp_bits = int(fp_bits)
         self.fp_tokens = int(fp_tokens)
         self.d = int(d)
+        self.fp_bit_dropout = float(fp_bit_dropout)
+        if not 0.0 <= self.fp_bit_dropout < 1.0:
+            raise ValueError(f"fp_bit_dropout must be in [0, 1), got {fp_bit_dropout!r}")
         self.fc1 = nn.Linear(self.fp_bits, int(hidden))
         self.ln1 = nn.LayerNorm(int(hidden))
         self.drop = nn.Dropout(float(dropout))
@@ -308,6 +320,12 @@ class FpPrefixEncoder(nn.Module):
         self.ln2 = nn.LayerNorm(self.d)
         self.missing = nn.Parameter(torch.empty(1, self.fp_tokens, self.d))
         nn.init.normal_(self.missing, std=self.d ** -0.5)
+        if fp_gate_init is not None:
+            self.fp_gate: nn.Parameter | None = nn.Parameter(
+                torch.full((1, self.fp_tokens, self.d), float(fp_gate_init))
+            )
+        else:
+            self.fp_gate = None
 
     def forward(
         self,
@@ -319,11 +337,18 @@ class FpPrefixEncoder(nn.Module):
         dtype: torch.dtype,
     ) -> torch.Tensor:
         miss = self.missing.to(device=device, dtype=dtype).expand(batch_size, -1, -1)
+        gate = torch.tanh(self.fp_gate.to(device=device, dtype=dtype)) if self.fp_gate is not None else None
+        if gate is not None:
+            miss = miss * gate
         if fp_probs is None:
             return miss
         x = fp_probs.to(device=device, dtype=self.fc1.weight.dtype)
+        if self.fp_bit_dropout > 0.0 and self.training:
+            x = F.dropout(x, p=self.fp_bit_dropout, training=True)
         h = self.drop(F.silu(self.ln1(self.fc1(x))))
         toks = self.ln2(self.fc2(h).view(batch_size, self.fp_tokens, self.d) + self.pos.to(h.dtype)).to(dtype)
+        if gate is not None:
+            toks = toks * gate
         if fp_valid is None:
             return toks
         valid = fp_valid.to(device=device, dtype=torch.bool).view(batch_size, 1, 1)
@@ -357,6 +382,8 @@ class WriterConfig:
     fp_cond: bool = False
     fp_bits: int = FP_BITS
     fp_tokens: int = 16
+    fp_bit_dropout: float = 0.0
+    fp_gate_init: float | None = None
 
     @property
     def memory(self) -> int:
@@ -478,7 +505,13 @@ class AnalogWriter(nn.Module):
             if c.fp_tokens <= 0:
                 raise ValueError("fp_tokens must be positive")
             self.fp_encoder: FpPrefixEncoder | None = FpPrefixEncoder(
-                c.fp_bits, c.fp_tokens, c.d, hidden=1024, dropout=c.dropout
+                c.fp_bits,
+                c.fp_tokens,
+                c.d,
+                hidden=1024,
+                dropout=c.dropout,
+                fp_bit_dropout=c.fp_bit_dropout,
+                fp_gate_init=c.fp_gate_init,
             )
         else:
             self.fp_encoder = None

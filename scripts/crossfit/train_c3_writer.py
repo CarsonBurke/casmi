@@ -28,11 +28,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--use-np-prior", action="store_true")
     ap.add_argument("--fp-cond", action="store_true")
     ap.add_argument("--fp-tokens", type=int, default=16)
+    ap.add_argument("--fp-bit-dropout", type=float, default=None)
+    ap.add_argument("--fp-gate-init", type=float, default=None)
+    ap.add_argument("--fp-noise-mode", choices=("correlated", "iid"), default="correlated")
     ap.add_argument("--dropout", type=float, default=None)
     ap.add_argument("--hard-analog-curriculum", action="store_true")
-    ap.add_argument("--fp-drop-p", type=float, default=0.15)
-    ap.add_argument("--alone-fp-drop-p", type=float, default=0.05)
+    ap.add_argument("--fp-drop-p", type=float, default=0.50)
+    ap.add_argument("--alone-fp-drop-p", type=float, default=0.25)
     ap.add_argument("--alone-weight", type=float, default=-1.0)
+    ap.add_argument("--init-ckpt", default="")
+    ap.add_argument("--val-bag-ckpt", default="")
+    ap.add_argument("--val-real-fp-npz", default="")
     ap.add_argument("--analog-idx-dir", default="")
     ap.add_argument("--analog-nbrs-dir", default="")
     ap.add_argument("--no-compile", action="store_true")
@@ -47,6 +53,14 @@ def main(argv: list[str] | None = None) -> int:
     cfg_dict = asdict(WriterConfig())
     cfg_dict["fp_cond"] = bool(args.fp_cond)
     cfg_dict["fp_tokens"] = int(args.fp_tokens)
+    cfg_dict["fp_bit_dropout"] = (
+        float(args.fp_bit_dropout) if args.fp_bit_dropout is not None else (0.25 if args.fp_cond else 0.0)
+    )
+    cfg_dict["fp_gate_init"] = (
+        float(args.fp_gate_init)
+        if args.fp_gate_init is not None
+        else (0.0 if (args.fp_cond and args.init_ckpt) else None)
+    )
     cfg_dict["dropout"] = float(args.dropout) if args.dropout is not None else (0.05 if args.fp_cond else 0.0)
     if args.config_json:
         cfg_dict.update(json.loads(args.config_json))
@@ -72,6 +86,10 @@ def main(argv: list[str] | None = None) -> int:
             fp_drop_p=args.fp_drop_p,
             alone_fp_drop_p=args.alone_fp_drop_p,
             alone_weight=args.alone_weight,
+            fp_noise_mode=args.fp_noise_mode,
+            init_ckpt=args.init_ckpt,
+            val_bag_ckpt=args.val_bag_ckpt,
+            val_real_fp_npz=args.val_real_fp_npz,
             analog_idx_dir=args.analog_idx_dir,
             analog_nbrs_dir=args.analog_nbrs_dir,
             compile_model=not args.no_compile,

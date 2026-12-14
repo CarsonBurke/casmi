@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ import torch
 from rdkit import Chem
 from rdkit.Chem import Descriptors, rdFingerprintGenerator, rdMolDescriptors
 
-from casmi.core.chem import PROTON, formula_vector, metric_key, parse_formula
+from casmi.core.chem import ELEMENT_MASSES, PROTON, formula_vector, metric_key, parse_formula
 from casmi.models.generate import couple as gen_couple
 from casmi.models.inverse.bag.model import BagConfig, BagModel
 from casmi.pipeline.crossfit import (
@@ -1588,3 +1589,168 @@ def test_both_top_iso_topk_union_gpu_staging_and_fast_row_key_lookup(tmp_path: P
         assets_no_kr,
     )
     assert decoded_fb == [enol_mk]
+
+
+def test_online_c3_ensembles_all_bag_models_fp_bitquery_and_formula(monkeypatch) -> None:
+    bag_serve = __import__("casmi.models.inverse.bag.serve", fromlist=["serve"])
+    bag_smi_score = __import__("casmi.models.inverse.bag.smiles_score", fromlist=["smiles_score"])
+
+    f_c3h6o2 = formula_vector(parse_formula("C3H6O2")).astype(np.int16)
+    f_c2h6n2o = formula_vector(parse_formula("C2H6N2O")).astype(np.int16)
+    g_form = np.stack([f_c3h6o2, f_c2h6n2o], axis=0)
+    g_mass = g_form.astype(np.float64) @ ELEMENT_MASSES
+    ord_m = np.argsort(g_mass)
+    g_form = g_form[ord_m]
+    g_mass = g_mass[ord_m]
+
+    class _ToyFormulaMod:
+        def __init__(self, pref_n: float):
+            self.pref_n = float(pref_n)
+
+        def loglik(self, u: torch.Tensor, f: torch.Tensor) -> torch.Tensor:
+            n_col = f[..., 2].float()
+            return self.pref_n * n_col + u[..., 0]
+
+    class _ToyBagModel:
+        def __init__(self, name: str, bits_val: float, bq_vec: np.ndarray, bit_scale: float, pref_n: float, fw: float):
+            self.name = name
+            self.cfg = SimpleNamespace(formula=True)
+            self._bits_val = float(bits_val)
+            self._bq_vec = bq_vec.astype(np.float32)
+            self._bit_scale = float(bit_scale)
+            self.log_bit_scale = torch.tensor(math.log(bit_scale))
+            self.formula = _ToyFormulaMod(pref_n)
+            self._fw = float(fw)
+            self.mass_weight = torch.tensor(1.0)
+
+        def bit_scale(self) -> torch.Tensor:
+            return torch.tensor(self._bit_scale, dtype=torch.float32)
+
+        def formula_w(self) -> torch.Tensor:
+            return torch.tensor(self._fw, dtype=torch.float32)
+
+        def mass_term(self, ppm: torch.Tensor) -> torch.Tensor:
+            return -0.01 * ppm.abs()
+
+    d_bits = 2048
+    bq0 = np.zeros(d_bits, dtype=np.float32)
+    bq0[0] = 3.0
+    bq1 = np.zeros(d_bits, dtype=np.float32)
+    bq1[1] = 5.0
+
+    bm0 = _ToyBagModel("m0", bits_val=2.0, bq_vec=bq0, bit_scale=10.0, pref_n=1.0, fw=1.0)
+    bm1 = _ToyBagModel("m1", bits_val=-2.0, bq_vec=bq1, bit_scale=20.0, pref_n=-4.0, fw=1.0)
+
+    encoded_models: list[str] = []
+
+    class _FakeServeEngine:
+        def __init__(self, model, dummy_mem, spectra, device, **kw):
+            self.model = model
+            self.pool = SimpleNamespace(shutdown=lambda wait=True: None)
+
+        def encode_units(self, scans_arr: np.ndarray, mass_arr: np.ndarray) -> dict[str, torch.Tensor]:
+            encoded_models.append(self.model.name)
+            n = len(scans_arr)
+            return {
+                "bits": torch.full((n, d_bits), self.model._bits_val, dtype=torch.float32),
+                "bit_query": torch.from_numpy(np.tile(self.model._bq_vec[None, :], (n, 1))),
+                "formula": torch.zeros((n, 4), dtype=torch.float32),
+            }
+
+    def _fake_score_ens(models, spectra, scans, masses, s_lists, device, **kw):
+        s1 = [np.ones(len(sl), dtype=np.float64) for sl in s_lists]
+        cr = [np.zeros(len(sl), dtype=np.float64) for sl in s_lists]
+        return s1, cr
+
+    def _fake_score_single(model, spectra, scans, masses, s_lists, device, **kw):
+        s1 = [np.ones(len(sl), dtype=np.float64) for sl in s_lists]
+        cr = [np.zeros(len(sl), dtype=np.float64) for sl in s_lists]
+        return s1, cr
+
+    monkeypatch.setattr(bag_serve, "ServeEngine", _FakeServeEngine)
+    monkeypatch.setattr(bag_smi_score, "score_smiles_candidates_ensemble", _fake_score_ens)
+    monkeypatch.setattr(bag_smi_score, "score_smiles_candidates", _fake_score_single)
+
+    cat_stub = SimpleNamespace(group_mass=g_mass, group_formula=g_form, group_off=np.array([0, 10, 20], dtype=np.int64))
+    assets_ens = SimpleNamespace(
+        device=torch.device("cpu"),
+        bag_model=bm0,
+        effective_bag_models=lambda: [bm0, bm1],
+        isophys_model=None,
+        effective_iso_models=lambda: [],
+        analog_index=None,
+        cat=cat_stub,
+        store_smi=None,
+    )
+
+    seen_ctx: list[dict] = []
+
+    def _spy_extra(bag_ctx: dict, seeds_ctx: dict) -> list[dict]:
+        seen_ctx.append(bag_ctx)
+        return [{"smiles": "CCC(=O)O", "route": "c3_writer", "pms3": 0.0, "writer_logp": -1.0, "writer_count": 2}]
+
+    eng_ens = c3_online.OnlineC3Engine(
+        assets_ens,
+        use_pubchem=False,
+        use_coco=False,
+        gate_c1_max=1e9,
+        gate_iso_max=1e9,
+        max_iso_cands=16,
+        workers=1,
+        extra_candidates_fn=_spy_extra,
+    )
+    qm = float(f_c3h6o2.astype(np.float64) @ ELEMENT_MASSES)
+    eng_ens.generate_and_score(
+        ["Q1"],
+        {"Q1": []},
+        {"Q1": qm},
+        bag_spectra=SimpleNamespace(),
+        bag_scans_by_mid={"Q1": np.array([0, -1], dtype=np.int32)},
+        strict=True,
+        stage_gpu=False,
+    )
+
+    assert encoded_models == ["m0", "m1"]
+    assert len(seen_ctx) == 1
+    ctx = seen_ctx[0]
+    exp_fp = 0.5 * (float(torch.sigmoid(torch.tensor(2.0))) + float(torch.sigmoid(torch.tensor(-2.0))))
+    assert np.allclose(ctx["query_fp_probs"], exp_fp, atol=1e-5)
+    assert float(ctx["bit_query"][0]) == pytest.approx(0.5, abs=1e-5)
+    assert float(ctx["bit_query"][1]) == pytest.approx(0.5, abs=1e-5)
+    assert ctx["top_formulas"][0] == "C3H6O2"
+
+    seen_single: list[dict] = []
+    encoded_models.clear()
+    assets_s = SimpleNamespace(
+        device=torch.device("cpu"),
+        bag_model=bm0,
+        effective_bag_models=lambda: [bm0],
+        isophys_model=None,
+        effective_iso_models=lambda: [],
+        analog_index=None,
+        cat=cat_stub,
+        store_smi=None,
+    )
+    eng_s = c3_online.OnlineC3Engine(
+        assets_s,
+        use_pubchem=False,
+        use_coco=False,
+        gate_c1_max=1e9,
+        gate_iso_max=1e9,
+        max_iso_cands=16,
+        workers=1,
+        extra_candidates_fn=lambda b, s: (seen_single.append(b) or [{"smiles": "CCC(=O)O", "route": "c3_writer"}]),
+    )
+    eng_s.generate_and_score(
+        ["Q1"],
+        {"Q1": []},
+        {"Q1": qm},
+        bag_spectra=SimpleNamespace(),
+        bag_scans_by_mid={"Q1": np.array([0, -1], dtype=np.int32)},
+        strict=True,
+        stage_gpu=False,
+    )
+    assert encoded_models == ["m0"]
+    assert seen_single[0]["top_formulas"][0] == "C2H6N2O"
+    assert float(seen_single[0]["bit_query"][0]) == pytest.approx(3.0, abs=1e-5)
+    assert float(seen_single[0]["query_fp_probs"][0]) == pytest.approx(float(torch.sigmoid(torch.tensor(2.0))), abs=1e-5)

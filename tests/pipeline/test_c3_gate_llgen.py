@@ -182,10 +182,11 @@ def _write_tiny_env(root: Path, smis: list[str]):
 
 
 def test_fp_balanced_preset_and_auto_resolution(monkeypatch) -> None:
-    names, temps, kinds = PORTFOLIO_PRESETS["fp_balanced"]
+    names, temps, kinds, use_fps = PORTFOLIO_PRESETS["fp_balanced"]
     assert names == ("lib_t090", "lib_t105", "blind_t085", "blind_t100")
     assert temps == (0.90, 1.05, 0.85, 1.00)
     assert kinds == ("lib", "lib", "blind", "blind")
+    assert use_fps == (True, False, True, False)
 
     assert resolve_portfolio_preset("auto", context_slots=4, has_lib=True, has_db=False, has_fp=True) == "fp_balanced"
     assert resolve_portfolio_preset("auto", context_slots=4, has_lib=True, has_db=False, has_fp=False) == "lib_only"

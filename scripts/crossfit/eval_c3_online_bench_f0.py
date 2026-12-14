@@ -1107,7 +1107,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--writer-max-formulas", type=int, default=2)
     ap.add_argument("--writer-seed", type=int, default=0)
     ap.add_argument("--writer-compile", action="store_true")
-    ap.add_argument("--writer-cuda-graph", action="store_true")
+    ap.add_argument("--writer-cuda-graph", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--gnps-sub-mode", choices=("strict", "none"), default="strict")
     ap.add_argument("--vocab-dir", type=Path, default=DEFAULT_VOCAB_DIR)
     ap.add_argument("--subsets", type=str, default=",".join(SUBSET_ORDER))
     ap.add_argument("--stage-gpu", action=argparse.BooleanOptionalAction, default=True)
@@ -1345,7 +1346,7 @@ def main(argv: list[str] | None = None) -> int:
             seed=int(args.writer_seed),
             temp_scale=float(args.writer_temp),
             use_compile=bool(args.writer_compile),
-            use_cuda_graph=bool(args.writer_cuda_graph),
+            use_cuda_graph=bool(args.writer_cuda_graph and device.type == "cuda"),
         )
 
     seed_cache: dict[str, tuple[object | None, str]] = {}
@@ -1404,7 +1405,7 @@ def main(argv: list[str] | None = None) -> int:
                 | {str(x) for x in (row[spec.db_col] or ()) if x}
                 | {str(row["key"])}
             )
-            if spec.exclude_gnps_sub and "gnps_sub" in row:
+            if spec.exclude_gnps_sub and args.gnps_sub_mode == "strict" and "gnps_sub" in row:
                 for g_name in row["gnps_sub"] or ():
                     raw_pm |= gnps_sub_keys.get(str(g_name), set())
             per_mol_rem[mid] = _expand_analog_keys(raw_pm, mk_aliases, own_groups)
@@ -1452,7 +1453,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_formulas=int(args.writer_max_formulas),
                 max_candidates=int(args.writer_top_k),
                 device=device,
-                stage_gpu=bool(args.stage_gpu),
+                stage_gpu=False,
                 audit=writer_audit,
                 ref_smiles=getattr(analog_index, "ref_smiles", {}),
             )
@@ -1471,6 +1472,7 @@ def main(argv: list[str] | None = None) -> int:
             batch_size=int(args.batch_size),
             workers=int(args.workers),
             extra_candidates_fn=extra_fn,
+            extra_candidates_model=writer_provider.model if writer_provider is not None else None,
         )
 
         per_mol_tagged = {m: (per_mol_rem[m] | {f"{BENCH_MID_PREFIX}{m}"}) for m in mids}
@@ -1596,6 +1598,8 @@ def main(argv: list[str] | None = None) -> int:
         "writer_draws": int(args.writer_draws),
         "writer_temp": float(args.writer_temp),
         "writer_top_k": int(args.writer_top_k),
+        "writer_cuda_graph": bool(args.writer_cuda_graph),
+        "gnps_sub_mode": str(args.gnps_sub_mode),
         "vocab_dir": str(args.vocab_dir),
         "stage_gpu": bool(args.stage_gpu),
         "limit": args.limit,
