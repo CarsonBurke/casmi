@@ -1131,6 +1131,20 @@ def test_slate_diff_v2_invariants_and_zero_saturation_bias():
         o_perm = sd2(u[:, perm], h[:, perm], an[:, perm], pw[:, perm], pv[:, perm], ip[:, perm], ll[:, perm], cv, cal_cp=cal[:, perm], bag_regime=reg[:, perm])
         assert torch.allclose(o_perm, o1[:, perm], atol=1e-5)
 
+    sd3 = SlateDiffHead(d=16, tau=2.0, bound=2.0, nonneg_gate=True, v3=True).eval()
+    with torch.no_grad():
+        torch.nn.init.normal_(sd3.out_head[-1].weight, std=0.5)
+        o3 = sd3(u, h, an, pw, pv, ip, ll, cv, cal_cp=cal, bag_regime=reg)
+        o3_scale = sd3(u, h, an, pw * 4.0, pv, ip, ll, cv, cal_cp=cal, bag_regime=reg)
+        assert torch.allclose(o3, o3_scale, atol=1e-5)
+        o3_prec = sd3(u, h, an, pw, pv, torch.ones_like(ip), ll, cv, cal_cp=cal, bag_regime=reg)
+        assert torch.allclose(o3_prec, torch.zeros(1, 3), atol=1e-6)
+        o3_dup = sd3(u_dup, h_dup, an_dup, pw_dup, pv_dup, ip_dup, ll_dup, torch.ones((1, 7), dtype=torch.bool), cal_cp=cal_dup, bag_regime=reg_dup)
+        assert torch.allclose(o3[:, 0], o3_dup[:, 0], atol=1e-5)
+        assert torch.allclose(o3[:, 2], o3_dup[:, 2], atol=1e-5)
+        o3_perm = sd3(u[:, perm], h[:, perm], an[:, perm], pw[:, perm], pv[:, perm], ip[:, perm], ll[:, perm], cv, cal_cp=cal[:, perm], bag_regime=reg[:, perm])
+        assert torch.allclose(o3_perm, o3[:, perm], atol=1e-5)
+
 
 def test_aprotic_carrier_nl_cuda_matches_cpu():
     import os

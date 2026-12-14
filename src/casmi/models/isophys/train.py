@@ -706,7 +706,7 @@ def _build_phase2_stitched_steps(
         r_bilat_mat = out["r_bilat"].view(max_bags, K)
         if do_slate:
             P_obs = cfg.model.bilat_p_obs
-            is_v2 = bool(cfg.model.slate_diff_v2)
+            is_v2 = bool(cfg.model.slate_diff_v2 or cfg.model.slate_diff_v3)
             pw_t = out["obs_pw_eff"] if (is_v2 and "obs_pw_eff" in out) else out["obs_q_w"]
             r_slate_mat = model.score_slate_diff(
                 out["obs_u_cp"].view(max_bags, K, P_obs),
@@ -836,7 +836,7 @@ def _build_phase2_stitched_steps(
         rb_raw_sw = out_sw["r_bilat_raw"].view(max_bags, K)
         if do_slate:
             P_obs = cfg.model.bilat_p_obs
-            is_v2 = bool(cfg.model.slate_diff_v2)
+            is_v2 = bool(cfg.model.slate_diff_v2 or cfg.model.slate_diff_v3)
             pw_sw = out_sw["obs_pw_eff"] if (is_v2 and "obs_pw_eff" in out_sw) else out_sw["obs_q_w"]
             rs_sw = model.score_slate_diff(
                 out_sw["obs_u_cp"].view(max_bags, K, P_obs),
@@ -1342,6 +1342,7 @@ def main() -> None:
     p.add_argument("--bilat-trunk-grad-scale", type=float, default=0.1)
     p.add_argument("--slate-diff", action="store_true")
     p.add_argument("--slate-diff-v2", action="store_true")
+    p.add_argument("--slate-diff-v3", action="store_true")
     p.add_argument("--slate-diff-d", type=int, default=64)
     p.add_argument("--slate-diff-tau", type=float, default=2.0)
     p.add_argument("--slate-diff-bound", type=float, default=0.0)
@@ -1411,6 +1412,7 @@ def main() -> None:
         bilat_trunk_grad_scale=args.bilat_trunk_grad_scale,
         slate_diff_enabled=args.slate_diff,
         slate_diff_v2=args.slate_diff_v2,
+        slate_diff_v3=args.slate_diff_v3,
         slate_diff_d=args.slate_diff_d,
         slate_diff_tau=args.slate_diff_tau,
         slate_diff_bound=args.slate_diff_bound,

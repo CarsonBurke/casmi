@@ -26,15 +26,16 @@ def aggregate_bag_scores(
 
 
 class SlateDiffHead(nn.Module):
-    def __init__(self, d: int = 64, tau: float = 2.0, bound: float = 0.0, nonneg_gate: bool = False, v2: bool = False):
+    def __init__(self, d: int = 64, tau: float = 2.0, bound: float = 0.0, nonneg_gate: bool = False, v2: bool = False, v3: bool = False):
         super().__init__()
         self.d = int(d)
         self.tau = float(tau)
         self.bound = float(bound)
         self.nonneg_gate = bool(nonneg_gate)
-        self.v2 = bool(v2)
-        in_dim = 14 if self.v2 else 12
-        sum_dim = 9 if self.v2 else 4
+        self.v3 = bool(v3)
+        self.v2 = bool(v2 or v3)
+        in_dim = 16 if self.v3 else (14 if self.v2 else 12)
+        sum_dim = 10 if self.v3 else (9 if self.v2 else 4)
         self.peak_mlp = nn.Sequential(
             nn.Linear(in_dim, self.d),
             nn.GELU(),
@@ -96,6 +97,9 @@ class SlateDiffHead(nn.Module):
                     cal_diff = (cal[:, :, None, :] - cal[:, None, :, :]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
                     an_diff = (an[:, :, None, :] - an[:, None, :, :]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
                     is_clone = (e_diff < 1e-3) & (cal_diff < 1e-3) & (an_diff < 1e-3)
+                    if self.v3:
+                        u_diff = (u[:, :, None, :] - u[:, None, :, :]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
+                        is_clone = is_clone & (u_diff < 1e-3)
                     clone_cnt = (is_clone & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
                 else:
                     clone_cnt = torch.ones((B, K), device=dev, dtype=torch.float32)
@@ -106,7 +110,11 @@ class SlateDiffHead(nn.Module):
                         e_dc = (e_cp[:, c0:c1, None, :] - e_cp[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
                         cal_dc = (cal[:, c0:c1, None, :] - cal[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
                         an_dc = (an[:, c0:c1, None, :] - an[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
-                        clone_cnt[:, c0:c1] = (((e_dc < 1e-3) & (cal_dc < 1e-3) & (an_dc < 1e-3)) & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
+                        cl_c = (e_dc < 1e-3) & (cal_dc < 1e-3) & (an_dc < 1e-3)
+                        if self.v3:
+                            u_dc = (u[:, c0:c1, None, :] - u[:, None, :, :]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
+                            cl_c = cl_c & (u_dc < 1e-3)
+                        clone_cnt[:, c0:c1] = (cl_c & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
                 log_mult = torch.log(clone_cnt)
                 n_uniq = (cv.float() / clone_cnt).sum(dim=-1, keepdim=True)
                 has_rival = (n_uniq >= 1.5) & cv
@@ -133,33 +141,39 @@ class SlateDiffHead(nn.Module):
                 an_m_top = torch.tanh(an - an_ref_t)
                 an_m_broad = torch.tanh(an - an_ref_b)
 
-                feat = torch.stack(
-                    (
-                        me_top,
-                        me_broad,
-                        mc_top,
-                        mc_broad,
-                        uniq_hit,
-                        uniq_miss,
-                        hf_ref_b.expand_as(hf),
-                        an_m_top,
-                        an_m_broad,
-                        pw,
-                        torch.log(pw.clamp(min=1e-6)) / 5.0,
-                        hf,
-                        e_cp / 10.0,
-                        cal / 5.0,
-                    ),
-                    dim=-1,
-                )
-                feat = feat * frag_valid.float()[..., None]
-                s_me = (me_broad * pw).sum(dim=-1)
-                s_mc = (mc_broad * pw).sum(dim=-1)
-                s_uh = (uniq_hit * pw).sum(dim=-1)
-                s_um = (uniq_miss * pw).sum(dim=-1)
-                s_an = (an_m_broad * pw).sum(dim=-1)
+                feat_list = [
+                    me_top,
+                    me_broad,
+                    mc_top,
+                    mc_broad,
+                    uniq_hit,
+                    uniq_miss,
+                    hf_ref_b.expand_as(hf),
+                    an_m_top,
+                    an_m_broad,
+                    pw,
+                    torch.log(pw.clamp(min=1e-6)) / 5.0,
+                    hf,
+                    e_cp / 10.0,
+                    cal / 5.0,
+                ]
+                sum_list = [
+                    (me_broad * pw).sum(dim=-1),
+                    (mc_broad * pw).sum(dim=-1),
+                    (uniq_hit * pw).sum(dim=-1),
+                    (uniq_miss * pw).sum(dim=-1),
+                    (an_m_broad * pw).sum(dim=-1),
+                ]
+                if self.v3:
+                    u_ref_b = torch.einsum("bk,bkp->bp", wb, u)[:, None, :]
+                    u_ref_t = torch.einsum("bk,bkp->bp", wt, u)[:, None, :]
+                    mu_top = torch.tanh((u - u_ref_t) / 3.0)
+                    mu_broad = torch.tanh((u - u_ref_b) / 3.0)
+                    feat_list.extend((mu_top, mu_broad))
+                    sum_list.append((mu_broad * pw).sum(dim=-1))
+                feat = torch.stack(feat_list, dim=-1) * frag_valid.float()[..., None]
                 reg = bag_regime.detach().float() if bag_regime is not None else torch.zeros((B, K, 4), device=dev, dtype=torch.float32)
-                cand_sum = torch.cat((torch.stack((s_me, s_mc, s_uh, s_um, s_an), dim=-1), reg), dim=-1)
+                cand_sum = torch.cat((torch.stack(sum_list, dim=-1), reg), dim=-1)
 
             with torch.autocast(dev.type, enabled=False):
                 h = self.peak_mlp(feat)
@@ -317,6 +331,7 @@ class IsoPhysModel(nn.Module):
                 bound=cfg.slate_diff_bound,
                 nonneg_gate=cfg.slate_nonneg_gate,
                 v2=cfg.slate_diff_v2,
+                v3=cfg.slate_diff_v3,
             )
             if cfg.slate_diff_enabled
             else None

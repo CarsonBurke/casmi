@@ -112,6 +112,7 @@ class IsoPhysConfig:
     bilat_checkpoint: bool = True
     slate_diff_enabled: bool = False
     slate_diff_v2: bool = False
+    slate_diff_v3: bool = False
     slate_diff_d: int = 64
     slate_diff_tau: float = 2.0
     slate_diff_bound: float = 0.0

@@ -508,7 +508,7 @@ def _score_packed_batches(
     p_obs = int(model.cfg.bilat_p_obs)
 
     slate_cache: list[dict[str, np.ndarray] | None] = [None] * n_bags
-    is_slate_v2 = bool(use_slate and model.cfg.slate_diff_v2)
+    is_slate_v2 = bool(use_slate and (model.cfg.slate_diff_v2 or model.cfg.slate_diff_v3))
     if use_slate:
         for b in range(n_bags):
             K = len(cand_records_list[b])
