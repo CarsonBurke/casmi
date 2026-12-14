@@ -73,9 +73,8 @@ items = [
     it
     for col in secretstorage.get_all_collections(bus)
     if not col.is_locked()
-    for it in col.get_all_items()
+    for it in col.search_items({"application": "chromium"})
     if it.get_label() == "Chromium Safe Storage"
-    and it.get_attributes().get("application") == "chromium"
 ]
 if not items:
     sys.exit("no unlocked 'Chromium Safe Storage' (application=chromium) keyring item")
