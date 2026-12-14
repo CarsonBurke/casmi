@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -70,6 +69,12 @@ def parse_csv_subset(raw: str, valid: tuple[str, ...], label: str) -> tuple[str,
             seen.add(item)
             out.append(item)
     return tuple(out)
+
+
+def resolve_default_benches(raw: str | None, fold: int) -> tuple[str, ...]:
+    if raw is None:
+        return VALID_BENCHES if int(fold) == 0 else ("panel",)
+    return parse_csv_subset(raw, VALID_BENCHES, "--benches")
 
 
 def resolve_bundle_paths(bundle: Path, config_path: Path | None = None) -> tuple[Path, Path]:
@@ -228,6 +233,38 @@ def load_panel_batches(
     return batches, bags_df
 
 
+def load_f0_bench(
+    subset: str,
+    *,
+    limit: int | None = None,
+    bench_dir: Path | None = None,
+    struct_path: Path | None = None,
+) -> tuple[list[tuple[pl.DataFrame, ReferenceMask | None]], pl.DataFrame]:
+    if subset not in ("c2_np_bench_f0", "ext_bench_f0"):
+        raise ValueError(f"unsupported f0 bench subset: {subset!r}")
+    if limit is not None and limit <= 0:
+        raise ValueError(f"limit must be >= 1, got {limit}")
+    if bench_dir is None and struct_path is None:
+        return perturb.load_subset(subset, arm="all", max_bags=limit)
+    default_dir = bench_f0.C2_BENCH_DIR if subset == "c2_np_bench_f0" else bench_f0.EXT_BENCH_DIR
+    d = default_dir if bench_dir is None else Path(bench_dir)
+    full_bags = pl.read_parquet(d / "bags.parquet")
+    df = pl.read_parquet(d / "test.parquet")
+    rem = np.load(d / "remove_rows_all.npy")
+    rem_keys = perturb.removed_keys_for_bags(full_bags, arm="all", struct_path=struct_path)
+    bags_df = full_bags
+    if limit is not None and limit < bags_df.height:
+        if subset == "c2_np_bench_f0":
+            rng = np.random.default_rng(perturb.SEED)
+            sel = np.sort(rng.choice(bags_df.height, size=limit, replace=False))
+            bags_df = bags_df[sel.tolist()]
+        else:
+            bags_df = bags_df.head(limit)
+        want = set(bags_df["molecule_id"].cast(pl.String).to_list())
+        df = df.filter(pl.col("molecule_id").cast(pl.String).is_in(list(want)))
+    return [(df, ReferenceMask(removed_rows=rem, removed_keys=rem_keys or None))], bags_df
+
+
 def predict_batches(
     batches: list[tuple[int, pl.DataFrame, ReferenceMask | None]] | list[tuple[pl.DataFrame, ReferenceMask | None]],
     assets: InferenceAssets,
@@ -353,17 +390,19 @@ def resolve_output_paths(
         for arm in arms:
             paths[f"panel__{arm}"] = panel_out / f"full__{arm}.parquet"
     if "c2" in benches:
-        paths["c2_np_bench_f0"] = (
-            smoke_dir / "c2_np_bench_f0.parquet"
-            if limit is not None
-            else c2_dir / "issued" / f"{clean_tag}.parquet"
-        )
+        if out_dir is not None:
+            paths["c2_np_bench_f0"] = panel_out / "c2_np_bench_f0.parquet"
+        elif limit is not None:
+            paths["c2_np_bench_f0"] = smoke_dir / "c2_np_bench_f0.parquet"
+        else:
+            paths["c2_np_bench_f0"] = c2_dir / "issued" / f"{clean_tag}.parquet"
     if "ext" in benches:
-        paths["ext_bench_f0"] = (
-            smoke_dir / "ext_bench_f0.parquet"
-            if limit is not None
-            else ext_dir / "issued" / f"{clean_tag}.parquet"
-        )
+        if out_dir is not None:
+            paths["ext_bench_f0"] = panel_out / "ext_bench_f0.parquet"
+        elif limit is not None:
+            paths["ext_bench_f0"] = smoke_dir / "ext_bench_f0.parquet"
+        else:
+            paths["ext_bench_f0"] = ext_dir / "issued" / f"{clean_tag}.parquet"
     return paths
 
 
@@ -412,7 +451,7 @@ def evaluate_bundle(
     static_root: Path = Path("data"),
     tag: str,
     fold: int = 0,
-    benches: tuple[str, ...] = VALID_BENCHES,
+    benches: tuple[str, ...] | None = None,
     arms: tuple[str, ...] = VALID_ARMS,
     device: str = "auto",
     strict: bool = True,
@@ -435,12 +474,16 @@ def evaluate_bundle(
     clean_tag = _validate_tag(tag)
     if limit is not None and limit <= 0:
         raise ValueError(f"--limit must be >= 1, got {limit}")
-    for b in benches:
+    eff_benches = (VALID_BENCHES if int(fold) == 0 else ("panel",)) if benches is None else tuple(benches)
+    for b in eff_benches:
         if b not in VALID_BENCHES:
             raise ValueError(f"unknown bench {b!r}; valid={list(VALID_BENCHES)}")
     for a in arms:
         if a not in VALID_ARMS:
             raise ValueError(f"unknown arm {a!r}; valid={list(VALID_ARMS)}")
+    if int(fold) != 0 and ("c2" in eff_benches or "ext" in eff_benches):
+        bad = [b for b in eff_benches if b in ("c2", "ext")]
+        raise ValueError(f"benches {bad} are Fold-0 only and cannot be evaluated with fold={fold}")
 
     bundle_root, cfg_p = resolve_bundle_paths(bundle, config_path=config_path)
     eff_static = resolve_static_root(static_root)
@@ -454,7 +497,7 @@ def evaluate_bundle(
 
     out_paths = resolve_output_paths(
         tag=clean_tag,
-        benches=benches,
+        benches=eff_benches,
         arms=arms,
         limit=limit,
         out_dir=out_dir,
@@ -463,20 +506,14 @@ def evaluate_bundle(
         ext_bench_dir=ext_bench_dir,
     )
 
-    if fold != 0 and ("c2" in benches or "ext" in benches):
-        print(
-            f"[eval_unified_bundle] warning: c2_np_bench_f0/ext_bench_f0 are Fold-0 benchmarks; running with --fold {fold}",
-            file=sys.stderr,
-            flush=True,
-        )
+    eff_struct = struct_path
+    if eff_struct is None and not (ROOT / "data/corpus/structures.parquet").is_file():
+        cand_struct = eff_static / "corpus/structures.parquet"
+        if cand_struct.is_file():
+            eff_struct = cand_struct
 
     runs_out: dict[str, dict] = {}
-    if "panel" in benches:
-        eff_struct = struct_path
-        if eff_struct is None and not (ROOT / "data/corpus/structures.parquet").is_file():
-            cand_struct = eff_static / "corpus/structures.parquet"
-            if cand_struct.is_file():
-                eff_struct = cand_struct
+    if "panel" in eff_benches:
         shared_bags = _load_panel_bags_table(panel_dir) if all_bags is None else all_bags
         for arm in arms:
             batches, bags_df = load_panel_batches(
@@ -492,8 +529,13 @@ def evaluate_bundle(
             run_key = f"panel__{arm}"
             runs_out[run_key] = _write_issued_run(run_key, out_paths[run_key], bags_df, rk, rs, rep)
 
-    if "c2" in benches:
-        batches_c2, bags_c2 = perturb.load_subset("c2_np_bench_f0", arm="all", max_bags=limit)
+    if "c2" in eff_benches:
+        batches_c2, bags_c2 = load_f0_bench(
+            "c2_np_bench_f0",
+            limit=limit,
+            bench_dir=c2_bench_dir,
+            struct_path=eff_struct,
+        )
         rk, rs, rep = predict_batches(batches_c2, eff_assets, eff_cfg, strict=strict, predict_fn=predict_fn)
         runs_out["c2_np_bench_f0"] = _write_issued_run(
             "c2_np_bench_f0",
@@ -504,8 +546,13 @@ def evaluate_bundle(
             rep,
         )
 
-    if "ext" in benches:
-        batches_ext, bags_ext = perturb.load_subset("ext_bench_f0", arm="all", max_bags=limit)
+    if "ext" in eff_benches:
+        batches_ext, bags_ext = load_f0_bench(
+            "ext_bench_f0",
+            limit=limit,
+            bench_dir=ext_bench_dir,
+            struct_path=eff_struct,
+        )
         rk, rs, rep = predict_batches(batches_ext, eff_assets, eff_cfg, strict=strict, predict_fn=predict_fn)
         runs_out["ext_bench_f0"] = _write_issued_run(
             "ext_bench_f0",
@@ -549,7 +596,7 @@ def evaluate_bundle(
             "config_path": str(cfg_p),
             "static_root": str(eff_static),
             "fold": int(fold),
-            "benches": list(benches),
+            "benches": list(eff_benches),
             "arms": list(arms),
             "smoke": limit is not None,
             "limit": int(limit) if limit is not None else None,
@@ -582,7 +629,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--static-root", type=Path, default=Path("data"))
     ap.add_argument("--tag", type=str, required=True)
     ap.add_argument("--fold", type=int, default=0)
-    ap.add_argument("--benches", type=str, default="panel,c2,ext")
+    ap.add_argument("--benches", type=str, default=None)
     ap.add_argument("--arms", type=str, default="class,all")
     ap.add_argument("--device", type=str, default="auto")
     ap.add_argument("--strict", action=argparse.BooleanOptionalAction, default=True)
@@ -595,7 +642,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    benches = parse_csv_subset(args.benches, VALID_BENCHES, "--benches")
+    benches = resolve_default_benches(args.benches, args.fold)
     arms = parse_csv_subset(args.arms, VALID_ARMS, "--arms")
     evaluate_bundle(
         bundle=args.bundle,

@@ -557,7 +557,9 @@ def test_cli_arg_parsing_and_bundle_resolution(tmp_path):
     a_default = parser.parse_args(["--bundle", str(tmp_path), "--tag", "t0"])
     assert a_default.strict is True
     assert a_default.fold == 0
-    assert a_default.benches == "panel,c2,ext"
+    assert a_default.benches is None
+    assert mod.resolve_default_benches(a_default.benches, a_default.fold) == ("panel", "c2", "ext")
+    assert mod.resolve_default_benches(None, 1) == ("panel",)
     assert a_default.arms == "class,all"
     assert a_default.device == "auto"
     assert a_default.static_root == Path("data")
@@ -582,3 +584,197 @@ def test_cli_arg_parsing_and_bundle_resolution(tmp_path):
     assert mod.resolve_bundle_paths(art) == (tmp_path / "rel", cfg_p)
     custom_cfg = tmp_path / "custom.json"
     assert mod.resolve_bundle_paths(tmp_path / "rel", config_path=custom_cfg) == (tmp_path / "rel", custom_cfg)
+
+
+def test_fold_nonzero_defaults_to_panel_and_rejects_f0_benches(tmp_path, monkeypatch):
+    mod = _load_eval_mod()
+    fx = _build_synthetic_panel_fixture(tmp_path)
+
+    load_called = False
+
+    def fail_if_loaded(*args, **kwargs):
+        nonlocal load_called
+        load_called = True
+        raise AssertionError("InferenceAssets.load should not be called for invalid fold/bench combination")
+
+    monkeypatch.setattr(mod.InferenceAssets, "load", staticmethod(fail_if_loaded))
+
+    with pytest.raises(ValueError, match="Fold-0 only"):
+        mod.evaluate_bundle(
+            bundle=fx["bundle_dir"],
+            static_root=tmp_path,
+            tag="f1_bad_c2",
+            fold=1,
+            benches=("panel", "c2"),
+        )
+    assert load_called is False
+
+    with pytest.raises(ValueError, match="Fold-0 only"):
+        mod.evaluate_bundle(
+            bundle=fx["bundle_dir"],
+            static_root=tmp_path,
+            tag="f1_bad_ext",
+            fold=1,
+            benches=("ext",),
+        )
+    assert load_called is False
+
+    with pytest.raises(ValueError, match="Fold-0 only"):
+        mod.main(
+            [
+                "--bundle",
+                str(fx["bundle_dir"]),
+                "--static-root",
+                str(tmp_path),
+                "--tag",
+                "f1_cli_bad",
+                "--fold",
+                "1",
+                "--benches",
+                "c2",
+            ]
+        )
+
+    def fake_predict(df, assets, cfg, *, mask=None, strict=True):
+        mids = sorted(df["molecule_id"].unique().to_list())
+        return PredictionResult(
+            ranked_smiles={m: ["CCO"] for m in mids},
+            ranked_keys={m: [f"K_{m}"] for m in mids},
+            report={"n_queries": len(mids), "n_fallbacks": 0, "elapsed_s": 0.02},
+        )
+
+    summary = mod.evaluate_bundle(
+        bundle=fx["bundle_dir"],
+        static_root=tmp_path,
+        tag="f1_default_panel_only",
+        fold=1,
+        benches=None,
+        runs_dir=fx["runs_dir"],
+        panel_dir=fx["panel_dir"],
+        queries_dir=fx["queries_dir"],
+        struct_path=fx["struct_path"],
+        assets=object(),
+        predict_fn=fake_predict,
+    )
+    assert summary["fold"] == 1
+    assert summary["benches"] == ["panel"]
+    assert sorted(summary["runs"].keys()) == ["panel__all", "panel__class"]
+    out_f1 = fx["runs_dir"] / "f1_default_panel_only"
+    assert pl.read_parquet(out_f1 / "full__class.parquet")["molecule_id"].to_list() == ["m_f1_b1_c2"]
+    assert not (fx["c2_dir"] / "issued").exists()
+    assert not (fx["ext_dir"] / "issued").exists()
+
+
+def test_out_dir_isolates_c2_and_ext_from_global_issued(tmp_path):
+    mod = _load_eval_mod()
+    fx = _build_synthetic_panel_fixture(tmp_path)
+    custom_out = tmp_path / "isolated_ablation_out"
+
+    resolved = mod.resolve_output_paths(
+        tag="ablation_tag",
+        benches=("panel", "c2", "ext"),
+        arms=("class", "all"),
+        limit=None,
+        out_dir=custom_out,
+        runs_dir=fx["runs_dir"],
+        c2_bench_dir=fx["c2_dir"],
+        ext_bench_dir=fx["ext_dir"],
+    )
+    assert resolved["panel_dir"] == custom_out
+    assert resolved["summary"] == custom_out / "summary.json"
+    assert resolved["panel__class"] == custom_out / "full__class.parquet"
+    assert resolved["panel__all"] == custom_out / "full__all.parquet"
+    assert resolved["c2_np_bench_f0"] == custom_out / "c2_np_bench_f0.parquet"
+    assert resolved["ext_bench_f0"] == custom_out / "ext_bench_f0.parquet"
+
+    def fake_predict(df, assets, cfg, *, mask=None, strict=True):
+        mids = sorted(df["molecule_id"].unique().to_list())
+        return PredictionResult(
+            ranked_smiles={m: ["CCO"] for m in mids},
+            ranked_keys={m: [f"K_{m}"] for m in mids},
+            report={"n_queries": len(mids), "n_fallbacks": 0, "elapsed_s": 0.01},
+        )
+
+    summary = mod.evaluate_bundle(
+        bundle=fx["bundle_dir"],
+        static_root=tmp_path,
+        tag="ablation_tag",
+        fold=0,
+        benches=("panel", "c2", "ext"),
+        arms=("class", "all"),
+        out_dir=custom_out,
+        runs_dir=fx["runs_dir"],
+        panel_dir=fx["panel_dir"],
+        queries_dir=fx["queries_dir"],
+        struct_path=fx["struct_path"],
+        c2_bench_dir=fx["c2_dir"],
+        ext_bench_dir=fx["ext_dir"],
+        assets=object(),
+        predict_fn=fake_predict,
+    )
+    assert summary["smoke"] is False
+    assert (custom_out / "full__class.parquet").is_file()
+    assert (custom_out / "full__all.parquet").is_file()
+    assert (custom_out / "c2_np_bench_f0.parquet").is_file()
+    assert (custom_out / "ext_bench_f0.parquet").is_file()
+    assert (custom_out / "summary.json").is_file()
+    assert not (fx["runs_dir"] / "ablation_tag").exists()
+    assert not (fx["c2_dir"] / "issued").exists()
+    assert not (fx["ext_dir"] / "issued").exists()
+
+
+def test_c2_and_ext_honor_custom_bench_dirs_and_eff_struct_aliases(tmp_path, monkeypatch):
+    mod = _load_eval_mod()
+    fx = _build_synthetic_panel_fixture(tmp_path)
+
+    custom_static = tmp_path / "alt_static"
+    corpus_dir = custom_static / "corpus"
+    corpus_dir.mkdir(parents=True)
+    pl.DataFrame(
+        {
+            "mol_id": pl.Series([500, 501, 600], dtype=pl.UInt32),
+            "key": ["KC2_0", "KC2_0_PARTNER", "KEXT_1"],
+            "train_ik14s": [
+                ["KC2_0_ALIAS", "KC2_0_PARTNER"],
+                ["KC2_0"],
+                ["KEXT_1_ALIAS"],
+            ],
+        }
+    ).write_parquet(corpus_dir / "structures.parquet")
+
+    monkeypatch.setattr(mod, "ROOT", tmp_path / "empty_worktree_root")
+    monkeypatch.setattr(bench_f0, "C2_BENCH_DIR", tmp_path / "nonexistent_c2")
+    monkeypatch.setattr(bench_f0, "EXT_BENCH_DIR", tmp_path / "nonexistent_ext")
+
+    seen_masks: dict[str, set[str]] = {}
+
+    def fake_predict(df, assets, cfg, *, mask=None, strict=True):
+        mids = sorted(df["molecule_id"].unique().to_list())
+        tag_k = "c2" if mids[0].startswith("m_c2_") else "ext"
+        seen_masks[tag_k] = set(mask.removed_keys or ()) if mask is not None else set()
+        return PredictionResult(
+            ranked_smiles={m: ["CCO"] for m in mids},
+            ranked_keys={m: [f"K_{m}"] for m in mids},
+            report={"n_queries": len(mids), "n_fallbacks": 0, "elapsed_s": 0.01},
+        )
+
+    mod.evaluate_bundle(
+        bundle=fx["bundle_dir"],
+        static_root=custom_static,
+        tag="alias_check",
+        fold=0,
+        benches=("c2", "ext"),
+        limit=1,
+        runs_dir=fx["runs_dir"],
+        c2_bench_dir=fx["c2_dir"],
+        ext_bench_dir=fx["ext_dir"],
+        assets=object(),
+        predict_fn=fake_predict,
+    )
+
+    assert "KC2_0" in seen_masks["c2"]
+    assert "KC2_0_ALIAS" in seen_masks["c2"]
+    assert "KC2_0_PARTNER" in seen_masks["c2"]
+    assert "KEXT_0" in seen_masks["ext"]
+    assert "KEXT_1" in seen_masks["ext"]
+    assert "KEXT_1_ALIAS" in seen_masks["ext"]
