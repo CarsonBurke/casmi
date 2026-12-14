@@ -663,7 +663,8 @@ def _score_packed_batches(
             slate_cache[b] = sc_init
 
     amp_dtype = device_amp_dtype(device)
-    tta_pairs = [(float(dp), float(dc)) for dp in tta_ppm_grid for dc in tta_ce_grid]
+    eff_ppm_grid = (0.0,) if model.cfg.latent_ppm_grid else tta_ppm_grid
+    tta_pairs = [(float(dp), float(dc)) for dp in eff_ppm_grid for dc in tta_ce_grid]
 
     for batch_idx, (tensors, shape, pair_targets, n_b_act, recs_in) in enumerate(packed_batches):
         n_p_act = len(pair_targets)

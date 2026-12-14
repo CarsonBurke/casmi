@@ -1443,12 +1443,14 @@ def train(cfg: TrainConfig) -> dict:
             an_idx_obj.ensure_mmap(an_idx_path)
             n_an_ref = len(an_idx_obj.mol_id)
             default_an_stem = f"isophys_analog_idx_f{cfg.held}_s2_v1"
+            default_bank_stem = f"isophys_negbank_f{cfg.held}_s2_v3"
+            bank_tag = "" if bank_path.stem == default_bank_stem else f"_{bank_path.stem}"
             if an_idx_path.stem == default_an_stem:
                 fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_f{cfg.held}_s2_v1.npz"
-                neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_s2_v1.npz"
+                neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_s2_v1{bank_tag}.npz"
             else:
                 fit_nbr_path = ROOT / f"data/tmp/isophys_analog_fit_nbrs_{an_idx_path.stem}.npz"
-                neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_{an_idx_path.stem}.npz"
+                neg_nbr_path = ROOT / f"data/tmp/isophys_analog_neg_nbrs_f{cfg.held}_{an_idx_path.stem}{bank_tag}.npz"
 
             an_st = an_idx_path.stat()
             an_sig = (int(n_an_ref), int(an_st.st_size), int(an_st.st_mtime_ns))
