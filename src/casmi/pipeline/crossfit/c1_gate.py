@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from array import array
+import contextlib
 import json
 import math
 import re
@@ -11,6 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
+import pyarrow as pa
 import pyarrow.parquet as pq
 from rdkit import Chem
 from rdkit.Chem import Descriptors
@@ -185,13 +188,257 @@ def _noprec_stats(
     return entropy.noprec_stats(m1, i1, p1, m2, i2, p2, tol, tol_ppm)
 
 
+class _PeakStore:
+    def __init__(self, n_rows: int) -> None:
+        self._n_rows = int(n_rows)
+        self._row_code: np.ndarray | None = None
+        self._slabs: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+        self._extra: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self._empty_f32 = np.zeros(0, dtype=np.float32)
+
+    def add_slab(
+        self,
+        row_indices: np.ndarray,
+        mz_slab: np.ndarray,
+        in_slab: np.ndarray,
+        off_slab: np.ndarray,
+    ) -> None:
+        n = len(row_indices)
+        if n == 0:
+            return
+        if self._row_code is None:
+            self._row_code = np.full(self._n_rows, -1, dtype=np.int64)
+        s_idx = len(self._slabs)
+        self._slabs.append((mz_slab, in_slab, off_slab))
+        codes = (np.int64(s_idx) << 32) | np.arange(n, dtype=np.int64)
+        self._row_code[row_indices] = codes
+        if self._extra:
+            for ri in row_indices.tolist():
+                self._extra.pop(ri, None)
+
+    def missing_rows(self, need: set[int] | np.ndarray, n_limit: int) -> np.ndarray:
+        if not len(need):
+            return np.zeros(0, dtype=np.int64)
+        if isinstance(need, np.ndarray):
+            arr = np.asarray(need, dtype=np.int64).reshape(-1)
+        else:
+            arr = np.fromiter((int(r) for r in need), dtype=np.int64, count=len(need))
+        lim = min(int(n_limit), self._n_rows)
+        arr = arr[(arr >= 0) & (arr < lim)]
+        if not len(arr):
+            return np.zeros(0, dtype=np.int64)
+        if self._row_code is not None:
+            miss_mask = self._row_code[arr] < 0
+            if not miss_mask.any():
+                return np.zeros(0, dtype=np.int64)
+            arr = arr[miss_mask]
+        if self._extra:
+            arr = np.array([r for r in arr.tolist() if r not in self._extra], dtype=np.int64)
+            if not len(arr):
+                return np.zeros(0, dtype=np.int64)
+        return np.unique(arr)
+
+    def __contains__(self, r: object) -> bool:
+        if not isinstance(r, (int, np.integer)):
+            return False
+        ri = int(r)
+        if self._row_code is not None and 0 <= ri < self._n_rows and int(self._row_code[ri]) >= 0:
+            return True
+        return ri in self._extra
+
+    def get(self, r: int, default: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+        ri = int(r)
+        if self._row_code is not None and 0 <= ri < self._n_rows:
+            code = int(self._row_code[ri])
+            if code >= 0:
+                s_idx = code >> 32
+                loc = code & 0xFFFFFFFF
+                mz_s, in_s, off_s = self._slabs[s_idx]
+                lo, hi = int(off_s[loc]), int(off_s[loc + 1])
+                if hi <= lo:
+                    return self._empty_f32, self._empty_f32
+                return mz_s[lo:hi], in_s[lo:hi]
+        return self._extra.get(ri, default)
+
+    def __getitem__(self, r: int) -> tuple[np.ndarray, np.ndarray]:
+        got = self.get(r)
+        if got is None:
+            raise KeyError(r)
+        return got
+
+    def __setitem__(self, r: int, val: tuple[np.ndarray, np.ndarray]) -> None:
+        ri = int(r)
+        if self._row_code is not None and 0 <= ri < self._n_rows:
+            self._row_code[ri] = -1
+        self._extra[ri] = val
+
+    def update(self, other: Mapping[int, tuple[np.ndarray, np.ndarray]]) -> None:
+        for k, v in other.items():
+            self[int(k)] = v
+
+    def __len__(self) -> int:
+        n_slab = int(np.count_nonzero(self._row_code >= 0)) if self._row_code is not None else 0
+        return n_slab + len(self._extra)
+
+    def clear(self) -> None:
+        self._row_code = None
+        self._slabs.clear()
+        self._extra.clear()
+
+
+class _CleanStore:
+    def __init__(self, n_rows: int, chunk_floats: int | None = None) -> None:
+        self._n_rows = int(n_rows)
+        default_chunk = min(2_097_152, max(4096, self._n_rows * 32))
+        self._chunk_floats = max(1024, int(default_chunk if chunk_floats is None else chunk_floats))
+        self._row_slot: np.ndarray | None = None
+        self._slot_chunk = array("i")
+        self._slot_lo = array("i")
+        self._slot_hi = array("i")
+        self._mz_chunks: list[np.ndarray] = []
+        self._in_chunks: list[np.ndarray] = []
+        self._pos = 0
+        self._empty_f32 = np.zeros(0, dtype=np.float32)
+
+    def get(self, r: int) -> tuple[np.ndarray, np.ndarray] | None:
+        if self._row_slot is None or r < 0 or r >= self._n_rows:
+            return None
+        slot = int(self._row_slot[r])
+        if slot < 0:
+            return None
+        c = self._slot_chunk[slot]
+        if c < 0:
+            return self._empty_f32, self._empty_f32
+        lo = self._slot_lo[slot]
+        hi = self._slot_hi[slot]
+        return self._mz_chunks[c][lo:hi], self._in_chunks[c][lo:hi]
+
+    def put(self, r: int, mz: np.ndarray, inten: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if r < 0 or r >= self._n_rows:
+            return mz, inten
+        if self._row_slot is None:
+            self._row_slot = np.full(self._n_rows, -1, dtype=np.int32)
+        k = len(mz)
+        slot = len(self._slot_chunk)
+        if k == 0:
+            self._slot_chunk.append(-1)
+            self._slot_lo.append(0)
+            self._slot_hi.append(0)
+            self._row_slot[r] = slot
+            return self._empty_f32, self._empty_f32
+        if not self._mz_chunks or self._pos + k > len(self._mz_chunks[-1]):
+            cap = max(self._chunk_floats, k)
+            self._mz_chunks.append(np.empty(cap, dtype=np.float32))
+            self._in_chunks.append(np.empty(cap, dtype=np.float32))
+            self._pos = 0
+        c = len(self._mz_chunks) - 1
+        lo = self._pos
+        hi = lo + k
+        mz_buf = self._mz_chunks[c]
+        in_buf = self._in_chunks[c]
+        mz_buf[lo:hi] = mz
+        in_buf[lo:hi] = inten
+        self._pos = hi
+        self._slot_chunk.append(c)
+        self._slot_lo.append(lo)
+        self._slot_hi.append(hi)
+        self._row_slot[r] = slot
+        return mz_buf[lo:hi], in_buf[lo:hi]
+
+    def clear(self) -> None:
+        self._row_slot = None
+        self._slot_chunk = array("i")
+        self._slot_lo = array("i")
+        self._slot_hi = array("i")
+        self._mz_chunks.clear()
+        self._in_chunks.clear()
+        self._pos = 0
+
+
+def _extract_arrow_row_group(
+    tbl: pa.Table,
+    sel_local: np.ndarray,
+    sel_idx: np.ndarray,
+    mz_col: str,
+    int_col: str,
+    peaks: dict[int, tuple[np.ndarray, np.ndarray]] | _PeakStore,
+) -> bool:
+    mz_col_c = tbl.column(mz_col)
+    in_col_c = tbl.column(int_col)
+    if mz_col_c.num_chunks != 1 or in_col_c.num_chunks != 1:
+        return False
+    mz_c = mz_col_c.chunk(0)
+    in_c = in_col_c.chunk(0)
+    if not isinstance(mz_c, (pa.ListArray, pa.LargeListArray)) or not isinstance(
+        in_c, (pa.ListArray, pa.LargeListArray)
+    ):
+        return False
+    if mz_c.offset != 0 or in_c.offset != 0:
+        return False
+    if mz_c.values.offset != 0 or in_c.values.offset != 0:
+        return False
+    if not (pa.types.is_floating(mz_c.type.value_type) or pa.types.is_integer(mz_c.type.value_type)):
+        return False
+    if not (pa.types.is_floating(in_c.type.value_type) or pa.types.is_integer(in_c.type.value_type)):
+        return False
+    if mz_c.values.null_count != 0 or in_c.values.null_count != 0:
+        return False
+
+    mz_off = mz_c.offsets.to_numpy(zero_copy_only=False)
+    in_off = in_c.offsets.to_numpy(zero_copy_only=False)
+    mz_val = mz_c.values.to_numpy(zero_copy_only=False)
+    in_val = in_c.values.to_numpy(zero_copy_only=False)
+
+    lens = np.minimum(
+        mz_off[sel_local + 1] - mz_off[sel_local],
+        in_off[sel_local + 1] - in_off[sel_local],
+    ).astype(np.int64, copy=False)
+    if mz_c.null_count > 0:
+        mz_valid = mz_c.is_valid().to_numpy(zero_copy_only=False)[sel_local]
+        lens = np.where(mz_valid, lens, 0)
+    if in_c.null_count > 0:
+        in_valid = in_c.is_valid().to_numpy(zero_copy_only=False)[sel_local]
+        lens = np.where(in_valid, lens, 0)
+    lens = np.maximum(lens, 0)
+
+    out_off = np.empty(len(sel_local) + 1, dtype=np.int64)
+    out_off[0] = 0
+    np.cumsum(lens, out=out_off[1:])
+    tot = int(out_off[-1])
+    out_mz = np.empty(tot, dtype=np.float32)
+    out_in = np.empty(tot, dtype=np.float32)
+    mz_starts = mz_off[sel_local]
+    in_starts = in_off[sel_local]
+    for ms, is_, k, o in zip(
+        mz_starts.tolist(),
+        in_starts.tolist(),
+        lens.tolist(),
+        out_off[:-1].tolist(),
+        strict=True,
+    ):
+        if k > 0:
+            out_mz[o : o + k] = mz_val[ms : ms + k]
+            out_in[o : o + k] = in_val[is_ : is_ + k]
+
+    if isinstance(peaks, _PeakStore):
+        peaks.add_slab(sel_idx, out_mz, out_in, out_off)
+    else:
+        empty_f32 = np.zeros(0, dtype=np.float32)
+        for r, o0, o1 in zip(sel_idx.tolist(), out_off[:-1].tolist(), out_off[1:].tolist(), strict=True):
+            if o1 > o0:
+                peaks[r] = (out_mz[o0:o1], out_in[o0:o1])
+            else:
+                peaks[r] = (empty_f32, empty_f32)
+    return True
+
+
 def _read_parquet_rows(
     path: Path,
     pq_rows: np.ndarray,
     target_indices: np.ndarray,
     mz_col: str,
     int_col: str,
-    peaks: dict[int, tuple[np.ndarray, np.ndarray]],
+    peaks: dict[int, tuple[np.ndarray, np.ndarray]] | _PeakStore,
 ) -> None:
     if not len(pq_rows):
         return
@@ -200,19 +447,26 @@ def _read_parquet_rows(
     idx_sorted = target_indices[ord_r]
     raw = pq.ParquetFile(path)
     base = 0
-    for g in range(raw.num_row_groups):
-        n = raw.metadata.row_group(g).num_rows
-        mask_g = (pq_sorted >= base) & (pq_sorted < base + n)
-        if mask_g.any():
-            sel_pq = pq_sorted[mask_g]
-            sel_idx = idx_sorted[mask_g]
-            got = pl.from_arrow(raw.read_row_group(g, columns=[mz_col, int_col]))[sel_pq - base]
-            for r, a, b in zip(sel_idx.tolist(), got[mz_col].to_list(), got[int_col].to_list(), strict=True):
-                ma = np.asarray(a if a is not None else (), dtype=np.float32)
-                ib = np.asarray(b if b is not None else (), dtype=np.float32)
-                k = min(len(ma), len(ib))
-                peaks[r] = (ma[:k], ib[:k])
-        base += n
+    try:
+        for g in range(raw.num_row_groups):
+            n = raw.metadata.row_group(g).num_rows
+            lo = int(np.searchsorted(pq_sorted, base, side="left"))
+            hi = int(np.searchsorted(pq_sorted, base + n, side="left"))
+            if hi > lo:
+                sel_local = pq_sorted[lo:hi] - base
+                sel_idx = idx_sorted[lo:hi]
+                tbl = raw.read_row_group(g, columns=[mz_col, int_col])
+                if not _extract_arrow_row_group(tbl, sel_local, sel_idx, mz_col, int_col, peaks):
+                    got = pl.from_arrow(tbl)[sel_local]
+                    for r, a, b in zip(sel_idx.tolist(), got[mz_col].to_list(), got[int_col].to_list(), strict=True):
+                        ma = np.asarray(a if a is not None else (), dtype=np.float32)
+                        ib = np.asarray(b if b is not None else (), dtype=np.float32)
+                        k = min(len(ma), len(ib))
+                        peaks[r] = (ma[:k], ib[:k])
+                del tbl
+            base += n
+    finally:
+        pa.default_memory_pool().release_unused()
 
 
 def _load_structures_canon_map(path: Path) -> dict[str, str]:
@@ -574,6 +828,137 @@ class LibraryIndex:
         self._rows_by_key = rows_by_key
         self._rows_by_ik14 = rows_by_ik14
         self._smi_mk_cache: dict[str, str | None] = {}
+        self._peaks_cache: _PeakStore | None = None
+        self._clean_cache: dict[float, _CleanStore] | None = None
+
+    @property
+    def has_peak_cache(self) -> bool:
+        return self._peaks_cache is not None
+
+    @contextlib.contextmanager
+    def peak_cache(self, prefetch_rows: set[int] | np.ndarray | None = None):
+        if self._peaks_cache is not None:
+            if prefetch_rows is not None and len(prefetch_rows):
+                self.load_peaks(prefetch_rows, self._peaks_cache)
+            yield self._peaks_cache
+            return
+        cache = _PeakStore(self.n)
+        clean_cache: dict[float, _CleanStore] = {}
+        self._peaks_cache = cache
+        self._clean_cache = clean_cache
+        try:
+            if prefetch_rows is not None and len(prefetch_rows):
+                self.load_peaks(prefetch_rows, cache)
+            yield cache
+        finally:
+            self._peaks_cache = None
+            self._clean_cache = None
+            cache.clear()
+            for bucket in clean_cache.values():
+                bucket.clear()
+            clean_cache.clear()
+
+    def clean_ref_peaks(
+        self,
+        r: int,
+        peaks: Mapping[int, tuple[np.ndarray, np.ndarray]] | _PeakStore,
+        centroid_da: float = 0.0,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        cc = self._clean_cache
+        if cc is not None:
+            key_c = float(centroid_da)
+            bucket = cc.get(key_c)
+            if bucket is None:
+                bucket = _CleanStore(self.n)
+                cc[key_c] = bucket
+            got = bucket.get(r)
+            if got is not None:
+                return got
+            mz_a, it_a = peaks[r]
+            cleaned = entropy.clean(mz_a, it_a, float(self.precursor[r]), centroid_da=centroid_da)
+            return bucket.put(r, cleaned[0], cleaned[1])
+        mz_a, it_a = peaks[r]
+        return entropy.clean(mz_a, it_a, float(self.precursor[r]), centroid_da=centroid_da)
+
+    def candidate_rows_for_df(
+        self,
+        df: pl.DataFrame,
+        *,
+        removed_rows: np.ndarray | None = None,
+        removed_keys: set[str] | None = None,
+        window_da: float = WINDOW_DA,
+        window_ppm: float = WINDOW_PPM,
+        include_electron_shift: bool = False,
+        positive_only: bool = False,
+    ) -> set[int]:
+        if df.height == 0:
+            return set()
+        ok: np.ndarray | None = None
+        rem_parts: list[np.ndarray] = []
+        if removed_rows is not None and len(removed_rows):
+            arr = np.asarray(removed_rows, dtype=np.int64).reshape(-1)
+            arr = arr[(arr >= 0) & (arr < self.n_train)]
+            if len(arr):
+                rem_parts.append(arr)
+        if removed_keys:
+            key_idx = self.indices_for_keys(removed_keys)
+            if len(key_idx):
+                rem_parts.append(key_idx)
+        if rem_parts:
+            ok = np.ones(self.n, dtype=np.bool_)
+            ok[np.unique(np.concatenate(rem_parts))] = False
+
+        has_mode = "ionization_mode" in df.columns
+        pmz_col = df["precursor_mz"].to_list()
+        add_col = df["adduct"].to_list()
+        mode_col = df["ionization_mode"].to_list() if has_mode else [None] * df.height
+        q_pol = np.array([polarity_code(m, a) for m, a in zip(mode_col, add_col, strict=True)], dtype=np.int8)
+        q_dimer = np.array([is_dimer_adduct(a) for a in add_col], dtype=np.bool_)
+        need: set[int] = set()
+        for i in range(df.height):
+            pol_i = int(q_pol[i])
+            if positive_only and pol_i <= 0:
+                continue
+            pmz_v = pmz_col[i]
+            if pmz_v is None:
+                continue
+            pmz_f = float(pmz_v)
+            if not np.isfinite(pmz_f):
+                continue
+            add_v = add_col[i]
+            dimer_i = bool(q_dimer[i])
+            qn_raw = query_neutral_mass(pmz_v, add_v, hidden_electron_shift=False, pol=pol_i)
+            ref_m = max(pmz_f if np.isfinite(pmz_f) else 0.0, qn_raw if np.isfinite(qn_raw) else 0.0)
+            strict_win = search_window_da(ref_m if ref_m > 0.0 else None, window_da, window_ppm)
+            fetch_win = strict_win + ELECTRON if (include_electron_shift and pol_i > 0) else strict_win
+            refs = self.candidates(
+                qn_raw,
+                pol_i,
+                dimer_i,
+                window_da=fetch_win,
+                ok=ok,
+                precursor_mz=pmz_v,
+                window_ppm=window_ppm,
+            )
+            if len(refs):
+                need.update(refs.tolist())
+            if include_electron_shift and pol_i > 0:
+                qn_sh = query_neutral_mass(pmz_v, add_v, hidden_electron_shift=True, pol=pol_i)
+                if np.isfinite(qn_sh):
+                    ref_m_sh = max(pmz_f if np.isfinite(pmz_f) else 0.0, qn_sh)
+                    win_sh = search_window_da(ref_m_sh if ref_m_sh > 0.0 else None, window_da, window_ppm)
+                    refs_sh = self.candidates(
+                        qn_sh,
+                        pol_i,
+                        dimer_i,
+                        window_da=win_sh,
+                        ok=ok,
+                        precursor_mz=pmz_v,
+                        window_ppm=window_ppm,
+                    )
+                    if len(refs_sh):
+                        need.update(refs_sh.tolist())
+        return need
 
     def row_matches_keys(self, r: int, keys: set[str]) -> bool:
         ik = self.ik14[r]
@@ -602,11 +987,11 @@ class LibraryIndex:
             return np.zeros(0, dtype=np.int64)
         return np.unique(np.asarray(hits, dtype=np.int64))
 
-    def load_peaks(self, need: set[int] | np.ndarray, peaks: dict[int, tuple[np.ndarray, np.ndarray]]) -> None:
-        missing = np.array(
-            sorted(int(r) for r in need if 0 <= int(r) < self.n and int(r) not in peaks),
-            dtype=np.int64,
-        )
+    def _load_missing_peaks(
+        self,
+        missing: np.ndarray,
+        peaks: dict[int, tuple[np.ndarray, np.ndarray]] | _PeakStore,
+    ) -> None:
         if not len(missing):
             return
         miss_train = missing[missing < self.n_train]
@@ -636,6 +1021,43 @@ class LibraryIndex:
             if len(miss_s):
                 pq_rows = src_rows[miss_s - start_idx]
                 _read_parquet_rows(src_path, pq_rows, miss_s, mz_col, int_col, peaks)
+
+    def load_peaks(
+        self,
+        need: set[int] | np.ndarray,
+        peaks: dict[int, tuple[np.ndarray, np.ndarray]] | _PeakStore,
+    ) -> None:
+        if not len(need):
+            return
+        shared = self._peaks_cache
+        if shared is not None and peaks is not shared:
+            if isinstance(peaks, _PeakStore):
+                want = peaks.missing_rows(need, self.n)
+            else:
+                want = np.array(
+                    sorted({int(r) for r in need if 0 <= int(r) < self.n and int(r) not in peaks}),
+                    dtype=np.int64,
+                )
+            if not len(want):
+                return
+            miss_shared = shared.missing_rows(want, self.n)
+            if len(miss_shared):
+                self._load_missing_peaks(miss_shared, shared)
+            for ri in want.tolist():
+                hit = shared.get(ri)
+                if hit is not None:
+                    peaks[ri] = hit
+            return
+        if isinstance(peaks, _PeakStore):
+            missing = peaks.missing_rows(need, self.n)
+        else:
+            missing = np.array(
+                sorted({int(r) for r in need if 0 <= int(r) < self.n and int(r) not in peaks}),
+                dtype=np.int64,
+            )
+        if not len(missing):
+            return
+        self._load_missing_peaks(missing, peaks)
 
     def candidates(
         self,
@@ -942,7 +1364,8 @@ def search_library(
     if not need:
         return {}
 
-    peaks = peaks_cache if peaks_cache is not None else {}
+    shared_peaks = getattr(lib, "_peaks_cache", None)
+    peaks = peaks_cache if peaks_cache is not None else (shared_peaks if shared_peaks is not None else {})
     lib.load_peaks(need, peaks)
 
     mk_cache = lib._smi_mk_cache
@@ -983,6 +1406,8 @@ def search_library(
         where: dict[tuple[str, int], int] = {}
         q_informative: dict[int, bool] = {}
 
+        clean_ref_fn = getattr(lib, "clean_ref_peaks", None)
+
         def slot(tag: tuple[str, int], mz_a: np.ndarray, it_a: np.ndarray, pmz_val: float) -> int:
             got = where.get(tag)
             if got is not None:
@@ -997,6 +1422,24 @@ def search_library(
             if tag[0] == "q":
                 cut = pmz_val - 0.5 if np.isfinite(pmz_val) else 1e9
                 q_informative[tag[1]] = int(np.sum((a < cut) & (a > 0.0) & (b > 0.0))) >= 2
+            return idx
+
+        def ref_slot(r: int) -> int:
+            tag = ("r", r)
+            got = where.get(tag)
+            if got is not None:
+                return got
+            if callable(clean_ref_fn):
+                a, b = clean_ref_fn(r, peaks, centroid_da=centroid_da)
+            else:
+                mz_r, it_r = peaks[r]
+                a, b = entropy.clean(mz_r, it_r, float(lib.precursor[r]), centroid_da=centroid_da)
+            idx = len(lens_l)
+            where[tag] = idx
+            mzs_l.append(a)
+            its_l.append(b)
+            lens_l.append(len(a))
+            pmz_l.append(float(lib.precursor[r]))
             return idx
 
         qs: list[int] = []
@@ -1026,7 +1469,7 @@ def search_library(
                     continue
                 if q_s is None:
                     q_s = slot(("q", i), mz_q, it_q, pmz_f)
-                r_s = slot(("r", r), *peaks[r], float(lib.precursor[r]))
+                r_s = ref_slot(r)
                 qs.append(q_s)
                 rs.append(r_s)
                 q_row_idx.append(i)
@@ -1855,7 +2298,8 @@ def compute_c1_neural_similarities(
     if not pairs or not bag_list:
         return c1_hits_by_q
 
-    peaks = peaks_cache if peaks_cache is not None else {}
+    shared_peaks = getattr(c1_lib, "_peaks_cache", None)
+    peaks = peaks_cache if peaks_cache is not None else (shared_peaks if shared_peaks is not None else {})
     c1_lib.load_peaks(set(uniq_ri), peaks)
 
     ref_spectra, ref_scans, ref_mass, valid_bag_idx, bag_to_valid = _build_ref_bag_tensors(
@@ -2049,7 +2493,8 @@ def score_c1_neural_from_query_spectra(
     q_mass = np.array([float(query_mass_by_mid[m]) for m in q_mids_need], dtype=np.float64)
     mid_to_qi = {m: i for i, m in enumerate(q_mids_need)}
 
-    peaks = peaks_cache if peaks_cache is not None else {}
+    shared_peaks = getattr(c1_lib, "_peaks_cache", None)
+    peaks = peaks_cache if peaks_cache is not None else (shared_peaks if shared_peaks is not None else {})
     c1_lib.load_peaks(set(uniq_ri), peaks)
     ref_spectra, ref_scans, ref_mass, valid_bag_idx, bag_to_valid = _build_ref_bag_tensors(
         c1_lib,

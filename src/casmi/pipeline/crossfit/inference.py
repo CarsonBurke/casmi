@@ -804,19 +804,38 @@ def _probe_electron_shift_errors(
     if not need:
         return [], [], {}, {}
 
-    peaks = peaks_cache if peaks_cache is not None else {}
+    shared_peaks = getattr(c1_lib, "_peaks_cache", None)
+    peaks = peaks_cache if peaks_cache is not None else (shared_peaks if shared_peaks is not None else {})
     c1_lib.load_peaks(need, peaks)
 
     mzs_l: list[np.ndarray] = []
     its_l: list[np.ndarray] = []
     lens_l: list[int] = []
     where: dict[tuple[str, int], int] = {}
+    clean_ref_fn = getattr(c1_lib, "clean_ref_peaks", None)
 
     def slot(tag: tuple[str, int], mz_a: np.ndarray, it_a: np.ndarray, pmz_val: float) -> int:
         got = where.get(tag)
         if got is not None:
             return got
         a, b = entropy.clean(mz_a, it_a, pmz_val, centroid_da=centroid_da)
+        idx = len(lens_l)
+        where[tag] = idx
+        mzs_l.append(a)
+        its_l.append(b)
+        lens_l.append(len(a))
+        return idx
+
+    def ref_slot(r: int) -> int:
+        tag = ("r", r)
+        got = where.get(tag)
+        if got is not None:
+            return got
+        if callable(clean_ref_fn):
+            a, b = clean_ref_fn(r, peaks, centroid_da=centroid_da)
+        else:
+            mz_r, it_r = peaks[r]
+            a, b = entropy.clean(mz_r, it_r, float(c1_lib.precursor[r]), centroid_da=centroid_da)
         idx = len(lens_l)
         where[tag] = idx
         mzs_l.append(a)
@@ -856,7 +875,7 @@ def _probe_electron_shift_errors(
                     mk_r = _cached_metric_key(smi_r) if smi_r else ik_r
                     if (removed_keys and mk_r in removed_keys) or (mol_ban and mk_r in mol_ban):
                         continue
-            r_s = slot(("r", r), *peaks[r], float(c1_lib.precursor[r]))
+            r_s = ref_slot(r)
             qs.append(q_s)
             rs.append(r_s)
             q_row_idx.append(i)
@@ -3249,7 +3268,29 @@ def predict_dataframe(
     )
     n_mols = len(mol_ids)
 
-    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    shared_peaks = getattr(assets.c1_lib, "_peaks_cache", None) if assets.c1_lib is not None else None
+    own_peaks_cache = shared_peaks is None
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | c1_gate._PeakStore = (
+        {} if own_peaks_cache else shared_peaks
+    )
+    if (
+        own_peaks_cache
+        and cfg.use_c1_gate
+        and assets.c1_gate_model is not None
+        and assets.c1_lib is not None
+        and isinstance(cfg.hidden_electron_shift, str)
+        and cfg.hidden_electron_shift.strip().lower() == "auto"
+    ):
+        cand_fn = getattr(assets.c1_lib, "candidate_rows_for_df", None)
+        if callable(cand_fn):
+            pre_need = cand_fn(
+                df,
+                removed_rows=mask.removed_rows if mask is not None else None,
+                removed_keys=mask.removed_keys if mask is not None else None,
+                include_electron_shift=True,
+            )
+            if pre_need:
+                assets.c1_lib.load_peaks(pre_need, peaks_cache)
     resolved_shift, shift_by_inst, shift_support_by_inst = _resolve_electron_shift_mask_with_support(
         cfg.hidden_electron_shift,
         df,
@@ -3328,7 +3369,7 @@ def predict_dataframe(
                 peaks_cache,
                 rank_mode=c1_rank_mode,
             )
-    if not c1_needs_neural:
+    if not c1_needs_neural and own_peaks_cache:
         peaks_cache.clear()
 
     spec_ext_map, spec_ext_row_keys = (
@@ -3618,7 +3659,8 @@ def predict_dataframe(
                         if strict:
                             raise
                         errors.append(f"c1_neural: {exc}")
-            peaks_cache.clear()
+            if own_peaks_cache:
+                peaks_cache.clear()
             _clear_cuda_cache(device)
             heap, off = assets.store_smi if assets.store_smi is not None else (None, None)
             bag_key_q: list[int] = []
@@ -3651,7 +3693,8 @@ def predict_dataframe(
                 for q_i, ks in zip(bag_key_q, bag_decoded, strict=True):
                     cand_keys[q_i] = ks
 
-    peaks_cache.clear()
+    if own_peaks_cache:
+        peaks_cache.clear()
     del peaks_cache
 
     n_per_mol_masked_spec_ext = 0

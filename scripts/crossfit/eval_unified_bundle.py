@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import time
@@ -439,6 +440,64 @@ def load_f0_bench(
     return [(df, ReferenceMask(removed_rows=rem, removed_keys=rem_keys or None))], bags_df
 
 
+@contextlib.contextmanager
+def _c1_prefetch_context(
+    batch_groups: list[list[tuple[int, pl.DataFrame, ReferenceMask | None]] | list[tuple[pl.DataFrame, ReferenceMask | None]]],
+    assets: object,
+    cfg: PipelineConfig,
+):
+    c1_lib = getattr(assets, "c1_lib", None)
+    if c1_lib is None or not hasattr(c1_lib, "peak_cache") or getattr(c1_lib, "has_peak_cache", False):
+        yield
+        return
+    shift_pol = cfg.hidden_electron_shift
+    need_c1 = bool(cfg.use_c1_gate or (isinstance(shift_pol, str) and shift_pol.strip().lower() == "auto"))
+    if not need_c1:
+        yield
+        return
+    include_shift = bool(
+        shift_pol is True
+        or (isinstance(shift_pol, str) and shift_pol.strip().lower() in ("auto", "true", "on"))
+    )
+    positive_only = not bool(cfg.use_c1_gate)
+    cand_fn = getattr(c1_lib, "candidate_rows_for_df", None)
+    if not callable(cand_fn):
+        with c1_lib.peak_cache():
+            yield
+        return
+    t0 = time.perf_counter()
+    union_need: set[int] = set()
+    seen_df_mask: set[tuple[int, int]] = set()
+    for batches in batch_groups:
+        for item in batches:
+            if len(item) == 3:
+                _b_id, df_b, mask_b = item
+            else:
+                df_b, mask_b = item
+            if df_b.is_empty():
+                continue
+            sig = (id(df_b), id(mask_b))
+            if sig in seen_df_mask:
+                continue
+            seen_df_mask.add(sig)
+            union_need.update(
+                cand_fn(
+                    df_b,
+                    removed_rows=mask_b.removed_rows if mask_b is not None else None,
+                    removed_keys=mask_b.removed_keys if mask_b is not None else None,
+                    include_electron_shift=include_shift,
+                    positive_only=positive_only,
+                )
+            )
+    with c1_lib.peak_cache(prefetch_rows=union_need):
+        if union_need:
+            print(
+                f"[eval_unified_bundle] c1 peak prefetch: rows={len(union_need)} wall={time.perf_counter() - t0:.2f}s",
+                flush=True,
+            )
+        yield
+
+
 def predict_batches(
     batches: list[tuple[int, pl.DataFrame, ReferenceMask | None]] | list[tuple[pl.DataFrame, ReferenceMask | None]],
     assets: InferenceAssets,
@@ -466,60 +525,61 @@ def predict_batches(
     c3_online_sum: dict[str, int | float] = {}
     n_batches = 0
 
-    for item in batches:
-        if len(item) == 3:
-            _b_id, df_b, mask_b = item
-        else:
-            df_b, mask_b = item
-        if df_b.is_empty():
-            continue
-        n_batches += 1
-        t0 = time.perf_counter()
-        if c3_oof_out is not None:
-            res = fn(df_b, assets, cfg, mask=mask_b, strict=strict, return_c3_oof=True)
-            if res.c3_oof_rows is not None:
-                c3_oof_out.extend(res.c3_oof_rows)
-        else:
-            res = fn(df_b, assets, cfg, mask=mask_b, strict=strict)
-        wall_s = time.perf_counter() - t0
-        print(
-            f"[eval_unified_bundle] batch {n_batches}/{len(batches)}: q={len(res.ranked_keys)} wall={wall_s:.1f}s",
-            flush=True,
-        )
-        overlap = set(merged_keys.keys()) & set(res.ranked_keys.keys())
-        if overlap:
-            raise ValueError(f"duplicate molecule_id across batches: {sorted(overlap)[:5]}")
-        merged_keys.update(res.ranked_keys)
-        merged_smiles.update(res.ranked_smiles)
+    with _c1_prefetch_context([batches], assets, cfg):
+        for item in batches:
+            if len(item) == 3:
+                _b_id, df_b, mask_b = item
+            else:
+                df_b, mask_b = item
+            if df_b.is_empty():
+                continue
+            n_batches += 1
+            t0 = time.perf_counter()
+            if c3_oof_out is not None:
+                res = fn(df_b, assets, cfg, mask=mask_b, strict=strict, return_c3_oof=True)
+                if res.c3_oof_rows is not None:
+                    c3_oof_out.extend(res.c3_oof_rows)
+            else:
+                res = fn(df_b, assets, cfg, mask=mask_b, strict=strict)
+            wall_s = time.perf_counter() - t0
+            print(
+                f"[eval_unified_bundle] batch {n_batches}/{len(batches)}: q={len(res.ranked_keys)} wall={wall_s:.1f}s",
+                flush=True,
+            )
+            overlap = set(merged_keys.keys()) & set(res.ranked_keys.keys())
+            if overlap:
+                raise ValueError(f"duplicate molecule_id across batches: {sorted(overlap)[:5]}")
+            merged_keys.update(res.ranked_keys)
+            merged_smiles.update(res.ranked_smiles)
 
-        rep = res.report if isinstance(res.report, dict) else {}
-        rep_elapsed = rep.get("elapsed_s")
-        if isinstance(rep_elapsed, (int, float)) and not isinstance(rep_elapsed, bool) and math.isfinite(float(rep_elapsed)):
-            total_elapsed += float(rep_elapsed)
-        else:
-            total_elapsed += wall_s
-        total_queries += int(rep.get("n_queries", len(res.ranked_keys)))
-        total_fallbacks += int(rep.get("n_fallbacks", 0))
-        total_degraded += int(rep.get("deadline_degraded_queries", 0))
-        total_iso_partial += int(rep.get("iso_partial_deadline_queries", 0))
-        total_masked_spec_ext += int(rep.get("masked_spectral_ext_rows", 0))
-        iso_skipped = iso_skipped or bool(rep.get("iso_skipped_deadline", False))
-        resolved_shift = resolved_shift or bool(rep.get("resolved_electron_shift", False))
-        alloc = float(rep.get("cuda_peak_alloc_mb", rep.get("peak_cuda_allocated_mb", 0.0)))
-        resv = float(rep.get("cuda_peak_reserved_mb", rep.get("peak_cuda_reserved_mb", 0.0)))
-        peak_alloc_mb = max(peak_alloc_mb, alloc)
-        peak_reserved_mb = max(peak_reserved_mb, resv)
-        errors.extend(str(e) for e in rep.get("errors", []))
-        for k in _STATIC_REPORT_KEYS:
-            if k in rep:
-                static_report[k] = rep[k]
-        if "rss_mb" in rep:
-            static_report["rss_mb"] = rep["rss_mb"]
-        c3_st = rep.get("c3_online_stats")
-        if isinstance(c3_st, dict):
-            for ck, cv in c3_st.items():
-                if isinstance(cv, (int, float)) and not isinstance(cv, bool) and math.isfinite(float(cv)):
-                    c3_online_sum[ck] = c3_online_sum.get(ck, 0) + cv
+            rep = res.report if isinstance(res.report, dict) else {}
+            rep_elapsed = rep.get("elapsed_s")
+            if isinstance(rep_elapsed, (int, float)) and not isinstance(rep_elapsed, bool) and math.isfinite(float(rep_elapsed)):
+                total_elapsed += float(rep_elapsed)
+            else:
+                total_elapsed += wall_s
+            total_queries += int(rep.get("n_queries", len(res.ranked_keys)))
+            total_fallbacks += int(rep.get("n_fallbacks", 0))
+            total_degraded += int(rep.get("deadline_degraded_queries", 0))
+            total_iso_partial += int(rep.get("iso_partial_deadline_queries", 0))
+            total_masked_spec_ext += int(rep.get("masked_spectral_ext_rows", 0))
+            iso_skipped = iso_skipped or bool(rep.get("iso_skipped_deadline", False))
+            resolved_shift = resolved_shift or bool(rep.get("resolved_electron_shift", False))
+            alloc = float(rep.get("cuda_peak_alloc_mb", rep.get("peak_cuda_allocated_mb", 0.0)))
+            resv = float(rep.get("cuda_peak_reserved_mb", rep.get("peak_cuda_reserved_mb", 0.0)))
+            peak_alloc_mb = max(peak_alloc_mb, alloc)
+            peak_reserved_mb = max(peak_reserved_mb, resv)
+            errors.extend(str(e) for e in rep.get("errors", []))
+            for k in _STATIC_REPORT_KEYS:
+                if k in rep:
+                    static_report[k] = rep[k]
+            if "rss_mb" in rep:
+                static_report["rss_mb"] = rep["rss_mb"]
+            c3_st = rep.get("c3_online_stats")
+            if isinstance(c3_st, dict):
+                for ck, cv in c3_st.items():
+                    if isinstance(cv, (int, float)) and not isinstance(cv, bool) and math.isfinite(float(cv)):
+                        c3_online_sum[ck] = c3_online_sum.get(ck, 0) + cv
 
     wall = perturb.project_wall_time(total_elapsed, total_queries)
     agg_report = {
@@ -938,8 +998,7 @@ def evaluate_bundle(
         if cand_struct.is_file():
             eff_struct = cand_struct
 
-    runs_out: dict[str, dict] = {}
-    oof_use_fine = True
+    panel_runs: list[tuple[str, list[tuple[int, pl.DataFrame, ReferenceMask | None]], pl.DataFrame]] = []
     if "panel" in eff_benches:
         shared_bags = _load_panel_bags_table(panel_dir) if all_bags is None else all_bags
         for arm in arms:
@@ -952,6 +1011,38 @@ def evaluate_bundle(
                 struct_path=eff_struct,
                 all_bags=shared_bags,
             )
+            panel_runs.append((arm, batches, bags_df))
+
+    c2_run: tuple[list[tuple[pl.DataFrame, ReferenceMask | None]], pl.DataFrame] | None = None
+    if "c2" in eff_benches:
+        c2_run = load_f0_bench(
+            "c2_np_bench_f0",
+            limit=limit,
+            bench_dir=c2_bench_dir,
+            struct_path=eff_struct,
+        )
+
+    ext_run: tuple[list[tuple[pl.DataFrame, ReferenceMask | None]], pl.DataFrame] | None = None
+    if "ext" in eff_benches:
+        ext_run = load_f0_bench(
+            "ext_bench_f0",
+            limit=limit,
+            bench_dir=ext_bench_dir,
+            struct_path=eff_struct,
+        )
+
+    all_batch_groups: list[
+        list[tuple[int, pl.DataFrame, ReferenceMask | None]] | list[tuple[pl.DataFrame, ReferenceMask | None]]
+    ] = [batches for _, batches, _ in panel_runs]
+    if c2_run is not None:
+        all_batch_groups.append(c2_run[0])
+    if ext_run is not None:
+        all_batch_groups.append(ext_run[0])
+
+    runs_out: dict[str, dict] = {}
+    oof_use_fine = True
+    with _c1_prefetch_context(all_batch_groups, eff_assets, eff_cfg):
+        for arm, batches, bags_df in panel_runs:
             oof_rows: list[dict[str, object]] | None = [] if dump_c3_oof else None
             rk, rs, rep = predict_batches(
                 batches,
@@ -980,85 +1071,75 @@ def evaluate_bundle(
                 entry["c3_oof_rows"] = n_oof
             runs_out[run_key] = entry
 
-    if "c2" in eff_benches:
-        batches_c2, bags_c2 = load_f0_bench(
-            "c2_np_bench_f0",
-            limit=limit,
-            bench_dir=c2_bench_dir,
-            struct_path=eff_struct,
-        )
-        oof_rows_c2: list[dict[str, object]] | None = [] if dump_c3_oof else None
-        rk, rs, rep = predict_batches(
-            batches_c2,
-            eff_assets,
-            eff_cfg,
-            strict=strict,
-            predict_fn=predict_fn,
-            c3_oof_out=oof_rows_c2,
-        )
-        entry_c2 = _write_issued_run(
-            "c2_np_bench_f0",
-            out_paths["c2_np_bench_f0"],
-            bags_c2,
-            rk,
-            rs,
-            rep,
-        )
-        if dump_c3_oof and oof_rows_c2 is not None:
-            oof_p, _, n_oof = _write_c3_oof_run(
+        if c2_run is not None:
+            batches_c2, bags_c2 = c2_run
+            oof_rows_c2: list[dict[str, object]] | None = [] if dump_c3_oof else None
+            rk, rs, rep = predict_batches(
+                batches_c2,
+                eff_assets,
+                eff_cfg,
+                strict=strict,
+                predict_fn=predict_fn,
+                c3_oof_out=oof_rows_c2,
+            )
+            entry_c2 = _write_issued_run(
                 "c2_np_bench_f0",
-                out_paths["c3_oof__c2_np_bench_f0"],
-                oof_rows_c2,
+                out_paths["c2_np_bench_f0"],
                 bags_c2,
-                bench="c2",
-                arm="all",
-                assets=eff_assets,
-                panel_dir=panel_dir,
-                use_fine=oof_use_fine,
+                rk,
+                rs,
+                rep,
             )
-            entry_c2["c3_oof_path"] = str(oof_p)
-            entry_c2["c3_oof_rows"] = n_oof
-        runs_out["c2_np_bench_f0"] = entry_c2
+            if dump_c3_oof and oof_rows_c2 is not None:
+                oof_p, _, n_oof = _write_c3_oof_run(
+                    "c2_np_bench_f0",
+                    out_paths["c3_oof__c2_np_bench_f0"],
+                    oof_rows_c2,
+                    bags_c2,
+                    bench="c2",
+                    arm="all",
+                    assets=eff_assets,
+                    panel_dir=panel_dir,
+                    use_fine=oof_use_fine,
+                )
+                entry_c2["c3_oof_path"] = str(oof_p)
+                entry_c2["c3_oof_rows"] = n_oof
+            runs_out["c2_np_bench_f0"] = entry_c2
 
-    if "ext" in eff_benches:
-        batches_ext, bags_ext = load_f0_bench(
-            "ext_bench_f0",
-            limit=limit,
-            bench_dir=ext_bench_dir,
-            struct_path=eff_struct,
-        )
-        oof_rows_ext: list[dict[str, object]] | None = [] if dump_c3_oof else None
-        rk, rs, rep = predict_batches(
-            batches_ext,
-            eff_assets,
-            eff_cfg,
-            strict=strict,
-            predict_fn=predict_fn,
-            c3_oof_out=oof_rows_ext,
-        )
-        entry_ext = _write_issued_run(
-            "ext_bench_f0",
-            out_paths["ext_bench_f0"],
-            bags_ext,
-            rk,
-            rs,
-            rep,
-        )
-        if dump_c3_oof and oof_rows_ext is not None:
-            oof_p, _, n_oof = _write_c3_oof_run(
-                "ext_bench_f0",
-                out_paths["c3_oof__ext_bench_f0"],
-                oof_rows_ext,
-                bags_ext,
-                bench="ext",
-                arm="all",
-                assets=eff_assets,
-                panel_dir=panel_dir,
-                use_fine=oof_use_fine,
+        if ext_run is not None:
+            batches_ext, bags_ext = ext_run
+            oof_rows_ext: list[dict[str, object]] | None = [] if dump_c3_oof else None
+            rk, rs, rep = predict_batches(
+                batches_ext,
+                eff_assets,
+                eff_cfg,
+                strict=strict,
+                predict_fn=predict_fn,
+                c3_oof_out=oof_rows_ext,
             )
-            entry_ext["c3_oof_path"] = str(oof_p)
-            entry_ext["c3_oof_rows"] = n_oof
-        runs_out["ext_bench_f0"] = entry_ext
+            entry_ext = _write_issued_run(
+                "ext_bench_f0",
+                out_paths["ext_bench_f0"],
+                bags_ext,
+                rk,
+                rs,
+                rep,
+            )
+            if dump_c3_oof and oof_rows_ext is not None:
+                oof_p, _, n_oof = _write_c3_oof_run(
+                    "ext_bench_f0",
+                    out_paths["c3_oof__ext_bench_f0"],
+                    oof_rows_ext,
+                    bags_ext,
+                    bench="ext",
+                    arm="all",
+                    assets=eff_assets,
+                    panel_dir=panel_dir,
+                    use_fine=oof_use_fine,
+                )
+                entry_ext["c3_oof_path"] = str(oof_p)
+                entry_ext["c3_oof_rows"] = n_oof
+            runs_out["ext_bench_f0"] = entry_ext
 
     total_queries = sum(int(r["n_queries"]) for r in runs_out.values())
     total_fallbacks = sum(int(r["n_fallbacks"]) for r in runs_out.values())
