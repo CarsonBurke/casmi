@@ -868,33 +868,33 @@ def prepare_query(
     has_delta_bag = bool(cat_bag is not None and math.isfinite(cat_bag) and math.isfinite(gen_bag))
     delta_bag = float(np.clip(gen_bag - float(cat_bag), -12.0, 12.0)) if (has_delta_bag and cat_bag is not None) else 0.0
 
+    need_delta_iso = float(base_params.phys_veto_min_delta_iso) > -1e8
+    need_delta_ll = float(base_params.phys_veto_min_delta_ll_gen) > -1e8
+    need_delta_exp = float(base_params.phys_veto_min_delta_explained) > -1e8
+    need_max_cat_exp = float(base_params.phys_veto_max_cat_explained) <= 1.0
+    need_delta_bag = float(base_params.phys_veto_min_delta_bag) > -1e8
     phys_vetoed = False
-    if q.has_iso:
-        if float(base_params.phys_veto_min_delta_iso) > -1e8 and delta_iso < float(base_params.phys_veto_min_delta_iso):
+    if not q.has_iso:
+        if need_delta_iso or need_delta_ll or need_delta_exp or need_max_cat_exp:
             phys_vetoed = True
-        if (
-            float(base_params.phys_veto_min_delta_ll_gen) > -1e8
-            and has_delta_ll
-            and delta_ll_gen < float(base_params.phys_veto_min_delta_ll_gen)
+    else:
+        if need_delta_iso and (
+            not math.isfinite(float(q.gen_iso[top_g]))
+            or not math.isfinite(ref_cat_iso)
+            or delta_iso < float(base_params.phys_veto_min_delta_iso)
         ):
             phys_vetoed = True
-        if (
-            float(base_params.phys_veto_min_delta_explained) > -1e8
-            and delta_explained_v is not None
-            and delta_explained_v < float(base_params.phys_veto_min_delta_explained)
+        if need_delta_ll and (not has_delta_ll or delta_ll_gen < float(base_params.phys_veto_min_delta_ll_gen)):
+            phys_vetoed = True
+        if need_delta_exp and (
+            delta_explained_v is None or delta_explained_v < float(base_params.phys_veto_min_delta_explained)
         ):
             phys_vetoed = True
-        if (
-            float(base_params.phys_veto_max_cat_explained) <= 1.0
-            and ref_explained_v is not None
-            and ref_explained_v >= float(base_params.phys_veto_max_cat_explained)
+        if need_max_cat_exp and (
+            ref_explained_v is None or ref_explained_v >= float(base_params.phys_veto_max_cat_explained)
         ):
             phys_vetoed = True
-    if (
-        float(base_params.phys_veto_min_delta_bag) > -1e8
-        and has_delta_bag
-        and delta_bag < float(base_params.phys_veto_min_delta_bag)
-    ):
+    if need_delta_bag and (not has_delta_bag or delta_bag < float(base_params.phys_veto_min_delta_bag)):
         phys_vetoed = True
     if phys_vetoed and int(base_params.phys_veto_protect_top_k) <= 0:
         return _inactive(cat_only_rr, gen_ks=gen_keys_ord)
@@ -1016,14 +1016,19 @@ def _score_and_margin(pq: PreparedQuery, x: np.ndarray, is_c12: bool) -> tuple[f
         prot_keys = pq.cat_keys_ord[:prot_k]
         prot_set = set(prot_keys)
         prot_head = [(k, float(comb[k])) for k in prot_keys]
-        tail_items = [(k, float(p)) for k, p in ranked if k not in prot_set]
-        if prot_head and tail_items:
-            min_prot_p = min(p for _, p in prot_head)
-            max_tail_p = max(p for _, p in tail_items)
-            if min_prot_p > 0.0 and max_tail_p >= min_prot_p:
-                scale_t = (min_prot_p * 0.999) / max_tail_p
-                tail_items = [(k, p * scale_t) for k, p in tail_items]
-        ranked = prot_head + tail_items
+        min_prot_p = min((p for _, p in prot_head), default=0.0)
+        tail_cat = [(k, float(p)) for k, p in ranked if k in pq.cat_key_set and k not in prot_set]
+        tail_c3 = [(k, float(p)) for k, p in ranked if k not in pq.cat_key_set]
+        if tail_c3:
+            if min_prot_p <= 0.0:
+                tail_c3 = []
+            else:
+                max_c3_p = max(p for _, p in tail_c3)
+                if max_c3_p >= min_prot_p:
+                    scale_c3 = (min_prot_p * 0.999) / max_c3_p
+                    tail_c3 = [(k, p * scale_c3) for k, p in tail_c3]
+        tail_merged = sorted(tail_cat + tail_c3, key=lambda kv: (-kv[1], kv[0]))
+        ranked = prot_head + tail_merged
         tot_p = sum(p for _, p in ranked)
         if tot_p > 0.0:
             ranked = [(k, p / tot_p) for k, p in ranked]

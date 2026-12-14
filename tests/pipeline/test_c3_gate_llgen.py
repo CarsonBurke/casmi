@@ -1699,6 +1699,91 @@ def test_fit_c3_gate_v2_bayes_log_odds_phys_veto_and_trigger_gate_parity(tmp_pat
     )
 
 
+def test_phys_veto_fail_closed_and_protect_top_k_preserves_tail_cat_ratios() -> None:
+    cat_k = ["C1", "C2", "C3", "C4", "C5"]
+    cat_s = np.array([6.0, 5.0, 4.5, 4.0, 3.0], dtype=np.float64)
+    cat_i = np.array([0.8, 0.4, 0.2, 0.0, -0.5], dtype=np.float64)
+    gen_k = ["G1", "G2"]
+    gen_s1 = np.array([7.0, 5.0], dtype=np.float64)
+    gen_cr = np.array([0.5, 0.1], dtype=np.float64)
+    gen_i = np.array([1.2, 0.2], dtype=np.float64)
+    gen_an = np.array([0.2, 0.05], dtype=np.float64)
+
+    p_ll = c3_gate.BayesianInterleaveParams(
+        bias=4.0,
+        phys_veto_min_delta_ll_gen=0.0,
+        phys_veto_protect_top_k=0,
+        max_pi=0.95,
+    )
+    r_no_iso = c3_gate.interleave_c3_bayesian_probs(
+        cat_k, cat_s, cat_i, gen_k, gen_s1, gen_cr, gen_i, gen_an, has_iso=False, params=p_ll
+    )
+    assert [k for k, _ in r_no_iso] == cat_k
+    r_nan_ll = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s,
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        gen_ll_gen=np.array([float("nan"), float("nan")]),
+        cat_anchor_ll_gen=0.2,
+        has_iso=True,
+        params=p_ll,
+    )
+    assert [k for k, _ in r_nan_ll] == cat_k
+
+    p_prot = c3_gate.BayesianInterleaveParams(
+        bias=3.5,
+        phys_veto_min_delta_iso=1.0,
+        phys_veto_protect_top_k=2,
+        max_pi=0.95,
+    )
+    res_prot = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            cat_k,
+            cat_s,
+            cat_i,
+            gen_k,
+            gen_s1,
+            gen_cr,
+            gen_i,
+            gen_an,
+            cat_anchor_iso_joint=0.8,
+            params=p_prot,
+        )
+    )
+    p_cat_ref = c3_gate._softmax_topk(cat_s, p_prot.temp_cat, p_prot.softmax_topk)
+    assert res_prot["C3"] / res_prot["C2"] == pytest.approx(float(p_cat_ref[2] / p_cat_ref[1]), rel=1e-6)
+    assert res_prot["C4"] / res_prot["C2"] == pytest.approx(float(p_cat_ref[3] / p_cat_ref[1]), rel=1e-6)
+    assert res_prot["C2"] > res_prot["G1"]
+    assert sum(res_prot.values()) == pytest.approx(1.0, abs=1e-6)
+
+    p_zero_prot = c3_gate.BayesianInterleaveParams(
+        bias=30.0,
+        phys_veto_min_delta_iso=1.0,
+        phys_veto_protect_top_k=4,
+        softmax_topk=2,
+        min_pi=1.0,
+        max_pi=1.0,
+    )
+    res_zero = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        np.array([1000.0, 999.0, -1000.0, -1000.0, -1000.0], dtype=np.float64),
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        cat_anchor_iso_joint=0.8,
+        params=p_zero_prot,
+    )
+    assert [k for k, _ in res_zero] == cat_k
+
+
 def test_zero_comments_and_zero_docstrings_in_leap4_files() -> None:
     repo = Path(__file__).resolve().parents[2]
     targets = [
