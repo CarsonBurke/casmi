@@ -27,6 +27,7 @@ from casmi.core.chem import (
     formula_mass,
     formula_vector,
     metric_key,
+    metric_keys_chunk,
     mol_formula_and_mass,
     normalize_adduct_alias,
     parse_adduct,
@@ -115,23 +116,7 @@ def _is_massbank_extlib_parquet(p: Path) -> bool:
 
 _METRIC_KEY_CACHE: dict[str, str] = {}
 _METRIC_KEY_CACHE_MAX = 524_288
-
-
-def _metric_keys_chunk(smis: list[str]) -> list[str]:
-    from rdkit import RDLogger
-
-    RDLogger.DisableLog("rdApp.*")
-    out: list[str] = []
-    for smi in smis:
-        if not smi:
-            out.append("")
-            continue
-        mk = metric_key(smi)
-        if isinstance(mk, bytes):
-            out.append(mk.decode("utf-8"))
-        else:
-            out.append(mk or smi)
-    return out
+_metric_keys_chunk = metric_keys_chunk
 
 
 def _cached_metric_key(smi: str) -> str:
@@ -2356,6 +2341,7 @@ def predict_dataframe(
             "deadline_degraded_queries": 0,
             "has_isophys": bool(cfg.use_isophys and iso_models),
             "has_isophys_analog": bool(cfg.use_isophys and iso_models and assets.isophys_analog_index is not None),
+            "used_isophys_analog": False,
             "n_bag_models": len(bag_models) if cfg.stage1_kind == "bag" else 0,
             "n_iso_models": len(iso_models) if cfg.use_isophys else 0,
             "has_c3_writer": bool(c3_mode == "online" and assets.c3_writer_model is not None),
@@ -2805,6 +2791,7 @@ def predict_dataframe(
 
     iso_skipped_deadline = False
     iso_partial_deadline = 0
+    used_isophys_analog = False
     if cfg.use_isophys and iso_models:
         if not strict and deadline_exceeded(margin_s=300.0):
             iso_skipped_deadline = True
@@ -2865,12 +2852,15 @@ def predict_dataframe(
                     iso_kwargs["tta_ppm_grid"] = cfg.iso_tta_ppm
                 if "tta_ce_grid" in sig_params:
                     iso_kwargs["tta_ce_grid"] = cfg.iso_tta_ce
-                has_mask = mask is not None and (
-                    (mask.removed_rows is not None and len(mask.removed_rows) > 0)
-                    or bool(mask.removed_keys)
-                    or bool(mask.per_mol_removed_keys)
+                has_key_mask = mask is not None and (bool(mask.removed_keys) or bool(mask.per_mol_removed_keys))
+                row_only_mask = bool(
+                    mask is not None
+                    and mask.removed_rows is not None
+                    and len(mask.removed_rows) > 0
+                    and not has_key_mask
                 )
-                if "analog_index" in sig_params and not has_mask:
+                has_mask = has_key_mask or row_only_mask
+                if "analog_index" in sig_params and not row_only_mask:
                     iso_an = (
                         assets.isophys_analog_index
                         if assets.isophys_analog_index is not None
@@ -2881,7 +2871,39 @@ def predict_dataframe(
                         )
                     )
                     if iso_an is not None:
-                        iso_kwargs["analog_index"] = iso_an
+                        if not has_mask:
+                            iso_kwargs["analog_index"] = iso_an
+                            used_isophys_analog = True
+                        elif "excl_ik14_hashes" in sig_params:
+                            iso_an_mod = importlib.import_module("casmi.models.isophys.analog")
+                            hash_fn = iso_an_mod.hash_ik14_bytes
+                            excl_glob = (
+                                {
+                                    int(hash_fn(str(k).encode("ascii", errors="ignore")))
+                                    for k in mask.removed_keys
+                                    if k
+                                }
+                                if (mask is not None and mask.removed_keys)
+                                else None
+                            )
+                            excl_per_bag: list[set[int] | None] | None = None
+                            if mask is not None and mask.per_mol_removed_keys:
+                                excl_per_bag = [
+                                    (
+                                        {
+                                            int(hash_fn(str(k).encode("ascii", errors="ignore")))
+                                            for k in mask.per_mol_removed_keys.get(mol_ids[q_i], ())
+                                            if k
+                                        }
+                                        or None
+                                    )
+                                    for q_i in active_idx
+                                ]
+                            iso_kwargs["analog_index"] = iso_an
+                            iso_kwargs["excl_ik14_hashes"] = excl_glob or None
+                            if "per_bag_excl_ik14_hashes" in sig_params and excl_per_bag is not None:
+                                iso_kwargs["per_bag_excl_ik14_hashes"] = excl_per_bag
+                            used_isophys_analog = True
                 if len(iso_models) == 1:
                     with _staged_on_device([iso_models[0]], device, stage_gpu):
                         iso_out = iso_score.score_raw_bags_candidates(
@@ -3553,6 +3575,7 @@ def predict_dataframe(
         "deadline_degraded_queries": deadline_degraded,
         "has_isophys": bool(cfg.use_isophys and iso_models),
         "has_isophys_analog": bool(cfg.use_isophys and iso_models and assets.isophys_analog_index is not None),
+        "used_isophys_analog": bool(used_isophys_analog),
         "n_bag_models": len(bag_models) if cfg.stage1_kind == "bag" else 0,
         "n_iso_models": len(iso_models) if cfg.use_isophys else 0,
         "has_c3_writer": bool(c3_mode == "online" and assets.c3_writer_model is not None),

@@ -739,3 +739,176 @@ def test_key_smiles_mismatch_gate_across_bench_perturb_and_scoreboard(tmp_path: 
     sb_flags = sb.audit_issued_files({"panel_issued": {"class": str(p_cls), "all": str(p_all)}}, {"m0", "m1"})
     assert "class:KEY_SMILES_MISMATCH=2" in sb_flags
     assert not any(f.startswith("all:KEY_SMILES_MISMATCH") for f in sb_flags)
+
+
+def test_isophys_analog_masked_exclusion_and_chem_metric_keys_chunk(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    from casmi.core.chem import metric_keys_chunk
+    from casmi.models.isophys import analog as iso_analog
+    from casmi.models.isophys import score as iso_score
+    from casmi.pipeline.crossfit import inference
+
+    assert inference._metric_keys_chunk is metric_keys_chunk
+    assert metric_keys_chunk.__module__ == "casmi.core.chem"
+    assert metric_keys_chunk(["CCO", ""]) == [str(metric_key("CCO")), ""]
+
+    h0 = int(iso_analog.hash_ik14_bytes(b"KEYZERO0000000"))
+    h1 = int(iso_analog.hash_ik14_bytes(b"KEYONE00000000"))
+    idx = iso_analog.AnalogIndex(
+        schema=iso_analog.ANALOG_INDEX_SCHEMA,
+        mol_id=np.array([10, 20], dtype=np.int64),
+        pol=np.array([1, 1], dtype=np.int8),
+        adduct_id=np.array([0, 0], dtype=np.int32),
+        pmz=np.array([100.0, 100.0], dtype=np.float64),
+        mass=np.array([99.0, 99.0], dtype=np.float64),
+        ik14_hash=np.array([h0, h1], dtype=np.uint64),
+        cluster=np.array([1, 2], dtype=np.int64),
+        skel=np.array([11, 22], dtype=np.uint64),
+        fp_u64=np.zeros((2, 32), dtype=np.uint64),
+        fp_bits=np.array([4, 4], dtype=np.int16),
+        ref_mz=np.zeros((2, iso_analog.REF_MAX_PEAKS), dtype=np.float32),
+        ref_w=np.zeros((2, iso_analog.REF_MAX_PEAKS), dtype=np.float16),
+        wl2_hashes=np.zeros(0, dtype=np.uint64),
+        wl2_off=np.array([0, 0, 0], dtype=np.int64),
+        pos_indices=np.array([0, 1], dtype=np.int32),
+        neg_indices=np.zeros(0, dtype=np.int32),
+    )
+    rec = SimpleNamespace(
+        formula_mass=np.array([100.0], dtype=np.float64),
+        atom_feat=np.zeros((0, 4), dtype=np.int64),
+        bonds=np.zeros((0, 2), dtype=np.int64),
+        bond_feat=np.zeros((0, 2), dtype=np.int64),
+    )
+    sd = {"charge": np.array([1], dtype=np.int8)}
+    nbr = (
+        np.array([0, 1], dtype=np.int32),
+        np.array([0.85, 0.75], dtype=np.float32),
+        np.array([-1, -1], dtype=np.int32),
+        np.array([0.0, 0.0], dtype=np.float32),
+        0,
+    )
+    arr_unmasked = iso_score._build_analog_arrays(
+        [(0, 0), (1, 0)],
+        [rec, rec],
+        [sd, sd],
+        [["CCO"], ["CCO"]],
+        idx,
+        {"CCO": nbr},
+        m_tmpl=2,
+    )
+    assert arr_unmasked["tmpl_ref_idx"][0].tolist() == [0, 1]
+    assert arr_unmasked["tmpl_ref_idx"][1].tolist() == [0, 1]
+
+    arr_masked = iso_score._build_analog_arrays(
+        [(0, 0), (1, 0)],
+        [rec, rec],
+        [sd, sd],
+        [["CCO"], ["CCO"]],
+        idx,
+        {"CCO": nbr},
+        m_tmpl=2,
+        excl_ik14_hashes={h0},
+        per_bag_excl_ik14_hashes=[None, {h1}],
+    )
+    assert arr_masked["tmpl_ref_idx"][0].tolist() == [1, -1]
+    assert arr_masked["tmpl_ref_idx"][1].tolist() == [-1, -1]
+
+    seen: dict[str, object] = {}
+
+    def _spy_iso(
+        model,
+        raw_bags,
+        iso_smis,
+        device,
+        analog_index=None,
+        excl_ik14_hashes=None,
+        per_bag_excl_ik14_hashes=None,
+        **kw,
+    ):
+        seen["analog_index"] = analog_index
+        seen["excl_ik14_hashes"] = excl_ik14_hashes
+        seen["per_bag_excl_ik14_hashes"] = per_bag_excl_ik14_hashes
+        return [{"score": np.zeros(len(sl), dtype=np.float32), "valid": np.ones(len(sl), dtype=np.bool_)} for sl in iso_smis]
+
+    monkeypatch.setattr(iso_score, "score_raw_bags_candidates", _spy_iso)
+    monkeypatch.setattr(
+        inference,
+        "_score_crossfit_candidates",
+        lambda *a, **k: (
+            np.array([1.0], dtype=np.float64),
+            np.array([0.0], dtype=np.float64),
+            np.array([False], dtype=np.bool_),
+            np.array([0], dtype=np.int64),
+        ),
+    )
+
+    raw_b = b"CCO"
+    heap = np.frombuffer(raw_b, dtype=np.uint8)
+    off = np.array([0, len(raw_b)], dtype=np.int64)
+    cat = SimpleNamespace(
+        n=1,
+        x=0,
+        ident=np.array([0], dtype=np.int64),
+        window=lambda m, ppm: (
+            np.array([0], dtype=np.int64),
+            np.array([1], dtype=np.int64),
+            np.array([0], dtype=np.int64),
+            np.array([0], dtype=np.int64),
+        ),
+    )
+    fake_cf = SimpleNamespace(
+        adduct_vocab={"[M+H]+": 0},
+        to=lambda d: None,
+        query=lambda *a, **k: (torch.zeros((1, 4)), None, None),
+    )
+    fake_iso = SimpleNamespace(cfg=SimpleNamespace(eval_max_peaks=32, pre_denoise_abc_iso=False))
+    assets = inference.InferenceAssets(
+        stage1_kind="crossfit",
+        device=torch.device("cpu"),
+        cat=cat,
+        store_smi=(heap, off),
+        ext_smi=[],
+        crossfit_model=fake_cf,
+        adduct_vocab={"[M+H]+": 0},
+        isophys_model=fake_iso,
+        iso_models=(fake_iso,),
+        isophys_analog_index=idx,
+    )
+    cfg = PipelineConfig(stage1_kind="crossfit", use_isophys=True, w_iso=2.0, hidden_electron_shift="false")
+    q_df = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q0",
+                "precursor_mz": 47.05,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [31.02],
+                "ms2_normalized_intensities": [1.0],
+            }
+        ]
+    )
+    res_key_mask = inference.predict_dataframe(
+        q_df,
+        assets,
+        cfg,
+        mask=inference.ReferenceMask(removed_keys={"KEYZERO0000000"}, per_mol_removed_keys={"Q0": {"KEYONE00000000"}}),
+        strict=True,
+    )
+    assert res_key_mask.report["has_isophys_analog"] is True
+    assert res_key_mask.report["used_isophys_analog"] is True
+    assert seen["analog_index"] is idx
+    assert seen["excl_ik14_hashes"] == {h0}
+    assert seen["per_bag_excl_ik14_hashes"] == [{h1}]
+
+    seen.clear()
+    res_row_mask = inference.predict_dataframe(
+        q_df,
+        assets,
+        cfg,
+        mask=inference.ReferenceMask(removed_rows=np.array([0], dtype=np.int64)),
+        strict=True,
+    )
+    assert res_row_mask.report["has_isophys_analog"] is True
+    assert res_row_mask.report["used_isophys_analog"] is False
+    assert seen["analog_index"] is None

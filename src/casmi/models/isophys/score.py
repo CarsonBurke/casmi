@@ -154,6 +154,8 @@ def _prepare_eval_analog_lookup(
     analog_index: AnalogIndex | None,
     cand_smiles_list: list[list[str]] | None,
     device: torch.device,
+    *,
+    k_retrieve: int = 16,
 ) -> tuple[dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] | None, dict[str, torch.Tensor] | None]:
     if analog_index is None or cand_smiles_list is None:
         return None, None
@@ -161,8 +163,8 @@ def _prepare_eval_analog_lookup(
     if not uniq:
         return {}, analog_index.to_gpu_tables(device)
     fps, bits = smiles_to_fp_u64(uniq)
-    p_idx, p_sim = retrieve_analogs_for_smiles(analog_index, uniq, 1, k=16, device=device, cand_fps=(fps, bits))
-    n_idx, n_sim = retrieve_analogs_for_smiles(analog_index, uniq, -1, k=16, device=device, cand_fps=(fps, bits))
+    p_idx, p_sim = retrieve_analogs_for_smiles(analog_index, uniq, 1, k=k_retrieve, device=device, cand_fps=(fps, bits))
+    n_idx, n_sim = retrieve_analogs_for_smiles(analog_index, uniq, -1, k=k_retrieve, device=device, cand_fps=(fps, bits))
     mks = metric_keys(uniq)
     lookup = {
         s: (
@@ -202,6 +204,9 @@ def _build_analog_arrays(
     analog_index: AnalogIndex,
     analog_lookup: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
     m_tmpl: int,
+    *,
+    excl_ik14_hashes: set[int] | None = None,
+    per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
 ) -> dict[str, np.ndarray]:
     np_ = len(pair_targets)
     c_mass = np.zeros(np_, dtype=np.float64)
@@ -221,7 +226,16 @@ def _build_analog_arrays(
             has_neg = bool((sd["charge"] < 0).any())
             p_i, p_s, n_i, n_s = nbr[0], nbr[1], nbr[2], nbr[3]
             cand_ikh = int(nbr[4]) if len(nbr) >= 5 else 0
-            excl_iks = {cand_ikh} if cand_ikh != 0 else None
+            excl_iks: set[int] | None = {cand_ikh} if cand_ikh != 0 else None
+            if excl_ik14_hashes:
+                excl_iks = (excl_iks | excl_ik14_hashes) if excl_iks is not None else excl_ik14_hashes
+            bag_excl = (
+                per_bag_excl_ik14_hashes[b_id]
+                if (per_bag_excl_ik14_hashes is not None and b_id < len(per_bag_excl_ik14_hashes))
+                else None
+            )
+            if bag_excl:
+                excl_iks = (excl_iks | bag_excl) if excl_iks is not None else bag_excl
             r_ref, r_tan, r_ulo, r_uhi, r_nun = select_dual_polarity_analogs(
                 analog_index,
                 p_i,
@@ -435,6 +449,8 @@ def _score_packed_batches(
     analog_lookup: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
     analog_arrays_cache: dict[tuple[int, int], dict[str, np.ndarray]] | None = None,
+    excl_ik14_hashes: set[int] | None = None,
+    per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
     finalize_abstain: bool = True,
 ) -> list[dict[str, np.ndarray]]:
     n_bags = len(bag_sds_list)
@@ -445,7 +461,10 @@ def _score_packed_batches(
     use_slate = bool(use_bilateral and model.slate_diff is not None and model.bilateral is not None)
     use_analog = bool(use_bilateral and model.cfg.bilat_analog and analog_index is not None)
     if use_analog and (analog_lookup is None or analog_gpu_tables is None):
-        analog_lookup, analog_gpu_tables = _prepare_eval_analog_lookup(analog_index, cand_smiles_list, device)
+        has_excl = bool(excl_ik14_hashes) or bool(per_bag_excl_ik14_hashes and any(per_bag_excl_ik14_hashes))
+        analog_lookup, analog_gpu_tables = _prepare_eval_analog_lookup(
+            analog_index, cand_smiles_list, device, k_retrieve=32 if has_excl else 16
+        )
     m_tmpl = int(model.cfg.bilat_m_tmpl)
     p_obs = int(model.cfg.bilat_p_obs)
 
@@ -476,7 +495,15 @@ def _score_packed_batches(
             an_np_dict = analog_arrays_cache.get(cache_k) if analog_arrays_cache is not None else None
             if an_np_dict is None:
                 an_np_dict = _build_analog_arrays(
-                    pair_targets, recs_in, bag_sds_list, cand_smiles_list, analog_index, analog_lookup, m_tmpl
+                    pair_targets,
+                    recs_in,
+                    bag_sds_list,
+                    cand_smiles_list,
+                    analog_index,
+                    analog_lookup,
+                    m_tmpl,
+                    excl_ik14_hashes=excl_ik14_hashes,
+                    per_bag_excl_ik14_hashes=per_bag_excl_ik14_hashes,
                 )
                 if analog_arrays_cache is not None:
                     analog_arrays_cache[cache_k] = an_np_dict
@@ -617,6 +644,8 @@ def _score_prepared_bags(
     analog_index: AnalogIndex | None = None,
     analog_lookup: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
+    excl_ik14_hashes: set[int] | None = None,
+    per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
 ) -> list[dict[str, np.ndarray]]:
     packed_batches = _pack_prepared_bags(
         bag_sds_list,
@@ -640,6 +669,8 @@ def _score_prepared_bags(
         analog_index=analog_index,
         analog_lookup=analog_lookup,
         analog_gpu_tables=analog_gpu_tables,
+        excl_ik14_hashes=excl_ik14_hashes,
+        per_bag_excl_ik14_hashes=per_bag_excl_ik14_hashes,
         finalize_abstain=True,
     )
 
@@ -714,6 +745,8 @@ def score_raw_bags_candidates(
     chunk_bags: int = 64,
     deadline_margin_s: float = 120.0,
     analog_index: AnalogIndex | None = None,
+    excl_ik14_hashes: set[int] | None = None,
+    per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
 ) -> list[dict[str, np.ndarray]]:
     n_bags = len(bag_raw_scans_list)
     results: list[dict[str, np.ndarray]] = [_empty_bag_result(len(cand_smiles_list[b])) for b in range(n_bags)]
@@ -726,8 +759,9 @@ def score_raw_bags_candidates(
     eff_workers = shard_workers(default=2) if workers is None else max(1, int(workers))
     res = resolver if resolver is not None else SmilesRecordResolver(heavy_3cut=True, workers=eff_workers, use_cache=use_cache)
     step_b = max(1, int(chunk_bags))
+    has_excl = bool(excl_ik14_hashes) or bool(per_bag_excl_ik14_hashes and any(per_bag_excl_ik14_hashes))
     an_lookup, an_gpu_tbls = (
-        _prepare_eval_analog_lookup(analog_index, cand_smiles_list, device)
+        _prepare_eval_analog_lookup(analog_index, cand_smiles_list, device, k_retrieve=32 if has_excl else 16)
         if (use_bilateral and model.cfg.bilat_analog and analog_index is not None)
         else (None, None)
     )
@@ -750,6 +784,7 @@ def score_raw_bags_candidates(
                 else None
                 for raw_s in bag_raw_scans_list[lo:hi]
             ]
+            sub_per_bag = per_bag_excl_ik14_hashes[lo:hi] if per_bag_excl_ik14_hashes is not None else None
             sub_res = _score_prepared_bags(
                 model,
                 sds,
@@ -766,6 +801,8 @@ def score_raw_bags_candidates(
                 analog_index=analog_index,
                 analog_lookup=an_lookup,
                 analog_gpu_tables=an_gpu_tbls,
+                excl_ik14_hashes=excl_ik14_hashes,
+                per_bag_excl_ik14_hashes=sub_per_bag,
             )
             for off_i, r_dict in enumerate(sub_res):
                 results[lo + off_i] = r_dict
@@ -802,6 +839,8 @@ def score_raw_bags_candidates_ensemble(
     chunk_bags: int = 64,
     deadline_margin_s: float = 120.0,
     analog_index: AnalogIndex | None = None,
+    excl_ik14_hashes: set[int] | None = None,
+    per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
     stage_gpu: bool = False,
 ) -> list[dict[str, np.ndarray]]:
     model_list = list(models)
@@ -827,6 +866,8 @@ def score_raw_bags_candidates_ensemble(
                 chunk_bags=chunk_bags,
                 deadline_margin_s=deadline_margin_s,
                 analog_index=analog_index,
+                excl_ik14_hashes=excl_ik14_hashes,
+                per_bag_excl_ik14_hashes=per_bag_excl_ik14_hashes,
             )
 
     n_bags = len(bag_raw_scans_list)
@@ -838,8 +879,11 @@ def score_raw_bags_candidates_ensemble(
     res = resolver if resolver is not None else SmilesRecordResolver(heavy_3cut=True, workers=eff_workers, use_cache=use_cache)
     step_b = max(1, int(chunk_bags))
     any_analog = bool(use_bilateral and analog_index is not None and any(m.cfg.bilat_analog for m in model_list))
+    has_excl = bool(excl_ik14_hashes) or bool(per_bag_excl_ik14_hashes and any(per_bag_excl_ik14_hashes))
     an_lookup, an_gpu_tbls = (
-        _prepare_eval_analog_lookup(analog_index, cand_smiles_list, device) if any_analog else (None, None)
+        _prepare_eval_analog_lookup(analog_index, cand_smiles_list, device, k_retrieve=32 if has_excl else 16)
+        if any_analog
+        else (None, None)
     )
 
     cfg_groups: dict[tuple[int, bool, bool, tuple[str, ...]], list[IsoPhysModel]] = {}
@@ -859,6 +903,7 @@ def score_raw_bags_candidates_ensemble(
                 res.resolve(flat_smis, executor=ex)
             cand_recs = [res.resolve(sl, executor=ex) if sl else [] for sl in sub_smis]
             sub_raw = bag_raw_scans_list[lo:hi]
+            sub_per_bag = per_bag_excl_ik14_hashes[lo:hi] if per_bag_excl_ik14_hashes is not None else None
             n_sub = hi - lo
 
             acc_sums: list[dict[str, np.ndarray]] = [
@@ -910,6 +955,8 @@ def score_raw_bags_candidates_ensemble(
                             analog_lookup=an_lookup,
                             analog_gpu_tables=an_gpu_tbls,
                             analog_arrays_cache=an_cache_g,
+                            excl_ik14_hashes=excl_ik14_hashes,
+                            per_bag_excl_ik14_hashes=sub_per_bag,
                             finalize_abstain=False,
                         )
                     for b in range(n_sub):

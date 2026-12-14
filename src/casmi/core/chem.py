@@ -533,6 +533,21 @@ def metric_keys(smiles: Sequence[str | None], workers: int = 1) -> np.ndarray:
     return MetricKeys().keys(smiles, workers)
 
 
+def metric_keys_chunk(smis: list[str]) -> list[str]:
+    RDLogger.DisableLog("rdApp.*")
+    out: list[str] = []
+    for smi in smis:
+        if not smi:
+            out.append("")
+            continue
+        mk = metric_key(smi)
+        if isinstance(mk, bytes):
+            out.append(mk.decode("utf-8"))
+        else:
+            out.append(mk or smi)
+    return out
+
+
 _NORMALIZER = rdMolStandardize.Normalizer()
 _UNCHARGER = rdMolStandardize.Uncharger()
 
