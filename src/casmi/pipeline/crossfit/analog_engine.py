@@ -1502,7 +1502,7 @@ class AnalogIndex:
 
             pair_q_list: list[np.ndarray] = []
             pair_r_list: list[np.ndarray] = []
-            chunk = 128
+            chunk = 32
             for start in range(0, len(q_idx), chunk):
                 end = min(start + chunk, len(q_idx))
                 c_idx = q_idx[start:end]
@@ -1511,22 +1511,30 @@ class AnalogIndex:
                 c_off = np.concatenate([[0], np.cumsum([q_lens[i] for i in c_idx], dtype=np.int64)])
                 c_pmz = q_pmzs[c_idx]
                 qf_d = _build_dense_queries(c_mz, c_in, c_off, c_pmz, neutral_loss=False, device=self.device)
-                qn_d = _build_dense_queries(c_mz, c_in, c_off, c_pmz, neutral_loss=True, device=self.device)
                 scores_f = torch.sparse.mm(coo_f_dev, qf_d).T
+                del qf_d
+                qn_d = _build_dense_queries(c_mz, c_in, c_off, c_pmz, neutral_loss=True, device=self.device)
                 scores_n = torch.sparse.mm(coo_n_dev, qn_d).T
+                del qn_d
                 q_nm_chunk = torch.from_numpy(q_nms[c_idx].astype(np.float32)).to(self.device)
                 in_win = (torch.abs(ref_nm_t[None, :] - q_nm_chunk[:, None]) <= analog_win) & allowed_t[None, :]
-                comb = (scores_f + scores_n).masked_fill(~in_win, -1.0)
-                sf_m = scores_f.masked_fill(~in_win, -1.0)
-                sn_m = scores_n.masked_fill(~in_win, -1.0)
-                k_c = min(k_prefilter, comb.shape[1])
-                k_ch = min(k_channel, comb.shape[1])
-                tv_c, ti_c = torch.topk(comb, k=k_c, dim=1)
-                tv_f, ti_f = torch.topk(sf_m, k=k_ch, dim=1)
-                tv_n, ti_n = torch.topk(sn_m, k=k_ch, dim=1)
+                del q_nm_chunk
+                scores_f.masked_fill_(~in_win, -1.0)
+                scores_n.masked_fill_(~in_win, -1.0)
+                k_c = min(k_prefilter, scores_f.shape[1])
+                k_ch = min(k_channel, scores_f.shape[1])
+                tv_f, ti_f = torch.topk(scores_f, k=k_ch, dim=1)
+                tv_n, ti_n = torch.topk(scores_n, k=k_ch, dim=1)
+                scores_f.add_(scores_n)
+                del scores_n
+                scores_f.masked_fill_(~in_win, -1.0)
+                del in_win
+                tv_c, ti_c = torch.topk(scores_f, k=k_c, dim=1)
+                del scores_f
                 tv_c_np, ti_c_np = tv_c.cpu().numpy(), ti_c.cpu().numpy()
                 tv_f_np, ti_f_np = tv_f.cpu().numpy(), ti_f.cpu().numpy()
                 tv_n_np, ti_n_np = tv_n.cpu().numpy(), ti_n.cpu().numpy()
+                del tv_c, ti_c, tv_f, ti_f, tv_n, ti_n
                 for local_j in range(end - start):
                     qi_global = int(c_idx[local_j])
                     qnm = float(q_nms[qi_global])
