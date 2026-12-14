@@ -1389,9 +1389,11 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 ps_l = full["peak_spec"].long()
                 peak_sig = peak_u.float() + F.logsigmoid(-t.float())
                 peak_noi = F.logsigmoid(t.float()) - full["log_range"].float()[ps_l]
+                peak_log_odds = (peak_sig - peak_noi).clamp(-15.0, 30.0)
                 peak_expl = torch.sigmoid(peak_sig - peak_noi)
                 peak_matched = torch.isfinite(peak_u)
                 out["peak_u"] = peak_u.float()
+                out["peak_log_odds"] = peak_log_odds
                 out["peak_explained"] = peak_expl
                 out["peak_matched"] = peak_matched
                 out["peak_w_safe"] = w_safe.float()

@@ -8,7 +8,8 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.core.chem import adduct_carrier, formula_mass, metric_keys, parse_adduct
+from casmi.core.cache import random_access
+from casmi.core.chem import ELECTRON, adduct_carrier, formula_mass, metric_keys, parse_adduct
 from casmi.core.molstore import (
     MAX_K,
     N_ATOM_FEAT,
@@ -56,7 +57,7 @@ class FoldData:
     held_skel_set: set[int]
 
 
-def load_s2_fold(held: int = 0, balance: str = "np2") -> FoldData:
+def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = False) -> FoldData:
     gen = folds.generation()
     if gen != "s2":
         raise RuntimeError(f"Expected crossfit fold generation 's2', got {gen!r}")
@@ -80,6 +81,17 @@ def load_s2_fold(held: int = 0, balance: str = "np2") -> FoldData:
     bag_source = np.asarray(rt["source"].to_list(), dtype=object)
     bag_cluster = rt["cluster"].to_numpy().astype(np.int64)
     store_dropped = rt["store_dropped"].to_numpy().astype(bool)
+    mass_ok_arr = rt["mass_ok"].to_numpy().astype(bool) if "mass_ok" in rt.columns else np.ones(len(bag_mol), dtype=bool)
+    sp_pmz = sp_aid = ad_nmol = ad_delta = ad_absz = None
+    if filter_mass_ok:
+        sp_meta = SpectrumStore(ROOT / "data/corpus/spectra_store")
+        sp_pmz = np.asarray(sp_meta.precursor_mz, dtype=np.float64)
+        sp_aid = np.asarray(sp_meta.adduct_id, dtype=np.int32)
+        parsed_ads = [parse_adduct(nm) for nm in sp_meta.adducts.names]
+        ad_nmol = np.array([p.n_mol if p is not None else 1 for p in parsed_ads], dtype=np.float64)
+        ad_delta = np.array([p.delta_mass - p.charge * ELECTRON if p is not None else 0.0 for p in parsed_ads], dtype=np.float64)
+        ad_absz = np.array([abs(p.charge) if p is not None else 1 for p in parsed_ads], dtype=np.float64)
+        del sp_meta
 
     raw_scans = rt["scans"].to_list()
     raw_all_scans = rt["all_scans"].to_list() if "all_scans" in rt.columns else raw_scans
@@ -101,12 +113,24 @@ def load_s2_fold(held: int = 0, balance: str = "np2") -> FoldData:
             a_rows = row_of[a_arr]
             a_ok = (a_rows >= 0) & clean[np.clip(a_rows, 0, len(clean) - 1)]
             a_kept = a_arr[a_ok]
+            if filter_mass_ok and len(a_kept) > 0 and sp_pmz is not None and sp_aid is not None and ad_nmol is not None and ad_delta is not None and ad_absz is not None:
+                aids = sp_aid[a_kept]
+                aid_ok = (aids >= 0) & (aids < len(ad_nmol))
+                aids_c = np.clip(aids, 0, len(ad_nmol) - 1)
+                exp_m = (ad_nmol[aids_c] * bag_mass[i] + ad_delta[aids_c]) / ad_absz[aids_c]
+                ppm_e = np.abs(sp_pmz[a_kept] - exp_m) / np.maximum(exp_m, 50.0) * 1.0e6
+                a_good = a_kept[aid_ok & np.isfinite(ppm_e) & (ppm_e <= 12.0)]
+                if len(a_good) > 0:
+                    a_kept = a_good
             bag_train_scans.append(a_kept if len(a_kept) > 0 else kept)
         else:
             bag_train_scans.append(kept)
         usable[i] = len(kept) > 0
 
-    fit_bags = np.flatnonzero(usable & fit_mol_mask[bag_mol])
+    fit_mask = usable & fit_mol_mask[bag_mol]
+    if filter_mass_ok:
+        fit_mask = fit_mask & mass_ok_arr
+    fit_bags = np.flatnonzero(fit_mask)
     held_bags = np.flatnonzero(usable & held_mol_mask[bag_mol])
 
     w = np.ones(len(fit_bags), dtype=np.float64)
@@ -415,7 +439,7 @@ def extract_bag_from_raw_scans(
         p_m = p_m_raw if has_pmz else 100.0
         ok = np.isfinite(mz_arr) & np.isfinite(it_arr) & (it_arr > 0.0) & (mz_arr > 1.0)
         if has_pmz:
-            ok = ok & (mz_arr <= p_m_raw + 2.0)
+            ok = ok & (mz_arr <= p_m_raw + 2.5)
         mz_arr, it_arr = mz_arr[ok], it_arr[ok]
         pmz[idx] = p_m
         if len(mz_arr) > 0:
@@ -1005,6 +1029,15 @@ class IndexedNegativeStore:
             self.neg_ik14_hash = np.load(mm_dir / "neg_ik14_hash.npy", mmap_mode="r") if (mm_dir / "neg_ik14_hash.npy").is_file() else None
             self.uniq_cache_rows_sorted = np.load(mm_dir / "uniq_cache_rows_sorted.npy", mmap_mode="r") if (mm_dir / "uniq_cache_rows_sorted.npy").is_file() else None
             self.uniq_cache_rows_orig = np.load(mm_dir / "uniq_cache_rows_orig.npy", mmap_mode="r") if (mm_dir / "uniq_cache_rows_orig.npy").is_file() else None
+            for arr_m in (
+                self.neg_cache_rows,
+                self.neg_strata,
+                self.neg_ik14_hash,
+                self.uniq_cache_rows_sorted,
+                self.uniq_cache_rows_orig,
+            ):
+                if arr_m is not None:
+                    random_access(arr_m)
         else:
             data = np.load(bank_path, allow_pickle=True)
             schema = str(data["schema"].item())

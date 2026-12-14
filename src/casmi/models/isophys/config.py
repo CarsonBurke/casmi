@@ -188,7 +188,7 @@ class TrainConfig:
     grad_accum: int = 1
     max_scans_per_bag: int = 4
     max_peaks_per_scan: int = 128
-    hits: int = 24
+    hits: int = 32
     edges_per_peak: float = 24.0
     row_len: int = 256
     chunk_len: int = 256
@@ -216,6 +216,7 @@ class TrainConfig:
     ce_scan_std: float = 1.5
     balance: str = "np2"
     use_all_scans: bool = False
+    filter_mass_ok: bool = False
     workers: int = 8
     seed: int = 0
     compile_mode: str = "default"

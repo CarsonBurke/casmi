@@ -659,12 +659,20 @@ def pack_bilateral_bag_tokens(
         ),
         dim=-1,
     )
-    peak_expl_raw = trunk_out["peak_explained"].detach().float()[q_idx]
-    obs_u_logit = torch.where(
-        q_has,
-        torch.logit(peak_expl_raw.clamp(1e-6, 1.0 - 1e-6)).clamp(-15.0, 15.0),
-        torch.full_like(q_w, -15.0),
-    )
+    if "peak_log_odds" in trunk_out:
+        peak_lo_raw = trunk_out["peak_log_odds"].detach().float()[q_idx]
+        obs_u_logit = torch.where(
+            q_has,
+            peak_lo_raw.clamp(-15.0, 30.0),
+            torch.full_like(q_w, -15.0),
+        )
+    else:
+        peak_expl_raw = trunk_out["peak_explained"].detach().float()[q_idx]
+        obs_u_logit = torch.where(
+            q_has,
+            torch.logit(peak_expl_raw.clamp(1e-6, 1.0 - 1e-6)).clamp(-15.0, 15.0),
+            torch.full_like(q_w, -15.0),
+        )
     out_pack: dict[str, torch.Tensor] = {
         "obs_feat": obs_feat,
         "obs_valid": obs_valid,

@@ -12,6 +12,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, IterableDataset
 
+from casmi.core.cache import release_random
 from casmi.core.molstore import Heavy3CutMolStore, MolStore
 from casmi.core.spectra import SpectrumStore
 from casmi.models.e2s.gpumatch import expand
@@ -121,6 +122,7 @@ class Phase1Dataset(IterableDataset):
         cdf = np.cumsum(f.bag_weights)
         cdf[-1] = 1.0
         pending = None
+        yielded = 0
 
         while True:
             records = []
@@ -227,6 +229,9 @@ class Phase1Dataset(IterableDataset):
                 )
             except (ValueError, BatchOverflow):
                 continue
+            yielded += 1
+            if yielded % 128 == 0:
+                release_random()
             yield {"tensors": tensors, "n_bags": b_idx, "n_pairs": b_idx}
 
 
@@ -278,6 +283,7 @@ class Phase2Dataset(IterableDataset):
         cdf = np.cumsum(f.bag_weights)
         cdf[-1] = 1.0
         pending = None
+        yielded_p2 = 0
 
         while True:
             bag_entries = []
@@ -547,6 +553,9 @@ class Phase2Dataset(IterableDataset):
                 swap_i_weight[0] = 1.0
                 swap_scale[:] = 1.0
 
+            yielded_p2 += 1
+            if yielded_p2 % 48 == 0:
+                release_random()
             yield {
                 "tensors": tensors,
                 "n_bags": max_bags,
@@ -935,7 +944,7 @@ def train(cfg: TrainConfig) -> dict:
         raise ValueError("IsoPhysConfig.adducts does not match SpectrumStore adducts.txt")
     del spectra_check
 
-    fold = load_s2_fold(cfg.held, cfg.balance)
+    fold = load_s2_fold(cfg.held, cfg.balance, filter_mass_ok=cfg.filter_mass_ok)
     model = IsoPhysModel(cfg.model).to(device)
     if cfg.init:
         ckpt = torch.load(cfg.init, map_location="cpu", weights_only=False)
@@ -1216,9 +1225,12 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--lr", type=float, default=4e-4)
     p.add_argument("--muon-lr", type=float, default=5e-3)
+    p.add_argument("--warmup-epochs", type=float, default=0.5)
     p.add_argument("--trunk-lr-scale", type=float, default=1.0)
     p.add_argument("--balance", type=str, default="np2")
     p.add_argument("--use-all-scans", action="store_true")
+    p.add_argument("--filter-mass-ok", action="store_true")
+    p.add_argument("--hits", type=int, default=32)
     p.add_argument("--max-peaks-per-scan", type=int, default=128)
     p.add_argument("--d-model", type=int, default=384)
     p.add_argument("--n-layers", type=int, default=8)
@@ -1333,9 +1345,12 @@ def main() -> None:
         workers=args.workers,
         lr=args.lr,
         muon_lr=args.muon_lr,
+        warmup_epochs=args.warmup_epochs,
         trunk_lr_scale=args.trunk_lr_scale,
         balance=args.balance,
         use_all_scans=args.use_all_scans,
+        filter_mass_ok=args.filter_mass_ok,
+        hits=args.hits,
         hard_neg_strata=args.hard_neg_strata,
         analog_index_path=args.analog_index_path,
         peak_contrast_weight=args.peak_contrast_weight,

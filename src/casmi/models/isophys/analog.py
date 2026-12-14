@@ -10,6 +10,7 @@ from numba import njit, prange
 from rdkit import Chem
 from rdkit.Chem import rdFingerprintGenerator
 
+from casmi.core.cache import random_access
 from casmi.core.molstore import MolRecord, MolStore
 from casmi.core.spectra import SpectrumStore
 from casmi.models.forward.reference import wl_hashes
@@ -340,7 +341,7 @@ class AnalogIndex:
             if schema != ANALOG_INDEX_SCHEMA:
                 raise ValueError(f"AnalogIndex schema mismatch: {schema!r} != {ANALOG_INDEX_SCHEMA!r}")
             pol = np.load(mm_dir / "pol.npy", mmap_mode="r")
-            return cls(
+            idx_obj = cls(
                 schema=schema,
                 mol_id=np.load(mm_dir / "mol_id.npy", mmap_mode="r"),
                 pol=pol,
@@ -359,6 +360,12 @@ class AnalogIndex:
                 pos_indices=np.load(mm_dir / "pos_indices.npy", mmap_mode="r"),
                 neg_indices=np.load(mm_dir / "neg_indices.npy", mmap_mode="r"),
             )
+            for nm in (
+                "mol_id", "pol", "adduct_id", "pmz", "mass", "ik14_hash", "cluster", "skel",
+                "fp_u64", "fp_bits", "ref_mz", "ref_w", "wl2_hashes", "wl2_off", "pos_indices", "neg_indices",
+            ):
+                random_access(getattr(idx_obj, nm))
+            return idx_obj
         d = np.load(path, allow_pickle=False)
         schema = str(d["schema"].item())
         if schema != ANALOG_INDEX_SCHEMA:
@@ -741,13 +748,16 @@ class AnalogNeighborCache:
             schema = (mm_dir / "schema.txt").read_text().strip()
             if schema != ANALOG_NBR_SCHEMA:
                 raise ValueError(f"AnalogNeighborCache schema mismatch: {schema!r} != {ANALOG_NBR_SCHEMA!r}")
-            return cls(
+            nbr_obj = cls(
                 schema=schema,
                 pos_idx=np.load(mm_dir / "pos_idx.npy", mmap_mode="r"),
                 pos_sim=np.load(mm_dir / "pos_sim.npy", mmap_mode="r"),
                 neg_idx=np.load(mm_dir / "neg_idx.npy", mmap_mode="r"),
                 neg_sim=np.load(mm_dir / "neg_sim.npy", mmap_mode="r"),
             )
+            for nm in ("pos_idx", "pos_sim", "neg_idx", "neg_sim"):
+                random_access(getattr(nbr_obj, nm))
+            return nbr_obj
         d = np.load(path, allow_pickle=False)
         schema = str(d["schema"].item())
         if schema != ANALOG_NBR_SCHEMA:
