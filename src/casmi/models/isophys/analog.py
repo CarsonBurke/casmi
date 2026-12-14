@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +17,7 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 
 from casmi.core.cache import random_access
-from casmi.core.chem import _morgan_bits_chunk
+from casmi.core.chem import PROTON, _morgan_bits_chunk, normalize_adduct_alias
 from casmi.core.molstore import MolRecord, MolStore, atom_features, bond_features
 from casmi.core.runtime import mp_context_clean, shard_workers
 from casmi.core.spectra import SpectrumStore
@@ -324,9 +326,8 @@ def unmapped_atom_mask_from_wl2(
     return np.int64(lo), np.int64(hi), cnt
 
 
-def _merge_ref_scans(
-    spectra: SpectrumStore,
-    sids: list[int],
+def _merge_ref_scans_raw(
+    scans: list[tuple[np.ndarray, np.ndarray, float]],
     charge: int,
     max_peaks: int = REF_MAX_PEAKS,
     bin_da: float = 0.005,
@@ -334,11 +335,9 @@ def _merge_ref_scans(
     all_mz: list[np.ndarray] = []
     all_w: list[np.ndarray] = []
     pmzs: list[float] = []
-    for sid in sids:
-        mz_raw, it_raw = spectra.peaks(int(sid))
+    for mz_raw, it_raw, pmz in scans:
         mz = np.asarray(mz_raw, dtype=np.float64)
         it = np.asarray(it_raw, dtype=np.float32)
-        pmz = float(spectra.precursor_mz[int(sid)])
         if not (np.isfinite(pmz) and pmz > 0.0):
             continue
         pmzs.append(pmz)
@@ -396,6 +395,17 @@ def _merge_ref_scans(
     out_mz[:nk] = kmz.astype(np.float32)
     out_w[:nk] = kw.astype(np.float16)
     return out_mz, out_w, ref_pmz
+
+
+def _merge_ref_scans(
+    spectra: SpectrumStore,
+    sids: list[int],
+    charge: int,
+    max_peaks: int = REF_MAX_PEAKS,
+    bin_da: float = 0.005,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    scans = [(spectra.peaks(int(sid))[0], spectra.peaks(int(sid))[1], float(spectra.precursor_mz[int(sid)])) for sid in sids]
+    return _merge_ref_scans_raw(scans, charge, max_peaks=max_peaks, bin_da=bin_da)
 
 
 @dataclass
@@ -497,11 +507,13 @@ class AnalogIndex:
             neg_indices=np.flatnonzero(pol < 0).astype(np.int32),
         )
 
-    def ensure_mmap(self, path: Path) -> Path:
+    def ensure_mmap(self, path: Path, *, overwrite: bool = False) -> Path:
         mm_dir = path.with_suffix(".mmap")
-        if mm_dir.is_dir() and (mm_dir / "schema.txt").is_file():
+        if not overwrite and mm_dir.is_dir() and (mm_dir / "schema.txt").is_file():
             return mm_dir
         tmp_dir = path.with_suffix(".mmap.tmp")
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir)
         tmp_dir.mkdir(parents=True, exist_ok=True)
         for name in (
             "mol_id", "pol", "adduct_id", "pmz", "mass", "ik14_hash", "cluster", "skel",
@@ -509,6 +521,8 @@ class AnalogIndex:
         ):
             np.save(tmp_dir / f"{name}.npy", np.asarray(getattr(self, name)))
         (tmp_dir / "schema.txt").write_text(self.schema + "\n")
+        if mm_dir.exists():
+            shutil.rmtree(mm_dir)
         tmp_dir.replace(mm_dir)
         return mm_dir
 
@@ -555,9 +569,16 @@ def _featurise_ext_smiles_chunk(args: tuple[list[str], bool]) -> tuple[np.ndarra
             fps[i] = np.packbits(arr, bitorder="little").view(np.uint64)
             bits[i] = len(on)
         if not fp_only:
-            skels[i] = np.uint64(int(skeleton_of(mol)) & ((1 << 64) - 1))
-            af = atom_features(mol)
-            bonds, bf = bond_features(mol)
+            try:
+                skels[i] = np.uint64(int(skeleton_of(mol)) & ((1 << 64) - 1))
+            except Exception:
+                skels[i] = np.uint64(0)
+            try:
+                af = atom_features(mol)
+                bonds, bf = bond_features(mol)
+            except (KeyError, ValueError):
+                wl2_list.append(np.zeros(0, dtype=np.uint64))
+                continue
             if len(af) > 0:
                 b_type = bf[:, 0].astype(np.int64) if len(bf) > 0 else np.zeros(0, dtype=np.int64)
                 wl2_list.append(np.sort(wl2_atom_hashes_from_record(af, bonds.astype(np.int64), b_type)))
@@ -599,6 +620,7 @@ def build_s2_analog_index(
     use_all_scans: bool = True,
     include_open_lib: bool = False,
     open_lib_dir: Path | None = None,
+    extra_ms2_parquets: Sequence[Path | str] | None = None,
     workers: int = 8,
     tanimoto_cutoff: float = 0.65,
 ) -> AnalogIndex:
@@ -667,6 +689,8 @@ def build_s2_analog_index(
     ext_entries: list[tuple[tuple[int, int], tuple[int, list[int]]]] = []
     ext_spectra: SpectrumStore | None = None
     ext_info: dict[int, tuple[bytes, float, np.uint64, np.ndarray, int, np.ndarray]] = {}
+    seen_ik_pol = {(bytes(fold.mol_ik14[mid]), pol) for (mid, pol), _ in entries}
+    held_fps_cache: tuple[np.ndarray, np.ndarray] | None = None
     if include_open_lib:
         lib_root = open_lib_dir if open_lib_dir is not None else (ROOT / "data/library_open_v2")
         meta_j = json.loads((lib_root / "library.json").read_text())
@@ -681,7 +705,6 @@ def build_s2_analog_index(
             (pl.col("store_row") >= first_added_row)
             & (pl.col("ppm").is_null() | (pl.col("ppm").abs() <= 12.0))
         )
-        seen_ik_pol = {(bytes(fold.mol_ik14[mid]), pol) for (mid, pol), _ in entries}
         ext_by_mpa: dict[tuple[int, int, int], list[int]] = {}
         ext_aids = np.asarray(ext_spectra.adduct_id, dtype=np.int32)
         for mid_e, srow_e in zip(ext_sq["mol_id"].to_list(), ext_sq["store_row"].to_list(), strict=True):
@@ -747,8 +770,12 @@ def build_s2_analog_index(
                     ext_ok_mask[idx_u] = False
             held_mids = np.flatnonzero(fold.held_mol_mask)
             if len(held_mids) > 0 and ext_ok_mask.any():
-                held_smis = [fold.mol_smiles[int(m)] for m in held_mids.tolist()]
-                held_fps_h, held_bits_h, _, _ = _featurise_ext_smiles(held_smis, workers=workers, fp_only=True)
+                if held_fps_cache is None:
+                    held_smis = [fold.mol_smiles[int(m)] for m in held_mids.tolist()]
+                    held_fps_h, held_bits_h, _, _ = _featurise_ext_smiles(held_smis, workers=workers, fp_only=True)
+                    held_fps_cache = (held_fps_h, held_bits_h)
+                else:
+                    held_fps_h, held_bits_h = held_fps_cache
                 ok_idx = np.flatnonzero(ext_ok_mask)
                 _, max_sim = topk_tanimoto_cpu(ext_fps[ok_idx], ext_bits[ok_idx], held_fps_h, held_bits_h, 1)
                 bad_tan = max_sim[:, 0] >= float(tanimoto_cutoff)
@@ -775,7 +802,184 @@ def build_s2_analog_index(
                     seen_ik_pol.add((key_b, pol))
                     ext_entries.append(((mid_e, pol), val))
 
-    n_e = len(entries) + len(ext_entries)
+    pq_entries: list[
+        tuple[bytes, int, int, float, np.uint64, np.ndarray, int, np.ndarray, list[tuple[np.ndarray, np.ndarray, float]]]
+    ] = []
+    if extra_ms2_parquets:
+        from casmi.pipeline.crossfit import c1_gate
+
+        ad_name_to_id = {name: i for i, name in enumerate(ad_names)}
+        held_ik_pq = fold.held_ik14_set if fit_only else set()
+        held_sk_pq = fold.held_skel_set if fit_only else set()
+        pq_by_kpa: dict[tuple[bytes, int, int], list[tuple[np.ndarray, np.ndarray, float]]] = {}
+        pq_meta: dict[bytes, tuple[str, float]] = {}
+        pq_banned: set[bytes] = set()
+        for raw_pq in extra_ms2_parquets:
+            pq_p = Path(raw_pq)
+            if not pq_p.is_file():
+                continue
+            df_pq = pl.read_parquet(pq_p)
+            cols_pq = set(df_pq.columns)
+            if "high_res" in cols_pq:
+                df_pq = df_pq.filter(pl.col("high_res").fill_null(False))
+            if "admissible" in cols_pq:
+                df_pq = df_pq.filter(pl.col("admissible").fill_null(False))
+            if "ms_type" in cols_pq:
+                df_pq = df_pq.filter(pl.col("ms_type") == "MS2")
+            if df_pq.height == 0:
+                continue
+            mz_c = "ms2_mzs" if "ms2_mzs" in cols_pq else ("mzs" if "mzs" in cols_pq else None)
+            in_c = (
+                "ms2_normalized_intensities"
+                if "ms2_normalized_intensities" in cols_pq
+                else ("intensities" if "intensities" in cols_pq else None)
+            )
+            smi_c = "normalized_smiles" if "normalized_smiles" in cols_pq else ("smiles" if "smiles" in cols_pq else None)
+            key_c = (
+                "metric_key"
+                if "metric_key" in cols_pq
+                else ("inchikey14" if "inchikey14" in cols_pq else ("key" if "key" in cols_pq else ("inchikey" if "inchikey" in cols_pq else None)))
+            )
+            if not mz_c or not in_c or not smi_c or not key_c or "precursor_mz" not in cols_pq:
+                continue
+            mode_c = "ionization_mode" if "ionization_mode" in cols_pq else ("ion_mode" if "ion_mode" in cols_pq else ("mode" if "mode" in cols_pq else None))
+            mass_c = "mass" if "mass" in cols_pq else ("exact_mass" if "exact_mass" in cols_pq else None)
+            ik14_c = "inchikey14" if "inchikey14" in cols_pq else ("ik14" if "ik14" in cols_pq else None)
+            keys_l = df_pq[key_c].cast(pl.String).fill_null("").to_list()
+            ik14_l = df_pq[ik14_c].cast(pl.String).fill_null("").to_list() if ik14_c else [""] * df_pq.height
+            raw_ik_l = df_pq["raw_ik14"].cast(pl.String).fill_null("").to_list() if "raw_ik14" in cols_pq else [""] * df_pq.height
+            train_ik_l = df_pq["train_ik14s"].to_list() if "train_ik14s" in cols_pq else [None] * df_pq.height
+            smis_l = df_pq[smi_c].cast(pl.String).fill_null("").to_list()
+            adds_l = df_pq["adduct"].cast(pl.String).fill_null("").to_list() if "adduct" in cols_pq else [""] * df_pq.height
+            modes_l = df_pq[mode_c].cast(pl.String).fill_null("").to_list() if mode_c else [""] * df_pq.height
+            masses_l = df_pq[mass_c].cast(pl.Float64).fill_null(np.nan).to_list() if mass_c else [float("nan")] * df_pq.height
+            pmzs_l = df_pq["precursor_mz"].cast(pl.Float64).fill_null(np.nan).to_list()
+            mzs_l = df_pq[mz_c].to_list()
+            ins_l = df_pq[in_c].to_list()
+            dimer_l = (
+                df_pq["is_dimer"].cast(pl.Boolean, strict=False).fill_null(False).to_list()
+                if "is_dimer" in cols_pq
+                else [False] * df_pq.height
+            )
+            for r_i in range(df_pq.height):
+                smi_s = smis_l[r_i]
+                if not smi_s:
+                    continue
+                k_raw = keys_l[r_i] or ik14_l[r_i]
+                if not k_raw:
+                    continue
+                k_s = k_raw[:14] if len(k_raw) > 14 else k_raw
+                key_b = k_s.encode("ascii", errors="ignore")
+                if not key_b or key_b in pq_banned:
+                    continue
+                pol = int(c1_gate.polarity_code(modes_l[r_i], adds_l[r_i]))
+                if pol == 0 or (key_b, pol) in seen_ik_pol:
+                    continue
+                if fit_only:
+                    leak = key_b in held_ik_pq
+                    if not leak and ik14_l[r_i]:
+                        leak = ik14_l[r_i][:14].encode("ascii", errors="ignore") in held_ik_pq
+                    if not leak and raw_ik_l[r_i]:
+                        leak = raw_ik_l[r_i][:14].encode("ascii", errors="ignore") in held_ik_pq
+                    if not leak and train_ik_l[r_i]:
+                        for a_t in train_ik_l[r_i]:
+                            if a_t and str(a_t).encode("ascii", errors="ignore") in held_ik_pq:
+                                leak = True
+                                break
+                    if leak:
+                        pq_banned.add(key_b)
+                        continue
+                mz_r = mzs_l[r_i]
+                in_r = ins_l[r_i]
+                if mz_r is None or in_r is None or len(mz_r) == 0 or len(mz_r) != len(in_r):
+                    continue
+                pmz_v = float(pmzs_l[r_i])
+                if not (np.isfinite(pmz_v) and pmz_v > 0.0):
+                    continue
+                add_raw = adds_l[r_i]
+                is_dim = bool(dimer_l[r_i]) or bool(c1_gate.is_dimer_adduct(add_raw))
+                mass_v = float(masses_l[r_i])
+                if not (np.isfinite(mass_v) and mass_v > 0.0):
+                    mass_v = float(c1_gate.query_neutral_mass(pmz_v, add_raw, pol=pol))
+                if not (np.isfinite(mass_v) and mass_v > 0.0):
+                    continue
+                if is_dim:
+                    aid_r = -1
+                    eff_pmz = mass_v + PROTON if pol > 0 else mass_v - PROTON
+                else:
+                    ad_norm = normalize_adduct_alias(add_raw)
+                    aid_r = ad_name_to_id.get(ad_norm, -1)
+                    eff_pmz = pmz_v
+                pq_by_kpa.setdefault((key_b, pol, aid_r), []).append(
+                    (np.asarray(mz_r, dtype=np.float64), np.asarray(in_r, dtype=np.float32), float(eff_pmz))
+                )
+                if key_b not in pq_meta:
+                    pq_meta[key_b] = (smi_s, mass_v)
+
+        pq_best: dict[tuple[bytes, int], tuple[int, list[tuple[np.ndarray, np.ndarray, float]]]] = {}
+        for (key_b, pol, aid_r), scans_l in pq_by_kpa.items():
+            if key_b in pq_banned or (key_b, pol) in seen_ik_pol:
+                continue
+            pref = pref_pos if pol > 0 else pref_neg
+            p_rank = pref.get(ad_names[aid_r], 99) if aid_r >= 0 else 100
+            k_kp = (key_b, pol)
+            if k_kp not in pq_best:
+                pq_best[k_kp] = (aid_r, scans_l)
+            else:
+                cur_aid, cur_scans = pq_best[k_kp]
+                cur_rank = pref.get(ad_names[cur_aid], 99) if cur_aid >= 0 else 100
+                cur_known = cur_aid >= 0
+                new_known = aid_r >= 0
+                if (new_known and not cur_known) or (
+                    new_known == cur_known
+                    and (
+                        (len(scans_l) > len(cur_scans))
+                        or (len(scans_l) == len(cur_scans) and p_rank < cur_rank)
+                    )
+                ):
+                    pq_best[k_kp] = (aid_r, scans_l)
+
+        pq_keys_uniq = sorted({k_b for (k_b, _) in pq_best})
+        pq_smis_uniq = [pq_meta[k_b][0] for k_b in pq_keys_uniq]
+        pq_fps, pq_bits, pq_skels, pq_wl2 = _featurise_ext_smiles(pq_smis_uniq, workers=workers)
+        pq_ok_mask = pq_bits > 0
+        if fit_only and len(pq_keys_uniq) > 0:
+            for idx_u, sk_val in enumerate(pq_skels.tolist()):
+                if sk_val != 0 and int(sk_val) in held_sk_pq:
+                    pq_ok_mask[idx_u] = False
+            held_mids = np.flatnonzero(fold.held_mol_mask)
+            if len(held_mids) > 0 and pq_ok_mask.any():
+                if held_fps_cache is None:
+                    held_smis = [fold.mol_smiles[int(m)] for m in held_mids.tolist()]
+                    held_fps_h, held_bits_h, _, _ = _featurise_ext_smiles(held_smis, workers=workers, fp_only=True)
+                    held_fps_cache = (held_fps_h, held_bits_h)
+                else:
+                    held_fps_h, held_bits_h = held_fps_cache
+                ok_idx = np.flatnonzero(pq_ok_mask)
+                _, max_sim = topk_tanimoto_cpu(pq_fps[ok_idx], pq_bits[ok_idx], held_fps_h, held_bits_h, 1)
+                bad_tan = max_sim[:, 0] >= float(tanimoto_cutoff)
+                pq_ok_mask[ok_idx[bad_tan]] = False
+
+        pq_feat_map: dict[bytes, tuple[float, np.uint64, np.ndarray, int, np.ndarray]] = {}
+        for idx_u, key_b in enumerate(pq_keys_uniq):
+            if not pq_ok_mask[idx_u]:
+                continue
+            pq_feat_map[key_b] = (
+                pq_meta[key_b][1],
+                np.uint64(pq_skels[idx_u]),
+                pq_fps[idx_u],
+                int(pq_bits[idx_u]),
+                pq_wl2[idx_u],
+            )
+        for (key_b, pol), (aid_r, scans_l) in sorted(pq_best.items()):
+            feat_t = pq_feat_map.get(key_b)
+            if feat_t is None or (key_b, pol) in seen_ik_pol:
+                continue
+            seen_ik_pol.add((key_b, pol))
+            mass_e, sk_e, fp_e, bits_e, w2_e = feat_t
+            pq_entries.append((key_b, pol, aid_r, mass_e, sk_e, fp_e, bits_e, w2_e, scans_l))
+
+    n_e = len(entries) + len(ext_entries) + len(pq_entries)
     mol_id = np.empty(n_e, dtype=np.int64)
     pol_arr = np.empty(n_e, dtype=np.int8)
     adduct_id = np.empty(n_e, dtype=np.int32)
@@ -838,6 +1042,29 @@ def build_s2_analog_index(
             wl2_off[kept + 1] = wl2_off[kept] + len(w2_e)
             kept += 1
 
+    if pq_entries:
+        pq_id_base = 10_000_000
+        for seq_i, (key_b, pol, aid_r, mass_e, sk_e, fp_e, bits_e, w2_e, scans_l) in enumerate(pq_entries):
+            rmz, rw, rpmz = _merge_ref_scans_raw(scans_l, pol, max_peaks=REF_MAX_PEAKS)
+            if rpmz <= 0.0 or float(rw.sum()) <= 0.0:
+                continue
+            neg_id = -(pq_id_base + seq_i)
+            mol_id[kept] = neg_id
+            pol_arr[kept] = pol
+            adduct_id[kept] = aid_r
+            pmz_arr[kept] = rpmz
+            mass_arr[kept] = mass_e
+            ik14_arr[kept] = hash_ik14_bytes(key_b)
+            cl_arr[kept] = neg_id
+            skel_arr[kept] = sk_e
+            fp_u64[kept] = fp_e
+            fp_bits[kept] = bits_e
+            ref_mz[kept] = rmz
+            ref_w[kept] = rw
+            wl2_list.append(w2_e)
+            wl2_off[kept + 1] = wl2_off[kept] + len(w2_e)
+            kept += 1
+
     wl2_cat = np.concatenate(wl2_list) if wl2_list else np.zeros(0, dtype=np.uint64)
     idx = AnalogIndex(
         schema=ANALOG_INDEX_SCHEMA,
@@ -858,7 +1085,10 @@ def build_s2_analog_index(
         pos_indices=np.flatnonzero(pol_arr[:kept] > 0).astype(np.int32),
         neg_indices=np.flatnonzero(pol_arr[:kept] < 0).astype(np.int32),
     )
-    idx.save(out_path)
+    if out_path.suffix == ".mmap":
+        idx.ensure_mmap(out_path, overwrite=True)
+    else:
+        idx.save(out_path)
     return idx
 
 
@@ -1285,7 +1515,7 @@ def compute_analog_alignment_gpu(
         best_eu = diff_u.gather(-1, best_ju.unsqueeze(-1)).squeeze(-1)
         prec_u = torch.where(has_hu, torch.exp((-best_eu / tol_abs).clamp(min=-20.0)), torch.zeros_like(best_eu))
 
-        same_ad = obs_adduct == rad[:, None]
+        same_ad = (obs_adduct >= 0) & (obs_adduct == rad[:, None])
         dm_same = (obs_pmz - rpmz[:, None]).float()
         dm_diff = (cand_mass - rmass).float()[:, None].expand(B, P)
         dm_use = torch.where(same_ad, dm_same, dm_diff)
@@ -1348,11 +1578,13 @@ def compute_analog_alignment_gpu(
         sh_reg_ok = sh_reg_ok + reg_s_ok_m * gate_m[:, None]
         sh_reg_bad = sh_reg_bad + reg_s_bad_m * gate_m[:, None]
 
-        q_w_tot = qw.sum(dim=1).clamp(min=1e-6)
+        q_w_tot = torch.where((obs_charge.float() * rpol[:, None]) > 0.0, qw, torch.zeros_like(qw)).sum(dim=1).clamp(
+            min=1e-6
+        )
         q_expl_u = torch.where(has_hu, qw, torch.zeros_like(qw)).sum(dim=1) / q_w_tot
         q_expl_s = torch.where(has_hs & (~has_hu), qw, torch.zeros_like(qw)).sum(dim=1) / q_w_tot
         r_hit_u = hit_u.any(dim=1)
-        r_hit_s = hit_s.any(dim=1) & (~r_hit_u)
+        r_hit_s = (hit_s | hit_s2).any(dim=1) & (~r_hit_u)
         r_sum = rw.sum(dim=1).clamp(min=1e-6)
         r_expl_u = torch.where(r_hit_u, rw, torch.zeros_like(rw)).sum(dim=1) / r_sum
         r_expl_s = torch.where(r_hit_s, rw, torch.zeros_like(rw)).sum(dim=1) / r_sum
@@ -1417,10 +1649,22 @@ def main() -> None:
     p.add_argument("--held", type=int, default=0)
     p.add_argument("--all", action="store_true")
     p.add_argument("--include-open-lib", action="store_true")
+    p.add_argument("--include-open-ext", action="store_true")
+    p.add_argument("--extra-ms2-parquet", action="append", default=[])
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--tanimoto-cutoff", type=float, default=0.65)
     p.add_argument("--out", type=str, required=True)
     args = p.parse_args()
+
+    extra_pqs: list[Path] = [Path(x) for x in args.extra_ms2_parquet]
+    if args.include_open_ext:
+        for cand_p in (
+            ROOT / "data/tmp/crossfit_20261212/open_ext_v4_ms2_hr.parquet",
+            ROOT / "data/tmp/crossfit_20261212/open_ext_wave2_ms2_hr.parquet",
+            ROOT / "data/raw/massbank_2026/massbank_2026_11_netnew_ms2_hr.parquet",
+        ):
+            if cand_p.is_file() and cand_p not in extra_pqs:
+                extra_pqs.append(cand_p)
 
     fold = load_s2_fold(args.held, "np3_v4", filter_mass_ok=True)
     out_p = Path(args.out)
@@ -1430,13 +1674,17 @@ def main() -> None:
         fit_only=not args.all,
         use_all_scans=True,
         include_open_lib=args.include_open_lib,
+        extra_ms2_parquets=extra_pqs or None,
         workers=args.workers,
         tanimoto_cutoff=args.tanimoto_cutoff,
     )
-    idx.ensure_mmap(out_p)
+    if out_p.suffix != ".mmap":
+        idx.ensure_mmap(out_p, overwrite=True)
     n_ext = int((idx.mol_id < 0).sum())
+    n_ext_pos = int(((idx.mol_id < 0) & (idx.pol > 0)).sum())
+    n_ext_neg = int(((idx.mol_id < 0) & (idx.pol < 0)).sum())
     print(
-        f"built {out_p}: entries={len(idx.mol_id)} (pos={len(idx.pos_indices)}, neg={len(idx.neg_indices)}, ext={n_ext})",
+        f"built {out_p}: entries={len(idx.mol_id)} (pos={len(idx.pos_indices)}, neg={len(idx.neg_indices)}, ext={n_ext}, ext_pos={n_ext_pos}, ext_neg={n_ext_neg})",
         flush=True,
     )
 

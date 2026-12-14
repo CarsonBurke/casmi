@@ -1887,6 +1887,7 @@ class OnlineC3Engine:
                 np.array([bool(nb["is_plausible_edit"]) for nb in nbs], dtype=np.bool_),
                 np.array([int(nb["n_spec_hits"]) for nb in nbs], dtype=np.int32),
                 withhold_own=True,
+                is_neural=np.array([bool(nb.get("is_neural", False)) for nb in nbs], dtype=np.bool_),
             )
             out[m] = an_res["joint_chem"].astype(np.float32)
         return out

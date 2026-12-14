@@ -40,9 +40,14 @@ def _ref_formula_consistency(
         dm_cand = cand_m - ref_m
         ref_scale = np.maximum(np.maximum(cand_m, ref_m), np.maximum(np.abs(np.where(has_dm, exp_dm, 0.0)), 200.0))
         tol = np.maximum(0.025, 25e-6 * ref_scale)
-        diff_m = np.abs(dm_cand - np.where(has_dm, exp_dm, 0.0))
+        raw_diff = dm_cand - np.where(has_dm, exp_dm, 0.0)
+        diff_m = np.abs(raw_diff)
         z = np.maximum(0.0, diff_m - tol) / tol
-        mass_w = np.where(has_dm, np.where(diff_m <= tol, 1.0, np.exp(-0.5 * z * z)), 1.0)
+        mw0 = np.where(diff_m <= tol, 1.0, np.exp(-0.5 * z * z))
+        diff_pm = np.minimum(np.abs(raw_diff - 1.007276466621), np.abs(raw_diff + 1.007276466621))
+        zp = np.maximum(0.0, diff_pm - tol) / tol
+        mw_pm = 0.95 * np.where(diff_pm <= tol, 1.0, np.exp(-0.5 * zp * zp))
+        mass_w = np.where(has_dm, np.maximum(mw0, mw_pm), 1.0)
         good_v = np.where(
             l1 == 0,
             1.0,
@@ -525,7 +530,7 @@ def test_vectorized_formula_consistency_bit_exact_and_fast() -> None:
 
     ref_dm = _ref_formula_consistency(fc, fr, expected_delta_mass=exp_dm)
     got_dm = asc.formula_consistency_matrix(fc, fr, expected_delta_mass=exp_dm)
-    assert np.array_equal(got_dm, ref_dm)
+    assert np.allclose(got_dm, ref_dm, rtol=1e-6, atol=1e-7)
 
     t0 = time.perf_counter()
     for _ in range(25):

@@ -5478,10 +5478,12 @@ def predict_dataframe(
                                             "n_spec_hits": 1,
                                             "delta_mass": dm,
                                             "ref_nm": rnm,
+                                            "is_neural": True,
                                         }
                                     elif sj_nn > float(prev["sim_joint"]):
                                         upd = dict(prev)
                                         upd["sim_joint"] = sj_nn
+                                        upd["is_neural"] = True
                                         by_k[str(prev.get("ref_metric_key") or canon_smi_k)] = upd
                                 analog_neighbors_by_mol[mid] = sorted(
                                     by_k.values(), key=lambda r: -float(r["sim_joint"])
@@ -5762,6 +5764,7 @@ def predict_dataframe(
                         np.array([int(nb["n_spec_hits"]) for nb in nbs], dtype=np.int32),
                         withhold_own=cfg.analog_withhold_own,
                         delta_mass=exp_dm,
+                        is_neural=np.array([bool(nb.get("is_neural", False)) for nb in nbs], dtype=np.bool_),
                     )
                     valid_pos_arr = np.asarray(valid_c_pos, dtype=np.int64)
                     full_an = np.zeros(len(cand_smis[i]), dtype=np.float64)
@@ -6676,24 +6679,37 @@ def predict_dataframe(
                         elif "excl_ik14_hashes" in fb_sig:
                             iso_an_mod = importlib.import_module("casmi.models.isophys.analog")
                             h_fn = iso_an_mod.hash_ik14_bytes
+                            fb_mk_aliases = _get_analog_mk_aliases(assets) if assets.analog_index is not None else None
+                            fb_raw_rk = set(mask.removed_keys) if (mask is not None and mask.removed_keys) else None
+                            fb_exp_rk = (
+                                _expand_analog_removed_keys(assets.analog_index, fb_raw_rk, fb_mk_aliases)
+                                if (fb_raw_rk and assets.analog_index is not None)
+                                else fb_raw_rk
+                            )
                             fb_iso_kw["analog_index"] = fb_iso_an
                             fb_iso_kw["excl_ik14_hashes"] = (
-                                {int(h_fn(str(k).encode("ascii", errors="ignore"))) for k in mask.removed_keys if k}
-                                if (mask is not None and mask.removed_keys)
+                                {int(h_fn(str(k).encode("ascii", errors="ignore"))) for k in fb_exp_rk if k}
+                                if fb_exp_rk
                                 else None
                             )
                             if "per_bag_excl_ik14_hashes" in fb_sig and mask is not None and mask.per_mol_removed_keys:
-                                fb_iso_kw["per_bag_excl_ik14_hashes"] = [
-                                    (
-                                        {
-                                            int(h_fn(str(k).encode("ascii", errors="ignore")))
-                                            for k in mask.per_mol_removed_keys.get(mol_ids[fb_tasks[t_i][0]], ())
-                                            if k
-                                        }
+                                fb_excl_per_bag: list[set[int] | None] = []
+                                for t_i in fb_non_empty:
+                                    pm_raw = mask.per_mol_removed_keys.get(mol_ids[fb_tasks[t_i][0]], ())
+                                    if pm_raw and assets.analog_index is not None:
+                                        pm_exp = (
+                                            _expand_analog_removed_keys(
+                                                assets.analog_index, set(pm_raw), fb_mk_aliases
+                                            )
+                                            or set()
+                                        )
+                                    else:
+                                        pm_exp = set(pm_raw) if pm_raw else set()
+                                    fb_excl_per_bag.append(
+                                        {int(h_fn(str(k).encode("ascii", errors="ignore"))) for k in pm_exp if k}
                                         or None
                                     )
-                                    for t_i in fb_non_empty
-                                ]
+                                fb_iso_kw["per_bag_excl_ik14_hashes"] = fb_excl_per_bag
                 fb_iso_out = None
                 try:
                     if len(iso_models) == 1:

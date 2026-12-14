@@ -39,7 +39,7 @@ EDIT_FORMULA_DELTAS: np.ndarray = np.unique(
         ]
         + [
             np.asarray(formula_vector(parse_formula(f)), dtype=np.int16)[None, :] * s
-            for f in ("H2", "O", "H2O", "CO", "C2H4", "O2", "CO2", "SO3", "HPO3")
+            for f in ("H2", "O", "H2O", "CO", "C2H4", "O2", "CO2", "SO3", "HPO3", "CH3")
             for s in (1, -1)
         ]
     ),
@@ -428,9 +428,8 @@ def _formula_consistency_kernel(
                         r_idx = mid - 1
             if use_dm:
                 if ref_has_dm[j]:
-                    diff_m = (cm - ref_m[j]) - exp_dm[j]
-                    if diff_m < 0.0:
-                        diff_m = -diff_m
+                    raw_diff = (cm - ref_m[j]) - exp_dm[j]
+                    diff_m = raw_diff if raw_diff >= 0.0 else -raw_diff
                     ref_scale = cm if cm > ref_m[j] else ref_m[j]
                     if ref_scale < 200.0:
                         ref_scale = 200.0
@@ -442,6 +441,20 @@ def _formula_consistency_kernel(
                     else:
                         z = (diff_m - eff_tol) / eff_tol
                         mass_w = np.exp(-0.5 * z * z)
+                        dp = raw_diff - 1.007276466621
+                        if dp < 0.0:
+                            dp = -dp
+                        dm_p = raw_diff + 1.007276466621
+                        if dm_p < 0.0:
+                            dm_p = -dm_p
+                        diff_pm = dp if dp < dm_p else dm_p
+                        if diff_pm <= eff_tol:
+                            mw_pm = 0.95
+                        else:
+                            zp = (diff_pm - eff_tol) / eff_tol
+                            mw_pm = 0.95 * np.exp(-0.5 * zp * zp)
+                        if mw_pm > mass_w:
+                            mass_w = mw_pm
                 else:
                     mass_w = 1.0
                 if l1 == 0:
@@ -519,6 +532,7 @@ def neighbor_propagation_scores(
     withhold_own: bool = False,
     sim_joint_raw: np.ndarray | None = None,
     delta_mass: np.ndarray | None = None,
+    is_neural: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     n_c = len(cand_keys)
     if n_c == 0 or len(ref_keys) == 0:
@@ -541,13 +555,17 @@ def neighbor_propagation_scores(
         * np.minimum(np.maximum(np.asarray(n_spec_hits, dtype=np.float32) - 1.0, 0.0), float(SPEC_HIT_MAX_EXTRA))
     ).astype(np.float32)
     max_cal = np.minimum(1.0, pk_shrink * spec_mult).astype(np.float32)
+    sj_clipped = np.clip(np.asarray(sim_joint, dtype=np.float32), 0.0, 1.0).astype(np.float32)
     if sim_joint_raw is not None:
         sj_eff = np.minimum(
             1.0,
             np.clip(np.asarray(sim_joint_raw, dtype=np.float32), 0.0, 1.0) * pk_shrink * spec_mult,
         ).astype(np.float32)
     else:
-        sj_eff = np.minimum(np.clip(np.asarray(sim_joint, dtype=np.float32), 0.0, 1.0), max_cal).astype(np.float32)
+        sj_eff = np.minimum(sj_clipped, max_cal).astype(np.float32)
+    if is_neural is not None and len(is_neural) == len(n_unsh):
+        is_nn = np.asarray(is_neural, dtype=np.bool_)
+        sj_eff = np.where(is_nn, sj_clipped, sj_eff).astype(np.float32)
 
     scale_cal = np.float32(JOINT_SCALE_CAL ** (float(power) - 2.0))
     sim_classic = np.minimum(1.0, np.clip(np.maximum(sim_unsh, sim_sh).astype(np.float32), 0.0, 1.0) * pk_shrink)

@@ -1021,6 +1021,8 @@ def _build_dense_queries(
     *,
     neutral_loss: bool,
     device: torch.device,
+    nm: np.ndarray | None = None,
+    pol_sign: float = 1.0,
 ) -> torch.Tensor:
     n_spec = len(off) - 1
     out = torch.zeros((N_BINS, n_spec), dtype=torch.float32, device=device)
@@ -1030,13 +1032,33 @@ def _build_dense_queries(
     col_idx = np.repeat(np.arange(n_spec, dtype=np.int64), counts)
     mz_f64 = np.asarray(mz, dtype=np.float64)
     in_f32 = np.asarray(inten, dtype=np.float32)
-    vals_x = np.repeat(np.asarray(pmz, dtype=np.float64), counts) - mz_f64 if neutral_loss else mz_f64
+    pmz_f64 = np.asarray(pmz, dtype=np.float64)
+    vals_x = np.repeat(pmz_f64, counts) - mz_f64 if neutral_loss else mz_f64
     ok = (vals_x >= 0.0) & (vals_x < MAX_MZ_BIN) & (in_f32 > np.float32(0.0))
-    if not ok.any():
+    c_parts: list[np.ndarray] = []
+    b_parts: list[np.ndarray] = []
+    w_parts: list[np.ndarray] = []
+    if ok.any():
+        c_parts.append(col_idx[ok])
+        b_parts.append(np.clip(np.floor(vals_x[ok] / BIN_WIDTH + 0.5).astype(np.int64), 0, N_BINS - 1))
+        w_parts.append(np.sqrt(in_f32[ok]))
+    if neutral_loss and nm is not None:
+        nm_f64 = np.asarray(nm, dtype=np.float64)
+        dual_spec = np.isfinite(nm_f64) & (np.abs(pmz_f64 - nm_f64) > 2.5)
+        if dual_spec.any():
+            nm_shift = nm_f64 + float(pol_sign) * 1.007276466812
+            dual_pk = np.repeat(dual_spec, counts)
+            vals_x2 = np.repeat(nm_shift, counts) - mz_f64
+            ok2 = dual_pk & (vals_x2 >= 0.0) & (vals_x2 < MAX_MZ_BIN) & (in_f32 > np.float32(0.0))
+            if ok2.any():
+                c_parts.append(col_idx[ok2])
+                b_parts.append(np.clip(np.floor(vals_x2[ok2] / BIN_WIDTH + 0.5).astype(np.int64), 0, N_BINS - 1))
+                w_parts.append((np.float32(0.85) * np.sqrt(in_f32[ok2])).astype(np.float32))
+    if not c_parts:
         return out
-    c0 = col_idx[ok]
-    b0 = np.clip(np.floor(vals_x[ok] / BIN_WIDTH + 0.5).astype(np.int64), 0, N_BINS - 1)
-    w0 = np.sqrt(in_f32[ok])
+    c0 = c_parts[0] if len(c_parts) == 1 else np.concatenate(c_parts)
+    b0 = b_parts[0] if len(b_parts) == 1 else np.concatenate(b_parts)
+    w0 = w_parts[0] if len(w_parts) == 1 else np.concatenate(w_parts)
 
     norms = np.zeros(n_spec, dtype=np.float64)
     np.add.at(norms, c0, (w0.astype(np.float64)) ** 2)
@@ -2502,6 +2524,7 @@ class AnalogIndex:
 
         agg: dict[str, dict[str, tuple[float, float, float, float, int, int, float, float, str, str, int, int]]] = {}
         spec_best: dict[tuple[str, str], dict[int, float]] = {}
+        matched_pols: dict[tuple[str, str], set[int]] = {}
 
         for pol in (1, -1):
             pidx = self.by_pol[pol]
@@ -2562,7 +2585,16 @@ class AnalogIndex:
                 qf_d = _build_dense_queries(c_mz, c_in, c_off, c_pmz, neutral_loss=False, device=self.device)
                 scores_f = torch.sparse.mm(coo_f_dev, qf_d).T
                 del qf_d
-                qn_d = _build_dense_queries(c_mz, c_in, c_off, c_pmz, neutral_loss=True, device=self.device)
+                qn_d = _build_dense_queries(
+                    c_mz,
+                    c_in,
+                    c_off,
+                    c_pmz,
+                    neutral_loss=True,
+                    device=self.device,
+                    nm=q_nms[c_idx],
+                    pol_sign=1.0 if pol > 0 else -1.0,
+                )
                 scores_n = torch.sparse.mm(coo_n_dev, qn_d).T
                 del qn_d
                 q_nm_chunk = torch.from_numpy(q_nms[c_idx].astype(np.float32)).to(self.device)
@@ -2666,6 +2698,7 @@ class AnalogIndex:
                     sb = spec_best.setdefault((mid, rkey), {})
                     if sv > sb.get(qi, 0.0):
                         sb[qi] = sv
+                    matched_pols.setdefault((mid, rkey), set()).add(pol_i)
                 d_mol = agg.setdefault(mid, {})
                 prev = d_mol.get(rkey)
                 if prev is None or sv > prev[0]:
@@ -2694,10 +2727,31 @@ class AnalogIndex:
                 sb = spec_best.get((mid, rkey))
                 n_hits = len(sb) if sb else 0
                 sim_sum = float(sum(sb.values())) if sb else sv_base
-                sv_rank = min(1.0, sv_base * (1.0 + 0.08 * min(max(n_hits - 1, 0), 3)))
+                mpols = matched_pols.get((mid, rkey))
+                corrob = 1.06 if (mpols is not None and len(mpols) >= 2) else 1.0
+                sv_rank = min(1.0, sv_base * (1.0 + 0.08 * min(max(n_hits - 1, 0), 3)) * corrob)
                 scored.append((sv_rank, rkey, vals, n_hits, sim_sum))
             scored.sort(key=lambda item: -item[0])
-            for rank_i, (sv_rank, rkey, vals, n_hits, sim_sum) in enumerate(scored[:top_k]):
+            selected = scored[:top_k]
+            if len(scored) > top_k and top_k >= 2:
+                pos_items = [it for it in scored if it[2][11] > 0]
+                neg_items = [it for it in scored if it[2][11] < 0]
+                if pos_items and neg_items:
+                    quota = max(1, top_k // 4)
+                    min_pos = min(quota, len(pos_items))
+                    min_neg = min(quota, len(neg_items))
+                    n_pos_top = sum(1 for it in selected if it[2][11] > 0)
+                    n_neg_top = len(selected) - n_pos_top
+                    if n_pos_top < min_pos or n_neg_top < min_neg:
+                        reserved = pos_items[:min_pos] + neg_items[:min_neg]
+                        res_keys = {it[1] for it in reserved}
+                        rem = top_k - len(reserved)
+                        if rem > 0:
+                            reserved.extend(it for it in scored if it[1] not in res_keys)
+                            reserved = reserved[:top_k]
+                        reserved.sort(key=lambda item: -item[0])
+                        selected = reserved
+            for rank_i, (sv_rank, rkey, vals, n_hits, sim_sum) in enumerate(selected):
                 _, sv_raw, su, ss, nu, ns, dm, ref_nm, rik, _, same_add, pol = vals
                 plaus, ename = match_edit(dm, ref_nm)
                 rows_out.append({
