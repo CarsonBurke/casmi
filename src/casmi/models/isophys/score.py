@@ -12,6 +12,7 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi.core.device import amp_dtype as device_amp_dtype
 from casmi.core.metric import expected_rr
 from casmi.core.molstore import Heavy3CutMolStore, MolRecord, MolStore, mol_cache, process_smiles_3cut_deduped
 from casmi.core.runtime import deadline_exceeded, shard_workers
@@ -209,7 +210,7 @@ def _score_prepared_bags(
                 "is_prec": np.zeros((K, p_obs), dtype=np.float32),
             }
 
-    amp_dtype = torch.bfloat16 if (device.type == "cuda" and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = device_amp_dtype(device)
     static_shape = make_static_shape(
         phase=1, pair_budget=pair_budget, edges_per_peak=edges_per_peak, max_peaks_per_scan=max_peaks
     )

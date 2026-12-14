@@ -410,10 +410,13 @@ def extract_bag_from_raw_scans(
 
         mz_arr = np.asarray(sc["mz"], dtype=np.float64)
         it_arr = np.asarray(sc["intensity"], dtype=np.float32)
-        ok = np.isfinite(mz_arr) & np.isfinite(it_arr) & (it_arr > 0.0) & (mz_arr > 1.0)
-        mz_arr, it_arr = mz_arr[ok], it_arr[ok]
         p_m_raw = float(sc["precursor_mz"])
-        p_m = p_m_raw if (math.isfinite(p_m_raw) and p_m_raw > 0.0) else 100.0
+        has_pmz = math.isfinite(p_m_raw) and p_m_raw > 0.0
+        p_m = p_m_raw if has_pmz else 100.0
+        ok = np.isfinite(mz_arr) & np.isfinite(it_arr) & (it_arr > 0.0) & (mz_arr > 1.0)
+        if has_pmz:
+            ok = ok & (mz_arr <= p_m_raw + 2.0)
+        mz_arr, it_arr = mz_arr[ok], it_arr[ok]
         pmz[idx] = p_m
         if len(mz_arr) > 0:
             if pre_denoise_abc_iso:
