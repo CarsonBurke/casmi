@@ -1575,3 +1575,22 @@ def test_v10_s1_hard_sampling_and_cross_upgrades():
     assert torch.isfinite(ll_iso).all()
     assert float(ll_iso[3, 0]) == 0.0
     assert float(ll_iso[1, 0]) > -1.0
+
+    from casmi.models.inverse.bag.serve import ServeEngine
+
+    m_v10.eval()
+    eng = object.__new__(ServeEngine)
+    eng.dev = torch.device("cpu")
+    eng._cross_pair_chunk = lambda: 2
+    with torch.no_grad():
+        u_f, x_f = m_v10.units(tv_eval)
+        _, st_f, va_f = m_v10.molecules(tv_eval)
+        v_p5 = dict(tv_eval)
+        for k in ("x_ann", "x_frag", "x_fstat", "x_fmask", "x_fcore"):
+            if k in tv_eval:
+                v_p5[k] = tv_eval[k][:5]
+        y_full_p5 = m_v10.cross_logits(
+            x_f, v_p5, st_f, va_f, tv_eval["pair_unit"][:5].long(), tv_eval["pair_mol"][:5].long(), u=u_f
+        ).numpy()
+        y_mb = eng._run_cross_microbatched(m_v10, tv_eval, tv_eval, 5, torch.float32)
+        np.testing.assert_allclose(y_mb, y_full_p5, atol=1e-5)

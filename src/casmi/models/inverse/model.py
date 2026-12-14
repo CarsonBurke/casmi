@@ -495,6 +495,13 @@ class CrossHead(nn.Module):
                 g_upd = g_upd + self.bit_summary(physics["bit_summary"].to(kv.dtype))
             kv = kv + torch.cat([g_upd[:, None], kv_atom_upd], dim=1)
             x = x + F.pad(g_upd[:, None], (0, 0, 0, x.shape[1] - 1))
+            del (
+                atom_valid, a_valid, inside_u, inside_c, ambig, matched, rest, members, pooled,
+                p_valid, w_raw, w_norm, n_peaks, n_atoms, f_code, f_hit, f_cut, m_c01, m_c2, m_c3,
+                a_mask, u_a, c_a, r_a, u_spec, wq, m1, w_in_core, w_in_spec, w_loss,
+                cnt_in, cnt_c01, cnt_c2, unexplained, only_3cut, best_cut, atom_f,
+                ann_only, unmatched, w_hit, err_mean, c_cnt, pair_f, kv_atom_upd, g_upd,
+            )
         elif atoms is not None:
             inside = F.pad(atoms, (1, 0)) & kv_valid[:, None]
             matched = inside.any(-1, keepdim=True)

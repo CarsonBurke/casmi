@@ -660,8 +660,9 @@ class BagModel(nn.Module):
         fstat = v["x_fstat"].float() if self.cfg.fragment_cuts else None
         curve = v["x_curve"][pair_unit] if getattr(self.cfg, "cross_curve", False) else None
         queries = self.cross.queries(q, v["x_ann"], frag, fstat, curve=curve)
+        del q
         Lq = queries.shape[1]
-        x_valid = torch.arange(Lq, device=q.device) < v["x_len"].long()[pair_unit][:, None]
+        x_valid = torch.arange(Lq, device=queries.device) < v["x_len"].long()[pair_unit][:, None]
         atoms = fragment_atoms(v["x_fmask"]) if self.cfg.fragment_cuts else None
         core = fragment_atoms(v["x_fcore"]) if (self.cfg.fragment_cuts and self.cfg.cross_physics) else None
         st = states[pair_mol]

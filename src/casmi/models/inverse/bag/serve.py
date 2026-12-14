@@ -616,6 +616,47 @@ class ServeEngine:
             packed.append((meta, buf, splits, P, active_r))
         return packed
 
+    def _cross_pair_chunk(self) -> int:
+        if self.dev.type == "cuda" and torch.cuda.get_device_properties(self.dev).total_memory <= 18 * (1024**3):
+            return 256
+        return 512
+
+    def _run_cross_microbatched(
+        self,
+        model: BagModel,
+        v: dict[str, torch.Tensor],
+        v_mol: dict[str, torch.Tensor],
+        P: int,
+        eff_amp: torch.dtype,
+    ) -> np.ndarray:
+        if P <= 0:
+            return np.zeros(0, dtype=np.float64)
+        use_amp = self.dev.type == "cuda" and eff_amp in (torch.float16, torch.bfloat16)
+        p_chunk = self._cross_pair_chunk()
+        pair_keys = tuple(k for k in ("x_ann", "x_frag", "x_fstat", "x_fmask", "x_fcore") if k in v)
+        with torch.autocast(self.dev.type, dtype=eff_amp if use_amp else torch.float32, enabled=use_amp):
+            u, x = model.units(v)
+            _, states, valid = model.molecules(v_mol)
+            if p_chunk >= P:
+                v_sub = dict(v)
+                for k in pair_keys:
+                    v_sub[k] = v[k][:P]
+                pu = v["pair_unit"][:P].long()
+                pm = v["pair_mol"][:P].long()
+                out_t = model.cross_logits(x, v_sub, states, valid, pu, pm, u=u).float()
+            else:
+                chunks: list[torch.Tensor] = []
+                for a in range(0, P, p_chunk):
+                    b = min(a + p_chunk, P)
+                    v_sub = dict(v)
+                    for k in pair_keys:
+                        v_sub[k] = v[k][a:b]
+                    pu = v["pair_unit"][a:b].long()
+                    pm = v["pair_mol"][a:b].long()
+                    chunks.append(model.cross_logits(x, v_sub, states, valid, pu, pm, u=u).float())
+                out_t = torch.cat(chunks, dim=0)
+        return out_t.cpu().numpy().astype(np.float64)
+
     @torch.no_grad()
     def score_cross_packed(
         self,
@@ -627,7 +668,6 @@ class ServeEngine:
     ) -> list[np.ndarray]:
         out = [np.zeros(n, dtype=np.float64) for n in cand_lens]
         eff_amp = self.amp_dtype if amp_dtype is None else amp_dtype
-        use_amp = self.dev.type == "cuda" and eff_amp in (torch.float16, torch.bfloat16)
         for meta, buf, splits, P, active_r in packed:
             v = _device(buf, self.cross_shape, self.dev)
             v_mol = v
@@ -639,16 +679,7 @@ class ServeEngine:
                 v_mol["g_mol"] = v["g_mol"][:n_tok]
                 v_mol["g_bond"] = v["g_bond"][:active_r]
                 v_mol["g_bond_pos"] = v["g_bond_pos"][:active_r]
-            with torch.autocast(self.dev.type, dtype=eff_amp if use_amp else torch.float32, enabled=use_amp):
-                u, x = model.units(v)
-                _, states, valid = model.molecules(v_mol)
-                logits = (
-                    model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long(), u=u)[:P]
-                    .float()
-                    .cpu()
-                    .numpy()
-                    .astype(np.float64)
-                )
+            logits = self._run_cross_microbatched(model, v, v_mol, P, eff_amp)
             parts = np.split(logits, splits)
             for (bi, lo, hi), part in zip(meta, parts, strict=True):
                 out[bi][lo:hi] = part
@@ -698,11 +729,7 @@ class ServeEngine:
                 v_mol["g_mol"] = v["g_mol"][:n_tok]
                 v_mol["g_bond"] = v["g_bond"][:active_r]
                 v_mol["g_bond_pos"] = v["g_bond_pos"][:active_r]
-            use_amp = self.dev.type == "cuda" and self.amp_dtype in (torch.float16, torch.bfloat16)
-            with torch.autocast(self.dev.type, dtype=self.amp_dtype if use_amp else torch.float32, enabled=use_amp):
-                u, x = self.model.units(v)
-                _, states, valid = self.model.molecules(v_mol)
-                logits = self.model.cross_logits(x, v, states, valid, v["pair_unit"].long(), v["pair_mol"].long(), u=u)[:P].float().cpu().numpy().astype(np.float64)
+            logits = self._run_cross_microbatched(self.model, v, v_mol, P, self.amp_dtype)
             parts = np.split(logits, splits)
             for i, p in zip(g.tolist(), parts, strict=True):
                 out[i] = p
