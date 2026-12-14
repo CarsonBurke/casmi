@@ -230,6 +230,12 @@ def test_sensitivity_priors_sum_to_one_and_compare_detects_win():
     got = lb_calibrate.compare_sensitivity_priors(ann, rr_a, rr_a, rr_b, rr_b, fold=0, draws=400, seed=5)
     assert got["passes_gate"]
     assert got["min_delta"] > 0.10
+    assert not got["fame_driven"]
+
+    rr_fame = pl.DataFrame({"bag": pl.Series(range(n_bags), dtype=pl.UInt32), "rr": [0.90] * 20 + [0.55] * 20})
+    got_f = lb_calibrate.compare_sensitivity_priors(ann, rr_a, rr_a, rr_fame, rr_fame, fold=0, draws=400, seed=5)
+    assert got_f["fame_driven"]
+    assert not got_f["passes_gate"]
 
 
 def test_discounted_calibration_recovers_learned_discount():

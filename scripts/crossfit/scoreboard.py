@@ -156,6 +156,8 @@ def build_scoreboard(
                 flags.append("ALL_ARM_ABSENT_LEAK")
         if comp is not None and (c3_np_rr > 0.0 or c3_ot_rr > 0.0) and comp["min_delta"] < -0.005:
             flags.append("C3_TAXES_C12")
+        if comp is not None and comp.get("fame_driven"):
+            flags.append("FAME_DRIVEN")
         rows_out.append({
             "name": name,
             "lb_true": scores.get(name),
@@ -173,6 +175,7 @@ def build_scoreboard(
                 "c3_ot": round(c3_ot_rr, 4),
             },
             "priors": {k: round(float(v), 4) for k, v in sp["scores"].items()},
+            "fame_immune": round(float(sp["fame_immune"]), 4),
             "min_prior": round(float(sp["min_score"]), 4),
             "vs_baseline": comp,
             "flags": flags,
@@ -220,8 +223,8 @@ def main() -> None:
     hdr = (
         f"{'system':24s} | {'c1_np':>5s} {'c1_in':>5s} {'c1_ab':>5s} | "
         f"{'n_hi':>5s} {'n_md':>5s} {'n_lo':>5s} {'n_npc':>5s} {'o_hi':>5s} {'o_lo':>5s} | "
-        f"{'c3_np':>5s} {'c3_ot':>5s} | {'npHvy':>5s} {'Bal':>5s} {'Cons':>5s} | "
-        f"{'minD [minLo] vs ' + args.baseline}"
+        f"{'c3_np':>5s} {'c3_ot':>5s} | {'npHvy':>5s} {'Bal':>5s} {'Cons':>5s} {'FmImm':>5s} | "
+        f"{'minD [minLo] (dFmImm) vs ' + args.baseline}"
     )
     print(hdr)
     print("-" * len(hdr))
@@ -231,7 +234,8 @@ def main() -> None:
         comp = r["vs_baseline"]
         if comp is not None:
             tag = " PASS" if comp["passes_gate"] else ""
-            d_str = f"{comp['min_delta']:+.4f} [{comp['min_ci95_lo']:+.4f}]{tag}"
+            fi_d = comp["fame_immune"]["delta"]
+            d_str = f"{comp['min_delta']:+.4f} [{comp['min_ci95_lo']:+.4f}] ({fi_d:+.3f}){tag}"
         else:
             d_str = "(baseline)" if r["name"] == args.baseline else "-"
         if r["lb_true"] is not None:
@@ -242,7 +246,7 @@ def main() -> None:
             f"{r['name']:24s} | {p['c1_np']:5.3f} {p['c1_o_in']:5.3f} {p['c1_o_ab']:5.3f} | "
             f"{p['n_hi']:5.3f} {p['n_md']:5.3f} {p['n_lo']:5.3f} {p['n_npc']:5.3f} {p['o_hi']:5.3f} {p['o_lo']:5.3f} | "
             f"{p['c3_np']:5.3f} {p['c3_ot']:5.3f} | "
-            f"{pr['np_heavy']:5.3f} {pr['balanced']:5.3f} {pr['conservative']:5.3f} | {d_str}"
+            f"{pr['np_heavy']:5.3f} {pr['balanced']:5.3f} {pr['conservative']:5.3f} {r['fame_immune']:5.3f} | {d_str}"
         )
 
     dt = cal_diag["discounted_tight_f0"]

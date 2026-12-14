@@ -77,6 +77,11 @@ SENSITIVITY_PRIORS: dict[str, dict[str, float]] = {
         "c2_other_lowlit": 0.18,
     },
 }
+FAME_IMMUNE_WEIGHTS: dict[str, float] = {
+    "c2_np_lowlit_pool": 0.35,
+    "c2_np_not_pc": 0.35,
+    "c2_other_lowlit": 0.30,
+}
 SEED = 20261212
 DEFAULT_SLACK = 0.015
 DEFAULT_RIDGE = 1e-4
@@ -1090,7 +1095,8 @@ def score_sensitivity_priors(
     scores: dict[str, float] = {}
     for pname, wmap in priors.items():
         scores[pname] = float(sum(float(wmap[s]) * strata[s]["rr"] for s in SENSITIVITY_STRATA))
-    return {"strata": strata, "scores": scores, "min_score": float(min(scores.values()))}
+    fame_immune = float(sum(float(w) * strata[s]["rr"] for s, w in FAME_IMMUNE_WEIGHTS.items()))
+    return {"strata": strata, "scores": scores, "min_score": float(min(scores.values())), "fame_immune": fame_immune}
 
 
 def compare_sensitivity_priors(
@@ -1166,14 +1172,30 @@ def compare_sensitivity_priors(
             lo, hi, se_p = d_val, d_val, float("nan")
         scenarios[pname] = {"delta": d_val, "se": se_p, "ci95": [float(lo), float(hi)]}
 
+    fi_active = {s: float(w) for s, w in FAME_IMMUNE_WEIGHTS.items() if per_stratum[s]["bags"] > 0}
+    fi_wsum = sum(fi_active.values())
+    if fi_wsum > 0.0:
+        fi_delta = float(sum(w * diff_by_s[s] for s, w in fi_active.items()) / fi_wsum)
+        if boot_idx is not None:
+            bt_fi = sum(w * boot_by_s[s] for s, w in fi_active.items()) / fi_wsum
+            fi_lo, fi_hi = np.quantile(bt_fi, (0.025, 0.975))
+            fi_se = float(bt_fi.std(ddof=1))
+        else:
+            fi_lo, fi_hi, fi_se = fi_delta, fi_delta, float("nan")
+    else:
+        fi_delta, fi_lo, fi_hi, fi_se = 0.0, 0.0, 0.0, float("nan")
     min_delta = float(min(v["delta"] for v in scenarios.values()))
     min_ci_lo = float(min(v["ci95"][0] for v in scenarios.values()))
+    bal_delta = scenarios["balanced"]["delta"] if "balanced" in scenarios else min_delta
+    fame_driven = bool(bal_delta > 0.015 and fi_delta < 0.35 * bal_delta)
     return {
         "shared_clusters": m,
         "scenarios": scenarios,
         "min_delta": min_delta,
         "min_ci95_lo": min_ci_lo,
-        "passes_gate": bool(min_ci_lo > 0.0),
+        "fame_immune": {"delta": fi_delta, "se": fi_se, "ci95": [float(fi_lo), float(fi_hi)]},
+        "fame_driven": fame_driven,
+        "passes_gate": bool(min_ci_lo > 0.0 and fi_delta >= -0.005),
         "per_stratum": per_stratum,
     }
 
