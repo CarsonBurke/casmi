@@ -853,6 +853,119 @@ def _load_structures_canon_map(path: Path) -> dict[str, str]:
     return out
 
 
+_INST_DOM_CODE: dict[str, int] = {
+    "timstof": 1,
+    "qtof": 2,
+    "orbitrap": 3,
+    "itft": 4,
+}
+_CE_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+_CE_WORD_RE = re.compile(r"(?i)\b(?:hcd|cid|nce|ce|ev|v|stepped|ramp|ramped|normalized|nominal)\b")
+_CE_ALLOWED_RE = re.compile(r"^[0-9.,;\s/\-\[\]\(\)%]+$")
+_CE_NEG_RE = re.compile(r"(?:^|[\s,;\[\(\/])-\s*\d")
+SAME_CE_FEATURE_NAMES: tuple[str, ...] = (
+    "same_ce_cos",
+    "same_ce_logcos",
+    "same_ce_max_unm",
+    "same_ce_log_ratio",
+    "same_ce_log1p_nunm5",
+)
+
+
+def _inst_dom_code(inst: object) -> int:
+    if inst is None:
+        return 0
+    s = str(inst).strip()
+    if not s:
+        return 0
+    return _INST_DOM_CODE.get(instrument_domain(s), 0)
+
+
+def _inst_dom_array(vals: Sequence[object]) -> np.ndarray:
+    cache: dict[object, int] = {}
+    out = np.empty(len(vals), dtype=np.int8)
+    for i, v in enumerate(vals):
+        c = cache.get(v)
+        if c is None:
+            c = _inst_dom_code(v)
+            cache[v] = c
+        out[i] = c
+    return out
+
+
+def _parse_ce_spec(val: object) -> tuple[float, int]:
+    if val is None or isinstance(val, bool):
+        return float("nan"), 0
+    if isinstance(val, (int, float, np.integer, np.floating)):
+        fv = float(val)
+        return (fv, 1) if (math.isfinite(fv) and fv > 0.0) else (float("nan"), 0)
+    if isinstance(val, (list, tuple, np.ndarray)):
+        nums: list[float] = []
+        for x in val:
+            if x is None or isinstance(x, bool):
+                continue
+            try:
+                fx = float(x)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(fx) and fx > 0.0:
+                nums.append(fx)
+        if not nums:
+            return float("nan"), 0
+        if len(nums) == 1:
+            return nums[0], 1
+        return float(sum(nums) / len(nums)), 2
+    s = str(val).strip()
+    if not s:
+        return float("nan"), 0
+    cleaned = _CE_WORD_RE.sub(" ", s).strip()
+    if not cleaned or not _CE_ALLOWED_RE.match(cleaned) or _CE_NEG_RE.search(cleaned):
+        return float("nan"), 0
+    nums = [float(x) for x in _CE_NUM_RE.findall(cleaned) if float(x) > 0.0]
+    if not nums:
+        return float("nan"), 0
+    if len(nums) == 1:
+        return nums[0], 1
+    return float(sum(nums) / len(nums)), 2
+
+
+def _parse_ce_column(vals: Sequence[object]) -> tuple[np.ndarray, np.ndarray]:
+    n = len(vals)
+    ce_m = np.full(n, np.nan, dtype=np.float32)
+    ce_k = np.zeros(n, dtype=np.int8)
+    cache: dict[object, tuple[float, int]] = {}
+    for i, v in enumerate(vals):
+        if v is None:
+            continue
+        key = tuple(v) if isinstance(v, list) else (tuple(v.tolist()) if isinstance(v, np.ndarray) else v)
+        got = cache.get(key)
+        if got is None:
+            got = _parse_ce_spec(v)
+            cache[key] = got
+        ce_m[i] = got[0]
+        ce_k[i] = got[1]
+    return ce_m, ce_k
+
+
+def same_ce_feature_vector(hit: Mapping[str, object]) -> np.ndarray:
+    cos_v = float(hit.get("same_ce_cos", 0.0) or 0.0)
+    lc_v = float(hit.get("same_ce_logcos", 0.0) or 0.0)
+    unm_v = float(hit.get("same_ce_max_unm", 0.0) or 0.0)
+    lr_v = float(hit.get("same_ce_log_ratio", 0.0) or 0.0)
+    nu5_raw = float(hit.get("same_ce_n_unm5", 0.0) or 0.0)
+    nu5_log = float(np.log1p(max(0.0, nu5_raw))) if math.isfinite(nu5_raw) else float("nan")
+    return np.array(
+        [
+            cos_v,
+            lc_v,
+            unm_v,
+            lr_v,
+            nu5_log,
+        ],
+        dtype=np.float64,
+    )
+
+
 def _is_m_ion_query_adduct(adduct: object, pol: int) -> bool:
     norm = normalize_adduct_alias(str(adduct or ""))
     if pol > 0:
@@ -881,7 +994,11 @@ class LibraryIndex:
         own_map: Mapping[str, str] | None = None,
     ) -> None:
         self.train_path = Path(train_path)
+        tr_schema = set(pq.read_schema(self.train_path).names)
         cols = ["inchikey14", "normalized_smiles", "molecular_formula", "precursor_mz", "ionization_mode", "adduct"]
+        for opt_tc in ("instrument_type", "collision_energy_ev"):
+            if opt_tc in tr_schema:
+                cols.append(opt_tc)
         meta = pl.scan_parquet(self.train_path).select(cols).collect()
         formulas = meta["molecular_formula"].unique().to_list()
         f_mass = {f: formula_mass(f) for f in formulas}
@@ -910,6 +1027,16 @@ class LibraryIndex:
         tr_modes = meta["ionization_mode"].fill_null("").to_list()
         tr_pol = np.array([polarity_code(m, a) for m, a in zip(tr_modes, tr_adducts, strict=True)], dtype=np.int8)
         tr_dimer = np.array([is_dimer_adduct(a) for a in tr_adducts], dtype=np.bool_)
+        tr_inst_dom = (
+            _inst_dom_array(meta["instrument_type"].to_list())
+            if "instrument_type" in meta.columns
+            else np.zeros(self.n_train, dtype=np.int8)
+        )
+        if "collision_energy_ev" in meta.columns:
+            tr_ce_mean, tr_ce_kind = _parse_ce_column(meta["collision_energy_ev"].to_list())
+        else:
+            tr_ce_mean = np.full(self.n_train, np.nan, dtype=np.float32)
+            tr_ce_kind = np.zeros(self.n_train, dtype=np.int8)
 
         if ext_lib_dir is not None:
             ext_dir = Path(ext_lib_dir)
@@ -927,6 +1054,14 @@ class LibraryIndex:
                 sp_cols.append("high_res")
             if "mode" in sp_schema:
                 sp_cols.append("mode")
+            if "instrument" in sp_schema:
+                sp_cols.append("instrument")
+            elif "instrument_type" in sp_schema:
+                sp_cols.append("instrument_type")
+            if "ce" in sp_schema:
+                sp_cols.append("ce")
+            elif "collision_energy_ev" in sp_schema:
+                sp_cols.append("collision_energy_ev")
             st_cols = ["mol_id", "key", "smiles"]
             if "mass" in st_schema:
                 st_cols.append("mass")
@@ -998,6 +1133,18 @@ class LibraryIndex:
                     ext_keys = [sys.intern(s) for s in joined["key"].cast(pl.String).to_list()]
                     ext_smis = [sys.intern(s) for s in joined["smiles"].cast(pl.String).to_list()]
                     ext_dimer = np.array([is_dimer_adduct(a) for a in ext_adds], dtype=np.bool_)
+                    ext_inst_c = "instrument" if "instrument" in joined.columns else ("instrument_type" if "instrument_type" in joined.columns else None)
+                    ext_inst_dom = (
+                        _inst_dom_array(joined[ext_inst_c].to_list())
+                        if ext_inst_c is not None
+                        else np.zeros(self.n_ext, dtype=np.int8)
+                    )
+                    ext_ce_c = "ce" if "ce" in joined.columns else ("collision_energy_ev" if "collision_energy_ev" in joined.columns else None)
+                    if ext_ce_c is not None:
+                        ext_ce_mean, ext_ce_kind = _parse_ce_column(joined[ext_ce_c].to_list())
+                    else:
+                        ext_ce_mean = np.full(self.n_ext, np.nan, dtype=np.float32)
+                        ext_ce_kind = np.zeros(self.n_ext, dtype=np.int8)
                     if "train_ik14s" in joined.columns:
                         for j, (ek, iks_j) in enumerate(zip(ext_keys, joined["train_ik14s"].to_list(), strict=True)):
                             if iks_j:
@@ -1013,6 +1160,9 @@ class LibraryIndex:
                     tr_adducts.extend(ext_adds)
                     tr_pol = np.concatenate([tr_pol, ext_pol])
                     tr_dimer = np.concatenate([tr_dimer, ext_dimer])
+                    tr_inst_dom = np.concatenate([tr_inst_dom, ext_inst_dom])
+                    tr_ce_mean = np.concatenate([tr_ce_mean, ext_ce_mean])
+                    tr_ce_kind = np.concatenate([tr_ce_kind, ext_ce_kind])
         elif not self.ik14_to_canon:
             default_train = ROOT / "data/raw/competition/train.parquet"
             default_struct = ROOT / "data/corpus/structures.parquet"
@@ -1065,6 +1215,11 @@ class LibraryIndex:
                 "high_res",
                 "admissible",
                 "is_dimer",
+                "instrument_type",
+                "instrument",
+                "collision_energy_ev",
+                "collision_energy",
+                "ce",
             ]
             for oc in opt_cols:
                 if oc in schema and oc not in sel_cols:
@@ -1178,6 +1333,25 @@ class LibraryIndex:
             tr_adducts.extend(ex_adds)
             tr_pol = np.concatenate([tr_pol, ex_pol])
             tr_dimer = np.concatenate([tr_dimer, ex_dimer])
+            ex_inst_c = "instrument_type" if "instrument_type" in ex_df.columns else ("instrument" if "instrument" in ex_df.columns else None)
+            ex_inst_dom = (
+                _inst_dom_array(ex_df[ex_inst_c].to_list())
+                if ex_inst_c is not None
+                else np.zeros(ex_df.height, dtype=np.int8)
+            )
+            ex_ce_c = (
+                "collision_energy_ev"
+                if "collision_energy_ev" in ex_df.columns
+                else ("ce" if "ce" in ex_df.columns else ("collision_energy" if "collision_energy" in ex_df.columns else None))
+            )
+            if ex_ce_c is not None:
+                ex_ce_mean, ex_ce_kind = _parse_ce_column(ex_df[ex_ce_c].to_list())
+            else:
+                ex_ce_mean = np.full(ex_df.height, np.nan, dtype=np.float32)
+                ex_ce_kind = np.zeros(ex_df.height, dtype=np.int8)
+            tr_inst_dom = np.concatenate([tr_inst_dom, ex_inst_dom])
+            tr_ce_mean = np.concatenate([tr_ce_mean, ex_ce_mean])
+            tr_ce_kind = np.concatenate([tr_ce_kind, ex_ce_kind])
 
         self.n = self.n_train + self.n_ext + self.n_extra
         n_non_train = self.n - self.n_train
@@ -1195,6 +1369,9 @@ class LibraryIndex:
         self.adduct = tr_adducts
         self.pol = tr_pol
         self.dimer = tr_dimer
+        self.inst_dom = tr_inst_dom
+        self.ce_mean = tr_ce_mean
+        self.ce_kind = tr_ce_kind
         known = np.flatnonzero(np.isfinite(self.mass))
         self.order = known[np.argsort(self.mass[known], kind="stable")]
         self.mass_sorted = self.mass[self.order]
@@ -1543,6 +1720,12 @@ def _score_bag_hits(
     min_expl_int: np.ndarray | None = None,
     max_unm_int: np.ndarray | None = None,
     q_pmz: np.ndarray | None = None,
+    w_log_ratio: np.ndarray | None = None,
+    n_unm5: np.ndarray | None = None,
+    q_inst_dom: np.ndarray | None = None,
+    q_ce_mean: np.ndarray | None = None,
+    q_ce_kind: np.ndarray | None = None,
+    r_informative: dict[int, bool] | None = None,
 ) -> dict[str, dict[str, dict]]:
     per_mol_cand: dict[str, dict[str, dict]] = {}
     q_add_norm_cache: dict[int, str] = {}
@@ -1574,8 +1757,18 @@ def _score_bag_hits(
     lc_list = s_logcos.tolist() if s_logcos is not None else s_modcos.tolist()
     me_list = min_expl_int.tolist() if min_expl_int is not None else s_noprec.tolist()
     mu_list = max_unm_int.tolist() if max_unm_int is not None else [1.0 - float(v) for v in s_noprec.tolist()]
+    lr_list = w_log_ratio.tolist() if w_log_ratio is not None else [0.0] * len(q_row_idx)
+    nu5_list = n_unm5.tolist() if n_unm5 is not None else [0] * len(q_row_idx)
+    has_ce_meta = (
+        q_inst_dom is not None
+        and q_ce_mean is not None
+        and q_ce_kind is not None
+        and hasattr(lib, "inst_dom")
+        and hasattr(lib, "ce_mean")
+        and hasattr(lib, "ce_kind")
+    )
 
-    for qi, ri, sa, sn, nfd, mc, nfnl, lc, me, mu in zip(
+    for qi, ri, sa, sn, nfd, mc, nfnl, lc, me, mu, lr, nu5 in zip(
         q_row_idx,
         r_row_idx,
         s_all.tolist(),
@@ -1586,6 +1779,8 @@ def _score_bag_hits(
         lc_list,
         me_list,
         mu_list,
+        lr_list,
+        nu5_list,
         strict=True,
     ):
         ik = lib.ik14[ri]
@@ -1600,11 +1795,33 @@ def _score_bag_hits(
         ref_rank_key = (float(best_f), float(lc), int(nf), float(sa))
         base_rep = 0.50 * sn + 0.35 * mc + 0.15 * lc
         nl_rep = 0.80 * mc + 0.15 * lc
-        rep_key = (1 if best_f > 0.0 else 0, base_rep if base_rep >= nl_rep else nl_rep, best_f, lc, sa)
+        pair_sc = base_rep if base_rep >= nl_rep else nl_rep
+        rep_key = (1 if best_f > 0.0 else 0, pair_sc, best_f, lc, sa)
         frag_key = (best_f, nf, sn, mc, lc, sa)
+        is_same_ce = False
+        if (
+            has_ce_meta
+            and q_informative.get(qi, False)
+            and (r_informative is None or r_informative.get(ri, False))
+        ):
+            q_id = int(q_inst_dom[qi])
+            q_ck = int(q_ce_kind[qi])
+            if (
+                q_id > 0
+                and int(lib.inst_dom[ri]) == q_id
+                and q_ck > 0
+                and int(lib.ce_kind[ri]) == q_ck
+                and _same_add(qi, ri) >= 0.5
+            ):
+                q_cm = float(q_ce_mean[qi])
+                r_cm = float(lib.ce_mean[ri])
+                if math.isfinite(q_cm) and math.isfinite(r_cm) and abs(q_cm - r_cm) <= 5.0:
+                    is_same_ce = True
         if st is None:
+            sc_map = {qi: (pair_sc, float(sn), float(lc), float(mu), float(lr), int(nu5))} if is_same_ce else {}
             bucket[k] = {
                 "per_scan": {qi: [sa, sn, mc, lc, me, mu]},
+                "same_ce_scan": sc_map,
                 "ref_rows": {int(ri): ref_rank_key},
                 "rep_key": rep_key,
                 "rep_qi": qi,
@@ -1630,6 +1847,11 @@ def _score_bag_hits(
                     sc_v[4] = me
                 if mu < sc_v[5]:
                     sc_v[5] = mu
+            if is_same_ce:
+                sc_map = st["same_ce_scan"]
+                prev_sc = sc_map.get(qi)
+                if prev_sc is None or pair_sc > prev_sc[0]:
+                    sc_map[qi] = (pair_sc, float(sn), float(lc), float(mu), float(lr), int(nu5))
             rr_map = st["ref_rows"]
             prev_rr = rr_map.get(int(ri))
             if prev_rr is None or ref_rank_key > prev_rr:
@@ -1668,9 +1890,30 @@ def _score_bag_hits(
             mc_mean = sum(v[2] for v in agg_vals) / n_agg
             lc_max = max(v[3] for v in all_vals)
             lc_mean = sum(v[3] for v in agg_vals) / n_agg
-            me_max = max(v[4] for v in all_vals)
-            mu_min = min(v[5] for v in all_vals)
+            me_agg = max(v[4] for v in all_vals)
+            mu_agg = min(v[5] for v in all_vals)
             frac50 = sum(1 for v in agg_vals if max(v[1], v[2]) >= 0.50) / n_agg
+            sc_map = st["same_ce_scan"]
+            sc_use = [
+                v
+                for qi_s, v in sc_map.items()
+                if q_informative.get(qi_s, False) and (not qa_rep or _q_add(qi_s) == qa_rep)
+            ]
+            if sc_use:
+                n_sc_u = len(sc_use)
+                same_ce_match = 1.0
+                same_ce_cos = sum(v[1] for v in sc_use) / n_sc_u
+                same_ce_logcos = sum(v[2] for v in sc_use) / n_sc_u
+                same_ce_max_unm = sum(v[3] for v in sc_use) / n_sc_u
+                same_ce_log_ratio = sum(v[4] for v in sc_use) / n_sc_u
+                same_ce_n_unm5 = sum(v[5] for v in sc_use) / n_sc_u
+            else:
+                same_ce_match = 0.0
+                same_ce_cos = 0.0
+                same_ce_logcos = 0.0
+                same_ce_max_unm = 0.0
+                same_ce_log_ratio = 0.0
+                same_ce_n_unm5 = 0.0
             qn_vals = [float(q_neutral[qi_s]) for qi_s in ps if np.isfinite(q_neutral[qi_s])]
             qn = float(np.median(qn_vals)) if qn_vals else float(q_neutral[qi])
             rm = float(lib.mass[ri])
@@ -1725,8 +1968,14 @@ def _score_bag_hits(
                 "modcos_nl_mean": float(mc_mean),
                 "s_logcos": float(lc_max),
                 "s_logcos_mean": float(lc_mean),
-                "min_expl_int": float(me_max),
-                "max_unm_int": float(mu_min),
+                "min_expl_int": float(me_agg),
+                "max_unm_int": float(mu_agg),
+                "same_ce_match": float(same_ce_match),
+                "same_ce_cos": float(same_ce_cos),
+                "same_ce_logcos": float(same_ce_logcos),
+                "same_ce_max_unm": float(same_ce_max_unm),
+                "same_ce_log_ratio": float(same_ce_log_ratio),
+                "same_ce_n_unm5": float(same_ce_n_unm5),
                 "frac_scans_ge50": float(frac50),
                 "n_frag": int(st["n_frag"]),
                 "same_adduct": float(same_add),
@@ -1899,6 +2148,7 @@ def search_library(
         pmz_l: list[float] = []
         where: dict[tuple[str, int], int] = {}
         q_informative: dict[int, bool] = {}
+        r_informative: dict[int, bool] = {}
 
         clean_ref_fn = getattr(lib, "clean_ref_peaks", None)
 
@@ -1933,7 +2183,10 @@ def search_library(
             mzs_l.append(a)
             its_l.append(b)
             lens_l.append(len(a))
-            pmz_l.append(float(lib.precursor[r]))
+            r_pmz = float(lib.precursor[r])
+            pmz_l.append(r_pmz)
+            r_cut = r_pmz - 0.5 if np.isfinite(r_pmz) else 1e9
+            r_informative[r] = int(np.sum((a < r_cut) & (a > 0.0) & (b > 0.0))) >= 2
             return idx
 
         qs: list[int] = []
@@ -1997,14 +2250,14 @@ def search_library(
         pmz_a = np.asarray(pmz_l, dtype=np.float64)
         qs_a = np.asarray(qs, dtype=np.int64)
         rs_a = np.asarray(rs, dtype=np.int64)
-        return qs_a, rs_a, q_row_idx, r_row_idx, off_a, mz_a, it_a, pmz_a, q_informative
+        return qs_a, rs_a, q_row_idx, r_row_idx, off_a, mz_a, it_a, pmz_a, q_informative, r_informative
 
     eff_shift_mask = shift_mask
     if auto_shift:
         probe = _collect_pairs(shift_mask, q_neutral, q_fetch_win)
         if probe is None:
             return {}
-        qs_p, rs_p, q_idx_p, r_idx_p, off_p, mz_p, it_p, _, _ = probe
+        qs_p, rs_p, q_idx_p, r_idx_p, off_p, mz_p, it_p, _, _, _ = probe
         sims_p = entropy.score_pairs(qs_p, rs_p, mz_p, it_p, off_p, eff_tol, eff_tol_ppm)
         if "instrument_type" in test_df.columns:
             inst_vals = test_df["instrument_type"].to_list()
@@ -2102,7 +2355,7 @@ def search_library(
     collected = _collect_pairs(eff_shift_mask, q_neutral, q_strict_win)
     if collected is None:
         return {}
-    qs_a, rs_a, q_row_idx, r_row_idx, off_a, mz_a, it_a, pmz_a, q_informative = collected
+    qs_a, rs_a, q_row_idx, r_row_idx, off_a, mz_a, it_a, pmz_a, q_informative, r_informative = collected
 
     if rank_mode == "v1":
         sims_a = entropy.score_pairs(qs_a, rs_a, mz_a, it_a, off_a, eff_tol, eff_tol_ppm)
@@ -2220,7 +2473,7 @@ def search_library(
             out_v1[mid] = hits_out_v1
         return out_v1
 
-    s_all, s_noprec, n_frag_d, s_modcos, n_frag_nl, s_logcos, min_expl_int, max_unm_int = entropy.score_pairs_v3(
+    s_all, s_noprec, n_frag_d, s_modcos, n_frag_nl, s_logcos, min_expl_int, max_unm_int, w_log_ratio, n_unm5 = entropy.score_pairs_v4(
         qs_a,
         rs_a,
         mz_a,
@@ -2230,6 +2483,17 @@ def search_library(
         eff_tol,
         eff_tol_ppm,
     )
+    q_inst_col = "instrument_type" if "instrument_type" in test_df.columns else ("instrument" if "instrument" in test_df.columns else None)
+    q_inst_dom = _inst_dom_array(test_df[q_inst_col].to_list()) if q_inst_col is not None else None
+    q_ce_col = (
+        "collision_energy_ev"
+        if "collision_energy_ev" in test_df.columns
+        else ("ce" if "ce" in test_df.columns else ("collision_energy" if "collision_energy" in test_df.columns else None))
+    )
+    if q_ce_col is not None:
+        q_ce_mean, q_ce_kind = _parse_ce_column(test_df[q_ce_col].to_list())
+    else:
+        q_ce_mean, q_ce_kind = None, None
     agg_by_mol = _score_bag_hits(
         q_row_idx,
         r_row_idx,
@@ -2248,6 +2512,12 @@ def search_library(
         min_expl_int=min_expl_int,
         max_unm_int=max_unm_int,
         q_pmz=q_pmz,
+        w_log_ratio=w_log_ratio,
+        n_unm5=n_unm5,
+        q_inst_dom=q_inst_dom,
+        q_ce_mean=q_ce_mean,
+        q_ce_kind=q_ce_kind,
+        r_informative=r_informative,
     )
     if not agg_by_mol:
         return {}
@@ -2312,6 +2582,12 @@ def search_library(
                 "s_logcos_mean": float(rec["s_logcos_mean"]),
                 "min_expl_int": float(rec["min_expl_int"]),
                 "max_unm_int": float(rec["max_unm_int"]),
+                "same_ce_match": float(rec["same_ce_match"]),
+                "same_ce_cos": float(rec["same_ce_cos"]),
+                "same_ce_logcos": float(rec["same_ce_logcos"]),
+                "same_ce_max_unm": float(rec["same_ce_max_unm"]),
+                "same_ce_log_ratio": float(rec["same_ce_log_ratio"]),
+                "same_ce_n_unm5": float(rec["same_ce_n_unm5"]),
                 "frac_scans_ge50": float(rec["frac_scans_ge50"]),
                 "n_matched_frag": int(rec["n_frag"]),
                 "n_frag": int(rec["n_frag"]),
@@ -3278,6 +3554,11 @@ class C1Gate:
     iso_w_neg: float = 0.0
     iso_w_hit_gap: float = 0.0
     neural_min_bitp: float = 0.85
+    same_ce_mean: tuple[float, ...] = ()
+    same_ce_spread: tuple[float, ...] = ()
+    same_ce_weight: tuple[float, ...] = ()
+    same_ce_bias: float = 0.0
+    same_ce_scale: float = 0.0
 
     @property
     def is_v3(self) -> bool:
@@ -3300,6 +3581,15 @@ class C1Gate:
     @property
     def uses_iso_struct(self) -> bool:
         return self.iso_w_pos != 0.0 or self.iso_w_neg != 0.0 or self.iso_w_hit_gap != 0.0
+
+    @property
+    def uses_same_ce_physics(self) -> bool:
+        return (
+            self.same_ce_scale != 0.0
+            and len(self.same_ce_weight) == len(SAME_CE_FEATURE_NAMES)
+            and len(self.same_ce_mean) == len(SAME_CE_FEATURE_NAMES)
+            and len(self.same_ce_spread) == len(SAME_CE_FEATURE_NAMES)
+        )
 
     def feature_vector(self, hit: dict) -> np.ndarray:
         return hit_features(hit, self.feature_names, is_v3=self.is_v3)
@@ -3343,6 +3633,15 @@ class C1Gate:
             ihg = float(hit.get("iso_hit_gap", 0.0) or 0.0)
             if np.isfinite(ihg) and ihg < 0.0 and self.iso_w_hit_gap != 0.0:
                 logit += self.iso_w_hit_gap * max(ihg, -4.0)
+        if self.uses_same_ce_physics and float(hit.get("same_ce_match", 0.0) or 0.0) >= 0.5:
+            sc_vec = same_ce_feature_vector(hit)
+            sc_m = np.asarray(self.same_ce_mean, dtype=np.float64)
+            sc_s = np.maximum(np.asarray(self.same_ce_spread, dtype=np.float64), 1e-12)
+            sc_w = np.asarray(self.same_ce_weight, dtype=np.float64)
+            sc_xv = np.where(np.isfinite(sc_vec), sc_vec, sc_m)
+            sc_llr = float(((sc_xv - sc_m) / sc_s) @ sc_w + self.same_ce_bias)
+            if np.isfinite(sc_llr):
+                logit += self.same_ce_scale * float(np.clip(sc_llr, -4.0, 2.0))
         if self.prior_odds_scale != 1.0:
             logit += float(np.log(max(self.prior_odds_scale, 1e-6)))
         p = float(1.0 / (1.0 + np.exp(-np.clip(logit, -30.0, 30.0))))
@@ -3374,6 +3673,7 @@ class C1Gate:
             or self.mlp_w1
             or self.neural_rerank_w != 0.0
             or self.uses_iso_struct
+            or self.uses_same_ce_physics
         ):
             d["schema_version"] = self.schema_version
             d["rank_aware"] = bool(self.rank_aware)
@@ -3390,6 +3690,12 @@ class C1Gate:
                 d["iso_w_neg"] = float(self.iso_w_neg)
                 d["iso_w_hit_gap"] = float(self.iso_w_hit_gap)
                 d["neural_min_bitp"] = float(self.neural_min_bitp)
+            if self.uses_same_ce_physics:
+                d["same_ce_mean"] = list(self.same_ce_mean)
+                d["same_ce_spread"] = list(self.same_ce_spread)
+                d["same_ce_weight"] = list(self.same_ce_weight)
+                d["same_ce_bias"] = float(self.same_ce_bias)
+                d["same_ce_scale"] = float(self.same_ce_scale)
         return d
 
     @classmethod
@@ -3424,6 +3730,11 @@ class C1Gate:
             iso_w_neg=float(d.get("iso_w_neg", 0.0)),
             iso_w_hit_gap=float(d.get("iso_w_hit_gap", 0.0)),
             neural_min_bitp=float(d.get("neural_min_bitp", 0.85)),
+            same_ce_mean=tuple(float(v) for v in d.get("same_ce_mean", ())),
+            same_ce_spread=tuple(float(v) for v in d.get("same_ce_spread", ())),
+            same_ce_weight=tuple(float(v) for v in d.get("same_ce_weight", ())),
+            same_ce_bias=float(d.get("same_ce_bias", 0.0)),
+            same_ce_scale=float(d.get("same_ce_scale", 0.0)),
         )
 
     def save(self, path: Path) -> None:
@@ -3433,6 +3744,214 @@ class C1Gate:
     @classmethod
     def load(cls, path: Path) -> C1Gate:
         return cls.from_dict(json.loads(path.read_text()))
+
+
+def fit_same_ce_physics_llr(
+    train_path: Path,
+    *,
+    excluded_keys: set[str] | None = None,
+    own_map: Mapping[str, str] | None = None,
+    tol: float = TOL_V2,
+    tol_ppm: float = TOL_PPM_V2,
+    min_cos: float = 0.80,
+    max_pos: int = 2000,
+    max_neg: int = 2000,
+    l2: float = 1.0,
+    seed: int = 42,
+) -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...], float, dict]:
+    ex_keys = excluded_keys or set()
+    df = (
+        pl.scan_parquet(train_path)
+        .with_row_index("_row_id")
+        .select(
+            [
+                "_row_id",
+                "inchikey14",
+                "molecular_formula",
+                "instrument_type",
+                "adduct",
+                "precursor_mz",
+                "collision_energy_ev",
+            ]
+        )
+        .filter(
+            pl.col("inchikey14").is_not_null()
+            & pl.col("molecular_formula").is_not_null()
+            & pl.col("instrument_type").is_not_null()
+            & pl.col("adduct").is_not_null()
+            & pl.col("precursor_mz").is_not_null()
+            & pl.col("precursor_mz").cast(pl.Float64, strict=False).is_finite()
+            & pl.col("collision_energy_ev").is_not_null()
+        )
+        .collect()
+    )
+    inst_arr = _inst_dom_array(df["instrument_type"].to_list())
+    ce_m, ce_k = _parse_ce_column(df["collision_energy_ev"].to_list())
+    keep_mask = (inst_arr == 1) & (ce_k > 0) & np.isfinite(ce_m)
+    keep_idx = np.flatnonzero(keep_mask)
+    if len(keep_idx) < 4:
+        raise ValueError("insufficient same-CE timsTOF rows to fit same-CE physics LLR")
+
+    row_ids = df["_row_id"].cast(pl.Int64).to_numpy()
+    iks = df["inchikey14"].to_list()
+    forms = df["molecular_formula"].to_list()
+    adds = [normalize_adduct_alias(str(a or "")) for a in df["adduct"].to_list()]
+    pmzs = df["precursor_mz"].cast(pl.Float64).to_numpy()
+
+    rng = np.random.default_rng(seed)
+    by_kce: dict[tuple[str, str, int, int], list[int]] = {}
+    by_fce: dict[tuple[str, str, int, int], dict[str, int]] = {}
+    pmz_by_rid: dict[int, float] = {}
+    for idx_i in keep_idx.tolist():
+        ik = str(iks[idx_i])
+        mk = own_map.get(ik, ik) if own_map is not None else ik
+        if ik in ex_keys or mk in ex_keys:
+            continue
+        add_s = adds[idx_i]
+        if not add_s or is_dimer_adduct(add_s):
+            continue
+        rid = int(row_ids[idx_i])
+        pmz_by_rid[rid] = float(pmzs[idx_i])
+        ce_bin = int(round(float(ce_m[idx_i]) / 5.0))
+        ck = int(ce_k[idx_i])
+        by_kce.setdefault((mk, add_s, ck, ce_bin), []).append(rid)
+        fmap = by_fce.setdefault((str(forms[idx_i]), add_s, ck, ce_bin), {})
+        if mk not in fmap:
+            fmap[mk] = rid
+
+    pos_pairs: list[tuple[int, int]] = []
+    kce_keys = sorted(by_kce.keys())
+    rng.shuffle(kce_keys)
+    for gkey in kce_keys:
+        rlist = by_kce[gkey]
+        if len(rlist) < 2:
+            continue
+        pos_pairs.append((rlist[0], rlist[1]))
+        if len(pos_pairs) >= max_pos * 2:
+            break
+
+    neg_pairs: list[tuple[int, int]] = []
+    fce_keys = sorted(by_fce.keys())
+    rng.shuffle(fce_keys)
+    for fkey in fce_keys:
+        rlist = list(by_fce[fkey].values())
+        if len(rlist) < 2:
+            continue
+        if len(rlist) > 12:
+            rlist = [rlist[int(j)] for j in rng.choice(len(rlist), size=12, replace=False)]
+        for a_i in range(len(rlist)):
+            for b_i in range(a_i + 1, len(rlist)):
+                ra, rb = rlist[a_i], rlist[b_i]
+                if abs(pmz_by_rid[ra] - pmz_by_rid[rb]) <= 0.02:
+                    neg_pairs.append((ra, rb))
+            if len(neg_pairs) >= max_neg * 10:
+                break
+        if len(neg_pairs) >= max_neg * 10:
+            break
+
+    all_pairs = pos_pairs + neg_pairs
+    pair_y = np.array([1.0] * len(pos_pairs) + [0.0] * len(neg_pairs), dtype=np.float64)
+    uniq_rows = np.asarray(sorted({r for p in all_pairs for r in p}), dtype=np.int64)
+    peaks_d: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    _read_parquet_rows(
+        train_path,
+        uniq_rows,
+        uniq_rows,
+        "ms2_mzs",
+        "ms2_normalized_intensities",
+        peaks_d,
+    )
+    r_to_slot: dict[int, int] = {}
+    mzs_l: list[np.ndarray] = []
+    its_l: list[np.ndarray] = []
+    lens_l: list[int] = []
+    pmz_l: list[float] = []
+    inf_l: list[bool] = []
+    for r in uniq_rows.tolist():
+        p_v = pmz_by_rid[r]
+        mz_r, in_r = peaks_d.get(r, (np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.float32)))
+        cm, ci = entropy.clean(mz_r, in_r, p_v)
+        r_to_slot[r] = len(lens_l)
+        mzs_l.append(cm)
+        its_l.append(ci)
+        lens_l.append(len(cm))
+        pmz_l.append(p_v)
+        inf_l.append(int(np.sum((cm < p_v - 0.5) & (cm > 0.0) & (ci > 0.0))) >= 2)
+    off_a = np.concatenate([[0], np.cumsum(lens_l)]).astype(np.int64)
+    mz_a = np.concatenate(mzs_l) if mzs_l else np.zeros(0, dtype=np.float32)
+    it_a = np.concatenate(its_l) if its_l else np.zeros(0, dtype=np.float32)
+    pmz_a = np.asarray(pmz_l, dtype=np.float64)
+    inf_a = np.asarray(inf_l, dtype=np.bool_)
+    qs_a = np.array([r_to_slot[a] for a, _ in all_pairs], dtype=np.int64)
+    rs_a = np.array([r_to_slot[b] for _, b in all_pairs], dtype=np.int64)
+
+    _, sn, nfd, mc, _, lc, _, mu, wlr, nu5 = entropy.score_pairs_v4(
+        qs_a,
+        rs_a,
+        mz_a,
+        it_a,
+        off_a,
+        pmz_a,
+        tol,
+        tol_ppm,
+    )
+    ok = inf_a[qs_a] & inf_a[rs_a] & (np.maximum(sn, mc) >= float(min_cos)) & (nfd >= 2)
+    pos_idx = np.flatnonzero(ok & (pair_y > 0.5))
+    neg_idx = np.flatnonzero(ok & (pair_y < 0.5))
+    if len(pos_idx) == 0 or len(neg_idx) == 0:
+        raise ValueError(
+            f"insufficient qualifying same-CE pairs at min_cos={min_cos}: n_pos={len(pos_idx)}, n_neg={len(neg_idx)}"
+        )
+    if len(pos_idx) > max_pos:
+        pos_idx = rng.choice(pos_idx, size=max_pos, replace=False)
+    if len(neg_idx) > max_neg:
+        neg_idx = rng.choice(neg_idx, size=max_neg, replace=False)
+    sel = np.concatenate([pos_idx, neg_idx])
+    x = np.column_stack(
+        [
+            sn[sel],
+            lc[sel],
+            mu[sel],
+            wlr[sel],
+            np.log1p(np.maximum(nu5[sel].astype(np.float64), 0.0)),
+        ]
+    )
+    y = pair_y[sel]
+    mean = x.mean(axis=0)
+    spread = np.maximum(x.std(axis=0), 1e-6)
+    z = (x - mean) / spread
+    w_pos = 0.5 / max(float(y.sum()), 1.0)
+    w_neg = 0.5 / max(float((1.0 - y).sum()), 1.0)
+    sw = np.where(y > 0.5, w_pos, w_neg) * len(y)
+
+    def _lg(params: np.ndarray) -> tuple[float, np.ndarray]:
+        w_v, b_v = params[:-1], params[-1]
+        logits = np.clip(z @ w_v + b_v, -30.0, 30.0)
+        probs = 1.0 / (1.0 + np.exp(-logits))
+        nll = float(np.sum(sw * (np.logaddexp(0.0, logits) - y * logits)) / len(y))
+        reg = 0.5 * float(l2) * float(np.sum(w_v * w_v)) / len(y)
+        diff = sw * (probs - y) / len(y)
+        gw = z.T @ diff + float(l2) * w_v / len(y)
+        gb = float(np.sum(diff))
+        return nll + reg, np.append(gw, gb)
+
+    bounds = [(0.0, None), (0.0, None), (None, 0.0), (None, 0.0), (None, 0.0), (None, None)]
+    res = minimize(_lg, np.zeros(len(SAME_CE_FEATURE_NAMES) + 1, dtype=np.float64), jac=True, method="L-BFGS-B", bounds=bounds)
+    w_f = tuple(float(v) for v in res.x[:-1])
+    b_f = float(res.x[-1])
+    mean_t = tuple(float(v) for v in mean)
+    spread_t = tuple(float(v) for v in spread)
+    fit_llr = z @ np.asarray(w_f, dtype=np.float64) + b_f
+    diag = {
+        "n_pos": int(len(pos_idx)),
+        "n_neg": int(len(neg_idx)),
+        "min_cos": float(min_cos),
+        "weights": dict(zip(SAME_CE_FEATURE_NAMES, [round(v, 4) for v in w_f], strict=True)),
+        "bias": round(b_f, 4),
+        "tp_llr_med": round(float(np.median(fit_llr[y > 0.5])), 3),
+        "fp_llr_med": round(float(np.median(fit_llr[y < 0.5])), 3),
+    }
+    return mean_t, spread_t, w_f, b_f, diag
 
 
 def _fit_platt_calibration(logits: np.ndarray, y: np.ndarray, sw: np.ndarray) -> tuple[float, float]:

@@ -1062,6 +1062,33 @@ def eval_gate_on_raw_top(
         )
 
 
+def _held_fold_excluded_keys(held_fold: int) -> set[str]:
+    if int(held_fold) < 0:
+        return set()
+    fdf = folds.load()
+    sub = fdf.filter(pl.col("fold") == int(held_fold))
+    if sub.is_empty():
+        return set()
+    ex: set[str] = set()
+    for col in ("key", "inchikey14", "metric_key"):
+        if col in sub.columns:
+            ex.update(str(v) for v in sub[col].drop_nulls().to_list() if v)
+    sp = ROOT / "data/corpus/structures.parquet"
+    if sp.is_file() and ex:
+        st = pl.read_parquet(sp, columns=["key", "train_ik14s"])
+        ex_list = sorted(ex)
+        matched = st.filter(
+            pl.col("key").is_in(ex_list)
+            | pl.col("train_ik14s").list.eval(pl.element().is_in(ex_list)).list.any()
+        )
+        for k, iks in zip(matched["key"].to_list(), matched["train_ik14s"].to_list(), strict=True):
+            if k:
+                ex.add(str(k))
+            if iks:
+                ex.update(str(x) for x in iks if x)
+    return ex
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=OUT)
@@ -1080,6 +1107,10 @@ def main() -> None:
     ap.add_argument("--iso-w-pos", type=float, default=0.0)
     ap.add_argument("--iso-w-neg", type=float, default=0.0)
     ap.add_argument("--iso-w-hit-gap", type=float, default=0.0)
+    ap.add_argument("--fit-same-ce", action="store_true")
+    ap.add_argument("--same-ce-scale", type=float, default=1.0)
+    ap.add_argument("--same-ce-min-cos", type=float, default=0.80)
+    ap.add_argument("--base-gate", type=Path, default=None)
     ap.add_argument("--bag-ckpt", type=Path, default=None)
     ap.add_argument("--bag-ckpt-by-fold", action="append", default=None)
     ap.add_argument("--allow-insample-bag-fit", action="store_true")
@@ -1098,6 +1129,32 @@ def main() -> None:
     ap.add_argument("--only-oof-folds", action="store_true")
     ap.add_argument("--skip-raw-top", action="store_true")
     args = ap.parse_args()
+
+    if args.base_gate is not None:
+        if not args.fit_same_ce:
+            raise ValueError("--base-gate requires --fit-same-ce")
+        gate = c1_gate.C1Gate.load(args.base_gate)
+        ex_keys = _held_fold_excluded_keys(args.held_fold)
+        sc_m, sc_s, sc_w, sc_b, sc_diag = c1_gate.fit_same_ce_physics_llr(
+            TRAIN,
+            excluded_keys=ex_keys,
+            min_cos=args.same_ce_min_cos,
+        )
+        gate = replace(
+            gate,
+            same_ce_mean=sc_m,
+            same_ce_spread=sc_s,
+            same_ce_weight=sc_w,
+            same_ce_bias=sc_b,
+            same_ce_scale=float(args.same_ce_scale),
+        )
+        gate_out = args.gate_out if args.gate_out is not None else (args.out / f"c1_gate_f{args.held_fold}_v6.json")
+        gate.save(gate_out)
+        diag_out = gate_out.with_name(f"{gate_out.stem}_diag.json")
+        diag_out.write_text(json.dumps({"base_gate": str(args.base_gate), "held_fold": int(args.held_fold), "excluded_keys": len(ex_keys), "same_ce": sc_diag}, indent=2) + "\n")
+        print("Fitted C1Gate (base+same_ce):", json.dumps(gate.to_dict(), indent=2), flush=True)
+        print("Same-CE diag:", json.dumps(sc_diag, indent=2), flush=True)
+        return
 
     is_v4_like = bool(args.v4 or args.v5)
     ckpt_by_fold = parse_bag_ckpt_by_fold(args.bag_ckpt_by_fold) if is_v4_like else {}
@@ -1212,6 +1269,22 @@ def main() -> None:
         iso_w_hit_gap=args.iso_w_hit_gap,
     )
     gate = replace(gate, neural_temp=args.neural_temp, absent_floor=args.absent_floor)
+    if args.fit_same_ce:
+        ex_keys = _held_fold_excluded_keys(args.held_fold)
+        sc_m, sc_s, sc_w, sc_b, sc_diag = c1_gate.fit_same_ce_physics_llr(
+            TRAIN,
+            excluded_keys=ex_keys,
+            min_cos=args.same_ce_min_cos,
+        )
+        gate = replace(
+            gate,
+            same_ce_mean=sc_m,
+            same_ce_spread=sc_s,
+            same_ce_weight=sc_w,
+            same_ce_bias=sc_b,
+            same_ce_scale=float(args.same_ce_scale),
+        )
+        diag["same_ce"] = sc_diag
     default_name = (
         f"c1_gate_f{args.held_fold}_v5.json"
         if args.v5
