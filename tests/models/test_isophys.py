@@ -1256,3 +1256,342 @@ def test_featurise_ext_smiles_parity():
         assert np.array_equal(wl2[i], ref_w2)
     assert int(bits[3]) == 0 and len(wl2[3]) == 0
     assert int(bits[4]) == 0 and len(wl2[4]) == 0
+
+
+@pytest.mark.parametrize(
+    ("v2_flag", "v3_flag"),
+    [(False, False), (True, False), (False, True)],
+)
+def test_batched_slate_diff_exact_parity_v1_v2_v3(monkeypatch, v2_flag: bool, v3_flag: bool):
+    from casmi.models.isophys import score as iso_score
+
+    torch.manual_seed(41 + int(v2_flag) * 2 + int(v3_flag) * 4)
+    p_obs = 12
+    cfg = _tiny_cfg(
+        bilat_p_obs=p_obs,
+        slate_diff_enabled=True,
+        slate_diff_d=16,
+        slate_diff_tau=2.0,
+        slate_diff_bound=2.0,
+        slate_nonneg_gate=True,
+        slate_diff_v2=v2_flag,
+        slate_diff_v3=v3_flag,
+    )
+    model = IsoPhysModel(cfg).eval()
+    assert model.slate_diff is not None
+    with torch.no_grad():
+        torch.nn.init.normal_(model.slate_diff.out_head[-1].weight, std=0.4)
+        torch.nn.init.normal_(model.slate_diff.out_head[-1].bias, std=0.1)
+
+    rng = np.random.default_rng(100 + int(v2_flag) * 10 + int(v3_flag))
+    is_v2 = bool(v2_flag or v3_flag)
+    ks = [2, 5, 3, 1, 4, 6]
+    slate_cache = []
+    base_results = []
+    cand_dummy = [[object()] * k for k in ks]
+    for b, k in enumerate(ks):
+        u = rng.normal(0.0, 4.0, size=(k, p_obs)).astype(np.float32)
+        has = rng.random(size=(k, p_obs)) > 0.3
+        an = rng.normal(0.0, 0.5, size=(k, p_obs)).astype(np.float32)
+        pw = rng.uniform(0.05, 1.0, size=(k, p_obs)).astype(np.float32)
+        pv = rng.random(size=(k, p_obs)) > 0.2
+        ip = (rng.random(size=(k, p_obs)) > 0.85).astype(np.float32)
+        sc_b = {
+            "u_cp": u,
+            "has_cp": has,
+            "an_cp": an,
+            "peak_w": pw,
+            "peak_valid": pv,
+            "is_prec": ip,
+        }
+        if is_v2:
+            sc_b["cal_cp"] = rng.uniform(-5.0, 0.0, size=(k, p_obs)).astype(np.float32)
+            sc_b["bag_regime"] = rng.uniform(0.0, 1.0, size=(k, 4)).astype(np.float32)
+        slate_cache.append(sc_b)
+        r_b = iso_score._empty_bag_result(k)
+        r_b["ll_gen"] = rng.normal(-3.0, 1.0, size=(k,)).astype(np.float32)
+        r_b["ll_obs"] = rng.normal(-2.0, 1.0, size=(k,)).astype(np.float32)
+        r_b["r_bilat"] = rng.normal(0.0, 0.5, size=(k,)).astype(np.float32)
+        r_b["valid"] = np.ones(k, dtype=np.bool_)
+        if b == 1:
+            r_b["valid"][-1] = False
+        if b == 4:
+            r_b["valid"][1] = False
+            r_b["valid"][3] = False
+        r_b["score"] = r_b["ll_gen"] + r_b["r_bilat"]
+        base_results.append(r_b)
+
+    ref_results = [{k_: v_.copy() for k_, v_ in r.items()} for r in base_results]
+    dev = torch.device("cpu")
+    with torch.no_grad():
+        for b in range(len(ks)):
+            v_b = ref_results[b]["valid"]
+            if int(v_b.sum()) < 2:
+                continue
+            sc_b = slate_cache[b]
+            ll_ref = ref_results[b]["ll_obs"] if is_v2 else ref_results[b]["ll_gen"]
+            r_sl = (
+                model.score_slate_diff(
+                    torch.from_numpy(sc_b["u_cp"]).unsqueeze(0),
+                    torch.from_numpy(sc_b["has_cp"]).unsqueeze(0),
+                    torch.from_numpy(sc_b["an_cp"]).unsqueeze(0),
+                    torch.from_numpy(sc_b["peak_w"]).unsqueeze(0),
+                    torch.from_numpy(sc_b["peak_valid"]).unsqueeze(0),
+                    torch.from_numpy(sc_b["is_prec"]).unsqueeze(0),
+                    torch.from_numpy(ll_ref).unsqueeze(0),
+                    torch.from_numpy(v_b).unsqueeze(0),
+                    cal_cp=torch.from_numpy(sc_b["cal_cp"]).unsqueeze(0) if is_v2 else None,
+                    bag_regime=torch.from_numpy(sc_b["bag_regime"]).unsqueeze(0) if is_v2 else None,
+                )
+                .squeeze(0)
+                .float()
+                .numpy()
+            )
+            ref_results[b]["r_slate"] = r_sl
+            ref_results[b]["score"] = ref_results[b]["ll_gen"] + ref_results[b]["r_bilat"] + r_sl
+
+    call_shapes: list[tuple[int, int]] = []
+    orig_fn = model.score_slate_diff
+
+    def _spy_slate(u_cp, *args, **kwargs):
+        call_shapes.append((int(u_cp.shape[0]), int(u_cp.shape[1])))
+        return orig_fn(u_cp, *args, **kwargs)
+
+    monkeypatch.setattr(model, "score_slate_diff", _spy_slate)
+    batched_results = [{k_: v_.copy() for k_, v_ in r.items()} for r in base_results]
+    with torch.no_grad():
+        iso_score._run_slate_diff_batched(model, slate_cache, batched_results, cand_dummy, dev, p_obs, is_v2)
+
+    assert len(call_shapes) == 1
+    assert call_shapes[0] == (5, 6)
+    for b in range(len(ks)):
+        assert np.allclose(batched_results[b]["r_slate"], ref_results[b]["r_slate"], atol=1e-5, rtol=1e-5)
+        assert np.allclose(batched_results[b]["score"], ref_results[b]["score"], atol=1e-5, rtol=1e-5)
+
+    call_shapes.clear()
+    monkeypatch.setattr(iso_score, "_SLATE_BATCH_ELEM_BUDGET", 400)
+    sub_results = [{k_: v_.copy() for k_, v_ in r.items()} for r in base_results]
+    with torch.no_grad():
+        iso_score._run_slate_diff_batched(model, slate_cache, sub_results, cand_dummy, dev, p_obs, is_v2)
+    assert len(call_shapes) >= 2
+    for b in range(len(ks)):
+        assert np.allclose(sub_results[b]["r_slate"], ref_results[b]["r_slate"], atol=1e-5, rtol=1e-5)
+        assert np.allclose(sub_results[b]["score"], ref_results[b]["score"], atol=1e-5, rtol=1e-5)
+
+
+def test_score_raw_bags_ensemble_macro_staging_prefetch_and_pool_reuse(monkeypatch):
+    from casmi.models.isophys import score as iso_score
+
+    torch.manual_seed(53)
+    cfg = _tiny_cfg(
+        bilat_p_obs=16,
+        bilat_m_miss=4,
+        slate_diff_enabled=True,
+        slate_diff_v3=True,
+        slate_diff_d=16,
+        slate_diff_bound=2.0,
+        slate_nonneg_gate=True,
+    )
+    m1 = IsoPhysModel(cfg).eval()
+    m2 = IsoPhysModel(cfg).eval()
+    with torch.no_grad():
+        for m in (m1, m2):
+            assert m.bilateral is not None and m.slate_diff is not None
+            torch.nn.init.normal_(m.bilateral.head[-1].weight, std=0.15)
+            torch.nn.init.normal_(m.slate_diff.out_head[-1].weight, std=0.25)
+
+    smis_pool = [
+        "COc1ccc(C(=O)O)cc1",
+        "COc1cccc(C(=O)O)c1",
+        "COc1ccccc1C(=O)O",
+        "Cc1ccc(C(=O)O)cc1",
+        "Cc1cccc(C(=O)O)c1",
+        "Cc1ccccc1C(=O)O",
+        "Oc1ccc(C(=O)O)cc1",
+        "Oc1cccc(C(=O)O)c1",
+        "Oc1ccccc1C(=O)O",
+        "Nc1ccc(C(=O)O)cc1",
+        "Nc1cccc(C(=O)O)c1",
+        "Nc1ccccc1C(=O)O",
+        "Fc1ccc(C(=O)O)cc1",
+        "Fc1cccc(C(=O)O)c1",
+        "Fc1ccccc1C(=O)O",
+        "Clc1ccc(C(=O)O)cc1",
+        "Clc1cccc(C(=O)O)c1",
+        "Clc1ccccc1C(=O)O",
+        "CCc1ccc(C(=O)O)cc1",
+        "CCc1cccc(C(=O)O)c1",
+        "CCc1ccccc1C(=O)O",
+        "CCOc1ccc(C(=O)O)cc1",
+        "CCOc1cccc(C(=O)O)c1",
+        "CCOc1ccccc1C(=O)O",
+        "CC(=O)c1ccc(C(=O)O)cc1",
+        "CC(=O)c1cccc(C(=O)O)c1",
+        "CC(=O)c1ccccc1C(=O)O",
+        "CNc1ccc(C(=O)O)cc1",
+        "CNc1cccc(C(=O)O)c1",
+        "CNc1ccccc1C(=O)O",
+        "CSc1ccc(C(=O)O)cc1",
+        "CSc1cccc(C(=O)O)c1",
+        "CSc1ccccc1C(=O)O",
+        "COc1cc(C)cc(C(=O)O)c1",
+        "COc1ccc(C)cc1C(=O)O",
+        "COc1cc(O)ccc1C(=O)O",
+    ]
+    rec0 = process_smiles_3cut_deduped(smis_pool[0])
+    pmz0 = float(rec0.formula_mass[-1]) + 1.007276
+    raw_scan = [{"mz": [95.049, 109.028, 121.028, 135.044, pmz0], "intensity": [0.2, 0.3, 0.9, 0.5, 1.0], "precursor_mz": pmz0, "adduct": "[M+H]+", "ce": [30.0]}]
+    raw_bags = [raw_scan, raw_scan, [], raw_scan, raw_scan, raw_scan, raw_scan]
+    cand_lists = [
+        smis_pool[0:9],
+        smis_pool[9:18],
+        smis_pool[0:2],
+        [smis_pool[18], "INVALID_SMILES_ZZZ", *smis_pool[19:24]],
+        smis_pool[24:33],
+        smis_pool[33:36] + smis_pool[0:6],
+        smis_pool[10:15],
+    ]
+
+    dev = torch.device("cpu")
+    res_micro = iso_score.score_raw_bags_candidates_ensemble(
+        [m1, m2], raw_bags, cand_lists, dev, use_cache=False, workers=1, chunk_bags=2, stage_gpu=False
+    )
+
+    stage_events: list[int] = []
+    orig_staged = iso_score._staged_iso_model
+
+    def _spy_staged(model, device, stage_gpu):
+        stage_events.append(id(model))
+        return orig_staged(model, device, stage_gpu)
+
+    pool_spawns = [0]
+    orig_ppe = iso_score.ProcessPoolExecutor
+
+    def _spy_ppe(*args, **kwargs):
+        pool_spawns[0] += 1
+        return orig_ppe(*args, **kwargs)
+
+    monkeypatch.setattr(iso_score, "_staged_iso_model", _spy_staged)
+    monkeypatch.setattr(iso_score, "ProcessPoolExecutor", _spy_ppe)
+
+    res_macro = iso_score.score_raw_bags_candidates_ensemble(
+        [m1, m2],
+        raw_bags,
+        cand_lists,
+        dev,
+        use_cache=False,
+        workers=2,
+        chunk_bags=2,
+        macro_chunk_bags=4,
+        stage_gpu=True,
+    )
+
+    assert len(stage_events) == 4
+    assert pool_spawns[0] == 1
+    for b in range(len(raw_bags)):
+        assert np.array_equal(res_macro[b]["valid"], res_micro[b]["valid"])
+        for col in ("ll_gen", "ll_obs", "ll_miss", "r_bilat", "r_slate", "score"):
+            assert np.allclose(res_macro[b][col], res_micro[b][col], atol=1e-5, rtol=1e-5)
+
+    res_single_1 = iso_score.score_raw_bags_candidates(
+        m1, raw_bags, cand_lists, dev, use_cache=False, workers=1, chunk_bags=2
+    )
+    res_single_2 = iso_score.score_raw_bags_candidates(
+        m2, raw_bags, cand_lists, dev, use_cache=False, workers=1, chunk_bags=64
+    )
+    res_single_1_full = iso_score.score_raw_bags_candidates(
+        m1, raw_bags, cand_lists, dev, use_cache=False, workers=1, chunk_bags=64
+    )
+    for b in range(len(raw_bags)):
+        assert np.array_equal(res_single_1[b]["valid"], res_single_1_full[b]["valid"])
+        for col in ("ll_gen", "ll_obs", "ll_miss", "r_bilat", "r_slate", "score"):
+            assert np.allclose(res_single_1[b][col], res_single_1_full[b][col], atol=1e-5, rtol=1e-5)
+            if res_macro[b]["valid"].any():
+                avg_ref = 0.5 * (res_single_1_full[b][col] + res_single_2[b][col])
+                assert np.allclose(res_macro[b][col][res_macro[b]["valid"]], avg_ref[res_macro[b]["valid"]], atol=1e-5, rtol=1e-5)
+
+
+def test_smiles_to_fp_u64_parallel_and_topk_tanimoto_gpu_streaming():
+    from rdkit import Chem
+    from rdkit.Chem import rdFingerprintGenerator
+
+    from casmi.models.isophys.analog import smiles_to_fp_u64, topk_tanimoto_cpu, topk_tanimoto_gpu
+
+    base_smis = [
+        "COc1ccc(C(=O)O)cc1",
+        "COc1cccc(C(=O)O)c1",
+        "COc1ccccc1C(=O)O",
+        "CC(=O)Oc1ccccc1C(=O)O",
+        "CN1C=NC2=C1C(=O)N(C(=O)N2C)C",
+        "CCO",
+        "",
+        "INVALID_SMILES_999",
+    ]
+    smis = [base_smis[i % len(base_smis)] for i in range(600)]
+
+    fps_ser, bits_ser = smiles_to_fp_u64(smis, workers=1)
+    fps_par, bits_par = smiles_to_fp_u64(smis, workers=2)
+    assert np.array_equal(fps_ser, fps_par)
+    assert np.array_equal(bits_ser, bits_par)
+
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    for i, smi in enumerate(base_smis):
+        if not smi or Chem.MolFromSmiles(smi) is None:
+            assert int(bits_ser[i]) == 0 and int(fps_ser[i].sum()) == 0
+            continue
+        mol = Chem.MolFromSmiles(smi)
+        arr = np.zeros((2048,), dtype=np.uint8)
+        on = list(gen.GetFingerprint(mol).GetOnBits())
+        arr[on] = 1
+        ref_fp = np.packbits(arr, bitorder="little").view(np.uint64)
+        assert np.array_equal(fps_ser[i], ref_fp)
+        assert int(bits_ser[i]) == len(on)
+
+    q_smis = base_smis[:6] + ["", "INVALID", "CCC(=O)O", "c1ccccc1", "CC(C)O", "CCN"]
+    r_smis = [
+        "COc1ccc(C(=O)O)cc1",
+        "COc1cccc(C(=O)O)c1",
+        "COc1ccccc1C(=O)O",
+        "CC(=O)Oc1ccccc1C(=O)O",
+        "CN1C=NC2=C1C(=O)N(C(=O)N2C)C",
+        "CCO",
+        "CCCO",
+        "CCCCO",
+        "CC(C)O",
+        "CCN",
+        "CCCN",
+        "c1ccccc1",
+        "Cc1ccccc1",
+        "Oc1ccccc1",
+        "Nc1ccccc1",
+        "Fc1ccccc1",
+        "Clc1ccccc1",
+        "Brc1ccccc1",
+        "CCC(=O)O",
+        "CCCC(=O)O",
+        "",
+        "CC(=O)N",
+        "CC(=O)C",
+        "CCOC(=O)C",
+        "c1ccncc1",
+    ]
+    q_fps, q_bits = smiles_to_fp_u64(q_smis, workers=1)
+    r_fps, r_bits = smiles_to_fp_u64(r_smis, workers=1)
+
+    k_val = 10
+    cpu_idx, cpu_sim = topk_tanimoto_cpu(q_fps, q_bits, r_fps, r_bits, k_val)
+    dev = torch.device("cpu")
+    g1_idx, g1_sim = topk_tanimoto_gpu(q_fps, q_bits, r_fps, r_bits, k_val, dev, chunk_q=5, chunk_r=128)
+    g2_idx, g2_sim = topk_tanimoto_gpu(q_fps, q_bits, r_fps, r_bits, k_val, dev, chunk_q=5, chunk_r=7)
+
+    assert np.allclose(g1_sim, cpu_sim, atol=1e-6, rtol=1e-6)
+    assert np.allclose(g2_sim, cpu_sim, atol=1e-6, rtol=1e-6)
+    for qi in range(len(q_smis)):
+        assert np.array_equal(g1_idx[qi] >= 0, cpu_idx[qi] >= 0)
+        assert np.array_equal(g2_idx[qi] >= 0, cpu_idx[qi] >= 0)
+        for pos in range(k_val):
+            idx2 = int(g2_idx[qi, pos])
+            if idx2 >= 0:
+                inter = int(sum(int(x).bit_count() for x in (q_fps[qi] & r_fps[idx2]).tolist()))
+                exp_s = float(inter) / float(int(q_bits[qi]) + int(r_bits[idx2]) - inter)
+                assert abs(float(g2_sim[qi, pos]) - exp_s) < 1e-6

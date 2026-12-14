@@ -1294,13 +1294,15 @@ def score_raw_bags_candidates_ensemble(
                                 _add: tuple[str, ...] = add_g,
                                 _use_static: bool = use_static_g,
                                 _macro_sds: list[list[dict | None] | None] = macro_sds_g,
+                                _micro_ranges: list[tuple[int, int]] = micro_ranges,
+                                _macro_cand_recs: list[list[list[MolRecord]] | None] = macro_cand_recs,
                             ):
-                                u_lo, u_hi = micro_ranges[j]
+                                u_lo, u_hi = _micro_ranges[j]
                                 sub_smis = cand_smiles_list[u_lo:u_hi]
-                                cand_recs = macro_cand_recs[j]
+                                cand_recs = _macro_cand_recs[j]
                                 if cand_recs is None:
                                     cand_recs = _resolve_bag_smiles(res, sub_smis, ex_arg)
-                                    macro_cand_recs[j] = cand_recs
+                                    _macro_cand_recs[j] = cand_recs
                                 sds = _macro_sds[j]
                                 if sds is None:
                                     sds = [
