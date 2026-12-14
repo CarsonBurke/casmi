@@ -1849,3 +1849,65 @@ def test_score_analog_chunk_skips_canon_metric_key_on_raw_candidates(monkeypatch
     )
     assert canon_calls == []
     assert scores["Q1"].shape == (2,)
+
+
+def test_probe_electron_shift_and_analog_aliases_skip_disk_and_canon_rdkit(monkeypatch) -> None:
+    import casmi.core.chem as core_chem
+
+    def _forbid_disk_mk(*args, **kwargs):
+        raise AssertionError("disk MetricKeys must not be instantiated")
+
+    monkeypatch.setattr(core_chem, "MetricKeys", _forbid_disk_mk)
+    enol = "CC(O)=CC(=O)C"
+    enol_ik = Chem.MolToInchiKey(Chem.MolFromSmiles(enol))[:14]
+    canon_mk = str(metric_key(enol))
+
+    ref_smis = {f"SYNTH{i:09d}": "CCO" for i in range(10_005)}
+    ref_smis[enol_ik] = enol
+    assets_big = SimpleNamespace(analog_index=SimpleNamespace(ref_smiles=ref_smis), c1_lib=None, analog_mk_aliases=None)
+    aliases = cf_inf._get_analog_mk_aliases(assets_big)
+    assert enol_ik in aliases[canon_mk]
+
+    mk_calls: list[str] = []
+
+    def _spy_mk(smi: str) -> str:
+        mk_calls.append(smi)
+        return str(metric_key(smi))
+
+    monkeypatch.setattr(cf_inf, "_cached_metric_key", _spy_mk)
+    c1_stub = SimpleNamespace(
+        n=1,
+        n_train=1,
+        ik14=np.array(["AAAAAAAAAAAAAA"], dtype=object),
+        key=np.array(["AAAAAAAAAAAAAA"], dtype=object),
+        has_canon_key=np.array([True], dtype=np.bool_),
+        smiles=np.array(["CCO"], dtype=object),
+        precursor=np.array([201.1], dtype=np.float64),
+        mass=np.array([200.1], dtype=np.float64),
+        neutral_mass=np.array([200.1], dtype=np.float64),
+        pol=np.array([1], dtype=np.int8),
+        indices_for_keys=lambda ks: np.zeros(0, dtype=np.int64),
+        row_matches_keys=lambda r, ks: False,
+        candidates=lambda qn, pol, dimer, window_da, ok, precursor_mz: np.array([0], dtype=np.int64),
+        load_peaks=lambda need, cache: cache.update(
+            {0: (np.array([100.0], dtype=np.float64), np.array([1.0], dtype=np.float64))}
+        ),
+    )
+    q_df = pl.DataFrame({
+        "molecule_id": ["Q1"],
+        "precursor_mz": [201.1],
+        "adduct": ["[M+H]+"],
+        "ionization_mode": ["positive"],
+        "instrument_type": ["orbitrap"],
+        "ms2_mzs": [[100.0]],
+        "ms2_normalized_intensities": [[1.0]],
+    })
+    cf_inf._probe_electron_shift_errors(
+        q_df, c1_stub, ["orbitrap"], removed_keys={"OTHERKEY000001"}, per_mol_removed_keys=None
+    )
+    assert mk_calls == []
+    c1_stub.has_canon_key = np.array([False], dtype=np.bool_)
+    cf_inf._probe_electron_shift_errors(
+        q_df, c1_stub, ["orbitrap"], removed_keys={"OTHERKEY000001"}, per_mol_removed_keys=None
+    )
+    assert mk_calls == ["CCO"]

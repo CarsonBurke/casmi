@@ -778,3 +778,36 @@ def test_c2_and_ext_honor_custom_bench_dirs_and_eff_struct_aliases(tmp_path, mon
     assert "KEXT_0" in seen_masks["ext"]
     assert "KEXT_1" in seen_masks["ext"]
     assert "KEXT_1_ALIAS" in seen_masks["ext"]
+
+
+def test_load_panel_batches_reads_structures_once_per_call(tmp_path: Path, monkeypatch) -> None:
+    mod = _load_eval_mod()
+    fx = _build_synthetic_panel_fixture(tmp_path)
+    mod._STRUCT_KEY_MAPS_CACHE.clear()
+    struct_reads = 0
+    real_read = pl.read_parquet
+
+    def _spy_read(source, *args, **kwargs):
+        nonlocal struct_reads
+        if Path(source) == fx["struct_path"]:
+            struct_reads += 1
+        return real_read(source, *args, **kwargs)
+
+    monkeypatch.setattr(mod.pl, "read_parquet", _spy_read)
+    batches_1, _ = mod.load_panel_batches(
+        fold=0,
+        arm="class",
+        panel_dir=fx["panel_dir"],
+        queries_dir=fx["queries_dir"],
+        struct_path=fx["struct_path"],
+    )
+    assert struct_reads == 1
+    batches_2, _ = mod.load_panel_batches(
+        fold=0,
+        arm="all",
+        panel_dir=fx["panel_dir"],
+        queries_dir=fx["queries_dir"],
+        struct_path=fx["struct_path"],
+    )
+    assert struct_reads == 1
+    assert len(batches_1) == 2 and len(batches_2) == 2

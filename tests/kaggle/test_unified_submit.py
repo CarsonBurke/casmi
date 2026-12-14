@@ -1233,3 +1233,14 @@ def test_submit_duplicate_metric_keys_and_c1_extlib_consistency(tmp_path, monkey
         shards=1,
     )
     assert rep_ok["duplicate_metric_keys"] == 0
+
+
+def test_check_duplicate_metric_keys_parallel_path_and_invalid_smiles() -> None:
+    submit = _load_submit()
+    uniq_smis = [f"{'C' * (i % 12 + 2)}O{'N' * (i // 12 % 6)}{'C' * (i // 72 % 8)}" for i in range(600)]
+    clean_rows = [(f"M{r}", ";".join(uniq_smis[r * 6 : (r + 1) * 6])) for r in range(100)]
+    assert submit._check_duplicate_metric_keys(clean_rows) == 0
+    assert submit._check_duplicate_metric_keys([("M_BAD", "NOT_A_SMILES;NOT_A_SMILES")]) == 0
+    dup_rows = [*clean_rows, ("M_DUP", "CC(O)=CC(=O)C;CC(=O)CC(=O)C")]
+    with pytest.raises(RuntimeError, match="M_DUP"):
+        submit._check_duplicate_metric_keys(dup_rows)

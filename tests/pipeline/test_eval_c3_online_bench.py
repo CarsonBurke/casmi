@@ -841,3 +841,43 @@ def test_gnps_sub_mode_none_writes_false_meta_and_flags_unmasked(tmp_path: Path)
     )
     assert "C3_GNPS_SUB_UNMASKED" not in judged_strict["flags"]
     assert "C3_MASK_UNVERIFIED" not in judged_strict["flags"]
+
+
+def test_build_analog_mk_aliases_reuses_inference_and_resolve_ik14_caches(tmp_path: Path, monkeypatch) -> None:
+    mod = _load_script("eval_c3_online_bench_f0", "scripts/crossfit/eval_c3_online_bench_f0.py")
+    enol = "CC(O)=CC(=O)C"
+    enol_ik = Chem.MolToInchiKey(Chem.MolFromSmiles(enol))[:14]
+    canon_mk = _mk(enol)
+    an_idx = SimpleNamespace(
+        by_pol={
+            1: SimpleNamespace(
+                keys=np.asarray([canon_mk], dtype=object),
+                ik14s=np.asarray([enol_ik], dtype=object),
+            )
+        },
+        own_map={},
+        use_own_map=True,
+        ref_smiles={canon_mk: enol},
+    )
+    aliases = mod._build_analog_mk_aliases(an_idx, workers=2)
+    assert enol_ik in aliases[canon_mk]
+    assert canon_mk in aliases[enol_ik]
+
+    db_path = tmp_path / "db_struct_cache.parquet"
+    pl.DataFrame({"ik14": [enol_ik, "BADIK000000001"], "smiles": [enol, "NOT_VALID_SMI"]}).write_parquet(db_path)
+    bench_f0._IK14_MK_CACHE.clear()
+    scan_calls = 0
+    real_scan = bench_f0.pl.scan_parquet
+
+    def _spy_scan(source, *args, **kwargs):
+        nonlocal scan_calls
+        if Path(source) == db_path:
+            scan_calls += 1
+        return real_scan(source, *args, **kwargs)
+
+    monkeypatch.setattr(bench_f0.pl, "scan_parquet", _spy_scan)
+    m1 = bench_f0._resolve_ik14_metric_keys({enol_ik, "BADIK000000001"}, db_path=db_path)
+    m2 = bench_f0._resolve_ik14_metric_keys({enol_ik, "BADIK000000001"}, db_path=db_path)
+    assert scan_calls == 1
+    assert m1 == {enol_ik: {canon_mk}}
+    assert m2 == m1
