@@ -379,6 +379,7 @@ class Recipe:
     window_ppm: float = WINDOW_PPM
     unique_adduct_sample: bool = False
     p_rare_adduct: float = 0.0
+    balanced_cross_pool: bool = False
     count_bits: bool = False
     clean_scan_ppm: float = 0.0
     sort_by_glen: bool = False
@@ -615,7 +616,7 @@ class Sampler:
             cross = units(self.spectra, sh.units, v, scans, mass, r.multi, r.total_peaks, rng,
                           r.p_top, r.p_floor, r.p_ce_drop, r.ce_jitter, r.p_peak_drop, r.inten_jitter,
                           raw_iso=r.raw_iso, raw_iso_m2=r.raw_iso_m2, p_iso_drop=r.p_iso_drop,
-                          cal_scale=cal_scale)
+                          cal_scale=cal_scale, balanced_cross_pool=r.balanced_cross_pool)
         present = ids >= 0
         present[~cross["fit"]] = False
         slot_u, slot_c = np.nonzero(present)

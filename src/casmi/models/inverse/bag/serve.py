@@ -428,6 +428,7 @@ class ServeEngine:
         self.cuts = model.cfg.fragment_cuts if cuts is None else cuts
         self.raw_iso = bool(getattr(model.cfg, "raw_iso", False))
         self.raw_iso_m2 = bool(getattr(model.cfg, "raw_iso_m2", False))
+        self.balanced_cross_pool = bool(getattr(model.cfg, "balanced_cross_pool", False))
         self.count_bits = bool(getattr(model.cfg, "count_bits", False))
         self.cross_peaks = int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS))
         self.words = WORDS_COUNT if self.count_bits else WORDS
@@ -513,7 +514,8 @@ class ServeEngine:
             buf = self.unit_shape.empty()
             v = self.unit_shape.views(buf)
             info = units(self.spectra, self.unit_shape.units, v, scans[take], mass[take], self.multi, self.total,
-                         raw_iso=self.raw_iso, raw_iso_m2=self.raw_iso_m2)
+                         raw_iso=self.raw_iso, raw_iso_m2=self.raw_iso_m2,
+                         balanced_cross_pool=self.balanced_cross_pool)
             ok = info["fit"]
             assert ok.any()
             d = _device(buf, self.unit_shape, self.dev)
@@ -535,7 +537,8 @@ class ServeEngine:
         buf = sh.empty()
         v = sh.views(buf)
         info = units(self.spectra, sh.units, v, scans, mass, self.multi, self.total,
-                     raw_iso=self.raw_iso, raw_iso_m2=self.raw_iso_m2)
+                     raw_iso=self.raw_iso, raw_iso_m2=self.raw_iso_m2,
+                     balanced_cross_pool=self.balanced_cross_pool)
         if not info["fit"].all():
             return None
         ids = np.concatenate(cand)
@@ -1109,6 +1112,7 @@ def _cross_pack_key(model: BagModel) -> tuple:
         bool(getattr(model.cfg, "raw_iso_m2", False)),
         bool(getattr(model.cfg, "peak_iso", False)),
         bool(getattr(model.cfg, "peak_physics", False)),
+        bool(getattr(model.cfg, "balanced_cross_pool", False)),
         int(model.cfg.fragment_cuts),
         bool(getattr(model.cfg, "count_bits", False)),
         int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS)),

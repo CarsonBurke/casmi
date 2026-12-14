@@ -27,6 +27,7 @@ from . import hard
 from .batch import Shape
 from .data import Fit, Loader, Recipe, Sampler
 from .model import NOMINAL, BagConfig, BagEncoder, BagModel, unpack_bits
+from .mol_pretrain import load_mol_pretrain_init
 from .molecules import BITS, BITS_COUNT, WORDS, WORDS_COUNT, Molecules, bit_words, bit_words_count
 from .spectra import CROSS_PEAKS, KIND_PEAK, UnitShape
 from .structure import StructureConfig, StructureModel
@@ -79,6 +80,7 @@ class TrainConfig:
         self.save_epochs = tuple(int(e) for e in self.save_epochs)
         assert not hasattr(self.model, "raw_iso") or self.model.raw_iso == self.recipe.raw_iso
         assert not hasattr(self.model, "raw_iso_m2") or self.model.raw_iso_m2 == self.recipe.raw_iso_m2
+        assert not hasattr(self.model, "balanced_cross_pool") or self.model.balanced_cross_pool == self.recipe.balanced_cross_pool
         assert not hasattr(self.model, "count_bits") or self.model.count_bits == self.recipe.count_bits
 
     @property
@@ -291,6 +293,15 @@ def arm_config(arm: str, held: int) -> TrainConfig:
                 p_rare_adduct=0.5,
             ),
             cross_z_reg=2e-3,
+        )
+    if arm == "v9":
+        v8_1 = arm_config("v8_1", held)
+        return replace(
+            v8_1,
+            arm="v9",
+            model=replace(v8_1.model, balanced_cross_pool=True),
+            recipe=replace(v8_1.recipe, balanced_cross_pool=True, p_rare_adduct=0.35),
+            cross_z_reg=5e-4,
         )
     if arm == "pretrain_v5":
         return replace(base,
@@ -682,7 +693,7 @@ def train(cfg: TrainConfig, run_dir: Path, init: dict[str, torch.Tensor] | None 
         blocks = {k: v for k, v in blocks.items() if k in hidden_ids}
         if init is not None and cfg.head_lr_mult != 1.0:
             for name, p in model.named_parameters():
-                if p.requires_grad and id(p) not in hidden_ids and not name.startswith("spec.") and not getattr(p, "scalar", False):
+                if p.requires_grad and id(p) not in hidden_ids and name not in init and not getattr(p, "scalar", False):
                     lr_scale[id(p)] = lr_scale.get(id(p), 1.0) * cfg.head_lr_mult
         opts = make_optimizers(model, hidden, cfg, lr_scale=lr_scale, blocks=blocks, stacked=True)
     ema = EMA([p for p in model.parameters() if p.requires_grad],
@@ -827,6 +838,7 @@ def main() -> None:
     ap.add_argument("--name", default="")
     ap.add_argument("--eval-limit", type=int, default=0)
     ap.add_argument("--init-pretrain", default="")
+    ap.add_argument("--init-mol-pretrain", default="")
     a = ap.parse_args()
     cfg = arm_config(a.arm, a.held)
     if a.max_steps:
@@ -838,11 +850,11 @@ def main() -> None:
     if a.balance:
         cfg = replace(cfg, balance=a.balance)
     run_dir = RUNS / (a.name or f"{a.arm}-f{a.held}")
-    init = None
+    init: dict[str, torch.Tensor] | None = None
     if a.init_pretrain:
         init = load_pretrain_init(a.init_pretrain, a.held)
-    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1"):
-        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1") else "pretrain", a.held)
+    elif a.arm in ("pretrained", "v2", "v3", "v4", "v4_1", "v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9"):
+        pcfg = arm_config("pretrain_v5" if a.arm in ("v5", "v5_1", "v6", "v7", "v7_1", "v8", "v8_1", "v9") else "pretrain", a.held)
         pcfg = replace(pcfg, workers=cfg.workers, max_steps=cfg.max_steps)
         pmodel, pema, pinfo = train(pcfg, run_dir / "pretrain")
         print(json.dumps(pinfo), flush=True)
@@ -851,6 +863,9 @@ def main() -> None:
                     if k.startswith("spec.") and k != "spec.mask_token"}
         del pmodel, pema
         torch.cuda.empty_cache()
+    if a.init_mol_pretrain:
+        mol_init = load_mol_pretrain_init(a.init_mol_pretrain, a.held)
+        init = dict(mol_init) if init is None else {**init, **mol_init}
     model, ema, info = train(cfg, run_dir, init)
     print(json.dumps(info), flush=True)
     if not a.no_eval:

@@ -290,7 +290,7 @@ def _select(mz, inten, count, scans, caps, floors, keep, drop_mask):
 def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, multi, row, start, row_len,
           tok_mz, tok_int, tok_iso, tok_phys, tok_kind, tok_unit, tok_scan, sc_prec, sc_adduct, sc_ce, sc_iso, sc_index,
           sc_tok, sc_valid, sc_iso_ok, u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_curve, x_mz, x_delta, x_add,
-          deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table, cal_scale):
+          deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table, cal_scale, balanced_cross_pool):
     U, S = scans.shape
     Q = x_tok.shape[1] - 1
     buf_mz = np.empty(PEAKS)
@@ -449,25 +449,83 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
         x_add[u, 0] = -1
         order = np.argsort(-cand_w[:nc], kind="mergesort")
         m = 0
-        for i in order:
-            if m == Q:
-                break
-            dup = False
-            s_i = cand_s[i]
-            a_i = adduct[scans[u, s_i]]
-            tol = max(POOL_PPM * 1e-6 * cand_mz[i], POOL_ABS)
-            for k in range(m):
-                if abs(x_mz[u, 1 + k] - cand_mz[i]) <= tol and x_add[u, 1 + k] == a_i:
-                    dup = True
+        use_bal = False
+        u_adds = np.empty(S, np.int64)
+        n_uadd = 0
+        if balanced_cross_pool and nc > 0:
+            for s in range(S):
+                r_s = scans[u, s]
+                if r_s < 0:
+                    continue
+                a_s = adduct[r_s]
+                seen_a = False
+                for ai in range(n_uadd):
+                    if u_adds[ai] == a_s:
+                        seen_a = True
+                        break
+                if not seen_a:
+                    u_adds[n_uadd] = a_s
+                    n_uadd += 1
+            if n_uadd > 1:
+                u_adds[:n_uadd].sort()
+                use_bal = True
+        if use_bal:
+            ptr = np.zeros(n_uadd, np.int64)
+            progressed = True
+            while m < Q and progressed:
+                progressed = False
+                for ai in range(n_uadd):
+                    if m == Q:
+                        break
+                    target_a = u_adds[ai]
+                    p = ptr[ai]
+                    picked = False
+                    while p < nc:
+                        idx_c = order[p]
+                        p += 1
+                        s_i = cand_s[idx_c]
+                        a_i = adduct[scans[u, s_i]]
+                        if a_i != target_a:
+                            continue
+                        dup = False
+                        tol = max(POOL_PPM * 1e-6 * cand_mz[idx_c], POOL_ABS)
+                        for k in range(m):
+                            if abs(x_mz[u, 1 + k] - cand_mz[idx_c]) <= tol and x_add[u, 1 + k] == a_i:
+                                dup = True
+                                break
+                        if dup:
+                            continue
+                        x_tok[u, 1 + m] = cand_t[idx_c]
+                        x_mz[u, 1 + m] = cand_mz[idx_c]
+                        x_delta[u, 1 + m, 0] = deltas[a_i, 0]
+                        x_delta[u, 1 + m, 1] = deltas[a_i, 1]
+                        x_add[u, 1 + m] = a_i
+                        m += 1
+                        picked = True
+                        break
+                    ptr[ai] = p
+                    if picked:
+                        progressed = True
+        else:
+            for i in order:
+                if m == Q:
                     break
-            if dup:
-                continue
-            x_tok[u, 1 + m] = cand_t[i]
-            x_mz[u, 1 + m] = cand_mz[i]
-            x_delta[u, 1 + m, 0] = deltas[a_i, 0]
-            x_delta[u, 1 + m, 1] = deltas[a_i, 1]
-            x_add[u, 1 + m] = a_i
-            m += 1
+                dup = False
+                s_i = cand_s[i]
+                a_i = adduct[scans[u, s_i]]
+                tol = max(POOL_PPM * 1e-6 * cand_mz[i], POOL_ABS)
+                for k in range(m):
+                    if abs(x_mz[u, 1 + k] - cand_mz[i]) <= tol and x_add[u, 1 + k] == a_i:
+                        dup = True
+                        break
+                if dup:
+                    continue
+                x_tok[u, 1 + m] = cand_t[i]
+                x_mz[u, 1 + m] = cand_mz[i]
+                x_delta[u, 1 + m, 0] = deltas[a_i, 0]
+                x_delta[u, 1 + m, 1] = deltas[a_i, 1]
+                x_add[u, 1 + m] = a_i
+                m += 1
         for k in range(m):
             xm = x_mz[u, 1 + k]
             xa = x_add[u, 1 + k]
@@ -551,7 +609,8 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
           rng: np.random.Generator | None = None, p_top: float = 0.0, p_floor: float = 0.0,
           p_ce_drop: float = 0.0, ce_jitter: float = 0.0, p_peak_drop: float = 0.0,
           inten_jitter: float = 0.0, raw_iso: bool = False, raw_iso_m2: bool = False,
-          p_iso_drop: float = 0.0, cal_scale: np.ndarray | None = None) -> dict:
+          p_iso_drop: float = 0.0, cal_scale: np.ndarray | None = None,
+          balanced_cross_pool: bool = False) -> dict:
     U = len(scans)
     assert shape.units >= U
     caps = caps_of(scans, total)
@@ -601,7 +660,7 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
           v["tok_mz"], v["tok_int"], v["tok_iso"], v["tok_phys"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"],
           v["sc_adduct"], v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["sc_iso_ok"], v["u_mass"],
           v["u_scans"], v["u_tok"], v["u_valid"], v["x_tok"], v["x_len"], v["x_curve"], x_mz, x_delta, x_add,
-          spectra.deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table, cs_arr)
+          spectra.deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table, cs_arr, balanced_cross_pool)
     if rng is not None and p_iso_drop > 0.0:
         drop_iso = rng.random(U) < p_iso_drop
         if drop_iso.any():

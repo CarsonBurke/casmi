@@ -1280,3 +1280,62 @@ def test_v8_1_logit_cap_cal_jitter_and_rare_adduct():
     missing = [n for n, p in model.named_parameters() if p.requires_grad and p.grad is None]
     assert missing == [], f"unused params: {missing}"
     assert float(model.cross.score.weight.grad.abs().sum()) > 0.0
+
+
+def test_v9_balanced_cross_pool_and_dual_ssl():
+    import polars as pl
+    import torch
+
+    from casmi.models.inverse.bag.model import BagModel
+    from casmi.models.inverse.bag.mol_pretrain import MolSSLConfig, MolSSLModel
+    from casmi.models.inverse.bag.serve import _cross_pack_key, _pack_test_spectra
+    from casmi.models.inverse.bag.train import arm_config
+
+    pmz_p, pmz_n = 301.10, 299.08
+    df = pl.DataFrame({
+        "molecule_id": ["m0", "m0"],
+        "precursor_mz": [pmz_p, pmz_n],
+        "adduct": ["[M+H]+", "[M-H]-"],
+        "ionization_mode": ["positive", "negative"],
+        "collision_energy_ev": [20.0, 20.0],
+        "ms2_mzs": [
+            [100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 170.0],
+            [200.0, 210.0, 220.0, 230.0, 240.0, 250.0, 260.0, 270.0],
+        ],
+        "ms2_normalized_intensities": [
+            [1.0, 0.95, 0.90, 0.85, 0.80, 0.75, 0.70, 0.65],
+            [1.0, 0.15, 0.12, 0.10, 0.08, 0.06, 0.04, 0.02],
+        ],
+    })
+    spectra, neu, _, _ = _pack_test_spectra(df, ["[M+H]+", "[M-H]-"])
+    us = sp.UnitShape(1, 1, 64, cross_peaks=6)
+    sc = np.full((1, sp.MAX_SCANS), -1, np.int32)
+    sc[0, :2] = [0, 1]
+
+    v_g = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    c_g = sp.units(spectra, us, v_g, sc, neu[:1], True, 64, balanced_cross_pool=False)
+    g_mzs = c_g["x_mz"][0, 1 : c_g["x_len"][0]]
+    assert int((g_mzs >= 200.0).sum()) == 1
+
+    v_b = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    c_b = sp.units(spectra, us, v_b, sc, neu[:1], True, 64, balanced_cross_pool=True)
+    b_mzs = c_b["x_mz"][0, 1 : c_b["x_len"][0]]
+    assert int((b_mzs < 200.0).sum()) == 3
+    assert int((b_mzs >= 200.0).sum()) == 3
+    sc_rev = sc.copy()
+    sc_rev[0, :2] = [1, 0]
+    v_b2 = {k: np.zeros(s, d) for k, (d, s) in us.fields().items()}
+    c_b2 = sp.units(spectra, us, v_b2, sc_rev, neu[:1], True, 64, balanced_cross_pool=True)
+    assert np.allclose(c_b["x_mz"][0, 1:7], c_b2["x_mz"][0, 1:7])
+
+    cfg_v9 = arm_config("v9", 0)
+    assert cfg_v9.model.balanced_cross_pool and cfg_v9.recipe.balanced_cross_pool
+    assert cfg_v9.cross_z_reg == 5e-4 and cfg_v9.recipe.p_rare_adduct == 0.35
+    m_v81 = BagModel(arm_config("v8_1", 0).model)
+    m_v9 = BagModel(cfg_v9.model)
+    assert _cross_pack_key(m_v81) != _cross_pack_key(m_v9)
+    ssl_sd = MolSSLModel(MolSSLConfig(d_model=256, n_layers=6, n_heads=8, rich_bonds=True)).export_bag_state()
+    own = m_v9.state_dict()
+    assert all(k in own and own[k].shape == t.shape for k, t in ssl_sd.items())
+    with torch.no_grad():
+        m_v9.load_state_dict(ssl_sd, strict=False)

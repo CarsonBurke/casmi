@@ -105,6 +105,7 @@ class BagConfig:
     cross_attn_gate: bool = False
     cross_curve: bool = False
     cross_logit_cap: float = 0.0
+    balanced_cross_pool: bool = False
     graph_fp_dropout: float = 0.0
     n_pool_queries: int = 0
     bit_mlp_hidden: int = 0
