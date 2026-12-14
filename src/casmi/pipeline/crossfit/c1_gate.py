@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
+import os
 import re
+import shutil
 import sys
+import tempfile
 from array import array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -15,10 +19,12 @@ import numpy as np
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
+from numba import njit
 from rdkit import Chem
 from rdkit.Chem import Descriptors
 from scipy.optimize import minimize
 
+from casmi.core.cache import random_access
 from casmi.core.chem import ELECTRON, PROTON, metric_key, normalize_adduct_alias, parse_adduct
 from casmi.core.data.domains import instrument_domain
 from casmi.pipeline.crossfit import ROOT, entropy
@@ -440,6 +446,343 @@ def _extract_arrow_row_group(
     return True
 
 
+C1_PEAK_MMAP_SCHEMA = "c1_peak_mmap_v1"
+_PEAK_MMAP_MIN_ROWS = 50_000
+_PEAK_MMAP_CACHE: dict[tuple[str, int, int, str, str], PeakMmapStore | None] = {}
+
+
+@njit(cache=True, nogil=True)
+def _gather_peak_slab_f32(
+    mz: np.ndarray,
+    inten: np.ndarray,
+    off: np.ndarray,
+    rows: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    n = len(rows)
+    out_off = np.empty(n + 1, dtype=np.int64)
+    out_off[0] = 0
+    total = np.int64(0)
+    for i in range(n):
+        r = rows[i]
+        total += off[r + 1] - off[r]
+        out_off[i + 1] = total
+    out_mz = np.empty(total, dtype=np.float32)
+    out_in = np.empty(total, dtype=np.float32)
+    pos = np.int64(0)
+    for i in range(n):
+        r = rows[i]
+        lo = off[r]
+        hi = off[r + 1]
+        for j in range(lo, hi):
+            out_mz[pos] = mz[j]
+            out_in[pos] = inten[j]
+            pos += 1
+    return out_mz, out_in, out_off
+
+
+class PeakMmapStore:
+    def __init__(self, root: Path, n_rows: int, n_peaks: int) -> None:
+        self.root = Path(root)
+        self.n_rows = int(n_rows)
+        self.n_peaks = int(n_peaks)
+        self.off = np.memmap(self.root / "off.i64.bin", dtype=np.int64, mode="r", shape=(self.n_rows + 1,))
+        if self.n_peaks > 0:
+            self.mz = np.memmap(self.root / "mz.f32.bin", dtype=np.float32, mode="r", shape=(self.n_peaks,))
+            self.inten = np.memmap(self.root / "in.f32.bin", dtype=np.float32, mode="r", shape=(self.n_peaks,))
+        else:
+            self.mz = np.zeros(0, dtype=np.float32)
+            self.inten = np.zeros(0, dtype=np.float32)
+        random_access(self.off)
+        if self.n_peaks > 0:
+            random_access(self.mz)
+            random_access(self.inten)
+
+    def read_into(
+        self,
+        pq_rows: np.ndarray,
+        target_indices: np.ndarray,
+        peaks: dict[int, tuple[np.ndarray, np.ndarray]] | _PeakStore,
+    ) -> None:
+        if not len(pq_rows):
+            return
+        rows_i64 = np.ascontiguousarray(pq_rows, dtype=np.int64)
+        out_mz, out_in, out_off = _gather_peak_slab_f32(self.mz, self.inten, self.off, rows_i64)
+        if isinstance(peaks, _PeakStore):
+            peaks.add_slab(target_indices, out_mz, out_in, out_off)
+        else:
+            empty_f32 = np.zeros(0, dtype=np.float32)
+            for r, o0, o1 in zip(
+                target_indices.tolist(),
+                out_off[:-1].tolist(),
+                out_off[1:].tolist(),
+                strict=True,
+            ):
+                if o1 > o0:
+                    peaks[r] = (out_mz[o0:o1], out_in[o0:o1])
+                else:
+                    peaks[r] = (empty_f32, empty_f32)
+
+
+def _peak_mmap_valid(
+    cand_dir: Path,
+    *,
+    source_size: int,
+    source_mtime_ns: int | None,
+    n_rows: int,
+    mz_col: str,
+    int_col: str,
+) -> PeakMmapStore | None:
+    meta_p = cand_dir / "meta.json"
+    off_p = cand_dir / "off.i64.bin"
+    mz_p = cand_dir / "mz.f32.bin"
+    in_p = cand_dir / "in.f32.bin"
+    if not (meta_p.is_file() and off_p.is_file() and mz_p.is_file() and in_p.is_file()):
+        return None
+    try:
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if meta.get("schema") != C1_PEAK_MMAP_SCHEMA:
+        return None
+    if int(meta.get("source_size", -1)) != int(source_size):
+        return None
+    if source_mtime_ns is not None and int(meta.get("source_mtime_ns", -1)) != int(source_mtime_ns):
+        return None
+    if int(meta.get("n_rows", -1)) != int(n_rows):
+        return None
+    if meta.get("mz_col") != mz_col or meta.get("int_col") != int_col:
+        return None
+    n_peaks = int(meta.get("n_peaks", -1))
+    if n_peaks < 0:
+        return None
+    try:
+        if off_p.stat().st_size != (n_rows + 1) * 8:
+            return None
+        if mz_p.stat().st_size != n_peaks * 4 or in_p.stat().st_size != n_peaks * 4:
+            return None
+    except OSError:
+        return None
+    return PeakMmapStore(cand_dir, n_rows, n_peaks)
+
+
+def _extract_rg_flat_f32(
+    tbl: pa.Table,
+    mz_col: str,
+    int_col: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    mz_c = tbl.column(mz_col).combine_chunks()
+    in_c = tbl.column(int_col).combine_chunks()
+    n = len(mz_c)
+    if (
+        (pa.types.is_list(mz_c.type) or pa.types.is_large_list(mz_c.type))
+        and (pa.types.is_list(in_c.type) or pa.types.is_large_list(in_c.type))
+        and (pa.types.is_floating(mz_c.type.value_type) or pa.types.is_integer(mz_c.type.value_type))
+        and (pa.types.is_floating(in_c.type.value_type) or pa.types.is_integer(in_c.type.value_type))
+        and mz_c.values.null_count == 0
+        and in_c.values.null_count == 0
+    ):
+        mz_off = mz_c.offsets.to_numpy(zero_copy_only=False).astype(np.int64, copy=False)
+        in_off = in_c.offsets.to_numpy(zero_copy_only=False).astype(np.int64, copy=False)
+        mz_val = mz_c.values.to_numpy(zero_copy_only=False)
+        in_val = in_c.values.to_numpy(zero_copy_only=False)
+        mz_lens = mz_off[1:] - mz_off[:-1]
+        in_lens = in_off[1:] - in_off[:-1]
+        lens = np.minimum(mz_lens, in_lens)
+        if mz_c.null_count > 0:
+            lens = np.where(mz_c.is_valid().to_numpy(zero_copy_only=False), lens, 0)
+        if in_c.null_count > 0:
+            lens = np.where(in_c.is_valid().to_numpy(zero_copy_only=False), lens, 0)
+        lens = np.maximum(lens, 0)
+        if (
+            mz_c.null_count == 0
+            and in_c.null_count == 0
+            and len(mz_val) == len(in_val)
+            and bool(np.array_equal(mz_lens, in_lens))
+            and int(mz_off[0]) == 0
+            and int(in_off[0]) == 0
+        ):
+            return (
+                np.ascontiguousarray(mz_val, dtype=np.float32),
+                np.ascontiguousarray(in_val, dtype=np.float32),
+                lens.astype(np.int64, copy=False),
+            )
+        tot = int(lens.sum())
+        out_mz = np.empty(tot, dtype=np.float32)
+        out_in = np.empty(tot, dtype=np.float32)
+        pos = 0
+        for ms, is_, k in zip(mz_off[:-1].tolist(), in_off[:-1].tolist(), lens.tolist(), strict=True):
+            if k > 0:
+                out_mz[pos : pos + k] = mz_val[ms : ms + k]
+                out_in[pos : pos + k] = in_val[is_ : is_ + k]
+                pos += k
+        return out_mz, out_in, lens.astype(np.int64, copy=False)
+    df_rg = pl.from_arrow(tbl)
+    mz_parts: list[np.ndarray] = []
+    in_parts: list[np.ndarray] = []
+    lens_l = np.zeros(n, dtype=np.int64)
+    for i, (a, b) in enumerate(zip(df_rg[mz_col].to_list(), df_rg[int_col].to_list(), strict=True)):
+        ma = np.asarray(a if a is not None else (), dtype=np.float32)
+        ib = np.asarray(b if b is not None else (), dtype=np.float32)
+        k = min(len(ma), len(ib))
+        lens_l[i] = k
+        if k > 0:
+            mz_parts.append(ma[:k])
+            in_parts.append(ib[:k])
+    return (
+        np.concatenate(mz_parts) if mz_parts else np.zeros(0, dtype=np.float32),
+        np.concatenate(in_parts) if in_parts else np.zeros(0, dtype=np.float32),
+        lens_l,
+    )
+
+
+def build_peak_mmap(
+    path: Path,
+    out_dir: Path,
+    mz_col: str,
+    int_col: str,
+) -> PeakMmapStore | None:
+    src = Path(path).resolve()
+    st = src.stat()
+    raw = pq.ParquetFile(src)
+    n_rows = int(raw.metadata.num_rows)
+    existing = _peak_mmap_valid(
+        out_dir,
+        source_size=st.st_size,
+        source_mtime_ns=st.st_mtime_ns,
+        n_rows=n_rows,
+        mz_col=mz_col,
+        int_col=int_col,
+    )
+    if existing is not None:
+        return existing
+    tmp_dir: Path | None = None
+    try:
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        tmp_dir = Path(tempfile.mkdtemp(dir=out_dir.parent, prefix=f".{out_dir.name}.", suffix=".tmp"))
+        off_arr = np.empty(n_rows + 1, dtype=np.int64)
+        off_arr[0] = 0
+        row_cur = 0
+        peak_cur = 0
+        with (
+            open(tmp_dir / "mz.f32.bin", "wb") as f_mz,
+            open(tmp_dir / "in.f32.bin", "wb") as f_in,
+        ):
+            for g in range(raw.num_row_groups):
+                tbl = raw.read_row_group(g, columns=[mz_col, int_col])
+                mz_b, in_b, lens_b = _extract_rg_flat_f32(tbl, mz_col, int_col)
+                del tbl
+                nr = len(lens_b)
+                if nr > 0:
+                    cs = np.cumsum(lens_b, dtype=np.int64)
+                    off_arr[row_cur + 1 : row_cur + 1 + nr] = peak_cur + cs
+                    row_cur += nr
+                    peak_cur += int(cs[-1])
+                if len(mz_b) > 0:
+                    f_mz.write(np.ascontiguousarray(mz_b, dtype=np.float32).tobytes())
+                    f_in.write(np.ascontiguousarray(in_b, dtype=np.float32).tobytes())
+                del mz_b, in_b, lens_b
+        if row_cur != n_rows:
+            raise ValueError(f"row count mismatch building peak mmap: {row_cur} != {n_rows}")
+        with open(tmp_dir / "off.i64.bin", "wb") as f_off:
+            f_off.write(off_arr.tobytes())
+        meta = {
+            "schema": C1_PEAK_MMAP_SCHEMA,
+            "source_size": int(st.st_size),
+            "source_mtime_ns": int(st.st_mtime_ns),
+            "n_rows": int(n_rows),
+            "n_peaks": int(peak_cur),
+            "mz_col": mz_col,
+            "int_col": int_col,
+        }
+        (tmp_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.replace(tmp_dir, out_dir)
+            tmp_dir = None
+        except OSError:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            tmp_dir = None
+            return _peak_mmap_valid(
+                out_dir,
+                source_size=st.st_size,
+                source_mtime_ns=st.st_mtime_ns,
+                n_rows=n_rows,
+                mz_col=mz_col,
+                int_col=int_col,
+            )
+        return PeakMmapStore(out_dir, n_rows, peak_cur)
+    except OSError:
+        return None
+    finally:
+        pa.default_memory_pool().release_unused()
+        if tmp_dir is not None and tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def open_peak_mmap(
+    path: Path,
+    mz_col: str,
+    int_col: str,
+    *,
+    allow_build: bool = True,
+    min_rows: int = _PEAK_MMAP_MIN_ROWS,
+) -> PeakMmapStore | None:
+    if os.environ.get("CASMI_C1_PEAK_MMAP", "1").strip().lower() in ("0", "false", "off"):
+        return None
+    src = Path(path)
+    if not src.is_file():
+        return None
+    try:
+        res_src = src.resolve()
+        st = res_src.stat()
+    except OSError:
+        return None
+    ckey = (str(res_src), int(st.st_size), int(st.st_mtime_ns), mz_col, int_col)
+    if ckey in _PEAK_MMAP_CACHE:
+        return _PEAK_MMAP_CACHE[ckey]
+    try:
+        n_rows = int(pq.ParquetFile(res_src).metadata.num_rows)
+    except Exception:
+        _PEAK_MMAP_CACHE[ckey] = None
+        return None
+
+    for sib in (src.parent / f"{src.stem}.peaks_v1", res_src.parent / f"{res_src.stem}.peaks_v1"):
+        got = _peak_mmap_valid(
+            sib,
+            source_size=st.st_size,
+            source_mtime_ns=None,
+            n_rows=n_rows,
+            mz_col=mz_col,
+            int_col=int_col,
+        )
+        if got is not None:
+            _PEAK_MMAP_CACHE[ckey] = got
+            return got
+
+    key_str = f"{C1_PEAK_MMAP_SCHEMA}|{res_src}|{st.st_size}|{st.st_mtime_ns}|{mz_col}|{int_col}"
+    dig = hashlib.sha256(key_str.encode("utf-8")).hexdigest()[:16]
+    cache_dir = ROOT / "data/cache/c1_peaks_v1" / f"{res_src.stem}_{dig}"
+    got = _peak_mmap_valid(
+        cache_dir,
+        source_size=st.st_size,
+        source_mtime_ns=st.st_mtime_ns,
+        n_rows=n_rows,
+        mz_col=mz_col,
+        int_col=int_col,
+    )
+    if got is not None:
+        _PEAK_MMAP_CACHE[ckey] = got
+        return got
+
+    deadline_active = bool(os.environ.get("CASMI_DEADLINE_EPOCH", "").strip())
+    force_build = os.environ.get("CASMI_C1_PEAK_MMAP_BUILD", "").strip().lower() in ("1", "true", "yes")
+    eff_allow_build = bool(allow_build) and (not deadline_active or force_build)
+    if eff_allow_build and n_rows >= int(min_rows):
+        built = build_peak_mmap(res_src, cache_dir, mz_col, int_col)
+        _PEAK_MMAP_CACHE[ckey] = built
+        return built
+    return None
+
+
 def _read_parquet_rows(
     path: Path,
     pq_rows: np.ndarray,
@@ -453,6 +796,10 @@ def _read_parquet_rows(
     ord_r = np.argsort(pq_rows, kind="stable")
     pq_sorted = pq_rows[ord_r]
     idx_sorted = target_indices[ord_r]
+    pmmap = open_peak_mmap(path, mz_col, int_col, allow_build=True)
+    if pmmap is not None:
+        pmmap.read_into(pq_sorted, idx_sorted, peaks)
+        return
     raw = pq.ParquetFile(path)
     base = 0
     try:

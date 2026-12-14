@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
-import multiprocessing as mp
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -19,12 +20,16 @@ import torch
 from numba import njit, prange
 from rdkit import Chem
 
+from casmi.core._rdkit_workers import canon_ik_worker_chunk
+from casmi.core.cache import random_access
 from casmi.core.chem import ELECTRON, PROTON, normalize_adduct_alias, parse_adduct, tautomer_enumerator
-from casmi.core.runtime import shard_workers
+from casmi.core.runtime import mp_context_clean, shard_workers
 from casmi.models.generate import edits as gen_edits
 from casmi.pipeline.crossfit import ROOT, analog_edits, c1_gate, panel
 
 SCHEMA_VERSION = "analog_s2_v4"
+ANALOG_INDEX_MMAP_SCHEMA = "analog_index_mmap_v5"
+_ANALOG_CACHE_MIN_TRAIN_ROWS = 50_000
 EXTLIB_CANON_CACHE = ROOT / "data/tmp/crossfit_20261212/extlib_canon_keys_v1.parquet"
 LN4 = np.log(4.0)
 FLOOR = 0.002
@@ -1136,9 +1141,9 @@ def _resolve_extlib_canon_map(
         else:
             step = max(256, (len(missing) + n_workers * 4 - 1) // (n_workers * 4))
             chunks = [missing[i : i + step] for i in range(0, len(missing), step)]
-            ctx = mp.get_context("spawn")
+            ctx = mp_context_clean()
             with ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx) as ex:
-                parts = list(ex.map(_canon_ik_chunk, chunks))
+                parts = list(ex.map(canon_ik_worker_chunk, chunks))
             resolved = [x for p in parts for x in p]
         for ik, ck in resolved:
             cached[ik] = ck
@@ -1750,6 +1755,244 @@ def _load_extra_ms2_parquet(
     )
 
 
+def _stat_fp(role: str, p: Path | None) -> tuple[str, str, int, int] | None:
+    if p is None:
+        return None
+    pp = Path(p)
+    if not pp.exists():
+        return None
+    try:
+        rp = pp.resolve()
+        st = rp.stat()
+    except OSError:
+        return None
+    return (role, str(rp), int(st.st_size), int(st.st_mtime_ns))
+
+
+def _analog_cache_sigs(
+    train_path: Path,
+    *,
+    max_reps: int,
+    ext_gnps_dir: Path | None,
+    ext_mb_path: Path | None,
+    ext_open_lib_dir: Path | None,
+    extra_ms2_parquets: list[Path] | tuple[Path, ...] | None,
+    ext_max_reps: int,
+    ext_canon_cache: Path | None,
+    use_own_map: bool,
+) -> tuple[str, str]:
+    fps: list[tuple[str, str, int, int]] = []
+    for item in (
+        _stat_fp("train", train_path),
+        _stat_fp("mb", ext_mb_path),
+        _stat_fp("canon", ext_canon_cache),
+    ):
+        if item is not None:
+            fps.append(item)
+    if ext_gnps_dir is not None and Path(ext_gnps_dir).exists():
+        gd = Path(ext_gnps_dir)
+        for nm in ("ext_meta.parquet", "ext_mz.npy", "ext_in.npy"):
+            item = _stat_fp(f"gnps:{nm}", gd / nm)
+            if item is not None:
+                fps.append(item)
+    if ext_open_lib_dir is not None and Path(ext_open_lib_dir).exists():
+        od = Path(ext_open_lib_dir)
+        for nm in ("spectra.parquet", "structures.parquet"):
+            item = _stat_fp(f"open:{nm}", od / nm)
+            if item is not None:
+                fps.append(item)
+    for idx_e, ep in enumerate(extra_ms2_parquets or ()):
+        item = _stat_fp(f"extra:{idx_e}", ep)
+        if item is not None:
+            fps.append(item)
+    if use_own_map:
+        item = _stat_fp("own_struct", ROOT / "data/corpus/structures.parquet")
+        if item is not None:
+            fps.append(item)
+    base_params = f"{ANALOG_INDEX_MMAP_SCHEMA}|{SCHEMA_VERSION}|{int(max_reps)}|{int(ext_max_reps)}|{int(bool(use_own_map))}"
+    exact_parts = [base_params] + [f"{r}|{rp}|{sz}|{mt}" for r, rp, sz, mt in fps]
+    port_parts = [base_params] + [f"{r}|{Path(rp).name}|{sz}" for r, rp, sz, _ in fps]
+    exact_sig = hashlib.sha256("\n".join(exact_parts).encode("utf-8")).hexdigest()[:24]
+    port_sig = hashlib.sha256("\n".join(port_parts).encode("utf-8")).hexdigest()[:24]
+    return exact_sig, port_sig
+
+
+def _pack_str_array(arr: np.ndarray) -> tuple[list[str], np.ndarray]:
+    vocab: list[str] = []
+    vmap: dict[str, int] = {}
+    idx = np.empty(len(arr), dtype=np.int32)
+    for i, raw in enumerate(arr.tolist()):
+        s = str(raw)
+        vid = vmap.get(s)
+        if vid is None:
+            vid = len(vocab)
+            vmap[s] = vid
+            vocab.append(s)
+        idx[i] = vid
+    return vocab, idx
+
+
+def _unpack_str_array(vocab: list[str], idx: np.ndarray) -> np.ndarray:
+    interned = [sys.intern(s) for s in vocab]
+    out = np.empty(len(idx), dtype=object)
+    for i, vid in enumerate(idx.tolist()):
+        out[i] = interned[vid]
+    return out
+
+
+def _save_analog_index_cache(
+    idx_obj: AnalogIndex,
+    cache_dir: Path,
+    exact_sig: str,
+    port_sig: str,
+) -> None:
+    tmp_dir: Path | None = None
+    try:
+        cache_dir.parent.mkdir(parents=True, exist_ok=True)
+        tmp_dir = Path(tempfile.mkdtemp(dir=cache_dir.parent, prefix=f".{cache_dir.name}.", suffix=".tmp"))
+        pol_meta: dict[str, dict[str, int]] = {}
+        for pol, p_tag in ((1, "pos"), (-1, "neg")):
+            pidx = idx_obj.by_pol[pol]
+            np.save(tmp_dir / f"{p_tag}_row_ids.npy", np.asarray(pidx.row_ids, dtype=np.int64))
+            np.save(tmp_dir / f"{p_tag}_pmz.npy", np.asarray(pidx.pmz, dtype=np.float64))
+            np.save(tmp_dir / f"{p_tag}_nm.npy", np.asarray(pidx.nm, dtype=np.float64))
+            np.save(tmp_dir / f"{p_tag}_mz.npy", np.asarray(pidx.mz, dtype=np.float32))
+            np.save(tmp_dir / f"{p_tag}_inten.npy", np.asarray(pidx.inten, dtype=np.float32))
+            np.save(tmp_dir / f"{p_tag}_off.npy", np.asarray(pidx.off, dtype=np.int64))
+            str_vocabs: dict[str, list[str]] = {}
+            for s_name, s_arr in (("keys", pidx.keys), ("ik14s", pidx.ik14s), ("adducts", pidx.adducts)):
+                voc, v_idx = _pack_str_array(s_arr)
+                str_vocabs[s_name] = voc
+                np.save(tmp_dir / f"{p_tag}_{s_name}_idx.npy", v_idx)
+            (tmp_dir / f"{p_tag}_vocabs.json").write_text(json.dumps(str_vocabs), encoding="utf-8")
+            for c_name, tensor in (("frag", pidx.coo_frag), ("nl", pidx.coo_nl)):
+                assert tensor is not None
+                crow_np = tensor.crow_indices().detach().cpu().numpy()
+                col_np = tensor.col_indices().detach().cpu().numpy()
+                val_np = tensor.values().detach().cpu().numpy()
+                np.save(tmp_dir / f"{p_tag}_{c_name}_crow.npy", crow_np)
+                np.save(tmp_dir / f"{p_tag}_{c_name}_col.npy", col_np)
+                np.save(tmp_dir / f"{p_tag}_{c_name}_val.npy", val_np)
+            pol_meta[p_tag] = {
+                "n_reps": int(len(pidx.row_ids)),
+                "n_peaks": int(len(pidx.mz)),
+            }
+        maps_payload = {
+            "ext_smiles": idx_obj.ext_smiles,
+            "ref_smiles": idx_obj.ref_smiles,
+            "alt_keys_by_key": {k: sorted(v) for k, v in idx_obj.alt_keys_by_key.items()},
+            "own_map": idx_obj.own_map if idx_obj.use_own_map else {},
+        }
+        (tmp_dir / "maps.json").write_text(json.dumps(maps_payload), encoding="utf-8")
+        meta = {
+            "schema": ANALOG_INDEX_MMAP_SCHEMA,
+            "schema_version": SCHEMA_VERSION,
+            "exact_sig": exact_sig,
+            "port_sig": port_sig,
+            "n_ext_reps": int(idx_obj.n_ext_reps),
+            "use_own_map": bool(idx_obj.use_own_map),
+            "pols": pol_meta,
+        }
+        (tmp_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.replace(tmp_dir, cache_dir)
+            tmp_dir = None
+        except OSError:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            tmp_dir = None
+    except OSError:
+        pass
+    finally:
+        if tmp_dir is not None and tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _try_load_analog_index_cache(
+    idx_obj: AnalogIndex,
+    cand_dir: Path,
+    *,
+    exact_sig: str | None,
+    port_sig: str,
+    coo_dev: torch.device,
+) -> bool:
+    meta_p = cand_dir / "meta.json"
+    maps_p = cand_dir / "maps.json"
+    if not (meta_p.is_file() and maps_p.is_file()):
+        return False
+    try:
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if meta.get("schema") != ANALOG_INDEX_MMAP_SCHEMA or meta.get("schema_version") != SCHEMA_VERSION:
+        return False
+    if exact_sig is not None:
+        if meta.get("exact_sig") != exact_sig:
+            return False
+    elif meta.get("port_sig") != port_sig:
+        return False
+    try:
+        maps = json.loads(maps_p.read_text(encoding="utf-8"))
+        by_pol: dict[int, PolarityIndex] = {}
+        for pol, p_tag in ((1, "pos"), (-1, "neg")):
+            row_p = np.load(cand_dir / f"{p_tag}_row_ids.npy", mmap_mode="r")
+            pmz_p = np.load(cand_dir / f"{p_tag}_pmz.npy", mmap_mode="r")
+            nm_p = np.load(cand_dir / f"{p_tag}_nm.npy", mmap_mode="r")
+            mz_p = np.load(cand_dir / f"{p_tag}_mz.npy", mmap_mode="r")
+            in_p = np.load(cand_dir / f"{p_tag}_inten.npy", mmap_mode="r")
+            off_p = np.load(cand_dir / f"{p_tag}_off.npy", mmap_mode="r")
+            for arr in (row_p, pmz_p, nm_p, mz_p, in_p, off_p):
+                random_access(arr)
+            vocabs = json.loads((cand_dir / f"{p_tag}_vocabs.json").read_text(encoding="utf-8"))
+            key_p = _unpack_str_array(vocabs["keys"], np.load(cand_dir / f"{p_tag}_keys_idx.npy"))
+            ik_p = _unpack_str_array(vocabs["ik14s"], np.load(cand_dir / f"{p_tag}_ik14s_idx.npy"))
+            add_p = _unpack_str_array(vocabs["adducts"], np.load(cand_dir / f"{p_tag}_adducts_idx.npy"))
+            n_spec = len(off_p) - 1
+            csr_pair: list[torch.Tensor] = []
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message="Sparse CSR tensor support is in beta state.*",
+                    category=UserWarning,
+                )
+                for c_name in ("frag", "nl"):
+                    crow_t = torch.from_numpy(np.load(cand_dir / f"{p_tag}_{c_name}_crow.npy")).to(coo_dev)
+                    col_t = torch.from_numpy(np.load(cand_dir / f"{p_tag}_{c_name}_col.npy")).to(coo_dev)
+                    val_t = torch.from_numpy(np.load(cand_dir / f"{p_tag}_{c_name}_val.npy")).to(coo_dev)
+                    csr_pair.append(
+                        torch.sparse_csr_tensor(
+                            crow_t,
+                            col_t,
+                            val_t,
+                            size=(n_spec, N_BINS),
+                            device=coo_dev,
+                            check_invariants=False,
+                        )
+                    )
+            by_pol[pol] = PolarityIndex(
+                pol=pol,
+                row_ids=row_p,
+                keys=key_p,
+                ik14s=ik_p,
+                adducts=add_p,
+                pmz=pmz_p,
+                nm=nm_p,
+                mz=mz_p,
+                inten=in_p,
+                off=off_p,
+                coo_frag=csr_pair[0],
+                coo_nl=csr_pair[1],
+            )
+    except Exception:
+        return False
+    idx_obj.own_map = dict(maps.get("own_map", {})) if idx_obj.use_own_map else {}
+    idx_obj.ext_smiles = dict(maps.get("ext_smiles", {}))
+    idx_obj.ref_smiles = dict(maps.get("ref_smiles", {}))
+    idx_obj.alt_keys_by_key = {k: set(v) for k, v in maps.get("alt_keys_by_key", {}).items()}
+    idx_obj.n_ext_reps = int(meta.get("n_ext_reps", 0))
+    idx_obj.by_pol = by_pol
+    return True
+
+
 class AnalogIndex:
     def __init__(
         self,
@@ -1766,16 +2009,68 @@ class AnalogIndex:
         write_ext_canon_cache: bool = True,
         offload_coo: bool = False,
         use_own_map: bool = True,
+        cache_dir: Path | None = None,
+        use_cache: bool = True,
     ) -> None:
         t0 = time.time()
         req_dev = torch.device(device)
         self.device = req_dev if (req_dev.type == "cuda" and torch.cuda.is_available()) else torch.device("cpu")
         self.offload_coo = bool(offload_coo) and self.device.type == "cuda"
         self.use_own_map = bool(use_own_map)
-        self.own_map = _load_own_map() if use_own_map else {}
+        self.own_map: dict[str, str] = {}
         self.ext_smiles: dict[str, str] = {}
         self.ref_smiles: dict[str, str] = {}
+        self.alt_keys_by_key: dict[str, set[str]] = {}
         self.n_ext_reps: int = 0
+
+        cache_enabled = bool(use_cache) and (
+            os.environ.get("CASMI_ANALOG_INDEX_CACHE", "1").strip().lower() not in ("0", "false", "off")
+        )
+        coo_dev = torch.device("cpu") if self.offload_coo else self.device
+        exact_sig = ""
+        port_sig = ""
+        target_cache_dir: Path | None = None
+        if cache_enabled:
+            exact_sig, port_sig = _analog_cache_sigs(
+                train_path,
+                max_reps=max_reps,
+                ext_gnps_dir=ext_gnps_dir,
+                ext_mb_path=ext_mb_path,
+                ext_open_lib_dir=ext_open_lib_dir,
+                extra_ms2_parquets=extra_ms2_parquets,
+                ext_max_reps=ext_max_reps,
+                ext_canon_cache=ext_canon_cache,
+                use_own_map=use_own_map,
+            )
+            tr_p = Path(train_path)
+            cand_dirs: list[tuple[Path, str | None]] = []
+            if cache_dir is not None:
+                cand_dirs.append((Path(cache_dir), exact_sig))
+                cand_dirs.append((Path(cache_dir), None))
+            for sib_base in (tr_p.parent, tr_p.parent.parent):
+                sib_d = sib_base / "analog_index_v5.mmap"
+                if sib_d.is_dir():
+                    cand_dirs.append((sib_d, None))
+            default_cache_dir = ROOT / "data/cache/analog_index_v5" / exact_sig
+            cand_dirs.append((default_cache_dir, exact_sig))
+            for c_dir, req_exact in cand_dirs:
+                if _try_load_analog_index_cache(
+                    self,
+                    c_dir,
+                    exact_sig=req_exact,
+                    port_sig=port_sig,
+                    coo_dev=coo_dev,
+                ):
+                    print(
+                        f"[AnalogIndex] ready in {time.time() - t0:.1f}s (cached) on {self.device}: "
+                        f"pos={len(self.by_pol[1].row_ids):,}, neg={len(self.by_pol[-1].row_ids):,} reps, "
+                        f"ext_smiles={len(self.ext_smiles):,}",
+                        flush=True,
+                    )
+                    return
+            target_cache_dir = Path(cache_dir) if cache_dir is not None else default_cache_dir
+
+        self.own_map = _load_own_map() if use_own_map else {}
 
         pf = pq.ParquetFile(train_path)
         avail_cols = set(pf.schema_arrow.names)
@@ -1918,26 +2213,40 @@ class AnalogIndex:
         del by_group, chosen_rows, inst_list, ce_list, smi_list, npk
 
         sel_mz_parts, sel_in_parts, sel_len_parts = [], [], []
-        base = 0
-        for rg in range(pf.num_row_groups):
-            nr = pf.metadata.row_group(rg).num_rows
-            lo = int(np.searchsorted(chosen, base, "left"))
-            hi = int(np.searchsorted(chosen, base + nr, "left"))
-            if hi > lo:
-                local_idx = (chosen[lo:hi] - base).astype(np.int64, copy=False)
-                tbl = pf.read_row_group(rg, columns=["ms2_mzs", "ms2_normalized_intensities"])
-                mzc = tbl.column("ms2_mzs").combine_chunks()
-                itc = tbl.column("ms2_normalized_intensities").combine_chunks()
-                m_off = mzc.offsets.to_numpy().astype(np.int64, copy=False)
-                i_off = itc.offsets.to_numpy().astype(np.int64, copy=False)
-                mz_raw = mzc.values.to_numpy(zero_copy_only=False)
-                in_raw = itc.values.to_numpy(zero_copy_only=False)
-                cmz_b, cin_b, clen_b = _preclean_indexed(mz_raw, m_off, in_raw, i_off, local_idx, pmz_arr[chosen[lo:hi]])
+        pmmap = c1_gate.open_peak_mmap(train_path, "ms2_mzs", "ms2_normalized_intensities", allow_build=True)
+        if pmmap is not None and pmmap.n_rows == n_total:
+            step_m = 100_000
+            for lo_m in range(0, len(chosen), step_m):
+                sub_c = chosen[lo_m : lo_m + step_m]
+                cmz_b, cin_b, clen_b = _preclean_indexed(
+                    pmmap.mz, pmmap.off, pmmap.inten, pmmap.off, sub_c, pmz_arr[sub_c]
+                )
                 sel_mz_parts.append(cmz_b)
                 sel_in_parts.append(cin_b)
                 sel_len_parts.append(clen_b)
-                del tbl, mzc, itc, m_off, i_off, mz_raw, in_raw
-            base += nr
+        else:
+            base = 0
+            for rg in range(pf.num_row_groups):
+                nr = pf.metadata.row_group(rg).num_rows
+                lo = int(np.searchsorted(chosen, base, "left"))
+                hi = int(np.searchsorted(chosen, base + nr, "left"))
+                if hi > lo:
+                    local_idx = (chosen[lo:hi] - base).astype(np.int64, copy=False)
+                    tbl = pf.read_row_group(rg, columns=["ms2_mzs", "ms2_normalized_intensities"])
+                    mzc = tbl.column("ms2_mzs").combine_chunks()
+                    itc = tbl.column("ms2_normalized_intensities").combine_chunks()
+                    m_off = mzc.offsets.to_numpy().astype(np.int64, copy=False)
+                    i_off = itc.offsets.to_numpy().astype(np.int64, copy=False)
+                    mz_raw = mzc.values.to_numpy(zero_copy_only=False)
+                    in_raw = itc.values.to_numpy(zero_copy_only=False)
+                    cmz_b, cin_b, clen_b = _preclean_indexed(
+                        mz_raw, m_off, in_raw, i_off, local_idx, pmz_arr[chosen[lo:hi]]
+                    )
+                    sel_mz_parts.append(cmz_b)
+                    sel_in_parts.append(cin_b)
+                    sel_len_parts.append(clen_b)
+                    del tbl, mzc, itc, m_off, i_off, mz_raw, in_raw
+                base += nr
 
         all_mz_list = [np.concatenate(sel_mz_parts) if sel_mz_parts else np.zeros(0, dtype=np.float32)]
         all_in_list = [np.concatenate(sel_in_parts) if sel_in_parts else np.zeros(0, dtype=np.float32)]
@@ -2119,6 +2428,16 @@ class AnalogIndex:
                 coo_nl=coo_n,
             )
             gc.collect()
+        deadline_active = bool(os.environ.get("CASMI_DEADLINE_EPOCH", "").strip())
+        force_write = os.environ.get("CASMI_ANALOG_INDEX_CACHE_WRITE", "").strip().lower() in ("1", "true", "yes")
+        allow_cache_write = (cache_dir is not None) or (not deadline_active) or force_write
+        if (
+            allow_cache_write
+            and target_cache_dir is not None
+            and exact_sig
+            and (cache_dir is not None or n_total >= _ANALOG_CACHE_MIN_TRAIN_ROWS)
+        ):
+            _save_analog_index_cache(self, target_cache_dir, exact_sig, port_sig)
         print(
             f"[AnalogIndex] ready in {time.time() - t0:.1f}s on {self.device}: "
             f"pos={len(self.by_pol[1].row_ids):,}, neg={len(self.by_pol[-1].row_ids):,} reps, "

@@ -10,6 +10,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from rdkit import Chem, RDLogger
 from rdkit.Chem import Descriptors, MACCSkeys, RDConfig, rdFingerprintGenerator, rdMolDescriptors
+from rdkit.Chem.MolStandardize import rdMolStandardize
 
 from casmi.core.chem import formula_vector, parse_formula
 
@@ -24,9 +25,62 @@ FP_NBITS_AP = 2048
 _NP_FSCORE = None
 _NP_MOD = None
 _SA_MOD = None
+_TAUT_ENUM = None
 
 _RDKIT_POOL: ProcessPoolExecutor | None = None
 _RDKIT_POOL_WORKERS: int = 0
+
+
+def _get_tautomer_enumerator():
+    global _TAUT_ENUM
+    if _TAUT_ENUM is None:
+        te = rdMolStandardize.TautomerEnumerator()
+        te.SetMaxTautomers(1000)
+        te.SetMaxTransforms(1000)
+        _TAUT_ENUM = te
+    return _TAUT_ENUM
+
+
+def metric_keys_worker_chunk(smiles_list: list[str]) -> list[str]:
+    RDLogger.DisableLog("rdApp.*")
+    te = _get_tautomer_enumerator()
+    out: list[str] = []
+    for smi in smiles_list:
+        if not smi:
+            out.append("")
+            continue
+        try:
+            mol = Chem.MolFromSmiles(smi)
+            if mol is None:
+                out.append(smi)
+                continue
+            canon = te.Canonicalize(mol)
+            ik = Chem.MolToInchiKey(canon)
+            out.append(ik[:14] if ik else smi)
+        except Exception:
+            out.append(smi)
+    return out
+
+
+def canon_ik_worker_chunk(smiles_list: list[str]) -> list[str]:
+    RDLogger.DisableLog("rdApp.*")
+    te = _get_tautomer_enumerator()
+    out: list[str] = []
+    for smi in smiles_list:
+        if not smi:
+            out.append("")
+            continue
+        try:
+            mol = Chem.MolFromSmiles(smi)
+            if mol is None:
+                out.append("")
+                continue
+            canon = te.Canonicalize(mol)
+            ik = Chem.MolToInchiKey(canon)
+            out.append(ik[:14] if ik else "")
+        except Exception:
+            out.append("")
+    return out
 
 
 def _ensure_rdkit_contrib() -> None:

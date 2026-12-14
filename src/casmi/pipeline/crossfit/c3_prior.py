@@ -3,7 +3,6 @@ from __future__ import annotations
 import atexit
 import contextlib
 import math
-import multiprocessing as mp
 import os
 import sys
 from collections import OrderedDict
@@ -12,6 +11,8 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 from rdkit import Chem, RDConfig, RDLogger
+
+from casmi.core.runtime import mp_context_clean
 
 _NP_MODEL = None
 _NP_MOD = None
@@ -221,7 +222,7 @@ def _score_single_smiles(smi: str) -> tuple[bool, float, float]:
 def make_prior_pool(workers: int) -> ProcessPoolExecutor:
     return ProcessPoolExecutor(
         max_workers=max(1, int(workers)),
-        mp_context=mp.get_context("forkserver"),
+        mp_context=mp_context_clean(),
         initializer=_worker_init,
     )
 

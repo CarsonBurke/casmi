@@ -6,7 +6,6 @@ import importlib
 import inspect
 import json
 import math
-import multiprocessing as mp
 import os
 import time
 from collections.abc import Callable, Sequence
@@ -24,7 +23,7 @@ from rdkit.Chem.MolStandardize import rdMolStandardize
 
 from casmi.core import isotopes
 from casmi.core.chem import ELEMENT_MASSES, MONOISOTOPIC, formula_vector, metric_keys_chunk, parse_formula
-from casmi.core.runtime import deadline_exceeded, shard_workers
+from casmi.core.runtime import deadline_exceeded, mp_context_clean, shard_workers
 from casmi.pipeline.crossfit import (
     analog_edits,
     analog_score,
@@ -108,7 +107,7 @@ def _resolve_canon_metric_keys(
         n_w = min(int(workers), max(1, len(missing) // 64))
         chunk_sz = max(64, (len(missing) + n_w * 4 - 1) // (n_w * 4))
         chunks = [missing[i : i + chunk_sz] for i in range(0, len(missing), chunk_sz)]
-        with ProcessPoolExecutor(max_workers=n_w, mp_context=mp.get_context("forkserver")) as ex:
+        with ProcessPoolExecutor(max_workers=n_w, mp_context=mp_context_clean()) as ex:
             resolved_parts = list(ex.map(metric_keys_chunk, chunks))
         keys_out = [k for part in resolved_parts for k in part]
     else:

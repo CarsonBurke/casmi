@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import multiprocessing as mp
 import os
 import resource
 import sys
@@ -7,6 +8,22 @@ import time
 
 DEADLINE_ENV = "CASMI_DEADLINE_EPOCH"
 SHARD_WORKERS_ENV = "CASMI_SHARD_WORKERS"
+_CLEAN_FORKSERVER_CTX = None
+
+
+def mp_context_clean():
+    global _CLEAN_FORKSERVER_CTX
+    if _CLEAN_FORKSERVER_CTX is not None:
+        return _CLEAN_FORKSERVER_CTX
+    methods = mp.get_all_start_methods()
+    if "forkserver" in methods:
+        ctx = mp.get_context("forkserver")
+        ctx.set_forkserver_preload([])
+        _CLEAN_FORKSERVER_CTX = ctx
+        return ctx
+    ctx = mp.get_context("spawn")
+    _CLEAN_FORKSERVER_CTX = ctx
+    return ctx
 
 
 def deadline_epoch() -> float | None:

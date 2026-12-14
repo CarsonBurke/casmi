@@ -6,12 +6,10 @@ import importlib
 import inspect
 import json
 import math
-import multiprocessing as mp
 import os
 import re
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +20,7 @@ import pyarrow.parquet as pq
 import torch
 
 from casmi.core import device as casmi_device
+from casmi.core._rdkit_workers import get_rdkit_pool, metric_keys_worker_chunk
 from casmi.core.cache import random_access
 from casmi.core.chem import (
     ELECTRON,
@@ -40,6 +39,7 @@ from casmi.core.isotopes import DEFAULT_TOL_DA, _extract_scan
 from casmi.core.metric import MAX_RANK
 from casmi.core.runtime import deadline_exceeded, rss_stats_mb, shard_workers
 from casmi.core.spectra import AdductVocab
+from casmi.core.structure.skeleton import skeleton_digest
 from casmi.pipeline.crossfit import ROOT, c1_gate, c3_gate, catalogue, entropy, pack, scorer
 from casmi.pipeline.crossfit.pipeline_cfg import BAG_MAX_SCANS, SHIFT_POLICIES, PipelineConfig
 from casmi.pipeline.crossfit.serve import (
@@ -135,7 +135,23 @@ def _is_massbank_extlib_parquet(p: Path) -> bool:
 
 _METRIC_KEY_CACHE: dict[str, str] = {}
 _METRIC_KEY_CACHE_MAX = 524_288
+_SKEL_DIGEST_CACHE: dict[str, int] = {}
+_SKEL_DIGEST_CACHE_MAX = 524_288
 _metric_keys_chunk = metric_keys_chunk
+
+
+def _cached_skeleton_digest(smi: str) -> int:
+    if not smi:
+        return 0
+    got = _SKEL_DIGEST_CACHE.get(smi)
+    if got is not None:
+        return got
+    d = skeleton_digest(smi)
+    val = int(d) if d is not None else 0
+    if len(_SKEL_DIGEST_CACHE) >= _SKEL_DIGEST_CACHE_MAX:
+        _SKEL_DIGEST_CACHE.clear()
+    _SKEL_DIGEST_CACHE[smi] = val
+    return val
 
 
 def _cached_metric_key(smi: str) -> str:
@@ -166,15 +182,16 @@ def _batch_metric_keys(smis: list[str], *, workers: int | None = None) -> dict[s
     if miss:
         unique_misses = list(miss.keys())
         n_miss = len(unique_misses)
-        eff_w = shard_workers(min(4, os.cpu_count() or 1)) if workers is None else max(1, int(workers))
-        if eff_w > 1 and n_miss >= 64:
-            chunk = max(32, min(512, (n_miss + eff_w * 4 - 1) // (eff_w * 4)))
-            chunks = [unique_misses[i : i + chunk] for i in range(0, n_miss, chunk)]
-            with ProcessPoolExecutor(
-                max_workers=min(eff_w, len(chunks)), mp_context=mp.get_context("forkserver")
-            ) as ex:
-                parts = list(ex.map(_metric_keys_chunk, chunks))
-            resolved_keys = [k for part in parts for k in part]
+        eff_w = shard_workers(8) if workers is None else max(1, int(workers))
+        if eff_w > 1 and n_miss >= 32:
+            n_chunks = min(n_miss, max(eff_w * 8, (n_miss + 23) // 24))
+            chunks = [unique_misses[i::n_chunks] for i in range(n_chunks)]
+            ex = get_rdkit_pool(min(eff_w, len(chunks)))
+            parts = list(ex.map(metric_keys_worker_chunk, chunks))
+            resolved_keys = [""] * n_miss
+            for ci, part in enumerate(parts):
+                for j, k in enumerate(part):
+                    resolved_keys[ci + j * n_chunks] = k
         else:
             resolved_keys = _metric_keys_chunk(unique_misses)
         resolved_map = dict(zip(unique_misses, resolved_keys, strict=True))
@@ -1498,7 +1515,9 @@ def _dedup_top_k_with_keys(
     for smi in smiles_iter:
         if not smi:
             continue
-        key = kmap.get(smi) or _cached_metric_key(smi)
+        key = kmap.get(smi) or ""
+        if not key or key.startswith("__row_"):
+            key = _cached_metric_key(smi)
         if key not in seen:
             seen.add(key)
             out_smis.append(smi)
@@ -1865,6 +1884,23 @@ def _load_store_key_lookup(
     return store_ik14, store_key_rows, store_key, ext_keys
 
 
+def _load_store_skel(
+    store_dir: Path,
+    cat: catalogue.Catalogue,
+    roots: list[Path] | None = None,
+) -> np.ndarray | None:
+    sk_p: Path | None = (store_dir / "skel.npy") if (store_dir / "skel.npy").is_file() else None
+    if sk_p is None and roots:
+        sk_p = _find_in_roots_ordered(roots, lambda p: p.is_file() and p.name == "skel.npy", "skel.npy")
+    if sk_p is None:
+        return None
+    arr = np.load(sk_p, mmap_mode="r")
+    if arr.ndim != 1 or len(arr) != cat.n:
+        return None
+    random_access(arr)
+    return arr
+
+
 def _decode_b14(raw: object) -> str:
     if isinstance(raw, (bytes, np.bytes_)):
         return raw.decode("ascii", errors="ignore")
@@ -1937,14 +1973,15 @@ def _decode_row_keys_batch(
         unique_misses = list(miss_smis.keys())
         n_miss = len(unique_misses)
         eff_w = shard_workers(8) if workers is None else max(1, int(workers))
-        if eff_w > 1 and n_miss >= 64:
-            from casmi.core._rdkit_workers import get_rdkit_pool
-
-            chunk = max(32, min(256, (n_miss + eff_w * 4 - 1) // (eff_w * 4)))
-            chunks = [unique_misses[i : i + chunk] for i in range(0, n_miss, chunk)]
+        if eff_w > 1 and n_miss >= 32:
+            n_chunks = min(n_miss, max(eff_w * 8, (n_miss + 23) // 24))
+            chunks = [unique_misses[i::n_chunks] for i in range(n_chunks)]
             ex = get_rdkit_pool(min(eff_w, len(chunks)))
-            parts = list(ex.map(_metric_keys_chunk, chunks))
-            resolved_keys = [k for part in parts for k in part]
+            parts = list(ex.map(metric_keys_worker_chunk, chunks))
+            resolved_keys = [""] * n_miss
+            for ci, part in enumerate(parts):
+                for j, k in enumerate(part):
+                    resolved_keys[ci + j * n_chunks] = k
         else:
             resolved_keys = _metric_keys_chunk(unique_misses)
         resolved_map = dict(zip(unique_misses, resolved_keys, strict=True))
@@ -1960,6 +1997,196 @@ def _decode_row_keys_batch(
         out.append(flat_out[cursor : cursor + ln])
         cursor += ln
     return out
+
+
+def _decode_row_keys_lazy(
+    rows_list: list[np.ndarray],
+    is_ext_list: list[np.ndarray],
+    smis_list: list[list[str]],
+    assets: InferenceAssets,
+    *,
+    eager: bool = False,
+    workers: int | None = None,
+) -> tuple[list[list[str]], list[list[bool]], list[np.ndarray | None]]:
+    n_q = len(rows_list)
+    if n_q == 0:
+        return [], [], []
+    lens = [len(sl) for sl in smis_list]
+    total = sum(lens)
+    if total == 0:
+        return [[] for _ in range(n_q)], [[] for _ in range(n_q)], [None] * n_q
+
+    store_skel = getattr(assets, "store_skel", None)
+    if eager or store_skel is None or os.environ.get("CASMI_EAGER_CAND_KEYS", "").strip() == "1":
+        ks = _decode_row_keys_batch(rows_list, is_ext_list, smis_list, assets, workers=workers)
+        ex_flags = [[True] * len(k_q) for k_q in ks]
+        sk_list: list[np.ndarray | None] = [None] * n_q
+        if store_skel is not None:
+            for qi in range(n_q):
+                r_q = np.asarray(rows_list[qi], dtype=np.int64)
+                e_q = np.asarray(is_ext_list[qi], dtype=np.bool_)
+                sk_q = np.zeros(len(r_q), dtype=np.uint64)
+                st_m = (~e_q) & (r_q >= 0) & (r_q < len(store_skel))
+                if st_m.any():
+                    sk_q[st_m] = store_skel[r_q[st_m]]
+                for p in np.flatnonzero(e_q).tolist():
+                    sk_q[p] = np.uint64(_cached_skeleton_digest(smis_list[qi][p]))
+                sk_list[qi] = sk_q
+        return ks, ex_flags, sk_list
+
+    ext_keys = assets.ext_keys
+    store_kr = assets.store_key_rows
+    store_k = assets.store_key
+    has_store_keys = store_kr is not None and store_k is not None and len(store_kr) > 0
+
+    flat_rows = np.concatenate([np.asarray(r, dtype=np.int64) for r in rows_list])
+    flat_ext = np.concatenate([np.asarray(e, dtype=np.bool_) for e in is_ext_list])
+    flat_smis = [s for sl in smis_list for s in sl]
+    flat_out = [""] * total
+    flat_exact = [False] * total
+    flat_skel = np.zeros(total, dtype=np.uint64)
+
+    store_pos = np.flatnonzero((~flat_ext) & (flat_rows >= 0) & (flat_rows < len(store_skel)))
+    if len(store_pos) > 0:
+        s_rids = flat_rows[store_pos]
+        flat_skel[store_pos] = store_skel[s_rids]
+        if has_store_keys:
+            at = np.searchsorted(store_kr, s_rids)
+            in_bounds = at < len(store_kr)
+            matched = np.zeros(len(s_rids), dtype=np.bool_)
+            if in_bounds.any():
+                matched[in_bounds] = store_kr[at[in_bounds]] == s_rids[in_bounds]
+            for hit_idx in np.flatnonzero(matched).tolist():
+                got = _decode_b14(store_k[int(at[hit_idx])])
+                if got:
+                    p_abs = int(store_pos[hit_idx])
+                    flat_out[p_abs] = got
+                    flat_exact[p_abs] = True
+
+    n_ek = len(ext_keys) if ext_keys else 0
+    for pos in np.flatnonzero(flat_ext).tolist():
+        rid = int(flat_rows[pos])
+        if 0 <= rid < n_ek and ext_keys[rid]:
+            flat_out[pos] = ext_keys[rid]
+            flat_exact[pos] = True
+        flat_skel[pos] = np.uint64(_cached_skeleton_digest(flat_smis[pos]))
+
+    miss_positions: list[int] = []
+    miss_smis: dict[str, None] = {}
+    cursor = 0
+    for ln in lens:
+        if ln > 0:
+            q_skels = flat_skel[cursor : cursor + ln]
+            counts: dict[int, int] = {}
+            for sk_v in q_skels.tolist():
+                if sk_v != 0:
+                    counts[sk_v] = counts.get(sk_v, 0) + 1
+            for loc in range(ln):
+                pos = cursor + loc
+                if flat_exact[pos]:
+                    continue
+                smi = flat_smis[pos]
+                if not smi:
+                    flat_exact[pos] = True
+                    continue
+                cached = _METRIC_KEY_CACHE.get(smi)
+                if cached is not None:
+                    flat_out[pos] = cached
+                    flat_exact[pos] = True
+                    continue
+                sk_v = int(q_skels[loc])
+                if bool(flat_ext[pos]) or sk_v == 0 or counts.get(sk_v, 0) > 1:
+                    miss_positions.append(pos)
+                    miss_smis[smi] = None
+                else:
+                    flat_out[pos] = f"__row_{int(flat_rows[pos])}"
+        cursor += ln
+
+    if miss_smis:
+        resolved_map = _batch_metric_keys(list(miss_smis.keys()), workers=workers)
+        for pos in miss_positions:
+            flat_out[pos] = resolved_map[flat_smis[pos]]
+            flat_exact[pos] = True
+
+    out_k: list[list[str]] = []
+    out_ex: list[list[bool]] = []
+    out_sk: list[np.ndarray | None] = []
+    cursor = 0
+    for ln in lens:
+        out_k.append(flat_out[cursor : cursor + ln])
+        out_ex.append(flat_exact[cursor : cursor + ln])
+        out_sk.append(flat_skel[cursor : cursor + ln].copy() if ln > 0 else np.zeros(0, dtype=np.uint64))
+        cursor += ln
+    return out_k, out_ex, out_sk
+
+
+def _materialize_cand_keys(
+    targets: list[tuple[int, int]],
+    cand_smis: list[list[str]],
+    cand_keys: list[list[str]],
+    cand_key_exact: list[list[bool]],
+    *,
+    workers: int | None = None,
+) -> None:
+    if not targets:
+        return
+    need_pos: list[tuple[int, int]] = []
+    need_smis: list[str] = []
+    for q_i, p in targets:
+        if q_i < 0 or q_i >= len(cand_key_exact):
+            continue
+        ex_q = cand_key_exact[q_i]
+        if p < 0 or p >= len(ex_q) or ex_q[p]:
+            continue
+        smi = cand_smis[q_i][p]
+        if not smi:
+            ex_q[p] = True
+            continue
+        got = _METRIC_KEY_CACHE.get(smi)
+        if got is not None:
+            cand_keys[q_i][p] = got
+            ex_q[p] = True
+        else:
+            need_pos.append((q_i, p))
+            need_smis.append(smi)
+    if not need_pos:
+        return
+    resolved = _batch_metric_keys(need_smis, workers=workers)
+    for q_i, p in need_pos:
+        smi = cand_smis[q_i][p]
+        cand_keys[q_i][p] = resolved.get(smi, smi)
+        cand_key_exact[q_i][p] = True
+
+
+def _materialize_by_target_skels(
+    q_to_skels: dict[int, set[int] | None],
+    cand_smis: list[list[str]],
+    cand_keys: list[list[str]],
+    cand_key_exact: list[list[bool]],
+    cand_skel: list[np.ndarray | None],
+    *,
+    workers: int | None = None,
+) -> None:
+    if not q_to_skels:
+        return
+    targets: list[tuple[int, int]] = []
+    for q_i, sk_set in q_to_skels.items():
+        ex_q = cand_key_exact[q_i]
+        if not ex_q or all(ex_q):
+            continue
+        sk_arr = cand_skel[q_i]
+        if sk_set is None or sk_arr is None or len(sk_arr) != len(ex_q):
+            for p, is_ex in enumerate(ex_q):
+                if not is_ex:
+                    targets.append((q_i, p))
+        elif sk_set:
+            for p, is_ex in enumerate(ex_q):
+                if not is_ex:
+                    sv = int(sk_arr[p])
+                    if sv == 0 or sv in sk_set:
+                        targets.append((q_i, p))
+    if targets:
+        _materialize_cand_keys(targets, cand_smis, cand_keys, cand_key_exact, workers=workers)
 
 
 def _decode_row_keys(
@@ -2803,7 +3030,9 @@ class InferenceAssets:
     store_ik14: np.ndarray | None = None
     store_key_rows: np.ndarray | None = None
     store_key: np.ndarray | None = None
+    store_skel: np.ndarray | None = None
     ext_keys: list[str] | None = None
+    bag_frag_caches: dict[int, object] | None = None
 
     def effective_bag_models(self) -> list[object]:
         if self.bag_models:
@@ -2882,6 +3111,7 @@ class InferenceAssets:
             store_ik14, store_key_rows, store_key, ext_keys = _load_store_key_lookup(
                 store_dir, cat, roots=[art_dir, static_root]
             )
+            store_skel = _load_store_skel(store_dir, cat, roots=[art_dir, static_root])
         elif cfg.stage1_kind == "bag":
             bag_serve = importlib.import_module("casmi.models.inverse.bag.serve")
             ckpt_paths = [art_dir / rel for rel in cfg.bag_ckpts] if cfg.bag_ckpts else [art_dir / "bag_model.pt"]
@@ -2934,6 +3164,7 @@ class InferenceAssets:
             store_ik14, store_key_rows, store_key, ext_keys = _load_store_key_lookup(
                 store_dir, cat, roots=[art_dir, static_root]
             )
+            store_skel = _load_store_skel(store_dir, cat, roots=[art_dir, static_root])
         else:
             raise ValueError(f"unsupported stage1_kind: {cfg.stage1_kind!r}")
 
@@ -3340,6 +3571,7 @@ class InferenceAssets:
             store_ik14=store_ik14,
             store_key_rows=store_key_rows,
             store_key=store_key,
+            store_skel=store_skel,
             ext_keys=ext_keys,
         )
         if c3_mode == "online":
@@ -3926,6 +4158,8 @@ def predict_dataframe(
                 df,
                 removed_rows=mask.removed_rows if mask is not None else None,
                 removed_keys=mask.removed_keys if mask is not None else None,
+                window_da=max(c1_gate.WINDOW_DA, 0.02),
+                window_ppm=max(c1_gate.WINDOW_PPM, 25.0),
                 include_electron_shift=True,
             )
             if pre_need:
@@ -4005,6 +4239,8 @@ def predict_dataframe(
     need_s2 = bool(return_s2_pack or (assets.s2v6_model is not None and cfg.s2v6_ckpt))
     cand_smis: list[list[str]] = [[] for _ in range(n_mols)]
     cand_keys: list[list[str]] = [[] for _ in range(n_mols)]
+    cand_key_exact: list[list[bool]] = [[] for _ in range(n_mols)]
+    cand_skel: list[np.ndarray | None] = [None] * n_mols
     cand_ext_ids: list[np.ndarray | None] = [None] * n_mols
     cand_cat_rows: list[np.ndarray] = [np.zeros(0, dtype=np.int64) for _ in range(n_mols)]
     cand_bag_rich: list[dict[str, np.ndarray] | None] = [None] * n_mols
@@ -4240,9 +4476,17 @@ def predict_dataframe(
                         raise
                     error_msgs[i] = f"{mid}: {exc}"
         if cf_key_q:
-            cf_decoded = _decode_row_keys_batch(cf_key_rows, cf_key_ext, cf_key_smis, assets)
-            for q_i, ks in zip(cf_key_q, cf_decoded, strict=True):
+            cf_decoded, cf_exact, cf_skels = _decode_row_keys_lazy(
+                cf_key_rows,
+                cf_key_ext,
+                cf_key_smis,
+                assets,
+                eager=bool(return_intermediates or return_s2_pack or keep_present_keys_by_mid is not None),
+            )
+            for q_i, ks, ex_f, sk_a in zip(cf_key_q, cf_decoded, cf_exact, cf_skels, strict=True):
                 cand_keys[q_i] = ks
+                cand_key_exact[q_i] = ex_f
+                cand_skel[q_i] = sk_a
         _clear_cuda_cache(device)
     else:
         bag_serve = importlib.import_module("casmi.models.inverse.bag.serve")
@@ -4320,6 +4564,8 @@ def predict_dataframe(
                     if has_alts
                     else None
                 )
+                if assets.bag_frag_caches is None:
+                    assets.bag_frag_caches = {}
                 if len(bag_models) == 1:
                     with (
                         _staged_on_device([bag_models[0]], device, stage_gpu),
@@ -4328,13 +4574,19 @@ def predict_dataframe(
                         ) as _n_m_ext,
                     ):
                         n_m_ext_local = int(_n_m_ext)
-                        engine = (
-                            bag_serve.ServeEngine(
-                                bag_models[0], assets.bag_mols, sp_b, device, total_peaks=cfg.bag_total_peaks
-                            )
-                            if cfg.bag_total_peaks != 384
-                            else bag_serve.ServeEngine(bag_models[0], assets.bag_mols, sp_b, device)
-                        )
+                        bm0_cuts = int(getattr(getattr(bag_models[0], "cfg", None), "fragment_cuts", 0))
+                        bm0_fc = None
+                        if getattr(bag_models[0], "cross", None) is not None and bm0_cuts:
+                            bm0_fc = assets.bag_frag_caches.get(bm0_cuts)
+                            if bm0_fc is None and hasattr(bag_serve, "FragmentCache"):
+                                bm0_fc = bag_serve.FragmentCache(32768)
+                                assets.bag_frag_caches[bm0_cuts] = bm0_fc
+                        eng_kw: dict[str, object] = {}
+                        if cfg.bag_total_peaks != 384:
+                            eng_kw["total_peaks"] = cfg.bag_total_peaks
+                        if bm0_fc is not None and "frag_cache" in inspect.signature(bag_serve.ServeEngine).parameters:
+                            eng_kw["frag_cache"] = bm0_fc
+                        engine = bag_serve.ServeEngine(bag_models[0], assets.bag_mols, sp_b, device, **eng_kw)
                         engine.amp_dtype = b_amp
                         try:
                             sq_kw: dict[str, object] = {
@@ -4399,6 +4651,8 @@ def predict_dataframe(
                                 sqe_kw["total_peaks"] = cfg.bag_total_peaks
                             if cfg.mass_soft_ppm > 0.0:
                                 sqe_kw["mass_soft_ppm"] = cfg.mass_soft_ppm
+                            if "frag_caches" in inspect.signature(bag_serve.score_queries_ensemble).parameters:
+                                sqe_kw["frag_caches"] = assets.bag_frag_caches
                             q_res = bag_serve.score_queries_ensemble(
                                 bag_models,
                                 assets.bag_mols,
@@ -4694,9 +4948,17 @@ def predict_dataframe(
                     cand_bag_rich[q_i] = r_rich[k_pos]
             r_rich = None
             if bag_key_q:
-                bag_decoded = _decode_row_keys_batch(bag_key_rows, bag_key_ext, bag_key_smis, assets)
-                for q_i, ks in zip(bag_key_q, bag_decoded, strict=True):
+                bag_decoded, bag_exact, bag_skels = _decode_row_keys_lazy(
+                    bag_key_rows,
+                    bag_key_ext,
+                    bag_key_smis,
+                    assets,
+                    eager=bool(return_intermediates or return_s2_pack or keep_present_keys_by_mid is not None),
+                )
+                for q_i, ks, ex_f, sk_a in zip(bag_key_q, bag_decoded, bag_exact, bag_skels, strict=True):
                     cand_keys[q_i] = ks
+                    cand_key_exact[q_i] = ex_f
+                    cand_skel[q_i] = sk_a
 
     if own_peaks_cache:
         peaks_cache.clear()
@@ -4726,6 +4988,10 @@ def predict_dataframe(
                 idx_arr = np.asarray(keep_pos, dtype=np.int64)
                 cand_smis[q_i] = [cand_smis[q_i][p] for p in keep_pos]
                 cand_keys[q_i] = [cand_keys[q_i][p] for p in keep_pos]
+                if len(cand_key_exact[q_i]) == len(ext_ids_q):
+                    cand_key_exact[q_i] = [cand_key_exact[q_i][p] for p in keep_pos]
+                if cand_skel[q_i] is not None and len(cand_skel[q_i]) == len(ext_ids_q):
+                    cand_skel[q_i] = cand_skel[q_i][idx_arr]
                 cand_ext_ids[q_i] = ext_ids_q[idx_arr]
                 if len(cand_cat_rows[q_i]) == len(ext_ids_q):
                     cand_cat_rows[q_i] = cand_cat_rows[q_i][idx_arr]
@@ -4734,6 +5000,30 @@ def predict_dataframe(
                 cand_prior[q_i] = cand_prior[q_i][idx_arr]
                 if cand_bag_rich[q_i] is not None:
                     cand_bag_rich[q_i] = {bk: bv[idx_arr] for bk, bv in cand_bag_rich[q_i].items()}
+
+    if c1_hits_map:
+        c1_q_skels: dict[int, set[int] | None] = {}
+        for i in range(n_mols):
+            if degraded_flags[i] or i in error_msgs or not cand_smis[i]:
+                continue
+            gh = c1_hits_map.get(mol_ids[i])
+            if not gh:
+                continue
+            sk_s: set[int] | None = set()
+            for h in gh[:c1_top_lib]:
+                smi_h = str(h.get("smiles") or "").strip()
+                if smi_h:
+                    d_h = _cached_skeleton_digest(smi_h)
+                    if d_h == 0:
+                        sk_s = None
+                        break
+                    sk_s.add(d_h)
+                elif h.get("key"):
+                    sk_s = None
+                    break
+            if sk_s is None or sk_s:
+                c1_q_skels[i] = sk_s
+        _materialize_by_target_skels(c1_q_skels, cand_smis, cand_keys, cand_key_exact, cand_skel)
 
     c1_injected_pos: dict[int, list[int]] = {}
     c1_protected_pos: dict[int, list[int]] = {}
@@ -4848,10 +5138,22 @@ def predict_dataframe(
                     x_fill = float(np.median(cand_cross[q_i])) if len(cand_cross[q_i]) > 0 else 0.0
                     cand_smis[q_i] = cand_smis[q_i] + add_smis
                     cand_keys[q_i] = cand_keys[q_i] + add_keys
+                    cand_key_exact[q_i] = cand_key_exact[q_i] + [True] * len(add_keys)
+                    if cand_skel[q_i] is not None:
+                        add_sk = np.array([_cached_skeleton_digest(s) for s in add_smis], dtype=np.uint64)
+                        cand_skel[q_i] = np.concatenate([cand_skel[q_i], add_sk])
                     cand_s1[q_i] = np.concatenate([cand_s1[q_i], np.full(len(add_smis), s1_fill, dtype=np.float64)])
                     cand_cross[q_i] = np.concatenate([cand_cross[q_i], np.full(len(add_smis), x_fill, dtype=np.float64)])
                     cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.asarray(add_priors, dtype=np.float64)])
                     c1_injected_pos[q_i] = list(range(start_p, start_p + len(add_smis)))
+            for q_i_c in c1_injected_pos:
+                n_added_c = len(cand_keys[q_i_c]) - len(cand_key_exact[q_i_c])
+                if n_added_c > 0:
+                    cand_key_exact[q_i_c].extend([True] * n_added_c)
+                    if cand_skel[q_i_c] is not None:
+                        new_smis_c = cand_smis[q_i_c][-n_added_c:]
+                        add_sk_c = np.array([_cached_skeleton_digest(s) for s in new_smis_c], dtype=np.uint64)
+                        cand_skel[q_i_c] = np.concatenate([cand_skel[q_i_c], add_sk_c])
 
     c1_only_injected_keys: dict[int, set[str]] = {}
     for q_i, pos_list in c1_injected_pos.items():
@@ -5180,6 +5482,11 @@ def predict_dataframe(
                             cand_rows_sel, cand_ext_sel, (heap_s, off_s) if heap_s is not None else None, assets.ext_smi
                         )
                         sel_keys = _decode_row_keys_batch([cand_rows_sel], [cand_ext_sel], [sel_smis], assets)[0]
+                        an_inj_skels = {_cached_skeleton_digest(s) for s in sel_smis if s}
+                        if 0 in an_inj_skels:
+                            _materialize_by_target_skels({i: None}, cand_smis, cand_keys, cand_key_exact, cand_skel)
+                        elif an_inj_skels:
+                            _materialize_by_target_skels({i: an_inj_skels}, cand_smis, cand_keys, cand_key_exact, cand_skel)
                         existing_k = set(cand_keys[i])
                         add_s: list[str] = []
                         add_k: list[str] = []
@@ -5229,6 +5536,14 @@ def predict_dataframe(
                         inj_priors_list=an_inj_priors,
                         strict=strict,
                     )
+                    for q_i_a in dummy_pos:
+                        n_added_a = len(cand_keys[q_i_a]) - len(cand_key_exact[q_i_a])
+                        if n_added_a > 0:
+                            cand_key_exact[q_i_a].extend([True] * n_added_a)
+                            if cand_skel[q_i_a] is not None:
+                                new_smis_a = cand_smis[q_i_a][-n_added_a:]
+                                add_sk_a = np.array([_cached_skeleton_digest(s) for s in new_smis_a], dtype=np.uint64)
+                                cand_skel[q_i_a] = np.concatenate([cand_skel[q_i_a], add_sk_a])
             except Exception as exc:
                 if strict:
                     raise
@@ -5250,8 +5565,28 @@ def predict_dataframe(
                     uniq_smis_set[rs] = len(uniq_smis_set)
 
         if uniq_smis_set:
+            an_q_skels: dict[int, set[int] | None] = {}
+            for i, mid in enumerate(mol_ids):
+                if degraded_flags[i] or i in error_msgs or not cand_smis[i]:
+                    continue
+                nbs = analog_neighbors_by_mol.get(mid)
+                if not nbs:
+                    continue
+                sk_s: set[int] | None = set()
+                for nb in nbs:
+                    if abs(float(nb["delta_mass"])) < 2.5:
+                        rs = nb["ref_smiles"]
+                        if rs:
+                            d_r = _cached_skeleton_digest(rs)
+                            if d_r == 0:
+                                sk_s = None
+                                break
+                            sk_s.add(d_r)
+                if sk_s is None or sk_s:
+                    an_q_skels[i] = sk_s
+            _materialize_by_target_skels(an_q_skels, cand_smis, cand_keys, cand_key_exact, cand_skel)
             uniq_smis = list(uniq_smis_set.keys())
-            fp_workers = 1 if len(uniq_smis) < 512 else shard_workers(8)
+            fp_workers = 1 if len(uniq_smis) < 128 else shard_workers(8)
             packed_fp, forms_fp, _ = analog_score.compute_multi_fp(uniq_smis, workers=fp_workers)
             packed_fp_dev = (
                 torch.from_numpy(np.ascontiguousarray(packed_fp)).to(device)
@@ -5410,17 +5745,26 @@ def predict_dataframe(
                 iso_sel = iso_sel_pre
                 iso_smis: list[list[str]] = []
                 iso_cand_keys_map: dict[str, str] = {}
+                iso_cand_skels_map: dict[str, int] = {}
                 for q_i, sel in zip(active_idx, iso_sel, strict=True):
                     sm_i = cand_smis[q_i]
                     ks_i = cand_keys[q_i]
+                    ex_i = cand_key_exact[q_i]
+                    sk_i = cand_skel[q_i]
                     has_k_i = len(ks_i) == len(sm_i)
+                    has_ex_i = len(ex_i) == len(sm_i)
+                    has_sk_i = sk_i is not None and len(sk_i) == len(sm_i)
                     sel_smis: list[str] = []
                     for p in sel.tolist():
                         p_i = int(p)
                         s_p = sm_i[p_i]
                         sel_smis.append(s_p)
-                        if has_k_i and s_p and ks_i[p_i] and s_p not in iso_cand_keys_map:
+                        if has_k_i and s_p and ks_i[p_i] and (not has_ex_i or ex_i[p_i]) and s_p not in iso_cand_keys_map:
                             iso_cand_keys_map[s_p] = ks_i[p_i]
+                        if has_sk_i and s_p and s_p not in iso_cand_skels_map:
+                            sv = int(sk_i[p_i])
+                            if sv != 0:
+                                iso_cand_skels_map[s_p] = sv
                     iso_smis.append(sel_smis)
                 has_alt_iso = any(bool(bag_alt_masses[q_i]) for q_i in active_idx)
                 iso_call_bags: list[list[dict]] = []
@@ -5504,7 +5848,7 @@ def predict_dataframe(
                             iso_call_q.append(q_i)
                             iso_call_local_pos.append(np.asarray(locs_h, dtype=np.int64))
                 eff_iso_workers = shard_workers(8 if not _is_low_vram_cuda(device) else 4)
-                if assets.iso_resolver is None:
+                if assets.iso_resolver is None and hasattr(iso_score, "SmilesRecordResolver"):
                     use_disk_cache = False
                     try:
                         from casmi.core.molstore import mol_cache as _iso_mol_cache
@@ -5516,11 +5860,13 @@ def predict_dataframe(
                         )
                     except Exception:
                         use_disk_cache = False
+                    res_bytes = (256 << 20) if _is_low_vram_cuda(device) else (512 << 20)
                     assets.iso_resolver = iso_score.SmilesRecordResolver(
                         heavy_3cut=True,
                         workers=eff_iso_workers,
                         use_cache=use_disk_cache,
                         max_mem=8192,
+                        max_bytes=res_bytes,
                     )
                 iso_kwargs: dict[str, object] = {
                     "use_cache": bool(getattr(assets.iso_resolver, "use_cache", False)),
@@ -5534,12 +5880,14 @@ def predict_dataframe(
                     else iso_score.score_raw_bags_candidates_ensemble
                 )
                 sig_params = inspect.signature(iso_fn).parameters
-                if "resolver" in sig_params:
+                if assets.iso_resolver is not None and "resolver" in sig_params:
                     iso_kwargs["resolver"] = assets.iso_resolver
                 if "chunk_bags" in sig_params:
                     iso_kwargs["chunk_bags"] = 64
                 if iso_cand_keys_map and "cand_keys_map" in sig_params:
                     iso_kwargs["cand_keys_map"] = iso_cand_keys_map
+                if iso_cand_skels_map and "cand_skels_map" in sig_params:
+                    iso_kwargs["cand_skels_map"] = iso_cand_skels_map
                 if strict and "deadline_margin_s" in sig_params:
                     iso_kwargs["deadline_margin_s"] = -1e9
                 if "pre_denoise_abc_iso" in sig_params:
@@ -6158,6 +6506,11 @@ def predict_dataframe(
                         s1_f = fb_s1_l[t_i]
                         x_f = fb_x_l[t_i]
                         pr_f = fb_pr_l[t_i]
+                        fb_skels = {_cached_skeleton_digest(s) for s in sm_f if s}
+                        if 0 in fb_skels:
+                            _materialize_by_target_skels({q_i: None}, cand_smis, cand_keys, cand_key_exact, cand_skel)
+                        elif fb_skels:
+                            _materialize_by_target_skels({q_i: fb_skels}, cand_smis, cand_keys, cand_key_exact, cand_skel)
                         seen_k = set(cand_keys[q_i])
                         keep_j = [
                             j
@@ -6170,8 +6523,14 @@ def predict_dataframe(
                         iso_salt_fb_accepted_q.add(q_i)
                         kj = np.asarray(keep_j, dtype=np.int64)
                         old_n = len(cand_smis[q_i])
-                        cand_smis[q_i] = cand_smis[q_i] + [sm_f[j] for j in keep_j]
+                        add_fb_smis = [sm_f[j] for j in keep_j]
+                        cand_smis[q_i] = cand_smis[q_i] + add_fb_smis
                         cand_keys[q_i] = cand_keys[q_i] + [ks_f[j] for j in keep_j]
+                        if len(cand_key_exact[q_i]) == old_n:
+                            cand_key_exact[q_i] = cand_key_exact[q_i] + [True] * len(keep_j)
+                        if cand_skel[q_i] is not None and len(cand_skel[q_i]) == old_n:
+                            fb_add_sk = np.array([_cached_skeleton_digest(s) for s in add_fb_smis], dtype=np.uint64)
+                            cand_skel[q_i] = np.concatenate([cand_skel[q_i], fb_add_sk])
                         if cand_ext_ids[q_i] is not None and len(cand_ext_ids[q_i]) == old_n:
                             rr_t = fb_r_l[t_i][kj]
                             fb_ext_ids = np.where(rr_t >= int(assets.cat.n), rr_t - int(assets.cat.n), -1).astype(
@@ -6716,6 +7075,53 @@ def predict_dataframe(
                         c3_trig_probs[mid] = assets.c3_trigger_gate.predict_prob(
                             {"c1_prob": c3_c1_s1[mid], "log_n_cands": 0.0}
                         )
+            c3_mat_targets: list[tuple[int, int]] = []
+            c3_eng = assets.c3_online_engine
+            c3_gate_c1_max = float(getattr(c3_eng, "gate_c1_max", 1.0))
+            c3_gate_trig_min = float(getattr(c3_eng, "gate_trigger_min", 0.0))
+            c3_gate_iso_max = float(getattr(c3_eng, "gate_iso_max", 1e9))
+            c3_gate_lg_max = float(getattr(c3_eng, "gate_ll_gen_max", 1e9))
+            c3_gate_metric = str(getattr(c3_eng, "gate_iso_metric", "iso"))
+            c3_should_run = None
+            if c3_gate_trig_min <= 0.0 or c3_trig_probs is None:
+                c3_should_run = importlib.import_module("casmi.pipeline.crossfit.c3_online").should_run_c3
+            for i in c3_active_idx:
+                mid = mol_ids[i]
+                if not cand_smis[i] or not cand_key_exact[i] or all(cand_key_exact[i]):
+                    continue
+                c1_v = float(c3_c1_s1.get(mid, 0.0))
+                if math.isfinite(c1_v) and c1_v >= c3_gate_c1_max:
+                    continue
+                tp_v = c3_trig_probs.get(mid) if c3_trig_probs is not None else None
+                if c3_gate_trig_min > 0.0 and tp_v is not None and math.isfinite(float(tp_v)):
+                    if float(tp_v) < c3_gate_trig_min:
+                        continue
+                elif (
+                    c3_should_run is not None
+                    and c3_gate_lg_max < 1e8
+                    and not c3_should_run(
+                        0.0,
+                        c3_cat_iso.get(mid),
+                        cat_top1_ll_gen=c3_cat_ll_gen.get(mid),
+                        gate_c1_max=1.0,
+                        gate_iso_max=c3_gate_iso_max,
+                        gate_ll_gen_max=c3_gate_lg_max,
+                        gate_iso_metric=c3_gate_metric,
+                    )
+                ):
+                    continue
+                for p_u, is_ex in enumerate(cand_key_exact[i]):
+                    if not is_ex:
+                        c3_mat_targets.append((i, p_u))
+            if c3_mat_targets:
+                _materialize_cand_keys(c3_mat_targets, cand_smis, cand_keys, cand_key_exact)
+                for i in c3_active_idx:
+                    mid = mol_ids[i]
+                    if cand_keys[i]:
+                        c3_cat_keys[mid] = {k for k in cand_keys[i] if k}
+                        for p_u, s_u in enumerate(cand_smis[i]):
+                            if s_u in c3_cat_smi_to_key and cand_keys[i][p_u]:
+                                c3_cat_smi_to_key[s_u] = cand_keys[i][p_u]
             c3_rem_rows = mask.removed_rows if mask is not None else None
             c3_rem_keys_raw = set(mask.removed_keys) if (mask is not None and mask.removed_keys) else None
             need_aliases = assets.analog_index is not None and (
@@ -6764,6 +7170,64 @@ def predict_dataframe(
                 errors.append(f"c3_online: {exc}")
                 online_c3_cands = {}
                 c3_online_stats = {"failed": True, "error": str(exc)}
+
+    final_mat_targets: list[tuple[int, int]] = []
+    final_gen_skels: dict[int, set[int] | None] = {}
+    final_need_k = (_C3_OOF_CAT_TOPK + 10) if return_c3_oof else (MAX_RANK + 10)
+    for i, mid in enumerate(mol_ids):
+        if degraded_flags[i] or i in error_msgs or not cand_smis[i]:
+            continue
+        ex_i = cand_key_exact[i]
+        if not ex_i or all(ex_i):
+            continue
+        n_c_i = len(cand_smis[i])
+        if cand_s2_score[i] is not None and len(cand_s2_score[i]) == n_c_i:
+            sc_pre = cand_s2_score[i]
+        else:
+            has_iso_i = cfg.use_isophys and not iso_skipped_deadline and len(cand_iso[i]) == n_c_i and n_c_i > 0
+            has_an_i = cfg.use_analog and len(cand_an[i]) == n_c_i and n_c_i > 0
+            eff_wx_i = eff_w_cross_post if has_iso_i else cfg.w_cross
+            base_i = cand_s1[i] + eff_wx_i * cand_cross[i]
+            sc_pre = _compute_candidate_scores(
+                cfg,
+                base_i,
+                cand_prior[i],
+                cand_iso[i],
+                cand_an[i],
+                has_iso_i=has_iso_i,
+                has_an_i=has_an_i,
+                cand_iso_ll_gen_i=cand_iso_ll_gen[i],
+                cand_iso_bilat_i=cand_iso_bilat[i],
+                cand_iso_slate_i=cand_iso_slate[i],
+                cand_iso_valid_i=cand_iso_valid[i],
+                cat_keys=cand_keys[i] if len(cand_keys[i]) == n_c_i else None,
+            )
+        ord_pre = np.argsort(-sc_pre, kind="stable")[:final_need_k]
+        for p_u in ord_pre.tolist():
+            if not ex_i[p_u]:
+                final_mat_targets.append((i, p_u))
+        if c3_mode == "online":
+            gc_i = online_c3_cands.get(mid)
+        elif c3_mode == "static" and assets.c3_candidates is not None:
+            gc_i = assets.c3_candidates.get(mid)
+        else:
+            gc_i = None
+        if gc_i:
+            sk_g: set[int] | None = set()
+            for gc_item in gc_i:
+                gsmi_item = str(gc_item.get("smiles") or "")
+                if gsmi_item:
+                    dg = _cached_skeleton_digest(gsmi_item)
+                    if dg == 0:
+                        sk_g = None
+                        break
+                    sk_g.add(dg)
+            if sk_g is None or sk_g:
+                final_gen_skels[i] = sk_g
+    if final_mat_targets:
+        _materialize_cand_keys(final_mat_targets, cand_smis, cand_keys, cand_key_exact)
+    if final_gen_skels:
+        _materialize_by_target_skels(final_gen_skels, cand_smis, cand_keys, cand_key_exact, cand_skel)
 
     ranked_smiles: dict[str, list[str]] = {}
     ranked_keys: dict[str, list[str]] = {}
@@ -7339,6 +7803,11 @@ def predict_dataframe(
             if c3_oof_rows is not None:
                 c3_oof_rows.append(_empty_c3_oof_row(mid))
 
+    if eff_release_transient:
+        if assets.iso_resolver is not None and hasattr(assets.iso_resolver, "clear"):
+            assets.iso_resolver.clear()
+        if assets.bag_frag_caches:
+            assets.bag_frag_caches.clear()
     peak_alloc_mb, peak_resv_mb = _cuda_peak_mem_mb(device)
     report = {
         "schema": cfg.schema,

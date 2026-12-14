@@ -451,6 +451,8 @@ class ServeEngine:
         cross_units: int = CROSS_UNITS,
         cross_mols: int | None = None,
         cross_graph_rows: int = CROSS_GRAPH_ROWS,
+        frag_cache: FragmentCache | None = None,
+        pool: ThreadPoolExecutor | None = None,
     ):
         self.model = model
         self.mols = mols
@@ -468,7 +470,10 @@ class ServeEngine:
         self.cross_peaks = int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS))
         self.words = WORDS_COUNT if self.count_bits else WORDS
         self.cross = model.cross is not None
-        self.frag_cache = FragmentCache(32768) if (self.cross and self.cuts) else None
+        if self.cross and self.cuts:
+            self.frag_cache = frag_cache if frag_cache is not None else FragmentCache(32768)
+        else:
+            self.frag_cache = None
         self.eval_units = eval_units
         self.cross_units = cross_units
         self.mol_shape = Shape(UnitShape(1, 1, 8, cross_peaks=self.cross_peaks), MOL_CHUNK + 1, MOL_CHUNK * 420,
@@ -481,7 +486,12 @@ class ServeEngine:
             self.cross_mols + 1, (self.cross_mols + 1) * 420, cross_graph_rows, self.cross_mols, 0, True,
             words=self.words, cross_peaks=self.cross_peaks,
         )
-        self.pool = ThreadPoolExecutor(4)
+        self._owns_pool = pool is None
+        self.pool = ThreadPoolExecutor(4) if pool is None else pool
+
+    def close(self) -> None:
+        if self._owns_pool:
+            self.pool.shutdown(wait=True)
 
     def _mol_buffers(self, ids: np.ndarray):
         out = []
@@ -576,7 +586,7 @@ class ServeEngine:
         inv = torch.from_numpy(np.argsort(at)).to(self.dev)
         return {k: torch.cat(v)[inv] for k, v in outs.items()}
 
-    def _cross_buffer(self, scans, mass, cand):
+    def _cross_buffer(self, scans, mass, cand, *, return_aux: bool = False):
         sh = self.cross_shape
         if sum(len(c) for c in cand) > self.cross_mols:
             return None
@@ -607,14 +617,34 @@ class ServeEngine:
         fill_pairs(v, self.mols, graphs, pair_mol, pair_unit, pair_mol, formula, info, self.cuts,
                    mol_ids=ids, frag_cache=self.frag_cache)
         splits = np.cumsum([len(c) for c in cand])[:-1]
+        if return_aux:
+            return buf, splits, len(ids), active_r, (scans, mass, ids, bag_of, graphs, formula)
         return buf, splits, len(ids), active_r
+
+    def _repack_cross_units_inplace(self, buf: np.ndarray, aux: tuple) -> bool:
+        scans, mass, ids, bag_of, graphs, formula = aux
+        sh = self.cross_shape
+        v = sh.views(buf)
+        for k in sh.units.fields():
+            v[k].fill(0)
+        info = units(self.spectra, sh.units, v, scans, mass, self.multi, self.total,
+                     raw_iso=self.raw_iso, raw_iso_m2=self.raw_iso_m2,
+                     balanced_cross_pool=self.balanced_cross_pool)
+        if not info["fit"].all():
+            return False
+        pair_mol = np.arange(len(ids))
+        fill_pairs(v, self.mols, graphs, pair_mol, bag_of, pair_mol, formula, info, self.cuts,
+                   mol_ids=ids, frag_cache=self.frag_cache)
+        return True
 
     def _pack_cross_items(
         self,
         scans: np.ndarray,
         mass: np.ndarray,
         cand: list[np.ndarray],
-    ) -> list[tuple[list[tuple[int, int, int]], np.ndarray, np.ndarray, int, int]]:
+        *,
+        return_aux: bool = False,
+    ) -> list[tuple]:
         items: list[tuple[int, int, int, np.ndarray]] = [
             (i, 0, len(c), c) for i, c in enumerate(cand) if len(c) > 0
         ]
@@ -636,9 +666,11 @@ class ServeEngine:
 
         def _submit(grp: list[tuple[int, int, int, np.ndarray]]):
             b_idx = np.asarray([x[0] for x in grp], dtype=np.int64)
-            return grp, self.pool.submit(self._cross_buffer, scans[b_idx], mass[b_idx], [x[3] for x in grp])
+            return grp, self.pool.submit(
+                self._cross_buffer, scans[b_idx], mass[b_idx], [x[3] for x in grp], return_aux=return_aux
+            )
 
-        packed: list[tuple[list[tuple[int, int, int]], np.ndarray, np.ndarray, int, int]] = []
+        packed: list[tuple] = []
         todo = [_submit(g) for g in groups]
         while todo:
             grp, fut = todo.pop(0)
@@ -656,9 +688,13 @@ class ServeEngine:
                 right_it = (bi, lo + half, hi, c0[half:])
                 todo = [_submit([left_it]), _submit([right_it])] + todo
                 continue
-            buf, splits, P, active_r = got
             meta = [(x[0], x[1], x[2]) for x in grp]
-            packed.append((meta, buf, splits, P, active_r))
+            if return_aux:
+                buf, splits, P, active_r, aux = got
+                packed.append((meta, buf, splits, P, active_r, aux))
+            else:
+                buf, splits, P, active_r = got
+                packed.append((meta, buf, splits, P, active_r))
         return packed
 
     def _cross_pair_chunk(self) -> int:
@@ -736,7 +772,7 @@ class ServeEngine:
     def score_cross_packed(
         self,
         model: BagModel,
-        packed: list[tuple[list[tuple[int, int, int]], np.ndarray, np.ndarray, int, int]],
+        packed: list[tuple],
         cand_lens: list[int],
         *,
         amp_dtype: torch.dtype | None = None,
@@ -746,7 +782,8 @@ class ServeEngine:
         out_pf = [np.zeros((n, 14), dtype=np.float32) for n in cand_lens] if return_physics else None
         out_af = [np.zeros((n, 36), dtype=np.float32) for n in cand_lens] if return_physics else None
         eff_amp = self.amp_dtype if amp_dtype is None else amp_dtype
-        for meta, buf, splits, P, active_r in packed:
+        for entry in packed:
+            meta, buf, splits, P, active_r = entry[0], entry[1], entry[2], entry[3], entry[4]
             v = _device(buf, self.cross_shape, self.dev)
             v_mol = v
             if active_r < self.cross_shape.graph_rows:
@@ -1577,6 +1614,21 @@ def _cross_pack_key(model: BagModel) -> tuple:
     )
 
 
+def _cross_mol_pack_key(model: BagModel) -> tuple:
+    return (
+        bool(model.cfg.multi),
+        bool(getattr(model.cfg, "raw_iso", False)),
+        bool(getattr(model.cfg, "raw_iso_m2", False)),
+        int(model.cfg.fragment_cuts),
+        bool(getattr(model.cfg, "count_bits", False)),
+        bool(getattr(model.cfg, "cross_bit_summary", False)),
+        int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS)),
+    )
+
+
+_ORIG_PACK_CROSS_ITEMS = ServeEngine._pack_cross_items
+
+
 @torch.no_grad()
 def score_queries_ensemble(
     models: Sequence[BagModel],
@@ -1602,6 +1654,7 @@ def score_queries_ensemble(
     total_peaks: int = 384,
     mass_soft_ppm: float = 0.0,
     return_rich: bool = False,
+    frag_caches: dict[int, FragmentCache] | None = None,
 ) -> (
     tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]
     | tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray], list[dict[str, np.ndarray] | None]]
@@ -1629,6 +1682,7 @@ def score_queries_ensemble(
                 total_peaks=total_peaks,
                 mass_soft_ppm=mass_soft_ppm,
                 return_rich=True,
+                frag_caches=frag_caches,
             )
         else:
             r_e, s_e, x_e, p_e = score_queries_ensemble(
@@ -1651,6 +1705,7 @@ def score_queries_ensemble(
                 total_peaks=total_peaks,
                 mass_soft_ppm=mass_soft_ppm,
                 return_rich=False,
+                frag_caches=frag_caches,
             )
             rich_e = None
         mr = _merge_multi_hypothesis_results(
@@ -1668,9 +1723,23 @@ def score_queries_ensemble(
         if amp_dtype is not None
         else (casmi_device.amp_dtype(dev) if dev.type == "cuda" else torch.float32)
     )
+    shared_fc = frag_caches if frag_caches is not None else {}
+
+    def _fc_for(m: BagModel) -> FragmentCache | None:
+        if m.cross is None or not m.cfg.fragment_cuts:
+            return None
+        c = int(m.cfg.fragment_cuts)
+        fc = shared_fc.get(c)
+        if fc is None:
+            fc = FragmentCache(32768)
+            shared_fc[c] = fc
+        return fc
+
     if len(model_list) == 1:
         with _staged_bag_model(model_list[0], dev, stage_gpu):
-            engine = ServeEngine(model_list[0], mols, spectra, dev, total_peaks=total_peaks)
+            engine = ServeEngine(
+                model_list[0], mols, spectra, dev, total_peaks=total_peaks, frag_cache=_fc_for(model_list[0])
+            )
             engine.amp_dtype = eff_amp
             try:
                 return score_queries(
@@ -1689,7 +1758,7 @@ def score_queries_ensemble(
                     return_rich=return_rich,
                 )
             finally:
-                engine.pool.shutdown(wait=True)
+                engine.close()
 
     n_add0 = int(model_list[0].cfg.n_adducts)
     for m in model_list[1:]:
@@ -1712,17 +1781,22 @@ def score_queries_ensemble(
     out_pr: list[np.ndarray | None] = [None] * N
     out_rich: list[dict[str, np.ndarray] | None] | None = [None] * N if return_rich else None
 
-    engines = [ServeEngine(m, mols, spectra, dev, total_peaks=total_peaks) for m in model_list]
+    shared_pool = ThreadPoolExecutor(4)
+    engines = [
+        ServeEngine(m, mols, spectra, dev, total_peaks=total_peaks, frag_cache=_fc_for(m), pool=shared_pool)
+        for m in model_list
+    ]
     max_words = max(eng.words for eng in engines)
     for eng in engines:
         eng.amp_dtype = eff_amp
 
-    cross_pack_groups: dict[tuple, list[tuple[int, BagModel]]] = {}
+    cross_mol_groups: dict[tuple, dict[tuple, list[tuple[int, BagModel]]]] = {}
+    n_cross_models = 0
     for m_i, m in enumerate(model_list):
         if m.cross is None:
             continue
-        cross_pack_groups.setdefault(_cross_pack_key(m), []).append((m_i, m))
-    n_cross_models = sum(len(v) for v in cross_pack_groups.values())
+        n_cross_models += 1
+        cross_mol_groups.setdefault(_cross_mol_pack_key(m), {}).setdefault(_cross_pack_key(m), []).append((m_i, m))
 
     try:
         for idx, s_lo, s_hi, e_lo, e_hi in plan:
@@ -2009,33 +2083,70 @@ def score_queries_ensemble(
                     ne_arr = np.asarray(non_empty, np.int64)
                     ne_cands = [enc_rows[cand_pos[i]] for i in non_empty]
                     chunk_bags = 4 * CROSS_UNITS
-                    for grp_models in cross_pack_groups.values():
-                        packer = engines[grp_models[0][0]]
+                    for sub_groups_dict in cross_mol_groups.values():
+                        sub_groups = list(sub_groups_dict.values())
+                        first_packer = engines[sub_groups[0][0][0]]
+                        can_repack = (
+                            len(sub_groups) > 1
+                            and type(first_packer)._pack_cross_items is _ORIG_PACK_CROSS_ITEMS
+                        )
                         packed_chunks: list[tuple[int, list[int], list]] = []
                         for ch_lo in range(0, len(non_empty), chunk_bags):
                             ch_hi = min(ch_lo + chunk_bags, len(non_empty))
                             ch_idx = ne_arr[ch_lo:ch_hi]
                             ch_cands = ne_cands[ch_lo:ch_hi]
                             ch_lens = [len(c) for c in ch_cands]
-                            packed = packer._pack_cross_items(b_scans[ch_idx], b_mass[ch_idx], ch_cands)
+                            packed = (
+                                first_packer._pack_cross_items(
+                                    b_scans[ch_idx], b_mass[ch_idx], ch_cands, return_aux=True
+                                )
+                                if can_repack
+                                else first_packer._pack_cross_items(b_scans[ch_idx], b_mass[ch_idx], ch_cands)
+                            )
                             packed_chunks.append((ch_lo, ch_lens, packed))
-                        for _, cm in grp_models:
-                            with _staged_bag_model(cm, dev, stage_gpu):
-                                for ch_lo, ch_lens, packed in packed_chunks:
-                                    c_out = packer.score_cross_packed(
-                                        cm, packed, ch_lens, amp_dtype=eff_amp, return_physics=return_rich
-                                    )
-                                    if return_rich:
-                                        xs_ch, pfs_ch, afs_ch = c_out
-                                        assert x_per_m is not None and pf_acc is not None and af_acc is not None
-                                        for off_j, (xv, pfv, afv) in enumerate(zip(xs_ch, pfs_ch, afs_ch, strict=True)):
-                                            x_accum[ch_lo + off_j] += xv
-                                            x_per_m[ch_lo + off_j].append(xv.astype(np.float32))
-                                            pf_acc[ch_lo + off_j] += pfv
-                                            af_acc[ch_lo + off_j] += afv
-                                    else:
-                                        for off_j, xv in enumerate(c_out):
-                                            x_accum[ch_lo + off_j] += xv
+                        for sg_i, grp_models in enumerate(sub_groups):
+                            packer = engines[grp_models[0][0]]
+                            cur_chunks = packed_chunks
+                            if sg_i > 0:
+                                repacked_ok = False
+                                if can_repack:
+                                    repacked_ok = True
+                                    futs = []
+                                    for _, _, packed in packed_chunks:
+                                        for entry in packed:
+                                            futs.append(shared_pool.submit(packer._repack_cross_units_inplace, entry[1], entry[5]))
+                                    for f in futs:
+                                        if not f.result():
+                                            repacked_ok = False
+                                if not repacked_ok:
+                                    cur_chunks = []
+                                    for ch_lo in range(0, len(non_empty), chunk_bags):
+                                        ch_hi = min(ch_lo + chunk_bags, len(non_empty))
+                                        ch_idx = ne_arr[ch_lo:ch_hi]
+                                        ch_cands = ne_cands[ch_lo:ch_hi]
+                                        ch_lens = [len(c) for c in ch_cands]
+                                        cur_chunks.append((
+                                            ch_lo,
+                                            ch_lens,
+                                            packer._pack_cross_items(b_scans[ch_idx], b_mass[ch_idx], ch_cands),
+                                        ))
+                            for _, cm in grp_models:
+                                with _staged_bag_model(cm, dev, stage_gpu):
+                                    for ch_lo, ch_lens, packed in cur_chunks:
+                                        c_out = packer.score_cross_packed(
+                                            cm, packed, ch_lens, amp_dtype=eff_amp, return_physics=return_rich
+                                        )
+                                        if return_rich:
+                                            xs_ch, pfs_ch, afs_ch = c_out
+                                            assert x_per_m is not None and pf_acc is not None and af_acc is not None
+                                            for off_j, (xv, pfv, afv) in enumerate(zip(xs_ch, pfs_ch, afs_ch, strict=True)):
+                                                x_accum[ch_lo + off_j] += xv
+                                                x_per_m[ch_lo + off_j].append(xv.astype(np.float32))
+                                                pf_acc[ch_lo + off_j] += pfv
+                                                af_acc[ch_lo + off_j] += afv
+                                        else:
+                                            for off_j, xv in enumerate(c_out):
+                                                x_accum[ch_lo + off_j] += xv
                         del packed_chunks
                     inv_cm = 1.0 / float(n_cross_models)
                     for pos_j, bag_i in enumerate(non_empty):
@@ -2072,8 +2183,7 @@ def score_queries_ensemble(
                 if out_rich is not None and rich_list_e is not None:
                     out_rich[q_i] = rich_list_e[i]
     finally:
-        for eng in engines:
-            eng.pool.shutdown(wait=True)
+        shared_pool.shutdown(wait=True)
 
     if out_rich is not None:
         return out_rows, out_s1, out_x, out_pr, out_rich

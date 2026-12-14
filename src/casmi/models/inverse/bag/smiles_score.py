@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import multiprocessing as mp
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 
@@ -12,6 +11,7 @@ from rdkit.Chem import Descriptors, rdFingerprintGenerator, rdMolDescriptors
 
 from casmi.core.chem import PROTON, formula_vector, parse_formula
 from casmi.core.graph_records import MAX_ATOMS, record_from_drawn
+from casmi.core.runtime import mp_context_clean
 from casmi.core.structure.graph import drawn_graph
 from casmi.models.inverse.fingerprint import fingerprint_mol
 
@@ -124,7 +124,7 @@ class InMemoryMolecules:
             return cls(*_encode_chunk(smiles_list, need_graphs=need_graphs))
         chunk = max(64, (n + workers * 4 - 1) // (workers * 4))
         chunks = [(smiles_list[i : i + chunk], need_graphs) for i in range(0, n, chunk)]
-        with ProcessPoolExecutor(workers, mp_context=mp.get_context("forkserver")) as ex:
+        with ProcessPoolExecutor(workers, mp_context=mp_context_clean()) as ex:
             parts = list(ex.map(_encode_chunk_args, chunks))
         morgan = np.concatenate([p[0] for p in parts], axis=0)
         fp_lens = np.concatenate([np.diff(p[1]) for p in parts], axis=0)

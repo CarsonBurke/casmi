@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,7 +17,7 @@ from rdkit.Chem import rdFingerprintGenerator
 from casmi.core.cache import random_access
 from casmi.core.chem import _morgan_bits_chunk
 from casmi.core.molstore import MolRecord, MolStore, atom_features, bond_features
-from casmi.core.runtime import shard_workers
+from casmi.core.runtime import mp_context_clean, shard_workers
 from casmi.core.spectra import SpectrumStore
 from casmi.core.structure.skeleton import skeleton_of
 from casmi.models.forward.reference import wl_hashes
@@ -280,7 +279,7 @@ def smiles_to_fp_u64(
     else:
         with ProcessPoolExecutor(
             max_workers=min(eff_w, len(chunks)),
-            mp_context=mp.get_context("forkserver"),
+            mp_context=mp_context_clean(),
         ) as ex:
             parts = list(ex.map(_morgan_bits_chunk, chunks))
     fps_parts: list[np.ndarray] = []
@@ -379,11 +378,10 @@ def _merge_ref_scans(
                 kept_w[k] += w
                 merged = True
                 break
-        if not merged:
-            if nk < max_peaks:
-                kept_mz[nk] = m
-                kept_w[nk] = w
-                nk += 1
+        if not merged and nk < max_peaks:
+            kept_mz[nk] = m
+            kept_w[nk] = w
+            nk += 1
     if nk == 0:
         return np.zeros(max_peaks, dtype=np.float32), np.zeros(max_peaks, dtype=np.float16), ref_pmz
     kmz = kept_mz[:nk]
@@ -581,7 +579,7 @@ def _featurise_ext_smiles(
     if workers < 2 or len(chunks) == 1:
         parts = [_featurise_ext_smiles_chunk(c) for c in chunks]
     else:
-        with mp.get_context("forkserver").Pool(workers) as pool:
+        with mp_context_clean().Pool(workers) as pool:
             parts = list(pool.map(_featurise_ext_smiles_chunk, chunks))
     fps = np.concatenate([p[0] for p in parts], axis=0)
     bits = np.concatenate([p[1] for p in parts], axis=0)

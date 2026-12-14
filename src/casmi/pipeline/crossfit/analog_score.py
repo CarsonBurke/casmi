@@ -106,11 +106,11 @@ def compute_multi_fp(smiles_list: list[str], *, workers: int = 12) -> tuple[np.n
                 lst.append(i)
     n_m = len(miss_smis)
     if n_m > 0:
-        if n_m < 512 or workers <= 1:
+        if n_m < 128 or workers <= 1:
             m_pk, m_fm, m_va = _featurize_chunk(miss_smis)
         else:
             eff_w = max(1, min(int(workers), 12))
-            chunk_size = max(256, (n_m + eff_w * 4 - 1) // (eff_w * 4))
+            chunk_size = max(64, (n_m + eff_w * 4 - 1) // (eff_w * 4))
             chunks = [miss_smis[i : i + chunk_size] for i in range(0, n_m, chunk_size)]
             pool = _get_multi_fp_pool(eff_w)
             results = list(pool.map(_featurize_chunk, chunks))

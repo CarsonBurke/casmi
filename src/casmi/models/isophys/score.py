@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import multiprocessing as mp
 import threading
 import time
 from collections import OrderedDict
@@ -15,11 +14,11 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.core.chem import metric_keys_chunk
+from casmi.core._rdkit_workers import metric_keys_worker_chunk
 from casmi.core.device import amp_dtype as device_amp_dtype
 from casmi.core.metric import expected_rr
 from casmi.core.molstore import Heavy3CutMolStore, MolRecord, MolStore, mol_cache, process_smiles_3cut_deduped
-from casmi.core.runtime import deadline_exceeded, shard_workers
+from casmi.core.runtime import deadline_exceeded, mp_context_clean, shard_workers
 from casmi.core.spectra import SpectrumStore
 from casmi.models.e2s.gpumatch import expand
 from casmi.models.e2s.isomers import IsomerStore
@@ -69,7 +68,7 @@ class _LazyProcessPool:
             if self._pool is None:
                 self._pool = ProcessPoolExecutor(
                     self.max_workers,
-                    mp_context=mp.get_context("forkserver"),
+                    mp_context=mp_context_clean(),
                 )
             return self._pool
 
@@ -99,8 +98,24 @@ def _drain_future(fut: Future | None) -> None:
             fut.result()
 
 
+def _mol_record_nbytes(rec: MolRecord) -> int:
+    total = 512
+    for v in vars(rec).values():
+        if isinstance(v, np.ndarray):
+            total += int(v.nbytes)
+    return total
+
+
 class SmilesRecordResolver:
-    def __init__(self, *, heavy_3cut: bool = True, workers: int | None = None, use_cache: bool = True, max_mem: int = 8192):
+    def __init__(
+        self,
+        *,
+        heavy_3cut: bool = True,
+        workers: int | None = None,
+        use_cache: bool = True,
+        max_mem: int = 8192,
+        max_bytes: int = 256 << 20,
+    ):
         self.use_cache = bool(use_cache)
         if self.use_cache:
             self.cache = mol_cache()
@@ -114,25 +129,42 @@ class SmilesRecordResolver:
             self.store = None
         self.workers = shard_workers(default=2) if workers is None else max(1, int(workers))
         self.max_mem = max(256, int(max_mem))
-        self._mem: OrderedDict[str, MolRecord] = OrderedDict()
+        self.max_bytes = max(16 << 20, int(max_bytes))
+        self._mem: OrderedDict[str, tuple[MolRecord, int]] = OrderedDict()
+        self._mem_bytes: int = 0
+        self._mem_lock = threading.Lock()
+
+    def clear(self) -> None:
+        with self._mem_lock:
+            self._mem.clear()
+            self._mem_bytes = 0
 
     def _put(self, s: str, rec: MolRecord) -> None:
-        self._mem[s] = rec
-        self._mem.move_to_end(s)
-        while len(self._mem) > self.max_mem:
-            self._mem.popitem(last=False)
+        sz = _mol_record_nbytes(rec)
+        if sz > self.max_bytes:
+            return
+        with self._mem_lock:
+            prev = self._mem.pop(s, None)
+            if prev is not None:
+                self._mem_bytes -= prev[1]
+            self._mem[s] = (rec, sz)
+            self._mem_bytes += sz
+            while (len(self._mem) > self.max_mem or self._mem_bytes > self.max_bytes) and len(self._mem) > 1:
+                _, (_, old_sz) = self._mem.popitem(last=False)
+                self._mem_bytes -= old_sz
 
     def resolve(self, smiles: list[str], *, executor: ProcessPoolExecutor | _LazyProcessPool | None = None) -> list[MolRecord]:
         uniq = list(dict.fromkeys(smiles))
         local: dict[str, MolRecord] = {}
         missing = []
-        for s in uniq:
-            rec = self._mem.get(s)
-            if rec is not None:
-                self._mem.move_to_end(s)
-                local[s] = rec
-            else:
-                missing.append(s)
+        with self._mem_lock:
+            for s in uniq:
+                hit = self._mem.get(s)
+                if hit is not None:
+                    self._mem.move_to_end(s)
+                    local[s] = hit[0]
+                else:
+                    missing.append(s)
         if missing:
             uncached = []
             if self.use_cache and self.cache is not None and self.store is not None:
@@ -162,7 +194,7 @@ class SmilesRecordResolver:
                             local[s] = rec
                             self._put(s, rec)
                 elif self.workers > 1 and len(uncached) >= 16:
-                    with ProcessPoolExecutor(self.workers, mp_context=mp.get_context("forkserver")) as ex:
+                    with ProcessPoolExecutor(self.workers, mp_context=mp_context_clean()) as ex:
                         recs_u = list(ex.map(process_smiles_3cut_deduped, uncached, chunksize=4))
                     for s, rec in zip(uncached, recs_u, strict=True):
                         local[s] = rec
@@ -214,23 +246,23 @@ def _resolve_analog_mks(
     missing = [s for s in uniq if s not in _ANALOG_MK_CACHE]
     if missing:
         eff_w = shard_workers(4)
-        if len(missing) >= 256 and (executor is not None or eff_w > 1):
+        if len(missing) >= 64 and (executor is not None or eff_w > 1):
             ex_use = _unwrap_executor(executor) if executor is not None else None
             if ex_use is not None:
-                chunk = max(64, min(512, (len(missing) + max(2, eff_w) * 4 - 1) // (max(2, eff_w) * 4)))
+                chunk = max(8, min(32, (len(missing) + max(2, eff_w) * 8 - 1) // (max(2, eff_w) * 8)))
                 chunks = [missing[i : i + chunk] for i in range(0, len(missing), chunk)]
-                vals = [v for part in ex_use.map(metric_keys_chunk, chunks) for v in part]
+                vals = [v for part in ex_use.map(metric_keys_worker_chunk, chunks) for v in part]
             elif eff_w > 1:
-                chunk = max(64, min(512, (len(missing) + eff_w * 4 - 1) // (eff_w * 4)))
+                chunk = max(8, min(32, (len(missing) + eff_w * 8 - 1) // (eff_w * 8)))
                 chunks = [missing[i : i + chunk] for i in range(0, len(missing), chunk)]
                 with ProcessPoolExecutor(
-                    max_workers=min(eff_w, len(chunks)), mp_context=mp.get_context("forkserver")
+                    max_workers=min(eff_w, len(chunks)), mp_context=mp_context_clean()
                 ) as ex:
-                    vals = [v for part in ex.map(metric_keys_chunk, chunks) for v in part]
+                    vals = [v for part in ex.map(metric_keys_worker_chunk, chunks) for v in part]
             else:
-                vals = metric_keys_chunk(missing)
+                vals = metric_keys_worker_chunk(missing)
         else:
-            vals = metric_keys_chunk(missing)
+            vals = metric_keys_worker_chunk(missing)
         if len(_ANALOG_MK_CACHE) + len(missing) > _ANALOG_MK_CACHE_MAX:
             _ANALOG_MK_CACHE.clear()
         for s, v in zip(missing, vals, strict=True):
@@ -245,6 +277,7 @@ def _prepare_eval_analog_lookup(
     *,
     k_retrieve: int = 16,
     cand_keys_map: dict[str, str] | None = None,
+    cand_skels_map: dict[str, int] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
     analog_lookup_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] | None = None,
     workers: int | None = None,
@@ -266,22 +299,48 @@ def _prepare_eval_analog_lookup(
         n_idx, n_sim = retrieve_analogs_for_smiles(
             analog_index, to_compute, -1, k=k_retrieve, device=device, cand_fps=(fps, bits)
         )
-        if cand_keys_map:
-            missing = [s for s in to_compute if not cand_keys_map.get(s)]
+        idx_skels = getattr(analog_index, "skel", None)
+        can_skel_filter = bool(cand_skels_map and idx_skels is not None and len(idx_skels) > 0)
+        if cand_keys_map or can_skel_filter:
+            kmap = cand_keys_map or {}
+            smap = cand_skels_map or {}
+            missing: list[str] = []
+            skip_exact: set[str] = set()
+            for i, s in enumerate(to_compute):
+                if kmap.get(s):
+                    continue
+                if can_skel_filter:
+                    sk_i = smap.get(s, 0)
+                    if sk_i:
+                        sk_u = np.uint64(int(sk_i) & ((1 << 64) - 1))
+                        pi_row = p_idx[i]
+                        ni_row = n_idx[i]
+                        hit_sk = False
+                        vp = pi_row[pi_row >= 0]
+                        if len(vp) > 0 and bool((idx_skels[vp] == sk_u).any()):
+                            hit_sk = True
+                        if not hit_sk:
+                            vn = ni_row[ni_row >= 0]
+                            if len(vn) > 0 and bool((idx_skels[vn] == sk_u).any()):
+                                hit_sk = True
+                        if not hit_sk:
+                            skip_exact.add(s)
+                            continue
+                missing.append(s)
             if missing:
                 miss_vals = (
                     _resolve_analog_mks(missing, executor=executor)
-                    if (executor is not None and len(missing) >= 256)
+                    if (executor is not None and len(missing) >= 64)
                     else _resolve_analog_mks(missing)
                 )
                 miss_map = dict(zip(missing, miss_vals, strict=True))
             else:
                 miss_map = {}
-            mks = [cand_keys_map.get(s) or miss_map[s] for s in to_compute]
+            mks = ["" if s in skip_exact else (kmap.get(s) or miss_map[s]) for s in to_compute]
         else:
             mks = (
                 _resolve_analog_mks(to_compute, executor=executor)
-                if (executor is not None and len(to_compute) >= 256)
+                if (executor is not None and len(to_compute) >= 64)
                 else _resolve_analog_mks(to_compute)
             )
         fresh = {
@@ -413,9 +472,19 @@ def _pack_prepared_bags(
     if not use_static:
         from dataclasses import replace as _dc_replace
 
+        n_m_cap = max(static_shape.mols, 128)
+        n_r_cap = max(static_shape.rows, 24)
+        n_f_cap = max(static_shape.frags, 163_840)
         static_shape = _dc_replace(
             static_shape,
-            mols=max(static_shape.mols, 64),
+            mols=n_m_cap,
+            rows=n_r_cap,
+            atoms=n_r_cap * static_shape.row_len,
+            bonds=max(static_shape.bonds, n_m_cap * 48),
+            codes=max(static_shape.codes, n_m_cap * 2048),
+            formulas=max(static_shape.formulas, 65_536),
+            frags=n_f_cap,
+            chunks=max(static_shape.chunks, n_f_cap // static_shape.chunk_len + n_r_cap),
             spectra=max(static_shape.spectra, 384),
             peaks=max(static_shape.peaks, 24_000),
             edges=max(static_shape.edges, int(24_000 * edges_per_peak)),
@@ -1432,6 +1501,7 @@ def score_raw_bags_candidates(
     excl_ik14_hashes: set[int] | None = None,
     per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
     cand_keys_map: dict[str, str] | None = None,
+    cand_skels_map: dict[str, int] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
     analog_lookup_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] | None = None,
     return_rich: bool = False,
@@ -1463,6 +1533,7 @@ def score_raw_bags_candidates(
                     device,
                     k_retrieve=32 if has_excl else 16,
                     cand_keys_map=cand_keys_map,
+                    cand_skels_map=cand_skels_map,
                     analog_gpu_tables=analog_gpu_tables,
                     analog_lookup_cache=analog_lookup_cache,
                     workers=res.workers,
@@ -1579,6 +1650,7 @@ def score_raw_bags_candidates_ensemble(
     per_bag_excl_ik14_hashes: list[set[int] | None] | None = None,
     stage_gpu: bool = False,
     cand_keys_map: dict[str, str] | None = None,
+    cand_skels_map: dict[str, int] | None = None,
     analog_gpu_tables: dict[str, torch.Tensor] | None = None,
     analog_lookup_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] | None = None,
     return_rich: bool = False,
@@ -1610,6 +1682,7 @@ def score_raw_bags_candidates_ensemble(
                 excl_ik14_hashes=excl_ik14_hashes,
                 per_bag_excl_ik14_hashes=per_bag_excl_ik14_hashes,
                 cand_keys_map=cand_keys_map,
+                cand_skels_map=cand_skels_map,
                 analog_gpu_tables=analog_gpu_tables,
                 analog_lookup_cache=analog_lookup_cache,
                 return_rich=return_rich,
@@ -1676,6 +1749,7 @@ def score_raw_bags_candidates_ensemble(
                     device,
                     k_retrieve=32 if has_excl else 16,
                     cand_keys_map=cand_keys_map,
+                    cand_skels_map=cand_skels_map,
                     analog_gpu_tables=analog_gpu_tables,
                     analog_lookup_cache=analog_lookup_cache,
                     workers=res.workers,
