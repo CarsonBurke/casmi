@@ -546,6 +546,7 @@ class ServeEngine:
                 words[a:a + len(w)] = torch.from_numpy(w).to(self.dev)
             return None, words
         emb = torch.zeros(n, self.model.cfg.d_embed, device=self.dev, dtype=self.amp_dtype)
+        filled = np.zeros(n, dtype=np.bool_)
         futures = [self.pool.submit(self._mol_buffers, ids[a:a + 4 * MOL_CHUNK]) for a in range(0, n, 4 * MOL_CHUNK)]
         for a, f in zip(range(0, n, 4 * MOL_CHUNK), futures, strict=True):
             for buf, at, slot in f.result():
@@ -553,10 +554,19 @@ class ServeEngine:
                 use_amp = self.dev.type == "cuda" and self.amp_dtype in (torch.float16, torch.bfloat16)
                 with torch.autocast(self.dev.type, dtype=self.amp_dtype if use_amp else torch.float32, enabled=use_amp):
                     e, _, _ = self.model.molecules(v)
-                pos = torch.from_numpy(a + at).to(self.dev)
+                idx_np = a + at
+                filled[idx_np] = True
+                pos = torch.from_numpy(idx_np).to(self.dev)
                 sl = torch.from_numpy(slot).to(self.dev)
                 emb[pos] = e[sl].to(self.amp_dtype)
                 words[pos] = v["words"][sl]
+        missing = np.flatnonzero(~filled)
+        if len(missing):
+            chunk_w = 4 * MOL_CHUNK
+            for a_m in range(0, len(missing), chunk_w):
+                sl_m = missing[a_m : a_m + chunk_w]
+                w_m = self._words_chunk(ids[sl_m])
+                words[torch.from_numpy(sl_m).to(self.dev)] = torch.from_numpy(w_m).to(self.dev)
         return emb, words
 
     @torch.no_grad()
@@ -2244,10 +2254,6 @@ def score_candidate_rows(
     if not non_empty_q:
         return out_rows, out_s1, out_x, out_pr
 
-    engines = [ServeEngine(m, mols, spectra, dev, total_peaks=total_peaks) for m in model_list]
-    for eng in engines:
-        eng.amp_dtype = eff_amp
-
     chunks: list[list[int]] = []
     cur_ch: list[int] = []
     cur_rows = 0
@@ -2262,35 +2268,36 @@ def score_candidate_rows(
     if cur_ch:
         chunks.append(cur_ch)
 
-    try:
-        for ch_q in chunks:
-            uniq_all = np.unique(np.concatenate([np.asarray(cand_rows_list[i], np.int64) for i in ch_q]))
-            form_np = mols.formula(uniq_all)
-            mass_np = mols.mass(uniq_all)
-            uniq_f, f_of_np = np.unique(form_np, axis=0, return_inverse=True)
+    for ch_q in chunks:
+        uniq_all = np.unique(np.concatenate([np.asarray(cand_rows_list[i], np.int64) for i in ch_q]))
+        form_np = mols.formula(uniq_all)
+        mass_np = mols.mass(uniq_all)
+        uniq_f, f_of_np = np.unique(form_np, axis=0, return_inverse=True)
 
-            pr_all_np = np.zeros(len(uniq_all), np.float64)
-            if p_weight is not None:
-                pr_t = torch.from_numpy(np.asarray(cat.prior[uniq_all], np.float32)).to(dev)
-                pr_all_np = (((pr_t - p_mean) / p_spread) @ p_weight).float().cpu().numpy().astype(np.float64)
-                del pr_t
+        pr_all_np = np.zeros(len(uniq_all), np.float64)
+        if p_weight is not None:
+            pr_t = torch.from_numpy(np.asarray(cat.prior[uniq_all], np.float32)).to(dev)
+            pr_all_np = (((pr_t - p_mean) / p_spread) @ p_weight).float().cpu().numpy().astype(np.float64)
+            del pr_t
 
-            q_local_idx = [np.searchsorted(uniq_all, np.asarray(cand_rows_list[i], np.int64)) for i in ch_q]
-            q_lens = [len(idx_i) for idx_i in q_local_idx]
-            pu_t = torch.from_numpy(np.repeat(np.arange(len(ch_q)), q_lens)).to(dev)
-            pc_t = torch.from_numpy(np.concatenate(q_local_idx)).to(dev)
+        q_local_idx = [np.searchsorted(uniq_all, np.asarray(cand_rows_list[i], np.int64)) for i in ch_q]
+        q_lens = [len(idx_i) for idx_i in q_local_idx]
+        pu_t = torch.from_numpy(np.repeat(np.arange(len(ch_q)), q_lens)).to(dev)
+        pc_t = torch.from_numpy(np.concatenate(q_local_idx)).to(dev)
 
-            ne_arr = np.asarray(ch_q, np.int64)
-            b_scans = scans[ne_arr]
-            b_mass = mass[ne_arr]
-            f_of_t = torch.from_numpy(f_of_np.ravel()).to(dev)
-            row_mass_t = torch.from_numpy(mass_np).to(dev)
-            mass_t = torch.from_numpy(b_mass).to(dev)
-            uniq_f_t = torch.from_numpy(uniq_f).to(dev)[None]
+        ne_arr = np.asarray(ch_q, np.int64)
+        b_scans = scans[ne_arr]
+        b_mass = mass[ne_arr]
+        f_of_t = torch.from_numpy(f_of_np.ravel()).to(dev)
+        row_mass_t = torch.from_numpy(mass_np).to(dev)
+        mass_t = torch.from_numpy(b_mass).to(dev)
+        uniq_f_t = torch.from_numpy(uniq_f).to(dev)[None]
 
-            s1_sum = np.zeros(len(pc_t), np.float64)
-            for m_i, m in enumerate(model_list):
-                eng = engines[m_i]
+        s1_sum = np.zeros(len(pc_t), np.float64)
+        for m in model_list:
+            eng = ServeEngine(m, mols, spectra, dev, total_peaks=total_peaks)
+            eng.amp_dtype = eff_amp
+            try:
                 with _staged_bag_model(m, dev, stage_gpu):
                     emb_r, words_r = eng.embed_rows(uniq_all)
                     u = eng.encode_units(b_scans, b_mass)
@@ -2310,53 +2317,71 @@ def score_candidate_rows(
                     ]
                     s1_sum += np.concatenate(parts) if parts else 0.0
                     del emb_r, words_r, u, formula_ll, iso_ll
-            s1_avg = s1_sum / float(len(model_list))
-            splits = np.cumsum(q_lens)[:-1]
-            s1_by_q = np.split(s1_avg, splits)
+            finally:
+                eng.pool.shutdown(wait=True)
+        s1_avg = s1_sum / float(len(model_list))
+        splits = np.cumsum(q_lens)[:-1]
+        s1_by_q = np.split(s1_avg, splits)
 
-            sel_rows_ne: list[np.ndarray] = []
-            sel_s1_ne: list[np.ndarray] = []
-            sel_pr_ne: list[np.ndarray] = []
-            for pos_q, idx_loc in enumerate(q_local_idx):
-                s_q = s1_by_q[pos_q]
-                p_q = pr_all_np[idx_loc]
-                comb_q = s_q + float(alpha_prior) * p_q
-                if len(idx_loc) > topk:
-                    ord_c = np.argsort(-comb_q, kind="stable")[:topk]
-                    if both_top and alpha_prior != 0.0:
-                        ord_s = np.argsort(-s_q, kind="stable")[:topk]
-                        take = np.unique(np.concatenate([ord_c, ord_s]))
-                        take = take[np.argsort(-comb_q[take], kind="stable")][:topk]
-                    else:
-                        take = ord_c
+        sel_rows_ne: list[np.ndarray] = []
+        sel_s1_ne: list[np.ndarray] = []
+        sel_pr_ne: list[np.ndarray] = []
+        for pos_q, idx_loc in enumerate(q_local_idx):
+            s_q = s1_by_q[pos_q]
+            p_q = pr_all_np[idx_loc]
+            comb_q = s_q + float(alpha_prior) * p_q
+            if len(idx_loc) > topk:
+                ord_c = np.argsort(-comb_q, kind="stable")[:topk]
+                if both_top and alpha_prior != 0.0:
+                    k_c = (topk + 1) // 2
+                    ord_s = np.argsort(-s_q, kind="stable")[:topk]
+                    picked = list(ord_c[:k_c].tolist())
+                    seen_p = set(picked)
+                    for idx_s in ord_s.tolist():
+                        if len(picked) >= topk:
+                            break
+                        if idx_s not in seen_p:
+                            picked.append(idx_s)
+                            seen_p.add(idx_s)
+                    for idx_c in ord_c[k_c:].tolist():
+                        if len(picked) >= topk:
+                            break
+                        if idx_c not in seen_p:
+                            picked.append(idx_c)
+                            seen_p.add(idx_c)
+                    take = np.asarray(picked, dtype=np.int64)
+                    take = take[np.argsort(-comb_q[take], kind="stable")]
                 else:
-                    take = np.argsort(-comb_q, kind="stable")
-                sel_rows_ne.append(uniq_all[idx_loc[take]])
-                sel_s1_ne.append(s_q[take])
-                sel_pr_ne.append(p_q[take])
+                    take = ord_c
+            else:
+                take = np.argsort(-comb_q, kind="stable")
+            sel_rows_ne.append(uniq_all[idx_loc[take]])
+            sel_s1_ne.append(s_q[take])
+            sel_pr_ne.append(p_q[take])
 
-            x_by_q = [np.zeros(len(r), np.float64) for r in sel_rows_ne]
-            cross_models = [(m_i, m) for m_i, m in enumerate(model_list) if m.cross is not None]
-            if cross_models:
-                for m_i, m in cross_models:
-                    eng = engines[m_i]
+        x_by_q = [np.zeros(len(r), np.float64) for r in sel_rows_ne]
+        cross_models = [m for m in model_list if m.cross is not None]
+        if cross_models:
+            for m in cross_models:
+                eng = ServeEngine(m, mols, spectra, dev, total_peaks=total_peaks)
+                eng.amp_dtype = eff_amp
+                try:
                     with _staged_bag_model(m, dev, stage_gpu):
                         xs = eng.cross_scores(b_scans, b_mass, sel_rows_ne)
                         for pos_q, xv in enumerate(xs):
                             x_by_q[pos_q] += xv
-                inv_cm = 1.0 / float(len(cross_models))
-                for pos_q in range(len(x_by_q)):
-                    x_by_q[pos_q] *= inv_cm
+                finally:
+                    eng.pool.shutdown(wait=True)
+            inv_cm = 1.0 / float(len(cross_models))
+            for pos_q in range(len(x_by_q)):
+                x_by_q[pos_q] *= inv_cm
 
-            for pos_q, q_i in enumerate(ch_q):
-                out_rows[q_i] = sel_rows_ne[pos_q]
-                out_s1[q_i] = sel_s1_ne[pos_q]
-                out_x[q_i] = x_by_q[pos_q]
-                out_pr[q_i] = sel_pr_ne[pos_q]
-            del pu_t, pc_t, f_of_t, row_mass_t, mass_t, uniq_f_t
-    finally:
-        for eng in engines:
-            eng.pool.shutdown(wait=True)
+        for pos_q, q_i in enumerate(ch_q):
+            out_rows[q_i] = sel_rows_ne[pos_q]
+            out_s1[q_i] = sel_s1_ne[pos_q]
+            out_x[q_i] = x_by_q[pos_q]
+            out_pr[q_i] = sel_pr_ne[pos_q]
+        del pu_t, pc_t, f_of_t, row_mass_t, mass_t, uniq_f_t
 
     return out_rows, out_s1, out_x, out_pr
 

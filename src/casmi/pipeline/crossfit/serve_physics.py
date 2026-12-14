@@ -986,7 +986,7 @@ def build_fallback_hypotheses(
     if poor_mono_fit and has_pos and primary_mass > SALT_HCL_DA + 50.0:
         out.append(("salt_hcl", -SALT_HCL_DA, "none", None, False))
     if poor_mono_fit and has_pos_mh:
-        out.append(("cat_plus_h", PROTON, "cation", "[M]+", False))
+        out.append(("cat_as_m_plus", 0.0, "cation", "[M]+", False))
     return out
 
 
@@ -1009,6 +1009,8 @@ def filter_fallback_candidate_rows(
         keep = forms[:, 0] >= 35
         return rows[keep]
     if filter_kind == "cation":
+        from rdkit import Chem
+
         n_cat = int(cat.n)
         is_ext = rows >= n_cat
         loc = np.where(is_ext, rows - n_cat, rows)
@@ -1021,7 +1023,9 @@ def filter_fallback_candidate_rows(
                 s = bytes(heap[int(off[r_l]) : int(off[r_l + 1])]).decode("ascii", errors="ignore")
             else:
                 s = ""
-            if s and ("+" in s) and ("-" not in s):
-                keep_mask[j] = True
+            if s and ("+" in s):
+                mol = Chem.MolFromSmiles(s)
+                if mol is not None and Chem.GetFormalCharge(mol) > 0:
+                    keep_mask[j] = True
         return rows[keep_mask]
     return rows

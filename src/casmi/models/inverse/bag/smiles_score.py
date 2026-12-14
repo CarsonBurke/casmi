@@ -17,7 +17,14 @@ from casmi.models.inverse.fingerprint import fingerprint_mol
 
 from .model import BagModel
 from .molecules import _gather_csr
-from .serve import ROW_CHUNK, ServeEngine, _stage1_chunk, _stage1_rich_pairs, _staged_bag_model
+from .serve import (
+    ROW_CHUNK,
+    ServeEngine,
+    _stage1_chunk,
+    _stage1_mass_term,
+    _stage1_rich_pairs,
+    _staged_bag_model,
+)
 
 
 def _encode_chunk_args(args: tuple[list[str], bool]) -> tuple:
@@ -196,6 +203,7 @@ def _score_smiles_with_mem(
     score_cross: bool = True,
     u_precomputed: dict[str, torch.Tensor | np.ndarray] | None = None,
     return_rich: bool = False,
+    mass_soft_ppm: float = 0.0,
 ) -> tuple[list[np.ndarray], list[np.ndarray]] | tuple[list[np.ndarray], list[np.ndarray], list[dict[str, np.ndarray]]]:
     n_bags = len(bag_ids)
     eu = min(256, max(n_bags, 1))
@@ -313,6 +321,7 @@ def _score_smiles_with_mem(
                         torch.from_numpy(pc[a:z]).to(dev),
                         torch.from_numpy(pb[a:z]).to(dev),
                         iso_ll=iso_ll,
+                        mass_soft_ppm=mass_soft_ppm,
                     )
                     scores_flat[a:z] = rd["s1"].cpu().numpy().astype(np.float64)
                     assert terms_flat is not None and banks_flat is not None and ppm_flat is not None and isoll_flat is not None
@@ -334,6 +343,7 @@ def _score_smiles_with_mem(
                         torch.from_numpy(pb[a:z]).to(dev),
                         pairs=True,
                         iso_ll=iso_ll,
+                        mass_soft_ppm=mass_soft_ppm,
                     )
                     scores_flat[a:z] = sc.cpu().numpy().astype(np.float64)
             if model.cfg.formula:
@@ -351,7 +361,10 @@ def _score_smiles_with_mem(
                         ma_u = m_alt[use_alt]
                         ppm_r = torch.from_numpy((qm_u - mr_u) / np.maximum(mr_u, 1.0) * 1e6).to(dev)
                         ppm_a = torch.from_numpy((qm_u - ma_u) / np.maximum(ma_u, 1.0) * 1e6).to(dev)
-                        delta_m = (model.mass_term(ppm_a) - model.mass_term(ppm_r)).float().cpu().numpy()
+                        delta_m = (
+                            _stage1_mass_term(model, ppm_a, mass_soft_ppm=mass_soft_ppm)
+                            - _stage1_mass_term(model, ppm_r, mass_soft_ppm=mass_soft_ppm)
+                        ).float().cpu().numpy()
                         scores_flat[idx_u] += delta_m.astype(np.float64)
                         if return_rich and terms_flat is not None and ppm_flat is not None:
                             terms_flat[idx_u, 3] += delta_m.astype(np.float32)
@@ -420,6 +433,7 @@ def score_smiles_candidates(
     score_cross: bool = True,
     u_precomputed: dict[str, torch.Tensor | np.ndarray] | None = None,
     return_rich: bool = False,
+    mass_soft_ppm: float = 0.0,
 ) -> tuple[list[np.ndarray], list[np.ndarray]] | tuple[list[np.ndarray], list[np.ndarray], list[dict[str, np.ndarray]]]:
     n_bags = len(smiles_per_bag)
     uniq_smis: list[str] = []
@@ -468,6 +482,7 @@ def score_smiles_candidates(
         score_cross=score_cross,
         u_precomputed=u_precomputed,
         return_rich=return_rich,
+        mass_soft_ppm=mass_soft_ppm,
     )
 
 
@@ -485,6 +500,7 @@ def score_smiles_candidates_ensemble(
     stage_gpu: bool = False,
     u_precomputed: Sequence[dict[str, torch.Tensor | np.ndarray] | None] | None = None,
     return_rich: bool = False,
+    mass_soft_ppm: float = 0.0,
 ) -> tuple[list[np.ndarray], list[np.ndarray]] | tuple[list[np.ndarray], list[np.ndarray], list[dict[str, np.ndarray]]]:
     model_list = list(models)
     if not model_list:
@@ -507,6 +523,7 @@ def score_smiles_candidates_ensemble(
                 score_cross=score_cross,
                 u_precomputed=u_list[0] if u_list is not None else None,
                 return_rich=return_rich,
+                mass_soft_ppm=mass_soft_ppm,
             )
             if return_rich:
                 s1_1, x_1, r_1 = res1
@@ -591,6 +608,7 @@ def score_smiles_candidates_ensemble(
                 score_cross=has_x,
                 u_precomputed=u_list[m_i] if u_list is not None else None,
                 return_rich=return_rich,
+                mass_soft_ppm=mass_soft_ppm,
             )
         if return_rich:
             s1_m, x_m, r_m = res_m

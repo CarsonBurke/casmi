@@ -2604,6 +2604,7 @@ def _score_c1_slate_chunked(
     inj_priors_list: list[list[float]] | None = None,
     chunk_size: int = 256,
     score_fn: object | None = None,
+    mass_soft_ppm: float = 0.0,
 ) -> None:
     if not valid_inj:
         return
@@ -2651,6 +2652,9 @@ def _score_c1_slate_chunked(
 
     if len(models) == 1:
         single_fn = score_fn if score_fn is not None else bag_smi_score.score_smiles_candidates
+        pass_soft = mass_soft_ppm > 0.0 and (
+            score_fn is None or "mass_soft_ppm" in inspect.signature(single_fn).parameters
+        )
         with _staged_on_device([models[0]], device, stage_gpu):
             for ch_a in range(0, len(valid_inj), chunk_size):
                 ch_pos = valid_inj[ch_a : ch_a + chunk_size]
@@ -2658,6 +2662,12 @@ def _score_c1_slate_chunked(
                 ch_mass = np.array([query_mass[inj_q_idx[pos]] for pos in ch_pos], dtype=np.float64)
                 ch_smis = [inj_smis_list[pos] for pos in ch_pos]
                 try:
+                    kw_s: dict[str, object] = {
+                        "workers": n_workers,
+                        "score_cross": use_cross,
+                    }
+                    if pass_soft:
+                        kw_s["mass_soft_ppm"] = float(mass_soft_ppm)
                     s1_inj, x_inj = single_fn(
                         models[0],
                         bag_spectra_ref,
@@ -2665,8 +2675,7 @@ def _score_c1_slate_chunked(
                         ch_mass,
                         ch_smis,
                         device,
-                        workers=n_workers,
-                        score_cross=use_cross,
+                        **kw_s,
                     )
                 except Exception as exc:
                     if strict:
@@ -2695,14 +2704,22 @@ def _score_c1_slate_chunked(
                     workers=n_workers,
                     score_cross=use_cross,
                     stage_gpu=stage_gpu,
+                    mass_soft_ppm=float(mass_soft_ppm),
                 )
             else:
+                pass_soft_c = mass_soft_ppm > 0.0 and "mass_soft_ppm" in inspect.signature(score_fn).parameters
                 s1_sum = [np.zeros(len(sl), dtype=np.float64) for sl in ch_smis]
                 s1_cnt = [np.zeros(len(sl), dtype=np.int64) for sl in ch_smis]
                 x_sum = [np.zeros(len(sl), dtype=np.float64) for sl in ch_smis]
                 x_cnt = [np.zeros(len(sl), dtype=np.int64) for sl in ch_smis]
                 for m in models:
                     has_x = bool(use_cross and getattr(m, "cross", None) is not None)
+                    kw_m: dict[str, object] = {
+                        "workers": n_workers,
+                        "score_cross": has_x,
+                    }
+                    if pass_soft_c:
+                        kw_m["mass_soft_ppm"] = float(mass_soft_ppm)
                     with _staged_on_device([m], device, stage_gpu):
                         s1_m, x_m = score_fn(
                             m,
@@ -2711,8 +2728,7 @@ def _score_c1_slate_chunked(
                             ch_mass,
                             ch_smis,
                             device,
-                            workers=n_workers,
-                            score_cross=has_x,
+                            **kw_m,
                         )
                     for j_c in range(len(ch_smis)):
                         a1 = np.asarray(s1_m[j_c], dtype=np.float64)
@@ -3244,7 +3260,7 @@ class InferenceAssets:
                     "C1 external library (library_open_v2)",
                 )
                 if ext_lib_marker is None:
-                    ext_lib_marker = _find_unique(
+                    ext_lib_marker = _find_optional_unique(
                         [art_dir, static_root],
                         lambda p: p.is_file()
                         and p.name == "library.json"
@@ -3252,8 +3268,9 @@ class InferenceAssets:
                         and (p.parent / "structures.parquet").is_file(),
                         "C1 external library (library.json + spectra.parquet + structures.parquet)",
                     )
-                ext_lib_dir = ext_lib_marker.parent
-                shared_ext_lib_dir = ext_lib_dir
+                if ext_lib_marker is not None:
+                    ext_lib_dir = ext_lib_marker.parent
+                    shared_ext_lib_dir = ext_lib_dir
             extra_ms2_parquets: list[Path] = []
             if cfg.use_c1_extlib and cfg.use_c1_massbank2026:
                 mb26 = _find_optional_unique(
@@ -3316,15 +3333,22 @@ class InferenceAssets:
                     )
                 if open_ext_w2 is not None and open_ext_w2 not in extra_ms2_parquets:
                     extra_ms2_parquets.append(open_ext_w2)
+            if cfg.use_c1_extlib and ext_lib_dir is None and not extra_ms2_parquets:
+                raise FileNotFoundError(
+                    f"cfg.use_c1_extlib=True but neither C1 external library "
+                    f"(library.json + spectra.parquet + structures.parquet) "
+                    f"nor extra MS2 parquets found under {[art_dir, static_root]}"
+                )
             shared_extra_ms2 = list(extra_ms2_parquets)
             c1_lib = c1_gate.LibraryIndex(
                 train_path,
                 ext_lib_dir=ext_lib_dir,
                 extra_ms2_parquets=extra_ms2_parquets or None,
             )
-            if cfg.use_c1_extlib and getattr(c1_lib, "n_ext", 0) <= 0:
+            n_c1_ext_tot = int(getattr(c1_lib, "n_ext", 0)) + int(getattr(c1_lib, "n_extra", 0))
+            if cfg.use_c1_extlib and n_c1_ext_tot <= 0:
                 raise ValueError("cfg.use_c1_extlib=True but external C1 library yielded 0 valid spectra")
-            has_c1_extlib = bool(cfg.use_c1_extlib and getattr(c1_lib, "n_ext", 0) > 0)
+            has_c1_extlib = bool(cfg.use_c1_extlib and n_c1_ext_tot > 0)
         elif cfg.use_analog and cfg.hidden_electron_shift == "auto":
             assert train_path is not None
             c1_lib = c1_gate.LibraryIndex(train_path)
@@ -3368,10 +3392,45 @@ class InferenceAssets:
                     if open_marker is not None:
                         ext_open_lib_dir = open_marker.parent
                 ext_extra_ms2 = list(shared_extra_ms2)
-                if ext_gnps_dir is None and ext_mb_path is None and ext_open_lib_dir is None:
+                if not ext_extra_ms2:
+                    if cfg.use_c1_massbank2026:
+                        mb26_a = _find_optional_unique(
+                            [art_dir],
+                            lambda p: p.is_file() and p.name == "massbank_2026_11_netnew_ms2_hr.parquet",
+                            "MassBank 2026 net-new HR MS2 parquet",
+                        )
+                        if mb26_a is None:
+                            mb26_a = _find_optional_unique(
+                                [static_root],
+                                lambda p: p.is_file() and p.name == "massbank_2026_11_netnew_ms2_hr.parquet",
+                                "MassBank 2026 net-new HR MS2 parquet",
+                            )
+                        if mb26_a is not None:
+                            ext_extra_ms2.append(mb26_a)
+                    for ex_name in ("open_ext_v4_ms2_hr.parquet", "open_ext_netnew_ms2_hr.parquet", "open_ext_wave2_ms2_hr.parquet"):
+                        ex_a = _find_optional_unique(
+                            [art_dir],
+                            lambda p, _n=ex_name: p.is_file() and p.name == _n,
+                            ex_name,
+                        )
+                        if ex_a is None and cfg.use_c1_open_ext:
+                            ex_a = _find_optional_unique(
+                                [static_root],
+                                lambda p, _n=ex_name: p.is_file() and p.name == _n,
+                                ex_name,
+                            )
+                        if ex_a is not None and ex_a not in ext_extra_ms2:
+                            ext_extra_ms2.append(ex_a)
+                if (
+                    ext_gnps_dir is None
+                    and ext_mb_path is None
+                    and ext_open_lib_dir is None
+                    and not ext_extra_ms2
+                ):
                     raise FileNotFoundError(
-                        f"cfg.use_analog_extlib=True but neither GNPS extlib (ext_meta.parquet + ext_mz.npy + ext_in.npy) "
-                        f"nor MassBank extlib (ext_massbank.parquet / spectra.parquet) found under {[art_dir, static_root]}"
+                        f"cfg.use_analog_extlib=True but neither GNPS extlib (ext_meta.parquet + ext_mz.npy + ext_in.npy), "
+                        f"MassBank extlib (ext_massbank.parquet / spectra.parquet), open library, nor extra MS2 parquets "
+                        f"found under {[art_dir, static_root]}"
                     )
                 ext_canon_cache = _find_optional_unique(
                     [art_dir, static_root],
@@ -5134,6 +5193,7 @@ def predict_dataframe(
                     cand_cross=cand_cross,
                     inj_priors_list=inj_priors_list,
                     strict=strict,
+                    mass_soft_ppm=cfg.mass_soft_ppm,
                 )
             else:
                 for q_i, add_smis, add_keys, add_priors in zip(
@@ -6479,6 +6539,7 @@ def predict_dataframe(
                 if fb_iso_out is not None:
                     for loc_pos, t_i in enumerate(fb_non_empty):
                         q_i = fb_tasks[t_i][0]
+                        add_ov_t = fb_tasks[t_i][4]
                         dir_h = fb_tasks[t_i][5]
                         res_f = fb_iso_out[loc_pos]
                         arr_f = np.asarray(res_f["score"], dtype=np.float64)
@@ -6492,6 +6553,17 @@ def predict_dataframe(
                         if not v_f.any():
                             continue
                         best_fb_iso = float(np.max(arr_f[v_f]))
+                        ll_f_raw = res_f.get("ll_gen")
+                        ll_f_arr = (
+                            np.asarray(ll_f_raw, dtype=np.float64)
+                            if (ll_f_raw is not None and len(ll_f_raw) == len(arr_f))
+                            else None
+                        )
+                        best_fb_ll = (
+                            float(np.nanmax(ll_f_arr[v_f]))
+                            if (ll_f_arr is not None and np.isfinite(ll_f_arr[v_f]).any())
+                            else float("nan")
+                        )
                         exp_f_raw = res_f.get("explained")
                         exp_f_arr = (
                             np.asarray(exp_f_raw, dtype=np.float64)
@@ -6505,22 +6577,57 @@ def predict_dataframe(
                         )
                         has_mono_v = len(cand_iso_valid[q_i]) > 0 and bool(cand_iso_valid[q_i].any())
                         mono_best_iso = float(np.max(cand_iso[q_i][cand_iso_valid[q_i]])) if has_mono_v else -1e9
+                        mono_best_ll = (
+                            float(np.nanmax(cand_iso_ll_gen[q_i][cand_iso_valid[q_i]]))
+                            if (
+                                has_mono_v
+                                and len(cand_iso_ll_gen[q_i]) == len(cand_iso_valid[q_i])
+                                and np.isfinite(cand_iso_ll_gen[q_i][cand_iso_valid[q_i]]).any()
+                            )
+                            else float("nan")
+                        )
                         mono_best_exp = (
                             float(np.nanmax(cand_iso_explained[q_i][cand_iso_valid[q_i]]))
-                            if (has_mono_v and len(cand_iso_explained[q_i]) == len(cand_iso_valid[q_i]))
+                            if (
+                                has_mono_v
+                                and len(cand_iso_explained[q_i]) == len(cand_iso_valid[q_i])
+                                and np.isfinite(cand_iso_explained[q_i][cand_iso_valid[q_i]]).any()
+                            )
                             else float("nan")
                         )
                         if not has_mono_v:
-                            accept = True
-                        elif dir_h:
-                            accept = best_fb_iso >= mono_best_iso - 0.5
-                        else:
-                            exp_ok = (
-                                True
-                                if not (math.isfinite(best_fb_exp) and math.isfinite(mono_best_exp))
-                                else (best_fb_exp >= mono_best_exp + 0.05)
+                            exp_floor_ok = (not math.isfinite(best_fb_exp)) or (best_fb_exp >= 0.35)
+                            ll_floor_ok = (
+                                (best_fb_ll >= -1.0)
+                                if math.isfinite(best_fb_ll)
+                                else (best_fb_iso >= 0.0)
                             )
-                            accept = (best_fb_iso > mono_best_iso + 1.5) and exp_ok
+                            accept = exp_floor_ok and ll_floor_ok
+                        else:
+                            use_ll = math.isfinite(best_fb_ll) and math.isfinite(mono_best_ll)
+                            phys_fb = best_fb_ll if use_ll else best_fb_iso
+                            phys_mono = mono_best_ll if use_ll else mono_best_iso
+                            if dir_h:
+                                exp_ok_d = (
+                                    True
+                                    if not math.isfinite(best_fb_exp)
+                                    else (
+                                        (best_fb_exp >= 0.25)
+                                        and ((not math.isfinite(mono_best_exp)) or (best_fb_exp >= mono_best_exp - 0.05))
+                                    )
+                                )
+                                accept = (phys_fb >= phys_mono) and exp_ok_d
+                            else:
+                                exp_ok = (
+                                    True
+                                    if not math.isfinite(best_fb_exp)
+                                    else (
+                                        (best_fb_exp >= 0.35)
+                                        and ((not math.isfinite(mono_best_exp)) or (best_fb_exp >= mono_best_exp + 0.05))
+                                    )
+                                )
+                                ll_ok = (not math.isfinite(best_fb_ll)) or (best_fb_ll >= -1.0)
+                                accept = (phys_fb > phys_mono + 1.0) and exp_ok and ll_ok
                         if not accept:
                             continue
                         sm_f = fb_smis_l[loc_pos]
@@ -6533,18 +6640,59 @@ def predict_dataframe(
                             _materialize_by_target_skels({q_i: None}, cand_smis, cand_keys, cand_key_exact, cand_skel)
                         elif fb_skels:
                             _materialize_by_target_skels({q_i: fb_skels}, cand_smis, cand_keys, cand_key_exact, cand_skel)
-                        seen_k = set(cand_keys[q_i])
-                        keep_j = [
-                            j
-                            for j in range(len(sm_f))
-                            if bool(v_f[j]) and sm_f[j] and ks_f[j] and ks_f[j] not in seen_k
-                        ]
-                        if not keep_j:
+                        key_to_old: dict[str, int] = {}
+                        for p_old, k_old in enumerate(cand_keys[q_i]):
+                            if k_old and k_old not in key_to_old:
+                                key_to_old[k_old] = p_old
+                        keep_j: list[int] = []
+                        upd_pairs: list[tuple[int, int]] = []
+                        for j in range(len(sm_f)):
+                            if not (bool(v_f[j]) and sm_f[j] and ks_f[j]):
+                                continue
+                            p_old = key_to_old.get(ks_f[j])
+                            if p_old is None:
+                                keep_j.append(j)
+                            elif add_ov_t is not None and (
+                                p_old >= len(cand_iso[q_i])
+                                or not bool(cand_iso_valid[q_i][p_old])
+                                or float(arr_f[j]) > float(cand_iso[q_i][p_old])
+                            ):
+                                upd_pairs.append((j, p_old))
+                        if not keep_j and not upd_pairs:
                             continue
                         n_iso_salt_fb_accepted += 1
                         iso_salt_fb_accepted_q.add(q_i)
-                        kj = np.asarray(keep_j, dtype=np.int64)
                         old_n = len(cand_smis[q_i])
+                        if upd_pairs and old_n > 0:
+                            if len(cand_iso[q_i]) != old_n:
+                                fill_iso = float(np.min(arr_f[v_f])) - 2.0
+                                cand_iso[q_i] = np.full(old_n, fill_iso, dtype=np.float64)
+                                cand_iso_valid[q_i] = np.zeros(old_n, dtype=np.bool_)
+                            for j, p_old in upd_pairs:
+                                cand_iso[q_i][p_old] = arr_f[j]
+                                cand_iso_valid[q_i][p_old] = True
+                                for comp_arrs, comp_k, imp_m2 in (
+                                    (cand_iso_ll_gen, "ll_gen", True),
+                                    (cand_iso_ll_miss, "ll_miss", False),
+                                    (cand_iso_bilat, "r_bilat", False),
+                                    (cand_iso_slate, "r_slate", False),
+                                    (cand_iso_explained, "explained", False),
+                                ):
+                                    raw_c = res_f.get(comp_k)
+                                    if raw_c is not None and len(raw_c) == len(arr_f):
+                                        vc = float(raw_c[j])
+                                        if math.isfinite(vc):
+                                            if len(comp_arrs[q_i]) != old_n:
+                                                fill_c = (vc - 2.0) if imp_m2 else 0.0
+                                                comp_arrs[q_i] = np.full(old_n, fill_c, dtype=np.float64)
+                                            comp_arrs[q_i][p_old] = vc
+                                if ll_f_arr is not None and math.isfinite(float(ll_f_arr[j])):
+                                    if len(cand_iso_gen[q_i]) != old_n:
+                                        cand_iso_gen[q_i] = np.full(old_n, -np.inf, dtype=np.float32)
+                                    cand_iso_gen[q_i][p_old] = np.float32(ll_f_arr[j])
+                        if not keep_j:
+                            continue
+                        kj = np.asarray(keep_j, dtype=np.int64)
                         add_fb_smis = [sm_f[j] for j in keep_j]
                         cand_smis[q_i] = cand_smis[q_i] + add_fb_smis
                         cand_keys[q_i] = cand_keys[q_i] + [ks_f[j] for j in keep_j]
@@ -6795,6 +6943,7 @@ def predict_dataframe(
                             score_cross=True,
                             stage_gpu=stage_gpu,
                             return_rich=True,
+                            mass_soft_ppm=cfg.mass_soft_ppm,
                         )
                         for li, mp_arr, br_d in zip(
                             ch_locs, miss_pos_in_sel[ch_lo:ch_hi], br_out, strict=True
