@@ -314,8 +314,7 @@ def test_writer_metadata_pass1_quotas_hygiene_and_rank_bonus() -> None:
             {"key": "K_CNT5", "smiles": "CCCO", "s1": 1.0, "cross": 0.0, "iso": 1.0, "iso_valid": True, "an": 0.0, "pms3": 0.0, "prior": 0.0, "writer_count": 5},
         ]
     )
-    assert ranked[0]["key"] == "K_CNT5"
-    assert ranked[0]["rank_score"] - ranked[1]["rank_score"] == pytest.approx(0.15 * np.log1p(5))
+    assert ranked[0]["rank_score"] == pytest.approx(ranked[1]["rank_score"])
 
 
 def test_c3_prior_relaxes_complex_np_sa_and_penalizes_severe_strain() -> None:
@@ -327,11 +326,21 @@ def test_c3_prior_relaxes_complex_np_sa_and_penalizes_severe_strain() -> None:
     tetronic_enol = "COC(=O)C1(Cc2ccc(O)c(CC=C(C)C)c2)OC(=O)C(O)=C1c1ccc(O)cc1"
     synth_high_sa = "Brc1cc(I)c2c(c1)C1(C#N)C3(Cl)C4(F)C(C#N)(C21)C3(Br)C4(Cl)I"
     unconj_enol = "CC=CO"
-    anti_bredt = "C1=C2CCC1CC2"
+    anti_bredt = "C1=C2CCC1C2"
+    anti_bredt_222 = "C1=C2CCC(CC1)CC2"
     allene = "CC=C=CC"
     tetrahedrane = "C12C3C1C23"
     normal_norbornene = "C1=CC2CCC1C2"
     normal_epoxide_cpr = "CC1OC1C1CC1"
+    alpha_pinene = "CC1=CCC2CC1C2(C)C"
+    bicyclo222_oct2ene = "C1=CC2CCC1CC2"
+    catharanthine = "CCC1=CC2CC3(C1N(C2)CCc1c3[nH]c2ccccc12)C(=O)OC"
+
+    assert c3_prior._has_anti_bredt(Chem.MolFromSmiles(anti_bredt)) is True
+    assert c3_prior._has_anti_bredt(Chem.MolFromSmiles(anti_bredt_222)) is True
+    assert c3_prior._has_anti_bredt(Chem.MolFromSmiles(alpha_pinene)) is False
+    assert c3_prior._has_anti_bredt(Chem.MolFromSmiles(bicyclo222_oct2ene)) is False
+    assert c3_prior._has_anti_bredt(Chem.MolFromSmiles(catharanthine)) is False
 
     smis = [
         complex_np,
@@ -344,6 +353,10 @@ def test_c3_prior_relaxes_complex_np_sa_and_penalizes_severe_strain() -> None:
         tetrahedrane,
         normal_norbornene,
         normal_epoxide_cpr,
+        alpha_pinene,
+        bicyclo222_oct2ene,
+        catharanthine,
+        anti_bredt_222,
     ]
     _, nps, hygs = c3_prior.score_chemical_prior(smis, query_np_est=1.0)
     assert nps[0] > 0.3 and hygs[0] == 0.0
@@ -351,11 +364,15 @@ def test_c3_prior_relaxes_complex_np_sa_and_penalizes_severe_strain() -> None:
     assert hygs[2] == 0.0
     assert nps[3] <= 0.3 and hygs[3] < -0.1
     assert hygs[4] <= -1.0
-    assert hygs[5] <= -3.0
+    assert hygs[5] <= -3.5
     assert hygs[6] <= -3.0
-    assert hygs[7] <= -3.0
+    assert hygs[7] <= -3.5
     assert hygs[8] == 0.0
     assert hygs[9] == 0.0
+    assert hygs[10] == 0.0
+    assert hygs[11] == 0.0
+    assert hygs[12] == 0.0
+    assert hygs[13] <= -3.5
 
 
 def test_round2_writer_edit_refinement_snaps_near_miss_to_exact_truth() -> None:
@@ -509,11 +526,14 @@ def test_query_fp_probs_passthrough_and_optional_coco_index_leak_safety(tmp_path
     edit_me = next(e for e in analog_edits.ALL_EDITS if e.name == "attach:methyl")
     edit_oh = next(e for e in analog_edits.ALL_EDITS if e.name == "attach:hydroxyl")
 
+    seen_coco_q: list[torch.Tensor] = []
+
     class _StubCocoIndex:
         words = np.zeros((2, bag_model.n_bits // 64), dtype=np.int64)
         released = False
 
-        def select_guided_parents(self, *args, exclude_ik14s=None, **kwargs):
+        def select_guided_parents(self, q_nm, bit_q, *args, exclude_ik14s=None, **kwargs):
+            seen_coco_q.append(bit_q.detach().cpu().clone())
             return [
                 (blocked_seed, "ALIAS_NOT_IN_EXCL", edit_me, 10.0, 5.0, 0.0),
                 (allowed_seed, allowed_k, edit_oh, 8.0, 4.0, 0.0),
@@ -541,6 +561,162 @@ def test_query_fp_probs_passthrough_and_optional_coco_index_leak_safety(tmp_path
     )
     assert stats_coco["has_coco"] is True
     assert stub_coco.released is True
+    assert len(seen_coco_q) == 1
+    assert float(torch.linalg.vector_norm(seen_coco_q[0])) == pytest.approx(1.0, abs=1e-4)
     coco_routes = [c for c in out_coco.get("Q_FP", []) if str(c["route"]).startswith("coco:")]
     assert len(coco_routes) > 0
     assert all(c["route"] == "coco:attach:hydroxyl" for c in coco_routes)
+
+
+def test_refine_writer_candidates_large_existing_smis_and_l2_normalized_q_m2() -> None:
+    existing_500 = {f"C{'C' * (i // 25)}c1ccc(C{'C' * (i % 25)}O)cc1" for i in range(500)}
+    assert len(existing_500) == 500
+
+    seed_a = "Cc1ccc(O)cc1"
+    seed_b = "Cc1ccc(F)cc1"
+    seed_c = "Cc1ccc(Cl)cc1"
+    seed_d = "Cc1ccc(N)cc1"
+    extra_items = [
+        (seed_a, "c3_writer", 0.0, -2.0, 5),
+        (seed_b, "c3_writer", 0.0, -2.1, 4),
+        (seed_c, "c3_writer", 0.0, -2.2, 3),
+        (seed_d, "c3_writer", 0.0, -2.3, 2),
+    ]
+    refined = c3_online._refine_writer_candidates(
+        extra_items,
+        None,
+        [],
+        existing_500,
+        set(),
+        [],
+        max_ref_seeds=4,
+        max_ref_cands=48,
+        time_budget_s=0.10,
+    )
+    ref_smis = {s for s, _ in refined}
+    assert any("F" in s for s in ref_smis)
+    assert any("Cl" in s for s in ref_smis)
+    assert any("N" in s for s in ref_smis)
+
+    low_seed = "Cc1ccc(F)cc1"
+    high_seed = "Cc1ccc(Cl)cc1"
+    low_bits = c3_online._M2_GEN.GetFingerprintAsNumPy(Chem.MolFromSmiles(low_seed)).astype(np.float32)
+    huge_q_m2 = low_bits * 150.0
+    refined_norm = c3_online._refine_writer_candidates(
+        [
+            (low_seed, "c3_writer", 0.0, -5.0, 1),
+            (high_seed, "c3_writer", 0.0, -1.0, 20),
+        ],
+        huge_q_m2,
+        [],
+        set(),
+        set(),
+        [],
+        max_ref_seeds=1,
+        max_ref_cands=8,
+        time_budget_s=0.05,
+    )
+    assert len(refined_norm) > 0
+    assert all("Cl" in s for s, _ in refined_norm)
+
+
+def test_bag_model_cfg_formula_false_and_bits_false_guards_and_iso_cap() -> None:
+    adduct_names = ["[M+H]+", "[M-H]-"]
+    target_smi = "Cc1ccc(O)cc1"
+    qm = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(target_smi)))
+    q_df = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q_CFG",
+                "precursor_mz": qm + PROTON,
+                "adduct": "[M+H]+",
+                "ms2_mzs": [65.039, 77.039, 91.054, 108.057],
+                "ms2_normalized_intensities": [0.3, 0.5, 0.8, 1.0],
+            }
+        ]
+    )
+    bag_spectra, _neutral, mol_ids_bag, scan_groups = _pack_test_spectra(q_df, adduct_names)
+    bag_scans_by_mid: dict[str, np.ndarray] = {}
+    for mid_b, grp in zip(mol_ids_bag, scan_groups, strict=True):
+        row_s = np.full(MAX_SCANS, -1, dtype=np.int32)
+        use = grp[:MAX_SCANS]
+        row_s[: len(use)] = use
+        bag_scans_by_mid[str(mid_b)] = row_s
+
+    for formula_flag, bits_flag, ret_flag in ((False, True, False), (True, False, True)):
+        torch.manual_seed(23)
+        cfg = BagConfig(
+            d_model=32,
+            n_layers=1,
+            n_heads=2,
+            ffn_mult=2,
+            d_embed=16,
+            dropout=0.0,
+            use_ret=ret_flag,
+            n_fourier=8,
+            n_adducts=len(adduct_names),
+            mol_hidden=32,
+            graph_d=32,
+            graph_layers=1,
+            graph_heads=2,
+            cross_layers=1,
+            cross_heads=2,
+            cross_tokens=16,
+            fragment_cuts=0,
+            bits=bits_flag,
+            formula=formula_flag,
+        )
+        bm = BagModel(cfg).eval()
+        assets = SimpleNamespace(
+            device=torch.device("cpu"),
+            bag_model=bm,
+            isophys_model=None,
+            analog_index=None,
+            cat=SimpleNamespace(
+                group_formula=formula_vector(parse_formula("C7H8O"))[None, :],
+                group_mass=np.array([qm], dtype=np.float64),
+                group_size=np.array([10.0], dtype=np.float64),
+            ),
+            store_smi=None,
+        )
+        engine = c3_online.OnlineC3Engine(
+            assets,
+            use_pubchem=False,
+            use_coco=False,
+            max_iso_cands=16,
+            workers=1,
+            extra_candidates_fn=lambda _b, _s: [{"smiles": target_smi, "route": "c3_writer", "writer_count": 2}],
+        )
+        out, _ = engine.generate_and_score(
+            ["Q_CFG"],
+            {"Q_CFG": []},
+            {"Q_CFG": qm},
+            bag_spectra=bag_spectra,
+            bag_scans_by_mid=bag_scans_by_mid,
+            strict=True,
+        )
+        assert "Q_CFG" in out and len(out["Q_CFG"]) >= 1
+
+    f_cl = formula_vector(parse_formula("C10H13ClO"))
+    f_no_cl = formula_vector(parse_formula("C11H16O2"))
+    m_cl = float(f_cl.astype(np.float64) @ ELEMENT_MASSES)
+    pmz = m_cl + PROTON
+    scan_no_m1 = {
+        "precursor_mz": pmz,
+        "adduct": "[M+H]+",
+        "mz": np.array([pmz, pmz + DM_CL37], dtype=np.float64),
+        "intensity": np.array([1.0, 0.32], dtype=np.float32),
+    }
+    obs_no_m1, _ = c3_online._best_query_precursor_isotopes([scan_no_m1])
+    assert obs_no_m1 is None
+
+    obs_extreme = np.array([1.0, 0.12, 2.0, 0.0, 0.0, 1.0], dtype=np.float32)
+    sc_iso = c3_online._score_formula_candidates(
+        m_cl,
+        np.vstack([f_no_cl, f_cl]).astype(np.int16),
+        np.array([m_cl, m_cl], dtype=np.float64),
+        obs_iso=obs_extreme,
+        adduct="[M+H]+",
+    )
+    assert float(sc_iso.min()) >= -3.0 - 1e-6
+    assert float(sc_iso.max()) <= 0.0 + 1e-6

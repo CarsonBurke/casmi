@@ -722,8 +722,6 @@ def rank_c3_candidates(
         an = float(c.get("an", 0.0))
         pm = float(c.get("pms3", 0.0))
         pr = float(c.get("prior", 0.0))
-        wc = int(c.get("writer_count") or 0)
-        wc_bonus = min(0.75, 0.15 * math.log1p(wc)) if wc >= 2 else 0.0
         tot = (
             float(params.w_s1_rank) * s1
             + float(params.w_cross_rank) * cr
@@ -731,7 +729,6 @@ def rank_c3_candidates(
             + float(params.w_an_rank) * an
             + float(params.w_pms3_rank) * pm
             + float(params.w_prior_rank) * pr
-            + wc_bonus
         )
         scored.append((tot, key, c))
     scored.sort(key=lambda x: (-x[0], x[1]))

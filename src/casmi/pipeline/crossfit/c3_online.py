@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
+import torch.nn.functional as F
 from rdkit import Chem
 from rdkit.Chem import rdFingerprintGenerator, rdMolDescriptors
 
@@ -241,11 +242,24 @@ def _best_query_precursor_isotopes(q_scans: list[dict] | None) -> tuple[np.ndarr
         adduct = str(sc.get("adduct") or "") or None
         with contextlib.suppress(Exception):
             obs = isotopes.extract_precursor_isotopes(pmz, mzs, intens, adduct=adduct)
-            if float(obs[5]) > 0.5 and float(obs[0]) >= isotopes.MIN_M0_REL and float(obs[0]) > best_m0:
+            if (
+                float(obs[5]) > 0.5
+                and float(obs[0]) >= isotopes.MIN_M0_REL
+                and float(obs[1]) > 0.0
+                and float(obs[0]) > best_m0
+            ):
                 best_m0 = float(obs[0])
                 best_obs = obs
                 best_adduct = adduct
     return best_obs, best_adduct
+
+
+def _has_mass_term(mass_model: object | None) -> bool:
+    if mass_model is None or not callable(getattr(mass_model, "mass_term", None)):
+        return False
+    if hasattr(mass_model, "cfg"):
+        return bool(getattr(mass_model.cfg, "formula", True)) and hasattr(mass_model, "mass_weight")
+    return True
 
 
 def _score_formula_candidates(
@@ -273,19 +287,19 @@ def _score_formula_candidates(
             u_t = formula_u.to(f_dev)
             ll = (formula_w * formula_mod.loglik(u_t[None, None], f_t[None]).squeeze(0).float()).cpu().numpy()
         scores += np.nan_to_num(ll.astype(np.float64), nan=-1e6, posinf=0.0, neginf=-1e6)
-    mass_term_fn = getattr(mass_model, "mass_term", None) if mass_model is not None else None
-    if callable(mass_term_fn) and np.isfinite(qm) and qm > 0.0:
+    if _has_mass_term(mass_model) and np.isfinite(qm) and qm > 0.0:
         ppm = (qm - f_masses) / np.maximum(f_masses, 1.0) * 1e6
         with torch.no_grad():
             m_dev = _model_device(mass_model, eff_device)
-            mt = mass_term_fn(torch.from_numpy(ppm.astype(np.float32)).to(m_dev)).float().cpu().numpy()
+            mt = mass_model.mass_term(torch.from_numpy(ppm.astype(np.float32)).to(m_dev)).float().cpu().numpy()
         scores += np.nan_to_num(mt.astype(np.float64), nan=-1e6, posinf=0.0, neginf=-1e6)
     if f_sizes is not None:
         scores += 0.30 * np.log1p(np.maximum(f_sizes, 0.0))
-    if obs_iso is not None:
+    if obs_iso is not None and float(obs_iso[1]) > 0.0:
         with contextlib.suppress(Exception):
             iso_ll = isotopes.score_candidate_isotopes(obs_iso, f_arr, adduct=adduct)[..., -1]
-            scores += np.nan_to_num(iso_ll.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+            iso_clean = np.nan_to_num(iso_ll.astype(np.float64), nan=0.0, posinf=0.0, neginf=-12.0)
+            scores += 0.25 * np.clip(iso_clean, -12.0, 0.0)
     return scores
 
 
@@ -373,8 +387,8 @@ def decompose_mass_chnops(
     out[:, 5] = fs[ii]
     has_model = (
         (formula_u is not None and formula_mod is not None and formula_w != 0.0)
-        or (mass_model is not None and callable(getattr(mass_model, "mass_term", None)))
-        or (obs_iso is not None)
+        or _has_mass_term(mass_model)
+        or (obs_iso is not None and float(obs_iso[1]) > 0.0)
     )
     if has_model:
         f_masses = out.astype(np.float64) @ ELEMENT_MASSES
@@ -432,7 +446,7 @@ def _refine_writer_candidates(
     *,
     max_ref_seeds: int = 12,
     max_ref_cands: int = 48,
-    time_budget_s: float = 0.015,
+    time_budget_s: float = 0.025,
 ) -> list[tuple[str, str]]:
     if not extra_items or max_ref_seeds <= 0 or max_ref_cands <= 0:
         return []
@@ -460,7 +474,12 @@ def _refine_writer_candidates(
     wlps = [v[1] for _, v in cand_list if v[1] is not None and math.isfinite(float(v[1]))]
     wlp_mean = float(np.mean(wlps)) if len(wlps) >= 2 else 0.0
     wlp_std = float(np.std(wlps)) if len(wlps) >= 2 else 0.0
-    q_m2_f = np.asarray(q_m2, dtype=np.float32) if (q_m2 is not None and len(q_m2) >= 2048) else None
+    q_m2_f: np.ndarray | None = None
+    if q_m2 is not None and len(q_m2) >= 2048:
+        raw_q = np.asarray(q_m2[:2048], dtype=np.float32)
+        q_norm = float(np.linalg.norm(raw_q))
+        if math.isfinite(q_norm) and q_norm > 1e-8:
+            q_m2_f = raw_q / q_norm
 
     scored_seeds: list[tuple[float, str, Chem.Mol]] = []
     for smi, (mol, wlp, wc, _f_str) in cand_list:
@@ -473,19 +492,15 @@ def _refine_writer_candidates(
         if q_m2_f is not None:
             bits = _M2_GEN.GetFingerprintAsNumPy(mol).astype(np.float32)
             bnorm = math.sqrt(max(float(bits.sum()), 1.0))
-            fast_s1 = float(np.dot(bits, q_m2_f[:2048]) / bnorm)
+            fast_s1 = float(np.dot(bits, q_m2_f) / bnorm)
         rank_v = 0.8 * math.log1p(max(wc, 0)) + 0.35 * wlp_norm + 0.35 * fast_s1
         scored_seeds.append((rank_v, smi, mol))
     scored_seeds.sort(key=lambda x: (-x[0], x[1]))
     top_seeds = scored_seeds[:max_ref_seeds]
 
-    deadline = time.perf_counter() + float(time_budget_s)
     seen_smis: set[str] = set(existing_smis)
     seen_keys: set[str] = set(skip_keys)
-    for s in existing_smis:
-        ck0 = _canon_metric_key(s)
-        if ck0:
-            seen_keys.add(ck0)
+    deadline = time.perf_counter() + float(time_budget_s)
 
     out: list[tuple[str, str]] = []
     for seed_idx, (_sc, smi, mol) in enumerate(top_seeds):
@@ -666,9 +681,9 @@ def _select_candidate_formulas(
     f_sizes = np.array([v[2] for v in vals], dtype=np.float64) if group_size is not None else None
     has_scorer = (
         (formula_u is not None and formula_mod is not None and formula_w != 0.0)
-        or (mass_model is not None and callable(getattr(mass_model, "mass_term", None)))
+        or _has_mass_term(mass_model)
         or (group_size is not None)
-        or (best_obs is not None)
+        or (best_obs is not None and float(best_obs[1]) > 0.0)
     )
     if has_scorer:
         ll = _score_formula_candidates(
@@ -1023,7 +1038,7 @@ class OnlineC3Engine:
                     sw_refs,
                     max_ref_seeds=12,
                     max_ref_cands=48,
-                    time_budget_s=0.015,
+                    time_budget_s=0.025,
                 )
                 for gs, route in refined:
                     if gs not in by_smi:
@@ -1393,7 +1408,7 @@ class OnlineC3Engine:
                             if fp_logits_t is not None:
                                 fp_probs_np = torch.sigmoid(fp_logits_t.float()).cpu().numpy().astype(np.float32, copy=False)
                             bs_fn = getattr(bag_model, "bit_scale", None)
-                            if callable(bs_fn):
+                            if bq_t is not None and hasattr(bag_model, "log_bit_scale") and callable(bs_fn):
                                 bit_scale_val = float(bs_fn().float().item())
                             if getattr(getattr(bag_model, "cfg", None), "formula", False):
                                 formula_u_all = u_chunk.get("formula")
@@ -1402,6 +1417,14 @@ class OnlineC3Engine:
                                 formula_mod = getattr(bag_model, "formula", None)
                                 formula_w = float(bag_model.formula_w().float().item())
                             valid_bag_idx = {m: j for j, m in enumerate(bag_mids)}
+                        eff_mass_model = (
+                            bag_model
+                            if (
+                                getattr(getattr(bag_model, "cfg", None), "formula", False)
+                                and hasattr(bag_model, "mass_weight")
+                            )
+                            else None
+                        )
                         for m in chunk_mids:
                             qm = float(q_mass_by_mid.get(m, float("nan")))
                             guided_smis = list(top_smis_map.get(m, ()))[:16]
@@ -1418,7 +1441,7 @@ class OnlineC3Engine:
                                 guided_smis,
                                 self.device,
                                 top_k=6,
-                                mass_model=bag_model,
+                                mass_model=eff_mass_model,
                                 group_size=self._group_size,
                                 q_scans=q_scans_by_mid.get(m, []),
                             )
@@ -1604,9 +1627,12 @@ class OnlineC3Engine:
                                         if a_smis
                                         else None
                                     )
+                                    coco_q = F.normalize(
+                                        torch.from_numpy(bq_full_np[bi, :coco_bits]).float(), dim=-1
+                                    )
                                     c_hits = self.coco_index.select_guided_parents(
                                         qm,
-                                        torch.from_numpy(bq_full_np[bi, :coco_bits]),
+                                        coco_q,
                                         bit_scale_val,
                                         None,
                                         None,

@@ -58,7 +58,17 @@ def _has_anti_bredt(mol: Chem.Mol) -> bool:
     for b in mol.GetBonds():
         if b.GetBondType() != Chem.BondType.DOUBLE or b.GetIsAromatic() or not b.IsInRing():
             continue
-        for bh in (b.GetBeginAtomIdx(), b.GetEndAtomIdx()):
+        a1 = b.GetBeginAtomIdx()
+        a2 = b.GetEndAtomIdx()
+        for bh, other in ((a1, a2), (a2, a1)):
+            atom_bh = mol.GetAtomWithIdx(bh)
+            ring_nbrs = [
+                n.GetIdx()
+                for n in atom_bh.GetNeighbors()
+                if mol.GetBondBetweenAtoms(bh, n.GetIdx()).IsInRing()
+            ]
+            if len(ring_nbrs) < 3:
+                continue
             containing = [r for r in atom_rings if bh in r]
             if len(containing) < 2:
                 continue
@@ -67,10 +77,19 @@ def _has_anti_bredt(mol: Chem.Mol) -> bool:
                 for j in range(i + 1, len(containing)):
                     rj_s = containing[j]
                     shared = ri_s & rj_s
-                    if len(shared) >= 3:
-                        union_ring_size = len(ri_s | rj_s) - len(shared) + 2
-                        if max(len(ri_s), len(rj_s)) <= 7 and union_ring_size <= 8:
-                            return True
+                    if len(shared) < 3 or other not in (ri_s | rj_s):
+                        continue
+                    only_i = ri_s - rj_s
+                    only_j = rj_s - ri_s
+                    if not (
+                        any(n in only_i for n in ring_nbrs)
+                        and any(n in only_j for n in ring_nbrs)
+                        and any(n in shared for n in ring_nbrs)
+                    ):
+                        continue
+                    union_ring_size = len(ri_s | rj_s) - len(shared) + 2
+                    if max(len(ri_s), len(rj_s)) <= 7 and union_ring_size <= 8:
+                        return True
     return False
 
 
