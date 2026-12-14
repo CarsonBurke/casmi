@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 from collections.abc import Sequence
@@ -784,6 +785,14 @@ def compute_bag_normalized_weights(
     return w_pos, w_neg_c1, w_neg_nonc1
 
 
+def _ppm_jitter_deltas(mid: str, std: float, n_jitter: int = 3) -> tuple[float, ...]:
+    if std <= 0.0:
+        return (0.0,)
+    seed = int.from_bytes(hashlib.blake2b(f"c1_ppm_jitter:{mid}".encode(), digest_size=8).digest(), "little")
+    draws = np.random.default_rng(seed).normal(0.0, std, size=n_jitter)
+    return (0.0, *(float(v) for v in draws.tolist()))
+
+
 def fit_gate_on_fit_folds(
     annotated: pl.DataFrame,
     df_cls: pl.DataFrame,
@@ -801,7 +810,12 @@ def fit_gate_on_fit_folds(
     min_s1: float = 0.45,
     neural_rerank_w: float = 0.0,
     oof_fit_folds: Sequence[int] | set[int] | None = None,
+    ppm_jitter_std: float = 0.0,
 ) -> tuple[c1_gate.C1Gate, dict]:
+    if not np.isfinite(ppm_jitter_std) or float(ppm_jitter_std) < 0.0:
+        raise ValueError(f"ppm_jitter_std must be finite and >= 0.0, got {ppm_jitter_std!r}")
+    eff_jitter_std = float(ppm_jitter_std)
+    n_copies = 4 if eff_jitter_std > 0.0 else 1
     is_v3_like = bool(v3 or v4)
     fit_m = folds.fit_mask(annotated["fold"].to_numpy(), annotated["buffer"].to_numpy(), (held_fold,))
     flt = pl.Series(fit_m) & pl.col("population").is_null()
@@ -853,30 +867,33 @@ def fit_gate_on_fit_folds(
     fit_bitq_tp: list[float] = []
     fit_bitq_fp: list[float] = []
 
-    for row, w_i in zip(c1_pos.iter_rows(named=True), w_pos_arr.tolist(), strict=True):
-        x_rows.append(c1_gate.hit_features(row, use_fnames, is_v3=is_v3_like))
-        y_rows.append(1.0)
-        w_rows.append(w_i * (2.0 if row["tims"] else 1.0))
-        g_fold_rows.append(int(row["fold"]))
-        g_cluster_rows.append(int(row["cluster"]) % 4)
-        fit_bitp_tp.append(float(row.get("bitp_cos", 0.0)))
-        fit_bitq_tp.append(float(row.get("bitq_pearson", 0.0)))
-    for row, w_i in zip(c1_neg.iter_rows(named=True), w_neg_c1_arr.tolist(), strict=True):
-        x_rows.append(c1_gate.hit_features(row, use_fnames, is_v3=is_v3_like))
-        y_rows.append(0.0)
-        w_rows.append(w_i * (2.0 if row["tims"] else 1.0))
-        g_fold_rows.append(int(row["fold"]))
-        g_cluster_rows.append(int(row["cluster"]) % 4)
-        fit_bitp_fp.append(float(row.get("bitp_cos", 0.0)))
-        fit_bitq_fp.append(float(row.get("bitq_pearson", 0.0)))
-    for row, w_i in zip(all_neg.iter_rows(named=True), w_neg_nonc1_arr.tolist(), strict=True):
-        x_rows.append(c1_gate.hit_features(row, use_fnames, is_v3=is_v3_like))
-        y_rows.append(0.0)
-        w_rows.append(w_i * (2.0 if row["tims"] else 1.0))
-        g_fold_rows.append(int(row["fold"]))
-        g_cluster_rows.append(int(row["cluster"]) % 4)
-        fit_bitp_fp.append(float(row.get("bitp_cos", 0.0)))
-        fit_bitq_fp.append(float(row.get("bitq_pearson", 0.0)))
+    delta_cache: dict[str, tuple[float, ...]] = {}
+
+    def _append_group(frame: pl.DataFrame, weights: np.ndarray, label: float, bitp_out: list[float], bitq_out: list[float]) -> None:
+        for row, w_i in zip(frame.iter_rows(named=True), weights.tolist(), strict=True):
+            mid_s = str(row["molecule_id"])
+            deltas = delta_cache.get(mid_s)
+            if deltas is None:
+                deltas = _ppm_jitter_deltas(mid_s, eff_jitter_std)
+                delta_cache[mid_s] = deltas
+            base_w = (w_i * (2.0 if row["tims"] else 1.0)) / n_copies
+            fold_i = int(row["fold"])
+            cl_i = int(row["cluster"]) % 4
+            raw_ppm = float(row["pmz_err_ppm"])
+            finite_ppm = np.isfinite(raw_ppm)
+            for d_ppm in deltas:
+                row_use = {**row, "pmz_err_ppm": abs(raw_ppm + d_ppm)} if (d_ppm != 0.0 and finite_ppm) else row
+                x_rows.append(c1_gate.hit_features(row_use, use_fnames, is_v3=is_v3_like))
+                y_rows.append(label)
+                w_rows.append(base_w)
+                g_fold_rows.append(fold_i)
+                g_cluster_rows.append(cl_i)
+            bitp_out.append(float(row.get("bitp_cos", 0.0)))
+            bitq_out.append(float(row.get("bitq_pearson", 0.0)))
+
+    _append_group(c1_pos, w_pos_arr, 1.0, fit_bitp_tp, fit_bitq_tp)
+    _append_group(c1_neg, w_neg_c1_arr, 0.0, fit_bitp_fp, fit_bitq_fp)
+    _append_group(all_neg, w_neg_nonc1_arr, 0.0, fit_bitp_fp, fit_bitq_fp)
 
     x_arr = np.vstack(x_rows)
     y_arr = np.array(y_rows, dtype=np.float64)
@@ -913,7 +930,7 @@ def fit_gate_on_fit_folds(
         x_arr,
         y_arr,
         sample_weights=w_arr,
-        l2=l2,
+        l2=l2 * n_copies,
         held_fold=held_fold,
         fold_generation=folds.generation(),
         min_s1=min_s1,
@@ -931,6 +948,7 @@ def fit_gate_on_fit_folds(
     diag = evaluate_c1_metrics(annotated, df_cls, df_all, gate, held_fold=held_fold, top_k_eval=rank_cap if is_v3_like else 1)
     diag["fit_pos"] = c1_pos.height
     diag["fit_neg"] = c1_neg.height + all_neg.height
+    diag["ppm_jitter_std"] = eff_jitter_std
     diag["fit_folds_used"] = sorted({int(f) for f in fit_bags["fold"].to_list()})
     if allowed_oof is not None:
         diag["oof_fit_folds"] = allowed_oof
@@ -1000,6 +1018,7 @@ def main() -> None:
     ap.add_argument("--held-fold", type=int, default=0)
     ap.add_argument("--target-c1-prior", type=float, default=0.17)
     ap.add_argument("--l2", type=float, default=2.0)
+    ap.add_argument("--ppm-jitter-std", type=float, default=0.0)
     ap.add_argument("--neural-temp", type=float, default=1.0)
     ap.add_argument("--absent-floor", type=float, default=0.15)
     ap.add_argument("--fusion-mode", choices=("mixture", "bayes_odds"), default="mixture")
@@ -1080,6 +1099,7 @@ def main() -> None:
         calibrate=is_v3_like,
         neural_rerank_w=args.neural_rerank_w if args.v4 else 0.0,
         oof_fit_folds=oof_fit_folds,
+        ppm_jitter_std=args.ppm_jitter_std,
     )
     gate = replace(gate, neural_temp=args.neural_temp, absent_floor=args.absent_floor)
     default_name = (

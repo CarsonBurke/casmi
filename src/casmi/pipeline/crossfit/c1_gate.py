@@ -17,6 +17,7 @@ from rdkit.Chem import Descriptors
 from scipy.optimize import minimize
 
 from casmi.core.chem import ELECTRON, PROTON, metric_key, normalize_adduct_alias, parse_adduct
+from casmi.core.data.domains import instrument_domain
 from casmi.pipeline.crossfit import entropy
 
 MONO = {
@@ -35,6 +36,7 @@ MONO = {
 TOKEN_RE = re.compile(r"([A-Z][a-z]?)(\d*)")
 DIMER_RE = re.compile(r"^\[[2-9]M")
 WINDOW_DA = 0.01
+WINDOW_PPM = 15.0
 TOL_V2 = entropy.TOL_V2
 TOL_PPM_V2 = 15.0
 C1_GATE_SCHEMA_V1 = "c1_gate_v1"
@@ -137,6 +139,20 @@ def polarity_code(ionization_mode: str | None, adduct: str | None = None) -> int
         if pa is not None:
             return 1 if pa.charge > 0 else (-1 if pa.charge < 0 else 0)
     return 0
+
+
+def search_window_da(
+    precursor_mz: float | None,
+    base_window_da: float = WINDOW_DA,
+    window_ppm: float = WINDOW_PPM,
+) -> float:
+    base = float(base_window_da)
+    if precursor_mz is None or window_ppm <= 0.0:
+        return base
+    pmz = float(precursor_mz)
+    if not np.isfinite(pmz) or pmz <= 0.0:
+        return base
+    return max(base, float(window_ppm) * 1e-6 * pmz)
 
 
 def query_neutral_mass(precursor_mz: float | None, adduct: str | None, *, hidden_electron_shift: bool = False, pol: int = 0) -> float:
@@ -531,11 +547,27 @@ class LibraryIndex:
                 pq_rows = src_rows[miss_s - start_idx]
                 _read_parquet_rows(src_path, pq_rows, miss_s, mz_col, int_col, peaks)
 
-    def candidates(self, neutral_mass: float, pol: int, dimer: bool, window_da: float = WINDOW_DA, ok: np.ndarray | None = None) -> np.ndarray:
+    def candidates(
+        self,
+        neutral_mass: float,
+        pol: int,
+        dimer: bool,
+        window_da: float = WINDOW_DA,
+        ok: np.ndarray | None = None,
+        *,
+        precursor_mz: float | None = None,
+        window_ppm: float = WINDOW_PPM,
+    ) -> np.ndarray:
         if not np.isfinite(neutral_mass):
             return np.zeros(0, dtype=np.int64)
-        lo = int(np.searchsorted(self.mass_sorted, neutral_mass - window_da, "left"))
-        hi = int(np.searchsorted(self.mass_sorted, neutral_mass + window_da, "right"))
+        ref_m = float(neutral_mass)
+        if precursor_mz is not None:
+            pmz_f = float(precursor_mz)
+            if np.isfinite(pmz_f) and pmz_f > ref_m:
+                ref_m = pmz_f
+        eff_win = search_window_da(ref_m, window_da, window_ppm)
+        lo = int(np.searchsorted(self.mass_sorted, neutral_mass - eff_win, "left"))
+        hi = int(np.searchsorted(self.mass_sorted, neutral_mass + eff_win, "right"))
         refs = self.order[lo:hi]
         if not len(refs):
             return refs
@@ -713,8 +745,9 @@ def search_library(
     per_mol_removed_keys: dict[str, set[str]] | None = None,
     own_map: dict[str, str] | None = None,
     window_da: float = WINDOW_DA,
+    window_ppm: float = WINDOW_PPM,
     top_k: int = 25,
-    hidden_electron_shift: bool | str = "auto",
+    hidden_electron_shift: bool | str | np.ndarray = "auto",
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
     tol: float | None = None,
     tol_ppm: float | None = None,
@@ -749,20 +782,55 @@ def search_library(
     mzs_col = test_df["ms2_mzs"].to_list()
     its_col = test_df["ms2_normalized_intensities"].to_list()
 
-    auto_shift = hidden_electron_shift == "auto"
-    init_shift = bool(hidden_electron_shift) if not auto_shift else False
+    auto_shift = False
+    if isinstance(hidden_electron_shift, str):
+        low_s = hidden_electron_shift.strip().lower()
+        if low_s == "auto":
+            auto_shift = True
+            shift_mask = np.zeros(test_df.height, dtype=np.bool_)
+        elif low_s in ("true", "on"):
+            shift_mask = np.ones(test_df.height, dtype=np.bool_)
+        elif low_s in ("false", "off"):
+            shift_mask = np.zeros(test_df.height, dtype=np.bool_)
+        else:
+            raise ValueError(f"unsupported hidden_electron_shift: {hidden_electron_shift!r}")
+    elif isinstance(hidden_electron_shift, (bool, np.bool_)):
+        shift_mask = np.full(test_df.height, bool(hidden_electron_shift), dtype=np.bool_)
+    else:
+        shift_mask = np.asarray(hidden_electron_shift, dtype=np.bool_).reshape(-1)
+        if len(shift_mask) != test_df.height:
+            raise ValueError(f"hidden_electron_shift length {len(shift_mask)} != test_df.height {test_df.height}")
+
     q_pol = np.array([polarity_code(m, a) for m, a in zip(mode_col, add_col, strict=True)], dtype=np.int8)
     q_dimer = np.array([is_dimer_adduct(a) for a in add_col], dtype=np.bool_)
     q_neutral = np.array(
-        [query_neutral_mass(p, a, hidden_electron_shift=init_shift, pol=int(pl_)) for p, a, pl_ in zip(pmz_col, add_col, q_pol.tolist(), strict=True)],
+        [
+            query_neutral_mass(p, a, hidden_electron_shift=bool(sh), pol=int(pl_))
+            for p, a, pl_, sh in zip(pmz_col, add_col, q_pol.tolist(), shift_mask.tolist(), strict=True)
+        ],
         dtype=np.float64,
     )
 
-    fetch_window = window_da + ELECTRON if auto_shift else window_da
+    q_strict_win = np.empty(test_df.height, dtype=np.float64)
+    for i in range(test_df.height):
+        pmz_v = pmz_col[i]
+        pmz_f = float(pmz_v) if pmz_v is not None else float("nan")
+        qn_f = float(q_neutral[i])
+        ref_m = max(pmz_f if np.isfinite(pmz_f) else 0.0, qn_f if np.isfinite(qn_f) else 0.0)
+        q_strict_win[i] = search_window_da(ref_m if ref_m > 0.0 else None, window_da, window_ppm)
+    q_fetch_win = q_strict_win + ELECTRON if auto_shift else q_strict_win
     q_refs: list[np.ndarray] = []
     need: set[int] = set()
     for i in range(test_df.height):
-        refs = lib.candidates(float(q_neutral[i]), int(q_pol[i]), bool(q_dimer[i]), window_da=fetch_window, ok=ok)
+        refs = lib.candidates(
+            float(q_neutral[i]),
+            int(q_pol[i]),
+            bool(q_dimer[i]),
+            window_da=float(q_fetch_win[i]),
+            ok=ok,
+            precursor_mz=pmz_col[i],
+            window_ppm=window_ppm,
+        )
         q_refs.append(refs)
         if len(refs):
             need.update(refs.tolist())
@@ -801,7 +869,7 @@ def search_library(
                     return True
         return False
 
-    def _collect_pairs(shift_pos: bool, neutral_arr: np.ndarray, strict_window: float):
+    def _collect_pairs(shift_arr: np.ndarray, neutral_arr: np.ndarray, strict_windows: np.ndarray):
         mzs_l: list[np.ndarray] = []
         its_l: list[np.ndarray] = []
         lens_l: list[int] = []
@@ -838,11 +906,11 @@ def search_library(
             qn_i = float(neutral_arr[i])
             if not np.isfinite(qn_i):
                 continue
-            refs_use = refs[np.abs(lib.mass[refs] - qn_i) <= strict_window]
+            refs_use = refs[np.abs(lib.mass[refs] - qn_i) <= float(strict_windows[i])]
             if not len(refs_use):
                 continue
             mid_i = mids_col[i]
-            e_shift = ELECTRON if (shift_pos and q_pol[i] > 0) else 0.0
+            e_shift = ELECTRON if (bool(shift_arr[i]) and q_pol[i] > 0) else 0.0
             pmz_f = float(pmz_raw) - e_shift
             mz_q = np.asarray(mzs_col[i] or [], dtype=np.float64) - e_shift
             it_q = np.asarray(its_col[i] or [], dtype=np.float64)
@@ -868,19 +936,38 @@ def search_library(
         rs_a = np.asarray(rs, dtype=np.int64)
         return qs_a, rs_a, q_row_idx, r_row_idx, off_a, mz_a, it_a, pmz_a, q_informative
 
-    eff_shift = init_shift
+    eff_shift_mask = shift_mask
     if auto_shift:
-        probe = _collect_pairs(init_shift, q_neutral, fetch_window)
+        probe = _collect_pairs(shift_mask, q_neutral, q_fetch_win)
         if probe is None:
             return {}
         qs_p, rs_p, q_idx_p, r_idx_p, off_p, mz_p, it_p, _, _ = probe
         sims_p = entropy.score_pairs(qs_p, rs_p, mz_p, it_p, off_p, eff_tol, eff_tol_ppm)
+        if "instrument_type" in test_df.columns:
+            inst_vals = test_df["instrument_type"].to_list()
+            inst_cache: dict[object, str] = {}
+            row_insts: list[str] = []
+            for iv in inst_vals:
+                dom = inst_cache.get(iv)
+                if dom is None:
+                    dom = instrument_domain(str(iv) if iv is not None else None)
+                    inst_cache[iv] = dom
+                row_insts.append(dom)
+        else:
+            row_insts = ["unknown"] * test_df.height
         best_probe: dict[str, tuple[float, int, int]] = {}
+        best_probe_inst: dict[tuple[str, str], tuple[float, int, int]] = {}
         for qi, ri, sim in zip(q_idx_p, r_idx_p, sims_p.tolist(), strict=True):
+            if q_pol[qi] <= 0:
+                continue
             mid = mids_col[qi]
             prev = best_probe.get(mid)
             if prev is None or sim > prev[0]:
                 best_probe[mid] = (float(sim), qi, ri)
+            inst_k = (mid, row_insts[qi])
+            prev_i = best_probe_inst.get(inst_k)
+            if prev_i is None or sim > prev_i[0]:
+                best_probe_inst[inst_k] = (float(sim), qi, ri)
         err_raw: list[float] = []
         err_sh: list[float] = []
         for sim_b, qi_b, ri_b in best_probe.values():
@@ -892,14 +979,37 @@ def search_library(
             if np.isfinite(qn_b) and np.isfinite(qn_sh_b) and np.isfinite(rm_b):
                 err_raw.append(abs(qn_b - rm_b))
                 err_sh.append(abs(qn_sh_b - rm_b))
-        if len(err_raw) >= 5 and float(np.median(err_sh)) < float(np.median(err_raw)) - 1.5e-4:
-            eff_shift = True
+        global_shift = bool(len(err_raw) >= 5 and float(np.median(err_sh)) < float(np.median(err_raw)) - 1.5e-4)
+        inst_raw: dict[str, list[float]] = {}
+        inst_sh: dict[str, list[float]] = {}
+        for (_, inst_g), (sim_b, qi_b, ri_b) in best_probe_inst.items():
+            if sim_b < 0.80 or q_pol[qi_b] <= 0:
+                continue
+            qn_b = float(q_neutral[qi_b])
+            qn_sh_b = query_neutral_mass(pmz_col[qi_b], add_col[qi_b], hidden_electron_shift=True, pol=int(q_pol[qi_b]))
+            rm_b = float(lib.mass[ri_b])
+            if np.isfinite(qn_b) and np.isfinite(qn_sh_b) and np.isfinite(rm_b):
+                inst_raw.setdefault(inst_g, []).append(abs(qn_b - rm_b))
+                inst_sh.setdefault(inst_g, []).append(abs(qn_sh_b - rm_b))
+        shift_by_inst: dict[str, bool] = {}
+        for inst_g in set(row_insts):
+            er_g = inst_raw.get(inst_g, [])
+            es_g = inst_sh.get(inst_g, [])
+            if len(er_g) >= 5:
+                shift_by_inst[inst_g] = bool(float(np.median(es_g)) < float(np.median(er_g)) - 1.5e-4)
+            else:
+                shift_by_inst[inst_g] = global_shift
+        eff_shift_mask = np.array([shift_by_inst[g] for g in row_insts], dtype=np.bool_)
+        if eff_shift_mask.any():
             q_neutral = np.array(
-                [query_neutral_mass(p, a, hidden_electron_shift=True, pol=int(pl_)) for p, a, pl_ in zip(pmz_col, add_col, q_pol.tolist(), strict=True)],
+                [
+                    query_neutral_mass(p, a, hidden_electron_shift=bool(sh), pol=int(pl_))
+                    for p, a, pl_, sh in zip(pmz_col, add_col, q_pol.tolist(), eff_shift_mask.tolist(), strict=True)
+                ],
                 dtype=np.float64,
             )
 
-    collected = _collect_pairs(eff_shift, q_neutral, window_da)
+    collected = _collect_pairs(eff_shift_mask, q_neutral, q_strict_win)
     if collected is None:
         return {}
     qs_a, rs_a, q_row_idx, r_row_idx, off_a, mz_a, it_a, pmz_a, q_informative = collected
@@ -1280,7 +1390,9 @@ def _pack_lib_ref_spectra(
                 if math.isfinite(nm) and nm > 0.0:
                     neutral[j] = nm
             else:
-                neutral[j] = pmz_val
+                nm_fb = pmz_val + PROTON if not is_pos else pmz_val - PROTON
+                if math.isfinite(nm_fb) and nm_fb > 0.0:
+                    neutral[j] = nm_fb
             k_raw = min(len(raw_m_src), len(raw_i_src))
             if k_raw > 0:
                 rm64 = np.ascontiguousarray(raw_m_src[:k_raw], dtype=np.float64)

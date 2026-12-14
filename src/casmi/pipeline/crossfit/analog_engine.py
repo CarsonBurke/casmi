@@ -18,7 +18,7 @@ import torch
 from numba import njit, prange
 from rdkit import Chem
 
-from casmi.core.chem import ELECTRON, PROTON, parse_adduct, tautomer_enumerator
+from casmi.core.chem import ELECTRON, PROTON, normalize_adduct_alias, parse_adduct, tautomer_enumerator
 from casmi.core.runtime import shard_workers
 from casmi.models.generate import edits as gen_edits
 from casmi.pipeline.crossfit import ROOT, c1_gate, panel
@@ -39,7 +39,7 @@ MAX_MZ_BIN = BIN_WIDTH * (N_BINS - 1)
 def _is_multimer_adduct(adduct: str | None) -> bool:
     if not adduct:
         return False
-    s = adduct.strip()
+    s = normalize_adduct_alias(adduct) or adduct.strip()
     if len(s) >= 3 and s[0] == "[" and s[1].isdigit():
         i = 1
         while i < len(s) and s[i].isdigit():
@@ -1159,9 +1159,10 @@ class AnalogIndex:
             key_ap = (add_list[r], int(pol_arr[r]))
             coeff = nm_cache.get(key_ap)
             if coeff is None:
-                add_s = str(key_ap[0] or "[M+H]+")
+                default_add = "[M-H]-" if key_ap[1] < 0 else "[M+H]+"
+                add_s = normalize_adduct_alias(str(key_ap[0] or default_add)) or default_add
                 pa_obj = parse_adduct(add_s)
-                mult_flag = _is_multimer_adduct(key_ap[0])
+                mult_flag = _is_multimer_adduct(add_s)
                 if pa_obj is not None:
                     coeff = (
                         float(abs(pa_obj.charge)),
@@ -1412,19 +1413,29 @@ class AnalogIndex:
         k_prefilter: int = 300,
         k_channel: int = 150,
         top_k: int = 128,
-        hidden_electron_shift: bool = True,
+        hidden_electron_shift: bool | np.ndarray = True,
     ) -> list[dict]:
         removed_sorted = np.sort(np.asarray(removed_rows, dtype=np.int64))
         q_mids = q_df["molecule_id"].to_list()
         q_adds = q_df["adduct"].to_list()
+        q_adds_norm = [normalize_adduct_alias(a) for a in q_adds]
         q_modes = q_df["ionization_mode"].to_list()
         q_pmzs_raw = q_df["precursor_mz"].to_numpy().astype(np.float64)
         q_pols = np.array([c1_gate.polarity_code(m, a) for m, a in zip(q_modes, q_adds, strict=True)], dtype=np.int8)
+        if isinstance(hidden_electron_shift, (bool, np.bool_)):
+            shift_mask = np.full(q_df.height, bool(hidden_electron_shift), dtype=np.bool_)
+        else:
+            shift_mask = np.asarray(hidden_electron_shift, dtype=np.bool_).reshape(-1)
+            if len(shift_mask) != q_df.height:
+                raise ValueError(f"hidden_electron_shift length {len(shift_mask)} != q_df.height {q_df.height}")
         q_nms = np.array(
-            [c1_gate.query_neutral_mass(p, a, hidden_electron_shift=hidden_electron_shift, pol=int(pc)) for p, a, pc in zip(q_pmzs_raw, q_adds, q_pols, strict=True)],
+            [
+                c1_gate.query_neutral_mass(p, a, hidden_electron_shift=bool(sh), pol=int(pc))
+                for p, a, pc, sh in zip(q_pmzs_raw, q_adds, q_pols, shift_mask.tolist(), strict=True)
+            ],
             dtype=np.float64,
         )
-        e_shift = np.where((q_pols > 0) & bool(hidden_electron_shift), c1_gate.ELECTRON, 0.0)
+        e_shift = np.where((q_pols > 0) & shift_mask, c1_gate.ELECTRON, 0.0)
         q_pmzs = q_pmzs_raw - e_shift
 
         q_mz_list, q_in_list, q_lens = [], [], []
@@ -1556,7 +1567,8 @@ class AnalogIndex:
                 rkey = str(pidx.keys[ri])
                 ref_nm = float(pidx.nm[ri])
                 dm = float(q_nms[qi] - ref_nm)
-                same_add = 1 if (q_adds[qi] or "") == str(pidx.adducts[ri]) else 0
+                r_add_norm = normalize_adduct_alias(str(pidx.adducts[ri]))
+                same_add = 1 if (q_adds_norm[qi] and q_adds_norm[qi] == r_add_norm) else 0
                 if sv >= 0.10:
                     sb = spec_best.setdefault((mid, rkey), {})
                     if sv > sb.get(qi, 0.0):

@@ -107,6 +107,30 @@ class Adduct:
 
 _ADDUCT = re.compile(r"^\[(\d*)M((?:[+-]\d*[A-Za-z0-9]+)*)\](\d*)([+-]+)$")
 _TERM = re.compile(r"([+-])(\d*)([A-Za-z][A-Za-z0-9]*)")
+CANONICAL_ADDUCTS: tuple[str, ...] = (
+    "[M+2Na-H]+",
+    "[M+C2H4N]+",
+    "[M+C2H4O2-H]-",
+    "[M+CH2O2-H]-",
+    "[M+CH5O]+",
+    "[M+Cl]-",
+    "[M+H]+",
+    "[M+K]+",
+    "[M+NH4]+",
+    "[M+Na]+",
+    "[M-2H2O+H]+",
+    "[M-2H]-",
+    "[M-C3H6NO2]-",
+    "[M-CH3]-",
+    "[M-H2N]+",
+    "[M-H2O+H]+",
+    "[M-H2O-H]-",
+    "[M-H2O]+",
+    "[M-H5O3]+",
+    "[M-H]-",
+    "[M]+",
+    "[M]-",
+)
 _ADDUCT_ALIASES = {
     "M+H": "[M+H]+",
     "[M+H]": "[M+H]+",
@@ -145,9 +169,10 @@ _ADDUCT_ALIASES = {
     "M+FA-H": "[M+CH2O2-H]-",
     "M+HAc-H": "[M+C2H4O2-H]-",
     "M+Hac-H": "[M+C2H4O2-H]-",
-    "M+ACN+H": "[M+C2H3N+H]+",
+    "M+ACN+H": "[M+C2H4N]+",
+    "M+MeCN+H": "[M+C2H4N]+",
     "M+ACN+Na": "[M+C2H3N+Na]+",
-    "M+MeOH+H": "[M+CH4O+H]+",
+    "M+MeOH+H": "[M+CH5O]+",
 }
 _ADDUCT_NEUTRAL_ALIASES = {
     "FA": "CH2O2",
@@ -156,6 +181,7 @@ _ADDUCT_NEUTRAL_ALIASES = {
     "HAC": "C2H4O2",
     "AcOH": "C2H4O2",
     "ACN": "C2H3N",
+    "MeCN": "C2H3N",
     "MeOH": "CH4O",
     "DMSO": "C2H6OS",
     "TFA": "C2HF3O2",
@@ -167,32 +193,6 @@ _ADDUCT_NEUTRAL_RE = re.compile(
 )
 _BARE_SIGNED_ADDUCT_RE = re.compile(r"^(\d*M(?:[+-]\d*[A-Za-z0-9]+)*)([+-]+)$")
 _AMBIGUOUS_CHARGE_END_RE = re.compile(r"[0-9][+-]$")
-
-
-@lru_cache(maxsize=4096)
-def normalize_adduct_alias(name: str | None) -> str:
-    if not name:
-        return ""
-    s = str(name).strip()
-    if not s or parse_adduct(s) is not None:
-        return s
-    direct = _ADDUCT_ALIASES.get(s)
-    if direct is not None:
-        return direct
-    sub = _ADDUCT_NEUTRAL_RE.sub(lambda m: f"{m.group(1)}{_ADDUCT_NEUTRAL_ALIASES[m.group(2)]}", s)
-    if sub != s:
-        if parse_adduct(sub) is not None:
-            return sub
-        direct_sub = _ADDUCT_ALIASES.get(sub)
-        if direct_sub is not None:
-            return direct_sub
-    if not _AMBIGUOUS_CHARGE_END_RE.search(sub):
-        m_bare = _BARE_SIGNED_ADDUCT_RE.match(sub)
-        if m_bare:
-            cand = f"[{m_bare.group(1)}]{m_bare.group(2)}"
-            if parse_adduct(cand) is not None:
-                return cand
-    return s
 
 
 @lru_cache(maxsize=4096)
@@ -216,6 +216,58 @@ def parse_adduct(name: str) -> Adduct | None:
         for e, c in counts.items():
             delta[e] = delta.get(e, 0) + (k * c if sign == "+" else -k * c)
     return Adduct(name, n_mol, tuple(sorted((e, c) for e, c in delta.items() if c)), charge)
+
+
+def _build_canonical_adduct_map(
+    adducts: Sequence[str],
+) -> dict[tuple[int, tuple[tuple[str, int], ...], int], str]:
+    out: dict[tuple[int, tuple[tuple[str, int], ...], int], str] = {}
+    for name in adducts:
+        pa = parse_adduct(name)
+        if pa is not None:
+            out.setdefault((pa.n_mol, pa.delta, pa.charge), name)
+    return out
+
+
+_CANONICAL_ADDUCT_BY_ION = _build_canonical_adduct_map(CANONICAL_ADDUCTS)
+
+
+def _canonicalize_parsed_adduct(name: str) -> str | None:
+    pa = parse_adduct(name)
+    if pa is None:
+        return None
+    return _CANONICAL_ADDUCT_BY_ION.get((pa.n_mol, pa.delta, pa.charge), name)
+
+
+@lru_cache(maxsize=4096)
+def normalize_adduct_alias(name: str | None) -> str:
+    if not name:
+        return ""
+    s = str(name).strip()
+    if not s:
+        return ""
+    direct = _ADDUCT_ALIASES.get(s)
+    if direct is not None:
+        return _canonicalize_parsed_adduct(direct) or direct
+    canon = _canonicalize_parsed_adduct(s)
+    if canon is not None:
+        return canon
+    sub = _ADDUCT_NEUTRAL_RE.sub(lambda m: f"{m.group(1)}{_ADDUCT_NEUTRAL_ALIASES[m.group(2)]}", s)
+    if sub != s:
+        direct_sub = _ADDUCT_ALIASES.get(sub)
+        if direct_sub is not None:
+            return _canonicalize_parsed_adduct(direct_sub) or direct_sub
+        canon_sub = _canonicalize_parsed_adduct(sub)
+        if canon_sub is not None:
+            return canon_sub
+    if not _AMBIGUOUS_CHARGE_END_RE.search(sub):
+        m_bare = _BARE_SIGNED_ADDUCT_RE.match(sub)
+        if m_bare:
+            cand = f"[{m_bare.group(1)}]{m_bare.group(2)}"
+            canon_cand = _canonicalize_parsed_adduct(cand)
+            if canon_cand is not None:
+                return canon_cand
+    return s
 
 
 def adduct_carrier(name: str) -> tuple[int, dict[str, int] | None]:

@@ -35,6 +35,7 @@ from casmi.core.chem import (
     parse_adduct,
     parse_formula,
 )
+from casmi.core.data.domains import instrument_domain
 from casmi.core.isotopes import DEFAULT_TOL_DA, _extract_scan
 from casmi.core.metric import MAX_RANK
 from casmi.core.runtime import deadline_exceeded, rss_stats_mb, shard_workers
@@ -520,10 +521,42 @@ def _build_c1_removed_rows(
     return np.unique(np.concatenate(parts))
 
 
-def resolve_electron_shift(
-    policy: str,
+def _as_shift_mask(shift_pos: bool | np.ndarray, n: int) -> np.ndarray:
+    if isinstance(shift_pos, (bool, np.bool_)):
+        return np.full(n, bool(shift_pos), dtype=np.bool_)
+    arr = np.asarray(shift_pos, dtype=np.bool_).reshape(-1)
+    if len(arr) != n:
+        raise ValueError(f"shift mask length {len(arr)} != dataframe height {n}")
+    return arr
+
+
+def _row_instrument_groups(df: pl.DataFrame) -> list[str]:
+    if df.height == 0:
+        return []
+    if "instrument_type" not in df.columns:
+        return ["unknown"] * df.height
+    vals = df["instrument_type"].to_list()
+    cache_inst: dict[object, str] = {}
+    out: list[str] = []
+    for v in vals:
+        g = cache_inst.get(v)
+        if g is None:
+            g = instrument_domain(str(v) if v is not None else None)
+            cache_inst[v] = g
+        out.append(g)
+    return out
+
+
+def _decide_electron_shift(err_raw: list[float], err_sh: list[float]) -> bool | None:
+    if len(err_raw) < 5:
+        return None
+    return bool(float(np.median(err_sh)) < float(np.median(err_raw)) - 1.5e-4)
+
+
+def _probe_electron_shift_errors(
     df: pl.DataFrame,
-    c1_lib: c1_gate.LibraryIndex | None = None,
+    c1_lib: c1_gate.LibraryIndex,
+    row_insts: list[str],
     *,
     removed_rows: np.ndarray | None = None,
     removed_keys: set[str] | None = None,
@@ -531,16 +564,7 @@ def resolve_electron_shift(
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
     tol_ppm: float = 0.0,
     centroid_da: float = 0.0,
-) -> bool:
-    if policy not in SHIFT_POLICIES:
-        raise ValueError(f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {policy!r}")
-    if policy == "true":
-        return True
-    if policy == "false":
-        return False
-    if c1_lib is None or df.height == 0:
-        return False
-
+) -> tuple[list[float], list[float], dict[str, list[float]], dict[str, list[float]]]:
     eff_rem = _build_c1_removed_rows(c1_lib, removed_rows, removed_keys)
     ok: np.ndarray | None = None
     if eff_rem is not None and len(eff_rem):
@@ -565,20 +589,31 @@ def resolve_electron_shift(
         dtype=np.float64,
     )
 
-    fetch_window = c1_gate.WINDOW_DA + ELECTRON
     q_refs: list[np.ndarray] = []
     need: set[int] = set()
     for i in range(df.height):
         if q_pol[i] <= 0:
             q_refs.append(np.zeros(0, dtype=np.int64))
             continue
-        refs = c1_lib.candidates(float(q_neutral[i]), int(q_pol[i]), bool(q_dimer[i]), window_da=fetch_window, ok=ok)
+        pmz_v = pmz_col[i]
+        pmz_f = float(pmz_v) if pmz_v is not None else float("nan")
+        qn_f = float(q_neutral[i])
+        ref_m = max(pmz_f if np.isfinite(pmz_f) else 0.0, qn_f if np.isfinite(qn_f) else 0.0)
+        fetch_window = c1_gate.search_window_da(ref_m if ref_m > 0.0 else None, c1_gate.WINDOW_DA) + ELECTRON
+        refs = c1_lib.candidates(
+            qn_f,
+            int(q_pol[i]),
+            bool(q_dimer[i]),
+            window_da=fetch_window,
+            ok=ok,
+            precursor_mz=pmz_v,
+        )
         q_refs.append(refs)
         if len(refs):
             need.update(refs.tolist())
 
     if not need:
-        return False
+        return [], [], {}, {}
 
     peaks = peaks_cache if peaks_cache is not None else {}
     c1_lib.load_peaks(need, peaks)
@@ -637,7 +672,7 @@ def resolve_electron_shift(
             r_row_idx.append(r)
 
     if not qs:
-        return False
+        return [], [], {}, {}
 
     off_a = np.concatenate([[0], np.cumsum(lens_l)]).astype(np.int64)
     mz_a = np.concatenate(mzs_l) if mzs_l else np.zeros(0, dtype=np.float32)
@@ -646,11 +681,16 @@ def resolve_electron_shift(
         np.array(qs, dtype=np.int64), np.array(rs, dtype=np.int64), mz_a, it_a, off_a, entropy.TOL, tol_ppm
     )
     best_by_mol: dict[str, tuple[float, int, int]] = {}
+    best_by_mol_inst: dict[tuple[str, str], tuple[float, int, int]] = {}
     for qi, ri, sim in zip(q_row_idx, r_row_idx, sims_a.tolist(), strict=True):
         mid = str(mids_col[qi])
         prev = best_by_mol.get(mid)
         if prev is None or sim > prev[0]:
             best_by_mol[mid] = (float(sim), qi, ri)
+        inst_k = (mid, row_insts[qi])
+        prev_i = best_by_mol_inst.get(inst_k)
+        if prev_i is None or sim > prev_i[0]:
+            best_by_mol_inst[inst_k] = (float(sim), qi, ri)
 
     err_raw: list[float] = []
     err_sh: list[float] = []
@@ -665,7 +705,150 @@ def resolve_electron_shift(
         if np.isfinite(qn_b) and np.isfinite(qn_sh_b) and np.isfinite(rm_b):
             err_raw.append(abs(qn_b - rm_b))
             err_sh.append(abs(qn_sh_b - rm_b))
-    return len(err_raw) >= 5 and float(np.median(err_sh)) < float(np.median(err_raw)) - 1.5e-4
+
+    inst_raw: dict[str, list[float]] = {}
+    inst_sh: dict[str, list[float]] = {}
+    for (_, inst_g), (sim_b, qi_b, ri_b) in best_by_mol_inst.items():
+        if sim_b < 0.80 or q_pol[qi_b] <= 0:
+            continue
+        qn_b = float(q_neutral[qi_b])
+        qn_sh_b = c1_gate.query_neutral_mass(
+            pmz_col[qi_b], add_col[qi_b], hidden_electron_shift=True, pol=int(q_pol[qi_b])
+        )
+        rm_b = float(c1_lib.mass[ri_b])
+        if np.isfinite(qn_b) and np.isfinite(qn_sh_b) and np.isfinite(rm_b):
+            inst_raw.setdefault(inst_g, []).append(abs(qn_b - rm_b))
+            inst_sh.setdefault(inst_g, []).append(abs(qn_sh_b - rm_b))
+
+    return err_raw, err_sh, inst_raw, inst_sh
+
+
+def _resolve_electron_shift_mask_with_support(
+    policy: str | bool,
+    df: pl.DataFrame,
+    c1_lib: c1_gate.LibraryIndex | None = None,
+    *,
+    removed_rows: np.ndarray | None = None,
+    removed_keys: set[str] | None = None,
+    per_mol_removed_keys: dict[str, set[str]] | None = None,
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+    tol_ppm: float = 0.0,
+    centroid_da: float = 0.0,
+) -> tuple[np.ndarray, dict[str, bool], dict[str, int]]:
+    explicit: bool | None
+    if isinstance(policy, (bool, np.bool_)):
+        explicit = bool(policy)
+    elif isinstance(policy, str):
+        low_p = policy.strip().lower()
+        if low_p in ("true", "on"):
+            explicit = True
+        elif low_p in ("false", "off"):
+            explicit = False
+        elif low_p == "auto":
+            explicit = None
+        else:
+            raise ValueError(f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {policy!r}")
+    else:
+        raise ValueError(f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {policy!r}")
+
+    row_insts = _row_instrument_groups(df)
+    uniq_insts = sorted(set(row_insts))
+    if explicit is not None:
+        return (
+            np.full(df.height, explicit, dtype=np.bool_),
+            {g: explicit for g in uniq_insts},
+            {g: 0 for g in uniq_insts},
+        )
+    if c1_lib is None or df.height == 0:
+        return (
+            np.zeros(df.height, dtype=np.bool_),
+            {g: False for g in uniq_insts},
+            {g: 0 for g in uniq_insts},
+        )
+
+    err_raw, err_sh, inst_raw, inst_sh = _probe_electron_shift_errors(
+        df,
+        c1_lib,
+        row_insts,
+        removed_rows=removed_rows,
+        removed_keys=removed_keys,
+        per_mol_removed_keys=per_mol_removed_keys,
+        peaks_cache=peaks_cache,
+        tol_ppm=tol_ppm,
+        centroid_da=centroid_da,
+    )
+    global_dec = _decide_electron_shift(err_raw, err_sh)
+    global_fallback = bool(global_dec) if global_dec is not None else False
+    by_inst: dict[str, bool] = {}
+    support_by_inst: dict[str, int] = {}
+    for g in uniq_insts:
+        raw_g = inst_raw.get(g, [])
+        support_by_inst[g] = len(raw_g)
+        dec_g = _decide_electron_shift(raw_g, inst_sh.get(g, []))
+        by_inst[g] = bool(dec_g) if dec_g is not None else global_fallback
+    mask = np.array([by_inst[g] for g in row_insts], dtype=np.bool_)
+    return mask, by_inst, support_by_inst
+
+
+def resolve_electron_shift_mask(
+    policy: str | bool,
+    df: pl.DataFrame,
+    c1_lib: c1_gate.LibraryIndex | None = None,
+    *,
+    removed_rows: np.ndarray | None = None,
+    removed_keys: set[str] | None = None,
+    per_mol_removed_keys: dict[str, set[str]] | None = None,
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+    tol_ppm: float = 0.0,
+    centroid_da: float = 0.0,
+) -> tuple[np.ndarray, dict[str, bool]]:
+    mask, by_inst, _ = _resolve_electron_shift_mask_with_support(
+        policy,
+        df,
+        c1_lib,
+        removed_rows=removed_rows,
+        removed_keys=removed_keys,
+        per_mol_removed_keys=per_mol_removed_keys,
+        peaks_cache=peaks_cache,
+        tol_ppm=tol_ppm,
+        centroid_da=centroid_da,
+    )
+    return mask, by_inst
+
+
+def resolve_electron_shift(
+    policy: str,
+    df: pl.DataFrame,
+    c1_lib: c1_gate.LibraryIndex | None = None,
+    *,
+    removed_rows: np.ndarray | None = None,
+    removed_keys: set[str] | None = None,
+    per_mol_removed_keys: dict[str, set[str]] | None = None,
+    peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
+    tol_ppm: float = 0.0,
+    centroid_da: float = 0.0,
+) -> bool:
+    if policy not in SHIFT_POLICIES:
+        raise ValueError(f"hidden_electron_shift must be one of {SHIFT_POLICIES}, got {policy!r}")
+    if policy == "true":
+        return True
+    if policy == "false":
+        return False
+    if c1_lib is None or df.height == 0:
+        return False
+    row_insts = _row_instrument_groups(df)
+    err_raw, err_sh, _, _ = _probe_electron_shift_errors(
+        df,
+        c1_lib,
+        row_insts,
+        removed_rows=removed_rows,
+        removed_keys=removed_keys,
+        per_mol_removed_keys=per_mol_removed_keys,
+        peaks_cache=peaks_cache,
+        tol_ppm=tol_ppm,
+        centroid_da=centroid_da,
+    )
+    return bool(_decide_electron_shift(err_raw, err_sh) or False)
 
 
 def _dedup_top_k_with_keys(
@@ -724,9 +907,10 @@ def _pack_crossfit_scans(
     *,
     max_peaks: int,
     above_precursor_da: float,
-    shift_pos: bool = False,
+    shift_pos: bool | np.ndarray = False,
 ) -> tuple[dict[str, np.ndarray], np.ndarray]:
     n = frame.height
+    shift_mask = _as_shift_mask(shift_pos, n)
     mz = np.zeros((n, max_peaks), np.float32)
     inten = np.zeros((n, max_peaks), np.float16)
     count = np.zeros(n, np.int16)
@@ -745,7 +929,7 @@ def _pack_crossfit_scans(
 
     for i in range(n):
         pol_i, add_raw, add_norm, pa, is_pos = _resolve_scan_adduct_pol(mode_col[i], add_col[i])
-        shift_i = ELECTRON if (shift_pos and pol_i > 0) else 0.0
+        shift_i = ELECTRON if (bool(shift_mask[i]) and pol_i > 0) else 0.0
         pmz_f = _safe_float(pmz_col[i], float("nan"))
         pmz_s = pmz_f - shift_i if (math.isfinite(pmz_f) and pmz_f > 0.0) else float("nan")
         pmz_val = pmz_s if (math.isfinite(pmz_s) and pmz_s > 0.0) else None
@@ -769,7 +953,11 @@ def _pack_crossfit_scans(
                 adduct[i] = adduct_vocab[add_norm]
             elif fallback_add in adduct_vocab:
                 adduct[i] = adduct_vocab[fallback_add]
-            nm = float(pa.neutral_mass(pmz_val)) if pa is not None else pmz_val
+            nm = (
+                float(pa.neutral_mass(pmz_val))
+                if pa is not None
+                else (pmz_val + PROTON if pol_i < 0 else pmz_val - PROTON)
+            )
             if math.isfinite(nm) and nm > 0.0:
                 neutral[i] = nm
         c0, c1, c2, ok = parse_ce_stats(ce_col[i])
@@ -794,9 +982,10 @@ def _pack_bag_scans(
     *,
     max_peaks: int,
     above_precursor_da: float,
-    shift_pos: bool = False,
+    shift_pos: bool | np.ndarray = False,
 ) -> tuple[SimpleNamespace, np.ndarray]:
     n = frame.height
+    shift_mask = _as_shift_mask(shift_pos, n)
     width = pack.PEAKS
     adduct_vocab = {name: i for i, name in enumerate(adduct_names)}
     mz = np.zeros((n, width), np.float32)
@@ -827,7 +1016,7 @@ def _pack_bag_scans(
 
     for i in range(n):
         pol_i, add_raw, add_norm, pa, is_pos = _resolve_scan_adduct_pol(mode_col[i], add_col[i])
-        shift_i = ELECTRON if (shift_pos and pol_i > 0) else 0.0
+        shift_i = ELECTRON if (bool(shift_mask[i]) and pol_i > 0) else 0.0
         pmz_f = _safe_float(pmz_col[i], float("nan"))
         pmz_s = pmz_f - shift_i if (math.isfinite(pmz_f) and pmz_f > 0.0) else float("nan")
         pmz_val = pmz_s if (math.isfinite(pmz_s) and pmz_s > 0.0) else None
@@ -841,7 +1030,11 @@ def _pack_bag_scans(
             )
             adduct[i] = aid
             positive[i] = bool(is_pos)
-            nm = float(pa.neutral_mass(pmz_val)) if pa is not None else pmz_val
+            nm = (
+                float(pa.neutral_mass(pmz_val))
+                if pa is not None
+                else (pmz_val + PROTON if pol_i < 0 else pmz_val - PROTON)
+            )
             if math.isfinite(nm) and nm > 0.0:
                 neutral[i] = nm
             raw_m, raw_i = _safe_peak_pair(shifted_mzs, its_col[i])
@@ -898,9 +1091,10 @@ def _extract_raw_scans_clean(
     max_scans: int,
     max_peaks: int,
     above_precursor_da: float,
-    shift_pos: bool = False,
+    shift_pos: bool | np.ndarray = False,
     sel_cols: dict[str, list] | None = None,
 ) -> list[list[dict]]:
+    shift_mask = _as_shift_mask(shift_pos, df.height)
     mzs_col = df["ms2_mzs"].to_list()
     its_col = df["ms2_normalized_intensities"].to_list()
     pmz_col = df["precursor_mz"].to_list()
@@ -914,7 +1108,7 @@ def _extract_raw_scans_clean(
         bag_s: list[dict] = []
         for r in grp:
             pol_r, _add_raw, add_norm, _pa, _is_pos = _resolve_scan_adduct_pol(mode_col[r], add_col[r])
-            shift_r = ELECTRON if (shift_pos and pol_r > 0) else 0.0
+            shift_r = ELECTRON if (bool(shift_mask[r]) and pol_r > 0) else 0.0
             pmz_f = _safe_float(pmz_col[r], float("nan"))
             if not math.isfinite(pmz_f) or pmz_f <= 0.0:
                 continue
@@ -1222,7 +1416,7 @@ def _search_c1_masked(
     c1_lib: c1_gate.LibraryIndex,
     cfg: PipelineConfig,
     mask: ReferenceMask | None,
-    resolved_shift: bool,
+    resolved_shift: bool | np.ndarray,
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]],
     *,
     rank_mode: str = "v1",
@@ -2571,13 +2765,14 @@ def predict_dataframe(
     amp_report = "float32" if device.type != "cuda" else str(resolved_amp_dtype).removeprefix("torch.")
 
     if df.height == 0:
-        resolved_shift = resolve_electron_shift(
+        _shift_mask, shift_by_inst, shift_support_by_inst = _resolve_electron_shift_mask_with_support(
             cfg.hidden_electron_shift,
             df,
             assets.c1_lib,
             tol_ppm=cfg.c1_tol_ppm,
             centroid_da=cfg.c1_centroid_da,
         )
+        resolved_shift_flag = bool(cfg.hidden_electron_shift in ("true", "on"))
         peak_alloc_mb, peak_resv_mb = _cuda_peak_mem_mb(device)
         report = {
             "schema": cfg.schema,
@@ -2616,7 +2811,9 @@ def predict_dataframe(
             "effective_iso_pair_budget": eff_iso_pair_budget,
             "peak_cuda_allocated_mb": peak_alloc_mb,
             "peak_cuda_reserved_mb": peak_resv_mb,
-            "resolved_electron_shift": bool(resolved_shift),
+            "resolved_electron_shift": resolved_shift_flag,
+            "electron_shift_by_instrument": dict(shift_by_inst),
+            "electron_shift_support_by_instrument": dict(shift_support_by_inst),
             "amp_dtype": amp_report,
             "force_fp16": casmi_device.force_fp16(),
             "elapsed_s": round(time.perf_counter() - t0, 3),
@@ -2647,7 +2844,7 @@ def predict_dataframe(
     n_mols = len(mol_ids)
 
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    resolved_shift = resolve_electron_shift(
+    resolved_shift, shift_by_inst, shift_support_by_inst = _resolve_electron_shift_mask_with_support(
         cfg.hidden_electron_shift,
         df,
         assets.c1_lib,
@@ -4035,7 +4232,9 @@ def predict_dataframe(
         "effective_iso_pair_budget": eff_iso_pair_budget,
         "peak_cuda_allocated_mb": peak_alloc_mb,
         "peak_cuda_reserved_mb": peak_resv_mb,
-        "resolved_electron_shift": bool(resolved_shift),
+        "resolved_electron_shift": bool(resolved_shift.any()),
+        "electron_shift_by_instrument": dict(shift_by_inst),
+        "electron_shift_support_by_instrument": dict(shift_support_by_inst),
         "amp_dtype": amp_report,
         "force_fp16": casmi_device.force_fp16(),
         "elapsed_s": round(time.perf_counter() - t0, 3),

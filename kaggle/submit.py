@@ -1004,6 +1004,10 @@ def run(
     shard_reports: list[dict] = []
     consistency: dict[str, set[object]] = {}
     shift_vals: set[bool] = set()
+    inst_shift_strong: dict[str, set[bool]] = {}
+    inst_shift_all: dict[str, set[bool]] = {}
+    n_shift_shards = 0
+    n_inst_shift_shards = 0
     peak_shard_rss_mb = 0.0
     peak_cuda_alloc_mb = 0.0
     peak_cuda_resv_mb = 0.0
@@ -1039,6 +1043,17 @@ def run(
                 consistency.setdefault(str_key, set()).add(str(rep[str_key]))
         if "resolved_electron_shift" in rep and rep["resolved_electron_shift"] is not None:
             shift_vals.add(bool(rep["resolved_electron_shift"]))
+            n_shift_shards += 1
+        raw_inst_shift = rep.get("electron_shift_by_instrument")
+        raw_inst_sup = rep.get("electron_shift_support_by_instrument")
+        if isinstance(raw_inst_shift, dict) and isinstance(raw_inst_sup, dict):
+            n_inst_shift_shards += 1
+            for inst_k, sh_v in raw_inst_shift.items():
+                inst_s = str(inst_k)
+                sh_b = bool(sh_v)
+                inst_shift_all.setdefault(inst_s, set()).add(sh_b)
+                if int(raw_inst_sup.get(inst_k, 0)) >= 5:
+                    inst_shift_strong.setdefault(inst_s, set()).add(sh_b)
         rss_info = rep.get("rss_mb")
         shard_rss = max(shard_os_rss.get(shard_idx, 0.0), _rep_rss_mb(rss_info))
         peak_shard_rss_mb = max(peak_shard_rss_mb, shard_rss)
@@ -1089,12 +1104,33 @@ def run(
             srep["c3_online_stats"] = rep["c3_online_stats"]
         if "resolved_electron_shift" in rep and rep["resolved_electron_shift"] is not None:
             srep["resolved_electron_shift"] = bool(rep["resolved_electron_shift"])
+        if isinstance(raw_inst_shift, dict):
+            srep["electron_shift_by_instrument"] = {str(k): bool(v) for k, v in raw_inst_shift.items()}
+        if isinstance(raw_inst_sup, dict):
+            srep["electron_shift_support_by_instrument"] = {str(k): int(v) for k, v in raw_inst_sup.items()}
         shard_reports.append(srep)
 
     for flag, vals in consistency.items():
         if len(vals) > 1:
             raise RuntimeError(f"inconsistent {flag} across shards: {sorted(vals, key=str)}")
-    if total_queries >= 50 and len(shift_vals) > 1:
+    shift_warnings: list[str] = []
+    has_inst_shift_meta = n_inst_shift_shards > 0 and n_inst_shift_shards == n_shift_shards
+    if has_inst_shift_meta:
+        for inst_s, vals in sorted(inst_shift_strong.items()):
+            if len(vals) > 1:
+                raise RuntimeError(
+                    f"inconsistent resolved_electron_shift across shards for instrument {inst_s!r}: {sorted(vals)}"
+                )
+        for inst_s, vals in sorted(inst_shift_all.items()):
+            if len(vals) > 1:
+                msg = f"minority-instrument electron shift differed across shards for {inst_s!r}: {sorted(vals)}"
+                shift_warnings.append(msg)
+                print(f"[submit] {msg}", file=sys.stderr, flush=True)
+        if not shift_warnings and len(shift_vals) > 1:
+            msg = f"per-instrument electron shift presence differed across shards: {sorted(shift_vals)}"
+            shift_warnings.append(msg)
+            print(f"[submit] {msg}", file=sys.stderr, flush=True)
+    elif total_queries >= 50 and len(shift_vals) > 1:
         raise RuntimeError(f"inconsistent resolved_electron_shift across shards: {sorted(shift_vals)}")
 
     for mid in missing_in_test:
@@ -1158,6 +1194,7 @@ def run(
             predict_s=proj_predict_s,
         ),
         "shard_reports": shard_reports,
+        **({"electron_shift_warnings": shift_warnings} if shift_warnings else {}),
     }
 
 

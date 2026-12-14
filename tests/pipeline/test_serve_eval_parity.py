@@ -958,7 +958,7 @@ def test_resolved_electron_shift_full_invariance_and_adduct_aliases(tmp_path, mo
     assert normalize_adduct_alias("[M+FA-H]-") == "[M+CH2O2-H]-"
     assert normalize_adduct_alias("[M+2FA-H]-") == "[M+2CH2O2-H]-"
     assert normalize_adduct_alias("[M+HAc-H]-") == "[M+C2H4O2-H]-"
-    assert normalize_adduct_alias("[M+ACN+H]+") == "[M+C2H3N+H]+"
+    assert normalize_adduct_alias("[M+ACN+H]+") == "[M+C2H4N]+"
     assert normalize_adduct_alias("[M+2ACN+H]+") == "[M+2C2H3N+H]+"
     assert normalize_adduct_alias("M+H") == "[M+H]+"
     assert normalize_adduct_alias("M-H") == "[M-H]-"
