@@ -187,6 +187,11 @@ class BayesianInterleaveParams:
     w_cat_ll_deficit: float = 0.0
     w_delta_ll_gen: float = 0.0
     ll_gen_ref: float = 0.75
+    w_cat_explained: float = 0.0
+    w_delta_bag: float = 0.0
+    w_delta_an: float = 0.0
+    w_gen_margin: float = 0.0
+    softmax_topk: int = 25
 
 
 DEFAULT_BAYESIAN_INTERLEAVE = BayesianInterleaveParams()
@@ -235,6 +240,11 @@ def scale_bayesian_params(
         w_cat_ll_deficit=params.w_cat_ll_deficit,
         w_delta_ll_gen=params.w_delta_ll_gen,
         ll_gen_ref=params.ll_gen_ref,
+        w_cat_explained=params.w_cat_explained,
+        w_delta_bag=params.w_delta_bag,
+        w_delta_an=params.w_delta_an,
+        w_gen_margin=params.w_gen_margin,
+        softmax_topk=params.softmax_topk,
     )
 
 
@@ -245,6 +255,30 @@ def _softmax(scores: np.ndarray, temp: float) -> np.ndarray:
     e = np.exp(np.clip(z, -60.0, 0.0))
     s = float(e.sum())
     return e / s if s > 0.0 else np.full(len(scores), 1.0 / len(scores), dtype=np.float64)
+
+
+def _softmax_topk(scores: np.ndarray, temp: float, topk: int) -> np.ndarray:
+    n = len(scores)
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+    k = int(topk)
+    if k <= 0 or n <= k:
+        return _softmax(scores, temp)
+    p_top = _softmax(scores[:k], temp)
+    t = max(float(temp), 1e-6)
+    anchor_s = float(scores[k - 1])
+    anchor_p = float(p_top[-1])
+    tail = scores[k:]
+    m = n - k
+    z_tail = (tail - anchor_s) / t
+    rank_decay = 1.0 - 1e-6 * (np.arange(1, m + 1, dtype=np.float64) / float(m + 1))
+    base_tail = anchor_p * np.exp(np.clip(z_tail, -50.0, 0.0))
+    p_tail = np.maximum(base_tail, 1e-29) * rank_decay
+    p_tail = np.minimum(p_tail, anchor_p * rank_decay)
+    out = np.empty(n, dtype=np.float64)
+    out[:k] = p_top
+    out[k:] = p_tail
+    return out
 
 
 def interleave_c3_bayesian_probs(
@@ -265,6 +299,9 @@ def interleave_c3_bayesian_probs(
     cat_top1_ll_gen: float | None = None,
     gen_ll_gen: np.ndarray | None = None,
     cat_anchor_ll_gen: float | None = None,
+    cat_top1_explained: float | None = None,
+    cat_top1_bag: float | None = None,
+    cat_top1_an: float | None = None,
     has_iso: bool = True,
     max_inject: int | None = None,
     max_rank: int = 25,
@@ -285,7 +322,11 @@ def interleave_c3_bayesian_probs(
             if len(cat_dedup) >= max_rank:
                 break
     cat_ord = np.asarray(cat_dedup, dtype=np.int64)
-    p_cat_only = _softmax(cat_s[cat_ord], params.temp_cat) if len(cat_ord) else np.zeros(0, dtype=np.float64)
+    p_cat_only = (
+        _softmax_topk(cat_s[cat_ord], params.temp_cat, params.softmax_topk)
+        if len(cat_ord)
+        else np.zeros(0, dtype=np.float64)
+    )
     cat_only = [(cat_keys[int(ci)], float(p_cat_only[pos])) for pos, ci in enumerate(cat_ord.tolist())]
     if not gen_keys or float(c1_prob) >= params.c1_veto or (max_inject is not None and max_inject <= 0):
         return cat_only
@@ -358,9 +399,31 @@ def interleave_c3_bayesian_probs(
             if top_g < len(ll_g) and math.isfinite(float(ll_g[top_g])):
                 delta_ll_gen = float(np.clip(float(ll_g[top_g]) - ref_ll_gen, -6.0, 6.0))
                 logit += float(params.w_delta_ll_gen) * delta_ll_gen
+    if has_iso and params.w_cat_explained != 0.0 and cat_top1_explained is not None:
+        exp_v = float(cat_top1_explained)
+        if math.isfinite(exp_v):
+            logit -= float(params.w_cat_explained) * float(np.clip(exp_v, 0.0, 1.0))
+    if params.w_delta_bag != 0.0 and cat_top1_bag is not None:
+        bag_c = float(cat_top1_bag)
+        bag_g = float(s1[top_g] + cr[top_g])
+        if math.isfinite(bag_c) and math.isfinite(bag_g):
+            delta_bag = float(np.clip(bag_g - bag_c, -12.0, 12.0))
+            logit += float(params.w_delta_bag) * delta_bag
+    if params.w_delta_an != 0.0 and cat_top1_an is not None:
+        an_c = float(cat_top1_an)
+        an_g = float(an[top_g])
+        if math.isfinite(an_c) and math.isfinite(an_g):
+            delta_an = float(np.clip(an_g - an_c, -2.0, 2.0))
+            logit += float(params.w_delta_an) * delta_an
+    if params.w_gen_margin != 0.0 and len(gen_ord) >= 2:
+        gen_margin = float(gen_sc[top_g] - gen_sc[int(gen_ord[1])])
+        if math.isfinite(gen_margin):
+            logit += float(params.w_gen_margin) * float(
+                np.log1p(max(gen_margin, 0.0) * max(float(params.margin_scale), 1e-6))
+            )
     pi_c3 = float(np.clip(1.0 / (1.0 + np.exp(-float(np.clip(logit, -30.0, 30.0)))), params.min_pi, params.max_pi))
 
-    p_cat = _softmax(cat_s[cat_ord], params.temp_cat)
+    p_cat = _softmax_topk(cat_s[cat_ord], params.temp_cat, params.softmax_topk)
     p_gen = _softmax(gen_sc[gen_ord], params.temp_gen)
     cat_key_set = {cat_keys[int(ci)] for ci in cat_ord.tolist()}
     comb: dict[str, float] = {}
@@ -404,6 +467,9 @@ def interleave_c3_bayesian(
     cat_top1_ll_gen: float | None = None,
     gen_ll_gen: np.ndarray | None = None,
     cat_anchor_ll_gen: float | None = None,
+    cat_top1_explained: float | None = None,
+    cat_top1_bag: float | None = None,
+    cat_top1_an: float | None = None,
     has_iso: bool = True,
     max_inject: int | None = None,
     max_rank: int = 25,
@@ -428,6 +494,9 @@ def interleave_c3_bayesian(
             cat_top1_ll_gen=cat_top1_ll_gen,
             gen_ll_gen=gen_ll_gen,
             cat_anchor_ll_gen=cat_anchor_ll_gen,
+            cat_top1_explained=cat_top1_explained,
+            cat_top1_bag=cat_top1_bag,
+            cat_top1_an=cat_top1_an,
             has_iso=has_iso,
             max_inject=max_inject,
             max_rank=max_rank,
