@@ -118,7 +118,7 @@ class PipelineConfig:
     c1_centroid_da: float = 0.0
     c1_inject_in_slate: bool | None = None
     c1_slate_min_sim: float = 0.45
-    c1_neural_rerank_w: float = 0.30
+    c1_neural_rerank_w: float | None = None
     hidden_electron_shift: str = "auto"
     use_isophys: bool = False
     use_c1_gate: bool = False
@@ -194,7 +194,8 @@ class PipelineConfig:
         if self.c1_inject_in_slate is not None:
             _require_bool("c1_inject_in_slate", self.c1_inject_in_slate)
         _require_float("c1_slate_min_sim", self.c1_slate_min_sim, min_val=0.0, max_val=1.0)
-        _require_float("c1_neural_rerank_w", self.c1_neural_rerank_w, min_val=0.0)
+        if self.c1_neural_rerank_w is not None:
+            _require_float("c1_neural_rerank_w", self.c1_neural_rerank_w, min_val=0.0)
         _require_bool("use_isophys", self.use_isophys)
         _require_bool("use_c1_gate", self.use_c1_gate)
         _require_bool("use_c1_extlib", self.use_c1_extlib)

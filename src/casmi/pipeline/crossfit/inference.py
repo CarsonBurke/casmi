@@ -1376,48 +1376,45 @@ def _lookup_catalogue_prior_scores(
     query_mass: list[float],
     assets: InferenceAssets,
     cfg: PipelineConfig,
-) -> list[list[float]]:
-    zeros = [[0.0] * len(sl) for sl in inj_smis_list]
-    if cfg.alpha_prior == 0.0 or getattr(assets.cat, "prior", None) is None:
-        return zeros
-
+) -> tuple[list[list[float]], list[np.ndarray]]:
+    want_prior = cfg.alpha_prior != 0.0 and getattr(assets.cat, "prior", None) is not None
     p_mean: np.ndarray | None = None
     p_spread: np.ndarray | None = None
     p_weight: np.ndarray | None = None
     cf_prior: scorer.Prior | None = None
     cf_dev: torch.device | None = None
-    if cfg.stage1_kind == "bag":
-        if assets.bag_prior is None or "weight" not in assets.bag_prior:
-            return zeros
-        p_weight = np.asarray(assets.bag_prior["weight"], dtype=np.float64)
-        p_mean = np.asarray(assets.bag_prior.get("mean", np.zeros_like(p_weight)), dtype=np.float64)
-        p_spread = np.asarray(assets.bag_prior.get("spread", np.ones_like(p_weight)), dtype=np.float64)
-    elif cfg.stage1_kind == "crossfit":
-        if assets.crossfit_prior is None:
-            return zeros
-        cf_prior = assets.crossfit_prior
-        cf_dev = next(cf_prior.parameters()).device
-    else:
-        return zeros
+    if want_prior:
+        if cfg.stage1_kind == "bag":
+            if assets.bag_prior is not None and "weight" in assets.bag_prior:
+                p_weight = np.asarray(assets.bag_prior["weight"], dtype=np.float64)
+                p_mean = np.asarray(assets.bag_prior.get("mean", np.zeros_like(p_weight)), dtype=np.float64)
+                p_spread = np.asarray(assets.bag_prior.get("spread", np.ones_like(p_weight)), dtype=np.float64)
+        elif cfg.stage1_kind == "crossfit" and assets.crossfit_prior is not None:
+            cf_prior = assets.crossfit_prior
+            cf_dev = next(cf_prior.parameters()).device
 
     ext_key_map: dict[str, int] = {}
     if getattr(assets.cat, "x", 0) > 0 and assets.ext_keys:
         ext_key_map = {k: idx for idx, k in enumerate(assets.ext_keys) if k}
 
-    score_cache: dict[tuple[str, str], float] = {}
-    out: list[list[float]] = []
+    score_cache: dict[tuple[str, str], tuple[float, bool]] = {}
+    out_scores: list[list[float]] = []
+    out_in_cat: list[np.ndarray] = []
     for q_i, smis_q, keys_q in zip(inj_q_idx, inj_smis_list, inj_keys_list, strict=True):
         q_m = query_mass[q_i]
         row_scores: list[float] = []
+        row_in_cat: list[bool] = []
         for smi_j, key_j in zip(smis_q, keys_q, strict=True):
             ck = (smi_j, key_j)
             cached = score_cache.get(ck)
             if cached is not None:
-                row_scores.append(cached)
+                row_scores.append(cached[0])
+                row_in_cat.append(cached[1])
                 continue
             cat_row = _lookup_catalogue_row_for_smiles(smi_j, key_j, q_m, assets, cfg, ext_key_map)
+            in_cat = cat_row >= 0
             val = 0.0
-            if 0 <= cat_row < len(assets.cat.prior):
+            if in_cat and want_prior and 0 <= cat_row < len(assets.cat.prior):
                 feat = np.asarray(assets.cat.prior[cat_row], dtype=np.float32)
                 if p_weight is not None and p_mean is not None and p_spread is not None:
                     v = float(((feat.astype(np.float64) - p_mean) / p_spread) @ p_weight)
@@ -1428,10 +1425,12 @@ def _lookup_catalogue_prior_scores(
                         v = float(cf_prior(torch.from_numpy(feat[None, :]).to(cf_dev)).item())
                     if math.isfinite(v):
                         val = v
-            score_cache[ck] = val
+            score_cache[ck] = (val, in_cat)
             row_scores.append(val)
-        out.append(row_scores)
-    return out
+            row_in_cat.append(in_cat)
+        out_scores.append(row_scores)
+        out_in_cat.append(np.asarray(row_in_cat, dtype=np.bool_))
+    return out_scores, out_in_cat
 
 
 def _score_c1_slate_chunked(
@@ -1948,7 +1947,11 @@ class InferenceAssets:
                 gate_updates["absent_floor"] = float(cfg.c1_absent_floor)
             if cfg.c1_neural_temp is not None:
                 gate_updates["neural_temp"] = float(cfg.c1_neural_temp)
+            if cfg.c1_neural_rerank_w is not None:
+                gate_updates["neural_rerank_w"] = float(cfg.c1_neural_rerank_w)
             c1_gate_model = replace(gate, **gate_updates) if gate_updates else gate
+            if c1_gate_model.needs_neural_c1 and (cfg.stage1_kind != "bag" or not bag_models):
+                raise ValueError("C1Gate v4 neural features require stage1_kind='bag' with at least one BagModel")
             assert train_path is not None
             ext_lib_dir: Path | None = None
             if cfg.use_c1_extlib:
@@ -2254,6 +2257,13 @@ def predict_dataframe(
         raise ValueError("cfg.use_isophys=True but assets.isophys_model is None")
     if cfg.use_c1_gate and (assets.c1_gate_model is None or assets.c1_lib is None):
         raise ValueError("cfg.use_c1_gate=True but assets.c1_gate_model or assets.c1_lib is None")
+    if (
+        cfg.use_c1_gate
+        and assets.c1_gate_model is not None
+        and assets.c1_gate_model.needs_neural_c1
+        and (cfg.stage1_kind != "bag" or not bag_models)
+    ):
+        raise ValueError("C1Gate v4 neural features require stage1_kind='bag' with at least one BagModel")
     if cfg.use_c1_gate and cfg.use_c1_extlib and not assets.has_c1_extlib:
         raise ValueError("cfg.use_c1_extlib=True but assets.has_c1_extlib is False")
     if cfg.use_analog and assets.analog_index is None:
@@ -2388,6 +2398,11 @@ def predict_dataframe(
         cfg.use_c1_gate
         and assets.c1_gate_model is not None
         and assets.c1_gate_model.needs_neural_c1
+    )
+    eff_c1_neural_rerank_w = (
+        float(cfg.c1_neural_rerank_w)
+        if cfg.c1_neural_rerank_w is not None
+        else (float(assets.c1_gate_model.neural_rerank_w) if assets.c1_gate_model is not None else 0.0)
     )
     c1_rank_mode = "v2" if c1_is_v3 else "v1"
     c1_top_lib = (
@@ -2616,7 +2631,7 @@ def predict_dataframe(
                                 peaks_cache=peaks_cache,
                                 max_peaks=cfg.max_peaks,
                                 above_precursor_da=cfg.above_precursor_da,
-                                rerank_w=cfg.c1_neural_rerank_w,
+                                rerank_w=eff_c1_neural_rerank_w,
                                 amp_dtype=bag_amp,
                                 stage_gpu=False,
                             )
@@ -2669,7 +2684,7 @@ def predict_dataframe(
                             peaks_cache=peaks_cache,
                             max_peaks=cfg.max_peaks,
                             above_precursor_da=cfg.above_precursor_da,
-                            rerank_w=cfg.c1_neural_rerank_w,
+                            rerank_w=eff_c1_neural_rerank_w,
                             amp_dtype=bag_amp,
                             stage_gpu=stage_gpu,
                         )
@@ -2708,6 +2723,7 @@ def predict_dataframe(
                     cand_keys[q_i] = ks
 
     c1_injected_pos: dict[int, list[int]] = {}
+    inj_absent_by_q: dict[int, set[str]] = {}
     if c1_inject and c1_hits_map:
         inj_q_idx: list[int] = []
         inj_smis_list: list[list[str]] = []
@@ -2743,7 +2759,7 @@ def predict_dataframe(
                 inj_smis_list.append(add_smis)
                 inj_keys_list.append(add_keys)
         if inj_q_idx:
-            inj_priors_list = _lookup_catalogue_prior_scores(
+            inj_priors_list, inj_in_cat_list = _lookup_catalogue_prior_scores(
                 inj_q_idx,
                 inj_smis_list,
                 inj_keys_list,
@@ -2751,6 +2767,14 @@ def predict_dataframe(
                 assets,
                 cfg,
             )
+            for pos, q_i in enumerate(inj_q_idx):
+                abs_ks = {
+                    key_j
+                    for key_j, in_cat_j in zip(inj_keys_list[pos], inj_in_cat_list[pos].tolist(), strict=True)
+                    if not in_cat_j and key_j
+                }
+                if abs_ks:
+                    inj_absent_by_q[q_i] = abs_ks
             if (
                 cfg.stage1_kind == "bag"
                 and bag_models
@@ -2800,11 +2824,20 @@ def predict_dataframe(
                     cand_prior[q_i] = np.concatenate([cand_prior[q_i], np.asarray(add_priors, dtype=np.float64)])
                     c1_injected_pos[q_i] = list(range(start_p, start_p + len(add_smis)))
 
-    c1_only_injected_keys: dict[int, set[str]] = {
-        q_i: {cand_keys[q_i][pos] for pos in pos_list if 0 <= pos < len(cand_keys[q_i]) and cand_keys[q_i][pos]}
-        for q_i, pos_list in c1_injected_pos.items()
-        if pos_list
-    }
+    c1_only_injected_keys: dict[int, set[str]] = {}
+    for q_i, pos_list in c1_injected_pos.items():
+        if not pos_list:
+            continue
+        abs_ks = inj_absent_by_q.get(q_i)
+        if not abs_ks:
+            continue
+        kept_abs = {
+            cand_keys[q_i][pos]
+            for pos in pos_list
+            if 0 <= pos < len(cand_keys[q_i]) and cand_keys[q_i][pos] in abs_ks
+        }
+        if kept_abs:
+            c1_only_injected_keys[q_i] = kept_abs
 
     iso_skipped_deadline = False
     iso_partial_deadline = 0

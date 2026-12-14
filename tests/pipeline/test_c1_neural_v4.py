@@ -258,6 +258,7 @@ def test_compute_c1_neural_similarities_math_masking_nan_safety_and_rerank(tmp_p
             },
         ]
     }
+    adducts_test = ["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+", "[M+NH4]+", "[M+H-H2O]+"]
     c1_gate.compute_c1_neural_similarities(
         [object()],
         {"Q1": q_bits_vec},
@@ -267,6 +268,7 @@ def test_compute_c1_neural_similarities_math_masking_nan_safety_and_rerank(tmp_p
         torch.device("cpu"),
         max_hits=8,
         min_classical_sim=0.40,
+        adduct_names=adducts_test,
         rerank_w=0.30,
         ref_encoder=_fake_ref_encoder,
     )
@@ -298,6 +300,7 @@ def test_compute_c1_neural_similarities_math_masking_nan_safety_and_rerank(tmp_p
         lib,
         nan_hits,
         torch.device("cpu"),
+        adduct_names=adducts_test,
         ref_encoder=_fake_ref_encoder,
     )
     assert nan_hits["Q_NAN"][0]["bitp_cos"] == 0.0
@@ -398,7 +401,7 @@ def test_c1_gate_v4_features_roundtrip_and_v3_v1_backward_compat(tmp_path):
     cfg = pipeline_cfg.PipelineConfig(use_c1_gate=True, c1_neural_rerank_w=0.25)
     assert pipeline_cfg.PipelineConfig.from_dict(cfg.to_dict()) == cfg
     legacy_cfg = {k: v for k, v in cfg.to_dict().items() if k != "c1_neural_rerank_w"}
-    assert pipeline_cfg.PipelineConfig.from_dict(legacy_cfg).c1_neural_rerank_w == pytest.approx(0.30)
+    assert pipeline_cfg.PipelineConfig.from_dict(legacy_cfg).c1_neural_rerank_w is None
 
 
 def test_fuse_bayes_c1_only_keys_no_eps_cat_slash_and_absent_floor():
@@ -830,3 +833,530 @@ def test_inference_v4_neural_staging_fusion_and_zero_disk_metric_keys(tmp_path, 
     res_v3 = inference.predict_dataframe(q_df, assets_v3, cfg, strict=True, return_intermediates=True)
     assert res_v3.report["has_c1_neural"] is False
     assert len(seen_neural_calls) == 0
+
+
+def test_redteam_oof_fit_folds_quantiles_and_cli_guard(monkeypatch):
+    mod = _load_fit_c1_gate_module()
+
+    parsed = mod.parse_bag_ckpt_by_fold(["0=/tmp/f0.pt", "1=/tmp/f1.pt"])
+    assert parsed == {0: Path("/tmp/f0.pt"), 1: Path("/tmp/f1.pt")}
+    with pytest.raises(ValueError, match="FOLD=PATH"):
+        mod.parse_bag_ckpt_by_fold(["bad_entry"])
+    with pytest.raises(ValueError, match="duplicate fold"):
+        mod.parse_bag_ckpt_by_fold(["1=/tmp/a.pt", "1=/tmp/b.pt"])
+
+    rng = np.random.default_rng(77)
+    ann_rows = []
+    cls_rows = []
+    all_rows = []
+    for i in range(150):
+        fold_i = i % 3
+        is_c1 = (i % 5) < 2
+        mid = f"M{i:03d}"
+        tr_k = f"KEY_{i:03d}"
+        ann_rows.append({
+            "bag": i,
+            "molecule_id": mid,
+            "class": 1 if is_c1 else 2,
+            "kind": "np",
+            "absent": False,
+            "tims": True,
+            "fold": fold_i,
+            "buffer": False,
+            "cluster": i,
+            "population": None,
+            "key": tr_k,
+        })
+        fp_bitp = 0.99 if fold_i == 2 else float(rng.uniform(0.30, 0.65))
+        tp_bitp = float(rng.uniform(0.88, 0.98))
+        if is_c1:
+            cls_rows.append({
+                "batch": 0,
+                "molecule_id": mid,
+                "rank": 0,
+                "key": tr_k,
+                "ik14": tr_k,
+                "smiles": "CCO",
+                "s1": 0.90,
+                "s1_mean": 0.88,
+                "s2": 0.60,
+                "margin": 0.25,
+                "s_noprec": 0.88,
+                "s_noprec_mean": 0.86,
+                "s_noprec_margin": 0.25,
+                "modcos_nl": 0.90,
+                "modcos_nl_mean": 0.88,
+                "frac_scans_ge50": 1.0,
+                "n_matched_frag": 20,
+                "n_frag": 20,
+                "same_adduct": 1.0,
+                "pmz_err_ppm": 0.5,
+                "n_ge50": 1,
+                "n_ge70": 1,
+                "n_ge80": 1,
+                "gap_to_best": 0.0,
+                "rank_score": 0.90,
+                "bitp_cos": tp_bitp,
+                "bitq_pearson": float(rng.uniform(0.80, 0.96)),
+            })
+        all_rows.append({
+            "batch": 0,
+            "molecule_id": mid,
+            "rank": 0,
+            "key": f"FP_{i}",
+            "ik14": f"FP_{i}",
+            "smiles": "CCC",
+            "s1": 0.85,
+            "s1_mean": 0.82,
+            "s2": 0.70,
+            "margin": 0.05,
+            "s_noprec": 0.84,
+            "s_noprec_mean": 0.80,
+            "s_noprec_margin": 0.05,
+            "modcos_nl": 0.86,
+            "modcos_nl_mean": 0.82,
+            "frac_scans_ge50": 0.7,
+            "n_matched_frag": 10,
+            "n_frag": 10,
+            "same_adduct": 1.0,
+            "pmz_err_ppm": 2.0,
+            "n_ge50": 2,
+            "n_ge70": 2,
+            "n_ge80": 1,
+            "gap_to_best": 0.0,
+            "rank_score": 0.85,
+            "bitp_cos": fp_bitp,
+            "bitq_pearson": 0.95 if fold_i == 2 else float(rng.uniform(0.10, 0.50)),
+        })
+
+    ann_df = pl.DataFrame(ann_rows)
+    df_cls = pl.DataFrame(cls_rows, schema=mod.LIB_FEATURE_SCHEMA)
+    df_all = pl.DataFrame(all_rows, schema=mod.LIB_FEATURE_SCHEMA)
+
+    gate_oof, diag_oof = mod.fit_gate_on_fit_folds(
+        ann_df,
+        df_cls,
+        df_all,
+        held_fold=0,
+        v4=True,
+        top_train_rank=5,
+        neural_rerank_w=0.30,
+        oof_fit_folds=[0, 1],
+    )
+    assert diag_oof["oof_fit_folds"] == [1]
+    assert diag_oof["fit_folds_used"] == [1]
+    assert diag_oof["fit_bitp_cos_fp"]["q90"] < 0.70
+    assert diag_oof["val_bitp_cos_fp"]["q90"] < 0.70
+    assert diag_oof["fit_bitp_cos_tp"]["med"] > 0.85
+    assert diag_oof["val_bitp_cos_tp"]["med"] > 0.85
+    assert diag_oof["fit_bitq_pearson_tp"]["n"] > 0
+    assert diag_oof["val_bitq_pearson_fp"]["n"] > 0
+    assert gate_oof.weight[gate_oof.feature_names.index("bitp_cos")] > 0.0
+
+    with pytest.raises(ValueError, match="no fit folds"):
+        mod.fit_gate_on_fit_folds(
+            ann_df,
+            df_cls,
+            df_all,
+            held_fold=0,
+            v4=True,
+            oof_fit_folds=[0],
+        )
+
+    monkeypatch.setattr("sys.argv", ["fit_c1_gate.py", "--v4", "--bag-ckpt", "/tmp/only_f0.pt"])
+    with pytest.raises(ValueError, match="in-sample"):
+        mod.main()
+
+
+def test_redteam_c1_only_keys_excludes_in_catalogue_rerank_inheritance_and_absent_floor(tmp_path, monkeypatch):
+    m0 = c1_gate.formula_mass("C10H14N2")
+    pmz_h = m0 + PROTON
+    frag_true = [65.0, 85.0, 105.0, 125.0, 145.0]
+    frag_its = [0.25, 0.5, 0.75, 0.9, 1.0]
+    smi_cat_top = "Cc1ccc(NC(=O)C)cc1"
+    smi_cat_missed = "CC(=O)Nc1ccccc1C"
+    smi_ab = "CN1CCC[C@H]1c2cccnc2"
+    mk_cat_top = str(metric_key(smi_cat_top))
+    mk_cat_missed = str(metric_key(smi_cat_missed))
+    mk_ab = str(metric_key(smi_ab))
+
+    train_p = tmp_path / "train.parquet"
+    pl.DataFrame({
+        "inchikey14": [mk_cat_missed, mk_ab],
+        "normalized_smiles": [smi_cat_missed, smi_ab],
+        "molecular_formula": ["C10H14N2", "C10H14N2"],
+        "precursor_mz": [pmz_h, pmz_h],
+        "ionization_mode": ["POSITIVE", "POSITIVE"],
+        "adduct": ["[M+H]+", "[M+H]+"],
+        "ms2_mzs": [frag_true, frag_true],
+        "ms2_normalized_intensities": [frag_its, frag_its],
+    }).write_parquet(train_p)
+    c1_lib = c1_gate.LibraryIndex(train_p)
+
+    bag_m = _tiny_bag_model(seed=13, count_bits=False)
+    adducts = ["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+", "[M+NH4]+", "[M+H-H2O]+"]
+    ext_smis = [smi_cat_top, smi_cat_missed]
+    ext_keys = [mk_cat_top, mk_cat_missed]
+    fake_cat = SimpleNamespace(n=0, x=2, prior=None, group_mass=None, group_off=None)
+
+    import casmi.models.inverse.bag.serve as bag_serve
+    import casmi.models.inverse.bag.smiles_score as bag_smi_score
+
+    class _FakeEngine:
+        def __init__(self, model, mols, spectra, dev):
+            self.pool = SimpleNamespace(shutdown=lambda wait=True: None)
+            self.amp_dtype = torch.float32
+
+    monkeypatch.setattr(bag_serve, "ServeEngine", _FakeEngine)
+    monkeypatch.setattr(
+        bag_serve,
+        "score_queries",
+        lambda engine, cat, scans, mass, **kw: (
+            [np.array([0], dtype=np.int64)],
+            [np.array([5.0], dtype=np.float64)],
+            [np.array([0.0], dtype=np.float64)],
+            [np.array([0.0], dtype=np.float64)],
+        ),
+    )
+    monkeypatch.setattr(
+        bag_smi_score,
+        "score_smiles_candidates",
+        lambda model, sp, sc, ms, sl, dev, **kw: (
+            [np.full(len(s), 0.0, dtype=np.float64) for s in sl],
+            [np.zeros(len(s), dtype=np.float64) for s in sl],
+        ),
+    )
+
+    seen_fuse_calls: list[dict] = []
+    orig_fuse = c1_gate.fuse_bayes
+
+    def _spy_fuse(*args, **kwargs):
+        seen_fuse_calls.append(dict(kwargs))
+        return orig_fuse(*args, **kwargs)
+
+    monkeypatch.setattr(c1_gate, "fuse_bayes", _spy_fuse)
+
+    seen_rerank_w: list[float] = []
+    orig_neural = c1_gate.score_c1_neural_from_query_spectra
+
+    def _spy_neural(*args, **kwargs):
+        seen_rerank_w.append(float(kwargs["rerank_w"]))
+        return orig_neural(*args, **kwargs)
+
+    monkeypatch.setattr(c1_gate, "score_c1_neural_from_query_spectra", _spy_neural)
+
+    d4 = len(c1_gate.FEATURE_NAMES_V4)
+    gate_v4 = c1_gate.C1Gate(
+        feature_names=c1_gate.FEATURE_NAMES_V4,
+        mean=(0.5,) * d4,
+        spread=(0.25,) * d4,
+        weight=tuple([0.0] * len(c1_gate.FEATURE_NAMES_V3) + [4.0, 2.0, 2.0]),
+        bias=-6.0,
+        min_s1=0.45,
+        absent_floor=0.35,
+        schema_version=c1_gate.C1_GATE_SCHEMA_V4,
+        rank_aware=True,
+        neural_rerank_w=0.42,
+    )
+    assets = inference.InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="bag",
+        cat=fake_cat,
+        store_smi=None,
+        ext_smi=ext_smis,
+        ext_keys=ext_keys,
+        bag_model=bag_m,
+        bag_models=(bag_m,),
+        bag_adduct_names=adducts,
+        bag_mols=SimpleNamespace(),
+        c1_gate_model=gate_v4,
+        c1_lib=c1_lib,
+    )
+    cfg_inherit = pipeline_cfg.PipelineConfig(
+        stage1_kind="bag",
+        use_c1_gate=True,
+        c1_mode="bayes_odds",
+        c1_eps_cat=0.25,
+        c1_inject_in_slate=True,
+        c1_slate_min_sim=0.45,
+        c1_neural_rerank_w=None,
+        hidden_electron_shift="false",
+    )
+    q_df = pl.DataFrame([{
+        "molecule_id": "Q0",
+        "precursor_mz": pmz_h,
+        "adduct": "[M+H]+",
+        "ionization_mode": "positive",
+        "ms2_mzs": frag_true,
+        "ms2_normalized_intensities": frag_its,
+        "collision_energy_ev": 20.0,
+    }])
+    inference.predict_dataframe(q_df, assets, cfg_inherit, strict=True)
+    assert seen_rerank_w == [pytest.approx(0.42)]
+    assert seen_fuse_calls[-1]["c1_only_keys"] == {mk_ab}
+    assert mk_cat_missed not in seen_fuse_calls[-1]["c1_only_keys"]
+
+    cfg_override_zero = pipeline_cfg.PipelineConfig(
+        stage1_kind="bag",
+        use_c1_gate=True,
+        c1_mode="bayes_odds",
+        c1_eps_cat=0.25,
+        c1_inject_in_slate=True,
+        c1_slate_min_sim=0.45,
+        c1_neural_rerank_w=0.0,
+        hidden_electron_shift="false",
+    )
+    inference.predict_dataframe(q_df, assets, cfg_override_zero, strict=True)
+    assert seen_rerank_w[-1] == pytest.approx(0.0)
+
+    n_f = len(c1_gate.FEATURE_NAMES_V3)
+    g_floor = c1_gate.C1Gate(
+        feature_names=c1_gate.FEATURE_NAMES_V3,
+        mean=(0.0,) * n_f,
+        spread=(1.0,) * n_f,
+        weight=(10.0,) + (0.0,) * (n_f - 1),
+        bias=-8.5,
+        min_s1=0.45,
+        absent_floor=0.35,
+        schema_version=c1_gate.C1_GATE_SCHEMA_V3,
+        rank_aware=True,
+    )
+    h_inj = {
+        "key": "INJ_HIT",
+        "smiles": "CCO",
+        "s1": 0.90,
+        "s1_mean": 0.90,
+        "margin": 0.2,
+        "s_noprec": 0.90,
+        "s_noprec_mean": 0.90,
+        "modcos_nl": 0.90,
+        "modcos_nl_mean": 0.90,
+        "frac_scans_ge50": 1.0,
+        "n_matched_frag": 20,
+        "same_adduct": 1.0,
+        "pmz_err_ppm": 0.5,
+        "n_ge70": 1,
+        "gap_to_best": 0.0,
+        "rank_score": 0.90,
+    }
+    h_uninj = {**h_inj, "key": "UNINJ_HIT2", "s1": 0.70, "s_noprec": 0.70, "modcos_nl": 0.70, "rank_score": 0.70}
+    assert 0.0 < g_floor.predict_prob(h_uninj) < g_floor.absent_floor
+    fused_keys = [
+        k
+        for k, _, _ in c1_gate.fuse_bayes(
+            ["CAT1", "INJ_HIT"],
+            np.array([3.0, 0.5]),
+            [h_inj, h_uninj],
+            g_floor,
+            mode="bayes_odds",
+            eps_cat=0.25,
+            scored_in_slate=True,
+            c1_only_keys={"INJ_HIT"},
+        )
+    ]
+    assert "INJ_HIT" in fused_keys
+    assert "UNINJ_HIT2" not in fused_keys
+
+    assets_cf = inference.InferenceAssets(
+        device=torch.device("cpu"),
+        stage1_kind="crossfit",
+        cat=fake_cat,
+        store_smi=None,
+        ext_smi=ext_smis,
+        ext_keys=ext_keys,
+        c1_gate_model=gate_v4,
+        c1_lib=c1_lib,
+    )
+    cfg_cf = pipeline_cfg.PipelineConfig(
+        stage1_kind="crossfit",
+        use_c1_gate=True,
+        hidden_electron_shift="false",
+    )
+    with pytest.raises(ValueError, match="stage1_kind='bag'"):
+        inference.predict_dataframe(q_df, assets_cf, cfg_cf, strict=True)
+
+
+def test_redteam_chunked_streaming_parity_canonical_dedup_adduct_guard_and_invalid_slot(tmp_path):
+    m0 = c1_gate.formula_mass("C10H14N2")
+    pmz_h = m0 + PROTON
+    adducts = ["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+", "[M+NH4]+", "[M+H-H2O]+"]
+    train_p = tmp_path / "train.parquet"
+    pl.DataFrame({
+        "inchikey14": [f"IKM{i:011d}" for i in range(6)],
+        "normalized_smiles": ["CN1CCC[C@H]1c2cccnc2"] * 6,
+        "molecular_formula": ["C10H14N2"] * 6,
+        "precursor_mz": [pmz_h] * 6,
+        "ionization_mode": ["POSITIVE"] * 6,
+        "adduct": ["[M+H]+"] * 6,
+        "ms2_mzs": [[65.0 + i * 3.0, 85.0 + i * 3.0, 105.0 + i * 3.0, 125.0 + i * 3.0] for i in range(6)],
+        "ms2_normalized_intensities": [[0.25, 0.5, 0.8, 1.0]] * 6,
+    }).write_parquet(train_p)
+    lib = c1_gate.LibraryIndex(train_p)
+    lib.mass[5] = float("nan")
+    lib.precursor[5] = float("nan")
+
+    bag_m = _tiny_bag_model(seed=29, count_bits=False)
+    q_df = pl.DataFrame({
+        "molecule_id": ["Q0", "Q1", "Q2"],
+        "precursor_mz": [pmz_h] * 3,
+        "ionization_mode": ["POSITIVE"] * 3,
+        "adduct": ["[M+H]+"] * 3,
+        "ms2_mzs": [
+            [65.0, 85.0, 105.0, 125.0],
+            [68.0, 88.0, 108.0, 128.0],
+            [71.0, 91.0, 111.0, 131.0],
+        ],
+        "ms2_normalized_intensities": [[0.25, 0.5, 0.8, 1.0]] * 3,
+    })
+    q_sp, q_neut = inference._pack_bag_scans(q_df, adducts, max_peaks=96, above_precursor_da=2.5, shift_pos=False)
+    q_scans_by_mid = {f"Q{i}": np.array([i, -1, -1, -1, -1, -1, -1], dtype=np.int32) for i in range(3)}
+    q_mass_by_mid = {f"Q{i}": float(q_neut[i]) for i in range(3)}
+
+    def _mk_hits_dict() -> dict[str, list[dict]]:
+        return {
+            "Q0": [
+                {"key": "A", "s1": 0.90, "s_noprec": 0.90, "modcos_nl": 0.90, "rank_score": 0.90, "ref_rows": [2, 0, 5]},
+                {"key": "B", "s1": 0.80, "s_noprec": 0.80, "modcos_nl": 0.80, "rank_score": 0.80, "ref_rows": [1]},
+                {"key": "C", "s1": 0.75, "s_noprec": 0.75, "modcos_nl": 0.75, "rank_score": 0.75, "ref_rows": [3]},
+            ],
+            "Q1": [
+                {"key": "A2", "s1": 0.88, "s_noprec": 0.88, "modcos_nl": 0.88, "rank_score": 0.88, "ref_rows": [0, 2, 5]},
+                {"key": "D", "s1": 0.78, "s_noprec": 0.78, "modcos_nl": 0.78, "rank_score": 0.78, "ref_rows": [4]},
+            ],
+            "Q2": [
+                {"key": "E", "s1": 0.85, "s_noprec": 0.85, "modcos_nl": 0.85, "rank_score": 0.85, "ref_rows": [2]},
+                {"key": "BAD", "s1": 0.82, "s_noprec": 0.82, "modcos_nl": 0.82, "rank_score": 0.82, "ref_rows": [5]},
+            ],
+        }
+
+    plan_bags, _, _ = c1_gate._collect_c1_neural_ref_plan(
+        lib,
+        _mk_hits_dict(),
+        eligible_mids={"Q0", "Q1", "Q2"},
+        max_hits=8,
+        min_classical_sim=0.40,
+    )
+    assert plan_bags.count((0, 2, 5)) == 1
+    assert len(plan_bags) == 6
+
+    hits_full = _mk_hits_dict()
+    hits_chunked = _mk_hits_dict()
+    c1_gate.score_c1_neural_from_query_spectra(
+        [bag_m],
+        q_sp,
+        q_scans_by_mid,
+        q_mass_by_mid,
+        lib,
+        hits_full,
+        torch.device("cpu"),
+        adduct_names=adducts,
+        ref_chunk_size=1024,
+        rerank_w=0.30,
+    )
+    c1_gate.score_c1_neural_from_query_spectra(
+        [bag_m],
+        q_sp,
+        q_scans_by_mid,
+        q_mass_by_mid,
+        lib,
+        hits_chunked,
+        torch.device("cpu"),
+        adduct_names=adducts,
+        ref_chunk_size=2,
+        rerank_w=0.30,
+    )
+    for mid in ("Q0", "Q1", "Q2"):
+        assert len(hits_full[mid]) == len(hits_chunked[mid])
+        for hf, hc in zip(hits_full[mid], hits_chunked[mid], strict=True):
+            assert hf["key"] == hc["key"]
+            assert abs(hf["bitp_cos"] - hc["bitp_cos"]) < 1e-5
+            assert abs(hf["bitq_pearson"] - hc["bitq_pearson"]) < 1e-5
+            assert abs(hf["rank_score"] - hc["rank_score"]) < 1e-5
+    bad_hit = next(h for h in hits_chunked["Q2"] if h["key"] == "BAD")
+    assert bad_hit["bitp_cos"] == 0.0
+    assert bad_hit["bitq_pearson"] == 0.0
+
+    q_bits_all, q_bitq_all = c1_gate.encode_bag_units_bits(
+        bag_m,
+        q_sp,
+        np.stack([q_scans_by_mid[f"Q{i}"] for i in range(3)], axis=0),
+        np.array([q_mass_by_mid[f"Q{i}"] for i in range(3)], dtype=np.float64),
+        torch.device("cpu"),
+    )
+    qb_map = {f"Q{i}": q_bits_all[i] for i in range(3)}
+    qq_map = {f"Q{i}": q_bitq_all[i] for i in range(3)}
+
+    def _det_ref_enc(model, ref_spectra, ref_scans, ref_mass, dev, *, batch_size, amp_dtype):
+        dim_e = q_bits_all.shape[1]
+        out_b = np.zeros((len(ref_scans), dim_e), dtype=np.float32)
+        out_q = np.zeros((len(ref_scans), dim_e), dtype=np.float32)
+        for j in range(len(ref_scans)):
+            s0 = int(ref_scans[j, 0])
+            base_v = float(ref_spectra.mz[s0, 0])
+            out_b[j] = np.sin(np.arange(dim_e, dtype=np.float32) * 0.01 + base_v)
+            out_q[j] = np.cos(np.arange(dim_e, dtype=np.float32) * 0.01 + base_v)
+        return out_b, out_q
+
+    hits_c1 = _mk_hits_dict()
+    hits_c2 = _mk_hits_dict()
+    c1_gate.compute_c1_neural_similarities(
+        [bag_m],
+        qb_map,
+        qq_map,
+        lib,
+        hits_c1,
+        torch.device("cpu"),
+        adduct_names=adducts,
+        ref_chunk_size=1024,
+        rerank_w=0.30,
+        ref_encoder=_det_ref_enc,
+    )
+    c1_gate.compute_c1_neural_similarities(
+        [bag_m],
+        qb_map,
+        qq_map,
+        lib,
+        hits_c2,
+        torch.device("cpu"),
+        adduct_names=adducts,
+        ref_chunk_size=2,
+        rerank_w=0.30,
+        ref_encoder=_det_ref_enc,
+    )
+    for mid in ("Q0", "Q1", "Q2"):
+        for h1, h2 in zip(hits_c1[mid], hits_c2[mid], strict=True):
+            assert h1["bitp_cos"] == h2["bitp_cos"]
+            assert h1["bitq_pearson"] == h2["bitq_pearson"]
+
+    with pytest.raises(ValueError, match="adduct_names"):
+        c1_gate.compute_c1_neural_similarities(
+            [bag_m],
+            qb_map,
+            qq_map,
+            lib,
+            _mk_hits_dict(),
+            torch.device("cpu"),
+            adduct_names=None,
+        )
+    with pytest.raises(ValueError, match="adduct_names"):
+        c1_gate.compute_c1_neural_similarities(
+            [bag_m],
+            qb_map,
+            qq_map,
+            lib,
+            _mk_hits_dict(),
+            torch.device("cpu"),
+            adduct_names=[],
+        )
+    sp_no_names = SimpleNamespace()
+    with pytest.raises(ValueError, match="adduct_names"):
+        c1_gate.score_c1_neural_from_query_spectra(
+            [bag_m],
+            sp_no_names,
+            q_scans_by_mid,
+            q_mass_by_mid,
+            lib,
+            _mk_hits_dict(),
+            torch.device("cpu"),
+            adduct_names=None,
+        )

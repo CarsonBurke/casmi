@@ -1473,7 +1473,7 @@ def _collect_c1_neural_ref_plan(
                         break
             if not dedup_r:
                 continue
-            r_tuple = tuple(dedup_r)
+            r_tuple = tuple(sorted(dedup_r))
             bag_idx = uniq_bags.get(r_tuple)
             if bag_idx is None:
                 bag_idx = len(bag_list)
@@ -1524,6 +1524,46 @@ def _apply_c1_neural_results(
     return c1_hits_by_q
 
 
+def _build_ref_bag_tensors(
+    c1_lib: LibraryIndex,
+    bag_list: list[tuple[int, ...]],
+    uniq_ri: list[int],
+    peaks: dict[int, tuple[np.ndarray, np.ndarray]],
+    adduct_names: list[str],
+    *,
+    max_peaks: int,
+    above_precursor_da: float,
+    max_scans: int,
+) -> tuple[SimpleNamespace, np.ndarray, np.ndarray, np.ndarray, dict[int, int]]:
+    ref_spectra, ref_neutral = _pack_lib_ref_spectra(
+        c1_lib,
+        uniq_ri,
+        peaks,
+        adduct_names,
+        max_peaks=max_peaks,
+        above_precursor_da=above_precursor_da,
+    )
+    ri_to_slot = {ri: idx for idx, ri in enumerate(uniq_ri)}
+    n_ref_bags = len(bag_list)
+    ref_scans = np.full((n_ref_bags, max_scans), -1, dtype=np.int32)
+    ref_mass = np.zeros(n_ref_bags, dtype=np.float64)
+    valid_ref_bag = np.zeros(n_ref_bags, dtype=np.bool_)
+    for b_idx, r_tuple in enumerate(bag_list):
+        slots = [
+            ri_to_slot[r]
+            for r in r_tuple
+            if math.isfinite(float(ref_neutral[ri_to_slot[r]])) and float(ref_neutral[ri_to_slot[r]]) > 0.0
+        ]
+        if slots:
+            ref_scans[b_idx, : len(slots)] = slots
+            ms = ref_neutral[np.asarray(slots, dtype=np.int64)]
+            ref_mass[b_idx] = float(np.median(ms))
+            valid_ref_bag[b_idx] = True
+    valid_bag_idx = np.flatnonzero(valid_ref_bag)
+    bag_to_valid = {int(b): j for j, b in enumerate(valid_bag_idx.tolist())}
+    return ref_spectra, ref_scans, ref_mass, valid_bag_idx, bag_to_valid
+
+
 def compute_c1_neural_similarities(
     bag_models: Sequence[object] | object,
     query_bits: Mapping[str, np.ndarray] | Sequence[Mapping[str, np.ndarray]] | None,
@@ -1535,6 +1575,7 @@ def compute_c1_neural_similarities(
     max_hits: int = 8,
     min_classical_sim: float = 0.40,
     batch_size: int = 256,
+    ref_chunk_size: int = 1024,
     adduct_names: Sequence[str] | None = None,
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
     max_peaks: int = 96,
@@ -1555,6 +1596,11 @@ def compute_c1_neural_similarities(
                 h.setdefault("bitp_cos", 0.0)
                 h.setdefault("bitq_pearson", 0.0)
         return c1_hits_by_q
+
+    if adduct_names is None or len(adduct_names) == 0:
+        raise ValueError("adduct_names must be a non-empty sequence matching the BagModel adduct vocab")
+    eff_adducts = list(adduct_names)
+    eff_ref_chunk = max(1, int(ref_chunk_size))
 
     q_bits_list: list[Mapping[str, np.ndarray]] = (
         [query_bits] if isinstance(query_bits, Mapping) else (list(query_bits) if query_bits is not None else [])
@@ -1582,33 +1628,24 @@ def compute_c1_neural_similarities(
     peaks = peaks_cache if peaks_cache is not None else {}
     c1_lib.load_peaks(set(uniq_ri), peaks)
 
-    eff_adducts = list(adduct_names) if adduct_names is not None else ["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+", "[M+NH4]+"]
-    ref_spectra, ref_neutral = _pack_lib_ref_spectra(
+    ref_spectra, ref_scans, ref_mass, valid_bag_idx, bag_to_valid = _build_ref_bag_tensors(
         c1_lib,
+        bag_list,
         uniq_ri,
         peaks,
         eff_adducts,
         max_peaks=max_peaks,
         above_precursor_da=above_precursor_da,
+        max_scans=MAX_SCANS,
     )
-    ri_to_slot = {ri: idx for idx, ri in enumerate(uniq_ri)}
-    n_ref_bags = len(bag_list)
-    ref_scans = np.full((n_ref_bags, MAX_SCANS), -1, dtype=np.int32)
-    ref_mass = np.zeros(n_ref_bags, dtype=np.float64)
-    valid_ref_bag = np.zeros(n_ref_bags, dtype=np.bool_)
-    for b_idx, r_tuple in enumerate(bag_list):
-        slots = [ri_to_slot[r] for r in r_tuple]
-        ref_scans[b_idx, : len(slots)] = slots
-        ms = ref_neutral[np.asarray(slots, dtype=np.int64)]
-        ms = ms[np.isfinite(ms) & (ms > 0.0)]
-        if len(ms):
-            ref_mass[b_idx] = float(np.median(ms))
-            valid_ref_bag[b_idx] = True
-
-    valid_bag_idx = np.flatnonzero(valid_ref_bag)
     if len(valid_bag_idx) == 0:
         return c1_hits_by_q
-    bag_to_valid = {int(b): j for j, b in enumerate(valid_bag_idx.tolist())}
+
+    pairs_by_valid_bag: dict[int, list[tuple[str, int]]] = {}
+    for mid, idx_h, b_idx in pairs:
+        vb = bag_to_valid.get(b_idx)
+        if vb is not None:
+            pairs_by_valid_bag.setdefault(vb, []).append((mid, idx_h))
 
     dev = torch.device(device) if not isinstance(device, torch.device) else device
     sum_bp: dict[tuple[str, int], float] = {}
@@ -1620,89 +1657,104 @@ def compute_c1_neural_similarities(
         qq_map = q_bitq_list[m_idx] if m_idx < len(q_bitq_list) else None
         if qb_map is None and qq_map is None:
             continue
+        q_p_cache: dict[str, tuple[np.ndarray, bool]] = {}
+        q_q_cache: dict[str, tuple[np.ndarray, bool]] = {}
         moved = False
         if stage_gpu and dev.type == "cuda" and hasattr(model, "to"):
             model.to(dev)
             moved = True
         try:
-            if ref_encoder is not None:
-                ref_bits, ref_bitq = ref_encoder(
-                    model,
-                    ref_spectra,
-                    ref_scans[valid_bag_idx],
-                    ref_mass[valid_bag_idx],
-                    dev,
-                    batch_size=batch_size,
-                    amp_dtype=amp_dtype,
-                )
-            else:
-                ref_bits, ref_bitq = encode_bag_units_bits(
-                    model,
-                    ref_spectra,
-                    ref_scans[valid_bag_idx],
-                    ref_mass[valid_bag_idx],
-                    dev,
-                    batch_size=batch_size,
-                    amp_dtype=amp_dtype,
-                )
+            for ch_start in range(0, len(valid_bag_idx), eff_ref_chunk):
+                ch_end = min(ch_start + eff_ref_chunk, len(valid_bag_idx))
+                ch_bags = valid_bag_idx[ch_start:ch_end]
+                if ref_encoder is not None:
+                    ref_bits, ref_bitq = ref_encoder(
+                        model,
+                        ref_spectra,
+                        ref_scans[ch_bags],
+                        ref_mass[ch_bags],
+                        dev,
+                        batch_size=batch_size,
+                        amp_dtype=amp_dtype,
+                    )
+                else:
+                    ref_bits, ref_bitq = encode_bag_units_bits(
+                        model,
+                        ref_spectra,
+                        ref_scans[ch_bags],
+                        ref_mass[ch_bags],
+                        dev,
+                        batch_size=batch_size,
+                        amp_dtype=amp_dtype,
+                    )
+                if ref_bits.shape[0] != len(ch_bags) or ref_bits.shape[1] == 0:
+                    del ref_bits, ref_bitq
+                    continue
+                r_p_norm, r_p_ok = _sigmoid_l2_norm_rows(ref_bits)
+                r_q_norm, r_q_ok = _pearson_l2_norm_rows(ref_bitq)
+                del ref_bits, ref_bitq
+                dim = r_p_norm.shape[1]
+
+                for local_j in range(len(ch_bags)):
+                    vb = ch_start + local_j
+                    vb_pairs = pairs_by_valid_bag.get(vb)
+                    if not vb_pairs:
+                        continue
+                    for mid, idx_h in vb_pairs:
+                        bp_val = 0.0
+                        has_any = False
+                        if qb_map is not None and mid in qb_map and r_p_ok[local_j]:
+                            qc = q_p_cache.get(mid)
+                            if qc is None:
+                                raw_v = qb_map[mid]
+                                vec_np = (
+                                    raw_v.detach().float().cpu().numpy()
+                                    if isinstance(raw_v, torch.Tensor)
+                                    else np.asarray(raw_v, dtype=np.float32)
+                                )
+                                if vec_np.ndim == 1 and vec_np.shape[0] == dim:
+                                    pn, pok = _sigmoid_l2_norm_rows(vec_np)
+                                    qc = (pn[0], bool(pok[0]))
+                                else:
+                                    qc = (np.zeros(0, dtype=np.float32), False)
+                                q_p_cache[mid] = qc
+                            if qc[1] and qc[0].shape[0] == dim:
+                                v_dot = float(np.dot(qc[0], r_p_norm[local_j]))
+                                bp_val = float(np.clip(v_dot, -1.0, 1.0)) if np.isfinite(v_dot) else 0.0
+                                has_any = True
+
+                        bq_val = 0.0
+                        if qq_map is not None and mid in qq_map and r_q_ok[local_j]:
+                            qcq = q_q_cache.get(mid)
+                            if qcq is None:
+                                raw_vq = qq_map[mid]
+                                vec_q = (
+                                    raw_vq.detach().float().cpu().numpy()
+                                    if isinstance(raw_vq, torch.Tensor)
+                                    else np.asarray(raw_vq, dtype=np.float32)
+                                )
+                                if vec_q.ndim == 1 and vec_q.shape[0] == dim:
+                                    qn, qok = _pearson_l2_norm_rows(vec_q)
+                                    qcq = (qn[0], bool(qok[0]))
+                                else:
+                                    qcq = (np.zeros(0, dtype=np.float32), False)
+                                q_q_cache[mid] = qcq
+                            if qcq[1] and qcq[0].shape[0] == dim:
+                                v_dot_q = float(np.dot(qcq[0], r_q_norm[local_j]))
+                                bq_val = float(np.clip(v_dot_q, -1.0, 1.0)) if np.isfinite(v_dot_q) else 0.0
+                                has_any = True
+
+                        if has_any:
+                            pk = (mid, idx_h)
+                            sum_bp[pk] = sum_bp.get(pk, 0.0) + bp_val
+                            sum_bq[pk] = sum_bq.get(pk, 0.0) + bq_val
+                            cnt_pair[pk] = cnt_pair.get(pk, 0) + 1
+                del r_p_norm, r_p_ok, r_q_norm, r_q_ok
         finally:
             if moved and hasattr(model, "to"):
                 model.to(torch.device("cpu"))
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-
-        if ref_bits.shape[0] != len(valid_bag_idx) or ref_bits.shape[1] == 0:
-            continue
-        r_p_norm, r_p_ok = _sigmoid_l2_norm_rows(ref_bits)
-        r_q_norm, r_q_ok = _pearson_l2_norm_rows(ref_bitq)
-        dim = r_p_norm.shape[1]
-
-        q_p_cache: dict[str, tuple[np.ndarray, bool]] = {}
-        q_q_cache: dict[str, tuple[np.ndarray, bool]] = {}
-        for mid, idx_h, b_idx in pairs:
-            vb = bag_to_valid.get(b_idx)
-            if vb is None:
-                continue
-            bp_val = 0.0
-            has_any = False
-            if qb_map is not None and mid in qb_map and r_p_ok[vb]:
-                qc = q_p_cache.get(mid)
-                if qc is None:
-                    raw_v = qb_map[mid]
-                    vec_np = raw_v.detach().float().cpu().numpy() if isinstance(raw_v, torch.Tensor) else np.asarray(raw_v, dtype=np.float32)
-                    if vec_np.ndim == 1 and vec_np.shape[0] == dim:
-                        pn, pok = _sigmoid_l2_norm_rows(vec_np)
-                        qc = (pn[0], bool(pok[0]))
-                    else:
-                        qc = (np.zeros(0, dtype=np.float32), False)
-                    q_p_cache[mid] = qc
-                if qc[1]:
-                    v_dot = float(np.dot(qc[0], r_p_norm[vb]))
-                    bp_val = float(np.clip(v_dot, -1.0, 1.0)) if np.isfinite(v_dot) else 0.0
-                    has_any = True
-
-            bq_val = 0.0
-            if qq_map is not None and mid in qq_map and r_q_ok[vb]:
-                qcq = q_q_cache.get(mid)
-                if qcq is None:
-                    raw_vq = qq_map[mid]
-                    vec_q = raw_vq.detach().float().cpu().numpy() if isinstance(raw_vq, torch.Tensor) else np.asarray(raw_vq, dtype=np.float32)
-                    if vec_q.ndim == 1 and vec_q.shape[0] == dim:
-                        qn, qok = _pearson_l2_norm_rows(vec_q)
-                        qcq = (qn[0], bool(qok[0]))
-                    else:
-                        qcq = (np.zeros(0, dtype=np.float32), False)
-                    q_q_cache[mid] = qcq
-                if qcq[1]:
-                    v_dot_q = float(np.dot(qcq[0], r_q_norm[vb]))
-                    bq_val = float(np.clip(v_dot_q, -1.0, 1.0)) if np.isfinite(v_dot_q) else 0.0
-                    has_any = True
-
-            if has_any:
-                pk = (mid, idx_h)
-                sum_bp[pk] = sum_bp.get(pk, 0.0) + bp_val
-                sum_bq[pk] = sum_bq.get(pk, 0.0) + bq_val
-                cnt_pair[pk] = cnt_pair.get(pk, 0) + 1
 
     return _apply_c1_neural_results(c1_hits_by_q, sum_bp, sum_bq, cnt_pair, rerank_w=rerank_w)
 
@@ -1719,6 +1771,7 @@ def score_c1_neural_from_query_spectra(
     max_hits: int = 8,
     min_classical_sim: float = 0.40,
     batch_size: int = 256,
+    ref_chunk_size: int = 1024,
     adduct_names: Sequence[str] | None = None,
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
     max_peaks: int = 96,
@@ -1738,6 +1791,12 @@ def score_c1_neural_from_query_spectra(
                 h.setdefault("bitp_cos", 0.0)
                 h.setdefault("bitq_pearson", 0.0)
         return c1_hits_by_q
+
+    raw_adducts = adduct_names if adduct_names is not None else getattr(query_spectra, "names", None)
+    if raw_adducts is None or len(raw_adducts) == 0:
+        raise ValueError("adduct_names must be a non-empty sequence matching the BagModel adduct vocab")
+    eff_adducts = list(raw_adducts)
+    eff_ref_chunk = max(1, int(ref_chunk_size))
 
     eligible_mids = {
         mid
@@ -1762,37 +1821,24 @@ def score_c1_neural_from_query_spectra(
 
     peaks = peaks_cache if peaks_cache is not None else {}
     c1_lib.load_peaks(set(uniq_ri), peaks)
-    eff_adducts = (
-        list(adduct_names)
-        if adduct_names is not None
-        else list(getattr(query_spectra, "names", ["[M+H]+", "[M-H]-", "[M+Na]+", "[M+K]+", "[M+NH4]+"]))
-    )
-    ref_spectra, ref_neutral = _pack_lib_ref_spectra(
+    ref_spectra, ref_scans, ref_mass, valid_bag_idx, bag_to_valid = _build_ref_bag_tensors(
         c1_lib,
+        bag_list,
         uniq_ri,
         peaks,
         eff_adducts,
         max_peaks=max_peaks,
         above_precursor_da=above_precursor_da,
+        max_scans=MAX_SCANS,
     )
-    ri_to_slot = {ri: idx for idx, ri in enumerate(uniq_ri)}
-    n_ref_bags = len(bag_list)
-    ref_scans = np.full((n_ref_bags, MAX_SCANS), -1, dtype=np.int32)
-    ref_mass = np.zeros(n_ref_bags, dtype=np.float64)
-    valid_ref_bag = np.zeros(n_ref_bags, dtype=np.bool_)
-    for b_idx, r_tuple in enumerate(bag_list):
-        slots = [ri_to_slot[r] for r in r_tuple]
-        ref_scans[b_idx, : len(slots)] = slots
-        ms = ref_neutral[np.asarray(slots, dtype=np.int64)]
-        ms = ms[np.isfinite(ms) & (ms > 0.0)]
-        if len(ms):
-            ref_mass[b_idx] = float(np.median(ms))
-            valid_ref_bag[b_idx] = True
-
-    valid_bag_idx = np.flatnonzero(valid_ref_bag)
     if len(valid_bag_idx) == 0:
         return c1_hits_by_q
-    bag_to_valid = {int(b): j for j, b in enumerate(valid_bag_idx.tolist())}
+
+    pairs_by_valid_bag: dict[int, list[tuple[str, int]]] = {}
+    for mid, idx_h, b_idx in pairs:
+        vb = bag_to_valid.get(b_idx)
+        if vb is not None:
+            pairs_by_valid_bag.setdefault(vb, []).append((mid, idx_h))
 
     dev = torch.device(device) if not isinstance(device, torch.device) else device
     sum_bp: dict[tuple[str, int], float] = {}
@@ -1814,49 +1860,65 @@ def score_c1_neural_from_query_spectra(
                 batch_size=batch_size,
                 amp_dtype=amp_dtype,
             )
-            r_bits, r_bitq = encode_bag_units_bits(
-                model,
-                ref_spectra,
-                ref_scans[valid_bag_idx],
-                ref_mass[valid_bag_idx],
-                dev,
-                batch_size=batch_size,
-                amp_dtype=amp_dtype,
-            )
+            if q_bits.shape[1] == 0:
+                del q_bits, q_bitq
+                continue
+            q_p_norm, q_p_ok = _sigmoid_l2_norm_rows(q_bits)
+            q_q_norm, q_q_ok = _pearson_l2_norm_rows(q_bitq)
+            del q_bits, q_bitq
+            q_dim = q_p_norm.shape[1]
+
+            for ch_start in range(0, len(valid_bag_idx), eff_ref_chunk):
+                ch_end = min(ch_start + eff_ref_chunk, len(valid_bag_idx))
+                ch_bags = valid_bag_idx[ch_start:ch_end]
+                r_bits, r_bitq = encode_bag_units_bits(
+                    model,
+                    ref_spectra,
+                    ref_scans[ch_bags],
+                    ref_mass[ch_bags],
+                    dev,
+                    batch_size=batch_size,
+                    amp_dtype=amp_dtype,
+                )
+                if r_bits.shape[0] != len(ch_bags) or r_bits.shape[1] != q_dim:
+                    del r_bits, r_bitq
+                    continue
+                r_p_norm, r_p_ok = _sigmoid_l2_norm_rows(r_bits)
+                r_q_norm, r_q_ok = _pearson_l2_norm_rows(r_bitq)
+                del r_bits, r_bitq
+
+                for local_j in range(len(ch_bags)):
+                    vb = ch_start + local_j
+                    vb_pairs = pairs_by_valid_bag.get(vb)
+                    if not vb_pairs:
+                        continue
+                    for mid, idx_h in vb_pairs:
+                        qi = mid_to_qi.get(mid)
+                        if qi is None:
+                            continue
+                        bp_val = 0.0
+                        bq_val = 0.0
+                        has_any = False
+                        if q_p_ok[qi] and r_p_ok[local_j]:
+                            v_dot = float(np.dot(q_p_norm[qi], r_p_norm[local_j]))
+                            bp_val = float(np.clip(v_dot, -1.0, 1.0)) if np.isfinite(v_dot) else 0.0
+                            has_any = True
+                        if q_q_ok[qi] and r_q_ok[local_j]:
+                            v_dot_q = float(np.dot(q_q_norm[qi], r_q_norm[local_j]))
+                            bq_val = float(np.clip(v_dot_q, -1.0, 1.0)) if np.isfinite(v_dot_q) else 0.0
+                            has_any = True
+                        if has_any:
+                            pk = (mid, idx_h)
+                            sum_bp[pk] = sum_bp.get(pk, 0.0) + bp_val
+                            sum_bq[pk] = sum_bq.get(pk, 0.0) + bq_val
+                            cnt_pair[pk] = cnt_pair.get(pk, 0) + 1
+                del r_p_norm, r_p_ok, r_q_norm, r_q_ok
+            del q_p_norm, q_p_ok, q_q_norm, q_q_ok
         finally:
             if moved and hasattr(model, "to"):
                 model.to(torch.device("cpu"))
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-
-        if q_bits.shape[1] == 0 or r_bits.shape[1] == 0 or q_bits.shape[1] != r_bits.shape[1]:
-            continue
-        q_p_norm, q_p_ok = _sigmoid_l2_norm_rows(q_bits)
-        q_q_norm, q_q_ok = _pearson_l2_norm_rows(q_bitq)
-        r_p_norm, r_p_ok = _sigmoid_l2_norm_rows(r_bits)
-        r_q_norm, r_q_ok = _pearson_l2_norm_rows(r_bitq)
-
-        for mid, idx_h, b_idx in pairs:
-            vb = bag_to_valid.get(b_idx)
-            qi = mid_to_qi.get(mid)
-            if vb is None or qi is None:
-                continue
-            bp_val = 0.0
-            bq_val = 0.0
-            has_any = False
-            if q_p_ok[qi] and r_p_ok[vb]:
-                v_dot = float(np.dot(q_p_norm[qi], r_p_norm[vb]))
-                bp_val = float(np.clip(v_dot, -1.0, 1.0)) if np.isfinite(v_dot) else 0.0
-                has_any = True
-            if q_q_ok[qi] and r_q_ok[vb]:
-                v_dot_q = float(np.dot(q_q_norm[qi], r_q_norm[vb]))
-                bq_val = float(np.clip(v_dot_q, -1.0, 1.0)) if np.isfinite(v_dot_q) else 0.0
-                has_any = True
-            if has_any:
-                pk = (mid, idx_h)
-                sum_bp[pk] = sum_bp.get(pk, 0.0) + bp_val
-                sum_bq[pk] = sum_bq.get(pk, 0.0) + bq_val
-                cnt_pair[pk] = cnt_pair.get(pk, 0) + 1
 
     return _apply_c1_neural_results(c1_hits_by_q, sum_bp, sum_bq, cnt_pair, rerank_w=rerank_w)
 
@@ -2354,7 +2416,7 @@ def fuse_bayes(
             if not gate.is_v3 and idx_h > 0:
                 p *= 0.5
             k = str(h["key"])
-            if not scored_in_slate and k not in best_cat and p < gate.absent_floor:
+            if k not in best_cat and p < gate.absent_floor:
                 continue
             if mode == "bayes_odds" and k in q_probs and (c1_only_set is None or k not in c1_only_set):
                 p *= (q_probs[k] + eps_cat * u) / (q_probs[k] + u)

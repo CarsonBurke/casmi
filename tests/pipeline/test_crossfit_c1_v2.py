@@ -512,8 +512,19 @@ def test_fuse_bayes_top1_envelope_no_saturation_no_half_kill_and_scored_in_slate
     low_absent_hit = [_mk_hit("EXT_LOW", 0.70)]
     assert 0.0 < g_v3.predict_prob(low_absent_hit[0]) < g_v3.absent_floor
     r_drop = [k for k, _, _ in c1_gate.fuse_bayes(keys, scores, low_absent_hit, g_v3, scored_in_slate=False)]
-    r_keep = [k for k, _, _ in c1_gate.fuse_bayes(keys, scores, low_absent_hit, g_v3, scored_in_slate=True)]
+    r_drop_uninj = [k for k, _, _ in c1_gate.fuse_bayes(keys, scores, low_absent_hit, g_v3, scored_in_slate=True)]
+    r_keep = [
+        k
+        for k, _, _ in c1_gate.fuse_bayes(
+            keys + ["EXT_LOW"],
+            np.append(scores, 0.5),
+            low_absent_hit,
+            g_v3,
+            scored_in_slate=True,
+        )
+    ]
     assert "EXT_LOW" not in r_drop
+    assert "EXT_LOW" not in r_drop_uninj
     assert "EXT_LOW" in r_keep
 
     g_sat = c1_gate.C1Gate(

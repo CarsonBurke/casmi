@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -19,6 +20,7 @@ OUT = panel.RUNS / "c1_gate"
 FEATURES_SCHEMA_V2 = "c1_lib_features_v2"
 FEATURES_SCHEMA_V4 = "c1_lib_features_v4"
 FEATURES_SCHEMA_V5 = "c1_lib_features_v5_neural"
+FEATURES_SCHEMA_V5_OOF = "c1_lib_features_v5_neural_oof"
 LIB_FEATURE_SCHEMA = {
     "batch": pl.Int64,
     "molecule_id": pl.String,
@@ -167,6 +169,39 @@ def _encode_query_frame_bits(
     return bits_map, bitq_map
 
 
+def parse_bag_ckpt_by_fold(items: Sequence[str] | None) -> dict[int, Path]:
+    out: dict[int, Path] = {}
+    for raw in items or ():
+        text = str(raw).strip()
+        if "=" not in text:
+            raise ValueError(f"--bag-ckpt-by-fold entry must be FOLD=PATH, got {raw!r}")
+        fold_s, path_s = text.split("=", 1)
+        fold_s = fold_s.strip()
+        path_s = path_s.strip()
+        if not fold_s or not path_s:
+            raise ValueError(f"--bag-ckpt-by-fold entry must be FOLD=PATH, got {raw!r}")
+        try:
+            fold_i = int(fold_s)
+        except ValueError as exc:
+            raise ValueError(f"invalid fold integer in --bag-ckpt-by-fold: {raw!r}") from exc
+        if fold_i in out:
+            raise ValueError(f"duplicate fold {fold_i} in --bag-ckpt-by-fold")
+        out[fold_i] = Path(path_s)
+    return out
+
+
+def _neural_quantiles(vals: list[float]) -> dict[str, float | int]:
+    arr = np.asarray(vals, dtype=np.float64)
+    arr = arr[np.isfinite(arr)]
+    if len(arr) == 0:
+        return {"n": 0, "med": float("nan"), "q90": float("nan")}
+    return {
+        "n": int(len(arr)),
+        "med": round(float(np.median(arr)), 4),
+        "q90": round(float(np.quantile(arr, 0.90)), 4),
+    }
+
+
 def extract_panel_features(
     out_dir: Path,
     *,
@@ -179,18 +214,32 @@ def extract_panel_features(
     extra_ms2_parquets: list[Path] | None = None,
     prefix: str = "lib_features",
     bag_ckpt: Path | None = None,
+    bag_ckpt_by_fold: dict[int, Path] | None = None,
+    fold_by_mid: dict[str, int] | None = None,
     neural_rerank_w: float = 0.0,
     device_name: str = "auto",
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     p_cls = out_dir / f"{prefix}_class.parquet"
     p_all = out_dir / f"{prefix}_all.parquet"
     meta_p = out_dir / f"{prefix}_meta.json"
-    schema_tag = FEATURES_SCHEMA_V5 if bag_ckpt is not None else (FEATURES_SCHEMA_V4 if rank_mode == "v2" else FEATURES_SCHEMA_V2)
+    use_by_fold = bool(bag_ckpt_by_fold)
+    if use_by_fold and fold_by_mid is None:
+        raise ValueError("bag_ckpt_by_fold requires fold_by_mid mapping")
+    schema_tag = (
+        FEATURES_SCHEMA_V5_OOF
+        if use_by_fold
+        else (FEATURES_SCHEMA_V5 if bag_ckpt is not None else (FEATURES_SCHEMA_V4 if rank_mode == "v2" else FEATURES_SCHEMA_V2))
+    )
     eff_tol = (c1_gate.TOL_V2 if rank_mode == "v2" else c1_gate.entropy.TOL) if tol is None else float(tol)
     eff_tol_ppm = (c1_gate.TOL_PPM_V2 if rank_mode == "v2" else 0.0) if tol_ppm is None else float(tol_ppm)
     extra_names = [str(p) for p in (extra_ms2_parquets or ())]
     ext_str = str(ext_lib_dir) if ext_lib_dir is not None else ""
-    bag_str = str(Path(bag_ckpt).resolve()) if bag_ckpt is not None else ""
+    bag_str = str(Path(bag_ckpt).resolve()) if (bag_ckpt is not None and not use_by_fold) else ""
+    bag_fold_meta = (
+        {str(int(f)): str(Path(p).resolve()) for f, p in sorted(bag_ckpt_by_fold.items())}
+        if use_by_fold and bag_ckpt_by_fold is not None
+        else {}
+    )
     if not force and p_cls.exists() and p_all.exists() and meta_p.exists():
         meta = json.loads(meta_p.read_text())
         if (
@@ -202,6 +251,7 @@ def extract_panel_features(
             and meta.get("ext_lib_dir", "") == ext_str
             and meta.get("extra_ms2_parquets", []) == extra_names
             and meta.get("bag_ckpt", "") == bag_str
+            and meta.get("bag_ckpt_by_fold", {}) == bag_fold_meta
             and abs(float(meta.get("neural_rerank_w", 0.0)) - float(neural_rerank_w)) < 1e-9
         ):
             return pl.read_parquet(p_cls), pl.read_parquet(p_all)
@@ -210,9 +260,10 @@ def extract_panel_features(
     out_dir.mkdir(parents=True, exist_ok=True)
     bag_model = None
     bag_adduct_names: list[str] | None = None
+    bag_models_by_fold: dict[int, tuple[object, list[str]]] = {}
     bag_dev = None
     bag_amp = None
-    if bag_ckpt is not None:
+    if use_by_fold or bag_ckpt is not None:
         import importlib
 
         import torch
@@ -226,7 +277,13 @@ def extract_panel_features(
             else torch.device(device_name)
         )
         bag_amp = casmi_device.amp_dtype(bag_dev) if bag_dev.type == "cuda" else torch.float32
-        bag_model, _rec, bag_adduct_names, _pr = bag_serve.load_bag_checkpoint(Path(bag_ckpt), bag_dev)
+        if use_by_fold and bag_ckpt_by_fold is not None:
+            load_dev = torch.device("cpu") if (len(bag_ckpt_by_fold) > 1 and bag_dev.type == "cuda") else bag_dev
+            for f_id, cp in sorted(bag_ckpt_by_fold.items()):
+                bm, _rec, bm_adds, _pr = bag_serve.load_bag_checkpoint(Path(cp), load_dev)
+                bag_models_by_fold[int(f_id)] = (bm, bm_adds)
+        elif bag_ckpt is not None:
+            bag_model, _rec, bag_adduct_names, _pr = bag_serve.load_bag_checkpoint(Path(bag_ckpt), bag_dev)
 
     lib = c1_gate.LibraryIndex(
         TRAIN,
@@ -255,6 +312,7 @@ def extract_panel_features(
     rows_cls: list[dict] = []
     rows_all: list[dict] = []
     batches = sorted(rem_cls.keys())
+    stage_fold_models = bool(bag_models_by_fold and len(bag_models_by_fold) > 1 and bag_dev is not None and bag_dev.type == "cuda")
     for b_id in batches:
         q_path = panel.QUERIES / f"batch{b_id:02d}/test.parquet"
         if not q_path.exists():
@@ -266,7 +324,7 @@ def extract_panel_features(
             (q_df.filter(~is_tims), False),
         ]
         q_neural_parts: list[tuple[dict[str, np.ndarray], dict[str, np.ndarray]]] = []
-        if bag_model is not None and bag_adduct_names is not None and bag_dev is not None:
+        if not use_by_fold and bag_model is not None and bag_adduct_names is not None and bag_dev is not None:
             for q_sub, use_shift in q_parts:
                 q_neural_parts.append(
                     _encode_query_frame_bits(
@@ -279,9 +337,12 @@ def extract_panel_features(
                     )
                 )
         peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        arm_hits_by_part: list[tuple[list[dict], list[dict[str, list[dict]]]]] = []
         for rmap, kmap, target in ((rem_cls, rem_k_cls, rows_cls), (rem_all, rem_k_all, rows_all)):
+            part_maps: list[dict[str, list[dict]]] = []
             for part_idx, (q_sub, use_shift) in enumerate(q_parts):
                 if q_sub.is_empty():
+                    part_maps.append({})
                     continue
                 hits_map = c1_gate.search_library(
                     q_sub,
@@ -296,7 +357,7 @@ def extract_panel_features(
                     tol_ppm=eff_tol_ppm,
                     rank_mode=rank_mode,
                 )
-                if bag_model is not None and bag_adduct_names is not None and bag_dev is not None and hits_map:
+                if not use_by_fold and bag_model is not None and bag_adduct_names is not None and bag_dev is not None and hits_map:
                     qb_map, qq_map = q_neural_parts[part_idx]
                     c1_gate.compute_c1_neural_similarities(
                         [bag_model],
@@ -312,6 +373,71 @@ def extract_panel_features(
                         rerank_w=neural_rerank_w,
                         amp_dtype=bag_amp,
                     )
+                part_maps.append(hits_map)
+            arm_hits_by_part.append((target, part_maps))
+
+        if use_by_fold and bag_models_by_fold and fold_by_mid is not None and bag_dev is not None:
+            import torch
+
+            for f_id, (bm_f, adds_f) in sorted(bag_models_by_fold.items()):
+                need_parts: list[tuple[int, pl.DataFrame, bool, set[str]]] = []
+                for part_idx, (q_sub, use_shift) in enumerate(q_parts):
+                    if q_sub.is_empty():
+                        continue
+                    part_mids = {
+                        mid
+                        for _, pmaps in arm_hits_by_part
+                        for mid in pmaps[part_idx]
+                        if fold_by_mid.get(mid) == f_id
+                    }
+                    if part_mids:
+                        q_sub_f = q_sub.filter(pl.col("molecule_id").cast(pl.String).is_in(list(part_mids)))
+                        if not q_sub_f.is_empty():
+                            need_parts.append((part_idx, q_sub_f, use_shift, part_mids))
+                if not need_parts:
+                    continue
+                if stage_fold_models and hasattr(bm_f, "to"):
+                    bm_f.to(bag_dev)
+                try:
+                    for part_idx, q_sub_f, use_shift, part_mids in need_parts:
+                        qb_map_f, qq_map_f = _encode_query_frame_bits(
+                            q_sub_f,
+                            bm_f,
+                            adds_f,
+                            bag_dev,
+                            shift_pos=use_shift,
+                            amp_dtype=bag_amp,
+                        )
+                        for _, pmaps in arm_hits_by_part:
+                            hmap = pmaps[part_idx]
+                            sub_h = {m: hmap[m] for m in part_mids if m in hmap}
+                            if not sub_h:
+                                continue
+                            c1_gate.compute_c1_neural_similarities(
+                                [bm_f],
+                                qb_map_f,
+                                qq_map_f,
+                                lib,
+                                sub_h,
+                                bag_dev,
+                                max_hits=min(top_k, 8),
+                                min_classical_sim=0.40,
+                                adduct_names=adds_f,
+                                peaks_cache=peaks_cache,
+                                rerank_w=neural_rerank_w,
+                                amp_dtype=bag_amp,
+                                stage_gpu=False,
+                            )
+                            for m, upd in sub_h.items():
+                                hmap[m] = upd
+                finally:
+                    if stage_fold_models and hasattr(bm_f, "to"):
+                        bm_f.to(torch.device("cpu"))
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+
+        for target, pmaps in arm_hits_by_part:
+            for hits_map in pmaps:
                 for mid, hits in hits_map.items():
                     for rank_i, h in enumerate(hits):
                         target.append({
@@ -360,6 +486,7 @@ def extract_panel_features(
                 "ext_lib_dir": ext_str,
                 "extra_ms2_parquets": extra_names,
                 "bag_ckpt": bag_str,
+                "bag_ckpt_by_fold": bag_fold_meta,
                 "neural_rerank_w": float(neural_rerank_w),
                 "n_lib": lib.n,
                 "elapsed_s": round(time.time() - t0, 2),
@@ -474,6 +601,10 @@ def evaluate_c1_metrics(
     tp_hit_p: list[float] = []
     tp_hit_hi_p: list[float] = []
     fp_r0_p: list[float] = []
+    val_bitp_tp: list[float] = []
+    val_bitp_fp: list[float] = []
+    val_bitq_tp: list[float] = []
+    val_bitq_fp: list[float] = []
     hit_y: list[int] = []
     hit_p: list[float] = []
     hard_y: list[int] = []
@@ -491,10 +622,14 @@ def evaluate_c1_metrics(
                 tp_p = max(tp_p, p)
                 tp_hit_p.append(p)
                 tp_hits.append(h)
+                val_bitp_tp.append(float(h.get("bitp_cos", 0.0)))
+                val_bitq_tp.append(float(h.get("bitq_pearson", 0.0)))
                 if max(float(h["s1"]), float(h.get("s_noprec", 0.0)), float(h.get("modcos_nl", 0.0))) >= 0.90 and int(h.get("n_matched_frag", h.get("n_frag", 0))) >= 15:
                     tp_hit_hi_p.append(p)
             else:
                 best_other_p = max(best_other_p, p)
+                val_bitp_fp.append(float(h.get("bitp_cos", 0.0)))
+                val_bitq_fp.append(float(h.get("bitq_pearson", 0.0)))
             hit_y.append(1 if is_tp else 0)
             hit_p.append(p)
             if float(h.get("modcos_nl", 0.0)) >= 0.80:
@@ -512,6 +647,8 @@ def evaluate_c1_metrics(
                 fp_r0_p.append(p)
             if p > max_fp:
                 max_fp = p
+            val_bitp_fp.append(float(h.get("bitp_cos", 0.0)))
+            val_bitq_fp.append(float(h.get("bitq_pearson", 0.0)))
             hit_y.append(0)
             hit_p.append(p)
             if float(h.get("modcos_nl", 0.0)) >= 0.80:
@@ -588,6 +725,10 @@ def evaluate_c1_metrics(
         "probe_s96_nf47_p": round(gate.predict_prob(probe_hit), 4),
         "drift_tp_med_p": drift_tp_med,
         "drift_probe_s96_nf47_p": drift_probe,
+        "val_bitp_cos_tp": _neural_quantiles(val_bitp_tp),
+        "val_bitp_cos_fp": _neural_quantiles(val_bitp_fp),
+        "val_bitq_pearson_tp": _neural_quantiles(val_bitq_tp),
+        "val_bitq_pearson_fp": _neural_quantiles(val_bitq_fp),
     }
 
 
@@ -659,12 +800,19 @@ def fit_gate_on_fit_folds(
     calibrate: bool = False,
     min_s1: float = 0.45,
     neural_rerank_w: float = 0.0,
+    oof_fit_folds: Sequence[int] | set[int] | None = None,
 ) -> tuple[c1_gate.C1Gate, dict]:
     is_v3_like = bool(v3 or v4)
     fit_m = folds.fit_mask(annotated["fold"].to_numpy(), annotated["buffer"].to_numpy(), (held_fold,))
     flt = pl.Series(fit_m) & pl.col("population").is_null()
     if timstof_only:
         flt = flt & pl.col("tims")
+    allowed_oof: list[int] | None = None
+    if oof_fit_folds is not None:
+        allowed_oof = sorted({int(f) for f in oof_fit_folds if int(f) != int(held_fold)})
+        if not allowed_oof:
+            raise ValueError(f"oof_fit_folds={list(oof_fit_folds)!r} contains no fit folds != held_fold={held_fold}")
+        flt = flt & pl.col("fold").is_in(allowed_oof)
     fit_bags = annotated.filter(flt).select(
         "bag", "molecule_id", "class", "kind", "tims", "fold", "cluster", truth=pl.col("key")
     )
@@ -698,28 +846,43 @@ def fit_gate_on_fit_folds(
     x_rows: list[np.ndarray] = []
     y_rows: list[float] = []
     w_rows: list[float] = []
-    g_rows: list[int] = []
+    g_fold_rows: list[int] = []
+    g_cluster_rows: list[int] = []
+    fit_bitp_tp: list[float] = []
+    fit_bitp_fp: list[float] = []
+    fit_bitq_tp: list[float] = []
+    fit_bitq_fp: list[float] = []
 
     for row, w_i in zip(c1_pos.iter_rows(named=True), w_pos_arr.tolist(), strict=True):
         x_rows.append(c1_gate.hit_features(row, use_fnames, is_v3=is_v3_like))
         y_rows.append(1.0)
         w_rows.append(w_i * (2.0 if row["tims"] else 1.0))
-        g_rows.append(int(row["fold"]))
+        g_fold_rows.append(int(row["fold"]))
+        g_cluster_rows.append(int(row["cluster"]) % 4)
+        fit_bitp_tp.append(float(row.get("bitp_cos", 0.0)))
+        fit_bitq_tp.append(float(row.get("bitq_pearson", 0.0)))
     for row, w_i in zip(c1_neg.iter_rows(named=True), w_neg_c1_arr.tolist(), strict=True):
         x_rows.append(c1_gate.hit_features(row, use_fnames, is_v3=is_v3_like))
         y_rows.append(0.0)
         w_rows.append(w_i * (2.0 if row["tims"] else 1.0))
-        g_rows.append(int(row["fold"]))
+        g_fold_rows.append(int(row["fold"]))
+        g_cluster_rows.append(int(row["cluster"]) % 4)
+        fit_bitp_fp.append(float(row.get("bitp_cos", 0.0)))
+        fit_bitq_fp.append(float(row.get("bitq_pearson", 0.0)))
     for row, w_i in zip(all_neg.iter_rows(named=True), w_neg_nonc1_arr.tolist(), strict=True):
         x_rows.append(c1_gate.hit_features(row, use_fnames, is_v3=is_v3_like))
         y_rows.append(0.0)
         w_rows.append(w_i * (2.0 if row["tims"] else 1.0))
-        g_rows.append(int(row["fold"]))
+        g_fold_rows.append(int(row["fold"]))
+        g_cluster_rows.append(int(row["cluster"]) % 4)
+        fit_bitp_fp.append(float(row.get("bitp_cos", 0.0)))
+        fit_bitq_fp.append(float(row.get("bitq_pearson", 0.0)))
 
     x_arr = np.vstack(x_rows)
     y_arr = np.array(y_rows, dtype=np.float64)
     w_arr = np.array(w_rows, dtype=np.float64)
-    g_arr = np.array(g_rows, dtype=np.int64)
+    g_fold_arr = np.array(g_fold_rows, dtype=np.int64)
+    g_arr = g_fold_arr if len(np.unique(g_fold_arr)) >= 2 else np.array(g_cluster_rows, dtype=np.int64)
 
     nonneg_v3 = (
         "s1",
@@ -768,7 +931,14 @@ def fit_gate_on_fit_folds(
     diag = evaluate_c1_metrics(annotated, df_cls, df_all, gate, held_fold=held_fold, top_k_eval=rank_cap if is_v3_like else 1)
     diag["fit_pos"] = c1_pos.height
     diag["fit_neg"] = c1_neg.height + all_neg.height
+    diag["fit_folds_used"] = sorted({int(f) for f in fit_bags["fold"].to_list()})
+    if allowed_oof is not None:
+        diag["oof_fit_folds"] = allowed_oof
     diag["fit_pos_weight_rate"] = round(float(np.sum(w_arr * y_arr) / max(float(w_arr.sum()), 1e-12)), 4)
+    diag["fit_bitp_cos_tp"] = _neural_quantiles(fit_bitp_tp)
+    diag["fit_bitp_cos_fp"] = _neural_quantiles(fit_bitp_fp)
+    diag["fit_bitq_pearson_tp"] = _neural_quantiles(fit_bitq_tp)
+    diag["fit_bitq_pearson_fp"] = _neural_quantiles(fit_bitq_fp)
     return gate, diag
 
 
@@ -836,6 +1006,8 @@ def main() -> None:
     ap.add_argument("--v3", action="store_true")
     ap.add_argument("--v4", action="store_true")
     ap.add_argument("--bag-ckpt", type=Path, default=None)
+    ap.add_argument("--bag-ckpt-by-fold", action="append", default=None)
+    ap.add_argument("--allow-insample-bag-fit", action="store_true")
     ap.add_argument("--neural-rerank-w", type=float, default=0.30)
     ap.add_argument("--device", type=str, default="auto")
     ap.add_argument("--tol", type=float, default=None)
@@ -846,13 +1018,37 @@ def main() -> None:
     ap.add_argument("--skip-raw-top", action="store_true")
     args = ap.parse_args()
 
-    if args.v4 and args.bag_ckpt is None:
-        raise ValueError("--v4 requires --bag-ckpt PATH")
+    ckpt_by_fold = parse_bag_ckpt_by_fold(args.bag_ckpt_by_fold) if args.v4 else {}
+    oof_fit_folds: list[int] | None = None
+    if args.v4:
+        if ckpt_by_fold:
+            if args.bag_ckpt is not None and args.held_fold not in ckpt_by_fold:
+                ckpt_by_fold[int(args.held_fold)] = args.bag_ckpt
+            oof_fit_folds = sorted(f for f in ckpt_by_fold if f != int(args.held_fold))
+            if not oof_fit_folds:
+                raise ValueError("--bag-ckpt-by-fold must include at least one fit fold != --held-fold")
+        elif args.bag_ckpt is None:
+            raise ValueError("--v4 requires --bag-ckpt-by-fold FOLD=PATH (or --bag-ckpt PATH with --allow-insample-bag-fit)")
+        elif not args.allow_insample_bag_fit:
+            raise ValueError(
+                "single --bag-ckpt leaks in-sample BagModel predictions on fit folds; pass --bag-ckpt-by-fold FOLD=PATH or --allow-insample-bag-fit"
+            )
     is_v3_like = bool(args.v3 or args.v4)
     rank_mode = "v2" if is_v3_like else "v1"
     ext_dir = EXT_LIB if args.use_extlib else None
     extras = [MASSBANK_2026] if args.use_massbank2026 else None
-    prefix = "lib_features_v5_neural" if args.v4 else ("lib_features_v4" if args.v3 else "lib_features")
+    prefix = (
+        "lib_features_v5_neural_oof"
+        if (args.v4 and ckpt_by_fold)
+        else ("lib_features_v5_neural" if args.v4 else ("lib_features_v4" if args.v3 else "lib_features"))
+    )
+    table = roster.load()
+    annotated = lb_calibrate.annotate_panel(table=table)
+    fold_by_mid = (
+        dict(zip(annotated["molecule_id"].cast(pl.String).to_list(), [int(f) for f in annotated["fold"].to_list()], strict=True))
+        if ckpt_by_fold
+        else None
+    )
     df_cls, df_all = extract_panel_features(
         args.out,
         force=args.force,
@@ -862,12 +1058,12 @@ def main() -> None:
         ext_lib_dir=ext_dir,
         extra_ms2_parquets=extras,
         prefix=prefix,
-        bag_ckpt=args.bag_ckpt if args.v4 else None,
+        bag_ckpt=args.bag_ckpt if (args.v4 and not ckpt_by_fold) else None,
+        bag_ckpt_by_fold=ckpt_by_fold if ckpt_by_fold else None,
+        fold_by_mid=fold_by_mid,
         neural_rerank_w=args.neural_rerank_w if args.v4 else 0.0,
         device_name=args.device,
     )
-    table = roster.load()
-    annotated = lb_calibrate.annotate_panel(table=table)
     fnames = c1_gate.FEATURE_NAMES_V4 if args.v4 else (c1_gate.FEATURE_NAMES_V3 if args.v3 else c1_gate.FEATURE_NAMES)
 
     gate, diag = fit_gate_on_fit_folds(
@@ -883,6 +1079,7 @@ def main() -> None:
         top_train_rank=args.top_train_rank,
         calibrate=is_v3_like,
         neural_rerank_w=args.neural_rerank_w if args.v4 else 0.0,
+        oof_fit_folds=oof_fit_folds,
     )
     gate = replace(gate, neural_temp=args.neural_temp, absent_floor=args.absent_floor)
     default_name = (
