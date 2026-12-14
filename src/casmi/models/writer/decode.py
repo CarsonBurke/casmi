@@ -700,6 +700,7 @@ def decode_portfolio(
     width: int = 64,
     max_candidates: int = 256,
     seed: int = 0,
+    temp_scale: float = 1.0,
     fp32: bool = False,
     use_compile: bool | None = None,
     use_cuda_graph: bool | None = None,
@@ -709,6 +710,9 @@ def decode_portfolio(
     dtype = inference_autocast_dtype(device, fp32=fp32)
     c = model.config
     n = len(formulas)
+    t_scale = float(temp_scale)
+    if not (t_scale > 0.0) or not math.isfinite(t_scale):
+        raise ValueError(f"temp_scale must be finite and positive, got {temp_scale!r}")
     slice_names, slice_temps, slice_kinds = PORTFOLIO_PRESETS[preset]
     if draws_per_slice <= 0:
         raise ValueError(f"draws_per_slice must be positive, got {draws_per_slice}")
@@ -763,6 +767,7 @@ def decode_portfolio(
                 encoded_cache[kind] = (mem, msk, cm, cmk)
 
             mem, msk, cm, cmk = encoded_cache[kind]
+            eff_temp = float(temp) * t_scale
             if ws is None:
                 ws = WriterDecodeWorkspace(
                     model,
@@ -772,7 +777,7 @@ def decode_portfolio(
                     model.token_atoms,
                     width=width,
                     length=c.max_len,
-                    temperature=temp,
+                    temperature=eff_temp,
                     fp32=fp32,
                     ctx_mem=cm,
                     ctx_mask=cmk,
@@ -784,7 +789,7 @@ def decode_portfolio(
                 )
             else:
                 ws.update_memory(mem, msk, ctx_mem=cm, ctx_mask=cmk)
-                ws.set_temperature(temp)
+                ws.set_temperature(eff_temp)
             ws.seed(seed + 1009 * sid)
             ids_s, lp_s, done_s = ws.sample_rounds(
                 heavy, rounds, hydrogens=hydrogens, early_exit_frac=early_exit_frac
@@ -828,10 +833,14 @@ class WriterCandidateProvider:
         width: int = 64,
         max_candidates: int = 128,
         seed: int = 0,
+        temp_scale: float = 1.0,
         fp32: bool = False,
         use_compile: bool | None = None,
         use_cuda_graph: bool | None = None,
     ):
+        t_scale = float(temp_scale)
+        if not (t_scale > 0.0) or not math.isfinite(t_scale):
+            raise ValueError(f"temp_scale must be finite and positive, got {temp_scale!r}")
         self.model = model.eval()
         self.vocab = vocab
         self.adduct_vocab = adduct_vocab
@@ -841,6 +850,7 @@ class WriterCandidateProvider:
         self.width = int(width)
         self.max_candidates = int(max_candidates)
         self.seed = int(seed)
+        self.temp_scale = t_scale
         self.fp32 = bool(fp32)
         self.use_compile = use_compile
         self.use_cuda_graph = use_cuda_graph
@@ -902,6 +912,7 @@ class WriterCandidateProvider:
             width=self.width,
             max_candidates=max_candidates or self.max_candidates,
             seed=self.seed,
+            temp_scale=self.temp_scale,
             fp32=self.fp32,
             use_compile=self.use_compile,
             use_cuda_graph=self.use_cuda_graph,
@@ -982,13 +993,22 @@ def make_extra_candidates_fn(
                     if got is not None:
                         mz = got.get("mz")
                         w = got.get("w")
+                        if "carrier" not in nb and got.get("carrier") is not None:
+                            nb = {**nb, "carrier": got["carrier"]}
+                        if "adduct" not in nb and got.get("adduct") is not None:
+                            nb = {**nb, "adduct": got["adduct"]}
                 if mz is None or w is None:
                     mz = np.zeros(0, dtype=np.float32)
                     w = np.zeros(0, dtype=np.float32)
             carrier = int(nb["carrier"]) if "carrier" in nb and nb["carrier"] is not None else -1
             if carrier < 0 and nb.get("adduct") in ad_index:
                 carrier = int(ad_carrier[ad_index[str(nb["adduct"])]])
-            sim = float(nb.get("sim") if nb.get("sim") is not None else (nb.get("score") or 0.5))
+            sim_raw = nb.get("sim")
+            if sim_raw is None:
+                sim_raw = nb.get("sim_joint")
+            if sim_raw is None:
+                sim_raw = nb.get("score")
+            sim = float(sim_raw) if sim_raw is not None else 0.5
             seed = make_analog_seed(smi, np.asarray(mz), np.asarray(w), sim=sim, carrier=carrier, kind=0.0)
             if seed is not None:
                 seen_spec.add(smi)
