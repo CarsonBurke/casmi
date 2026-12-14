@@ -22,6 +22,7 @@ from casmi.core.metric import MAX_RANK
 from casmi.core.spectra import AdductVocab
 from casmi.models.inverse.bag.serve import _pack_test_spectra, load_bag_checkpoint
 from casmi.models.inverse.bag.spectra import MAX_SCANS
+from casmi.models.isophys.analog import AnalogIndex as IsoPhysAnalogIndex
 from casmi.models.isophys.score import load_isophys_checkpoint
 from casmi.models.writer.annotate import adduct_carrier_table, carrier_of_adduct
 from casmi.models.writer.decode import (
@@ -78,6 +79,7 @@ DEFAULT_CAT_DIR = DATA_ROOT / "data/tmp/crossfit_20261212/catalogue"
 DEFAULT_DB_STRUCTURES = DATA_ROOT / "data/db/structures.parquet"
 DEFAULT_BAG_CKPT = DATA_ROOT / "runs/inverse_base/v6-s2-f0/last.pt"
 DEFAULT_ISO_CKPT = DATA_ROOT / "runs/isophys/v4_1_on_v3_p2/final.pt"
+DEFAULT_ISO_ANALOG_IDX = DATA_ROOT / "data/tmp/isophys_analog_idx_f0_s2_v1.npz"
 DEFAULT_VOCAB_DIR = DATA_ROOT / "data/tmp/crossfit_20261212"
 DEFAULT_RAW_TOP = DATA_ROOT / "runs/isophys/v4_1_on_v3_p2/panel_s2_v6_k128_raw_top_f0.parquet"
 DEFAULT_GNPS_DIR = DATA_ROOT / "data/tmp/public_nb532_ds/casmi26-extlib-gnps-full"
@@ -638,14 +640,27 @@ def make_masked_writer_extra_fn(
                 continue
             clean_specs.append(item)
 
+        is_r2_self = bool(bag_ctx.get("is_round2_self_seed"))
         clean_cat = []
-        for smi in bag_ctx.get("cat_top_smiles") or ():
-            smi_s = str(smi or "")
-            reason = policy.check_seed(mid, smi_s)
+        if is_r2_self:
+            clean_cat = [str(smi or "") for smi in (bag_ctx.get("cat_top_smiles") or ()) if str(smi or "")]
+        else:
+            for smi in bag_ctx.get("cat_top_smiles") or ():
+                smi_s = str(smi or "")
+                reason = policy.check_seed(mid, smi_s)
+                if reason:
+                    audit_c[f"writer_filtered_cat_{reason}"] += 1
+                    continue
+                clean_cat.append(smi_s)
+
+        clean_pms3 = []
+        for item in seeds_ctx.get("pms3_cores") or ():
+            smi_p = str(item[0] or "") if item else ""
+            reason = policy.check_seed(mid, smi_p)
             if reason:
-                audit_c[f"writer_filtered_cat_{reason}"] += 1
+                audit_c[f"writer_filtered_pms3_{reason}"] += 1
                 continue
-            clean_cat.append(smi_s)
+            clean_pms3.append(item)
 
         for nb in clean_nbs:
             if policy.check_seed(
@@ -658,16 +673,21 @@ def make_masked_writer_extra_fn(
         for item in clean_specs:
             if policy.check_seed(mid, str(item[1]), key=str(item[0])):
                 audit_c["writer_seed_leaks"] += 1
-        for smi_s in clean_cat:
-            if policy.check_seed(mid, smi_s):
+        for item in clean_pms3:
+            if policy.check_seed(mid, str(item[0])):
                 audit_c["writer_seed_leaks"] += 1
+        if not is_r2_self:
+            for smi_s in clean_cat:
+                if policy.check_seed(mid, smi_s):
+                    audit_c["writer_seed_leaks"] += 1
 
         clean_bag_ctx = {**bag_ctx, "cat_top_smiles": clean_cat}
         clean_seeds_ctx = {
             **seeds_ctx,
             "analog_neighbors": clean_nbs,
             "spec_seeds": clean_specs,
-            "exclude_keys": set(),
+            "pms3_cores": clean_pms3,
+            "exclude_keys": set(seeds_ctx.get("exclude_keys") or ()) if is_r2_self else set(),
         }
         return clean_bag_ctx, clean_seeds_ctx
 
@@ -709,18 +729,28 @@ def make_masked_writer_extra_fn(
             if q_fp is None:
                 q_fp = clean_seeds_ctx.get("query_fp_probs")
             f_lls = clean_bag_ctx.get("top_formula_lls")
+            excl_q = set(clean_seeds_ctx.get("exclude_keys") or ()) or None
+            eff_max_c = (
+                int(clean_bag_ctx["writer_max_candidates"])
+                if clean_bag_ctx.get("writer_max_candidates") is not None
+                else max_candidates
+            )
             q_dict: dict[str, object] = {
                 "scans": scans,
                 "target_formulas": target_formulas,
                 "spectral_analogs": spec_seeds or None,
                 "db_seeds": db_seeds or None,
-                "exclude_keys": None,
-                "max_candidates": max_candidates,
+                "exclude_keys": excl_q,
+                "max_candidates": eff_max_c,
             }
             if q_fp is not None:
                 q_dict["query_fp_probs"] = q_fp
             if f_lls is not None:
                 q_dict["formula_logliks"] = f_lls[: len(target_formulas)]
+            if clean_bag_ctx.get("writer_preset") is not None:
+                q_dict["preset"] = str(clean_bag_ctx["writer_preset"])
+            if clean_bag_ctx.get("writer_draws_per_slice") is not None:
+                q_dict["draws_per_slice"] = int(clean_bag_ctx["writer_draws_per_slice"])
             active_pos.append(idx)
             writer_queries.append(q_dict)
         if not writer_queries:
@@ -1102,7 +1132,7 @@ def _load_raw_top_candidates(
             grp["s1"].to_numpy().astype(np.float64)
             + grp["cross"].to_numpy().astype(np.float64)
             + 0.75 * grp["prior"].to_numpy().astype(np.float64)
-            + 4.0 * grp["isophys_score"].to_numpy().astype(np.float64)
+            + (4.0 * grp["isophys_score"].to_numpy().astype(np.float64) if "isophys_score" in grp.columns else 0.0)
         )
         rows = grp["row"].to_numpy().astype(np.int64)
         ord_g = np.argsort(-sc, kind="stable")[:64]
@@ -1184,10 +1214,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--tag", type=str, required=True)
     ap.add_argument("--bag-ckpt", type=Path, default=DEFAULT_BAG_CKPT)
     ap.add_argument("--iso-ckpt", type=Path, default=DEFAULT_ISO_CKPT)
+    ap.add_argument("--iso-analog-idx", type=Path, default=DEFAULT_ISO_ANALOG_IDX)
+    ap.add_argument("--no-iso-analog", action="store_true")
     ap.add_argument("--writer-ckpt", type=Path, default=None)
     ap.add_argument("--writer-draws", type=int, default=256)
     ap.add_argument("--writer-temp", type=float, default=0.9)
     ap.add_argument("--writer-top-k", type=int, default=64)
+    ap.add_argument("--round2-refine", action="store_true")
+    ap.add_argument("--round2-draws", type=int, default=64)
+    ap.add_argument("--round2-max-cands", type=int, default=48)
     ap.add_argument("--writer-preset", type=str, default="auto", choices=("auto", *PORTFOLIO_PRESETS.keys()))
     ap.add_argument("--writer-max-formulas", type=int, default=4)
     ap.add_argument("--writer-seed", type=int, default=0)
@@ -1370,6 +1405,16 @@ def main(argv: list[str] | None = None) -> int:
             qm_map[str(mid_b)] = float(np.median(ms)) if len(ms) else float("nan")
 
     iso_model = load_isophys_checkpoint(args.iso_ckpt, load_dev, use_ema=True)
+    iso_analog_index = None
+    if (
+        not args.no_iso_analog
+        and bool(getattr(getattr(iso_model, "cfg", None), "bilat_analog", False))
+        and args.iso_analog_idx is not None
+    ):
+        iso_an_p = Path(args.iso_analog_idx)
+        iso_an_mm = iso_an_p.with_suffix(".mmap")
+        if iso_an_p.is_file() or (iso_an_mm.is_dir() and (iso_an_mm / "schema.txt").is_file()):
+            iso_analog_index = IsoPhysAnalogIndex.load(iso_an_p)
 
     cat = catalogue.Catalogue(store=DEFAULT_STORE_DIR, directory=args.cat_dir)
     store_smi, ext_smi = _load_smiles_lookup(DEFAULT_STORE_DIR, cat)
@@ -1441,6 +1486,7 @@ def main(argv: list[str] | None = None) -> int:
         device=device,
         bag_model=bag_model,
         isophys_model=iso_model,
+        isophys_analog_index=iso_analog_index,
         analog_index=analog_index,
         cat=cat,
         store_smi=store_smi,
@@ -1571,6 +1617,9 @@ def main(argv: list[str] | None = None) -> int:
             workers=int(args.workers),
             extra_candidates_fn=extra_fn,
             extra_candidates_model=writer_provider.model if writer_provider is not None else None,
+            round2_refine=bool(args.round2_refine),
+            round2_draws=int(args.round2_draws),
+            round2_max_cands=int(args.round2_max_cands),
         )
 
         per_mol_tagged = {m: (per_mol_rem[m] | {f"{BENCH_MID_PREFIX}{m}"}) for m in mids}

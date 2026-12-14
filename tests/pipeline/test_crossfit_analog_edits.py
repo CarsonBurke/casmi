@@ -110,3 +110,34 @@ def test_detach_ethyl_asymmetric_pair() -> None:
     ref_sym = "CCC(O)CC"
     outs_b = ae.apply_extended_edit(ref_sym, e_det)
     assert metric_key("CCCO") in _keys(outs_b)
+
+
+def test_expanded_biochemical_edits_and_regioisomer_shifts() -> None:
+    assert metric_key("CCCCCCCC(=O)O") in _keys(ae.apply_extended_edit("CCCCCC(=O)O", EDIT_BY_NAME["chain:elongate_C2H4"]))
+    assert metric_key("CCCCCC(=O)O") in _keys(ae.apply_extended_edit("CCCCCCCC(=O)O", EDIT_BY_NAME["chain:shorten_C2H4"]))
+    assert metric_key("CC1CCCC(O)CCCCCc2cc(O)cc(O)c2C(=O)O1") in _keys(
+        ae.apply_extended_edit("CC1CCCC(O)CCCc2cc(O)cc(O)c2C(=O)O1", EDIT_BY_NAME["chain:elongate_C2H4"])
+    )
+    assert metric_key("Oc1ccccc1") in _keys(ae.apply_extended_edit("Cc1ccccc1", EDIT_BY_NAME["swap:CH2_to_O"]))
+    assert metric_key("Cc1ccccc1") in _keys(ae.apply_extended_edit("Oc1ccccc1", EDIT_BY_NAME["swap:O_to_CH2"]))
+    assert metric_key("COc1ccccc1") in _keys(ae.apply_extended_edit("Cc1ccccc1", EDIT_BY_NAME["oxy:add_O"]))
+    assert metric_key("Cc1ccccc1") in _keys(ae.apply_extended_edit("COc1ccccc1", EDIT_BY_NAME["oxy:rem_O"]))
+    assert metric_key("CC1OC1C") in _keys(ae.apply_extended_edit("CC=CC", EDIT_BY_NAME["oxy:add_O"]))
+    assert metric_key("CC=CC") in _keys(ae.apply_extended_edit("CC1OC1C", EDIT_BY_NAME["oxy:rem_O"]))
+    assert metric_key("O=C(O)c1ccccc1") in _keys(ae.apply_extended_edit("Cc1ccccc1", EDIT_BY_NAME["carbox:Me_to_COOH"]))
+    assert metric_key("Cc1ccccc1") in _keys(ae.apply_extended_edit("O=C(O)c1ccccc1", EDIT_BY_NAME["carbox:COOH_to_Me"]))
+    assert metric_key("COc1ccccc1") in _keys(ae.apply_extended_edit("COC(=O)c1ccccc1", EDIT_BY_NAME["carb:rem_CO"]))
+    assert metric_key("COC(=O)c1ccccc1") in _keys(ae.apply_extended_edit("COc1ccccc1", EDIT_BY_NAME["carb:add_CO"]))
+    assert metric_key("O=C(O)CCCCO") in _keys(ae.apply_extended_edit("O=C1CCCCO1", EDIT_BY_NAME["hyd:add_H2O"]))
+    assert metric_key("O=C1CCCCO1") in _keys(ae.apply_extended_edit("O=C(O)CCCCO", EDIT_BY_NAME["hyd:rem_H2O"]))
+    assert metric_key("CC=CCC") in _keys(ae.apply_extended_edit("C=CCCC", EDIT_BY_NAME["move:double_bond"]))
+    assert metric_key("CC(=O)CCC") in _keys(ae.apply_extended_edit("CCC(=O)CC", EDIT_BY_NAME["move:carbonyl"]))
+    assert metric_key("COc1ccc(OC(=O)C)c(O)c1") in _keys(
+        ae.apply_extended_edit("CC(=O)Oc1ccc(OC)c(O)c1", EDIT_BY_NAME["move:swap_O_groups"])
+    )
+    assert metric_key("O=C(O)CNC(=O)c1ccccc1") in _keys(
+        ae.apply_extended_edit("O=C(O)c1ccccc1", EDIT_BY_NAME["conj:add_gly"])
+    )
+    assert metric_key("O=C(O)c1ccccc1") in _keys(
+        ae.apply_extended_edit("O=C(O)CNC(=O)c1ccccc1", EDIT_BY_NAME["conj:rem_gly"])
+    )

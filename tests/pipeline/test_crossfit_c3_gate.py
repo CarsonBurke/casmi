@@ -69,3 +69,23 @@ def test_bayesian_interleave_dedups_duplicate_keys_before_margin() -> None:
     assert r_dup == r_uniq
     assert len(r_dup) == len(set(r_dup))
     assert c3_gate.interleave_c3_bayesian(cat_k, cat_s, cat_i, gen_k, gen_s1, gen_cr, gen_i, gen_an, max_rank=0) == []
+
+
+def test_c3_trigger_gate_fit_roundtrip_and_missing_features(tmp_path) -> None:
+    rng = np.random.default_rng(42)
+    n = 120
+    y = np.array([1] * 40 + [0] * 80, dtype=np.int64)
+    clusters = np.arange(n, dtype=np.int64) // 2
+    X = rng.normal(0.0, 1.0, size=(n, len(c3_gate.C3_TRIGGER_FEATURES)))
+    X[:40, 1] -= 2.0
+    X[:40, 3] -= 1.8
+    X[5, 2] = float("nan")
+    gate, metrics = c3_gate.fit_c3_trigger_gate(X, y, clusters, target_recall=0.90)
+    assert metrics["oof_auroc"] > 0.85
+    p = tmp_path / "c3_trigger_gate.json"
+    c3_gate.save_c3_trigger_gate(gate, p)
+    loaded = c3_gate.load_c3_trigger_gate(p)
+    p_c3 = loaded.predict_prob({"ll_gen": -2.0, "prior": -1.8, "ll_miss": None})
+    p_c2 = loaded.predict_prob({"ll_gen": 2.0, "prior": 1.8, "ll_miss": None})
+    assert p_c3 > p_c2
+    assert 0.0 < p_c3 < 1.0 and 0.0 < p_c2 < 1.0

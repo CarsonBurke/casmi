@@ -363,7 +363,7 @@ def test_c3_prior_relaxes_complex_np_sa_and_penalizes_severe_strain() -> None:
     assert hygs[1] == 0.0
     assert hygs[2] == 0.0
     assert nps[3] <= 0.3 and hygs[3] < -0.1
-    assert hygs[4] <= -1.0
+    assert hygs[4] <= -0.75
     assert hygs[5] <= -3.5
     assert hygs[6] <= -3.0
     assert hygs[7] <= -3.5

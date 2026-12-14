@@ -15,7 +15,7 @@ C1_MODES = ("mixture", "bayes_odds", "bayes_product", "bayes_log_odds")
 C3_MODES = ("off", "static", "online")
 C3_INTERLEAVES = ("auto", "bayesian", "splice")
 C3_GATE_ISO_METRICS = ("ll_gen", "score")
-C3_WRITER_PRESETS = ("auto", "fp_balanced", "lib_only", "v2", "v1", "blind", "blind_fp")
+C3_WRITER_PRESETS = ("auto", "v4_full", "db_fp", "refine_db", "fp_balanced", "lib_only", "v2", "v1", "blind", "blind_fp")
 GPU_STAGE_POLICIES = ("auto", "true", "false")
 SHIFT_POLICIES = ("auto", "true", "false")
 PPM_CAL_POLICIES = ("auto", "off")
@@ -150,6 +150,7 @@ class PipelineConfig:
     c3_gate_iso_max: float = 2.0
     c3_gate_iso_metric: str = "ll_gen"
     c3_gate_ll_gen_max: float = 0.75
+    c3_gate_trigger_min: float = 0.0
     c3_max_iso_cands: int = 96
     c3_vocab_dir: str | None = None
     c3_splice_score: float | None = None
@@ -160,6 +161,9 @@ class PipelineConfig:
     c3_writer_draws: int = 128
     c3_writer_temp: float = 0.9
     c3_writer_top_k: int = 48
+    c3_round2_refine: bool = False
+    c3_round2_draws: int = 64
+    c3_round2_max_cands: int = 48
     stage_gpu_models: str = "auto"
     chunk_size: int = 16384
 
@@ -260,6 +264,7 @@ class PipelineConfig:
                 f"c3_gate_iso_metric must be one of {C3_GATE_ISO_METRICS}, got {self.c3_gate_iso_metric!r}"
             )
         _require_float("c3_gate_ll_gen_max", self.c3_gate_ll_gen_max)
+        _require_float("c3_gate_trigger_min", self.c3_gate_trigger_min, min_val=0.0, max_val=1.0)
         _require_int("c3_max_iso_cands", self.c3_max_iso_cands, min_val=0)
         if self.c3_vocab_dir is not None and (not isinstance(self.c3_vocab_dir, str) or not self.c3_vocab_dir.strip()):
             raise ValueError(f"c3_vocab_dir must be a non-empty string or None, got {self.c3_vocab_dir!r}")
@@ -281,6 +286,9 @@ class PipelineConfig:
         _require_int("c3_writer_draws", self.c3_writer_draws, min_val=1)
         _require_float("c3_writer_temp", self.c3_writer_temp, gt_val=0.0)
         _require_int("c3_writer_top_k", self.c3_writer_top_k, min_val=1)
+        _require_bool("c3_round2_refine", self.c3_round2_refine)
+        _require_int("c3_round2_draws", self.c3_round2_draws, min_val=16)
+        _require_int("c3_round2_max_cands", self.c3_round2_max_cands, min_val=8)
         _require_int("chunk_size", self.chunk_size, min_val=1)
 
     def effective_c3_mode(self) -> str:

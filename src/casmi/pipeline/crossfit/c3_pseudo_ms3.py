@@ -198,11 +198,12 @@ def detect_neutral_losses(
             ok_t = targets >= 70.0
             for idx in np.flatnonzero(ok_t).tolist():
                 t_mz = targets[idx]
+                eff_tol = max(mz_tol, 20e-6 * t_mz)
                 d = np.abs(mzs_a - t_mz)
                 j = int(d.argmin())
                 sc_i = float(ins_a[j]) * w_sh
                 if (
-                    d[j] <= mz_tol
+                    d[j] <= eff_tol
                     and ins_a[j] >= min_inten
                     and int((mzs_a <= t_mz - 0.5).sum()) >= min_sub_peaks
                     and sc_i > best_i[idx]
@@ -229,11 +230,12 @@ def _sqrt_cosine(q_mz: np.ndarray, q_in: np.ndarray, r_mz: np.ndarray, r_in: np.
     dot = 0.0
     for i in range(nq):
         mz = q_mz[i]
-        while j < nr and r_mz[j] < mz - tol:
+        eff_tol = tol if tol >= 20e-6 * mz else 20e-6 * mz
+        while j < nr and r_mz[j] < mz - eff_tol:
             j += 1
         k = j
         best = 0.0
-        while k < nr and r_mz[k] <= mz + tol:
+        while k < nr and r_mz[k] <= mz + eff_tol:
             if r_in[k] > best:
                 best = r_in[k]
             k += 1
@@ -325,7 +327,7 @@ def search_pseudo_ms3_cores(
     removed_rows: np.ndarray | None = None,
     pmz_tol: float = 0.02,
     peak_tol: float = 0.015,
-    min_sim: float = 0.25,
+    min_sim: float = 0.20,
     top_k_per_nl: int = 12,
     top_k_total: int = 24,
 ) -> dict[str, list[tuple[str, str, str, str, float]]]:
@@ -386,8 +388,9 @@ def search_pseudo_ms3_cores(
             if bucket is None:
                 continue
             ref_pmzs, ref_pols, ref_idxs = bucket
-            lo = int(np.searchsorted(ref_pmzs, ag_pmz - pmz_tol, "left"))
-            hi = int(np.searchsorted(ref_pmzs, ag_pmz + pmz_tol, "right"))
+            eff_pmz_tol = max(pmz_tol, 20e-6 * ag_pmz)
+            lo = int(np.searchsorted(ref_pmzs, ag_pmz - eff_pmz_tol, "left"))
+            hi = int(np.searchsorted(ref_pmzs, ag_pmz + eff_pmz_tol, "right"))
             if hi <= lo:
                 continue
             excl = exclude_by_mid.get(mid, set())
@@ -601,8 +604,9 @@ def search_pseudo_ms3_cores(
         if bucket is None:
             continue
         ref_pmzs, ref_items = bucket
-        lo = int(np.searchsorted(ref_pmzs, ag_pmz - pmz_tol, "left"))
-        hi = int(np.searchsorted(ref_pmzs, ag_pmz + pmz_tol, "right"))
+        eff_pmz_tol = max(pmz_tol, 20e-6 * ag_pmz)
+        lo = int(np.searchsorted(ref_pmzs, ag_pmz - eff_pmz_tol, "left"))
+        hi = int(np.searchsorted(ref_pmzs, ag_pmz + eff_pmz_tol, "right"))
         if hi <= lo:
             continue
         excl = exclude_by_mid.get(mid, set())
@@ -633,6 +637,126 @@ def search_pseudo_ms3_cores(
     return out
 
 
+def search_blind_fragment_cores(
+    q_scans_by_mid: dict[str, list[dict]],
+    exclude_by_mid: dict[str, set[str]],
+    *,
+    analog_index: object,
+    removed_rows: np.ndarray | None = None,
+    min_inten: float = 0.05,
+    pmz_tol: float = 0.02,
+    peak_tol: float = 0.015,
+    min_sim: float = 0.30,
+    top_k_peaks: int = 10,
+    top_k_total: int = 8,
+) -> dict[str, list[tuple[str, str, str, str, float]]]:
+    out: dict[str, list[tuple[str, str, str, str, float]]] = {m: [] for m in q_scans_by_mid}
+    if analog_index is None:
+        return out
+    pms3_idx = analog_index if isinstance(analog_index, AnalogPseudoMS3Index) else AnalogPseudoMS3Index(analog_index)
+    rem_row_set = (
+        {int(r) for r in np.asarray(removed_rows, dtype=np.int64).tolist()}
+        if (removed_rows is not None and len(removed_rows) > 0)
+        else None
+    )
+    prep_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray] | None] = {}
+    for mid, scans in q_scans_by_mid.items():
+        if not scans:
+            continue
+        peaks_by_add: dict[str, list[tuple[float, float, np.ndarray, np.ndarray]]] = {}
+        for sc in scans:
+            pmz = float(sc.get("precursor_mz", float("nan")))
+            add_raw = str(sc.get("adduct") or "")
+            mzs_raw = sc.get("mz")
+            ins_raw = sc.get("intensity")
+            if not add_raw or not np.isfinite(pmz) or mzs_raw is None or ins_raw is None:
+                continue
+            mzs = np.asarray(mzs_raw, dtype=np.float64)
+            ins = np.asarray(ins_raw, dtype=np.float64)
+            if len(mzs) != len(ins):
+                nm = min(len(mzs), len(ins))
+                mzs, ins = mzs[:nm], ins[:nm]
+            if len(mzs) < 3:
+                continue
+            cand_p = np.flatnonzero((mzs >= 90.0) & (mzs <= pmz - 25.0) & (ins >= min_inten))
+            if len(cand_p) == 0:
+                continue
+            ord_p = cand_p[np.argsort(-ins[cand_p])][:top_k_peaks]
+            add = normalize_adduct_alias(add_raw) or add_raw
+            cand_adds = [(add, 0.0), *_CROSS_ADDUCT_SHIFTS.get(add, ())]
+            for pi in ord_p.tolist():
+                fmz = float(mzs[pi])
+                if int((mzs <= fmz - 0.5).sum()) < 2:
+                    continue
+                prep = _prep_subspec(mzs, ins, fmz - 0.5)
+                if prep is None:
+                    continue
+                for ref_add, add_sh in cand_adds:
+                    ag_pmz = fmz - add_sh
+                    if ag_pmz < 90.0:
+                        continue
+                    peaks_by_add.setdefault(ref_add, []).append((float(ins[pi]), ag_pmz, prep[0], prep[1]))
+        if not peaks_by_add:
+            continue
+        excl = exclude_by_mid.get(mid, set())
+        per_rk: dict[str, tuple[str, float]] = {}
+        for ref_add, plist in peaks_by_add.items():
+            bucket = pms3_idx.by_add.get(ref_add)
+            if bucket is None:
+                continue
+            ref_pmzs, ref_pols, ref_idxs = bucket
+            plist.sort(key=lambda x: -x[0])
+            used_mz: list[float] = []
+            for _inten, ag_pmz, qm, qi in plist:
+                if any(abs(ag_pmz - u) < 0.02 for u in used_mz):
+                    continue
+                used_mz.append(ag_pmz)
+                if len(used_mz) > 12:
+                    break
+                eff_tol = max(pmz_tol, 20e-6 * ag_pmz)
+                lo = int(np.searchsorted(ref_pmzs, ag_pmz - eff_tol, "left"))
+                hi = int(np.searchsorted(ref_pmzs, ag_pmz + eff_tol, "right"))
+                for j in range(lo, hi):
+                    pol_j = int(ref_pols[j])
+                    rj = int(ref_idxs[j])
+                    pidx = pms3_idx.by_pol[pol_j]
+                    if rem_row_set is not None and int(pidx.row_ids[rj]) in rem_row_set:
+                        continue
+                    rk = str(pidx.keys[rj])
+                    ik = str(pidx.ik14s[rj])
+                    if rk in excl or ik in excl:
+                        continue
+                    smi = pms3_idx.ref_smiles.get(rk) or pms3_idx.ref_smiles.get(ik, "")
+                    if not smi:
+                        continue
+                    ck = (pol_j, rj)
+                    if ck in prep_cache:
+                        prep_r = prep_cache[ck]
+                    else:
+                        a = int(pidx.off[rj])
+                        b = int(pidx.off[rj + 1])
+                        prep_r = _prep_subspec(
+                            np.asarray(pidx.mz[a:b], dtype=np.float64),
+                            np.asarray(pidx.inten[a:b], dtype=np.float64),
+                            float(ref_pmzs[j]) - 0.5,
+                        )
+                        prep_cache[ck] = prep_r
+                    if prep_r is None:
+                        continue
+                    sim = float(_sqrt_cosine(qm, qi, prep_r[0], prep_r[1], peak_tol))
+                    if sim < min_sim:
+                        continue
+                    if excl and _cached_metric_key(smi) in excl:
+                        continue
+                    prev = per_rk.get(rk)
+                    if prev is None or sim > prev[1]:
+                        per_rk[rk] = (smi, sim)
+        if per_rk:
+            ranked = sorted(per_rk.items(), key=lambda kv: -kv[1][1])[:top_k_total]
+            out[mid] = [(rk, smi, "blind_frag", "", sim) for rk, (smi, sim) in ranked]
+    return out
+
+
 def couple_targeted_cores(
     core_tuples: list[tuple[str, str, str, float]],
     bank: dict[tuple[str, str], list[tuple[str, int, int]]],
@@ -645,7 +769,7 @@ def couple_targeted_cores(
     seen_smi: set[str] = set()
     out: list[tuple[str, str, str, float]] = []
     for core_smi, p_role, p_form, p_sim in core_tuples:
-        if not core_smi or len(core_smi) > 220:
+        if not core_smi or len(core_smi) > 320 or p_role == "blind_frag":
             continue
         if p_role.startswith("edit:"):
             ed = analog_edits._EDIT_BY_NAME.get(p_form)

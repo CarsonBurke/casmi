@@ -20,6 +20,7 @@ HEAVY_COLUMNS = tuple(ELEMENTS.index(e) for e in HEAVY)
 ENERGY_BANDS = 8
 EVIDENCE = ("source", "s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind")
 CONTEXT_FIELDS = ("c_idx", "p_analog", "c_tok", "c_formula", "c_feat")
+ALONE_CONTEXT_FIELDS = ("alone_c_tok", "alone_c_formula", "alone_c_feat")
 FP_BITS = 16384
 FP_BYTES = FP_BITS // 8
 LOSSLESS_PEAKS = 182
@@ -41,6 +42,10 @@ def evidence_fields(config: WriterConfig) -> tuple[str, ...]:
 
 def context_fields(config: WriterConfig) -> tuple[str, ...]:
     return CONTEXT_FIELDS if config.context > 0 else ()
+
+
+def alone_context_fields(config: WriterConfig) -> tuple[str, ...]:
+    return ALONE_CONTEXT_FIELDS if config.context > 0 else ()
 
 
 def fp_fields(config: WriterConfig) -> tuple[str, ...]:
@@ -775,27 +780,29 @@ class AnalogWriter(nn.Module):
     def encode_context(
         self,
         formula_q: torch.Tensor,
-        memory_peaks: torch.Tensor,
+        memory_peaks: torch.Tensor | None,
         c_tok: torch.Tensor,
         c_formula: torch.Tensor,
         c_feat: torch.Tensor,
-        p_analog: torch.Tensor,
+        p_analog: torch.Tensor | None,
         p_w: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         c = self.config
         b_ctx, k_slots, l_a = c_tok.shape
         c_tok_l = c_tok.long()
         present = (c_tok_l != c.pad).any(-1)
+        has_peaks = memory_peaks is not None and p_analog is not None
         with torch.autocast(formula_q.device.type, enabled=False):
             delta_f = (formula_q[:, None, :] - c_formula).float()
             delta_m = (delta_f.double() * self.element_mass).sum(-1)
             dm_abs = delta_m.abs()
             dm_sign = delta_m.sign().float()[..., None]
             dm_feat = self.mass(dm_abs)
-            dw = p_analog[..., 0].float()
-            sw = p_analog[..., 2].float()
-            dw_norm = dw.transpose(1, 2) / dw.sum(1).clamp(min=1e-6)[..., None]
-            sw_norm = sw.transpose(1, 2) / sw.sum(1).clamp(min=1e-6)[..., None]
+            if has_peaks:
+                dw = p_analog[..., 0].float()
+                sw = p_analog[..., 2].float()
+                dw_norm = dw.transpose(1, 2) / dw.sum(1).clamp(min=1e-6)[..., None]
+                sw_norm = sw.transpose(1, 2) / sw.sum(1).clamp(min=1e-6)[..., None]
             meta_in = torch.cat(
                 [count_features(delta_f), count_features(c_formula.float()), dm_feat, dm_sign, c_feat.float()], -1
             )
@@ -808,8 +815,13 @@ class AnalogWriter(nn.Module):
                 -1,
             )
 
-        cons_pool = self.ctx_conserved(torch.bmm(dw_norm.to(memory_peaks.dtype), memory_peaks))
-        shift_pool = self.ctx_shifted(torch.bmm(sw_norm.to(memory_peaks.dtype), memory_peaks))
+        if has_peaks:
+            cons_pool = self.ctx_conserved(torch.bmm(dw_norm.to(memory_peaks.dtype), memory_peaks))
+            shift_pool = self.ctx_shifted(torch.bmm(sw_norm.to(memory_peaks.dtype), memory_peaks))
+        else:
+            z_zero = formula_q.new_zeros((b_ctx, k_slots, c.d), dtype=self.ctx_conserved.weight.dtype)
+            cons_pool = self.ctx_conserved(z_zero)
+            shift_pool = self.ctx_shifted(z_zero)
         hdr = self.ctx_meta(meta_in.to(cons_pool.dtype)) + cons_pool + shift_pool + self.ctx_slot.weight[None, :, :]
         c_next = F.pad(c_tok_l[:, :, 1:], (0, 1), value=c.pad)
         pos = torch.arange(l_a, device=c_tok.device)
@@ -820,17 +832,20 @@ class AnalogWriter(nn.Module):
             + self.ctx_slot.weight[None, :, None, :]
         )
         if c.context_v2:
-            if p_w is None:
-                raise ValueError("context_v2 requires query peak weights p_w in encode_context")
-            with torch.autocast(formula_q.device.type, enabled=False):
-                uw = p_w.float()[:, :, None] * ((dw <= 0.0) & (sw <= 0.0)).float()
-                uw_sum = uw.sum(1)
-                uw_norm = uw.transpose(1, 2) / uw_sum.clamp(min=1e-6)[..., None]
-            unexp_mask = ((uw_sum > 1e-6) & present)[..., None].to(hdr.dtype)
-            unexp_pool = self.ctx_unexplained(torch.bmm(uw_norm.to(memory_peaks.dtype), memory_peaks)) * unexp_mask
             kind_id = c_feat[..., 5].round().long().clamp(0, 1)
             kind_e = self.ctx_kind(kind_id) * present[..., None].to(hdr.dtype)
-            hdr = hdr + unexp_pool + kind_e
+            if has_peaks:
+                if p_w is None:
+                    raise ValueError("context_v2 requires query peak weights p_w in encode_context")
+                with torch.autocast(formula_q.device.type, enabled=False):
+                    uw = p_w.float()[:, :, None] * ((dw <= 0.0) & (sw <= 0.0)).float()
+                    uw_sum = uw.sum(1)
+                    uw_norm = uw.transpose(1, 2) / uw_sum.clamp(min=1e-6)[..., None]
+                unexp_mask = ((uw_sum > 1e-6) & present)[..., None].to(hdr.dtype)
+                unexp_pool = self.ctx_unexplained(torch.bmm(uw_norm.to(memory_peaks.dtype), memory_peaks)) * unexp_mask
+                hdr = hdr + unexp_pool + kind_e
+            else:
+                hdr = hdr + kind_e
             tok_e = tok_e + kind_e[:, :, None, :]
 
         seq = torch.cat([hdr[:, :, None, :], tok_e], dim=2)
@@ -914,6 +929,7 @@ class AnalogWriter(nn.Module):
         fp_probs = evidence.get("fp_probs")
         fp_valid = evidence.get("fp_valid")
         has_ctx = c.context > 0 and queries > 0 and "c_tok" in evidence
+        has_alone_ctx = c.context > 0 and queries < tokens.shape[0] and "alone_c_tok" in evidence
         ctx_mem = ctx_mask = ctx_idx = None
         if queries > 0:
             ev = {k: evidence[k] for k in evidence_fields(c)}
@@ -950,6 +966,28 @@ class AnalogWriter(nn.Module):
                 mask = torch.cat([mask, F.pad(mask.new_ones(alone.shape[0], 1), (0, pad))], 0)
         else:
             memory, mask = self._encode_formula_only(formula)
+        if has_alone_ctx:
+            a_mem, a_mask = self.encode_context(
+                formula[queries:],
+                None,
+                evidence["alone_c_tok"],
+                evidence["alone_c_formula"],
+                evidence["alone_c_feat"],
+                None,
+                p_w=None,
+            )
+            a_idx = torch.arange(queries, tokens.shape[0], device=tokens.device, dtype=torch.long)
+            if ctx_mem is None:
+                ctx_mem = a_mem
+                ctx_mask = a_mask
+                ctx_idx = None if queries == 0 else a_idx
+            else:
+                ctx_mem = torch.cat([ctx_mem, a_mem.to(ctx_mem.dtype)], dim=0)
+                ctx_mask = torch.cat([ctx_mask, a_mask], dim=0)
+                if ctx_idx is not None:
+                    ctx_idx = torch.cat([ctx_idx, a_idx], dim=0)
+                elif queries + a_mem.shape[0] != tokens.shape[0]:
+                    ctx_idx = torch.cat([torch.arange(queries, device=tokens.device, dtype=torch.long), a_idx], dim=0)
         if c.fp_cond:
             memory, mask = self.append_fp_memory(memory, mask, fp_probs, fp_valid)
         remaining = self.heavy(formula)[:, None] - self.token_atoms[tokens].cumsum(1)

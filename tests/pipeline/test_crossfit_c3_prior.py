@@ -83,3 +83,13 @@ def test_score_chemical_priors_batch_dedup_cache_and_parallel_parity() -> None:
     np.testing.assert_array_equal(pool_np, ref_np)
     np.testing.assert_array_equal(pool_hyg, ref_hyg)
     c3_prior.shutdown_prior_pool()
+
+
+def test_chemical_prior_preserves_cyclic_endoperoxide_and_disulfide() -> None:
+    artemisinin = "CC1CCC2C(C)C(=O)OC3OC4(C)CCC1C23OO4"
+    lipoic_disulfide = "O=C(O)CCCCC1CCSS1"
+    acyclic_peroxide = "O=c1cc(-c2ccccc2)oc2cc(OO)c(O)c(O)c12"
+    _, _, hygs = c3_prior.score_chemical_prior([artemisinin, lipoic_disulfide, acyclic_peroxide], query_np_est=1.0)
+    assert hygs[0] == 0.0
+    assert hygs[1] == 0.0
+    assert hygs[2] <= -3.5

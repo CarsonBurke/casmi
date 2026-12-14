@@ -488,10 +488,10 @@ def expand_rgroup_exchange(
     seen_smi: set[str] = set()
     out: list[tuple[str, str, str]] = []
     for smi in seed_smiles:
-        if not smi or len(smi) > 220:
+        if not smi or len(smi) > 320:
             continue
         mol = Chem.MolFromSmiles(smi)
-        if mol is None or mol.GetNumHeavyAtoms() > 85:
+        if mol is None or mol.GetNumHeavyAtoms() > 128:
             continue
         bonds, _ = gen_cuts.sites(mol)
         raw_cuts = [c for b in bonds for c in gen_cuts.cut(mol, bonds=(b,))]
@@ -523,27 +523,95 @@ def expand_rgroup_exchange(
     return list(by_key.values())
 
 
+_M2_MOVE_GEN = None
+
+
+def _rank_move_products(
+    smis: set[str] | list[str],
+    q_m2_unit: np.ndarray | None,
+    limit: int,
+) -> list[str]:
+    global _M2_MOVE_GEN
+    if limit <= 0 or not smis:
+        return []
+    uniq = sorted(smis) if isinstance(smis, set) else list(dict.fromkeys(smis))
+    if q_m2_unit is None or len(uniq) <= limit:
+        return uniq[:limit]
+    if _M2_MOVE_GEN is None:
+        _M2_MOVE_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+    scored: list[tuple[float, str]] = []
+    for gs in uniq:
+        mol = Chem.MolFromSmiles(gs)
+        if mol is None:
+            continue
+        raw = _M2_MOVE_GEN.GetFingerprintAsNumPy(mol).astype(np.float32)
+        bits = raw.reshape(256, 8)[:, ::-1].reshape(2048)
+        nb = float(bits.sum())
+        sc = float(bits @ q_m2_unit) / (nb**0.5) if nb > 0.0 else 0.0
+        scored.append((sc, gs))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [gs for _, gs in scored[:limit]]
+
+
+def _move_applicable(edit_name: str, atoms_present: frozenset[str]) -> bool:
+    if edit_name == "move:fluoro":
+        return "F" in atoms_present
+    if edit_name == "move:chloro":
+        return "Cl" in atoms_present
+    if edit_name in ("move:amino", "move:ring_N"):
+        return "N" in atoms_present
+    if edit_name in (
+        "move:hydroxyl",
+        "move:methoxy",
+        "move:acetyl",
+        "move:hexose",
+        "move:deoxyhexose",
+        "move:pentose",
+        "move:glucuronide",
+        "move:formyl",
+        "move:hydroxymethyl",
+        "move:carboxyl",
+        "move:carbonyl",
+        "move:swap_O_groups",
+        "move:tiglyl",
+        "move:coumaroyl",
+        "move:caffeoyl",
+        "move:feruloyl",
+        "move:galloyl",
+    ):
+        return "O" in atoms_present
+    return True
+
+
 def expand_isomer_moves(
     seed_smiles: list[str],
     *,
     max_per_seed: int = 16,
     max_out: int = 64,
     compute_keys: bool = True,
+    q_m2_unit: np.ndarray | None = None,
 ) -> list[tuple[str, str, str]]:
     seen_smi: set[str] = set()
     out: list[tuple[str, str]] = []
     for smi in seed_smiles:
-        if not smi or len(smi) > 200:
+        if not smi or len(smi) > 320:
             continue
+        smol = Chem.MolFromSmiles(smi)
+        if smol is None or smol.GetNumHeavyAtoms() > 128:
+            continue
+        atoms_p = frozenset(a.GetSymbol() for a in smol.GetAtoms())
+        seed_cands: dict[str, str] = {}
         for e in MOVE_EDITS:
+            if not _move_applicable(e.name, atoms_p):
+                continue
             outs = analog_edits.apply_extended_edit(smi, e)
-            for gs in sorted(outs)[:max_per_seed]:
-                if gs in seen_smi:
-                    continue
-                seen_smi.add(gs)
-                out.append((gs, e.name))
-                if len(out) >= max_out:
-                    break
+            for gs in _rank_move_products(outs, q_m2_unit, max_per_seed):
+                if gs not in seen_smi and gs not in seed_cands:
+                    seed_cands[gs] = e.name
+        ranked_seed = _rank_move_products(list(seed_cands.keys()), q_m2_unit, max_per_seed)
+        for gs in ranked_seed:
+            seen_smi.add(gs)
+            out.append((gs, seed_cands[gs]))
             if len(out) >= max_out:
                 break
         if len(out) >= max_out:
@@ -676,7 +744,7 @@ def expand_retrosynthetic_couple(
     out: list[tuple[str, str, str]] = []
     t_vecs = [np.asarray(v, dtype=np.int16) for v in target_formula_vecs]
     for smi in seed_smiles:
-        if not smi or len(smi) > 220:
+        if not smi or len(smi) > 320:
             continue
         discs = gen_couple.hydrolyse(smi)
         if not discs:
@@ -762,10 +830,10 @@ def expand_direct_couple(
     out: list[tuple[str, str, str]] = []
     t_vecs = [np.asarray(v, dtype=np.int16) for v in target_formula_vecs]
     for smi in seed_smiles:
-        if not smi or len(smi) > 220:
+        if not smi or len(smi) > 320:
             continue
         mol = Chem.MolFromSmiles(smi)
-        if mol is None or mol.GetNumHeavyAtoms() > 85:
+        if mol is None or mol.GetNumHeavyAtoms() > 128:
             continue
         try:
             fs = np.asarray(formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol))), dtype=np.int16)

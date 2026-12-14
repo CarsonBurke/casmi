@@ -35,6 +35,7 @@ from casmi.models.writer.model import (
     FP_BITS,
     AnalogWriter,
     WriterConfig,
+    alone_context_fields,
     context_fields,
     evidence_fields,
     fp_fields,
@@ -80,6 +81,8 @@ class TrainRecipe:
     workers: int = 4
     use_synth: bool = False
     use_np_prior: bool = False
+    use_struct_nbrs: bool = False
+    alone_ctx_p: float = 0.65
     hard_analog_curriculum: bool = False
     fp_drop_p: float = 0.50
     alone_fp_drop_p: float = 0.25
@@ -88,6 +91,8 @@ class TrainRecipe:
     init_ckpt: str = ""
     val_bag_ckpt: str = ""
     val_real_fp_npz: str = ""
+    oof_fp_path: str = ""
+    early_stop_patience: int = 0
     aug_rate: float = 0.5
     ce_drop_p: float = 0.15
     ctx_drop_p: float = 0.20
@@ -392,11 +397,17 @@ def _sample_correlated_fp_impl(
         bias = torch.full((b, d), -4.6, device=dev, dtype=torch.float32) + bias_jit
 
     y_eff = y_mix * keep_mask
-    top_logit = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(2.7, 4.3, generator=generator)
-    slope = (top_logit - bias).clamp(min=2.0)
-    noise_std = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(0.50, 0.80, generator=generator)
+    top_logit = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(2.2, 3.8, generator=generator)
+    bias_cal = bias - 1.4
+    slope = (top_logit - bias_cal).clamp(min=2.0)
+    noise_std = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(1.05, 1.55, generator=generator)
     g = torch.randn((b, d), device=dev, dtype=torch.float32, generator=generator)
-    logits = bias + slope * torch.pow(y_eff.clamp(0.0, 1.0), 0.58) + noise_std * g
+    logits = bias_cal + slope * torch.pow(y_eff.clamp(0.0, 1.0), 0.62) + noise_std * g
+    conf_any = (y_conf.amax(dim=1) > 0.5) & (y < 0.5)
+    fp_spike_p = torch.empty((b, 1), device=dev, dtype=torch.float32).uniform_(0.015, 0.045, generator=generator)
+    fp_spike = conf_any & (torch.rand((b, d), device=dev, dtype=torch.float32, generator=generator) < fp_spike_p)
+    spike_logits = torch.empty((b, d), device=dev, dtype=torch.float32).uniform_(1.2, 3.6, generator=generator)
+    logits = torch.where(fp_spike, torch.maximum(logits, spike_logits), logits)
     p_hat = torch.sigmoid(logits)
     valid = _apply_fp_dropout(
         fp_bits_u8,
@@ -435,9 +446,56 @@ def sample_correlated_fp_probs(
 
 
 def _split_views(v: dict[str, torch.Tensor], config: WriterConfig) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
-    ev_keys = (*evidence_fields(config), *context_fields(config), *fp_fields(config))
+    ev_keys = (
+        *evidence_fields(config),
+        *context_fields(config),
+        *alone_context_fields(config),
+        *fp_fields(config),
+        "c_fp256",
+        "alone_c_fp256",
+        "q_oof_fp",
+    )
     ev = {k: v[k] for k in ev_keys if k in v}
     return v["tokens"], v["formula"], ev
+
+
+def _fill_db_seed_fp_feats(
+    c_feat: torch.Tensor,
+    c_fp256: torch.Tensor,
+    fp_probs: torch.Tensor,
+    fp_valid: torch.Tensor,
+) -> torch.Tensor:
+    if c_feat.shape[-1] < 6 or fp_probs.shape[-1] < 2048:
+        return c_feat
+    q_m2 = fp_probs[:, :2048].float()
+    s_m2 = unpack_fp_bits(c_fp256)
+    dot = (q_m2[:, None, :] * s_m2).sum(dim=-1)
+    q_norm = q_m2.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+    s_sum = s_m2.sum(dim=-1)
+    s_norm = s_sum.sqrt().clamp(min=1e-6)
+    q_sum = q_m2.sum(dim=-1, keepdim=True).clamp(min=1e-6)
+    fp_cos = (dot / (q_norm * s_norm)).clamp(0.0, 1.0)
+    fp_prec = (dot / s_sum.clamp(min=1.0)).clamp(0.0, 1.0)
+    fp_rec = (dot / q_sum).clamp(0.0, 1.0)
+    active = (c_feat[..., 5] > 0.5) & (s_sum > 0.5) & fp_valid.to(torch.bool)[:, None]
+    new_012 = torch.stack([fp_cos, fp_prec, fp_rec], dim=-1).to(c_feat.dtype)
+    upd_012 = torch.where(active[..., None], new_012, c_feat[..., :3])
+    return torch.cat([upd_012, c_feat[..., 3:]], dim=-1)
+
+
+def _apply_db_seed_fp_evidence(ev: dict[str, torch.Tensor]) -> None:
+    c_fp256 = ev.pop("c_fp256", None)
+    alone_fp256 = ev.pop("alone_c_fp256", None)
+    fp_probs = ev.get("fp_probs")
+    fp_valid = ev.get("fp_valid")
+    if fp_probs is None or fp_valid is None:
+        return
+    if c_fp256 is not None and "c_feat" in ev:
+        q_n = int(ev["c_feat"].shape[0])
+        ev["c_feat"] = _fill_db_seed_fp_feats(ev["c_feat"], c_fp256, fp_probs[:q_n], fp_valid[:q_n])
+    if alone_fp256 is not None and "alone_c_feat" in ev:
+        q_n = int(ev["p_slot"].shape[0]) if "p_slot" in ev else 0
+        ev["alone_c_feat"] = _fill_db_seed_fp_feats(ev["alone_c_feat"], alone_fp256, fp_probs[q_n:], fp_valid[q_n:])
 
 
 def _attach_fp_evidence(
@@ -454,16 +512,51 @@ def _attach_fp_evidence(
     correlated_fn: Callable[[torch.Tensor, torch.Tensor | None, int], tuple[torch.Tensor, torch.Tensor]] | None = None,
 ) -> dict[str, torch.Tensor]:
     if not config.fp_cond:
+        ev.pop("c_fp256", None)
+        ev.pop("alone_c_fp256", None)
+        ev.pop("q_oof_fp", None)
         return ev
     fp_bits = ev.pop("fp_bits", None)
+    q_oof_u8 = ev.pop("q_oof_fp", None)
     if not use_fp or fp_bits is None:
         n = int(fp_bits.shape[0]) if fp_bits is not None else int(ev["p_slot"].shape[0])
         dev = fp_bits.device if fp_bits is not None else ev["p_slot"].device
         ev["fp_probs"] = torch.zeros((n, config.fp_bits), device=dev, dtype=torch.float32)
         ev["fp_valid"] = torch.zeros((n,), device=dev, dtype=torch.bool)
+        _apply_db_seed_fp_evidence(ev)
         return ev
     q_n = int(ev["p_slot"].shape[0]) if "p_slot" in ev else int(fp_bits.shape[0])
-    if fp_noise_mode == "iid":
+    if q_oof_u8 is not None and int(q_oof_u8.shape[0]) > 0:
+        n_oof = int(q_oof_u8.shape[0])
+        dev = fp_bits.device
+        p_q_raw = (q_oof_u8.to(device=dev, dtype=torch.float32) / 255.0).clamp(1e-4, 1.0 - 1e-4)
+        l_q = torch.logit(p_q_raw)
+        t_jit = torch.empty((n_oof, 1), device=dev, dtype=torch.float32).uniform_(0.88, 1.12, generator=generator)
+        b_jit = torch.empty((n_oof, 1), device=dev, dtype=torch.float32).uniform_(-0.15, 0.15, generator=generator)
+        p_q = torch.sigmoid(l_q * t_jit + b_jit)
+        if int(fp_bits.shape[0]) > n_oof:
+            rem_bits = fp_bits[n_oof:]
+            rem_f = formula[n_oof:] if (formula is not None and int(formula.shape[0]) == int(fp_bits.shape[0])) else None
+            p_rem, _ = sample_correlated_fp_probs(
+                rem_bits,
+                formula=rem_f,
+                ctx_fp_bits_u8=None,
+                queries=max(0, q_n - n_oof),
+                fp_drop_p=0.0,
+                alone_fp_drop_p=0.0,
+                generator=generator,
+            )
+            fp_probs = torch.cat([p_q, p_rem], dim=0)
+        else:
+            fp_probs = p_q
+        fp_valid = _apply_fp_dropout(
+            fp_bits,
+            queries=q_n,
+            fp_drop_p=fp_drop_p,
+            alone_fp_drop_p=alone_fp_drop_p,
+            generator=generator,
+        )
+    elif fp_noise_mode == "iid":
         fp_probs, fp_valid = sample_noisy_fp_probs(
             fp_bits,
             queries=q_n,
@@ -488,6 +581,7 @@ def _attach_fp_evidence(
         raise ValueError(f"unknown fp_noise_mode {fp_noise_mode!r}")
     ev["fp_probs"] = fp_probs
     ev["fp_valid"] = fp_valid
+    _apply_db_seed_fp_evidence(ev)
     return ev
 
 
@@ -746,6 +840,7 @@ def evaluate_nll(
                     rfp_p, rfp_v = real_fp_batches[bi]
                     ev["fp_probs"] = rfp_p.to(device, non_blocking=(device.type == "cuda"))
                     ev["fp_valid"] = rfp_v.to(device, non_blocking=(device.type == "cuda"))
+                    _apply_db_seed_fp_evidence(ev)
                 else:
                     gen = torch.Generator(device=device).manual_seed(int(fp_seed) + bi) if use_fp else None
                     _attach_fp_evidence(
@@ -758,6 +853,9 @@ def evaluate_nll(
                         formula=formula,
                         generator=gen,
                     )
+            else:
+                ev.pop("c_fp256", None)
+                ev.pop("alone_c_fp256", None)
             with cuda_autocast(device, dtype):
                 if forward_fn is not None:
                     _, sums = forward_fn(tokens, formula, ev)
@@ -963,16 +1061,24 @@ def train_writer(
         "use_synth": recipe.use_synth,
         "use_np_prior": recipe.use_np_prior,
         "use_fp": use_fp,
+        "use_struct_nbrs": recipe.use_struct_nbrs,
+        "struct_nbrs_device": "cpu",
+        "oof_fp_path": Path(recipe.oof_fp_path) if recipe.oof_fp_path else None,
         "cache_dir": Path(recipe.cache_dir),
         "workers": max(1, recipe.workers),
     }
-    corpus = CrossfitWriterCorpus(**corpus_kwargs)
+    corpus = CrossfitWriterCorpus(**(corpus_kwargs | {"struct_nbrs_device": str(dev)}))
     cfg = config or WriterConfig(vocab=len(vocab), pad=vocab.pad, adducts=len(corpus.adduct_vocab))
     if cfg.adducts != len(corpus.adduct_vocab):
         cfg = WriterConfig(**(asdict(cfg) | {"adducts": len(corpus.adduct_vocab)}))
 
     base_buckets = SYNTH_BUCKETS if (recipe.use_synth and corpus.distill is not None) else MEASURED_BUCKETS
-    buckets = make_buckets(base_buckets, recipe.alone_weight)
+    buckets = make_buckets(
+        base_buckets,
+        recipe.alone_weight,
+        alone_ctx=bool(recipe.use_struct_nbrs),
+        use_oof_fp=bool(corpus.fit_oof_fp is not None and cfg.fp_cond),
+    )
     shapes = [BatchShape(b, cfg) for b in buckets]
 
     eval_seed = recipe.seed + 99991
@@ -994,6 +1100,18 @@ def train_writer(
             with_analog=True,
         )
         if (cfg.context > 0 and corpus.analog is not None)
+        else []
+    )
+    eval_batches_db = (
+        build_eval_batches(
+            corpus,
+            cfg,
+            max_queries=recipe.eval_queries,
+            batch_size=32,
+            seed=eval_seed,
+            with_struct_nbrs=True,
+        )
+        if (recipe.use_struct_nbrs and cfg.context > 0 and corpus.struct_nbrs is not None)
         else []
     )
     real_fp_batches: list[tuple[torch.Tensor, torch.Tensor]] | None = None
@@ -1028,6 +1146,7 @@ def train_writer(
     model = AnalogWriter(cfg, vocab).to(dev)
     step = 0
     best_eval = math.inf
+    no_improve_evals = 0
     last_ckpt = out_dir / "last.pt"
     saved: dict | None = None
     if last_ckpt.is_file():
@@ -1074,7 +1193,7 @@ def train_writer(
     def _eval_forward_loss(tok: torch.Tensor, fm: torch.Tensor, ev: dict[str, torch.Tensor]):
         return _batch_nll(model, tok, fm, ev, cfg.pad)
 
-    eval_shapes = {b for b, _ in (*eval_batches_blind, *eval_batches_ctx)}
+    eval_shapes = {b for b, _ in (*eval_batches_blind, *eval_batches_ctx, *eval_batches_db)}
     fp_sampler: Callable[[torch.Tensor, torch.Tensor | None, int], tuple[torch.Tensor, torch.Tensor]] | None = None
     if recipe.compile_model and dev.type == "cuda":
         torch._dynamo.config.cache_size_limit = max(
@@ -1133,6 +1252,8 @@ def train_writer(
         ctx_drop_p=recipe.ctx_drop_p,
         random_smiles_p=recipe.random_smiles_p,
         hard_analog_curriculum=recipe.hard_analog_curriculum,
+        use_struct_nbrs=recipe.use_struct_nbrs,
+        alone_ctx_p=recipe.alone_ctx_p,
     )
     loader = DataLoader(
         ds,
@@ -1183,6 +1304,7 @@ def train_writer(
     last_eval_ctx = math.inf
     last_eval_real_fp = math.inf
     last_eval_ctx_real_fp = math.inf
+    last_eval_db_real_fp = math.inf
 
     try:
         with freeze_gc():
@@ -1322,13 +1444,37 @@ def train_writer(
                             if (real_fp_batches is not None and eval_batches_ctx)
                             else float("nan")
                         )
+                        val_db_real_fp = (
+                            evaluate_nll(
+                                model,
+                                eval_batches_db,
+                                cfg,
+                                dev,
+                                dtype,
+                                use_fp=bool(cfg.fp_cond),
+                                fp_seed=fp_eval_seed,
+                                fp_noise_mode=recipe.fp_noise_mode,
+                                real_fp_batches=real_fp_batches,
+                                forward_fn=eval_forward_loss,
+                            )
+                            if eval_batches_db
+                            else float("nan")
+                        )
                     last_eval_blind = val_blind
                     last_eval_fp = val_fp
                     last_eval_ctx = val_ctx
                     last_eval_real_fp = val_real_fp
                     last_eval_ctx_real_fp = val_ctx_real_fp
+                    last_eval_db_real_fp = val_db_real_fp
                     if real_fp_batches is not None and math.isfinite(val_real_fp):
-                        if math.isfinite(val_ctx_real_fp) and math.isfinite(val_blind):
+                        if math.isfinite(val_db_real_fp) and math.isfinite(val_ctx_real_fp) and math.isfinite(val_blind):
+                            sel_val = (
+                                0.30 * val_real_fp
+                                + 0.30 * val_ctx_real_fp
+                                + 0.25 * val_db_real_fp
+                                + 0.15 * val_blind
+                            )
+                        elif math.isfinite(val_ctx_real_fp) and math.isfinite(val_blind):
                             sel_val = 0.4 * val_real_fp + 0.4 * val_ctx_real_fp + 0.2 * val_blind
                         elif math.isfinite(val_ctx_real_fp):
                             sel_val = 0.5 * val_real_fp + 0.5 * val_ctx_real_fp
@@ -1344,7 +1490,10 @@ def train_writer(
                         )
                     if math.isfinite(sel_val) and sel_val < best_eval:
                         best_eval = sel_val
+                        no_improve_evals = 0
                         save_atomic(_weights_state(), out_dir / "best.pt")
+                    elif math.isfinite(sel_val):
+                        no_improve_evals += 1
                     eval_rec: dict[str, object] = {
                         "step": step,
                         "val_nll_blind": round(val_blind, 5) if math.isfinite(val_blind) else None,
@@ -1358,7 +1507,13 @@ def train_writer(
                         eval_rec["val_nll_ctx_real_fp"] = (
                             round(val_ctx_real_fp, 5) if math.isfinite(val_ctx_real_fp) else None
                         )
+                    if eval_batches_db:
+                        eval_rec["val_nll_db_real_fp"] = (
+                            round(val_db_real_fp, 5) if math.isfinite(val_db_real_fp) else None
+                        )
                     print(json.dumps(eval_rec), flush=True)
+                    if recipe.early_stop_patience > 0 and no_improve_evals >= recipe.early_stop_patience:
+                        break
                     if step < recipe.steps:
                         ckpt.maybe_save()
                 else:
@@ -1384,6 +1539,7 @@ def train_writer(
         "val_nll_ctx": last_eval_ctx,
         "val_nll_real_fp": last_eval_real_fp,
         "val_nll_ctx_real_fp": last_eval_ctx_real_fp,
+        "val_nll_db_real_fp": last_eval_db_real_fp,
         "best_val_nll": best_eval,
         "params": sum(p.numel() for p in model.parameters()),
         "wall_s": round(time.monotonic() - t_start, 2),

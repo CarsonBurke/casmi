@@ -191,3 +191,23 @@ def test_search_pseudo_ms3_cores_checks_sim_before_metric_key(monkeypatch) -> No
     hits_excl = c3_pseudo_ms3.search_pseudo_ms3_cores(q_scans, det, {"Q1": {canon_mk}}, analog_index=pms3_idx)
     assert hits_excl["Q1"] == []
     assert mk_calls == [enol]
+
+
+def test_detect_neutral_losses_scales_tolerance_for_high_mass() -> None:
+    pentose = "OC1COC(O)C(O)C1O"
+    p_site = gen_couple.role_sites(pentose, "glycosyl")[0]
+    specs = c3_pseudo_ms3.clean_partner_specs({("glycosyl", "C5H10O5"): [(pentose, p_site, 293)]})
+    nl_pent = specs[0][3]
+    pmz = 1350.6250
+    ag_pmz = pmz - nl_pent + 0.024
+    q_scans = [
+        {
+            "precursor_mz": pmz,
+            "adduct": "[M+H]+",
+            "mz": np.array([150.1, 250.1, ag_pmz, pmz], dtype=np.float64),
+            "intensity": np.array([0.3, 0.2, 1.0, 0.3], dtype=np.float32),
+        }
+    ]
+    det = c3_pseudo_ms3.detect_neutral_losses(q_scans, specs, mz_tol=0.02)
+    assert len(det) == 1
+    assert det[0][1] == "C5H10O5"

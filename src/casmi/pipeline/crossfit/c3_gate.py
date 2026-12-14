@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -193,6 +195,17 @@ class BayesianInterleaveParams:
     w_delta_bag: float = 0.0
     w_delta_an: float = 0.0
     w_gen_margin: float = 0.0
+    w_delta_r_slate: float = 0.0
+    w_delta_r_bilat: float = 0.0
+    w_delta_explained: float = 0.0
+    w_delta_ll_obs: float = 0.0
+    w_an_rank_cap: float = 0.0
+    phys_veto_min_delta_iso: float = -1e9
+    phys_veto_min_delta_ll_gen: float = -1e9
+    phys_veto_min_delta_bag: float = -1e9
+    phys_veto_min_delta_explained: float = -1e9
+    phys_veto_max_cat_explained: float = 1e9
+    phys_veto_protect_top_k: int = 0
     softmax_topk: int = 25
 
 
@@ -248,6 +261,17 @@ def scale_bayesian_params(
         w_delta_bag=params.w_delta_bag,
         w_delta_an=params.w_delta_an,
         w_gen_margin=params.w_gen_margin,
+        w_delta_r_slate=params.w_delta_r_slate,
+        w_delta_r_bilat=params.w_delta_r_bilat,
+        w_delta_explained=params.w_delta_explained,
+        w_delta_ll_obs=params.w_delta_ll_obs,
+        w_an_rank_cap=float(params.w_an_rank_cap) * scale if params.w_an_rank_cap > 0.0 else 0.0,
+        phys_veto_min_delta_iso=params.phys_veto_min_delta_iso,
+        phys_veto_min_delta_ll_gen=params.phys_veto_min_delta_ll_gen,
+        phys_veto_min_delta_bag=params.phys_veto_min_delta_bag,
+        phys_veto_min_delta_explained=params.phys_veto_min_delta_explained,
+        phys_veto_max_cat_explained=params.phys_veto_max_cat_explained,
+        phys_veto_protect_top_k=params.phys_veto_protect_top_k,
         softmax_topk=params.softmax_topk,
     )
 
@@ -308,6 +332,14 @@ def interleave_c3_bayesian_probs(
     cat_top1_explained: float | None = None,
     cat_top1_bag: float | None = None,
     cat_top1_an: float | None = None,
+    gen_r_slate: np.ndarray | None = None,
+    gen_r_bilat: np.ndarray | None = None,
+    gen_explained: np.ndarray | None = None,
+    gen_ll_obs: np.ndarray | None = None,
+    cat_anchor_r_slate: float | None = None,
+    cat_anchor_r_bilat: float | None = None,
+    cat_anchor_explained: float | None = None,
+    cat_anchor_ll_obs: float | None = None,
     has_iso: bool = True,
     max_inject: int | None = None,
     max_rank: int = 25,
@@ -357,11 +389,16 @@ def interleave_c3_bayesian_probs(
         else np.zeros(len(s1), dtype=np.float64)
     )
     w_iso_eff = params.w_iso_rank if has_iso else 0.0
+    w_an_eff = (
+        min(float(params.w_an_rank), float(params.w_an_rank_cap))
+        if float(params.w_an_rank_cap) > 0.0
+        else float(params.w_an_rank)
+    )
     gen_sc = (
         params.w_s1_rank * s1
         + params.w_cross_rank * cr
         + w_iso_eff * iso
-        + params.w_an_rank * an
+        + w_an_eff * an
         + params.w_pms3_rank * pm
         + params.w_prior_rank * pr
         + params.w_writer_logp_rank * wlp_z
@@ -412,25 +449,88 @@ def interleave_c3_bayesian_probs(
             ref_ll_gen = float(cat_anchor_ll_gen)
         elif cat_top1_ll_gen is not None and math.isfinite(float(cat_top1_ll_gen)):
             ref_ll_gen = float(cat_top1_ll_gen)
+    delta_ll_gen_v: float | None = None
     if has_iso and ref_ll_gen is not None and math.isfinite(ref_ll_gen):
         if params.w_cat_ll_deficit != 0.0:
             ll_deficit = min(max(0.0, float(params.ll_gen_ref) - ref_ll_gen), 6.0)
             logit += float(params.w_cat_ll_deficit) * ll_deficit
-        if params.w_delta_ll_gen != 0.0 and gen_ll_gen is not None:
+        if gen_ll_gen is not None:
             ll_g = np.asarray(gen_ll_gen, dtype=np.float64)
             if top_g < len(ll_g) and math.isfinite(float(ll_g[top_g])):
-                delta_ll_gen = float(np.clip(float(ll_g[top_g]) - ref_ll_gen, -6.0, 6.0))
-                logit += float(params.w_delta_ll_gen) * delta_ll_gen
-    if has_iso and params.w_cat_explained != 0.0 and cat_top1_explained is not None:
-        exp_v = float(cat_top1_explained)
-        if math.isfinite(exp_v):
-            logit -= float(params.w_cat_explained) * float(np.clip(exp_v, 0.0, 1.0))
-    if params.w_delta_bag != 0.0 and cat_top1_bag is not None:
+                delta_ll_gen_v = float(np.clip(float(ll_g[top_g]) - ref_ll_gen, -6.0, 6.0))
+                if params.w_delta_ll_gen != 0.0:
+                    logit += float(params.w_delta_ll_gen) * delta_ll_gen_v
+    ref_explained_v: float | None = None
+    if has_iso:
+        if cat_anchor_explained is not None and math.isfinite(float(cat_anchor_explained)):
+            ref_explained_v = float(cat_anchor_explained)
+        elif cat_top1_explained is not None and math.isfinite(float(cat_top1_explained)):
+            ref_explained_v = float(cat_top1_explained)
+    if has_iso and params.w_cat_explained != 0.0 and ref_explained_v is not None:
+        logit -= float(params.w_cat_explained) * float(np.clip(ref_explained_v, 0.0, 1.0))
+    delta_explained_v: float | None = None
+    if has_iso and ref_explained_v is not None and gen_explained is not None:
+        ge_arr = np.asarray(gen_explained, dtype=np.float64)
+        if top_g < len(ge_arr) and math.isfinite(float(ge_arr[top_g])):
+            delta_explained_v = float(np.clip(float(ge_arr[top_g]) - ref_explained_v, -1.0, 1.0))
+            if params.w_delta_explained != 0.0:
+                logit += float(params.w_delta_explained) * delta_explained_v
+    if has_iso and params.w_delta_r_slate != 0.0 and gen_r_slate is not None and cat_anchor_r_slate is not None:
+        rs_arr = np.asarray(gen_r_slate, dtype=np.float64)
+        if top_g < len(rs_arr) and math.isfinite(float(rs_arr[top_g])) and math.isfinite(float(cat_anchor_r_slate)):
+            logit += float(params.w_delta_r_slate) * float(
+                np.clip(float(rs_arr[top_g]) - float(cat_anchor_r_slate), -6.0, 6.0)
+            )
+    if has_iso and params.w_delta_r_bilat != 0.0 and gen_r_bilat is not None and cat_anchor_r_bilat is not None:
+        rb_arr = np.asarray(gen_r_bilat, dtype=np.float64)
+        if top_g < len(rb_arr) and math.isfinite(float(rb_arr[top_g])) and math.isfinite(float(cat_anchor_r_bilat)):
+            logit += float(params.w_delta_r_bilat) * float(
+                np.clip(float(rb_arr[top_g]) - float(cat_anchor_r_bilat), -6.0, 6.0)
+            )
+    if has_iso and params.w_delta_ll_obs != 0.0 and gen_ll_obs is not None and cat_anchor_ll_obs is not None:
+        lo_arr = np.asarray(gen_ll_obs, dtype=np.float64)
+        if top_g < len(lo_arr) and math.isfinite(float(lo_arr[top_g])) and math.isfinite(float(cat_anchor_ll_obs)):
+            logit += float(params.w_delta_ll_obs) * float(
+                np.clip(float(lo_arr[top_g]) - float(cat_anchor_ll_obs), -6.0, 6.0)
+            )
+    delta_bag_v: float | None = None
+    if cat_top1_bag is not None:
         bag_c = float(cat_top1_bag)
         bag_g = float(s1[top_g] + cr[top_g])
         if math.isfinite(bag_c) and math.isfinite(bag_g):
-            delta_bag = float(np.clip(bag_g - bag_c, -12.0, 12.0))
-            logit += float(params.w_delta_bag) * delta_bag
+            delta_bag_v = float(np.clip(bag_g - bag_c, -12.0, 12.0))
+            if params.w_delta_bag != 0.0:
+                logit += float(params.w_delta_bag) * delta_bag_v
+    phys_vetoed = False
+    if has_iso:
+        if float(params.phys_veto_min_delta_iso) > -1e8 and delta_iso < float(params.phys_veto_min_delta_iso):
+            phys_vetoed = True
+        if (
+            float(params.phys_veto_min_delta_ll_gen) > -1e8
+            and delta_ll_gen_v is not None
+            and delta_ll_gen_v < float(params.phys_veto_min_delta_ll_gen)
+        ):
+            phys_vetoed = True
+        if (
+            float(params.phys_veto_min_delta_explained) > -1e8
+            and delta_explained_v is not None
+            and delta_explained_v < float(params.phys_veto_min_delta_explained)
+        ):
+            phys_vetoed = True
+        if (
+            float(params.phys_veto_max_cat_explained) <= 1.0
+            and ref_explained_v is not None
+            and ref_explained_v >= float(params.phys_veto_max_cat_explained)
+        ):
+            phys_vetoed = True
+    if (
+        float(params.phys_veto_min_delta_bag) > -1e8
+        and delta_bag_v is not None
+        and delta_bag_v < float(params.phys_veto_min_delta_bag)
+    ):
+        phys_vetoed = True
+    if phys_vetoed and int(params.phys_veto_protect_top_k) <= 0:
+        return cat_only
     if params.w_delta_an != 0.0 and cat_top1_an is not None:
         an_c = float(cat_top1_an)
         an_g = float(an[top_g])
@@ -456,6 +556,22 @@ def interleave_c3_bayesian_probs(
         k = gen_keys[gi]
         comb[k] = comb.get(k, 0.0) + pi_c3 * float(p_gen[idx_pos])
     ranked = sorted(comb.items(), key=lambda kv: (-kv[1], kv[0]))
+    if phys_vetoed and int(params.phys_veto_protect_top_k) > 0:
+        prot_k = min(int(params.phys_veto_protect_top_k), len(cat_ord))
+        prot_keys = [cat_keys[int(ci)] for ci in cat_ord[:prot_k].tolist()]
+        prot_set = set(prot_keys)
+        prot_head = [(k, float(comb[k])) for k in prot_keys]
+        tail_items = [(k, float(p)) for k, p in ranked if k not in prot_set]
+        if prot_head and tail_items:
+            min_prot_p = min(p for _, p in prot_head)
+            max_tail_p = max(p for _, p in tail_items)
+            if min_prot_p > 0.0 and max_tail_p >= min_prot_p:
+                scale_t = (min_prot_p * 0.999) / max_tail_p
+                tail_items = [(k, p * scale_t) for k, p in tail_items]
+        ranked = prot_head + tail_items
+        tot_p = sum(p for _, p in ranked)
+        if tot_p > 0.0:
+            ranked = [(k, p / tot_p) for k, p in ranked]
     if max_inject is None:
         return ranked[:max_rank]
     out: list[tuple[str, float]] = []
@@ -494,6 +610,14 @@ def interleave_c3_bayesian(
     cat_top1_explained: float | None = None,
     cat_top1_bag: float | None = None,
     cat_top1_an: float | None = None,
+    gen_r_slate: np.ndarray | None = None,
+    gen_r_bilat: np.ndarray | None = None,
+    gen_explained: np.ndarray | None = None,
+    gen_ll_obs: np.ndarray | None = None,
+    cat_anchor_r_slate: float | None = None,
+    cat_anchor_r_bilat: float | None = None,
+    cat_anchor_explained: float | None = None,
+    cat_anchor_ll_obs: float | None = None,
     has_iso: bool = True,
     max_inject: int | None = None,
     max_rank: int = 25,
@@ -523,9 +647,160 @@ def interleave_c3_bayesian(
             cat_top1_explained=cat_top1_explained,
             cat_top1_bag=cat_top1_bag,
             cat_top1_an=cat_top1_an,
+            gen_r_slate=gen_r_slate,
+            gen_r_bilat=gen_r_bilat,
+            gen_explained=gen_explained,
+            gen_ll_obs=gen_ll_obs,
+            cat_anchor_r_slate=cat_anchor_r_slate,
+            cat_anchor_r_bilat=cat_anchor_r_bilat,
+            cat_anchor_explained=cat_anchor_explained,
+            cat_anchor_ll_obs=cat_anchor_ll_obs,
             has_iso=has_iso,
             max_inject=max_inject,
             max_rank=max_rank,
             params=params,
         )
     ]
+
+
+C3_TRIGGER_SCHEMA = "c3_trigger_gate_v1"
+C3_TRIGGER_FEATURES: tuple[str, ...] = (
+    "c1_prob",
+    "ll_gen",
+    "ll_miss",
+    "prior",
+    "s1",
+    "cross",
+    "explained",
+    "r_bilat",
+    "r_slate",
+    "margin",
+    "log_n_cands",
+)
+
+
+@dataclass(frozen=True)
+class C3TriggerGate:
+    bias: float
+    weights: tuple[float, ...]
+    means: tuple[float, ...]
+    stds: tuple[float, ...]
+    features: tuple[str, ...] = C3_TRIGGER_FEATURES
+    threshold: float = 0.12
+    schema: str = C3_TRIGGER_SCHEMA
+
+    def predict_prob(self, feats: dict[str, float | None]) -> float:
+        z = float(self.bias)
+        for name, w, mu, sd in zip(self.features, self.weights, self.means, self.stds, strict=True):
+            raw = feats.get(name)
+            if raw is None:
+                continue
+            val = float(raw)
+            if not math.isfinite(val):
+                continue
+            s = float(sd) if (math.isfinite(float(sd)) and float(sd) > 1e-6) else 1.0
+            z += float(w) * ((val - float(mu)) / s)
+        z = max(-40.0, min(40.0, z))
+        return 1.0 / (1.0 + math.exp(-z))
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema": self.schema,
+            "features": list(self.features),
+            "bias": float(self.bias),
+            "weights": [float(x) for x in self.weights],
+            "means": [float(x) for x in self.means],
+            "stds": [float(x) for x in self.stds],
+            "threshold": float(self.threshold),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, object]) -> C3TriggerGate:
+        feats = tuple(str(x) for x in (raw.get("features") or C3_TRIGGER_FEATURES))
+        w = tuple(float(x) for x in (raw.get("weights") or ()))
+        m = tuple(float(x) for x in (raw.get("means") or ()))
+        s = tuple(float(x) for x in (raw.get("stds") or ()))
+        if not (len(feats) == len(w) == len(m) == len(s) and len(feats) > 0):
+            raise ValueError("C3TriggerGate features/weights/means/stds length mismatch")
+        return cls(
+            bias=float(raw["bias"]),
+            weights=w,
+            means=m,
+            stds=s,
+            features=feats,
+            threshold=float(raw.get("threshold", 0.12)),
+            schema=str(raw.get("schema", C3_TRIGGER_SCHEMA)),
+        )
+
+
+def load_c3_trigger_gate(path: Path | str) -> C3TriggerGate:
+    return C3TriggerGate.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def save_c3_trigger_gate(gate: C3TriggerGate, path: Path | str) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(gate.to_dict(), indent=2) + "\n", encoding="utf-8")
+
+
+def fit_c3_trigger_gate(
+    X: np.ndarray,
+    y: np.ndarray,
+    clusters: np.ndarray,
+    *,
+    features: tuple[str, ...] = C3_TRIGGER_FEATURES,
+    C: float = 0.3,
+    target_recall: float = 0.95,
+    n_splits: int = 5,
+) -> tuple[C3TriggerGate, dict[str, float]]:
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+    from sklearn.model_selection import StratifiedGroupKFold
+
+    x_raw = np.asarray(X, dtype=np.float64)
+    y_bin = (np.asarray(y) > 0).astype(np.int64)
+    cl = np.asarray(clusters)
+    if x_raw.ndim != 2 or x_raw.shape[1] != len(features):
+        raise ValueError(f"expected X shape (N, {len(features)}), got {x_raw.shape}")
+    fin = np.isfinite(x_raw)
+    means = np.zeros(len(features), dtype=np.float64)
+    stds = np.ones(len(features), dtype=np.float64)
+    x_imp = np.zeros_like(x_raw)
+    for j in range(len(features)):
+        ok = fin[:, j]
+        if ok.any():
+            mu = float(np.mean(x_raw[ok, j]))
+            sd = float(np.std(x_raw[ok, j]))
+            means[j] = mu
+            stds[j] = sd if sd > 1e-6 else 1.0
+            x_imp[:, j] = np.where(ok, (x_raw[:, j] - mu) / stds[j], 0.0)
+
+    oof = np.zeros(len(y_bin), dtype=np.float64)
+    n_pos = int(y_bin.sum())
+    n_neg = int(len(y_bin) - n_pos)
+    eff_splits = min(int(n_splits), max(2, len(np.unique(cl))), max(2, min(n_pos, n_neg)))
+    sgkf = StratifiedGroupKFold(n_splits=eff_splits)
+    for tr, va in sgkf.split(x_imp, y_bin, cl):
+        clf_cv = LogisticRegression(C=float(C), max_iter=1000).fit(x_imp[tr], y_bin[tr])
+        oof[va] = clf_cv.predict_proba(x_imp[va])[:, 1]
+    oof_auc = float(roc_auc_score(y_bin, oof))
+    thr = float(np.quantile(oof[y_bin == 1], max(0.0, min(1.0, 1.0 - float(target_recall)))))
+    c3_rec = float((oof[y_bin == 1] >= thr).mean())
+    neg_pass = float((oof[y_bin == 0] >= thr).mean())
+
+    clf = LogisticRegression(C=float(C), max_iter=1000).fit(x_imp, y_bin)
+    gate = C3TriggerGate(
+        bias=float(clf.intercept_[0]),
+        weights=tuple(float(v) for v in clf.coef_[0].tolist()),
+        means=tuple(float(v) for v in means.tolist()),
+        stds=tuple(float(v) for v in stds.tolist()),
+        features=features,
+        threshold=thr,
+    )
+    metrics = {
+        "oof_auroc": round(oof_auc, 5),
+        "threshold": round(thr, 5),
+        "oof_c3_recall": round(c3_rec, 5),
+        "oof_neg_pass": round(neg_pass, 5),
+    }
+    return gate, metrics

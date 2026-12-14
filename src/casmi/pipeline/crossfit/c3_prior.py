@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import math
 import multiprocessing as mp
 import os
 import sys
@@ -22,14 +23,13 @@ _PERSISTENT_WORKERS: int = 0
 _PARALLEL_MIN_MISSES = 16
 
 _BAD_SMARTS: tuple[tuple[str, float], ...] = (
-    ("[#8]-[#8]", -4.0),
+    ("[#8;!R]-[#8;!R]", -4.0),
     ("[#7]~[#7]~[#7]", -3.0),
     ("[#6]=[#6]=[#6]", -3.0),
     ("[r3]=[r3]", -3.0),
     ("[CX4]([OX2H1])[OX2H1]", -2.5),
     ("[#8]-[#7]-[#8]", -2.5),
-    ("[SX2;!R]-[SX2;!R]", -1.5),
-    ("[CX3;!a;!$(C-C=[O,N])]=[CX3;!a;!$(C-C=[O,N])]-[OX2H1]", -1.2),
+    ("[CX3;!R;!a;!$(C-C=[O,N])]=[CX3;!R;!a;!$(C-C=[O,N])]-[OX2H1]", -0.8),
 )
 _BAD_PATS: list[tuple[Chem.Mol, float]] | None = None
 
@@ -181,7 +181,7 @@ def _compute_single_smiles(smi: str) -> tuple[bool, float, float]:
         pen -= 3.5
     if _has_excessive_fused_3rings(m):
         pen -= 3.5
-    sa_thresh = 8.0 if npsc > 0.3 else 6.5
+    sa_thresh = 6.5 + 1.5 / (1.0 + math.exp(-4.0 * max(-15.0, min(15.0, npsc - 0.3))))
     if sasc > sa_thresh:
         pen -= 1.0 * (sasc - sa_thresh)
     return True, npsc, pen

@@ -290,6 +290,24 @@ def _validate_pipeline_artifacts(
                 )
             if not _has_file(writer_rel):
                 missing.append(writer_rel)
+        if float(getattr(cfg, "c3_gate_trigger_min", 0.0)) > 0.0:
+            if not _has_file("c3_trigger_gate.json"):
+                missing.append("c3_trigger_gate.json")
+            else:
+                tg_obj = json.loads(staged_artifacts["c3_trigger_gate.json"].read_text(encoding="utf-8"))
+                feats_tg = tg_obj.get("features")
+                weights_tg = tg_obj.get("weights")
+                means_tg = tg_obj.get("means")
+                stds_tg = tg_obj.get("stds")
+                if (
+                    not isinstance(feats_tg, list)
+                    or not feats_tg
+                    or not isinstance(weights_tg, list)
+                    or not isinstance(means_tg, list)
+                    or not isinstance(stds_tg, list)
+                    or not (len(feats_tg) == len(weights_tg) == len(means_tg) == len(stds_tg))
+                ):
+                    raise ValueError("invalid c3_trigger_gate.json: mismatched or missing features/weights/means/stds")
         if not allow_missing_c3_vocab:
             if not _has_any(
                 (
@@ -424,6 +442,7 @@ def stage_release(
     analog_neural_bank: Path | None = None,
     open_ext_ms2: Path | None = None,
     c3_writer_ckpt: Path | None = None,
+    c3_trigger_gate: Path | None = None,
     catalogue_dir: Path | None = None,
     c3_vocab_dir: Path | None = None,
     allow_missing_c3_vocab: bool = False,
@@ -531,6 +550,13 @@ def stage_release(
         norm_keys.add(rel)
         staged_artifacts[rel] = Path(c3_writer_ckpt)
         writer_rel = rel
+
+    if c3_trigger_gate is not None:
+        rel = "c3_trigger_gate.json"
+        if rel in norm_keys:
+            raise ValueError(f"duplicate artifact key {rel!r}: provided via both c3_trigger_gate and artifacts")
+        norm_keys.add(rel)
+        staged_artifacts[rel] = Path(c3_trigger_gate)
 
     _stage_catalogue_dir(staged_artifacts, catalogue_dir)
 
@@ -680,6 +706,7 @@ def main() -> int:
     ap.add_argument("--analog-neural-bank", type=Path, default=None)
     ap.add_argument("--open-ext-ms2", type=Path, default=None)
     ap.add_argument("--c3-writer-ckpt", type=Path, default=None)
+    ap.add_argument("--c3-trigger-gate", type=Path, default=None)
     ap.add_argument("--catalogue-dir", type=Path, default=None)
     ap.add_argument("--c3-vocab-dir", type=Path, default=None)
     ap.add_argument("--allow-missing-c3-vocab", action="store_true")
@@ -765,6 +792,7 @@ def main() -> int:
         analog_neural_bank=a.analog_neural_bank,
         open_ext_ms2=a.open_ext_ms2,
         c3_writer_ckpt=a.c3_writer_ckpt,
+        c3_trigger_gate=a.c3_trigger_gate,
         catalogue_dir=a.catalogue_dir,
         c3_vocab_dir=a.c3_vocab_dir,
         allow_missing_c3_vocab=a.allow_missing_c3_vocab,

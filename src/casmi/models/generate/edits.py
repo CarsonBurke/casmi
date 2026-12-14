@@ -35,6 +35,10 @@ GROUPS = (
     Group("galloyl", "C(=O)c1cc(O)c(O)c(O)c1", frozenset({"O"}), "C7H4O4"),
     Group("coumaroyl", "C(=O)C=Cc1ccc(O)cc1", frozenset({"O"}), "C9H6O2"),
     Group("caffeoyl", "C(=O)C=Cc1ccc(O)c(O)c1", frozenset({"O"}), "C9H6O3"),
+    Group("ethyl", "CC", frozenset({"C", "N", "O"}), "C2H4"),
+    Group("formyl", "C=O", frozenset({"C", "N", "O"}), "CO"),
+    Group("tiglyl", "C(=O)C(C)=CC", frozenset({"O", "N"}), "C5H6O"),
+    Group("feruloyl", "C(=O)C=Cc1ccc(O)c(OC)c1", frozenset({"O", "N"}), "C10H8O3"),
 )
 
 _PATTERNS = {g.name: Chem.MolFromSmiles(g.smiles) for g in GROUPS}
@@ -179,7 +183,24 @@ class Edit:
         return sum(MONOISOTOPIC[e] * c for e, c in self.delta_counts.items())
 
 
-MOVABLE = ("methyl", "hydroxyl", "methoxy", "hexose", "acetyl", "prenyl")
+MOVABLE = (
+    "methyl",
+    "hydroxyl",
+    "methoxy",
+    "hexose",
+    "acetyl",
+    "prenyl",
+    "ethyl",
+    "deoxyhexose",
+    "pentose",
+    "glucuronide",
+    "formyl",
+    "tiglyl",
+    "coumaroyl",
+    "caffeoyl",
+    "feruloyl",
+    "galloyl",
+)
 EDITS: tuple[Edit, ...] = (
     *(Edit("attach", g.name, g.delta) for g in GROUPS),
     *(Edit("detach", g.name, "-" + g.delta) for g in GROUPS),

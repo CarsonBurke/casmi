@@ -114,6 +114,8 @@ class OOFQuery:
     gen_pms3: np.ndarray | None
     gen_prior: np.ndarray | None
     gen_ll_gen: np.ndarray | None
+    gen_writer_logp: np.ndarray | None = None
+    gen_writer_count: np.ndarray | None = None
     has_iso: bool = True
     cat_explained: np.ndarray | None = None
     cat_s1: np.ndarray | None = None
@@ -403,6 +405,8 @@ def load_oof_queries(
         g_pm_l: list[float] = []
         g_pr_l: list[float] = []
         g_lg_l: list[float] = []
+        g_wlp_l: list[float] = []
+        g_wc_l: list[float] = []
         g_iso_ok: list[bool] = []
 
         if gen_cands_raw and isinstance(gen_cands_raw[0], dict):
@@ -428,6 +432,9 @@ def load_oof_queries(
                 g_pr_l.append(_safe_float(gc.get("prior"), 0.0))
                 lg_v = _opt_float(gc.get("ll_gen")) if isok else None
                 g_lg_l.append(float("nan") if lg_v is None else lg_v)
+                wlp_v = _opt_float(gc.get("writer_logp"))
+                g_wlp_l.append(float("nan") if wlp_v is None else wlp_v)
+                g_wc_l.append(_safe_float(gc.get("writer_count"), 0.0))
                 g_iso_ok.append(isok)
             row_gen_ll = _parse_seq(row.get("gen_ll_gen"))
             if row_gen_ll and not any(math.isfinite(v) for v in g_lg_l):
@@ -448,6 +455,8 @@ def load_oof_queries(
                 pm_raw = _parse_seq(row.get("gen_pms3"))
                 pr_raw = _parse_seq(row.get("gen_prior"))
                 lg_raw = _parse_seq(row.get("gen_ll_gen"))
+                wlp_raw = _parse_seq(row.get("gen_writer_logp"))
+                wc_raw = _parse_seq(row.get("gen_writer_count"))
                 for j in range(n_g):
                     gk = str(gk_raw[j] or "")
                     if not gk:
@@ -461,6 +470,9 @@ def load_oof_queries(
                     g_pr_l.append(_safe_float(pr_raw[j], 0.0) if j < len(pr_raw) else 0.0)
                     lg_v = _opt_float(lg_raw[j]) if j < len(lg_raw) else None
                     g_lg_l.append(float("nan") if lg_v is None else lg_v)
+                    wlp_v = _opt_float(wlp_raw[j]) if j < len(wlp_raw) else None
+                    g_wlp_l.append(float("nan") if wlp_v is None else wlp_v)
+                    g_wc_l.append(_safe_float(wc_raw[j], 0.0) if j < len(wc_raw) else 0.0)
                     g_iso_ok.append(True)
 
         valid_isos = [v for v, ok in zip(g_iso_l, g_iso_ok, strict=True) if ok and math.isfinite(v)]
@@ -472,6 +484,8 @@ def load_oof_queries(
         gen_pms3 = np.asarray(g_pm_l, dtype=np.float64) if any(v != 0.0 for v in g_pm_l) else None
         gen_prior = np.asarray(g_pr_l, dtype=np.float64) if any(v != 0.0 for v in g_pr_l) else None
         gen_ll_gen = np.asarray(g_lg_l, dtype=np.float64) if any(math.isfinite(v) for v in g_lg_l) else None
+        gen_writer_logp = np.asarray(g_wlp_l, dtype=np.float64) if any(math.isfinite(v) for v in g_wlp_l) else None
+        gen_writer_count = np.asarray(g_wc_l, dtype=np.float64) if any(v > 0.0 for v in g_wc_l) else None
 
         queries.append(
             OOFQuery(
@@ -495,6 +509,8 @@ def load_oof_queries(
                 gen_pms3=gen_pms3,
                 gen_prior=gen_prior,
                 gen_ll_gen=gen_ll_gen,
+                gen_writer_logp=gen_writer_logp,
+                gen_writer_count=gen_writer_count,
                 has_iso=has_iso,
                 cat_explained=cat_explained,
                 cat_s1=cat_s1,
@@ -620,14 +636,34 @@ def prepare_query(
 
     pm = np.zeros(len(q.gen_s1), dtype=np.float64) if q.gen_pms3 is None else q.gen_pms3
     pr = np.zeros(len(q.gen_s1), dtype=np.float64) if q.gen_prior is None else q.gen_prior
+    wlp_z = np.zeros(len(q.gen_s1), dtype=np.float64)
+    if q.gen_writer_logp is not None and base_params.w_writer_logp_rank != 0.0:
+        wlp_ok = np.isfinite(q.gen_writer_logp)
+        if int(wlp_ok.sum()) >= 2:
+            wlp_m = float(np.mean(q.gen_writer_logp[wlp_ok]))
+            wlp_sd = float(np.std(q.gen_writer_logp[wlp_ok]))
+            if wlp_sd > 1e-6:
+                wlp_z = np.where(wlp_ok, np.clip((q.gen_writer_logp - wlp_m) / wlp_sd, -4.0, 4.0), 0.0)
+    wc_t = (
+        np.log1p(np.maximum(q.gen_writer_count, 0.0))
+        if (q.gen_writer_count is not None and base_params.w_writer_count_rank != 0.0)
+        else np.zeros(len(q.gen_s1), dtype=np.float64)
+    )
     w_iso_eff = base_params.w_iso_rank if q.has_iso else 0.0
+    w_an_eff = (
+        min(float(base_params.w_an_rank), float(base_params.w_an_rank_cap))
+        if float(base_params.w_an_rank_cap) > 0.0
+        else float(base_params.w_an_rank)
+    )
     gen_sc = (
         base_params.w_s1_rank * q.gen_s1
         + base_params.w_cross_rank * q.gen_cross
         + w_iso_eff * q.gen_iso
-        + base_params.w_an_rank * q.gen_an
+        + w_an_eff * q.gen_an
         + base_params.w_pms3_rank * pm
         + base_params.w_prior_rank * pr
+        + base_params.w_writer_logp_rank * wlp_z
+        + base_params.w_writer_count_rank * wc_t
     )
     gen_cap = c2c3_max_rank if max_inject is None else min(c2c3_max_rank, int(max_inject))
     gen_raw_ord = np.argsort(-gen_sc, kind="stable")

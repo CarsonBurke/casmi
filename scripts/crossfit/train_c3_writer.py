@@ -26,6 +26,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--log-every", type=int, default=100)
     ap.add_argument("--use-synth", action="store_true")
     ap.add_argument("--use-np-prior", action="store_true")
+    ap.add_argument("--use-struct-nbrs", action="store_true")
+    ap.add_argument("--alone-ctx-p", type=float, default=0.65)
     ap.add_argument("--fp-cond", action="store_true")
     ap.add_argument("--fp-tokens", type=int, default=16)
     ap.add_argument("--fp-bit-dropout", type=float, default=None)
@@ -40,6 +42,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--init-ckpt", default="")
     ap.add_argument("--val-bag-ckpt", default="")
     ap.add_argument("--val-real-fp-npz", default="")
+    ap.add_argument("--oof-fp-path", default="")
+    ap.add_argument("--early-stop-patience", type=int, default=0)
     ap.add_argument("--analog-idx-dir", default="")
     ap.add_argument("--analog-nbrs-dir", default="")
     ap.add_argument("--no-compile", action="store_true")
@@ -86,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
             log_every=args.log_every,
             use_synth=args.use_synth,
             use_np_prior=args.use_np_prior,
+            use_struct_nbrs=args.use_struct_nbrs,
+            alone_ctx_p=args.alone_ctx_p,
             hard_analog_curriculum=args.hard_analog_curriculum,
             fp_drop_p=args.fp_drop_p,
             alone_fp_drop_p=args.alone_fp_drop_p,
@@ -94,6 +100,8 @@ def main(argv: list[str] | None = None) -> int:
             init_ckpt=args.init_ckpt,
             val_bag_ckpt=args.val_bag_ckpt,
             val_real_fp_npz=args.val_real_fp_npz,
+            oof_fp_path=args.oof_fp_path,
+            early_stop_patience=args.early_stop_patience,
             analog_idx_dir=args.analog_idx_dir,
             analog_nbrs_dir=args.analog_nbrs_dir,
             compile_model=not args.no_compile,

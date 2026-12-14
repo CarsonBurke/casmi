@@ -1926,3 +1926,28 @@ def test_probe_electron_shift_and_analog_aliases_skip_disk_and_canon_rdkit(monke
         q_df, c1_stub, ["orbitrap"], removed_keys={"OTHERKEY000001"}, per_mol_removed_keys=None
     )
     assert mk_calls == ["CCO"]
+
+
+def test_rank_regioisomers_prefers_query_fp_match_and_early_exit_default() -> None:
+    import inspect
+    from casmi.models.writer.decode import decode_portfolio
+
+    sig = inspect.signature(decode_portfolio)
+    assert sig.parameters["early_exit_frac"].default == 1.0
+
+    target = "Cc1ccc(O)cc1"
+    decoy = "Cc1ccccc1O"
+    q_m2 = c3_online._unit_q_m2(c3_online._m2_bag_bits(Chem.MolFromSmiles(target)))
+    assert q_m2 is not None
+    ranked = c3_online._rank_regioisomers([decoy, target], q_m2, 1)
+    assert ranked == [target]
+
+
+def test_decompose_mass_chnops_covers_triphosphate_and_sulfated_sugar() -> None:
+    from casmi.core.chem import ELEMENT_MASSES, formula_vector, parse_formula
+
+    for fstr in ("C10H16N5O13P3", "C6H12O9S"):
+        fv = formula_vector(parse_formula(fstr))
+        qm = float(fv.astype(np.float64) @ ELEMENT_MASSES)
+        out = c3_online.decompose_mass_chnops(qm, 0.015, max_out=512, allow_halogens=False)
+        assert any(np.array_equal(row, fv) for row in out), f"missing {fstr}"

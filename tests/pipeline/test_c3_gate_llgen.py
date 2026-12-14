@@ -195,7 +195,7 @@ def test_fp_balanced_preset_and_auto_resolution(monkeypatch) -> None:
     assert resolve_portfolio_preset("auto", context_slots=0, has_lib=True, has_db=False, has_fp=True) == "blind"
     assert (
         resolve_portfolio_preset("auto", context_slots=4, has_lib=True, has_db=True, trained_db=True, has_fp=True)
-        == "v2"
+        == "v4_full"
     )
     assert resolve_portfolio_preset("lib_only", context_slots=4, has_lib=True, has_db=False, has_fp=True) == "lib_only"
     assert (
@@ -1319,6 +1319,237 @@ def test_fit_c3_gate_v2_unfrozen_serving_scale_and_c1_replay(tmp_path: Path) -> 
     assert loaded["w_iso_rank"] == pytest.approx(1.0)
     assert loaded["w_an_rank"] == pytest.approx(6.0)
     assert loaded["softmax_topk"] == 25
+
+
+def test_zero_tax_physical_comparative_verifier_gate() -> None:
+    cat_k = ["C1", "C2", "C3", "C4", "C5", "C6"]
+    cat_s = np.array([6.0, 5.5, 5.0, 4.5, 4.0, 3.0], dtype=np.float64)
+    cat_i = np.array([0.8, 0.5, 0.2, 0.0, -0.3, -1.0], dtype=np.float64)
+    gen_k = ["G1", "G2"]
+    gen_s1 = np.array([6.0, 4.0], dtype=np.float64)
+    gen_cr = np.array([0.5, 0.1], dtype=np.float64)
+    gen_i = np.array([1.2, -0.5], dtype=np.float64)
+    gen_an = np.array([0.2, 0.05], dtype=np.float64)
+
+    p_comp = c3_gate.BayesianInterleaveParams(
+        bias=-2.0,
+        w_delta_r_slate=1.5,
+        w_delta_r_bilat=1.0,
+        w_delta_explained=4.0,
+        w_delta_ll_obs=0.8,
+        max_pi=0.95,
+    )
+    p_scaled = c3_gate.scale_bayesian_params(p_comp, w_bag=0.25, w_iso=1.0, w_an=6.0)
+    assert p_scaled.w_delta_r_slate == p_comp.w_delta_r_slate
+    assert p_scaled.w_delta_r_bilat == p_comp.w_delta_r_bilat
+    assert p_scaled.w_delta_explained == p_comp.w_delta_explained
+    assert p_scaled.w_delta_ll_obs == p_comp.w_delta_ll_obs
+
+    r_win = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            cat_k,
+            cat_s,
+            cat_i,
+            gen_k,
+            gen_s1,
+            gen_cr,
+            gen_i,
+            gen_an,
+            gen_r_slate=np.array([2.0, 0.0]),
+            gen_r_bilat=np.array([1.5, 0.0]),
+            gen_explained=np.array([0.85, 0.30]),
+            gen_ll_obs=np.array([1.2, -1.0]),
+            cat_anchor_r_slate=0.0,
+            cat_anchor_r_bilat=0.0,
+            cat_anchor_explained=0.25,
+            cat_anchor_ll_obs=-0.5,
+            params=p_comp,
+        )
+    )
+    r_lose = dict(
+        c3_gate.interleave_c3_bayesian_probs(
+            cat_k,
+            cat_s,
+            cat_i,
+            gen_k,
+            gen_s1,
+            gen_cr,
+            gen_i,
+            gen_an,
+            gen_r_slate=np.array([-1.5, -2.0]),
+            gen_r_bilat=np.array([-1.0, -1.5]),
+            gen_explained=np.array([0.30, 0.20]),
+            gen_ll_obs=np.array([-1.0, -2.0]),
+            cat_anchor_r_slate=1.0,
+            cat_anchor_r_bilat=1.0,
+            cat_anchor_explained=0.80,
+            cat_anchor_ll_obs=1.0,
+            params=p_comp,
+        )
+    )
+    assert r_win["G1"] > r_win["C1"]
+    assert r_lose["C1"] > r_lose["G1"]
+    keys_win = c3_gate.interleave_c3_bayesian(
+        cat_k,
+        cat_s,
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        gen_r_slate=np.array([2.0, 0.0]),
+        gen_r_bilat=np.array([1.5, 0.0]),
+        gen_explained=np.array([0.85, 0.30]),
+        gen_ll_obs=np.array([1.2, -1.0]),
+        cat_anchor_r_slate=0.0,
+        cat_anchor_r_bilat=0.0,
+        cat_anchor_explained=0.25,
+        cat_anchor_ll_obs=-0.5,
+        params=p_comp,
+    )
+    assert keys_win[0] == "G1"
+
+    p_veto_full = c3_gate.BayesianInterleaveParams(
+        bias=2.0,
+        phys_veto_max_cat_explained=0.75,
+        phys_veto_protect_top_k=0,
+        max_pi=0.95,
+    )
+    res_veto_full = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s,
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        gen_explained=np.array([0.90, 0.50]),
+        cat_anchor_explained=0.80,
+        params=p_veto_full,
+    )
+    assert [k for k, _ in res_veto_full] == cat_k
+
+    p_veto_k5 = c3_gate.BayesianInterleaveParams(
+        bias=3.0,
+        phys_veto_min_delta_iso=1.0,
+        phys_veto_protect_top_k=5,
+        max_pi=0.95,
+    )
+    res_veto_k5 = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s,
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        cat_anchor_iso_joint=0.8,
+        params=p_veto_k5,
+    )
+    assert [k for k, _ in res_veto_k5[:5]] == cat_k[:5]
+    assert "G1" in [k for k, _ in res_veto_k5[5:]]
+    probs_k5 = [p for _, p in res_veto_k5]
+    assert min(probs_k5[:5]) > max(probs_k5[5:])
+    assert sum(probs_k5) == pytest.approx(1.0, abs=1e-6)
+
+    p_veto_ll_bag = c3_gate.BayesianInterleaveParams(
+        bias=3.0,
+        phys_veto_min_delta_ll_gen=0.0,
+        phys_veto_min_delta_bag=0.0,
+        phys_veto_protect_top_k=0,
+        max_pi=0.95,
+    )
+    res_veto_ll = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s,
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        gen_ll_gen=np.array([0.1, -1.0]),
+        cat_anchor_ll_gen=0.4,
+        cat_top1_bag=6.0,
+        params=p_veto_ll_bag,
+    )
+    assert [k for k, _ in res_veto_ll] == cat_k
+    res_veto_bag = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s,
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        gen_ll_gen=np.array([0.8, -1.0]),
+        cat_anchor_ll_gen=0.4,
+        cat_top1_bag=7.0,
+        params=p_veto_ll_bag,
+    )
+    assert [k for k, _ in res_veto_bag] == cat_k
+    res_pass_both = c3_gate.interleave_c3_bayesian_probs(
+        cat_k,
+        cat_s,
+        cat_i,
+        gen_k,
+        gen_s1,
+        gen_cr,
+        gen_i,
+        gen_an,
+        gen_ll_gen=np.array([0.8, -1.0]),
+        cat_anchor_ll_gen=0.4,
+        cat_top1_bag=6.0,
+        params=p_veto_ll_bag,
+    )
+    assert res_pass_both[0][0] == "G1"
+
+    p_uncapped = c3_gate.BayesianInterleaveParams(
+        bias=2.0,
+        w_s1_rank=0.25,
+        w_cross_rank=0.25,
+        w_iso_rank=1.0,
+        w_an_rank=6.0,
+        w_an_rank_cap=0.0,
+        max_pi=0.95,
+    )
+    p_capped = c3_gate.BayesianInterleaveParams(
+        bias=2.0,
+        w_s1_rank=0.25,
+        w_cross_rank=0.25,
+        w_iso_rank=1.0,
+        w_an_rank=6.0,
+        w_an_rank_cap=2.0,
+        max_pi=0.95,
+    )
+    k_uncapped = c3_gate.interleave_c3_bayesian(
+        cat_k,
+        cat_s,
+        cat_i,
+        ["TRUTH", "DECOY"],
+        np.array([5.92, 5.00]),
+        np.array([0.0, 0.0]),
+        np.array([0.60, 0.50]),
+        np.array([0.70, 0.77]),
+        params=p_uncapped,
+    )
+    k_capped = c3_gate.interleave_c3_bayesian(
+        cat_k,
+        cat_s,
+        cat_i,
+        ["TRUTH", "DECOY"],
+        np.array([5.92, 5.00]),
+        np.array([0.0, 0.0]),
+        np.array([0.60, 0.50]),
+        np.array([0.70, 0.77]),
+        params=p_capped,
+    )
+    assert k_uncapped[0] == "DECOY"
+    assert k_capped[0] == "TRUTH"
 
 
 def test_zero_comments_and_zero_docstrings_in_leap4_files() -> None:

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 from rdkit import Chem, RDLogger
+from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
@@ -43,6 +46,20 @@ _FAST_TAUT.SetMaxTautomers(64)
 _FAST_TAUT.SetMaxTransforms(64)
 _FAST_TAUT.SetReassignStereo(False)
 
+_M2_SEED_GEN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=2048)
+
+
+@lru_cache(maxsize=65536)
+def _seed_m2_fp(smiles: str) -> np.ndarray | None:
+    if not smiles:
+        return None
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return None
+    raw = _M2_SEED_GEN.GetFingerprintAsNumPy(mol)
+    return raw.reshape(256, 8)[:, ::-1].reshape(2048).astype(np.float32, copy=False)
+
+
 I_H = ELEMENT_INDEX["H"]
 
 PORTFOLIO_PRESETS: dict[
@@ -50,6 +67,24 @@ PORTFOLIO_PRESETS: dict[
     tuple[tuple[str, ...], tuple[float, ...], tuple[str, ...]]
     | tuple[tuple[str, ...], tuple[float, ...], tuple[str, ...], tuple[bool, ...]],
 ] = {
+    "v4_full": (
+        ("lib_t090", "mix_t095", "db_t090", "db_t105", "blind_t090", "blind_t105"),
+        (0.90, 0.95, 0.90, 1.05, 0.90, 1.05),
+        ("lib", "mix", "db_all4", "db_all4", "blind", "blind"),
+        (True, True, True, False, True, False),
+    ),
+    "db_fp": (
+        ("db_t090", "db_t105", "blind_t090", "blind_t105"),
+        (0.90, 1.05, 0.90, 1.05),
+        ("db_all4", "db_all4", "blind", "blind"),
+        (True, False, True, False),
+    ),
+    "refine_db": (
+        ("refine_t075", "refine_t092"),
+        (0.75, 0.92),
+        ("db_all4", "db_all4"),
+        (True, True),
+    ),
     "v2": (
         ("lib_t100_a", "lib_t100_b", "lib_t100_c", "db1_lib", "db2_lib", "db3_lib", "db4_lib", "db_all4"),
         (1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00),
@@ -112,11 +147,13 @@ def resolve_portfolio_preset(
         return "blind"
     if preset == "auto":
         if trained_db and has_db:
+            if has_fp:
+                return "v4_full" if has_lib else "db_fp"
             return "v2"
         if has_lib:
             return "fp_balanced" if has_fp else "lib_only"
         return "blind_fp" if has_fp else "blind"
-    if preset in ("v1", "v2") and not has_db:
+    if preset in ("v1", "v2", "v4_full", "db_fp", "refine_db") and not has_db:
         if has_lib:
             return "fp_balanced" if has_fp else "lib_only"
         return "blind_fp" if has_fp else "blind"
@@ -653,6 +690,7 @@ def build_context_rows(
     spectral_analogs: list[list[AnalogSeed]] | None = None,
     db_seeds: list[list[AnalogSeed]] | None = None,
     slice_kind: str = "lib",
+    query_fp_m2: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     n = len(formulas)
     k_slots = config.context
@@ -669,12 +707,20 @@ def build_context_rows(
     el_mass = np.asarray(ELEMENT_MASSES, dtype=np.float64)
     for i in range(n):
         q_mass = float(formulas[i].astype(np.float64) @ el_mass)
+        q_heavy = float(max(int(formulas[i, 0]) + int(formulas[i, 2:].sum()), 1))
         q_peaks = int((evidence["p_slot"][i] != ABSENT).sum())
         libs = spectral_analogs[i] if spectral_analogs is not None else []
         dbs = db_seeds[i] if db_seeds is not None else []
         chosen: list[tuple[AnalogSeed, float]] = []
         if slice_kind == "lib":
             chosen = [(s, 0.0) for s in libs[:k_slots]]
+        elif slice_kind == "mix":
+            half_k = max(1, k_slots // 2)
+            chosen.extend((s, 0.0) for s in libs[:half_k])
+            need_db = k_slots - len(chosen)
+            chosen.extend((s, 1.0) for s in dbs[:need_db])
+            if len(chosen) < k_slots:
+                chosen.extend((s, 0.0) for s in libs[half_k : half_k + (k_slots - len(chosen))])
         elif slice_kind in ("db1", "db2", "db3", "db4"):
             idx = int(slice_kind[2:]) - 1
             if idx < len(dbs):
@@ -685,6 +731,9 @@ def build_context_rows(
             chosen = [(s, 1.0) for s in dbs[:k_slots]]
         else:
             raise ValueError(f"unknown slice_kind {slice_kind!r}")
+        q_m2_i = query_fp_m2[i] if query_fp_m2 is not None else None
+        q_m2_norm = float(np.linalg.norm(q_m2_i)) if q_m2_i is not None else 0.0
+        q_m2_sum = float(q_m2_i.sum()) if q_m2_i is not None else 0.0
         for slot_r, (seed, kind_val) in enumerate(chosen[:k_slots]):
             ids = vocab.encode(seed.smiles)
             if ids is None or len(ids) > la:
@@ -718,15 +767,42 @@ def build_context_rows(
                     len(mz_a),
                     ctx["p_analog"],
                 )
+                ctx["c_feat"][i, slot_r, 0] = cos_d
+                ctx["c_feat"][i, slot_r, 1] = cos_d if kind_val >= 0.5 else cos_m
+                ctx["c_feat"][i, slot_r, 2] = fd
+                ctx["c_feat"][i, slot_r, 3] = 0.0 if kind_val >= 0.5 else fs
+                if is_v2:
+                    ctx["c_feat"][i, slot_r, 4] = fabs
+                    ctx["c_feat"][i, slot_r, 5] = kind_val
+            elif kind_val >= 0.5:
+                s_heavy = float(max(int(seed.formula[0]) + int(seed.formula[2:].sum()), 1))
+                fp_cos = 0.0
+                fp_prec = 0.0
+                fp_rec = 0.0
+                if q_m2_i is not None and q_m2_norm > 1e-6 and q_m2_sum > 1e-6:
+                    s_m2 = _seed_m2_fp(seed.smiles)
+                    if s_m2 is not None:
+                        s_sum = float(s_m2.sum())
+                        if s_sum > 0.5:
+                            dot = float(np.dot(q_m2_i, s_m2))
+                            fp_cos = min(max(dot / (q_m2_norm * math.sqrt(s_sum)), 0.0), 1.0)
+                            fp_prec = min(max(dot / max(s_sum, 1.0), 0.0), 1.0)
+                            fp_rec = min(max(dot / q_m2_sum, 0.0), 1.0)
+                ctx["c_feat"][i, slot_r, 0] = fp_cos
+                ctx["c_feat"][i, slot_r, 1] = fp_prec
+                ctx["c_feat"][i, slot_r, 2] = fp_rec
+                ctx["c_feat"][i, slot_r, 3] = min(q_heavy, s_heavy) / max(q_heavy, s_heavy)
+                if is_v2:
+                    ctx["c_feat"][i, slot_r, 4] = 0.0
+                    ctx["c_feat"][i, slot_r, 5] = kind_val
             else:
-                cos_d, cos_m, fd, fs, fabs = 0.0, 0.0, 0.0, 0.0, 0.0
-            ctx["c_feat"][i, slot_r, 0] = cos_d
-            ctx["c_feat"][i, slot_r, 1] = cos_d if kind_val >= 0.5 else cos_m
-            ctx["c_feat"][i, slot_r, 2] = fd
-            ctx["c_feat"][i, slot_r, 3] = 0.0 if kind_val >= 0.5 else fs
-            if is_v2:
-                ctx["c_feat"][i, slot_r, 4] = fabs
-                ctx["c_feat"][i, slot_r, 5] = kind_val
+                ctx["c_feat"][i, slot_r, 0] = 0.0
+                ctx["c_feat"][i, slot_r, 1] = 0.0
+                ctx["c_feat"][i, slot_r, 2] = 0.0
+                ctx["c_feat"][i, slot_r, 3] = 0.0
+                if is_v2:
+                    ctx["c_feat"][i, slot_r, 4] = 0.0
+                    ctx["c_feat"][i, slot_r, 5] = kind_val
     return ctx
 
 
@@ -832,6 +908,28 @@ def deduplicate_valid_smiles(
     ]
 
 
+LOW_VRAM_BYTES = 18 * (1024**3)
+LOW_VRAM_MAX_N_WIDTH = 768
+
+
+def _cuda_total_bytes(device: torch.device) -> int:
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return 0
+    try:
+        return int(torch.cuda.get_device_properties(device).total_memory)
+    except (RuntimeError, AttributeError):
+        return 0
+
+
+def _is_low_vram_cuda(device: torch.device) -> bool:
+    if os.environ.get("CASMI_SIMULATE_T4") == "1" or os.environ.get("CASMI_FORCE_STAGE_GPU") == "1":
+        return True
+    if device.type != "cuda":
+        return False
+    tot = _cuda_total_bytes(device)
+    return 0 < tot <= LOW_VRAM_BYTES
+
+
 def load_writer_checkpoint(
     ckpt_path: Path | str,
     device: torch.device | str = "cpu",
@@ -898,7 +996,7 @@ def decode_portfolio(
     use_compile: bool | None = None,
     use_cuda_graph: bool | None = None,
     graph_chunk: int | None = None,
-    early_exit_frac: float = 0.98,
+    early_exit_frac: float = 1.0,
     check_every: int = 16,
     workspace_cache: dict[tuple, WriterDecodeWorkspace] | None = None,
 ) -> list[list[GeneratedCandidate]]:
@@ -947,6 +1045,11 @@ def decode_portfolio(
     peaks_end = peaks_start + c.peaks
     fp_t_on, fp_v_on = _prepare_query_fp(query_fp_probs, n, c, device)
     fp_t_off, fp_v_off = _prepare_query_fp(None, n, c, device)
+    q_fp_m2_np = (
+        fp_t_on[:, :2048].detach().cpu().numpy().astype(np.float32, copy=False)
+        if (fp_t_on is not None and fp_t_on.shape[-1] >= 2048)
+        else None
+    )
 
     all_ids: list[np.ndarray] = []
     all_lp: list[np.ndarray] = []
@@ -975,6 +1078,7 @@ def decode_portfolio(
                         spectral_analogs=spectral_analogs,
                         db_seeds=db_seeds,
                         slice_kind=kind,
+                        query_fp_m2=q_fp_m2_np if eff_use_fp else None,
                     )
                     c_tok = torch.as_tensor(ctx_np["c_tok"], device=device)
                     c_f = torch.as_tensor(ctx_np["c_formula"], device=device)
@@ -1025,11 +1129,16 @@ def decode_portfolio(
                         stale_keys = [
                             k for k in workspace_cache if k[5] != str(device) or k[8] != param_ptr
                         ]
+                        evicted = bool(stale_keys)
                         for sk in stale_keys:
                             workspace_cache.pop(sk).close()
-                        while len(workspace_cache) >= 4:
+                        max_ws = 1 if _is_low_vram_cuda(device) else 4
+                        while len(workspace_cache) >= max_ws:
                             oldest = next(iter(workspace_cache))
                             workspace_cache.pop(oldest).close()
+                            evicted = True
+                        if evicted and max_ws == 1 and device.type == "cuda" and torch.cuda.is_available():
+                            torch.cuda.empty_cache()
                         ws = WriterDecodeWorkspace(
                             model,
                             vocab,
@@ -1236,7 +1345,11 @@ class WriterCandidateProvider:
         model, vocab, saved = load_writer_checkpoint(ckpt_path, device=device)
         if "trained_db" not in kwargs:
             recipe = saved.get("recipe") if isinstance(saved, dict) else None
-            kwargs["trained_db"] = bool(recipe.get("use_synth", False)) if isinstance(recipe, dict) else False
+            kwargs["trained_db"] = (
+                bool(recipe.get("use_synth", False) or recipe.get("use_struct_nbrs", False))
+                if isinstance(recipe, dict)
+                else False
+            )
         return cls(model, vocab, adduct_vocab, **kwargs)
 
     def _prepare_query(
@@ -1272,7 +1385,7 @@ class WriterCandidateProvider:
                 f_lls = raw_lls[: len(f_vecs)]
         raw_preset = preset or self.preset
         has_db_eff = (
-            bool(db_seeds) and any(len(s.mz) > 0 for s in db_seeds)
+            bool(db_seeds) and (self.trained_db or any(len(s.mz) > 0 for s in db_seeds))
             if raw_preset == "auto"
             else bool(db_seeds)
         )
@@ -1340,6 +1453,12 @@ class WriterCandidateProvider:
                 [_expand_query_fp_2d(p.query_fp_probs, n_f, fp_bits, dev) for p in chunk if p.query_fp_probs is not None],
                 dim=0,
             )
+        first_param = next(self.model.parameters(), None)
+        dev = first_param.device if first_param is not None else torch.device("cpu")
+        low_vram = _is_low_vram_cuda(dev)
+        eff_width = min(self.width, eff_draws)
+        if low_vram:
+            eff_width = min(eff_width, max(1, LOW_VRAM_MAX_N_WIDTH // max(len(chunk) * n_f, 1)))
         per_row = decode_portfolio(
             self.model,
             self.vocab,
@@ -1352,7 +1471,7 @@ class WriterCandidateProvider:
             exclude_keys=excl_batch,
             preset=eff_preset,
             draws_per_slice=eff_draws,
-            width=min(self.width, eff_draws),
+            width=eff_width,
             max_candidates=max(p.max_candidates for p in chunk),
             seed=self.seed,
             temp_scale=self.temp_scale,
@@ -1428,8 +1547,15 @@ class WriterCandidateProvider:
                 continue
             key = (prep.preset, len(prep.formulas), prep.draws_per_slice, prep.has_fp)
             groups.setdefault(key, []).append((idx, prep))
-        for items in groups.values():
-            chunk_sz = min(q_step, len(items))
+        first_param = next(self.model.parameters(), None)
+        dev = first_param.device if first_param is not None else torch.device("cpu")
+        low_vram = _is_low_vram_cuda(dev)
+        for (_preset_k, n_f, eff_draws, _has_fp_k), items in groups.items():
+            eff_q_step = q_step
+            if low_vram:
+                eff_w = min(self.width, eff_draws)
+                eff_q_step = min(eff_q_step, max(1, LOW_VRAM_MAX_N_WIDTH // max(n_f * eff_w, 1)))
+            chunk_sz = min(eff_q_step, len(items))
             for start in range(0, len(items), chunk_sz):
                 sub = items[start : start + chunk_sz]
                 sub_out = self._decode_prepared_chunk([p for _, p in sub])
@@ -1447,6 +1573,8 @@ class WriterCandidateProvider:
         db_seeds: list[AnalogSeed] | None = None,
         query_fp_probs: np.ndarray | torch.Tensor | None = None,
         exclude_keys: set[str] | None = None,
+        preset: str | None = None,
+        draws_per_slice: int | None = None,
         max_candidates: int | None = None,
     ) -> list[dict]:
         cands = self.generate_for_query(
@@ -1457,6 +1585,8 @@ class WriterCandidateProvider:
             db_seeds=db_seeds,
             query_fp_probs=query_fp_probs,
             exclude_keys=exclude_keys,
+            preset=preset,
+            draws_per_slice=draws_per_slice,
             max_candidates=max_candidates,
         )
         return [
@@ -1610,8 +1740,14 @@ def make_extra_candidates_fn(
 
         db_out: list[AnalogSeed] = []
         seen_db: set[str] = set()
-        for smi in (bag_ctx.get("cat_top_smiles") or ())[:4]:
-            smi_s = str(smi or "")
+        raw_pms3 = list(seeds_ctx.get("pms3_cores") or ())
+        pms3_smis = [
+            str(item[0] or "")
+            for item in sorted(raw_pms3, key=lambda x: -float(x[3]) if len(x) >= 4 else 0.0)
+            if item and str(item[0] or "") and (len(item) < 4 or float(item[3]) >= 0.25)
+        ]
+        cand_db_smis = list(dict.fromkeys(pms3_smis[:2] + [str(s or "") for s in (bag_ctx.get("cat_top_smiles") or ())[:4]]))[:4]
+        for smi_s in cand_db_smis:
             if not smi_s or smi_s in seen_db:
                 continue
             mz = np.zeros(0, dtype=np.float32)
@@ -1646,13 +1782,22 @@ def make_extra_candidates_fn(
             extra_kw["query_fp_probs"] = q_fp
         if f_lls is not None:
             extra_kw["formula_logliks"] = f_lls[: len(target_formulas)]
+        if bag_ctx.get("writer_preset") is not None:
+            extra_kw["preset"] = str(bag_ctx["writer_preset"])
+        if bag_ctx.get("writer_draws_per_slice") is not None:
+            extra_kw["draws_per_slice"] = int(bag_ctx["writer_draws_per_slice"])
+        eff_max_c = (
+            int(bag_ctx["writer_max_candidates"])
+            if bag_ctx.get("writer_max_candidates") is not None
+            else max_candidates
+        )
         return provider(
             scans=scans,
             target_formulas=target_formulas,
             spectral_analogs=spec_seeds or None,
             db_seeds=db_seeds or None,
             exclude_keys=excl or None,
-            max_candidates=max_candidates,
+            max_candidates=eff_max_c,
             **extra_kw,
         )
 

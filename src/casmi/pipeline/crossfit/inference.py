@@ -2567,6 +2567,7 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
     add_cache: dict[str, tuple[str, int]] = {}
     best_by_key_pol: dict[tuple[str, bool], tuple[int, tuple[object, int, int, str, bool]]] = {}
     best_any: dict[str, tuple[int, tuple[object, int, int, str, bool]]] = {}
+    best_by_smi: dict[str, tuple[int, tuple[object, int, int, str, bool]]] = {}
     for pol, pidx in by_pol.items():
         n_rep = len(pidx.keys)
         for j in range(n_rep):
@@ -2605,7 +2606,9 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
             need_any = prev_any is None or n_pk > prev_any[0]
             need_ik_pol = bool(ik_i and ik_i != rk_i and (ik_i, is_neg) not in best_by_key_pol)
             need_ik_any = bool(ik_i and ik_i != rk_i and ik_i not in best_any)
-            if need_pol or need_any or need_ik_pol or need_ik_any:
+            prev_smi = best_by_smi.get(smi)
+            need_smi = prev_smi is None or n_pk > prev_smi[0]
+            if need_pol or need_any or need_ik_pol or need_ik_any or need_smi:
                 entry = (pol, j, carrier, add, is_neg)
                 if need_pol:
                     best_by_key_pol[(rk_i, is_neg)] = (n_pk, entry)
@@ -2615,8 +2618,11 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
                     best_any[rk_i] = (n_pk, entry)
                 if need_ik_any:
                     best_any[ik_i] = (n_pk, entry)
+                if need_smi:
+                    best_by_smi[smi] = (n_pk, entry)
     lookup_pol = {k: v[1] for k, v in best_by_key_pol.items()}
     lookup_any = {k: v[1] for k, v in best_any.items()}
+    lookup_smi = {k: v[1] for k, v in best_by_smi.items()}
 
     def _materialize(entry: tuple[object, int, int, str, bool]) -> dict:
         pol_e, j_e, carrier_e, add_e, is_neg_e = entry
@@ -2639,6 +2645,8 @@ def _build_writer_analog_lookup(analog_index: object, writer_adduct_vocab: Adduc
                 got = lookup_pol.get((key_or_smi, not bool(is_neg)))
             return _materialize(got) if got is not None else None
         got = lookup_any.get(key_or_smi)
+        if got is None:
+            got = lookup_smi.get(key_or_smi)
         return _materialize(got) if got is not None else None
 
     return _lookup
@@ -2705,6 +2713,7 @@ class InferenceAssets:
     c3_params: c3_gate.PostFusionSpliceParams = c3_gate.DEFAULT_SPLICE_PARAMS
     c3_bayesian_params: c3_gate.BayesianInterleaveParams = c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
     c3_bayesian_params_custom: bool | None = None
+    c3_trigger_gate: c3_gate.C3TriggerGate | None = None
     c3_online_engine: object | None = None
     c3_writer_model: object | None = None
     store_ik14: np.ndarray | None = None
@@ -3089,7 +3098,11 @@ class InferenceAssets:
         c3_params = replace(c3_gate.DEFAULT_SPLICE_PARAMS, interleave_cap=int(cfg.c3_max_inject))
         c3_bayesian_params = c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
         c3_bayesian_params_custom = False
+        c3_trigger_gate: c3_gate.C3TriggerGate | None = None
         if c3_mode != "off":
+            c3_trig_path = art_dir / "c3_trigger_gate.json"
+            if c3_trig_path.is_file():
+                c3_trigger_gate = c3_gate.load_c3_trigger_gate(c3_trig_path)
             if c3_mode == "static":
                 c3_candidates = _load_c3_candidates(art_dir)
             c3_params_path = art_dir / "c3_gate.json"
@@ -3166,6 +3179,7 @@ class InferenceAssets:
                 raw_writer_extra_fn = writer_decode.make_extra_candidates_fn(
                     provider,
                     analog_lookup=writer_analog_lookup,
+                    db_seed_lookup=writer_analog_lookup,
                     max_formulas=cfg.c3_writer_max_formulas,
                     max_candidates=cfg.c3_writer_top_k,
                 )
@@ -3198,6 +3212,7 @@ class InferenceAssets:
             c3_params=c3_params,
             c3_bayesian_params=c3_bayesian_params,
             c3_bayesian_params_custom=c3_bayesian_params_custom,
+            c3_trigger_gate=c3_trigger_gate,
             c3_writer_model=c3_writer_model,
             store_ik14=store_ik14,
             store_key_rows=store_key_rows,
@@ -3207,17 +3222,23 @@ class InferenceAssets:
         if c3_mode == "online":
             c3_online = importlib.import_module("casmi.pipeline.crossfit.c3_online")
             vocab_p, bank_p = c3_online.resolve_c3_vocab_paths([art_dir, static_root], cfg.c3_vocab_dir)
+            coco_dir = c3_online.resolve_c3_coco_dir([art_dir, static_root])
             assets_obj.c3_online_engine = c3_online.OnlineC3Engine(
                 assets_obj,
                 vocab_path=vocab_p,
                 bank_path=bank_p,
+                coco_cache_dir=coco_dir,
                 gate_c1_max=cfg.c3_gate_c1_max,
                 gate_iso_max=cfg.c3_gate_iso_max,
                 gate_ll_gen_max=cfg.c3_gate_ll_gen_max,
                 gate_iso_metric=cfg.c3_gate_iso_metric,
+                gate_trigger_min=cfg.c3_gate_trigger_min,
                 max_iso_cands=cfg.c3_max_iso_cands,
                 extra_candidates_fn=c3_writer_extra_fn,
                 extra_candidates_model=c3_writer_model,
+                round2_refine=cfg.c3_round2_refine,
+                round2_draws=cfg.c3_round2_draws,
+                round2_max_cands=cfg.c3_round2_max_cands,
             )
         return assets_obj
 
@@ -3866,6 +3887,7 @@ def predict_dataframe(
     cand_iso_gen: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_iso_valid: list[np.ndarray] = [np.zeros(0, dtype=np.bool_) for _ in range(n_mols)]
     cand_iso_ll_gen: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
+    cand_iso_ll_miss: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_iso_bilat: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_iso_slate: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_iso_explained: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
@@ -5459,6 +5481,9 @@ def predict_dataframe(
                     ll_full = _unpack_iso_component(res, "ll_gen", sel, n_c, valid_iso, impute_minus_two=True)
                     if ll_full is not None:
                         cand_iso_ll_gen[q_i] = ll_full
+                    lm_full = _unpack_iso_component(res, "ll_miss", sel, n_c, valid_iso, impute_minus_two=False)
+                    if lm_full is not None:
+                        cand_iso_ll_miss[q_i] = lm_full
                     bil_full = _unpack_iso_component(res, "r_bilat", sel, n_c, valid_iso, impute_minus_two=False)
                     if bil_full is not None:
                         cand_iso_bilat[q_i] = bil_full
@@ -5535,6 +5560,7 @@ def predict_dataframe(
             c3_cat_top_smis: dict[str, list[str]] = {}
             c3_cat_keys: dict[str, set[str]] = {}
             c3_cat_smi_to_key: dict[str, str] = {}
+            c3_trig_probs: dict[str, float] | None = {} if assets.c3_trigger_gate is not None else None
             for i in c3_active_idx:
                 mid = mol_ids[i]
                 gh = c1_hits_map.get(mid)
@@ -5600,11 +5626,47 @@ def predict_dataframe(
                         if keys_i[p] and smis_i[p] not in c3_cat_smi_to_key:
                             c3_cat_smi_to_key[smis_i[p]] = keys_i[p]
                     c3_cat_keys[mid] = {k for k in keys_i if k}
+                    if c3_trig_probs is not None and assets.c3_trigger_gate is not None:
+                        margin_i = float(sc_i[top_i] - sc_i[int(ord_i[1])]) if n_c >= 2 else 0.0
+                        t_feats = {
+                            "c1_prob": c3_c1_s1[mid],
+                            "ll_gen": c3_cat_ll_gen.get(mid),
+                            "ll_miss": (
+                                float(cand_iso_ll_miss[i][top_i])
+                                if (has_iso_i and len(cand_iso_ll_miss[i]) == n_c)
+                                else None
+                            ),
+                            "prior": float(cand_prior[i][top_i]) if len(cand_prior[i]) == n_c else None,
+                            "s1": float(cand_s1[i][top_i]) if len(cand_s1[i]) == n_c else None,
+                            "cross": float(cand_cross[i][top_i]) if len(cand_cross[i]) == n_c else None,
+                            "explained": (
+                                float(cand_iso_explained[i][top_i])
+                                if (has_iso_i and len(cand_iso_explained[i]) == n_c)
+                                else None
+                            ),
+                            "r_bilat": (
+                                float(cand_iso_bilat[i][top_i])
+                                if (has_iso_i and len(cand_iso_bilat[i]) == n_c)
+                                else None
+                            ),
+                            "r_slate": (
+                                float(cand_iso_slate[i][top_i])
+                                if (has_iso_i and len(cand_iso_slate[i]) == n_c)
+                                else None
+                            ),
+                            "margin": margin_i,
+                            "log_n_cands": math.log1p(n_c),
+                        }
+                        c3_trig_probs[mid] = assets.c3_trigger_gate.predict_prob(t_feats)
                 else:
                     c3_cat_iso[mid] = None
                     c3_cat_ll_gen[mid] = None
                     c3_cat_top_smis[mid] = []
                     c3_cat_keys[mid] = set()
+                    if c3_trig_probs is not None and assets.c3_trigger_gate is not None:
+                        c3_trig_probs[mid] = assets.c3_trigger_gate.predict_prob(
+                            {"c1_prob": c3_c1_s1[mid], "log_n_cands": 0.0}
+                        )
             c3_rem_rows = mask.removed_rows if mask is not None else None
             c3_rem_keys_raw = set(mask.removed_keys) if (mask is not None and mask.removed_keys) else None
             need_aliases = assets.analog_index is not None and (
@@ -5623,6 +5685,7 @@ def predict_dataframe(
                     "c1_s1_by_mid": c3_c1_s1,
                     "cat_top1_iso_by_mid": c3_cat_iso,
                     "cat_top1_ll_gen_by_mid": c3_cat_ll_gen,
+                    "trigger_prob_by_mid": c3_trig_probs,
                     "cat_top_smis_by_mid": c3_cat_top_smis,
                     "cat_keys_by_mid": c3_cat_keys,
                     "analog_neighbors_by_mid": analog_neighbors_by_mol,
@@ -5847,9 +5910,17 @@ def predict_dataframe(
                 g_prior: list[float] = []
                 g_wlp: list[float] = []
                 g_wc: list[float] = []
+                g_r_slate: list[float] = []
+                g_r_bilat: list[float] = []
+                g_explained: list[float] = []
+                g_ll_obs: list[float] = []
                 g_iso_ok: list[bool] = []
                 cat_anchor_iso_joint: float | None = None
                 cat_anchor_ll_gen_joint: float | None = None
+                cat_anchor_r_slate_joint: float | None = None
+                cat_anchor_r_bilat_joint: float | None = None
+                cat_anchor_explained_joint: float | None = None
+                cat_anchor_ll_obs_joint: float | None = None
                 for gc in gen_cands:
                     if cat_anchor_iso_joint is None and gc.get("cat_anchor_iso_joint") is not None:
                         anc_v = _safe_float(gc.get("cat_anchor_iso_joint"), float("nan"))
@@ -5859,6 +5930,22 @@ def predict_dataframe(
                         anc_lg = _safe_float(gc.get("cat_anchor_ll_gen_joint"), float("nan"))
                         if math.isfinite(anc_lg):
                             cat_anchor_ll_gen_joint = anc_lg
+                    if cat_anchor_r_slate_joint is None and gc.get("cat_anchor_r_slate_joint") is not None:
+                        anc_rs = _safe_float(gc.get("cat_anchor_r_slate_joint"), float("nan"))
+                        if math.isfinite(anc_rs):
+                            cat_anchor_r_slate_joint = anc_rs
+                    if cat_anchor_r_bilat_joint is None and gc.get("cat_anchor_r_bilat_joint") is not None:
+                        anc_rb = _safe_float(gc.get("cat_anchor_r_bilat_joint"), float("nan"))
+                        if math.isfinite(anc_rb):
+                            cat_anchor_r_bilat_joint = anc_rb
+                    if cat_anchor_explained_joint is None and gc.get("cat_anchor_explained_joint") is not None:
+                        anc_ex = _safe_float(gc.get("cat_anchor_explained_joint"), float("nan"))
+                        if math.isfinite(anc_ex):
+                            cat_anchor_explained_joint = anc_ex
+                    if cat_anchor_ll_obs_joint is None and gc.get("cat_anchor_ll_obs_joint") is not None:
+                        anc_lo = _safe_float(gc.get("cat_anchor_ll_obs_joint"), float("nan"))
+                        if math.isfinite(anc_lo):
+                            cat_anchor_ll_obs_joint = anc_lo
                     gsmi = str(gc.get("smiles") or "")
                     if not gsmi:
                         continue
@@ -5899,6 +5986,26 @@ def predict_dataframe(
                     g_prior.append(pr_v)
                     g_wlp.append(wlp_v)
                     g_wc.append(wc_v)
+                    g_r_slate.append(
+                        _safe_float(gc.get("r_slate"), float("nan"))
+                        if (isok_v and gc.get("r_slate") is not None)
+                        else float("nan")
+                    )
+                    g_r_bilat.append(
+                        _safe_float(gc.get("r_bilat"), float("nan"))
+                        if (isok_v and gc.get("r_bilat") is not None)
+                        else float("nan")
+                    )
+                    g_explained.append(
+                        _safe_float(gc.get("explained"), float("nan"))
+                        if (isok_v and gc.get("explained") is not None)
+                        else float("nan")
+                    )
+                    g_ll_obs.append(
+                        _safe_float(gc.get("ll_obs"), float("nan"))
+                        if (isok_v and gc.get("ll_obs") is not None)
+                        else float("nan")
+                    )
                     g_iso_ok.append(isok_v)
                 if g_keys:
                     valid_isos = [v for v, ok_v in zip(g_iso, g_iso_ok, strict=True) if ok_v and np.isfinite(v)]
@@ -5924,6 +6031,18 @@ def predict_dataframe(
                     g_ll_gen_arr = (
                         np.asarray(g_ll_gen, dtype=np.float64) if any(math.isfinite(v) for v in g_ll_gen) else None
                     )
+                    g_r_slate_arr = (
+                        np.asarray(g_r_slate, dtype=np.float64) if any(math.isfinite(v) for v in g_r_slate) else None
+                    )
+                    g_r_bilat_arr = (
+                        np.asarray(g_r_bilat, dtype=np.float64) if any(math.isfinite(v) for v in g_r_bilat) else None
+                    )
+                    g_explained_arr = (
+                        np.asarray(g_explained, dtype=np.float64) if any(math.isfinite(v) for v in g_explained) else None
+                    )
+                    g_ll_obs_arr = (
+                        np.asarray(g_ll_obs, dtype=np.float64) if any(math.isfinite(v) for v in g_ll_obs) else None
+                    )
                     need_c1_fuse = bool(cfg.use_c1_gate and assets.c1_gate_model is not None and ghits)
                     c2c3_max_rank = max(MAX_RANK, len(cat_k_b) + len(g_keys)) if need_c1_fuse else MAX_RANK
                     c2c3_probs = c3_gate.interleave_c3_bayesian_probs(
@@ -5948,6 +6067,14 @@ def predict_dataframe(
                         cat_top1_explained=cat_top1_explained_v,
                         cat_top1_bag=cat_top1_bag_v,
                         cat_top1_an=cat_top1_an_v,
+                        gen_r_slate=g_r_slate_arr,
+                        gen_r_bilat=g_r_bilat_arr,
+                        gen_explained=g_explained_arr,
+                        gen_ll_obs=g_ll_obs_arr,
+                        cat_anchor_r_slate=cat_anchor_r_slate_joint,
+                        cat_anchor_r_bilat=cat_anchor_r_bilat_joint,
+                        cat_anchor_explained=cat_anchor_explained_joint,
+                        cat_anchor_ll_obs=cat_anchor_ll_obs_joint,
                         has_iso=c3_has_iso,
                         max_inject=cfg.c3_max_inject,
                         max_rank=c2c3_max_rank,

@@ -21,7 +21,7 @@ from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
 from casmi.core.cache import CACHE, locked, random_access, release_random
-from casmi.core.chem import MetricKeys, formula_vector, metric_key_mol, parse_formula
+from casmi.core.chem import ELEMENT_MASSES, MetricKeys, formula_vector, metric_key_mol, parse_formula
 from casmi.core.spectra import AdductVocab
 from casmi.core.structure.fingerprint import fingerprint_mol
 from casmi.core.structure.skeleton import skeleton_digest
@@ -56,8 +56,15 @@ WRITER_NP_PRIOR_SCHEMA = "c3_writer_np_prior_v1"
 WRITER_CORPUS_SCAF_SCHEMA = "c3_writer_corpus_scaf2_v1"
 WRITER_CORPUS_FP_SCHEMA = "c3_writer_corpus_fp16k_v1"
 WRITER_NP_PRIOR_FP_SCHEMA = "c3_writer_np_prior_fp16k_v1"
+WRITER_NP_TAN_GUARD_SCHEMA = "c3_writer_np_tan_guard_v1"
+WRITER_REAL_OOF_FP_SCHEMA = "c3_writer_real_oof_fp_v1"
 WRITER_DISTILL_FP_SCHEMA = "c3_writer_distill_fp16k_v1"
+WRITER_STRUCT_NBRS_SCHEMA = "c3_writer_struct_nbrs_v1"
+EMPTY_STRUCT_NBR = -2147483648
+STRUCT_NBR_SLOTS = 8
 HARD_ANALOG_MAX_TAN = 0.65
+NP_PRIOR_MAX_HELD_TAN = 0.85
+_POPCOUNT_LUT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 
 _M2_GEN = None
 
@@ -115,6 +122,8 @@ class Bucket:
     queries: int
     alone: int
     synth: int = 0
+    alone_ctx: bool = False
+    use_oof_fp: bool = False
 
     @property
     def evidence(self) -> int:
@@ -157,18 +166,49 @@ class Bucket:
                 "c_formula": (np.int16, (bc, c.context, N_ELEMENTS)),
                 "c_feat": (np.float32, (bc, c.context, c_feat_dim(c))),
             }
+            if self.alone_ctx:
+                if c.fp_cond:
+                    out["c_fp256"] = (np.uint8, (bc, c.context, 256))
+                if self.alone > 0:
+                    out |= {
+                        "alone_c_tok": (np.uint8, (self.alone, c.context, la)),
+                        "alone_c_formula": (np.int16, (self.alone, c.context, N_ELEMENTS)),
+                        "alone_c_feat": (np.float32, (self.alone, c.context, c_feat_dim(c))),
+                    }
+                    if c.fp_cond:
+                        out["alone_c_fp256"] = (np.uint8, (self.alone, c.context, 256))
         if c.fp_cond:
             out["fp_bits"] = (np.uint8, (self.rows, c.fp_bits // 8))
+            if self.use_oof_fp and self.queries > 0:
+                out["q_oof_fp"] = (np.uint8, (self.queries, c.fp_bits))
         return out
 
 
-def make_buckets(base_buckets: tuple[Bucket, ...], alone_weight: float = -1.0) -> tuple[Bucket, ...]:
-    if alone_weight < 0.0:
+def make_buckets(
+    base_buckets: tuple[Bucket, ...],
+    alone_weight: float = -1.0,
+    *,
+    alone_ctx: bool = False,
+    use_oof_fp: bool = False,
+) -> tuple[Bucket, ...]:
+    if alone_weight < 0.0 and not alone_ctx and not use_oof_fp:
         return base_buckets
-    if not (0.0 <= alone_weight < 1.0):
+    if alone_weight >= 0.0 and not (0.0 <= alone_weight < 1.0):
         raise ValueError(f"alone_weight must be in [0.0, 1.0), got {alone_weight!r}")
     out: list[Bucket] = []
     for b in base_buckets:
+        if alone_weight < 0.0:
+            out.append(
+                Bucket(
+                    b.length,
+                    b.queries,
+                    b.alone,
+                    b.synth,
+                    alone_ctx=bool(alone_ctx or b.alone_ctx),
+                    use_oof_fp=bool(use_oof_fp or b.use_oof_fp),
+                )
+            )
+            continue
         total = b.rows
         alone = int(round(total * alone_weight))
         ev = max(1, total - alone)
@@ -180,7 +220,16 @@ def make_buckets(base_buckets: tuple[Bucket, ...], alone_weight: float = -1.0) -
         else:
             queries = ev
             synth = 0
-        out.append(Bucket(b.length, queries, alone, synth))
+        out.append(
+            Bucket(
+                b.length,
+                queries,
+                alone,
+                synth,
+                alone_ctx=bool(alone_ctx or b.alone_ctx),
+                use_oof_fp=bool(use_oof_fp or b.use_oof_fp),
+            )
+        )
     return tuple(out)
 
 
@@ -218,6 +267,8 @@ class BatchShape:
         if "c_tok" in v:
             v["c_tok"][:] = pad
             v["c_idx"][:] = np.arange(len(v["c_idx"]), dtype=np.int64)
+        if "alone_c_tok" in v:
+            v["alone_c_tok"][:] = pad
         return buf, v
 
 
@@ -1457,6 +1508,192 @@ def assert_np_prior_fold_disjoint(
         raise AssertionError(f"np_prior fold leakage: {ov_sc} kept molecules match blocked non-zero scaffold")
 
 
+def compute_m2_tan_blocked_mask(
+    cand_fp: np.ndarray,
+    blocked_fp: np.ndarray,
+    *,
+    max_tan: float = NP_PRIOR_MAX_HELD_TAN,
+    active_mask: np.ndarray | None = None,
+    device: str | torch.device | None = None,
+) -> np.ndarray:
+    n_cand = len(cand_fp)
+    hit = np.zeros(n_cand, dtype=bool)
+    if n_cand == 0 or len(blocked_fp) == 0 or max_tan <= 0.0 or max_tan >= 1.0:
+        return hit
+    active_idx = (
+        np.flatnonzero(np.asarray(active_mask, dtype=bool).reshape(-1))
+        if active_mask is not None
+        else np.arange(n_cand, dtype=np.int64)
+    )
+    if len(active_idx) == 0:
+        return hit
+
+    b_m2_all = np.ascontiguousarray(blocked_fp[:, :256], dtype=np.uint8)
+    b_pop_all = _POPCOUNT_LUT[b_m2_all].sum(axis=1, dtype=np.int32)
+    b_nz = np.flatnonzero(b_pop_all > 0)
+    if len(b_nz) == 0:
+        return hit
+    b_ord_local = np.argsort(b_pop_all[b_nz], kind="mergesort")
+    b_sel = b_nz[b_ord_local]
+    b_m2 = np.ascontiguousarray(b_m2_all[b_sel], dtype=np.uint8)
+    b_pop = b_pop_all[b_sel]
+
+    q_m2_act = np.ascontiguousarray(cand_fp[active_idx, :256], dtype=np.uint8)
+    q_pop_act = _POPCOUNT_LUT[q_m2_act].sum(axis=1, dtype=np.int32)
+    q_nz = np.flatnonzero(q_pop_act > 0)
+    if len(q_nz) == 0:
+        return hit
+    q_ord_local = np.argsort(q_pop_act[q_nz], kind="mergesort")
+    q_sel = q_nz[q_ord_local]
+    q_m2 = np.ascontiguousarray(q_m2_act[q_sel], dtype=np.uint8)
+    q_pop = q_pop_act[q_sel]
+    q_orig = active_idx[q_sel]
+
+    if device is None:
+        use_auto_cuda = torch.cuda.is_available() and (int(len(q_orig)) * int(len(b_pop)) >= 2_000_000)
+        dev = torch.device("cuda" if use_auto_cuda else "cpu")
+    else:
+        dev = torch.device(device)
+    use_cuda = dev.type == "cuda"
+    mm_dtype = torch.float16 if use_cuda else torch.float32
+    q_block = 2048 if use_cuda else 512
+    b_chunk = 16384 if use_cuda else 4096
+    thr = float(max_tan) - 1e-6
+    shifts = torch.arange(8, device=dev, dtype=torch.uint8)
+
+    def _unpack_m2(u8_arr: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
+        t = torch.from_numpy(np.ascontiguousarray(u8_arr)).to(dev)
+        bits = ((t[..., None] >> shifts) & 1).flatten(-2).to(mm_dtype)
+        pop = bits.float().sum(dim=-1)
+        return bits, pop
+
+    n_q = len(q_orig)
+    with torch.inference_mode():
+        for qs in range(0, n_q, q_block):
+            qe = min(qs + q_block, n_q)
+            p_lo = int(math.floor(float(q_pop[qs]) * float(max_tan)))
+            p_hi = int(math.ceil(float(q_pop[qe - 1]) / float(max_tan)))
+            b_lo = int(np.searchsorted(b_pop, p_lo, side="left"))
+            b_hi = int(np.searchsorted(b_pop, p_hi, side="right"))
+            if b_hi <= b_lo:
+                continue
+            q_bits, q_p = _unpack_m2(q_m2[qs:qe])
+            hit_q = torch.zeros(qe - qs, device=dev, dtype=torch.bool)
+            for bs in range(b_lo, b_hi, b_chunk):
+                be = min(bs + b_chunk, b_hi)
+                b_bits, b_p = _unpack_m2(b_m2[bs:be])
+                inter = torch.matmul(q_bits, b_bits.T).float()
+                denom = (q_p[:, None] + b_p[None, :] - inter).clamp(min=1.0)
+                hit_q |= ((inter / denom) >= thr).any(dim=1)
+                if bool(hit_q.all()):
+                    break
+            hit[q_orig[qs:qe]] = hit_q.cpu().numpy()
+    if use_cuda and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return hit
+
+
+def load_or_build_np_prior_tan_mask(
+    cand_fp: np.ndarray,
+    blocked_fp: np.ndarray,
+    *,
+    held: tuple[int, ...],
+    np_cache_name: str,
+    active_mask: np.ndarray | None = None,
+    max_tan: float = NP_PRIOR_MAX_HELD_TAN,
+    cache_dir: Path = DEFAULT_WRITER_CACHE,
+    device: str | torch.device | None = None,
+    schema: str = WRITER_NP_TAN_GUARD_SCHEMA,
+) -> np.ndarray:
+    n_cand = len(cand_fp)
+    if n_cand == 0 or len(blocked_fp) == 0 or max_tan <= 0.0 or max_tan >= 1.0:
+        return np.zeros(n_cand, dtype=bool)
+    b_m2 = np.ascontiguousarray(blocked_fp[:, :256], dtype=np.uint8)
+    b_digest = hashlib.blake2b(b_m2.tobytes(), digest_size=16).hexdigest()
+    if active_mask is not None:
+        act_b = np.ascontiguousarray(np.asarray(active_mask, dtype=bool).reshape(-1))
+        n_act = int(act_b.sum())
+        act_digest = hashlib.blake2b(np.packbits(act_b).tobytes(), digest_size=16).hexdigest()
+    else:
+        n_act = n_cand
+        act_digest = "all"
+    key_obj = {
+        "schema": schema,
+        "held": list(held),
+        "max_tan_bp": int(round(float(max_tan) * 10_000)),
+        "np_dir": str(np_cache_name),
+        "n_cand": int(n_cand),
+        "n_active": int(n_act),
+        "active_digest": act_digest,
+        "n_blocked": int(len(b_m2)),
+        "blocked_digest": b_digest,
+    }
+    digest = hashlib.sha256(json.dumps(key_obj, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    tag = f"{schema}.{digest}"
+    mask_p = Path(cache_dir) / f"{tag}.npy"
+    meta_p = Path(cache_dir) / f"{tag}.meta.json"
+
+    def _is_valid() -> bool:
+        if not (mask_p.is_file() and meta_p.is_file()):
+            return False
+        try:
+            meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return (
+            meta.get("schema") == schema
+            and int(meta.get("n_cand", -1)) == n_cand
+            and int(meta.get("n_active", -1)) == n_act
+            and meta.get("active_digest") == act_digest
+            and int(meta.get("n_blocked", -1)) == int(len(b_m2))
+            and meta.get("blocked_digest") == b_digest
+            and int(meta.get("max_tan_bp", -1)) == int(round(float(max_tan) * 10_000))
+        )
+
+    if not _is_valid():
+        Path(cache_dir).mkdir(parents=True, exist_ok=True)
+        with locked(Path(cache_dir) / f".{tag}.lock"):
+            if not _is_valid():
+                t0 = time.monotonic()
+                hit = compute_m2_tan_blocked_mask(
+                    cand_fp,
+                    b_m2,
+                    max_tan=max_tan,
+                    active_mask=active_mask,
+                    device=device,
+                )
+                _atomic_save_npy(mask_p, hit)
+                _atomic_write_json(
+                    meta_p,
+                    {
+                        **key_obj,
+                        "n_hit": int(hit.sum()),
+                        "build_s": round(time.monotonic() - t0, 3),
+                    },
+                )
+    return np.asarray(np.load(mask_p), dtype=bool)
+
+
+def assert_np_prior_tan_disjoint(
+    cand_fp: np.ndarray,
+    keep_mask: np.ndarray,
+    blocked_fp: np.ndarray,
+    *,
+    max_tan: float = NP_PRIOR_MAX_HELD_TAN,
+    device: str | torch.device | None = None,
+) -> None:
+    hit = compute_m2_tan_blocked_mask(
+        cand_fp,
+        blocked_fp,
+        max_tan=max_tan,
+        active_mask=keep_mask,
+        device=device,
+    )
+    n_hit = int(hit.sum())
+    if n_hit != 0:
+        raise AssertionError(f"np_prior tan leakage: {n_hit} kept molecules have Morgan2 tan >= {max_tan}")
+
+
 class NpPriorStore:
     def __init__(
         self,
@@ -1464,6 +1701,9 @@ class NpPriorStore:
         blocked_keys: set[str] | frozenset[str],
         blocked_skels: set[int] | frozenset[int] | np.ndarray,
         blocked_scafs: set[int] | frozenset[int] | np.ndarray = frozenset(),
+        blocked_fp: np.ndarray | None = None,
+        max_held_tan: float = NP_PRIOR_MAX_HELD_TAN,
+        tan_guard_device: str | torch.device | None = None,
         vocab: Vocab,
         held: tuple[int, ...] | int = (),
         max_len: int = 162,
@@ -1496,6 +1736,14 @@ class NpPriorStore:
         self.scaf: np.ndarray = built["scaf"]
         self.meta: dict = built["meta"]
         self.cache_dir: Path = built["cache_dir"]
+        held_t = (int(held),) if isinstance(held, (int, np.integer)) else tuple(int(x) for x in held)
+        active_held = tuple(h for h in held_t if h >= 0)
+        want_tan_guard = bool(
+            active_held
+            and blocked_fp is not None
+            and len(blocked_fp) > 0
+            and 0.0 < float(max_held_tan) < 1.0
+        )
         self.fp: np.ndarray | None = (
             load_or_build_tok_fp16k_cache(
                 self.tok,
@@ -1506,7 +1754,7 @@ class NpPriorStore:
                 cache_dir=cache_dir,
                 workers=workers,
             )
-            if use_fp
+            if (use_fp or want_tan_guard)
             else None
         )
         mmaps: list[np.ndarray] = [
@@ -1522,8 +1770,6 @@ class NpPriorStore:
             mmaps.append(self.fp)
         self._mmaps = tuple(mmaps)
         self.tok_len = np.diff(np.asarray(self.tok_off))
-        held_t = (int(held),) if isinstance(held, (int, np.integer)) else tuple(int(x) for x in held)
-        active_held = tuple(h for h in held_t if h >= 0)
         if active_held:
             clean, stats = filter_np_prior_mask(
                 self.ik14,
@@ -1535,6 +1781,20 @@ class NpPriorStore:
                 blocked_scafs,
             )
             clean &= self.tok_len > 0
+            n_excl_tan = 0
+            if want_tan_guard and self.fp is not None and blocked_fp is not None:
+                tan_hit = load_or_build_np_prior_tan_mask(
+                    self.fp,
+                    blocked_fp,
+                    held=active_held,
+                    np_cache_name=self.cache_dir.name,
+                    active_mask=clean,
+                    max_tan=float(max_held_tan),
+                    cache_dir=cache_dir,
+                    device=tan_guard_device,
+                )
+                n_excl_tan = int((clean & tan_hit).sum())
+                clean &= ~tan_hit
             assert_np_prior_fold_disjoint(
                 self.ik14,
                 self.metric_key,
@@ -1545,6 +1805,9 @@ class NpPriorStore:
                 blocked_skels,
                 blocked_scafs,
             )
+            stats["excl_tan"] = n_excl_tan
+            stats["max_held_tan"] = float(max_held_tan) if want_tan_guard else 1.0
+            stats["excl_total"] = int(stats["excl_total"]) + n_excl_tan
             stats["kept"] = int(clean.sum())
             self.clean_mask = clean
             self.stats = stats
@@ -1557,8 +1820,400 @@ class NpPriorStore:
                 "excl_metric_key": 0,
                 "excl_skel": 0,
                 "excl_scaf": 0,
+                "excl_tan": 0,
+                "max_held_tan": 1.0,
                 "excl_total": 0,
             }
+
+    def release_cache(self) -> None:
+        for arr in self._mmaps:
+            _fadvise_dontneed(arr)
+
+
+def _s14_to_i64_hash(arr: np.ndarray) -> np.ndarray:
+    u = _as_upper_s14(arr)
+    if len(u) == 0:
+        return np.zeros(0, dtype=np.int64)
+    raw = np.ascontiguousarray(u).view(np.uint8).reshape(len(u), 14)
+    pad = np.zeros((len(u), 16), dtype=np.uint8)
+    pad[:, :14] = raw
+    words = pad.view(np.uint64).reshape(len(u), 2)
+    h = words[:, 0] ^ (words[:, 1] * np.uint64(0x9E3779B97F4A7C15))
+    h ^= h >> np.uint64(30)
+    h *= np.uint64(0xBF58476D1CE4E5B9)
+    h ^= h >> np.uint64(27)
+    empty = raw[:, 0] == 0
+    out = h.view(np.int64)
+    out[empty] = 0
+    return out
+
+
+def _pick_diverse_nbrs(
+    scores: np.ndarray,
+    pos: np.ndarray,
+    bank_ref: np.ndarray,
+    bank_scaf: np.ndarray,
+    n_slots: int,
+    *,
+    max_per_scaf: int,
+    used_refs: set[int],
+) -> tuple[list[int], list[float]]:
+    out_ref: list[int] = []
+    out_tan: list[float] = []
+    scaf_counts: dict[int, int] = {}
+    for sc_v, p_v in zip(scores.tolist(), pos.tolist(), strict=True):
+        if sc_v <= 0.0 or p_v < 0:
+            continue
+        ref = int(bank_ref[p_v])
+        if ref in used_refs:
+            continue
+        sf = int(bank_scaf[p_v])
+        if sf != 0 and scaf_counts.get(sf, 0) >= max_per_scaf:
+            continue
+        used_refs.add(ref)
+        if sf != 0:
+            scaf_counts[sf] = scaf_counts.get(sf, 0) + 1
+        out_ref.append(ref)
+        out_tan.append(float(sc_v))
+        if len(out_ref) >= n_slots:
+            break
+    return out_ref, out_tan
+
+
+def assert_struct_nbrs_fold_disjoint(
+    corpus_nbr_ref: np.ndarray,
+    np_nbr_ref: np.ndarray,
+    guard: FoldGuard,
+    np_clean_mask: np.ndarray | None = None,
+) -> None:
+    for arr_name, arr in (("corpus", corpus_nbr_ref), ("np_prior", np_nbr_ref)):
+        if arr.size == 0:
+            continue
+        flat = np.asarray(arr, dtype=np.int32).reshape(-1)
+        valid = flat[flat != EMPTY_STRUCT_NBR]
+        if valid.size == 0:
+            continue
+        corp_refs = valid[valid >= 0]
+        if corp_refs.size > 0:
+            if not bool(guard.fit_mask[corp_refs].all()):
+                bad = int((~guard.fit_mask[corp_refs]).sum())
+                raise AssertionError(f"struct_nbrs fold leakage ({arr_name}): {bad} corpus refs outside fit_mask")
+        np_refs = valid[valid < 0]
+        if np_refs.size > 0:
+            if np_clean_mask is None:
+                raise AssertionError(f"struct_nbrs leakage ({arr_name}): np refs present without np_clean_mask")
+            rids = (-np_refs) - 1
+            if not bool(np_clean_mask[rids].all()):
+                bad = int((~np_clean_mask[rids]).sum())
+                raise AssertionError(f"struct_nbrs fold leakage ({arr_name}): {bad} np refs outside clean_mask")
+    if corpus_nbr_ref.size > 0:
+        ids = np.arange(len(corpus_nbr_ref), dtype=np.int32)[:, None]
+        if bool((corpus_nbr_ref == ids).any()):
+            raise AssertionError("struct_nbrs self leakage in corpus_nbr_ref")
+    if np_nbr_ref.size > 0:
+        nids = -(np.arange(len(np_nbr_ref), dtype=np.int32)[:, None] + 1)
+        if bool((np_nbr_ref == nids).any()):
+            raise AssertionError("struct_nbrs self leakage in np_nbr_ref")
+
+
+def _compute_struct_nbrs_blocked(
+    q_m2: np.ndarray,
+    q_mass: np.ndarray,
+    q_ref: np.ndarray,
+    q_k64: np.ndarray,
+    q_scaf: np.ndarray,
+    b_m2: np.ndarray,
+    b_mass: np.ndarray,
+    b_ref: np.ndarray,
+    b_k64: np.ndarray,
+    b_scaf: np.ndarray,
+    *,
+    mass_window: float = 160.0,
+    device: torch.device | str | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    n_q = len(q_ref)
+    n_b = len(b_ref)
+    out_ref = np.full((n_q, STRUCT_NBR_SLOTS), EMPTY_STRUCT_NBR, dtype=np.int32)
+    out_tan = np.zeros((n_q, STRUCT_NBR_SLOTS), dtype=np.float16)
+    if n_q == 0 or n_b == 0:
+        return out_ref, out_tan
+
+    if device is None:
+        dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        dev = torch.device(device)
+    use_cuda = dev.type == "cuda"
+    mm_dtype = torch.float16 if use_cuda else torch.float32
+    q_block = 1024 if use_cuda else 256
+    b_chunk = 32768 if use_cuda else 8192
+    k_buf = min(16, n_b)
+    half_slots = STRUCT_NBR_SLOTS // 2
+
+    b_ord = np.argsort(b_mass, kind="mergesort")
+    bm_s = np.ascontiguousarray(b_mass[b_ord], dtype=np.float64)
+    bref_s = np.ascontiguousarray(b_ref[b_ord], dtype=np.int32)
+    bk64_s = np.ascontiguousarray(b_k64[b_ord], dtype=np.int64)
+    bscaf_s = np.ascontiguousarray(b_scaf[b_ord], dtype=np.int64)
+
+    q_ord = np.argsort(q_mass, kind="mergesort")
+    qm_s = np.ascontiguousarray(q_mass[q_ord], dtype=np.float64)
+    qref_s = np.ascontiguousarray(q_ref[q_ord], dtype=np.int32)
+    qk64_s = np.ascontiguousarray(q_k64[q_ord], dtype=np.int64)
+    qscaf_s = np.ascontiguousarray(q_scaf[q_ord], dtype=np.int64)
+
+    shifts = torch.arange(8, device=dev, dtype=torch.uint8)
+
+    def _unpack_m2(u8_arr: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
+        t = torch.from_numpy(np.ascontiguousarray(u8_arr)).to(dev)
+        bits = ((t[..., None] >> shifts) & 1).flatten(-2).to(mm_dtype)
+        pop = bits.float().sum(dim=-1)
+        return bits, pop
+
+    with torch.inference_mode():
+        for qs in range(0, n_q, q_block):
+            qe = min(qs + q_block, n_q)
+            q_len = qe - qs
+            m_lo = float(qm_s[qs]) - mass_window
+            m_hi = float(qm_s[qe - 1]) + mass_window
+            b_lo = int(np.searchsorted(bm_s, m_lo, side="left"))
+            b_hi = int(np.searchsorted(bm_s, m_hi, side="right"))
+            if b_hi <= b_lo:
+                continue
+
+            q_bits, q_pop = _unpack_m2(q_m2[q_ord[qs:qe]])
+            q_ref_t = torch.from_numpy(qref_s[qs:qe]).to(dev)
+            q_k64_t = torch.from_numpy(qk64_s[qs:qe]).to(dev)
+            q_scaf_t = torch.from_numpy(qscaf_s[qs:qe]).to(dev)
+
+            c_scores = torch.full((q_len, k_buf), -1.0, device=dev, dtype=torch.float32)
+            c_pos = torch.full((q_len, k_buf), -1, device=dev, dtype=torch.int64)
+            h_scores = torch.full((q_len, k_buf), -1.0, device=dev, dtype=torch.float32)
+            h_pos = torch.full((q_len, k_buf), -1, device=dev, dtype=torch.int64)
+
+            for bs in range(b_lo, b_hi, b_chunk):
+                be = min(bs + b_chunk, b_hi)
+                b_bits, b_pop = _unpack_m2(b_m2[b_ord[bs:be]])
+                b_ref_t = torch.from_numpy(bref_s[bs:be]).to(dev)
+                b_k64_t = torch.from_numpy(bk64_s[bs:be]).to(dev)
+                b_scaf_t = torch.from_numpy(bscaf_s[bs:be]).to(dev)
+
+                inter = torch.matmul(q_bits, b_bits.T).float()
+                denom = (q_pop[:, None] + b_pop[None, :] - inter).clamp(min=1.0)
+                tan = inter / denom
+
+                same_ref = b_ref_t[None, :] == q_ref_t[:, None]
+                same_k = (q_k64_t[:, None] != 0) & (b_k64_t[None, :] == q_k64_t[:, None])
+                invalid = same_ref | same_k | (tan >= 0.995)
+
+                k_cur = min(k_buf, be - bs)
+                t_close = tan.masked_fill(invalid | (tan < 0.40), -1.0)
+                cv, ci = torch.topk(t_close, k=k_cur, dim=1)
+                ci = ci + bs
+                m_cv = torch.cat([c_scores, cv], dim=1)
+                m_ci = torch.cat([c_pos, ci], dim=1)
+                c_scores, top_c = torch.topk(m_cv, k=k_buf, dim=1)
+                c_pos = torch.gather(m_ci, 1, top_c)
+
+                diff_scaf = (q_scaf_t[:, None] == 0) | (b_scaf_t[None, :] == 0) | (b_scaf_t[None, :] != q_scaf_t[:, None])
+                t_hard = tan.masked_fill(invalid | (~diff_scaf) | (tan >= 0.62) | (tan < 0.22), -1.0)
+                hv, hi = torch.topk(t_hard, k=k_cur, dim=1)
+                hi = hi + bs
+                m_hv = torch.cat([h_scores, hv], dim=1)
+                m_hi = torch.cat([h_pos, hi], dim=1)
+                h_scores, top_h = torch.topk(m_hv, k=k_buf, dim=1)
+                h_pos = torch.gather(m_hi, 1, top_h)
+
+            cs_np = c_scores.cpu().numpy()
+            cp_np = c_pos.cpu().numpy()
+            hs_np = h_scores.cpu().numpy()
+            hp_np = h_pos.cpu().numpy()
+            for loc_i in range(q_len):
+                orig_qi = int(q_ord[qs + loc_i])
+                used: set[int] = set()
+                cr, ct = _pick_diverse_nbrs(
+                    cs_np[loc_i], cp_np[loc_i], bref_s, bscaf_s, half_slots, max_per_scaf=2, used_refs=used
+                )
+                for k, (rv, tv) in enumerate(zip(cr, ct, strict=True)):
+                    out_ref[orig_qi, k] = rv
+                    out_tan[orig_qi, k] = np.float16(tv)
+                hr, ht = _pick_diverse_nbrs(
+                    hs_np[loc_i], hp_np[loc_i], bref_s, bscaf_s, half_slots, max_per_scaf=1, used_refs=used
+                )
+                for k, (rv, tv) in enumerate(zip(hr, ht, strict=True)):
+                    out_ref[orig_qi, half_slots + k] = rv
+                    out_tan[orig_qi, half_slots + k] = np.float16(tv)
+    if use_cuda and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return out_ref, out_tan
+
+
+class StructNbrStore:
+    def __init__(
+        self,
+        *,
+        corpus_fp: np.ndarray,
+        corpus_mass: np.ndarray,
+        corpus_keys: list[str],
+        corpus_scaf: np.ndarray,
+        corpus_tok_len: np.ndarray,
+        guard: FoldGuard,
+        structures_path: Path,
+        np_prior: NpPriorStore | None = None,
+        cache_dir: Path = DEFAULT_WRITER_CACHE,
+        device: str | torch.device | None = None,
+        schema: str = WRITER_STRUCT_NBRS_SCHEMA,
+    ):
+        n_corp = len(corpus_keys)
+        n_np = int(len(np_prior.tok_len)) if (np_prior is not None and np_prior.fp is not None) else 0
+        st = structures_path.stat()
+        key_obj: dict[str, object] = {
+            "schema": schema,
+            "held": list(guard.held),
+            "n_corp": n_corp,
+            "n_fit": int(guard.fit_mask.sum()),
+            "n_np": n_np,
+            "n_np_clean": int(np_prior.clean_mask.sum()) if n_np > 0 and np_prior is not None else 0,
+            "st_size": st.st_size,
+            "st_mtime": st.st_mtime_ns,
+            "np_dir": np_prior.cache_dir.name if n_np > 0 and np_prior is not None else "",
+        }
+        digest = hashlib.sha256(json.dumps(key_obj, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+        out_dir = Path(cache_dir) / f"{schema}.{digest}"
+        req = ("corpus_nbr_ref.npy", "corpus_nbr_tan.npy", "np_nbr_ref.npy", "np_nbr_tan.npy")
+        meta_p = out_dir / "meta.json"
+
+        def _is_valid() -> bool:
+            if not meta_p.is_file() or not all((out_dir / fn).is_file() for fn in req):
+                return False
+            try:
+                m = json.loads(meta_p.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return False
+            return (
+                m.get("schema") == schema
+                and int(m.get("n_corp", -1)) == n_corp
+                and int(m.get("n_np", -1)) == n_np
+                and list(m.get("held", ())) == list(guard.held)
+            )
+
+        if not _is_valid():
+            Path(cache_dir).mkdir(parents=True, exist_ok=True)
+            with locked(Path(cache_dir) / f".{schema}.{digest}.lock"):
+                if not _is_valid():
+                    t0 = time.monotonic()
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    fit_ids = np.flatnonzero(guard.fit_mask & (corpus_tok_len > 0))
+                    q_corp_ids = np.flatnonzero((guard.fit_mask | guard.held_mask) & (corpus_tok_len > 0))
+                    corp_k_s14 = _as_upper_s14(np.asarray(corpus_keys, dtype=object))
+                    corp_k64 = _s14_to_i64_hash(corp_k_s14)
+                    corp_sc_i64 = np.asarray(corpus_scaf, dtype=np.uint64).view(np.int64)
+
+                    b_m2_parts = [np.asarray(corpus_fp[fit_ids, :256], dtype=np.uint8)]
+                    b_mass_parts = [np.asarray(corpus_mass[fit_ids], dtype=np.float64)]
+                    b_ref_parts = [fit_ids.astype(np.int32)]
+                    b_k64_parts = [corp_k64[fit_ids]]
+                    b_scaf_parts = [corp_sc_i64[fit_ids]]
+
+                    np_clean_ids = np.zeros(0, dtype=np.int64)
+                    np_mass_clean = np.zeros(0, dtype=np.float64)
+                    np_k64_clean = np.zeros(0, dtype=np.int64)
+                    np_scaf_clean = np.zeros(0, dtype=np.int64)
+                    np_m2_clean = np.zeros((0, 256), dtype=np.uint8)
+                    if n_np > 0 and np_prior is not None and np_prior.fp is not None:
+                        np_clean_ids = np.flatnonzero(np_prior.clean_mask & (np_prior.tok_len > 0))
+                        if len(np_clean_ids) > 0:
+                            np_m2_clean = np.asarray(np_prior.fp[np_clean_ids, :256], dtype=np.uint8)
+                            np_mass_clean = (
+                                np.asarray(np_prior.formulas[np_clean_ids], dtype=np.float64) @ ELEMENT_MASSES
+                            )
+                            np_mk = _as_upper_s14(np.asarray(np_prior.metric_key[np_clean_ids]))
+                            np_ik = _as_upper_s14(np.asarray(np_prior.ik14[np_clean_ids]))
+                            np_key_use = np.where(np_mk != b"", np_mk, np_ik)
+                            np_k64_clean = _s14_to_i64_hash(np_key_use)
+                            np_scaf_clean = np.asarray(np_prior.scaf[np_clean_ids], dtype=np.uint64).view(np.int64)
+                            b_m2_parts.append(np_m2_clean)
+                            b_mass_parts.append(np_mass_clean)
+                            b_ref_parts.append(-(np_clean_ids.astype(np.int32) + 1))
+                            b_k64_parts.append(np_k64_clean)
+                            b_scaf_parts.append(np_scaf_clean)
+
+                    b_m2 = np.concatenate(b_m2_parts, axis=0)
+                    b_mass = np.concatenate(b_mass_parts, axis=0)
+                    b_ref = np.concatenate(b_ref_parts, axis=0)
+                    b_k64 = np.concatenate(b_k64_parts, axis=0)
+                    b_scaf = np.concatenate(b_scaf_parts, axis=0)
+
+                    q_m2 = np.concatenate(
+                        [np.asarray(corpus_fp[q_corp_ids, :256], dtype=np.uint8), np_m2_clean], axis=0
+                    )
+                    q_mass = np.concatenate([np.asarray(corpus_mass[q_corp_ids], dtype=np.float64), np_mass_clean])
+                    q_ref = np.concatenate([q_corp_ids.astype(np.int32), -(np_clean_ids.astype(np.int32) + 1)])
+                    q_k64 = np.concatenate([corp_k64[q_corp_ids], np_k64_clean])
+                    q_scaf = np.concatenate([corp_sc_i64[q_corp_ids], np_scaf_clean])
+
+                    all_ref, all_tan = _compute_struct_nbrs_blocked(
+                        q_m2,
+                        q_mass,
+                        q_ref,
+                        q_k64,
+                        q_scaf,
+                        b_m2,
+                        b_mass,
+                        b_ref,
+                        b_k64,
+                        b_scaf,
+                        device=device,
+                    )
+
+                    corp_ref = np.full((n_corp, STRUCT_NBR_SLOTS), EMPTY_STRUCT_NBR, dtype=np.int32)
+                    corp_tan = np.zeros((n_corp, STRUCT_NBR_SLOTS), dtype=np.float16)
+                    n_qc = len(q_corp_ids)
+                    if n_qc > 0:
+                        corp_ref[q_corp_ids] = all_ref[:n_qc]
+                        corp_tan[q_corp_ids] = all_tan[:n_qc]
+
+                    np_ref = np.full((n_np, STRUCT_NBR_SLOTS), EMPTY_STRUCT_NBR, dtype=np.int32)
+                    np_tan = np.zeros((n_np, STRUCT_NBR_SLOTS), dtype=np.float16)
+                    if len(np_clean_ids) > 0:
+                        np_ref[np_clean_ids] = all_ref[n_qc:]
+                        np_tan[np_clean_ids] = all_tan[n_qc:]
+
+                    assert_struct_nbrs_fold_disjoint(
+                        corp_ref,
+                        np_ref,
+                        guard,
+                        np_prior.clean_mask if n_np > 0 and np_prior is not None else None,
+                    )
+                    _atomic_save_npy(out_dir / "corpus_nbr_ref.npy", corp_ref)
+                    _atomic_save_npy(out_dir / "corpus_nbr_tan.npy", corp_tan)
+                    _atomic_save_npy(out_dir / "np_nbr_ref.npy", np_ref)
+                    _atomic_save_npy(out_dir / "np_nbr_tan.npy", np_tan)
+                    _atomic_write_json(
+                        meta_p,
+                        {
+                            "schema": schema,
+                            "held": list(guard.held),
+                            "n_corp": n_corp,
+                            "n_np": n_np,
+                            "n_bank": int(len(b_ref)),
+                            "build_s": round(time.monotonic() - t0, 3),
+                        },
+                    )
+
+        self.cache_dir = out_dir
+        self.corpus_nbr_ref = np.load(out_dir / "corpus_nbr_ref.npy", mmap_mode="r")
+        self.corpus_nbr_tan = np.load(out_dir / "corpus_nbr_tan.npy", mmap_mode="r")
+        self.np_nbr_ref = np.load(out_dir / "np_nbr_ref.npy", mmap_mode="r")
+        self.np_nbr_tan = np.load(out_dir / "np_nbr_tan.npy", mmap_mode="r")
+        self._mmaps = (self.corpus_nbr_ref, self.corpus_nbr_tan, self.np_nbr_ref, self.np_nbr_tan)
+        for arr in self._mmaps:
+            random_access(arr)
+        assert_struct_nbrs_fold_disjoint(
+            self.corpus_nbr_ref,
+            self.np_nbr_ref,
+            guard,
+            np_prior.clean_mask if n_np > 0 and np_prior is not None else None,
+        )
 
     def release_cache(self) -> None:
         for arr in self._mmaps:
@@ -1759,7 +2414,11 @@ class CrossfitWriterCorpus:
         distill_dir: Path | None = DEFAULT_DISTILL_DIR,
         use_synth: bool = False,
         use_np_prior: bool = False,
+        np_prior_max_held_tan: float = NP_PRIOR_MAX_HELD_TAN,
         use_fp: bool = False,
+        use_struct_nbrs: bool = False,
+        struct_nbrs_device: str | None = None,
+        oof_fp_path: Path | None = None,
         np_prior_db_path: Path = DEFAULT_DB_STRUCTURES,
         np_prior_ext_path: Path | None | object = _UNSET,
         np_prior_isomers_dir: Path | None | object = _UNSET,
@@ -1822,6 +2481,9 @@ class CrossfitWriterCorpus:
             workers=workers,
         )
         self.mol_tok_len = np.diff(np.asarray(self.mol_tok_off))
+        active_held_fp = tuple(h for h in self.guard.held if h >= 0)
+        want_np_tan = bool(use_np_prior and active_held_fp and 0.0 < float(np_prior_max_held_tan) < 1.0)
+        need_fp = bool(use_fp or use_struct_nbrs or want_np_tan)
         self.mol_fp: np.ndarray | None = (
             load_or_build_smiles_fp16k_cache(
                 self.mol_smiles,
@@ -1830,7 +2492,7 @@ class CrossfitWriterCorpus:
                 cache_dir=cache_dir,
                 workers=workers,
             )
-            if use_fp
+            if need_fp
             else None
         )
 
@@ -1882,6 +2544,27 @@ class CrossfitWriterCorpus:
         self.fit_weights = np.asarray(fit_weights_list, dtype=np.float64)
         self.held_mols = np.asarray(held_mols_list, dtype=np.int64)
         self.held_scans = held_rows_list
+        self.fit_oof_fp: np.ndarray | None = None
+        if oof_fp_path is not None:
+            oof_p = Path(oof_fp_path)
+            if not oof_p.is_file():
+                raise FileNotFoundError(f"oof_fp_path not found: {oof_p}")
+            meta_oof_p = oof_p.with_suffix(".meta.json")
+            if meta_oof_p.is_file():
+                meta_oof = json.loads(meta_oof_p.read_text(encoding="utf-8"))
+                if meta_oof.get("schema") != WRITER_REAL_OOF_FP_SCHEMA:
+                    raise ValueError(f"unexpected oof_fp schema: {meta_oof.get('schema')!r}")
+                if list(meta_oof.get("held", ())) != list(self.guard.held):
+                    raise ValueError(
+                        f"oof_fp held mismatch: file has {meta_oof.get('held')!r}, expected {list(self.guard.held)!r}"
+                    )
+            oof_arr = np.load(oof_p, mmap_mode="r")
+            if oof_arr.ndim != 2 or oof_arr.shape != (len(self.fit_mols), FP_BITS) or oof_arr.dtype != np.uint8:
+                raise ValueError(
+                    f"oof_fp shape/dtype mismatch: got {oof_arr.shape}/{oof_arr.dtype}, expected {(len(self.fit_mols), FP_BITS)}/uint8"
+                )
+            random_access(oof_arr)
+            self.fit_oof_fp = oof_arr
 
         if analog_idx_dir is None and analog_nbrs_dir is None and self.guard.held == (0,):
             analog_idx_dir = DEFAULT_ANALOG_IDX_F0
@@ -1917,8 +2600,11 @@ class CrossfitWriterCorpus:
             active_held = tuple(h for h in self.guard.held if h >= 0)
             blocked_skels: set[int] | np.ndarray = set()
             blocked_scafs: set[int] | np.ndarray = set()
+            blocked_fp: np.ndarray | None = None
             if active_held:
                 blocked_mols = np.flatnonzero(~self.guard.fit_mask)
+                if self.mol_fp is not None and len(blocked_mols) > 0 and 0.0 < float(np_prior_max_held_tan) < 1.0:
+                    blocked_fp = np.ascontiguousarray(self.mol_fp[blocked_mols, :256], dtype=np.uint8)
                 is_default_struct = (
                     Path(structures_path).resolve() == DEFAULT_STRUCTURES.resolve()
                     if Path(structures_path).exists() and DEFAULT_STRUCTURES.exists()
@@ -1952,6 +2638,9 @@ class CrossfitWriterCorpus:
                 blocked_keys=self.blocked_keys,
                 blocked_skels=blocked_skels,
                 blocked_scafs=blocked_scafs,
+                blocked_fp=blocked_fp,
+                max_held_tan=float(np_prior_max_held_tan),
+                tan_guard_device=struct_nbrs_device,
                 vocab=self.vocab,
                 held=self.guard.held,
                 max_len=max_len,
@@ -1960,7 +2649,30 @@ class CrossfitWriterCorpus:
                 isomers_dir=np_prior_isomers_dir,
                 cache_dir=cache_dir,
                 workers=workers,
-                use_fp=use_fp,
+                use_fp=bool(use_fp or use_struct_nbrs),
+            )
+
+        self.struct_nbrs: StructNbrStore | None = None
+        if use_struct_nbrs:
+            if self._corpus_scaf is None:
+                self._corpus_scaf = load_or_build_corpus_scaf_cache(
+                    self.mol_smiles,
+                    structures_path,
+                    cache_dir=cache_dir,
+                    workers=workers,
+                )
+            assert self.mol_fp is not None
+            self.struct_nbrs = StructNbrStore(
+                corpus_fp=self.mol_fp,
+                corpus_mass=self.mol_mass,
+                corpus_keys=self.mol_keys,
+                corpus_scaf=self._corpus_scaf,
+                corpus_tok_len=self.mol_tok_len,
+                guard=self.guard,
+                structures_path=structures_path,
+                np_prior=self.np_prior,
+                cache_dir=cache_dir,
+                device=struct_nbrs_device,
             )
 
         assert_no_fold_leakage(
@@ -1980,6 +2692,8 @@ class CrossfitWriterCorpus:
         _fadvise_dontneed(self.mol_tok)
         if self.mol_fp is not None:
             _fadvise_dontneed(self.mol_fp)
+        if self.fit_oof_fp is not None:
+            _fadvise_dontneed(self.fit_oof_fp)
         if self._corpus_scaf is not None:
             _fadvise_dontneed(self._corpus_scaf)
         if self.analog is not None:
@@ -1988,6 +2702,8 @@ class CrossfitWriterCorpus:
             self.distill.release_cache()
         if self.np_prior is not None:
             self.np_prior.release_cache()
+        if self.struct_nbrs is not None:
+            self.struct_nbrs.release_cache()
 
 
 def _fill_analog_context_row(
@@ -2001,21 +2717,28 @@ def _fill_analog_context_row(
     ctx_drop_p: float = 0.0,
     hard_analog_curriculum: bool = False,
     hard_max_tan: float = HARD_ANALOG_MAX_TAN,
-) -> None:
+    max_slots: int | None = None,
+    slot_start: int = 0,
+    skip_drop: bool = False,
+) -> int:
     an = corpus.analog
     if an is None or config.context <= 0:
-        return
+        return 0
     max_sim: float | None = None
-    if rng is not None:
+    if rng is not None and not skip_drop:
         if hard_analog_curriculum:
             mode = rng.random()
             if mode < 0.30:
-                return
+                return 0
             if mode < 0.75:
                 max_sim = float(hard_max_tan)
         elif ctx_drop_p > 0.0 and rng.random() < ctx_drop_p:
-            return
-    k_slots = config.context
+            return 0
+    elif rng is not None and hard_analog_curriculum and rng.random() < 0.65:
+        max_sim = float(hard_max_tan)
+    k_slots = min(config.context - slot_start, config.context if max_slots is None else int(max_slots))
+    if k_slots <= 0:
+        return 0
     la = v["c_tok"].shape[2]
     ad0 = int(v["s_adduct"][ev_i, 0])
     is_neg = ad0 >= 0 and corpus.adduct_carrier[ad0] == 3
@@ -2034,7 +2757,7 @@ def _fill_analog_context_row(
         max_sim=max_sim,
     )
     if not c_idxs:
-        return
+        return 0
     n_pick = min(len(c_idxs), k_slots)
     if rng is not None and len(c_idxs) > n_pick and rng.random() < 0.5:
         perm = rng.choice(len(c_idxs), size=n_pick, replace=False)
@@ -2043,7 +2766,9 @@ def _fill_analog_context_row(
     q_mass = float(corpus.mol_mass[mol_id])
     q_peaks = int((v["p_slot"][ev_i] != ABSENT).sum())
     is_v2 = config.context_v2
-    for slot_r, p_i in enumerate(perm.tolist()):
+    written = 0
+    for p_i in perm.tolist():
+        slot_r = slot_start + written
         ci = c_idxs[p_i]
         nm = c_mols[p_i]
         a0, b0 = int(corpus.mol_tok_off[nm]), int(corpus.mol_tok_off[nm + 1])
@@ -2093,6 +2818,139 @@ def _fill_analog_context_row(
         if is_v2:
             v["c_feat"][ev_i, slot_r, 4] = fabs
             v["c_feat"][ev_i, slot_r, 5] = 0.0
+        written += 1
+    return written
+
+
+def _pick_struct_nbr_refs(
+    nbr_row: np.ndarray,
+    k_want: int,
+    rng: np.random.Generator | None,
+    *,
+    mode: str = "auto",
+) -> list[int]:
+    half = STRUCT_NBR_SLOTS // 2
+    close_refs = [int(x) for x in nbr_row[:half].tolist() if int(x) != EMPTY_STRUCT_NBR]
+    hard_refs = [int(x) for x in nbr_row[half:].tolist() if int(x) != EMPTY_STRUCT_NBR]
+    if not close_refs and not hard_refs:
+        return []
+    if rng is None:
+        if mode == "hard":
+            pool = hard_refs + close_refs
+        elif mode == "mix":
+            n_h = min(len(hard_refs), k_want // 2)
+            n_c = min(len(close_refs), k_want - n_h)
+            pool = close_refs[:n_c] + hard_refs[:n_h]
+            rem = [x for x in close_refs[n_c:] + hard_refs[n_h:] if x not in pool]
+            pool = (pool + rem)[:k_want]
+        else:
+            pool = close_refs + hard_refs
+        return pool[:k_want]
+    if mode == "auto":
+        r = rng.random()
+        if r < 0.45:
+            mode = "close"
+        elif r < 0.80:
+            mode = "hard"
+        else:
+            mode = "mix"
+    if mode == "close":
+        pool = list(close_refs) if close_refs else list(hard_refs)
+    elif mode == "hard":
+        pool = list(hard_refs) if hard_refs else list(close_refs)
+    else:
+        c_p = list(close_refs)
+        h_p = list(hard_refs)
+        if len(c_p) > 1:
+            rng.shuffle(c_p)
+        if len(h_p) > 1:
+            rng.shuffle(h_p)
+        n_c = min(len(c_p), max(1, k_want // 2))
+        n_h = min(len(h_p), k_want - n_c)
+        pool = c_p[:n_c] + h_p[:n_h]
+        extra = [x for x in c_p[n_c:] + h_p[n_h:] if x not in pool]
+        pool.extend(extra)
+        return pool[:k_want]
+    if len(pool) > 1 and rng.random() < 0.7:
+        rng.shuffle(pool)
+    if len(pool) > k_want:
+        pool = pool[:k_want]
+    elif len(pool) < k_want:
+        other = hard_refs if mode == "close" else close_refs
+        for x in other:
+            if x not in pool:
+                pool.append(x)
+                if len(pool) >= k_want:
+                    break
+    return pool[:k_want]
+
+
+def _fill_struct_nbr_slots(
+    tok_arr: np.ndarray,
+    form_arr: np.ndarray,
+    feat_arr: np.ndarray,
+    fp256_arr: np.ndarray | None,
+    row_i: int,
+    q_formula: np.ndarray,
+    nbr_row: np.ndarray,
+    corpus: CrossfitWriterCorpus,
+    config: WriterConfig,
+    rng: np.random.Generator | None,
+    *,
+    slot_start: int = 0,
+    max_slots: int | None = None,
+    mode: str = "auto",
+) -> int:
+    k_cap = min(config.context - slot_start, config.context if max_slots is None else int(max_slots))
+    if k_cap <= 0:
+        return 0
+    if rng is not None and k_cap > 1 and rng.random() < 0.25:
+        k_want = int(rng.integers(1, k_cap + 1))
+    else:
+        k_want = k_cap
+    refs = _pick_struct_nbr_refs(nbr_row, k_want, rng, mode=mode)
+    if not refs:
+        return 0
+    la = tok_arr.shape[2]
+    is_v2 = config.context_v2
+    q_heavy = float(max(int(q_formula[0]) + int(q_formula[2:].sum()), 1))
+    written = 0
+    for ref in refs:
+        slot_r = slot_start + written
+        if ref >= 0:
+            a0, b0 = int(corpus.mol_tok_off[ref]), int(corpus.mol_tok_off[ref + 1])
+            ln = b0 - a0
+            if ln <= 0 or ln > la:
+                continue
+            tok_arr[row_i, slot_r, :ln] = corpus.mol_tok[a0:b0]
+            nf = corpus.mol_formula[ref]
+            form_arr[row_i, slot_r] = nf
+            if fp256_arr is not None and corpus.mol_fp is not None:
+                fp256_arr[row_i, slot_r] = corpus.mol_fp[ref, :256]
+        else:
+            np_s = corpus.np_prior
+            if np_s is None:
+                continue
+            rid = -ref - 1
+            a0, b0 = int(np_s.tok_off[rid]), int(np_s.tok_off[rid + 1])
+            ln = b0 - a0
+            if ln <= 0 or ln > la:
+                continue
+            tok_arr[row_i, slot_r, :ln] = np_s.tok[a0:b0]
+            nf = np_s.formulas[rid]
+            form_arr[row_i, slot_r] = nf
+            if fp256_arr is not None and np_s.fp is not None:
+                fp256_arr[row_i, slot_r] = np_s.fp[rid, :256]
+        n_heavy = float(max(int(nf[0]) + int(nf[2:].sum()), 1))
+        feat_arr[row_i, slot_r, 0] = 0.0
+        feat_arr[row_i, slot_r, 1] = 0.0
+        feat_arr[row_i, slot_r, 2] = 0.0
+        feat_arr[row_i, slot_r, 3] = min(q_heavy, n_heavy) / max(q_heavy, n_heavy)
+        if is_v2:
+            feat_arr[row_i, slot_r, 4] = 0.0
+            feat_arr[row_i, slot_r, 5] = 1.0
+        written += 1
+    return written
 
 
 def _fill_synth_isomer_context_row(
@@ -2194,6 +3052,8 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
         np_prior_alone_frac: float = 0.80,
         np_random_smiles_p: float = 0.0,
         hard_analog_curriculum: bool = False,
+        use_struct_nbrs: bool = False,
+        alone_ctx_p: float = 0.65,
     ):
         if corpus is None and corpus_kwargs is None:
             raise ValueError("either corpus or corpus_kwargs must be provided")
@@ -2209,6 +3069,8 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
         self.np_prior_alone_frac = float(np_prior_alone_frac)
         self.np_random_smiles_p = float(np_random_smiles_p)
         self.hard_analog_curriculum = bool(hard_analog_curriculum)
+        self.use_struct_nbrs = bool(use_struct_nbrs)
+        self.alone_ctx_p = float(alone_ctx_p)
         self._ready = False
         if corpus is not None:
             self._prepare()
@@ -2229,6 +3091,8 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
             "np_prior_alone_frac": self.np_prior_alone_frac,
             "np_random_smiles_p": self.np_random_smiles_p,
             "hard_analog_curriculum": self.hard_analog_curriculum,
+            "use_struct_nbrs": self.use_struct_nbrs,
+            "alone_ctx_p": self.alone_ctx_p,
             "_ready": False,
         }
 
@@ -2336,6 +3200,8 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
             v["formula"][i] = c.mol_formula[mol_id]
             if use_fp and c.mol_fp is not None:
                 v["fp_bits"][i] = c.mol_fp[mol_id]
+            if "q_oof_fp" in v and c.fit_oof_fp is not None:
+                v["q_oof_fp"][i] = c.fit_oof_fp[bag_idx]
             scans = c.fit_scans[bag_idx]
             if len(scans) > 1 and rng.random() < 0.25:
                 k_take = int(rng.integers(1, min(len(scans), self.config.spectra) + 1))
@@ -2354,16 +3220,76 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                 aug_rate=self.aug_rate,
                 ce_drop_p=self.ce_drop_p,
             )
-            _fill_analog_context_row(
-                v,
-                i,
-                mol_id,
-                c,
-                self.config,
-                rng,
-                ctx_drop_p=self.ctx_drop_p,
-                hard_analog_curriculum=self.hard_analog_curriculum,
-            )
+            if self.use_struct_nbrs and c.struct_nbrs is not None and self.config.context > 0:
+                cmode = rng.random()
+                if cmode < 0.25:
+                    pass
+                elif cmode < 0.50:
+                    _fill_analog_context_row(
+                        v,
+                        i,
+                        mol_id,
+                        c,
+                        self.config,
+                        rng,
+                        ctx_drop_p=0.0,
+                        hard_analog_curriculum=self.hard_analog_curriculum,
+                        skip_drop=True,
+                    )
+                elif cmode < 0.75:
+                    _fill_struct_nbr_slots(
+                        v["c_tok"],
+                        v["c_formula"],
+                        v["c_feat"],
+                        v.get("c_fp256"),
+                        i,
+                        c.mol_formula[mol_id],
+                        c.struct_nbrs.corpus_nbr_ref[mol_id],
+                        c,
+                        self.config,
+                        rng,
+                    )
+                else:
+                    half_k = max(1, self.config.context // 2)
+                    n_lib = _fill_analog_context_row(
+                        v,
+                        i,
+                        mol_id,
+                        c,
+                        self.config,
+                        rng,
+                        ctx_drop_p=0.0,
+                        hard_analog_curriculum=self.hard_analog_curriculum,
+                        max_slots=half_k,
+                        slot_start=0,
+                        skip_drop=True,
+                    )
+                    _fill_struct_nbr_slots(
+                        v["c_tok"],
+                        v["c_formula"],
+                        v["c_feat"],
+                        v.get("c_fp256"),
+                        i,
+                        c.mol_formula[mol_id],
+                        c.struct_nbrs.corpus_nbr_ref[mol_id],
+                        c,
+                        self.config,
+                        rng,
+                        slot_start=n_lib,
+                        max_slots=self.config.context - n_lib,
+                        mode="mix",
+                    )
+            else:
+                _fill_analog_context_row(
+                    v,
+                    i,
+                    mol_id,
+                    c,
+                    self.config,
+                    rng,
+                    ctx_drop_p=self.ctx_drop_p,
+                    hard_analog_curriculum=self.hard_analog_curriculum,
+                )
 
         if b.synth > 0 and c.distill is not None and len(self.synth_by_bucket[bucket_id]) > 0:
             spool = self.synth_by_bucket[bucket_id]
@@ -2381,6 +3307,9 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
         if b.alone > 0:
             use_np_alone = c.np_prior is not None and len(self.np_prior_by_bucket[bucket_id]) > 0
             use_synth_alone = c.distill is not None and len(self.synth_by_bucket[bucket_id]) > 0
+            has_alone_ctx = bool(
+                self.use_struct_nbrs and c.struct_nbrs is not None and "alone_c_tok" in v and self.config.context > 0
+            )
             for j in range(b.alone):
                 row_i = b.evidence + j
                 if use_np_alone and rng.random() < self.np_prior_alone_frac:
@@ -2391,6 +3320,19 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                     v["formula"][row_i] = c.np_prior.formulas[rid]
                     if use_fp and c.np_prior.fp is not None:
                         v["fp_bits"][row_i] = c.np_prior.fp[rid]
+                    if has_alone_ctx and c.struct_nbrs is not None and rng.random() < self.alone_ctx_p:
+                        _fill_struct_nbr_slots(
+                            v["alone_c_tok"],
+                            v["alone_c_formula"],
+                            v["alone_c_feat"],
+                            v.get("alone_c_fp256"),
+                            j,
+                            c.np_prior.formulas[rid],
+                            c.struct_nbrs.np_nbr_ref[rid],
+                            c,
+                            self.config,
+                            rng,
+                        )
                 elif use_synth_alone and (use_np_alone or rng.random() < 0.5):
                     spool = self.synth_by_bucket[bucket_id]
                     rid = int(spool[int(rng.integers(0, len(spool)))])
@@ -2407,6 +3349,19 @@ class WriterBatchDataset(torch.utils.data.IterableDataset):
                     v["formula"][row_i] = c.mol_formula[mol_id]
                     if use_fp and c.mol_fp is not None:
                         v["fp_bits"][row_i] = c.mol_fp[mol_id]
+                    if has_alone_ctx and c.struct_nbrs is not None and rng.random() < self.alone_ctx_p:
+                        _fill_struct_nbr_slots(
+                            v["alone_c_tok"],
+                            v["alone_c_formula"],
+                            v["alone_c_feat"],
+                            v.get("alone_c_fp256"),
+                            j,
+                            c.mol_formula[mol_id],
+                            c.struct_nbrs.corpus_nbr_ref[mol_id],
+                            c,
+                            self.config,
+                            rng,
+                        )
         return bucket_id, torch.from_numpy(buf)
 
     def __iter__(self):
@@ -2432,6 +3387,7 @@ def build_eval_batches(
     batch_size: int = 32,
     seed: int = 20261214,
     with_analog: bool = False,
+    with_struct_nbrs: bool = False,
 ) -> list[tuple[Bucket, torch.Tensor]]:
     rng = np.random.default_rng(seed)
     n_held = len(corpus.held_mols)
@@ -2443,7 +3399,7 @@ def build_eval_batches(
     out: list[tuple[Bucket, torch.Tensor]] = []
     for start in range(0, len(pick), batch_size):
         chunk = pick[start : start + batch_size]
-        b = Bucket(b_len, len(chunk), 0, 0)
+        b = Bucket(b_len, len(chunk), 0, 0, alone_ctx=bool(with_struct_nbrs))
         sh = BatchShape(b, config)
         buf, v = sh.empty(corpus.vocab.pad)
         for i, hi in enumerate(chunk.tolist()):
@@ -2467,5 +3423,19 @@ def build_eval_batches(
             )
             if with_analog:
                 _fill_analog_context_row(v, i, mol_id, corpus, config, None, ctx_drop_p=0.0)
+            elif with_struct_nbrs and corpus.struct_nbrs is not None and config.context > 0:
+                _fill_struct_nbr_slots(
+                    v["c_tok"],
+                    v["c_formula"],
+                    v["c_feat"],
+                    v.get("c_fp256"),
+                    i,
+                    corpus.mol_formula[mol_id],
+                    corpus.struct_nbrs.corpus_nbr_ref[mol_id],
+                    corpus,
+                    config,
+                    None,
+                    mode="mix",
+                )
         out.append((b, torch.from_numpy(buf)))
     return out
