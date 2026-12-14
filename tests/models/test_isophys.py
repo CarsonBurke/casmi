@@ -1890,3 +1890,261 @@ def test_smiles_to_fp_u64_parallel_and_topk_tanimoto_gpu_streaming():
                 inter = int(sum(int(x).bit_count() for x in (q_fps[qi] & r_fps[idx2]).tolist()))
                 exp_s = float(inter) / float(int(q_bits[qi]) + int(r_bits[idx2]) - inter)
                 assert abs(float(g2_sim[qi, pos]) - exp_s) < 1e-6
+
+
+def test_isophys_v8_cut_chem_latent_ppm_unweighted_miss_and_slate_v5():
+    torch.manual_seed(801)
+    cfg = _tiny_cfg(
+        cut_chem_feats=True,
+        unweighted_bernoulli_miss=True,
+        freeze_floor_shift=True,
+        absence_weight=0.0,
+        bernoulli_miss_weight=0.25,
+        latent_ppm_grid=(-5.0, -2.5, 0.0, 2.5, 5.0),
+        latent_ppm_two_regime=True,
+        frag_cascade_modes=3,
+        adduct_energy_film=True,
+        prob_subgraph_attr=True,
+        bilat_head_disabled=True,
+        bilat_cut_feats=True,
+        bilat_rel_ppm=True,
+        bilat_v4_norm=True,
+        slate_diff_enabled=True,
+        slate_diff_v5=True,
+        slate_diff_d=16,
+        slate_diff_tau=2.0,
+        slate_diff_bound=1.25,
+        slate_nonneg_gate=False,
+    )
+    model = IsoPhysModel(cfg)
+    assert model.bilateral is None
+    assert model.slate_diff is not None
+    with torch.no_grad():
+        torch.nn.init.normal_(model.slate_diff.out_head[-1].weight, std=0.3)
+        torch.nn.init.normal_(model.slate_diff.out_head[-1].bias, std=0.1)
+
+    recs = [
+        process_smiles_3cut_deduped("COc1ccc(C(=O)O)cc1"),
+        process_smiles_3cut_deduped("COc1cccc(C(=O)O)c1"),
+        process_smiles_3cut_deduped("CC(=O)Oc1ccccc1O"),
+    ]
+    pmz = float(recs[0].formula_mass[-1]) + 1.007276
+    f_masses = sorted({round(float(m) + 1.007276, 4) for m in recs[0].formula_mass[:-1] if 60.0 < float(m) < pmz - 5.0})
+    obs_mzs = [m * (1.0 + 5.0e-6) for m in f_masses[:4]] + [pmz * (1.0 + 5.0e-6)]
+    obs_int = [0.25, 0.6, 0.4, 0.8, 1.0][: len(obs_mzs)]
+    sd = _synth_scan(pmz * (1.0 + 5.0e-6), obs_mzs, obs_int, ce=[30.0])
+
+    tensors, shape = pack_records_and_scans(
+        recs,
+        [sd],
+        np.array([0, 1, 2]),
+        np.array([0, 0, 0]),
+        np.array([0, 0, 0]),
+        np.array([0, 1, 2]),
+        np.array([1.0, 1.0, 1.0], np.float32),
+    )
+    batch, matching = expand(tensors, shape)
+    enc = model.encode_molecules_full(batch)
+    out = model.score_projected_bags(
+        enc["projected"],
+        enc["fg_slot_bias"],
+        batch,
+        matching,
+        tensors["i_bag"].long(),
+        tensors["i_pair"].long(),
+        tensors["i_weight"].float(),
+        n_bags=1,
+        n_pairs=3,
+        edges=shape.edges,
+        hits=32,
+        presorted=True,
+        use_bilateral=True,
+        return_slate_inputs=True,
+    )
+    assert torch.all(out["r_bilat"] == 0.0)
+    assert "miss_summary" in out and "scan_ll_cp" in out and "scan_w_cp" in out
+
+    P_obs = cfg.bilat_p_obs
+    cv = torch.ones((1, 3), dtype=torch.bool)
+    r_sl, r_raw = model.score_slate_diff(
+        out["obs_u_cp"].view(1, 3, P_obs),
+        out["obs_q_has"].view(1, 3, P_obs),
+        out["obs_an_cp"].view(1, 3, P_obs),
+        out["obs_pw_eff"].view(1, 3, P_obs),
+        out["obs_q_valid"].view(1, 3, P_obs),
+        out["obs_q_is_prec"].view(1, 3, P_obs),
+        out["ll_obs_bag"].view(1, 3),
+        cv,
+        cal_cp=out["obs_cal_cp"].view(1, 3, P_obs),
+        bag_regime=out["bag_regime"].view(1, 3, 4),
+        ek_cp=out["obs_ek_cp"].view(1, 3, P_obs, 4),
+        cut_cp=out["obs_cut_cp"].view(1, 3, P_obs),
+        ppm_cp=out["obs_ppm_cp"].view(1, 3, P_obs),
+        mz_cp=out["obs_mz"].view(1, 3, P_obs),
+        scan_cp=out["obs_scan"].view(1, 3, P_obs),
+        ll_miss_c=out["ll_miss_bag"].view(1, 3),
+        miss_summary=out["miss_summary"].view(1, 3, 2),
+        scan_ll_cp=out["scan_ll_cp"].view(1, 3, 8),
+        scan_w_cp=out["scan_w_cp"].view(1, 3, 8),
+        return_raw=True,
+    )
+    assert torch.isfinite(r_sl).all() and torch.isfinite(r_raw).all()
+    assert float(r_sl.detach().abs().max()) <= 1.25 * float(model.slate_diff.slate_scale.detach().abs()) + 1e-5
+
+    perm = torch.tensor([2, 0, 1])
+    r_sl_p = model.score_slate_diff(
+        out["obs_u_cp"].view(1, 3, P_obs)[:, perm],
+        out["obs_q_has"].view(1, 3, P_obs)[:, perm],
+        out["obs_an_cp"].view(1, 3, P_obs)[:, perm],
+        out["obs_pw_eff"].view(1, 3, P_obs)[:, perm],
+        out["obs_q_valid"].view(1, 3, P_obs)[:, perm],
+        out["obs_q_is_prec"].view(1, 3, P_obs)[:, perm],
+        out["ll_obs_bag"].view(1, 3)[:, perm],
+        cv[:, perm],
+        cal_cp=out["obs_cal_cp"].view(1, 3, P_obs)[:, perm],
+        bag_regime=out["bag_regime"].view(1, 3, 4)[:, perm],
+        ek_cp=out["obs_ek_cp"].view(1, 3, P_obs, 4)[:, perm],
+        cut_cp=out["obs_cut_cp"].view(1, 3, P_obs)[:, perm],
+        ppm_cp=out["obs_ppm_cp"].view(1, 3, P_obs)[:, perm],
+        mz_cp=out["obs_mz"].view(1, 3, P_obs)[:, perm],
+        scan_cp=out["obs_scan"].view(1, 3, P_obs)[:, perm],
+        ll_miss_c=out["ll_miss_bag"].view(1, 3)[:, perm],
+        miss_summary=out["miss_summary"].view(1, 3, 2)[:, perm],
+        scan_ll_cp=out["scan_ll_cp"].view(1, 3, 8)[:, perm],
+        scan_w_cp=out["scan_w_cp"].view(1, 3, 8)[:, perm],
+    )
+    assert torch.allclose(r_sl[:, perm], r_sl_p, atol=1e-5, rtol=1e-5)
+
+    r_sl_prec = model.score_slate_diff(
+        out["obs_u_cp"].view(1, 3, P_obs),
+        out["obs_q_has"].view(1, 3, P_obs),
+        out["obs_an_cp"].view(1, 3, P_obs),
+        out["obs_pw_eff"].view(1, 3, P_obs),
+        out["obs_q_valid"].view(1, 3, P_obs),
+        torch.ones((1, 3, P_obs)),
+        out["ll_obs_bag"].view(1, 3),
+        cv,
+        cal_cp=out["obs_cal_cp"].view(1, 3, P_obs),
+        bag_regime=out["bag_regime"].view(1, 3, 4),
+        ek_cp=out["obs_ek_cp"].view(1, 3, P_obs, 4),
+        cut_cp=out["obs_cut_cp"].view(1, 3, P_obs),
+        ppm_cp=out["obs_ppm_cp"].view(1, 3, P_obs),
+        mz_cp=out["obs_mz"].view(1, 3, P_obs),
+        scan_cp=out["obs_scan"].view(1, 3, P_obs),
+        ll_miss_c=out["ll_miss_bag"].view(1, 3),
+        miss_summary=out["miss_summary"].view(1, 3, 2),
+        scan_ll_cp=out["scan_ll_cp"].view(1, 3, 8),
+        scan_w_cp=out["scan_w_cp"].view(1, 3, 8),
+    )
+    assert torch.all(r_sl_prec == 0.0)
+
+    loss = -(out["ll_gen_bag"][0] + r_sl[0, 0]) + 0.01 * r_raw.square().mean()
+    loss.backward()
+    assert model.trunk.bond_chem_proj is not None and model.trunk.bond_chem_proj.weight.grad is not None
+    assert model.trunk.cut_set_mlp is not None and model.trunk.cut_set_mlp[-1].weight.grad is not None
+    assert model.trunk.obs.log_sigma_ppm_tight is not None and model.trunk.obs.log_sigma_ppm_tight.grad is not None
+    assert model.trunk.obs.log_sigma_ppm_wide is not None and model.trunk.obs.log_sigma_ppm_wide.grad is not None
+    for p_ in model.parameters():
+        if p_.grad is not None:
+            assert torch.isfinite(p_.grad).all()
+
+    from casmi.models.isophys.physics import bernoulli_missing_score
+
+    lp_rigid = torch.full((11, 2), -40.0)
+    lp_rigid[0, 0] = math.log(0.30)
+    lp_flex = torch.full((11, 2), -40.0)
+    lp_flex[:10, 0] = math.log(0.03)
+    iv_t = torch.zeros((11, 2), dtype=torch.bool)
+    iv_t[:10, 0] = True
+    rs_t = torch.zeros((11,), dtype=torch.long)
+    sv_t = torch.tensor([True, False])
+    lf_t = torch.tensor([math.log(0.005), math.log(0.005)])
+    sd_t = torch.tensor([0.5, 0.5])
+    pk_cnt = torch.tensor([10.0, 10.0])
+    e_empty = torch.zeros((1,), dtype=torch.int64)
+    n_empty = torch.tensor(0, dtype=torch.int64)
+    ll_rig_u, _, _ = bernoulli_missing_score(lp_rigid, iv_t, e_empty, n_empty, rs_t, sv_t, lf_t, sd_t, unweighted=True, spec_peak_cnt=pk_cnt)
+    ll_flx_u, _, _ = bernoulli_missing_score(lp_flex, iv_t, e_empty, n_empty, rs_t, sv_t, lf_t, sd_t, unweighted=True, spec_peak_cnt=pk_cnt)
+    assert float(ll_flx_u[0]) < float(ll_rig_u[0])
+
+
+def test_edge_multi_op_cuda_matches_cpu_forward_and_backward():
+    import os
+
+    if not torch.cuda.is_available() or not (
+        os.environ.get("CASMI_ALLOW_LOCAL_GPU") == "1"
+        or os.environ.get("MLQ_JOB_ID")
+        or os.environ.get("MLQ_LEASE_ID")
+    ):
+        pytest.skip("GPU test skipped outside mlq/gpuscope")
+
+    from casmi.models.e2s.gpumatch import match as cpu_match
+    from casmi.models.forward.likelihood import mixture_likelihood
+    from casmi.models.kernels.match_lik import _compact_op, _edge_multi_op
+
+    torch.manual_seed(802)
+    recs = [process_smiles_3cut_deduped("COc1ccc(C(=O)O)cc1")]
+    pmz = float(recs[0].formula_mass[-1]) + 1.007276
+    f_masses = sorted({round(float(m) + 1.007276, 4) for m in recs[0].formula_mass[:-1] if 60.0 < float(m) < pmz - 5.0})
+    sd = _synth_scan(pmz, f_masses[:4] + [pmz], [0.2, 0.5, 0.3, 0.8, 1.0], ce=[30.0])
+    tensors, shape = pack_records_and_scans(
+        recs, [sd], np.array([0]), np.array([0]), np.array([0]), np.array([0]), np.array([1.0], np.float32)
+    )
+    batch, matching = expand(tensors, shape)
+    full = batch | matching
+    R, S, Q = full["row_spec"].shape[0], full["spec_valid"].shape[0], full["peak_mz"].shape[0]
+    n_items = 64
+
+    logits_cpu = (torch.randn(R, n_items) * 0.5).requires_grad_(True)
+    t_cpu = (torch.randn(Q) * 0.2).requires_grad_(True)
+    off_cpu = torch.tensor([[-3.0, -2.0], [0.0, 0.0], [3.0, 2.0]], dtype=torch.float32, requires_grad=True)
+    lp_cpu = torch.tensor([math.log(1.3), math.log(3.0), math.log(5.0)], dtype=torch.float32, requires_grad=True)
+    la_cpu = torch.tensor([math.log(5e-4)], dtype=torch.float32, requires_grad=True)
+
+    fields_cpu, _ = cpu_match(full, shape.edges, 32, n_items=n_items)
+    fields_cpu |= {"e_dmz": fields_cpu["e_dmz"].float(), "e_mz": fields_cpu["e_mz"].float()}
+    dom_z = torch.zeros((S,), dtype=torch.int32)
+    w_cpu = full["peak_w"].float()
+    lik_in = (full | fields_cpu) | {"peak_w": w_cpu, "domain_id": dom_z}
+    ref_ll, ref_ex, ref_u = [], [], []
+    for m_i in range(3):
+        lk = mixture_likelihood(lik_in, logits_cpu, t_cpu, off_cpu[m_i : m_i + 1], lp_cpu[m_i : m_i + 1], la_cpu, per_peak=True, peak_signal=True)
+        ref_ll.append(lk["spec_ll"])
+        ref_ex.append(lk["explained"])
+        ref_u.append(lk["peak_signal"])
+    ref_out = torch.stack((torch.stack(ref_ll, -1), torch.stack(ref_ex, -1)), -1)
+    ref_u_m = torch.stack(ref_u, -1)
+    g_w = torch.randn_like(ref_out)
+    loss_cpu = (ref_out * g_w).sum()
+    loss_cpu.backward()
+
+    dev = torch.device("cuda")
+    full_g = {k: v.to(dev) for k, v in full.items()}
+    logits_g = logits_cpu.detach().to(dev).requires_grad_(True)
+    t_g = t_cpu.detach().to(dev).requires_grad_(True)
+    off_g = off_cpu.detach().to(dev).requires_grad_(True)
+    lp_g = lp_cpu.detach().to(dev).requires_grad_(True)
+    la_g = la_cpu.detach().to(dev).requires_grad_(True)
+    iv_m, ep, ei, dm, emz, _ = _compact_op(
+        full_g["row_mass"], full_g["row_h"], full_g["row_o"], full_g["row_spec"],
+        full_g["spec_charge"], full_g["spec_carrier_mass"], full_g["spec_carrier_h"],
+        full_g["spec_pmz"], full_g["spec_valid"], full_g["peak_spec"], full_g["peak_mz"],
+        shape.edges, 32, None, None, n_items, full_g.get("row_c"), full_g.get("row_n"), False,
+    )
+    gpu_out, _, gpu_u_m, *_ = _edge_multi_op(
+        logits_g.contiguous(), t_g.contiguous(), iv_m, full_g["row_spec"], full_g["peak_spec"],
+        full_g["peak_w"].float().contiguous(), full_g["mode"], full_g["log_range"],
+        ep, ei, dm, emz, off_g, lp_g, la_g, full_g["spec_valid"], True, True, True,
+    )
+    (gpu_out * g_w.to(dev)).sum().backward()
+
+    assert torch.allclose(gpu_out.detach().cpu(), ref_out.detach(), atol=1e-4, rtol=1e-4)
+    fin_u = torch.isfinite(ref_u_m)
+    assert torch.equal(torch.isfinite(gpu_u_m.detach().cpu()), fin_u)
+    if fin_u.any():
+        assert torch.allclose(gpu_u_m.detach().cpu()[fin_u], ref_u_m.detach()[fin_u], atol=1e-4, rtol=1e-4)
+    assert torch.allclose(logits_g.grad.cpu(), logits_cpu.grad, atol=1e-4, rtol=1e-4)
+    assert torch.allclose(t_g.grad.cpu(), t_cpu.grad, atol=1e-4, rtol=1e-4)
+    assert torch.allclose(off_g.grad.cpu(), off_cpu.grad, atol=1e-4, rtol=1e-4)
+    assert torch.allclose(lp_g.grad.cpu(), lp_cpu.grad, atol=1e-4, rtol=1e-4)
+    assert torch.allclose(la_g.grad.cpu(), la_cpu.grad, atol=1e-4, rtol=1e-4)

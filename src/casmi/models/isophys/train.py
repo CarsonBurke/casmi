@@ -733,13 +733,15 @@ def _build_phase2_stitched_steps(
         )
         ll_gen_mat = out["ll_gen_bag"].view(max_bags, K)
         ll_obs_mat = out["ll_obs_bag"].view(max_bags, K)
+        ll_miss_mat = out["ll_miss_bag"].view(max_bags, K)
         r_bilat_mat = out["r_bilat"].view(max_bags, K)
         if do_slate:
             P_obs = cfg.model.bilat_p_obs
-            is_v4 = bool(cfg.model.slate_diff_v4)
+            is_v5 = bool(cfg.model.slate_diff_v5)
+            is_v4 = bool(cfg.model.slate_diff_v4 or is_v5)
             is_v2 = bool(cfg.model.slate_diff_v2 or cfg.model.slate_diff_v3 or is_v4)
             pw_t = out["obs_pw_eff"] if (is_v2 and "obs_pw_eff" in out) else out["obs_q_w"]
-            r_slate_mat = model.score_slate_diff(
+            r_slate_mat, r_slate_raw = model.score_slate_diff(
                 out["obs_u_cp"].view(max_bags, K, P_obs),
                 out["obs_q_has"].view(max_bags, K, P_obs),
                 out["obs_an_cp"].view(max_bags, K, P_obs),
@@ -755,9 +757,15 @@ def _build_phase2_stitched_steps(
                 ppm_cp=out["obs_ppm_cp"].view(max_bags, K, P_obs) if is_v4 else None,
                 mz_cp=out["obs_mz"].view(max_bags, K, P_obs) if is_v4 else None,
                 scan_cp=out["obs_scan"].view(max_bags, K, P_obs) if is_v4 else None,
+                ll_miss_c=ll_miss_mat if is_v5 else None,
+                miss_summary=out["miss_summary"].view(max_bags, K, 2) if (is_v5 and "miss_summary" in out) else None,
+                scan_ll_cp=out["scan_ll_cp"].view(max_bags, K, 8) if (is_v5 and "scan_ll_cp" in out) else None,
+                scan_w_cp=out["scan_w_cp"].view(max_bags, K, 8) if (is_v5 and "scan_w_cp" in out) else None,
+                return_raw=True,
             )
         else:
             r_slate_mat = torch.zeros_like(ll_gen_mat)
+            r_slate_raw = torch.zeros_like(ll_gen_mat)
         score_mat = ll_gen_mat + r_bilat_mat + r_slate_mat
         truth_ok = cand_valid[:, 0].float()
         loss_mle = -(ll_gen_mat[:, 0] * truth_ok).sum() / truth_ok.sum().clamp(min=1.0)
@@ -775,6 +783,7 @@ def _build_phase2_stitched_steps(
         else:
             r_slate_l2 = r_slate_mat
         loss_bilat_l2 = ((r_bilat_l2.square() + r_slate_l2.square()) * cand_valid.float()).sum() / cand_valid.float().sum().clamp(min=1.0)
+        loss_slate_raw_l2 = (r_slate_raw.square() * cand_valid.float()).sum() / cand_valid.float().sum().clamp(min=1.0)
         if do_peak_contrast:
             loss_pk_con = peak_contrast_loss(
                 out["obs_q_lp_raw"],
@@ -799,6 +808,7 @@ def _build_phase2_stitched_steps(
             + cfg.list_joint_weight * loss_list_joint
             + cfg.peak_contrast_weight * loss_pk_con
             + cfg.bilat_l2_weight * loss_bilat_l2
+            + cfg.slate_raw_l2_weight * loss_slate_raw_l2
             + (0.0 if freeze_trunk else cfg.model.ce_aux_weight) * loss_ce
         )
         bag_ok = cand_valid[:, 0] & (cand_valid.sum(dim=1) >= 2)
@@ -875,11 +885,13 @@ def _build_phase2_stitched_steps(
         )
         ll_sw = out_sw["ll_gen_bag"].view(max_bags, K)
         ll_obs_sw = out_sw["ll_obs_bag"].view(max_bags, K)
+        ll_miss_sw = out_sw["ll_miss_bag"].view(max_bags, K)
         rb_sw = out_sw["r_bilat"].view(max_bags, K)
         rb_raw_sw = out_sw["r_bilat_raw"].view(max_bags, K)
         if do_slate:
             P_obs = cfg.model.bilat_p_obs
-            is_v4 = bool(cfg.model.slate_diff_v4)
+            is_v5 = bool(cfg.model.slate_diff_v5)
+            is_v4 = bool(cfg.model.slate_diff_v4 or is_v5)
             is_v2 = bool(cfg.model.slate_diff_v2 or cfg.model.slate_diff_v3 or is_v4)
             pw_sw = out_sw["obs_pw_eff"] if (is_v2 and "obs_pw_eff" in out_sw) else out_sw["obs_q_w"]
             rs_sw = model.score_slate_diff(
@@ -898,20 +910,25 @@ def _build_phase2_stitched_steps(
                 ppm_cp=out_sw["obs_ppm_cp"].view(max_bags, K, P_obs) if is_v4 else None,
                 mz_cp=out_sw["obs_mz"].view(max_bags, K, P_obs) if is_v4 else None,
                 scan_cp=out_sw["obs_scan"].view(max_bags, K, P_obs) if is_v4 else None,
+                ll_miss_c=ll_miss_sw if is_v5 else None,
+                miss_summary=out_sw["miss_summary"].view(max_bags, K, 2) if (is_v5 and "miss_summary" in out_sw) else None,
+                scan_ll_cp=out_sw["scan_ll_cp"].view(max_bags, K, 8) if (is_v5 and "scan_ll_cp" in out_sw) else None,
+                scan_w_cp=out_sw["scan_w_cp"].view(max_bags, K, 8) if (is_v5 and "scan_w_cp" in out_sw) else None,
             )
         else:
             rs_sw = torch.zeros_like(ll_sw)
-        loss_swap_bilat = swap_ok * swap_variance_loss(rb_sw + rs_sw, cand_valid)
+        has_bilat_head = model.bilateral is not None
+        loss_swap_bilat = (swap_ok * swap_variance_loss(rb_sw + rs_sw, cand_valid)) if has_bilat_head else torch.zeros((), device=ll_sw.device, dtype=torch.float32)
         loss_swap_slate = swap_ok * swap_variance_loss(rs_sw, cand_valid)
-        loss_swap_raw = swap_ok * swap_variance_loss(rb_raw_sw, cand_valid)
+        loss_swap_raw = (swap_ok * swap_variance_loss(rb_raw_sw, cand_valid)) if has_bilat_head else torch.zeros((), device=ll_sw.device, dtype=torch.float32)
         loss_swap_gen = swap_ok * swap_variance_loss(ll_sw, cand_valid)
         loss_sw = (
-            cfg.swap_var_weight * loss_swap_bilat
+            (cfg.swap_var_weight if has_bilat_head else 0.0) * loss_swap_bilat
             + cfg.swap_slate_weight * loss_swap_slate
-            + cfg.swap_raw_weight * loss_swap_raw
+            + (cfg.swap_raw_weight if has_bilat_head else 0.0) * loss_swap_raw
             + (0.0 if freeze_trunk else cfg.swap_gen_weight) * loss_swap_gen
         )
-        return loss_sw, torch.stack((loss_swap_bilat.detach(), loss_swap_gen.detach()))
+        return loss_sw, torch.stack((loss_swap_slate.detach() if not has_bilat_head else loss_swap_bilat.detach(), loss_swap_gen.detach()))
 
     if cfg.compile_mode == "eager":
         if freeze_mol:
@@ -1026,81 +1043,24 @@ def _run_phase2_stitched_backward(
     )
 
 
-def _prepare_inloop_val(
-    fold: FoldData,
+def _pack_val_suite(
+    sds: list[dict | None],
+    cand_recs: list[list],
+    cand_smis: list[list[str]],
+    cand_truth: list[np.ndarray],
+    cells_order: list[str],
     cfg: TrainConfig,
     device: torch.device,
     an_idx_obj: AnalogIndex | None,
     analog_gpu_tables: dict[str, torch.Tensor] | None,
-) -> dict | None:
-    if cfg.val_every_steps < 0 or not cfg.val_lists_path:
-        return None
-    lists_p = Path(cfg.val_lists_path)
-    if not lists_p.is_absolute():
-        lists_p = ROOT / lists_p
-    if not lists_p.is_file():
-        return None
-    import polars as pl
+) -> dict:
     from casmi.models.isophys.score import (
-        SmilesRecordResolver,
         _build_analog_arrays,
         _pack_prepared_bags,
         _prepare_eval_analog_lookup,
     )
-    from casmi.pipeline.crossfit import roster
 
-    t_v = time.monotonic()
-    rt = roster.load().sort("bag")
-    rt = rt.with_columns(roster.cell(rt))
-    target_cells = ("present|np|timstof", "present|np|orbitrap", "present|np|qtof")
-    rt_f = rt.filter((pl.col("fold") == int(cfg.held)) & pl.col("cell").is_in(list(target_cells))).select(["bag", "cell"])
-    bag_to_cell = dict(zip(rt_f["bag"].to_list(), rt_f["cell"].to_list(), strict=True))
-    if not bag_to_cell:
-        return None
-    df = pl.read_parquet(lists_p).filter(pl.col("bag").is_in(list(bag_to_cell.keys())) & pl.col("neighbour"))
-    if df.height == 0:
-        return None
-    uniq_smis = df["smiles"].unique().to_list()
-    resolver = SmilesRecordResolver(heavy_3cut=True, max_mem=200_000, workers=min(max(1, cfg.workers), 6))
-    smi_to_rec = dict(zip(uniq_smis, resolver.resolve(uniq_smis), strict=True))
-    spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
     mpk = int(cfg.model.eval_max_peaks)
-    rw = bool(cfg.model.richness_scan_weight)
-    pre_dn = bool(cfg.model.pre_denoise_abc_iso)
-
-    sds: list[dict | None] = []
-    cand_recs: list[list] = []
-    cand_smis: list[list[str]] = []
-    cand_truth: list[np.ndarray] = []
-    cells_order: list[str] = []
-    for (bag_id,), part in df.group_by(["bag"], maintain_order=True):
-        b = int(bag_id)
-        sids = fold.bag_scans[b]
-        if len(sids) == 0:
-            continue
-        smis = part["smiles"].to_list()
-        recs = [smi_to_rec[s] for s in smis]
-        sds.append(
-            extract_and_augment_bag(
-                spectra,
-                sids,
-                None,
-                max_peaks=mpk,
-                p_floor=0.0,
-                p_ce_drop=0.0,
-                ce_bag_std=0.0,
-                ce_scan_std=0.0,
-                training=False,
-                richness_weight=rw,
-                pre_denoise_abc_iso=pre_dn,
-            )
-        )
-        cand_recs.append(recs)
-        cand_smis.append(smis)
-        cand_truth.append(part["is_truth"].to_numpy().astype(bool))
-        cells_order.append(bag_to_cell[b])
-    if not sds:
-        return None
     packed_batches = _pack_prepared_bags(
         sds,
         cand_recs,
@@ -1133,7 +1093,6 @@ def _prepare_inloop_val(
                     an_lookup,
                     m_tmpl,
                 )
-    print(f"prepared in-loop val ({len(sds)} NP bags, {len(packed_batches)} batches) in {time.monotonic()-t_v:.1f}s", flush=True)
     return {
         "sds": sds,
         "cand_recs": cand_recs,
@@ -1146,6 +1105,188 @@ def _prepare_inloop_val(
     }
 
 
+def _prepare_inloop_val(
+    fold: FoldData,
+    cfg: TrainConfig,
+    device: torch.device,
+    an_idx_obj: AnalogIndex | None,
+    analog_gpu_tables: dict[str, torch.Tensor] | None,
+) -> dict | None:
+    if cfg.val_every_steps < 0 or (not cfg.val_lists_path and not cfg.val_raw_top_path):
+        return None
+    import polars as pl
+    from casmi.models.isophys.score import SmilesRecordResolver
+    from casmi.pipeline.crossfit import catalogue, roster
+
+    t_v = time.monotonic()
+    target_cells = ("present|np|timstof", "present|np|orbitrap", "present|np|qtof")
+    spectra = SpectrumStore(ROOT / "data/corpus/spectra_store")
+    mpk = int(cfg.model.eval_max_peaks)
+    rw = bool(cfg.model.richness_scan_weight)
+    pre_dn = bool(cfg.model.pre_denoise_abc_iso)
+    resolver = SmilesRecordResolver(heavy_3cut=True, max_mem=200_000, workers=min(max(1, cfg.workers), 6))
+
+    primary_suite: dict | None = None
+    aux_suite: dict | None = None
+
+    if cfg.val_raw_top_path:
+        rt_p = Path(cfg.val_raw_top_path)
+        if not rt_p.is_absolute():
+            rt_p = ROOT / rt_p
+        sb_p = ROOT / "data/tmp/crossfit_20261212/panel_s2/staged_bags.parquet"
+        if rt_p.is_file() and sb_p.is_file():
+            sb = pl.read_parquet(sb_p).filter((pl.col("fold") == int(cfg.held)) & pl.col("cell").is_in(list(target_cells)))
+            rdf = pl.read_parquet(rt_p).join(sb.select(["molecule_id", "bag", "truth_row", "cell"]), on="molecule_id", how="inner")
+            if rdf.height > 0:
+                iso = IsomerStore(unmasked=True)
+                cat = catalogue.Catalogue()
+                n_iso = int(cat.n)
+                ext_smis = cat.ext["smiles"].to_list()
+                rdf = rdf.with_columns((pl.col("s1") + pl.col("cross")).alias("_bag_sc"))
+                parts_kept = []
+                for (_mid,), g in rdf.group_by(["molecule_id"], maintain_order=True):
+                    g_s = g.sort("_bag_sc", descending=True)
+                    top_g = g_s.head(64)
+                    tr = int(g["truth_row"][0])
+                    if not (top_g["row"] == tr).any():
+                        t_only = g_s.filter(pl.col("row") == tr)
+                        if t_only.height > 0:
+                            top_g = pl.concat([top_g.head(63), t_only.head(1)])
+                    parts_kept.append(top_g)
+                rdf_sub = pl.concat(parts_kept) if parts_kept else rdf.head(0)
+                u_rows = rdf_sub["row"].unique().to_numpy().astype(np.int64)
+                in_m = u_rows < n_iso
+                row_to_smi: dict[int, str] = {}
+                if in_m.any():
+                    row_to_smi.update(zip(u_rows[in_m].tolist(), iso.smiles(u_rows[in_m]), strict=True))
+                for r_v in u_rows[~in_m].tolist():
+                    row_to_smi[r_v] = ext_smis[r_v - n_iso]
+                u_smis = list(dict.fromkeys(row_to_smi.values()))
+                smi_to_rec = dict(zip(u_smis, resolver.resolve(u_smis), strict=True))
+                sds, c_recs, c_smis, c_truth, c_cells = [], [], [], [], []
+                for (_mid,), part in rdf_sub.group_by(["molecule_id"], maintain_order=True):
+                    b = int(part["bag"][0])
+                    sids = fold.bag_scans[b]
+                    if len(sids) == 0:
+                        continue
+                    r_list = part["row"].to_list()
+                    tr = int(part["truth_row"][0])
+                    smis = [row_to_smi[int(rv)] for rv in r_list]
+                    recs = [smi_to_rec[s] for s in smis]
+                    sds.append(
+                        extract_and_augment_bag(
+                            spectra, sids, None, max_peaks=mpk, p_floor=0.0, p_ce_drop=0.0,
+                            ce_bag_std=0.0, ce_scan_std=0.0, training=False,
+                            richness_weight=rw, pre_denoise_abc_iso=pre_dn,
+                        )
+                    )
+                    c_recs.append(recs)
+                    c_smis.append(smis)
+                    c_truth.append(np.asarray([int(rv) == tr for rv in r_list], dtype=bool))
+                    c_cells.append(str(part["cell"][0]))
+                if sds:
+                    primary_suite = _pack_val_suite(sds, c_recs, c_smis, c_truth, c_cells, cfg, device, an_idx_obj, analog_gpu_tables)
+
+    if cfg.val_lists_path:
+        lists_p = Path(cfg.val_lists_path)
+        if not lists_p.is_absolute():
+            lists_p = ROOT / lists_p
+        if lists_p.is_file():
+            rt = roster.load().sort("bag")
+            rt = rt.with_columns(roster.cell(rt))
+            rt_f = rt.filter((pl.col("fold") == int(cfg.held)) & pl.col("cell").is_in(list(target_cells))).select(["bag", "cell"])
+            bag_to_cell = dict(zip(rt_f["bag"].to_list(), rt_f["cell"].to_list(), strict=True))
+            if bag_to_cell:
+                df = pl.read_parquet(lists_p).filter(pl.col("bag").is_in(list(bag_to_cell.keys())) & pl.col("neighbour"))
+                if df.height > 0:
+                    uniq_smis = df["smiles"].unique().to_list()
+                    smi_to_rec = dict(zip(uniq_smis, resolver.resolve(uniq_smis), strict=True))
+                    sds, c_recs, c_smis, c_truth, c_cells = [], [], [], [], []
+                    for (bag_id,), part in df.group_by(["bag"], maintain_order=True):
+                        b = int(bag_id)
+                        sids = fold.bag_scans[b]
+                        if len(sids) == 0:
+                            continue
+                        smis = part["smiles"].to_list()
+                        recs = [smi_to_rec[s] for s in smis]
+                        sds.append(
+                            extract_and_augment_bag(
+                                spectra, sids, None, max_peaks=mpk, p_floor=0.0, p_ce_drop=0.0,
+                                ce_bag_std=0.0, ce_scan_std=0.0, training=False,
+                                richness_weight=rw, pre_denoise_abc_iso=pre_dn,
+                            )
+                        )
+                        c_recs.append(recs)
+                        c_smis.append(smis)
+                        c_truth.append(part["is_truth"].to_numpy().astype(bool))
+                        c_cells.append(bag_to_cell[b])
+                    if sds:
+                        suite_l = _pack_val_suite(sds, c_recs, c_smis, c_truth, c_cells, cfg, device, an_idx_obj, analog_gpu_tables)
+                        if primary_suite is None:
+                            primary_suite = suite_l
+                        else:
+                            aux_suite = suite_l
+
+    if primary_suite is None:
+        return None
+    n_p = len(primary_suite["sds"])
+    n_b = len(primary_suite["packed_batches"])
+    n_a = len(aux_suite["sds"]) if aux_suite is not None else 0
+    print(f"prepared in-loop val (primary={n_p} NP bags/{n_b} batches, aux={n_a} bags) in {time.monotonic()-t_v:.1f}s", flush=True)
+    return {"primary": primary_suite, "aux": aux_suite}
+
+
+@torch.no_grad()
+def _score_val_suite(
+    model: IsoPhysModel,
+    suite: dict,
+    device: torch.device,
+    *,
+    use_bilateral: bool,
+    hits: int,
+    prefix: str = "",
+) -> dict[str, float]:
+    from casmi.models.isophys.score import _score_packed_batches
+
+    res = _score_packed_batches(
+        model,
+        suite["packed_batches"],
+        suite["sds"],
+        suite["cand_recs"],
+        device,
+        hits=hits,
+        use_bilateral=use_bilateral,
+        cand_smiles_list=suite["cand_smis"],
+        analog_index=None,
+        analog_lookup=None,
+        analog_gpu_tables=suite["an_gpu_tbls"] if use_bilateral else None,
+        analog_arrays_cache=suite["an_arrays_cache"] if use_bilateral else None,
+        finalize_abstain=True,
+    )
+    key = "score" if use_bilateral else "ll_gen"
+    by_cell: dict[str, list[float]] = {}
+    for b_i, r_b in enumerate(res):
+        tm = suite["cand_truth"][b_i]
+        if not tm.any():
+            continue
+        sc = r_b[key]
+        t_sc = float(sc[tm].max())
+        oth = sc[~tm]
+        better = int((oth > t_sc).sum())
+        tied = int((oth == t_sc).sum())
+        rr = float(np.mean([1.0 / (better + 1 + j) for j in range(tied + 1)]))
+        by_cell.setdefault(suite["cells"][b_i], []).append(rr)
+    out: dict[str, float] = {}
+    vals_for_mean: list[float] = []
+    for c_nm, short in (("present|np|timstof", "np_ts"), ("present|np|orbitrap", "np_orb"), ("present|np|qtof", "np_qtof")):
+        if c_nm in by_cell and by_cell[c_nm]:
+            m_v = float(np.mean(by_cell[c_nm]))
+            out[f"{prefix}{short}"] = m_v
+            vals_for_mean.append(m_v)
+    out[f"{prefix}np_mean"] = float(np.mean(vals_for_mean)) if vals_for_mean else 0.0
+    return out
+
+
 @torch.no_grad()
 def _run_inloop_val(
     model: IsoPhysModel,
@@ -1155,45 +1296,10 @@ def _run_inloop_val(
     use_bilateral: bool,
     hits: int,
 ) -> dict[str, float]:
-    from casmi.models.isophys.score import _score_packed_batches
-
     t0 = time.monotonic()
-    res = _score_packed_batches(
-        model,
-        val_pack["packed_batches"],
-        val_pack["sds"],
-        val_pack["cand_recs"],
-        device,
-        hits=hits,
-        use_bilateral=use_bilateral,
-        cand_smiles_list=val_pack["cand_smis"],
-        analog_index=None,
-        analog_lookup=None,
-        analog_gpu_tables=val_pack["an_gpu_tbls"] if use_bilateral else None,
-        analog_arrays_cache=val_pack["an_arrays_cache"] if use_bilateral else None,
-        finalize_abstain=True,
-    )
-    key = "score" if use_bilateral else "ll_gen"
-    by_cell: dict[str, list[float]] = {}
-    for b_i, r_b in enumerate(res):
-        tm = val_pack["cand_truth"][b_i]
-        if not tm.any():
-            continue
-        sc = r_b[key]
-        t_sc = float(sc[tm].max())
-        oth = sc[~tm]
-        better = int((oth > t_sc).sum())
-        tied = int((oth == t_sc).sum())
-        rr = float(np.mean([1.0 / (better + 1 + j) for j in range(tied + 1)]))
-        by_cell.setdefault(val_pack["cells"][b_i], []).append(rr)
-    out: dict[str, float] = {}
-    vals_for_mean: list[float] = []
-    for c_nm, short in (("present|np|timstof", "np_ts"), ("present|np|orbitrap", "np_orb"), ("present|np|qtof", "np_qtof")):
-        if c_nm in by_cell and by_cell[c_nm]:
-            m_v = float(np.mean(by_cell[c_nm]))
-            out[short] = m_v
-            vals_for_mean.append(m_v)
-    out["np_mean"] = float(np.mean(vals_for_mean)) if vals_for_mean else 0.0
+    out = _score_val_suite(model, val_pack["primary"], device, use_bilateral=use_bilateral, hits=hits, prefix="")
+    if val_pack.get("aux") is not None:
+        out.update(_score_val_suite(model, val_pack["aux"], device, use_bilateral=use_bilateral, hits=hits, prefix="aux_"))
     out["elapsed_s"] = float(time.monotonic() - t0)
     return out
 
@@ -1211,6 +1317,35 @@ def train(cfg: TrainConfig) -> dict:
 
     fold = load_s2_fold(cfg.held, cfg.balance, filter_mass_ok=cfg.filter_mass_ok)
     model = IsoPhysModel(cfg.model).to(device)
+    if cfg.mol_ssl_init and not cfg.init:
+        ssl_ckpt = torch.load(cfg.mol_ssl_init, map_location="cpu", weights_only=False)
+        if ssl_ckpt.get("fold_generation") != fold.generation:
+            raise ValueError(f"mol_ssl_init fold_generation mismatch: {ssl_ckpt.get('fold_generation')} vs {fold.generation}")
+        ssl_held = int(ssl_ckpt.get("held", -999))
+        if int(cfg.held) >= 0:
+            if ssl_held != int(cfg.held):
+                raise ValueError(f"mol_ssl_init held mismatch: {ssl_held} vs {cfg.held}")
+        elif ssl_held != -1:
+            raise ValueError(f"mol_ssl_init held mismatch: {ssl_held} vs {cfg.held}")
+        ssl_sd = ssl_ckpt.get("ema", ssl_ckpt.get("model", ssl_ckpt))
+        cur = model.state_dict()
+        mapped: dict[str, torch.Tensor] = {}
+        for k, v_t in ssl_sd.items():
+            if k.startswith("mol.graph."):
+                nk = "trunk.mol." + k[len("mol.graph.") :]
+            elif k == "mol.global_tok":
+                nk = "trunk.mol.global_tok"
+            else:
+                continue
+            if nk in cur and cur[nk].shape == v_t.shape:
+                mapped[nk] = v_t
+        if not mapped:
+            raise ValueError(f"No matching MoleculeEncoder weights found in {cfg.mol_ssl_init}")
+        missing_s, unexpected_s = model.load_state_dict(mapped, strict=False)
+        if unexpected_s:
+            raise ValueError(f"Unexpected keys loading {cfg.mol_ssl_init}: {unexpected_s[:10]}")
+        print(f"loaded mol_ssl_init {cfg.mol_ssl_init} (loaded={len(mapped)}, missing={len(missing_s)})", flush=True)
+
     if cfg.init:
         ckpt = torch.load(cfg.init, map_location="cpu", weights_only=False)
         state = ckpt.get("ema", ckpt.get("model", ckpt))
@@ -1255,8 +1390,24 @@ def train(cfg: TrainConfig) -> dict:
         metric_names = ("loss", "ll_gen", "ll_obs", "ll_miss", "expl", "cos", "fkl", "edge_ovf", "hit_ovf")
         est_bags_per_step = shape.mols
     else:
+        s1_h_path = Path(cfg.s1_hard_dir) if cfg.s1_hard_dir else None
+        if s1_h_path is not None and not s1_h_path.is_absolute():
+            s1_h_path = ROOT / s1_h_path
+        use_v4_bank = s1_h_path is not None
         use_v3_bank = bool(cfg.hard_neg_strata or cfg.model.bilat_analog)
-        bank_name = f"isophys_negbank_f{cfg.held}_s2_v3.npz" if use_v3_bank else f"isophys_negbank_f{cfg.held}_s2_v2.npz"
+        if use_v4_bank:
+            assert s1_h_path is not None
+            s1_meta_p = s1_h_path / "meta.json"
+            if not s1_meta_p.is_file():
+                raise FileNotFoundError(f"missing s1_hard meta.json at {s1_meta_p}")
+            s1_meta = json.loads(s1_meta_p.read_text())
+            if s1_meta.get("fold_generation") != fold.generation or int(s1_meta.get("held", -999)) != int(fold.held):
+                raise ValueError(f"s1_hard meta mismatch: {s1_meta} vs fold {fold.held}/{fold.generation}")
+            bank_name = f"isophys_negbank_f{cfg.held}_{fold.generation}_v4_{s1_h_path.name}.npz"
+        elif use_v3_bank:
+            bank_name = f"isophys_negbank_f{cfg.held}_s2_v3.npz"
+        else:
+            bank_name = f"isophys_negbank_f{cfg.held}_s2_v2.npz"
         bank_path = ROOT / "data/tmp" / bank_name
         if not bank_path.is_file():
             print(f"building s2 negative bank at {bank_path}...", flush=True)
@@ -1264,9 +1415,10 @@ def train(cfg: TrainConfig) -> dict:
             build_negative_bank(
                 fold,
                 bank_path,
-                k_pool=32 if use_v3_bank else 16,
+                k_pool=48 if use_v4_bank else (32 if use_v3_bank else 16),
                 wrong_formula_frac=cfg.wrong_formula_frac,
                 seed=cfg.seed + 42,
+                s1_hard_dir=s1_h_path,
             )
             print(f"negative bank built in {time.monotonic()-t_b:.1f}s", flush=True)
 
@@ -1462,11 +1614,11 @@ def train(cfg: TrainConfig) -> dict:
     last_log = t0
     running = torch.zeros(len(metric_names), device=device, dtype=torch.float64)
     running_n = 0
+    has_bilat_head = model.bilateral is not None
     do_swap_any = bool(
-        cfg.swap_var_weight > 0.0
-        or cfg.swap_slate_weight > 0.0
-        or cfg.swap_raw_weight > 0.0
-        or cfg.swap_gen_weight > 0.0
+        (has_bilat_head and (cfg.swap_var_weight > 0.0 or cfg.swap_raw_weight > 0.0))
+        or (model.slate_diff is not None and cfg.swap_slate_weight > 0.0)
+        or ((not freeze_trunk) and cfg.swap_gen_weight > 0.0)
     )
     swap_every = max(1, int(cfg.swap_every_steps))
 
@@ -1656,6 +1808,7 @@ def main() -> None:
     p.add_argument("--phase", type=int, choices=(1, 2), default=1)
     p.add_argument("--run-dir", type=str, required=True)
     p.add_argument("--init", type=str, default="")
+    p.add_argument("--mol-ssl-init", type=str, default="")
     p.add_argument("--epochs", type=float, default=12.0)
     p.add_argument("--max-steps", type=int, default=0)
     p.add_argument("--pair-budget", type=int, default=1_000_000)
@@ -1704,6 +1857,11 @@ def main() -> None:
     p.add_argument("--denoise-mode", type=str, default="raw")
     p.add_argument("--pre-denoise-abc-iso", action="store_true")
     p.add_argument("--freeze-floor-shift", action="store_true")
+    p.add_argument("--unweighted-bernoulli-miss", action="store_true")
+    p.add_argument("--cut-chem-feats", action="store_true")
+    p.add_argument("--latent-ppm-grid", type=str, default="")
+    p.add_argument("--latent-ppm-two-regime", action="store_true")
+    p.add_argument("--latent-ppm-prior-std", type=float, default=3.5)
     p.add_argument("--miss-low-mz-cutoff", action="store_true")
     p.add_argument("--post-isotope-censor", action="store_true")
     p.add_argument("--cos-loss-weight", type=float, default=0.0)
@@ -1726,11 +1884,13 @@ def main() -> None:
     p.add_argument("--bilat-bound", type=float, default=0.0)
     p.add_argument("--bilat-nonneg-gate", action="store_true")
     p.add_argument("--bilat-v4-norm", action="store_true")
+    p.add_argument("--bilat-head-disabled", action="store_true")
     p.add_argument("--bilat-trunk-grad-scale", type=float, default=0.1)
     p.add_argument("--slate-diff", action="store_true")
     p.add_argument("--slate-diff-v2", action="store_true")
     p.add_argument("--slate-diff-v3", action="store_true")
     p.add_argument("--slate-diff-v4", action="store_true")
+    p.add_argument("--slate-diff-v5", action="store_true")
     p.add_argument("--slate-diff-attn-layers", type=int, default=1)
     p.add_argument("--slate-diff-p-max", type=int, default=64)
     p.add_argument("--slate-diff-d", type=int, default=64)
@@ -1743,16 +1903,19 @@ def main() -> None:
     p.add_argument("--swap-slate-weight", type=float, default=0.0)
     p.add_argument("--swap-raw-weight", type=float, default=0.0)
     p.add_argument("--hard-neg-strata", action="store_true")
+    p.add_argument("--s1-hard-dir", type=str, default="")
     p.add_argument("--analog-index-path", type=str, default="")
     p.add_argument("--graphed-update", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--peak-contrast-weight", type=float, default=0.0)
     p.add_argument("--peak-contrast-margin", type=float, default=1.0)
     p.add_argument("--list-label-smoothing", type=float, default=0.0)
     p.add_argument("--bilat-l2-weight", type=float, default=0.0)
+    p.add_argument("--slate-raw-l2-weight", type=float, default=0.0)
     p.add_argument("--log-every-steps", type=int, default=50)
     p.add_argument("--eval-every-steps", type=int, default=2000)
     p.add_argument("--val-every-steps", type=int, default=0)
     p.add_argument("--val-lists-path", type=str, default="data/tmp/crossfit_20261212/forward_panel_s2/lists.parquet")
+    p.add_argument("--val-raw-top-path", type=str, default="")
     p.add_argument("--compile-mode", type=str, default="default")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
@@ -1782,6 +1945,11 @@ def main() -> None:
         denoise_mode=args.denoise_mode,
         pre_denoise_abc_iso=args.pre_denoise_abc_iso,
         freeze_floor_shift=args.freeze_floor_shift,
+        unweighted_bernoulli_miss=args.unweighted_bernoulli_miss,
+        cut_chem_feats=args.cut_chem_feats,
+        latent_ppm_grid=tuple(float(x) for x in args.latent_ppm_grid.split(",") if x.strip()) if args.latent_ppm_grid else (),
+        latent_ppm_two_regime=args.latent_ppm_two_regime,
+        latent_ppm_prior_std=args.latent_ppm_prior_std,
         miss_low_mz_cutoff=args.miss_low_mz_cutoff,
         post_isotope_censor=args.post_isotope_censor,
         cos_loss_weight=args.cos_loss_weight,
@@ -1805,11 +1973,13 @@ def main() -> None:
         bilat_bound=args.bilat_bound,
         bilat_nonneg_gate=args.bilat_nonneg_gate,
         bilat_v4_norm=args.bilat_v4_norm,
+        bilat_head_disabled=args.bilat_head_disabled,
         bilat_trunk_grad_scale=args.bilat_trunk_grad_scale,
         slate_diff_enabled=args.slate_diff,
         slate_diff_v2=args.slate_diff_v2,
         slate_diff_v3=args.slate_diff_v3,
         slate_diff_v4=args.slate_diff_v4,
+        slate_diff_v5=args.slate_diff_v5,
         slate_diff_attn_layers=args.slate_diff_attn_layers,
         slate_diff_p_max=args.slate_diff_p_max,
         slate_diff_d=args.slate_diff_d,
@@ -1825,6 +1995,7 @@ def main() -> None:
         phase=args.phase,
         run_dir=args.run_dir,
         init=args.init,
+        mol_ssl_init=args.mol_ssl_init,
         epochs=args.epochs,
         max_steps=args.max_steps,
         pair_budget=args.pair_budget,
@@ -1850,11 +2021,13 @@ def main() -> None:
         filter_mass_ok=args.filter_mass_ok,
         hits=args.hits,
         hard_neg_strata=args.hard_neg_strata,
+        s1_hard_dir=args.s1_hard_dir,
         analog_index_path=args.analog_index_path,
         peak_contrast_weight=args.peak_contrast_weight,
         peak_contrast_margin=args.peak_contrast_margin,
         list_label_smoothing=args.list_label_smoothing,
         bilat_l2_weight=args.bilat_l2_weight,
+        slate_raw_l2_weight=args.slate_raw_l2_weight,
         swap_every_steps=args.swap_every_steps,
         swap_slate_weight=args.swap_slate_weight,
         swap_raw_weight=args.swap_raw_weight,
@@ -1863,6 +2036,7 @@ def main() -> None:
         eval_every_steps=args.eval_every_steps,
         val_every_steps=args.val_every_steps,
         val_lists_path=args.val_lists_path,
+        val_raw_top_path=args.val_raw_top_path,
         compile_mode=args.compile_mode,
         seed=args.seed,
     )

@@ -152,7 +152,7 @@ def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = 
                 np.where(is_sy, 0.3, np.where(is_e180, 0.5, np.where(is_hi, 1.5, 1.0))),
             ),
         )
-    elif balance in ("np3_v3", "np3_v4", "np3_v5"):
+    elif balance in ("np3_v3", "np3_v4", "np3_v5", "np3_v6"):
         is_np = bag_np[fit_bags] & (~bag_synth[fit_bags])
         is_sy = bag_synth[fit_bags]
         is_e180 = np.array([s == "enveda-180" for s in bag_source[fit_bags]], dtype=bool)
@@ -166,13 +166,16 @@ def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = 
                 np.where(is_sy, 0.3, np.where(is_e180, 0.5, np.where(is_hi, 2.0, 1.0))),
             ),
         )
-        if balance in ("np3_v4", "np3_v5"):
+        if balance in ("np3_v4", "np3_v5", "np3_v6"):
             sp_b = SpectrumStore(ROOT / "data/corpus/spectra_store")
             sp_aid_b = np.asarray(sp_b.adduct_id, dtype=np.int32)
             rare_names = {"[M+Na]+", "[M+NH4]+", "[M-H2O+H]+", "[M+K]+"}
             rare_ids = {i for i, nm in enumerate(sp_b.adducts.names) if nm in rare_names}
+            mh_ids = {i for i, nm in enumerate(sp_b.adducts.names) if nm == "[M+H]+"}
+            neg_ids = {i for i, nm in enumerate(sp_b.adducts.names) if nm.endswith("-")}
             is_riken = np.array([s == "riken" for s in bag_source[fit_bags]], dtype=bool)
             has_rare = np.zeros(len(fit_bags), dtype=bool)
+            has_neg_only = np.zeros(len(fit_bags), dtype=bool)
             if balance == "np3_v4":
                 del sp_b
                 for idx_b, b_id in enumerate(fit_bags):
@@ -188,14 +191,23 @@ def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = 
                 sp_off_b = np.asarray(sp_b.peak_off, dtype=np.int64)
                 sp_mz_b = sp_b.mz
                 sp_in_b = sp_b.intensity
+                want_neg = balance == "np3_v6"
                 for idx_b, b_id in enumerate(fit_bags):
                     if is_riken[idx_b]:
                         continue
                     sc_b = bag_train_scans[int(b_id)]
                     if len(sc_b) == 0:
                         sc_b = bag_scans[int(b_id)]
+                    has_mh_b = False
+                    rich_rare = False
+                    rich_neg = False
                     for sid in sc_b.tolist():
-                        if int(sp_aid_b[sid]) not in rare_ids:
+                        aid_s = int(sp_aid_b[sid])
+                        if aid_s in mh_ids:
+                            has_mh_b = True
+                        is_r_s = aid_s in rare_ids
+                        is_n_s = want_neg and (aid_s in neg_ids)
+                        if not (is_r_s or is_n_s):
                             continue
                         lo_s = int(sp_off_b[sid])
                         hi_s = int(sp_off_b[sid + 1])
@@ -207,10 +219,16 @@ def load_s2_fold(held: int = 0, balance: str = "np2", *, filter_mass_ok: bool = 
                         if int(frag_m.sum()) >= 3:
                             tot_i = float(in_s.sum())
                             if tot_i > 0.0 and float(in_s[frag_m].sum()) / tot_i >= 0.25:
-                                has_rare[idx_b] = True
-                                break
+                                if is_r_s:
+                                    rich_rare = True
+                                if is_n_s:
+                                    rich_neg = True
+                    if rich_rare:
+                        has_rare[idx_b] = True
+                    elif want_neg and rich_neg and (not has_mh_b):
+                        has_neg_only[idx_b] = True
                 del sp_b
-            w = np.where(has_rare, w * 2.5, w)
+            w = np.where(has_rare, w * 2.5, np.where(has_neg_only, w * 1.8, w))
     w /= w.sum()
 
     st_tbl = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles", "key", "train_ik14s"]).sort("mol_id")
@@ -819,9 +837,29 @@ def build_negative_bank(
     seed: int = 42,
     workers: int = 4,
     tanimoto_cutoff: float = 0.65,
+    s1_hard_dir: Path | None = None,
 ) -> Path:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     iso = IsomerStore(unmasked=True)
+    n_iso_rows = len(iso.ident)
+    s1_hard_by_mol: dict[int, np.ndarray] = {}
+    if s1_hard_dir is not None:
+        meta_p = s1_hard_dir / "meta.json"
+        if not meta_p.is_file():
+            raise FileNotFoundError(f"missing s1_hard meta.json at {meta_p}")
+        meta = json.loads(meta_p.read_text())
+        if meta.get("fold_generation") != fold.generation:
+            raise ValueError(f"s1_hard fold_generation mismatch: {meta.get('fold_generation')} vs {fold.generation}")
+        if int(meta.get("held", -999)) != int(fold.held):
+            raise ValueError(f"s1_hard held fold mismatch: {meta.get('held')} vs {fold.held}")
+        h_bags = np.load(s1_hard_dir / "bags.npy")
+        h_rows = np.load(s1_hard_dir / "hard.npy", mmap_mode="r")
+        for bi, b_val in enumerate(h_bags.tolist()):
+            b_i = int(b_val)
+            if 0 <= b_i < len(fold.bag_mol):
+                mid_h = int(fold.bag_mol[b_i])
+                if fold.fit_mol_mask[mid_h] and mid_h not in s1_hard_by_mol:
+                    s1_hard_by_mol[mid_h] = np.asarray(h_rows[bi], dtype=np.int64)
     knn = np.load(ROOT / "data/e2s/isomers/anchors/knn.npy", mmap_mode="r")
     a_group = np.load(ROOT / "data/e2s/isomers/anchors/group.npy", mmap_mode="r")
     a_own = np.load(ROOT / "data/e2s/isomers/anchors/own.npy", mmap_mode="r")
@@ -871,7 +909,7 @@ def build_negative_bank(
     held_sk = fold.held_skel_set
 
     def _row_ok(r: int, anchor_ks: frozenset[bytes], anchor_id: int, anchor_sk: int) -> bool:
-        if r < 0:
+        if r < 0 or r >= n_iso_rows:
             return False
         rid = int(ident[r])
         if rid == anchor_id or rid in blocked_ident_set:
@@ -895,7 +933,12 @@ def build_negative_bank(
         seen: set[int] = set()
 
         kr = np.asarray(knn[mid], dtype=np.int64)
-        for st_id, pool_slice, cap in ((0, kr[:24], n_hard_over), (1, kr[24:64], n_med_cap)):
+        s1_r = s1_hard_by_mol.get(mid)
+        if s1_r is not None:
+            slices_cfg = ((0, s1_r[:48], n_hard_over), (1, kr[:48], n_med_cap))
+        else:
+            slices_cfg = ((0, kr[:24], n_hard_over), (1, kr[24:64], n_med_cap))
+        for st_id, pool_slice, cap in slices_cfg:
             for r in pool_slice.tolist():
                 if len(chosen) >= cap:
                     break

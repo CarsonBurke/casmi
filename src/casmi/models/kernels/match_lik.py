@@ -1603,3 +1603,386 @@ def _compact_op(
     total = ends[-1].to(torch.int64)
     info = torch.stack((total, (total - edges).clamp(min=0), count[:, 1].sum(dtype=torch.int64)))
     return iv, ep, ei, dm, emz, info
+
+
+@tr.jit(do_not_specialize=("S",))
+def _edge_peaks_multi(
+    L,
+    T,
+    PS,
+    W,
+    MODE,
+    LR,
+    EI,
+    DM,
+    MZ,
+    OFFSET_G,
+    LP_G,
+    LA,
+    SV,
+    PTR,
+    Z,
+    U_M,
+    OUT_M,
+    S,
+    M: tl.constexpr,
+    PER_PEAK: tl.constexpr,
+    B: tl.constexpr,
+):
+    p = tl.program_id(0)
+    s = tl.load(PS + p).to(tl.int32)
+    real = tl.load(SV + s).to(tl.int1) & (s < S - 1)
+    if real:
+        start, end = tl.load(PTR + p), tl.load(PTR + p + 1)
+        mode = tl.load(MODE + s)
+        z = tl.load(Z + s)
+        t = tl.load(T + (p if PER_PEAK else s))
+        w = tl.load(W + p)
+        lsig_nt = _logsigmoid(-t)
+        noise = _logsigmoid(t) - tl.load(LR + s)
+        sa = tl.exp(tl.load(LA))
+        va = sa * sa
+        lane = tl.arange(0, B)
+        for m in range(M):
+            off_m = tl.load(OFFSET_G + m * 2 + mode)
+            sp = tl.exp(tl.load(LP_G + m))
+            top = tl.full((), -float("inf"), tl.float32)
+            total = tl.full((), 0.0, tl.float32)
+            for off in range(start, end, B):
+                idx = off + lane
+                mask = idx < end
+                item = tl.load(EI + idx, mask, other=0)
+                dm = tl.load(DM + idx, mask, other=0.0)
+                mz = tl.load(MZ + idx, mask, other=100.0)
+                d = dm - off_m * mz * 1.0e-6
+                pp = sp * mz * 1.0e-6
+                var = pp * pp + va
+                gauss = gaussian_log_density(d, var)
+                x = tl.load(L + item, mask, other=-float("inf")) - z + gauss
+                mx = tl.maximum(top, tl.max(x, 0))
+                safe = tl.where(mx == -float("inf"), 0.0, mx)
+                total = total * tl.exp(top - safe) + tl.sum(tl.exp(x - safe), 0)
+                top = mx
+            u = top + tl.log(total)
+            signal = u + lsig_nt
+            mx = tl.maximum(signal, noise)
+            ll = mx + tl.log(tl.exp(signal - mx) + tl.exp(noise - mx))
+            resp = 1.0 / (1.0 + tl.exp(noise - signal))
+            tl.store(U_M + p * M + m, u)
+            tl.store(OUT_M + p * (2 * M) + 2 * m, w * ll)
+            tl.store(OUT_M + p * (2 * M) + 2 * m + 1, w * resp)
+    else:
+        for m in range(M):
+            tl.store(U_M + p * M + m, -float("inf"))
+            tl.store(OUT_M + p * (2 * M) + 2 * m, 0.0)
+            tl.store(OUT_M + p * (2 * M) + 2 * m + 1, 0.0)
+
+
+@tr.jit(do_not_specialize=("S",))
+def _edge_peak_multi_backward(
+    L,
+    T,
+    PS,
+    W,
+    MODE,
+    LR,
+    EI,
+    DM,
+    MZ,
+    OFFSET_G,
+    LP_G,
+    LA,
+    SV,
+    PTR,
+    Z,
+    U_M,
+    GRAD_M,
+    DU_M,
+    DE,
+    PART_BASE,
+    PART_M,
+    DT,
+    S,
+    M: tl.constexpr,
+    PER_PEAK: tl.constexpr,
+    READ_SIGNAL: tl.constexpr,
+    B: tl.constexpr,
+):
+    p = tl.program_id(0)
+    s = tl.load(PS + p).to(tl.int32)
+    real = tl.load(SV + s).to(tl.int1) & (s < S - 1)
+    if real:
+        start, end = tl.load(PTR + p), tl.load(PTR + p + 1)
+        mode = tl.load(MODE + s)
+        z = tl.load(Z + s)
+        t = tl.load(T + (p if PER_PEAK else s))
+        w = tl.load(W + p)
+        lsig_nt = _logsigmoid(-t)
+        noise = _logsigmoid(t) - tl.load(LR + s)
+        sig_t = 1.0 / (1.0 + tl.exp(-t))
+        sa = tl.exp(tl.load(LA))
+        va = sa * sa
+        lane = tl.arange(0, B)
+        a_tot = tl.full((), 0.0, tl.float32)
+        dt_tot = tl.full((), 0.0, tl.float32)
+        sa_tot = tl.full((), 0.0, tl.float32)
+        for m in range(M):
+            off_m = tl.load(OFFSET_G + m * 2 + mode)
+            sp = tl.exp(tl.load(LP_G + m))
+            u = tl.load(U_M + p * M + m)
+            gll = tl.load(GRAD_M + s * (2 * M) + 2 * m)
+            gex = tl.load(GRAD_M + s * (2 * M) + 2 * m + 1)
+            signal = u + lsig_nt
+            resp = 1.0 / (1.0 + tl.exp(noise - signal))
+            a = w * (gll * resp + gex * resp * (1.0 - resp))
+            if READ_SIGNAL:
+                a += tl.load(DU_M + p * M + m, u != -float("inf"), 0.0)
+            dt = w * (gll * (1.0 - resp - sig_t) - gex * resp * (1.0 - resp))
+            a_tot += a
+            dt_tot += dt
+            so = tl.zeros((B,), tl.float32)
+            sp_acc = tl.zeros((B,), tl.float32)
+            sa_acc = tl.zeros((B,), tl.float32)
+            for off in range(start, end, B):
+                idx = off + lane
+                mask = idx < end
+                item = tl.load(EI + idx, mask, other=0)
+                dm = tl.load(DM + idx, mask, other=0.0)
+                mz = tl.load(MZ + idx, mask, other=100.0)
+                d = dm - off_m * mz * 1.0e-6
+                pp = sp * mz * 1.0e-6
+                vp = pp * pp
+                var = vp + va
+                gauss = gaussian_log_density(d, var)
+                x = tl.load(L + item, mask, other=-float("inf")) - z + gauss
+                de_m = tl.where(mask & (u != -float("inf")), a * tl.exp(x - u), 0.0)
+                if m == 0:
+                    tl.store(DE + idx, de_m, mask)
+                else:
+                    prev = tl.load(DE + idx, mask, other=0.0)
+                    tl.store(DE + idx, prev + de_m, mask)
+                go = d / var * mz * 1.0e-6
+                gp = (d * d / var - 1.0) * vp / var
+                ga = (d * d / var - 1.0) * va / var
+                so += de_m * tl.where(mask, go, 0.0)
+                sp_acc += de_m * tl.where(mask, gp, 0.0)
+                sa_acc += de_m * tl.where(mask, ga, 0.0)
+            sa_tot += tl.sum(sa_acc, 0)
+            tl.store(PART_M + p * (2 * M) + 2 * m, tl.sum(so, 0))
+            tl.store(PART_M + p * (2 * M) + 2 * m + 1, tl.sum(sp_acc, 0))
+        tl.store(PART_BASE + p * 4, a_tot)
+        tl.store(PART_BASE + p * 4 + 1, 0.0)
+        tl.store(PART_BASE + p * 4 + 2, 0.0)
+        tl.store(PART_BASE + p * 4 + 3, sa_tot)
+        tl.store(DT + p, dt_tot)
+    else:
+        tl.store(DT + p, 0.0)
+        tl.store(PART_BASE + p * 4 + tl.arange(0, 4), tl.full((4,), 0.0, tl.float32))
+        for m in range(M):
+            tl.store(PART_M + p * (2 * M) + 2 * m, 0.0)
+            tl.store(PART_M + p * (2 * M) + 2 * m + 1, 0.0)
+
+
+@triton_op("casmi::edge_likelihood_multi", mutates_args={})
+def _edge_multi_op(
+    logits: torch.Tensor,
+    t: torch.Tensor,
+    iv: torch.Tensor,
+    rs: torch.Tensor,
+    ps: torch.Tensor,
+    w: torch.Tensor,
+    mode: torch.Tensor,
+    lr: torch.Tensor,
+    ep: torch.Tensor,
+    ei: torch.Tensor,
+    dm: torch.Tensor,
+    mz: torch.Tensor,
+    offset_grid: torch.Tensor,
+    lp_grid: torch.Tensor,
+    la: torch.Tensor,
+    sv: torch.Tensor,
+    per_peak: bool,
+    transpose: bool,
+    peak_signal: bool,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
+    R, n_items = logits.shape[0], logits.shape[1]
+    Q, S, E = ps.numel(), sv.numel(), ep.numel()
+    M = int(lp_grid.shape[0])
+    rp = torch.empty(S + 1, device=logits.device, dtype=torch.int32)
+    pp = torch.empty_like(rp)
+    ptr = torch.empty(Q + 1, device=logits.device, dtype=torch.int32)
+    z = logits.new_empty(S)
+    u_m = logits.new_empty((Q, M))
+    peaks_m = logits.new_empty((Q, 2 * M))
+    summed_m = logits.new_empty((S, 2 * M))
+    wrap_triton(_ranges)[(tr.cdiv(S + 1, 128),)](rs, ps, rp, pp, R, Q, S, 128)
+    wrap_triton(_edge_ranges)[(tr.cdiv(Q + 1, 128),)](ep, ptr, E, Q, 128)
+    wrap_triton(_edge_normalizer)[(S,)](logits, iv, rp, logits, z, R, S, 16, False, n_items)
+    wrap_triton(_edge_peaks_multi)[(Q,)](
+        logits,
+        t,
+        ps,
+        w,
+        mode,
+        lr,
+        ei,
+        dm,
+        mz,
+        offset_grid,
+        lp_grid,
+        la,
+        sv,
+        ptr,
+        z,
+        u_m,
+        peaks_m,
+        S,
+        M,
+        per_peak,
+        32,
+        num_warps=1,
+        enable_fp_fusion=False,
+    )
+    bc = tr.next_power_of_2(2 * M)
+    wrap_triton(_sum_segments)[(S,)](peaks_m, pp, summed_m, 2 * M, bc, 64)
+    if transpose:
+        keys, order = torch.sort(ei, stable=True)
+        boundaries = torch.arange(R + 1, device=logits.device, dtype=torch.int32) * n_items
+        rowptr = torch.searchsorted(keys, boundaries, out_int32=True)
+    else:
+        keys = torch.empty(0, device=logits.device, dtype=torch.int32)
+        order = torch.empty(0, device=logits.device, dtype=torch.int64)
+        rowptr = torch.empty(0, device=logits.device, dtype=torch.int32)
+    return summed_m.view(S, M, 2), z, u_m, rp, pp, ptr, keys, order, rowptr
+
+
+def _edge_multi_setup(ctx, inputs, output):
+    *geometry_and_parameters, ctx.per_peak, transpose, peak_signal = inputs
+    if not transpose:
+        raise RuntimeError("edge multi likelihood autograd requires a transpose")
+    ctx.save_for_backward(*geometry_and_parameters, *output[1:])
+    nondiff = (output[1], *output[3:]) if peak_signal else output[1:]
+    ctx.mark_non_differentiable(*nondiff)
+    ctx.set_materialize_grads(False)
+
+
+@triton_op("casmi::edge_likelihood_multi_backward", mutates_args={})
+def _edge_multi_backward_op(
+    logits: torch.Tensor,
+    t: torch.Tensor,
+    iv: torch.Tensor,
+    rs: torch.Tensor,
+    ps: torch.Tensor,
+    w: torch.Tensor,
+    mode: torch.Tensor,
+    lr: torch.Tensor,
+    ep: torch.Tensor,
+    ei: torch.Tensor,
+    dm: torch.Tensor,
+    mz: torch.Tensor,
+    offset_grid: torch.Tensor,
+    lp_grid: torch.Tensor,
+    la: torch.Tensor,
+    sv: torch.Tensor,
+    z: torch.Tensor,
+    u_m: torch.Tensor,
+    rp: torch.Tensor,
+    pp: torch.Tensor,
+    ptr: torch.Tensor,
+    keys: torch.Tensor,
+    order: torch.Tensor,
+    rowptr: torch.Tensor,
+    grad_m: torch.Tensor,
+    grad_signal_m: torch.Tensor | None,
+    per_peak: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    R, Q, S = logits.shape[0], ps.numel(), sv.numel()
+    M = int(lp_grid.shape[0])
+    de = torch.zeros_like(dm)
+    part_base = logits.new_empty((Q, 4))
+    sums_base = logits.new_empty((S, 4))
+    part_m = logits.new_empty((Q, 2 * M))
+    sums_m = logits.new_empty((S, 2 * M))
+    dtp = torch.empty_like(w)
+    dl = torch.empty_like(logits)
+    grad_flat = grad_m.reshape(S, 2 * M).contiguous()
+    du_flat = grad_flat if grad_signal_m is None else grad_signal_m.reshape(Q, M).contiguous()
+    wrap_triton(_edge_peak_multi_backward)[(Q,)](
+        logits,
+        t,
+        ps,
+        w,
+        mode,
+        lr,
+        ei,
+        dm,
+        mz,
+        offset_grid,
+        lp_grid,
+        la,
+        sv,
+        ptr,
+        z,
+        u_m,
+        grad_flat,
+        du_flat,
+        de,
+        part_base,
+        part_m,
+        dtp,
+        S,
+        M,
+        per_peak,
+        grad_signal_m is not None,
+        32,
+        num_warps=1,
+        enable_fp_fusion=False,
+    )
+    wrap_triton(_sum_segments)[(S,)](part_base, pp, sums_base, 4, 4, 128)
+    bc = tr.next_power_of_2(2 * M)
+    wrap_triton(_sum_segments)[(S,)](part_m, pp, sums_m, 2 * M, bc, 64)
+    wrap_triton(_edge_row_backward)[(tr.cdiv(R, 16),)](
+        logits, iv, rs, z, sums_base, keys, order, rowptr, de, dl, R, S, 16, logits.shape[1]
+    )
+    valid_s = sv.bool() & (torch.arange(S, device=logits.device) < S - 1)
+    sm_v = sums_m.view(S, M, 2) * valid_s[:, None, None].float()
+    m0 = (mode == 0).float()[:, None]
+    m1 = (mode == 1).float()[:, None]
+    do_grid = torch.stack(((sm_v[:, :, 0] * m0).sum(dim=0), (sm_v[:, :, 0] * m1).sum(dim=0)), dim=-1)
+    dp_grid = sm_v[:, :, 1].sum(dim=0)
+    da = (sums_base[:, 3] * valid_s.float()).sum().view_as(la)
+    if per_peak:
+        dt = dtp
+    else:
+        dt = torch.empty_like(t)
+        wrap_triton(_sum_segments)[(S,)](dtp, pp, dt, 1, 1, 128)
+    return dl, dt, do_grid, dp_grid, da
+
+
+def _edge_multi_backward(ctx, grad_m, _dz, grad_signal_m, *_):
+    if grad_m is None and grad_signal_m is None:
+        return (None,) * 19
+    state = ctx.saved_tensors
+    S = state[15].numel()
+    M = int(state[13].shape[0])
+    if grad_m is None:
+        grad_m = state[0].new_zeros((S, M, 2))
+    else:
+        grad_m = grad_m.contiguous()
+    if grad_signal_m is not None:
+        grad_signal_m = grad_signal_m.contiguous()
+    dl, dt, do_g, dp_g, da = _edge_multi_backward_op(*state, grad_m, grad_signal_m, ctx.per_peak)
+    return dl, dt, *([None] * 10), do_g, dp_g, da, None, None, None, None
+
+
+_edge_multi_op.register_autograd(_edge_multi_backward, setup_context=_edge_multi_setup)

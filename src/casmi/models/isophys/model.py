@@ -80,6 +80,7 @@ class SlateDiffHead(nn.Module):
         v2: bool = False,
         v3: bool = False,
         v4: bool = False,
+        v5: bool = False,
         attn_layers: int = 1,
         p_max: int = 64,
     ):
@@ -88,12 +89,13 @@ class SlateDiffHead(nn.Module):
         self.tau = float(tau)
         self.bound = float(bound)
         self.nonneg_gate = bool(nonneg_gate)
-        self.v4 = bool(v4)
-        self.v3 = bool(v3 or v4)
-        self.v2 = bool(v2 or v3 or v4)
+        self.v5 = bool(v5)
+        self.v4 = bool(v4 or v5)
+        self.v3 = bool(v3 or v4 or v5)
+        self.v2 = bool(v2 or v3 or v4 or v5)
         self.p_max = int(p_max)
         in_dim = 22 if self.v4 else (16 if self.v3 else (14 if self.v2 else 12))
-        sum_dim = 12 if self.v4 else (10 if self.v3 else (9 if self.v2 else 4))
+        sum_dim = 18 if self.v5 else (12 if self.v4 else (10 if self.v3 else (9 if self.v2 else 4)))
         self.peak_mlp = nn.Sequential(
             nn.Linear(in_dim, self.d),
             nn.GELU(),
@@ -136,11 +138,17 @@ class SlateDiffHead(nn.Module):
         ppm_cp: torch.Tensor | None = None,
         mz_cp: torch.Tensor | None = None,
         scan_cp: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+        ll_miss_c: torch.Tensor | None = None,
+        miss_summary: torch.Tensor | None = None,
+        scan_ll_cp: torch.Tensor | None = None,
+        scan_w_cp: torch.Tensor | None = None,
+        return_raw: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         dev = u_cp.device
         B, K, P = u_cp.shape
         if K <= 1:
-            return torch.zeros((B, K), device=dev, dtype=torch.float32)
+            z = torch.zeros((B, K), device=dev, dtype=torch.float32)
+            return (z, z) if return_raw else z
 
         if self.v2:
             with torch.no_grad():
@@ -217,6 +225,17 @@ class SlateDiffHead(nn.Module):
                             ek_i = (ek[:, :, None, :, f_i] - ek[:, None, :, :, f_i]).abs().masked_fill(~frag_valid[:, :, None, :], 0.0).amax(dim=-1)
                             ek_diff = torch.maximum(ek_diff, ek_i)
                         is_clone = is_clone & (cut_diff < 1e-3) & (ppm_diff < 1e-3) & (ek_diff < 1e-3)
+                    if self.v5:
+                        if ll_miss_c is not None:
+                            llm_c = ll_miss_c.detach().float().clamp(-20.0, 0.0)
+                            is_clone = is_clone & ((llm_c[:, :, None] - llm_c[:, None, :]).abs() < 1e-3)
+                        if miss_summary is not None:
+                            ms_c = miss_summary.detach().float()
+                            is_clone = is_clone & ((ms_c[:, :, None, :] - ms_c[:, None, :, :]).abs().amax(dim=-1) < 1e-3)
+                        if scan_ll_cp is not None and scan_w_cp is not None:
+                            sll_c = scan_ll_cp.detach().float().clamp(-30.0, 10.0)
+                            sw_m = (scan_w_cp.detach().float() > 1e-5)[:, :, None, :]
+                            is_clone = is_clone & ((sll_c[:, :, None, :] - sll_c[:, None, :, :]).abs().masked_fill(~sw_m, 0.0).amax(dim=-1) < 1e-3)
                     clone_cnt = (is_clone & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
                 else:
                     clone_cnt = torch.ones((B, K), device=dev, dtype=torch.float32)
@@ -240,14 +259,27 @@ class SlateDiffHead(nn.Module):
                                 ek_ic = (ek[:, c0:c1, None, :, f_i] - ek[:, None, :, :, f_i]).abs().masked_fill(~pv_c, 0.0).amax(dim=-1)
                                 ek_dc = torch.maximum(ek_dc, ek_ic)
                             cl_c = cl_c & (cut_dc < 1e-3) & (ppm_dc < 1e-3) & (ek_dc < 1e-3)
+                        if self.v5:
+                            if ll_miss_c is not None:
+                                llm_c = ll_miss_c.detach().float().clamp(-20.0, 0.0)
+                                cl_c = cl_c & ((llm_c[:, c0:c1, None] - llm_c[:, None, :]).abs() < 1e-3)
+                            if miss_summary is not None:
+                                ms_c = miss_summary.detach().float()
+                                cl_c = cl_c & ((ms_c[:, c0:c1, None, :] - ms_c[:, None, :, :]).abs().amax(dim=-1) < 1e-3)
+                            if scan_ll_cp is not None and scan_w_cp is not None:
+                                sll_c = scan_ll_cp.detach().float().clamp(-30.0, 10.0)
+                                sw_mc = (scan_w_cp.detach().float() > 1e-5)[:, c0:c1, None, :]
+                                cl_c = cl_c & ((sll_c[:, c0:c1, None, :] - sll_c[:, None, :, :]).abs().masked_fill(~sw_mc, 0.0).amax(dim=-1) < 1e-3)
                         clone_cnt[:, c0:c1] = (cl_c & cv[:, None, :]).float().sum(dim=-1).clamp(min=1.0)
                 log_mult = torch.log(clone_cnt)
                 n_uniq = (cv.float() / clone_cnt).sum(dim=-1, keepdim=True)
                 has_rival = (n_uniq >= 1.5) & cv
 
-                wb = F.softmax((ll / max(self.tau, 0.1) - log_mult).masked_fill(~cv, -1e9), dim=-1) * cv.float()
+                tau_b = max(self.tau, 2.5) if self.v5 else max(self.tau, 0.1)
+                tau_t = 1.5 if self.v5 else 0.5
+                wb = F.softmax((ll / tau_b - log_mult).masked_fill(~cv, -1e9), dim=-1) * cv.float()
                 wb = wb / wb.sum(dim=-1, keepdim=True).clamp(min=1e-6)
-                wt = F.softmax((ll / 0.5 - log_mult).masked_fill(~cv, -1e9), dim=-1) * cv.float()
+                wt = F.softmax((ll / tau_t - log_mult).masked_fill(~cv, -1e9), dim=-1) * cv.float()
                 wt = wt / wt.sum(dim=-1, keepdim=True).clamp(min=1e-6)
 
                 e_ref_b = torch.einsum("bk,bkp->bp", wb, e_cp)[:, None, :]
@@ -309,6 +341,43 @@ class SlateDiffHead(nn.Module):
                         feat_list.append(ek_m[..., f_i])
                     feat_list.extend((cut_m, ppm_m))
                     sum_list.extend(((cut_m * pw).sum(dim=-1), (ppm_m * pw).sum(dim=-1)))
+                if self.v5:
+                    llm = ll_miss_c.detach().float().clamp(-20.0, 0.0) if ll_miss_c is not None else torch.zeros((B, K), device=dev, dtype=torch.float32)
+                    llm_ref = (wb * llm).sum(dim=-1, keepdim=True)
+                    miss_ll_m = torch.tanh((llm - llm_ref) / 1.0)
+                    if miss_summary is not None:
+                        ms = miss_summary.detach().float()
+                        m_exc = ms[..., 0].clamp(-15.0, 15.0)
+                        m_cnt = ms[..., 1].clamp(0.0, 10.0)
+                    else:
+                        m_exc = torch.zeros((B, K), device=dev, dtype=torch.float32)
+                        m_cnt = torch.zeros((B, K), device=dev, dtype=torch.float32)
+                    m_exc_ref = (wb * m_exc).sum(dim=-1, keepdim=True)
+                    m_cnt_ref = (wb * m_cnt).sum(dim=-1, keepdim=True)
+                    miss_exc_m = torch.tanh((m_exc_ref - m_exc) / 2.0)
+                    miss_cnt_m = torch.tanh((m_cnt_ref - m_cnt) * 2.0)
+                    if scan_ll_cp is not None and scan_w_cp is not None:
+                        sll = scan_ll_cp.detach().float().clamp(-30.0, 10.0)
+                        sw_c = scan_w_cp.detach().float().clamp(min=0.0)
+                        s_act = (sw_c > 1e-5) & cv[..., None]
+                        sll_ref = torch.einsum("bk,bks->bs", wb, sll)[:, None, :]
+                        d_s = (sll - sll_ref).clamp(-10.0, 10.0)
+                        n_s_act = s_act.float().sum(dim=-1).clamp(min=1.0)
+                        has_s_act = s_act.any(dim=-1)
+                        neg_ds = (-d_s / 0.5).masked_fill(~s_act, -1e9)
+                        s_softmin = torch.where(has_s_act, -0.5 * (torch.logsumexp(neg_ds, dim=-1) - torch.log(n_s_act)), torch.zeros((B, K), device=dev))
+                        s_max_d = torch.where(has_s_act, d_s.masked_fill(~s_act, -1e9).amax(dim=-1), torch.zeros((B, K), device=dev))
+                        s_min_d = torch.where(has_s_act, d_s.masked_fill(~s_act, 1e9).amin(dim=-1), torch.zeros((B, K), device=dev))
+                        scan_veto_min = torch.tanh(s_softmin / 2.0)
+                        scan_veto_spread = torch.tanh((s_max_d - s_min_d).clamp(min=0.0) / 3.0)
+                    else:
+                        scan_veto_min = torch.zeros((B, K), device=dev, dtype=torch.float32)
+                        scan_veto_spread = torch.zeros((B, K), device=dev, dtype=torch.float32)
+                    assert cut is not None
+                    w_c12 = (pw * hf * (cut <= 0.75).float()).sum(dim=-1)
+                    w_c12_ref = (wb * w_c12).sum(dim=-1, keepdim=True)
+                    c12_pars_m = torch.tanh((w_c12 - w_c12_ref) * 4.0)
+                    sum_list.extend((miss_ll_m, miss_exc_m, miss_cnt_m, scan_veto_min, scan_veto_spread, c12_pars_m))
                 feat = torch.stack(feat_list, dim=-1) * frag_valid.float()[..., None]
                 reg = bag_regime.detach().float() if bag_regime is not None else torch.zeros((B, K, 4), device=dev, dtype=torch.float32)
                 cand_sum = torch.cat((torch.stack(sum_list, dim=-1), reg), dim=-1)
@@ -347,7 +416,10 @@ class SlateDiffHead(nn.Module):
                     r_use = 0.5 * (r_c + s_s * b_s) if self.nonneg_gate else r_c
                 else:
                     r_use = self.slate_scale.float() * raw
-                return torch.where(has_rival, r_use * gate, torch.zeros_like(raw))
+                out_sc = torch.where(has_rival, r_use * gate, torch.zeros_like(raw))
+                if return_raw:
+                    return out_sc, torch.where(has_rival, raw, torch.zeros_like(raw))
+                return out_sc
 
         with torch.no_grad():
             u = u_cp.detach().float().clamp(-15.0, 30.0)
@@ -473,7 +545,10 @@ class SlateDiffHead(nn.Module):
                 r_use = 0.5 * (r_c + s_s * b_s) if self.nonneg_gate else r_c
             else:
                 r_use = self.slate_scale.float() * raw
-            return torch.where(has_rival, r_use * gate, torch.zeros_like(raw))
+            out_sc = torch.where(has_rival, r_use * gate, torch.zeros_like(raw))
+            if return_raw:
+                return out_sc, torch.where(has_rival, raw, torch.zeros_like(raw))
+            return out_sc
 
 
 class IsoPhysModel(nn.Module):
@@ -481,7 +556,7 @@ class IsoPhysModel(nn.Module):
         super().__init__()
         self.cfg = cfg
         self.trunk = ForwardPhysicsTrunk(cfg)
-        self.bilateral = BilateralBagHead(cfg) if cfg.bilat_enabled else None
+        self.bilateral = BilateralBagHead(cfg) if (cfg.bilat_enabled and not cfg.bilat_head_disabled) else None
         self.slate_diff = (
             SlateDiffHead(
                 d=cfg.slate_diff_d,
@@ -491,6 +566,7 @@ class IsoPhysModel(nn.Module):
                 v2=cfg.slate_diff_v2,
                 v3=cfg.slate_diff_v3,
                 v4=cfg.slate_diff_v4,
+                v5=cfg.slate_diff_v5,
                 attn_layers=cfg.slate_diff_attn_layers,
                 p_max=cfg.slate_diff_p_max,
             )
@@ -540,7 +616,8 @@ class IsoPhysModel(nn.Module):
         analog_inputs: dict[str, torch.Tensor] | None = None,
         analog_gpu_tables: dict[str, torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
-        run_bilat = bool(use_bilateral and self.bilateral is not None)
+        run_bilat_head = bool(use_bilateral and self.bilateral is not None)
+        need_pack = bool(run_bilat_head or (use_bilateral and self.slate_diff is not None and (return_slate_inputs or return_peak_contrast)))
         t_out = self.trunk.score_from_projected(
             projected,
             fg_slot_bias,
@@ -552,10 +629,13 @@ class IsoPhysModel(nn.Module):
             hits=hits,
             presorted=presorted,
             ce_true=ce_true,
-            return_bilateral_inputs=run_bilat,
+            return_bilateral_inputs=need_pack,
             return_frag_cal=return_frag_cal,
             delta_ppm=delta_ppm,
             ce_shift=ce_shift,
+            spec_pair=spec_pair,
+            spec_weight=spec_weight,
+            n_pairs=n_pairs,
         )
         ll_gen_bag = aggregate_bag_scores(t_out["ll_gen"], batch["spec_valid"], spec_pair, spec_weight, n_pairs)
         ll_obs_bag = aggregate_bag_scores(t_out["spec_ll"], batch["spec_valid"], spec_pair, spec_weight, n_pairs)
@@ -563,9 +643,8 @@ class IsoPhysModel(nn.Module):
         expl_bag = aggregate_bag_scores(t_out["explained"], batch["spec_valid"], spec_pair, spec_weight, n_pairs)
 
         packed: dict[str, torch.Tensor] | None = None
-        if run_bilat:
-            assert self.bilateral is not None
-            if self.cfg.bilat_peak_atom and atom_h is None:
+        if need_pack:
+            if run_bilat_head and self.cfg.bilat_peak_atom and atom_h is None:
                 raise ValueError("bilat_peak_atom=True requires atom_h")
             g_scale = self.cfg.bilat_trunk_grad_scale if bilat_grad_scale is None else float(bilat_grad_scale)
             peak_edge = extract_peak_edge_features(
@@ -574,7 +653,7 @@ class IsoPhysModel(nn.Module):
                 matching,
                 self.trunk.n_items,
                 self.trunk.lane_carrier,
-                grad_scale=g_scale,
+                grad_scale=g_scale if run_bilat_head else 0.0,
                 delta_ppm=delta_ppm,
                 aprotic_carrier_nl=bool(self.cfg.aprotic_carrier_nl),
             )
@@ -588,23 +667,30 @@ class IsoPhysModel(nn.Module):
                 self.cfg.bilat_p_obs,
                 self.cfg.bilat_m_miss,
                 self.cfg.n_energies,
-                grad_scale=g_scale,
+                grad_scale=g_scale if run_bilat_head else 0.0,
                 use_cut_feats=self.cfg.bilat_cut_feats,
                 use_rel_ppm=self.cfg.bilat_rel_ppm,
                 use_analog=self.cfg.bilat_analog,
                 m_tmpl=self.cfg.bilat_m_tmpl,
                 analog_inputs=analog_inputs,
                 analog_gpu_tables=analog_gpu_tables,
-                atom_h=atom_h if self.cfg.bilat_peak_atom else None,
+                atom_h=atom_h if (run_bilat_head and self.cfg.bilat_peak_atom) else None,
                 atom_max=self.cfg.bilat_atom_max,
-                need_frag_masks=(self.cfg.bilat_peak_atom or self.cfg.bilat_v3_pair_bias or self.cfg.bilat_analog),
-                need_scan_veto=self.cfg.bilat_scan_veto,
+                need_frag_masks=(run_bilat_head and (self.cfg.bilat_peak_atom or self.cfg.bilat_v3_pair_bias)) or self.cfg.bilat_analog,
+                need_scan_veto=run_bilat_head and self.cfg.bilat_scan_veto,
                 inst_bag=spec_bag,
                 n_bags=n_bags,
                 spec_weight=spec_weight,
                 bilat_v4_norm=bool(self.cfg.bilat_v4_norm),
+                skip_miss_sort=not run_bilat_head,
+                need_slate_v5=bool(self.cfg.slate_diff_v5),
             )
-            r_bilat, r_bilat_raw = self.bilateral(packed, return_raw=True)
+            if run_bilat_head:
+                assert self.bilateral is not None
+                r_bilat, r_bilat_raw = self.bilateral(packed, return_raw=True)
+            else:
+                r_bilat = torch.zeros_like(ll_gen_bag)
+                r_bilat_raw = torch.zeros_like(ll_gen_bag)
             w_matched_frag = packed["w_matched_frag"]
         else:
             r_bilat = torch.zeros_like(ll_gen_bag)
@@ -656,6 +742,11 @@ class IsoPhysModel(nn.Module):
             out_d["obs_scan"] = packed["obs_scan"]
             out_d["obs_pw_eff"] = packed["obs_pw_eff"]
             out_d["bag_regime"] = packed["bag_regime"]
+            if "miss_summary" in packed:
+                out_d["miss_summary"] = packed["miss_summary"]
+            if "scan_ll_cp" in packed:
+                out_d["scan_ll_cp"] = packed["scan_ll_cp"]
+                out_d["scan_w_cp"] = packed["scan_w_cp"]
         return out_d
 
     def score_slate_diff(
@@ -675,9 +766,15 @@ class IsoPhysModel(nn.Module):
         ppm_cp: torch.Tensor | None = None,
         mz_cp: torch.Tensor | None = None,
         scan_cp: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+        ll_miss_c: torch.Tensor | None = None,
+        miss_summary: torch.Tensor | None = None,
+        scan_ll_cp: torch.Tensor | None = None,
+        scan_w_cp: torch.Tensor | None = None,
+        return_raw: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         if self.slate_diff is None:
-            return torch.zeros_like(ll_gen)
+            z = torch.zeros_like(ll_gen)
+            return (z, z) if return_raw else z
         return self.slate_diff(
             u_cp,
             has_cp,
@@ -694,6 +791,11 @@ class IsoPhysModel(nn.Module):
             ppm_cp=ppm_cp,
             mz_cp=mz_cp,
             scan_cp=scan_cp,
+            ll_miss_c=ll_miss_c,
+            miss_summary=miss_summary,
+            scan_ll_cp=scan_ll_cp,
+            scan_w_cp=scan_w_cp,
+            return_raw=return_raw,
         )
 
     def forward_ragged(

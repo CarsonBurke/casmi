@@ -612,7 +612,7 @@ def _score_packed_batches(
     if n_bags == 0:
         return results
 
-    use_slate = bool(use_bilateral and model.slate_diff is not None and model.bilateral is not None)
+    use_slate = bool(use_bilateral and model.slate_diff is not None and (model.bilateral is not None or model.cfg.bilat_head_disabled))
     use_analog = bool(
         use_bilateral
         and model.cfg.bilat_analog
@@ -633,8 +633,9 @@ def _score_packed_batches(
 
     slate_cache: list[dict[str, np.ndarray] | None] = [None] * n_bags
     bag_best_t_global: dict[int, int] = {}
-    is_slate_v4 = bool(use_slate and model.cfg.slate_diff_v4)
-    is_slate_v2 = bool(use_slate and (model.cfg.slate_diff_v2 or model.cfg.slate_diff_v3 or model.cfg.slate_diff_v4))
+    is_slate_v5 = bool(use_slate and model.cfg.slate_diff_v5)
+    is_slate_v4 = bool(use_slate and (model.cfg.slate_diff_v4 or model.cfg.slate_diff_v5))
+    is_slate_v2 = bool(use_slate and (model.cfg.slate_diff_v2 or model.cfg.slate_diff_v3 or model.cfg.slate_diff_v4 or model.cfg.slate_diff_v5))
     if use_slate:
         for b in range(n_bags):
             K = len(cand_records_list[b])
@@ -655,6 +656,10 @@ def _score_packed_batches(
                 sc_init["ppm_cp"] = np.full((K, p_obs), 10.0, dtype=np.float32)
                 sc_init["mz_cp"] = np.zeros((K, p_obs), dtype=np.float32)
                 sc_init["scan_cp"] = np.zeros((K, p_obs), dtype=np.int64)
+            if is_slate_v5:
+                sc_init["miss_summary"] = np.zeros((K, 2), dtype=np.float32)
+                sc_init["scan_ll_cp"] = np.zeros((K, 8), dtype=np.float32)
+                sc_init["scan_w_cp"] = np.zeros((K, 8), dtype=np.float32)
             slate_cache[b] = sc_init
 
     amp_dtype = device_amp_dtype(device)
@@ -781,6 +786,9 @@ def _score_packed_batches(
                     bo["obs_ppm_cp"].float().cpu().numpy() if (is_slate_v4 and "obs_ppm_cp" in bo) else None,
                     bo["obs_mz"].float().cpu().numpy() if (is_slate_v4 and "obs_mz" in bo) else None,
                     bo["obs_scan"].long().cpu().numpy() if (is_slate_v4 and "obs_scan" in bo) else None,
+                    bo["miss_summary"].float().cpu().numpy() if (is_slate_v5 and "miss_summary" in bo) else None,
+                    bo["scan_ll_cp"].float().cpu().numpy() if (is_slate_v5 and "scan_ll_cp" in bo) else None,
+                    bo["scan_w_cp"].float().cpu().numpy() if (is_slate_v5 and "scan_w_cp" in bo) else None,
                 )
 
         for j, (b_id, k_id) in enumerate(pair_targets):
@@ -794,7 +802,7 @@ def _score_packed_batches(
             results[b_id]["valid"][k_id] = True
             t_j = slate_idx_per_pair[j]
             if use_slate and t_j in slate_arrays and slate_cache[b_id] is not None:
-                u_np, h_np, an_np, pw_np, pv_np, ip_np, cal_np, reg_np, ek_np, cut_np, ppm_np, mz_np, scan_np = slate_arrays[t_j]
+                u_np, h_np, an_np, pw_np, pv_np, ip_np, cal_np, reg_np, ek_np, cut_np, ppm_np, mz_np, scan_np, ms_np, sll_np, sw_np = slate_arrays[t_j]
                 sc_b = slate_cache[b_id]
                 assert sc_b is not None
                 sc_b["u_cp"][k_id] = u_np[j]
@@ -812,6 +820,10 @@ def _score_packed_batches(
                     sc_b["ppm_cp"][k_id] = ppm_np[j]
                     sc_b["mz_cp"][k_id] = mz_np[j]
                     sc_b["scan_cp"][k_id] = scan_np[j]
+                if is_slate_v5 and ms_np is not None and sll_np is not None and sw_np is not None:
+                    sc_b["miss_summary"][k_id] = ms_np[j]
+                    sc_b["scan_ll_cp"][k_id] = sll_np[j]
+                    sc_b["scan_w_cp"][k_id] = sw_np[j]
         del v, an_in, batch, matching, enc, projected, fg_slot_bias, atom_h, outs, slate_out_per_pair, slate_arrays
 
     if use_slate:
@@ -824,6 +836,7 @@ def _score_packed_batches(
             p_obs,
             is_slate_v2,
             is_slate_v4,
+            is_slate_v5,
         )
     if finalize_abstain:
         for b in range(n_bags):
@@ -843,6 +856,7 @@ def _run_slate_diff_batched(
     p_obs: int,
     is_slate_v2: bool,
     is_slate_v4: bool = False,
+    is_slate_v5: bool = False,
 ) -> None:
     n_bags = len(slate_cache)
     valid_bags = [
@@ -878,6 +892,10 @@ def _run_slate_diff_batched(
                     ppm_cp=torch.from_numpy(sc_b["ppm_cp"]).unsqueeze(0).to(device, non_blocking=True) if is_slate_v4 else None,
                     mz_cp=torch.from_numpy(sc_b["mz_cp"]).unsqueeze(0).to(device, non_blocking=True) if is_slate_v4 else None,
                     scan_cp=torch.from_numpy(sc_b["scan_cp"]).unsqueeze(0).to(device, non_blocking=True) if is_slate_v4 else None,
+                    ll_miss_c=torch.from_numpy(results[b]["ll_miss"]).unsqueeze(0).to(device, non_blocking=True) if is_slate_v5 else None,
+                    miss_summary=torch.from_numpy(sc_b["miss_summary"]).unsqueeze(0).to(device, non_blocking=True) if is_slate_v5 else None,
+                    scan_ll_cp=torch.from_numpy(sc_b["scan_ll_cp"]).unsqueeze(0).to(device, non_blocking=True) if is_slate_v5 else None,
+                    scan_w_cp=torch.from_numpy(sc_b["scan_w_cp"]).unsqueeze(0).to(device, non_blocking=True) if is_slate_v5 else None,
                 )
                 .squeeze(0)
                 .float()
@@ -904,6 +922,10 @@ def _run_slate_diff_batched(
         ppm_pad = np.full((n_g, max_k, p_obs), 10.0, dtype=np.float32) if is_slate_v4 else None
         mz_pad = np.zeros((n_g, max_k, p_obs), dtype=np.float32) if is_slate_v4 else None
         scan_pad = np.zeros((n_g, max_k, p_obs), dtype=np.int64) if is_slate_v4 else None
+        llm_pad = np.zeros((n_g, max_k), dtype=np.float32) if is_slate_v5 else None
+        ms_pad = np.zeros((n_g, max_k, 2), dtype=np.float32) if is_slate_v5 else None
+        sll_pad = np.zeros((n_g, max_k, 8), dtype=np.float32) if is_slate_v5 else None
+        sw_pad = np.zeros((n_g, max_k, 8), dtype=np.float32) if is_slate_v5 else None
         for idx_g, b in enumerate(grp_bags):
             sc_b = slate_cache[b]
             assert sc_b is not None
@@ -925,6 +947,11 @@ def _run_slate_diff_batched(
                 ppm_pad[idx_g, :kb] = sc_b["ppm_cp"]
                 mz_pad[idx_g, :kb] = sc_b["mz_cp"]
                 scan_pad[idx_g, :kb] = sc_b["scan_cp"]
+            if is_slate_v5 and llm_pad is not None and ms_pad is not None and sll_pad is not None and sw_pad is not None:
+                llm_pad[idx_g, :kb] = results[b]["ll_miss"]
+                ms_pad[idx_g, :kb] = sc_b["miss_summary"]
+                sll_pad[idx_g, :kb] = sc_b["scan_ll_cp"]
+                sw_pad[idx_g, :kb] = sc_b["scan_w_cp"]
         r_sl_batch = (
             model.score_slate_diff(
                 torch.from_numpy(u_pad).to(device, non_blocking=True),
@@ -942,6 +969,10 @@ def _run_slate_diff_batched(
                 ppm_cp=torch.from_numpy(ppm_pad).to(device, non_blocking=True) if ppm_pad is not None else None,
                 mz_cp=torch.from_numpy(mz_pad).to(device, non_blocking=True) if mz_pad is not None else None,
                 scan_cp=torch.from_numpy(scan_pad).to(device, non_blocking=True) if scan_pad is not None else None,
+                ll_miss_c=torch.from_numpy(llm_pad).to(device, non_blocking=True) if llm_pad is not None else None,
+                miss_summary=torch.from_numpy(ms_pad).to(device, non_blocking=True) if ms_pad is not None else None,
+                scan_ll_cp=torch.from_numpy(sll_pad).to(device, non_blocking=True) if sll_pad is not None else None,
+                scan_w_cp=torch.from_numpy(sw_pad).to(device, non_blocking=True) if sw_pad is not None else None,
             )
             .float()
             .cpu()

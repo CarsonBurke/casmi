@@ -79,7 +79,12 @@ class IsoPhysConfig:
     censored_floor: bool = True
     post_isotope_censor: bool = False
     freeze_floor_shift: bool = False
+    unweighted_bernoulli_miss: bool = False
     miss_low_mz_cutoff: bool = False
+    cut_chem_feats: bool = False
+    latent_ppm_grid: tuple[float, ...] = ()
+    latent_ppm_two_regime: bool = False
+    latent_ppm_prior_std: float = 3.5
     cos_loss_weight: float = 0.0
     frag_kl_weight: float = 0.0
     absence_weight: float = 0.5
@@ -113,11 +118,13 @@ class IsoPhysConfig:
     bilat_m_tmpl: int = 8
     bilat_nonneg_gate: bool = False
     bilat_v4_norm: bool = False
+    bilat_head_disabled: bool = False
     bilat_checkpoint: bool = True
     slate_diff_enabled: bool = False
     slate_diff_v2: bool = False
     slate_diff_v3: bool = False
     slate_diff_v4: bool = False
+    slate_diff_v5: bool = False
     slate_diff_attn_layers: int = 1
     slate_diff_p_max: int = 64
     slate_diff_d: int = 64
@@ -128,6 +135,8 @@ class IsoPhysConfig:
     def __post_init__(self) -> None:
         if isinstance(self.adducts, list):
             self.adducts = tuple(self.adducts)
+        if isinstance(self.latent_ppm_grid, list):
+            self.latent_ppm_grid = tuple(float(x) for x in self.latent_ppm_grid)
         if self.items_mode not in ITEM_MODES:
             raise ValueError(f"items_mode must be one of {ITEM_MODES}, got {self.items_mode!r}")
         if self.d_model % self.n_heads != 0:
@@ -192,6 +201,7 @@ class TrainConfig:
     phase: int = 1
     run_dir: str = "runs/isophys/f0_p1"
     init: str = ""
+    mol_ssl_init: str = ""
     epochs: float = 12.0
     optimizer: str = "normuon"
     schedule: str = "cosine"
@@ -220,6 +230,7 @@ class TrainConfig:
     cands_per_bag: int = 8
     wrong_formula_frac: float = 0.25
     hard_neg_strata: bool = False
+    s1_hard_dir: str = ""
     analog_index_path: str = ""
     mle_weight: float = 1.0
     list_gen_weight: float = 0.5
@@ -229,6 +240,7 @@ class TrainConfig:
     peak_contrast_margin: float = 1.0
     list_label_smoothing: float = 0.0
     bilat_l2_weight: float = 0.0
+    slate_raw_l2_weight: float = 0.0
     swap_var_weight: float = 0.5
     swap_slate_weight: float = 0.0
     swap_raw_weight: float = 0.0
@@ -250,6 +262,7 @@ class TrainConfig:
     eval_every_steps: int = 1000
     val_every_steps: int = 0
     val_lists_path: str = "data/tmp/crossfit_20261212/forward_panel_s2/lists.parquet"
+    val_raw_top_path: str = ""
     log_every_steps: int = 50
     max_steps: int = 0
     heavy_3cut: bool = True

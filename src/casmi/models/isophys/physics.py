@@ -62,7 +62,12 @@ from casmi.models.kernels.frag_mlp import fragment_mlp
 from casmi.models.kernels.frag_pool import fragment_pool
 from casmi.models.kernels.gather import gather, segment_amax, segment_pool, segment_sum
 from casmi.models.kernels.item_presence import item_presence
-from casmi.models.kernels.match_lik import _compact_op, _edge_op
+from casmi.models.kernels.match_lik import _compact_op, _edge_multi_op, _edge_op
+
+_C_ELEM_IDX = int(ELEMENT_INDEX["C"])
+_H_ELEM_IDX = int(ELEMENT_INDEX["H"])
+N_BOND_CHEM_FEAT = 12
+N_CUT_SET_FEAT = 10
 
 I_C = ELEMENT_INDEX["C"]
 I_H = ELEMENT_INDEX["H"]
@@ -284,12 +289,37 @@ class UniversalObservationHead(nn.Module):
         f_obs_min: float = 1e-3,
         f_obs_max: float = 0.25,
         freeze_floor_shift: bool = False,
+        latent_ppm_grid: tuple[float, ...] = (),
+        latent_ppm_two_regime: bool = False,
+        latent_ppm_prior_std: float = 3.5,
     ):
         super().__init__()
         self.n_energies = int(n_energies)
         self.f_obs_min = float(f_obs_min)
         self.f_obs_max = float(f_obs_max)
         self.freeze_floor_shift = bool(freeze_floor_shift)
+        self.latent_ppm_two_regime = bool(latent_ppm_two_regime)
+        self.latent_ppm_prior_std = float(latent_ppm_prior_std)
+        if latent_ppm_grid:
+            self.register_buffer("latent_ppm_deltas", torch.tensor(latent_ppm_grid, dtype=torch.float32), persistent=False)
+            self.latent_ppm_beta = 3.0
+            if self.latent_ppm_two_regime:
+                self.log_sigma_ppm_tight: nn.Parameter | None = nn.Parameter(torch.tensor(math.log(1.3), dtype=torch.float32))
+                self.log_sigma_ppm_tight.scalar = True
+                self.log_sigma_ppm_wide: nn.Parameter | None = nn.Parameter(torch.tensor(math.log(4.8), dtype=torch.float32))
+                self.log_sigma_ppm_wide.scalar = True
+                self.regime_logit: nn.Parameter | None = nn.Parameter(torch.tensor(0.0, dtype=torch.float32))
+                self.regime_logit.scalar = True
+            else:
+                self.log_sigma_ppm_tight = None
+                self.log_sigma_ppm_wide = None
+                self.regime_logit = None
+        else:
+            self.latent_ppm_deltas = None
+            self.latent_ppm_beta = 3.0
+            self.log_sigma_ppm_tight = None
+            self.log_sigma_ppm_wide = None
+            self.regime_logit = None
 
         self.ce_scale_raw = nn.Parameter(torch.tensor(math.log(math.e - 1.0), dtype=torch.float32))
         self.ce_gamma_raw = nn.Parameter(torch.tensor(math.log(0.4 / 0.8), dtype=torch.float32))
@@ -407,6 +437,28 @@ class UniversalObservationHead(nn.Module):
         t1 = (1.2 * torch.sigmoid(logits[:, 0])).clamp(min=1e-12)
         t2 = (t1 * torch.sigmoid(logits[:, 1])).clamp(min=1e-12)
         return torch.log(t1), torch.log(t2)
+
+    def latent_ppm_hypotheses(self, delta_ppm: float = 0.0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
+        assert self.latent_ppm_deltas is not None
+        deltas = self.latent_ppm_deltas
+        G = deltas.shape[0]
+        base_off = self.offset_ppm[0] if delta_ppm == 0.0 else (self.offset_ppm[0] + float(delta_ppm))
+        off_g = base_off[None, :] + deltas[:, None]
+        p_delta = -0.5 * (deltas / max(self.latent_ppm_prior_std, 0.5)).square()
+        beta_cal = float(self.latent_ppm_beta)
+        if self.latent_ppm_two_regime:
+            assert self.log_sigma_ppm_tight is not None and self.log_sigma_ppm_wide is not None and self.regime_logit is not None
+            lp_t = self.log_sigma_ppm_tight.clamp(min=math.log(0.5), max=math.log(3.0))
+            lp_w = self.log_sigma_ppm_wide.clamp(min=math.log(2.5), max=math.log(12.0))
+            offset_grid = torch.cat((off_g, off_g), dim=0).contiguous()
+            lp_grid = torch.cat((lp_t.expand(G), lp_w.expand(G)), dim=0).contiguous()
+            r_log = self.regime_logit.clamp(min=-4.0, max=4.0)
+            log_prior = torch.cat((p_delta + F.logsigmoid(r_log), p_delta + F.logsigmoid(-r_log)), dim=0)
+        else:
+            offset_grid = off_g.contiguous()
+            lp_grid = self.log_sigma_ppm[0].expand(G).contiguous()
+            log_prior = p_delta
+        return offset_grid, lp_grid, F.log_softmax(log_prior, dim=0), beta_cal
 
 
 class BagLatentCEEstimator(nn.Module):
@@ -551,6 +603,8 @@ def bernoulli_missing_score(
     eps: float = 0.02,
     presorted: bool = True,
     observable_mask: torch.Tensor | None = None,
+    unweighted: bool = False,
+    spec_peak_cnt: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     R, n_items = log_p_det.shape
     S = spec_valid.shape[0]
@@ -570,10 +624,19 @@ def bernoulli_missing_score(
     row_log_f = gather(log_f_eff[:, None], rs, presorted=presorted)[:, 0]
     row_sig = gather(sigma_det[:, None], rs, presorted=presorted)[:, 0]
     safe_lp = torch.where(unmatched_row, unmatched_lse, torch.full_like(unmatched_lse, -40.0))
-    p_unm = torch.where(unmatched_row, torch.exp(safe_lp.clamp(max=0.0)), torch.zeros_like(safe_lp))
     det_prob = (1.0 - float(eps)) * torch.sigmoid((safe_lp - row_log_f) / row_sig)
-    log_non_det = torch.where(unmatched_row, p_unm * torch.log((1.0 - det_prob).clamp(min=1e-6)), torch.zeros_like(safe_lp))
-    ll_miss = segment_pool(log_non_det[:, None], rs, S, presorted=presorted)[:, 0]
+    if unweighted:
+        per_row_log = torch.log((1.0 - det_prob).clamp(min=1e-6)).clamp(min=-4.0)
+        log_non_det = torch.where(unmatched_row, per_row_log, torch.zeros_like(safe_lp))
+        ll_miss = segment_pool(log_non_det[:, None], rs, S, presorted=presorted)[:, 0]
+        if spec_peak_cnt is not None:
+            ll_miss = ll_miss / spec_peak_cnt.float().clamp(min=4.0)
+        else:
+            ll_miss = ll_miss / 8.0
+    else:
+        p_unm = torch.where(unmatched_row, torch.exp(safe_lp.clamp(max=0.0)), torch.zeros_like(safe_lp))
+        log_non_det = torch.where(unmatched_row, p_unm * torch.log((1.0 - det_prob).clamp(min=1e-6)), torch.zeros_like(safe_lp))
+        ll_miss = segment_pool(log_non_det[:, None], rs, S, presorted=presorted)[:, 0]
     ll_miss = torch.where(spec_valid, ll_miss, torch.zeros_like(ll_miss))
 
     row_unmatched_lp = torch.where(unmatched_row, unmatched_lse, torch.full_like(unmatched_lse, -torch.inf))
@@ -679,8 +742,24 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
             f_obs_min=cfg.f_obs_min,
             f_obs_max=cfg.f_obs_max,
             freeze_floor_shift=cfg.freeze_floor_shift,
+            latent_ppm_grid=cfg.latent_ppm_grid,
+            latent_ppm_two_regime=cfg.latent_ppm_two_regime,
+            latent_ppm_prior_std=cfg.latent_ppm_prior_std,
         )
         self.latent_ce = BagLatentCEEstimator(n_energies=cfg.n_energies, n_adducts=cfg.n_adducts)
+
+        if cfg.cut_chem_feats:
+            self.bond_chem_proj: nn.Linear | None = nn.Linear(N_BOND_CHEM_FEAT, d, bias=False)
+            nn.init.zeros_(self.bond_chem_proj.weight)
+            self.cut_set_mlp: nn.Sequential | None = nn.Sequential(nn.Linear(N_CUT_SET_FEAT, d), nn.GELU(), nn.Linear(d, d))
+            nn.init.zeros_(self.cut_set_mlp[-1].weight)
+            nn.init.zeros_(self.cut_set_mlp[-1].bias)
+            self.max_cut_proj: nn.Linear | None = nn.Linear(d, d, bias=False)
+            nn.init.zeros_(self.max_cut_proj.weight)
+        else:
+            self.bond_chem_proj = None
+            self.cut_set_mlp = None
+            self.max_cut_proj = None
 
         if cfg.use_local_fg:
             self.local_fg_frag_mlp = nn.Sequential(nn.Linear(N_LOCAL_FG_POOLED, d), nn.GELU(), nn.Linear(d, d))
@@ -730,7 +809,148 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
             outs.append(self.ion_mode_head.mlp_out)
         if self.adduct_energy_film is not None:
             outs.append(self.adduct_energy_film.out)
+        if self.bond_chem_proj is not None:
+            outs.append(self.bond_chem_proj)
+        if self.cut_set_mlp is not None:
+            outs.append(self.cut_set_mlp[-1])
+        if self.max_cut_proj is not None:
+            outs.append(self.max_cut_proj)
         return tuple(outs)
+
+    def _compute_bond_chem(self, indexed: dict[str, torch.Tensor]) -> torch.Tensor:
+        bond_tok = indexed["bond_tok"]
+        B = bond_tok.shape[0]
+        dev = bond_tok.device
+        if B == 0:
+            return torch.zeros((0, N_BOND_CHEM_FEAT), device=dev, dtype=torch.float32)
+        tf = indexed["tok_feat"]
+        T = tf.shape[0]
+        elem = tf[:, 0]
+        deg = tf[:, 1]
+        nh = tf[:, 2].float()
+        chg = (tf[:, 3] != 2).float()
+        arom = tf[:, 4] > 0
+        rcnt = tf[:, 5]
+        rmin = tf[:, 6]
+        hyb = tf[:, 7]
+        is_c = elem == _C_ELEM_IDX
+        is_het = (elem != _C_ELEM_IDX) & (elem != _H_ELEM_IDX)
+
+        bf = indexed["bond_feat"]
+        bt = bf[:, 0]
+        conj = bf[:, 1] > 0
+        in_ring = bf[:, 2] > 0
+        u = bond_tok[:, 0].clamp(0, max(T - 1, 0))
+        v = bond_tok[:, 1].clamp(0, max(T - 1, 0))
+
+        adj_arom = torch.zeros((T,), device=dev, dtype=torch.float32)
+        adj_arom.scatter_reduce_(0, u, arom[v].float(), reduce="amax", include_self=True)
+        adj_arom.scatter_reduce_(0, v, arom[u].float(), reduce="amax", include_self=True)
+        sp2_v = ((hyb[v] == 2) | (bt >= 2)).float()
+        sp2_u = ((hyb[u] == 2) | (bt >= 2)).float()
+        adj_sp2 = torch.zeros((T,), device=dev, dtype=torch.float32)
+        adj_sp2.scatter_reduce_(0, u, sp2_v, reduce="amax", include_self=True)
+        adj_sp2.scatter_reduce_(0, v, sp2_u, reduce="amax", include_self=True)
+        adj_het = torch.zeros((T,), device=dev, dtype=torch.float32)
+        adj_het.scatter_reduce_(0, u, is_het[v].float(), reduce="amax", include_self=True)
+        adj_het.scatter_reduce_(0, v, is_het[u].float(), reduce="amax", include_self=True)
+
+        is_rot = (bt == 1) & (~in_ring) & (~conj) & (deg[u] >= 2) & (deg[v] >= 2)
+        is_chet = (is_c[u] & is_het[v]) | (is_het[u] & is_c[v])
+        is_hhet = is_het[u] & is_het[v]
+        is_cc_unact = is_c[u] & is_c[v] & (bt == 1) & (~conj) & (~arom[u]) & (~arom[v])
+        is_arom_b = bt == 4
+        is_benz = (bt == 1) & ((arom[u] & ~arom[v]) | (arom[v] & ~arom[u]) | ((adj_arom[u] > 0.5) & ~arom[u]) | ((adj_arom[v] > 0.5) & ~arom[v]))
+        is_allyl = (bt == 1) & ((adj_sp2[u] > 0.5) | (adj_sp2[v] > 0.5))
+        is_ahet = (bt == 1) & ((adj_het[u] > 0.5) | (adj_het[v] > 0.5))
+        is_smring = in_ring & (((rmin[u] >= 3) & (rmin[u] <= 4)) | ((rmin[v] >= 3) & (rmin[v] <= 4)))
+        is_fused = in_ring & ((rcnt[u] >= 2) | (rcnt[v] >= 2))
+        end_h = (nh[u] + nh[v]) * 0.25
+        end_chg = ((chg[u] > 0.5) | (chg[v] > 0.5)).float()
+        return torch.stack(
+            (
+                is_rot.float(),
+                is_chet.float(),
+                is_hhet.float(),
+                is_cc_unact.float(),
+                is_arom_b.float(),
+                is_benz.float(),
+                is_allyl.float(),
+                is_ahet.float(),
+                is_smring.float(),
+                is_fused.float(),
+                end_h,
+                end_chg,
+            ),
+            dim=-1,
+        )
+
+    def _compute_cut_set_features(
+        self,
+        indexed: dict[str, torch.Tensor],
+        bond_chem: torch.Tensor,
+        cb: torch.Tensor,
+    ) -> torch.Tensor:
+        SL = cb.shape[0]
+        dev = cb.device
+        B = bond_chem.shape[0]
+        if B == 0 or SL == 0:
+            return torch.zeros((SL, N_CUT_SET_FEAT), device=dev, dtype=torch.float32)
+        valid = cb >= 0
+        cbs = cb.clamp(min=0, max=max(B - 1, 0))
+        bf_ring = (indexed["bond_feat"][:, 2] > 0).float()
+        v_f = valid.float()
+        n_ring = (bf_ring[cbs] * v_f).sum(dim=1)
+        n_arom = (bond_chem[:, 4][cbs] * v_f).sum(dim=1)
+        n_rot = (bond_chem[:, 0][cbs] * v_f).sum(dim=1)
+        n_chet = (bond_chem[:, 1][cbs] * v_f).sum(dim=1)
+        n_unact = (bond_chem[:, 3][cbs] * v_f).sum(dim=1)
+        n_smring = (bond_chem[:, 8][cbs] * v_f).sum(dim=1)
+
+        pc = indexed["pair_code"]
+        rows, L, _ = pc.shape
+        pc_flat = pc.view(rows * L, L)
+        btok = indexed["bond_tok"]
+        T_max = max(rows * L - 1, 0)
+        bu_all = btok[:, 0].clamp(0, T_max)
+        bv_all = btok[:, 1].clamp(0, T_max)
+        min_spd = torch.full((SL,), 16.0, device=dev, dtype=torch.float32)
+        has_pair = torch.zeros((SL,), device=dev, dtype=torch.bool)
+        if cb.shape[1] >= 2:
+            for i in range(cb.shape[1]):
+                for j in range(i + 1, cb.shape[1]):
+                    ok = valid[:, i] & valid[:, j]
+                    ui, vi = bu_all[cbs[:, i]], bv_all[cbs[:, i]]
+                    uj, vj = bu_all[cbs[:, j]], bv_all[cbs[:, j]]
+                    luj = torch.remainder(uj, L)
+                    lvj = torch.remainder(vj, L)
+                    s1 = (pc_flat[ui, luj] // N_BOND_CODES).float()
+                    s2 = (pc_flat[ui, lvj] // N_BOND_CODES).float()
+                    s3 = (pc_flat[vi, luj] // N_BOND_CODES).float()
+                    s4 = (pc_flat[vi, lvj] // N_BOND_CODES).float()
+                    sp_ij = torch.minimum(torch.minimum(s1, s2), torch.minimum(s3, s4)).clamp(0.0, 15.0)
+                    min_spd = torch.where(ok, torch.minimum(min_spd, sp_ij), min_spd)
+                    has_pair = has_pair | ok
+        min_spd_f = torch.where(has_pair, min_spd / 10.0, torch.zeros_like(min_spd))
+        fc = indexed["frag_cuts"]
+        is_rda = ((fc == 2) & (n_ring >= 1.5) & has_pair & (min_spd <= 3.5)).float()
+        is_multi_ring = ((fc == 2) & (n_ring >= 1.5) & has_pair & (min_spd >= 4.0)).float()
+        is_ring_exo = ((fc >= 2) & (n_ring >= 0.5) & (n_rot >= 0.5)).float()
+        return torch.stack(
+            (
+                n_ring / 3.0,
+                n_arom / 3.0,
+                n_rot / 3.0,
+                n_chet / 3.0,
+                n_unact / 3.0,
+                n_smring / 3.0,
+                min_spd_f,
+                is_rda,
+                is_multi_ring,
+                is_ring_exo,
+            ),
+            dim=-1,
+        )
 
     def _encode_formula_rows(self, batch: dict[str, torch.Tensor], n_mols: int) -> torch.Tensor:
         f_sub = batch["formula_vec"].float()
@@ -859,6 +1079,11 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
         a_in, a_out = bond_tok.flatten(), bond_tok.flip(1).flatten()
         bond_table = torch.cat([e.weight for e in self.bond_feat_emb]) @ w_bond.T
         bond = multi_hot(indexed["bond_feat"], [e.num_embeddings for e in self.bond_feat_emb]).to(act) @ bond_table.to(act)
+        bond_chem: torch.Tensor | None = None
+        if self.bond_chem_proj is not None:
+            with torch.no_grad():
+                bond_chem = self._compute_bond_chem(indexed)
+            bond = bond + self.bond_chem_proj(bond_chem.to(act))
         ends = F.linear(gather(atom_h.to(act), a_in), w_in.to(act)) + F.linear(gather(atom_h.to(act), a_out), w_out.to(act))
         g = self.cut_mlp[1](ends + bond.repeat_interleave(2, 0) + first.bias.to(act))
         with torch.autocast(dev, enabled=False):
@@ -932,6 +1157,17 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                         + gather(cuts_table, indexed["frag_cuts"])
                     )
                 frag = self.frag_mlp[1:](h.to(act))
+
+        if self.cut_set_mlp is not None and bond_chem is not None:
+            with torch.no_grad():
+                cs_feat = self._compute_cut_set_features(indexed, bond_chem, cb)
+            frag = frag + self.cut_set_mlp(cs_feat.to(frag.dtype))
+            if self.max_cut_proj is not None and B > 0:
+                cut_pad = torch.cat((cut_db, cut_db.new_full((1, d), -1e4)), dim=0)
+                c_max = cut_pad[directed].amax(dim=1)
+                has_cut = (cb >= 0).any(dim=1)
+                c_max = torch.where(has_cut[:, None], c_max, torch.zeros_like(c_max))
+                frag = frag + self.max_cut_proj(c_max.to(frag.dtype))
 
         fg_slot_bias = None
         if self.local_fg_frag_mlp is not None:
@@ -1267,6 +1503,9 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
         return_frag_cal: bool = False,
         delta_ppm: float = 0.0,
         ce_shift: float = 0.0,
+        spec_pair: torch.Tensor | None = None,
+        spec_weight: torch.Tensor | None = None,
+        n_pairs: int = 0,
     ) -> dict[str, torch.Tensor]:
         full = batch | matching
         dev = batch["row_spec"].device
@@ -1370,6 +1609,8 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
 
             post_iso_censor = bool(use_iso and self.isophys_cfg.censored_floor and self.isophys_cfg.post_isotope_censor)
             need_peak_u = bool(return_bilateral_inputs or (self.isophys_cfg.cos_loss_weight > 0.0))
+            use_latent_ppm = bool(self.obs.latent_ppm_deltas is not None)
+            spec_delta_ppm_hat: torch.Tensor | None = None
 
             if dev.type == "cuda":
                 iv_m, ep, ei, dm, emz, info = _compact_op(
@@ -1394,17 +1635,30 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                 else:
                     log_p_use, iv_use_mask, iv_edge = log_p_det, item_valid, iv_m
 
-                transpose = torch.is_grad_enabled() and any(
-                    x.requires_grad for x in (log_p_use, t, self.obs.offset_ppm, self.obs.log_sigma_ppm, self.obs.log_sigma_abs)
-                )
-                offset_use = self.obs.offset_ppm if delta_ppm == 0.0 else (self.obs.offset_ppm + float(delta_ppm))
-                edge_out, _edge_z, peak_u, *_ = _edge_op(
-                    log_p_use.contiguous(), t.contiguous(), iv_edge, m_rs, full["peak_spec"], w_safe.contiguous(),
-                    dom_zero, full["mode"], full["log_range"], ep, ei, dm, emz,
-                    offset_use, self.obs.log_sigma_ppm, self.obs.log_sigma_abs,
-                    full["spec_valid"], None, True, transpose, need_peak_u,
-                )
-                spec_ll, explained = edge_out[:, 0], edge_out[:, 1]
+                if use_latent_ppm:
+                    off_g, lp_g, log_prior, beta_cal = self.obs.latent_ppm_hypotheses(delta_ppm)
+                    transpose = torch.is_grad_enabled() and any(
+                        x.requires_grad for x in (log_p_use, t, off_g, lp_g, self.obs.log_sigma_abs)
+                    )
+                    edge_out_m, _edge_z, u_m, *_ = _edge_multi_op(
+                        log_p_use.contiguous(), t.contiguous(), iv_edge, m_rs, full["peak_spec"], w_safe.contiguous(),
+                        full["mode"], full["log_range"], ep, ei, dm, emz,
+                        off_g, lp_g, self.obs.log_sigma_abs.reshape(-1)[:1].contiguous(),
+                        full["spec_valid"], True, transpose, need_peak_u,
+                    )
+                    ll_m, expl_m = edge_out_m[:, :, 0], edge_out_m[:, :, 1]
+                else:
+                    transpose = torch.is_grad_enabled() and any(
+                        x.requires_grad for x in (log_p_use, t, self.obs.offset_ppm, self.obs.log_sigma_ppm, self.obs.log_sigma_abs)
+                    )
+                    offset_use = self.obs.offset_ppm if delta_ppm == 0.0 else (self.obs.offset_ppm + float(delta_ppm))
+                    edge_out, _edge_z, peak_u, *_ = _edge_op(
+                        log_p_use.contiguous(), t.contiguous(), iv_edge, m_rs, full["peak_spec"], w_safe.contiguous(),
+                        dom_zero, full["mode"], full["log_range"], ep, ei, dm, emz,
+                        offset_use, self.obs.log_sigma_ppm, self.obs.log_sigma_abs,
+                        full["spec_valid"], None, True, transpose, need_peak_u,
+                    )
+                    spec_ll, explained = edge_out[:, 0], edge_out[:, 1]
                 n_edges, edge_overflow, hit_overflow = info[0], info[1], info[2]
             else:
                 match_in = (full | iso) if use_iso and iso is not None else full
@@ -1428,16 +1682,71 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                         log_p_use = self.apply_censored_floor(log_p_use, iv_use_mask, m_rs, log_f_eff, sigma_det, S, presorted=True)
                 else:
                     log_p_use, iv_use_mask = log_p_det, item_valid
-                offset_use = self.obs.offset_ppm if delta_ppm == 0.0 else (self.obs.offset_ppm + float(delta_ppm))
-                lik = mixture_likelihood(
-                    (match_in | fields) | {"peak_w": w_safe, "domain_id": dom_zero},
-                    log_p_use, t, offset_use, self.obs.log_sigma_ppm, self.obs.log_sigma_abs,
-                    per_peak=True, peak_signal=need_peak_u,
-                )
-                spec_ll, explained = lik["spec_ll"], lik["explained"]
-                peak_u = lik.get("peak_signal", None)
+                if use_latent_ppm:
+                    off_g, lp_g, log_prior, beta_cal = self.obs.latent_ppm_hypotheses(delta_ppm)
+                    ll_list, ex_list, u_list = [], [], []
+                    lik_in = (match_in | fields) | {"peak_w": w_safe, "domain_id": dom_zero}
+                    for m_i in range(int(lp_g.shape[0])):
+                        lik_m = mixture_likelihood(
+                            lik_in, log_p_use, t, off_g[m_i : m_i + 1], lp_g[m_i : m_i + 1], self.obs.log_sigma_abs,
+                            per_peak=True, peak_signal=need_peak_u,
+                        )
+                        ll_list.append(lik_m["spec_ll"])
+                        ex_list.append(lik_m["explained"])
+                        if need_peak_u:
+                            u_list.append(lik_m["peak_signal"])
+                    ll_m = torch.stack(ll_list, dim=-1)
+                    expl_m = torch.stack(ex_list, dim=-1)
+                    u_m = torch.stack(u_list, dim=-1) if need_peak_u else None
+                else:
+                    offset_use = self.obs.offset_ppm if delta_ppm == 0.0 else (self.obs.offset_ppm + float(delta_ppm))
+                    lik = mixture_likelihood(
+                        (match_in | fields) | {"peak_w": w_safe, "domain_id": dom_zero},
+                        log_p_use, t, offset_use, self.obs.log_sigma_ppm, self.obs.log_sigma_abs,
+                        per_peak=True, peak_signal=need_peak_u,
+                    )
+                    spec_ll, explained = lik["spec_ll"], lik["explained"]
+                    peak_u = lik.get("peak_signal", None)
                 ep, ei, dm, emz = fields["e_peak"], fields["e_item"], fields["e_dmz"], fields["e_mz"]
                 n_edges, edge_overflow, hit_overflow = info["edges"], info["edge_overflow"], info["hit_overflow"]
+
+            if use_latent_ppm:
+                M_cal = int(lp_g.shape[0])
+                sv_f = full["spec_valid"].float()
+                sw_cal = (spec_weight.float().clamp(min=0.0) if spec_weight is not None else torch.ones((S,), device=dev, dtype=torch.float32)) * sv_f
+                mode_idx = full["mode"].long().clamp(0, 1)
+                if spec_pair is not None and n_pairs > 0:
+                    g_id = (spec_pair.long().clamp(0, n_pairs - 1) * 2 + mode_idx)
+                    n_grp = n_pairs * 2
+                else:
+                    g_id = torch.arange(S, device=dev, dtype=torch.long)
+                    n_grp = S
+                grp_ll = torch.zeros((n_grp, M_cal), device=dev, dtype=torch.float32)
+                grp_ll.index_add_(0, g_id, sw_cal[:, None] * ll_m)
+                grp_w = torch.zeros((n_grp,), device=dev, dtype=torch.float32)
+                grp_w.index_add_(0, g_id, sw_cal)
+                grp_ll_avg = grp_ll / grp_w.clamp(min=1e-6)[:, None]
+                log_post = log_prior[None, :] + beta_cal * grp_ll_avg
+                q_grp = F.softmax(log_post, dim=-1)
+                log_q_grp = F.log_softmax(log_post, dim=-1)
+                kl_grp = (q_grp * (log_q_grp - log_prior[None, :])).sum(dim=-1) / beta_cal
+                q_s = q_grp[g_id]
+                spec_ll = torch.where(full["spec_valid"], (q_s * ll_m).sum(dim=-1) - kl_grp[g_id], torch.zeros((S,), device=dev, dtype=torch.float32))
+                explained = torch.where(full["spec_valid"], (q_s * expl_m).sum(dim=-1), torch.zeros((S,), device=dev, dtype=torch.float32))
+                off_per_s = off_g[:, mode_idx].transpose(0, 1)
+                spec_delta_ppm_hat = (q_s * off_per_s).sum(dim=-1)
+                if need_peak_u and u_m is not None:
+                    u_fin = torch.isfinite(u_m)
+                    u_any = u_fin.any(dim=-1)
+                    log_q_pk = log_q_grp[g_id][full["peak_spec"].long()]
+                    lse_in = torch.where(u_fin, log_q_pk + u_m, torch.full_like(u_m, -torch.inf))
+                    u_mx = lse_in.amax(dim=-1)
+                    u_mx_safe = torch.where(u_any, u_mx, torch.zeros_like(u_mx))
+                    u_sum = torch.where(u_fin, torch.exp((lse_in - u_mx_safe[:, None]).clamp(max=0.0)), torch.zeros_like(u_m)).sum(dim=-1)
+                    u_eff = u_mx_safe + torch.log(u_sum.clamp(min=1e-30))
+                    peak_u = torch.where(u_any, u_eff, torch.full_like(u_eff, -torch.inf))
+                else:
+                    peak_u = None
 
             obs_mask_miss = None
             if self.isophys_cfg.miss_low_mz_cutoff:
@@ -1456,10 +1765,18 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
                     ion_mz_est = m_mass.float()[:, None] + self.lane_neutral_delta[None, :] + ad_delta
                     obs_mask_miss = ion_mz_est >= cut_s[rs_m, None]
 
+            spec_pk_cnt = None
+            if self.isophys_cfg.unweighted_bernoulli_miss:
+                ps_cnt = full["peak_spec"].long()
+                pv_cnt = full["spec_valid"][ps_cnt] & (w_safe > 0.0)
+                spec_pk_cnt = segment_pool(pv_cnt.float()[:, None], ps_cnt, S, presorted=presorted)[:, 0]
+
             ll_miss, row_unmatched_lp, matched_mask = bernoulli_missing_score(
                 log_p_use, iv_use_mask, ei, n_edges, m_rs, full["spec_valid"], log_f_eff, sigma_det,
                 eps=self.isophys_cfg.bernoulli_miss_eps, presorted=True if use_iso else presorted,
                 observable_mask=obs_mask_miss,
+                unweighted=bool(self.isophys_cfg.unweighted_bernoulli_miss),
+                spec_peak_cnt=spec_pk_cnt,
             )
 
             need_cos = bool(self.isophys_cfg.cos_loss_weight > 0.0 and self.training and (not return_bilateral_inputs) and peak_u is not None)
@@ -1569,6 +1886,8 @@ class ForwardPhysicsTrunk(FragmentEncoding, nn.Module):
 
         if return_bilateral_inputs:
             assert peak_u is not None
+            if spec_delta_ppm_hat is not None:
+                out["spec_delta_ppm_hat"] = spec_delta_ppm_hat
             with torch.autocast(dev.type, enabled=False):
                 ps_l = full["peak_spec"].long()
                 peak_sig = peak_u.float() + F.logsigmoid(-t.float())

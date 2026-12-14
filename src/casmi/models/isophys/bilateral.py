@@ -319,7 +319,11 @@ def extract_peak_edge_features(
         ew_sum = segment_pool(ew[:, None], ep_safe, Q, presorted=ep_presorted)[:, 0].clamp(min=1e-12)
 
     q_e = ew / ew_sum[ep_safe]
-    dmz_ppm_e = (dm / emz.clamp(min=50.0) * 1e6 - float(delta_ppm)).clamp(-30.0, 30.0)
+    if "spec_delta_ppm_hat" in trunk_out:
+        ep_s_cal = batch["peak_spec"].long()[ep_safe]
+        dmz_ppm_e = (dm / emz.clamp(min=50.0) * 1e6 - trunk_out["spec_delta_ppm_hat"].detach().float()[ep_s_cal]).clamp(-30.0, 30.0)
+    else:
+        dmz_ppm_e = (dm / emz.clamp(min=50.0) * 1e6 - float(delta_ppm)).clamp(-30.0, 30.0)
     edge_row = ei_safe // n_items
     edge_col = ei_safe % n_items
     base_row = (iso_perm[edge_row] % R_base) if iso_perm is not None else edge_row
@@ -432,6 +436,8 @@ def pack_bilateral_bag_tokens(
     n_bags: int | None = None,
     spec_weight: torch.Tensor | None = None,
     bilat_v4_norm: bool = False,
+    skip_miss_sort: bool = False,
+    need_slate_v5: bool = False,
 ) -> dict[str, torch.Tensor]:
     dev = batch["peak_w"].device
     S = batch["spec_valid"].shape[0]
@@ -676,51 +682,71 @@ def pack_bilateral_bag_tokens(
     R_use = unm_lp.shape[0]
     m_pair = ip[m_rs]
     m_ok = torch.isfinite(unm_lp) & sv[m_rs]
-    m_lp_q = torch.round((-unm_lp.detach().float().clamp(-50.0, 0.0)) * 1024.0).long().clamp(0, 65535)
-    if bilat_v4_norm and "row_formula" in matching:
+
+    miss_summary: torch.Tensor | None = None
+    if need_slate_v5:
         with torch.no_grad():
-            iso_perm = trunk_out.get("iso_perm")
-            R_base_m = matching["row_formula"].shape[0]
-            r_base_m = (iso_perm % R_base_m) if iso_perm is not None else torch.arange(R_use, device=dev, dtype=torch.int64)
-            m_form = matching["row_formula"].long()[r_base_m]
-            f_max = int(batch["formula_vec"].shape[0]) + 1
-            pf_key = m_pair * f_max + m_form
-            pf_sort_key = torch.where(m_ok, (pf_key << 16) | m_lp_q, torch.full_like(pf_key, ((n_pairs + 1) * f_max) << 16))
-            pf_ord = torch.argsort(pf_sort_key, stable=True)
-            pf_sorted = pf_key[pf_ord]
-            is_first_pf = torch.ones_like(m_ok)
-            if R_use > 1:
-                is_first_pf[1:] = pf_sorted[1:] != pf_sorted[:-1]
-            dedup_ok = torch.zeros_like(m_ok)
-            dedup_ok.scatter_(0, pf_ord, is_first_pf & m_ok[pf_ord])
-            m_ok = dedup_ok
-    m_key = torch.where(m_ok, (m_pair << 16) | m_lp_q, torch.full_like(m_pair, (n_pairs + 1) << 16))
-    m_ord = torch.argsort(m_key, stable=True)
-    mp_ord = m_pair[m_ord]
-    mok_ord = m_ok[m_ord]
-    m_cnt = torch.zeros((n_pairs,), device=dev, dtype=torch.int64).index_add_(0, m_pair, m_ok.long())
-    m_off = torch.cumsum(m_cnt, 0) - m_cnt
-    r_pos = torch.arange(R_use, device=dev, dtype=torch.int64)
-    m_rk = r_pos - m_off[mp_ord]
-    m_slot_ok = mok_ord & (m_rk < m_miss)
+            exc_r = (trunk_out["row_unmatched_lp"].detach().float() - trunk_out["log_f_eff"].detach().float()[m_rs]).clamp(-15.0, 15.0)
+            exc_v = torch.where(m_ok, exc_r, torch.full_like(exc_r, -1e9))
+            pair_max_exc = torch.full((n_pairs,), -1e9, device=dev, dtype=torch.float32)
+            pair_max_exc.scatter_reduce_(0, m_pair, exc_v, reduce="amax", include_self=True)
+            pair_max_exc = torch.where(pair_max_exc > -1e8, pair_max_exc, torch.zeros_like(pair_max_exc))
+            is_bright = (m_ok & (exc_r > 0.0)).float()
+            pair_bright_cnt = torch.zeros((n_pairs,), device=dev, dtype=torch.float32).index_add_(0, m_pair, is_bright)
+            miss_summary = torch.stack((pair_max_exc, torch.log1p(pair_bright_cnt)), dim=-1)
 
-    miss_sent = n_pairs * m_miss
-    miss_r_buf = torch.zeros((miss_sent + 1,), device=dev, dtype=torch.int64)
-    miss_v_buf = torch.zeros((miss_sent + 1,), device=dev, dtype=torch.bool)
-    m_flat = torch.where(m_slot_ok, mp_ord * m_miss + m_rk.clamp(0, m_miss - 1), torch.full_like(mp_ord, miss_sent))
-    miss_r_buf.scatter_(0, m_flat, m_ord)
-    miss_v_buf.scatter_(0, m_flat, m_slot_ok)
-    miss_r = miss_r_buf[:miss_sent].view(n_pairs, m_miss)
-    miss_valid = miss_v_buf[:miss_sent].view(n_pairs, m_miss)
+    if skip_miss_sort:
+        miss_r = torch.zeros((n_pairs, m_miss), device=dev, dtype=torch.int64)
+        miss_valid = torch.zeros((n_pairs, m_miss), device=dev, dtype=torch.bool)
+        mr_s = torch.zeros((n_pairs, m_miss), device=dev, dtype=torch.int64)
+        mr_ce = torch.zeros((n_pairs, m_miss), device=dev, dtype=torch.float32)
+        miss_feat = torch.zeros((n_pairs, m_miss, 4), device=dev, dtype=torch.float32)
+    else:
+        m_lp_q = torch.round((-unm_lp.detach().float().clamp(-50.0, 0.0)) * 1024.0).long().clamp(0, 65535)
+        if bilat_v4_norm and "row_formula" in matching:
+            with torch.no_grad():
+                iso_perm = trunk_out.get("iso_perm")
+                R_base_m = matching["row_formula"].shape[0]
+                r_base_m = (iso_perm % R_base_m) if iso_perm is not None else torch.arange(R_use, device=dev, dtype=torch.int64)
+                m_form = matching["row_formula"].long()[r_base_m]
+                f_max = int(batch["formula_vec"].shape[0]) + 1
+                pf_key = m_pair * f_max + m_form
+                pf_sort_key = torch.where(m_ok, (pf_key << 16) | m_lp_q, torch.full_like(pf_key, ((n_pairs + 1) * f_max) << 16))
+                pf_ord = torch.argsort(pf_sort_key, stable=True)
+                pf_sorted = pf_key[pf_ord]
+                is_first_pf = torch.ones_like(m_ok)
+                if R_use > 1:
+                    is_first_pf[1:] = pf_sorted[1:] != pf_sorted[:-1]
+                dedup_ok = torch.zeros_like(m_ok)
+                dedup_ok.scatter_(0, pf_ord, is_first_pf & m_ok[pf_ord])
+                m_ok = dedup_ok
+        m_key = torch.where(m_ok, (m_pair << 16) | m_lp_q, torch.full_like(m_pair, (n_pairs + 1) << 16))
+        m_ord = torch.argsort(m_key, stable=True)
+        mp_ord = m_pair[m_ord]
+        mok_ord = m_ok[m_ord]
+        m_cnt = torch.zeros((n_pairs,), device=dev, dtype=torch.int64).index_add_(0, m_pair, m_ok.long())
+        m_off = torch.cumsum(m_cnt, 0) - m_cnt
+        r_pos = torch.arange(R_use, device=dev, dtype=torch.int64)
+        m_rk = r_pos - m_off[mp_ord]
+        m_slot_ok = mok_ord & (m_rk < m_miss)
 
-    mr_s = m_rs[miss_r]
-    mr_lp = torch.where(miss_valid, unm_lp[miss_r].clamp(-20.0, 0.0), torch.zeros((n_pairs, m_miss), device=dev, dtype=torch.float32))
-    mr_lf = scale_grad(trunk_out["log_f_eff"].float(), grad_scale)[mr_s]
-    mr_exc = (mr_lp - mr_lf).clamp(-15.0, 15.0)
-    mr_det = torch.sigmoid(mr_exc / 0.5)
-    mr_ce = ce_hat_s[mr_s]
-    miss_feat = torch.stack((mr_lp / 10.0, mr_exc / 5.0, mr_det, mr_ce / 100.0), dim=-1)
-    miss_feat = torch.where(miss_valid[..., None], miss_feat, torch.zeros_like(miss_feat))
+        miss_sent = n_pairs * m_miss
+        miss_r_buf = torch.zeros((miss_sent + 1,), device=dev, dtype=torch.int64)
+        miss_v_buf = torch.zeros((miss_sent + 1,), device=dev, dtype=torch.bool)
+        m_flat = torch.where(m_slot_ok, mp_ord * m_miss + m_rk.clamp(0, m_miss - 1), torch.full_like(mp_ord, miss_sent))
+        miss_r_buf.scatter_(0, m_flat, m_ord)
+        miss_v_buf.scatter_(0, m_flat, m_slot_ok)
+        miss_r = miss_r_buf[:miss_sent].view(n_pairs, m_miss)
+        miss_valid = miss_v_buf[:miss_sent].view(n_pairs, m_miss)
+
+        mr_s = m_rs[miss_r]
+        mr_lp = torch.where(miss_valid, unm_lp[miss_r].clamp(-20.0, 0.0), torch.zeros((n_pairs, m_miss), device=dev, dtype=torch.float32))
+        mr_lf = scale_grad(trunk_out["log_f_eff"].float(), grad_scale)[mr_s]
+        mr_exc = (mr_lp - mr_lf).clamp(-15.0, 15.0)
+        mr_det = torch.sigmoid(mr_exc / 0.5)
+        mr_ce = ce_hat_s[mr_s]
+        miss_feat = torch.stack((mr_lp / 10.0, mr_exc / 5.0, mr_det, mr_ce / 100.0), dim=-1)
+        miss_feat = torch.where(miss_valid[..., None], miss_feat, torch.zeros_like(miss_feat))
 
     q_w_valid = torch.where(obs_valid, q_w, torch.zeros_like(q_w))
     w_tot_pair = q_w_valid.sum(dim=1).clamp(min=1e-6)
@@ -894,7 +920,7 @@ def pack_bilateral_bag_tokens(
             out_pack["atom_h_pair"] = atom_h_pair
             out_pack["atom_valid"] = atom_valid
 
-    if need_scan_veto:
+    if need_scan_veto or need_slate_v5:
         with torch.no_grad():
             s_pair_key = torch.where(sv, ip, torch.full_like(ip, n_pairs))
             s_ord_v = torch.argsort(s_pair_key, stable=True)
@@ -904,9 +930,22 @@ def pack_bilateral_bag_tokens(
             s_rank_ord = torch.arange(S, device=dev, dtype=torch.int64) - sp_off[sp_ord_v]
             scan_local = torch.zeros((S,), device=dev, dtype=torch.int64)
             scan_local.scatter_(0, s_ord_v, s_rank_ord)
-            obs_local = scan_local[q_s].clamp(0, MAX_SCANS_VETO - 1)
-            miss_local = scan_local[mr_s].clamp(0, MAX_SCANS_VETO - 1)
-            out_pack["tok_local_scan"] = torch.cat((obs_local, miss_local), dim=1)
+            if need_scan_veto:
+                obs_local = scan_local[q_s].clamp(0, MAX_SCANS_VETO - 1)
+                miss_local = scan_local[mr_s].clamp(0, MAX_SCANS_VETO - 1)
+                out_pack["tok_local_scan"] = torch.cat((obs_local, miss_local), dim=1)
+            if need_slate_v5:
+                sc_ok = sv & (scan_local < MAX_SCANS_VETO)
+                sl_sent = n_pairs * MAX_SCANS_VETO
+                sl_flat = torch.where(sc_ok, ip * MAX_SCANS_VETO + scan_local.clamp(0, MAX_SCANS_VETO - 1), torch.full_like(ip, sl_sent))
+                sl_ll_buf = torch.zeros((sl_sent + 1,), device=dev, dtype=torch.float32)
+                sl_w_buf = torch.zeros((sl_sent + 1,), device=dev, dtype=torch.float32)
+                sl_ll_buf.scatter_(0, sl_flat, trunk_out["spec_ll"].detach().float())
+                sl_w_buf.scatter_(0, sl_flat, torch.where(sc_ok, sw_s, torch.zeros_like(sw_s)))
+                out_pack["scan_ll_cp"] = sl_ll_buf[:sl_sent].view(n_pairs, MAX_SCANS_VETO)
+                out_pack["scan_w_cp"] = sl_w_buf[:sl_sent].view(n_pairs, MAX_SCANS_VETO)
+                if miss_summary is not None:
+                    out_pack["miss_summary"] = miss_summary
 
     return out_pack
 
