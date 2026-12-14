@@ -8,6 +8,7 @@ import polars as pl
 from rdkit import Chem
 from rdkit.Chem import rdFingerprintGenerator
 
+from casmi.core.chem import normalize_adduct_alias
 from casmi.models.generate import edit_beam, switch
 from casmi.pipeline.crossfit import ROOT
 
@@ -204,8 +205,47 @@ def load_ref_spectra_by_key(
     *,
     train_path: Path = ROOT / "data/raw/competition/train.parquet",
     use_extlib: bool = True,
+    analog_index: object | None = None,
+    removed_rows: np.ndarray | None = None,
 ) -> dict[tuple[str, str], np.ndarray]:
-    if not keys or not train_path.is_file():
+    if not keys:
+        return {}
+    if analog_index is not None:
+        rem_set = (
+            {int(r) for r in np.asarray(removed_rows, dtype=np.int64).tolist()}
+            if (removed_rows is not None and len(removed_rows) > 0)
+            else None
+        )
+        best_mem: dict[tuple[str, str], tuple[int, np.ndarray]] = {}
+        for pidx in getattr(analog_index, "by_pol", {}).values():
+            n_rep = len(pidx.keys)
+            for j in range(n_rep):
+                rk = str(pidx.keys[j])
+                ik = str(pidx.ik14s[j])
+                matched = rk if rk in keys else (ik if ik in keys else "")
+                if not matched:
+                    continue
+                if rem_set is not None and int(pidx.row_ids[j]) in rem_set:
+                    continue
+                a = int(pidx.off[j])
+                b = int(pidx.off[j + 1])
+                n_pk = b - a
+                if n_pk < 3:
+                    continue
+                add_raw = str(pidx.adducts[j] or "")
+                add_norm = normalize_adduct_alias(add_raw) or add_raw
+                arr = np.column_stack(
+                    [np.asarray(pidx.mz[a:b], dtype=np.float64), np.asarray(pidx.inten[a:b], dtype=np.float64)]
+                )
+                prev = best_mem.get((matched, add_norm))
+                if prev is None or n_pk > prev[0]:
+                    best_mem[(matched, add_norm)] = (n_pk, arr)
+                if add_raw != add_norm:
+                    prev_raw = best_mem.get((matched, add_raw))
+                    if prev_raw is None or n_pk > prev_raw[0]:
+                        best_mem[(matched, add_raw)] = (n_pk, arr)
+        return {k: v[1] for k, v in best_mem.items()}
+    if not train_path.is_file():
         return {}
     struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
     ik_to_key: dict[str, str] = {}

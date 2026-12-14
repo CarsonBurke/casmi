@@ -9,7 +9,7 @@ from numba import njit
 from rdkit import Chem
 from rdkit.Chem import rdMolDescriptors
 
-from casmi.core.chem import ELEMENT_MASSES, formula_vector, parse_formula
+from casmi.core.chem import ELEMENT_MASSES, formula_vector, normalize_adduct_alias, parse_formula
 from casmi.models.generate import couple as gen_couple
 from casmi.pipeline.crossfit import ROOT, analog_edits, analog_engine
 
@@ -253,6 +253,44 @@ def _prep_subspec(mzs: np.ndarray, ins: np.ndarray, cutoff: float) -> tuple[np.n
     return np.ascontiguousarray(km[ord_k]), np.ascontiguousarray(ki[ord_k])
 
 
+class AnalogPseudoMS3Index:
+    def __init__(self, analog_index: object) -> None:
+        self.ref_smiles: dict[str, str] = dict(getattr(analog_index, "ref_smiles", {}))
+        self.by_pol: dict[int, object] = dict(getattr(analog_index, "by_pol", {}))
+        self.by_add: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        norm_cache: dict[str, str] = {}
+        parts: dict[str, list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = {}
+        for pol, pidx in self.by_pol.items():
+            pmz_arr = np.asarray(pidx.pmz, dtype=np.float64)
+            add_arr = pidx.adducts
+            n_rep = len(pmz_arr)
+            if n_rep == 0:
+                continue
+            by_a_local: dict[str, list[int]] = {}
+            for j in range(n_rep):
+                if not np.isfinite(pmz_arr[j]):
+                    continue
+                a_raw = add_arr[j]
+                if not a_raw:
+                    continue
+                a_s = str(a_raw)
+                a_n = norm_cache.get(a_s)
+                if a_n is None:
+                    a_n = normalize_adduct_alias(a_s) or a_s
+                    norm_cache[a_s] = a_n
+                by_a_local.setdefault(a_n, []).append(j)
+            for a_n, j_list in by_a_local.items():
+                idx_a = np.asarray(j_list, dtype=np.int64)
+                pol_a = np.full(len(idx_a), int(pol), dtype=np.int8)
+                parts.setdefault(a_n, []).append((pmz_arr[idx_a], pol_a, idx_a))
+        for a_n, plist in parts.items():
+            pmz_c = np.concatenate([p[0] for p in plist])
+            pol_c = np.concatenate([p[1] for p in plist])
+            idx_c = np.concatenate([p[2] for p in plist])
+            order = np.argsort(pmz_c, kind="mergesort")
+            self.by_add[a_n] = (pmz_c[order], pol_c[order], idx_c[order])
+
+
 def search_pseudo_ms3_cores(
     q_scans_by_mid: dict[str, list[dict]],
     detected_by_mid: dict[str, list[tuple[str, str, np.ndarray, float, float]]],
@@ -260,6 +298,8 @@ def search_pseudo_ms3_cores(
     *,
     train_path: Path = ROOT / "data/raw/competition/train.parquet",
     use_extlib: bool = True,
+    analog_index: object | None = None,
+    removed_rows: np.ndarray | None = None,
     pmz_tol: float = 0.02,
     peak_tol: float = 0.015,
     min_sim: float = 0.25,
@@ -267,7 +307,7 @@ def search_pseudo_ms3_cores(
     top_k_total: int = 24,
 ) -> dict[str, list[tuple[str, str, str, str, float]]]:
     out: dict[str, list[tuple[str, str, str, str, float]]] = {m: [] for m in detected_by_mid}
-    if not train_path.is_file():
+    if analog_index is None and not train_path.is_file():
         return out
 
     queries: list[tuple[str, str, str, str, float, np.ndarray, np.ndarray]] = []
@@ -305,6 +345,74 @@ def search_pseudo_ms3_cores(
                     target_windows.setdefault(add, []).append(ag_pmz)
 
     if not queries:
+        return out
+
+    if analog_index is not None:
+        pms3_idx = analog_index if isinstance(analog_index, AnalogPseudoMS3Index) else AnalogPseudoMS3Index(analog_index)
+        rem_row_set = (
+            {int(r) for r in np.asarray(removed_rows, dtype=np.int64).tolist()}
+            if (removed_rows is not None and len(removed_rows) > 0)
+            else None
+        )
+        prep_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray] | None] = {}
+        hits_by_mid_mem: dict[str, dict[tuple[str, str, str], tuple[str, float]]] = {}
+        for mid, p_role, p_form, add, ag_pmz, qm, qi in queries:
+            add_n = normalize_adduct_alias(add) or add
+            bucket = pms3_idx.by_add.get(add_n)
+            if bucket is None:
+                continue
+            ref_pmzs, ref_pols, ref_idxs = bucket
+            lo = int(np.searchsorted(ref_pmzs, ag_pmz - pmz_tol, "left"))
+            hi = int(np.searchsorted(ref_pmzs, ag_pmz + pmz_tol, "right"))
+            if hi <= lo:
+                continue
+            excl = exclude_by_mid.get(mid, set())
+            per_nl: dict[str, tuple[str, float]] = {}
+            for j in range(lo, hi):
+                pol_j = int(ref_pols[j])
+                rj = int(ref_idxs[j])
+                pidx = pms3_idx.by_pol[pol_j]
+                if rem_row_set is not None and int(pidx.row_ids[rj]) in rem_row_set:
+                    continue
+                rk = str(pidx.keys[rj])
+                ik = str(pidx.ik14s[rj])
+                if rk in excl or ik in excl:
+                    continue
+                smi = pms3_idx.ref_smiles.get(rk) or pms3_idx.ref_smiles.get(ik, "")
+                if not smi:
+                    continue
+                ck = (pol_j, rj)
+                if ck in prep_cache:
+                    prep = prep_cache[ck]
+                else:
+                    a = int(pidx.off[rj])
+                    b = int(pidx.off[rj + 1])
+                    prep = _prep_subspec(
+                        np.asarray(pidx.mz[a:b], dtype=np.float64),
+                        np.asarray(pidx.inten[a:b], dtype=np.float64),
+                        float(ref_pmzs[j]) - 0.5,
+                    )
+                    prep_cache[ck] = prep
+                if prep is None:
+                    continue
+                sim = float(_sqrt_cosine(qm, qi, prep[0], prep[1], peak_tol))
+                if sim < min_sim:
+                    continue
+                prev = per_nl.get(rk)
+                if prev is None or sim > prev[1]:
+                    per_nl[rk] = (smi, sim)
+            if not per_nl:
+                continue
+            ranked_nl = sorted(per_nl.items(), key=lambda kv: -kv[1][1])[:top_k_per_nl]
+            dm = hits_by_mid_mem.setdefault(mid, {})
+            for rk, (smi, sim) in ranked_nl:
+                pk = (rk, p_role, p_form)
+                prev = dm.get(pk)
+                if prev is None or sim > prev[1]:
+                    dm[pk] = (smi, sim)
+        for mid, dm in hits_by_mid_mem.items():
+            ranked = sorted(dm.items(), key=lambda kv: -kv[1][1])[:top_k_total]
+            out[mid] = [(rk, smi, p_role, p_form, sim) for (rk, p_role, p_form), (smi, sim) in ranked]
         return out
 
     struct = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "smiles", "train_ik14s"])

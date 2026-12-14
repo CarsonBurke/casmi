@@ -1000,6 +1000,8 @@ class InferenceAssets:
     analog_mk_aliases: dict[str, set[str]] | None = None
     c3_candidates: dict[str, list[dict]] | None = None
     c3_params: c3_gate.PostFusionSpliceParams = c3_gate.DEFAULT_SPLICE_PARAMS
+    c3_bayesian_params: c3_gate.BayesianInterleaveParams = c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
+    c3_online_engine: object | None = None
 
     @classmethod
     def load(
@@ -1199,22 +1201,29 @@ class InferenceAssets:
                 raise ValueError("cfg.use_analog_extlib=True but external libraries yielded 0 valid spectra")
             has_analog_extlib = bool(cfg.use_analog_extlib and getattr(analog_index, "n_ext_reps", 0) > 0)
 
+        c3_mode = cfg.effective_c3_mode()
         c3_candidates = None
         c3_params = replace(c3_gate.DEFAULT_SPLICE_PARAMS, interleave_cap=int(cfg.c3_max_inject))
-        if cfg.use_c3:
-            c3_candidates = _load_c3_candidates(art_dir)
+        c3_bayesian_params = c3_gate.DEFAULT_BAYESIAN_INTERLEAVE
+        if c3_mode != "off":
+            if c3_mode == "static":
+                c3_candidates = _load_c3_candidates(art_dir)
             c3_params_path = art_dir / "c3_gate.json"
             if c3_params_path.is_file():
                 p_dict = json.loads(c3_params_path.read_text(encoding="utf-8"))
                 if not isinstance(p_dict, dict):
                     raise ValueError(f"c3_gate.json must be a JSON object, got {type(p_dict).__name__}")
-                valid_keys = set(c3_gate.PostFusionSpliceParams.__dataclass_fields__.keys())
-                unknown = sorted(set(p_dict.keys()) - valid_keys)
-                if unknown:
-                    raise ValueError(f"unknown c3_gate.json fields: {unknown}")
-                c3_params = replace(c3_gate.PostFusionSpliceParams(**p_dict), interleave_cap=int(cfg.c3_max_inject))
+                bayes_keys = set(c3_gate.BayesianInterleaveParams.__dataclass_fields__.keys())
+                splice_keys = set(c3_gate.PostFusionSpliceParams.__dataclass_fields__.keys())
+                if cfg.c3_interleave == "bayesian" and set(p_dict.keys()) <= bayes_keys:
+                    c3_bayesian_params = c3_gate.BayesianInterleaveParams(**p_dict)
+                else:
+                    unknown = sorted(set(p_dict.keys()) - splice_keys)
+                    if unknown:
+                        raise ValueError(f"unknown c3_gate.json fields: {unknown}")
+                    c3_params = replace(c3_gate.PostFusionSpliceParams(**p_dict), interleave_cap=int(cfg.c3_max_inject))
 
-        return cls(
+        assets_obj = cls(
             device=device,
             stage1_kind=cfg.stage1_kind,
             cat=cat,
@@ -1235,7 +1244,20 @@ class InferenceAssets:
             has_analog_extlib=has_analog_extlib,
             c3_candidates=c3_candidates,
             c3_params=c3_params,
+            c3_bayesian_params=c3_bayesian_params,
         )
+        if c3_mode == "online":
+            c3_online = importlib.import_module("casmi.pipeline.crossfit.c3_online")
+            vocab_p, bank_p = c3_online.resolve_c3_vocab_paths([art_dir, static_root], cfg.c3_vocab_dir)
+            assets_obj.c3_online_engine = c3_online.OnlineC3Engine(
+                assets_obj,
+                vocab_path=vocab_p,
+                bank_path=bank_p,
+                gate_c1_max=cfg.c3_gate_c1_max,
+                gate_iso_max=cfg.c3_gate_iso_max,
+                max_iso_cands=cfg.c3_max_iso_cands,
+            )
+        return assets_obj
 
 
 def _get_analog_mk_aliases(assets: InferenceAssets) -> dict[str, set[str]]:
@@ -1274,9 +1296,16 @@ def predict_dataframe(
         raise ValueError("cfg.use_analog=True but assets.analog_index is None")
     if cfg.use_analog and cfg.use_analog_extlib and not assets.has_analog_extlib:
         raise ValueError("cfg.use_analog_extlib=True but assets.has_analog_extlib is False")
-    if cfg.use_c3 and assets.c3_candidates is None:
-        raise ValueError("cfg.use_c3=True but assets.c3_candidates is None")
+    c3_mode = cfg.effective_c3_mode()
+    if c3_mode == "static" and assets.c3_candidates is None:
+        raise ValueError("c3_mode='static' requires assets.c3_candidates")
+    if c3_mode == "online" and assets.c3_online_engine is None:
+        raise ValueError("c3_mode='online' requires assets.c3_online_engine")
 
+    has_c3_flag = bool(
+        (c3_mode == "static" and assets.c3_candidates is not None)
+        or (c3_mode == "online" and assets.c3_online_engine is not None)
+    )
     device = assets.device
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -1309,7 +1338,9 @@ def predict_dataframe(
             "has_analog_extlib": bool(
                 cfg.use_analog and cfg.use_analog_extlib and assets.analog_index is not None and assets.has_analog_extlib
             ),
-            "has_c3": bool(cfg.use_c3 and assets.c3_candidates is not None),
+            "has_c3": has_c3_flag,
+            "c3_mode": c3_mode,
+            "c3_interleave": cfg.c3_interleave,
             "resolved_electron_shift": bool(resolved_shift),
             "amp_dtype": amp_report,
             "force_fp16": casmi_device.force_fp16(),
@@ -1357,6 +1388,10 @@ def predict_dataframe(
     cand_prior: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_iso: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
     cand_an: list[np.ndarray] = [np.zeros(0, dtype=np.float64) for _ in range(n_mols)]
+    query_mass: list[float] = [float("nan")] * n_mols
+    bag_spectra_ref: object | None = None
+    bag_scans_by_mid: dict[str, np.ndarray] | None = None
+    raw_bags_by_idx: dict[int, list[dict]] = {}
     degraded_flags = [False] * n_mols
     error_msgs: dict[int, str] = {}
 
@@ -1386,6 +1421,7 @@ def predict_dataframe(
                     if len(finite_masses) == 0:
                         raise ValueError("no finite positive precursor mass")
                     mass_val = float(np.median(finite_masses))
+                    query_mass[i] = mass_val
                     dom_val = _domain_of(insts[use[0]])
                     scans_t = torch.from_numpy(padded[None, :]).to(device)
                     mass_t = torch.tensor([mass_val], dtype=torch.float64, device=device)
@@ -1461,11 +1497,14 @@ def predict_dataframe(
             ms = ms[np.isfinite(ms) & (ms > 0.0)]
             if len(ms):
                 mass[i] = float(np.median(ms))
+                query_mass[i] = mass[i]
                 valid_q[i] = True
             else:
                 if strict:
                     raise ValueError(f"{mol_ids[i]}: no finite positive precursor mass")
                 error_msgs[i] = f"{mol_ids[i]}: no finite positive precursor mass"
+        bag_spectra_ref = spectra_bag
+        bag_scans_by_mid = {mol_ids[i]: scans[i] for i in range(n_mols) if valid_q[i]}
         v_idx = np.flatnonzero(valid_q)
         if len(v_idx):
             use_prior = assets.bag_prior if cfg.alpha_prior != 0.0 else None
@@ -1535,6 +1574,8 @@ def predict_dataframe(
                     shift_pos=resolved_shift,
                     sel_cols=sel_cols,
                 )
+                for q_i, rb in zip(active_idx, raw_bags, strict=True):
+                    raw_bags_by_idx[q_i] = rb
                 iso_sel: list[np.ndarray] = []
                 iso_smis: list[list[str]] = []
                 for q_i in active_idx:
@@ -1714,6 +1755,84 @@ def predict_dataframe(
     if cfg.use_c1_gate and assets.c1_gate_model is not None and assets.c1_lib is not None:
         c1_hits_map = _search_c1_masked(df, assets.c1_lib, cfg, mask, resolved_shift, peaks_cache)
 
+    online_c3_cands: dict[str, list[dict]] = {}
+    c3_online_stats: dict | None = None
+    if c3_mode == "online" and cfg.c3_max_inject > 0 and assets.c3_online_engine is not None:
+        c3_active_idx = [i for i in range(n_mols) if not degraded_flags[i] and i not in error_msgs]
+        if c3_active_idx:
+            missing_rb_idx = [i for i in c3_active_idx if i not in raw_bags_by_idx]
+            if missing_rb_idx:
+                c3_mpk = (
+                    int(getattr(getattr(assets.isophys_model, "cfg", None), "eval_max_peaks", cfg.max_peaks))
+                    if assets.isophys_model is not None
+                    else cfg.max_peaks
+                )
+                extra_rb = _extract_raw_scans_clean(
+                    df,
+                    selected_groups,
+                    missing_rb_idx,
+                    max_scans=cfg.max_scans,
+                    max_peaks=c3_mpk,
+                    above_precursor_da=cfg.above_precursor_da,
+                    shift_pos=resolved_shift,
+                    sel_cols=sel_cols,
+                )
+                for q_i, rb in zip(missing_rb_idx, extra_rb, strict=True):
+                    raw_bags_by_idx[q_i] = rb
+            c3_mids = [mol_ids[i] for i in c3_active_idx]
+            c3_q_scans = {mol_ids[i]: raw_bags_by_idx.get(i, []) for i in c3_active_idx}
+            c3_q_mass = {mol_ids[i]: query_mass[i] for i in c3_active_idx}
+            c3_c1_s1: dict[str, float] = {}
+            c3_cat_iso: dict[str, float | None] = {}
+            c3_cat_top_smis: dict[str, list[str]] = {}
+            c3_cat_keys: dict[str, set[str]] = {}
+            for i in c3_active_idx:
+                mid = mol_ids[i]
+                gh = c1_hits_map.get(mid)
+                c3_c1_s1[mid] = float(gh[0]["s1"]) if gh else 0.0
+                smis_i = cand_smis[i]
+                n_c = len(smis_i)
+                if n_c > 0:
+                    sc_i = cfg.w_bag * cand_base[i] + cfg.alpha_prior * cand_prior[i]
+                    has_iso_i = cfg.use_isophys and not iso_skipped_deadline and len(cand_iso[i]) == n_c
+                    if has_iso_i:
+                        sc_i = sc_i + cfg.w_iso * cand_iso[i]
+                    if cfg.use_analog and len(cand_an[i]) == n_c:
+                        sc_i = sc_i + cfg.w_an * cand_an[i]
+                    ord_i = np.argsort(-sc_i, kind="stable")
+                    c3_cat_iso[mid] = float(cand_iso[i][int(ord_i[0])]) if has_iso_i else None
+                    c3_cat_top_smis[mid] = [smis_i[int(p)] for p in ord_i[:16].tolist() if smis_i[int(p)]]
+                    c3_cat_keys[mid] = {_cached_metric_key(s) for s in smis_i if s}
+                else:
+                    c3_cat_iso[mid] = None
+                    c3_cat_top_smis[mid] = []
+                    c3_cat_keys[mid] = set()
+            c3_rem_rows = mask.removed_rows if mask is not None else None
+            c3_rem_keys_raw = set(mask.removed_keys) if (mask is not None and mask.removed_keys) else None
+            c3_mk_aliases = (
+                _get_analog_mk_aliases(assets) if (c3_rem_keys_raw and assets.analog_index is not None) else None
+            )
+            c3_rem_keys = _expand_analog_removed_keys(assets.analog_index, c3_rem_keys_raw, c3_mk_aliases)
+            online_c3_cands, c3_online_stats = assets.c3_online_engine.generate_and_score(
+                c3_mids,
+                c3_q_scans,
+                c3_q_mass,
+                c1_s1_by_mid=c3_c1_s1,
+                cat_top1_iso_by_mid=c3_cat_iso,
+                cat_top_smis_by_mid=c3_cat_top_smis,
+                cat_keys_by_mid=c3_cat_keys,
+                analog_neighbors_by_mid=analog_neighbors_by_mol,
+                bag_spectra=bag_spectra_ref,
+                bag_scans_by_mid=bag_scans_by_mid,
+                removed_rows=c3_rem_rows,
+                removed_keys=c3_rem_keys,
+                per_mol_removed_keys=mask.per_mol_removed_keys if mask is not None else None,
+                strict=strict,
+                iso_tta_ppm=cfg.iso_tta_ppm,
+                iso_tta_ce=cfg.iso_tta_ce,
+                iso_pair_budget=cfg.iso_pair_budget,
+            )
+
     ranked_smiles: dict[str, list[str]] = {}
     ranked_keys: dict[str, list[str]] = {}
     n_fallbacks = 0
@@ -1755,7 +1874,12 @@ def predict_dataframe(
         try:
             smis = cand_smis[i]
             ghits = c1_hits_map.get(mid)
-            gen_cands = assets.c3_candidates.get(mid) if (cfg.use_c3 and assets.c3_candidates is not None) else None
+            if c3_mode == "online":
+                gen_cands = online_c3_cands.get(mid)
+            elif c3_mode == "static" and assets.c3_candidates is not None:
+                gen_cands = assets.c3_candidates.get(mid)
+            else:
+                gen_cands = None
             if not smis and not ghits and not gen_cands:
                 n_fallbacks += 1
                 smis_25, keys_25 = _dedup_top_k_with_keys((), k=MAX_RANK)
@@ -1822,14 +1946,20 @@ def predict_dataframe(
                         ranked_keys_pre.append(k_p)
                         ranked_smis_pre.append(s_p)
 
-            if cfg.use_c3 and cfg.c3_max_inject > 0 and gen_cands:
-                cat_top1_sc = float(np.max(sc)) if n_c > 0 else 0.0
-                cat_top1_iso = float(cand_iso[i][int(np.argmax(sc))]) if has_iso_i else 0.0
+            if c3_mode != "off" and cfg.c3_max_inject > 0 and gen_cands:
+                top_cat_idx = int(np.argmax(sc)) if n_c > 0 else -1
+                cat_top1_sc = float(sc[top_cat_idx]) if top_cat_idx >= 0 else 0.0
+                cat_top1_iso = float(cand_iso[i][top_cat_idx]) if (has_iso_i and top_cat_idx >= 0) else 0.0
+                cat_top1_prior = (
+                    float(cand_prior[i][top_cat_idx]) if (top_cat_idx >= 0 and len(cand_prior[i]) == n_c) else 0.0
+                )
+                use_bayesian = cfg.c3_interleave == "bayesian"
                 c3_params_eff = (
                     replace(assets.c3_params, promote_max=0)
                     if (cfg.use_isophys and not has_iso_i)
                     else assets.c3_params
                 )
+                rank_params = assets.c3_bayesian_params if use_bayesian else c3_params_eff
                 g_keys: list[str] = []
                 g_s1: list[float] = []
                 g_cr: list[float] = []
@@ -1837,8 +1967,12 @@ def predict_dataframe(
                 g_an: list[float] = []
                 g_pms3: list[float] = []
                 g_prior: list[float] = []
-                w_pms3 = float(getattr(c3_params_eff, "w_pms3_rank", 0.0))
-                w_prior_r = float(getattr(c3_params_eff, "w_prior_rank", 0.0))
+                w_s1_r = float(getattr(rank_params, "w_s1_rank", 1.0))
+                w_cr_r = float(getattr(rank_params, "w_cross_rank", 0.0))
+                w_iso_r = float(getattr(rank_params, "w_iso_rank", 0.0))
+                w_an_r = float(getattr(rank_params, "w_an_rank", 0.0))
+                w_pms3 = float(getattr(rank_params, "w_pms3_rank", 0.0))
+                w_prior_r = float(getattr(rank_params, "w_prior_rank", 0.0))
                 for gc in gen_cands:
                     gsmi = str(gc.get("smiles") or "")
                     if not gsmi:
@@ -1852,10 +1986,10 @@ def predict_dataframe(
                     pr_v = _safe_float(gc.get("prior"), 0.0)
                     if cfg.c3_splice_score is not None:
                         rank_sc = (
-                            s1_v
-                            + c3_params_eff.w_cross_rank * cr_v
-                            + c3_params_eff.w_iso_rank * iso_v
-                            + c3_params_eff.w_an_rank * an_v
+                            w_s1_r * s1_v
+                            + w_cr_r * cr_v
+                            + w_iso_r * iso_v
+                            + w_an_r * an_v
                             + w_pms3 * pms3_v
                             + w_prior_r * pr_v
                         )
@@ -1870,31 +2004,72 @@ def predict_dataframe(
                     g_pms3.append(pms3_v)
                     g_prior.append(pr_v)
                 if g_keys:
-                    splice_kw: dict[str, object] = {
-                        "w_bag": cfg.w_bag,
-                        "w_cross": cfg.w_cross,
-                        "w_iso": cfg.w_iso if has_iso_i else 0.0,
-                        "w_an": cfg.w_an if has_an_i else 0.0,
-                        "c1_prob": c1_prob,
-                        "max_rank": MAX_RANK,
-                        "params": c3_params_eff,
-                    }
-                    if any(v != 0.0 for v in g_pms3):
-                        splice_kw["gen_pms3"] = np.asarray(g_pms3, dtype=np.float64)
-                    if any(v != 0.0 for v in g_prior):
-                        splice_kw["gen_prior"] = np.asarray(g_prior, dtype=np.float64)
-                    spliced_keys = c3_gate.splice_c3_post_fusion(
-                        ranked_keys_pre,
-                        cat_top1_sc,
-                        cat_top1_iso,
-                        g_keys,
-                        np.asarray(g_s1, dtype=np.float64),
-                        np.asarray(g_cr, dtype=np.float64),
-                        np.asarray(g_iso, dtype=np.float64),
-                        np.asarray(g_an, dtype=np.float64),
-                        **splice_kw,
-                    )
-                    ranked_smis_pre = [key_to_smi[k_s] for k_s in spliced_keys if k_s in key_to_smi]
+                    g_pms3_arr = np.asarray(g_pms3, dtype=np.float64) if any(v != 0.0 for v in g_pms3) else None
+                    g_prior_arr = np.asarray(g_prior, dtype=np.float64) if any(v != 0.0 for v in g_prior) else None
+                    if use_bayesian:
+                        if float(c1_prob) < assets.c3_bayesian_params.c1_veto:
+                            cat_best_by_k: dict[str, tuple[float, float]] = {}
+                            for idx_c in range(n_c):
+                                ck_c = cat_keys[idx_c]
+                                sc_c = float(sc[idx_c])
+                                iso_c = float(cand_iso[i][idx_c]) if has_iso_i else 0.0
+                                prev_c = cat_best_by_k.get(ck_c)
+                                if prev_c is None or sc_c > prev_c[0]:
+                                    cat_best_by_k[ck_c] = (sc_c, iso_c)
+                            if cfg.use_c1_gate and ghits:
+                                fallback_sc = min((v[0] for v in cat_best_by_k.values()), default=0.0)
+                                for pos_k, k_pre in enumerate(ranked_keys_pre):
+                                    if k_pre not in cat_best_by_k:
+                                        cat_best_by_k[k_pre] = (
+                                            cat_top1_sc if pos_k == 0 else fallback_sc,
+                                            cat_top1_iso,
+                                        )
+                            cat_k_b = list(cat_best_by_k.keys())
+                            cat_s_b = np.array([cat_best_by_k[k][0] for k in cat_k_b], dtype=np.float64)
+                            cat_i_b = np.array([cat_best_by_k[k][1] for k in cat_k_b], dtype=np.float64)
+                            interleaved_keys = c3_gate.interleave_c3_bayesian(
+                                cat_k_b,
+                                cat_s_b,
+                                cat_i_b,
+                                g_keys,
+                                np.asarray(g_s1, dtype=np.float64),
+                                np.asarray(g_cr, dtype=np.float64),
+                                np.asarray(g_iso, dtype=np.float64),
+                                np.asarray(g_an, dtype=np.float64),
+                                gen_pms3=g_pms3_arr,
+                                gen_prior=g_prior_arr,
+                                c1_prob=c1_prob,
+                                cat_top1_prior=cat_top1_prior,
+                                max_rank=MAX_RANK,
+                                params=assets.c3_bayesian_params,
+                            )
+                            ranked_smis_pre = [key_to_smi[k_s] for k_s in interleaved_keys if k_s in key_to_smi]
+                    else:
+                        splice_kw: dict[str, object] = {
+                            "w_bag": cfg.w_bag,
+                            "w_cross": cfg.w_cross,
+                            "w_iso": cfg.w_iso if has_iso_i else 0.0,
+                            "w_an": cfg.w_an if has_an_i else 0.0,
+                            "c1_prob": c1_prob,
+                            "max_rank": MAX_RANK,
+                            "params": c3_params_eff,
+                        }
+                        if g_pms3_arr is not None:
+                            splice_kw["gen_pms3"] = g_pms3_arr
+                        if g_prior_arr is not None:
+                            splice_kw["gen_prior"] = g_prior_arr
+                        spliced_keys = c3_gate.splice_c3_post_fusion(
+                            ranked_keys_pre,
+                            cat_top1_sc,
+                            cat_top1_iso,
+                            g_keys,
+                            np.asarray(g_s1, dtype=np.float64),
+                            np.asarray(g_cr, dtype=np.float64),
+                            np.asarray(g_iso, dtype=np.float64),
+                            np.asarray(g_an, dtype=np.float64),
+                            **splice_kw,
+                        )
+                        ranked_smis_pre = [key_to_smi[k_s] for k_s in spliced_keys if k_s in key_to_smi]
 
             if not ranked_smis_pre:
                 n_fallbacks += 1
@@ -1944,7 +2119,9 @@ def predict_dataframe(
         "has_analog_extlib": bool(
             cfg.use_analog and cfg.use_analog_extlib and assets.analog_index is not None and assets.has_analog_extlib
         ),
-        "has_c3": bool(cfg.use_c3 and assets.c3_candidates is not None),
+        "has_c3": has_c3_flag,
+        "c3_mode": c3_mode,
+        "c3_interleave": cfg.c3_interleave,
         "resolved_electron_shift": bool(resolved_shift),
         "amp_dtype": amp_report,
         "force_fp16": casmi_device.force_fp16(),
@@ -1955,6 +2132,8 @@ def predict_dataframe(
         "errors": errors[:20],
         "device": str(device),
     }
+    if c3_online_stats is not None:
+        report["c3_online_stats"] = c3_online_stats
     return PredictionResult(
         ranked_smiles=ranked_smiles,
         ranked_keys=ranked_keys,

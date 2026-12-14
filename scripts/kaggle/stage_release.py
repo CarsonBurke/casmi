@@ -111,10 +111,37 @@ def _validate_pipeline_artifacts(cfg, staged_artifacts: dict[str, Path]) -> None
         missing.append("isophys.pt")
     if cfg.use_c1_gate and not _has_file("c1_gate.json"):
         missing.append("c1_gate.json")
-    if cfg.use_c3 and not (_has_file("c3_candidates.parquet") or _has_file("c3_candidates.json")):
+    c3_mode = cfg.effective_c3_mode() if hasattr(cfg, "effective_c3_mode") else ("static" if cfg.use_c3 else "off")
+    if c3_mode == "static" and not (_has_file("c3_candidates.parquet") or _has_file("c3_candidates.json")):
         missing.append("c3_candidates.parquet|c3_candidates.json")
     if missing:
         raise ValueError(f"missing required artifacts for pipeline_config: {', '.join(missing)}")
+
+
+def _stage_optional_c3_vocab(cfg, staged_artifacts: dict[str, Path], c3_vocab_dir: Path | None) -> None:
+    c3_mode = cfg.effective_c3_mode() if hasattr(cfg, "effective_c3_mode") else ("static" if cfg.use_c3 else "off")
+    if c3_mode != "online":
+        return
+    src_dir = c3_vocab_dir
+    if src_dir is None and getattr(cfg, "c3_vocab_dir", None):
+        cand_dir = Path(cfg.c3_vocab_dir)
+        if cand_dir.is_dir():
+            src_dir = cand_dir
+    if src_dir is None:
+        return
+    if not src_dir.is_dir():
+        raise FileNotFoundError(f"c3_vocab_dir not found: {src_dir}")
+    for dst_name, src_names in (
+        ("c3_vocab/rgroup_vocab.parquet", ("rgroup_vocab.parquet", "rgroup_vocab_f0clean_v2.parquet")),
+        ("c3_vocab/partner_bank.parquet", ("partner_bank.parquet", "couple_partner_bank_f0clean_v2.parquet")),
+    ):
+        if dst_name in staged_artifacts:
+            continue
+        for sname in src_names:
+            sp = src_dir / sname
+            if sp.is_file():
+                staged_artifacts[dst_name] = sp
+                break
 
 
 def stage_release(
@@ -124,6 +151,7 @@ def stage_release(
     entrypoint: str | None = None,
     artifacts: dict[str, Path],
     pipeline_config: Path | None = None,
+    c3_vocab_dir: Path | None = None,
     wheels_dir: Path | None = None,
     serve_args: list[str] | None = None,
     max_fallback_rate: float = 0.05,
@@ -152,6 +180,7 @@ def stage_release(
         elif entrypoint != UNIFIED_ENTRYPOINT:
             raise ValueError(f"pipeline_config requires entrypoint {UNIFIED_ENTRYPOINT!r}, got {entrypoint!r}")
         staged_artifacts[PIPELINE_CONFIG_NAME] = Path(pipeline_config)
+        _stage_optional_c3_vocab(cfg, staged_artifacts, c3_vocab_dir)
         _validate_pipeline_artifacts(cfg, staged_artifacts)
     elif entrypoint is None:
         raise ValueError("entrypoint is required when pipeline_config is not provided")
@@ -160,6 +189,7 @@ def stage_release(
         if cfg_src is None or not cfg_src.is_file():
             raise ValueError(f"{UNIFIED_ENTRYPOINT} requires {PIPELINE_CONFIG_NAME} artifact")
         cfg = _load_pipeline_config(cfg_src, repo)
+        _stage_optional_c3_vocab(cfg, staged_artifacts, c3_vocab_dir)
         _validate_pipeline_artifacts(cfg, staged_artifacts)
 
     parts = entrypoint.split(".")
@@ -245,6 +275,7 @@ def main() -> int:
     ap.add_argument("--name", required=True)
     ap.add_argument("--entrypoint", default=None)
     ap.add_argument("--pipeline-config", type=Path, default=None)
+    ap.add_argument("--c3-vocab-dir", type=Path, default=None)
     ap.add_argument("--artifact", action="append", default=[], help="relpath=srcpath")
     ap.add_argument("--wheels-dir", type=Path, default=None)
     ap.add_argument("--include-wheels", action="store_true")
@@ -277,6 +308,7 @@ def main() -> int:
         entrypoint=a.entrypoint,
         artifacts=artifacts,
         pipeline_config=a.pipeline_config,
+        c3_vocab_dir=a.c3_vocab_dir,
         wheels_dir=wheels_dir,
         serve_args=a.serve_arg,
         max_fallback_rate=a.max_fallback_rate,

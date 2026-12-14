@@ -183,7 +183,7 @@ def score_smiles_candidates(
         empty = [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
         return empty, [np.zeros(0, dtype=np.float64) for _ in range(n_bags)]
 
-    mem = InMemoryMolecules.from_smiles(uniq_smis, workers=workers, need_graphs=score_cross)
+    mem = InMemoryMolecules.from_smiles(uniq_smis, workers=workers, need_graphs=bool(score_cross or model.cfg.use_ret))
     eu = min(256, max(n_bags, 1))
     er = min(144, max(eu, 4))
     tot_pairs = sum(len(ids) for ids in bag_ids)

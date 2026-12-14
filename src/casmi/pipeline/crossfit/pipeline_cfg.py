@@ -12,6 +12,8 @@ PIPELINE_CONFIG_NAME = "pipeline_config.json"
 
 STAGE1_KINDS = ("crossfit", "bag")
 C1_MODES = ("mixture", "bayes_odds", "bayes_product")
+C3_MODES = ("off", "static", "online")
+C3_INTERLEAVES = ("bayesian", "splice")
 SHIFT_POLICIES = ("auto", "true", "false")
 BAG_MAX_SCANS = 7
 BAG_MAX_PEAKS = pack.PEAKS
@@ -99,6 +101,12 @@ class PipelineConfig:
     analog_offload_coo: bool = False
     analog_withhold_own: bool = True
     use_c3: bool = False
+    c3_mode: str = "off"
+    c3_interleave: str = "bayesian"
+    c3_gate_c1_max: float = 0.75
+    c3_gate_iso_max: float = 2.0
+    c3_max_iso_cands: int = 48
+    c3_vocab_dir: str | None = None
     c3_splice_score: float | None = None
     c3_max_inject: int = 12
     chunk_size: int = 16384
@@ -149,10 +157,24 @@ class PipelineConfig:
         _require_bool("analog_offload_coo", self.analog_offload_coo)
         _require_bool("analog_withhold_own", self.analog_withhold_own)
         _require_bool("use_c3", self.use_c3)
+        if self.c3_mode not in C3_MODES:
+            raise ValueError(f"c3_mode must be one of {C3_MODES}, got {self.c3_mode!r}")
+        if self.c3_interleave not in C3_INTERLEAVES:
+            raise ValueError(f"c3_interleave must be one of {C3_INTERLEAVES}, got {self.c3_interleave!r}")
+        _require_float("c3_gate_c1_max", self.c3_gate_c1_max, min_val=0.0)
+        _require_float("c3_gate_iso_max", self.c3_gate_iso_max)
+        _require_int("c3_max_iso_cands", self.c3_max_iso_cands, min_val=0)
+        if self.c3_vocab_dir is not None and (not isinstance(self.c3_vocab_dir, str) or not self.c3_vocab_dir.strip()):
+            raise ValueError(f"c3_vocab_dir must be a non-empty string or None, got {self.c3_vocab_dir!r}")
         if self.c3_splice_score is not None:
             _require_float("c3_splice_score", self.c3_splice_score)
         _require_int("c3_max_inject", self.c3_max_inject, min_val=0)
         _require_int("chunk_size", self.chunk_size, min_val=1)
+
+    def effective_c3_mode(self) -> str:
+        if self.c3_mode != "off":
+            return self.c3_mode
+        return "static" if self.use_c3 else "off"
 
     def to_dict(self) -> dict:
         return asdict(self)
