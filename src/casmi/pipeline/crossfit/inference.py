@@ -4315,6 +4315,22 @@ def predict_dataframe(
                     lg_c = float(cand_iso_gen[i][top_cat_idx])
                     if math.isfinite(lg_c):
                         cat_top1_ll_gen = lg_c
+                cat_top1_explained_v: float | None = None
+                if top_cat_idx >= 0 and has_iso_i and len(cand_iso_explained[i]) == n_c:
+                    exp_c = float(cand_iso_explained[i][top_cat_idx])
+                    if math.isfinite(exp_c):
+                        cat_top1_explained_v = exp_c
+                cat_top1_bag_v: float | None = None
+                if top_cat_idx >= 0 and len(cand_s1[i]) == n_c:
+                    s1_c = float(cand_s1[i][top_cat_idx])
+                    cr_c = float(cand_cross[i][top_cat_idx]) if len(cand_cross[i]) == n_c else 0.0
+                    if math.isfinite(s1_c):
+                        cat_top1_bag_v = s1_c + (cr_c if math.isfinite(cr_c) else 0.0)
+                cat_top1_an_v: float | None = None
+                if top_cat_idx >= 0 and has_an_i and len(cand_an[i]) == n_c:
+                    an_c = float(cand_an[i][top_cat_idx])
+                    if math.isfinite(an_c):
+                        cat_top1_an_v = an_c
                 g_keys: list[str] = []
                 g_s1: list[float] = []
                 g_cr: list[float] = []
@@ -4412,6 +4428,9 @@ def predict_dataframe(
                         cat_top1_ll_gen=cat_top1_ll_gen,
                         gen_ll_gen=g_ll_gen_arr,
                         cat_anchor_ll_gen=cat_anchor_ll_gen_joint,
+                        cat_top1_explained=cat_top1_explained_v,
+                        cat_top1_bag=cat_top1_bag_v,
+                        cat_top1_an=cat_top1_an_v,
                         has_iso=c3_has_iso,
                         max_inject=cfg.c3_max_inject,
                         max_rank=c2c3_max_rank,
