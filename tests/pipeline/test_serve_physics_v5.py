@@ -368,6 +368,20 @@ def test_isotope_fallback_rejects_empty_mono_c3_and_r_slate_inflated_fp(
         monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _fake_iso_rslate_fp)
         res_fp = cf_inf.predict_dataframe(df_q, assets, cfg, strict=True)
         assert res_fp.report["n_isotope_salt_fallback_accepted"] == 0
+
+        def _fake_iso_nan_ll(model, raw_bags, smis_list, device, **kw):
+            out = []
+            for sl in smis_list:
+                is_fb = any("Br" in s for s in sl)
+                sc = np.full(len(sl), 9.0 if is_fb else 1.0, dtype=np.float64)
+                ll = np.full(len(sl), float("nan") if is_fb else 0.5, dtype=np.float64)
+                exp = np.full(len(sl), float("nan") if is_fb else 0.50, dtype=np.float64)
+                out.append({"score": sc, "valid": np.ones(len(sl), np.bool_), "ll_gen": ll, "explained": exp})
+            return out
+
+        monkeypatch.setattr(iso_score_mod, "score_raw_bags_candidates", _fake_iso_nan_ll)
+        res_nan = cf_inf.predict_dataframe(df_q, assets, cfg, strict=True)
+        assert res_nan.report["n_isotope_salt_fallback_accepted"] == 0
     finally:
         mols.close()
 

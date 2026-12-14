@@ -6595,39 +6595,84 @@ def predict_dataframe(
                             )
                             else float("nan")
                         )
+                        has_ll_f = ll_f_arr is not None
+                        has_exp_f = exp_f_arr is not None
+                        has_mono_ll = has_mono_v and len(cand_iso_ll_gen[q_i]) == len(cand_iso_valid[q_i])
+                        has_mono_exp = has_mono_v and len(cand_iso_explained[q_i]) == len(cand_iso_valid[q_i])
                         if not has_mono_v:
-                            exp_floor_ok = (not math.isfinite(best_fb_exp)) or (best_fb_exp >= 0.35)
+                            exp_floor_ok = (
+                                (math.isfinite(best_fb_exp) and best_fb_exp >= 0.35)
+                                if has_exp_f
+                                else True
+                            )
                             ll_floor_ok = (
-                                (best_fb_ll >= -1.0)
-                                if math.isfinite(best_fb_ll)
+                                (math.isfinite(best_fb_ll) and best_fb_ll >= -1.0)
+                                if has_ll_f
                                 else (best_fb_iso >= 0.0)
                             )
                             accept = exp_floor_ok and ll_floor_ok
+                        elif has_ll_f:
+                            if not math.isfinite(best_fb_ll) or has_mono_ll and not math.isfinite(mono_best_ll):
+                                accept = False
+                            else:
+                                cmp_mono_ll = mono_best_ll if has_mono_ll else -1.0
+                                if dir_h:
+                                    exp_ok_d = (
+                                        (
+                                            math.isfinite(best_fb_exp)
+                                            and best_fb_exp >= 0.25
+                                            and (
+                                                (not has_mono_exp)
+                                                or (math.isfinite(mono_best_exp) and best_fb_exp >= mono_best_exp - 0.05)
+                                            )
+                                        )
+                                        if has_exp_f
+                                        else True
+                                    )
+                                    accept = (best_fb_ll >= cmp_mono_ll) and exp_ok_d
+                                else:
+                                    exp_ok = (
+                                        (
+                                            math.isfinite(best_fb_exp)
+                                            and best_fb_exp >= 0.35
+                                            and (
+                                                (not has_mono_exp)
+                                                or (math.isfinite(mono_best_exp) and best_fb_exp >= mono_best_exp + 0.05)
+                                            )
+                                        )
+                                        if has_exp_f
+                                        else True
+                                    )
+                                    accept = (best_fb_ll > cmp_mono_ll + 1.0) and (best_fb_ll >= -1.0) and exp_ok
                         else:
-                            use_ll = math.isfinite(best_fb_ll) and math.isfinite(mono_best_ll)
-                            phys_fb = best_fb_ll if use_ll else best_fb_iso
-                            phys_mono = mono_best_ll if use_ll else mono_best_iso
                             if dir_h:
                                 exp_ok_d = (
-                                    True
-                                    if not math.isfinite(best_fb_exp)
-                                    else (
-                                        (best_fb_exp >= 0.25)
-                                        and ((not math.isfinite(mono_best_exp)) or (best_fb_exp >= mono_best_exp - 0.05))
+                                    (
+                                        math.isfinite(best_fb_exp)
+                                        and best_fb_exp >= 0.25
+                                        and (
+                                            (not has_mono_exp)
+                                            or (math.isfinite(mono_best_exp) and best_fb_exp >= mono_best_exp - 0.05)
+                                        )
                                     )
+                                    if has_exp_f
+                                    else True
                                 )
-                                accept = (phys_fb >= phys_mono) and exp_ok_d
+                                accept = (best_fb_iso >= mono_best_iso) and exp_ok_d
                             else:
                                 exp_ok = (
-                                    True
-                                    if not math.isfinite(best_fb_exp)
-                                    else (
-                                        (best_fb_exp >= 0.35)
-                                        and ((not math.isfinite(mono_best_exp)) or (best_fb_exp >= mono_best_exp + 0.05))
+                                    (
+                                        math.isfinite(best_fb_exp)
+                                        and best_fb_exp >= 0.35
+                                        and (
+                                            (not has_mono_exp)
+                                            or (math.isfinite(mono_best_exp) and best_fb_exp >= mono_best_exp + 0.05)
+                                        )
                                     )
+                                    if has_exp_f
+                                    else True
                                 )
-                                ll_ok = (not math.isfinite(best_fb_ll)) or (best_fb_ll >= -1.0)
-                                accept = (phys_fb > phys_mono + 1.0) and exp_ok and ll_ok
+                                accept = (best_fb_iso > mono_best_iso + 1.0) and exp_ok
                         if not accept:
                             continue
                         sm_f = fb_smis_l[loc_pos]
