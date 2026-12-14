@@ -124,7 +124,10 @@ def rehearse(
         )
         if has_predict:
             load_s: float | None = max(
-                max(0.0, float(sr["elapsed_s"]) - float(sr["predict_elapsed_s"]))
+                max(
+                    float(sr.get("load_elapsed_s") or 0.0),
+                    max(0.0, float(sr["elapsed_s"]) - float(sr["predict_elapsed_s"])),
+                )
                 for sr in shard_reports
             )
             max_predict_s: float | None = max(float(sr["predict_elapsed_s"]) for sr in shard_reports)

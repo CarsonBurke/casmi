@@ -51,6 +51,7 @@ from casmi.pipeline.crossfit.serve import (
     _resolve_ident_path,
 )
 
+_gc_collect = gc.collect
 _CE_NUM_RE = re.compile(r"(?:(?<![0-9A-Za-z.])[-+])?\d+(?:\.\d+)?")
 _LOW_VRAM_BYTES = 20 * (1024**3)
 _LOW_VRAM_ISO_PAIR_BUDGET = 250_000
@@ -2460,9 +2461,25 @@ class InferenceAssets:
             isophys_model = iso_models[0]
             iso_an_npz = art_dir / "isophys_analog_idx.npz"
             iso_an_mmap = art_dir / "isophys_analog_idx.mmap"
+            iso_an_target: Path | None = None
             if iso_an_npz.is_file() or (iso_an_mmap.is_dir() and (iso_an_mmap / "schema.txt").is_file()):
+                iso_an_target = iso_an_npz
+            else:
+                iso_an_found = _find_optional_unique(
+                    [static_root],
+                    lambda p: (p.is_file() and p.name == "isophys_analog_idx.npz")
+                    or (p.is_file() and p.name == "schema.txt" and p.parent.name == "isophys_analog_idx.mmap"),
+                    "isophys_analog_idx",
+                )
+                if iso_an_found is not None:
+                    iso_an_target = (
+                        iso_an_found.parent.with_suffix(".npz")
+                        if iso_an_found.name == "schema.txt"
+                        else iso_an_found
+                    )
+            if iso_an_target is not None:
                 iso_analog_mod = importlib.import_module("casmi.models.isophys.analog")
-                isophys_analog_index = iso_analog_mod.AnalogIndex.load(iso_an_npz)
+                isophys_analog_index = iso_analog_mod.AnalogIndex.load(iso_an_target)
 
         train_path: Path | None = None
         if cfg.use_c1_gate or cfg.use_analog:
@@ -2675,7 +2692,9 @@ class InferenceAssets:
                 )
                 writer_recipe = writer_saved.get("recipe") if isinstance(writer_saved, dict) else None
                 writer_trained_db = (
-                    bool(writer_recipe.get("use_synth", False)) if isinstance(writer_recipe, dict) else False
+                    bool(writer_recipe.get("use_synth", False) or writer_recipe.get("use_struct_nbrs", False))
+                    if isinstance(writer_recipe, dict)
+                    else False
                 )
                 provider = writer_decode.WriterCandidateProvider(
                     c3_writer_model,
@@ -3271,7 +3290,9 @@ def predict_dataframe(
     shared_peaks = getattr(assets.c1_lib, "_peaks_cache", None) if assets.c1_lib is not None else None
     own_peaks_cache = shared_peaks is None
     peaks_cache: dict[int, tuple[np.ndarray, np.ndarray]] | c1_gate._PeakStore = (
-        {} if own_peaks_cache else shared_peaks
+        (c1_gate._PeakStore(assets.c1_lib.n) if assets.c1_lib is not None else {})
+        if own_peaks_cache
+        else shared_peaks
     )
     if (
         own_peaks_cache
@@ -3661,6 +3682,7 @@ def predict_dataframe(
                         errors.append(f"c1_neural: {exc}")
             if own_peaks_cache:
                 peaks_cache.clear()
+                _gc_collect()
             _clear_cuda_cache(device)
             heap, off = assets.store_smi if assets.store_smi is not None else (None, None)
             bag_key_q: list[int] = []
@@ -3695,6 +3717,7 @@ def predict_dataframe(
 
     if own_peaks_cache:
         peaks_cache.clear()
+        _gc_collect()
     del peaks_cache
 
     n_per_mol_masked_spec_ext = 0
@@ -4162,7 +4185,13 @@ def predict_dataframe(
                                 **iso_kwargs,
                             )
                         break
-                    except torch.cuda.OutOfMemoryError as exc:
+                    except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
+                        if (
+                            isinstance(exc, RuntimeError)
+                            and not isinstance(exc, torch.cuda.OutOfMemoryError)
+                            and "out of memory" not in str(exc).lower()
+                        ):
+                            raise
                         _clear_cuda_cache(device)
                         if _iso_try == 0 and "pair_budget" in iso_kwargs:
                             iso_kwargs["pair_budget"] = max(32_000, int(iso_kwargs["pair_budget"]) // 2)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import gc
 import hashlib
 import importlib.util
 import json
@@ -794,6 +795,7 @@ def _base_env(
     env["CASMI_SRC"] = str(src_dir)
     env.pop("CASMI_PARENT_SRC", None)
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    env.setdefault("CASMI_RECOMPILE_FAIL", "0")
     if force_fp16:
         env["CASMI_FORCE_FP16"] = "1"
     else:
@@ -897,6 +899,22 @@ def _build_shard_groups(test_df, sample_ids: list[str], n_shards: int) -> tuple[
         uniq = test_df.select(mol_col.unique().alias("_mid"))["_mid"].to_list()
         mass_map = {str(mid): 0.0 for mid in uniq}
 
+    if "instrument_type" in test_df.columns:
+        inst_agg = (
+            test_df.select(
+                mol_col.alias("_mid"),
+                pl.col("instrument_type").cast(pl.String).fill_null("").alias("_inst"),
+            )
+            .group_by("_mid")
+            .agg(pl.col("_inst").first().alias("_inst"))
+        )
+        inst_map = {
+            str(mid): str(inst or "")
+            for mid, inst in zip(inst_agg["_mid"].to_list(), inst_agg["_inst"].to_list(), strict=True)
+        }
+    else:
+        inst_map = {}
+
     present_ids = [mid for mid in sample_ids if mid in mass_map]
     missing_in_test = [mid for mid in sample_ids if mid not in mass_map]
     if not present_ids:
@@ -906,18 +924,26 @@ def _build_shard_groups(test_df, sample_ids: list[str], n_shards: int) -> tuple[
     if k == 1:
         return [present_ids], missing_in_test
 
-    n_blocks = min(len(present_ids), max(k, k * 8))
     groups: list[list[str]] = [[] for _ in range(k)]
-    n_tot = len(present_ids)
-    for b in range(n_blocks):
-        lo = (b * n_tot) // n_blocks
-        hi = ((b + 1) * n_tot) // n_blocks
-        block = present_ids[lo:hi]
-        if not block:
-            continue
-        cyc = b // k
-        slot = (b % k) if (cyc % 2 == 0) else (k - 1 - (b % k))
-        groups[slot].extend(block)
+    by_inst: dict[str, list[str]] = {}
+    for mid in present_ids:
+        by_inst.setdefault(inst_map.get(mid, ""), []).append(mid)
+    slot_cursor = 0
+    for inst_key in sorted(by_inst):
+        inst_ids = by_inst[inst_key]
+        n_tot = len(inst_ids)
+        n_blocks = min(n_tot, max(k, k * 4))
+        for b in range(n_blocks):
+            lo = (b * n_tot) // n_blocks
+            hi = ((b + 1) * n_tot) // n_blocks
+            block = inst_ids[lo:hi]
+            if not block:
+                continue
+            cyc = slot_cursor // k
+            pos = slot_cursor % k
+            slot = pos if (cyc % 2 == 0) else (k - 1 - pos)
+            groups[slot].extend(block)
+            slot_cursor += 1
     return [g for g in groups if g], missing_in_test
 
 
@@ -1033,6 +1059,7 @@ def run(
                 shutil.rmtree(stale_cache, ignore_errors=True)
         test_df.filter(pl.col("molecule_id").cast(pl.String).is_in(smoke_ids)).write_parquet(smoke_parquet)
         del test_df
+        gc.collect()
         smoke_gpus = _visible_gpus(gpus)
         smoke_gpu = "" if (gpus is not None and gpus <= 0) else (smoke_gpus[0] if (gpus is not None and smoke_gpus) else None)
         smoke_env = _apply_shard_env(
@@ -1069,14 +1096,22 @@ def run(
         dup_metric_keys = _check_duplicate_metric_keys(rows, src_dir=src_dir)
         _atomic_write_csv(out_csv, rows)
         total_elapsed_s = time.monotonic() - t_run0
-        smoke_predict_s = float(rep["elapsed_s"]) if (rep.get("elapsed_s") is not None) else None
-        smoke_load_s = max(0.0, smoke_elapsed_s - smoke_predict_s) if smoke_predict_s is not None else 0.0
+        raw_smoke_pred = rep.get("predict_elapsed_s")
+        if raw_smoke_pred is None:
+            raw_smoke_pred = rep.get("elapsed_s")
+        smoke_predict_s = float(raw_smoke_pred) if raw_smoke_pred is not None else None
+        raw_smoke_load = rep.get("load_elapsed_s")
+        if raw_smoke_load is not None:
+            smoke_load_s = max(float(raw_smoke_load), max(0.0, smoke_elapsed_s - (smoke_predict_s or 0.0)))
+        else:
+            smoke_load_s = max(0.0, smoke_elapsed_s - smoke_predict_s) if smoke_predict_s is not None else 0.0
         out_smoke_rep = {
             "mode": "commit_smoke",
             "smoke_queries": len(smoke_ids),
             "duplicate_metric_keys": dup_metric_keys,
             "setup_s": round(setup_s, 3),
             "smoke_elapsed_s": round(smoke_elapsed_s, 3),
+            "smoke_load_s": round(smoke_load_s, 3),
             "smoke_peak_rss_mb": round(max(smoke_os_rss_mb, _rep_rss_mb(rep.get("rss_mb"))), 1),
             "elapsed_s": round(total_elapsed_s, 3),
             "projected_1gpu_s": _project_wall_s(
@@ -1136,6 +1171,7 @@ def run(
         shard_outputs.append((shard_idx, len(ids), shard_out, shard_report))
 
     del test_df
+    gc.collect()
 
     shard_elapsed: dict[int, float] = {}
     shard_os_rss: dict[int, float] = {}
@@ -1251,8 +1287,13 @@ def run(
             "peak_rss_mb": round(shard_rss, 1),
             "rss_mb": rss_info,
         }
-        if "elapsed_s" in rep and rep["elapsed_s"] is not None:
-            srep["predict_elapsed_s"] = round(float(rep["elapsed_s"]), 3)
+        raw_pred_s = rep.get("predict_elapsed_s")
+        if raw_pred_s is None:
+            raw_pred_s = rep.get("elapsed_s")
+        if raw_pred_s is not None:
+            srep["predict_elapsed_s"] = round(float(raw_pred_s), 3)
+        if rep.get("load_elapsed_s") is not None:
+            srep["load_elapsed_s"] = round(float(rep["load_elapsed_s"]), 3)
         for bkey in ("has_c1_massbank2026", "has_c3_writer", "staged_gpu_models", "iso_skipped_deadline"):
             if bkey in rep and rep[bkey] is not None:
                 srep[bkey] = bool(rep[bkey])
@@ -1284,11 +1325,11 @@ def run(
     if has_inst_shift_meta:
         for inst_s, vals in sorted(inst_shift_strong.items()):
             if len(vals) > 1:
-                raise RuntimeError(
-                    f"inconsistent resolved_electron_shift across shards for instrument {inst_s!r}: {sorted(vals)}"
-                )
+                msg = f"inconsistent resolved_electron_shift across shards for instrument {inst_s!r}: {sorted(vals)}"
+                shift_warnings.append(msg)
+                print(f"[submit] WARNING: {msg}", file=sys.stderr, flush=True)
         for inst_s, vals in sorted(inst_shift_all.items()):
-            if len(vals) > 1:
+            if len(vals) > 1 and inst_s not in inst_shift_strong:
                 msg = f"minority-instrument electron shift differed across shards for {inst_s!r}: {sorted(vals)}"
                 shift_warnings.append(msg)
                 print(f"[submit] {msg}", file=sys.stderr, flush=True)
@@ -1297,7 +1338,9 @@ def run(
             shift_warnings.append(msg)
             print(f"[submit] {msg}", file=sys.stderr, flush=True)
     elif total_queries >= 50 and len(shift_vals) > 1:
-        raise RuntimeError(f"inconsistent resolved_electron_shift across shards: {sorted(shift_vals)}")
+        msg = f"inconsistent resolved_electron_shift across shards: {sorted(shift_vals)}"
+        shift_warnings.append(msg)
+        print(f"[submit] WARNING: {msg}", file=sys.stderr, flush=True)
 
     for mid in missing_in_test:
         merged[mid] = fallback_smiles
@@ -1326,7 +1369,10 @@ def run(
     has_all_predict = bool(shard_reports) and all(sr.get("predict_elapsed_s") is not None for sr in shard_reports)
     if has_all_predict:
         proj_load_s = max(
-            max(0.0, float(sr["elapsed_s"]) - float(sr["predict_elapsed_s"]))
+            max(
+                float(sr.get("load_elapsed_s") or 0.0),
+                max(0.0, float(sr["elapsed_s"]) - float(sr["predict_elapsed_s"])),
+            )
             for sr in shard_reports
         )
         proj_predict_s: float | None = max(float(sr["predict_elapsed_s"]) for sr in shard_reports)

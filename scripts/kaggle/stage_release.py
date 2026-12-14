@@ -180,7 +180,10 @@ def _strip_checkpoint_file(src: Path, dst: Path, kind: str, repo: Path) -> None:
             from casmi.models.inverse.bag.model import BagConfig, BagModel
 
             m_rec = ckpt["config"]["model"]
-            b_cfg = BagConfig(**{k: v for k, v in m_rec.items() if k in BagConfig.__dataclass_fields__})
+            unknown_bag_keys = sorted(set(m_rec.keys()) - set(BagConfig.__dataclass_fields__.keys()))
+            if unknown_bag_keys:
+                raise ValueError(f"unsupported BagConfig fields in {src}: {unknown_bag_keys}")
+            b_cfg = BagConfig(**m_rec)
             model = BagModel(b_cfg).eval()
             model.load_state_dict(ckpt["model"])
             params = [p for p in model.parameters() if p.requires_grad]
@@ -197,15 +200,15 @@ def _strip_checkpoint_file(src: Path, dst: Path, kind: str, repo: Path) -> None:
         if ckpt.get("ema_model") is not None:
             out["model"] = ckpt["ema_model"]
     recipe = ckpt.get("recipe")
-    preserve_use_synth = (
-        (kind == "writer" or str(ckpt.get("schema", "")).startswith("c3_writer"))
-        and isinstance(recipe, dict)
-        and "use_synth" in recipe
-    )
+    preserved_recipe: dict[str, object] = {}
+    if (kind == "writer" or str(ckpt.get("schema", "")).startswith("c3_writer")) and isinstance(recipe, dict):
+        for rk in ("use_synth", "use_struct_nbrs"):
+            if rk in recipe:
+                preserved_recipe[rk] = bool(recipe[rk])
     for k in _STRIP_CKPT_KEYS:
         out.pop(k, None)
-    if preserve_use_synth:
-        out["recipe"] = {"use_synth": bool(recipe["use_synth"])}
+    if preserved_recipe:
+        out["recipe"] = preserved_recipe
     torch.save(out, dst)
 
 
