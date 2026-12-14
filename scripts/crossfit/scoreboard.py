@@ -423,7 +423,7 @@ def _print_slices(rows_out: list[dict], slices_out: dict[str, dict]) -> None:
         ("adduct", ("[M+H]+", "[M-H]-", "other_add", "unknown")),
         ("polarity", ("single_pol", "multi_pol", "unknown")),
         ("mass_bin", ("<250", "250-350", "350-450", "450-600", ">600", "unknown")),
-        ("test_mass_match", ("245-460", "outside", "unknown")),
+        ("e180_mass_band", ("245-460", "outside", "unknown")),
         ("ppm_bin", ("<2ppm", "2-5ppm", "5-10ppm", ">10ppm", "unknown")),
     ):
         present_keys = [
