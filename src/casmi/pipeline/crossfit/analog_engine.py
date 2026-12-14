@@ -1,0 +1,1224 @@
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
+import torch
+from numba import njit, prange
+
+from casmi.models.generate import edits as gen_edits
+from casmi.pipeline.crossfit import ROOT, c1_gate, panel
+
+SCHEMA_VERSION = "analog_s2_v1"
+LN4 = np.log(4.0)
+FLOOR = 0.002
+TOP_PEAKS = 128
+TOL = 0.01
+BIN_WIDTH = 0.04
+N_BINS = 25000
+MAX_MZ_BIN = BIN_WIDTH * (N_BINS - 1)
+
+
+def build_edit_table() -> tuple[np.ndarray, list[str]]:
+    masses: list[float] = []
+    names: list[str] = []
+    seen: set[tuple[str, int]] = set()
+    for e in gen_edits.EDITS:
+        dm = float(e.mass)
+        if not np.isfinite(dm) or abs(dm) < 0.5:
+            continue
+        key_pos = (e.target, round(abs(dm) * 1000))
+        if key_pos not in seen:
+            seen.add(key_pos)
+            masses.append(abs(dm))
+            names.append(f"+{e.target}")
+            masses.append(-abs(dm))
+            names.append(f"-{e.target}")
+    extra = [
+        ("H2", 2.01565),
+        ("O", 15.99491),
+        ("H2O", 18.01056),
+        ("CO", 27.99491),
+        ("C2H4", 28.03130),
+        ("O2", 31.98983),
+        ("CO2", 43.98983),
+        ("SO3", 79.95681),
+        ("HPO3", 79.96633),
+        ("Cl_H", 33.96103),
+        ("F_H", 17.99058),
+    ]
+    for ename, dm in extra:
+        if all(abs(abs(m) - dm) > 0.005 for m in masses):
+            masses.append(dm)
+            names.append(f"+{ename}")
+            masses.append(-dm)
+            names.append(f"-{ename}")
+    return np.asarray(masses, dtype=np.float64), names
+
+
+EDIT_MASSES, EDIT_NAMES = build_edit_table()
+
+
+def match_edit(delta_mass: float, ref_mass: float) -> tuple[bool, str]:
+    tol = max(0.01, 10e-6 * max(abs(ref_mass), 200.0))
+    if abs(delta_mass) <= tol:
+        return True, "isomer"
+    diffs = np.abs(EDIT_MASSES - delta_mass)
+    idx = int(np.argmin(diffs))
+    if diffs[idx] <= tol:
+        return True, EDIT_NAMES[idx]
+    return False, ""
+
+
+@njit(cache=True)
+def clean_weighted(mz: np.ndarray, intensity: np.ndarray, precursor: float) -> tuple[np.ndarray, np.ndarray]:
+    n = len(mz)
+    if n == 0:
+        return np.empty(0, np.float32), np.empty(0, np.float32)
+    cut = precursor - 0.5 if np.isfinite(precursor) else 1e9
+    mx = 0.0
+    for i in range(n):
+        if mz[i] < cut and intensity[i] > mx:
+            mx = intensity[i]
+    if mx <= 0.0:
+        return np.empty(0, np.float32), np.empty(0, np.float32)
+    thr = FLOOR * mx
+    c = 0
+    for i in range(n):
+        if mz[i] < cut and intensity[i] >= thr:
+            c += 1
+    if c == 0:
+        return np.empty(0, np.float32), np.empty(0, np.float32)
+    idx = np.empty(c, np.int64)
+    j = 0
+    for i in range(n):
+        if mz[i] < cut and intensity[i] >= thr:
+            idx[j] = i
+            j += 1
+    if c > TOP_PEAKS:
+        vals = np.empty(c, np.float32)
+        for i in range(c):
+            vals[i] = intensity[idx[i]]
+        ord_i = np.argsort(vals)[c - TOP_PEAKS :]
+        sel = np.empty(TOP_PEAKS, np.int64)
+        for i in range(TOP_PEAKS):
+            sel[i] = idx[ord_i[i]]
+        idx = sel
+        c = TOP_PEAKS
+    om = np.empty(c, np.float32)
+    oi = np.empty(c, np.float32)
+    for i in range(c):
+        om[i] = mz[idx[i]]
+        oi[i] = intensity[idx[i]]
+    ord_m = np.argsort(om)
+    sm = np.empty(c, np.float32)
+    si = np.empty(c, np.float32)
+    s = 0.0
+    for i in range(c):
+        sm[i] = om[ord_m[i]]
+        v = oi[ord_m[i]]
+        si[i] = v
+        s += v
+    if s > 0.0:
+        for i in range(c):
+            si[i] /= s
+    h = 0.0
+    for i in range(c):
+        if si[i] > 0.0:
+            h -= si[i] * np.log(si[i])
+    if h < 3.0:
+        w = 0.25 + 0.25 * h
+        s2 = 0.0
+        for i in range(c):
+            si[i] = si[i] ** w
+            s2 += si[i]
+        if s2 > 0.0:
+            for i in range(c):
+                si[i] /= s2
+    return sm, si
+
+
+@njit(cache=True)
+def preclean_batch(
+    all_mz: np.ndarray,
+    all_in: np.ndarray,
+    off: np.ndarray,
+    precursors: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    n = len(off) - 1
+    out_mz = np.empty(len(all_mz), np.float32)
+    out_in = np.empty(len(all_mz), np.float32)
+    out_off = np.zeros(n + 1, np.int64)
+    w = 0
+    for i in range(n):
+        a, b = off[i], off[i + 1]
+        out_off[i] = w
+        if b <= a:
+            continue
+        sm, si = clean_weighted(all_mz[a:b], all_in[a:b], precursors[i])
+        k = len(sm)
+        for t in range(k):
+            out_mz[w + t] = sm[t]
+            out_in[w + t] = si[t]
+        w += k
+    out_off[n] = w
+    return out_mz[:w], out_in[:w], out_off
+
+
+@njit(cache=True)
+def modified_entropy_pair(
+    m1: np.ndarray,
+    a: np.ndarray,
+    m2: np.ndarray,
+    b: np.ndarray,
+    shift: float,
+    tol: float,
+) -> tuple[float, float, float, int, int]:
+    n1 = len(m1)
+    n2 = len(m2)
+    if n1 == 0 or n2 == 0:
+        return 0.0, 0.0, 0.0, 0, 0
+
+    cap = n1 * n2 * 2
+    if cap > 16384:
+        cap = 16384
+    ps = np.empty(cap, np.float64)
+    pi = np.empty(cap, np.int32)
+    pj = np.empty(cap, np.int32)
+    pk = np.empty(cap, np.int8)
+
+    k = 0
+    start0 = 0
+    for x in range(n1):
+        mx = m1[x]
+        while start0 < n2 and m2[start0] < mx - tol:
+            start0 += 1
+        y = start0
+        while y < n2 and m2[y] <= mx + tol:
+            if k < cap:
+                ax = float(a[x])
+                by = float(b[y])
+                s = ax + by
+                ps[k] = (s * np.log(s) - ax * np.log(ax) - by * np.log(by)) / LN4
+                pi[k] = x
+                pj[k] = y
+                pk[k] = 0
+                k += 1
+            y += 1
+
+    k_unsh = k
+    do_shift = abs(shift) > tol
+    if do_shift:
+        start1 = 0
+        for x in range(n1):
+            target = m1[x] - shift
+            while start1 < n2 and m2[start1] < target - tol:
+                start1 += 1
+            y = start1
+            while y < n2 and m2[y] <= target + tol:
+                if k < cap:
+                    ax = float(a[x])
+                    by = float(b[y])
+                    s = ax + by
+                    ps[k] = (s * np.log(s) - ax * np.log(ax) - by * np.log(by)) / LN4
+                    pi[k] = x
+                    pj[k] = y
+                    pk[k] = 1
+                    k += 1
+                y += 1
+
+    if k == 0:
+        return 0.0, 0.0, 0.0, 0, 0
+
+    ord_all = np.argsort(-ps[:k])
+    u1 = np.zeros(n1, np.bool_)
+    u2 = np.zeros(n2, np.bool_)
+    sim_joint = 0.0
+    n_unsh = 0
+    n_sh = 0
+    for t in range(k):
+        o = ord_all[t]
+        ix = pi[o]
+        iy = pj[o]
+        if not u1[ix] and not u2[iy]:
+            sim_joint += ps[o]
+            u1[ix] = True
+            u2[iy] = True
+            if pk[o] == 0:
+                n_unsh += 1
+            else:
+                n_sh += 1
+
+    sim_unsh = 0.0
+    if k_unsh > 0:
+        ord0 = np.argsort(-ps[:k_unsh])
+        u1[:] = False
+        u2[:] = False
+        for t in range(k_unsh):
+            o = ord0[t]
+            ix = pi[o]
+            iy = pj[o]
+            if not u1[ix] and not u2[iy]:
+                sim_unsh += ps[o]
+                u1[ix] = True
+                u2[iy] = True
+
+    sim_sh = sim_unsh
+    if do_shift:
+        sim_sh = 0.0
+        k_sh = k - k_unsh
+        if k_sh > 0:
+            ord1 = np.argsort(-ps[k_unsh:k])
+            u1[:] = False
+            u2[:] = False
+            for t in range(k_sh):
+                o = k_unsh + ord1[t]
+                ix = pi[o]
+                iy = pj[o]
+                if not u1[ix] and not u2[iy]:
+                    sim_sh += ps[o]
+                    u1[ix] = True
+                    u2[iy] = True
+
+    return sim_joint, sim_unsh, sim_sh, n_unsh, n_sh
+
+
+@njit(parallel=True, cache=True)
+def score_candidates_batch(
+    q_mz: np.ndarray,
+    q_in: np.ndarray,
+    q_off: np.ndarray,
+    q_pmz: np.ndarray,
+    q_nm: np.ndarray,
+    r_mz: np.ndarray,
+    r_in: np.ndarray,
+    r_off: np.ndarray,
+    r_pmz: np.ndarray,
+    r_nm: np.ndarray,
+    pair_q: np.ndarray,
+    pair_r: np.ndarray,
+    tol: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    m = len(pair_q)
+    s_joint = np.zeros(m, np.float32)
+    s_unsh = np.zeros(m, np.float32)
+    s_sh = np.zeros(m, np.float32)
+    n_unsh = np.zeros(m, np.int16)
+    n_sh = np.zeros(m, np.int16)
+    for t in prange(m):
+        qi = pair_q[t]
+        ri = pair_r[t]
+        qa, qb = q_off[qi], q_off[qi + 1]
+        ra, rb = r_off[ri], r_off[ri + 1]
+        if qb <= qa or rb <= ra:
+            continue
+        shift = float(q_pmz[qi] - r_pmz[ri])
+        sj, su, ss, nu, ns = modified_entropy_pair(
+            q_mz[qa:qb], q_in[qa:qb], r_mz[ra:rb], r_in[ra:rb], shift, tol
+        )
+        shift_nm = float(q_nm[qi] - r_nm[ri])
+        if abs(shift_nm - shift) > 0.02:
+            sj2, su2, ss2, nu2, ns2 = modified_entropy_pair(
+                q_mz[qa:qb], q_in[qa:qb], r_mz[ra:rb], r_in[ra:rb], shift_nm, tol
+            )
+            if sj2 > sj:
+                sj, su, ss, nu, ns = sj2, su2, ss2, nu2, ns2
+        s_joint[t] = sj
+        s_unsh[t] = su
+        s_sh[t] = ss
+        n_unsh[t] = nu
+        n_sh[t] = ns
+    return s_joint, s_unsh, s_sh, n_unsh, n_sh
+
+
+def _build_sparse_coo(
+    mz: np.ndarray,
+    inten: np.ndarray,
+    off: np.ndarray,
+    pmz: np.ndarray,
+    *,
+    neutral_loss: bool,
+    device: torch.device,
+) -> torch.Tensor:
+    n_spec = len(off) - 1
+    if n_spec == 0 or len(mz) == 0:
+        idx_t = torch.zeros((2, 0), dtype=torch.int64, device=device)
+        val_t = torch.zeros(0, dtype=torch.float32, device=device)
+        return torch.sparse_coo_tensor(idx_t, val_t, size=(n_spec, N_BINS), device=device, check_invariants=False).coalesce()
+    counts = np.diff(off)
+    row_idx = np.repeat(np.arange(n_spec, dtype=np.int64), counts)
+    vals_x = np.repeat(pmz.astype(np.float32), counts) - mz if neutral_loss else mz
+    ok = (vals_x >= 0.0) & (vals_x < MAX_MZ_BIN) & (inten > 0.0)
+    r0 = row_idx[ok]
+    b0 = np.floor(vals_x[ok] / BIN_WIDTH).astype(np.int64)
+    w0 = np.sqrt(inten[ok].astype(np.float32))
+
+    rows_all = np.concatenate([r0, r0, r0])
+    cols_all = np.concatenate([b0, np.clip(b0 - 1, 0, N_BINS - 1), np.clip(b0 + 1, 0, N_BINS - 1)])
+    wts_all = np.concatenate([w0, 0.5 * w0, 0.5 * w0])
+
+    norms = np.zeros(n_spec, dtype=np.float64)
+    np.add.at(norms, r0, (w0.astype(np.float64)) ** 2)
+    inv_norm = np.divide(1.0, np.sqrt(norms), out=np.zeros_like(norms), where=norms > 1e-12).astype(np.float32)
+    wts_all = wts_all * inv_norm[rows_all]
+
+    idx_t = torch.from_numpy(np.vstack([rows_all, cols_all])).to(device)
+    val_t = torch.from_numpy(wts_all).to(device)
+    return torch.sparse_coo_tensor(idx_t, val_t, size=(n_spec, N_BINS), device=device, check_invariants=False).coalesce()
+
+
+def _build_dense_queries(
+    mz: np.ndarray,
+    inten: np.ndarray,
+    off: np.ndarray,
+    pmz: np.ndarray,
+    *,
+    neutral_loss: bool,
+    device: torch.device,
+) -> torch.Tensor:
+    n_spec = len(off) - 1
+    out = torch.zeros((N_BINS, n_spec), dtype=torch.float32, device=device)
+    if n_spec == 0:
+        return out
+    counts = np.diff(off)
+    col_idx = np.repeat(np.arange(n_spec, dtype=np.int64), counts)
+    vals_x = np.repeat(pmz.astype(np.float32), counts) - mz if neutral_loss else mz
+    ok = (vals_x >= 0.0) & (vals_x < MAX_MZ_BIN) & (inten > 0.0)
+    if not ok.any():
+        return out
+    c0 = col_idx[ok]
+    b0 = np.floor(vals_x[ok] / BIN_WIDTH).astype(np.int64)
+    w0 = np.sqrt(inten[ok].astype(np.float32))
+
+    norms = np.zeros(n_spec, dtype=np.float64)
+    np.add.at(norms, c0, (w0.astype(np.float64)) ** 2)
+    inv_norm = np.divide(1.0, np.sqrt(norms), out=np.zeros_like(norms), where=norms > 1e-12).astype(np.float32)
+    w0 = w0 * inv_norm[c0]
+
+    cols_all = np.concatenate([c0, c0, c0])
+    bins_all = np.concatenate([b0, np.clip(b0 - 1, 0, N_BINS - 1), np.clip(b0 + 1, 0, N_BINS - 1)])
+    wts_all = np.concatenate([w0, 0.5 * w0, 0.5 * w0])
+
+    flat_idx = torch.from_numpy(bins_all * n_spec + cols_all).to(device)
+    wts_t = torch.from_numpy(wts_all).to(device)
+    out.view(-1).scatter_add_(0, flat_idx, wts_t)
+    return out
+
+
+def _load_own_map() -> dict[str, str]:
+    p = ROOT / "data/corpus/structures.parquet"
+    if not p.is_file():
+        return {}
+    struct = pl.read_parquet(p, columns=["key", "train_ik14s"])
+    own = (
+        struct.select(pl.concat_list("key", "train_ik14s").alias("ik14"), "key")
+        .explode("ik14", empty_as_null=True)
+        .drop_nulls("ik14")
+        .filter(pl.col("ik14") != "")
+        .unique(["ik14", "key"])
+    )
+    return dict(zip(own["ik14"].to_list(), own["key"].to_list(), strict=True))
+
+
+@dataclass
+class PolarityIndex:
+    pol: int
+    row_ids: np.ndarray
+    keys: np.ndarray
+    ik14s: np.ndarray
+    adducts: np.ndarray
+    pmz: np.ndarray
+    nm: np.ndarray
+    mz: np.ndarray
+    inten: np.ndarray
+    off: np.ndarray
+    coo_frag: torch.Tensor
+    coo_nl: torch.Tensor
+
+
+def _load_gnps_extlib(
+    gnps_dir: Path,
+    own_map: dict[str, str],
+    ext_max_reps: int,
+    ext_smiles: dict[str, str],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    meta = pl.read_parquet(
+        gnps_dir / "ext_meta.parquet",
+        columns=["inchikey14", "normalized_smiles", "adduct", "ionization_mode", "precursor_mz"],
+    )
+    gmz = np.load(gnps_dir / "ext_mz.npy", mmap_mode="r")
+    gin = np.load(gnps_dir / "ext_in.npy", mmap_mode="r")
+    iks = meta["inchikey14"].fill_null("").to_list()
+    smis = meta["normalized_smiles"].fill_null("").to_list()
+    adds = meta["adduct"].fill_null("").to_list()
+    modes = meta["ionization_mode"].fill_null("").to_list()
+    pmzs = meta["precursor_mz"].to_numpy().astype(np.float64)
+    pols = np.array([c1_gate.polarity_code(m, a) for m, a in zip(modes, adds, strict=True)], dtype=np.int8)
+    nms = np.array(
+        [c1_gate.query_neutral_mass(p, a, hidden_electron_shift=False, pol=int(pc)) for p, a, pc in zip(pmzs, adds, pols, strict=True)],
+        dtype=np.float64,
+    )
+    npk = np.sum((gmz > 0.0) & (gin > 0.0), axis=1).astype(np.int32)
+    by_group: dict[tuple[str, int], list[int]] = {}
+    for r in range(meta.height):
+        ik = iks[r]
+        s = smis[r]
+        p = int(pols[r])
+        if not ik or not s or p == 0 or not np.isfinite(nms[r]) or npk[r] < 2:
+            continue
+        k = own_map.get(ik, ik)
+        if k not in ext_smiles:
+            ext_smiles[k] = s
+        by_group.setdefault((k, p), []).append(r)
+    chosen: list[int] = []
+    for rlist in by_group.values():
+        if len(rlist) <= ext_max_reps:
+            chosen.extend(rlist)
+            continue
+        rlist.sort(key=lambda r: -int(npk[r]))
+        picked = [rlist[0]]
+        seen_add = {adds[rlist[0]]}
+        for r in rlist[1:]:
+            if len(picked) >= ext_max_reps:
+                break
+            if adds[r] not in seen_add:
+                picked.append(r)
+                seen_add.add(adds[r])
+        for r in rlist[1:]:
+            if len(picked) >= ext_max_reps:
+                break
+            if r not in picked:
+                picked.append(r)
+        chosen.extend(picked)
+    sel = np.array(sorted(chosen), dtype=np.int64)
+    if len(sel) == 0:
+        empty_f = np.zeros(0, dtype=np.float32)
+        empty_d = np.zeros(0, dtype=np.float64)
+        empty_i = np.zeros(0, dtype=np.int32)
+        empty_p = np.zeros(0, dtype=np.int8)
+        empty_o = np.zeros(0, dtype=object)
+        return empty_f, empty_f, empty_i, empty_p, empty_d, empty_d, empty_o, empty_o, empty_o
+    mz_parts, in_parts, len_parts = [], [], []
+    step = 20_000
+    for lo in range(0, len(sel), step):
+        sub_idx = sel[lo : lo + step]
+        sub_m = np.asarray(gmz[sub_idx], dtype=np.float32)
+        sub_i = np.asarray(gin[sub_idx], dtype=np.float32)
+        mask = (sub_m > 0.0) & (sub_i > 0.0)
+        counts = mask.sum(axis=1).astype(np.int64)
+        off_b = np.concatenate([[0], np.cumsum(counts, dtype=np.int64)])
+        cmz_b, cin_b, coff_b = preclean_batch(sub_m[mask], sub_i[mask], off_b, pmzs[sub_idx])
+        mz_parts.append(cmz_b)
+        in_parts.append(cin_b)
+        len_parts.append(np.diff(coff_b).astype(np.int32))
+    c_ik = np.asarray([iks[r] for r in sel], dtype=object)
+    c_key = np.asarray([own_map.get(iks[r], iks[r]) for r in sel], dtype=object)
+    c_add = np.asarray([adds[r] for r in sel], dtype=object)
+    return (
+        np.concatenate(mz_parts),
+        np.concatenate(in_parts),
+        np.concatenate(len_parts),
+        pols[sel],
+        pmzs[sel],
+        nms[sel],
+        c_ik,
+        c_key,
+        c_add,
+    )
+
+
+def _load_massbank_extlib(
+    mb_path: Path,
+    own_map: dict[str, str],
+    ext_max_reps: int,
+    ext_smiles: dict[str, str],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    mb = pl.read_parquet(
+        mb_path,
+        columns=[
+            "inchikey",
+            "smiles",
+            "precursor_mz",
+            "exact_mass",
+            "adduct",
+            "ion_mode",
+            "ms_type",
+            "instrument_type",
+            "collision_energy",
+            "num_peaks",
+            "mzs",
+            "intensities",
+        ],
+    ).filter(
+        (pl.col("ms_type") == "MS2")
+        & (pl.col("num_peaks") >= 2)
+        & pl.col("precursor_mz").is_not_null()
+        & pl.col("inchikey").is_not_null()
+        & pl.col("smiles").is_not_null()
+    )
+    iks_full = mb["inchikey"].to_list()
+    smis = mb["smiles"].to_list()
+    adds = mb["adduct"].fill_null("").to_list()
+    modes = mb["ion_mode"].fill_null("").to_list()
+    insts = mb["instrument_type"].fill_null("").to_list()
+    ces = mb["collision_energy"].fill_null("").to_list()
+    pmzs = mb["precursor_mz"].to_numpy().astype(np.float64)
+    emass = mb["exact_mass"].fill_null(float("nan")).to_numpy().astype(np.float64)
+    npk = mb["num_peaks"].to_numpy().astype(np.int32)
+    pols = np.array([c1_gate.polarity_code(m, a) for m, a in zip(modes, adds, strict=True)], dtype=np.int8)
+    nms = np.empty(mb.height, dtype=np.float64)
+    for r in range(mb.height):
+        if adds[r]:
+            nms[r] = c1_gate.query_neutral_mass(pmzs[r], adds[r], hidden_electron_shift=False, pol=int(pols[r]))
+        elif np.isfinite(emass[r]):
+            nms[r] = emass[r]
+        else:
+            nms[r] = c1_gate.query_neutral_mass(pmzs[r], "", hidden_electron_shift=False, pol=int(pols[r]))
+
+    by_group: dict[tuple[str, int], list[int]] = {}
+    iks = [s[:14] if len(s) >= 14 else "" for s in iks_full]
+    for r in range(mb.height):
+        ik = iks[r]
+        s = smis[r]
+        p = int(pols[r])
+        if not ik or not s or p == 0 or not np.isfinite(nms[r]):
+            continue
+        k = own_map.get(ik, ik)
+        if k not in ext_smiles:
+            ext_smiles[k] = s
+        by_group.setdefault((k, p), []).append(r)
+
+    chosen: list[int] = []
+    for rlist in by_group.values():
+        if len(rlist) <= ext_max_reps:
+            chosen.extend(rlist)
+            continue
+        rlist.sort(key=lambda r: -int(npk[r]))
+        picked = [rlist[0]]
+        seen_ic = {(insts[rlist[0]], ces[rlist[0]])}
+        for r in rlist[1:]:
+            if len(picked) >= ext_max_reps:
+                break
+            ic = (insts[r], ces[r])
+            if ic not in seen_ic:
+                picked.append(r)
+                seen_ic.add(ic)
+        for r in rlist[1:]:
+            if len(picked) >= ext_max_reps:
+                break
+            if r not in picked:
+                picked.append(r)
+        chosen.extend(picked)
+
+    sel = np.array(sorted(chosen), dtype=np.int64)
+    if len(sel) == 0:
+        empty_f = np.zeros(0, dtype=np.float32)
+        empty_d = np.zeros(0, dtype=np.float64)
+        empty_i = np.zeros(0, dtype=np.int32)
+        empty_p = np.zeros(0, dtype=np.int8)
+        empty_o = np.zeros(0, dtype=object)
+        return empty_f, empty_f, empty_i, empty_p, empty_d, empty_d, empty_o, empty_o, empty_o
+
+    sub_df = mb[sel]
+    mzs_list = sub_df["mzs"].to_list()
+    ins_list = sub_df["intensities"].to_list()
+    mz_flat = np.concatenate([np.asarray(x, dtype=np.float32) for x in mzs_list])
+    in_flat = np.concatenate([np.asarray(x, dtype=np.float32) for x in ins_list])
+    lens_raw = np.array([len(x) for x in mzs_list], dtype=np.int64)
+    off_raw = np.concatenate([[0], np.cumsum(lens_raw, dtype=np.int64)])
+    cmz, cin, coff = preclean_batch(mz_flat, in_flat, off_raw, pmzs[sel])
+    c_ik = np.asarray([iks[r] for r in sel], dtype=object)
+    c_key = np.asarray([own_map.get(iks[r], iks[r]) for r in sel], dtype=object)
+    c_add = np.asarray([adds[r] for r in sel], dtype=object)
+    return (
+        cmz,
+        cin,
+        np.diff(coff).astype(np.int32),
+        pols[sel],
+        pmzs[sel],
+        nms[sel],
+        c_ik,
+        c_key,
+        c_add,
+    )
+
+
+class AnalogIndex:
+    def __init__(
+        self,
+        train_path: Path,
+        *,
+        max_reps: int = 4,
+        device: str = "cuda",
+        ext_gnps_dir: Path | None = None,
+        ext_mb_path: Path | None = None,
+        ext_max_reps: int = 2,
+        offload_coo: bool = False,
+        use_own_map: bool = True,
+    ) -> None:
+        t0 = time.time()
+        self.device = torch.device(device if (device == "cuda" and torch.cuda.is_available()) else "cpu")
+        self.offload_coo = bool(offload_coo) and self.device.type == "cuda"
+        self.own_map = _load_own_map() if use_own_map else {}
+        self.ext_smiles: dict[str, str] = {}
+        self.ref_smiles: dict[str, str] = {}
+
+        pf = pq.ParquetFile(train_path)
+        avail_cols = set(pf.schema_arrow.names)
+        sel_cols = ["inchikey14", "adduct", "ionization_mode", "instrument_type", "precursor_mz", "collision_energy_ev"]
+        has_smi = "normalized_smiles" in avail_cols
+        if has_smi:
+            sel_cols.append("normalized_smiles")
+        meta = pl.scan_parquet(train_path).select(sel_cols).with_row_index("row_id").collect()
+        n_total = meta.height
+
+        npk_parts = []
+        for batch in pf.iter_batches(batch_size=300_000, columns=["ms2_mzs"]):
+            npk_parts.append(np.diff(batch.column("ms2_mzs").offsets.to_numpy()).astype(np.int32))
+        npk = np.concatenate(npk_parts)
+        del npk_parts
+
+        pol_arr = np.array(
+            [c1_gate.polarity_code(m, a) for m, a in zip(meta["ionization_mode"].to_list(), meta["adduct"].to_list(), strict=True)],
+            dtype=np.int8,
+        )
+        pmz_arr = meta["precursor_mz"].to_numpy().astype(np.float64)
+        add_list = meta["adduct"].to_list()
+        nm_arr = np.array(
+            [c1_gate.query_neutral_mass(p, a, hidden_electron_shift=False, pol=int(pl_c)) for p, a, pl_c in zip(pmz_arr, add_list, pol_arr, strict=True)],
+            dtype=np.float64,
+        )
+        ik_list = meta["inchikey14"].fill_null("").to_list()
+        smi_list = meta["normalized_smiles"].fill_null("").to_list() if has_smi else None
+        inst_list = meta["instrument_type"].fill_null("").to_list()
+        ce_list = meta["collision_energy_ev"].to_list()
+
+        chosen_rows: list[int] = []
+        by_group: dict[tuple[str, int], list[int]] = {}
+        for r in range(n_total):
+            ik = ik_list[r]
+            p = int(pol_arr[r])
+            if not ik or p == 0 or not np.isfinite(nm_arr[r]) or npk[r] < 2:
+                continue
+            if smi_list is not None and smi_list[r]:
+                k = self.own_map.get(ik, ik)
+                if k not in self.ref_smiles:
+                    self.ref_smiles[k] = smi_list[r]
+            by_group.setdefault((ik, p), []).append(r)
+
+        for _, rlist in by_group.items():
+            if len(rlist) <= max_reps:
+                chosen_rows.extend(rlist)
+                continue
+            rlist.sort(key=lambda r: -int(npk[r]))
+            picked = [rlist[0]]
+            picked_set = {rlist[0]}
+            seen_inst = {str(inst_list[rlist[0]])}
+            seen_inst_add = {(str(inst_list[rlist[0]]), str(add_list[rlist[0]] or ""))}
+            seen_ce = {str(ce_list[rlist[0]])}
+            for r in rlist[1:]:
+                if len(picked) >= max_reps:
+                    break
+                inst_r = str(inst_list[r])
+                if inst_r not in seen_inst:
+                    picked.append(r)
+                    picked_set.add(r)
+                    seen_inst.add(inst_r)
+                    seen_inst_add.add((inst_r, str(add_list[r] or "")))
+                    seen_ce.add(str(ce_list[r]))
+            for r in rlist[1:]:
+                if len(picked) >= max_reps:
+                    break
+                if r in picked_set:
+                    continue
+                ia = (str(inst_list[r]), str(add_list[r] or ""))
+                if ia not in seen_inst_add:
+                    picked.append(r)
+                    picked_set.add(r)
+                    seen_inst_add.add(ia)
+                    seen_ce.add(str(ce_list[r]))
+            for r in rlist[1:]:
+                if len(picked) >= max_reps:
+                    break
+                if r in picked_set:
+                    continue
+                ce_r = str(ce_list[r])
+                if ce_r not in seen_ce:
+                    picked.append(r)
+                    picked_set.add(r)
+                    seen_ce.add(ce_r)
+            for r in rlist[1:]:
+                if len(picked) >= max_reps:
+                    break
+                if r not in picked_set:
+                    picked.append(r)
+                    picked_set.add(r)
+            chosen_rows.extend(picked)
+
+        chosen = np.array(sorted(chosen_rows), dtype=np.int64)
+        del by_group, chosen_rows
+
+        sel_mz_parts, sel_in_parts, sel_len_parts = [], [], []
+        base = 0
+        for rg in range(pf.num_row_groups):
+            nr = pf.metadata.row_group(rg).num_rows
+            lo = int(np.searchsorted(chosen, base, "left"))
+            hi = int(np.searchsorted(chosen, base + nr, "left"))
+            if hi > lo:
+                local_idx = chosen[lo:hi] - base
+                tbl = pf.read_row_group(rg, columns=["ms2_mzs", "ms2_normalized_intensities"])
+                sub = tbl.take(pa.array(local_idx))
+                mzc = sub.column("ms2_mzs").combine_chunks()
+                itc = sub.column("ms2_normalized_intensities").combine_chunks()
+                off_b = mzc.offsets.to_numpy().astype(np.int64)
+                mz_b = mzc.values.to_numpy(zero_copy_only=False).astype(np.float32)
+                in_b = itc.values.to_numpy(zero_copy_only=False).astype(np.float32)
+                cmz_b, cin_b, coff_b = preclean_batch(mz_b, in_b, off_b, pmz_arr[chosen[lo:hi]])
+                sel_mz_parts.append(cmz_b)
+                sel_in_parts.append(cin_b)
+                sel_len_parts.append(np.diff(coff_b).astype(np.int32))
+            base += nr
+
+        all_mz_list = [np.concatenate(sel_mz_parts)]
+        all_in_list = [np.concatenate(sel_in_parts)]
+        all_len_list = [np.concatenate(sel_len_parts)]
+        del sel_mz_parts, sel_in_parts, sel_len_parts
+
+        c_row_list = [chosen]
+        c_pol_list = [pol_arr[chosen]]
+        c_pmz_list = [pmz_arr[chosen]]
+        c_nm_list = [nm_arr[chosen]]
+        c_ik_list = [np.asarray([ik_list[r] for r in chosen], dtype=object)]
+        c_key_list = [np.asarray([self.own_map.get(ik_list[r], ik_list[r]) for r in chosen], dtype=object)]
+        c_add_list = [np.asarray([add_list[r] or "" for r in chosen], dtype=object)]
+
+        next_ext_id = -1
+        for loader, path_arg in ((_load_gnps_extlib, ext_gnps_dir), (_load_massbank_extlib, ext_mb_path)):
+            if path_arg is None or not path_arg.exists():
+                continue
+            emz, ein, elen, epol, epmz, enm, eik, ekey, eadd = loader(
+                path_arg, self.own_map, ext_max_reps, self.ext_smiles
+            )
+            if len(elen) == 0:
+                continue
+            erids = np.arange(next_ext_id, next_ext_id - len(elen), -1, dtype=np.int64)
+            next_ext_id -= len(elen)
+            all_mz_list.append(emz)
+            all_in_list.append(ein)
+            all_len_list.append(elen)
+            c_row_list.append(erids)
+            c_pol_list.append(epol)
+            c_pmz_list.append(epmz)
+            c_nm_list.append(enm)
+            c_ik_list.append(eik)
+            c_key_list.append(ekey)
+            c_add_list.append(eadd)
+
+        all_mz = np.concatenate(all_mz_list)
+        all_in = np.concatenate(all_in_list)
+        all_len = np.concatenate(all_len_list)
+        all_off = np.concatenate([[0], np.cumsum(all_len, dtype=np.int64)])
+        c_row = np.concatenate(c_row_list)
+        c_pol = np.concatenate(c_pol_list)
+        c_pmz = np.concatenate(c_pmz_list)
+        c_nm = np.concatenate(c_nm_list)
+        c_ik = np.concatenate(c_ik_list)
+        c_key = np.concatenate(c_key_list)
+        c_add = np.concatenate(c_add_list)
+
+        for k, s in self.ext_smiles.items():
+            self.ref_smiles.setdefault(k, s)
+
+        coo_dev = torch.device("cpu") if self.offload_coo else self.device
+        self.by_pol: dict[int, PolarityIndex] = {}
+        for pol in (1, -1):
+            mask = (c_pol == pol) & (all_len > 0)
+            idx_p = np.flatnonzero(mask)
+            ord_nm = idx_p[np.argsort(c_nm[idx_p], kind="mergesort")]
+            mz_p = np.concatenate([all_mz[all_off[i] : all_off[i + 1]] for i in ord_nm]) if len(ord_nm) else np.zeros(0, np.float32)
+            in_p = np.concatenate([all_in[all_off[i] : all_off[i + 1]] for i in ord_nm]) if len(ord_nm) else np.zeros(0, np.float32)
+            len_p = all_len[ord_nm]
+            off_p = np.concatenate([[0], np.cumsum(len_p, dtype=np.int64)])
+            pmz_p = c_pmz[ord_nm]
+            coo_f = _build_sparse_coo(mz_p, in_p, off_p, pmz_p, neutral_loss=False, device=coo_dev)
+            coo_n = _build_sparse_coo(mz_p, in_p, off_p, pmz_p, neutral_loss=True, device=coo_dev)
+            self.by_pol[pol] = PolarityIndex(
+                pol=pol,
+                row_ids=c_row[ord_nm],
+                keys=c_key[ord_nm],
+                ik14s=c_ik[ord_nm],
+                adducts=c_add[ord_nm],
+                pmz=pmz_p,
+                nm=c_nm[ord_nm],
+                mz=mz_p,
+                inten=in_p,
+                off=off_p,
+                coo_frag=coo_f,
+                coo_nl=coo_n,
+            )
+        print(
+            f"[AnalogIndex] ready in {time.time() - t0:.1f}s on {self.device}: "
+            f"pos={len(self.by_pol[1].row_ids):,}, neg={len(self.by_pol[-1].row_ids):,} reps, "
+            f"ext_smiles={len(self.ext_smiles):,}",
+            flush=True,
+        )
+
+    @torch.no_grad()
+    def search_batch(
+        self,
+        q_df: pl.DataFrame,
+        removed_rows: np.ndarray,
+        *,
+        removed_keys: set[str] | None = None,
+        analog_win: float = 200.0,
+        k_prefilter: int = 300,
+        k_channel: int = 150,
+        top_k: int = 128,
+        hidden_electron_shift: bool = True,
+    ) -> list[dict]:
+        removed_sorted = np.sort(np.asarray(removed_rows, dtype=np.int64))
+        q_mids = q_df["molecule_id"].to_list()
+        q_adds = q_df["adduct"].to_list()
+        q_modes = q_df["ionization_mode"].to_list()
+        q_pmzs_raw = q_df["precursor_mz"].to_numpy().astype(np.float64)
+        q_pols = np.array([c1_gate.polarity_code(m, a) for m, a in zip(q_modes, q_adds, strict=True)], dtype=np.int8)
+        q_nms = np.array(
+            [c1_gate.query_neutral_mass(p, a, hidden_electron_shift=hidden_electron_shift, pol=int(pc)) for p, a, pc in zip(q_pmzs_raw, q_adds, q_pols, strict=True)],
+            dtype=np.float64,
+        )
+        e_shift = np.where((q_pols > 0) & bool(hidden_electron_shift), c1_gate.ELECTRON, 0.0)
+        q_pmzs = q_pmzs_raw - e_shift
+
+        q_mz_list, q_in_list, q_lens = [], [], []
+        for i, (m_arr, i_arr) in enumerate(zip(q_df["ms2_mzs"].to_list(), q_df["ms2_normalized_intensities"].to_list(), strict=True)):
+            m_shifted = (np.asarray(m_arr, np.float64) - e_shift[i]).astype(np.float32)
+            sm, si = clean_weighted(m_shifted, np.asarray(i_arr, np.float32), q_pmzs[i])
+            q_mz_list.append(sm)
+            q_in_list.append(si)
+            q_lens.append(len(sm))
+        q_mz = np.concatenate(q_mz_list) if q_mz_list else np.zeros(0, np.float32)
+        q_in = np.concatenate(q_in_list) if q_in_list else np.zeros(0, np.float32)
+        q_off = np.concatenate([[0], np.cumsum(q_lens, dtype=np.int64)])
+
+        agg: dict[str, dict[str, tuple[float, float, float, int, int, float, float, str, str, int, int]]] = {}
+        spec_best: dict[tuple[str, str], dict[int, float]] = {}
+
+        for pol in (1, -1):
+            pidx = self.by_pol[pol]
+            q_idx = np.flatnonzero((q_pols == pol) & np.isfinite(q_nms) & (np.array(q_lens) > 0))
+            if len(q_idx) == 0:
+                continue
+
+            if len(removed_sorted) > 0:
+                pos = np.searchsorted(removed_sorted, pidx.row_ids)
+                in_rem = (pos < len(removed_sorted)) & (removed_sorted[np.minimum(pos, len(removed_sorted) - 1)] == pidx.row_ids)
+                allowed_ref = ~in_rem
+            else:
+                allowed_ref = np.ones(len(pidx.row_ids), dtype=bool)
+            if removed_keys:
+                key_masked = np.fromiter(
+                    ((k in removed_keys) or (ik in removed_keys) for k, ik in zip(pidx.keys, pidx.ik14s, strict=True)),
+                    dtype=bool,
+                    count=len(pidx.row_ids),
+                )
+                allowed_ref = allowed_ref & (~key_masked)
+            allowed_t = torch.from_numpy(allowed_ref).to(self.device)
+            ref_nm_t = torch.from_numpy(pidx.nm.astype(np.float32)).to(self.device)
+            coo_f_dev = pidx.coo_frag.to(self.device) if self.offload_coo else pidx.coo_frag
+            coo_n_dev = pidx.coo_nl.to(self.device) if self.offload_coo else pidx.coo_nl
+
+            pair_q_list: list[np.ndarray] = []
+            pair_r_list: list[np.ndarray] = []
+            chunk = 128
+            for start in range(0, len(q_idx), chunk):
+                end = min(start + chunk, len(q_idx))
+                c_idx = q_idx[start:end]
+                c_mz = np.concatenate([q_mz[q_off[i] : q_off[i + 1]] for i in c_idx])
+                c_in = np.concatenate([q_in[q_off[i] : q_off[i + 1]] for i in c_idx])
+                c_off = np.concatenate([[0], np.cumsum([q_lens[i] for i in c_idx], dtype=np.int64)])
+                c_pmz = q_pmzs[c_idx]
+                qf_d = _build_dense_queries(c_mz, c_in, c_off, c_pmz, neutral_loss=False, device=self.device)
+                qn_d = _build_dense_queries(c_mz, c_in, c_off, c_pmz, neutral_loss=True, device=self.device)
+                scores_f = torch.sparse.mm(coo_f_dev, qf_d).T
+                scores_n = torch.sparse.mm(coo_n_dev, qn_d).T
+                q_nm_chunk = torch.from_numpy(q_nms[c_idx].astype(np.float32)).to(self.device)
+                in_win = (torch.abs(ref_nm_t[None, :] - q_nm_chunk[:, None]) <= analog_win) & allowed_t[None, :]
+                comb = (scores_f + scores_n).masked_fill(~in_win, -1.0)
+                sf_m = scores_f.masked_fill(~in_win, -1.0)
+                sn_m = scores_n.masked_fill(~in_win, -1.0)
+                k_c = min(k_prefilter, comb.shape[1])
+                k_ch = min(k_channel, comb.shape[1])
+                tv_c, ti_c = torch.topk(comb, k=k_c, dim=1)
+                tv_f, ti_f = torch.topk(sf_m, k=k_ch, dim=1)
+                tv_n, ti_n = torch.topk(sn_m, k=k_ch, dim=1)
+                tv_c_np, ti_c_np = tv_c.cpu().numpy(), ti_c.cpu().numpy()
+                tv_f_np, ti_f_np = tv_f.cpu().numpy(), ti_f.cpu().numpy()
+                tv_n_np, ti_n_np = tv_n.cpu().numpy(), ti_n.cpu().numpy()
+                for local_j in range(end - start):
+                    qi_global = int(c_idx[local_j])
+                    qnm = float(q_nms[qi_global])
+                    parts = []
+                    vc = tv_c_np[local_j] > 0.02
+                    if vc.any():
+                        parts.append(ti_c_np[local_j, vc])
+                    vf = tv_f_np[local_j] > 0.02
+                    if vf.any():
+                        parts.append(ti_f_np[local_j, vf])
+                    vn = tv_n_np[local_j] > 0.02
+                    if vn.any():
+                        parts.append(ti_n_np[local_j, vn])
+                    iso_tol = max(0.02, 20e-6 * max(abs(qnm), 200.0))
+                    lo = int(np.searchsorted(pidx.nm, qnm - iso_tol, "left"))
+                    hi = int(np.searchsorted(pidx.nm, qnm + iso_tol, "right"))
+                    if hi > lo:
+                        iso_r = np.arange(lo, hi, dtype=np.int64)
+                        iso_r = iso_r[allowed_ref[iso_r]]
+                        if len(iso_r) > 0:
+                            parts.append(iso_r)
+                    if parts:
+                        rs = np.unique(np.concatenate(parts)).astype(np.int64)
+                        pair_q_list.append(np.full(len(rs), qi_global, dtype=np.int64))
+                        pair_r_list.append(rs)
+
+            if self.offload_coo:
+                del coo_f_dev, coo_n_dev, allowed_t, ref_nm_t
+                if self.device.type == "cuda":
+                    torch.cuda.empty_cache()
+
+            if not pair_q_list:
+                continue
+            pair_q = np.concatenate(pair_q_list)
+            pair_r = np.concatenate(pair_r_list)
+            sj, su, ss, nu, ns = score_candidates_batch(
+                q_mz, q_in, q_off, q_pmzs, q_nms, pidx.mz, pidx.inten, pidx.off, pidx.pmz, pidx.nm, pair_q, pair_r, TOL
+            )
+
+            for t in range(len(pair_q)):
+                sv = float(sj[t])
+                if sv <= 0.05:
+                    continue
+                qi = int(pair_q[t])
+                ri = int(pair_r[t])
+                mid = str(q_mids[qi])
+                rkey = str(pidx.keys[ri])
+                ref_nm = float(pidx.nm[ri])
+                dm = float(q_nms[qi] - ref_nm)
+                same_add = 1 if (q_adds[qi] or "") == str(pidx.adducts[ri]) else 0
+                if sv >= 0.10:
+                    sb = spec_best.setdefault((mid, rkey), {})
+                    if sv > sb.get(qi, 0.0):
+                        sb[qi] = sv
+                d_mol = agg.setdefault(mid, {})
+                prev = d_mol.get(rkey)
+                if prev is None or sv > prev[0]:
+                    d_mol[rkey] = (
+                        sv,
+                        float(su[t]),
+                        float(ss[t]),
+                        int(nu[t]),
+                        int(ns[t]),
+                        dm,
+                        ref_nm,
+                        str(pidx.ik14s[ri]),
+                        str(pidx.adducts[ri]),
+                        same_add,
+                        int(pol),
+                    )
+
+        rows_out: list[dict] = []
+        for mid, d_mol in agg.items():
+            ranked = sorted(d_mol.items(), key=lambda kv: -kv[1][0])[:top_k]
+            for rank_i, (rkey, vals) in enumerate(ranked):
+                sv, su, ss, nu, ns, dm, ref_nm, rik, _, same_add, pol = vals
+                plaus, ename = match_edit(dm, ref_nm)
+                sb = spec_best.get((mid, rkey))
+                rows_out.append({
+                    "molecule_id": mid,
+                    "rank": rank_i,
+                    "ref_key": rkey,
+                    "ref_ik14": rik,
+                    "sim_joint": sv,
+                    "sim_unshifted": su,
+                    "sim_shifted": ss,
+                    "n_unshifted": nu,
+                    "n_shifted": ns,
+                    "n_spec_hits": len(sb) if sb else 0,
+                    "sim_joint_sum": float(sum(sb.values())) if sb else sv,
+                    "delta_mass": dm,
+                    "ref_nm": ref_nm,
+                    "is_plausible_edit": plaus,
+                    "edit_name": ename,
+                    "same_adduct": same_add,
+                    "polarity": pol,
+                })
+        return rows_out
+
+
+def verify_no_leakage(df_cls: pl.DataFrame, df_all: pl.DataFrame) -> dict[str, int]:
+    bags = pl.read_parquet(panel.PANEL / "staged_bags.parquet", columns=["molecule_id", "key"])
+    rem = pl.read_parquet(panel.PANEL / "removal.parquet", columns=["molecule_id", "class"])
+    own = _load_own_map()
+    truth_by_mid = dict(zip(bags["molecule_id"].to_list(), bags["key"].to_list(), strict=True))
+    cls_by_mid = dict(zip(rem["molecule_id"].to_list(), rem["class"].to_list(), strict=True))
+
+    all_leaks = 0
+    for mid, rkey, rik in zip(df_all["molecule_id"].to_list(), df_all["ref_key"].to_list(), df_all["ref_ik14"].to_list(), strict=True):
+        tk = truth_by_mid.get(mid)
+        if tk and (rkey == tk or own.get(rik, rik) == tk):
+            all_leaks += 1
+
+    cls_leaks = 0
+    c1_self_hits = 0
+    for mid, rkey, rik in zip(df_cls["molecule_id"].to_list(), df_cls["ref_key"].to_list(), df_cls["ref_ik14"].to_list(), strict=True):
+        tk = truth_by_mid.get(mid)
+        if tk and (rkey == tk or own.get(rik, rik) == tk):
+            if int(cls_by_mid.get(mid, 0)) == 1:
+                c1_self_hits += 1
+            else:
+                cls_leaks += 1
+
+    if all_leaks > 0 or cls_leaks > 0:
+        raise RuntimeError(f"Analog leakage detected: all_leaks={all_leaks}, cls_leaks={cls_leaks}")
+    return {"all_leaks": all_leaks, "cls_leaks": cls_leaks, "c1_self_hits": c1_self_hits}
+
+
+def _mol_ids_to_keys(mol_ids_col: list[list[int]], struct_path: Path = ROOT / "data/corpus/structures.parquet") -> list[set[str]]:
+    struct = pl.read_parquet(struct_path, columns=["mol_id", "key", "train_ik14s"])
+    mid_to_keys: dict[int, tuple[str, ...]] = {}
+    for mid, k, iks in zip(struct["mol_id"].to_list(), struct["key"].to_list(), struct["train_ik14s"].to_list(), strict=True):
+        vals = [k]
+        if iks:
+            vals.extend(x for x in iks if x)
+        mid_to_keys[int(mid)] = tuple(vals)
+    out: list[set[str]] = []
+    for mlist in mol_ids_col:
+        ks: set[str] = set()
+        for m in mlist:
+            t = mid_to_keys.get(int(m))
+            if t:
+                ks.update(t)
+        out.append(ks)
+    return out
+
+
+def extract_panel_analogs(
+    out_dir: Path,
+    *,
+    train_path: Path = ROOT / "data/raw/competition/train.parquet",
+    max_reps: int = 4,
+    ext_gnps_dir: Path | None = None,
+    ext_mb_path: Path | None = None,
+    ext_max_reps: int = 2,
+    analog_win: float = 200.0,
+    k_prefilter: int = 300,
+    k_channel: int = 150,
+    top_k: int = 128,
+    force: bool = False,
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    p_cls = out_dir / "analog_neighbors_class.parquet"
+    p_all = out_dir / "analog_neighbors_all.parquet"
+    meta_p = out_dir / "analog_neighbors_meta.json"
+    has_ext = (ext_gnps_dir is not None) or (ext_mb_path is not None)
+    if not force and p_cls.exists() and p_all.exists() and meta_p.exists():
+        meta = json.loads(meta_p.read_text())
+        if meta.get("schema") == SCHEMA_VERSION and meta.get("panel") == panel.PANEL.name and bool(meta.get("has_ext", False)) == has_ext:
+            return pl.read_parquet(p_cls), pl.read_parquet(p_all)
+
+    t0 = time.time()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    idx = AnalogIndex(
+        train_path,
+        max_reps=max_reps,
+        device="cuda",
+        ext_gnps_dir=ext_gnps_dir,
+        ext_mb_path=ext_mb_path,
+        ext_max_reps=ext_max_reps,
+    )
+    rem = pl.read_parquet(panel.PANEL / "removal_by_batch.parquet")
+    batches = [int(b) for b in rem["batch"].to_list()]
+    rem_cls = {b: np.asarray(r, dtype=np.int64) for b, r in zip(batches, rem["remove_rows"].to_list(), strict=True)}
+    rem_all = {b: np.asarray(r, dtype=np.int64) for b, r in zip(batches, rem["remove_rows_all"].to_list(), strict=True)}
+    if has_ext:
+        rk_cls_list = _mol_ids_to_keys(rem["remove_molecules"].to_list())
+        rk_all_list = _mol_ids_to_keys(rem["remove_molecules_all"].to_list())
+        rem_keys_cls = dict(zip(batches, rk_cls_list, strict=True))
+        rem_keys_all = dict(zip(batches, rk_all_list, strict=True))
+    else:
+        rem_keys_cls = {b: None for b in batches}
+        rem_keys_all = {b: None for b in batches}
+
+    rows_cls: list[dict] = []
+    rows_all: list[dict] = []
+    for b_id in sorted(rem_cls):
+        q_path = panel.QUERIES / f"batch{b_id:02d}/test.parquet"
+        if not q_path.exists():
+            continue
+        q_df = pl.read_parquet(q_path)
+        rc = idx.search_batch(
+            q_df,
+            rem_cls[b_id],
+            removed_keys=rem_keys_cls[b_id],
+            analog_win=analog_win,
+            k_prefilter=k_prefilter,
+            k_channel=k_channel,
+            top_k=top_k,
+        )
+        for row in rc:
+            row["batch"] = b_id
+        rows_cls.extend(rc)
+        same_rows = np.array_equal(np.sort(rem_cls[b_id]), np.sort(rem_all[b_id]))
+        same_keys = rem_keys_cls[b_id] == rem_keys_all[b_id]
+        if same_rows and same_keys:
+            ra = [dict(r) for r in rc]
+        else:
+            ra = idx.search_batch(
+                q_df,
+                rem_all[b_id],
+                removed_keys=rem_keys_all[b_id],
+                analog_win=analog_win,
+                k_prefilter=k_prefilter,
+                k_channel=k_channel,
+                top_k=top_k,
+            )
+            for row in ra:
+                row["batch"] = b_id
+        rows_all.extend(ra)
+        print(f"[analog_s2] batch{b_id:02d} done in {time.time() - t0:.1f}s (cls={len(rows_cls):,}, all={len(rows_all):,})", flush=True)
+
+    df_cls = pl.DataFrame(rows_cls)
+    df_all = pl.DataFrame(rows_all)
+    leak_check = verify_no_leakage(df_cls, df_all)
+    df_cls.write_parquet(p_cls)
+    df_all.write_parquet(p_all)
+    if idx.ext_smiles:
+        pl.DataFrame({"key": list(idx.ext_smiles.keys()), "smiles": list(idx.ext_smiles.values())}).write_parquet(
+            out_dir / "ext_smiles.parquet"
+        )
+    meta_p.write_text(
+        json.dumps(
+            {
+                "schema": SCHEMA_VERSION,
+                "panel": panel.PANEL.name,
+                "max_reps": max_reps,
+                "has_ext": has_ext,
+                "ext_max_reps": ext_max_reps,
+                "ext_smiles": len(idx.ext_smiles),
+                "analog_win": analog_win,
+                "k_prefilter": k_prefilter,
+                "top_k": top_k,
+                "elapsed_s": round(time.time() - t0, 2),
+                "rows_class": df_cls.height,
+                "rows_all": df_all.height,
+                "leak_check": leak_check,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    return df_cls, df_all

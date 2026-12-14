@@ -7,7 +7,7 @@ import triton
 import triton.language as tl
 from torch.autograd.function import once_differentiable
 from torch.library import triton_op, wrap_triton
-from triton.language.extra.cuda import libdevice
+from triton.language.extra import libdevice
 
 from casmi.core.chem import ELECTRON
 from casmi.models.forward.data import H_SHIFTS, ITEMS, M_H, M_H2O, N_CARRIER, N_LOSS
