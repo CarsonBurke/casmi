@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 import pytest
+import torch
 
-from casmi.pipeline.crossfit import ROOT, bench_f0, lb_calibrate, panel
+from casmi.core.chem import ELECTRON, PROTON, metric_key
+from casmi.pipeline.crossfit import ROOT, bench_f0, catalogue, lb_calibrate, panel, perturb, scorer
+from casmi.pipeline.crossfit.inference import InferenceAssets
+from casmi.pipeline.crossfit.pipeline_cfg import PIPELINE_CONFIG_NAME, PipelineConfig
 
 
 def _load_script(name: str, rel_path: str):
@@ -233,3 +238,152 @@ def test_bench_f0_judges_and_slice_edge_cases(tmp_path: Path):
         draws=50,
     )
     assert "EXT_PRIOR_COLLAPSE" in b_out["ext_bench_f0"][0]["flags"]
+
+
+def _build_synthetic_bundle_and_static(tmp_path: Path) -> tuple[Path, Path, PipelineConfig]:
+    static = tmp_path / "static"
+    store = static / "casmi-isomers-index"
+    cat = static / "crossfit/catalogue"
+    store.mkdir(parents=True)
+    cat.mkdir(parents=True)
+    smis = ["CCO", "COC", "CCCO", "CC(C)O"]
+    masses = np.array([46.041865, 60.057515], dtype=np.float64)
+    group_off = np.array([0, 2, 4], dtype=np.int64)
+    rng = np.random.default_rng(7)
+    fps = rng.integers(0, np.iinfo(np.uint64).max, size=(len(smis), 32), dtype=np.uint64)
+    np.save(store / "fp.npy", fps)
+    np.save(store / "ident.npy", np.arange(len(smis), dtype=np.uint64))
+    np.save(store / "group_off.npy", group_off)
+    np.save(store / "group_mass.npy", masses)
+    np.save(store / "group_formula.npy", np.ones((2, 16), dtype=np.int16))
+    raw = [s.encode("utf-8") for s in smis]
+    offs = np.cumsum([0, *(len(x) for x in raw)], dtype=np.int64)
+    np.save(store / "smiles_heap.npy", np.frombuffer(b"".join(raw), dtype=np.uint8))
+    np.save(store / "smiles_off.npy", offs)
+    (store / "meta.json").write_text(json.dumps({"build": "syn-perturb", "rows": len(smis)}), encoding="utf-8")
+    np.save(cat / "prior.npy", np.zeros((len(smis), len(catalogue.PRIOR)), dtype=np.float16))
+    np.save(cat / "ext_fp.npy", np.zeros((0, 32), dtype=np.uint64))
+    np.save(cat / "ext_formula.npy", np.zeros((0, 16), dtype=np.int16))
+    np.save(cat / "ext_mass.npy", np.zeros((0,), dtype=np.float64))
+    np.save(cat / "ext_ok.npy", np.zeros((0,), dtype=bool))
+    pl.DataFrame(
+        {"metric_key": [], "ik14": [], "smiles": [], "formula": [], "charge": [], "primary_source": []},
+        schema={"metric_key": pl.String, "ik14": pl.String, "smiles": pl.String, "formula": pl.String, "charge": pl.Int64, "primary_source": pl.String},
+    ).write_parquet(cat / "ext.parquet")
+    (cat / "manifest.json").write_text(
+        json.dumps({"store_build": "syn-perturb", "store_rows": len(smis), "extension_rows": 0, "prior": list(catalogue.PRIOR)}),
+        encoding="utf-8",
+    )
+
+    bundle = tmp_path / "bundle"
+    (bundle / "artifacts").mkdir(parents=True)
+    torch.manual_seed(11)
+    s_cfg = scorer.Config(width=32, layers=1, heads=2, embed=16, candidate_width=32, frequencies=8, dropout=0.0)
+    model = scorer.Scorer(s_cfg)
+    prior = scorer.Prior(len(catalogue.PRIOR))
+    torch.save(
+        {
+            "config": model.describe(),
+            "model": model.state_dict(),
+            "prior": prior.state_dict(),
+            "adduct_vocab": {"[M+H]+": 6, "[M-H]-": 19},
+            "prior_names": list(catalogue.PRIOR),
+        },
+        bundle / "artifacts/scorer.pt",
+    )
+    cfg = PipelineConfig(stage1_kind="crossfit", max_scans=4, max_peaks=64, chunk_size=2)
+    cfg.save(bundle / "artifacts" / PIPELINE_CONFIG_NAME)
+    return bundle, static, cfg
+
+
+def test_perturb_transforms_and_suite_end_to_end(tmp_path: Path):
+    pmz_pos = 46.041865 + PROTON
+    pmz_neg = 60.057515 - PROTON
+    df = pl.DataFrame(
+        [
+            {
+                "molecule_id": "Q0",
+                "precursor_mz": pmz_pos,
+                "adduct": "[M+H]+",
+                "ionization_mode": "positive",
+                "ms2_mzs": [29.01, 45.03],
+                "ms2_normalized_intensities": [0.4, 1.0],
+                "collision_energy_ev": "20;40 eV",
+                "instrument_type": "timsTOF",
+            },
+            {
+                "molecule_id": "Q1",
+                "precursor_mz": pmz_neg,
+                "adduct": "[M-H]-",
+                "ionization_mode": "negative",
+                "ms2_mzs": [41.02, 59.05],
+                "ms2_normalized_intensities": [0.5, 1.0],
+                "collision_energy_ev": "30 eV",
+                "instrument_type": "Orbitrap",
+            },
+        ]
+    )
+
+    sh_ms1 = perturb.apply_ppm_shift(df, 4.0, shift_ms2=False)
+    assert sh_ms1["precursor_mz"][0] == pytest.approx(pmz_pos * (1.0 + 4e-6))
+    assert sh_ms1["ms2_mzs"][0].to_list() == pytest.approx([29.01, 45.03])
+
+    sh_both = perturb.apply_ppm_shift(df, 4.0, shift_ms2=True)
+    assert sh_both["ms2_mzs"][0].to_list() == pytest.approx([29.01 * (1.0 + 4e-6), 45.03 * (1.0 + 4e-6)])
+
+    sh_e = perturb.apply_pos_electron_shift(df, 1.0)
+    assert sh_e["precursor_mz"][0] == pytest.approx(pmz_pos + ELECTRON)
+    assert sh_e["precursor_mz"][1] == pytest.approx(pmz_neg)
+
+    noisy = perturb.inject_tims_noise_floor(df, seed=123, n_noise=20, max_intensity=0.004)
+    assert len(noisy["ms2_mzs"][0]) == 22
+    assert np.all(np.diff(noisy["ms2_mzs"][0].to_numpy()) >= 0.0)
+    noisy_again = perturb.inject_tims_noise_floor(df, seed=123, n_noise=20, max_intensity=0.004)
+    assert noisy["ms2_mzs"][0].to_list() == noisy_again["ms2_mzs"][0].to_list()
+
+    no_ce = perturb.drop_collision_energy(df)
+    assert no_ce["collision_energy_ev"].null_count() == 2
+
+    wt_ok = perturb.project_wall_time(1.0, 100, target_queries=5000, budget_minutes=180.0)
+    assert wt_ok["projected_5k_minutes"] == pytest.approx(50.0 / 60.0, abs=0.02)
+    assert wt_ok["timeout_risk"] is False
+    wt_bad = perturb.project_wall_time(300.0, 100, target_queries=5000, budget_minutes=180.0)
+    assert wt_bad["timeout_risk"] is True
+
+    bundle, static, cfg = _build_synthetic_bundle_and_static(tmp_path)
+    assets = InferenceAssets.load(bundle, static, cfg, device_name="cpu", strict=True)
+    bags_df = pl.DataFrame(
+        [
+            {"bag": 0, "molecule_id": "Q0", "key": metric_key("CCO"), "cluster": 0},
+            {"bag": 1, "molecule_id": "Q1", "key": metric_key("CCCO"), "cluster": 1},
+        ]
+    )
+    out = perturb.run_perturbation_suite(
+        [(df, None)],
+        bags_df,
+        assets,
+        cfg,
+        perturbations=("clean", "ppm_p4", "pos_plus_e", "noise_floor_tims", "drop_ce"),
+        draws=50,
+    )
+    assert set(out["perturbations"].keys()) == {"clean", "ppm_p4", "pos_plus_e", "noise_floor_tims", "drop_ce"}
+    assert out["wall_clean"]["n_queries"] == 2
+
+    bad_ref = pl.DataFrame(
+        [
+            {"molecule_id": "Q0", "rank": 0, "key": "NONEXISTENT_KEY"},
+            {"molecule_id": "Q1", "rank": 0, "key": "NONEXISTENT_KEY"},
+        ],
+        schema={"molecule_id": pl.String, "rank": pl.Int32, "key": pl.String},
+    )
+    out_drift = perturb.run_perturbation_suite(
+        [(df, None)],
+        bags_df,
+        assets,
+        cfg,
+        perturbations=("clean",),
+        ref_issued=bad_ref,
+        draws=50,
+    )
+    assert "SERVE_EVAL_DRIFT" in out_drift["flags"]
+    assert out_drift["parity"]["parity_ok"] is False
