@@ -623,6 +623,7 @@ def _base_env(
     torch_site: Path | None = None,
     *,
     force_fp16: bool = False,
+    force_stage_gpu: bool = False,
 ) -> dict[str, str]:
     env = dict(os.environ)
     paths = [str(src_dir)]
@@ -637,6 +638,8 @@ def _base_env(
     env.pop("CASMI_PARENT_SRC", None)
     if force_fp16:
         env["CASMI_FORCE_FP16"] = "1"
+    if force_stage_gpu:
+        env["CASMI_FORCE_STAGE_GPU"] = "1"
     return env
 
 
@@ -657,6 +660,8 @@ def _apply_shard_env(
     n_shards: int,
     soft_deadline_s: float | None = None,
     gpu_id: str | None = None,
+    work_dir: Path | None = None,
+    shard_idx: int | str | None = None,
 ) -> dict[str, str]:
     out = dict(env)
     threads = max(1, _available_cpus() // max(1, n_shards))
@@ -676,6 +681,11 @@ def _apply_shard_env(
         out.pop("CASMI_SOFT_DEADLINE_S", None)
     if gpu_id is not None:
         out["CUDA_VISIBLE_DEVICES"] = gpu_id
+    if work_dir is not None:
+        tag = "smoke" if shard_idx is None else str(shard_idx)
+        numba_dir = Path(work_dir) / f"numba_cache_{tag}"
+        numba_dir.mkdir(parents=True, exist_ok=True)
+        out["NUMBA_CACHE_DIR"] = str(numba_dir)
     return out
 
 
@@ -745,10 +755,25 @@ def _clean_stale_shards(work_dir: Path) -> None:
         for p in work_dir.glob(pat):
             with contextlib.suppress(OSError):
                 p.unlink()
+    for p in work_dir.glob("numba_cache_*"):
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
 
 
-def _project_wall_s(setup_s: float, max_shard_s: float, total_queries: int) -> dict[str, float]:
+def _project_wall_s(
+    setup_s: float,
+    max_shard_s: float,
+    total_queries: int,
+    *,
+    load_s: float = 0.0,
+    predict_s: float | None = None,
+) -> dict[str, float]:
     denom = max(total_queries, 1)
+    if predict_s is not None:
+        return {
+            str(n): round(setup_s + load_s + predict_s * (n / denom), 1)
+            for n in (400, 2000, 5000, 10000)
+        }
     return {
         str(n): round(setup_s + max_shard_s * (n / denom), 1)
         for n in (400, 2000, 5000, 10000)
@@ -780,6 +805,7 @@ def run(
     gpus: int | None = None,
     shards: int | None = None,
     force_fp16: bool = False,
+    force_stage_gpu: bool = False,
 ) -> dict:
     t_run0 = time.monotonic()
     bundle_dir = discover_bundle(input_root) if bundle is None else bundle
@@ -800,7 +826,7 @@ def run(
         sys.path.insert(0, str(wheels_site))
     import polars as pl
 
-    env = _base_env(src_dir, wheels_site, torch_site, force_fp16=force_fp16)
+    env = _base_env(src_dir, wheels_site, torch_site, force_fp16=force_fp16, force_stage_gpu=force_stage_gpu)
     sample_ids = _read_sample_ids(sample_csv)
     sample_set = set(sample_ids)
     test_df = pl.read_parquet(test_path)
@@ -827,7 +853,14 @@ def run(
         del test_df
         smoke_gpus = _visible_gpus(gpus)
         smoke_gpu = "" if (gpus is not None and gpus <= 0) else (smoke_gpus[0] if (gpus is not None and smoke_gpus) else None)
-        smoke_env = _apply_shard_env(env, n_shards=1, soft_deadline_s=None, gpu_id=smoke_gpu)
+        smoke_env = _apply_shard_env(
+            env,
+            n_shards=1,
+            soft_deadline_s=None,
+            gpu_id=smoke_gpu,
+            work_dir=work_dir,
+            shard_idx="smoke",
+        )
         cmd = [
             sys.executable, "-m", entrypoint,
             "--bundle", str(bundle_dir),
@@ -854,7 +887,9 @@ def run(
         dup_metric_keys = _check_duplicate_metric_keys(rows, src_dir=src_dir)
         _atomic_write_csv(out_csv, rows)
         total_elapsed_s = time.monotonic() - t_run0
-        return {
+        smoke_predict_s = float(rep["elapsed_s"]) if (rep.get("elapsed_s") is not None) else None
+        smoke_load_s = max(0.0, smoke_elapsed_s - smoke_predict_s) if smoke_predict_s is not None else 0.0
+        out_smoke_rep = {
             "mode": "commit_smoke",
             "smoke_queries": len(smoke_ids),
             "duplicate_metric_keys": dup_metric_keys,
@@ -862,9 +897,18 @@ def run(
             "smoke_elapsed_s": round(smoke_elapsed_s, 3),
             "smoke_peak_rss_mb": round(max(smoke_os_rss_mb, _rep_rss_mb(rep.get("rss_mb"))), 1),
             "elapsed_s": round(total_elapsed_s, 3),
-            "projected_1gpu_s": _project_wall_s(setup_s, smoke_elapsed_s, len(smoke_ids)),
+            "projected_1gpu_s": _project_wall_s(
+                setup_s,
+                smoke_elapsed_s,
+                len(smoke_ids),
+                load_s=smoke_load_s,
+                predict_s=smoke_predict_s,
+            ),
             "report": rep,
         }
+        if smoke_predict_s is not None:
+            out_smoke_rep["predict_elapsed_s"] = round(smoke_predict_s, 3)
+        return out_smoke_rep
 
     gpu_ids = _visible_gpus(gpus)
     requested_shards = shards if shards is not None else (len(gpu_ids) if gpu_ids else 1)
@@ -894,6 +938,8 @@ def run(
             n_shards=n_shards,
             soft_deadline_s=soft_deadline_s,
             gpu_id=gpu_id,
+            work_dir=work_dir,
+            shard_idx=shard_idx,
         )
         cmd = [
             sys.executable, "-m", entrypoint,
@@ -943,6 +989,8 @@ def run(
     consistency: dict[str, set[object]] = {}
     shift_vals: set[bool] = set()
     peak_shard_rss_mb = 0.0
+    peak_cuda_alloc_mb = 0.0
+    peak_cuda_resv_mb = 0.0
 
     for shard_idx, expected_n, shard_out, shard_report in shard_outputs:
         rep = json.loads(shard_report.read_text(encoding="utf-8"))
@@ -954,16 +1002,36 @@ def run(
         shard_deg = int(rep.get("deadline_degraded_queries", rep.get("degraded_queries", 0)))
         total_fallbacks += shard_fb
         total_degraded += shard_deg
-        for flag in ("has_isophys", "has_c1_gate", "has_c1_extlib", "has_analog", "has_analog_extlib", "has_c3"):
-            if flag in rep:
+        for flag in (
+            "has_isophys",
+            "has_c1_gate",
+            "has_c1_extlib",
+            "has_c1_massbank2026",
+            "has_analog",
+            "has_analog_extlib",
+            "has_c3",
+            "has_c3_writer",
+            "staged_gpu_models",
+        ):
+            if flag in rep and rep[flag] is not None:
                 consistency.setdefault(flag, set()).add(bool(rep[flag]))
-        if "amp_dtype" in rep and rep["amp_dtype"] is not None:
-            consistency.setdefault("amp_dtype", set()).add(str(rep["amp_dtype"]))
+        for int_key in ("n_bag_models", "n_iso_models"):
+            if int_key in rep and rep[int_key] is not None:
+                consistency.setdefault(int_key, set()).add(int(rep[int_key]))
+        for str_key in ("amp_dtype", "c3_mode"):
+            if str_key in rep and rep[str_key] is not None:
+                consistency.setdefault(str_key, set()).add(str(rep[str_key]))
         if "resolved_electron_shift" in rep and rep["resolved_electron_shift"] is not None:
             shift_vals.add(bool(rep["resolved_electron_shift"]))
         rss_info = rep.get("rss_mb")
         shard_rss = max(shard_os_rss.get(shard_idx, 0.0), _rep_rss_mb(rss_info))
         peak_shard_rss_mb = max(peak_shard_rss_mb, shard_rss)
+        raw_alloc = rep.get("peak_cuda_allocated_mb", rep.get("cuda_peak_alloc_mb"))
+        raw_resv = rep.get("peak_cuda_reserved_mb", rep.get("cuda_peak_reserved_mb"))
+        if raw_alloc is not None:
+            peak_cuda_alloc_mb = max(peak_cuda_alloc_mb, float(raw_alloc))
+        if raw_resv is not None:
+            peak_cuda_resv_mb = max(peak_cuda_resv_mb, float(raw_resv))
         shard_preds = _read_pred_csv(shard_out)
         for mid, val in shard_preds.items():
             if mid in merged:
@@ -978,8 +1046,23 @@ def run(
             "peak_rss_mb": round(shard_rss, 1),
             "rss_mb": rss_info,
         }
-        if "amp_dtype" in rep and rep["amp_dtype"] is not None:
-            srep["amp_dtype"] = str(rep["amp_dtype"])
+        if "elapsed_s" in rep and rep["elapsed_s"] is not None:
+            srep["predict_elapsed_s"] = round(float(rep["elapsed_s"]), 3)
+        for bkey in ("has_c1_massbank2026", "has_c3_writer", "staged_gpu_models", "iso_skipped_deadline"):
+            if bkey in rep and rep[bkey] is not None:
+                srep[bkey] = bool(rep[bkey])
+        for ikey in ("n_bag_models", "n_iso_models"):
+            if ikey in rep and rep[ikey] is not None:
+                srep[ikey] = int(rep[ikey])
+        for skey in ("amp_dtype", "c3_mode"):
+            if skey in rep and rep[skey] is not None:
+                srep[skey] = str(rep[skey])
+        if raw_alloc is not None:
+            srep["peak_cuda_allocated_mb"] = round(float(raw_alloc), 1)
+        if raw_resv is not None:
+            srep["peak_cuda_reserved_mb"] = round(float(raw_resv), 1)
+        if "c3_online_stats" in rep and rep["c3_online_stats"] is not None:
+            srep["c3_online_stats"] = rep["c3_online_stats"]
         if "resolved_electron_shift" in rep and rep["resolved_electron_shift"] is not None:
             srep["resolved_electron_shift"] = bool(rep["resolved_electron_shift"])
         shard_reports.append(srep)
@@ -1014,6 +1097,16 @@ def run(
     dup_metric_keys = _check_duplicate_metric_keys(out_rows, src_dir=src_dir)
     _atomic_write_csv(out_csv, out_rows)
     max_shard_s = max(shard_elapsed.values(), default=0.0)
+    has_all_predict = bool(shard_reports) and all(sr.get("predict_elapsed_s") is not None for sr in shard_reports)
+    if has_all_predict:
+        proj_load_s = max(
+            max(0.0, float(sr["elapsed_s"]) - float(sr["predict_elapsed_s"]))
+            for sr in shard_reports
+        )
+        proj_predict_s: float | None = max(float(sr["predict_elapsed_s"]) for sr in shard_reports)
+    else:
+        proj_load_s = 0.0
+        proj_predict_s = None
     total_elapsed_s = time.monotonic() - t_run0
     return {
         "mode": "full_rerun",
@@ -1031,7 +1124,15 @@ def run(
         "elapsed_s": round(total_elapsed_s, 3),
         "parent_rss_mb": _parent_rss_mb(),
         "peak_shard_rss_mb": round(peak_shard_rss_mb, 1),
-        "projected_s": _project_wall_s(setup_s, max_shard_s, max(total_queries, 1)),
+        "peak_cuda_allocated_mb": round(peak_cuda_alloc_mb, 1),
+        "peak_cuda_reserved_mb": round(peak_cuda_resv_mb, 1),
+        "projected_s": _project_wall_s(
+            setup_s,
+            max_shard_s,
+            max(total_queries, 1),
+            load_s=proj_load_s,
+            predict_s=proj_predict_s,
+        ),
         "shard_reports": shard_reports,
     }
 
@@ -1052,6 +1153,7 @@ def main() -> int:
     ap.add_argument("--gpus", type=int, default=None)
     ap.add_argument("--shards", type=int, default=None)
     ap.add_argument("--force-fp16", action="store_true")
+    ap.add_argument("--force-stage-gpu", action="store_true")
     a = ap.parse_args()
 
     test_path = a.test or _find_unique(a.input_root, "test.parquet")
@@ -1067,6 +1169,7 @@ def main() -> int:
         gpus=a.gpus,
         shards=a.shards,
         force_fp16=a.force_fp16,
+        force_stage_gpu=a.force_stage_gpu,
     )
     print(json.dumps(report, indent=2), flush=True)
     if report.get("mode") == "commit_smoke":

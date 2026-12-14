@@ -424,7 +424,13 @@ def rebuild_catalogue(
 
 class Catalogue:
 
-    def __init__(self, store: Path | None = None, directory: Path | None = None, fp_path: Path | None = None):
+    def __init__(
+        self,
+        store: Path | None = None,
+        directory: Path | None = None,
+        fp_path: Path | None = None,
+        ident_path: Path | None = None,
+    ):
         store_dir = STORE if store is None else Path(store)
         cat_dir = DIR if directory is None else Path(directory)
         self._dir = cat_dir
@@ -435,7 +441,10 @@ class Catalogue:
         assert store_meta["build"] == self.manifest["store_build"], "catalogue priors index another build of the store"
         fp_file = (store_dir / "fp.npy") if fp_path is None else Path(fp_path)
         self.fp = np.load(fp_file, mmap_mode="r")
-        ident_file = (store_dir / "ident.npy") if (store_dir / "ident.npy").is_file() else (cat_dir / "ident.npy")
+        if ident_path is not None:
+            ident_file = Path(ident_path)
+        else:
+            ident_file = (store_dir / "ident.npy") if (store_dir / "ident.npy").is_file() else (cat_dir / "ident.npy")
         self.ident = np.load(ident_file, mmap_mode="r")
         self.group_off = np.load(store_dir / "group_off.npy")
         self.group_mass = np.load(store_dir / "group_mass.npy")

@@ -21,6 +21,7 @@ UNIFIED_ENTRYPOINT = "casmi.pipeline.crossfit.serve_unified"
 DEFAULT_SHARD_TIMEOUT_S = 28800.0
 DEFAULT_SOFT_DEADLINE_S = 23400.0
 DEFAULT_COMMIT_TIMEOUT_S = 900.0
+_STRIP_CKPT_KEYS = ("ema", "ema_model", "opts", "recipe")
 
 
 def _sha256(path: Path) -> tuple[int, str]:
@@ -89,14 +90,90 @@ def _validate_artifact_rel(rel: str) -> Path:
     return p
 
 
-def _load_pipeline_config(path: Path, repo: Path = ROOT):
+def _ensure_src_on_path(repo: Path) -> None:
     repo_src = repo / "src"
     src_path = str(repo_src if (repo_src / "casmi/pipeline/crossfit/pipeline_cfg.py").is_file() else (ROOT / "src"))
     if src_path not in sys.path:
         sys.path.insert(0, src_path)
+
+
+def _load_pipeline_config(path: Path, repo: Path = ROOT):
+    _ensure_src_on_path(repo)
     from casmi.pipeline.crossfit.pipeline_cfg import PipelineConfig
 
     return PipelineConfig.load(path)
+
+
+def _bag_ckpt_has_prior(path: Path) -> bool:
+    import torch
+
+    try:
+        ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception:
+        return False
+    return isinstance(ckpt, dict) and ckpt.get("prior") is not None
+
+
+def _checkpoint_strip_kind(rel: str, cfg) -> str | None:
+    p = Path(rel)
+    if p.suffix != ".pt":
+        return None
+    if cfg is not None:
+        if cfg.stage1_kind == "bag":
+            bag_rels = tuple(getattr(cfg, "bag_ckpts", ()))
+            if (bag_rels and rel in bag_rels) or (not bag_rels and rel == "bag_model.pt"):
+                return "bag"
+        if getattr(cfg, "use_isophys", False):
+            iso_rels = tuple(getattr(cfg, "iso_ckpts", ()))
+            if (iso_rels and rel in iso_rels) or (not iso_rels and rel == "isophys.pt"):
+                return "iso"
+        writer_rel = str(getattr(cfg, "c3_writer_ckpt", "") or "")
+        if writer_rel not in ("", "auto") and rel == writer_rel:
+            return "writer"
+    name = p.name
+    if name.startswith("bag_"):
+        return "bag"
+    if name.startswith("iso_") or name == "isophys.pt":
+        return "iso"
+    if name == "c3_writer.pt":
+        return "writer"
+    return None
+
+
+def _strip_checkpoint_file(src: Path, dst: Path, kind: str, repo: Path) -> None:
+    import torch
+
+    ckpt = torch.load(src, map_location="cpu", weights_only=False)
+    if not isinstance(ckpt, dict):
+        shutil.copy2(src, dst)
+        return
+    out = dict(ckpt)
+    if kind == "bag":
+        ema = ckpt.get("ema")
+        if isinstance(ema, dict) and "avg" in ema:
+            _ensure_src_on_path(repo)
+            from casmi.models.inverse.bag.model import BagConfig, BagModel
+
+            m_rec = ckpt["config"]["model"]
+            b_cfg = BagConfig(**{k: v for k, v in m_rec.items() if k in BagConfig.__dataclass_fields__})
+            model = BagModel(b_cfg).eval()
+            model.load_state_dict(ckpt["model"])
+            params = [p for p in model.parameters() if p.requires_grad]
+            with torch.no_grad():
+                for p, a in zip(params, ema["avg"], strict=True):
+                    p.copy_(a.to(torch.device("cpu")))
+            out["model"] = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        elif isinstance(ema, dict):
+            out["model"] = ema
+    elif kind == "iso":
+        if ckpt.get("ema") is not None:
+            out["model"] = ckpt["ema"]
+    elif kind == "writer":
+        if ckpt.get("ema_model") is not None:
+            out["model"] = ckpt["ema_model"]
+    for k in _STRIP_CKPT_KEYS:
+        out.pop(k, None)
+    torch.save(out, dst)
 
 
 def _validate_pipeline_artifacts(
@@ -121,6 +198,13 @@ def _validate_pipeline_artifacts(
                     missing.append(rel)
         elif not _has_file("bag_model.pt"):
             missing.append("bag_model.pt")
+        if float(getattr(cfg, "alpha_prior", 0.0)) != 0.0:
+            bag_keys = bag_rels or ("bag_model.pt",)
+            has_prior = _has_any(("prior_f0.json", "prior.json")) or any(
+                _has_file(rel) and _bag_ckpt_has_prior(staged_artifacts[rel]) for rel in bag_keys
+            )
+            if not has_prior:
+                missing.append("prior_f0.json|prior.json")
     elif cfg.stage1_kind == "crossfit" and not _has_file("scorer.pt"):
         missing.append("scorer.pt")
     if cfg.use_isophys:
@@ -176,9 +260,13 @@ def _stage_optional_massbank2026(cfg, staged_artifacts: dict[str, Path], repo: P
     target_name = "massbank_2026_11_netnew_ms2_hr.parquet"
     if any(Path(k).name == target_name for k in staged_artifacts):
         return
-    src = Path(repo) / "data/external/massbank_2026_11" / target_name
-    if src.is_file():
-        staged_artifacts[target_name] = src
+    for src in (
+        Path(repo) / "data/raw/massbank_2026" / target_name,
+        Path(repo) / "data/external/massbank_2026_11" / target_name,
+    ):
+        if src.is_file():
+            staged_artifacts[target_name] = src
+            return
 
 
 def _stage_catalogue_dir(staged_artifacts: dict[str, Path], catalogue_dir: Path | None) -> None:
@@ -268,6 +356,7 @@ def stage_release(
     commit_timeout_s: float = DEFAULT_COMMIT_TIMEOUT_S,
     repo: Path = ROOT,
     live_tree: bool = False,
+    strip_checkpoints: bool = False,
 ) -> dict:
     staged_artifacts: dict[str, Path] = {}
     norm_keys: set[str] = set()
@@ -316,11 +405,13 @@ def stage_release(
     _stage_catalogue_dir(staged_artifacts, catalogue_dir)
 
     cfg_override = None
+    effective_cfg = None
     if pipeline_config is not None:
         if PIPELINE_CONFIG_NAME in norm_keys:
             raise ValueError(f"duplicate {PIPELINE_CONFIG_NAME}: provided via both pipeline_config and artifacts")
         cfg = _load_pipeline_config(Path(pipeline_config), repo)
         cfg, changed = _apply_pipeline_ckpt_overrides(cfg, bag_rels, iso_rels, writer_rel)
+        effective_cfg = cfg
         if changed:
             cfg_override = cfg
         if entrypoint is None:
@@ -340,6 +431,7 @@ def stage_release(
             raise ValueError(f"{UNIFIED_ENTRYPOINT} requires {PIPELINE_CONFIG_NAME} artifact")
         cfg = _load_pipeline_config(cfg_src, repo)
         cfg, changed = _apply_pipeline_ckpt_overrides(cfg, bag_rels, iso_rels, writer_rel)
+        effective_cfg = cfg
         if changed:
             cfg_override = cfg
             del staged_artifacts[PIPELINE_CONFIG_NAME]
@@ -387,7 +479,11 @@ def stage_release(
         if src.is_dir():
             shutil.copytree(src, dst)
         else:
-            shutil.copy2(src, dst)
+            strip_kind = _checkpoint_strip_kind(rel, effective_cfg) if strip_checkpoints else None
+            if strip_kind is not None:
+                _strip_checkpoint_file(src, dst, strip_kind, repo)
+            else:
+                shutil.copy2(src, dst)
     if cfg_override is not None:
         cfg_override.save(art_dir / PIPELINE_CONFIG_NAME)
 
@@ -448,6 +544,7 @@ def main() -> int:
     ap.add_argument("--soft-deadline-s", type=float, default=DEFAULT_SOFT_DEADLINE_S)
     ap.add_argument("--commit-timeout-s", type=float, default=DEFAULT_COMMIT_TIMEOUT_S)
     ap.add_argument("--live-tree", action="store_true")
+    ap.add_argument("--strip-checkpoints", action="store_true")
     a = ap.parse_args()
 
     wheels_dir = a.wheels_dir
@@ -484,6 +581,7 @@ def main() -> int:
         soft_deadline_s=soft_deadline,
         commit_timeout_s=a.commit_timeout_s,
         live_tree=a.live_tree,
+        strip_checkpoints=a.strip_checkpoints,
     )
     print(
         json.dumps(

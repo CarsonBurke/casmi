@@ -52,12 +52,14 @@ def rehearse(
     shards: int = 2,
     gpus: int | None = None,
     force_fp16: bool = True,
+    force_stage_gpu: bool = True,
     cpus: int | None = 4,
     max_queries: int | None = None,
     t4_gpu_factor: float = 3.0,
     target_queries: int = 10000,
     max_projected_hours: float = 6.5,
     max_rss_gb: float = 22.0,
+    max_vram_mb: float = 14000.0,
 ) -> dict:
     submit = _load_submit()
     prev_affinity = None
@@ -93,6 +95,7 @@ def rehearse(
             gpus=gpus,
             shards=shards,
             force_fp16=force_fp16,
+            force_stage_gpu=force_stage_gpu,
         )
 
         expected_ids = submit._read_sample_ids(use_sample)
@@ -112,10 +115,35 @@ def rehearse(
         visible_gpus = int(rep.get("visible_gpus", len(submit._visible_gpus(gpus))))
         gpu_contention = (actual_shards / visible_gpus) if (visible_gpus > 0 and actual_shards > visible_gpus) else 1.0
         effective_t4_factor = t4_gpu_factor / gpu_contention
-        projected_target_s = setup_s + max_shard_s * effective_t4_factor * (target_queries / scored_n)
+        shard_reports = rep.get("shard_reports") or []
+        has_predict = bool(shard_reports) and all(
+            isinstance(sr, dict)
+            and sr.get("predict_elapsed_s") is not None
+            and sr.get("elapsed_s") is not None
+            for sr in shard_reports
+        )
+        if has_predict:
+            load_s: float | None = max(
+                max(0.0, float(sr["elapsed_s"]) - float(sr["predict_elapsed_s"]))
+                for sr in shard_reports
+            )
+            max_predict_s: float | None = max(float(sr["predict_elapsed_s"]) for sr in shard_reports)
+            projected_target_s = setup_s + load_s + max_predict_s * effective_t4_factor * (target_queries / scored_n)
+        else:
+            load_s = None
+            max_predict_s = None
+            projected_target_s = setup_s + max_shard_s * effective_t4_factor * (target_queries / scored_n)
         projected_hours = projected_target_s / 3600.0
         peak_shard_rss_mb = float(rep.get("peak_shard_rss_mb", 0.0))
         est_total_rss_gb = (float(rep["parent_rss_mb"]) + peak_shard_rss_mb * actual_shards) / 1024.0
+        shard_vrams = [
+            float(sr["peak_cuda_reserved_mb"])
+            for sr in shard_reports
+            if isinstance(sr, dict) and sr.get("peak_cuda_reserved_mb") is not None
+        ]
+        peak_cuda_reserved_mb = (
+            max(shard_vrams) if shard_vrams else float(rep.get("peak_cuda_reserved_mb", 0.0) or 0.0)
+        )
 
         failures: list[str] = []
         if scored_raw <= 0:
@@ -129,16 +157,23 @@ def rehearse(
             )
         if est_total_rss_gb > max_rss_gb:
             failures.append(f"estimated peak RSS {est_total_rss_gb:.2f} GB exceeds limit {max_rss_gb:.2f} GB")
+        if max_vram_mb > 0.0 and peak_cuda_reserved_mb > max_vram_mb:
+            failures.append(
+                f"peak CUDA reserved VRAM {peak_cuda_reserved_mb:.1f} MB exceeds T4 limit {max_vram_mb:.1f} MB"
+            )
 
         summary = {
             "passed": not failures,
             "failures": failures,
             "shards": rep["shards"],
             "visible_gpus": visible_gpus,
+            "force_stage_gpu": force_stage_gpu,
             "scored_queries": rep["scored_queries"],
             "fallback_rate": rep["fallback_rate"],
             "degraded_queries": rep["degraded_queries"],
             "setup_s": setup_s,
+            "load_s": round(load_s, 3) if load_s is not None else None,
+            "max_predict_elapsed_s": round(max_predict_s, 3) if max_predict_s is not None else None,
             "max_shard_elapsed_s": max_shard_s,
             "t4_gpu_factor": t4_gpu_factor,
             "gpu_contention_factor": round(gpu_contention, 3),
@@ -146,6 +181,8 @@ def rehearse(
             "target_queries": target_queries,
             "projected_target_hours": round(projected_hours, 3),
             "est_total_rss_gb": round(est_total_rss_gb, 3),
+            "peak_cuda_reserved_mb": round(peak_cuda_reserved_mb, 1),
+            "max_vram_mb": max_vram_mb,
             "report": rep,
         }
         if failures:
@@ -168,12 +205,14 @@ def main() -> int:
     ap.add_argument("--shards", type=int, default=2)
     ap.add_argument("--gpus", type=int, default=None)
     ap.add_argument("--no-force-fp16", action="store_true")
+    ap.add_argument("--no-force-stage-gpu", action="store_true")
     ap.add_argument("--cpus", type=int, default=4)
     ap.add_argument("--max-queries", type=int, default=None)
     ap.add_argument("--t4-gpu-factor", type=float, default=3.0)
     ap.add_argument("--target-queries", type=int, default=10000)
     ap.add_argument("--max-projected-hours", type=float, default=6.5)
     ap.add_argument("--max-rss-gb", type=float, default=22.0)
+    ap.add_argument("--max-vram-mb", type=float, default=14000.0)
     a = ap.parse_args()
 
     summary = rehearse(
@@ -185,12 +224,14 @@ def main() -> int:
         shards=a.shards,
         gpus=a.gpus,
         force_fp16=not a.no_force_fp16,
+        force_stage_gpu=not a.no_force_stage_gpu,
         cpus=a.cpus if a.cpus > 0 else None,
         max_queries=a.max_queries,
         t4_gpu_factor=a.t4_gpu_factor,
         target_queries=a.target_queries,
         max_projected_hours=a.max_projected_hours,
         max_rss_gb=a.max_rss_gb,
+        max_vram_mb=a.max_vram_mb,
     )
     print(json.dumps(summary, indent=2), flush=True)
     return 0

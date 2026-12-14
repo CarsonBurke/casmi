@@ -33,6 +33,7 @@ from casmi.pipeline.crossfit.serve import (
     _find_unique,
     _load_smiles_lookup,
     _resolve_catalogue,
+    _resolve_ident_path,
 )
 
 _CE_NUM_RE = re.compile(r"(?:(?<![0-9A-Za-z.])[-+])?\d+(?:\.\d+)?")
@@ -83,6 +84,14 @@ def _find_optional_unique(roots: list[Path], predicate, label: str) -> Path | No
     return unique[0]
 
 
+def _find_in_roots_ordered(roots: list[Path], predicate, label: str) -> Path | None:
+    for root in roots:
+        hit = _find_optional_unique([root], predicate, label)
+        if hit is not None:
+            return hit
+    return None
+
+
 def _is_massbank_extlib_parquet(p: Path) -> bool:
     if not p.is_file() or p.name not in ("ext_massbank.parquet", "spectra.parquet"):
         return False
@@ -126,8 +135,16 @@ def resolve_amp_dtype(device: torch.device | str = "cuda") -> torch.dtype:
     return casmi_device.amp_dtype(device)
 
 
+def _force_stage_gpu() -> bool:
+    return os.environ.get("CASMI_FORCE_STAGE_GPU", "").strip().lower() in ("1", "true", "yes")
+
+
 def _is_low_vram_cuda(device: torch.device) -> bool:
-    if device.type != "cuda" or not torch.cuda.is_available():
+    if device.type != "cuda":
+        return False
+    if _force_stage_gpu():
+        return True
+    if not torch.cuda.is_available():
         return False
     return int(torch.cuda.get_device_properties(device).total_memory) < _LOW_VRAM_BYTES
 
@@ -928,14 +945,33 @@ def _decode_row_smiles(
 def _load_store_key_lookup(
     store_dir: Path,
     cat: catalogue.Catalogue,
+    roots: list[Path] | None = None,
 ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, list[str]]:
-    ik_p = store_dir / "ik14.npy"
-    store_ik14 = np.load(ik_p, mmap_mode="r") if ik_p.is_file() else None
-    kr_p = store_dir / "key_rows.npy"
-    k_p = store_dir / "key.npy"
-    if kr_p.is_file() and k_p.is_file():
+    ik_p: Path | None = (store_dir / "ik14.npy") if (store_dir / "ik14.npy").is_file() else None
+    if ik_p is None and roots:
+        ik_p = _find_in_roots_ordered(roots, lambda p: p.is_file() and p.name == "ik14.npy", "ik14.npy")
+    store_ik14 = np.load(ik_p, mmap_mode="r") if ik_p is not None else None
+    kr_p: Path | None = (store_dir / "key_rows.npy") if (store_dir / "key_rows.npy").is_file() else None
+    k_p: Path | None = (store_dir / "key.npy") if (store_dir / "key.npy").is_file() else None
+    if (kr_p is None or k_p is None) and roots:
+        pair_kr = _find_in_roots_ordered(
+            roots,
+            lambda p: p.is_file() and p.name == "key_rows.npy" and (p.parent / "key.npy").is_file(),
+            "key_rows.npy + key.npy",
+        )
+        if pair_kr is not None:
+            kr_p = pair_kr
+            k_p = pair_kr.parent / "key.npy"
+        else:
+            if kr_p is None:
+                kr_p = _find_in_roots_ordered(roots, lambda p: p.is_file() and p.name == "key_rows.npy", "key_rows.npy")
+            if k_p is None:
+                k_p = _find_in_roots_ordered(roots, lambda p: p.is_file() and p.name == "key.npy", "key.npy")
+    if kr_p is not None and k_p is not None:
         store_key_rows = np.load(kr_p, mmap_mode="r")
         store_key = np.load(k_p, mmap_mode="r")
+        if len(store_key_rows) != len(store_key):
+            raise ValueError(f"key_rows.npy length {len(store_key_rows)} != key.npy length {len(store_key)}")
     else:
         store_key_rows = None
         store_key = None
@@ -1528,7 +1564,8 @@ class InferenceAssets:
             elif cfg.alpha_prior != 0.0:
                 raise ValueError(f"cfg.alpha_prior={cfg.alpha_prior} requires 'prior' weights in {ckpt_path}")
             store_dir, cat_dir, fp_path = _resolve_catalogue(static_root, bundle)
-            cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path)
+            ident_path = _resolve_ident_path(store_dir, cat_dir, [static_root, art_dir])
+            cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path, ident_path=ident_path)
             if crossfit_prior is not None:
                 if len(crossfit_prior.weight) != cat.prior.shape[1]:
                     raise ValueError(
@@ -1540,7 +1577,9 @@ class InferenceAssets:
                         f"checkpoint prior_names {list(ckpt_names)} != catalogue prior {list(cat.manifest['prior'])}"
                     )
             store_smi, ext_smi = _load_smiles_lookup(store_dir, cat)
-            store_ik14, store_key_rows, store_key, ext_keys = _load_store_key_lookup(store_dir, cat)
+            store_ik14, store_key_rows, store_key, ext_keys = _load_store_key_lookup(
+                store_dir, cat, roots=[art_dir, static_root]
+            )
         elif cfg.stage1_kind == "bag":
             bag_serve = importlib.import_module("casmi.models.inverse.bag.serve")
             ckpt_paths = [art_dir / rel for rel in cfg.bag_ckpts] if cfg.bag_ckpts else [art_dir / "bag_model.pt"]
@@ -1559,14 +1598,19 @@ class InferenceAssets:
             bag_models = tuple(loaded_bags)
             bag_model = bag_models[0]
             prior_json = art_dir / "prior_f0.json"
-            if bag_prior is None and prior_json.is_file():
-                bag_prior = json.loads(prior_json.read_text(encoding="utf-8"))
+            for prior_name in ("prior_f0.json", "prior.json"):
+                if bag_prior is not None:
+                    break
+                cand_prior = art_dir / prior_name
+                if cand_prior.is_file():
+                    bag_prior = json.loads(cand_prior.read_text(encoding="utf-8"))
             if cfg.alpha_prior != 0.0 and bag_prior is None:
                 raise FileNotFoundError(
                     f"cfg.alpha_prior={cfg.alpha_prior} requires prior in {ckpt_paths[0]} or {prior_json}"
                 )
             store_dir, cat_dir, fp_path, db_row_path, shard_root = bag_serve._resolve_assets(static_root, bundle)
-            cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path)
+            ident_path = _resolve_ident_path(store_dir, cat_dir, [static_root, art_dir])
+            cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path, ident_path=ident_path)
             if cfg.alpha_prior != 0.0 and bag_prior is not None:
                 if len(bag_prior["weight"]) != cat.prior.shape[1]:
                     raise ValueError(
@@ -1579,7 +1623,9 @@ class InferenceAssets:
                     )
             bag_mols = bag_serve.ShardMolecules(cat, db_row_path, shard_root)
             store_smi, ext_smi = _load_smiles_lookup(store_dir, cat)
-            store_ik14, store_key_rows, store_key, ext_keys = _load_store_key_lookup(store_dir, cat)
+            store_ik14, store_key_rows, store_key, ext_keys = _load_store_key_lookup(
+                store_dir, cat, roots=[art_dir, static_root]
+            )
         else:
             raise ValueError(f"unsupported stage1_kind: {cfg.stage1_kind!r}")
 

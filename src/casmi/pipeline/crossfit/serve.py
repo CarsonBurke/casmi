@@ -224,6 +224,14 @@ def _resolve_catalogue(static_root: Path, bundle: Path) -> tuple[Path, Path, Pat
     return store_dir, cat_dir, fp_path
 
 
+def _resolve_ident_path(store_dir: Path, cat_dir: Path, roots: list[Path]) -> Path:
+    if (store_dir / "ident.npy").is_file():
+        return store_dir / "ident.npy"
+    if (cat_dir / "ident.npy").is_file():
+        return cat_dir / "ident.npy"
+    return _find_unique(roots, lambda p: p.is_file() and p.name == "ident.npy", "ident.npy")
+
+
 def _load_smiles_lookup(store_dir: Path, cat: catalogue.Catalogue):
     store_smi = None
     if cat.n > 0:
@@ -340,7 +348,8 @@ def serve(
         prior_model.load_state_dict(ckpt["prior"])
 
     store_dir, cat_dir, fp_path = _resolve_catalogue(static_root, bundle)
-    cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path)
+    ident_path = _resolve_ident_path(store_dir, cat_dir, [static_root, bundle / "artifacts"])
+    cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path, ident_path=ident_path)
     if prior_model is not None:
         if len(prior_model.weight) != cat.prior.shape[1]:
             raise ValueError(f"prior weight dim {len(prior_model.weight)} != catalogue prior dim {cat.prior.shape[1]}")

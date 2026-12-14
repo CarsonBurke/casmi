@@ -39,6 +39,7 @@ from casmi.pipeline.crossfit.serve import (
     _dedup_top_k,
     _find_unique,
     _parse_ce,
+    _resolve_ident_path,
 )
 
 from .batch import GRAPH_ROW, FragmentCache, Shape, fill_molecules, fill_pairs
@@ -1633,7 +1634,8 @@ def serve(
         gate_path = bundle / "artifacts/c1_gate.json"
 
     store_dir, cat_dir, fp_path, db_row_path, shard_root = _resolve_assets(static_root, bundle)
-    cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path)
+    ident_path = _resolve_ident_path(store_dir, cat_dir, [static_root, bundle / "artifacts"])
+    cat = catalogue.Catalogue(store=store_dir, directory=cat_dir, fp_path=fp_path, ident_path=ident_path)
     mols = ShardMolecules(cat, db_row_path, shard_root)
     heap = np.load(store_dir / "smiles_heap.npy", mmap_mode="r")
     off = np.load(store_dir / "smiles_off.npy", mmap_mode="r")
