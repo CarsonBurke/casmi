@@ -834,6 +834,8 @@ def _apply_shard_env(
     out["NUMBA_NUM_THREADS"] = t_str
     out["POLARS_MAX_THREADS"] = t_str
     out["TORCH_NUM_THREADS"] = t_str
+    out.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
+    out.setdefault("TORCHINDUCTOR_MAX_WORKERS", "1")
     if soft_deadline_s is not None and soft_deadline_s > 0.0:
         out["CASMI_DEADLINE_EPOCH"] = f"{time.time() + soft_deadline_s:.3f}"
         out["CASMI_SOFT_DEADLINE_S"] = f"{soft_deadline_s:.3f}"
@@ -991,8 +993,14 @@ def run(
     src_dir, wheels_site = prepare_runtime(bundle_dir, work_dir)
     torch_site = prepare_torch_site(input_root, work_dir)
     setup_s = time.monotonic() - t_run0
-    if wheels_site is not None and str(wheels_site) not in sys.path:
-        sys.path.insert(0, str(wheels_site))
+    if wheels_site is not None:
+        ws = str(wheels_site)
+        if ws not in sys.path:
+            sys.path.insert(0, ws)
+        cur_pp = os.environ.get("PYTHONPATH")
+        pp_parts = cur_pp.split(os.pathsep) if cur_pp else []
+        if ws not in pp_parts:
+            os.environ["PYTHONPATH"] = f"{ws}{os.pathsep}{cur_pp}" if cur_pp else ws
     import polars as pl
 
     env = _base_env(src_dir, wheels_site, torch_site, force_fp16=force_fp16, force_stage_gpu=force_stage_gpu)
