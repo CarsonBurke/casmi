@@ -200,6 +200,7 @@ def fill_molecules(v: dict, mols: Molecules, ids: np.ndarray, slots: np.ndarray,
         glens = np.diff(goff)
         ok &= glens > 0
         heads = np.asarray(data[np.minimum(goff[:-1], max(len(data) - 1, 0))], np.int64) if len(data) else np.zeros(len(ids), np.int64)
+        ok &= heads > 0
         sizes = np.where(ok, 1 + heads, GRAPH_ROW + 1)
         rows = v["g_bond"].shape[0]
         row, start = _first_fit(sizes, GRAPH_ROW, rows)

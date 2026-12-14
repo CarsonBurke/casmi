@@ -24,7 +24,9 @@ from casmi.core.isotopes import (
     M2_HEAVY_LO,
     M2_SPLIT,
     R1_VEC,
+    R1SQ_VEC,
     R2_HEAVY_VEC,
+    R2_LIGHT_VEC,
     SIDECAR_PATH,
     _extract_scan,
     adduct_ion_params,
@@ -147,6 +149,7 @@ class UnitShape:
             "sc_tok": (np.int32, (S,)),
             "sc_valid": (np.bool_, (S,)),
             "sc_iso_ok": (np.bool_, (S,)),
+            "sc_iso_delta": (np.float32, (S, 4)),
             "u_mass": (np.float32, (U,)),
             "u_scans": (np.float32, (U,)),
             "u_tok": (np.int32, (U,)),
@@ -289,8 +292,8 @@ def _select(mz, inten, count, scans, caps, floors, keep, drop_mask):
 @njit(cache=True, nogil=True)
 def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, multi, row, start, row_len,
           tok_mz, tok_int, tok_iso, tok_phys, tok_kind, tok_unit, tok_scan, sc_prec, sc_adduct, sc_ce, sc_iso, sc_index,
-          sc_tok, sc_valid, sc_iso_ok, u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_curve, x_mz, x_delta, x_add,
-          deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table, cal_scale, balanced_cross_pool):
+          sc_tok, sc_valid, sc_iso_ok, sc_iso_delta, u_mass, u_scans, u_tok, u_valid, x_tok, x_len, x_curve, x_mz, x_delta, x_add,
+          deltas, charge, adduct_iso_ok, adduct_iso_delta, raw_iso, raw_iso_m2, iso_table, cal_scale, balanced_cross_pool):
     U, S = scans.shape
     Q = x_tok.shape[1] - 1
     buf_mz = np.empty(PEAKS)
@@ -354,7 +357,18 @@ def _fill(mz, inten, count, prec, adduct, ce, has_ce, scans, keep, kept, mass, m
                 t += 1
             a_r = adduct[r]
             z_r = charge[a_r] if 0 <= a_r < len(charge) else 1
-            sc_iso_ok[g] = adduct_iso_ok[a_r] if 0 <= a_r < len(adduct_iso_ok) else True
+            if 0 <= a_r < len(adduct_iso_ok):
+                sc_iso_ok[g] = adduct_iso_ok[a_r]
+                sc_iso_delta[g, 0] = adduct_iso_delta[a_r, 0]
+                sc_iso_delta[g, 1] = adduct_iso_delta[a_r, 1]
+                sc_iso_delta[g, 2] = adduct_iso_delta[a_r, 2]
+                sc_iso_delta[g, 3] = adduct_iso_delta[a_r, 3]
+            else:
+                sc_iso_ok[g] = True
+                sc_iso_delta[g, 0] = 0.0
+                sc_iso_delta[g, 1] = 0.0
+                sc_iso_delta[g, 2] = 0.0
+                sc_iso_delta[g, 3] = 0.0
             d0 = deltas[a_r, 0] if 0 <= a_r < len(deltas) else PROTON
             d1 = deltas[a_r, 1] if 0 <= a_r < len(deltas) else np.nan
             comp1 = p_r + d0
@@ -583,26 +597,32 @@ def augment(scans: np.ndarray, caps: np.ndarray, rng: np.random.Generator, p_top
     return caps, floors
 
 
-def _adduct_iso_ok(spectra) -> np.ndarray:
-    cached = getattr(spectra, "_adduct_iso_ok_arr", None)
+def _adduct_iso_params(spectra) -> tuple[np.ndarray, np.ndarray]:
+    cached = getattr(spectra, "_adduct_iso_params_arr", None)
     if cached is not None:
         return cached
     names = getattr(spectra, "names", None)
     if not names:
-        arr = np.ones(len(spectra.deltas), np.bool_)
+        n_a = len(spectra.deltas)
+        arr = np.ones(n_a, np.bool_)
+        dlt = np.zeros((n_a, 4), np.float32)
     else:
-        arr = np.ones(len(names), np.bool_)
+        n_a = len(names)
+        arr = np.ones(n_a, np.bool_)
+        dlt = np.zeros((n_a, 4), np.float32)
         for idx, nm in enumerate(names):
             n_mol, _, delta = adduct_ion_params(nm)
             if n_mol != 1:
                 arr[idx] = False
                 continue
             d_arr = np.asarray(delta, np.float64)
-            pos_d = np.maximum(d_arr, 0.0)
-            if float(pos_d @ R2_HEAVY_VEC) >= 0.005 or float(pos_d @ R1_VEC) >= 0.025:
-                arr[idx] = False
-    spectra._adduct_iso_ok_arr = arr
-    return arr
+            dlt[idx, 0] = float(d_arr @ R1_VEC)
+            dlt[idx, 1] = float(d_arr @ R1SQ_VEC)
+            dlt[idx, 2] = float(d_arr @ R2_LIGHT_VEC)
+            dlt[idx, 3] = float(d_arr @ R2_HEAVY_VEC)
+    res = (arr, dlt)
+    spectra._adduct_iso_params_arr = res
+    return res
 
 
 def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: np.ndarray, multi: bool, total: int,
@@ -653,14 +673,17 @@ def units(spectra: Spectra, shape: UnitShape, v: dict, scans: np.ndarray, mass: 
             iso_table = np.asarray(iso_table, dtype=np.float32)
     else:
         iso_table = np.zeros((1, 6), np.float32)
-    adduct_iso_ok = _adduct_iso_ok(spectra)
+    adduct_iso_ok, adduct_iso_delta = _adduct_iso_params(spectra)
     cs_arr = np.ones(U, np.float64) if cal_scale is None else np.asarray(cal_scale, np.float64)
+    sc_iso_delta = v.get("sc_iso_delta")
+    if sc_iso_delta is None:
+        sc_iso_delta = np.zeros((len(v["sc_iso_ok"]), 4), np.float32)
     _fill(spectra.mz, spectra.inten, spectra.count, spectra.precursor, spectra.adduct, spectra.ce, spectra.has_ce,
           scans.astype(np.int64), keep, kept, np.asarray(mass, np.float64), multi, row, start, shape.row_len,
           v["tok_mz"], v["tok_int"], v["tok_iso"], v["tok_phys"], v["tok_kind"], v["tok_unit"], v["tok_scan"], v["sc_prec"],
-          v["sc_adduct"], v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["sc_iso_ok"], v["u_mass"],
+          v["sc_adduct"], v["sc_ce"], v["sc_iso"], v["sc_index"], v["sc_tok"], v["sc_valid"], v["sc_iso_ok"], sc_iso_delta, v["u_mass"],
           v["u_scans"], v["u_tok"], v["u_valid"], v["x_tok"], v["x_len"], v["x_curve"], x_mz, x_delta, x_add,
-          spectra.deltas, charge, adduct_iso_ok, raw_iso, raw_iso_m2, iso_table, cs_arr, balanced_cross_pool)
+          spectra.deltas, charge, adduct_iso_ok, adduct_iso_delta, raw_iso, raw_iso_m2, iso_table, cs_arr, balanced_cross_pool)
     if rng is not None and p_iso_drop > 0.0:
         drop_iso = rng.random(U) < p_iso_drop
         if drop_iso.any():

@@ -10,7 +10,7 @@ import torch
 from rdkit import Chem
 from rdkit.Chem import Descriptors, rdFingerprintGenerator, rdMolDescriptors
 
-from casmi.core.chem import formula_vector, parse_formula
+from casmi.core.chem import PROTON, formula_vector, parse_formula
 from casmi.core.graph_records import MAX_ATOMS, record_from_drawn
 from casmi.core.structure.graph import drawn_graph
 from casmi.models.inverse.fingerprint import fingerprint_mol
@@ -62,7 +62,7 @@ def _encode_chunk(smiles_list: list[str], *, need_graphs: bool = True) -> tuple:
             has_g = True
         with contextlib.suppress(Exception):
             forms[i] = formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol)))
-            masses[i] = float(Descriptors.ExactMolWt(mol))
+            masses[i] = float(Descriptors.ExactMolWt(mol)) - float(Chem.GetFormalCharge(mol)) * PROTON
         valid[i] = has_g and (mol.GetNumHeavyAtoms() <= MAX_ATOMS) and (masses[i] > 0.0)
     fp_off = np.r_[0, np.cumsum(fp_lens)].astype(np.int64)
     fp_idx = np.concatenate(fp_idx_parts) if fp_off[-1] else empty_u16

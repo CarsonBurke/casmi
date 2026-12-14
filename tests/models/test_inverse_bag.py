@@ -1084,7 +1084,8 @@ def test_v8_physics_curve_iso_and_jcov():
     sc[0, :2] = [0, 1]
     sp.units(spectra, us, v, sc, neu[:1], True, 128, raw_iso=True, raw_iso_m2=True)
     assert v["sc_iso_ok"][0] and v["sc_iso_ok"][1]
-    assert not sp._adduct_iso_ok(spectra)[2]
+    iso_ok, iso_d = sp._adduct_iso_params(spectra)
+    assert bool(iso_ok[2]) and float(iso_d[2, 3]) > 0.30
     pk = np.flatnonzero(v["tok_kind"] == sp.KIND_PEAK)
     p120 = pk[np.argmin(np.abs(v["tok_mz"][pk] - 120.0))]
     p200 = pk[np.argmin(np.abs(v["tok_mz"][pk] - 200.0))]
@@ -1366,7 +1367,7 @@ def test_v10_s1_hard_sampling_and_cross_upgrades():
     assert cfg_v10.model.cross_bit_summary and cfg_v10.model.cross_kv_ffn
     assert cfg_v10.recipe.s1_hard == 6 and cfg_v10.recipe.hard == 5 and cfg_v10.recipe.cands == 24
     assert cfg_v10.cross_spec_grad_scale == 0.35 and cfg_v10.cross_z_reg == 1e-3
-    assert _cross_pack_key(BagModel(arm_config("v9_1", 0).model)) == _cross_pack_key(BagModel(cfg_v10.model))
+    assert _cross_pack_key(BagModel(arm_config("v9_1", 0).model)) != _cross_pack_key(BagModel(cfg_v10.model))
 
     group_off = np.array([0, 40, 70], np.int64)
     group_formula = np.zeros((2, 16), np.int16)
@@ -1529,3 +1530,48 @@ def test_v10_s1_hard_sampling_and_cross_upgrades():
     )
     cl.sum().backward()
     assert m_v10.bit_head[1].weight.grad is None or float(m_v10.bit_head[1].weight.grad.abs().sum()) == 0.0
+
+    from rdkit import Chem
+    from rdkit.Chem import Descriptors
+
+    from casmi.core.chem import PROTON
+    from casmi.models.inverse.bag.smiles_score import InMemoryMolecules
+
+    smi_q = "C[N+](C)(C)C"
+    imm = InMemoryMolecules.from_smiles([smi_q], workers=1, need_graphs=False)
+    want_m = float(Descriptors.ExactMolWt(Chem.MolFromSmiles(smi_q))) - PROTON
+    assert abs(float(imm._masses[0]) - want_m) < 1e-6
+
+    import polars as pl
+
+    from casmi.models.inverse.bag.serve import _pack_test_spectra
+
+    df_iso = pl.DataFrame({
+        "molecule_id": ["mk", "mcl", "mform", "mdim"],
+        "precursor_mz": [300.0, 300.0, 300.0, 600.0],
+        "adduct": ["[M+K]+", "[M+Cl]-", "[M+CH2O2-H]-", "[2M+H]+"],
+        "ionization_mode": ["positive", "negative", "negative", "positive"],
+        "collision_energy_ev": [20.0, 20.0, 20.0, 20.0],
+        "ms2_mzs": [[100.0, 300.0, 301.0034, 301.997], [100.0, 300.0, 301.0034], [100.0, 300.0, 301.0034], [100.0, 600.0, 601.0034]],
+        "ms2_normalized_intensities": [[0.5, 1.0, 0.2, 0.09], [0.5, 1.0, 0.2], [0.5, 1.0, 0.2], [0.5, 1.0, 0.4]],
+    })
+    sp_iso, neu_iso, _, _ = _pack_test_spectra(df_iso, ["[M+K]+", "[M+Cl]-", "[M+CH2O2-H]-", "[2M+H]+"])
+    iso_ok, iso_d = sp._adduct_iso_params(sp_iso)
+    assert bool(iso_ok[0]) and bool(iso_ok[1]) and bool(iso_ok[2]) and not bool(iso_ok[3])
+    assert float(iso_d[0, 3]) > 0.07
+    assert float(iso_d[1, 3]) > 0.30
+    assert float(iso_d[2, 0]) > 0.01
+    us_iso = sp.UnitShape(4, 4, 32, cross_peaks=4)
+    v_iso = {k: np.zeros(s, d) for k, (d, s) in us_iso.fields().items()}
+    sc_iso = np.full((4, sp.MAX_SCANS), -1, np.int32)
+    sc_iso[:, 0] = [0, 1, 2, 3]
+    sp.units(sp_iso, us_iso, v_iso, sc_iso, neu_iso, True, 32, raw_iso=True, raw_iso_m2=True)
+    obs = m_v10._bag_obs_iso({k: torch.from_numpy(a) for k, a in v_iso.items()}, 4)
+    assert obs.shape == (4, 9)
+    assert float(obs[0, 3]) == 1.0 and float(obs[1, 3]) == 1.0 and float(obs[2, 3]) == 1.0 and float(obs[3, 3]) == 0.0
+    form_c18 = torch.zeros((4, 1, 16), dtype=torch.float32)
+    form_c18[:, 0, 0] = 18.0
+    ll_iso = m_v10.iso_loglik(obs[:, None], form_c18)
+    assert torch.isfinite(ll_iso).all()
+    assert float(ll_iso[3, 0]) == 0.0
+    assert float(ll_iso[1, 0]) > -1.0

@@ -430,6 +430,7 @@ class ServeEngine:
         self.raw_iso_m2 = bool(getattr(model.cfg, "raw_iso_m2", False))
         self.balanced_cross_pool = bool(getattr(model.cfg, "balanced_cross_pool", False))
         self.count_bits = bool(getattr(model.cfg, "count_bits", False))
+        self.cross_bit_summary = bool(getattr(model.cfg, "cross_bit_summary", False))
         self.cross_peaks = int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS))
         self.words = WORDS_COUNT if self.count_bits else WORDS
         self.cross = model.cross is not None
@@ -546,7 +547,8 @@ class ServeEngine:
         if hasattr(self.mols, "prefetch"):
             self.mols.prefetch(ids, True, want_val=True, threaded=False)
         ok, graphs = fill_molecules(
-            v, self.mols, ids, np.arange(len(ids)), write_words=True, count_bits=self.count_bits
+            v, self.mols, ids, np.arange(len(ids)),
+            write_words=self.cross_bit_summary, count_bits=self.count_bits,
         )
         if not ok.all():
             return None
@@ -1117,6 +1119,7 @@ def _cross_pack_key(model: BagModel) -> tuple:
         bool(getattr(model.cfg, "balanced_cross_pool", False)),
         int(model.cfg.fragment_cuts),
         bool(getattr(model.cfg, "count_bits", False)),
+        bool(getattr(model.cfg, "cross_bit_summary", False)),
         int(getattr(model.cfg, "cross_peaks", CROSS_PEAKS)),
     )
 

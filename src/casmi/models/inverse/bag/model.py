@@ -402,6 +402,12 @@ class BagModel(nn.Module):
         w2 = ok_m2.float().unsqueeze(-1)
         m2 = (sc_iso[..., 1:3] * w2).sum(1) / w2.sum(1).clamp(min=1.0)
         active = ok.any(dim=1, keepdim=True).float()
+        if "sc_iso_delta" in v:
+            d_all = v["sc_iso_delta"][: U * MAX_SCANS].view(U, MAX_SCANS, 4).float()
+            d_r1_m1 = (d_all[..., 0] * w1).sum(1, keepdim=True) / w1.sum(1, keepdim=True).clamp(min=1.0)
+            w_d2 = torch.where(ok_m2.any(dim=1, keepdim=True), ok_m2.float(), w1).unsqueeze(-1)
+            d_m2 = (d_all * w_d2).sum(1) / w_d2.sum(1).clamp(min=1.0)
+            return torch.cat([m1, m2, active, d_r1_m1, d_m2], dim=-1)
         return torch.cat([m1, m2, active], dim=-1)
 
     def units(self, v: dict[str, torch.Tensor]) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
@@ -473,21 +479,37 @@ class BagModel(nn.Module):
     def iso_loglik(self, obs_iso: torch.Tensor, formula: torch.Tensor) -> torch.Tensor:
         with torch.amp.autocast(formula.device.type, enabled=False):
             f = formula.float()
-            r1 = (f @ self.iso_r1).clamp(min=0.0)
-            r1sq = f @ self.iso_r1sq
-            r2c = (0.5 * (r1 * r1 - r1sq)).clamp(min=0.0) + (f @ self.iso_r2l).clamp(min=0.0)
-            r2h = (f @ self.iso_r2h).clamp(min=0.0)
             obs = obs_iso.float()
             obs_m1, obs_m2c, obs_m2h, active = obs[..., 0], obs[..., 1], obs[..., 2], obs[..., 3]
+            if obs.shape[-1] >= 9:
+                add_r1_m1, add_r1_m2, add_r1sq, add_r2l, add_r2h = (
+                    obs[..., 4], obs[..., 5], obs[..., 6], obs[..., 7], obs[..., 8]
+                )
+                r1_m1 = ((f @ self.iso_r1) + add_r1_m1).clamp(min=0.0)
+                r1_m2 = ((f @ self.iso_r1) + add_r1_m2).clamp(min=0.0)
+                r1sq = (f @ self.iso_r1sq) + add_r1sq
+                r2c = (0.5 * (r1_m2 * r1_m2 - r1sq)).clamp(min=0.0) + ((f @ self.iso_r2l) + add_r2l).clamp(min=0.0)
+                r2h = ((f @ self.iso_r2h) + add_r2h).clamp(min=0.0)
+            else:
+                r1_m1 = (f @ self.iso_r1).clamp(min=0.0)
+                r1sq = f @ self.iso_r1sq
+                r2c = (0.5 * (r1_m1 * r1_m1 - r1sq)).clamp(min=0.0) + (f @ self.iso_r2l).clamp(min=0.0)
+                r2h = (f @ self.iso_r2h).clamp(min=0.0)
+                add_r2h = None
             has_m2 = (obs_m2c > 0.0) | (obs_m2h > 0.0)
             m2w = torch.where(has_m2, 1.0, M2_UNOBSERVED_WEIGHT)
-            res_m1 = torch.log((obs_m1.clamp(min=0.0) + ISO_EPS) / (r1 + ISO_EPS))
+            m2h_w = (
+                torch.where((obs_m2h <= 0.0) & (add_r2h >= 0.05), torch.zeros_like(m2w), m2w)
+                if add_r2h is not None
+                else m2w
+            )
+            res_m1 = torch.log((obs_m1.clamp(min=0.0) + ISO_EPS) / (r1_m1 + ISO_EPS))
             res_m2c = torch.log((obs_m2c.clamp(min=0.0) + ISO_EPS) / (r2c + ISO_EPS))
             res_m2h = torch.log((obs_m2h.clamp(min=0.0) + ISO_EPS) / (r2h + ISO_EPS))
             ll = (
                 -0.5 * (res_m1 / SIGMA_M1).square()
                 - 0.5 * m2w * (res_m2c / SIGMA_M2_C13).square()
-                - 0.5 * m2w * (res_m2h / SIGMA_M2_HEAVY).square()
+                - 0.5 * m2h_w * (res_m2h / SIGMA_M2_HEAVY).square()
             )
             return torch.where(active > 0.5, ll, torch.zeros_like(ll))
 
@@ -605,14 +627,14 @@ class BagModel(nn.Module):
     def _cross_bit_summary(self, u: dict[str, torch.Tensor], pair_bits: torch.Tensor,
                            pair_unit: torch.Tensor) -> torch.Tensor:
         with torch.amp.autocast(pair_bits.device.type, enabled=False):
-            ev = u.get("bit_query", u["bits"]).detach()[pair_unit].float()
-            prob = torch.sigmoid(u["bits"].detach()[pair_unit].float())
+            ev_u = u.get("bit_query", u["bits"]).detach()
+            bits_u = u["bits"].detach()
             feats: list[torch.Tensor] = []
             tot_c = torch.zeros(pair_bits.shape[0], device=pair_bits.device, dtype=torch.float32)
             tot_p = torch.zeros(pair_bits.shape[0], device=pair_bits.device, dtype=torch.float32)
             for a, e in self.banks:
-                ev_b = ev[:, a:e]
-                pr_b = prob[:, a:e]
+                ev_b = ev_u[:, a:e][pair_unit].float()
+                pr_b = torch.sigmoid(bits_u[:, a:e][pair_unit].float())
                 cb = pair_bits[:, a:e].float()
                 c_sum = cb.sum(-1)
                 p_sum = pr_b.sum(-1)
@@ -708,8 +730,9 @@ class BagModel(nn.Module):
 
 
 def unpack_bits(words: torch.Tensor, dtype: torch.dtype | None = None) -> torch.Tensor:
-    shift = torch.arange(64, device=words.device)
-    bits = torch.bitwise_right_shift(words[..., None], shift) & 1
+    b = words.contiguous().view(torch.uint8)
+    shift = torch.arange(8, device=words.device, dtype=torch.uint8)
+    bits = (b[..., None] >> shift) & 1
     if dtype is None:
         if torch.is_autocast_enabled(words.device.type):
             dtype = torch.get_autocast_dtype(words.device.type)
