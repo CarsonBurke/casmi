@@ -1,0 +1,68 @@
+{
+ "submission": {
+  "kaggle_submission": 59392985,
+  "kernel": "marvintmb/casmi-arm-v13-v8contract",
+  "private": 0.509,
+  "public": 0.529,
+  "source_commit": "b232651bba06008ad26c258ed21a3dcaf08eb2f8",
+  "launcher": "kaggle/v13_v8contract/casmi_arm_v13_v8contract.py",
+  "docker_image": "gcr.io/kaggle-private-byod/python@sha256:37c64f7dd9c54116ecd1bcc88817c5469b88387388fade02bfa8bf3fc647d461",
+  "machine": "NvidiaTeslaT4 x2"
+ },
+ "release_url": "https://github.com/CarsonBurke/casmi/releases/download/submission-assets",
+ "datasets": {
+  "marvintmb/casmi-v13-v8contract": {
+   "version": 1,
+   "role": "required",
+   "github": {
+    "name": "casmi-v13-v8contract.tar.gz",
+    "sha256": "8f938d9e8d930874d0ae78342176c28b340cdefb5361aad6cab1c960d2afd9a3",
+    "bytes": 288713655
+   }
+  },
+  "marvintmb/casmi-package-v7": {
+   "version": 1,
+   "role": "required",
+   "github": {
+    "name": "casmi-package-v7.tar.gz",
+    "sha256": "9d8482f58bad97be633b08528613cadfa88015bd9cf31c34e184227be3da4b82",
+    "bytes": 1125770646
+   }
+  },
+  "marvintmb/casmi-writer-c2-slotfill-safe-nr": {
+   "version": 1,
+   "role": "required",
+   "github": {
+    "name": "casmi-writer-c2-slotfill-safe-nr.tar.gz",
+    "sha256": "66de5b16054d208cfc5aba28b341211c3579ab6b2237fc603c5892e36cc02f11",
+    "bytes": 605698753
+   }
+  },
+  "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix": {
+   "version": 1,
+   "role": "required",
+   "github": {
+    "name": "casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix.models.tar.gz",
+    "sha256": "b53b022232395f8bfe242974f94a0643146d11824de91d96d74d70c103ca57c7",
+    "bytes": 205934177
+   }
+  },
+  "marvintmb/casmi-assets": {
+   "version": 3,
+   "role": "required",
+   "github": {
+    "name": "casmi-assets.models.tar.gz",
+    "sha256": "d433569ea6ff2b2cb039feb5dfc553094f272ff3166f6a176f074d0c9dd0738c",
+    "bytes": 300388423
+   }
+  },
+  "marvintmb/casmi-torch-site": {
+   "version": 1,
+   "role": "runtime"
+  },
+  "marvintmb/casmi-isomers-morgan2": {
+   "version": 1,
+   "role": "optional cache"
+  }
+ }
+}
