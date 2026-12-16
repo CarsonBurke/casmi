@@ -6,10 +6,10 @@ My 1st-place solution for [Enveda CASMI 2026 — Molecule ID From Mass Spectra](
 
 ## Navigating This Repo
 
-- **Winning submission (`v13-winning-submission` tag, commit `4f4a5b34e`):** Exact code for my selected `#1` submission (`0.509` Private / `0.529` Public), backup (`0.508` Private / `0.526` Public), and an unselected milestone (`v12-Grand`) that scored `0.520` Private.
-  ```bash
-  git checkout v13-winning-submission
-  ```
+- **[`v13`](https://github.com/CarsonBurke/casmi/tree/v13):** The exact source of my selected `#1` submission (`0.509` Private / `0.529` Public). Every staged file matches the code that ran on Kaggle byte-for-byte.
+- **[`v12-grand`](https://github.com/CarsonBurke/casmi/tree/v12-grand):** The exact source of `v12-Grand`, an unselected submission that scored highest on Private (`0.520` Private / `0.515` Public).
+- **[`submission-assets` release](https://github.com/CarsonBurke/casmi/releases/tag/submission-assets):** Model weights, configs and staged code for both. Each branch's `release/fetch.py` downloads them, verifies them against per-file sha256 manifests and lays them out as the Kaggle kernel expects.
+- **`v13-winning-submission` tag:** A later snapshot (2026-12-12) that includes the v13 launcher. Its `src/` was refactored after v13 and v12-Grand ran, so use the branches above to reproduce them.
 - **`main`:** A late-stage clean-slate PyTorch rewrite (`src/casmi/pipeline/crossfit/`, `src/casmi/models/{inverse/bag,isophys,s2v6,writer}`, `kaggle/submit.py`).
 
 ## Key Ideas
@@ -33,7 +33,7 @@ uv run pytest
 CASMI_ALLOW_LOCAL_GPU=1 uv run pytest -m gpu
 ```
 
-Winning submission entry points on `v13-winning-submission`: `configs/v13_v8contract_cleanlib_bundle.json` and `kaggle/v13_v8contract/casmi_arm_v13_v8contract.py`.
+To reproduce a submission, see the README on the [`v13`](https://github.com/CarsonBurke/casmi/tree/v13) or [`v12-grand`](https://github.com/CarsonBurke/casmi/tree/v12-grand) branch.
 
 ## License
 
