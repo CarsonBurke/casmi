@@ -55,9 +55,16 @@ The competition's hidden test set is only available during Kaggle's scoring reru
 - **Results won't be bit-identical.** The GPU scatter/`index_add` reductions are nondeterministic, and Stage B sets `use_deterministic_algorithms(False)`. On the same 2×T4 image, expect a few near-tie rank swaps (inferred: well under 0.002 MRR).
 - **Other GPUs drift more.** On bf16-capable GPUs (Ampere and newer), Stage A picks bf16 instead of the fp16 it uses on a T4. That changes the writer's samples and W1's rankings, plausibly by 0.005–0.02. Forcing fp16 needs a small patch to `device.py` in the overlay and writer sources.
 
-## Training provenance
+## Training
 
-The shipped checkpoints and the decision-layer bundle (`configs/v13_v8contract_cleanlib_bundle.json`, exported by `scripts/v13_gate/select_v13_v8contract_champion.py`) are the artifacts of record. Their training scripts and seeds are in git:
+The shipped checkpoints and the decision-layer bundle (`configs/v13_v8contract_cleanlib_bundle.json`) are the artifacts of record.
+
+- **Hardware.** AMD Ryzen 9 9900X (12 cores / 24 threads), 64 GB RAM (60 GiB reported by the OS), 1× NVIDIA GeForce RTX 5090 (32 GB).
+- **OS & software.** CachyOS Linux (rolling release); Python 3.12 and PyTorch 2.14.1+cu130, with dependencies pinned in [`uv.lock`](uv.lock) (`uv sync`).
+- **Data build.** `scripts/download_external.sh` downloads PubChem, COCONUT and LOTUS; `python -m casmi.data.structure_db`, `python -m casmi.data.corpus` and `python -m casmi.data.splits` build the structure database, training corpus and splits.
+- **Stage A.** `python -m casmi.inverse.store` then `python -m casmi.inverse.train` (inverse), `python -m casmi.forward.train` (forward), `python -m casmi.omni.train` (omni), and `scripts/ranker/lab.py fit` (LightGBM rankers). The de novo writer's training source ships in the release archives rather than on this branch.
+- **Stage B.** The five physics engines use the scripts and seeds below. `scripts/v13_gate/fit_eval_v13_v8contract_final.py` fits the decision layer on the scored out-of-fold caches, and `scripts/v13_gate/select_v13_v8contract_champion.py` exports the bundle.
+- **Compute.** About 7–8 RTX 5090 GPU-hours for the final models, plus a few CPU-hours for the LightGBM rankers and the decision-layer fit.
 
 | Checkpoint | Script | Seed |
 |---|---|---|
@@ -67,7 +74,7 @@ The shipped checkpoints and the decision-layer bundle (`configs/v13_v8contract_c
 | E2E-v2 | `src/casmi/isoformer/train_10x.py` | 0 |
 | TreeCross-v3 | `src/casmi/treecross/train.py`, then `train_rag.py` | 42 |
 
-The intermediate data caches and out-of-fold score tables they were trained and fitted on are not published, so they can't be retrained from this repo alone.
+Intermediate data caches and out-of-fold score tables are not published. Every one is derived by scripts on this branch, but there is no single entry point: rebuilding from scratch means running the data, scoring and fitting scripts in sequence, and upstream database updates plus GPU nondeterminism mean a rebuild will differ slightly from the shipped artifacts.
 
 ## License
 
