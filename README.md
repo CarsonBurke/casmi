@@ -21,6 +21,14 @@ My 1st-place solution for [Enveda CASMI 2026 — Molecule ID From Mass Spectra](
 
 ![Held-Out Feature Attribution and Ablations](assets/feature_importance.png)
 
+## Model Size and Training Compute
+
+![v13 Parameter Counts](assets/params.png)
+
+![v13 Training Compute](assets/training_time.png)
+
+Counts come from the sha256-verified release checkpoints, and times from the job-queue records of each training run. The data and method are in [`assets/data/`](assets/data/v13_models.md), and `scripts/docs/model_figures.py` re-renders both figures.
+
 ## Data Provenance
 
 All neural weights in the winning submissions were trained from scratch — no external pretrained MS/MS weights, no NIST17/20/23, and no commercial vendor libraries. The inference database is strictly PubChem + COCONUT + LOTUS (zero `pc_sids`). Two Stage-2 models additionally trained on an audited open-license spectral library (`library_open_v2`, not shipped at inference).

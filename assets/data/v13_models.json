@@ -1,0 +1,737 @@
+{
+ "submission": {
+  "name": "v13-v8contract-cleanlib (full5_22_18_12_8_40_v8arm2)",
+  "kaggle_submission": 59392985,
+  "private": 0.509,
+  "public": 0.529,
+  "inference_hw": "Kaggle 2x NVIDIA T4"
+ },
+ "models": [
+  {
+   "key": "inverse",
+   "stage": "A",
+   "family": "inverse (spectrum->fingerprint/structure retriever)",
+   "name": "Inverse v3_frag",
+   "dataset": "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix",
+   "path": "data/models/inverse.pt",
+   "sha256": "844936b437742a5db9aa3fc191ade000964e5b0de919f25af34a3d274da803f7",
+   "bytes": 151957525,
+   "origin_run": "runs/inverse/v3_frag",
+   "train_step": 5130,
+   "params": 37969738,
+   "params_effective_distinct": 37969738,
+   "buffers": 13,
+   "params_by_group": {
+    "model": 37969738
+   },
+   "dtype": "float32",
+   "train_final_h": 0.5826,
+   "train_chain_h": 0.5826,
+   "wall_h": 0.5826,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 11282 (2026-10-02); OOM'd earlier attempt 11269 (0.09 h) not in lineage; GPU-hours = lease wall time x 1 GPU",
+   "chain": "from scratch",
+   "notes": null
+  },
+  {
+   "key": "forward_v2",
+   "stage": "A",
+   "family": "forward (spectrum predictor)",
+   "name": "Forward-v2",
+   "dataset": "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix",
+   "path": "data/models/forward.pt",
+   "sha256": "e8a7d6f43cea866c33f735410274ab9a4eeb45ce1d763ea49ad31e02c0171a74",
+   "bytes": 26502887,
+   "origin_run": "runs/forward/v2",
+   "train_step": 5180,
+   "params": 6614544,
+   "params_effective_distinct": 6614544,
+   "buffers": 0,
+   "params_by_group": {
+    "model": 6614544
+   },
+   "dtype": "float32",
+   "train_final_h": 0.3799,
+   "train_chain_h": 0.3799,
+   "wall_h": 0.3799,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 11350 (exit 3 = Triton teardown after best.pt written); GPU-hours = lease wall time x 1 GPU",
+   "chain": "from scratch",
+   "notes": null
+  },
+  {
+   "key": "readout",
+   "stage": "A",
+   "family": "per-peak readout (5-fold MLP)",
+   "name": "Forward-v2 readout",
+   "dataset": "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix",
+   "path": "data/models/readout.pt",
+   "sha256": "5c4078a7f3bb976f5a50e01949706ab6823e2aed56fb6ba678901efae5badec5",
+   "bytes": 39787,
+   "origin_run": "data/models/readout_fwd_v2_g.pt",
+   "train_step": null,
+   "params": 6890,
+   "params_effective_distinct": 6890,
+   "buffers": 0,
+   "params_by_group": {
+    "folds": 6890
+   },
+   "dtype": "float32",
+   "train_final_h": 0.019,
+   "train_chain_h": 0.019,
+   "wall_h": 0.019,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 11964 (casmi.forward.readout on frozen forward-v2 dumps; dump job 11960 not counted); GPU-hours = lease wall time x 1 GPU",
+   "chain": "trained on frozen Forward-v2 outputs",
+   "notes": null
+  },
+  {
+   "key": "omni_kin2",
+   "stage": "A",
+   "family": "omni (kinetics verifier)",
+   "name": "Omni kin2 (ema_2822)",
+   "dataset": "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix",
+   "path": "data/models/omni/ema_2822.pt",
+   "sha256": "a8080551edb8dbe8f2802fd99456336f1a5f770794d8fd44c3cbda50ebff8b52",
+   "bytes": 28156847,
+   "origin_run": "runs/omni/ladder/omni-kin2",
+   "train_step": 2822,
+   "params": 7019760,
+   "params_effective_distinct": 7019760,
+   "buffers": 0,
+   "params_by_group": {
+    "model": 7019760
+   },
+   "dtype": "float32",
+   "train_final_h": 0.5425,
+   "train_chain_h": 0.8452,
+   "wall_h": 0.5425,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 22331 (hit time limit, resumed) + 22365 + 22388; GPU-hours = lease wall time x 1 GPU",
+   "chain": "init runs/e2s/ktrain/kin2/ema_16400 (mlq 22289 + 22310, from scratch); discarded kin2 attempts (~0.29 h) excluded",
+   "notes": null
+  },
+  {
+   "key": "writer_c2",
+   "stage": "A",
+   "family": "writer (spectrum->SMILES enc-dec)",
+   "name": "Writer c2 (run)",
+   "dataset": "marvintmb/casmi-writer-c2-slotfill-safe-nr",
+   "path": "run/best.pt",
+   "sha256": "b8aab786911d20930f236941958a4992419df46c017e1fb8c333fdb831e65450",
+   "bytes": 212673733,
+   "origin_run": "runs/aligned/c2",
+   "train_step": 3000,
+   "params": 53173248,
+   "params_effective_distinct": 53173248,
+   "buffers": 0,
+   "params_by_group": {
+    "model": 53173248
+   },
+   "dtype": "float32",
+   "train_final_h": 0.1226,
+   "train_chain_h": 0.8661,
+   "wall_h": 0.1226,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 21050; docs/experiments/2026-11-22_gen_c2-dev-truth-exposure-and-the-rc-2q-read.md:13-21; GPU-hours = lease wall time x 1 GPU",
+   "chain": "c0 (21046) <- ws0 scratch (20929, 20933, 20936; ~1 min past step 12000 included)",
+   "notes": null
+  },
+  {
+   "key": "writer_aprime",
+   "stage": "A",
+   "family": "writer (spectrum->SMILES enc-dec)",
+   "name": "Writer A' (novel-z-a1)",
+   "dataset": "marvintmb/casmi-writer-c2-slotfill-safe-nr",
+   "path": "aprime/best.pt",
+   "sha256": "dc71f712d64c059911d204ec4c58d8fb72032a80814e9127e55b2c7a7e709864",
+   "bytes": 212708741,
+   "origin_run": "runs/aligned/ab/novel-z-a1",
+   "train_step": 15000,
+   "params": 53181952,
+   "params_effective_distinct": 53181952,
+   "buffers": 0,
+   "params_by_group": {
+    "model": 53181952
+   },
+   "dtype": "float32",
+   "train_final_h": 0.1327,
+   "train_chain_h": 0.6461,
+   "wall_h": 0.1327,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 21455 (branch from trunk-novel-z step12000); GPU-hours = lease wall time x 1 GPU",
+   "chain": "trunk-novel-z scratch (21316-21319)",
+   "notes": null
+  },
+  {
+   "key": "writer_f0",
+   "stage": "A",
+   "family": "forward scorer for writer (f0)",
+   "name": "f0 forward",
+   "dataset": "marvintmb/casmi-writer-c2-slotfill-safe-nr",
+   "path": "f0/f0.pt",
+   "sha256": "83a3c71ccda7ba2d6e428c5e20804314f57b3d730e7f39f3aec82feb754c199d",
+   "bytes": 258017349,
+   "origin_run": "runs/one/forward/f0",
+   "train_step": 4737,
+   "params": 64448079,
+   "params_effective_distinct": 64448079,
+   "buffers": 12,
+   "params_by_group": {
+    "model": 64448079
+   },
+   "dtype": "float32",
+   "train_final_h": 0.3953,
+   "train_chain_h": 0.3953,
+   "wall_h": 0.3953,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 21291 + 21292 (casmi.one.ftrain); failed 0.003 h attempt 21288 excluded; docs/data.md:3294; GPU-hours = lease wall time x 1 GPU",
+   "chain": "from scratch",
+   "notes": null
+  },
+  {
+   "key": "fwd45",
+   "stage": "B",
+   "family": "forward physics",
+   "name": "Forward-v4.5",
+   "dataset": "marvintmb/casmi-v13-v8contract",
+   "path": "fwd45/ema_fixed.pt",
+   "sha256": "080ef22fc6f121370baf284e797934fd7619983caa8816403c6ba9bced98882e",
+   "bytes": 30953257,
+   "origin_run": null,
+   "train_step": 9744,
+   "params": 7590288,
+   "params_effective_distinct": 7590288,
+   "buffers": 131072,
+   "params_by_group": {
+    "weights": 7590288
+   },
+   "dtype": "float32",
+   "train_final_h": 0.197,
+   "train_chain_h": 0.197,
+   "wall_h": 0.197,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 27692 lease 709.2 s; runs/forward/v45-hybrid-dag/result.json wall_s 704.0; docs/experiments/2026-11-27_codex-fwd-cascade_v45-hybrid-dag.md:35; GPU-hours = lease wall time x 1 GPU",
+   "chain": "from scratch",
+   "notes": null
+  },
+  {
+   "key": "fwd5",
+   "stage": "B",
+   "family": "forward physics",
+   "name": "Forward-v5 (10x, ZeroCE)",
+   "dataset": "marvintmb/casmi-v13-v8contract",
+   "path": "fwd5/ema_best.pt",
+   "sha256": "186ad0f2eb79a67e453b23fe328b593904acd05150bea6830c81d3f66ea7fc16",
+   "bytes": 39043910,
+   "origin_run": null,
+   "train_step": 9744,
+   "params": 9610221,
+   "params_effective_distinct": 9610221,
+   "buffers": 131072,
+   "params_by_group": {
+    "weights": 9610221
+   },
+   "dtype": "float32",
+   "train_final_h": 0.5521,
+   "train_chain_h": 0.5521,
+   "wall_h": 0.5521,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 31677; result.json wall_s 1980.9; docs/experiments/2026-12-03_ortho-v2_forward-v5-10x-zeroce.md:80 (33.02 min); GPU-hours = lease wall time x 1 GPU",
+   "chain": "from scratch (doc: '100% FROM SCRATCH')",
+   "notes": "card was shared with other jobs during parts of this lease (docs record 2-3 way sharing for several Stage-B jobs), so lease hours overstate exclusive GPU use"
+  },
+  {
+   "key": "fwd6b",
+   "stage": "B",
+   "family": "forward physics",
+   "name": "Forward-v6b",
+   "dataset": "marvintmb/casmi-v13-v8contract",
+   "path": "fwd6b/ema_best.pt",
+   "sha256": "9910d9bbc82c40794742483c1835f17da0f33521b931aaf122207170253fc2a2",
+   "bytes": 39044998,
+   "origin_run": null,
+   "train_step": 14892,
+   "params": 9610221,
+   "params_effective_distinct": 9610221,
+   "buffers": 131072,
+   "params_by_group": {
+    "weights": 9610221
+   },
+   "dtype": "float32",
+   "train_final_h": 0.9655,
+   "train_chain_h": 0.9655,
+   "wall_h": 0.9655,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 32529 (ep1-6) + 32531 (ep7-12, --resume); result.json wall_s 3456.2; docs/experiments/2026-12-04_forward-v6_libopen2-zeroce.md:152-153; GPU-hours = lease wall time x 1 GPU",
+   "chain": "from scratch",
+   "notes": null
+  },
+  {
+   "key": "e2e_v2",
+   "stage": "B",
+   "family": "E2E (axial IsoFormer + tuned Omni trunk)",
+   "name": "E2E-v2 (10x, ZeroCE)",
+   "dataset": "marvintmb/casmi-v13-v8contract",
+   "path": "e2e_v2/best.pt",
+   "sha256": "2e3d231af810e8a3e41dc7779963981f3e129407c8e59138e4fe409716c00b86",
+   "bytes": 65233203,
+   "origin_run": "runs/isoformer/e2e_v2_10x_zeroce",
+   "train_step": 4000,
+   "params": 16263167,
+   "params_effective_distinct": 16263167,
+   "buffers": 0,
+   "params_by_group": {
+    "model": 8755992,
+    "backbone_state": 7507175
+   },
+   "dtype": "float32",
+   "train_final_h": 0.3672,
+   "train_chain_h": 2.1651,
+   "wall_h": 0.3672,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 31635; docs/experiments/2026-12-03_isoformer_e2e-v2-10x-zeroce.md:68 (1313.8 s); GPU-hours = lease wall time x 1 GPU",
+   "chain": "E2E-v7 (27729) <- Omni-NP v5-cascade backbone (27570) <- {Forward-v4.0 (27493), Omni-NP v4-joint (25980-2) <- v4-mle (25903)}",
+   "notes": "file = axial IsoFormer 8,755,992 + fine-tuned Omni trunk overlay 7,507,175; at inference the overlay is copied onto the e2e_backbone base, so the instantiated engine is 16,309,764 params (+46,597 untouched base head params from ema_5176); card was shared with other jobs during parts of this lease (docs record 2-3 way sharing for several Stage-B jobs), so lease hours overstate exclusive GPU use"
+  },
+  {
+   "key": "tc_v3",
+   "stage": "B",
+   "family": "TreeCross",
+   "name": "TreeCross-v3",
+   "dataset": "marvintmb/casmi-v13-v8contract",
+   "path": "tc_v3/ema_best.pt",
+   "sha256": "fdc4d55302f582c035f6151912c03978d251c30f983c27e63aadcd2664529ad2",
+   "bytes": 133050211,
+   "origin_run": "runs/treecross/v2-10x-zeroce (+RAG head)",
+   "train_step": 8000,
+   "params": 33218661,
+   "params_effective_distinct": 33218661,
+   "buffers": 0,
+   "params_by_group": {
+    "model": 33218661
+   },
+   "dtype": "float32",
+   "train_final_h": 0.0653,
+   "train_chain_h": 1.9271,
+   "wall_h": 0.0653,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "Arm-B training phase elapsed_s 235.1 at step 2712 from mlq 31692 attempt log (docs/experiments/2026-12-03_ortho-v2_treecross-v3-sev2-rag.md:83); whole 31692 lease 481.2 s also trained control Arm A; +218.6 s frozen-trunk cache build (mlq 31685) not counted; GPU-hours = lease wall time x 1 GPU",
+   "chain": "v7-ssmax scratch (27583,27585) -> v8-comp (27899) -> v8-phys (30831,30838) -> v2-10x-zeroce (31588) -> v3 RAG arm B (31692)",
+   "notes": "card was shared with other jobs during parts of this lease (docs record 2-3 way sharing for several Stage-B jobs), so lease hours overstate exclusive GPU use"
+  },
+  {
+   "key": "e2e_v7",
+   "stage": "B",
+   "family": "E2E (axial IsoFormer + tuned Omni trunk)",
+   "name": "E2E (package-v7)",
+   "dataset": "marvintmb/casmi-package-v7",
+   "path": "engines/e2e/ema_fixed.pt",
+   "sha256": "ec1d899a2f73d7b87c76b337c007c48dfac2b7e447c9ab0a5010732db42f6b73",
+   "bytes": 65242863,
+   "origin_run": "runs/isoformer/e2e-v10-2-cascade-s3perm",
+   "train_step": 3000,
+   "params": 16263167,
+   "params_effective_distinct": 16263167,
+   "buffers": 0,
+   "params_by_group": {
+    "model": 8755992,
+    "backbone_state": 7507175
+   },
+   "dtype": "float32",
+   "train_final_h": 0.503,
+   "train_chain_h": 1.7979,
+   "wall_h": 0.503,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 27729; docs/experiments/2026-11-27_e2e-v10-cascade_omni-v5-3ep-e2e-v10-2.md:74 (1810 s); GPU-hours = lease wall time x 1 GPU",
+   "chain": "Omni-NP v5-cascade backbone (27570) <- {Forward-v4.0 (27493), Omni-NP v4-joint (25980-2) <- v4-mle (25903)}; axial head assumed fresh (fit script deleted)",
+   "notes": "file = axial IsoFormer 8,755,992 + fine-tuned Omni trunk overlay 7,507,175; at inference the overlay is copied onto the e2e_backbone base, so the instantiated engine is 16,309,764 params (+46,597 untouched base head params from ema_5176)"
+  },
+  {
+   "key": "e2e_backbone",
+   "stage": "B",
+   "family": "Omni backbone (base for both E2E engines)",
+   "name": "Omni-NP v5-cascade backbone",
+   "dataset": "marvintmb/casmi-package-v7",
+   "path": "engines/e2e_backbone/ema_5176.pt",
+   "sha256": "12f3d221af959ad0e904056f213ea2ddd0523d6e5497c43f47c70ae78e310337",
+   "bytes": 30832963,
+   "origin_run": "runs/omni/omni-np/v5-cascade",
+   "train_step": 5176,
+   "params": 7553772,
+   "params_effective_distinct": 46597,
+   "buffers": 131072,
+   "params_by_group": {
+    "model": 7553772
+   },
+   "dtype": "float32",
+   "train_final_h": 0.3397,
+   "train_chain_h": 1.2949,
+   "wall_h": 0.3397,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 27570; docs/experiments/2026-11-27_e2e-v10-cascade_omni-v5-cascade.md:63 (1222.2 s; ran under 2-way GPU sharing); GPU-hours = lease wall time x 1 GPU",
+   "chain": "cascade_init metadata: forward_init runs/forward/v4-cascade-normuon (27493), omni_init runs/omni/omni-np/v4-joint/ema_15528 (25980-2, parent v4-mle 25903)",
+   "notes": "loaded as the base for both E2E engines, but 7,507,175 of its params are overwritten by each engine's trunk overlay; only 46,597 (query.state_out / readout heads) reach inference unchanged. Also read (config only) by the pack step; card was shared with other jobs during parts of this lease (docs record 2-3 way sharing for several Stage-B jobs), so lease hours overstate exclusive GPU use"
+  },
+  {
+   "key": "tc_v7",
+   "stage": "B",
+   "family": "TreeCross",
+   "name": "TreeCross (package-v7, RAG)",
+   "dataset": "marvintmb/casmi-package-v7",
+   "path": "engines/treecross/ema_fixed.pt",
+   "sha256": "9e656b82773364161961f03b17e77041a26d506dd395b0ee63cd5e21f669d30b",
+   "bytes": 126337917,
+   "origin_run": "runs/treecross/v7-ssmax (+RAG head)",
+   "train_step": 24000,
+   "params": 31550539,
+   "params_effective_distinct": 31550539,
+   "buffers": 0,
+   "params_by_group": {
+    "model": 31550539
+   },
+   "dtype": "float32",
+   "train_final_h": 0.1462,
+   "train_chain_h": 0.9541,
+   "wall_h": 0.1462,
+   "gpu": "1x NVIDIA RTX 5090 (32 GB), local",
+   "time_status": "measured",
+   "time_basis": "mlq 27586 (train_rag, frozen base); docs/experiments/2026-11-27_gemini_treecross-v7-ssmax.md:60-62; GPU-hours = lease wall time x 1 GPU",
+   "chain": "v7-ssmax scratch 24k steps (27583, 27585) -> RAG head (27586)",
+   "notes": null
+  }
+ ],
+ "lightgbm": [
+  {
+   "stage": "A",
+   "family": "LightGBM lambdarank ensemble",
+   "name": "S1 ranker (s1)",
+   "role": "stage-1 candidate ranker",
+   "dataset": "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix",
+   "path": "data/models/ranker/",
+   "boosters": 5,
+   "trees": 3000,
+   "leaves": 92976,
+   "features": 118,
+   "folds": [
+    {
+     "file": "data/models/ranker/fold0.txt",
+     "sha256": "7b42a8c4cc892e87f711fee0fc0815398b4171e7c189e3b454b4f950b82d0e1f",
+     "trees": 600,
+     "leaves": 18595,
+     "features": 118,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker/fold1.txt",
+     "sha256": "2931154e417b65c4eb321fa0343ca8f96fd486c33813b0b6d21777b889944ee0",
+     "trees": 600,
+     "leaves": 18594,
+     "features": 118,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker/fold2.txt",
+     "sha256": "8f13118a6771d0b1860348d2907d7f586bda0e0e52fb0ea80d81b87e72ed9e96",
+     "trees": 600,
+     "leaves": 18591,
+     "features": 118,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker/fold3.txt",
+     "sha256": "79a31bb763258a92c473773f952d5582fa02d37151bcdd60f781c129f9299696",
+     "trees": 600,
+     "leaves": 18597,
+     "features": 118,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker/fold4.txt",
+     "sha256": "693d7fa02d4decca1dfa007e3aa6120d83ca0bcf2cbb136e4889debbf6587914",
+     "trees": 600,
+     "leaves": 18599,
+     "features": 118,
+     "objective": "lambdarank"
+    }
+   ],
+   "training": {
+    "time_h": 0.2101,
+    "status": "measured",
+    "hw": "CPU",
+    "basis": "mlq 11359 lease (includes feature building)"
+   }
+  },
+  {
+   "stage": "A",
+   "family": "LightGBM lambdarank ensemble",
+   "name": "S1 guided ranker (s1_g)",
+   "role": "stage-1 ranker for guided-generation candidates",
+   "dataset": "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix",
+   "path": "data/models/ranker_g/",
+   "boosters": 5,
+   "trees": 3000,
+   "leaves": 92999,
+   "features": 123,
+   "folds": [
+    {
+     "file": "data/models/ranker_g/fold0.txt",
+     "sha256": "f6e700b46f943e6bc7089085cf1d6682f3b498d187dd448f4376b99a6f9b83c5",
+     "trees": 600,
+     "leaves": 18600,
+     "features": 123,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker_g/fold1.txt",
+     "sha256": "990c5db7db6fc46eaee7174fba80eaa3ab213204198d0adc61374a47c5f34100",
+     "trees": 600,
+     "leaves": 18600,
+     "features": 123,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker_g/fold2.txt",
+     "sha256": "ba2aada1af859873991fcb089aa98620b653e7c31654f85fb4ca17ce68bbb2ac",
+     "trees": 600,
+     "leaves": 18600,
+     "features": 123,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker_g/fold3.txt",
+     "sha256": "3c7ffc7d88af7f247e25fd65d90bd85f71e5e0b051b6313ef951ec1643a5c579",
+     "trees": 600,
+     "leaves": 18600,
+     "features": 123,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker_g/fold4.txt",
+     "sha256": "77af96e37ab6a5d277c06a5c0bc9a81012ec5679175a23533ae5503184377652",
+     "trees": 600,
+     "leaves": 18599,
+     "features": 123,
+     "objective": "lambdarank"
+    }
+   ],
+   "training": {
+    "time_h": 0.249,
+    "status": "estimated (upper bound)",
+    "hw": "CPU",
+    "basis": "chain-script log stamp 'stage 1 10:09:46' to fold-file mtimes 10:24:42 on 2026-10-07; not in mlq"
+   }
+  },
+  {
+   "stage": "A",
+   "family": "LightGBM lambdarank ensemble",
+   "name": "S2 ranker (s2, omni features)",
+   "role": "stage-2 reranker over top-500 incl. omni channels",
+   "dataset": "marvintmb/casmi-overlay-s2o-nbl-mk-em1-fast-safe-fix",
+   "path": "data/models/ranker_s2/",
+   "boosters": 5,
+   "trees": 1500,
+   "leaves": 46500,
+   "features": 184,
+   "folds": [
+    {
+     "file": "data/models/ranker_s2/fold0.txt",
+     "sha256": "45327b54992e46393b9145c543c486bd40940b3f3e101cded65be4162d94e6be",
+     "trees": 300,
+     "leaves": 9300,
+     "features": 184,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker_s2/fold1.txt",
+     "sha256": "1e5a6d0d1c936b50b2154eae4066f3922a80fd3fb4d901fc3905978c03238715",
+     "trees": 300,
+     "leaves": 9300,
+     "features": 184,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker_s2/fold2.txt",
+     "sha256": "c44ffe27fff35dd326fee5dc6c1e21b4aac368fd3c3d051cdd6d092c1990eef4",
+     "trees": 300,
+     "leaves": 9300,
+     "features": 184,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker_s2/fold3.txt",
+     "sha256": "53b923c9be7c5f64438775e1085541f333e2fbdcb7508693e10134447135f60f",
+     "trees": 300,
+     "leaves": 9300,
+     "features": 184,
+     "objective": "lambdarank"
+    },
+    {
+     "file": "data/models/ranker_s2/fold4.txt",
+     "sha256": "3d15d604551625598bd2d53762f4708dd1d38d0fffc50045a36469f1ac70f9c1",
+     "trees": 300,
+     "leaves": 9300,
+     "features": 184,
+     "objective": "lambdarank"
+    }
+   ],
+   "training": {
+    "time_h": 0.0733,
+    "status": "measured (byte-identical refit)",
+    "hw": "CPU",
+    "basis": "mlq 23352 lease; doc 2026-11-22_kaggle_the-e-m1-mk-300-release-on-the-lean-path-and-its.md:659 says 253 s of training; original fit time (861 s) only in an agent transcript, unverified"
+   }
+  }
+ ],
+ "excluded_not_loaded": [
+  {
+   "name": "Forward-v4.0 (package-v7 engines/forward/ema_fixed.pt)",
+   "sha256": "f6bc19850481ab8b46c29cc65816e1f1a4742702b9f3343c1b8f93c66b15a7be",
+   "params": 7608720,
+   "buffers": 131072,
+   "why": "v13 header sets no_fwd40=true, so serve_v8_on_v7fix gets --no-fwd40; run_v8_stage.py only torch.loads it for state['config'] (pack featurisation), never its weights. It is a training ancestor of the Omni-NP v5 backbone."
+  }
+ ],
+ "totals": {
+  "neural_checkpoints_loaded": 15,
+  "params_stored_in_loaded_files": 354074247,
+  "persistent_buffers_in_loaded_files": 524313,
+  "params_effective_distinct_at_inference": 346567072,
+  "params_instantiated_sum_over_engines": 346613669,
+  "tensor_elements_incl_buffers": 354598560,
+  "lightgbm_boosters": 15,
+  "lightgbm_trees": 7500,
+  "lightgbm_leaves": 232475,
+  "train_final_h_sum_known": 5.31,
+  "train_final_h_sum_measured_only": 5.31,
+  "train_gpu_h_dedup_union_all_chains": 9.687,
+  "train_gpu_h_dedup_union_basis": "union of 39 mlq jobs across all final stages and ancestors (each counted once, incl. Forward-v4.0 and Omni-NP v4 as ancestors) + 235.1 s TC-v3 arm B; 1x RTX 5090",
+  "train_chain_h_sum_known_note": "chains overlap (e.g. E2E-v2 chain includes E2E-v7 and backbone); do not sum chain hours",
+  "reconcile": {
+   "362M_prior": "= tensor_elements_incl_buffers + Forward-v4.0 file (7,739,792) -> includes a checkpoint v13 does not load",
+   "339.58M_table": "= tensor_elements_incl_buffers + Forward-v4.0 - 2 x 7,507,175 E2E trunk overlays -> counts fwd40 and drops the two fine-tuned trunks"
+  }
+ },
+ "v12_grand_comparison": {
+  "submission": {
+   "kaggle_submission": 59362947,
+   "arm": "v12_grand_5m_rf_k96_c18_mf3",
+   "private": 0.52,
+   "public": 0.515
+  },
+  "audit_level": "header-level: load set read from casmi-v10-release.json + v12-grand launcher command builder + OrthogonalPhysicsCheckpoints.from_package_v7; the v11 unify bundle (configs/v12_grand_bundle.json) was not traced for further legacy engines",
+  "shared_with_v13": {
+   "inverse": 37969738,
+   "forward_v2": 6614544,
+   "readout": 6890,
+   "omni_kin2": 7019760,
+   "writer_c2": 53173248,
+   "writer_aprime": 53181952,
+   "writer_f0": 64448079,
+   "fwd45": 7590288,
+   "fwd5": 9610221,
+   "e2e_v2": 16263167,
+   "e2e_backbone": 7553772,
+   "tc_v3": 33218661
+  },
+  "v12_only": [
+   {
+    "stage": "B",
+    "family": "SpecUni",
+    "name": "SpecUni v26_physics",
+    "path": "v26_physics_sev2_pf3/ema_stage2b.pt",
+    "sha256": "8ee177d36a08c26aa7c534b0acf9710e5ff52743c7e4ebb126b3c74c8fea9957",
+    "params": 33565659,
+    "dtype": "float32"
+   },
+   {
+    "stage": "B",
+    "family": "SpecUni",
+    "name": "SpecUni data10x_v1",
+    "path": "data10x_v1_sev2_pf3/ema_stage2b.pt",
+    "sha256": "858a48e08da64b592c7d1282be85fe328c6515a7c018ed61ba4216c623459100",
+    "params": 33218443,
+    "dtype": "float32"
+   },
+   {
+    "stage": "B",
+    "family": "SpecUni",
+    "name": "SpecUni v25_freshtrunk",
+    "path": "v25_freshtrunk_sev2_pf3/ema_stage2b.pt",
+    "sha256": "264d451d79362b84e22bbbda5721fff6ee630b868cbcf497580bb9c52be82530",
+    "params": 33517012,
+    "dtype": "float32"
+   },
+   {
+    "stage": "B",
+    "family": "SpecUni",
+    "name": "SpecUni v7_arch",
+    "path": "v7_arch_sev2_pf3/ema_stage2b.pt",
+    "sha256": "713ec5ec9a31f8eea5326a81435810654d5c1107d6984aae969e5be658b6a3e0",
+    "params": 33218443,
+    "dtype": "float32"
+   },
+   {
+    "stage": "B",
+    "family": "SpecUni",
+    "name": "SpecUni data10x_v3",
+    "path": "data10x_v3_sev2_pf3/ema_stage2b.pt",
+    "sha256": "d058c2a7c36a5a0501185ee118c01ec05b0559fb40638f99e205f45898e58c99",
+    "params": 33218443,
+    "dtype": "float32"
+   },
+   {
+    "stage": "B",
+    "family": "SpecUni",
+    "name": "SpecUni v28_scratch_v26",
+    "path": "v28_scratch_v26_sev2_pf3/ema_stage2b.pt",
+    "sha256": "f721ffb10b93172075a5fc9a425443d41fb6adcb0eda94037ac41411148860d8",
+    "params": 33565659,
+    "dtype": "float32"
+   },
+   {
+    "stage": "B",
+    "family": "C1 matcher",
+    "name": "C1 PeakFormer v3",
+    "path": "peakformer_v3/best.pt",
+    "sha256": "e6510a472ea158d056105b24b08ef9d56fd964877fbe330b57b95bbd2ba4b362",
+    "params": 1329435,
+    "dtype": "float32"
+   },
+   {
+    "stage": "B",
+    "family": "SpecEmbed retriever",
+    "name": "SpecEmbed-ANN v2",
+    "path": "specembed_ann_v2/best.pt",
+    "sha256": "af7d83a1a629708c2748be7e8cefde009c38a75add4ee536f4f5af05c27426fb",
+    "params": 7156994,
+    "dtype": "float32"
+   },
+   {
+    "stage": "B",
+    "family": "writer (formula head)",
+    "name": "FormulaHead writer_v5 (package-v7)",
+    "path": "writer_v5/best_bf16.pt",
+    "sha256": "f193a4b622642d2cdc9536515b9f32daa264f0c4fd25440a2f7f6b2c124fbb20",
+    "params": 61188461,
+    "dtype": "bfloat16/float64"
+   }
+  ],
+  "params_stored_total": 566628869,
+  "notes": "Stage A identical datasets (overlay data/models overrides casmi-assets data/models in both launchers). Stage B: SpecUni x6 + C1 + SpecEmbed + FormulaHead writer_v5 + orthogonal physics (E2E-v2 on ema_5176 base, TC-v3 RAG, Fwd5 in the fwd40 slot, Fwd4.5); no package-v7 E2E/TreeCross, no Fwd6b. FH inverse = Stage-A inverse.pt (not double counted). Training time for SpecUni etc. only partially found (last stage of 4 SpecUni: mlq 31538/31554/31555/31552), so v12 has no time totals."
+ }
+}
