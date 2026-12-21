@@ -87,26 +87,27 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
   transform: rotate(45deg); margin: 0 2px; }
 
 /* Card 1: Component gains (Offline vs. Private & Public LB) */
-.phead { display: grid; grid-template-columns: 224px 550px 1fr; align-items: end;
-  height: 18px; margin-bottom: 2px; }
-.phead .cols3 { display: grid; grid-template-columns: 1fr 1fr 1fr; padding-left: 18px;
-  font-family: "JetBrains Mono", monospace; font-size: 10.5px; color: var(--muted);
+.outerbar { display: grid; grid-template-columns: 792px 1fr; align-items: end;
+  margin-top: 12px; padding: 0 19px; }
+.outerbar .cols3 { display: grid; grid-template-columns: 1fr 1fr 1fr; padding-left: 18px;
+  font-family: "JetBrains Mono", monospace; font-size: 11px; color: var(--muted);
   text-align: right; }
-.prow { display: grid; grid-template-columns: 224px 550px 1fr; align-items: center; height: 38px; }
-.psec { display: flex; align-items: baseline; gap: 10px;
-  border-top: 1px solid var(--grid); margin-top: 8px; padding: 9px 0 4px; }
-.psec h3 { font-size: 14.5px; font-weight: 600; color: var(--text); }
-.hsub { color: var(--muted); font-size: 12.5px; font-weight: 400; margin-left: 8px; }
-.ptop { display: grid; grid-template-columns: 774px 1fr; align-items: baseline; margin-bottom: 4px; }
-.ptop h2 { margin-bottom: 0; }
-.ptop .cols3 { display: grid; grid-template-columns: 1fr 1fr 1fr; padding-left: 18px;
-  font-family: "JetBrains Mono", monospace; font-size: 10.5px; color: var(--muted);
-  text-align: right; }
-.pname { font-size: 13px; text-align: right; padding-right: 14px; line-height: 1.15; white-space: nowrap; }
+.totrow { display: grid; grid-template-columns: 774px 1fr; align-items: baseline;
+  padding-bottom: 8px; margin-bottom: 5px; border-bottom: 1px solid var(--grid); }
+.totrow .tleft { font-size: 14.5px; font-weight: 600; color: var(--text); }
+.totrow .tsub { color: var(--muted); font-size: 12.5px; font-weight: 400; margin-left: 9px; }
+.totrow .pvals { font-size: 13px; }
+.totrow .pvals .priv { color: #a6e3a1; font-weight: 600; }
+.totrow .pvals .pub { color: #f9e2af; font-weight: 500; }
+.prow { display: grid; grid-template-columns: 234px 540px 1fr; align-items: center; height: 35px; }
+.prow.sub { height: 32px; }
+.pname { font-size: 13px; text-align: right; padding-right: 14px; line-height: 1.12; white-space: nowrap; }
+.prow.sub .pname { font-size: 12px; color: var(--sub); }
 .pname .tag { display: block; color: var(--muted); font-size: 10px;
   font-family: "JetBrains Mono", monospace; margin-top: 1px; white-space: nowrap; }
-.ptrack { position: relative; height: 38px; width: 550px; }
-.ptrack svg { display: block; width: 550px; height: 38px; overflow: visible; }
+.ptrack { position: relative; height: 35px; width: 540px; }
+.prow.sub .ptrack { height: 32px; }
+.ptrack svg { display: block; width: 540px; height: 100%%; overflow: visible; }
 .pvals { display: grid; grid-template-columns: 1fr 1fr 1fr; padding-left: 18px;
   font-family: "JetBrains Mono", monospace; font-size: 11.5px; text-align: right;
   white-space: nowrap; }
@@ -115,7 +116,7 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
 .pvals .pub { color: #f9e2af; }
 .pvals .neg { color: #f38ba8; }
 .pvals .dash { color: var(--muted); }
-.paxis { display: grid; grid-template-columns: 224px 550px 1fr; height: 18px; margin-top: 4px; }
+.paxis { display: grid; grid-template-columns: 234px 540px 1fr; height: 18px; margin-top: 4px; }
 .paxis .ticks { position: relative; }
 .paxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
   color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
@@ -234,23 +235,14 @@ def fmt_signed(v: float) -> str:
 
 
 def paired_lb_panel(panel: dict) -> str:
-    vmin, vmax = -0.022, 0.098
+    vmin, vmax = 0.0, 0.092
     span = vmax - vmin
-    ticks = [-0.02, 0.0, 0.02, 0.04, 0.06, 0.08]
-    vb_w = 550.0
-    vb_h = 38.0
+    ticks = [0.0, 0.02, 0.04, 0.06, 0.08]
+    vb_w = 540.0
 
     def sx(v: float) -> float:
-        return (v - vmin) / span * vb_w
+        return max(0.0, (v - vmin) / span * vb_w)
 
-    zero_x = sx(0.0)
-    neg_rect = f"<rect x='0' y='0' width='{zero_x:.2f}' height='{vb_h:.0f}' fill='rgba(243,139,168,0.06)'/>"
-    grid_svg = "".join(
-        f"<line x1='{sx(t):.2f}' y1='0' x2='{sx(t):.2f}' y2='{vb_h:.0f}' "
-        f"stroke='{'#585b70' if abs(t) < 1e-9 else '#313147'}' "
-        f"stroke-width='{'1.25' if abs(t) < 1e-9 else '1'}'/>"
-        for t in ticks
-    )
     hatch_def = (
         "<defs><pattern id='ghatch' width='6' height='6' patternUnits='userSpaceOnUse' "
         "patternTransform='rotate(45)'>"
@@ -260,88 +252,107 @@ def paired_lb_panel(panel: dict) -> str:
     )
 
     def bar_rect(v: float, y: float, h: float, fill: str, stroke: str = "") -> str:
-        x0 = min(zero_x, sx(v))
-        w = max(abs(sx(v) - zero_x), 2.5)
+        w = max(sx(v), 2.5) if v > 0 else 2.0
         st = f" stroke='{stroke}' stroke-width='1.1'" if stroke else ""
-        return f"<rect x='{x0:.2f}' y='{y:.1f}' width='{w:.2f}' height='{h:.1f}' rx='2.5' fill='{fill}'{st}/>"
+        return f"<rect x='0' y='{y:.1f}' width='{w:.2f}' height='{h:.1f}' rx='2.5' fill='{fill}'{st}/>"
 
-    def render_group(rows: list[dict], include_defs: bool) -> str:
-        out = []
-        for idx, r in enumerate(rows):
-            elems = [hatch_def if (include_defs and idx == 0) else "", neg_rect, grid_svg]
-            has_off = r["offline"] is not None
-            has_priv = r["priv"] is not None
-            if has_off and has_priv:
-                elems.append(bar_rect(r["offline"], 6.0, 11.5, BLUE))
-                if r.get("gross"):
-                    elems.append(bar_rect(r["priv"], 20.5, 11.5, "url(#ghatch)", stroke=GREEN))
-                else:
-                    elems.append(bar_rect(r["priv"], 20.5, 11.5, GREEN))
-            elif has_off:
-                elems.append(bar_rect(r["offline"], 13.0, 12.0, BLUE))
-            elif has_priv:
-                if r.get("gross"):
-                    elems.append(bar_rect(r["priv"], 13.0, 12.0, "url(#ghatch)", stroke=GREEN))
-                else:
-                    elems.append(bar_rect(r["priv"], 13.0, 12.0, GREEN))
+    out = []
+    for idx, r in enumerate(panel["rows"]):
+        is_sub = bool(r.get("sub"))
+        vb_h = 32.0 if is_sub else 35.0
+        grid_svg = "".join(
+            f"<line x1='{sx(t):.2f}' y1='0' x2='{sx(t):.2f}' y2='{vb_h:.0f}' "
+            f"stroke='{'#585b70' if abs(t) < 1e-9 else '#313147'}' "
+            f"stroke-width='{'1.25' if abs(t) < 1e-9 else '1'}'/>"
+            for t in ticks
+        )
+        elems = [hatch_def if idx == 0 else "", grid_svg]
+        has_off = r["offline"] is not None
+        has_priv = r["priv"] is not None
+        if has_off and has_priv:
+            bh = 10.0 if is_sub else 11.0
+            y1 = 4.5 if is_sub else 5.0
+            y2 = y1 + bh + 2.5
+            elems.append(bar_rect(r["offline"], y1, bh, BLUE))
+            if r.get("gross"):
+                elems.append(bar_rect(r["priv"], y2, bh, "url(#ghatch)", stroke=GREEN))
+            else:
+                elems.append(bar_rect(r["priv"], y2, bh, GREEN))
+        elif has_off:
+            bh = 10.5 if is_sub else 12.0
+            elems.append(bar_rect(r["offline"], (vb_h - bh) / 2.0, bh, BLUE))
+        elif has_priv:
+            bh = 10.5 if is_sub else 12.0
+            if r.get("gross"):
+                elems.append(bar_rect(r["priv"], (vb_h - bh) / 2.0, bh, "url(#ghatch)", stroke=GREEN))
+            else:
+                elems.append(bar_rect(r["priv"], (vb_h - bh) / 2.0, bh, GREEN))
 
-            if r["pub"] is not None:
-                px = sx(r["pub"])
-                py = 19.0
-                d = 4.8
-                elems.append(
-                    f"<polygon points='{px:.2f},{py - d:.1f} {px + d:.2f},{py:.1f} "
-                    f"{px:.2f},{py + d:.1f} {px - d:.2f},{py:.1f}' "
-                    f"fill='{YELLOW}' stroke='{PANEL_BG}' stroke-width='1.3'/>"
-                )
-
-            svg = (
-                f"<svg width='{vb_w:.0f}' height='{vb_h:.0f}' viewBox='0 0 {vb_w:.0f} {vb_h:.0f}'>"
-                + "".join(elems)
-                + "</svg>"
+        if r["pub"] is not None:
+            px = sx(r["pub"])
+            py = vb_h / 2.0
+            d = 4.4 if is_sub else 4.8
+            elems.append(
+                f"<polygon points='{px:.2f},{py - d:.1f} {px + d:.2f},{py:.1f} "
+                f"{px:.2f},{py + d:.1f} {px - d:.2f},{py:.1f}' "
+                f"fill='{YELLOW}' stroke='{PANEL_BG}' stroke-width='1.3'/>"
             )
-            tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
-            off_cls = "dash" if not has_off else "off"
-            priv_cls = "dash" if not has_priv else "priv"
-            pub_cls = "neg" if (r["pub"] is not None and r["pub"] < 0) else ("dash" if r["pub"] is None else "pub")
-            out.append(
-                "<div class='prow'>"
-                f"<div class='pname'>{esc(r['label'])}{tag}</div>"
-                f"<div class='ptrack'>{svg}</div>"
-                f"<div class='pvals'>"
-                f"<span class='{off_cls}'>{esc(r['offline_txt'])}</span>"
-                f"<span class='{priv_cls}'>{esc(r['priv_txt'])}</span>"
-                f"<span class='{pub_cls}'>{esc(r['pub_txt'])}</span>"
-                "</div></div>"
-            )
-        return "".join(out)
+
+        svg = (
+            f"<svg width='{vb_w:.0f}' height='{vb_h:.0f}' viewBox='0 0 {vb_w:.0f} {vb_h:.0f}'>"
+            + "".join(elems)
+            + "</svg>"
+        )
+        prefix = "↳ " if is_sub else ""
+        tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
+        off_cls = "dash" if not has_off else "off"
+        priv_cls = "dash" if not has_priv else "priv"
+        pub_cls = "dash" if r["pub"] is None else "pub"
+        cls = "prow sub" if is_sub else "prow"
+        out.append(
+            f"<div class='{cls}'>"
+            f"<div class='pname'>{prefix}{esc(r['label'])}{tag}</div>"
+            f"<div class='ptrack'>{svg}</div>"
+            f"<div class='pvals'>"
+            f"<span class='{off_cls}'>{esc(r['offline_txt'])}</span>"
+            f"<span class='{priv_cls}'>{esc(r['priv_txt'])}</span>"
+            f"<span class='{pub_cls}'>{esc(r['pub_txt'])}</span>"
+            "</div></div>"
+        )
 
     tick_spans = "".join(
         f"<span style='left:{100 * (t - vmin) / span:.3f}%'>"
-        f"{'0' if abs(t) < 1e-9 else ('+' if t > 0 else '−') + f'{abs(t):.2f}'}"
+        f"{'0' if abs(t) < 1e-9 else f'+{t:.2f}'}"
         "</span>"
         for t in ticks
     )
-    subleg = (
-        "<div class='legend' style='margin-top:10px'>"
-        f"<span><i class='sq' style='background:{BLUE}'></i>Offline eval</span>"
+    outer = (
+        "<div class='outerbar'>"
+        "<div class='legend'>"
+        f"<span><i class='sq' style='background:{BLUE}'></i>Predicted</span>"
         f"<span><i class='sq' style='background:{GREEN}'></i>Private LB</span>"
-        "<span><i class='hatch'></i>Gross Private share*</span>"
+        "<span><i class='hatch'></i>Gross Private</span>"
         "<span><i class='diamond'></i>Public LB</span>"
         "</div>"
+        "<div class='cols3'><span>Predicted</span><span>Private</span><span>Public</span></div>"
+        "</div>"
+    )
+    tot = (
+        "<div class='totrow'>"
+        f"<div class='tleft'>{esc(panel['total_label'])}"
+        f"<span class='tsub'>{esc(panel['total_sub'])}</span></div>"
+        "<div class='pvals'>"
+        "<span class='dash'>—</span>"
+        f"<span class='priv'>{esc(panel['total_priv'])}</span>"
+        f"<span class='pub'>{esc(panel['total_pub'])}</span>"
+        "</div></div>"
     )
     extra = f"<div class='extra'>{panel['extra']}</div>" if panel.get("extra") else ""
     return (
-        f"{subleg}"
-        "<div class='panel' style='margin-top:10px'>"
-        "<div class='ptop'>"
-        f"<h2>{esc(panel['stagea_head'])}<span class='hsub'>{esc(panel['stagea_sub'])}</span></h2>"
-        "<div class='cols3'><span>Offline</span><span>Private</span><span>Public</span></div>"
-        "</div>"
-        + render_group(panel["stagea_rows"], include_defs=True)
-        + f"<div class='psec'><h3>{esc(panel['stageb_head'])}"
-        f"<span class='hsub'>{esc(panel['stageb_sub'])}</span></h3></div>"
-        + render_group(panel["stageb_rows"], include_defs=False)
+        f"{outer}"
+        "<div class='panel' style='margin-top:6px'>"
+        f"{tot}"
+        + "".join(out)
         + f"<div class='paxis'><div></div><div class='ticks'>{tick_spans}</div><div></div></div>"
         + extra
         + "</div>"
