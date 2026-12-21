@@ -66,8 +66,40 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
 .panel { background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 14px;
   padding: 13px 18px 11px; margin-top: 10px; }
 .cols .panel { margin-top: 0; }
-.panel h2 { font-size: 15.5px; margin-bottom: 6px; font-weight: 600; }
+.panel h2 { font-size: 15.5px; margin-bottom: 4px; font-weight: 600; }
 .panel .meta { color: var(--muted); font-size: 12px; float: right; margin-top: 3px; }
+.subleg { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 11.5px; color: var(--sub);
+  align-items: center; margin-bottom: 8px; }
+.subleg span { display: inline-flex; align-items: center; gap: 6px; }
+.subleg i.sq { width: 10px; height: 10px; border-radius: 2.5px; display: inline-block; }
+.subleg i.hatch { width: 10px; height: 10px; border-radius: 2.5px; display: inline-block;
+  border: 1px solid #a6e3a1;
+  background: repeating-linear-gradient(45deg, rgba(166,227,161,0.55) 0 2px, rgba(166,227,161,0.12) 2px 4px); }
+.subleg i.ring { width: 9px; height: 9px; border-radius: 50%%; display: inline-block;
+  border: 2px solid #89b4fa; background: var(--panel); }
+.subleg i.dot { width: 9px; height: 9px; border-radius: 50%%; display: inline-block; }
+.secdiv { border-top: 1px solid var(--grid); margin: 5px 0 4px; padding-top: 4px;
+  font-size: 10px; font-family: "JetBrains Mono", monospace; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.4px; }
+
+/* Card 1: Actual Kaggle LB lifts */
+.krow { display: grid; grid-template-columns: 168px 196px 1fr; align-items: center; height: 34px; }
+.kname { font-size: 13px; text-align: right; padding-right: 12px; line-height: 1.15; white-space: nowrap; }
+.kname .tag { display: block; color: var(--muted); font-size: 10px;
+  font-family: "JetBrains Mono", monospace; margin-top: 1px; white-space: nowrap; }
+.ktrack { position: relative; height: 100%%; }
+.kbar { position: absolute; top: 10px; height: 14px; border-radius: 0 3.5px 3.5px 0; }
+.kbar.gross { border: 1px solid #a6e3a1;
+  background: repeating-linear-gradient(45deg, rgba(166,227,161,0.55) 0 3px, rgba(166,227,161,0.12) 3px 6px); }
+.kval { font-family: "JetBrains Mono", monospace; font-size: 11px; padding-left: 10px;
+  white-space: nowrap; color: var(--mono-ink); }
+.kval .p { color: #a6e3a1; font-weight: 500; }
+.kval .b { color: #cdd6f4; }
+.kval .dim { color: var(--muted); font-size: 10px; margin-left: 5px; }
+.kaxis { display: grid; grid-template-columns: 168px 196px 1fr; height: 18px; margin-top: 3px; }
+.kaxis .ticks { position: relative; }
+.kaxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
+  color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
 .extra { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--grid);
   color: var(--sub); font-size: 12.5px; line-height: 1.5; }
 .extra .mono { color: var(--text); font-size: 11.5px; }
@@ -182,7 +214,62 @@ def fmt_signed(v: float) -> str:
     return f"{sign}{abs(v):.3f}"
 
 
-def shift_panel(panel: dict, vmin: float, vmax: float, ticks: list[float]) -> str:
+def lb_lifts_panel(panel: dict) -> str:
+    vmax = 0.10
+    ticks = [0.0, 0.02, 0.04, 0.06, 0.08, 0.10]
+    grid = "".join(
+        f"<div class='gridline' style='left:{100 * t / vmax:.3f}%'></div>"
+        for t in ticks
+        if t > 0
+    )
+
+    def render_rows(rows: list[dict]) -> str:
+        out = []
+        for r in rows:
+            w = max(100.0 * r["val"] / vmax, 1.0)
+            if r["kind"] == "gross":
+                bar = f"<div class='kbar gross' style='left:0;width:{w:.3f}%'></div>"
+                vcls = "p"
+            elif r["kind"] == "priv":
+                bar = f"<div class='kbar' style='left:0;width:{w:.3f}%;background:{GREEN}'></div>"
+                vcls = "p"
+            else:
+                bar = f"<div class='kbar' style='left:0;width:{w:.3f}%;background:{BLUE}'></div>"
+                vcls = "b"
+            tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
+            sub = f"<span class='dim'>{esc(r['sub_txt'])}</span>" if r.get("sub_txt") else ""
+            out.append(
+                f"<div class='krow'><div class='kname'>{esc(r['label'])}{tag}</div>"
+                f"<div class='ktrack'>{grid}<div class='baseline'></div>{bar}</div>"
+                f"<div class='kval'><span class='{vcls}'>{esc(r['val_txt'])}</span>{sub}</div></div>"
+            )
+        return "".join(out)
+
+    tick_spans = "".join(
+        f"<span style='left:{100 * t / vmax:.3f}%'>{'0' if t == 0 else f'+{t:.2f}'}</span>"
+        for t in ticks
+    )
+    subleg = (
+        "<div class='subleg'>"
+        f"<span><i class='sq' style='background:{GREEN}'></i>Private LB probe</span>"
+        "<span><i class='hatch'></i>Gross Priv share*</span>"
+        f"<span><i class='sq' style='background:{BLUE}'></i>Stage A Public step</span>"
+        "</div>"
+    )
+    extra = f"<div class='extra'>{panel['extra']}</div>" if panel.get("extra") else ""
+    return (
+        f"<div class='panel'><span class='meta mono'>{esc(panel['meta'])}</span>"
+        f"<h2>{esc(panel['title'])}</h2>{subleg}"
+        + render_rows(panel["private_rows"])
+        + "<div class='secdiv'>Stage A Public build-up (pre-close)</div>"
+        + render_rows(panel["public_rows"])
+        + f"<div class='kaxis'><div></div><div class='ticks'>{tick_spans}</div><div></div></div>"
+        + extra
+        + "</div>"
+    )
+
+
+def shift_panel(panel: dict, vmin: float, vmax: float, ticks: list[float], subleg: str = "", hint: str = "base → shift") -> str:
     span = vmax - vmin
     vb_w = 251.0
     vb_h = 35.0
@@ -260,10 +347,10 @@ def shift_panel(panel: dict, vmin: float, vmax: float, ticks: list[float]) -> st
     extra = f"<div class='extra'>{panel['extra']}</div>" if panel.get("extra") else ""
     return (
         f"<div class='panel'><span class='meta mono'>{esc(panel['meta'])}</span>"
-        f"<h2>{esc(panel['title'])}</h2>"
+        f"<h2>{esc(panel['title'])}</h2>{subleg}"
         + "".join(rows_html)
         + f"<div class='saxis'><div></div><div class='ticks'>{tick_spans}</div>"
-        f"<div class='hint'>base → shift</div></div>"
+        f"<div class='hint'>{esc(hint)}</div></div>"
         + extra
         + "</div>"
     )
@@ -352,11 +439,11 @@ def shift_figure(data: dict) -> str:
     f = data["shift_figure"]
     vmin, vmax = -0.11, 0.31
     ticks = [-0.10, 0.0, 0.10, 0.20, 0.30]
-    key_html = (
-        "<div class='legend' style='margin-top:6px'>"
-        "<span><i class='ring'></i>In-distribution / in-catalogue</span>"
-        f"<span><i class='dot' style='background:{GREEN}'></i>Shifted / novel · helps</span>"
-        f"<span><i class='dot' style='background:{CORAL}'></i>Shifted / novel · hurts</span>"
+    shap_leg = (
+        "<div class='subleg'>"
+        "<span><i class='ring'></i>Predicted LB (boardw)</span>"
+        f"<span><i class='dot' style='background:{GREEN}'></i>Novel · helps</span>"
+        f"<span><i class='dot' style='background:{CORAL}'></i>Novel · hurts</span>"
         "</div>"
     )
     body = f"""
@@ -364,12 +451,11 @@ def shift_figure(data: dict) -> str:
   <div>
     <h1>{esc(f["title"])}</h1>
     <div class="subtitle">{esc(f["subtitle"])}</div>
-    {key_html}
   </div>
 </header>
 <div class="cols compact">
-  {shift_panel(f["loo"], vmin, vmax, ticks)}
-  {shift_panel(f["shapley"], vmin, vmax, ticks)}
+  {lb_lifts_panel(f["lb_lifts"])}
+  {shift_panel(f["shapley"], vmin, vmax, ticks, subleg=shap_leg, hint="boardw → novel")}
 </div>
 {forest_panel(f["stageb_ko"])}
 """

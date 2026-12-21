@@ -2,19 +2,18 @@
 
 `scripts/docs/attribution_figure.py` renders `assets/feature_importance.png` and `assets/lb_progression.png` directly from `assets/data/v13_attribution.json`.
 
-## `assets/feature_importance.png` (Held-Out Attribution & Stage B Knockouts)
+## `assets/feature_importance.png` (Actual LB Lifts, Predicted-LB Attribution & Stage B Knockouts)
 
-All three cards share the same directional convention (`right = helps ranking`, `left = hurts ranking`) and use clean non-`pc_sids` catalogue metadata (`0` `pc_sids` features):
+All three cards share the same directional convention (`right = helps ranking`, `left = hurts ranking`) and reflect clean non-`pc_sids` catalogue metadata (`0` `pc_sids` features):
 
-1. **Zero-shot spectral shift (Top-left — Refitted 5-fold LOO, point estimates):**
-   - Source: `2026-12-05_audit_stack-knockout-s2-dissection.md` (Deliverable 2.3, `mlq 33062`; no CIs archived).
-   - Setup: 5-fold leak-free LightGBM refits with zero `s2`, zero `in_library`, and zero `pc_sids`. Plotted as `full − without group` comparing in-distribution `W1 C2` (base `0.87240`) against zero-shot 0%-CE `H1` (base `0.60362`).
-   - Raw physics alone reaches `0.698` on `H1`, above the `0.604` full refitted model. (Intermediate natural-products split `NP500`, base `0.85045`, shows the same direction before full shift: physics `+0.041`, clean catalogue prior `+0.076`.)
+1. **Actual Kaggle LB lifts (Top-left — competition test set):**
+   - Controlled Private LB probes: Stage B 7-model physics (`+0.015` Priv / `+0.011` Pub, `v13 0.509 − Stage A 0.494`), clean catalogue metadata (`+0.013` Priv / `+0.016` Pub, `Stage A − nopop`, vs. `+0.051` offline dev prediction), Forward-v5 checkpoint (`+0.001` Priv / `+0.003` Pub, `v13 − 59734098`), and gross non-PubChem credit (`0.084` Priv / `0.063` Pub, writes + edits combined, not isolated net of DB displacement).
+   - Stage A Public LB cumulative build-up (before Private closed): `+0.086` Forward-v2 (`0.380 → 0.466`), `+0.018` guided edits & Omni (`0.466 → 0.484`), `+0.026` de novo Writer (`0.484 → 0.510`), `+0.008` full Stage A (`0.510 → 0.518`, `0.494` Priv).
 
-2. **In-catalogue vs. novel (Top-right — Shipped Stage A `s2`, 256 TreeSHAP coalitions, point estimates):**
+2. **Offline predicted LB vs. novel (Top-right — Shipped Stage A `s2`, 256 TreeSHAP coalitions, point estimates):**
    - Source: `92ed3a7da:ABLATIONS.md` (`diag/family_shapley.py`, 2026-11-21; no CIs archived).
-   - Setup: exact coalition Shapley values (no refitting) of the shipped Stage A `s2` ranker (`ranker_s2o_nbl_mk_em1_r300`, 184 features: 22 clean catalogue metadata features = `12.22%` tree gain, `0` `pc_sids` features) plus `c2` fusion on held-out W1 natural products: in-catalogue `np/C2` (`0.940`) vs. novel/absent `np/C3` (`0.729`).
-   - Zeroing catalogue metadata on `C3` lifts `np/C3` from `0.729` to `0.826` (`+0.097`) and `pub/C3` from `0.489` to `0.543` (`+0.054`), directly motivating two-arm channel separation.
+   - Setup: exact coalition Shapley values (no refitting) of the shipped Stage A `s2` ranker (`ranker_s2o_nbl_mk_em1_r300`, 184 features: 22 clean catalogue metadata features = `12.22%` tree gain, `0` `pc_sids` features) plus `c2` fusion comparing obscurity-weighted predicted-LB mix `boardw` (`0.764`) against held-out novel natural products `np/C3` (`0.729`).
+   - Explains why offline overestimated catalogue metadata (`+0.184` `boardw` Shapley; `+0.051` dev refit vs. `+0.013` actual Private LB) and why `v13` introduced Arm 2's channel split (`−0.082` on `np/C3`, `+0.097` lift when zeroed). In a separate zero-shot 0%-CE refitted 5-fold LOO audit (`2026-12-05_audit_stack-knockout-s2-dissection.md`, Deliverable 2.3, `mlq 33062`), physics rises `+0.045 → +0.205` while clean catalogue metadata flips `+0.037 → −0.051`.
 
 3. **Stage B physics knockouts · shipped `v13` (Bottom — `W1` held-out, `n=2,736`, 95% paired family-cluster CI):**
    - Source: `2026-12-05_audit_stack-knockout-s2-dissection.md` (Deliverable 1, `mlq 33060`, 5,000-draw paired family-cluster bootstrap; `W1` uses the verified production TreeCross TTA column mapping).

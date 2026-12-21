@@ -1,98 +1,134 @@
 {
   "shift_figure": {
-    "title": "Feature attribution & Stage B knockouts · v13",
-    "subtitle": "Held-out MRR@25 contribution (right helps, left hurts) · clean catalogue metadata, zero pc_sids",
-    "loo": {
-      "title": "Zero-shot spectral shift",
-      "meta": "refitted 5-fold LOO · point est.",
-      "source": "2026-12-05_audit_stack-knockout-s2-dissection.md (Deliverable 2.3, mlq 33062; negated to full − without)",
-      "extra": "Leak-free LGBM refit (<span class='mono'>full − without</span>, zero library shortcuts). Base MRR@25: <span class='mono'>0.872</span> in-dist → <span class='mono'>0.604</span> unseen 0%-CE; raw physics alone reaches <span class='mono'>0.698</span>.",
-      "rows": [
+    "title": "Feature attribution & LB gains · v13",
+    "subtitle": "What moved actual Kaggle Private/Public LB vs. offline predicted-LB attribution and Stage B 95%-CI knockouts · zero pc_sids",
+    "lb_lifts": {
+      "title": "Actual Kaggle LB lifts",
+      "meta": "competition test set · Δ MRR@25",
+      "source": "README.md, 2026-11-24_lead_board-member-advantage-from-nopop.md, 2026-12-11_kaggle_v13-no-fwd5.md",
+      "extra": "*Gross Private MRR from non-PubChem predictions (not net of DB displacement); on frozen held-out dev, removing de novo writes cuts v13 by <span class='mono'>−0.076</span> (<span class='mono'>n=2,736</span>).",
+      "private_rows": [
         {
-          "label": "Fragmentation physics",
-          "tag": "forward · kinetics · axial",
-          "base": 0.04505,
-          "shifted": 0.20549
+          "label": "Non-PubChem rows*",
+          "tag": "writes + edits (gross)",
+          "val": 0.084,
+          "val_txt": "0.084 Priv",
+          "sub_txt": "0.063 Pub",
+          "kind": "gross"
         },
         {
-          "label": "Relative physics rank",
-          "tag": "within-query gap & pct",
-          "base": -0.00039,
-          "shifted": 0.06627
-        },
-        {
-          "label": "Spectral analogs",
-          "tag": "embedding + matcher",
-          "base": 0.02377,
-          "shifted": 0.00485
-        },
-        {
-          "label": "Writer + inverse",
-          "tag": "generative LL + inverse",
-          "base": 0.00921,
-          "shifted": -0.01183
+          "label": "Stage B physics",
+          "tag": "7 models · v13 − Stage A",
+          "val": 0.015,
+          "val_txt": "+0.015 Priv",
+          "sub_txt": "+0.011 Pub",
+          "kind": "priv"
         },
         {
           "label": "Catalogue metadata",
-          "tag": "lit · patents · NP",
-          "base": 0.03749,
-          "shifted": -0.05124
+          "tag": "28 feats · Stage A − nopop",
+          "val": 0.013,
+          "val_txt": "+0.013 Priv",
+          "sub_txt": "dev +0.051",
+          "kind": "priv"
+        },
+        {
+          "label": "Forward-v5",
+          "tag": "v13 − no_fwd5",
+          "val": 0.001,
+          "val_txt": "+0.001 Priv",
+          "sub_txt": "+0.003 Pub",
+          "kind": "priv"
+        }
+      ],
+      "public_rows": [
+        {
+          "label": "+ Forward fragmentation",
+          "tag": "Stage 2 over Stage 1",
+          "val": 0.086,
+          "val_txt": "+0.086 Pub",
+          "sub_txt": "0.380→0.466",
+          "kind": "pub"
+        },
+        {
+          "label": "+ De novo SMILES writer",
+          "tag": "512 samples + PMI",
+          "val": 0.026,
+          "val_txt": "+0.026 Pub",
+          "sub_txt": "0.484→0.510",
+          "kind": "pub"
+        },
+        {
+          "label": "+ Guided edits & kinetics",
+          "tag": "edit bank + Omni",
+          "val": 0.018,
+          "val_txt": "+0.018 Pub",
+          "sub_txt": "0.466→0.484",
+          "kind": "pub"
+        },
+        {
+          "label": "+ Full Stage A shortlist",
+          "tag": "reaches 0.494 Priv",
+          "val": 0.008,
+          "val_txt": "+0.008 Pub",
+          "sub_txt": "0.510→0.518",
+          "kind": "pub"
         }
       ]
     },
     "shapley": {
-      "title": "In-catalogue vs. novel",
+      "title": "Offline predicted LB vs. novel",
       "meta": "Stage A s2 · 256 TreeSHAP · point est.",
       "source": "92ed3a7da:ABLATIONS.md (2026-11-21, diag/family_shapley.py)",
-      "extra": "Held-out natural products (<span class='mono'>0.940</span> in-DB vs. <span class='mono'>0.729</span> novel); zeroing catalogue metadata on novel queries lifts MRR to <span class='mono'>0.826</span> (<span class='mono'>+0.097</span>).",
+      "extra": "Stage A <span class='mono'>s2</span> before Arm 2 channel split (<span class='mono'>boardw 0.764</span> → <span class='mono'>novel 0.729</span>). Offline overpriced catalogue metadata (<span class='mono'>+0.184</span> Shapley; <span class='mono'>+0.051</span> dev refit vs. <span class='mono'>+0.013</span> Priv) because it flips negative on novel (<span class='mono'>−0.082</span>) and zero-shot 0%-CE (<span class='mono'>−0.051</span>) queries.",
       "rows": [
         {
-          "label": "Generation route",
-          "tag": "de novo / edit / DB",
-          "base": 0.118,
-          "shifted": 0.248
-        },
-        {
-          "label": "Fragmentation kinetics",
-          "tag": "Omni kin2",
-          "base": 0.112,
-          "shifted": 0.168
-        },
-        {
-          "label": "Spectral analogs",
-          "tag": "reference neighbors",
-          "base": 0.087,
-          "shifted": 0.153
+          "label": "Catalogue metadata",
+          "tag": "22 clean · no pc_sids",
+          "base": 0.184,
+          "shifted": -0.082
         },
         {
           "label": "Forward physics",
           "tag": "generative DAG",
-          "base": 0.149,
+          "base": 0.152,
           "shifted": 0.116
         },
         {
-          "label": "Library match",
-          "tag": "spectral cosine",
-          "base": 0.056,
-          "shifted": 0.049
+          "label": "Fragmentation kinetics",
+          "tag": "Omni kin2",
+          "base": 0.122,
+          "shifted": 0.168
+        },
+        {
+          "label": "Generation route",
+          "tag": "de novo / edit / DB",
+          "base": 0.091,
+          "shifted": 0.248
         },
         {
           "label": "Formula & shortlist",
           "tag": "candidate-set stats",
-          "base": 0.067,
+          "base": 0.070,
           "shifted": 0.040
+        },
+        {
+          "label": "Spectral analogs",
+          "tag": "reference neighbors",
+          "base": 0.053,
+          "shifted": 0.153
         },
         {
           "label": "Inverse retriever",
           "tag": "Stage-1 score",
-          "base": 0.072,
+          "base": 0.052,
           "shifted": 0.028
         },
         {
-          "label": "Catalogue metadata",
-          "tag": "22 clean · no pc_sids",
-          "base": 0.271,
-          "shifted": -0.082
+          "label": "Library match",
+          "tag": "spectral cosine",
+          "base": 0.030,
+          "shifted": 0.049
         }
       ]
     },
