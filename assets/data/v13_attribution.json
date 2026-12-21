@@ -1,21 +1,28 @@
 {
   "shift_figure": {
     "title": "Component gains · v13",
-    "subtitle": "Kaggle Private and Public MRR@25 across the pipeline build-up and channel probes",
+    "subtitle": "Additive Kaggle Private and Public MRR@25 decomposition from baseline to final submission",
     "paired_lb": {
       "total_label": "Final submission",
       "total_priv": "0.509",
       "total_pub": "0.529",
       "source": "kaggle competitions submissions -c enveda-CASMI26-molecule-id-mass-spectra --csv --page-size 200",
-      "step_rows": [
+      "rows": [
         {
-          "label": "Stage-1 inverse + ranker",
+          "label": "Stage-1 inverse + ranker (base)",
           "tag": "91M DB search over popularity prior",
-          "priv": 0.227,
-          "priv_txt": "+0.227",
-          "pub": 0.260,
-          "pub_txt": "+0.260",
-          "gross": false
+          "priv": 0.190,
+          "priv_txt": "+0.190",
+          "pub": 0.199,
+          "pub_txt": "+0.199"
+        },
+        {
+          "label": "Popularity prior baseline",
+          "tag": "no spectra · +0.013 marginal",
+          "priv": 0.128,
+          "priv_txt": "0.128",
+          "pub": 0.121,
+          "pub_txt": "0.121"
         },
         {
           "label": "Forward-v2 + v3_frag inverse",
@@ -23,17 +30,23 @@
           "priv": 0.066,
           "priv_txt": "+0.066",
           "pub": 0.084,
-          "pub_txt": "+0.084",
-          "gross": false
+          "pub_txt": "+0.084"
         },
         {
-          "label": "Omni kin2 + s2 ranker + slot-fill",
+          "label": "Stage-1 graph tower + hard neg",
+          "tag": "cross head + 500 hard negatives",
+          "priv": 0.037,
+          "priv_txt": "+0.037",
+          "pub": 0.061,
+          "pub_txt": "+0.061"
+        },
+        {
+          "label": "Omni kin2 + s2 + A′/F0 slot-fill",
           "tag": "kinetics + full Stage A shortlist",
           "priv": 0.037,
           "priv_txt": "+0.037",
           "pub": 0.008,
-          "pub_txt": "+0.008",
-          "gross": false
+          "pub_txt": "+0.008"
         },
         {
           "label": "Writer c2 shortlist rerank",
@@ -41,8 +54,7 @@
           "priv": 0.033,
           "priv_txt": "+0.033",
           "pub": 0.014,
-          "pub_txt": "+0.014",
-          "gross": false
+          "pub_txt": "+0.014"
         },
         {
           "label": "512 de novo SMILES writes",
@@ -50,66 +62,39 @@
           "priv": 0.022,
           "priv_txt": "+0.022",
           "pub": 0.012,
-          "pub_txt": "+0.012",
-          "gross": false
+          "pub_txt": "+0.012"
         },
         {
-          "label": "Stage B physics (7 models)",
-          "tag": "Forward · IsoFormer · TreeCross",
-          "priv": 0.015,
-          "priv_txt": "+0.015",
-          "pub": 0.011,
-          "pub_txt": "+0.011",
-          "gross": false
+          "label": "Stage B ensemble + 29-param layer",
+          "tag": "Fwd-v4.5 · E2E · TreeCross · 4× TTA",
+          "priv": 0.011,
+          "priv_txt": "+0.011",
+          "pub": 0.008,
+          "pub_txt": "+0.008"
+        },
+        {
+          "label": "Per-peak forward readout",
+          "tag": "6.9K fwd_readout MLP",
+          "priv": 0.005,
+          "priv_txt": "+0.005",
+          "pub": -0.007,
+          "pub_txt": "−0.007"
+        },
+        {
+          "label": "Fwd-v5/v6b · E2E-v2 · TC-v3",
+          "tag": "latent-CE · stepped-CE · RAG-free",
+          "priv": 0.004,
+          "priv_txt": "+0.004",
+          "pub": 0.003,
+          "pub_txt": "+0.003"
         },
         {
           "label": "Guided 1-step graph edits",
           "tag": "candidate expansion before Writer",
-          "priv": -0.019,
-          "priv_txt": "−0.019",
-          "pub": 0.019,
-          "pub_txt": "+0.019",
-          "gross": false
-        }
-      ],
-      "probe_head": "Channel & ablation probes",
-      "probe_sub": "standalone shares and feature removal",
-      "probe_rows": [
-        {
-          "label": "Library-matched rows (gross)",
-          "tag": "spectral library hits only",
-          "priv": 0.159,
-          "priv_txt": "0.159",
-          "pub": 0.157,
-          "pub_txt": "0.157",
-          "gross": true
-        },
-        {
-          "label": "Popularity prior alone (gross)",
-          "tag": "zero spectral scoring · baseline",
-          "priv": 0.128,
-          "priv_txt": "0.128",
-          "pub": 0.121,
-          "pub_txt": "0.121",
-          "gross": true
-        },
-        {
-          "label": "Non-PubChem rows (gross)",
-          "tag": "de novo writes + guided edits",
-          "priv": 0.084,
-          "priv_txt": "0.084",
-          "pub": 0.074,
-          "pub_txt": "0.074",
-          "gross": true
-        },
-        {
-          "label": "Catalogue metadata (marginal)",
-          "tag": "28 popularity features, no pc_sids",
-          "priv": 0.013,
-          "priv_txt": "+0.013",
-          "pub": 0.016,
-          "pub_txt": "+0.016",
-          "gross": false
+          "priv": -0.024,
+          "priv_txt": "−0.024",
+          "pub": 0.026,
+          "pub_txt": "+0.026"
         }
       ]
     },

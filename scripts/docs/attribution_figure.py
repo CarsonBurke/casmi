@@ -237,9 +237,9 @@ def fmt_signed(v: float) -> str:
 
 
 def paired_lb_panel(panel: dict) -> str:
-    vmin, vmax = -0.032, 0.275
+    vmin, vmax = -0.032, 0.215
     span = vmax - vmin
-    ticks = [0.0, 0.05, 0.10, 0.15, 0.20, 0.25]
+    ticks = [0.0, 0.05, 0.10, 0.15, 0.20]
     vb_w = 680.0
     vb_h = 35.0
 
@@ -247,18 +247,6 @@ def paired_lb_panel(panel: dict) -> str:
         return (v - vmin) / span * vb_w
 
     zero_x = sx(0.0)
-    hatch_defs = (
-        "<defs>"
-        "<pattern id='ghatch' width='6' height='6' patternUnits='userSpaceOnUse' patternTransform='rotate(45)'>"
-        "<rect width='6' height='6' fill='rgba(166,227,161,0.14)'/>"
-        "<line x1='0' y1='0' x2='0' y2='6' stroke='rgba(166,227,161,0.78)' stroke-width='2.4'/>"
-        "</pattern>"
-        "<pattern id='bhatch' width='6' height='6' patternUnits='userSpaceOnUse' patternTransform='rotate(45)'>"
-        "<rect width='6' height='6' fill='rgba(137,180,250,0.14)'/>"
-        "<line x1='0' y1='0' x2='0' y2='6' stroke='rgba(137,180,250,0.78)' stroke-width='2.4'/>"
-        "</pattern>"
-        "</defs>"
-    )
     neg_rect = f"<rect x='0' y='0' width='{zero_x:.2f}' height='{vb_h:.0f}' fill='rgba(243,139,168,0.055)'/>"
     grid_svg = "".join(
         f"<line x1='{sx(t):.2f}' y1='0' x2='{sx(t):.2f}' y2='{vb_h:.0f}' "
@@ -267,44 +255,39 @@ def paired_lb_panel(panel: dict) -> str:
         for t in ticks
     )
 
-    def bar_rect(v: float, y: float, h: float, fill: str, stroke: str = "") -> str:
+    def bar_rect(v: float, y: float, h: float, fill: str) -> str:
         x0 = min(zero_x, sx(v))
         w = max(abs(sx(v) - zero_x), 2.5) if abs(v) > 1e-6 else 2.0
-        st = f" stroke='{stroke}' stroke-width='1.1'" if stroke else ""
-        return f"<rect x='{x0:.2f}' y='{y:.1f}' width='{w:.2f}' height='{h:.1f}' rx='2.5' fill='{fill}'{st}/>"
+        return f"<rect x='{x0:.2f}' y='{y:.1f}' width='{w:.2f}' height='{h:.1f}' rx='2.5' fill='{fill}'/>"
 
-    def render_rows(rows: list[dict], with_defs: bool) -> str:
-        out = []
-        for idx, r in enumerate(rows):
-            elems = [hatch_defs if (with_defs and idx == 0) else "", neg_rect, grid_svg]
-            bh = 11.0
-            y1 = 5.0
-            y2 = y1 + bh + 2.5
-            if r.get("gross"):
-                elems.append(bar_rect(r["priv"], y1, bh, "url(#ghatch)", stroke=GREEN))
-                elems.append(bar_rect(r["pub"], y2, bh, "url(#bhatch)", stroke=BLUE))
-            else:
-                elems.append(bar_rect(r["priv"], y1, bh, GREEN))
-                elems.append(bar_rect(r["pub"], y2, bh, BLUE))
-
-            svg = (
-                f"<svg width='{vb_w:.0f}' height='{vb_h:.0f}' viewBox='0 0 {vb_w:.0f} {vb_h:.0f}'>"
-                + "".join(elems)
-                + "</svg>"
-            )
-            tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
-            priv_cls = "neg" if r["priv"] < 0 else "priv"
-            pub_cls = "neg" if r["pub"] < 0 else "pub"
-            out.append(
-                "<div class='prow'>"
-                f"<div class='pname'>{esc(r['label'])}{tag}</div>"
-                f"<div class='ptrack'>{svg}</div>"
-                f"<div class='pvals'>"
-                f"<span class='{priv_cls}'>{esc(r['priv_txt'])}</span>"
-                f"<span class='{pub_cls}'>{esc(r['pub_txt'])}</span>"
-                "</div></div>"
-            )
-        return "".join(out)
+    out = []
+    for r in panel["rows"]:
+        bh = 11.0
+        y1 = 5.0
+        y2 = y1 + bh + 2.5
+        elems = [
+            neg_rect,
+            grid_svg,
+            bar_rect(r["priv"], y1, bh, GREEN),
+            bar_rect(r["pub"], y2, bh, BLUE),
+        ]
+        svg = (
+            f"<svg width='{vb_w:.0f}' height='{vb_h:.0f}' viewBox='0 0 {vb_w:.0f} {vb_h:.0f}'>"
+            + "".join(elems)
+            + "</svg>"
+        )
+        tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
+        priv_cls = "neg" if r["priv"] < 0 else "priv"
+        pub_cls = "neg" if r["pub"] < 0 else "pub"
+        out.append(
+            "<div class='prow'>"
+            f"<div class='pname'>{esc(r['label'])}{tag}</div>"
+            f"<div class='ptrack'>{svg}</div>"
+            f"<div class='pvals'>"
+            f"<span class='{priv_cls}'>{esc(r['priv_txt'])}</span>"
+            f"<span class='{pub_cls}'>{esc(r['pub_txt'])}</span>"
+            "</div></div>"
+        )
 
     tick_spans = "".join(
         f"<span style='left:{100 * (t - vmin) / span:.3f}%'>"
@@ -317,7 +300,6 @@ def paired_lb_panel(panel: dict) -> str:
         "<div class='legend'>"
         f"<span><i class='sq' style='background:{GREEN}'></i>Private LB</span>"
         f"<span><i class='sq' style='background:{BLUE}'></i>Public LB</span>"
-        "<span><i class='hatch'></i>Gross share</span>"
         "</div>"
         "<div class='cols2'><span>Private</span><span>Public</span></div>"
         "</div>"
@@ -330,19 +312,11 @@ def paired_lb_panel(panel: dict) -> str:
         f"<span class='pub'>{esc(panel['total_pub'])}</span>"
         "</div></div>"
     )
-    psec = (
-        "<div class='psec'>"
-        f"<span class='ptitle'>{esc(panel['probe_head'])}</span>"
-        f"<span class='psub'>{esc(panel['probe_sub'])}</span>"
-        "</div>"
-    )
     return (
         f"{outer}"
         "<div class='panel' style='margin-top:6px'>"
         f"{tot}"
-        + render_rows(panel["step_rows"], with_defs=True)
-        + psec
-        + render_rows(panel["probe_rows"], with_defs=False)
+        + "".join(out)
         + f"<div class='paxis'><div></div><div class='ticks'>{tick_spans}</div><div></div></div>"
         + "</div>"
     )
