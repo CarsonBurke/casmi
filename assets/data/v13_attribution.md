@@ -6,8 +6,7 @@
 
 Official Kaggle Private and Public `MRR@25` from `kaggle competitions submissions -c enveda-CASMI26-molecule-id-mass-spectra --csv --page-size 200`. Every row is an exact sequential step from `0` to `0.509` Private (`0.529` Public), sorted descending by Private contribution (zero double-counting):
 
-- **Stage-1 inverse + ranker (base, `56781016 − 56762350`):** `+0.190` Private (`0.128 → 0.318`) / `+0.199` Public (`0.121 → 0.320`).
-- **Popularity prior baseline (`56762350`):** `0.128` Private / `0.121` Public (zero spectral scoring; removing all 28 popularity features from Stage A in `58801268` costs only `+0.013` Private / `+0.016` Public).
+- **Stage-1 retrieval + ranker (base, `56781016`):** `0.318` Private / `0.320` Public (exact spectral library matching, spectral analogs, neural inverse retrieval over the 91M-compound index, and base Stage-1 ranker; the standalone zero-spectra popularity prior `56762350` scores `0.128` Private / `0.121` Public, but removing all 28 popularity features from full Stage A in `58801268` costs only `−0.013` Private / `−0.016` Public, so splitting popularity out as an additive baseline would overstate its contribution).
 - **Forward-v2 + `v3_frag` inverse (`56816780 − 56789049`):** `+0.066` Private (`0.355 → 0.421`) / `+0.084` Public (`0.381 → 0.465`).
 - **Stage-1 graph tower + hard negatives (`56789049 − 56781016`):** `+0.037` Private (`0.318 → 0.355`) / `+0.061` Public (`0.320 → 0.381`).
 - **Omni `kin2` + `s2` ranker + `A′/F0` `slot_fill` (`58811858 − 58583159`):** `+0.037` Private (`0.457 → 0.494`) / `+0.008` Public (`0.510 → 0.518`).
@@ -17,13 +16,13 @@ Official Kaggle Private and Public `MRR@25` from `kaggle competitions submission
 - **Per-peak forward readout (`56848339 − 56816780`):** `+0.005` Private (`0.421 → 0.426`) / `−0.007` Public (`0.465 → 0.458`).
 - **`Fwd-v5/v6b · E2E-v2 · TC-v3` (`59392985 − 59145729`):** `+0.004` Private (`0.505 → 0.509`) / `+0.003` Public (`0.526 → 0.529`).
 - **Guided 1-step graph edits (`56972319 − 56848339`):** `−0.024` Private (`0.426 → 0.402`) / `+0.026` Public (`0.458 → 0.484`).
-- *(Exact sum across all 11 rows: `0.509` Private / `0.529` Public.)*
+- *(Exact sum across all 10 rows: `0.509` Private / `0.529` Public.)*
 
 ## `assets/lb_progression.png` (Kaggle Competition Progression)
 
 - Sources: `README.md`, `v12-grand:README.md`, `2026-12-05_audit_stack-knockout-s2-dissection.md`, and `2026-11-24_lead_board-member-advantage-from-nopop.md`.
-- Milestones trace Public and Private `MRR@25` from Stage-1 inverse (`joint_x2_hn`, `0.380`) through Forward-v2 (`0.466`), guided edits + Omni (`0.484`), de novo Writer c2 + 512 writes (`0.510`), full Stage A (`0.518` Pub / `0.494` Priv), selected `#1` `v13` (`0.529` Pub / `0.509` Priv, `+0.023` over `#2` at `0.486`), and unselected `v12-Grand` (`0.515` Pub / `0.520` Priv).
-- Post-close Kaggle probes: dropping all 28 popularity features (`nopop` vs. Stage A) cost `−0.016` Pub / `−0.013` Priv (roughly one-third of the `−0.051` dev prediction); non-PubChem predictions (de novo writes + guided edits combined) contributed `0.063` Pub / `0.084` Priv gross credit (not isolated net of catalogue displacement).
+- Milestones trace Public and Private `MRR@25` from Stage-1 inverse (`joint_x2_hn`, `0.381` Pub / `0.355` Priv) through Forward-v2 (`0.465` Pub / `0.421` Priv), guided edits + Omni (`0.484` Pub / `0.402` Priv), de novo Writer c2 + 512 writes (`0.510` Pub / `0.457` Priv), full Stage A (`0.518` Pub / `0.494` Priv), selected `#1` `v13` (`0.529` Pub / `0.509` Priv, `+0.023` over `#2` at `0.486`), and unselected `v12-Grand` (`0.515` Pub / `0.520` Priv).
+- Post-close Kaggle probes: dropping all 28 popularity features (`nopop` `58801268` vs. Stage A `58811858`) cost `−0.016` Pub / `−0.013` Priv (roughly one-third of the `−0.051` dev prediction); non-PubChem predictions on Stage A (`59109045`, de novo writes + guided edits combined) contributed `0.074` Pub / `0.084` Priv gross credit (not isolated net of catalogue displacement).
 
 ## Additional Shipped `v13` Ablations (Not Plotted Above)
 

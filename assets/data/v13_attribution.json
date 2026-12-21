@@ -1,7 +1,7 @@
 {
   "shift_figure": {
     "title": "Component gains · v13",
-    "subtitle": "Additive Kaggle Private and Public MRR@25 decomposition from baseline to final submission",
+    "subtitle": "Additive Kaggle Private and Public MRR@25 decomposition of the final submission",
     "paired_lb": {
       "total_label": "Final submission",
       "total_priv": "0.509",
@@ -9,20 +9,12 @@
       "source": "kaggle competitions submissions -c enveda-CASMI26-molecule-id-mass-spectra --csv --page-size 200",
       "rows": [
         {
-          "label": "Stage-1 inverse + ranker (base)",
-          "tag": "91M DB search over popularity prior",
-          "priv": 0.190,
-          "priv_txt": "+0.190",
-          "pub": 0.199,
-          "pub_txt": "+0.199"
-        },
-        {
-          "label": "Popularity prior baseline",
-          "tag": "no spectra · +0.013 marginal",
-          "priv": 0.128,
-          "priv_txt": "0.128",
-          "pub": 0.121,
-          "pub_txt": "0.121"
+          "label": "Stage-1 retrieval + ranker (base)",
+          "tag": "library · analogs · inverse · 91M DB",
+          "priv": 0.318,
+          "priv_txt": "0.318",
+          "pub": 0.320,
+          "pub_txt": "0.320"
         },
         {
           "label": "Forward-v2 + v3_frag inverse",
@@ -95,78 +87,6 @@
           "priv_txt": "−0.024",
           "pub": 0.026,
           "pub_txt": "+0.026"
-        }
-      ]
-    },
-    "stageb_ko": {
-      "title": "Stage B physics knockouts · shipped v13",
-      "meta": "W1 held-out (n=2,736) · 95% paired family-cluster CI",
-      "source": "2026-12-05_audit_stack-knockout-s2-dissection.md (Deliverable 1, mlq 33060; negated to shipped − without)",
-      "extra": "Contribution when kept (<span class='mono'>v13 − without</span>, base <span class='mono'>0.7408</span>). Forward siblings (<span class='mono'>r = 0.94–0.96</span>) substitute for each other in single knockouts; dropping all E2E + TreeCross or E2E-v2 alone pushes permuted-spectrum SwapGuard above <span class='mono'>0.100</span>.",
-      "rows": [
-        {
-          "label": "E2E-v10.2 (rank)",
-          "tag": "axial IsoFormer + RAG",
-          "mean": 0.00406,
-          "lo": 0.0017,
-          "hi": 0.0065,
-          "note": null
-        },
-        {
-          "label": "All E2E + TreeCross",
-          "tag": "4 of 7 Stage B models",
-          "mean": 0.00375,
-          "lo": 0.0009,
-          "hi": 0.0068,
-          "note": "without: SG fail 0.1016"
-        },
-        {
-          "label": "TreeCross-v7b",
-          "tag": "RAG cross-attention",
-          "mean": 0.00122,
-          "lo": -0.0004,
-          "hi": 0.0028,
-          "note": null
-        },
-        {
-          "label": "E2E-v2",
-          "tag": "stepped / zero-CE",
-          "mean": 0.00074,
-          "lo": -0.0006,
-          "hi": 0.0022,
-          "note": "without: SG fail 0.1002"
-        },
-        {
-          "label": "Forward-v6b",
-          "tag": "generative DAG",
-          "mean": 0.00027,
-          "lo": -0.0004,
-          "hi": 0.0010,
-          "note": null
-        },
-        {
-          "label": "TreeCross-v3",
-          "tag": "RAG-free anchor",
-          "mean": 0.00020,
-          "lo": -0.0010,
-          "hi": 0.0014,
-          "note": null
-        },
-        {
-          "label": "Forward-v4.5",
-          "tag": "generative DAG",
-          "mean": 0.00012,
-          "lo": -0.0004,
-          "hi": 0.0008,
-          "note": null
-        },
-        {
-          "label": "Forward-v5",
-          "tag": "latent-CE DAG",
-          "mean": -0.00014,
-          "lo": -0.0009,
-          "hi": 0.0005,
-          "note": null
         }
       ]
     }

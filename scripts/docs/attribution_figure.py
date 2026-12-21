@@ -26,11 +26,7 @@ WIDTH = 1200  # CSS px; rendered at 2x
 
 BLUE = "#89b4fa"
 GREEN = "#a6e3a1"
-CORAL = "#f38ba8"
 MAUVE = "#cba6f7"
-YELLOW = "#f9e2af"
-MUTED = "#7f849c"
-PANEL_BG = "#24243a"
 
 CSS = """
 :root {
@@ -58,36 +54,14 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
   align-items: center; }
 .legend span { display: inline-flex; align-items: center; gap: 7px; }
 .legend i.sq { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
-.legend i.hatch { width: 11px; height: 11px; border-radius: 3px; display: inline-block;
-  border: 1px solid #a6e3a1;
-  background: repeating-linear-gradient(45deg, rgba(166,227,161,0.55) 0 2px, rgba(166,227,161,0.12) 2px 4px); }
-.legend i.diamond { width: 8px; height: 8px; background: #f9e2af; display: inline-block;
-  transform: rotate(45deg); margin: 0 2px; }
-.legend i.ring { width: 10px; height: 10px; border-radius: 50%%; display: inline-block;
-  border: 2px solid #89b4fa; background: var(--bg); }
-.legend i.dot { width: 10px; height: 10px; border-radius: 50%%; display: inline-block; }
 .legend i.dash { width: 16px; height: 0; border-top: 2px dashed #f9e2af; display: inline-block; }
-.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 10px; }
 .panel { background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 14px;
   padding: 13px 18px 11px; margin-top: 10px; }
-.cols .panel { margin-top: 0; }
 .panel h2 { font-size: 15.5px; margin-bottom: 4px; font-weight: 600; }
 .panel .meta { color: var(--muted); font-size: 12px; float: right; margin-top: 3px; }
-.subleg { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 11.5px; color: var(--sub);
-  align-items: center; margin-bottom: 8px; }
-.subleg span { display: inline-flex; align-items: center; gap: 6px; }
-.subleg i.sq { width: 10px; height: 10px; border-radius: 2.5px; display: inline-block; }
-.subleg i.hatch { width: 10px; height: 10px; border-radius: 2.5px; display: inline-block;
-  border: 1px solid #a6e3a1;
-  background: repeating-linear-gradient(45deg, rgba(166,227,161,0.55) 0 2px, rgba(166,227,161,0.12) 2px 4px); }
-.subleg i.ring { width: 9px; height: 9px; border-radius: 50%%; display: inline-block;
-  border: 2px solid #89b4fa; background: var(--panel); }
-.subleg i.dot { width: 9px; height: 9px; border-radius: 50%%; display: inline-block; }
-.subleg i.diamond { width: 8px; height: 8px; background: #f9e2af; display: inline-block;
-  transform: rotate(45deg); margin: 0 2px; }
 
 /* Card 1: Component gains (Private & Public LB) */
-.outerbar { display: grid; grid-template-columns: 932px 1fr; align-items: end;
+.outerbar { display: grid; grid-template-columns: 914px 1fr; align-items: end;
   margin-top: 12px; padding: 0 19px; }
 .outerbar .cols2 { display: grid; grid-template-columns: 1fr 1fr; padding-left: 16px;
   font-family: "JetBrains Mono", monospace; font-size: 11px; color: var(--muted);
@@ -99,13 +73,10 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
 .totrow .pvals .priv { color: #a6e3a1; font-weight: 600; }
 .totrow .pvals .pub { color: #89b4fa; font-weight: 500; }
 .prow { display: grid; grid-template-columns: 234px 680px 1fr; align-items: center; height: 35px; }
-.prow.sub { height: 32px; }
 .pname { font-size: 13px; text-align: right; padding-right: 14px; line-height: 1.12; white-space: nowrap; }
-.prow.sub .pname { font-size: 12px; color: var(--sub); }
 .pname .tag { display: block; color: var(--muted); font-size: 10px;
   font-family: "JetBrains Mono", monospace; margin-top: 1px; white-space: nowrap; }
 .ptrack { position: relative; height: 35px; width: 680px; }
-.prow.sub .ptrack { height: 32px; }
 .ptrack svg { display: block; width: 680px; height: 100%%; overflow: visible; }
 .pvals { display: grid; grid-template-columns: 1fr 1fr; padding-left: 16px;
   font-family: "JetBrains Mono", monospace; font-size: 11.5px; text-align: right;
@@ -113,63 +84,14 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
 .pvals .priv { color: #a6e3a1; font-weight: 500; }
 .pvals .pub { color: #89b4fa; }
 .pvals .neg { color: #f38ba8; }
-.pvals .dash { color: var(--muted); }
-.psec { display: flex; align-items: baseline; gap: 9px;
-  border-top: 1px solid var(--grid); margin-top: 8px; padding: 9px 0 4px; }
-.psec .ptitle { font-size: 13.5px; font-weight: 600; color: var(--text); }
-.psec .psub { color: var(--muted); font-size: 12px; font-weight: 400; }
 .paxis { display: grid; grid-template-columns: 234px 680px 1fr; height: 18px; margin-top: 4px; }
 .paxis .ticks { position: relative; }
 .paxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
   color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
-.extra { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--grid);
-  color: var(--sub); font-size: 12.5px; line-height: 1.5; }
-.extra .mono { color: var(--text); font-size: 11.5px; }
 .foot { margin-top: 12px; padding: 8px 14px; border: 1px solid var(--panel-edge);
   border-radius: 10px; background: #1b1b2a; color: var(--sub); font-size: 12.5px;
   line-height: 1.45; }
 .foot .mono { color: var(--text); font-size: 11.5px; }
-
-/* Shift dumbbell chart */
-.srow { display: grid; grid-template-columns: 162px 251px 114px; align-items: center; height: 35px; }
-.sname { font-size: 13px; text-align: right; padding-right: 12px; line-height: 1.15; }
-.sname .tag { display: block; color: var(--muted); font-size: 10px;
-  font-family: "JetBrains Mono", monospace; margin-top: 1px; white-space: nowrap; }
-.strack { position: relative; height: 100%%; width: 251px; }
-.strack svg { display: block; width: 251px; height: 35px; overflow: visible; }
-.spair { font-family: "JetBrains Mono", monospace; font-size: 11px; text-align: right;
-  padding-left: 6px; white-space: nowrap; color: var(--mono-ink); }
-.spair .dim { color: var(--muted); }
-.spair .arr { color: #585b70; margin: 0 2px; }
-.spair .neg { color: #f38ba8; font-weight: 500; }
-.spair .pos { color: #cdd6f4; font-weight: 500; }
-.saxis { display: grid; grid-template-columns: 162px 251px 114px; height: 18px; margin-top: 3px; }
-.saxis .ticks { position: relative; }
-.saxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
-  color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
-.saxis .hint { font-size: 10px; color: var(--muted); text-align: right;
-  font-family: "JetBrains Mono", monospace; }
-
-/* Stage B forest plot with 95 pct CIs */
-.frow { display: grid; grid-template-columns: 204px 540px 1fr; align-items: center; height: 31px; }
-.fname { font-size: 13px; text-align: right; padding-right: 14px; line-height: 1.15; }
-.fname .tag { display: block; color: var(--muted); font-size: 10px;
-  font-family: "JetBrains Mono", monospace; margin-top: 1px; white-space: nowrap; }
-.ftrack { position: relative; height: 31px; width: 540px; }
-.ftrack svg { display: block; width: 540px; height: 31px; overflow: visible; }
-.fci { font-family: "JetBrains Mono", monospace; font-size: 11px; padding-left: 16px;
-  white-space: nowrap; color: var(--mono-ink); display: flex; align-items: center; gap: 8px; }
-.fci .sig { color: #a6e3a1; font-weight: 500; }
-.fci .dim { color: var(--muted); }
-.fci .warn { color: #f38ba8; font-size: 10.5px; }
-.faxis { display: grid; grid-template-columns: 204px 540px 1fr; height: 18px; margin-top: 3px; }
-.faxis .ticks { position: relative; }
-.faxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
-  color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
-.faxis .hint { font-size: 10px; color: var(--muted); padding-left: 16px;
-  font-family: "JetBrains Mono", monospace; }
-.cols.compact { margin-top: 12px; }
-.panel.bottom { margin-top: 14px; }
 
 /* Leaderboard progression chart */
 .lhead { display: grid; grid-template-columns: 224px 1fr; height: 18px; margin-bottom: 2px; }
@@ -229,17 +151,10 @@ def tiles_html(tiles: list[dict]) -> str:
     return f"<div class='tiles'>{''.join(items)}</div>"
 
 
-def fmt_signed(v: float) -> str:
-    if abs(v) < 0.0005:
-        return " 0.000"
-    sign = "+" if v > 0 else "−"
-    return f"{sign}{abs(v):.3f}"
-
-
 def paired_lb_panel(panel: dict) -> str:
-    vmin, vmax = -0.032, 0.215
+    vmin, vmax = -0.032, 0.340
     span = vmax - vmin
-    ticks = [0.0, 0.05, 0.10, 0.15, 0.20]
+    ticks = [0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30]
     vb_w = 680.0
     vb_h = 35.0
 
@@ -291,7 +206,7 @@ def paired_lb_panel(panel: dict) -> str:
 
     tick_spans = "".join(
         f"<span style='left:{100 * (t - vmin) / span:.3f}%'>"
-        f"{'0' if abs(t) < 1e-9 else f'+{t:.2f}'}"
+        f"{'0' if abs(t) < 1e-9 else f'{t:.2f}'}"
         "</span>"
         for t in ticks
     )
@@ -318,172 +233,6 @@ def paired_lb_panel(panel: dict) -> str:
         f"{tot}"
         + "".join(out)
         + f"<div class='paxis'><div></div><div class='ticks'>{tick_spans}</div><div></div></div>"
-        + "</div>"
-    )
-
-
-def shift_panel(panel: dict, vmin: float, vmax: float, ticks: list[float], subleg: str = "", hint: str = "base → shift") -> str:
-    span = vmax - vmin
-    vb_w = 251.0
-    vb_h = 35.0
-    cy = vb_h / 2.0
-
-    def sx(v: float) -> float:
-        return (v - vmin) / span * vb_w
-
-    zero_x = sx(0.0)
-    neg_rect = f"<rect x='0' y='0' width='{zero_x:.2f}' height='{vb_h:.0f}' fill='rgba(243,139,168,0.06)'/>"
-    grid_svg = "".join(
-        f"<line x1='{sx(t):.2f}' y1='0' x2='{sx(t):.2f}' y2='{vb_h:.0f}' "
-        f"stroke='{'#585b70' if abs(t) < 1e-9 else '#313147'}' "
-        f"stroke-width='{'1.25' if abs(t) < 1e-9 else '1'}'/>"
-        for t in ticks
-    )
-
-    rows_html = []
-    for r in panel["rows"]:
-        x0 = sx(r["base"])
-        x1 = sx(r["shifted"])
-        hurts = r["shifted"] < 0
-        end_col = CORAL if hurts else GREEN
-        line_col = CORAL if hurts else (GREEN if r["shifted"] >= r["base"] else "#6c7086")
-
-        dx = x1 - x0
-        dist = abs(dx)
-        elems = [neg_rect, grid_svg]
-        if dist > 4.0:
-            sign = 1.0 if dx > 0 else -1.0
-            sx0 = x0 + sign * 4.5
-            sx1 = x1 - sign * 5.2
-            if sign * (sx1 - sx0) > 1.0:
-                elems.append(
-                    f"<line x1='{sx0:.2f}' y1='{cy:.1f}' x2='{sx1:.2f}' y2='{cy:.1f}' "
-                    f"stroke='{line_col}' stroke-width='2.2' stroke-linecap='round'/>"
-                )
-            if dist >= 18.0:
-                tip = x1 - sign * 4.8
-                base_a = tip - sign * 5.0
-                elems.append(
-                    f"<polygon points='{tip:.2f},{cy:.1f} {base_a:.2f},{cy - 3.0:.1f} "
-                    f"{base_a:.2f},{cy + 3.0:.1f}' fill='{line_col}'/>"
-                )
-        # Start (in-dist / in-catalogue) hollow blue dot, end (shifted / novel) filled dot.
-        elems.append(
-            f"<circle cx='{x0:.2f}' cy='{cy:.1f}' r='3.8' fill='{PANEL_BG}' stroke='{BLUE}' stroke-width='2.0'/>"
-        )
-        elems.append(f"<circle cx='{x1:.2f}' cy='{cy:.1f}' r='4.2' fill='{end_col}'/>")
-
-        svg = (
-            f"<svg width='{vb_w:.0f}' height='{vb_h:.0f}' viewBox='0 0 {vb_w:.0f} {vb_h:.0f}'>"
-            + "".join(elems)
-            + "</svg>"
-        )
-        end_cls = "neg" if hurts else "pos"
-        pair = (
-            f"<span class='dim'>{esc(fmt_signed(r['base']))}</span>"
-            f"<span class='arr'>→</span>"
-            f"<span class='{end_cls}'>{esc(fmt_signed(r['shifted']))}</span>"
-        )
-        tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
-        rows_html.append(
-            f"<div class='srow'><div class='sname'>{esc(r['label'])}{tag}</div>"
-            f"<div class='strack'>{svg}</div>"
-            f"<div class='spair'>{pair}</div></div>"
-        )
-
-    tick_spans = "".join(
-        f"<span style='left:{100 * (t - vmin) / span:.3f}%'>"
-        f"{'0' if abs(t) < 1e-9 else ('+' if t > 0 else '−') + f'{abs(t):.2f}'}"
-        "</span>"
-        for t in ticks
-    )
-    extra = f"<div class='extra'>{panel['extra']}</div>" if panel.get("extra") else ""
-    return (
-        f"<div class='panel'><span class='meta mono'>{esc(panel['meta'])}</span>"
-        f"<h2>{esc(panel['title'])}</h2>{subleg}"
-        + "".join(rows_html)
-        + f"<div class='saxis'><div></div><div class='ticks'>{tick_spans}</div>"
-        f"<div class='hint'>{esc(hint)}</div></div>"
-        + extra
-        + "</div>"
-    )
-
-
-def fmt_ci4(v: float) -> str:
-    if abs(v) < 0.00005:
-        return " 0.0000"
-    sign = "+" if v > 0 else "−"
-    return f"{sign}{abs(v) + 1e-12:.4f}"
-
-
-def forest_panel(panel: dict) -> str:
-    vmin, vmax = -0.0022, 0.0074
-    span = vmax - vmin
-    ticks = [-0.002, 0.0, 0.002, 0.004, 0.006]
-    vb_w = 540.0
-    vb_h = 31.0
-    cy = vb_h / 2.0
-
-    def sx(v: float) -> float:
-        return (v - vmin) / span * vb_w
-
-    zero_x = sx(0.0)
-    neg_rect = f"<rect x='0' y='0' width='{zero_x:.2f}' height='{vb_h:.0f}' fill='rgba(243,139,168,0.06)'/>"
-    grid_svg = "".join(
-        f"<line x1='{sx(t):.2f}' y1='0' x2='{sx(t):.2f}' y2='{vb_h:.0f}' "
-        f"stroke='{'#585b70' if abs(t) < 1e-9 else '#313147'}' "
-        f"stroke-width='{'1.25' if abs(t) < 1e-9 else '1'}'/>"
-        for t in ticks
-    )
-
-    rows_html = []
-    for r in panel["rows"]:
-        xm = sx(r["mean"])
-        xl = sx(r["lo"])
-        xh = sx(r["hi"])
-        sig = r["lo"] > 0
-        col = GREEN if sig else "#9399b2"
-        elems = [
-            neg_rect,
-            grid_svg,
-            f"<line x1='{xl:.2f}' y1='{cy:.1f}' x2='{xh:.2f}' y2='{cy:.1f}' stroke='{col}' stroke-width='2.0' stroke-linecap='round'/>",
-            f"<line x1='{xl:.2f}' y1='{cy - 4.0:.1f}' x2='{xl:.2f}' y2='{cy + 4.0:.1f}' stroke='{col}' stroke-width='1.5'/>",
-            f"<line x1='{xh:.2f}' y1='{cy - 4.0:.1f}' x2='{xh:.2f}' y2='{cy + 4.0:.1f}' stroke='{col}' stroke-width='1.5'/>",
-            f"<circle cx='{xm:.2f}' cy='{cy:.1f}' r='4.0' fill='{col}'/>",
-        ]
-        svg = (
-            f"<svg width='{vb_w:.0f}' height='{vb_h:.0f}' viewBox='0 0 {vb_w:.0f} {vb_h:.0f}'>"
-            + "".join(elems)
-            + "</svg>"
-        )
-        m_cls = "sig" if sig else ""
-        ci_txt = (
-            f"<span class='{m_cls}'>{esc(fmt_ci4(r['mean']))}</span>"
-            f"<span class='dim'>[{esc(fmt_ci4(r['lo']))}, {esc(fmt_ci4(r['hi']))}]</span>"
-        )
-        if r.get("note"):
-            ci_txt += f"<span class='warn'>{esc(r['note'])}</span>"
-        tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
-        rows_html.append(
-            f"<div class='frow'><div class='fname'>{esc(r['label'])}{tag}</div>"
-            f"<div class='ftrack'>{svg}</div>"
-            f"<div class='fci'>{ci_txt}</div></div>"
-        )
-
-    tick_spans = "".join(
-        f"<span style='left:{100 * (t - vmin) / span:.3f}%'>"
-        f"{'0' if abs(t) < 1e-9 else ('+' if t > 0 else '−') + f'{abs(t):.3f}'}"
-        "</span>"
-        for t in ticks
-    )
-    extra = f"<div class='extra'>{panel['extra']}</div>" if panel.get("extra") else ""
-    return (
-        f"<div class='panel bottom'><span class='meta mono'>{esc(panel['meta'])}</span>"
-        f"<h2>{esc(panel['title'])}</h2>"
-        + "".join(rows_html)
-        + f"<div class='faxis'><div></div><div class='ticks'>{tick_spans}</div>"
-        "<div class='hint'>kept contribution [95% CI]</div></div>"
-        + extra
         + "</div>"
     )
 
