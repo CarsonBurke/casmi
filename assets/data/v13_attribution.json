@@ -1,134 +1,79 @@
 {
   "shift_figure": {
-    "title": "Feature attribution & LB gains · v13",
-    "subtitle": "What moved actual Kaggle Private/Public LB vs. offline predicted-LB attribution and Stage B 95%-CI knockouts · zero pc_sids",
-    "lb_lifts": {
-      "title": "Actual Kaggle LB lifts",
-      "meta": "competition test set · Δ MRR@25",
-      "source": "README.md, 2026-11-24_lead_board-member-advantage-from-nopop.md, 2026-12-11_kaggle_v13-no-fwd5.md",
-      "extra": "*Gross Private MRR from non-PubChem predictions (not net of DB displacement); on frozen held-out dev, removing de novo writes cuts v13 by <span class='mono'>−0.076</span> (<span class='mono'>n=2,736</span>).",
-      "private_rows": [
+    "title": "Offline predicted vs. actual LB · v13",
+    "subtitle": "Paired Δ MRR@25 where both offline and Kaggle LB exist, plus Stage B 95%-CI engine knockouts · zero pc_sids",
+    "paired_lb": {
+      "title": "Offline / predicted vs. actual Kaggle LB",
+      "meta": "paired Δ MRR@25 · right helps, left hurts",
+      "source": "README.md, 2026-11-24_lead_board-member-advantage-from-nopop.md, 2026-12-04_v12_grand, 2026-12-05_audit, 2026-12-11_kaggle_v13-no-fwd5.md, 92ed3a7da:ABLATIONS.md",
+      "extra": "*Gross non-PubChem credit (writes + edits combined, not net of DB displacement); offline bar is frozen <span class='mono'>v13</span> dev write removal (<span class='mono'>W1, n=2,736</span>). Offline metrics: <span class='mono'>BMG</span> for Stage B & <span class='mono'>v12-Grand</span>, dev-composition LB prediction for catalogue metadata (which flips negative on novel <span class='mono'>−0.082</span> and 0%-CE <span class='mono'>−0.051</span> queries), <span class='mono'>W1</span> for Fwd5, and calibrated prediction for Stage-2 Forward.",
+      "rows": [
         {
           "label": "Non-PubChem rows*",
-          "tag": "writes + edits (gross)",
-          "val": 0.084,
-          "val_txt": "0.084 Priv",
-          "sub_txt": "0.063 Pub",
-          "kind": "gross"
+          "tag": "writes + edits (gross Priv)",
+          "offline": 0.0758,
+          "offline_txt": "+0.076",
+          "priv": 0.084,
+          "priv_txt": "0.084*",
+          "pub": 0.063,
+          "pub_txt": "0.063*",
+          "gross": true
         },
         {
-          "label": "Stage B physics",
-          "tag": "7 models · v13 − Stage A",
-          "val": 0.015,
-          "val_txt": "+0.015 Priv",
-          "sub_txt": "+0.011 Pub",
-          "kind": "priv"
+          "label": "Stage B physics (7 models)",
+          "tag": "v13 − Stage A · offline BMG",
+          "offline": 0.0238,
+          "offline_txt": "+0.024",
+          "priv": 0.015,
+          "priv_txt": "+0.015",
+          "pub": 0.011,
+          "pub_txt": "+0.011",
+          "gross": false
         },
         {
           "label": "Catalogue metadata",
           "tag": "28 feats · Stage A − nopop",
-          "val": 0.013,
-          "val_txt": "+0.013 Priv",
-          "sub_txt": "dev +0.051",
-          "kind": "priv"
+          "offline": 0.051,
+          "offline_txt": "+0.051",
+          "priv": 0.013,
+          "priv_txt": "+0.013",
+          "pub": 0.016,
+          "pub_txt": "+0.016",
+          "gross": false
         },
         {
-          "label": "Forward-v5",
-          "tag": "v13 − no_fwd5",
-          "val": 0.001,
-          "val_txt": "+0.001 Priv",
-          "sub_txt": "+0.003 Pub",
-          "kind": "priv"
-        }
-      ],
-      "public_rows": [
+          "label": "v12-Grand vs. v13",
+          "tag": "unselected 566.6M · offline BMG",
+          "offline": 0.0025,
+          "offline_txt": "+0.002",
+          "priv": 0.011,
+          "priv_txt": "+0.011",
+          "pub": -0.014,
+          "pub_txt": "−0.014",
+          "gross": false
+        },
+        {
+          "label": "Forward-v5 checkpoint",
+          "tag": "v13 − no_fwd5 · offline W1",
+          "offline": -0.00014,
+          "offline_txt": "−0.0001",
+          "priv": 0.001,
+          "priv_txt": "+0.001",
+          "pub": 0.003,
+          "pub_txt": "+0.003",
+          "gross": false
+        },
         {
           "label": "+ Forward fragmentation",
-          "tag": "Stage 2 over Stage 1",
-          "val": 0.086,
-          "val_txt": "+0.086 Pub",
-          "sub_txt": "0.380→0.466",
-          "kind": "pub"
-        },
-        {
-          "label": "+ De novo SMILES writer",
-          "tag": "512 samples + PMI",
-          "val": 0.026,
-          "val_txt": "+0.026 Pub",
-          "sub_txt": "0.484→0.510",
-          "kind": "pub"
-        },
-        {
-          "label": "+ Guided edits & kinetics",
-          "tag": "edit bank + Omni",
-          "val": 0.018,
-          "val_txt": "+0.018 Pub",
-          "sub_txt": "0.466→0.484",
-          "kind": "pub"
-        },
-        {
-          "label": "+ Full Stage A shortlist",
-          "tag": "reaches 0.494 Priv",
-          "val": 0.008,
-          "val_txt": "+0.008 Pub",
-          "sub_txt": "0.510→0.518",
-          "kind": "pub"
-        }
-      ]
-    },
-    "shapley": {
-      "title": "Offline predicted LB vs. novel",
-      "meta": "Stage A s2 · 256 TreeSHAP · point est.",
-      "source": "92ed3a7da:ABLATIONS.md (2026-11-21, diag/family_shapley.py)",
-      "extra": "Stage A <span class='mono'>s2</span> before Arm 2 channel split (<span class='mono'>boardw 0.764</span> → <span class='mono'>novel 0.729</span>). Offline overpriced catalogue metadata (<span class='mono'>+0.184</span> Shapley; <span class='mono'>+0.051</span> dev refit vs. <span class='mono'>+0.013</span> Priv) because it flips negative on novel (<span class='mono'>−0.082</span>) and zero-shot 0%-CE (<span class='mono'>−0.051</span>) queries.",
-      "rows": [
-        {
-          "label": "Catalogue metadata",
-          "tag": "22 clean · no pc_sids",
-          "base": 0.184,
-          "shifted": -0.082
-        },
-        {
-          "label": "Forward physics",
-          "tag": "generative DAG",
-          "base": 0.152,
-          "shifted": 0.116
-        },
-        {
-          "label": "Fragmentation kinetics",
-          "tag": "Omni kin2",
-          "base": 0.122,
-          "shifted": 0.168
-        },
-        {
-          "label": "Generation route",
-          "tag": "de novo / edit / DB",
-          "base": 0.091,
-          "shifted": 0.248
-        },
-        {
-          "label": "Formula & shortlist",
-          "tag": "candidate-set stats",
-          "base": 0.070,
-          "shifted": 0.040
-        },
-        {
-          "label": "Spectral analogs",
-          "tag": "reference neighbors",
-          "base": 0.053,
-          "shifted": 0.153
-        },
-        {
-          "label": "Inverse retriever",
-          "tag": "Stage-1 score",
-          "base": 0.052,
-          "shifted": 0.028
-        },
-        {
-          "label": "Library match",
-          "tag": "spectral cosine",
-          "base": 0.030,
-          "shifted": 0.049
+          "tag": "Stage 2 vs Stage 1 · pre-close",
+          "offline": 0.052,
+          "offline_txt": "+0.052",
+          "priv": null,
+          "priv_txt": "—",
+          "pub": 0.086,
+          "pub_txt": "+0.086",
+          "gross": false,
+          "divider_before": true
         }
       ]
     },

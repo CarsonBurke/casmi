@@ -78,27 +78,33 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
 .subleg i.ring { width: 9px; height: 9px; border-radius: 50%%; display: inline-block;
   border: 2px solid #89b4fa; background: var(--panel); }
 .subleg i.dot { width: 9px; height: 9px; border-radius: 50%%; display: inline-block; }
-.secdiv { border-top: 1px solid var(--grid); margin: 5px 0 4px; padding-top: 4px;
-  font-size: 10px; font-family: "JetBrains Mono", monospace; color: var(--muted);
-  text-transform: uppercase; letter-spacing: 0.4px; }
+.subleg i.diamond { width: 8px; height: 8px; background: #f9e2af; display: inline-block;
+  transform: rotate(45deg); margin: 0 2px; }
 
-/* Card 1: Actual Kaggle LB lifts */
-.krow { display: grid; grid-template-columns: 168px 196px 1fr; align-items: center; height: 34px; }
-.kname { font-size: 13px; text-align: right; padding-right: 12px; line-height: 1.15; white-space: nowrap; }
-.kname .tag { display: block; color: var(--muted); font-size: 10px;
+/* Card 1: Paired Offline/Predicted vs. Actual Private & Public LB */
+.phead { display: grid; grid-template-columns: 204px 540px 1fr; align-items: end;
+  height: 18px; margin-bottom: 2px; }
+.phead .cols3 { display: grid; grid-template-columns: 1fr 1fr 1fr; padding-left: 16px;
+  font-family: "JetBrains Mono", monospace; font-size: 10px; color: var(--muted);
+  text-align: right; }
+.prow { display: grid; grid-template-columns: 204px 540px 1fr; align-items: center; height: 38px; }
+.prow.sep { border-top: 1px solid var(--grid); padding-top: 4px; height: 42px; }
+.pname { font-size: 13px; text-align: right; padding-right: 14px; line-height: 1.15; white-space: nowrap; }
+.pname .tag { display: block; color: var(--muted); font-size: 10px;
   font-family: "JetBrains Mono", monospace; margin-top: 1px; white-space: nowrap; }
-.ktrack { position: relative; height: 100%%; }
-.kbar { position: absolute; top: 10px; height: 14px; border-radius: 0 3.5px 3.5px 0; }
-.kbar.gross { border: 1px solid #a6e3a1;
-  background: repeating-linear-gradient(45deg, rgba(166,227,161,0.55) 0 3px, rgba(166,227,161,0.12) 3px 6px); }
-.kval { font-family: "JetBrains Mono", monospace; font-size: 11px; padding-left: 10px;
-  white-space: nowrap; color: var(--mono-ink); }
-.kval .p { color: #a6e3a1; font-weight: 500; }
-.kval .b { color: #cdd6f4; }
-.kval .dim { color: var(--muted); font-size: 10px; margin-left: 5px; }
-.kaxis { display: grid; grid-template-columns: 168px 196px 1fr; height: 18px; margin-top: 3px; }
-.kaxis .ticks { position: relative; }
-.kaxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
+.ptrack { position: relative; height: 38px; width: 540px; }
+.ptrack svg { display: block; width: 540px; height: 38px; overflow: visible; }
+.pvals { display: grid; grid-template-columns: 1fr 1fr 1fr; padding-left: 16px;
+  font-family: "JetBrains Mono", monospace; font-size: 11.5px; text-align: right;
+  white-space: nowrap; }
+.pvals .off { color: #89b4fa; }
+.pvals .priv { color: #a6e3a1; font-weight: 500; }
+.pvals .pub { color: #f9e2af; }
+.pvals .neg { color: #f38ba8; }
+.pvals .dash { color: var(--muted); }
+.paxis { display: grid; grid-template-columns: 204px 540px 1fr; height: 18px; margin-top: 3px; }
+.paxis .ticks { position: relative; }
+.paxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
   color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
 .extra { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--grid);
   color: var(--sub); font-size: 12.5px; line-height: 1.5; }
@@ -129,18 +135,18 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
   font-family: "JetBrains Mono", monospace; }
 
 /* Stage B forest plot with 95 pct CIs */
-.frow { display: grid; grid-template-columns: 186px 540px 1fr; align-items: center; height: 32px; }
-.fname { font-size: 13px; text-align: right; padding-right: 12px; line-height: 1.15; }
+.frow { display: grid; grid-template-columns: 204px 540px 1fr; align-items: center; height: 31px; }
+.fname { font-size: 13px; text-align: right; padding-right: 14px; line-height: 1.15; }
 .fname .tag { display: block; color: var(--muted); font-size: 10px;
   font-family: "JetBrains Mono", monospace; margin-top: 1px; white-space: nowrap; }
-.ftrack { position: relative; height: 32px; width: 540px; }
-.ftrack svg { display: block; width: 540px; height: 32px; overflow: visible; }
+.ftrack { position: relative; height: 31px; width: 540px; }
+.ftrack svg { display: block; width: 540px; height: 31px; overflow: visible; }
 .fci { font-family: "JetBrains Mono", monospace; font-size: 11px; padding-left: 16px;
-  white-space: nowrap; color: var(--mono-ink); display: flex; align-items: center; gap: 10px; }
+  white-space: nowrap; color: var(--mono-ink); display: flex; align-items: center; gap: 8px; }
 .fci .sig { color: #a6e3a1; font-weight: 500; }
 .fci .dim { color: var(--muted); }
 .fci .warn { color: #f38ba8; font-size: 10.5px; }
-.faxis { display: grid; grid-template-columns: 186px 540px 1fr; height: 18px; margin-top: 3px; }
+.faxis { display: grid; grid-template-columns: 204px 540px 1fr; height: 18px; margin-top: 3px; }
 .faxis .ticks { position: relative; }
 .faxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
   color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
@@ -214,56 +220,102 @@ def fmt_signed(v: float) -> str:
     return f"{sign}{abs(v):.3f}"
 
 
-def lb_lifts_panel(panel: dict) -> str:
-    vmax = 0.10
-    ticks = [0.0, 0.02, 0.04, 0.06, 0.08, 0.10]
-    grid = "".join(
-        f"<div class='gridline' style='left:{100 * t / vmax:.3f}%'></div>"
+def paired_lb_panel(panel: dict) -> str:
+    vmin, vmax = -0.022, 0.098
+    span = vmax - vmin
+    ticks = [-0.02, 0.0, 0.02, 0.04, 0.06, 0.08]
+    vb_w = 540.0
+    vb_h = 38.0
+
+    def sx(v: float) -> float:
+        return (v - vmin) / span * vb_w
+
+    zero_x = sx(0.0)
+    neg_rect = f"<rect x='0' y='0' width='{zero_x:.2f}' height='{vb_h:.0f}' fill='rgba(243,139,168,0.06)'/>"
+    grid_svg = "".join(
+        f"<line x1='{sx(t):.2f}' y1='0' x2='{sx(t):.2f}' y2='{vb_h:.0f}' "
+        f"stroke='{'#585b70' if abs(t) < 1e-9 else '#313147'}' "
+        f"stroke-width='{'1.25' if abs(t) < 1e-9 else '1'}'/>"
         for t in ticks
-        if t > 0
+    )
+    hatch_def = (
+        "<defs><pattern id='ghatch' width='6' height='6' patternUnits='userSpaceOnUse' "
+        "patternTransform='rotate(45)'>"
+        "<rect width='6' height='6' fill='rgba(166,227,161,0.14)'/>"
+        "<line x1='0' y1='0' x2='0' y2='6' stroke='rgba(166,227,161,0.75)' stroke-width='2.4'/>"
+        "</pattern></defs>"
     )
 
-    def render_rows(rows: list[dict]) -> str:
-        out = []
-        for r in rows:
-            w = max(100.0 * r["val"] / vmax, 1.0)
-            if r["kind"] == "gross":
-                bar = f"<div class='kbar gross' style='left:0;width:{w:.3f}%'></div>"
-                vcls = "p"
-            elif r["kind"] == "priv":
-                bar = f"<div class='kbar' style='left:0;width:{w:.3f}%;background:{GREEN}'></div>"
-                vcls = "p"
+    def bar_rect(v: float, y: float, h: float, fill: str, stroke: str = "") -> str:
+        x0 = min(zero_x, sx(v))
+        w = max(abs(sx(v) - zero_x), 2.0)
+        st = f" stroke='{stroke}' stroke-width='1.1'" if stroke else ""
+        return f"<rect x='{x0:.2f}' y='{y:.1f}' width='{w:.2f}' height='{h:.1f}' rx='2.5' fill='{fill}'{st}/>"
+
+    rows_html = []
+    for idx, r in enumerate(panel["rows"]):
+        elems = [hatch_def if idx == 0 else "", neg_rect, grid_svg]
+        # Top bar: offline / predicted LB
+        elems.append(bar_rect(r["offline"], 6.0, 11.5, BLUE))
+        # Bottom bar: actual Private LB (if scored)
+        if r["priv"] is not None:
+            if r.get("gross"):
+                elems.append(bar_rect(r["priv"], 20.5, 11.5, "url(#ghatch)", stroke=GREEN))
             else:
-                bar = f"<div class='kbar' style='left:0;width:{w:.3f}%;background:{BLUE}'></div>"
-                vcls = "b"
-            tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
-            sub = f"<span class='dim'>{esc(r['sub_txt'])}</span>" if r.get("sub_txt") else ""
-            out.append(
-                f"<div class='krow'><div class='kname'>{esc(r['label'])}{tag}</div>"
-                f"<div class='ktrack'>{grid}<div class='baseline'></div>{bar}</div>"
-                f"<div class='kval'><span class='{vcls}'>{esc(r['val_txt'])}</span>{sub}</div></div>"
+                elems.append(bar_rect(r["priv"], 20.5, 11.5, GREEN))
+        # Diamond marker: actual Public LB
+        if r["pub"] is not None:
+            px = sx(r["pub"])
+            py = 19.0
+            d = 4.6
+            elems.append(
+                f"<polygon points='{px:.2f},{py - d:.1f} {px + d:.2f},{py:.1f} "
+                f"{px:.2f},{py + d:.1f} {px - d:.2f},{py:.1f}' "
+                f"fill='{YELLOW}' stroke='{PANEL_BG}' stroke-width='1.2'/>"
             )
-        return "".join(out)
+
+        svg = (
+            f"<svg width='{vb_w:.0f}' height='{vb_h:.0f}' viewBox='0 0 {vb_w:.0f} {vb_h:.0f}'>"
+            + "".join(elems)
+            + "</svg>"
+        )
+        cls = "prow sep" if r.get("divider_before") else "prow"
+        tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
+        priv_cls = "dash" if r["priv"] is None else "priv"
+        pub_cls = "neg" if (r["pub"] is not None and r["pub"] < 0) else "pub"
+        rows_html.append(
+            f"<div class='{cls}'>"
+            f"<div class='pname'>{esc(r['label'])}{tag}</div>"
+            f"<div class='ptrack'>{svg}</div>"
+            f"<div class='pvals'>"
+            f"<span class='off'>{esc(r['offline_txt'])}</span>"
+            f"<span class='{priv_cls}'>{esc(r['priv_txt'])}</span>"
+            f"<span class='{pub_cls}'>{esc(r['pub_txt'])}</span>"
+            "</div></div>"
+        )
 
     tick_spans = "".join(
-        f"<span style='left:{100 * t / vmax:.3f}%'>{'0' if t == 0 else f'+{t:.2f}'}</span>"
+        f"<span style='left:{100 * (t - vmin) / span:.3f}%'>"
+        f"{'0' if abs(t) < 1e-9 else ('+' if t > 0 else '−') + f'{abs(t):.2f}'}"
+        "</span>"
         for t in ticks
     )
     subleg = (
         "<div class='subleg'>"
-        f"<span><i class='sq' style='background:{GREEN}'></i>Private LB probe</span>"
+        f"<span><i class='sq' style='background:{BLUE}'></i>Offline / predicted</span>"
+        f"<span><i class='sq' style='background:{GREEN}'></i>Actual Private LB</span>"
         "<span><i class='hatch'></i>Gross Priv share*</span>"
-        f"<span><i class='sq' style='background:{BLUE}'></i>Stage A Public step</span>"
+        "<span><i class='diamond'></i>Actual Public LB</span>"
         "</div>"
     )
     extra = f"<div class='extra'>{panel['extra']}</div>" if panel.get("extra") else ""
     return (
-        f"<div class='panel'><span class='meta mono'>{esc(panel['meta'])}</span>"
+        f"<div class='panel' style='margin-top:12px'><span class='meta mono'>{esc(panel['meta'])}</span>"
         f"<h2>{esc(panel['title'])}</h2>{subleg}"
-        + render_rows(panel["private_rows"])
-        + "<div class='secdiv'>Stage A Public build-up (pre-close)</div>"
-        + render_rows(panel["public_rows"])
-        + f"<div class='kaxis'><div></div><div class='ticks'>{tick_spans}</div><div></div></div>"
+        "<div class='phead'><div></div><div></div>"
+        "<div class='cols3'><span>Offline</span><span>Private</span><span>Public</span></div></div>"
+        + "".join(rows_html)
+        + f"<div class='paxis'><div></div><div class='ticks'>{tick_spans}</div><div></div></div>"
         + extra
         + "</div>"
     )
@@ -368,7 +420,7 @@ def forest_panel(panel: dict) -> str:
     span = vmax - vmin
     ticks = [-0.002, 0.0, 0.002, 0.004, 0.006]
     vb_w = 540.0
-    vb_h = 32.0
+    vb_h = 31.0
     cy = vb_h / 2.0
 
     def sx(v: float) -> float:
@@ -437,15 +489,6 @@ def forest_panel(panel: dict) -> str:
 
 def shift_figure(data: dict) -> str:
     f = data["shift_figure"]
-    vmin, vmax = -0.11, 0.31
-    ticks = [-0.10, 0.0, 0.10, 0.20, 0.30]
-    shap_leg = (
-        "<div class='subleg'>"
-        "<span><i class='ring'></i>Predicted LB (boardw)</span>"
-        f"<span><i class='dot' style='background:{GREEN}'></i>Novel · helps</span>"
-        f"<span><i class='dot' style='background:{CORAL}'></i>Novel · hurts</span>"
-        "</div>"
-    )
     body = f"""
 <header>
   <div>
@@ -453,10 +496,7 @@ def shift_figure(data: dict) -> str:
     <div class="subtitle">{esc(f["subtitle"])}</div>
   </div>
 </header>
-<div class="cols compact">
-  {lb_lifts_panel(f["lb_lifts"])}
-  {shift_panel(f["shapley"], vmin, vmax, ticks, subleg=shap_leg, hint="boardw → novel")}
-</div>
+{paired_lb_panel(f["paired_lb"])}
 {forest_panel(f["stageb_ko"])}
 """
     return page(body)
