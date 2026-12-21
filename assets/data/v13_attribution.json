@@ -1,185 +1,213 @@
 {
-  "title": "Held-out attribution & ablations · v13",
-  "subtitle": "Four distinct evaluations—never pooled—showing regime inversion, open-set writes, Stage B physics, and Kaggle LB reality",
-  "tiles": [
-    {
-      "value": "0.509",
-      "unit": "Priv",
-      "label": "0.529 Pub · +0.023 over #2 (0.486)"
-    },
-    {
-      "value": "0.494",
-      "unit": "Priv",
-      "label": "Stage A alone · Stage B adds +0.015"
-    },
-    {
-      "value": "-0.205",
-      "unit": "",
-      "label": "zero-shot H1 drop without physics"
-    },
-    {
-      "value": "+0.051",
-      "unit": "",
-      "label": "zero-shot H1 gain without catalogue prior"
-    }
-  ],
-  "panel_loo": {
-    "title": "1. Regime inversion under shift",
-    "meta": "Refitted 5-fold LOO · leak-free LGBM",
-    "subtitle": "Zero s2, zero in_library, zero pc_sids · base MRR@25: W1 C2 0.872 · NP500 0.850 · H1 0.604",
-    "source": "2026-12-05_audit_stack-knockout-s2-dissection.md (Deliverable 2.3, mlq 33062)",
-    "base": {
-      "w1_c2": 0.87240,
-      "np500": 0.85045,
-      "h1": 0.60362
-    },
-    "rows": [
+  "shift_figure": {
+    "title": "Feature attribution under shift · v13",
+    "subtitle": "Held-out MRR@25 contribution of each feature family—right helps ranking, left hurts",
+    "badge": "zero pc_sids · held-out",
+    "tiles": [
       {
-        "label": "Physics (all)",
-        "tag": "forward + kinetics + axial",
-        "w1_c2": -0.04505,
-        "np500": -0.04125,
-        "h1": -0.20549
+        "value": "+0.205",
+        "unit": "",
+        "label": "physics contribution under zero-shot shift"
       },
       {
-        "label": "Clean catalogue prior",
-        "tag": "lit, patents, synonyms, NP",
-        "w1_c2": -0.03749,
-        "np500": -0.07606,
-        "h1": 0.05124
+        "value": "−0.051",
+        "unit": "",
+        "label": "catalogue prior under shift (hurts)"
       },
       {
-        "label": "Physics relative",
-        "tag": "within-query pct / gap",
-        "w1_c2": 0.00039,
-        "np500": -0.00567,
-        "h1": -0.06627
+        "value": "−0.082",
+        "unit": "",
+        "label": "catalogue prior on novel molecules (hurts)"
       },
       {
-        "label": "Writer c2 + Stage-1",
-        "tag": "generative LL + inverse",
-        "w1_c2": -0.00921,
-        "np500": -0.03534,
-        "h1": 0.01183
-      },
-      {
-        "label": "Analogs + C1 matcher",
-        "tag": "SpecEmbed-v3 + C1 match",
-        "w1_c2": -0.02377,
-        "np500": -0.01339,
-        "h1": -0.00485
+        "value": "+0.097",
+        "unit": "",
+        "label": "novel-molecule lift from zeroing prior"
       }
     ],
-    "note": "Raw physics alone reaches 0.698 on H1 (above the 0.604 full model): W1 refits systematically over-price catalogue metadata under shift."
+    "loo": {
+      "title": "Zero-shot spectral shift",
+      "meta": "refitted 5-fold LOO",
+      "source": "2026-12-05_audit_stack-knockout-s2-dissection.md (Deliverable 2.3, mlq 33062; negated to full − without)",
+      "extra": "Leak-free LGBM refit with zero library-match shortcuts. Base MRR@25 drops from <span class='mono'>0.872</span> in-distribution to <span class='mono'>0.604</span> on unseen 0%-CE spectra; raw physics alone reaches <span class='mono'>0.698</span>.",
+      "rows": [
+        {
+          "label": "Fragmentation physics",
+          "tag": "forward · kinetics · axial",
+          "base": 0.04505,
+          "shifted": 0.20549
+        },
+        {
+          "label": "Relative physics rank",
+          "tag": "within-query gap & pct",
+          "base": -0.00039,
+          "shifted": 0.06627
+        },
+        {
+          "label": "Spectral analogs",
+          "tag": "embedding + matcher",
+          "base": 0.02377,
+          "shifted": 0.00485
+        },
+        {
+          "label": "Writer + inverse",
+          "tag": "generative LL + inverse",
+          "base": 0.00921,
+          "shifted": -0.01183
+        },
+        {
+          "label": "Catalogue metadata",
+          "tag": "lit · patents · NP",
+          "base": 0.03749,
+          "shifted": -0.05124
+        }
+      ]
+    },
+    "shapley": {
+      "title": "In-catalogue vs. novel molecules",
+      "meta": "256 TreeSHAP coalitions",
+      "source": "92ed3a7da:ABLATIONS.md (2026-11-21, diag/family_shapley.py)",
+      "rows": [
+        {
+          "label": "Generation route",
+          "tag": "de novo / edit / DB",
+          "base": 0.118,
+          "shifted": 0.248
+        },
+        {
+          "label": "Fragmentation kinetics",
+          "tag": "Omni kin2",
+          "base": 0.112,
+          "shifted": 0.168
+        },
+        {
+          "label": "Spectral analogs",
+          "tag": "reference neighbors",
+          "base": 0.087,
+          "shifted": 0.153
+        },
+        {
+          "label": "Forward physics",
+          "tag": "generative DAG",
+          "base": 0.149,
+          "shifted": 0.116
+        },
+        {
+          "label": "Library match",
+          "tag": "spectral cosine",
+          "base": 0.056,
+          "shifted": 0.049
+        },
+        {
+          "label": "Formula & shortlist",
+          "tag": "candidate-set stats",
+          "base": 0.067,
+          "shifted": 0.040
+        },
+        {
+          "label": "Inverse retriever",
+          "tag": "Stage-1 score",
+          "base": 0.072,
+          "shifted": 0.028
+        },
+        {
+          "label": "Catalogue metadata",
+          "tag": "lit · patents · NP",
+          "base": 0.271,
+          "shifted": -0.082
+        }
+      ]
+    },
+    "footnote": "Left: contribution when kept (<span class='mono'>full − without</span>) in a refitted leave-one-out ranker. Right: Stage A coalition Shapley values on held-out natural products (<span class='mono'>0.940</span> in-catalogue vs. <span class='mono'>0.729</span> novel); zeroing catalogue metadata on novel queries lifts MRR to <span class='mono'>0.826</span> (<span class='mono'>+0.097</span>)."
   },
-  "panel_shapley": {
-    "title": "2. Stage A s2 · in-DB vs. novel (C3)",
-    "meta": "256 TreeSHAP coalitions · no refit",
-    "subtitle": "Stage A s2 (300 trees/fold) + c2 fusion on W1 · full MRR@25: np/C2 0.940 · np/C3 0.729",
-    "source": "92ed3a7da:ABLATIONS.md (2026-11-21, diag/family_shapley.py)",
-    "rows": [
-      { "label": "Catalogue prior", "np_c2": 0.271, "np_c3": -0.082 },
-      { "label": "Forward physics", "np_c2": 0.149, "np_c3": 0.116 },
-      { "label": "Omni kinetics", "np_c2": 0.112, "np_c3": 0.168 },
-      { "label": "Generation route", "np_c2": 0.118, "np_c3": 0.248 },
-      { "label": "Spectral analogs", "np_c2": 0.087, "np_c3": 0.153 },
-      { "label": "Formula / list", "np_c2": 0.067, "np_c3": 0.040 },
-      { "label": "Inverse v3_frag", "np_c2": 0.072, "np_c3": 0.028 },
-      { "label": "Library match", "np_c2": 0.056, "np_c3": 0.049 }
-    ],
-    "note": "Zeroing catalogue prior on C3 lifts np/C3 +0.097 (.729→.826) and pub/C3 +0.054 (.489→.543)—directly motivating two-arm channel separation."
-  },
-  "panel_v13_ablations": {
-    "title": "3. Live v13 & Stage B knockouts",
-    "meta": "Shipped v13 · Δ MRR@25",
-    "subtitle": "Top: frozen v13 removals · Bottom: Stage B knockouts (BMG 0.7726, SG 0.0969)",
-    "source": "runs/crossfit/frozen/*.json + 2026-12-05_audit_stack-knockout-s2-dissection.md (mlq 33060) + 2026-12-11_kaggle_v13-no-fwd5.md",
-    "fullstack": [
+  "lb_figure": {
+    "title": "Leaderboard progression · v13",
+    "subtitle": "Public and Private MRR@25 across pipeline stages on the Kaggle competition test set",
+    "badge": "1st place · +0.023 over #2",
+    "tiles": [
       {
-        "label": "Drop writes (W1)",
-        "tag": "n=2,736 · -0.081 vs shipped",
-        "delta": -0.07584,
-        "detail": "0.736 → 0.660 (-0.081 vs shipped)"
+        "value": "0.509",
+        "unit": "Priv",
+        "label": "0.529 Public · selected #1 submission"
       },
       {
-        "label": "Drop writes (panel_1012)",
-        "tag": "n=1,012 · oracle mass",
-        "delta": -0.05722,
-        "detail": "0.759 → 0.702"
+        "value": "+0.015",
+        "unit": "Priv",
+        "label": "Stage B physics lift (0.494 → 0.509)"
       },
       {
-        "label": "Drop c2 within-formula rerank",
-        "tag": "W1 · shipped → c2off",
-        "delta": -0.00491,
-        "detail": "0.741 → 0.736"
+        "value": "0.084",
+        "unit": "Priv",
+        "label": "gross credit from non-PubChem rows"
+      },
+      {
+        "value": "−0.013",
+        "unit": "Priv",
+        "label": "cost of dropping 28 popularity features"
       }
     ],
-    "stageb": [
-      {
-        "label": "Drop all E2E + TreeCross",
-        "tag": "Forward triad only (3/7)",
-        "delta": -0.00745,
-        "badge": "3-model stack fails SG (0.1016)",
-        "badge_kind": "fail"
-      },
-      {
-        "label": "Drop E2E-v10.2 (rank)",
-        "tag": "wt 0.22 · W1 C1 -0.015",
-        "delta": -0.00654,
-        "badge": null,
-        "badge_kind": null
-      },
-      {
-        "label": "Drop E2E-v2 (stepped-CE)",
-        "tag": "wt 0.18 · solo SG 0.0955",
-        "delta": -0.00147,
-        "badge": "6-model stack fails SG (0.1002)",
-        "badge_kind": "fail"
-      },
-      {
-        "label": "Drop TreeCross-v7b (RAG)",
-        "tag": "wt 0.12 · W1 C1 -0.007",
-        "delta": -0.00116,
-        "badge": null,
-        "badge_kind": null
-      },
-      {
-        "label": "Drop TreeCross-v3 (NoRAG)",
-        "tag": "wt 0.08 · pure physics",
-        "delta": -0.00097,
-        "badge": null,
-        "badge_kind": null
-      }
-    ],
-    "note": "Individual Forward siblings (Fwd4.5 / Fwd5 / Fwd6b, r = 0.94–0.96) are omitted as single knockouts: an archived +0.0017 -Fwd5 delta shrank to +0.0005 after column/alignment repair and cost -0.001 Priv / -0.003 Pub on Kaggle."
-  },
-  "panel_lb": {
-    "title": "4. Kaggle LB progression & probes",
-    "meta": "Public & Private MRR@25",
-    "subtitle": "Stage A build-up, Stage B lift, and post-close Private reality check · dashed line = #2 Private (0.486)",
-    "source": "README.md, v12-grand:README.md, 2026-12-05_audit_stack-knockout-s2-dissection.md, 2026-11-24_lead_board-member-advantage-from-nopop.md",
     "second_place_priv": 0.486,
-    "milestones": [
-      { "label": "Stage-1 inverse only", "tag": "joint_x2_hn", "pub": 0.380, "priv": null },
-      { "label": "+ Forward-v2 (Stage 2)", "tag": "v3frag_s2 (+0.086 Pub)", "pub": 0.466, "priv": null },
-      { "label": "+ Guided edits & Omni", "tag": "W1 baseline (+0.018)", "pub": 0.484, "priv": null },
-      { "label": "+ Writer c2 + 512 writes", "tag": "fusion + inserts (+0.026)", "pub": 0.510, "priv": null },
-      { "label": "Stage A full (+ A′ / F0)", "tag": "already > #2 Priv (0.486)", "pub": 0.518, "priv": 0.494 },
-      { "label": "v13 selected #1 (+ Stage B)", "tag": "346.6M · clean-corpus v8", "pub": 0.529, "priv": 0.509, "highlight": true },
-      { "label": "v12-Grand unselected", "tag": "566.6M · 6× SpecUni flip", "pub": 0.515, "priv": 0.520, "unselected": true }
-    ],
-    "probes": [
+    "rows": [
       {
-        "label": "Drop 28 popularity features (nopop vs Stage A)",
-        "value": "-0.016 Pub / -0.013 Priv",
-        "sub": "1/3 of -0.051 dev prediction"
+        "label": "Inverse retriever only",
+        "tag": "Stage 1",
+        "pub": 0.380,
+        "pub_delta": null,
+        "priv": null,
+        "priv_delta": null
       },
       {
-        "label": "Non-PubChem rows alone (gross credit, edits + writes)",
-        "value": "0.063 Pub / 0.084 Priv",
-        "sub": "not isolated net of DB displacement"
+        "label": "+ Forward fragmentation",
+        "tag": "Stage 2",
+        "pub": 0.466,
+        "pub_delta": 0.086,
+        "priv": null,
+        "priv_delta": null
+      },
+      {
+        "label": "+ Guided edits & kinetics",
+        "tag": "edit bank + Omni",
+        "pub": 0.484,
+        "pub_delta": 0.018,
+        "priv": null,
+        "priv_delta": null
+      },
+      {
+        "label": "+ De novo SMILES writer",
+        "tag": "512 samples + PMI",
+        "pub": 0.510,
+        "pub_delta": 0.026,
+        "priv": null,
+        "priv_delta": null
+      },
+      {
+        "label": "Full Stage A shortlist",
+        "tag": "beats #2 Priv alone",
+        "pub": 0.518,
+        "pub_delta": 0.008,
+        "priv": 0.494,
+        "priv_delta": null
+      },
+      {
+        "label": "v13 · 1st place (+ Stage B)",
+        "tag": "7-model physics ensemble",
+        "pub": 0.529,
+        "pub_delta": 0.011,
+        "priv": 0.509,
+        "priv_delta": 0.015,
+        "highlight": true
+      },
+      {
+        "label": "v12-Grand (unselected)",
+        "tag": "566.6M · alternate stack",
+        "pub": 0.515,
+        "pub_delta": null,
+        "priv": 0.520,
+        "priv_delta": null,
+        "unselected": true,
+        "divider_before": true
       }
-    ]
-  },
-  "footnote": "Each panel evaluates a different system and split—do not compare bar lengths across panels. SwapGuard (SG) fails when permuted-spectrum MRR exceeds 0.100. Unselected v12-Grand reversed from 0.515 Pub to 0.520 Priv, leaving architectural transfer vs. finite-sample split variance unresolved."
+    ],
+    "footnote": "Early checkpoints were evaluated on Public LB only before Private closed. Non-PubChem credit (<span class='mono'>0.063</span> Pub / <span class='mono'>0.084</span> Priv) is gross MRR from writes and edits, not isolated net of catalogue displacement; on frozen held-out dev, removing de novo writes drops MRR by <span class='mono'>−0.076</span> (<span class='mono'>n=2,736</span>). Unselected <span class='mono'>v12-Grand</span> reversed from <span class='mono'>0.515</span> Pub to <span class='mono'>0.520</span> Priv."
+  }
 }

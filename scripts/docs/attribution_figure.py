@@ -1,10 +1,10 @@
-"""Render the v13 held-out attribution & ablations figure for the README.
+"""Render the v13 shift-attribution and leaderboard-progression figures.
 
 Reads assets/data/v13_attribution.json and writes assets/feature_importance.png
-through headless Chromium using the same Catppuccin Mocha design system as
-scripts/docs/model_figures.py.
+and assets/lb_progression.png through headless Chromium, matching the exact
+Catppuccin Mocha 2x design system of scripts/docs/model_figures.py.
 
-    python scripts/docs/attribution_figure.py [--html-only DIR]
+    python scripts/docs/attribution_figure.py [--html-only]
 """
 
 from __future__ import annotations
@@ -20,102 +20,112 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "assets" / "data" / "v13_attribution.json"
-OUT = ROOT / "assets" / "feature_importance.png"
+ASSETS = ROOT / "assets"
 
-WIDTH = 1200  # CSS px; rendered at 2x (2400 px)
+WIDTH = 1200  # CSS px; rendered at 2x
+
+BLUE = "#89b4fa"
+GREEN = "#a6e3a1"
+CORAL = "#f38ba8"
+MAUVE = "#cba6f7"
+YELLOW = "#f9e2af"
+MUTED = "#7f849c"
+PANEL_BG = "#24243a"
 
 CSS = """
 :root {
   --bg: #1e1e2e; --panel: #24243a; --panel-edge: #3b3b55; --grid: #313147;
   --text: #cdd6f4; --sub: #a6adc8; --muted: #7f849c; --mono-ink: #bac2de;
-  --blue: #89b4fa; --peach: #fab387; --pink: #f38ba8; --green: #a6e3a1;
-  --mauve: #cba6f7; --teal: #94e2d5; --yellow: #f9e2af; --surface: #1b1b2a;
 }
 * { box-sizing: border-box; margin: 0; }
 body { width: %(w)dpx; background: var(--bg); color: var(--text);
-  font-family: "Fira Sans", "Inter", sans-serif; padding: 24px 28px 22px; }
+  font-family: "Fira Sans", "Inter", sans-serif; padding: 26px 28px 24px; }
 .mono { font-family: "JetBrains Mono", monospace; }
-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+header { display: flex; justify-content: space-between; align-items: flex-start; }
 h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
-.subtitle { color: var(--sub); font-size: 13.5px; margin-top: 4px; }
-.badge { font-family: "JetBrains Mono", monospace; font-size: 12px; color: var(--green);
-  border: 1px solid #40624a; background: #1f2e27; border-radius: 9px; padding: 7px 13px;
+.subtitle { color: var(--sub); font-size: 14px; margin-top: 4px; }
+.badge { font-family: "JetBrains Mono", monospace; font-size: 12.5px; color: #a6e3a1;
+  border: 1px solid #40624a; background: #1f2e27; border-radius: 9px; padding: 7px 14px;
   white-space: nowrap; }
-.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 16px; }
 .tile { background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 12px;
   padding: 8px 14px 9px; }
 .tile .v { font-size: 22px; font-weight: 600; }
-.tile .v small { font-size: 14px; color: var(--sub); font-weight: 500; margin-left: 3px; }
-.tile .l { color: var(--sub); font-size: 12px; margin-top: 2px; }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+.tile .v small { font-size: 15px; color: var(--sub); font-weight: 500; margin-left: 3px; }
+.tile .l { color: var(--sub); font-size: 12.5px; margin-top: 2px; }
+.keys { margin-top: 12px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 12.5px; color: var(--sub);
+  align-items: center; }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i.sq { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+.legend i.ring { width: 10px; height: 10px; border-radius: 50%%; display: inline-block;
+  border: 2px solid #89b4fa; background: var(--bg); }
+.legend i.dot { width: 10px; height: 10px; border-radius: 50%%; display: inline-block; }
+.legend i.dash { width: 16px; height: 0; border-top: 2px dashed #f9e2af; display: inline-block; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 10px; }
 .panel { background: var(--panel); border: 1px solid var(--panel-edge); border-radius: 14px;
-  padding: 13px 16px 11px; display: flex; flex-direction: column; }
-.phead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.panel h2 { font-size: 15px; font-weight: 600; }
-.pill { font-family: "JetBrains Mono", monospace; font-size: 10.5px; color: var(--sub);
-  background: var(--surface); border: 1px solid var(--panel-edge); border-radius: 6px;
-  padding: 2px 7px; white-space: nowrap; }
-.psub { color: var(--muted); font-size: 11.5px; margin-top: 3px; line-height: 1.35; }
-.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 6px; font-size: 11.5px;
-  color: var(--sub); }
-.legend span { display: inline-flex; align-items: center; gap: 6px; }
-.legend i { width: 10px; height: 10px; border-radius: 2.5px; display: inline-block; }
-.sec-label { font-family: "JetBrains Mono", monospace; font-size: 10.5px; color: var(--muted);
-  text-transform: uppercase; letter-spacing: 0.4px; margin: 9px 0 4px;
-  padding-bottom: 3px; border-bottom: 1px solid var(--grid); display: flex;
-  justify-content: space-between; }
-
-/* Diverging / grouped bar rows */
-.g-row { display: grid; grid-template-columns: 168px 1fr; align-items: center; padding: 4px 0; }
-.g-row.tight { padding: 2.5px 0; }
-.g-row.wide-l { grid-template-columns: 184px 1fr; }
-.g-name { font-size: 12.5px; text-align: right; padding-right: 11px; line-height: 1.15; }
-.g-name .tag { display: block; color: var(--muted); font-size: 10px;
-  font-family: "JetBrains Mono", monospace; margin-top: 1px; }
-.g-name.hl { color: var(--green); font-weight: 600; }
-.g-name.un { color: var(--mauve); }
-.g-track { position: relative; }
-.gridline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid); }
-.zero { position: absolute; top: 0; bottom: 0; width: 1.25px; background: #6c7086; z-index: 2; }
-.refline { position: absolute; top: -2px; bottom: -2px; width: 0;
-  border-left: 1.5px dashed var(--yellow); z-index: 1; opacity: 0.78; }
-.bar-line { position: relative; height: 11px; margin: 2px 0; }
-.bar-line.m { height: 12px; margin: 2.5px 0; }
-.bar-line.single { height: 15px; margin: 3px 0; }
-.bar { position: absolute; top: 0; bottom: 0; border-radius: 3px; z-index: 2; }
-.bval { position: absolute; top: -1px; font-family: "JetBrains Mono", monospace; font-size: 10.5px;
-  color: var(--mono-ink); white-space: nowrap; z-index: 4; line-height: 12px;
-  background: rgba(36, 36, 58, 0.88); padding: 0 3px; border-radius: 3px; }
-.bval.single { top: 1px; font-size: 11px; }
-.bval.pos { color: var(--green); }
-.bval.neg { color: var(--pink); }
-.bval.dim { color: var(--sub); }
-.sg-fail { display: inline-block; font-family: "JetBrains Mono", monospace; font-size: 9.8px;
-  color: var(--pink); background: #36202c; border: 1px solid #72364a; border-radius: 5px;
-  padding: 1px 6px; margin-left: 6px; vertical-align: middle; }
-
-.axis { display: grid; grid-template-columns: 168px 1fr; height: 17px; margin-top: 2px; }
-.axis.wide-l { grid-template-columns: 184px 1fr; }
-.axis .ticks { position: relative; }
-.axis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10px;
-  color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
-
-.pnote { margin-top: auto; padding-top: 8px; }
-.pnote-box { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px;
-  padding: 7px 10px; color: var(--sub); font-size: 11.5px; line-height: 1.4; }
-.pnote-box b { color: var(--text); font-weight: 600; }
-.probes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
-.probe { background: var(--surface); border: 1px solid var(--grid); border-radius: 8px;
-  padding: 7px 10px; }
-.probe .pv { font-family: "JetBrains Mono", monospace; font-size: 12px; font-weight: 600;
-  color: var(--text); }
-.probe .pl { font-size: 11px; color: var(--sub); margin-top: 2px; line-height: 1.3; }
-.probe .ps { font-family: "JetBrains Mono", monospace; font-size: 10px; color: var(--muted);
-  margin-top: 2px; }
-
+  padding: 13px 18px 11px; margin-top: 10px; }
+.cols .panel { margin-top: 0; }
+.panel h2 { font-size: 15.5px; margin-bottom: 6px; font-weight: 600; }
+.panel .meta { color: var(--muted); font-size: 12px; float: right; margin-top: 3px; }
+.extra { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--grid);
+  color: var(--sub); font-size: 12.5px; line-height: 1.5; }
+.extra .mono { color: var(--text); font-size: 11.5px; }
 .foot { margin-top: 12px; padding: 8px 14px; border: 1px solid var(--panel-edge);
-  border-radius: 10px; background: var(--surface); color: var(--sub); font-size: 12px;
-  line-height: 1.4; }
+  border-radius: 10px; background: #1b1b2a; color: var(--sub); font-size: 12.5px;
+  line-height: 1.45; }
+.foot .mono { color: var(--text); font-size: 11.5px; }
+
+/* Shift dumbbell chart */
+.srow { display: grid; grid-template-columns: 162px 251px 114px; align-items: center; height: 35px; }
+.sname { font-size: 13px; text-align: right; padding-right: 12px; line-height: 1.15; }
+.sname .tag { display: block; color: var(--muted); font-size: 10px;
+  font-family: "JetBrains Mono", monospace; margin-top: 1px; white-space: nowrap; }
+.strack { position: relative; height: 100%%; width: 251px; }
+.strack svg { display: block; width: 251px; height: 35px; overflow: visible; }
+.spair { font-family: "JetBrains Mono", monospace; font-size: 11px; text-align: right;
+  padding-left: 6px; white-space: nowrap; color: var(--mono-ink); }
+.spair .dim { color: var(--muted); }
+.spair .arr { color: #585b70; margin: 0 2px; }
+.spair .neg { color: #f38ba8; font-weight: 500; }
+.spair .pos { color: #cdd6f4; font-weight: 500; }
+.saxis { display: grid; grid-template-columns: 162px 251px 114px; height: 18px; margin-top: 3px; }
+.saxis .ticks { position: relative; }
+.saxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
+  color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
+.saxis .hint { font-size: 10px; color: var(--muted); text-align: right;
+  font-family: "JetBrains Mono", monospace; }
+
+/* Leaderboard progression chart */
+.lhead { display: grid; grid-template-columns: 224px 1fr; height: 18px; margin-bottom: 2px; }
+.lhead .rtrack { position: relative; }
+.lhead .refcap { position: absolute; top: 1px; transform: translateX(-50%%);
+  font-family: "JetBrains Mono", monospace; font-size: 10.5px; color: #f9e2af;
+  white-space: nowrap; }
+.lrow { display: grid; grid-template-columns: 224px 1fr; align-items: center; height: 34px; }
+.lrow.dual { height: 42px; }
+.lrow.hl { background: rgba(166, 227, 161, 0.055); border-radius: 7px; }
+.lrow.sep { border-top: 1px solid var(--grid); padding-top: 6px; height: 48px; }
+.lname { font-size: 13.5px; text-align: right; padding-right: 14px; line-height: 1.15; }
+.lrow.hl .lname { color: #ffffff; font-weight: 600; }
+.lname .tag { display: block; color: var(--muted); font-size: 10.5px;
+  font-family: "JetBrains Mono", monospace; margin-top: 1px; }
+.ltrack { position: relative; height: 100%%; }
+.gridline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid); }
+.baseline { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: #585b70; }
+.refline { position: absolute; top: 0; bottom: 0; width: 0;
+  border-left: 1.5px dashed rgba(249, 226, 175, 0.65); z-index: 1; }
+.bar { position: absolute; border-radius: 0 4px 4px 0; z-index: 2; }
+.lval { position: absolute; font-family: "JetBrains Mono", monospace; font-size: 11.5px;
+  color: var(--mono-ink); white-space: nowrap; z-index: 3;
+  background: var(--panel); padding: 0 4px; border-radius: 3px; }
+.lrow.hl .lval { background: #292e3d; color: #cdd6f4; }
+.lval .d { color: var(--muted); margin-left: 5px; font-size: 10.5px; }
+.lval .d.priv { color: #a6e3a1; }
+.laxis { display: grid; grid-template-columns: 224px 1fr; height: 18px; margin-top: 4px; }
+.laxis .ticks { position: relative; }
+.laxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
+  color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
 """
 
 
@@ -123,268 +133,7 @@ def esc(text: str) -> str:
     return html.escape(text, quote=True)
 
 
-def pct(val: float, vmin: float, vmax: float) -> float:
-    return 100.0 * (val - vmin) / (vmax - vmin)
-
-
-def grid_html(ticks: list[tuple[float, str]], vmin: float, vmax: float, *, zero: bool = True) -> str:
-    out = []
-    for t, _ in ticks:
-        if zero and abs(t) < 1e-12:
-            continue
-        out.append(f"<div class='gridline' style='left:{pct(t, vmin, vmax):.3f}%'></div>")
-    if zero and vmin < 0 < vmax:
-        out.append(f"<div class='zero' style='left:{pct(0.0, vmin, vmax):.3f}%'></div>")
-    return "".join(out)
-
-
-def axis_html(ticks: list[tuple[float, str]], vmin: float, vmax: float, *, wide_l: bool = False) -> str:
-    spans = "".join(
-        f"<span style='left:{pct(t, vmin, vmax):.3f}%'>{esc(lbl)}</span>"
-        for t, lbl in ticks
-    )
-    cls = "axis wide-l" if wide_l else "axis"
-    return f"<div class='{cls}'><div></div><div class='ticks'>{spans}</div></div>"
-
-
-def diverging_bar(
-    val: float,
-    vmin: float,
-    vmax: float,
-    color: str,
-    fmt: str = "{:+.3f}",
-    *,
-    line_cls: str = "bar-line",
-    val_cls: str = "bval",
-    extra_html: str = "",
-    force_right: bool = False,
-) -> str:
-    z = pct(0.0, vmin, vmax)
-    p = pct(val, vmin, vmax)
-    left = min(z, p)
-    width = max(abs(p - z), 0.35 if abs(val) >= 0.0005 else 0.18)
-    txt = fmt.format(val)
-    if val >= 0 or force_right:
-        anchor = max(p, z)
-        lbl = f"<div class='{val_cls}' style='left:calc({anchor:.3f}% + 5px)'>{esc(txt)}{extra_html}</div>"
-    else:
-        lbl = f"<div class='{val_cls}' style='right:calc({100.0 - left:.3f}% + 5px)'>{esc(txt)}{extra_html}</div>"
-    return (
-        f"<div class='{line_cls}'>"
-        f"<div class='bar' style='left:{left:.3f}%;width:{width:.3f}%;background:{color}'></div>"
-        f"{lbl}</div>"
-    )
-
-
-def render_panel_loo(d: dict) -> str:
-    vmin, vmax = -0.278, 0.118
-    ticks = [(-0.20, "-0.20"), (-0.10, "-0.10"), (0.0, "0"), (0.05, "+0.05")]
-    grid = grid_html(ticks, vmin, vmax)
-    leg = (
-        "<div class='legend'>"
-        "<span><i style='background:var(--blue)'></i>W1 C2 (in-dist)</span>"
-        "<span><i style='background:var(--peach)'></i>NP500 (nat. prod.)</span>"
-        "<span><i style='background:var(--pink)'></i>H1 (zero-shot 0%-CE)</span>"
-        "</div>"
-    )
-    rows = []
-    for r in d["rows"]:
-        b1 = diverging_bar(r["w1_c2"], vmin, vmax, "var(--blue)")
-        b2 = diverging_bar(r["np500"], vmin, vmax, "var(--peach)")
-        b3 = diverging_bar(r["h1"], vmin, vmax, "var(--pink)")
-        rows.append(
-            f"<div class='g-row'><div class='g-name'>{esc(r['label'])}"
-            f"<span class='tag'>{esc(r['tag'])}</span></div>"
-            f"<div class='g-track'>{grid}{b1}{b2}{b3}</div></div>"
-        )
-    return (
-        "<div class='panel'>"
-        f"<div class='phead'><h2>{esc(d['title'])}</h2><span class='pill'>{esc(d['meta'])}</span></div>"
-        f"<div class='psub'>{esc(d['subtitle'])}</div>"
-        f"{leg}{''.join(rows)}{axis_html(ticks, vmin, vmax)}"
-        f"<div class='pnote'><div class='pnote-box'>{esc(d['note'])}</div></div>"
-        "</div>"
-    )
-
-
-def render_panel_shapley(d: dict) -> str:
-    vmin, vmax = -0.145, 0.345
-    ticks = [(-0.10, "-0.10"), (0.0, "0"), (0.10, "+0.10"), (0.20, "+0.20"), (0.30, "+0.30")]
-    grid = grid_html(ticks, vmin, vmax)
-    leg = (
-        "<div class='legend'>"
-        "<span><i style='background:var(--green)'></i>np/C2 (in-DB, 0.940)</span>"
-        "<span><i style='background:var(--pink)'></i>np/C3 (novel / absent, 0.729)</span>"
-        "</div>"
-    )
-    rows = []
-    for r in d["rows"]:
-        b1 = diverging_bar(r["np_c2"], vmin, vmax, "var(--green)")
-        b2 = diverging_bar(r["np_c3"], vmin, vmax, "var(--pink)")
-        rows.append(
-            f"<div class='g-row tight'><div class='g-name'>{esc(r['label'])}</div>"
-            f"<div class='g-track'>{grid}{b1}{b2}</div></div>"
-        )
-    return (
-        "<div class='panel'>"
-        f"<div class='phead'><h2>{esc(d['title'])}</h2><span class='pill'>{esc(d['meta'])}</span></div>"
-        f"<div class='psub'>{esc(d['subtitle'])}</div>"
-        f"{leg}{''.join(rows)}{axis_html(ticks, vmin, vmax)}"
-        f"<div class='pnote'><div class='pnote-box'>{esc(d['note'])}</div></div>"
-        "</div>"
-    )
-
-
-def render_panel_v13(d: dict) -> str:
-    # Block 1: full-stack frozen v13 removals (range -0.105 to +0.005)
-    fs_min, fs_max = -0.105, 0.005
-    fs_ticks = [(-0.08, "-0.08"), (-0.04, "-0.04"), (0.0, "0")]
-    fs_grid = grid_html(fs_ticks, fs_min, fs_max)
-    fs_rows = []
-    for r in d["fullstack"]:
-        z = pct(0.0, fs_min, fs_max)
-        p = pct(r["delta"], fs_min, fs_max)
-        w = max(z - p, 0.5)
-        bar = (
-            f"<div class='bar-line single'>"
-            f"<div class='bar' style='left:{p:.3f}%;width:{w:.3f}%;background:var(--mauve)'></div>"
-            f"<div class='bval single' style='right:calc({100.0 - p:.3f}% + 6px)'>{r['delta']:+.3f}</div>"
-            f"</div>"
-        )
-        fs_rows.append(
-            f"<div class='g-row wide-l tight'><div class='g-name'>{esc(r['label'])}"
-            f"<span class='tag'>{esc(r['tag'])}</span></div>"
-            f"<div class='g-track'>{fs_grid}{bar}</div></div>"
-        )
-
-    # Block 2: Stage B BMG knockouts (range -0.0118 to +0.0135 so labels & badges have generous breathing room)
-    sb_min, sb_max = -0.0118, 0.0135
-    sb_ticks = [(-0.008, "-0.008"), (-0.004, "-0.004"), (0.0, "0")]
-    sb_grid = grid_html(sb_ticks, sb_min, sb_max)
-    sb_rows = []
-    for r in d["stageb"]:
-        z = pct(0.0, sb_min, sb_max)
-        p = pct(r["delta"], sb_min, sb_max)
-        w = max(z - p, 0.5)
-        color = "var(--pink)" if r["badge"] else "var(--teal)"
-        badge_html = (
-            f"<div class='bval single' style='left:calc({z:.3f}% + 6px)'>"
-            f"<span class='sg-fail'>{esc(r['badge'])}</span></div>"
-            if r["badge"]
-            else ""
-        )
-        bar = (
-            f"<div class='bar-line single'>"
-            f"<div class='bar' style='left:{p:.3f}%;width:{w:.3f}%;background:{color}'></div>"
-            f"<div class='bval single' style='right:calc({100.0 - p:.3f}% + 5px)'>{r['delta']:+.4f}</div>"
-            f"{badge_html}"
-            f"</div>"
-        )
-        sb_rows.append(
-            f"<div class='g-row wide-l tight'><div class='g-name'>{esc(r['label'])}"
-            f"<span class='tag'>{esc(r['tag'])}</span></div>"
-            f"<div class='g-track'>{sb_grid}{bar}</div></div>"
-        )
-
-    return (
-        "<div class='panel'>"
-        f"<div class='phead'><h2>{esc(d['title'])}</h2><span class='pill'>{esc(d['meta'])}</span></div>"
-        f"<div class='psub'>{esc(d['subtitle'])}</div>"
-        "<div class='sec-label'><span>Full-stack v13 ablations (frozen eval)</span><span>Δ MRR@25</span></div>"
-        f"{''.join(fs_rows)}{axis_html(fs_ticks, fs_min, fs_max, wide_l=True)}"
-        "<div class='sec-label'><span>Stage B physics knockouts (base BMG 0.7726)</span><span>Δ BMG · SwapGuard</span></div>"
-        f"{''.join(sb_rows)}{axis_html(sb_ticks, sb_min, sb_max, wide_l=True)}"
-        f"<div class='pnote'><div class='pnote-box'>{esc(d['note'])}</div></div>"
-        "</div>"
-    )
-
-
-def render_panel_lb(d: dict) -> str:
-    vmin, vmax = 0.35, 0.585
-    ticks = [(0.35, "0.35"), (0.40, "0.40"), (0.45, "0.45"), (0.50, "0.50"), (0.55, "0.55")]
-    grid = grid_html(ticks, vmin, vmax, zero=False)
-    ref_x = pct(d["second_place_priv"], vmin, vmax)
-    ref_line = f"<div class='refline' style='left:{ref_x:.3f}%'></div>"
-    leg = (
-        "<div class='legend'>"
-        "<span><i style='background:var(--blue)'></i>Public LB</span>"
-        "<span><i style='background:var(--green)'></i>Private LB</span>"
-        "<span><i style='background:var(--mauve)'></i>Unselected Priv</span>"
-        "<span><i style='background:var(--yellow);height:2px'></i>#2 Private (0.486)</span>"
-        "</div>"
-    )
-    rows = []
-    for m in d["milestones"]:
-        p_pub = pct(m["pub"], vmin, vmax)
-        cls_name = "g-name hl" if m.get("highlight") else ("g-name un" if m.get("unselected") else "g-name")
-        if m["priv"] is None:
-            bar = (
-                f"<div class='bar-line single'>"
-                f"<div class='bar' style='left:0;width:{p_pub:.3f}%;background:var(--blue)'></div>"
-                f"<div class='bval single' style='left:calc({p_pub:.3f}% + 6px)'>{m['pub']:.3f} <span class='dim'>Pub</span></div>"
-                f"</div>"
-            )
-        else:
-            p_priv = pct(m["priv"], vmin, vmax)
-            priv_col = "var(--mauve)" if m.get("unselected") else "var(--green)"
-            bar = (
-                f"<div class='bar-line m'>"
-                f"<div class='bar' style='left:0;width:{p_pub:.3f}%;background:var(--blue)'></div>"
-                f"<div class='bval' style='left:calc({p_pub:.3f}% + 5px)'>{m['pub']:.3f} Pub</div>"
-                f"</div>"
-                f"<div class='bar-line m'>"
-                f"<div class='bar' style='left:0;width:{p_priv:.3f}%;background:{priv_col}'></div>"
-                f"<div class='bval' style='left:calc({p_priv:.3f}% + 5px)'>{m['priv']:.3f} Priv</div>"
-                f"</div>"
-            )
-        rows.append(
-            f"<div class='g-row wide-l tight'><div class='{cls_name}'>{esc(m['label'])}"
-            f"<span class='tag'>{esc(m['tag'])}</span></div>"
-            f"<div class='g-track'>{grid}{ref_line}{bar}</div></div>"
-        )
-
-    probes_html = "".join(
-        f"<div class='probe'><div class='pv'>{esc(p['value'])}</div>"
-        f"<div class='pl'>{esc(p['label'])}</div>"
-        f"<div class='ps'>{esc(p['sub'])}</div></div>"
-        for p in d["probes"]
-    )
-    return (
-        "<div class='panel'>"
-        f"<div class='phead'><h2>{esc(d['title'])}</h2><span class='pill'>{esc(d['meta'])}</span></div>"
-        f"<div class='psub'>{esc(d['subtitle'])}</div>"
-        f"{leg}{''.join(rows)}{axis_html(ticks, vmin, vmax, wide_l=True)}"
-        f"<div class='pnote'><div class='probes'>{probes_html}</div></div>"
-        "</div>"
-    )
-
-
-def build_html(data: dict) -> str:
-    tiles = "".join(
-        f"<div class='tile'><div class='v'>{esc(t['value'])}"
-        + (f"<small>{esc(t['unit'])}</small>" if t["unit"] else "")
-        + f"</div><div class='l'>{esc(t['label'])}</div></div>"
-        for t in data["tiles"]
-    )
-    body = f"""
-<header>
-  <div>
-    <h1>{esc(data['title'])}</h1>
-    <div class="subtitle">{esc(data['subtitle'])}</div>
-  </div>
-  <div class="badge">100% held-out · zero pc_sids</div>
-</header>
-<div class="tiles">{tiles}</div>
-<div class="grid2">
-  {render_panel_loo(data['panel_loo'])}
-  {render_panel_shapley(data['panel_shapley'])}
-</div>
-<div class="grid2">
-  {render_panel_v13(data['panel_v13_ablations'])}
-  {render_panel_lb(data['panel_lb'])}
-</div>
-<div class="foot">{esc(data['footnote'])}</div>
-"""
+def page(body: str) -> str:
     return (
         "<!doctype html><html><head><meta charset='utf-8'><style>"
         + CSS % {"w": WIDTH}
@@ -394,6 +143,243 @@ def build_html(data: dict) -> str:
     )
 
 
+def tiles_html(tiles: list[dict]) -> str:
+    items = []
+    for t in tiles:
+        unit = f"<small>{esc(t['unit'])}</small>" if t.get("unit") else ""
+        items.append(
+            f"<div class='tile'><div class='v'>{esc(t['value'])}{unit}</div>"
+            f"<div class='l'>{esc(t['label'])}</div></div>"
+        )
+    return f"<div class='tiles'>{''.join(items)}</div>"
+
+
+def fmt_signed(v: float) -> str:
+    if abs(v) < 0.0005:
+        return " 0.000"
+    sign = "+" if v > 0 else "−"
+    return f"{sign}{abs(v):.3f}"
+
+
+def shift_panel(panel: dict, vmin: float, vmax: float, ticks: list[float]) -> str:
+    span = vmax - vmin
+    vb_w = 251.0
+    vb_h = 35.0
+    cy = vb_h / 2.0
+
+    def sx(v: float) -> float:
+        return (v - vmin) / span * vb_w
+
+    zero_x = sx(0.0)
+    neg_rect = f"<rect x='0' y='0' width='{zero_x:.2f}' height='{vb_h:.0f}' fill='rgba(243,139,168,0.06)'/>"
+    grid_svg = "".join(
+        f"<line x1='{sx(t):.2f}' y1='0' x2='{sx(t):.2f}' y2='{vb_h:.0f}' "
+        f"stroke='{'#585b70' if abs(t) < 1e-9 else '#313147'}' "
+        f"stroke-width='{'1.25' if abs(t) < 1e-9 else '1'}'/>"
+        for t in ticks
+    )
+
+    rows_html = []
+    for r in panel["rows"]:
+        x0 = sx(r["base"])
+        x1 = sx(r["shifted"])
+        hurts = r["shifted"] < 0
+        end_col = CORAL if hurts else GREEN
+        line_col = CORAL if hurts else (GREEN if r["shifted"] >= r["base"] else "#6c7086")
+
+        dx = x1 - x0
+        dist = abs(dx)
+        elems = [neg_rect, grid_svg]
+        if dist > 4.0:
+            sign = 1.0 if dx > 0 else -1.0
+            sx0 = x0 + sign * 4.5
+            sx1 = x1 - sign * 5.2
+            if sign * (sx1 - sx0) > 1.0:
+                elems.append(
+                    f"<line x1='{sx0:.2f}' y1='{cy:.1f}' x2='{sx1:.2f}' y2='{cy:.1f}' "
+                    f"stroke='{line_col}' stroke-width='2.2' stroke-linecap='round'/>"
+                )
+            if dist >= 18.0:
+                tip = x1 - sign * 4.8
+                base_a = tip - sign * 5.0
+                elems.append(
+                    f"<polygon points='{tip:.2f},{cy:.1f} {base_a:.2f},{cy - 3.0:.1f} "
+                    f"{base_a:.2f},{cy + 3.0:.1f}' fill='{line_col}'/>"
+                )
+        # Start (in-dist / in-catalogue) hollow blue dot, end (shifted / novel) filled dot.
+        elems.append(
+            f"<circle cx='{x0:.2f}' cy='{cy:.1f}' r='3.8' fill='{PANEL_BG}' stroke='{BLUE}' stroke-width='2.0'/>"
+        )
+        elems.append(f"<circle cx='{x1:.2f}' cy='{cy:.1f}' r='4.2' fill='{end_col}'/>")
+
+        svg = (
+            f"<svg width='{vb_w:.0f}' height='{vb_h:.0f}' viewBox='0 0 {vb_w:.0f} {vb_h:.0f}'>"
+            + "".join(elems)
+            + "</svg>"
+        )
+        end_cls = "neg" if hurts else "pos"
+        pair = (
+            f"<span class='dim'>{esc(fmt_signed(r['base']))}</span>"
+            f"<span class='arr'>→</span>"
+            f"<span class='{end_cls}'>{esc(fmt_signed(r['shifted']))}</span>"
+        )
+        tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
+        rows_html.append(
+            f"<div class='srow'><div class='sname'>{esc(r['label'])}{tag}</div>"
+            f"<div class='strack'>{svg}</div>"
+            f"<div class='spair'>{pair}</div></div>"
+        )
+
+    tick_spans = "".join(
+        f"<span style='left:{100 * (t - vmin) / span:.3f}%'>"
+        f"{'0' if abs(t) < 1e-9 else ('+' if t > 0 else '−') + f'{abs(t):.2f}'}"
+        "</span>"
+        for t in ticks
+    )
+    extra = f"<div class='extra'>{panel['extra']}</div>" if panel.get("extra") else ""
+    return (
+        f"<div class='panel'><span class='meta mono'>{esc(panel['meta'])}</span>"
+        f"<h2>{esc(panel['title'])}</h2>"
+        + "".join(rows_html)
+        + f"<div class='saxis'><div></div><div class='ticks'>{tick_spans}</div>"
+        f"<div class='hint'>base → shift</div></div>"
+        + extra
+        + "</div>"
+    )
+
+
+def shift_figure(data: dict) -> str:
+    f = data["shift_figure"]
+    vmin, vmax = -0.11, 0.31
+    ticks = [-0.10, 0.0, 0.10, 0.20, 0.30]
+    key_html = (
+        "<div class='keys'><div class='legend'>"
+        "<span><i class='ring'></i>In-distribution / in-catalogue</span>"
+        f"<span><i class='dot' style='background:{GREEN}'></i>Shifted / novel · helps ranking</span>"
+        f"<span><i class='dot' style='background:{CORAL}'></i>Shifted / novel · hurts ranking</span>"
+        "</div></div>"
+    )
+    body = f"""
+<header>
+  <div>
+    <h1>{esc(f["title"])}</h1>
+    <div class="subtitle">{esc(f["subtitle"])}</div>
+  </div>
+  <div class="badge">{esc(f["badge"])}</div>
+</header>
+{tiles_html(f["tiles"])}
+{key_html}
+<div class="cols">
+  {shift_panel(f["loo"], vmin, vmax, ticks)}
+  {shift_panel(f["shapley"], vmin, vmax, ticks)}
+</div>
+<div class="foot">{f["footnote"]}</div>
+"""
+    return page(body)
+
+
+def lb_figure(data: dict) -> str:
+    f = data["lb_figure"]
+    vmin, vmax = 0.30, 0.56
+    span = vmax - vmin
+    ticks = [0.30, 0.35, 0.40, 0.45, 0.50, 0.55]
+
+    def pct(v: float) -> float:
+        return 100.0 * (v - vmin) / span
+
+    ref_pct = pct(f["second_place_priv"])
+    grid = "".join(
+        f"<div class='gridline' style='left:{pct(t):.3f}%'></div>"
+        for t in ticks
+        if t > vmin + 1e-6
+    )
+    ref = f"<div class='refline' style='left:{ref_pct:.3f}%'></div>"
+
+    rows_html = []
+    for r in f["rows"]:
+        dual = r["priv"] is not None
+        classes = ["lrow"]
+        if dual:
+            classes.append("dual")
+        if r.get("highlight"):
+            classes.append("hl")
+        if r.get("divider_before"):
+            classes.append("sep")
+
+        pub_p = pct(r["pub"])
+        pub_d = f"<span class='d'>+{r['pub_delta']:.3f}</span>" if r.get("pub_delta") else ""
+        segs = []
+        if not dual:
+            segs.append(
+                f"<div class='bar' style='left:0;top:10px;height:14px;width:{pub_p:.3f}%;background:{BLUE}'></div>"
+            )
+            segs.append(
+                f"<div class='lval' style='top:9px;left:calc({pub_p:.3f}% + 7px)'>{r['pub']:.3f}{pub_d}</div>"
+            )
+        else:
+            priv_p = pct(r["priv"])
+            priv_col = MAUVE if r.get("unselected") else GREEN
+            priv_d = (
+                f"<span class='d priv'>+{r['priv_delta']:.3f}</span>"
+                if r.get("priv_delta")
+                else ""
+            )
+            segs.append(
+                f"<div class='bar' style='left:0;top:6px;height:13px;width:{pub_p:.3f}%;background:{BLUE}'></div>"
+            )
+            segs.append(
+                f"<div class='lval' style='top:4px;left:calc({pub_p:.3f}% + 7px)'>{r['pub']:.3f}{pub_d}</div>"
+            )
+            segs.append(
+                f"<div class='bar' style='left:0;top:22px;height:13px;width:{priv_p:.3f}%;background:{priv_col}'></div>"
+            )
+            segs.append(
+                f"<div class='lval' style='top:20px;left:calc({priv_p:.3f}% + 7px)'>{r['priv']:.3f}{priv_d}</div>"
+            )
+
+        tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
+        rows_html.append(
+            f"<div class='{' '.join(classes)}'>"
+            f"<div class='lname'>{esc(r['label'])}{tag}</div>"
+            f"<div class='ltrack'>{grid}<div class='baseline'></div>{ref}{''.join(segs)}</div>"
+            "</div>"
+        )
+
+    tick_spans = "".join(
+        f"<span style='left:{pct(t):.3f}%'>{t:.2f}</span>" for t in ticks
+    )
+    key_html = (
+        "<div class='keys'><div class='legend'>"
+        f"<span><i class='sq' style='background:{BLUE}'></i>Public LB</span>"
+        f"<span><i class='sq' style='background:{GREEN}'></i>Private LB</span>"
+        f"<span><i class='sq' style='background:{MAUVE}'></i>Unselected Private (v12-Grand)</span>"
+        "<span><i class='dash'></i>2nd place Private (0.486)</span>"
+        "</div></div>"
+    )
+    body = f"""
+<header>
+  <div>
+    <h1>{esc(f["title"])}</h1>
+    <div class="subtitle">{esc(f["subtitle"])}</div>
+  </div>
+  <div class="badge">{esc(f["badge"])}</div>
+</header>
+{tiles_html(f["tiles"])}
+{key_html}
+<div class="panel">
+  <span class="meta mono">MRR@25 · axis starts at 0.30</span>
+  <h2>Stage-by-stage Kaggle build-up</h2>
+  <div class="lhead"><div></div><div class="rtrack">
+    <span class="refcap" style="left:{ref_pct:.3f}%">#2 Private · 0.486</span>
+  </div></div>
+  {"".join(rows_html)}
+  <div class="laxis"><div></div><div class="ticks">{tick_spans}</div></div>
+</div>
+<div class="foot">{f["footnote"]}</div>
+"""
+    return page(body)
+
+
 def render(html_text: str, out: Path, workdir: Path) -> None:
     chrome = shutil.which("chromium") or shutil.which("google-chrome") or shutil.which("chrome")
     if chrome is None:
@@ -401,7 +387,7 @@ def render(html_text: str, out: Path, workdir: Path) -> None:
     env = {**os.environ, "XDG_CONFIG_HOME": str(workdir / "config")}
     src = workdir / f"{out.stem}.html"
     src.write_text(html_text)
-    measure = workdir / "measure.html"
+    measure = workdir / f"measure_{out.stem}.html"
     measure.write_text(
         html_text.replace(
             "</body>",
@@ -437,24 +423,34 @@ def render(html_text: str, out: Path, workdir: Path) -> None:
             src.as_uri(),
         ],
         check=True,
-        capture_output=True,
         env=env,
     )
+    print(f"{out} ({WIDTH * 2}x{height * 2})")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--html-only", type=Path, help="write HTML to this dir instead of PNG")
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--html-only", action="store_true", help="write HTML into .worktrees/ and skip Chromium")
     args = ap.parse_args()
+
     data = json.loads(DATA.read_text())
-    html_text = build_html(data)
+    figs = [
+        ("feature_importance", shift_figure(data)),
+        ("lb_progression", lb_figure(data)),
+    ]
+
+    worktrees = ROOT / ".worktrees"
+    worktrees.mkdir(exist_ok=True)
     if args.html_only:
-        args.html_only.mkdir(parents=True, exist_ok=True)
-        (args.html_only / "feature_importance.html").write_text(html_text)
+        for name, doc in figs:
+            p = worktrees / f"{name}.html"
+            p.write_text(doc)
+            print(p)
         return
-    with tempfile.TemporaryDirectory(dir=ROOT / ".worktrees") as tmp:
-        render(html_text, OUT, Path(tmp))
-        print(OUT)
+
+    with tempfile.TemporaryDirectory(prefix="casmi_attr_", dir=worktrees) as tmp:
+        for name, doc in figs:
+            render(doc, ASSETS / f"{name}.png", Path(tmp))
 
 
 if __name__ == "__main__":

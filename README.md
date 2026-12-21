@@ -19,9 +19,11 @@ My 1st-place solution for [Enveda CASMI 2026 — Molecule ID From Mass Spectra](
 - **De novo SMILES Writer + post-hoc PMI.** For molecules absent from PubChem, COCONUT, and LOTUS, a Transformer samples 512 unguided SMILES per query and ranks them post-hoc by `log p(mol | spec) - log p(mol)` (`+0.084` Private from non-catalogue molecules alone).
 - **29-parameter two-arm decision layer.** Flexible meta-rankers repeatedly re-learned popularity shortcuts under shift. Constraining the final layer to 29 parameters — Arm 1 reordering only *within* each molecular formula, Arm 2 interleaving catalogue vs. de novo hypotheses via a 6-feature absence gate — prevented collapse.
 
-![Held-Out Feature Attribution and Ablations](assets/feature_importance.png)
+![Leaderboard Progression](assets/lb_progression.png)
 
-Data and provenance for all four panels are in [`assets/data/v13_attribution.md`](assets/data/v13_attribution.md), and `scripts/docs/attribution_figure.py` re-renders the figure.
+![Held-Out Feature Attribution Under Shift](assets/feature_importance.png)
+
+Data and provenance are in [`assets/data/v13_attribution.md`](assets/data/v13_attribution.md), and `scripts/docs/attribution_figure.py` re-renders both figures.
 
 ## Model Size and Training Compute
 

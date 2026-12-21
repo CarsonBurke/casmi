@@ -1,16 +1,35 @@
-# Provenance: v13 held-out attribution and ablations
+# Attribution, Ablations, and Leaderboard Progression — Data & Provenance
 
-Data: `v13_attribution.json`. Renderer: `scripts/docs/attribution_figure.py`, writing `assets/feature_importance.png` through headless Chromium in the same Catppuccin Mocha design system as `scripts/docs/model_figures.py`.
+`scripts/docs/attribution_figure.py` renders `assets/feature_importance.png` and `assets/lb_progression.png` directly from `assets/data/v13_attribution.json`.
 
-## Why this figure separates four evaluations
+## `assets/feature_importance.png` (Held-Out Attribution Under Shift)
 
-Earlier versions of `assets/feature_importance.png` placed Stage A TreeSHAP coalitions, leak-free refitted leave-one-group-out (LOO), and Stage B single-engine knockouts on one canvas without clearly separating their systems, displayed an ambiguous `SwapGuard FAIL` badge beside `E2E-v2` (which actually *passed* SwapGuard solo at `0.0955` and prevents the remaining 6-model stack from failing at `0.1002`), and plotted an archived `+0.0017` `-Forward-v5` knockout bar that was inflated by two archive bugs (misnamed TreeCross TTA columns and missing-engine normalization) before live Kaggle submission `59734098` scored `-0.003 Pub / -0.001 Priv`.
+Both panels share the same `MRR@25` contribution scale (`−0.10` to `+0.30`), oriented consistently so positive values help ranking and negative values hurt ranking:
 
-This replacement keeps all four evidence sources strictly separated:
+1. **Zero-shot spectral shift (Left — Refitted 5-fold LOO):**
+   - Source: `2026-12-05_audit_stack-knockout-s2-dissection.md` (Deliverable 2.3, `mlq 33062`).
+   - Setup: 5-fold leak-free LightGBM refits with zero `s2`, zero `in_library`, and zero `pc_sids`. Plotted as `full − without group` (negated from leave-one-out drop) comparing in-distribution `W1 C2` (base `0.87240`) against zero-shot 0%-CE `H1` (base `0.60362`).
+   - Raw physics alone reaches `0.698` on `H1`, above the `0.604` full refitted model. (Intermediate natural-products split `NP500`, base `0.85045`, shows the same direction before full shift: physics `+0.041`, clean catalogue prior `+0.076`.)
 
-1. **Panel 1 — Regime inversion under distribution shift (`2026-12-05_audit_stack-knockout-s2-dissection.md`, Deliverable 2.3, `mlq 33062`):** Leak-free 5-fold `W1` OOF LightGBM refits (`7_ALL_CLEAN`, zero `s2`, zero `in_library`, zero `pc_sids`) transferred zero-shot to `NP500` (`500` novel natural-product bags) and `H1` (`154` 0%-CE Orbitrap CASMI-2022 standards). Base MRR@25: `W1 C2 = 0.87240`, `NP500 = 0.85045`, `H1 = 0.60362`.
-2. **Panel 2 — Stage A `ranker_s2` in-catalogue vs. novel C3 split (`92ed3a7da:ABLATIONS.md`, `diag/family_shapley.py`):** Exact `2^8 = 256` TreeSHAP coalitions (without refitting) over Stage A `e-m1@300 + 2q` on `W1`, contrasting `np/C2` (`0.940`, in-database) against `np/C3` (`0.729`, deleted from database).
-3. **Panel 3 — Live `v13` end-to-end & Stage B knockouts:**
-   - Top block: frozen `v13` evaluation parquets in `runs/crossfit/frozen/` (`w1_2750__v13_{shipped,c2off,c2off_nowrites}.json`, `n=2,736`; `panel_1012__v13_{shipped,nowrites}_oracle_mass.json`, `n=1,012`).
-   - Bottom block: Stage B knockouts on exact `v13` live slate parity (`2026-12-05_audit_stack-knockout-s2-dissection.md`, Deliverable 1, `mlq 33060`; base `BMG = 0.77262`, SwapGuard `0.67161 / 0.09691 / 0.12816 PASS`). Individual Forward siblings (`Fwd4.5`, `Fwd5`, `Fwd6b`, pairwise `r = 0.94–0.96`) are intentionally omitted as single knockouts and documented in the panel note alongside the repaired archive audit (`2026-12-11_discovery_v13-ko-rank.md`, `mlq 37975/38013`) and live Kaggle check (`2026-12-11_kaggle_v13-no-fwd5.md`, submission `59734098`).
-4. **Panel 4 — Kaggle Leaderboard progression & probes:** Verified Public and post-close Private LB milestones from `README.md`, `v12-grand:README.md`, `2026-12-05_audit_stack-knockout-s2-dissection.md`, and `2026-11-24_lead_board-member-advantage-from-nopop.md`, including the unselected `v12-Grand` Public-to-Private reversal (`0.515 Pub / 0.520 Priv` vs `v13` `0.529 Pub / 0.509 Priv`).
+2. **In-catalogue vs. novel molecules (Right — 256 TreeSHAP Coalitions):**
+   - Source: `92ed3a7da:ABLATIONS.md` (`diag/family_shapley.py`, 2026-11-21).
+   - Setup: exact coalition Shapley values (no refitting) of the Stage A `s2` ranker (300 trees/fold) plus `c2` fusion on held-out W1 natural products: in-catalogue `np/C2` (`0.940`) vs. novel/absent `np/C3` (`0.729`).
+   - Zeroing catalogue metadata on `C3` lifts `np/C3` from `0.729` to `0.826` (`+0.097`) and `pub/C3` from `0.489` to `0.543` (`+0.054`), directly motivating the two-arm channel separation in the 29-parameter decision layer.
+
+## `assets/lb_progression.png` (Kaggle Competition Progression)
+
+- Sources: `README.md`, `v12-grand:README.md`, `2026-12-05_audit_stack-knockout-s2-dissection.md`, and `2026-11-24_lead_board-member-advantage-from-nopop.md`.
+- Milestones trace Public and Private `MRR@25` from Stage-1 inverse (`joint_x2_hn`, `0.380`) through Forward-v2 (`0.466`), guided edits + Omni (`0.484`), de novo Writer c2 + 512 writes (`0.510`), full Stage A (`0.518` Pub / `0.494` Priv), selected `#1` `v13` (`0.529` Pub / `0.509` Priv, `+0.023` over `#2` at `0.486`), and unselected `v12-Grand` (`0.515` Pub / `0.520` Priv).
+- Post-close Kaggle probes: dropping all 28 popularity features (`nopop` vs. Stage A) cost `−0.016` Pub / `−0.013` Priv (roughly one-third of the `−0.051` dev prediction); non-PubChem predictions (de novo writes + guided edits combined) contributed `0.063` Pub / `0.084` Priv gross credit (not isolated net of catalogue displacement).
+
+## Additional Shipped `v13` Ablations (Not Plotted Above)
+
+- **Frozen full-stack de novo ablations** (`runs/crossfit/frozen/*.json`):
+  - `W1` (`n=2,736`): `v13_shipped` `0.74067` → `v13_c2off` `0.73576` (`−0.00491`) → `v13_c2off_nowrites` `0.65992` (`−0.07584` vs. `c2off`, `−0.08075` vs. shipped).
+  - `panel_1012` (`n=1,012`, oracle mass): `0.75914` → `0.70192` (`−0.05722`).
+- **Stage B 7-engine knockouts & SwapGuard** (`2026-12-05_audit_stack-knockout-s2-dissection.md`, `mlq 33060`, BMG base `0.7726`, SG `0.0969`):
+  - Dropping all E2E + TreeCross (Forward triad only): `−0.00745` BMG, remaining 3-model stack fails SwapGuard (`0.1016 > 0.100`).
+  - Dropping `E2E-v10.2`: `−0.00654` BMG (`W1 C1 −0.015`).
+  - Dropping `E2E-v2` (solo SG `0.0955` PASS): `−0.00147` BMG, remaining 6-model stack fails SwapGuard (`0.1002 > 0.100`).
+  - Dropping `TreeCross-v7b` (RAG): `−0.00116` BMG; dropping `TreeCross-v3` (RAG-free): `−0.00097` BMG.
+  - Individual Forward siblings (`Fwd4.5` / `Fwd5` / `Fwd6b`, `r = 0.94–0.96`) are collinear; an earlier archived `+0.0017` `-Forward-v5` delta was mostly two archive-script bugs (TreeCross TTA column names + missing-engine renormalization) and shrank to `+0.00047` on NP500 after repair (`2026-12-11_kaggle_v13-no-fwd5.md`, `mlq 37975/38013`), while removing `Fwd5` on live Kaggle (`59734098`) scored `−0.001` Priv / `−0.003` Pub.
