@@ -50,7 +50,7 @@
       },
       {
         "label": "Physics relative",
-        "tag": "within-query pct / gap / fgap",
+        "tag": "within-query pct / gap",
         "w1_c2": 0.00039,
         "np500": -0.00567,
         "h1": -0.06627
@@ -92,17 +92,17 @@
   "panel_v13_ablations": {
     "title": "3. Live v13 & Stage B knockouts",
     "meta": "Shipped v13 · Δ MRR@25",
-    "subtitle": "Top: frozen full-stack ablations · Bottom: Stage B family & engine knockouts (BMG base 0.7726, SG 0.0969)",
+    "subtitle": "Top: frozen v13 removals · Bottom: Stage B knockouts (BMG 0.7726, SG 0.0969)",
     "source": "runs/crossfit/frozen/*.json + 2026-12-05_audit_stack-knockout-s2-dissection.md (mlq 33060) + 2026-12-11_kaggle_v13-no-fwd5.md",
     "fullstack": [
       {
-        "label": "Drop de novo writes (W1)",
+        "label": "Drop writes (W1)",
         "tag": "n=2,736 · -0.081 vs shipped",
         "delta": -0.07584,
         "detail": "0.736 → 0.660 (-0.081 vs shipped)"
       },
       {
-        "label": "Drop de novo writes (panel_1012)",
+        "label": "Drop writes (panel_1012)",
         "tag": "n=1,012 · oracle mass",
         "delta": -0.05722,
         "detail": "0.759 → 0.702"
@@ -131,7 +131,7 @@
       },
       {
         "label": "Drop E2E-v2 (stepped-CE)",
-        "tag": "wt 0.18 · solo SG 0.0955 PASS",
+        "tag": "wt 0.18 · solo SG 0.0955",
         "delta": -0.00147,
         "badge": "6-model stack fails SG (0.1002)",
         "badge_kind": "fail"
@@ -145,7 +145,7 @@
       },
       {
         "label": "Drop TreeCross-v3 (NoRAG)",
-        "tag": "wt 0.08 · pure-physics anchor",
+        "tag": "wt 0.08 · pure physics",
         "delta": -0.00097,
         "badge": null,
         "badge_kind": null
@@ -176,7 +176,7 @@
       },
       {
         "label": "Non-PubChem rows alone (gross credit, edits + writes)",
-        "value": "0.063 Pub / +0.084 Priv",
+        "value": "0.063 Pub / 0.084 Priv",
         "sub": "not isolated net of DB displacement"
       }
     ]

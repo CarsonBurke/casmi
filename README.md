@@ -21,6 +21,8 @@ My 1st-place solution for [Enveda CASMI 2026 — Molecule ID From Mass Spectra](
 
 ![Held-Out Feature Attribution and Ablations](assets/feature_importance.png)
 
+Data and provenance for all four panels are in [`assets/data/v13_attribution.md`](assets/data/v13_attribution.md), and `scripts/docs/attribution_figure.py` re-renders the figure.
+
 ## Model Size and Training Compute
 
 ![v13 Parameter Counts](assets/params.png)
