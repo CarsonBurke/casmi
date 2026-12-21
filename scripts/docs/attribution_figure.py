@@ -235,14 +235,15 @@ def fmt_signed(v: float) -> str:
 
 
 def paired_lb_panel(panel: dict) -> str:
-    vmin, vmax = 0.0, 0.092
+    vmin, vmax = -0.024, 0.092
     span = vmax - vmin
-    ticks = [0.0, 0.02, 0.04, 0.06, 0.08]
+    ticks = [-0.02, 0.0, 0.02, 0.04, 0.06, 0.08]
     vb_w = 540.0
 
     def sx(v: float) -> float:
-        return max(0.0, (v - vmin) / span * vb_w)
+        return (v - vmin) / span * vb_w
 
+    zero_x = sx(0.0)
     hatch_def = (
         "<defs><pattern id='ghatch' width='6' height='6' patternUnits='userSpaceOnUse' "
         "patternTransform='rotate(45)'>"
@@ -252,21 +253,23 @@ def paired_lb_panel(panel: dict) -> str:
     )
 
     def bar_rect(v: float, y: float, h: float, fill: str, stroke: str = "") -> str:
-        w = max(sx(v), 2.5) if v > 0 else 2.0
+        x0 = min(zero_x, sx(v))
+        w = max(abs(sx(v) - zero_x), 2.5) if abs(v) > 1e-6 else 2.0
         st = f" stroke='{stroke}' stroke-width='1.1'" if stroke else ""
-        return f"<rect x='0' y='{y:.1f}' width='{w:.2f}' height='{h:.1f}' rx='2.5' fill='{fill}'{st}/>"
+        return f"<rect x='{x0:.2f}' y='{y:.1f}' width='{w:.2f}' height='{h:.1f}' rx='2.5' fill='{fill}'{st}/>"
 
     out = []
     for idx, r in enumerate(panel["rows"]):
         is_sub = bool(r.get("sub"))
         vb_h = 32.0 if is_sub else 35.0
+        neg_rect = f"<rect x='0' y='0' width='{zero_x:.2f}' height='{vb_h:.0f}' fill='rgba(243,139,168,0.055)'/>"
         grid_svg = "".join(
             f"<line x1='{sx(t):.2f}' y1='0' x2='{sx(t):.2f}' y2='{vb_h:.0f}' "
             f"stroke='{'#585b70' if abs(t) < 1e-9 else '#313147'}' "
             f"stroke-width='{'1.25' if abs(t) < 1e-9 else '1'}'/>"
             for t in ticks
         )
-        elems = [hatch_def if idx == 0 else "", grid_svg]
+        elems = [hatch_def if idx == 0 else "", neg_rect, grid_svg]
         has_off = r["offline"] is not None
         has_priv = r["priv"] is not None
         if has_off and has_priv:
@@ -306,8 +309,8 @@ def paired_lb_panel(panel: dict) -> str:
         prefix = "↳ " if is_sub else ""
         tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
         off_cls = "dash" if not has_off else "off"
-        priv_cls = "dash" if not has_priv else "priv"
-        pub_cls = "dash" if r["pub"] is None else "pub"
+        priv_cls = "neg" if (has_priv and r["priv"] < 0) else ("dash" if not has_priv else "priv")
+        pub_cls = "neg" if (r["pub"] is not None and r["pub"] < 0) else ("dash" if r["pub"] is None else "pub")
         cls = "prow sub" if is_sub else "prow"
         out.append(
             f"<div class='{cls}'>"
@@ -322,7 +325,7 @@ def paired_lb_panel(panel: dict) -> str:
 
     tick_spans = "".join(
         f"<span style='left:{100 * (t - vmin) / span:.3f}%'>"
-        f"{'0' if abs(t) < 1e-9 else f'+{t:.2f}'}"
+        f"{'0' if abs(t) < 1e-9 else ('+' if t > 0 else '−') + f'{abs(t):.2f}'}"
         "</span>"
         for t in ticks
     )
@@ -580,11 +583,12 @@ def lb_figure(data: dict) -> str:
         else:
             priv_p = pct(r["priv"])
             priv_col = MAUVE if r.get("unselected") else GREEN
-            priv_d = (
-                f"<span class='d priv'>+{r['priv_delta']:.3f}</span>"
-                if r.get("priv_delta")
-                else ""
-            )
+            priv_d = ""
+            if r.get("priv_delta") is not None:
+                pd = r["priv_delta"]
+                pcls = "d priv" if pd >= 0 else "d"
+                psign = "+" if pd >= 0 else "−"
+                priv_d = f"<span class='{pcls}'>{psign}{abs(pd):.3f}</span>"
             segs.append(
                 f"<div class='bar' style='left:0;top:6px;height:13px;width:{pub_p:.3f}%;background:{BLUE}'></div>"
             )
