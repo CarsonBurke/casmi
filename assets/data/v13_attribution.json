@@ -4,11 +4,11 @@
     "subtitle": "Pre-registered offline LB predictions against Kaggle Private and Public MRR@25",
     "paired_lb": {
       "total_label": "Final submission",
-      "total_sub": "Stage A reaches 0.494 Private / 0.518 Public",
+      "total_sub": "",
       "total_priv": "0.509",
       "total_pub": "0.529",
       "source": "Kaggle CLI submissions CSV + docs/model.md §0.1 (c62611d0b), 92ed3a7da:ABLATIONS.md, 47d4ad0a6:docs/lead.md, 92977ee0c, 76f3b2f9a, 2026-11-29_board-anatomy_channel-split.md, 2026-11-29_v8-release_v1.md, 2026-12-04_v13_v8contract-cleanlib.md, 2026-12-11_kaggle_v13-no-fwd5.md",
-      "extra": "Step gains build sequentially from the baseline inverse ranker (<span class='mono'>0.323</span> Private / <span class='mono'>0.351</span> Public; popularity prior alone <span class='mono'>0.128</span>, library search <span class='mono'>0.159</span>).",
+      "extra": "",
       "rows": [
         {
           "label": "Stage-1 inverse retriever",
