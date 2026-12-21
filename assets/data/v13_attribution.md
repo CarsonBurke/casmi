@@ -2,19 +2,24 @@
 
 `scripts/docs/attribution_figure.py` renders `assets/feature_importance.png` and `assets/lb_progression.png` directly from `assets/data/v13_attribution.json`.
 
-## `assets/feature_importance.png` (Held-Out Attribution Under Shift)
+## `assets/feature_importance.png` (Held-Out Attribution & Stage B Knockouts)
 
-Both panels share the same `MRR@25` contribution scale (`−0.10` to `+0.30`), oriented consistently so positive values help ranking and negative values hurt ranking:
+All three cards share the same directional convention (`right = helps ranking`, `left = hurts ranking`) and use clean non-`pc_sids` catalogue metadata (`0` `pc_sids` features):
 
-1. **Zero-shot spectral shift (Left — Refitted 5-fold LOO):**
-   - Source: `2026-12-05_audit_stack-knockout-s2-dissection.md` (Deliverable 2.3, `mlq 33062`).
-   - Setup: 5-fold leak-free LightGBM refits with zero `s2`, zero `in_library`, and zero `pc_sids`. Plotted as `full − without group` (negated from leave-one-out drop) comparing in-distribution `W1 C2` (base `0.87240`) against zero-shot 0%-CE `H1` (base `0.60362`).
+1. **Zero-shot spectral shift (Top-left — Refitted 5-fold LOO, point estimates):**
+   - Source: `2026-12-05_audit_stack-knockout-s2-dissection.md` (Deliverable 2.3, `mlq 33062`; no CIs archived).
+   - Setup: 5-fold leak-free LightGBM refits with zero `s2`, zero `in_library`, and zero `pc_sids`. Plotted as `full − without group` comparing in-distribution `W1 C2` (base `0.87240`) against zero-shot 0%-CE `H1` (base `0.60362`).
    - Raw physics alone reaches `0.698` on `H1`, above the `0.604` full refitted model. (Intermediate natural-products split `NP500`, base `0.85045`, shows the same direction before full shift: physics `+0.041`, clean catalogue prior `+0.076`.)
 
-2. **In-catalogue vs. novel molecules (Right — 256 TreeSHAP Coalitions):**
-   - Source: `92ed3a7da:ABLATIONS.md` (`diag/family_shapley.py`, 2026-11-21).
-   - Setup: exact coalition Shapley values (no refitting) of the Stage A `s2` ranker (300 trees/fold) plus `c2` fusion on held-out W1 natural products: in-catalogue `np/C2` (`0.940`) vs. novel/absent `np/C3` (`0.729`).
-   - Zeroing catalogue metadata on `C3` lifts `np/C3` from `0.729` to `0.826` (`+0.097`) and `pub/C3` from `0.489` to `0.543` (`+0.054`), directly motivating the two-arm channel separation in the 29-parameter decision layer.
+2. **In-catalogue vs. novel (Top-right — Shipped Stage A `s2`, 256 TreeSHAP coalitions, point estimates):**
+   - Source: `92ed3a7da:ABLATIONS.md` (`diag/family_shapley.py`, 2026-11-21; no CIs archived).
+   - Setup: exact coalition Shapley values (no refitting) of the shipped Stage A `s2` ranker (`ranker_s2o_nbl_mk_em1_r300`, 184 features: 22 clean catalogue metadata features = `12.22%` tree gain, `0` `pc_sids` features) plus `c2` fusion on held-out W1 natural products: in-catalogue `np/C2` (`0.940`) vs. novel/absent `np/C3` (`0.729`).
+   - Zeroing catalogue metadata on `C3` lifts `np/C3` from `0.729` to `0.826` (`+0.097`) and `pub/C3` from `0.489` to `0.543` (`+0.054`), directly motivating two-arm channel separation.
+
+3. **Stage B physics knockouts · shipped `v13` (Bottom — `W1` held-out, `n=2,736`, 95% paired family-cluster CI):**
+   - Source: `2026-12-05_audit_stack-knockout-s2-dissection.md` (Deliverable 1, `mlq 33060`, 5,000-draw paired family-cluster bootstrap; `W1` uses the verified production TreeCross TTA column mapping).
+   - Plotted as kept contribution (`v13 − without`, baseline `W1 = 0.74076`, SwapGuard `0.09691` PASS).
+   - Note on `Forward-v5`: the archived `NP500` `+0.00257` `-Fwd5` delta suffered from two archive-script bugs (misnamed TreeCross TTA columns on `NP500` + missing-engine renormalization) and shrank to `+0.00047` after repair (`2026-12-11_kaggle_v13-no-fwd5.md`, `mlq 37975/38013`), while removing `Fwd5` on live Kaggle (`59734098`) scored `−0.001` Priv / `−0.003` Pub.
 
 ## `assets/lb_progression.png` (Kaggle Competition Progression)
 

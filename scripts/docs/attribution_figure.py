@@ -96,6 +96,27 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
 .saxis .hint { font-size: 10px; color: var(--muted); text-align: right;
   font-family: "JetBrains Mono", monospace; }
 
+/* Stage B forest plot with 95 pct CIs */
+.frow { display: grid; grid-template-columns: 186px 540px 1fr; align-items: center; height: 32px; }
+.fname { font-size: 13px; text-align: right; padding-right: 12px; line-height: 1.15; }
+.fname .tag { display: block; color: var(--muted); font-size: 10px;
+  font-family: "JetBrains Mono", monospace; margin-top: 1px; white-space: nowrap; }
+.ftrack { position: relative; height: 32px; width: 540px; }
+.ftrack svg { display: block; width: 540px; height: 32px; overflow: visible; }
+.fci { font-family: "JetBrains Mono", monospace; font-size: 11px; padding-left: 16px;
+  white-space: nowrap; color: var(--mono-ink); display: flex; align-items: center; gap: 10px; }
+.fci .sig { color: #a6e3a1; font-weight: 500; }
+.fci .dim { color: var(--muted); }
+.fci .warn { color: #f38ba8; font-size: 10.5px; }
+.faxis { display: grid; grid-template-columns: 186px 540px 1fr; height: 18px; margin-top: 3px; }
+.faxis .ticks { position: relative; }
+.faxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
+  color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
+.faxis .hint { font-size: 10px; color: var(--muted); padding-left: 16px;
+  font-family: "JetBrains Mono", monospace; }
+.cols.compact { margin-top: 12px; }
+.panel.bottom { margin-top: 14px; }
+
 /* Leaderboard progression chart */
 .lhead { display: grid; grid-template-columns: 224px 1fr; height: 18px; margin-bottom: 2px; }
 .lhead .rtrack { position: relative; }
@@ -248,32 +269,109 @@ def shift_panel(panel: dict, vmin: float, vmax: float, ticks: list[float]) -> st
     )
 
 
+def fmt_ci4(v: float) -> str:
+    if abs(v) < 0.00005:
+        return " 0.0000"
+    sign = "+" if v > 0 else "−"
+    return f"{sign}{abs(v) + 1e-12:.4f}"
+
+
+def forest_panel(panel: dict) -> str:
+    vmin, vmax = -0.0022, 0.0074
+    span = vmax - vmin
+    ticks = [-0.002, 0.0, 0.002, 0.004, 0.006]
+    vb_w = 540.0
+    vb_h = 32.0
+    cy = vb_h / 2.0
+
+    def sx(v: float) -> float:
+        return (v - vmin) / span * vb_w
+
+    zero_x = sx(0.0)
+    neg_rect = f"<rect x='0' y='0' width='{zero_x:.2f}' height='{vb_h:.0f}' fill='rgba(243,139,168,0.06)'/>"
+    grid_svg = "".join(
+        f"<line x1='{sx(t):.2f}' y1='0' x2='{sx(t):.2f}' y2='{vb_h:.0f}' "
+        f"stroke='{'#585b70' if abs(t) < 1e-9 else '#313147'}' "
+        f"stroke-width='{'1.25' if abs(t) < 1e-9 else '1'}'/>"
+        for t in ticks
+    )
+
+    rows_html = []
+    for r in panel["rows"]:
+        xm = sx(r["mean"])
+        xl = sx(r["lo"])
+        xh = sx(r["hi"])
+        sig = r["lo"] > 0
+        col = GREEN if sig else "#9399b2"
+        elems = [
+            neg_rect,
+            grid_svg,
+            f"<line x1='{xl:.2f}' y1='{cy:.1f}' x2='{xh:.2f}' y2='{cy:.1f}' stroke='{col}' stroke-width='2.0' stroke-linecap='round'/>",
+            f"<line x1='{xl:.2f}' y1='{cy - 4.0:.1f}' x2='{xl:.2f}' y2='{cy + 4.0:.1f}' stroke='{col}' stroke-width='1.5'/>",
+            f"<line x1='{xh:.2f}' y1='{cy - 4.0:.1f}' x2='{xh:.2f}' y2='{cy + 4.0:.1f}' stroke='{col}' stroke-width='1.5'/>",
+            f"<circle cx='{xm:.2f}' cy='{cy:.1f}' r='4.0' fill='{col}'/>",
+        ]
+        svg = (
+            f"<svg width='{vb_w:.0f}' height='{vb_h:.0f}' viewBox='0 0 {vb_w:.0f} {vb_h:.0f}'>"
+            + "".join(elems)
+            + "</svg>"
+        )
+        m_cls = "sig" if sig else ""
+        ci_txt = (
+            f"<span class='{m_cls}'>{esc(fmt_ci4(r['mean']))}</span>"
+            f"<span class='dim'>[{esc(fmt_ci4(r['lo']))}, {esc(fmt_ci4(r['hi']))}]</span>"
+        )
+        if r.get("note"):
+            ci_txt += f"<span class='warn'>{esc(r['note'])}</span>"
+        tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
+        rows_html.append(
+            f"<div class='frow'><div class='fname'>{esc(r['label'])}{tag}</div>"
+            f"<div class='ftrack'>{svg}</div>"
+            f"<div class='fci'>{ci_txt}</div></div>"
+        )
+
+    tick_spans = "".join(
+        f"<span style='left:{100 * (t - vmin) / span:.3f}%'>"
+        f"{'0' if abs(t) < 1e-9 else ('+' if t > 0 else '−') + f'{abs(t):.3f}'}"
+        "</span>"
+        for t in ticks
+    )
+    extra = f"<div class='extra'>{panel['extra']}</div>" if panel.get("extra") else ""
+    return (
+        f"<div class='panel bottom'><span class='meta mono'>{esc(panel['meta'])}</span>"
+        f"<h2>{esc(panel['title'])}</h2>"
+        + "".join(rows_html)
+        + f"<div class='faxis'><div></div><div class='ticks'>{tick_spans}</div>"
+        "<div class='hint'>kept contribution [95% CI]</div></div>"
+        + extra
+        + "</div>"
+    )
+
+
 def shift_figure(data: dict) -> str:
     f = data["shift_figure"]
     vmin, vmax = -0.11, 0.31
     ticks = [-0.10, 0.0, 0.10, 0.20, 0.30]
     key_html = (
-        "<div class='keys'><div class='legend'>"
+        "<div class='legend' style='margin-top:6px'>"
         "<span><i class='ring'></i>In-distribution / in-catalogue</span>"
-        f"<span><i class='dot' style='background:{GREEN}'></i>Shifted / novel · helps ranking</span>"
-        f"<span><i class='dot' style='background:{CORAL}'></i>Shifted / novel · hurts ranking</span>"
-        "</div></div>"
+        f"<span><i class='dot' style='background:{GREEN}'></i>Shifted / novel · helps</span>"
+        f"<span><i class='dot' style='background:{CORAL}'></i>Shifted / novel · hurts</span>"
+        "</div>"
     )
     body = f"""
 <header>
   <div>
     <h1>{esc(f["title"])}</h1>
     <div class="subtitle">{esc(f["subtitle"])}</div>
+    {key_html}
   </div>
-  <div class="badge">{esc(f["badge"])}</div>
 </header>
-{tiles_html(f["tiles"])}
-{key_html}
-<div class="cols">
+<div class="cols compact">
   {shift_panel(f["loo"], vmin, vmax, ticks)}
   {shift_panel(f["shapley"], vmin, vmax, ticks)}
 </div>
-<div class="foot">{f["footnote"]}</div>
+{forest_panel(f["stageb_ko"])}
 """
     return page(body)
 

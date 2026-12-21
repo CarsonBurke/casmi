@@ -1,35 +1,12 @@
 {
   "shift_figure": {
-    "title": "Feature attribution under shift · v13",
-    "subtitle": "Held-out MRR@25 contribution of each feature family—right helps ranking, left hurts",
-    "badge": "zero pc_sids · held-out",
-    "tiles": [
-      {
-        "value": "+0.205",
-        "unit": "",
-        "label": "physics contribution under zero-shot shift"
-      },
-      {
-        "value": "−0.051",
-        "unit": "",
-        "label": "catalogue prior under shift (hurts)"
-      },
-      {
-        "value": "−0.082",
-        "unit": "",
-        "label": "catalogue prior on novel molecules (hurts)"
-      },
-      {
-        "value": "+0.097",
-        "unit": "",
-        "label": "novel-molecule lift from zeroing prior"
-      }
-    ],
+    "title": "Feature attribution & Stage B knockouts · v13",
+    "subtitle": "Held-out MRR@25 contribution (right helps, left hurts) · clean catalogue metadata, zero pc_sids",
     "loo": {
       "title": "Zero-shot spectral shift",
-      "meta": "refitted 5-fold LOO",
+      "meta": "refitted 5-fold LOO · point est.",
       "source": "2026-12-05_audit_stack-knockout-s2-dissection.md (Deliverable 2.3, mlq 33062; negated to full − without)",
-      "extra": "Leak-free LGBM refit with zero library-match shortcuts. Base MRR@25 drops from <span class='mono'>0.872</span> in-distribution to <span class='mono'>0.604</span> on unseen 0%-CE spectra; raw physics alone reaches <span class='mono'>0.698</span>.",
+      "extra": "Leak-free LGBM refit (<span class='mono'>full − without</span>, zero library shortcuts). Base MRR@25: <span class='mono'>0.872</span> in-dist → <span class='mono'>0.604</span> unseen 0%-CE; raw physics alone reaches <span class='mono'>0.698</span>.",
       "rows": [
         {
           "label": "Fragmentation physics",
@@ -64,9 +41,10 @@
       ]
     },
     "shapley": {
-      "title": "In-catalogue vs. novel molecules",
-      "meta": "256 TreeSHAP coalitions",
+      "title": "In-catalogue vs. novel",
+      "meta": "Stage A s2 · 256 TreeSHAP · point est.",
       "source": "92ed3a7da:ABLATIONS.md (2026-11-21, diag/family_shapley.py)",
+      "extra": "Held-out natural products (<span class='mono'>0.940</span> in-DB vs. <span class='mono'>0.729</span> novel); zeroing catalogue metadata on novel queries lifts MRR to <span class='mono'>0.826</span> (<span class='mono'>+0.097</span>).",
       "rows": [
         {
           "label": "Generation route",
@@ -112,13 +90,84 @@
         },
         {
           "label": "Catalogue metadata",
-          "tag": "lit · patents · NP",
+          "tag": "22 clean · no pc_sids",
           "base": 0.271,
           "shifted": -0.082
         }
       ]
     },
-    "footnote": "Left: contribution when kept (<span class='mono'>full − without</span>) in a refitted leave-one-out ranker. Right: Stage A coalition Shapley values on held-out natural products (<span class='mono'>0.940</span> in-catalogue vs. <span class='mono'>0.729</span> novel); zeroing catalogue metadata on novel queries lifts MRR to <span class='mono'>0.826</span> (<span class='mono'>+0.097</span>)."
+    "stageb_ko": {
+      "title": "Stage B physics knockouts · shipped v13",
+      "meta": "W1 held-out (n=2,736) · 95% paired family-cluster CI",
+      "source": "2026-12-05_audit_stack-knockout-s2-dissection.md (Deliverable 1, mlq 33060; negated to shipped − without)",
+      "extra": "Contribution when kept (<span class='mono'>v13 − without</span>, base <span class='mono'>0.7408</span>). Forward siblings (<span class='mono'>r = 0.94–0.96</span>) substitute for each other in single knockouts; dropping all E2E + TreeCross or E2E-v2 alone pushes permuted-spectrum SwapGuard above <span class='mono'>0.100</span>.",
+      "rows": [
+        {
+          "label": "E2E-v10.2 (rank)",
+          "tag": "axial IsoFormer + RAG",
+          "mean": 0.00406,
+          "lo": 0.0017,
+          "hi": 0.0065,
+          "note": null
+        },
+        {
+          "label": "All E2E + TreeCross",
+          "tag": "4 of 7 Stage B models",
+          "mean": 0.00375,
+          "lo": 0.0009,
+          "hi": 0.0068,
+          "note": "without: SG fail 0.1016"
+        },
+        {
+          "label": "TreeCross-v7b",
+          "tag": "RAG cross-attention",
+          "mean": 0.00122,
+          "lo": -0.0004,
+          "hi": 0.0028,
+          "note": null
+        },
+        {
+          "label": "E2E-v2",
+          "tag": "stepped / zero-CE",
+          "mean": 0.00074,
+          "lo": -0.0006,
+          "hi": 0.0022,
+          "note": "without: SG fail 0.1002"
+        },
+        {
+          "label": "Forward-v6b",
+          "tag": "generative DAG",
+          "mean": 0.00027,
+          "lo": -0.0004,
+          "hi": 0.0010,
+          "note": null
+        },
+        {
+          "label": "TreeCross-v3",
+          "tag": "RAG-free anchor",
+          "mean": 0.00020,
+          "lo": -0.0010,
+          "hi": 0.0014,
+          "note": null
+        },
+        {
+          "label": "Forward-v4.5",
+          "tag": "generative DAG",
+          "mean": 0.00012,
+          "lo": -0.0004,
+          "hi": 0.0008,
+          "note": null
+        },
+        {
+          "label": "Forward-v5",
+          "tag": "latent-CE DAG",
+          "mean": -0.00014,
+          "lo": -0.0009,
+          "hi": 0.0005,
+          "note": null
+        }
+      ]
+    }
   },
   "lb_figure": {
     "title": "Leaderboard progression · v13",
