@@ -1,110 +1,16 @@
 {
   "shift_figure": {
     "title": "Component gains · v13",
-    "subtitle": "Pre-registered offline LB predictions against Kaggle Private and Public MRR@25",
+    "subtitle": "Kaggle Private and Public MRR@25 change by pipeline component",
     "paired_lb": {
       "total_label": "Final submission",
-      "total_sub": "",
       "total_priv": "0.509",
       "total_pub": "0.529",
-      "source": "Kaggle CLI submissions CSV + docs/model.md §0.1 (c62611d0b), 92ed3a7da:ABLATIONS.md, 47d4ad0a6:docs/lead.md, 92977ee0c, 76f3b2f9a, 2026-11-29_board-anatomy_channel-split.md, 2026-11-29_v8-release_v1.md, 2026-12-04_v13_v8contract-cleanlib.md, 2026-12-11_kaggle_v13-no-fwd5.md",
-      "extra": "",
+      "source": "kaggle competitions submissions -c enveda-CASMI26-molecule-id-mass-spectra --csv --page-size 200",
       "rows": [
-        {
-          "label": "Stage-1 inverse retriever",
-          "tag": "graph tower + hard negatives",
-          "offline": 0.025,
-          "offline_txt": "+0.025",
-          "priv": 0.032,
-          "priv_txt": "+0.032",
-          "pub": 0.030,
-          "pub_txt": "+0.030",
-          "gross": false
-        },
-        {
-          "label": "Forward-v2 + v3_frag inverse",
-          "tag": "top-500 fragmentation rerank",
-          "offline": 0.050,
-          "offline_txt": "+0.050",
-          "priv": 0.066,
-          "priv_txt": "+0.066",
-          "pub": 0.084,
-          "pub_txt": "+0.084",
-          "gross": false
-        },
-        {
-          "label": "Per-peak forward readout",
-          "tag": "fwd_readout MLP",
-          "offline": 0.005,
-          "offline_txt": "+0.005",
-          "priv": 0.005,
-          "priv_txt": "+0.005",
-          "pub": -0.007,
-          "pub_txt": "−0.007",
-          "gross": false,
-          "sub": true
-        },
-        {
-          "label": "Guided 1-step graph edits",
-          "tag": "candidate expansion",
-          "offline": 0.009,
-          "offline_txt": "+0.009",
-          "priv": -0.019,
-          "priv_txt": "−0.019",
-          "pub": 0.019,
-          "pub_txt": "+0.019",
-          "gross": false
-        },
-        {
-          "label": "Writer c2 (rerank + writes)",
-          "tag": "generative PMI + 512 SMILES",
-          "offline": 0.031,
-          "offline_txt": "+0.031",
-          "priv": 0.055,
-          "priv_txt": "+0.055",
-          "pub": 0.026,
-          "pub_txt": "+0.026",
-          "gross": false
-        },
-        {
-          "label": "512 de novo writes alone",
-          "tag": "over Writer c2 rerank",
-          "offline": 0.017,
-          "offline_txt": "+0.017",
-          "priv": 0.022,
-          "priv_txt": "+0.022",
-          "pub": 0.012,
-          "pub_txt": "+0.012",
-          "gross": false,
-          "sub": true
-        },
-        {
-          "label": "Omni kin2 + s2 ranker + slot-fill",
-          "tag": "full Stage A shortlist",
-          "offline": 0.006,
-          "offline_txt": "+0.006",
-          "priv": 0.037,
-          "priv_txt": "+0.037",
-          "pub": 0.008,
-          "pub_txt": "+0.008",
-          "gross": false
-        },
-        {
-          "label": "Catalogue metadata",
-          "tag": "28 popularity features, no pc_sids",
-          "offline": 0.040,
-          "offline_txt": "+0.040",
-          "priv": 0.013,
-          "priv_txt": "+0.013",
-          "pub": 0.016,
-          "pub_txt": "+0.016",
-          "gross": false
-        },
         {
           "label": "Non-PubChem rows (gross)",
           "tag": "de novo writes + guided edits",
-          "offline": 0.075,
-          "offline_txt": "0.075",
           "priv": 0.084,
           "priv_txt": "0.084",
           "pub": 0.074,
@@ -112,10 +18,53 @@
           "gross": true
         },
         {
+          "label": "Forward-v2 + v3_frag inverse",
+          "tag": "top-500 fragmentation rerank",
+          "priv": 0.066,
+          "priv_txt": "+0.066",
+          "pub": 0.084,
+          "pub_txt": "+0.084",
+          "gross": false
+        },
+        {
+          "label": "Writer c2 (rerank + writes)",
+          "tag": "generative PMI + 512 SMILES",
+          "priv": 0.055,
+          "priv_txt": "+0.055",
+          "pub": 0.026,
+          "pub_txt": "+0.026",
+          "gross": false
+        },
+        {
+          "label": "Omni kin2 + s2 ranker + slot-fill",
+          "tag": "full Stage A shortlist",
+          "priv": 0.037,
+          "priv_txt": "+0.037",
+          "pub": 0.008,
+          "pub_txt": "+0.008",
+          "gross": false
+        },
+        {
+          "label": "Stage-1 inverse retriever",
+          "tag": "graph tower + hard negatives",
+          "priv": 0.032,
+          "priv_txt": "+0.032",
+          "pub": 0.030,
+          "pub_txt": "+0.030",
+          "gross": false
+        },
+        {
+          "label": "512 de novo writes alone",
+          "tag": "over Writer c2 rerank",
+          "priv": 0.022,
+          "priv_txt": "+0.022",
+          "pub": 0.012,
+          "pub_txt": "+0.012",
+          "gross": false
+        },
+        {
           "label": "Stage B physics (7 models)",
           "tag": "Forward · IsoFormer · TreeCross",
-          "offline": 0.017,
-          "offline_txt": "+0.017",
           "priv": 0.015,
           "priv_txt": "+0.015",
           "pub": 0.011,
@@ -123,28 +72,49 @@
           "gross": false
         },
         {
+          "label": "Catalogue metadata",
+          "tag": "28 popularity features, no pc_sids",
+          "priv": 0.013,
+          "priv_txt": "+0.013",
+          "pub": 0.016,
+          "pub_txt": "+0.016",
+          "gross": false
+        },
+        {
+          "label": "Per-peak forward readout",
+          "tag": "fwd_readout MLP",
+          "priv": 0.005,
+          "priv_txt": "+0.005",
+          "pub": -0.007,
+          "pub_txt": "−0.007",
+          "gross": false
+        },
+        {
           "label": "Fwd-v5/v6b · E2E-v2 · TC-v3",
           "tag": "latent-CE · stepped-CE · RAG-free",
-          "offline": 0.005,
-          "offline_txt": "+0.005",
           "priv": 0.004,
           "priv_txt": "+0.004",
           "pub": 0.003,
           "pub_txt": "+0.003",
-          "gross": false,
-          "sub": true
+          "gross": false
         },
         {
           "label": "Forward-v5 alone",
-          "tag": "single Forward sibling",
-          "offline": 0.000,
-          "offline_txt": "0.000",
+          "tag": "single Stage B Forward sibling",
           "priv": 0.001,
           "priv_txt": "+0.001",
           "pub": 0.003,
           "pub_txt": "+0.003",
-          "gross": false,
-          "sub": true
+          "gross": false
+        },
+        {
+          "label": "Guided 1-step graph edits",
+          "tag": "candidate expansion",
+          "priv": -0.019,
+          "priv_txt": "−0.019",
+          "pub": 0.019,
+          "pub_txt": "+0.019",
+          "gross": false
         }
       ]
     },
