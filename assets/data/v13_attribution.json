@@ -1,7 +1,7 @@
 {
-  "shift_figure": {
+  "gains_figure": {
     "title": "Component gains · v13",
-    "subtitle": "Additive Kaggle Private and Public MRR@25 decomposition of the final submission",
+    "subtitle": "Sequential Kaggle Private and Public MRR@25 gains across the v13 build",
     "paired_lb": {
       "total_label": "Final submission",
       "total_priv": "0.509",
@@ -17,7 +17,7 @@
           "pub_txt": "0.320"
         },
         {
-          "label": "Forward-v2 + v3_frag inverse",
+          "label": "Forward-v2 + frag-attn inverse",
           "tag": "top-500 fragmentation rerank",
           "priv": 0.066,
           "priv_txt": "+0.066",
@@ -33,15 +33,15 @@
           "pub_txt": "+0.061"
         },
         {
-          "label": "Omni kin2 + s2 + A′/F0 slot-fill",
-          "tag": "kinetics + full Stage A shortlist",
+          "label": "Omni kinetics + Stage-A ranker",
+          "tag": "kinetics · Stage-A LGBM · slot-fill",
           "priv": 0.037,
           "priv_txt": "+0.037",
           "pub": 0.008,
           "pub_txt": "+0.008"
         },
         {
-          "label": "Writer c2 shortlist rerank",
+          "label": "SMILES writer shortlist rerank",
           "tag": "generative PMI on candidates",
           "priv": 0.033,
           "priv_txt": "+0.033",
@@ -58,7 +58,7 @@
         },
         {
           "label": "Stage B ensemble + 29-param layer",
-          "tag": "Fwd-v4.5 · E2E · TreeCross · 4× TTA",
+          "tag": "Fwd-v4.5 · IsoFormer · TreeCross · TTA",
           "priv": 0.011,
           "priv_txt": "+0.011",
           "pub": 0.008,
@@ -66,15 +66,15 @@
         },
         {
           "label": "Per-peak forward readout",
-          "tag": "6.9K fwd_readout MLP",
+          "tag": "6.9K-param peak-matching MLP",
           "priv": 0.005,
           "priv_txt": "+0.005",
           "pub": -0.007,
           "pub_txt": "−0.007"
         },
         {
-          "label": "Fwd-v5/v6b · E2E-v2 · TC-v3",
-          "tag": "latent-CE · stepped-CE · RAG-free",
+          "label": "Stage B v2 physics upgrade",
+          "tag": "Fwd-v5/6b · IsoFormer-v2 · RAG-free TC",
           "priv": 0.004,
           "priv_txt": "+0.004",
           "pub": 0.003,
@@ -93,7 +93,7 @@
   },
   "lb_figure": {
     "title": "Leaderboard progression · v13",
-    "subtitle": "Public and Private MRR@25 across pipeline stages on the Kaggle competition test set",
+    "subtitle": "Private and Public MRR@25 across pipeline stages on the Kaggle competition test set",
     "badge": "1st place · +0.023 over #2",
     "tiles": [
       {
@@ -120,8 +120,8 @@
     "second_place_priv": 0.486,
     "rows": [
       {
-        "label": "Inverse retriever only",
-        "tag": "Stage 1",
+        "label": "Stage-1 retrieval + ranker",
+        "tag": "library · inverse · graph tower",
         "pub": 0.381,
         "pub_delta": null,
         "priv": 0.355,
@@ -129,15 +129,15 @@
       },
       {
         "label": "+ Forward fragmentation",
-        "tag": "Stage 2",
+        "tag": "Forward-v2 + frag-attn inverse",
         "pub": 0.465,
         "pub_delta": 0.084,
         "priv": 0.421,
         "priv_delta": 0.066
       },
       {
-        "label": "+ Guided 1-step edits",
-        "tag": "candidate expansion",
+        "label": "+ Readout + guided 1-step edits",
+        "tag": "peak MLP + candidate expansion",
         "pub": 0.484,
         "pub_delta": 0.019,
         "priv": 0.402,
@@ -145,7 +145,7 @@
       },
       {
         "label": "+ De novo SMILES writer",
-        "tag": "512 samples + PMI",
+        "tag": "512 samples + generative PMI",
         "pub": 0.510,
         "pub_delta": 0.026,
         "priv": 0.457,
@@ -153,7 +153,7 @@
       },
       {
         "label": "Full Stage A shortlist",
-        "tag": "Omni kin2 + s2 + slot-fill",
+        "tag": "Omni · Stage-A LGBM · slot-fill",
         "pub": 0.518,
         "pub_delta": 0.008,
         "priv": 0.494,
@@ -179,6 +179,6 @@
         "divider_before": true
       }
     ],
-    "footnote": "Non-PubChem credit (<span class='mono'>0.074</span> Pub / <span class='mono'>0.084</span> Priv on Stage A) is gross MRR from writes and edits. Unselected <span class='mono'>v12-Grand</span> reversed from <span class='mono'>0.515</span> Pub to <span class='mono'>0.520</span> Priv."
+    "footnote": "Non-PubChem credit (<span class='mono'>0.084</span> Priv / <span class='mono'>0.074</span> Pub on Stage A) is gross MRR from writes and edits. Unselected <span class='mono'>v12-Grand</span> reversed from <span class='mono'>0.515</span> Pub to <span class='mono'>0.520</span> Priv."
   }
 }

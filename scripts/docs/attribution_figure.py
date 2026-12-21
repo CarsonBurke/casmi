@@ -1,4 +1,4 @@
-"""Render the v13 shift-attribution and leaderboard-progression figures.
+"""Render the v13 component-gains and leaderboard-progression figures.
 
 Reads assets/data/v13_attribution.json and writes assets/feature_importance.png
 and assets/lb_progression.png through headless Chromium, matching the exact
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "assets" / "data" / "v13_attribution.json"
 ASSETS = ROOT / "assets"
 
-WIDTH = 1200  # CSS px; rendered at 2x
+WIDTH = 1200
 
 BLUE = "#89b4fa"
 GREEN = "#a6e3a1"
@@ -60,7 +60,6 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
 .panel h2 { font-size: 15.5px; margin-bottom: 4px; font-weight: 600; }
 .panel .meta { color: var(--muted); font-size: 12px; float: right; margin-top: 3px; }
 
-/* Card 1: Component gains (Private & Public LB) */
 .outerbar { display: grid; grid-template-columns: 914px 1fr; align-items: end;
   margin-top: 12px; padding: 0 19px; }
 .outerbar .cols2 { display: grid; grid-template-columns: 1fr 1fr; padding-left: 16px;
@@ -93,20 +92,18 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
   line-height: 1.45; }
 .foot .mono { color: var(--text); font-size: 11.5px; }
 
-/* Leaderboard progression chart */
-.lhead { display: grid; grid-template-columns: 224px 1fr; height: 18px; margin-bottom: 2px; }
+.lhead { display: grid; grid-template-columns: 248px 1fr; height: 18px; margin-bottom: 2px; }
 .lhead .rtrack { position: relative; }
 .lhead .refcap { position: absolute; top: 1px; transform: translateX(-50%%);
   font-family: "JetBrains Mono", monospace; font-size: 10.5px; color: #f9e2af;
   white-space: nowrap; }
-.lrow { display: grid; grid-template-columns: 224px 1fr; align-items: center; height: 34px; }
-.lrow.dual { height: 42px; }
+.lrow { display: grid; grid-template-columns: 248px 1fr; align-items: center; height: 42px; }
 .lrow.hl { background: rgba(166, 227, 161, 0.055); border-radius: 7px; }
 .lrow.sep { border-top: 1px solid var(--grid); padding-top: 6px; height: 48px; }
-.lname { font-size: 13.5px; text-align: right; padding-right: 14px; line-height: 1.15; }
+.lname { font-size: 13.5px; text-align: right; padding-right: 14px; line-height: 1.15; white-space: nowrap; }
 .lrow.hl .lname { color: #ffffff; font-weight: 600; }
-.lname .tag { display: block; color: var(--muted); font-size: 10.5px;
-  font-family: "JetBrains Mono", monospace; margin-top: 1px; }
+.lname .tag { display: block; color: var(--muted); font-size: 10px;
+  font-family: "JetBrains Mono", monospace; margin-top: 1px; white-space: nowrap; }
 .ltrack { position: relative; height: 100%%; }
 .gridline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid); }
 .baseline { position: absolute; top: 0; bottom: 0; left: 0; width: 1px; background: #585b70; }
@@ -119,7 +116,8 @@ h1 { font-size: 25px; font-weight: 600; letter-spacing: -0.2px; }
 .lrow.hl .lval { background: #292e3d; color: #cdd6f4; }
 .lval .d { color: var(--muted); margin-left: 5px; font-size: 10.5px; }
 .lval .d.priv { color: #a6e3a1; }
-.laxis { display: grid; grid-template-columns: 224px 1fr; height: 18px; margin-top: 4px; }
+.lval .d.neg { color: #f38ba8; }
+.laxis { display: grid; grid-template-columns: 248px 1fr; height: 18px; margin-top: 4px; }
 .laxis .ticks { position: relative; }
 .laxis .ticks span { position: absolute; transform: translateX(-50%%); font-size: 10.5px;
   color: var(--muted); font-family: "JetBrains Mono", monospace; white-space: nowrap; }
@@ -151,12 +149,33 @@ def tiles_html(tiles: list[dict]) -> str:
     return f"<div class='tiles'>{''.join(items)}</div>"
 
 
+def fmt_delta_span(delta: float | None, positive_cls: str) -> str:
+    if delta is None:
+        return ""
+    cls = "d neg" if delta < 0 else positive_cls
+    sign = "+" if delta >= 0 else "−"
+    return f"<span class='{cls}'>{sign}{abs(delta):.3f}</span>"
+
+
 def paired_lb_panel(panel: dict) -> str:
     vmin, vmax = -0.032, 0.340
     span = vmax - vmin
     ticks = [0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30]
     vb_w = 680.0
     vb_h = 35.0
+
+    rows = panel["rows"]
+    priv_sum = round(sum(r["priv"] for r in rows), 6)
+    pub_sum = round(sum(r["pub"] for r in rows), 6)
+    assert f"{priv_sum:.3f}" == panel["total_priv"], (priv_sum, panel["total_priv"])
+    assert f"{pub_sum:.3f}" == panel["total_pub"], (pub_sum, panel["total_pub"])
+    assert [r["priv"] for r in rows] == sorted((r["priv"] for r in rows), reverse=True)
+    for r in rows:
+        for key in ("priv", "pub"):
+            v = r[key]
+            assert vmin <= v <= vmax, (r["label"], key, v)
+            parsed = float(r[f"{key}_txt"].replace("−", "-"))
+            assert abs(parsed - v) < 1e-9, (r["label"], key, v, r[f"{key}_txt"])
 
     def sx(v: float) -> float:
         return (v - vmin) / span * vb_w
@@ -176,7 +195,7 @@ def paired_lb_panel(panel: dict) -> str:
         return f"<rect x='{x0:.2f}' y='{y:.1f}' width='{w:.2f}' height='{h:.1f}' rx='2.5' fill='{fill}'/>"
 
     out = []
-    for r in panel["rows"]:
+    for r in rows:
         bh = 11.0
         y1 = 5.0
         y2 = y1 + bh + 2.5
@@ -237,8 +256,8 @@ def paired_lb_panel(panel: dict) -> str:
     )
 
 
-def shift_figure(data: dict) -> str:
-    f = data["shift_figure"]
+def gains_figure(data: dict) -> str:
+    f = data["gains_figure"]
     body = f"""
 <header>
   <div>
@@ -260,7 +279,9 @@ def lb_figure(data: dict) -> str:
     def pct(v: float) -> float:
         return 100.0 * (v - vmin) / span
 
-    ref_pct = pct(f["second_place_priv"])
+    ref_val = f["second_place_priv"]
+    assert vmin <= ref_val <= vmax, ref_val
+    ref_pct = pct(ref_val)
     grid = "".join(
         f"<div class='gridline' style='left:{pct(t):.3f}%'></div>"
         for t in ticks
@@ -270,46 +291,24 @@ def lb_figure(data: dict) -> str:
 
     rows_html = []
     for r in f["rows"]:
-        dual = r["priv"] is not None
+        assert vmin <= r["priv"] <= vmax and vmin <= r["pub"] <= vmax, r["label"]
         classes = ["lrow"]
-        if dual:
-            classes.append("dual")
         if r.get("highlight"):
             classes.append("hl")
         if r.get("divider_before"):
             classes.append("sep")
 
+        priv_p = pct(r["priv"])
         pub_p = pct(r["pub"])
-        pub_d = f"<span class='d'>+{r['pub_delta']:.3f}</span>" if r.get("pub_delta") else ""
-        segs = []
-        if not dual:
-            segs.append(
-                f"<div class='bar' style='left:0;top:10px;height:14px;width:{pub_p:.3f}%;background:{BLUE}'></div>"
-            )
-            segs.append(
-                f"<div class='lval' style='top:9px;left:calc({pub_p:.3f}% + 7px)'>{r['pub']:.3f}{pub_d}</div>"
-            )
-        else:
-            priv_p = pct(r["priv"])
-            priv_col = MAUVE if r.get("unselected") else GREEN
-            priv_d = ""
-            if r.get("priv_delta") is not None:
-                pd = r["priv_delta"]
-                pcls = "d priv" if pd >= 0 else "d"
-                psign = "+" if pd >= 0 else "−"
-                priv_d = f"<span class='{pcls}'>{psign}{abs(pd):.3f}</span>"
-            segs.append(
-                f"<div class='bar' style='left:0;top:6px;height:13px;width:{pub_p:.3f}%;background:{BLUE}'></div>"
-            )
-            segs.append(
-                f"<div class='lval' style='top:4px;left:calc({pub_p:.3f}% + 7px)'>{r['pub']:.3f}{pub_d}</div>"
-            )
-            segs.append(
-                f"<div class='bar' style='left:0;top:22px;height:13px;width:{priv_p:.3f}%;background:{priv_col}'></div>"
-            )
-            segs.append(
-                f"<div class='lval' style='top:20px;left:calc({priv_p:.3f}% + 7px)'>{r['priv']:.3f}{priv_d}</div>"
-            )
+        priv_col = MAUVE if r.get("unselected") else GREEN
+        priv_d = fmt_delta_span(r.get("priv_delta"), "d priv")
+        pub_d = fmt_delta_span(r.get("pub_delta"), "d")
+        segs = [
+            f"<div class='bar' style='left:0;top:6px;height:13px;width:{priv_p:.3f}%;background:{priv_col}'></div>",
+            f"<div class='lval' style='top:4px;left:calc({priv_p:.3f}% + 7px)'>{r['priv']:.3f}{priv_d}</div>",
+            f"<div class='bar' style='left:0;top:22px;height:13px;width:{pub_p:.3f}%;background:{BLUE}'></div>",
+            f"<div class='lval' style='top:20px;left:calc({pub_p:.3f}% + 7px)'>{r['pub']:.3f}{pub_d}</div>",
+        ]
 
         tag = f"<span class='tag'>{esc(r['tag'])}</span>" if r.get("tag") else ""
         rows_html.append(
@@ -324,10 +323,10 @@ def lb_figure(data: dict) -> str:
     )
     key_html = (
         "<div class='keys'><div class='legend'>"
-        f"<span><i class='sq' style='background:{BLUE}'></i>Public LB</span>"
         f"<span><i class='sq' style='background:{GREEN}'></i>Private LB</span>"
+        f"<span><i class='sq' style='background:{BLUE}'></i>Public LB</span>"
         f"<span><i class='sq' style='background:{MAUVE}'></i>Unselected Private (v12-Grand)</span>"
-        "<span><i class='dash'></i>2nd place Private (0.486)</span>"
+        f"<span><i class='dash'></i>2nd place Private ({ref_val:.3f})</span>"
         "</div></div>"
     )
     body = f"""
@@ -344,7 +343,7 @@ def lb_figure(data: dict) -> str:
   <span class="meta mono">MRR@25 · axis starts at 0.30</span>
   <h2>Stage-by-stage Kaggle build-up</h2>
   <div class="lhead"><div></div><div class="rtrack">
-    <span class="refcap" style="left:{ref_pct:.3f}%">#2 Private · 0.486</span>
+    <span class="refcap" style="left:{ref_pct:.3f}%">#2 Private · {ref_val:.3f}</span>
   </div></div>
   {"".join(rows_html)}
   <div class="laxis"><div></div><div class="ticks">{tick_spans}</div></div>
@@ -409,7 +408,7 @@ def main() -> None:
 
     data = json.loads(DATA.read_text())
     figs = [
-        ("feature_importance", shift_figure(data)),
+        ("feature_importance", gains_figure(data)),
         ("lb_progression", lb_figure(data)),
     ]
 
