@@ -2,22 +2,25 @@
 
 `scripts/docs/attribution_figure.py` renders `assets/feature_importance.png` and `assets/lb_progression.png` directly from `assets/data/v13_attribution.json`.
 
-## `assets/feature_importance.png` (Component Gains · Kaggle Private & Public LB)
+## `assets/feature_importance.png` (Component Gains · Telescoping Build-Up & Channel Probes)
 
-One unified `Δ MRR@25` chart of official Kaggle Private and Public LB gains (from `kaggle competitions submissions -c enveda-CASMI26-molecule-id-mass-spectra --csv --page-size 200`) across 12 pipeline components (`v13` final `0.509` Private / `0.529` Public; baseline inverse ranker `56783125` `0.323` Private / `0.351` Public; popularity prior alone `56762350` `0.128` Private / `0.121` Public; library search `58699964` `0.159` Private / `0.157` Public):
+Official Kaggle Private and Public `MRR@25` from `kaggle competitions submissions -c enveda-CASMI26-molecule-id-mass-spectra --csv --page-size 200`, split cleanly into two non-overlapping sections (each sorted descending by Private score):
 
-- **Stage-1 inverse retriever (`56789049 − 56783125`):** `+0.032` Private (`0.323 → 0.355`) / `+0.030` Public (`0.351 → 0.381`).
-- **Forward-v2 + `v3_frag` inverse (`56816780 − 56789049`):** `+0.066` Private (`0.355 → 0.421`) / `+0.084` Public (`0.381 → 0.465`).
-  - **Per-peak forward readout (`56848339 − 56816780`):** `+0.005` Private (`0.421 → 0.426`) / `−0.007` Public (`0.465 → 0.458`).
-- **Guided 1-step graph edits (`56972319 − 56816780`):** `−0.019` Private (`0.421 → 0.402`) / `+0.019` Public (`0.465 → 0.484`).
-- **Writer `c2` rerank + 512 writes (`58583159 − 56972319`):** `+0.055` Private (`0.402 → 0.457`) / `+0.026` Public (`0.484 → 0.510`).
-  - **512 de novo writes alone (`58583159 − 58492694`):** `+0.022` Private (`0.435 → 0.457`) / `+0.012` Public (`0.498 → 0.510`).
-- **Omni `kin2` + `s2` ranker + `slot_fill` (`58811858 − 58583159`):** `+0.037` Private (`0.457 → 0.494`) / `+0.008` Public (`0.510 → 0.518`).
-- **Catalogue metadata (`28` popularity features, zero `pc_sids`, `58811858 − 58801268`):** `+0.013` Private (`0.494 − 0.481`) / `+0.016` Public (`0.518 − 0.502`).
-- **Non-PubChem rows (gross, `59109045`):** `0.084` Private / `0.074` Public (`0.066` Priv / `0.063` Pub on `.510`).
-- **Stage B physics (`7` models + 29-param layer, `59392985 − 58811858`):** `+0.015` Private (`0.494 → 0.509`) / `+0.011` Public (`0.518 → 0.529`).
-  - **`Fwd-v5/v6b · E2E-v2 · TC-v3` (`59392985 − 59145729`):** `+0.004` Private (`0.505 → 0.509`) / `+0.003` Public (`0.526 → 0.529`).
-  - **`Forward-v5` alone (`59392985 − 59734098`):** `+0.001` Private (`0.509 − 0.508`) / `+0.003` Public (`0.529 − 0.526`).
+- **Exact additive build-up (`0.128` prior baseline → `0.509` Private / `0.121 → 0.529` Public):**
+  - **Stage-1 inverse + ranker (`56789049 − 56762350`):** `+0.227` Private (`0.128 → 0.355`) / `+0.260` Public (`0.121 → 0.381`).
+  - **Forward-v2 + `v3_frag` inverse (`56816780 − 56789049`):** `+0.066` Private (`0.355 → 0.421`) / `+0.084` Public (`0.381 → 0.465`).
+  - **Omni `kin2` + `s2` ranker + `slot_fill` (`58811858 − 58583159`):** `+0.037` Private (`0.457 → 0.494`) / `+0.008` Public (`0.510 → 0.518`).
+  - **Writer `c2` shortlist rerank (`58492694 − 56972319`):** `+0.033` Private (`0.402 → 0.435`) / `+0.014` Public (`0.484 → 0.498`).
+  - **512 de novo SMILES writes (`58583159 − 58492694`):** `+0.022` Private (`0.435 → 0.457`) / `+0.012` Public (`0.498 → 0.510`).
+  - **Stage B physics (`7` models + 29-param layer, `59392985 − 58811858`):** `+0.015` Private (`0.494 → 0.509`) / `+0.011` Public (`0.518 → 0.529`).
+  - **Guided 1-step graph edits (`56972319 − 56816780`):** `−0.019` Private (`0.421 → 0.402`) / `+0.019` Public (`0.465 → 0.484`).
+  - *(Exact sum: `0.128 + 0.227 + 0.066 + 0.037 + 0.033 + 0.022 + 0.015 − 0.019 = 0.509` Private; `0.121 + 0.260 + 0.084 + 0.008 + 0.014 + 0.012 + 0.011 + 0.019 = 0.529` Public.)*
+
+- **Channel & ablation probes (below hairline divider — not double-counted in the sum above):**
+  - **Library-matched rows (`58699964`, gross):** `0.159` Private / `0.157` Public.
+  - **Popularity prior alone (`56762350`, gross baseline):** `0.128` Private / `0.121` Public.
+  - **Non-PubChem rows (`59109045`, gross):** `0.084` Private / `0.074` Public.
+  - **Catalogue metadata (`58811858 − 58801268`, marginal lift of 28 clean popularity features):** `+0.013` Private (`0.494 − 0.481`) / `+0.016` Public (`0.518 − 0.502`).
 
 ## `assets/lb_progression.png` (Kaggle Competition Progression)
 
