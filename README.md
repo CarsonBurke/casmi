@@ -21,7 +21,7 @@ My 1st-place solution for [Enveda CASMI 2026 — Molecule ID From Mass Spectra](
 
 ![Leaderboard Progression](assets/lb_progression.png)
 
-![Offline Predicted vs. Actual LB and Stage B Knockouts](assets/feature_importance.png)
+![v13 Component Gains](assets/feature_importance.png)
 
 Data and provenance are in [`assets/data/v13_attribution.md`](assets/data/v13_attribution.md), and `scripts/docs/attribution_figure.py` re-renders both figures.
 

@@ -1,38 +1,73 @@
 {
   "shift_figure": {
-    "title": "Offline predicted vs. actual LB · v13",
-    "subtitle": "Paired Δ MRR@25 where both offline and Kaggle LB exist, plus Stage B 95%-CI engine knockouts · zero pc_sids",
+    "title": "Component gains · v13",
+    "subtitle": "MRR@25 change by pipeline component · 2nd place Private LB is 0.486",
     "paired_lb": {
-      "title": "Offline / predicted vs. actual Kaggle LB",
-      "meta": "paired Δ MRR@25 · right helps, left hurts",
-      "source": "README.md, 2026-11-24_lead_board-member-advantage-from-nopop.md, 2026-12-04_v12_grand, 2026-12-05_audit, 2026-12-11_kaggle_v13-no-fwd5.md, 92ed3a7da:ABLATIONS.md",
-      "extra": "*Gross non-PubChem credit (writes + edits combined, not net of DB displacement); offline bar is frozen <span class='mono'>v13</span> dev write removal (<span class='mono'>W1, n=2,736</span>). Offline metrics: <span class='mono'>BMG</span> for Stage B & <span class='mono'>v12-Grand</span>, dev-composition LB prediction for catalogue metadata (which flips negative on novel <span class='mono'>−0.082</span> and 0%-CE <span class='mono'>−0.051</span> queries), <span class='mono'>W1</span> for Fwd5, and calibrated prediction for Stage-2 Forward.",
-      "rows": [
+      "stagea_head": "Stage A · 0.494 Private",
+      "stagea_sub": "retrieval, first-pass physics, de novo",
+      "stageb_head": "Stage B · +0.015 Private",
+      "stageb_sub": "7-model physics ensemble",
+      "source": "README.md, 92ed3a7da:ABLATIONS.md, 2026-11-21 prereg, 2026-11-24 nopop audit, 2026-12-04 v12-grand, 2026-12-05 audit, runs/crossfit/frozen/*.json",
+      "extra": "Stage A Public steps build from <span class='mono'>0.380</span> (inverse retriever alone; prior <span class='mono'>0.119</span>, library search <span class='mono'>0.151</span>). *Gross credit, not net of database displacement.",
+      "stagea_rows": [
         {
-          "label": "Non-PubChem rows*",
-          "tag": "writes + edits (gross Priv)",
-          "offline": 0.0758,
-          "offline_txt": "+0.076",
-          "priv": 0.084,
-          "priv_txt": "0.084*",
-          "pub": 0.063,
-          "pub_txt": "0.063*",
-          "gross": true
+          "label": "Forward fragmentation",
+          "tag": "Stage 2 rerank over Stage 1",
+          "offline": 0.052,
+          "offline_txt": "+0.052",
+          "priv": null,
+          "priv_txt": "—",
+          "pub": 0.086,
+          "pub_txt": "+0.086",
+          "gross": false
         },
         {
-          "label": "Stage B physics (7 models)",
-          "tag": "v13 − Stage A · offline BMG",
-          "offline": 0.0238,
-          "offline_txt": "+0.024",
-          "priv": 0.015,
-          "priv_txt": "+0.015",
-          "pub": 0.011,
-          "pub_txt": "+0.011",
+          "label": "Guided edits & kinetics",
+          "tag": "1-step graph edits + Omni",
+          "offline": null,
+          "offline_txt": "—",
+          "priv": null,
+          "priv_txt": "—",
+          "pub": 0.018,
+          "pub_txt": "+0.018",
+          "gross": false
+        },
+        {
+          "label": "Writer candidate rerank",
+          "tag": "generative PMI on shortlist",
+          "offline": 0.0049,
+          "offline_txt": "+0.005",
+          "priv": null,
+          "priv_txt": "—",
+          "pub": 0.014,
+          "pub_txt": "+0.014",
+          "gross": false
+        },
+        {
+          "label": "De novo writes (512 SMILES)",
+          "tag": "held-out removal vs. early insert",
+          "offline": 0.0758,
+          "offline_txt": "+0.076",
+          "priv": null,
+          "priv_txt": "—",
+          "pub": 0.012,
+          "pub_txt": "+0.012",
+          "gross": false
+        },
+        {
+          "label": "Stage A ranker & slot-fill",
+          "tag": "Omni features + placement",
+          "offline": 0.023,
+          "offline_txt": "+0.023",
+          "priv": null,
+          "priv_txt": "—",
+          "pub": 0.008,
+          "pub_txt": "+0.008",
           "gross": false
         },
         {
           "label": "Catalogue metadata",
-          "tag": "28 feats · Stage A − nopop",
+          "tag": "28 popularity features, no pc_sids",
           "offline": 0.051,
           "offline_txt": "+0.051",
           "priv": 0.013,
@@ -42,8 +77,32 @@
           "gross": false
         },
         {
-          "label": "v12-Grand vs. v13",
-          "tag": "unselected 566.6M · offline BMG",
+          "label": "All non-PubChem rows*",
+          "tag": "writes + edits combined (gross)",
+          "offline": null,
+          "offline_txt": "—",
+          "priv": 0.084,
+          "priv_txt": "0.084*",
+          "pub": 0.063,
+          "pub_txt": "0.063*",
+          "gross": true
+        }
+      ],
+      "stageb_rows": [
+        {
+          "label": "Stage B ensemble (all 7)",
+          "tag": "Forward + IsoFormer + TreeCross",
+          "offline": 0.0238,
+          "offline_txt": "+0.024",
+          "priv": 0.015,
+          "priv_txt": "+0.015",
+          "pub": 0.011,
+          "pub_txt": "+0.011",
+          "gross": false
+        },
+        {
+          "label": "v12-Grand over v13",
+          "tag": "unselected 567M alternate stack",
           "offline": 0.0025,
           "offline_txt": "+0.002",
           "priv": 0.011,
@@ -51,29 +110,6 @@
           "pub": -0.014,
           "pub_txt": "−0.014",
           "gross": false
-        },
-        {
-          "label": "Forward-v5 checkpoint",
-          "tag": "v13 − no_fwd5 · offline W1",
-          "offline": -0.00014,
-          "offline_txt": "−0.0001",
-          "priv": 0.001,
-          "priv_txt": "+0.001",
-          "pub": 0.003,
-          "pub_txt": "+0.003",
-          "gross": false
-        },
-        {
-          "label": "+ Forward fragmentation",
-          "tag": "Stage 2 vs Stage 1 · pre-close",
-          "offline": 0.052,
-          "offline_txt": "+0.052",
-          "priv": null,
-          "priv_txt": "—",
-          "pub": 0.086,
-          "pub_txt": "+0.086",
-          "gross": false,
-          "divider_before": true
         }
       ]
     },
