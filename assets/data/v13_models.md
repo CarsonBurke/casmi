@@ -4,7 +4,7 @@ Data: `v13_models.json`. Parameter counts were taken from the `submission-assets
 
 ## Which checkpoints v13 loads
 
-Submission 59392985 (`marvintmb/casmi-arm-v13-v8contract`, private 0.509), launcher `kaggle/v13_v8contract/casmi_arm_v13_v8contract.py`.
+Submission 59392985 (`marvintmb/casmi-winning-solution-v13-0-509`, formerly `marvintmb/casmi-arm-v13-v8contract`, private 0.509), launcher `kaggle/v13_v8contract/casmi_arm_v13_v8contract.py`.
 
 - **Stage A, ranker path.** `casmi.submit --mode ranker` loads its default `data/models/*`. The overlay dataset carries its own `data/models`, so the launcher skips casmi-assets' `data/models` entirely (`own_models`). That makes casmi-assets' `inverse.pt`, `readout.pt`, `envprior.npz` and `ranker_guided/` unused. What is loaded:
   - `inverse.pt`
