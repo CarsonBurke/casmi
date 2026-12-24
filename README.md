@@ -6,7 +6,7 @@ This branch is the exact source of my selected 1st-place submission to [Enveda C
 
 These have all been checked byte-for-byte:
 
-- **Launcher.** The kernel `marvintmb/casmi-arm-v13-v8contract` is identical to [`kaggle/v13_v8contract/casmi_arm_v13_v8contract.py`](kaggle/v13_v8contract/casmi_arm_v13_v8contract.py). Its metadata, `kernel-metadata.json`, sits next to it.
+- **Launcher.** The kernel `marvintmb/casmi-winning-solution-v13-0-509` (originally submitted as `marvintmb/casmi-arm-v13-v8contract`) is identical to [`kaggle/v13_v8contract/casmi_arm_v13_v8contract.py`](kaggle/v13_v8contract/casmi_arm_v13_v8contract.py). Its metadata, `kernel-metadata.json`, sits next to it.
 - **Source.** This branch is commit `b232651bb`. All 624 source files that were staged into the `casmi-v13-v8contract` dataset match it exactly.
 - **Kaggle inputs.** Every attached dataset is still at the version that scored, since none were updated after the submission. Each file's sha256 is listed in [`release/kaggle/`](release/kaggle). The versions and run settings are in [`release/assets.json`](release/assets.json).
 
